@@ -9,7 +9,9 @@ description = "Internal workspace PDFium (chromium/8152) oracle helpers and 0-10
 
 [dependencies]
 pdf-gfx = { workspace = true, features = ["programs", "text-layout"] }
-pdf-raster = { workspace = true, features = ["programs", "text-layout", "icc", "pdfium", "zlib-rs"] }
+pdf-raster = { workspace = true, features = ["programs", "text-layout", "icc", "zlib-rs"] }
+# The render backends' traits and the PDFium adapter the oracle runs.
+pdfs = { path = "../pdfs", features = ["pdfium"] }
 thiserror = "2"
 
 [dev-dependencies]
@@ -23,7 +25,6 @@ pdf-images = { workspace = true, features = ["icc", "zlib-rs"] }
 pdf-objects.workspace = true
 pdf-semantics.workspace = true
 pdf-structure = { workspace = true, features = ["zlib-rs", "insecure-test-writer"] }
-pdfs = { path = "../pdfs", features = ["pdfium"] }
 
 [lints.rust]
 unsafe_code = "forbid"

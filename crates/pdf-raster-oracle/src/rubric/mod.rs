@@ -9,7 +9,8 @@
 
 use std::sync::Arc;
 
-use pdf_raster::{BackendError, Pixmap, RenderBackend, RenderOpts};
+use pdf_raster::{Pixmap, RenderOpts};
+use pdfs::{BackendError, RenderBackend};
 
 mod image;
 mod score;
@@ -101,8 +102,8 @@ pub fn compare_backends(
     opts: &RenderOpts,
     visual_floor: f32,
 ) -> Result<VisualScore, BackendError> {
-    let cand_doc = candidate.open_bytes(bytes.clone(), password)?;
-    let orac_doc = oracle.open_bytes(bytes, password)?;
+    let cand_doc = candidate.open(Arc::new(bytes.clone()), password.as_slice())?;
+    let orac_doc = oracle.open(Arc::new(bytes), password.as_slice())?;
     let (cand_pix, _) = cand_doc.render_page(page_index, opts)?;
     let (orac_pix, _) = orac_doc.render_page(page_index, opts)?;
 

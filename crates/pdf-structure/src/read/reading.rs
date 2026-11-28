@@ -104,7 +104,7 @@ fn within(bytes: &[u8], range: Range<usize>) -> io::Result<Cow<'_, [u8]>> {
 }
 
 /// What a read of bytes `start..end` of `len` is, which runs past them.
-fn past(start: usize, end: usize, len: usize) -> io::Error {
+pub(super) fn past(start: usize, end: usize, len: usize) -> io::Error {
     let message = format!("bytes {start}..{end} aren't within the {len} there are");
     io::Error::new(io::ErrorKind::UnexpectedEof, message)
 }

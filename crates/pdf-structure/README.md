@@ -7,7 +7,7 @@ PDF file structure reader, editable in-memory document model, and full or increm
 ## Core Concepts
 
 - **On-demand or whole-file reading:**
-  - `Reading::open` reads only the header, cross-reference chain, and security handler up front, then parses indirect objects and decodes object streams lazily on demand from any thread. Input bytes can live in memory (`&[u8]`, `Vec<u8>`, `Arc<[u8]>`) or be read by file offset in growing windows (`FileBytes`, with `Identity` tracking whether an open file changed on disk).
+  - `Reading::open` reads only the header, cross-reference chain, and security handler up front, then parses indirect objects and decodes object streams lazily on demand from any thread. Input bytes can live in memory (`&[u8]`, `Vec<u8>`, `Arc<[u8]>`) be read by file offset in growing windows (`FileBytes`, with `Identity` tracking whether an open file changed on disk), or be held as several shared buffers read one after another with no copy of any (`Segments`); a host's own source implements `ByteSource`.
   - `read::document` (or `Reading::to_document` / `Reading::into_document`) materializes all indirect objects into an owned `Document`.
   - `WithReading` pairs an owned `Document` with its `Reading` so callers can mutate objects while still decoding raw stream payloads on demand.
   - `Source` (plus `pdf-objects`' `Resolve` and `Streams`) provides a uniform read interface across `Reading`, `Document`, and `WithReading`.

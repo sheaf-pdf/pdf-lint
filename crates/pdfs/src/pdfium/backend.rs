@@ -3,10 +3,11 @@
 use std::collections::HashMap;
 use std::env;
 use std::fmt;
-use std::io::{self, Cursor, Read, Seek, SeekFrom};
+use std::io::{self, Read, Seek, SeekFrom};
 use std::marker::PhantomData;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use parking_lot::lock_api::{GetThreadId, RawMutex, ReentrantMutex, ReentrantMutexGuard};
@@ -18,11 +19,13 @@ use pdfium_render::prelude::{
     PdfiumLibraryBindings, Pixels,
 };
 
-use crate::backend::{BackendError, Refusal, RenderBackend, RenderedDoc, each_password};
-use crate::engine::check_cancelled;
-use crate::opts::{RenderMedium, RenderOpts, RenderSummary, Viewport};
-use crate::pixmap::{PixelFormat, Pixmap};
-use crate::source::RenderSource;
+use pdf_raster::{
+    LimitKind, PixelFormat, Pixmap, RenderMedium, RenderOpts, RenderSummary, ResolvedViewport,
+    Viewport,
+};
+use pdf_structure::read::ByteSource;
+
+use crate::backend::{BackendError, Refusal, RenderBackend, RenderedDoc};
 
 /// Why PDFium refused a document on open: `FPDF_GetLastError`'s code after a
 /// failed load, named ([`Error::DocumentLoad`]).
@@ -140,7 +143,7 @@ pub enum Error {
     /// Password contained an interior NUL byte.
     #[error("password contains an interior NUL byte")]
     InvalidPassword,
-    /// The [`RenderSource`] a document was opened from failed a read, or
+    /// The [`ByteSource`] a document was opened from failed a read, or
     /// panicked in one. PDFium is told only that a block didn't read and
     /// goes on with what it has (a page drawn blank, a file called damaged),
     /// so the adapter keeps the first failure and answers with it: an open
@@ -154,6 +157,35 @@ pub enum Error {
         /// The source's error, as it said it.
         detail: String,
     },
+}
+
+/// Whether a render under `opts` was told to stop
+/// ([`RenderOpts::stop`]): checked before PDFium is entered, which can't be
+/// stopped part-way.
+fn check_cancelled(opts: &RenderOpts) -> Result<(), pdf_raster::Error> {
+    match &opts.stop {
+        Some(stop) if stop.load(Ordering::Relaxed) => Err(pdf_raster::Error::Cancelled),
+        _ => Ok(()),
+    }
+}
+
+/// `open` with no password, then with each of `passwords` in order, until one
+/// opens the document or it fails for another reason than its lock.
+fn each_password(
+    passwords: &[&str],
+    mut open: impl FnMut(Option<&str>) -> Result<Box<dyn RenderedDoc>, BackendError>,
+) -> Result<Box<dyn RenderedDoc>, BackendError> {
+    match open(None) {
+        Err(BackendError::Locked) if !passwords.is_empty() => {}
+        opened => return opened,
+    }
+    for &password in passwords {
+        match open(Some(password)) {
+            Err(BackendError::Locked) => {}
+            opened => return opened,
+        }
+    }
+    Err(BackendError::Locked)
 }
 
 static INIT_LOCK: Mutex<()> = Mutex::new(());
@@ -323,13 +355,13 @@ impl Unread {
     }
 }
 
-/// A [`RenderSource`] as PDFium reads a file: by `Read` and `Seek`, each of
+/// A [`ByteSource`] as PDFium reads a file: by `Read` and `Seek`, each of
 /// its block requests one read, filled whole (PDFium takes any count but
 /// zero for the whole block read). A read that fails, or panics (it runs
 /// inside PDFium's callback, which a panic can't unwind out of), is kept in
 /// `unread` and told to PDFium as a block that didn't read.
 struct SourceReader {
-    source: Arc<dyn RenderSource>,
+    source: Arc<dyn ByteSource>,
     /// The source's length, asked once before PDFium is entered.
     len: usize,
     pos: u64,
@@ -337,7 +369,7 @@ struct SourceReader {
 }
 
 impl SourceReader {
-    fn new(source: Arc<dyn RenderSource>, unread: Arc<Unread>) -> Self {
+    fn new(source: Arc<dyn ByteSource>, unread: Arc<Unread>) -> Self {
         let len = source.len();
         Self {
             source,
@@ -419,8 +451,8 @@ impl Seek for SourceReader {
 /// a flatten, a save) holds the same lock around those calls:
 ///
 /// ```no_run
-/// # use pdf_raster::pdfium::PdfiumBackend;
-/// # fn main() -> Result<(), pdf_raster::pdfium::Error> {
+/// # use pdfs::pdfium::PdfiumBackend;
+/// # fn main() -> Result<(), pdfs::pdfium::Error> {
 /// let backend = PdfiumBackend::from_env()?;
 /// {
 ///     let _pdfium = backend.lock();
@@ -445,9 +477,13 @@ impl Seek for SourceReader {
 ///
 /// # Sources
 ///
-/// A [`RenderSource`] an open was given is read inside PDFium's calls, under
-/// the lock, for as long as the document lives: its `read_at` must not call
-/// PDFium or wait on a thread that does. PDFium takes a block that didn't
+/// The [`ByteSource`] an open was given is read inside PDFium's calls, under
+/// the lock, for as long as the document lives, through PDFium's custom file
+/// access: PDFium asks for the blocks it needs as it needs them, and nothing
+/// copies the whole, whether the source holds its bytes in memory or reads
+/// them by position. Its `read_at` must not call PDFium or wait on a thread
+/// that does. What a source says beside its bytes (its first window, whether
+/// its file changed) PDFium doesn't ask. PDFium takes a block that didn't
 /// read as a damaged file or as nothing to draw, so the adapter keeps the
 /// first read a source fails and answers with it instead of with what PDFium
 /// made of the gap: the open is [`BackendError::Refused`] with
@@ -786,9 +822,9 @@ impl RenderedDoc for PdfiumRenderedDoc {
             .map_err(BackendError::Raster)?;
 
         let w_px = Pixels::try_from(resolved.width)
-            .map_err(|_| BackendError::Raster(crate::Error::Limit(crate::LimitKind::Dimensions)))?;
+            .map_err(|_| BackendError::Raster(pdf_raster::Error::Limit(LimitKind::Dimensions)))?;
         let h_px = Pixels::try_from(resolved.height)
-            .map_err(|_| BackendError::Raster(crate::Error::Limit(crate::LimitKind::Dimensions)))?;
+            .map_err(|_| BackendError::Raster(pdf_raster::Error::Limit(LimitKind::Dimensions)))?;
 
         let background = opts.background.unwrap_or([0, 0, 0, 0]);
         let want_bgra = opts.format == PixelFormat::Bgra8;
@@ -821,7 +857,7 @@ fn configure_viewport_render(
     mut cfg: PdfRenderConfig,
     opts: &RenderOpts,
     geom: &PageGeom,
-    resolved: &crate::opts::ResolvedViewport,
+    resolved: &ResolvedViewport,
     w_px: Pixels,
     h_px: Pixels,
 ) -> Result<PdfRenderConfig, BackendError> {
@@ -841,16 +877,16 @@ fn configure_viewport_render(
             ..
         } if opts.draw.forms => {
             let pw = Pixels::try_from(page_width).map_err(|_| {
-                BackendError::Raster(crate::Error::Limit(crate::LimitKind::Dimensions))
+                BackendError::Raster(pdf_raster::Error::Limit(LimitKind::Dimensions))
             })?;
             let ph = Pixels::try_from(page_height).map_err(|_| {
-                BackendError::Raster(crate::Error::Limit(crate::LimitKind::Dimensions))
+                BackendError::Raster(pdf_raster::Error::Limit(LimitKind::Dimensions))
             })?;
             let ox = Pixels::try_from(x)
                 .ok()
                 .and_then(Pixels::checked_neg)
                 .ok_or_else(|| {
-                    BackendError::Raster(crate::Error::InvalidViewport(
+                    BackendError::Raster(pdf_raster::Error::InvalidViewport(
                         "tile offset overflows Pixels",
                     ))
                 })?;
@@ -858,7 +894,7 @@ fn configure_viewport_render(
                 .ok()
                 .and_then(Pixels::checked_neg)
                 .ok_or_else(|| {
-                    BackendError::Raster(crate::Error::InvalidViewport(
+                    BackendError::Raster(pdf_raster::Error::InvalidViewport(
                         "tile offset overflows Pixels",
                     ))
                 })?;
@@ -870,7 +906,7 @@ fn configure_viewport_render(
         }
         _ => {
             let Some(view0_to_page) = geom.to_view().inverse() else {
-                return Err(BackendError::Raster(crate::Error::InvalidViewport(
+                return Err(BackendError::Raster(pdf_raster::Error::InvalidViewport(
                     "singular unrotated view transform",
                 )));
             };
@@ -992,39 +1028,17 @@ impl RenderBackend for PdfiumBackend {
         "pdfium"
     }
 
-    fn open_bytes(
+    /// Opens `source` where it is, through PDFium's custom file access, and
+    /// tries each password on it there: no try copies the whole.
+    fn open(
         &self,
-        bytes: Arc<[u8]>,
-        password: Option<&str>,
-    ) -> Result<Box<dyn RenderedDoc>, BackendError> {
-        self.load(Cursor::new(bytes), Arc::default(), password)
-    }
-
-    /// Opens `source` where it is, through PDFium's custom file access:
-    /// PDFium asks for the blocks it needs as it needs them, for as long as
-    /// the document lives, and nothing copies the whole.
-    fn open_source(
-        &self,
-        source: Arc<dyn RenderSource>,
-        password: Option<&str>,
-    ) -> Result<Box<dyn RenderedDoc>, BackendError> {
-        let unread = Arc::<Unread>::default();
-        self.load(
-            SourceReader::new(source, Arc::clone(&unread)),
-            unread,
-            password,
-        )
-    }
-
-    /// Tries each password on `source` where it is, by
-    /// [`open_source`](RenderBackend::open_source): no try copies the whole.
-    fn open_source_with_passwords(
-        &self,
-        source: Arc<dyn RenderSource>,
+        source: Arc<dyn ByteSource>,
         passwords: &[&str],
     ) -> Result<Box<dyn RenderedDoc>, BackendError> {
         each_password(passwords, |password| {
-            self.open_source(Arc::clone(&source), password)
+            let unread = Arc::<Unread>::default();
+            let reader = SourceReader::new(Arc::clone(&source), Arc::clone(&unread));
+            self.load(reader, unread, password)
         })
     }
 }
@@ -1096,7 +1110,7 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::source::Parts;
+    use pdf_structure::read::Segments;
 
     fn internal(err: PdfiumInternalError) -> BackendError {
         open_err(map_doc_err(PdfiumError::PdfiumLibraryInternalError(err)))
@@ -1177,7 +1191,7 @@ mod tests {
     #[test]
     fn a_source_reads_as_a_file_by_read_and_seek() {
         let whole: Vec<u8> = (0..200).collect();
-        let parts = Parts::new(vec![
+        let parts = Segments::new(vec![
             Arc::from(&whole[..50]),
             Arc::from(&whole[50..51]),
             Arc::from(&whole[51..]),
@@ -1207,7 +1221,7 @@ mod tests {
     fn a_read_the_source_fails_is_kept_and_the_first_stays() {
         /// Fails each read with its number, and panics in the third.
         struct Failing(AtomicUsize);
-        impl RenderSource for Failing {
+        impl ByteSource for Failing {
             fn len(&self) -> usize {
                 64
             }
@@ -1245,7 +1259,7 @@ mod tests {
 
         // A source that gives fewer bytes than asked has failed the read.
         struct Short;
-        impl RenderSource for Short {
+        impl ByteSource for Short {
             fn len(&self) -> usize {
                 64
             }
@@ -1268,6 +1282,89 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn passwords_are_tried_in_order_after_none() {
+        struct NoPages;
+        impl RenderedDoc for NoPages {
+            fn page_count(&self) -> usize {
+                0
+            }
+            fn page_geom(&self, page_index: usize) -> Result<PageGeom, BackendError> {
+                Err(BackendError::PageOutOfBounds {
+                    page_index,
+                    page_count: 0,
+                })
+            }
+            fn render_page(
+                &self,
+                page_index: usize,
+                _: &RenderOpts,
+            ) -> Result<(Pixmap, RenderSummary), BackendError> {
+                Err(BackendError::PageOutOfBounds {
+                    page_index,
+                    page_count: 0,
+                })
+            }
+        }
+        // What each open was given, for a document `password` opens.
+        let tried = |password: Option<&str>, passwords: &[&str]| {
+            let mut tried = Vec::new();
+            let opened = each_password(passwords, |given| {
+                tried.push(given.map(str::to_owned));
+                if given == password {
+                    Ok(Box::new(NoPages) as Box<dyn RenderedDoc>)
+                } else {
+                    Err(BackendError::Locked)
+                }
+            });
+            (tried, opened.is_ok())
+        };
+        let some = |s: &str| Some(s.to_owned());
+        assert_eq!(
+            tried(Some("two"), &["one", "two", "three"]),
+            (vec![None, some("one"), some("two")], true)
+        );
+        // No password is tried first, and alone where it opens the document.
+        assert_eq!(tried(None, &["one"]), (vec![None], true));
+        // None opens it: locked, each tried once; with none given, one open.
+        assert_eq!(
+            tried(Some("x"), &["a", "b"]),
+            (vec![None, some("a"), some("b")], false)
+        );
+        assert_eq!(tried(Some("x"), &[]), (vec![None], false));
+        // A failure that isn't the lock ends the tries.
+        let mut opens = 0;
+        let refused = each_password(&["a", "b"], |_| {
+            opens += 1;
+            Err(BackendError::Unsupported("that"))
+        });
+        assert!(matches!(refused, Err(BackendError::Unsupported("that"))));
+        assert_eq!(opens, 1);
+    }
+
+    #[test]
+    fn a_render_told_to_stop_is_cancelled_before_pdfium_is_entered() {
+        use std::sync::atomic::AtomicBool;
+        let stop = Arc::new(AtomicBool::new(false));
+        let opts = RenderOpts::dpi(72.0).with_stop(Arc::clone(&stop));
+        assert!(check_cancelled(&opts).is_ok());
+        assert!(check_cancelled(&RenderOpts::dpi(72.0)).is_ok());
+        stop.store(true, Ordering::SeqCst);
+        assert!(matches!(
+            check_cancelled(&opts),
+            Err(pdf_raster::Error::Cancelled)
+        ));
+    }
+
+    #[test]
+    fn the_adapter_and_its_errors_are_shared_across_threads() {
+        fn check<T: Send + Sync>() {}
+        check::<PdfiumBackend>();
+        check::<Error>();
+        check::<LoadFailure>();
+        check::<PdfiumRenderedDoc>();
     }
 
     #[test]

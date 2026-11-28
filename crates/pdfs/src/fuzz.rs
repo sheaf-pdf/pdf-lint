@@ -406,10 +406,13 @@ pub fn read(data: &[u8]) -> Reached {
     {
         use std::sync::Arc;
 
-        use pdf_raster::{Parts, RenderBackend, RenderOpts};
+        use pdf_raster::RenderOpts;
+        use pdf_structure::read::Segments;
+
+        use crate::RenderBackend;
         let backend = crate::RustBackend::new().with_options(capped);
         let opts = RenderOpts::page_width(16);
-        let whole = backend.open_bytes(Arc::from(data), None);
+        let whole = backend.open(Arc::new(data.to_vec()), &[]);
         let drawn = match &whole {
             Ok(doc) if doc.page_count() > 0 => Some(doc.render_page(0, &opts)),
             _ => None,
@@ -419,9 +422,9 @@ pub fn read(data: &[u8]) -> Reached {
         // same. What a cap stops may differ, as a read by position reads an
         // object at a time where bytes in memory are read where they are.
         let cut = data.len() / 2;
-        let parts = Parts::new(vec![Arc::from(&data[..cut]), Arc::from(&data[cut..])]);
-        let in_parts = backend.open_source(Arc::new(parts), None);
-        let capped = |err: &pdf_raster::BackendError| err.refusal().is_none();
+        let parts = Segments::new(vec![Arc::from(&data[..cut]), Arc::from(&data[cut..])]);
+        let in_parts = backend.open(Arc::new(parts), &[]);
+        let capped = |err: &crate::BackendError| err.refusal().is_none();
         match (&whole, &in_parts) {
             (Ok(whole), Ok(in_parts)) => {
                 assert_eq!(whole.page_count(), in_parts.page_count(), "pages in parts");

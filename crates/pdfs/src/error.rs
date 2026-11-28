@@ -68,11 +68,11 @@ pub enum Error {
     #[cfg(feature = "raster")]
     #[error("{0}")]
     Raster(pdf_raster::Error),
-    /// Opening, inspecting, or rendering through a [`pdf_raster::RenderBackend`]
+    /// Opening, inspecting, or rendering through a [`crate::RenderBackend`]
     /// failed (`raster` feature).
     #[cfg(feature = "raster")]
     #[error("{0}")]
-    Backend(pdf_raster::BackendError),
+    Backend(crate::BackendError),
     /// Reading the document outline (`/Outlines`) failed (`pdf-semantics`'s).
     #[error("{0}")]
     Outlines(outlines::Error),
@@ -206,24 +206,20 @@ impl From<pdf_raster::Error> for Error {
 }
 
 #[cfg(feature = "raster")]
-impl From<pdf_raster::BackendError> for Error {
-    fn from(error: pdf_raster::BackendError) -> Error {
+impl From<crate::BackendError> for Error {
+    fn from(error: crate::BackendError) -> Error {
         match error {
-            pdf_raster::BackendError::Raster(r) => Error::Raster(r),
-            pdf_raster::BackendError::Backend(boxed) => match boxed.downcast::<Error>() {
+            crate::BackendError::Raster(r) => Error::Raster(r),
+            crate::BackendError::Backend(boxed) => match boxed.downcast::<Error>() {
                 Ok(inner) => *inner,
-                Err(other) => Error::Backend(pdf_raster::BackendError::Backend(other)),
+                Err(other) => Error::Backend(crate::BackendError::Backend(other)),
             },
             // A refusal of the pure-Rust engine's holds the reader's own
             // error, which is what this is; another's stays a refusal.
-            pdf_raster::BackendError::Refused { reason, error } => {
-                match error.downcast::<Error>() {
-                    Ok(inner) => *inner,
-                    Err(error) => {
-                        Error::Backend(pdf_raster::BackendError::Refused { reason, error })
-                    }
-                }
-            }
+            crate::BackendError::Refused { reason, error } => match error.downcast::<Error>() {
+                Ok(inner) => *inner,
+                Err(error) => Error::Backend(crate::BackendError::Refused { reason, error }),
+            },
             other => Error::Backend(other),
         }
     }

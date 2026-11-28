@@ -3,14 +3,20 @@
 //! enabled by the additive `pdfium` Cargo feature.
 //!
 //! Lets callers share one [`pdfium_render::prelude::Pdfium`] instance across
-//! the process and swap between `pdfs::Pdf` / `pdfs::RustBackend` and
-//! [`PdfiumBackend`] behind `&dyn RenderBackend`. The adapter holds one
+//! the process and swap between [`Pdf`](crate::Pdf) /
+//! [`RustBackend`](crate::RustBackend) and [`PdfiumBackend`] behind
+//! `&dyn RenderBackend`, each opened from the same
+//! [`ByteSource`](pdf_structure::read::ByteSource). The adapter holds one
 //! process-wide lock over PDFium across each of its operations, which a host
 //! making PDFium calls of its own holds too ([`PdfiumBackend::lock`]).
 //!
+//! PDFium reads the file itself: nothing of the family's reader, its rules,
+//! its fault sinks or its limits beyond a pixmap's size applies to a document
+//! opened here.
+//!
 //! # Dynamic Linking & Semver Notes
 //!
-//! - `pdf-raster/pdfium` binds `libpdfium` dynamically at runtime (it is not
+//! - `pdfs/pdfium` binds `libpdfium` dynamically at runtime (it is not
 //!   compatible with `pdfium-render/static`).
 //! - `pdfium-render` `=0.9.6` binds PDFium's `8125` C ABI (`pdfium_8125`, the
 //!   latest ABI feature shipped in `0.9.6`), which is ABI-compatible with the

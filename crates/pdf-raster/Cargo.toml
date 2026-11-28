@@ -22,8 +22,6 @@ pdf-gfx.workspace = true
 pdf-images.workspace = true
 pdf-objects.workspace = true
 pdf-semantics.workspace = true
-parking_lot = { version = "0.12", optional = true }
-pdfium-render = { version = "=0.9.6", default-features = false, features = ["thread_safe", "pdfium_8125"], optional = true }
 thiserror = "2"
 vello_cpu = { version = "0.4.0", default-features = false, features = ["std", "u8_pipeline"] }
 tracing = { version = "0.1.41", default-features = false, features = ["std"], optional = true }
@@ -71,13 +69,9 @@ tracing = [
     "pdf-annots/tracing",
     "pdf-forms/tracing",
 ]
-# Optional thin adapter (`pdf_raster::pdfium`, `PdfiumBackend`) over
-# `pdfium-render` (`thread_safe`, runtime dynamic binding by default), with
-# `parking_lot` for the adapter's one fair lock over PDFium.
-pdfium = ["dep:pdfium-render", "dep:parking_lot"]
 
 [package.metadata.docs.rs]
-features = ["pdfium", "predefined-cmaps", "simd", "zlib-rs", "tracing"]
+features = ["predefined-cmaps", "simd", "zlib-rs", "tracing"]
 
 [lib]
 bench = false
