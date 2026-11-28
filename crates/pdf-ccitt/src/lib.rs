@@ -57,10 +57,16 @@
 
 #![no_std]
 
+// The code words, and the tables built from them. No coder calls them yet,
+// so outside the unit tests nothing uses them.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) mod codes;
 #[cfg(any(test, fuzzing))]
 #[doc(hidden)]
 pub mod fuzz;
 mod params;
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) mod tables;
 
 pub use params::{Align, Coding, DecodeParms, Params, Polarity};
 
