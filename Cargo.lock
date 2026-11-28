@@ -990,6 +990,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "pdf-ccitt"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "thiserror",
+]
+
+[[package]]
 name = "pdf-color"
 version = "0.1.0-alpha.2"
 dependencies = [

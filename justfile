@@ -2,15 +2,16 @@
 # what CI checks, but pdf-structure's tests on Windows (CI's
 # `structure-windows` job), which no recipe runs.
 
-# The oldest Rust pdf-tokenizer, pdf-filters, pdf-crypt, pdf-objects,
-# pdf-structure, pdf-content-streams, pdf-semantics, pdf-color, pdf-images,
-# pdf-fonts, pdf-gfx, pdf-annots, pdf-forms, pdf-raster, pdf-linearize, pdfs,
-# pdf-arlington and pdf-lint support, from their Cargo.toml. pdf-lint's is its
-# library's, and the binary's as `cargo install` builds it; its release
-# archives are built with stable Rust.
+# The oldest Rust pdf-tokenizer, pdf-filters, pdf-crypt, pdf-ccitt,
+# pdf-objects, pdf-structure, pdf-content-streams, pdf-semantics, pdf-color,
+# pdf-images, pdf-fonts, pdf-gfx, pdf-annots, pdf-forms, pdf-raster,
+# pdf-linearize, pdfs, pdf-arlington and pdf-lint support, from their
+# Cargo.toml. pdf-lint's is its library's, and the binary's as `cargo
+# install` builds it; its release archives are built with stable Rust.
 tokenizer_msrv := `grep -m1 '^rust-version' crates/pdf-tokenizer/Cargo.toml | cut -d'"' -f2`
 filters_msrv := `grep -m1 '^rust-version' crates/pdf-filters/Cargo.toml | cut -d'"' -f2`
 crypt_msrv := `grep -m1 '^rust-version' crates/pdf-crypt/Cargo.toml | cut -d'"' -f2`
+ccitt_msrv := `grep -m1 '^rust-version' crates/pdf-ccitt/Cargo.toml | cut -d'"' -f2`
 objects_msrv := `grep -m1 '^rust-version' crates/pdf-objects/Cargo.toml | cut -d'"' -f2`
 structure_msrv := `grep -m1 '^rust-version' crates/pdf-structure/Cargo.toml | cut -d'"' -f2`
 content_msrv := `grep -m1 '^rust-version' crates/pdf-content-streams/Cargo.toml | cut -d'"' -f2`
@@ -464,8 +465,15 @@ tokenizer-no-std:
 tokenizer-core-only:
     cargo +nightly build --locked -p pdf-tokenizer --target thumbv6m-none-eabi -Z build-std=core
 
+# Build pdf-ccitt for a target without std, which must be installed
+# (`rustup target add thumbv6m-none-eabi`): the crate alone, as the
+# workspace's other members turn on thiserror's std, which would hide a use
+# of std from it.
+ccitt-no-std:
+    cargo build --locked -p pdf-ccitt --target thumbv6m-none-eabi
+
 # Cross-platform, no_std, core-only and release-archive builds.
-targets: dist structure-cross lint-cross tokenizer-no-std tokenizer-core-only
+targets: dist structure-cross lint-cross tokenizer-no-std tokenizer-core-only ccitt-no-std
 
 # Package a crate as a publish would, in a target directory of its own,
 # target/<the crate's name without `pdf-`>-package, made fresh each time (a
@@ -584,6 +592,9 @@ filters-package: (_package "pdf-filters")
 # Package pdf-crypt as a publish would; `_package` says what's checked.
 crypt-package: (_package "pdf-crypt")
 
+# Package pdf-ccitt as a publish would; `_package` says what's checked.
+ccitt-package: (_package "pdf-ccitt")
+
 # Package pdf-color as a publish would, pdf-objects beside it while the
 # version it names isn't published; `_package` says what's checked.
 color-package: (_package "pdf-color" "pdf-objects")
@@ -665,7 +676,7 @@ arlington-package: (_package "pdf-arlington" "pdf-objects" "pdf-color")
 lint-package: (_package "pdf-lint" "pdf-objects" "pdf-filters" "pdf-crypt" "pdf-color" "pdf-structure" "pdf-content-streams" "pdf-semantics" "pdf-fonts" "pdf-linearize" "pdf-arlington")
 
 # Package every published crate as a publish would; `_package` says what's checked.
-package: tokenizer-package objects-package filters-package crypt-package color-package images-package structure-package content-streams-package semantics-package fonts-package gfx-package annots-package forms-package raster-package linearize-package pdfs-package arlington-package lint-package
+package: tokenizer-package objects-package filters-package crypt-package ccitt-package color-package images-package structure-package content-streams-package semantics-package fonts-package gfx-package annots-package forms-package raster-package linearize-package pdfs-package arlington-package lint-package
 
 # Check the tokenizer's public API against the version published on
 # crates.io, with cargo-semver-checks, which must be installed (CI installs
@@ -737,6 +748,11 @@ filters-msrv:
 crypt-msrv:
     cargo +{{ crypt_msrv }} nextest run --locked -p pdf-crypt
     cargo +{{ crypt_msrv }} test --locked -p pdf-crypt --doc
+
+# Test pdf-ccitt on its oldest supported Rust, which must be installed.
+ccitt-msrv:
+    cargo +{{ ccitt_msrv }} nextest run --locked -p pdf-ccitt
+    cargo +{{ ccitt_msrv }} test --locked -p pdf-ccitt --doc
 
 # Test pdf-objects on its oldest supported Rust, which must be installed.
 objects-msrv:
@@ -923,7 +939,7 @@ lint-msrv:
     cargo +{{ lint_msrv }} test --locked -p pdf-lint --no-default-features --doc
 
 # Test every crate on its oldest supported Rust.
-msrv: tokenizer-msrv filters-msrv crypt-msrv objects-msrv structure-msrv content-msrv semantics-msrv color-msrv images-msrv fonts-msrv fonts-cmaps-msrv gfx-msrv gfx-cmaps-msrv annots-msrv annots-cmaps-msrv forms-msrv forms-cmaps-msrv raster-msrv raster-cmaps-msrv linearize-msrv pdfs-msrv arlington-msrv lint-msrv
+msrv: tokenizer-msrv filters-msrv crypt-msrv ccitt-msrv objects-msrv structure-msrv content-msrv semantics-msrv color-msrv images-msrv fonts-msrv fonts-cmaps-msrv gfx-msrv gfx-cmaps-msrv annots-msrv annots-cmaps-msrv forms-msrv forms-cmaps-msrv raster-msrv raster-cmaps-msrv linearize-msrv pdfs-msrv arlington-msrv lint-msrv
 
 # Fuzz a target for a while, on nightly with cargo-fuzz: `tokenize`, the
 # tokenizer, by ISO 32000-2's rules and PDFium's; `filters`, the filters,

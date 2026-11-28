@@ -1,0 +1,29 @@
+[package]
+name = "pdf-ccitt"
+version = "0.1.0-alpha.1"
+edition = "2024"
+rust-version = "1.92"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/sheaf-pdf/pdf-lint"
+documentation = "https://docs.rs/pdf-ccitt"
+description = "CCITT Group 3 and Group 4 fax codec (ITU-T T.4 and T.6) for PDF's CCITTFaxDecode filter, no_std"
+keywords = ["pdf", "ccitt", "fax", "group4", "no-std"]
+categories = ["compression", "encoding", "no-std"]
+# Only what users need, so local tooling files can't end up in the package.
+include = ["/src", "/README.md", "/CHANGELOG.md"]
+
+[dependencies]
+# The derive of the crate's errors, without std, as the crate needs core and
+# alloc alone.
+thiserror = { version = "2", default-features = false }
+
+# `cargo bench` runs the benchmarks alone, not the unit tests' harness in
+# bench mode too.
+[lib]
+bench = false
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+# cargo-fuzz builds with --cfg fuzzing, which compiles the `fuzz` module.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }

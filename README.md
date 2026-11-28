@@ -57,6 +57,7 @@ See [crates/pdfs/README.md](crates/pdfs/README.md) for encryption, linearization
 | **[pdf-tokenizer](crates/pdf-tokenizer)** | Lossless, zero-copy, `no_std` / zero-alloc PDF lexer supporting both ISO 32000-2 and PDFium lexical rules. |
 | **[pdf-filters](crates/pdf-filters)** | Standard PDF stream filters (`FlateDecode`, `LZWDecode`, `ASCIIHexDecode`, `ASCII85Decode`, `RunLengthDecode` + TIFF/PNG predictors) with fault reporting and Flate encoding (`miniz_oxide` or `zlib-rs`). |
 | **[pdf-crypt](crates/pdf-crypt)** | Standard PDF security handler (revisions 2–6: RC4, AES-128, AES-256) for password preparation, decryption, new AES-256 encryption, and permission flags. |
+| **[pdf-ccitt](crates/pdf-ccitt)** | `no_std` CCITT fax codec (ITU-T T.4 Group 3, T.6 Group 4) for `CCITTFaxDecode`; so far its parameter types (`Params`, `DecodeParms`, `Polarity`), the coders to follow. |
 | **[pdf-objects](crates/pdf-objects)** | Owned PDF object values with byte spans, duplicate-preserving dictionaries, text string codecs, parser/serializer, and the cross-crate `Resolve`, `Streams`, and `fault::Sink` traits. |
 | **[pdf-structure](crates/pdf-structure)** | PDF file structure reader and writer: cross-reference tables/streams, object streams, lazy positional reads, damaged-file recovery, full saves, and incremental updates. |
 | **[pdf-content-streams](crates/pdf-content-streams)** | Content stream reader, typed Annex A operator model, `q`/`Q` and marked-content analysis, safe byte-range splicing, and deterministic `ContentWriter`. |
@@ -98,7 +99,7 @@ just ci           # run the full local CI suite (all checks except cargo-semver-
 
 ## License
 
-- `pdf-tokenizer`, `pdf-filters`, `pdf-crypt`, `pdf-objects`, `pdf-structure`, `pdf-content-streams`, `pdf-semantics`, `pdf-color`, `pdf-images`, `pdf-fonts`, `pdf-gfx`, `pdf-annots`, `pdf-forms`, `pdf-raster`, `pdf-linearize`, `pdfs`, `pdf-fixtures`, `pdf-raster-oracle`, and `pdf-linearize-lopdf` are dual-licensed under **Apache-2.0** ([LICENSE-APACHE](LICENSE-APACHE)) or **MIT** ([LICENSE-MIT](LICENSE-MIT)), at your option.
+- `pdf-tokenizer`, `pdf-filters`, `pdf-crypt`, `pdf-ccitt`, `pdf-objects`, `pdf-structure`, `pdf-content-streams`, `pdf-semantics`, `pdf-color`, `pdf-images`, `pdf-fonts`, `pdf-gfx`, `pdf-annots`, `pdf-forms`, `pdf-raster`, `pdf-linearize`, `pdfs`, `pdf-fixtures`, `pdf-raster-oracle`, and `pdf-linearize-lopdf` are dual-licensed under **Apache-2.0** ([LICENSE-APACHE](LICENSE-APACHE)) or **MIT** ([LICENSE-MIT](LICENSE-MIT)), at your option.
 - `pdf-fonts` bundles Adobe Core 14 metrics, glyph lists, and code adapted from FreeType under their respective licenses, including [`FTL.TXT`](crates/pdf-fonts/FTL.TXT); see [crates/pdf-fonts/README.md](crates/pdf-fonts/README.md#license) for attribution requirements.
 - `pdf-color` includes PDFium's BSD-3-Clause unprofiled `DeviceCMYK` lookup table (`crates/pdf-color/src/cmyk_lut.rs`), and `pdf-images` depends on `jpeg-encoder` (`MIT OR Apache-2.0`, with the Independent JPEG Group binary-documentation attribution notice; see [crates/pdf-images/README.md](crates/pdf-images/README.md#license)).
 - `pdf-lint` and `pdf-arlington` (along with the embedded Arlington PDF Model) are licensed under **Apache-2.0** ([LICENSE-APACHE](LICENSE-APACHE)).
