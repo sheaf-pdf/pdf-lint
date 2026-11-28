@@ -19,11 +19,11 @@
 //!
 //! # Parameters
 //!
-//! Coded data says nothing of itself: not its width, its coding, where it
-//! ends, nor which bit value is black. One plain value, [`Params`], holds
-//! what must travel with it, and [`DecodeParms`] is the same as a PDF's
-//! `/DecodeParms` spells it, the eight keys of Table 11, each made from the
-//! other:
+//! Coded data doesn't say how it's to be read: not its width, its coding,
+//! whether an end-of-block pattern ends it, nor which bit value is black.
+//! One plain value, [`Params`], holds what must travel with it, and
+//! [`DecodeParms`] is the same as a PDF's `/DecodeParms` spells it, the
+//! eight keys of Table 11, each made from the other:
 //!
 //! ```
 //! use pdf_ccitt::{Align, Coding, DecodeParms, Params, Polarity};
@@ -57,6 +57,11 @@
 //! let written = fax.decode_parms();
 //! assert_eq!((written.k, written.end_of_line, written.encoded_byte_align), (0, true, true));
 //! ```
+//!
+//! # `no_std`
+//!
+//! The crate is `#![no_std]` and uses `alloc`, so a target without `std`
+//! brings a global allocator.
 
 #![no_std]
 

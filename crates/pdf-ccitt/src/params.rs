@@ -58,13 +58,14 @@ pub enum Coding {
     /// of white and black. `/K` 0.
     Group3,
     /// Group 3, two-dimensional (T.4, 4.2): each row coded alone or against
-    /// the row above it, as the tag bit after the end-of-line code before
-    /// it says (T.4, 4.2.2). `/K` above 0.
+    /// the row above it, as the tag bit before it says; T.4 has that bit
+    /// follow each end-of-line code (T.4, 4.2.2). `/K` above 0.
     Group3Mixed {
         /// An encoder's cadence: a row coded alone, then at most `k - 1`
         /// rows coded against the row above (T.4, 4.2.1.1). A decoder never
         /// reads it: the tag bits say how each row is coded, and Table 11
-        /// has every positive `/K` read alike.
+        /// has every positive `/K` read alike. A `k` of 0 is no cadence,
+        /// and [`Coding::k`] says it as `/K` 1.
         k: u32,
     },
 }
@@ -91,7 +92,9 @@ impl Coding {
     /// [`Group4`](Coding::Group4), 0 for [`Group3`](Coding::Group3), and
     /// for [`Group3Mixed`](Coding::Group3Mixed) its `k`, or 1 for a `k` of
     /// 0, so that the sign names the coding and [`Coding::from_k`] gives
-    /// it back.
+    /// it back. A `k` of 0 is a value the type allows and no cadence to
+    /// code rows by: 1, the least `/K` that names the coding, stands for
+    /// it.
     #[must_use]
     pub const fn k(self) -> i64 {
         match self {
@@ -111,7 +114,7 @@ impl Coding {
 pub enum Align {
     /// Nowhere: the coded rows are one unbroken stream of bits (ISO
     /// 32000-2, 7.4.6).
-    None,
+    Unaligned,
     /// Before each coded row, so that it starts on a byte:
     /// `/EncodedByteAlign true` (ISO 32000-2, 7.4.6, Table 11).
     RowStart,
@@ -119,8 +122,8 @@ pub enum Align {
 
 /// What must travel with coded data for it to be read as the same pixels,
 /// as a PDF's `/DecodeParms` says it of a `/CCITTFaxDecode` stream: the
-/// coded bytes hold none of it, not their width, their coding, where they
-/// end nor which bit value is black.
+/// coded bytes hold none of it, not their width, their coding, whether an
+/// end-of-block pattern ends them nor which bit value is black.
 ///
 /// Made by [`Params::new`], [`Params::group4`] or from a [`DecodeParms`],
 /// then changed by the `with_` methods or by its fields, which are public.
@@ -139,8 +142,8 @@ pub struct Params {
     /// Which bit value is a black pixel in the packed rows. The coded data
     /// has no polarity: its runs are white and black.
     pub polarity: Polarity,
-    /// Whether the coded data has end-of-line codes (`/EndOfLine`, ISO
-    /// 32000-2, 7.4.6, Table 11).
+    /// Whether the coded data must have end-of-line codes (`/EndOfLine`,
+    /// ISO 32000-2, 7.4.6, Table 11).
     ///
     /// T.4 puts one before the first row and one after each row (T.4,
     /// 4.1.2); in two-dimensional Group 3 each is followed by a tag bit
@@ -148,7 +151,9 @@ pub struct Params {
     /// bits, goes between a row's data and the code after it, never inside
     /// the data (T.4, 4.1.3 and 4.2.3). `true` says, as Table 11 does, that
     /// the codes are in the data, and no more: it doesn't promise the one
-    /// after the last row.
+    /// after the last row. `false` doesn't say that none is there: the
+    /// codes aren't promised, and Table 11 has a reader take them where
+    /// they are.
     pub end_of_line: bool,
     /// Where zero bits pad the coded data to a byte (`/EncodedByteAlign`).
     pub align: Align,
@@ -160,9 +165,9 @@ pub struct Params {
 
 impl Params {
     /// `columns` wide in `coding`, pixels of `polarity`, and the rest as
-    /// Table 11's defaults have it: rows not known, no end-of-line codes,
-    /// no padding, and an end-of-block pattern (ISO 32000-2, 7.4.6, Table
-    /// 11).
+    /// Table 11's defaults have it: rows not known, no end-of-line codes
+    /// promised, no padding, and an end-of-block pattern (ISO 32000-2,
+    /// 7.4.6, Table 11).
     #[must_use]
     pub const fn new(coding: Coding, columns: u32, polarity: Polarity) -> Params {
         Params {
@@ -171,7 +176,7 @@ impl Params {
             rows: None,
             polarity,
             end_of_line: false,
-            align: Align::None,
+            align: Align::Unaligned,
             end_of_block: true,
         }
     }
@@ -190,7 +195,7 @@ impl Params {
         self
     }
 
-    /// These, with end-of-line codes or without
+    /// These, with end-of-line codes promised or not
     /// ([`end_of_line`](Params::end_of_line)).
     #[must_use]
     pub const fn with_end_of_line(mut self, end_of_line: bool) -> Params {
@@ -240,9 +245,9 @@ impl Params {
             k: self.coding.k(),
             end_of_line: self.end_of_line,
             encoded_byte_align: matches!(self.align, Align::RowStart),
-            columns: self.columns,
+            columns: self.columns as i64,
             rows: match self.rows {
-                Some(rows) => rows,
+                Some(rows) => rows as i64,
                 None => 0,
             },
             end_of_block: self.end_of_block,
@@ -264,24 +269,29 @@ impl Params {
 /// Exhaustive on purpose: the table's keys, each public, so one is made
 /// by a literal, `DecodeParms { k: -1, columns: 2550, ..DecodeParms::default() }`.
 /// Reading the dictionary is the caller's: a key absent, a reference to
-/// follow, a value of another type or an integer negative or too large for
-/// its field is settled before one is made.
+/// follow or a value of another type is settled before one is made. The
+/// four integers are `i64`, so that one goes in as it was read, whatever
+/// its sign and size, with no cast: [`Params::from`] settles a width or a
+/// row count that is out of range, the same for every caller.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct DecodeParms {
     /// `/K`, the coding by its sign: below 0 Group 4, 0 Group 3
     /// one-dimensional, above 0 Group 3 two-dimensional
     /// ([`Coding::from_k`]). Default 0.
     pub k: i64,
-    /// `/EndOfLine`: whether the coded data has end-of-line codes
+    /// `/EndOfLine`: whether the coded data must have end-of-line codes
     /// ([`Params::end_of_line`]). Default false.
     pub end_of_line: bool,
     /// `/EncodedByteAlign`: whether zero bits come before each coded row
     /// so that it starts on a byte ([`Align::RowStart`]). Default false.
     pub encoded_byte_align: bool,
-    /// `/Columns`: the pixels in a row. Default 1728.
-    pub columns: u32,
+    /// `/Columns`: the pixels in a row. Default 1728. A `/Columns` of 0
+    /// is a row of no pixels and is kept as that: a caller that reads it
+    /// as the image's own width puts that width here before a [`Params`]
+    /// is made.
+    pub columns: i64,
     /// `/Rows`: the rows, or 0 where their count isn't known. Default 0.
-    pub rows: u32,
+    pub rows: i64,
     /// `/EndOfBlock`: whether the coded data ends in its end-of-block
     /// pattern ([`Params::end_of_block`]). Default true.
     pub end_of_block: bool,
@@ -290,7 +300,7 @@ pub struct DecodeParms {
     pub black_is_1: bool,
     /// `/DamagedRowsBeforeError`: how many damaged rows a reader tolerates
     /// before it gives an error. Default 0.
-    pub damaged_rows_before_error: u32,
+    pub damaged_rows_before_error: i64,
 }
 
 impl Default for DecodeParms {
@@ -316,24 +326,39 @@ impl From<DecodeParms> for Params {
     /// ([`Coding::from_k`]), `/Rows` 0 as not known, `/EncodedByteAlign` as
     /// [`Align::RowStart`] and `/BlackIs1` as a [`Polarity`].
     /// `/DamagedRowsBeforeError` isn't of the data and isn't kept.
+    ///
+    /// A `/Columns` or `/Rows` outside a `u32` is settled here: one below
+    /// 0 is read as 0, so a row of no pixels and rows not known, and one
+    /// past `u32::MAX` is kept as `u32::MAX`, as [`Coding::from_k`] keeps
+    /// `/K`.
     fn from(parms: DecodeParms) -> Params {
         Params {
             coding: Coding::from_k(parms.k),
-            columns: parms.columns,
-            rows: if parms.rows == 0 {
-                None
-            } else {
-                Some(parms.rows)
+            columns: within_u32(parms.columns),
+            rows: match within_u32(parms.rows) {
+                0 => None,
+                rows => Some(rows),
             },
             polarity: Polarity::from_black_is_1(parms.black_is_1),
             end_of_line: parms.end_of_line,
             align: if parms.encoded_byte_align {
                 Align::RowStart
             } else {
-                Align::None
+                Align::Unaligned
             },
             end_of_block: parms.end_of_block,
         }
+    }
+}
+
+/// `value` as a `u32`: 0 below 0, and `u32::MAX` past it.
+const fn within_u32(value: i64) -> u32 {
+    if value < 0 {
+        0
+    } else if value > u32::MAX as i64 {
+        u32::MAX
+    } else {
+        value as u32
     }
 }
 
@@ -373,14 +398,15 @@ mod tests {
         let params = Params::new(Coding::Group3, 1728, Polarity::WhiteIs1);
         assert_eq!(params.rows, None);
         assert!(!params.end_of_line);
-        assert_eq!(params.align, Align::None);
+        assert_eq!(params.align, Align::Unaligned);
         assert!(params.end_of_block);
         assert_eq!(Params::from(parms), params);
         assert_eq!(params.decode_parms(), parms);
     }
 
     /// `/K` names the coding by its sign, and each flag, the width and the
-    /// row count become their field and nothing else;
+    /// row count become their field and nothing else, a width or a count
+    /// outside a `u32` kept at the end it is past;
     /// `/DamagedRowsBeforeError` changes nothing.
     #[test]
     fn decode_parms_make_the_params_they_say() {
@@ -399,7 +425,7 @@ mod tests {
         }
         type Key = fn(&mut DecodeParms);
         type Field = fn(&mut Params);
-        let keys: [(Key, Field); 8] = [
+        let keys: [(Key, Field); 19] = [
             (|d| d.end_of_line = true, |p| p.end_of_line = true),
             (
                 |d| d.encoded_byte_align = true,
@@ -409,8 +435,19 @@ mod tests {
             (|d| d.black_is_1 = true, |p| p.polarity = Polarity::BlackIs1),
             (|d| d.columns = 2550, |p| p.columns = 2550),
             (|d| d.rows = 1, |p| p.rows = Some(1)),
-            (|d| d.rows = u32::MAX, |p| p.rows = Some(u32::MAX)),
-            (|d| d.damaged_rows_before_error = u32::MAX, |_| {}),
+            (|d| d.rows = 0xffff_ffff, |p| p.rows = Some(u32::MAX)),
+            (|d| d.columns = 0, |p| p.columns = 0),
+            (|d| d.columns = -1, |p| p.columns = 0),
+            (|d| d.columns = i64::MIN, |p| p.columns = 0),
+            (|d| d.columns = 0xffff_ffff, |p| p.columns = u32::MAX),
+            (|d| d.columns = 0x1_0000_0000, |p| p.columns = u32::MAX),
+            (|d| d.columns = i64::MAX, |p| p.columns = u32::MAX),
+            (|d| d.rows = -1, |p| p.rows = None),
+            (|d| d.rows = i64::MIN, |p| p.rows = None),
+            (|d| d.rows = 0x1_0000_0000, |p| p.rows = Some(u32::MAX)),
+            (|d| d.rows = i64::MAX, |p| p.rows = Some(u32::MAX)),
+            (|d| d.damaged_rows_before_error = i64::MAX, |_| {}),
+            (|d| d.damaged_rows_before_error = -1, |_| {}),
         ];
         for (key, field) in keys {
             assert_eq!(Params::from(changed(base, key)), changed(default, field));
@@ -433,15 +470,15 @@ mod tests {
                             rows,
                             polarity: Polarity::from_black_is_1(flags & 1 != 0),
                             end_of_line: flags & 2 != 0,
-                            align: [Align::None, Align::RowStart][flags >> 2 & 1],
+                            align: [Align::Unaligned, Align::RowStart][flags >> 2 & 1],
                             end_of_block: flags & 8 != 0,
                         };
                         let parms = params.decode_parms();
                         assert_eq!(parms.k, params.coding.k());
                         assert_eq!(parms.end_of_line, params.end_of_line);
                         assert_eq!(parms.encoded_byte_align, params.align == Align::RowStart);
-                        assert_eq!(parms.columns, params.columns);
-                        assert_eq!(parms.rows, params.rows.unwrap_or(0));
+                        assert_eq!(parms.columns, i64::from(params.columns));
+                        assert_eq!(parms.rows, i64::from(params.rows.unwrap_or(0)));
                         assert_eq!(parms.end_of_block, params.end_of_block);
                         assert_eq!(parms.black_is_1, params.polarity == Polarity::BlackIs1);
                         assert_eq!(parms.damaged_rows_before_error, 0);
@@ -528,7 +565,7 @@ mod tests {
             let with = base.with_end_of_line(end_of_line);
             assert_eq!(with, changed(base, |p| p.end_of_line = end_of_line));
         }
-        for align in [Align::RowStart, Align::None] {
+        for align in [Align::RowStart, Align::Unaligned] {
             let with = base.with_align(align);
             assert_eq!(with, changed(base, |p| p.align = align));
         }
