@@ -1195,7 +1195,6 @@ dependencies = [
 name = "pdf-raster"
 version = "0.1.0-alpha.1"
 dependencies = [
- "parking_lot",
  "pdf-annots",
  "pdf-color",
  "pdf-content-streams",
@@ -1207,7 +1206,6 @@ dependencies = [
  "pdf-objects",
  "pdf-semantics",
  "pdf-structure",
- "pdfium-render",
  "thiserror",
  "tracing",
  "vello_cpu",
@@ -1306,6 +1304,7 @@ name = "pdfs"
 version = "0.1.0-alpha.1"
 dependencies = [
  "criterion",
+ "parking_lot",
  "pdf-annots",
  "pdf-color",
  "pdf-content-streams",
@@ -1322,6 +1321,7 @@ dependencies = [
  "pdf-semantics",
  "pdf-structure",
  "pdf-tokenizer",
+ "pdfium-render",
  "tempfile",
  "thiserror",
  "tracing",

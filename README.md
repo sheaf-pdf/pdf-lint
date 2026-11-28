@@ -51,7 +51,7 @@ See [crates/pdfs/README.md](crates/pdfs/README.md) for encryption, linearization
 
 | Crate | Role |
 |---|---|
-| **[pdfs](crates/pdfs)** | High-level facade for opening, reading text/fonts/metadata, decoding images, rasterizing pages/tiles, creating (with Standard 14 or embedded TrueType fonts), editing, encrypting, and linearizing PDFs; re-exports the library family below. |
+| **[pdfs](crates/pdfs)** | High-level facade for opening, reading text/fonts/metadata, decoding images, rasterizing pages/tiles, creating (with Standard 14 or embedded TrueType fonts), editing, encrypting, and linearizing PDFs, with the `RenderBackend` traits for swappable engines (pure-Rust `RustBackend`, optional dynamic `PdfiumBackend` behind the `pdfium` feature); re-exports the library family below. |
 | **[pdf-lint](crates/pdf-lint)** | PDF validator CLI and library built on the Arlington PDF Model and ISO 32000-2 checks, with byte-accurate spans and baseline/incremental filtering. |
 | **[pdf-arlington](crates/pdf-arlington)** | Embedded Arlington PDF Model TSV grammar and predicate evaluator over `pdf-objects`. |
 | **[pdf-tokenizer](crates/pdf-tokenizer)** | Lossless, zero-copy, `no_std` / zero-alloc PDF lexer supporting both ISO 32000-2 and PDFium lexical rules. |
@@ -67,7 +67,7 @@ See [crates/pdfs/README.md](crates/pdfs/README.md) for encryption, linearization
 | **[pdf-gfx](crates/pdf-gfx)** | PDF 2D geometry (`PageGeom`, `Matrix::onto`), bounded content-stream and Form XObject interpreter, position-independent text re-encoder (`encode`), spatial `TextPage` / search, and vector/text `Canvas` (with multiline `text_box`). |
 | **[pdf-annots](crates/pdf-annots)** | PDF annotations (`Annot`, `TypedAnnot`), ISO 32000-2 §12.5.5 `/AP` placement and Form XObject synthesis, `BuiltAnnot` / `AnnotMut` builders, reply threads, and zero-I/O page flattening (`plan_flatten`). |
 | **[pdf-forms](crates/pdf-forms)** | PDF interactive forms: the `/AcroForm` field tree (`Form`, `Field`) with inherited types, flags, values, and default appearances, and each field's widgets, under ISO 32000-2 or PDFium rules; a check box or radio button field's rules for what a press or a value turns on (`group`); and the appearance a text field's, a button's, or a choice field's widget without one shows, made as PDFium makes it (`appearance`). |
-| **[pdf-raster](crates/pdf-raster)** | Zero-I/O pure-Rust 2D PDF page, tile, Form XObject, annotation, and interactive form rasterizer, plus `RenderBackend` traits and optional dynamic `PdfiumBackend` (`pdfium` feature). |
+| **[pdf-raster](crates/pdf-raster)** | Zero-I/O pure-Rust 2D PDF page, tile, Form XObject, annotation, and interactive form rasterizer over `Resolve` + `Streams`: a page in, a `Pixmap` out. |
 | **[pdf-linearize](crates/pdf-linearize)** | Model-agnostic engine and `pdf-structure` adapter for writing and validating linearized ("Fast Web View", Annex F) PDFs and hint tables. |
 | **[pdf-fixtures](crates/pdf-fixtures)** | *Internal (unpublished).* Test PDF and TrueType program builders and `qpdf` oracle runner shared across workspace test suites. |
 | **[pdf-raster-oracle](crates/pdf-raster-oracle)** | *Internal (unpublished).* `0–100` visual/ISO conformance rubric, TSV drift baselines, and live PDFium (`chromium/8152`) test discovery and differential suites. |

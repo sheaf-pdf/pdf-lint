@@ -15,19 +15,39 @@ use pdf_raster::pdf_objects::pdf_tokenizer::Rules;
 use pdf_raster::pdf_objects::{Object, Resolve, Stream, Value, dict};
 use pdf_raster::pdf_semantics::Limits as SemLimits;
 use pdf_raster::pdf_semantics::pages::pages;
-use pdf_raster::pdfium::{Error as PdfiumError, LoadFailure};
 use pdf_raster::{
-    AntiAlias, BackendError, Draw, Parts, PixelFormat, Pixmap, Refusal, RenderBackend, RenderCache,
-    RenderOpts, RenderSource, Viewport, render_page_with,
+    AntiAlias, Draw, PixelFormat, Pixmap, RenderCache, RenderOpts, Viewport, render_page_with,
 };
 use pdf_raster_oracle::rubric::{
     CaseEvaluation, RgbaImage, RgbaImageExt, RubricProfile, compare_backends, evaluate_case,
     score_images,
 };
 use pdf_raster_oracle::{RenderOptions, require_pdfium, require_pdfium_backend};
-use pdf_structure::read::Recovery;
+use pdf_structure::read::{ByteSource, Recovery, Segments};
 use pdf_structure::{Options as OpenOptions, Reading};
+use pdfs::pdfium::{Error as PdfiumError, LoadFailure};
 use pdfs::prelude::{Document, Paint, Password, Protection, RustBackend};
+use pdfs::{BackendError, Refusal, RenderBackend, RenderedDoc};
+
+/// A backend's open of bytes in memory with one password or none, as most
+/// of these tests open a file.
+trait OpenBytes {
+    fn open_bytes(
+        &self,
+        bytes: Arc<[u8]>,
+        password: Option<&str>,
+    ) -> Result<Box<dyn RenderedDoc>, BackendError>;
+}
+
+impl<B: RenderBackend + ?Sized> OpenBytes for B {
+    fn open_bytes(
+        &self,
+        bytes: Arc<[u8]>,
+        password: Option<&str>,
+    ) -> Result<Box<dyn RenderedDoc>, BackendError> {
+        self.open(Arc::new(bytes), password.as_slice())
+    }
+}
 
 fn build_pdf_bytes(objects: Vec<(u32, Object)>) -> Vec<u8> {
     let bodies: Vec<(u32, FixtureBody)> = objects
@@ -1156,11 +1176,11 @@ fn pdfium_and_rust_backends_agree_across_pages_tiles_formats_custom_viewport_and
 
 /// A source that counts the bytes read of it.
 struct CountedSource {
-    parts: Parts,
+    parts: Segments,
     read: std::sync::atomic::AtomicUsize,
 }
 
-impl RenderSource for CountedSource {
+impl ByteSource for CountedSource {
     fn len(&self) -> usize {
         self.parts.len()
     }
@@ -1219,7 +1239,7 @@ fn pdfium_opens_a_source_in_parts_names_its_refusals_and_holds_one_lock() {
             from = to;
         }
         parts.push(Arc::from(&bytes[from..]));
-        Parts::new(parts)
+        Segments::new(parts)
     };
 
     // A source in parts opens and draws as the bytes joined do, in both engines.
@@ -1230,8 +1250,8 @@ fn pdfium_opens_a_source_in_parts_names_its_refusals_and_holds_one_lock() {
         vec![bytes.len() / 3, bytes.len() / 3 + 1],
         vec![bytes.len() - 9],
     ] {
-        let p_doc = pdfium.open_source(Arc::new(split(&at)), None).unwrap();
-        let r_doc = rust.open_source(Arc::new(split(&at)), None).unwrap();
+        let p_doc = pdfium.open(Arc::new(split(&at)), &[]).unwrap();
+        let r_doc = rust.open(Arc::new(split(&at)), &[]).unwrap();
         assert_eq!((p_doc.page_count(), r_doc.page_count()), (2, 2));
         for page in 0..2 {
             assert_eq!(
@@ -1256,8 +1276,8 @@ fn pdfium_opens_a_source_in_parts_names_its_refusals_and_holds_one_lock() {
         parts: split(&[bytes.len() / 2]),
         read: std::sync::atomic::AtomicUsize::new(0),
     });
-    let counted_dyn: Arc<dyn RenderSource> = counted.clone();
-    let p_doc = pdfium.open_source(counted_dyn, None).unwrap();
+    let counted_dyn: Arc<dyn ByteSource> = counted.clone();
+    let p_doc = pdfium.open(counted_dyn, &[]).unwrap();
     let _ = p_doc.render_page(0, &opts).unwrap();
     let read = counted.read.load(Ordering::SeqCst);
     assert!(
@@ -1272,10 +1292,8 @@ fn pdfium_opens_a_source_in_parts_names_its_refusals_and_holds_one_lock() {
             parts: split(&[bytes.len() / 2]),
             read: std::sync::atomic::AtomicUsize::new(0),
         });
-        let counted_dyn: Arc<dyn RenderSource> = counted.clone();
-        let doc = backend
-            .open_source_with_passwords(counted_dyn, &["one", "two"])
-            .unwrap();
+        let counted_dyn: Arc<dyn ByteSource> = counted.clone();
+        let doc = backend.open(counted_dyn, &["one", "two"]).unwrap();
         let _ = doc.render_page(0, &opts).unwrap();
         let read = counted.read.load(Ordering::SeqCst);
         assert!(
@@ -1292,22 +1310,22 @@ fn pdfium_opens_a_source_in_parts_names_its_refusals_and_holds_one_lock() {
     let pw = Password("viewer-pass").prepared().unwrap();
     locked.encrypt(&Protection::new(&pw)).unwrap();
     let locked: Arc<[u8]> = Arc::from(locked.to_bytes().unwrap());
-    let locked_source = || -> Arc<dyn RenderSource> {
-        Arc::new(Parts::new(vec![
+    let locked_source = || -> Arc<dyn ByteSource> {
+        Arc::new(Segments::new(vec![
             Arc::from(&locked[..locked.len() / 2]),
             Arc::from(&locked[locked.len() / 2..]),
         ]))
     };
     assert!(matches!(
-        pdfium.open_source(locked_source(), None),
+        pdfium.open(locked_source(), &[]),
         Err(BackendError::Locked)
     ));
     assert!(matches!(
-        pdfium.open_source(locked_source(), Some("wrong")),
+        pdfium.open(locked_source(), &["wrong"]),
         Err(BackendError::Locked)
     ));
     let opened = pdfium
-        .open_source_with_passwords(locked_source(), &["wrong", "viewer-pass"])
+        .open(locked_source(), &["wrong", "viewer-pass"])
         .unwrap();
     assert_eq!(opened.page_count(), 1);
     drop(opened);
@@ -1395,7 +1413,7 @@ fn pdfium_opens_a_source_in_parts_names_its_refusals_and_holds_one_lock() {
 
     // The lock: while a host holds it, no render of another thread's runs; the thread
     // that holds it renders under it; and a document dropped on another thread waits too.
-    let shared: Arc<dyn pdf_raster::RenderedDoc> = Arc::from(whole);
+    let shared: Arc<dyn RenderedDoc> = Arc::from(whole);
     let held = pdfium.lock();
     let under_lock = shared.render_page(0, &opts).unwrap().0;
     let done = Arc::new(AtomicBool::new(false));
@@ -1468,7 +1486,7 @@ impl FlakySource {
     }
 }
 
-impl RenderSource for FlakySource {
+impl ByteSource for FlakySource {
     fn len(&self) -> usize {
         self.bytes.len()
     }
@@ -1525,14 +1543,14 @@ fn pdfium_and_rust_backends_say_a_source_that_fails_is_the_sources_trouble() {
     // source's own words in the message, where PDFium itself says a format error.
     for backend in [&pdfium as &dyn RenderBackend, &rust] {
         let err = backend
-            .open_source(FlakySource::over(&bytes, true, false), None)
+            .open(FlakySource::over(&bytes, true, false), &[])
             .err()
             .unwrap();
         assert_eq!(err.refusal(), Some(Refusal::Source), "{}", backend.name());
         assert!(err.to_string().contains("the disk went away"), "{err}");
     }
     let err = pdfium
-        .open_source(FlakySource::over(&bytes, true, false), None)
+        .open(FlakySource::over(&bytes, true, false), &[])
         .err()
         .unwrap();
     let BackendError::Refused { error, .. } = &err else {
@@ -1549,7 +1567,7 @@ fn pdfium_and_rust_backends_say_a_source_that_fails_is_the_sources_trouble() {
     // A source that reads for the open and fails after: a page not yet read is an
     // error from both engines, never a blank page returned as drawn.
     let source = FlakySource::over(&bytes, false, false);
-    let p_doc = pdfium.open_source(source.clone(), None).unwrap();
+    let p_doc = pdfium.open(source.clone(), &[]).unwrap();
     assert_eq!(
         p_doc.render_page(3, &opts).unwrap().0.pixel_rgba8(36, 36),
         blue
@@ -1582,7 +1600,7 @@ fn pdfium_and_rust_backends_say_a_source_that_fails_is_the_sources_trouble() {
     drop(p_doc);
 
     let source = FlakySource::over(&bytes, false, false);
-    let r_doc = rust.open_source(source.clone(), None).unwrap();
+    let r_doc = rust.open(source.clone(), &[]).unwrap();
     source.go(true);
     let err = r_doc.render_page(20, &opts).err().unwrap();
     assert!(
@@ -1603,7 +1621,7 @@ fn pdfium_and_rust_backends_say_a_source_that_fails_is_the_sources_trouble() {
     // A source that panics in a read under PDFium is a read that failed, not an
     // unwind through PDFium's callback (which aborts the process).
     let source = FlakySource::over(&bytes, false, true);
-    let p_doc = pdfium.open_source(source.clone(), None).unwrap();
+    let p_doc = pdfium.open(source.clone(), &[]).unwrap();
     source.go(true);
     assert_eq!(
         unread(p_doc.render_page(20, &opts).err().unwrap()),
@@ -1625,7 +1643,7 @@ fn pdfium_document_kept_in_a_thread_local_closes_as_its_thread_ends() {
     use std::cell::RefCell;
 
     thread_local! {
-        static CACHE: RefCell<Vec<Box<dyn pdf_raster::RenderedDoc>>> =
+        static CACHE: RefCell<Vec<Box<dyn RenderedDoc>>> =
             const { RefCell::new(Vec::new()) };
     }
     let pdfium = require_pdfium_backend();
@@ -1639,9 +1657,9 @@ fn pdfium_document_kept_in_a_thread_local_closes_as_its_thread_ends() {
             CACHE.with(|cache| assert!(cache.borrow().is_empty()));
             let doc = pdfium.open_bytes(bytes, None).unwrap();
             assert_eq!(doc.page_count(), 2);
-            let source: Arc<dyn RenderSource> =
-                Arc::new(Parts::new(vec![Arc::from(padded_pages(1))]));
-            let from_source = pdfium.open_source(source, None).unwrap();
+            let source: Arc<dyn ByteSource> =
+                Arc::new(Segments::new(vec![Arc::from(padded_pages(1))]));
+            let from_source = pdfium.open(source, &[]).unwrap();
             CACHE.with(|cache| cache.borrow_mut().extend([doc, from_source]));
         })
     };
@@ -1650,4 +1668,119 @@ fn pdfium_document_kept_in_a_thread_local_closes_as_its_thread_ends() {
     let doc = pdfium.open_bytes(bytes, None).unwrap();
     let drawn = doc.render_page(0, &RenderOpts::dpi(72.0)).unwrap().0;
     assert_eq!(drawn.pixel_rgba8(36, 36), Some([20, 120, 220, 255]));
+}
+
+#[test]
+#[ignore = "requires libpdfium (run via `just test-pdfium`)"]
+fn pdfium_backend_trait_covers_dpi_premul_transparent_bg_crop_rotate_tile_overhang_and_limits() {
+    use pdf_raster::{Error, LimitKind};
+
+    let backend = require_pdfium_backend();
+
+    // Page with `/CropBox [20 10 120 90]` (`100 × 80` cropped view), `/Rotate 90` (-> `80 × 100`),
+    // and a semi-transparent (`0.5 ca`) red square filling the cropped view!
+    let content = b"/GS1 gs 0.8 0 0 rg 20 10 100 80 re f\n";
+    let pdf = build_pdf_bytes(vec![
+        (
+            1,
+            Object::from(
+                dict! { "Type" => Object::name("Catalog"), "Pages" => Object::reference(2) },
+            ),
+        ),
+        (
+            2,
+            Object::from(dict! {
+                "Type" => Object::name("Pages"),
+                "Kids" => vec![Object::reference(3)],
+                "Count" => 1,
+                "MediaBox" => vec![Object::from(0), Object::from(0), Object::from(200), Object::from(200)],
+            }),
+        ),
+        (
+            3,
+            Object::from(dict! {
+                "Type" => Object::name("Page"),
+                "Parent" => Object::reference(2),
+                "CropBox" => vec![Object::from(20), Object::from(10), Object::from(120), Object::from(90)],
+                "Rotate" => 90,
+                "Resources" => dict! {
+                    "ExtGState" => dict! { "GS1" => dict! { "ca" => 0.5019608 } },
+                },
+                "Contents" => Object::reference(4),
+            }),
+        ),
+        (4, Object::from(Stream::new(dict! {}, content.to_vec()))),
+    ]);
+
+    let doc: Arc<dyn RenderedDoc> = Arc::from(backend.open(Arc::new(pdf), &[]).unwrap());
+    assert_eq!(doc.page_count(), 1);
+    assert!(matches!(
+        doc.render_page(3, &RenderOpts::default()),
+        Err(BackendError::PageOutOfBounds {
+            page_index: 3,
+            page_count: 1
+        })
+    ));
+
+    // 1. `Viewport::Dpi(72.0)` with `/Rotate 90` + `/CropBox 100×80` -> `80 × 100`!
+    //    Test both `Rgba8Premul` and `Bgra8` over `background: None` (single unpremultiplication!).
+    let mut dpi_premul = RenderOpts::with_viewport(Viewport::Dpi {
+        dpi: 72.0,
+        rotation: Rotation::R0,
+    });
+    dpi_premul.background = None;
+    dpi_premul.format = PixelFormat::Rgba8Premul;
+    let (p_premul, sum_pdfium) = doc.render_page(0, &dpi_premul).unwrap();
+    assert!(!sum_pdfium.reported);
+    assert_eq!((p_premul.width(), p_premul.height()), (80, 100));
+    let raw_premul_idx = (50 * 80 + 40) * 4;
+    let raw_premul = &p_premul.as_bytes()[raw_premul_idx..raw_premul_idx + 4];
+    assert!(
+        (i16::from(raw_premul[0]) - 102).abs() <= 3 && raw_premul[3] == 128,
+        "expected premultiplied [~102, 0, 0, 128], got {raw_premul:?}"
+    );
+
+    let mut dpi_bgra = dpi_premul.clone();
+    dpi_bgra.format = PixelFormat::Bgra8;
+    let (p_bgra, _) = doc.render_page(0, &dpi_bgra).unwrap();
+    let straight_from_bgra = p_bgra.pixel_rgba8(40, 50).unwrap();
+    assert!(
+        (i16::from(straight_from_bgra[0]) - 204).abs() <= 3 && straight_from_bgra[3] == 128,
+        "expected straight [~204, 0, 0, 128] (no double unpremul!), got {straight_from_bgra:?}"
+    );
+
+    // 2. Limit errors (`LimitKind::Pixels`) enforced upfront before PDFium allocation!
+    let mut capped = dpi_bgra.clone();
+    capped.limits.max_pixels = 1_000;
+    assert!(matches!(
+        doc.render_page(0, &capped),
+        Err(BackendError::Raster(Error::Limit(LimitKind::Pixels)))
+    ));
+
+    // 3. `Viewport::Tile` overhang with extra rotation (`R90`) and non-white background
+    //    (`Some([10, 20, 30, 255])`): overhang pixels outside page must equal `[10, 20, 30, 255]`!
+    let mut overhang_tile = RenderOpts::with_viewport(Viewport::Tile {
+        page_width: 100,
+        page_height: 80,
+        x: 70,
+        y: 50,
+        w: 50,
+        h: 50,
+        rotation: Rotation::R90,
+    });
+    overhang_tile.background = Some([10, 20, 30, 255]);
+    let (tile_pix, _) = doc.render_page(0, &overhang_tile).unwrap();
+    assert_eq!(tile_pix.pixel_rgba8(48, 48), Some([10, 20, 30, 255]));
+
+    // 4. Concurrent renders of the SAME `Arc<dyn RenderedDoc>` across 4 OS threads!
+    let handles: Vec<_> = (0..4)
+        .map(|_| {
+            let shared = doc.clone();
+            let opts = dpi_bgra.clone();
+            std::thread::spawn(move || shared.render_page(0, &opts).unwrap().0)
+        })
+        .collect();
+    for h in handles {
+        assert_eq!(h.join().unwrap(), p_bgra);
+    }
 }

@@ -11,11 +11,11 @@ use std::io::{Cursor, Read, Seek};
 use std::ops::{BitOr, BitOrAssign};
 use std::path::{Path, PathBuf};
 
-use pdf_raster::pdfium::pdfium_render::prelude::{
+use pdfs::pdfium::pdfium_render::prelude::{
     PdfBitmap, PdfBitmapFormat, PdfColor, PdfMatrix, PdfPageIndex, PdfPageRenderRotation,
     PdfRenderConfig, Pdfium as RawPdfium, Pixels,
 };
-use pdf_raster::{PdfiumBackend, pdfium};
+use pdfs::pdfium::{self, PdfiumBackend};
 
 pub mod rubric;
 
@@ -27,7 +27,7 @@ pub const PINNED_CHROMIUM_BUILD: u32 = 8152;
 /// Errors returned by [`Pdfium`] oracle helpers.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    /// Underlying [`pdf_raster::pdfium::Error`].
+    /// Underlying [`pdfs::pdfium::Error`].
     #[error(transparent)]
     Pdfium(#[from] pdfium::Error),
     /// Underlying `pdfium-render` error during custom oracle rendering.

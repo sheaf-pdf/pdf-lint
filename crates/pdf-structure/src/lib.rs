@@ -67,7 +67,8 @@ pub use pdf_objects;
 #[cfg(any(unix, windows))]
 pub use read::FileBytes;
 pub use read::{
-    ByteSource, Error, Fault, Identity, Limits, Options, Prefix, Reading, SourceId, WithReading,
+    ByteSource, Error, Fault, Identity, Limits, Options, Prefix, Reading, Segments, SourceId,
+    WithReading,
 };
 pub use source::{
     DataExtent, Document, Encryption, Facts, Origin, Record, Revision, RevisionEnd, Source,

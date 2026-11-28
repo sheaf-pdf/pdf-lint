@@ -71,10 +71,10 @@ fmt:
 # reading's programs, and pdf-forms with what draws a value in a fallback
 # font (`embed`), alone and with `text-layout`, without them; then pdf-color,
 # pdf-images and pdf-raster across their default, stripped and optional
-# features (`icc`, `pdfium`, `simd`, `zlib-rs`, `tracing`); then
+# features (`icc`, `simd`, `zlib-rs`, `tracing`); then
 # pdf-structure with its spans (`tracing`), which nothing else
 # turns on; then pdfs as a user gets it, with no feature at all, with
-# `images`, `raster` or `embed` alone, and with every feature it forwards,
+# `images`, `raster`, `embed` or `pdfium` alone, and with every feature it has,
 # which nothing else turns on all at once.
 clippy:
     cargo clippy --locked --workspace --all-targets -- -D warnings
@@ -116,14 +116,14 @@ clippy:
     cargo clippy --locked -p pdf-raster --no-default-features --all-targets -- -D warnings
     cargo clippy --locked -p pdf-raster --no-default-features --features programs --all-targets -- -D warnings
     cargo clippy --locked -p pdf-raster --no-default-features --features text-layout --all-targets -- -D warnings
-    cargo clippy --locked -p pdf-raster --no-default-features --features pdfium --all-targets -- -D warnings
-    cargo clippy --locked -p pdf-raster --features pdfium,predefined-cmaps,simd,zlib-rs,tracing --all-targets -- -D warnings
+    cargo clippy --locked -p pdf-raster --features predefined-cmaps,simd,zlib-rs,tracing --all-targets -- -D warnings
     cargo clippy --locked -p pdf-structure --features tracing --all-targets -- -D warnings
     cargo clippy --locked -p pdfs --all-targets -- -D warnings
     cargo clippy --locked -p pdfs --no-default-features --all-targets -- -D warnings
     cargo clippy --locked -p pdfs --no-default-features --features images --all-targets -- -D warnings
     cargo clippy --locked -p pdfs --no-default-features --features raster --all-targets -- -D warnings
     cargo clippy --locked -p pdfs --no-default-features --features embed --all-targets -- -D warnings
+    cargo clippy --locked -p pdfs --no-default-features --features pdfium --all-targets -- -D warnings
     cargo clippy --locked -p pdfs --features pdfium,image-ends,predefined-cmaps,simd,tracing,insecure-test-writer --all-targets -- -D warnings
 
 # Workspace unit and integration tests through cargo-nextest (no doctests;
@@ -217,9 +217,8 @@ test:
     cargo test --locked -p pdf-raster --no-default-features --doc
     cargo nextest run --locked -p pdf-raster --no-default-features --features programs
     cargo nextest run --locked -p pdf-raster --no-default-features --features text-layout
-    cargo nextest run --locked -p pdf-raster --no-default-features --features pdfium
-    cargo nextest run --locked -p pdf-raster --features pdfium,predefined-cmaps,simd,zlib-rs,tracing
-    cargo test --locked -p pdf-raster --features pdfium,predefined-cmaps,simd,zlib-rs,tracing --doc
+    cargo nextest run --locked -p pdf-raster --features predefined-cmaps,simd,zlib-rs,tracing
+    cargo test --locked -p pdf-raster --features predefined-cmaps,simd,zlib-rs,tracing --doc
     cargo nextest run --locked -p pdf-structure --features tracing
     cargo test --locked -p pdf-structure --features tracing --doc
     cargo nextest run --locked -p pdfs
@@ -231,6 +230,7 @@ test:
     cargo nextest run --locked -p pdfs --no-default-features --features raster
     cargo test --locked -p pdfs --no-default-features --features raster --doc
     cargo nextest run --locked -p pdfs --no-default-features --features embed
+    cargo nextest run --locked -p pdfs --no-default-features --features pdfium
     cargo nextest run --locked -p pdfs --features pdfium,image-ends,predefined-cmaps,simd,tracing
     cargo test --locked -p pdfs --features pdfium,image-ends,predefined-cmaps,simd,tracing --doc
 
@@ -337,8 +337,6 @@ test-pdfium:
     fi
     env -u GH_TOKEN -u GITHUB_TOKEN python3 -I -B oracle/cmyk_lut.py check "$lib"
     env -u GH_TOKEN -u GITHUB_TOKEN PDF_RASTER_PDFIUM="$lib" cargo nextest run --locked \
-        --run-ignored only -E 'test(pdfium)' -p pdf-raster --features pdfium
-    env -u GH_TOKEN -u GITHUB_TOKEN PDF_RASTER_PDFIUM="$lib" cargo nextest run --locked \
         --run-ignored only -E 'test(pdfium)' -p pdf-raster-oracle
 
 # Write the crates' PDFium cases anew from their generators, and their
@@ -379,8 +377,8 @@ fuzzing:
 # pdf-forms with no feature, and with what draws a value in a fallback font,
 # alone and with `text-layout`, then pdf-images and pdf-raster with and
 # without their defaults, then pdfs as it's published, with no feature, with
-# `images`, `raster` or `embed` alone, which a link to what only a feature has
-# would fail.
+# `images`, `raster`, `embed` or `pdfium` alone, which a link to what only a
+# feature has would fail.
 doc:
     RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --no-deps --all-features
     RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --no-deps
@@ -401,12 +399,12 @@ doc:
     RUSTDOCFLAGS="-D warnings" cargo doc --locked -p pdf-forms --no-deps --no-default-features --features embed,text-layout
     RUSTDOCFLAGS="-D warnings" cargo doc --locked -p pdf-raster --no-deps
     RUSTDOCFLAGS="-D warnings" cargo doc --locked -p pdf-raster --no-deps --no-default-features
-    RUSTDOCFLAGS="-D warnings" cargo doc --locked -p pdf-raster --no-deps --no-default-features --features pdfium
     RUSTDOCFLAGS="-D warnings" cargo doc --locked -p pdfs --no-deps
     RUSTDOCFLAGS="-D warnings" cargo doc --locked -p pdfs --no-deps --no-default-features
     RUSTDOCFLAGS="-D warnings" cargo doc --locked -p pdfs --no-deps --no-default-features --features images
     RUSTDOCFLAGS="-D warnings" cargo doc --locked -p pdfs --no-deps --no-default-features --features raster
     RUSTDOCFLAGS="-D warnings" cargo doc --locked -p pdfs --no-deps --no-default-features --features embed
+    RUSTDOCFLAGS="-D warnings" cargo doc --locked -p pdfs --no-deps --no-default-features --features pdfium
 
 # Build this platform's release archive in dist/, and check it runs as
 # it's unpacked, as the release workflow does each
@@ -868,15 +866,15 @@ forms-cmaps-msrv:
     cargo +{{ forms_msrv }} test --locked -p pdf-forms --features predefined-cmaps --doc
 
 # Test pdf-raster on its oldest supported Rust, as it's published, with no
-# feature, and with its PDFium adapter, SIMD, zlib-rs, and numeric spans
-# (`tracing`), which must be installed.
+# feature, and with SIMD, zlib-rs, and numeric spans (`tracing`), which must
+# be installed.
 raster-msrv:
     cargo +{{ raster_msrv }} nextest run --locked -p pdf-raster
     cargo +{{ raster_msrv }} test --locked -p pdf-raster --doc
     cargo +{{ raster_msrv }} nextest run --locked -p pdf-raster --no-default-features
     cargo +{{ raster_msrv }} test --locked -p pdf-raster --no-default-features --doc
-    cargo +{{ raster_msrv }} nextest run --locked -p pdf-raster --features pdfium,simd,zlib-rs,tracing
-    cargo +{{ raster_msrv }} test --locked -p pdf-raster --features pdfium,simd,zlib-rs,tracing --doc
+    cargo +{{ raster_msrv }} nextest run --locked -p pdf-raster --features simd,zlib-rs,tracing
+    cargo +{{ raster_msrv }} test --locked -p pdf-raster --features simd,zlib-rs,tracing --doc
 
 # Test pdf-raster with `predefined-cmaps` on that feature's oldest Rust, which
 # must be installed.

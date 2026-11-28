@@ -3,13 +3,13 @@
 //!
 //! Includes `pdfs`'s primary entry points (`Pdf`, `Document`, `Page`, `Options`,
 //! `Limits`, `open`, `from_bytes`, `standard_font`, `EmbeddedFont` with `embed`,
-//! `RustBackend` with `raster`, and `PdfiumBackend` with `pdfium`) alongside
+//! `RenderBackend` / `RenderedDoc` / `BackendError` / `Refusal` / `RustBackend`
+//! with `raster`, and `PdfiumBackend` with `pdfium`) alongside
 //! frequently used types from the re-exported crate family (`Rect`, `Std14`,
 //! `Color`, `Paint`, `Password`, `Protection`, `Permissions`, `Encryption`,
 //! `Object`, `Dict`, `ImageDrawn`, `ImageOf`, `RawImage` / `RgbaImage` with
 //! `images`, `Pixmap` / `RenderOpts` / `RenderSummary` / `Renderer` / `Viewport`
-//! / `RenderBackend` / `RenderedDoc` / `RenderSource` / `Parts` / `Refusal` with
-//! `raster`, etc.) and annotation builder
+//! with `raster`, `ByteSource` / `Segments`, etc.) and annotation builder
 //! types (`BuiltAnnot`, `RedactMark`, `DefaultAppearance`, `Quadding`,
 //! `QuadPoints`, `PaintStyle`).
 
@@ -17,10 +17,10 @@
 pub use crate::EmbeddedFont;
 #[cfg(feature = "pdfium")]
 pub use crate::PdfiumBackend;
-#[cfg(feature = "raster")]
-pub use crate::RustBackend;
 #[cfg(any(unix, windows))]
 pub use crate::open;
+#[cfg(feature = "raster")]
+pub use crate::{BackendError, Refusal, RenderBackend, RenderedDoc, RustBackend};
 pub use crate::{
     Content, Document, Error, Limits, NamedFont, Options, Page, Pages, Pdf, Rect, from_bytes,
     standard_font,
@@ -48,10 +48,7 @@ pub use pdf_objects::pdf_tokenizer::Rules;
 pub use pdf_objects::version::Version;
 pub use pdf_objects::{Dict, Object, ObjectId, Why};
 #[cfg(feature = "raster")]
-pub use pdf_raster::{
-    BackendError, Parts, PixelFormat, Pixmap, Refusal, RenderBackend, RenderOpts, RenderSummary,
-    RenderedDoc, Renderer, Viewport,
-};
+pub use pdf_raster::{PixelFormat, Pixmap, RenderOpts, RenderSummary, Renderer, Viewport};
 pub use pdf_semantics::action::{Action, OpenAction};
 pub use pdf_semantics::dest::{Dest, DestFit, DestTable, ResolvedDest};
 pub use pdf_semantics::files::{AfRelationship, EmbeddedFile, FileSpec, NewEmbeddedFile};
@@ -65,3 +62,4 @@ pub use pdf_semantics::viewer::{
 };
 pub use pdf_semantics::xmp::{Claims, Metadata};
 pub use pdf_structure::Encryption;
+pub use pdf_structure::read::{ByteSource, Segments};

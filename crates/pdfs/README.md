@@ -183,7 +183,7 @@ With the default `raster` and `images` features, `Page::render_pixmap` (or `Page
 
     // Or drive rendering through the object-safe `RenderBackend` trait:
     let backend: &dyn RenderBackend = &RustBackend::new();
-    let rendered = backend.open_bytes(Arc::from(bytes), None).unwrap();
+    let rendered = backend.open(Arc::new(bytes), &[]).unwrap();
     assert_eq!(rendered.page_count(), 1);
 }
 ```
@@ -219,7 +219,7 @@ Every high-level method on `Pdf`, `Page`, and `Document` is also available as a 
 ## Cargo Features
 
 - **`images`** *(default)* — Enable `pdfs::images` (`pdf-images`) and `Page::decode_image` / `Page::decode_image_raw`.
-- **`raster`** *(default; implies `images`)* — Enable `pdfs::raster` (`pdf-raster`), `Page::render` / `Page::render_pixmap`, `RenderedDoc` on `Pdf`, and `RustBackend`. `RustBackend` opens one buffer (`open_bytes`) or, with no copy of the whole, a source read by position or several shared buffers (`open_source`, `RenderSource`, `Parts`), and a failed open is `BackendError::Locked`, `BackendError::Refused` (with why, and converting back to the reader's own `Error`) or the reader's own error. A host's `ByteSource` is given to a backend as `AsRenderSource`.
+- **`raster`** *(default; implies `images`)* — Enable `pdfs::raster` (`pdf-raster`), `Page::render` / `Page::render_pixmap`, `RenderedDoc` on `Pdf`, and `RustBackend`. Also the document-level rendering traits, `RenderBackend` and `RenderedDoc`, with `BackendError` and `Refusal`. A backend has one open, `RenderBackend::open(source, passwords)`: `source` is the reader's own `ByteSource` behind an `Arc` (bytes in memory, a file read by position, several shared buffers as `Segments`, or a host's own), read where it is with no copy of the whole, so one source serves `from_bytes` and every engine. A failed open is `BackendError::Locked`, `BackendError::Refused` (with why, and converting back to the reader's own `Error`) or the engine's own error.
 - **`programs`** *(default)* — Parse embedded font programs via `skrifa` for glyph bounding boxes, heights, and fallback character mappings.
 - **`text-layout`** *(default)* — Enable `Page::text_page`, `Page::search`, `unicode-bidi` RTL reordering, selection quads, and multiline `Canvas::text_box` layout via `pdf-gfx/text-layout`.
 - **`clock`** *(default)* — Enable `Date::now` and `Date::from_unix` in `pdf-semantics`.
@@ -228,7 +228,7 @@ Every high-level method on `Pdf`, `Page`, and `Document` is also available as a 
 - **`image-ends`** — Find inline DCT (JPEG) and CCITTFax image boundaries by decoding image data, matching PDFium.
 - **`predefined-cmaps`** — Bundle Adobe predefined CJK CMaps (via `hayro-cmap`) for CJK fonts without `/ToUnicode`.
 - **`simd`** — Enable runtime SIMD dispatch in `pdf-content-streams`, `pdf-images`, and `pdf-raster`.
-- **`pdfium`** *(implies `raster`)* — Enable `pdfs::PdfiumBackend` (`pdfs::raster::pdfium::PdfiumBackend`), a `#![forbid(unsafe_code)]` dynamic-library `RenderBackend` adapter over `pdfium-render` (`=0.9.6`, `thread_safe`, `pdfium_8125` ABI, verified against `chromium/8152`). `libpdfium` is not bundled: `PdfiumBackend::bind_to_library` loads an explicit path, while `PdfiumBackend::from_env` checks `$PDF_RASTER_PDFIUM`, `$PDFIUM_LIB_DIR`, and the system dynamic loader.
+- **`pdfium`** *(implies `raster`)* — Enable `pdfs::pdfium` and `pdfs::PdfiumBackend`, a `#![forbid(unsafe_code)]` dynamic-library `RenderBackend` adapter over `pdfium-render` (`=0.9.6`, `thread_safe`, `pdfium_8125` ABI, verified against `chromium/8152`, re-exported as `pdfs::pdfium::pdfium_render`). `libpdfium` is not bundled: `PdfiumBackend::bind_to_library` loads an explicit path, while `PdfiumBackend::from_env` checks `$PDF_RASTER_PDFIUM`, `$PDFIUM_LIB_DIR`, and the system dynamic loader. PDFium isn't thread-safe, so the adapter holds one fair, process-wide lock across each of its operations (an open, a page's geometry, a render, a document's drop): a `RenderedDoc` it opens is safe to use from any thread, and PDFium's part of each render runs one at a time (the pixel buffer is made and finished outside the lock). A host that calls PDFium itself through `PdfiumBackend::pdfium()` holds the same lock around those calls (`PdfiumBackend::lock`), and a thread that holds it takes it again. PDFium reads the file itself, through its custom file access over the `ByteSource`: a read the source fails is told as the source's trouble (`Refusal::Source` at open, `pdfium::Error::Source` after), never as a damaged file or a page drawn without the bytes.
 - **`tracing`** — Emit `debug`-level `tracing` spans (numeric metadata only) around major read/write operations.
 - **`insecure-test-writer`** — Deterministic seeded encryption keys/IVs for reproducible tests and fuzzing only (**never** enable in production builds).
 

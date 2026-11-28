@@ -98,8 +98,8 @@
 //! - **`image-ends`**, **`predefined-cmaps`**, **`simd`**, and **`pdfium`**: decode
 //!   inline DCT/CCITTFax images to find their end, bundle Adobe predefined CJK
 //!   CMaps, enable runtime CPU SIMD in `pdf-content-streams`, `pdf-images`, and
-//!   `pdf-raster`, and enable `PdfiumBackend` (a thin `RenderBackend` adapter
-//!   over `pdfium-render` `=0.9.6`).
+//!   `pdf-raster`, and enable the `pdfium` module's `PdfiumBackend` (a thin
+//!   `RenderBackend` adapter over `pdfium-render` `=0.9.6`).
 //! - **`tracing`**: emit `debug`-level `tracing` spans (numeric counts and
 //!   lengths only, never file content).
 //! - **`insecure-test-writer`**: deterministic seeded encryption keys and IVs
@@ -133,7 +133,7 @@
 //! ```
 
 #[cfg(feature = "raster")]
-pub use backend::{AsRenderSource, RustBackend};
+pub use backend::{BackendError, Refusal, RenderBackend, RenderedDoc, RustBackend};
 pub use build::standard_font;
 pub use document::Document;
 #[cfg(feature = "embed")]
@@ -147,7 +147,7 @@ pub use page::{Content, NamedFont};
 pub use pdf::{Page, Pages, PagesIter, Pdf};
 pub use pdf_gfx::Rect;
 #[cfg(feature = "pdfium")]
-pub use pdf_raster::PdfiumBackend;
+pub use pdfium::PdfiumBackend;
 
 #[cfg(feature = "raster")]
 mod backend;
@@ -164,6 +164,8 @@ mod limits;
 mod open;
 pub mod page;
 mod pdf;
+#[cfg(feature = "pdfium")]
+pub mod pdfium;
 mod phases;
 pub mod prelude;
 
@@ -492,14 +494,14 @@ mod tests {
         assert_eq!(pix.pixel_rgba8(2, 2), Some([255, 255, 255, 255]));
         assert!(sum.reported && sum.gfx.segments >= 1 && sum.images_drawn == 1);
 
-        // `RustBackend::open_bytes_with_passwords` tries multiple candidate passwords in one open:
+        // `RustBackend::open` tries multiple candidate passwords in one open:
         let mut enc_doc = Document::new();
         enc_doc.add_page(Rect::new(0.0, 0.0, 40.0, 40.0));
         let pw = Password("correct-pass").prepared().unwrap();
         enc_doc.encrypt(&Protection::new(&pw)).unwrap();
         let enc_bytes: Arc<[u8]> = Arc::from(enc_doc.to_bytes().unwrap());
         let unlocked_doc = RustBackend::new()
-            .open_bytes_with_passwords(enc_bytes, &["wrong-1", "correct-pass"])
+            .open(Arc::new(enc_bytes), &["wrong-1", "correct-pass"])
             .unwrap();
         assert_eq!(unlocked_doc.page_count(), 1);
 
@@ -549,7 +551,7 @@ mod tests {
             .unwrap();
         let iso_backend_px = RustBackend::new()
             .with_options(iso_open)
-            .open_bytes(Arc::from(cmyk_bytes), None)
+            .open(Arc::new(cmyk_bytes), &[])
             .unwrap()
             .render_page(0, &cmyk_vp)
             .unwrap()
@@ -565,9 +567,7 @@ mod tests {
         tight_open.limits.raster.max_pixels = 5_000;
         let tight_pdf = tight_open.from_bytes(&bytes[..]).unwrap();
         let backend = RustBackend::new().with_options(tight_open);
-        let rendered_doc = backend
-            .open_bytes(Arc::from(bytes.as_slice()), None)
-            .unwrap();
+        let rendered_doc = backend.open(Arc::new(bytes.clone()), &[]).unwrap();
         assert_eq!(rendered_doc.page_count(), 1);
         // Customizing one field on `opts.limits` must NOT drop `Pdf`'s `max_pixels = 5_000` cap
         // on EITHER `Page::render` OR `RustBackend`!
@@ -597,7 +597,7 @@ mod tests {
         // from the engine's own failure and from a refusal alike:
         let wrapped = BackendError::custom(Error::NoCatalog);
         assert!(matches!(Error::from(wrapped), Error::NoCatalog));
-        let refused = BackendError::refused(crate::pdf_raster::Refusal::Format, Error::NoCatalog);
+        let refused = BackendError::refused(Refusal::Format, Error::NoCatalog);
         assert!(matches!(Error::from(refused), Error::NoCatalog));
     }
 

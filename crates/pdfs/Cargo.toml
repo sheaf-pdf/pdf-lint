@@ -48,6 +48,12 @@ pdf-raster = { workspace = true, features = ["zlib-rs"], optional = true }
 # A pdf-structure document linearized and a file's linearization checked
 # (`family`), and pdf-filters' zlib-rs through it.
 pdf-linearize = { workspace = true, features = ["family", "zlib-rs"] }
+# The PDFium adapter's (`pdfium` feature): `pdfium-render` pinned exactly and
+# its `pdfium_8125` bindings named, so that a patch upgrade can't move the
+# symbols it binds past the pinned PDFium build; and the fair, re-entrant
+# lock the adapter holds over PDFium.
+parking_lot = { version = "0.12", optional = true }
+pdfium-render = { version = "=0.9.6", default-features = false, features = ["thread_safe", "pdfium_8125"], optional = true }
 thiserror = "2"
 # The spans of the `tracing` feature: without its default features, so
 # without the proc macros of `attributes`; `std`, for its spans' guards.
@@ -105,9 +111,11 @@ predefined-cmaps = [
 # Runtime CPU SIMD dispatch in `pdf-content-streams`, `pdf-images`, and
 # `pdf-raster`.
 simd = ["pdf-content-streams/simd", "pdf-images?/simd", "pdf-raster?/simd"]
-# Optional thin dynamic-library `RenderBackend` adapter (`pdfs::PdfiumBackend`)
-# over `pdfium-render` (`=0.9.6`, `thread_safe`).
-pdfium = ["raster", "pdf-raster/pdfium"]
+# Optional thin dynamic-library `RenderBackend` adapter (`pdfs::pdfium`,
+# `pdfs::PdfiumBackend`) over `pdfium-render` (`=0.9.6`, `thread_safe`,
+# runtime dynamic binding), with `parking_lot` for the adapter's one fair
+# lock over PDFium.
+pdfium = ["raster", "dep:pdfium-render", "dep:parking_lot"]
 # The spans of every crate of the family that has them, through `tracing`.
 # Off by default; without it, none is compiled.
 tracing = [

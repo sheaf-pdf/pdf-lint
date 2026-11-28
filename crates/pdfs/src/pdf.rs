@@ -86,7 +86,7 @@ impl<S: ByteSource> Pdf<S> {
     }
 
     /// Attaches a shared [`FontFallback`](pdf_raster::FontFallback) provider
-    /// (`raster` feature) used by [`Page::render`] and [`pdf_raster::RenderedDoc`].
+    /// (`raster` feature) used by [`Page::render`] and [`crate::RenderedDoc`].
     #[cfg(feature = "raster")]
     #[must_use]
     pub fn with_font_fallback(
@@ -1418,11 +1418,11 @@ impl<S: ByteSource> Pdf<S> {
     /// opened it, refused for its security where the reader doesn't open its
     /// encryption whatever the password, as [`RustBackend`](crate::RustBackend)
     /// says both.
-    fn drawable(&self) -> Result<(), pdf_raster::BackendError> {
+    fn drawable(&self) -> Result<(), crate::BackendError> {
         match self.encryption() {
-            Encryption::Locked => Err(pdf_raster::BackendError::Locked),
-            Encryption::Unsupported(unsupported) => Err(pdf_raster::BackendError::refused(
-                pdf_raster::Refusal::Security,
+            Encryption::Locked => Err(crate::BackendError::Locked),
+            Encryption::Unsupported(unsupported) => Err(crate::BackendError::refused(
+                crate::Refusal::Security,
                 unsupported.clone(),
             )),
             _ => Ok(()),
@@ -1434,24 +1434,24 @@ impl<S: ByteSource> Pdf<S> {
 /// is a document a host renders through the trait as it does a backend's. It
 /// had no open through a backend to fail, so what
 /// [`RustBackend`](crate::RustBackend) says at its open this says when a page
-/// is asked of it: [`BackendError::Locked`](pdf_raster::BackendError::Locked)
+/// is asked of it: [`BackendError::Locked`](crate::BackendError::Locked)
 /// for a file no password opened, and
-/// [`BackendError::Refused`](pdf_raster::BackendError::Refused) with
-/// [`Refusal::Security`](pdf_raster::Refusal::Security) for an encryption the
+/// [`BackendError::Refused`](crate::BackendError::Refused) with
+/// [`Refusal::Security`](crate::Refusal::Security) for an encryption the
 /// reader doesn't open.
 #[cfg(feature = "raster")]
-impl<S: ByteSource> pdf_raster::RenderedDoc for Pdf<S> {
+impl<S: ByteSource> crate::RenderedDoc for Pdf<S> {
     fn page_count(&self) -> usize {
         self.cached_page_table().map_or(0, pages::PageTable::len)
     }
 
-    fn page_geom(&self, page_index: usize) -> Result<pdf_gfx::PageGeom, pdf_raster::BackendError> {
+    fn page_geom(&self, page_index: usize) -> Result<pdf_gfx::PageGeom, crate::BackendError> {
         self.drawable()?;
         let tbl = self
             .cached_page_table()
-            .map_err(pdf_raster::BackendError::custom)?;
+            .map_err(crate::BackendError::custom)?;
         let Some(p) = tbl.get(&self.reading, page_index) else {
-            return Err(pdf_raster::BackendError::PageOutOfBounds {
+            return Err(crate::BackendError::PageOutOfBounds {
                 page_index,
                 page_count: tbl.len(),
             });
@@ -1463,22 +1463,22 @@ impl<S: ByteSource> pdf_raster::RenderedDoc for Pdf<S> {
         &self,
         page_index: usize,
         opts: &pdf_raster::RenderOpts,
-    ) -> Result<(pdf_raster::Pixmap, pdf_raster::RenderSummary), pdf_raster::BackendError> {
+    ) -> Result<(pdf_raster::Pixmap, pdf_raster::RenderSummary), crate::BackendError> {
         self.drawable()?;
         let tbl = self
             .cached_page_table()
-            .map_err(pdf_raster::BackendError::custom)?;
+            .map_err(crate::BackendError::custom)?;
         let Some(p) = tbl.get(&self.reading, page_index) else {
-            return Err(pdf_raster::BackendError::PageOutOfBounds {
+            return Err(crate::BackendError::PageOutOfBounds {
                 page_index,
                 page_count: tbl.len(),
             });
         };
         let catalog = self.optional_catalog().map_err(|err| match err {
             Error::Unreadable(u) if u.why == pdf_objects::Why::Locked => {
-                pdf_raster::BackendError::Locked
+                crate::BackendError::Locked
             }
-            other => pdf_raster::BackendError::custom(other),
+            other => crate::BackendError::custom(other),
         })?;
         page::render_with(
             &self.reading,
@@ -1495,10 +1495,10 @@ impl<S: ByteSource> pdf_raster::RenderedDoc for Pdf<S> {
             Error::Unreadable(u) | Error::Raster(pdf_raster::Error::Unreadable(u))
                 if u.why == pdf_objects::Why::Locked =>
             {
-                pdf_raster::BackendError::Locked
+                crate::BackendError::Locked
             }
-            Error::Raster(r) => pdf_raster::BackendError::Raster(r),
-            other => pdf_raster::BackendError::custom(other),
+            Error::Raster(r) => crate::BackendError::Raster(r),
+            other => crate::BackendError::custom(other),
         })
     }
 }

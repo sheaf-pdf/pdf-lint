@@ -283,6 +283,7 @@ mod pdfium;
 mod reading;
 pub(crate) mod recovery;
 mod sections;
+mod segments;
 mod window;
 mod with_reading;
 
@@ -300,6 +301,7 @@ pub use reading::{
 pub(crate) use recovery::header_exactly;
 use recovery::{Found, Shift, count};
 pub use sections::{FirstObject, SectionFault, SectionRow, SectionRows, Sections};
+pub use segments::Segments;
 use window::{Bytes, InMemory, Window};
 pub use with_reading::WithReading;
 
