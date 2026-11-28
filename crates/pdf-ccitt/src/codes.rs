@@ -245,7 +245,7 @@ pub(crate) const BLACK_MAKE_UP: &[(u16, &[u8])] = &[
     (1728, b"0000001100101"),
 ];
 
-/// The make-up codes both colours share, for runs of 1792 to 2560 by 64
+/// The make-up codes both colors share, for runs of 1792 to 2560 by 64
 /// (T.4, Table 3b; T.6, Table 3). A run of 2560 or more is coded as the
 /// code for 2560 as many times as it holds 2560, then the rest (T.4, the
 /// note to Table 3b).
@@ -303,7 +303,7 @@ pub(crate) const EXTENSION_2D: &[u8] = b"0000001";
 /// would be; three bits after it say which (T.4, Table 4).
 pub(crate) const EXTENSION_1D: &[u8] = b"000000001";
 
-/// The end-of-line code (T.4, 4.1.2; also in Table 3a, for both colours).
+/// The end-of-line code (T.4, 4.1.2; also in Table 3a, for both colors).
 pub(crate) const END_OF_LINE: &[u8] = b"000000000001";
 
 #[cfg(test)]

@@ -217,7 +217,7 @@ const BLACK_MAKE_UP: [Typed; 27] = [
 ];
 
 /// T.6, Table 3: the make-up codes for runs 1792 to 2560, the same for
-/// both colours.
+/// both colors.
 const SHARED_MAKE_UP: [Typed; 13] = [
     (1792, 0x008, 11),
     (1856, 0x00C, 11),
@@ -286,11 +286,11 @@ fn written(codes: &[Code]) -> Vec<u8> {
     out
 }
 
-/// Each colour's run codes, all 2 x 104, written by [`Writer`] as one row
+/// Each color's run codes, all 2 x 104, written by [`Writer`] as one row
 /// of a Group 3 one-dimensional stream (one row, no end-of-line code, no
 /// end of block), read by hayro-ccitt, strict, as a row whose changes name
 /// the run. A row of all white has no change whatever its width, so each
-/// row is the run and then one pixel of the other colour: `[n]` for a
+/// row is the run and then one pixel of the other color: `[n]` for a
 /// white run of `n`, and `[0, n]` for a black one, after a white run of
 /// none. A make-up code is followed by a terminating code (T.4, 4.1.1).
 /// The two codes for a run of none are met where they're lawful: white's
@@ -298,7 +298,7 @@ fn written(codes: &[Code]) -> Vec<u8> {
 #[test]
 fn an_outside_decoder_reads_each_run_code_as_its_run() {
     let (white, black): (&RunCodes, &RunCodes) = (&WHITE_ENCODE, &BLACK_ENCODE);
-    // Each row's colour and run, its codes, and the changes it reads as.
+    // Each row's color and run, its codes, and the changes it reads as.
     let mut rows: Vec<(&str, u16, Vec<Code>, Vec<u32>)> = Vec::new();
     for run in 0..64 {
         let i = usize::from(run);
@@ -328,7 +328,7 @@ fn an_outside_decoder_reads_each_run_code_as_its_run() {
     }
     assert_eq!(rows.len(), 2 * 104);
 
-    for (colour, run, codes, changes) in rows {
+    for (color, run, codes, changes) in rows {
         let data = written(&codes);
         // One pixel past the run's last change.
         let columns = changes.last().map_or(1, |last| last + 1);
@@ -344,8 +344,8 @@ fn an_outside_decoder_reads_each_run_code_as_its_run() {
         let mut read = Rows(Vec::new());
         let mut context = hayro_ccitt::DecoderContext::new(settings);
         let used = hayro_ccitt::decode(&data, &mut read, &mut context)
-            .unwrap_or_else(|e| panic!("{colour} {run}: {e}"));
-        assert_eq!(read.0, [changes], "{colour} {run}");
-        assert_eq!(used, data.len(), "{colour} {run}: the bytes read");
+            .unwrap_or_else(|e| panic!("{color} {run}: {e}"));
+        assert_eq!(read.0, [changes], "{color} {run}");
+        assert_eq!(used, data.len(), "{color} {run}: the bytes read");
     }
 }

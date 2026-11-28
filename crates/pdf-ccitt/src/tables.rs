@@ -2,10 +2,10 @@
 //! `codes` and checked as the crate is compiled, so that a mistyped word
 //! doesn't build.
 //!
-//! For encoding: each colour's run codes by run length, and the mode codes.
+//! For encoding: each color's run codes by run length, and the mode codes.
 //! For decoding: the mode codes by the next [`MODE_BITS`] bits, and each
-//! colour's run codes by the next [`RUN_BITS`], through a root table and
-//! sub-tables behind one lookup a colour ([`white_run`], [`black_run`]).
+//! color's run codes by the next [`RUN_BITS`], through a root table and
+//! sub-tables behind one lookup a color ([`white_run`], [`black_run`]).
 //! The decode tables are total: every window of bits gives a code or the
 //! zeros that begin none, never "no such code".
 
@@ -21,20 +21,20 @@ pub(crate) const MODE_BITS: u32 = 7;
 /// A run length and its code.
 type Run = (u16, Code);
 
-/// The run codes of a colour: 64 terminating codes, 27 make-up codes and
-/// the 13 that both colours share (T.4, Tables 2, 3a and 3b).
+/// The run codes of a color: 64 terminating codes, 27 make-up codes and
+/// the 13 that both colors share (T.4, Tables 2, 3a and 3b).
 const RUN_CODES: usize = 104;
 
 /// No code, the value of a slot not yet filled.
 const NONE: Code = Code { bits: 0, len: 0 };
 
-/// A colour's run codes, as one list: its terminating codes, its make-up
+/// A color's run codes, as one list: its terminating codes, its make-up
 /// codes, then the shared make-up codes, each in its table's order.
 const fn runs(terminating: &[(u16, &[u8])], make_up: &[(u16, &[u8])]) -> [Run; RUN_CODES] {
     let shared = codes::SHARED_MAKE_UP;
     assert!(
         terminating.len() + make_up.len() + shared.len() == RUN_CODES,
-        "a colour's run codes aren't 104"
+        "a color's run codes aren't 104"
     );
     let mut list = [(0, NONE); RUN_CODES];
     let mut i = 0;
@@ -74,10 +74,10 @@ const _: () = {
     assert!(shared[12].0 == 2560, "Table 3b doesn't end at 2560");
 };
 
-/// Asserts that a colour's terminating rows are the runs 0 to 63 and its
+/// Asserts that a color's terminating rows are the runs 0 to 63 and its
 /// make-up rows the runs 64 to 1728 by 64, in order.
 const fn rows_are_their_runs(terminating: &[(u16, &[u8])], make_up: &[(u16, &[u8])]) {
-    assert!(terminating.len() == 64, "Table 2's rows aren't 64 a colour");
+    assert!(terminating.len() == 64, "Table 2's rows aren't 64 a color");
     let mut i = 0;
     while i < terminating.len() {
         assert!(
@@ -86,7 +86,7 @@ const fn rows_are_their_runs(terminating: &[(u16, &[u8])], make_up: &[(u16, &[u8
         );
         i += 1;
     }
-    assert!(make_up.len() == 27, "Table 3a's rows aren't 27 a colour");
+    assert!(make_up.len() == 27, "Table 3a's rows aren't 27 a color");
     let mut i = 0;
     while i < make_up.len() {
         assert!(
@@ -97,7 +97,7 @@ const fn rows_are_their_runs(terminating: &[(u16, &[u8])], make_up: &[(u16, &[u8
     }
 }
 
-// Each colour's 104 run codes are 2 to 13 bits long and prefix-free, and
+// Each color's 104 run codes are 2 to 13 bits long and prefix-free, and
 // their Kraft sum is 255/256: what's missing is the 1/256 that begins with
 // eight zeros, where no run code is (the bound below). So every window of
 // 13 bits begins with exactly one run code or with eight zeros.
@@ -241,7 +241,7 @@ const fn zeros_within(list: &[Code], leading: u32, trailing: u32) -> bool {
     true
 }
 
-/// A colour's run codes for the encoder, by run length.
+/// A color's run codes for the encoder, by run length.
 pub(crate) struct RunCodes {
     /// The terminating code of each run of 0 to 63.
     pub(crate) terminating: [Code; 64],
@@ -250,7 +250,7 @@ pub(crate) struct RunCodes {
     pub(crate) make_up: [Code; 41],
 }
 
-/// The encoder's table of a colour's run codes, each slot filled once.
+/// The encoder's table of a color's run codes, each slot filled once.
 const fn run_codes(list: &[Run; RUN_CODES]) -> RunCodes {
     let mut codes = RunCodes {
         terminating: [NONE; 64],
@@ -484,7 +484,7 @@ const fn run_entry(list: &[Run; RUN_CODES], i: usize) -> (Code, u16) {
     (code, run << 4 | code.len as u16)
 }
 
-/// A colour's run table for the decoder: a root table by the first
+/// A color's run table for the decoder: a root table by the first
 /// `log2(ROOT)` of the next [`RUN_BITS`] bits, each entry a code, the eight
 /// zeros, or a link to a sub-table of `sub` by as many of the bits after
 /// as its longest code needs.
@@ -528,7 +528,7 @@ const fn sub_len<const ROOT: usize>(list: &[Run; RUN_CODES]) -> usize {
     len
 }
 
-/// The decoder's run table of a colour: its links first, in the root's
+/// The decoder's run table of a color: its links first, in the root's
 /// order, then each code and the eight zeros in their slots, every slot
 /// once.
 const fn run_table<const ROOT: usize, const SUB: usize>(
@@ -649,24 +649,24 @@ mod tests {
 
     type Rows = &'static [(u16, &'static [u8])];
 
-    /// A colour as the tests take it: its rows as `codes` has them, its
+    /// A color as the tests take it: its rows as `codes` has them, its
     /// encode table and its lookup.
-    struct Colour {
+    struct Color {
         name: &'static str,
         rows: [Rows; 3],
         encode: &'static RunCodes,
         lookup: fn(u32) -> RunCode,
     }
 
-    fn colours() -> [Colour; 2] {
+    fn colors() -> [Color; 2] {
         [
-            Colour {
+            Color {
                 name: "white",
                 rows: [WHITE_TERMINATING, WHITE_MAKE_UP, SHARED_MAKE_UP],
                 encode: &WHITE_ENCODE,
                 lookup: white_run,
             },
-            Colour {
+            Color {
                 name: "black",
                 rows: [BLACK_TERMINATING, BLACK_MAKE_UP, SHARED_MAKE_UP],
                 encode: &BLACK_ENCODE,
@@ -691,12 +691,12 @@ mod tests {
         first..first + (1 << free)
     }
 
-    /// A reference lookup: a plain scan of a colour's rows for the code
+    /// A reference lookup: a plain scan of a color's rows for the code
     /// that `window`, 13 bits, begins with. A window that begins with no
     /// code must begin with eight zeros.
-    fn scan_runs(colour: &Colour, window: u32) -> RunCode {
+    fn scan_runs(color: &Color, window: u32) -> RunCode {
         let mut found = Vec::new();
-        for &(run, digits) in colour.rows.iter().flat_map(|rows| rows.iter()) {
+        for &(run, digits) in color.rows.iter().flat_map(|rows| rows.iter()) {
             let code = code(digits);
             if window >> (RUN_BITS - u32::from(code.len)) == u32::from(code.bits) {
                 found.push(decoded(run, code.len));
@@ -742,17 +742,17 @@ mod tests {
 
     #[test]
     fn each_run_code_is_what_the_encode_table_has_for_its_run() {
-        for colour in colours() {
-            let [terminating, make_up, shared] = colour.rows;
+        for color in colors() {
+            let [terminating, make_up, shared] = color.rows;
             for &(run, digits) in terminating {
-                let at = &colour.encode.terminating[usize::from(run)];
-                assert_eq!(*at, code(digits), "{} {run}", colour.name);
+                let at = &color.encode.terminating[usize::from(run)];
+                assert_eq!(*at, code(digits), "{} {run}", color.name);
             }
             for &(run, digits) in make_up.iter().chain(shared) {
-                let at = &colour.encode.make_up[usize::from(run / 64)];
-                assert_eq!(*at, code(digits), "{} {run}", colour.name);
+                let at = &color.encode.make_up[usize::from(run / 64)];
+                assert_eq!(*at, code(digits), "{} {run}", color.name);
             }
-            assert_eq!(colour.encode.make_up[0].len, 0, "{}", colour.name);
+            assert_eq!(color.encode.make_up[0].len, 0, "{}", color.name);
         }
     }
 
@@ -771,16 +771,16 @@ mod tests {
 
     #[test]
     fn each_run_code_decodes_under_every_window_it_begins() {
-        for colour in colours() {
-            for &(run, digits) in colour.rows.iter().flat_map(|rows| rows.iter()) {
+        for color in colors() {
+            for &(run, digits) in color.rows.iter().flat_map(|rows| rows.iter()) {
                 let code = code(digits);
                 for window in windows(code, RUN_BITS) {
-                    let found = (colour.lookup)(window);
+                    let found = (color.lookup)(window);
                     assert_eq!(
                         found,
                         decoded(run, code.len),
                         "{} {window:013b}",
-                        colour.name
+                        color.name
                     );
                 }
             }
@@ -807,23 +807,18 @@ mod tests {
 
     #[test]
     fn every_run_window_is_what_a_scan_of_the_rows_finds() {
-        for colour in colours() {
+        for color in colors() {
             for window in 0..1 << RUN_BITS {
-                let expected = scan_runs(&colour, window);
+                let expected = scan_runs(&color, window);
                 assert_eq!(
-                    (colour.lookup)(window),
+                    (color.lookup)(window),
                     expected,
                     "{} {window:013b}",
-                    colour.name
+                    color.name
                 );
                 // The bits above the window change nothing.
                 let above = window | u32::MAX << RUN_BITS;
-                assert_eq!(
-                    (colour.lookup)(above),
-                    expected,
-                    "{} {above:b}",
-                    colour.name
-                );
+                assert_eq!((color.lookup)(above), expected, "{} {above:b}", color.name);
             }
         }
     }
@@ -846,9 +841,9 @@ mod tests {
         for digits in [codes::END_OF_LINE, EXTENSION_1D] {
             let code = code(digits);
             let bits = u32::from(code.bits) << (16 - code.len);
-            for colour in colours() {
+            for color in colors() {
                 let window = bits >> (16 - RUN_BITS);
-                assert_eq!((colour.lookup)(window), RunCode::Zeros, "{}", colour.name);
+                assert_eq!((color.lookup)(window), RunCode::Zeros, "{}", color.name);
             }
             assert_eq!(super::mode(bits >> (16 - MODE_BITS)), ModeCode::Zeros);
         }

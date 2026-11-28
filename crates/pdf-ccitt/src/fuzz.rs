@@ -16,7 +16,7 @@ use crate::tables::{
 /// the writer pads or flushes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Word {
-    /// A colour's code for a run: its terminating code below 64, its
+    /// A color's code for a run: its terminating code below 64, its
     /// make-up code from 64.
     Run { white: bool, run: u16 },
     /// A mode code.
@@ -114,7 +114,7 @@ pub(crate) fn bits_at(data: &[u8], at: u64, len: u32) -> u32 {
     })
 }
 
-/// Writes the code words `data` chooses (each colour's terminating and
+/// Writes the code words `data` chooses (each color's terminating and
 /// make-up codes, the mode codes, the end-of-line code and fill, with pads
 /// and flushes among them) and reads them back. Written, the bytes are
 /// those of the bits put one at a time, a flush appends the whole bytes
