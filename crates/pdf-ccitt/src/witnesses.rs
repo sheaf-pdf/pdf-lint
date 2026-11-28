@@ -1,6 +1,7 @@
-//! Two witnesses to the code list that don't read it: the run codes typed
-//! again, apart and in another form, from T.6's Tables 2 and 3, and an
-//! outside decoder reading each run code as the writer puts it.
+//! Two witnesses to the code list that don't read it: the run codes and
+//! the mode codes typed again, apart and in another form, from T.6's Tables
+//! 1 to 3, and an outside decoder reading each run code and each mode code
+//! as the writer puts it.
 
 extern crate std;
 
@@ -8,8 +9,8 @@ use std::vec;
 use std::vec::Vec;
 
 use crate::bits::Writer;
-use crate::codes::{self, Code};
-use crate::tables::{BLACK_ENCODE, RunCodes, WHITE_ENCODE};
+use crate::codes::{self, Code, Mode};
+use crate::tables::{BLACK_ENCODE, HORIZONTAL, PASS, RunCodes, VERTICAL, WHITE_ENCODE};
 
 /// A run code as `(run, bits, length)`: the code word read as a binary
 /// number, and how many digits it has.
@@ -234,6 +235,29 @@ const SHARED_MAKE_UP: [Typed; 13] = [
     (2560, 0x01F, 12),
 ];
 
+/// T.6, Table 1: the mode codes as `(mode, bits, length)`, in the table's
+/// order. `V(0)` is `Vertical(0)`, `VR(n)` is `Vertical(n)` and `VL(n)` is
+/// `Vertical(-n)`.
+const MODES: [(Mode, u16, u8); 9] = [
+    (Mode::Pass, 0x1, 4),
+    (Mode::Horizontal, 0x1, 3),
+    (Mode::Vertical(0), 0x1, 1),
+    (Mode::Vertical(1), 0x3, 3),
+    (Mode::Vertical(2), 0x03, 6),
+    (Mode::Vertical(3), 0x03, 7),
+    (Mode::Vertical(-1), 0x2, 3),
+    (Mode::Vertical(-2), 0x02, 6),
+    (Mode::Vertical(-3), 0x02, 7),
+];
+
+/// T.6, Table 1: what begins an extension, without the three bits that
+/// say which, as `(bits, length)`.
+const EXTENSION: (u16, u8) = (0x01, 7);
+
+/// T.6, 2.4.1.1: the end-of-facsimile block, two end-of-line codes, as
+/// `(bits, length)`.
+const END_OF_BLOCK: (u32, u8) = (0x00_1001, 24);
+
 /// Each run code of the list is the second typing's, its run, bits and
 /// length, row for row and table for table.
 #[test]
@@ -264,6 +288,23 @@ fn the_second_typing_is_the_lists() {
             );
         }
     }
+}
+
+/// Each mode code of the list is the second typing's, its mode, bits and
+/// length, row for row; the two-dimensional extension prefix is; and two
+/// of the end-of-line code are the end-of-facsimile block.
+#[test]
+fn the_second_typing_is_the_lists_modes() {
+    assert_eq!(MODES.len(), codes::MODES.len());
+    for (&(mode, bits, len), &(listed, digits)) in MODES.iter().zip(codes::MODES) {
+        let code = codes::code(digits);
+        assert_eq!((listed, code.bits, code.len), (mode, bits, len), "{mode:?}");
+    }
+    let extension = codes::code(codes::EXTENSION_2D);
+    assert_eq!((extension.bits, extension.len), EXTENSION);
+    let end_of_line = codes::code(codes::END_OF_LINE);
+    let twice = u32::from(end_of_line.bits) << end_of_line.len | u32::from(end_of_line.bits);
+    assert_eq!((twice, 2 * end_of_line.len), END_OF_BLOCK);
 }
 
 /// The rows an outside decoder gives, each as its changes.
@@ -348,4 +389,58 @@ fn an_outside_decoder_reads_each_run_code_as_its_run() {
         assert_eq!(read.0, [changes], "{color} {run}");
         assert_eq!(used, data.len(), "{color} {run}: the bytes read");
     }
+}
+
+/// `data` read by hayro-ccitt, strict, as Group 4: `rows` rows of 16
+/// pixels, no end of block. Each row as its changes, and every byte read.
+fn group4_rows(data: &[u8], rows: u32, name: &str) -> Vec<Vec<u32>> {
+    let settings = hayro_ccitt::DecodeSettings {
+        columns: 16,
+        rows,
+        end_of_block: false,
+        end_of_line: false,
+        rows_are_byte_aligned: false,
+        encoding: hayro_ccitt::EncodingMode::Group4,
+        strict: true,
+    };
+    let mut read = Rows(Vec::new());
+    let mut context = hayro_ccitt::DecoderContext::new(settings);
+    let used = hayro_ccitt::decode(data, &mut read, &mut context)
+        .unwrap_or_else(|e| panic!("{name}: {e}"));
+    assert_eq!(used, data.len(), "{name}: the bytes read");
+    read.0
+}
+
+/// Each of the nine mode codes, as the encode tables have it and
+/// [`Writer`] puts it, read by hayro-ccitt, strict, as its mode: Group 4,
+/// two rows of 16 pixels, no end of block. The first row is horizontal
+/// mode, white 8 and black 4, then `V(0)` to the row's end, so its changes
+/// are 8 and 12. A second row of `V(d)`, `V(0)`, `V(0)` changes at `8 + d`
+/// and 12, for each `d` from 3 left to 3 right; and one of pass, then
+/// horizontal mode, white 2 and black 1, then `V(0)`, goes on from under
+/// 12 and changes at 14 and 15.
+#[test]
+fn an_outside_decoder_reads_each_mode_code_as_its_mode() {
+    let (white, black): (&RunCodes, &RunCodes) = (&WHITE_ENCODE, &BLACK_ENCODE);
+    let first = [
+        HORIZONTAL,
+        white.terminating[8],
+        black.terminating[4],
+        VERTICAL[3],
+    ];
+    for (i, d) in (-3i32..=3).enumerate() {
+        let codes = [&first[..], &[VERTICAL[i], VERTICAL[3], VERTICAL[3]]].concat();
+        let rows = group4_rows(&written(&codes), 2, "vertical");
+        assert_eq!(rows, [vec![8, 12], vec![(8 + d) as u32, 12]], "V({d})");
+    }
+    let second = [
+        PASS,
+        HORIZONTAL,
+        white.terminating[2],
+        black.terminating[1],
+        VERTICAL[3],
+    ];
+    let codes = [&first[..], &second[..]].concat();
+    let rows = group4_rows(&written(&codes), 2, "pass");
+    assert_eq!(rows, [vec![8, 12], vec![14, 15]], "P");
 }

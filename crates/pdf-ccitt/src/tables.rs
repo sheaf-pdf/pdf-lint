@@ -105,11 +105,20 @@ const fn rows_are_their_runs(terminating: &[(u16, &[u8])], make_up: &[(u16, &[u8
 // Every code has a one. No run code has more than 7 leading or 3 trailing
 // zeros, and no mode code, nor the two-dimensional extension prefix, more
 // than 6 leading or 1 trailing. A two-dimensional row sets modes beside
-// runs, so at most ten zeros run across codes, and eleven zeros begin an
-// end-of-line code alone (T.4, 4.1.2). The one-dimensional extension prefix, eight zeros and a
-// one, is outside the bound: after a code that ends in three zeros it
-// reads as an end-of-line code, which T.4's Table 4, Note 4, cautions of.
-// It begins uncompressed mode, which nothing here writes.
+// runs, so across code words set one after another, within a row and from
+// a row to the next where rows aren't padded, at most ten zeros run, and
+// there eleven zeros begin an end-of-line code alone (T.4, 4.1.2).
+//
+// Where each row starts on a byte, the bound doesn't hold across rows: up
+// to seven pad bits come before a row and join its first code's leading
+// zeros, so after a code that ends in three zeros as many as seventeen
+// zeros run with no end-of-line code among them. A reader of such rows
+// skips to the byte before it looks for an end-of-line code.
+//
+// The one-dimensional extension prefix, eight zeros and a one, is outside
+// the bound: after a code that ends in three zeros it reads as an
+// end-of-line code, which T.4's Table 4, Note 4, cautions of. It begins
+// uncompressed mode, which nothing here writes.
 //
 // The nine mode codes and the two-dimensional extension prefix are
 // prefix-free with a Kraft sum of 127/128, the 1/128 missing being seven
@@ -856,5 +865,7 @@ mod tests {
         let size =
             size_of_val(&MODE_DECODE) + size_of_val(&WHITE_DECODE) + size_of_val(&BLACK_DECODE);
         assert!(size <= 4096, "{size} bytes");
+        // The size as built: a change to it is seen here, and said above.
+        assert_eq!(size, 1824);
     }
 }
