@@ -3,8 +3,11 @@
 //! between packed rows of 1-bit pixels and coded bytes, which takes bytes
 //! and plain values and knows no object model.
 //!
-//! **This first cut holds the parameters alone.** The coders, an encoder
-//! and then a decoder, are to follow; nothing here codes a bit yet.
+//! **This first cut gives the parameters alone.** Inside it is what the
+//! coders will stand on: the code words, the tables built from them and
+//! checked as the crate is compiled, and a bit writer and reader. The
+//! coders, an encoder and then a decoder, are to follow; nothing here
+//! codes a pixel yet.
 //!
 //! # Pixels
 //!
@@ -57,8 +60,13 @@
 
 #![no_std]
 
-// The code words, and the tables built from them. No coder calls them yet,
-// so outside the unit tests nothing uses them.
+extern crate alloc;
+
+// The code words, the tables built from them, and the bit writer and
+// reader. No coder calls them yet, so outside the unit tests and the fuzz
+// module nothing uses them.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) mod bits;
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) mod codes;
 #[cfg(any(test, fuzzing))]
@@ -67,6 +75,8 @@ pub mod fuzz;
 mod params;
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) mod tables;
+#[cfg(test)]
+mod witnesses;
 
 pub use params::{Align, Coding, DecodeParms, Params, Polarity};
 

@@ -1,3 +1,295 @@
 //! What the fuzz targets will check, which the unit tests check too: the
-//! promises of the coders, which are to follow, so it holds none yet. It's
+//! promises the bit writer and the bit reader make with the code tables, on
+//! any input. The coders' promises join them as the coders do. It's
 //! compiled only for tests and under cargo-fuzz's `--cfg fuzzing`.
+
+use alloc::vec::Vec;
+
+use crate::bits::{Reader, Writer};
+use crate::codes::{MODES, Mode};
+use crate::tables::{
+    self, BLACK_ENCODE, END_OF_LINE, HORIZONTAL, MODE_BITS, ModeCode, PASS, RUN_BITS, RunCode,
+    VERTICAL, WHITE_ENCODE,
+};
+
+/// What [`code_words`] writes and reads back: a code word, fill, or where
+/// the writer pads or flushes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Word {
+    /// A colour's code for a run: its terminating code below 64, its
+    /// make-up code from 64.
+    Run { white: bool, run: u16 },
+    /// A mode code.
+    Mode(Mode),
+    /// The end-of-line code.
+    EndOfLine,
+    /// Fill: 1 to 32 zero bits.
+    Zeros(u32),
+    /// Zero bits to the end of the byte, by [`Writer::pad`].
+    Pad,
+    /// No bits: the writer appends the whole bytes it holds.
+    Flush,
+}
+
+/// The words `data` chooses, each by two bytes: which kind of word, then
+/// which of its kind.
+fn words(data: &[u8]) -> Vec<Word> {
+    (data.chunks(2))
+        .map(|pair| {
+            let which = pair.get(1).copied().unwrap_or(0);
+            match pair[0] % 8 {
+                0 => Word::Run {
+                    white: true,
+                    run: u16::from(which % 64),
+                },
+                1 => Word::Run {
+                    white: false,
+                    run: u16::from(which % 64),
+                },
+                2 => Word::Run {
+                    white: true,
+                    run: 64 * u16::from(which % 40 + 1),
+                },
+                3 => Word::Run {
+                    white: false,
+                    run: 64 * u16::from(which % 40 + 1),
+                },
+                4 => Word::Mode(MODES[usize::from(which) % MODES.len()].0),
+                5 => Word::EndOfLine,
+                6 => Word::Zeros(u32::from(which % 32) + 1),
+                _ if which % 2 == 0 => Word::Flush,
+                _ => Word::Pad,
+            }
+        })
+        .collect()
+}
+
+/// A word's bits and their count, or none for a pad or a flush.
+fn bits_of(word: Word) -> Option<(u32, u32)> {
+    let code = match word {
+        Word::Run { white, run } => {
+            let codes = if white { &WHITE_ENCODE } else { &BLACK_ENCODE };
+            match run {
+                0..64 => codes.terminating[usize::from(run)],
+                _ => codes.make_up[usize::from(run / 64)],
+            }
+        }
+        Word::Mode(Mode::Pass) => PASS,
+        Word::Mode(Mode::Horizontal) => HORIZONTAL,
+        Word::Mode(Mode::Vertical(a1b1)) => VERTICAL[(a1b1 + 3) as usize],
+        Word::EndOfLine => END_OF_LINE,
+        Word::Zeros(len) => return Some((0, len)),
+        Word::Pad | Word::Flush => return None,
+    };
+    Some((u32::from(code.bits), u32::from(code.len)))
+}
+
+/// Bits put one at a time, the reference the writer is held to.
+#[derive(Default)]
+struct Bits(Vec<bool>);
+
+impl Bits {
+    fn put(&mut self, bits: u32, len: u32) {
+        self.0.extend((0..len).rev().map(|i| bits >> i & 1 == 1));
+    }
+
+    fn pad(&mut self) {
+        self.0.resize(self.0.len().next_multiple_of(8), false);
+    }
+
+    fn bytes(&self) -> Vec<u8> {
+        (self.0.chunks(8))
+            .map(|byte| byte.iter().fold(0, |b, &bit| b << 1 | u8::from(bit)) << (8 - byte.len()))
+            .collect()
+    }
+}
+
+/// The `len` bits of `data` from bit `at`, taken one at a time, zeros past
+/// its end: the reference the reader is held to.
+pub(crate) fn bits_at(data: &[u8], at: u64, len: u32) -> u32 {
+    (0..u64::from(len)).fold(0, |bits, i| {
+        let p = at + i;
+        let byte = usize::try_from(p / 8).ok().and_then(|i| data.get(i));
+        bits << 1 | byte.map_or(0, |b| u32::from(b >> (7 - p % 8) & 1))
+    })
+}
+
+/// Writes the code words `data` chooses (each colour's terminating and
+/// make-up codes, the mode codes, the end-of-line code and fill, with pads
+/// and flushes among them) and reads them back. Written, the bytes are
+/// those of the bits put one at a time, a flush appends the whole bytes
+/// held, and fewer than 32 bits are ever held. Read back through the
+/// decode tables, each word is the one written, the position after each is
+/// the bits written up to its end, and no bit past the end is taken.
+/// Panics on a broken promise.
+pub fn code_words(data: &[u8]) {
+    let words = words(data);
+    let mut writer = Writer::new();
+    let mut out = Vec::new();
+    let mut reference = Bits::default();
+    for &word in &words {
+        match word {
+            Word::Flush => {
+                writer.flush(&mut out);
+                assert_eq!(out.len(), reference.0.len() / 8, "a flush's whole bytes");
+            }
+            Word::Pad => {
+                writer.pad(&mut out);
+                reference.pad();
+                assert_eq!(out.len() * 8, reference.0.len(), "a pad leaves none held");
+            }
+            word => {
+                let (bits, len) = bits_of(word).expect("a word of bits");
+                writer.put(bits, len, &mut out);
+                reference.put(bits, len);
+            }
+        }
+        assert!(out.len() * 8 <= reference.0.len(), "more written than put");
+        let held = reference.0.len() - out.len() * 8;
+        assert!(held < 32, "{held} bits held");
+    }
+    let written = reference.0.len() as u64;
+    writer.pad(&mut out);
+    reference.pad();
+    assert_eq!(out, reference.bytes(), "the bytes written");
+
+    let mut reader = Reader::new(&out);
+    let mut at = 0u64;
+    for &word in &words {
+        let len = bits_of(word).map_or(0, |(_, len)| len);
+        let code_len = len as u8;
+        match word {
+            Word::Run { white, run } => {
+                let lookup = if white {
+                    tables::white_run
+                } else {
+                    tables::black_run
+                };
+                let code = match run {
+                    0..64 => RunCode::Terminating { run, len: code_len },
+                    _ => RunCode::MakeUp { run, len: code_len },
+                };
+                assert_eq!(lookup(reader.peek(RUN_BITS)), code, "at bit {at}");
+            }
+            Word::Mode(mode) => {
+                let code = ModeCode::Mode {
+                    mode,
+                    len: code_len,
+                };
+                assert_eq!(tables::mode(reader.peek(MODE_BITS)), code, "at bit {at}");
+            }
+            Word::EndOfLine => assert_eq!(reader.peek(len), 1, "end of line at bit {at}"),
+            Word::Zeros(_) => assert_eq!(reader.peek(len), 0, "fill at bit {at}"),
+            Word::Pad => {
+                assert!(reader.skip_to_byte(), "a pad's zeros at bit {at}");
+                at = at.next_multiple_of(8);
+            }
+            Word::Flush => {}
+        }
+        reader.consume(len);
+        at += u64::from(len);
+        assert_eq!(reader.bits_read(), at, "the position");
+    }
+    assert_eq!(at, written, "the bits written");
+    assert!(!reader.past_end(), "a bit past the end taken");
+}
+
+/// Reads any bytes by widths the bytes choose and holds each read to the
+/// data's bits taken one at a time. The first byte splits the rest into
+/// the reads and the data; each read peeks, takes, or peeks and takes 0 to
+/// 32 bits, or skips to a byte. Then the data is read on, past its end. A
+/// peek gives the bits there are and zeros past the end and takes none;
+/// `skip_to_byte` takes the bits to the byte's end and says whether they
+/// were zeros; after each read the position is the bits taken, and past
+/// the end is said once a bit past it is taken. Panics on a broken promise.
+pub fn reader(data: &[u8]) {
+    let (reads, input) = match data {
+        [first, rest @ ..] => rest.split_at(usize::from(*first) % (rest.len() + 1)),
+        [] => (data, data),
+    };
+    let end = input.len() as u64 * 8;
+    let mut reader = Reader::new(input);
+    let mut at = 0;
+    for &read in reads {
+        let len = u32::from(read >> 2) % 33;
+        match read % 4 {
+            0 => peeked(&mut reader, input, at, len),
+            1 => {
+                reader.consume(len);
+                at += u64::from(len);
+            }
+            2 => {
+                peeked(&mut reader, input, at, len);
+                reader.consume(len);
+                at += u64::from(len);
+            }
+            _ => {
+                let skip = (8 - at % 8) % 8;
+                let zeros = bits_at(input, at, skip as u32) == 0;
+                assert_eq!(reader.skip_to_byte(), zeros, "a skip at {at}");
+                at += skip;
+            }
+        }
+        assert_eq!(reader.bits_read(), at, "the position");
+        assert_eq!(reader.past_end(), at > end, "past the end at {at}");
+    }
+    // On past the end, by the reads' widths, 1 to 32.
+    let widths: Vec<u32> = reads
+        .iter()
+        .map(|read| u32::from(read >> 2) % 32 + 1)
+        .collect();
+    for &len in widths.iter().chain(&[13]).cycle() {
+        if at > end + 64 {
+            break;
+        }
+        peeked(&mut reader, input, at, len);
+        reader.consume(len);
+        at += u64::from(len);
+        assert_eq!(reader.bits_read(), at, "the position");
+        assert_eq!(reader.past_end(), at > end, "past the end at {at}");
+    }
+}
+
+/// Holds a peek of `len` bits at `at` to `input`'s bits there.
+fn peeked(reader: &mut Reader<'_>, input: &[u8], at: u64, len: u32) {
+    assert_eq!(
+        reader.peek(len),
+        bits_at(input, at, len),
+        "{len} bits at {at}"
+    );
+    assert_eq!(reader.bits_read(), at, "a peek takes nothing");
+}
+
+/// Bytes of no pattern, from `seed`.
+#[cfg(test)]
+pub(crate) fn noise(seed: &mut u64, len: usize) -> Vec<u8> {
+    (0..len)
+        .map(|_| {
+            *seed ^= *seed << 13;
+            *seed ^= *seed >> 7;
+            *seed ^= *seed << 17;
+            *seed as u8
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{code_words, noise, reader};
+
+    #[test]
+    fn random_code_words_keep_every_promise() {
+        let mut seed = 0x2545_f491_4f6c_dd1d;
+        for i in 0..20_000 {
+            code_words(&noise(&mut seed, i % 300));
+        }
+    }
+
+    #[test]
+    fn random_reads_keep_every_promise() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15;
+        for i in 0..20_000 {
+            reader(&noise(&mut seed, i % 100));
+        }
+    }
+}

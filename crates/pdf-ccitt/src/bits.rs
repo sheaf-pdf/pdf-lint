@@ -1,0 +1,368 @@
+//! The bit writer and the bit reader the coders stand on. Coded data is a
+//! string of bits, held in bytes high bit first, as ISO 32000-2 packs
+//! LZW's codes (7.4.4.2) and an image's samples (8.9.3), and a code word is
+//! put or taken whole, its first bit the highest of its value.
+//!
+//! Both hold the bits between the data and the codes in a `u64`: the writer
+//! appends four bytes at a time, and the reader loads up to eight at a time
+//! from wherever it is, so neither goes to memory for each code.
+
+use alloc::vec::Vec;
+
+/// Puts code words into a caller's `Vec<u8>`, the first bit of the first
+/// code in the high bit of the first byte.
+pub(crate) struct Writer {
+    /// The bits not yet appended, left-aligned, zeros below them.
+    acc: u64,
+    /// How many bits of `acc` are pending: fewer than 32 between calls.
+    n: u32,
+}
+
+impl Writer {
+    /// A writer with nothing pending.
+    pub(crate) const fn new() -> Writer {
+        Writer { acc: 0, n: 0 }
+    }
+
+    /// Puts the low `len` bits of `bits`, 1 to 32 of them, the highest of
+    /// them first. Four bytes go to `out` once 32 or more are pending, so a
+    /// whole number of four bytes leaves at a time and fewer than 32 bits
+    /// are held after any call.
+    #[inline]
+    pub(crate) fn put(&mut self, bits: u32, len: u32, out: &mut Vec<u8>) {
+        debug_assert!((1..=32).contains(&len), "a code of {len} bits");
+        debug_assert!(u64::from(bits) >> len == 0, "bits above a code's length");
+        // At most 31 pending and 32 new, so the shift is at least 1.
+        self.acc |= u64::from(bits) << (64 - self.n - len);
+        self.n += len;
+        if self.n >= 32 {
+            out.extend_from_slice(&((self.acc >> 32) as u32).to_be_bytes());
+            self.acc <<= 32;
+            self.n -= 32;
+        }
+    }
+
+    /// Appends the whole bytes pending to `out`. Fewer than 8 bits, the
+    /// start of a byte not yet whole, stay.
+    pub(crate) fn flush(&mut self, out: &mut Vec<u8>) {
+        let whole = self.n / 8;
+        out.extend_from_slice(&self.acc.to_be_bytes()[..whole as usize]);
+        self.acc <<= whole * 8;
+        self.n -= whole * 8;
+    }
+
+    /// Puts zero bits to the end of the byte, if one is begun, and appends
+    /// all that's pending to `out`, so nothing is held after.
+    pub(crate) fn pad(&mut self, out: &mut Vec<u8>) {
+        // The bits below the pending ones are zeros already.
+        self.n = self.n.next_multiple_of(8);
+        self.flush(out);
+    }
+}
+
+/// Takes bits from borrowed data, the high bit of the first byte first.
+/// Past the data's end it reads zero bits, as many as are asked for, and
+/// says so ([`past_end`](Reader::past_end)). It never allocates, and no
+/// width from 0 to 32 makes it panic, whatever the data.
+pub(crate) struct Reader<'d> {
+    data: &'d [u8],
+    /// The next byte to load; past the data's end, a byte of zeros not
+    /// there.
+    pos: usize,
+    /// The bits loaded and not yet taken, left-aligned. The bits below them
+    /// are zeros or the bits that follow, never others.
+    acc: u64,
+    /// How many bits of `acc` are loaded and not taken: 0 to 64.
+    n: u32,
+}
+
+impl<'d> Reader<'d> {
+    /// A reader at the start of `data`.
+    pub(crate) const fn new(data: &'d [u8]) -> Reader<'d> {
+        Reader {
+            data,
+            pos: 0,
+            acc: 0,
+            n: 0,
+        }
+    }
+
+    /// Loads bits under those held, to at least 56 of them.
+    #[inline]
+    fn refill(&mut self) {
+        if let Some(word) = self.data.get(self.pos..self.pos + 8) {
+            let mut bytes = [0; 8];
+            bytes.copy_from_slice(word);
+            // The whole word goes in under the bits held; those of it below
+            // the whole bytes taken are the bits after them, which the next
+            // load puts there again.
+            self.acc |= u64::from_be_bytes(bytes) >> self.n;
+            let taken = (63 - self.n) / 8;
+            self.pos += taken as usize;
+            self.n += taken * 8;
+        } else {
+            self.refill_tail();
+        }
+    }
+
+    /// Loads the last seven bytes or fewer a byte at a time, and the zeros
+    /// past the end after them.
+    #[cold]
+    #[inline(never)]
+    fn refill_tail(&mut self) {
+        while self.n <= 56 {
+            let byte = self.data.get(self.pos).copied().unwrap_or(0);
+            self.acc |= u64::from(byte) << (56 - self.n);
+            self.n += 8;
+            self.pos += 1;
+        }
+    }
+
+    /// The next `len` bits, 0 to 32 of them, right-aligned, without taking
+    /// them. Bits past the end of the data are zeros.
+    #[inline]
+    pub(crate) fn peek(&mut self, len: u32) -> u32 {
+        debug_assert!(len <= 32, "a peek of {len} bits");
+        if self.n < len {
+            self.refill();
+        }
+        // In two shifts, so that a width of 0 shifts by no more than 32.
+        (self.acc >> 32 >> (32 - len)) as u32
+    }
+
+    /// Takes the next `len` bits, 0 to 32 of them, whether or not they
+    /// were looked at, past the end of the data too.
+    #[inline]
+    pub(crate) fn consume(&mut self, len: u32) {
+        debug_assert!(len <= 32, "a consume of {len} bits");
+        if self.n < len {
+            self.refill();
+        }
+        self.acc <<= len;
+        self.n -= len;
+    }
+
+    /// How many bits have been taken, past the end of the data too. The
+    /// bits loaded ahead aren't counted.
+    #[inline]
+    pub(crate) fn bits_read(&self) -> u64 {
+        self.pos as u64 * 8 - u64::from(self.n)
+    }
+
+    /// Takes the bits to the end of the byte, if one is begun, and gives
+    /// whether they were all zeros, as fill is (so true if there were
+    /// none).
+    pub(crate) fn skip_to_byte(&mut self) -> bool {
+        // What's loaded ends on a byte, so of the bits held, the `n % 8`
+        // that aren't a whole byte are those to the end of the one begun.
+        let skip = self.n % 8;
+        let zeros = self.acc >> 56 >> (8 - skip) == 0;
+        self.acc <<= skip;
+        self.n -= skip;
+        zeros
+    }
+
+    /// Whether a bit past the end of the data has been taken.
+    #[inline]
+    pub(crate) fn past_end(&self) -> bool {
+        self.bits_read() > self.data.len() as u64 * 8
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+
+    use std::vec;
+    use std::vec::Vec;
+
+    use super::*;
+    use crate::fuzz::{bits_at, noise};
+
+    #[test]
+    fn empty_data_reads_as_zeros_past_its_end() {
+        let mut reader = Reader::new(&[]);
+        for len in 0..=32 {
+            assert_eq!(reader.peek(len), 0, "{len}");
+        }
+        assert_eq!((reader.bits_read(), reader.past_end()), (0, false));
+        reader.consume(0);
+        assert_eq!((reader.bits_read(), reader.past_end()), (0, false));
+        assert!(reader.skip_to_byte());
+        assert_eq!(reader.bits_read(), 0);
+        reader.consume(1);
+        assert_eq!((reader.bits_read(), reader.past_end()), (1, true));
+        assert!(reader.skip_to_byte());
+        assert_eq!(reader.bits_read(), 8);
+        reader.consume(32);
+        assert_eq!((reader.bits_read(), reader.past_end()), (40, true));
+        assert_eq!(reader.peek(32), 0);
+    }
+
+    /// Data of each length to 16 bytes, read by each width to 32: each peek
+    /// the data's bits, to the exact end and then past it.
+    #[test]
+    fn every_length_reads_by_every_width_to_the_end_and_past_it() {
+        let mut seed = 0x2545_f491_4f6c_dd1d;
+        for len in 0..=16 {
+            let data = noise(&mut seed, len);
+            let end = len as u64 * 8;
+            for width in 1..=32 {
+                let mut reader = Reader::new(&data);
+                let mut at = 0;
+                while end - at >= u64::from(width) {
+                    assert_eq!(
+                        reader.peek(width),
+                        bits_at(&data, at, width),
+                        "{len} {width} {at}"
+                    );
+                    reader.consume(width);
+                    at += u64::from(width);
+                    assert_eq!(reader.bits_read(), at);
+                }
+                // The rest, which is less than a width, to the exact end.
+                let rest = (end - at) as u32;
+                assert_eq!(
+                    reader.peek(width),
+                    bits_at(&data, at, width),
+                    "{len} {width}"
+                );
+                reader.consume(rest);
+                assert_eq!(
+                    (reader.bits_read(), reader.past_end()),
+                    (end, false),
+                    "{len} {width}"
+                );
+                assert_eq!(reader.peek(width), 0, "{len} {width}");
+                // And past it.
+                reader.consume(width);
+                assert_eq!(reader.bits_read(), end + u64::from(width));
+                assert!(reader.past_end(), "{len} {width}");
+                assert_eq!(reader.peek(width), 0, "{len} {width}");
+            }
+        }
+    }
+
+    /// From each of a byte's eight bits, `skip_to_byte` takes the bits to
+    /// its end and says whether they were zeros.
+    #[test]
+    fn skip_to_byte_from_each_of_the_eight_offsets() {
+        let data = [0b1111_0000, 0b1010_0101, 0];
+        for offset in 0..8 {
+            let mut reader = Reader::new(&data);
+            reader.consume(offset);
+            let zeros = reader.skip_to_byte();
+            // Bits 4 to 7 of the first byte are its zeros.
+            assert_eq!(zeros, offset == 0 || offset >= 4, "{offset}");
+            assert_eq!(reader.bits_read(), if offset == 0 { 0 } else { 8 });
+            if offset > 0 {
+                assert_eq!(reader.peek(8), 0b1010_0101, "{offset}");
+            }
+            // At a byte's start it takes nothing.
+            assert!(reader.skip_to_byte());
+            assert_eq!(reader.bits_read(), if offset == 0 { 0 } else { 8 });
+        }
+        // From each offset in the second byte, whose low bits aren't zeros.
+        for offset in 1..8 {
+            let mut reader = Reader::new(&data);
+            reader.consume(8 + offset);
+            assert!(!reader.skip_to_byte(), "{offset}");
+            assert_eq!(reader.bits_read(), 16);
+        }
+    }
+
+    #[test]
+    fn the_writer_appends_four_bytes_once_32_bits_are_pending() {
+        let mut writer = Writer::new();
+        let mut out = Vec::new();
+        writer.put(0x7fff_ffff, 31, &mut out);
+        assert!(out.is_empty(), "31 bits pending");
+        writer.put(0, 1, &mut out);
+        assert_eq!(out, [0xff, 0xff, 0xff, 0xfe]);
+        // 32 bits at once, with none pending.
+        writer.put(0x8000_0001, 32, &mut out);
+        assert_eq!(out[4..], [0x80, 0, 0, 1]);
+        // 32 bits with 31 pending: four bytes go, and 31 bits stay.
+        writer.put(0, 31, &mut out);
+        writer.put(0xffff_ffff, 32, &mut out);
+        assert_eq!(out[8..], [0, 0, 0, 1]);
+        assert_eq!(out.len(), 12);
+        writer.pad(&mut out);
+        assert_eq!(out[12..], [0xff, 0xff, 0xff, 0xfe]);
+    }
+
+    #[test]
+    fn flush_appends_the_whole_bytes_and_keeps_the_rest() {
+        let mut writer = Writer::new();
+        let mut out = Vec::new();
+        writer.put(0b1_0110_0111_0011, 13, &mut out);
+        writer.flush(&mut out);
+        assert_eq!(out, [0b1011_0011]);
+        // Five bits stay, and a second flush has no whole byte to append.
+        writer.flush(&mut out);
+        assert_eq!(out, [0b1011_0011]);
+        writer.put(0b101, 3, &mut out);
+        writer.flush(&mut out);
+        assert_eq!(out, [0b1011_0011, 0b1001_1101]);
+        // Nothing pending: a flush and a pad append nothing.
+        writer.flush(&mut out);
+        writer.pad(&mut out);
+        assert_eq!(out.len(), 2);
+    }
+
+    #[test]
+    fn pad_puts_zeros_to_the_end_of_the_byte() {
+        for len in 1..=16 {
+            let mut writer = Writer::new();
+            let mut out = Vec::new();
+            writer.put((1 << len) - 1, len, &mut out);
+            writer.pad(&mut out);
+            let mut expected = vec![0xff; len as usize / 8];
+            if len % 8 != 0 {
+                expected.push(0xff << (8 - len % 8));
+            }
+            assert_eq!(out, expected, "{len}");
+            // A code after the pad starts on a byte.
+            writer.put(1, 1, &mut out);
+            writer.pad(&mut out);
+            assert_eq!(out[expected.len()..], [0x80], "{len}");
+        }
+    }
+
+    /// Codes written after 0 to 7 bits read back as they were, whatever the
+    /// byte boundaries they cross.
+    #[test]
+    fn codes_after_each_lead_read_back_the_same() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15;
+        let draws = noise(&mut seed, 2_000);
+        let codes: Vec<(u32, u32)> = draws
+            .chunks(4)
+            .map(|c| {
+                let len = u32::from(c[0]) % 32 + 1;
+                let bits = u32::from_be_bytes([c[0], c[1], c[2], c[3]]) >> (32 - len);
+                (bits, len)
+            })
+            .collect();
+        for lead in 0..8 {
+            let mut writer = Writer::new();
+            let mut out = Vec::new();
+            if lead > 0 {
+                writer.put((1 << lead) - 1, lead, &mut out);
+            }
+            for &(bits, len) in &codes {
+                writer.put(bits, len, &mut out);
+            }
+            writer.pad(&mut out);
+            let mut reader = Reader::new(&out);
+            assert_eq!(reader.peek(lead), (1 << lead) - 1);
+            reader.consume(lead);
+            for (i, &(bits, len)) in codes.iter().enumerate() {
+                assert_eq!(reader.peek(len), bits, "{lead} {i}");
+                reader.consume(len);
+            }
+            assert!(reader.skip_to_byte(), "{lead}");
+            assert_eq!(reader.bits_read(), out.len() as u64 * 8, "{lead}");
+            assert!(!reader.past_end());
+        }
+    }
+}
