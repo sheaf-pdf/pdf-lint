@@ -25,8 +25,11 @@ use crate::{Encoder, Unencodable, encode};
 pub type Decoded = Result<(Vec<Vec<u32>>, usize), String>;
 
 /// The widths about a word's and a four-word block's ends, which the
-/// encoder's finder reads differently on each side of.
-const EDGES: [u32; 12] = [63, 64, 65, 127, 128, 129, 255, 256, 257, 319, 320, 321];
+/// encoder's finder reads differently on each side of, and about a second
+/// block's, where a block follows one that can end black.
+const EDGES: [u32; 15] = [
+    63, 64, 65, 127, 128, 129, 255, 256, 257, 319, 320, 321, 511, 512, 513,
+];
 
 /// What the first four bytes of an input to [`encoder`] choose.
 struct Layout {
@@ -543,7 +546,9 @@ pub(crate) fn noise(seed: &mut u64, len: usize) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Layout, code_words, encoder, noise, reader};
+    use alloc::vec::Vec;
+
+    use super::{EDGES, Layout, code_words, encoder, noise, reader};
     use crate::witnesses;
 
     #[test]
@@ -565,7 +570,10 @@ mod tests {
     /// The encoder's promises, read back by hayro-ccitt: on rows of noise, on
     /// sparse rows, and on rows most of whose bytes are the row above's, as
     /// a page's are, so that vertical and pass codes come as well as
-    /// horizontal ones.
+    /// horizontal ones; then on rows a block of the finder's four words wide
+    /// and more that are one color, a stretch of the other in some, so that
+    /// it passes blocks by without scanning them, after white and after
+    /// black, in both polarities.
     #[test]
     fn random_rows_keep_every_promise() {
         let mut seed = 0x6a09_e667_f3bc_c908;
@@ -582,6 +590,34 @@ mod tests {
                             data[at] = data[at - stride];
                         }
                         _ => {}
+                    }
+                }
+            }
+            encoder(&data, witnesses::decoded);
+        }
+
+        let wide: Vec<u8> = (0..EDGES.len() as u8)
+            .filter(|&edge| EDGES[usize::from(edge)] >= 256)
+            .collect();
+        for i in 0..4_000 {
+            let marks = noise(&mut seed, 4 + 4 * (1 + i % 8));
+            // A first byte that's a multiple of 8 takes the width from the
+            // edges; the flags and the bands are as they come.
+            let head = [0, wide[i % wide.len()], marks[0], marks[1]];
+            let Layout {
+                columns, stride, ..
+            } = Layout::of(head);
+            let mut data = head.to_vec();
+            for &[kind, high, low, run] in marks[4..].as_chunks::<4>().0 {
+                let at = data.len();
+                data.resize(at + stride, if kind & 1 == 0 { 0 } else { 0xff });
+                // In three rows of four, the pixels from one place to
+                // another are the other color.
+                let from = u32::from(u16::from_be_bytes([high, low])) % columns;
+                let to = (from + 1 + u32::from(run) * 3).min(columns);
+                if kind & 6 != 0 {
+                    for x in from..to {
+                        data[at + x as usize / 8] ^= 0x80 >> (x % 8);
                     }
                 }
             }
