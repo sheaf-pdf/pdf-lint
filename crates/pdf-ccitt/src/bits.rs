@@ -76,6 +76,11 @@ pub(crate) struct Reader<'d> {
     acc: u64,
     /// How many bits of `acc` are loaded and not taken: 0 to 64.
     n: u32,
+    /// The turns the decoder's loops took over these bits
+    /// ([`step`](Reader::step)), so that the tests and the fuzz bodies can
+    /// hold its work to the bits it takes.
+    #[cfg(any(test, fuzzing))]
+    steps: u64,
 }
 
 impl<'d> Reader<'d> {
@@ -86,7 +91,26 @@ impl<'d> Reader<'d> {
             pos: 0,
             acc: 0,
             n: 0,
+            #[cfg(any(test, fuzzing))]
+            steps: 0,
         }
+    }
+
+    /// Counts a turn of a loop that reads these bits: a code read, a
+    /// stretch copied, a change passed on the row above, 32 zeros skipped.
+    /// Counted only for the tests and the fuzz bodies; else it's nothing.
+    #[inline]
+    pub(crate) fn step(&mut self) {
+        #[cfg(any(test, fuzzing))]
+        {
+            self.steps += 1;
+        }
+    }
+
+    /// The turns counted by [`step`](Reader::step).
+    #[cfg(any(test, fuzzing))]
+    pub(crate) fn steps(&self) -> u64 {
+        self.steps
     }
 
     /// Loads bits under those held, to at least 56 of them.
@@ -188,6 +212,7 @@ impl<'d> Reader<'d> {
             if left == 0 {
                 return taken;
             }
+            self.step();
             let zeros = self.peek(32).leading_zeros();
             // A one is a bit of the data, the bits past its end being zeros,
             // so short of 32 the zeros end inside it.

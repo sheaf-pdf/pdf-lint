@@ -95,7 +95,7 @@ Run development checks via [`just`](justfile):
 | `just doc` | Build rustdoc with `RUSTDOCFLAGS="-D warnings"` across feature combinations. |
 | `just test-pdfium` | Verify generated cases, doc build pins, CMYK LUT, and live PDFium (`chromium/8152`) suites. |
 | `just test-qpdf` | Run ignored cross-checks against pinned `qpdf` 12.4.2. |
-| `just test-libtiff` | Run `pdf-ccitt`'s ignored cross-checks of its Group 4 encoder against libtiff's installed `tiffcp` (or `PDF_CCITT_TIFFCP`); not in `just ci`. |
+| `just test-libtiff` | Run `pdf-ccitt`'s ignored cross-checks of its Group 4 encoder and decoder against libtiff's installed `tiffcp` (or `PDF_CCITT_TIFFCP`); not in `just ci`. |
 | `just fuzz <target>` | Run libFuzzer target on nightly (see `fuzz/Cargo.toml`). |
 | `just ci` | Full local CI suite (requires `cargo-nextest`, Rust 1.92, nightly `rust-src`, and cross targets). |
 

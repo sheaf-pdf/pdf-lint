@@ -87,6 +87,7 @@ pub(super) fn two_dimensional<S: Sink + ?Sized>(
     loop {
         debug_assert!(bi <= above + 1, "b1's cursor past the line's bound");
         let before = reader.bits_read();
+        reader.step();
         if reader.peek(8) == 0xff && bi < above {
             let take = (reader.ones() as usize).min(above - bi);
             if !coding.copy(&b[bi..bi + take], most) {
@@ -132,6 +133,7 @@ pub(super) fn two_dimensional<S: Sink + ?Sized>(
                     } else {
                         bi = if bi > 0 { bi - 1 } else { 1 };
                         while b[bi] <= a0 {
+                            reader.step();
                             bi += 2;
                         }
                     }
@@ -183,6 +185,7 @@ pub(super) fn two_dimensional<S: Sink + ?Sized>(
                         bi = 0;
                     } else {
                         while b[bi] <= a0 {
+                            reader.step();
                             bi += 2;
                         }
                     }
@@ -236,6 +239,7 @@ fn zero(white: bool) -> u32 {
 fn run(reader: &mut Reader<'_>, white: bool, left: u32, row: u32) -> Result<u32, Stop> {
     let mut sum = 0u64;
     loop {
+        reader.step();
         let window = reader.peek(RUN_BITS);
         let code = if white {
             tables::white_run(window)
@@ -405,6 +409,7 @@ pub(super) mod tests {
     use crate::bits::Writer;
     use crate::codes::Code;
     use crate::encoder;
+    use crate::fuzz::Unwanted;
     use crate::line;
     use crate::params::Polarity;
     use crate::reference;
@@ -520,21 +525,6 @@ pub(super) mod tests {
     /// A closed line's changes.
     fn changes(line: &Line) -> Vec<u32> {
         line.with_sentinels()[..line.len()].to_vec()
-    }
-
-    /// A sink that wants no faults and keeps any it's given all the same,
-    /// so that a decoder that gives one is seen.
-    #[derive(Default)]
-    pub(crate) struct Unwanted(pub(crate) Vec<Fault>);
-
-    impl Sink for Unwanted {
-        fn fault(&mut self, fault: Fault) {
-            self.0.push(fault);
-        }
-
-        fn wants(&self) -> bool {
-            false
-        }
     }
 
     /// One row of `data`, from bit `lead`, against `reference`: its changes

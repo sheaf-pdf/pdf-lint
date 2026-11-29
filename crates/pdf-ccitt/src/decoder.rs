@@ -548,6 +548,22 @@ impl<'d, S: Sink> Decoder<'d, S> {
         self.read
     }
 
+    /// The turns its loops have taken, which the tests and the fuzz bodies
+    /// hold to the bits it has taken ([`Decoder::bits_taken`]): each takes a
+    /// bit or more, or passes a change of the row above, which a bit of the
+    /// row before put there.
+    #[cfg(any(test, fuzzing))]
+    pub(crate) fn steps(&self) -> u64 {
+        self.reader.steps()
+    }
+
+    /// The bits its reader has taken, those of a row not given and past the
+    /// data's end among them: what its work is held to.
+    #[cfg(any(test, fuzzing))]
+    pub(crate) fn bits_taken(&self) -> u64 {
+        self.reader.bits_read()
+    }
+
     /// What the decode came to; [`End::Unfinished`] where it hadn't ended.
     pub fn finish(self) -> Decoded {
         let end = self.end.unwrap_or(End::Unfinished);
@@ -656,6 +672,7 @@ impl<'d, S: Sink> Decoder<'d, S> {
         let start = self.reader.bits_read();
         let mut eols = 0;
         while self.reader.peek(END_OF_LINE_ZEROS) == 0 {
+            self.reader.step();
             match zeros(&mut self.reader) {
                 Zeros::EndOfLine => {
                     eols += 1;
@@ -833,7 +850,7 @@ pub struct Row<'r> {
     polarity: Polarity,
 }
 
-impl Row<'_> {
+impl<'r> Row<'r> {
     /// Which row of the data it is, from 0.
     #[must_use]
     pub fn index(&self) -> u32 {
@@ -872,6 +889,14 @@ impl Row<'_> {
         let at = out.len();
         out.resize(at + self.stride(), 0);
         line::paint(self.line, self.columns, self.polarity, &mut out[at..]);
+    }
+
+    /// The row as its changes, the line the row decoder made, for the tests
+    /// and the fuzz bodies: they hold it to what a line promises and to an
+    /// outside decoder's rows, with nothing painted, whatever the width.
+    #[cfg(any(test, fuzzing))]
+    pub(crate) fn line(&self) -> &'r Line {
+        self.line
     }
 }
 
@@ -1079,7 +1104,7 @@ impl Sink for Vec<Fault> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     extern crate std;
 
     use std::format;
@@ -1087,16 +1112,14 @@ mod tests {
     use std::vec;
     use std::vec::Vec;
 
-    use super::row::tests::{Stream, Unwanted};
+    use super::row::tests::Stream;
     use super::*;
-    use crate::bits::Writer;
     use crate::encode;
-    use crate::encoder;
-    use crate::fuzz::noise;
+    use crate::fuzz::{Read, cut_at, every_call, framed, holds_a_row, noise, promises};
     use crate::tables::END_OF_LINE;
 
     /// Each kind, whether it ends decoding, and its message.
-    const KINDS: [(FaultKind, bool, &str); 15] = [
+    pub(crate) const KINDS: [(FaultKind, bool, &str); 15] = [
         (FaultKind::Code, true, "bits that are no code word"),
         (
             FaultKind::Uncompressed,
@@ -1254,162 +1277,11 @@ mod tests {
         Fault { kind, row, bit }
     }
 
-    /// What every call made of a block.
-    #[derive(Debug)]
-    struct Read {
-        pixels: Vec<u8>,
-        decoded: Decoded,
-        faults: Vec<Fault>,
-    }
-
-    /// Whether a line holds a row: its changes strictly ascending and below
-    /// the width, then the four sentinels.
-    fn holds_a_row(line: &Line, columns: u32) {
-        let all = line.with_sentinels();
-        let changes = &all[..line.len()];
-        assert!(changes.windows(2).all(|w| w[0] < w[1]), "{changes:?}");
-        assert!(changes.iter().all(|&c| c < columns), "{changes:?}");
-        assert_eq!(all[line.len()..], [columns; 4]);
-    }
-
     /// What `data` decodes to under `params` and `options`, every call held
-    /// to the one answer: the rows `decode_into_with` appends after a byte
-    /// already there, its `Decoded`, and the faults a collecting sink is
-    /// given. `decode_into`, and `decode_into_with` a sink that wants none
-    /// (given none), give the same rows and `Decoded`; `scan` and
-    /// `scan_with` the same `Decoded` and faults; a `Decoder` by hand the
-    /// same rows, each painted over ones and appended, each line a row, the
-    /// same bits read and `Decoded`, and nothing after its end; and `decode`
-    /// the rows, or an error that holds them, the `Decoded` and the first
-    /// fault. And what a caller can rely on of any decode: whole rows within
-    /// the cap and the count stated, the bits past the width 0, no more
-    /// read than the data, the faults in order, rows no more than those
-    /// given and bits no more than the data's, and one that ended decoding
-    /// the last, the end's.
+    /// to the one answer and that answer to what a caller can rely on of any
+    /// decode ([`every_call`]).
     fn read(data: &[u8], params: &Params, options: &Options) -> Read {
-        let what = format!("{params:?} {options:?} {} bytes", data.len());
-        let mut out = vec![0xa5];
-        let mut faults = Vec::new();
-        let decoded = decode_into_with(data, params, options, &mut out, &mut faults).unwrap();
-        assert_eq!(out[0], 0xa5, "{what}: a byte already there");
-        let pixels = out.split_off(1);
-
-        let mut quiet = Vec::new();
-        let got = decode_into(data, params, options, &mut quiet);
-        assert_eq!(got, Ok(decoded), "{what}: decode_into");
-        assert_eq!(quiet, pixels, "{what}: decode_into's rows");
-        let mut unwanted = Unwanted::default();
-        let mut again = Vec::new();
-        let got = decode_into_with(data, params, options, &mut again, &mut unwanted);
-        assert_eq!(got, Ok(decoded), "{what}: a sink that wants none");
-        assert_eq!(again, pixels, "{what}: a sink that wants none");
-        assert_eq!(
-            unwanted.0,
-            [],
-            "{what}: faults given to a sink that wants none"
-        );
-        assert_eq!(scan(data, params, options), Ok(decoded), "{what}: scan");
-        let mut scanned = Vec::new();
-        let got = scan_with(data, params, options, &mut scanned);
-        assert_eq!(got, Ok(decoded), "{what}: scan_with");
-        assert_eq!(scanned, faults, "{what}: scan_with's faults");
-
-        let mut painted = Vec::new();
-        let mut appended = Vec::new();
-        let mut given = Vec::new();
-        let mut decoder = Decoder::with_sink(data, params, options, &mut given).unwrap();
-        let mut index = 0;
-        while let Some(row) = decoder.next_row() {
-            assert_eq!(row.index(), index, "{what}");
-            assert_eq!(row.stride(), params.stride(), "{what}");
-            holds_a_row(row.line, params.columns);
-            let mut buffer = vec![0xff; row.stride()];
-            row.paint(&mut buffer).unwrap();
-            painted.extend_from_slice(&buffer);
-            row.append_to(&mut appended);
-            index += 1;
-        }
-        assert!(decoder.next_row().is_none(), "{what}: a row after the end");
-        assert_eq!(decoder.rows(), decoded.rows, "{what}");
-        assert_eq!(
-            decoder.bits_read().div_ceil(8),
-            decoded.read as u64,
-            "{what}"
-        );
-        assert_eq!(decoder.finish(), decoded, "{what}: by hand");
-        assert_eq!(given, faults, "{what}: by hand");
-        assert_eq!(painted, pixels, "{what}: painted by hand");
-        assert_eq!(appended, pixels, "{what}: appended by hand");
-        let mut quiet = Decoder::new(data, params, options).unwrap();
-        while quiet.next_row().is_some() {}
-        assert_eq!(quiet.finish(), decoded, "{what}: Decoder::new");
-
-        match decode(data, params, options) {
-            Ok(clean) => {
-                assert!(decoded.is_complete() && faults.is_empty(), "{what}");
-                assert_eq!(clean, pixels, "{what}: decode");
-            }
-            Err(Error::Unclean {
-                pixels: some,
-                decoded: unclean,
-                fault,
-            }) => {
-                assert!(!decoded.is_complete() || !faults.is_empty(), "{what}");
-                assert_eq!(some, pixels, "{what}: decode's rows");
-                assert_eq!(unclean, decoded, "{what}: decode");
-                assert_eq!(fault, faults.first().copied(), "{what}: decode's fault");
-            }
-            Err(Error::Refused(refused)) => panic!("{what}: {refused}"),
-        }
-
-        // What any decode holds to.
-        let stride = params.stride();
-        assert_eq!(pixels.len(), decoded.rows as usize * stride, "{what}");
-        assert!(
-            pixels.len() <= options.limits.output,
-            "{what}: past the cap"
-        );
-        assert!(decoded.read <= data.len(), "{what}: read past the data");
-        if let Some(stated) = params.rows {
-            assert!(decoded.rows <= stated, "{what}: more rows than stated");
-        }
-        let pad = stride as u32 * 8 - params.columns;
-        for row in pixels.chunks(stride) {
-            assert_eq!(
-                row[stride - 1] & ((1u16 << pad) - 1) as u8,
-                0,
-                "{what}: pad"
-            );
-        }
-        let data_bits = data.len() as u64 * 8;
-        for pair in faults.windows(2) {
-            let (a, b) = (pair[0], pair[1]);
-            assert!((a.row, a.bit) <= (b.row, b.bit), "{what}: {a} before {b}");
-        }
-        for fault in &faults {
-            assert!(fault.row <= decoded.rows, "{what}: {fault}");
-            assert!(fault.bit <= data_bits, "{what}: {fault}");
-        }
-        let ending: Vec<&Fault> = faults.iter().filter(|f| f.kind.ends()).collect();
-        match decoded.end {
-            End::Fault(fault) => {
-                assert_eq!(ending, [&fault], "{what}");
-                assert_eq!(faults.last(), Some(&fault), "{what}");
-                assert_eq!(fault.row, decoded.rows, "{what}");
-                assert_eq!(decoded.read as u64, fault.bit.div_ceil(8), "{what}");
-            }
-            _ => assert!(ending.is_empty(), "{what}: {ending:?}"),
-        }
-        assert_eq!(
-            decoded.ended(),
-            matches!(decoded.end, End::EndOfBlock | End::Rows),
-            "{what}"
-        );
-        Read {
-            pixels,
-            decoded,
-            faults,
-        }
+        every_call(data, params, options)
     }
 
     /// `read` under the default caps.
@@ -1425,59 +1297,6 @@ mod tests {
             end,
             complete,
         }
-    }
-
-    /// The bits of `data` to `bit`, the rest of that byte zeros: the data
-    /// cut there.
-    fn cut_at(data: &[u8], bit: u64) -> Vec<u8> {
-        let bytes = bit.div_ceil(8) as usize;
-        let mut cut = data[..bytes].to_vec();
-        if !bit.is_multiple_of(8) {
-            cut[bytes - 1] &= 0xff << (8 - bit % 8);
-        }
-        cut
-    }
-
-    /// Packed rows coded as a writer that frames them would: each row on a
-    /// byte where `align`, an end-of-line code before each row but the first
-    /// where `eols`, the end-of-block pattern after the last where `eob`
-    /// (after a pad, where `align`), then zeros to a byte.
-    fn framed(
-        packed: &[u8],
-        columns: u32,
-        polarity: Polarity,
-        align: bool,
-        eols: bool,
-        eob: bool,
-    ) -> Vec<u8> {
-        let stride = (columns as usize).div_ceil(8);
-        let mut writer = Writer::new();
-        let mut out = Vec::new();
-        let mut reference = Line::white(columns);
-        let mut coding = Line::white(columns);
-        let put = |writer: &mut Writer, out: &mut Vec<u8>| {
-            writer.put(END_OF_LINE.bits.into(), END_OF_LINE.len.into(), out);
-        };
-        for (i, row) in packed.chunks(stride).enumerate() {
-            if align {
-                writer.pad(&mut out);
-            }
-            if eols && i > 0 {
-                put(&mut writer, &mut out);
-            }
-            line::find(row, columns, polarity, &mut coding);
-            encoder::two_dimensional(&reference, &coding, columns, &mut writer, &mut out);
-            core::mem::swap(&mut reference, &mut coding);
-        }
-        if eob {
-            if align {
-                writer.pad(&mut out);
-            }
-            put(&mut writer, &mut out);
-            put(&mut writer, &mut out);
-        }
-        writer.pad(&mut out);
-        out
     }
 
     /// The first example's block, decoded back to its pixels under the
@@ -2690,15 +2509,12 @@ mod tests {
     /// The promises on seeded inputs: blocks the encoder writes, as a
     /// writer that frames them would, each cut, flipped or run on; code
     /// words of every kind; and bytes of no pattern; under parameters and
-    /// caps of every kind. Each, by `read`, holds every call to the one
-    /// answer and that answer to its bounds; and the other polarity gives
-    /// the complement within the width and the same pad, faults and end;
-    /// the rows before a fault that ended decoding are what the data gives
-    /// with that many rows stated; and where a decode ended at the data's
-    /// own end, bytes after it change no row, and nothing at all where it
-    /// was the pattern or the rows stated with no pattern promised. The run
-    /// reaches every end but the rows' cap and an unfinished one, every kind
-    /// of fault, and blocks of more than 8 rows.
+    /// caps of every kind. Each holds every call to the one answer and that
+    /// answer to its bounds, and the promises that compare one decode with
+    /// another ([`promises`]): the other polarity, the rows before a fault
+    /// that ended decoding, and bytes after a decode that met its data's
+    /// end. The run reaches every end but the rows' cap and an unfinished
+    /// one, every kind of fault, and blocks of more than 8 rows.
     #[test]
     fn the_promises_hold_on_seeded_inputs() {
         let mut seed = 0x5eed_0fde_c0de_u64;
@@ -2765,57 +2581,11 @@ mod tests {
                 _ => Limits::DEFAULT,
             };
             let options = Options::new(limits);
-            let what = format!("{i}: {params:?} {limits:?} {data:02x?}");
-
-            let got = read(&data, &params, &options);
+            let after = noise(&mut seed, 1 + (pick >> 50) as usize % 4);
+            let got = promises(&data, &params, &options, &after);
             ends.push(got.decoded.end);
             kinds.extend(got.faults.iter().map(|f| f.kind));
             most_rows = most_rows.max(got.decoded.rows);
-
-            // The other polarity.
-            let other = params.with_polarity(match polarity {
-                Polarity::BlackIs1 => Polarity::WhiteIs1,
-                Polarity::WhiteIs1 => Polarity::BlackIs1,
-            });
-            let flipped = read(&data, &other, &options);
-            assert_eq!(flipped.decoded, got.decoded, "{what}");
-            assert_eq!(flipped.faults, got.faults, "{what}");
-            let pad = stride as u32 * 8 - columns;
-            let inside = !(((1u16 << pad) - 1) as u8);
-            for (a, b) in got.pixels.chunks(stride).zip(flipped.pixels.chunks(stride)) {
-                for (j, (x, y)) in a.iter().zip(b).enumerate() {
-                    let mask = if j == stride - 1 { inside } else { 0xff };
-                    assert_eq!(x ^ y, mask, "{what}: the other polarity");
-                }
-            }
-
-            // The rows before a fault that ended decoding.
-            if let End::Fault(fault) = got.decoded.end {
-                let mut before = params;
-                before.rows = Some(fault.row);
-                let mut out = Vec::new();
-                let _ = decode_into(&data, &before, &options, &mut out).unwrap();
-                assert_eq!(out, got.pixels, "{what}: the rows before {fault}");
-            }
-
-            // Bytes after the data's own end, and in place of what follows
-            // it.
-            if got.decoded.ended() {
-                let after = noise(&mut seed, 1 + (pick >> 50) as usize % 4);
-                let unmoved = match got.decoded.end {
-                    End::Rows => !params.end_of_block,
-                    _ => true,
-                };
-                for kept in [data.len(), got.decoded.read] {
-                    let more = [&data[..kept], &after].concat();
-                    let on = read(&more, &params, &options);
-                    assert_eq!(on.pixels, got.pixels, "{what}: bytes after its end");
-                    if unmoved {
-                        assert_eq!(on.decoded, got.decoded, "{what}: bytes after its end");
-                        assert_eq!(on.faults, got.faults, "{what}: bytes after its end");
-                    }
-                }
-            }
         }
         for end in [
             End::EndOfBlock,
