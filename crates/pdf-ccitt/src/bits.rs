@@ -76,6 +76,9 @@ pub(crate) struct Reader<'d> {
     n: u32,
 }
 
+// Only the tests and the fuzz module read yet: the decoder, which will
+// read through this, takes the allowance off.
+#[cfg_attr(not(any(test, fuzzing)), allow(dead_code))]
 impl<'d> Reader<'d> {
     /// A reader at the start of `data`.
     pub(crate) const fn new(data: &'d [u8]) -> Reader<'d> {

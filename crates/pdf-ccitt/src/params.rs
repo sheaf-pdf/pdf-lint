@@ -129,6 +129,11 @@ pub enum Align {
 /// then changed by the `with_` methods or by its fields, which are public.
 /// `#[non_exhaustive]`, so that a field it gains breaks no caller: outside
 /// the crate, one is never made by a literal.
+///
+/// The encoder takes one ([`encode`](crate::encode),
+/// [`Encoder::new`](crate::Encoder::new)) and gives one back, the same with
+/// its rows counted ([`Encoder::finish`](crate::Encoder::finish)), so that
+/// what reads the block back is what wrote it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct Params {
@@ -138,12 +143,20 @@ pub struct Params {
     pub columns: u32,
     /// The rows, where their count is known (`/Rows`, which is 0 where it
     /// isn't).
+    ///
+    /// To an encoder a count stated is one to keep: it must be given that
+    /// many rows exactly, and refuses more at a push and fewer at the end
+    /// ([`Unencodable::Rows`](crate::Unencodable::Rows)), and an
+    /// [`Encoder`](crate::Encoder) ends the block itself at the last of
+    /// them. Not stated, the encoder counts the rows, and gives the count
+    /// back here.
     pub rows: Option<u32>,
     /// Which bit value is a black pixel in the packed rows. The coded data
     /// has no polarity: its runs are white and black.
     pub polarity: Polarity,
     /// Whether the coded data must have end-of-line codes (`/EndOfLine`,
-    /// ISO 32000-2, 7.4.6, Table 11).
+    /// ISO 32000-2, 7.4.6, Table 11). The Group 4 encoder writes none, and
+    /// refuses `true` ([`Unencodable::Format`](crate::Unencodable::Format)).
     ///
     /// T.4 puts one before the first row and one after each row (T.4,
     /// 4.1.2); in two-dimensional Group 3 each is followed by a tag bit
@@ -156,10 +169,14 @@ pub struct Params {
     /// they are.
     pub end_of_line: bool,
     /// Where zero bits pad the coded data to a byte (`/EncodedByteAlign`).
+    /// The Group 4 encoder writes [`Align::Unaligned`] alone, and refuses
+    /// the rest ([`Unencodable::Format`](crate::Unencodable::Format)).
     pub align: Align,
     /// Whether the coded data ends in its end-of-block pattern
     /// (`/EndOfBlock`): T.6's end-of-facsimile block in Group 4 (T.6,
     /// 2.4.1.1), T.4's return to control in Group 3 (T.4, 4.1.4 and 4.2.4).
+    /// The encoder writes it where this is true, and leaves it out where
+    /// it's false.
     pub end_of_block: bool,
 }
 
@@ -226,6 +243,8 @@ impl Params {
 
     /// The bytes a row of pixels takes: `columns` over 8, rounded up, as
     /// each row is a whole number of bytes (ISO 32000-2, 7.4.6 and 8.9.3).
+    /// The encoder takes rows of this many bytes, or padded past it
+    /// ([`Encoder::push_strided`](crate::Encoder::push_strided)).
     #[must_use]
     pub const fn stride(&self) -> usize {
         (self.columns as usize).div_ceil(8)

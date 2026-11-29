@@ -436,6 +436,10 @@ static MODE_DECODE: [u8; 1 << MODE_BITS] = mode_table();
 
 /// The mode code, the extension prefix or the zeros that `window`, the
 /// next [`MODE_BITS`] bits, begins with. Bits above them are ignored.
+// Only the tests and the fuzz module look codes up yet: the decoder, which
+// will, takes the allowance off, here and on the two run lookups below. The
+// decode tables and their builders are used through these three.
+#[cfg_attr(not(any(test, fuzzing)), allow(dead_code))]
 #[inline]
 pub(crate) fn mode(window: u32) -> ModeCode {
     let entry = MODE_DECODE[(window & ((1 << MODE_BITS) - 1)) as usize];
@@ -632,6 +636,7 @@ static BLACK_DECODE: RunTable<BLACK_ROOT, BLACK_SUB> = run_table(&BLACK_RUNS);
 
 /// The white run code, or the zeros, that `window`, the next [`RUN_BITS`]
 /// bits, begins with.
+#[cfg_attr(not(any(test, fuzzing)), allow(dead_code))]
 #[inline]
 pub(crate) fn white_run(window: u32) -> RunCode {
     WHITE_DECODE.lookup(window)
@@ -639,6 +644,7 @@ pub(crate) fn white_run(window: u32) -> RunCode {
 
 /// The black run code, or the zeros, that `window`, the next [`RUN_BITS`]
 /// bits, begins with.
+#[cfg_attr(not(any(test, fuzzing)), allow(dead_code))]
 #[inline]
 pub(crate) fn black_run(window: u32) -> RunCode {
     BLACK_DECODE.lookup(window)
