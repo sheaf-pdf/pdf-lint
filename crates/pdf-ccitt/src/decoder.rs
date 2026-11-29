@@ -2584,8 +2584,9 @@ pub(crate) mod tests {
 
     /// After the last row stated, each code of a promised pattern is looked
     /// for in 32 bits and no further: up to 20 fill zeros before either are
-    /// taken with it, and past that, or with zeros to the data's end, the
-    /// pattern isn't next and nothing is read, whatever the zeros' count.
+    /// taken with it, and past that, with fewer than eleven zeros before a
+    /// one, or with zeros to the data's end, the pattern isn't next and
+    /// nothing is read, whatever the zeros' count.
     #[test]
     fn the_pattern_after_the_rows_stated_is_looked_for_in_32_bits_a_code() {
         let params = sixteen().with_rows(3);
@@ -2627,6 +2628,26 @@ pub(crate) mod tests {
             let unstated = read_as(&data, &sixteen());
             assert_eq!(unstated.decoded.end, End::EndOfBlock, "{what}");
             assert_eq!(unstated.decoded.read, data.len(), "{what}");
+        }
+        // Ten zeros then a one are no end-of-line code, in either place.
+        for short in [0, 1] {
+            let mut stream = Stream::new();
+            stream.v(0).h().run(true, 2).run(false, 4).h().run(true, 6);
+            stream.run(false, 4).v(0).v(0).v(0).v(0);
+            for code in 0..2 {
+                if code == short {
+                    stream.zeros(10).ones(1);
+                } else {
+                    stream.code(END_OF_LINE);
+                }
+            }
+            let got = read_as(&stream.bytes(), &params);
+            assert_eq!(got.decoded, came_to(3, 4, End::Rows, true), "{short}");
+            assert_eq!(
+                got.faults,
+                [fault(FaultKind::DataAfterRows, 3, ROWS_END)],
+                "{short}"
+            );
         }
         // Zeros to the data's end, a megabyte of them, are data after the
         // rows like any other, none of them read.
