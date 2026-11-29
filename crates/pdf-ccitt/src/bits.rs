@@ -76,11 +76,12 @@ pub(crate) struct Reader<'d> {
     n: u32,
 }
 
-// Only the tests and the fuzz module read yet: the decoder, which will
-// read through this, takes the allowance off.
-#[cfg_attr(not(any(test, fuzzing)), allow(dead_code))]
 impl<'d> Reader<'d> {
     /// A reader at the start of `data`.
+    // Only the tests and the fuzz module start a reader or skip to a byte
+    // yet: the decoder's framing, which will, takes this allowance off,
+    // here and on `skip_to_byte`.
+    #[cfg_attr(not(any(test, fuzzing)), allow(dead_code))]
     pub(crate) const fn new(data: &'d [u8]) -> Reader<'d> {
         Reader {
             data,
@@ -152,9 +153,59 @@ impl<'d> Reader<'d> {
         self.pos as u64 * 8 - u64::from(self.n)
     }
 
+    /// How many bits the data has.
+    #[inline]
+    pub(crate) fn data_bits(&self) -> u64 {
+        self.data.len() as u64 * 8
+    }
+
+    /// How many bits of the data are left to take: none once its end is
+    /// reached or passed.
+    #[inline]
+    pub(crate) fn bits_left(&self) -> u64 {
+        self.data_bits().saturating_sub(self.bits_read())
+    }
+
+    /// How many one bits come next, counted among those held, after a load
+    /// where fewer than 32 are: at most 32, so that they can be taken at
+    /// once. Past the data's end there are none, its bits being zeros.
+    #[inline]
+    pub(crate) fn ones(&mut self) -> u32 {
+        if self.n < 32 {
+            self.refill();
+        }
+        self.acc.leading_ones().min(self.n).min(32)
+    }
+
+    /// Takes the zero bits from here to the next one bit of the data, or to
+    /// the data's end where none comes first, and gives how many it took.
+    /// The one isn't taken, and nothing past the data's end is: so a count
+    /// of zeros that reaches the end leaves no bit to take
+    /// ([`bits_left`](Reader::bits_left) 0). Its work follows the zeros
+    /// taken, 32 at a time.
+    pub(crate) fn skip_zeros(&mut self) -> u64 {
+        let mut taken = 0;
+        loop {
+            let left = self.bits_left();
+            if left == 0 {
+                return taken;
+            }
+            let zeros = self.peek(32).leading_zeros();
+            // A one is a bit of the data, the bits past its end being zeros,
+            // so short of 32 the zeros end inside it.
+            let step = u64::from(zeros).min(left);
+            self.consume(step as u32);
+            taken += step;
+            if zeros < 32 {
+                return taken;
+            }
+        }
+    }
+
     /// Takes the bits to the end of the byte, if one is begun, and gives
     /// whether they were all zeros, as fill is (so true if there were
     /// none).
+    #[cfg_attr(not(any(test, fuzzing)), allow(dead_code))]
     pub(crate) fn skip_to_byte(&mut self) -> bool {
         // What's loaded ends on a byte, so of the bits held, the `n % 8`
         // that aren't a whole byte are those to the end of the one begun.
@@ -272,6 +323,84 @@ mod tests {
             assert!(!reader.skip_to_byte(), "{offset}");
             assert_eq!(reader.bits_read(), 16);
         }
+    }
+
+    /// The bits left fall as bits are taken, to none at the data's end and
+    /// past it.
+    #[test]
+    fn the_bits_left_are_the_datas_less_those_taken() {
+        let data = [0xa5; 11];
+        let mut reader = Reader::new(&data);
+        assert_eq!((reader.data_bits(), reader.bits_left()), (88, 88));
+        for taken in 1..=100u64 {
+            reader.consume(1);
+            assert_eq!(reader.bits_left(), 88u64.saturating_sub(taken), "{taken}");
+            assert_eq!(reader.data_bits(), 88);
+        }
+        assert_eq!(Reader::new(&[]).bits_left(), 0);
+    }
+
+    /// From each place in data of each length to 16 bytes, the ones that
+    /// come next are counted, at most 32, none past the end; and the zeros
+    /// that come next are taken to the next one or to the data's end, which
+    /// they never pass. Each against the bits taken one at a time.
+    #[test]
+    fn the_ones_and_the_zeros_next_are_counted_inside_the_data() {
+        let mut seed = 0x6c07_8965_9d2c_5f2b;
+        for len in 0..=16 {
+            for kind in 0..4 {
+                let mut data = noise(&mut seed, len);
+                // Long runs of each bit, as well as noise.
+                for byte in &mut data {
+                    match kind {
+                        1 if *byte < 0xc0 => *byte = 0,
+                        2 if *byte < 0xc0 => *byte = 0xff,
+                        3 => *byte = 0,
+                        _ => {}
+                    }
+                }
+                let end = len as u64 * 8;
+                for at in 0..=end + 9 {
+                    let ones = (0..32)
+                        .take_while(|&i| at + i < end && bits_at(&data, at + i, 1) == 1)
+                        .count() as u32;
+                    let mut reader = Reader::new(&data);
+                    reader.consume((at % 32) as u32);
+                    for _ in 0..at / 32 {
+                        reader.consume(32);
+                    }
+                    assert_eq!(reader.ones(), ones, "{len} {kind} {at}");
+                    assert_eq!(reader.bits_read(), at, "a count takes nothing");
+
+                    let zeros = (at..end).take_while(|&p| bits_at(&data, p, 1) == 0).count();
+                    let taken = reader.skip_zeros();
+                    assert_eq!(taken, zeros as u64, "{len} {kind} {at}");
+                    let next = at.max(end.min(at + taken));
+                    assert_eq!(reader.bits_read(), next, "{len} {kind} {at}");
+                    if at + taken < end {
+                        assert_eq!(reader.peek(1), 1, "{len} {kind} {at}: the one");
+                    } else {
+                        assert_eq!(reader.bits_left(), 0, "{len} {kind} {at}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// A million zeros are taken in one call, then the one after them.
+    #[test]
+    fn zeros_without_end_are_taken_to_the_data_end() {
+        let mut data = vec![0; 125_000];
+        data.push(0x10);
+        let mut reader = Reader::new(&data);
+        assert_eq!(reader.skip_zeros(), 1_000_003);
+        assert_eq!((reader.peek(1), reader.bits_left()), (1, 5));
+        data.pop();
+        let mut reader = Reader::new(&data);
+        assert_eq!(reader.skip_zeros(), 1_000_000);
+        assert_eq!(reader.bits_left(), 0);
+        assert!(!reader.past_end());
+        assert_eq!(reader.skip_zeros(), 0);
     }
 
     #[test]

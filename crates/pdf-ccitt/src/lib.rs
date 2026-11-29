@@ -156,6 +156,10 @@ extern crate alloc;
 
 pub(crate) mod bits;
 pub(crate) mod codes;
+// Only the tests call the row decoder yet: the public decoder, which is
+// built over it, takes this allowance off.
+#[cfg_attr(not(test), allow(dead_code))]
+mod decoder;
 mod encoder;
 #[cfg(any(test, fuzzing))]
 #[doc(hidden)]
