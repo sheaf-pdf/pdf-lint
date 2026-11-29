@@ -1330,6 +1330,7 @@ dependencies = [
  "criterion",
  "parking_lot",
  "pdf-annots",
+ "pdf-ccitt",
  "pdf-color",
  "pdf-content-streams",
  "pdf-crypt",

@@ -21,12 +21,17 @@ pdf-objects.workspace = true
 # Both Flate backends, so that a reading or a writing names either one.
 pdf-filters = { workspace = true, features = ["miniz_oxide", "zlib-rs"] }
 pdf-crypt.workspace = true
+# The CCITT fax codec pdf-images' Group 4 encoder writes with, with no
+# feature, so that `pdfs::ccitt` names it in every build; `no_std`, its one
+# dependency a derive.
+pdf-ccitt.workspace = true
 # pdf-filters' zlib-rs through pdf-structure's own feature, which its
 # reading's and writing's options name.
 pdf-structure = { workspace = true, features = ["zlib-rs"] }
 pdf-color.workspace = true
-# PDF Image XObject and inline image decoding, mask compositing, scrubbing, and
-# clean Flate/JPEG re-encoding (`images` feature, on by default).
+# PDF Image XObject and inline image decoding, mask compositing, scrubbing,
+# clean Flate/JPEG re-encoding, and Group 4 encoding of 1-bit samples
+# (`images` feature, on by default).
 pdf-images = { workspace = true, features = ["zlib-rs"], optional = true }
 pdf-content-streams.workspace = true
 # Without its clock unless `clock` (below) turns it on.
