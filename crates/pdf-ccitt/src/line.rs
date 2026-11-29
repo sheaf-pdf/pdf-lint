@@ -71,8 +71,11 @@ impl Line {
 /// shifted in (white before the first). They're taken lowest first from the
 /// word bit-reversed, by `trailing_zeros`: on a baseline x86-64 build,
 /// `leading_zeros` is the slower instruction. Four words at a time are
-/// tested for no change before any is scanned. The bits of the last word at
-/// and past the width are masked off.
+/// tested for no change before any is scanned, as they're stored, and only
+/// the words scanned are put in big-endian order: a baseline x86-64 build
+/// swaps a word's bytes an instruction a word, and a blank row is mostly
+/// the test. The bits of the last word at and past the width are masked
+/// off.
 pub(crate) fn find(row: &[u8], columns: u32, polarity: Polarity, line: &mut Line) {
     debug_assert_eq!(row.len(), (columns as usize).div_ceil(8), "a row's bytes");
     let invert = match polarity {
@@ -89,14 +92,16 @@ pub(crate) fn find(row: &[u8], columns: u32, polarity: Polarity, line: &mut Line
     let mut carry = 0u64;
     let mut base = 0u32;
     for block in blocks {
-        let x = block.map(|word| u64::from_be_bytes(word) ^ invert);
-        // A word of no change is all the carry's color.
-        let same = 0u64.wrapping_sub(carry);
-        if (x[0] ^ same) | (x[1] ^ same) | (x[2] ^ same) | (x[3] ^ same) == 0 {
+        let raw = block.map(u64::from_ne_bytes);
+        // A word of no change is all the carry's color as stored: all ones
+        // or all zeros, the same in either byte order.
+        let same = 0u64.wrapping_sub(carry) ^ invert;
+        if (raw[0] ^ same) | (raw[1] ^ same) | (raw[2] ^ same) | (raw[3] ^ same) == 0 {
             base += 256;
             continue;
         }
-        for x in x {
+        for raw in raw {
+            let x = u64::from_be(raw) ^ invert;
             push_changes(x ^ (x >> 1 | carry << 63), base, out);
             carry = x & 1;
             base += 64;

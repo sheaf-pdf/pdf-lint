@@ -1006,6 +1006,7 @@ name = "pdf-ccitt"
 version = "0.1.0-alpha.1"
 dependencies = [
  "allocation-counter",
+ "criterion",
  "fax",
  "hayro-ccitt",
  "thiserror",

@@ -18,7 +18,7 @@ include = ["/src", "/README.md", "/CHANGELOG.md"]
 thiserror = { version = "2", default-features = false }
 
 # `cargo bench` runs the benchmarks alone, not the unit tests' harness in
-# bench mode too.
+# bench mode too, so criterion's options reach them as given.
 [lib]
 bench = false
 
@@ -34,6 +34,17 @@ allocation-counter = "0.8"
 # tests hold the encoder's to on generated pages. Never built for a user of
 # the crate.
 fax = "0.3"
+# The benchmarks' harness, for `cargo bench`; without its plots and HTML
+# reports, which need more than the numbers. Never built for a user of
+# the crate.
+criterion = { version = "0.7", default-features = false, features = ["cargo_bench_support"] }
+
+# The benchmarks: `cargo bench -p pdf-ccitt`, which times the encoder, and
+# the `fax` crate's beside it. `benches/` is outside `include`, so the
+# package carries neither them nor this target.
+[[bench]]
+name = "ccitt"
+harness = false
 
 [lints.rust]
 unsafe_code = "forbid"
