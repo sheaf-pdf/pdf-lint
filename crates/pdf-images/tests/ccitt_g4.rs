@@ -92,9 +92,13 @@ fn page(width: u32, height: u32, polarity: Polarity, seed: u64) -> Vec<u8> {
     out
 }
 
-/// `encode_ccitt_g4`'s image decoded to its samples under `options` and `limits`, with no fault
-/// given to the sink.
-fn read_back(image: &Stream, options: &DecodeOptions<'_>, limits: &Limits) -> Vec<u8> {
+/// `image` decoded to its samples under `options` and `limits`, and the faults given to the
+/// sink, or why it isn't.
+fn read(
+    image: &Stream,
+    options: &DecodeOptions<'_>,
+    limits: &Limits,
+) -> Result<(Vec<u8>, Vec<Fault>), Error> {
     let objects = BTreeMap::new();
     let mut faults: Vec<(Place, Fault)> = Vec::new();
     let raw = decode_stream_raw_with(
@@ -104,9 +108,8 @@ fn read_back(image: &Stream, options: &DecodeOptions<'_>, limits: &Limits) -> Ve
         options,
         limits,
         &mut faults,
-    )
-    .unwrap();
-    assert!(faults.is_empty(), "{faults:?}");
+    )?;
+    let faults = faults.into_iter().map(|(_, fault)| fault).collect();
     match raw.samples() {
         SampleData::Packed {
             bpc: 1,
@@ -114,10 +117,80 @@ fn read_back(image: &Stream, options: &DecodeOptions<'_>, limits: &Limits) -> Ve
             data,
         } => {
             assert_eq!(*s, stride(raw.width()));
-            data.clone()
+            Ok((data.clone(), faults))
         }
         other => panic!("not 1-bit packed samples: {other:?}"),
     }
+}
+
+/// `image` decoded to its samples under `options` and `limits`, with no fault given to the sink,
+/// or why it isn't.
+fn read_back_or_why(
+    image: &Stream,
+    options: &DecodeOptions<'_>,
+    limits: &Limits,
+) -> Result<Vec<u8>, Error> {
+    let (samples, faults) = read(image, options, limits)?;
+    assert!(faults.is_empty(), "{faults:?}");
+    Ok(samples)
+}
+
+/// `encode_ccitt_g4`'s image decoded to its samples under `options` and `limits`, with no fault
+/// given to the sink.
+fn read_back(image: &Stream, options: &DecodeOptions<'_>, limits: &Limits) -> Vec<u8> {
+    read_back_or_why(image, options, limits).unwrap()
+}
+
+/// What `image` shows, as `RGBA8`.
+fn shown(image: &Stream, options: &DecodeOptions<'_>, limits: &Limits) -> RgbaImage {
+    let objects = BTreeMap::new();
+    decode_stream(no_streams(&objects), image, None, options, limits).unwrap()
+}
+
+/// What a fax image's decoder said in refusing it.
+fn fax_refusal(read: Result<Vec<u8>, Error>) -> String {
+    match read {
+        Err(Error::Codec {
+            codec: ImageCodec::CcittFax,
+            detail,
+        }) => detail,
+        Ok(samples) => panic!("read, {} bytes", samples.len()),
+        Err(other) => panic!("not the fax decoder's refusal: {other}"),
+    }
+}
+
+/// The default limits, the width and the height raised to `side`.
+fn sides_to(side: u32) -> Limits {
+    let mut limits = Limits::DEFAULT;
+    limits.max_width = side;
+    limits.max_height = side;
+    limits
+}
+
+/// Every limit an image's size meets raised as far as it goes.
+fn every_limit_raised() -> Limits {
+    let mut limits = sides_to(u32::MAX);
+    limits.max_pixels = u64::MAX;
+    limits.max_sample_bytes = usize::MAX;
+    limits
+}
+
+/// `image` with `/Width` and `/Height` set, and in its `/DecodeParms` each of `parms`.
+fn restated(image: &Stream, width: i64, height: i64, parms: &[(&str, i64)]) -> Stream {
+    let mut image = image.clone();
+    image.dict.set("Width", width);
+    image.dict.set("Height", height);
+    let mut decode_parms = image
+        .dict
+        .get("DecodeParms")
+        .and_then(Object::as_dict)
+        .unwrap()
+        .clone();
+    for &(key, value) in parms {
+        decode_parms.set(key, value);
+    }
+    image.dict.set("DecodeParms", decode_parms);
+    image
 }
 
 #[test]
@@ -364,12 +437,6 @@ fn black_shows_black_in_each_polarity_and_kind() {
     }
 }
 
-/// What `image` shows, as `RGBA8`.
-fn shown(image: &Stream, options: &DecodeOptions<'_>, limits: &Limits) -> RgbaImage {
-    let objects = BTreeMap::new();
-    decode_stream(no_streams(&objects), image, None, options, limits).unwrap()
-}
-
 #[test]
 fn the_image_shows_what_its_flate_twins_show() {
     let (width, height) = (37_u32, 9_u32);
@@ -454,76 +521,6 @@ fn a_size_of_none_or_samples_of_the_wrong_length_are_refused() {
     assert_eq!(error, EncodeError::Fax(Unencodable::Columns));
     assert_eq!(error.to_string(), Unencodable::Columns.to_string());
     assert!(error.source().is_none());
-}
-
-/// `image` decoded to its samples under `options` and `limits`, with no fault given to the sink,
-/// or why it isn't.
-fn read_back_or_why(
-    image: &Stream,
-    options: &DecodeOptions<'_>,
-    limits: &Limits,
-) -> Result<Vec<u8>, Error> {
-    let objects = BTreeMap::new();
-    let mut faults: Vec<(Place, Fault)> = Vec::new();
-    let raw = decode_stream_raw_with(
-        no_streams(&objects),
-        image,
-        None,
-        options,
-        limits,
-        &mut faults,
-    )?;
-    assert!(faults.is_empty(), "{faults:?}");
-    match raw.samples() {
-        SampleData::Packed { bpc: 1, data, .. } => Ok(data.clone()),
-        other => panic!("not 1-bit packed samples: {other:?}"),
-    }
-}
-
-/// What a fax image's decoder said in refusing it.
-fn fax_refusal(read: Result<Vec<u8>, Error>) -> String {
-    match read {
-        Err(Error::Codec {
-            codec: ImageCodec::CcittFax,
-            detail,
-        }) => detail,
-        Ok(samples) => panic!("read, {} bytes", samples.len()),
-        Err(other) => panic!("not the fax decoder's refusal: {other}"),
-    }
-}
-
-/// The default limits, the width and the height raised to `side`.
-fn sides_to(side: u32) -> Limits {
-    let mut limits = Limits::DEFAULT;
-    limits.max_width = side;
-    limits.max_height = side;
-    limits
-}
-
-/// Every limit an image's size meets raised as far as it goes.
-fn every_limit_raised() -> Limits {
-    let mut limits = sides_to(u32::MAX);
-    limits.max_pixels = u64::MAX;
-    limits.max_sample_bytes = usize::MAX;
-    limits
-}
-
-/// `image` with `/Width` and `/Height` set, and in its `/DecodeParms` each of `parms`.
-fn restated(image: &Stream, width: i64, height: i64, parms: &[(&str, i64)]) -> Stream {
-    let mut image = image.clone();
-    image.dict.set("Width", width);
-    image.dict.set("Height", height);
-    let mut decode_parms = image
-        .dict
-        .get("DecodeParms")
-        .and_then(Object::as_dict)
-        .unwrap()
-        .clone();
-    for &(key, value) in parms {
-        decode_parms.set(key, value);
-    }
-    image.dict.set("DecodeParms", decode_parms);
-    image
 }
 
 #[test]
