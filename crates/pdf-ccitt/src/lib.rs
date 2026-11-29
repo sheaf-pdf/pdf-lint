@@ -155,8 +155,10 @@ mod encoder;
 #[doc(hidden)]
 pub mod fuzz;
 mod line;
-mod params;
 #[cfg(test)]
+mod pages;
+mod params;
+#[cfg(any(test, fuzzing))]
 mod reference;
 pub(crate) mod tables;
 #[cfg(test)]

@@ -1,16 +1,284 @@
-//! What the fuzz targets will check, which the unit tests check too: the
-//! promises the bit writer and the bit reader make with the code tables, on
-//! any input. The coders' promises join them as the coders do. It's
-//! compiled only for tests and under cargo-fuzz's `--cfg fuzzing`.
+//! What the fuzz target checks, which the unit tests check too: the
+//! encoder's promises on any rows, and those the bit writer and the bit
+//! reader make with the code tables, on any input. It's compiled only for
+//! tests and under cargo-fuzz's `--cfg fuzzing`.
 
+use alloc::format;
+use alloc::string::String;
+use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::bits::{Reader, Writer};
 use crate::codes::{MODES, Mode};
+use crate::params::{Params, Polarity};
+use crate::reference;
 use crate::tables::{
     self, BLACK_ENCODE, END_OF_LINE, HORIZONTAL, MODE_BITS, ModeCode, PASS, RUN_BITS, RunCode,
     VERTICAL, WHITE_ENCODE,
 };
+use crate::{Encoder, Unencodable, encode};
+
+/// Each row an outside decoder reads, as its changing elements (where a
+/// pixel's color isn't the one before it, white before the first; strictly
+/// ascending, each below the width), and how many bytes it read; or why it
+/// can't read them.
+pub type Decoded = Result<(Vec<Vec<u32>>, usize), String>;
+
+/// The widths about a word's and a four-word block's ends, which the
+/// encoder's finder reads differently on each side of.
+const EDGES: [u32; 12] = [63, 64, 65, 127, 128, 129, 255, 256, 257, 319, 320, 321];
+
+/// What the first four bytes of an input to [`encoder`] choose.
+struct Layout {
+    columns: u32,
+    polarity: Polarity,
+    end_of_block: bool,
+    /// Whether the row count is stated.
+    stated: bool,
+    /// A row's bytes.
+    least: usize,
+    /// The bytes from a row's start to the next's: a row's and 0 to 3 more.
+    stride: usize,
+    /// Which refusal is tried.
+    refusal: u8,
+    /// Where the rows' split into pushes starts.
+    bands: u8,
+}
+
+impl Layout {
+    fn of(head: [u8; 4]) -> Layout {
+        let columns = match head[0] % 8 {
+            0 => EDGES[usize::from(head[1]) % EDGES.len()],
+            _ => 1 + u32::from(u16::from_be_bytes([head[0], head[1]]) % 200),
+        };
+        let flags = head[2];
+        let least = (columns as usize).div_ceil(8);
+        Layout {
+            columns,
+            polarity: Polarity::from_black_is_1(flags & 1 == 0),
+            end_of_block: flags & 2 == 0,
+            stated: flags & 4 != 0,
+            least,
+            stride: least + usize::from(flags >> 3 & 3),
+            refusal: flags >> 5,
+            bands: head[3],
+        }
+    }
+}
+
+/// Encodes rows `data` chooses, and holds the encoder to its promises. The
+/// first four bytes choose: the width (1 to 200, or one about a word's or a
+/// block's end), the polarity, whether the end-of-block pattern is written,
+/// whether the row count is stated, how many bytes of padding follow each
+/// row (0 to 3), a refusal to try in the middle, and how the rows fall into
+/// pushes; the rest are the rows, `stride` bytes apart, padding and the bits
+/// past the width all as they come.
+///
+/// The bytes are the reference coder's; `decode`, an outside decoder given
+/// the parameters the encoder gives back, reads every byte and gives each
+/// row back; the rows pushed in bands, padded and with a refused push among
+/// them that writes nothing and changes nothing, are the same bytes as the
+/// page at once, and where a count is stated they're all written by the last
+/// push; the bits past the width flipped, the page coded twice, and every
+/// bit complemented under the other polarity, the same bytes. Panics on a
+/// broken promise.
+pub fn encoder(data: &[u8], decode: impl Fn(&[u8], &Params) -> Decoded) {
+    let mut head = [0; 4];
+    let take = data.len().min(4);
+    head[..take].copy_from_slice(&data[..take]);
+    let input = &data[take..];
+    let Layout {
+        columns,
+        polarity,
+        end_of_block,
+        stated,
+        least,
+        stride,
+        refusal,
+        bands,
+    } = Layout::of(head);
+
+    // The rows, `stride` apart, the last one ending at its own bytes where
+    // what's left past the whole strides is a row's bytes or more.
+    let (whole, part) = (input.len() / stride, input.len() % stride);
+    let (rows, buffer) = if part >= least {
+        (whole + 1, input)
+    } else {
+        (whole, &input[..whole * stride])
+    };
+    let packed: Vec<u8> = (buffer.chunks(stride))
+        .flat_map(|row| &row[..least])
+        .copied()
+        .collect();
+    let count = u32::try_from(rows).expect("rows a u32 counts");
+    let mut params = Params::group4(columns, polarity).with_end_of_block(end_of_block);
+    if stated {
+        params = params.with_rows(count);
+    }
+    let what = format!("{columns} {polarity:?} {rows} rows {stride} apart, {head:02x?}");
+
+    // At once.
+    let mut want = Vec::new();
+    let written = encode(&packed, &params, &mut want).expect("whole rows, as many as stated");
+    assert_eq!(
+        written,
+        params.with_rows(count),
+        "{what}: the params given back"
+    );
+
+    // The reference coder's bytes.
+    let pixels: Vec<Vec<bool>> = (packed.chunks(least))
+        .map(|row| black(row, columns, polarity))
+        .collect();
+    let pixels: Vec<&[bool]> = pixels.iter().map(Vec::as_slice).collect();
+    let theirs = reference::page(columns as usize, &pixels, end_of_block);
+    assert_eq!(want, theirs, "{what}: the reference's bytes");
+
+    // Read back by an outside decoder, every byte of it.
+    let (read, used) = decode(&want, &written).unwrap_or_else(|e| panic!("{what}: {e}"));
+    assert_eq!(used, want.len(), "{what}: the bytes read");
+    let changes: Vec<Vec<u32>> = pixels.iter().map(|row| changes_of(row)).collect();
+    assert_eq!(read, changes, "{what}: the rows read back");
+
+    // Twice, into a buffer that holds bytes already.
+    let mut again = vec![0xa5];
+    encode(&packed, &params, &mut again).expect("the same page");
+    assert_eq!(again[1..], want[..], "{what}: the page coded again");
+
+    // In bands, the padding between rows as it came, a refused push among
+    // them.
+    let mut encoder = Encoder::new(&params).expect("parameters it writes");
+    let mut out = vec![0x5a];
+    let mut lcg = u32::from(bands);
+    let refuse_at = rows / 2;
+    let mut row = 0;
+    let mut refused = false;
+    while row < rows || !refused {
+        if row >= refuse_at && !refused {
+            refused = true;
+            let (before, held) = (out.clone(), format!("{encoder:?}"));
+            let rest = &buffer[(row * stride).min(buffer.len())..];
+            let kind = Refusal::chosen(refusal, least, stated);
+            let error = kind.pushed(&mut encoder, rest, stride, least, &mut out);
+            let error = error.unwrap_or_else(|| panic!("{what}: {kind:?} at row {row} was taken"));
+            assert_eq!(out, before, "{what}: {error} wrote");
+            assert_eq!(
+                format!("{encoder:?}"),
+                held,
+                "{what}: {error} moved the encoder"
+            );
+            continue;
+        }
+        lcg = lcg.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        let band = ((lcg >> 16) % 5) as usize;
+        let end = (row + band).min(rows);
+        let bytes = &buffer[row * stride..(end * stride).min(buffer.len())];
+        encoder
+            .push_strided(bytes, stride, &mut out)
+            .expect("whole rows, within the count");
+        row = end;
+    }
+    if stated && rows > 0 {
+        assert_eq!(
+            out[1..],
+            want[..],
+            "{what}: the block ended by its last row"
+        );
+    }
+    let finished = encoder.finish(&mut out).expect("every row given");
+    assert_eq!(finished, written, "{what}: the params given back in bands");
+    assert_eq!(out[1..], want[..], "{what}: the rows in bands");
+
+    // The bits past the width flipped.
+    let pad = (least * 8) as u32 - columns;
+    if pad > 0 {
+        let mask = ((1u16 << pad) - 1) as u8;
+        let mut flipped = packed.clone();
+        for row in flipped.chunks_mut(least) {
+            row[least - 1] ^= mask;
+        }
+        let mut out = Vec::new();
+        encode(&flipped, &params, &mut out).expect("the same rows");
+        assert_eq!(out, want, "{what}: the bits past the width flipped");
+    }
+
+    // Every bit complemented, read under the other polarity.
+    let other = match polarity {
+        Polarity::BlackIs1 => Polarity::WhiteIs1,
+        Polarity::WhiteIs1 => Polarity::BlackIs1,
+    };
+    let complement: Vec<u8> = packed.iter().map(|b| !b).collect();
+    let mut out = Vec::new();
+    encode(&complement, &params.with_polarity(other), &mut out).expect("the same rows");
+    assert_eq!(out, want, "{what}: the complement under {other:?}");
+}
+
+/// A push the encoder must refuse.
+#[derive(Clone, Copy, Debug)]
+enum Refusal {
+    /// A stride of none, short of any row.
+    Stride,
+    /// A row short by a byte, where a row has two or more.
+    PartialRow,
+    /// The rows left and one more, where a count is stated.
+    Rows,
+}
+
+impl Refusal {
+    /// The refusal `kind` chooses, where it can be made: else a stride of
+    /// none.
+    fn chosen(kind: u8, least: usize, stated: bool) -> Refusal {
+        match kind % 4 {
+            1 if least >= 2 => Refusal::PartialRow,
+            2 if stated => Refusal::Rows,
+            _ => Refusal::Stride,
+        }
+    }
+
+    /// Pushes it, after the rows before `rest` are in: the error, or `None`
+    /// where the push was taken.
+    fn pushed(
+        self,
+        encoder: &mut Encoder,
+        rest: &[u8],
+        stride: usize,
+        least: usize,
+        out: &mut Vec<u8>,
+    ) -> Option<Unencodable> {
+        let result = match self {
+            Refusal::Stride => encoder.push_strided(rest, 0, out),
+            Refusal::PartialRow => encoder.push_strided(&vec![0; least - 1], stride, out),
+            Refusal::Rows => {
+                // The rows left, each with its padding, then a row more.
+                let mut more = vec![0; rest.len().next_multiple_of(stride) + least];
+                more[..rest.len()].copy_from_slice(rest);
+                encoder.push_strided(&more, stride, out)
+            }
+        };
+        result.err()
+    }
+}
+
+/// A packed row as its pixels, black `true`.
+fn black(row: &[u8], columns: u32, polarity: Polarity) -> Vec<bool> {
+    let one_is_black = polarity == Polarity::BlackIs1;
+    (0..columns as usize)
+        .map(|x| (row[x / 8] >> (7 - x % 8) & 1 == 1) == one_is_black)
+        .collect()
+}
+
+/// A row's changing elements, a pixel at a time.
+fn changes_of(row: &[bool]) -> Vec<u32> {
+    let mut before = false;
+    let mut changes = Vec::new();
+    for (x, &pixel) in row.iter().enumerate() {
+        if pixel != before {
+            changes.push(x as u32);
+            before = pixel;
+        }
+    }
+    changes
+}
 
 /// What [`code_words`] writes and reads back: a code word, fill, or where
 /// the writer pads or flushes.
@@ -275,7 +543,8 @@ pub(crate) fn noise(seed: &mut u64, len: usize) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
-    use super::{code_words, noise, reader};
+    use super::{Layout, code_words, encoder, noise, reader};
+    use crate::witnesses;
 
     #[test]
     fn random_code_words_keep_every_promise() {
@@ -290,6 +559,33 @@ mod tests {
         let mut seed = 0x9e37_79b9_7f4a_7c15;
         for i in 0..20_000 {
             reader(&noise(&mut seed, i % 100));
+        }
+    }
+
+    /// The encoder's promises, read back by hayro-ccitt: on rows of noise, on
+    /// sparse rows, and on rows most of whose bytes are the row above's, as
+    /// a page's are, so that vertical and pass codes come as well as
+    /// horizontal ones.
+    #[test]
+    fn random_rows_keep_every_promise() {
+        let mut seed = 0x6a09_e667_f3bc_c908;
+        for i in 0..20_000 {
+            let mut data = noise(&mut seed, i % 500);
+            let marks = noise(&mut seed, data.len());
+            if let Some(&head) = data.first_chunk::<4>() {
+                let stride = Layout::of(head).stride;
+                for at in 4..data.len() {
+                    match i % 4 {
+                        0 => {}
+                        1 => data[at] &= marks[at] & 0xc3,
+                        _ if at >= 4 + stride && !marks[at].is_multiple_of(8) => {
+                            data[at] = data[at - stride];
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            encoder(&data, witnesses::decoded);
         }
     }
 }

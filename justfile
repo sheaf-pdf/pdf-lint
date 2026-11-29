@@ -281,6 +281,23 @@ test-qpdf: _qpdf
     PDF_LINT_QPDF="$PWD/target/qpdf-12.4.2/bin/qpdf" cargo test --locked -p pdf-linearize --test qpdf -- --ignored
     PDF_LINT_QPDF="$PWD/target/qpdf-12.4.2/bin/qpdf" cargo test --locked -p pdf-linearize-lopdf --test qpdf -- --ignored
 
+# libtiff, a witness to pdf-ccitt's Group 4 encoder: its tiffcp codes the
+# tests' generated pages to the encoder's bytes and decodes the encoder's
+# bytes back to the pages, in the tests `just test` leaves out as ignored.
+# The tiffcp installed (libtiff's tools), or the one PDF_CCITT_TIFFCP names;
+# its version is said, not pinned, as T.6 leaves an encoder no choice of
+# bytes. Not in `ci`: CI's machines don't carry it.
+test-libtiff:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    tiffcp=${PDF_CCITT_TIFFCP:-$(command -v tiffcp || true)}
+    if [ -z "$tiffcp" ]; then
+        echo "no tiffcp: install libtiff's tools, or name one in PDF_CCITT_TIFFCP" >&2
+        exit 2
+    fi
+    echo "tiffcp: $tiffcp, $("$tiffcp" -h 2>&1 | sed -n 1p)"
+    PDF_CCITT_TIFFCP="$tiffcp" cargo test --locked -p pdf-ccitt --test libtiff -- --ignored --nocapture --test-threads 1
+
 # PDFium, the oracle of the readers that follow PDFium's rules: a
 # development snapshot, PDFium as of chromium/8152, pdfium-binaries' Linux
 # x86_64 build at that tag, at a pinned SHA-256 and, where `gh` can,
@@ -944,7 +961,9 @@ msrv: tokenizer-msrv filters-msrv crypt-msrv ccitt-msrv objects-msrv structure-m
 # Fuzz a target for a while, on nightly with cargo-fuzz: `tokenize`, the
 # tokenizer, by ISO 32000-2's rules and PDFium's; `filters`, the filters,
 # decoding and encoding; `crypt`, pdf-crypt's security handler, new files'
-# dictionaries and a password's forms; `objects`, pdf-objects' parser, by
+# dictionaries and a password's forms; `ccitt`, pdf-ccitt's Group 4
+# encoder on any rows, read back by an outside decoder, and its bit writer
+# and reader; `objects`, pdf-objects' parser, by
 # ISO 32000-2's rules and PDFium's, its writer on what it read, and text
 # strings; `structure`, pdf-structure's reader; `write`, pdf-structure's writer, on
 # what its reader read; `content`, pdf-content-streams' tokens, operations,
@@ -1008,6 +1027,9 @@ fuzz target="tokenize" seconds="60" features="":
         ;;
     crypt)
         cargo +{{ fuzz_toolchain }} fuzz run --target "$host" "${built[@]}" crypt -- -max_total_time={{ seconds }} -timeout=10 -len_control=0
+        ;;
+    ccitt)
+        cargo +{{ fuzz_toolchain }} fuzz run --target "$host" "${built[@]}" ccitt -- -max_total_time={{ seconds }} -timeout=10
         ;;
     objects)
         cargo +{{ fuzz_toolchain }} fuzz run --target "$host" "${built[@]}" objects -- -dict=fuzz/pdf.dict -max_total_time={{ seconds }} -timeout=10
@@ -1093,7 +1115,7 @@ fuzz target="tokenize" seconds="60" features="":
         cargo +{{ fuzz_toolchain }} fuzz run --target "$host" "${built[@]}" check fuzz/corpus/check fuzz/seeds/check -- -dict=fuzz/check.dict -max_total_time={{ seconds }} -timeout=10
         ;;
     *)
-        echo "just fuzz: tokenize, filters, crypt, objects, structure, write, content, semantics, color, images, fonts, embed, gfx, annots, forms, raster, linearize, pdfs, arlington or check" >&2
+        echo "just fuzz: tokenize, filters, crypt, ccitt, objects, structure, write, content, semantics, color, images, fonts, embed, gfx, annots, forms, raster, linearize, pdfs, arlington or check" >&2
         exit 2
         ;;
     esac

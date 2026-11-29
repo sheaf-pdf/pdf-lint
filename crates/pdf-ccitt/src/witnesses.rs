@@ -1,16 +1,28 @@
-//! Two witnesses to the code list that don't read it: the run codes and
-//! the mode codes typed again, apart and in another form, from T.6's Tables
-//! 1 to 3, and an outside decoder reading each run code and each mode code
-//! as the writer puts it.
+//! Witnesses that share nothing with what they hold. To the code list: the
+//! run codes and the mode codes typed again, apart and in another form,
+//! from T.6's Tables 1 to 3, and an outside decoder reading each run code
+//! and each mode code as the writer puts it. To the encoder: another
+//! encoder's bytes (the `fax` crate's) on generated pages, the lengths those
+//! pages code to, the outside decoder reading the pages back, a page 70,000
+//! pixels wide among them, and T.4's worked examples of the coding (its
+//! Figures 10 to 12), as the Recommendation draws them.
 
 extern crate std;
 
+use std::format;
+use std::string::{String, ToString};
 use std::vec;
 use std::vec::Vec;
 
 use crate::bits::Writer;
 use crate::codes::{self, Code, Mode};
+use crate::encoder::two_dimensional;
+use crate::line::Line;
+use crate::pages::{self, Page};
+use crate::params::{Params, Polarity};
+use crate::reference;
 use crate::tables::{BLACK_ENCODE, HORIZONTAL, PASS, RunCodes, VERTICAL, WHITE_ENCODE};
+use crate::{PDFIUM_MAX_DIMENSION, encode};
 
 /// A run code as `(run, bits, length)`: the code word read as a binary
 /// number, and how many digits it has.
@@ -443,4 +455,484 @@ fn an_outside_decoder_reads_each_mode_code_as_its_mode() {
     let codes = [&first[..], &second[..]].concat();
     let rows = group4_rows(&written(&codes), 2, "pass");
     assert_eq!(rows, [vec![8, 12], vec![14, 15]], "P");
+}
+
+/// `data` read by hayro-ccitt, strict, as Group 4 under `params`: its
+/// rows as their changes, and the bytes read. All of `params` it reads is
+/// the columns, the rows (where stated, else to the end-of-block pattern or
+/// the end), and whether the pattern may end the data. The fuzz promise's
+/// outside decoder in the unit tests, as the fuzz target's is there.
+pub(crate) fn decoded(data: &[u8], params: &Params) -> crate::fuzz::Decoded {
+    let settings = hayro_ccitt::DecodeSettings {
+        columns: params.columns,
+        rows: params.rows.unwrap_or(0),
+        end_of_block: params.end_of_block,
+        end_of_line: false,
+        rows_are_byte_aligned: false,
+        encoding: hayro_ccitt::EncodingMode::Group4,
+        strict: true,
+    };
+    let mut read = Rows(Vec::new());
+    let mut context = hayro_ccitt::DecoderContext::new(settings);
+    let used = hayro_ccitt::decode(data, &mut read, &mut context).map_err(|e| e.to_string())?;
+    Ok((read.0, used))
+}
+
+/// A page's rows as their changes, a pixel at a time.
+fn changes(page: &Page) -> Vec<Vec<u32>> {
+    (0..page.height as usize)
+        .map(|y| {
+            let mut before = false;
+            let mut changes = Vec::new();
+            for x in 0..page.width as usize {
+                if page.get(x, y) != before {
+                    changes.push(x as u32);
+                    before = !before;
+                }
+            }
+            changes
+        })
+        .collect()
+}
+
+/// `page` coded by the `fax` crate's encoder, the end-of-facsimile block
+/// after it: each row given as the colors of its pixels, no more than the
+/// width (its encoder would read the bits past it), and no wider than
+/// 32,767 (where two positions straddle 32,767 it takes the difference of
+/// two `i16`s, which overflows).
+fn by_fax(page: &Page) -> Vec<u8> {
+    use fax::encoder::Encoder;
+    use fax::{Color, VecWriter, slice_bits};
+    assert!(page.width <= 32_767, "{}: too wide for fax", page.name);
+    let mut encoder = Encoder::new(VecWriter::new());
+    for row in page.data.chunks(page.stride) {
+        let pixels = (slice_bits(row).take(page.width as usize))
+            .map(|black| if black { Color::Black } else { Color::White });
+        encoder.encode_line(pixels, page.width).unwrap();
+    }
+    encoder.finish().unwrap().finish()
+}
+
+/// A page of each kind at a size a test takes, some of them an odd width,
+/// so that a row's last byte has bits past it; and text as wide as the
+/// `fax` crate takes.
+fn pages_of_each_kind() -> Vec<Page> {
+    vec![
+        pages::blank(1728, 40),
+        pages::text(2550, 330, 300, 11),
+        pages::text(1701, 700, 600, 12),
+        pages::halftone(1001, 240),
+        pages::alternating(999, 48),
+        pages::checker(1000, 48),
+        pages::noise(1003, 48, 13),
+        pages::text(32_767, 160, 300, 14),
+    ]
+}
+
+/// On a page of each kind, the encoder's bytes are those of the `fax`
+/// crate's encoder, written apart from it; the same with every bit
+/// complemented under the other polarity; and hayro-ccitt, strict, reads
+/// every byte and gives each row back.
+#[test]
+fn a_page_of_each_kind_codes_as_fax_does_and_reads_back() {
+    for page in pages_of_each_kind() {
+        let what = format!("{} {}x{}", page.name, page.width, page.height);
+        let params = Params::group4(page.width, Polarity::BlackIs1);
+        let mut ours = Vec::new();
+        let written = encode(&page.data, &params, &mut ours).unwrap();
+        assert_eq!(ours, by_fax(&page), "{what}");
+
+        let complement: Vec<u8> = page.data.iter().map(|b| !b).collect();
+        let mut theirs = Vec::new();
+        let white_is_1 = params.with_polarity(Polarity::WhiteIs1);
+        encode(&complement, &white_is_1, &mut theirs).unwrap();
+        assert_eq!(theirs, ours, "{what}: the complement");
+
+        let (rows, used) = decoded(&ours, &written).unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert_eq!(used, ours.len(), "{what}: the bytes read");
+        assert!(rows == changes(&page), "{what}: the rows read back");
+    }
+}
+
+/// The pages the benchmarks time, and text 100,000 pixels wide, code to
+/// the lengths recorded beside them: the pages are made as they were, and
+/// the encoder's bytes, which libtiff's and another encoder's were, are
+/// unmoved. The halftone has none recorded, its screen drawn by `sin` and
+/// `cos`, which may round otherwise elsewhere.
+#[test]
+fn the_standard_pages_and_the_wide_one_code_to_their_recorded_lengths() {
+    let mut coded = 0;
+    let mut out = Vec::new();
+    for page in pages::standard().into_iter().chain([pages::wide()]) {
+        out.clear();
+        let params = Params::group4(page.width, Polarity::BlackIs1);
+        encode(&page.data, &params, &mut out).unwrap();
+        if let Some(want) = page.coded {
+            assert_eq!(out.len(), want, "{}", page.name);
+            coded += 1;
+        }
+    }
+    assert_eq!(coded, 7);
+}
+
+/// `row`'s pixels from `from` to `to` made black or white, black 1.
+fn paint(row: &mut [u8], from: usize, to: usize, black: bool) {
+    for x in from..to {
+        let bit = 0x80 >> (x % 8);
+        if black {
+            row[x / 8] |= bit;
+        } else {
+            row[x / 8] &= !bit;
+        }
+    }
+}
+
+/// A page 70,000 pixels wide, past what PDFium draws, encoded with
+/// overflow checks on (the tests' profile has them) and read back whole by
+/// hayro-ccitt: 100 rows of text, every tenth row noise, and in each row a
+/// black run of 4 near 32,767 and another near 65,535, each row's moved 3
+/// or less from the row above's, so that vertical codes cross where a
+/// position overflows an `i16` and a `u16`.
+#[test]
+fn a_page_70_000_wide_round_trips_through_an_outside_decoder() {
+    const WIDTH: u32 = 70_000;
+    const MOVES: [i64; 10] = [-2, 1, -1, 2, 0, 3, 1, -1, -3, 0];
+    const { assert!(WIDTH > PDFIUM_MAX_DIMENSION) };
+    let text = pages::text(WIDTH, 300, 300, 70_000);
+    let stride = text.stride;
+    let mut page = Page::new("wide", WIDTH, 100);
+    // Rows 60 to 159 of it, which hold two lines of glyphs.
+    page.data = text.data[60 * stride..160 * stride].to_vec();
+    let mut draws = pages::Rng::new(7);
+    for (y, row) in page.data.chunks_mut(stride).enumerate() {
+        if y % 10 == 9 {
+            row.iter_mut().for_each(|b| *b = draws.draw() as u8);
+        }
+        for edge in [32_767, 65_535] {
+            let at = (edge + MOVES[y % MOVES.len()]) as usize;
+            paint(row, edge as usize - 16, edge as usize + 16, false);
+            paint(row, at, at + 4, true);
+        }
+    }
+    let params = Params::group4(WIDTH, Polarity::BlackIs1);
+    let mut ours = Vec::new();
+    let written = encode(&page.data, &params, &mut ours).unwrap();
+    assert_eq!(written.rows, Some(100));
+    let (rows, used) = decoded(&ours, &written).unwrap();
+    assert_eq!(used, ours.len(), "the bytes read");
+    let want = changes(&page);
+    // The first row's run starts 2 left of 32,767, the second's at 32,768.
+    assert!(want[0].contains(&32_765) && want[1].contains(&32_768));
+    assert!(rows == want, "the rows read back");
+}
+
+/// What T.4's coding examples print below a row: a mode, and a
+/// horizontal mode's two runs.
+#[derive(Clone, Copy, Debug)]
+enum Coded {
+    P,
+    H(u32, u32),
+    V(i8),
+}
+
+/// One of T.4's worked examples of the coding (its 4.2.5, Figures 10 to
+/// 12), a row and the row above it as the figure draws them, each as its
+/// black runs `[from, to)`, 0 the first pixel (T.4 numbers them from 1),
+/// 1,728 pixels wide. The figures draw a part of a line, and its cells are
+/// read where they're drawn; the rest of each line is ours, made as plain
+/// as the cells drawn let it be: its codes are `before` and `after`, and
+/// `caption` is what the figure prints, in its order.
+struct Example {
+    name: &'static str,
+    above: &'static [(u32, u32)],
+    below: &'static [(u32, u32)],
+    before: &'static [Coded],
+    caption: &'static [Coded],
+    after: &'static [Coded],
+    /// The code words the figure prints, where it prints them.
+    printed: Option<&'static str>,
+}
+
+/// T.4, 4.2.5's examples. Figure 10 draws a line's first pixels, so its
+/// rows go on as their last cells drawn to the line's end; Figure 11 its
+/// last, so its rows are white before them but where the cells drawn and
+/// the a0 marked need more; Figure 12 a stretch from inside a line, here
+/// placed at its start, white after it, black after it in example 1, whose
+/// last cells drawn are.
+const EXAMPLES: [Example; 16] = {
+    use Coded::{H, P, V};
+    [
+        Example {
+            name: "Figure 10, example 1",
+            above: &[(0, 1728)],
+            below: &[(0, 1728)],
+            before: &[],
+            caption: &[V(0)],
+            after: &[V(0)],
+            printed: None,
+        },
+        Example {
+            name: "Figure 10, example 2",
+            above: &[(1, 1728)],
+            below: &[(0, 1728)],
+            before: &[],
+            caption: &[V(-1)],
+            after: &[V(0)],
+            printed: None,
+        },
+        Example {
+            name: "Figure 10, example 3",
+            above: &[(0, 3)],
+            below: &[],
+            before: &[],
+            caption: &[P],
+            after: &[V(0)],
+            printed: None,
+        },
+        Example {
+            name: "Figure 10, example 4",
+            above: &[(0, 1728)],
+            below: &[(2, 1728)],
+            before: &[],
+            caption: &[V(2)],
+            after: &[V(0)],
+            printed: None,
+        },
+        Example {
+            name: "Figure 10, example 5",
+            above: &[(9, 1728)],
+            below: &[(0, 3), (10, 1728)],
+            before: &[],
+            caption: &[H(0, 3), V(1)],
+            after: &[V(0)],
+            printed: None,
+        },
+        Example {
+            name: "Figure 11, example 1",
+            above: &[(1724, 1728)],
+            below: &[(1724, 1728)],
+            before: &[],
+            caption: &[V(0), V(0)],
+            after: &[],
+            printed: None,
+        },
+        Example {
+            name: "Figure 11, example 2",
+            above: &[(1724, 1726)],
+            below: &[(1724, 1728)],
+            before: &[],
+            caption: &[V(0), V(2)],
+            after: &[],
+            printed: None,
+        },
+        Example {
+            name: "Figure 11, example 3",
+            above: &[(1700, 1723)],
+            below: &[(1700, 1723), (1726, 1728)],
+            before: &[V(0)],
+            caption: &[V(0), V(-2), V(0)],
+            after: &[],
+            printed: None,
+        },
+        Example {
+            name: "Figure 11, example 4",
+            above: &[(1724, 1728)],
+            below: &[(1724, 1726)],
+            before: &[],
+            caption: &[V(0), V(-2), V(0)],
+            after: &[],
+            printed: None,
+        },
+        Example {
+            name: "Figure 11, example 5",
+            above: &[(1700, 1723), (1725, 1728)],
+            below: &[(1700, 1723)],
+            before: &[V(0)],
+            caption: &[V(0), V(3)],
+            after: &[],
+            printed: None,
+        },
+        Example {
+            name: "Figure 11, example 6",
+            above: &[(1725, 1727)],
+            below: &[],
+            before: &[],
+            caption: &[P, V(0)],
+            after: &[],
+            printed: None,
+        },
+        Example {
+            // a0 is marked at 1720, where a horizontal code's second run
+            // ends: the line before it is ours.
+            name: "Figure 11, example 7",
+            above: &[(1710, 1728)],
+            below: &[(1700, 1720), (1722, 1728)],
+            before: &[H(1700, 20)],
+            caption: &[H(2, 6)],
+            after: &[],
+            printed: None,
+        },
+        Example {
+            name: "Figure 11, example 8",
+            above: &[(1700, 1721), (1723, 1728)],
+            below: &[(1700, 1721)],
+            before: &[V(0)],
+            caption: &[V(0), H(7, 0)],
+            after: &[],
+            printed: None,
+        },
+        Example {
+            name: "Figure 12, example 1",
+            above: &[(2, 5), (7, 10), (11, 1728)],
+            below: &[(5, 8), (11, 1728)],
+            before: &[],
+            caption: &[V(3), V(-2), V(0)],
+            after: &[V(0)],
+            printed: None,
+        },
+        Example {
+            // a0 is marked at 2, where the row's first horizontal code
+            // ends.
+            name: "Figure 12, example 2",
+            above: &[(4, 11)],
+            below: &[(0, 2), (9, 11)],
+            before: &[H(0, 2)],
+            caption: &[H(7, 2)],
+            after: &[V(0)],
+            printed: None,
+        },
+        Example {
+            // a0 is marked at 2, where the row's second vertical code puts
+            // it.
+            name: "Figure 12, example 3",
+            above: &[(1, 3), (5, 7), (10, 12), (20, 24)],
+            below: &[(1, 2), (9, 12), (15, 19)],
+            before: &[V(0), V(-1)],
+            caption: &[P, V(-1), V(0), H(3, 4), P],
+            after: &[V(0)],
+            printed: Some("0001 010 1 001 1000 011 0001"),
+        },
+    ]
+};
+
+/// The examples' rows are this wide, as T.4's lines are on a page of A4.
+const EXAMPLE_WIDTH: u32 = 1728;
+
+/// The code words of a run of `len` pixels, under 2624, from the second
+/// typing above: the longest make-up code not longer, of the color's own and
+/// the shared ones, then a terminating code.
+fn typed_run(white: bool, len: u32, bits: &mut Vec<bool>) {
+    assert!(len < 2624, "a run of {len}");
+    let (terminating, own) = if white {
+        (&WHITE_TERMINATING, &WHITE_MAKE_UP)
+    } else {
+        (&BLACK_TERMINATING, &BLACK_MAKE_UP)
+    };
+    let mut left = len;
+    if left >= 64 {
+        let &(run, code, digits) = (own.iter().chain(&SHARED_MAKE_UP))
+            .filter(|&&(run, _, _)| u32::from(run) <= left)
+            .max_by_key(|&&(run, _, _)| run)
+            .unwrap();
+        put_typed(code, digits, bits);
+        left -= u32::from(run);
+    }
+    let (_, code, digits) = terminating[left as usize];
+    put_typed(code, digits, bits);
+}
+
+/// `digits` binary digits of `code`, the highest first.
+fn put_typed(code: u16, digits: u8, bits: &mut Vec<bool>) {
+    bits.extend((0..digits).rev().map(|i| code >> i & 1 == 1));
+}
+
+/// The code words of `words`, from the second typing, a0 white or not
+/// before them; a0's color after them.
+fn typed(words: &[Coded], mut white: bool, bits: &mut Vec<bool>) -> bool {
+    for &word in words {
+        let mode = match word {
+            Coded::P => Mode::Pass,
+            Coded::H(..) => Mode::Horizontal,
+            Coded::V(d) => Mode::Vertical(d),
+        };
+        let &(_, code, digits) = MODES.iter().find(|&&(m, _, _)| m == mode).unwrap();
+        put_typed(code, digits, bits);
+        match word {
+            Coded::P => {}
+            Coded::H(first, second) => {
+                typed_run(white, first, bits);
+                typed_run(!white, second, bits);
+            }
+            Coded::V(_) => white = !white,
+        }
+    }
+    white
+}
+
+/// A row's black runs as its changes, and as its pixels.
+fn row_of(runs: &[(u32, u32)]) -> (Vec<u32>, Vec<bool>) {
+    let mut changes = Vec::new();
+    let mut pixels = vec![false; EXAMPLE_WIDTH as usize];
+    for &(from, to) in runs {
+        changes.push(from);
+        if to < EXAMPLE_WIDTH {
+            changes.push(to);
+        }
+        pixels[from as usize..to as usize].fill(true);
+    }
+    (changes, pixels)
+}
+
+/// Bits as bytes, the last filled with zeros.
+fn padded(bits: &[bool]) -> Vec<u8> {
+    (bits.chunks(8))
+        .map(|byte| (0..8).fold(0, |b, i| b << 1 | u8::from(byte.get(i) == Some(&true))))
+        .collect()
+}
+
+/// T.4's worked examples (its Figures 10 to 12): each row coded against the
+/// row above as the figure draws them, by the encoder's row coder and by
+/// the reference coder, is the code words of the modes its caption prints,
+/// with those of the line's parts the figure leaves out before and after
+/// them, each written from the second typing of T.6's tables. Figure 12's
+/// third example prints its code words, and they're those.
+#[test]
+fn t4s_worked_examples_code_as_the_figures_print() {
+    for example in &EXAMPLES {
+        let name = example.name;
+        let (above, above_pixels) = row_of(example.above);
+        let (below, below_pixels) = row_of(example.below);
+
+        let mut want = Vec::new();
+        let white = typed(example.before, true, &mut want);
+        let at = want.len();
+        let white = typed(example.caption, white, &mut want);
+        let caption = want[at..].to_vec();
+        typed(example.after, white, &mut want);
+
+        let mut writer = Writer::new();
+        let mut ours = Vec::new();
+        let (reference_line, coding) = (
+            Line::of(EXAMPLE_WIDTH, &above),
+            Line::of(EXAMPLE_WIDTH, &below),
+        );
+        two_dimensional(
+            &reference_line,
+            &coding,
+            EXAMPLE_WIDTH,
+            &mut writer,
+            &mut ours,
+        );
+        writer.pad(&mut ours);
+        assert_eq!(ours, padded(&want), "{name}");
+
+        let mut theirs = Vec::new();
+        reference::row(&above_pixels, &below_pixels, &mut theirs);
+        assert_eq!(theirs, want, "{name}: the reference coder");
+
+        if let Some(printed) = example.printed {
+            let digits: String = caption.iter().map(|&b| if b { '1' } else { '0' }).collect();
+            assert_eq!(digits, printed.replace(' ', ""), "{name}: the code printed");
+        }
+    }
 }

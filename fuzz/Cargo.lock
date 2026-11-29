@@ -521,6 +521,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "pdf-ccitt"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "thiserror",
+]
+
+[[package]]
 name = "pdf-color"
 version = "0.1.0-alpha.2"
 dependencies = [
@@ -720,9 +727,11 @@ dependencies = [
 name = "pdf-tokenizer-fuzz"
 version = "0.0.0"
 dependencies = [
+ "hayro-ccitt",
  "libfuzzer-sys",
  "pdf-annots",
  "pdf-arlington",
+ "pdf-ccitt",
  "pdf-color",
  "pdf-content-streams",
  "pdf-crypt",

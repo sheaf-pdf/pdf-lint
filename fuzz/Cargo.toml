@@ -1,7 +1,8 @@
 # The fuzz targets, in cargo-fuzz's layout, outside the workspace: they
 # build on nightly with libFuzzer. Locally, `just fuzz tokenize`,
-# `just fuzz filters`, `just fuzz crypt`, `just fuzz objects`,
-# `just fuzz structure`, `just fuzz write`, `just fuzz content`,
+# `just fuzz filters`, `just fuzz crypt`, `just fuzz ccitt`,
+# `just fuzz objects`, `just fuzz structure`, `just fuzz write`,
+# `just fuzz content`,
 # `just fuzz semantics`, `just fuzz color`, `just fuzz images`,
 # `just fuzz fonts`, `just fuzz embed`, `just fuzz gfx`, `just fuzz annots`,
 # `just fuzz forms`, `just fuzz raster`, `just fuzz linearize`,
@@ -31,7 +32,15 @@
 # `pdf_filters::fuzz::encoders`, which a third runs; `crypt` calls
 # `pdf_crypt::fuzz::handler`, on any dictionary and on new files'
 # dictionaries, and `pdf_crypt::fuzz::password`, which three stable unit
-# tests run, one on new files'; `objects` calls `pdf_objects::fuzz::parse`,
+# tests run, one on new files'; `ccitt` calls `pdf_ccitt::fuzz::encoder`,
+# the Group 4 encoder on any rows the input lays out, its bytes the
+# reference coder's and read back whole by hayro-ccitt, the decoder written
+# here, and the same pushed in bands with a refused push among them, with
+# the bits past the width flipped, twice, and complemented under the other
+# polarity, which a stable unit test (`random_rows_keep_every_promise`)
+# runs with hayro-ccitt too, and `pdf_ccitt::fuzz::code_words` and
+# `pdf_ccitt::fuzz::reader`, the bit writer and reader with the code
+# tables, which two more run; `objects` calls `pdf_objects::fuzz::parse`,
 # the parser by ISO 32000-2's rules and PDFium's and the two side by side,
 # the walk of what it read's references and the writer on what it read,
 # and `pdf_objects::fuzz::texts`, text strings decoded by each rules and
@@ -228,7 +237,12 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
+# An outside Group 4 decoder, for the ccitt target, which gives it to
+# pdf-ccitt's fuzz body: the crate has it as a dev-dependency only, so its
+# fuzz module can't name it.
+hayro-ccitt = "0.5"
 pdf-arlington = { path = "../crates/pdf-arlington" }
+pdf-ccitt = { path = "../crates/pdf-ccitt" }
 # With `image-ends`, so the content target can read with DCT and CCITTFax
 # data decoded to find where an inline image's ends, as it asks to.
 pdf-content-streams = { path = "../crates/pdf-content-streams", features = ["image-ends"] }
@@ -294,6 +308,13 @@ bench = false
 [[bin]]
 name = "crypt"
 path = "fuzz_targets/crypt.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ccitt"
+path = "fuzz_targets/ccitt.rs"
 test = false
 doc = false
 bench = false

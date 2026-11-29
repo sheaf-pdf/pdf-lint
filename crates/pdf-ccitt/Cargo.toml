@@ -30,6 +30,10 @@ hayro-ccitt = "0.5"
 # no allocation once it's made. Only the test binary that names it links
 # it.
 allocation-counter = "0.8"
+# A second Group 4 encoder, written apart from this one, whose bytes the
+# tests hold the encoder's to on generated pages. Never built for a user of
+# the crate.
+fax = "0.3"
 
 [lints.rust]
 unsafe_code = "forbid"
