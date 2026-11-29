@@ -1,7 +1,8 @@
 //! `encode_ccitt_g4`, through the public API alone: the dictionary it writes, its bytes beside
 //! pdf-ccitt's own, the samples read back by this crate's decoder, what the image shows in each
 //! polarity and kind, the same image as a Flate encoding of the same samples shows, and what it
-//! refuses.
+//! refuses; and images past PDFium's fax limit, read back under ISO 32000-2's rules and refused
+//! under PDFium's, and read by `hayro-ccitt` directly.
 
 use std::collections::BTreeMap;
 use std::error::Error as _;
@@ -13,8 +14,8 @@ use pdf_images::pdf_objects::{
     Dict, Object, ObjectId, Resolve, Stream, Streams, Unreadable, Why, WithStreams, dict,
 };
 use pdf_images::{
-    Bilevel, DecodeOptions, EncodeError, Fault, Limits, RgbaImage, SampleData, decode_stream,
-    decode_stream_raw_with, encode_ccitt_g4, encode_raw_flate,
+    Bilevel, DecodeOptions, EncodeError, Error, Fault, ImageCodec, LimitKind, Limits, RgbaImage,
+    SampleData, decode_stream, decode_stream_raw_with, encode_ccitt_g4, encode_raw_flate,
 };
 
 const KINDS: [Bilevel; 2] = [Bilevel::Gray, Bilevel::Stencil];
@@ -453,4 +454,322 @@ fn a_size_of_none_or_samples_of_the_wrong_length_are_refused() {
     assert_eq!(error, EncodeError::Fax(Unencodable::Columns));
     assert_eq!(error.to_string(), Unencodable::Columns.to_string());
     assert!(error.source().is_none());
+}
+
+/// `image` decoded to its samples under `options` and `limits`, with no fault given to the sink,
+/// or why it isn't.
+fn read_back_or_why(
+    image: &Stream,
+    options: &DecodeOptions<'_>,
+    limits: &Limits,
+) -> Result<Vec<u8>, Error> {
+    let objects = BTreeMap::new();
+    let mut faults: Vec<(Place, Fault)> = Vec::new();
+    let raw = decode_stream_raw_with(
+        no_streams(&objects),
+        image,
+        None,
+        options,
+        limits,
+        &mut faults,
+    )?;
+    assert!(faults.is_empty(), "{faults:?}");
+    match raw.samples() {
+        SampleData::Packed { bpc: 1, data, .. } => Ok(data.clone()),
+        other => panic!("not 1-bit packed samples: {other:?}"),
+    }
+}
+
+/// What a fax image's decoder said in refusing it.
+fn fax_refusal(read: Result<Vec<u8>, Error>) -> String {
+    match read {
+        Err(Error::Codec {
+            codec: ImageCodec::CcittFax,
+            detail,
+        }) => detail,
+        Ok(samples) => panic!("read, {} bytes", samples.len()),
+        Err(other) => panic!("not the fax decoder's refusal: {other}"),
+    }
+}
+
+/// The default limits, the width and the height raised to `side`.
+fn sides_to(side: u32) -> Limits {
+    let mut limits = Limits::DEFAULT;
+    limits.max_width = side;
+    limits.max_height = side;
+    limits
+}
+
+/// Every limit an image's size meets raised as far as it goes.
+fn every_limit_raised() -> Limits {
+    let mut limits = sides_to(u32::MAX);
+    limits.max_pixels = u64::MAX;
+    limits.max_sample_bytes = usize::MAX;
+    limits
+}
+
+/// `image` with `/Width` and `/Height` set, and in its `/DecodeParms` each of `parms`.
+fn restated(image: &Stream, width: i64, height: i64, parms: &[(&str, i64)]) -> Stream {
+    let mut image = image.clone();
+    image.dict.set("Width", width);
+    image.dict.set("Height", height);
+    let mut decode_parms = image
+        .dict
+        .get("DecodeParms")
+        .and_then(Object::as_dict)
+        .unwrap()
+        .clone();
+    for &(key, value) in parms {
+        decode_parms.set(key, value);
+    }
+    image.dict.set("DecodeParms", decode_parms);
+    image
+}
+
+#[test]
+fn images_past_65_535_read_back_under_iso_rules_where_limits_allow() {
+    assert_eq!(pdf_ccitt::PDFIUM_MAX_DIMENSION, 65_535);
+    for (width, height) in [(70_000_u32, 16_u32), (16, 70_000), ((1 << 20) + 5, 2)] {
+        let raised = sides_to(width.max(height));
+        let over = if width > height {
+            Error::Limit {
+                kind: LimitKind::Width,
+                value: u64::from(width),
+                max: 32_768,
+            }
+        } else {
+            Error::Limit {
+                kind: LimitKind::Height,
+                value: u64::from(height),
+                max: 32_768,
+            }
+        };
+        for polarity in POLARITIES {
+            let samples = page(width, height, polarity, u64::from(width ^ (height << 4)));
+            let expected = pad_cleared(&samples, width);
+            for kind in KINDS {
+                let image = encode_ccitt_g4(&samples, width, height, kind, polarity).unwrap();
+                let at = format!("{width}x{height} {kind:?} {polarity:?}");
+
+                // Under ISO 32000-2's rules, the limits are the bound.
+                let read = read_back_or_why(&image, &DecodeOptions::ISO, &raised);
+                assert!(read.as_ref().is_ok_and(|back| *back == expected), "{at}");
+
+                // Under PDFium's, PDFium's fax limit is, as it draws nothing past it.
+                assert_eq!(
+                    fax_refusal(read_back_or_why(&image, &DecodeOptions::PDFIUM, &raised)),
+                    format!("dimensions ({width}x{height}) exceed PDFium's fax limit (65535)"),
+                    "{at}"
+                );
+
+                // Under the default limits, a limit under either, as before.
+                for options in [DecodeOptions::ISO, DecodeOptions::PDFIUM] {
+                    let read = read_back_or_why(&image, &options, &Limits::DEFAULT);
+                    assert_eq!(read.err().as_ref(), Some(&over), "{at}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn the_two_rules_read_alike_to_65_535_a_side_and_part_at_65_536() {
+    let limits = sides_to(65_536);
+    for (width, height) in [(65_535, 3), (3, 65_535), (65_536, 3), (3, 65_536)] {
+        for polarity in POLARITIES {
+            let samples = page(width, height, polarity, u64::from(width + height));
+            let expected = pad_cleared(&samples, width);
+            let image = encode_ccitt_g4(&samples, width, height, Bilevel::Gray, polarity).unwrap();
+            let at = format!("{width}x{height} {polarity:?}");
+            let iso = read_back_or_why(&image, &DecodeOptions::ISO, &limits);
+            assert!(iso.is_ok_and(|back| back == expected), "{at}");
+            let pdfium = read_back_or_why(&image, &DecodeOptions::PDFIUM, &limits);
+            if width.max(height) <= 65_535 {
+                assert!(pdfium.is_ok_and(|back| back == expected), "{at}");
+            } else {
+                assert_eq!(
+                    fax_refusal(pdfium),
+                    format!("dimensions ({width}x{height}) exceed PDFium's fax limit (65535)"),
+                    "{at}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_columns_past_65_535_is_read_as_each_rules_say() {
+    // Rows coded at a width, in an image 16 wide: the decoder reads each row whole, and the
+    // image holds its first 16 pixels.
+    for coded in [65_535_u32, 65_536, 70_000] {
+        let rows = 4;
+        let samples = page(coded, rows, Polarity::BlackIs1, u64::from(coded));
+        let image =
+            encode_ccitt_g4(&samples, coded, rows, Bilevel::Gray, Polarity::BlackIs1).unwrap();
+        let narrow = restated(&image, 16, i64::from(rows), &[]);
+        let parms = narrow.dict.get("DecodeParms").and_then(Object::as_dict);
+        let columns = parms
+            .and_then(|p| p.get("Columns"))
+            .and_then(Object::as_integer);
+        assert_eq!(columns, Some(i64::from(coded)));
+        let expected: Vec<u8> = samples
+            .chunks(stride(coded))
+            .flat_map(|row| &row[..2])
+            .copied()
+            .collect();
+
+        let raised = sides_to(coded);
+        let iso = read_back_or_why(&narrow, &DecodeOptions::ISO, &raised);
+        assert!(iso.is_ok_and(|back| back == expected), "{coded}");
+        let pdfium = read_back_or_why(&narrow, &DecodeOptions::PDFIUM, &raised);
+        if coded <= 65_535 {
+            assert!(pdfium.is_ok_and(|back| back == expected), "{coded}");
+        } else {
+            assert_eq!(
+                fax_refusal(pdfium),
+                format!("/Columns ({coded}) outside PDFium's fax limit (1 to 65535)")
+            );
+        }
+
+        // Under the default limits, the columns are held to the width's limit under ISO
+        // 32000-2's rules, and refused by PDFium's limit, which comes first, under PDFium's.
+        let held = Error::Limit {
+            kind: LimitKind::Width,
+            value: u64::from(coded),
+            max: 32_768,
+        };
+        let iso = read_back_or_why(&narrow, &DecodeOptions::ISO, &Limits::DEFAULT);
+        assert_eq!(iso.err().as_ref(), Some(&held));
+        let pdfium = read_back_or_why(&narrow, &DecodeOptions::PDFIUM, &Limits::DEFAULT);
+        if coded <= 65_535 {
+            assert_eq!(pdfium.err().as_ref(), Some(&held));
+        } else {
+            assert_eq!(
+                fax_refusal(pdfium),
+                format!("/Columns ({coded}) outside PDFium's fax limit (1 to 65535)")
+            );
+        }
+    }
+}
+
+#[test]
+fn columns_no_decoder_takes_are_refused_before_it_is_called() {
+    // Three white rows 16 wide: each row a single code, which reads to the row's end at any
+    // width, so that the decoder would be given each row whole.
+    let white = encode_ccitt_g4(&[0xff; 6], 16, 3, Bilevel::Gray, Polarity::WhiteIs1).unwrap();
+    let guard = "4294967295 columns exceed the fax decoder's maximum (4294967294)";
+
+    for limits in [Limits::DEFAULT, every_limit_raised()] {
+        for columns in [i64::from(u32::MAX), 1 << 32, i64::MAX, -1, i64::MIN] {
+            let image = restated(&white, 16, 3, &[("Columns", columns)]);
+            // The guard's own words under ISO 32000-2's rules, not a panic caught inside the
+            // decoder, which would be the same variant.
+            let iso = fax_refusal(read_back_or_why(&image, &DecodeOptions::ISO, &limits));
+            if columns == i64::from(u32::MAX) {
+                assert_eq!(iso, guard);
+            } else {
+                assert_eq!(iso, format!("invalid /Columns ({columns})"));
+            }
+            assert_eq!(
+                fax_refusal(read_back_or_why(&image, &DecodeOptions::PDFIUM, &limits)),
+                format!("/Columns ({columns}) outside PDFium's fax limit (1 to 65535)")
+            );
+        }
+    }
+
+    // One fewer is the widest row read, where the limits allow it.
+    let widest = restated(&white, 16, 3, &[("Columns", i64::from(u32::MAX - 1))]);
+    let read = read_back_or_why(&widest, &DecodeOptions::ISO, &every_limit_raised());
+    assert_eq!(read, Ok(vec![0xff; 6]));
+    let read = read_back_or_why(&widest, &DecodeOptions::ISO, &Limits::DEFAULT);
+    assert_eq!(
+        read.err(),
+        Some(Error::Limit {
+            kind: LimitKind::Width,
+            value: u64::from(u32::MAX - 1),
+            max: 32_768,
+        })
+    );
+
+    // An image as wide as the guard's columns, its `/Columns` 0 for its width, is the guard's
+    // too. Its row would be 512 MiB: with the sample budget at its default, still the guard's,
+    // as it's checked before the budget, and so before anything is allocated.
+    let wide = restated(
+        &white,
+        i64::from(u32::MAX),
+        1,
+        &[("Columns", 0), ("Rows", 1)],
+    );
+    let mut budgeted = every_limit_raised();
+    budgeted.max_sample_bytes = Limits::DEFAULT.max_sample_bytes;
+    for limits in [every_limit_raised(), budgeted] {
+        let iso = read_back_or_why(&wide, &DecodeOptions::ISO, &limits);
+        assert_eq!(fax_refusal(iso), guard);
+        assert_eq!(
+            fax_refusal(read_back_or_why(&wide, &DecodeOptions::PDFIUM, &limits)),
+            "dimensions (4294967295x1) exceed PDFium's fax limit (65535)"
+        );
+    }
+}
+
+/// The rows `hayro_ccitt::decode` gives, packed as the samples of a `polarity` image.
+struct Packed {
+    width: u32,
+    polarity: Polarity,
+    rows: Vec<u8>,
+}
+
+impl hayro_ccitt::Decoder for Packed {
+    fn push_row(&mut self, changes: &[u32]) {
+        let stride = stride(self.width);
+        let (white, black) = match self.polarity {
+            Polarity::WhiteIs1 => (0xff, false),
+            Polarity::BlackIs1 => (0x00, true),
+        };
+        let mut row = vec![white; stride];
+        // Black from each even change to the next, the last run to the row's end.
+        for run in changes.chunks(2) {
+            let end = run.get(1).copied().unwrap_or(self.width);
+            for x in run[0]..end {
+                let bit = 0x80 >> (x % 8);
+                if black {
+                    row[(x / 8) as usize] |= bit;
+                } else {
+                    row[(x / 8) as usize] &= !bit;
+                }
+            }
+        }
+        self.rows.extend(pad_cleared(&row, self.width));
+    }
+}
+
+#[test]
+fn a_page_70_000_wide_reads_back_through_hayro_ccitt_strict() {
+    let (width, height) = (70_000_u32, 16_u32);
+    for polarity in POLARITIES {
+        let samples = page(width, height, polarity, 0x7000);
+        let image = encode_ccitt_g4(&samples, width, height, Bilevel::Gray, polarity).unwrap();
+        let data = image.data.bytes().unwrap();
+        let settings = hayro_ccitt::DecodeSettings {
+            columns: width,
+            rows: height,
+            end_of_block: true,
+            end_of_line: false,
+            rows_are_byte_aligned: false,
+            encoding: hayro_ccitt::EncodingMode::Group4,
+            strict: true,
+        };
+        let mut packed = Packed {
+            width,
+            polarity,
+            rows: Vec::new(),
+        };
+        let mut context = hayro_ccitt::DecoderContext::new(settings);
+        let used = hayro_ccitt::decode(data, &mut packed, &mut context).unwrap();
+        assert_eq!(used, data.len(), "every byte read, {polarity:?}");
+        assert!(
+            packed.rows == pad_cleared(&samples, width),
+            "the rows read back, {polarity:?}"
+        );
+    }
 }

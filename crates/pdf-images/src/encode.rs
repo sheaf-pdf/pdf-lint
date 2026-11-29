@@ -502,10 +502,11 @@ pub enum Bilevel {
 ///
 /// Any width and height a `u32` holds is written. PDFium, and so Chrome, draws nothing of a fax
 /// image wider or taller than [`pdf_ccitt::PDFIUM_MAX_DIMENSION`], 65,535, in either dimension
-/// (as of chromium/8152): whoever makes one decides. This crate reads back what it writes to
-/// 65,535 a side, where [`Limits`](crate::Limits) allow, its defaults stopping at 32,768. How
-/// large the coded bytes may grow on data Group 4 doesn't suit, and what the coder holds while it
-/// works, [`pdf_ccitt`] says.
+/// (as of chromium/8152): whoever makes one decides. This crate reads back what it writes where
+/// [`Limits`](crate::Limits) allow, its defaults stopping at 32,768 a side; past 65,535, under
+/// `Rules::Iso` ([`DecodeOptions::ISO`](crate::DecodeOptions::ISO)) alone, as under
+/// `Rules::Pdfium` it refuses such an image as PDFium does. How large the coded bytes may grow on
+/// data Group 4 doesn't suit, and what the coder holds while it works, [`pdf_ccitt`] says.
 ///
 /// There is no bytes-only twin, as [`encode_jpeg_bytes`] is [`encode_jpeg`]'s: fax data doesn't
 /// say how it's read, so bytes without their parameters are half a result.

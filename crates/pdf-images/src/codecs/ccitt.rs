@@ -1,10 +1,12 @@
-//! `CCITTFaxDecode` (ITU-T T.4 / T.6 Group 3 & Group 4) adapter over `hayro-ccitt`.
+//! `CCITTFaxDecode` (ITU-T T.4 / T.6 Group 3 & Group 4) adapter over `hayro-ccitt`, holding an
+//! image to PDFium's fax limit under `Rules::Pdfium` alone.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use hayro_ccitt::{DecodeSettings, DecoderContext, EncodingMode};
+use pdf_ccitt::PDFIUM_MAX_DIMENSION;
 use pdf_objects::fault::{Place, Sink};
-use pdf_objects::{Dict, Resolve};
+use pdf_objects::{Dict, Resolve, Rules};
 
 use crate::error::Error;
 use crate::fault::Fault;
@@ -12,7 +14,9 @@ use crate::header::{ImageCodec, check_dimensions, check_sample_budget, read_bool
 use crate::limits::Limits;
 use crate::samples::SampleData;
 
-const FAX_MAX_DIM: u32 = 65_535;
+/// The most columns `hayro-ccitt` is given: it adds 1 to the position at a row's end, which
+/// overflows a `u32` at `u32::MAX` columns.
+const MAX_COLUMNS: u32 = u32::MAX - 1;
 
 /// Decodes a `CCITTFaxDecode` stream into 1-bit packed [`SampleData`].
 ///
@@ -21,6 +25,12 @@ const FAX_MAX_DIM: u32 = 65_535;
 ///   produce sample `1`.
 /// - When `/BlackIs1` is `true`, black pixels produce sample `1` and white pixels produce sample
 ///   `0`.
+///
+/// Under `Rules::Pdfium` an image wider or taller than [`PDFIUM_MAX_DIMENSION`], or a `/Columns`
+/// outside 1 to it, is refused, as PDFium's fax decoder refuses it (as of chromium/8152). Under
+/// `Rules::Iso`, as Table 11 sets no such bound, `limits` alone bound the image and its
+/// `/Columns`. Under either, the columns given to `hayro-ccitt` stop at [`MAX_COLUMNS`]. Each
+/// refusal comes before anything is allocated or decoded.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn decode_ccitt<'o, R, S>(
     objects: R,
@@ -28,6 +38,7 @@ pub(crate) fn decode_ccitt<'o, R, S>(
     parms: Option<&Dict>,
     width: u32,
     height: u32,
+    rules: Rules,
     limits: &Limits,
     place: Place,
     sink: &mut S,
@@ -37,10 +48,16 @@ where
     S: Sink<Fault> + ?Sized,
 {
     check_dimensions(width, height, limits)?;
-    if width > FAX_MAX_DIM || height > FAX_MAX_DIM {
+    let pdfium_cap = match rules {
+        Rules::Iso => None,
+        _ => Some(PDFIUM_MAX_DIMENSION),
+    };
+    if let Some(cap) = pdfium_cap
+        && (width > cap || height > cap)
+    {
         return Err(Error::Codec {
             codec: ImageCodec::CcittFax,
-            detail: format!("dimensions ({width}x{height}) exceed CCITT maximum ({FAX_MAX_DIM})"),
+            detail: format!("dimensions ({width}x{height}) exceed PDFium's fax limit ({cap})"),
         });
     }
 
@@ -77,16 +94,29 @@ where
         None => 0,
     };
 
+    // A `/Columns` of 0 is read as the image's width.
     let columns = if columns_raw == 0 {
         width
-    } else if (1..=i64::from(FAX_MAX_DIM)).contains(&columns_raw) {
+    } else if let Some(cap) = pdfium_cap {
+        if !(1..=i64::from(cap)).contains(&columns_raw) {
+            return Err(Error::Codec {
+                codec: ImageCodec::CcittFax,
+                detail: format!("/Columns ({columns_raw}) outside PDFium's fax limit (1 to {cap})"),
+            });
+        }
         columns_raw as u32
     } else {
-        return Err(Error::Codec {
+        u32::try_from(columns_raw).map_err(|_| Error::Codec {
             codec: ImageCodec::CcittFax,
             detail: format!("invalid /Columns ({columns_raw})"),
-        });
+        })?
     };
+    if columns > MAX_COLUMNS {
+        return Err(Error::Codec {
+            codec: ImageCodec::CcittFax,
+            detail: format!("{columns} columns exceed the fax decoder's maximum ({MAX_COLUMNS})"),
+        });
+    }
     if columns > limits.max_width {
         return Err(Error::Limit {
             kind: crate::limits::LimitKind::Width,
@@ -95,7 +125,10 @@ where
         });
     }
 
-    let rows = if rows_raw <= 0 || rows_raw > i64::from(FAX_MAX_DIM) {
+    // A `/Rows` of 0 leaves the height to the data (Table 11), and is read as the image's own. One
+    // below 0 or past 65,535 is read the same, under both rules: PDFium's reading, which takes a
+    // `/Rows` past its fax limit as not given.
+    let rows = if rows_raw <= 0 || rows_raw > i64::from(PDFIUM_MAX_DIMENSION) {
         height
     } else {
         rows_raw as u32
