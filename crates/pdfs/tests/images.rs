@@ -90,7 +90,7 @@ fn saved(folder: &Path) -> (PathBuf, Vec<(ObjectId, Stream)>) {
 /// Each image, read from the saved file, is the one its page draws, and
 /// decodes to the pixels it was given: black where they're black, and white
 /// elsewhere in a gray image, nothing in a stencil, whose black is painted
-/// in the stencil's colour, black by default. With `raster`, each page
+/// in the stencil's color, black by default. With `raster`, each page
 /// renders to them, black and white, a pixel a point.
 #[test]
 fn a_group_4_image_on_a_page_reads_back_from_the_saved_file() {

@@ -29,15 +29,23 @@
 //!   Supports raw/standard-filtered packed bitstreams, `DCTDecode` (`zune-jpeg`),
 //!   `CCITTFaxDecode` (`hayro-ccitt`), `JBIG2Decode` (`hayro-jbig2` with
 //!   `/JBIG2Globals`), and `JPXDecode` (`hayro-jpeg2000` with `/SMaskInData`
-//!   and embedded JP2 color specifications).
-//! - **Redaction pixel scrubbing & clean re-encoding ([`RawImage::fill_rect_raw`], [`encode_raw_flate`], [`encode_rgba_flate`], [`encode_jpeg`], [`encode_ccitt_g4`]):**
+//!   and embedded JP2 color specifications). A fax image wider or taller
+//!   than 65,535, or a `/Columns` past it, is decoded under `Rules::Iso`
+//!   where [`Limits`] allow and refused under `Rules::Pdfium`: PDFium's fax
+//!   decoder takes no more columns or rows than that (as of chromium/8152).
+//! - **Redaction pixel scrubbing & clean re-encoding ([`RawImage::fill_rect_raw`], [`encode_raw_flate`], [`encode_rgba_flate`], [`encode_jpeg`]):**
 //!   Scrubs rectangular regions directly in native sample space and re-encodes
 //!   cleanly via `FlateDecode` + PNG `Sub` prediction (preserving `/Mask`,
 //!   `/SMask`, and `/OC`) or pure-Rust baseline `DCTDecode` (`jpeg-encoder`)
-//!   with no EXIF, XMP, IPTC, comment, or JBIG2 dictionary leakage. Packed
-//!   1-bit rows encode as `CCITTFaxDecode` Group 4 ([`pdf_ccitt`]), a gray
-//!   image or a stencil ([`Bilevel`]), either bit value black, at any width:
-//!   PDFium, and so Chrome, draws nothing of one past 65,535 a side.
+//!   with no EXIF, XMP, IPTC, comment, or JBIG2 dictionary leakage.
+//! - **Bilevel images as Group 4 ([`encode_ccitt_g4`], [`Bilevel`]):**
+//!   Packed 1-bit rows become a `CCITTFaxDecode` Image XObject in Group 4
+//!   (ITU-T T.6), coded by [`pdf_ccitt`], as a `/DeviceGray` image or an
+//!   `/ImageMask` stencil, with the `/DecodeParms` that read it back. A
+//!   [`Polarity`](pdf_ccitt::Polarity) says which bit value is black, and
+//!   the image shows it black. Any `u32` width and height is written, but
+//!   PDFium, and so Chrome, draws nothing of such an image wider or taller
+//!   than 65,535 (as of chromium/8152).
 //! - **A JPEG file passed through unchanged ([`wrap_jpeg`], [`wrap_jpeg_with`]):**
 //!   A baseline or progressive JPEG's bytes become a `/DCTDecode` Image
 //!   XObject as they are, nothing decoded and nothing encoded again, with

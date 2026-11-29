@@ -68,7 +68,8 @@ pub enum EncodeError {
         /// Requested height.
         height: u32,
     },
-    /// Provided sample buffer length does not match `width * height * components`.
+    /// Provided sample buffer length does not match the size's: `width * height * components`
+    /// bytes of 8-bit samples, or `width.div_ceil(8) * height` of packed 1-bit rows.
     #[error("pixel buffer length ({actual}) does not match expected ({expected})")]
     BufferLength {
         /// Provided byte length.

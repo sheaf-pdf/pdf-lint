@@ -6,8 +6,10 @@
 //! **It encodes Group 4**, T.6's coding of each row against the row above
 //! it: [`encode`] a page at once, [`Encoder`] rows as they come. A decoder
 //! is to follow; for decoding a PDF's fax images today, see pdf-images or
-//! pdfs. Each gives back the [`Params`] that read the block back, its rows
-//! counted, so nothing is typed twice:
+//! pdfs, and to put a Group 4 image in a PDF, pdf-images'
+//! `encode_ccitt_g4`, which writes the image's dictionary around these
+//! bytes. Each gives back the [`Params`] that read the block back, its
+//! rows counted, so nothing is typed twice:
 //!
 //! ```
 //! use pdf_ccitt::{Params, Polarity, encode};

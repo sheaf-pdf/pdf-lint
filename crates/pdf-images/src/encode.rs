@@ -471,7 +471,7 @@ impl ImageBuffer for PdfCmykAsYcck<'_> {
 pub enum Bilevel {
     /// A `/DeviceGray` image of one bit a sample: black and white, both painted.
     Gray,
-    /// An `/ImageMask` stencil: black painted in the current colour, white leaving the page as it
+    /// An `/ImageMask` stencil: black painted in the current color, white leaving the page as it
     /// was (ISO 32000-2, 8.9.6.2).
     Stencil,
 }

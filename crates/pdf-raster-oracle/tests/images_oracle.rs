@@ -361,7 +361,7 @@ fn flate_twin(
 }
 
 /// Panics, naming `what` and the first pixel that differs, unless every pixel of `image` is the
-/// colour `expected` gives at its place.
+/// color `expected` gives at its place.
 fn assert_shows(image: &OracleRgbaImage, expected: impl Fn(u32, u32) -> [u8; 4], what: &str) {
     let width = image.width();
     for (at, &pixel) in image.as_bytes().as_chunks::<4>().0.iter().enumerate() {
