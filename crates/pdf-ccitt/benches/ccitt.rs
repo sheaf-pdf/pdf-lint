@@ -32,12 +32,14 @@
 //! should cost nothing.
 //!
 //! Before anything is timed, each page's bytes are held to the `fax`
-//! crate's and to reading back whole through hayro-ccitt to the page's
-//! rows, and, for each page made by exact arithmetic (all but the
+//! crate's (but the wide page's, which is past the 32,767 pixels its
+//! encoder takes) and to reading back whole through hayro-ccitt to the
+//! page's rows, and, for each page made by exact arithmetic (all but the
 //! halftone, whose screen is drawn with `sin` and `cos`), to the length it
 //! codes to; the rows, the strips and the complement are held to the same
 //! bytes. Nothing is read from disk, and the pages are the same on every
-//! run.
+//! run. The set-up holds in any profile, so `cargo test --benches` runs
+//! it too.
 
 use std::hint::black_box;
 
@@ -54,6 +56,10 @@ use pages::Page;
 /// The rows of a strip in `encode/strips`.
 const STRIP_ROWS: usize = 32;
 
+/// The widest row the `fax` crate's encoder takes: where two positions
+/// straddle 32,767 it takes the difference of two `i16`s, which overflows.
+const FAX_WIDEST: u32 = 32_767;
+
 /// The pages by the names their benchmarks carry, the standard pages in
 /// the order they're made.
 const STANDARD: [&str; 7] = [
@@ -69,13 +75,11 @@ fn params(page: &Page) -> Params {
 /// `rows`, `width` pixels each and `stride` bytes apart, coded by the
 /// `fax` crate's encoder, the end-of-facsimile block after them: each row
 /// given as the colors of its pixels, no more than the width (it would
-/// read the bits past it). It takes the wide page where overflow isn't
-/// checked, as in the benchmarks' profile: where two positions straddle
-/// 32,767 it takes their difference as two `i16`s', which then wraps to
-/// the right one.
+/// read the bits past it), and no wider than `FAX_WIDEST`.
 fn by_fax(rows: &[u8], width: u32, stride: usize) -> Vec<u8> {
     use fax::encoder::Encoder;
     use fax::{Color, VecWriter, slice_bits};
+    assert!(width <= FAX_WIDEST, "{width} pixels: too wide for fax");
     // Room for an eighth of the rows' bytes: its writer counts in bits.
     let mut encoder = Encoder::new(VecWriter::with_capacity(rows.len()));
     for row in rows.chunks(stride) {
@@ -130,17 +134,22 @@ fn changes(page: &Page) -> Vec<Vec<u32>> {
         .collect()
 }
 
-/// `page` encoded and its bytes held: the `fax` crate's, read back whole
-/// by hayro-ccitt to the page's rows, and as long as the page is known to
-/// code to, where it's known.
+/// `page` encoded and its bytes held: the `fax` crate's where it takes the
+/// page's width, read back whole by hayro-ccitt to the page's rows, and as
+/// long as the page is known to code to, where it's known. A page too wide
+/// for `fax` is one whose length is known.
 fn held(page: &Page) -> Vec<u8> {
     let name = &page.name;
     let mut out = Vec::new();
     let written = encode(&page.data, &params(page), &mut out);
     let written = written.unwrap_or_else(|e| panic!("{name}: {e}"));
     assert_eq!(written.rows, Some(page.height), "{name}: the rows");
-    let theirs = by_fax(&page.data, page.width, page.stride);
-    assert!(out == theirs, "{name}: fax's bytes");
+    if page.width <= FAX_WIDEST {
+        let theirs = by_fax(&page.data, page.width, page.stride);
+        assert!(out == theirs, "{name}: fax's bytes");
+    } else {
+        assert!(page.coded.is_some(), "{name}: neither fax nor a length");
+    }
     let (rows, read) = decoded(&out, &written).unwrap_or_else(|e| panic!("{name}: {e}"));
     assert_eq!(read, out.len(), "{name}: the bytes read");
     assert!(rows == changes(page), "{name}: the rows read back");
