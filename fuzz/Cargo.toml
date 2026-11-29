@@ -121,11 +121,12 @@
 # `random_bytes_keep_every_promise`,
 # `files_read_alike_through_a_reading_and_its_document`) run, the last as a file,
 # as the target does but under the default options;
-# `images` calls `pdf_images::fuzz::check`, arbitrary bytes decoded as indirect
+# `images` calls `pdf_images::fuzz::images`, arbitrary bytes decoded as indirect
 # Image XObjects (with `/SMask`, `/Mask`, `/Matte`, `/Decode`, and standard or
 # image-codec filters) and inline images under both rules, checking fault-sink
-# invariance, scrubbing, clean Flate/JPEG re-encoding, and `Debug` redaction,
-# and `pdf_images::fuzz::over` on opened PDF files;
+# invariance, scrubbing, clean Flate/JPEG re-encoding, Group 4 encoding of rows
+# from the input read back to them, and `Debug` redaction, and
+# `pdf_images::fuzz::over` on opened PDF files;
 # `fonts` calls `pdf_fonts::fuzz::type1`, any bytes scanned as a Type 1 program,
 # holding no more than it was given, and under other caps the same or refused;
 # `pdf_fonts::fuzz::names`, an input's words read as glyphs' and fonts' names,

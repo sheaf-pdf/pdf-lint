@@ -12,9 +12,10 @@ use pdf_objects::{
 
 use crate::inline_chain::decode_inline_standard;
 use crate::{
-    DecodeOptions, Fault, JpegCmyk, JpegColorSpace, Limits, decode_inline_with, decode_stream_with,
-    decode_xobject_raw, decode_xobject_raw_with, decode_xobject_with, encode_jpeg,
-    encode_raw_flate, encode_rgba_flate, wrap_jpeg, wrap_jpeg_with,
+    Bilevel, DecodeOptions, EncodeError, Fault, JpegCmyk, JpegColorSpace, Limits, SampleData,
+    decode_inline_with, decode_stream_raw_with, decode_stream_with, decode_xobject_raw,
+    decode_xobject_raw_with, decode_xobject_with, encode_ccitt_g4, encode_jpeg, encode_raw_flate,
+    encode_rgba_flate, wrap_jpeg, wrap_jpeg_with,
 };
 
 struct FuzzStore {
@@ -82,8 +83,8 @@ fn tight_limits() -> Limits {
 }
 
 /// Exercises all `pdf-images` codecs, standard filter chains, `/Mask`, `/SMask` + `/Matte`,
-/// `/Decode`, inline images, scrubbing, re-encoders, and fault-sink parity invariants on arbitrary
-/// `data` without panicking.
+/// `/Decode`, inline images, scrubbing, re-encoders (the Group 4 encoder's round trip among
+/// them), and fault-sink parity invariants on arbitrary `data` without panicking.
 pub fn images(data: &[u8]) {
     if data.len() < 6 {
         return;
@@ -401,6 +402,76 @@ pub fn images(data: &[u8]) {
         assert_eq!((rewrapped.width(), rewrapped.height()), (jw, jh));
     }
 
+    // Rows from the input encoded in Group 4, at a width, a height, a kind and a polarity the
+    // input picks: read back under each rules they're the rows given, the pad bits cleared, with
+    // no fault, black where the polarity said, and they show what their Flate twin shows; and
+    // samples that aren't whole rows are refused before anything is coded.
+    let fw = u32::from(data[1].max(1));
+    let fh = u32::from((data[2] % 32).max(1));
+    let kind = if data[3] & 1 == 0 {
+        Bilevel::Gray
+    } else {
+        Bilevel::Stencil
+    };
+    let polarity = pdf_ccitt::Polarity::from_black_is_1(data[4] & 1 != 0);
+    let stride = (fw as usize).div_ceil(8);
+    let need = stride * fh as usize;
+    let rows: Vec<u8> = (0..need).map(|i| payload[i % payload.len()]).collect();
+    let fax = encode_ccitt_g4(&rows, fw, fh, kind, polarity).unwrap();
+    let mut given = rows.clone();
+    if fw % 8 != 0 {
+        for row in given.chunks_mut(stride) {
+            row[stride - 1] &= !(0xff_u8 >> (fw % 8));
+        }
+    }
+    let empty = FuzzStore {
+        objects: BTreeMap::new(),
+    };
+    for rules in [Rules::Pdfium, Rules::Iso] {
+        let opts = DecodeOptions {
+            color: pdf_color::EvalOptions::from_spaces(rules, None),
+            stencil_color: [20, 40, 60, 255],
+            apply_masks: true,
+        };
+        let mut faults: Vec<(Place, Fault)> = Vec::new();
+        let raw = decode_stream_raw_with(&empty, &fax, None, &opts, &lim, &mut faults).unwrap();
+        assert!(faults.is_empty());
+        assert!(matches!(
+            raw.samples(),
+            SampleData::Packed { bpc: 1, data: back, .. } if *back == given
+        ));
+        let shown = raw.to_rgba8(&empty, &opts, &lim).unwrap();
+        // Black where the polarity said: opaque black in a gray image, painted in a stencil.
+        for y in 0..fh {
+            for x in 0..fw {
+                let bit = (given[y as usize * stride + (x / 8) as usize] >> (7 - x % 8)) & 1;
+                let black = (bit == 1) == polarity.black_is_1();
+                let expected = match (kind, black) {
+                    (Bilevel::Gray, true) => [0, 0, 0, 255],
+                    (Bilevel::Gray, false) => [255, 255, 255, 255],
+                    (_, true) => opts.stencil_color,
+                    (_, false) => [0, 0, 0, 0],
+                };
+                assert_eq!(shown.pixel(x, y), Some(expected));
+            }
+        }
+        let twin = encode_raw_flate(&raw, None, Level::NONE).unwrap();
+        let twin_shown =
+            decode_stream_with(&empty, &twin.stream, None, &opts, &lim, &mut ()).unwrap();
+        assert_eq!(twin_shown, shown);
+    }
+    let mut longer = rows.clone();
+    longer.push(payload[0]);
+    for wrong in [&rows[1..], &longer[..]] {
+        assert_eq!(
+            encode_ccitt_g4(wrong, fw, fh, kind, polarity),
+            Err(EncodeError::BufferLength {
+                actual: wrong.len(),
+                expected: need,
+            })
+        );
+    }
+
     // Arbitrary bytes as a JPEG to wrap: taken or refused, never a panic; and
     // what's taken is the bytes given, with a frame's size and components.
     if let Ok(wrapped) = wrap_jpeg(payload.to_vec()) {
@@ -464,7 +535,7 @@ where
 }
 
 /// Returns deterministic seed inputs covering raw, stencil, DCT, CCITT Group 4, JBIG2, JPX,
-/// inline, and soft-masked streams.
+/// inline, and soft-masked streams, and rows for the Group 4 encoder.
 #[must_use]
 pub fn seeds() -> Vec<Vec<u8>> {
     let mut out = Vec::new();
@@ -514,6 +585,14 @@ pub fn seeds() -> Vec<Vec<u8>> {
     let mut s6 = vec![6, 2, 2, 3, 0];
     s6.extend_from_slice(b"BI /W 2 /H 2 /BPC 8 /CS /G /F /AHx ID 004080ff> EI");
     out.push(s6);
+
+    // 9. Rows for the Group 4 encoder: a stencil 37x9 whose 1 bits are black, each row a few
+    // short marks on white
+    let mut s7 = vec![1, 37, 9, 1, 1];
+    for row in 0..9_u8 {
+        s7.extend_from_slice(&[0x00, 0x18 << (row % 3), 0x00, 0x81, row & 0x07]);
+    }
+    out.push(s7);
 
     out
 }

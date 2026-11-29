@@ -13,6 +13,9 @@ categories = ["multimedia::images", "parser-implementations"]
 include = ["/src", "/README.md", "/CHANGELOG.md"]
 
 [dependencies]
+# The Group 4 encoder `encode_ccitt_g4` writes with, re-exported for its
+# parameter and error types; `no_std`, its one dependency a derive.
+pdf-ccitt.workspace = true
 pdf-color.workspace = true
 pdf-content-streams.workspace = true
 pdf-filters = { workspace = true, features = ["miniz_oxide"] }

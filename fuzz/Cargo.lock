@@ -629,6 +629,7 @@ dependencies = [
  "hayro-jbig2",
  "hayro-jpeg2000",
  "jpeg-encoder",
+ "pdf-ccitt",
  "pdf-color",
  "pdf-content-streams",
  "pdf-filters",

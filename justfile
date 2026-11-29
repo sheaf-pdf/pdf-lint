@@ -617,9 +617,9 @@ ccitt-package: (_package "pdf-ccitt")
 color-package: (_package "pdf-color" "pdf-objects")
 
 # Package pdf-images as a publish would, pdf-objects, pdf-color,
-# pdf-content-streams and pdf-filters beside it while the versions it and they
-# name aren't published; `_package` says what's checked.
-images-package: (_package "pdf-images" "pdf-objects" "pdf-color" "pdf-content-streams" "pdf-filters")
+# pdf-content-streams, pdf-filters and pdf-ccitt beside it while the versions it
+# and they name aren't published; `_package` says what's checked.
+images-package: (_package "pdf-images" "pdf-objects" "pdf-color" "pdf-content-streams" "pdf-filters" "pdf-ccitt")
 
 # Package pdf-structure as a publish would, pdf-objects, pdf-crypt and
 # pdf-filters beside it while the versions it names aren't published;
@@ -659,10 +659,10 @@ annots-package: (_package "pdf-annots" "pdf-objects" "pdf-color" "pdf-content-st
 forms-package: (_package "pdf-forms" "pdf-objects" "pdf-color" "pdf-content-streams" "pdf-semantics" "pdf-fonts" "pdf-gfx" "pdf-annots" "pdf-filters")
 
 # Package pdf-raster as a publish would, pdf-objects, pdf-color, pdf-images,
-# pdf-content-streams, pdf-semantics, pdf-fonts, pdf-gfx, pdf-annots, pdf-forms
-# and pdf-filters beside it while the versions it and they name aren't
+# pdf-content-streams, pdf-semantics, pdf-fonts, pdf-gfx, pdf-annots, pdf-forms,
+# pdf-filters and pdf-ccitt beside it while the versions it and they name aren't
 # published; `_package` says what's checked.
-raster-package: (_package "pdf-raster" "pdf-objects" "pdf-color" "pdf-images" "pdf-content-streams" "pdf-semantics" "pdf-fonts" "pdf-gfx" "pdf-annots" "pdf-forms" "pdf-filters")
+raster-package: (_package "pdf-raster" "pdf-objects" "pdf-color" "pdf-images" "pdf-content-streams" "pdf-semantics" "pdf-fonts" "pdf-gfx" "pdf-annots" "pdf-forms" "pdf-filters" "pdf-ccitt")
 
 # Package pdf-linearize as a publish would, pdf-objects, pdf-crypt,
 # pdf-structure, pdf-semantics and pdf-filters beside it while the versions it
@@ -670,11 +670,11 @@ raster-package: (_package "pdf-raster" "pdf-objects" "pdf-color" "pdf-images" "p
 linearize-package: (_package "pdf-linearize" "pdf-objects" "pdf-crypt" "pdf-structure" "pdf-semantics" "pdf-filters")
 
 # Package pdfs as a publish would, pdf-objects, pdf-crypt, pdf-color,
-# pdf-images, pdf-filters, pdf-structure, pdf-content-streams, pdf-semantics,
-# pdf-fonts, pdf-gfx, pdf-annots, pdf-forms, pdf-raster and pdf-linearize beside
-# it while the versions it names aren't published; `_package` says what's
-# checked.
-pdfs-package: (_package "pdfs" "pdf-objects" "pdf-crypt" "pdf-color" "pdf-images" "pdf-filters" "pdf-structure" "pdf-content-streams" "pdf-semantics" "pdf-fonts" "pdf-gfx" "pdf-annots" "pdf-forms" "pdf-raster" "pdf-linearize")
+# pdf-images, pdf-filters, pdf-ccitt, pdf-structure, pdf-content-streams,
+# pdf-semantics, pdf-fonts, pdf-gfx, pdf-annots, pdf-forms, pdf-raster and
+# pdf-linearize beside it while the versions it and they name aren't published;
+# `_package` says what's checked.
+pdfs-package: (_package "pdfs" "pdf-objects" "pdf-crypt" "pdf-color" "pdf-images" "pdf-filters" "pdf-ccitt" "pdf-structure" "pdf-content-streams" "pdf-semantics" "pdf-fonts" "pdf-gfx" "pdf-annots" "pdf-forms" "pdf-raster" "pdf-linearize")
 
 # Package pdf-arlington as a publish would, the model it embeds with its
 # licence and notice beside its sources, and pdf-objects and pdf-color
@@ -974,8 +974,8 @@ msrv: tokenizer-msrv filters-msrv crypt-msrv ccitt-msrv objects-msrv structure-m
 # page tree, dates and XMP claims, each read and written, and a file's packet
 # read through its streams; `color`, pdf-color's count of a space's
 # components, its typed spaces, functions and color evaluation; `images`,
-# pdf-images' codecs, masks, inline images, scrubbing and Flate/JPEG
-# re-encoding; `fonts`,
+# pdf-images' codecs, masks, inline images, scrubbing, Flate/JPEG
+# re-encoding and Group 4 encoding, read back; `fonts`,
 # pdf-fonts' scan of a Type 1 program, under any caps, its reading of names, and its
 # reading of a font, its program among them, on any parts and in a file;
 # `embed`, pdf-fonts' embedding of a TrueType program, whole or one table of a

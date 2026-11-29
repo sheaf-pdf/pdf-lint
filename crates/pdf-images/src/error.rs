@@ -59,7 +59,8 @@ pub enum Error {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]
 pub enum EncodeError {
-    /// Dimensions are zero or exceed the format's maximum (e.g. `65_535` for baseline JPEG).
+    /// A width or a height of zero, one past the format's maximum where it has one (`65_535`
+    /// for baseline JPEG; Group 4 has none), or a size whose bytes a `usize` can't count.
     #[error("invalid image dimensions ({width}x{height}) for encoding")]
     Dimensions {
         /// Requested width.
@@ -87,6 +88,13 @@ pub enum EncodeError {
     /// [`wrap_jpeg_with`](crate::wrap_jpeg_with)).
     #[error("the JPEG can't be an image XObject as it is: {0}")]
     Jpeg(JpegRefused),
+    /// The Group 4 coder refused the rows ([`pdf_ccitt::Unencodable`]).
+    /// [`encode_ccitt_g4`](crate::encode_ccitt_g4) checks the size and the
+    /// samples' length itself first, and past those checks Group 4 refuses
+    /// nothing, so it doesn't return this today; it is here for the codec's
+    /// own refusals, which its other codings will bring.
+    #[error(transparent)]
+    Fax(#[from] pdf_ccitt::Unencodable),
 }
 
 /// The message says why, so the reason isn't the error's `source()` too.

@@ -1,5 +1,5 @@
-//! Clean PDF image stream re-encoders (`FlateDecode` + PNG predictor and pure-Rust
-//! baseline `DCTDecode` via `jpeg-encoder`).
+//! Clean PDF image stream re-encoders (`FlateDecode` + PNG predictor, pure-Rust
+//! baseline `DCTDecode` via `jpeg-encoder`, and `CCITTFaxDecode` Group 4 via `pdf-ccitt`).
 //!
 //! Designed for redaction pixel scrubbing and document sanitization:
 //! re-encoded Image XObject streams contain freshly constructed PDF dictionaries and compressed
@@ -463,6 +463,214 @@ impl ImageBuffer for PdfCmykAsYcck<'_> {
             buffers[3].push(k);
         }
     }
+}
+
+/// What a one-bit image is in a PDF, as [`encode_ccitt_g4`] writes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Bilevel {
+    /// A `/DeviceGray` image of one bit a sample: black and white, both painted.
+    Gray,
+    /// An `/ImageMask` stencil: black painted in the current colour, white leaving the page as it
+    /// was (ISO 32000-2, 8.9.6.2).
+    Stencil,
+}
+
+/// Encodes packed 1-bit `samples` into a `CCITTFaxDecode` Image XObject [`Stream`] in Group 4
+/// (ITU-T T.6), through [`pdf_ccitt::encode`], with the `/DecodeParms` that read it back.
+///
+/// `samples` is `height` rows, one bit a pixel, the leftmost in a byte's high bit, each row
+/// `width.div_ceil(8)` bytes, as a PDF holds a 1-bit image (ISO 32000-2, 8.9.3). The bits past
+/// `width` in a row's last byte aren't pixels and aren't read.
+///
+/// `polarity` says which bit value is black, and the image shows it black. Under
+/// [`Polarity::WhiteIs1`](pdf_ccitt::Polarity::WhiteIs1), a PDF's own sense, nothing more is
+/// written. Under [`Polarity::BlackIs1`](pdf_ccitt::Polarity::BlackIs1) the `/DecodeParms` say
+/// `/BlackIs1 true`, so the filter gives the bits back as they are (7.4.6), and the image has
+/// `/Decode [1 0]`, so a 1 reads as black (8.9.5.2) or, in a stencil, as painted (8.9.6.2): a
+/// scanner's rows go in as they are, no page inverted first.
+///
+/// The dictionary is `/Type /XObject /Subtype /Image /Width /Height`; `/ColorSpace /DeviceGray`
+/// ([`Bilevel::Gray`]) or `/ImageMask true` ([`Bilevel::Stencil`]), then `/BitsPerComponent 1`;
+/// `/Decode [1 0]` under `BlackIs1`; and `/Filter /CCITTFaxDecode` with `/DecodeParms << /K -1
+/// /Columns /Rows >>`, and `/BlackIs1 true` under `BlackIs1`. The `/DecodeParms` are written from
+/// the [`Params`](pdf_ccitt::Params) the encoder gives back: each of Table 11's keys whose value
+/// isn't its default, and `/Columns` always. The bytes are T.6's for the rows, the same on every
+/// target, ending in its end-of-facsimile block, so a page and its complement under the other
+/// polarity code to the same bytes. The image decodes to `samples` bit for bit but the pad bits,
+/// so it shows what the same samples under the same `/Decode` show encoded with Flate.
+///
+/// Any width and height a `u32` holds is written. PDFium, and so Chrome, draws nothing of a fax
+/// image wider or taller than [`pdf_ccitt::PDFIUM_MAX_DIMENSION`], 65,535, in either dimension
+/// (as of chromium/8152): whoever makes one decides. This crate reads back what it writes to
+/// 65,535 a side, where [`Limits`](crate::Limits) allow, its defaults stopping at 32,768. How
+/// large the coded bytes may grow on data Group 4 doesn't suit, and what the coder holds while it
+/// works, [`pdf_ccitt`] says.
+///
+/// There is no bytes-only twin, as [`encode_jpeg_bytes`] is [`encode_jpeg`]'s: fax data doesn't
+/// say how it's read, so bytes without their parameters are half a result.
+/// [`pdf_ccitt::encode`], re-exported, gives both.
+///
+/// # Errors
+///
+/// Returns [`EncodeError::Dimensions`] if `width` or `height` is `0` or the rows' bytes overflow
+/// a `usize`, or [`EncodeError::BufferLength`] if `samples.len() != width.div_ceil(8) * height`,
+/// each before a byte is coded. Past those, Group 4 refuses nothing, so [`EncodeError::Fax`]
+/// isn't returned.
+///
+/// # Examples
+///
+/// A page whose 0 bits are black, as a PDF's samples are, read back as it was given:
+///
+/// ```
+/// use std::collections::BTreeMap;
+///
+/// use pdf_images::pdf_ccitt::Polarity;
+/// use pdf_images::pdf_objects::{Object, ObjectId, Unreadable, Why, WithStreams};
+/// use pdf_images::{Bilevel, DecodeOptions, Limits, SampleData, decode_stream_raw, encode_ccitt_g4};
+///
+/// // Three rows of 16 pixels, two bytes a row.
+/// let samples = [
+///     0b1111_1111, 0b1111_1111,
+///     0b1100_0011, 0b1111_0000,
+///     0b1100_0011, 0b1111_0000,
+/// ];
+/// let image = encode_ccitt_g4(&samples, 16, 3, Bilevel::Gray, Polarity::WhiteIs1).unwrap();
+/// assert_eq!(image.data.bytes(), Some(&[0x97, 0x67, 0x9f, 0x80, 0x08, 0x00, 0x80][..]));
+/// let parms = image.dict.get("DecodeParms").and_then(Object::as_dict).unwrap();
+/// assert_eq!(parms.get("K").and_then(Object::as_integer), Some(-1));
+/// assert_eq!(parms.get("Rows").and_then(Object::as_integer), Some(3));
+/// assert!(parms.get("BlackIs1").is_none() && image.dict.get("Decode").is_none());
+///
+/// let objects = BTreeMap::<ObjectId, Object>::new();
+/// let provider = WithStreams::new(&objects, |id, _| {
+///     Err(Unreadable::new(id, Why::Damaged, "no indirect streams"))
+/// });
+/// let raw = decode_stream_raw(provider, &image, None, &DecodeOptions::PDFIUM, &Limits::DEFAULT)
+///     .unwrap();
+/// assert!(matches!(raw.samples(), SampleData::Packed { data, .. } if data[..] == samples));
+/// ```
+///
+/// A scanner's page, whose 1 bits are black, shown black:
+///
+/// ```
+/// use std::collections::BTreeMap;
+///
+/// use pdf_images::pdf_ccitt::Polarity;
+/// use pdf_images::pdf_objects::{Object, ObjectId, Unreadable, Why, WithStreams};
+/// use pdf_images::{Bilevel, DecodeOptions, Limits, decode_stream, encode_ccitt_g4};
+///
+/// // The same page with its bits the other way round: the same coded bytes.
+/// let samples = [
+///     0b0000_0000, 0b0000_0000,
+///     0b0011_1100, 0b0000_1111,
+///     0b0011_1100, 0b0000_1111,
+/// ];
+/// let image = encode_ccitt_g4(&samples, 16, 3, Bilevel::Gray, Polarity::BlackIs1).unwrap();
+/// assert_eq!(image.data.bytes(), Some(&[0x97, 0x67, 0x9f, 0x80, 0x08, 0x00, 0x80][..]));
+/// let parms = image.dict.get("DecodeParms").and_then(Object::as_dict).unwrap();
+/// assert_eq!(parms.get("BlackIs1").and_then(Object::as_bool), Some(true));
+/// let decode = image.dict.get("Decode").and_then(Object::as_array).unwrap();
+/// assert_eq!(decode, [Object::from(1_i64), Object::from(0_i64)]);
+///
+/// let objects = BTreeMap::<ObjectId, Object>::new();
+/// let provider = WithStreams::new(&objects, |id, _| {
+///     Err(Unreadable::new(id, Why::Damaged, "no indirect streams"))
+/// });
+/// let rgba = decode_stream(provider, &image, None, &DecodeOptions::PDFIUM, &Limits::DEFAULT)
+///     .unwrap();
+/// // A 1 bit is black and a 0 bit white.
+/// assert_eq!(rgba.pixel(2, 1), Some([0, 0, 0, 255]));
+/// assert_eq!(rgba.pixel(0, 1), Some([255, 255, 255, 255]));
+/// ```
+pub fn encode_ccitt_g4(
+    samples: &[u8],
+    width: u32,
+    height: u32,
+    kind: Bilevel,
+    polarity: pdf_ccitt::Polarity,
+) -> Result<Stream, EncodeError> {
+    if width == 0 || height == 0 {
+        return Err(EncodeError::Dimensions { width, height });
+    }
+    let expected = (width as usize)
+        .div_ceil(8)
+        .checked_mul(height as usize)
+        .ok_or(EncodeError::Dimensions { width, height })?;
+    if samples.len() != expected {
+        return Err(EncodeError::BufferLength {
+            actual: samples.len(),
+            expected,
+        });
+    }
+
+    let params = pdf_ccitt::Params::group4(width, polarity).with_rows(height);
+    let mut coded = Vec::new();
+    let written = pdf_ccitt::encode(samples, &params, &mut coded)?;
+
+    let mut d = Dict::new();
+    d.set("Type", Object::name("XObject"));
+    d.set("Subtype", Object::name("Image"));
+    d.set("Width", i64::from(width));
+    d.set("Height", i64::from(height));
+    match kind {
+        Bilevel::Gray => d.set("ColorSpace", Object::name("DeviceGray")),
+        Bilevel::Stencil => d.set("ImageMask", true),
+    }
+    d.set("BitsPerComponent", 1_i64);
+    match written.polarity {
+        pdf_ccitt::Polarity::WhiteIs1 => {}
+        // The filter gives a 1 for black under `/BlackIs1 true`, and a 1 reads as white
+        // (or, in a stencil, as unpainted) unless `/Decode` says otherwise.
+        pdf_ccitt::Polarity::BlackIs1 => {
+            d.set("Decode", vec![Object::from(1_i64), Object::from(0_i64)]);
+        }
+    }
+    d.set("Filter", Object::name("CCITTFaxDecode"));
+    d.set("DecodeParms", fax_decode_parms(written.decode_parms()));
+    Ok(Stream::new(d, coded))
+}
+
+/// A `CCITTFaxDecode` stream's `/DecodeParms` as `parms` give them: each of Table 11's keys whose
+/// value isn't the table's default, in the table's order, and `/Columns` always, so the width is
+/// written even where it's the default 1,728 (ISO 32000-2, 7.4.6). Every field is named, so a key
+/// the codec's type gains stops the build until it's written here.
+fn fax_decode_parms(parms: pdf_ccitt::DecodeParms) -> Dict {
+    let pdf_ccitt::DecodeParms {
+        k,
+        end_of_line,
+        encoded_byte_align,
+        columns,
+        rows,
+        end_of_block,
+        black_is_1,
+        damaged_rows_before_error,
+    } = parms;
+    let default = pdf_ccitt::DecodeParms::default();
+    let mut d = Dict::new();
+    if k != default.k {
+        d.set("K", k);
+    }
+    if end_of_line != default.end_of_line {
+        d.set("EndOfLine", end_of_line);
+    }
+    if encoded_byte_align != default.encoded_byte_align {
+        d.set("EncodedByteAlign", encoded_byte_align);
+    }
+    d.set("Columns", columns);
+    if rows != default.rows {
+        d.set("Rows", rows);
+    }
+    if end_of_block != default.end_of_block {
+        d.set("EndOfBlock", end_of_block);
+    }
+    if black_is_1 != default.black_is_1 {
+        d.set("BlackIs1", black_is_1);
+    }
+    if damaged_rows_before_error != default.damaged_rows_before_error {
+        d.set("DamagedRowsBeforeError", damaged_rows_before_error);
+    }
+    d
 }
 
 const PNG_SIGNATURE: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10];

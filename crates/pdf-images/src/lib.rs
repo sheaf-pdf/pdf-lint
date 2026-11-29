@@ -6,6 +6,9 @@
 //!
 //! `pdf-images` operates over any [`Resolve`](pdf_objects::Resolve) +
 //! [`Streams`](pdf_objects::Streams) provider without performing file I/O.
+//! It re-exports [`pdf_objects`], [`pdf_color`], [`pdf_filters`],
+//! [`pdf_content_streams`] and [`pdf_ccitt`] at the crate root, so the types
+//! its API takes and gives can be named through it.
 //!
 //! # Core Concepts
 //!
@@ -27,11 +30,14 @@
 //!   `CCITTFaxDecode` (`hayro-ccitt`), `JBIG2Decode` (`hayro-jbig2` with
 //!   `/JBIG2Globals`), and `JPXDecode` (`hayro-jpeg2000` with `/SMaskInData`
 //!   and embedded JP2 color specifications).
-//! - **Redaction pixel scrubbing & clean re-encoding ([`RawImage::fill_rect_raw`], [`encode_raw_flate`], [`encode_rgba_flate`], [`encode_jpeg`]):**
+//! - **Redaction pixel scrubbing & clean re-encoding ([`RawImage::fill_rect_raw`], [`encode_raw_flate`], [`encode_rgba_flate`], [`encode_jpeg`], [`encode_ccitt_g4`]):**
 //!   Scrubs rectangular regions directly in native sample space and re-encodes
 //!   cleanly via `FlateDecode` + PNG `Sub` prediction (preserving `/Mask`,
 //!   `/SMask`, and `/OC`) or pure-Rust baseline `DCTDecode` (`jpeg-encoder`)
-//!   with no EXIF, XMP, IPTC, comment, or JBIG2 dictionary leakage.
+//!   with no EXIF, XMP, IPTC, comment, or JBIG2 dictionary leakage. Packed
+//!   1-bit rows encode as `CCITTFaxDecode` Group 4 ([`pdf_ccitt`]), a gray
+//!   image or a stencil ([`Bilevel`]), either bit value black, at any width:
+//!   PDFium, and so Chrome, draws nothing of one past 65,535 a side.
 //! - **A JPEG file passed through unchanged ([`wrap_jpeg`], [`wrap_jpeg_with`]):**
 //!   A baseline or progressive JPEG's bytes become a `/DCTDecode` Image
 //!   XObject as they are, nothing decoded and nothing encoded again, with
@@ -101,6 +107,7 @@
 //! assert!(rgba.pixel(3, 3).unwrap()[0] > 200);
 //! ```
 
+pub use pdf_ccitt;
 pub use pdf_color;
 pub use pdf_content_streams;
 pub use pdf_filters;
@@ -122,8 +129,8 @@ mod samples;
 mod wrap;
 
 pub use encode::{
-    EncodedImage, JpegColorSpace, encode_jpeg, encode_jpeg_bytes, encode_png_rgba8,
-    encode_raw_flate, encode_rgba_flate,
+    Bilevel, EncodedImage, JpegColorSpace, encode_ccitt_g4, encode_jpeg, encode_jpeg_bytes,
+    encode_png_rgba8, encode_raw_flate, encode_rgba_flate,
 };
 pub use error::{EncodeError, Error, JpegRefused, ScrubError};
 pub use fault::Fault;
@@ -162,6 +169,7 @@ mod doc_tests {
         check::<DecodeOptions<'static>>();
         check::<EncodedImage>();
         check::<JpegColorSpace>();
+        check::<Bilevel>();
         check::<JpegRefused>();
         check::<JpegCmyk>();
     }
