@@ -13,8 +13,10 @@ use crate::tables::{BLACK_ENCODE, END_OF_LINE, HORIZONTAL, PASS, VERTICAL, WHITE
 
 /// Why pixels can't be encoded as asked. Each is about the shape of what's
 /// given (the parameters, a length, a count), never about the pixels'
-/// values, and each is found before a bit is written: the buffer and the
-/// encoder are as they were.
+/// values, and each is found before a bit is written: a refused push
+/// leaves the buffer and the encoder as they were, and a refused
+/// [`Encoder::finish`] leaves the buffer as it was and has used the
+/// encoder up.
 ///
 /// `#[non_exhaustive]`: the Group 3 codings, once they're written, may
 /// bring their own.
@@ -67,8 +69,9 @@ pub enum Unencodable {
 /// `pixels` is whole rows of [`Params::stride`] bytes, one bit a pixel, the
 /// leftmost in a byte's high bit, black the bit value [`Params::polarity`]
 /// says. The bits past `columns` in a row's last byte are padding, not
-/// pixels (ISO 32000-2, 8.9.3), and aren't read, whatever they hold. No rows is allowed:
-/// the block is then its end-of-block pattern alone, or nothing.
+/// pixels (ISO 32000-2, 8.9.3), and aren't read, whatever they hold. No
+/// rows is allowed: the block is then its end-of-block pattern alone, or
+/// nothing.
 ///
 /// The bytes are those T.6's coding procedure (2.2.4) fixes, as it leaves
 /// an encoder no choice: the same on every target, and the same as any
@@ -80,9 +83,10 @@ pub enum Unencodable {
 /// # Errors
 ///
 /// [`Unencodable`], and then `out` is as it was: every refusal is found
-/// before a bit is written. Given one column or more, no end-of-line codes
-/// or alignment asked, whole rows, and as many as are stated where a count
-/// is, there's none: every bit pattern is an image.
+/// before a bit is written. Given Group 4, one column or more, no
+/// end-of-line codes or alignment asked, whole rows, no more of them than
+/// a `u32` counts, and as many as are stated where a count is, there's
+/// none: every bit pattern is an image.
 pub fn encode(pixels: &[u8], params: &Params, out: &mut Vec<u8>) -> Result<Params, Unencodable> {
     let mut encoder = Encoder::new(params)?;
     let rows = encoder.rows_in(pixels, params.stride())?;
@@ -138,7 +142,8 @@ impl Encoder {
     ///
     /// It allocates its two rows' changes here, each with room for 4,092
     /// changes (16 KiB) or for a row's every pixel where that's fewer; a row
-    /// with more grows them.
+    /// with more grows its room, by doubling and to no more than a change
+    /// for each of its pixels, 4 bytes each.
     ///
     /// # Errors
     ///
@@ -216,7 +221,23 @@ impl Encoder {
     /// # Errors
     ///
     /// [`Unencodable::Rows`] where a count was stated and fewer rows came.
-    /// Nothing is written, and the encoder is used up.
+    /// Nothing is written, and the encoder is used up, the bits it held
+    /// (fewer than 8) with it: the block can't then be ended, so a count
+    /// is stated only where it's sure.
+    ///
+    /// # After it
+    ///
+    /// `finish` takes the encoder, so a push after it doesn't compile:
+    ///
+    /// ```compile_fail,E0382
+    /// use pdf_ccitt::{Encoder, Params, Polarity};
+    ///
+    /// let mut encoder = Encoder::new(&Params::group4(8, Polarity::BlackIs1)).unwrap();
+    /// let mut coded = Vec::new();
+    /// encoder.push(&[0b0011_1100], &mut coded).unwrap();
+    /// encoder.finish(&mut coded).unwrap();
+    /// encoder.push(&[0b0011_1100], &mut coded).unwrap();
+    /// ```
     pub fn finish(mut self, out: &mut Vec<u8>) -> Result<Params, Unencodable> {
         match self.params.rows {
             Some(stated) if self.rows < stated => {

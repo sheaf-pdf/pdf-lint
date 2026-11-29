@@ -90,13 +90,16 @@
 //! Chrome, draws nothing of an image wider or taller than
 //! [`PDFIUM_MAX_DIMENSION`], 65,535.
 //!
-//! The encoder holds two rows' changes, 4 bytes a change, with room for
-//! 4,092 at first: a row with more grows them, and a row that changes at
-//! every pixel takes 32 bytes for each of its bytes. Where that can't be
-//! had, the allocator ends the process (or, on a 32-bit target, a `Vec`
-//! past `isize::MAX` bytes panics), as for any `Vec` that grows. The
-//! coded bytes can be several times the pixels on data Group 4 doesn't
-//! suit: about three times on a checkerboard of single pixels.
+//! The encoder holds two rows' changes, 4 bytes a change, each row's with
+//! room for 4,092 at first. A row with more grows its room, by doubling
+//! and to no more than a change for each of its pixels: on rows that
+//! change at every pixel the encoder comes to hold 64 bytes for each of a
+//! row's bytes, and half as much again for the moment a row's room grows.
+//! Where that can't be had, the allocator ends the process (or, on a
+//! 32-bit target, a `Vec` past `isize::MAX` bytes panics), as for any
+//! `Vec` that grows. The coded bytes can be several times the pixels on
+//! data Group 4 doesn't suit: three times on a checkerboard of single
+//! pixels, four on rows of alternate pixels between white rows.
 //!
 //! # Parameters
 //!
