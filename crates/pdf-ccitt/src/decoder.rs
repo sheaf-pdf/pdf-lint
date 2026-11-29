@@ -36,13 +36,20 @@ pub struct Limits {
     /// [`Params::stride`] whether it's painted or not, so that [`scan`] ends
     /// where [`decode_into`] would. A white row codes in one bit, so it's
     /// this, not the data's length, that bounds what comes out: 4 KiB of
-    /// one bits are 32,768 rows.
+    /// one bits are 32,768 rows. [`decode_into`] gives the caller's buffer
+    /// room for no more than this; for the moment the buffer grows, an
+    /// allocator that can't grow a block where it is holds its old room
+    /// beside the new, each within this, as for any `Vec` that grows.
     pub output: usize,
-    /// The most bytes the decoder holds of its own: 8 for each change in
-    /// the two rows it keeps, a change being 4 bytes. A row with more
-    /// changes than that allows ends the decode ([`Cap::Working`]). Nothing
-    /// is reserved from the width: the rows' room starts at no more than
-    /// 4,092 changes each and grows, by doubling, only for a row with more.
+    /// The most room the decoder's own rows are given, in bytes: 8 for each
+    /// change in the two rows it keeps, a change being 4 bytes. A row with
+    /// more changes than that allows ends the decode ([`Cap::Working`]).
+    /// Nothing is reserved from the width: the rows' room starts at no more
+    /// than 4,092 changes each and grows, by doubling, only for a row with
+    /// more. For the moment a row's room grows, an allocator that can't
+    /// grow a block where it is holds the old room beside the new: so the
+    /// decoder can hold up to half as much again as this, and the 32 bytes
+    /// of the two rows' ends.
     pub working: usize,
 }
 
@@ -110,18 +117,18 @@ impl Default for Options {
 /// what the data holds, which is no error ([`End`], [`Fault`]). Each is
 /// found before a bit is read or a byte allocated.
 ///
-/// `#[non_exhaustive]`: the Group 3 codings, once they're read, may change
-/// what's refused.
+/// `#[non_exhaustive]`, so that a refusal it gains breaks no caller.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]
 pub enum Refused {
     /// A row of no pixels: [`Params::columns`] is 0.
     #[error("a row has no pixels")]
     Columns,
-    /// A coding this decoder doesn't read: Group 3, one-dimensional or
-    /// mixed ([`Coding::Group3`], [`Coding::Group3Mixed`]), which is to
-    /// follow.
-    #[error("the parameters aren't ones it reads")]
+    /// Parameters the decoder doesn't read, whichever they are: today the
+    /// Group 3 codings, one-dimensional or mixed ([`Coding::Group3`],
+    /// [`Coding::Group3Mixed`]), which are to follow. What it names narrows
+    /// as the decoder reads more; the refusal itself stays.
+    #[error("a coding the decoder doesn't read")]
     Format,
     /// Data of 2⁶¹ bytes or more, whose bits a `u64` can't count.
     #[error("more data than its bits can be counted")]
@@ -155,14 +162,13 @@ pub enum End {
     /// next, is [`End::EndOfBlock`].
     Rows,
     /// At the data's end, between rows: fewer than 8 bits were left, all of
-    /// them zeros, the pad to its last byte's end (ISO 32000-2, 7.4.6; T.6,
-    /// 2.4.1.2).
+    /// them zeros, the pad to its last byte's end (ISO 32000-2, 7.4.6).
     Data,
     /// At a cap of the caller's. Rows may follow; nothing is wrong with the
     /// data.
     Cap(Cap),
-    /// At a fault that ends decoding ([`FaultKind::ends`]). The rows before
-    /// it stand; its own row isn't given.
+    /// At a fault a row can't be read past ([`FaultKind`]): the last a sink
+    /// is given. The rows before it stand; its own row isn't given.
     Fault(Fault),
     /// Nowhere yet: a [`Decoder`] finished before the call that gives no
     /// row.
@@ -193,10 +199,15 @@ pub struct Decoded {
 }
 
 impl Decoded {
-    /// Whether the data's own end was met, at its end-of-block pattern or at
-    /// the rows stated ([`End::EndOfBlock`], [`End::Rows`]): the bytes after
-    /// [`read`](Decoded::read) then aren't its own, so data that runs on
-    /// into other bytes, an inline image's, ends there.
+    /// Whether the block marked its own end before the data ran out: at its
+    /// end-of-block pattern or at the rows stated ([`End::EndOfBlock`],
+    /// [`End::Rows`]). The bytes after [`read`](Decoded::read) then aren't
+    /// its own, so data that runs on into other bytes, an inline image's,
+    /// ends there.
+    ///
+    /// It isn't whether the decode finished: at the data's end
+    /// ([`End::Data`]) it's false, though every row may have come
+    /// ([`Decoded::is_complete`]).
     #[must_use]
     pub const fn ended(&self) -> bool {
         matches!(self.end, End::EndOfBlock | End::Rows)
@@ -213,15 +224,21 @@ impl Decoded {
 
 /// Why [`decode`] didn't give clean rows.
 ///
+/// `#[non_exhaustive]`, and [`Error::Unclean`] too, so that a reason or a
+/// field it gains breaks no caller: only [`decode`] makes one.
+///
 /// `Debug` gives the pixels by their length, never their bytes.
 #[derive(Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum Error {
     /// The parameters were refused: nothing was read.
     #[error("{0}")]
     Refused(Refused),
     /// The data didn't decode cleanly: not every row came, or a fault was
-    /// met.
-    #[error("the data didn't decode cleanly, {rows} rows given: {why}", rows = decoded.rows, why = Why(decoded, fault))]
+    /// met. The message says the first fault met and, where another ended
+    /// decoding or a cap did, that after it.
+    #[error("the data didn't decode cleanly, {given} given: {why}", given = Given(decoded.rows), why = Why(decoded, fault))]
+    #[non_exhaustive]
     Unclean {
         /// The rows that decoded, whole rows only, as [`decode`] gives them.
         pixels: Vec<u8>,
@@ -251,23 +268,39 @@ impl fmt::Debug for Error {
     }
 }
 
-/// The reason in [`Error::Unclean`]'s message: the first fault, and the cap
-/// where one ended the decode.
+/// The rows given in [`Error::Unclean`]'s message: "1 row", "2 rows".
+struct Given(u32);
+
+impl fmt::Display for Given {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            1 => f.write_str("1 row"),
+            rows => write!(f, "{rows} rows"),
+        }
+    }
+}
+
+/// The reason in [`Error::Unclean`]'s message: the first fault, then what
+/// ended the decode where that's another fault or a cap.
 struct Why<'e>(&'e Decoded, &'e Option<Fault>);
 
 impl fmt::Display for Why<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let cap = match self.0.end {
-            End::Cap(Cap::Output) => Some("the output cap was reached"),
-            End::Cap(Cap::Working) => Some("the working cap was reached"),
-            End::Cap(Cap::Rows) => Some("4,294,967,295 rows were given, the most a u32 counts"),
-            _ => None,
-        };
-        match (self.1, cap) {
-            (Some(fault), Some(cap)) => write!(f, "{fault}; then {cap}"),
-            (Some(fault), None) => write!(f, "{fault}"),
-            (None, Some(cap)) => f.write_str(cap),
-            (None, None) => f.write_str("its rows aren't all there"),
+        let first = *self.1;
+        let then = if first.is_some() { "; then " } else { "" };
+        if let Some(fault) = first {
+            write!(f, "{fault}")?;
+        }
+        match self.0.end {
+            End::Fault(last) if first != Some(last) => write!(f, "{then}{last}"),
+            End::Cap(Cap::Output) => write!(f, "{then}the output cap was reached"),
+            End::Cap(Cap::Working) => write!(f, "{then}the working cap was reached"),
+            End::Cap(Cap::Rows) => write!(
+                f,
+                "{then}4,294,967,295 rows were given, the most a u32 counts"
+            ),
+            _ if first.is_none() => f.write_str("its rows aren't all there"),
+            _ => Ok(()),
         }
     }
 }
@@ -289,33 +322,19 @@ impl fmt::Display for Why<'_> {
 /// fault that loses nothing, a missing end-of-block pattern say, calls
 /// [`decode_into_with`] and looks.
 pub fn decode(data: &[u8], params: &Params, options: &Options) -> Result<Vec<u8>, Error> {
-    let mut first = First(None);
+    // The first fault alone: once it has one, the work for the rest is
+    // skipped.
+    let mut first: Option<Fault> = None;
     let mut pixels = Vec::new();
     let decoded =
         decode_into_with(data, params, options, &mut pixels, &mut first).map_err(Error::Refused)?;
-    match first.0 {
+    match first {
         None if decoded.is_complete() => Ok(pixels),
         fault => Err(Error::Unclean {
             pixels,
             decoded,
             fault,
         }),
-    }
-}
-
-/// The sink [`decode`] keeps the first fault in. It wants no more once it
-/// has one, so the work for the rest is skipped.
-struct First(Option<Fault>);
-
-impl Sink for First {
-    fn fault(&mut self, fault: Fault) {
-        if self.0.is_none() {
-            self.0 = Some(fault);
-        }
-    }
-
-    fn wants(&self) -> bool {
-        self.0.is_none()
     }
 }
 
@@ -343,15 +362,17 @@ pub fn decode_into(
 /// no more. Where it lacks room for the next row, it's grown to twice what
 /// this call has appended, or by a row where that's more, and to no more
 /// than the output cap leaves nor than the rows still stated need: so
-/// nothing is reserved past the cap, nor for rows not yet decoded. A caller
-/// who wants a whole image makes its rows of zeros after
-/// (`out.resize(rows * stride, 0)`), and the rows that never came are
-/// sample 0, under either polarity.
+/// nothing is reserved past the cap, nor for rows not yet decoded (what's
+/// held for the moment `out` grows is [`Limits::output`]'s to say). A
+/// caller who wants a whole image makes its rows of zeros after, from where
+/// `out` stood before the call (`out.resize(start + rows * stride, 0)`),
+/// and the rows that never came are sample 0, under either polarity.
 ///
 /// `data` may run on into bytes that aren't its own: nothing after the last
 /// row stated is read but the end-of-block pattern, and that only where
-/// it's promised and is next ([`Decoded::read`]). So what a call costs
-/// follows the bits read and the bytes painted, not the slice's length.
+/// it's promised and is next ([`Decoded::read`]), each of its two codes
+/// looked for in 32 bits and no further. So what a call costs follows the
+/// bits read and the bytes painted, not the slice's length.
 ///
 /// # Errors
 ///
@@ -476,6 +497,10 @@ impl<'d, S: Sink> Decoder<'d, S> {
     /// gives each fault to `sink` as it's met. Nothing is read yet. `data`
     /// may run on into bytes that aren't its own.
     ///
+    /// The sink is the decoder's from here: [`Decoder::sink`] looks at it
+    /// between rows and [`Decoder::finish_with_sink`] gives it back, or it's
+    /// given as `&mut` of a sink the caller keeps.
+    ///
     /// It allocates its two rows' changes here, each with room for 4,092
     /// changes (16 KiB), or for a row's every pixel where that's fewer, or
     /// for what [`Limits::working`] allows where that's fewer again.
@@ -564,8 +589,22 @@ impl<'d, S: Sink> Decoder<'d, S> {
         self.reader.bits_read()
     }
 
+    /// The sink it was given, with the faults given to it so far.
+    #[must_use]
+    pub fn sink(&self) -> &S {
+        &self.sink
+    }
+
     /// What the decode came to; [`End::Unfinished`] where it hadn't ended.
+    /// The sink goes with the decoder: [`Decoder::finish_with_sink`] gives
+    /// it back.
     pub fn finish(self) -> Decoded {
+        self.finish_with_sink().0
+    }
+
+    /// What the decode came to, as [`Decoder::finish`] gives it, and the
+    /// sink it was given, with every fault it took.
+    pub fn finish_with_sink(self) -> (Decoded, S) {
         let end = self.end.unwrap_or(End::Unfinished);
         let complete = match end {
             End::Rows => true,
@@ -575,13 +614,14 @@ impl<'d, S: Sink> Decoder<'d, S> {
             },
             _ => false,
         };
-        Decoded {
+        let decoded = Decoded {
             rows: self.rows,
             // No more than the data's bits, so inside a `usize`.
             read: self.read.div_ceil(8) as usize,
             end,
             complete,
-        }
+        };
+        (decoded, self.sink)
     }
 
     /// Decodes the next row into `reference`, and gives whether there was
@@ -736,21 +776,28 @@ impl<'d, S: Sink> Decoder<'d, S> {
 
     /// After the last row stated: where the end-of-block pattern is
     /// promised and is next (after the pad, where rows start on a byte),
-    /// it's read; else nothing is. A pattern promised and not next is
-    /// [`FaultKind::NoEndOfBlock`] where the data ends there, fewer than 8
-    /// bits left and all of them zeros, and [`FaultKind::DataAfterRows`]
-    /// where anything else is left; telling them apart reads nothing, and is
-    /// done only for a sink that wants faults.
+    /// it's read; else nothing is. Each of the pattern's two codes is
+    /// looked for in 32 bits and no further ([`end_of_line_in_32`]), so the
+    /// look costs the same whatever follows the rows. A pattern promised
+    /// and not next is [`FaultKind::NoEndOfBlock`] where the data ends
+    /// there, fewer than 8 bits left and all of them zeros, and
+    /// [`FaultKind::DataAfterRows`] where anything else is left; and where
+    /// rows start on a byte, a pad after the last row that isn't zeros is
+    /// [`FaultKind::Fill`], as before a row, whatever follows it. Finding
+    /// those faults reads nothing, and is done only for a sink that wants
+    /// them.
     fn after_rows(&mut self) -> End {
         if !self.params.end_of_block {
             return End::Rows;
         }
         let mut look = self.reader.clone();
-        if matches!(self.params.align, Align::RowStart) {
-            look.skip_to_byte();
+        let pad = look.bits_read();
+        if matches!(self.params.align, Align::RowStart) && !look.skip_to_byte() && self.sink.wants()
+        {
+            self.give(FaultKind::Fill, pad);
         }
         let mut pattern = look.clone();
-        if end_of_line_next(&mut pattern) && end_of_line_next(&mut pattern) {
+        if end_of_line_in_32(&mut pattern) && end_of_line_in_32(&mut pattern) {
             self.reader = pattern;
             self.read = self.reader.bits_read();
             return End::EndOfBlock;
@@ -832,10 +879,23 @@ fn zeros(reader: &mut Reader<'_>) -> Zeros {
     Zeros::EndOfLine
 }
 
-/// Whether an end-of-line code is next in `reader`, which takes it where it
-/// is.
-fn end_of_line_next(reader: &mut Reader<'_>) -> bool {
-    reader.peek(END_OF_LINE_ZEROS) == 0 && matches!(zeros(reader), Zeros::EndOfLine)
+/// Whether an end-of-line code is within the next 32 bits of `reader`,
+/// which takes it where it is: eleven to 31 zeros then a one, so with no
+/// more than 20 fill zeros before it. After the last row stated the
+/// end-of-block pattern is looked for this way, and not by counting zeros
+/// to the next one as at a row's start: there the zeros counted are read,
+/// or end the decode, and here they'd be neither, so a look would cost what
+/// follows the rows, which may not be the block's own. T.6's
+/// end-of-facsimile block has no fill at all (2.4.1.1); the 32 bits let a
+/// writer start either code on a byte.
+fn end_of_line_in_32(reader: &mut Reader<'_>) -> bool {
+    // Bits past the data's end are zeros, so a one is a bit of the data.
+    let zeros = reader.peek(32).leading_zeros();
+    if !(END_OF_LINE_ZEROS..32).contains(&zeros) {
+        return false;
+    }
+    reader.consume(zeros + 1);
+    true
 }
 
 /// A row a [`Decoder`] gave, borrowed from it until the next is asked for:
@@ -911,6 +971,9 @@ impl fmt::Debug for Row<'_> {
 }
 
 /// A buffer given to [`Row::paint`] that isn't a row's bytes.
+///
+/// Exhaustive on purpose: two lengths, built by a literal and compared by
+/// `==`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 #[error("{actual} bytes given for a row of {expected}")]
 pub struct WrongLength {
@@ -920,50 +983,52 @@ pub struct WrongLength {
     pub actual: usize,
 }
 
-/// What's wrong with coded data. The first seven kinds end decoding
-/// ([`FaultKind::ends`]): the rows end with the last whole row before the
-/// fault, as ISO 32000-2 has a filter correct nothing (7.4.6), and the row
-/// it's met in isn't given, its pixels being a guess. The rest don't: the
-/// pixels, or where the block ends, are determined all the same.
+/// What's wrong with coded data. The first seven kinds are damage a row
+/// can't be read past, and each ends a Group 4 decode: the rows end with
+/// the last whole row before the fault, as ISO 32000-2 has a filter correct
+/// nothing (7.4.6), and the row it's met in isn't given, its pixels being a
+/// guess. The rest end nothing: the pixels, or where the block ends, are
+/// determined all the same.
 ///
-/// `#[non_exhaustive]`: the Group 3 codings and PDFium's reading may bring
-/// their own.
+/// Whether a fault ended a decode is the decode's to say, not the kind's:
+/// it's the one in [`End::Fault`], and the last its sink was given.
+///
+/// `#[non_exhaustive]`, so that a kind it gains breaks no caller.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]
 pub enum FaultKind {
     /// Bits that are no code word: seven to ten zeros then a one where a
-    /// mode code is to begin, nine or ten where a run's code is. Ends
-    /// decoding.
+    /// mode code is to begin, nine or ten where a run's code is.
     #[error("bits that are no code word")]
     Code,
     /// The entrance to uncompressed mode, an extension code whose three
     /// bits are 111 (T.6, 2.3.1 and 2.4.1.3), where a mode code or a run's
-    /// code is to begin. This crate doesn't decode that mode. Ends
-    /// decoding.
+    /// code is to begin. This crate doesn't decode that mode.
     #[error("the entrance to uncompressed mode, which isn't decoded")]
     Uncompressed,
     /// Any other extension code (T.6, 2.4.1.3), whose meaning the
-    /// Recommendation leaves undefined. Ends decoding.
+    /// Recommendation leaves undefined.
     #[error("an extension code")]
     Extension,
     /// A change past the row's width: a vertical code's, or a run's whose
-    /// sum passes what's left of the row. Ends decoding.
+    /// sum passes what's left of the row.
     #[error("a change past the row's end")]
     Overrun,
     /// A change left of the one before it, or left of the row's start: a
-    /// vertical code's. Ends decoding.
+    /// vertical code's.
     #[error("a change left of the one before it")]
     Backwards,
-    /// The data ends inside a row, or inside a code. Ends decoding.
+    /// The data ends inside a row, or inside a code.
     #[error("the data ends inside a row")]
     Truncated,
     /// An end-of-line code, eleven zeros or more then a one, inside a row.
-    /// Ends decoding.
     #[error("an end-of-line code inside a row")]
     ShortRow,
-    /// Bits that aren't zeros where a row is to start on a byte. They're
-    /// skipped all the same, as ISO 32000-2 has the filter skip to the
-    /// byte (7.4.6, Table 11).
+    /// Bits that aren't zeros where a row is to start on a byte: before a
+    /// row, which is read from the byte all the same, as ISO 32000-2 has
+    /// the filter skip to it (7.4.6, Table 11), and after the last row
+    /// stated, where a promised end-of-block pattern is looked for from
+    /// the byte.
     #[error("bits before an aligned row that aren't zeros")]
     Fill,
     /// A pass code with nothing to pass: no change, or one alone, right of
@@ -990,8 +1055,8 @@ pub enum FaultKind {
     #[error("no end-of-block pattern after the rows")]
     NoEndOfBlock,
     /// Data after the rows stated where the parameters promise the
-    /// end-of-block pattern, and the pattern isn't next. None of it is
-    /// read.
+    /// end-of-block pattern, and the pattern isn't next, each of its two
+    /// codes within 32 bits. None of it is read.
     #[error("data after the rows other than the end-of-block pattern")]
     DataAfterRows,
     /// An end-of-block pattern where the parameters promise none. It ends
@@ -1000,26 +1065,21 @@ pub enum FaultKind {
     StrayEndOfBlock,
 }
 
-impl FaultKind {
-    /// Whether a fault of this kind ends decoding: [`Code`](FaultKind::Code),
-    /// [`Uncompressed`](FaultKind::Uncompressed),
-    /// [`Extension`](FaultKind::Extension), [`Overrun`](FaultKind::Overrun),
-    /// [`Backwards`](FaultKind::Backwards),
-    /// [`Truncated`](FaultKind::Truncated) and
-    /// [`ShortRow`](FaultKind::ShortRow).
-    #[must_use]
-    pub const fn ends(self) -> bool {
-        matches!(
-            self,
-            FaultKind::Code
-                | FaultKind::Uncompressed
-                | FaultKind::Extension
-                | FaultKind::Overrun
-                | FaultKind::Backwards
-                | FaultKind::Truncated
-                | FaultKind::ShortRow
-        )
-    }
+/// Whether a fault of `kind` ends a Group 4 decode, for the tests and the
+/// fuzz bodies, which hold that such a fault is the decode's end and the
+/// last its sink is given: the seven kinds a row can't be read past.
+#[cfg(any(test, fuzzing))]
+pub(crate) const fn ends(kind: FaultKind) -> bool {
+    matches!(
+        kind,
+        FaultKind::Code
+            | FaultKind::Uncompressed
+            | FaultKind::Extension
+            | FaultKind::Overrun
+            | FaultKind::Backwards
+            | FaultKind::Truncated
+            | FaultKind::ShortRow
+    )
 }
 
 /// A fault in coded data: what's wrong, and where.
@@ -1055,8 +1115,9 @@ impl Fault {
 /// A sink that doesn't [want](Sink::wants) faults is given none, and the
 /// decoder skips the work that only finds a fault or works out its place;
 /// the rows decoded, and how decoding ends, are the same whatever the sink.
-/// `()` is that sink. `&mut S` forwards to `S`. A `Vec<Fault>` keeps every
-/// fault given, in order.
+/// `()` is that sink. `&mut S` forwards to `S`. An `Option<Fault>` keeps
+/// the first fault given and wants none after it; a `Vec<Fault>` keeps
+/// every one, in order.
 pub trait Sink {
     /// Takes `fault`.
     fn fault(&mut self, fault: Fault);
@@ -1091,11 +1152,32 @@ impl<S: Sink + ?Sized> Sink for &mut S {
     }
 }
 
-/// Keeps each fault given, in the order met. Every fault is given, so this
-/// grows with the faults in the data, 16 bytes for each: as many as one
-/// for every three bits read, on data made of runs of no pixels. A caller
-/// who wants a bound keeps, say, the first of each kind, in a sink of its
-/// own.
+/// Keeps the first fault given, and wants none after it, so that a decoder
+/// skips the work for the rest: 16 bytes, whatever the data holds. With
+/// [`Decoded::is_complete`], `None` after a decode is what [`decode`] asks:
+/// every row came and no fault was met.
+impl Sink for Option<Fault> {
+    #[inline]
+    fn fault(&mut self, fault: Fault) {
+        if self.is_none() {
+            *self = Some(fault);
+        }
+    }
+
+    #[inline]
+    fn wants(&self) -> bool {
+        self.is_none()
+    }
+}
+
+/// Keeps each fault given, in the order met: for data that's trusted, or
+/// short. Every fault is given and no cap bounds them, so this grows with
+/// the faults in the data, 16 bytes for each, and data can be made to hold
+/// one for each bit read (128 bytes of faults for a byte of data): where
+/// end-of-line codes are promised and none is there, every row after the
+/// first is a fault, and a white row is one bit. A caller who wants a
+/// bound keeps the first alone (`Option<Fault>`) or, say, the first of
+/// each kind, in a sink of its own.
 impl Sink for Vec<Fault> {
     #[inline]
     fn fault(&mut self, fault: Fault) {
@@ -1118,7 +1200,7 @@ pub(crate) mod tests {
     use crate::fuzz::{Read, cut_at, every_call, framed, holds_a_row, noise, promises};
     use crate::tables::END_OF_LINE;
 
-    /// Each kind, whether it ends decoding, and its message.
+    /// Each kind, whether it ends a Group 4 decode, and its message.
     pub(crate) const KINDS: [(FaultKind, bool, &str); 15] = [
         (FaultKind::Code, true, "bits that are no code word"),
         (
@@ -1171,12 +1253,12 @@ pub(crate) mod tests {
 
     #[test]
     fn each_kind_says_whether_it_ends_decoding_and_what_it_is() {
-        for (kind, ends, message) in KINDS {
-            assert_eq!(kind.ends(), ends, "{kind:?}");
+        for (kind, ending, message) in KINDS {
+            assert_eq!(ends(kind), ending, "{kind:?}");
             assert_eq!(kind.to_string(), message, "{kind:?}");
         }
         // The seven that end it come first.
-        assert!(KINDS.iter().take(7).all(|(kind, ..)| kind.ends()));
+        assert!(KINDS.iter().take(7).all(|&(kind, ..)| ends(kind)));
     }
 
     #[test]
@@ -1208,7 +1290,8 @@ pub(crate) mod tests {
     }
 
     /// `()` takes none and wants none; a `Vec` keeps each in order and
-    /// wants them; `&mut S` forwards both, whatever `S`, a `dyn Sink` too.
+    /// wants them; an `Option` keeps the first and wants none after it;
+    /// `&mut S` forwards both, whatever `S`, a `dyn Sink` too.
     #[test]
     fn each_sink_takes_what_it_says() {
         let faults = [
@@ -1233,6 +1316,12 @@ pub(crate) mod tests {
         assert!(give(&mut &mut kept, faults[1]));
         assert!(give(&mut kept as &mut dyn Sink, faults[0]));
         assert_eq!(kept, vec![faults[0], faults[1], faults[0]]);
+
+        let mut first = None;
+        assert!(give(&mut first, faults[1]));
+        assert!(!give(&mut first, faults[0]));
+        assert!(!give(&mut first as &mut dyn Sink, faults[0]));
+        assert_eq!(first, Some(faults[1]));
     }
 
     #[test]
@@ -1243,6 +1332,7 @@ pub(crate) mod tests {
         holds::<Decoder<'static>>();
         holds::<Decoder<'static, Vec<Fault>>>();
         holds::<Decoder<'static, &mut Vec<Fault>>>();
+        holds::<Decoder<'static, Option<Fault>>>();
         holds::<Row<'static>>();
         holds::<Decoded>();
         holds::<End>();
@@ -2062,7 +2152,7 @@ pub(crate) mod tests {
         assert_eq!(got.faults, []);
         // Ones in each pad: before the second row, before the third, and
         // before the pattern, which with no count stated could have been a
-        // row's, and with three stated is no row's.
+        // row's, and with three stated is no row's: said either way.
         let mut filled = block.clone();
         filled[0] |= 0x7f;
         filled[3] |= 0x0f;
@@ -2079,7 +2169,39 @@ pub(crate) mod tests {
         let got = read_as(&filled, &aligned.with_rows(3));
         assert_eq!(got.pixels, PAGE);
         assert_eq!(got.decoded, came_to(3, 8, End::EndOfBlock, true));
-        assert_eq!(got.faults, fills[..2]);
+        assert_eq!(got.faults, fills);
+        // A white row in one bit, ones where the pad is, the pattern on the
+        // byte: the same fault, and so the same answer from `decode`,
+        // whether or not the row is stated.
+        let ones_in_the_pad = [0xff, 0x00, 0x10, 0x01];
+        let eight = Params::group4(8, Polarity::BlackIs1).with_align(Align::RowStart);
+        for params in [eight, eight.with_rows(1)] {
+            let got = read_as(&ones_in_the_pad, &params);
+            assert_eq!(got.decoded, came_to(1, 4, End::EndOfBlock, true));
+            assert_eq!(got.faults, [fault(FaultKind::Fill, 1, 1)]);
+            assert!(decode(&ones_in_the_pad, &params, &Options::DEFAULT).is_err());
+        }
+        // Where the pattern isn't there, the pad after the last row stated
+        // is said all the same, and nothing of it is read: then the data's
+        // end, or data after the rows.
+        let got = read_as(&ones_in_the_pad[..1], &eight.with_rows(1));
+        assert_eq!(got.decoded, came_to(1, 1, End::Rows, true));
+        assert_eq!(
+            got.faults,
+            [
+                fault(FaultKind::Fill, 1, 1),
+                fault(FaultKind::NoEndOfBlock, 1, 8)
+            ]
+        );
+        let got = read_as(&ones_in_the_pad[..2], &eight.with_rows(1));
+        assert_eq!(got.decoded, came_to(1, 1, End::Rows, true));
+        assert_eq!(
+            got.faults,
+            [
+                fault(FaultKind::Fill, 1, 1),
+                fault(FaultKind::DataAfterRows, 1, 8)
+            ]
+        );
         // A white row, the pad, then VL3: twelve zeros before a one.
         let got = read_as(&[0x80, 0x05], &aligned.with_end_of_block(false));
         assert_eq!(got.pixels, [0, 0, 0x00, 0x07]);
@@ -2337,7 +2459,7 @@ pub(crate) mod tests {
     fn every_message_says_the_whole_of_it() {
         for (refused, message) in [
             (Refused::Columns, "a row has no pixels"),
-            (Refused::Format, "the parameters aren't ones it reads"),
+            (Refused::Format, "a coding the decoder doesn't read"),
             (Refused::Input, "more data than its bits can be counted"),
         ] {
             assert_eq!(refused.to_string(), message);
@@ -2355,6 +2477,24 @@ pub(crate) mod tests {
                 Some(fault(FaultKind::Truncated, 2, 24)),
                 "the data didn't decode cleanly, 2 rows given: the data ends inside a row, \
                  in row 2 at bit 24",
+            ),
+            (
+                End::Fault(fault(FaultKind::Code, 2, 30)),
+                Some(pass),
+                "the data didn't decode cleanly, 2 rows given: a pass code with nothing to \
+                 pass, in row 1 at bit 9; then bits that are no code word, in row 2 at bit 30",
+            ),
+            (
+                End::Fault(fault(FaultKind::Code, 2, 30)),
+                None,
+                "the data didn't decode cleanly, 2 rows given: bits that are no code word, \
+                 in row 2 at bit 30",
+            ),
+            (
+                End::EndOfBlock,
+                Some(pass),
+                "the data didn't decode cleanly, 2 rows given: a pass code with nothing to \
+                 pass, in row 1 at bit 9",
             ),
             (
                 End::Cap(Cap::Output),
@@ -2388,6 +2528,112 @@ pub(crate) mod tests {
             assert!(core::error::Error::source(&unclean).is_none());
         }
         assert!(core::error::Error::source(&Error::Refused(Refused::Format)).is_none());
+
+        // From `decode` itself: a pass code with nothing to pass, which
+        // loses nothing, a V(0), then eight zeros and a one, which end
+        // decoding; and one row, in the singular.
+        let params = sixteen().with_rows(3);
+        let unclean = decode(&[0x18, 0x07, 0xf8], &params, &Options::DEFAULT).unwrap_err();
+        assert_eq!(
+            unclean.to_string(),
+            "the data didn't decode cleanly, 2 rows given: a pass code with nothing to pass, \
+             in row 0 at bit 0; then bits that are no code word, in row 2 at bit 5"
+        );
+        let unclean = decode(&[0x80, 0x40], &sixteen(), &Options::DEFAULT).unwrap_err();
+        assert_eq!(
+            unclean.to_string(),
+            "the data didn't decode cleanly, 1 row given: bits that are no code word, in \
+             row 1 at bit 1"
+        );
+        let none = Error::Unclean {
+            pixels: vec![],
+            decoded: came_to(0, 0, End::Cap(Cap::Output), false),
+            fault: None,
+        };
+        assert_eq!(
+            none.to_string(),
+            "the data didn't decode cleanly, 0 rows given: the output cap was reached"
+        );
+    }
+
+    /// A decoder gives its sink back when it's finished, with every fault
+    /// it took, and shows it between rows; `finish` gives the same
+    /// `Decoded` and drops it.
+    #[test]
+    fn a_decoder_gives_its_sink_back() {
+        // A pass with nothing to pass, a white row, then no code.
+        let data = [0x18, 0x07, 0xf8];
+        let params = sixteen().with_rows(3);
+        let pass = fault(FaultKind::Pass, 0, 0);
+        let no_code = fault(FaultKind::Code, 2, 5);
+        let options = Options::DEFAULT;
+        let mut decoder = Decoder::with_sink(&data, &params, &options, Vec::new()).unwrap();
+        assert_eq!(decoder.sink(), &[]);
+        assert!(decoder.next_row().is_some());
+        assert_eq!(decoder.sink(), &[pass]);
+        while decoder.next_row().is_some() {}
+        let (decoded, faults) = decoder.finish_with_sink();
+        assert_eq!(decoded, came_to(2, 1, End::Fault(no_code), false));
+        assert_eq!(faults, [pass, no_code]);
+
+        let mut decoder = Decoder::with_sink(&data, &params, &options, None).unwrap();
+        while decoder.next_row().is_some() {}
+        assert_eq!(decoder.sink(), &Some(pass));
+        assert_eq!(decoder.finish(), decoded);
+    }
+
+    /// After the last row stated, each code of a promised pattern is looked
+    /// for in 32 bits and no further: up to 20 fill zeros before either are
+    /// taken with it, and past that, or with zeros to the data's end, the
+    /// pattern isn't next and nothing is read, whatever the zeros' count.
+    #[test]
+    fn the_pattern_after_the_rows_stated_is_looked_for_in_32_bits_a_code() {
+        let params = sixteen().with_rows(3);
+        // `PAGE`'s rows, `before` zeros, a code, `between` zeros, a code.
+        let block = |before: u32, between: u32| {
+            let mut stream = Stream::new();
+            stream.v(0).h().run(true, 2).run(false, 4).h().run(true, 6);
+            stream.run(false, 4).v(0).v(0).v(0).v(0);
+            assert_eq!(stream.at(), ROWS_END);
+            stream.zeros(before).code(END_OF_LINE);
+            stream.zeros(between).code(END_OF_LINE);
+            (stream.at(), stream.bytes())
+        };
+        for (before, between) in [(0, 0), (7, 0), (0, 4), (20, 0), (0, 20), (20, 20)] {
+            let (end, data) = block(before, between);
+            let got = read_as(&data, &params);
+            let what = format!("{before} {between}");
+            let read = end.div_ceil(8) as usize;
+            assert_eq!(got.pixels, PAGE, "{what}");
+            assert_eq!(
+                got.decoded,
+                came_to(3, read, End::EndOfBlock, true),
+                "{what}"
+            );
+            assert_eq!(got.faults, [], "{what}");
+        }
+        for (before, between) in [(21, 0), (0, 21), (40, 0), (0, 500), (5000, 5000)] {
+            let (_, data) = block(before, between);
+            let got = read_as(&data, &params);
+            let what = format!("{before} {between}");
+            assert_eq!(got.pixels, PAGE, "{what}");
+            assert_eq!(got.decoded, came_to(3, 4, End::Rows, true), "{what}");
+            assert_eq!(
+                got.faults,
+                [fault(FaultKind::DataAfterRows, 3, ROWS_END)],
+                "{what}"
+            );
+            // With no count stated the zeros are read, and the pattern.
+            let unstated = read_as(&data, &sixteen());
+            assert_eq!(unstated.decoded.end, End::EndOfBlock, "{what}");
+            assert_eq!(unstated.decoded.read, data.len(), "{what}");
+        }
+        // Zeros to the data's end, a megabyte of them, are data after the
+        // rows like any other, none of them read.
+        let zeros_after = [&WITHOUT[..], &vec![0; 1 << 20][..]].concat();
+        let got = read_as(&zeros_after, &params);
+        assert_eq!(got.decoded, came_to(3, 4, End::Rows, true));
+        assert_eq!(got.faults, [fault(FaultKind::DataAfterRows, 3, ROWS_END)]);
     }
 
     /// `Debug` of every type of the decoder's prints counts and places,

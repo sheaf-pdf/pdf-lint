@@ -12,6 +12,7 @@ use alloc::vec::Vec;
 
 use crate::bits::{Reader, Writer};
 use crate::codes::{MODES, Mode};
+use crate::decoder::ends;
 use crate::encoder;
 use crate::line::{self, Line};
 use crate::params::{Align, Params, Polarity};
@@ -661,11 +662,13 @@ fn steps_held<S: Sink>(decoder: &Decoder<'_, S>, what: &str) {
 /// already there, its `Decoded`, and the faults a collecting sink is
 /// given. `decode_into`, and `decode_into_with` a sink that wants none
 /// (given none), give the same rows and `Decoded`; `scan` and
-/// `scan_with` the same `Decoded` and faults; a `Decoder` by hand the
-/// same rows, each painted over ones and appended, each line a row, the
-/// same bits read and `Decoded`, nothing after its end, and its work within
-/// a few turns for each bit it took; and `decode` the rows, or an error
-/// that holds them, the `Decoded` and the first fault. And what a caller
+/// `scan_with` the same `Decoded` and faults, and a sink of the first
+/// fault that one; a `Decoder` by hand the same rows, each painted over
+/// ones and appended, each line a row, the same bits read and `Decoded`,
+/// nothing after its end, its work within a few turns for each bit it
+/// took, and a sink of its own given back with the same faults; and
+/// `decode` the rows, or an error that holds them, the `Decoded` and the
+/// first fault. And what a caller
 /// can rely on of any decode: whole rows within the cap and the count
 /// stated, the bits past the width 0, no more read than the data, the
 /// faults in order, rows no more than those given and bits no more than
@@ -697,6 +700,10 @@ pub(crate) fn every_call(data: &[u8], params: &Params, options: &Options) -> Rea
     let got = scan_with(data, params, options, &mut scanned);
     assert_eq!(got, Ok(decoded), "{what}: scan_with");
     assert_eq!(scanned, faults, "{what}: scan_with's faults");
+    let mut first = None;
+    let got = scan_with(data, params, options, &mut first);
+    assert_eq!(got, Ok(decoded), "{what}: a sink of the first fault");
+    assert_eq!(first, faults.first().copied(), "{what}: the first fault");
 
     let mut painted = Vec::new();
     let mut appended = Vec::new();
@@ -729,6 +736,11 @@ pub(crate) fn every_call(data: &[u8], params: &Params, options: &Options) -> Rea
     let mut quiet = Decoder::new(data, params, options).unwrap();
     while quiet.next_row().is_some() {}
     assert_eq!(quiet.finish(), decoded, "{what}: Decoder::new");
+    let mut owning = Decoder::with_sink(data, params, options, Vec::new()).unwrap();
+    while owning.next_row().is_some() {}
+    assert_eq!(owning.sink(), &faults, "{what}: a sink of its own");
+    let back = owning.finish_with_sink();
+    assert_eq!(back, (decoded, faults.clone()), "{what}: its sink back");
 
     match decode(data, params, options) {
         Ok(clean) => {
@@ -790,7 +802,7 @@ fn held(data: &[u8], params: &Params, decoded: &Decoded, faults: &[Fault], what:
         assert!(fault.row <= decoded.rows, "{what}: {fault}");
         assert!(fault.bit <= data_bits, "{what}: {fault}");
     }
-    let ending: Vec<&Fault> = faults.iter().filter(|f| f.kind.ends()).collect();
+    let ending: Vec<&Fault> = faults.iter().filter(|f| ends(f.kind)).collect();
     match decoded.end {
         End::Fault(fault) => {
             assert_eq!(ending, [&fault], "{what}");

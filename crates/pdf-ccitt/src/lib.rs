@@ -134,17 +134,22 @@
 //! **Faults go to a sink.** Damage in the data is no error: each [`Fault`],
 //! its kind ([`FaultKind`]), its row and the bit its code begins at, is
 //! given as it's met to a [`Sink`] of the caller's ([`decode_into_with`],
-//! [`scan_with`], [`Decoder::with_sink`]). A `Vec<Fault>` keeps every one.
-//! `()`, which the calls without `_with` are given, wants none, and the
-//! decoder then skips the work that only finds a fault or works out its
-//! place: the rows and the [`Decoded`] are the same whatever the sink.
-//! Seven kinds end decoding ([`FaultKind::ends`]): the rows end with the
-//! last whole row before the fault, as ISO 32000-2 has the filter correct
-//! nothing and resynchronize nowhere (7.4.6), and a row partly decoded is
-//! never given. The rest leave the pixels, or where the block ends,
-//! determined: a pass code with nothing to pass, a run of no pixels, fill
-//! that isn't zeros, a missing end-of-line code or end-of-block pattern,
-//! fewer rows than stated, data after them, and a pattern not promised.
+//! [`scan_with`], [`Decoder::with_sink`]). `()`, which the calls without
+//! `_with` are given, wants none, and the decoder then skips the work that
+//! only finds a fault or works out its place: the rows and the [`Decoded`]
+//! are the same whatever the sink. An `Option<Fault>` keeps the first and
+//! wants none after it. A `Vec<Fault>` keeps every one, and no cap bounds
+//! it: data can be made to hold a fault for each bit read, so it's for data
+//! that's trusted, or short.
+//!
+//! Seven kinds are damage a row can't be read past, and each ends a decode
+//! ([`End::Fault`]): the rows end with the last whole row before the
+//! fault, as ISO 32000-2 has the filter correct nothing and resynchronize
+//! nowhere (7.4.6), and a row partly decoded is never given. The rest
+//! leave the pixels, or where the block ends, determined: a pass code with
+//! nothing to pass, a run of no pixels, fill that isn't zeros, a missing
+//! end-of-line code or end-of-block pattern, fewer rows than stated, data
+//! after them, and a pattern not promised.
 //!
 //! ```
 //! use pdf_ccitt::{End, Fault, FaultKind, Options, Params, Polarity, decode_into_with};
@@ -179,8 +184,9 @@
 //! all zeros, are the data's end, the pad to its last byte (7.4.6). A row
 //! count stated ([`Params::rows`]) is never passed, and after its last row
 //! nothing is read but the end-of-block pattern, where it's promised and
-//! next: so data may run on into bytes that aren't its own, and what a
-//! call costs follows the bits it reads, not the data's length.
+//! next, each of its two codes looked for in 32 bits and no further: so
+//! data may run on into bytes that aren't its own, and what a call costs
+//! follows the bits it reads, not the data's length.
 //!
 //! **Caps.** [`Limits`], in [`Options`], are the caller's, with defaults. A
 //! decode that would pass one ends before the row that would, and says so
@@ -191,11 +197,18 @@
 //!   row in one bit, so 4 KiB of one bits are 32,768 rows, and at 65,535
 //!   columns that's 8 KiB of rows for each bit read. It bounds a block of
 //!   no stated height too, and past 4,294,967,295 rows [`Cap::Rows`] does.
-//!   [`decode_into`] grows the caller's buffer no further than it leaves.
-//! - [`Limits::working`], 16 MiB by default: the decoder's own, the two
-//!   rows' changes it holds, 8 bytes for each change between them. Nothing
-//!   is reserved from the width or the height: a block 4,294,967,295
-//!   columns wide over a few bytes holds 32 KiB.
+//!   [`decode_into`] gives the caller's buffer room no further than it
+//!   leaves.
+//! - [`Limits::working`], 16 MiB by default: the room of the decoder's
+//!   own, the two rows' changes it holds at 4 bytes a change, so 8 bytes
+//!   for each change a row may have. Nothing is reserved from the width or
+//!   the height: a block 4,294,967,295 columns wide over a few bytes holds
+//!   32 KiB.
+//! - Each bounds the room. For the moment a row's room or the caller's
+//!   buffer grows, an allocator that can't grow a block where it is holds
+//!   the old room beside the new: the decoder up to half as much again as
+//!   the working cap, and the buffer its old room beside its new, each
+//!   within the output cap.
 //! - No cap is needed for the rest: a run's make-up codes are refused the
 //!   moment their sum passes the row, before another is read, and zeros
 //!   are counted inside the data alone, to its end at most.

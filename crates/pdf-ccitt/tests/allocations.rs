@@ -239,11 +239,11 @@ fn counting_rows_allocates_nothing_after_the_decoder_is_made() {
     assert!(info.bytes_total <= 2 * 16 * 1024, "{info:?}");
 }
 
-/// Under a working cap of 1 KiB, 128 changes between the two lines, a page
-/// whose eighth row has more than that ends the decode at that row, and
-/// the decoder, made and run, has allocated no more than the cap and its
-/// lines' sentinels: it makes each line no wider than the cap allows, not
-/// as wide as the row.
+/// Under a working cap of 1 KiB, 128 changes in each of its two lines, a
+/// page whose ninth row (row 8) has more than that ends the decode at that
+/// row, and the decoder, made and run, has allocated no more than the cap
+/// and its lines' sentinels: it makes each line no wider than the cap
+/// allows, not as wide as the row.
 #[test]
 fn the_working_cap_bounds_the_decoders_lines_from_the_start() {
     let pixels = page();
@@ -264,4 +264,39 @@ fn the_working_cap_bounds_the_decoders_lines_from_the_start() {
         "{info:?}"
     );
     assert_eq!(info.count_current, 0, "{info:?}");
+}
+
+/// Rows that change at every pixel, under a working cap of exactly the
+/// changes they have: each line grows from its first room to the cap's.
+/// What the decoder holds once it has run is the cap and its lines'
+/// sentinels; at the peak, the counter holding a growth beside the room it
+/// grew from, it's more than the cap, and no more than half as much again.
+#[test]
+fn a_line_that_grows_holds_no_more_than_half_as_much_again_as_the_working_cap() {
+    let columns = 20_000;
+    let params = Params::group4(columns, Polarity::BlackIs1);
+    let pixels = vec![0b1010_1010; 4 * params.stride()];
+    let mut coded = Vec::new();
+    let written = encode(&pixels, &params, &mut coded).unwrap();
+    let working = 8 * columns as usize;
+    let options = Options::new(Limits::DEFAULT.with_working(working));
+    let mut kept = None;
+    let info = measure(|| {
+        let mut decoder = Decoder::new(&coded, &written, &options).unwrap();
+        while decoder.next_row().is_some() {}
+        kept = Some(decoder);
+    });
+    let decoded = kept.unwrap().finish();
+    assert_eq!((decoded.rows, decoded.end), (4, End::EndOfBlock));
+    let working = working as u64;
+    assert_eq!(
+        info.bytes_current as u64,
+        working + 2 * SENTINELS,
+        "{info:?}"
+    );
+    assert!(info.bytes_max > working + 2 * SENTINELS, "{info:?}");
+    assert!(
+        info.bytes_max <= working + working / 2 + 2 * SENTINELS,
+        "{info:?}"
+    );
 }
