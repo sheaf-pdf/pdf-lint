@@ -103,6 +103,13 @@ opt-level = 3
 [profile.dev.package.sha2]
 opt-level = 3
 
+# pdf-ccitt's tests code every pair of rows to 10 pixels wide, 1.4 million
+# small pages, through the encoder, a slow second encoder and an outside
+# decoder; the crate built optimized in tests too, they take seconds, not
+# half a minute. Debug assertions and overflow checks stay on.
+[profile.dev.package.pdf-ccitt]
+opt-level = 3
+
 # The writer's tests write and read back whole files of millions of
 # cross-reference rows, and an object stream's worth of one string, 256
 # MiB: pdf-filters and the Flate under it built optimized, and the

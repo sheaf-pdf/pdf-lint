@@ -67,17 +67,23 @@
 
 extern crate alloc;
 
-// The code words, the tables built from them, and the bit writer and
-// reader. No coder calls them yet, so outside the unit tests and the fuzz
-// module nothing uses them.
+// The code words, the tables built from them, the bit writer and reader,
+// a row as its changes, and the row coder. Nothing public calls them yet,
+// so outside the unit tests and the fuzz module nothing uses them.
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) mod bits;
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) mod codes;
+#[cfg_attr(not(test), allow(dead_code))]
+mod encoder;
 #[cfg(any(test, fuzzing))]
 #[doc(hidden)]
 pub mod fuzz;
+#[cfg_attr(not(test), allow(dead_code))]
+mod line;
 mod params;
+#[cfg(test)]
+mod reference;
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) mod tables;
 #[cfg(test)]
