@@ -1,0 +1,226 @@
+//! libtiff as a witness to the encoder: its `tiffcp` codes each generated
+//! page in Group 4 to the encoder's bytes, and decodes the encoder's bytes
+//! back to the page. Ignored, as `tiffcp` is an outside tool: `just
+//! test-libtiff` runs them, the `tiffcp` named in `PDF_CCITT_TIFFCP`.
+//!
+//! Each page goes to `tiffcp` as a TIFF of one strip, uncompressed or in
+//! Group 4, ten tags, a 1 bit black (PhotometricInterpretation 0), the
+//! leftmost pixel in a byte's high bit (FillOrder 1). `tiffcp` is told the
+//! page's height as the rows of a strip (`-r`), without which it may cut
+//! the page into strips, and what it writes must be one strip.
+
+use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use pdf_ccitt::{Params, Polarity, encode};
+
+// The unit tests use all of it; these, the standard pages and the wide one.
+#[allow(dead_code)]
+#[path = "../src/pages.rs"]
+mod pages;
+
+use pages::Page;
+
+/// The `tiffcp` named in `PDF_CCITT_TIFFCP`.
+fn tiffcp() -> PathBuf {
+    env::var_os("PDF_CCITT_TIFFCP")
+        .expect("PDF_CCITT_TIFFCP names libtiff's tiffcp (`just test-libtiff`)")
+        .into()
+}
+
+/// A folder of this test's own under the target's.
+fn folder() -> PathBuf {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("libtiff");
+    fs::create_dir_all(&folder).unwrap();
+    folder
+}
+
+/// TIFF's Compression: none, and CCITT T.6 (Group 4).
+const UNCOMPRESSED: u16 = 1;
+const GROUP_4: u16 = 4;
+
+/// A little-endian TIFF of `page`'s size whose one strip is `strip`, coded
+/// as `compression` says: ten tags, the strip after them.
+fn tiff(page: &Page, compression: u16, strip: &[u8]) -> Vec<u8> {
+    const SHORT: u16 = 3;
+    const LONG: u16 = 4;
+    // The header, the count of tags, ten tags and the offset of no next
+    // directory.
+    let at = 8 + 2 + 10 * 12 + 4;
+    let tags: [(u16, u16, u32); 10] = [
+        (256, LONG, page.width),
+        (257, LONG, page.height),
+        // BitsPerSample.
+        (258, SHORT, 1),
+        (259, SHORT, compression.into()),
+        // PhotometricInterpretation: WhiteIsZero, so a 1 bit is black.
+        (262, SHORT, 0),
+        // FillOrder: the leftmost pixel in a byte's high bit.
+        (266, SHORT, 1),
+        // StripOffsets.
+        (273, LONG, at),
+        // SamplesPerPixel.
+        (277, SHORT, 1),
+        // RowsPerStrip: the page in one strip.
+        (278, LONG, page.height),
+        // StripByteCounts.
+        (279, LONG, strip.len().try_into().unwrap()),
+    ];
+    let mut tiff = b"II*\0".to_vec();
+    tiff.extend_from_slice(&8u32.to_le_bytes());
+    tiff.extend_from_slice(&10u16.to_le_bytes());
+    for (tag, kind, value) in tags {
+        tiff.extend_from_slice(&tag.to_le_bytes());
+        tiff.extend_from_slice(&kind.to_le_bytes());
+        tiff.extend_from_slice(&1u32.to_le_bytes());
+        match kind {
+            SHORT => {
+                tiff.extend_from_slice(&u16::try_from(value).unwrap().to_le_bytes());
+                tiff.extend_from_slice(&[0, 0]);
+            }
+            _ => tiff.extend_from_slice(&value.to_le_bytes()),
+        }
+    }
+    tiff.extend_from_slice(&0u32.to_le_bytes());
+    assert_eq!(tiff.len(), at as usize);
+    tiff.extend_from_slice(strip);
+    tiff
+}
+
+/// The one strip of the TIFF `tiffcp` wrote, which mustn't have more: its
+/// first directory's StripOffsets and StripByteCounts, each read from the
+/// tag or from where the tag points, in either byte order.
+fn strip(tiff: &[u8], what: &str) -> Vec<u8> {
+    let big = match &tiff[..4] {
+        b"II*\0" => false,
+        b"MM\0*" => true,
+        _ => panic!("{what}: not a TIFF tiffcp writes"),
+    };
+    let u16_at = |at: usize| {
+        let bytes = [tiff[at], tiff[at + 1]];
+        if big {
+            u16::from_be_bytes(bytes)
+        } else {
+            u16::from_le_bytes(bytes)
+        }
+    };
+    let u32_at = |at: usize| {
+        let bytes = tiff[at..at + 4].try_into().unwrap();
+        if big {
+            u32::from_be_bytes(bytes)
+        } else {
+            u32::from_le_bytes(bytes)
+        }
+    };
+    let directory = u32_at(4) as usize;
+    let tags = usize::from(u16_at(directory));
+    // Each tag's values: SHORT or LONG, in the tag where they fit in 4
+    // bytes, else where it points.
+    let values = |tag: u16| -> Vec<u32> {
+        let entry = (0..tags)
+            .map(|i| directory + 2 + 12 * i)
+            .find(|&entry| u16_at(entry) == tag)
+            .unwrap_or_else(|| panic!("{what}: no tag {tag}"));
+        let (kind, count) = (u16_at(entry + 2), u32_at(entry + 4) as usize);
+        let size = match kind {
+            3 => 2,
+            4 => 4,
+            _ => panic!("{what}: tag {tag} of type {kind}"),
+        };
+        let start = if count * size <= 4 {
+            entry + 8
+        } else {
+            u32_at(entry + 8) as usize
+        };
+        (0..count)
+            .map(|i| match size {
+                2 => u32::from(u16_at(start + 2 * i)),
+                _ => u32_at(start + 4 * i),
+            })
+            .collect()
+    };
+    let (offsets, counts) = (values(273), values(279));
+    assert_eq!(offsets.len(), 1, "{what}: {} strips", offsets.len());
+    assert_eq!(counts.len(), 1, "{what}: {} strip lengths", counts.len());
+    let (start, len) = (offsets[0] as usize, counts[0] as usize);
+    tiff[start..start + len].to_vec()
+}
+
+/// `tiffcp` run on `input` with `options`, the page's height as a strip's
+/// rows: what it wrote.
+fn copied(input: &[u8], options: &[&str], page: &Page, name: &str) -> Vec<u8> {
+    let folder = folder();
+    let (from, to) = (
+        folder.join(format!("{name}.in.tif")),
+        folder.join(format!("{name}.out.tif")),
+    );
+    fs::write(&from, input).unwrap();
+    let _ = fs::remove_file(&to);
+    let rows = page.height.to_string();
+    let status = Command::new(tiffcp())
+        .args(options)
+        .args(["-r", &rows])
+        .arg(&from)
+        .arg(&to)
+        .status()
+        .expect("tiffcp runs");
+    assert!(status.success(), "{name}: tiffcp {options:?}: {status}");
+    fs::read(&to).unwrap()
+}
+
+/// The pages the benchmarks time, and text 100,000 pixels wide.
+fn pages() -> Vec<Page> {
+    let mut pages = pages::standard();
+    pages.push(pages::wide());
+    pages
+}
+
+/// The page coded by the encoder, the end-of-facsimile block after it.
+fn ours(page: &Page) -> Vec<u8> {
+    let mut out = Vec::new();
+    let params = Params::group4(page.width, Polarity::BlackIs1);
+    encode(&page.data, &params, &mut out).unwrap();
+    out
+}
+
+/// libtiff codes each page in Group 4 to the encoder's bytes, in one strip.
+#[test]
+#[ignore = "runs libtiff's tiffcp: `just test-libtiff`"]
+fn libtiff_codes_each_page_as_the_encoder_does() {
+    for page in pages() {
+        let name = format!("{}-g4", page.name);
+        let uncompressed = tiff(&page, UNCOMPRESSED, &page.data);
+        let theirs = strip(&copied(&uncompressed, &["-c", "g4"], &page, &name), &name);
+        let ours = ours(&page);
+        assert!(
+            theirs == ours,
+            "{name}: libtiff's {} bytes, ours {}",
+            theirs.len(),
+            ours.len()
+        );
+        println!(
+            "{}: {} bytes, one strip, libtiff's bytes and ours the same",
+            page.name,
+            ours.len()
+        );
+    }
+}
+
+/// libtiff decodes the encoder's bytes of each page, as a Group 4 strip,
+/// back to the page, in one strip.
+#[test]
+#[ignore = "runs libtiff's tiffcp: `just test-libtiff`"]
+fn libtiff_decodes_what_the_encoder_codes() {
+    for page in pages() {
+        let name = format!("{}-none", page.name);
+        let coded = tiff(&page, GROUP_4, &ours(&page));
+        let pixels = strip(&copied(&coded, &["-c", "none"], &page, &name), &name);
+        assert!(
+            pixels == page.data,
+            "{name}: libtiff's pixels aren't the page"
+        );
+        println!("{}: one strip, decoded by libtiff to the page", page.name);
+    }
+}

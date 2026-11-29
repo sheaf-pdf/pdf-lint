@@ -46,9 +46,9 @@ This document gives developers and coding agents a fast mental model of the work
 └──┬────┬────┬──┘      │       └───────┬───────┘         │                 │
    │    │    └─────────┼──┐            └────────┬────────┴─────────────────┘
    ▼    ▼              ▼  ▼                     ▼
-┌───────────┐  ┌─────────────┐            ┌───────────┐
-│ pdf-crypt │  │ pdf-filters │            │pdf-objects│
-└───────────┘  └─────────────┘            └─────┬─────┘
+┌───────────┐  ┌─────────────┐            ┌───────────┐  ┌───────────┐
+│ pdf-crypt │  │ pdf-filters │            │pdf-objects│  │ pdf-ccitt │
+└───────────┘  └─────────────┘            └─────┬─────┘  └───────────┘
                                                 ▼
                                          ┌─────────────┐
                                          │pdf-tokenizer│
@@ -94,6 +94,7 @@ Run development checks via [`just`](justfile):
 | `just doc` | Build rustdoc with `RUSTDOCFLAGS="-D warnings"` across feature combinations. |
 | `just test-pdfium` | Verify generated cases, doc build pins, CMYK LUT, and live PDFium (`chromium/8152`) suites. |
 | `just test-qpdf` | Run ignored cross-checks against pinned `qpdf` 12.4.2. |
+| `just test-libtiff` | Run `pdf-ccitt`'s ignored cross-checks of its Group 4 encoder against libtiff's installed `tiffcp` (or `PDF_CCITT_TIFFCP`); not in `just ci`. |
 | `just fuzz <target>` | Run libFuzzer target on nightly (see `fuzz/Cargo.toml`). |
 | `just ci` | Full local CI suite (requires `cargo-nextest`, Rust 1.92, nightly `rust-src`, and cross targets). |
 
@@ -104,7 +105,7 @@ Several automated tests enforce strict consistency across code and documentation
 1. **Feature-matrix compilation & rustdoc (`just clippy`, `just test`, `just doc`):**
    Crates are tested and documented with `--no-default-features` (e.g., `pdf-color` with and without `icc`, `pdf-images` without default features and with `icc`/`simd`/`zlib-rs`, `pdf-semantics` without `clock`, `pdf-linearize` without `family`, `pdf-fonts` without `programs` and with `embed` alone, `pdf-gfx`, `pdf-annots`, and `pdf-forms` without `programs`/`text-layout`, `pdf-gfx` and `pdf-forms` with `embed` alone and with `embed` and `text-layout`, `pdf-raster` without `programs`/`text-layout`/`icc`, `pdfs` without default features, with `images` alone, with `raster` alone, with `embed` alone, and with `pdfium` alone, `pdf-filters` with only `zlib-rs`). Avoid unguarded `[`intra_doc_links`]` or doctests that reference feature-gated items when those features are off.
 2. **README doctests & `lib.rs` first-example parity:**
-   Each library crate compiles its `README.md` via `#[cfg(doctest)] #[doc = include_str!("../README.md")]`. In `pdfs`, `pdf-raster`, `pdf-forms`, `pdf-annots`, `pdf-gfx`, `pdf-fonts`, `pdf-images`, `pdf-crypt`, `pdf-linearize`, `pdf-semantics`, and `pdf-content-streams`, a unit test asserts that the **first** ` ```rust ` block in `README.md` matches the **first** ` ``` ` block in `src/lib.rs` (`//!`) line-for-line.
+   Each library crate compiles its `README.md` via `#[cfg(doctest)] #[doc = include_str!("../README.md")]`. In `pdfs`, `pdf-raster`, `pdf-forms`, `pdf-annots`, `pdf-gfx`, `pdf-fonts`, `pdf-images`, `pdf-crypt`, `pdf-ccitt`, `pdf-linearize`, `pdf-semantics`, and `pdf-content-streams`, a unit test asserts that the **first** ` ```rust ` block in `README.md` matches the **first** ` ``` ` block in `src/lib.rs` (`//!`) line-for-line.
 3. **README URLs & license links:**
    Published crates test that `README.md` contains exact GitHub `https://` links to `LICENSE-APACHE` and `LICENSE-MIT` (`LICENSE-APACHE` alone in `pdf-arlington` and `pdf-lint`, which are Apache-2.0 alone; and in `pdf-fonts`, exact links to `` [`FTL.TXT`](...) `` and `` [`assets/afm/MustRead.html`](...) ``), contains no `](../` relative paths, and in several crates uses `https://` for every Markdown link.
 4. **`pdf-lint` CLI `--help` sync:**
