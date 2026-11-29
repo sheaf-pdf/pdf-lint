@@ -1,10 +1,13 @@
 //! Live PDFium (`as of chromium/8152`) + `0–100` rubric oracle suite for `pdf-images`.
 
 use pdf_fixtures::fixture::{self, Body, Xref};
+use pdf_images::pdf_ccitt::{self, Polarity};
+use pdf_images::pdf_filters::{self, Backend, Encoder, Level, Prediction};
 use pdf_images::pdf_objects::fault::Place;
 use pdf_images::pdf_objects::{Dict, Object, ObjectId, Stream, dict};
 use pdf_images::{
-    DecodeOptions, Fault, JpegColorSpace, Limits, decode_xobject, decode_xobject_with, encode_jpeg,
+    Bilevel, DecodeOptions, Error, Fault, ImageCodec, JpegColorSpace, Limits, decode_xobject,
+    decode_xobject_with, encode_ccitt_g4, encode_jpeg,
 };
 use pdf_raster_oracle::rubric::{
     CaseEvaluation, RgbaImage as OracleRgbaImage, RgbaImageExt, RubricProfile, evaluate_case,
@@ -271,6 +274,112 @@ fn composite_over_white(img: &pdf_images::RgbaImage) -> OracleRgbaImage {
         out.push(255);
     }
     OracleRgbaImage::from_rgba(img.width(), img.height(), out).unwrap()
+}
+
+const BLACK: [u8; 4] = [0, 0, 0, 255];
+const WHITE: [u8; 4] = [255, 255, 255, 255];
+
+/// Both of `encode_ccitt_g4`'s kinds of one-bit image.
+const KINDS: [Bilevel; 2] = [Bilevel::Gray, Bilevel::Stencil];
+
+/// Both bit values a page's black may be.
+const POLARITIES: [Polarity; 2] = [Polarity::WhiteIs1, Polarity::BlackIs1];
+
+/// Six capital letters, 5 pixels by 7: a row each, its pixels the low five bits, the leftmost the
+/// highest.
+#[rustfmt::skip]
+const LETTERS: [[u8; 7]; 6] = [
+    [0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b11111], // E
+    [0b10001, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001], // H
+    [0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b11111], // L
+    [0b01110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110], // O
+    [0b11111, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100], // T
+    [0b10001, 0b10001, 0b01010, 0b00100, 0b01010, 0b10001, 0b10001], // X
+];
+
+/// Whether the pixel `x` across and `y` down of a page of text is black: the letters set in
+/// cells of 6 by 9 pixels, a column and two rows between them, and one cell in seven a space,
+/// so that a row codes against the one above it in more than one of Group 4's modes.
+fn text(x: u32, y: u32) -> bool {
+    let (column, across) = (x / 6, x % 6);
+    let (line, down) = (y / 9, y % 9);
+    let letter = (column * 5 + line * 3) % 7;
+    across < 5
+        && down < 7
+        && letter < 6
+        && LETTERS[letter as usize][down as usize] >> (4 - across) & 1 == 1
+}
+
+/// A page's rows, packed as a one-bit image's are, each `width.div_ceil(8)` bytes: a pixel
+/// that `black` says is black a 1 bit under `Polarity::BlackIs1` and a 0 bit under `WhiteIs1`.
+fn packed(width: u32, height: u32, polarity: Polarity, black: fn(u32, u32) -> bool) -> Vec<u8> {
+    let stride = (width as usize).div_ceil(8);
+    let mut rows = vec![0_u8; stride * height as usize];
+    for y in 0..height {
+        for x in 0..width {
+            if black(x, y) == polarity.black_is_1() {
+                rows[y as usize * stride + x as usize / 8] |= 0x80 >> (x % 8);
+            }
+        }
+    }
+    rows
+}
+
+/// The image of `samples` that `encode_ccitt_g4` is to show, written here entry by entry and
+/// Flate-encoded as the samples are: a gray image or a stencil, a 1 bit black under
+/// `Polarity::BlackIs1` by `/Decode [1 0]` (ISO 32000-2, 8.9.5.2, 8.9.6.2).
+fn flate_twin(
+    samples: &[u8],
+    width: u32,
+    height: u32,
+    kind: Bilevel,
+    polarity: Polarity,
+) -> Stream {
+    let mut dict = dict! {
+        "Type" => Object::name("XObject"),
+        "Subtype" => Object::name("Image"),
+        "Width" => i64::from(width),
+        "Height" => i64::from(height),
+    };
+    match kind {
+        Bilevel::Gray => dict.set("ColorSpace", Object::name("DeviceGray")),
+        Bilevel::Stencil => dict.set("ImageMask", true),
+        _ => unreachable!(),
+    }
+    dict.set("BitsPerComponent", 1_i64);
+    if polarity == Polarity::BlackIs1 {
+        dict.set("Decode", vec![Object::from(1_i64), Object::from(0_i64)]);
+    }
+    dict.set("Filter", Object::name("FlateDecode"));
+    let flate = Encoder::Flate {
+        level: Level::DEFAULT,
+        predictor: Prediction::None,
+    };
+    let mut data = Vec::new();
+    pdf_filters::encode(samples, &[flate], Backend::MinizOxide, &mut data).unwrap();
+    Stream::new(dict, data)
+}
+
+/// Panics, naming `what` and the first pixel that differs, unless every pixel of `image` is the
+/// colour `expected` gives at its place.
+fn assert_shows(image: &OracleRgbaImage, expected: impl Fn(u32, u32) -> [u8; 4], what: &str) {
+    let width = image.width();
+    for (at, &pixel) in image.as_bytes().as_chunks::<4>().0.iter().enumerate() {
+        let (x, y) = (at as u32 % width, at as u32 / width);
+        let want = expected(x, y);
+        assert_eq!(pixel, want, "{what}: at {x}, {y}");
+    }
+}
+
+/// Panics, naming `what` and the first pixel that differs, unless `image` is `other`, pixel for
+/// pixel.
+fn assert_same(image: &OracleRgbaImage, other: &OracleRgbaImage, what: &str) {
+    assert_eq!(
+        (image.width(), image.height()),
+        (other.width(), other.height()),
+        "{what}"
+    );
+    assert_shows(image, |x, y| other.pixel(x, y).unwrap(), what);
 }
 
 #[test]
@@ -644,4 +753,142 @@ fn pdfium_oracle_verifies_dct_dimension_and_component_mismatch_and_bilevel_bpc_c
         .unwrap(),
     );
     assert_eq!(jb_cand.as_bytes(), jb_ref.as_bytes());
+}
+
+/// What PDFium draws of the Group 4 images `encode_ccitt_g4` writes, rendered 1:1: a page of
+/// text 17 by 5, 1,728 by 32 (a fax's row), 2,550 by 64 (a letter page's row at 300 dpi), and
+/// 65,535 by 3 and 3 by 65,535 (PDFium's fax limit, `pdf_ccitt::PDFIUM_MAX_DIMENSION`), each a
+/// gray image and a stencil in each polarity. The fax image draws the text black and the ground
+/// white, pixel for pixel; a Flate image of the same samples, its dictionary written here under
+/// the same `/Decode`, draws the same bitmap, and so does the page's other polarity. And
+/// pdf-images reads the fax image, under PDFium's rules and ISO 32000-2's alike and with no
+/// fault, to the bitmap PDFium draws.
+#[test]
+#[ignore = "requires libpdfium (run via `just test-pdfium`)"]
+fn pdfium_oracle_draws_group_4_images_as_their_flate_twins_and_as_pdf_images_reads_them() {
+    let pdfium = require_pdfium();
+    let mut limits = Limits::DEFAULT;
+    limits.max_width = 65_535;
+    limits.max_height = 65_535;
+    let shown = |x, y| if text(x, y) { BLACK } else { WHITE };
+    for (width, height) in [(17, 5), (1_728, 32), (2_550, 64), (65_535, 3), (3, 65_535)] {
+        let options = RenderOptions::crisp_swatches(width, height);
+        for kind in KINDS {
+            let mut other_polarity: Option<OracleRgbaImage> = None;
+            for polarity in POLARITIES {
+                let what = format!("{width} by {height}, {kind:?}, {polarity:?}");
+                let samples = packed(width, height, polarity, text);
+                let fax = encode_ccitt_g4(&samples, width, height, kind, polarity).unwrap();
+                let fax_pdf = build_image_page_pdf(width, height, fax, Vec::new());
+                let drawn = pdfium.render_page(&fax_pdf, 0, &options).unwrap();
+                assert_shows(&drawn, shown, &what);
+
+                let twin = flate_twin(&samples, width, height, kind, polarity);
+                let twin_pdf = build_image_page_pdf(width, height, twin, Vec::new());
+                let twin_drawn = pdfium.render_page(&twin_pdf, 0, &options).unwrap();
+                assert_same(&twin_drawn, &drawn, &format!("{what}: its Flate twin"));
+                if let Some(other) = &other_polarity {
+                    assert_same(other, &drawn, &format!("{what}: the other polarity"));
+                }
+
+                let reading = Reading::open(&fax_pdf, &Options::DEFAULT).unwrap();
+                for (rules, decode) in [
+                    ("PDFium's rules", DecodeOptions::PDFIUM),
+                    ("ISO's rules", DecodeOptions::ISO),
+                ] {
+                    let mut faults: Vec<(Place, Fault)> = Vec::new();
+                    let read = decode_xobject_with(
+                        &reading,
+                        ObjectId::new(5, 0),
+                        None,
+                        &decode,
+                        &limits,
+                        &mut faults,
+                    )
+                    .unwrap();
+                    assert!(faults.is_empty(), "{what}, under {rules}: {faults:?}");
+                    let read = composite_over_white(&read);
+                    assert_same(&read, &drawn, &format!("{what}: pdf-images under {rules}"));
+                }
+                other_polarity.get_or_insert(drawn);
+            }
+        }
+    }
+}
+
+/// What PDFium draws of a fax image past its limit, `pdf_ccitt::PDFIUM_MAX_DIMENSION`: nothing.
+/// A black Group 4 image 65,536 by 3, 3 by 65,536 or 70,000 by 3, a gray image or a stencil in
+/// either polarity, drawn scaled onto a page 256 by 3 (or 3 by 256), since the oracle makes no
+/// bitmap past 65,535 a side, leaves every pixel the background's, a colour neither black nor
+/// white, so that an image drawn white can't pass for none. On the same page the image at
+/// 65,535 by 3 and 3 by 65,535 draws black, so the scaling isn't what hides it; and a Flate
+/// image of the same samples draws black at every size, so what PDFium refuses is the fax
+/// image, not an image that size. pdf-images, its limits raised, refuses the three under
+/// PDFium's rules as PDFium does, and reads them under ISO 32000-2's, which set no such limit.
+#[test]
+#[ignore = "requires libpdfium (run via `just test-pdfium`)"]
+fn pdfium_oracle_draws_no_fax_image_past_65_535_a_side() {
+    let pdfium = require_pdfium();
+    let most = pdf_ccitt::PDFIUM_MAX_DIMENSION;
+    let mut limits = Limits::DEFAULT;
+    limits.max_width = 70_000;
+    limits.max_height = 70_000;
+    let background = [255, 0, 255, 255];
+    let black = |_, _| true;
+    for (width, height, drawn) in [
+        (most, 3, true),
+        (3, most, true),
+        (most + 1, 3, false),
+        (3, most + 1, false),
+        (70_000, 3, false),
+    ] {
+        let (page_width, page_height) = if width > height { (256, 3) } else { (3, 256) };
+        let mut options = RenderOptions::crisp_swatches(page_width, page_height);
+        options.background = background;
+        for kind in KINDS {
+            for polarity in POLARITIES {
+                let what = format!("{width} by {height}, {kind:?}, {polarity:?}");
+                let samples = packed(width, height, polarity, black);
+                let fax = encode_ccitt_g4(&samples, width, height, kind, polarity).unwrap();
+                let fax_pdf = build_image_page_pdf(page_width, page_height, fax, Vec::new());
+                let shown = pdfium.render_page(&fax_pdf, 0, &options).unwrap();
+                let want = if drawn { BLACK } else { background };
+                assert_shows(&shown, |_, _| want, &what);
+
+                let twin = flate_twin(&samples, width, height, kind, polarity);
+                let twin_pdf = build_image_page_pdf(page_width, page_height, twin, Vec::new());
+                let twin_shown = pdfium.render_page(&twin_pdf, 0, &options).unwrap();
+                assert_shows(
+                    &twin_shown,
+                    |_, _| BLACK,
+                    &format!("{what}: its Flate twin"),
+                );
+
+                let reading = Reading::open(&fax_pdf, &Options::DEFAULT).unwrap();
+                let id = ObjectId::new(5, 0);
+                let read_black = |read: &OracleRgbaImage, rules: &str| {
+                    let what = format!("{what}: pdf-images under {rules}");
+                    assert_eq!((read.width(), read.height()), (width, height), "{what}");
+                    assert_shows(read, |_, _| BLACK, &what);
+                };
+                let iso = decode_xobject(&reading, id, None, &DecodeOptions::ISO, &limits).unwrap();
+                read_black(&iso, "ISO's rules");
+                match decode_xobject(&reading, id, None, &DecodeOptions::PDFIUM, &limits) {
+                    Ok(read) if drawn => read_black(&read, "PDFium's rules"),
+                    Err(Error::Codec {
+                        codec: ImageCodec::CcittFax,
+                        detail,
+                    }) if !drawn => assert_eq!(
+                        detail,
+                        format!("dimensions ({width}x{height}) exceed PDFium's fax limit ({most})"),
+                        "{what}"
+                    ),
+                    other => panic!(
+                        "{what}: pdf-images under PDFium's rules gave {:?}",
+                        other.map(|read| (read.width(), read.height()))
+                    ),
+                }
+            }
+        }
+    }
 }
