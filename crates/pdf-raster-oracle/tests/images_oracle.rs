@@ -816,18 +816,19 @@ fn pdfium_oracle_draws_group_4_images_as_their_flate_twins_and_as_pdf_images_rea
     }
 }
 
-/// What PDFium draws of a fax image past its limit, `pdf_ccitt::PDFIUM_MAX_DIMENSION`: nothing.
-/// A black Group 4 image 65,536 by 3, 3 by 65,536 or 70,000 by 3, a gray image or a stencil in
+/// What PDFium draws of a fax image whose `/Columns` and `/Rows` state its own size, as
+/// `encode_ccitt_g4` writes them, past its limit, `pdf_ccitt::PDFIUM_MAX_DIMENSION`: nothing. A
+/// black Group 4 image 65,536 by 3, 3 by 65,536 or 70,000 by 3, a gray image or a stencil in
 /// either polarity, drawn scaled onto a page 256 by 3 (or 3 by 256), since the oracle makes no
-/// bitmap past 65,535 a side, leaves every pixel the background's, a colour neither black nor
+/// bitmap past 65,535 a side, leaves every pixel the background's, a color neither black nor
 /// white, so that an image drawn white can't pass for none. On the same page the image at
 /// 65,535 by 3 and 3 by 65,535 draws black, so the scaling isn't what hides it; and a Flate
 /// image of the same samples draws black at every size, so what PDFium refuses is the fax
 /// image, not an image that size. pdf-images, its limits raised, refuses the three under
-/// PDFium's rules as PDFium does, and reads them under ISO 32000-2's, which set no such limit.
+/// PDFium's rules, and reads them under ISO 32000-2's, which set no such limit.
 #[test]
 #[ignore = "requires libpdfium (run via `just test-pdfium`)"]
-fn pdfium_oracle_draws_no_fax_image_past_65_535_a_side() {
+fn pdfium_oracle_draws_no_fax_image_stated_past_65_535_a_side() {
     let pdfium = require_pdfium();
     let most = pdf_ccitt::PDFIUM_MAX_DIMENSION;
     let mut limits = Limits::DEFAULT;
@@ -888,6 +889,131 @@ fn pdfium_oracle_draws_no_fax_image_past_65_535_a_side() {
                         other.map(|read| (read.width(), read.height()))
                     ),
                 }
+            }
+        }
+    }
+}
+
+/// A fax image whose `/DecodeParms` needn't state its own size, and what is made of it.
+struct FaxCase {
+    /// The image's `/Width` and `/Height`.
+    size: (u32, u32),
+    /// Its `/Columns`.
+    columns: u32,
+    /// Its `/Rows`, where it has one.
+    rows: Option<u32>,
+    /// The width and height its data is coded at.
+    coded: (u32, u32),
+    /// Whether PDFium draws it.
+    draws: bool,
+    /// Whether pdf-images reads it under PDFium's rules.
+    reads: bool,
+}
+
+/// Where PDFium's fax limit lies: on the columns and rows its fax decoder is given, not on the
+/// image's own size. The columns are `/Columns`, or the image's width where that is 0; the rows
+/// are `/Rows`, or the image's height where that is 0, absent or past 65,535. Past 65,535 of
+/// either PDFium draws nothing, nor where a row of that many columns has fewer bytes than a row
+/// of the image. So a black Group 4 image 65,536 wide draws under `/Columns 65535`; one 65,536
+/// or 70,000 tall draws under `/Rows 65535` or `/Rows 40000`, black to its last row, as PDFium
+/// reads the rows the data holds whatever `/Rows` counts; and one 60,000 tall draws under
+/// `/Rows 70000`, a count read as not given. Nothing is drawn of one 65,537 or 70,000 wide
+/// under `/Columns 65535`, whose rows are a byte or more short of the image's; of one 65,536
+/// tall with no `/Rows`; or of one 60,000 wide under `/Columns 70000`. Each is drawn scaled
+/// onto a page 256 by 3 (or 3 by 256), over a background neither black nor white.
+///
+/// pdf-images under PDFium's rules holds the image's own size and its `/Columns` to the limit,
+/// so of the five PDFium draws it refuses the four whose size is past it: a known difference,
+/// held here as it is, so that it moves on purpose. Under ISO 32000-2's rules it reads all
+/// nine.
+#[test]
+#[ignore = "requires libpdfium (run via `just test-pdfium`)"]
+fn pdfium_oracle_holds_a_fax_images_columns_and_rows_to_65_535_not_its_size() {
+    let pdfium = require_pdfium();
+    let most = pdf_ccitt::PDFIUM_MAX_DIMENSION;
+    let mut limits = Limits::DEFAULT;
+    limits.max_width = 70_000;
+    limits.max_height = 70_000;
+    let background = [255, 0, 255, 255];
+    let black = |_, _| true;
+    let case = |size, columns, rows, coded, draws, reads| FaxCase {
+        size,
+        columns,
+        rows,
+        coded,
+        draws,
+        reads,
+    };
+    let cases = [
+        case((most + 1, 3), most, Some(3), (most, 3), true, false),
+        case((3, most + 1), 3, Some(most), (3, most + 1), true, false),
+        case((3, 70_000), 3, Some(most), (3, 70_000), true, false),
+        case((3, 70_000), 3, Some(40_000), (3, 70_000), true, false),
+        case((3, 60_000), 3, Some(70_000), (3, 60_000), true, true),
+        case((most + 2, 3), most, Some(3), (most, 3), false, false),
+        case((70_000, 3), most, Some(3), (most, 3), false, false),
+        case((3, most + 1), 3, None, (3, most + 1), false, false),
+        case((60_000, 3), 70_000, Some(3), (70_000, 3), false, false),
+    ];
+    for FaxCase {
+        size: (width, height),
+        columns,
+        rows,
+        coded: (coded_width, coded_height),
+        draws,
+        reads,
+    } in cases
+    {
+        let (page_width, page_height) = if width > height { (256, 3) } else { (3, 256) };
+        let mut options = RenderOptions::crisp_swatches(page_width, page_height);
+        options.background = background;
+        for polarity in POLARITIES {
+            let what =
+                format!("{width} by {height}, /Columns {columns}, /Rows {rows:?}, {polarity:?}");
+            let samples = packed(coded_width, coded_height, polarity, black);
+            let mut fax =
+                encode_ccitt_g4(&samples, coded_width, coded_height, Bilevel::Gray, polarity)
+                    .unwrap();
+            fax.dict.set("Width", i64::from(width));
+            fax.dict.set("Height", i64::from(height));
+            let parms = fax.dict.get("DecodeParms").and_then(Object::as_dict);
+            let mut parms = parms.unwrap().clone();
+            parms.set("Columns", i64::from(columns));
+            match rows {
+                Some(rows) => parms.set("Rows", i64::from(rows)),
+                None => drop(parms.remove("Rows")),
+            }
+            fax.dict.set("DecodeParms", parms);
+
+            let fax_pdf = build_image_page_pdf(page_width, page_height, fax, Vec::new());
+            let shown = pdfium.render_page(&fax_pdf, 0, &options).unwrap();
+            let want = if draws { BLACK } else { background };
+            assert_shows(&shown, |_, _| want, &what);
+
+            let reading = Reading::open(&fax_pdf, &Options::DEFAULT).unwrap();
+            let id = ObjectId::new(5, 0);
+            let iso = decode_xobject(&reading, id, None, &DecodeOptions::ISO, &limits).unwrap();
+            assert_eq!((iso.width(), iso.height()), (width, height), "{what}");
+            match decode_xobject(&reading, id, None, &DecodeOptions::PDFIUM, &limits) {
+                Ok(read) if reads => {
+                    assert_eq!((read.width(), read.height()), (width, height), "{what}");
+                    assert_shows(&composite_over_white(&read), |_, _| BLACK, &what);
+                }
+                Err(Error::Codec {
+                    codec: ImageCodec::CcittFax,
+                    detail,
+                }) if !reads => {
+                    let said = if columns > most {
+                        format!("/Columns ({columns}) outside PDFium's fax limit (1 to {most})")
+                    } else {
+                        format!("dimensions ({width}x{height}) exceed PDFium's fax limit ({most})")
+                    };
+                    assert_eq!(detail, said, "{what}");
+                }
+                other => panic!(
+                    "{what}: pdf-images under PDFium's rules gave {:?}",
+                    other.map(|read| (read.width(), read.height()))
+                ),
             }
         }
     }

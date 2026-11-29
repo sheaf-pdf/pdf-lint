@@ -553,7 +553,8 @@ fn images_past_65_535_read_back_under_iso_rules_where_limits_allow() {
                 let read = read_back_or_why(&image, &DecodeOptions::ISO, &raised);
                 assert!(read.as_ref().is_ok_and(|back| *back == expected), "{at}");
 
-                // Under PDFium's, PDFium's fax limit is, as it draws nothing past it.
+                // Under PDFium's, PDFium's fax limit is: it draws nothing of an image whose
+                // `/Columns` and `/Rows` state a size past it, as these do.
                 assert_eq!(
                     fax_refusal(read_back_or_why(&image, &DecodeOptions::PDFIUM, &raised)),
                     format!("dimensions ({width}x{height}) exceed PDFium's fax limit (65535)"),

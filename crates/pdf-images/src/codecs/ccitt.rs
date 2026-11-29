@@ -27,11 +27,15 @@ const MAX_COLUMNS: u32 = u32::MAX - 1;
 ///   `0`.
 ///
 /// Under `Rules::Pdfium` an image wider or taller than [`PDFIUM_MAX_DIMENSION`], or a `/Columns`
-/// outside 1 to it, is refused, as PDFium's fax decoder refuses it (as of chromium/8152), and a
-/// `/Rows` past it is read as the image's height. Under `Rules::Iso`, as Table 11 sets no such
-/// bound, `limits` alone bound the image and its `/Columns`, and a `/Rows` above 0 is the rows
-/// the data is said to hold. Under either, the columns given to `hayro-ccitt` stop at
-/// [`MAX_COLUMNS`]. Each refusal comes before anything is allocated or decoded.
+/// outside 1 to it, is refused, and a `/Rows` past it is read as the image's height. PDFium
+/// holds to that limit the columns and rows its fax decoder is given (as of chromium/8152):
+/// `/Columns`, or the width where it's 0, and `/Rows`, or the height where it's 0 or past the
+/// limit. So it draws nothing of an image whose parameters state its own size past the limit,
+/// and can draw one past it whose parameters state a size within it, which this refuses all
+/// the same. Under `Rules::Iso`, as Table 11 sets no such bound, `limits` alone bound the image
+/// and its `/Columns`, and a `/Rows` above 0 is the rows the data is said to hold. Under either,
+/// the columns given to `hayro-ccitt` stop at [`MAX_COLUMNS`]. Each refusal comes before
+/// anything is allocated or decoded.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn decode_ccitt<'o, R, S>(
     objects: R,

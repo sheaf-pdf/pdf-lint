@@ -500,13 +500,16 @@ pub enum Bilevel {
 /// polarity code to the same bytes. The image decodes to `samples` bit for bit but the pad bits,
 /// so it shows what the same samples under the same `/Decode` show encoded with Flate.
 ///
-/// Any width and height a `u32` holds is written. PDFium, and so Chrome, draws nothing of a fax
-/// image wider or taller than [`pdf_ccitt::PDFIUM_MAX_DIMENSION`], 65,535, in either dimension
-/// (as of chromium/8152): whoever makes one decides. This crate reads back what it writes where
-/// [`Limits`](crate::Limits) allow, its defaults stopping at 32,768 a side; past 65,535, under
-/// `Rules::Iso` ([`DecodeOptions::ISO`](crate::DecodeOptions::ISO)) alone, as under
-/// `Rules::Pdfium` it refuses such an image as PDFium does. How large the coded bytes may grow on
-/// data Group 4 doesn't suit, and what the coder holds while it works, [`pdf_ccitt`] says.
+/// Any width and height a `u32` holds is written. PDFium, and so Chrome, draws nothing of the
+/// image where it is wider or taller than [`pdf_ccitt::PDFIUM_MAX_DIMENSION`], 65,535 (as of
+/// chromium/8152): its fax decoder takes no more columns or rows than that, and the `/Columns`
+/// and `/Rows` written here are the image's own. Whoever makes one decides. This crate reads
+/// back what it writes where [`Limits`](crate::Limits) allow, its defaults stopping at 32,768 a
+/// side, but for a width of 4,294,967,295, one column more than its fax decoder is given; past
+/// 65,535 a side, under `Rules::Iso` ([`DecodeOptions::ISO`](crate::DecodeOptions::ISO)) alone,
+/// as under `Rules::Pdfium` it refuses a fax image wider or taller than that. How large the
+/// coded bytes may grow on data Group 4 doesn't suit, and what the coder holds while it works,
+/// [`pdf_ccitt`] says.
 ///
 /// There is no bytes-only twin, as [`encode_jpeg_bytes`] is [`encode_jpeg`]'s: fax data doesn't
 /// say how it's read, so bytes without their parameters are half a result.
