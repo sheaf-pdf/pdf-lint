@@ -2,7 +2,7 @@
 
 The CCITT fax codings, ITU-T T.4 (Group 3) and T.6 (Group 4), as a PDF's `/CCITTFaxDecode` filter has them (ISO 32000-2 §7.4.6): a codec between packed rows of 1-bit pixels and coded bytes, `#![no_std]` with `alloc`, with no dependency on any PDF object model.
 
-**It encodes Group 4** (T.6's coding of each row against the row above it): `encode` a page at once, `Encoder` rows as they come. A decoder, and Group 3 in both directions, are to follow; for decoding a PDF's fax images today, see [pdf-images](https://crates.io/crates/pdf-images) or [pdfs](https://crates.io/crates/pdfs), and to put a Group 4 image in a PDF, pdf-images' `encode_ccitt_g4`, which writes the image's dictionary around these bytes.
+**It encodes and decodes Group 4** (T.6's coding of each row against the row above it): `encode` a page at once and `Encoder` rows as they come; `decode` a block at once, `decode_into` into a buffer of the caller's, `scan` its rows counted and none made, and `Decoder` a row at a time. Group 3, in both directions, is to follow. To read a PDF's fax images from their dictionaries, see [pdf-images](https://crates.io/crates/pdf-images) or [pdfs](https://crates.io/crates/pdfs), and to put a Group 4 image in a PDF, pdf-images' `encode_ccitt_g4`, which writes the image's dictionary around these bytes.
 
 ## Key Capabilities
 
@@ -10,17 +10,21 @@ The CCITT fax codings, ITU-T T.4 (Group 3) and T.6 (Group 4), as a PDF's `/CCITT
 - **A block that ends itself where its height is known:** an `Encoder` told its rows ends the block in the push that brings the last of them, so there is nothing left to forget; one not told is ended by `finish`, which consumes it and gives the rows it counted. A push after `finish` doesn't compile, and one past the last stated row is refused.
 - **A row's changes found a word at a time:** a packed row is read eight bytes at a time, its changes found by bit operations on the word, four words tested at once for no change before any is scanned, so a row costs what its changes do, not its pixels. Either polarity by a mask, so no caller inverts a page first; the bits past the width in a row's last byte never read.
 - **Refusals before a bit is written (`Unencodable`):** no columns; parameters it doesn't write; pixels that aren't whole rows; a stride short of a row; a row count stated that isn't the rows given, or one past `u32::MAX`. After a refused push the buffer and the encoder are as they were; a refused `finish` leaves the buffer as it was and has used the encoder up, so a row count is stated only where it's sure. For Group 4 with whole rows, as many as are stated and no more than a `u32` counts, there's none: every bit pattern is an image. Any `u32` width, with no arithmetic that overflows and no panic on any input, memory aside (Scope).
+- **Group 4 decoding (`decode`, `decode_into`, `scan`, `Decoder`):** T.6's coding read back, whichever of its modes a writer took. Three levels over one loop: a block at once, its rows clean or an `Error` that holds what decoded; the rows appended to the caller's `Vec`, or counted with no pixel made, each giving a `Decoded` (the rows, the bytes of the data read, and why it ended: the end-of-block pattern, the rows stated, the data's end, a cap, or a fault); or a row at a time, each painted into the caller's own layout (`Row::paint`), each byte written once. Either `Polarity` by a mask, and the bits past the width 0.
+- **The framing a PDF's filter allows (ISO 32000-2 Table 11):** end-of-line codes between rows taken whatever `/EndOfLine` says, and a missing one said where they're promised; rows that start on a byte, the bits before them skipped whatever they hold; the end-of-facsimile block; and a stated `/Rows` never passed, nothing after its last row read but a promised end-of-block pattern that's next, so data may run on into bytes that aren't its own (`Decoded::read`, `Decoded::ended`).
+- **Faults to a sink, each with its place (`Sink`, `Fault`, `FaultKind`):** damage in the data is no error. Each fault, its kind, its row and the bit its code begins at, is given as it's met to a sink of the caller's (`decode_into_with`, `scan_with`, `Decoder::with_sink`): `()` wants none, and the decoder skips the work that only finds a fault, the rows and the `Decoded` the same; a `Vec<Fault>` keeps every one. Seven kinds end decoding, the rows ending with the last whole row before the fault, as ISO 32000-2 has the filter correct nothing (§7.4.6); the rest leave the pixels determined. What's refused (`Refused`) is about the parameters alone, before anything is read.
+- **Caps, each the caller's, with defaults (`Limits`, `Options`):** 256 MiB of rows and 16 MiB of working memory unless set otherwise; a cap reached is said (`End::Cap`) and never guessed past. Nothing is allocated from a stated width or height, nor past a cap, nor for rows not yet decoded; work follows the bits read and the bytes painted; and no bytes at any `u32` width panic or overflow, `u32::MAX` columns among them.
 - **One value travels with the coded bytes (`Params`):** Fax-coded data doesn't hold its width, its coding, whether an end-of-block pattern ends it or which bit value is black. `Params` holds all of it: the `Coding`, the columns, the rows where they're known, the `Polarity`, end-of-line codes, `Align`, and the end-of-block pattern.
 - **A PDF's `/DecodeParms` both ways (`DecodeParms`):** ISO 32000-2 Table 11's eight keys by their names, `Default` giving the table's defaults. Each integer goes in as it was read, with no cast. `Params::from` reads them (`/K` by its sign alone, `/Rows 0` as not known, a width or a row count outside a `u32` settled one way for every caller) and `Params::decode_parms` writes them back.
 - **Polarity said, never assumed (`Polarity`):** `WhiteIs1` and `BlackIs1`, each named for the pixel a 1 bit is, as `/BlackIs1` is, with no default. `/BlackIs1` is the filter's key alone: a PDF image shows a 1 sample white unless its own dictionary says otherwise, so an image whose 1 bits are black takes `/Decode [1 0]` beside `/BlackIs1 true` to show them black (ISO 32000-2 §8.9.5.2; §8.9.6.2 for a stencil mask).
 - **Packed rows:** One bit a pixel, the leftmost in the high bit, each row a whole number of bytes (`Params::stride`), a PDF image's sample layout.
-- **Code tables checked as they're built:** The code words are typed once, as ITU-T T.4's tables print them, and every table is built from them by `const fn`. A word that breaks the set's prefix-freeness, its Kraft sum or its run length stops the build; the tests hold the run codes and the mode codes to a second typing from T.6's tables and to an outside decoder, and the encoder's bytes to a slow encoder written apart from T.6 on every pair of rows to 10 pixels wide, to the `fax` crate's and libtiff's on generated pages, and to T.4's worked examples, each page read back whole by an outside decoder, one 70,000 pixels wide among them; a fuzz target holds every promise on any rows.
+- **Code tables checked as they're built:** The code words are typed once, as ITU-T T.4's tables print them, and every table is built from them by `const fn`. A word that breaks the set's prefix-freeness, its Kraft sum or its run length stops the build; the tests hold the run codes and the mode codes to a second typing from T.6's tables and to an outside decoder, and the encoder's bytes to a slow encoder written apart from T.6 on every pair of rows to 10 pixels wide, to the `fax` crate's and libtiff's on generated pages, and to T.4's worked examples, each page read back whole by an outside decoder, one 70,000 pixels wide among them; a fuzz target holds every promise on any rows. The decoder is held to the encoder on every pair of rows to 10 pixels wide, both ways and under each polarity, and on runs of every length to 2³² − 1; to each way a block can end; to the fault, row and bit of each kind of damage; and on seeded inputs of every kind to what every call promises.
 - **`no_std` with `alloc`, no `unsafe`:** `#![no_std]`, built for `thumbv6m-none-eabi` in CI, with `unsafe` forbidden. It uses `alloc`, so a target without `std` brings a global allocator.
 
 ## Quickstart
 
 ```rust
-use pdf_ccitt::{Params, Polarity, encode};
+use pdf_ccitt::{Options, Params, Polarity, decode, encode};
 
 // Three rows of 16 pixels, packed: one bit a pixel, the leftmost in a
 // byte's high bit, two bytes a row. Here a 1 bit is black.
@@ -40,6 +44,10 @@ assert_eq!(coded, [0x97, 0x67, 0x9f, 0x80, 0x08, 0x00, 0x80]);
 // What the image's `/DecodeParms` is to say, the rows counted.
 let parms = written.decode_parms();
 assert_eq!((parms.k, parms.columns, parms.rows, parms.black_is_1), (-1, 16, 3, true));
+
+// And back: the block decoded under the parameters the encoder gave.
+let decoded = decode(&coded, &written, &Options::DEFAULT).unwrap();
+assert_eq!(decoded, pixels);
 ```
 
 ## Rows as They Come
@@ -68,6 +76,56 @@ let rows: Vec<u8> = band.chunks(224).flat_map(|row| &row[..216]).copied().collec
 let mut page = Vec::new();
 encode(&rows.repeat(4), &params, &mut page).unwrap();
 assert_eq!(page, coded);
+```
+
+## Damaged Data
+
+```rust
+use pdf_ccitt::{End, Fault, FaultKind, Options, Params, Polarity, decode_into_with};
+
+// The first example's block with one bit of its third row cleared: two
+// V(0) codes, then a V(-1), then ten zeros and a one, which are no code.
+let coded = [0x97, 0x67, 0x9e, 0x80, 0x08, 0x00, 0x80];
+let params = Params::group4(16, Polarity::BlackIs1).with_rows(3);
+
+let mut pixels = Vec::new();
+let mut faults: Vec<Fault> = Vec::new();
+let options = Options::DEFAULT;
+let decoded = decode_into_with(&coded, &params, &options, &mut pixels, &mut faults).unwrap();
+
+// The two rows before the fault stand; the row it's in isn't given.
+assert_eq!(decoded.rows, 2);
+assert_eq!(pixels, [0b0000_0000, 0b0000_0000, 0b0011_1100, 0b0000_1111]);
+let damage = Fault { kind: FaultKind::Code, row: 2, bit: 26 };
+assert_eq!(decoded.end, End::Fault(damage));
+assert_eq!(faults, [damage]);
+assert!(!decoded.is_complete());
+```
+
+## Rows That Never Came
+
+```rust
+use pdf_ccitt::{Decoder, End, Options, Params, Polarity};
+
+// The first example's block cut after its third byte: the last code of
+// its third row is gone, and the end-of-facsimile block.
+let coded = [0x97, 0x67, 0x9f];
+let params = Params::group4(16, Polarity::BlackIs1).with_rows(3);
+
+// The whole image, its three rows of zeros, each row that comes painted
+// in its place.
+let mut image = vec![0; 3 * params.stride()];
+let mut decoder = Decoder::new(&coded, &params, &Options::DEFAULT).unwrap();
+while let Some(row) = decoder.next_row() {
+    let at = row.index() as usize * row.stride();
+    row.paint(&mut image[at..at + row.stride()]).unwrap();
+}
+let decoded = decoder.finish();
+assert_eq!(decoded.rows, 2);
+assert!(matches!(decoded.end, End::Fault(_)));
+
+// The third row never came, and is the zeros it was made of.
+assert_eq!(image, [0b0000_0000, 0b0000_0000, 0b0011_1100, 0b0000_1111, 0, 0]);
 ```
 
 ## A PDF's `/DecodeParms`
@@ -108,8 +166,12 @@ assert_eq!((written.k, written.end_of_line, written.encoded_byte_align), (0, tru
 ## Scope
 
 - **What it doesn't write:** Group 3 in either form, yet (`Unencodable::Format`); and in Group 4 end-of-line codes or rows padded to a byte, which readers of Group 4 don't agree on.
+- **What it doesn't read:** Group 3 in either form, yet (`Refused::Format`); and in Group 4 uncompressed mode (T.6 §2.3.1) and the other extension codes, which end decoding (`FaultKind::Uncompressed`, `FaultKind::Extension`). Which of T.6's modes a writer took where it allows more than one isn't checked.
+- **Rows never decoded aren't made up:** a row partly decoded is never given, and no byte is written for a row that didn't decode. A caller who wants a whole image makes it of zeros and paints the rows that come, and those that never did are sample 0, whatever the polarity.
+- **The caps' defaults:** `Limits::DEFAULT` is 256 MiB of rows, each counted as its `Params::stride` whether it's painted or not, and 16 MiB of working memory, two rows' changes at 8 bytes for each change between them, which no row of up to 2,097,152 columns reaches. Each is the caller's to set (`Limits::with_output`, `Limits::with_working`).
+- **A collecting sink grows with the faults:** every fault met is given, so a `Vec<Fault>` grows with the faults in the data, 16 bytes each, as many as one for every three bits read on data made of runs of no pixels. A caller who wants a bound keeps, say, the first of each kind, in a sink of its own; `decode` keeps the first alone, and `()` none.
 - **Widths and heights past 65,535:** The encoder takes any `u32` width and up to `u32::MAX` rows. PDFium's fax decoder takes at most 65,535 columns and rows (`PDFIUM_MAX_DIMENSION`, as of chromium/8152), which an image's `/Columns` and `/Rows` give it, so PDFium, and so Chrome, draws nothing of a fax image wider or taller than 65,535 pixels whose `/Columns` and `/Rows` are its size.
-- **Memory:** The encoder holds two rows' changes, 4 bytes a change, each row's with room for 4,092 at first (16 KiB). A row with more grows its room, by doubling and to no more than a change for each of its pixels: on rows that change at every pixel the encoder comes to hold 64 bytes for each of a row's bytes, and half as much again for the moment a row's room grows. Where that can't be had, the allocator ends the process (or, on a 32-bit target, a `Vec` past `isize::MAX` bytes panics), as for any `Vec` that grows. The coded bytes are appended to the caller's `Vec` and can be several times the pixels on data Group 4 doesn't suit: three times on a checkerboard of single pixels, four on rows of alternate pixels between white rows.
+- **Memory:** The encoder holds two rows' changes, 4 bytes a change, each row's with room for 4,092 at first (16 KiB). A row with more grows its room, by doubling and to no more than a change for each of its pixels: on rows that change at every pixel the encoder comes to hold 64 bytes for each of a row's bytes, and half as much again for the moment a row's room grows. Where that can't be had, the allocator ends the process (or, on a 32-bit target, a `Vec` past `isize::MAX` bytes panics), as for any `Vec` that grows. The coded bytes are appended to the caller's `Vec` and can be several times the pixels on data Group 4 doesn't suit: three times on a checkerboard of single pixels, four on rows of alternate pixels between white rows. The decoder holds two rows' changes too, each with room for 4,092 at first, or what `Limits::working` allows where that's fewer, and grows them for a denser row to no more than that cap.
 - **Plain values in:** Reading a `/DecodeParms` dictionary (absent keys, references, values of another type) is the caller's; `DecodeParms` is plain integers and booleans, each integer as it was read.
 - **Integers out of range:** `Params::from` reads a `/Columns` or `/Rows` below 0 as 0 and keeps one past `u32::MAX` as `u32::MAX`. `/Columns 0` stays a row of no pixels: a caller that reads it as the image's own width sets that width first.
 - **Two round-trip exceptions:** `Params::from(p.decode_parms())` is `p` but for rows stated as `Some(0)`, which come back not known (`/Rows 0` says that), and a `Coding::Group3Mixed` `k` of 0, which comes back as 1.

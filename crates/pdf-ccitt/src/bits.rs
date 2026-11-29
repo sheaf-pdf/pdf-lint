@@ -63,7 +63,9 @@ impl Writer {
 /// Takes bits from borrowed data, the high bit of the first byte first.
 /// Past the data's end it reads zero bits, as many as are asked for, and
 /// says so ([`past_end`](Reader::past_end)). It never allocates, and no
-/// width from 0 to 32 makes it panic, whatever the data.
+/// width from 0 to 32 makes it panic, whatever the data. A copy is a look
+/// ahead: what it takes, the reader it was copied from hasn't.
+#[derive(Clone)]
 pub(crate) struct Reader<'d> {
     data: &'d [u8],
     /// The next byte to load; past the data's end, a byte of zeros not
@@ -78,10 +80,6 @@ pub(crate) struct Reader<'d> {
 
 impl<'d> Reader<'d> {
     /// A reader at the start of `data`.
-    // Only the tests and the fuzz module start a reader or skip to a byte
-    // yet: the decoder's framing, which will, takes this allowance off,
-    // here and on `skip_to_byte`.
-    #[cfg_attr(not(any(test, fuzzing)), allow(dead_code))]
     pub(crate) const fn new(data: &'d [u8]) -> Reader<'d> {
         Reader {
             data,
@@ -205,7 +203,6 @@ impl<'d> Reader<'d> {
     /// Takes the bits to the end of the byte, if one is begun, and gives
     /// whether they were all zeros, as fill is (so true if there were
     /// none).
-    #[cfg_attr(not(any(test, fuzzing)), allow(dead_code))]
     pub(crate) fn skip_to_byte(&mut self) -> bool {
         // What's loaded ends on a byte, so of the bits held, the `n % 8`
         // that aren't a whole byte are those to the end of the one begun.

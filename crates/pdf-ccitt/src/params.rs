@@ -139,7 +139,8 @@ pub enum Align {
 /// The encoder takes one ([`encode`](crate::encode),
 /// [`Encoder::new`](crate::Encoder::new)) and gives one back, the same with
 /// its rows counted ([`Encoder::finish`](crate::Encoder::finish)), so that
-/// what reads the block back is what wrote it.
+/// what reads the block back is what wrote it: the decoder takes the same
+/// ([`decode`](crate::decode), [`Decoder::new`](crate::Decoder::new)).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct Params {
@@ -156,9 +157,18 @@ pub struct Params {
     /// [`Encoder`](crate::Encoder) ends the block itself at the last of
     /// them. Not stated, the encoder counts the rows, and gives the count
     /// back here.
+    ///
+    /// To a decoder a count stated is the most rows it gives: none past it,
+    /// even where the data codes more, and after the last of them nothing is
+    /// read but the end-of-block pattern, where it's promised and next
+    /// ([`End::Rows`](crate::End::Rows)). Fewer is
+    /// [`FaultKind::MissingRows`](crate::FaultKind::MissingRows). Not
+    /// stated, the rows run to the end-of-block pattern or to the data's end
+    /// (ISO 32000-2, 7.4.6, Table 11).
     pub rows: Option<u32>,
-    /// Which bit value is a black pixel in the packed rows. The coded data
-    /// has no polarity: its runs are white and black.
+    /// Which bit value is a black pixel in the packed rows, read by the
+    /// encoder and written by the decoder. The coded data has no polarity:
+    /// its runs are white and black.
     pub polarity: Polarity,
     /// Whether the coded data must have end-of-line codes (`/EndOfLine`,
     /// ISO 32000-2, 7.4.6, Table 11). The Group 4 encoder writes none, and
@@ -173,16 +183,39 @@ pub struct Params {
     /// after the last row. `false` doesn't say that none is there: the
     /// codes aren't promised, and Table 11 has a reader take them where
     /// they are.
+    ///
+    /// So a decoder takes end-of-line codes before any row whatever this
+    /// says, and in Group 4, where T.6 has none, two of them one after the
+    /// other are the end-of-facsimile block. `true` has it say a row with
+    /// none between it and the row before
+    /// ([`FaultKind::NoEndOfLine`](crate::FaultKind::NoEndOfLine)), and
+    /// nothing of the first row or after the last.
     pub end_of_line: bool,
     /// Where zero bits pad the coded data to a byte (`/EncodedByteAlign`).
     /// The Group 4 encoder writes [`Align::Unaligned`] alone, and refuses
     /// the rest ([`Unencodable::Format`](crate::Unencodable::Format)).
+    ///
+    /// Under [`Align::RowStart`] a decoder skips the bits to the byte
+    /// before each row, whatever they are, as Table 11 has the filter do,
+    /// and says those that aren't zeros
+    /// ([`FaultKind::Fill`](crate::FaultKind::Fill)); then the row, or the
+    /// end-of-line codes before it, begin on the byte.
     pub align: Align,
     /// Whether the coded data ends in its end-of-block pattern
     /// (`/EndOfBlock`): T.6's end-of-facsimile block in Group 4 (T.6,
     /// 2.4.1.1), T.4's return to control in Group 3 (T.4, 4.1.4 and 4.2.4).
     /// The encoder writes it where this is true, and leaves it out where
     /// it's false.
+    ///
+    /// A decoder looks for it after the last row stated, and reads it
+    /// there only where this is true. Met before that, or where no count is
+    /// stated, it ends the data whatever this says, and where this is false
+    /// that's said
+    /// ([`FaultKind::StrayEndOfBlock`](crate::FaultKind::StrayEndOfBlock)).
+    /// Promised and not there,
+    /// [`FaultKind::NoEndOfBlock`](crate::FaultKind::NoEndOfBlock), or
+    /// [`FaultKind::DataAfterRows`](crate::FaultKind::DataAfterRows) where
+    /// the rows stated are followed by other data.
     pub end_of_block: bool,
 }
 
@@ -250,7 +283,8 @@ impl Params {
     /// The bytes a row of pixels takes: `columns` over 8, rounded up, as
     /// each row is a whole number of bytes (ISO 32000-2, 7.4.6 and 8.9.3).
     /// The encoder takes rows of this many bytes, or padded past it
-    /// ([`Encoder::push_strided`](crate::Encoder::push_strided)).
+    /// ([`Encoder::push_strided`](crate::Encoder::push_strided)), and the
+    /// decoder gives them.
     #[must_use]
     pub const fn stride(&self) -> usize {
         (self.columns as usize).div_ceil(8)

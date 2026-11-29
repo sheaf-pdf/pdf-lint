@@ -40,6 +40,23 @@ impl Line {
         Line { changes }
     }
 
+    /// The imaginary white row as [`Line::white`] makes it, for a decoder
+    /// whose lines hold no more than `most` changes: its room is for no more
+    /// than that at first too, so that its cap bounds what it holds from the
+    /// start, the sentinels aside.
+    pub(crate) fn white_within(columns: u32, most: usize) -> Line {
+        let room = (columns.min(FIRST_ROOM) as usize).min(most);
+        let mut changes = Vec::with_capacity(room + SENTINELS);
+        changes.extend_from_slice(&[columns; SENTINELS]);
+        Line { changes }
+    }
+
+    /// How many changes the line has room for, the sentinels not counted.
+    #[cfg(test)]
+    pub(crate) fn room(&self) -> usize {
+        self.changes.capacity() - SENTINELS
+    }
+
     /// A line of `changes`, which must be strictly ascending and below
     /// `columns`, for the tests that code rows too wide to pack.
     #[cfg(test)]
@@ -281,9 +298,6 @@ fn push_changes(changes: u64, base: u32, out: &mut Vec<u32>) {
 /// inverted where a 0 bit is black, and the words between two that runs
 /// end in are each one color, set whole: so each byte of the row is written
 /// once, and there's no pass that clears it first.
-// Only the tests paint yet: the public decoder, which paints its rows,
-// takes this allowance off.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn paint(line: &Line, columns: u32, polarity: Polarity, row: &mut [u8]) {
     debug_assert_eq!(row.len(), (columns as usize).div_ceil(8), "a row's bytes");
     let Some(last_pixel) = columns.checked_sub(1) else {

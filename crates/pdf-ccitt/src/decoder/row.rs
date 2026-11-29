@@ -395,7 +395,7 @@ fn zeros_for_run(reader: &mut Reader<'_>, row: u32) -> Stop {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     extern crate std;
 
     use std::vec;
@@ -417,14 +417,14 @@ mod tests {
 
     /// Code words put one after another, the bits counted: streams written
     /// by hand.
-    struct Stream {
+    pub(crate) struct Stream {
         writer: Writer,
         out: Vec<u8>,
         bits: u64,
     }
 
     impl Stream {
-        fn new() -> Stream {
+        pub(crate) fn new() -> Stream {
             Stream {
                 writer: Writer::new(),
                 out: Vec::new(),
@@ -434,7 +434,7 @@ mod tests {
 
         /// Puts the low `len` bits of `bits`, 0 to 64 of them, the highest
         /// first.
-        fn bits(&mut self, bits: u64, len: u32) -> &mut Stream {
+        pub(crate) fn bits(&mut self, bits: u64, len: u32) -> &mut Stream {
             let mut left = len;
             while left > 0 {
                 let take = left.min(32);
@@ -446,40 +446,40 @@ mod tests {
             self
         }
 
-        fn zeros(&mut self, len: u32) -> &mut Stream {
+        pub(crate) fn zeros(&mut self, len: u32) -> &mut Stream {
             for _ in 0..len {
                 self.bits(0, 1);
             }
             self
         }
 
-        fn ones(&mut self, len: u32) -> &mut Stream {
+        pub(crate) fn ones(&mut self, len: u32) -> &mut Stream {
             for _ in 0..len {
                 self.bits(1, 1);
             }
             self
         }
 
-        fn code(&mut self, code: Code) -> &mut Stream {
+        pub(crate) fn code(&mut self, code: Code) -> &mut Stream {
             self.bits(code.bits.into(), code.len.into())
         }
 
-        fn v(&mut self, a1b1: i8) -> &mut Stream {
+        pub(crate) fn v(&mut self, a1b1: i8) -> &mut Stream {
             self.code(VERTICAL[(a1b1 + 3) as usize])
         }
 
-        fn pass(&mut self) -> &mut Stream {
+        pub(crate) fn pass(&mut self) -> &mut Stream {
             self.code(PASS)
         }
 
-        fn h(&mut self) -> &mut Stream {
+        pub(crate) fn h(&mut self) -> &mut Stream {
             self.code(HORIZONTAL)
         }
 
         /// A run's codes, as the encoder's run writer puts them: 2560
         /// while 2560 or more is left, then a make-up code, then always a
         /// terminating code.
-        fn run(&mut self, white: bool, len: u32) -> &mut Stream {
+        pub(crate) fn run(&mut self, white: bool, len: u32) -> &mut Stream {
             let codes = if white { &WHITE_ENCODE } else { &BLACK_ENCODE };
             let mut left = len;
             while left >= 2560 {
@@ -494,18 +494,24 @@ mod tests {
         }
 
         /// The make-up code of `run`, alone.
-        fn make_up(&mut self, white: bool, run: u32) -> &mut Stream {
+        pub(crate) fn make_up(&mut self, white: bool, run: u32) -> &mut Stream {
             let codes = if white { &WHITE_ENCODE } else { &BLACK_ENCODE };
             self.code(codes.make_up[(run / 64) as usize])
         }
 
+        /// Zero bits to the end of the byte, if one is begun, as an encoder
+        /// pads a row to start the next on a byte.
+        pub(crate) fn pad(&mut self) -> &mut Stream {
+            self.zeros(((8 - self.bits % 8) % 8) as u32)
+        }
+
         /// The bits put so far.
-        fn at(&self) -> u64 {
+        pub(crate) fn at(&self) -> u64 {
             self.bits
         }
 
         /// The bytes, padded with zeros to a whole byte.
-        fn bytes(&mut self) -> Vec<u8> {
+        pub(crate) fn bytes(&mut self) -> Vec<u8> {
             self.writer.pad(&mut self.out);
             self.out.clone()
         }
@@ -519,7 +525,7 @@ mod tests {
     /// A sink that wants no faults and keeps any it's given all the same,
     /// so that a decoder that gives one is seen.
     #[derive(Default)]
-    struct Unwanted(Vec<Fault>);
+    pub(crate) struct Unwanted(pub(crate) Vec<Fault>);
 
     impl Sink for Unwanted {
         fn fault(&mut self, fault: Fault) {
