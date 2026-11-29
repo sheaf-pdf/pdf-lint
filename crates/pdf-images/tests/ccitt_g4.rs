@@ -2,7 +2,8 @@
 //! pdf-ccitt's own, the samples read back by this crate's decoder, what the image shows in each
 //! polarity and kind, the same image as a Flate encoding of the same samples shows, and what it
 //! refuses; and images past PDFium's fax limit, read back under ISO 32000-2's rules and refused
-//! under PDFium's, and read by `hayro-ccitt` directly.
+//! under PDFium's, a `/Columns` and a `/Rows` past it as each rules read them, and a wide page
+//! read by `hayro-ccitt` directly.
 
 use std::collections::BTreeMap;
 use std::error::Error as _;
@@ -645,6 +646,100 @@ fn a_columns_past_65_535_is_read_as_each_rules_say() {
                 fax_refusal(pdfium),
                 format!("/Columns ({coded}) outside PDFium's fax limit (1 to 65535)")
             );
+        }
+    }
+}
+
+/// `image` with `/Rows` set in its `/DecodeParms`, and `/EndOfBlock false` beside it unless
+/// `end_of_block`.
+fn with_rows(image: &Stream, rows: i64, end_of_block: bool) -> Stream {
+    let mut image = image.clone();
+    let parms = image.dict.get("DecodeParms").and_then(Object::as_dict);
+    let mut parms = parms.unwrap().clone();
+    parms.set("Rows", rows);
+    if !end_of_block {
+        parms.set("EndOfBlock", false);
+    }
+    image.dict.set("DecodeParms", parms);
+    image
+}
+
+#[test]
+fn a_rows_past_65_535_is_the_rows_said_under_iso_rules() {
+    // 16 by 70,000, white to its 65,535th row and black from the 65,536th on: 4,465 black rows.
+    let (width, height, white_rows) = (16_u32, 70_000_u32, 65_535_u32);
+    let mut samples = vec![0xff_u8; 2 * height as usize];
+    samples[2 * white_rows as usize..].fill(0x00);
+    let tall = encode_ccitt_g4(&samples, width, height, Bilevel::Gray, Polarity::WhiteIs1).unwrap();
+    let limits = sides_to(height);
+    let black_rows = |back: &[u8]| back.chunks(2).filter(|row| *row == [0, 0]).count();
+
+    for end_of_block in [true, false] {
+        // A count short of the image's height is where the data is said to end: the rows to it
+        // are read, the rest left white, and the image reported cut short. 65,535 and 65,536
+        // are a count like any other.
+        for (rows, black) in [
+            (100, 0),
+            (65_535, 0),
+            (65_536, 1),
+            (66_000, 465),
+            (69_999, 4_464),
+        ] {
+            let stated = with_rows(&tall, rows, end_of_block);
+            let (back, faults) = read(&stated, &DecodeOptions::ISO, &limits).unwrap();
+            let at = format!("/Rows {rows}, /EndOfBlock {end_of_block}");
+            assert_eq!(black_rows(&back), black, "{at}");
+            assert_eq!(
+                back[..2 * rows as usize],
+                samples[..2 * rows as usize],
+                "{at}"
+            );
+            assert_eq!(faults, [Fault::TruncatedFax], "{at}");
+        }
+        // The height, or no count, reads the image whole.
+        for rows in [i64::from(height), 0, -1] {
+            let stated = with_rows(&tall, rows, end_of_block);
+            let read = read_back_or_why(&stated, &DecodeOptions::ISO, &limits);
+            assert!(read.is_ok_and(|back| back == samples), "/Rows {rows}");
+        }
+        // A count past the height reads it whole too. Where the data is said to have no
+        // end-of-block pattern, the one it has isn't the row the count asks for next, which is
+        // reported, as it is at any count past an image's height.
+        for rows in [80_000, 1 << 32, i64::MAX] {
+            let stated = with_rows(&tall, rows, end_of_block);
+            let (back, faults) = read(&stated, &DecodeOptions::ISO, &limits).unwrap();
+            assert!(back == samples, "/Rows {rows}");
+            let reported: &[Fault] = if end_of_block {
+                &[]
+            } else {
+                &[Fault::TruncatedFax]
+            };
+            assert_eq!(faults, reported, "/Rows {rows}, /EndOfBlock {end_of_block}");
+        }
+    }
+
+    // Under PDFium's rules a `/Rows` past 65,535 is read as not given, so as the image's height,
+    // where one to 65,535 is the count: 16 by 8, its last four rows black, the data said to have
+    // no end-of-block pattern, so that a count past the height is reported.
+    let mut samples = vec![0xff_u8; 2 * 8];
+    samples[8..].fill(0x00);
+    let small = encode_ccitt_g4(&samples, 16, 8, Bilevel::Gray, Polarity::WhiteIs1).unwrap();
+    for (rows, iso, pdfium) in [
+        (5, (1, true), (1, true)),
+        (8, (4, false), (4, false)),
+        (9, (4, true), (4, true)),
+        (65_535, (4, true), (4, true)),
+        (65_536, (4, true), (4, false)),
+        (i64::MAX, (4, true), (4, false)),
+    ] {
+        let stated = with_rows(&small, rows, false);
+        for (options, (black, reported)) in
+            [(DecodeOptions::ISO, iso), (DecodeOptions::PDFIUM, pdfium)]
+        {
+            let (back, faults) = read(&stated, &options, &Limits::DEFAULT).unwrap();
+            let at = format!("/Rows {rows} under {:?}", options.color.rules);
+            assert_eq!(black_rows(&back), black, "{at}");
+            assert_eq!(!faults.is_empty(), reported, "{at}: {faults:?}");
         }
     }
 }

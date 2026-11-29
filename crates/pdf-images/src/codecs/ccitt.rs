@@ -27,10 +27,11 @@ const MAX_COLUMNS: u32 = u32::MAX - 1;
 ///   `0`.
 ///
 /// Under `Rules::Pdfium` an image wider or taller than [`PDFIUM_MAX_DIMENSION`], or a `/Columns`
-/// outside 1 to it, is refused, as PDFium's fax decoder refuses it (as of chromium/8152). Under
-/// `Rules::Iso`, as Table 11 sets no such bound, `limits` alone bound the image and its
-/// `/Columns`. Under either, the columns given to `hayro-ccitt` stop at [`MAX_COLUMNS`]. Each
-/// refusal comes before anything is allocated or decoded.
+/// outside 1 to it, is refused, as PDFium's fax decoder refuses it (as of chromium/8152), and a
+/// `/Rows` past it is read as the image's height. Under `Rules::Iso`, as Table 11 sets no such
+/// bound, `limits` alone bound the image and its `/Columns`, and a `/Rows` above 0 is the rows
+/// the data is said to hold. Under either, the columns given to `hayro-ccitt` stop at
+/// [`MAX_COLUMNS`]. Each refusal comes before anything is allocated or decoded.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn decode_ccitt<'o, R, S>(
     objects: R,
@@ -125,13 +126,14 @@ where
         });
     }
 
-    // A `/Rows` of 0 leaves the height to the data (Table 11), and is read as the image's own. One
-    // below 0 or past 65,535 is read the same, under both rules: PDFium's reading, which takes a
-    // `/Rows` past its fax limit as not given.
-    let rows = if rows_raw <= 0 || rows_raw > i64::from(PDFIUM_MAX_DIMENSION) {
-        height
-    } else {
-        rows_raw as u32
+    // A `/Rows` of 0 leaves the height to the data (Table 11), and is read as the image's own, as
+    // is one below 0. Under PDFium's rules one past 65,535 is read the same, as PDFium takes a
+    // `/Rows` past its fax limit as not given; under ISO 32000-2's, any count above 0 is the rows
+    // the data is said to hold.
+    let rows = match pdfium_cap {
+        _ if rows_raw <= 0 => height,
+        Some(cap) if rows_raw > i64::from(cap) => height,
+        _ => u32::try_from(rows_raw).unwrap_or(u32::MAX),
     };
 
     let stride = (width as usize).div_ceil(8);

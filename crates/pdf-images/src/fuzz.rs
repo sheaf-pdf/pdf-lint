@@ -475,9 +475,10 @@ pub fn images(data: &[u8]) {
 
     // The input's bytes as fax data in an image as wide as PDFium's fax limit or wider, at a
     // width and a `/Columns` from the edges past it or from 16 bits of the input, 1 to 4 rows,
-    // in each coding, read raw under limits that let any width through and hold the samples to
-    // half a megabyte. Under PDFium's rules an image or a `/Columns` past the limit is refused;
-    // no decoder is given `u32::MAX` columns; and the silent and the loud decode agree.
+    // a `/Rows` of the height, of none or past the limit, in each coding, read raw under limits
+    // that let any width through and hold the samples to half a megabyte. Under PDFium's rules
+    // an image or a `/Columns` past the limit is refused; no decoder is given `u32::MAX`
+    // columns; and the silent and the loud decode agree.
     const EDGES: [u32; 6] = [65_535, 65_536, 70_000, 1 << 20, u32::MAX - 1, u32::MAX];
     let wide = 65_536 + u32::from(u16::from_le_bytes([data[2], data[3]]));
     let ww = EDGES.get(usize::from(data[1] & 7)).copied().unwrap_or(wide);
@@ -488,6 +489,12 @@ pub fn images(data: &[u8]) {
         _ => i64::from(wide),
     };
     let wh = u32::from(data[4] & 3) + 1;
+    let wrows = match (data[1] >> 3) / 9 {
+        0 => i64::from(wh),
+        1 => 0,
+        2 => 65_536,
+        _ => i64::MAX,
+    };
     let wflags = data[4] >> 2;
     let wide_image = Stream::new(
         dict! {
@@ -500,7 +507,7 @@ pub fn images(data: &[u8]) {
             "DecodeParms" => dict! {
                 "K" => [-1_i64, 0, 1][usize::from(wflags & 3) % 3],
                 "Columns" => wcolumns,
-                "Rows" => i64::from(wh),
+                "Rows" => wrows,
                 "BlackIs1" => wflags & 4 != 0,
                 "EncodedByteAlign" => wflags & 8 != 0,
                 "EndOfLine" => wflags & 16 != 0,
