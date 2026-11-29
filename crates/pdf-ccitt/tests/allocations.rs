@@ -1,6 +1,7 @@
 //! Once it's made, the encoder allocates nothing for a row of up to 4,092
 //! changes, given an output buffer with room: what it holds is two rows'
-//! changes, each made with room for that many.
+//! changes, each made with room for that many. A row with more grows them,
+//! to no more than a change for each of a row's pixels.
 //!
 //! A test binary of its own, since the counter it uses is the process's
 //! global allocator.
@@ -84,5 +85,31 @@ fn a_row_of_4092_changes_fits_the_room_made_and_one_more_grows_it() {
             encoder.finish(&mut out).unwrap();
         });
         assert_eq!(info.count_total > 0, grows, "{columns}: {info:?}");
+    }
+}
+
+/// Rows wider than the room made that change at every pixel: the encoder
+/// comes to hold two rows' changes, 4 bytes for each pixel of each and 16
+/// for its end, which is 64 bytes for each of a row's bytes, and never
+/// more than three rows' while one grows.
+#[test]
+fn rows_that_change_at_every_pixel_take_64_bytes_for_each_of_theirs() {
+    for columns in [4093, 8200, 65_536, 70_000] {
+        let params = Params::group4(columns, Polarity::BlackIs1);
+        let stride = params.stride();
+        let a_row = 4 * (u64::from(columns) + 4);
+        let pixels = vec![0b1010_1010; 3 * stride];
+        let mut out = Vec::with_capacity(8 * pixels.len());
+        let mut kept = None;
+        let info = measure(|| {
+            let mut encoder = Encoder::new(&params).unwrap();
+            encoder.push(&pixels, &mut out).unwrap();
+            kept = Some(encoder);
+        });
+        assert_eq!(info.bytes_current, 2 * a_row as i64, "{columns}: {info:?}");
+        assert!(info.bytes_max <= 3 * a_row, "{columns}: {info:?}");
+        assert!(a_row <= 32 * stride as u64 + 16, "{columns}");
+        let written = kept.unwrap().finish(&mut out).unwrap();
+        assert_eq!(written.rows, Some(3));
     }
 }

@@ -16,7 +16,8 @@ use crate::params::Polarity;
 const SENTINELS: usize = 4;
 
 /// The changes a line holds room for at first: 16 KiB of them with the
-/// sentinels. A row with more grows it.
+/// sentinels. A row with more grows it, to no more than a row's every
+/// pixel.
 const FIRST_ROOM: u32 = 4092;
 
 /// A row's changing elements, then four sentinels equal to its width.
@@ -76,6 +77,11 @@ impl Line {
 /// swaps a word's bytes an instruction a word, and a blank row is mostly
 /// the test. The bits of the last word at and past the width are masked
 /// off.
+///
+/// The line's room is seen to before a block of words or the row's last
+/// words are scanned ([`make_room`]), so that no push grows it: left to
+/// itself a `Vec` doubles, and a line would hold up to twice the changes a
+/// row can have.
 pub(crate) fn find(row: &[u8], columns: u32, polarity: Polarity, line: &mut Line) {
     debug_assert_eq!(row.len(), (columns as usize).div_ceil(8), "a row's bytes");
     let invert = match polarity {
@@ -100,6 +106,7 @@ pub(crate) fn find(row: &[u8], columns: u32, polarity: Polarity, line: &mut Line
             base += 256;
             continue;
         }
+        make_room(out, columns, base, 256);
         for raw in raw {
             let x = u64::from_be(raw) ^ invert;
             push_changes(x ^ (x >> 1 | carry << 63), base, out);
@@ -107,6 +114,8 @@ pub(crate) fn find(row: &[u8], columns: u32, polarity: Polarity, line: &mut Line
             base += 64;
         }
     }
+    // The row's last words, fewer than five, and the sentinels after them.
+    make_room(out, columns, base, columns - base);
     for &word in words {
         let x = u64::from_be_bytes(word) ^ invert;
         push_changes(x ^ (x >> 1 | carry << 63), base, out);
@@ -122,6 +131,33 @@ pub(crate) fn find(row: &[u8], columns: u32, polarity: Polarity, line: &mut Line
         push_changes((x ^ (x >> 1 | carry << 63)) & !at_or_past_width, base, out);
     }
     out.extend_from_slice(&[columns; SENTINELS]);
+}
+
+/// Sees that `out` has room for the changes of the next `pixels` pixels of
+/// a row `columns` wide, `base` of them read, and for the sentinels after.
+/// A row has no more changes than pixels, and those found so far are left
+/// of `base`, so a line that has room for a row's every pixel never grows;
+/// one that lacks it grows to twice its room, or to a row's every pixel
+/// where that's fewer.
+#[inline]
+fn make_room(out: &mut Vec<u32>, columns: u32, base: u32, pixels: u32) {
+    let needed = pixels.min(columns - base) as usize + SENTINELS;
+    if out.capacity() - out.len() < needed {
+        grow(out, columns, needed);
+    }
+}
+
+/// Grows `out` for `needed` more: to twice its room, or to the changes of a
+/// row `columns` wide with the sentinels where that's fewer.
+#[cold]
+#[inline(never)]
+fn grow(out: &mut Vec<u32>, columns: u32, needed: usize) {
+    // A row's every pixel and the sentinels; past a `usize` on a 32-bit
+    // target at the widest rows, where no `Vec` is that long either.
+    let most = (columns as usize).saturating_add(SENTINELS);
+    let twice = out.capacity().saturating_mul(2);
+    let room = twice.max(out.len() + needed).min(most);
+    out.reserve_exact(room - out.len());
 }
 
 /// Pushes the positions of `changes`' set bits, the highest bit the pixel
@@ -266,6 +302,63 @@ mod tests {
             let room = (columns.min(4092) as usize) + 4;
             assert!(line.changes.capacity() >= room, "{columns}");
             assert!(line.changes.capacity() <= 4096, "{columns}");
+        }
+    }
+
+    /// A line grows by doubling, and no further than a row's every pixel
+    /// and the sentinels: rows that change at every pixel leave it at that,
+    /// at widths about the first room, about a block's and a word's end and
+    /// past a page's, and rows with fewer changes leave it where doubling
+    /// reached. A line too small for the sentinels alone grows as well.
+    #[test]
+    fn a_line_grows_no_further_than_a_rows_every_pixel() {
+        for columns in [
+            4093, 4096, 4097, 5000, 8188, 8192, 8200, 65_535, 65_536, 70_000, 100_003,
+        ] {
+            let stride = (columns as usize).div_ceil(8);
+            let most = columns as usize + 4;
+            for first in [0b1010_1010, 0b0101_0101] {
+                let mut line = Line::white(columns);
+                assert_eq!(line.changes.capacity(), 4096, "{columns}");
+                // A black pixel every 16 first: doubling, short of the most.
+                let mut sparse = vec![0; stride];
+                sparse.iter_mut().step_by(2).for_each(|b| *b = 0x80);
+                holds(&sparse, columns, Polarity::BlackIs1, &mut line, "sparse");
+                let room = line.changes.capacity();
+                assert!(room <= most, "{columns}: {room}");
+                assert!(room == most || room.is_power_of_two(), "{columns}: {room}");
+                assert!(room < 2 * (line.len() + 4).max(4096), "{columns}: {room}");
+                for polarity in [Polarity::BlackIs1, Polarity::WhiteIs1] {
+                    let what = std::format!("{columns} {first:#x} {polarity:?}");
+                    holds(&vec![first; stride], columns, polarity, &mut line, &what);
+                    // A row that starts white has a change fewer than
+                    // pixels, which at 4,093 columns fits the first room.
+                    let room = line.changes.capacity();
+                    assert!(room <= most, "{what}: {room}");
+                    if line.len() == columns as usize {
+                        assert_eq!(room, most, "{what}");
+                    }
+                }
+                // One of the two started black, a change at every pixel,
+                // and the line keeps its room for a row of fewer.
+                holds(&sparse, columns, Polarity::BlackIs1, &mut line, "sparse");
+                assert_eq!(line.changes.capacity(), most, "{columns}");
+            }
+        }
+        for columns in [1, 63, 64, 65, 255, 256, 257, 300, 1000] {
+            let stride = (columns as usize).div_ceil(8);
+            let mut line = Line {
+                changes: Vec::new(),
+            };
+            let what = std::format!("{columns} from no room");
+            holds(
+                &vec![0xaa; stride],
+                columns,
+                Polarity::BlackIs1,
+                &mut line,
+                &what,
+            );
+            assert!(line.changes.capacity() <= columns as usize + 4, "{what}");
         }
     }
 }
