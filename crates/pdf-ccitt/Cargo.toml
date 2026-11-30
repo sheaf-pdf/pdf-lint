@@ -41,10 +41,10 @@ fax = "0.3"
 # the crate.
 criterion = { version = "0.7", default-features = false, features = ["cargo_bench_support"] }
 
-# The benchmarks: `cargo bench -p pdf-ccitt`, which times the encoder and
-# the decoder, the `fax` crate's encoder and hayro-ccitt beside them.
-# `benches/` is outside `include`, so the package carries neither them nor
-# this target.
+# The benchmarks: `cargo bench -p pdf-ccitt`, which times the Group 4
+# encoder and the decoder of Group 4 and Group 3, the `fax` crate's encoder
+# and hayro-ccitt beside them. `benches/` is outside `include`, so the
+# package carries neither them nor this target.
 [[bench]]
 name = "ccitt"
 harness = false

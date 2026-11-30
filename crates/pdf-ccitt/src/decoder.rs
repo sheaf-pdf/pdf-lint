@@ -116,9 +116,12 @@ pub struct Options {
     /// was itself replaced or there is none: said
     /// ([`FaultKind::Replaced`]), marked ([`Row::is_replacement`]) and
     /// counted ([`Decoded::replaced`]), so a caller can put something else
-    /// there. Reading goes on at that code. This many replacements in the
-    /// whole decode, the next damaged row ends it at its fault; so does a
-    /// damaged row with no end-of-line code after it.
+    /// there. Reading goes on at that code. The row's fault is named by its
+    /// own bits, to that code's end ([`FaultKind::Extension`] has the one
+    /// case it changes), so bytes after a block change none of its faults.
+    /// This many replacements in the whole decode, the next damaged row
+    /// ends it at its fault; so does a damaged row with no end-of-line code
+    /// after it.
     ///
     /// Under it a row is a line, what lies between two end-of-line codes: a
     /// row whose codes come to the width and are followed by more before
@@ -1191,7 +1194,12 @@ pub enum FaultKind {
     #[error("the entrance to uncompressed mode, which isn't decoded")]
     Uncompressed,
     /// Any other extension code (T.6, 2.4.1.3; T.4, Table 4), whose meaning
-    /// the Recommendations leave undefined.
+    /// the Recommendations leave undefined. And where damaged rows are
+    /// tolerated ([`Options::damaged_rows`]), a replaced row's
+    /// one-dimensional prefix after a code word that ends in three zeros,
+    /// the two the end-of-line code its end was found at (T.4, Table 4,
+    /// note 4), whatever bits follow it: they're the next row's, or past
+    /// the block, and a row's fault is named by its own bits.
     #[error("an extension code")]
     Extension,
     /// A change past the row's width: a vertical code's, or a run's whose

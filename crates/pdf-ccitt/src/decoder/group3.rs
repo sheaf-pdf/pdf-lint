@@ -51,7 +51,9 @@ impl<S: Sink> Decoder<'_, S> {
     /// more before the next end-of-line code
     /// ([`line_past_the_row`](Decoder::line_past_the_row)), has its end
     /// looked for ([`code_from`](Decoder::code_from)) and is replaced, or
-    /// ends the decode ([`replace_or_end`](Decoder::replace_or_end)).
+    /// ends the decode ([`replace_or_end`](Decoder::replace_or_end)); a
+    /// replaced row's fault is named by its own bits, to that end
+    /// ([`by_its_own_bits`]), and said after the look.
     pub(super) fn next_or_end_of_group_3(&mut self) -> Result<(), End> {
         if self.params.rows == Some(self.rows) {
             return Err(self.after_rows_of_group_3());
@@ -134,12 +136,16 @@ impl<S: Sink> Decoder<'_, S> {
                 Ok(())
             }
             Err(Stop::Fault(fault)) => {
-                if self.sink.wants() {
-                    self.sink.fault(fault);
-                }
                 if self.damaged_rows > self.replaced && !self.no_code_ahead {
                     let code = self.code_from(first);
+                    let fault = code.map_or(fault, |code| by_its_own_bits(fault, code));
+                    if self.sink.wants() {
+                        self.sink.fault(fault);
+                    }
                     return self.replace_or_end(fault, code);
+                }
+                if self.sink.wants() {
+                    self.sink.fault(fault);
                 }
                 self.read = fault.bit;
                 Err(End::Fault(fault))
@@ -471,6 +477,46 @@ fn code_ahead(look: &mut Reader<'_>) -> Option<u64> {
     }
 }
 
+/// The bits of the one-dimensional extension's prefix, eight zeros and a
+/// one (T.4, Table 4).
+const ONE_DIMENSIONAL_PREFIX: u64 = 9;
+
+/// A damaged row's `fault`, under the damaged-row rule, named by the row's
+/// own bits, those to the end of `code`, the end-of-line code its end was
+/// found at. The row decoder names it by more only where it met the
+/// one-dimensional extension's prefix after a code word that ends in three
+/// zeros: on the bits the two are an end-of-line code (T.4, Table 4, note
+/// 4), the one that ends the row, and the three bits after it that would
+/// say which extension the prefix opens are the next row's, or past the
+/// block. So it's [`FaultKind::Extension`] at the prefix whatever they
+/// are: not [`FaultKind::Uncompressed`] where they're 111, nor
+/// [`FaultKind::Truncated`] where the data ends among them. Bytes after a
+/// block then change none of its faults, as they change none of its rows.
+fn by_its_own_bits(fault: Fault, code: Found) -> Fault {
+    // Where the prefix begins whose one is the code's.
+    let prefix = code.end - ONE_DIMENSIONAL_PREFIX;
+    let past = match fault.kind {
+        FaultKind::Extension | FaultKind::Uncompressed => fault.bit == prefix,
+        // The data ends among the three bits. No other row the data ends
+        // inside has an end found: eleven zeros lie inside no code word,
+        // nor across two, the first ending in three at the most and the
+        // next opening with seven, so the row decoder stops among the
+        // code's zeros, and with the code's one in the data, only the
+        // prefix's three bits can run past the data's end.
+        FaultKind::Truncated => fault.bit < code.end + 3,
+        _ => false,
+    };
+    if past {
+        Fault {
+            kind: FaultKind::Extension,
+            row: fault.row,
+            bit: prefix,
+        }
+    } else {
+        fault
+    }
+}
+
 /// The bit next in `reader`, taken, where a bit of the data is left: an
 /// end-of-line code's tag bit (T.4, 4.2.2), `true` for a 1.
 fn tag_bit(reader: &mut Reader<'_>) -> Option<bool> {
@@ -515,6 +561,7 @@ mod tests {
     use FaultKind::{
         Code, DataAfterRows, Extension, Fill, FirstRow, MissingRows, NoEndOfBlock, NoEndOfLine,
         Overrun, RepeatedEndOfLine, Replaced, ShortRow, StrayEndOfBlock, Truncated, Uncompressed,
+        ZeroRun,
     };
 
     /// The end-of-line code's digits (T.4, 4.1.2).
@@ -3408,14 +3455,120 @@ mod tests {
         }
     }
 
+    /// A replaced row's fault is named by its own bits, to the end of the
+    /// end-of-line code its end was found at. Where that code is a code
+    /// word's three zeros and the one-dimensional extension's prefix, and
+    /// the row is the last stated, the three bits that would say which
+    /// extension it is are past the block: whatever byte follows, the
+    /// fault is the prefix's `Extension`, and nothing of the decode moves.
+    /// With none tolerated the decode ends at the prefix, named by those
+    /// bits, `Uncompressed` where they're 111, as a decode that ends at a
+    /// fault promises nothing of the bytes after it. And two such blocks
+    /// fuzzing found, one in each coding, each cut where its read ends.
+    #[test]
+    fn a_replaced_rows_fault_is_named_by_its_own_bits() {
+        let mut cases = 0;
+        for (coding, _) in codings() {
+            let mixed = coding != Coding::Group3;
+            let tag = |stream: &mut Bits| {
+                if mixed {
+                    stream.tag(true);
+                }
+            };
+            for fill in 0..8 {
+                let mut stream = Bits::new();
+                stream.zeros(fill).code();
+                tag(&mut stream);
+                stream.alone(LINES[0]).code();
+                tag(&mut stream);
+                // White 12, 001000; then the prefix, its one the code's.
+                stream.digits("001000");
+                let prefix = stream.at();
+                stream.digits("000000001");
+                tag(&mut stream);
+                // The block ending on a byte, so that it's all read.
+                if !stream.at().is_multiple_of(8) {
+                    continue;
+                }
+                let block = stream.bytes();
+                let params = stated(coding, 2);
+                let named = [fault(Extension, 1, prefix), fault(Replaced, 1, prefix - 3)];
+                for after in 0..=u8::MAX {
+                    let data = [&block[..], &[after]].concat();
+                    let what = format!("{coding:?} {fill} {after:02x}");
+                    let got = tolerating(&data, &params, 1);
+                    assert_eq!(got.pixels, page_of(&[LINES[0], LINES[0]]), "{what}");
+                    let decoded = replaced_to(2, block.len(), End::Rows, 1);
+                    assert_eq!(got.decoded, decoded, "{what}");
+                    assert_eq!(got.faults, named, "{what}");
+                    // The bits after the prefix's one: in the mixed coding
+                    // the code's tag, then the byte's.
+                    let three = if mixed {
+                        0b100 | after >> 6
+                    } else {
+                        after >> 5
+                    };
+                    let kind = if three == 0b111 {
+                        Uncompressed
+                    } else {
+                        Extension
+                    };
+                    let none = read_as(&data, &params);
+                    let end = End::Fault(fault(kind, 1, prefix));
+                    assert_eq!(none.decoded.end, end, "{what}");
+                }
+                cases += 1;
+            }
+        }
+        assert_eq!(cases, 2);
+
+        let mixed = Params::new(Coding::Group3Mixed { k: 4 }, 100, Polarity::BlackIs1)
+            .with_rows(1)
+            .with_end_of_line(true)
+            .with_end_of_block(false);
+        let alone = Params::new(Coding::Group3, 94, Polarity::BlackIs1)
+            .with_rows(1)
+            .with_end_of_line(true)
+            .with_align(Align::RowStart)
+            .with_end_of_block(false);
+        let found: [(Params, &[u8], &[Fault]); 2] = [
+            (
+                mixed,
+                &[0x81, 0xe6, 0xa6, 0xa0, 0x03],
+                &[
+                    fault(ZeroRun, 0, 11),
+                    fault(Extension, 0, 30),
+                    fault(Replaced, 0, 27),
+                ],
+            ),
+            (
+                alone,
+                &[0x16, 0xa0, 0x03],
+                &[fault(Extension, 0, 14), fault(Replaced, 0, 11)],
+            ),
+        ];
+        for (params, block, named) in found {
+            for after in 0..=u8::MAX {
+                let data = [block, &[after]].concat();
+                let what = format!("{params:?} {data:02x?}");
+                let got = tolerating(&data, &params, 1);
+                let decoded = replaced_to(1, block.len(), End::Rows, 1);
+                assert_eq!(got.decoded, decoded, "{what}");
+                assert_eq!(got.faults, named, "{what}");
+            }
+        }
+    }
+
     /// Where the data ends inside a row the decode ends at `Truncated`,
     /// however many damaged rows are tolerated: no end-of-line code comes
-    /// before the data's end. But where it ends inside the one-dimensional
-    /// extension's prefix after a code that ends in zeros, the prefix's
-    /// one is in the data, and with the code's zeros it's an end-of-line
-    /// code on the bits (T.4, Table 4, note 4): the row's end is found
-    /// there, and it's replaced, the code its end. In the one-dimensional
-    /// coding, with the rows stated: then the data's end, a row short.
+    /// before the data's end. But where it ends among the three bits after
+    /// the one-dimensional extension's prefix that follows a code that ends
+    /// in zeros, the prefix's one is in the data, and with the code's zeros
+    /// it's an end-of-line code on the bits (T.4, Table 4, note 4): the
+    /// row's end is found there, and it's replaced, the code its end, its
+    /// fault the prefix's `Extension`, named by the row's own bits, as with
+    /// bytes after them. In the one-dimensional coding, with the rows
+    /// stated: then the data's end, a row short.
     #[test]
     fn a_row_the_data_ends_inside_is_replaced_only_where_its_bits_end_in_a_code() {
         let mut cases = 0;
@@ -3437,7 +3590,7 @@ mod tests {
             assert_eq!(
                 got.faults,
                 [
-                    fault(Truncated, 1, end),
+                    fault(Extension, 1, prefix),
                     fault(Replaced, 1, prefix - 3),
                     fault(MissingRows, 2, stream.at()),
                 ],

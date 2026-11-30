@@ -806,8 +806,8 @@ pub(crate) fn every_call(data: &[u8], params: &Params, options: &Options) -> Rea
 /// [`FaultKind::Replaced`], which is at the code its row's end was found
 /// at: that can be up to three bits before the code its row's fault names,
 /// where that code began inside the end-of-line code (T.4, Table 4, note
-/// 4); and before the data's end where the fault is
-/// [`FaultKind::Truncated`], which names no code but that end.
+/// 4). A replaced row's fault is never [`FaultKind::Truncated`], its end
+/// having been found before the data's.
 fn held(data: &[u8], params: &Params, decoded: &Decoded, faults: &[Fault], what: &str) {
     assert!(decoded.read <= data.len(), "{what}: read past the data");
     if let Some(stated) = params.rows {
@@ -818,7 +818,7 @@ fn held(data: &[u8], params: &Params, decoded: &Decoded, faults: &[Fault], what:
         let (a, b) = (pair[0], pair[1]);
         if b.kind == FaultKind::Replaced {
             assert!(damage(a.kind) && a.row == b.row, "{what}: {a} before {b}");
-            let within = a.bit <= b.bit + 3 || a.kind == FaultKind::Truncated;
+            let within = a.bit <= b.bit + 3 && a.kind != FaultKind::Truncated;
             assert!(within, "{what}: {a} before {b}");
         } else {
             assert!((a.row, a.bit) <= (b.row, b.bit), "{what}: {a} before {b}");
@@ -977,36 +977,14 @@ pub(crate) fn promises(data: &[u8], params: &Params, options: &Options, after: &
                 assert!(moved.is_some_and(|moved| moved <= most), "{what}: {now:?}");
                 let rest = |d: Decoded| (d.rows, d.end, d.is_complete(), d.replaced);
                 assert_eq!(rest(now), rest(was), "{what}: bytes after its end");
-                same_faults(&on.faults, &got.faults, &what);
+                assert_eq!(on.faults, got.faults, "{what}: bytes after its end");
             } else if unmoved {
                 assert_eq!(on.decoded, got.decoded, "{what}: bytes after its end");
-                same_faults(&on.faults, &got.faults, &what);
+                assert_eq!(on.faults, got.faults, "{what}: bytes after its end");
             }
         }
     }
     got
-}
-
-/// Holds `now`, the faults with bytes put after the data, to `was`, those
-/// without: the same, but that a replaced row's `Truncated`, at the data's
-/// end, can be other damage of its row once bits follow. Under the
-/// damaged-row rule such a row is replaced where the data ends inside the
-/// one-dimensional extension's prefix after a code that ends in zeros: the
-/// prefix's one, in the data, is an end-of-line code's on the bits (T.4,
-/// Table 4, note 4), and the row ends there, as it does with bytes after.
-fn same_faults(now: &[Fault], was: &[Fault], what: &str) {
-    assert_eq!(now.len(), was.len(), "{what}: bytes after its end: {now:?}");
-    for (i, (&a, &b)) in now.iter().zip(was).enumerate() {
-        let replaced = was
-            .get(i + 1)
-            .is_some_and(|n| n.kind == FaultKind::Replaced);
-        if b.kind == FaultKind::Truncated && replaced {
-            let damaged = damage(a.kind) && a.row == b.row;
-            assert!(damaged, "{what}: bytes after its end: {a}, was {b}");
-        } else {
-            assert_eq!(a, b, "{what}: bytes after its end");
-        }
-    }
 }
 
 /// `data` read under `params` and `options` with no pixel made: `scan`,
