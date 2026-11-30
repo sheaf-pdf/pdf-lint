@@ -1,7 +1,7 @@
 //! Live PDFium (`as of chromium/8152`) + `0–100` rubric oracle suite for `pdf-images`.
 
 use pdf_fixtures::fixture::{self, Body, Xref};
-use pdf_images::pdf_ccitt::{self, Polarity};
+use pdf_images::pdf_ccitt::{self, Align, Coding, DecodeParms, Params, Polarity};
 use pdf_images::pdf_filters::{self, Backend, Encoder, Level, Prediction};
 use pdf_images::pdf_objects::fault::Place;
 use pdf_images::pdf_objects::{Dict, Object, ObjectId, Stream, dict};
@@ -811,6 +811,131 @@ fn pdfium_oracle_draws_group_4_images_as_their_flate_twins_and_as_pdf_images_rea
                     assert_same(&read, &drawn, &format!("{what}: pdf-images under {rules}"));
                 }
                 other_polarity.get_or_insert(drawn);
+            }
+        }
+    }
+}
+
+/// The Group 3 framings `pdf_ccitt::encode` writes, `width` by `height` with the rows stated,
+/// pixels of `polarity`: in the one-dimensional coding, rows with no end-of-line codes, bare or
+/// each on a byte, and a code before each row, bare or filled so that it ends on a byte; in the
+/// mixed coding, at `k` 2 and 4, the two with codes; each with the return to control after the
+/// last row and without.
+fn group_3_framings(width: u32, height: u32, polarity: Polarity) -> Vec<Params> {
+    let forms = [
+        (false, Align::Unaligned),
+        (false, Align::RowStart),
+        (true, Align::Unaligned),
+        (true, Align::EndOfLine),
+    ];
+    let mut framings = Vec::new();
+    for coding in [
+        Coding::Group3,
+        Coding::Group3Mixed { k: 2 },
+        Coding::Group3Mixed { k: 4 },
+    ] {
+        for (end_of_line, align) in forms {
+            // T.4's tag bit follows an end-of-line code: the mixed coding is written with codes.
+            if coding != Coding::Group3 && !end_of_line {
+                continue;
+            }
+            for end_of_block in [false, true] {
+                framings.push(
+                    Params::new(coding, width, polarity)
+                        .with_rows(height)
+                        .with_end_of_line(end_of_line)
+                        .with_align(align)
+                        .with_end_of_block(end_of_block),
+                );
+            }
+        }
+    }
+    framings
+}
+
+/// The image of `samples` that `pdf_ccitt::encode` codes under `params`: a gray image, its
+/// dictionary written here entry by entry, its `/DecodeParms` every key of Table 11 as the
+/// `Params` given back say it, and `/Decode [1 0]` beside `/BlackIs1 true`, under which the
+/// filter gives a 1 for black (ISO 32000-2, 7.4.6, 8.9.5.2).
+fn group_3_image(samples: &[u8], width: u32, height: u32, params: &Params) -> Stream {
+    let mut data = Vec::new();
+    let written = pdf_ccitt::encode(samples, params, &mut data).unwrap();
+    assert_eq!(written.rows, Some(height), "{params:?}");
+    let DecodeParms {
+        k,
+        end_of_line,
+        encoded_byte_align,
+        columns,
+        rows,
+        end_of_block,
+        black_is_1,
+        damaged_rows_before_error,
+    } = written.decode_parms();
+    let parms = dict! {
+        "K" => k,
+        "EndOfLine" => end_of_line,
+        "EncodedByteAlign" => encoded_byte_align,
+        "Columns" => columns,
+        "Rows" => rows,
+        "EndOfBlock" => end_of_block,
+        "BlackIs1" => black_is_1,
+        "DamagedRowsBeforeError" => damaged_rows_before_error,
+    };
+    let mut dict = dict! {
+        "Type" => Object::name("XObject"),
+        "Subtype" => Object::name("Image"),
+        "Width" => i64::from(width),
+        "Height" => i64::from(height),
+        "ColorSpace" => Object::name("DeviceGray"),
+        "BitsPerComponent" => 1_i64,
+    };
+    if black_is_1 {
+        dict.set("Decode", vec![Object::from(1_i64), Object::from(0_i64)]);
+    }
+    dict.set("Filter", Object::name("CCITTFaxDecode"));
+    dict.set("DecodeParms", parms);
+    Stream::new(dict, data)
+}
+
+/// What PDFium draws of the Group 3 images `pdf_ccitt::encode` writes, rendered 1:1: a page of
+/// text 17 by 23, 1,728 by 32, 2,550 by 64, 65,535 by 9 and 3 by 65,535, a gray image in each
+/// framing the encoder writes (`group_3_framings`), the mixed coding's at `k` 2 and 4. The
+/// blank rows of the pages 2,550 and 65,535 wide, some of them coded alone, are runs that take
+/// the make-up codes both colors share, and at 65,535 the code of 2,560 repeated (T.4, Table
+/// 3b and its note). Each image draws the text black and the ground white, pixel for pixel, and
+/// so does a Flate image of the same samples, its dictionary written here under the same
+/// `/Decode`. The page's other polarity draws the same under Table 11's defaults (the
+/// one-dimensional coding, no end-of-line codes, the return to control) and under T.4's page in
+/// the mixed coding (a code before each row, the return to control).
+#[test]
+#[ignore = "requires libpdfium (run via `just test-pdfium`)"]
+fn pdfium_oracle_draws_group_3_images_as_their_flate_twins() {
+    let pdfium = require_pdfium();
+    let shown = |x, y| if text(x, y) { BLACK } else { WHITE };
+    for (width, height) in [(17, 23), (1_728, 32), (2_550, 64), (65_535, 9), (3, 65_535)] {
+        let options = RenderOptions::crisp_swatches(width, height);
+        for polarity in POLARITIES {
+            let samples = packed(width, height, polarity, text);
+            let twin = flate_twin(&samples, width, height, Bilevel::Gray, polarity);
+            let twin_pdf = build_image_page_pdf(width, height, twin, Vec::new());
+            let twin_drawn = pdfium.render_page(&twin_pdf, 0, &options).unwrap();
+            let framings = group_3_framings(width, height, polarity);
+            assert_eq!(framings.len(), 16);
+            for params in framings {
+                let defaults = Params::new(params.coding, width, polarity).with_rows(height);
+                let both = match params.coding {
+                    Coding::Group3 => params == defaults,
+                    _ => params == defaults.with_end_of_line(true),
+                };
+                if polarity == Polarity::WhiteIs1 && !both {
+                    continue;
+                }
+                let what = format!("{params:?}");
+                let fax = group_3_image(&samples, width, height, &params);
+                let fax_pdf = build_image_page_pdf(width, height, fax, Vec::new());
+                let drawn = pdfium.render_page(&fax_pdf, 0, &options).unwrap();
+                assert_shows(&drawn, shown, &what);
+                assert_same(&twin_drawn, &drawn, &format!("{what}: its Flate twin"));
             }
         }
     }
