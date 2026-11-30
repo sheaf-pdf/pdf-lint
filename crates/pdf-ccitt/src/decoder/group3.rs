@@ -28,6 +28,14 @@ struct Codes {
     tag: Option<bool>,
 }
 
+/// An end-of-line code a look ahead found: the bit its zeros begin at, fill
+/// among them, and the bit after its one.
+#[derive(Clone, Copy)]
+struct Found {
+    start: u64,
+    end: u64,
+}
+
 impl<S: Sink> Decoder<'_, S> {
     /// The next Group 3 row decoded into `reference`, or why there's none.
     /// At its start: [`start`](Decoder::start), the pad and the codes;
@@ -36,6 +44,14 @@ impl<S: Sink> Decoder<'_, S> {
     /// row's tag bit; then the row, coded alone or against the row above as
     /// the tag says. After the last row stated, none of that:
     /// [`after_rows_of_group_3`](Decoder::after_rows_of_group_3).
+    ///
+    /// Where damaged rows are tolerated
+    /// ([`Options::damaged_rows`](crate::Options::damaged_rows)), a row
+    /// whose decode meets damage, or whose codes come to the width with
+    /// more before the next end-of-line code
+    /// ([`line_past_the_row`](Decoder::line_past_the_row)), has its end
+    /// looked for ([`code_from`](Decoder::code_from)) and is replaced, or
+    /// ends the decode ([`replace_or_end`](Decoder::replace_or_end)).
     pub(super) fn next_or_end_of_group_3(&mut self) -> Result<(), End> {
         if self.params.rows == Some(self.rows) {
             return Err(self.after_rows_of_group_3());
@@ -73,6 +89,7 @@ impl<S: Sink> Decoder<'_, S> {
             }
             _ => true,
         };
+        let first = self.reader.bits_read();
         let got = if alone {
             runs::one_dimensional(
                 &mut self.reader,
@@ -95,21 +112,133 @@ impl<S: Sink> Decoder<'_, S> {
         };
         match got {
             Ok(()) => {
+                if self.damaged_rows > 0 {
+                    let past = self.reader.bits_read();
+                    if let Some(code) = self.line_past_the_row(first) {
+                        let fault = Fault {
+                            kind: FaultKind::Overrun,
+                            row: self.rows,
+                            bit: past,
+                        };
+                        if self.sink.wants() {
+                            self.sink.fault(fault);
+                        }
+                        return self.replace_or_end(fault, Some(code));
+                    }
+                }
                 core::mem::swap(&mut self.reference, &mut self.coding);
                 self.rows += 1;
                 self.left -= stride;
                 self.read = self.reader.bits_read();
+                self.replacement = false;
                 Ok(())
             }
             Err(Stop::Fault(fault)) => {
                 if self.sink.wants() {
                     self.sink.fault(fault);
                 }
+                if self.damaged_rows > self.replaced && !self.no_code_ahead {
+                    let code = self.code_from(first);
+                    return self.replace_or_end(fault, code);
+                }
                 self.read = fault.bit;
                 Err(End::Fault(fault))
             }
             Err(Stop::Working) => Err(End::Cap(Cap::Working)),
         }
+    }
+
+    /// Under the damaged-row rule, for a row whose codes came to the width
+    /// from bit `first`: the end-of-line code that ends its line, where the
+    /// line holds more than the row. ISO 32000-2's Table 11 has a damaged
+    /// row's end found at the next end-of-line code, so under it a row is
+    /// what lies between two codes, and a row is whole only where what the
+    /// next row's start would read first is a code, the zeros before it its
+    /// fill (after the pad, where rows start on a byte), or the data's end;
+    /// or where it's the last row stated, after which nothing is looked
+    /// at. Else the first code from `first` is looked for ([`code_from`]):
+    /// found, it's given, and the row is damaged; none before the data's
+    /// end, the row stands, and no code is looked for after a row again.
+    ///
+    /// The look at what's next is a peek: nothing is taken, and
+    /// [`Decoder::bits_read`] is the row's last code's end.
+    ///
+    /// [`code_from`]: Decoder::code_from
+    fn line_past_the_row(&mut self, first: u64) -> Option<Found> {
+        if self.params.rows == Some(self.rows + 1) || self.no_code_ahead {
+            return None;
+        }
+        // Bits past the data's end are zeros, so eleven zeros here are a
+        // code, fill before it among them, or the data's end.
+        let mut next = self.reader.clone();
+        if next.peek(END_OF_LINE_ZEROS) == 0 {
+            return None;
+        }
+        if matches!(self.params.align, Align::RowStart) {
+            next.skip_to_byte();
+            if next.peek(END_OF_LINE_ZEROS) == 0 {
+                return None;
+            }
+        }
+        let code = self.code_from(first);
+        self.no_code_ahead = code.is_none();
+        code
+    }
+
+    /// The first end-of-line code from bit `first`, a row's first, found on
+    /// the bits and not on the code words, as a code that ends in zeros can
+    /// begin one (T.4, Table 4, note 4): eleven zeros or more, then a one,
+    /// the zeros counted inside the data. The look reads on to the code, or
+    /// to the data's end where none comes, and the decoder's reader is put
+    /// at the code's first zero where one does; else it stays where it was.
+    fn code_from(&mut self, first: u64) -> Option<Found> {
+        let here = self.reader.bits_read();
+        let mut look = self.reader.clone();
+        look.seek(first);
+        let found = code_ahead(&mut look);
+        #[cfg(any(test, fuzzing))]
+        {
+            self.looked = self.looked.max(look.bits_read());
+        }
+        // The one after the zeros is next.
+        let code = found.map(|start| Found {
+            start,
+            end: look.bits_read() + 1,
+        });
+        // The copy carries the turns the look took.
+        self.reader = look;
+        self.reader.seek(code.map_or(here, |code| code.start));
+        code
+    }
+
+    /// A damaged row, `fault` said already, under the damaged-row rule:
+    /// where `code`, its end, was found and the count isn't used up, the
+    /// row is given as the row before it, where that was decoded sound, or
+    /// as a white row, where it was itself a replacement or there is none
+    /// (the row above a page's first row is white: T.6, 2.2.1); said, at the
+    /// code ([`FaultKind::Replaced`]); and reading goes on at the code, the
+    /// next row's start, so that six from it are the end-of-block pattern.
+    /// Else the decode ends at `fault`.
+    fn replace_or_end(&mut self, fault: Fault, code: Option<Found>) -> Result<(), End> {
+        let Some(code) = code.filter(|_| self.replaced < self.damaged_rows) else {
+            self.read = fault.bit;
+            return Err(End::Fault(fault));
+        };
+        if self.rows == 0 || self.replacement {
+            // A white row, its line cleared and closed: no copy and no room.
+            self.coding.clear();
+            self.coding.close(self.params.columns);
+            core::mem::swap(&mut self.reference, &mut self.coding);
+        }
+        if self.sink.wants() {
+            self.give(FaultKind::Replaced, code.start);
+        }
+        self.replacement = true;
+        self.replaced += 1;
+        self.rows += 1;
+        self.left -= self.params.stride();
+        self.read = code.end;
+        Ok(())
     }
 
     /// A Group 3 row's start, in this order: where rows start on a byte and
@@ -309,6 +438,39 @@ impl<S: Sink> Decoder<'_, S> {
     }
 }
 
+/// Takes the bits of `look` before the first end-of-line code from where
+/// it is, eleven zeros or more then a one, and the code's zeros, so that
+/// its one is next, and gives the bit its zeros begin at; or, where none
+/// comes before the data's end, gives none, `look` at the data's end. The
+/// zeros are counted inside the data. A turn for each run of ones, 32 of
+/// them at a time, and for each of zeros, 32 at a time, so the work
+/// follows the bits looked at.
+fn code_ahead(look: &mut Reader<'_>) -> Option<u64> {
+    loop {
+        // Fewer than 32 ones mean a zero is next, or the data's end, the
+        // bits past it being zeros.
+        loop {
+            look.step();
+            let ones = look.ones();
+            look.consume(ones);
+            if ones < 32 {
+                break;
+            }
+        }
+        if look.bits_left() == 0 {
+            return None;
+        }
+        let start = look.bits_read();
+        let zeros = look.skip_zeros();
+        if look.bits_left() == 0 {
+            return None;
+        }
+        if zeros >= u64::from(END_OF_LINE_ZEROS) {
+            return Some(start);
+        }
+    }
+}
+
 /// The bit next in `reader`, taken, where a bit of the data is left: an
 /// end-of-line code's tag bit (T.4, 4.2.2), `true` for a 1.
 fn tag_bit(reader: &mut Reader<'_>) -> Option<bool> {
@@ -345,14 +507,14 @@ mod tests {
     use super::*;
     use crate::decoder::row::tests::Stream;
     use crate::decoder::{Decoded, Limits, Options, decode_into, scan};
-    use crate::fuzz::{Read, cut_at, every_call, holds_a_row};
+    use crate::fuzz::{Read, cut_at, every_call, holds_a_row, promises};
     use crate::params::{Params, Polarity};
     use crate::reference::{self, Framing, Layout, Tags};
     use crate::witnesses;
 
     use FaultKind::{
-        DataAfterRows, Fill, FirstRow, MissingRows, NoEndOfBlock, NoEndOfLine, RepeatedEndOfLine,
-        ShortRow, StrayEndOfBlock, Truncated,
+        Code, DataAfterRows, Extension, Fill, FirstRow, MissingRows, NoEndOfBlock, NoEndOfLine,
+        Overrun, RepeatedEndOfLine, Replaced, ShortRow, StrayEndOfBlock, Truncated, Uncompressed,
     };
 
     /// The end-of-line code's digits (T.4, 4.1.2).
@@ -498,12 +660,13 @@ mod tests {
         Fault { kind, row, bit }
     }
 
-    /// The `Decoded` a decode is to come to.
+    /// The `Decoded` a decode is to come to, no row replaced.
     fn came_to(rows: u32, read: usize, end: End, complete: bool) -> Decoded {
         Decoded {
             rows,
             read,
             end,
+            replaced: 0,
             complete,
         }
     }
@@ -2943,5 +3106,807 @@ mod tests {
                 }
             }
         }
+    }
+
+    // The damaged-row rule: ISO 32000-2's Table 11, `/DamagedRowsBeforeError`.
+
+    /// `FOUR`'s rows as patterns.
+    const LINES: [&str; 4] = [
+        "....####........",
+        "....####...##...",
+        "................",
+        "#######........#",
+    ];
+
+    /// A white row of 16 pixels.
+    const WHITE: &str = "................";
+
+    /// Nine zeros and a one where a run's code is to begin, which are no
+    /// code (T.4, Tables 2 and 3): a damaged row.
+    const NO_CODE: &str = "!0000000001";
+
+    /// A block of `lines`, each a row's pattern coded alone, digits put as
+    /// they are after a `!`, or a row's pattern coded alone and then, after
+    /// a `+`, digits; an end-of-line code before each, in the mixed coding
+    /// with a tag of 1, and one after the last, its own. Its bytes, and for
+    /// each line the bit it begins at and the bit the code after it begins
+    /// at.
+    fn block(mixed: bool, lines: &[&str]) -> (Vec<u8>, Vec<(u64, u64)>) {
+        let mut stream = Bits::new();
+        let mut at = Vec::new();
+        stream.code();
+        for line in lines {
+            if mixed {
+                stream.tag(true);
+            }
+            let first = stream.at();
+            if let Some(digits) = line.strip_prefix('!') {
+                stream.digits(digits);
+            } else if let Some((row, digits)) = line.split_once('+') {
+                stream.alone(row).digits(digits);
+            } else {
+                stream.alone(line);
+            }
+            at.push((first, stream.at()));
+            stream.code();
+        }
+        if mixed {
+            stream.tag(true);
+        }
+        (stream.bytes(), at)
+    }
+
+    /// `patterns`' rows packed, a 1 bit black.
+    fn page_of(patterns: &[&str]) -> Vec<u8> {
+        let rows: Vec<Vec<bool>> = patterns.iter().map(|row| pixels(row)).collect();
+        packed(&rows)
+    }
+
+    /// 16 wide in `coding`, codes promised, `rows` stated, no pattern.
+    fn stated(coding: Coding, rows: u32) -> Params {
+        with_codes(coding).with_rows(rows).with_end_of_block(false)
+    }
+
+    /// What `data` decodes to under `params`, `count` damaged rows
+    /// tolerated, by every call held to one answer and to what any decode
+    /// promises, bytes after its end among them ([`promises`]).
+    fn tolerating(data: &[u8], params: &Params, count: u32) -> Read {
+        let options = Options::DEFAULT.with_damaged_rows(count);
+        promises(data, params, &options, &[0x00, 0x10, 0x01])
+    }
+
+    /// The `Decoded` a decode is to come to, `replaced` rows replaced.
+    fn replaced_to(rows: u32, read: usize, end: End, replaced: u32) -> Decoded {
+        let complete = !matches!(end, End::Fault(_));
+        Decoded {
+            replaced,
+            ..came_to(rows, read, end, complete)
+        }
+    }
+
+    /// The previous row: a damaged row, the row before it sound, is given
+    /// as that row, its fault said and then `Replaced`, at the end-of-line
+    /// code its end was found at; and the rows after it are read from that
+    /// code. With none tolerated, the decode ends at its fault.
+    #[test]
+    fn a_damaged_row_is_given_as_the_row_before_it() {
+        for (coding, _) in codings() {
+            let mixed = coding != Coding::Group3;
+            let lines = [LINES[0], LINES[1], NO_CODE, LINES[3]];
+            let (data, at) = block(mixed, &lines);
+            let params = stated(coding, 4);
+            let got = tolerating(&data, &params, 1);
+            let what = format!("{coding:?}");
+            assert_eq!(
+                got.pixels,
+                page_of(&[LINES[0], LINES[1], LINES[1], LINES[3]]),
+                "{what}"
+            );
+            assert_eq!(
+                got.faults,
+                [fault(Code, 2, at[2].0), fault(Replaced, 2, at[2].1)],
+                "{what}"
+            );
+            assert_eq!(
+                got.decoded,
+                replaced_to(4, data.len(), End::Rows, 1),
+                "{what}"
+            );
+            let none = read_as(&data, &params);
+            let code = fault(Code, 2, at[2].0);
+            assert_eq!(none.pixels, got.pixels[..4], "{what}");
+            assert_eq!(none.decoded.end, End::Fault(code), "{what}");
+        }
+    }
+
+    /// Then white: a damaged row whose row before was itself replaced is
+    /// given as a white row, and so is the next such row; a sound row
+    /// after them is read, and a damaged row after that is given as it.
+    #[test]
+    fn a_damaged_row_after_a_replaced_one_is_white() {
+        for (coding, _) in codings() {
+            let mixed = coding != Coding::Group3;
+            let lines = [LINES[1], NO_CODE, NO_CODE, NO_CODE, LINES[3], NO_CODE];
+            let (data, at) = block(mixed, &lines);
+            let got = tolerating(&data, &stated(coding, 6), 4);
+            let what = format!("{coding:?}");
+            assert_eq!(
+                got.pixels,
+                page_of(&[LINES[1], LINES[1], WHITE, WHITE, LINES[3], LINES[3]]),
+                "{what}"
+            );
+            let mut faults = Vec::new();
+            for row in [1, 2, 3, 5] {
+                let (first, code) = at[row as usize];
+                faults.extend([fault(Code, row, first), fault(Replaced, row, code)]);
+            }
+            assert_eq!(got.faults, faults, "{what}");
+            assert_eq!(got.decoded, replaced_to(6, data.len(), End::Rows, 4));
+        }
+    }
+
+    /// The count: as many damaged rows as it says are tolerated over the
+    /// whole decode, sound rows between them or not, and with no count
+    /// stated the rows run to the data's end; `u32::MAX` tolerates all.
+    #[test]
+    fn as_many_damaged_rows_as_the_count_says_are_tolerated() {
+        for (coding, _) in codings() {
+            let mixed = coding != Coding::Group3;
+            let lines = [NO_CODE, LINES[1], NO_CODE, NO_CODE, LINES[3], NO_CODE];
+            let (data, _) = block(mixed, &lines);
+            let page = page_of(&[WHITE, LINES[1], LINES[1], WHITE, LINES[3], LINES[3]]);
+            for count in [4, 5, 1000, u32::MAX] {
+                let what = format!("{coding:?} {count}");
+                let got = tolerating(&data, &stated(coding, 6), count);
+                assert_eq!(got.pixels, page, "{what}");
+                assert_eq!(got.decoded, replaced_to(6, data.len(), End::Rows, 4));
+                // No count stated: the last code, then the data's end.
+                let params = with_codes(coding).with_end_of_block(false);
+                let got = tolerating(&data, &params, count);
+                assert_eq!(got.pixels, page, "{what}");
+                assert_eq!(got.decoded, replaced_to(6, data.len(), End::Data, 4));
+            }
+        }
+    }
+
+    /// The stop: past the count, the next damaged row ends the decode at
+    /// its fault, the rows before it, replacements among them, standing.
+    #[test]
+    fn the_damaged_row_past_the_count_ends_the_decode() {
+        for (coding, _) in codings() {
+            let mixed = coding != Coding::Group3;
+            let lines = [NO_CODE, LINES[1], NO_CODE, NO_CODE, LINES[3], NO_CODE];
+            let (data, at) = block(mixed, &lines);
+            let page = page_of(&[WHITE, LINES[1], LINES[1], WHITE, LINES[3]]);
+            for (count, rows) in [(1, 2), (2, 3), (3, 5)] {
+                let what = format!("{coding:?} {count}");
+                let got = tolerating(&data, &stated(coding, 6), count);
+                let stop = fault(Code, rows, at[rows as usize].0);
+                assert_eq!(got.pixels, page[..2 * rows as usize], "{what}");
+                assert_eq!(got.faults.last(), Some(&stop), "{what}");
+                let read = bytes_of(stop.bit);
+                let want = replaced_to(rows, read, End::Fault(stop), count);
+                assert_eq!(got.decoded, want, "{what}");
+            }
+        }
+    }
+
+    /// The rule applies only where Table 11 has it: in Group 3, codes
+    /// promised, a count above 0. Group 4 with codes promised, Group 3 with
+    /// codes there but not promised, and a count of 0, each read as with
+    /// none tolerated, ending at the first damaged row.
+    #[test]
+    fn the_rule_applies_only_to_group_3_with_codes_promised_and_a_count() {
+        let (data, _) = block(false, &[LINES[0], NO_CODE, LINES[3]]);
+        // The Group 4 block of the crate's first example with a bit of its
+        // third row cleared, codes promised.
+        let group4 = [0x97, 0x67, 0x9e, 0x80, 0x08, 0x00, 0x80];
+        let g4 = Params::group4(16, Polarity::BlackIs1)
+            .with_rows(3)
+            .with_end_of_line(true);
+        let cases = [
+            (&group4[..], g4, u32::MAX),
+            (&data, stated(Coding::Group3, 3).with_end_of_line(false), 5),
+            (&data, stated(Coding::Group3, 3), 0),
+        ];
+        for (data, params, count) in cases {
+            let what = format!("{params:?} {count}");
+            let got = tolerating(data, &params, count);
+            let none = read_as(data, &params);
+            assert!(matches!(got.decoded.end, End::Fault(_)), "{what}");
+            assert_eq!(got.decoded, none.decoded, "{what}");
+            assert_eq!(got.faults, none.faults, "{what}");
+            assert_eq!(got.pixels, none.pixels, "{what}");
+        }
+    }
+
+    /// A damaged first row has no row before it, and is given as the white
+    /// row above a page's first (T.6, 2.2.1).
+    #[test]
+    fn a_damaged_first_row_is_white() {
+        for (coding, _) in codings() {
+            let mixed = coding != Coding::Group3;
+            let (data, at) = block(mixed, &[NO_CODE, LINES[3]]);
+            let got = tolerating(&data, &stated(coding, 2), 1);
+            assert_eq!(got.pixels, page_of(&[WHITE, LINES[3]]));
+            let (first, code) = at[0];
+            assert_eq!(
+                got.faults,
+                [fault(Code, 0, first), fault(Replaced, 0, code)]
+            );
+        }
+    }
+
+    /// A damaged row with no end-of-line code after it before the data's
+    /// end ends the decode at its fault, however many are tolerated: its
+    /// end isn't found; and so does a cut inside the code after it.
+    #[test]
+    fn a_damaged_row_with_no_code_after_it_ends_the_decode() {
+        for (coding, _) in codings() {
+            let mixed = coding != Coding::Group3;
+            let (data, at) = block(mixed, &[LINES[0], NO_CODE]);
+            let (first, code) = at[1];
+            for cut in [code, code + 5, code + 11] {
+                let data = cut_at(&data, cut);
+                let what = format!("{coding:?} {cut}");
+                for params in [stated(coding, 2), with_codes(coding)] {
+                    let got = tolerating(&data, &params, u32::MAX);
+                    let stop = fault(Code, 1, first);
+                    assert_eq!(got.pixels, FOUR[..2], "{what}");
+                    assert_eq!(got.faults, [stop], "{what}");
+                    assert_eq!(got.decoded.end, End::Fault(stop), "{what}");
+                }
+            }
+        }
+    }
+
+    /// A code that ends in zeros, then the one-dimensional extension's
+    /// prefix, are eleven zeros and a one: an end-of-line code on the bits
+    /// (T.4, Table 4, note 4). A damaged row's end is looked for from its
+    /// first bit, on the bits, so that code is its end, three bits before
+    /// the extension its fault names; `Replaced` is said there, and the row
+    /// after it is read from there.
+    #[test]
+    fn a_damaged_rows_end_is_found_on_the_bits_from_its_first() {
+        for (coding, _) in codings() {
+            let mixed = coding != Coding::Group3;
+            let tag = |stream: &mut Bits| {
+                if mixed {
+                    stream.tag(true);
+                }
+            };
+            let mut stream = Bits::new();
+            stream.code();
+            tag(&mut stream);
+            stream.alone(LINES[0]).code();
+            tag(&mut stream);
+            // White 12, 001000; then the prefix, eight zeros and a one, its
+            // three bits the next row's tag and first two.
+            stream.digits("001000");
+            let prefix = stream.at();
+            stream.digits("000000001");
+            tag(&mut stream);
+            stream.alone("...........#####").code();
+            tag(&mut stream);
+            stream.alone(LINES[3]).code();
+            tag(&mut stream);
+            let data = stream.bytes();
+            let params = stated(coding, 4);
+            let got = tolerating(&data, &params, 1);
+            let what = format!("{coding:?}");
+            let page = page_of(&[LINES[0], LINES[0], "...........#####", LINES[3]]);
+            assert_eq!(got.pixels, page, "{what}");
+            let extension = fault(Extension, 1, prefix);
+            assert_eq!(
+                got.faults,
+                [extension, fault(Replaced, 1, prefix - 3)],
+                "{what}"
+            );
+            assert_eq!(got.decoded, replaced_to(4, data.len(), End::Rows, 1));
+            let none = read_as(&data, &params);
+            assert_eq!(none.decoded.end, End::Fault(extension), "{what}");
+        }
+    }
+
+    /// Where the data ends inside a row the decode ends at `Truncated`,
+    /// however many damaged rows are tolerated: no end-of-line code comes
+    /// before the data's end. But where it ends inside the one-dimensional
+    /// extension's prefix after a code that ends in zeros, the prefix's
+    /// one is in the data, and with the code's zeros it's an end-of-line
+    /// code on the bits (T.4, Table 4, note 4): the row's end is found
+    /// there, and it's replaced, the code its end. In the one-dimensional
+    /// coding, with the rows stated: then the data's end, a row short.
+    #[test]
+    fn a_row_the_data_ends_inside_is_replaced_only_where_its_bits_end_in_a_code() {
+        let mut cases = 0;
+        for fill in 0..8 {
+            let mut stream = Bits::new();
+            stream.zeros(fill).code().alone(LINES[0]).code();
+            stream.digits("001000");
+            let prefix = stream.at();
+            stream.digits("000000001");
+            // The one within the last three bits of the data, so that the
+            // prefix's three bits run past its end.
+            if stream.at() % 8 < 6 {
+                continue;
+            }
+            let data = stream.bytes();
+            let end = data.len() as u64 * 8;
+            let got = tolerating(&data, &stated(Coding::Group3, 3), 1);
+            assert_eq!(got.pixels, page_of(&[LINES[0], LINES[0]]), "{fill}");
+            assert_eq!(
+                got.faults,
+                [
+                    fault(Truncated, 1, end),
+                    fault(Replaced, 1, prefix - 3),
+                    fault(MissingRows, 2, stream.at()),
+                ],
+                "{fill}"
+            );
+            let decoded = replaced_to(2, data.len(), End::Data, 1);
+            assert_eq!(
+                got.decoded,
+                Decoded {
+                    complete: false,
+                    ..decoded
+                }
+            );
+            let none = read_as(&data, &stated(Coding::Group3, 3));
+            let truncated = fault(Truncated, 1, end);
+            assert_eq!(none.decoded.end, End::Fault(truncated), "{fill}");
+            cases += 1;
+        }
+        assert_eq!(cases, 2);
+        // A block of three rows cut at every bit inside its second, the
+        // rest of the byte zeros, which may complete the row: read as with
+        // none tolerated, no code coming after the cut.
+        for (coding, _) in codings() {
+            let mixed = coding != Coding::Group3;
+            let (data, at) = block(mixed, &[LINES[0], LINES[1], LINES[3]]);
+            let mut truncated = 0;
+            for cut in at[1].0 + 1..at[1].1 {
+                let data = cut_at(&data, cut);
+                let params = stated(coding, 3);
+                let got = tolerating(&data, &params, u32::MAX);
+                let none = read_as(&data, &params);
+                let what = format!("{coding:?} {cut}");
+                assert_eq!(got.decoded, none.decoded, "{what}");
+                assert_eq!(got.faults, none.faults, "{what}");
+                assert_eq!(got.pixels, none.pixels, "{what}");
+                let end = fault(Truncated, 1, data.len() as u64 * 8);
+                truncated += usize::from(got.decoded.end == End::Fault(end));
+            }
+            assert!(truncated > 5, "{coding:?}: {truncated}");
+        }
+    }
+
+    /// Three damaged streams of `FOUR`'s rows, written out as bytes, a code
+    /// before each row, four rows stated: the second line codes 24 pixels,
+    /// 8, or opens with the one-dimensional extension's prefix and 111, the
+    /// entrance to uncompressed mode. Tolerated, each gives four rows, the
+    /// second the first's, the third and fourth read from the code after
+    /// the second line; the long line's fault is at the bit after its
+    /// sixteenth pixel's code, which the next code isn't.
+    #[test]
+    fn three_damaged_streams_each_give_four_rows_the_second_the_firsts() {
+        let cases: [(&str, &[u8], Fault, u64); 3] = [
+            (
+                "a long line",
+                &[
+                    0x00, 0x1b, 0x73, 0x00, 0x1b, 0x71, 0xc0, 0xa0, 0x03, 0x50, 0x00, 0x9a, 0x8e,
+                    0x68,
+                ],
+                fault(Overrun, 1, 53),
+                59,
+            ),
+            (
+                "a short line",
+                &[
+                    0x00, 0x1b, 0x73, 0x00, 0x1b, 0x60, 0x03, 0x50, 0x00, 0x9a, 0x8e, 0x68,
+                ],
+                fault(ShortRow, 1, 43),
+                43,
+            ),
+            (
+                "uncompressed",
+                &[
+                    0x00, 0x1b, 0x73, 0x00, 0x10, 0x0f, 0xe0, 0x03, 0x50, 0x00, 0x9a, 0x8e, 0x68,
+                ],
+                fault(Uncompressed, 1, 36),
+                51,
+            ),
+        ];
+        let params = stated(Coding::Group3, 4);
+        let page = [
+            FOUR[0], FOUR[1], FOUR[0], FOUR[1], FOUR[4], FOUR[5], FOUR[6], FOUR[7],
+        ];
+        for (what, data, damage, code) in cases {
+            let got = tolerating(data, &params, 1);
+            assert_eq!(got.pixels, page, "{what}");
+            assert_eq!(got.faults, [damage, fault(Replaced, 1, code)], "{what}");
+            let decoded = replaced_to(4, data.len(), End::Rows, 1);
+            assert_eq!(got.decoded, decoded, "{what}");
+        }
+    }
+
+    /// One row a line: under the rule a row is what lies between two codes,
+    /// so two rows' codes with no code between them are one line, damaged:
+    /// the first row whole at the width, with more before the next code, is
+    /// `Overrun` at the bit after its last code and replaced, the second
+    /// row with it, and the decode is a row short. With none tolerated both
+    /// rows are read, the second said to have no code before it.
+    #[test]
+    fn two_rows_with_no_code_between_them_are_one_line_replaced() {
+        for (coding, _) in codings() {
+            let mixed = coding != Coding::Group3;
+            let tag = |stream: &mut Bits| {
+                if mixed {
+                    stream.tag(true);
+                }
+            };
+            let mut stream = Bits::new();
+            stream.code();
+            tag(&mut stream);
+            stream.alone(LINES[0]).code();
+            tag(&mut stream);
+            stream.alone(LINES[1]);
+            let past = stream.at();
+            // The next row's tag alone, with no code before it.
+            tag(&mut stream);
+            stream.alone(LINES[2]);
+            let code = stream.at();
+            stream.code();
+            tag(&mut stream);
+            stream.alone(LINES[3]).code();
+            tag(&mut stream);
+            let last = stream.at();
+            let data = stream.bytes();
+            let params = stated(coding, 4);
+            let what = format!("{coding:?}");
+            let got = tolerating(&data, &params, 1);
+            assert_eq!(got.pixels, page_of(&[LINES[0], LINES[0], LINES[3]]));
+            // White 16, 101010, ends in a zero: the code's zeros begin there.
+            assert_eq!(
+                got.faults,
+                [
+                    fault(Overrun, 1, past),
+                    fault(Replaced, 1, code - 1),
+                    fault(MissingRows, 3, last),
+                ],
+                "{what}"
+            );
+            let decoded = replaced_to(3, data.len(), End::Data, 1);
+            assert_eq!(
+                got.decoded,
+                Decoded {
+                    complete: false,
+                    ..decoded
+                },
+                "{what}"
+            );
+            let none = read_as(&data, &params);
+            assert_eq!(none.pixels, page_of(&LINES), "{what}");
+            assert_eq!(none.faults, [fault(NoEndOfLine, 2, past)], "{what}");
+        }
+    }
+
+    /// The last row stated is never looked past: whole at the width with
+    /// more before the code after it, it stands, as with none tolerated.
+    #[test]
+    fn a_long_last_row_stated_stands() {
+        for (coding, _) in codings() {
+            let mixed = coding != Coding::Group3;
+            let (data, at) = block(mixed, &[LINES[0], "....####...##...+000101"]);
+            let params = stated(coding, 2);
+            let got = tolerating(&data, &params, u32::MAX);
+            let none = read_as(&data, &params);
+            assert_eq!(got.pixels, page_of(&LINES[..2]), "{coding:?}");
+            assert_eq!(got.faults, [], "{coding:?}");
+            // Its codes' end, then black 8: nothing after it read.
+            let end = at[1].1 - 6;
+            assert_eq!(got.decoded, came_to(2, bytes_of(end), End::Rows, true));
+            assert_eq!(none.decoded, got.decoded, "{coding:?}");
+        }
+    }
+
+    /// A row whole at the width with more after it and no end-of-line code
+    /// before the data's end stands, as with none tolerated: the look for
+    /// its line's end reads to the data's end, finds none, and the rows
+    /// after it read as with none, each said to have no code before it.
+    #[test]
+    fn a_long_row_with_no_code_after_it_stands() {
+        for (coding, _) in codings() {
+            let mixed = coding != Coding::Group3;
+            let mut stream = Bits::new();
+            stream.code();
+            if mixed {
+                stream.tag(true);
+            }
+            stream.alone(LINES[0]).code();
+            if mixed {
+                stream.tag(true);
+            }
+            // The row, then black 8 and white 8, which the next row reads.
+            stream.alone(LINES[1]).digits("000101").digits("10011");
+            let data = stream.bytes();
+            for params in [
+                stated(coding, 3),
+                with_codes(coding).with_end_of_block(false),
+            ] {
+                let what = format!("{params:?}");
+                let got = tolerating(&data, &params, u32::MAX);
+                let none = read_as(&data, &params);
+                assert_eq!(got.decoded, none.decoded, "{what}");
+                assert_eq!(got.faults, none.faults, "{what}");
+                assert_eq!(got.pixels, none.pixels, "{what}");
+                assert_eq!(got.pixels[..4], page_of(&LINES[..2]), "{what}");
+            }
+        }
+    }
+
+    /// Rows with no end-of-line code at all, though codes are promised, read
+    /// tolerated as with none: every row, each but the first said to have
+    /// no code before it. The look for a code after the first, whole at
+    /// the width, reads the data to its end once, and no look is made
+    /// again: the work tolerated is the work with none and no more than a
+    /// turn for each bit beside it.
+    #[test]
+    fn rows_flagged_with_codes_that_have_none_read_as_with_none_looked_through_once() {
+        for (coding, _) in codings() {
+            let mixed = coding != Coding::Group3;
+            let mut stream = Bits::new();
+            for i in 0..2000 {
+                if mixed {
+                    stream.tag(true);
+                }
+                stream.alone(LINES[i % 4]);
+            }
+            let data = stream.bytes();
+            let params = stated(coding, 2000);
+            let got = tolerating(&data, &params, u32::MAX);
+            let none = read_as(&data, &params);
+            assert_eq!(got.decoded, none.decoded, "{coding:?}");
+            assert_eq!(got.faults, none.faults, "{coding:?}");
+            assert_eq!(got.pixels, none.pixels, "{coding:?}");
+            assert_eq!(got.decoded.rows, 2000);
+            assert_eq!(got.faults.len(), 1999);
+            let steps = |count| {
+                let options = Options::DEFAULT.with_damaged_rows(count);
+                let mut decoder = Decoder::new(&data, &params, &options).unwrap();
+                while decoder.next_row().is_some() {}
+                (decoder.steps(), decoder.found_no_code_ahead())
+            };
+            let (with, looked) = steps(u32::MAX);
+            let (without, _) = steps(0);
+            assert!(looked, "{coding:?}");
+            assert!(with > without, "{coding:?}: no look made");
+            assert!(
+                with <= without + data.len() as u64 * 8,
+                "{coding:?}: {with} turns tolerated, {without} with none"
+            );
+        }
+    }
+
+    /// A row whole at the width with more before the next code, once the
+    /// count is used up, ends the decode at its `Overrun`, the row not
+    /// given.
+    #[test]
+    fn a_long_row_past_the_count_ends_the_decode_at_its_overrun() {
+        for (coding, _) in codings() {
+            let mixed = coding != Coding::Group3;
+            let lines = [LINES[0], NO_CODE, "....####...##...+000101", LINES[3]];
+            let (data, at) = block(mixed, &lines);
+            let got = tolerating(&data, &stated(coding, 4), 1);
+            let overrun = fault(Overrun, 2, at[2].1 - 6);
+            assert_eq!(got.pixels, page_of(&[LINES[0], LINES[0]]));
+            assert_eq!(
+                got.faults,
+                [
+                    fault(Code, 1, at[1].0),
+                    fault(Replaced, 1, at[1].1),
+                    overrun
+                ]
+            );
+            let decoded = replaced_to(2, bytes_of(overrun.bit), End::Fault(overrun), 1);
+            assert_eq!(got.decoded, decoded, "{coding:?}");
+            // With two, it's replaced too.
+            let got = tolerating(&data, &stated(coding, 4), 2);
+            let page = page_of(&[LINES[0], LINES[0], WHITE, LINES[3]]);
+            assert_eq!(got.pixels, page, "{coding:?}");
+        }
+    }
+
+    /// Rows on a byte before their codes, the pad first or the code ending
+    /// on the byte, are whole under the rule: the pad and the fill are the
+    /// zeros before a code, the pad skipped first where its bits aren't
+    /// zeros. Each reads tolerated as with none.
+    #[test]
+    fn rows_on_a_byte_before_their_codes_are_whole_under_the_rule() {
+        for (coding, tags) in codings() {
+            for layout in [Layout::PadFirst, Layout::CodeToByte] {
+                let framing = Framing {
+                    before: true,
+                    tags: tags.clone(),
+                    layout,
+                    ..Framing::bare()
+                };
+                let data = framed(&ROWS, &framing);
+                let params = stated(coding, 3).with_align(Align::RowStart);
+                let got = tolerating(&data, &params, u32::MAX);
+                let what = format!("{coding:?} {layout:?}");
+                assert_eq!(got.pixels, PAGE, "{what}");
+                assert_eq!(got.faults, [], "{what}");
+                assert_eq!(got.decoded, came_to(3, data.len(), End::Rows, true));
+            }
+            // A pad of ones before a code on the byte.
+            let mixed = coding != Coding::Group3;
+            let mut stream = Bits::new();
+            stream.code();
+            if mixed {
+                stream.tag(true);
+            }
+            stream.alone(ROWS[1]);
+            let pad = stream.at();
+            stream
+                .digits(&"1".repeat((8 - pad % 8) as usize % 8))
+                .code();
+            if mixed {
+                stream.tag(true);
+            }
+            stream.alone(ROWS[2]);
+            let data = stream.bytes();
+            let params = stated(coding, 2).with_align(Align::RowStart);
+            let got = tolerating(&data, &params, u32::MAX);
+            assert_eq!(got.pixels, PAGE[2..], "{coding:?}");
+            assert_eq!(got.faults, [fault(Fill, 1, pad)], "{coding:?}");
+            assert_eq!(got.decoded.replaced, 0, "{coding:?}");
+        }
+    }
+
+    /// The look after a row whole at the width takes nothing: the bits read
+    /// after each row are those read with none tolerated, the row's last
+    /// code's end.
+    #[test]
+    fn the_look_after_a_row_takes_nothing() {
+        for (coding, _) in codings() {
+            let mixed = coding != Coding::Group3;
+            let lines = [LINES[0], LINES[1], "....####...##...+000101", LINES[3]];
+            let (data, _) = block(mixed, &lines);
+            let params = stated(coding, 3);
+            let read = |count| {
+                let options = Options::DEFAULT.with_damaged_rows(count);
+                let mut decoder = Decoder::new(&data, &params, &options).unwrap();
+                let mut read = Vec::new();
+                while decoder.next_row().is_some() {
+                    read.push(decoder.bits_read());
+                }
+                read
+            };
+            let none = read(0);
+            assert_eq!(none.len(), 3, "{coding:?}");
+            assert_eq!(read(u32::MAX)[..2], none[..2], "{coding:?}");
+        }
+    }
+
+    /// In the mixed coding a row coded against the row above, after a
+    /// replacement, is read against the replacement, the row above it in
+    /// the image.
+    #[test]
+    fn a_row_coded_against_a_replacement_is_read_against_it() {
+        let mut stream = Bits::new();
+        stream.code().tag(true).alone(LINES[0]);
+        stream.code().tag(true).digits("0000000001");
+        let code = stream.at();
+        stream.code().tag(false).against(LINES[0], LINES[1]);
+        stream.code().tag(false).against(LINES[1], LINES[3]);
+        stream.code().tag(true);
+        let data = stream.bytes();
+        let params = stated(Coding::Group3Mixed { k: 4 }, 4);
+        let got = tolerating(&data, &params, 1);
+        assert_eq!(
+            got.pixels,
+            page_of(&[LINES[0], LINES[0], LINES[1], LINES[3]])
+        );
+        assert_eq!(got.faults[1], fault(Replaced, 1, code));
+        assert_eq!(got.decoded, replaced_to(4, data.len(), End::Rows, 1));
+    }
+
+    /// A damaged last row before the return to control is replaced, and the
+    /// six codes from the one that ends it are the pattern, read: the
+    /// decode complete at it, with the rows stated or none.
+    #[test]
+    fn a_damaged_last_row_is_replaced_before_the_pattern() {
+        for (coding, _) in codings() {
+            let mixed = coding != Coding::Group3;
+            let tag = |stream: &mut Bits| {
+                if mixed {
+                    stream.tag(true);
+                }
+            };
+            let mut stream = Bits::new();
+            for row in &LINES[..2] {
+                stream.code();
+                tag(&mut stream);
+                stream.alone(row);
+            }
+            stream.code();
+            tag(&mut stream);
+            let first = stream.at();
+            stream.digits("0000000001");
+            let code = stream.at();
+            for _ in 0..6 {
+                stream.code();
+                tag(&mut stream);
+            }
+            let data = stream.bytes();
+            let page = page_of(&[LINES[0], LINES[1], LINES[1]]);
+            for params in [with_codes(coding).with_rows(3), with_codes(coding)] {
+                let what = format!("{params:?}");
+                let got = tolerating(&data, &params, 1);
+                assert_eq!(got.pixels, page, "{what}");
+                let faults = [fault(Code, 2, first), fault(Replaced, 2, code)];
+                assert_eq!(got.faults, faults, "{what}");
+                let decoded = replaced_to(3, data.len(), End::EndOfBlock, 1);
+                assert_eq!(got.decoded, decoded, "{what}");
+            }
+        }
+    }
+
+    /// The rows are the same whatever the sink, replacements among them:
+    /// the rule changes rows, so it's no work for faults alone. A sink of
+    /// the first fault, which wants none after it, is given the damaged
+    /// row's; `decode` gives the rows, replacements and all, as unclean.
+    #[test]
+    fn rows_are_replaced_whatever_the_sink() {
+        let lines = [LINES[1], NO_CODE, NO_CODE, LINES[3]];
+        let (data, at) = block(false, &lines);
+        let params = stated(Coding::Group3, 4);
+        let options = Options::DEFAULT.with_damaged_rows(2);
+        let page = page_of(&[LINES[1], LINES[1], WHITE, LINES[3]]);
+        let mut quiet = Vec::new();
+        let decoded = decode_into(&data, &params, &options, &mut quiet).unwrap();
+        assert_eq!((quiet.as_slice(), decoded.replaced), (&page[..], 2));
+        let mut first = None;
+        let mut rows = Vec::new();
+        let got = crate::decode_into_with(&data, &params, &options, &mut rows, &mut first);
+        assert_eq!((got, rows), (Ok(decoded), page.clone()));
+        assert_eq!(first, Some(fault(Code, 1, at[1].0)));
+        match crate::decode(&data, &params, &options) {
+            Err(crate::Error::Unclean {
+                pixels,
+                decoded: unclean,
+                fault,
+            }) => {
+                assert_eq!((pixels, unclean), (page, decoded));
+                assert_eq!(fault, first);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// A `Decoder` marks each row it replaces, prints the mark, and counts
+    /// them in its `Decoded`; its bits read are, after a row, its last
+    /// code's end, and after a replacement, the end of the end-of-line code
+    /// that ends it.
+    #[test]
+    fn a_replaced_row_is_marked_and_counted() {
+        let lines = [LINES[1], NO_CODE, NO_CODE, NO_CODE, LINES[3], NO_CODE];
+        let (data, at) = block(false, &lines);
+        let options = Options::DEFAULT.with_damaged_rows(4);
+        let mut decoder = Decoder::new(&data, &stated(Coding::Group3, 6), &options).unwrap();
+        let mut marks = Vec::new();
+        let mut read = Vec::new();
+        while let Some(row) = decoder.next_row() {
+            marks.push(row.is_replacement());
+            let debug = format!("{row:?}");
+            assert!(debug.ends_with(&format!("replacement: {} }}", row.is_replacement())));
+            read.push(decoder.bits_read());
+        }
+        assert_eq!(marks, [false, true, true, true, false, true]);
+        let ends: Vec<u64> = (marks.iter().zip(&at))
+            .map(|(&replaced, &(_, code))| code + if replaced { 12 } else { 0 })
+            .collect();
+        assert_eq!(read, ends);
+        assert_eq!(decoder.finish().replaced, 4);
     }
 }

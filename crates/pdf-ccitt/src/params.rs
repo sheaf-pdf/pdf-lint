@@ -398,10 +398,24 @@ pub struct DecodeParms {
     /// filter gives, not what the image shows: [`Polarity::BlackIs1`].
     pub black_is_1: bool,
     /// `/DamagedRowsBeforeError`: how many damaged rows a reader tolerates
-    /// before it gives an error. Default 0. This crate's decoder tolerates
-    /// none: a damaged row ends a decode, the rows before it standing, as
-    /// with 0.
+    /// before it gives an error. Default 0, which tolerates none: a damaged
+    /// row ends a decode, the rows before it standing. The decoder takes it
+    /// in its options, as [`DecodeParms::damaged_rows`] settles it
+    /// ([`Options::damaged_rows`](crate::Options::damaged_rows)), and
+    /// applies it in Group 3 with end-of-line codes promised alone.
     pub damaged_rows_before_error: i64,
+}
+
+impl DecodeParms {
+    /// `/DamagedRowsBeforeError` as a decoder's options take it
+    /// ([`Options::with_damaged_rows`](crate::Options::with_damaged_rows)):
+    /// one below 0 is read as 0, none tolerated, and one past `u32::MAX` is
+    /// kept as `u32::MAX`, as [`Params::from`] settles `/Columns` and
+    /// `/Rows`.
+    #[must_use]
+    pub const fn damaged_rows(&self) -> u32 {
+        within_u32(self.damaged_rows_before_error)
+    }
 }
 
 impl Default for DecodeParms {
@@ -553,6 +567,35 @@ mod tests {
         for (key, field) in keys {
             assert_eq!(Params::from(changed(base, key)), changed(default, field));
         }
+    }
+
+    /// `/DamagedRowsBeforeError` as the decoder's options take it: below 0
+    /// none tolerated, and past `u32::MAX` kept at it, as `/Columns` and
+    /// `/Rows` are; the default none; and it goes into the options as it
+    /// comes out.
+    #[test]
+    fn the_damaged_rows_tolerated_are_settled_as_the_widths_are() {
+        for (key, rows) in [
+            (i64::MIN, 0),
+            (-1, 0),
+            (0, 0),
+            (1, 1),
+            (100, 100),
+            (0xffff_ffff, u32::MAX),
+            (0x1_0000_0000, u32::MAX),
+            (i64::MAX, u32::MAX),
+        ] {
+            let parms = DecodeParms {
+                damaged_rows_before_error: key,
+                ..DecodeParms::default()
+            };
+            assert_eq!(parms.damaged_rows(), rows, "{key}");
+            let options = crate::Options::DEFAULT.with_damaged_rows(parms.damaged_rows());
+            assert_eq!(options.damaged_rows, rows, "{key}");
+        }
+        assert_eq!(DecodeParms::default().damaged_rows(), 0);
+        assert_eq!(crate::Options::DEFAULT.damaged_rows, 0);
+        assert_eq!(crate::Options::new(crate::Limits::DEFAULT).damaged_rows, 0);
     }
 
     /// The way back says each field as Table 11's key, rows not known as

@@ -174,13 +174,15 @@
 //! Seven kinds are damage a row can't be read past, and each ends a decode
 //! ([`End::Fault`]): the rows end with the last whole row before the
 //! fault, as ISO 32000-2 has the filter correct nothing and resynchronize
-//! nowhere (7.4.6), and a row partly decoded is never given. The rest
-//! leave the pixels, or where the block ends, determined: a pass code with
-//! nothing to pass, a run of no pixels, fill that isn't zeros, a missing
-//! end-of-line code or end-of-block pattern, fewer rows than stated, data
-//! after them, and a pattern not promised; and in Group 3, a first row
-//! tagged as coded against a row above, which is read against a white
-//! row, and end-of-line codes that repeat short of the pattern.
+//! nowhere (7.4.6), and a row partly decoded is never given; but for the
+//! one exception the standard makes, damaged rows tolerated in Group 3
+//! (below). The rest leave the pixels, or where the block ends,
+//! determined: a pass code with nothing to pass, a run of no pixels, fill
+//! that isn't zeros, a missing end-of-line code or end-of-block pattern,
+//! fewer rows than stated, data after them, and a pattern not promised;
+//! and in Group 3, a first row tagged as coded against a row above, which
+//! is read against a white row, end-of-line codes that repeat short of the
+//! pattern, and a damaged row replaced.
 //!
 //! ```
 //! use pdf_ccitt::{End, Fault, FaultKind, Options, Params, Polarity, decode_into_with};
@@ -218,7 +220,8 @@
 //! and in Group 3 the last row's own end-of-line code where the data has
 //! codes, each looked for in 32 bits and no further. So data may run on
 //! into bytes that aren't its own, and what a call costs follows the bits
-//! it reads, not the data's length.
+//! it reads, not the data's length, but where damaged rows are tolerated
+//! (below).
 //!
 //! **Group 3's framing, strictly.** The data has end-of-line codes where
 //! they're promised or it opens with one. In the mixed coding each code is
@@ -238,9 +241,25 @@
 //! the zeros its first code opens with are read as a code wherever they
 //! come to eleven or more, and the row misread ([`Params::align`] says
 //! which rows). A first row tagged as coded against a row above is read
-//! against a white row ([`FaultKind::FirstRow`]). A damaged row ends a
-//! decode, as in Group 4: the decoder tolerates none
-//! (`/DamagedRowsBeforeError`).
+//! against a white row ([`FaultKind::FirstRow`]).
+//!
+//! **Damaged rows, tolerated.** A damaged row ends a decode, as in Group
+//! 4, unless the caller tolerates some ([`Options::damaged_rows`], a PDF's
+//! `/DamagedRowsBeforeError` as [`DecodeParms::damaged_rows`] gives it),
+//! which Table 11 has apply in Group 3 with end-of-line codes promised
+//! alone. Then a damaged row's end is found at the first end-of-line code
+//! from its first bit, on the bits, and the row is given as the row before
+//! it, where that was decoded sound, or as a white row, where that was
+//! itself replaced or there is none: its fault is said, then
+//! [`FaultKind::Replaced`], the row is marked ([`Row::is_replacement`])
+//! and counted ([`Decoded::replaced`]), and reading goes on at the code.
+//! Past the count, or with no code after it, a damaged row ends the
+//! decode. Under the rule a row is a line, what lies between two codes: a
+//! row whole at the width with more before the next code is damaged too,
+//! where with none tolerated it stands and what follows is read as the
+//! next row, so a code missing between two sound rows makes them one
+//! replacement. The look for a row's end reads on to the next code, or,
+//! where none comes, to the data's end, once in a decode at the most.
 //!
 //! **Caps.** [`Limits`], in [`Options`], are the caller's, with defaults. A
 //! decode that would pass one ends before the row that would, and says so

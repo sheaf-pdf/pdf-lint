@@ -13,7 +13,7 @@ use alloc::vec::Vec;
 
 use crate::bits::{Reader, Writer};
 use crate::codes::{MODES, Mode};
-use crate::decoder::ends;
+use crate::decoder::damage;
 use crate::encoder;
 use crate::line::{self, Line};
 use crate::params::{Align, Coding, Params, Polarity};
@@ -665,7 +665,8 @@ fn steps_held<S: Sink>(decoder: &Decoder<'_, S>, what: &str) {
 /// (given none), give the same rows and `Decoded`; `scan` and
 /// `scan_with` the same `Decoded` and faults, and a sink of the first
 /// fault that one; a `Decoder` by hand the same rows, each painted over
-/// ones and appended, each line a row, the same bits read and `Decoded`,
+/// ones and appended, each line a row, those it marks as replacements the
+/// rows [`FaultKind::Replaced`] names, the same bits read and `Decoded`,
 /// nothing after its end, its work within a few turns for each bit it
 /// took, and a sink of its own given back with the same faults; and
 /// `decode` the rows, or an error that holds them, the `Decoded` and the
@@ -712,6 +713,7 @@ pub(crate) fn every_call(data: &[u8], params: &Params, options: &Options) -> Rea
     let mut decoder = Decoder::with_sink(data, params, options, &mut given).unwrap();
     let mut index = 0;
     let mut buffer = vec![0; params.stride().min(options.limits.output)];
+    let mut replacements = Vec::new();
     while let Some(row) = decoder.next_row() {
         assert_eq!(row.index(), index, "{what}");
         assert_eq!(row.stride(), params.stride(), "{what}");
@@ -720,6 +722,9 @@ pub(crate) fn every_call(data: &[u8], params: &Params, options: &Options) -> Rea
         row.paint(&mut buffer).unwrap();
         painted.extend_from_slice(&buffer);
         row.append_to(&mut appended);
+        if row.is_replacement() {
+            replacements.push(index);
+        }
         index += 1;
     }
     assert!(decoder.next_row().is_none(), "{what}: a row after the end");
@@ -732,6 +737,12 @@ pub(crate) fn every_call(data: &[u8], params: &Params, options: &Options) -> Rea
     steps_held(&decoder, &what);
     assert_eq!(decoder.finish(), decoded, "{what}: by hand");
     assert_eq!(given, faults, "{what}: by hand");
+    // The rows marked as replacements are those `Replaced` names.
+    let named: Vec<u32> = (faults.iter())
+        .filter(|f| f.kind == FaultKind::Replaced)
+        .map(|f| f.row)
+        .collect();
+    assert_eq!(replacements, named, "{what}: the rows replaced");
     assert_eq!(painted, pixels, "{what}: painted by hand");
     assert_eq!(appended, pixels, "{what}: appended by hand");
     let mut quiet = Decoder::new(data, params, options).unwrap();
@@ -787,8 +798,16 @@ pub(crate) fn every_call(data: &[u8], params: &Params, options: &Options) -> Rea
 
 /// What a decode with no pixel made holds to: no more read than the data,
 /// no more rows than stated, the faults in order, each within the rows
-/// given and the data's bits, and one that ended decoding the last, the
-/// end's.
+/// given and the data's bits, damage that ended decoding the last, the
+/// end's, and any other damage followed at once by its row's replacement,
+/// as many as the rows replaced.
+///
+/// The order is by row, and within a row by bit, but for
+/// [`FaultKind::Replaced`], which is at the code its row's end was found
+/// at: that can be up to three bits before the code its row's fault names,
+/// where that code began inside the end-of-line code (T.4, Table 4, note
+/// 4); and before the data's end where the fault is
+/// [`FaultKind::Truncated`], which names no code but that end.
 fn held(data: &[u8], params: &Params, decoded: &Decoded, faults: &[Fault], what: &str) {
     assert!(decoded.read <= data.len(), "{what}: read past the data");
     if let Some(stated) = params.rows {
@@ -797,13 +816,31 @@ fn held(data: &[u8], params: &Params, decoded: &Decoded, faults: &[Fault], what:
     let data_bits = data.len() as u64 * 8;
     for pair in faults.windows(2) {
         let (a, b) = (pair[0], pair[1]);
-        assert!((a.row, a.bit) <= (b.row, b.bit), "{what}: {a} before {b}");
+        if b.kind == FaultKind::Replaced {
+            assert!(damage(a.kind) && a.row == b.row, "{what}: {a} before {b}");
+            let within = a.bit <= b.bit + 3 || a.kind == FaultKind::Truncated;
+            assert!(within, "{what}: {a} before {b}");
+        } else {
+            assert!((a.row, a.bit) <= (b.row, b.bit), "{what}: {a} before {b}");
+        }
     }
     for fault in faults {
         assert!(fault.row <= decoded.rows, "{what}: {fault}");
         assert!(fault.bit <= data_bits, "{what}: {fault}");
     }
-    let ending: Vec<&Fault> = faults.iter().filter(|f| ends(f.kind)).collect();
+    let replaced = faults.iter().filter(|f| f.kind == FaultKind::Replaced);
+    assert_eq!(replaced.count(), decoded.replaced as usize, "{what}");
+    // Damage not followed by its row's replacement: the end's, and none
+    // else.
+    let ending: Vec<&Fault> = (faults.iter().enumerate())
+        .filter(|&(i, f)| {
+            damage(f.kind)
+                && faults
+                    .get(i + 1)
+                    .is_none_or(|n| n.kind != FaultKind::Replaced)
+        })
+        .map(|(_, f)| f)
+        .collect();
     match decoded.end {
         End::Fault(fault) => {
             assert_eq!(ending, [&fault], "{what}");
@@ -873,7 +910,10 @@ pub(crate) fn promises(data: &[u8], params: &Params, options: &Options, after: &
         }
     }
 
-    // The rows before a fault that ended decoding.
+    // The rows before a fault that ended decoding. Under the damaged-row
+    // rule the last of them, where it was replaced as a line longer than a
+    // row, stands as decoded where it's the last row stated, after which
+    // nothing is looked at: that one isn't compared.
     if let End::Fault(fault) = got.decoded.end {
         let before = Params {
             rows: Some(fault.row),
@@ -881,11 +921,36 @@ pub(crate) fn promises(data: &[u8], params: &Params, options: &Options, after: &
         };
         let mut out = Vec::new();
         let _ = decode_into(data, &before, options, &mut out).unwrap();
-        assert_eq!(out, got.pixels, "{what}: the rows before {fault}");
+        assert_eq!(
+            out.len(),
+            got.pixels.len(),
+            "{what}: the rows before {fault}"
+        );
+        let long = (got.faults.windows(2)).any(|pair| {
+            let (a, b) = (pair[0], pair[1]);
+            (a.kind, b.kind) == (FaultKind::Overrun, FaultKind::Replaced) && b.row + 1 == fault.row
+        });
+        let same = if long { out.len() - stride } else { out.len() };
+        assert_eq!(
+            out[..same],
+            got.pixels[..same],
+            "{what}: the rows before {fault}"
+        );
     }
 
-    // Bytes after the data's own end, and in place of what follows it.
-    if got.decoded.ended() && !after.is_empty() {
+    // Bytes after the data's own end, and in place of what follows it;
+    // but under the damaged-row rule, where a look for an end-of-line code
+    // ahead read to the data's end and found none, bytes after can hold
+    // one, which makes a row read before them damaged.
+    let looked = || {
+        let tolerant = options.damaged_rows > 0 && params.end_of_line;
+        tolerant && params.coding != Coding::Group4 && {
+            let mut decoder = Decoder::new(data, params, options).unwrap();
+            while decoder.next_row().is_some() {}
+            decoder.found_no_code_ahead()
+        }
+    };
+    if got.decoded.ended() && !after.is_empty() && !looked() {
         let unmoved = match got.decoded.end {
             End::Rows => !params.end_of_block,
             _ => true,
@@ -910,16 +975,38 @@ pub(crate) fn promises(data: &[u8], params: &Params, options: &Options, after: &
                 let (was, now) = (got.decoded, on.decoded);
                 let moved = now.read.checked_sub(was.read);
                 assert!(moved.is_some_and(|moved| moved <= most), "{what}: {now:?}");
-                let rest = |d: Decoded| (d.rows, d.end, d.is_complete());
+                let rest = |d: Decoded| (d.rows, d.end, d.is_complete(), d.replaced);
                 assert_eq!(rest(now), rest(was), "{what}: bytes after its end");
-                assert_eq!(on.faults, got.faults, "{what}: bytes after its end");
+                same_faults(&on.faults, &got.faults, &what);
             } else if unmoved {
                 assert_eq!(on.decoded, got.decoded, "{what}: bytes after its end");
-                assert_eq!(on.faults, got.faults, "{what}: bytes after its end");
+                same_faults(&on.faults, &got.faults, &what);
             }
         }
     }
     got
+}
+
+/// Holds `now`, the faults with bytes put after the data, to `was`, those
+/// without: the same, but that a replaced row's `Truncated`, at the data's
+/// end, can be other damage of its row once bits follow. Under the
+/// damaged-row rule such a row is replaced where the data ends inside the
+/// one-dimensional extension's prefix after a code that ends in zeros: the
+/// prefix's one, in the data, is an end-of-line code's on the bits (T.4,
+/// Table 4, note 4), and the row ends there, as it does with bytes after.
+fn same_faults(now: &[Fault], was: &[Fault], what: &str) {
+    assert_eq!(now.len(), was.len(), "{what}: bytes after its end: {now:?}");
+    for (i, (&a, &b)) in now.iter().zip(was).enumerate() {
+        let replaced = was
+            .get(i + 1)
+            .is_some_and(|n| n.kind == FaultKind::Replaced);
+        if b.kind == FaultKind::Truncated && replaced {
+            let damaged = damage(a.kind) && a.row == b.row;
+            assert!(damaged, "{what}: bytes after its end: {a}, was {b}");
+        } else {
+            assert_eq!(a, b, "{what}: bytes after its end");
+        }
+    }
 }
 
 /// `data` read under `params` and `options` with no pixel made: `scan`,
@@ -1358,13 +1445,62 @@ pub(crate) struct Frame {
 
 /// Where [`frame_rows`] departs from its frame: nowhere; at an end-of-line
 /// code, counted from 0 in the order written, left out or written twice;
-/// or at a row, whose data is words in place of its codes.
+/// at a row, whose data is words in place of its codes; or at rows, as
+/// [`Lines`] says.
 #[derive(Clone, Copy)]
 enum Edit<'w> {
     None,
     Drop(usize),
     Double(usize),
     Swap(usize, &'w [Word]),
+    Lines(Lines<'w>),
+}
+
+/// How [`frame_rows`] departs from its frame at each row, so that the
+/// rows' lines, each what lies between the end-of-line codes either side
+/// of it, hold bits but no code: row `i` by `each[i]`, as [`Lines::of`]
+/// says, of no row where `each` is empty; and its bits, where it's given
+/// some, those of `bits` from its `i`th byte on, one to three of them,
+/// each with its low bit set, so that no eleven zeros come together.
+#[derive(Clone, Copy)]
+struct Lines<'w> {
+    each: &'w [u8],
+    bits: &'w [u8],
+}
+
+/// What [`Lines`] does to a row's line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Line3 {
+    /// Nothing: the row's codes, as framed.
+    Kept,
+    /// Bits in place of the row's codes.
+    Swapped,
+    /// The row's codes, then bits: a line longer than its row.
+    Longer,
+}
+
+impl Lines<'_> {
+    /// What row `i`'s line is: by its byte of `each`, kept for two in
+    /// four, its codes swapped for bits or followed by them for one each.
+    fn of(&self, i: usize) -> Line3 {
+        match self.each.get(i % self.each.len().max(1)).map(|&b| b % 4) {
+            Some(2) => Line3::Swapped,
+            Some(3) => Line3::Longer,
+            _ => Line3::Kept,
+        }
+    }
+
+    /// Row `i`'s bits, put.
+    fn put(&self, i: usize, put: &mut Put) {
+        let bits = if self.bits.is_empty() {
+            &[0x55][..]
+        } else {
+            self.bits
+        };
+        for j in 0..1 + i % 3 {
+            put.put(u32::from(bits[(i + j) % bits.len()] | 1), 8);
+        }
+    }
 }
 
 /// What [`frame_rows`] writes into: the crate's bit writer and its bytes.
@@ -1480,6 +1616,10 @@ fn frame_rows(
             put.pad();
         }
         line::find(row, columns, polarity, &mut coding);
+        let line = match edit {
+            Edit::Lines(lines) => lines.of(i),
+            _ => Line3::Kept,
+        };
         match edit {
             Edit::Swap(at, words) if at == i => {
                 for &word in words {
@@ -1490,8 +1630,12 @@ fn frame_rows(
                     }
                 }
             }
+            Edit::Lines(lines) if line == Line3::Swapped => lines.put(i, put),
             _ if alone(i) => row_alone(&coding, columns, put),
             _ => encoder::two_dimensional(&above, &coding, columns, &mut put.writer, &mut put.out),
+        }
+        if let (Edit::Lines(lines), Line3::Longer) = (edit, line) {
+            lines.put(i, put);
         }
         core::mem::swap(&mut above, &mut coding);
         let more = i + 1 < rows || frame.after || !frame.pattern.is_empty();
@@ -1666,13 +1810,31 @@ struct Shape {
 
 /// What the head of an input to [`group3`] and [`group3_differential`]
 /// draws: the parameters, the caps, the coded data, bytes to put after it,
-/// and what the data is.
+/// and what the data is; and, for the damaged-row rule, how many damaged
+/// rows a decode tolerates, and rows framed for its promise of one row a
+/// line.
 struct Drawn3 {
     params: Params,
     limits: Limits,
     data: Vec<u8>,
     after: Vec<u8>,
     shape: Shape,
+    damaged_rows: u32,
+    lined: Option<Lined>,
+}
+
+/// Rows framed with an end-of-line code after each, the last too, and none
+/// before the first, codes promised and no pattern, their lines departing
+/// as [`Lines`] says: under the damaged-row rule, all tolerated, a row each.
+struct Lined {
+    params: Params,
+    data: Vec<u8>,
+    /// What each row's line is.
+    lines: Vec<Line3>,
+    /// Whether each row is coded alone.
+    alone: Vec<bool>,
+    /// The rows' pixels, the bits past the width 0.
+    page: Vec<u8>,
 }
 
 impl Drawn3 {
@@ -1732,6 +1894,7 @@ impl Drawn3 {
         let after = [at, low, count, caps][..1 + usize::from(at % 4)].to_vec();
         let mixed = matches!(coding, Coding::Group3Mixed { .. });
         let mut drawn = Shape::default();
+        let mut lined = None;
         let arm = match coding {
             Coding::Group4 => 3,
             _ => flags >> 6,
@@ -1781,6 +1944,19 @@ impl Drawn3 {
                     6 => 20,
                     _ => 21 + u32::from(fill >> 3),
                 };
+                if coding != Coding::Group4 && rows > 0 && stride <= WIDE {
+                    lined = Some(Lined::of(
+                        &packed,
+                        &params,
+                        &row_coding,
+                        fill,
+                        Lines {
+                            each: &rest[..rest.len().min(24)],
+                            bits: rest,
+                        },
+                        at & 0x40 != 0,
+                    ));
+                }
                 let six = if coding == Coding::Group4 { 2 } else { 6 };
                 let edit = if coding == Coding::Group4 { 7 } else { at % 8 };
                 let codes = params.end_of_line;
@@ -1912,12 +2088,83 @@ impl Drawn3 {
             (_, 1) => Some(u32::from(count % 16)),
             _ => Some(u32::from(count)),
         };
+        // The rows a decode tolerates beside none, which every Group 3
+        // input is read with too: drawn from the whole input, so that
+        // nothing above is drawn otherwise.
+        let sum = input.iter().fold(0u8, |sum, &byte| sum.wrapping_add(byte));
+        let damaged_rows = match sum % 4 {
+            0 => 1,
+            1 => 2 + u32::from(sum >> 2) % 4,
+            _ => u32::MAX,
+        };
         Drawn3 {
             params,
             limits,
             data,
             after,
             shape: drawn,
+            damaged_rows,
+            lined,
+        }
+    }
+}
+
+impl Lined {
+    /// `packed` rows framed for one row a line under `params`' width,
+    /// coding and polarity, each coded as `coding` says, `fill` zeros before
+    /// each code, their lines departing as `lines` says, the rows stated
+    /// where `stated`.
+    fn of(
+        packed: &[u8],
+        params: &Params,
+        coding: &RowCoding,
+        fill: u32,
+        lines: Lines<'_>,
+        stated: bool,
+    ) -> Lined {
+        let stride = params.stride();
+        let rows = packed.len() / stride;
+        let frame = Frame {
+            coding: coding.clone(),
+            before: false,
+            after: true,
+            fill,
+            pattern: Vec::new(),
+            last_tag: true,
+            layout: OnByte::Nowhere,
+        };
+        let mut put = Put::new();
+        frame_rows(
+            packed,
+            params.columns,
+            params.polarity,
+            &frame,
+            Edit::Lines(lines),
+            &mut put,
+        );
+        let mut framed_for = Params::new(params.coding, params.columns, params.polarity)
+            .with_end_of_line(true)
+            .with_end_of_block(false);
+        if stated {
+            framed_for = framed_for.with_rows(u32::try_from(rows).expect("rows a u32 counts"));
+        }
+        let pad = (8 - params.columns % 8) % 8;
+        let inside = !(((1u16 << pad) - 1) as u8);
+        let mut page = packed.to_vec();
+        for row in page.chunks_exact_mut(stride) {
+            row[stride - 1] &= inside;
+        }
+        Lined {
+            params: framed_for,
+            data: put.bytes(),
+            lines: (0..rows).map(|i| lines.of(i)).collect(),
+            alone: (0..rows)
+                .map(|i| match coding {
+                    RowCoding::Tagged(tags) => tags[i],
+                    _ => true,
+                })
+                .collect(),
+            page,
         }
     }
 }
@@ -1931,7 +2178,8 @@ fn opens_with_a_code(data: &[u8]) -> bool {
 
 /// What [`group3`] held: the coding its input drew, how the decode ended
 /// and the faults it met, for a stable test to see that its inputs reached
-/// each end and each kind in each coding.
+/// each end and each kind in each coding; and what the damaged-row rule
+/// did, where it applied.
 pub struct HeldGroup3 {
     /// The coding the input drew.
     pub coding: Coding,
@@ -1944,6 +2192,39 @@ pub struct HeldGroup3 {
     pub page: bool,
     /// The input was rows framed, then bits after the last row stated.
     pub tail: bool,
+    /// What the decode with damaged rows tolerated came to, where the rule
+    /// applied: Group 3, codes promised.
+    pub tolerated: Option<Tolerated>,
+    /// Rows framed for one row a line, read with every damaged row
+    /// tolerated: as many rows as lines.
+    pub lines: Option<LinesHeld>,
+}
+
+/// What the damaged-row rule did to a decode, for [`group3`]'s stable test.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Tolerated {
+    /// Rows replaced by the row before them.
+    pub by_row_before: u32,
+    /// Rows replaced by a white row.
+    pub by_white: u32,
+    /// The decode ended at damage past the count.
+    pub stopped: bool,
+    /// The decode ended at damage with the count not used up: no
+    /// end-of-line code followed it.
+    pub unfound: bool,
+}
+
+/// What one row a line held, for [`group3`]'s stable test.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct LinesHeld {
+    /// The lines, as many as the rows.
+    pub lines: u32,
+    /// Lines kept and coded alone, each its page row.
+    pub kept: u32,
+    /// Lines that held bits in place of their rows' codes, replaced.
+    pub swapped: u32,
+    /// Lines longer than their rows, replaced.
+    pub longer: u32,
 }
 
 /// Decodes Group 3 data of any kind under any parameters and caps, and
@@ -1957,8 +2238,19 @@ pub struct HeldGroup3 {
 /// Every promise [`decoder`] holds, bytes after the data's end moving no
 /// more than how far a Group 3 decode read; and rows framed in one of
 /// T.4's forms, whole and read as they were framed for, decode to their
-/// pixels with no fault, complete, every byte read. Panics on a broken
-/// promise.
+/// pixels with no fault, complete, every byte read.
+///
+/// And the damaged-row rule's, the data read again with some damaged rows
+/// tolerated, as many as the whole input draws: where the rule applies,
+/// every promise of any decode, no more rows replaced than tolerated, and
+/// the rows before the first replacement, and their faults, those the data
+/// gives with none tolerated, the whole decode the same where none is
+/// replaced; where it doesn't, the decode with none. And on rows framed
+/// with an end-of-line code after each, their lines then holding bits that
+/// are no code in place of their rows' codes or after them, every damaged
+/// row tolerated: as many rows as lines, every line kept that's coded alone
+/// its row of the page, and every line longer than such a row replaced.
+/// Panics on a broken promise.
 pub fn group3(data: &[u8]) -> HeldGroup3 {
     let Drawn3 {
         params,
@@ -1966,6 +2258,8 @@ pub fn group3(data: &[u8]) -> HeldGroup3 {
         data,
         after,
         shape,
+        damaged_rows,
+        lined,
     } = Drawn3::of(data);
     let got = promises(&data, &params, &Options::new(limits), &after);
     if params.stride() > WIDE {
@@ -1979,13 +2273,146 @@ pub fn group3(data: &[u8]) -> HeldGroup3 {
         assert_eq!(got.decoded.read, data.len(), "{what}: the bytes read");
         assert!(got.pixels == *page, "{what}: the rows");
     }
+
+    // The damaged-row rule.
+    let what = format!("{params:?} {data:02x?}, {damaged_rows} tolerated");
+    let options = Options::new(limits).with_damaged_rows(damaged_rows);
+    let applies = params.coding != Coding::Group4 && params.end_of_line;
+    let tolerated = if applies {
+        let tolerant = promises(&data, &params, &options, &after);
+        if params.stride() > WIDE {
+            let unpainted =
+                Options::new(limits.with_output(usize::MAX)).with_damaged_rows(damaged_rows);
+            scanned(&data, &params, &unpainted);
+        }
+        Some(tolerated(&params, &got, &tolerant, damaged_rows, &what))
+    } else {
+        let once = once(&data, &params, &options);
+        assert_eq!(
+            once.decoded, got.decoded,
+            "{what}: where the rule doesn't apply"
+        );
+        assert_eq!(
+            once.faults, got.faults,
+            "{what}: where the rule doesn't apply"
+        );
+        assert!(
+            once.pixels == got.pixels,
+            "{what}: where the rule doesn't apply"
+        );
+        None
+    };
     HeldGroup3 {
         coding: params.coding,
         decoded: got.decoded,
         faults: got.faults,
         page: shape.page.is_some(),
         tail: shape.tail,
+        tolerated,
+        lines: lined.as_ref().map(one_row_a_line),
     }
+}
+
+/// What the damaged-row rule promises of `tolerant`, a decode with `count`
+/// damaged rows tolerated, beside `none`, the same with none: no more rows
+/// replaced than that; the rows before the first replacement, and their
+/// faults, the same as with none, that decode ending at the first damaged
+/// row or reading a line longer than a row as a row; and, where no row was
+/// replaced, the same decode. What it did.
+fn tolerated(params: &Params, none: &Read, tolerant: &Read, count: u32, what: &str) -> Tolerated {
+    let decoded = tolerant.decoded;
+    assert!(decoded.replaced <= count, "{what}: {decoded:?}");
+    let replaced: Vec<u32> = (tolerant.faults.iter())
+        .filter(|f| f.kind == FaultKind::Replaced)
+        .map(|f| f.row)
+        .collect();
+    match replaced.first() {
+        None => {
+            assert_eq!(decoded, none.decoded, "{what}: none replaced");
+            assert_eq!(tolerant.faults, none.faults, "{what}: none replaced");
+            assert!(tolerant.pixels == none.pixels, "{what}: none replaced");
+        }
+        Some(&first) => {
+            let before = first as usize * params.stride();
+            assert!(none.pixels.len() >= before, "{what}: {:?}", none.decoded);
+            assert!(
+                tolerant.pixels[..before] == none.pixels[..before],
+                "{what}: the rows before the first replacement"
+            );
+            let faults = |read: &Read| -> Vec<Fault> {
+                (read.faults.iter())
+                    .filter(|f| f.row < first)
+                    .copied()
+                    .collect()
+            };
+            assert_eq!(faults(tolerant), faults(none), "{what}: the faults before");
+        }
+    }
+    let ended_at_damage = matches!(decoded.end, End::Fault(_));
+    Tolerated {
+        by_row_before: (replaced.iter())
+            .filter(|&&row| row > 0 && !replaced.contains(&(row - 1)))
+            .count() as u32,
+        by_white: (replaced.iter())
+            .filter(|&&row| row == 0 || replaced.contains(&(row - 1)))
+            .count() as u32,
+        stopped: ended_at_damage && decoded.replaced == count,
+        unfound: ended_at_damage && decoded.replaced < count,
+    }
+}
+
+/// [`Lined`]'s rows read with every damaged row tolerated, held to every
+/// promise of any decode and to one row a line: as many rows as lines;
+/// every line kept that's coded alone its row of the page, and none of
+/// them replaced; and every line longer than its row coded alone replaced,
+/// but the last row stated, which is never looked past. (A line of bits in
+/// place of its row's codes can read as a row whole at the width, and a
+/// row coded against a replacement as anything.) What it held.
+fn one_row_a_line(lined: &Lined) -> LinesHeld {
+    let what = format!("{:?} {:02x?}, one row a line", lined.params, lined.data);
+    let options = Options::DEFAULT.with_damaged_rows(u32::MAX);
+    let got = promises(&lined.data, &lined.params, &options, &[0x00, 0x01]);
+    let lines = lined.lines.len();
+    assert_eq!(
+        got.decoded.rows as usize, lines,
+        "{what}: {:?}",
+        got.decoded
+    );
+    let stride = lined.params.stride();
+    let replaced: Vec<usize> = (got.faults.iter())
+        .filter(|f| f.kind == FaultKind::Replaced)
+        .map(|f| f.row as usize)
+        .collect();
+    let mut held = LinesHeld {
+        lines: lines as u32,
+        ..LinesHeld::default()
+    };
+    for (i, &line) in lined.lines.iter().enumerate() {
+        let row = i * stride..(i + 1) * stride;
+        let is_replaced = replaced.contains(&i);
+        match line {
+            Line3::Kept if lined.alone[i] => {
+                assert!(!is_replaced, "{what}: line {i} kept, replaced");
+                assert!(
+                    got.pixels[row.clone()] == lined.page[row],
+                    "{what}: line {i} kept"
+                );
+                held.kept += 1;
+            }
+            Line3::Swapped => held.swapped += u32::from(is_replaced),
+            Line3::Longer => {
+                let last = lined.params.rows == Some(i as u32 + 1);
+                let whole = lined.alone[i] && !last;
+                assert!(
+                    is_replaced || !whole,
+                    "{what}: line {i} longer, not replaced"
+                );
+                held.longer += u32::from(is_replaced);
+            }
+            Line3::Kept => {}
+        }
+    }
+    held
 }
 
 /// What [`group3_differential`] compared, for its stable test to count.
@@ -2552,10 +2979,23 @@ mod group_3_tests {
     fn random_group_3_blocks_keep_every_promise_of_the_decoder() {
         const CODINGS: [&str; 3] = ["one-dimensional", "mixed", "Group 4"];
         const ENDS: [&str; 6] = ["pattern", "rows", "data", "output", "working", "fault"];
+        const RULE: [&str; 10] = [
+            "tolerated",
+            "none replaced",
+            "by the row before",
+            "by white",
+            "past the count",
+            "no code after",
+            "lines framed",
+            "kept",
+            "swapped, replaced",
+            "longer, replaced",
+        ];
         let mut seed = 0x4528_21e6_38d0_1377;
         let mut ends = [[0; ENDS.len()]; 3];
         let mut kinds: BTreeMap<String, [usize; 3]> = BTreeMap::new();
         let (mut pages, mut tails) = ([0; 3], [0; 3]);
+        let mut rule = [[0; RULE.len()]; 2];
         for i in 0..20_000 {
             let HeldGroup3 {
                 coding,
@@ -2563,12 +3003,34 @@ mod group_3_tests {
                 faults,
                 page,
                 tail,
+                tolerated,
+                lines,
             } = group3(&noise(&mut seed, i % 300));
             let c = match coding {
                 Coding::Group3 => 0,
                 Coding::Group3Mixed { .. } => 1,
                 Coding::Group4 => 2,
             };
+            if let Some(t) = tolerated {
+                let none = t.by_row_before + t.by_white == 0;
+                let did = [
+                    1,
+                    u32::from(none),
+                    t.by_row_before,
+                    t.by_white,
+                    u32::from(t.stopped),
+                    u32::from(t.unfound),
+                ];
+                for (n, did) in rule[c].iter_mut().zip(did) {
+                    *n += did as usize;
+                }
+            }
+            if let Some(held) = lines {
+                let did = [1, held.kept, held.swapped, held.longer];
+                for (n, did) in rule[c][6..].iter_mut().zip(did) {
+                    *n += did as usize;
+                }
+            }
             let end = match decoded.end {
                 End::EndOfBlock => 0,
                 End::Rows => 1,
@@ -2635,6 +3097,19 @@ mod group_3_tests {
         }
         for (coding, n) in CODINGS.iter().zip(tails) {
             assert!(n > 0, "{coding}: nothing after the last row stated");
+        }
+        // The damaged-row rule, where it applied: decodes with damaged rows
+        // tolerated, rows replaced each way, decodes ended at damage past
+        // the count and with no code after it; and one row a line.
+        for (c, coding) in CODINGS.iter().enumerate().take(2) {
+            let did = (RULE.iter().zip(rule[c])).map(|(what, n)| format!("{what} {n}"));
+            println!(
+                "{coding}, damaged rows: {}",
+                did.collect::<Vec<_>>().join(", ")
+            );
+            for (what, n) in RULE.iter().zip(rule[c]) {
+                assert!(n > 0, "{coding}: {what} never");
+            }
         }
     }
 

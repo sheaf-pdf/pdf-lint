@@ -251,6 +251,25 @@ impl<'d> Reader<'d> {
     pub(crate) fn past_end(&self) -> bool {
         self.bits_read() > self.data.len() as u64 * 8
     }
+
+    /// Goes to bit `bit` of the data, back or ahead of where it is, as if
+    /// the bits before it had been taken and no others; the turns counted
+    /// stay. For a look whose bits are taken only where it finds what it
+    /// looks for: a copy of the reader looks, and the reader goes where the
+    /// look says, or back where it was. `bit` is within the data, at its
+    /// end, or past it by no more than a reader takes there, a code's bits;
+    /// past the end it reads zeros, as anywhere.
+    pub(crate) fn seek(&mut self, bit: u64) {
+        debug_assert!(
+            bit <= self.data_bits() + 64,
+            "a seek to bit {bit}, far past the end"
+        );
+        // Within a few bytes of the data's, so within a `usize`.
+        self.pos = (bit / 8) as usize;
+        self.acc = 0;
+        self.n = 0;
+        self.consume((bit % 8) as u32);
+    }
 }
 
 #[cfg(test)]
@@ -411,6 +430,45 @@ mod tests {
                         assert_eq!(reader.peek(1), 1, "{len} {kind} {at}: the one");
                     } else {
                         assert_eq!(reader.bits_left(), 0, "{len} {kind} {at}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// From each place in data of each length to 16 bytes, after any bits
+    /// taken, a seek to each bit of the data, to its end and past it reads
+    /// from there as a reader that took the bits before it, by each width,
+    /// to the end and past it; and keeps the turns counted.
+    #[test]
+    fn a_seek_reads_from_the_bit_it_goes_to() {
+        let mut seed = 0x51ed_270b_2735_0f43;
+        for len in 0..=16 {
+            let data = noise(&mut seed, len);
+            let end = len as u64 * 8;
+            for from in [0, 5, 13, end, end + 9] {
+                for to in 0..=end + 9 {
+                    let mut reader = Reader::new(&data);
+                    reader.consume((from % 32) as u32);
+                    for _ in 0..from / 32 {
+                        reader.consume(32);
+                    }
+                    reader.step();
+                    reader.seek(to);
+                    assert_eq!(reader.bits_read(), to, "{len} {from} {to}");
+                    let left = end.saturating_sub(to);
+                    assert_eq!(reader.bits_left(), left, "{len} {from} {to}");
+                    assert_eq!(reader.past_end(), to > end, "{len} {from} {to}");
+                    assert_eq!(reader.steps(), 1, "the turns counted stay");
+                    let mut at = to;
+                    for width in [1, 7, 32, 9] {
+                        assert_eq!(
+                            reader.peek(width),
+                            bits_at(&data, at, width),
+                            "{len} {from} {to} {at}"
+                        );
+                        reader.consume(width);
+                        at += u64::from(width);
                     }
                 }
             }

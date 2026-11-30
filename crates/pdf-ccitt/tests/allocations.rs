@@ -4,8 +4,9 @@
 //! to no more than a change for each of a row's pixels. The decoder too
 //! allocates nothing once it's made for rows of up to 4,092 changes, given
 //! a buffer with room, and none at all to count rows, in Group 4 and in
-//! Group 3's two codings; it holds no more than its working cap allows, and
-//! grows a caller's buffer to no more than the output cap.
+//! Group 3's two codings, damaged rows replaced among them; it holds no
+//! more than its working cap allows, and grows a caller's buffer to no more
+//! than the output cap.
 //!
 //! A test binary of its own, since the counter it uses is the process's
 //! global allocator, which counts a `Vec`'s growth as a block allocated
@@ -317,6 +318,9 @@ const BLACK_8: &str = "000101";
 const MAKE_UP_1920: &str = "00000001101";
 const MAKE_UP_1984: &str = "000000010010";
 const END_OF_LINE: &str = "000000000001";
+/// Nine zeros and a one, which begin no code where a run's is to begin
+/// (Tables 2 and 3): a damaged row.
+const NO_CODE: &str = "0000000001";
 /// `V(0)`, a change straight under the row above's (Table 4).
 const V0: &str = "1";
 
@@ -462,6 +466,113 @@ fn nothing_is_allocated_after_the_decoder_is_made_in_group_3() {
         let info = measure(|| {
             let decoded = decode_into(&coded, &params, &options, &mut into).unwrap();
             assert_eq!(decoded.rows, 96);
+        });
+        assert!(into == pixels, "{mixed}: the rows decoded");
+        let info_scan = measure(|| {
+            let decoded = scan(&coded, &params, &options).unwrap();
+            assert_eq!(decoded.rows, 96);
+        });
+        for info in [info, info_scan] {
+            assert_eq!(info.count_total, 2, "{mixed}: {info:?}");
+            assert_eq!(info.count_current, 0, "{mixed}: {info:?}");
+            assert!(info.bytes_total <= 2 * 16 * 1024, "{mixed}: {info:?}");
+        }
+    }
+}
+
+/// A Group 3 block of 96 lines, [`rows`] in turn, each row coded alone, in
+/// the mixed coding with a tag of 1, an end-of-line code before each, and
+/// the return to control after the last; but lines 3, 11 and so on, eight
+/// apart, and 4, 20 and so on, sixteen apart, are [`NO_CODE`], damaged
+/// rows. Its bytes, its parameters, and the pixels it decodes to with
+/// damaged rows tolerated (ISO 32000-2, 7.4.6, Table 11): a damaged row
+/// after a sound one is that one again, and after a damaged one white.
+fn damaged_block(mixed: bool) -> (Vec<u8>, Params, Vec<u8>) {
+    let rows = rows();
+    let mut digits: Vec<&'static str> = Vec::new();
+    let mut pixels: Vec<u8> = Vec::new();
+    let stride = WIDTH as usize / 8;
+    let mut damaged_before = false;
+    // An end-of-line code, and in the mixed coding its tag of 1.
+    let code: &[&'static str] = if mixed {
+        &[END_OF_LINE, "1"]
+    } else {
+        &[END_OF_LINE]
+    };
+    for i in 0..96 {
+        let (runs, codes, _) = &rows[i % 3];
+        digits.extend(code);
+        let damaged = i % 8 == 3 || i % 16 == 4;
+        if damaged {
+            digits.push(NO_CODE);
+            let row = if damaged_before {
+                vec![0; stride]
+            } else {
+                pixels[pixels.len() - stride..].to_vec()
+            };
+            pixels.extend(row);
+        } else {
+            digits.extend(codes);
+            pixels.extend(row_of(runs));
+        }
+        damaged_before = damaged;
+    }
+    for _ in 0..6 {
+        digits.extend(code);
+    }
+    let coding = if mixed {
+        Coding::Group3Mixed { k: 2 }
+    } else {
+        Coding::Group3
+    };
+    let params = Params::new(coding, WIDTH, Polarity::BlackIs1)
+        .with_rows(96)
+        .with_end_of_line(true);
+    (bytes(&digits), params, pixels)
+}
+
+/// Group 3 blocks with damaged rows, tolerated, each replaced by the row
+/// before it or by a white row: a `Decoder` already made, each row
+/// appended to a buffer with room for them all, allocates nothing for a
+/// replacement, as for any row; nor does counting the rows; and
+/// `decode_into` and `scan` allocate the decoder's two lines alone.
+#[test]
+fn nothing_is_allocated_for_a_replaced_row() {
+    for mixed in [false, true] {
+        let (coded, params, pixels) = damaged_block(mixed);
+        let options = Options::DEFAULT.with_damaged_rows(u32::MAX);
+        let mut out = Vec::with_capacity(pixels.len());
+        let mut decoder = Decoder::new(&coded, &params, &options).unwrap();
+        let mut replaced = 0;
+        let info = measure(|| {
+            while let Some(row) = decoder.next_row() {
+                row.append_to(&mut out);
+                replaced += u32::from(row.is_replacement());
+            }
+        });
+        assert_eq!(info.count_total, 0, "{mixed}: {info:?}");
+        assert!(out == pixels, "{mixed}: the rows appended");
+        let decoded = decoder.finish();
+        assert_eq!(
+            (decoded.rows, decoded.end, decoded.replaced, replaced),
+            (96, End::EndOfBlock, 18, 18),
+            "{mixed}"
+        );
+
+        let mut decoder = Decoder::new(&coded, &params, &options).unwrap();
+        let mut rows = 0;
+        let info = measure(|| {
+            while decoder.next_row().is_some() {
+                rows += 1;
+            }
+        });
+        assert_eq!(info.count_total, 0, "{mixed}: {info:?}");
+        assert_eq!(rows, 96, "{mixed}");
+
+        let mut into = Vec::with_capacity(pixels.len());
+        let info = measure(|| {
+            let decoded = decode_into(&coded, &params, &options, &mut into).unwrap();
+            assert_eq!(decoded.replaced, 18);
         });
         assert!(into == pixels, "{mixed}: the rows decoded");
         let info_scan = measure(|| {
