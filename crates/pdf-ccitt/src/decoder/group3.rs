@@ -822,10 +822,16 @@ fn by_its_own_bits(fault: Fault, code: Found) -> Fault {
     }
 }
 
-/// The bit next in `reader`, taken, where a bit of the data is left: an
-/// end-of-line code's tag bit (T.4, 4.2.2), `true` for a 1.
+/// The bit next in `reader`, taken, where a bit of the data is left that
+/// isn't the pad to its last byte's end: an end-of-line code's tag bit
+/// (T.4, 4.2.2), `true` for a 1. Fewer than 8 bits left, all zeros, are
+/// the data's end (ISO 32000-2, 7.4.6), and no tag is among them: a code
+/// that ends the data with no tag after it is whole, and no row follows
+/// it.
 fn tag_bit(reader: &mut Reader<'_>) -> Option<bool> {
-    if reader.bits_left() == 0 {
+    let left = reader.bits_left();
+    // Fewer than 8, so a peek's width.
+    if left == 0 || left < 8 && reader.peek(left as u32) == 0 {
         return None;
     }
     let one = reader.peek(1) == 1;
@@ -3486,6 +3492,51 @@ mod tests {
                     assert_eq!(got.faults, [truncated], "{what}");
                 }
             }
+        }
+    }
+
+    /// In the mixed coding a block's last code with no tag after it, and
+    /// zeros to the byte: fewer than 8 bits left, all zeros, are the data's
+    /// end, and none of them is the code's tag, so no row coded against the
+    /// row above is looked for in them. The decode is clean, every byte
+    /// read, with the rows stated or not; and with damaged rows tolerated
+    /// too, such a code ends the data, and is no line's end.
+    #[test]
+    fn the_pad_after_a_blocks_last_code_is_no_tag() {
+        let coding = Coding::Group3Mixed { k: 4 };
+        for fill in 0..8 {
+            let mut stream = Bits::new();
+            stream.code().tag(true).alone(ROWS[1]);
+            stream.zeros(fill).code();
+            let pad = (8 - stream.at() % 8) % 8;
+            let data = stream.bytes();
+            let what = format!("{fill}, {pad} bits of pad");
+            for rows in [None, Some(1)] {
+                let mut params = with_codes(coding).with_end_of_block(false);
+                params.rows = rows;
+                let got = read_as(&data, &params);
+                assert_eq!(got.pixels, PAGE[2..4], "{what}");
+                assert_eq!(got.faults, [], "{what}");
+                let end = if rows.is_some() { End::Rows } else { End::Data };
+                assert_eq!(got.decoded, came_to(1, data.len(), end, true), "{what}");
+            }
+            // Two rows with no code between them, then the code: tolerated,
+            // they stand.
+            let mut stream = Bits::new();
+            stream.tag(true).alone(ROWS[1]);
+            let second = stream.at();
+            stream.tag(true).alone(ROWS[2]);
+            stream.zeros(fill).code();
+            let data = stream.bytes();
+            let params = with_codes(coding).with_end_of_block(false);
+            let got = tolerating(&data, &params, u32::MAX);
+            assert_eq!(got.pixels, PAGE[2..], "{what}");
+            assert_eq!(got.faults, [fault(NoEndOfLine, 1, second)], "{what}");
+            assert_eq!(
+                got.decoded,
+                came_to(2, data.len(), End::Data, true),
+                "{what}"
+            );
         }
     }
 
