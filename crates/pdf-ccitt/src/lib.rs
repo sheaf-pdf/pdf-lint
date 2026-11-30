@@ -254,12 +254,19 @@
 //! [`FaultKind::Replaced`], the row is marked ([`Row::is_replacement`])
 //! and counted ([`Decoded::replaced`]), and reading goes on at the code.
 //! Past the count, or with no code after it, a damaged row ends the
-//! decode. Under the rule a row is a line, what lies between two codes: a
-//! row whole at the width with more before the next code is damaged too,
-//! where with none tolerated it stands and what follows is read as the
-//! next row, so a code missing between two sound rows makes them one
-//! replacement. The look for a row's end reads on to the next code, or,
-//! where none comes, to the data's end, once in a decode at the most.
+//! decode. Under the rule a row is a line, what lies between two codes,
+//! where the data has lines, a code between rows showing that it has:
+//! there a row whole at the width with more before the next code is
+//! damaged too, where with none tolerated it stands and what follows is
+//! read as the next row, so a code missing between two sound rows makes
+//! them one replacement. Data flagged as having codes that has none
+//! between its rows has no lines, and its rows stand as with none
+//! tolerated, whatever codes end it. The look for a row's
+//! end reads on to the next code, or, where none comes, to the data's
+//! end, once in a decode at the most; and where the block's own bytes
+//! hold no code after a row whose end is looked for, one in the bytes
+//! that follow is taken for it, so a caller that tolerates damaged rows
+//! gives the decoder the block's own bytes.
 //!
 //! **Caps.** [`Limits`], in [`Options`], are the caller's, with defaults. A
 //! decode that would pass one ends before the row that would, and says so
@@ -274,7 +281,9 @@
 //!   leaves.
 //! - [`Limits::working`], 16 MiB by default: the room of the decoder's
 //!   own, the two rows' changes it holds at 4 bytes a change, so 8 bytes
-//!   for each change a row may have. Nothing is reserved from the width or
+//!   for each change a row may have (a third row's too, half as much
+//!   again, where damaged rows are tolerated and rows are read ahead).
+//!   Nothing is reserved from the width or
 //!   the height: a block 4,294,967,295 columns wide over a few bytes holds
 //!   32 KiB.
 //! - Each bounds the room. For the moment a row's room or the caller's

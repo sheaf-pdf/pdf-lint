@@ -55,7 +55,11 @@ pub struct Limits {
     /// more. For the moment a row's room grows, an allocator that can't
     /// grow a block where it is holds the old room beside the new: so the
     /// decoder can hold up to half as much again as this, and the 32 bytes
-    /// of the two rows' ends.
+    /// of the two rows' ends. Where damaged rows are tolerated
+    /// ([`Options::damaged_rows`]) it can keep a third row, of no more
+    /// changes than the other two, from the first time it reads rows
+    /// ahead: half as much again as this then, and the same more for the
+    /// moment a row's room grows.
     pub working: usize,
 }
 
@@ -117,31 +121,63 @@ pub struct Options {
     /// ([`FaultKind::Replaced`]), marked ([`Row::is_replacement`]) and
     /// counted ([`Decoded::replaced`]), so a caller can put something else
     /// there. Reading goes on at that code. The row's fault is named by its
-    /// own bits, to that code's end ([`FaultKind::Extension`] has the one
-    /// case it changes), so bytes after a block change none of its faults.
-    /// This many replacements in the whole decode, the next damaged row
-    /// ends it at its fault; so does a damaged row with no end-of-line code
-    /// after it.
+    /// own bits, to that code's end, and not by the bits after it
+    /// ([`FaultKind::Extension`] has the one case that changes). This many
+    /// replacements in the whole decode, the next damaged row ends it at
+    /// its fault; so does a damaged row with no end-of-line code after it.
     ///
-    /// Under it a row is a line, what lies between two end-of-line codes: a
-    /// row whose codes come to the width and are followed by more before
-    /// the next code is damaged too, [`FaultKind::Overrun`] after its last
-    /// code, and replaced, where with no tolerance it stands and what
-    /// follows is read as the next row. So a code missing between two sound
-    /// rows makes one replacement of both, and every row after them a row
-    /// up on where it is with no tolerance. Where no code follows such a row
-    /// before the data's end, it stands, as with no tolerance, and from
-    /// there no code is looked for again: a damaged row then ends the
-    /// decode at its fault. The last row stated is never looked past.
+    /// Under it a row is a line, what lies between two end-of-line codes,
+    /// where the data has lines: a code with a row before it and row data
+    /// after it shows that it has. There a row whose codes come to the
+    /// width and are followed by more before the next code is damaged too,
+    /// [`FaultKind::Overrun`] after its last code, and replaced with what
+    /// follows it, where with no tolerance it stands and what follows is
+    /// read as the next row. So a code missing between two sound rows
+    /// makes one replacement of both, and every row after them a row up on
+    /// where it is with no tolerance; and where no code follows such a row
+    /// before the data's end, it stands, and no code is looked for again:
+    /// a damaged row then ends the decode at its fault.
+    ///
+    /// Data flagged as having codes that has none between its rows has no
+    /// lines, whatever codes end it, the end-of-block pattern among them:
+    /// its rows stand one after another, each after the first said to have
+    /// no code before it ([`FaultKind::NoEndOfLine`]), as with no
+    /// tolerance. So until a code between rows is met, what follows a row
+    /// with no code after it is read ahead as rows, as far as a code, the
+    /// rows stated or a cap: where those are whole and the code after them
+    /// ends the data, or the rows stated or a cap end them, they stand;
+    /// where row data follows that code, it's a line's end, and the row
+    /// and what follows it to that code are one line, damaged; and a row
+    /// followed at once by what is no row is damaged with it either way.
+    /// The last row stated is never looked past. A line with no data, two
+    /// codes one after another, is no row, as with no tolerance
+    /// ([`FaultKind::RepeatedEndOfLine`]), so the rows after it are a row
+    /// up on where a row for each line would have them; but in the mixed
+    /// coding after a code tagged 0, where it's an empty row coded against
+    /// the row above, damaged and replaced.
     ///
     /// The look for a damaged row's end, or for a code after a row whole at
     /// the width, reads on to the next end-of-line code, and where none
     /// comes, to the data's end: once in a decode at the most, and only
     /// under this rule, which so costs what follows the rows where no code
-    /// does, the data that runs on into bytes that aren't its own among it.
-    /// A caller whose data does sets this knowing that. `u32::MAX`
+    /// does. The rows read ahead are read once more as they're given, and
+    /// are held in a third row's changes ([`Limits::working`]). `u32::MAX`
     /// tolerates every damaged row; each replacement is a row like any
     /// other under the output cap.
+    ///
+    /// **Bytes after the block.** The look doesn't know where a block ends.
+    /// Where a row's end is looked for, a damaged row's or, in data that
+    /// has lines, a row's with no code after it, and the block's own bytes
+    /// hold no end-of-line code after it, a code in the bytes that follow
+    /// is taken for it: the row is replaced, where the block alone ends at
+    /// its fault or lets it stand, and the decode goes on into those
+    /// bytes, its rows, its faults, [`Decoded::replaced`] and
+    /// [`Decoded::read`] then not the block's alone. (In data that has
+    /// shown no line, with the rows stated, rows whole as far as the last
+    /// of them stand whatever follows.) So a caller that tolerates damaged
+    /// rows gives the decoder the block's own bytes, and one that looks
+    /// for where a block ends in data that runs on looks with none
+    /// tolerated.
     ///
     /// ```
     /// use pdf_ccitt::{Coding, End, FaultKind, Options, Params, Polarity, decode_into_with};
@@ -306,7 +342,9 @@ impl Decoded {
     /// end-of-block pattern or at the rows stated ([`End::EndOfBlock`],
     /// [`End::Rows`]). The bytes after [`read`](Decoded::read) then aren't
     /// its own, so data that runs on into other bytes, an inline image's,
-    /// ends there.
+    /// ends there; but where damaged rows are tolerated, under which a
+    /// row's end can be found in bytes after the block
+    /// ([`Options::damaged_rows`]).
     ///
     /// It isn't whether the decode finished: at the data's end
     /// ([`End::Data`]) it's false, though every row may have come
@@ -480,8 +518,9 @@ pub fn decode_into(
 /// no further. So what a call costs follows the bits read and the bytes
 /// painted, not the slice's length; but where damaged rows are tolerated,
 /// the look for a damaged row's end, which reads on to the next
-/// end-of-line code, or to the data's end once at the most
-/// ([`Options::damaged_rows`]).
+/// end-of-line code, or to the data's end once at the most, and takes a
+/// code in the bytes after a block for a row's end where the block has
+/// none ([`Options::damaged_rows`]).
 ///
 /// # Errors
 ///
@@ -560,11 +599,14 @@ pub fn scan_with<S: Sink + ?Sized>(
 /// Each [`next_row`](Decoder::next_row) reads the codes of one row and no
 /// more, and gives it, to be painted into a buffer of the caller's
 /// ([`Row::paint`]); where damaged rows are tolerated, it may look ahead
-/// for the next end-of-line code first, and a row it replaces reads to
-/// that code ([`Options::damaged_rows`]). It holds two rows' changes, the
-/// row given and the one being decoded, whatever the image's height, each
-/// with room for no more than [`Limits::working`] allows, and allocates
-/// nothing once they have room for its densest row. Its sink, `S`, is
+/// for the next end-of-line code first, and read ahead the rows before
+/// it, and a row it replaces reads to that code
+/// ([`Options::damaged_rows`]). It holds two rows' changes, the row given
+/// and the one being decoded, whatever the image's height, each with room
+/// for no more than [`Limits::working`] allows, and allocates nothing
+/// once they have room for its densest row; where damaged rows are
+/// tolerated, a third row's, made the first time rows are read ahead. Its
+/// sink, `S`, is
 /// given each fault as it's met: `()`, the default, wants none.
 ///
 /// `Debug` prints its parameters, the data's length, how far it has read
@@ -603,6 +645,17 @@ pub struct Decoder<'d, S = ()> {
     /// Whether a look for an end-of-line code ahead has read to the data's
     /// end and found none, so that none is looked for again.
     no_code_ahead: bool,
+    /// Whether the data has shown that its rows are lines: a row after
+    /// the first began after an end-of-line code, so the row before it
+    /// ended at one. Until then what follows a row whole at the width with
+    /// no code after it is read ahead, to see whether the row stands.
+    lines: bool,
+    /// The bit the rows read ahead and found sound run to, before any row
+    /// has ended at a code: no code is looked for after a row that ends at
+    /// or before it.
+    whole_to: u64,
+    /// A third row's changes, for reading rows ahead, made at the first.
+    spare: Option<Line>,
     /// The furthest bit a look ahead has reached, which its work is held to
     /// beside the bits taken.
     #[cfg(any(test, fuzzing))]
@@ -626,7 +679,8 @@ impl<'d> Decoder<'d> {
 impl<'d, S: Sink> Decoder<'d, S> {
     /// A decoder of `data` as `params` say, under `options`' caps, that
     /// gives each fault to `sink` as it's met. Nothing is read yet. `data`
-    /// may run on into bytes that aren't its own.
+    /// may run on into bytes that aren't its own; where damaged rows are
+    /// tolerated, [`Options::damaged_rows`] says what those can change.
     ///
     /// The sink is the decoder's from here: [`Decoder::sink`] looks at it
     /// between rows and [`Decoder::finish_with_sink`] gives it back, or it's
@@ -673,6 +727,9 @@ impl<'d, S: Sink> Decoder<'d, S> {
             replaced: 0,
             replacement: false,
             no_code_ahead: false,
+            lines: false,
+            whole_to: 0,
+            spare: None,
             #[cfg(any(test, fuzzing))]
             looked: 0,
             sink,
@@ -1205,9 +1262,9 @@ pub enum FaultKind {
     /// A change past the row's width: a vertical code's, or a run's whose
     /// sum passes what's left of the row. And where damaged rows are
     /// tolerated ([`Options::damaged_rows`]), under which a row is what
-    /// lies between two end-of-line codes, codes after a row whole at the
-    /// width before the next code: a line longer than a row, at the first
-    /// bit after the row's last code.
+    /// lies between two end-of-line codes where the data has lines, codes
+    /// after a row whole at the width before the next code: a line longer
+    /// than a row, at the first bit after the row's last code.
     #[error("a change past the row's end")]
     Overrun,
     /// A change left of the one before it, or left of the row's start: a
@@ -1275,7 +1332,8 @@ pub enum FaultKind {
     /// 4.2.4): they're no pattern, and end nothing. They're read as codes
     /// that repeat, and the rows after them decode; where the data or the
     /// rows stated end after them, a promised pattern is said to be missing
-    /// too. At the first code's bit.
+    /// too. So a line with no data, two codes one after another, is no row,
+    /// where damaged rows are tolerated too. At the first code's bit.
     #[error(
         "{codes} end-of-line codes one after another, short of the six of an end-of-block pattern"
     )]

@@ -638,6 +638,18 @@ pub(crate) struct Read {
 const STEPS_A_BIT: u64 = 3;
 const STEPS_BESIDE: u64 = 8;
 
+/// The same where damaged rows are tolerated
+/// ([`Options::damaged_rows`]): there, before any row has ended at a code,
+/// a row's bits are read by the row loop twice at the most, a row whole at
+/// the width with no code after it again once a row after it is found
+/// whole, and what follows it once ahead and once more, as it's given or
+/// ahead again from the last whole row before what is no row; and by a
+/// look for an end-of-line code twice at the most, a turn for each run of
+/// ones or of zeros, once from a row with no code after it and once from
+/// that last whole row or from a damaged row. So twice the turns of a bit,
+/// and two more.
+const STEPS_A_BIT_TOLERATED: u64 = 2 * STEPS_A_BIT + 2;
+
 /// Whether a line holds a row: its changes strictly ascending and below
 /// the width, then the four sentinels.
 pub(crate) fn holds_a_row(line: &Line, columns: u32) {
@@ -649,11 +661,20 @@ pub(crate) fn holds_a_row(line: &Line, columns: u32) {
 }
 
 /// Whether a decoder's work was within [`STEPS_A_BIT`] turns of its loops
-/// for each bit it took.
-fn steps_held<S: Sink>(decoder: &Decoder<'_, S>, what: &str) {
+/// for each bit it took, or, where it read under the damaged-row rule,
+/// `params` and `options` having it apply, within
+/// [`STEPS_A_BIT_TOLERATED`].
+fn steps_held<S: Sink>(decoder: &Decoder<'_, S>, params: &Params, options: &Options, what: &str) {
     let (steps, taken) = (decoder.steps(), decoder.bits_taken());
+    let tolerated =
+        options.damaged_rows > 0 && params.end_of_line && params.coding != Coding::Group4;
+    let a_bit = if tolerated {
+        STEPS_A_BIT_TOLERATED
+    } else {
+        STEPS_A_BIT
+    };
     assert!(
-        steps <= STEPS_A_BIT * taken + STEPS_BESIDE,
+        steps <= a_bit * taken + STEPS_BESIDE,
         "{what}: {steps} turns for {taken} bits"
     );
 }
@@ -734,7 +755,7 @@ pub(crate) fn every_call(data: &[u8], params: &Params, options: &Options) -> Rea
         decoded.read as u64,
         "{what}"
     );
-    steps_held(&decoder, &what);
+    steps_held(&decoder, params, options, &what);
     assert_eq!(decoder.finish(), decoded, "{what}: by hand");
     assert_eq!(given, faults, "{what}: by hand");
     // The rows marked as replacements are those `Replaced` names.
@@ -911,9 +932,11 @@ pub(crate) fn promises(data: &[u8], params: &Params, options: &Options, after: &
     }
 
     // The rows before a fault that ended decoding. Under the damaged-row
-    // rule the last of them, where it was replaced as a line longer than a
-    // row, stands as decoded where it's the last row stated, after which
-    // nothing is looked at: that one isn't compared.
+    // rule a row replaced as a line longer than a row stands as decoded
+    // where it's the last row stated, after which nothing is looked at;
+    // and so do it and the whole rows after it in its line where the last
+    // row stated is among those, no row having ended at a code. So the
+    // rows from the first such replacement on aren't compared.
     if let End::Fault(fault) = got.decoded.end {
         let before = Params {
             rows: Some(fault.row),
@@ -926,11 +949,12 @@ pub(crate) fn promises(data: &[u8], params: &Params, options: &Options, after: &
             got.pixels.len(),
             "{what}: the rows before {fault}"
         );
-        let long = (got.faults.windows(2)).any(|pair| {
+        let long = (got.faults.windows(2)).find_map(|pair| {
             let (a, b) = (pair[0], pair[1]);
-            (a.kind, b.kind) == (FaultKind::Overrun, FaultKind::Replaced) && b.row + 1 == fault.row
+            let line = (a.kind, b.kind) == (FaultKind::Overrun, FaultKind::Replaced);
+            line.then_some(b.row as usize * stride)
         });
-        let same = if long { out.len() - stride } else { out.len() };
+        let same = long.unwrap_or(out.len());
         assert_eq!(
             out[..same],
             got.pixels[..same],
@@ -1010,7 +1034,7 @@ fn scanned(data: &[u8], params: &Params, options: &Options) {
         holds_a_row(row.line(), params.columns);
         index += 1;
     }
-    steps_held(&decoder, &what);
+    steps_held(&decoder, params, options, &what);
     assert_eq!(decoder.finish(), decoded, "{what}: by hand");
     assert_eq!(given, faults, "{what}: by hand");
     held(data, params, &decoded, &faults, &what);
@@ -1436,10 +1460,11 @@ enum Edit<'w> {
 
 /// How [`frame_rows`] departs from its frame at each row, so that the
 /// rows' lines, each what lies between the end-of-line codes either side
-/// of it, hold bits but no code: row `i` by `each[i]`, as [`Lines::of`]
-/// says, of no row where `each` is empty; and its bits, where it's given
-/// some, those of `bits` from its `i`th byte on, one to three of them,
-/// each with its low bit set, so that no eleven zeros come together.
+/// of it, hold bits, or a row more, but no code: row `i` by `each[i]`, as
+/// [`Lines::of`] says, of no row where `each` is empty; and its bits,
+/// where it's given some, those of `bits` from its `i`th byte on, one to
+/// three of them, each with its low bit set, so that no eleven zeros come
+/// together.
 #[derive(Clone, Copy)]
 struct Lines<'w> {
     each: &'w [u8],
@@ -1455,15 +1480,20 @@ enum Line3 {
     Swapped,
     /// The row's codes, then bits: a line longer than its row.
     Longer,
+    /// The row's codes, then the row again, coded alone, in the mixed
+    /// coding after a tag bit of 1: two rows with no code between them.
+    Twice,
 }
 
 impl Lines<'_> {
-    /// What row `i`'s line is: by its byte of `each`, kept for two in
-    /// four, its codes swapped for bits or followed by them for one each.
+    /// What row `i`'s line is: by its byte of `each`, kept for four in
+    /// eight, its codes swapped for bits for two, and followed by bits or
+    /// by the row again for one each.
     fn of(&self, i: usize) -> Line3 {
-        match self.each.get(i % self.each.len().max(1)).map(|&b| b % 4) {
-            Some(2) => Line3::Swapped,
+        match self.each.get(i % self.each.len().max(1)).map(|&b| b % 8) {
+            Some(2 | 6) => Line3::Swapped,
             Some(3) => Line3::Longer,
+            Some(7) => Line3::Twice,
             _ => Line3::Kept,
         }
     }
@@ -1612,8 +1642,15 @@ fn frame_rows(
             _ if alone(i) => row_alone(&coding, columns, put),
             _ => encoder::two_dimensional(&above, &coding, columns, &mut put.writer, &mut put.out),
         }
-        if let (Edit::Lines(lines), Line3::Longer) = (edit, line) {
-            lines.put(i, put);
+        match (edit, line) {
+            (Edit::Lines(lines), Line3::Longer) => lines.put(i, put),
+            (Edit::Lines(_), Line3::Twice) => {
+                if tagged {
+                    put.bit(true);
+                }
+                row_alone(&coding, columns, put);
+            }
+            _ => {}
         }
         core::mem::swap(&mut above, &mut coding);
         let more = i + 1 < rows || frame.after || !frame.pattern.is_empty();
@@ -1803,7 +1840,8 @@ struct Drawn3 {
 
 /// Rows framed with an end-of-line code after each, the last too, and none
 /// before the first, codes promised and no pattern, their lines departing
-/// as [`Lines`] says: under the damaged-row rule, all tolerated, a row each.
+/// as [`Lines`] says: under the damaged-row rule, all tolerated, a row
+/// each, a code between rows showing that the data's rows are lines.
 struct Lined {
     params: Params,
     data: Vec<u8>,
@@ -2174,7 +2212,7 @@ pub struct HeldGroup3 {
     /// applied: Group 3, codes promised.
     pub tolerated: Option<Tolerated>,
     /// Rows framed for one row a line, read with every damaged row
-    /// tolerated: as many rows as lines.
+    /// tolerated: a row for each line, but one that ends the data.
     pub lines: Option<LinesHeld>,
 }
 
@@ -2195,7 +2233,7 @@ pub struct Tolerated {
 /// What one row a line held, for [`group3`]'s stable test.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct LinesHeld {
-    /// The lines, as many as the rows.
+    /// The lines.
     pub lines: u32,
     /// Lines kept and coded alone, each its page row.
     pub kept: u32,
@@ -2203,6 +2241,8 @@ pub struct LinesHeld {
     pub swapped: u32,
     /// Lines longer than their rows, replaced.
     pub longer: u32,
+    /// First lines whose row stood with a row more after it.
+    pub first: u32,
 }
 
 /// Decodes Group 3 data of any kind under any parameters and caps, and
@@ -2225,10 +2265,12 @@ pub struct LinesHeld {
 /// gives with none tolerated, the whole decode the same where none is
 /// replaced; where it doesn't, the decode with none. And on rows framed
 /// with an end-of-line code after each, their lines then holding bits that
-/// are no code in place of their rows' codes or after them, every damaged
-/// row tolerated: as many rows as lines, every line kept that's coded alone
-/// its row of the page, and every line longer than such a row replaced.
-/// Panics on a broken promise.
+/// are no code in place of their rows' codes or after them, or the row
+/// again, every damaged row tolerated: a row a line, a code between rows
+/// showing that the data's rows are lines; every line kept that's coded
+/// alone its row of the page; every line after the first longer than such
+/// a row replaced; and the first line, where it's longer, replaced, or
+/// its row and a row more. Panics on a broken promise.
 pub fn group3(data: &[u8]) -> HeldGroup3 {
     let Drawn3 {
         params,
@@ -2340,54 +2382,86 @@ fn tolerated(params: &Params, none: &Read, tolerant: &Read, count: u32, what: &s
 }
 
 /// [`Lined`]'s rows read with every damaged row tolerated, held to every
-/// promise of any decode and to one row a line: as many rows as lines;
-/// every line kept that's coded alone its row of the page, and none of
-/// them replaced; and every line longer than its row coded alone replaced,
-/// but the last row stated, which is never looked past. (A line of bits in
-/// place of its row's codes can read as a row whole at the width, and a
-/// row coded against a replacement as anything.) What it held.
+/// promise of any decode and to one row a line: a code that row data
+/// follows shows that the data's rows are lines, so every line but one
+/// that ends the data is a row. So: a row for each line and one more for
+/// each row said to have no code before it ([`FaultKind::NoEndOfLine`]),
+/// which only the first line has; or, with the rows stated, as many rows
+/// as lines. Every line kept that's coded alone is its row of the page,
+/// alone in its line and not replaced. Every line after the first that's
+/// longer than its row coded alone, by bits or by the row again, is
+/// replaced, but the last row stated, which is never looked past; and the
+/// first line, where it's longer than such a row, is replaced, or is that
+/// row and a row more: the row again only where the rows stated or the
+/// data end after it. (A line of bits in place of its row's codes can
+/// read as a row whole at the width, and a row coded against a
+/// replacement as anything.) What it held.
 fn one_row_a_line(lined: &Lined) -> LinesHeld {
     let what = format!("{:?} {:02x?}, one row a line", lined.params, lined.data);
     let options = Options::DEFAULT.with_damaged_rows(u32::MAX);
     let got = promises(&lined.data, &lined.params, &options, &[0x00, 0x01]);
     let lines = lined.lines.len();
-    assert_eq!(
-        got.decoded.rows as usize, lines,
-        "{what}: {:?}",
-        got.decoded
-    );
+    let rows = got.decoded.rows as usize;
+    let of_kind = |kind: FaultKind| -> Vec<usize> {
+        (got.faults.iter())
+            .filter(|f| f.kind == kind)
+            .map(|f| f.row as usize)
+            .collect()
+    };
+    // The rows given with no code before them: none is a line's first.
+    let stood = of_kind(FaultKind::NoEndOfLine);
+    let replaced = of_kind(FaultKind::Replaced);
+    let stated = lined.params.rows.is_some();
+    let want = if stated { lines } else { lines + stood.len() };
+    assert_eq!(rows, want, "{what}: {:?}", got.decoded);
+    let firsts: Vec<usize> = (0..rows).filter(|row| !stood.contains(row)).collect();
     let stride = lined.params.stride();
-    let replaced: Vec<usize> = (got.faults.iter())
-        .filter(|f| f.kind == FaultKind::Replaced)
-        .map(|f| f.row as usize)
-        .collect();
     let mut held = LinesHeld {
         lines: lines as u32,
         ..LinesHeld::default()
     };
-    for (i, &line) in lined.lines.iter().enumerate() {
-        let row = i * stride..(i + 1) * stride;
-        let is_replaced = replaced.contains(&i);
+    // With the rows stated, the lines past them aren't read.
+    for (i, (&line, &at)) in lined.lines.iter().zip(&firsts).enumerate() {
+        let page = &lined.page[i * stride..(i + 1) * stride];
+        let given = |row: usize| &got.pixels[row * stride..(row + 1) * stride];
+        let is_replaced = replaced.contains(&at);
+        // Whether the line gave a row after its first.
+        let more = stood.contains(&(at + 1));
+        assert!(
+            i == 0 || !more,
+            "{what}: line {i}, a row with no code before it"
+        );
+        let last = lined.params.rows == Some(at as u32 + 1);
         match line {
             Line3::Kept if lined.alone[i] => {
-                assert!(!is_replaced, "{what}: line {i} kept, replaced");
-                assert!(
-                    got.pixels[row.clone()] == lined.page[row],
-                    "{what}: line {i} kept"
-                );
+                assert!(!is_replaced && !more, "{what}: line {i} kept");
+                assert!(given(at) == page, "{what}: line {i} kept");
                 held.kept += 1;
             }
             Line3::Swapped => held.swapped += u32::from(is_replaced),
-            Line3::Longer => {
-                let last = lined.params.rows == Some(i as u32 + 1);
-                let whole = lined.alone[i] && !last;
+            Line3::Longer | Line3::Twice if lined.alone[i] && i == 0 => {
                 assert!(
-                    is_replaced || !whole,
-                    "{what}: line {i} longer, not replaced"
+                    is_replaced || more || last,
+                    "{what}: the first line, one row"
                 );
+                if !is_replaced {
+                    assert!(given(at) == page, "{what}: the first line's row");
+                }
+                if more && line == Line3::Twice {
+                    // No line's end follows: the rows stated end, or the
+                    // data does.
+                    assert!(stated || lines == 1, "{what}: the row twice, both rows");
+                    assert!(!replaced.contains(&(at + 1)), "{what}: the row again");
+                    assert!(given(at + 1) == page, "{what}: the row again");
+                }
+                held.longer += u32::from(is_replaced);
+                held.first += u32::from(more);
+            }
+            Line3::Longer | Line3::Twice if lined.alone[i] => {
+                assert!(is_replaced || last, "{what}: line {i} longer, not replaced");
                 held.longer += u32::from(is_replaced);
             }
-            Line3::Kept => {}
+            Line3::Kept | Line3::Longer | Line3::Twice => {}
         }
     }
     held
@@ -2957,7 +3031,7 @@ mod group_3_tests {
     fn random_group_3_blocks_keep_every_promise_of_the_decoder() {
         const CODINGS: [&str; 3] = ["one-dimensional", "mixed", "Group 4"];
         const ENDS: [&str; 6] = ["pattern", "rows", "data", "output", "working", "fault"];
-        const RULE: [&str; 10] = [
+        const RULE: [&str; 11] = [
             "tolerated",
             "none replaced",
             "by the row before",
@@ -2968,6 +3042,7 @@ mod group_3_tests {
             "kept",
             "swapped, replaced",
             "longer, replaced",
+            "the first line, its row and more",
         ];
         let mut seed = 0x4528_21e6_38d0_1377;
         let mut ends = [[0; ENDS.len()]; 3];
@@ -3004,7 +3079,7 @@ mod group_3_tests {
                 }
             }
             if let Some(held) = lines {
-                let did = [1, held.kept, held.swapped, held.longer];
+                let did = [1, held.kept, held.swapped, held.longer, held.first];
                 for (n, did) in rule[c][6..].iter_mut().zip(did) {
                     *n += did as usize;
                 }
