@@ -64,7 +64,7 @@
 //! | [`objects`] | [`pdf_objects`] | Object values with byte spans, the object parser and writer, text string codecs. |
 //! | [`filters`] | [`pdf_filters`] | The standard stream filter decoders and the Flate encoder. |
 //! | [`crypt`] | [`pdf_crypt`] | The standard security handler: decrypting and password-encrypting files. |
-//! | [`ccitt`] | [`pdf_ccitt`] | The `no_std` CCITT fax codec: a Group 4 (ITU-T T.6) encoder of packed 1-bit rows, and the `/CCITTFaxDecode` parameters that read them back. |
+//! | [`ccitt`] | [`pdf_ccitt`] | The `no_std` CCITT fax codec: a Group 4 (ITU-T T.6) encoder and decoder of packed 1-bit rows, and the `/CCITTFaxDecode` parameters that travel with them. |
 //! | [`structure`] | [`pdf_structure`] | File structure: lazy positional reading, in-memory documents, full and incremental writers. |
 //! | [`color`] | [`pdf_color`] | Color space parsing, §7.10 functions, CIE/ICC evaluation, and resource lookup. |
 //! | `images` | `pdf_images` | *(with `images`)* Image XObject and inline image decoding, mask compositing, pixel scrubbing, Flate/JPEG re-encoding, and Group 4 encoding of 1-bit samples. |
@@ -194,7 +194,7 @@ pub use pdf_crypt;
 /// the same items.
 pub use pdf_crypt as crypt;
 
-/// `no_std` CCITT fax codec for `/CCITTFaxDecode`: a Group 4 (ITU-T T.6) encoder of packed 1-bit rows and its parameter types.
+/// `no_std` CCITT fax codec for `/CCITTFaxDecode`: a Group 4 (ITU-T T.6) encoder and decoder of packed 1-bit rows and its parameter types.
 pub use pdf_ccitt;
 /// [`pdf_ccitt`] under its shorter name: the same crate, so either path names
 /// the same items.

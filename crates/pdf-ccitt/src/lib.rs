@@ -3,16 +3,18 @@
 //! between packed rows of 1-bit pixels and coded bytes, which takes bytes
 //! and plain values and knows no object model.
 //!
-//! **It encodes Group 4**, T.6's coding of each row against the row above
-//! it: [`encode`] a page at once, [`Encoder`] rows as they come. A decoder
-//! is to follow; for decoding a PDF's fax images today, see pdf-images or
-//! pdfs, and to put a Group 4 image in a PDF, pdf-images'
-//! `encode_ccitt_g4`, which writes the image's dictionary around these
-//! bytes. Each gives back the [`Params`] that read the block back, its
-//! rows counted, so nothing is typed twice:
+//! **It encodes and decodes Group 4**, T.6's coding of each row against the
+//! row above it: [`encode`] a page at once and [`Encoder`] rows as they
+//! come; [`decode`] a block at once, [`decode_into`] into a buffer of the
+//! caller's, [`scan`] its rows counted and none made, and [`Decoder`] a row
+//! at a time. Group 3 is to follow. To read a PDF's fax images from their
+//! dictionaries, see pdf-images or pdfs, and to put a Group 4 image in a
+//! PDF, pdf-images' `encode_ccitt_g4`, which writes the image's dictionary
+//! around these bytes. The encoder gives back the [`Params`] that read the
+//! block back, its rows counted, so nothing is typed twice:
 //!
 //! ```
-//! use pdf_ccitt::{Params, Polarity, encode};
+//! use pdf_ccitt::{Options, Params, Polarity, decode, encode};
 //!
 //! // Three rows of 16 pixels, packed: one bit a pixel, the leftmost in a
 //! // byte's high bit, two bytes a row. Here a 1 bit is black.
@@ -32,6 +34,10 @@
 //! // What the image's `/DecodeParms` is to say, the rows counted.
 //! let parms = written.decode_parms();
 //! assert_eq!((parms.k, parms.columns, parms.rows, parms.black_is_1), (-1, 16, 3, true));
+//!
+//! // And back: the block decoded under the parameters the encoder gave.
+//! let decoded = decode(&coded, &written, &Options::DEFAULT).unwrap();
+//! assert_eq!(decoded, pixels);
 //! ```
 //!
 //! # Pixels
@@ -41,7 +47,7 @@
 //! ([`Params::stride`]), as a PDF image's samples are (ISO 32000-2, 7.4.6
 //! and 8.9.3). Which bit value is black is a [`Polarity`], which has no
 //! default. The bits past the width in a row's last byte aren't pixels:
-//! the encoder never reads them.
+//! the encoder never reads them, and the decoder writes them 0.
 //!
 //! # Encoding
 //!
@@ -104,6 +110,138 @@
 //! data Group 4 doesn't suit: three times on a checkerboard of single
 //! pixels, four on rows of alternate pixels between white rows.
 //!
+//! # Decoding
+//!
+//! The decoder reads T.6's coding (2.2): each row's codes against the row
+//! above it, whichever of the modes T.6 allows a writer took. Its rows are
+//! those the encoder takes, black the bit value [`Params::polarity`] says
+//! and the bits past the width 0; `/BlackIs1` is the filter's key alone
+//! ([`Polarity::BlackIs1`]). Three levels, over one loop:
+//!
+//! - [`decode`], a block at once: the rows, where every row came with no
+//!   fault, or an [`Error`] that holds what decoded and why it's not clean.
+//! - [`decode_into`], the rows appended to a buffer of the caller's, and
+//!   [`scan`], the rows counted and none made: each gives a [`Decoded`],
+//!   how many rows, how many bytes of the data it read, and why it ended
+//!   ([`End`]), the same for the same arguments.
+//! - [`Decoder`], a row at a time, each painted where the caller wants it
+//!   ([`Row::paint`]), reading no further than the row it gave.
+//!
+//! What it refuses is a [`Refused`], about the parameters and never the
+//! data, found before anything is read or allocated: no columns, a Group 3
+//! coding, and data whose bits a `u64` can't count.
+//!
+//! **Faults go to a sink.** Damage in the data is no error: each [`Fault`],
+//! its kind ([`FaultKind`]), its row and the bit its code begins at, is
+//! given as it's met to a [`Sink`] of the caller's ([`decode_into_with`],
+//! [`scan_with`], [`Decoder::with_sink`]). `()`, which the calls without
+//! `_with` are given, wants none, and the decoder then skips the work that
+//! only finds a fault or works out its place: the rows and the [`Decoded`]
+//! are the same whatever the sink. An `Option<Fault>` keeps the first and
+//! wants none after it. A `Vec<Fault>` keeps every one, and no cap bounds
+//! it: data can be made to hold a fault for each bit read, so it's for data
+//! that's trusted, or short.
+//!
+//! Seven kinds are damage a row can't be read past, and each ends a decode
+//! ([`End::Fault`]): the rows end with the last whole row before the
+//! fault, as ISO 32000-2 has the filter correct nothing and resynchronize
+//! nowhere (7.4.6), and a row partly decoded is never given. The rest
+//! leave the pixels, or where the block ends, determined: a pass code with
+//! nothing to pass, a run of no pixels, fill that isn't zeros, a missing
+//! end-of-line code or end-of-block pattern, fewer rows than stated, data
+//! after them, and a pattern not promised.
+//!
+//! ```
+//! use pdf_ccitt::{End, Fault, FaultKind, Options, Params, Polarity, decode_into_with};
+//!
+//! // The first example's block with one bit of its third row cleared: two
+//! // V(0) codes, then a V(-1), then ten zeros and a one, which are no code.
+//! let coded = [0x97, 0x67, 0x9e, 0x80, 0x08, 0x00, 0x80];
+//! let params = Params::group4(16, Polarity::BlackIs1).with_rows(3);
+//!
+//! let mut pixels = Vec::new();
+//! let mut faults: Vec<Fault> = Vec::new();
+//! let options = Options::DEFAULT;
+//! let decoded = decode_into_with(&coded, &params, &options, &mut pixels, &mut faults).unwrap();
+//!
+//! // The two rows before the fault stand; the row it's in isn't given.
+//! assert_eq!(decoded.rows, 2);
+//! assert_eq!(pixels, [0b0000_0000, 0b0000_0000, 0b0011_1100, 0b0000_1111]);
+//! let damage = Fault { kind: FaultKind::Code, row: 2, bit: 26 };
+//! assert_eq!(decoded.end, End::Fault(damage));
+//! assert_eq!(faults, [damage]);
+//! assert!(!decoded.is_complete());
+//! ```
+//!
+//! **What ends a decode.** At a row's start, where rows start on a byte
+//! ([`Align::RowStart`]), the bits to it are skipped, whatever they are
+//! (Table 11); then end-of-line codes, eleven zeros and a one (T.4,
+//! 4.1.2) with any fill zeros before them (4.1.3), are taken while they're
+//! next, whatever [`Params::end_of_line`] says, as Table 11 has a reader
+//! always take them.
+//! Two of them one after the other are the end-of-facsimile block (T.6,
+//! 2.4.1.1), which ends the data, promised or not. Fewer than 8 bits left,
+//! all zeros, are the data's end, the pad to its last byte (7.4.6). A row
+//! count stated ([`Params::rows`]) is never passed, and after its last row
+//! nothing is read but the end-of-block pattern, where it's promised and
+//! next, each of its two codes looked for in 32 bits and no further: so
+//! data may run on into bytes that aren't its own, and what a call costs
+//! follows the bits it reads, not the data's length.
+//!
+//! **Caps.** [`Limits`], in [`Options`], are the caller's, with defaults. A
+//! decode that would pass one ends before the row that would, and says so
+//! ([`End::Cap`]): a cap is never guessed past. Each bounds a hazard of
+//! valid data:
+//!
+//! - [`Limits::output`], 256 MiB of rows by default. A block codes a white
+//!   row in one bit, so 4 KiB of one bits are 32,768 rows, and at 65,535
+//!   columns that's 8 KiB of rows for each bit read. It bounds a block of
+//!   no stated height too, and past 4,294,967,295 rows [`Cap::Rows`] does.
+//!   [`decode_into`] gives the caller's buffer room no further than it
+//!   leaves.
+//! - [`Limits::working`], 16 MiB by default: the room of the decoder's
+//!   own, the two rows' changes it holds at 4 bytes a change, so 8 bytes
+//!   for each change a row may have. Nothing is reserved from the width or
+//!   the height: a block 4,294,967,295 columns wide over a few bytes holds
+//!   32 KiB.
+//! - Each bounds the room. For the moment a row's room or the caller's
+//!   buffer grows, an allocator that can't grow a block where it is holds
+//!   the old room beside the new: the decoder up to half as much again as
+//!   the working cap, and the buffer its old room beside its new, each
+//!   within the output cap.
+//! - No cap is needed for the rest: a run's make-up codes are refused the
+//!   moment their sum passes the row, before another is read, and zeros
+//!   are counted inside the data alone, to its end at most.
+//!
+//! **Rows that never decoded aren't made up.** No byte is written for a
+//! row that didn't decode. A caller who wants a whole image makes it of
+//! zeros, and paints the rows that come: those that never did are sample 0,
+//! whatever the polarity.
+//!
+//! ```
+//! use pdf_ccitt::{Decoder, End, Options, Params, Polarity};
+//!
+//! // The first example's block cut after its third byte: the last code of
+//! // its third row is gone, and the end-of-facsimile block.
+//! let coded = [0x97, 0x67, 0x9f];
+//! let params = Params::group4(16, Polarity::BlackIs1).with_rows(3);
+//!
+//! // The whole image, its three rows of zeros, each row that comes painted
+//! // in its place.
+//! let mut image = vec![0; 3 * params.stride()];
+//! let mut decoder = Decoder::new(&coded, &params, &Options::DEFAULT).unwrap();
+//! while let Some(row) = decoder.next_row() {
+//!     let at = row.index() as usize * row.stride();
+//!     row.paint(&mut image[at..at + row.stride()]).unwrap();
+//! }
+//! let decoded = decoder.finish();
+//! assert_eq!(decoded.rows, 2);
+//! assert!(matches!(decoded.end, End::Fault(_)));
+//!
+//! // The third row never came, and is the zeros it was made of.
+//! assert_eq!(image, [0b0000_0000, 0b0000_0000, 0b0011_1100, 0b0000_1111, 0, 0]);
+//! ```
+//!
 //! # Parameters
 //!
 //! Coded data doesn't say how it's to be read: not its width, its coding,
@@ -156,6 +294,7 @@ extern crate alloc;
 
 pub(crate) mod bits;
 pub(crate) mod codes;
+mod decoder;
 mod encoder;
 #[cfg(any(test, fuzzing))]
 #[doc(hidden)]
@@ -170,6 +309,10 @@ pub(crate) mod tables;
 #[cfg(test)]
 mod witnesses;
 
+pub use decoder::{
+    Cap, Decoded, Decoder, End, Error, Fault, FaultKind, Limits, Options, Refused, Row, Sink,
+    WrongLength, decode, decode_into, decode_into_with, scan, scan_with,
+};
 pub use encoder::{Encoder, Unencodable, encode};
 pub use params::{Align, Coding, DecodeParms, Params, Polarity};
 

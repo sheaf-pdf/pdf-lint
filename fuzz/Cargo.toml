@@ -35,14 +35,20 @@
 # tests run, one on new files'; `ccitt` calls `pdf_ccitt::fuzz::encoder`,
 # the Group 4 encoder on any rows the input lays out, its bytes the
 # reference coder's and read back whole by hayro-ccitt, an outside
-# decoder, and the same pushed in bands with a refused push among them, with
-# the bits past the width flipped, twice, and complemented under the other
-# polarity, which a stable unit test (`random_rows_keep_every_promise`)
-# runs with hayro-ccitt too, and `pdf_ccitt::fuzz::code_words` and
-# `pdf_ccitt::fuzz::reader`, the bit writer and reader with the code
-# tables, which two more run; `objects` calls `pdf_objects::fuzz::parse`,
-# the parser by ISO 32000-2's rules and PDFium's and the two side by side,
-# the walk of what it read's references and the writer on what it read,
+# decoder, and by the crate's own decoder, and the same pushed in bands with
+# a refused push among them, with the bits past the width flipped, twice,
+# and complemented under the other polarity, which a stable unit test
+# (`random_rows_keep_every_promise`) runs with hayro-ccitt too;
+# `pdf_ccitt::fuzz::decoder`, the decoder on any bytes, code words or framed
+# rows the input chooses, under any parameters and caps, every call held to
+# one answer and to what it promises, and
+# `pdf_ccitt::fuzz::differential`, its rows beside hayro-ccitt's on the
+# same inputs, which two more run, the second with hayro-ccitt; and
+# `pdf_ccitt::fuzz::code_words` and `pdf_ccitt::fuzz::reader`, the bit
+# writer and reader with the code tables, which two others run; `objects`
+# calls `pdf_objects::fuzz::parse`, the parser by ISO 32000-2's rules and
+# PDFium's and the two side by side, the walk of what it read's references
+# and the writer on what it read,
 # and `pdf_objects::fuzz::texts`, text strings decoded by each rules and
 # encoded and read back, which three stable unit tests
 # (`random_fragments_keep_every_promise`,
@@ -239,7 +245,7 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 # An outside Group 4 decoder, for the ccitt target, which gives it to
-# pdf-ccitt's fuzz body: the crate has it as a dev-dependency only, so its
+# pdf-ccitt's fuzz bodies: the crate has it as a dev-dependency only, so its
 # fuzz module can't name it.
 hayro-ccitt = "0.5"
 pdf-arlington = { path = "../crates/pdf-arlington" }

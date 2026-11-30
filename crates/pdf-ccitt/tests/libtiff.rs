@@ -1,20 +1,22 @@
-//! libtiff as a witness to the encoder: its `tiffcp` codes each generated
-//! page in Group 4 to the encoder's bytes, and decodes the encoder's bytes
-//! back to the page. Ignored, as `tiffcp` is an outside tool: `just
-//! test-libtiff` runs them, the `tiffcp` named in `PDF_CCITT_TIFFCP`.
+//! libtiff as a witness to the encoder and the decoder: its `tiffcp` codes
+//! each generated page in Group 4 to the encoder's bytes, and decodes the
+//! encoder's bytes back to the page; and what it codes, in one strip or in
+//! strips of 32 rows, the decoder reads back to the page. Ignored, as
+//! `tiffcp` is an outside tool: `just test-libtiff` runs them, the `tiffcp`
+//! named in `PDF_CCITT_TIFFCP`.
 //!
 //! Each page goes to `tiffcp` as a TIFF of one strip, uncompressed or in
 //! Group 4, ten tags, a 1 bit black (PhotometricInterpretation 0), the
 //! leftmost pixel in a byte's high bit (FillOrder 1). `tiffcp` is told the
-//! page's height as the rows of a strip (`-r`), without which it may cut
-//! the page into strips, and what it writes must be one strip.
+//! rows of a strip (`-r`), the page's height where it's to write one strip,
+//! without which it may cut the page into strips.
 
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use pdf_ccitt::{Params, Polarity, encode};
+use pdf_ccitt::{Fault, Options, Params, Polarity, decode_into_with, encode};
 
 // The unit tests use all of it; these, the standard pages and the wide one.
 #[allow(dead_code)]
@@ -89,10 +91,17 @@ fn tiff(page: &Page, compression: u16, strip: &[u8]) -> Vec<u8> {
     tiff
 }
 
-/// The one strip of the TIFF `tiffcp` wrote, which mustn't have more: its
-/// first directory's StripOffsets and StripByteCounts, each read from the
-/// tag or from where the tag points, in either byte order.
+/// The one strip of the TIFF `tiffcp` wrote, which mustn't have more.
 fn strip(tiff: &[u8], what: &str) -> Vec<u8> {
+    let mut strips = strips(tiff, what);
+    assert_eq!(strips.len(), 1, "{what}: {} strips", strips.len());
+    strips.pop().unwrap()
+}
+
+/// The strips of the TIFF `tiffcp` wrote, in order: its first directory's
+/// StripOffsets and StripByteCounts, each read from the tag or from where
+/// the tag points, in either byte order.
+fn strips(tiff: &[u8], what: &str) -> Vec<Vec<u8>> {
     let big = match &tiff[..4] {
         b"II*\0" => false,
         b"MM\0*" => true,
@@ -142,15 +151,21 @@ fn strip(tiff: &[u8], what: &str) -> Vec<u8> {
             .collect()
     };
     let (offsets, counts) = (values(273), values(279));
-    assert_eq!(offsets.len(), 1, "{what}: {} strips", offsets.len());
-    assert_eq!(counts.len(), 1, "{what}: {} strip lengths", counts.len());
-    let (start, len) = (offsets[0] as usize, counts[0] as usize);
-    tiff[start..start + len].to_vec()
+    assert_eq!(offsets.len(), counts.len(), "{what}: strips and lengths");
+    (offsets.iter().zip(&counts))
+        .map(|(&start, &len)| tiff[start as usize..(start + len) as usize].to_vec())
+        .collect()
 }
 
 /// `tiffcp` run on `input` with `options`, the page's height as a strip's
 /// rows: what it wrote.
 fn copied(input: &[u8], options: &[&str], page: &Page, name: &str) -> Vec<u8> {
+    copied_in_strips(input, options, page.height, name)
+}
+
+/// `tiffcp` run on `input` with `options`, `rows` the rows of a strip: what
+/// it wrote.
+fn copied_in_strips(input: &[u8], options: &[&str], rows: u32, name: &str) -> Vec<u8> {
     let folder = folder();
     let (from, to) = (
         folder.join(format!("{name}.in.tif")),
@@ -158,7 +173,7 @@ fn copied(input: &[u8], options: &[&str], page: &Page, name: &str) -> Vec<u8> {
     );
     fs::write(&from, input).unwrap();
     let _ = fs::remove_file(&to);
-    let rows = page.height.to_string();
+    let rows = rows.to_string();
     let status = Command::new(tiffcp())
         .args(options)
         .args(["-r", &rows])
@@ -222,5 +237,74 @@ fn libtiff_decodes_what_the_encoder_codes() {
             "{name}: libtiff's pixels aren't the page"
         );
         println!("{}: one strip, decoded by libtiff to the page", page.name);
+    }
+}
+
+/// A strip `tiffcp -c g4` wrote, `rows` rows of `page` from row `first`,
+/// read back by the decoder as a block of its own, its rows stated, the
+/// end-of-facsimile block after them: those rows of the page, every byte
+/// of the strip read, no fault.
+fn decodes_to_its_rows(strip: &[u8], page: &Page, first: u32, rows: u32, what: &str) {
+    let params = Params::group4(page.width, Polarity::BlackIs1).with_rows(rows);
+    let mut pixels = Vec::new();
+    let mut faults: Vec<Fault> = Vec::new();
+    let options = Options::DEFAULT;
+    let decoded = decode_into_with(strip, &params, &options, &mut pixels, &mut faults).unwrap();
+    assert_eq!(faults, [], "{what}");
+    assert!(decoded.is_complete(), "{what}: {decoded:?}");
+    assert_eq!(decoded.rows, rows, "{what}");
+    assert_eq!(decoded.read, strip.len(), "{what}: the bytes read");
+    let (from, to) = (
+        first as usize * page.stride,
+        (first + rows) as usize * page.stride,
+    );
+    assert!(
+        pixels == page.data[from..to],
+        "{what}: the decoder's rows aren't the page's"
+    );
+}
+
+/// What libtiff codes of each page in Group 4, in one strip, the decoder
+/// reads back to the page.
+#[test]
+#[ignore = "runs libtiff's tiffcp: `just test-libtiff`"]
+fn the_decoder_reads_what_libtiff_codes() {
+    for page in pages() {
+        let name = format!("{}-g4-read", page.name);
+        let uncompressed = tiff(&page, UNCOMPRESSED, &page.data);
+        let theirs = strip(&copied(&uncompressed, &["-c", "g4"], &page, &name), &name);
+        decodes_to_its_rows(&theirs, &page, 0, page.height, &name);
+        println!(
+            "{}: one strip of {} bytes, libtiff's, decoded to the page",
+            page.name,
+            theirs.len()
+        );
+    }
+}
+
+/// What libtiff codes of each page in Group 4 cut into strips of 32 rows,
+/// each strip a block of its own (the row above its first is white, and the
+/// end-of-facsimile block ends it), the decoder reads back strip by strip
+/// to the page.
+#[test]
+#[ignore = "runs libtiff's tiffcp: `just test-libtiff`"]
+fn the_decoder_reads_what_libtiff_codes_in_strips() {
+    const ROWS: u32 = 32;
+    for page in pages() {
+        let name = format!("{}-g4-strips", page.name);
+        let uncompressed = tiff(&page, UNCOMPRESSED, &page.data);
+        let copied = copied_in_strips(&uncompressed, &["-c", "g4"], ROWS, &name);
+        let strips = strips(&copied, &name);
+        assert_eq!(strips.len() as u32, page.height.div_ceil(ROWS), "{name}");
+        for (i, strip) in strips.iter().enumerate() {
+            let first = i as u32 * ROWS;
+            let rows = ROWS.min(page.height - first);
+            decodes_to_its_rows(strip, &page, first, rows, &format!("{name}, strip {i}"));
+        }
+        println!(
+            "{}: {} strips of {ROWS} rows, libtiff's, each decoded to its rows",
+            page.name,
+            strips.len()
+        );
     }
 }

@@ -5,7 +5,9 @@
 //! encoder's bytes (the `fax` crate's) on generated pages, the lengths those
 //! pages code to, the outside decoder reading the pages back, a page 70,000
 //! pixels wide among them, and T.4's worked examples of the coding (its
-//! Figures 10 to 12), as the Recommendation draws them.
+//! Figures 10 to 12), as the Recommendation draws them. To the decoder: the
+//! outside decoder's rows of each page, painted a pixel at a time, and the
+//! pixels of each page the encoder codes, read back.
 
 extern crate std;
 
@@ -17,12 +19,13 @@ use std::vec::Vec;
 use crate::bits::Writer;
 use crate::codes::{self, Code, Mode};
 use crate::encoder::two_dimensional;
+use crate::fuzz::Outside;
 use crate::line::Line;
 use crate::pages::{self, Page};
-use crate::params::{Params, Polarity};
+use crate::params::{Align, Params, Polarity};
 use crate::reference;
 use crate::tables::{BLACK_ENCODE, HORIZONTAL, PASS, RunCodes, VERTICAL, WHITE_ENCODE};
-use crate::{PDFIUM_MAX_DIMENSION, encode};
+use crate::{Fault, Options, PDFIUM_MAX_DIMENSION, decode, decode_into_with, encode};
 
 /// A run code as `(run, bits, length)`: the code word read as a binary
 /// number, and how many digits it has.
@@ -458,17 +461,18 @@ fn an_outside_decoder_reads_each_mode_code_as_its_mode() {
 }
 
 /// `data` read by hayro-ccitt, strict, as Group 4 under `params`: its
-/// rows as their changes, and the bytes read. All of `params` it reads is
-/// the columns, the rows (where stated, else to the end-of-block pattern or
-/// the end), and whether the pattern may end the data. The fuzz promise's
+/// rows as their changes, and the bytes read. Of `params` it's given the
+/// columns, the rows (where stated, else to the end-of-block pattern or the
+/// end), whether the pattern may end the data, whether end-of-line codes
+/// are promised, and whether rows start on a byte. The fuzz bodies'
 /// outside decoder in the unit tests, as the fuzz target's is there.
-pub(crate) fn decoded(data: &[u8], params: &Params) -> crate::fuzz::Decoded {
+pub(crate) fn decoded(data: &[u8], params: &Params) -> Outside {
     let settings = hayro_ccitt::DecodeSettings {
         columns: params.columns,
         rows: params.rows.unwrap_or(0),
         end_of_block: params.end_of_block,
-        end_of_line: false,
-        rows_are_byte_aligned: false,
+        end_of_line: params.end_of_line,
+        rows_are_byte_aligned: params.align == Align::RowStart,
         encoding: hayro_ccitt::EncodingMode::Group4,
         strict: true,
     };
@@ -624,6 +628,81 @@ fn a_page_70_000_wide_round_trips_through_an_outside_decoder() {
     // The first row's run starts 2 left of 32,767, the second's at 32,768.
     assert!(want[0].contains(&32_765) && want[1].contains(&32_768));
     assert!(rows == want, "the rows read back");
+    assert!(painted(&page, &rows) == page.data, "their rows painted");
+    read_back(&page, &ours, &written);
+}
+
+/// `rows`, each as its changes, painted a pixel at a time into rows of
+/// `page`'s size, black 1, the bits past the width 0.
+fn painted(page: &Page, rows: &[Vec<u32>]) -> Vec<u8> {
+    let mut pixels = vec![0; page.data.len()];
+    for (y, changes) in rows.iter().enumerate() {
+        let row = &mut pixels[y * page.stride..(y + 1) * page.stride];
+        // Black from each even change to the next, or to the row's end.
+        for pair in changes.chunks(2) {
+            let to = pair.get(1).copied().unwrap_or(page.width);
+            paint(row, pair[0] as usize, to as usize, true);
+        }
+    }
+    pixels
+}
+
+/// `coded`, the encoder's bytes of `page` under `written`, the parameters
+/// it gave back, read back by this crate's decoder: the page's pixels,
+/// every byte read and every row given, with no fault, by [`decode`] and
+/// by `decode_into_with` a sink that keeps every fault.
+fn read_back(page: &Page, coded: &[u8], written: &Params) {
+    let what = format!("{} {}x{}", page.name, page.width, page.height);
+    let decoded = decode(coded, written, &Options::DEFAULT);
+    assert!(decoded.as_ref() == Ok(&page.data), "{what}: decoded");
+    let mut pixels = Vec::new();
+    let mut faults: Vec<Fault> = Vec::new();
+    let got = decode_into_with(coded, written, &Options::DEFAULT, &mut pixels, &mut faults);
+    let got = got.unwrap();
+    assert!(pixels == page.data, "{what}: decoded into a buffer");
+    assert_eq!(faults, [], "{what}");
+    assert_eq!((got.rows, got.read), (page.height, coded.len()), "{what}");
+    assert!(got.is_complete(), "{what}: {got:?}");
+}
+
+/// The pages the encoder is held to here: a page of each kind, and the
+/// pages the benchmarks time with the wide one.
+fn every_page() -> Vec<Page> {
+    let mut every = pages_of_each_kind();
+    every.extend(pages::standard());
+    every.push(pages::wide());
+    every
+}
+
+/// Every page the encoder codes here (each kind, the standard ones, text
+/// 100,000 pixels wide; the page 70,000 wide is read back where it's made)
+/// decodes back to its pixels, every byte read, every row given, no fault.
+#[test]
+fn every_page_the_encoder_codes_decodes_back_to_its_pixels() {
+    let mut coded = Vec::new();
+    for page in every_page() {
+        coded.clear();
+        let params = Params::group4(page.width, Polarity::BlackIs1);
+        let written = encode(&page.data, &params, &mut coded).unwrap();
+        read_back(&page, &coded, &written);
+    }
+}
+
+/// On every page, hayro-ccitt's rows, strict, painted a pixel at a time,
+/// are this crate's decoder's rows: two decoders and two painters, written
+/// apart, on the same bytes.
+#[test]
+fn an_outside_decoders_rows_painted_are_the_decoders_on_every_page() {
+    let mut coded = Vec::new();
+    for page in every_page() {
+        let what = format!("{} {}x{}", page.name, page.width, page.height);
+        coded.clear();
+        let params = Params::group4(page.width, Polarity::BlackIs1);
+        let written = encode(&page.data, &params, &mut coded).unwrap();
+        let (rows, _) = decoded(&coded, &written).unwrap_or_else(|e| panic!("{what}: {e}"));
+        let ours = decode(&coded, &written, &Options::DEFAULT).unwrap();
+        assert!(painted(&page, &rows) == ours, "{what}: their rows painted");
+    }
 }
 
 /// What T.4's coding examples print below a row: a mode, and a

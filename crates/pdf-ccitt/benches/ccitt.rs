@@ -1,6 +1,6 @@
-//! pdf-ccitt's Group 4 encoder timed on pages made here, so that a change
-//! to the finder of a row's changes, the row coder or the bit writer can be
-//! judged before and after it, by `cargo bench -p pdf-ccitt`:
+//! pdf-ccitt's Group 4 encoder and decoder timed on pages made here, so
+//! that a change to either, the code tables, the bit I/O or the painter can
+//! be judged before and after it, by `cargo bench -p pdf-ccitt`:
 //!
 //! - `encode/g4`: a page a call to `encode`, into one buffer. `blank`, a
 //!   white page 2,550 by 3,300 (a letter page at 300 dpi); `text300`, text
@@ -15,21 +15,55 @@
 //! - `encode/strips`: `text300` in strips of 32 rows, as a TIFF's strips
 //!   are, each its own block from an `Encoder` of its own.
 //! - `encode/white-is-1`: `text300` complemented, a 1 bit white.
+//! - `decode/g4`: each page's coded bytes a call to `decode_into`, into one
+//!   buffer kept from call to call.
+//! - `decode/rows`: `text300` through a `Decoder`, each row painted into
+//!   its place in the caller's image by `Row::paint`.
+//! - `decode/white-is-1`: `text300` decoded to its complement, a 1 bit
+//!   white.
+//! - `decode/sink`: `text300` through `decode_into_with` a `Vec<Fault>`,
+//!   which a clean page leaves empty.
+//! - `scan/g4`: `text300`, `text600`, `halftone` and `noise` through
+//!   `scan`, the rows counted and no pixel made.
+//! - `hostile`: streams made to be slow, each read through `decode_into`
+//!   as a page is: `zero-runs`, a megabyte of horizontal pairs of two runs
+//!   of no pixels, a row that never ends; `make-up`, a megabyte of white
+//!   make-up codes of 64 after a horizontal code, one run that never ends,
+//!   in a row of 2³⁰ pixels; `ones`, a megabyte of one bits, a white row
+//!   each, under an output cap of `text300`'s bytes, which ends it there;
+//!   `zeros`, a megabyte of zero bits; and `cut`, `text300`'s coded bytes
+//!   cut in half, a row's codes cut short.
 //! - `baseline/fax`: `text300` and `text600` through the `fax` crate's
 //!   encoder, each row given as an iterator of its pixels' colors, the form
 //!   it takes.
+//! - `baseline/hayro`: each page through hayro-ccitt as pdf-images reads a
+//!   fax image today: not strict, its rows painted by pdf-images' own row
+//!   sink into one image filled with the background each call.
+//! - `baseline/hayro-strict`: `text300` and `text600` the same way, strict.
 //!
-//! Throughput is in bytes of the packed rows, so a page's cells read alike.
-//! The ratios worth reading, each within one run: `baseline/fax` over
+//! Throughput is in bytes of the packed rows, so a page's cells read alike,
+//! but for `hostile`'s, which is in the bytes of each stream: `ones` reads
+//! no further than the cap's rows, a byte for every 8 rows, so its time is
+//! the cap's.
+//!
+//! The ratios worth reading, each within one run: `baseline/hayro` over
+//! `decode/g4` on the same page, the decoder against the one pdf-images
+//! runs today, above 1 on every page but `blank`, and
+//! `baseline/hayro-strict` over it the same; `baseline/fax` over
 //! `encode/g4` on the same page, the encoder against another; `blank` over
 //! `text300` in pixels a second, a row with no change against rows of text;
 //! `wide` against `text300` a pixel, a wide row against a narrow one;
 //! `noise`, `alt` and `checker` against `text300` a changing element, as
-//! the cost follows a row's changes, not its pixels; `encode/rows` and
-//! `encode/strips` over `encode/g4/text300`, the cost of a push a row, and
-//! of a new encoder and a block's end every 32 rows; and
-//! `encode/white-is-1` over `encode/g4/text300`, the other polarity, which
-//! should cost nothing.
+//! the cost follows a row's changes, not its pixels; `scan/g4` over
+//! `decode/g4` on the same page, what painting costs, under 0.8 on text;
+//! `decode/rows`, `decode/white-is-1` and `decode/sink` over
+//! `decode/g4/text300`, a row at a time, the other polarity and a sink,
+//! each of which should cost nothing; `hostile`'s cells against
+//! `decode/g4/noise` a coded byte, no stream made to be slow much slower a
+//! byte than random pixels; `encode/rows` and `encode/strips` over
+//! `encode/g4/text300`, the cost of a push a row, and of a new encoder and
+//! a block's end every 32 rows; and `encode/white-is-1` over
+//! `encode/g4/text300`, the other polarity, which should cost nothing.
 //!
 //! Before anything is timed, each page's bytes are held to the `fax`
 //! crate's (but the wide page's, which is past the 32,767 pixels its
@@ -37,14 +71,23 @@
 //! page's rows, and, for each page made by exact arithmetic (all but the
 //! halftone, whose screen is drawn with `sin` and `cos`), to the length it
 //! codes to; the rows, the strips and the complement are held to the same
-//! bytes. Nothing is read from disk, and the pages are the same on every
-//! run. The set-up holds in any profile, so `cargo test --benches` runs
-//! it too.
+//! bytes. Each page's bytes are held to decoding back to the page, every
+//! byte read and no fault met, by `decode_into`, by a `Decoder`'s rows
+//! and, to its complement, under the other polarity; `scan` to the same
+//! `Decoded`; and hayro-ccitt's rows, painted as pdf-images paints them,
+//! to the page, strict and not. Each hostile stream is held to the end it
+//! comes to: its rows, the bytes read, and the fault or the cap that ends
+//! it. Nothing is read from disk, and the pages are the same on every run.
+//! The set-up holds in any profile, so `cargo bench -p pdf-ccitt -- --test`
+//! runs it and each cell once, and `cargo test --benches` runs it too.
 
 use std::hint::black_box;
 
 use criterion::{Criterion, Throughput};
-use pdf_ccitt::{Encoder, Params, Polarity, Unencodable, encode};
+use pdf_ccitt::{
+    Align, Cap, Decoded, Decoder, Encoder, End, Fault, FaultKind, Limits, Options, Params,
+    Polarity, Unencodable, decode_into, decode_into_with, encode, scan,
+};
 
 // The unit tests use all of it; these, the standard pages and the wide one.
 #[allow(dead_code)]
@@ -66,10 +109,30 @@ const STANDARD: [&str; 7] = [
     "blank", "text300", "text600", "halftone", "alt", "checker", "noise",
 ];
 
+/// The pages `scan/g4` counts the rows of.
+const SCANNED: [&str; 4] = ["text300", "text600", "halftone", "noise"];
+
+/// The pages `baseline/hayro-strict` reads.
+const STRICT: [&str; 2] = ["text300", "text600"];
+
+/// The bytes of each hostile stream but the cut: a megabyte.
+const HOSTILE_BYTES: usize = 1 << 20;
+
+/// The row `hostile/make-up`'s codes are in: wider than a megabyte of
+/// make-up codes of 64 sums to, and its bytes within the default output
+/// cap, so the run is read to the data's end.
+const MAKE_UP_COLUMNS: u32 = 1 << 30;
+
 /// A page's parameters: Group 4, a 1 bit black, the end-of-block pattern
 /// written.
 fn params(page: &Page) -> Params {
     Params::group4(page.width, Polarity::BlackIs1)
+}
+
+/// The parameters the encoder gives back for a page: its own, its rows
+/// counted.
+fn written(page: &Page) -> Params {
+    params(page).with_rows(page.height)
 }
 
 /// `rows`, `width` pixels each and `stride` bytes apart, coded by the
@@ -90,6 +153,20 @@ fn by_fax(rows: &[u8], width: u32, stride: usize) -> Vec<u8> {
     encoder.finish().unwrap().finish()
 }
 
+/// hayro-ccitt's settings for Group 4 data under `params`, strict or not:
+/// the alignment and the end-of-line codes as `params` say.
+fn settings(params: &Params, strict: bool) -> hayro_ccitt::DecodeSettings {
+    hayro_ccitt::DecodeSettings {
+        columns: params.columns,
+        rows: params.rows.unwrap_or(0),
+        end_of_block: params.end_of_block,
+        end_of_line: params.end_of_line,
+        rows_are_byte_aligned: params.align == Align::RowStart,
+        encoding: hayro_ccitt::EncodingMode::Group4,
+        strict,
+    }
+}
+
 /// A block's rows as hayro-ccitt reads them, each as its changes.
 struct Rows(Vec<Vec<u32>>);
 
@@ -102,17 +179,8 @@ impl hayro_ccitt::Decoder for Rows {
 /// `data` read by hayro-ccitt, strict, as Group 4 under `params`: its rows
 /// as their changes, and the bytes read.
 fn decoded(data: &[u8], params: &Params) -> Result<(Vec<Vec<u32>>, usize), String> {
-    let settings = hayro_ccitt::DecodeSettings {
-        columns: params.columns,
-        rows: params.rows.unwrap_or(0),
-        end_of_block: params.end_of_block,
-        end_of_line: false,
-        rows_are_byte_aligned: false,
-        encoding: hayro_ccitt::EncodingMode::Group4,
-        strict: true,
-    };
     let mut read = Rows(Vec::new());
-    let mut context = hayro_ccitt::DecoderContext::new(settings);
+    let mut context = hayro_ccitt::DecoderContext::new(settings(params, true));
     let used = hayro_ccitt::decode(data, &mut read, &mut context).map_err(|e| e.to_string())?;
     Ok((read.0, used))
 }
@@ -141,16 +209,16 @@ fn changes(page: &Page) -> Vec<Vec<u32>> {
 fn held(page: &Page) -> Vec<u8> {
     let name = &page.name;
     let mut out = Vec::new();
-    let written = encode(&page.data, &params(page), &mut out);
-    let written = written.unwrap_or_else(|e| panic!("{name}: {e}"));
-    assert_eq!(written.rows, Some(page.height), "{name}: the rows");
+    let given = encode(&page.data, &params(page), &mut out);
+    let given = given.unwrap_or_else(|e| panic!("{name}: {e}"));
+    assert_eq!(given, written(page), "{name}: the parameters given back");
     if page.width <= FAX_WIDEST {
         let theirs = by_fax(&page.data, page.width, page.stride);
         assert!(out == theirs, "{name}: fax's bytes");
     } else {
         assert!(page.coded.is_some(), "{name}: neither fax nor a length");
     }
-    let (rows, read) = decoded(&out, &written).unwrap_or_else(|e| panic!("{name}: {e}"));
+    let (rows, read) = decoded(&out, &given).unwrap_or_else(|e| panic!("{name}: {e}"));
     assert_eq!(read, out.len(), "{name}: the bytes read");
     assert!(rows == changes(page), "{name}: the rows read back");
     if let Some(coded) = page.coded {
@@ -159,7 +227,8 @@ fn held(page: &Page) -> Vec<u8> {
     out
 }
 
-/// `routine` timed as `id` in `group`, in `bytes` of packed rows.
+/// `routine` timed as `id` in `group`, in `bytes` of packed rows, or of
+/// coded data for `hostile`.
 fn time<O>(c: &mut Criterion, group: &str, id: &str, bytes: usize, mut routine: impl FnMut() -> O) {
     let mut group = c.benchmark_group(group);
     group.throughput(Throughput::Bytes(bytes as u64));
@@ -250,8 +319,471 @@ fn g4_group(c: &mut Criterion, pages: &[(&str, Page, Vec<u8>)]) {
     }
 }
 
+/// `coded` decoded under `params` into `out` by `decode_into`, `out`
+/// cleared first.
+fn into(coded: &[u8], params: &Params, out: &mut Vec<u8>) -> Decoded {
+    out.clear();
+    decode_into(coded, params, &Options::DEFAULT, out).expect("Group 4")
+}
+
+/// `coded` decoded under `params` by a `Decoder`, each row painted into its
+/// place in `image`, which is a row's bytes for each row.
+fn by_rows_painted(coded: &[u8], params: &Params, image: &mut [u8]) -> Decoded {
+    let stride = params.stride();
+    let mut decoder = Decoder::new(coded, params, &Options::DEFAULT).expect("Group 4");
+    while let Some(row) = decoder.next_row() {
+        let at = row.index() as usize * stride;
+        row.paint(&mut image[at..at + stride])
+            .expect("a row's bytes");
+    }
+    decoder.finish()
+}
+
+/// What a page's coded bytes decode to: every row, every byte read, at the
+/// end-of-block pattern.
+fn whole(page: &Page, coded: &[u8]) -> (u32, usize, End) {
+    (page.height, coded.len(), End::EndOfBlock)
+}
+
+/// The rows, the bytes read and the end of `decoded`, for its comparison
+/// with what it should be.
+fn came_to(decoded: &Decoded) -> (u32, usize, End) {
+    (decoded.rows, decoded.read, decoded.end)
+}
+
+/// `page`'s pixels complemented within its width, the bits past it 0: what
+/// its coded bytes decode to under the other polarity.
+fn complemented(page: &Page) -> Vec<u8> {
+    let pad = page.stride * 8 - page.width as usize;
+    let mut rows: Vec<u8> = page.data.iter().map(|b| !b).collect();
+    for row in rows.chunks_mut(page.stride) {
+        row[page.stride - 1] &= 0xff << pad;
+    }
+    rows
+}
+
+/// `page`'s coded bytes held to decoding back to the page, whole, with no
+/// fault: by `decode_into`, with no sink and through a collecting one, by a
+/// `Decoder`'s rows painted over an image of other bytes, and, under the
+/// other polarity, to its complement; and `scan` to the same `Decoded`.
+fn decode_held(page: &Page, coded: &[u8]) {
+    let name = &page.name;
+    let params = written(page);
+    let mut out = Vec::new();
+    let mut faults: Vec<Fault> = Vec::new();
+    let decoded = decode_into_with(coded, &params, &Options::DEFAULT, &mut out, &mut faults);
+    let decoded = decoded.expect("Group 4");
+    assert_eq!(came_to(&decoded), whole(page, coded), "{name}: decode_into");
+    assert!(decoded.is_complete(), "{name}: complete");
+    assert_eq!(faults, [], "{name}: the faults");
+    assert!(out == page.data, "{name}: decode_into's rows");
+    let alone = into(coded, &params, &mut out);
+    assert_eq!(alone, decoded, "{name}: with no sink");
+    assert!(out == page.data, "{name}: decode_into's rows with no sink");
+
+    let mut image = vec![0xa5; page.data.len()];
+    let by_decoder = by_rows_painted(coded, &params, &mut image);
+    assert_eq!(by_decoder, decoded, "{name}: a Decoder");
+    assert!(image == page.data, "{name}: a Decoder's rows");
+
+    let scanned = scan(coded, &params, &Options::DEFAULT);
+    assert_eq!(scanned, Ok(decoded), "{name}: scan");
+
+    let white_is_1 = params.with_polarity(Polarity::WhiteIs1);
+    let other = into(coded, &white_is_1, &mut out);
+    assert_eq!(other, decoded, "{name}: white-is-1");
+    assert!(out == complemented(page), "{name}: white-is-1's rows");
+}
+
+/// pdf-images' row sink for hayro-ccitt, as its CCITT adapter has it: each
+/// row's black runs painted by `set_bit_run` into its place in an image
+/// filled with the background first, its last byte's pad bits cleared, and
+/// rows past the image's height dropped.
+struct PackedRowSink {
+    width: u32,
+    height: u32,
+    stride: usize,
+    black_is_1: bool,
+    last_byte_mask: u8,
+    rows_pushed: u32,
+    data: Vec<u8>,
+}
+
+impl hayro_ccitt::Decoder for PackedRowSink {
+    fn push_row(&mut self, changes: &[u32]) {
+        if self.rows_pushed >= self.height {
+            return;
+        }
+        let y = self.rows_pushed as usize;
+        self.rows_pushed += 1;
+        let row = &mut self.data[y * self.stride..(y + 1) * self.stride];
+
+        // `changes` alternates white -> black at even indices and black -> white at odd indices.
+        let mut idx = 0;
+        while idx < changes.len() {
+            let start = changes[idx].min(self.width);
+            let end = changes
+                .get(idx + 1)
+                .copied()
+                .unwrap_or(self.width)
+                .min(self.width);
+            if start < end {
+                set_bit_run(row, start as usize, end as usize, self.black_is_1);
+            }
+            idx += 2;
+        }
+        if let Some(last) = row.last_mut() {
+            *last &= self.last_byte_mask;
+        }
+    }
+}
+
+fn set_bit_run(row: &mut [u8], start: usize, end: usize, bit_one: bool) {
+    let first_byte = start >> 3;
+    let last_byte = (end - 1) >> 3;
+    let start_mask = 0xFF_u8 >> (start & 7);
+    let end_shift = 8 - ((end - 1) & 7) - 1;
+    let end_mask = !((1_u8 << end_shift) - 1);
+
+    if first_byte == last_byte {
+        let mask = start_mask & end_mask;
+        if bit_one {
+            row[first_byte] |= mask;
+        } else {
+            row[first_byte] &= !mask;
+        }
+        return;
+    }
+
+    if bit_one {
+        row[first_byte] |= start_mask;
+        row[first_byte + 1..last_byte].fill(0xFF);
+        row[last_byte] |= end_mask;
+    } else {
+        row[first_byte] &= !start_mask;
+        row[first_byte + 1..last_byte].fill(0x00);
+        row[last_byte] &= !end_mask;
+    }
+}
+
+impl PackedRowSink {
+    /// The sink for `page`'s image, under `params`' polarity, as pdf-images
+    /// makes it.
+    fn of(page: &Page, params: &Params) -> PackedRowSink {
+        let tail_bits = (page.width & 7) as u8;
+        let last_byte_mask = if tail_bits == 0 {
+            0xFF_u8
+        } else {
+            !((1_u8 << (8 - tail_bits)) - 1)
+        };
+        PackedRowSink {
+            width: page.width,
+            height: page.height,
+            stride: page.stride,
+            black_is_1: params.polarity.black_is_1(),
+            last_byte_mask,
+            rows_pushed: 0,
+            data: vec![0; page.data.len()],
+        }
+    }
+
+    /// `coded` read by hayro-ccitt under `params`, strict or not, into the
+    /// image, filled with the background first and each row's pad bits
+    /// cleared, as pdf-images does each call: the bytes read.
+    fn read(&mut self, coded: &[u8], params: &Params, strict: bool) -> usize {
+        let default_byte = if self.black_is_1 { 0x00_u8 } else { 0xFF_u8 };
+        self.data.fill(default_byte);
+        if self.width & 7 != 0 {
+            for r in 0..(self.height as usize) {
+                self.data[(r + 1) * self.stride - 1] &= self.last_byte_mask;
+            }
+        }
+        self.rows_pushed = 0;
+        let mut context = hayro_ccitt::DecoderContext::new(settings(params, strict));
+        hayro_ccitt::decode(coded, self, &mut context).expect("hayro-ccitt reads the page")
+    }
+}
+
+/// hayro-ccitt's rows of `page`, painted as pdf-images paints them, held to
+/// the page, strict and not, every byte read.
+fn baseline_held(page: &Page, coded: &[u8]) {
+    let name = &page.name;
+    let params = written(page);
+    let mut sink = PackedRowSink::of(page, &params);
+    for strict in [false, true] {
+        let read = sink.read(coded, &params, strict);
+        assert_eq!(
+            read,
+            coded.len(),
+            "{name}: hayro-ccitt's bytes read, strict {strict}"
+        );
+        assert_eq!(sink.rows_pushed, page.height, "{name}: hayro-ccitt's rows");
+        assert!(
+            sink.data == page.data,
+            "{name}: hayro-ccitt's rows, strict {strict}"
+        );
+    }
+}
+
+/// `decode/g4`, and `decode/rows`, `decode/white-is-1` and `decode/sink` on
+/// `text300`: each page decoded a call, into one buffer.
+fn decode_group(c: &mut Criterion, pages: &[(&str, Page, Vec<u8>)]) {
+    for (name, page, coded) in pages {
+        let params = written(page);
+        let mut out = Vec::with_capacity(page.data.len());
+        time(c, "decode", &format!("g4/{name}"), page.data.len(), || {
+            into(black_box(coded), &params, &mut out)
+        });
+    }
+    let (page, coded) = named(pages, "text300");
+    let params = written(page);
+    let bytes = page.data.len();
+    let mut image = vec![0; bytes];
+    time(c, "decode", "rows/text300", bytes, || {
+        by_rows_painted(black_box(coded), &params, &mut image)
+    });
+    let white_is_1 = params.with_polarity(Polarity::WhiteIs1);
+    let mut out = Vec::with_capacity(bytes);
+    time(c, "decode", "white-is-1/text300", bytes, || {
+        into(black_box(coded), &white_is_1, &mut out)
+    });
+    let mut faults: Vec<Fault> = Vec::new();
+    time(c, "decode", "sink/text300", bytes, || {
+        out.clear();
+        faults.clear();
+        decode_into_with(
+            black_box(coded),
+            &params,
+            &Options::DEFAULT,
+            &mut out,
+            &mut faults,
+        )
+    });
+}
+
+/// `scan/g4`: the pages `SCANNED` names, their rows counted a call.
+fn scan_group(c: &mut Criterion, pages: &[(&str, Page, Vec<u8>)]) {
+    for name in SCANNED {
+        let (page, coded) = named(pages, name);
+        let params = written(page);
+        time(c, "scan", &format!("g4/{name}"), page.data.len(), || {
+            scan(black_box(coded), &params, &Options::DEFAULT)
+        });
+    }
+}
+
+/// Code words written high bit first, as the coded data holds them.
+#[derive(Default)]
+struct Bits {
+    bytes: Vec<u8>,
+    bits: u64,
+}
+
+impl Bits {
+    /// The `len` low bits of `word`, the highest first.
+    fn put(&mut self, word: u32, len: u32) {
+        for i in (0..len).rev() {
+            if self.bits.is_multiple_of(8) {
+                self.bytes.push(0);
+            }
+            if word >> i & 1 == 1 {
+                *self.bytes.last_mut().unwrap() |= 0x80 >> (self.bits % 8);
+            }
+            self.bits += 1;
+        }
+    }
+
+    /// `words` written again and again for as long as they fit in `bytes`
+    /// bytes, then zero bits to them: the bytes, and how many times the
+    /// words were written.
+    fn fill(mut self, words: &[(u32, u32)], bytes: usize) -> (Vec<u8>, u64) {
+        let bits: u32 = words.iter().map(|&(_, len)| len).sum();
+        let mut times = 0;
+        while self.bits + u64::from(bits) <= bytes as u64 * 8 {
+            for &(word, len) in words {
+                self.put(word, len);
+            }
+            times += 1;
+        }
+        self.bytes.resize(bytes, 0);
+        (self.bytes, times)
+    }
+}
+
+/// The horizontal mode's code (T.6, Table 1).
+const HORIZONTAL: (u32, u32) = (0b001, 3);
+/// White's terminating code for a run of no pixels (T.6, Table 2).
+const WHITE_0: (u32, u32) = (0b0011_0101, 8);
+/// Black's terminating code for a run of no pixels (T.6, Table 2).
+const BLACK_0: (u32, u32) = (0b00_0011_0111, 10);
+/// White's make-up code for a run of 64 (T.6, Table 3).
+const WHITE_64: (u32, u32) = (0b1_1011, 5);
+
+/// A hostile stream: its bytes, the parameters and caps it's read under,
+/// what reading it comes to, and the faults a collecting sink is given, in
+/// order, each kind with how many of it come one after another.
+struct Hostile {
+    name: &'static str,
+    data: Vec<u8>,
+    params: Params,
+    options: Options,
+    end: (u32, usize, End),
+    faults: Vec<(FaultKind, u64)>,
+}
+
+/// The data's end inside a row, in row `row` of `data`, ending the decode
+/// with every byte read.
+fn cut_short(row: u32, data: &[u8]) -> (u32, usize, End) {
+    let truncated = Fault {
+        kind: FaultKind::Truncated,
+        row,
+        bit: data.len() as u64 * 8,
+    };
+    (row, data.len(), End::Fault(truncated))
+}
+
+/// The hostile streams, at `text300`'s width but for the make-up codes',
+/// with no row count stated but the cut's.
+fn hostile(text: &Page, coded: &[u8]) -> Vec<Hostile> {
+    let width = Params::group4(text.width, Polarity::BlackIs1);
+
+    // At a row's start a white run of none is the row starting black, and
+    // the black run of none after it cancels that, a run of no pixels where
+    // none belongs: the row is at its start again. The row never ends.
+    let pair = [HORIZONTAL, WHITE_0, BLACK_0];
+    let (zero_runs, pairs) = Bits::default().fill(&pair, HOSTILE_BYTES);
+    let zero_runs = Hostile {
+        name: "zero-runs",
+        end: cut_short(0, &zero_runs),
+        data: zero_runs,
+        params: width,
+        options: Options::DEFAULT,
+        faults: vec![(FaultKind::ZeroRun, pairs), (FaultKind::Truncated, 1)],
+    };
+
+    // One white run of make-up codes, summed to the data's end, never past
+    // the row.
+    let mut make_up = Bits::default();
+    make_up.put(HORIZONTAL.0, HORIZONTAL.1);
+    let (make_up, codes) = make_up.fill(&[WHITE_64], HOSTILE_BYTES);
+    assert!(
+        codes * 64 < u64::from(MAKE_UP_COLUMNS),
+        "make-up: the run passes the row"
+    );
+    let make_up = Hostile {
+        name: "make-up",
+        end: cut_short(0, &make_up),
+        data: make_up,
+        params: Params::group4(MAKE_UP_COLUMNS, Polarity::BlackIs1),
+        options: Options::DEFAULT,
+        faults: vec![(FaultKind::Truncated, 1)],
+    };
+
+    // Each one bit a V(0) under a white row, so a white row of its own,
+    // until the rows come to the cap.
+    let ones = vec![0xff; HOSTILE_BYTES];
+    let ones = Hostile {
+        name: "ones",
+        end: (
+            text.height,
+            (text.height as usize).div_ceil(8),
+            End::Cap(Cap::Output),
+        ),
+        data: ones,
+        params: width,
+        options: Options::new(Limits::DEFAULT.with_output(text.data.len())),
+        faults: vec![],
+    };
+
+    // Zeros where a row's first code begins, to the data's end.
+    let zeros = vec![0; HOSTILE_BYTES];
+    let zeros = Hostile {
+        name: "zeros",
+        end: cut_short(0, &zeros),
+        data: zeros,
+        params: width,
+        options: Options::DEFAULT,
+        faults: vec![(FaultKind::Truncated, 1)],
+    };
+
+    // The page's bytes cut in half: the rows before the cut, then its row
+    // cut short. Which row that is, the decode says, and the set-up holds
+    // those rows to the page's.
+    let cut = coded[..coded.len() / 2].to_vec();
+    let rows = scan(&cut, &written(text), &Options::DEFAULT)
+        .expect("Group 4")
+        .rows;
+    assert!(0 < rows && rows < text.height, "cut: {rows} rows");
+    let cut = Hostile {
+        name: "cut",
+        end: cut_short(rows, &cut),
+        data: cut,
+        params: written(text),
+        options: Options::DEFAULT,
+        faults: vec![(FaultKind::Truncated, 1)],
+    };
+    vec![zero_runs, make_up, ones, zeros, cut]
+}
+
+/// Each hostile stream held to the end it comes to, by `decode_into` with
+/// no sink and with a collecting one, and to its faults; its rows, for
+/// those that give any, to `text`'s first rows.
+fn hostile_held(streams: &[Hostile], text: &Page) {
+    for stream in streams {
+        let name = stream.name;
+        let mut out = Vec::new();
+        let mut faults: Vec<Fault> = Vec::new();
+        let decoded = decode_into_with(
+            &stream.data,
+            &stream.params,
+            &stream.options,
+            &mut out,
+            &mut faults,
+        );
+        let decoded = decoded.expect("Group 4");
+        assert_eq!(came_to(&decoded), stream.end, "{name}");
+        let mut kinds: Vec<(FaultKind, u64)> = Vec::new();
+        for fault in &faults {
+            match kinds.last_mut() {
+                Some((kind, count)) if *kind == fault.kind => *count += 1,
+                _ => kinds.push((fault.kind, 1)),
+            }
+        }
+        assert_eq!(kinds, stream.faults, "{name}: the faults");
+        let rows = decoded.rows as usize * stream.params.stride();
+        if name == "ones" {
+            assert_eq!(out.len(), text.data.len(), "{name}: the rows' bytes");
+            assert!(out.iter().all(|&b| b == 0), "{name}: white rows");
+        } else {
+            assert!(out == text.data[..rows], "{name}: the rows before the end");
+        }
+        out.clear();
+        let alone = decode_into(&stream.data, &stream.params, &stream.options, &mut out);
+        assert_eq!(alone, Ok(decoded), "{name}: with no sink");
+    }
+}
+
+/// `hostile`: each stream read a call by `decode_into`, into one buffer, in
+/// its bytes.
+fn hostile_group(c: &mut Criterion, streams: &[Hostile]) {
+    for stream in streams {
+        let mut out = Vec::new();
+        time(c, "hostile", stream.name, stream.data.len(), || {
+            out.clear();
+            decode_into(
+                black_box(&stream.data),
+                &stream.params,
+                &stream.options,
+                &mut out,
+            )
+        });
+    }
+}
+
 /// `baseline/fax`: the text pages through the `fax` crate's encoder, whose
-/// bytes the set-up held the encoder's to.
+/// bytes the set-up held the encoder's to; `baseline/hayro`, each page
+/// through hayro-ccitt as pdf-images reads it, and `baseline/hayro-strict`,
+/// the text pages the same, strict.
 fn baseline_group(c: &mut Criterion, pages: &[(&str, Page, Vec<u8>)]) {
     for name in ["text300", "text600"] {
         let (page, _) = named(pages, name);
@@ -261,6 +793,29 @@ fn baseline_group(c: &mut Criterion, pages: &[(&str, Page, Vec<u8>)]) {
             &format!("fax/{name}"),
             page.data.len(),
             || by_fax(black_box(&page.data), page.width, page.stride),
+        );
+    }
+    for (name, page, coded) in pages {
+        let params = written(page);
+        let mut sink = PackedRowSink::of(page, &params);
+        time(
+            c,
+            "baseline",
+            &format!("hayro/{name}"),
+            page.data.len(),
+            || sink.read(black_box(coded), &params, false),
+        );
+    }
+    for name in STRICT {
+        let (page, coded) = named(pages, name);
+        let params = written(page);
+        let mut sink = PackedRowSink::of(page, &params);
+        time(
+            c,
+            "baseline",
+            &format!("hayro-strict/{name}"),
+            page.data.len(),
+            || sink.read(black_box(coded), &params, true),
         );
     }
 }
@@ -282,9 +837,18 @@ fn main() {
     assert_eq!(known.count(), 7, "the pages whose lengths are known");
     let (text, coded) = named(&pages, "text300");
     let complement = ways_held(text, coded);
+    for (_, page, coded) in &pages {
+        decode_held(page, coded);
+        baseline_held(page, coded);
+    }
+    let streams = hostile(text, coded);
+    hostile_held(&streams, text);
 
     g4_group(&mut criterion, &pages);
     ways_group(&mut criterion, text, coded, &complement);
+    decode_group(&mut criterion, &pages);
+    scan_group(&mut criterion, &pages);
+    hostile_group(&mut criterion, &streams);
     baseline_group(&mut criterion, &pages);
     criterion.final_summary();
 }

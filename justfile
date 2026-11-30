@@ -282,9 +282,11 @@ test-qpdf: _qpdf
     PDF_LINT_QPDF="$PWD/target/qpdf-12.4.2/bin/qpdf" cargo test --locked -p pdf-linearize --test qpdf -- --ignored
     PDF_LINT_QPDF="$PWD/target/qpdf-12.4.2/bin/qpdf" cargo test --locked -p pdf-linearize-lopdf --test qpdf -- --ignored
 
-# libtiff, a witness to pdf-ccitt's Group 4 encoder: its tiffcp codes the
-# tests' generated pages to the encoder's bytes and decodes the encoder's
-# bytes back to the pages, in the tests `just test` leaves out as ignored.
+# libtiff, a witness to pdf-ccitt's Group 4 encoder and decoder: its tiffcp
+# codes the tests' generated pages to the encoder's bytes and decodes the
+# encoder's bytes back to the pages, and what it codes, in one strip and in
+# strips of 32 rows, the decoder reads back to the pages, in the tests
+# `just test` leaves out as ignored.
 # The tiffcp installed (libtiff's tools), or the one PDF_CCITT_TIFFCP names;
 # its version is said, not pinned, as T.6 leaves an encoder no choice of
 # bytes. Not in `ci`: CI's machines don't carry it.
@@ -963,8 +965,9 @@ msrv: tokenizer-msrv filters-msrv crypt-msrv ccitt-msrv objects-msrv structure-m
 # tokenizer, by ISO 32000-2's rules and PDFium's; `filters`, the filters,
 # decoding and encoding; `crypt`, pdf-crypt's security handler, new files'
 # dictionaries and a password's forms; `ccitt`, pdf-ccitt's Group 4
-# encoder on any rows, read back by an outside decoder, and its bit writer
-# and reader; `objects`, pdf-objects' parser, by
+# encoder on any rows, read back by an outside decoder and its own, its
+# decoder on any bytes under any parameters and caps and beside the outside
+# decoder, and its bit writer and reader; `objects`, pdf-objects' parser, by
 # ISO 32000-2's rules and PDFium's, its writer on what it read, and text
 # strings; `structure`, pdf-structure's reader; `write`, pdf-structure's writer, on
 # what its reader read; `content`, pdf-content-streams' tokens, operations,
