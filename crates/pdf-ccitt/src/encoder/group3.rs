@@ -92,6 +92,11 @@ impl Encoder {
     /// where the data has codes; its tag bit, in the mixed coding, 1 where
     /// it's coded alone by the cadence; its data; and the pad to the byte,
     /// where rows start on one.
+    ///
+    /// Out of line, so that the push it's called from compiles Group 4's
+    /// loop as it would with no Group 3 row beside it: inlined there, it
+    /// made Group 4's rows slower.
+    #[inline(never)]
     pub(super) fn code_group3(&mut self, framing: Framing, row: &[u8], out: &mut Vec<u8>) {
         let Params {
             columns, polarity, ..
