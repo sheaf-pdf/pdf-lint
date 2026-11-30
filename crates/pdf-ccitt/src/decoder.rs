@@ -14,6 +14,10 @@ use crate::line::{self, Line};
 use crate::params::{Align, Coding, Params, Polarity};
 
 mod row;
+// Only the tests call the one-dimensional row decoder yet: the Group 3
+// framing, which is built over it, takes this allowance off.
+#[cfg_attr(not(test), allow(dead_code))]
+mod runs;
 
 use row::Stop;
 

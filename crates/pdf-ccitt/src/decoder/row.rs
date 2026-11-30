@@ -206,7 +206,7 @@ pub(super) fn two_dimensional<S: Sink + ?Sized>(
 /// Whether a0 is still before the row's first pixel: on 0, with no change
 /// decoded, or every one cancelled.
 #[inline]
-fn at_start(a0: u32, coding: &Line) -> bool {
+pub(super) fn at_start(a0: u32, coding: &Line) -> bool {
     a0 == 0 && coding.last().is_none()
 }
 
@@ -215,7 +215,7 @@ fn at_start(a0: u32, coding: &Line) -> bool {
 /// pass, or at the row's start), so that the line stays strictly ascending.
 /// False where it's put and the line is full.
 #[inline]
-fn on_a0(coding: &mut Line, a0: u32, most: usize) -> bool {
+pub(super) fn on_a0(coding: &mut Line, a0: u32, most: usize) -> bool {
     if coding.last() == Some(a0) {
         coding.pop();
         true
@@ -226,7 +226,7 @@ fn on_a0(coding: &mut Line, a0: u32, most: usize) -> bool {
 
 /// The bits of a run of no pixels of a color: its terminating code alone.
 #[inline]
-fn zero(white: bool) -> u32 {
+pub(super) fn zero(white: bool) -> u32 {
     let codes = if white { &WHITE_ENCODE } else { &BLACK_ENCODE };
     codes.terminating[0].len.into()
 }
@@ -236,7 +236,7 @@ fn zero(white: bool) -> u32 {
 /// `left`, at the code that passes it ([`FaultKind::Overrun`]), before
 /// another is read.
 #[inline]
-fn run(reader: &mut Reader<'_>, white: bool, left: u32, row: u32) -> Result<u32, Stop> {
+pub(super) fn run(reader: &mut Reader<'_>, white: bool, left: u32, row: u32) -> Result<u32, Stop> {
     let mut sum = 0u64;
     loop {
         reader.step();
@@ -280,7 +280,7 @@ fn ends(reader: &Reader<'_>, kind: FaultKind, row: u32, back: u32) -> Stop {
 /// bit past the data's end was taken, as for a fault.
 #[cold]
 #[inline(never)]
-fn full(reader: &Reader<'_>, row: u32) -> Stop {
+pub(super) fn full(reader: &Reader<'_>, row: u32) -> Stop {
     if reader.past_end() {
         Stop::Fault(truncated(reader, row))
     } else {
@@ -295,7 +295,7 @@ fn full(reader: &Reader<'_>, row: u32) -> Stop {
 /// given and the row ends, `Truncated`, as it would at its end.
 #[cold]
 #[inline(never)]
-fn said<S: Sink + ?Sized>(
+pub(super) fn said<S: Sink + ?Sized>(
     reader: &Reader<'_>,
     sink: &mut S,
     kind: FaultKind,
@@ -313,7 +313,7 @@ fn said<S: Sink + ?Sized>(
 }
 
 /// The data's end inside a row.
-fn truncated(reader: &Reader<'_>, row: u32) -> Fault {
+pub(super) fn truncated(reader: &Reader<'_>, row: u32) -> Fault {
     Fault {
         kind: FaultKind::Truncated,
         row,

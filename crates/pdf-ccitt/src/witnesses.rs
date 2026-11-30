@@ -22,7 +22,7 @@ use crate::encoder::two_dimensional;
 use crate::fuzz::Outside;
 use crate::line::Line;
 use crate::pages::{self, Page};
-use crate::params::{Align, Params, Polarity};
+use crate::params::{Align, Coding, Params, Polarity};
 use crate::reference;
 use crate::tables::{BLACK_ENCODE, HORIZONTAL, PASS, RunCodes, VERTICAL, WHITE_ENCODE};
 use crate::{Fault, Options, PDFIUM_MAX_DIMENSION, decode, decode_into_with, encode};
@@ -460,20 +460,26 @@ fn an_outside_decoder_reads_each_mode_code_as_its_mode() {
     assert_eq!(rows, [vec![8, 12], vec![14, 15]], "P");
 }
 
-/// `data` read by hayro-ccitt, strict, as Group 4 under `params`: its
-/// rows as their changes, and the bytes read. Of `params` it's given the
-/// columns, the rows (where stated, else to the end-of-block pattern or the
-/// end), whether the pattern may end the data, whether end-of-line codes
-/// are promised, and whether rows start on a byte. The fuzz bodies'
-/// outside decoder in the unit tests, as the fuzz target's is there.
+/// `data` read by hayro-ccitt, strict, under `params`: its rows as their
+/// changes, and the bytes read. Of `params` it's given the coding (Group 4,
+/// or Group 3 one-dimensional or mixed), the columns, the rows (where
+/// stated, else to the end-of-block pattern or the end), whether the
+/// pattern may end the data, whether end-of-line codes are promised, and
+/// whether rows start on a byte. The fuzz bodies' outside decoder in the
+/// unit tests, as the fuzz target's is there.
 pub(crate) fn decoded(data: &[u8], params: &Params) -> Outside {
+    let encoding = match params.coding {
+        Coding::Group4 => hayro_ccitt::EncodingMode::Group4,
+        Coding::Group3 => hayro_ccitt::EncodingMode::Group3_1D,
+        Coding::Group3Mixed { .. } => hayro_ccitt::EncodingMode::Group3_2D,
+    };
     let settings = hayro_ccitt::DecodeSettings {
         columns: params.columns,
         rows: params.rows.unwrap_or(0),
         end_of_block: params.end_of_block,
         end_of_line: params.end_of_line,
         rows_are_byte_aligned: params.align == Align::RowStart,
-        encoding: hayro_ccitt::EncodingMode::Group4,
+        encoding,
         strict: true,
     };
     let mut read = Rows(Vec::new());
