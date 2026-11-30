@@ -1,7 +1,9 @@
 //! Once it's made, the encoder allocates nothing for a row of up to 4,092
-//! changes, given an output buffer with room: what it holds is two rows'
-//! changes, each made with room for that many. A row with more grows them,
-//! to no more than a change for each of a row's pixels. The decoder too
+//! changes, given an output buffer with room, in Group 4 and in each
+//! framing it writes in Group 3: what it holds is two rows' changes, each
+//! made with room for that many. A row with more grows them, to no more
+//! than a change for each of a row's pixels; in Group 3's one-dimensional
+//! coding it grows one, the other left as it was made. The decoder too
 //! allocates nothing once it's made for rows of up to 4,092 changes, given
 //! a buffer with room, and none at all to count rows, in Group 4 and in
 //! Group 3's two codings, damaged rows replaced among them, but a third
@@ -15,8 +17,8 @@
 
 use allocation_counter::measure;
 use pdf_ccitt::{
-    Cap, Coding, Decoder, Encoder, End, Limits, Options, Params, Polarity, decode_into, encode,
-    scan,
+    Align, Cap, Coding, Decoder, Encoder, End, Limits, Options, Params, Polarity, decode_into,
+    encode, scan,
 };
 
 /// Bytes of no pattern, from `seed`.
@@ -121,6 +123,105 @@ fn rows_that_change_at_every_pixel_take_64_bytes_for_each_of_theirs() {
         assert!(a_row <= 32 * stride as u64 + 16, "{columns}");
         let written = kept.unwrap().finish(&mut out).unwrap();
         assert_eq!(written.rows, Some(3));
+    }
+}
+
+/// The twelve framings the encoder writes in Group 3, `columns` wide, the
+/// mixed coding's by a cadence of 4: in the one-dimensional coding rows one
+/// after another, each on a byte, each after an end-of-line code, and each
+/// after a code that ends on a byte; in the mixed coding the last two; each
+/// without the return to control and with it.
+fn group3_framings(columns: u32) -> Vec<Params> {
+    let mut all = Vec::new();
+    for coding in [Coding::Group3, Coding::Group3Mixed { k: 4 }] {
+        for (codes, align) in [
+            (false, Align::Unaligned),
+            (false, Align::RowStart),
+            (true, Align::Unaligned),
+            (true, Align::EndOfLine),
+        ] {
+            if coding != Coding::Group3 && !codes {
+                continue;
+            }
+            for end_of_block in [false, true] {
+                let params = Params::new(coding, columns, Polarity::BlackIs1)
+                    .with_end_of_line(codes)
+                    .with_align(align)
+                    .with_end_of_block(end_of_block);
+                all.push(params);
+            }
+        }
+    }
+    assert_eq!(all.len(), 12);
+    all
+}
+
+/// In each framing it writes in Group 3, the encoder allocates nothing once
+/// it's made for [`page`]'s rows, given an output buffer with room; and
+/// `encode` gives the same bytes, allocating the encoder's two rows alone,
+/// each under 16 KiB, freed by its end.
+#[test]
+fn nothing_is_allocated_after_the_encoder_is_made_in_group_3() {
+    let pixels = page();
+    for params in group3_framings(2550) {
+        let mut out = Vec::with_capacity(1 << 20);
+        let mut encoder = Encoder::new(&params).unwrap();
+        let info = measure(|| {
+            for band in pixels.chunks(319 * 8) {
+                encoder.push(band, &mut out).unwrap();
+            }
+            let written = encoder.finish(&mut out).unwrap();
+            assert_eq!(written.rows, Some(96));
+        });
+        assert_eq!(info.count_total, 0, "{params:?}: {info:?}");
+
+        let mut at_once = Vec::with_capacity(1 << 20);
+        let info = measure(|| {
+            encode(&pixels, &params, &mut at_once).unwrap();
+        });
+        assert_eq!(at_once, out, "{params:?}");
+        assert_eq!(info.count_total, 2, "{params:?}: {info:?}");
+        assert_eq!(info.count_current, 0, "{params:?}: {info:?}");
+        assert!(info.bytes_total <= 2 * 16 * 1024, "{params:?}: {info:?}");
+    }
+}
+
+/// Rows wider than the room made that change at every pixel, in Group 3.
+/// Coded alone, they're found into one row's changes, which grows to 4
+/// bytes for each pixel and 16 for its end, 32 bytes for each of a row's
+/// bytes, while the other is never used and stays as it was made, with
+/// room for 4,092; and never more is held than the one at its two last
+/// sizes and the other. In the mixed coding both grow, as in Group 4: 64
+/// bytes for each of a row's bytes, and never more than three rows' while
+/// one grows.
+#[test]
+fn rows_that_change_at_every_pixel_take_32_bytes_for_each_of_theirs_coded_alone_and_64_mixed() {
+    let made = 4 * (4092 + 4);
+    for columns in [4093, 8200, 65_536, 70_000] {
+        for coding in [Coding::Group3, Coding::Group3Mixed { k: 2 }] {
+            let params = Params::new(coding, columns, Polarity::BlackIs1).with_end_of_line(true);
+            let stride = params.stride();
+            let a_row = 4 * (u64::from(columns) + 4);
+            let pixels = vec![0b1010_1010; 3 * stride];
+            let mut out = Vec::with_capacity(8 * pixels.len());
+            let mut kept = None;
+            let info = measure(|| {
+                let mut encoder = Encoder::new(&params).unwrap();
+                encoder.push(&pixels, &mut out).unwrap();
+                kept = Some(encoder);
+            });
+            let what = format!("{columns} {coding:?}: {info:?}");
+            if coding == Coding::Group3 {
+                assert_eq!(info.bytes_current, (a_row + made) as i64, "{what}");
+                assert!(info.bytes_max <= 2 * a_row + made, "{what}");
+            } else {
+                assert_eq!(info.bytes_current, 2 * a_row as i64, "{what}");
+                assert!(info.bytes_max <= 3 * a_row, "{what}");
+            }
+            assert!(a_row <= 32 * stride as u64 + 16, "{columns}");
+            let written = kept.unwrap().finish(&mut out).unwrap();
+            assert_eq!(written.rows, Some(3));
+        }
     }
 }
 

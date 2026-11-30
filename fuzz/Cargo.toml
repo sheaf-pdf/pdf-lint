@@ -51,8 +51,18 @@
 # whole, damaged or with bits of any kind after the last row stated
 # (Group 4's rows among them, one input in eight), rows framed as T.4 has
 # them decoding to their pixels clean, each input read again with damaged
-# rows tolerated, and `pdf_ccitt::fuzz::group3_differential`, its rows
-# beside hayro-ccitt's, which two more run, the second with hayro-ccitt;
+# rows tolerated, `pdf_ccitt::fuzz::group3_differential`, its rows beside
+# hayro-ccitt's, which two more run, the second with hayro-ccitt, and
+# `pdf_ccitt::fuzz::encoder_group3`, the Group 3 encoder on any rows the
+# input lays out in each framing it writes (parameters it refuses tried
+# too, and refused), its bytes the reference writer's and the fuzz
+# bodies' writer's and read back whole by hayro-ccitt and by the crate's
+# own decoder, under the parameters it gives back and their
+# `/DecodeParms`', and the same pushed in bands with a refused push among
+# them, with the bits past the width flipped, twice, and complemented under
+# the other polarity, which a stable unit test
+# (`random_group_3_rows_keep_every_promise_of_the_encoder`) runs with
+# hayro-ccitt too;
 # `objects`
 # calls `pdf_objects::fuzz::parse`, the parser by ISO 32000-2's rules and
 # PDFium's and the two side by side, the walk of what it read's references

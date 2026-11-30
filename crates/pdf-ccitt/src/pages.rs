@@ -2,7 +2,8 @@
 //! 600 dpi, a halftone, a change at every pixel each way, and noise. Packed
 //! rows, the leftmost pixel in a byte's high bit, a 1 bit black. Each is
 //! made from fixed seeds, the same on every run, so what it codes to is
-//! known: the lengths below, for the pages made by exact arithmetic.
+//! known: the lengths below, in Group 4 and in Group 3's two codings, for
+//! the pages made by exact arithmetic.
 //!
 //! The unit tests use all of it; the benchmarks and the libtiff tests read
 //! this file by `#[path]` and use a part.
@@ -31,6 +32,42 @@ pub const NOISE_CODED: usize = 343_656;
 /// What [`wide`] codes to: [`text`] at 300 dpi, 100,000 by 256.
 pub const WIDE_CODED: usize = 186_440;
 
+/// What [`blank`] at 2,550 by 3,300 codes to in Group 3, as T.4 lays out a
+/// page: each row coded alone after an end-of-line code, and the return to
+/// control after the last (T.4, 4.1). Each of these lengths is what the
+/// encoder and a slow writer written apart gave alike.
+pub const BLANK_CODED_G3: usize = 13_209;
+/// What [`text`] at 300 dpi, 2,550 by 3,300, seed 1, codes to so.
+pub const TEXT300_CODED_G3: usize = 189_768;
+/// What [`text`] at 600 dpi, 5,100 by 6,600, seed 2, codes to so.
+pub const TEXT600_CODED_G3: usize = 525_245;
+/// What [`alternating`] at 2,550 by 512 codes to so.
+pub const ALT_CODED_G3: usize = 735_689;
+/// What [`checker`] at 2,550 by 512 codes to so.
+pub const CHECKER_CODED_G3: usize = 735_433;
+/// What [`noise`] at 2,550 by 512, seed 3, codes to so.
+pub const NOISE_CODED_G3: usize = 316_158;
+/// What [`wide`] codes to so.
+pub const WIDE_CODED_G3: usize = 395_229;
+
+/// What [`blank`] at 2,550 by 3,300 codes to in Group 3's mixed coding,
+/// the first row and every fourth after it coded alone and the rest
+/// against the row above, each after an end-of-line code and its tag, and
+/// the return to control after the last row (T.4, 4.2).
+pub const BLANK_CODED_G3_MIXED: usize = 7_745;
+/// What [`text`] at 300 dpi, 2,550 by 3,300, seed 1, codes to so.
+pub const TEXT300_CODED_G3_MIXED: usize = 113_501;
+/// What [`text`] at 600 dpi, 5,100 by 6,600, seed 2, codes to so.
+pub const TEXT600_CODED_G3_MIXED: usize = 252_256;
+/// What [`alternating`] at 2,550 by 512 codes to so.
+pub const ALT_CODED_G3_MIXED: usize = 307_018;
+/// What [`checker`] at 2,550 by 512 codes to so.
+pub const CHECKER_CODED_G3_MIXED: usize = 551_722;
+/// What [`noise`] at 2,550 by 512, seed 3, codes to so.
+pub const NOISE_CODED_G3_MIXED: usize = 337_205;
+/// What [`wide`] codes to so.
+pub const WIDE_CODED_G3_MIXED: usize = 242_105;
+
 /// A page of packed rows, 1 black.
 pub struct Page {
     /// What it is and its size, for messages.
@@ -43,6 +80,13 @@ pub struct Page {
     /// What it codes to, in bytes, where that's known on every platform:
     /// not for the halftone, whose screen is drawn with `sin` and `cos`.
     pub coded: Option<usize>,
+    /// What it codes to in Group 3, as T.4 lays out a page (each row coded
+    /// alone after an end-of-line code, the return to control after the
+    /// last), where that's known.
+    pub coded_g3: Option<usize>,
+    /// What it codes to so in Group 3's mixed coding by a cadence of 4,
+    /// where that's known.
+    pub coded_g3_mixed: Option<usize>,
 }
 
 impl Page {
@@ -56,6 +100,8 @@ impl Page {
             stride,
             data: vec![0; stride * height as usize],
             coded: None,
+            coded_g3: None,
+            coded_g3_mixed: None,
         }
     }
 
@@ -356,29 +402,48 @@ pub fn text(width: u32, height: u32, dpi: u32, seed: u64) -> Page {
 }
 
 /// The pages the benchmarks time, each with its size in its name and,
-/// where it's known on every platform, what it codes to.
+/// where it's known on every platform, what it codes to in Group 4 and in
+/// Group 3's two codings.
 pub fn standard() -> Vec<Page> {
-    let named = |mut p: Page, name: &str, coded: Option<usize>| {
+    let named = |mut p: Page, name: &str, coded: Option<[usize; 3]>| {
         p.name = name.to_string();
-        p.coded = coded;
+        p.coded = coded.map(|[g4, ..]| g4);
+        p.coded_g3 = coded.map(|[_, g3, _]| g3);
+        p.coded_g3_mixed = coded.map(|[.., mixed]| mixed);
         p
     };
     vec![
-        named(blank(2550, 3300), "blank-2550x3300", Some(BLANK_CODED)),
+        named(
+            blank(2550, 3300),
+            "blank-2550x3300",
+            Some([BLANK_CODED, BLANK_CODED_G3, BLANK_CODED_G3_MIXED]),
+        ),
         named(
             text(2550, 3300, 300, 1),
             "text300-2550x3300",
-            Some(TEXT300_CODED),
+            Some([TEXT300_CODED, TEXT300_CODED_G3, TEXT300_CODED_G3_MIXED]),
         ),
         named(
             text(5100, 6600, 600, 2),
             "text600-5100x6600",
-            Some(TEXT600_CODED),
+            Some([TEXT600_CODED, TEXT600_CODED_G3, TEXT600_CODED_G3_MIXED]),
         ),
         named(halftone(2550, 1024), "halftone-2550x1024", None),
-        named(alternating(2550, 512), "alt-2550x512", Some(ALT_CODED)),
-        named(checker(2550, 512), "checker-2550x512", Some(CHECKER_CODED)),
-        named(noise(2550, 512, 3), "noise-2550x512", Some(NOISE_CODED)),
+        named(
+            alternating(2550, 512),
+            "alt-2550x512",
+            Some([ALT_CODED, ALT_CODED_G3, ALT_CODED_G3_MIXED]),
+        ),
+        named(
+            checker(2550, 512),
+            "checker-2550x512",
+            Some([CHECKER_CODED, CHECKER_CODED_G3, CHECKER_CODED_G3_MIXED]),
+        ),
+        named(
+            noise(2550, 512, 3),
+            "noise-2550x512",
+            Some([NOISE_CODED, NOISE_CODED_G3, NOISE_CODED_G3_MIXED]),
+        ),
     ]
 }
 
@@ -387,5 +452,7 @@ pub fn wide() -> Page {
     let mut p = text(100_000, 256, 300, 100_010);
     p.name = "text300-100000x256".to_string();
     p.coded = Some(WIDE_CODED);
+    p.coded_g3 = Some(WIDE_CODED_G3);
+    p.coded_g3_mixed = Some(WIDE_CODED_G3_MIXED);
     p
 }

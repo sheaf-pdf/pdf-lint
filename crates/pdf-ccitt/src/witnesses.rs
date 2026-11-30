@@ -5,7 +5,10 @@
 //! encoder's bytes (the `fax` crate's) on generated pages, the lengths those
 //! pages code to, the outside decoder reading the pages back, a page 70,000
 //! pixels wide among them, and T.4's worked examples of the coding (its
-//! Figures 10 to 12), as the Recommendation draws them. To the decoder: the
+//! Figures 10 to 12), as the Recommendation draws them; and in Group 3, the
+//! lengths the pages code to, and the outside decoder, strict and not,
+//! reading each page back in each framing the encoder writes, a block of no
+//! rows the one it can't be told the count of. To the decoder: the
 //! outside decoder's rows of each page, painted a pixel at a time, and the
 //! pixels of each page the encoder codes, read back; and in Group 3, the
 //! outside decoder's rows of each page in each coding and framing, and
@@ -472,6 +475,12 @@ fn an_outside_decoder_reads_each_mode_code_as_its_mode() {
 /// whether rows start on a byte. The fuzz bodies' outside decoder in the
 /// unit tests, as the fuzz targets' is there.
 pub(crate) fn decoded(data: &[u8], params: &Params) -> Outside {
+    decoded_as(data, params, true)
+}
+
+/// [`decoded`], strict or not: not strict as pdf-images reads fax images
+/// with it, given what `params` say.
+fn decoded_as(data: &[u8], params: &Params, strict: bool) -> Outside {
     let encoding = match params.coding {
         Coding::Group4 => hayro_ccitt::EncodingMode::Group4,
         Coding::Group3 => hayro_ccitt::EncodingMode::Group3_1D,
@@ -484,7 +493,7 @@ pub(crate) fn decoded(data: &[u8], params: &Params) -> Outside {
         end_of_line: params.end_of_line,
         rows_are_byte_aligned: params.align == Align::RowStart,
         encoding,
-        strict: true,
+        strict,
     };
     let mut read = Rows(Vec::new());
     let mut context = hayro_ccitt::DecoderContext::new(settings);
@@ -713,6 +722,136 @@ fn an_outside_decoders_rows_painted_are_the_decoders_on_every_page() {
         let ours = decode(&coded, &written, &Options::DEFAULT).unwrap();
         assert!(painted(&page, &rows) == ours, "{what}: their rows painted");
     }
+}
+
+/// The twelve framings the encoder writes in Group 3, `columns` wide, a 1
+/// bit black, the mixed coding's by a cadence of `k`, each with its
+/// number: in the one-dimensional coding (1 to 8) rows one after another,
+/// each on a byte, each after an end-of-line code, and each after a code
+/// that ends on a byte; in the mixed coding (9 to 12) the last two; each
+/// without the return to control, then with it.
+fn group3_written(columns: u32, k: u32) -> Vec<(u8, Params)> {
+    let forms = [
+        (false, Align::Unaligned),
+        (false, Align::RowStart),
+        (true, Align::Unaligned),
+        (true, Align::EndOfLine),
+    ];
+    let mut all = Vec::new();
+    for coding in [Coding::Group3, Coding::Group3Mixed { k }] {
+        let mixed = coding != Coding::Group3;
+        for (codes, align) in forms {
+            if mixed && !codes {
+                continue;
+            }
+            for end_of_block in [false, true] {
+                let params = (Params::new(coding, columns, Polarity::BlackIs1))
+                    .with_end_of_line(codes)
+                    .with_align(align)
+                    .with_end_of_block(end_of_block);
+                all.push((all.len() as u8 + 1, params));
+            }
+        }
+    }
+    all
+}
+
+/// On a page of each kind, coded by the encoder in each Group 3 framing it
+/// writes, the mixed coding's by cadences of 2 and of 4: hayro-ccitt reads
+/// the page's rows and every byte, strict and as pdf-images reads fax
+/// images with it, given the parameters the encoder gives back; and this
+/// crate's decoder reads the page's pixels, every row and every byte with
+/// no fault, under those parameters and under the block's `/DecodeParms`'.
+#[test]
+fn a_page_of_each_kind_coded_in_each_group_3_framing_reads_back_by_each_decoder() {
+    let mut coded = Vec::new();
+    for page in pages_of_each_kind() {
+        let want = changes(&page);
+        let mut framings = group3_written(page.width, 2);
+        framings.extend((group3_written(page.width, 4).into_iter()).skip(8));
+        assert_eq!(framings.len(), 16);
+        for (n, params) in framings {
+            let what = format!(
+                "{} {}x{}, framing {n}, {:?}",
+                page.name, page.width, page.height, params.coding
+            );
+            coded.clear();
+            let written = encode(&page.data, &params, &mut coded).unwrap();
+            assert_eq!(written, params.with_rows(page.height), "{what}");
+            for strict in [true, false] {
+                let (rows, used) = decoded_as(&coded, &written, strict)
+                    .unwrap_or_else(|e| panic!("{what}, strict {strict}: {e}"));
+                assert!(rows == want, "{what}, strict {strict}: hayro-ccitt's rows");
+                assert_eq!(used, coded.len(), "{what}, strict {strict}: the bytes read");
+            }
+            read_back(&page, &coded, &written);
+            read_back(&page, &coded, &Params::from(written.decode_parms()));
+        }
+    }
+}
+
+/// The one block the encoder writes that hayro-ccitt can't be given: one
+/// of no rows, in each framing, which is nothing or the return to control
+/// alone. A count of 0 is no count to it, so it reads a row first whatever
+/// the data, as it does a block that opens with the pattern: strict, it
+/// fails on each; not strict, it fails or gives a row. This crate's
+/// decoder reads each as no row, every byte, with no fault, under the
+/// parameters given back and under the block's `/DecodeParms`'.
+#[test]
+fn a_block_of_no_rows_is_the_one_an_outside_decoder_cant_be_told_the_count_of() {
+    let none = Page::new("none", 1728, 0);
+    for k in [2, 4] {
+        for (n, params) in group3_written(none.width, k) {
+            let what = format!("framing {n}, k {k}");
+            let mut coded = Vec::new();
+            let written = encode(&[], &params, &mut coded).unwrap();
+            assert_eq!(written.rows, Some(0), "{what}");
+            read_back(&none, &coded, &written);
+            read_back(&none, &coded, &Params::from(written.decode_parms()));
+            let strict = decoded(&coded, &written);
+            assert!(strict.is_err(), "{what}: {strict:?}");
+            if let Ok((rows, _)) = decoded_as(&coded, &written, false) {
+                assert_eq!(rows.len(), 1, "{what}: not strict");
+            }
+        }
+    }
+}
+
+/// The pages the benchmarks time, and text 100,000 pixels wide, code in
+/// Group 3 to the lengths recorded beside them, as T.4 lays out a page
+/// (each row after an end-of-line code, the return to control after the
+/// last), each row coded alone and in the mixed coding by a cadence of 4;
+/// and each decodes back to its pixels, every byte read, every row given,
+/// no fault, the halftone, which has no length recorded, among them.
+#[test]
+fn the_standard_pages_and_the_wide_one_code_to_their_recorded_lengths_in_group_3() {
+    let mut coded = 0;
+    let mut out = Vec::new();
+    for page in pages::standard().into_iter().chain([pages::wide()]) {
+        for (coding, recorded) in [
+            (Coding::Group3, page.coded_g3),
+            (Coding::Group3Mixed { k: 4 }, page.coded_g3_mixed),
+        ] {
+            let params = Params::new(coding, page.width, Polarity::BlackIs1).with_end_of_line(true);
+            let what = format!("{} {coding:?}", page.name);
+            out.clear();
+            let written = encode(&page.data, &params, &mut out).unwrap();
+            if let Some(want) = recorded {
+                assert_eq!(out.len(), want, "{what}");
+                coded += 1;
+            }
+            let mut pixels = Vec::new();
+            let mut faults: Vec<Fault> = Vec::new();
+            let options = Options::DEFAULT;
+            let got = decode_into_with(&out, &written, &options, &mut pixels, &mut faults);
+            let got = got.unwrap();
+            assert!(pixels == page.data, "{what}: decoded");
+            assert_eq!(faults, [], "{what}");
+            assert_eq!((got.rows, got.read), (page.height, out.len()), "{what}");
+            assert!(got.is_complete(), "{what}: {got:?}");
+        }
+    }
+    assert_eq!(coded, 14);
 }
 
 /// What T.4's coding examples print below a row: a mode, and a

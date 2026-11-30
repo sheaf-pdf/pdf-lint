@@ -10,11 +10,13 @@
 //! Each element found scans the row again, and a row is a `bool` a pixel:
 //! it's for rows of a few hundred thousand pixels at most.
 //!
-//! For the tests alone, a Group 3 writer beside it, as slow and as apart:
-//! a row coded alone from its pixels (T.4, 4.1.1), mixed rows by the coder
-//! above, and a block's framing given as plain values, the forms T.4 has
-//! (4.1.2 to 4.1.4, 4.2.2 to 4.2.4) and forms it doesn't, so that a test
-//! can set out each one a reader may meet.
+//! Beside it, a Group 3 writer, as slow and as apart: a row coded alone
+//! from its pixels (T.4, 4.1.1), mixed rows by the coder above, and a
+//! block's framing given as plain values, the forms T.4 has (4.1.2 to
+//! 4.1.4, 4.2.2 to 4.2.4) and forms it doesn't, so that a test can set out
+//! each one a reader may meet. The tests hold the encoder's Group 3 bytes
+//! to it, and so does the fuzz body of its Group 3 promises, which takes
+//! the framings the encoder writes and none of the others.
 
 use alloc::vec::Vec;
 
@@ -189,7 +191,6 @@ pub(crate) fn page(width: usize, rows: &[&[bool]], end_of_block: bool) -> Vec<u8
 /// a line of data: runs of white and black in turn, each its code words
 /// ([`run`]), the first a white run, of no pixels where the row starts
 /// black. Each run is counted a pixel at a time.
-#[cfg(test)]
 pub(crate) fn one_dimensional(pixels: &[bool], bits: &mut Vec<bool>) {
     // The color of the run being counted, black `true`, and its pixels.
     let mut black = false;
@@ -207,7 +208,6 @@ pub(crate) fn one_dimensional(pixels: &[bool], bits: &mut Vec<bool>) {
 
 /// How each row of a [`group3`] block is coded, and the tag bit that says
 /// it (T.4, 4.2.2).
-#[cfg(test)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Tags {
     /// No tag bits: every row coded alone, the one-dimensional coding
@@ -220,11 +220,12 @@ pub(crate) enum Tags {
     /// The mixed coding, each row's tag given: `true`, T.4's 1, for a row
     /// coded alone, and `false` for one coded against the row above, the
     /// first row against a white row, as T.6 has above a page (2.2.1).
+    /// The tests' alone: the encoder tags by its cadence.
+    #[cfg_attr(not(test), allow(dead_code))]
     Rows(Vec<bool>),
 }
 
 /// Where a [`group3`] block's zero bits put its coded rows on a byte.
-#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Layout {
     /// Nowhere.
@@ -240,12 +241,13 @@ pub(crate) enum Layout {
     /// Zeros to the byte just before each row's data, after the code and
     /// the tag before it: a row, a code, the pad, a row. T.4 puts fill only
     /// between a row's data and the code after it (4.1.3, 4.2.3), so this
-    /// isn't a form it has.
+    /// isn't a form it has, and the tests' alone: the encoder doesn't write
+    /// it.
+    #[cfg_attr(not(test), allow(dead_code))]
     PadAfter,
 }
 
 /// How [`group3`] frames a block's rows, each part a plain value.
-#[cfg(test)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Framing {
     /// An end-of-line code before each row, the first among them. T.4 has
@@ -276,7 +278,6 @@ pub(crate) struct Framing {
     pub(crate) layout: Layout,
 }
 
-#[cfg(test)]
 impl Framing {
     /// Rows coded alone one after another: no end-of-line code, no tag,
     /// nothing after the last row, no pad.
@@ -295,7 +296,6 @@ impl Framing {
 }
 
 /// Zero bits to the end of the byte `bits` has begun, if it has.
-#[cfg(test)]
 fn pad(bits: &mut Vec<bool>) {
     bits.resize(bits.len().next_multiple_of(8), false);
 }
@@ -303,7 +303,6 @@ fn pad(bits: &mut Vec<bool>) {
 /// Puts an end-of-line code (T.4, 4.1.2) as `framing` has codes put: where
 /// `filled`, its fill before it, and under [`Layout::CodeToByte`] the zeros
 /// after the fill that end it on a byte; else the code alone.
-#[cfg(test)]
 fn end_of_line(framing: &Framing, filled: bool, bits: &mut Vec<bool>) {
     if filled {
         bits.resize(bits.len() + framing.fill as usize, false);
@@ -325,7 +324,6 @@ fn end_of_line(framing: &Framing, filled: bool, bits: &mut Vec<bool>) {
 /// `last_tag` says. A row with no code just before it has its tag alone. A
 /// row coded alone is [`one_dimensional`], and one coded against the row
 /// above is [`row`] against it, the first against a white row.
-#[cfg(test)]
 pub(crate) fn group3(width: usize, rows: &[&[bool]], framing: &Framing) -> Vec<bool> {
     let mixed = framing.tags != Tags::None;
     let alone = |i: usize| match &framing.tags {
