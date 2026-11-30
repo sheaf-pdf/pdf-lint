@@ -2,7 +2,7 @@
 
 Zero-I/O PDF Image XObject and inline image (`BI..ID..EI`) decoder, mask compositor, native-space pixel scrubber, and clean stream re-encoder (ISO 32000-2, §7.4.6–§7.4.9, §8.9, §11.6.5), supporting both strict ISO 32000-2 (`Rules::Iso`) and PDFium (`Rules::Pdfium`, as of chromium/8152) policies.
 
-`pdf-images` operates over any [pdf-objects](https://crates.io/crates/pdf-objects) `Resolve` + `Streams` provider without performing file I/O. It re-exports [pdf-objects](https://crates.io/crates/pdf-objects), [pdf-color](https://crates.io/crates/pdf-color), [pdf-filters](https://crates.io/crates/pdf-filters), and [pdf-content-streams](https://crates.io/crates/pdf-content-streams) at the crate root.
+`pdf-images` operates over any [pdf-objects](https://crates.io/crates/pdf-objects) `Resolve` + `Streams` provider without performing file I/O. It re-exports [pdf-objects](https://crates.io/crates/pdf-objects), [pdf-color](https://crates.io/crates/pdf-color), [pdf-filters](https://crates.io/crates/pdf-filters), [pdf-content-streams](https://crates.io/crates/pdf-content-streams), and [pdf-ccitt](https://crates.io/crates/pdf-ccitt) at the crate root.
 
 ## Core Concepts
 
@@ -12,11 +12,12 @@ Zero-I/O PDF Image XObject and inline image (`BI..ID..EI`) decoder, mask composi
 - **All PDF image codecs (`ImageCodec`):**
   - Uncompressed and standard-filtered (`FlateDecode`, `LZWDecode`, `ASCII85Decode`, `ASCIIHexDecode`, `RunLengthDecode`) packed bitstreams (`1, 2, 4, 8, 16` bpc).
   - `DCTDecode` (`zune-jpeg`): 8-bit grayscale, RGB, YCbCr, CMYK, and Adobe `APP14` YCCK with `/ColorTransform` support.
-  - `CCITTFaxDecode` (`hayro-ccitt`): Group 4 MMR (`K < 0`), Group 3 1D (`K == 0`), Group 3 2D (`K > 0`), `/BlackIs1`, `/EncodedByteAlign`, and truncated-stream partial-row recovery.
+  - `CCITTFaxDecode` (`hayro-ccitt`): Group 4 MMR (`K < 0`), Group 3 1D (`K == 0`), Group 3 2D (`K > 0`), `/BlackIs1`, `/EncodedByteAlign`, and truncated-stream partial-row recovery. An image wider or taller than 65,535, or a `/Columns` past it, is decoded under `Rules::Iso` where `Limits` allow, a `/Rows` above 0 being the rows the data is said to hold; under `Rules::Pdfium` it is refused, and a `/Rows` past 65,535 is read as the image's height. PDFium itself (as of chromium/8152) holds to 65,535 the columns and rows its fax decoder is given, which are `/Columns` (the width where it's 0) and `/Rows` (the height where it's 0 or past 65,535): it draws nothing of an image whose parameters state its own size past that, and can draw one whose parameters state a size within it, which `Rules::Pdfium` refuses all the same.
   - `JBIG2Decode` (`hayro-jbig2`): Embedded and sequential/random-access segments with indirect `/JBIG2Globals` resolution via `Streams::decoded`.
   - `JPXDecode` (`hayro-jpeg2000`): Codestream and JP2 container decoding across `1..=16` bit depths (rescaling intermediate non-PDF depths to PDF `1, 2, 4, 8, 16` bpc), embedded JP2 color specifications (including `colr` ICC profiles with `icc`), and `/SMaskInData` (`0, 1, 2`).
 - **Redaction pixel scrubbing & clean re-encoding (`RawImage::fill_rect_raw`, `RawImage::fill_rect_decoded`, `encode_raw_flate`, `encode_rgba_flate`, `encode_jpeg`):**
   - Burn rectangular redaction regions directly in an image's native sample space and bit depth (`RawImage::fill_rect_raw` for pre-`/Decode` integer samples or `RawImage::fill_rect_decoded` to invert `/Decode` automatically; both reject short slices and color-key-transparent fills via `ScrubError`) without touching surrounding pixels, then re-encode cleanly via lossless `FlateDecode` + PNG `Sub` prediction (preserving `/Mask`, `/SMask`, and `/OC`) or pure-Rust baseline `DCTDecode` ([jpeg-encoder](https://crates.io/crates/jpeg-encoder))—stripping EXIF, XMP, IPTC, comment metadata, and JBIG2 symbol dictionaries (writing only a minimal JFIF or Adobe `APP14` header on JPEG output). Note that separate indirect `/SMask` and explicit stencil `/Mask` streams are preserved by reference and not modified by `fill_rect_raw` / `fill_rect_decoded` alone (re-attach scrubbed companion streams via `EncodedImage::attach_mask` / `EncodedImage::attach_smask`).
+- **Bilevel images as Group 4 (`encode_ccitt_g4`, `Bilevel`):** Packed 1-bit rows become a `CCITTFaxDecode` Image XObject in Group 4 (ITU-T T.6), coded by [pdf-ccitt](https://crates.io/crates/pdf-ccitt), as a `/DeviceGray` image or an `/ImageMask` stencil, with the `/DecodeParms` (`/K -1`, `/Columns`, `/Rows`, `/BlackIs1`) written from the parameters the encoder gives back. A `pdf_ccitt::Polarity` says which bit value is black, and the image shows it black: for `Polarity::BlackIs1`, a scanner's sense, the stream says `/BlackIs1 true` and the image `/Decode [1 0]`, so no page is inverted first. The image decodes to the samples given, bit for bit but the pad bits, and shows what their Flate encoding shows. Any `u32` width and height is written, but PDFium, and so Chrome, draws nothing of such an image wider or taller than 65,535 (`pdf_ccitt::PDFIUM_MAX_DIMENSION`, as of chromium/8152), the most columns and rows its fax decoder takes; this crate reads back what it writes where `Limits` allow, to a width of 4,294,967,294, and past 65,535 a side under `Rules::Iso` alone.
 - **A JPEG file passed through unchanged (`wrap_jpeg`):** A baseline or progressive JPEG's bytes become a `/DCTDecode` Image XObject as they are, nothing decoded and nothing encoded again, with `/Width`, `/Height`, `/ColorSpace` and `/BitsPerComponent` read from the frame header. A CMYK file's polarity, which the file doesn't say, is guessed from its Adobe segment (`/Decode [1 0 1 0 1 0 1 0]` for Adobe's inverted CMYK) or said by the caller (`wrap_jpeg_with`, `JpegCmyk`): what `encode_jpeg_bytes` writes is `JpegCmyk::AsStored`. A JPEG a PDF reader won't decode (lossless, hierarchical, arithmetic-coded, 12-bit, two components) is refused with a typed `JpegRefused`.
 - **Bounded resources, codec isolation & fault sinks (`Limits`, `Fault`):**
   - Dimensions, pixel counts, and byte budgets are checked before allocating buffers, recoverable departures (`Fault`) are reported to any `pdf-objects` `fault::Sink<Fault>` at zero cost when `()` is passed, and internal panics in third-party decoders are converted to `Error::Codec` via `std::panic::catch_unwind` under default `panic = "unwind"` builds (`panic = "abort"` binaries bypass unwind guards).
@@ -71,6 +72,26 @@ let rgba = decode_stream(
 .unwrap();
 assert_eq!(rgba.pixel(0, 0), Some([0, 0, 0, 255]));
 assert!(rgba.pixel(3, 3).unwrap()[0] > 200);
+```
+
+A scanner's black and white page, its 1 bits black, as a Group 4 Image XObject:
+
+```rust
+use pdf_images::pdf_ccitt::Polarity;
+use pdf_images::pdf_objects::Object;
+use pdf_images::{Bilevel, encode_ccitt_g4};
+
+// Three rows of 16 pixels, two bytes a row.
+let rows = [
+    0b0000_0000, 0b0000_0000,
+    0b0011_1100, 0b0000_1111,
+    0b0011_1100, 0b0000_1111,
+];
+let image = encode_ccitt_g4(&rows, 16, 3, Bilevel::Gray, Polarity::BlackIs1).unwrap();
+assert_eq!(image.data.bytes(), Some(&[0x97, 0x67, 0x9f, 0x80, 0x08, 0x00, 0x80][..]));
+let parms = image.dict.get("DecodeParms").and_then(Object::as_dict).unwrap();
+assert_eq!(parms.get("BlackIs1").and_then(Object::as_bool), Some(true));
+assert!(image.dict.get("Decode").is_some());
 ```
 
 ## Cargo Features

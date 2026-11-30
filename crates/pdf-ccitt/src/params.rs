@@ -20,6 +20,12 @@ pub enum Polarity {
     /// Table 11).
     WhiteIs1,
     /// A black pixel is a 1 bit and a white one a 0 bit: `/BlackIs1 true`.
+    /// The key is the filter's alone: it says which samples the filter
+    /// gives, and a PDF image shows a 1 sample white unless its own
+    /// dictionary says otherwise. So an image of such rows takes `/Decode
+    /// [1 0]` beside the filter's `/BlackIs1 true` to show its 1 bits
+    /// black (ISO 32000-2, 8.9.5.2) or, as a stencil mask, to paint them
+    /// (8.9.6.2).
     BlackIs1,
 }
 
@@ -315,7 +321,8 @@ pub struct DecodeParms {
     /// pattern ([`Params::end_of_block`]). Default true.
     pub end_of_block: bool,
     /// `/BlackIs1`: whether a 1 bit is a black pixel
-    /// ([`Polarity::from_black_is_1`]). Default false.
+    /// ([`Polarity::from_black_is_1`]). Default false. It says what the
+    /// filter gives, not what the image shows: [`Polarity::BlackIs1`].
     pub black_is_1: bool,
     /// `/DamagedRowsBeforeError`: how many damaged rows a reader tolerates
     /// before it gives an error. Default 0.

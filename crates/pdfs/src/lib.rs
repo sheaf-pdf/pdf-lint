@@ -64,9 +64,10 @@
 //! | [`objects`] | [`pdf_objects`] | Object values with byte spans, the object parser and writer, text string codecs. |
 //! | [`filters`] | [`pdf_filters`] | The standard stream filter decoders and the Flate encoder. |
 //! | [`crypt`] | [`pdf_crypt`] | The standard security handler: decrypting and password-encrypting files. |
+//! | [`ccitt`] | [`pdf_ccitt`] | The `no_std` CCITT fax codec: a Group 4 (ITU-T T.6) encoder of packed 1-bit rows, and the `/CCITTFaxDecode` parameters that read them back. |
 //! | [`structure`] | [`pdf_structure`] | File structure: lazy positional reading, in-memory documents, full and incremental writers. |
 //! | [`color`] | [`pdf_color`] | Color space parsing, §7.10 functions, CIE/ICC evaluation, and resource lookup. |
-//! | `images` | `pdf_images` | *(with `images`)* Image XObject and inline image decoding, mask compositing, pixel scrubbing, and Flate/JPEG re-encoding. |
+//! | `images` | `pdf_images` | *(with `images`)* Image XObject and inline image decoding, mask compositing, pixel scrubbing, Flate/JPEG re-encoding, and Group 4 encoding of 1-bit samples. |
 //! | [`content_streams`] | [`pdf_content_streams`] | Content stream lexing, typed operators, graphics-state checks, splicing, and writing. |
 //! | [`semantics`] | [`pdf_semantics`] | Dates, name and number trees, page trees, destinations, actions, `/Info`, and XMP claims. |
 //! | [`fonts`] | [`pdf_fonts`] | Font dictionaries, encodings, CMaps, font programs, Standard 14 metrics, text extraction, TrueType embedding. |
@@ -193,6 +194,12 @@ pub use pdf_crypt;
 /// the same items.
 pub use pdf_crypt as crypt;
 
+/// `no_std` CCITT fax codec for `/CCITTFaxDecode`: a Group 4 (ITU-T T.6) encoder of packed 1-bit rows and its parameter types.
+pub use pdf_ccitt;
+/// [`pdf_ccitt`] under its shorter name: the same crate, so either path names
+/// the same items.
+pub use pdf_ccitt as ccitt;
+
 /// PDF file structure: lazy positional reading, in-memory documents, and full/incremental writers.
 pub use pdf_structure;
 /// [`pdf_structure`] under its shorter name: the same crate, so either path names
@@ -205,7 +212,7 @@ pub use pdf_color;
 /// the same items.
 pub use pdf_color as color;
 
-/// PDF Image XObject and inline image decoding, mask compositing, pixel scrubbing, and Flate/JPEG re-encoding (`images` feature).
+/// PDF Image XObject and inline image decoding, mask compositing, pixel scrubbing, Flate/JPEG re-encoding, and Group 4 encoding of 1-bit samples (`images` feature).
 #[cfg(feature = "images")]
 pub use pdf_images;
 /// [`pdf_images`] under its shorter name (`images` feature): the same crate, so
@@ -292,6 +299,10 @@ mod tests {
             id::<crate::pdf_crypt::Permissions>,
         );
         same(
+            id::<crate::ccitt::Polarity>,
+            id::<crate::pdf_ccitt::Polarity>,
+        );
+        same(
             id::<crate::structure::Document>,
             id::<crate::pdf_structure::Document>,
         );
@@ -318,6 +329,31 @@ mod tests {
         same(
             id::<crate::linearize::Limits>,
             id::<crate::pdf_linearize::Limits>,
+        );
+    }
+
+    /// The codec under both of its names is the crate pdf-images codes its
+    /// Group 4 images with, so the refusal a caller names through
+    /// `pdfs::ccitt` is the one pdf-images' `EncodeError::Fax` wraps.
+    #[cfg(feature = "images")]
+    #[test]
+    fn the_codec_is_the_one_pdf_images_wraps() {
+        fn same<T>(_: fn(T) -> T, _: fn(T) -> T) {}
+        fn id<T>(value: T) -> T {
+            value
+        }
+        same(
+            id::<crate::ccitt::Unencodable>,
+            id::<crate::images::pdf_ccitt::Unencodable>,
+        );
+        same(
+            id::<crate::pdf_ccitt::Unencodable>,
+            id::<crate::pdf_images::pdf_ccitt::Unencodable>,
+        );
+        let refused = crate::ccitt::Unencodable::Columns;
+        assert_eq!(
+            crate::images::EncodeError::from(refused),
+            crate::images::EncodeError::Fax(refused)
         );
     }
 

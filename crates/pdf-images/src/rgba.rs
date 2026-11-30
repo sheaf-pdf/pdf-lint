@@ -1536,6 +1536,7 @@ where
                     codec_parms,
                     width,
                     height,
+                    eval_opts.rules,
                     limits,
                     place_or_nowhere,
                     sink,

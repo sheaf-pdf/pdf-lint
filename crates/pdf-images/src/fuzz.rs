@@ -12,9 +12,10 @@ use pdf_objects::{
 
 use crate::inline_chain::decode_inline_standard;
 use crate::{
-    DecodeOptions, Fault, JpegCmyk, JpegColorSpace, Limits, decode_inline_with, decode_stream_with,
-    decode_xobject_raw, decode_xobject_raw_with, decode_xobject_with, encode_jpeg,
-    encode_raw_flate, encode_rgba_flate, wrap_jpeg, wrap_jpeg_with,
+    Bilevel, DecodeOptions, EncodeError, Fault, JpegCmyk, JpegColorSpace, Limits, SampleData,
+    decode_inline_with, decode_stream_raw_with, decode_stream_with, decode_xobject_raw,
+    decode_xobject_raw_with, decode_xobject_with, encode_ccitt_g4, encode_jpeg, encode_raw_flate,
+    encode_rgba_flate, wrap_jpeg, wrap_jpeg_with,
 };
 
 struct FuzzStore {
@@ -82,8 +83,9 @@ fn tight_limits() -> Limits {
 }
 
 /// Exercises all `pdf-images` codecs, standard filter chains, `/Mask`, `/SMask` + `/Matte`,
-/// `/Decode`, inline images, scrubbing, re-encoders, and fault-sink parity invariants on arbitrary
-/// `data` without panicking.
+/// `/Decode`, inline images, scrubbing, re-encoders (the Group 4 encoder's round trip among
+/// them), fax data in images past PDFium's fax limit, and fault-sink parity invariants on
+/// arbitrary `data` without panicking.
 pub fn images(data: &[u8]) {
     if data.len() < 6 {
         return;
@@ -401,6 +403,155 @@ pub fn images(data: &[u8]) {
         assert_eq!((rewrapped.width(), rewrapped.height()), (jw, jh));
     }
 
+    // Rows from the input encoded in Group 4, at a width, a height, a kind and a polarity the
+    // input picks: read back under each rules they're the rows given, the pad bits cleared, with
+    // no fault, black where the polarity said, and they show what their Flate twin shows; and
+    // samples that aren't whole rows are refused before anything is coded.
+    let fw = u32::from(data[1].max(1));
+    let fh = u32::from((data[2] % 32).max(1));
+    let kind = if data[3] & 1 == 0 {
+        Bilevel::Gray
+    } else {
+        Bilevel::Stencil
+    };
+    let polarity = pdf_ccitt::Polarity::from_black_is_1(data[4] & 1 != 0);
+    let stride = (fw as usize).div_ceil(8);
+    let need = stride * fh as usize;
+    let rows: Vec<u8> = (0..need).map(|i| payload[i % payload.len()]).collect();
+    let fax = encode_ccitt_g4(&rows, fw, fh, kind, polarity).unwrap();
+    let mut given = rows.clone();
+    if fw % 8 != 0 {
+        for row in given.chunks_mut(stride) {
+            row[stride - 1] &= !(0xff_u8 >> (fw % 8));
+        }
+    }
+    let empty = FuzzStore {
+        objects: BTreeMap::new(),
+    };
+    for rules in [Rules::Pdfium, Rules::Iso] {
+        let opts = DecodeOptions {
+            color: pdf_color::EvalOptions::from_spaces(rules, None),
+            stencil_color: [20, 40, 60, 255],
+            apply_masks: true,
+        };
+        let mut faults: Vec<(Place, Fault)> = Vec::new();
+        let raw = decode_stream_raw_with(&empty, &fax, None, &opts, &lim, &mut faults).unwrap();
+        assert!(faults.is_empty());
+        assert!(matches!(
+            raw.samples(),
+            SampleData::Packed { bpc: 1, data: back, .. } if *back == given
+        ));
+        let shown = raw.to_rgba8(&empty, &opts, &lim).unwrap();
+        // Black where the polarity said: opaque black in a gray image, painted in a stencil.
+        for y in 0..fh {
+            for x in 0..fw {
+                let bit = (given[y as usize * stride + (x / 8) as usize] >> (7 - x % 8)) & 1;
+                let black = (bit == 1) == polarity.black_is_1();
+                let expected = match (kind, black) {
+                    (Bilevel::Gray, true) => [0, 0, 0, 255],
+                    (Bilevel::Gray, false) => [255, 255, 255, 255],
+                    (_, true) => opts.stencil_color,
+                    (_, false) => [0, 0, 0, 0],
+                };
+                assert_eq!(shown.pixel(x, y), Some(expected));
+            }
+        }
+        let twin = encode_raw_flate(&raw, None, Level::NONE).unwrap();
+        let twin_shown =
+            decode_stream_with(&empty, &twin.stream, None, &opts, &lim, &mut ()).unwrap();
+        assert_eq!(twin_shown, shown);
+    }
+    let mut longer = rows.clone();
+    longer.push(payload[0]);
+    for wrong in [&rows[1..], &longer[..]] {
+        assert_eq!(
+            encode_ccitt_g4(wrong, fw, fh, kind, polarity),
+            Err(EncodeError::BufferLength {
+                actual: wrong.len(),
+                expected: need,
+            })
+        );
+    }
+
+    // The input's bytes as fax data in an image as wide as PDFium's fax limit or wider, at a
+    // width and a `/Columns` from the edges past it or from 16 bits of the input, 1 to 4 rows,
+    // a `/Rows` of the height, of none or past the limit, in each coding, read raw under limits
+    // that let any width through and hold the samples to half a megabyte. Under PDFium's rules
+    // an image or a `/Columns` past the limit is refused; no decoder is given `u32::MAX`
+    // columns; and the silent and the loud decode agree.
+    const EDGES: [u32; 6] = [65_535, 65_536, 70_000, 1 << 20, u32::MAX - 1, u32::MAX];
+    let wide = 65_536 + u32::from(u16::from_le_bytes([data[2], data[3]]));
+    let ww = EDGES.get(usize::from(data[1] & 7)).copied().unwrap_or(wide);
+    let wcolumns = match (data[1] >> 3) % 9 {
+        i @ 0..=5 => i64::from(EDGES[usize::from(i)]),
+        6 => 0,
+        7 => i64::from(ww),
+        _ => i64::from(wide),
+    };
+    let wh = u32::from(data[4] & 3) + 1;
+    let wrows = match (data[1] >> 3) / 9 {
+        0 => i64::from(wh),
+        1 => 0,
+        2 => 65_536,
+        _ => i64::MAX,
+    };
+    let wflags = data[4] >> 2;
+    let wide_image = Stream::new(
+        dict! {
+            "Subtype" => Object::name("Image"),
+            "Width" => i64::from(ww),
+            "Height" => i64::from(wh),
+            "ColorSpace" => Object::name("DeviceGray"),
+            "BitsPerComponent" => 1_i64,
+            "Filter" => Object::name("CCITTFaxDecode"),
+            "DecodeParms" => dict! {
+                "K" => [-1_i64, 0, 1][usize::from(wflags & 3) % 3],
+                "Columns" => wcolumns,
+                "Rows" => wrows,
+                "BlackIs1" => wflags & 4 != 0,
+                "EncodedByteAlign" => wflags & 8 != 0,
+                "EndOfLine" => wflags & 16 != 0,
+                "EndOfBlock" => wflags & 32 == 0,
+            },
+        },
+        payload.to_vec(),
+    );
+    let mut wide_lim = tight_limits();
+    wide_lim.max_width = u32::MAX;
+    wide_lim.max_pixels = 4 << 20;
+    wide_lim.max_sample_bytes = 512 * 1024;
+    let past = ww > pdf_ccitt::PDFIUM_MAX_DIMENSION
+        || wcolumns > i64::from(pdf_ccitt::PDFIUM_MAX_DIMENSION);
+    let given = if wcolumns == 0 {
+        i64::from(ww)
+    } else {
+        wcolumns
+    };
+    for rules in [Rules::Pdfium, Rules::Iso] {
+        let opts = DecodeOptions {
+            color: pdf_color::EvalOptions::from_spaces(rules, None),
+            stencil_color: [20, 40, 60, 255],
+            apply_masks: true,
+        };
+        let mut faults: Vec<(Place, Fault)> = Vec::new();
+        let silent = decode_stream_raw_with(&empty, &wide_image, None, &opts, &wide_lim, &mut ());
+        let loud = decode_stream_raw_with(&empty, &wide_image, None, &opts, &wide_lim, &mut faults);
+        match (&silent, &loud) {
+            (Ok(quiet), Ok(heard)) => {
+                assert!(quiet.samples() == heard.samples());
+                assert_eq!((heard.width(), heard.height()), (ww, wh));
+            }
+            (Err(quiet), Err(heard)) => assert_eq!(quiet, heard),
+            _ => panic!("the silent and the loud decode part"),
+        }
+        if rules == Rules::Pdfium && past {
+            assert!(loud.is_err());
+        }
+        if given == i64::from(u32::MAX) {
+            assert!(loud.is_err());
+        }
+    }
+
     // Arbitrary bytes as a JPEG to wrap: taken or refused, never a panic; and
     // what's taken is the bytes given, with a frame's size and components.
     if let Ok(wrapped) = wrap_jpeg(payload.to_vec()) {
@@ -464,7 +615,8 @@ where
 }
 
 /// Returns deterministic seed inputs covering raw, stencil, DCT, CCITT Group 4, JBIG2, JPX,
-/// inline, and soft-masked streams.
+/// inline, and soft-masked streams, rows for the Group 4 encoder, and Group 4 data wider than
+/// PDFium's fax limit.
 #[must_use]
 pub fn seeds() -> Vec<Vec<u8>> {
     let mut out = Vec::new();
@@ -514,6 +666,43 @@ pub fn seeds() -> Vec<Vec<u8>> {
     let mut s6 = vec![6, 2, 2, 3, 0];
     s6.extend_from_slice(b"BI /W 2 /H 2 /BPC 8 /CS /G /F /AHx ID 004080ff> EI");
     out.push(s6);
+
+    // 9. Rows for the Group 4 encoder: a stencil 37x9 whose 1 bits are black, each row a few
+    // short marks on white
+    let mut s7 = vec![1, 37, 9, 1, 1];
+    for row in 0..9_u8 {
+        s7.extend_from_slice(&[0x00, 0x18 << (row % 3), 0x00, 0x81, row & 0x07]);
+    }
+    out.push(s7);
+
+    // 10. Fax data 70,000 columns wide for the wide fax arm, past PDFium's fax limit: two rows
+    // in Group 4 (`/Width` 70,000, `/Columns` the width, `/K -1`), each a mark across the limit
+    // and one near the left
+    let mut rows = vec![0_u8; 2 * 8_750];
+    for (y, row) in rows.chunks_mut(8_750).enumerate() {
+        row[100 + y] = 0x3c;
+        row[8_191] = 0x0f;
+        row[8_192] = 0xf0;
+    }
+    let mut s8 = vec![3, 2 | (7 << 3), 0, 0, 1];
+    pdf_ccitt::encode(
+        &rows,
+        &pdf_ccitt::Params::group4(70_000, pdf_ccitt::Polarity::BlackIs1).with_rows(2),
+        &mut s8,
+    )
+    .unwrap();
+    out.push(s8);
+
+    // 11. Four white rows at the most columns the decoder is given, `u32::MAX - 1`, in an image
+    // 65,535 wide (`/K -1`): each row one code, which reads to its end at any width
+    let mut s9 = vec![3, 4 << 3, 0, 0, 3];
+    pdf_ccitt::encode(
+        &[0; 4 * 8_192],
+        &pdf_ccitt::Params::group4(65_535, pdf_ccitt::Polarity::BlackIs1).with_rows(4),
+        &mut s9,
+    )
+    .unwrap();
+    out.push(s9);
 
     out
 }

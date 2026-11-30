@@ -6,8 +6,10 @@
 //! **It encodes Group 4**, T.6's coding of each row against the row above
 //! it: [`encode`] a page at once, [`Encoder`] rows as they come. A decoder
 //! is to follow; for decoding a PDF's fax images today, see pdf-images or
-//! pdfs. Each gives back the [`Params`] that read the block back, its rows
-//! counted, so nothing is typed twice:
+//! pdfs, and to put a Group 4 image in a PDF, pdf-images'
+//! `encode_ccitt_g4`, which writes the image's dictionary around these
+//! bytes. Each gives back the [`Params`] that read the block back, its
+//! rows counted, so nothing is typed twice:
 //!
 //! ```
 //! use pdf_ccitt::{Params, Polarity, encode};
@@ -88,7 +90,8 @@
 //! isn't the rows given, and more rows than a `u32` counts. Any `u32`
 //! width is taken, with no arithmetic that overflows; but PDFium, and so
 //! Chrome, draws nothing of an image wider or taller than
-//! [`PDFIUM_MAX_DIMENSION`], 65,535.
+//! [`PDFIUM_MAX_DIMENSION`], 65,535, whose `/Columns` and `/Rows` are its
+//! size.
 //!
 //! The encoder holds two rows' changes, 4 bytes a change, each row's with
 //! room for 4,092 at first. A row with more grows its room, by doubling
@@ -171,10 +174,15 @@ pub use encoder::{Encoder, Unencodable, encode};
 pub use params::{Align, Coding, DecodeParms, Params, Polarity};
 
 /// The most columns and the most rows PDFium's fax decoder takes, as of
-/// chromium/8152: an image past it in either dimension draws nothing in
-/// PDFium, nor in Chrome, which is built on it. The encoder takes any
-/// `u32` width and height and doesn't refuse past it; whoever writes such
-/// an image for a PDF has this to test against.
+/// chromium/8152. Its columns are an image's `/Columns`, or the image's
+/// width where that is 0, and its rows the image's `/Rows`, or the image's
+/// height where that is 0, absent or past this; where either is past
+/// this, PDFium draws nothing of the image, nor does Chrome, which is
+/// built on it. So an image wider or taller than this whose `/Columns`
+/// and `/Rows` are its own size, as [`Params::decode_parms`] gives them
+/// for what was encoded, draws nothing there. The encoder takes any `u32`
+/// width and height and doesn't refuse past it; whoever writes such an
+/// image for a PDF has this to test against.
 pub const PDFIUM_MAX_DIMENSION: u32 = 65_535;
 
 // A row's columns are a `u32` and its bytes a `usize` (`Params::stride`):
