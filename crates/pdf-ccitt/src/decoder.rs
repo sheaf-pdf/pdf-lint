@@ -1334,6 +1334,10 @@ pub enum FaultKind {
     /// rows stated end after them, a promised pattern is said to be missing
     /// too. So a line with no data, two codes one after another, is no row,
     /// where damaged rows are tolerated too. At the first code's bit.
+    ///
+    /// Its one field is all there is to it, and it isn't
+    /// `#[non_exhaustive]`: it's built by a literal and compared by `==`,
+    /// as the [`Fault`] that holds it is.
     #[error(
         "{codes} end-of-line codes one after another, short of the six of an end-of-block pattern"
     )]

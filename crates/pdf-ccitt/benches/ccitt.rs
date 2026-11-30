@@ -88,7 +88,8 @@
 //! `decode/g3`, `-g3-aligned` and `-g3-mixed` on the same page, the decoder
 //! against the one pdf-images runs today; `decode/g3` over `decode/g4` on
 //! the same page, rows coded alone between codes against rows coded as
-//! Group 4 codes them, in fewer bits; `decode/g3-aligned` and
+//! Group 4 codes them, in fewer bits on all but the halftone and the
+//! noise; `decode/g3-aligned` and
 //! `decode/g3-mixed` over `decode/g3` on the same page, rows on a byte with
 //! no code, and rows coded against the row above, each against rows coded
 //! alone between codes; `decode/g3-replaced` over `decode/g3/text300`, what

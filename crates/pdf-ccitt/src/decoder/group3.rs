@@ -1651,6 +1651,35 @@ mod tests {
         }
     }
 
+    /// What that costs: rows on a byte with a code after each row that
+    /// ends on the byte, fill before it, none before the first row and none
+    /// promised. The data has no codes by that test, so the pad is skipped
+    /// first, which cuts the code's fill, and where fewer than eleven zeros
+    /// are left before its one they're met as the next row's first code:
+    /// the decode ends in the second row. Where codes are promised, the
+    /// same block reads whole.
+    #[test]
+    fn codes_that_end_on_a_byte_are_read_only_where_the_data_has_codes() {
+        // Two rows of 24 pixels, a code after each, its one a byte's last
+        // bit: the first row's codes end at bit 26, so its code has seven
+        // zeros after the byte.
+        let data = [0x1c, 0xf8, 0xdc, 0xc0, 0x01, 0x50, 0x00, 0x01];
+        let page = [0x7c, 0x0f, 0x9f, 0x00, 0x00, 0x00];
+        let params = Params::new(Coding::Group3, 24, Polarity::BlackIs1)
+            .with_rows(2)
+            .with_align(Align::RowStart)
+            .with_end_of_block(false);
+        let got = read_as(&data, &params);
+        let stop = fault(Overrun, 1, 32);
+        assert_eq!(got.pixels, page[..3]);
+        assert_eq!(got.faults, [stop]);
+        assert_eq!(got.decoded, came_to(1, 4, End::Fault(stop), false));
+        let got = read_as(&data, &params.with_end_of_line(true));
+        assert_eq!(got.pixels, page);
+        assert_eq!(got.faults, []);
+        assert_eq!(got.decoded, came_to(2, data.len(), End::Rows, true));
+    }
+
     /// The pattern before the rows stated ends them short.
     #[test]
     fn the_pattern_before_the_rows_stated_ends_them_short() {

@@ -230,7 +230,11 @@ pub struct Params {
     /// of two pixels either way after 6 or 7, or of three after 5 to 7
     /// (Table 4). The extensions' codes, which end a decode either way,
     /// meet it too. Where the data has none, the pad is skipped before each
-    /// row, as in Group 4.
+    /// row, as in Group 4: so a code that ends on a byte, fill before it,
+    /// is read only where the data has codes. With none promised and none
+    /// opening the data, the skip cuts such a code's fill, and where fewer
+    /// than eleven zeros are left before its one, they're met as the next
+    /// row's first code, and that row is misread.
     pub align: Align,
     /// Whether the coded data ends in its end-of-block pattern
     /// (`/EndOfBlock`): T.6's end-of-facsimile block in Group 4 (T.6,
