@@ -1,4 +1,4 @@
-//! What the fuzz target checks, which the unit tests check too: the
+//! What the fuzz targets check, which the unit tests check too: the
 //! encoder's promises on any rows, read back by an outside decoder and by
 //! this crate's; the decoder's on any bytes under any parameters and caps,
 //! Group 4 and Group 3 apart, and its rows beside an outside decoder's; and

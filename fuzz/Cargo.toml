@@ -1,6 +1,6 @@
 # The fuzz targets, in cargo-fuzz's layout, outside the workspace: they
 # build on nightly with libFuzzer. Locally, `just fuzz tokenize`,
-# `just fuzz filters`, `just fuzz crypt`, `just fuzz ccitt`,
+# `just fuzz filters`, `just fuzz crypt`, `just fuzz ccitt`, `just fuzz group3`,
 # `just fuzz objects`, `just fuzz structure`, `just fuzz write`,
 # `just fuzz content`, `just fuzz semantics`, `just fuzz color`,
 # `just fuzz images`, `just fuzz fonts`, `just fuzz embed`, `just fuzz gfx`,
@@ -43,16 +43,17 @@
 # rows the input chooses, under any parameters and caps, every call held to
 # one answer and to what it promises, and
 # `pdf_ccitt::fuzz::differential`, its rows beside hayro-ccitt's on the
-# same inputs, which two more run, the second with hayro-ccitt;
-# `pdf_ccitt::fuzz::group3`, the same of Group 3's two codings, on any
+# same inputs, which two more run, the second with hayro-ccitt; and
+# `pdf_ccitt::fuzz::code_words` and `pdf_ccitt::fuzz::reader`, the bit
+# writer and reader with the code tables, which two others run; `group3`
+# calls `pdf_ccitt::fuzz::group3`, the same of Group 3's two codings, on any
 # bytes, Group 3's code words, or rows framed in T.4's forms and others,
 # whole, damaged or with bits of any kind after the last row stated
 # (Group 4's rows among them, one input in eight), rows framed as T.4 has
-# them decoding to their pixels clean, and
-# `pdf_ccitt::fuzz::group3_differential`, its rows beside hayro-ccitt's,
-# which two more run, the second with hayro-ccitt; and
-# `pdf_ccitt::fuzz::code_words` and `pdf_ccitt::fuzz::reader`, the bit
-# writer and reader with the code tables, which two others run; `objects`
+# them decoding to their pixels clean, each input read again with damaged
+# rows tolerated, and `pdf_ccitt::fuzz::group3_differential`, its rows
+# beside hayro-ccitt's, which two more run, the second with hayro-ccitt;
+# `objects`
 # calls `pdf_objects::fuzz::parse`, the parser by ISO 32000-2's rules and
 # PDFium's and the two side by side, the walk of what it read's references
 # and the writer on what it read,
@@ -251,9 +252,9 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
-# An outside Group 4 and Group 3 decoder, for the ccitt target, which gives
-# it to pdf-ccitt's fuzz bodies: the crate has it as a dev-dependency only,
-# so its fuzz module can't name it.
+# An outside Group 4 and Group 3 decoder, for the ccitt and group3 targets,
+# which give it to pdf-ccitt's fuzz bodies (hayro.rs): the crate has it as
+# a dev-dependency only, so its fuzz module can't name it.
 hayro-ccitt = "0.5"
 pdf-arlington = { path = "../crates/pdf-arlington" }
 pdf-ccitt = { path = "../crates/pdf-ccitt" }
@@ -329,6 +330,13 @@ bench = false
 [[bin]]
 name = "ccitt"
 path = "fuzz_targets/ccitt.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "group3"
+path = "fuzz_targets/group3.rs"
 test = false
 doc = false
 bench = false

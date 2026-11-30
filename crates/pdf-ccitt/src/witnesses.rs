@@ -470,7 +470,7 @@ fn an_outside_decoder_reads_each_mode_code_as_its_mode() {
 /// stated, else to the end-of-block pattern or the end), whether the
 /// pattern may end the data, whether end-of-line codes are promised, and
 /// whether rows start on a byte. The fuzz bodies' outside decoder in the
-/// unit tests, as the fuzz target's is there.
+/// unit tests, as the fuzz targets' is there.
 pub(crate) fn decoded(data: &[u8], params: &Params) -> Outside {
     let encoding = match params.coding {
         Coding::Group4 => hayro_ccitt::EncodingMode::Group4,
