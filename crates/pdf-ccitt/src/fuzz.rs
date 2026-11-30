@@ -15,6 +15,7 @@ use crate::bits::{Reader, Writer};
 use crate::codes::{MODES, Mode};
 use crate::decoder::damage;
 use crate::encoder;
+use crate::encoder::group3::one_dimensional;
 use crate::line::{self, Line};
 use crate::params::{Align, Coding, Params, Polarity};
 use crate::reference;
@@ -1441,6 +1442,11 @@ pub(crate) struct Frame {
     /// In the mixed coding, whether the last end-of-line code after the
     /// last row has its tag.
     pub(crate) last_tag: bool,
+    /// Whether the end-of-line codes after the last row but the first of
+    /// them take the zeros before them that every other code takes, the
+    /// fill and the layout's: where not, they follow one another with
+    /// none.
+    pub(crate) pattern_filled: bool,
     /// Where zero bits put rows on a byte.
     pub(crate) layout: OnByte,
 }
@@ -1561,16 +1567,18 @@ impl Put {
 /// Packed rows, `columns` wide, coded and framed as `frame` says, with
 /// `edit`'s departure, into `put`; the last byte not yet filled. The rows'
 /// codes are the encoder's: a row coded alone is its runs from white by
-/// the encoder's run coder, white 0 first where it starts black (T.4,
-/// 4.1.1), and one coded against the row above is the encoder's row coder.
-/// The framing is the reference writer's, by its rules: before each row's
-/// data come, in this order, the code after the row before it, the code
-/// before it and its tag; in the mixed coding every code has a tag bit
-/// after it, the tag of the row that follows it where one does at once, 1
-/// where another code does, the pattern's own for its codes, and the last
-/// after the last row one only where `last_tag` says; a row with no code
-/// just before it has its tag alone. The fuzz bodies' writer, fast where
-/// the reference writer is slow, and for any width.
+/// the encoder's one-dimensional row coder, white 0 first where it starts
+/// black (T.4, 4.1.1), and one coded against the row above is the
+/// encoder's two-dimensional row coder. The framing is the reference
+/// writer's, by its rules: before each row's data come, in this order, the
+/// code after the row before it, the code before it and its tag; in the
+/// mixed coding every code has a tag bit after it, the tag of the row that
+/// follows it where one does at once, 1 where another code does, the
+/// pattern's own for its codes, and the last after the last row one only
+/// where `last_tag` says; a row with no code just before it has its tag
+/// alone; and the codes after the last row but the first are filled only
+/// where `pattern_filled` says. The fuzz bodies' writer, fast where the
+/// reference writer is slow, and for any width.
 fn frame_rows(
     packed: &[u8],
     columns: u32,
@@ -1588,7 +1596,7 @@ fn frame_rows(
         RowCoding::Above => false,
     };
     let mut written = 0;
-    let mut code = |put: &mut Put| {
+    let mut code = |put: &mut Put, filled: bool| {
         let times = match edit {
             Edit::Drop(at) if at == written => 0,
             Edit::Double(at) if at == written => 2,
@@ -1596,10 +1604,12 @@ fn frame_rows(
         };
         written += 1;
         for _ in 0..times {
-            put.zeros(frame.fill.into());
-            if frame.layout == OnByte::CodeToByte {
-                let len = u64::from(END_OF_LINE.len);
-                put.zeros((put.at() + len).next_multiple_of(8) - len - put.at());
+            if filled {
+                put.zeros(frame.fill.into());
+                if frame.layout == OnByte::CodeToByte {
+                    let len = u64::from(END_OF_LINE.len);
+                    put.zeros((put.at() + len).next_multiple_of(8) - len - put.at());
+                }
             }
             put.put(END_OF_LINE.bits.into(), END_OF_LINE.len.into());
         }
@@ -1609,13 +1619,13 @@ fn frame_rows(
     for (i, row) in packed.chunks_exact(stride).enumerate() {
         let after = frame.after && i > 0;
         if after {
-            code(put);
+            code(put, true);
             if tagged {
                 put.bit(frame.before || alone(i));
             }
         }
         if frame.before {
-            code(put);
+            code(put, true);
         }
         if tagged && (frame.before || !after) {
             put.bit(alone(i));
@@ -1639,7 +1649,7 @@ fn frame_rows(
                 }
             }
             Edit::Lines(lines) if line == Line3::Swapped => lines.put(i, put),
-            _ if alone(i) => row_alone(&coding, columns, put),
+            _ if alone(i) => one_dimensional(&coding, columns, &mut put.writer, &mut put.out),
             _ => encoder::two_dimensional(&above, &coding, columns, &mut put.writer, &mut put.out),
         }
         match (edit, line) {
@@ -1648,7 +1658,7 @@ fn frame_rows(
                 if tagged {
                     put.bit(true);
                 }
-                row_alone(&coding, columns, put);
+                one_dimensional(&coding, columns, &mut put.writer, &mut put.out);
             }
             _ => {}
         }
@@ -1663,23 +1673,11 @@ fn frame_rows(
     let tail = own + frame.pattern.len();
     for j in 0..tail {
         let tag = j < own || frame.pattern[j - own];
-        code(put);
+        code(put, j == 0 || frame.pattern_filled);
         if tagged && (j + 1 < tail || frame.last_tag) {
             put.bit(tag);
         }
     }
-}
-
-/// A row coded alone, its line's runs from white by the encoder's run
-/// coder: white 0 first where it starts black (T.4, 4.1.1).
-fn row_alone(line: &Line, columns: u32, put: &mut Put) {
-    let mut a0 = 0;
-    let mut white = true;
-    for &change in &line.with_sentinels()[..line.len()] {
-        encoder::run(white, change - a0, &mut put.writer, &mut put.out);
-        (a0, white) = (change, !white);
-    }
-    encoder::run(white, columns - a0, &mut put.writer, &mut put.out);
 }
 
 /// [`frame_rows`] with no departure, the last byte filled with zeros.
@@ -1991,6 +1989,7 @@ impl Drawn3 {
                             Vec::new()
                         },
                         last_tag: framing & 8 != 0,
+                        pattern_filled: true,
                         layout: match (aligned, codes && framing & 16 != 0) {
                             (_, true) => OnByte::CodeToByte,
                             (false, false) => OnByte::Nowhere,
@@ -2015,6 +2014,7 @@ impl Drawn3 {
                         fill,
                         pattern,
                         last_tag: count & 1 != 0,
+                        pattern_filled: true,
                         layout: [
                             OnByte::Nowhere,
                             OnByte::PadFirst,
@@ -2147,6 +2147,7 @@ impl Lined {
             fill,
             pattern: Vec::new(),
             last_tag: true,
+            pattern_filled: true,
             layout: OnByte::Nowhere,
         };
         let mut put = Put::new();
@@ -2886,6 +2887,7 @@ mod group_3_tests {
             fill: framing.fill,
             pattern: framing.pattern.clone(),
             last_tag: framing.last_tag,
+            pattern_filled: framing.pattern_filled,
             layout: match framing.layout {
                 Layout::Unaligned => OnByte::Nowhere,
                 Layout::PadFirst => OnByte::PadFirst,
@@ -2943,8 +2945,10 @@ mod group_3_tests {
     /// mixed by a cadence of 1 and of 3 and row by row with the first row
     /// tagged against a row above; no codes after the last row, T.4's
     /// return to control, one code and three with a tag of 0 among them,
-    /// with and without the last tag; and each layout. And Group 4's rows
-    /// with two codes after them are the reference coder's page.
+    /// with and without the last tag; and each layout, and where each code
+    /// ends on a byte, the codes after the last row but the first with no
+    /// fill too. And Group 4's rows with two codes after them are the
+    /// reference coder's page.
     #[test]
     fn the_fuzz_bodies_writer_writes_the_reference_writers_bytes() {
         let mut seed = 0x0f1e_2d3c_4b5a_6978;
@@ -2972,6 +2976,7 @@ mod group_3_tests {
                                     tags: tags.clone(),
                                     pattern: pattern.clone(),
                                     last_tag,
+                                    pattern_filled: true,
                                     layout,
                                 });
                             }
@@ -2980,6 +2985,16 @@ mod group_3_tests {
                 }
             }
         }
+        // The codes after the last row but the first with no fill, where
+        // each code is otherwise ended on a byte, in both codings.
+        let unfilled: Vec<Framing> = (framings.iter())
+            .filter(|f| f.layout == Layout::CodeToByte && !f.pattern.is_empty())
+            .map(|f| Framing {
+                pattern_filled: false,
+                ..f.clone()
+            })
+            .collect();
+        framings.extend(unfilled);
         let mut pages = 0;
         let widths = (1..=40).chain([2700, 5200]);
         for width in widths {

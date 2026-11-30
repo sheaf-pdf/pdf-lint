@@ -1048,6 +1048,7 @@ fn group3_framings(coding: Coding, columns: u32, rows: u32) -> Vec<(&'static str
         fill,
         pattern: vec![true; pattern],
         last_tag: true,
+        pattern_filled: true,
         layout,
     };
     let plain = Params::new(coding, columns, Polarity::BlackIs1);

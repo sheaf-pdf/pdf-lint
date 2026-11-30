@@ -267,6 +267,11 @@ pub(crate) struct Framing {
     /// In the mixed coding, whether the last end-of-line code after the
     /// last row has its tag.
     pub(crate) last_tag: bool,
+    /// Whether the end-of-line codes after the last row but the first of
+    /// them take the zeros before them that every other code takes, the
+    /// fill and the layout's: where not, they follow one another with
+    /// none, as T.4's return to control is six consecutive codes (4.1.4).
+    pub(crate) pattern_filled: bool,
     /// Where zero bits put rows on a byte.
     pub(crate) layout: Layout,
 }
@@ -283,6 +288,7 @@ impl Framing {
             tags: Tags::None,
             pattern: Vec::new(),
             last_tag: true,
+            pattern_filled: true,
             layout: Layout::Unaligned,
         }
     }
@@ -294,15 +300,17 @@ fn pad(bits: &mut Vec<bool>) {
     bits.resize(bits.len().next_multiple_of(8), false);
 }
 
-/// Puts an end-of-line code (T.4, 4.1.2) as `framing` has codes put: its
-/// fill before it, and under [`Layout::CodeToByte`] the zeros after the fill
-/// that end it on a byte.
+/// Puts an end-of-line code (T.4, 4.1.2) as `framing` has codes put: where
+/// `filled`, its fill before it, and under [`Layout::CodeToByte`] the zeros
+/// after the fill that end it on a byte; else the code alone.
 #[cfg(test)]
-fn end_of_line(framing: &Framing, bits: &mut Vec<bool>) {
-    bits.resize(bits.len() + framing.fill as usize, false);
-    if framing.layout == Layout::CodeToByte {
-        let end = bits.len() + codes::END_OF_LINE.len();
-        bits.resize(end.next_multiple_of(8) - codes::END_OF_LINE.len(), false);
+fn end_of_line(framing: &Framing, filled: bool, bits: &mut Vec<bool>) {
+    if filled {
+        bits.resize(bits.len() + framing.fill as usize, false);
+        if framing.layout == Layout::CodeToByte {
+            let end = bits.len() + codes::END_OF_LINE.len();
+            bits.resize(end.next_multiple_of(8) - codes::END_OF_LINE.len(), false);
+        }
     }
     put(codes::END_OF_LINE, bits);
 }
@@ -335,13 +343,13 @@ pub(crate) fn group3(width: usize, rows: &[&[bool]], framing: &Framing) -> Vec<b
         assert_eq!(coding.len(), width, "rows of two widths");
         let after = framing.after && i > 0;
         if after {
-            end_of_line(framing, &mut bits);
+            end_of_line(framing, true, &mut bits);
             if mixed {
                 bits.push(framing.before || alone(i));
             }
         }
         if framing.before {
-            end_of_line(framing, &mut bits);
+            end_of_line(framing, true, &mut bits);
         }
         if mixed && (framing.before || !after) {
             bits.push(alone(i));
@@ -367,7 +375,7 @@ pub(crate) fn group3(width: usize, rows: &[&[bool]], framing: &Framing) -> Vec<b
     }
     tail.extend_from_slice(&framing.pattern);
     for (j, &tag) in tail.iter().enumerate() {
-        end_of_line(framing, &mut bits);
+        end_of_line(framing, j == 0 || framing.pattern_filled, &mut bits);
         if mixed && (j + 1 < tail.len() || framing.last_tag) {
             bits.push(tag);
         }
@@ -756,6 +764,96 @@ mod tests {
         };
         let got = bytes(&group3(4, &[&b], &framing));
         assert_eq!(got, [0x35, 0x60, 0x00, 0x10]);
+    }
+
+    /// The codes after the last row but the first with no fill, where
+    /// that's asked: each follows the one before it at once, under fill
+    /// and where each code is otherwise ended on a byte, in each coding;
+    /// the first is filled as any code is, and where a code follows each
+    /// row it's the last row's own. Written out by hand, a code word at a
+    /// time.
+    #[test]
+    fn the_codes_after_the_last_row_but_the_first_go_unfilled_where_asked() {
+        let (w, b) = white_and_black();
+        let w_alone = "1011";
+        let b_alone = "00110101011";
+        let unfilled = |framing: Framing| Framing {
+            pattern_filled: false,
+            ..framing
+        };
+        type Case<'c> = (&'c [&'c [bool]], Framing, &'c [&'c str]);
+        let cases: [Case<'_>; 4] = [
+            (
+                &[&w],
+                unfilled(Framing {
+                    before: true,
+                    fill: 3,
+                    pattern: vec![true; 3],
+                    ..Framing::bare()
+                }),
+                &["000", EOL, w_alone, "000", EOL, EOL, EOL],
+            ),
+            (
+                &[&w, &b],
+                unfilled(Framing {
+                    after: true,
+                    fill: 3,
+                    pattern: vec![true; 2],
+                    ..Framing::bare()
+                }),
+                &[w_alone, "000", EOL, b_alone, "000", EOL, EOL, EOL],
+            ),
+            // Four zeros before the first code, one before the second; the
+            // row ends at bit 44 and its code at 56; the next follows.
+            (
+                &[&b, &w],
+                unfilled(Framing {
+                    before: true,
+                    pattern: vec![true; 2],
+                    layout: Layout::CodeToByte,
+                    ..Framing::bare()
+                }),
+                &["0000", EOL, b_alone, "0", EOL, w_alone, EOL, EOL],
+            ),
+            // The mixed coding: the row ends at bit 21, seven zeros end its
+            // code on a byte, and the next code follows the tag at once.
+            (
+                &[&w],
+                unfilled(Framing {
+                    before: true,
+                    tags: Tags::Cadence(1),
+                    pattern: vec![true; 2],
+                    layout: Layout::CodeToByte,
+                    ..Framing::bare()
+                }),
+                &["0000", EOL, "1", w_alone, "0000000", EOL, "1", EOL, "1"],
+            ),
+        ];
+        for (rows, framing, codes) in cases {
+            let bits = group3(4, rows, &framing);
+            assert_eq!(digits(&bits), codes.concat().as_bytes(), "{framing:?}");
+            let filled = group3(
+                4,
+                rows,
+                &Framing {
+                    pattern_filled: true,
+                    ..framing.clone()
+                },
+            );
+            assert!(filled.len() > bits.len(), "{framing:?}");
+        }
+        // The two rows' bytes beside the filled pattern's, in the layout
+        // test above: the second code from bit 56 at once, not after four
+        // zeros.
+        let framing = Framing {
+            before: true,
+            pattern: vec![true; 2],
+            layout: Layout::CodeToByte,
+            pattern_filled: false,
+            ..Framing::bare()
+        };
+        let got = bytes(&group3(4, &[&b, &w], &framing));
+        assert_eq!(got, [0x00, 0x01, 0x35, 0x60, 0x01, 0xb0, 0x01, 0x00, 0x10]);
     }
 
     /// hayro-ccitt, strict, reads the blocks of T.4's framings to their

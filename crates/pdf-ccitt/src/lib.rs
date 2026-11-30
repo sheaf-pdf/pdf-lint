@@ -3,18 +3,17 @@
 //! between packed rows of 1-bit pixels and coded bytes, which takes bytes
 //! and plain values and knows no object model.
 //!
-//! **It encodes Group 4, and decodes Group 4 and Group 3**: T.6's coding
-//! of each row against the row above it, and T.4's two, each row coded
-//! alone or, in the mixed coding, alone or against the row above as a tag
-//! bit says. [`encode`] a page at once and [`Encoder`] rows as they come, in
-//! Group 4; [`decode`] a block at once, [`decode_into`] into a buffer of the
-//! caller's, [`scan`] its rows counted and none made, and [`Decoder`] a row
-//! at a time, in any of the three. Group 3 encoding is to follow. To read a
-//! PDF's fax images from their dictionaries, see pdf-images or pdfs, and to
-//! put a Group 4 image in a PDF, pdf-images' `encode_ccitt_g4`, which writes
-//! the image's dictionary around these bytes. The encoder gives back the
-//! [`Params`] that read the block back, its rows counted, so nothing is
-//! typed twice:
+//! **It encodes and decodes Group 4 and Group 3**: T.6's coding of each
+//! row against the row above it, and T.4's two, each row coded alone or, in
+//! the mixed coding, alone or against the row above as a tag bit says.
+//! [`encode`] a page at once and [`Encoder`] rows as they come; [`decode`] a
+//! block at once, [`decode_into`] into a buffer of the caller's, [`scan`]
+//! its rows counted and none made, and [`Decoder`] a row at a time; each in
+//! any of the three. To read a PDF's fax images from their dictionaries,
+//! see pdf-images or pdfs, and to put a Group 4 image in a PDF, pdf-images'
+//! `encode_ccitt_g4`, which writes the image's dictionary around these
+//! bytes. The encoder gives back the [`Params`] that read the block back,
+//! its rows counted, so nothing is typed twice:
 //!
 //! ```
 //! use pdf_ccitt::{Options, Params, Polarity, decode, encode};
@@ -54,11 +53,79 @@
 //!
 //! # Encoding
 //!
-//! The bytes are those T.6's coding procedure fixes (2.2.4), as it leaves
-//! an encoder no choice: the same on every target, and the same as any
-//! encoder's that follows it. The block ends in the end-of-facsimile block
-//! (T.6, 2.4.1.1) unless [`Params::end_of_block`] is false, then zero bits
-//! to a whole byte (2.4.1.2).
+//! In Group 4 the bytes are those T.6's coding procedure fixes (2.2.4), as
+//! it leaves an encoder no choice: the same on every target, and the same
+//! as any encoder's that follows it. The block ends in the
+//! end-of-facsimile block (T.6, 2.4.1.1) unless [`Params::end_of_block`] is
+//! false, then zero bits to a whole byte (2.4.1.2).
+//!
+//! In Group 3 a row coded alone is its runs, white and black in turn from
+//! a white run, of none where the row starts black (T.4, 4.1.1), which
+//! leaves no choice either. In the mixed coding the block's first row is
+//! coded alone, and so is every `k`th row after it
+//! ([`Coding::Group3Mixed`]) and no other, the rest against the row above
+//! by T.6's procedure (T.4, 4.2.1), so that one is coded alone at least
+//! every `k` rows (4.2.1.1). Around the rows, the parameters say the
+//! framing, twelve forms in all ([`Encoder::new`] lists them):
+//!
+//! - [`Params::end_of_line`]: an end-of-line code, eleven zeros and a one,
+//!   before each row (4.1.2), in the mixed coding followed by the tag bit
+//!   that says how the row is coded (4.2.2). Without it, no code between
+//!   rows, in the one-dimensional coding alone.
+//! - [`Align::RowStart`], with no end-of-line codes: each row padded to the
+//!   byte, so that the next starts on one, as TIFF's compression 2 has it
+//!   (TIFF 6.0, section 10). [`Align::EndOfLine`], with them: zeros before
+//!   each code so that it ends on a byte, TIFF's fill (section 11,
+//!   T4Options bit 2), which is the fill T.4 allows between a row and its
+//!   code (4.1.3, 4.2.3).
+//! - [`Params::end_of_block`]: the return to control after the last row,
+//!   six end-of-line codes, the first the last row's own, in the mixed
+//!   coding each tagged 1 (4.1.4, 4.2.4). Then zero bits to a whole byte
+//!   (ISO 32000-2, 7.4.6).
+//!
+//! So every `/K 0` that Table 11's flags can say is written but
+//! `/EncodedByteAlign` with `/EndOfLine`, and the mixed coding wherever its
+//! codes are promised and its rows aren't put on a byte; the rest is
+//! refused (below).
+//!
+//! ```
+//! use pdf_ccitt::{Align, Coding, Options, Params, Polarity, decode, encode};
+//!
+//! // Two rows of 8 pixels: a white row, then black from the third pixel to
+//! // the sixth. A 1 bit is black.
+//! let pixels = [0b0000_0000, 0b0011_1100];
+//!
+//! // T.4's page: each row coded alone after an end-of-line code, and the
+//! // return to control after the last. The block the decoder reads below.
+//! let page = Params::new(Coding::Group3, 8, Polarity::BlackIs1).with_end_of_line(true);
+//! let mut coded = Vec::new();
+//! encode(&pixels, &page, &mut coded).unwrap();
+//! assert_eq!(coded, [
+//!     0x00, 0x19, 0x80, 0x0b, 0xb7,
+//!     0x00, 0x10, 0x01, 0x00, 0x10, 0x01, 0x00, 0x10, 0x01,
+//! ]);
+//!
+//! // The mixed coding, a row coded alone every second row, each code ended
+//! // on a byte, its rows stated and no pattern: a TIFF strip's layout in
+//! // compression 3 with T4Options bits 0 and 2.
+//! let strip = Params::new(Coding::Group3Mixed { k: 2 }, 8, Polarity::BlackIs1)
+//!     .with_end_of_line(true)
+//!     .with_align(Align::EndOfLine)
+//!     .with_end_of_block(false)
+//!     .with_rows(2);
+//! let mut coded = Vec::new();
+//! let written = encode(&pixels, &strip, &mut coded).unwrap();
+//! // Four zeros and a code, the tag 1, white 8; six zeros and a code, the
+//! // tag 0, then H, white 2, black 4, and V(0).
+//! assert_eq!(coded, [0x00, 0x01, 0xcc, 0x00, 0x01, 0x17, 0x70]);
+//!
+//! // Fill needs no flag: the dictionary says `/EncodedByteAlign false`, and
+//! // its parameters read the block back.
+//! let parms = written.decode_parms();
+//! assert_eq!((parms.k, parms.end_of_line, parms.encoded_byte_align), (2, true, false));
+//! let decoded = decode(&coded, &Params::from(parms), &Options::DEFAULT).unwrap();
+//! assert_eq!(decoded, pixels);
+//! ```
 //!
 //! An [`Encoder`] takes rows in any number at a push, and rows padded past
 //! a row's bytes ([`Encoder::push_strided`]), and appends every whole byte
@@ -93,25 +160,31 @@
 //! ```
 //!
 //! What it refuses is an [`Unencodable`], each found before a bit is
-//! written: no columns, parameters it doesn't write (Group 3, for now, and
-//! end-of-line codes or rows padded to a byte in Group 4), pixels that
-//! aren't whole rows, a stride short of a row, a row count stated that
-//! isn't the rows given, and more rows than a `u32` counts. Any `u32`
-//! width is taken, with no arithmetic that overflows; but PDFium, and so
-//! Chrome, draws nothing of an image wider or taller than
-//! [`PDFIUM_MAX_DIMENSION`], 65,535, whose `/Columns` and `/Rows` are its
-//! size.
+//! written: no columns; parameters it doesn't write, each for a reason
+//! ([`Unencodable::Format`]): in Group 4 end-of-line codes or rows padded
+//! to a byte, and in Group 3 end-of-line codes with rows that start on a
+//! byte, fill with no codes to fill before, the mixed coding with no
+//! codes, and a `k` of 0; pixels that aren't whole rows, a stride short of
+//! a row, a row count stated that isn't the rows given, and more rows than
+//! a `u32` counts. Any `u32` width is taken, with no arithmetic that
+//! overflows; but PDFium, and so Chrome, draws nothing of an image wider or
+//! taller than [`PDFIUM_MAX_DIMENSION`], 65,535, whose `/Columns` and
+//! `/Rows` are its size.
 //!
 //! The encoder holds two rows' changes, 4 bytes a change, each row's with
 //! room for 4,092 at first. A row with more grows its room, by doubling
 //! and to no more than a change for each of its pixels: on rows that
 //! change at every pixel the encoder comes to hold 64 bytes for each of a
-//! row's bytes, and half as much again for the moment a row's room grows.
+//! row's bytes (32 in Group 3's one-dimensional coding, which uses one of
+//! the two), and half as much again for the moment a row's room grows.
 //! Where that can't be had, the allocator ends the process (or, on a
 //! 32-bit target, a `Vec` past `isize::MAX` bytes panics), as for any
 //! `Vec` that grows. The coded bytes can be several times the pixels on
 //! data Group 4 doesn't suit: three times on a checkerboard of single
-//! pixels, four on rows of alternate pixels between white rows.
+//! pixels, four on rows of alternate pixels between white rows. A wide row
+//! coded alone comes to 4.5 bits a pixel at the worst, on alternate
+//! pixels, and in Group 3 each row's code, tag and fill or pad to as many
+//! as 20 bits more.
 //!
 //! # Decoding
 //!

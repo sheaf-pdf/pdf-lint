@@ -59,6 +59,13 @@ impl Writer {
         self.flush(out);
     }
 
+    /// How many bits of a byte begun are pending, 0 to 7: the place in the
+    /// byte that the next bit is put at, as every byte appended is whole.
+    #[inline]
+    pub(crate) fn place_in_byte(&self) -> u32 {
+        self.n % 8
+    }
+
     /// The bits put, where all the writer appended went to `out` and `out`
     /// began empty: for the fuzz bodies' writer, which ends a code on a
     /// byte.
@@ -546,6 +553,33 @@ mod tests {
             writer.put(1, 1, &mut out);
             writer.pad(&mut out);
             assert_eq!(out[expected.len()..], [0x80], "{len}");
+        }
+    }
+
+    /// The place in the byte is the bits put, over 8, whatever the writer
+    /// has appended: after each length of code at each place, after a
+    /// flush, and after a pad.
+    #[test]
+    fn the_place_in_the_byte_is_the_bits_put_over_8() {
+        for lead in 0..8 {
+            for len in 1..=32 {
+                let mut writer = Writer::new();
+                let mut out = Vec::new();
+                if lead > 0 {
+                    writer.put(0, lead, &mut out);
+                }
+                assert_eq!(writer.place_in_byte(), lead);
+                for times in 1..=5u32 {
+                    writer.put(1, len, &mut out);
+                    let put = lead + times * len;
+                    assert_eq!(writer.place_in_byte(), put % 8, "{lead} {len} {times}");
+                    assert_eq!(writer.bits_put(&out), u64::from(put));
+                }
+                writer.flush(&mut out);
+                assert_eq!(writer.place_in_byte(), (lead + 5 * len) % 8);
+                writer.pad(&mut out);
+                assert_eq!(writer.place_in_byte(), 0);
+            }
         }
     }
 

@@ -68,10 +68,12 @@ pub enum Coding {
     /// follow each end-of-line code (T.4, 4.2.2). `/K` above 0.
     Group3Mixed {
         /// An encoder's cadence: a row coded alone, then at most `k - 1`
-        /// rows coded against the row above (T.4, 4.2.1.1). A decoder never
-        /// reads it: the tag bits say how each row is coded, and Table 11
-        /// has every positive `/K` read alike. A `k` of 0 is no cadence,
-        /// and [`Coding::k`] says it as `/K` 1.
+        /// rows coded against the row above (T.4, 4.2.1.1). The encoder
+        /// codes the block's first row alone and every `k`th row after it,
+        /// and never another: the rest against the row above. A decoder
+        /// never reads it: the tag bits say how each row is coded, and Table
+        /// 11 has every positive `/K` read alike. A `k` of 0 is no cadence,
+        /// which the encoder refuses, and [`Coding::k`] says it as `/K` 1.
         k: u32,
     },
 }
@@ -124,6 +126,16 @@ pub enum Align {
     /// Before each coded row, so that it starts on a byte:
     /// `/EncodedByteAlign true` (ISO 32000-2, 7.4.6, Table 11).
     RowStart,
+    /// In Group 3, before each end-of-line code, so that the code ends on a
+    /// byte: TIFF's fill (TIFF 6.0, section 11, T4Options bit 2), which is
+    /// the fill T.4 allows between a row's data and the code after it
+    /// (4.1.3, 4.2.3). The encoder writes it where the data has codes
+    /// ([`Params::end_of_line`]), the first code too, so that a block opens
+    /// with four zeros and the code. Fill needs no flag: a PDF says it as
+    /// `/EncodedByteAlign false` ([`Params::decode_parms`]), and a decoder
+    /// reads it as [`Unaligned`](Align::Unaligned), the zeros before each
+    /// code its fill.
+    EndOfLine,
 }
 
 /// What must travel with coded data for it to be read as the same pixels,
@@ -173,8 +185,11 @@ pub struct Params {
     /// its runs are white and black.
     pub polarity: Polarity,
     /// Whether the coded data must have end-of-line codes (`/EndOfLine`,
-    /// ISO 32000-2, 7.4.6, Table 11). The Group 4 encoder writes none, and
-    /// refuses `true` ([`Unencodable::Format`](crate::Unencodable::Format)).
+    /// ISO 32000-2, 7.4.6, Table 11). In Group 3 the encoder writes one
+    /// before each row where this is `true`, and none between rows where
+    /// it's `false`; in the mixed coding it writes `true` alone, as T.4's
+    /// tag bit follows a code. In Group 4 it writes none, and refuses
+    /// `true` ([`Unencodable::Format`](crate::Unencodable::Format)).
     ///
     /// T.4 puts one before the first row and one after each row (T.4,
     /// 4.1.2); in two-dimensional Group 3 each is followed by a tag bit
@@ -200,8 +215,14 @@ pub struct Params {
     /// where it isn't.
     pub end_of_line: bool,
     /// Where zero bits pad the coded data to a byte (`/EncodedByteAlign`).
-    /// The Group 4 encoder writes [`Align::Unaligned`] alone, and refuses
-    /// the rest ([`Unencodable::Format`](crate::Unencodable::Format)).
+    /// The encoder writes [`Align::Unaligned`] in every coding; in Group 3
+    /// [`Align::RowStart`] where the data has no end-of-line codes, and
+    /// [`Align::EndOfLine`] where it has them; and refuses the rest
+    /// ([`Unencodable::Format`](crate::Unencodable::Format)).
+    ///
+    /// A decoder reads [`Align::EndOfLine`] as [`Align::Unaligned`]: it
+    /// says where an encoder put the fill, which a decoder takes wherever
+    /// it is.
     ///
     /// Under [`Align::RowStart`] a decoder skips the bits to the byte
     /// before each row, whatever they are, as Table 11 has the filter do,
@@ -234,13 +255,17 @@ pub struct Params {
     /// is read only where the data has codes. With none promised and none
     /// opening the data, the skip cuts such a code's fill, and where fewer
     /// than eleven zeros are left before its one, they're met as the next
-    /// row's first code, and that row is misread.
+    /// row's first code, and that row is misread. The encoder never writes
+    /// that: it ends codes on a byte ([`Align::EndOfLine`]) with codes
+    /// promised alone, and opens the data with one.
     pub align: Align,
     /// Whether the coded data ends in its end-of-block pattern
     /// (`/EndOfBlock`): T.6's end-of-facsimile block in Group 4 (T.6,
     /// 2.4.1.1), T.4's return to control in Group 3 (T.4, 4.1.4 and 4.2.4).
     /// The encoder writes it where this is true, and leaves it out where
-    /// it's false.
+    /// it's false: in Group 3 the six codes after the last row, the first
+    /// the last row's own (T.4, 4.1.2), and in the mixed coding each with a
+    /// tag of 1.
     ///
     /// In Group 3 the pattern is six end-of-line codes one after another,
     /// in the mixed coding each with its tag bit, the sixth's taken where
@@ -337,10 +362,13 @@ impl Params {
     /// 0, and `/DamagedRowsBeforeError` 0, as what a reader tolerates isn't
     /// of the data.
     ///
-    /// [`Params::from`] gives these back but in two cases: rows stated as
-    /// `Some(0)`, which come back not known, as `/Rows` 0 says that; and a
+    /// [`Params::from`] gives these back but in three cases: rows stated as
+    /// `Some(0)`, which come back not known, as `/Rows` 0 says that; a
     /// [`Group3Mixed`](Coding::Group3Mixed) `k` of 0, which comes back as
-    /// 1, as `/K` is above 0 to name that coding ([`Coding::k`]).
+    /// 1, as `/K` is above 0 to name that coding ([`Coding::k`]); and
+    /// [`Align::EndOfLine`], which is `/EncodedByteAlign false` and comes
+    /// back as [`Align::Unaligned`], as fill needs no flag and a decoder
+    /// reads the two alike.
     #[must_use]
     pub const fn decode_parms(&self) -> DecodeParms {
         DecodeParms {
@@ -645,6 +673,27 @@ mod tests {
         assert_eq!(all_alone.decode_parms().k, 1);
         let back = Params::from(all_alone.decode_parms());
         assert_eq!(back.coding, Coding::Group3Mixed { k: 1 });
+    }
+
+    /// Fill that ends each end-of-line code on a byte is said as no
+    /// alignment, `/EncodedByteAlign false`, whatever else the parameters
+    /// say, and comes back as no alignment, the one field that moves.
+    #[test]
+    fn fill_that_ends_each_code_on_a_byte_is_said_as_no_alignment() {
+        for coding in CODINGS {
+            for flags in 0..8 {
+                let params = Params::new(coding, 1728, Polarity::from_black_is_1(flags & 1 != 0))
+                    .with_end_of_line(flags & 2 != 0)
+                    .with_end_of_block(flags & 4 != 0)
+                    .with_rows(3300)
+                    .with_align(Align::EndOfLine);
+                let parms = params.decode_parms();
+                let unaligned = params.with_align(Align::Unaligned);
+                assert_eq!(parms, unaligned.decode_parms(), "{params:?}");
+                assert!(!parms.encoded_byte_align);
+                assert_eq!(Params::from(parms), unaligned, "{params:?}");
+            }
+        }
     }
 
     /// `from_k` at each sign and at the ends of `u32` and `i64`, and `k`
