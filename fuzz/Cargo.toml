@@ -43,7 +43,14 @@
 # rows the input chooses, under any parameters and caps, every call held to
 # one answer and to what it promises, and
 # `pdf_ccitt::fuzz::differential`, its rows beside hayro-ccitt's on the
-# same inputs, which two more run, the second with hayro-ccitt; and
+# same inputs, which two more run, the second with hayro-ccitt;
+# `pdf_ccitt::fuzz::group3`, the same of Group 3's two codings, on any
+# bytes, Group 3's code words, or rows framed in T.4's forms and others,
+# whole, damaged or with bits of any kind after the last row stated
+# (Group 4's rows among them, one input in eight), rows framed as T.4 has
+# them decoding to their pixels clean, and
+# `pdf_ccitt::fuzz::group3_differential`, its rows beside hayro-ccitt's,
+# which two more run, the second with hayro-ccitt; and
 # `pdf_ccitt::fuzz::code_words` and `pdf_ccitt::fuzz::reader`, the bit
 # writer and reader with the code tables, which two others run; `objects`
 # calls `pdf_objects::fuzz::parse`, the parser by ISO 32000-2's rules and
@@ -244,9 +251,9 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
-# An outside Group 4 decoder, for the ccitt target, which gives it to
-# pdf-ccitt's fuzz bodies: the crate has it as a dev-dependency only, so its
-# fuzz module can't name it.
+# An outside Group 4 and Group 3 decoder, for the ccitt target, which gives
+# it to pdf-ccitt's fuzz bodies: the crate has it as a dev-dependency only,
+# so its fuzz module can't name it.
 hayro-ccitt = "0.5"
 pdf-arlington = { path = "../crates/pdf-arlington" }
 pdf-ccitt = { path = "../crates/pdf-ccitt" }

@@ -85,7 +85,7 @@ use std::hint::black_box;
 
 use criterion::{Criterion, Throughput};
 use pdf_ccitt::{
-    Align, Cap, Decoded, Decoder, Encoder, End, Fault, FaultKind, Limits, Options, Params,
+    Align, Cap, Coding, Decoded, Decoder, Encoder, End, Fault, FaultKind, Limits, Options, Params,
     Polarity, Unencodable, decode_into, decode_into_with, encode, scan,
 };
 
@@ -153,16 +153,21 @@ fn by_fax(rows: &[u8], width: u32, stride: usize) -> Vec<u8> {
     encoder.finish().unwrap().finish()
 }
 
-/// hayro-ccitt's settings for Group 4 data under `params`, strict or not:
-/// the alignment and the end-of-line codes as `params` say.
+/// hayro-ccitt's settings for data under `params`, strict or not: the
+/// coding, the alignment and the end-of-line codes as `params` say.
 fn settings(params: &Params, strict: bool) -> hayro_ccitt::DecodeSettings {
+    let encoding = match params.coding {
+        Coding::Group4 => hayro_ccitt::EncodingMode::Group4,
+        Coding::Group3 => hayro_ccitt::EncodingMode::Group3_1D,
+        Coding::Group3Mixed { .. } => hayro_ccitt::EncodingMode::Group3_2D,
+    };
     hayro_ccitt::DecodeSettings {
         columns: params.columns,
         rows: params.rows.unwrap_or(0),
         end_of_block: params.end_of_block,
         end_of_line: params.end_of_line,
         rows_are_byte_aligned: params.align == Align::RowStart,
-        encoding: hayro_ccitt::EncodingMode::Group4,
+        encoding,
         strict,
     }
 }
@@ -176,8 +181,8 @@ impl hayro_ccitt::Decoder for Rows {
     }
 }
 
-/// `data` read by hayro-ccitt, strict, as Group 4 under `params`: its rows
-/// as their changes, and the bytes read.
+/// `data` read by hayro-ccitt, strict, under `params`: its rows as their
+/// changes, and the bytes read.
 fn decoded(data: &[u8], params: &Params) -> Result<(Vec<Vec<u32>>, usize), String> {
     let mut read = Rows(Vec::new());
     let mut context = hayro_ccitt::DecoderContext::new(settings(params, true));

@@ -7,7 +7,9 @@
 //! pixels wide among them, and T.4's worked examples of the coding (its
 //! Figures 10 to 12), as the Recommendation draws them. To the decoder: the
 //! outside decoder's rows of each page, painted a pixel at a time, and the
-//! pixels of each page the encoder codes, read back.
+//! pixels of each page the encoder codes, read back; and in Group 3, the
+//! outside decoder's rows of each page in each coding and framing, and
+//! where the two decoders read the same data otherwise, each place pinned.
 
 extern crate std;
 
@@ -19,13 +21,15 @@ use std::vec::Vec;
 use crate::bits::Writer;
 use crate::codes::{self, Code, Mode};
 use crate::encoder::two_dimensional;
-use crate::fuzz::Outside;
+use crate::fuzz::{Frame, OnByte, Outside, RowCoding, group3_framed};
 use crate::line::Line;
 use crate::pages::{self, Page};
 use crate::params::{Align, Coding, Params, Polarity};
-use crate::reference;
+use crate::reference::{self, Framing, Tags};
 use crate::tables::{BLACK_ENCODE, HORIZONTAL, PASS, RunCodes, VERTICAL, WHITE_ENCODE};
-use crate::{Fault, Options, PDFIUM_MAX_DIMENSION, decode, decode_into_with, encode};
+use crate::{
+    End, Fault, FaultKind, Options, PDFIUM_MAX_DIMENSION, decode, decode_into_with, encode,
+};
 
 /// A run code as `(run, bits, length)`: the code word read as a binary
 /// number, and how many digits it has.
@@ -1020,4 +1024,334 @@ fn t4s_worked_examples_code_as_the_figures_print() {
             assert_eq!(digits, printed.replace(' ', ""), "{name}: the code printed");
         }
     }
+}
+
+/// The framings a page is coded in, for Group 3: each a name, the writer's
+/// frame for `rows` rows in `coding` (the mixed coding by a cadence of 4),
+/// and the parameters a PDF would give it: rows one after another, with
+/// the rows stated; a code before each row (T.4, 4.1.2), with the codes
+/// promised and the rows stated, and with the return to control (4.1.4)
+/// and no count; a code after each row, fill of 9 before each and the
+/// return to control; rows on a byte with no codes (TIFF's compression 2);
+/// each code ending on a byte (TIFF's fill), the return to control after
+/// them, under each alignment; and codes and rows on a byte, the pad after
+/// each row.
+fn group3_framings(coding: Coding, columns: u32, rows: u32) -> Vec<(&'static str, Frame, Params)> {
+    let row_coding = match coding {
+        Coding::Group3 => RowCoding::Alone,
+        _ => RowCoding::Tagged((0..rows).map(|i| i % 4 == 0).collect()),
+    };
+    let frame = |before, after, fill, pattern: usize, layout| Frame {
+        coding: row_coding.clone(),
+        before,
+        after,
+        fill,
+        pattern: vec![true; pattern],
+        last_tag: true,
+        layout,
+    };
+    let plain = Params::new(coding, columns, Polarity::BlackIs1);
+    let stated = plain.with_rows(rows);
+    let codes = stated.with_end_of_line(true);
+    let on_a_byte = codes.with_align(Align::RowStart);
+    vec![
+        (
+            "one after another",
+            frame(false, false, 0, 0, OnByte::Nowhere),
+            stated.with_end_of_block(false),
+        ),
+        (
+            "a code before each",
+            frame(true, false, 0, 0, OnByte::Nowhere),
+            codes.with_end_of_block(false),
+        ),
+        (
+            "a code before each, the return to control, no count",
+            frame(true, false, 0, 6, OnByte::Nowhere),
+            plain.with_end_of_line(true),
+        ),
+        (
+            "a code after each, fill, the return to control",
+            frame(false, true, 9, 5, OnByte::Nowhere),
+            codes,
+        ),
+        (
+            "on a byte, no codes",
+            frame(false, false, 0, 0, OnByte::PadFirst),
+            stated.with_align(Align::RowStart).with_end_of_block(false),
+        ),
+        (
+            "each code ending on a byte, the return to control",
+            frame(true, false, 0, 6, OnByte::CodeToByte),
+            codes,
+        ),
+        (
+            "each code ending on a byte, the rows on a byte",
+            frame(true, false, 0, 6, OnByte::CodeToByte),
+            on_a_byte,
+        ),
+        (
+            "codes and rows on a byte",
+            frame(true, false, 0, 0, OnByte::PadFirst),
+            on_a_byte.with_end_of_block(false),
+        ),
+    ]
+}
+
+/// On a page of each kind, in each Group 3 coding and each framing of
+/// [`group3_framings`], written by the fuzz bodies' Group 3 writer over the
+/// encoder's coders: hayro-ccitt, strict, reads the rows of the page, and
+/// this crate's decoder the page's pixels, every byte, with no fault.
+#[test]
+fn a_page_of_each_kind_in_each_group_3_coding_and_framing_reads_as_an_outside_decoder_reads_it() {
+    for page in pages_of_each_kind() {
+        let want = changes(&page);
+        for coding in [Coding::Group3, Coding::Group3Mixed { k: 4 }] {
+            for (name, frame, params) in group3_framings(coding, page.width, page.height) {
+                let what = format!(
+                    "{} {}x{}, {coding:?}, {name}",
+                    page.name, page.width, page.height
+                );
+                let data = group3_framed(&page.data, page.width, Polarity::BlackIs1, &frame);
+                let (rows, _) = decoded(&data, &params).unwrap_or_else(|e| panic!("{what}: {e}"));
+                assert!(rows == want, "{what}: hayro-ccitt's rows");
+                read_back(&page, &data, &params);
+            }
+        }
+    }
+}
+
+/// `rows`, 16 wide, coded alone, or in the mixed coding by a cadence of 2,
+/// as bits: framed as `framing` has it, the coding's tags put in.
+fn group3_bits(rows: &[&[bool]], mixed: bool, framing: Framing) -> Vec<bool> {
+    let tags = if mixed { Tags::Cadence(2) } else { Tags::None };
+    reference::group3(16, rows, &Framing { tags, ..framing })
+}
+
+/// Four rows 16 wide: black at each end, white, a run across the middle,
+/// and the first again.
+const FOUR: [&str; 4] = [
+    "##............##",
+    "................",
+    "....########....",
+    "##............##",
+];
+
+/// [`FOUR`]'s rows as pixels, and as their changes.
+fn four() -> (Vec<Vec<bool>>, Vec<Vec<u32>>) {
+    let pixels: Vec<Vec<bool>> = (FOUR.iter())
+        .map(|row| row.bytes().map(|pixel| pixel == b'#').collect())
+        .collect();
+    let changes = (pixels.iter())
+        .map(|row| {
+            (0..row.len())
+                .filter(|&x| row[x] != (x > 0 && row[x - 1]))
+                .map(|x| x as u32)
+                .collect()
+        })
+        .collect();
+    (pixels, changes)
+}
+
+/// This crate's decoder's rows of `data`, as their changes, how it ended,
+/// and its faults.
+fn ours(data: &[u8], params: &Params) -> (Vec<Vec<u32>>, crate::Decoded, Vec<Fault>) {
+    let mut faults = Vec::new();
+    let options = Options::DEFAULT;
+    let mut decoder = crate::Decoder::with_sink(data, params, &options, &mut faults).unwrap();
+    let mut rows = Vec::new();
+    while let Some(row) = decoder.next_row() {
+        let line = row.line();
+        rows.push(line.with_sentinels()[..line.len()].to_vec());
+    }
+    let decoded = decoder.finish();
+    (rows, decoded, faults)
+}
+
+/// Where no end-of-block pattern is promised, six end-of-line codes end the
+/// data for this crate's decoder all the same, said
+/// ([`FaultKind::StrayEndOfBlock`], and the rows stated missing): the rows
+/// before them are given, and none after. hayro-ccitt, strict, reads on
+/// past them to the rows stated, in each coding: rows, a code before
+/// each, the six; then rows, a code after each.
+#[test]
+fn rows_after_a_pattern_not_promised_are_an_outside_decoders_and_not_this_ones() {
+    let (pixels, changes) = four();
+    let rows: Vec<&[bool]> = pixels.iter().map(Vec::as_slice).collect();
+    for (mixed, coding) in [
+        (false, Coding::Group3),
+        (true, Coding::Group3Mixed { k: 2 }),
+    ] {
+        let mut bits = group3_bits(
+            &rows[..2],
+            mixed,
+            Framing {
+                before: true,
+                pattern: vec![true; 6],
+                ..Framing::bare()
+            },
+        );
+        bits.extend(group3_bits(
+            &rows[2..],
+            mixed,
+            Framing {
+                after: true,
+                ..Framing::bare()
+            },
+        ));
+        let data = reference::bytes(&bits);
+        let params = Params::new(coding, 16, Polarity::BlackIs1)
+            .with_rows(4)
+            .with_end_of_line(true)
+            .with_end_of_block(false);
+        let (rows, decoded, faults) = ours(&data, &params);
+        assert_eq!(rows, changes[..2], "{coding:?}");
+        assert_eq!(decoded.end, End::EndOfBlock, "{coding:?}");
+        let kinds: Vec<FaultKind> = faults.iter().map(|f| f.kind).collect();
+        let stray = [FaultKind::StrayEndOfBlock, FaultKind::MissingRows];
+        assert_eq!(kinds, stray, "{coding:?}");
+        let (theirs, _) = decoded_by_hayro(&data, &params).unwrap();
+        assert_eq!(theirs, changes, "{coding:?}");
+    }
+}
+
+/// [`decoded`], under another name where the crate's own is beside it.
+fn decoded_by_hayro(data: &[u8], params: &Params) -> Outside {
+    decoded(data, params)
+}
+
+/// Data that opens with an end-of-line code where none is promised, and
+/// then has a row with none before it: this crate's decoder reads every row
+/// clean, no code being promised; hayro-ccitt, strict, takes the opening
+/// code for the data's having codes, and refuses the row with none.
+#[test]
+fn data_that_opens_with_a_code_none_promised_reads_clean_where_an_outside_decoder_refuses_it() {
+    let (pixels, changes) = four();
+    let rows: Vec<&[bool]> = pixels.iter().map(Vec::as_slice).collect();
+    for (mixed, coding) in [
+        (false, Coding::Group3),
+        (true, Coding::Group3Mixed { k: 2 }),
+    ] {
+        let mut bits = group3_bits(
+            &rows[..1],
+            mixed,
+            Framing {
+                before: true,
+                ..Framing::bare()
+            },
+        );
+        // In the mixed coding the cadence starts again: the second row
+        // is coded alone, the third against it.
+        bits.extend(group3_bits(&rows[1..], mixed, Framing::bare()));
+        let data = reference::bytes(&bits);
+        let params = Params::new(coding, 16, Polarity::BlackIs1)
+            .with_rows(4)
+            .with_end_of_block(false);
+        let (rows, decoded, faults) = ours(&data, &params);
+        assert_eq!(rows, changes, "{coding:?}");
+        assert_eq!(faults, [], "{coding:?}");
+        assert!(decoded.is_complete(), "{coding:?}: {decoded:?}");
+        let theirs = decoded_by_hayro(&data, &params);
+        assert!(theirs.is_err(), "{coding:?}: {theirs:?}");
+        // Promised, the same rows, and the row with no code before it said.
+        let (again, _, faults) = ours(&data, &params.with_end_of_line(true));
+        assert_eq!(again, rows, "{coding:?}");
+        assert!(
+            faults.iter().any(|f| f.kind == FaultKind::NoEndOfLine),
+            "{coding:?}"
+        );
+    }
+}
+
+/// A block whose first codes are the return to control gives this crate's
+/// decoder no row, ended at the pattern; hayro-ccitt reads a row first
+/// whatever the data, so it takes the six for codes before a first row:
+/// in the one-dimensional coding it reads the rows that follow them, and
+/// with none, or in the mixed coding, where it reads one code and then a
+/// tag of 1 and a code where a row is to begin, it fails.
+#[test]
+fn a_block_that_opens_with_the_pattern_gives_no_row_where_an_outside_decoder_reads_one() {
+    let (pixels, changes) = four();
+    let rows: Vec<&[bool]> = pixels.iter().map(Vec::as_slice).collect();
+    for (mixed, coding) in [
+        (false, Coding::Group3),
+        (true, Coding::Group3Mixed { k: 2 }),
+    ] {
+        let pattern = Framing {
+            pattern: vec![true; 6],
+            ..Framing::bare()
+        };
+        let params = Params::new(coding, 16, Polarity::BlackIs1).with_end_of_line(true);
+        let alone = reference::bytes(&group3_bits(&[], mixed, pattern.clone()));
+        let mut bits = group3_bits(&[], mixed, pattern);
+        bits.extend(group3_bits(
+            &rows,
+            mixed,
+            Framing {
+                before: true,
+                ..Framing::bare()
+            },
+        ));
+        let then_rows = reference::bytes(&bits);
+        for data in [&alone, &then_rows] {
+            let (rows, decoded, faults) = ours(data, &params);
+            assert_eq!(
+                (rows.len(), decoded.end),
+                (0, End::EndOfBlock),
+                "{coding:?}"
+            );
+            assert_eq!(faults, [], "{coding:?}");
+        }
+        assert!(decoded_by_hayro(&alone, &params).is_err(), "{coding:?}");
+        let theirs = decoded_by_hayro(&then_rows, &params);
+        if mixed {
+            assert!(theirs.is_err(), "{coding:?}: {theirs:?}");
+        } else {
+            assert_eq!(theirs.unwrap().0, changes, "{coding:?}");
+        }
+    }
+}
+
+/// With end-of-line codes, no count stated and no end-of-block pattern,
+/// zeros to the last byte's end after the last row are the data's end
+/// (ISO 32000-2, 7.4.6, and Table 11's `/Rows`): this crate's decoder ends
+/// there ([`End::Data`]), every row given, clean. hayro-ccitt, strict,
+/// whose end is by the byte, takes them for more and fails, after every
+/// row; with none after the last row it reads to the end. Fill of 0 to 7
+/// zeros before the first code moves where the rows end.
+#[test]
+fn zeros_to_the_last_bytes_end_are_the_datas_end_where_an_outside_decoder_reads_on() {
+    let (pixels, changes) = four();
+    let rows: Vec<&[bool]> = pixels.iter().map(Vec::as_slice).collect();
+    let mut lefts = Vec::new();
+    for fill in 0..8 {
+        let mut bits = vec![false; fill];
+        bits.extend(group3_bits(
+            &rows,
+            false,
+            Framing {
+                before: true,
+                ..Framing::bare()
+            },
+        ));
+        let data = reference::bytes(&bits);
+        let left = data.len() * 8 - bits.len();
+        lefts.push(left);
+        let params = Params::new(Coding::Group3, 16, Polarity::BlackIs1)
+            .with_end_of_line(true)
+            .with_end_of_block(false);
+        let (rows, decoded, faults) = ours(&data, &params);
+        assert_eq!(rows, changes, "{left} bits left");
+        assert_eq!(decoded.end, End::Data, "{left} bits left");
+        assert!(decoded.is_complete(), "{left} bits left");
+        assert_eq!(faults, [], "{left} bits left");
+        let theirs = decoded_by_hayro(&data, &params);
+        if left == 0 {
+            assert_eq!(theirs.unwrap().0, changes, "{left} bits left");
+        } else {
+            assert!(theirs.is_err(), "{left} bits left: {theirs:?}");
+        }
+    }
+    lefts.sort_unstable();
+    assert_eq!(lefts, [0, 1, 2, 3, 4, 5, 6, 7]);
 }

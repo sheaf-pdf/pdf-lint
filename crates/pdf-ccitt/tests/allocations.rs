@@ -3,9 +3,9 @@
 //! changes, each made with room for that many. A row with more grows them,
 //! to no more than a change for each of a row's pixels. The decoder too
 //! allocates nothing once it's made for rows of up to 4,092 changes, given
-//! a buffer with room, and none at all to count rows; it holds no more than
-//! its working cap allows, and grows a caller's buffer to no more than the
-//! output cap.
+//! a buffer with room, and none at all to count rows, in Group 4 and in
+//! Group 3's two codings; it holds no more than its working cap allows, and
+//! grows a caller's buffer to no more than the output cap.
 //!
 //! A test binary of its own, since the counter it uses is the process's
 //! global allocator, which counts a `Vec`'s growth as a block allocated
@@ -13,7 +13,8 @@
 
 use allocation_counter::measure;
 use pdf_ccitt::{
-    Cap, Decoder, Encoder, End, Limits, Options, Params, Polarity, decode_into, encode, scan,
+    Cap, Coding, Decoder, Encoder, End, Limits, Options, Params, Polarity, decode_into, encode,
+    scan,
 };
 
 /// Bytes of no pattern, from `seed`.
@@ -299,4 +300,178 @@ fn a_line_that_grows_holds_no_more_than_half_as_much_again_as_the_working_cap() 
         info.bytes_max <= working + working / 2 + 2 * SENTINELS,
         "{info:?}"
     );
+}
+
+/// The Group 3 blocks' width: 2,000 pixels, 250 bytes a row.
+const WIDTH: u32 = 2000;
+
+/// The code words the Group 3 blocks are written in, set out here as T.4
+/// prints them: each a run's color and length and its digits, from Table 2
+/// (terminating codes), Table 3b (the make-up codes both colors share) and
+/// Table 4 (the mixed coding's), and the end-of-line code (4.1.2).
+const WHITE_1: &str = "000111";
+const WHITE_16: &str = "101010";
+const WHITE_36: &str = "00010101";
+const BLACK_1: &str = "010";
+const BLACK_8: &str = "000101";
+const MAKE_UP_1920: &str = "00000001101";
+const MAKE_UP_1984: &str = "000000010010";
+const END_OF_LINE: &str = "000000000001";
+/// `V(0)`, a change straight under the row above's (Table 4).
+const V0: &str = "1";
+
+/// Three rows 2,000 wide, each as its runs, white first, and its code
+/// words: a white row, a make-up code and a terminating one (1984 and 16);
+/// a row that changes at every pixel, 1,999 changes, white 1 and black 1 a
+/// thousand times; and a row of a few runs, white 36, black 8, then white
+/// 1956 as 1920 and 36. Each row's codes as `V(0)` codes against itself,
+/// one for each change and one for its end.
+fn rows() -> [(Vec<u32>, Vec<&'static str>, usize); 3] {
+    let every: Vec<u32> = vec![1; 2000];
+    let mut alternating = Vec::new();
+    for _ in 0..1000 {
+        alternating.extend([WHITE_1, BLACK_1]);
+    }
+    [
+        (vec![2000], vec![MAKE_UP_1984, WHITE_16], 1),
+        (every, alternating, 2000),
+        (
+            vec![36, 8, 1956],
+            vec![WHITE_36, BLACK_8, MAKE_UP_1920, WHITE_36],
+            3,
+        ),
+    ]
+}
+
+/// A row of runs, white first, packed: a 1 bit black.
+fn row_of(runs: &[u32]) -> Vec<u8> {
+    let mut row = vec![0; WIDTH as usize / 8];
+    let (mut x, mut black) = (0, false);
+    for &run in runs {
+        if black {
+            for at in x..x + run as usize {
+                row[at / 8] |= 0x80 >> (at % 8);
+            }
+        }
+        x += run as usize;
+        black = !black;
+    }
+    assert_eq!(x, WIDTH as usize, "{runs:?}");
+    row
+}
+
+/// `digits`, each a `0` or a `1`, as bytes, the last filled with zeros.
+fn bytes(digits: &[&str]) -> Vec<u8> {
+    let bits: Vec<bool> = digits
+        .iter()
+        .flat_map(|d| d.bytes())
+        .map(|d| d == b'1')
+        .collect();
+    (bits.chunks(8))
+        .map(|byte| (0..8).fold(0, |b, i| b << 1 | u8::from(byte.get(i) == Some(&true))))
+        .collect()
+}
+
+/// A Group 3 block of 96 rows, [`rows`] in turn, written from the code
+/// words set out above: in the one-dimensional coding each row's runs, and
+/// in the mixed coding each row coded alone, tag 1, then again against
+/// itself, tag 0; an end-of-line code before each row, and the return to
+/// control, six, after the last (T.4, 4.1.4; in the mixed coding each with
+/// a tag of 1, 4.2.4). Its bytes, its parameters, and the pixels it was
+/// built from.
+fn group3_block(mixed: bool) -> (Vec<u8>, Params, Vec<u8>) {
+    let rows = rows();
+    let mut digits: Vec<&'static str> = Vec::new();
+    let mut pixels = Vec::new();
+    let tag = |digits: &mut Vec<&'static str>, alone: bool| {
+        if mixed {
+            digits.push(if alone { "1" } else { "0" });
+        }
+    };
+    for i in 0..96 {
+        let (runs, codes, changes) = &rows[i / (1 + usize::from(mixed)) % 3];
+        let alone = !mixed || i % 2 == 0;
+        digits.push(END_OF_LINE);
+        tag(&mut digits, alone);
+        if alone {
+            digits.extend(codes);
+        } else {
+            digits.extend(std::iter::repeat_n(V0, *changes));
+        }
+        pixels.extend(row_of(runs));
+    }
+    for _ in 0..6 {
+        digits.push(END_OF_LINE);
+        tag(&mut digits, true);
+    }
+    let coding = if mixed {
+        Coding::Group3Mixed { k: 2 }
+    } else {
+        Coding::Group3
+    };
+    let params = Params::new(coding, WIDTH, Polarity::BlackIs1)
+        .with_rows(96)
+        .with_end_of_line(true);
+    (bytes(&digits), params, pixels)
+}
+
+/// A one-dimensional and a mixed Group 3 block, rows of up to 1,999
+/// changes, decoded a row at a time by a `Decoder` already made, each row
+/// appended to a buffer with room for them all, allocate nothing, and give
+/// the pixels the blocks were written from, clean, to the return to
+/// control; so does counting their rows; and `decode_into` and `scan`
+/// allocate the decoder's two lines alone, each under 16 KiB, freed by
+/// their end.
+#[test]
+fn nothing_is_allocated_after_the_decoder_is_made_in_group_3() {
+    for mixed in [false, true] {
+        let (coded, params, pixels) = group3_block(mixed);
+        let options = Options::DEFAULT;
+        assert!(
+            pdf_ccitt::decode(&coded, &params, &options) == Ok(pixels.clone()),
+            "{mixed}: the rows written"
+        );
+
+        let mut out = Vec::with_capacity(pixels.len());
+        let mut decoder = Decoder::new(&coded, &params, &options).unwrap();
+        let info = measure(|| {
+            while let Some(row) = decoder.next_row() {
+                row.append_to(&mut out);
+            }
+        });
+        assert_eq!(info.count_total, 0, "{mixed}: {info:?}");
+        assert!(out == pixels, "{mixed}: the rows appended");
+        let decoded = decoder.finish();
+        assert_eq!(
+            (decoded.rows, decoded.end),
+            (96, End::EndOfBlock),
+            "{mixed}"
+        );
+
+        let mut decoder = Decoder::new(&coded, &params, &options).unwrap();
+        let mut rows = 0;
+        let info = measure(|| {
+            while decoder.next_row().is_some() {
+                rows += 1;
+            }
+        });
+        assert_eq!(info.count_total, 0, "{mixed}: {info:?}");
+        assert_eq!(rows, 96, "{mixed}");
+
+        let mut into = Vec::with_capacity(pixels.len());
+        let info = measure(|| {
+            let decoded = decode_into(&coded, &params, &options, &mut into).unwrap();
+            assert_eq!(decoded.rows, 96);
+        });
+        assert!(into == pixels, "{mixed}: the rows decoded");
+        let info_scan = measure(|| {
+            let decoded = scan(&coded, &params, &options).unwrap();
+            assert_eq!(decoded.rows, 96);
+        });
+        for info in [info, info_scan] {
+            assert_eq!(info.count_total, 2, "{mixed}: {info:?}");
+            assert_eq!(info.count_current, 0, "{mixed}: {info:?}");
+            assert!(info.bytes_total <= 2 * 16 * 1024, "{mixed}: {info:?}");
+        }
+    }
 }

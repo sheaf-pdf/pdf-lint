@@ -58,6 +58,14 @@ impl Writer {
         self.n = self.n.next_multiple_of(8);
         self.flush(out);
     }
+
+    /// The bits put, where all the writer appended went to `out` and `out`
+    /// began empty: for the fuzz bodies' writer, which ends a code on a
+    /// byte.
+    #[cfg(any(test, fuzzing))]
+    pub(crate) fn bits_put(&self, out: &[u8]) -> u64 {
+        out.len() as u64 * 8 + u64::from(self.n)
+    }
 }
 
 /// Takes bits from borrowed data, the high bit of the first byte first.
