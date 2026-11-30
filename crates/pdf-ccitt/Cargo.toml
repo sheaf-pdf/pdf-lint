@@ -6,7 +6,7 @@ rust-version = "1.92"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/sheaf-pdf/pdf-lint"
 documentation = "https://docs.rs/pdf-ccitt"
-description = "CCITT Group 4 fax encoder and decoder (ITU-T T.6) for PDF's CCITTFaxDecode filter, no_std; Group 3 to follow"
+description = "CCITT fax codec for PDF's CCITTFaxDecode filter, no_std: a Group 4 (ITU-T T.6) encoder and decoder, and a Group 3 (ITU-T T.4) decoder"
 keywords = ["pdf", "ccitt", "fax", "group4", "codec"]
 categories = ["compression", "encoding", "no-std"]
 # Only what users need, so local tooling files can't end up in the package.

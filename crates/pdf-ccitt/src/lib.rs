@@ -3,15 +3,18 @@
 //! between packed rows of 1-bit pixels and coded bytes, which takes bytes
 //! and plain values and knows no object model.
 //!
-//! **It encodes and decodes Group 4**, T.6's coding of each row against the
-//! row above it: [`encode`] a page at once and [`Encoder`] rows as they
-//! come; [`decode`] a block at once, [`decode_into`] into a buffer of the
+//! **It encodes Group 4, and decodes Group 4 and Group 3**: T.6's coding
+//! of each row against the row above it, and T.4's two, each row coded
+//! alone or, in the mixed coding, alone or against the row above as a tag
+//! bit says. [`encode`] a page at once and [`Encoder`] rows as they come, in
+//! Group 4; [`decode`] a block at once, [`decode_into`] into a buffer of the
 //! caller's, [`scan`] its rows counted and none made, and [`Decoder`] a row
-//! at a time. Group 3 is to follow. To read a PDF's fax images from their
-//! dictionaries, see pdf-images or pdfs, and to put a Group 4 image in a
-//! PDF, pdf-images' `encode_ccitt_g4`, which writes the image's dictionary
-//! around these bytes. The encoder gives back the [`Params`] that read the
-//! block back, its rows counted, so nothing is typed twice:
+//! at a time, in any of the three. Group 3 encoding is to follow. To read a
+//! PDF's fax images from their dictionaries, see pdf-images or pdfs, and to
+//! put a Group 4 image in a PDF, pdf-images' `encode_ccitt_g4`, which writes
+//! the image's dictionary around these bytes. The encoder gives back the
+//! [`Params`] that read the block back, its rows counted, so nothing is
+//! typed twice:
 //!
 //! ```
 //! use pdf_ccitt::{Options, Params, Polarity, decode, encode};
@@ -112,11 +115,15 @@
 //!
 //! # Decoding
 //!
-//! The decoder reads T.6's coding (2.2): each row's codes against the row
-//! above it, whichever of the modes T.6 allows a writer took. Its rows are
-//! those the encoder takes, black the bit value [`Params::polarity`] says
-//! and the bits past the width 0; `/BlackIs1` is the filter's key alone
-//! ([`Polarity::BlackIs1`]). Three levels, over one loop:
+//! The decoder reads the three codings [`Coding`] names: Group 4, T.6's
+//! coding (2.2), each row's codes against the row above it, whichever of
+//! the modes T.6 allows a writer took; Group 3 one-dimensional, each row
+//! its runs, white and black in turn (T.4, 4.1.1); and Group 3 mixed,
+//! each row coded alone or against the row above as the tag bit before it
+//! says (4.2.2), whatever `k` the data was written with (Table 11). Its rows
+//! are those the encoder takes, black the bit value [`Params::polarity`]
+//! says and the bits past the width 0; `/BlackIs1` is the filter's key
+//! alone ([`Polarity::BlackIs1`]). Three levels, over one loop:
 //!
 //! - [`decode`], a block at once: the rows, where every row came with no
 //!   fault, or an [`Error`] that holds what decoded and why it's not clean.
@@ -127,9 +134,31 @@
 //! - [`Decoder`], a row at a time, each painted where the caller wants it
 //!   ([`Row::paint`]), reading no further than the row it gave.
 //!
+//! ```
+//! use pdf_ccitt::{Coding, End, Options, Params, Polarity, decode_into};
+//!
+//! // Two rows of 8 pixels in Group 3's one-dimensional coding, as T.4 frames
+//! // them: an end-of-line code, eleven zeros and a one, before each row; the
+//! // first row white 8 (10011), the second white 2 (0111), black 4 (011) and
+//! // white 2 (0111); then the return to control, six end-of-line codes, the
+//! // first of them the last row's own.
+//! let coded = [
+//!     0x00, 0x19, 0x80, 0x0b, 0xb7,
+//!     0x00, 0x10, 0x01, 0x00, 0x10, 0x01, 0x00, 0x10, 0x01,
+//! ];
+//! let params = Params::new(Coding::Group3, 8, Polarity::BlackIs1).with_end_of_line(true);
+//!
+//! let mut pixels = Vec::new();
+//! let decoded = decode_into(&coded, &params, &Options::DEFAULT, &mut pixels).unwrap();
+//! assert_eq!(pixels, [0b0000_0000, 0b0011_1100]);
+//! // The rows end at the return to control, which was read, every byte of it.
+//! assert_eq!((decoded.rows, decoded.read, decoded.end), (2, 14, End::EndOfBlock));
+//! ```
+//!
 //! What it refuses is a [`Refused`], about the parameters and never the
-//! data, found before anything is read or allocated: no columns, a Group 3
-//! coding, and data whose bits a `u64` can't count.
+//! data, found before anything is read or allocated: no columns, and data
+//! whose bits a `u64` can't count. [`Refused::Format`], for parameters it
+//! doesn't read, names none today.
 //!
 //! **Faults go to a sink.** Damage in the data is no error: each [`Fault`],
 //! its kind ([`FaultKind`]), its row and the bit its code begins at, is
@@ -149,7 +178,9 @@
 //! leave the pixels, or where the block ends, determined: a pass code with
 //! nothing to pass, a run of no pixels, fill that isn't zeros, a missing
 //! end-of-line code or end-of-block pattern, fewer rows than stated, data
-//! after them, and a pattern not promised.
+//! after them, and a pattern not promised; and in Group 3, a first row
+//! tagged as coded against a row above, which is read against a white
+//! row, and end-of-line codes that repeat short of the pattern.
 //!
 //! ```
 //! use pdf_ccitt::{End, Fault, FaultKind, Options, Params, Polarity, decode_into_with};
@@ -173,29 +204,52 @@
 //! assert!(!decoded.is_complete());
 //! ```
 //!
-//! **What ends a decode.** At a row's start, where rows start on a byte
-//! ([`Align::RowStart`]), the bits to it are skipped, whatever they are
-//! (Table 11); then end-of-line codes, eleven zeros and a one (T.4,
-//! 4.1.2) with any fill zeros before them (4.1.3), are taken while they're
-//! next, whatever [`Params::end_of_line`] says, as Table 11 has a reader
-//! always take them.
-//! Two of them one after the other are the end-of-facsimile block (T.6,
-//! 2.4.1.1), which ends the data, promised or not. Fewer than 8 bits left,
-//! all zeros, are the data's end, the pad to its last byte (7.4.6). A row
-//! count stated ([`Params::rows`]) is never passed, and after its last row
-//! nothing is read but the end-of-block pattern, where it's promised and
-//! next, each of its two codes looked for in 32 bits and no further: so
-//! data may run on into bytes that aren't its own, and what a call costs
-//! follows the bits it reads, not the data's length.
+//! **What ends a decode.** At a row's start, end-of-line codes, eleven
+//! zeros and a one (T.4, 4.1.2) with any fill zeros before them (4.1.3),
+//! are taken while they're next, whatever [`Params::end_of_line`] says, as
+//! Table 11 has a reader always take them. In Group 4 two of them one after
+//! the other are the end-of-facsimile block (T.6, 2.4.1.1); in Group 3 six
+//! are the return to control (T.4, 4.1.4), in the mixed coding each with
+//! its tag bit (4.2.4). Either ends the data, promised or not. Fewer than 8
+//! bits left, all zeros, are the data's end, the pad to its last byte
+//! (7.4.6). A row count stated ([`Params::rows`]) is never passed, and
+//! after its last row nothing is read but the codes that are the block's
+//! own, where they're next: the end-of-block pattern where it's promised,
+//! and in Group 3 the last row's own end-of-line code where the data has
+//! codes, each looked for in 32 bits and no further. So data may run on
+//! into bytes that aren't its own, and what a call costs follows the bits
+//! it reads, not the data's length.
+//!
+//! **Group 3's framing, strictly.** The data has end-of-line codes where
+//! they're promised or it opens with one. In the mixed coding each code is
+//! followed by its tag bit, 1 for a row coded alone, and a row with no code
+//! before it has its tag bit alone. Two to five codes one after another
+//! are no pattern: they're said
+//! ([`FaultKind::RepeatedEndOfLine`]) and end nothing, the rows after
+//! them decoding; of seven or more the first six are the pattern. Where
+//! rows start on a byte ([`Align::RowStart`]), the bits to it are skipped,
+//! whatever they are (Table 11), in Group 4 before each row's look for a
+//! code. In Group 3, where the data has codes, the zeros before a code are
+//! its fill, so the two layouts T.4's fill allows are read, the pad
+//! before a code that begins on the byte and fill that ends the code on
+//! it, and the pad is skipped only where no code is next; zeros between a
+//! code and its row, which T.4 doesn't have, aren't read. That has a price:
+//! where the data has codes and a row's own is missing, the row's pad and
+//! the zeros its first code opens with are read as a code wherever they
+//! come to eleven or more, and the row misread ([`Params::align`] says
+//! which rows). A first row tagged as coded against a row above is read
+//! against a white row ([`FaultKind::FirstRow`]). A damaged row ends a
+//! decode, as in Group 4: the decoder tolerates none
+//! (`/DamagedRowsBeforeError`).
 //!
 //! **Caps.** [`Limits`], in [`Options`], are the caller's, with defaults. A
 //! decode that would pass one ends before the row that would, and says so
 //! ([`End::Cap`]): a cap is never guessed past. Each bounds a hazard of
 //! valid data:
 //!
-//! - [`Limits::output`], 256 MiB of rows by default. A block codes a white
-//!   row in one bit, so 4 KiB of one bits are 32,768 rows, and at 65,535
-//!   columns that's 8 KiB of rows for each bit read. It bounds a block of
+//! - [`Limits::output`], 256 MiB of rows by default. A Group 4 block codes
+//!   a white row in one bit, so 4 KiB of one bits are 32,768 rows, and at
+//!   65,535 columns that's 8 KiB of rows for each bit read. It bounds a block of
 //!   no stated height too, and past 4,294,967,295 rows [`Cap::Rows`] does.
 //!   [`decode_into`] gives the caller's buffer room no further than it
 //!   leaves.
