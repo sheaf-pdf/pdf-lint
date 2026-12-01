@@ -53,6 +53,7 @@ Each crate's `tests/pdfium/` directory (excluded from published crates.io packag
 - **`cases/` & `cases.tsv`** — Generated test inputs and manifest (`name`, `kind`, `files`).
 - **`chromium-8152.txt`** — Recorded one-line PDFium output per case. `oracle/pdfium.py cases` verifies that the crate's `README.md` explicitly states `as of chromium/8152` and that no file in `README.md` or `src/` names a different build.
 - **`differ.tsv`** — Documented, intentional differences between the Rust crate and PDFium (with an optional mode column such as `all`, `default`, `image-ends`, `verified`, or `pdfium`; for `pdf-forms`' `forms-ap` and `forms-ap-all` cases, the part of the record that differs, `made`, `bbox`, `matrix`, `paint`, `clip`, or `text`, and for a button's `states`, `as`, or `mark` too, and for its `forms-press` cases `as`, a widget's `/AS`, or `v`, a field's `/V`, each written `part@N` for annotation `N` alone, every other part held, and a line under the kind's name a rule held on every case it applies to). Rust tests assert that listed cases still differ so fixed divergences don't go stale.
+- **`unmatched.tsv`** *(`pdf-ccitt` alone)* — The cases the crate doesn't yet read in a way to hold to PDFium's (its strict decoder doesn't read them clean), each with what the crate makes of them in words its test writes, compared whole, so the list changes only knowingly.
 - **`chromium-N.differs`** *(optional, during bumps)* — Known upstream PDFium regressions at build `N` where the crate intentionally preserves the prior answer.
 
 ## Case Kinds

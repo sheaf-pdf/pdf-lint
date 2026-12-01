@@ -1,0 +1,61 @@
+# name	what the strict decoder makes of it: refused, or the rows given, why it ended and each fault and its row
+align-1d-pad-after	0 rows; end Fault; Overrun in row 0
+align-1d-pad-after-eol	0 rows; end Fault; Overrun in row 0
+align-2d-pad-after-eol	0 rows; end Fault; Overrun in row 0
+align-1d-code-after	1 rows; end Fault; Overrun in row 1
+align-1d-pad-after-rows-eol	3 rows; end Fault; Overrun in row 3
+eob-g4-unpromised	6 rows; end EndOfBlock; StrayEndOfBlock in row 6
+eob-g4-then-rows	3 rows; end EndOfBlock; StrayEndOfBlock in row 3
+eol2-mid	6 rows; end Rows; RepeatedEndOfLine { codes: 2 } in row 2
+eol3-mid	6 rows; end Rows; RepeatedEndOfLine { codes: 3 } in row 2
+eol4-mid	6 rows; end Rows; RepeatedEndOfLine { codes: 4 } in row 2
+eol5-mid	6 rows; end Rows; RepeatedEndOfLine { codes: 5 } in row 2
+eol6-mid	2 rows; end EndOfBlock; StrayEndOfBlock in row 2, MissingRows in row 2
+eol2-mid-flagged	6 rows; end Rows; RepeatedEndOfLine { codes: 2 } in row 2
+eol2-end	6 rows; end Rows; RepeatedEndOfLine { codes: 2 } in row 6, NoEndOfBlock in row 6
+eol5-end	6 rows; end Rows; RepeatedEndOfLine { codes: 5 } in row 6, NoEndOfBlock in row 6
+eol2-mid-2d	6 rows; end Rows; RepeatedEndOfLine { codes: 2 } in row 2
+eol6-mid-2d	2 rows; end EndOfBlock; StrayEndOfBlock in row 2, MissingRows in row 2
+first-row-tag-0	6 rows; end Rows; FirstRow in row 0
+eol-promised-absent-1d	6 rows; end Rows; NoEndOfLine in row 1, NoEndOfLine in row 2, NoEndOfLine in row 3, NoEndOfLine in row 4, NoEndOfLine in row 5
+eol-promised-absent-2d	6 rows; end Rows; NoEndOfLine in row 1, NoEndOfLine in row 2, NoEndOfLine in row 3, NoEndOfLine in row 4, NoEndOfLine in row 5
+flagged-no-codes-rtc	6 rows; end EndOfBlock; NoEndOfLine in row 1, NoEndOfLine in row 2, NoEndOfLine in row 3, NoEndOfLine in row 4, NoEndOfLine in row 5
+flagged-no-codes-rtc-damaged-1	6 rows; end EndOfBlock; NoEndOfLine in row 1, NoEndOfLine in row 2, NoEndOfLine in row 3, NoEndOfLine in row 4, NoEndOfLine in row 5
+damaged-code-0	2 rows; end Fault; Code in row 2
+damaged-short-0	2 rows; end Fault; ShortRow in row 2
+damaged-long-0	2 rows; end Fault; Overrun in row 2
+damaged-code-1	6 rows; end Rows; Code in row 2, Replaced in row 2
+damaged-short-1	6 rows; end Rows; ShortRow in row 2, Replaced in row 2
+damaged-long-1	6 rows; end Rows; Overrun in row 2, Replaced in row 2
+damaged-code-100	6 rows; end Rows; Code in row 2, Replaced in row 2
+damaged-short-100	6 rows; end Rows; ShortRow in row 2, Replaced in row 2
+damaged-long-100	6 rows; end Rows; Overrun in row 2, Replaced in row 2
+g4-short-row	2 rows; end Fault; ShortRow in row 2
+g4-extension-111	2 rows; end Fault; Uncompressed in row 2
+g4-extension-000	2 rows; end Fault; Extension in row 2
+g4-bad-run-white	2 rows; end Fault; Code in row 2
+g4-bad-run-black	2 rows; end Fault; Code in row 2
+g4-long-run	2 rows; end Fault; Overrun in row 2
+g4-long-pair	2 rows; end Fault; Overrun in row 2
+g4-vertical-past	2 rows; end Fault; Overrun in row 2
+g4-vertical-equal	2 rows; end Fault; ZeroRun in row 2, ZeroRun in row 2, Overrun in row 2
+g4-vertical-back	2 rows; end Fault; Backwards in row 2
+g4-pass-no-b2	6 rows; end Data; Pass in row 2
+g4-zero-run	6 rows; end Data; ZeroRun in row 2
+1d-zero-run	6 rows; end Rows; ZeroRun in row 2
+g4-cut-mid-row	2 rows; end Fault; Truncated in row 2
+g4-cut-mid-row-black	2 rows; end Fault; Truncated in row 2
+1d-cut-mid-row	3 rows; end Fault; Truncated in row 3
+g4-zeros	0 rows; end Fault; Truncated in row 0
+1d-zeros	0 rows; end Fault; Truncated in row 0
+1d-ones	0 rows; end Fault; Overrun in row 0
+k-minus-1	3 rows; end Fault; NoEndOfLine in row 1, Pass in row 1, Pass in row 2, NoEndOfLine in row 3, Overrun in row 3
+k-0	0 rows; end Fault; ShortRow in row 0
+k-i32-min-minus-1	3 rows; end Fault; NoEndOfLine in row 1, Pass in row 1, Pass in row 2, NoEndOfLine in row 3, Overrun in row 3
+columns-absent	0 rows; end Fault; Truncated in row 0
+columns-0	refused Columns
+columns-negative	refused Columns
+rows-fewer	3 rows; end Rows; DataAfterRows in row 3
+rows-more	6 rows; end EndOfBlock; MissingRows in row 6
+inline-g4-cut	1 rows; end Fault; Truncated in row 1
+inline-g4-damaged	1 rows; end Fault; Code in row 1
