@@ -2294,7 +2294,7 @@ def main(argv):
                 print("%s: %d cases, as cases.py writes them" % (folder, len(read_cases(folder))))
             failed += wrong
         if rest:
-            crates_dir = os.path.dirname(os.path.dirname(os.path.abspath(rest[0])))
+            crates_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(rest[0]))))
             checked = {os.path.dirname(os.path.dirname(os.path.abspath(f))) for f in rest}
             build_pin = os.path.basename(recorded_file(rest[0]))[len("chromium-"):-len(".txt")]
             for line in extra_crate_pins(crates_dir, checked, build_pin):
