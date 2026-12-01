@@ -292,8 +292,10 @@ test-qpdf: _qpdf
 # strip and in strips of 32 rows, the decoder reads back to the pages; in
 # the tests `just test` leaves out as ignored.
 # The tiffcp installed (libtiff's tools), or the one PDF_CCITT_TIFFCP names;
-# its version is said, not pinned, as T.4 and T.6 leave an encoder no choice
-# of bytes but its framing. Not in `ci`: CI's machines don't carry it.
+# its version is said, not pinned: T.4 and T.6 fix a row's bytes, and the
+# framing and the mixed coding's cadence, which they leave to an encoder,
+# are libtiff's as the tests name them, so a libtiff that moved either
+# fails by name. Not in `ci`: CI's machines don't carry it.
 test-libtiff:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -975,8 +977,9 @@ msrv: tokenizer-msrv filters-msrv crypt-msrv ccitt-msrv objects-msrv structure-m
 # pdf-ccitt's decoder in Group 3's two codings, on any bytes, code words
 # and framed rows, read again with damaged rows tolerated, and beside the
 # outside decoder, and its Group 3 encoder on any rows in each framing it
-# writes, its bytes held to two writers written apart and read back by the
-# outside decoder and its own; `objects`, pdf-objects' parser, by
+# writes, its bytes held to a reference writer written apart and to a
+# writer that frames the encoder's row codes by its own rules, and read
+# back by the outside decoder and its own; `objects`, pdf-objects' parser, by
 # ISO 32000-2's rules and PDFium's, its writer on what it read, and text
 # strings; `structure`, pdf-structure's reader; `write`, pdf-structure's writer, on
 # what its reader read; `content`, pdf-content-streams' tokens, operations,

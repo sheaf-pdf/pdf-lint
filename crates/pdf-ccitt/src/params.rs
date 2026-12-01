@@ -66,6 +66,11 @@ pub enum Coding {
     /// Group 3, two-dimensional (T.4, 4.2): each row coded alone or against
     /// the row above it, as the tag bit before it says; T.4 has that bit
     /// follow each end-of-line code (T.4, 4.2.2). `/K` above 0.
+    ///
+    /// The encoder writes it with end-of-line codes alone
+    /// ([`Params::with_end_of_line`]), the tag after each: as
+    /// [`Params::new`] makes it, with none, it's refused
+    /// ([`Unencodable::Format`](crate::Unencodable::Format)).
     Group3Mixed {
         /// An encoder's cadence: a row coded alone, then at most `k - 1`
         /// rows coded against the row above (T.4, 4.2.1.1). The encoder
@@ -303,6 +308,12 @@ impl Params {
     /// Table 11's defaults have it: rows not known, no end-of-line codes
     /// promised, no padding, and an end-of-block pattern (ISO 32000-2,
     /// 7.4.6, Table 11).
+    ///
+    /// A decoder reads these in any coding. The encoder writes them in
+    /// Group 4 and in Group 3's one-dimensional coding; the mixed coding
+    /// ([`Coding::Group3Mixed`]) it writes with end-of-line codes alone, so
+    /// there it wants [`with_end_of_line(true)`](Params::with_end_of_line)
+    /// too.
     #[must_use]
     pub const fn new(coding: Coding, columns: u32, polarity: Polarity) -> Params {
         Params {

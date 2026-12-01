@@ -93,7 +93,8 @@ pub enum EncodeError {
     /// [`encode_ccitt_g4`](crate::encode_ccitt_g4) checks the size and the
     /// samples' length itself first, and past those checks Group 4 refuses
     /// nothing, so it doesn't return this today; it is here for the codec's
-    /// own refusals, which its other codings will bring.
+    /// own refusals, which its Group 3 codings have and this crate doesn't
+    /// write.
     #[error(transparent)]
     Fax(#[from] pdf_ccitt::Unencodable),
 }

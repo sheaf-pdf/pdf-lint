@@ -430,12 +430,10 @@
 //! // And back, as a PDF writes them.
 //! assert_eq!(params.decode_parms(), parms);
 //!
-//! // Group 3, one-dimensional, with end-of-line codes, each row starting on a byte.
-//! let fax = Params::new(Coding::from_k(0), 1728, Polarity::WhiteIs1)
-//!     .with_end_of_line(true)
-//!     .with_align(Align::RowStart);
+//! // Group 3, one-dimensional, no end-of-line codes, each row starting on a byte.
+//! let fax = Params::new(Coding::from_k(0), 1728, Polarity::WhiteIs1).with_align(Align::RowStart);
 //! let written = fax.decode_parms();
-//! assert_eq!((written.k, written.end_of_line, written.encoded_byte_align), (0, true, true));
+//! assert_eq!((written.k, written.end_of_line, written.encoded_byte_align), (0, false, true));
 //! ```
 //!
 //! # `no_std`

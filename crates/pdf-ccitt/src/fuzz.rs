@@ -451,10 +451,11 @@ pub struct EncodedGroup3 {
 /// [`encoder`] lays them.
 ///
 /// Parameters it refuses are refused by `Encoder::new` and by `encode`,
-/// nothing written. Else the bytes are the reference writer's and the fuzz
-/// bodies' writer's, the three writing apart; `decode`, an outside decoder
-/// given the parameters the encoder gives back, reads every byte and gives
-/// each row back, but for a block of no rows, whose count it can't be told;
+/// nothing written. Else the bytes are the reference writer's, written
+/// apart, and the fuzz bodies' writer's, which frames the encoder's row
+/// codes by its own rules; `decode`, an outside decoder given the
+/// parameters the encoder gives back, reads every byte and gives each row
+/// back, but for a block of no rows, whose count it can't be told;
 /// this crate's decoder reads the block under those parameters and under
 /// its `/DecodeParms`', complete and with no fault, its rows the page's
 /// with the bits past the width 0, which coded again are the same bytes;

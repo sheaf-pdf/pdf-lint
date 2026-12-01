@@ -212,8 +212,9 @@ impl Encoder {
     ///
     /// [`Unencodable::Columns`] for no columns, whatever the coding, and
     /// [`Unencodable::Format`] for parameters it doesn't write, the rest,
-    /// each for the reason it gives: every refusal about the parameters
-    /// comes here, before a row is given.
+    /// each for the reason that variant's own words give: the value names
+    /// none. Every refusal about the parameters comes here, before a row is
+    /// given.
     pub fn new(params: &Params) -> Result<Encoder, Unencodable> {
         if params.columns == 0 {
             return Err(Unencodable::Columns);

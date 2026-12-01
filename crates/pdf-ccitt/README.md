@@ -6,7 +6,7 @@ The CCITT fax codings, ITU-T T.4 (Group 3) and T.6 (Group 4), as a PDF's `/CCITT
 
 ## Key Capabilities
 
-- **Encoding, Group 4 and Group 3 (`encode`, `Encoder`):** T.6's coding procedure (§2.2.4) leaves an encoder no choice, so the bytes are the same on every target and the same as any encoder's that follows it; in Group 3 a row coded alone is its runs (T.4 §4.1.1), and the mixed coding codes the first row and every `k`th after it alone and no other (§4.2.1.1), so the bytes are a function of the pixels and the parameters there too. A page at once, or rows as they come: any number at a push, rows padded past a row's bytes taken in place (`push_strided`), every whole byte appended as it's coded, so fewer than 8 bits are held between pushes. The end-of-facsimile block by default, left out on request, then zero bits to a byte. Each gives back the `Params` that read the block back, its rows counted, for the image's `/DecodeParms`.
+- **Encoding, Group 4 and Group 3 (`encode`, `Encoder`):** T.6's coding procedure (§2.2.4) leaves an encoder no choice, so the bytes are the same on every target and the same as any encoder's that follows it; in Group 3 a row coded alone is its runs (T.4 §4.1.1), and the mixed coding codes the first row and every `k`th after it alone and no other (§4.2.1.1), so the bytes are a function of the pixels and the parameters there too. A page at once, or rows as they come: any number at a push, rows padded past a row's bytes taken in place (`push_strided`), every whole byte appended as it's coded, so fewer than 8 bits are held between pushes. The end-of-block pattern by default (Group 4's end-of-facsimile block, Group 3's return to control), left out on request, then zero bits to a byte. Each gives back the `Params` that read the block back, its rows counted, for the image's `/DecodeParms`.
 - **Group 3's framings, twelve:** in the one-dimensional coding, rows one after another; each padded to a byte (`Align::RowStart`, TIFF's compression 2); each after an end-of-line code (T.4 §4.1.2); or each after a code ended on a byte by the zeros before it (`Align::EndOfLine`, TIFF 6.0's fill, T4Options bit 2), the first code among them. In the mixed coding the last two, each code followed by its row's tag bit (§4.2.2). Each with T.4's return to control after the last row or without it: six codes, the first the last row's own, each tagged 1 in the mixed coding (§4.1.4, §4.2.4), the five after the first unfilled. No code after the last row where no pattern follows, and no rows is the pattern alone, or nothing.
 - **A block that ends itself where its height is known:** an `Encoder` told its rows ends the block in the push that brings the last of them, so there is nothing left to forget; one not told is ended by `finish`, which consumes it and gives the rows it counted. A push after `finish` doesn't compile, and one past the last stated row is refused.
 - **A row's changes found a word at a time:** a packed row is read eight bytes at a time, its changes found by bit operations on the word, four words tested at once for no change before any is scanned, so a row costs what its changes do, not its pixels. Either polarity by a mask, so no caller inverts a page first; the bits past the width in a row's last byte never read.
@@ -221,12 +221,10 @@ assert_eq!(params.stride(), 319);
 // And back, as a PDF writes them.
 assert_eq!(params.decode_parms(), parms);
 
-// Group 3, one-dimensional, with end-of-line codes, each row starting on a byte.
-let fax = Params::new(Coding::from_k(0), 1728, Polarity::WhiteIs1)
-    .with_end_of_line(true)
-    .with_align(Align::RowStart);
+// Group 3, one-dimensional, no end-of-line codes, each row starting on a byte.
+let fax = Params::new(Coding::from_k(0), 1728, Polarity::WhiteIs1).with_align(Align::RowStart);
 let written = fax.decode_parms();
-assert_eq!((written.k, written.end_of_line, written.encoded_byte_align), (0, true, true));
+assert_eq!((written.k, written.end_of_line, written.encoded_byte_align), (0, false, true));
 ```
 
 ## Scope
