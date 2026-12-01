@@ -411,9 +411,10 @@ for layout in ("pad-first", "code-end", "pad-after"):
     for promised in (False, True):
         case("align-1d-%s%s" % (layout, "-eol" if promised else ""),
              parms(0, rows=6, eol=promised, align=True, eob=False), LAYOUTS[layout](APAGE, 0))
-case("align-2d-pad-first", parms(2, rows=6, align=True, eob=False), pad_first(APAGE, 2))
 for layout in ("pad-first", "code-end", "pad-after"):
-    case("align-2d-%s-eol" % layout, parms(2, rows=6, eol=True, align=True, eob=False), LAYOUTS[layout](APAGE, 2))
+    for promised in (False, True):
+        case("align-2d-%s%s" % (layout, "-eol" if promised else ""),
+             parms(2, rows=6, eol=promised, align=True, eob=False), LAYOUTS[layout](APAGE, 2))
 # Codes that end on a byte with none promised and none opening the data.
 case("align-1d-code-after", parms(0, rows=6, align=True, eob=False), code_after(APAGE))
 # A code and the pad after each row, none opening the data, codes promised.
@@ -432,14 +433,20 @@ case("eob-g4-first", parms(-1), EOL * 2 + group4(PAGE[:5], False))
 case("eob-1d-then-rows", parms(0),
      one_d(PAGE[1]) + one_d(PAGE[2]) + EOL * 6 + "".join(one_d(r) for r in PAGE[3:]))
 case("eob-1d-first", parms(0), EOL * 6 + "".join(one_d(r) for r in PAGE[1:5]))
+# Two rows with a code before each and the return to control, codes
+# promised, then rows with a code before each, and rows with none.
+RTC_FIRST = group3(PAGE[1:3], eol=True)
+case("eob-1d-eol-then-rows", parms(0, eol=True), RTC_FIRST + "".join(EOL + one_d(r) for r in PAGE[3:]))
+case("eob-1d-eol-then-bare-rows", parms(0, eol=True), RTC_FIRST + "".join(one_d(r) for r in PAGE[3:]))
 case("eob-2d-then-rows", parms(2, eol=True),
      EOL + "1" + one_d(PAGE[1]) + EOL + "0" + two_d(PAGE[2], PAGE[1]) + (EOL + "1") * 6
      + EOL + "1" + one_d(PAGE[3]) + EOL + "0" + two_d(PAGE[4], PAGE[3]))
 
 
 # End-of-line codes (T.4, 4.1.2 and 4.2.2): one after the last row, two to
-# six before a row, promised or not, at the data's end, a first row tagged
-# 0, and codes promised and not there.
+# seven before a row, promised and not, and in the mixed coding, two to
+# five at the data's end, a first row tagged 0, and codes promised and not
+# there.
 F5 = group3(PAGE, eol=True, eob=False)
 F9 = group3(PAGE, 2, True, None, False)
 case("eol-after-last-1d", parms(0, rows=6, eol=True, eob=False), F5 + EOL)
@@ -457,13 +464,14 @@ def repeated(n, k=0):
     return out
 
 
-for n in (2, 3, 4, 5, 6):
+for n in (2, 3, 4, 5, 6, 7):
     case("eol%d-mid" % n, parms(0, rows=6, eob=False), repeated(n))
-case("eol2-mid-flagged", parms(0, rows=6, eol=True, eob=False), repeated(2))
-case("eol2-end", parms(0, rows=6, eol=True), F5 + EOL * 2)
-case("eol5-end", parms(0, rows=6, eol=True), F5 + EOL * 5)
-case("eol2-mid-2d", parms(2, rows=6, eol=True, eob=False), repeated(2, 2))
-case("eol6-mid-2d", parms(2, rows=6, eol=True, eob=False), repeated(6, 2))
+for n in (2, 3, 4, 5, 6, 7):
+    case("eol%d-mid-flagged" % n, parms(0, rows=6, eol=True, eob=False), repeated(n))
+for n in (2, 3, 4, 5):
+    case("eol%d-end" % n, parms(0, rows=6, eol=True), F5 + EOL * n)
+for n in (2, 3, 4, 5, 6):
+    case("eol%d-mid-2d" % n, parms(2, rows=6, eol=True, eob=False), repeated(n, 2))
 # A code and a tag before each of the page's rows 1 to 5 and then row 0,
 # the tags 0 0 1 0 1 0: a row tagged 0 coded against the row above, the
 # first against a white row.
@@ -555,6 +563,8 @@ case("g4-ones", G4, b"\xff" * 16)
 case("g4-empty", G4, b"")
 case("1d-zeros", parms(0, eob=False), bytes(16))
 case("1d-ones", parms(0, eob=False), b"\xff" * 16)
+case("1d-empty", parms(0, eob=False), b"")
+case("2d-cut-mid-row", parms(2, eol=True, eob=False), pack(group3(PAGE, 2, True, None, False))[:9])
 
 
 # /K (Table 11) at the ends of 32 bits and at ordinary values, each over
