@@ -118,3 +118,4 @@ black-decode	fax	black-decode.dict,black-decode.fax
 decode-alone	fax	decode-alone.dict,decode-alone.fax
 inline-g4-cut	fax	inline-g4-cut.dict,inline-g4-cut.fax
 inline-g4-damaged	fax	inline-g4-damaged.dict,inline-g4-damaged.fax
+unread-open-string	fax	unread-open-string.dict,unread-open-string.fax

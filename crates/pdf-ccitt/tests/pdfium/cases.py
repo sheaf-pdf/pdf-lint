@@ -233,13 +233,13 @@ def pixels(text):
 
 # The pages. PAGE has a white row, a row that starts black, two rows alike
 # and a black row, and against the row above it is coded in pass,
-# horizontal, V0, VR1, VR3, VL2 and VL3; its width isn't a byte's.
+# horizontal, V0, VR1, VR2, VR3, VL2 and VL3; its width isn't a byte's.
 PAGE = [pixels(r) for r in [
     "....................",
     "..###.....##........",
     "...###....###.......",
-    "####............#...",
-    "####............#...",
+    "####........#####...",
+    "####........#####...",
     "####################",
 ]]
 W, H = 20, 6
@@ -252,8 +252,8 @@ APAGE = [pixels(r) for r in [
     "..##................",
     ".............###....",
     "..###.....##........",
-    "........###.....#...",
-    "####............#...",
+    "........###.....##..",
+    "####........#####...",
     "####################",
 ]]
 
@@ -602,6 +602,21 @@ CROWS = [[0] * 16, pixels("..###.....##...."), pixels("...###....###..."), pixel
 C4 = pack(group4(CROWS, False))
 case("inline-g4-cut", parms(-1, columns=16), C4[:2], 16, 4)
 case("inline-g4-damaged", parms(-1, columns=16), C4[:1] + b"\0" + C4[2:], 16, 4)
+
+
+# Where PDFium ends an inline image short of its data, it reads the bytes
+# left as content, and one that opens a string, a hex string, an array or a
+# comment takes the rest of the page with it, the image and the paths after
+# it: an answer about the page, not the data. So no case's data holds one,
+# but for the two long pages and the default width's, which hold every code
+# and are read to their end, and the one case that asks it: a `(` after rows
+# PDFium reads the stated count of.
+OPENERS = b"(<[%"
+MAY_HOLD_OPENERS = ("clean-1d-runs", "clean-g4-runs", "clean-defaults", "unread-open-string")
+case("unread-open-string", parms(-1, rows=6, eob=False), pack(group4(PAGE, False)) + b"(")
+for name, _, files in CASES:
+    if name not in MAY_HOLD_OPENERS and any(b in files["fax"] for b in OPENERS):
+        raise SystemExit("cases.py: %s's data holds a byte that opens a string, an array or a comment" % name)
 
 
 def cases():

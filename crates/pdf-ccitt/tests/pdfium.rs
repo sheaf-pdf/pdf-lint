@@ -45,6 +45,17 @@ const LONG: usize = 64;
 /// dropped from the encoder's test in silence.
 const CLEAN: usize = 22;
 
+/// What the oracle answers of an inline image where PDFium finds no image
+/// and neither path after it: the rest of the page was lost to a byte of
+/// the data that PDFium left unread and then read as content, the start of
+/// a string, a hex string, an array or a comment that never ends. It says
+/// nothing of the fax data, so the cases keep such bytes out of theirs
+/// (`cases.py`), and it is recorded for the one case that asks it.
+const CONTENT_LOST: &str = "inline none paths 0";
+
+/// The case with such a byte after its rows.
+const UNREAD_STRING: &str = "unread-open-string";
+
 /// The set's folder.
 fn set() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/pdfium")
@@ -330,6 +341,11 @@ fn the_strict_reading_is_held_to_pdfiums_where_it_is_clean() {
             wrong.push(format!("{name}: no answer recorded"));
             continue;
         };
+        if answer.ends_with(CONTENT_LOST) != (name == UNREAD_STRING) {
+            wrong.push(format!(
+                "{name}: {CONTENT_LOST:?} is recorded for {UNREAD_STRING} and no other case"
+            ));
+        }
         let reading = Reading::of(case);
         let in_differ = differ.contains_key(name);
         match (&reading, unmatched.get(name)) {

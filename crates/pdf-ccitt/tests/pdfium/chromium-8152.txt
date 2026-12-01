@@ -1,72 +1,72 @@
 # PDFium's answer for each case, as chromium/8152 gives it (oracle/pdfium.py record)
-clean-g4	xobject 20x6 r000000 r383000 r1c3800 rf00080*2 rfffff0 ; drawn same ; inline end 13 20x6 r000000 r383000 r1c3800 rf00080*2 rfffff0 paths 2
-clean-g4-rows	xobject 20x6 r000000 r383000 r1c3800 rf00080*2 rfffff0 ; drawn same ; inline end 13 20x6 r000000 r383000 r1c3800 rf00080*2 rfffff0 paths 2
-clean-g4-no-eob	xobject 20x6 r000000 r383000 r1c3800 rf00080*2 rfffff0 ; drawn same ; inline end 10 20x6 r000000 r383000 r1c3800 rf00080*2 rfffff0 paths 2
-clean-g4-no-eob-rows-black	xobject 20x6 rfffff0 rc7cff0 re3c7f0 r0fff70*2 r000000 ; drawn same ; inline end 10 20x6 rfffff0 rc7cff0 re3c7f0 r0fff70*2 r000000 paths 2
-clean-g4-black	xobject 20x6 rfffff0 rc7cff0 re3c7f0 r0fff70*2 r000000 ; drawn same ; inline end 13 20x6 rfffff0 rc7cff0 re3c7f0 r0fff70*2 r000000 paths 2
-clean-1d	xobject 20x6 r000000 r383000 r1c3800 rf00080*2 rfffff0 ; drawn same ; inline end 14 20x6 r000000 r383000 r1c3800 rf00080*2 rfffff0 paths 2
-clean-1d-eob	xobject 20x6 r000000 r383000 r1c3800 rf00080*2 rfffff0 ; drawn same ; inline end 21 20x6 r000000 r383000 r1c3800 rf00080*2 rfffff0 paths 2
-clean-1d-row	xobject 20x6 r000000 r383000 r1c3800 rf00080*2 rfffff0 ; drawn same ; inline end 15 20x6 r000000 r383000 r1c3800 rf00080*2 rfffff0 paths 2
-clean-1d-row-eob	xobject 20x6 rfffff0 rc7cff0 re3c7f0 r0fff70*2 r000000 ; drawn same ; inline end 24 20x6 rfffff0 rc7cff0 re3c7f0 r0fff70*2 r000000 paths 2
-clean-1d-eol	xobject 20x6 r000000 r383000 r1c3800 rf00080*2 rfffff0 ; drawn same ; inline end 23 20x6 r000000 r383000 r1c3800 rf00080*2 rfffff0 paths 2
-clean-1d-eol-eob	xobject 20x6 r000000 r383000 r1c3800 rf00080*2 rfffff0 ; drawn same ; inline end 30 20x6 r000000 r383000 r1c3800 rf00080*2 rfffff0 paths 2
-clean-1d-fill	xobject 20x6 rfffff0 rc7cff0 re3c7f0 r0fff70*2 r000000 ; drawn same ; inline end 26 20x6 rfffff0 rc7cff0 re3c7f0 r0fff70*2 r000000 paths 2
-clean-1d-fill-eob	xobject 20x6 r000000 r383000 r1c3800 rf00080*2 rfffff0 ; drawn same ; inline end 35 20x6 r000000 r383000 r1c3800 rf00080*2 rfffff0 paths 2
-clean-2d-eol	xobject 20x6 r000000 r383000 r1c3800 rf00080*2 rfffff0 ; drawn same ; inline end 23 20x6 r000000 r383000 r1c3800 rf00080*2 rfffff0 paths 2
-clean-2d-eol-eob	xobject 20x6 r000000 r383000 r1c3800 rf00080*2 rfffff0 ; drawn same ; inline end 31 20x6 r000000 r383000 r1c3800 rf00080*2 rfffff0 paths 2
-clean-2d-fill	xobject 20x6 r000000 r383000 r1c3800 rf00080*2 rfffff0 ; drawn same ; inline end 26 20x6 r000000 r383000 r1c3800 rf00080*2 rfffff0 paths 2
-clean-2d-fill-eob	xobject 20x6 rfffff0 rc7cff0 re3c7f0 r0fff70*2 r000000 ; drawn same ; inline end 37 20x6 rfffff0 rc7cff0 re3c7f0 r0fff70*2 r000000 paths 2
-clean-2d-k4	xobject 20x6 r000000 r383000 r1c3800 rf00080*2 rfffff0 ; drawn same ; inline end 32 20x6 r000000 r383000 r1c3800 rf00080*2 rfffff0 paths 2
-clean-2d-k1	xobject 20x6 r000000 r383000 r1c3800 rf00080*2 rfffff0 ; drawn same ; inline end 24 20x6 r000000 r383000 r1c3800 rf00080*2 rfffff0 paths 2
+clean-g4	xobject 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 ; drawn same ; inline end 13 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 paths 2
+clean-g4-rows	xobject 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 ; drawn same ; inline end 13 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 paths 2
+clean-g4-no-eob	xobject 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 ; drawn same ; inline end 10 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 paths 2
+clean-g4-no-eob-rows-black	xobject 20x6 rfffff0 rc7cff0 re3c7f0 r0ff070*2 r000000 ; drawn same ; inline end 10 20x6 rfffff0 rc7cff0 re3c7f0 r0ff070*2 r000000 paths 2
+clean-g4-black	xobject 20x6 rfffff0 rc7cff0 re3c7f0 r0ff070*2 r000000 ; drawn same ; inline end 13 20x6 rfffff0 rc7cff0 re3c7f0 r0ff070*2 r000000 paths 2
+clean-1d	xobject 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 ; drawn same ; inline end 14 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 paths 2
+clean-1d-eob	xobject 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 ; drawn same ; inline end 21 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 paths 2
+clean-1d-row	xobject 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 ; drawn same ; inline end 15 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 paths 2
+clean-1d-row-eob	xobject 20x6 rfffff0 rc7cff0 re3c7f0 r0ff070*2 r000000 ; drawn same ; inline end 24 20x6 rfffff0 rc7cff0 re3c7f0 r0ff070*2 r000000 paths 2
+clean-1d-eol	xobject 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 ; drawn same ; inline end 23 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 paths 2
+clean-1d-eol-eob	xobject 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 ; drawn same ; inline end 30 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 paths 2
+clean-1d-fill	xobject 20x6 rfffff0 rc7cff0 re3c7f0 r0ff070*2 r000000 ; drawn same ; inline end 26 20x6 rfffff0 rc7cff0 re3c7f0 r0ff070*2 r000000 paths 2
+clean-1d-fill-eob	xobject 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 ; drawn same ; inline end 35 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 paths 2
+clean-2d-eol	xobject 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 ; drawn same ; inline end 24 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 paths 2
+clean-2d-eol-eob	xobject 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 ; drawn same ; inline end 33 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 paths 2
+clean-2d-fill	xobject 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 ; drawn same ; inline end 26 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 paths 2
+clean-2d-fill-eob	xobject 20x6 rfffff0 rc7cff0 re3c7f0 r0ff070*2 r000000 ; drawn same ; inline end 37 20x6 rfffff0 rc7cff0 re3c7f0 r0ff070*2 r000000 paths 2
+clean-2d-k4	xobject 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 ; drawn same ; inline end 33 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 paths 2
+clean-2d-k1	xobject 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 ; drawn same ; inline end 24 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 paths 2
 clean-1d-runs	xobject 5248x66 r#656:f414cd80a53f18dd r#656:cb2b2f03437d5795 r#656:f70ae2d5b2346c7d r#656:27dd096eebac5a99 r#656:16d695c92dabeed2 r#656:c102880a7a096d92 r#656:22c32764f89b3a8e r#656:d473cc2dd354ffb0 r#656:87b4ab74dff8dc38 r#656:9ff732cde253c210 r#656:1a58bc29ac6f2858 r#656:062f92508918503c r#656:70a7032cff1e757f r#656:bb335909b0444e4f r#656:cf96a319060786fb r#656:c547b0f6fb401a89 r#656:466218b92377a4b3 r#656:f8258e64297042ab r#656:1f710f66dcfc5a33 r#656:f46297b42fd129e7 r#656:de5aa22efe01368c r#656:81e68b0b8978ec5c r#656:2bac725e8ca03138 r#656:67c8c92fa2267922 r#656:1b4159f3e23b5096 r#656:56b9a5efca19f42e r#656:8101742ec0dba456 r#656:93b9af555c1fe4c2 r#656:f96f259e95dcde71 r#656:e5f4db44084b64f1 r#656:abb28f378e205a3d r#656:26c48ac56423396b r#656:1692cc1f99ade839 r#656:d0fa14ac85f60871 r#656:ccb37e92b5f4b959 r#656:94ee2ab107deaa7d r#656:9a128b1c01e3e836 r#656:cb74a438fb8e3876 r#656:834ea542bb5e4192 r#656:7f60bcaa98576cec r#656:7c6ba557d402daa4 r#656:032b610dc8b77a7c r#656:934587462a012624 r#656:42657be4f1238ed0 r#656:f410be0d6bbb4993 r#656:e88ae1e9cf53c363 r#656:b4430779cf2d6dcf r#656:18b2b1b434a63195 r#656:8601960a088af52f r#656:3dcd56da85d3d5a7 r#656:ee88ee08f35e2e0f r#656:1d2757d1925db72b r#656:c9df1ed4c25140d0 r#656:a526edf402765f20 r#656:7908522d5d7fef5c r#656:ce35c41439693ffe r#656:13eb03047e8b9a62 r#656:274942b4a98b68fa r#656:b253b13cc4626ec2 r#656:d771cc1a4d072876 r#656:f59d0c88d8fbb125 r#656:f4a1318c12572ca5 r#656:c687c460c1600a71 r#656:4ed0e3fed17b5f57 r#656:42e571fab8b9d665 r#656:03fa4ee742171fd5 ; drawn same ; inline end 511 5248x66 r#656:f414cd80a53f18dd r#656:cb2b2f03437d5795 r#656:f70ae2d5b2346c7d r#656:27dd096eebac5a99 r#656:16d695c92dabeed2 r#656:c102880a7a096d92 r#656:22c32764f89b3a8e r#656:d473cc2dd354ffb0 r#656:87b4ab74dff8dc38 r#656:9ff732cde253c210 r#656:1a58bc29ac6f2858 r#656:062f92508918503c r#656:70a7032cff1e757f r#656:bb335909b0444e4f r#656:cf96a319060786fb r#656:c547b0f6fb401a89 r#656:466218b92377a4b3 r#656:f8258e64297042ab r#656:1f710f66dcfc5a33 r#656:f46297b42fd129e7 r#656:de5aa22efe01368c r#656:81e68b0b8978ec5c r#656:2bac725e8ca03138 r#656:67c8c92fa2267922 r#656:1b4159f3e23b5096 r#656:56b9a5efca19f42e r#656:8101742ec0dba456 r#656:93b9af555c1fe4c2 r#656:f96f259e95dcde71 r#656:e5f4db44084b64f1 r#656:abb28f378e205a3d r#656:26c48ac56423396b r#656:1692cc1f99ade839 r#656:d0fa14ac85f60871 r#656:ccb37e92b5f4b959 r#656:94ee2ab107deaa7d r#656:9a128b1c01e3e836 r#656:cb74a438fb8e3876 r#656:834ea542bb5e4192 r#656:7f60bcaa98576cec r#656:7c6ba557d402daa4 r#656:032b610dc8b77a7c r#656:934587462a012624 r#656:42657be4f1238ed0 r#656:f410be0d6bbb4993 r#656:e88ae1e9cf53c363 r#656:b4430779cf2d6dcf r#656:18b2b1b434a63195 r#656:8601960a088af52f r#656:3dcd56da85d3d5a7 r#656:ee88ee08f35e2e0f r#656:1d2757d1925db72b r#656:c9df1ed4c25140d0 r#656:a526edf402765f20 r#656:7908522d5d7fef5c r#656:ce35c41439693ffe r#656:13eb03047e8b9a62 r#656:274942b4a98b68fa r#656:b253b13cc4626ec2 r#656:d771cc1a4d072876 r#656:f59d0c88d8fbb125 r#656:f4a1318c12572ca5 r#656:c687c460c1600a71 r#656:4ed0e3fed17b5f57 r#656:42e571fab8b9d665 r#656:03fa4ee742171fd5 paths 2
 clean-g4-runs	xobject 5248x66 r#656:f414cd80a53f18dd r#656:cb2b2f03437d5795 r#656:f70ae2d5b2346c7d r#656:27dd096eebac5a99 r#656:16d695c92dabeed2 r#656:c102880a7a096d92 r#656:22c32764f89b3a8e r#656:d473cc2dd354ffb0 r#656:87b4ab74dff8dc38 r#656:9ff732cde253c210 r#656:1a58bc29ac6f2858 r#656:062f92508918503c r#656:70a7032cff1e757f r#656:bb335909b0444e4f r#656:cf96a319060786fb r#656:c547b0f6fb401a89 r#656:466218b92377a4b3 r#656:f8258e64297042ab r#656:1f710f66dcfc5a33 r#656:f46297b42fd129e7 r#656:de5aa22efe01368c r#656:81e68b0b8978ec5c r#656:2bac725e8ca03138 r#656:67c8c92fa2267922 r#656:1b4159f3e23b5096 r#656:56b9a5efca19f42e r#656:8101742ec0dba456 r#656:93b9af555c1fe4c2 r#656:f96f259e95dcde71 r#656:e5f4db44084b64f1 r#656:abb28f378e205a3d r#656:26c48ac56423396b r#656:1692cc1f99ade839 r#656:d0fa14ac85f60871 r#656:ccb37e92b5f4b959 r#656:94ee2ab107deaa7d r#656:9a128b1c01e3e836 r#656:cb74a438fb8e3876 r#656:834ea542bb5e4192 r#656:7f60bcaa98576cec r#656:7c6ba557d402daa4 r#656:032b610dc8b77a7c r#656:934587462a012624 r#656:42657be4f1238ed0 r#656:f410be0d6bbb4993 r#656:e88ae1e9cf53c363 r#656:b4430779cf2d6dcf r#656:18b2b1b434a63195 r#656:8601960a088af52f r#656:3dcd56da85d3d5a7 r#656:ee88ee08f35e2e0f r#656:1d2757d1925db72b r#656:c9df1ed4c25140d0 r#656:a526edf402765f20 r#656:7908522d5d7fef5c r#656:ce35c41439693ffe r#656:13eb03047e8b9a62 r#656:274942b4a98b68fa r#656:b253b13cc4626ec2 r#656:d771cc1a4d072876 r#656:f59d0c88d8fbb125 r#656:f4a1318c12572ca5 r#656:c687c460c1600a71 r#656:4ed0e3fed17b5f57 r#656:42e571fab8b9d665 r#656:03fa4ee742171fd5 ; drawn same ; inline end 351 5248x66 r#656:f414cd80a53f18dd r#656:cb2b2f03437d5795 r#656:f70ae2d5b2346c7d r#656:27dd096eebac5a99 r#656:16d695c92dabeed2 r#656:c102880a7a096d92 r#656:22c32764f89b3a8e r#656:d473cc2dd354ffb0 r#656:87b4ab74dff8dc38 r#656:9ff732cde253c210 r#656:1a58bc29ac6f2858 r#656:062f92508918503c r#656:70a7032cff1e757f r#656:bb335909b0444e4f r#656:cf96a319060786fb r#656:c547b0f6fb401a89 r#656:466218b92377a4b3 r#656:f8258e64297042ab r#656:1f710f66dcfc5a33 r#656:f46297b42fd129e7 r#656:de5aa22efe01368c r#656:81e68b0b8978ec5c r#656:2bac725e8ca03138 r#656:67c8c92fa2267922 r#656:1b4159f3e23b5096 r#656:56b9a5efca19f42e r#656:8101742ec0dba456 r#656:93b9af555c1fe4c2 r#656:f96f259e95dcde71 r#656:e5f4db44084b64f1 r#656:abb28f378e205a3d r#656:26c48ac56423396b r#656:1692cc1f99ade839 r#656:d0fa14ac85f60871 r#656:ccb37e92b5f4b959 r#656:94ee2ab107deaa7d r#656:9a128b1c01e3e836 r#656:cb74a438fb8e3876 r#656:834ea542bb5e4192 r#656:7f60bcaa98576cec r#656:7c6ba557d402daa4 r#656:032b610dc8b77a7c r#656:934587462a012624 r#656:42657be4f1238ed0 r#656:f410be0d6bbb4993 r#656:e88ae1e9cf53c363 r#656:b4430779cf2d6dcf r#656:18b2b1b434a63195 r#656:8601960a088af52f r#656:3dcd56da85d3d5a7 r#656:ee88ee08f35e2e0f r#656:1d2757d1925db72b r#656:c9df1ed4c25140d0 r#656:a526edf402765f20 r#656:7908522d5d7fef5c r#656:ce35c41439693ffe r#656:13eb03047e8b9a62 r#656:274942b4a98b68fa r#656:b253b13cc4626ec2 r#656:d771cc1a4d072876 r#656:f59d0c88d8fbb125 r#656:f4a1318c12572ca5 r#656:c687c460c1600a71 r#656:4ed0e3fed17b5f57 r#656:42e571fab8b9d665 r#656:03fa4ee742171fd5 paths 2
 clean-defaults	xobject 1728x2 r#216:eb259a485989d442 r#216:a93f95acd80676b1 ; drawn same ; inline end 22 1728x2 r#216:eb259a485989d442 r#216:a93f95acd80676b1 paths 2
-align-1d-pad-first	xobject 20x6 r300000 r000700 r383000 r00e080 rf00080 rfffff0 ; drawn same ; inline end 23 20x6 r300000 r000700 r383000 r00e080 rf00080 rfffff0 paths 2
-align-1d-pad-first-eol	xobject 20x6 r300000 r038000 r0f8000 r00e080 rf00080 rfffff0 ; drawn same ; inline end 23 20x6 r300000 r038000 r0f8000 r00e080 rf00080 rfffff0 paths 2
-align-1d-code-end	xobject 20x6 r300000 r000000 r200000 r0f8000 r00e080 rf00080 ; drawn same ; inline end 22 20x6 r300000 r000000 r200000 r0f8000 r00e080 rf00080 paths 2
-align-1d-code-end-eol	xobject 20x6 r300000 r000700 r383000 r00e080 rf00080 rfffff0 ; drawn same ; inline end 24 20x6 r300000 r000700 r383000 r00e080 rf00080 rfffff0 paths 2
-align-1d-pad-after	xobject 20x6 r000000 r010000 r0001c0 r030030 r000000 r0ff000 ; drawn same ; inline none paths 0
-align-1d-pad-after-eol	xobject 20x6 r000000 r010000 r0001c0 r030030 r000000 r0ff000 ; drawn same ; inline none paths 0
-align-2d-pad-first	xobject 20x6 r300000 r000700 r383000 r00e080 rf00080 rfffff0 ; drawn same ; inline end 26 20x6 r300000 r000700 r383000 r00e080 rf00080 rfffff0 paths 2
-align-2d-pad-first-eol	xobject 20x6 r300000 r000000*5 ; drawn same ; inline none paths 0
-align-2d-code-end-eol	xobject 20x6 r300000 r000700 r383000 r00e080 rf00080 rfffff0 ; drawn same ; inline end 26 20x6 r300000 r000700 r383000 r00e080 rf00080 rfffff0 paths 2
-align-2d-pad-after-eol	xobject 20x6 r000600 r000000*4 r0f8000 ; drawn same ; inline none paths 0
-align-1d-code-after	xobject 20x6 r300000 r000000 r200000 r0f8000 r00e080 rf00080 ; drawn same ; inline end 20 20x6 r300000 r000000 r200000 r0f8000 r00e080 rf00080 paths 2
-align-1d-pad-after-rows-eol	xobject 20x6 r300000 r000700 r383000 r00e080 rf00080 rfffff0 ; drawn same ; inline end 22 20x6 r300000 r000700 r383000 r00e080 rf00080 rfffff0 paths 2
-eob-g4-unpromised	xobject 20x6 r000000 r383000 r1c3800 rf00080*2 rfffff0 ; drawn same ; inline end 13 20x6 r000000 r383000 r1c3800 rf00080*2 rfffff0 paths 2
-eob-g4-then-rows	xobject 20x6 r383000 r1c3800 r000000*2 rf00080*2 ; drawn same ; inline end 12 20x6 r383000 r1c3800 r000000*2 rf00080*2 paths 2
-eob-g4-then-rows-promised	xobject 20x6 r383000 r1c3800 r000000*2 rf00080*2 ; drawn same ; inline end 12 20x6 r383000 r1c3800 r000000*2 rf00080*2 paths 2
-eob-g4-first	xobject 20x6 r000000*2 r383000 r1c3800 rf00080*2 ; drawn same ; inline end 11 20x6 r000000*2 r383000 r1c3800 rf00080*2 paths 2
-eob-1d-then-rows	xobject 20x6 r383000 r1c3800 r000000*2 rf00080*2 ; drawn same ; inline end 21 20x6 r383000 r1c3800 r000000*2 rf00080*2 paths 2
-eob-1d-first	xobject 20x6 r000000*2 r383000 r1c3800 rf00080*2 ; drawn same ; inline end 20 20x6 r000000*2 r383000 r1c3800 rf00080*2 paths 2
-eob-2d-then-rows	xobject 20x6 r383000 r1c3800 r000000*3 rf00080 ; drawn same ; inline end 24 20x6 r383000 r1c3800 r000000*3 rf00080 paths 2
-eol-after-last-1d	xobject 20x6 r000000 r383000 r1c3800 rf00080*2 rfffff0 ; drawn same ; inline end 24 20x6 r000000 r383000 r1c3800 rf00080*2 rfffff0 paths 2
-eol-after-last-2d	xobject 20x6 r000000 r383000 r1c3800 rf00080*2 rfffff0 ; drawn same ; inline end 25 20x6 r000000 r383000 r1c3800 rf00080*2 rfffff0 paths 2
-eol2-mid	xobject 20x6 r000000 r383000 r000000*4 ; drawn same ; inline none paths 0
-eol3-mid	xobject 20x6 r000000 r383000 r000000 r1c3800 rf00080*2 ; drawn same ; inline end 24 20x6 r000000 r383000 r000000 r1c3800 rf00080*2 paths 2
-eol4-mid	xobject 20x6 r000000 r383000 r000000 r1c3800 rf00080*2 ; drawn same ; inline end 27 20x6 r000000 r383000 r000000 r1c3800 rf00080*2 paths 2
-eol5-mid	xobject 20x6 r000000 r383000 r000000*4 ; drawn same ; inline none paths 0
-eol6-mid	xobject 20x6 r000000 r383000 r000000*2 r1c3800 rf00080 ; drawn same ; inline none paths 0
-eol2-mid-flagged	xobject 20x6 r000000 r383000 r1c3800 rf00080*2 rfffff0 ; drawn same ; inline end 24 20x6 r000000 r383000 r1c3800 rf00080*2 rfffff0 paths 2
-eol2-end	xobject 20x6 r000000 r383000 r1c3800 rf00080*2 rfffff0 ; drawn same ; inline end 24 20x6 r000000 r383000 r1c3800 rf00080*2 rfffff0 paths 2
-eol5-end	xobject 20x6 r000000 r383000 r1c3800 rf00080*2 rfffff0 ; drawn same ; inline end 30 20x6 r000000 r383000 r1c3800 rf00080*2 rfffff0 paths 2
-eol2-mid-2d	xobject 20x6 r000000 r383000 r000000*2 r0c0000 r3ffff0 ; drawn same ; inline end 25 20x6 r000000 r383000 r000000*2 r0c0000 r3ffff0 paths 2
-eol6-mid-2d	xobject 20x6 r000000 r383000 r000000*4 ; drawn same ; inline none paths 0
-first-row-tag-0	xobject 20x6 r383000 r1c3800 rf00080*2 rfffff0 r000000 ; drawn same ; inline end 22 20x6 r383000 r1c3800 rf00080*2 rfffff0 r000000 paths 2
-eol-promised-absent-1d	xobject 20x6 r000000 r383000 r1c3800 rf00080*2 rfffff0 ; drawn same ; inline end 14 20x6 r000000 r383000 r1c3800 rf00080*2 rfffff0 paths 2
-tags-no-codes	xobject 20x6 r000000 r383000 r1c3800 rf00080*2 rfffff0 ; drawn same ; inline end 14 20x6 r000000 r383000 r1c3800 rf00080*2 rfffff0 paths 2
-eol-promised-absent-2d	xobject 20x6 r000000 r383000 r1c3800 rf00080*2 rfffff0 ; drawn same ; inline end 14 20x6 r000000 r383000 r1c3800 rf00080*2 rfffff0 paths 2
-flagged-no-codes-rtc	xobject 20x6 r000000 r383000 r1c3800 rf00080*2 rfffff0 ; drawn same ; inline end 21 20x6 r000000 r383000 r1c3800 rf00080*2 rfffff0 paths 2
-flagged-no-codes-rtc-damaged-1	xobject 20x6 r000000 r383000 r1c3800 rf00080*2 rfffff0 ; drawn same ; inline end 21 20x6 r000000 r383000 r1c3800 rf00080*2 rfffff0 paths 2
+align-1d-pad-first	xobject 20x6 r300000 r000700 r383000 r00e0c0 rf00f80 rfffff0 ; drawn same ; inline end 23 20x6 r300000 r000700 r383000 r00e0c0 rf00f80 rfffff0 paths 2
+align-1d-pad-first-eol	xobject 20x6 r300000 r038000 r0f8000 r00e0c0 rf00f80 rfffff0 ; drawn same ; inline end 23 20x6 r300000 r038000 r0f8000 r00e0c0 rf00f80 rfffff0 paths 2
+align-1d-code-end	xobject 20x6 r300000 r000000 r200000 r0f8000 r00e0c0 rf00f80 ; drawn same ; inline end 22 20x6 r300000 r000000 r200000 r0f8000 r00e0c0 rf00f80 paths 2
+align-1d-code-end-eol	xobject 20x6 r300000 r000700 r383000 r00e0c0 rf00f80 rfffff0 ; drawn same ; inline end 24 20x6 r300000 r000700 r383000 r00e0c0 rf00f80 rfffff0 paths 2
+align-1d-pad-after	xobject 20x6 r000000 r010000 r0001c0 r030030 r000000 r0f8000 ; drawn same ; inline end 22 20x6 r000000 r010000 r0001c0 r030030 r000000 r0f8000 paths 2
+align-1d-pad-after-eol	xobject 20x6 r000000 r010000 r0001c0 r030030 r000000 r0f8000 ; drawn same ; inline end 22 20x6 r000000 r010000 r0001c0 r030030 r000000 r0f8000 paths 2
+align-2d-pad-first	xobject 20x6 r300000 r000700 r383000 r00e0c0 rf00f80 rfffff0 ; drawn same ; inline end 26 20x6 r300000 r000700 r383000 r00e0c0 rf00f80 rfffff0 paths 2
+align-2d-pad-first-eol	xobject 20x6 r300000 r000000*5 ; drawn same ; inline end 25 20x6 r300000 r000000*5 paths 2
+align-2d-code-end-eol	xobject 20x6 r300000 r000700 r383000 r00e0c0 rf00f80 rfffff0 ; drawn same ; inline end 26 20x6 r300000 r000700 r383000 r00e0c0 rf00f80 rfffff0 paths 2
+align-2d-pad-after-eol	xobject 20x6 r000600 r000000*4 r0f8000 ; drawn same ; inline end 26 20x6 r000600 r000000*4 r0f8000 paths 2
+align-1d-code-after	xobject 20x6 r300000 r000000 r200000 r0f8000 r00e0c0 rf00f80 ; drawn same ; inline end 20 20x6 r300000 r000000 r200000 r0f8000 r00e0c0 rf00f80 paths 2
+align-1d-pad-after-rows-eol	xobject 20x6 r300000 r000700 r383000 r00e0c0 rf00f80 rfffff0 ; drawn same ; inline end 22 20x6 r300000 r000700 r383000 r00e0c0 rf00f80 rfffff0 paths 2
+eob-g4-unpromised	xobject 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 ; drawn same ; inline end 13 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 paths 2
+eob-g4-then-rows	xobject 20x6 r383000 r1c3800 r000000*2 rf00f80*2 ; drawn same ; inline end 12 20x6 r383000 r1c3800 r000000*2 rf00f80*2 paths 2
+eob-g4-then-rows-promised	xobject 20x6 r383000 r1c3800 r000000*2 rf00f80*2 ; drawn same ; inline end 12 20x6 r383000 r1c3800 r000000*2 rf00f80*2 paths 2
+eob-g4-first	xobject 20x6 r000000*2 r383000 r1c3800 rf00f80*2 ; drawn same ; inline end 12 20x6 r000000*2 r383000 r1c3800 rf00f80*2 paths 2
+eob-1d-then-rows	xobject 20x6 r383000 r1c3800 r000000*2 rf00f80*2 ; drawn same ; inline end 21 20x6 r383000 r1c3800 r000000*2 rf00f80*2 paths 2
+eob-1d-first	xobject 20x6 r000000*2 r383000 r1c3800 rf00f80*2 ; drawn same ; inline end 20 20x6 r000000*2 r383000 r1c3800 rf00f80*2 paths 2
+eob-2d-then-rows	xobject 20x6 r383000 r1c3800 r000000*3 rf00f80 ; drawn same ; inline end 24 20x6 r383000 r1c3800 r000000*3 rf00f80 paths 2
+eol-after-last-1d	xobject 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 ; drawn same ; inline end 24 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 paths 2
+eol-after-last-2d	xobject 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 ; drawn same ; inline end 25 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 paths 2
+eol2-mid	xobject 20x6 r000000 r383000 r000000*4 ; drawn same ; inline end 24 20x6 r000000 r383000 r000000*4 paths 2
+eol3-mid	xobject 20x6 r000000 r383000 r000000 r1c3800 rf00f80*2 ; drawn same ; inline end 24 20x6 r000000 r383000 r000000 r1c3800 rf00f80*2 paths 2
+eol4-mid	xobject 20x6 r000000 r383000 r000000 r1c3800 rf00f80*2 ; drawn same ; inline end 27 20x6 r000000 r383000 r000000 r1c3800 rf00f80*2 paths 2
+eol5-mid	xobject 20x6 r000000 r383000 r000000*4 ; drawn same ; inline end 27 20x6 r000000 r383000 r000000*4 paths 2
+eol6-mid	xobject 20x6 r000000 r383000 r000000*2 r1c3800 rf00f80 ; drawn same ; inline end 30 20x6 r000000 r383000 r000000*2 r1c3800 rf00f80 paths 2
+eol2-mid-flagged	xobject 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 ; drawn same ; inline end 24 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 paths 2
+eol2-end	xobject 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 ; drawn same ; inline end 24 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 paths 2
+eol5-end	xobject 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 ; drawn same ; inline end 30 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 paths 2
+eol2-mid-2d	xobject 20x6 r000000 r383000 r000000*2 r0c0000 r3f0000 ; drawn same ; inline end 25 20x6 r000000 r383000 r000000*2 r0c0000 r3f0000 paths 2
+eol6-mid-2d	xobject 20x6 r000000 r383000 r000000*4 ; drawn same ; inline end 32 20x6 r000000 r383000 r000000*4 paths 2
+first-row-tag-0	xobject 20x6 r383000 r1c3800 rf00f80*2 rfffff0 r000000 ; drawn same ; inline end 22 20x6 r383000 r1c3800 rf00f80*2 rfffff0 r000000 paths 2
+eol-promised-absent-1d	xobject 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 ; drawn same ; inline end 14 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 paths 2
+tags-no-codes	xobject 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 ; drawn same ; inline end 15 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 paths 2
+eol-promised-absent-2d	xobject 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 ; drawn same ; inline end 15 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 paths 2
+flagged-no-codes-rtc	xobject 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 ; drawn same ; inline end 21 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 paths 2
+flagged-no-codes-rtc-damaged-1	xobject 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 ; drawn same ; inline end 21 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 paths 2
 damaged-code-0	xobject 20x6 r000000 r383000 r1c0000 r000000*3 ; drawn same ; inline end 24 20x6 r000000 r383000 r1c0000 r000000*3 paths 2
-damaged-short-0	xobject 20x6 r000000 r383000 r1c0000 r0000c0 r000000 rf00080 ; drawn same ; inline end 22 20x6 r000000 r383000 r1c0000 r0000c0 r000000 rf00080 paths 2
-damaged-long-0	xobject 20x6 r000000 r383000 r1c3800 rf00080*2 rfffff0 ; drawn same ; inline end 23 20x6 r000000 r383000 r1c3800 rf00080*2 rfffff0 paths 2
+damaged-short-0	xobject 20x6 r000000 r383000 r1c0000 r0000c0 r000000 rf00f80 ; drawn same ; inline end 22 20x6 r000000 r383000 r1c0000 r0000c0 r000000 rf00f80 paths 2
+damaged-long-0	xobject 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 ; drawn same ; inline end 23 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 paths 2
 damaged-code-1	xobject 20x6 r000000 r383000 r1c0000 r000000*3 ; drawn same ; inline end 24 20x6 r000000 r383000 r1c0000 r000000*3 paths 2
-damaged-short-1	xobject 20x6 r000000 r383000 r1c0000 r0000c0 r000000 rf00080 ; drawn same ; inline end 22 20x6 r000000 r383000 r1c0000 r0000c0 r000000 rf00080 paths 2
-damaged-long-1	xobject 20x6 r000000 r383000 r1c3800 rf00080*2 rfffff0 ; drawn same ; inline end 23 20x6 r000000 r383000 r1c3800 rf00080*2 rfffff0 paths 2
+damaged-short-1	xobject 20x6 r000000 r383000 r1c0000 r0000c0 r000000 rf00f80 ; drawn same ; inline end 22 20x6 r000000 r383000 r1c0000 r0000c0 r000000 rf00f80 paths 2
+damaged-long-1	xobject 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 ; drawn same ; inline end 23 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 paths 2
 damaged-code-100	xobject 20x6 r000000 r383000 r1c0000 r000000*3 ; drawn same ; inline end 24 20x6 r000000 r383000 r1c0000 r000000*3 paths 2
-damaged-short-100	xobject 20x6 r000000 r383000 r1c0000 r0000c0 r000000 rf00080 ; drawn same ; inline end 22 20x6 r000000 r383000 r1c0000 r0000c0 r000000 rf00080 paths 2
-damaged-long-100	xobject 20x6 r000000 r383000 r1c3800 rf00080*2 rfffff0 ; drawn same ; inline end 23 20x6 r000000 r383000 r1c3800 rf00080*2 rfffff0 paths 2
+damaged-short-100	xobject 20x6 r000000 r383000 r1c0000 r0000c0 r000000 rf00f80 ; drawn same ; inline end 22 20x6 r000000 r383000 r1c0000 r0000c0 r000000 rf00f80 paths 2
+damaged-long-100	xobject 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 ; drawn same ; inline end 23 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 paths 2
 g4-short-row	xobject 20x6 r000000 r383000 r1c0000 rf000f0 r3fcff0 rf000f0 ; drawn same ; inline end 15 20x6 r000000 r383000 r1c0000 rf000f0 r3fcff0 rf000f0 paths 2
 g4-extension-111	xobject 20x6 r000000 r383000 r1c3800 rf000f0 r3fcff0 rf000f0 ; drawn same ; inline end 15 20x6 r000000 r383000 r1c3800 rf000f0 r3fcff0 rf000f0 paths 2
 g4-extension-000	xobject 20x6 r000000 r383000 r1c3800 rf000f0 r3fcff0 rf000f0 ; drawn same ; inline end 15 20x6 r000000 r383000 r1c3800 rf000f0 r3fcff0 rf000f0 paths 2
@@ -79,42 +79,43 @@ g4-vertical-equal	xobject 20x6 r000000 r383000 r000000 rf000f0 r3fcff0 rf000f0 ;
 g4-vertical-back	xobject 20x6 r000000 r383000 r000000 rf000f0 r3fcff0 rf000f0 ; drawn same ; inline end 14 20x6 r000000 r383000 r000000 rf000f0 r3fcff0 rf000f0 paths 2
 g4-pass-no-b2	xobject 20x6 r000000 r383000 r1c3ff0 rf000f0 r3fcff0 rf000f0 ; drawn same ; inline end 14 20x6 r000000 r383000 r1c3ff0 rf000f0 r3fcff0 rf000f0 paths 2
 g4-zero-run	xobject 20x6 r000000 r383000 r1fc000 rf000f0 r3fcff0 rf000f0 ; drawn same ; inline end 15 20x6 r000000 r383000 r1fc000 rf000f0 r3fcff0 rf000f0 paths 2
-1d-zero-run	xobject 20x6 r000000 r383000 r038700 rf00080*2 rfffff0 ; drawn same ; inline end 16 20x6 r000000 r383000 r038700 rf00080*2 rfffff0 paths 2
+1d-zero-run	xobject 20x6 r000000 r383000 r038700 rf00f80*2 rfffff0 ; drawn same ; inline end 16 20x6 r000000 r383000 r038700 rf00f80*2 rfffff0 paths 2
 g4-cut-mid-row	xobject 20x6 r000000 r383000 r000000 rfffff0*3 ; drawn same ; inline end 20 20x6 r000000 r383000 r1ff010 r000000*3 paths 1
 g4-cut-mid-row-black	xobject 20x6 rfffff0 rc7cff0 rfffff0*4 ; drawn same ; inline end 20 20x6 rfffff0 rc7cff0 re00fe0 rfffff0*3 paths 1
-1d-cut-mid-row	xobject 20x6 r000000 r383000 r1c3800 rf00000 rfffff0*2 ; drawn same ; inline end 25 20x6 r000000 r383000 r1c3800 rf00080 r000000*2 paths 1
-1d-cut-between-rows	xobject 20x6 r000000 r383000 r1c3800 rf00080 rfffff0*2 ; drawn same ; inline end 26 20x6 r000000 r383000 r1c3800 rf00080 r000ff0 r000000 paths 1
+1d-cut-mid-row	xobject 20x6 r000000 r383000 r1c3800 rf00000 rfffff0*2 ; drawn same ; inline end 25 20x6 r000000 r383000 r1c3800 rf00fc0 r000000*2 paths 1
+1d-cut-between-rows	xobject 20x6 r000000 r383000 r1c3800 rf00f80 rfffff0*2 ; drawn same ; inline end 26 20x6 r000000 r383000 r1c3800 rf00f80 r000ff0 r000000 paths 1
 g4-zeros	xobject 20x6 rfffff0*6 ; drawn same ; inline end 33 20x6 r000000 r000010 r000000*4 paths 1
 g4-ones	xobject 20x6 r000000*6 ; drawn same ; inline end 1 20x6 r000000*6 paths 2
 g4-empty	xobject no-bitmap ; drawn nothing ; inline end 17 20x6 r000000*6 paths 1
 1d-zeros	xobject 20x6 rfffff0*6 ; drawn same ; inline end 33 20x6 r000000*3 r1fffc0 r0007f0 r000000 paths 1
 1d-ones	xobject 20x6 r0180c0*6 ; drawn same ; inline end 12 20x6 r0180c0*6 paths 2
-k-minus-1	xobject 20x6 r000000*6 ; drawn same ; inline none paths 0
-k-0	xobject 20x6 r1c0000 r000000 r180700 r000000*3 ; drawn same ; inline none paths 0
-k-1	xobject 20x6 r000000 r383000 r1c3800 rf00080*2 rfffff0 ; drawn same ; inline end 23 20x6 r000000 r383000 r1c3800 rf00080*2 rfffff0 paths 2
-k-4	xobject 20x6 r000000 r383000 r1c3800 rf00080*2 rfffff0 ; drawn same ; inline end 23 20x6 r000000 r383000 r1c3800 rf00080*2 rfffff0 paths 2
-k-i32-max	xobject 20x6 r000000 r383000 r1c3800 rf00080*2 rfffff0 ; drawn same ; inline end 23 20x6 r000000 r383000 r1c3800 rf00080*2 rfffff0 paths 2
-k-i32-max-plus-1	xobject 20x6 r000000*6 ; drawn same ; inline none paths 0
-k-u32-max	xobject 20x6 r000000*6 ; drawn same ; inline none paths 0
-k-u32-max-plus-1	xobject 20x6 r1c0000 r000000 r180700 r000000*3 ; drawn same ; inline none paths 0
-k-u32-max-plus-2	xobject 20x6 r1c0000 r000000 r180700 r000000*3 ; drawn same ; inline none paths 0
-k-i32-min-minus-1	xobject 20x6 r1c0000 r000000 r180700 r000000*3 ; drawn same ; inline none paths 0
-columns-absent	xobject 20x6 r000000 rfffff0*5 ; drawn same ; inline none paths 0
+k-minus-1	xobject 20x6 r000000*6 ; drawn same ; inline end 24 20x6 r000000*6 paths 2
+k-0	xobject 20x6 r1c0000 r000000 r180700 r000000*3 ; drawn same ; inline end 24 20x6 r1c0000 r000000 r180700 r000000*3 paths 2
+k-1	xobject 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 ; drawn same ; inline end 24 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 paths 2
+k-4	xobject 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 ; drawn same ; inline end 24 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 paths 2
+k-i32-max	xobject 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 ; drawn same ; inline end 24 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 paths 2
+k-i32-max-plus-1	xobject 20x6 r000000*6 ; drawn same ; inline end 24 20x6 r000000*6 paths 2
+k-u32-max	xobject 20x6 r000000*6 ; drawn same ; inline end 24 20x6 r000000*6 paths 2
+k-u32-max-plus-1	xobject 20x6 r1c0000 r000000 r180700 r000000*3 ; drawn same ; inline end 24 20x6 r1c0000 r000000 r180700 r000000*3 paths 2
+k-u32-max-plus-2	xobject 20x6 r1c0000 r000000 r180700 r000000*3 ; drawn same ; inline end 24 20x6 r1c0000 r000000 r180700 r000000*3 paths 2
+k-i32-min-minus-1	xobject 20x6 r1c0000 r000000 r180700 r000000*3 ; drawn same ; inline end 24 20x6 r1c0000 r000000 r180700 r000000*3 paths 2
+columns-absent	xobject 20x6 r000000 rfffff0*5 ; drawn same ; inline none paths 2
 columns-absent-1728	xobject 1728x2 r#216:eb259a485989d442 r#216:a93f95acd80676b1 ; drawn same ; inline end 17 1728x2 r#216:eb259a485989d442 r#216:a93f95acd80676b1 paths 2
-columns-0	xobject 20x6 r000000 r383000 r1c3800 rf00080*2 rfffff0 ; drawn same ; inline end 14 20x6 r000000 r383000 r1c3800 rf00080*2 rfffff0 paths 2
-columns-narrower	xobject 20x6 r000000 r383000 r1c3800 rf00080*2 rffff80 ; drawn same ; inline end 12 20x6 r000000 r383000 r1c3800 rf00080*2 rffff80 paths 2
+columns-0	xobject 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 ; drawn same ; inline end 14 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 paths 2
+columns-narrower	xobject 20x6 r000000 r383000 r1c3800 rf00f80*2 rffff80 ; drawn same ; inline end 12 20x6 r000000 r383000 r1c3800 rf00f80*2 rffff80 paths 2
 columns-narrower-a-byte	xobject no-bitmap ; drawn nothing ; inline end 12 no-bitmap paths 2
-columns-wider	xobject 20x6 r000000 r383000 r1c3800 rf00080*2 rfffff0 ; drawn same ; inline end 21 20x6 r000000 r383000 r1c3800 rf00080*2 rfffff0 paths 2
-columns-wider-a-byte	xobject 20x6 r000000 r383000 r1c3800 rf00080*2 rfffff0 ; drawn same ; inline end 34 20x6 r000000 r383000 r1c3800 rf00080*2 rfffff0 paths 2
-columns-negative	xobject no-bitmap ; drawn nothing ; inline none paths 0
-rows-0	xobject 20x6 r000000 r383000 r1c3800 rf00080*2 rfffff0 ; drawn same ; inline end 13 20x6 r000000 r383000 r1c3800 rf00080*2 rfffff0 paths 2
-rows-fewer	xobject 20x6 r000000 r383000 r1c3800 rf00080*2 rfffff0 ; drawn same ; inline end 13 20x6 r000000 r383000 r1c3800 rf00080*2 rfffff0 paths 2
-rows-more	xobject 20x6 r000000 r383000 r1c3800 rf00080*2 rfffff0 ; drawn same ; inline end 30 20x6 r000000 r383000 r1c3800 rf00080*2 rfffff0 paths 1
+columns-wider	xobject 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 ; drawn same ; inline end 21 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 paths 2
+columns-wider-a-byte	xobject 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 ; drawn same ; inline end 34 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 paths 2
+columns-negative	xobject no-bitmap ; drawn nothing ; inline none paths 2
+rows-0	xobject 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 ; drawn same ; inline end 13 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 paths 2
+rows-fewer	xobject 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 ; drawn same ; inline end 13 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 paths 2
+rows-more	xobject 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 ; drawn same ; inline end 30 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 paths 1
 rows-negative	xobject no-bitmap ; drawn nothing ; inline none paths 2
-data-more-rows	xobject 20x4 r000000 r383000 r1c3800 rf00080 ; drawn same ; inline end 10 20x4 r000000 r383000 r1c3800 rf00080 paths 2
-data-fewer-rows	xobject 20x6 r000000 r383000 r1c3800 rf00080 rfffff0*2 ; drawn same ; inline end 25 20x6 r000000 r383000 r1c3800 rf00080 r000000*2 paths 1
-data-fewer-rows-eob	xobject 20x6 r000000 r383000 r1c3800 rf00080 r000000 rfffff0 ; drawn same ; inline end 12 20x6 r000000 r383000 r1c3800 rf00080 r000000*2 paths 2
-black-decode	xobject 20x6 r000000 r383000 r1c3800 rf00080*2 rfffff0 ; drawn same ; inline end 13 20x6 r000000 r383000 r1c3800 rf00080*2 rfffff0 paths 2
-decode-alone	xobject 20x6 rfffff0 rc7cff0 re3c7f0 r0fff70*2 r000000 ; drawn same ; inline end 13 20x6 rfffff0 rc7cff0 re3c7f0 r0fff70*2 r000000 paths 2
+data-more-rows	xobject 20x4 r000000 r383000 r1c3800 rf00f80 ; drawn same ; inline end 9 20x4 r000000 r383000 r1c3800 rf00f80 paths 2
+data-fewer-rows	xobject 20x6 r000000 r383000 r1c3800 rf00f80 rfffff0*2 ; drawn same ; inline end 25 20x6 r000000 r383000 r1c3800 rf00f80 r000000 r000040 paths 1
+data-fewer-rows-eob	xobject 20x6 r000000 r383000 r1c3800 rf00f80 r000000 rfffff0 ; drawn same ; inline end 28 20x6 r000000 r383000 r1c3800 rf00f80 r000000*2 paths 1
+black-decode	xobject 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 ; drawn same ; inline end 13 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 paths 2
+decode-alone	xobject 20x6 rfffff0 rc7cff0 re3c7f0 r0ff070*2 r000000 ; drawn same ; inline end 13 20x6 rfffff0 rc7cff0 re3c7f0 r0ff070*2 r000000 paths 2
 inline-g4-cut	xobject 16x4 r0000 r3800 rffff*2 ; drawn same ; inline end 19 16x4 r0000 r3824 r7086 re10f paths 1
 inline-g4-damaged	xobject 16x4 r0000*4 ; drawn same ; inline end 6 16x4 r0000*4 paths 2
+unread-open-string	xobject 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 ; drawn same ; inline none paths 0
