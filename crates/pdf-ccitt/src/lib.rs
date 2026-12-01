@@ -419,11 +419,12 @@
 //! as its codes go and given as painted; no fault ends a decode, though
 //! each is still said; no end-of-block pattern is read; and before and
 //! after rows the reading takes what PDFium takes. What's around the
-//! decoder in PDFium stays the caller's: no image of no data, nor where
-//! the decoder isn't made or its rows are fewer bytes than the image's;
-//! each row cut, or made white, to the image's width; rows that never
-//! came, sample 0; and where an inline image ends, from the decoder's
-//! stop.
+//! decoder in PDFium stays the caller's: the dictionary's values read as
+//! PDFium reads them, each as an integer, a real or a number where a flag
+//! is among them ([`Params::pdfium`]); no image of no data, nor where the
+//! decoder isn't made or its rows are fewer bytes than the image's; each
+//! row cut, or made white, to the image's width; rows that never came,
+//! sample 0; and where an inline image ends, from the decoder's stop.
 //!
 //! ```
 //! use pdf_ccitt::{DecodeParms, End, Options, Params, Reading, decode_into};

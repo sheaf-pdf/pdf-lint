@@ -294,14 +294,22 @@ pub struct Params {
     /// that: it ends codes on a byte ([`Align::EndOfLine`]) with codes
     /// promised alone, and opens the data with one.
     ///
-    /// Of those three layouts with rows on a byte and codes, PDFium reads,
-    /// as of chromium/8152, the pad before each code only where no codes are
-    /// promised, and fill that ends each code on the byte only where they
-    /// are: after a row it takes a code where they're promised and then
-    /// skips to the byte, so either layout read the other way loses to the
-    /// skip zeros a code or a row's first code opens with, and the rows are
-    /// misread from there; zeros between a code and its row it misreads
-    /// either way.
+    /// Of those three layouts with rows on a byte and codes, PDFium, as of
+    /// chromium/8152, reads each soundly one way and can misread it the
+    /// other. After a row it takes a code where codes are promised, then
+    /// the bits to the byte where they're zeros; where they aren't, it
+    /// takes none and puts no row on a byte again. So the pad before each
+    /// code is read where no codes are promised; where they are, the bits
+    /// after a code to its byte's end are its row's first, and a row that
+    /// opens with zeros there loses them. Fill that ends each code on the
+    /// byte is read where codes are promised; where they aren't, the skip
+    /// cuts the fill, and the code is lost where fewer than eleven zeros are
+    /// left before its one. Zeros between a code and its row are skipped
+    /// with the code after each row where codes are promised, so that only
+    /// the first row, whose zeros nothing skips, is read from them; where
+    /// none are promised, every row is read from them, or from what the
+    /// skip left of its code. A row read from the wrong bit may be misread,
+    /// and the rows after it with it.
     ///
     /// Under [`Reading::Pdfium`](crate::Reading::Pdfium),
     /// [`Align::RowStart`] has the bits to a byte taken after each row where
@@ -429,6 +437,16 @@ impl Params {
     /// `/BlackIs1`, `/EndOfLine`, `/EncodedByteAlign` and `/EndOfBlock` are
     /// as given, the last never read; and `/DamagedRowsBeforeError` isn't
     /// taken.
+    ///
+    /// **What is read into the [`DecodeParms`] is the caller's**, who holds
+    /// what the dictionary wrote, and to draw as PDFium does it's read as
+    /// PDFium reads it: every one of these keys as an integer. An integer
+    /// written with no sign goes in as it is, and the 32-bit rule above is
+    /// of that one. One written with a plus sign that is past 2,147,483,647
+    /// is 0 to PDFium, not below 0, so 0 goes in for it. A real is its
+    /// integer part, toward 0: `/K -0.5` is 0, the one-dimensional coding.
+    /// And a flag is true where it's `true`, or a number that isn't 0 read
+    /// so: `/BlackIs1 1` is true, and `/BlackIs1 0.5` false.
     ///
     /// **The rows are the image's height**, whatever `/Rows` says: PDFium
     /// asks its decoder for that many to draw the image, so one taller than
@@ -581,10 +599,11 @@ impl Params {
 /// Exhaustive on purpose: the table's keys, each public, so one is made
 /// by a literal, `DecodeParms { k: -1, columns: 2550, ..DecodeParms::default() }`.
 /// Reading the dictionary is the caller's: a key absent, a reference to
-/// follow or a value of another type is settled before one is made. The
-/// four integers are `i64`, so that one goes in as it was read, whatever
-/// its sign and size, with no cast: [`Params::from`] settles a width or a
-/// row count that is out of range, the same for every caller.
+/// follow or a value of another type is settled before one is made, and
+/// for PDFium's reading as PDFium settles it, which [`Params::pdfium`]
+/// says. The four integers are `i64`, so that one goes in as it was read,
+/// whatever its sign and size, with no cast: [`Params::from`] settles a
+/// width or a row count that is out of range, the same for every caller.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct DecodeParms {
     /// `/K`, the coding by its sign: below 0 Group 4, 0 Group 3

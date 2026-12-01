@@ -122,6 +122,8 @@ k-u32-max	xobject 20x6 r000000*6 ; drawn same ; inline end 24 20x6 r000000*6 pat
 k-u32-max-plus-1	xobject 20x6 r1c0000 r000000 r180700 r000000*3 ; drawn same ; inline end 24 20x6 r1c0000 r000000 r180700 r000000*3 paths 2
 k-u32-max-plus-2	xobject 20x6 r1c0000 r000000 r180700 r000000*3 ; drawn same ; inline end 24 20x6 r1c0000 r000000 r180700 r000000*3 paths 2
 k-i32-min-minus-1	xobject 20x6 r1c0000 r000000 r180700 r000000*3 ; drawn same ; inline end 24 20x6 r1c0000 r000000 r180700 r000000*3 paths 2
+k-plus-i32-max-plus-1	xobject 20x6 r1c0000 r000000 r180700 r000000*3 ; drawn same ; inline end 24 20x6 r1c0000 r000000 r180700 r000000*3 paths 2
+k-real-above-minus-1	xobject 20x6 r1c0000 r000000 r180700 r000000*3 ; drawn same ; inline end 24 20x6 r1c0000 r000000 r180700 r000000*3 paths 2
 columns-absent	xobject 20x6 r000000 rfffff0*5 ; drawn same ; inline none paths 2
 columns-absent-1728	xobject 1728x2 r#216:eb259a485989d442 r#216:a93f95acd80676b1 ; drawn same ; inline end 17 1728x2 r#216:eb259a485989d442 r#216:a93f95acd80676b1 paths 2
 columns-0	xobject 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 ; drawn same ; inline end 14 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 paths 2
@@ -131,17 +133,21 @@ columns-wider	xobject 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 ; drawn sam
 columns-wider-a-byte	xobject 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 ; drawn same ; inline end 34 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 paths 2
 columns-negative	xobject no-bitmap ; drawn nothing ; inline none paths 2
 columns-u32-max-plus-1	xobject 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 ; drawn same ; inline end 14 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 paths 2
+columns-plus-i32-max-plus-1	xobject 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 ; drawn same ; inline end 14 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 paths 2
 rows-0	xobject 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 ; drawn same ; inline end 13 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 paths 2
 rows-fewer	xobject 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 ; drawn same ; inline end 13 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 paths 2
 rows-more	xobject 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 ; drawn same ; inline end 30 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 paths 1
 rows-negative	xobject no-bitmap ; drawn nothing ; inline none paths 2
 rows-i32-max-plus-1	xobject no-bitmap ; drawn nothing ; inline none paths 2
 rows-past-65535	xobject 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 ; drawn same ; inline end 13 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 paths 2
+rows-plus-i32-max-plus-1	xobject 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 ; drawn same ; inline end 13 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 paths 2
 data-more-rows	xobject 20x4 r000000 r383000 r1c3800 rf00f80 ; drawn same ; inline end 9 20x4 r000000 r383000 r1c3800 rf00f80 paths 2
 data-fewer-rows	xobject 20x6 r000000 r383000 r1c3800 rf00f80 rfffff0*2 ; drawn same ; inline end 25 20x6 r000000 r383000 r1c3800 rf00f80 r000000 r000040 paths 1
 data-fewer-rows-eob	xobject 20x6 r000000 r383000 r1c3800 rf00f80 r000000 rfffff0 ; drawn same ; inline end 28 20x6 r000000 r383000 r1c3800 rf00f80 r000000*2 paths 1
 black-decode	xobject 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 ; drawn same ; inline end 13 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 paths 2
 decode-alone	xobject 20x6 rfffff0 rc7cff0 re3c7f0 r0ff070*2 r000000 ; drawn same ; inline end 13 20x6 rfffff0 rc7cff0 re3c7f0 r0ff070*2 r000000 paths 2
+black-integer	xobject 20x6 rfffff0 rc7cff0 re3c7f0 r0ff070*2 r000000 ; drawn same ; inline end 13 20x6 rfffff0 rc7cff0 re3c7f0 r0ff070*2 r000000 paths 2
+black-real-below-1	xobject 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 ; drawn same ; inline end 13 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 paths 2
 inline-g4-cut	xobject 16x4 r0000 r3800 rffff*2 ; drawn same ; inline end 19 16x4 r0000 r3824 r7086 re10f paths 1
 inline-g4-damaged	xobject 16x4 r0000*4 ; drawn same ; inline end 6 16x4 r0000*4 paths 2
 unread-open-string	xobject 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0 ; drawn same ; inline none paths 0

@@ -643,12 +643,28 @@ mod tests {
     /// as many rows as it's asked where the data is short of them.
     const TAIL: &[u8] = b" EI 0 0 m 9 9 l S EI 5 5 m 7 7 l S";
 
-    /// How many cases the set has.
-    const CASES: usize = 146;
+    /// A number of a case's `/DecodeParms` as PDFium reads it into the
+    /// dictionary's integer, which is the caller's to do before
+    /// [`Params::pdfium`] (its doc has the rule): an integer written with
+    /// no sign as it is; one written with a sign as it is where a signed
+    /// 32-bit integer holds it, and else 0; a real, its integer part.
+    fn as_pdfium(name: &str, value: &str) -> i64 {
+        if value.contains('.') {
+            let real: f64 = value.parse().unwrap_or_else(|_| panic!("{name}: {value}"));
+            return real.trunc() as i64;
+        }
+        let integer: i64 = value.parse().unwrap_or_else(|_| panic!("{name}: {value}"));
+        if value.starts_with(['+', '-']) {
+            i32::try_from(integer).map_or(0, i64::from)
+        } else {
+            integer
+        }
+    }
 
     /// A case's `.dict` line, as `cases.py` writes it, read by its words:
-    /// the image's width and height, and its `/DecodeParms`, each key left
-    /// out Table 11's default.
+    /// the image's width and height, and its `/DecodeParms` as PDFium
+    /// reads them, each key left out Table 11's default: a flag is `true`,
+    /// or a number that PDFium reads as other than 0.
     fn dictionary(name: &str, dict: &str) -> (DecodeParms, u32, u32) {
         let words: Vec<&str> = dict.split(' ').collect();
         let mut parms = DecodeParms::default();
@@ -656,8 +672,12 @@ mod tests {
         let mut i = 0;
         while i < words.len() {
             let value = words.get(i + 1).copied().unwrap_or_default();
-            let int = || -> i64 { value.parse().unwrap_or_else(|_| panic!("{name}: {value}")) };
-            let flag = || value == "true";
+            let int = || as_pdfium(name, value);
+            let flag = || match value {
+                "true" => true,
+                "false" => false,
+                _ => as_pdfium(name, value) != 0,
+            };
             match words[i] {
                 "/Width" => width = Some(int() as u32),
                 "/Height" => height = Some(int() as u32),
@@ -687,9 +707,10 @@ mod tests {
     /// under the parameters PDFium makes, the image's height of rows asked,
     /// as an XObject is drawn; and the data with the oracle's tail after it,
     /// the decoder's own rows asked, as an inline image's end is found. Each
-    /// the same rows and the same bits read; and the count of cases is the
-    /// set's. A package holds no set: there, it's left out, as the offline
-    /// test is.
+    /// the same rows and the same bits read. Which cases there are, and
+    /// which PDFium makes no decoder of, is the offline test's to hold: a
+    /// case added to the set needs nothing changed here. A package holds no
+    /// set: there, it's left out, as the offline test is.
     #[test]
     fn the_slow_reader_reads_every_recorded_case_as_the_decoder_does() {
         if !set().exists() {
@@ -701,7 +722,7 @@ mod tests {
             .filter(|line| !line.is_empty() && !line.starts_with('#'))
             .map(|line| line.split('\t').next().unwrap().to_string())
             .collect();
-        assert_eq!(names.len(), CASES);
+        assert!(!names.is_empty(), "the set lists no case");
         let (mut decodes, mut refused) = (0, 0);
         for name in &names {
             let file = |ext: &str| set().join("cases").join(format!("{name}.{ext}"));
@@ -724,6 +745,6 @@ mod tests {
             "{decodes} decodes of {} cases, {refused} refused",
             names.len()
         );
-        assert_eq!((decodes, refused), (2 * (CASES - 3), 3));
+        assert!(decodes > 0, "PDFium makes a decoder of no case");
     }
 }

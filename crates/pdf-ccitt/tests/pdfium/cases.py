@@ -13,6 +13,10 @@ that tests/pdfium.rs reads it by its words:
       [/Rows n] [/EndOfLine true] [/EncodedByteAlign true] [/EndOfBlock b]
       [/BlackIs1 true] [/DamagedRowsBeforeError n] >>]
 
+Each `n` is an integer with no sign or a minus sign, and each flag `true` or
+`false`, but in the few cases that ask how PDFium reads another form: an
+integer written with a plus sign, a real, and a number where a flag is.
+
 A case's name carries two rules the test reads: a case named `clean-...`
 is data the crate's encoder writes too, and the test holds the encoder to
 these bytes from the rows the decoder reads of them; and a name with
@@ -287,14 +291,20 @@ CASES = []
 
 def parms(k=None, columns=W, rows=None, eol=False, align=False, eob=None, black=False, damaged=None):
     """`/DecodeParms` as the cases write it, a key left out where it is
-    None or, for the flags but `/EndOfBlock`, false."""
+    None or, for the flags but `/EndOfBlock`, false. A `k`, `columns`, `rows`
+    or `black` given as bytes is written as those bytes: a number in a form
+    the other cases don't write."""
+
+    def number(value):
+        return value if isinstance(value, bytes) else b"%d" % value
+
     words = []
     if k is not None:
-        words.append(b"/K %d" % k)
+        words.append(b"/K " + number(k))
     if columns is not None:
-        words.append(b"/Columns %d" % columns)
+        words.append(b"/Columns " + number(columns))
     if rows is not None:
-        words.append(b"/Rows %d" % rows)
+        words.append(b"/Rows " + number(rows))
     if eol:
         words.append(b"/EndOfLine true")
     if align:
@@ -302,7 +312,7 @@ def parms(k=None, columns=W, rows=None, eol=False, align=False, eob=None, black=
     if eob is not None:
         words.append(b"/EndOfBlock " + (b"true" if eob else b"false"))
     if black:
-        words.append(b"/BlackIs1 true")
+        words.append(b"/BlackIs1 " + (black if isinstance(black, bytes) else b"true"))
     if damaged is not None:
         words.append(b"/DamagedRowsBeforeError %d" % damaged)
     return b"/DecodeParms << " + b" ".join(words) + b" >>"
@@ -597,6 +607,10 @@ for name, k in [("minus-1", -1), ("0", 0), ("1", 1), ("4", 4), ("i32-max", 2 ** 
                 ("i32-max-plus-1", 2 ** 31), ("u32-max", 2 ** 32 - 1), ("u32-max-plus-1", 2 ** 32),
                 ("u32-max-plus-2", 2 ** 32 + 1), ("i32-min-minus-1", -2 ** 31 - 1)]:
     case("k-" + name, parms(k, rows=6, eol=True, eob=False), F9)
+# /K written otherwise, over the same data: 2^31 with a plus sign, where the
+# same integer with none is read as below 0; and a real between -1 and 0.
+case("k-plus-i32-max-plus-1", parms(b"+2147483648", rows=6, eol=True, eob=False), F9)
+case("k-real-above-minus-1", parms(b"-0.5", rows=6, eol=True, eob=False), F9)
 
 
 # /Columns and /Rows against the image's /Width and /Height.
@@ -616,6 +630,8 @@ case("columns-wider-a-byte", parms(0, columns=28, eob=False), group3(columns(PAG
 case("columns-negative", parms(0, columns=-20, eob=False), group3(PAGE, eob=False))
 # /Columns 2^32, past 32 bits.
 case("columns-u32-max-plus-1", parms(0, columns=2 ** 32, eob=False), group3(PAGE, eob=False))
+# /Columns 2^31 with a plus sign.
+case("columns-plus-i32-max-plus-1", parms(0, columns=b"+2147483648", eob=False), group3(PAGE, eob=False))
 case("rows-0", parms(-1, rows=0), group4(PAGE))
 case("rows-fewer", parms(-1, rows=3), group4(PAGE))
 case("rows-more", parms(-1, rows=9), group4(PAGE))
@@ -623,6 +639,8 @@ case("rows-negative", parms(-1, rows=-6), group4(PAGE))
 # /Rows 2^31, below 0 in 32 bits, and /Rows past 65,535.
 case("rows-i32-max-plus-1", parms(-1, rows=2 ** 31), group4(PAGE))
 case("rows-past-65535", parms(-1, rows=70000), group4(PAGE))
+# /Rows 2^31 with a plus sign.
+case("rows-plus-i32-max-plus-1", parms(-1, rows=b"+2147483648"), group4(PAGE))
 case("data-more-rows", parms(-1, eob=False), group4(PAGE, False), W, 4)
 case("data-fewer-rows", parms(-1, eob=False), group4(PAGE[:4], False))
 case("data-fewer-rows-eob", parms(-1), group4(PAGE[:4]))
@@ -631,6 +649,10 @@ case("data-fewer-rows-eob", parms(-1), group4(PAGE[:4]))
 # /BlackIs1 (Table 11) with the image's /Decode [1 0], and /Decode alone.
 case("black-decode", parms(-1, black=True), group4(PAGE), decode=True)
 case("decode-alone", parms(-1), group4(PAGE), decode=True)
+# /BlackIs1 as a number where Table 11 has a boolean: 1, and a real between
+# 0 and 1.
+case("black-integer", parms(-1, black=b"1"), group4(PAGE))
+case("black-real-below-1", parms(-1, black=b"0.5"), group4(PAGE))
 
 
 # pdf-content-streams' ccf-g4-cut and ccf-g4-damaged, the same bytes: its

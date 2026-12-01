@@ -36,6 +36,11 @@
 //! own record of where PDFium ends an inline image of fax data, its `ccf-`
 //! cases, is held here too.
 //!
+//! Reading a dictionary is a caller's, so the test's: each reading is given
+//! a case's `/DecodeParms` as it reads them ([`Written`]), which differ
+//! where a case writes an integer with a plus sign, a real, or a number
+//! where a flag is, the forms PDFium reads its own way.
+//!
 //! A line of `readings.tsv` is compared whole with what the test writes of
 //! the case, so that the list changes only knowingly. A line of either
 //! file names, after the case, the reading it is of: `iso`, the strict
@@ -176,15 +181,106 @@ fn recorded() -> HashMap<String, String> {
         .collect()
 }
 
-/// A case: its name, data, `/DecodeParms`, whether its `/Decode` is `[1
-/// 0]`, and the image's size.
+/// A case: its name, data, `/DecodeParms` as each reading is given them,
+/// whether its `/Decode` is `[1 0]`, and the image's size.
 struct Case {
     name: String,
     data: Vec<u8>,
+    /// As written, for the strict reading ([`Written::strictly`]).
     parms: DecodeParms,
+    /// As PDFium reads the dictionary ([`Written::as_pdfium`]), for
+    /// [`Params::pdfium`] and [`Params::pdfium_inline`].
+    pdfium: DecodeParms,
     inverted: bool,
     width: u32,
     height: u32,
+}
+
+/// A value of `/DecodeParms` as a `.dict` writes it, read for each reading.
+/// Reading the dictionary is the caller's, not the crate's, and the two
+/// readings part on the forms a few cases ask about: an integer written
+/// with a plus sign, a real, and a number where a flag is.
+struct Written<'w> {
+    case: &'w str,
+    key: &'w str,
+    value: &'w str,
+}
+
+impl Written<'_> {
+    /// The integer written, a sign or none before it; `None` for a real,
+    /// which is no integer.
+    fn integer(&self) -> Option<i64> {
+        if self.value.contains('.') {
+            let real: f64 = self.value.parse().unwrap_or_else(|_| self.unread());
+            assert!(
+                real.is_finite(),
+                "{}: {} {}",
+                self.case,
+                self.key,
+                self.value
+            );
+            return None;
+        }
+        Some(self.value.parse().unwrap_or_else(|_| self.unread()))
+    }
+
+    fn unread<T>(&self) -> T {
+        panic!("{}: {} {} isn't a number", self.case, self.key, self.value)
+    }
+
+    /// An integer key read strictly: the integer written, whatever its
+    /// sign; and a real, which Table 11 doesn't have there, as the key left
+    /// out (`default`), which is this test's choice of what a strict
+    /// caller makes of it.
+    fn strictly(&self, default: i64) -> i64 {
+        self.integer().unwrap_or(default)
+    }
+
+    /// A flag read strictly: `true` or `false`; and a number, which is no
+    /// boolean, as the key left out, by the same choice.
+    fn flag_strictly(&self, default: bool) -> bool {
+        match self.value {
+            "true" => true,
+            "false" => false,
+            _ => {
+                self.integer();
+                default
+            }
+        }
+    }
+
+    /// An integer key as PDFium reads it into the dictionary's integer,
+    /// before [`Params::pdfium`] holds it in 32 bits: one written with no
+    /// sign as it is; one written with a sign as it is where a signed
+    /// 32-bit integer holds it, and else 0; a real, its integer part,
+    /// toward 0.
+    fn as_pdfium(&self) -> i64 {
+        match self.integer() {
+            Some(n) if self.value.starts_with(['+', '-']) => i32::try_from(n).map_or(0, i64::from),
+            Some(n) => n,
+            None => {
+                let whole = self.value.parse::<f64>().unwrap().trunc();
+                assert!(
+                    whole.abs() < 2_147_483_648.0,
+                    "{}: {} {}: a real no case has asked of PDFium",
+                    self.case,
+                    self.key,
+                    self.value
+                );
+                whole as i64
+            }
+        }
+    }
+
+    /// A flag as PDFium reads it: `true`, or a number whose integer, read
+    /// as [`as_pdfium`](Written::as_pdfium) reads it, isn't 0.
+    fn flag_as_pdfium(&self) -> bool {
+        match self.value {
+            "true" => true,
+            "false" => false,
+            _ => self.as_pdfium() != 0,
+        }
+    }
 }
 
 /// Every case, as `cases.tsv` lists them.
@@ -206,28 +302,40 @@ fn cases() -> Vec<Case> {
 /// A `.dict` line read by its words, as `cases.py` writes it: `/Width W
 /// /Height H`, `/Decode [ 1 0 ]` where it's there, and `/DecodeParms`
 /// where it's there, each key in it set and each left out Table 11's
-/// default ([`DecodeParms::default`]). The strict reading is of the data
-/// and its parameters alone; PDFium's reads the image's size too.
+/// default ([`DecodeParms::default`]), once as written and once as PDFium
+/// reads its values ([`Written`]). The strict reading is of the data and
+/// its parameters alone; PDFium's reads the image's size too.
 fn dictionary(name: String, dict: &str, data: Vec<u8>) -> Case {
     let words: Vec<&str> = dict.split(' ').collect();
     let mut parms = DecodeParms::default();
+    let mut pdfium = DecodeParms::default();
     let mut inverted = false;
     let (mut width, mut height) = (None, None);
     let mut i = 0;
     while i < words.len() {
         let value = words.get(i + 1).copied().unwrap_or_default();
-        let int = || -> i64 {
-            (value.parse())
-                .unwrap_or_else(|_| panic!("{name}: {} {value} isn't an integer", words[i]))
-        };
-        let flag = || match value {
-            "true" => true,
-            "false" => false,
-            _ => panic!("{name}: {} {value} isn't true or false", words[i]),
+        let written = Written {
+            case: &name,
+            key: words[i],
+            value,
         };
         let size = || -> u32 {
             (value.parse()).unwrap_or_else(|_| panic!("{name}: {} {value} isn't a size", words[i]))
         };
+        // A key's field in each reading's parameters, set as that reading
+        // reads the value.
+        macro_rules! integer {
+            ($field:ident) => {{
+                parms.$field = written.strictly(parms.$field);
+                pdfium.$field = written.as_pdfium();
+            }};
+        }
+        macro_rules! flag {
+            ($field:ident) => {{
+                parms.$field = written.flag_strictly(parms.$field);
+                pdfium.$field = written.flag_as_pdfium();
+            }};
+        }
         match words[i] {
             "/Width" => width = Some(size()),
             "/Height" => height = Some(size()),
@@ -237,14 +345,14 @@ fn dictionary(name: String, dict: &str, data: Vec<u8>) -> Case {
                 i += 3;
             }
             "/DecodeParms" => assert_eq!(value, "<<", "{name}: /DecodeParms"),
-            "/K" => parms.k = int(),
-            "/Columns" => parms.columns = int(),
-            "/Rows" => parms.rows = int(),
-            "/EndOfLine" => parms.end_of_line = flag(),
-            "/EncodedByteAlign" => parms.encoded_byte_align = flag(),
-            "/EndOfBlock" => parms.end_of_block = flag(),
-            "/BlackIs1" => parms.black_is_1 = flag(),
-            "/DamagedRowsBeforeError" => parms.damaged_rows_before_error = int(),
+            "/K" => integer!(k),
+            "/Columns" => integer!(columns),
+            "/Rows" => integer!(rows),
+            "/EndOfLine" => flag!(end_of_line),
+            "/EncodedByteAlign" => flag!(encoded_byte_align),
+            "/EndOfBlock" => flag!(end_of_block),
+            "/BlackIs1" => flag!(black_is_1),
+            "/DamagedRowsBeforeError" => integer!(damaged_rows_before_error),
             ">>" => {
                 i += 1;
                 continue;
@@ -260,6 +368,7 @@ fn dictionary(name: String, dict: &str, data: Vec<u8>) -> Case {
         name,
         data,
         parms,
+        pdfium,
         inverted,
         width,
         height,
@@ -537,7 +646,7 @@ impl Image<'_> {
     /// decoder is made of the case's parameters.
     fn of(&self, data: &[u8]) -> Result<Drawn, String> {
         let case = self.case;
-        let params = Params::pdfium(case.parms, case.width, case.height)
+        let params = Params::pdfium(case.pdfium, case.width, case.height)
             .map_err(|refused| format!("refused {refused:?}"))?;
         let options = Options::DEFAULT.with_reading(Reading::Pdfium);
         let mut pixels = Vec::new();
@@ -664,7 +773,7 @@ impl Answer {
             }
         };
         let content = [case.data.as_slice(), TAIL].concat();
-        let inline = match inline_end(case.parms, case.width, case.height, &content) {
+        let inline = match inline_end(case.pdfium, case.width, case.height, &content) {
             None => "none".to_string(),
             Some(n) => {
                 let rows = match image.of(&content[..n]) {
