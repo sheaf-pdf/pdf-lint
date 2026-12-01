@@ -901,12 +901,14 @@ fn group_3_image(samples: &[u8], width: u32, height: u32, params: &Params) -> St
 }
 
 /// What PDFium draws of the Group 3 images `pdf_ccitt::encode` writes, rendered 1:1: a page of
-/// text 17 by 23, 1,728 by 32, 2,550 by 64, 65,535 by 9 and 3 by 65,535, a gray image in each
+/// text 17 by 23, 1,728 by 32, 2,550 by 64, 65,535 by 16 and 3 by 65,535, a gray image in each
 /// framing the encoder writes (`group_3_framings`), the mixed coding's at `k` 2, 4 and
 /// `u32::MAX`, the last said as `/K 2147483647`: PDFium reads a `/K` past that as below 0, and
 /// the data as Group 4. The blank rows of the pages 2,550 and 65,535 wide, some of them coded
 /// alone, are runs that take the make-up codes both colors share, and at 65,535 the code of
-/// 2,560 repeated (T.4, Table 3b and its note). Each image draws the text black and the ground
+/// 2,560 repeated (T.4, Table 3b and its note); that page's blank rows have rows of text after
+/// them, so that a blank row coded too long, which PDFium draws white to its end as it does one
+/// coded right, shows in the rows that follow. Each image draws the text black and the ground
 /// white, pixel for pixel, and so does a Flate image of the same samples, its dictionary
 /// written here under the same `/Decode`. The page's other polarity draws the same under Table
 /// 11's defaults (the one-dimensional coding, no end-of-line codes, the return to control) and
@@ -916,7 +918,13 @@ fn group_3_image(samples: &[u8], width: u32, height: u32, params: &Params) -> St
 fn pdfium_oracle_draws_group_3_images_as_their_flate_twins() {
     let pdfium = require_pdfium();
     let shown = |x, y| if text(x, y) { BLACK } else { WHITE };
-    for (width, height) in [(17, 23), (1_728, 32), (2_550, 64), (65_535, 9), (3, 65_535)] {
+    for (width, height) in [
+        (17, 23),
+        (1_728, 32),
+        (2_550, 64),
+        (65_535, 16),
+        (3, 65_535),
+    ] {
         let options = RenderOptions::crisp_swatches(width, height);
         for polarity in POLARITIES {
             let samples = packed(width, height, polarity, text);
