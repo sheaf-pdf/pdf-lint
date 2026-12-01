@@ -160,7 +160,9 @@ pub struct Params {
     ///
     /// To a decoder a count stated is the most rows it gives: none past it,
     /// even where the data codes more, and after the last of them nothing is
-    /// read but the end-of-block pattern, where it's promised and next
+    /// read but the codes that are the block's own, where they're next: the
+    /// end-of-block pattern where it's promised, and in Group 3, where it
+    /// isn't, the last row's own end-of-line code where the data has codes
     /// ([`End::Rows`](crate::End::Rows)). Fewer is
     /// [`FaultKind::MissingRows`](crate::FaultKind::MissingRows). Not
     /// stated, the rows run to the end-of-block pattern or to the data's end
@@ -190,6 +192,12 @@ pub struct Params {
     /// none between it and the row before
     /// ([`FaultKind::NoEndOfLine`](crate::FaultKind::NoEndOfLine)), and
     /// nothing of the first row or after the last.
+    ///
+    /// In Group 3 the data has codes where this is `true` or the data
+    /// opens with one; then the zeros before a code are its fill, where rows
+    /// start on a byte too ([`align`](Params::align)), and after the last
+    /// row stated its own code is read where it's next, and is no fault
+    /// where it isn't.
     pub end_of_line: bool,
     /// Where zero bits pad the coded data to a byte (`/EncodedByteAlign`).
     /// The Group 4 encoder writes [`Align::Unaligned`] alone, and refuses
@@ -200,12 +208,47 @@ pub struct Params {
     /// and says those that aren't zeros
     /// ([`FaultKind::Fill`](crate::FaultKind::Fill)); then the row, or the
     /// end-of-line codes before it, begin on the byte.
+    ///
+    /// In Group 3, where the data has end-of-line codes
+    /// ([`end_of_line`](Params::end_of_line)), the zeros that put a code on
+    /// a byte are its fill, since T.4 puts fill between a row and the code
+    /// after it, never between a code and its row (4.1.3, 4.2.3): a code is
+    /// read where it's next before anything is skipped, whether the zeros
+    /// came before it so that it begins on the byte or ended it on the
+    /// byte, as TIFF's fill bit has it; only where no code is next is the
+    /// pad skipped, a code on the byte then read. Zeros between a code and
+    /// its row, which T.4 doesn't have, aren't read: the row's first code
+    /// is met in them. And where the data has codes and a row's own is
+    /// missing, the row's pad and the zeros its first code opens with, in
+    /// the mixed coding its tag's 0 among them, are read as a code wherever
+    /// they come to eleven or more, and the row is read from after them,
+    /// which misreads it. In the one-dimensional coding that's a row
+    /// opening with a white run of 13, 23, 47 or 48 pixels after a pad of 7
+    /// bits, of 22, 45 or 46 after 6 or 7, of 29 or 30 after 5 to 7, or of
+    /// 1792 or more after 4 to 7 (T.4, Tables 2 and 3); in the mixed coding
+    /// a row tagged 0 opening with the pass code after 7, a vertical code
+    /// of two pixels either way after 6 or 7, or of three after 5 to 7
+    /// (Table 4). The extensions' codes, which end a decode either way,
+    /// meet it too. Where the data has none, the pad is skipped before each
+    /// row, as in Group 4: so a code that ends on a byte, fill before it,
+    /// is read only where the data has codes. With none promised and none
+    /// opening the data, the skip cuts such a code's fill, and where fewer
+    /// than eleven zeros are left before its one, they're met as the next
+    /// row's first code, and that row is misread.
     pub align: Align,
     /// Whether the coded data ends in its end-of-block pattern
     /// (`/EndOfBlock`): T.6's end-of-facsimile block in Group 4 (T.6,
     /// 2.4.1.1), T.4's return to control in Group 3 (T.4, 4.1.4 and 4.2.4).
     /// The encoder writes it where this is true, and leaves it out where
     /// it's false.
+    ///
+    /// In Group 3 the pattern is six end-of-line codes one after another,
+    /// in the mixed coding each with its tag bit, the sixth's taken where
+    /// it's a 1. Two to five are no pattern: they're read as codes that
+    /// repeat, said
+    /// ([`FaultKind::RepeatedEndOfLine`](crate::FaultKind::RepeatedEndOfLine)),
+    /// and end nothing, the rows after them decoding. Of seven or more, the
+    /// first six are the pattern, and the rest isn't read.
     ///
     /// A decoder looks for it after the last row stated, and reads it
     /// there only where this is true. Met before that, or where no count is
@@ -359,8 +402,24 @@ pub struct DecodeParms {
     /// filter gives, not what the image shows: [`Polarity::BlackIs1`].
     pub black_is_1: bool,
     /// `/DamagedRowsBeforeError`: how many damaged rows a reader tolerates
-    /// before it gives an error. Default 0.
+    /// before it gives an error. Default 0, which tolerates none: a damaged
+    /// row ends a decode, the rows before it standing. The decoder takes it
+    /// in its options, as [`DecodeParms::damaged_rows`] settles it
+    /// ([`Options::damaged_rows`](crate::Options::damaged_rows)), and
+    /// applies it in Group 3 with end-of-line codes promised alone.
     pub damaged_rows_before_error: i64,
+}
+
+impl DecodeParms {
+    /// `/DamagedRowsBeforeError` as a decoder's options take it
+    /// ([`Options::with_damaged_rows`](crate::Options::with_damaged_rows)):
+    /// one below 0 is read as 0, none tolerated, and one past `u32::MAX` is
+    /// kept as `u32::MAX`, as [`Params::from`] settles `/Columns` and
+    /// `/Rows`.
+    #[must_use]
+    pub const fn damaged_rows(&self) -> u32 {
+        within_u32(self.damaged_rows_before_error)
+    }
 }
 
 impl Default for DecodeParms {
@@ -512,6 +571,35 @@ mod tests {
         for (key, field) in keys {
             assert_eq!(Params::from(changed(base, key)), changed(default, field));
         }
+    }
+
+    /// `/DamagedRowsBeforeError` as the decoder's options take it: below 0
+    /// none tolerated, and past `u32::MAX` kept at it, as `/Columns` and
+    /// `/Rows` are; the default none; and it goes into the options as it
+    /// comes out.
+    #[test]
+    fn the_damaged_rows_tolerated_are_settled_as_the_widths_are() {
+        for (key, rows) in [
+            (i64::MIN, 0),
+            (-1, 0),
+            (0, 0),
+            (1, 1),
+            (100, 100),
+            (0xffff_ffff, u32::MAX),
+            (0x1_0000_0000, u32::MAX),
+            (i64::MAX, u32::MAX),
+        ] {
+            let parms = DecodeParms {
+                damaged_rows_before_error: key,
+                ..DecodeParms::default()
+            };
+            assert_eq!(parms.damaged_rows(), rows, "{key}");
+            let options = crate::Options::DEFAULT.with_damaged_rows(parms.damaged_rows());
+            assert_eq!(options.damaged_rows, rows, "{key}");
+        }
+        assert_eq!(DecodeParms::default().damaged_rows(), 0);
+        assert_eq!(crate::Options::DEFAULT.damaged_rows, 0);
+        assert_eq!(crate::Options::new(crate::Limits::DEFAULT).damaged_rows, 0);
     }
 
     /// The way back says each field as Table 11's key, rows not known as

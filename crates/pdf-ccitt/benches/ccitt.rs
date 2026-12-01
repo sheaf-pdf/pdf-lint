@@ -1,6 +1,7 @@
-//! pdf-ccitt's Group 4 encoder and decoder timed on pages made here, so
-//! that a change to either, the code tables, the bit I/O or the painter can
-//! be judged before and after it, by `cargo bench -p pdf-ccitt`:
+//! pdf-ccitt's Group 4 encoder, and its decoder of Group 4 and Group 3,
+//! timed on pages made here, so that a change to either, the code tables,
+//! the bit I/O or the painter can be judged before and after it, by
+//! `cargo bench -p pdf-ccitt`:
 //!
 //! - `encode/g4`: a page a call to `encode`, into one buffer. `blank`, a
 //!   white page 2,550 by 3,300 (a letter page at 300 dpi); `text300`, text
@@ -23,8 +24,23 @@
 //!   white.
 //! - `decode/sink`: `text300` through `decode_into_with` a `Vec<Fault>`,
 //!   which a clean page leaves empty.
+//! - `decode/g3`: each page coded in Group 3 (ITU-T T.4), each row alone,
+//!   an end-of-line code before it and the return to control after the
+//!   last row, a call to `decode_into`, into one buffer.
+//! - `decode/g3-aligned`: `text300` and `text600` each row coded alone from
+//!   a byte, with no end-of-line code: TIFF's compression 2.
+//! - `decode/g3-mixed`: `text300`, `text600`, `halftone` and `noise` in the
+//!   mixed coding, a row coded alone then three against the row above, each
+//!   after an end-of-line code and its tag bit, the return to control after
+//!   the last.
+//! - `decode/g3-replaced`: `decode/g3`'s `text300` with the line of every
+//!   sixteenth row holding the code of a run more than the row, a line
+//!   longer than its row, which is damage where damaged rows are tolerated:
+//!   decoded tolerating every one (`Options::damaged_rows`), each given as
+//!   the row before it.
 //! - `scan/g4`: `text300`, `text600`, `halftone` and `noise` through
 //!   `scan`, the rows counted and no pixel made.
+//! - `scan/g3`: `decode/g3`'s `text300` and `text600` through `scan`.
 //! - `hostile`: streams made to be slow, each read through `decode_into`
 //!   as a page is: `zero-runs`, a megabyte of horizontal pairs of two runs
 //!   of no pixels, a row that never ends; `make-up`, a megabyte of white
@@ -40,6 +56,10 @@
 //!   fax image today: not strict, its rows painted by pdf-images' own row
 //!   sink into one image filled with the background each call.
 //! - `baseline/hayro-strict`: `text300` and `text600` the same way, strict.
+//! - `baseline/hayro-g3`, `baseline/hayro-g3-aligned` and
+//!   `baseline/hayro-g3-mixed`: the data of `decode/g3`, `decode/g3-aligned`
+//!   and `decode/g3-mixed` through hayro-ccitt as `baseline/hayro` reads
+//!   Group 4, not strict, page for page.
 //!
 //! Throughput is in bytes of the packed rows, so a page's cells read alike,
 //! but for `hostile`'s, which is in the bytes of each stream: `ones` reads
@@ -63,7 +83,20 @@
 //! byte than random pixels; `encode/rows` and `encode/strips` over
 //! `encode/g4/text300`, the cost of a push a row, and of a new encoder and
 //! a block's end every 32 rows; and `encode/white-is-1` over
-//! `encode/g4/text300`, the other polarity, which should cost nothing.
+//! `encode/g4/text300`, the other polarity, which should cost nothing. In
+//! Group 3: `baseline/hayro-g3`, `-g3-aligned` and `-g3-mixed` over
+//! `decode/g3`, `-g3-aligned` and `-g3-mixed` on the same page, the decoder
+//! against the one pdf-images runs today; `decode/g3` over `decode/g4` on
+//! the same page, rows coded alone between codes against rows coded as
+//! Group 4 codes them, in fewer bits on all but the halftone and the
+//! noise; `decode/g3-aligned` and
+//! `decode/g3-mixed` over `decode/g3` on the same page, rows on a byte with
+//! no code, and rows coded against the row above, each against rows coded
+//! alone between codes; `decode/g3-replaced` over `decode/g3/text300`, what
+//! the damaged-row rule costs, a look after each row and, for each of the
+//! 206 damaged rows of 3,300, its line read again to the code that ends
+//! it; and `scan/g3` over `decode/g3` on the same page, what painting
+//! costs.
 //!
 //! Before anything is timed, each page's bytes are held to the `fax`
 //! crate's (but the wide page's, which is past the 32,767 pixels its
@@ -77,15 +110,29 @@
 //! `Decoded`; and hayro-ccitt's rows, painted as pdf-images paints them,
 //! to the page, strict and not. Each hostile stream is held to the end it
 //! comes to: its rows, the bytes read, and the fault or the cap that ends
-//! it. Nothing is read from disk, and the pages are the same on every run.
+//! it. Each Group 3 block is written by the slow writer the unit tests hold
+//! the decoder to (`src/reference.rs`, taken here by its path with the code
+//! words), its rows coded alone a run at a time by T.4's code words and
+//! those coded against the row above by T.6's procedure; each is held to
+//! decoding back to its page, every byte read and no fault met, at the end
+//! its form has, by `decode_into` through a collecting sink and with none,
+//! and by `scan`; and to hayro-ccitt reading it to the page, painted as
+//! pdf-images paints rows, strict and not, every byte read. The damaged
+//! block is held to what the damaged-row rule makes of it: every row and
+//! every byte read, each damaged row said (`FaultKind::Overrun`, then
+//! `FaultKind::Replaced`), counted, and given as the row before it, the
+//! rest the page's. Nothing is read from disk, and the pages are the same
+//! on every run.
 //! The set-up holds in any profile, so `cargo bench -p pdf-ccitt -- --test`
 //! runs it and each cell once, and `cargo test --benches` runs it too.
+
+extern crate alloc;
 
 use std::hint::black_box;
 
 use criterion::{Criterion, Throughput};
 use pdf_ccitt::{
-    Align, Cap, Decoded, Decoder, Encoder, End, Fault, FaultKind, Limits, Options, Params,
+    Align, Cap, Coding, Decoded, Decoder, Encoder, End, Fault, FaultKind, Limits, Options, Params,
     Polarity, Unencodable, decode_into, decode_into_with, encode, scan,
 };
 
@@ -94,7 +141,19 @@ use pdf_ccitt::{
 #[path = "../src/pages.rs"]
 mod pages;
 
+// The code words, and the slow writer the unit tests hold the decoder to,
+// which writes the Group 3 pages: its Group 3 half is the tests' alone,
+// and cargo builds a benchmark with `cfg(test)` on, its harness or not.
+// The tests' own helpers in each file go unused here.
+#[allow(dead_code, unused_imports)]
+#[path = "../src/codes.rs"]
+mod codes;
+#[allow(dead_code, unused_imports)]
+#[path = "../src/reference.rs"]
+mod reference;
+
 use pages::Page;
+use reference::{Framing, Layout, Tags};
 
 /// The rows of a strip in `encode/strips`.
 const STRIP_ROWS: usize = 32;
@@ -112,8 +171,16 @@ const STANDARD: [&str; 7] = [
 /// The pages `scan/g4` counts the rows of.
 const SCANNED: [&str; 4] = ["text300", "text600", "halftone", "noise"];
 
-/// The pages `baseline/hayro-strict` reads.
+/// The pages `baseline/hayro-strict` reads, and those `decode/g3-aligned`
+/// and `scan/g3` read in Group 3.
 const STRICT: [&str; 2] = ["text300", "text600"];
+
+/// The pages `decode/g3-mixed` reads.
+const MIXED: [&str; 4] = ["text300", "text600", "halftone", "noise"];
+
+/// In `decode/g3-replaced`, one row in this many is damaged: the last of
+/// each run of this many.
+const DAMAGED_EVERY: usize = 16;
 
 /// The bytes of each hostile stream but the cut: a megabyte.
 const HOSTILE_BYTES: usize = 1 << 20;
@@ -153,16 +220,21 @@ fn by_fax(rows: &[u8], width: u32, stride: usize) -> Vec<u8> {
     encoder.finish().unwrap().finish()
 }
 
-/// hayro-ccitt's settings for Group 4 data under `params`, strict or not:
-/// the alignment and the end-of-line codes as `params` say.
+/// hayro-ccitt's settings for data under `params`, strict or not: the
+/// coding, the alignment and the end-of-line codes as `params` say.
 fn settings(params: &Params, strict: bool) -> hayro_ccitt::DecodeSettings {
+    let encoding = match params.coding {
+        Coding::Group4 => hayro_ccitt::EncodingMode::Group4,
+        Coding::Group3 => hayro_ccitt::EncodingMode::Group3_1D,
+        Coding::Group3Mixed { .. } => hayro_ccitt::EncodingMode::Group3_2D,
+    };
     hayro_ccitt::DecodeSettings {
         columns: params.columns,
         rows: params.rows.unwrap_or(0),
         end_of_block: params.end_of_block,
         end_of_line: params.end_of_line,
         rows_are_byte_aligned: params.align == Align::RowStart,
-        encoding: hayro_ccitt::EncodingMode::Group4,
+        encoding,
         strict,
     }
 }
@@ -176,8 +248,8 @@ impl hayro_ccitt::Decoder for Rows {
     }
 }
 
-/// `data` read by hayro-ccitt, strict, as Group 4 under `params`: its rows
-/// as their changes, and the bytes read.
+/// `data` read by hayro-ccitt, strict, under `params`: its rows as their
+/// changes, and the bytes read.
 fn decoded(data: &[u8], params: &Params) -> Result<(Vec<Vec<u32>>, usize), String> {
     let mut read = Rows(Vec::new());
     let mut context = hayro_ccitt::DecoderContext::new(settings(params, true));
@@ -504,23 +576,26 @@ impl PackedRowSink {
     }
 }
 
-/// hayro-ccitt's rows of `page`, painted as pdf-images paints them, held to
-/// the page, strict and not, every byte read.
-fn baseline_held(page: &Page, coded: &[u8]) {
+/// hayro-ccitt's rows of `page`, coded as `form` names and read under
+/// `params`, painted as pdf-images paints them, held to the page, strict
+/// and not, every byte read.
+fn baseline_held(page: &Page, coded: &[u8], params: &Params, form: &str) {
     let name = &page.name;
-    let params = written(page);
-    let mut sink = PackedRowSink::of(page, &params);
+    let mut sink = PackedRowSink::of(page, params);
     for strict in [false, true] {
-        let read = sink.read(coded, &params, strict);
+        let read = sink.read(coded, params, strict);
         assert_eq!(
             read,
             coded.len(),
-            "{name}: hayro-ccitt's bytes read, strict {strict}"
+            "{name}, {form}: hayro-ccitt's bytes read, strict {strict}"
         );
-        assert_eq!(sink.rows_pushed, page.height, "{name}: hayro-ccitt's rows");
+        assert_eq!(
+            sink.rows_pushed, page.height,
+            "{name}, {form}: hayro-ccitt's rows"
+        );
         assert!(
             sink.data == page.data,
-            "{name}: hayro-ccitt's rows, strict {strict}"
+            "{name}, {form}: hayro-ccitt's rows, strict {strict}"
         );
     }
 }
@@ -561,8 +636,9 @@ fn decode_group(c: &mut Criterion, pages: &[(&str, Page, Vec<u8>)]) {
     });
 }
 
-/// `scan/g4`: the pages `SCANNED` names, their rows counted a call.
-fn scan_group(c: &mut Criterion, pages: &[(&str, Page, Vec<u8>)]) {
+/// `scan/g4`: the pages `SCANNED` names, their rows counted a call; and
+/// `scan/g3`, those `STRICT` names, coded as [`Form::Codes`] has it.
+fn scan_group(c: &mut Criterion, pages: &[(&str, Page, Vec<u8>)], blocks: &[Group3]) {
     for name in SCANNED {
         let (page, coded) = named(pages, name);
         let params = written(page);
@@ -570,6 +646,278 @@ fn scan_group(c: &mut Criterion, pages: &[(&str, Page, Vec<u8>)]) {
             scan(black_box(coded), &params, &Options::DEFAULT)
         });
     }
+    for block in of_form(blocks, Form::Codes).filter(|b| STRICT.contains(&b.name)) {
+        let id = format!("g3/{}", block.name);
+        time(c, "scan", &id, block.page.data.len(), || {
+            scan(black_box(&block.data), &block.params, &Options::DEFAULT)
+        });
+    }
+}
+
+/// How a page is coded in Group 3 (ITU-T T.4) for the benchmarks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Form {
+    /// Each row coded alone, an end-of-line code before it, and the return
+    /// to control after the last row: T.4's one-dimensional coding as it
+    /// frames a page (4.1.1 to 4.1.4).
+    Codes,
+    /// Each row coded alone from a byte, the zeros before it its pad, with
+    /// no end-of-line code and nothing after the last row: TIFF's
+    /// compression 2.
+    Aligned,
+    /// A row coded alone, then three coded against the row above, and
+    /// again, each after an end-of-line code and the tag bit that says
+    /// which; the return to control after the last row, each of its codes
+    /// tagged 1: T.4's two-dimensional coding with a `k` of 4 (4.2).
+    Mixed,
+}
+
+impl Form {
+    /// The name its benchmarks carry.
+    fn name(self) -> &'static str {
+        match self {
+            Form::Codes => "g3",
+            Form::Aligned => "g3-aligned",
+            Form::Mixed => "g3-mixed",
+        }
+    }
+
+    /// How the slow writer frames the page's rows.
+    fn framing(self) -> Framing {
+        let codes = Framing {
+            before: true,
+            pattern: vec![true; 6],
+            ..Framing::bare()
+        };
+        match self {
+            Form::Codes => codes,
+            Form::Aligned => Framing {
+                layout: Layout::PadFirst,
+                ..Framing::bare()
+            },
+            Form::Mixed => Framing {
+                tags: Tags::Cadence(4),
+                ..codes
+            },
+        }
+    }
+
+    /// The parameters that read `page` so coded back: its rows stated, and
+    /// end-of-line codes and the return to control promised where they're
+    /// written.
+    fn params(self, page: &Page) -> Params {
+        let params = |coding| Params::new(coding, page.width, Polarity::BlackIs1);
+        match self {
+            Form::Codes => params(Coding::Group3).with_end_of_line(true),
+            Form::Aligned => (params(Coding::Group3))
+                .with_align(Align::RowStart)
+                .with_end_of_block(false),
+            Form::Mixed => params(Coding::Group3Mixed { k: 4 }).with_end_of_line(true),
+        }
+        .with_rows(page.height)
+    }
+
+    /// What its blocks decode to the end of: the return to control, or,
+    /// where none is written, the rows stated.
+    fn end(self) -> End {
+        match self {
+            Form::Codes | Form::Mixed => End::EndOfBlock,
+            Form::Aligned => End::Rows,
+        }
+    }
+}
+
+/// A page coded in Group 3: how, the page and the name its benchmarks
+/// carry, the parameters that read it, and its bytes.
+struct Group3<'p> {
+    form: Form,
+    name: &'p str,
+    page: &'p Page,
+    params: Params,
+    data: Vec<u8>,
+}
+
+/// `page`'s rows as the slow writer takes them, a `bool` a pixel, black
+/// `true`.
+fn bools(page: &Page) -> Vec<Vec<bool>> {
+    (0..page.height as usize)
+        .map(|y| (0..page.width as usize).map(|x| page.get(x, y)).collect())
+        .collect()
+}
+
+/// `page`, named `name`, whose rows are `rows`, coded as `form` has it by
+/// the slow writer.
+fn group3<'p>(name: &'p str, page: &'p Page, rows: &[&[bool]], form: Form) -> Group3<'p> {
+    let bits = reference::group3(page.width as usize, rows, &form.framing());
+    Group3 {
+        form,
+        name,
+        page,
+        params: form.params(page),
+        data: reference::bytes(&bits),
+    }
+}
+
+/// Whether row `y` of `decode/g3-replaced`'s block is damaged.
+fn damaged_at(y: usize) -> bool {
+    y % DAMAGED_EVERY == DAMAGED_EVERY - 1
+}
+
+/// `page`, named `name`, whose rows are `rows`, coded as [`Form::Codes`]
+/// has it, but for each damaged row ([`damaged_at`]), whose line holds the
+/// code of a run more after the row's own, white 2's: a line longer than
+/// its row, so damage under the damaged-row rule.
+fn damaged<'p>(name: &'p str, page: &'p Page, rows: &[&[bool]]) -> Group3<'p> {
+    let end_of_line =
+        |bits: &mut Vec<bool>| bits.extend(codes::END_OF_LINE.iter().map(|&digit| digit == b'1'));
+    let mut bits = Vec::new();
+    for (y, row) in rows.iter().enumerate() {
+        end_of_line(&mut bits);
+        reference::one_dimensional(row, &mut bits);
+        if damaged_at(y) {
+            reference::run(2, true, &mut bits);
+        }
+    }
+    for _ in 0..6 {
+        end_of_line(&mut bits);
+    }
+    Group3 {
+        form: Form::Codes,
+        name,
+        page,
+        params: Form::Codes.params(page),
+        data: reference::bytes(&bits),
+    }
+}
+
+/// What a Group 3 block decodes to: every row, every byte read, at the end
+/// its form has.
+fn whole3(block: &Group3) -> (u32, usize, End) {
+    (block.page.height, block.data.len(), block.form.end())
+}
+
+/// A Group 3 block held to decoding back to its page, whole, with no
+/// fault: by `decode_into`, through a collecting sink and with none; `scan`
+/// to the same `Decoded`; and hayro-ccitt's rows, painted as pdf-images
+/// paints them, to the page, strict and not, every byte read.
+fn group3_held(block: &Group3) {
+    let (page, params, data) = (block.page, &block.params, &block.data[..]);
+    let (name, form) = (&page.name, block.form.name());
+    let mut out = Vec::new();
+    let mut faults: Vec<Fault> = Vec::new();
+    let decoded = decode_into_with(data, params, &Options::DEFAULT, &mut out, &mut faults);
+    let decoded = decoded.expect("Group 3");
+    assert_eq!(came_to(&decoded), whole3(block), "{name}, {form}");
+    assert!(decoded.is_complete(), "{name}, {form}: complete");
+    assert_eq!(faults, [], "{name}, {form}: the faults");
+    assert!(out == page.data, "{name}, {form}: the rows");
+    out.clear();
+    let alone = decode_into(data, params, &Options::DEFAULT, &mut out);
+    assert_eq!(alone, Ok(decoded), "{name}, {form}: with no sink");
+    assert!(out == page.data, "{name}, {form}: the rows with no sink");
+    let scanned = scan(data, params, &Options::DEFAULT);
+    assert_eq!(scanned, Ok(decoded), "{name}, {form}: scan");
+    baseline_held(page, data, params, form);
+}
+
+/// The options `decode/g3-replaced` decodes under: every damaged row
+/// tolerated.
+const TOLERANT: Options = Options::DEFAULT.with_damaged_rows(u32::MAX);
+
+/// The damaged block held to what the damaged-row rule makes of it, by
+/// `decode_into` through a collecting sink and with none, and by `scan`:
+/// every row, every byte read, at the return to control; each damaged row
+/// said (`Overrun` after its last code) and replaced, given as the row
+/// before it, and counted; every other row the page's.
+fn replaced_held(block: &Group3) {
+    let (page, params, data) = (block.page, &block.params, &block.data[..]);
+    let name = &page.name;
+    let damaged: Vec<u32> = (0..page.height)
+        .filter(|&y| damaged_at(y as usize))
+        .collect();
+    let mut want = page.data.clone();
+    for &y in &damaged {
+        let (y, stride) = (y as usize, page.stride);
+        want.copy_within((y - 1) * stride..y * stride, y * stride);
+    }
+    let mut out = Vec::new();
+    let mut faults: Vec<Fault> = Vec::new();
+    let decoded = decode_into_with(data, params, &TOLERANT, &mut out, &mut faults);
+    let decoded = decoded.expect("Group 3");
+    assert_eq!(came_to(&decoded), whole3(block), "{name}, replaced");
+    assert_eq!(decoded.replaced as usize, damaged.len(), "{name}: replaced");
+    let said: Vec<(FaultKind, u32)> = faults.iter().map(|f| (f.kind, f.row)).collect();
+    let each = |&y: &u32| [(FaultKind::Overrun, y), (FaultKind::Replaced, y)];
+    let want_said: Vec<(FaultKind, u32)> = damaged.iter().flat_map(each).collect();
+    assert_eq!(said, want_said, "{name}, replaced: the faults");
+    assert!(out == want, "{name}, replaced: the rows");
+    out.clear();
+    let alone = decode_into(data, params, &TOLERANT, &mut out);
+    assert_eq!(alone, Ok(decoded), "{name}, replaced: with no sink");
+    assert!(out == want, "{name}, replaced: the rows with no sink");
+    let scanned = scan(data, params, &TOLERANT);
+    assert_eq!(scanned, Ok(decoded), "{name}, replaced: scan");
+}
+
+/// The Group 3 blocks: each page coded as [`Form::Codes`] has it, the
+/// pages `STRICT` names as [`Form::Aligned`] has it, and those `MIXED`
+/// names as [`Form::Mixed`] has it; and `text300`'s damaged block.
+fn group3_blocks<'p>(pages: &'p [(&'p str, Page, Vec<u8>)]) -> (Vec<Group3<'p>>, Group3<'p>) {
+    let mut blocks = Vec::new();
+    let mut replaced = None;
+    for (name, page, _) in pages {
+        let rows = bools(page);
+        let rows: Vec<&[bool]> = rows.iter().map(Vec::as_slice).collect();
+        blocks.push(group3(name, page, &rows, Form::Codes));
+        if STRICT.contains(name) {
+            blocks.push(group3(name, page, &rows, Form::Aligned));
+        }
+        if MIXED.contains(name) {
+            blocks.push(group3(name, page, &rows, Form::Mixed));
+        }
+        if *name == "text300" {
+            replaced = Some(damaged(name, page, &rows));
+        }
+    }
+    (blocks, replaced.expect("text300"))
+}
+
+/// The Group 3 blocks of `form`, in the pages' order.
+fn of_form<'b>(blocks: &'b [Group3<'b>], form: Form) -> impl Iterator<Item = &'b Group3<'b>> {
+    blocks.iter().filter(move |block| block.form == form)
+}
+
+/// `decode/g3`, `decode/g3-aligned` and `decode/g3-mixed`: each Group 3
+/// block decoded a call, into one buffer; and `decode/g3-replaced`, the
+/// damaged block, every damaged row tolerated.
+fn group3_group(c: &mut Criterion, blocks: &[Group3], replaced: &Group3) {
+    for form in [Form::Codes, Form::Aligned, Form::Mixed] {
+        for block in of_form(blocks, form) {
+            let bytes = block.page.data.len();
+            let mut out = Vec::with_capacity(bytes);
+            let id = format!("{}/{}", form.name(), block.name);
+            time(c, "decode", &id, bytes, || {
+                out.clear();
+                decode_into(
+                    black_box(&block.data),
+                    &block.params,
+                    &Options::DEFAULT,
+                    &mut out,
+                )
+            });
+        }
+    }
+    let bytes = replaced.page.data.len();
+    let mut out = Vec::with_capacity(bytes);
+    time(c, "decode", "g3-replaced/text300", bytes, || {
+        out.clear();
+        decode_into(
+            black_box(&replaced.data),
+            &replaced.params,
+            &TOLERANT,
+            &mut out,
+        )
+    });
 }
 
 /// Code words written high bit first, as the coded data holds them.
@@ -783,8 +1131,10 @@ fn hostile_group(c: &mut Criterion, streams: &[Hostile]) {
 /// `baseline/fax`: the text pages through the `fax` crate's encoder, whose
 /// bytes the set-up held the encoder's to; `baseline/hayro`, each page
 /// through hayro-ccitt as pdf-images reads it, and `baseline/hayro-strict`,
-/// the text pages the same, strict.
-fn baseline_group(c: &mut Criterion, pages: &[(&str, Page, Vec<u8>)]) {
+/// the text pages the same, strict; and `baseline/hayro-g3`,
+/// `baseline/hayro-g3-aligned` and `baseline/hayro-g3-mixed`, each Group 3
+/// block through hayro-ccitt as pdf-images reads it.
+fn baseline_group(c: &mut Criterion, pages: &[(&str, Page, Vec<u8>)], blocks: &[Group3]) {
     for name in ["text300", "text600"] {
         let (page, _) = named(pages, name);
         time(
@@ -818,6 +1168,15 @@ fn baseline_group(c: &mut Criterion, pages: &[(&str, Page, Vec<u8>)]) {
             || sink.read(black_box(coded), &params, true),
         );
     }
+    for form in [Form::Codes, Form::Aligned, Form::Mixed] {
+        for block in of_form(blocks, form) {
+            let mut sink = PackedRowSink::of(block.page, &block.params);
+            let id = format!("hayro-{}/{}", form.name(), block.name);
+            time(c, "baseline", &id, block.page.data.len(), || {
+                sink.read(black_box(&block.data), &block.params, false)
+            });
+        }
+    }
 }
 
 /// The pages made and held, then the groups, as one benchmark binary: what
@@ -839,16 +1198,22 @@ fn main() {
     let complement = ways_held(text, coded);
     for (_, page, coded) in &pages {
         decode_held(page, coded);
-        baseline_held(page, coded);
+        baseline_held(page, coded, &written(page), "g4");
     }
     let streams = hostile(text, coded);
     hostile_held(&streams, text);
+    let (blocks, replaced) = group3_blocks(&pages);
+    for block in &blocks {
+        group3_held(block);
+    }
+    replaced_held(&replaced);
 
     g4_group(&mut criterion, &pages);
     ways_group(&mut criterion, text, coded, &complement);
     decode_group(&mut criterion, &pages);
-    scan_group(&mut criterion, &pages);
+    group3_group(&mut criterion, &blocks, &replaced);
+    scan_group(&mut criterion, &pages, &blocks);
     hostile_group(&mut criterion, &streams);
-    baseline_group(&mut criterion, &pages);
+    baseline_group(&mut criterion, &pages, &blocks);
     criterion.final_summary();
 }

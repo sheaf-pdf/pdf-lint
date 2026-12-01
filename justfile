@@ -282,14 +282,17 @@ test-qpdf: _qpdf
     PDF_LINT_QPDF="$PWD/target/qpdf-12.4.2/bin/qpdf" cargo test --locked -p pdf-linearize --test qpdf -- --ignored
     PDF_LINT_QPDF="$PWD/target/qpdf-12.4.2/bin/qpdf" cargo test --locked -p pdf-linearize-lopdf --test qpdf -- --ignored
 
-# libtiff, a witness to pdf-ccitt's Group 4 encoder and decoder: its tiffcp
-# codes the tests' generated pages to the encoder's bytes and decodes the
-# encoder's bytes back to the pages, and what it codes, in one strip and in
-# strips of 32 rows, the decoder reads back to the pages, in the tests
-# `just test` leaves out as ignored.
+# libtiff, a witness to pdf-ccitt's Group 4 encoder and its decoder: its
+# tiffcp codes the tests' generated pages to the encoder's bytes and decodes
+# the encoder's bytes back to the pages; and what it codes, in one strip and
+# in strips of 32 rows, the decoder reads back to the pages: Group 4, Group
+# 3 in each of tiffcp's four forms (one-dimensional and mixed, with and
+# without fill), and TIFF's compression 2, rows each on a byte, which tiffcp
+# writes again from a strip the test makes of its own Group 3 rows; in the
+# tests `just test` leaves out as ignored.
 # The tiffcp installed (libtiff's tools), or the one PDF_CCITT_TIFFCP names;
-# its version is said, not pinned, as T.6 leaves an encoder no choice of
-# bytes. Not in `ci`: CI's machines don't carry it.
+# its version is said, not pinned, as T.4 and T.6 leave an encoder no choice
+# of bytes but its framing. Not in `ci`: CI's machines don't carry it.
 test-libtiff:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -966,8 +969,11 @@ msrv: tokenizer-msrv filters-msrv crypt-msrv ccitt-msrv objects-msrv structure-m
 # decoding and encoding; `crypt`, pdf-crypt's security handler, new files'
 # dictionaries and a password's forms; `ccitt`, pdf-ccitt's Group 4
 # encoder on any rows, read back by an outside decoder and its own, its
-# decoder on any bytes under any parameters and caps and beside the outside
-# decoder, and its bit writer and reader; `objects`, pdf-objects' parser, by
+# decoder on any bytes under any parameters and caps in Group 4, and
+# beside the outside decoder, and its bit writer and reader; `group3`,
+# pdf-ccitt's decoder in Group 3's two codings, on any bytes, code words
+# and framed rows, read again with damaged rows tolerated, and beside the
+# outside decoder; `objects`, pdf-objects' parser, by
 # ISO 32000-2's rules and PDFium's, its writer on what it read, and text
 # strings; `structure`, pdf-structure's reader; `write`, pdf-structure's writer, on
 # what its reader read; `content`, pdf-content-streams' tokens, operations,
@@ -1034,6 +1040,9 @@ fuzz target="tokenize" seconds="60" features="":
         ;;
     ccitt)
         cargo +{{ fuzz_toolchain }} fuzz run --target "$host" "${built[@]}" ccitt -- -max_total_time={{ seconds }} -timeout=10
+        ;;
+    group3)
+        cargo +{{ fuzz_toolchain }} fuzz run --target "$host" "${built[@]}" group3 -- -max_total_time={{ seconds }} -timeout=10
         ;;
     objects)
         cargo +{{ fuzz_toolchain }} fuzz run --target "$host" "${built[@]}" objects -- -dict=fuzz/pdf.dict -max_total_time={{ seconds }} -timeout=10
@@ -1119,7 +1128,7 @@ fuzz target="tokenize" seconds="60" features="":
         cargo +{{ fuzz_toolchain }} fuzz run --target "$host" "${built[@]}" check fuzz/corpus/check fuzz/seeds/check -- -dict=fuzz/check.dict -max_total_time={{ seconds }} -timeout=10
         ;;
     *)
-        echo "just fuzz: tokenize, filters, crypt, ccitt, objects, structure, write, content, semantics, color, images, fonts, embed, gfx, annots, forms, raster, linearize, pdfs, arlington or check" >&2
+        echo "just fuzz: tokenize, filters, crypt, ccitt, group3, objects, structure, write, content, semantics, color, images, fonts, embed, gfx, annots, forms, raster, linearize, pdfs, arlington or check" >&2
         exit 2
         ;;
     esac

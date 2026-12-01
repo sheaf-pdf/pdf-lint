@@ -1,11 +1,11 @@
 name: Fuzz
 
 # Each fuzz target under libFuzzer, through `just fuzz` as it runs locally.
-# On pull requests and pushes to main, the 27 target/feature runs are grouped
+# On pull requests and pushes to main, the 28 target/feature runs are grouped
 # into 5 buckets (two minutes a target, from the corpus the scheduled runs
 # keep) so shared dependencies build with AddressSanitizer once per bucket
-# rather than 27 times. Twice a week (and on manual `workflow_dispatch`), the
-# full 27-way matrix runs in parallel (half an hour a target on schedule, the
+# rather than 28 times. Twice a week (and on manual `workflow_dispatch`), the
+# full 28-way matrix runs in parallel (half an hour a target on schedule, the
 # corpus minimized and kept in the cache for the next run). `content`, `images`
 # and `raster` run twice, the second time built with `simd`, and `fonts`, `gfx`
 # and `annots` twice, the second time built with `predefined-cmaps`, each from
@@ -49,13 +49,14 @@ jobs:
             t6: ccitt
             runs: tokenize filters crypt objects raster ccitt
           - group: structure
-            label: structure, write, semantics, linearize, forms
+            label: structure, write, semantics, linearize, forms, group3
             t1: structure
             t2: write
             t3: semantics
             t4: linearize
             t5: forms
-            runs: structure write semantics linearize forms
+            t6: group3
+            runs: structure write semantics linearize forms group3
           - group: fonts
             label: content, color, images, fonts, embed
             t1: content
@@ -163,7 +164,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [tokenize, filters, crypt, ccitt, objects, structure, write, content, semantics, color, images, fonts, embed, gfx, annots, forms, raster, linearize, pdfs, arlington, check]
+        target: [tokenize, filters, crypt, ccitt, group3, objects, structure, write, content, semantics, color, images, fonts, embed, gfx, annots, forms, raster, linearize, pdfs, arlington, check]
         # The features fuzz/ is built with: none, for each target. A run
         # given features of its own is a combination of its own, as it sets
         # this key, so it doesn't change the target's run without them.
