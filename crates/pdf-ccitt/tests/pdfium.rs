@@ -70,11 +70,21 @@ fn rows(path: &Path) -> Vec<Vec<String>> {
         .collect()
 }
 
-/// A file's lines that aren't comments as name and the rest.
-fn listed(path: &Path) -> BTreeMap<String, String> {
-    (rows(path).into_iter())
-        .map(|r| (r[0].clone(), r.get(1).cloned().unwrap_or_default()))
-        .collect()
+/// A file's lines that aren't comments as name and the rest; a name
+/// listed twice, or a line with nothing after its name, is said in `wrong`.
+fn listed(path: &Path, wrong: &mut Vec<String>) -> BTreeMap<String, String> {
+    let file = path.file_name().unwrap().to_string_lossy().into_owned();
+    let mut lines = BTreeMap::new();
+    for row in rows(path) {
+        let rest = row.get(1).cloned().unwrap_or_default();
+        if rest.trim().is_empty() {
+            wrong.push(format!("{}: in {file} with nothing after its name", row[0]));
+        }
+        if lines.insert(row[0].clone(), rest).is_some() {
+            wrong.push(format!("{}: twice in {file}", row[0]));
+        }
+    }
+    lines
 }
 
 /// The answers recorded at the pinned build: the set's one
@@ -331,10 +341,10 @@ fn parts_from(
 #[test]
 fn the_strict_reading_is_held_to_pdfiums_where_it_is_clean() {
     let recorded = recorded();
-    let differ = listed(&set().join("differ.tsv"));
-    let unmatched = listed(&set().join("unmatched.tsv"));
-    let cases = cases();
     let mut wrong = Vec::new();
+    let differ = listed(&set().join("differ.tsv"), &mut wrong);
+    let unmatched = listed(&set().join("unmatched.tsv"), &mut wrong);
+    let cases = cases();
     for case in &cases {
         let name = &case.name;
         let Some(answer) = recorded.get(name) else {
@@ -403,15 +413,15 @@ fn the_strict_reading_is_held_to_pdfiums_where_it_is_clean() {
 
 #[test]
 fn the_encoder_writes_the_clean_cases() {
-    let differ = listed(&set().join("differ.tsv"));
-    let unmatched = listed(&set().join("unmatched.tsv"));
+    let mut wrong = Vec::new();
+    let differ = listed(&set().join("differ.tsv"), &mut wrong);
+    let unmatched = listed(&set().join("unmatched.tsv"), &mut wrong);
     let cases = cases();
     let clean: Vec<&Case> = cases
         .iter()
         .filter(|c| c.name.starts_with("clean-"))
         .collect();
     assert_eq!(clean.len(), CLEAN, "the cases named clean-...");
-    let mut wrong = Vec::new();
     for case in clean {
         let name = &case.name;
         if differ.contains_key(name) || unmatched.contains_key(name) {
