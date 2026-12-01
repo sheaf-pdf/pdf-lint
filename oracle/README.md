@@ -15,7 +15,7 @@ Several crates emulate PDFium's forgiving behavior when reading real-world PDFsâ
 - `pdf-forms` (`Form::read`: field types, flags, names, and values; `FormKind::read`: the kind of form a document holds; the appearances PDFium makes for a text, button, or choice field that has none, recorded for the appearance makers; the text PDFium's text page reads back of appearances made in a fallback font, `fonts`; and a button group's states and value after a press, for `group`'s rules)
 - `pdf-raster` (`render_page` and `render_content`) and `pdfs` (`RustBackend` and `PdfiumBackend`), verified live against `chromium/8152` in `crates/pdf-raster-oracle`
 - `pdf-linearize` (checked against PDFium's `FPDFAvail_*` incremental-loading API)
-- `pdf-ccitt` (what PDFium makes of `/CCITTFaxDecode` data, as an image XObject's and as an inline image's, clean and damaged: recorded, where the crate has no reading of PDFium's yet, and its strict decoder held to it wherever it reads the data clean)
+- `pdf-ccitt` (`Reading::Pdfium`, `Params::pdfium`, and `Params::pdfium_inline`: what PDFium makes of `/CCITTFaxDecode` data, as an image XObject's and as an inline image's, clean and damaged; the crate's reading of PDFium's is held to the record on every case, and its strict decoder wherever it reads the data clean)
 
 To keep behavior reproducible without linking PDFium into any crate, each crate stores small synthetic test cases alongside recorded answers from a pinned PDFium build in `crates/<crate>/tests/pdfium/`.
 

@@ -517,12 +517,12 @@ fn two_dimensional<S: Sink + ?Sized>(
     Ok(())
 }
 
-/// A horizontal pair at a0, its color black where the second of `at`
-/// says: a run in a0's color, then one in the other, each painted into `coding` where it's
-/// black, to the width at most; the second is read even where the first
-/// passed the width. Gives a2, where the row goes on from it, or `None`
-/// where the row ends: at a2 at or past the width, or at either run ending
-/// early, a black first run's pixels then painted and closed.
+/// A horizontal pair at a0, its color black where the second of `at` says:
+/// a run in a0's color, then one in the other, each painted into `coding`
+/// where it's black, to the width at most; the second is read even where
+/// the first passed the width. Gives a2, where the row goes on from it, or
+/// `None` where the row ends: at a2 at or past the width, or at either run
+/// ending early, a black first run's pixels then painted and closed.
 fn horizontal<S: Sink + ?Sized>(
     reader: &mut Reader<'_>,
     coding: &mut Line,

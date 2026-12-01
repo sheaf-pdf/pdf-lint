@@ -270,29 +270,29 @@ pub struct Params {
     /// came before it so that it begins on the byte or ended it on the
     /// byte, as TIFF's fill bit has it; only where no code is next is the
     /// pad skipped, a code on the byte then read. **Zeros between a code
-    /// and its row aren't read**: the row's first code is met in them, which
-    /// misreads the row. Zeros after a code can't be told from a row that
-    /// opens with zero bits, as some white run codes do, and T.4 has no fill
-    /// there, only before a code (4.1.3). And where the data has codes and
-    /// a row's own is missing, the row's pad and the zeros its first code
-    /// opens with, in
-    /// the mixed coding its tag's 0 among them, are read as a code wherever
-    /// they come to eleven or more, and the row is read from after them,
-    /// which misreads it. In the one-dimensional coding that's a row
-    /// opening with a white run of 13, 23, 47 or 48 pixels after a pad of 7
-    /// bits, of 22, 45 or 46 after 6 or 7, of 29 or 30 after 5 to 7, or of
-    /// 1792 or more after 4 to 7 (T.4, Tables 2 and 3); in the mixed coding
-    /// a row tagged 0 opening with the pass code after 7, a vertical code
-    /// of two pixels either way after 6 or 7, or of three after 5 to 7
-    /// (Table 4). The extensions' codes, which end a decode either way,
-    /// meet it too. Where the data has none, the pad is skipped before each
-    /// row, as in Group 4: so a code that ends on a byte, fill before it,
-    /// is read only where the data has codes. With none promised and none
-    /// opening the data, the skip cuts such a code's fill, and where fewer
-    /// than eleven zeros are left before its one, they're met as the next
-    /// row's first code, and that row is misread. The encoder never writes
-    /// that: it ends codes on a byte ([`Align::EndOfLine`]) with codes
-    /// promised alone, and opens the data with one.
+    /// and its row aren't read**: the row's first code is met in them,
+    /// which misreads the row. Zeros after a code can't be told from a row
+    /// that opens with zero bits, as some white run codes do, and T.4 has
+    /// no fill there, only before a code (4.1.3). And where the data has
+    /// codes and a row's own is missing, the row's pad and the zeros its
+    /// first code opens with, in the mixed coding its tag's 0 among them,
+    /// are read as a code wherever they come to eleven or more, and the row
+    /// is read from after them, which misreads it. In the one-dimensional
+    /// coding that's a row opening with a white run of 13, 23, 47 or 48
+    /// pixels after a pad of 7 bits, of 22, 45 or 46 after 6 or 7, of 29 or
+    /// 30 after 5 to 7, or of 1792 or more after 4 to 7 (T.4, Tables 2 and
+    /// 3); in the mixed coding a row tagged 0 opening with the pass code
+    /// after 7, a vertical code of two pixels either way after 6 or 7, or
+    /// of three after 5 to 7 (Table 4). The extensions' codes, which end a
+    /// decode either way, meet it too. Where the data has none, the pad is
+    /// skipped before each row, as in Group 4: so a code that ends on a
+    /// byte, fill before it, is read only where the data has codes. With
+    /// none promised and none opening the data, the skip cuts such a code's
+    /// fill, and where fewer than eleven zeros are left before its one,
+    /// they're met as the next row's first code, and that row is misread.
+    /// The encoder never writes that: it ends codes on a byte
+    /// ([`Align::EndOfLine`]) with codes promised alone, and opens the data
+    /// with one.
     ///
     /// Of those three layouts with rows on a byte and codes, PDFium, as of
     /// chromium/8152, reads each soundly one way and can misread it the

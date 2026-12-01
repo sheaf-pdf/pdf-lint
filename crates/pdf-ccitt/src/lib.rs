@@ -3,18 +3,18 @@
 //! between packed rows of 1-bit pixels and coded bytes, which takes bytes
 //! and plain values and knows no object model.
 //!
-//! **It encodes and decodes Group 4 and Group 3**: T.6's coding of each
-//! row against the row above it, and T.4's two, each row coded alone or, in
-//! the mixed coding, alone or against the row above as a tag bit says.
-//! [`encode`] a page at once and [`Encoder`] rows as they come; [`decode`] a
-//! block at once, [`decode_into`] into a buffer of the caller's, [`scan`]
+//! **It encodes and decodes Group 4 and Group 3**: T.6's coding of each row
+//! against the row above it, and T.4's two, each row coded alone or, in the
+//! mixed coding, alone or against the row above as a tag bit says.
+//! [`encode`] a page at once and [`Encoder`] rows as they come; [`decode`]
+//! a block at once, [`decode_into`] into a buffer of the caller's, [`scan`]
 //! its rows counted and none made, and [`Decoder`] a row at a time; each in
 //! any of the three, and read strictly, as ISO 32000-2 has the filter read,
-//! or as PDFium reads it ([`Reading`]). To read a PDF's fax images from their dictionaries,
-//! see pdf-images or pdfs, and to put a Group 4 image in a PDF, pdf-images'
-//! `encode_ccitt_g4`, which writes the image's dictionary around these
-//! bytes. The encoder gives back the [`Params`] that read the block back,
-//! its rows counted, so nothing is typed twice:
+//! or as PDFium reads it ([`Reading`]). To read a PDF's fax images from
+//! their dictionaries, see pdf-images or pdfs, and to put a Group 4 image
+//! in a PDF, pdf-images' `encode_ccitt_g4`, which writes the image's
+//! dictionary around these bytes. The encoder gives back the [`Params`]
+//! that read the block back, its rows counted, so nothing is typed twice:
 //!
 //! ```
 //! use pdf_ccitt::{Options, Params, Polarity, decode, encode};

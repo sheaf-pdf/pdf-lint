@@ -165,17 +165,23 @@ fn listed(path: &Path, wrong: &mut Vec<String>) -> Listed {
     lines
 }
 
-/// The answers recorded at the pinned build: the set's one
-/// `chromium-N.txt`.
-fn recorded() -> HashMap<String, String> {
-    let files: Vec<PathBuf> = (fs::read_dir(set()).unwrap())
+/// The answers recorded at the pinned build for the set in `set`: its one
+/// `chromium-N.txt`, whatever the build, so that a set with no record, or
+/// with two, fails here and says so.
+fn recorded(set: &Path) -> HashMap<String, String> {
+    let files: Vec<PathBuf> = (fs::read_dir(set).unwrap())
         .map(|e| e.unwrap().path())
         .filter(|p| {
             let name = p.file_name().unwrap().to_string_lossy();
             name.starts_with("chromium-") && name.ends_with(".txt")
         })
         .collect();
-    assert_eq!(files.len(), 1, "one recorded answer file: {files:?}");
+    assert_eq!(
+        files.len(),
+        1,
+        "one recorded answer file in {}: {files:?}",
+        set.display()
+    );
     (rows(&files[0]).into_iter())
         .map(|r| (r[0].clone(), r[1].clone()))
         .collect()
@@ -541,7 +547,7 @@ fn parts_from(
 
 #[test]
 fn the_strict_reading_is_held_to_pdfiums_where_it_is_clean() {
-    let recorded = recorded();
+    let recorded = recorded(&set());
     let mut wrong = Vec::new();
     let differ = listed(&set().join("differ.tsv"), &mut wrong);
     let readings = listed(&set().join("readings.tsv"), &mut wrong);
@@ -829,7 +835,7 @@ impl Answer {
 
 #[test]
 fn pdfiums_reading_is_held_to_pdfiums_own() {
-    let recorded = recorded();
+    let recorded = recorded(&set());
     let mut wrong = Vec::new();
     let differ = listed(&set().join("differ.tsv"), &mut wrong);
     let readings = listed(&set().join("readings.tsv"), &mut wrong);
@@ -970,10 +976,7 @@ fn inline_dictionary(name: &str, words: &str) -> (DecodeParms, u32, u32) {
 #[test]
 fn pdfiums_reading_ends_the_content_streams_inline_images_where_pdfium_does() {
     let set = content_streams();
-    let record: HashMap<String, String> = (rows(&set.join("chromium-8152.txt")).into_iter())
-        .filter(|r| r[0].starts_with("ccf-"))
-        .map(|r| (r[0].clone(), r[1].clone()))
-        .collect();
+    let record = recorded(&set);
     let names: Vec<String> = (rows(&set.join("cases.tsv")).into_iter())
         .map(|r| r[0].clone())
         .filter(|name| name.starts_with("ccf-"))
