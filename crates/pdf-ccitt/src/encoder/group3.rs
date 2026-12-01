@@ -1235,6 +1235,40 @@ mod tests {
         }
     }
 
+    /// A cadence past the most a signed 32-bit integer holds is written as
+    /// any other and given back as asked, and its `/DecodeParms` say `/K`
+    /// as 2,147,483,647, which a reader that holds integers in 32 bits
+    /// takes as above 0: at 2,147,483,647, the next and the largest, in
+    /// each of the mixed coding's four framings, a block of fewer rows
+    /// than any of them is the same bytes, the first row alone coded
+    /// alone, and the dictionary's parameters read it back.
+    #[test]
+    fn a_cadence_past_a_signed_32_bit_integer_is_said_as_its_most() {
+        let mut seed = 0x51c0_9e2f_b6d3_a871;
+        let pixels = page(&mut seed, 20, 6);
+        let mut cleared = pixels.clone();
+        for row in cleared.chunks_mut(3) {
+            row[2] &= 0xf0;
+        }
+        let most = i32::MAX as u32;
+        for n in 9..=12 {
+            let mut first = None;
+            for k in [most, most + 1, u32::MAX] {
+                let params = framed(n, 20, Polarity::BlackIs1, k).params;
+                let what = format!("{params:?}");
+                let mut out = Vec::new();
+                let written = encode(&pixels, &params, &mut out).unwrap();
+                assert_eq!(written, params.with_rows(6), "{what}");
+                let parms = written.decode_parms();
+                assert_eq!(parms.k, 2_147_483_647, "{what}");
+                let dictionary = Params::from(parms);
+                assert_eq!(dictionary.coding, Coding::Group3Mixed { k: most }, "{what}");
+                reads_back(&out, &dictionary, &cleared, &what);
+                assert_eq!(first.get_or_insert(out.clone()), &out, "{what}");
+            }
+        }
+    }
+
     /// Each parameter set the encoder doesn't write, in either polarity,
     /// with the end-of-block pattern and without, is refused by `new`, and
     /// by `encode` with nothing written: end-of-line codes with rows that

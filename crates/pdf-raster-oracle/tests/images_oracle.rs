@@ -819,8 +819,8 @@ fn pdfium_oracle_draws_group_4_images_as_their_flate_twins_and_as_pdf_images_rea
 /// The Group 3 framings `pdf_ccitt::encode` writes, `width` by `height` with the rows stated,
 /// pixels of `polarity`: in the one-dimensional coding, rows with no end-of-line codes, bare or
 /// each on a byte, and a code before each row, bare or filled so that it ends on a byte; in the
-/// mixed coding, at `k` 2 and 4, the two with codes; each with the return to control after the
-/// last row and without.
+/// mixed coding, at `k` 2, 4 and `u32::MAX` (the first row coded alone and no other), the two
+/// with codes; each with the return to control after the last row and without.
 fn group_3_framings(width: u32, height: u32, polarity: Polarity) -> Vec<Params> {
     let forms = [
         (false, Align::Unaligned),
@@ -833,6 +833,7 @@ fn group_3_framings(width: u32, height: u32, polarity: Polarity) -> Vec<Params> 
         Coding::Group3,
         Coding::Group3Mixed { k: 2 },
         Coding::Group3Mixed { k: 4 },
+        Coding::Group3Mixed { k: u32::MAX },
     ] {
         for (end_of_line, align) in forms {
             // T.4's tag bit follows an end-of-line code: the mixed coding is written with codes.
@@ -855,8 +856,9 @@ fn group_3_framings(width: u32, height: u32, polarity: Polarity) -> Vec<Params> 
 
 /// The image of `samples` that `pdf_ccitt::encode` codes under `params`: a gray image, its
 /// dictionary written here entry by entry, its `/DecodeParms` every key of Table 11 as the
-/// `Params` given back say it, and `/Decode [1 0]` beside `/BlackIs1 true`, under which the
-/// filter gives a 1 for black (ISO 32000-2, 7.4.6, 8.9.5.2).
+/// `Params` given back say it, `/K` within a signed 32-bit integer whatever the cadence, and
+/// `/Decode [1 0]` beside `/BlackIs1 true`, under which the filter gives a 1 for black
+/// (ISO 32000-2, 7.4.6, 8.9.5.2).
 fn group_3_image(samples: &[u8], width: u32, height: u32, params: &Params) -> Stream {
     let mut data = Vec::new();
     let written = pdf_ccitt::encode(samples, params, &mut data).unwrap();
@@ -871,6 +873,7 @@ fn group_3_image(samples: &[u8], width: u32, height: u32, params: &Params) -> St
         black_is_1,
         damaged_rows_before_error,
     } = written.decode_parms();
+    assert!(i32::try_from(k).is_ok(), "{params:?}: /K {k}");
     let parms = dict! {
         "K" => k,
         "EndOfLine" => end_of_line,
@@ -899,14 +902,15 @@ fn group_3_image(samples: &[u8], width: u32, height: u32, params: &Params) -> St
 
 /// What PDFium draws of the Group 3 images `pdf_ccitt::encode` writes, rendered 1:1: a page of
 /// text 17 by 23, 1,728 by 32, 2,550 by 64, 65,535 by 9 and 3 by 65,535, a gray image in each
-/// framing the encoder writes (`group_3_framings`), the mixed coding's at `k` 2 and 4. The
-/// blank rows of the pages 2,550 and 65,535 wide, some of them coded alone, are runs that take
-/// the make-up codes both colors share, and at 65,535 the code of 2,560 repeated (T.4, Table
-/// 3b and its note). Each image draws the text black and the ground white, pixel for pixel, and
-/// so does a Flate image of the same samples, its dictionary written here under the same
-/// `/Decode`. The page's other polarity draws the same under Table 11's defaults (the
-/// one-dimensional coding, no end-of-line codes, the return to control) and under T.4's page in
-/// the mixed coding (a code before each row, the return to control).
+/// framing the encoder writes (`group_3_framings`), the mixed coding's at `k` 2, 4 and
+/// `u32::MAX`, the last said as `/K 2147483647`: PDFium reads a `/K` past that as below 0, and
+/// the data as Group 4. The blank rows of the pages 2,550 and 65,535 wide, some of them coded
+/// alone, are runs that take the make-up codes both colors share, and at 65,535 the code of
+/// 2,560 repeated (T.4, Table 3b and its note). Each image draws the text black and the ground
+/// white, pixel for pixel, and so does a Flate image of the same samples, its dictionary
+/// written here under the same `/Decode`. The page's other polarity draws the same under Table
+/// 11's defaults (the one-dimensional coding, no end-of-line codes, the return to control) and
+/// under T.4's page in the mixed coding (a code before each row, the return to control).
 #[test]
 #[ignore = "requires libpdfium (run via `just test-pdfium`)"]
 fn pdfium_oracle_draws_group_3_images_as_their_flate_twins() {
@@ -920,7 +924,7 @@ fn pdfium_oracle_draws_group_3_images_as_their_flate_twins() {
             let twin_pdf = build_image_page_pdf(width, height, twin, Vec::new());
             let twin_drawn = pdfium.render_page(&twin_pdf, 0, &options).unwrap();
             let framings = group_3_framings(width, height, polarity);
-            assert_eq!(framings.len(), 16);
+            assert_eq!(framings.len(), 20);
             for params in framings {
                 let defaults = Params::new(params.coding, width, polarity).with_rows(height);
                 let both = match params.coding {
