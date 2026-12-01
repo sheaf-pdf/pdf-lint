@@ -198,6 +198,19 @@ fn toggle(coding: &mut Line, change: u32, most: usize) -> Result<(), Full> {
     }
 }
 
+/// Puts `change`, where a run of `pixels` ends, after the line's last: a
+/// run of some pixels ends right of it, and one of none is [`toggle`]d.
+#[inline]
+fn put(coding: &mut Line, change: u32, pixels: u32, most: usize) -> Result<(), Full> {
+    if pixels == 0 {
+        toggle(coding, change, most)
+    } else if coding.push(change, most) {
+        Ok(())
+    } else {
+        Err(Full)
+    }
+}
+
 /// Gives `sink` a fault of `kind` in row `row` at `bit`, where it wants
 /// faults.
 #[cold]
@@ -366,11 +379,14 @@ fn one_dimensional<S: Sink + ?Sized>(
 /// row ended; where a change would hold it to more than `most` changes,
 /// it's [`Full`], and no row.
 ///
-/// b1 is found by a cursor on the row above that only moves forward, as a0
-/// does: the first change right of a0, and the one after it where that
-/// turns to a0's color. A stretch of `V(0)` codes copies a stretch of the
-/// row above, as in the strict row decoder: after a `V(0)` b1 is the next
-/// change above.
+/// b1 is found as the strict row decoder finds it, by a cursor on the row
+/// above that is always on a change to the color a0 isn't, a change to
+/// black at an even index, and that moves forward two at a time past those
+/// no further right than a0; where a vertical code turns a0's color, it
+/// goes back one first, as the changes of the other color left of there
+/// are left of the last b1, so of a0. A stretch of `V(0)` codes copies a
+/// stretch of the row above, as in the strict row decoder: after a `V(0)`
+/// b1 is the next change above.
 fn two_dimensional<S: Sink + ?Sized>(
     reader: &mut Reader<'_>,
     reference: &Line,
@@ -385,16 +401,14 @@ fn two_dimensional<S: Sink + ?Sized>(
     coding.clear();
     let wide = i64::from(columns);
     // a0, before the first pixel at the start; whether a0's color is black;
-    // and the first change of the row above right of a0.
+    // and the cursor whose change is b1, the first right of a0 that turns
+    // to the color a0 isn't. With the sentinels, b1 and b2 are within the
+    // line.
     let mut a0: i64 = -1;
     let mut black = false;
-    let mut next = 0;
+    let mut bi = 0;
     loop {
         reader.step();
-        // b1's: the first right of a0 that turns to the color a0 isn't, a
-        // change to black at an even index. With the sentinels, b1 and b2
-        // are within the line.
-        let bi = next + ((next ^ usize::from(black)) & 1);
         if bi < above && reader.peek(8) == 0xff {
             let take = (reader.ones() as usize).min(above - bi);
             if !coding.copy(&b[bi..bi + take], most) {
@@ -403,7 +417,7 @@ fn two_dimensional<S: Sink + ?Sized>(
             reader.consume(take as u32);
             a0 = i64::from(b[bi + take - 1]);
             black ^= take % 2 == 1;
-            next = bi + take;
+            bi += take;
             continue;
         }
         // Whether the row ends here with a black run open at a0 painted no
@@ -422,9 +436,12 @@ fn two_dimensional<S: Sink + ?Sized>(
                             let a1 = i64::from(b[bi]) + i64::from(a1b1);
                             if a1 > a0 && a1 < wide {
                                 // Right of a0, so of the line's last.
-                                toggle(coding, a1 as u32, most)?;
+                                if !coding.push(a1 as u32, most) {
+                                    return Err(Full);
+                                }
                                 a0 = a1;
                                 black = !black;
+                                bi = if bi > 0 { bi - 1 } else { 1 };
                                 false
                             } else if a1 >= wide {
                                 // A black run open at a0 is painted to the width.
@@ -452,6 +469,7 @@ fn two_dimensional<S: Sink + ?Sized>(
                                 break;
                             }
                             a0 = i64::from(b2);
+                            bi += 2;
                             false
                         }
                         Mode::Horizontal => {
@@ -484,9 +502,9 @@ fn two_dimensional<S: Sink + ?Sized>(
             break;
         }
         // a0 is within the row, so a sentinel stops the cursor.
-        while i64::from(b[next]) <= a0 {
+        while i64::from(b[bi]) <= a0 {
             reader.step();
-            next += 1;
+            bi += 2;
         }
     }
     coding.close(columns);
@@ -524,7 +542,7 @@ fn horizontal<S: Sink + ?Sized>(
     }
     if black && a1 < wide {
         // The black run a0a1 painted, and closed.
-        toggle(coding, a1 as u32, most)?;
+        put(coding, a1 as u32, first, most)?;
     }
     let Run::Ran(second, second_len) = run(reader, black, columns, row, sink) else {
         return Ok(None);
@@ -535,12 +553,12 @@ fn horizontal<S: Sink + ?Sized>(
         note(sink, FaultKind::Overrun, row, bit);
     }
     if !black && a1 < wide {
-        toggle(coding, a1 as u32, most)?;
+        put(coding, a1 as u32, first, most)?;
     }
     if a2 < wide {
         // The black run a1a2 closed; or, after a black a0a1, a black run
         // opened at a2.
-        toggle(coding, a2 as u32, most)?;
+        put(coding, a2 as u32, second, most)?;
         Ok(Some(a2))
     } else {
         Ok(None)

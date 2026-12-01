@@ -633,7 +633,7 @@ mod tests {
     }
 
     /// The set of cases the decoder's offline test holds it to PDFium's own
-    /// answers on (`tests/pdfium`).
+    /// answers on (`tests/pdfium`), which a package doesn't hold.
     fn set() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/pdfium")
     }
@@ -688,9 +688,14 @@ mod tests {
     /// as an XObject is drawn; and the data with the oracle's tail after it,
     /// the decoder's own rows asked, as an inline image's end is found. Each
     /// the same rows and the same bits read; and the count of cases is the
-    /// set's.
+    /// set's. A package holds no set: there, it's left out, as the offline
+    /// test is.
     #[test]
     fn the_slow_reader_reads_every_recorded_case_as_the_decoder_does() {
+        if !set().exists() {
+            println!("no set: a package holds none");
+            return;
+        }
         let listed = fs::read_to_string(set().join("cases.tsv")).unwrap();
         let names: Vec<String> = (listed.lines())
             .filter(|line| !line.is_empty() && !line.starts_with('#'))
