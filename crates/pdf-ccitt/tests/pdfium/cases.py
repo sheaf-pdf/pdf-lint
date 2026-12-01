@@ -430,6 +430,12 @@ case("eob-g4-unpromised", parms(-1, eob=False), group4(PAGE))
 case("eob-g4-then-rows", parms(-1, eob=False), THEN)
 case("eob-g4-then-rows-promised", parms(-1), THEN)
 case("eob-g4-first", parms(-1), EOL * 2 + group4(PAGE[:5], False))
+# The end-of-facsimile block promised, each of its two codes with more
+# zeros before it than its own eleven, so that the bytes after the page's
+# rows are 0x00 and 0x80 alone, which PDFium's content parser reads as
+# white-space: the inline image's end is then where its decoder stopped,
+# and not the end of a word of the data after that.
+case("eofb-ws-g4", parms(-1), pack(group4(PAGE, False)) + bytes.fromhex("0000800080"))
 case("eob-1d-then-rows", parms(0),
      one_d(PAGE[1]) + one_d(PAGE[2]) + EOL * 6 + "".join(one_d(r) for r in PAGE[3:]))
 case("eob-1d-first", parms(0), EOL * 6 + "".join(one_d(r) for r in PAGE[1:5]))
@@ -451,6 +457,13 @@ F5 = group3(PAGE, eol=True, eob=False)
 F9 = group3(PAGE, 2, True, None, False)
 case("eol-after-last-1d", parms(0, rows=6, eol=True, eob=False), F5 + EOL)
 case("eol-after-last-2d", parms(2, rows=6, eol=True, eob=False), F9 + EOL + "1")
+# One code after the last row, with more zeros before it than its own
+# eleven, in bytes PDFium's content parser reads as white-space (as
+# eofb-ws-g4's), with codes promised and not: where the decoder stops after
+# the last row shows in the inline image's end.
+WS_EOL = bytes.fromhex("000080")
+case("eol-after-last-ws", parms(0, rows=6, eob=False), pack(F5) + WS_EOL)
+case("eol-after-last-ws-flagged", parms(0, rows=6, eol=True, eob=False), pack(F5) + WS_EOL)
 
 
 def repeated(n, k=0):
@@ -470,6 +483,9 @@ for n in (2, 3, 4, 5, 6, 7):
     case("eol%d-mid-flagged" % n, parms(0, rows=6, eol=True, eob=False), repeated(n))
 for n in (2, 3, 4, 5):
     case("eol%d-end" % n, parms(0, rows=6, eol=True), F5 + EOL * n)
+# The return to control after the last row, codes and the pattern promised,
+# its six codes in such bytes as eol-after-last-ws's.
+case("rtc-ws-flagged", parms(0, rows=6, eol=True), pack(F5) + WS_EOL + bytes.fromhex("0080") * 5)
 for n in (2, 3, 4, 5, 6):
     case("eol%d-mid-2d" % n, parms(2, rows=6, eol=True, eob=False), repeated(n, 2))
 # A code and a tag before each of the page's rows 1 to 5 and then row 0,
@@ -558,6 +574,13 @@ for row in PAGE:
     row_ends.append(len(bits) // 8)
 case("1d-cut-mid-row", parms(0, align=True, eob=False), ROW_ALIGNED[:row_ends[3] - 1])
 case("1d-cut-between-rows", parms(0, align=True, eob=False), ROW_ALIGNED[:row_ends[3]])
+# A code cut by the data's end, in two rows 20 wide: in the second row, V0
+# and the first two bits of VL1; and white 10 and the first bit of black 3.
+# Zeros past the end would complete each code.
+CUT_ROW = pixels("..####....####......")
+case("g4-cut-in-vertical", parms(-1, eob=False),
+     two_d(CUT_ROW, WHITE_ROW) + VERTICAL[0] + VERTICAL[-1][:2], W, 2)
+case("1d-cut-in-run", parms(0, eob=False), one_d(CUT_ROW) + run(10, 0) + run(3, 1)[:1], W, 2)
 case("g4-zeros", G4, bytes(16))
 case("g4-ones", G4, b"\xff" * 16)
 case("g4-empty", G4, b"")
@@ -591,10 +614,15 @@ case("columns-narrower-a-byte", parms(0, columns=16, eob=False), group3(columns(
 case("columns-wider", parms(0, columns=24, eob=False), group3(columns(PAGE, 24), eob=False))
 case("columns-wider-a-byte", parms(0, columns=28, eob=False), group3(columns(PAGE, 28), eob=False))
 case("columns-negative", parms(0, columns=-20, eob=False), group3(PAGE, eob=False))
+# /Columns 2^32, past 32 bits.
+case("columns-u32-max-plus-1", parms(0, columns=2 ** 32, eob=False), group3(PAGE, eob=False))
 case("rows-0", parms(-1, rows=0), group4(PAGE))
 case("rows-fewer", parms(-1, rows=3), group4(PAGE))
 case("rows-more", parms(-1, rows=9), group4(PAGE))
 case("rows-negative", parms(-1, rows=-6), group4(PAGE))
+# /Rows 2^31, below 0 in 32 bits, and /Rows past 65,535.
+case("rows-i32-max-plus-1", parms(-1, rows=2 ** 31), group4(PAGE))
+case("rows-past-65535", parms(-1, rows=70000), group4(PAGE))
 case("data-more-rows", parms(-1, eob=False), group4(PAGE, False), W, 4)
 case("data-fewer-rows", parms(-1, eob=False), group4(PAGE[:4], False))
 case("data-fewer-rows-eob", parms(-1), group4(PAGE[:4]))

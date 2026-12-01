@@ -18,9 +18,17 @@
 //! as many where no end-of-block pattern is promised, which PDFium never
 //! reads. Each case is in one of three classes, each held:
 //! - clean and agreeing: in neither file;
-//! - clean and read otherwise than PDFium: in `differ.tsv`, with why;
-//! - not clean: in `unmatched.tsv`, with what the strict reading makes of
-//!   it, word for word, so that the list changes only knowingly.
+//! - clean and read otherwise than PDFium: in `differ.tsv`, with why, and
+//!   in `readings.tsv`, with the rows the strict reading gives, its end and
+//!   the bytes it read;
+//! - not clean: in `readings.tsv`, with what the strict reading makes of
+//!   it.
+//!
+//! A line of `readings.tsv` is compared whole with what the test writes of
+//! the case, so that the list changes only knowingly. A line of either
+//! file names, after the case, the reading it is of: `iso`, the strict
+//! reading, or `pdfium`, a reading as PDFium's, which the crate doesn't
+//! make, so that no line may have it yet; any other word fails.
 //!
 //! A case named `clean-...` is data the crate's encoder writes too: each
 //! is clean and agrees, and the encoder writes its bytes from the rows
@@ -70,18 +78,65 @@ fn rows(path: &Path) -> Vec<Vec<String>> {
         .collect()
 }
 
-/// A file's lines that aren't comments as name and the rest; a name
-/// listed twice, or a line with nothing after its name, is said in `wrong`.
-fn listed(path: &Path, wrong: &mut Vec<String>) -> BTreeMap<String, String> {
+/// The word a list names the strict reading by.
+const ISO: &str = "iso";
+
+/// The word a list names a reading as PDFium's by, which the crate doesn't
+/// make: no test holds a line of it.
+const PDFIUM: &str = "pdfium";
+
+/// A list's lines under each reading, by the case's name: what each says
+/// of the case.
+struct Listed {
+    file: String,
+    iso: BTreeMap<String, String>,
+    pdfium: BTreeMap<String, String>,
+}
+
+impl Listed {
+    /// Whether the case has a line under either reading.
+    fn names(&self, name: &str) -> bool {
+        self.iso.contains_key(name) || self.pdfium.contains_key(name)
+    }
+}
+
+/// A file's lines that aren't comments, each a case's name, the reading
+/// it is of and what it says of it. A line with nothing after its name, of
+/// a reading that is neither [`ISO`] nor [`PDFIUM`], or with nothing after
+/// its reading, and a name listed twice under one reading, are said in
+/// `wrong`.
+fn listed(path: &Path, wrong: &mut Vec<String>) -> Listed {
     let file = path.file_name().unwrap().to_string_lossy().into_owned();
-    let mut lines = BTreeMap::new();
+    let mut lines = Listed {
+        file: file.clone(),
+        iso: BTreeMap::new(),
+        pdfium: BTreeMap::new(),
+    };
     for row in rows(path) {
-        let rest = row.get(1).cloned().unwrap_or_default();
+        let name = &row[0];
+        let reading = row.get(1).map_or("", String::as_str);
+        let rest = row.get(2..).map(|rest| rest.join("\t")).unwrap_or_default();
+        let under = match reading {
+            "" => {
+                wrong.push(format!("{name}: in {file} with nothing after its name"));
+                continue;
+            }
+            ISO => &mut lines.iso,
+            PDFIUM => &mut lines.pdfium,
+            other => {
+                wrong.push(format!(
+                    "{name}: in {file} under {other:?}, which is neither {ISO} nor {PDFIUM}"
+                ));
+                continue;
+            }
+        };
         if rest.trim().is_empty() {
-            wrong.push(format!("{}: in {file} with nothing after its name", row[0]));
+            wrong.push(format!(
+                "{name}: in {file} under {reading} with nothing after it"
+            ));
         }
-        if lines.insert(row[0].clone(), rest).is_some() {
-            wrong.push(format!("{}: twice in {file}", row[0]));
+        if under.insert(name.clone(), rest).is_some() {
+            wrong.push(format!("{name}: twice under {reading} in {file}"));
         }
     }
     lines
@@ -271,20 +326,27 @@ impl Reading {
         }
     }
 
-    /// What the reading makes of the case, as `unmatched.tsv` says it:
-    /// `refused` and the refusal; or the rows given, the decode's end by
-    /// its name, and each fault and its row in the order given, where any
-    /// came.
-    fn outcome(&self) -> String {
+    /// What the reading makes of the case, as `readings.tsv` says it:
+    /// `refused` and the refusal; or the rows given and the decode's end
+    /// by its name, then, where the reading is clean, the bytes read and
+    /// the rows as [`shown`] writes them, and else each fault and its row
+    /// in the order given, where any came.
+    fn outcome(&self, case: &Case) -> String {
         match self {
             Reading::Refused(refused) => refused.clone(),
             Reading::Read {
-                decoded, faults, ..
+                params,
+                pixels,
+                decoded,
+                faults,
             } => {
                 let end = format!("{:?}", decoded.end);
                 let end = end.split('(').next().unwrap();
                 let mut out = format!("{} rows; end {end}", decoded.rows);
-                if !faults.is_empty() {
+                if self.is_clean() {
+                    let rows = shown(params, pixels, case.inverted);
+                    write!(out, "; read {}; {rows}", decoded.read).unwrap();
+                } else if !faults.is_empty() {
                     let faults: Vec<String> = (faults.iter())
                         .map(|f| format!("{:?} in row {}", f.kind, f.row))
                         .collect();
@@ -343,7 +405,7 @@ fn the_strict_reading_is_held_to_pdfiums_where_it_is_clean() {
     let recorded = recorded();
     let mut wrong = Vec::new();
     let differ = listed(&set().join("differ.tsv"), &mut wrong);
-    let unmatched = listed(&set().join("unmatched.tsv"), &mut wrong);
+    let readings = listed(&set().join("readings.tsv"), &mut wrong);
     let cases = cases();
     for case in &cases {
         let name = &case.name;
@@ -357,56 +419,68 @@ fn the_strict_reading_is_held_to_pdfiums_where_it_is_clean() {
             ));
         }
         let reading = Reading::of(case);
-        let in_differ = differ.contains_key(name);
-        match (&reading, unmatched.get(name)) {
-            (
-                Reading::Read {
-                    params,
-                    pixels,
-                    decoded,
-                    ..
-                },
-                listed,
-            ) if reading.is_clean() => {
-                if listed.is_some() {
-                    wrong.push(format!("{name}: clean, but in unmatched.tsv"));
-                }
+        let outcome = reading.outcome(case);
+        let in_differ = differ.iso.contains_key(name);
+        let listed = readings.iso.get(name);
+        let line = format!("{name}\t{ISO}\t{outcome}");
+        match &reading {
+            Reading::Read {
+                params,
+                pixels,
+                decoded,
+                ..
+            } if reading.is_clean() => {
                 let parts = parts_from(case, params, pixels, decoded.read, answer);
                 match (parts.is_empty(), in_differ) {
-                    (true, false) | (false, true) => {}
+                    (true, false) => {
+                        if listed.is_some() {
+                            wrong.push(format!(
+                                "{name}: read as PDFium reads it, but in readings.tsv"
+                            ));
+                        }
+                    }
                     (true, true) => {
                         wrong.push(format!("{name}: read as PDFium reads it, but in differ.tsv"))
                     }
                     (false, false) => wrong.push(format!(
-                        "{name}: read otherwise than PDFium, in {}: PDFium {answer}; here {}, {} bytes read",
+                        "{name}: read otherwise than PDFium, in {}: PDFium {answer}; here {}, {} bytes read; in readings.tsv it is\n{line}",
                         parts.join(", "),
                         shown(params, pixels, case.inverted),
                         decoded.read
                     )),
+                    (false, true) => {
+                        if listed != Some(&outcome) {
+                            wrong.push(format!(
+                                "{name}: clean and read otherwise than PDFium, and readings.tsv has {listed:?} where the strict reading is\n{line}"
+                            ));
+                        }
+                    }
                 }
             }
-            (_, listed) => {
-                let outcome = reading.outcome();
+            _ => {
                 if in_differ {
                     wrong.push(format!("{name}: not clean, but in differ.tsv"));
                 }
                 if listed != Some(&outcome) {
                     wrong.push(format!(
-                        "{name}: not clean, and unmatched.tsv has {listed:?} where the strict reading is\n{name}\t{outcome}"
+                        "{name}: not clean, and readings.tsv has {listed:?} where the strict reading is\n{line}"
                     ));
                 }
             }
         }
     }
-    for (file, names) in [("differ.tsv", &differ), ("unmatched.tsv", &unmatched)] {
-        for name in names.keys() {
+    for list in [&differ, &readings] {
+        for name in list.iso.keys().chain(list.pdfium.keys()) {
             if !cases.iter().any(|c| &c.name == name) {
-                wrong.push(format!("{name}: in {file} but no case"));
+                wrong.push(format!("{name}: in {} but no case", list.file));
             }
         }
-    }
-    for name in differ.keys().filter(|name| unmatched.contains_key(*name)) {
-        wrong.push(format!("{name}: in differ.tsv and unmatched.tsv"));
+        for name in list.pdfium.keys() {
+            wrong.push(format!(
+                "{name}: under {PDFIUM} in {}, a reading the crate doesn't make",
+                list.file
+            ));
+        }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
@@ -415,7 +489,7 @@ fn the_strict_reading_is_held_to_pdfiums_where_it_is_clean() {
 fn the_encoder_writes_the_clean_cases() {
     let mut wrong = Vec::new();
     let differ = listed(&set().join("differ.tsv"), &mut wrong);
-    let unmatched = listed(&set().join("unmatched.tsv"), &mut wrong);
+    let readings = listed(&set().join("readings.tsv"), &mut wrong);
     let cases = cases();
     let clean: Vec<&Case> = cases
         .iter()
@@ -424,14 +498,14 @@ fn the_encoder_writes_the_clean_cases() {
     assert_eq!(clean.len(), CLEAN, "the cases named clean-...");
     for case in clean {
         let name = &case.name;
-        if differ.contains_key(name) || unmatched.contains_key(name) {
+        if differ.names(name) || readings.names(name) {
             wrong.push(format!(
-                "{name}: a clean case in differ.tsv or unmatched.tsv"
+                "{name}: a clean case in differ.tsv or readings.tsv"
             ));
         }
         let reading = Reading::of(case);
         if !reading.is_clean() {
-            wrong.push(format!("{name}: not clean: {}", reading.outcome()));
+            wrong.push(format!("{name}: not clean: {}", reading.outcome(case)));
         }
         let Reading::Read { params, pixels, .. } = reading else {
             continue;

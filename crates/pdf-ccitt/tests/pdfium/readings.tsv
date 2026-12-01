@@ -1,0 +1,108 @@
+# name	the reading: iso or pdfium	what the reading makes of a case it doesn't read clean and as PDFium does: refused, or the rows given and why it ended, then the bytes read and the rows where it's clean, and each fault and its row where it isn't
+align-1d-pad-first-eol	iso	6 rows; end Rows; read 23; 20x6 r300000 r000700 r383000 r00e0c0 rf00f80 rfffff0
+align-1d-code-end	iso	6 rows; end Rows; read 24; 20x6 r300000 r000700 r383000 r00e0c0 rf00f80 rfffff0
+align-1d-pad-after	iso	0 rows; end Fault; Overrun in row 0
+align-1d-pad-after-eol	iso	0 rows; end Fault; Overrun in row 0
+align-2d-pad-first-eol	iso	6 rows; end Rows; read 26; 20x6 r300000 r000700 r383000 r00e0c0 rf00f80 rfffff0
+align-2d-code-end	iso	6 rows; end Rows; read 26; 20x6 r300000 r000700 r383000 r00e0c0 rf00f80 rfffff0
+align-2d-pad-after	iso	0 rows; end Fault; Overrun in row 0
+align-2d-pad-after-eol	iso	0 rows; end Fault; Overrun in row 0
+align-1d-code-after	iso	1 rows; end Fault; Overrun in row 1
+align-1d-pad-after-rows-eol	iso	3 rows; end Fault; Overrun in row 3
+eob-g4-unpromised	iso	6 rows; end EndOfBlock; StrayEndOfBlock in row 6
+eob-g4-then-rows	iso	3 rows; end EndOfBlock; StrayEndOfBlock in row 3
+eob-g4-then-rows-promised	iso	3 rows; end EndOfBlock; read 8; 20x3 r383000 r1c3800 r000000
+eob-g4-first	iso	0 rows; end EndOfBlock; read 3; 20x0
+eob-1d-then-rows	iso	2 rows; end EndOfBlock; read 14; 20x2 r383000 r1c3800
+eob-1d-first	iso	0 rows; end EndOfBlock; read 9; 20x0
+eob-1d-eol-then-rows	iso	2 rows; end EndOfBlock; read 17; 20x2 r383000 r1c3800
+eob-1d-eol-then-bare-rows	iso	2 rows; end EndOfBlock; read 17; 20x2 r383000 r1c3800
+eob-2d-then-rows	iso	2 rows; end EndOfBlock; read 17; 20x2 r383000 r1c3800
+eol-after-last-ws	iso	6 rows; end Rows; read 26; 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0
+eol2-mid	iso	6 rows; end Rows; RepeatedEndOfLine { codes: 2 } in row 2
+eol3-mid	iso	6 rows; end Rows; RepeatedEndOfLine { codes: 3 } in row 2
+eol4-mid	iso	6 rows; end Rows; RepeatedEndOfLine { codes: 4 } in row 2
+eol5-mid	iso	6 rows; end Rows; RepeatedEndOfLine { codes: 5 } in row 2
+eol6-mid	iso	2 rows; end EndOfBlock; StrayEndOfBlock in row 2, MissingRows in row 2
+eol7-mid	iso	2 rows; end EndOfBlock; StrayEndOfBlock in row 2, MissingRows in row 2
+eol2-mid-flagged	iso	6 rows; end Rows; RepeatedEndOfLine { codes: 2 } in row 2
+eol3-mid-flagged	iso	6 rows; end Rows; RepeatedEndOfLine { codes: 3 } in row 2
+eol4-mid-flagged	iso	6 rows; end Rows; RepeatedEndOfLine { codes: 4 } in row 2
+eol5-mid-flagged	iso	6 rows; end Rows; RepeatedEndOfLine { codes: 5 } in row 2
+eol6-mid-flagged	iso	2 rows; end EndOfBlock; StrayEndOfBlock in row 2, MissingRows in row 2
+eol7-mid-flagged	iso	2 rows; end EndOfBlock; StrayEndOfBlock in row 2, MissingRows in row 2
+eol2-end	iso	6 rows; end Rows; RepeatedEndOfLine { codes: 2 } in row 6, NoEndOfBlock in row 6
+eol3-end	iso	6 rows; end Rows; RepeatedEndOfLine { codes: 3 } in row 6, NoEndOfBlock in row 6
+eol4-end	iso	6 rows; end Rows; RepeatedEndOfLine { codes: 4 } in row 6, NoEndOfBlock in row 6
+eol5-end	iso	6 rows; end Rows; RepeatedEndOfLine { codes: 5 } in row 6, NoEndOfBlock in row 6
+eol2-mid-2d	iso	6 rows; end Rows; RepeatedEndOfLine { codes: 2 } in row 2
+eol3-mid-2d	iso	6 rows; end Rows; RepeatedEndOfLine { codes: 3 } in row 2
+eol4-mid-2d	iso	6 rows; end Rows; RepeatedEndOfLine { codes: 4 } in row 2
+eol5-mid-2d	iso	6 rows; end Rows; RepeatedEndOfLine { codes: 5 } in row 2
+eol6-mid-2d	iso	2 rows; end EndOfBlock; StrayEndOfBlock in row 2, MissingRows in row 2
+first-row-tag-0	iso	6 rows; end Rows; FirstRow in row 0
+eol-promised-absent-1d	iso	6 rows; end Rows; NoEndOfLine in row 1, NoEndOfLine in row 2, NoEndOfLine in row 3, NoEndOfLine in row 4, NoEndOfLine in row 5
+eol-promised-absent-2d	iso	6 rows; end Rows; NoEndOfLine in row 1, NoEndOfLine in row 2, NoEndOfLine in row 3, NoEndOfLine in row 4, NoEndOfLine in row 5
+flagged-no-codes-rtc	iso	6 rows; end EndOfBlock; NoEndOfLine in row 1, NoEndOfLine in row 2, NoEndOfLine in row 3, NoEndOfLine in row 4, NoEndOfLine in row 5
+flagged-no-codes-rtc-damaged-1	iso	6 rows; end EndOfBlock; NoEndOfLine in row 1, NoEndOfLine in row 2, NoEndOfLine in row 3, NoEndOfLine in row 4, NoEndOfLine in row 5
+damaged-code-0	iso	2 rows; end Fault; Code in row 2
+damaged-short-0	iso	2 rows; end Fault; ShortRow in row 2
+damaged-long-0	iso	2 rows; end Fault; Overrun in row 2
+damaged-code-1	iso	6 rows; end Rows; Code in row 2, Replaced in row 2
+damaged-short-1	iso	6 rows; end Rows; ShortRow in row 2, Replaced in row 2
+damaged-long-1	iso	6 rows; end Rows; Overrun in row 2, Replaced in row 2
+damaged-code-100	iso	6 rows; end Rows; Code in row 2, Replaced in row 2
+damaged-short-100	iso	6 rows; end Rows; ShortRow in row 2, Replaced in row 2
+damaged-long-100	iso	6 rows; end Rows; Overrun in row 2, Replaced in row 2
+g4-short-row	iso	2 rows; end Fault; ShortRow in row 2
+g4-extension-111	iso	2 rows; end Fault; Uncompressed in row 2
+g4-extension-000	iso	2 rows; end Fault; Extension in row 2
+g4-bad-run-white	iso	2 rows; end Fault; Code in row 2
+g4-bad-run-black	iso	2 rows; end Fault; Code in row 2
+g4-long-run	iso	2 rows; end Fault; Overrun in row 2
+g4-long-pair	iso	2 rows; end Fault; Overrun in row 2
+g4-vertical-past	iso	2 rows; end Fault; Overrun in row 2
+g4-vertical-equal	iso	2 rows; end Fault; ZeroRun in row 2, ZeroRun in row 2, Overrun in row 2
+g4-vertical-back	iso	2 rows; end Fault; Backwards in row 2
+g4-pass-no-b2	iso	6 rows; end Data; Pass in row 2
+g4-zero-run	iso	6 rows; end Data; ZeroRun in row 2
+1d-zero-run	iso	6 rows; end Rows; ZeroRun in row 2
+g4-cut-mid-row	iso	2 rows; end Fault; Truncated in row 2
+g4-cut-mid-row-black	iso	2 rows; end Fault; Truncated in row 2
+1d-cut-mid-row	iso	3 rows; end Fault; Truncated in row 3
+1d-cut-between-rows	iso	4 rows; end Data; read 9; 20x4 r000000 r383000 r1c3800 rf00f80
+g4-cut-in-vertical	iso	1 rows; end Fault; Truncated in row 1
+1d-cut-in-run	iso	1 rows; end Fault; Truncated in row 1
+g4-zeros	iso	0 rows; end Fault; Truncated in row 0
+g4-ones	iso	128 rows; end Data; read 16; 20x128 r000000*128
+g4-empty	iso	0 rows; end Data; read 0; 20x0
+1d-zeros	iso	0 rows; end Fault; Truncated in row 0
+1d-ones	iso	0 rows; end Fault; Overrun in row 0
+1d-empty	iso	0 rows; end Data; read 0; 20x0
+2d-cut-mid-row	iso	2 rows; end Fault; Truncated in row 2
+k-minus-1	iso	3 rows; end Fault; NoEndOfLine in row 1, Pass in row 1, Pass in row 2, NoEndOfLine in row 3, Overrun in row 3
+k-0	iso	0 rows; end Fault; ShortRow in row 0
+k-i32-max-plus-1	iso	6 rows; end Rows; read 24; 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0
+k-u32-max	iso	6 rows; end Rows; read 24; 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0
+k-u32-max-plus-1	iso	6 rows; end Rows; read 24; 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0
+k-u32-max-plus-2	iso	6 rows; end Rows; read 24; 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0
+k-i32-min-minus-1	iso	3 rows; end Fault; NoEndOfLine in row 1, Pass in row 1, Pass in row 2, NoEndOfLine in row 3, Overrun in row 3
+columns-absent	iso	0 rows; end Fault; Truncated in row 0
+columns-0	iso	refused Columns
+columns-narrower	iso	6 rows; end Data; read 12; 17x6 r000000 r383000 r1c3800 rf00f80*2 rffff80
+columns-narrower-a-byte	iso	6 rows; end Data; read 12; 16x6 r0000 r3830 r1c38 rf00f*2 rffff
+columns-wider	iso	6 rows; end Data; read 21; 24x6 r000009 r383009 r1c3809 rf00f89*2 rfffff9
+columns-wider-a-byte	iso	6 rows; end Data; read 34; 28x6 r00000950 r38300950 r1c380950 rf00f8950*2 rfffff950
+columns-negative	iso	refused Columns
+columns-u32-max-plus-1	iso	0 rows; end Cap
+rows-fewer	iso	3 rows; end Rows; DataAfterRows in row 3
+rows-more	iso	6 rows; end EndOfBlock; MissingRows in row 6
+rows-negative	iso	6 rows; end EndOfBlock; read 13; 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0
+rows-i32-max-plus-1	iso	6 rows; end EndOfBlock; MissingRows in row 6
+rows-past-65535	iso	6 rows; end EndOfBlock; MissingRows in row 6
+data-more-rows	iso	6 rows; end Data; read 10; 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0
+data-fewer-rows	iso	4 rows; end Data; read 8; 20x4 r000000 r383000 r1c3800 rf00f80
+data-fewer-rows-eob	iso	4 rows; end EndOfBlock; read 11; 20x4 r000000 r383000 r1c3800 rf00f80
+inline-g4-cut	iso	1 rows; end Fault; Truncated in row 1
+inline-g4-damaged	iso	1 rows; end Fault; Code in row 1
+unread-open-string	iso	6 rows; end Rows; read 10; 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0
