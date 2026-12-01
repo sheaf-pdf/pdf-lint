@@ -1253,15 +1253,16 @@ pub fn embed(data: &[u8]) -> Result<usize, crate::embed::Error> {
 /// The font `written`, `program` written whole, is with its `/FontFile2` the program as
 /// it's given, read: none where it's face `index` of a collection, or its `loca`'s
 /// format is one read-fonts, and so this crate's reader, reads otherwise than the
-/// subsetter and FreeType (any but 0 or 1), as then it's the cut that's read as they
-/// read it.
+/// subsetter and FreeType (any but 0 or 1), or a composite of it has a component
+/// flagged for a 24-bit glyph ([`wide_component`]), as then it's the cut that's read as
+/// they read it.
 #[cfg(all(feature = "embed", feature = "programs"))]
 fn given(program: &crate::embed::Program, index: u32, written: &[Object]) -> Option<Font> {
     use skrifa::raw::{FontRef, TableProvider};
 
     let font = FontRef::new(&program.data).ok()?;
     let format = font.head().ok()?.index_to_loc_format();
-    if index != 0 || !matches!(format, 0 | 1) {
+    if index != 0 || !matches!(format, 0 | 1) || wide_component(&font) {
         return None;
     }
     let mut objects = written.to_vec();
@@ -1273,6 +1274,32 @@ fn given(program: &crate::embed::Program, index: u32, written: &[Object]) -> Opt
     let mut budget = EMBEDDED_BUDGET;
     let read = Font::read(Map(&objects), dict, &Limits::DEFAULT, &mut budget, &mut ());
     read.ok()
+}
+
+/// Whether a composite glyph of `font` has a component flagged for a 24-bit glyph: bit
+/// 13 of its flags, reserved until ISO/IEC 14496-22:2026 (5.2.8) gave it that meaning.
+/// read-fonts, and so this crate's reader, then takes three bytes for the component's
+/// glyph, where the subsetter takes two whatever the bit, and FreeType two in a `glyf`
+/// table (three in a `GLYF` table alone): the components after it are read from
+/// another byte, and a composite the subsetter cuts where its own reading ends can be
+/// one component short as read-fonts reads the cut. The first such component is found
+/// by either reading, the bytes before it being read alike.
+#[cfg(all(feature = "embed", feature = "programs"))]
+fn wide_component(font: &skrifa::raw::FontRef<'_>) -> bool {
+    use skrifa::GlyphId;
+    use skrifa::raw::TableProvider;
+    use skrifa::raw::tables::glyf::{CompositeGlyphFlags, Glyph};
+
+    let Some((loca, glyf)) = font.loca(None).ok().zip(font.glyf().ok()) else {
+        return false;
+    };
+    let count = font.maxp().map_or(0, |maxp| maxp.num_glyphs());
+    (0..u32::from(count)).any(|gid| match loca.get_glyf(GlyphId::new(gid), &glyf) {
+        Ok(Some(Glyph::Composite(composite))) => composite
+            .component_glyphs_and_flags()
+            .any(|(_, flags)| flags.contains(CompositeGlyphFlags::GID_IS_24_BIT)),
+        _ => false,
+    })
 }
 
 /// The characters `program`'s `cmap`, face `index`'s, maps first: at most [`MAPPINGS`].
@@ -1949,6 +1976,20 @@ mod tests {
                 seeds.push(("sample", spliced(&tag, &table, 2), Ok(9)));
             }
         }
+
+        // The fixture's glyph 2 a composite whose first component is flagged for a
+        // 24-bit glyph: glyph 0 scaled to nothing, then glyph 0 as it is, as the
+        // subsetter and FreeType read it, two bytes a glyph, in 26 bytes, which the cut
+        // keeps. read-fonts takes three for the first's glyph and so the second from a
+        // byte on, a component placed by matching points, whose last byte the cut hasn't:
+        // the program given draws two components read so, and the cut one. The words:
+        // a composite, its box unused; bit 13, more to come, a scale, words, x and y,
+        // of glyph 0; and the last, x and y in bytes, of glyph 0, then padding.
+        let mut glyf = fixture_table(b"glyf");
+        let wide: [u16; 15] = [0xFFFF, 0, 0, 0, 0, 0x202B, 0, 0, 0, 0, 0x0002, 0, 0, 0, 0];
+        glyf.splice(68..98, wide.iter().flat_map(|word| word.to_be_bytes()));
+        glyf[98..108].fill(0);
+        seeds.push(("wide-component", spliced(b"glyf", &glyf, 2), Ok(9)));
         seeds
     }
 
