@@ -131,7 +131,7 @@ fn rows_that_change_at_every_pixel_take_64_bytes_for_each_of_theirs() {
 /// after another, each on a byte, each after an end-of-line code, and each
 /// after a code that ends on a byte; in the mixed coding the last two; each
 /// without the return to control and with it.
-fn group3_framings(columns: u32) -> Vec<Params> {
+fn group3_written(columns: u32) -> Vec<Params> {
     let mut all = Vec::new();
     for coding in [Coding::Group3, Coding::Group3Mixed { k: 4 }] {
         for (codes, align) in [
@@ -163,7 +163,7 @@ fn group3_framings(columns: u32) -> Vec<Params> {
 #[test]
 fn nothing_is_allocated_after_the_encoder_is_made_in_group_3() {
     let pixels = page();
-    for params in group3_framings(2550) {
+    for params in group3_written(2550) {
         let mut out = Vec::with_capacity(1 << 20);
         let mut encoder = Encoder::new(&params).unwrap();
         let info = measure(|| {

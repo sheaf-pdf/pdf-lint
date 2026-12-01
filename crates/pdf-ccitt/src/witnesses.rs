@@ -23,6 +23,7 @@ use std::vec::Vec;
 
 use crate::bits::Writer;
 use crate::codes::{self, Code, Mode};
+use crate::encoder::group3::tests::every_framing;
 use crate::encoder::two_dimensional;
 use crate::fuzz::{Frame, OnByte, Outside, RowCoding, group3_framed};
 use crate::line::Line;
@@ -726,34 +727,16 @@ fn an_outside_decoders_rows_painted_are_the_decoders_on_every_page() {
 
 /// The twelve framings the encoder writes in Group 3, `columns` wide, a 1
 /// bit black, the mixed coding's by a cadence of `k`, each with its
-/// number: in the one-dimensional coding (1 to 8) rows one after another,
-/// each on a byte, each after an end-of-line code, and each after a code
-/// that ends on a byte; in the mixed coding (9 to 12) the last two; each
-/// without the return to control, then with it.
+/// number, as the encoder's own tests table them: in the one-dimensional
+/// coding (1 to 8) rows one after another, each on a byte, each after an
+/// end-of-line code, and each after a code that ends on a byte; in the
+/// mixed coding (9 to 12) the last two; each without the return to
+/// control, then with it.
 fn group3_written(columns: u32, k: u32) -> Vec<(u8, Params)> {
-    let forms = [
-        (false, Align::Unaligned),
-        (false, Align::RowStart),
-        (true, Align::Unaligned),
-        (true, Align::EndOfLine),
-    ];
-    let mut all = Vec::new();
-    for coding in [Coding::Group3, Coding::Group3Mixed { k }] {
-        let mixed = coding != Coding::Group3;
-        for (codes, align) in forms {
-            if mixed && !codes {
-                continue;
-            }
-            for end_of_block in [false, true] {
-                let params = (Params::new(coding, columns, Polarity::BlackIs1))
-                    .with_end_of_line(codes)
-                    .with_align(align)
-                    .with_end_of_block(end_of_block);
-                all.push((all.len() as u8 + 1, params));
-            }
-        }
-    }
-    all
+    (every_framing(columns, Polarity::BlackIs1, k).into_iter())
+        .zip(1..)
+        .map(|(params, n)| (n, params))
+        .collect()
 }
 
 /// On a page of each kind, coded by the encoder in each Group 3 framing it

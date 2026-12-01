@@ -151,7 +151,7 @@ impl Encoder {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     extern crate std;
 
     use std::collections::BTreeSet;
@@ -234,8 +234,9 @@ mod tests {
     }
 
     /// The parameters of the twelve framings, `columns` wide, of
-    /// `polarity`, the mixed coding's at `k`.
-    fn every_framing(columns: u32, polarity: Polarity, k: u32) -> Vec<Params> {
+    /// `polarity`, the mixed coding's at `k`, in the table's order. The
+    /// witnesses' tests take the table from here.
+    pub(crate) fn every_framing(columns: u32, polarity: Polarity, k: u32) -> Vec<Params> {
         (twelve(columns, polarity, k).into_iter())
             .map(|framed| framed.params)
             .collect()
