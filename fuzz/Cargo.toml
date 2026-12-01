@@ -1,10 +1,10 @@
 # The fuzz targets, in cargo-fuzz's layout, outside the workspace: they
 # build on nightly with libFuzzer. Locally, `just fuzz tokenize`,
 # `just fuzz filters`, `just fuzz crypt`, `just fuzz ccitt`, `just fuzz group3`,
-# `just fuzz objects`, `just fuzz structure`, `just fuzz write`,
-# `just fuzz content`, `just fuzz semantics`, `just fuzz color`,
-# `just fuzz images`, `just fuzz fonts`, `just fuzz embed`, `just fuzz gfx`,
-# `just fuzz annots`, `just fuzz forms`, `just fuzz raster`,
+# `just fuzz ccitt_pdfium`, `just fuzz objects`, `just fuzz structure`,
+# `just fuzz write`, `just fuzz content`, `just fuzz semantics`,
+# `just fuzz color`, `just fuzz images`, `just fuzz fonts`, `just fuzz embed`,
+# `just fuzz gfx`, `just fuzz annots`, `just fuzz forms`, `just fuzz raster`,
 # `just fuzz linearize`, `just fuzz pdfs`, `just fuzz arlington` or
 # `just fuzz check`, or:
 #
@@ -62,7 +62,15 @@
 # them, with the bits past the width flipped, twice, and complemented under
 # the other polarity, which a stable unit test
 # (`random_group_3_rows_keep_every_promise_of_the_encoder`) runs with
-# hayro-ccitt too;
+# hayro-ccitt too; `ccitt_pdfium` calls `pdf_ccitt::fuzz::pdfium`, the
+# decoder under PDFium's reading, in each coding, on any bytes, code words
+# or framed rows under any parameters it takes and any caps, every call held
+# to one answer and to what the reading promises (its work too), bytes
+# appended where it read short of the data's end changing nothing, and its
+# rows and how far it read held to a slow reader of that reading, written
+# apart; parameters it refuses refused; and the encoder's blocks in Group 4
+# and each Group 3 framing read back as their pixels, which a stable unit
+# test (`random_inputs_keep_every_promise_of_pdfiums_reading`) runs;
 # `objects`
 # calls `pdf_objects::fuzz::parse`, the parser by ISO 32000-2's rules and
 # PDFium's and the two side by side, the walk of what it read's references
@@ -347,6 +355,13 @@ bench = false
 [[bin]]
 name = "group3"
 path = "fuzz_targets/group3.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ccitt_pdfium"
+path = "fuzz_targets/ccitt_pdfium.rs"
 test = false
 doc = false
 bench = false

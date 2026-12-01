@@ -503,6 +503,8 @@ mod pages;
 mod params;
 #[cfg(any(test, fuzzing))]
 mod reference;
+#[cfg(any(test, fuzzing))]
+mod slow;
 pub(crate) mod tables;
 #[cfg(test)]
 mod witnesses;

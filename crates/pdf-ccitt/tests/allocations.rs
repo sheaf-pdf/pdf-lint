@@ -9,7 +9,8 @@
 //! Group 3's two codings, damaged rows replaced among them, but a third
 //! line made once where damaged rows are tolerated and rows are read
 //! ahead; it holds no more than its working cap allows, and grows a
-//! caller's buffer to no more than the output cap.
+//! caller's buffer to no more than the output cap. Under PDFium's reading
+//! too it allocates nothing a row, on sound data and damaged.
 //!
 //! A test binary of its own, since the counter it uses is the process's
 //! global allocator, which counts a `Vec`'s growth as a block allocated
@@ -17,8 +18,8 @@
 
 use allocation_counter::measure;
 use pdf_ccitt::{
-    Align, Cap, Coding, Decoder, Encoder, End, Limits, Options, Params, Polarity, decode_into,
-    encode, scan,
+    Align, Cap, Coding, Decoder, Encoder, End, Limits, Options, Params, Polarity, Reading,
+    decode_into, encode, scan,
 };
 
 /// Bytes of no pattern, from `seed`.
@@ -757,6 +758,72 @@ fn rows_read_ahead_take_a_third_line_made_once() {
                 (96, End::EndOfBlock, 0),
                 "{mixed} {count}"
             );
+        }
+    }
+}
+
+/// Under PDFium's reading, [`page`] coded by the encoder in Group 4 and in
+/// each framing it writes in Group 3, and the Group 3 blocks with damaged
+/// rows, which the reading reads through as it reads any row: decoded a
+/// row at a time by a `Decoder` already made, each row appended to a buffer
+/// with room for them all, each allocates nothing, the page's blocks giving
+/// back its rows at the rows stated; so does counting their rows; and
+/// `decode_into` and `scan` allocate the decoder's two lines alone, each
+/// under 16 KiB, freed by their end.
+#[test]
+fn nothing_is_allocated_a_row_under_pdfiums_reading() {
+    let pixels = page();
+    let options = Options::DEFAULT.with_reading(Reading::Pdfium);
+    let mut blocks = Vec::new();
+    let group4 = Params::group4(2550, Polarity::BlackIs1);
+    for params in std::iter::once(group4).chain(group3_written(2550)) {
+        let mut coded = Vec::new();
+        let written = encode(&pixels, &params, &mut coded).unwrap();
+        blocks.push((coded, written, Some(decoded_page())));
+    }
+    for mixed in [false, true] {
+        let (coded, params, _) = damaged_block(mixed);
+        blocks.push((coded, params, None));
+    }
+    for (coded, params, page) in blocks {
+        let what = format!("{params:?}");
+        let mut out = Vec::with_capacity(96 * params.stride());
+        let mut decoder = Decoder::new(&coded, &params, &options).unwrap();
+        let info = measure(|| {
+            while let Some(row) = decoder.next_row() {
+                row.append_to(&mut out);
+            }
+        });
+        assert_eq!(info.count_total, 0, "{what}: {info:?}");
+        let decoded = decoder.finish();
+        if let Some(page) = &page {
+            assert!(out == *page, "{what}: the rows appended");
+            assert_eq!((decoded.rows, decoded.end), (96, End::Rows), "{what}");
+        }
+
+        let mut decoder = Decoder::new(&coded, &params, &options).unwrap();
+        let mut rows = 0;
+        let info = measure(|| {
+            while decoder.next_row().is_some() {
+                rows += 1;
+            }
+        });
+        assert_eq!(info.count_total, 0, "{what}: {info:?}");
+        assert_eq!(rows, decoded.rows, "{what}");
+
+        let mut into = Vec::with_capacity(96 * params.stride());
+        let info = measure(|| {
+            let got = decode_into(&coded, &params, &options, &mut into).unwrap();
+            assert_eq!(got, decoded);
+        });
+        assert!(into == out, "{what}: the rows decoded");
+        let info_scan = measure(|| {
+            assert_eq!(scan(&coded, &params, &options), Ok(decoded));
+        });
+        for info in [info, info_scan] {
+            assert_eq!(info.count_total, 2, "{what}: {info:?}");
+            assert_eq!(info.count_current, 0, "{what}: {info:?}");
+            assert!(info.bytes_total <= 2 * 16 * 1024, "{what}: {info:?}");
         }
     }
 }

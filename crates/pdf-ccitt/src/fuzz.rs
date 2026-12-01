@@ -2,9 +2,11 @@
 //! encoder's promises on any rows, Group 4 and Group 3 apart, read back by
 //! an outside decoder and by this crate's; the decoder's on any bytes under
 //! any parameters and caps, Group 4 and Group 3 apart, and its rows beside
-//! an outside decoder's; and those the bit writer and the bit reader make
-//! with the code tables, on any input. It's compiled only for tests and
-//! under cargo-fuzz's `--cfg fuzzing`.
+//! an outside decoder's; the decoder's under PDFium's reading, its rows and
+//! how far it reads beside a slow reader's of that reading, written apart;
+//! and those the bit writer and the bit reader make with the code tables,
+//! on any input. It's compiled only for tests and under cargo-fuzz's
+//! `--cfg fuzzing`.
 
 use alloc::format;
 use alloc::string::String;
@@ -19,13 +21,15 @@ use crate::encoder::group3::one_dimensional;
 use crate::line::{self, Line};
 use crate::params::{Align, Coding, Params, Polarity};
 use crate::reference;
+use crate::slow;
 use crate::tables::{
     self, BLACK_ENCODE, END_OF_LINE, HORIZONTAL, MODE_BITS, ModeCode, PASS, RUN_BITS, RunCode,
     VERTICAL, WHITE_ENCODE,
 };
 use crate::{
-    Decoded, Decoder, Encoder, End, Error, Fault, FaultKind, Limits, Options, Sink, Unencodable,
-    decode, decode_into, decode_into_with, encode, scan, scan_with,
+    Decoded, Decoder, Encoder, End, Error, Fault, FaultKind, Limits, Options, PDFIUM_MAX_DIMENSION,
+    Reading, Refused, Sink, Unencodable, decode, decode_into, decode_into_with, encode, scan,
+    scan_with,
 };
 
 /// Each row an outside decoder reads, as its changing elements (where a
@@ -3005,6 +3009,388 @@ pub fn group3_differential(
     compared
 }
 
+/// The most turns of the decoder's loops under PDFium's reading for each
+/// row it reads, beside [`STEPS_A_BIT`] for each bit it takes: the row's
+/// own; one of the row decoder that takes no bit, where the data ended at
+/// the code before or bits an extension's prefix took blind passed it; one
+/// of a run's lookup that takes none there; one of the cursor, in the row
+/// after it, over the change a row's early end put with no bit of its own,
+/// closing a black run at a0; and one more for each of the three looks at
+/// zeros a row can make (before it, after it, and through the next one bit
+/// in a row coded alone), whose last turn can take fewer than 32 bits.
+const STEPS_A_ROW_PDFIUM: u64 = 7;
+
+/// The most pixels, rows asked times columns, a fuzz body asks the slow
+/// reader for, which holds a row a `bool` a pixel: 64 rows at 65,535
+/// columns.
+const SLOW_PIXELS: u64 = 1 << 22;
+
+/// What `data` decodes to under `params` and `options`, which take PDFium's
+/// reading, every call held to one answer, as [`every_call`] holds the
+/// strict reading's, and what any decode under it promises. Every call
+/// gives the same rows, faults and end: `decode_into_with` after a byte
+/// already there, `decode_into`, a sink that wants none (given none),
+/// `scan`, `scan_with` and a sink of the first fault, and a `Decoder` by
+/// hand, each row painted over ones and appended, each line a row, no row a
+/// replacement, its bits read after each row never less than before nor
+/// past the data's, its work within [`STEPS_A_BIT`] turns a bit and
+/// [`STEPS_A_ROW_PDFIUM`] a row, its sink given back; and `decode` the rows,
+/// or an error that holds every row given. A decode gives whole rows within
+/// the output cap and the count, which is stated, the bits past the width
+/// 0, reads no more than the data, replaces nothing and ends at the rows
+/// stated, the data's end or a cap, complete at the rows stated alone; its
+/// faults are in order, each in a row below the count and no further than
+/// the row given next, at a bit within the data, and fewer rows than stated
+/// are said, last, where the data ran out, and only there. The decode, and
+/// the bits the decoder read.
+fn pdfium_calls(data: &[u8], params: &Params, options: &Options) -> (Read, u64) {
+    let what = format!("{params:?} {options:?} {} bytes", data.len());
+    let mut out = vec![0xa5];
+    let mut faults = Vec::new();
+    let decoded = decode_into_with(data, params, options, &mut out, &mut faults).unwrap();
+    assert_eq!(out[0], 0xa5, "{what}: a byte already there");
+    let pixels = out.split_off(1);
+
+    let mut quiet = Vec::new();
+    let got = decode_into(data, params, options, &mut quiet);
+    assert_eq!(got, Ok(decoded), "{what}: decode_into");
+    assert!(quiet == pixels, "{what}: decode_into's rows");
+    let mut unwanted = Unwanted::default();
+    let mut again = Vec::new();
+    let got = decode_into_with(data, params, options, &mut again, &mut unwanted);
+    assert_eq!(got, Ok(decoded), "{what}: a sink that wants none");
+    assert!(again == pixels, "{what}: a sink that wants none");
+    assert_eq!(
+        unwanted.0,
+        [],
+        "{what}: faults given to a sink that wants none"
+    );
+    assert_eq!(scan(data, params, options), Ok(decoded), "{what}: scan");
+    let mut scanned = Vec::new();
+    let got = scan_with(data, params, options, &mut scanned);
+    assert_eq!(got, Ok(decoded), "{what}: scan_with");
+    assert_eq!(scanned, faults, "{what}: scan_with's faults");
+    let mut first = None;
+    let got = scan_with(data, params, options, &mut first);
+    assert_eq!(got, Ok(decoded), "{what}: a sink of the first fault");
+    assert_eq!(first, faults.first().copied(), "{what}: the first fault");
+
+    let data_bits = data.len() as u64 * 8;
+    let mut painted = Vec::new();
+    let mut appended = Vec::new();
+    let mut given = Vec::new();
+    let mut decoder = Decoder::with_sink(data, params, options, &mut given).unwrap();
+    let mut buffer = vec![0; params.stride().min(options.limits.output)];
+    let (mut index, mut bits) = (0, 0);
+    while let Some(row) = decoder.next_row() {
+        assert_eq!(row.index(), index, "{what}");
+        assert_eq!(row.stride(), params.stride(), "{what}");
+        assert!(!row.is_replacement(), "{what}: row {index} a replacement");
+        holds_a_row(row.line(), params.columns);
+        buffer.fill(0xff);
+        row.paint(&mut buffer).unwrap();
+        painted.extend_from_slice(&buffer);
+        row.append_to(&mut appended);
+        index += 1;
+        let now = decoder.bits_read();
+        assert!(
+            bits <= now && now <= data_bits,
+            "{what}: {now} bits read after row {index}"
+        );
+        bits = now;
+    }
+    assert!(decoder.next_row().is_none(), "{what}: a row after the end");
+    assert_eq!(decoder.rows(), decoded.rows, "{what}");
+    let bits = decoder.bits_read();
+    assert_eq!(bits.div_ceil(8), decoded.read as u64, "{what}");
+    let (steps, taken) = (decoder.steps(), decoder.bits_taken());
+    let rows = u64::from(decoded.rows) + 1;
+    assert!(
+        steps <= STEPS_A_BIT * taken + STEPS_A_ROW_PDFIUM * rows + STEPS_BESIDE,
+        "{what}: {steps} turns for {taken} bits and {rows} rows"
+    );
+    assert_eq!(decoder.finish(), decoded, "{what}: by hand");
+    assert_eq!(given, faults, "{what}: by hand");
+    assert!(painted == pixels, "{what}: painted by hand");
+    assert!(appended == pixels, "{what}: appended by hand");
+    let mut quiet = Decoder::new(data, params, options).unwrap();
+    while quiet.next_row().is_some() {}
+    assert_eq!(quiet.finish(), decoded, "{what}: Decoder::new");
+    let mut owning = Decoder::with_sink(data, params, options, Vec::new()).unwrap();
+    while owning.next_row().is_some() {}
+    assert_eq!(owning.sink(), &faults, "{what}: a sink of its own");
+    let back = owning.finish_with_sink();
+    assert_eq!(back, (decoded, faults.clone()), "{what}: its sink back");
+
+    match decode(data, params, options) {
+        Ok(clean) => {
+            assert!(decoded.is_complete() && faults.is_empty(), "{what}");
+            assert!(clean == pixels, "{what}: decode");
+        }
+        Err(Error::Unclean {
+            pixels: some,
+            decoded: unclean,
+            fault,
+        }) => {
+            assert!(!decoded.is_complete() || !faults.is_empty(), "{what}");
+            assert!(some == pixels, "{what}: decode's rows, every row given");
+            assert_eq!(unclean, decoded, "{what}: decode");
+            assert_eq!(fault, faults.first().copied(), "{what}: decode's fault");
+        }
+        Err(Error::Refused(refused)) => panic!("{what}: {refused}"),
+    }
+
+    // What any decode under the reading holds to.
+    let stride = params.stride();
+    let stated = params.rows.expect("a count stated, as the reading takes");
+    assert_eq!(pixels.len(), decoded.rows as usize * stride, "{what}");
+    assert!(
+        pixels.len() <= options.limits.output,
+        "{what}: past the cap"
+    );
+    assert!(decoded.read <= data.len(), "{what}: read past the data");
+    assert!(decoded.rows <= stated, "{what}: more rows than stated");
+    assert!(
+        matches!(decoded.end, End::Rows | End::Data | End::Cap(_)),
+        "{what}: {decoded:?}"
+    );
+    assert_eq!(decoded.replaced, 0, "{what}");
+    assert_eq!(decoded.ended(), decoded.end == End::Rows, "{what}");
+    assert_eq!(decoded.is_complete(), decoded.end == End::Rows, "{what}");
+    let pad = (8 - params.columns % 8) % 8;
+    for row in pixels.chunks(stride) {
+        assert_eq!(
+            row[stride - 1] & ((1u16 << pad) - 1) as u8,
+            0,
+            "{what}: pad"
+        );
+    }
+    for pair in faults.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        assert!((a.row, a.bit) <= (b.row, b.bit), "{what}: {a} before {b}");
+    }
+    for fault in &faults {
+        assert!(fault.row < stated, "{what}: {fault}");
+        assert!(fault.row <= decoded.rows, "{what}: {fault}");
+        assert!(fault.bit <= data_bits, "{what}: {fault}");
+    }
+    let missing = faults.iter().filter(|f| f.kind == FaultKind::MissingRows);
+    let last_missing = faults
+        .last()
+        .is_some_and(|f| f.kind == FaultKind::MissingRows);
+    let at_data = decoded.end == End::Data;
+    assert_eq!(missing.count(), usize::from(at_data), "{what}: {faults:?}");
+    assert_eq!(last_missing, at_data, "{what}: {faults:?}");
+    (
+        Read {
+            pixels,
+            decoded,
+            faults,
+        },
+        bits,
+    )
+}
+
+/// The slow reader, written apart, beside `got`, what the decoder under
+/// PDFium's reading made of `data`, `bits` the bits it read: the same rows
+/// and the same bits read. It's asked the rows stated, or, where a cap
+/// ended the decode, the rows the decode gave, as the decoder tests a cap
+/// before it reads anything of a row; and only where those rows hold no
+/// more than [`SLOW_PIXELS`]. Whether it was asked.
+fn slow_alike(data: &[u8], params: &Params, got: &Read, bits: u64) -> bool {
+    let rows = match got.decoded.end {
+        End::Cap(_) => got.decoded.rows,
+        _ => params.rows.expect("a count stated, as the reading takes"),
+    };
+    if u64::from(params.columns) * u64::from(rows) > SLOW_PIXELS {
+        return false;
+    }
+    let what = format!("{params:?} {} bytes, the slow reader", data.len());
+    let slow = slow::read(data, params, rows);
+    assert_eq!(slow.rows, got.decoded.rows, "{what}: the rows given");
+    assert!(slow.pixels == got.pixels, "{what}: the rows");
+    assert_eq!(slow.bits, bits, "{what}: the bits read");
+    assert_eq!(slow.read, got.decoded.read, "{what}: the bytes read");
+    true
+}
+
+/// What [`pdfium`] held, for its stable test to see that its inputs reached
+/// each end, each kind of fault the reading notes, each coding and each of
+/// its promises.
+pub struct HeldPdfium {
+    /// The coding the input drew.
+    pub coding: Coding,
+    /// What the decode came to.
+    pub decoded: Decoded,
+    /// The faults it met, in order.
+    pub faults: Vec<Fault>,
+    /// The parameters drawn were refused, no count stated or more columns
+    /// than PDFium's decoder takes, before they were made ones it takes.
+    pub refused: bool,
+    /// The slow reader read the data too.
+    pub slow: bool,
+    /// Bytes were appended to data the decode read short of, and changed
+    /// nothing.
+    pub appended: bool,
+    /// The framing the encoder wrote rows the input lays out in, which the
+    /// reading read back: 0, Group 4; else as [`EncodedGroup3::framing`]
+    /// numbers them.
+    pub encoded: u8,
+}
+
+/// Decodes any bytes under PDFium's reading, under any parameters it takes
+/// and any caps, and holds the decoder to its promises there. Two inputs in
+/// three draw as [`group3`] does ([`Drawn3::of`]): coded bytes, Group 3's
+/// code words, or rows the fuzz bodies' writer frames in T.4's forms and
+/// others, whole or damaged or with bits after them, in either Group 3
+/// coding and one in eight in Group 4; the third as [`decoder`] does
+/// ([`Drawn::of`]), the same of Group 4. Drawn with no count stated, or
+/// wider than PDFium's decoder takes, the parameters are refused by every
+/// call ([`Refused::Pdfium`]), and then read with a count, from 1 to 256,
+/// and no more than [`PDFIUM_MAX_DIMENSION`] columns.
+///
+/// Every call gives the same answer, and it keeps what any decode under the
+/// reading promises ([`pdfium_calls`]); the other polarity gives the
+/// complement within the width, and the same decode and faults; where the
+/// decode ended at the rows stated short of the data's end, bytes appended
+/// change nothing, its rows, faults and decode; and the slow reader,
+/// written apart, gives the same rows and reads as far ([`slow_alike`]).
+/// And rows the input lays out, as [`encoder_group3`] does, coded by the
+/// encoder in one of the twelve framings it writes in Group 3, or in Group
+/// 4 where that draws parameters it refuses, their count stated, are read
+/// under the reading as their pixels, with no fault, at the rows stated,
+/// every call held as above and the slow reader alike. Panics on a broken
+/// promise.
+pub fn pdfium(input: &[u8]) -> HeldPdfium {
+    let sum = input.iter().fold(0u8, |sum, &byte| sum.wrapping_add(byte));
+    let (mut params, limits, data, after) = if sum % 3 == 0 {
+        let Drawn {
+            params,
+            limits,
+            data,
+            after,
+        } = Drawn::of(input);
+        (params, limits, data, after)
+    } else {
+        let Drawn3 {
+            params,
+            limits,
+            data,
+            after,
+            ..
+        } = Drawn3::of(input);
+        (params, limits, data, after)
+    };
+    let options = Options::new(limits).with_reading(Reading::Pdfium);
+    let refused = params.rows.is_none() || params.columns > PDFIUM_MAX_DIMENSION;
+    if refused {
+        let what = format!("{params:?} {} bytes", data.len());
+        let refusal = Err(Refused::Pdfium);
+        assert_eq!(scan(&data, &params, &options), refusal, "{what}: scan");
+        let got = decode_into(&data, &params, &options, &mut Vec::new());
+        assert_eq!(got, refusal, "{what}: decode_into");
+        let got = Decoder::new(&data, &params, &options).err();
+        assert_eq!(got, Some(Refused::Pdfium), "{what}: Decoder::new");
+        let got = decode(&data, &params, &options);
+        assert!(
+            got == Err(Error::Refused(Refused::Pdfium)),
+            "{what}: decode"
+        );
+        let count = 1 + u32::from(input.get(3).copied().unwrap_or(0));
+        params.rows = params.rows.or(Some(count));
+        params.columns = params.columns.min(PDFIUM_MAX_DIMENSION);
+    }
+    let (got, bits) = pdfium_calls(&data, &params, &options);
+    let what = format!("{params:?} {} bytes", data.len());
+
+    // The other polarity.
+    let other = params.with_polarity(match params.polarity {
+        Polarity::BlackIs1 => Polarity::WhiteIs1,
+        Polarity::WhiteIs1 => Polarity::BlackIs1,
+    });
+    let flipped = once(&data, &other, &options);
+    assert_eq!(flipped.decoded, got.decoded, "{what}: the other polarity");
+    assert_eq!(flipped.faults, got.faults, "{what}: the other polarity");
+    let stride = params.stride();
+    let pad = (8 - params.columns % 8) % 8;
+    let inside = !(((1u16 << pad) - 1) as u8);
+    for (a, b) in got.pixels.chunks(stride).zip(flipped.pixels.chunks(stride)) {
+        for (j, (x, y)) in a.iter().zip(b).enumerate() {
+            let mask = if j == stride - 1 { inside } else { 0xff };
+            assert_eq!(x ^ y, mask, "{what}: the other polarity");
+        }
+    }
+
+    // Bytes appended where the decode ended at the rows stated short of
+    // the data's end.
+    let appended = got.decoded.end == End::Rows && got.decoded.read < data.len();
+    if appended {
+        let on = once(&[data.as_slice(), &after].concat(), &params, &options);
+        assert!(on.pixels == got.pixels, "{what}: bytes appended");
+        assert_eq!(on.decoded, got.decoded, "{what}: bytes appended");
+        assert_eq!(on.faults, got.faults, "{what}: bytes appended");
+    }
+
+    let slow = slow_alike(&data, &params, &got, bits);
+    let encoded = pdfium_encoded(input);
+    HeldPdfium {
+        coding: params.coding,
+        decoded: got.decoded,
+        faults: got.faults,
+        refused,
+        slow,
+        appended,
+        encoded,
+    }
+}
+
+/// Rows the input lays out, as [`encoder_group3`] lays them out with no
+/// padding between them, coded by the encoder in the framing its head
+/// draws, or in Group 4 where it draws parameters the encoder refuses,
+/// their count stated; read under PDFium's reading as their pixels, the
+/// bits past the width 0, with no fault, at the rows stated, by every call
+/// ([`pdfium_calls`]) and by the slow reader. The framing: 0, Group 4; else
+/// as [`EncodedGroup3::framing`] numbers them.
+fn pdfium_encoded(input: &[u8]) -> u8 {
+    let mut head = [0; 6];
+    let take = input.len().min(head.len());
+    head[..take].copy_from_slice(&input[..take]);
+    let Head3 {
+        params,
+        framing,
+        least,
+        ..
+    } = Head3::of(head);
+    let (params, framing) = match framing {
+        Some(n) => (params, n),
+        None => {
+            let group4 = Params::group4(params.columns, params.polarity);
+            (group4.with_end_of_block(head[2] & 0x40 != 0), 0)
+        }
+    };
+    let rest = &input[take..];
+    let rows = rest.len() / least;
+    let packed = &rest[..rows * least];
+    let count = u32::try_from(rows).expect("rows a u32 counts");
+    let mut coded = Vec::new();
+    let written =
+        encode(packed, &params.with_rows(count), &mut coded).expect("a framing it writes");
+    let pad = (least * 8) as u32 - params.columns;
+    let inside = !(((1u16 << pad) - 1) as u8);
+    let mut cleared = packed.to_vec();
+    for row in cleared.chunks_mut(least) {
+        row[least - 1] &= inside;
+    }
+    let what = format!("{written:?} {count} rows, framing {framing}");
+    let options = Options::DEFAULT.with_reading(Reading::Pdfium);
+    let (got, bits) = pdfium_calls(&coded, &written, &options);
+    assert_eq!(got.faults, [], "{what}: faults");
+    assert_eq!(got.decoded.end, End::Rows, "{what}: {:?}", got.decoded);
+    assert!(got.pixels == cleared, "{what}: the rows");
+    slow_alike(&coded, &written, &got, bits);
+    framing
+}
+
 /// Bytes of no pattern, from `seed`.
 #[cfg(test)]
 pub(crate) fn noise(seed: &mut u64, len: usize) -> Vec<u8> {
@@ -3717,5 +4103,108 @@ mod group_3_tests {
         for (name, n) in names.iter().zip(counts) {
             assert!(n > 0, "{name}: never");
         }
+    }
+}
+
+#[cfg(test)]
+mod pdfium_tests {
+    extern crate std;
+
+    use std::format;
+    use std::println;
+    use std::vec::Vec;
+
+    use super::{HeldPdfium, noise, pdfium};
+    use crate::{Cap, Coding, End, FaultKind};
+
+    /// The kinds of fault PDFium's reading notes.
+    const KINDS: [FaultKind; 11] = [
+        FaultKind::Code,
+        FaultKind::ShortRow,
+        FaultKind::Truncated,
+        FaultKind::Overrun,
+        FaultKind::Backwards,
+        FaultKind::ZeroRun,
+        FaultKind::Pass,
+        FaultKind::Extension,
+        FaultKind::Uncompressed,
+        FaultKind::Fill,
+        FaultKind::MissingRows,
+    ];
+
+    /// PDFium's reading's promises on inputs of every kind the head
+    /// chooses: coded bytes as they come, code words written whole or cut,
+    /// and rows framed whole, damaged or with bits after them, in each
+    /// coding, under every width and cap, parameters it refuses among them;
+    /// and the encoder's blocks in each framing. The run reaches each end
+    /// the reading has, each kind of fault it notes, each coding, the slow
+    /// reader, bytes appended, Group 4 and each of the twelve framings
+    /// written, and blocks of more than 8 rows.
+    #[test]
+    fn random_inputs_keep_every_promise_of_pdfiums_reading() {
+        const ENDS: [&str; 4] = ["rows", "data", "output", "working"];
+        const CODINGS: [&str; 3] = ["Group 4", "one-dimensional", "mixed"];
+        let mut seed = 0xa409_3822_299f_31d0;
+        let mut ends = [0; ENDS.len()];
+        let mut kinds = [0; KINDS.len()];
+        let mut codings = [0; CODINGS.len()];
+        let mut framings = [0; 13];
+        let (mut refused, mut slow, mut appended, mut most_rows) = (0, 0, 0, 0);
+        for i in 0..10_000 {
+            let HeldPdfium {
+                coding,
+                decoded,
+                faults,
+                refused: was_refused,
+                slow: was_slow,
+                appended: was_appended,
+                encoded,
+            } = pdfium(&noise(&mut seed, i % 300));
+            let end = match decoded.end {
+                End::Rows => 0,
+                End::Data => 1,
+                End::Cap(Cap::Output) => 2,
+                End::Cap(Cap::Working) => 3,
+                end => panic!("{end:?}"),
+            };
+            ends[end] += 1;
+            for fault in &faults {
+                let kind = KINDS.iter().position(|&kind| kind == fault.kind);
+                kinds[kind.unwrap_or_else(|| panic!("{fault}: a kind the reading notes"))] += 1;
+            }
+            codings[match coding {
+                Coding::Group4 => 0,
+                Coding::Group3 => 1,
+                Coding::Group3Mixed { .. } => 2,
+            }] += 1;
+            framings[usize::from(encoded)] += 1;
+            refused += usize::from(was_refused);
+            slow += usize::from(was_slow);
+            appended += usize::from(was_appended);
+            most_rows = most_rows.max(decoded.rows);
+        }
+        let reached = (ENDS.iter().zip(ends))
+            .map(|(end, n)| format!("{end} {n}"))
+            .chain((KINDS.iter().zip(kinds)).map(|(kind, n)| format!("{kind:?} {n}")))
+            .chain((CODINGS.iter().zip(codings)).map(|(coding, n)| format!("{coding} {n}")))
+            .chain((0..13).map(|n| format!("framing {n} {}", framings[n])));
+        println!(
+            "{}; refused {refused}, slow {slow}, appended {appended}, {most_rows} rows at most",
+            reached.collect::<Vec<_>>().join(", ")
+        );
+        for (end, n) in ENDS.iter().zip(ends) {
+            assert!(n > 0, "{end}: never reached");
+        }
+        for (kind, n) in KINDS.iter().zip(kinds) {
+            assert!(n > 0, "{kind:?} never met");
+        }
+        for (coding, n) in CODINGS.iter().zip(codings) {
+            assert!(n > 0, "{coding}: never drawn");
+        }
+        for (n, &count) in framings.iter().enumerate() {
+            assert!(count > 0, "framing {n}: never written");
+        }
+        assert!(refused > 0 && slow > 0 && appended > 0);
+        assert!(most_rows > 8, "{most_rows} rows at most");
     }
 }

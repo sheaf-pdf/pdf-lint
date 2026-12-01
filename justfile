@@ -979,7 +979,10 @@ msrv: tokenizer-msrv filters-msrv crypt-msrv ccitt-msrv objects-msrv structure-m
 # outside decoder, and its Group 3 encoder on any rows in each framing it
 # writes, its bytes held to a reference writer written apart and to a
 # writer that frames the encoder's row codes by its own rules, and read
-# back by the outside decoder and its own; `objects`, pdf-objects' parser, by
+# back by the outside decoder and its own; `ccitt_pdfium`, pdf-ccitt's
+# decoder under PDFium's reading in each coding, on any bytes, code words
+# and framed rows, held to a slow reader of that reading written apart, and
+# the encoder's blocks read back under it; `objects`, pdf-objects' parser, by
 # ISO 32000-2's rules and PDFium's, its writer on what it read, and text
 # strings; `structure`, pdf-structure's reader; `write`, pdf-structure's writer, on
 # what its reader read; `content`, pdf-content-streams' tokens, operations,
@@ -1049,6 +1052,9 @@ fuzz target="tokenize" seconds="60" features="":
         ;;
     group3)
         cargo +{{ fuzz_toolchain }} fuzz run --target "$host" "${built[@]}" group3 -- -max_total_time={{ seconds }} -timeout=10
+        ;;
+    ccitt_pdfium)
+        cargo +{{ fuzz_toolchain }} fuzz run --target "$host" "${built[@]}" ccitt_pdfium -- -max_total_time={{ seconds }} -timeout=10
         ;;
     objects)
         cargo +{{ fuzz_toolchain }} fuzz run --target "$host" "${built[@]}" objects -- -dict=fuzz/pdf.dict -max_total_time={{ seconds }} -timeout=10
@@ -1134,7 +1140,7 @@ fuzz target="tokenize" seconds="60" features="":
         cargo +{{ fuzz_toolchain }} fuzz run --target "$host" "${built[@]}" check fuzz/corpus/check fuzz/seeds/check -- -dict=fuzz/check.dict -max_total_time={{ seconds }} -timeout=10
         ;;
     *)
-        echo "just fuzz: tokenize, filters, crypt, ccitt, group3, objects, structure, write, content, semantics, color, images, fonts, embed, gfx, annots, forms, raster, linearize, pdfs, arlington or check" >&2
+        echo "just fuzz: tokenize, filters, crypt, ccitt, group3, ccitt_pdfium, objects, structure, write, content, semantics, color, images, fonts, embed, gfx, annots, forms, raster, linearize, pdfs, arlington or check" >&2
         exit 2
         ;;
     esac
