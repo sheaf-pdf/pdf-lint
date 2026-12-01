@@ -10,11 +10,13 @@
 //! Each element found scans the row again, and a row is a `bool` a pixel:
 //! it's for rows of a few hundred thousand pixels at most.
 //!
-//! For the tests alone, a Group 3 writer beside it, as slow and as apart:
-//! a row coded alone from its pixels (T.4, 4.1.1), mixed rows by the coder
-//! above, and a block's framing given as plain values, the forms T.4 has
-//! (4.1.2 to 4.1.4, 4.2.2 to 4.2.4) and forms it doesn't, so that a test
-//! can set out each one a reader may meet.
+//! Beside it, a Group 3 writer, as slow and as apart: a row coded alone
+//! from its pixels (T.4, 4.1.1), mixed rows by the coder above, and a
+//! block's framing given as plain values, the forms T.4 has (4.1.2 to
+//! 4.1.4, 4.2.2 to 4.2.4) and forms it doesn't, so that a test can set out
+//! each one a reader may meet. The tests hold the encoder's Group 3 bytes
+//! to it, and so does the fuzz body of its Group 3 promises, which takes
+//! the framings the encoder writes and none of the others.
 
 use alloc::vec::Vec;
 
@@ -189,7 +191,6 @@ pub(crate) fn page(width: usize, rows: &[&[bool]], end_of_block: bool) -> Vec<u8
 /// a line of data: runs of white and black in turn, each its code words
 /// ([`run`]), the first a white run, of no pixels where the row starts
 /// black. Each run is counted a pixel at a time.
-#[cfg(test)]
 pub(crate) fn one_dimensional(pixels: &[bool], bits: &mut Vec<bool>) {
     // The color of the run being counted, black `true`, and its pixels.
     let mut black = false;
@@ -207,7 +208,6 @@ pub(crate) fn one_dimensional(pixels: &[bool], bits: &mut Vec<bool>) {
 
 /// How each row of a [`group3`] block is coded, and the tag bit that says
 /// it (T.4, 4.2.2).
-#[cfg(test)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Tags {
     /// No tag bits: every row coded alone, the one-dimensional coding
@@ -220,11 +220,12 @@ pub(crate) enum Tags {
     /// The mixed coding, each row's tag given: `true`, T.4's 1, for a row
     /// coded alone, and `false` for one coded against the row above, the
     /// first row against a white row, as T.6 has above a page (2.2.1).
+    /// The tests' alone: the encoder tags by its cadence.
+    #[cfg_attr(not(test), allow(dead_code))]
     Rows(Vec<bool>),
 }
 
 /// Where a [`group3`] block's zero bits put its coded rows on a byte.
-#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Layout {
     /// Nowhere.
@@ -240,12 +241,13 @@ pub(crate) enum Layout {
     /// Zeros to the byte just before each row's data, after the code and
     /// the tag before it: a row, a code, the pad, a row. T.4 puts fill only
     /// between a row's data and the code after it (4.1.3, 4.2.3), so this
-    /// isn't a form it has.
+    /// isn't a form it has, and the tests' alone: the encoder doesn't write
+    /// it.
+    #[cfg_attr(not(test), allow(dead_code))]
     PadAfter,
 }
 
 /// How [`group3`] frames a block's rows, each part a plain value.
-#[cfg(test)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Framing {
     /// An end-of-line code before each row, the first among them. T.4 has
@@ -267,11 +269,15 @@ pub(crate) struct Framing {
     /// In the mixed coding, whether the last end-of-line code after the
     /// last row has its tag.
     pub(crate) last_tag: bool,
+    /// Whether the end-of-line codes after the last row but the first of
+    /// them take the zeros before them that every other code takes, the
+    /// fill and the layout's: where not, they follow one another with
+    /// none, as T.4's return to control is six consecutive codes (4.1.4).
+    pub(crate) pattern_filled: bool,
     /// Where zero bits put rows on a byte.
     pub(crate) layout: Layout,
 }
 
-#[cfg(test)]
 impl Framing {
     /// Rows coded alone one after another: no end-of-line code, no tag,
     /// nothing after the last row, no pad.
@@ -283,26 +289,27 @@ impl Framing {
             tags: Tags::None,
             pattern: Vec::new(),
             last_tag: true,
+            pattern_filled: true,
             layout: Layout::Unaligned,
         }
     }
 }
 
 /// Zero bits to the end of the byte `bits` has begun, if it has.
-#[cfg(test)]
 fn pad(bits: &mut Vec<bool>) {
     bits.resize(bits.len().next_multiple_of(8), false);
 }
 
-/// Puts an end-of-line code (T.4, 4.1.2) as `framing` has codes put: its
-/// fill before it, and under [`Layout::CodeToByte`] the zeros after the fill
-/// that end it on a byte.
-#[cfg(test)]
-fn end_of_line(framing: &Framing, bits: &mut Vec<bool>) {
-    bits.resize(bits.len() + framing.fill as usize, false);
-    if framing.layout == Layout::CodeToByte {
-        let end = bits.len() + codes::END_OF_LINE.len();
-        bits.resize(end.next_multiple_of(8) - codes::END_OF_LINE.len(), false);
+/// Puts an end-of-line code (T.4, 4.1.2) as `framing` has codes put: where
+/// `filled`, its fill before it, and under [`Layout::CodeToByte`] the zeros
+/// after the fill that end it on a byte; else the code alone.
+fn end_of_line(framing: &Framing, filled: bool, bits: &mut Vec<bool>) {
+    if filled {
+        bits.resize(bits.len() + framing.fill as usize, false);
+        if framing.layout == Layout::CodeToByte {
+            let end = bits.len() + codes::END_OF_LINE.len();
+            bits.resize(end.next_multiple_of(8) - codes::END_OF_LINE.len(), false);
+        }
     }
     put(codes::END_OF_LINE, bits);
 }
@@ -317,7 +324,6 @@ fn end_of_line(framing: &Framing, bits: &mut Vec<bool>) {
 /// `last_tag` says. A row with no code just before it has its tag alone. A
 /// row coded alone is [`one_dimensional`], and one coded against the row
 /// above is [`row`] against it, the first against a white row.
-#[cfg(test)]
 pub(crate) fn group3(width: usize, rows: &[&[bool]], framing: &Framing) -> Vec<bool> {
     let mixed = framing.tags != Tags::None;
     let alone = |i: usize| match &framing.tags {
@@ -335,13 +341,13 @@ pub(crate) fn group3(width: usize, rows: &[&[bool]], framing: &Framing) -> Vec<b
         assert_eq!(coding.len(), width, "rows of two widths");
         let after = framing.after && i > 0;
         if after {
-            end_of_line(framing, &mut bits);
+            end_of_line(framing, true, &mut bits);
             if mixed {
                 bits.push(framing.before || alone(i));
             }
         }
         if framing.before {
-            end_of_line(framing, &mut bits);
+            end_of_line(framing, true, &mut bits);
         }
         if mixed && (framing.before || !after) {
             bits.push(alone(i));
@@ -367,7 +373,7 @@ pub(crate) fn group3(width: usize, rows: &[&[bool]], framing: &Framing) -> Vec<b
     }
     tail.extend_from_slice(&framing.pattern);
     for (j, &tag) in tail.iter().enumerate() {
-        end_of_line(framing, &mut bits);
+        end_of_line(framing, j == 0 || framing.pattern_filled, &mut bits);
         if mixed && (j + 1 < tail.len() || framing.last_tag) {
             bits.push(tag);
         }
@@ -756,6 +762,96 @@ mod tests {
         };
         let got = bytes(&group3(4, &[&b], &framing));
         assert_eq!(got, [0x35, 0x60, 0x00, 0x10]);
+    }
+
+    /// The codes after the last row but the first with no fill, where
+    /// that's asked: each follows the one before it at once, under fill
+    /// and where each code is otherwise ended on a byte, in each coding;
+    /// the first is filled as any code is, and where a code follows each
+    /// row it's the last row's own. Written out by hand, a code word at a
+    /// time.
+    #[test]
+    fn the_codes_after_the_last_row_but_the_first_go_unfilled_where_asked() {
+        let (w, b) = white_and_black();
+        let w_alone = "1011";
+        let b_alone = "00110101011";
+        let unfilled = |framing: Framing| Framing {
+            pattern_filled: false,
+            ..framing
+        };
+        type Case<'c> = (&'c [&'c [bool]], Framing, &'c [&'c str]);
+        let cases: [Case<'_>; 4] = [
+            (
+                &[&w],
+                unfilled(Framing {
+                    before: true,
+                    fill: 3,
+                    pattern: vec![true; 3],
+                    ..Framing::bare()
+                }),
+                &["000", EOL, w_alone, "000", EOL, EOL, EOL],
+            ),
+            (
+                &[&w, &b],
+                unfilled(Framing {
+                    after: true,
+                    fill: 3,
+                    pattern: vec![true; 2],
+                    ..Framing::bare()
+                }),
+                &[w_alone, "000", EOL, b_alone, "000", EOL, EOL, EOL],
+            ),
+            // Four zeros before the first code, one before the second; the
+            // row ends at bit 44 and its code at 56; the next follows.
+            (
+                &[&b, &w],
+                unfilled(Framing {
+                    before: true,
+                    pattern: vec![true; 2],
+                    layout: Layout::CodeToByte,
+                    ..Framing::bare()
+                }),
+                &["0000", EOL, b_alone, "0", EOL, w_alone, EOL, EOL],
+            ),
+            // The mixed coding: the row ends at bit 21, seven zeros end its
+            // code on a byte, and the next code follows the tag at once.
+            (
+                &[&w],
+                unfilled(Framing {
+                    before: true,
+                    tags: Tags::Cadence(1),
+                    pattern: vec![true; 2],
+                    layout: Layout::CodeToByte,
+                    ..Framing::bare()
+                }),
+                &["0000", EOL, "1", w_alone, "0000000", EOL, "1", EOL, "1"],
+            ),
+        ];
+        for (rows, framing, codes) in cases {
+            let bits = group3(4, rows, &framing);
+            assert_eq!(digits(&bits), codes.concat().as_bytes(), "{framing:?}");
+            let filled = group3(
+                4,
+                rows,
+                &Framing {
+                    pattern_filled: true,
+                    ..framing.clone()
+                },
+            );
+            assert!(filled.len() > bits.len(), "{framing:?}");
+        }
+        // The two rows' bytes beside the filled pattern's, in the layout
+        // test above: the second code from bit 56 at once, not after four
+        // zeros.
+        let framing = Framing {
+            before: true,
+            pattern: vec![true; 2],
+            layout: Layout::CodeToByte,
+            pattern_filled: false,
+            ..Framing::bare()
+        };
+        let got = bytes(&group3(4, &[&b, &w], &framing));
+        assert_eq!(got, [0x00, 0x01, 0x35, 0x60, 0x01, 0xb0, 0x01, 0x00, 0x10]);
     }
 
     /// hayro-ccitt, strict, reads the blocks of T.4's framings to their

@@ -66,12 +66,21 @@ pub enum Coding {
     /// Group 3, two-dimensional (T.4, 4.2): each row coded alone or against
     /// the row above it, as the tag bit before it says; T.4 has that bit
     /// follow each end-of-line code (T.4, 4.2.2). `/K` above 0.
+    ///
+    /// The encoder writes it with end-of-line codes alone
+    /// ([`Params::with_end_of_line`]), the tag after each: as
+    /// [`Params::new`] makes it, with none, it's refused
+    /// ([`Unencodable::Format`](crate::Unencodable::Format)).
     Group3Mixed {
         /// An encoder's cadence: a row coded alone, then at most `k - 1`
-        /// rows coded against the row above (T.4, 4.2.1.1). A decoder never
+        /// rows coded against the row above (T.4, 4.2.1.1). The encoder
+        /// codes the block's first row alone and every `k`th row after it,
+        /// and never another: the rest against the row above, so that
+        /// `u32::MAX` is the first row alone and no other. A decoder never
         /// reads it: the tag bits say how each row is coded, and Table 11
         /// has every positive `/K` read alike. A `k` of 0 is no cadence,
-        /// and [`Coding::k`] says it as `/K` 1.
+        /// which the encoder refuses, and [`Coding::k`] says it as `/K` 1;
+        /// one past 2,147,483,647 it says as that.
         k: u32,
     },
 }
@@ -97,16 +106,25 @@ impl Coding {
     /// What `/K` is to say of this coding: -1 for
     /// [`Group4`](Coding::Group4), 0 for [`Group3`](Coding::Group3), and
     /// for [`Group3Mixed`](Coding::Group3Mixed) its `k`, or 1 for a `k` of
-    /// 0, so that the sign names the coding and [`Coding::from_k`] gives
-    /// it back. A `k` of 0 is a value the type allows and no cadence to
-    /// code rows by: 1, the least `/K` that names the coding, stands for
-    /// it.
+    /// 0 and 2,147,483,647 for one past it, so that the sign names the
+    /// coding and [`Coding::from_k`] gives it back. A `k` of 0 is a value
+    /// the type allows and no cadence to code rows by: 1, the least `/K`
+    /// that names the coding, stands for it.
+    ///
+    /// A `/K` is kept within a signed 32-bit integer, which a PDF
+    /// processor may hold its integers in and usually does (ISO 32000-2,
+    /// 7.3.3 and Annex C): PDFium reads a `/K` of 2,147,483,648 to
+    /// 4,294,967,295 as below 0, and so the data as Group 4 (as of
+    /// chromium/8152). Nothing is lost by it: a reader takes the coding
+    /// from the sign of `/K` and the rows' coding from their tag bits,
+    /// never the cadence.
     #[must_use]
     pub const fn k(self) -> i64 {
         match self {
             Coding::Group4 => -1,
             Coding::Group3 => 0,
             Coding::Group3Mixed { k: 0 } => 1,
+            Coding::Group3Mixed { k } if k > i32::MAX as u32 => i32::MAX as i64,
             Coding::Group3Mixed { k } => k as i64,
         }
     }
@@ -124,6 +142,16 @@ pub enum Align {
     /// Before each coded row, so that it starts on a byte:
     /// `/EncodedByteAlign true` (ISO 32000-2, 7.4.6, Table 11).
     RowStart,
+    /// In Group 3, before each end-of-line code, so that the code ends on a
+    /// byte: TIFF's fill (TIFF 6.0, section 11, T4Options bit 2), which is
+    /// the fill T.4 allows between a row's data and the code after it
+    /// (4.1.3, 4.2.3). The encoder writes it where the data has codes
+    /// ([`Params::end_of_line`]), the first code too, so that a block opens
+    /// with four zeros and the code. Fill needs no flag: a PDF says it as
+    /// `/EncodedByteAlign false` ([`Params::decode_parms`]), and a decoder
+    /// reads it as [`Unaligned`](Align::Unaligned), the zeros before each
+    /// code its fill.
+    EndOfLine,
 }
 
 /// What must travel with coded data for it to be read as the same pixels,
@@ -173,8 +201,11 @@ pub struct Params {
     /// its runs are white and black.
     pub polarity: Polarity,
     /// Whether the coded data must have end-of-line codes (`/EndOfLine`,
-    /// ISO 32000-2, 7.4.6, Table 11). The Group 4 encoder writes none, and
-    /// refuses `true` ([`Unencodable::Format`](crate::Unencodable::Format)).
+    /// ISO 32000-2, 7.4.6, Table 11). In Group 3 the encoder writes one
+    /// before each row where this is `true`, and none between rows where
+    /// it's `false`; in the mixed coding it writes `true` alone, as T.4's
+    /// tag bit follows a code. In Group 4 it writes none, and refuses
+    /// `true` ([`Unencodable::Format`](crate::Unencodable::Format)).
     ///
     /// T.4 puts one before the first row and one after each row (T.4,
     /// 4.1.2); in two-dimensional Group 3 each is followed by a tag bit
@@ -200,8 +231,14 @@ pub struct Params {
     /// where it isn't.
     pub end_of_line: bool,
     /// Where zero bits pad the coded data to a byte (`/EncodedByteAlign`).
-    /// The Group 4 encoder writes [`Align::Unaligned`] alone, and refuses
-    /// the rest ([`Unencodable::Format`](crate::Unencodable::Format)).
+    /// The encoder writes [`Align::Unaligned`] in every coding; in Group 3
+    /// [`Align::RowStart`] where the data has no end-of-line codes, and
+    /// [`Align::EndOfLine`] where it has them; and refuses the rest
+    /// ([`Unencodable::Format`](crate::Unencodable::Format)).
+    ///
+    /// A decoder reads [`Align::EndOfLine`] as [`Align::Unaligned`]: it
+    /// says where an encoder put the fill, which a decoder takes wherever
+    /// it is.
     ///
     /// Under [`Align::RowStart`] a decoder skips the bits to the byte
     /// before each row, whatever they are, as Table 11 has the filter do,
@@ -234,13 +271,17 @@ pub struct Params {
     /// is read only where the data has codes. With none promised and none
     /// opening the data, the skip cuts such a code's fill, and where fewer
     /// than eleven zeros are left before its one, they're met as the next
-    /// row's first code, and that row is misread.
+    /// row's first code, and that row is misread. The encoder never writes
+    /// that: it ends codes on a byte ([`Align::EndOfLine`]) with codes
+    /// promised alone, and opens the data with one.
     pub align: Align,
     /// Whether the coded data ends in its end-of-block pattern
     /// (`/EndOfBlock`): T.6's end-of-facsimile block in Group 4 (T.6,
     /// 2.4.1.1), T.4's return to control in Group 3 (T.4, 4.1.4 and 4.2.4).
     /// The encoder writes it where this is true, and leaves it out where
-    /// it's false.
+    /// it's false: in Group 3 the six codes after the last row, the first
+    /// the last row's own (T.4, 4.1.2), and in the mixed coding each with a
+    /// tag of 1.
     ///
     /// In Group 3 the pattern is six end-of-line codes one after another,
     /// in the mixed coding each with its tag bit, the sixth's taken where
@@ -267,6 +308,12 @@ impl Params {
     /// Table 11's defaults have it: rows not known, no end-of-line codes
     /// promised, no padding, and an end-of-block pattern (ISO 32000-2,
     /// 7.4.6, Table 11).
+    ///
+    /// A decoder reads these in any coding. The encoder writes them in
+    /// Group 4 and in Group 3's one-dimensional coding; the mixed coding
+    /// ([`Coding::Group3Mixed`]) it writes with end-of-line codes alone, so
+    /// there it wants [`with_end_of_line(true)`](Params::with_end_of_line)
+    /// too.
     #[must_use]
     pub const fn new(coding: Coding, columns: u32, polarity: Polarity) -> Params {
         Params {
@@ -337,10 +384,15 @@ impl Params {
     /// 0, and `/DamagedRowsBeforeError` 0, as what a reader tolerates isn't
     /// of the data.
     ///
-    /// [`Params::from`] gives these back but in two cases: rows stated as
-    /// `Some(0)`, which come back not known, as `/Rows` 0 says that; and a
+    /// [`Params::from`] gives these back but in four cases: rows stated as
+    /// `Some(0)`, which come back not known, as `/Rows` 0 says that; a
     /// [`Group3Mixed`](Coding::Group3Mixed) `k` of 0, which comes back as
-    /// 1, as `/K` is above 0 to name that coding ([`Coding::k`]).
+    /// 1, as `/K` is above 0 to name that coding ([`Coding::k`]); a `k`
+    /// past 2,147,483,647, which comes back as that, as `/K` is kept
+    /// within a signed 32-bit integer and a decoder never reads the
+    /// cadence; and [`Align::EndOfLine`], which is `/EncodedByteAlign
+    /// false` and comes back as [`Align::Unaligned`], as fill needs no
+    /// flag and a decoder reads the two alike.
     #[must_use]
     pub const fn decode_parms(&self) -> DecodeParms {
         DecodeParms {
@@ -494,6 +546,19 @@ mod tests {
         Coding::Group3Mixed { k: u32::MAX },
     ];
 
+    /// The largest cadence `/K` says as it is: a signed 32-bit integer's
+    /// most.
+    const MOST_K: u32 = i32::MAX as u32;
+
+    /// `coding` as it comes back from the `/K` said of it: a cadence past
+    /// [`MOST_K`] as that, the rest as they are.
+    fn comes_back(coding: Coding) -> Coding {
+        match coding {
+            Coding::Group3Mixed { k } if k > MOST_K => Coding::Group3Mixed { k: MOST_K },
+            coding => coding,
+        }
+    }
+
     /// `value` with `change` made to it.
     fn changed<T: Copy>(value: T, change: impl FnOnce(&mut T)) -> T {
         let mut value = value;
@@ -604,7 +669,8 @@ mod tests {
 
     /// The way back says each field as Table 11's key, rows not known as
     /// `/Rows` 0 and no damaged row tolerated, and comes back as it was
-    /// but for its two named cases.
+    /// but for its named cases: the three here, and fill that ends each
+    /// code on a byte, which has a test of its own.
     #[test]
     fn params_come_back_from_their_decode_parms() {
         let mut seen = 0;
@@ -630,14 +696,19 @@ mod tests {
                         assert_eq!(parms.end_of_block, params.end_of_block);
                         assert_eq!(parms.black_is_1, params.polarity == Polarity::BlackIs1);
                         assert_eq!(parms.damaged_rows_before_error, 0);
-                        assert_eq!(Params::from(parms), params, "{params:?}");
+                        // The largest cadence is said as the largest `/K`.
+                        let back = Params {
+                            coding: comes_back(coding),
+                            ..params
+                        };
+                        assert_eq!(Params::from(parms), back, "{params:?}");
                         seen += 1;
                     }
                 }
             }
         }
         assert_eq!(seen, 5 * 4 * 4 * 16);
-        // The two that don't come back as they were.
+        // The three that don't come back as they were.
         let stated_none = Params::group4(8, Polarity::WhiteIs1).with_rows(0);
         assert_eq!(stated_none.decode_parms().rows, 0);
         assert_eq!(Params::from(stated_none.decode_parms()).rows, None);
@@ -645,6 +716,69 @@ mod tests {
         assert_eq!(all_alone.decode_parms().k, 1);
         let back = Params::from(all_alone.decode_parms());
         assert_eq!(back.coding, Coding::Group3Mixed { k: 1 });
+        let first_alone = Params::new(Coding::Group3Mixed { k: u32::MAX }, 8, Polarity::WhiteIs1);
+        assert_eq!(first_alone.decode_parms().k, 2_147_483_647);
+        let back = Params::from(first_alone.decode_parms());
+        assert_eq!(back.coding, Coding::Group3Mixed { k: MOST_K });
+    }
+
+    /// The `/K` said of a cadence is the cadence up to 2,147,483,647, the
+    /// most a signed 32-bit integer holds, and that for every one past it:
+    /// a `/K` of 2,147,483,648 or more is below 0 to a reader that holds it
+    /// in 32 bits, which names Group 4. What comes back names the mixed
+    /// coding at each.
+    #[test]
+    fn the_k_said_of_a_cadence_stays_within_a_signed_32_bit_integer() {
+        for (k, said) in [
+            (1, 1),
+            (65_536, 65_536),
+            (MOST_K - 1, 2_147_483_646),
+            (MOST_K, 2_147_483_647),
+            (MOST_K + 1, 2_147_483_647),
+            (u32::MAX - 1, 2_147_483_647),
+            (u32::MAX, 2_147_483_647),
+        ] {
+            let coding = Coding::Group3Mixed { k };
+            assert_eq!(coding.k(), said, "k {k}");
+            let params = Params::new(coding, 1728, Polarity::BlackIs1).with_end_of_line(true);
+            let parms = params.decode_parms();
+            assert_eq!(parms.k, said, "k {k}");
+            assert!(i32::try_from(parms.k).is_ok_and(|k| k > 0), "k {k}");
+            let back = Coding::Group3Mixed { k: k.min(MOST_K) };
+            assert_eq!(comes_back(coding), back, "k {k}");
+            assert_eq!(Coding::from_k(parms.k), back, "k {k}");
+            let back = Params {
+                coding: back,
+                ..params
+            };
+            assert_eq!(Params::from(parms), back, "k {k}");
+        }
+    }
+
+    /// Fill that ends each end-of-line code on a byte is said as no
+    /// alignment, `/EncodedByteAlign false`, whatever else the parameters
+    /// say, and comes back as no alignment, the one field that moves but
+    /// for the largest cadence, said as the largest `/K`.
+    #[test]
+    fn fill_that_ends_each_code_on_a_byte_is_said_as_no_alignment() {
+        for coding in CODINGS {
+            for flags in 0..8 {
+                let params = Params::new(coding, 1728, Polarity::from_black_is_1(flags & 1 != 0))
+                    .with_end_of_line(flags & 2 != 0)
+                    .with_end_of_block(flags & 4 != 0)
+                    .with_rows(3300)
+                    .with_align(Align::EndOfLine);
+                let parms = params.decode_parms();
+                let unaligned = params.with_align(Align::Unaligned);
+                assert_eq!(parms, unaligned.decode_parms(), "{params:?}");
+                assert!(!parms.encoded_byte_align);
+                let back = Params {
+                    coding: comes_back(coding),
+                    ..unaligned
+                };
+                assert_eq!(Params::from(parms), back, "{params:?}");
+            }
+        }
     }
 
     /// `from_k` at each sign and at the ends of `u32` and `i64`, and `k`
@@ -669,12 +803,12 @@ mod tests {
             (Coding::Group3Mixed { k: 0 }, 1),
             (Coding::Group3Mixed { k: 1 }, 1),
             (Coding::Group3Mixed { k: 7 }, 7),
-            (Coding::Group3Mixed { k: u32::MAX }, u32_max),
+            (Coding::Group3Mixed { k: u32::MAX }, i64::from(MOST_K)),
         ] {
             assert_eq!(coding.k(), k, "{coding:?}");
         }
         for coding in CODINGS {
-            assert_eq!(Coding::from_k(coding.k()), coding);
+            assert_eq!(Coding::from_k(coding.k()), comes_back(coding));
         }
     }
 

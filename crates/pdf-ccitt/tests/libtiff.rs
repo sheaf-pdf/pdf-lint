@@ -1,18 +1,21 @@
 //! libtiff as a witness to the encoder and the decoder: its `tiffcp` codes
-//! each generated page in Group 4 to the encoder's bytes, and decodes the
-//! encoder's bytes back to the page; and what it codes, in one strip or in
-//! strips of 32 rows, the decoder reads back to the page: in Group 4, in
-//! Group 3's two codings with and without fill, and in TIFF's compression
-//! 2, Group 3's rows each on a byte with no end-of-line code. Ignored, as
-//! `tiffcp` is an outside tool: `just test-libtiff` runs them, the `tiffcp`
-//! named in `PDF_CCITT_TIFFCP`.
+//! each generated page to the encoder's bytes, in Group 4, in Group 3's two
+//! codings with and without fill (TIFF's compression 3) and in TIFF's
+//! compression 2, Group 3's rows each on a byte with no end-of-line code,
+//! in one strip and in Group 3 in strips of 32 rows too, and decodes the
+//! encoder's bytes back to the page in each; and what it codes, in one
+//! strip or in strips of 32 rows, the decoder reads back to the page, in
+//! each of those. Ignored, as `tiffcp` is an outside tool: `just
+//! test-libtiff` runs them, the `tiffcp` named in `PDF_CCITT_TIFFCP`.
 //!
-//! Each page goes to `tiffcp` as a TIFF of one strip, uncompressed, in
-//! Group 4 or in compression 2, ten tags, a 1 bit black
-//! (PhotometricInterpretation 0), the leftmost pixel in a byte's high bit
-//! (FillOrder 1). `tiffcp` is told the rows of a strip (`-r`), the page's
-//! height where it's to write one strip, without which it may cut the page
-//! into strips.
+//! Each page goes to `tiffcp` as a TIFF of one strip, uncompressed or coded
+//! by the encoder, ten tags, a 1 bit black (PhotometricInterpretation 0),
+//! the leftmost pixel in a byte's high bit (FillOrder 1); in compression 3
+//! with T4Options too, which say the coding and the fill (TIFF 6.0,
+//! section 11), and where a test asks for libtiff's cadence of 4, a
+//! vertical resolution above 150. `tiffcp` is told the rows of a strip
+//! (`-r`), the page's height where it's to write one strip, without which
+//! it may cut the page into strips.
 
 use std::env;
 use std::fs;
@@ -48,16 +51,42 @@ const GROUP_4: u16 = 4;
 /// TIFF's Compression 2: Group 3's one-dimensional rows, each on a byte,
 /// with no end-of-line code.
 const ROWS_ON_A_BYTE: u16 = 2;
+/// TIFF's Compression 3: Group 3 as T4Options say, an end-of-line code
+/// before each row.
+const GROUP_3: u16 = 3;
+
+/// T4Options' bits (TIFF 6.0, section 11): bit 0, the two-dimensional
+/// coding, the mixed; bit 2, fill before each end-of-line code so that it
+/// ends on a byte.
+const TWO_DIMENSIONAL: u32 = 1;
+const FILL: u32 = 4;
+
+/// The types of a TIFF tag's values that the tests write.
+const SHORT: u16 = 3;
+const LONG: u16 = 4;
+/// Two LONGs, a fraction's numerator and denominator.
+const RATIONAL: u16 = 5;
 
 /// A little-endian TIFF of `page`'s size whose one strip is `strip`, coded
 /// as `compression` says: ten tags, the strip after them.
 fn tiff(page: &Page, compression: u16, strip: &[u8]) -> Vec<u8> {
-    const SHORT: u16 = 3;
-    const LONG: u16 = 4;
-    // The header, the count of tags, ten tags and the offset of no next
-    // directory.
-    let at = 8 + 2 + 10 * 12 + 4;
-    let tags: [(u16, u16, u32); 10] = [
+    tagged(page, compression, &[], strip)
+}
+
+/// [`tiff`] with the tags of `more` among its ten, each its number, its
+/// type and its value, one SHORT, LONG or RATIONAL, the last the value
+/// over 1, its two LONGs after the tags and before the strip.
+fn tagged(page: &Page, compression: u16, more: &[(u16, u16, u32)], strip: &[u8]) -> Vec<u8> {
+    // The header, the count of tags, the tags and the offset of no next
+    // directory; then each RATIONAL's two LONGs.
+    let count = 10 + more.len();
+    let after = 8 + 2 + 12 * count + 4;
+    let rationals = more
+        .iter()
+        .filter(|&&(_, kind, _)| kind == RATIONAL)
+        .count();
+    let at = u32::try_from(after + 8 * rationals).unwrap();
+    let mut tags: Vec<(u16, u16, u32)> = vec![
         (256, LONG, page.width),
         (257, LONG, page.height),
         // BitsPerSample.
@@ -76,9 +105,13 @@ fn tiff(page: &Page, compression: u16, strip: &[u8]) -> Vec<u8> {
         // StripByteCounts.
         (279, LONG, strip.len().try_into().unwrap()),
     ];
+    // A directory's tags in ascending order.
+    tags.extend_from_slice(more);
+    tags.sort_by_key(|&(tag, ..)| tag);
     let mut tiff = b"II*\0".to_vec();
     tiff.extend_from_slice(&8u32.to_le_bytes());
-    tiff.extend_from_slice(&10u16.to_le_bytes());
+    tiff.extend_from_slice(&u16::try_from(count).unwrap().to_le_bytes());
+    let mut fractions = Vec::new();
     for (tag, kind, value) in tags {
         tiff.extend_from_slice(&tag.to_le_bytes());
         tiff.extend_from_slice(&kind.to_le_bytes());
@@ -88,10 +121,18 @@ fn tiff(page: &Page, compression: u16, strip: &[u8]) -> Vec<u8> {
                 tiff.extend_from_slice(&u16::try_from(value).unwrap().to_le_bytes());
                 tiff.extend_from_slice(&[0, 0]);
             }
+            RATIONAL => {
+                let at = u32::try_from(after + fractions.len()).unwrap();
+                tiff.extend_from_slice(&at.to_le_bytes());
+                fractions.extend_from_slice(&value.to_le_bytes());
+                fractions.extend_from_slice(&1u32.to_le_bytes());
+            }
             _ => tiff.extend_from_slice(&value.to_le_bytes()),
         }
     }
     tiff.extend_from_slice(&0u32.to_le_bytes());
+    assert_eq!(tiff.len(), after);
+    tiff.extend_from_slice(&fractions);
     assert_eq!(tiff.len(), at as usize);
     tiff.extend_from_slice(strip);
     tiff
@@ -476,89 +517,210 @@ fn the_decoder_reads_what_libtiff_codes_in_group_3() {
     }
 }
 
-/// libtiff's `-c g3` strip of a page cut at its end-of-line codes, each row's
-/// data padded to a byte with zeros: TIFF's compression 2, Group 3's rows
-/// each on a byte with no code. A row's data runs from the bit after the
-/// code before it to the first of the next code's eleven zeros and one, as
-/// a row's last code can end in zeros; the last row's, to the strip's end,
-/// its pad among it.
-fn rows_on_a_byte(strip: &[u8], rows: u32, what: &str) -> Vec<u8> {
-    let bits = bits(strip);
-    let ends = codes(&bits);
-    assert_eq!(ends.len(), rows as usize, "{what}: a code a row");
-    let mut out: Vec<bool> = Vec::new();
-    for (i, &end) in ends.iter().enumerate() {
-        let to = ends.get(i + 1).map_or(bits.len(), |next| next - 11);
-        out.extend_from_slice(&bits[end + 1..to]);
-        out.resize(out.len().next_multiple_of(8), false);
-    }
-    (out.chunks(8))
-        .map(|byte| byte.iter().fold(0, |b, &bit| b << 1 | u8::from(bit)))
-        .collect()
+/// `rows` rows of `page` from row `first`, coded by the encoder as a strip
+/// of TIFF's compression 3 holds them, in `form`, one of `tiffcp`'s: each
+/// row after an end-of-line code, none after the last and no return to
+/// control, the rows stated; in the mixed coding (`2d`) by a cadence of
+/// `k`, and with fill (`fill`) each code ending on a byte.
+fn ours_in_group_3(page: &Page, (first, rows): (u32, u32), form: &str, k: u32) -> Vec<u8> {
+    let coding = if form.contains("2d") {
+        Coding::Group3Mixed { k }
+    } else {
+        Coding::Group3
+    };
+    let align = if form.contains("fill") {
+        Align::EndOfLine
+    } else {
+        Align::Unaligned
+    };
+    let params = Params::new(coding, page.width, Polarity::BlackIs1)
+        .with_end_of_line(true)
+        .with_align(align);
+    ours_of_rows(page, (first, rows), params)
 }
 
-/// TIFF's compression 2, written by libtiff: each page's `-c g3` strip from
-/// `tiffcp` cut at its codes and each row padded to a byte here, wrapped as
-/// a TIFF of compression 2, which `tiffcp -r 32` reads and writes again in
-/// strips of 32 rows, keeping the compression it was given. Its strips are
-/// compression 2 still and libtiff's own, and one after another they're
-/// the bytes it was given, the zeros after its last row aside, as T.4
-/// leaves a row coded alone no choice; the decoder reads each, its rows on
-/// a byte and no code promised, to the page's rows.
+/// `rows` rows of `page` from row `first`, coded by the encoder under
+/// `params`, the rows stated and no end-of-block pattern after them.
+fn ours_of_rows(page: &Page, (first, rows): (u32, u32), params: Params) -> Vec<u8> {
+    let params = params.with_rows(rows).with_end_of_block(false);
+    let (from, to) = (
+        first as usize * page.stride,
+        (first + rows) as usize * page.stride,
+    );
+    let mut out = Vec::new();
+    encode(&page.data[from..to], &params, &mut out).unwrap();
+    out
+}
+
+/// The forms of Group 3 `tiffcp` writes, each with the cadence it writes
+/// the mixed coding by, given a vertical resolution or none: 2 where it's
+/// 150 or less or none is stated, and 4 above it (`tif_fax3.c`).
+const FORMS: [(&str, Option<u32>, u32); 6] = [
+    ("g3", None, 0),
+    ("g3:fill", None, 0),
+    ("g3:2d", None, 2),
+    ("g3:2d:fill", None, 2),
+    ("g3:2d", Some(200), 4),
+    ("g3:2d:fill", Some(200), 4),
+];
+
+/// libtiff codes each page in Group 3, in each of `tiffcp`'s four forms
+/// (`g3`, `g3:fill`, `g3:2d`, `g3:2d:fill`), in one strip and in strips of
+/// 32 rows, each strip to the encoder's bytes for its rows as a strip of
+/// compression 3 holds them: an end-of-line code before each row, none
+/// after the last, no return to control; with fill, each code ending on a
+/// byte; and in the mixed coding the strip's first row and every second
+/// after it coded alone where no vertical resolution is stated, and every
+/// fourth where one above 150 is, as libtiff and the encoder each count
+/// from a strip's first row.
+#[test]
+#[ignore = "runs libtiff's tiffcp: `just test-libtiff`"]
+fn libtiff_codes_each_page_in_group_3_as_the_encoder_does() {
+    const ROWS: u32 = 32;
+    for page in pages() {
+        for (form, dpi, k) in FORMS {
+            let more: Vec<(u16, u16, u32)> =
+                dpi.map(|dpi| (283, RATIONAL, dpi)).into_iter().collect();
+            let uncompressed = tagged(&page, UNCOMPRESSED, &more, &page.data);
+            for rows in [page.height, ROWS] {
+                let at = dpi.map_or(String::new(), |dpi| format!("-{dpi}dpi"));
+                let name = format!("{}-{}{at}-{rows}-ours", page.name, form.replace(':', "-"));
+                let copied = copied_in_strips(&uncompressed, &["-c", form], rows, &name);
+                let strips = strips(&copied, &name);
+                assert_eq!(strips.len() as u32, page.height.div_ceil(rows), "{name}");
+                let mut bytes = 0;
+                for (i, theirs) in strips.iter().enumerate() {
+                    let first = i as u32 * rows;
+                    let rows = rows.min(page.height - first);
+                    let ours = ours_in_group_3(&page, (first, rows), form, k);
+                    assert!(
+                        *theirs == ours,
+                        "{name}, strip {i}: libtiff's {} bytes, ours {}",
+                        theirs.len(),
+                        ours.len()
+                    );
+                    bytes += ours.len();
+                }
+                let coded = match k {
+                    0 => "each row coded alone".to_string(),
+                    k => format!("a cadence of {k}"),
+                };
+                println!(
+                    "{}, -c {form}{at}: {} strips of {rows} rows, {bytes} bytes, libtiff's bytes \
+                     and ours the same, {coded}",
+                    page.name,
+                    strips.len()
+                );
+            }
+        }
+    }
+}
+
+/// libtiff decodes the encoder's bytes of each page in Group 3, in each of
+/// the four forms a TIFF of compression 3 names by its T4Options (the
+/// mixed coding by bit 0, fill by bit 2), the mixed coding by cadences of
+/// 2 and of 4, in one strip, back to the page.
+#[test]
+#[ignore = "runs libtiff's tiffcp: `just test-libtiff`"]
+fn libtiff_decodes_what_the_encoder_codes_in_group_3() {
+    for page in pages() {
+        for (form, _, k) in FORMS {
+            let options = u32::from(form.contains("2d")) * TWO_DIMENSIONAL
+                + u32::from(form.contains("fill")) * FILL;
+            let ours = ours_in_group_3(&page, (0, page.height), form, k);
+            let coded = tagged(&page, GROUP_3, &[(292, LONG, options)], &ours);
+            let name = format!("{}-{}-k{k}-none", page.name, form.replace(':', "-"));
+            let pixels = strip(&copied(&coded, &["-c", "none"], &page, &name), &name);
+            assert!(
+                pixels == page.data,
+                "{name}: libtiff's pixels aren't the page"
+            );
+            let coded = match k {
+                0 => "each row coded alone".to_string(),
+                k => format!("a cadence of {k}"),
+            };
+            println!(
+                "{}, {form} (T4Options {options}), {coded}: one strip of {} bytes, decoded by \
+                 libtiff to the page",
+                page.name,
+                ours.len()
+            );
+        }
+    }
+}
+
+/// TIFF's compression 2: each page's rows coded by the encoder alone, each
+/// padded to a byte, with no end-of-line code, wrapped as a TIFF of
+/// compression 2. libtiff decodes it to the page; `tiffcp`, which reads it
+/// and writes it again in one strip and in strips of 32 rows, keeping the
+/// compression it was given, writes for each strip the encoder's bytes of
+/// its rows, so that in one strip it gives back the bytes it was given, as
+/// T.4 leaves a row coded alone no choice; and the decoder reads each of
+/// libtiff's strips, its rows on a byte and no code promised, to the page's
+/// rows.
 #[test]
 #[ignore = "runs libtiff's tiffcp: `just test-libtiff`"]
 fn the_decoder_reads_libtiffs_rows_on_a_byte() {
     const ROWS: u32 = 32;
     for page in pages() {
         let name = format!("{}-g3-rows-on-a-byte", page.name);
-        let uncompressed = tiff(&page, UNCOMPRESSED, &page.data);
-        let g3 = strip(&copied(&uncompressed, &["-c", "g3"], &page, &name), &name);
-        let given = rows_on_a_byte(&g3, page.height, &name);
+        let on_a_byte =
+            Params::new(Coding::Group3, page.width, Polarity::BlackIs1).with_align(Align::RowStart);
+        let given = ours_of_rows(&page, (0, page.height), on_a_byte);
         let input = tiff(&page, ROWS_ON_A_BYTE, &given);
-        let copied = copied_in_strips(&input, &[], ROWS, &format!("{name}-32"));
-        assert_eq!(
-            values(&copied, 259, &name),
-            [u32::from(ROWS_ON_A_BYTE)],
-            "{name}"
-        );
-        let strips = strips(&copied, &name);
-        assert_eq!(strips.len() as u32, page.height.div_ceil(ROWS), "{name}");
-        let written = strips.concat();
-        let kept = given.len() - given.iter().rev().take_while(|&&b| b == 0).count();
+        let none = format!("{name}-none");
+        let pixels = strip(&copied(&input, &["-c", "none"], &page, &none), &none);
         assert!(
-            written[..kept] == given[..kept] && written[kept..].iter().all(|&b| b == 0),
-            "{name}: libtiff's rows on a byte aren't the rows it was given"
+            pixels == page.data,
+            "{name}: libtiff's pixels aren't the page"
         );
-        for (i, strip) in strips.iter().enumerate() {
-            let what = format!("{name}, strip {i}");
-            let first = i as u32 * ROWS;
-            let rows = ROWS.min(page.height - first);
-            let params = Params::new(Coding::Group3, page.width, Polarity::BlackIs1)
-                .with_rows(rows)
-                .with_end_of_block(false)
-                .with_align(Align::RowStart);
-            let mut pixels = Vec::new();
-            let mut faults: Vec<Fault> = Vec::new();
-            let options = Options::DEFAULT;
-            let decoded =
-                decode_into_with(strip, &params, &options, &mut pixels, &mut faults).unwrap();
-            assert_eq!(faults, [], "{what}");
-            assert!(decoded.is_complete(), "{what}: {decoded:?}");
-            assert_eq!(decoded.read, strip.len(), "{what}: the bytes read");
-            let (from, to) = (
-                first as usize * page.stride,
-                (first + rows) as usize * page.stride,
+        for rows in [page.height, ROWS] {
+            let name = format!("{name}-{rows}");
+            let copied = copied_in_strips(&input, &[], rows, &name);
+            assert_eq!(
+                values(&copied, 259, &name),
+                [u32::from(ROWS_ON_A_BYTE)],
+                "{name}"
             );
-            assert!(pixels == page.data[from..to], "{what}: the rows");
+            let strips = strips(&copied, &name);
+            assert_eq!(strips.len() as u32, page.height.div_ceil(rows), "{name}");
+            for (i, strip) in strips.iter().enumerate() {
+                let what = format!("{name}, strip {i}");
+                let first = i as u32 * rows;
+                let rows = rows.min(page.height - first);
+                let ours = ours_of_rows(&page, (first, rows), on_a_byte);
+                assert!(
+                    *strip == ours,
+                    "{what}: libtiff's {} bytes, ours {}",
+                    strip.len(),
+                    ours.len()
+                );
+                let params = on_a_byte.with_rows(rows).with_end_of_block(false);
+                let mut pixels = Vec::new();
+                let mut faults: Vec<Fault> = Vec::new();
+                let options = Options::DEFAULT;
+                let decoded =
+                    decode_into_with(strip, &params, &options, &mut pixels, &mut faults).unwrap();
+                assert_eq!(faults, [], "{what}");
+                assert!(decoded.is_complete(), "{what}: {decoded:?}");
+                assert_eq!(decoded.read, strip.len(), "{what}: the bytes read");
+                let (from, to) = (
+                    first as usize * page.stride,
+                    (first + rows) as usize * page.stride,
+                );
+                assert!(pixels == page.data[from..to], "{what}: the rows");
+            }
+            if rows == page.height {
+                assert!(strips[0] == given, "{name}: the bytes it was given");
+            }
+            println!(
+                "{}: compression 2, {} bytes of the encoder's, decoded by libtiff to the page \
+                 and written again by libtiff in {} strips of {rows} rows, each the encoder's \
+                 bytes of its rows and decoded to them",
+                page.name,
+                given.len(),
+                strips.len()
+            );
         }
-        println!(
-            "{}: compression 2 from one strip of {} bytes, written again by libtiff in {} \
-             strips of {ROWS} rows, {} bytes in all, the bytes it was given; each decoded to \
-             its rows",
-            page.name,
-            given.len(),
-            strips.len(),
-            written.len()
-        );
     }
 }

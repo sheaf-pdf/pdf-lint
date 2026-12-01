@@ -8,7 +8,7 @@ Several crates emulate PDFium's forgiving behavior when reading real-world PDFsâ
 - `pdf-content-streams` (content stream lexing, inline images, `/Contents` joining)
 - `pdf-semantics` (`pages::pages`, `dest::DestTable`, `action`, `outlines`, `labels`, `files`, and `viewer` under `Rules::Pdfium`)
 - `pdf-color` (`components`, Â§7.10 `Function` & `PreparedSpace` evaluation, and the unprofiled CMYK LUT checked by `oracle/cmyk_lut.py`)
-- `pdf-images` (`decode_xobject`, `decode_inline`, codecs, and masks under `Rules::Pdfium`, the Group 4 images `encode_ccitt_g4` writes, and PDFium's fax limit of 65,535 columns and rows, `pdf_ccitt::PDFIUM_MAX_DIMENSION`, verified live in `crates/pdf-raster-oracle`)
+- `pdf-images` (`decode_xobject`, `decode_inline`, codecs, and masks under `Rules::Pdfium`, the Group 4 images `encode_ccitt_g4` writes, the Group 3 images `pdf_ccitt::encode` writes, and PDFium's fax limit of 65,535 columns and rows, `pdf_ccitt::PDFIUM_MAX_DIMENSION`, verified live in `crates/pdf-raster-oracle`)
 - `pdf-fonts` (`Font`, `shown`)
 - `pdf-gfx` (`PageGeom`, `interpret`, `encode`, `TextPage`)
 - `pdf-annots` (`page_annots`, `TypedAnnot`, `plan_flatten`)

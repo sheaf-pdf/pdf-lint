@@ -1,10 +1,10 @@
 //! What the fuzz targets check, which the unit tests check too: the
-//! encoder's promises on any rows, read back by an outside decoder and by
-//! this crate's; the decoder's on any bytes under any parameters and caps,
-//! Group 4 and Group 3 apart, and its rows beside an outside decoder's; and
-//! those the bit writer and the bit reader make with the code tables, on
-//! any input. It's compiled only for tests and under cargo-fuzz's `--cfg
-//! fuzzing`.
+//! encoder's promises on any rows, Group 4 and Group 3 apart, read back by
+//! an outside decoder and by this crate's; the decoder's on any bytes under
+//! any parameters and caps, Group 4 and Group 3 apart, and its rows beside
+//! an outside decoder's; and those the bit writer and the bit reader make
+//! with the code tables, on any input. It's compiled only for tests and
+//! under cargo-fuzz's `--cfg fuzzing`.
 
 use alloc::format;
 use alloc::string::String;
@@ -15,6 +15,7 @@ use crate::bits::{Reader, Writer};
 use crate::codes::{MODES, Mode};
 use crate::decoder::damage;
 use crate::encoder;
+use crate::encoder::group3::one_dimensional;
 use crate::line::{self, Line};
 use crate::params::{Align, Coding, Params, Polarity};
 use crate::reference;
@@ -314,6 +315,379 @@ fn changes_of(row: &[bool]) -> Vec<u32> {
         }
     }
     changes
+}
+
+/// What the first six bytes of an input to [`encoder_group3`] choose.
+struct Head3 {
+    /// The parameters, no count stated.
+    params: Params,
+    /// The framing written, 1 to 12, as [`EncodedGroup3::framing`] numbers
+    /// them; `None` where the parameters are a set the encoder refuses.
+    framing: Option<u8>,
+    /// The refused set, 0 to 7, as [`EncodedGroup3::refused`] numbers them.
+    refused: Option<u8>,
+    /// Whether the row count is stated.
+    stated: bool,
+    /// A row's bytes.
+    least: usize,
+    /// The bytes from a row's start to the next's: a row's and 0 to 3 more.
+    stride: usize,
+    /// Which refusal is tried among the pushes.
+    refusal: u8,
+    /// Where the rows' split into pushes starts.
+    bands: u8,
+}
+
+impl Head3 {
+    fn of(head: [u8; 6]) -> Head3 {
+        let [high, low, flags, form, cadence, bands] = head;
+        let columns = match high % 8 {
+            0 => EDGES[usize::from(low) % EDGES.len()],
+            _ => 1 + u32::from(u16::from_be_bytes([high, low]) % 200),
+        };
+        let polarity = Polarity::from_black_is_1(flags & 1 == 0);
+        let least = (columns as usize).div_ceil(8);
+        let k = match cadence % 4 {
+            3 => [10, 64, 1000, u32::MAX][usize::from(cadence >> 6)],
+            _ => 1 + u32::from(cadence >> 2) % 9,
+        };
+        let mixed = Coding::Group3Mixed { k };
+        let of = |coding| Params::new(coding, columns, polarity);
+        let (params, framing, refused) = match form % 32 {
+            n @ 0..24 => {
+                // Rows one after another, each on a byte, each after a
+                // code, each after a code that ends on a byte; then with
+                // the return to control after the last row.
+                let n = 1 + n % 12;
+                let (coding, form, end_of_block) = if n <= 8 {
+                    (Coding::Group3, (n - 1) / 2, n % 2 == 0)
+                } else {
+                    (mixed, 2 + (n - 9) / 2, n % 2 == 0)
+                };
+                let (codes, align) = [
+                    (false, Align::Unaligned),
+                    (false, Align::RowStart),
+                    (true, Align::Unaligned),
+                    (true, Align::EndOfLine),
+                ][usize::from(form)];
+                let params = (of(coding).with_end_of_line(codes))
+                    .with_align(align)
+                    .with_end_of_block(end_of_block);
+                (params, Some(n), None)
+            }
+            n => {
+                let set = n - 24;
+                let either = flags & 0x80 != 0;
+                let params = match set {
+                    0 => of(Coding::Group4).with_end_of_line(true),
+                    1 => (of(Coding::Group4).with_end_of_line(either)).with_align(Align::RowStart),
+                    2 => (of(Coding::Group4).with_end_of_line(either)).with_align(Align::EndOfLine),
+                    3 if either => of(mixed).with_align(Align::RowStart),
+                    3 => of(mixed),
+                    4 => (of(Coding::Group3).with_end_of_line(true)).with_align(Align::RowStart),
+                    5 => of(mixed).with_end_of_line(true).with_align(Align::RowStart),
+                    6 if either => of(mixed).with_align(Align::EndOfLine),
+                    6 => of(Coding::Group3).with_align(Align::EndOfLine),
+                    _ => {
+                        let none = of(Coding::Group3Mixed { k: 0 }).with_end_of_line(true);
+                        if either {
+                            none.with_align(Align::EndOfLine)
+                        } else {
+                            none
+                        }
+                    }
+                };
+                (params.with_end_of_block(flags & 0x40 != 0), None, Some(set))
+            }
+        };
+        Head3 {
+            params,
+            framing,
+            refused,
+            stated: flags & 2 != 0,
+            least,
+            stride: least + usize::from(flags >> 2 & 3),
+            refusal: flags >> 4 & 3,
+            bands,
+        }
+    }
+}
+
+/// What [`encoder_group3`] wrote, for a stable test to count.
+#[derive(Clone, Copy, Debug)]
+pub struct EncodedGroup3 {
+    /// The framing written: in the one-dimensional coding 1 to 8, rows one
+    /// after another, each on a byte, each after an end-of-line code, and
+    /// each after a code that ends on a byte, each without the return to
+    /// control and then with it; in the mixed coding 9 to 12, the last two
+    /// of those. `None` where the parameters were refused.
+    pub framing: Option<u8>,
+    /// The parameters refused, where they were: 0, Group 4 with end-of-line
+    /// codes; 1, Group 4 with rows on a byte; 2, Group 4 with fill that ends
+    /// each code on a byte; 3, the mixed coding with no codes; 4 and 5,
+    /// codes with rows on a byte, in each coding; 6, fill with no codes; 7,
+    /// a cadence of 0.
+    pub refused: Option<u8>,
+    /// The mixed coding's cadence, where the coding was.
+    pub k: Option<u32>,
+    /// The rows.
+    pub rows: u32,
+    /// The polarity of the packed rows.
+    pub polarity: Polarity,
+    /// Whether the row count was stated.
+    pub stated: bool,
+    /// The push that brought the last row stated ended the block.
+    pub ended_by_push: bool,
+}
+
+/// Encodes rows `data` chooses in Group 3, and holds the encoder to its
+/// promises there, as [`encoder`] does in Group 4. The first six bytes
+/// choose: the width, as [`encoder`]'s do; the polarity; whether the row
+/// count is stated; how many bytes of padding follow each row (0 to 3); a
+/// refusal to try in the middle; the coding, one-dimensional or mixed by a
+/// cadence of 1 to 9 or a larger one; one of the twelve framings the
+/// encoder writes, or for one input in four parameters it refuses; and how
+/// the rows fall into pushes. The rest are the rows, laid out as
+/// [`encoder`] lays them.
+///
+/// Parameters it refuses are refused by `Encoder::new` and by `encode`,
+/// nothing written. Else the bytes are the reference writer's, written
+/// apart, and the fuzz bodies' writer's, which frames the encoder's row
+/// codes by its own rules; `decode`, an outside decoder given the
+/// parameters the encoder gives back, reads every byte and gives each row
+/// back, but for a block of no rows, whose count it can't be told;
+/// this crate's decoder reads the block under those parameters and under
+/// its `/DecodeParms`', complete and with no fault, its rows the page's
+/// with the bits past the width 0, which coded again are the same bytes;
+/// and the rows pushed in bands with a refused push among them that writes
+/// nothing and changes nothing, the bits past the width flipped, the page
+/// coded twice and every bit complemented under the other polarity are the
+/// same bytes, and where a count is stated they're all written by the last
+/// push. Panics on a broken promise; what it wrote, for a stable test.
+pub fn encoder_group3(data: &[u8], decode: impl Fn(&[u8], &Params) -> Outside) -> EncodedGroup3 {
+    let mut head = [0; 6];
+    let take = data.len().min(head.len());
+    head[..take].copy_from_slice(&data[..take]);
+    let input = &data[take..];
+    let Head3 {
+        mut params,
+        framing,
+        refused,
+        stated,
+        least,
+        stride,
+        refusal,
+        bands,
+    } = Head3::of(head);
+    let Params {
+        columns, polarity, ..
+    } = params;
+
+    // The rows, as `encoder` lays them out.
+    let (whole, part) = (input.len() / stride, input.len() % stride);
+    let (rows, buffer) = if part >= least {
+        (whole + 1, input)
+    } else {
+        (whole, &input[..whole * stride])
+    };
+    let packed: Vec<u8> = (buffer.chunks(stride))
+        .flat_map(|row| &row[..least])
+        .copied()
+        .collect();
+    let count = u32::try_from(rows).expect("rows a u32 counts");
+    if stated {
+        params = params.with_rows(count);
+    }
+    let what = format!("{params:?}, {rows} rows {stride} apart, {head:02x?}");
+    let k = match params.coding {
+        Coding::Group3Mixed { k } => Some(k),
+        _ => None,
+    };
+    let mut held = EncodedGroup3 {
+        framing,
+        refused,
+        k,
+        rows: count,
+        polarity,
+        stated,
+        ended_by_push: false,
+    };
+
+    // Parameters it doesn't write: refused before a row, nothing written.
+    if framing.is_none() {
+        let made = Encoder::new(&params).err();
+        assert_eq!(made, Some(Unencodable::Format), "{what}: made");
+        let mut out = vec![0xa5];
+        let refused = encode(&packed, &params, &mut out);
+        assert_eq!(refused, Err(Unencodable::Format), "{what}: encoded");
+        assert_eq!(out, [0xa5], "{what}: refused, but wrote");
+        return held;
+    }
+
+    // At once.
+    let mut want = Vec::new();
+    let written = encode(&packed, &params, &mut want).expect("whole rows, as many as stated");
+    assert_eq!(
+        written,
+        params.with_rows(count),
+        "{what}: the params given back"
+    );
+
+    // The reference writer's bytes, and the fuzz bodies' writer's: the
+    // return to control's codes after the first unfilled, and every row's
+    // tag by the cadence.
+    let pixels: Vec<Vec<bool>> = (packed.chunks(least))
+        .map(|row| black(row, columns, polarity))
+        .collect();
+    let pattern = if params.end_of_block {
+        vec![true; 6]
+    } else {
+        Vec::new()
+    };
+    let (layout, on_byte) = match params.align {
+        Align::Unaligned => (reference::Layout::Unaligned, OnByte::Nowhere),
+        Align::RowStart => (reference::Layout::PadFirst, OnByte::PadFirst),
+        Align::EndOfLine => (reference::Layout::CodeToByte, OnByte::CodeToByte),
+    };
+    let framing = reference::Framing {
+        before: params.end_of_line,
+        tags: k.map_or(reference::Tags::None, reference::Tags::Cadence),
+        pattern: pattern.clone(),
+        pattern_filled: false,
+        layout,
+        ..reference::Framing::bare()
+    };
+    let refs: Vec<&[bool]> = pixels.iter().map(Vec::as_slice).collect();
+    let theirs = reference::bytes(&reference::group3(columns as usize, &refs, &framing));
+    assert_eq!(want, theirs, "{what}: the reference writer's bytes");
+    let frame = Frame {
+        coding: match k {
+            Some(k) => RowCoding::Tagged(
+                (0..rows)
+                    .map(|i| (i as u64).is_multiple_of(u64::from(k)))
+                    .collect(),
+            ),
+            None => RowCoding::Alone,
+        },
+        before: params.end_of_line,
+        after: false,
+        fill: 0,
+        pattern,
+        last_tag: true,
+        pattern_filled: false,
+        layout: on_byte,
+    };
+    let mut put = Put::new();
+    frame_rows(&packed, columns, polarity, &frame, Edit::None, &mut put);
+    assert_eq!(want, put.bytes(), "{what}: the fuzz bodies' writer's bytes");
+
+    // Read back by an outside decoder, every byte of it, where it can be
+    // told the count.
+    let changes: Vec<Vec<u32>> = pixels.iter().map(|row| changes_of(row)).collect();
+    if rows > 0 {
+        let (read, used) = decode(&want, &written).unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert_eq!(used, want.len(), "{what}: the bytes read");
+        assert_eq!(read, changes, "{what}: the rows read back");
+    }
+
+    // Read back by this crate's decoder, under the parameters given back
+    // and under its `/DecodeParms`', every byte, every row, with no fault:
+    // the page, the bits past the width 0; and coded again, the same bytes.
+    let pad = (least * 8) as u32 - columns;
+    let inside = !(((1u16 << pad) - 1) as u8);
+    let mut cleared = packed.clone();
+    for row in cleared.chunks_mut(least) {
+        row[least - 1] &= inside;
+    }
+    let dictionary = Params::from(written.decode_parms());
+    for (under, read_as) in [("given back", &written), ("its dictionary's", &dictionary)] {
+        let mut ours = Vec::new();
+        let mut faults: Vec<Fault> = Vec::new();
+        let options = Options::DEFAULT;
+        let decoded = decode_into_with(&want, read_as, &options, &mut ours, &mut faults)
+            .unwrap_or_else(|e| panic!("{what}, {under}: {e}"));
+        assert_eq!(faults, [], "{what}, {under}: faults decoding it");
+        assert!(decoded.is_complete(), "{what}, {under}: {decoded:?}");
+        assert_eq!(decoded.rows, count, "{what}, {under}: the rows decoded");
+        assert_eq!(decoded.read, want.len(), "{what}, {under}: the bytes");
+        assert_eq!(ours, cleared, "{what}, {under}: the rows decoded");
+    }
+    let mut again = Vec::new();
+    encode(&cleared, &written, &mut again).expect("the rows it decoded");
+    assert_eq!(again, want, "{what}: the rows decoded, coded again");
+
+    // Twice, into a buffer that holds bytes already.
+    let mut again = vec![0xa5];
+    encode(&packed, &params, &mut again).expect("the same page");
+    assert_eq!(again[1..], want[..], "{what}: the page coded again");
+
+    // In bands, the padding between rows as it came, a refused push among
+    // them.
+    let mut encoder = Encoder::new(&params).expect("parameters it writes");
+    let mut out = vec![0x5a];
+    let mut lcg = u32::from(bands);
+    let refuse_at = rows / 2;
+    let mut row = 0;
+    let mut refused = false;
+    while row < rows || !refused {
+        if row >= refuse_at && !refused {
+            refused = true;
+            let (before, held) = (out.clone(), format!("{encoder:?}"));
+            let rest = &buffer[(row * stride).min(buffer.len())..];
+            let kind = Refusal::chosen(refusal, least, stated);
+            let error = kind.pushed(&mut encoder, rest, stride, least, &mut out);
+            let error = error.unwrap_or_else(|| panic!("{what}: {kind:?} at row {row} was taken"));
+            assert_eq!(out, before, "{what}: {error} wrote");
+            assert_eq!(
+                format!("{encoder:?}"),
+                held,
+                "{what}: {error} moved the encoder"
+            );
+            continue;
+        }
+        lcg = lcg.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        let band = ((lcg >> 16) % 5) as usize;
+        let end = (row + band).min(rows);
+        let bytes = &buffer[row * stride..(end * stride).min(buffer.len())];
+        encoder
+            .push_strided(bytes, stride, &mut out)
+            .expect("whole rows, within the count");
+        row = end;
+    }
+    if stated && rows > 0 {
+        assert_eq!(
+            out[1..],
+            want[..],
+            "{what}: the block ended by its last row"
+        );
+        held.ended_by_push = true;
+    }
+    let finished = encoder.finish(&mut out).expect("every row given");
+    assert_eq!(finished, written, "{what}: the params given back in bands");
+    assert_eq!(out[1..], want[..], "{what}: the rows in bands");
+
+    // The bits past the width flipped.
+    if pad > 0 {
+        let mask = ((1u16 << pad) - 1) as u8;
+        let mut flipped = packed.clone();
+        for row in flipped.chunks_mut(least) {
+            row[least - 1] ^= mask;
+        }
+        let mut out = Vec::new();
+        encode(&flipped, &params, &mut out).expect("the same rows");
+        assert_eq!(out, want, "{what}: the bits past the width flipped");
+    }
+
+    // Every bit complemented, read under the other polarity.
+    let other = match polarity {
+        Polarity::BlackIs1 => Polarity::WhiteIs1,
+        Polarity::WhiteIs1 => Polarity::BlackIs1,
+    };
+    let complement: Vec<u8> = packed.iter().map(|b| !b).collect();
+    let mut out = Vec::new();
+    encode(&complement, &params.with_polarity(other), &mut out).expect("the same rows");
+    assert_eq!(out, want, "{what}: the complement under {other:?}");
+    held
 }
 
 /// What [`code_words`] writes and reads back, and what [`decoder`] makes
@@ -1441,6 +1815,11 @@ pub(crate) struct Frame {
     /// In the mixed coding, whether the last end-of-line code after the
     /// last row has its tag.
     pub(crate) last_tag: bool,
+    /// Whether the end-of-line codes after the last row but the first of
+    /// them take the zeros before them that every other code takes, the
+    /// fill and the layout's: where not, they follow one another with
+    /// none.
+    pub(crate) pattern_filled: bool,
     /// Where zero bits put rows on a byte.
     pub(crate) layout: OnByte,
 }
@@ -1561,16 +1940,18 @@ impl Put {
 /// Packed rows, `columns` wide, coded and framed as `frame` says, with
 /// `edit`'s departure, into `put`; the last byte not yet filled. The rows'
 /// codes are the encoder's: a row coded alone is its runs from white by
-/// the encoder's run coder, white 0 first where it starts black (T.4,
-/// 4.1.1), and one coded against the row above is the encoder's row coder.
-/// The framing is the reference writer's, by its rules: before each row's
-/// data come, in this order, the code after the row before it, the code
-/// before it and its tag; in the mixed coding every code has a tag bit
-/// after it, the tag of the row that follows it where one does at once, 1
-/// where another code does, the pattern's own for its codes, and the last
-/// after the last row one only where `last_tag` says; a row with no code
-/// just before it has its tag alone. The fuzz bodies' writer, fast where
-/// the reference writer is slow, and for any width.
+/// the encoder's one-dimensional row coder, white 0 first where it starts
+/// black (T.4, 4.1.1), and one coded against the row above is the
+/// encoder's two-dimensional row coder. The framing is the reference
+/// writer's, by its rules: before each row's data come, in this order, the
+/// code after the row before it, the code before it and its tag; in the
+/// mixed coding every code has a tag bit after it, the tag of the row that
+/// follows it where one does at once, 1 where another code does, the
+/// pattern's own for its codes, and the last after the last row one only
+/// where `last_tag` says; a row with no code just before it has its tag
+/// alone; and the codes after the last row but the first are filled only
+/// where `pattern_filled` says. The fuzz bodies' writer, fast where the
+/// reference writer is slow, and for any width.
 fn frame_rows(
     packed: &[u8],
     columns: u32,
@@ -1588,7 +1969,7 @@ fn frame_rows(
         RowCoding::Above => false,
     };
     let mut written = 0;
-    let mut code = |put: &mut Put| {
+    let mut code = |put: &mut Put, filled: bool| {
         let times = match edit {
             Edit::Drop(at) if at == written => 0,
             Edit::Double(at) if at == written => 2,
@@ -1596,10 +1977,12 @@ fn frame_rows(
         };
         written += 1;
         for _ in 0..times {
-            put.zeros(frame.fill.into());
-            if frame.layout == OnByte::CodeToByte {
-                let len = u64::from(END_OF_LINE.len);
-                put.zeros((put.at() + len).next_multiple_of(8) - len - put.at());
+            if filled {
+                put.zeros(frame.fill.into());
+                if frame.layout == OnByte::CodeToByte {
+                    let len = u64::from(END_OF_LINE.len);
+                    put.zeros((put.at() + len).next_multiple_of(8) - len - put.at());
+                }
             }
             put.put(END_OF_LINE.bits.into(), END_OF_LINE.len.into());
         }
@@ -1609,13 +1992,13 @@ fn frame_rows(
     for (i, row) in packed.chunks_exact(stride).enumerate() {
         let after = frame.after && i > 0;
         if after {
-            code(put);
+            code(put, true);
             if tagged {
                 put.bit(frame.before || alone(i));
             }
         }
         if frame.before {
-            code(put);
+            code(put, true);
         }
         if tagged && (frame.before || !after) {
             put.bit(alone(i));
@@ -1639,7 +2022,7 @@ fn frame_rows(
                 }
             }
             Edit::Lines(lines) if line == Line3::Swapped => lines.put(i, put),
-            _ if alone(i) => row_alone(&coding, columns, put),
+            _ if alone(i) => one_dimensional(&coding, columns, &mut put.writer, &mut put.out),
             _ => encoder::two_dimensional(&above, &coding, columns, &mut put.writer, &mut put.out),
         }
         match (edit, line) {
@@ -1648,7 +2031,7 @@ fn frame_rows(
                 if tagged {
                     put.bit(true);
                 }
-                row_alone(&coding, columns, put);
+                one_dimensional(&coding, columns, &mut put.writer, &mut put.out);
             }
             _ => {}
         }
@@ -1663,23 +2046,11 @@ fn frame_rows(
     let tail = own + frame.pattern.len();
     for j in 0..tail {
         let tag = j < own || frame.pattern[j - own];
-        code(put);
+        code(put, j == 0 || frame.pattern_filled);
         if tagged && (j + 1 < tail || frame.last_tag) {
             put.bit(tag);
         }
     }
-}
-
-/// A row coded alone, its line's runs from white by the encoder's run
-/// coder: white 0 first where it starts black (T.4, 4.1.1).
-fn row_alone(line: &Line, columns: u32, put: &mut Put) {
-    let mut a0 = 0;
-    let mut white = true;
-    for &change in &line.with_sentinels()[..line.len()] {
-        encoder::run(white, change - a0, &mut put.writer, &mut put.out);
-        (a0, white) = (change, !white);
-    }
-    encoder::run(white, columns - a0, &mut put.writer, &mut put.out);
 }
 
 /// [`frame_rows`] with no departure, the last byte filled with zeros.
@@ -1991,6 +2362,7 @@ impl Drawn3 {
                             Vec::new()
                         },
                         last_tag: framing & 8 != 0,
+                        pattern_filled: true,
                         layout: match (aligned, codes && framing & 16 != 0) {
                             (_, true) => OnByte::CodeToByte,
                             (false, false) => OnByte::Nowhere,
@@ -2015,6 +2387,7 @@ impl Drawn3 {
                         fill,
                         pattern,
                         last_tag: count & 1 != 0,
+                        pattern_filled: true,
                         layout: [
                             OnByte::Nowhere,
                             OnByte::PadFirst,
@@ -2147,6 +2520,7 @@ impl Lined {
             fill,
             pattern: Vec::new(),
             last_tag: true,
+            pattern_filled: true,
             layout: OnByte::Nowhere,
         };
         let mut put = Put::new();
@@ -2850,8 +3224,8 @@ mod group_3_tests {
     use std::vec::Vec;
 
     use super::{
-        ComparedGroup3, Frame, HeldGroup3, OnByte, RowCoding, group3, group3_differential,
-        group3_framed, noise,
+        ComparedGroup3, Frame, Head3, HeldGroup3, OnByte, RowCoding, encoder_group3, group3,
+        group3_differential, group3_framed, noise,
     };
     use crate::params::{Coding, Polarity};
     use crate::reference::{self, Framing, Layout, Tags};
@@ -2886,6 +3260,7 @@ mod group_3_tests {
             fill: framing.fill,
             pattern: framing.pattern.clone(),
             last_tag: framing.last_tag,
+            pattern_filled: framing.pattern_filled,
             layout: match framing.layout {
                 Layout::Unaligned => OnByte::Nowhere,
                 Layout::PadFirst => OnByte::PadFirst,
@@ -2943,8 +3318,10 @@ mod group_3_tests {
     /// mixed by a cadence of 1 and of 3 and row by row with the first row
     /// tagged against a row above; no codes after the last row, T.4's
     /// return to control, one code and three with a tag of 0 among them,
-    /// with and without the last tag; and each layout. And Group 4's rows
-    /// with two codes after them are the reference coder's page.
+    /// with and without the last tag; and each layout, and where each code
+    /// ends on a byte, the codes after the last row but the first with no
+    /// fill too. And Group 4's rows with two codes after them are the
+    /// reference coder's page.
     #[test]
     fn the_fuzz_bodies_writer_writes_the_reference_writers_bytes() {
         let mut seed = 0x0f1e_2d3c_4b5a_6978;
@@ -2972,6 +3349,7 @@ mod group_3_tests {
                                     tags: tags.clone(),
                                     pattern: pattern.clone(),
                                     last_tag,
+                                    pattern_filled: true,
                                     layout,
                                 });
                             }
@@ -2980,6 +3358,16 @@ mod group_3_tests {
                 }
             }
         }
+        // The codes after the last row but the first with no fill, where
+        // each code is otherwise ended on a byte, in both codings.
+        let unfilled: Vec<Framing> = (framings.iter())
+            .filter(|f| f.layout == Layout::CodeToByte && !f.pattern.is_empty())
+            .map(|f| Framing {
+                pattern_filled: false,
+                ..f.clone()
+            })
+            .collect();
+        framings.extend(unfilled);
         let mut pages = 0;
         let widths = (1..=40).chain([2700, 5200]);
         for width in widths {
@@ -3245,6 +3633,87 @@ mod group_3_tests {
         ];
         let reached = (names.iter().zip(counts)).map(|(name, n)| format!("{name} {n}"));
         println!("{}", reached.collect::<Vec<_>>().join(", "));
+        for (name, n) in names.iter().zip(counts) {
+            assert!(n > 0, "{name}: never");
+        }
+    }
+
+    /// The encoder's Group 3 promises, read back by hayro-ccitt: on rows of
+    /// noise, on sparse rows, and on rows most of whose bytes are the row
+    /// above's, as a page's are, so that rows coded against the row above
+    /// take vertical and pass codes as well as horizontal ones. The run
+    /// reaches each of the twelve framings and each set of parameters
+    /// refused, the mixed coding by a cadence of 1 and by one past the
+    /// rows, blocks of no rows, both polarities, the count stated and not,
+    /// and the block ended by the push that brought its last row.
+    #[test]
+    fn random_group_3_rows_keep_every_promise_of_the_encoder() {
+        let mut seed = 0x5be0_cd19_137e_2179;
+        let mut framings = [0; 12];
+        let mut refused = [0; 8];
+        let mut counts = [0; 9];
+        for i in 0..20_000 {
+            let mut data = noise(&mut seed, i % 300);
+            let marks = noise(&mut seed, data.len());
+            if let Some(&head) = data.first_chunk::<6>() {
+                let stride = Head3::of(head).stride;
+                for at in 6..data.len() {
+                    match i % 4 {
+                        0 => {}
+                        1 => data[at] &= marks[at] & 0xc3,
+                        _ if at >= 6 + stride && !marks[at].is_multiple_of(8) => {
+                            data[at] = data[at - stride];
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            let held = encoder_group3(&data, witnesses::decoded);
+            if let Some(n) = held.framing {
+                framings[usize::from(n) - 1] += 1;
+            }
+            if let Some(set) = held.refused {
+                refused[usize::from(set)] += 1;
+            }
+            let written = held.framing.is_some();
+            let k = held.k.filter(|_| written);
+            let reached = [
+                k == Some(1) && held.rows > 1,
+                k.is_some_and(|k| k > held.rows && held.rows > 1),
+                k.is_some_and(|k| k > 1) && held.rows > 1,
+                written && held.rows == 0,
+                written && held.polarity == Polarity::BlackIs1,
+                written && held.polarity == Polarity::WhiteIs1,
+                written && held.stated,
+                written && !held.stated,
+                held.ended_by_push,
+            ];
+            for (n, reached) in counts.iter_mut().zip(reached) {
+                *n += usize::from(reached);
+            }
+        }
+        let names = [
+            "a cadence of 1",
+            "a cadence past the rows",
+            "a row coded against the row above",
+            "no rows",
+            "a 1 bit black",
+            "a 1 bit white",
+            "a count stated",
+            "none stated",
+            "ended by the last push",
+        ];
+        let reached = (framings.iter().enumerate())
+            .map(|(n, count)| format!("framing {} {count}", n + 1))
+            .chain((refused.iter().enumerate()).map(|(set, n)| format!("refused {set} {n}")))
+            .chain((names.iter().zip(counts)).map(|(name, n)| format!("{name} {n}")));
+        println!("{}", reached.collect::<Vec<_>>().join(", "));
+        for (n, count) in framings.iter().enumerate() {
+            assert!(*count > 0, "framing {} never written", n + 1);
+        }
+        for (set, n) in refused.iter().enumerate() {
+            assert!(*n > 0, "refused set {set} never tried");
+        }
         for (name, n) in names.iter().zip(counts) {
             assert!(n > 0, "{name}: never");
         }
