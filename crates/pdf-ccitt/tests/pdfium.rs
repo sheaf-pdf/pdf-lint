@@ -25,9 +25,10 @@
 //!   it.
 //!
 //! **PDFium's reading**, [`Reading::Pdfium`], is held to the record in
-//! every part, on every case: the decoder under [`Params::pdfium`], with
-//! what PDFium's image layer and page parser do around it done here, by a
-//! shim of the test's own ([`Image`], [`kept`]). A case it reads otherwise
+//! every part, on every case: the decoder under [`Params::pdfium`], and
+//! under [`Params::pdfium_inline`] where an inline image's end is found,
+//! with what PDFium's image layer and page parser do around it done here, by
+//! a shim of the test's own ([`Image`], [`kept`]). A case it reads otherwise
 //! than PDFium in any part is in `differ.tsv`, with why. A case it reads
 //! with a fault, short of the rows asked, refused, or otherwise than PDFium
 //! is in `readings.tsv`, with what it makes of it: the XObject's decode,
@@ -511,11 +512,12 @@ fn the_strict_reading_is_held_to_pdfiums_where_it_is_clean() {
 /// PDFium's image layer around its fax decoder, for an image `width` by
 /// `height`, as the record shows it does for any filter, and as an image
 /// layer over this crate does it (the test's shim of it): no image of no
-/// data, nor where the decoder isn't made ([`Params::pdfium`]), nor where
-/// the decoder's row is fewer bytes than the image's; the decoder asked for
-/// the image's height of rows, whatever `/Rows` counts; each row the
-/// image's width, a wider one cut and a narrower one white from where it
-/// ends; and rows that never came sample 0, under either polarity.
+/// data, nor where the decoder isn't made ([`Params::pdfium`] refuses), nor
+/// where the decoder's row is fewer bytes than the image's; the decoder
+/// asked for the image's height of rows, whatever `/Rows` counts, which are
+/// the rows [`Params::pdfium`] states; each row the image's width, a wider
+/// one cut and a narrower one white from where it ends; and rows that never
+/// came sample 0, under either polarity.
 struct Image<'c> {
     case: &'c Case,
 }
@@ -536,8 +538,7 @@ impl Image<'_> {
     fn of(&self, data: &[u8]) -> Result<Drawn, String> {
         let case = self.case;
         let params = Params::pdfium(case.parms, case.width, case.height)
-            .map_err(|refused| format!("refused {refused:?}"))?
-            .with_rows(case.height);
+            .map_err(|refused| format!("refused {refused:?}"))?;
         let options = Options::DEFAULT.with_reading(Reading::Pdfium);
         let mut pixels = Vec::new();
         let mut faults: Vec<Fault> = Vec::new();
@@ -613,9 +614,10 @@ fn kept(content: &[u8], read: usize) -> Option<usize> {
 /// Where PDFium ends an inline image of fax data, of `parms` and of an
 /// image `width` by `height`, followed in the page's content by `content`:
 /// the bytes it keeps, or `None` where it makes no image. Its decoder reads
-/// the decoder's rows ([`Params::pdfium`]) of everything after `ID`.
+/// the rows it's made with ([`Params::pdfium_inline`]) of everything after
+/// `ID`.
 fn inline_end(parms: DecodeParms, width: u32, height: u32, content: &[u8]) -> Option<usize> {
-    let params = Params::pdfium(parms, width, height).ok()?;
+    let params = Params::pdfium_inline(parms, width, height).ok()?;
     let options = Options::DEFAULT.with_reading(Reading::Pdfium);
     let decoded = scan(content, &params, &options).unwrap();
     kept(content, decoded.read)

@@ -162,8 +162,10 @@ pub enum Align {
 /// coded bytes hold none of it, not their width, their coding, whether an
 /// end-of-block pattern ends them nor which bit value is black.
 ///
-/// Made by [`Params::new`], [`Params::group4`] or from a [`DecodeParms`],
-/// then changed by the `with_` methods or by its fields, which are public.
+/// Made by [`Params::new`], [`Params::group4`] or from a [`DecodeParms`]
+/// ([`Params::from`]; as PDFium reads one, [`Params::pdfium`] and
+/// [`Params::pdfium_inline`]), then changed by the `with_` methods or by
+/// its fields, which are public.
 /// `#[non_exhaustive]`, so that a field it gains breaks no caller: outside
 /// the crate, one is never made by a literal.
 ///
@@ -201,8 +203,10 @@ pub struct Params {
     ///
     /// Under [`Reading::Pdfium`](crate::Reading::Pdfium) a count is required,
     /// any count, and after the last row nothing more is read than after
-    /// any row; [`Params::pdfium`] gives the count PDFium's decoder is asked
-    /// for.
+    /// any row. [`Params::pdfium`] states an image's height, the rows PDFium
+    /// asks its decoder for to draw it, and [`Params::pdfium_inline`] the
+    /// rows its decoder is made with, which it reads to find where an inline
+    /// image's data ends.
     pub rows: Option<u32>,
     /// Which bit value is a black pixel in the packed rows, read by the
     /// encoder and written by the decoder. The coded data has no polarity:
@@ -411,7 +415,7 @@ impl Params {
         (self.columns as usize).div_ceil(8)
     }
 
-    /// The parameters PDFium decodes an image `width` by `height` under, from
+    /// The parameters PDFium draws an image `width` by `height` under, from
     /// its `/DecodeParms` as read, as of chromium/8152: what
     /// [`Reading::Pdfium`](crate::Reading::Pdfium) is given to draw the image
     /// as a viewer built on PDFium does. [`Params::from`] and
@@ -421,26 +425,29 @@ impl Params {
     /// integer: one of 2,147,483,648 to 4,294,967,295 is below 0 there, and
     /// one past 32 bits either way is 0. Then the coding is `/K`'s sign
     /// ([`Group3Mixed`](Coding::Group3Mixed)'s `k` the value, which no reader
-    /// reads); the columns are `/Columns`, or `width` where that's 0; the
-    /// rows are `/Rows`, or `height` where that's 0 or past
-    /// [`PDFIUM_MAX_DIMENSION`]; `/BlackIs1`, `/EndOfLine`,
-    /// `/EncodedByteAlign` and `/EndOfBlock` are as given, the last never
-    /// read; and `/DamagedRowsBeforeError` isn't taken.
+    /// reads); the columns are `/Columns`, or `width` where that's 0;
+    /// `/BlackIs1`, `/EndOfLine`, `/EncodedByteAlign` and `/EndOfBlock` are
+    /// as given, the last never read; and `/DamagedRowsBeforeError` isn't
+    /// taken.
     ///
-    /// The rows given are the decoder's, and they say where an inline
-    /// image's data ends: PDFium reads that many of them from what follows
-    /// `ID`. An image is drawn from its own height of rows, as PDFium asks
-    /// its decoder for them whatever `/Rows` says, so a caller that draws
-    /// one states that count (`with_rows(height)`); and PDFium makes no
-    /// image where the decoder's rows are fewer bytes than the image's, nor
-    /// of no data. Rows wider than the image are cut to it, rows narrower
-    /// are white past their end, and rows that never came are sample 0.
+    /// **The rows are the image's height**, whatever `/Rows` says: PDFium
+    /// asks its decoder for that many to draw the image, so one taller than
+    /// its `/Rows` is drawn to its last row, and one shorter no further than
+    /// its height. The count its decoder is made with is another, `/Rows`,
+    /// or `height` where that's 0 or past [`PDFIUM_MAX_DIMENSION`]: it's what
+    /// is refused here where it's out of range, and what the end of an
+    /// inline image's data is found with ([`Params::pdfium_inline`]).
+    ///
+    /// What's around the decoder stays the caller's: PDFium makes no image
+    /// where the decoder's rows are fewer bytes than the image's, nor of no
+    /// data. Rows wider than the image are cut to it, rows narrower are
+    /// white past their end, and rows that never came are sample 0.
     ///
     /// # Errors
     ///
-    /// [`Refused::Pdfium`] where the columns or the rows so found are below
-    /// 1 or past `PDFIUM_MAX_DIMENSION`: PDFium makes no decoder of them, and
-    /// draws nothing of the image.
+    /// [`Refused::Pdfium`] where the columns, or the rows the decoder is
+    /// made with, are below 1 or past `PDFIUM_MAX_DIMENSION`: PDFium makes
+    /// no decoder of them, and draws nothing of the image.
     ///
     /// ```
     /// use pdf_ccitt::{Coding, DecodeParms, Params, Refused};
@@ -452,11 +459,51 @@ impl Params {
     /// assert_eq!(params.coding, Coding::Group4);
     /// assert_eq!((params.columns, params.rows), (1728, Some(40)));
     ///
+    /// // An image of 40 rows whose /Rows says 30 is drawn from 40 rows; as an
+    /// // inline image, its data's end is found 30 rows in.
+    /// let short = DecodeParms { rows: 30, ..parms };
+    /// assert_eq!(Params::pdfium(short, 1728, 40).unwrap().rows, Some(40));
+    /// assert_eq!(Params::pdfium_inline(short, 1728, 40).unwrap().rows, Some(30));
+    ///
     /// // /Columns 70000 is past what PDFium decodes.
     /// let wide = DecodeParms { columns: 70_000, ..DecodeParms::default() };
     /// assert_eq!(Params::pdfium(wide, 70_000, 40), Err(Refused::Pdfium));
     /// ```
     pub const fn pdfium(parms: DecodeParms, width: u32, height: u32) -> Result<Params, Refused> {
+        match Params::pdfium_inline(parms, width, height) {
+            Ok(params) => Ok(params.with_rows(height)),
+            Err(refused) => Err(refused),
+        }
+    }
+
+    /// The parameters PDFium reads an inline image's data under to find
+    /// where it ends, as of chromium/8152: [`Params::pdfium`]'s, refused
+    /// where those are, but for the rows, which are those PDFium's decoder
+    /// is made with: `/Rows` as 32 bits hold it, or `height` where that's 0
+    /// or past [`PDFIUM_MAX_DIMENSION`].
+    ///
+    /// PDFium gives its decoder everything after `ID` and reads that many
+    /// rows, so [`scan`](crate::scan) of the same bytes under these and
+    /// [`Reading::Pdfium`](crate::Reading::Pdfium) stops where it stops
+    /// ([`Decoded::read`](crate::Decoded::read)), where the decode ends at
+    /// the rows stated or the data's end. A cap ends it sooner, and
+    /// [`Limits::output`](crate::Limits::output) counts the rows though
+    /// none is made, PDFium having no such bound: a caller gives a cap that
+    /// holds the rows, their count times [`Params::stride`] (under 512 MiB
+    /// at the most, where the default is 256 MiB), or takes
+    /// [`End::Cap`](crate::End::Cap) as an end not found. Where the image
+    /// ends from there is PDFium's page parser's, and the caller's: at the
+    /// end of the last word before the next `EI`. The bytes kept are then
+    /// drawn under [`Params::pdfium`].
+    ///
+    /// # Errors
+    ///
+    /// [`Refused::Pdfium`], as [`Params::pdfium`].
+    pub const fn pdfium_inline(
+        parms: DecodeParms,
+        width: u32,
+        height: u32,
+    ) -> Result<Params, Refused> {
         let most = PDFIUM_MAX_DIMENSION as i64;
         let k = in_32_bits(parms.k);
         let columns = match in_32_bits(parms.columns) {

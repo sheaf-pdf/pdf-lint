@@ -209,7 +209,8 @@
 //!   how many rows, how many bytes of the data it read, and why it ended
 //!   ([`End`]), the same for the same arguments.
 //! - [`Decoder`], a row at a time, each painted where the caller wants it
-//!   ([`Row::paint`]), reading no further than the row it gave.
+//!   ([`Row::paint`]), reading no further than the row it gave, or, as
+//!   PDFium reads, than what that reading takes after a row.
 //!
 //! ```
 //! use pdf_ccitt::{Coding, End, Options, Params, Polarity, decode_into};
@@ -285,22 +286,22 @@
 //! assert!(!decoded.is_complete());
 //! ```
 //!
-//! **What ends a decode.** At a row's start, end-of-line codes, eleven
-//! zeros and a one (T.4, 4.1.2) with any fill zeros before them (4.1.3),
-//! are taken while they're next, whatever [`Params::end_of_line`] says, as
-//! Table 11 has a reader always take them. In Group 4 two of them one after
-//! the other are the end-of-facsimile block (T.6, 2.4.1.1); in Group 3 six
-//! are the return to control (T.4, 4.1.4), in the mixed coding each with
-//! its tag bit (4.2.4). Either ends the data, promised or not. Fewer than 8
-//! bits left, all zeros, are the data's end, the pad to its last byte
-//! (7.4.6). A row count stated ([`Params::rows`]) is never passed, and
-//! after its last row nothing is read but the codes that are the block's
-//! own, where they're next: the end-of-block pattern where it's promised,
-//! and in Group 3 the last row's own end-of-line code where the data has
-//! codes, each looked for in 32 bits and no further. So data may run on
-//! into bytes that aren't its own, and what a call costs follows the bits
-//! it reads, not the data's length, but where damaged rows are tolerated
-//! (below).
+//! **What ends a decode, strictly.** At a row's start, end-of-line codes,
+//! eleven zeros and a one (T.4, 4.1.2) with any fill zeros before them
+//! (4.1.3), are taken while they're next, whatever [`Params::end_of_line`]
+//! says, as Table 11 has a reader always take them. In Group 4 two of them
+//! one after the other are the end-of-facsimile block (T.6, 2.4.1.1); in
+//! Group 3 six are the return to control (T.4, 4.1.4), in the mixed coding
+//! each with its tag bit (4.2.4). Either ends the data, promised or not.
+//! Fewer than 8 bits left, all zeros, are the data's end, the pad to its
+//! last byte (7.4.6). A row count stated ([`Params::rows`]) is never
+//! passed, and after its last row nothing is read but the codes that are
+//! the block's own, where they're next: the end-of-block pattern where it's
+//! promised, and in Group 3 the last row's own end-of-line code where the
+//! data has codes, each looked for in 32 bits and no further. So data may
+//! run on into bytes that aren't its own, and what a call costs follows the
+//! bits it reads, not the data's length, but where damaged rows are
+//! tolerated (below).
 //!
 //! **Group 3's framing, strictly.** The data has end-of-line codes where
 //! they're promised or it opens with one. In the mixed coding each code is
@@ -406,17 +407,23 @@
 //! **PDFium's reading.** A caller that is to draw what a viewer built on
 //! PDFium draws, or to find where PDFium ends an inline image, decodes
 //! under [`Reading::Pdfium`] ([`Options::with_reading`]), with the
-//! parameters PDFium makes of the image's `/DecodeParms`
-//! ([`Params::pdfium`]): the rows PDFium's fax decoder gives of any data,
-//! as of chromium/8152, and [`Decoded::read`] where it stops. A row is read
-//! as far as its codes go and given as painted; no fault ends a decode,
-//! though each is still said; no end-of-block pattern is read; and before
-//! and after rows the reading takes what PDFium takes. What's around the
+//! parameters PDFium makes of the image's `/DecodeParms`: to draw it,
+//! [`Params::pdfium`], which states the image's own height of rows, as
+//! PDFium asks its decoder for them whatever `/Rows` says; and to find
+//! where an inline image's data ends, [`Params::pdfium_inline`], which
+//! states the rows PDFium's decoder is made with. It gives the rows
+//! PDFium's fax decoder gives of any data, as of chromium/8152, and
+//! [`Decoded::read`] is where that decoder stops, unless a cap ended the
+//! decode first: PDFium has none, so a caller that looks for its stop
+//! gives an output cap the rows stated fit ([`scan`]). A row is read as far
+//! as its codes go and given as painted; no fault ends a decode, though
+//! each is still said; no end-of-block pattern is read; and before and
+//! after rows the reading takes what PDFium takes. What's around the
 //! decoder in PDFium stays the caller's: no image of no data, nor where
 //! the decoder isn't made or its rows are fewer bytes than the image's;
-//! the image's own height of rows asked for, each cut, or made white, to
-//! the image's width; rows that never came, sample 0; and where an inline
-//! image ends, from the decoder's stop.
+//! each row cut, or made white, to the image's width; rows that never
+//! came, sample 0; and where an inline image ends, from the decoder's
+//! stop.
 //!
 //! ```
 //! use pdf_ccitt::{DecodeParms, End, Options, Params, Reading, decode_into};
@@ -517,12 +524,13 @@ pub use encoder::{Encoder, Unencodable, encode};
 pub use params::{Align, Coding, DecodeParms, Params, Polarity};
 
 /// The most columns and the most rows PDFium's fax decoder takes, as of
-/// chromium/8152. [`Params::pdfium`] holds its rule: the columns are an
-/// image's `/Columns`, or the image's width where that is 0, and the rows
-/// the image's `/Rows`, or the image's height where that is 0, absent or
-/// past this; where either is past this, it's refused
-/// ([`Refused::Pdfium`]), as PDFium draws nothing of the image, nor does
-/// Chrome, which is built on it. So an image wider or taller than this
+/// chromium/8152. [`Params::pdfium`] and [`Params::pdfium_inline`] hold
+/// its rule for the decoder PDFium makes: its columns are an image's
+/// `/Columns`, or the image's width where that is 0, and its rows the
+/// image's `/Rows`, or the image's height where that is 0, absent or past
+/// this; where either is past this, it's refused ([`Refused::Pdfium`]), as
+/// PDFium draws nothing of the image, nor does Chrome, which is built on
+/// it. So an image wider or taller than this
 /// whose `/Columns` and `/Rows` are its own size, as
 /// [`Params::decode_parms`] gives them for what was encoded, draws nothing
 /// there. The encoder takes any `u32` width and height and doesn't refuse

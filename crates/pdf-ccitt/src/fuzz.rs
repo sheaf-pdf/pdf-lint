@@ -3034,7 +3034,9 @@ const SLOW_PIXELS: u64 = 1 << 22;
 /// hand, each row painted over ones and appended, each line a row, no row a
 /// replacement, its bits read after each row never less than before nor
 /// past the data's, its work within [`STEPS_A_BIT`] turns a bit and
-/// [`STEPS_A_ROW_PDFIUM`] a row, its sink given back; and `decode` the rows,
+/// [`STEPS_A_ROW_PDFIUM`] a row, its sink given back, and one finished at
+/// its last row, with no call after it, the whole decode where the rows
+/// stated ended it and else unfinished; and `decode` the rows,
 /// or an error that holds every row given. A decode gives whole rows within
 /// the output cap and the count, which is stated, the bits past the width
 /// 0, reads no more than the data, replaces nothing and ends at the rows
@@ -3103,6 +3105,18 @@ fn pdfium_calls(data: &[u8], params: &Params, options: &Options) -> (Read, u64) 
     assert_eq!(decoder.rows(), decoded.rows, "{what}");
     let bits = decoder.bits_read();
     assert_eq!(bits.div_ceil(8), decoded.read as u64, "{what}");
+    // A decoder finished at its last row, with no call after it: the whole
+    // decode where the rows stated ended it, and else unfinished.
+    let mut counted = Decoder::new(data, params, options).unwrap();
+    for _ in 0..decoded.rows {
+        assert!(counted.next_row().is_some(), "{what}: a row short");
+    }
+    let at_last = counted.finish();
+    if decoded.end == End::Rows {
+        assert_eq!(at_last, decoded, "{what}: finished at the last row");
+    } else {
+        assert_eq!(at_last.end, End::Unfinished, "{what}: finished early");
+    }
     let (steps, taken) = (decoder.steps(), decoder.bits_taken());
     let rows = u64::from(decoded.rows) + 1;
     assert!(

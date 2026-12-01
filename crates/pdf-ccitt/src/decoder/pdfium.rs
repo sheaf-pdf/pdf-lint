@@ -80,7 +80,10 @@ impl<S: Sink> Decoder<'_, S> {
     /// given ([`End::Rows`]); the output cap ([`Cap::Output`]); the look for
     /// a code; the data's end ([`End::Data`]); the row; after it, the look
     /// for a code where codes are promised, and the bits to a byte where
-    /// rows are still put on one.
+    /// rows are still put on one. The last row stated ends the decode as
+    /// it's given, nothing being read after it that wasn't read with it: so
+    /// a decoder finished there, by a caller that counts its rows, is at
+    /// [`End::Rows`], as one asked once more is.
     pub(super) fn next_or_end_of_pdfium(&mut self) -> Result<(), End> {
         if self.params.rows == Some(self.rows) {
             return Err(End::Rows);
@@ -143,6 +146,9 @@ impl<S: Sink> Decoder<'_, S> {
         self.rows += 1;
         self.left -= stride;
         self.read = self.reader.bits_read().min(end);
+        if self.params.rows == Some(self.rows) {
+            self.end = Some(End::Rows);
+        }
         Ok(())
     }
 
@@ -705,7 +711,9 @@ mod tests {
 
     /// `data` decoded under PDFium's reading as `params` say, a 1 bit black:
     /// the rows, the decode and its faults; and the bits read after each
-    /// row, by a decoder driven by hand, which gives the same.
+    /// row, by a decoder driven by hand, which gives the same, and the same
+    /// where it's finished at its last row with no call after it and the
+    /// decode ended at the rows stated.
     fn read(data: &[u8], params: &Params) -> (Vec<u8>, Decoded, Vec<Fault>, Vec<u64>) {
         read_under(data, params, &PDFIUM)
     }
@@ -733,6 +741,17 @@ mod tests {
         assert_eq!(scan(data, params, options), Ok(decoded));
         assert!(decoded.read <= data.len());
         assert_eq!(decoded.replaced, 0);
+        let mut counted = Decoder::new(data, params, options).unwrap();
+        for _ in 0..decoded.rows {
+            assert!(counted.next_row().is_some());
+        }
+        let at_last = counted.finish();
+        if decoded.end == End::Rows {
+            assert_eq!(at_last, decoded, "finished at the last row stated");
+        } else {
+            assert_eq!(at_last.end, End::Unfinished);
+            assert!(!at_last.is_complete());
+        }
         (pixels, decoded, faults, bits)
     }
 
@@ -1028,6 +1047,79 @@ mod tests {
         assert_eq!((decoded.rows, decoded.read, decoded.end), (0, 0, End::Rows));
     }
 
+    /// The last row stated ends the decode as it's given: a caller that
+    /// counts its rows and finishes after the last has the whole decode,
+    /// with no call that gives no row; a row short of them it's unfinished,
+    /// and where the data ran out first only the call that finds that ends
+    /// it.
+    #[test]
+    fn the_last_row_stated_ends_the_decode_as_it_is_given() {
+        // Three white rows, a V(0) each.
+        let three = params(Coding::Group4, 16, 3);
+        let mut decoder = Decoder::new(&[0xe0], &three, &PDFIUM).unwrap();
+        while decoder.next_row().is_some() {}
+        let whole = decoder.finish();
+        assert_eq!((whole.rows, whole.read, whole.end), (3, 1, End::Rows));
+        assert!(whole.is_complete() && whole.ended());
+        let after = |rows: u32, data: &[u8], params: &Params| {
+            let mut decoder = Decoder::new(data, params, &PDFIUM).unwrap();
+            for _ in 0..rows {
+                assert!(decoder.next_row().is_some());
+            }
+            decoder.finish()
+        };
+        assert_eq!(after(3, &[0xe0], &three), whole);
+        let short = after(2, &[0xe0], &three);
+        assert_eq!((short.rows, short.end), (2, End::Unfinished));
+        assert!(!short.is_complete());
+        assert_eq!(after(0, &[0xe0], &three).end, End::Unfinished);
+        // No rows stated: ended as it's made, nothing read.
+        let none = after(0, &[0xe0], &three.with_rows(0));
+        assert_eq!((none.rows, none.read, none.end), (0, 0, End::Rows));
+
+        // Two rows of data where three are stated: the second row doesn't
+        // end the decode, and the call after it finds the data's end.
+        let short = after(2, &[0xc0], &three);
+        assert_eq!((short.rows, short.end), (2, End::Unfinished));
+        let (_, decoded, _, _) = read(&[0xc0], &three);
+        assert_eq!((decoded.rows, decoded.end), (2, End::Data));
+        assert!(!decoded.is_complete());
+        // Stated as two, the same two rows end it.
+        let two = after(2, &[0xc0], &three.with_rows(2));
+        assert_eq!((two.rows, two.read, two.end), (2, 1, End::Rows));
+    }
+
+    /// The output cap counts a scan's rows though none is made, so under
+    /// the default one a scan of an inline image's data can end short of
+    /// PDFium's decoder, which has none; under a cap the rows stated fit it
+    /// ends where that does.
+    #[test]
+    fn the_output_cap_can_end_a_scan_short_of_pdfiums_stop() {
+        // An image 65,535 by 65,535, its data a V(0) a row and more.
+        let parms = DecodeParms {
+            k: -1,
+            columns: 65_535,
+            ..DecodeParms::default()
+        };
+        let inline = Params::pdfium_inline(parms, 65_535, 65_535).unwrap();
+        let data = vec![0xff; 9_000];
+        let capped = scan(&data, &inline, &PDFIUM).unwrap();
+        let rows = (Limits::DEFAULT.output / inline.stride()) as u32;
+        assert_eq!(
+            (capped.rows, capped.read, capped.end),
+            (rows, 4_096, End::Cap(Cap::Output))
+        );
+        assert!(!capped.is_complete());
+        let fits = 65_535 * inline.stride();
+        assert!(fits < 512 << 20 && fits > Limits::DEFAULT.output);
+        let options = Options::new(Limits::DEFAULT.with_output(fits)).with_reading(Reading::Pdfium);
+        let whole = scan(&data, &inline, &options).unwrap();
+        assert_eq!(
+            (whole.rows, whole.read, whole.end),
+            (65_535, 8_192, End::Rows)
+        );
+    }
+
     /// The output cap ends the decode before anything of a row is read, at
     /// the data's end too.
     #[test]
@@ -1316,35 +1408,47 @@ mod tests {
         ] {
             assert_eq!(at(k), coding, "{k}");
         }
+        // The columns, the rows the decoder is made with, which an inline
+        // image's end is found with, and the rows an image is drawn from,
+        // its height: the two calls the same but in their rows, and refused
+        // alike.
         let size = |columns: i64, rows: i64, width: u32, height: u32| {
-            Params::pdfium(
-                DecodeParms {
-                    columns,
-                    rows,
-                    ..parms
-                },
-                width,
-                height,
-            )
-            .map(|p| (p.columns, p.rows))
+            let parms = DecodeParms {
+                columns,
+                rows,
+                ..parms
+            };
+            let inline = Params::pdfium_inline(parms, width, height);
+            let drawn = Params::pdfium(parms, width, height);
+            assert_eq!(drawn, inline.map(|p| p.with_rows(height)));
+            inline.map(|p| (p.columns, p.rows.unwrap(), drawn.unwrap().rows.unwrap()))
         };
         let refused = Err(Refused::Pdfium);
-        assert_eq!(size(0, 0, 20, 6), Ok((20, Some(6))));
-        assert_eq!(size(65_535, 65_535, 20, 6), Ok((65_535, Some(65_535))));
+        assert_eq!(size(0, 0, 20, 6), Ok((20, 6, 6)));
+        assert_eq!(size(65_535, 65_535, 20, 6), Ok((65_535, 65_535, 6)));
         assert_eq!(size(65_536, 6, 20, 6), refused);
-        assert_eq!(size(20, 65_536, 20, 6), Ok((20, Some(6))));
+        assert_eq!(size(20, 65_536, 20, 6), Ok((20, 6, 6)));
         assert_eq!(size(20, 70_000, 20, 70_000), refused);
         assert_eq!(size(-1, 6, 20, 6), refused);
         assert_eq!(size(20, -1, 20, 6), refused);
         assert_eq!(size(1 << 31, 6, 20, 6), refused);
         assert_eq!(size(20, 1 << 31, 20, 6), refused);
         assert_eq!(size((1 << 32) - 1, 6, 20, 6), refused);
-        assert_eq!(size(1 << 32, 6, 20, 6), Ok((20, Some(6))));
-        assert_eq!(size(20, 1 << 32, 20, 6), Ok((20, Some(6))));
-        assert_eq!(size(i64::MIN, 6, 20, 6), Ok((20, Some(6))));
+        assert_eq!(size(1 << 32, 6, 20, 6), Ok((20, 6, 6)));
+        assert_eq!(size(20, 1 << 32, 20, 6), Ok((20, 6, 6)));
+        assert_eq!(size(i64::MIN, 6, 20, 6), Ok((20, 6, 6)));
         assert_eq!(size(0, 6, 0, 6), refused);
         assert_eq!(size(0, 6, 65_536, 6), refused);
-        assert_eq!(size(1, 1, 1, 1), Ok((1, Some(1))));
+        assert_eq!(size(1, 1, 1, 1), Ok((1, 1, 1)));
+        // An image taller than its /Rows, and shorter: drawn from its own
+        // height of rows, its end as an inline image found by /Rows. One
+        // taller than PDFium's decoder takes is drawn to its last row where
+        // /Rows is within it, and one of no rows from none.
+        assert_eq!(size(20, 3, 20, 6), Ok((20, 3, 6)));
+        assert_eq!(size(20, 9, 20, 6), Ok((20, 9, 6)));
+        assert_eq!(size(3, 40_000, 3, 70_000), Ok((3, 40_000, 70_000)));
+        assert_eq!(size(20, 3, 20, 0), Ok((20, 3, 0)));
+        assert_eq!(size(20, 0, 20, 0), refused);
         // The flags as given, the polarity, and no damaged row taken.
         let flagged = DecodeParms {
             end_of_line: true,
@@ -1363,6 +1467,7 @@ mod tests {
                 .with_align(Align::RowStart)
                 .with_end_of_block(false)
         );
+        assert_eq!(Params::pdfium_inline(flagged, 20, 6), Ok(params));
         assert_eq!(Params::pdfium(parms, 20, 6).unwrap(), Params::from(parms));
     }
 }

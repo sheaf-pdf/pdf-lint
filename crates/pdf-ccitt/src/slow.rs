@@ -708,15 +708,15 @@ mod tests {
             let dict = fs::read_to_string(file("dict")).unwrap();
             let data = fs::read(file("fax")).unwrap();
             let (parms, width, height) = dictionary(name, dict.trim_end());
-            let Ok(params) = Params::pdfium(parms, width, height) else {
+            let Ok(drawn) = Params::pdfium(parms, width, height) else {
                 refused += 1;
                 continue;
             };
-            let drawn = params.with_rows(height);
             let got = alike(&data, &drawn, format_args!("{name}, drawn"));
             assert!(got.is_some(), "{name}: refused, drawn");
+            let inline = Params::pdfium_inline(parms, width, height).unwrap();
             let content = [data.as_slice(), TAIL].concat();
-            let got = alike(&content, &params, format_args!("{name}, inline"));
+            let got = alike(&content, &inline, format_args!("{name}, inline"));
             assert!(got.is_some(), "{name}: refused, inline");
             decodes += 2;
         }

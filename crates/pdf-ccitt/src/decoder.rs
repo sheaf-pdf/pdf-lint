@@ -123,7 +123,9 @@ pub enum Reading {
     /// image. A row count is required ([`Params::rows`]), as PDFium's
     /// decoder is always asked for one, and no more than 65,535 columns
     /// ([`Refused::Pdfium`]); [`Params::pdfium`] makes the parameters PDFium
-    /// makes of an image's `/DecodeParms`.
+    /// draws an image under from its `/DecodeParms`, the image's height of
+    /// rows stated, and [`Params::pdfium_inline`] those it finds the end of
+    /// an inline image's data with.
     ///
     /// A row is read as far as its codes go and given as painted so far,
     /// whatever ends it: bits that are no code, a run or a vertical code
@@ -329,8 +331,9 @@ pub enum Refused {
     /// Data of 2⁶¹ bytes or more, whose bits a `u64` can't count.
     #[error("more data than its bits can be counted")]
     Input,
-    /// What PDFium makes no fax decoder of: from [`Params::pdfium`],
-    /// columns or rows below 1 or past
+    /// What PDFium makes no fax decoder of: from [`Params::pdfium`] and
+    /// [`Params::pdfium_inline`], columns, or the rows PDFium's decoder is
+    /// made with, below 1 or past
     /// [`PDFIUM_MAX_DIMENSION`](crate::PDFIUM_MAX_DIMENSION); and under
     /// [`Reading::Pdfium`], no row count stated ([`Params::rows`]) or
     /// columns past that. [`Columns`](Refused::Columns) and
@@ -389,7 +392,9 @@ pub enum End {
     /// no fault ends a decode.
     Fault(Fault),
     /// Nowhere yet: a [`Decoder`] finished before the call that gives no
-    /// row.
+    /// row; under [`Reading::Pdfium`], before the last row stated, which
+    /// ends the decode as it's given ([`End::Rows`]), as stating no rows
+    /// ends it as it's made.
     Unfinished,
 }
 
@@ -669,10 +674,19 @@ pub fn decode_into_with<S: Sink + ?Sized>(
 
 /// `data` read as [`decode_into`] reads it, with no pixel made, in either
 /// reading ([`Options::reading`]): how many rows, how far it reads and why
-/// it ends, the same as [`decode_into`] gives for the same arguments. Under
-/// [`Reading::Pdfium`], the same as PDFium's fax decoder reads for an inline
-/// image given the image's rows, so [`Decoded::read`] is where it stops.
+/// it ends, the same as [`decode_into`] gives for the same arguments.
 /// [`scan_with`] with no sink.
+///
+/// Under [`Reading::Pdfium`] and the rows PDFium's decoder is made with
+/// ([`Params::pdfium_inline`]), it reads what that decoder reads of an
+/// inline image's data, everything after `ID`: [`Decoded::read`] is where
+/// PDFium's decoder stops, where the decode ends at the rows stated
+/// ([`End::Rows`]) or the data's end ([`End::Data`]). A cap ends it sooner
+/// ([`End::Cap`]), where PDFium, which has none, reads on:
+/// [`Limits::output`] counts each row though none is made, so a caller that
+/// looks for PDFium's stop gives a cap the rows stated fit, their count
+/// times [`Params::stride`], under 512 MiB at the most, or takes a decode a
+/// cap ended as a stop not found.
 ///
 /// # Errors
 ///
@@ -713,12 +727,11 @@ pub fn scan_with<S: Sink + ?Sized>(
 /// row what that reading reads after it: a code where codes are promised,
 /// and the bits to a byte where rows are still put on one. It holds two
 /// rows' changes, the row given and the one being decoded, whatever the
-/// image's height, each with room
-/// for no more than [`Limits::working`] allows, and allocates nothing
-/// once they have room for its densest row; where damaged rows are
-/// tolerated, a third row's, made the first time rows are read ahead. Its
-/// sink, `S`, is
-/// given each fault as it's met: `()`, the default, wants none.
+/// image's height, each with room for no more than [`Limits::working`]
+/// allows, and allocates nothing once they have room for its densest row;
+/// where damaged rows are tolerated, a third row's, made the first time
+/// rows are read ahead. Its sink, `S`, is given each fault as it's met:
+/// `()`, the default, wants none.
 ///
 /// `Debug` prints its parameters, the data's length, how far it has read
 /// and its row count, never a byte of the data or a pixel.
@@ -844,7 +857,9 @@ impl<'d, S: Sink> Decoder<'d, S> {
             coding: Line::white_within(params.columns, most),
             rows: 0,
             read: 0,
-            end: None,
+            // Under PDFium's reading the last row stated ends the decode as
+            // it's given, so one of no rows has ended.
+            end: (pdfium && params.rows == Some(0)).then_some(End::Rows),
             has_codes: params.end_of_line,
             damaged_rows: if tolerant { options.damaged_rows } else { 0 },
             replaced: 0,
@@ -870,8 +885,10 @@ impl<'d, S: Sink> Decoder<'d, S> {
     /// ([`Params::rows`]): the end-of-block pattern where it's promised, and
     /// in Group 3 the last row's own end-of-line code. So a decoder finished
     /// before it is [`End::Unfinished`], its bits read to the last row's
-    /// last code. Under [`Reading::Pdfium`] that call reads nothing: what
-    /// follows a row is read with it.
+    /// last code. Under [`Reading::Pdfium`] nothing is left to read then, as
+    /// what follows a row is read with it: the decode has ended once the
+    /// last row stated is given ([`End::Rows`]), and a decoder finished
+    /// there is finished whole.
     pub fn next_row(&mut self) -> Option<Row<'_>> {
         if !self.advance() {
             return None;
@@ -933,9 +950,11 @@ impl<'d, S: Sink> Decoder<'d, S> {
         &self.sink
     }
 
-    /// What the decode came to; [`End::Unfinished`] where it hadn't ended.
-    /// The sink goes with the decoder: [`Decoder::finish_with_sink`] gives
-    /// it back.
+    /// What the decode came to; [`End::Unfinished`] where it hadn't ended:
+    /// under the strict reading a decode ends at the call that gives no row
+    /// ([`Decoder::next_row`]), and under [`Reading::Pdfium`] at that call
+    /// or with the last row stated, whichever is first. The sink goes with
+    /// the decoder: [`Decoder::finish_with_sink`] gives it back.
     pub fn finish(self) -> Decoded {
         self.finish_with_sink().0
     }
