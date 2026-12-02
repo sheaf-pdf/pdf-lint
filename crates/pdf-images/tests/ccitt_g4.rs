@@ -2,13 +2,14 @@
 //! pdf-ccitt's own, the samples read back by this crate's decoder, what the image shows in each
 //! polarity and kind, the same image as a Flate encoding of the same samples shows, and what it
 //! refuses; and images whose `/Columns` or `/Rows` state a size past PDFium's fax limit, read
-//! back under ISO 32000-2's rules and refused under PDFium's, and a `/Columns` and a `/Rows` past
-//! it as each rules read them.
+//! back under ISO 32000-2's rules and refused under PDFium's, a `/Columns` and a `/Rows` past
+//! it as each rules read them, and an inline image's fax data read to where each rules end it.
 
 use std::collections::BTreeMap;
 use std::error::Error as _;
 
 use pdf_images::pdf_ccitt::{self, FaultKind, Params, Polarity, Refused, Unencodable};
+use pdf_images::pdf_content_streams::{CodedEnds, ImageStream, ResCx, operations};
 use pdf_images::pdf_filters::Level;
 use pdf_images::pdf_objects::fault::Place;
 use pdf_images::pdf_objects::{
@@ -16,7 +17,8 @@ use pdf_images::pdf_objects::{
 };
 use pdf_images::{
     Bilevel, DecodeOptions, EncodeError, Error, Fault, ImageCodec, LimitKind, Limits, RgbaImage,
-    SampleData, decode_stream, decode_stream_raw_with, encode_ccitt_g4, encode_raw_flate,
+    SampleData, decode_inline_raw_with, decode_stream, decode_stream_raw_with, encode_ccitt_g4,
+    encode_raw_flate,
 };
 
 const KINDS: [Bilevel; 2] = [Bilevel::Gray, Bilevel::Stencil];
@@ -929,4 +931,91 @@ fn columns_no_u32_or_limit_holds_are_refused_before_anything_is_made() {
             Refused::Pdfium.to_string()
         );
     }
+}
+
+/// What an inline fax image, 8 by 1 in Group 4 with `data` between its `ID` and ` EI`, reads as
+/// under `options`, its end found as `ends` say: the bytes of the stream PDFium keeps of it, its
+/// samples, and the faults given.
+fn inline_fax(
+    data: &[u8],
+    ends: CodedEnds,
+    options: &DecodeOptions<'_>,
+) -> (usize, Vec<u8>, Vec<Fault>) {
+    let mut content = b"BI /W 8 /H 1 /BPC 1 /CS /G /F /CCF /DP << /K -1 /Columns 8 >> ID ".to_vec();
+    content.extend_from_slice(data);
+    content.extend_from_slice(b" EI");
+    let mut limits = Limits::DEFAULT;
+    limits.content.coded_ends = ends;
+    let op = operations(&content, &ResCx::none(), &limits.content)
+        .next()
+        .unwrap()
+        .unwrap();
+    let inline = op.inline_image().unwrap();
+    let ImageStream::Data(kept) = inline.stream() else {
+        panic!("no stream kept");
+    };
+    let objects = BTreeMap::new();
+    let mut faults: Vec<(Place, Fault)> = Vec::new();
+    let raw = decode_inline_raw_with(
+        no_streams(&objects),
+        &inline,
+        &content,
+        None,
+        options,
+        &limits,
+        &mut faults,
+    )
+    .unwrap();
+    let SampleData::Packed { data: samples, .. } = raw.samples() else {
+        panic!("not packed samples");
+    };
+    let faults = faults.into_iter().map(|(_, fault)| fault).collect();
+    (kept.len(), samples.clone(), faults)
+}
+
+/// Under ISO 32000-2's rules an inline image's fax data is read to the white-space before its
+/// `EI` (8.9.7), not to the end of the stream PDFium keeps, which cuts the end-of-block pattern
+/// where one of its bytes is white-space to PDFium: so a conforming image is said to have no
+/// fault however its end is found, and one that lacks its pattern is said to.
+#[test]
+fn an_inline_images_fax_data_is_read_to_its_own_end_under_iso_rules() {
+    // One white row and Group 4's end-of-block pattern, as the encoder writes them. PDFium's
+    // decoder stops after the row, in the first byte, and its tokenizer reads 0x00 and 0x80 as
+    // white-space: the stream it keeps is two bytes, the pattern cut.
+    let mut whole = Vec::new();
+    let params = Params::group4(8, Polarity::WhiteIs1).with_rows(1);
+    pdf_ccitt::encode(&[0xff], &params, &mut whole).unwrap();
+    assert_eq!(whole, [0x80, 0x08, 0x00, 0x80]);
+    for (ends, kept) in [(CodedEnds::Decoded, 2), (CodedEnds::StandIn, 4)] {
+        for options in [DecodeOptions::ISO, DecodeOptions::PDFIUM] {
+            let at = format!("{ends:?} under {:?}", options.color.rules);
+            assert_eq!(
+                inline_fax(&whole, ends, &options),
+                (kept, vec![0xff], vec![]),
+                "{at}"
+            );
+        }
+    }
+
+    // The same data without the pattern's second code: the pattern is missing in the file, and
+    // under ISO 32000-2's rules that is said, at the same bit however the end is found; under
+    // PDFium's nothing is, as its decoder reads no pattern.
+    let cut = &whole[..2];
+    let mut said = Vec::new();
+    for ends in [CodedEnds::Decoded, CodedEnds::StandIn] {
+        let (_, samples, faults) = inline_fax(cut, ends, &DecodeOptions::ISO);
+        assert_eq!(samples, [0xff], "{ends:?}");
+        let [Fault::Fax(fault)] = faults[..] else {
+            panic!("{ends:?}: {faults:?}");
+        };
+        assert_eq!(
+            (fault.kind, fault.row),
+            (FaultKind::DataAfterRows, 1),
+            "{ends:?}"
+        );
+        said.push(fault);
+        let (_, samples, faults) = inline_fax(cut, ends, &DecodeOptions::PDFIUM);
+        assert_eq!((samples, faults), (vec![0xff], vec![]), "{ends:?}");
+    }
+    assert_eq!(said[0], said[1]);
 }

@@ -479,6 +479,14 @@ where
 /// Decodes an inline image (`BI..ID..EI`) into native-sample [`RawImage`] (Tier 1), reporting
 /// recoverable departures to `sink`.
 ///
+/// The image's bytes are the stream PDFium keeps of it ([`InlineImage::stream`]), under either
+/// rule set but for fax data under `Rules::Iso`: where `CCITTFaxDecode` is the image's only or
+/// first filter, its data is read on to the white-space before `EI`, where ISO 32000-2 ends an
+/// inline image's data (8.9.7). PDFium keeps fax data to where its decoder stops, then on to the
+/// last token before `EI`, which cuts an end-of-block pattern wherever one of its bytes is
+/// white-space to PDFium; read to there, a conforming image would be said to lack its pattern
+/// ([`Fault::Fax`]).
+///
 /// # Errors
 ///
 /// Returns [`Error`] on hard failures or resource cap violations.
@@ -501,7 +509,12 @@ where
         return Err(Error::NotAnImage);
     };
     let raw_slice: &[u8] = match inline.stream() {
-        ImageStream::Data(range) => content.get(range).ok_or(Error::NotAnImage)?,
+        ImageStream::Data(mut kept) => {
+            if matches!(options.color.rules, Rules::Iso) && fax_comes_first(&dict) {
+                kept.end = iso_data_end(content, kept.end, at.end);
+            }
+            content.get(kept).ok_or(Error::NotAnImage)?
+        }
         ImageStream::Empty => &[],
         ImageStream::Missing => return Err(Error::NotAnImage),
         _ => return Err(Error::NotAnImage),
@@ -1113,6 +1126,33 @@ fn is_standard_or_crypt_filter(name: &[u8]) -> bool {
             | b"RL"
             | b"Crypt"
     )
+}
+
+/// Whether fax data is what an inline image's bytes are: `CCITTFaxDecode` its only filter, or
+/// the first of them, in `dict`, the image's dictionary with its names in full
+/// ([`InlineImage::to_dict`]).
+fn fax_comes_first(dict: &Dict) -> bool {
+    let first = dict
+        .get(b"Filter")
+        .and_then(|filter| match filter.as_array() {
+            Some(filters) => filters.first(),
+            None => Some(filter),
+        });
+    first.and_then(Object::as_name) == Some(b"CCITTFaxDecode")
+}
+
+/// Where the data of an inline image that ends at `image_end`, after its `EI`, ends as ISO
+/// 32000-2 has it (8.9.7): before the white-space that comes before `EI`, a byte of it, as the
+/// image's length counts it. `kept` where that's no further, where no white-space (7.2.3) is
+/// there, or where `content` doesn't end the image so.
+fn iso_data_end(content: &[u8], kept: usize, image_end: usize) -> usize {
+    let Some(before) = image_end.checked_sub(3) else {
+        return kept;
+    };
+    match content.get(before..image_end) {
+        Some([b'\0' | b'\t' | b'\n' | b'\x0c' | b'\r' | b' ', b'E', b'I']) => kept.max(before),
+        _ => kept,
+    }
 }
 
 fn standard_filter_cap<'o, R: Resolve<'o> + Copy>(
