@@ -171,14 +171,18 @@ fn codec_error(detail: String) -> Error {
     }
 }
 
-/// The decoder's options: an output cap of `output` bytes, `damaged_rows` tolerated, and the
-/// reading `rules` name: the strict reading under `Rules::Iso`, PDFium's under any other.
-fn fax_options(output: usize, damaged_rows: u32, rules: Rules) -> Options {
+/// The decoder's options: an output cap of `output` bytes, a working cap of `working`,
+/// `damaged_rows` tolerated, and the reading `rules` name: the strict reading under
+/// `Rules::Iso`, PDFium's under any other.
+fn fax_options(output: usize, working: usize, damaged_rows: u32, rules: Rules) -> Options {
     let reading = match rules {
         Rules::Iso => FaxReading::Iso,
         _ => FaxReading::Pdfium,
     };
-    Options::new(pdf_ccitt::Limits::DEFAULT.with_output(output))
+    let caps = pdf_ccitt::Limits::DEFAULT
+        .with_output(output)
+        .with_working(working);
+    Options::new(caps)
         .with_damaged_rows(damaged_rows)
         .with_reading(reading)
 }
@@ -286,18 +290,23 @@ where
 
 /// Whether the rows a strict decode gave are the image's: at the end-of-block pattern, the rows
 /// stated, the data's end, or the image's height of rows (the output cap), they are, as they
-/// are after a fault that came once rows had; a fault before any row, a row past the decoder's
-/// working cap, and any other end, are an error.
+/// are after a fault that came once rows had; a fault before any row is an error, and so is any
+/// other end ([`no_such_end`]).
 fn ended(decoded: &Decoded) -> Result<(), Error> {
     match decoded.end {
         End::EndOfBlock | End::Rows | End::Data | End::Cap(Cap::Output) => Ok(()),
         End::Fault(_) if decoded.rows > 0 => Ok(()),
         End::Fault(fault) => Err(codec_error(fault.to_string())),
-        End::Cap(Cap::Working) => Err(codec_error(
-            "a row has more changes than the decoder's working cap allows".to_string(),
-        )),
-        other => Err(codec_error(format!("the decoder ended at {other:?}"))),
+        _ => Err(no_such_end()),
     }
+}
+
+/// The error of an end no decode here comes to: the decoder's working cap, which
+/// [`decode_rows`] sets to hold a row's every change, its count of rows past what a `u32`
+/// holds, where a count is always stated, and under PDFium's reading a fault or the
+/// end-of-block pattern, neither of which ends a decode there.
+fn no_such_end() -> Error {
+    codec_error("the decoder ended where no decode of an image's rows ends".to_string())
 }
 
 /// `data` decoded as PDFium draws a fax image `width` by `height` (as of chromium/8152), by
@@ -365,7 +374,7 @@ where
     )?;
     match rows.decoded.end {
         End::Rows | End::Data | End::Cap(Cap::Output) => {}
-        other => return Err(codec_error(format!("the decoder ended at {other:?}"))),
+        _ => return Err(no_such_end()),
     }
     if rows.decoded.rows < height {
         forward.sink.fault(place, Fault::TruncatedFax);
@@ -403,13 +412,13 @@ struct Rows {
 /// height of rows is decoded: the output cap is that many of the decoder's rows. The decoder's
 /// faults go to `forward`.
 ///
-/// `limits` bound what is made: the columns are held to [`Limits::max_width`], and the image's
-/// bytes, with the decoder's own row where `/Columns` isn't the width, to
-/// [`Limits::max_sample_bytes`], each before anything is allocated. What the decoder holds while
-/// it works is its own, not counted here: two rows' changes, 4 bytes a change and no more changes
-/// than columns, so 8 bytes a column (about 256 KiB at the default 32,768 columns; a third row's
-/// more where damaged rows are tolerated), and never past `pdf-ccitt`'s working cap, 16 MiB, at
-/// which the decode ends.
+/// `limits` bound what is made: the columns are held to [`Limits::max_width`], and to
+/// [`Limits::max_sample_bytes`] the image's bytes with what the decode holds beside them, each
+/// before anything is allocated: the decoder's own row where `/Columns` isn't the width, and the
+/// most the decoder's working rows can come to under the working cap it's given, which holds a
+/// row's every change ([`working_rows`]). So no row has more changes than its cap allows, and
+/// the decoder's own default, 16 MiB, bounds nothing here: a row of more than 2,097,152 changes
+/// is read where `limits` let the image through.
 #[allow(clippy::too_many_arguments)]
 fn decode_rows<S>(
     data: &[u8],
@@ -433,20 +442,23 @@ where
         });
     }
 
-    // The image's rows, and where the decoder's rows aren't the image's, a row of the decoder's
-    // to paint each into.
+    // The image's rows; where the decoder's rows aren't the image's, a row of the decoder's to
+    // paint each into; and the decoder's working rows. The sum is within a `usize`, so each of
+    // its parts is.
     let row_bytes = (width as usize).div_ceil(8);
     let scratch = if columns == width { 0 } else { params.stride() };
+    let (working, held) = working_rows(columns, damaged_rows);
+    let beside = (scratch as u64).saturating_add(held);
     let bytes = check_sample_budget(
-        row_bytes as u64 * u64::from(height) + scratch as u64,
+        (row_bytes as u64 * u64::from(height)).saturating_add(beside),
         limits,
     )?;
-    let image_bytes = bytes - scratch;
+    let image_bytes = bytes - beside as usize;
 
     // The image's height of the decoder's rows at the most, so that a `/Rows` past the height
     // stops at it.
     let output = params.stride().saturating_mul(height as usize);
-    let options = fax_options(output, damaged_rows, rules);
+    let options = fax_options(output, working as usize, damaged_rows, rules);
     let mut samples = Vec::with_capacity(image_bytes);
     let decoded = if scratch == 0 {
         pdf_ccitt::decode_into_with(data, params, &options, &mut samples, forward)
@@ -472,6 +484,19 @@ where
         image_bytes,
         row_bytes,
     })
+}
+
+/// What the decoder's working rows can come to for rows of `columns` pixels, in bytes: the
+/// working cap to give it, and the most it holds under that cap. The decoder keeps two rows as
+/// their changes, 4 bytes a change and no more changes in a row than it has columns, so the cap
+/// is 8 bytes a column (256 KiB at the default 32,768 columns), which no row can pass; and where
+/// `damaged_rows` are tolerated it can keep a third row, 4 bytes a column more. It allocates
+/// them as rows need them, so most images are decoded in far less; for the moment a row's room
+/// grows it can hold as much again as it grows from, as any buffer that grows.
+fn working_rows(columns: u32, damaged_rows: u32) -> (u64, u64) {
+    let working = 8 * u64::from(columns);
+    let third = if damaged_rows > 0 { working / 2 } else { 0 };
+    (working, working + third)
 }
 
 /// The decoder's `row` of `columns` pixels as the image's `out` of `width`: cut where it's

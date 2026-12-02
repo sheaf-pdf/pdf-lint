@@ -571,6 +571,61 @@ fn images_past_65_535_read_back_under_iso_rules_where_limits_allow() {
     }
 }
 
+/// A row with more changes than the fax decoder's own default holds, 2,097,152 of them in its
+/// 16 MiB of working rows, is read where the limits allow: the decoder's working cap is the
+/// image's, 8 bytes a column, a third row's 4 more where damaged rows are tolerated, and the
+/// sample budget counts it with the image's bytes.
+#[test]
+fn a_row_of_more_changes_than_2_097_152_reads_back_where_limits_allow() {
+    // One row of alternating pixels, a change at every column.
+    let width = (1_u32 << 21) + 64;
+    let samples = vec![0x55_u8; stride(width)];
+    let image = encode_ccitt_g4(&samples, width, 1, Bilevel::Gray, Polarity::WhiteIs1).unwrap();
+    let read = read_back_or_why(&image, &DecodeOptions::ISO, &every_limit_raised());
+    assert!(read.is_ok_and(|back| back == samples));
+
+    // The budget that holds it is its bytes and its working rows; a byte less refuses it, in
+    // the limit's own error, before anything is decoded.
+    let bytes = stride(width) + 8 * width as usize;
+    let mut tight = every_limit_raised();
+    tight.max_sample_bytes = bytes;
+    let read = read_back_or_why(&image, &DecodeOptions::ISO, &tight);
+    assert!(read.is_ok_and(|back| back == samples));
+    tight.max_sample_bytes = bytes - 1;
+    let read = read_back_or_why(&image, &DecodeOptions::ISO, &tight);
+    assert_eq!(
+        read.err(),
+        Some(Error::Limit {
+            kind: LimitKind::SampleBytes,
+            value: bytes as u64,
+            max: bytes as u64 - 1,
+        })
+    );
+
+    // Under the default limits the working rows are a small part of the budget: 256 KiB at
+    // the widest image they allow, and 12 bytes a column where `/DamagedRowsBeforeError` has
+    // the decoder keep a third row.
+    let white = encode_ccitt_g4(&[0xff; 6], 16, 3, Bilevel::Gray, Polarity::WhiteIs1).unwrap();
+    for (damaged, bytes) in [(0, 6 + 8 * 16), (1, 6 + 12 * 16)] {
+        let image = restated(&white, 16, 3, &[("DamagedRowsBeforeError", damaged)]);
+        let mut tight = Limits::DEFAULT;
+        tight.max_sample_bytes = bytes;
+        let read = read_back_or_why(&image, &DecodeOptions::ISO, &tight);
+        assert_eq!(read, Ok(vec![0xff; 6]), "{damaged}");
+        tight.max_sample_bytes = bytes - 1;
+        let read = read_back_or_why(&image, &DecodeOptions::ISO, &tight);
+        assert_eq!(
+            read.err(),
+            Some(Error::Limit {
+                kind: LimitKind::SampleBytes,
+                value: bytes as u64,
+                max: bytes as u64 - 1,
+            }),
+            "{damaged}"
+        );
+    }
+}
+
 #[test]
 fn the_two_rules_read_alike_to_65_535_a_side_and_part_at_65_536() {
     let limits = sides_to(65_536);
@@ -788,13 +843,14 @@ fn columns_no_u32_or_limit_holds_are_refused_before_anything_is_made() {
     }
 
     // Under ISO 32000-2's rules the decoder takes any `u32` of columns, so what holds a row is
-    // the limits: the width's, then the sample budget, which counts the decoder's row with the
-    // image's bytes where `/Columns` isn't the width. A row of 2^24 columns, 2 MiB, is read
-    // where they allow it, and refused at a byte of budget less.
+    // the limits: the width's, then the sample budget, which counts with the image's bytes the
+    // decoder's row, where `/Columns` isn't the width, and its working rows, 8 bytes a column. A
+    // row of 2^24 columns, 2 MiB, and 128 MiB of working rows, is read where they allow it, and
+    // refused at a byte of budget less.
     let wide_row = restated(&white, 16, 3, &[("Columns", 1 << 24)]);
     let read = read_back_or_why(&wide_row, &DecodeOptions::ISO, &every_limit_raised());
     assert_eq!(read, Ok(vec![0xff; 6]));
-    let bytes = (1 << 21) + 6;
+    let bytes = 6 + (1 << 21) + (8 << 24);
     let mut tight = every_limit_raised();
     tight.max_sample_bytes = bytes;
     let read = read_back_or_why(&wide_row, &DecodeOptions::ISO, &tight);
@@ -819,9 +875,10 @@ fn columns_no_u32_or_limit_holds_are_refused_before_anything_is_made() {
         })
     );
 
-    // `/Columns` 4,294,967,295, a row of 512 MiB: the width's limit under the default limits,
-    // and the sample budget's with the width's raised, each before anything is allocated; -1 in
-    // 32 bits under PDFium's rules, which makes no decoder.
+    // `/Columns` 4,294,967,295, a row of 512 MiB and working rows of 8 bytes a column: the
+    // width's limit under the default limits, and the sample budget's with the width's raised,
+    // each before anything is allocated; -1 in 32 bits under PDFium's rules, which makes no
+    // decoder.
     let widest = restated(&white, 16, 3, &[("Columns", i64::from(u32::MAX))]);
     let read = read_back_or_why(&widest, &DecodeOptions::ISO, &Limits::DEFAULT);
     assert_eq!(
@@ -837,7 +894,7 @@ fn columns_no_u32_or_limit_holds_are_refused_before_anything_is_made() {
         read.err(),
         Some(Error::Limit {
             kind: LimitKind::SampleBytes,
-            value: (1 << 29) + 6,
+            value: (1 << 29) + 6 + 8 * u64::from(u32::MAX),
             max: 256 << 20,
         })
     );
@@ -849,8 +906,8 @@ fn columns_no_u32_or_limit_holds_are_refused_before_anything_is_made() {
     }
 
     // An image that wide, its `/Columns` 0 for its width: its own row is 512 MiB, past the
-    // default budget, and refused before anything is allocated; and columns past PDFium's limit
-    // under PDFium's rules.
+    // default budget with or without the decoder's working rows, and refused before anything is
+    // allocated; and columns past PDFium's limit under PDFium's rules.
     let wide = restated(
         &white,
         i64::from(u32::MAX),
@@ -862,7 +919,7 @@ fn columns_no_u32_or_limit_holds_are_refused_before_anything_is_made() {
         iso.err(),
         Some(Error::Limit {
             kind: LimitKind::SampleBytes,
-            value: 1 << 29,
+            value: (1 << 29) + 8 * u64::from(u32::MAX),
             max: 256 << 20,
         })
     );
