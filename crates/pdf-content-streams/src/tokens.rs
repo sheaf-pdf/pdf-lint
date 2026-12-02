@@ -121,14 +121,18 @@ impl fmt::Debug for Tok<'_> {
 ///   one scan as its rows need it, stopping past the marker it runs into
 ///   after the coded data, restarts read past: there it ends, a comment or
 ///   an application's segment between the scan and the end of image
-///   left out. Fax data on hayro-ccitt, its rows by `/Rows`, or `/H`,
+///   left out. Fax data on pdf-ccitt, read as PDFium's decoder reads it,
+///   its rows by `/Rows`, or `/H` (where `/Rows` is 0 or past 65,535),
 ///   each `/Columns` wide (1728 where it isn't written, `/W` where it's
 ///   0), by `/K`'s coding, `/EndOfLine` and `/EncodedByteAlign` as PDFium
-///   reads them; refused where either count is none or past 65,535. Where
-///   the decoder can't decode what PDFium's reads on through, damaged
-///   data, the end is the stand-in's, and so where zune-jpeg stops short
-///   of the end of image of a JPEG of several scans, as at a progressive
-///   JPEG's scan of no coded data, which libjpeg-turbo reads on through.
+///   reads them; refused where either count is none or past 65,535.
+///   Damaged data is read on through as PDFium's decoder reads it, and
+///   data short of its rows on into what follows it, the content's end
+///   its end where the rows run on past it. Where the decoder can't
+///   decode what PDFium's reads on through, the end is the stand-in's:
+///   so where zune-jpeg stops short of the end of image of a JPEG of
+///   several scans, as at a progressive JPEG's scan of no coded data,
+///   which libjpeg-turbo reads on through.
 ///   Where libjpeg-turbo holds a JPEG's last bits before it runs into the
 ///   marker after them, it stops short of it, which isn't followed. The
 ///   stand-in finds the

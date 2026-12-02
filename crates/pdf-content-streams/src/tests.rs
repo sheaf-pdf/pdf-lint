@@ -3188,15 +3188,49 @@ fn dct_and_ccitt_data_ends_where_their_decoders_stop() {
         " EI",
     );
     assert_eq!(first_image(&s, lim).1, Missing);
-    // What's no fax data, which hayro-ccitt can't decode, where PDFium's
-    // decoder reads on as it can: the stand-in's end, the first `EI`
-    // between white-space.
+    // `/W` or `/H` below 0 where the image's size is still counted, its row
+    // of no bits: where `/Columns` or `/Rows` is 0, it's the decoder's,
+    // refused, and the data read on from its start; where not, the rows
+    // are read, through the `EI` their codes hold, on to the next.
+    let codes = b"\xdd\x80\tEI\x00\x80 1 1 m 2 2 l S";
+    let aligned = "/CS /G /F /CCF /DP <</EncodedByteAlign true";
+    for (sides, dp, kept) in [
+        ("/W -68 /H 2 /BPC 0", "/Columns 0", false),
+        ("/W -68 /H 2 /BPC 0", "/Columns 68", true),
+        ("/W 0 /H -2 /BPC 1", "/Columns 68", false),
+        ("/W 0 /H -2 /BPC 1", "/Columns 68 /Rows 2", true),
+    ] {
+        let dict = format!("{sides} {aligned} {dp}>>");
+        let s = image(&dict, codes, " EI");
+        let start = format!("BI {dict} ID ").len();
+        let stream = if kept {
+            Data(start..start + codes.len())
+        } else {
+            Missing
+        };
+        assert_eq!(first_image(&s, lim).1, stream, "{dict}");
+    }
+    // What's no fax data, rows 1728 wide that two zeros don't make: PDFium's
+    // decoder reads on as it can, into the content's end, and no `EI` comes
+    // after, so there's no stream.
     let s = image(&format!("{f16} /DP <</K -1>>"), b"\x00\x00", " EI");
-    let start = format!("BI {f16} /DP <</K -1>> ID ").len();
-    assert_eq!(
-        first_image(&s, lim),
-        (&b"\x00\x00"[..], Data(start..start + 2))
-    );
+    assert_eq!(first_image(&s, lim), (&b"\x00\x00"[..], Missing));
+    // A row more than the data holds, read on into what follows: through
+    // `EI` to the next, or, a line's end after each, past it, with no `EI`
+    // after where its rows end, and so no stream.
+    let dp = "/F /CCF /DP <</K -1 /Columns 16 /Rows 5>> /W 16 /H 4";
+    let s = [format!("q BI {dp} ID ").as_bytes(), b"\x97\nEI Q EI"].concat();
+    let start = format!("q BI {dp} ID ").len();
+    assert_eq!(first_image(&s, lim).1, Data(start..start + 6));
+    let s = [format!("q\nBI {dp} ID ").as_bytes(), b"\x97\nEI\nQ\nEI\n"].concat();
+    assert_eq!(first_image(&s, lim).1, Missing);
+    // 65,535 rows of 65,535 pixels, a bit each, and more such bytes after
+    // them: read to the last, 8,192 bytes, though they'd be 512 MiB made,
+    // past the decoder's default cap, as it makes none.
+    let side = "/W 65535 /H 65535 /BPC 1 /CS /G /F /CCF /DP <</K -1 /Columns 65535>>";
+    let s = image(side, &[0xFF; 9000], " EI");
+    let start = format!("BI {side} ID ").len();
+    assert_eq!(first_image(&s, lim).1, Data(start..start + 8192));
 }
 
 /// Decoded, with the `image-ends` feature, what decoding a JPEG holds, its
@@ -3239,36 +3273,44 @@ fn the_budget_counts_what_decoding_a_jpeg_holds() {
     assert!(started.elapsed() < std::time::Duration::from_secs(10));
 }
 
-/// Decoded, with the `image-ends` feature, fax data hayro-ccitt can't
-/// decode, which then says nothing of how far it read, spends the window
-/// of what follows it was given: from 4 KiB to the first byte whose last
-/// bit is 1, or all that follows where that's less. So many such images
-/// before a long tail each spend a window, not the tail.
+/// Decoded, with the `image-ends` feature, fax data whose rows run past
+/// the content's end, as PDFium's decoder reads them, spends all it read,
+/// every byte after its `ID`, as no `EI` comes after it: PDFium keeps no
+/// stream, and its walk from the data's start ends the image at the first
+/// `EI`. So many such images before a long tail, each read to the end,
+/// meet the budget, and reading stops there: what they cost is no more
+/// than it and an image's reading.
 #[cfg(feature = "image-ends")]
 #[test]
-fn fax_data_it_cant_decode_spends_its_window() {
+fn fax_data_read_past_the_contents_end_spends_what_follows_it() {
     let none = ResCx::none();
-    let image = b"BI /W 16 /H 4 /F /CCF /DP <</K -1>> ID \x00\x00 EI ";
+    // 65,535 rows, more than the content's bits.
+    let image = b"BI /W 16 /H 4 /F /CCF /DP <</K -1 /Columns 16 /Rows 65535>> ID \x00\x00 EI ";
     let at = |image_ends| Limits {
         image_ends,
         ..DECODED
     };
-    // All that follows, less than a window.
+    let data = image.len() - 6;
     let s = [&image[..], &b"q Q ".repeat(100)].concat();
-    let rest = s.len() - (image.len() - 6);
+    let rest = s.len() - data;
+    // The image, to its `EI`, and the 200 operators after it.
     assert_eq!(read(&s, &none, &at(rest)).len(), 201);
     assert_eq!(error(&s, &at(rest - 1)).kind, ErrorKind::ImageEnds);
-    // A window, to the `q` at or after its 4,096th byte.
-    let s = [&image[..], &b"q Q ".repeat(4000)].concat();
-    let data = image.len() - 6;
-    let window = (data + 4095..s.len()).find(|&i| s[i] & 1 == 1).unwrap() + 1 - data;
-    assert_eq!(read(&s, &none, &at(window)).len(), 8001);
-    assert_eq!(error(&s, &at(window - 1)).kind, ErrorKind::ImageEnds);
-    // 300 of them before a tail of 1 MiB, each spending its window: 1.2
-    // MiB or so of the default budget, where the tail each time would be
-    // 300 MiB.
-    let s = [&image.repeat(300)[..], &b"q Q ".repeat(1 << 18)].concat();
-    assert_eq!(read(&s, &none, &DECODED).len(), 300 + (2 << 18));
+    // 300 of them before a tail of 1 MiB of white-space, each read to the
+    // end: past the default budget, 256 MiB, at the 254th's `BI`.
+    let s = [&image.repeat(300)[..], &[0; 1 << 20]].concat();
+    let mut spent = 0;
+    let past = (0..300)
+        .find(|i| {
+            spent += s.len() - (i * image.len() + data);
+            spent > DECODED.image_ends
+        })
+        .unwrap();
+    let started = std::time::Instant::now();
+    let e = error(&s, &DECODED);
+    assert_eq!((e.at, e.kind), (past * image.len(), ErrorKind::ImageEnds));
+    assert_eq!(past, 253);
+    assert!(started.elapsed() < std::time::Duration::from_secs(20));
 }
 
 /// Decoded, with the `image-ends` feature, a progressive JPEG with a scan of no
@@ -3327,6 +3369,15 @@ fn a_filters_own_end_of_data_is_iso_s_data() {
     let fax = "/W 16 /H 4 /BPC 1 /CS /G /F /CCF /DP <</K -1 /Columns 16";
     let s = [format!("BI {fax}>> /L 10 ID ").as_bytes(), &g4, b" EI"].concat();
     assert_eq!(first_image(&s, lim).0, G4);
+    assert_eq!(told_with(&s, &DECODED), []);
+    // `/Rows 1` of the four before the pattern: PDFium's decoder reads one,
+    // its first byte, and the stream runs on to the last word before `EI`,
+    // the pattern's first byte; ISO's data runs on through the pattern,
+    // whatever `/Rows` says, as `/L` does, and nothing is told.
+    let dict = format!("BI {fax} /Rows 1>> /L 10 ID ");
+    let s = [dict.as_bytes(), &g4, b" EI"].concat();
+    let stream = ImageStream::Data(dict.len()..dict.len() + 8);
+    assert_eq!(first_image(&s, lim), (&g4[..1], stream));
     assert_eq!(told_with(&s, &DECODED), []);
     let many_eols = [G4, &b"\x08\x00\x80".repeat(6)].concat();
     let s_many = [format!("BI {fax}>> ID ").as_bytes(), &many_eols, b" EI"].concat();

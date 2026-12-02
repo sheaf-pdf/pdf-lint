@@ -79,7 +79,7 @@ cargo fetch --locked --target "$target" --quiet
 registry=$(unix "${CARGO_HOME:-$HOME/.cargo}")/registry/src
 crates=$(cargo tree --locked -e normal,no-proc-macro --target "$target" -p pdf-lint --prefix none \
     --format '{p}|{l}' | sed 's/ (\*)$//' | sort -u |
-    grep -vE '^(pdf-lint|pdf-tokenizer|pdf-filters|pdf-crypt|pdf-objects|pdf-structure|pdf-content-streams|pdf-color|pdf-fonts|pdf-semantics|pdf-linearize|pdf-arlington) v')
+    grep -vE '^(pdf-lint|pdf-tokenizer|pdf-filters|pdf-crypt|pdf-objects|pdf-structure|pdf-content-streams|pdf-color|pdf-fonts|pdf-semantics|pdf-linearize|pdf-arlington|pdf-ccitt) v')
 
 # pdf-fonts as pdf-lint's build compiles it, by the features it's built
 # with: neither `programs`, whose code is in part FreeType's, under the

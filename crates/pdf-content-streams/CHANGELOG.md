@@ -15,7 +15,7 @@ First release. Until `0.1.0` stabilizes, alpha releases may include breaking API
 - `ContentWriter`, `Res`, and `Reserved`: deterministic content stream writer with content-addressed (`ResId`, XXH3-128) deferred resource naming (`Res::of`, `Res::named`, `Res::written`, `ContentWriter::named`) that avoids collisions with existing page resources (`Reserved::read`), plus `write_number` and `write_string`.
 - `splice`, `splice_each`, and `without_keys`: byte-preserving content stream range removal and property-list key stripping (`Spliced`, `Rewrite`, `SpliceError`) verified to leave downstream graphics state unchanged.
 - `Limits`: upfront resource caps on stream bytes, operands, nesting depth, inline images, and color space lookups (`Limits::DEFAULT`, `CodedEnds`).
-- Optional `image-ends` (DCT and CCITTFax inline image end decoding via `zune-jpeg` and `hayro-ccitt`), `simd` (runtime SIMD in `memchr`, `twox-hash`, and `zune-jpeg`), and `tracing` (numeric phase spans) Cargo features.
+- Optional `image-ends` (DCT and CCITTFax inline image end decoding via `zune-jpeg` and `pdf-ccitt`), `simd` (runtime SIMD in `memchr`, `twox-hash`, and `zune-jpeg`), and `tracing` (numeric phase spans) Cargo features.
 
 ### Notes
 

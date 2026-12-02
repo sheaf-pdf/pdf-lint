@@ -101,8 +101,8 @@ icc = ["pdf-color/icc", "pdf-images?/icc", "pdf-raster?/icc"]
 # on.
 embed = ["pdf-fonts/embed", "pdf-gfx/embed", "pdf-forms/embed"]
 # pdf-content-streams' `image-ends`: an inline image's DCT and CCITTFax
-# data ended by decoding it, as PDFium's decoders end it, for a reading
-# that asks for that.
+# data ended by decoding it, as PDFium's decoders end it (zune-jpeg, and
+# pdf-ccitt's reading as PDFium's), for a reading that asks for that.
 image-ends = ["pdf-content-streams/image-ends"]
 # pdf-fonts' `predefined-cmaps`: Adobe's predefined CMaps, from hayro-cmap's
 # bundle.

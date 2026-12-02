@@ -334,18 +334,19 @@ fn flate_data_asking_for_a_dictionary_past_its_ei_may_read_otherwise_written_aga
 }
 
 /// Where a reading decodes CCITTFax data to find its end, as PDFium does,
-/// the decoder reads on past the image's `EI`: fax data whose decoder fails
-/// in what follows `EI`, its end the stand-in's, is kept as a stream;
-/// written again, other white-space after it, it decodes through it to past
-/// `EI`, and PDFium keeps none. By the stand-in's reading, it's the same.
+/// the decoder reads on past the image's `EI`: fax data a row short, which
+/// its decoder reads from the space and `Q` after `EI`, is kept as a
+/// stream to the next `EI`; written again, a line's end after each, it
+/// reads on past that `EI` too, and PDFium keeps none. By the stand-in's
+/// reading, it's the same, ended at the first `EI`.
 #[cfg(feature = "image-ends")]
 #[test]
 fn fax_data_decoded_past_its_ei_may_read_otherwise_written_again() {
     use crate::{CodedEnds, ImageStream};
     let content: &[u8] =
-        b"q BI /F /CCF /DP <</K -1 /Columns 16>> /W 16 /H 4 ID \x97\nEI Q\n\x8ev\xee\x08!\x80";
+        b"q BI /F /CCF /DP <</K -1 /Columns 16 /Rows 5>> /W 16 /H 4 ID \x97\nEI Q EI";
     let again: &[u8] =
-        b"q\nBI /F /CCF /DP <</K -1 /Columns 16>> /W 16 /H 4 ID \x97\nEI\nQ\n\x8ev\xee\x08!\n";
+        b"q\nBI /F /CCF /DP <</K -1 /Columns 16 /Rows 5>> /W 16 /H 4 ID \x97\nEI\nQ\nEI\n";
     let mut w = ContentWriter::new();
     for op in read(content) {
         let operands = op.operands().map(|o| o.bytes());
@@ -366,16 +367,16 @@ fn fax_data_decoded_past_its_ei_may_read_otherwise_written_again() {
         let image = ops[1].inline_image().unwrap();
         (s[image.at()].to_vec(), image.stream())
     };
-    let token = b"BI /F /CCF /DP <</K -1 /Columns 16>> /W 16 /H 4 ID \x97\nEI".to_vec();
+    let token = b"BI /F /CCF /DP <</K -1 /Columns 16 /Rows 5>> /W 16 /H 4 ID \x97\nEI".to_vec();
     for s in [content, again] {
         assert_eq!(
             stream(s, CodedEnds::StandIn),
-            (token.clone(), ImageStream::Data(53..54))
+            (token.clone(), ImageStream::Data(61..62))
         );
     }
     assert_eq!(
         stream(content, CodedEnds::Decoded),
-        (token.clone(), ImageStream::Data(53..54))
+        (content[2..].to_vec(), ImageStream::Data(61..67))
     );
     assert_eq!(
         stream(again, CodedEnds::Decoded),

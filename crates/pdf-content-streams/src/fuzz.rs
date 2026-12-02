@@ -102,7 +102,9 @@ const LIMITS: Limits = Limits::DEFAULT;
 /// An array in it counted alike in an image and in resources, and capped
 /// past its cap ([`spaced`]). Its marked content holds no more than its
 /// cap lets it ([`passes`]). And its bytes as a page's `/Contents` and the
-/// objects it names, joined as PDFium reads them ([`page_contents`]).
+/// objects it names, joined as PDFium reads them ([`page_contents`]). With
+/// the `image-ends` feature, its bytes as an inline image's fax parameters
+/// and data too, where that ends and what finding it costs (`fax`).
 /// Panics on a broken promise.
 pub fn content(data: &[u8]) {
     let res = ResCx::new([
@@ -186,6 +188,73 @@ pub fn content(data: &[u8]) {
     spliced(data);
     spaced(data, limits);
     let _ = page_contents(data);
+    #[cfg(feature = "image-ends")]
+    fax(data);
+}
+
+/// With the `image-ends` feature, `data`'s first eight bytes as an inline
+/// image's fax parameters, `/K`, `/Columns` and `/Rows` (16 bits each,
+/// signed), its flags and its `/W` and `/H` (8 bits each, signed), and the
+/// rest as its data and the content after it: where it ends as PDFium's
+/// decoder reads it, within the data, where the decoder stood or at the
+/// data's end, what it read too; and as ISO 32000-2 reads it, within the
+/// data. And so written, an image's data with no other image in it, where
+/// it ends costs no more than the bytes after its `ID`.
+#[cfg(feature = "image-ends")]
+fn fax(data: &[u8]) {
+    use crate::decoders::{Found, ccitt, ccitt_iso};
+    let Some((head, rest)) = data.split_first_chunk::<8>() else {
+        return;
+    };
+    let signed = |at: usize| i64::from(i16::from_le_bytes([head[at], head[at + 1]]));
+    let flag = |bit: u8| head[5] & bit != 0;
+    let parms = pdf_ccitt::DecodeParms {
+        k: i64::from(head[0] as i8),
+        columns: signed(1),
+        rows: signed(3),
+        end_of_line: flag(1),
+        encoded_byte_align: flag(2),
+        end_of_block: !flag(4),
+        ..pdf_ccitt::DecodeParms::default()
+    };
+    let (width, height) = (i32::from(head[6] as i8), i32::from(head[7] as i8));
+    match ccitt(rest, width, height, &parms) {
+        Found::At { end, read } => {
+            assert!(read <= rest.len(), "read within the data");
+            assert!(
+                end == read || end == rest.len(),
+                "where it stood, or the end"
+            );
+        }
+        Found::Refused(read) => assert_eq!(read, 0, "refused before it's read"),
+        Found::Undecoded(read) => assert!(read <= rest.len(), "read within the data"),
+    }
+    if let Some(iso) = ccitt_iso(rest, width, height, &parms) {
+        assert!(iso <= rest.len(), "ISO's end within the data");
+    }
+    if find(rest, 0, b"BI").is_some() {
+        return;
+    }
+    let dict = format!(
+        "BI /W {width} /H {height} /F /CCF /DP <</K {} /Columns {} /Rows {} /EndOfLine {} \
+         /EncodedByteAlign {} /EndOfBlock {}>> ID ",
+        parms.k,
+        parms.columns,
+        parms.rows,
+        parms.end_of_line,
+        parms.encoded_byte_align,
+        parms.end_of_block,
+    );
+    let s = [dict.as_bytes(), rest].concat();
+    let limits = Limits {
+        image_ends: rest.len(),
+        ..LIMITS
+    };
+    let spent = tokens(&s, &ResCx::none(), &limits).find_map(Result::err);
+    assert!(
+        spent.is_none_or(|e| e.kind != ErrorKind::ImageEnds),
+        "no more than the bytes after its ID"
+    );
 }
 
 /// A file's objects, some that don't read, and its streams' data, some that
@@ -3241,6 +3310,35 @@ mod tests {
                 .copied()
                 .collect();
             content(&data);
+        }
+    }
+
+    /// The fax arm's checks on Group 4 data of four rows, 16 wide, and on
+    /// what follows: whole, cut, a byte changed, and under parameters each
+    /// changed, the rows past the data's, more than its bits, below 0 or
+    /// past 65,535, each coding, and an image's sides below 0.
+    #[cfg(feature = "image-ends")]
+    #[test]
+    fn fax_data_keeps_every_promise() {
+        let mut random = Random(0x5851_f42d_4c95_7f2d);
+        // `/K -1 /Columns 16 /Rows 0`, its flags, `/W 16 /H 4`.
+        let head = [0xff, 16, 0, 0, 0, 0, 16, 4];
+        for i in 0..2000 {
+            let mut data = [&head[..], G4, b" EI 0 0 m 9 9 l S\n"].concat();
+            if i > 0 {
+                for _ in 0..1 + random.below(3) {
+                    let at = random.below(data.len());
+                    data[at] = match random.below(3) {
+                        0 => random.next() as u8,
+                        1 if at < 8 => [0, 0x80, 0xff, 0x7f][random.below(4)],
+                        _ => data[at] ^ (1 << random.below(8)),
+                    };
+                }
+                if random.below(4) == 0 {
+                    data.truncate(8 + random.below(data.len() - 8));
+                }
+            }
+            fax(&data);
         }
     }
 

@@ -1,12 +1,12 @@
 //! With the `image-ends` feature: where an inline image's DCT and CCITTFax
 //! data ends, as PDFium's decoders find it (its `DecodeInlineStream`, which
 //! decodes every row of the image and takes where its decoder's source
-//! then stands), the data decoded by zune-jpeg and hayro-ccitt, which say
+//! then stands), the data decoded by zune-jpeg and by pdf-ccitt, which say
 //! how far they read. What's decoded isn't kept.
 
 use std::cell::Cell;
 
-use hayro_ccitt::{DecodeError, DecodeSettings, DecoderContext, EncodingMode};
+use pdf_ccitt::{DecodeParms, End, Limits, Options, Params, Reading};
 use zune_jpeg::JpegDecoder;
 use zune_jpeg::zune_core::bytestream::{ZByteIoError, ZByteReaderTrait, ZSeekFrom};
 use zune_jpeg::zune_core::colorspace::ColorSpace;
@@ -28,8 +28,9 @@ pub(crate) enum Found {
     /// Nowhere: PDFium refuses the data, which is read on from its start
     /// to the next `EI`, with no stream; what was read, in vain.
     Refused(usize),
-    /// The decoder couldn't read it, where PDFium's reads on: what was
-    /// read, in vain, the end the stand-in's.
+    /// The decoder couldn't read it, where PDFium's reads on, or stopped
+    /// where PDFium's doesn't: what was read, in vain, the end the
+    /// stand-in's.
     Undecoded(usize),
 }
 
@@ -326,229 +327,90 @@ impl ZByteReaderTrait for Jpeg<'_, '_> {
     }
 }
 
-/// What an image's `/DecodeParms` say to PDFium's fax decoder, as PDFium
-/// reads them (its `CreateFaxDecoder`), each as it reads an integer.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Fax {
-    /// `/K`: below 0, Group 4 coding; 0, Group 3's one-dimensional; above,
-    /// Group 3's mixed, each row tagged.
-    pub(crate) k: i32,
-    /// `/EndOfLine`, where it isn't 0.
-    pub(crate) end_of_line: bool,
-    /// `/EncodedByteAlign`, where it isn't 0.
-    pub(crate) byte_align: bool,
-    /// `/Columns`, 1728 where it isn't written, the image's width where 0.
-    pub(crate) columns: i32,
-    /// `/Rows`, the image's height where it's 0 or past 65,535.
-    pub(crate) rows: i32,
-    /// `/EndOfBlock`, as ISO 32000-2 reads it, true unless it's `false`
-    /// (7.4.6), which PDFium doesn't read: where the data ends as ISO
-    /// reads it ([`ccitt_iso`]).
-    pub(crate) end_of_block: bool,
-}
-
-impl Fax {
-    /// What's read where there are none.
-    pub(crate) const DEFAULT: Fax = Fax {
-        k: 0,
-        end_of_line: false,
-        byte_align: false,
-        columns: 1728,
-        rows: 0,
-        end_of_block: true,
-    };
-}
-
-/// The largest width and height PDFium's fax decoder takes.
-const FAX_MAX: i32 = 65535;
-
-/// How much of what follows fax data its decoder is first given
-/// ([`ccitt`]), in bytes, before the first byte from there whose last bit
-/// is 1.
-const FAX_WINDOW: usize = 4096;
-
 /// Where `data`, an inline image's CCITTFax data and the content after it,
 /// ends as PDFium's fax decoder finds it, `width` and `height` its `/W` and
-/// `/H` as PDFium reads them, `fax` its parameters.
+/// `/H` as PDFium reads them, `parms` its `/DecodeParms` as PDFium reads
+/// them, each key an integer.
 ///
 /// As PDFium: its rows `/Columns` wide, or `width` where that's 0, and
-/// `/Rows` of them, or `height` where that's 0; refused where either is
-/// none or past 65,535. Its end is where the decoder stands once every row
-/// is decoded, rounded up to a byte. hayro-ccitt decodes it as PDFium's
-/// decoder does where the data is as T.4 and T.6 code it, but for the
-/// end-of-line codes after its last row of Group 3 coding, which it reads
-/// on through, where PDFium stops before them, or after the first where
-/// `/EndOfLine` is set: the end is then past them all, and the image's
-/// stream the same. It makes no output here. Where it runs into the
-/// content's end, so does the data; where it can't decode the data, where
-/// PDFium's decoder reads on as it can, the end is left to the stand-in.
+/// `/Rows` of them, or `height` where that's 0 or past 65,535, each value
+/// held in 32 bits; refused where either is none or past 65,535 ([`fax`]).
+/// Then pdf-ccitt reads the data as PDFium's decoder reads it
+/// (`Reading::Pdfium`), every row, as far as its codes go, damaged rows
+/// and all, as no fault ends it there: its end is where the decoder
+/// stands once the last row is read, with what's read after any row (an
+/// end-of-line code where codes are promised, the bits to a byte where
+/// rows start on one), rounded up to a byte; or, where it runs into the
+/// data's end first, the data's end, and so, data short of its rows, on
+/// into the content after it, as PDFium reads it. Past what 32 bits hold,
+/// refused, as PDFium holds where its decoder stands in 32 bits. One pass,
+/// making no rows: what it read is all it costs.
 ///
-/// Where it can't decode the data, it says nothing of how far it read, so
-/// it's given a window of `data` ([`window`]), from [`FAX_WINDOW`] bytes,
-/// doubled while it runs into the window's end: a window it decodes
-/// within, or can't decode, it reads as it reads all of `data`, and what
-/// it can't decode counts as read to the window's end, about twice what
-/// it read at most.
-pub(crate) fn ccitt(data: &[u8], width: i32, height: i32, fax: Fax) -> Found {
-    let Some(settings) = settings(width, height, fax) else {
+/// Its cap on what it gives is fitted to the rows, their count times a
+/// row's bytes (65,535 rows of 8,192 bytes at the most, under 512 MiB),
+/// as it makes none and PDFium has no such cap: so no cap ends it, and any
+/// other end, which can't come, is taken as none found, the stand-in's.
+pub(crate) fn ccitt(data: &[u8], width: i32, height: i32, parms: &DecodeParms) -> Found {
+    let Some(params) = fax(width, height, parms) else {
         return Found::Refused(0);
     };
-    let mut first = FAX_WINDOW;
-    loop {
-        let given = window(data, first);
-        let all = given == data.len();
-        match decode(&data[..given], settings) {
-            // Its rows decoded before the window's end, or in all of it.
-            Ok(end) if end < given || all => {
-                return match i32::try_from(end) {
-                    Ok(_) => Found::At { end, read: end },
-                    Err(_) => Found::Refused(end),
-                };
-            }
-            Err(DecodeError::UnexpectedEof) if all => {
-                return Found::At {
-                    end: data.len(),
-                    read: data.len(),
-                };
-            }
-            // It ran into the window's end: twice as much.
-            Ok(_) | Err(DecodeError::UnexpectedEof) => first = given.saturating_mul(2),
-            Err(_) => return Found::Undecoded(given),
-        }
+    let rows = params
+        .rows
+        .map_or(0, |rows| usize::try_from(rows).unwrap_or(usize::MAX));
+    let fitted = Limits::DEFAULT.with_output(rows.saturating_mul(params.stride()));
+    let options = Options::new(fitted).with_reading(Reading::Pdfium);
+    let Ok(decoded) = pdf_ccitt::scan(data, &params, &options) else {
+        return Found::Refused(0);
+    };
+    match decoded.end {
+        End::Rows => match i32::try_from(decoded.read) {
+            Ok(_) => Found::At {
+                end: decoded.read,
+                read: decoded.read,
+            },
+            Err(_) => Found::Refused(decoded.read),
+        },
+        End::Data => Found::At {
+            end: data.len(),
+            read: data.len(),
+        },
+        _ => Found::Undecoded(decoded.read),
     }
-}
-
-/// How much of `data` is given to hayro-ccitt in a window of `first` bytes
-/// or more: to the first byte from there whose last bit is 1, or all of
-/// it. Before such a byte, every look ahead the decoder takes for zeros,
-/// an end-of-line code's and the fill bits before it, finds a 1 or a code
-/// within the window, and every bit it reads is there, or it runs into the
-/// window's end, so it reads the window as it reads all of `data` but where
-/// it runs into the window's end or stands there.
-fn window(data: &[u8], first: usize) -> usize {
-    if first >= data.len() {
-        return data.len();
-    }
-    let from = first.max(1) - 1;
-    (data[from..].iter())
-        .position(|b| b & 1 == 1)
-        .map_or(data.len(), |k| from + k + 1)
 }
 
 /// Where `data`, an inline image's CCITTFax data and the content after it,
-/// ends as ISO 32000-2 reads it, `width`, `height` and `fax` as [`ccitt`]
+/// ends as ISO 32000-2 reads it, `width`, `height` and `parms` as [`ccitt`]
 /// takes them: at an end-of-block pattern, Group 4's EOFB or Group 3's
 /// RTC, which ISO's filter expects to end the data unless `/EndOfBlock` is
 /// false, whatever `/Rows` says (7.4.6), and which PDFium's decoder,
-/// counting rows, doesn't read; past it where it comes after the rows
-/// PDFium counts, and otherwise where PDFium ends it. None where
-/// `/EndOfBlock` is false, where that's PDFium's end, or where the data
-/// doesn't decode so.
-pub(crate) fn ccitt_iso(data: &[u8], width: i32, height: i32, fax: Fax) -> Option<usize> {
-    if !fax.end_of_block {
+/// counting rows, doesn't read. pdf-ccitt's strict reading finds it, in the
+/// rows [`fax`] settles but for their count, which it isn't given, and
+/// with no damaged row tolerated, so that no end is found through damage.
+/// None where `/EndOfBlock` is false, where PDFium refuses the parameters,
+/// or where that reading ends otherwise than at the pattern: at a fault,
+/// the data's end or a cap.
+pub(crate) fn ccitt_iso(
+    data: &[u8],
+    width: i32,
+    height: i32,
+    parms: &DecodeParms,
+) -> Option<usize> {
+    if !parms.end_of_block {
         return None;
     }
-    let settings = DecodeSettings {
-        end_of_block: true,
-        ..settings(width, height, fax)?
-    };
-    decode(data, settings).ok()
+    let mut params = fax(width, height, parms)?;
+    params.rows = None;
+    // The strict reading and no damaged row tolerated, the default.
+    let decoded = pdf_ccitt::scan(data, &params, &Options::DEFAULT).ok()?;
+    matches!(decoded.end, End::EndOfBlock).then_some(decoded.read)
 }
 
-/// What `fax` says to hayro-ccitt, as PDFium's decoder reads it: its rows
-/// `/Columns` wide, or `width` where that's 0, and `/Rows` of them, or
-/// `height` where that's 0; none where either is none or past 65,535.
-fn settings(width: i32, height: i32, fax: Fax) -> Option<DecodeSettings> {
-    let columns = if fax.columns != 0 { fax.columns } else { width };
-    let rows = if fax.rows != 0 { fax.rows } else { height };
-    if !(1..=FAX_MAX).contains(&columns) || !(1..=FAX_MAX).contains(&rows) {
-        return None;
-    }
-    Some(DecodeSettings {
-        columns: columns as u32,
-        rows: rows as u32,
-        // PDFium reads no end of block: it decodes the rows it counts.
-        end_of_block: false,
-        end_of_line: fax.end_of_line,
-        rows_are_byte_aligned: fax.byte_align,
-        encoding: match fax.k {
-            k if k < 0 => EncodingMode::Group4,
-            0 => EncodingMode::Group3_1D,
-            _ => EncodingMode::Group3_2D,
-        },
-        strict: false,
-    })
-}
-
-/// Where hayro-ccitt, decoding `data` by `settings`, stands once it's
-/// done, rounded up to a byte and never past the data's end, as PDFium
-/// holds its decoder's end.
-///
-/// In Group 4 with `end_of_block` off, hayro-ccitt still reads any
-/// end-of-line codes right after the last row before checking its row
-/// count, where PDFium stops as the last row ends. Where every row decoded
-/// and `data[..end]` ends with the 12 bits of an EOL, an exponential then
-/// binary search finds the shortest prefix that decodes every row: Huffman
-/// and 2D mode codes are prefix-free, and the ≤7 alignment bits left in
-/// the last row's byte are too few for an EOL.
-fn decode(data: &[u8], settings: DecodeSettings) -> Result<usize, DecodeError> {
-    let run = |slice: &[u8]| {
-        let mut context = DecoderContext::new(settings);
-        let mut pixels = Pixels { rows: 0 };
-        let end = hayro_ccitt::decode(slice, &mut pixels, &mut context)?;
-        Ok((end.min(slice.len()), pixels.rows))
-    };
-    let (mut end, rows) = run(data)?;
-    if !settings.end_of_block
-        && settings.encoding == EncodingMode::Group4
-        && rows == settings.rows
-        && ends_with_eol(&data[..end])
-    {
-        let mut step = 1usize;
-        let mut lo = loop {
-            let probe = end.saturating_sub(step);
-            if probe == 0 {
-                break 1;
-            }
-            match run(&data[..probe]) {
-                Ok((at, n)) if n == settings.rows => {
-                    end = at;
-                    step = step.saturating_mul(2);
-                }
-                _ => break probe + 1,
-            }
-        };
-        while lo < end {
-            let mid = lo + (end - lo) / 2;
-            match run(&data[..mid]) {
-                Ok((at, n)) if n == settings.rows => end = at,
-                _ => lo = mid + 1,
-            }
-        }
-    }
-    Ok(end)
-}
-
-/// Whether `decoded` ends with the 12 bits `0000_0000_0001` of an EOL code
-/// whose final `1` bit lies inside its last byte.
-fn ends_with_eol(decoded: &[u8]) -> bool {
-    let n = decoded.len();
-    if n < 2 {
-        return false;
-    }
-    let b0 = if n >= 3 { decoded[n - 3] } else { 0 };
-    let tail = u32::from_be_bytes([0, b0, decoded[n - 2], decoded[n - 1]]);
-    let bits = n * 8;
-    (0..8).any(|s| s + 12 <= bits && (tail >> s) & 0xfff == 1)
-}
-
-/// A fax image's rows counted, its pixels let go.
-struct Pixels {
-    rows: u32,
-}
-
-impl hayro_ccitt::Decoder for Pixels {
-    fn push_row(&mut self, _changes: &[u32]) {
-        self.rows += 1;
-    }
+/// What PDFium's fax decoder is made with to find where an inline image's
+/// data ends (its `CreateFaxDecoder`), `width` and `height` the image's
+/// `/W` and `/H` and `parms` its `/DecodeParms`, each as PDFium reads an
+/// integer: pdf-ccitt's `Params::pdfium_inline`, a side below 0 given as
+/// 0, which is refused alike. None where PDFium makes no decoder.
+fn fax(width: i32, height: i32, parms: &DecodeParms) -> Option<Params> {
+    let side = |n: i32| u32::try_from(n).unwrap_or(0);
+    Params::pdfium_inline(*parms, side(width), side(height)).ok()
 }
