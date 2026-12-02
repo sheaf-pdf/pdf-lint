@@ -64,6 +64,16 @@ pub enum Fault {
     /// than its dictionary promises (no end-of-block pattern, data after the rows, fewer rows
     /// than `/Rows`) are each said; under `Rules::Pdfium`, damage that PDFium's decoder reads
     /// past, and data that ends before the image's rows. No more than 64 are given for an image.
-    #[error(transparent)]
-    Fax(#[from] pdf_ccitt::Fault),
+    ///
+    /// Its message is the decoder's, after the filter's name, so that a list of an image's or a
+    /// page's faults says what the row and the bit are of.
+    #[error("CCITTFaxDecode data: {0}")]
+    Fax(pdf_ccitt::Fault),
+}
+
+impl From<pdf_ccitt::Fault> for Fault {
+    /// [`Fault::Fax`].
+    fn from(fault: pdf_ccitt::Fault) -> Fault {
+        Fault::Fax(fault)
+    }
 }

@@ -506,9 +506,9 @@ pub enum Bilevel {
 /// and `/Rows` written here are the image's own. Whoever makes one decides. This crate reads
 /// back what it writes where [`Limits`](crate::Limits) allow, its defaults stopping at 32,768 a
 /// side; past 65,535 a side, under `Rules::Iso` ([`DecodeOptions::ISO`](crate::DecodeOptions::ISO))
-/// alone, as under `Rules::Pdfium` it refuses a fax image wider or taller than that. How large the
-/// coded bytes may grow on data Group 4 doesn't suit, and what the coder holds while it works,
-/// [`pdf_ccitt`] says.
+/// alone, as under `Rules::Pdfium` it makes no decoder of a `/Columns` or `/Rows` past that, as
+/// PDFium makes none. How large the coded bytes may grow on data Group 4 doesn't suit, and what
+/// the coder holds while it works, [`pdf_ccitt`] says.
 ///
 /// There is no bytes-only twin, as [`encode_jpeg_bytes`] is [`encode_jpeg`]'s: fax data doesn't
 /// say how it's read, so bytes without their parameters are half a result.

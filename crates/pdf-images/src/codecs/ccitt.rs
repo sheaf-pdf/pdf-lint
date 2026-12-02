@@ -665,11 +665,14 @@ mod tests {
                 bit: 26,
             };
             assert_eq!(faults, [Fault::Fax(code), Fault::TruncatedFax]);
-            // The fault's own words, as a sink's caller shows them.
+            // The decoder's words after the filter's name, as a sink's caller shows them: the
+            // whole message, so the decoder's fault isn't its source too.
             assert_eq!(
                 Fault::Fax(code).to_string(),
-                "bits that are no code word, in row 2 at bit 26"
+                "CCITTFaxDecode data: bits that are no code word, in row 2 at bit 26"
             );
+            assert!(std::error::Error::source(&Fault::Fax(code)).is_none());
+            assert_eq!(Fault::from(code), Fault::Fax(code));
         }
 
         // A fault before any row came is the image's error, in the fault's words: seven zeros
