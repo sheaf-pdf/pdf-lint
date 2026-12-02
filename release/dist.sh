@@ -163,7 +163,7 @@ pdf-lint $version for $platform
 
 What's compiled into the binary besides this workspace's own crates
 (pdf-tokenizer, pdf-filters, pdf-crypt, pdf-objects, pdf-structure,
-pdf-content-streams, pdf-color, pdf-fonts, pdf-semantics and
+pdf-content-streams, pdf-ccitt, pdf-color, pdf-fonts, pdf-semantics and
 pdf-linearize, MIT OR Apache-2.0, pdf-fonts as it's compiled in here,
 without the code its package's FTL is for, which only its programs
 feature compiles; pdf-arlington, Apache-2.0, with the Arlington model,

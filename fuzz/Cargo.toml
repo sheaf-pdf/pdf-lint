@@ -103,7 +103,10 @@
 # remembered or not, and its skims of
 # arrays and dictionaries the same as plain ones', its DCT and CCITTFax
 # data decoded, with the `image-ends` feature, and read by the stand-in
-# too, its operations written again reading as they did, and the writer's
+# too, and its bytes as an inline image's fax parameters and data, which
+# PDFium's decoder and ISO 32000-2 each end within them, the end found for
+# no more than the bytes after `ID`, its operations written again reading
+# as they did, and the writer's
 # calls its bytes choose read back as written, their resources named and
 # bumped in the same places, and its marked ranges at the top taken out,
 # alone, together and by splice_each, and their lists written again

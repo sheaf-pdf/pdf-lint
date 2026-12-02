@@ -25,7 +25,7 @@ bench = false
 [dev-dependencies]
 # An outside decoder, for the tests and the benchmarks: it reads each run
 # code as the code tables and the bit writer put it, and its rows are the
-# decoder's; the benchmarks time it as pdf-images reads fax images with it.
+# decoder's; the benchmarks time the decoder beside it.
 # Never built for a user of the crate.
 hayro-ccitt = "0.5"
 # A counting global allocator, for the tests that hold the encoder and the

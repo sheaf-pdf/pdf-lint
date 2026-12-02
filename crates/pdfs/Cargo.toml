@@ -21,9 +21,9 @@ pdf-objects.workspace = true
 # Both Flate backends, so that a reading or a writing names either one.
 pdf-filters = { workspace = true, features = ["miniz_oxide", "zlib-rs"] }
 pdf-crypt.workspace = true
-# The CCITT fax codec pdf-images' Group 4 encoder writes with, with no
-# feature, so that `pdfs::ccitt` names it in every build; `no_std`, its one
-# dependency a derive.
+# The CCITT fax codec pdf-images reads fax images and writes Group 4 with,
+# with no feature, so that `pdfs::ccitt` names it in every build; `no_std`,
+# its one dependency a derive.
 pdf-ccitt.workspace = true
 # pdf-filters' zlib-rs through pdf-structure's own feature, which its
 # reading's and writing's options name.
