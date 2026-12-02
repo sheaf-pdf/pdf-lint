@@ -857,9 +857,7 @@ impl<'d, S: Sink> Decoder<'d, S> {
             coding: Line::white_within(params.columns, most),
             rows: 0,
             read: 0,
-            // Under PDFium's reading the last row stated ends the decode as
-            // it's given, so one of no rows has ended.
-            end: (pdfium && params.rows == Some(0)).then_some(End::Rows),
+            end: None,
             has_codes: params.end_of_line,
             damaged_rows: if tolerant { options.damaged_rows } else { 0 },
             replaced: 0,
@@ -962,7 +960,18 @@ impl<'d, S: Sink> Decoder<'d, S> {
     /// What the decode came to, as [`Decoder::finish`] gives it, and the
     /// sink it was given, with every fault it took.
     pub fn finish_with_sink(self) -> (Decoded, S) {
-        let end = self.end.unwrap_or(End::Unfinished);
+        let end = match self.end {
+            Some(end) => end,
+            // Under PDFium's reading the last row stated ends the decode as
+            // it's given, and none stated as the decoder is made: the call
+            // that would say so has nothing to read.
+            None if matches!(self.reading, Reading::Pdfium)
+                && self.params.rows == Some(self.rows) =>
+            {
+                End::Rows
+            }
+            None => End::Unfinished,
+        };
         let complete = match end {
             End::Rows => true,
             End::EndOfBlock | End::Data => match self.params.rows {

@@ -80,10 +80,11 @@ impl<S: Sink> Decoder<'_, S> {
     /// given ([`End::Rows`]); the output cap ([`Cap::Output`]); the look for
     /// a code; the data's end ([`End::Data`]); the row; after it, the look
     /// for a code where codes are promised, and the bits to a byte where
-    /// rows are still put on one. The last row stated ends the decode as
-    /// it's given, nothing being read after it that wasn't read with it: so
-    /// a decoder finished there, by a caller that counts its rows, is at
-    /// [`End::Rows`], as one asked once more is.
+    /// rows are still put on one. Nothing is read after the last row stated
+    /// that wasn't read with it, so a decoder finished there, by a caller
+    /// that counts its rows, has ended at [`End::Rows`] as one asked once
+    /// more has, which [`Decoder::finish_with_sink`] says: nothing of a
+    /// row's reading knows of it.
     pub(super) fn next_or_end_of_pdfium(&mut self) -> Result<(), End> {
         if self.params.rows == Some(self.rows) {
             return Err(End::Rows);
@@ -146,9 +147,6 @@ impl<S: Sink> Decoder<'_, S> {
         self.rows += 1;
         self.left -= stride;
         self.read = self.reader.bits_read().min(end);
-        if self.params.rows == Some(self.rows) {
-            self.end = Some(End::Rows);
-        }
         Ok(())
     }
 
