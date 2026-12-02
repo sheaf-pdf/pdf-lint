@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 use std::error::Error as _;
 
-use pdf_images::pdf_ccitt::{self, Params, Polarity, Unencodable};
+use pdf_images::pdf_ccitt::{self, FaultKind, Params, Polarity, Unencodable};
 use pdf_images::pdf_filters::Level;
 use pdf_images::pdf_objects::fault::Place;
 use pdf_images::pdf_objects::{
@@ -665,6 +665,24 @@ fn with_rows(image: &Stream, rows: i64, end_of_block: bool) -> Stream {
     image
 }
 
+/// What a fault says, the fax decoder's by its kind and its row, without the bit.
+#[derive(Debug, PartialEq)]
+enum Said {
+    Fax(FaultKind, u32),
+    Image(Fault),
+}
+
+/// What `faults` say, in order.
+fn said(faults: &[Fault]) -> Vec<Said> {
+    faults
+        .iter()
+        .map(|fault| match fault {
+            Fault::Fax(fax) => Said::Fax(fax.kind, fax.row),
+            other => Said::Image(*other),
+        })
+        .collect()
+}
+
 #[test]
 fn a_rows_past_65_535_is_the_rows_said_under_iso_rules() {
     // 16 by 70,000, white to its 65,535th row and black from the 65,536th on: 4,465 black rows.
@@ -677,8 +695,9 @@ fn a_rows_past_65_535_is_the_rows_said_under_iso_rules() {
 
     for end_of_block in [true, false] {
         // A count short of the image's height is where the data is said to end: the rows to it
-        // are read, the rest left white, and the image reported cut short. 65,535 and 65,536
-        // are a count like any other.
+        // are read, the rest left white, and the image reported cut short; where the data is
+        // said to end in its end-of-block pattern, the rows that follow in its place are said
+        // too. 65,535 and 65,536 are a count like any other.
         for (rows, black) in [
             (100, 0),
             (65_535, 0),
@@ -695,7 +714,12 @@ fn a_rows_past_65_535_is_the_rows_said_under_iso_rules() {
                 samples[..2 * rows as usize],
                 "{at}"
             );
-            assert_eq!(faults, [Fault::TruncatedFax], "{at}");
+            let row = u32::try_from(rows).unwrap();
+            let mut reported = vec![Said::Image(Fault::TruncatedFax)];
+            if end_of_block {
+                reported.insert(0, Said::Fax(FaultKind::DataAfterRows, row));
+            }
+            assert_eq!(said(&faults), reported, "{at}");
         }
         // The height, or no count, reads the image whole.
         for rows in [i64::from(height), 0, -1] {
@@ -703,19 +727,19 @@ fn a_rows_past_65_535_is_the_rows_said_under_iso_rules() {
             let read = read_back_or_why(&stated, &DecodeOptions::ISO, &limits);
             assert!(read.is_ok_and(|back| back == samples), "/Rows {rows}");
         }
-        // A count past the height reads it whole too. Where the data is said to have no
-        // end-of-block pattern, the one it has isn't the row the count asks for next, which is
-        // reported, as it is at any count past an image's height.
+        // A count past the height reads it whole too, its height of rows. The data's
+        // end-of-block pattern ends it short of the count, which is said, as is the pattern
+        // where the data is said to have none.
         for rows in [80_000, 1 << 32, i64::MAX] {
             let stated = with_rows(&tall, rows, end_of_block);
             let (back, faults) = read(&stated, &DecodeOptions::ISO, &limits).unwrap();
             assert!(back == samples, "/Rows {rows}");
-            let reported: &[Fault] = if end_of_block {
-                &[]
-            } else {
-                &[Fault::TruncatedFax]
-            };
-            assert_eq!(faults, reported, "/Rows {rows}, /EndOfBlock {end_of_block}");
+            let mut reported = vec![Said::Fax(FaultKind::MissingRows, height)];
+            if !end_of_block {
+                reported.insert(0, Said::Fax(FaultKind::StrayEndOfBlock, height));
+            }
+            let at = format!("/Rows {rows}, /EndOfBlock {end_of_block}");
+            assert_eq!(said(&faults), reported, "{at}");
         }
     }
 
@@ -746,23 +770,20 @@ fn a_rows_past_65_535_is_the_rows_said_under_iso_rules() {
 }
 
 #[test]
-fn columns_no_decoder_takes_are_refused_before_it_is_called() {
+fn columns_no_u32_or_limit_holds_are_refused_before_anything_is_made() {
     // Three white rows 16 wide: each row a single code, which reads to the row's end at any
     // width, so that the decoder would be given each row whole.
     let white = encode_ccitt_g4(&[0xff; 6], 16, 3, Bilevel::Gray, Polarity::WhiteIs1).unwrap();
-    let guard = "4294967295 columns exceed the fax decoder's maximum (4294967294)";
+    let mut budgeted = every_limit_raised();
+    budgeted.max_sample_bytes = Limits::DEFAULT.max_sample_bytes;
 
+    // A `/Columns` no `u32` holds is refused in its own words under ISO 32000-2's rules, before
+    // the decoder is made, and by PDFium's limit under PDFium's.
     for limits in [Limits::DEFAULT, every_limit_raised()] {
-        for columns in [i64::from(u32::MAX), 1 << 32, i64::MAX, -1, i64::MIN] {
+        for columns in [1 << 32, i64::MAX, -1, i64::MIN] {
             let image = restated(&white, 16, 3, &[("Columns", columns)]);
-            // The guard's own words under ISO 32000-2's rules, not a panic caught inside the
-            // decoder, which would be the same variant.
             let iso = fax_refusal(read_back_or_why(&image, &DecodeOptions::ISO, &limits));
-            if columns == i64::from(u32::MAX) {
-                assert_eq!(iso, guard);
-            } else {
-                assert_eq!(iso, format!("invalid /Columns ({columns})"));
-            }
+            assert_eq!(iso, format!("invalid /Columns ({columns})"));
             assert_eq!(
                 fax_refusal(read_back_or_why(&image, &DecodeOptions::PDFIUM, &limits)),
                 format!("/Columns ({columns}) outside PDFium's fax limit (1 to 65535)")
@@ -770,34 +791,85 @@ fn columns_no_decoder_takes_are_refused_before_it_is_called() {
         }
     }
 
-    // One fewer is the widest row read, where the limits allow it.
-    let widest = restated(&white, 16, 3, &[("Columns", i64::from(u32::MAX - 1))]);
-    let read = read_back_or_why(&widest, &DecodeOptions::ISO, &every_limit_raised());
+    // Under ISO 32000-2's rules the decoder takes any `u32` of columns, so what holds a row is
+    // the limits: the width's, then the sample budget, which counts the decoder's row with the
+    // image's bytes where `/Columns` isn't the width. A row of 2^24 columns, 2 MiB, is read
+    // where they allow it, and refused at a byte of budget less.
+    let wide_row = restated(&white, 16, 3, &[("Columns", 1 << 24)]);
+    let read = read_back_or_why(&wide_row, &DecodeOptions::ISO, &every_limit_raised());
     assert_eq!(read, Ok(vec![0xff; 6]));
+    let bytes = (1 << 21) + 6;
+    let mut tight = every_limit_raised();
+    tight.max_sample_bytes = bytes;
+    let read = read_back_or_why(&wide_row, &DecodeOptions::ISO, &tight);
+    assert_eq!(read, Ok(vec![0xff; 6]));
+    tight.max_sample_bytes = bytes - 1;
+    let read = read_back_or_why(&wide_row, &DecodeOptions::ISO, &tight);
+    assert_eq!(
+        read.err(),
+        Some(Error::Limit {
+            kind: LimitKind::SampleBytes,
+            value: bytes as u64,
+            max: bytes as u64 - 1,
+        })
+    );
+    let read = read_back_or_why(&wide_row, &DecodeOptions::ISO, &Limits::DEFAULT);
+    assert_eq!(
+        read.err(),
+        Some(Error::Limit {
+            kind: LimitKind::Width,
+            value: 1 << 24,
+            max: 32_768,
+        })
+    );
+
+    // `/Columns` 4,294,967,295, a row of 512 MiB: the width's limit under the default limits,
+    // and the sample budget's with the width's raised, each before anything is allocated; past
+    // PDFium's limit under PDFium's rules.
+    let widest = restated(&white, 16, 3, &[("Columns", i64::from(u32::MAX))]);
     let read = read_back_or_why(&widest, &DecodeOptions::ISO, &Limits::DEFAULT);
     assert_eq!(
         read.err(),
         Some(Error::Limit {
             kind: LimitKind::Width,
-            value: u64::from(u32::MAX - 1),
+            value: u64::from(u32::MAX),
             max: 32_768,
         })
     );
+    let read = read_back_or_why(&widest, &DecodeOptions::ISO, &budgeted);
+    assert_eq!(
+        read.err(),
+        Some(Error::Limit {
+            kind: LimitKind::SampleBytes,
+            value: (1 << 29) + 6,
+            max: 256 << 20,
+        })
+    );
+    for limits in [Limits::DEFAULT, budgeted] {
+        assert_eq!(
+            fax_refusal(read_back_or_why(&widest, &DecodeOptions::PDFIUM, &limits)),
+            "/Columns (4294967295) outside PDFium's fax limit (1 to 65535)"
+        );
+    }
 
-    // An image as wide as the guard's columns, its `/Columns` 0 for its width, is the guard's
-    // too. Its row would be 512 MiB: with the sample budget at its default, still the guard's,
-    // as it's checked before the budget, and so before anything is allocated.
+    // An image that wide, its `/Columns` 0 for its width: its own row is 512 MiB, past the
+    // default budget, and refused before anything is allocated.
     let wide = restated(
         &white,
         i64::from(u32::MAX),
         1,
         &[("Columns", 0), ("Rows", 1)],
     );
-    let mut budgeted = every_limit_raised();
-    budgeted.max_sample_bytes = Limits::DEFAULT.max_sample_bytes;
+    let iso = read_back_or_why(&wide, &DecodeOptions::ISO, &budgeted);
+    assert_eq!(
+        iso.err(),
+        Some(Error::Limit {
+            kind: LimitKind::SampleBytes,
+            value: 1 << 29,
+            max: 256 << 20,
+        })
+    );
     for limits in [every_limit_raised(), budgeted] {
-        let iso = read_back_or_why(&wide, &DecodeOptions::ISO, &limits);
-        assert_eq!(fax_refusal(iso), guard);
         assert_eq!(
             fax_refusal(read_back_or_why(&wide, &DecodeOptions::PDFIUM, &limits)),
             "dimensions (4294967295x1) exceed PDFium's fax limit (65535)"

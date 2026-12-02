@@ -27,12 +27,14 @@
 //!     into straight-alpha `RGBA8`.
 //! - **All PDF image codecs ([`ImageCodec`]):**
 //!   Supports raw/standard-filtered packed bitstreams, `DCTDecode` (`zune-jpeg`),
-//!   `CCITTFaxDecode` (`hayro-ccitt`), `JBIG2Decode` (`hayro-jbig2` with
-//!   `/JBIG2Globals`), and `JPXDecode` (`hayro-jpeg2000` with `/SMaskInData`
-//!   and embedded JP2 color specifications). A fax image wider or taller
-//!   than 65,535, or a `/Columns` past it, is decoded under `Rules::Iso`
-//!   where [`Limits`] allow and refused under `Rules::Pdfium`: PDFium's fax
-//!   decoder takes no more columns or rows than that (as of chromium/8152).
+//!   `CCITTFaxDecode` ([`pdf_ccitt`]'s strict reading under `Rules::Iso`,
+//!   each fault it meets a [`Fault::Fax`]; `hayro-ccitt` under
+//!   `Rules::Pdfium`), `JBIG2Decode` (`hayro-jbig2` with `/JBIG2Globals`), and
+//!   `JPXDecode` (`hayro-jpeg2000` with `/SMaskInData` and embedded JP2
+//!   color specifications). A fax image wider or taller than 65,535, or a
+//!   `/Columns` past it, is decoded under `Rules::Iso` where [`Limits`] allow
+//!   and refused under `Rules::Pdfium`: PDFium's fax decoder takes no more
+//!   columns or rows than that (as of chromium/8152).
 //! - **Redaction pixel scrubbing & clean re-encoding ([`RawImage::fill_rect_raw`], [`encode_raw_flate`], [`encode_rgba_flate`], [`encode_jpeg`]):**
 //!   Scrubs rectangular regions directly in native sample space and re-encodes
 //!   cleanly via `FlateDecode` + PNG `Sub` prediction (preserving `/Mask`,

@@ -505,9 +505,8 @@ pub enum Bilevel {
 /// chromium/8152): its fax decoder takes no more columns or rows than that, and the `/Columns`
 /// and `/Rows` written here are the image's own. Whoever makes one decides. This crate reads
 /// back what it writes where [`Limits`](crate::Limits) allow, its defaults stopping at 32,768 a
-/// side, but for a width of 4,294,967,295, one column more than its fax decoder is given; past
-/// 65,535 a side, under `Rules::Iso` ([`DecodeOptions::ISO`](crate::DecodeOptions::ISO)) alone,
-/// as under `Rules::Pdfium` it refuses a fax image wider or taller than that. How large the
+/// side; past 65,535 a side, under `Rules::Iso` ([`DecodeOptions::ISO`](crate::DecodeOptions::ISO))
+/// alone, as under `Rules::Pdfium` it refuses a fax image wider or taller than that. How large the
 /// coded bytes may grow on data Group 4 doesn't suit, and what the coder holds while it works,
 /// [`pdf_ccitt`] says.
 ///

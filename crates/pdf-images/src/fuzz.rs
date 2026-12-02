@@ -477,8 +477,10 @@ pub fn images(data: &[u8]) {
     // width and a `/Columns` from the edges past it or from 16 bits of the input, 1 to 4 rows,
     // a `/Rows` of the height, of none or past the limit, in each coding, read raw under limits
     // that let any width through and hold the samples to half a megabyte. Under PDFium's rules
-    // an image or a `/Columns` past the limit is refused; no decoder is given `u32::MAX`
-    // columns; and the silent and the loud decode agree.
+    // an image or a `/Columns` past the limit is refused. Under ISO 32000-2's the decoder takes
+    // any `u32` of columns, so the budget is what bounds a row: an image whose bytes, with the
+    // decoder's own row where `/Columns` isn't the width, pass the half megabyte is refused, as
+    // `u32::MAX` columns, a row of 512 MiB, always are. The silent and the loud decode agree.
     const EDGES: [u32; 6] = [65_535, 65_536, 70_000, 1 << 20, u32::MAX - 1, u32::MAX];
     let wide = 65_536 + u32::from(u16::from_le_bytes([data[2], data[3]]));
     let ww = EDGES.get(usize::from(data[1] & 7)).copied().unwrap_or(wide);
@@ -527,6 +529,14 @@ pub fn images(data: &[u8]) {
     } else {
         wcolumns
     };
+    let row_bytes = |columns: u64| columns.div_ceil(8);
+    let own_row = if given == i64::from(ww) {
+        0
+    } else {
+        u64::try_from(given).map_or(0, row_bytes)
+    };
+    let budget = row_bytes(u64::from(ww)) * u64::from(wh) + own_row;
+    let past_budget = budget > wide_lim.max_sample_bytes as u64;
     for rules in [Rules::Pdfium, Rules::Iso] {
         let opts = DecodeOptions {
             color: pdf_color::EvalOptions::from_spaces(rules, None),
@@ -545,6 +555,9 @@ pub fn images(data: &[u8]) {
             _ => panic!("the silent and the loud decode part"),
         }
         if rules == Rules::Pdfium && past {
+            assert!(loud.is_err());
+        }
+        if rules == Rules::Iso && past_budget {
             assert!(loud.is_err());
         }
         if given == i64::from(u32::MAX) {
@@ -693,8 +706,9 @@ pub fn seeds() -> Vec<Vec<u8>> {
     .unwrap();
     out.push(s8);
 
-    // 11. Four white rows at the most columns the decoder is given, `u32::MAX - 1`, in an image
-    // 65,535 wide (`/K -1`): each row one code, which reads to its end at any width
+    // 11. Four white rows at `u32::MAX - 1` columns in an image 65,535 wide (`/K -1`): each row
+    // one code, which reads to its end at any width, but the decoder's row is 512 MiB, past
+    // the arm's budget under ISO 32000-2's rules and past PDFium's limit under PDFium's
     let mut s9 = vec![3, 4 << 3, 0, 0, 3];
     pdf_ccitt::encode(
         &[0; 4 * 8_192],
