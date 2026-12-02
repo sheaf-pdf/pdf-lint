@@ -584,6 +584,46 @@ mod tests {
         assert_eq!((blocks, rows), (16 * 12, 12 * 131_070));
     }
 
+    /// Rows of long runs, white first, each 5,300 pixels: make-up codes of
+    /// each color, each with its terminating code, of 0 too; 2560 before
+    /// them, once, twice and alone; and runs of one pixel between them.
+    const LONG_RUNS: [&[u32]; 4] = [
+        &[70, 2600, 64, 2566],
+        &[0, 5130, 1, 169],
+        &[2560, 1, 2739],
+        &[5300],
+    ];
+
+    /// The rows of [`LONG_RUNS`], one block in each of the twelve framings
+    /// the encoder writes in Group 3, the mixed coding's by a cadence of 2:
+    /// read under PDFium's reading, each block is its pixels, with no fault,
+    /// at the rows stated, and the slow reader reads each alike, cut at
+    /// every bit and with every bit turned too, so that a run's codes read
+    /// at one look are cut or turned at each of their bits.
+    #[test]
+    fn rows_of_long_runs_in_the_twelve_framings_read_alike_cut_and_turned() {
+        let columns: u32 = 5_300;
+        let polarity = Polarity::BlackIs1;
+        let mut pixels = Vec::new();
+        for runs in LONG_RUNS {
+            let row: Vec<bool> = (runs.iter().enumerate())
+                .flat_map(|(i, &len)| core::iter::repeat_n(i % 2 == 1, len as usize))
+                .collect();
+            assert_eq!(row.len(), columns as usize, "{runs:?}");
+            pack(&row, polarity, &mut pixels);
+        }
+        let mut damaged = 0;
+        for (n, params) in (every_framing(columns, polarity, 2).into_iter()).enumerate() {
+            let params = params.with_rows(LONG_RUNS.len() as u32);
+            let mut coded = Vec::new();
+            let written = encode(&pixels, &params, &mut coded).unwrap();
+            let what = format_args!("framing {}", n + 1);
+            reads_back(&coded, &written, &pixels, what);
+            damaged += cut_and_turned(&coded, &written, what);
+        }
+        println!("{damaged} cut or turned");
+    }
+
     /// Pages of two rows to this width are read cut at every bit and with
     /// every bit turned, in the twelve framings.
     const NARROW_FRAMED_PAIRS: u32 = 3;

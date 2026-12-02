@@ -237,7 +237,20 @@ pub(super) fn zero(white: bool) -> u32 {
 /// another is read.
 #[inline]
 pub(super) fn run(reader: &mut Reader<'_>, white: bool, left: u32, row: u32) -> Result<u32, Stop> {
-    let mut sum = 0u64;
+    run_from(reader, white, 0, left, row)
+}
+
+/// Reads the rest of a run of a color, `made` pixels of it read already,
+/// as [`run`] reads a run, `made` counted in the sum.
+#[inline]
+pub(super) fn run_from(
+    reader: &mut Reader<'_>,
+    white: bool,
+    made: u32,
+    left: u32,
+    row: u32,
+) -> Result<u32, Stop> {
+    let mut sum = u64::from(made);
     loop {
         reader.step();
         let window = reader.peek(RUN_BITS);
@@ -268,7 +281,7 @@ pub(super) fn run(reader: &mut Reader<'_>, white: bool, left: u32, row: u32) -> 
 /// taken, since the code can then be one the zeros past it complete.
 #[cold]
 #[inline(never)]
-fn ends(reader: &Reader<'_>, kind: FaultKind, row: u32, back: u32) -> Stop {
+pub(super) fn ends(reader: &Reader<'_>, kind: FaultKind, row: u32, back: u32) -> Stop {
     if reader.past_end() {
         return Stop::Fault(truncated(reader, row));
     }
@@ -377,7 +390,7 @@ fn zeros_for_mode(reader: &mut Reader<'_>, row: u32) -> Stop {
 /// data alone.
 #[cold]
 #[inline(never)]
-fn zeros_for_run(reader: &mut Reader<'_>, row: u32) -> Stop {
+pub(super) fn zeros_for_run(reader: &mut Reader<'_>, row: u32) -> Stop {
     let bit = reader.bits_read();
     let zeros = reader.skip_zeros();
     if reader.bits_left() == 0 {

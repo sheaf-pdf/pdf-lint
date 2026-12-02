@@ -260,7 +260,22 @@ fn run<S: Sink + ?Sized>(
     row: u32,
     sink: &mut S,
 ) -> Run {
-    let mut sum = 0u32;
+    run_from(reader, white, 0, columns, row, sink)
+}
+
+/// Reads the rest of a run of a color, `made` pixels of it read already,
+/// no more than `columns`, as [`run`] reads a run, `made` counted in the
+/// sum.
+#[inline]
+fn run_from<S: Sink + ?Sized>(
+    reader: &mut Reader<'_>,
+    white: bool,
+    made: u32,
+    columns: u32,
+    row: u32,
+    sink: &mut S,
+) -> Run {
+    let mut sum = made;
     loop {
         reader.step();
         let window = reader.peek(RUN_BITS);
@@ -330,7 +345,8 @@ fn no_code<S: Sink + ?Sized>(
 /// width at most, until they come to the width or pass it, or the row ends
 /// early. `coding` is then the row's changes, closed by its sentinels,
 /// however the row ended; where a change would hold it to more than `most`
-/// changes, it's [`Full`], and no row.
+/// changes, it's [`Full`], and no row. The two colors are read in turn by a
+/// reader of each ([`alone`]), so that neither tests the color it reads.
 fn one_dimensional<S: Sink + ?Sized>(
     reader: &mut Reader<'_>,
     coding: &mut Line,
@@ -341,40 +357,166 @@ fn one_dimensional<S: Sink + ?Sized>(
 ) -> Result<(), Full> {
     coding.clear();
     let mut start = 0u32;
-    let mut white = true;
-    loop {
-        match run(reader, white, columns, row, sink) {
-            Run::Ran(sum, len) => {
-                // Below the width and no more than it: within a `u32`.
-                let end = start + sum;
-                if !white {
-                    toggle(coding, start, most)?;
-                    if end < columns {
-                        toggle(coding, end, most)?;
-                    }
-                }
-                if end >= columns {
-                    if end > columns {
-                        let bit = reader.bits_read() - u64::from(len);
-                        note(sink, FaultKind::Overrun, row, bit);
-                    }
-                    break;
-                }
-                start = end;
-                white = !white;
-            }
-            Run::NoCode => {
-                reader.skip_zeros();
-                if reader.bits_left() > 0 {
-                    reader.consume(1);
-                }
-                break;
-            }
-            Run::Ended => break,
-        }
+    while let Some(black) = alone::<true, S>(reader, coding, start, columns, most, row, sink)? {
+        let Some(white) = alone::<false, S>(reader, coding, black, columns, most, row, sink)?
+        else {
+            break;
+        };
+        start = white;
     }
     coding.close(columns);
     Ok(())
+}
+
+/// Reads the run from `start` of a row coded alone, white where `WHITE`
+/// is, and paints it where it's black, to the width at most: where the
+/// next run begins, or none where the row ends, at the run's coming to the
+/// width or passing it, or at the run's ending early. A lookup that found
+/// no code takes every bit through the next one too.
+#[inline(always)]
+fn alone<const WHITE: bool, S: Sink + ?Sized>(
+    reader: &mut Reader<'_>,
+    coding: &mut Line,
+    start: u32,
+    columns: u32,
+    most: usize,
+    row: u32,
+    sink: &mut S,
+) -> Result<Option<u32>, Full> {
+    match run_of::<WHITE, S>(reader, columns, row, sink) {
+        Run::Ran(sum, len) => {
+            // Below the width and no more than it: within a `u32`.
+            let end = start + sum;
+            if !WHITE {
+                toggle(coding, start, most)?;
+                if end < columns {
+                    // Right of the line's last where the run has pixels,
+                    // so put with no look at it.
+                    put(coding, end, sum, most)?;
+                }
+            }
+            if end >= columns {
+                if end > columns {
+                    let bit = reader.bits_read() - u64::from(len);
+                    note(sink, FaultKind::Overrun, row, bit);
+                }
+                return Ok(None);
+            }
+            Ok(Some(end))
+        }
+        Run::NoCode => {
+            through_the_next_one(reader);
+            Ok(None)
+        }
+        Run::Ended => Ok(None),
+    }
+}
+
+/// After a lookup that found no code in a row coded alone: every bit
+/// through the next one, or to the data's end where none comes.
+#[cold]
+#[inline(never)]
+fn through_the_next_one(reader: &mut Reader<'_>) {
+    reader.skip_zeros();
+    if reader.bits_left() > 0 {
+        reader.consume(1);
+    }
+}
+
+/// The run code of the color `WHITE` says, or the zeros, that `window`,
+/// the next [`RUN_BITS`] bits, begins with.
+#[inline(always)]
+fn code<const WHITE: bool>(window: u32) -> RunCode {
+    if WHITE {
+        tables::white_run(window)
+    } else {
+        tables::black_run(window)
+    }
+}
+
+/// Reads a run of the color `WHITE` says as [`run`] does, a run's first
+/// two codes from one look at the next 32 bits, which hold any two: a
+/// terminating code alone, or a make-up code and the terminating code
+/// after it. Where the code after a make-up code is another, or none, the
+/// rest of the run is read by [`run_on`].
+#[inline(always)]
+fn run_of<const WHITE: bool, S: Sink + ?Sized>(
+    reader: &mut Reader<'_>,
+    columns: u32,
+    row: u32,
+    sink: &mut S,
+) -> Run {
+    reader.step();
+    let window = reader.peek(32);
+    let first = window >> (32 - RUN_BITS);
+    let (made, len) = match code::<WHITE>(first) {
+        RunCode::Terminating { run, len } => {
+            return ended(reader, u32::from(run), len, columns, row, sink);
+        }
+        RunCode::MakeUp { run, len } => (u32::from(run), len),
+        RunCode::Zeros => return no_code(reader, WHITE, first, row, sink),
+    };
+    reader.take(len.into());
+    if reader.past_end() {
+        cut(reader, row, sink);
+        return Run::Ended;
+    }
+    if made > columns {
+        let bit = reader.bits_read() - u64::from(len);
+        note(sink, FaultKind::Overrun, row, bit);
+        return Run::Ended;
+    }
+    // A make-up code is 13 bits at the most, and so is the code after it.
+    match code::<WHITE>(window << len >> (32 - RUN_BITS)) {
+        RunCode::Terminating { run, len } => {
+            reader.step();
+            // At most a make-up code's 2,560 and 63.
+            ended(reader, made + u32::from(run), len, columns, row, sink)
+        }
+        _ => run_on(reader, WHITE, made, columns, row, sink),
+    }
+}
+
+/// A run's terminating code, `len` bits that [`run_of`]'s look loaded,
+/// taken, the run `sum` pixels with it: as [`run`] ends a run there, at the
+/// data's end where the code passes it, at `columns` where the sum passes
+/// them.
+#[inline(always)]
+fn ended<S: Sink + ?Sized>(
+    reader: &mut Reader<'_>,
+    sum: u32,
+    len: u8,
+    columns: u32,
+    row: u32,
+    sink: &mut S,
+) -> Run {
+    reader.take(len.into());
+    if reader.past_end() {
+        cut(reader, row, sink);
+        return Run::Ended;
+    }
+    if sum > columns {
+        let bit = reader.bits_read() - u64::from(len);
+        note(sink, FaultKind::Overrun, row, bit);
+        return Run::Ended;
+    }
+    Run::Ran(sum, len.into())
+}
+
+/// The rest of a run of which a make-up code of `made` pixels is read,
+/// read a code at a time ([`run_from`]): the code next is another make-up
+/// code, or no run code.
+#[cold]
+#[inline(never)]
+fn run_on<S: Sink + ?Sized>(
+    reader: &mut Reader<'_>,
+    white: bool,
+    made: u32,
+    columns: u32,
+    row: u32,
+    sink: &mut S,
+) -> Run {
+    run_from(reader, white, made, columns, row, sink)
 }
 
 /// Reads a row coded against `reference`, the row above it, from `reader`
@@ -629,6 +771,7 @@ mod tests {
 
     use super::*;
     use crate::decoder::row::tests::Stream;
+    use crate::decoder::runs::tests::{codes_of, lengths_about_the_make_up_codes};
     use crate::fuzz::Unwanted;
     use crate::params::{Align, Params, Polarity};
     use crate::tables::END_OF_LINE;
@@ -966,6 +1109,47 @@ mod tests {
             .run(true, 6)
             .bytes();
         assert_eq!(alone(8, &data), (vec![0, 2], vec![], 14));
+    }
+
+    /// A row coded alone takes one turn of the decoder's loops a code, and
+    /// its codes' bits, whatever its runs: a terminating code alone, a
+    /// make-up code and its terminating code, which are read from one look
+    /// at the bits, and 2560 once or more before them; a white run, a
+    /// black one, and a black one after a white of none. Each paints its
+    /// runs.
+    #[test]
+    fn a_row_coded_alone_takes_a_turn_a_code() {
+        for n in lengths_about_the_make_up_codes() {
+            for runs in [&[n, 4][..], &[4, n, 4], &[0, n, 4]] {
+                let columns = runs.iter().sum();
+                let mut s = Stream::new();
+                let mut want = Vec::new();
+                let mut at = 0;
+                for (i, &len) in runs.iter().enumerate() {
+                    s.run(i % 2 == 0, len);
+                    if i % 2 == 1 && len > 0 {
+                        // A black run, closed where it ends before the width.
+                        want.push(at);
+                        if at + len < columns {
+                            want.push(at + len);
+                        }
+                    }
+                    at += len;
+                }
+                let data = s.bytes();
+                let mut reader = Reader::new(&data);
+                let mut coding = Line::white(columns);
+                let most = columns as usize;
+                assert!(
+                    one_dimensional(&mut reader, &mut coding, columns, most, 0, &mut ()).is_ok()
+                );
+                let codes: u64 = runs.iter().map(|&len| codes_of(len)).sum();
+                assert_eq!(reader.steps(), codes, "{runs:?}: the turns");
+                assert_eq!(reader.bits_read(), s.at(), "{runs:?}: the bits read");
+                let changes = &coding.with_sentinels()[..coding.len()];
+                assert_eq!(changes, want, "{runs:?}");
+            }
+        }
     }
 
     /// A lookup that finds no code takes 12 bits for white and 13 for

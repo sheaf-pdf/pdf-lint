@@ -136,6 +136,18 @@
 //! `pdfium/decode/g4/noise` a coded byte, as `hostile`'s against
 //! `decode/g4/noise`.
 //!
+//! The ratio that says the decoder reads no slower than the one pdf-images
+//! runs today, in either reading: `baseline/hayro`, `-g3`, `-g3-aligned`
+//! and `-g3-mixed` over `decode/g4`, `/g3`, `/g3-aligned` and `/g3-mixed`
+//! on the same page, and over the `pdfium/decode` cell of the same page and
+//! coding, on `text300`, `text600` and `noise` (the aligned coding's on the
+//! text pages), each within one run: 1 or above on every one, the median
+//! of three runs, under this profile and again with thin LTO and one
+//! codegen unit (`CARGO_PROFILE_BENCH_LTO=thin` and
+//! `CARGO_PROFILE_BENCH_CODEGEN_UNITS=1`). `blank` is behind in Group 4 and
+//! in rows coded alone, each row a code or two, so that what a row costs
+//! beside its codes is all there is.
+//!
 //! Before anything is timed, each page's bytes are held to the `fax`
 //! crate's (but the wide page's, which is past the 32,767 pixels its
 //! encoder takes) and to reading back whole through hayro-ccitt to the
