@@ -68,11 +68,31 @@
 //!   `baseline/hayro-g3-mixed`: the data of `decode/g3`, `decode/g3-aligned`
 //!   and `decode/g3-mixed` through hayro-ccitt as `baseline/hayro` reads
 //!   Group 4, not strict, page for page.
+//! - `pdfium/decode`: each page and block `decode/g4`, `decode/g3`,
+//!   `decode/g3-aligned` and `decode/g3-mixed` read, a call to
+//!   `decode_into` under PDFium's reading (`Reading::Pdfium`), into one
+//!   buffer, their rows stated as the encoder gives them back; but the
+//!   wide page's, past the 65,535 columns the reading takes. So
+//!   `pdfium/decode/g4/text300` stands beside `decode/g4/text300`, and so
+//!   on.
+//! - `pdfium/scan`: `text300` and `text600` through `scan` under the
+//!   reading, in Group 4 and as `decode/g3` codes them.
+//! - `pdfium/hostile`: streams made to be slow, each read under the reading
+//!   through `decode_into` as a page is, each stating more rows than it
+//!   comes to (the reading needs a count) but the cut, which states the
+//!   page's: `zero-runs`, `ones`, `zeros` and `cut`, `hostile`'s bytes,
+//!   which the reading reads as the strict one does, but that it gives a
+//!   row the data's end cuts, as far as it was read; `make-up`, rows 65,535
+//!   pixels wide, each a horizontal code and the white make-up codes of 64
+//!   to the one that passes the width, which ends the row there, a
+//!   megabyte of them; and `extension`, a megabyte of the extension's code
+//!   and its three bits, which the strict reading reads no further than and
+//!   this one takes, the row going on.
 //!
 //! Throughput is in bytes of the packed rows, so a page's cells read alike,
-//! but for `hostile`'s, which is in the bytes of each stream: `ones` reads
-//! no further than the cap's rows, a byte for every 8 rows, so its time is
-//! the cap's.
+//! but for `hostile`'s and `pdfium/hostile`'s, which is in the bytes of
+//! each stream: `ones` reads no further than the cap's rows, a byte for
+//! every 8 rows, so its time is the cap's.
 //!
 //! The ratios worth reading, each within one run: `baseline/hayro` over
 //! `decode/g4` on the same page, the decoder against the one pdf-images
@@ -109,6 +129,12 @@
 //! the damaged-row rule costs, a look after each row and, for each of the
 //! 206 damaged rows of 3,300, its line read again to the code that ends it;
 //! and `scan/g3` over `decode/g3` on the same page, what painting costs.
+//! Under PDFium's reading: `pdfium/decode` and `pdfium/scan` over the
+//! strict cells of the same page and coding, what the reading costs beside
+//! the strict one on sound data, which should be little, as its rows are
+//! read alike; and `pdfium/hostile`'s cells against
+//! `pdfium/decode/g4/noise` a coded byte, as `hostile`'s against
+//! `decode/g4/noise`.
 //!
 //! Before anything is timed, each page's bytes are held to the `fax`
 //! crate's (but the wide page's, which is past the 32,767 pixels its
@@ -139,8 +165,17 @@
 //! time by T.4's code words; it's held to what the damaged-row rule makes
 //! of it: every row and every byte read, each damaged row said
 //! (`FaultKind::Overrun`, then `FaultKind::Replaced`), counted, and given
-//! as the row before it, the rest the page's. Nothing is read from disk,
-//! and the pages are the same on every run.
+//! as the row before it, the rest the page's. Under PDFium's reading, each
+//! page and Group 3 block the `pdfium` cells read is held to decoding back
+//! to its page, every row stated given and no fault met, by `decode_into`
+//! through a collecting sink and with none and by `scan`, and to reading no
+//! end-of-block pattern: the bytes read are those to the last row's last
+//! code, as a `Decoder` under the strict reading finds it, then to the
+//! end-of-line code after it where codes are promised, or to its byte's end
+//! where rows start on one; the wide page is refused (`Refused::Pdfium`).
+//! Each of its hostile streams is held to the end it comes to, its rows,
+//! the bytes read and its faults. Nothing is read from disk, and the pages
+//! are the same on every run.
 //! The set-up holds in any profile, so `cargo bench -p pdf-ccitt -- --test`
 //! runs it and each cell once, and `cargo test --benches` runs it too.
 
@@ -150,8 +185,9 @@ use std::hint::black_box;
 
 use criterion::{Criterion, Throughput};
 use pdf_ccitt::{
-    Align, Cap, Coding, Decoded, Decoder, Encoder, End, Fault, FaultKind, Limits, Options, Params,
-    Polarity, Unencodable, decode_into, decode_into_with, encode, scan,
+    Align, Cap, Coding, Decoded, Decoder, Encoder, End, Fault, FaultKind, Limits, Options,
+    PDFIUM_MAX_DIMENSION, Params, Polarity, Reading, Refused, Unencodable, decode_into,
+    decode_into_with, encode, scan,
 };
 
 // The unit tests use all of it; these, the standard pages and the wide one.
@@ -205,6 +241,20 @@ const HOSTILE_BYTES: usize = 1 << 20;
 /// make-up codes of 64 sums to, and its bytes within the default output
 /// cap, so the run is read to the data's end.
 const MAKE_UP_COLUMNS: u32 = 1 << 30;
+
+/// The options the `pdfium` cells decode under: PDFium's reading, the
+/// default caps.
+const PDFIUM: Options = Options::DEFAULT.with_reading(Reading::Pdfium);
+
+/// The rows `pdfium/hostile`'s streams state, but the cut's: more than any
+/// of them comes to, as PDFium's reading needs a count, so that each ends
+/// at the data's end or a cap.
+const ANY_ROWS: u32 = u32::MAX;
+
+/// The white make-up codes of 64 in a row of `pdfium/hostile/make-up`: the
+/// fewest that pass the widest row PDFium's reading takes, which ends the
+/// row at the code that passes.
+const MAKE_UP_A_ROW: usize = (PDFIUM_MAX_DIMENSION / 64 + 1) as usize;
 
 /// A page's parameters: Group 4, a 1 bit black, the end-of-block pattern
 /// written.
@@ -1043,6 +1093,11 @@ const WHITE_0: (u32, u32) = (0b0011_0101, 8);
 const BLACK_0: (u32, u32) = (0b00_0011_0111, 10);
 /// White's make-up code for a run of 64 (T.6, Table 3).
 const WHITE_64: (u32, u32) = (0b1_1011, 5);
+/// The extension's code, its seven bits (T.6, Table 1).
+const EXTENSION: (u32, u32) = (0b000_0001, 7);
+/// The three bits after the extension's code that say which, here none
+/// T.6 names.
+const WHICH_EXTENSION: (u32, u32) = (0b000, 3);
 
 /// A hostile stream: its bytes, the parameters and caps it's read under,
 /// what reading it comes to, and the faults a collecting sink is given, in
@@ -1150,6 +1205,19 @@ fn hostile(text: &Page, coded: &[u8]) -> Vec<Hostile> {
     vec![zero_runs, make_up, ones, zeros, cut]
 }
 
+/// `faults`' kinds in order, each with how many of it come one after
+/// another.
+fn kinds(faults: &[Fault]) -> Vec<(FaultKind, u64)> {
+    let mut kinds: Vec<(FaultKind, u64)> = Vec::new();
+    for fault in faults {
+        match kinds.last_mut() {
+            Some((kind, count)) if *kind == fault.kind => *count += 1,
+            _ => kinds.push((fault.kind, 1)),
+        }
+    }
+    kinds
+}
+
 /// Each hostile stream held to the end it comes to, by `decode_into` with
 /// no sink and with a collecting one, and to its faults; its rows, for
 /// those that give any, to `text`'s first rows.
@@ -1167,14 +1235,7 @@ fn hostile_held(streams: &[Hostile], text: &Page) {
         );
         let decoded = decoded.expect("Group 4");
         assert_eq!(came_to(&decoded), stream.end, "{name}");
-        let mut kinds: Vec<(FaultKind, u64)> = Vec::new();
-        for fault in &faults {
-            match kinds.last_mut() {
-                Some((kind, count)) if *kind == fault.kind => *count += 1,
-                _ => kinds.push((fault.kind, 1)),
-            }
-        }
-        assert_eq!(kinds, stream.faults, "{name}: the faults");
+        assert_eq!(kinds(&faults), stream.faults, "{name}: the faults");
         let rows = decoded.rows as usize * stream.params.stride();
         if name == "ones" {
             assert_eq!(out.len(), text.data.len(), "{name}: the rows' bytes");
@@ -1194,6 +1255,277 @@ fn hostile_group(c: &mut Criterion, streams: &[Hostile]) {
     for stream in streams {
         let mut out = Vec::new();
         time(c, "hostile", stream.name, stream.data.len(), || {
+            out.clear();
+            decode_into(
+                black_box(&stream.data),
+                &stream.params,
+                &stream.options,
+                &mut out,
+            )
+        });
+    }
+}
+
+/// Whether PDFium's reading takes `page`'s width: every page's but the
+/// wide one's, which it refuses ([`Refused::Pdfium`]).
+fn pdfium_reads(page: &Page) -> bool {
+    page.width <= PDFIUM_MAX_DIMENSION
+}
+
+/// What `data`, sound and coded under `params` with its rows stated, comes
+/// to under PDFium's reading: every row stated, at the rows stated; the
+/// bytes to the last row's last code, then to the end-of-line code after
+/// it where codes are promised, or to the end of its byte where rows start
+/// on one; no end-of-block pattern read. The last row's last code is where
+/// a `Decoder` under the strict reading has read to once it gives that row.
+fn pdfium_whole(data: &[u8], params: &Params) -> (u32, usize, End) {
+    let rows = params.rows.expect("the rows stated");
+    let mut decoder = Decoder::new(data, params, &Options::DEFAULT).expect("sound data");
+    for _ in 0..rows {
+        decoder.next_row().expect("a row stated");
+    }
+    let code = if params.end_of_line {
+        codes::END_OF_LINE.len() as u64
+    } else {
+        0
+    };
+    let read = (decoder.bits_read() + code).div_ceil(8);
+    (rows, read as usize, End::Rows)
+}
+
+/// `data`, `page` coded as `form` names under `params`, its rows stated,
+/// held to decoding back to the page under PDFium's reading, whole, with
+/// no fault, as [`pdfium_whole`] has it: by `decode_into`, through a
+/// collecting sink and with none, and by `scan`, to the same `Decoded`.
+fn pdfium_held(page: &Page, data: &[u8], params: &Params, form: &str) {
+    let name = &page.name;
+    let mut out = Vec::new();
+    let mut faults: Vec<Fault> = Vec::new();
+    let decoded = decode_into_with(data, params, &PDFIUM, &mut out, &mut faults);
+    let decoded = decoded.expect("PDFium's reading");
+    let whole = pdfium_whole(data, params);
+    assert_eq!(came_to(&decoded), whole, "{name}, {form}: PDFium's reading");
+    assert!(decoded.is_complete(), "{name}, {form}: complete, PDFium's");
+    assert_eq!(faults, [], "{name}, {form}: the faults, PDFium's");
+    assert!(out == page.data, "{name}, {form}: the rows, PDFium's");
+    out.clear();
+    let alone = decode_into(data, params, &PDFIUM, &mut out);
+    assert_eq!(alone, Ok(decoded), "{name}, {form}: with no sink, PDFium's");
+    assert!(
+        out == page.data,
+        "{name}, {form}: the rows with no sink, PDFium's"
+    );
+    let scanned = scan(data, params, &PDFIUM);
+    assert_eq!(scanned, Ok(decoded), "{name}, {form}: scan, PDFium's");
+}
+
+/// The pages, and the Group 3 blocks, held to decoding back to their
+/// pages under PDFium's reading ([`pdfium_held`]), each whose width it
+/// takes; the wide page refused.
+fn pdfium_pages_held(pages: &[(&str, Page, Vec<u8>)], blocks: &[Group3]) {
+    for (_, page, coded) in pages {
+        let params = written(page);
+        if pdfium_reads(page) {
+            pdfium_held(page, coded, &params, "g4");
+        } else {
+            let refused = scan(coded, &params, &PDFIUM);
+            assert_eq!(refused, Err(Refused::Pdfium), "{}: PDFium's", page.name);
+        }
+    }
+    for block in blocks.iter().filter(|block| pdfium_reads(block.page)) {
+        pdfium_held(block.page, &block.data, &block.params, block.form.name());
+    }
+}
+
+/// The hostile streams as PDFium's reading reads them, each stating
+/// `ANY_ROWS` but the cut, which states the page's: `zero-runs`, `ones`,
+/// `zeros` and `cut` with `strict`'s bytes, which the reading reads as the
+/// strict reading does, but that it gives a row the data's end cuts, as
+/// far as it was read; `make-up`, rows the widest the reading takes, each
+/// a horizontal code and the make-up codes of 64 that come to the one that
+/// passes the width, where it ends the row; and `extension`, a megabyte of
+/// the extension's code and its three bits, which the strict reading reads
+/// no further than the first of and this one takes, the row going on, until
+/// the data's end cuts the next code.
+fn pdfium_hostile(text: &Page, strict: &[Hostile]) -> Vec<Hostile> {
+    let of = |name: &str| (strict.iter().find(|stream| stream.name == name)).expect(name);
+    let width = Params::group4(text.width, Polarity::BlackIs1).with_rows(ANY_ROWS);
+
+    // The pairs, then zeros too few for the twelve bits seven zeros take
+    // where a mode code is: the row ends at the data's end, given.
+    let zero_runs = of("zero-runs");
+    let zero_runs = Hostile {
+        name: "zero-runs",
+        data: zero_runs.data.clone(),
+        params: width,
+        options: PDFIUM,
+        end: (1, zero_runs.data.len(), End::Data),
+        faults: vec![(FaultKind::Truncated, 1), (FaultKind::MissingRows, 1)],
+    };
+
+    // Each row's make-up codes passing the width at the last; the zeros
+    // after the last whole row are taken by the look for an end-of-line
+    // code before the next.
+    let mut row = vec![HORIZONTAL];
+    row.extend([WHITE_64; MAKE_UP_A_ROW]);
+    let (make_up, rows) = Bits::default().fill(&row, HOSTILE_BYTES);
+    let rows = u32::try_from(rows).expect("rows");
+    let make_up = Hostile {
+        name: "make-up",
+        end: (rows, make_up.len(), End::Data),
+        data: make_up,
+        params: Params::group4(PDFIUM_MAX_DIMENSION, Polarity::BlackIs1).with_rows(ANY_ROWS),
+        options: PDFIUM,
+        faults: vec![
+            (FaultKind::Overrun, u64::from(rows)),
+            (FaultKind::MissingRows, 1),
+        ],
+    };
+
+    let ones = of("ones");
+    let ones = Hostile {
+        name: "ones",
+        data: ones.data.clone(),
+        params: width,
+        options: ones.options.with_reading(Reading::Pdfium),
+        end: ones.end,
+        faults: vec![],
+    };
+
+    let zeros = of("zeros");
+    let zeros = Hostile {
+        name: "zeros",
+        data: zeros.data.clone(),
+        params: width,
+        options: PDFIUM,
+        end: (0, zeros.data.len(), End::Data),
+        faults: vec![(FaultKind::MissingRows, 1)],
+    };
+
+    // The rows before the cut, as the strict reading gives them, and the
+    // row it falls in.
+    let cut = of("cut");
+    let cut = Hostile {
+        name: "cut",
+        data: cut.data.clone(),
+        params: cut.params,
+        options: PDFIUM,
+        end: (cut.end.0 + 1, cut.data.len(), End::Data),
+        faults: vec![(FaultKind::Truncated, 1), (FaultKind::MissingRows, 1)],
+    };
+
+    // The extension's code and its three bits, again and again in one
+    // row, then zeros too few for the twelve bits seven zeros take.
+    let (extension, codes) = Bits::default().fill(&[EXTENSION, WHICH_EXTENSION], HOSTILE_BYTES);
+    let extension = Hostile {
+        name: "extension",
+        end: (1, extension.len(), End::Data),
+        data: extension,
+        params: width,
+        options: PDFIUM,
+        faults: vec![
+            (FaultKind::Extension, codes),
+            (FaultKind::Truncated, 1),
+            (FaultKind::MissingRows, 1),
+        ],
+    };
+    vec![zero_runs, make_up, ones, zeros, cut, extension]
+}
+
+/// Each of [`pdfium_hostile`]'s streams held to the end it comes to under
+/// PDFium's reading, by `decode_into` with no sink and with a collecting
+/// one, and to its faults; its rows white, but the cut's, whose rows
+/// before its last, the row the cut falls in, are `text`'s first rows.
+fn pdfium_hostile_held(streams: &[Hostile], text: &Page) {
+    for stream in streams {
+        let name = stream.name;
+        let mut out = Vec::new();
+        let mut faults: Vec<Fault> = Vec::new();
+        let decoded = decode_into_with(
+            &stream.data,
+            &stream.params,
+            &stream.options,
+            &mut out,
+            &mut faults,
+        );
+        let decoded = decoded.expect("PDFium's reading");
+        assert_eq!(came_to(&decoded), stream.end, "{name}, PDFium's");
+        assert_eq!(
+            kinds(&faults),
+            stream.faults,
+            "{name}: the faults, PDFium's"
+        );
+        let stride = stream.params.stride();
+        let rows = decoded.rows as usize * stride;
+        assert_eq!(out.len(), rows, "{name}: the rows' bytes, PDFium's");
+        if name == "cut" {
+            let before = rows - stride;
+            assert!(
+                out[..before] == text.data[..before],
+                "cut: the rows before it"
+            );
+        } else {
+            assert!(out.iter().all(|&b| b == 0), "{name}: white rows, PDFium's");
+        }
+        out.clear();
+        let alone = decode_into(&stream.data, &stream.params, &stream.options, &mut out);
+        assert_eq!(alone, Ok(decoded), "{name}: with no sink, PDFium's");
+    }
+}
+
+/// `pdfium/decode`: each page and Group 3 block `decode/g4`, `decode/g3`,
+/// `decode/g3-aligned` and `decode/g3-mixed` read, but the wide page's,
+/// decoded a call under PDFium's reading, into one buffer; `pdfium/scan`,
+/// the pages `STRICT` names through `scan` under it, in Group 4 and coded
+/// as [`Form::Codes`] has it; and `pdfium/hostile`, each of its hostile
+/// streams read a call by `decode_into`, into one buffer, in its bytes.
+fn pdfium_group(
+    c: &mut Criterion,
+    pages: &[(&str, Page, Vec<u8>)],
+    blocks: &[Group3],
+    streams: &[Hostile],
+) {
+    for (name, page, coded) in pages.iter().filter(|(_, page, _)| pdfium_reads(page)) {
+        let params = written(page);
+        let mut out = Vec::with_capacity(page.data.len());
+        let id = format!("decode/g4/{name}");
+        time(c, "pdfium", &id, page.data.len(), || {
+            out.clear();
+            decode_into(black_box(coded), &params, &PDFIUM, &mut out).expect("Group 4")
+        });
+    }
+    for form in [Form::Codes, Form::Aligned, Form::Mixed] {
+        for block in read_of_form(blocks, form).filter(|block| pdfium_reads(block.page)) {
+            let bytes = block.page.data.len();
+            let mut out = Vec::with_capacity(bytes);
+            let id = format!("decode/{}/{}", form.name(), block.name);
+            time(c, "pdfium", &id, bytes, || {
+                out.clear();
+                decode_into(black_box(&block.data), &block.params, &PDFIUM, &mut out)
+            });
+        }
+    }
+    for name in STRICT {
+        let (page, coded) = named(pages, name);
+        let params = written(page);
+        time(
+            c,
+            "pdfium",
+            &format!("scan/g4/{name}"),
+            page.data.len(),
+            || scan(black_box(coded), &params, &PDFIUM),
+        );
+    }
+    for block in of_form(blocks, Form::Codes).filter(|b| STRICT.contains(&b.name)) {
+        let id = format!("scan/g3/{}", block.name);
+        time(c, "pdfium", &id, block.page.data.len(), || {
+            scan(black_box(&block.data), &block.params, &PDFIUM)
+        });
+    }
+    for stream in streams {
+        let mut out = Vec::new();
+        let id = format!("hostile/{}", stream.name);
+        time(c, "pdfium", &id, stream.data.len(), || {
             out.clear();
             decode_into(
                 black_box(&stream.data),
@@ -1285,6 +1617,9 @@ fn main() {
     }
     g3_rows_held(&blocks);
     replaced_held(&replaced);
+    pdfium_pages_held(&pages, &blocks);
+    let pdfium_streams = pdfium_hostile(text, &streams);
+    pdfium_hostile_held(&pdfium_streams, text);
 
     g4_group(&mut criterion, &pages);
     ways_group(&mut criterion, text, coded, &complement);
@@ -1294,5 +1629,6 @@ fn main() {
     scan_group(&mut criterion, &pages, &blocks);
     hostile_group(&mut criterion, &streams);
     baseline_group(&mut criterion, &pages, &blocks);
+    pdfium_group(&mut criterion, &pages, &blocks, &pdfium_streams);
     criterion.final_summary();
 }

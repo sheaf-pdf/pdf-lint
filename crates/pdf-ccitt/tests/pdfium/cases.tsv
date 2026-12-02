@@ -39,6 +39,7 @@ eob-g4-unpromised	fax	eob-g4-unpromised.dict,eob-g4-unpromised.fax
 eob-g4-then-rows	fax	eob-g4-then-rows.dict,eob-g4-then-rows.fax
 eob-g4-then-rows-promised	fax	eob-g4-then-rows-promised.dict,eob-g4-then-rows-promised.fax
 eob-g4-first	fax	eob-g4-first.dict,eob-g4-first.fax
+eofb-ws-g4	fax	eofb-ws-g4.dict,eofb-ws-g4.fax
 eob-1d-then-rows	fax	eob-1d-then-rows.dict,eob-1d-then-rows.fax
 eob-1d-first	fax	eob-1d-first.dict,eob-1d-first.fax
 eob-1d-eol-then-rows	fax	eob-1d-eol-then-rows.dict,eob-1d-eol-then-rows.fax
@@ -46,6 +47,8 @@ eob-1d-eol-then-bare-rows	fax	eob-1d-eol-then-bare-rows.dict,eob-1d-eol-then-bar
 eob-2d-then-rows	fax	eob-2d-then-rows.dict,eob-2d-then-rows.fax
 eol-after-last-1d	fax	eol-after-last-1d.dict,eol-after-last-1d.fax
 eol-after-last-2d	fax	eol-after-last-2d.dict,eol-after-last-2d.fax
+eol-after-last-ws	fax	eol-after-last-ws.dict,eol-after-last-ws.fax
+eol-after-last-ws-flagged	fax	eol-after-last-ws-flagged.dict,eol-after-last-ws-flagged.fax
 eol2-mid	fax	eol2-mid.dict,eol2-mid.fax
 eol3-mid	fax	eol3-mid.dict,eol3-mid.fax
 eol4-mid	fax	eol4-mid.dict,eol4-mid.fax
@@ -62,6 +65,7 @@ eol2-end	fax	eol2-end.dict,eol2-end.fax
 eol3-end	fax	eol3-end.dict,eol3-end.fax
 eol4-end	fax	eol4-end.dict,eol4-end.fax
 eol5-end	fax	eol5-end.dict,eol5-end.fax
+rtc-ws-flagged	fax	rtc-ws-flagged.dict,rtc-ws-flagged.fax
 eol2-mid-2d	fax	eol2-mid-2d.dict,eol2-mid-2d.fax
 eol3-mid-2d	fax	eol3-mid-2d.dict,eol3-mid-2d.fax
 eol4-mid-2d	fax	eol4-mid-2d.dict,eol4-mid-2d.fax
@@ -99,6 +103,8 @@ g4-cut-mid-row	fax	g4-cut-mid-row.dict,g4-cut-mid-row.fax
 g4-cut-mid-row-black	fax	g4-cut-mid-row-black.dict,g4-cut-mid-row-black.fax
 1d-cut-mid-row	fax	1d-cut-mid-row.dict,1d-cut-mid-row.fax
 1d-cut-between-rows	fax	1d-cut-between-rows.dict,1d-cut-between-rows.fax
+g4-cut-in-vertical	fax	g4-cut-in-vertical.dict,g4-cut-in-vertical.fax
+1d-cut-in-run	fax	1d-cut-in-run.dict,1d-cut-in-run.fax
 g4-zeros	fax	g4-zeros.dict,g4-zeros.fax
 g4-ones	fax	g4-ones.dict,g4-ones.fax
 g4-empty	fax	g4-empty.dict,g4-empty.fax
@@ -116,6 +122,8 @@ k-u32-max	fax	k-u32-max.dict,k-u32-max.fax
 k-u32-max-plus-1	fax	k-u32-max-plus-1.dict,k-u32-max-plus-1.fax
 k-u32-max-plus-2	fax	k-u32-max-plus-2.dict,k-u32-max-plus-2.fax
 k-i32-min-minus-1	fax	k-i32-min-minus-1.dict,k-i32-min-minus-1.fax
+k-plus-i32-max-plus-1	fax	k-plus-i32-max-plus-1.dict,k-plus-i32-max-plus-1.fax
+k-real-above-minus-1	fax	k-real-above-minus-1.dict,k-real-above-minus-1.fax
 columns-absent	fax	columns-absent.dict,columns-absent.fax
 columns-absent-1728	fax	columns-absent-1728.dict,columns-absent-1728.fax
 columns-0	fax	columns-0.dict,columns-0.fax
@@ -124,15 +132,22 @@ columns-narrower-a-byte	fax	columns-narrower-a-byte.dict,columns-narrower-a-byte
 columns-wider	fax	columns-wider.dict,columns-wider.fax
 columns-wider-a-byte	fax	columns-wider-a-byte.dict,columns-wider-a-byte.fax
 columns-negative	fax	columns-negative.dict,columns-negative.fax
+columns-u32-max-plus-1	fax	columns-u32-max-plus-1.dict,columns-u32-max-plus-1.fax
+columns-plus-i32-max-plus-1	fax	columns-plus-i32-max-plus-1.dict,columns-plus-i32-max-plus-1.fax
 rows-0	fax	rows-0.dict,rows-0.fax
 rows-fewer	fax	rows-fewer.dict,rows-fewer.fax
 rows-more	fax	rows-more.dict,rows-more.fax
 rows-negative	fax	rows-negative.dict,rows-negative.fax
+rows-i32-max-plus-1	fax	rows-i32-max-plus-1.dict,rows-i32-max-plus-1.fax
+rows-past-65535	fax	rows-past-65535.dict,rows-past-65535.fax
+rows-plus-i32-max-plus-1	fax	rows-plus-i32-max-plus-1.dict,rows-plus-i32-max-plus-1.fax
 data-more-rows	fax	data-more-rows.dict,data-more-rows.fax
 data-fewer-rows	fax	data-fewer-rows.dict,data-fewer-rows.fax
 data-fewer-rows-eob	fax	data-fewer-rows-eob.dict,data-fewer-rows-eob.fax
 black-decode	fax	black-decode.dict,black-decode.fax
 decode-alone	fax	decode-alone.dict,decode-alone.fax
+black-integer	fax	black-integer.dict,black-integer.fax
+black-real-below-1	fax	black-real-below-1.dict,black-real-below-1.fax
 inline-g4-cut	fax	inline-g4-cut.dict,inline-g4-cut.fax
 inline-g4-damaged	fax	inline-g4-damaged.dict,inline-g4-damaged.fax
 unread-open-string	fax	unread-open-string.dict,unread-open-string.fax
