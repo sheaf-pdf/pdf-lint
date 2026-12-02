@@ -41,11 +41,11 @@ pub enum Fault {
     /// ignored.
     #[error("invalid /Matte array on /SMask; ignored")]
     InvalidMatte,
-    /// `CCITTFaxDecode` stream gave fewer rows than the image's `/Height`: its data ended, or
-    /// `/Rows` said so, or a row that can't be read ended it (ISO 32000-2, 7.4.6) after the rows
-    /// before it. The rows that never came are white. Under `Rules::Pdfium` it is said too where
-    /// the decoder failed after every row came, and where it failed before any did under a
-    /// `/DamagedRowsBeforeError` above 0.
+    /// `CCITTFaxDecode` stream gave fewer rows than the image's `/Height`. Under `Rules::Iso` its
+    /// data ended, or `/Rows` said so, or a row that can't be read ended it (ISO 32000-2, 7.4.6)
+    /// after the rows before it, and the rows that never came are white. Under `Rules::Pdfium`
+    /// its data ended, as nothing else ends the rows there, and the rows that never came are
+    /// sample 0, as PDFium leaves them (black in a gray image with no `/Decode`).
     #[error("CCITTFaxDecode stream gave fewer rows than the image's height")]
     TruncatedFax,
     /// `CCITTFaxDecode` or `JBIG2Decode` dictionary specified `/BitsPerComponent` other than `1`
@@ -58,11 +58,12 @@ pub enum Fault {
     /// Recoverable departure while running leading standard filters on an inline image.
     #[error(transparent)]
     Filter(#[from] pdf_filters::Fault),
-    /// What the fax decoder found wrong in a `CCITTFaxDecode` stream under `Rules::Iso`: its kind,
-    /// its row and the bit it begins at ([`pdf_ccitt::Fault`]). Damage that ends the image's rows,
-    /// a damaged row replaced under `/DamagedRowsBeforeError`, and data that says less than its
-    /// dictionary promises (no end-of-block pattern, data after the rows, fewer rows than
-    /// `/Rows`) are each said. No more than 64 are given for an image.
+    /// What the fax decoder found wrong in a `CCITTFaxDecode` stream: its kind, its row and the
+    /// bit it begins at ([`pdf_ccitt::Fault`]). Under `Rules::Iso`, damage that ends the image's
+    /// rows, a damaged row replaced under `/DamagedRowsBeforeError`, and data that says less
+    /// than its dictionary promises (no end-of-block pattern, data after the rows, fewer rows
+    /// than `/Rows`) are each said; under `Rules::Pdfium`, damage that PDFium's decoder reads
+    /// past, and data that ends before the image's rows. No more than 64 are given for an image.
     #[error(transparent)]
     Fax(#[from] pdf_ccitt::Fault),
 }
