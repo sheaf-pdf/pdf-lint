@@ -635,37 +635,38 @@ images-package: (_package "pdf-images" "pdf-objects" "pdf-color" "pdf-content-st
 # `_package` says what's checked.
 structure-package: (_package "pdf-structure" "pdf-objects" "pdf-crypt" "pdf-filters")
 
-# Package the content streams as a publish would, pdf-objects, pdf-color and
-# pdf-filters beside them while the versions they name aren't published;
-# `_package` says what's checked.
-content-streams-package: (_package "pdf-content-streams" "pdf-objects" "pdf-color" "pdf-filters")
+# Package the content streams as a publish would, pdf-objects, pdf-color,
+# pdf-filters and pdf-ccitt beside them while the versions they name aren't
+# published; `_package` says what's checked.
+content-streams-package: (_package "pdf-content-streams" "pdf-objects" "pdf-color" "pdf-filters" "pdf-ccitt")
 
 # Package pdf-semantics as a publish would, pdf-objects beside it while the
 # version it names isn't published; `_package` says what's checked.
 semantics-package: (_package "pdf-semantics" "pdf-objects")
 
 # Package pdf-fonts as a publish would, pdf-objects, pdf-color,
-# pdf-content-streams and pdf-filters beside it while the versions it and they
-# name aren't published; `_package` says what's checked, and lists the data
-# the package holds with its terms.
-fonts-package: (_package "pdf-fonts" "pdf-objects" "pdf-color" "pdf-content-streams" "pdf-filters")
+# pdf-content-streams, pdf-filters and pdf-ccitt beside it while the versions
+# it and they name aren't published; `_package` says what's checked, and lists
+# the data the package holds with its terms.
+fonts-package: (_package "pdf-fonts" "pdf-objects" "pdf-color" "pdf-content-streams" "pdf-filters" "pdf-ccitt")
 
 # Package pdf-gfx as a publish would, pdf-objects, pdf-color,
-# pdf-content-streams, pdf-semantics, pdf-fonts and pdf-filters beside it while
-# the versions it and they name aren't published; `_package` says what's checked.
-gfx-package: (_package "pdf-gfx" "pdf-objects" "pdf-color" "pdf-content-streams" "pdf-semantics" "pdf-fonts" "pdf-filters")
+# pdf-content-streams, pdf-semantics, pdf-fonts, pdf-filters and pdf-ccitt
+# beside it while the versions it and they name aren't published; `_package`
+# says what's checked.
+gfx-package: (_package "pdf-gfx" "pdf-objects" "pdf-color" "pdf-content-streams" "pdf-semantics" "pdf-fonts" "pdf-filters" "pdf-ccitt")
 
 # Package pdf-annots as a publish would, pdf-objects, pdf-color,
-# pdf-content-streams, pdf-semantics, pdf-fonts, pdf-gfx and pdf-filters beside
-# it while the versions it and they name aren't published; `_package` says
-# what's checked.
-annots-package: (_package "pdf-annots" "pdf-objects" "pdf-color" "pdf-content-streams" "pdf-semantics" "pdf-fonts" "pdf-gfx" "pdf-filters")
+# pdf-content-streams, pdf-semantics, pdf-fonts, pdf-gfx, pdf-filters and
+# pdf-ccitt beside it while the versions it and they name aren't published;
+# `_package` says what's checked.
+annots-package: (_package "pdf-annots" "pdf-objects" "pdf-color" "pdf-content-streams" "pdf-semantics" "pdf-fonts" "pdf-gfx" "pdf-filters" "pdf-ccitt")
 
 # Package pdf-forms as a publish would, pdf-objects, pdf-color,
-# pdf-content-streams, pdf-semantics, pdf-fonts, pdf-gfx, pdf-annots and
-# pdf-filters beside it while the versions it and they name aren't published;
-# `_package` says what's checked.
-forms-package: (_package "pdf-forms" "pdf-objects" "pdf-color" "pdf-content-streams" "pdf-semantics" "pdf-fonts" "pdf-gfx" "pdf-annots" "pdf-filters")
+# pdf-content-streams, pdf-semantics, pdf-fonts, pdf-gfx, pdf-annots,
+# pdf-filters and pdf-ccitt beside it while the versions it and they name
+# aren't published; `_package` says what's checked.
+forms-package: (_package "pdf-forms" "pdf-objects" "pdf-color" "pdf-content-streams" "pdf-semantics" "pdf-fonts" "pdf-gfx" "pdf-annots" "pdf-filters" "pdf-ccitt")
 
 # Package pdf-raster as a publish would, pdf-objects, pdf-color, pdf-images,
 # pdf-content-streams, pdf-semantics, pdf-fonts, pdf-gfx, pdf-annots, pdf-forms,
@@ -694,12 +695,12 @@ arlington-package: (_package "pdf-arlington" "pdf-objects" "pdf-color")
 
 # Package pdf-lint as a publish would, pdf-objects, pdf-filters, pdf-crypt,
 # pdf-color, pdf-structure, pdf-content-streams, pdf-semantics, pdf-fonts,
-# pdf-linearize and pdf-arlington beside it while the versions it and they
-# name aren't published; pdf-tokenizer is verified against crates.io's, as
+# pdf-linearize, pdf-arlington and pdf-ccitt beside it while the versions it
+# and they name aren't published; pdf-tokenizer is verified against crates.io's, as
 # the version they name is published. `_package` says what's checked. The
 # package's own tests don't build from it, as its manifest says: their file
 # writer, pdf-fixtures, is never published.
-lint-package: (_package "pdf-lint" "pdf-objects" "pdf-filters" "pdf-crypt" "pdf-color" "pdf-structure" "pdf-content-streams" "pdf-semantics" "pdf-fonts" "pdf-linearize" "pdf-arlington")
+lint-package: (_package "pdf-lint" "pdf-objects" "pdf-filters" "pdf-crypt" "pdf-color" "pdf-structure" "pdf-content-streams" "pdf-semantics" "pdf-fonts" "pdf-linearize" "pdf-arlington" "pdf-ccitt")
 
 # Package every published crate as a publish would; `_package` says what's checked.
 package: tokenizer-package objects-package filters-package crypt-package ccitt-package color-package images-package structure-package content-streams-package semantics-package fonts-package gfx-package annots-package forms-package raster-package linearize-package pdfs-package arlington-package lint-package

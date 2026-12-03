@@ -324,7 +324,7 @@ pub(crate) fn paint(line: &Line, columns: u32, polarity: Polarity, row: &mut [u8
         let to = u64::MAX << (63 - (end - 1) % 64);
         if first > at {
             put(row, at, black ^ white);
-            row[(at + 1) * 8..first * 8].fill(white_byte);
+            fill(row, at + 1, first, white_byte);
             at = first;
             black = 0;
         }
@@ -332,7 +332,7 @@ pub(crate) fn paint(line: &Line, columns: u32, polarity: Polarity, row: &mut [u8
             black |= from & to;
         } else {
             put(row, at, (black | from) ^ white);
-            row[(at + 1) * 8..ending * 8].fill(black_byte);
+            fill(row, at + 1, ending, black_byte);
             at = ending;
             black = to;
         }
@@ -341,10 +341,23 @@ pub(crate) fn paint(line: &Line, columns: u32, polarity: Polarity, row: &mut [u8
     // the word being built.
     if at < last {
         put(row, at, black ^ white);
-        row[(at + 1) * 8..last * 8].fill(white_byte);
+        fill(row, at + 1, last, white_byte);
         put(row, last, white & inside);
     } else {
         put(row, last, (black ^ white) & inside);
+    }
+}
+
+/// Sets the words of `row` from the `from`th to before the `to`th, each
+/// whole within it, to `byte`'s: none where there are none, and one as one
+/// store, so that the short stretches between a row's runs cost no call to
+/// fill each.
+#[inline]
+fn fill(row: &mut [u8], from: usize, to: usize, byte: u8) {
+    match to - from {
+        0 => {}
+        1 => row[from * 8..from * 8 + 8].copy_from_slice(&[byte; 8]),
+        _ => row[from * 8..to * 8].fill(byte),
     }
 }
 

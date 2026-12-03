@@ -30,7 +30,10 @@
 //! decode, said, or refused by the same object for the same reason, or past
 //! the cap. With the `image-ends` feature, which the fuzz crate turns on,
 //! it's read with an inline image's DCT and CCITTFax data decoded to find
-//! where it ends, and its tokens tile it read by the stand-in too.
+//! where it ends, and its tokens tile it read by the stand-in too; and its
+//! bytes as an inline image's fax parameters and data, where PDFium's
+//! decoder and ISO 32000-2 end that within it, and what finding the end
+//! costs no more than the bytes after `ID`.
 
 #![no_main]
 

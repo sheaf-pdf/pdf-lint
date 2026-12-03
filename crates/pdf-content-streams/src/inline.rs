@@ -1061,9 +1061,9 @@ impl<'a, 'r> Images<'a, 'r> {
     /// [`Images::coded_end`] gives it, found by decoding it. PDFium decodes
     /// both to find where they end (its `DecodeInlineStream`), DCT's on
     /// libjpeg-turbo and CCITTFax's on a decoder of its own; so is this
-    /// (zune-jpeg, hayro-ccitt), the image's `/W` and `/H` and its
-    /// parameters read as PDFium reads them ([`Images::fax`]), PDFium's
-    /// refusals the walk from the data's start
+    /// (zune-jpeg, and pdf-ccitt's reading as PDFium's), the image's `/W`
+    /// and `/H` and its parameters read as PDFium reads them
+    /// ([`Images::fax`]), PDFium's refusals the walk from the data's start
     /// ([`End::Refused`]), and the end the stand-in's
     /// ([`Images::stand_in`]) where the decoder can't decode what PDFium's
     /// reads on through. What decoding makes is spent: past the budget, an
@@ -1107,10 +1107,10 @@ impl<'a, 'r> Images<'a, 'r> {
                 (decoded.end, iso)
             }
             _ => {
-                let fax = self.fax(dict);
-                let found = decoders::ccitt(data, width, height, fax);
+                let parms = self.fax(dict);
+                let found = decoders::ccitt(data, width, height, &parms);
                 let iso = (wants && matches!(found, Found::At { .. }))
-                    .then(|| decoders::ccitt_iso(data, width, height, fax))
+                    .then(|| decoders::ccitt_iso(data, width, height, &parms))
                     .flatten();
                 (found, iso)
             }
@@ -1147,25 +1147,28 @@ impl<'a, 'r> Images<'a, 'r> {
     /// PDFium reads them (`CreateFaxDecoder`), from the dictionary
     /// [`Images::decode_parms`] finds: `/K`, `/EndOfLine`,
     /// `/EncodedByteAlign`, `/Columns` and `/Rows`, each as PDFium reads an
-    /// integer from it, `/Columns` 1728 where it isn't written, and `/Rows`
-    /// 0, the image's height, where it's past 65,535; and `/EndOfBlock`, as
-    /// ISO 32000-2 reads it, true unless it's `false`, which PDFium doesn't
-    /// read.
+    /// integer from it, a flag true where that isn't 0, `/Columns` 1728
+    /// where it isn't written; and `/EndOfBlock`, as ISO 32000-2 reads it,
+    /// true unless it's `false`, which PDFium doesn't read. Table 11's
+    /// defaults where there are none, and for `/BlackIs1` and
+    /// `/DamagedRowsBeforeError`, which don't move where the data ends.
+    /// What's past PDFium's range, `/Rows` past 65,535 the image's height
+    /// among it, pdf-ccitt settles ([`decoders::ccitt`](crate::decoders::ccitt)).
     #[cfg(feature = "image-ends")]
-    fn fax(&self, dict: &ImageDict) -> crate::decoders::Fax {
-        use crate::decoders::Fax;
+    fn fax(&self, dict: &ImageDict) -> pdf_ccitt::DecodeParms {
+        use pdf_ccitt::DecodeParms;
         let Some(entries) = self.decode_parms(dict) else {
-            return Fax::DEFAULT;
+            return DecodeParms::default();
         };
         let int = |key: &[u8], default| entries.get(key).map_or(default, integer);
-        let rows = int(b"Rows", 0);
-        Fax {
-            k: int(b"K", 0),
+        DecodeParms {
+            k: i64::from(int(b"K", 0)),
             end_of_line: int(b"EndOfLine", 0) != 0,
-            byte_align: int(b"EncodedByteAlign", 0) != 0,
-            columns: int(b"Columns", 1728),
-            rows: if rows > 65535 { 0 } else { rows },
+            encoded_byte_align: int(b"EncodedByteAlign", 0) != 0,
+            columns: i64::from(int(b"Columns", 1728)),
+            rows: i64::from(int(b"Rows", 0)),
             end_of_block: entries.get(b"EndOfBlock") != Some(b"false"),
+            ..DecodeParms::default()
         }
     }
 

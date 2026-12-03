@@ -479,8 +479,7 @@ pub(crate) fn decoded(data: &[u8], params: &Params) -> Outside {
     decoded_as(data, params, true)
 }
 
-/// [`decoded`], strict or not: not strict as pdf-images reads fax images
-/// with it, given what `params` say.
+/// [`decoded`], strict or not, given what `params` say.
 fn decoded_as(data: &[u8], params: &Params, strict: bool) -> Outside {
     let encoding = match params.coding {
         Coding::Group4 => hayro_ccitt::EncodingMode::Group4,
@@ -741,10 +740,10 @@ fn group3_written(columns: u32, k: u32) -> Vec<(u8, Params)> {
 
 /// On a page of each kind, coded by the encoder in each Group 3 framing it
 /// writes, the mixed coding's by cadences of 2 and of 4: hayro-ccitt reads
-/// the page's rows and every byte, strict and as pdf-images reads fax
-/// images with it, given the parameters the encoder gives back; and this
-/// crate's decoder reads the page's pixels, every row and every byte with
-/// no fault, under those parameters and under the block's `/DecodeParms`'.
+/// the page's rows and every byte, strict and not, given the parameters the
+/// encoder gives back; and this crate's decoder reads the page's pixels,
+/// every row and every byte with no fault, under those parameters and under
+/// the block's `/DecodeParms`'.
 #[test]
 fn a_page_of_each_kind_coded_in_each_group_3_framing_reads_back_by_each_decoder() {
     let mut coded = Vec::new();

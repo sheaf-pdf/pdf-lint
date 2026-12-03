@@ -766,9 +766,10 @@ impl ContentWriter {
     /// operation after the image writes enough after it. And where
     /// a reading decodes DCT and CCITTFax data to find its end
     /// ([`CodedEnds::Decoded`](crate::CodedEnds)), an image of either may
-    /// have, its decoder reading on past its `EI` before it fails, as
-    /// PDFium's does: written again, with other bytes after it, it may be
-    /// decoded through them, and PDFium then keep no stream of it. Operands
+    /// have, its decoder reading on past its `EI`, as PDFium's does, a
+    /// JPEG's before it fails and fax data's for rows the data lacks:
+    /// written again, with other bytes after it, it may be decoded through
+    /// them, and PDFium then keep no stream of it. Operands
     /// at the end that no operator takes are no operation, and aren't
     /// written.
     pub fn operation<'o>(&mut self, operands: impl IntoIterator<Item = &'o [u8]>, op: &[u8]) {

@@ -41,9 +41,12 @@ pub enum Fault {
     /// ignored.
     #[error("invalid /Matte array on /SMask; ignored")]
     InvalidMatte,
-    /// `CCITTFaxDecode` stream ended early after decoding at least one row; remaining rows were
-    /// filled white.
-    #[error("truncated CCITTFaxDecode stream; remaining rows filled white")]
+    /// `CCITTFaxDecode` stream gave fewer rows than the image's `/Height`. Under `Rules::Iso` its
+    /// data ended, or `/Rows` said so, or a row that can't be read ended it (ISO 32000-2, 7.4.6)
+    /// after the rows before it, and the rows that never came are white. Under `Rules::Pdfium`
+    /// its data ended, as nothing else ends the rows there, and the rows that never came are
+    /// sample 0, as PDFium leaves them (black in a gray image with no `/Decode`).
+    #[error("CCITTFaxDecode stream gave fewer rows than the image's height")]
     TruncatedFax,
     /// `CCITTFaxDecode` or `JBIG2Decode` dictionary specified `/BitsPerComponent` other than `1`
     /// and was forced to `1` under `Rules::Pdfium`.
@@ -55,4 +58,22 @@ pub enum Fault {
     /// Recoverable departure while running leading standard filters on an inline image.
     #[error(transparent)]
     Filter(#[from] pdf_filters::Fault),
+    /// What the fax decoder found wrong in a `CCITTFaxDecode` stream: its kind, its row and the
+    /// bit it begins at ([`pdf_ccitt::Fault`]). Under `Rules::Iso`, damage that ends the image's
+    /// rows, a damaged row replaced under `/DamagedRowsBeforeError`, and data that says less
+    /// than its dictionary promises (no end-of-block pattern, data after the rows, fewer rows
+    /// than `/Rows`) are each said; under `Rules::Pdfium`, damage that PDFium's decoder reads
+    /// past, and data that ends before the image's rows. No more than 64 are given for an image.
+    ///
+    /// Its message is the decoder's, after the filter's name, so that a list of an image's or a
+    /// page's faults says what the row and the bit are of.
+    #[error("CCITTFaxDecode data: {0}")]
+    Fax(pdf_ccitt::Fault),
+}
+
+impl From<pdf_ccitt::Fault> for Fault {
+    /// [`Fault::Fax`].
+    fn from(fault: pdf_ccitt::Fault) -> Fault {
+        Fault::Fax(fault)
+    }
 }

@@ -13,14 +13,14 @@ categories = ["multimedia::images", "parser-implementations"]
 include = ["/src", "/README.md", "/CHANGELOG.md"]
 
 [dependencies]
-# The Group 4 encoder `encode_ccitt_g4` writes with, re-exported for its
-# parameter and error types; `no_std`, its one dependency a derive.
+# The fax codec: the Group 4 encoder `encode_ccitt_g4` writes with, and the
+# decoder `CCITTFaxDecode` reads with under both rule sets, re-exported for its
+# parameter, fault and error types; `no_std`, its one dependency a derive.
 pdf-ccitt.workspace = true
 pdf-color.workspace = true
 pdf-content-streams.workspace = true
 pdf-filters = { workspace = true, features = ["miniz_oxide"] }
 pdf-objects.workspace = true
-hayro-ccitt = "0.5"
 hayro-jbig2 = { version = "0.4", default-features = false, features = ["std"] }
 hayro-jpeg2000 = { version = "0.5", default-features = false, features = ["std"] }
 jpeg-encoder = { version = "0.7.1", default-features = false, features = ["std"] }
@@ -59,6 +59,9 @@ bench = false
 # `pdf-images` packages cleanly over its zero-I/O library dependencies alone.
 pdf-fixtures = { path = "../pdf-fixtures" }
 pdf-structure = { path = "../pdf-structure" }
+# With `image-ends`, for the tests alone: an inline image's fax data read from
+# the end its decoder finds, beside the stand-in's.
+pdf-content-streams = { path = "../pdf-content-streams", features = ["image-ends"] }
 
 [lints.rust]
 unsafe_code = "forbid"

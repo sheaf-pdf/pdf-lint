@@ -183,6 +183,16 @@ impl<'d> Reader<'d> {
         self.n -= len;
     }
 
+    /// Takes the next `len` bits, which are loaded already: no more than
+    /// the last [`peek`](Reader::peek) asked for, less those taken since.
+    /// So there's no test for a load, as [`consume`](Reader::consume) has.
+    #[inline]
+    pub(crate) fn take(&mut self, len: u32) {
+        debug_assert!(len <= self.n, "a take of {len} bits, {} loaded", self.n);
+        self.acc <<= len;
+        self.n -= len;
+    }
+
     /// How many bits have been taken, past the end of the data too. The
     /// bits loaded ahead aren't counted.
     #[inline]
@@ -349,6 +359,40 @@ mod tests {
                 assert_eq!(reader.bits_read(), end + u64::from(width));
                 assert!(reader.past_end(), "{len} {width}");
                 assert_eq!(reader.peek(width), 0, "{len} {width}");
+            }
+        }
+    }
+
+    /// The 32 bits a peek loads, from each lead into data of each length
+    /// to 16 bytes, taken in two parts of each split: each part where the
+    /// peek had it, and the bits read, the end and what follows as
+    /// `consume` leaves them, to the data's end and past it.
+    #[test]
+    fn a_peeks_bits_taken_in_two_parts_read_as_consumed() {
+        let mut seed = 0x6a09_e667_f3bc_c908;
+        for len in 0..=16 {
+            let data = noise(&mut seed, len);
+            for lead in 0..=32 {
+                for first in 0..=32 {
+                    let mut taking = Reader::new(&data);
+                    taking.consume(lead);
+                    let mut consuming = taking.clone();
+                    let window = taking.peek(32);
+                    assert_eq!(window, bits_at(&data, lead.into(), 32), "{len} {lead}");
+                    taking.take(first);
+                    consuming.consume(first);
+                    let rest = 32 - first;
+                    // The second part's bits are the window's after the first.
+                    let after = window & u32::MAX.checked_shr(first).unwrap_or(0);
+                    assert_eq!(taking.peek(rest), after, "{len} {lead} {first}");
+                    taking.take(rest);
+                    consuming.consume(rest);
+                    let what = std::format!("{len} {lead} {first}");
+                    assert_eq!(taking.bits_read(), u64::from(lead) + 32, "{what}");
+                    assert_eq!(taking.bits_read(), consuming.bits_read(), "{what}");
+                    assert_eq!(taking.past_end(), consuming.past_end(), "{what}");
+                    assert_eq!(taking.peek(32), consuming.peek(32), "{what}");
+                }
             }
         }
     }

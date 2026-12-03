@@ -540,8 +540,8 @@ dependencies = [
 name = "pdf-content-streams"
 version = "0.1.0-alpha.1"
 dependencies = [
- "hayro-ccitt",
  "memchr",
+ "pdf-ccitt",
  "pdf-color",
  "pdf-filters",
  "pdf-objects",
@@ -625,7 +625,6 @@ dependencies = [
 name = "pdf-images"
 version = "0.1.0-alpha.1"
 dependencies = [
- "hayro-ccitt",
  "hayro-jbig2",
  "hayro-jpeg2000",
  "jpeg-encoder",

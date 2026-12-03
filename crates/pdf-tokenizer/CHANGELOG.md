@@ -2,7 +2,7 @@
 
 ## 0.2.2 (unreleased)
 
-- **Rust 1.92.** Raised MSRV from Rust 1.89 to 1.92 to match the workspace (`hayro-ccitt` 0.5 in `pdf-content-streams`). Under Cargo's MSRV-aware resolver (resolver 3, edition 2024), projects on older Rust keep `0.2.1`.
+- **Rust 1.92.** Raised MSRV from Rust 1.89 to 1.92 to match the workspace (`hayro-jbig2` 0.4 and `hayro-jpeg2000` 0.5 in `pdf-images`). Under Cargo's MSRV-aware resolver (resolver 3, edition 2024), projects on older Rust keep `0.2.1`.
 
 ## 0.2.1 (2026-11-07)
 

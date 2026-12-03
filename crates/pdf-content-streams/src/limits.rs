@@ -48,28 +48,25 @@ pub struct Limits {
     /// content ([`tokens`](fn@crate::tokens)), in bytes, in all: 256 MiB by
     /// default. Where PDFium decodes an image's data to find where it ends
     /// (Flate and LZW), what the decoder gives counts, its predictor not
-    /// undone; where DCT and CCITTFax
-    /// data is decoded too ([`CodedEnds`]' `Decoded`, with the
-    /// `image-ends` feature), what decoding a JPEG holds, its output and,
-    /// decoding several scans, its coefficients, counted from its header
-    /// before it's decoded (fax data is decoded to no output); and, where
-    /// the decoder can't decode the data, what it was given to read: fax
-    /// data is given a window of what follows, from 4 KiB, doubled while
-    /// its decoder reads to the window's end, as it says nothing of how far
-    /// it read where it can't decode the data. And where that end comes to
-    /// nothing, the decoder refusing the data or no `EI` coming after it,
-    /// PDFium makes no stream of the data and reads on from its start, so
-    /// the data, read on as content, may hold further images, each decoded
-    /// again from inside it: the bytes such a decode read count too, and,
-    /// for any filter, those read past an end in vain, looking for an `EI`
-    /// (a place from which none was found is remembered, and not read from
-    /// again). So no content can make finding its images' ends cost more
-    /// than this past its own length, whether by a deflate bomb or by many
-    /// images read again; content whose images' ends each have an `EI`
-    /// after them spends only what decoding gives, and a window for each
-    /// image's data its decoder can't decode. Past it, reading stops with an
-    /// error at the image's `BI`
-    /// ([`ErrorKind::ImageEnds`](crate::ErrorKind::ImageEnds)), where
+    /// undone; where DCT and CCITTFax data is decoded too ([`CodedEnds`]'
+    /// `Decoded`, with the `image-ends` feature), what decoding a JPEG
+    /// holds, its output and, decoding several scans, its coefficients,
+    /// counted from its header before it's decoded (fax data is read in a
+    /// pass that makes no rows); and, where the decoder can't decode the
+    /// data, what it read. And where that end comes to nothing, the decoder
+    /// refusing the data or no `EI` coming after it (fax data whose rows
+    /// run on past the content's end among it), PDFium makes no stream of
+    /// the data and reads on from its start, so the data, read on as
+    /// content, may hold further images, each decoded again from inside it:
+    /// the bytes such a decode read count too, and, for any filter, those
+    /// read past an end in vain, looking for an `EI` (a place from which
+    /// none was found is remembered, and not read from again). So no
+    /// content can make finding its images' ends cost more than this past
+    /// its own length, whether by a deflate bomb or by many images read
+    /// again; content whose images' ends each have an `EI` after them
+    /// spends only what decoding gives, and what a decoder read of data it
+    /// can't decode. Past it, reading stops with an error at the image's
+    /// `BI` ([`ErrorKind::ImageEnds`](crate::ErrorKind::ImageEnds)), where
     /// PDFium, which has no such cap, reads on.
     pub image_ends: usize,
     /// A page's streams joined ([`Join`](crate::Join)), in bytes, the
@@ -151,7 +148,7 @@ pub enum CodedEnds {
     #[default]
     StandIn,
     /// Found by decoding the data as PDFium does, DCT data on zune-jpeg
-    /// and CCITTFax data on hayro-ccitt, what's decoded not kept
+    /// and CCITTFax data on pdf-ccitt, what's decoded not kept
     /// ([`tokens`](fn@crate::tokens) says where each ends). Only with the
     /// `image-ends` feature.
     #[cfg(feature = "image-ends")]

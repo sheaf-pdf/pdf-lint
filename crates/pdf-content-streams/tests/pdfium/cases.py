@@ -1254,6 +1254,7 @@ image("ccf-g4-then-EI", G4, group_4(ROWS), T[1:])
 image("ccf-g4-end-of-block", G4, group_4(ROWS, end=True))
 image("ccf-g4-white", b"/W 16 /H 2 /BPC 1 /CS /G /F /CCF /DP << /K -1 /Columns 16 >>", group_4([[0] * 16] * 2))
 image("ccf-g4-rows-1", F16 + b"<< /K -1 /Columns 16 /Rows 1 >>", group_4(ROWS))
+image("ccf-g4-rows-1-end-of-block", F16 + b"<< /K -1 /Columns 16 /Rows 1 >>", group_4(ROWS, end=True))
 image("ccf-g4-H-2", b"/W 16 /H 2 /BPC 1 /CS /G /F /CCF /DP << /K -1 /Columns 16 >>", group_4(ROWS))
 image("ccf-g4-rows-past-65535", F16 + b"<< /K -1 /Columns 16 /Rows 70000 >>", group_4(ROWS))
 image("ccf-g4-columns-past-65535", F16 + b"<< /K -1 /Columns 70000 >>", group_4(ROWS))
@@ -1277,6 +1278,56 @@ image("ccf-g3-no-columns", F16 + b"<< /K 0 >>", group_3(ROWS))
 TAB_EI = [0] * 23 + [1] * 3 + [0] * 3 + [1] * 3 + [0] * 9 + [1] * 3 + [0] * 11 + [1] * 13
 image("ccf-g3-codes-EI", b"/W 68 /H 2 /BPC 1 /CS /G /F /CCF /DP << /Columns 68 /EncodedByteAlign true >>",
       group_3([[0] * 68, TAB_EI], align=True))
+# Data short of its rows, which PDFium's decoder reads on into the content
+# after it for the rows it lacks: /Rows 9 of four rows written, and no data
+# at all; the paths after it show how far. A row takes a bit at the least, so
+# 65,535 of them run past the content's end, and the data is no stream.
+image("ccf-rows-more", F16 + b"<< /K -1 /Columns 16 /Rows 9 >>", group_4(ROWS))
+image("ccf-no-data", G4, b"")
+image("ccf-rows-past-content", F16 + b"<< /K -1 /Columns 16 /Rows 65535 >>", b"\x00\x00")
+# Two zero bytes, which are no codes, at the content's end: PDFium's decoder
+# reads its rows, 1728 wide, as it can, and the content after them.
+case("ccf-zeros-at-end", b"BI /W 16 /H 4 /BPC 1 /CS /G /F /CCF /DP <</K -1>> ID \x00\x00 EI")
+# Group 4 data with `EI` among its bytes, a line's end before it: PDFium's
+# decoder reads its codes on through it and the content after it.
+case("ccf-g4-EI-inside", b"q BI /F /CCF /DP <</K -1 /Columns 16>> /W 16 /H 4 ID \x97\nEI Q\n\x8ev\xee\x08!\x80")
+# A byte left after the rows that opens a string, which then runs on to the
+# content's end, the `EI` after it and the paths in it.
+image("ccf-unread-open-string", G4, group_4(ROWS) + b"(")
+# Values written other ways, each read as an integer as PDFium reads them:
+# /K 2^31 with a plus sign, 0 to PDFium, and with none, below 0 in 32 bits;
+# /K a real, its integer part; /Columns and /Rows 2^31 with a plus sign, 0,
+# so the image's /W and /H; and a flag as an integer.
+image("ccf-k-plus-past-i32", F16 + b"<< /K +2147483648 /Columns 16 >>", group_3(ROWS))
+image("ccf-k-past-i32", F16 + b"<< /K 2147483648 /Columns 16 >>", group_4(ROWS))
+image("ccf-k-real", F16 + b"<< /K -0.5 /Columns 16 >>", group_3(ROWS))
+image("ccf-columns-plus-past-i32", F16 + b"<< /K -1 /Columns +2147483648 >>", group_4(ROWS))
+image("ccf-rows-plus-past-i32", F16 + b"<< /K -1 /Columns 16 /Rows +2147483648 >>", group_4(ROWS))
+image("ccf-byte-align-integer", F16 + b"<< /Columns 16 /EncodedByteAlign 1 >>", group_3(ROWS, align=True))
+# /W or /H below 0 where the image's size is still counted, its row of no
+# bits: where /Columns or /Rows is 0, it's the decoder's width or height,
+# which PDFium refuses, its data read on to the `EI` in its codes and the
+# path after them drawn; where not, the rows are read, through that `EI`,
+# and the path is in the stream.
+BELOW = group_3([[0] * 68, TAB_EI], align=True) + b" 1 1 m 2 2 l S"
+image("ccf-W-below-0", b"/W -68 /H 2 /BPC 0 /CS /G /F /CCF /DP << /Columns 0 /EncodedByteAlign true >>", BELOW)
+image("ccf-W-below-0-columns-68", b"/W -68 /H 2 /BPC 0 /CS /G /F /CCF /DP << /Columns 68 /EncodedByteAlign true >>",
+      BELOW)
+image("ccf-H-below-0", b"/W 0 /H -2 /BPC 1 /CS /G /F /CCF /DP << /Columns 68 /EncodedByteAlign true >>", BELOW)
+image("ccf-H-below-0-rows-2", b"/W 0 /H -2 /BPC 1 /CS /G /F /CCF /DP << /Columns 68 /EncodedByteAlign true /Rows 2 >>",
+      BELOW)
+# A row more than the data holds, read from what's after it: with a space
+# and `Q` after `EI`, PDFium's decoder ends it in the `Q`, and the image at
+# the next `EI`; the same written again, a line's end in each place, it
+# reads on past that `EI`, and no `EI` comes after.
+case("ccf-rows-5-EI-Q-EI", b"q BI /F /CCF /DP <</K -1 /Columns 16 /Rows 5>> /W 16 /H 4 ID \x97\nEI Q EI")
+case("ccf-rows-5-written-again", b"q\nBI /F /CCF /DP <</K -1 /Columns 16 /Rows 5>> /W 16 /H 4 ID \x97\nEI\nQ\nEI\n")
+# 65,535 rows of 65,535 pixels, Group 4, each a white row coded in a bit,
+# and more such bytes after them (0xFF, which PDFium reads as white-space
+# between tokens): its decoder reads every row, more than 256 MiB of them
+# hold, and stops at the 8,192nd byte, short of the data's end.
+image("ccf-g4-65535-a-side", b"/W 65535 /H 65535 /BPC 1 /CS /G /F /CCF /DP << /K -1 /Columns 65535 >>",
+      b"\xff" * 9000)
 
 # What taking out a range that draws and sets nothing would change, each
 # before and after. A `BI` with a keyword where its dictionary's key should

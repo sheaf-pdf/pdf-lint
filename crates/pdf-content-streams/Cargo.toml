@@ -46,16 +46,16 @@ twox-hash = { version = "2.1", default-features = false, features = ["xxhash3_12
 # without `std` it finds no SIMD as it runs, and takes it only where the
 # build targets it.
 zune-jpeg = { version = "0.5.15", default-features = false, optional = true }
-# With `image-ends`: CCITTFax data in an inline image decoded to find where
-# it ends, as PDFium decodes it.
-hayro-ccitt = { version = "0.5", optional = true }
+# With `image-ends`: CCITTFax data in an inline image read to find where it
+# ends, as PDFium's fax decoder reads it, a pass making no rows.
+pdf-ccitt = { workspace = true, optional = true }
 
 # The decoders that find DCT's and CCITTFax's ends as PDFium finds them, for
 # a reading that asks for them (`Limits::coded_ends`), where without them
 # they're found from the data's bytes: off by default, so a caller takes the
 # decoders only when it asks.
 [features]
-image-ends = ["dep:zune-jpeg", "dep:hayro-ccitt"]
+image-ends = ["dep:zune-jpeg", "dep:pdf-ccitt"]
 # The dependencies' SIMD, each chosen as it runs by what the CPU has: the
 # searches' (memchr's `std`), the digest's (twox-hash's `std`), and, with
 # `image-ends`, the JPEG decoder's (zune-jpeg's `x86` and `neon`, and its

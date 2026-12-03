@@ -15,6 +15,12 @@ pub struct Limits {
     pub max_pixels: u64,
     /// Maximum unpacked sample, RGBA8, or transient `JPXDecode` `f32` wavelet working-plane buffer
     /// size (`width * height * channels * 4` bytes) (`256 MiB` by default).
+    ///
+    /// Of a `CCITTFaxDecode` image it counts, with the image's bytes, what the decode holds
+    /// beside them: the decoder's own row where `/Columns` isn't the width, and the most its
+    /// working rows can come to, 8 bytes for each of its columns, or 12 where
+    /// `/DamagedRowsBeforeError` is above 0 (256 KiB or 384 KiB at 32,768 columns). So a
+    /// [`LimitKind::SampleBytes`] error's value can be more than the image's own bytes.
     pub max_sample_bytes: usize,
     /// Maximum byte length read from `Streams::decoded_standard` or subsidiary streams such as
     /// `/JBIG2Globals` (`64 MiB` by default).
@@ -54,7 +60,8 @@ pub enum LimitKind {
     Height,
     /// `width * height` exceeded [`Limits::max_pixels`].
     Pixels,
-    /// Decoded sample or RGBA buffer size exceeded [`Limits::max_sample_bytes`].
+    /// Decoded sample or RGBA buffer size, with what a fax decode holds beside the image's
+    /// bytes, exceeded [`Limits::max_sample_bytes`].
     SampleBytes,
     /// Encoded or standard-filtered stream size exceeded [`Limits::max_encoded_bytes`].
     EncodedBytes,

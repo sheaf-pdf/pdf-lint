@@ -56,6 +56,8 @@ This document gives developers and coding agents a fast mental model of the work
                                          └─────────────┘
 ```
 
+*(Not drawn: `pdf-content-streams` → `pdf-ccitt`, an edge of its optional `image-ends` feature alone, which `pdf-lint` turns on.)*
+
 *(Internal workspace-only crates: `crates/pdf-fixtures` provides test PDF and TrueType program builders and `qpdf` oracle helpers; `crates/pdf-raster-oracle` provides the `0–100` visual/ISO conformance rubric, TSV drift baselines, and live PDFium `chromium/8152` oracle suites; `crates/pdf-linearize-lopdf` tests `pdf-linearize`'s model-agnostic engine against `lopdf`.)*
 
 ## 2. Core Cross-Crate Concepts

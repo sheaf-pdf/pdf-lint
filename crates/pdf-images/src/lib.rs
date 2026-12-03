@@ -27,12 +27,17 @@
 //!     into straight-alpha `RGBA8`.
 //! - **All PDF image codecs ([`ImageCodec`]):**
 //!   Supports raw/standard-filtered packed bitstreams, `DCTDecode` (`zune-jpeg`),
-//!   `CCITTFaxDecode` (`hayro-ccitt`), `JBIG2Decode` (`hayro-jbig2` with
-//!   `/JBIG2Globals`), and `JPXDecode` (`hayro-jpeg2000` with `/SMaskInData`
-//!   and embedded JP2 color specifications). A fax image wider or taller
-//!   than 65,535, or a `/Columns` past it, is decoded under `Rules::Iso`
-//!   where [`Limits`] allow and refused under `Rules::Pdfium`: PDFium's fax
-//!   decoder takes no more columns or rows than that (as of chromium/8152).
+//!   `CCITTFaxDecode` ([`pdf_ccitt`]: its strict reading under `Rules::Iso`,
+//!   and under `Rules::Pdfium` its reading of PDFium's, the image made of
+//!   its rows as PDFium makes it, as of chromium/8152; each fault it meets a
+//!   [`Fault::Fax`]), `JBIG2Decode` (`hayro-jbig2` with `/JBIG2Globals`), and
+//!   `JPXDecode` (`hayro-jpeg2000` with `/SMaskInData` and embedded JP2
+//!   color specifications). A fax image wider or taller than 65,535, or a
+//!   `/Columns` past it, is decoded under `Rules::Iso` where [`Limits`]
+//!   allow, the decoder's working rows counted in
+//!   [`Limits::max_sample_bytes`]; under `Rules::Pdfium` the limit is on
+//!   the columns and rows PDFium's fax decoder is made with, no more than
+//!   65,535 of each, not on the image's own size.
 //! - **Redaction pixel scrubbing & clean re-encoding ([`RawImage::fill_rect_raw`], [`encode_raw_flate`], [`encode_rgba_flate`], [`encode_jpeg`]):**
 //!   Scrubs rectangular regions directly in native sample space and re-encodes
 //!   cleanly via `FlateDecode` + PNG `Sub` prediction (preserving `/Mask`,
@@ -57,7 +62,7 @@
 //! - **Bounded resources & third-party codec isolation ([`Limits`], [`Fault`]):**
 //!   Dimensions, pixel counts, and byte budgets are checked before allocating
 //!   buffers, and internal panics in third-party decoders (`zune-jpeg`,
-//!   `hayro-jpeg2000`, `hayro-ccitt`, `hayro-jbig2`) are converted into
+//!   `hayro-jpeg2000`, `hayro-jbig2`) are converted into
 //!   [`Error::Codec`] via `std::panic::catch_unwind` under default
 //!   `panic = "unwind"` builds (note that `panic = "abort"` binaries bypass
 //!   unwind guards).

@@ -60,9 +60,10 @@
 //!   encoder, each row given as an iterator of its pixels' colors, the form
 //!   it takes. It writes Group 4 alone, each row coded against the row
 //!   above, so no cell of it stands beside `encode/g3`.
-//! - `baseline/hayro`: each page through hayro-ccitt as pdf-images reads a
-//!   fax image today: not strict, its rows painted by pdf-images' own row
-//!   sink into one image filled with the background each call.
+//! - `baseline/hayro`: each page through hayro-ccitt, an outside decoder,
+//!   not strict, its rows painted a black run at a time by a row sink of
+//!   the benchmarks' own into one image filled with the background each
+//!   call.
 //! - `baseline/hayro-strict`: `text300` and `text600` the same way, strict.
 //! - `baseline/hayro-g3`, `baseline/hayro-g3-aligned` and
 //!   `baseline/hayro-g3-mixed`: the data of `decode/g3`, `decode/g3-aligned`
@@ -95,8 +96,8 @@
 //! every 8 rows, so its time is the cap's.
 //!
 //! The ratios worth reading, each within one run: `baseline/hayro` over
-//! `decode/g4` on the same page, the decoder against the one pdf-images
-//! runs today, above 1 on every page but `blank`, and
+//! `decode/g4` on the same page, the decoder against the outside one,
+//! above 1 on every page but `blank`, and
 //! `baseline/hayro-strict` over it the same; `baseline/fax` over
 //! `encode/g4` on the same page, the encoder against another; `blank` over
 //! `text300` in pixels a second, a row with no change against rows of text;
@@ -119,8 +120,8 @@
 //! page, rows on a byte against rows after a code; `encode/g3-rows` over
 //! `encode/g3/text300`, the cost of a push a row; `baseline/hayro-g3`,
 //! `-g3-aligned` and `-g3-mixed` over `decode/g3`, `-g3-aligned` and
-//! `-g3-mixed` on the same page, the decoder against the one pdf-images
-//! runs today; `decode/g3` over `decode/g4` on the same page, rows coded
+//! `-g3-mixed` on the same page, the decoder against the outside one;
+//! `decode/g3` over `decode/g4` on the same page, rows coded
 //! alone between codes against rows coded as Group 4 codes them, in fewer
 //! bits on all but the halftone and the noise; `decode/g3-aligned` and
 //! `decode/g3-mixed` over `decode/g3` on the same page, rows on a byte with
@@ -136,6 +137,19 @@
 //! `pdfium/decode/g4/noise` a coded byte, as `hostile`'s against
 //! `decode/g4/noise`.
 //!
+//! The ratio that says the decoder reads no slower than the outside one,
+//! not strict and its rows painted, in either reading: `baseline/hayro`,
+//! `-g3`, `-g3-aligned` and `-g3-mixed` over `decode/g4`, `/g3`,
+//! `/g3-aligned` and `/g3-mixed` on the same page, and over the
+//! `pdfium/decode` cell of the same page and
+//! coding, on `text300`, `text600` and `noise` (the aligned coding's on the
+//! text pages), each within one run: 1 or above on every one, the median
+//! of three runs, under this profile and again with thin LTO and one
+//! codegen unit (`CARGO_PROFILE_BENCH_LTO=thin` and
+//! `CARGO_PROFILE_BENCH_CODEGEN_UNITS=1`). `blank` is behind in Group 4 and
+//! in rows coded alone, each row a code or two, so that what a row costs
+//! beside its codes is all there is.
+//!
 //! Before anything is timed, each page's bytes are held to the `fax`
 //! crate's (but the wide page's, which is past the 32,767 pixels its
 //! encoder takes) and to reading back whole through hayro-ccitt to the
@@ -145,7 +159,7 @@
 //! bytes. Each page's bytes are held to decoding back to the page, every
 //! byte read and no fault met, by `decode_into`, by a `Decoder`'s rows
 //! and, to its complement, under the other polarity; `scan` to the same
-//! `Decoded`; and hayro-ccitt's rows, painted as pdf-images paints them,
+//! `Decoded`; and hayro-ccitt's rows, painted by the baseline's row sink,
 //! to the page, strict and not. Each hostile stream is held to the end it
 //! comes to: its rows, the bytes read, and the fault or the cap that ends
 //! it. Each Group 3 block is the encoder's, and the parameters it gives
@@ -156,8 +170,8 @@
 //! apart from the encoder gives alike; to decoding back to its page, every
 //! byte read and no fault met, at the end its form has, by `decode_into`
 //! through a collecting sink and with none, and by `scan`; and to
-//! hayro-ccitt reading it to the page, painted as pdf-images paints rows,
-//! strict and not, every byte read. `encode/g3-rows`' rows are held to the
+//! hayro-ccitt reading it to the page, painted by that row sink, strict
+//! and not, every byte read. `encode/g3-rows`' rows are held to the
 //! same bytes. The damaged block, a line longer than its row, which the
 //! encoder never writes, is written by that slow writer, the one the unit
 //! tests hold the encoder and the decoder to (`src/reference.rs`, taken
@@ -533,10 +547,10 @@ fn decode_held(page: &Page, coded: &[u8]) {
     assert!(out == complemented(page), "{name}: white-is-1's rows");
 }
 
-/// pdf-images' row sink for hayro-ccitt, as its CCITT adapter has it: each
-/// row's black runs painted by `set_bit_run` into its place in an image
-/// filled with the background first, its last byte's pad bits cleared, and
-/// rows past the image's height dropped.
+/// The baseline's row sink for hayro-ccitt: each row's black runs painted
+/// by `set_bit_run` into its place in an image filled with the background
+/// first, its last byte's pad bits cleared, and rows past the image's
+/// height dropped.
 struct PackedRowSink {
     width: u32,
     height: u32,
@@ -605,8 +619,7 @@ fn set_bit_run(row: &mut [u8], start: usize, end: usize, bit_one: bool) {
 }
 
 impl PackedRowSink {
-    /// The sink for `page`'s image, under `params`' polarity, as pdf-images
-    /// makes it.
+    /// The sink for `page`'s image, under `params`' polarity.
     fn of(page: &Page, params: &Params) -> PackedRowSink {
         let tail_bits = (page.width & 7) as u8;
         let last_byte_mask = if tail_bits == 0 {
@@ -627,7 +640,7 @@ impl PackedRowSink {
 
     /// `coded` read by hayro-ccitt under `params`, strict or not, into the
     /// image, filled with the background first and each row's pad bits
-    /// cleared, as pdf-images does each call: the bytes read.
+    /// cleared each call: the bytes read.
     fn read(&mut self, coded: &[u8], params: &Params, strict: bool) -> usize {
         let default_byte = if self.black_is_1 { 0x00_u8 } else { 0xFF_u8 };
         self.data.fill(default_byte);
@@ -643,7 +656,7 @@ impl PackedRowSink {
 }
 
 /// hayro-ccitt's rows of `page`, coded as `form` names and read under
-/// `params`, painted as pdf-images paints them, held to the page, strict
+/// `params`, painted by the baseline's row sink, held to the page, strict
 /// and not, every byte read.
 fn baseline_held(page: &Page, coded: &[u8], params: &Params, form: &str) {
     let name = &page.name;
@@ -870,8 +883,8 @@ fn whole3(block: &Group3) -> (u32, usize, End) {
 
 /// A Group 3 block held to decoding back to its page, whole, with no
 /// fault: by `decode_into`, through a collecting sink and with none; `scan`
-/// to the same `Decoded`; and hayro-ccitt's rows, painted as pdf-images
-/// paints them, to the page, strict and not, every byte read.
+/// to the same `Decoded`; and hayro-ccitt's rows, painted by the baseline's
+/// row sink, to the page, strict and not, every byte read.
 fn group3_held(block: &Group3) {
     let (page, params, data) = (block.page, &block.params, &block.data[..]);
     let (name, form) = (&page.name, block.form.name());
@@ -1539,10 +1552,11 @@ fn pdfium_group(
 
 /// `baseline/fax`: the text pages through the `fax` crate's encoder, whose
 /// bytes the set-up held the encoder's to; `baseline/hayro`, each page
-/// through hayro-ccitt as pdf-images reads it, and `baseline/hayro-strict`,
-/// the text pages the same, strict; and `baseline/hayro-g3`,
-/// `baseline/hayro-g3-aligned` and `baseline/hayro-g3-mixed`, each Group 3
-/// block through hayro-ccitt as pdf-images reads it.
+/// through hayro-ccitt, not strict, into the baseline's row sink, and
+/// `baseline/hayro-strict`, the text pages the same, strict; and
+/// `baseline/hayro-g3`, `baseline/hayro-g3-aligned` and
+/// `baseline/hayro-g3-mixed`, each Group 3 block through hayro-ccitt the
+/// same way, not strict.
 fn baseline_group(c: &mut Criterion, pages: &[(&str, Page, Vec<u8>)], blocks: &[Group3]) {
     for name in ["text300", "text600"] {
         let (page, _) = named(pages, name);

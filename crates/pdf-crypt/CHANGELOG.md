@@ -2,7 +2,7 @@
 
 ## 0.1.0-alpha.3 (unreleased)
 
-- **Rust 1.92.** Raised MSRV from Rust 1.89 to 1.92 to match the workspace (`hayro-ccitt` 0.5 in `pdf-content-streams`). Depend on this alpha exactly, `=0.1.0-alpha.3`.
+- **Rust 1.92.** Raised MSRV from Rust 1.89 to 1.92 to match the workspace (`hayro-jbig2` 0.4 and `hayro-jpeg2000` 0.5 in `pdf-images`). Depend on this alpha exactly, `=0.1.0-alpha.3`.
 
 ## 0.1.0-alpha.2 (2026-11-09)
 

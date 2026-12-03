@@ -712,6 +712,7 @@ ccf-g4-then-EI	image matrix 1 0 0 1 0 0 raw %97%8Ev%EE%08!%80 ; path fill 0 stro
 ccf-g4-end-of-block	image matrix 1 0 0 1 0 0 raw %97%8Ev%EE%08!%80%08 ; path fill 0 stroke 1 matrix 1 0 0 1 0 0 m 0 0 l 9 9 ; path fill 0 stroke 1 matrix 1 0 0 1 0 0 m 5 5 l 7 7
 ccf-g4-white	image matrix 1 0 0 1 0 0 raw %C0 ; path fill 0 stroke 1 matrix 1 0 0 1 0 0 m 0 0 l 9 9 ; path fill 0 stroke 1 matrix 1 0 0 1 0 0 m 5 5 l 7 7
 ccf-g4-rows-1	image matrix 1 0 0 1 0 0 raw %97%8Ev%EE%08! ; path fill 0 stroke 1 matrix 1 0 0 1 0 0 m 0 0 l 9 9 ; path fill 0 stroke 1 matrix 1 0 0 1 0 0 m 5 5 l 7 7
+ccf-g4-rows-1-end-of-block	image matrix 1 0 0 1 0 0 raw %97%8Ev%EE%08!%80%08 ; path fill 0 stroke 1 matrix 1 0 0 1 0 0 m 0 0 l 9 9 ; path fill 0 stroke 1 matrix 1 0 0 1 0 0 m 5 5 l 7 7
 ccf-g4-H-2	image matrix 1 0 0 1 0 0 raw %97%8Ev%EE%08! ; path fill 0 stroke 1 matrix 1 0 0 1 0 0 m 0 0 l 9 9 ; path fill 0 stroke 1 matrix 1 0 0 1 0 0 m 5 5 l 7 7
 ccf-g4-rows-past-65535	image matrix 1 0 0 1 0 0 raw %97%8Ev%EE%08!%80 ; path fill 0 stroke 1 matrix 1 0 0 1 0 0 m 0 0 l 9 9 ; path fill 0 stroke 1 matrix 1 0 0 1 0 0 m 5 5 l 7 7
 ccf-g4-columns-past-65535	path fill 0 stroke 1 matrix 1 0 0 1 0 0 m 0 0 l 9 9 ; path fill 0 stroke 1 matrix 1 0 0 1 0 0 m 5 5 l 7 7
@@ -730,6 +731,25 @@ ccf-g3-2d-no-eol	image matrix 1 0 0 1 0 0 raw %D4/%1C%F8%AE%80%20%86 ; path fill
 ccf-no-params	path fill 0 stroke 1 matrix 1 0 0 1 0 0 m 0 0 l 9 9 ; path fill 0 stroke 1 matrix 1 0 0 1 0 0 m 5 5 l 7 7
 ccf-g3-no-columns	path fill 0 stroke 1 matrix 1 0 0 1 0 0 m 0 0 l 9 9 ; path fill 0 stroke 1 matrix 1 0 0 1 0 0 m 5 5 l 7 7
 ccf-g3-codes-EI	image matrix 1 0 0 1 0 0 raw %DD%80%09EI%00%80 ; path fill 0 stroke 1 matrix 1 0 0 1 0 0 m 0 0 l 9 9 ; path fill 0 stroke 1 matrix 1 0 0 1 0 0 m 5 5 l 7 7
+ccf-rows-more	image matrix 1 0 0 1 0 0 raw %97%8Ev%EE%08!%80%20EI%200%200%20m%209%209%20l%20S ; path fill 0 stroke 1 matrix 1 0 0 1 0 0 m 5 5 l 7 7
+ccf-no-data	image matrix 1 0 0 1 0 0 raw %20EI%200%200%20m%209%209%20l%20S ; path fill 0 stroke 1 matrix 1 0 0 1 0 0 m 5 5 l 7 7
+ccf-rows-past-content	path fill 0 stroke 1 matrix 1 0 0 1 0 0 m 0 0 l 9 9 ; path fill 0 stroke 1 matrix 1 0 0 1 0 0 m 5 5 l 7 7
+ccf-zeros-at-end	none
+ccf-g4-EI-inside	none
+ccf-unread-open-string	none
+ccf-k-plus-past-i32	image matrix 1 0 0 1 0 0 raw %A9%EC%EE+%A0%D5%90 ; path fill 0 stroke 1 matrix 1 0 0 1 0 0 m 0 0 l 9 9 ; path fill 0 stroke 1 matrix 1 0 0 1 0 0 m 5 5 l 7 7
+ccf-k-past-i32	image matrix 1 0 0 1 0 0 raw %97%8Ev%EE%08!%80 ; path fill 0 stroke 1 matrix 1 0 0 1 0 0 m 0 0 l 9 9 ; path fill 0 stroke 1 matrix 1 0 0 1 0 0 m 5 5 l 7 7
+ccf-k-real	image matrix 1 0 0 1 0 0 raw %A9%EC%EE+%A0%D5%90 ; path fill 0 stroke 1 matrix 1 0 0 1 0 0 m 0 0 l 9 9 ; path fill 0 stroke 1 matrix 1 0 0 1 0 0 m 5 5 l 7 7
+ccf-columns-plus-past-i32	image matrix 1 0 0 1 0 0 raw %97%8Ev%EE%08!%80 ; path fill 0 stroke 1 matrix 1 0 0 1 0 0 m 0 0 l 9 9 ; path fill 0 stroke 1 matrix 1 0 0 1 0 0 m 5 5 l 7 7
+ccf-rows-plus-past-i32	image matrix 1 0 0 1 0 0 raw %97%8Ev%EE%08!%80 ; path fill 0 stroke 1 matrix 1 0 0 1 0 0 m 0 0 l 9 9 ; path fill 0 stroke 1 matrix 1 0 0 1 0 0 m 5 5 l 7 7
+ccf-byte-align-integer	image matrix 1 0 0 1 0 0 raw %A8{;%8A%E85d%00 ; path fill 0 stroke 1 matrix 1 0 0 1 0 0 m 0 0 l 9 9 ; path fill 0 stroke 1 matrix 1 0 0 1 0 0 m 5 5 l 7 7
+ccf-W-below-0	path fill 0 stroke 1 matrix 1 0 0 1 0 0 m 1 1 l 2 2 ; path fill 0 stroke 1 matrix 1 0 0 1 0 0 m 0 0 l 9 9 ; path fill 0 stroke 1 matrix 1 0 0 1 0 0 m 5 5 l 7 7
+ccf-W-below-0-columns-68	image matrix 1 0 0 1 0 0 raw %DD%80%09EI%00%80%201%201%20m%202%202%20l%20S ; path fill 0 stroke 1 matrix 1 0 0 1 0 0 m 0 0 l 9 9 ; path fill 0 stroke 1 matrix 1 0 0 1 0 0 m 5 5 l 7 7
+ccf-H-below-0	path fill 0 stroke 1 matrix 1 0 0 1 0 0 m 1 1 l 2 2 ; path fill 0 stroke 1 matrix 1 0 0 1 0 0 m 0 0 l 9 9 ; path fill 0 stroke 1 matrix 1 0 0 1 0 0 m 5 5 l 7 7
+ccf-H-below-0-rows-2	image matrix 1 0 0 1 0 0 raw %DD%80%09EI%00%80%201%201%20m%202%202%20l%20S ; path fill 0 stroke 1 matrix 1 0 0 1 0 0 m 0 0 l 9 9 ; path fill 0 stroke 1 matrix 1 0 0 1 0 0 m 5 5 l 7 7
+ccf-rows-5-EI-Q-EI	image matrix 1 0 0 1 0 0 raw %97%0AEI%20Q
+ccf-rows-5-written-again	none
+ccf-g4-65535-a-side	image matrix 1 0 0 1 0 0 raw #8192:9c50825ef0adc325 ; path fill 0 stroke 1 matrix 1 0 0 1 0 0 m 0 0 l 9 9 ; path fill 0 stroke 1 matrix 1 0 0 1 0 0 m 5 5 l 7 7
 splice-lone-bi	none
 splice-lone-bi-taken	image matrix 1 0 0 1 0 0 raw x
 splice-ahx-reach	path fill 2 stroke 0 matrix 1 0 0 1 0 0 m 0 0 l 9 0 l 9 9 l 0 9 l 0 0 h

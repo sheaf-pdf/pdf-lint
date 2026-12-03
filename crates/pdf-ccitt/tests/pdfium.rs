@@ -32,9 +32,7 @@
 //! than PDFium in any part is in `differ.tsv`, with why. A case it reads
 //! with a fault, short of the rows asked, refused, or otherwise than PDFium
 //! is in `readings.tsv`, with what it makes of it: the XObject's decode,
-//! and every part where the case is in `differ.tsv`. And pdf-content-streams'
-//! own record of where PDFium ends an inline image of fax data, its `ccf-`
-//! cases, is held here too.
+//! and every part where the case is in `differ.tsv`.
 //!
 //! Reading a dictionary is a caller's, so the test's: each reading is given
 //! a case's `/DecodeParms` as it reads them ([`Written`]), which differ
@@ -104,9 +102,6 @@ const PDFIUM: &str = "pdfium";
 /// What the oracle puts after an inline image's data (`oracle/pdfium.py`,
 /// `FAX_TAIL`): so where PDFium ends the image shows in what it keeps.
 const TAIL: &[u8] = b" EI 0 0 m 9 9 l S EI 5 5 m 7 7 l S";
-
-/// How many of pdf-content-streams' cases are of fax data, `ccf-...`.
-const CCF: usize = 23;
 
 /// A list's lines under each reading, by the case's name: what each says
 /// of the case.
@@ -882,132 +877,6 @@ fn pdfiums_reading_is_held_to_pdfiums_own() {
                     ));
                 }
             }
-        }
-    }
-    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-}
-
-/// pdf-content-streams' set, where PDFium's ends of inline images are
-/// recorded.
-fn content_streams() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../pdf-content-streams/tests/pdfium")
-}
-
-/// An oracle's word for bytes back as the bytes (`oracle/pdfium.py`,
-/// `esc`): printable ASCII as it is, any other byte `%XX`, none `%`; past
-/// [`LONG`] bytes, `#` its length `:` its hash, which is compared as that.
-fn unescaped(word: &str) -> Vec<u8> {
-    if word == "%" {
-        return Vec::new();
-    }
-    let mut out = Vec::new();
-    let mut bytes = word.bytes();
-    while let Some(b) = bytes.next() {
-        if b == b'%' {
-            let hex: String = bytes.by_ref().take(2).map(char::from).collect();
-            out.push(u8::from_str_radix(&hex, 16).unwrap());
-        } else {
-            out.push(b);
-        }
-    }
-    out
-}
-
-/// Bytes as the oracle's word for them, past [`LONG`] bytes: `#` their
-/// length, `:` and their FNV-1a 64 hash.
-fn hashed(bytes: &[u8]) -> String {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for &b in bytes {
-        h = (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3);
-    }
-    format!("#{}:{h:016x}", bytes.len())
-}
-
-/// An inline image's dictionary as pdf-content-streams' `ccf-` cases write
-/// it, read by its words: `/W`, `/H`, `/BPC 1`, `/CS /G`, `/F /CCF` or `/F
-/// [/CCF]`, and `/DP << ... >>` or `/DP [<< ... >>]`, its keys those of a
-/// `.dict`. Any other word fails, by the case's name.
-fn inline_dictionary(name: &str, words: &str) -> (DecodeParms, u32, u32) {
-    let words: Vec<&str> = (words.split_ascii_whitespace())
-        .map(|w| w.trim_start_matches('[').trim_end_matches(']'))
-        .filter(|w| !w.is_empty())
-        .collect();
-    assert_eq!(words.first(), Some(&"BI"), "{name}: no BI");
-    let mut parms = DecodeParms::default();
-    let (mut width, mut height) = (None, None);
-    let mut i = 1;
-    while i < words.len() {
-        let value = words.get(i + 1).copied().unwrap_or_default();
-        let int = || -> i64 { value.parse().unwrap_or_else(|_| panic!("{name}: {value}")) };
-        let flag = || match value {
-            "true" => true,
-            "false" => false,
-            _ => panic!("{name}: {} {value} isn't true or false", words[i]),
-        };
-        match words[i] {
-            "/W" => width = Some(int() as u32),
-            "/H" => height = Some(int() as u32),
-            "/BPC" => assert_eq!(value, "1", "{name}: /BPC"),
-            "/CS" => assert_eq!(value, "/G", "{name}: /CS"),
-            "/F" => assert_eq!(value, "/CCF", "{name}: /F"),
-            "/DP" => assert_eq!(value, "<<", "{name}: /DP"),
-            ">>" => {
-                i += 1;
-                continue;
-            }
-            "/K" => parms.k = int(),
-            "/Columns" => parms.columns = int(),
-            "/Rows" => parms.rows = int(),
-            "/EndOfLine" => parms.end_of_line = flag(),
-            "/EncodedByteAlign" => parms.encoded_byte_align = flag(),
-            "/EndOfBlock" => parms.end_of_block = flag(),
-            "/BlackIs1" => parms.black_is_1 = flag(),
-            other => panic!("{name}: {other} in its inline image's dictionary"),
-        }
-        i += 2;
-    }
-    (parms, width.unwrap(), height.unwrap())
-}
-
-/// pdf-content-streams' record of where PDFium ends each inline image of
-/// fax data, its `ccf-` cases, held to PDFium's reading and the page
-/// parser's rule ([`kept`]): the bytes kept are those recorded, or none
-/// where no image is.
-#[test]
-fn pdfiums_reading_ends_the_content_streams_inline_images_where_pdfium_does() {
-    let set = content_streams();
-    let record = recorded(&set);
-    let names: Vec<String> = (rows(&set.join("cases.tsv")).into_iter())
-        .map(|r| r[0].clone())
-        .filter(|name| name.starts_with("ccf-"))
-        .collect();
-    assert_eq!(names.len(), CCF, "pdf-content-streams' ccf- cases");
-    let mut wrong = Vec::new();
-    for name in &names {
-        let content = fs::read(set.join("cases").join(format!("{name}.content"))).unwrap();
-        let at = (content.windows(4).position(|w| w == b" ID "))
-            .unwrap_or_else(|| panic!("{name}: no ID"));
-        let (words, after) = (&content[..at], &content[at + 4..]);
-        let (parms, width, height) = inline_dictionary(name, &String::from_utf8_lossy(words));
-        let ours = inline_end(parms, width, height, after).map(|n| &after[..n]);
-        let Some(answer) = record.get(name) else {
-            wrong.push(format!("{name}: no answer recorded"));
-            continue;
-        };
-        let raw = (answer.strip_prefix("image matrix "))
-            .and_then(|rest| rest.split(" raw ").nth(1))
-            .map(|rest| rest.split(' ').next().unwrap());
-        let same = match (raw, ours) {
-            (None, None) => true,
-            (Some(raw), Some(ours)) if raw.starts_with('#') => raw == hashed(ours),
-            (Some(raw), Some(ours)) => unescaped(raw) == ours,
-            _ => false,
-        };
-        if !same {
-            wrong.push(format!(
-                "{name}: PDFium keeps {raw:?}, and here {:?}",
-                ours.map(String::from_utf8_lossy)
-            ));
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));

@@ -594,8 +594,10 @@ fn ccitt_group4_black_is_1_and_truncated_row_recovery() {
     assert_eq!(rgba.pixel(0, 2), Some([255, 255, 255, 255]));
     assert_eq!(rgba.pixel(7, 2), Some([0, 0, 0, 255]));
 
-    // Truncated stream (only first 2 bytes, enough for Row 0..1, missing EOFB/Row 2..3):
-    // must recover decoded rows, fill remaining rows white, and report `Fault::TruncatedFax`!
+    // Truncated stream (only first 2 bytes, enough for Row 0 and Row 1's first code, missing
+    // EOFB/Row 2..3): under PDFium's rules the rows decoded stand, the rows that never came are
+    // sample 0, as PDFium leaves them (so black under `/BlackIs1 false`), and
+    // `Fault::TruncatedFax` is reported.
     let trunc_stream = Stream::new(
         dict! {
             "Subtype" => Object::name("Image"),
@@ -634,7 +636,8 @@ fn ccitt_group4_black_is_1_and_truncated_row_recovery() {
         "{faults:?}"
     );
     assert_eq!(trunc_rgba.pixel(0, 0), Some([0, 0, 0, 255]));
-    assert_eq!(trunc_rgba.pixel(7, 3), Some([255, 255, 255, 255]));
+    assert_eq!(trunc_rgba.pixel(7, 0), Some([255, 255, 255, 255]));
+    assert_eq!(trunc_rgba.pixel(7, 3), Some([0, 0, 0, 255]));
 }
 
 #[test]
