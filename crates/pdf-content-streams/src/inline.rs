@@ -604,7 +604,7 @@ impl<'a, 'r> Images<'a, 'r> {
         // where ISO 32000-2 ends it, over the filter's own end of data,
         // that end too, for the faults.
         let mut vain = 0;
-        let mut iso = None;
+        let mut iso = IsoEnd::None;
         let (size, capped) = self.size(&dict);
         let end = match (size, self.first_filter(&dict)) {
             (None, _) => End::Walk,
@@ -623,8 +623,7 @@ impl<'a, 'r> Images<'a, 'r> {
                 }
                 Filter::Flate | Filter::Lzw => self.decoded_end(bi, start, filter, &dict)?,
                 Filter::Dct | Filter::CcittFax => {
-                    let (end, read, past) =
-                        self.coded_end(bi, start, filter, &dict, sink.wants())?;
+                    let (end, read, past) = self.coded_end(bi, start, filter, &dict)?;
                     (vain, iso) = (read, past);
                     end
                 }
@@ -677,8 +676,25 @@ impl<'a, 'r> Images<'a, 'r> {
         if sink.wants() {
             // Where ISO's data ends, where that's past where it's found to
             // end here and before `EI`.
-            let past = |&iso: &usize| found == Found::Filter && data.end < iso && iso <= end - 2;
-            let iso = iso.filter(past).unwrap_or(data.end);
+            let iso = if found == Found::Filter {
+                match iso {
+                    IsoEnd::None => None,
+                    #[cfg(feature = "image-ends")]
+                    IsoEnd::At(at) => Some(at),
+                    #[cfg(feature = "image-ends")]
+                    IsoEnd::Fax {
+                        width,
+                        height,
+                        parms,
+                    } => crate::decoders::ccitt_iso(&s[start..end - 2], width, height, &parms)
+                        .map(|at| start + at),
+                }
+            } else {
+                None
+            };
+            let iso = iso
+                .filter(|&iso| data.end < iso && iso <= end - 2)
+                .unwrap_or(data.end);
             self.faults(&dict, between, &ends, &data, iso, end, sink);
         }
         Ok(Image::Read(end, data, found, capped))
@@ -1035,11 +1051,10 @@ impl<'a, 'r> Images<'a, 'r> {
 
     /// Where an image's DCT or CCITTFax data from `start` ends, what
     /// finding it read in vain, whatever comes after it, and, where a
-    /// decoder found its end, where the data ends as ISO 32000-2 reads it,
-    /// which for fax data is looked for only where `wants`: as the reading
-    /// asks ([`Limits::coded_ends`]), the stand-in's
-    /// ([`Images::stand_in`]), nothing decoded, or, with the `image-ends`
-    /// feature, the decoders' (`Images::decoders_end`).
+    /// decoder found its end, how to find where the data ends as ISO 32000-2
+    /// reads it ([`IsoEnd`]): as the reading asks ([`Limits::coded_ends`]),
+    /// the stand-in's ([`Images::stand_in`]), nothing decoded, or, with the
+    /// `image-ends` feature, the decoders' (`Images::decoders_end`).
     // Without the feature, the stand-in takes only where the data starts.
     #[cfg_attr(not(feature = "image-ends"), allow(unused_variables))]
     fn coded_end(
@@ -1048,12 +1063,11 @@ impl<'a, 'r> Images<'a, 'r> {
         start: usize,
         filter: Filter,
         dict: &ImageDict,
-        wants: bool,
-    ) -> Result<(End, usize, Option<usize>), Error> {
+    ) -> Result<(End, usize, IsoEnd), Error> {
         match self.lim.coded_ends {
-            CodedEnds::StandIn => Ok((self.stand_in(start, filter), 0, None)),
+            CodedEnds::StandIn => Ok((self.stand_in(start, filter), 0, IsoEnd::None)),
             #[cfg(feature = "image-ends")]
-            CodedEnds::Decoded => self.decoders_end(bi, start, filter, dict, wants),
+            CodedEnds::Decoded => self.decoders_end(bi, start, filter, dict),
         }
     }
 
@@ -1070,8 +1084,8 @@ impl<'a, 'r> Images<'a, 'r> {
     /// error at `bi`. ISO's end is past PDFium's where the filter's own end
     /// of data follows the rows PDFium decodes: a JPEG's end of image where
     /// bytes come before its start of image (PDFium counting its end from
-    /// there), fax data's end-of-block pattern
-    /// ([`decoders::ccitt_iso`](crate::decoders::ccitt_iso)).
+    /// there), fax data's end-of-block pattern, read over `&s[start..end - 2]`
+    /// once `EI` is found ([`decoders::ccitt_iso`](crate::decoders::ccitt_iso)).
     #[cfg(feature = "image-ends")]
     fn decoders_end(
         &mut self,
@@ -1079,8 +1093,7 @@ impl<'a, 'r> Images<'a, 'r> {
         start: usize,
         filter: Filter,
         dict: &ImageDict,
-        wants: bool,
-    ) -> Result<(End, usize, Option<usize>), Error> {
+    ) -> Result<(End, usize, IsoEnd), Error> {
         use crate::decoders::{self, Found};
         let s = self.s;
         let value = |key| dict.get(s, key).map_or(0, |r| integer(&s[r]));
@@ -1101,28 +1114,29 @@ impl<'a, 'r> Images<'a, 'r> {
                 // JPEG of one scan, to past the marker it stopped at, where
                 // PDFium's ends it.
                 let iso = match decoded.end {
-                    Found::At { read, .. } => Some(read),
-                    _ => None,
+                    Found::At { read, .. } => IsoEnd::At(start + read),
+                    _ => IsoEnd::None,
                 };
                 (decoded.end, iso)
             }
             _ => {
                 let parms = self.fax(dict);
                 let found = decoders::ccitt(data, width, height, &parms);
-                let iso = (wants && matches!(found, Found::At { .. }))
-                    .then(|| decoders::ccitt_iso(data, width, height, &parms))
-                    .flatten();
+                let iso = match found {
+                    Found::At { .. } => IsoEnd::Fax {
+                        width,
+                        height,
+                        parms,
+                    },
+                    _ => IsoEnd::None,
+                };
                 (found, iso)
             }
         };
         Ok(match found {
-            Found::At { end, read } => (
-                End::Filter(start + end, read),
-                0,
-                iso.map(|iso| start + iso),
-            ),
-            Found::Refused(read) => (End::Refused(read), 0, None),
-            Found::Undecoded(read) => (self.stand_in(start, filter), read, None),
+            Found::At { end, read } => (End::Filter(start + end, read), 0, iso),
+            Found::Refused(read) => (End::Refused(read), 0, IsoEnd::None),
+            Found::Undecoded(read) => (self.stand_in(start, filter), read, IsoEnd::None),
         })
     }
 
@@ -1846,4 +1860,21 @@ enum End {
     Scan,
     /// At the next `EI` operator, its tokens read as PDFium reads them.
     Walk,
+}
+
+/// Where an inline image's DCT or CCITTFax data ends as ISO 32000-2 reads
+/// it, when `Images::decoders_end` found its PDFium end.
+enum IsoEnd {
+    /// None: stand-in mode, refused, or undecoded.
+    None,
+    /// Already known from a single-pass decode (DCT).
+    #[cfg(feature = "image-ends")]
+    At(usize),
+    /// Fax parameters to scan `&s[start..end - 2]` once `EI` and caps pass.
+    #[cfg(feature = "image-ends")]
+    Fax {
+        width: i32,
+        height: i32,
+        parms: pdf_ccitt::DecodeParms,
+    },
 }

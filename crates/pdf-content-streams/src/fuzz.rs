@@ -235,7 +235,12 @@ fn fax(data: &[u8]) {
                 "where it stood, or the end"
             );
         }
-        Found::Refused(read) => assert_eq!(read, 0, "refused before it's read"),
+        Found::Refused(read) => {
+            assert!(
+                read == 0 || read > i32::MAX as usize,
+                "refused before it's read, or past 32 bits"
+            );
+        }
         Found::Undecoded(read) => assert!(read <= rest.len(), "read within the data"),
     }
     if let Some(iso) = ccitt_iso(rest, width, height, &parms) {

@@ -3420,6 +3420,106 @@ fn a_filters_own_end_of_data_is_iso_s_data() {
     assert_eq!(told_with(&s, &DECODED), []);
 }
 
+/// Decoded, with the `image-ends` feature and a collecting fault sink,
+/// finding ISO's end of inline fax data scans only `&s[start..end - 2]`
+/// once `EI` is found: repeating Group 3 1D inline images before a 1 MiB
+/// tail run in linear time under `image_ends: 0`, an end-of-block pattern
+/// after `EI` is never mistaken for the image's own, and unterminated or
+/// over-budget images fail before any ISO scan runs.
+#[cfg(feature = "image-ends")]
+#[test]
+fn inline_fax_iso_scan_stays_before_ei_and_honours_the_budget() {
+    let zero_budget = Limits {
+        image_ends: 0,
+        ..DECODED
+    };
+    let none = ResCx::none();
+    // One Group 3 1D white row of 8 columns (`10011` -> 0x98), with `/Rows 1`
+    // and no RTC, repeated 1,000 times before a 1 MiB comment of 0x98 bytes.
+    let g3_one = b"BI /W 8 /H 1 /BPC 1 /CS /G /F /CCF /DP <</K 0 /Columns 8 /Rows 1>> ID \x98 EI ";
+    let mut tail = Vec::with_capacity((1 << 20) + 2);
+    tail.push(b'%');
+    tail.resize((1 << 20) + 1, 0x98);
+    tail.push(b'\n');
+    let many = [&g3_one.repeat(1_000)[..], &tail].concat();
+    let started = std::time::Instant::now();
+    assert_eq!(told_with(&many, &zero_budget), []);
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+
+    // Tokens (`xy`) between the coded row and `EI` are still reported when a
+    // Group 3 RTC pattern appears after `EI`.
+    let rtc = b"\x00\x10\x01\x00\x10\x01\x00\x10\x01";
+    let with_after = [
+        &b"BI /W 8 /H 1 /BPC 1 /CS /G /F /CCF /DP <</K 0 /Columns 8 /Rows 1>> ID \x98xy EI ("[..],
+        rtc,
+        b") Tj",
+    ]
+    .concat();
+    assert_eq!(
+        told_with(&with_after, &zero_budget),
+        vec![(
+            place(&with_after, b"xy"),
+            "xy is between an inline image's data and its EI".to_string(),
+        )]
+    );
+
+    // Unterminated image and over-budget overshoot fail with a collecting sink.
+    let unclosed = [
+        &b"BI /W 8 /H 1 /BPC 1 /CS /G /F /CCF /DP <</K 0 /Columns 8 /Rows 1>> ID \x98"[..],
+        &vec![0x98; 1 << 18],
+    ]
+    .concat();
+    let mut kept = Collected::default();
+    let err = operations(&unclosed, &none, &zero_budget)
+        .with_sink(&mut kept)
+        .find_map(Result::err)
+        .unwrap();
+    assert_eq!(err.kind, ErrorKind::InlineImage);
+
+    let overshoot =
+        b"BI /W 16 /H 4 /F /CCF /DP <</K -1 /Columns 16 /Rows 65535>> ID \x00\x00 EI q Q";
+    let mut kept = Collected::default();
+    let err = operations(overshoot, &none, &zero_budget)
+        .with_sink(&mut kept)
+        .find_map(Result::err)
+        .unwrap();
+    assert_eq!(err.kind, ErrorKind::ImageEnds);
+}
+
+/// Decoded, with the `image-ends` feature, a 65,535 by 65,535 Group 4
+/// inline image (~512 MiB of virtual row bytes, twice `pdf-ccitt`'s 256 MiB
+/// default output cap) ending in T.6's 24-bit EOFB has its pattern read to
+/// the end—both when `/Rows` states 65,535 and when `/Rows` states 1—with
+/// neither `Fault::BeforeEi` for the pattern's non-space byte (`0x02`) nor
+/// `Fault::ImageLength` for `/L` counting through the pattern.
+#[cfg(feature = "image-ends")]
+#[test]
+fn a_65_535_by_65_535_inline_fax_pattern_is_read_past_256_mib_of_rows() {
+    // 65,535 `V(0)` 1-bits (8,191 * 8 + 7), followed by two 12-bit EOLs
+    // (`000000000001` twice) and 1 zero pad bit = 8,195 bytes total.
+    let mut coded = vec![0xFF_u8; 8_191];
+    coded.extend_from_slice(&[0xFE, 0x00, 0x20, 0x02]);
+    assert_eq!(coded.len(), 8_195);
+
+    for (rows, pdfium_data_len) in [(65_535, 8_192), (1, 1)] {
+        let dict = format!(
+            "BI /W 65535 /H 65535 /BPC 1 /CS /G /F /CCF \
+             /DP <</K -1 /Columns 65535 /Rows {rows}>> /L 8195 ID "
+        );
+        let s = [dict.as_bytes(), &coded, b" EI"].concat();
+        let start = dict.len();
+        assert_eq!(
+            first_image(&s, &DECODED),
+            (
+                &coded[..pdfium_data_len],
+                ImageStream::Data(start..start + 8_195)
+            ),
+            "/Rows {rows}"
+        );
+        assert_eq!(told_with(&s, &DECODED), [], "/Rows {rows}");
+    }
+}
+
 /// What content is made of, run together into tokens.
 const PIECES: &[&[u8]] = &[
     b" ",
