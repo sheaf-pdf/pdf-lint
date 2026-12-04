@@ -506,9 +506,9 @@ impl Params {
     /// ([`Decoded::read`](crate::Decoded::read)), where the decode ends at
     /// the rows stated or the data's end. A cap ends it sooner, and
     /// [`Limits::output`](crate::Limits::output) counts the rows though
-    /// none is made, PDFium having no such bound: a caller gives a cap that
-    /// holds the rows, their count times [`Params::stride`] (under 512 MiB
-    /// at the most, where the default is 256 MiB), or takes
+    /// none is made, PDFium having no such bound: a caller fits the cap to
+    /// the rows ([`Options::for_params`](crate::Options::for_params), under
+    /// 512 MiB at the most, where the default is 256 MiB), or takes
     /// [`End::Cap`](crate::End::Cap) as an end not found. Where the image
     /// ends from there is PDFium's page parser's, and the caller's: at the
     /// end of the last word before the next `EI`. The bytes kept are then

@@ -1111,7 +1111,7 @@ pub(crate) fn every_call(data: &[u8], params: &Params, options: &Options) -> Rea
     let mut given = Vec::new();
     let mut decoder = Decoder::with_sink(data, params, options, &mut given).unwrap();
     let mut index = 0;
-    let mut buffer = vec![0; params.stride().min(options.limits.output)];
+    let mut buffer = vec![0; (params.stride() as u64).min(options.limits.output) as usize];
     let mut replacements = Vec::new();
     while let Some(row) = decoder.next_row() {
         assert_eq!(row.index(), index, "{what}");
@@ -1175,7 +1175,7 @@ pub(crate) fn every_call(data: &[u8], params: &Params, options: &Options) -> Rea
     let stride = params.stride();
     assert_eq!(pixels.len(), decoded.rows as usize * stride, "{what}");
     assert!(
-        pixels.len() <= options.limits.output,
+        (pixels.len() as u64) <= options.limits.output,
         "{what}: past the cap"
     );
     held(data, params, &decoded, &faults, &what);
@@ -1513,7 +1513,7 @@ const HUGE: [u32; 8] = [
 /// cap, [`SMALL_OUTPUT`], and read unpainted under none: so that no input
 /// makes a body allocate past a few MiB.
 const WIDE: usize = 4096;
-const SMALL_OUTPUT: usize = 1 << 16;
+const SMALL_OUTPUT: u64 = 1 << 16;
 
 /// What the head of an input to [`decoder`] and [`differential`] draws:
 /// the parameters, the caps, the coded data, and bytes to put after it.
@@ -1558,8 +1558,8 @@ impl Drawn {
         }
         let stride = params.stride();
         let mut limits = match caps % 8 {
-            0 => Limits::DEFAULT.with_output(stride.saturating_mul(usize::from(caps >> 3 & 7))),
-            1 => Limits::DEFAULT.with_output(usize::from(caps >> 3)),
+            0 => Limits::DEFAULT.with_rows(&params, u32::from(caps >> 3 & 7)),
+            1 => Limits::DEFAULT.with_output(u64::from(caps >> 3)),
             2 => Limits::DEFAULT.with_working(8 * usize::from(caps >> 3 & 7)),
             3 => Limits::DEFAULT.with_working(1024),
             _ => Limits::DEFAULT,
@@ -1648,7 +1648,7 @@ pub fn decoder(data: &[u8]) -> Held {
     } = Drawn::of(data);
     let got = promises(&data, &params, &Options::new(limits), &after);
     if params.stride() > WIDE {
-        let unpainted = Options::new(limits.with_output(usize::MAX));
+        let unpainted = Options::new(limits.with_output(u64::MAX));
         scanned(&data, &params, &unpainted);
     }
     Held {
@@ -1708,7 +1708,7 @@ pub fn differential(data: &[u8], outside: impl Fn(&[u8], &Params) -> Outside) ->
         params.rows = None;
     }
     let what = format!("{params:?} {} bytes", data.len());
-    let options = Options::new(Limits::DEFAULT.with_output(usize::MAX));
+    let options = Options::new(Limits::DEFAULT.with_output(u64::MAX));
     let mut faults = Vec::new();
     let mut decoder = Decoder::with_sink(&data, &params, &options, &mut faults).unwrap();
     let mut ours = Vec::new();
@@ -2273,8 +2273,8 @@ impl Drawn3 {
         }
         let stride = params.stride();
         let mut limits = match caps % 8 {
-            0 => Limits::DEFAULT.with_output(stride.saturating_mul(usize::from(caps >> 3 & 7))),
-            1 => Limits::DEFAULT.with_output(usize::from(caps >> 3)),
+            0 => Limits::DEFAULT.with_rows(&params, u32::from(caps >> 3 & 7)),
+            1 => Limits::DEFAULT.with_output(u64::from(caps >> 3)),
             2 => Limits::DEFAULT.with_working(8 * usize::from(caps >> 3 & 7)),
             3 => Limits::DEFAULT.with_working(1024),
             _ => Limits::DEFAULT,
@@ -2661,7 +2661,7 @@ pub fn group3(data: &[u8]) -> HeldGroup3 {
     } = Drawn3::of(data);
     let got = promises(&data, &params, &Options::new(limits), &after);
     if params.stride() > WIDE {
-        let unpainted = Options::new(limits.with_output(usize::MAX));
+        let unpainted = Options::new(limits.with_output(u64::MAX));
         scanned(&data, &params, &unpainted);
     }
     if let Some(page) = &shape.page {
@@ -2680,7 +2680,7 @@ pub fn group3(data: &[u8]) -> HeldGroup3 {
         let tolerant = promises(&data, &params, &options, &after);
         if params.stride() > WIDE {
             let unpainted =
-                Options::new(limits.with_output(usize::MAX)).with_damaged_rows(damaged_rows);
+                Options::new(limits.with_output(u64::MAX)).with_damaged_rows(damaged_rows);
             scanned(&data, &params, &unpainted);
         }
         Some(tolerated(&params, &got, &tolerant, damaged_rows, &what))
@@ -2931,7 +2931,7 @@ pub fn group3_differential(
         params.rows = None;
     }
     let what = format!("{params:?} {} bytes, framed {:?}", data.len(), shape.framed);
-    let options = Options::new(Limits::DEFAULT.with_output(usize::MAX));
+    let options = Options::new(Limits::DEFAULT.with_output(u64::MAX));
     let mut faults = Vec::new();
     let mut decoder = Decoder::with_sink(&data, &params, &options, &mut faults).unwrap();
     let mut ours = Vec::new();
@@ -3082,7 +3082,7 @@ fn pdfium_calls(data: &[u8], params: &Params, options: &Options) -> (Read, u64) 
     let mut appended = Vec::new();
     let mut given = Vec::new();
     let mut decoder = Decoder::with_sink(data, params, options, &mut given).unwrap();
-    let mut buffer = vec![0; params.stride().min(options.limits.output)];
+    let mut buffer = vec![0; (params.stride() as u64).min(options.limits.output) as usize];
     let (mut index, mut bits) = (0, 0);
     while let Some(row) = decoder.next_row() {
         assert_eq!(row.index(), index, "{what}");
@@ -3159,7 +3159,7 @@ fn pdfium_calls(data: &[u8], params: &Params, options: &Options) -> (Read, u64) 
     let stated = params.rows.expect("a count stated, as the reading takes");
     assert_eq!(pixels.len(), decoded.rows as usize * stride, "{what}");
     assert!(
-        pixels.len() <= options.limits.output,
+        (pixels.len() as u64) <= options.limits.output,
         "{what}: past the cap"
     );
     assert!(decoded.read <= data.len(), "{what}: read past the data");
@@ -3396,7 +3396,7 @@ fn pdfium_encoded(input: &[u8]) -> u8 {
         row[least - 1] &= inside;
     }
     let what = format!("{written:?} {count} rows, framing {framing}");
-    let options = Options::DEFAULT.with_reading(Reading::Pdfium);
+    let options = Options::for_params(&written).with_reading(Reading::Pdfium);
     let (got, bits) = pdfium_calls(&coded, &written, &options);
     assert_eq!(got.faults, [], "{what}: faults");
     assert_eq!(got.decoded.end, End::Rows, "{what}: {:?}", got.decoded);

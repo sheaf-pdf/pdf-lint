@@ -649,7 +649,7 @@ impl Image<'_> {
         let case = self.case;
         let params = Params::pdfium(case.pdfium, case.width, case.height)
             .map_err(|refused| format!("refused {refused:?}"))?;
-        let options = Options::DEFAULT.with_reading(Reading::Pdfium);
+        let options = Options::for_params(&params).with_reading(Reading::Pdfium);
         let mut pixels = Vec::new();
         let mut faults: Vec<Fault> = Vec::new();
         let decoded = decode_into_with(data, &params, &options, &mut pixels, &mut faults)
@@ -728,7 +728,7 @@ fn kept(content: &[u8], read: usize) -> Option<usize> {
 /// `ID`.
 fn inline_end(parms: DecodeParms, width: u32, height: u32, content: &[u8]) -> Option<usize> {
     let params = Params::pdfium_inline(parms, width, height).ok()?;
-    let options = Options::DEFAULT.with_reading(Reading::Pdfium);
+    let options = Options::for_params(&params).with_reading(Reading::Pdfium);
     let decoded = scan(content, &params, &options).unwrap();
     kept(content, decoded.read)
 }

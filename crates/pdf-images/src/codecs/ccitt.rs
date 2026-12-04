@@ -180,7 +180,7 @@ fn fax_options(output: usize, working: usize, damaged_rows: u32, rules: Rules) -
         _ => FaxReading::Pdfium,
     };
     let caps = pdf_ccitt::Limits::DEFAULT
-        .with_output(output)
+        .with_output(output as u64)
         .with_working(working);
     Options::new(caps)
         .with_damaged_rows(damaged_rows)

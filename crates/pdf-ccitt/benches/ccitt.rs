@@ -1184,7 +1184,7 @@ fn hostile(text: &Page, coded: &[u8]) -> Vec<Hostile> {
         ),
         data: ones,
         params: width,
-        options: Options::new(Limits::DEFAULT.with_output(text.data.len())),
+        options: Options::new(Limits::DEFAULT.with_output(text.data.len() as u64)),
         faults: vec![],
     };
 

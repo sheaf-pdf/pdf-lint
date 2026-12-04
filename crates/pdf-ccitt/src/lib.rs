@@ -418,7 +418,7 @@
 //! PDFium's fax decoder gives of any data, as of chromium/8152, and
 //! [`Decoded::read`] is where that decoder stops, unless a cap ended the
 //! decode first: PDFium has none, so a caller that looks for its stop
-//! gives an output cap the rows stated fit ([`scan`]). A row is read as far
+//! fits the output cap to the rows stated ([`Options::for_params`], [`scan`]). A row is read as far
 //! as its codes go and given as painted; no fault ends a decode, though
 //! each is still said; no end-of-block pattern is read; and before and
 //! after rows the reading takes what PDFium takes. What's around the
@@ -440,7 +440,7 @@
 //! let params = Params::pdfium(parms, 16, 3).unwrap();
 //! assert_eq!(params.rows, Some(3));
 //!
-//! let options = Options::DEFAULT.with_reading(Reading::Pdfium);
+//! let options = Options::for_params(&params).with_reading(Reading::Pdfium);
 //! let mut pixels = Vec::new();
 //! let decoded = decode_into(&coded, &params, &options, &mut pixels).unwrap();
 //! // The third row is given as painted: black from 2 to 6, and the black run

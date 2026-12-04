@@ -89,7 +89,7 @@ impl<S: Sink> Decoder<'_, S> {
         if self.params.rows == Some(self.rows) {
             return Err(End::Rows);
         }
-        let stride = self.params.stride();
+        let stride = self.params.stride() as u64;
         if self.left < stride {
             return Err(End::Cap(Cap::Output));
         }
@@ -1286,15 +1286,16 @@ mod tests {
         let inline = Params::pdfium_inline(parms, 65_535, 65_535).unwrap();
         let data = vec![0xff; 9_000];
         let capped = scan(&data, &inline, &PDFIUM).unwrap();
-        let rows = (Limits::DEFAULT.output / inline.stride()) as u32;
+        let rows = (Limits::DEFAULT.output / inline.stride() as u64) as u32;
         assert_eq!(
             (capped.rows, capped.read, capped.end),
             (rows, 4_096, End::Cap(Cap::Output))
         );
         assert!(!capped.is_complete());
-        let fits = 65_535 * inline.stride();
-        assert!(fits < 512 << 20 && fits > Limits::DEFAULT.output);
-        let options = Options::new(Limits::DEFAULT.with_output(fits)).with_reading(Reading::Pdfium);
+        let options = Options::for_params(&inline).with_reading(Reading::Pdfium);
+        assert!(
+            options.limits.output < 512 << 20 && options.limits.output > Limits::DEFAULT.output
+        );
         let whole = scan(&data, &inline, &options).unwrap();
         assert_eq!(
             (whole.rows, whole.read, whole.end),

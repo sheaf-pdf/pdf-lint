@@ -354,11 +354,7 @@ pub(crate) fn ccitt(data: &[u8], width: i32, height: i32, parms: &DecodeParms) -
     let Some(params) = fax(width, height, parms) else {
         return Found::Refused(0);
     };
-    let rows = params
-        .rows
-        .map_or(0, |rows| usize::try_from(rows).unwrap_or(usize::MAX));
-    let fitted = Limits::DEFAULT.with_output(rows.saturating_mul(params.stride()));
-    let options = Options::new(fitted).with_reading(Reading::Pdfium);
+    let options = Options::new(Limits::for_params(&params)).with_reading(Reading::Pdfium);
     let Ok(decoded) = pdf_ccitt::scan(data, &params, &options) else {
         return Found::Refused(0);
     };

@@ -1257,8 +1257,8 @@ fn pdfium_oracle_draws_a_cut_group_4_image_black_where_its_rows_never_came() {
                 ..DecodeParms::default()
             };
             let params = Params::pdfium(parms, width, height).unwrap();
-            let reading = pdf_ccitt::Options::new(pdf_ccitt::Limits::DEFAULT)
-                .with_reading(pdf_ccitt::Reading::Pdfium);
+            let reading =
+                pdf_ccitt::Options::for_params(&params).with_reading(pdf_ccitt::Reading::Pdfium);
             let came =
                 pdf_ccitt::decode_into_with(&kept, &params, &reading, &mut Vec::new(), &mut ())
                     .unwrap()
