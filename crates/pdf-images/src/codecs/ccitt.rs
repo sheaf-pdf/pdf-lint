@@ -3,7 +3,7 @@
 //! PDFium makes it.
 
 use pdf_ccitt::Reading as FaxReading;
-use pdf_ccitt::{Cap, DecodeParms, Decoded, Decoder, End, Options, Params};
+use pdf_ccitt::{Cap, Coding, DecodeParms, Decoded, Decoder, End, Options, Params};
 use pdf_objects::fault::{Place, Sink};
 use pdf_objects::{Dict, Resolve, Rules, Value};
 
@@ -171,16 +171,30 @@ fn codec_error(detail: String) -> Error {
     }
 }
 
-/// The decoder's options: an output cap of `output` bytes, a working cap of `working`,
-/// `damaged_rows` tolerated, and the reading `rules` name: the strict reading under
+/// Under `Rules::Pdfium`, PDFium refuses the fax image's parameters or empty stream.
+fn pdfium_refused(detail: impl Into<String>) -> Error {
+    Error::Refused {
+        codec: ImageCodec::CcittFax,
+        detail: detail.into(),
+    }
+}
+
+/// The decoder's options: an output cap fitted to `height` rows of `params`, a working cap of
+/// `working`, `damaged_rows` tolerated, and the reading `rules` name: the strict reading under
 /// `Rules::Iso`, PDFium's under any other.
-fn fax_options(output: usize, working: usize, damaged_rows: u32, rules: Rules) -> Options {
+fn fax_options(
+    params: &Params,
+    height: u32,
+    working: usize,
+    damaged_rows: u32,
+    rules: Rules,
+) -> Options {
     let reading = match rules {
         Rules::Iso => FaxReading::Iso,
         _ => FaxReading::Pdfium,
     };
     let caps = pdf_ccitt::Limits::DEFAULT
-        .with_output(output as u64)
+        .with_rows(params, height)
         .with_working(working);
     Options::new(caps)
         .with_damaged_rows(damaged_rows)
@@ -291,36 +305,27 @@ where
 /// Whether the rows a strict decode gave are the image's: at the end-of-block pattern, the rows
 /// stated, the data's end, or the image's height of rows (the output cap), they are, as they
 /// are after a fault that came once rows had; a fault before any row is an error, and so is any
-/// other end ([`no_such_end`]).
+/// other end.
 fn ended(decoded: &Decoded) -> Result<(), Error> {
     match decoded.end {
         End::EndOfBlock | End::Rows | End::Data | End::Cap(Cap::Output) => Ok(()),
         End::Fault(_) if decoded.rows > 0 => Ok(()),
-        End::Fault(fault) => Err(codec_error(fault.to_string())),
-        _ => Err(no_such_end()),
+        other => Err(codec_error(other.to_string())),
     }
-}
-
-/// The error of an end no decode here comes to: the decoder's working cap, which
-/// [`decode_rows`] sets to hold a row's every change, its count of rows past what a `u32`
-/// holds, where a count is always stated, and under PDFium's reading a fault or the
-/// end-of-block pattern, neither of which ends a decode there.
-fn no_such_end() -> Error {
-    codec_error("the decoder ended where no decode of an image's rows ends".to_string())
 }
 
 /// `data` decoded as PDFium draws a fax image `width` by `height` (as of chromium/8152), by
 /// `pdf-ccitt`'s reading of PDFium's fax decoder and the rules PDFium's image layer keeps around
 /// it, under `Rules::Pdfium`:
 ///
-/// - No data is no image ([`Error::Codec`]).
+/// - No data is no image ([`Error::Refused`]).
 /// - The dictionary is read as PDFium reads it, every key an integer ([`pdfium_parms`]); then
 ///   [`Params::pdfium`] settles the decoder's parameters, refusing those PDFium makes no decoder
 ///   of: columns (`/Columns`, or the width where it's 0) or the rows its decoder is made with
 ///   (`/Rows`, or the height where it's 0 or past 65,535) below 1 or past 65,535. So the limit is
 ///   on those, not on the image's own size: an image past 65,535 a side is drawn where they're
-///   within it. A refusal is no image.
-/// - A decoder's row of fewer bytes than the image's row is no image.
+///   within it. A refusal is no image ([`Error::Refused`]).
+/// - A decoder's row of fewer bytes than the image's row is no image ([`Error::Refused`]).
 /// - The decoder is asked for the image's height of rows, whatever `/Rows` counts, each cut to
 ///   the image's width, or white from where it ends, as under ISO 32000-2's rules.
 /// - No fault ends the decode, so damaged rows are drawn as PDFium draws them; and rows that
@@ -345,13 +350,14 @@ where
     S: Sink<Fault> + ?Sized,
 {
     if data.is_empty() {
-        return Err(codec_error("no data".to_string()));
+        return Err(pdfium_refused("no data"));
     }
-    let params = Params::pdfium(pdfium_parms(objects, parms)?, width, height)
-        .map_err(|refused| codec_error(refused.to_string()))?;
+    let parms = pdfium_parms(objects, parms)?;
+    let params = Params::pdfium(parms, width, height)
+        .map_err(|_| pdfium_refused(pdfium_param_refusal(&parms, width, height)))?;
     let row_bytes = (width as usize).div_ceil(8);
     if params.stride() < row_bytes {
-        return Err(codec_error(format!(
+        return Err(pdfium_refused(format!(
             "/Columns ({}) codes rows of fewer bytes than the image's width ({width})",
             params.columns
         )));
@@ -374,7 +380,7 @@ where
     )?;
     match rows.decoded.end {
         End::Rows | End::Data | End::Cap(Cap::Output) => {}
-        _ => return Err(no_such_end()),
+        other => return Err(codec_error(other.to_string())),
     }
     if rows.decoded.rows < height {
         forward.sink.fault(place, Fault::TruncatedFax);
@@ -391,6 +397,34 @@ where
         stride: row_bytes,
         data: samples,
     })
+}
+
+/// Which key and value made [`Params::pdfium`] refuse `parms` for an image `width` by `height`
+/// (`parms` having already been held in signed 32 bits by [`pdfium_parms`]).
+fn pdfium_param_refusal(parms: &DecodeParms, width: u32, height: u32) -> String {
+    if parms.columns == 0 && !(1..=65_535).contains(&width) {
+        format!("/Width ({width}) outside PDFium's fax limit (1..=65535)")
+    } else if parms.columns != 0 && !(1..=65_535).contains(&parms.columns) {
+        format!(
+            "/Columns ({}) outside PDFium's fax limit (1..=65535)",
+            parms.columns
+        )
+    } else if parms.rows < 0 {
+        format!(
+            "/Rows ({}) outside PDFium's fax limit (1..=65535)",
+            parms.rows
+        )
+    } else if parms.rows > 65_535 {
+        debug_assert!(!(1..=65_535).contains(&height));
+        format!(
+            "/Rows ({}) and /Height ({height}) outside PDFium's fax limit (1..=65535)",
+            parms.rows
+        )
+    } else {
+        debug_assert_eq!(parms.rows, 0);
+        debug_assert!(!(1..=65_535).contains(&height));
+        format!("/Height ({height}) outside PDFium's fax limit (1..=65535)")
+    }
 }
 
 /// The rows a decode gave, as the image's.
@@ -447,7 +481,7 @@ where
     // its parts is.
     let row_bytes = (width as usize).div_ceil(8);
     let scratch = if columns == width { 0 } else { params.stride() };
-    let (working, held) = working_rows(columns, damaged_rows);
+    let (working, held) = working_rows(params, damaged_rows, rules);
     let beside = (scratch as u64).saturating_add(held);
     let bytes = check_sample_budget(
         (row_bytes as u64 * u64::from(height)).saturating_add(beside),
@@ -456,9 +490,8 @@ where
     let image_bytes = bytes - beside as usize;
 
     // The image's height of the decoder's rows at the most, so that a `/Rows` past the height
-    // stops at it.
-    let output = params.stride().saturating_mul(height as usize);
-    let options = fax_options(output, working as usize, damaged_rows, rules);
+    // stops at it, without overflowing `usize` on 32-bit targets.
+    let options = fax_options(params, height, working as usize, damaged_rows, rules);
     let mut samples = Vec::with_capacity(image_bytes);
     let decoded = if scratch == 0 {
         pdf_ccitt::decode_into_with(data, params, &options, &mut samples, forward)
@@ -486,16 +519,21 @@ where
     })
 }
 
-/// What the decoder's working rows can come to for rows of `columns` pixels, in bytes: the
-/// working cap to give it, and the most it holds under that cap. The decoder keeps two rows as
-/// their changes, 4 bytes a change and no more changes in a row than it has columns, so the cap
-/// is 8 bytes a column (256 KiB at the default 32,768 columns), which no row can pass; and where
-/// `damaged_rows` are tolerated it can keep a third row, 4 bytes a column more. It allocates
-/// them as rows need them, so most images are decoded in far less; for the moment a row's room
-/// grows it can hold as much again as it grows from, as any buffer that grows.
-fn working_rows(columns: u32, damaged_rows: u32) -> (u64, u64) {
-    let working = 8 * u64::from(columns);
-    let third = if damaged_rows > 0 { working / 2 } else { 0 };
+/// What the decoder's working rows can come to for `params`, in bytes: the working cap to give it,
+/// and the most it holds under that cap. The decoder keeps two rows as their changes, 4 bytes a
+/// change and no more changes in a row than it has columns, so the cap is 8 bytes a column
+/// (256 KiB at the default 32,768 columns), which no row can pass; and where `damaged_rows`
+/// applies—under `Rules::Iso` in Group 3 with `/EndOfLine` (ISO 32000-2, Table 11)—it can keep a
+/// third row, 4 bytes a column more. It allocates them as rows need them, so most images are
+/// decoded in far less; for the moment a row's room grows it can hold as much again as it grows
+/// from, as any buffer that grows.
+fn working_rows(params: &Params, damaged_rows: u32, rules: Rules) -> (u64, u64) {
+    let working = 8 * u64::from(params.columns);
+    let tolerant = damaged_rows > 0
+        && params.end_of_line
+        && !matches!(params.coding, Coding::Group4)
+        && matches!(rules, Rules::Iso);
+    let third = if tolerant { working / 2 } else { 0 };
     (working, working + third)
 }
 
@@ -539,7 +577,7 @@ fn fill_white(samples: &mut Vec<u8>, bytes: usize, row_bytes: usize, width: u32,
 mod tests {
     use std::collections::BTreeMap;
 
-    use pdf_ccitt::{Coding, FaultKind, Params, Polarity, Refused};
+    use pdf_ccitt::{Coding, FaultKind, Params, Polarity};
     use pdf_objects::fault::Place;
     use pdf_objects::{
         Dict, Object, ObjectId, Resolve, Stream, Unreadable, Why, WithStreams, dict,
@@ -1057,22 +1095,81 @@ mod tests {
             let fax = image(16, 2, parms, group4(&rows, 16, Polarity::WhiteIs1));
             assert_eq!(read_as_pdfium(&fax), Ok((rows.to_vec(), vec![])));
         }
-        // `/Columns` -1 as 32 bits hold it, 2^32 - 1: no decoder, so no image, in the
-        // decoder's words.
+        // `/Columns` -1 as 32 bits hold it, 2^32 - 1: no decoder, so no image, naming the
+        // offending key and signed 32-bit value.
         let parms = dict! { "K" => -1_i64, "Columns" => i64::from(u32::MAX), "BlackIs1" => true };
         assert_eq!(
-            read_as_pdfium(&image(16, 2, parms, coded)).err(),
-            Some(Error::Codec {
+            read_as_pdfium(&image(16, 2, parms, coded.clone())).err(),
+            Some(Error::Refused {
                 codec: ImageCodec::CcittFax,
-                detail: Refused::Pdfium.to_string(),
+                detail: "/Columns (-1) outside PDFium's fax limit (1..=65535)".to_string(),
             })
         );
+
+        // Every `Params::pdfium` refusal names the exact key and value that put the decoder's
+        // dimensions outside `1..=65535`, while `/Rows` past 65,535 with a valid `/Height` falls
+        // back to `/Height` and decodes.
+        let mut raised = Limits::DEFAULT;
+        raised.max_width = 70_000;
+        raised.max_height = 70_000;
+        let read_raised = |fax: &Stream| {
+            let objects = BTreeMap::new();
+            let streams = WithStreams::new(&objects, |id, _| {
+                Err(Unreadable::new(id, Why::Damaged, "no indirect streams"))
+            });
+            crate::decode_stream_raw(streams, fax, None, &DecodeOptions::PDFIUM, &raised)
+        };
+        let fallback =
+            dict! { "K" => -1_i64, "Columns" => 16_i64, "Rows" => 70_000_i64, "BlackIs1" => true };
+        assert!(read_raised(&image(16, 2, fallback, coded.clone())).is_ok());
+
+        for (width, height, parms, expected) in [
+            (
+                65_536,
+                2,
+                dict! { "K" => -1_i64, "Columns" => 0_i64 },
+                "/Width (65536) outside PDFium's fax limit (1..=65535)",
+            ),
+            (
+                16,
+                2,
+                dict! { "K" => -1_i64, "Columns" => 70_000_i64 },
+                "/Columns (70000) outside PDFium's fax limit (1..=65535)",
+            ),
+            (
+                16,
+                2,
+                dict! { "K" => -1_i64, "Columns" => 16_i64, "Rows" => -1_i64 },
+                "/Rows (-1) outside PDFium's fax limit (1..=65535)",
+            ),
+            (
+                16,
+                65_536,
+                dict! { "K" => -1_i64, "Columns" => 16_i64, "Rows" => 70_000_i64 },
+                "/Rows (70000) and /Height (65536) outside PDFium's fax limit (1..=65535)",
+            ),
+            (
+                16,
+                65_536,
+                dict! { "K" => -1_i64, "Columns" => 16_i64, "Rows" => 0_i64 },
+                "/Height (65536) outside PDFium's fax limit (1..=65535)",
+            ),
+        ] {
+            assert_eq!(
+                read_raised(&image(width, height, parms, coded.clone())).err(),
+                Some(Error::Refused {
+                    codec: ImageCodec::CcittFax,
+                    detail: expected.to_string(),
+                }),
+                "{expected}"
+            );
+        }
     }
 
     #[test]
     fn under_pdfium_rules_no_data_or_a_row_short_of_the_width_is_no_image() {
         let no_image = |detail: &str| {
-            Some(Error::Codec {
+            Some(Error::Refused {
                 codec: ImageCodec::CcittFax,
                 detail: detail.to_string(),
             })
