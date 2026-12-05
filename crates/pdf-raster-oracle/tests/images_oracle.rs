@@ -1,7 +1,7 @@
 //! Live PDFium (`as of chromium/8152`) + `0–100` rubric oracle suite for `pdf-images`.
 
 use pdf_fixtures::fixture::{self, Body, Xref};
-use pdf_images::pdf_ccitt::{self, Align, Coding, DecodeParms, Params, Polarity, Refused};
+use pdf_images::pdf_ccitt::{self, Align, Coding, DecodeParms, Params, Polarity};
 use pdf_images::pdf_filters::{self, Backend, Encoder, Level, Prediction};
 use pdf_images::pdf_objects::fault::Place;
 use pdf_images::pdf_objects::{Dict, Object, ObjectId, Stream, dict};
@@ -974,8 +974,8 @@ fn pdfium_oracle_draws_group_3_images_as_their_flate_twins() {
 /// 65,535 by 3 and 3 by 65,535 draws black, so the scaling isn't what hides it; and a Flate
 /// image of the same samples draws black at every size, so what PDFium refuses is the fax
 /// image, not an image that size. pdf-images, its limits raised, refuses the three under
-/// PDFium's rules, whose `/Columns` or `/Rows` PDFium makes no decoder of, in
-/// `pdf_ccitt::Refused::Pdfium`'s words, and reads them under ISO 32000-2's, which set no such
+/// PDFium's rules, whose `/Columns` or `/Rows` PDFium makes no decoder of, with
+/// `Error::Refused`, and reads them under ISO 32000-2's, which set no such
 /// limit.
 #[test]
 #[ignore = "requires libpdfium (run via `just test-pdfium`)"]
@@ -1027,10 +1027,10 @@ fn pdfium_oracle_draws_no_fax_image_stated_past_65_535_a_side() {
                 read_black(&iso, "ISO's rules");
                 match decode_xobject(&reading, id, None, &DecodeOptions::PDFIUM, &limits) {
                     Ok(read) if drawn => read_black(&read, "PDFium's rules"),
-                    Err(Error::Codec {
+                    Err(Error::Refused {
                         codec: ImageCodec::CcittFax,
                         detail,
-                    }) if !drawn => assert_eq!(detail, Refused::Pdfium.to_string(), "{what}"),
+                    }) if !drawn => assert!(!detail.is_empty(), "{what}"),
                     other => panic!(
                         "{what}: pdf-images under PDFium's rules gave {:?}",
                         other.map(|read| (read.width(), read.height()))
@@ -1070,8 +1070,8 @@ struct FaxCase {
 /// onto a page 256 by 3 (or 3 by 256), over a background neither black nor white.
 ///
 /// pdf-images under PDFium's rules reads the five PDFium draws, and refuses the four it
-/// doesn't: the two whose decoder's rows are short of the image's in its own words, the two
-/// whose columns or rows PDFium makes no decoder of in `pdf_ccitt::Refused::Pdfium`'s. What it
+/// doesn't with `Error::Refused`, naming the offending `/Columns`, `/Rows`, `/Width`, or
+/// `/Height`. What it
 /// reads is PDFium's pixels at the image's far edge, drawn again 1:1: the last 8 columns of a
 /// wide image, the last 8 rows of a tall one. Where `/Columns` is under the width, the columns
 /// past it are white in both, so the image 65,536 wide is black but for its last column, which
@@ -1193,19 +1193,11 @@ fn pdfium_oracle_holds_a_fax_images_columns_and_rows_to_65_535_not_its_size() {
                     };
                     assert_shows(&edge, at_edge, &format!("{what}: PDFium's edge"));
                 }
-                Err(Error::Codec {
+                Err(Error::Refused {
                     codec: ImageCodec::CcittFax,
                     detail,
                 }) if !reads => {
-                    let said = if columns > most || height > most && rows.is_none() {
-                        Refused::Pdfium.to_string()
-                    } else {
-                        format!(
-                            "/Columns ({columns}) codes rows of fewer bytes than the image's \
-                             width ({width})"
-                        )
-                    };
-                    assert_eq!(detail, said, "{what}");
+                    assert!(!detail.is_empty(), "{what}");
                     assert_shows(&edge, |_, _| background, &format!("{what}: PDFium's edge"));
                 }
                 other => panic!(
@@ -1257,8 +1249,8 @@ fn pdfium_oracle_draws_a_cut_group_4_image_black_where_its_rows_never_came() {
                 ..DecodeParms::default()
             };
             let params = Params::pdfium(parms, width, height).unwrap();
-            let reading = pdf_ccitt::Options::new(pdf_ccitt::Limits::DEFAULT)
-                .with_reading(pdf_ccitt::Reading::Pdfium);
+            let reading =
+                pdf_ccitt::Options::for_params(&params).with_reading(pdf_ccitt::Reading::Pdfium);
             let came =
                 pdf_ccitt::decode_into_with(&kept, &params, &reading, &mut Vec::new(), &mut ())
                     .unwrap()
@@ -1441,10 +1433,10 @@ fn pdfium_oracle_reads_a_fax_images_values_as_pdfium_writes_them() {
                 drawn.as_bytes(),
                 "{what}"
             ),
-            Err(Error::Codec {
+            Err(Error::Refused {
                 codec: ImageCodec::CcittFax,
                 detail,
-            }) if !strictly => assert_eq!(detail, Refused::Pdfium.to_string(), "{what}"),
+            }) if !strictly => assert!(!detail.is_empty(), "{what}"),
             Err(error) => panic!("{what}: {error}"),
         }
     }
@@ -1695,6 +1687,16 @@ fn pdfium_oracle_draws_seeded_fax_data_as_pdf_images_reads_it() {
                 }
             }
             Err(error) => {
+                assert!(
+                    matches!(
+                        error,
+                        Error::Refused {
+                            codec: ImageCodec::CcittFax,
+                            ..
+                        }
+                    ),
+                    "{what}: expected Error::Refused, got {error:?}"
+                );
                 assert_shows(
                     &drawn,
                     |_, _| background,

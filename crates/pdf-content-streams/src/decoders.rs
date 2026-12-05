@@ -354,41 +354,36 @@ pub(crate) fn ccitt(data: &[u8], width: i32, height: i32, parms: &DecodeParms) -
     let Some(params) = fax(width, height, parms) else {
         return Found::Refused(0);
     };
-    let rows = params
-        .rows
-        .map_or(0, |rows| usize::try_from(rows).unwrap_or(usize::MAX));
-    let fitted = Limits::DEFAULT.with_output(rows.saturating_mul(params.stride()));
-    let options = Options::new(fitted).with_reading(Reading::Pdfium);
+    let options = Options::for_params(&params).with_reading(Reading::Pdfium);
     let Ok(decoded) = pdf_ccitt::scan(data, &params, &options) else {
         return Found::Refused(0);
     };
     match decoded.end {
-        End::Rows => match i32::try_from(decoded.read) {
+        End::Rows | End::Data => match i32::try_from(decoded.read) {
             Ok(_) => Found::At {
                 end: decoded.read,
                 read: decoded.read,
             },
             Err(_) => Found::Refused(decoded.read),
         },
-        End::Data => Found::At {
-            end: data.len(),
-            read: data.len(),
-        },
         _ => Found::Undecoded(decoded.read),
     }
 }
 
-/// Where `data`, an inline image's CCITTFax data and the content after it,
-/// ends as ISO 32000-2 reads it, `width`, `height` and `parms` as [`ccitt`]
-/// takes them: at an end-of-block pattern, Group 4's EOFB or Group 3's
-/// RTC, which ISO's filter expects to end the data unless `/EndOfBlock` is
-/// false, whatever `/Rows` says (7.4.6), and which PDFium's decoder,
-/// counting rows, doesn't read. pdf-ccitt's strict reading finds it, in the
-/// rows [`fax`] settles but for their count, which it isn't given, and
-/// with no damaged row tolerated, so that no end is found through damage.
-/// None where `/EndOfBlock` is false, where PDFium refuses the parameters,
-/// or where that reading ends otherwise than at the pattern: at a fault,
-/// the data's end or a cap.
+/// Where `data`, an inline image's CCITTFax bytes from after `ID` up to
+/// `EI` (`&s[start..end - 2]`), ends as ISO 32000-2 reads it, `width`,
+/// `height` and `parms` as [`ccitt`] takes them: at an end-of-block pattern,
+/// Group 4's EOFB or Group 3's RTC, which ISO's filter expects to end the
+/// data unless `/EndOfBlock` is false, whatever `/Rows` says (7.4.6), and
+/// which PDFium's decoder, counting rows, doesn't read. pdf-ccitt's strict
+/// reading finds it, in the rows [`fax`] settles without a row count, with
+/// no damaged row tolerated (so that no end is found through damage), and
+/// with no output byte cap (`u64::MAX`), as `scan` allocates no output rows
+/// and wide or tall blocks (`65,535` by `65,535`, or more rows before EOFB
+/// than `/Rows` states) exceed 256 MiB of virtual row bytes. None where
+/// `/EndOfBlock` is false, where PDFium refuses the parameters, or where
+/// that reading ends otherwise than at the pattern: at a fault, the data's
+/// end, or a working/row-count cap.
 pub(crate) fn ccitt_iso(
     data: &[u8],
     width: i32,
@@ -400,8 +395,8 @@ pub(crate) fn ccitt_iso(
     }
     let mut params = fax(width, height, parms)?;
     params.rows = None;
-    // The strict reading and no damaged row tolerated, the default.
-    let decoded = pdf_ccitt::scan(data, &params, &Options::DEFAULT).ok()?;
+    let options = Options::new(Limits::DEFAULT.with_output(u64::MAX));
+    let decoded = pdf_ccitt::scan(data, &params, &options).ok()?;
     matches!(decoded.end, End::EndOfBlock).then_some(decoded.read)
 }
 

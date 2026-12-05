@@ -83,7 +83,7 @@ impl<S: Sink> Decoder<'_, S> {
             // The row before this one ended at a code.
             self.lines = true;
         }
-        let stride = self.params.stride();
+        let stride = self.params.stride() as u64;
         if self.left < stride {
             return Err(End::Cap(Cap::Output));
         }
@@ -340,7 +340,7 @@ impl<S: Sink> Decoder<'_, S> {
         // of rows the output cap leaves after them: the row at `past` had
         // room.
         let mut rows = self.rows + 1;
-        let stride = self.params.stride();
+        let stride = self.params.stride() as u64;
         let mut left = self.left - stride;
         let mut ahead = Ahead {
             rows: 0,
@@ -533,7 +533,7 @@ impl<S: Sink> Decoder<'_, S> {
         self.replacement = true;
         self.replaced += 1;
         self.rows += 1;
-        self.left -= self.params.stride();
+        self.left -= self.params.stride() as u64;
         self.read = code.end;
         Ok(())
     }
@@ -2026,7 +2026,7 @@ mod tests {
     /// data's end, end as they would under any cap: never at the cap.
     #[test]
     fn rows_that_come_to_the_output_cap_exactly_end_as_under_any() {
-        let capped = Options::new(Limits::DEFAULT.with_output(PAGE.len()));
+        let capped = Options::new(Limits::DEFAULT.with_output(PAGE.len() as u64));
         for (coding, tags) in codings() {
             for count in [0, 1, 6] {
                 let data = framed(&ROWS, &t4(&tags, count));
@@ -3340,7 +3340,7 @@ mod tests {
             }
             let data = widest.bytes();
             let params = Params::new(coding, top, Polarity::BlackIs1).with_end_of_line(true);
-            let any = Options::new(Limits::DEFAULT.with_output(usize::MAX));
+            let any = Options::new(Limits::DEFAULT.with_output(u64::MAX));
             let rows = 2 + u32::from(mixed);
             let mut faults = Vec::new();
             let decoded = crate::scan_with(&data, &params, &any, &mut faults).unwrap();

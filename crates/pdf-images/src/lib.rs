@@ -37,7 +37,8 @@
 //!   allow, the decoder's working rows counted in
 //!   [`Limits::max_sample_bytes`]; under `Rules::Pdfium` the limit is on
 //!   the columns and rows PDFium's fax decoder is made with, no more than
-//!   65,535 of each, not on the image's own size.
+//!   65,535 of each, not on the image's own size, and an image PDFium draws
+//!   nothing of is refused with [`Error::Refused`].
 //! - **Redaction pixel scrubbing & clean re-encoding ([`RawImage::fill_rect_raw`], [`encode_raw_flate`], [`encode_rgba_flate`], [`encode_jpeg`]):**
 //!   Scrubs rectangular regions directly in native sample space and re-encodes
 //!   cleanly via `FlateDecode` + PNG `Sub` prediction (preserving `/Mask`,

@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 use std::error::Error as _;
 
-use pdf_images::pdf_ccitt::{self, FaultKind, Params, Polarity, Refused, Unencodable};
+use pdf_images::pdf_ccitt::{self, Coding, FaultKind, Params, Polarity, Unencodable};
 use pdf_images::pdf_content_streams::{CodedEnds, ImageStream, ResCx, operations};
 use pdf_images::pdf_filters::Level;
 use pdf_images::pdf_objects::fault::Place;
@@ -150,15 +150,27 @@ fn shown(image: &Stream, options: &DecodeOptions<'_>, limits: &Limits) -> RgbaIm
     decode_stream(no_streams(&objects), image, None, options, limits).unwrap()
 }
 
-/// What a fax image's decoder said in refusing it.
-fn fax_refusal(read: Result<Vec<u8>, Error>) -> String {
+/// What a fax image's decoder said in failing under ISO rules (`Error::Codec`).
+fn fax_codec_error(read: Result<Vec<u8>, Error>) -> String {
     match read {
         Err(Error::Codec {
             codec: ImageCodec::CcittFax,
             detail,
         }) => detail,
         Ok(samples) => panic!("read, {} bytes", samples.len()),
-        Err(other) => panic!("not the fax decoder's refusal: {other}"),
+        Err(other) => panic!("not Error::Codec for CcittFax: {other:?}"),
+    }
+}
+
+/// Asserts that `read` was refused under PDFium's rules as `Error::Refused`.
+fn assert_pdfium_refused(read: Result<Vec<u8>, Error>, context: &str) {
+    match read {
+        Err(Error::Refused {
+            codec: ImageCodec::CcittFax,
+            detail,
+        }) => assert!(!detail.is_empty(), "{context}"),
+        Ok(samples) => panic!("{context}: read, {} bytes", samples.len()),
+        Err(other) => panic!("{context}: expected Error::Refused, got {other:?}"),
     }
 }
 
@@ -557,10 +569,9 @@ fn images_past_65_535_read_back_under_iso_rules_where_limits_allow() {
 
                 // Under PDFium's, PDFium's fax limit is: it makes no decoder of `/Columns` or
                 // `/Rows` past it, and these state the image's own size, so it draws nothing.
-                assert_eq!(
-                    fax_refusal(read_back_or_why(&image, &DecodeOptions::PDFIUM, &raised)),
-                    Refused::Pdfium.to_string(),
-                    "{at}"
+                assert_pdfium_refused(
+                    read_back_or_why(&image, &DecodeOptions::PDFIUM, &raised),
+                    &at,
                 );
 
                 // Under the default limits, a limit under either, as before.
@@ -605,15 +616,16 @@ fn a_row_of_more_changes_than_2_097_152_reads_back_where_limits_allow() {
     );
 
     // Under the default limits the working rows are a small part of the budget: 256 KiB at
-    // the widest image they allow, and 12 bytes a column where `/DamagedRowsBeforeError` has
-    // the decoder keep a third row.
+    // the widest image they allow, and 12 bytes a column only where `/DamagedRowsBeforeError`
+    // applies (Group 3 with `/EndOfLine` under `Rules::Iso`), never in Group 4 or under PDFium.
     let white = encode_ccitt_g4(&[0xff; 6], 16, 3, Bilevel::Gray, Polarity::WhiteIs1).unwrap();
-    for (damaged, bytes) in [(0, 6 + 8 * 16), (1, 6 + 12 * 16)] {
+    for damaged in [0, 1] {
+        let bytes = 6 + 8 * 16;
         let image = restated(&white, 16, 3, &[("DamagedRowsBeforeError", damaged)]);
         let mut tight = Limits::DEFAULT;
         tight.max_sample_bytes = bytes;
         let read = read_back_or_why(&image, &DecodeOptions::ISO, &tight);
-        assert_eq!(read, Ok(vec![0xff; 6]), "{damaged}");
+        assert_eq!(read, Ok(vec![0xff; 6]), "Group 4, {damaged}");
         tight.max_sample_bytes = bytes - 1;
         let read = read_back_or_why(&image, &DecodeOptions::ISO, &tight);
         assert_eq!(
@@ -623,7 +635,62 @@ fn a_row_of_more_changes_than_2_097_152_reads_back_where_limits_allow() {
                 value: bytes as u64,
                 max: bytes as u64 - 1,
             }),
-            "{damaged}"
+            "Group 4, {damaged}"
+        );
+    }
+
+    let mut g3_coded = Vec::new();
+    let g3_params = Params::new(Coding::Group3, 16, Polarity::WhiteIs1)
+        .with_rows(3)
+        .with_end_of_line(true);
+    pdf_ccitt::encode(&[0xff; 6], &g3_params, &mut g3_coded).unwrap();
+    let mut g3_no_eol = Vec::new();
+    let no_eol_params = Params::new(Coding::Group3, 16, Polarity::WhiteIs1).with_rows(3);
+    pdf_ccitt::encode(&[0xff; 6], &no_eol_params, &mut g3_no_eol).unwrap();
+    for (options, eol, coded, damaged, bytes) in [
+        (&DecodeOptions::ISO, true, &g3_coded, 0, 6 + 8 * 16),
+        (&DecodeOptions::ISO, true, &g3_coded, 1, 6 + 12 * 16),
+        (&DecodeOptions::ISO, false, &g3_no_eol, 1, 6 + 8 * 16),
+        (&DecodeOptions::PDFIUM, true, &g3_coded, 1, 6 + 8 * 16),
+    ] {
+        let g3 = Stream::new(
+            dict! {
+                "Subtype" => Object::name("Image"),
+                "Width" => 16_i64,
+                "Height" => 3_i64,
+                "ColorSpace" => Object::name("DeviceGray"),
+                "BitsPerComponent" => 1_i64,
+                "Filter" => Object::name("CCITTFaxDecode"),
+                "DecodeParms" => dict! {
+                    "K" => 0_i64,
+                    "Columns" => 16_i64,
+                    "Rows" => 3_i64,
+                    "EndOfLine" => eol,
+                    "DamagedRowsBeforeError" => damaged,
+                },
+            },
+            coded.clone(),
+        );
+        let mut tight = Limits::DEFAULT;
+        tight.max_sample_bytes = bytes;
+        let read = read_back_or_why(&g3, options, &tight);
+        assert_eq!(
+            read,
+            Ok(vec![0xff; 6]),
+            "Group 3 eol={eol} {damaged} {:?}",
+            options.color.rules
+        );
+        tight.max_sample_bytes = bytes - 1;
+        let read = read_back_or_why(&g3, options, &tight);
+        assert_eq!(
+            read.err(),
+            Some(Error::Limit {
+                kind: LimitKind::SampleBytes,
+                value: bytes as u64,
+                max: bytes as u64 - 1,
+            }),
+            "Group 3 eol={eol} {damaged} {:?}",
+            options.color.rules
         );
     }
 }
@@ -644,7 +711,7 @@ fn the_two_rules_read_alike_to_65_535_a_side_and_part_at_65_536() {
                 assert!(pdfium.is_ok_and(|back| back == expected), "{at}");
             } else {
                 // `/Columns` or `/Rows` of 65,536, which the encoder writes from the size.
-                assert_eq!(fax_refusal(pdfium), Refused::Pdfium.to_string(), "{at}");
+                assert_pdfium_refused(pdfium, &at);
             }
         }
     }
@@ -678,7 +745,7 @@ fn a_columns_past_65_535_is_read_as_each_rules_say() {
         if coded <= 65_535 {
             assert!(pdfium.is_ok_and(|back| back == expected), "{coded}");
         } else {
-            assert_eq!(fax_refusal(pdfium), Refused::Pdfium.to_string(), "{coded}");
+            assert_pdfium_refused(pdfium, &coded.to_string());
         }
 
         // Under the default limits, the columns are held to the width's limit under ISO
@@ -694,7 +761,7 @@ fn a_columns_past_65_535_is_read_as_each_rules_say() {
         if coded <= 65_535 {
             assert_eq!(pdfium.err().as_ref(), Some(&held));
         } else {
-            assert_eq!(fax_refusal(pdfium), Refused::Pdfium.to_string(), "{coded}");
+            assert_pdfium_refused(pdfium, &coded.to_string());
         }
     }
 }
@@ -833,11 +900,11 @@ fn columns_no_u32_or_limit_holds_are_refused_before_anything_is_made() {
     for limits in [Limits::DEFAULT, every_limit_raised()] {
         for columns in [1 << 32, i64::MAX, -1, i64::MIN] {
             let image = restated(&white, 16, 3, &[("Columns", columns)]);
-            let iso = fax_refusal(read_back_or_why(&image, &DecodeOptions::ISO, &limits));
+            let iso = fax_codec_error(read_back_or_why(&image, &DecodeOptions::ISO, &limits));
             assert_eq!(iso, format!("invalid /Columns ({columns})"));
             let pdfium = read_back_or_why(&image, &DecodeOptions::PDFIUM, &limits);
             if columns == -1 {
-                assert_eq!(fax_refusal(pdfium), Refused::Pdfium.to_string());
+                assert_pdfium_refused(pdfium, "/Columns -1");
             } else {
                 assert_eq!(pdfium, Ok(vec![0xff; 6]), "/Columns {columns}");
             }
@@ -901,9 +968,9 @@ fn columns_no_u32_or_limit_holds_are_refused_before_anything_is_made() {
         })
     );
     for limits in [Limits::DEFAULT, budgeted] {
-        assert_eq!(
-            fax_refusal(read_back_or_why(&widest, &DecodeOptions::PDFIUM, &limits)),
-            Refused::Pdfium.to_string()
+        assert_pdfium_refused(
+            read_back_or_why(&widest, &DecodeOptions::PDFIUM, &limits),
+            "/Columns u32::MAX",
         );
     }
 
@@ -926,9 +993,9 @@ fn columns_no_u32_or_limit_holds_are_refused_before_anything_is_made() {
         })
     );
     for limits in [every_limit_raised(), budgeted] {
-        assert_eq!(
-            fax_refusal(read_back_or_why(&wide, &DecodeOptions::PDFIUM, &limits)),
-            Refused::Pdfium.to_string()
+        assert_pdfium_refused(
+            read_back_or_why(&wide, &DecodeOptions::PDFIUM, &limits),
+            "/Width u32::MAX",
         );
     }
 }
@@ -1018,4 +1085,124 @@ fn an_inline_images_fax_data_is_read_to_its_own_end_under_iso_rules() {
         assert_eq!((samples, faults), (vec![0xff], vec![]), "{ends:?}");
     }
     assert_eq!(said[0], said[1]);
+}
+
+/// When `/Columns` differs from `/Width`, `height * stride` can exceed `u32::MAX` while the
+/// image's own samples, single-row scratch buffer, and working rows fit comfortably inside
+/// `Limits::DEFAULT.max_sample_bytes`: fitting `pdf_ccitt::Limits` via `with_rows` (`u64`) decodes
+/// every row without saturating at 4 GiB, under both `Rules::Iso` and `Rules::Pdfium`.
+#[test]
+fn wide_columns_whose_row_stride_passes_u32_max_decode_every_row() {
+    // A row with column 0 black (`[0..1)` black, `[1..columns)` white) encodes identically in
+    // Group 4 for any `columns >= 2`: row 0 is `H`, white 0, black 1, `V(0)` (`b1 == columns`),
+    // and every subsequent row is three `V(0)` codes (`b1` at 0, 1, and `columns`). Under
+    // `BlackIs1`, a decoded row is `0x80` while an unreached row filled white is `0x00`.
+    let black_col0 = |rows: u32, end_of_block: bool| -> Vec<u8> {
+        let pixels = [0x80_u8, 0x00].repeat(rows as usize);
+        let params = Params::group4(16, Polarity::BlackIs1)
+            .with_rows(rows)
+            .with_end_of_block(end_of_block);
+        let mut coded = Vec::new();
+        pdf_ccitt::encode(&pixels, &params, &mut coded).unwrap();
+        coded
+    };
+    let make_stream = |height: u32, columns: u32, rows: u32, coded: Vec<u8>| -> Stream {
+        Stream::new(
+            dict! {
+                "Subtype" => Object::name("Image"),
+                "Width" => 1_i64,
+                "Height" => i64::from(height),
+                "ColorSpace" => Object::name("DeviceGray"),
+                "BitsPerComponent" => 1_i64,
+                "Decode" => vec![Object::from(1_i64), Object::from(0_i64)],
+                "Filter" => Object::name("CCITTFaxDecode"),
+                "DecodeParms" => dict! {
+                    "K" => -1_i64,
+                    "Columns" => i64::from(columns),
+                    "Rows" => i64::from(rows),
+                    "BlackIs1" => true,
+                },
+            },
+            coded,
+        )
+    };
+
+    // Under `Rules::Iso`: `width = 1`, `height = 2,049`, `/Columns = 1 << 24` (`stride = 2 MiB`,
+    // `height * stride = 4,297,064,448 > u32::MAX`, while `2,049 + 2 MiB + 128 MiB < 256 MiB`).
+    let iso_columns = 1_u32 << 24;
+    let iso_height = 2_049_u32;
+    assert!(u64::from(iso_height) * (iso_columns.div_ceil(8) as u64) > u64::from(u32::MAX));
+    let mut iso_limits = Limits::DEFAULT;
+    iso_limits.max_width = iso_columns;
+    let want_iso = vec![0x80_u8; iso_height as usize];
+
+    // 1. `/Rows == height` with EOFB: clean decode of all 2,049 rows.
+    let clean = make_stream(
+        iso_height,
+        iso_columns,
+        iso_height,
+        black_col0(iso_height, true),
+    );
+    assert_eq!(
+        read(&clean, &DecodeOptions::ISO, &iso_limits).unwrap(),
+        (want_iso.clone(), vec![])
+    );
+
+    // 2. `/Rows == height` without EOFB: `after_rows` still runs after row 2,049 (`left == 0`).
+    let no_eob = make_stream(
+        iso_height,
+        iso_columns,
+        iso_height,
+        black_col0(iso_height, false),
+    );
+    let (back, faults) = read(&no_eob, &DecodeOptions::ISO, &iso_limits).unwrap();
+    assert_eq!(back, want_iso);
+    assert_eq!(
+        said(&faults),
+        [Said::Fax(FaultKind::NoEndOfBlock, iso_height)]
+    );
+
+    // 3. `/Rows == height + 100` with 2,149 coded rows: capped cleanly at `height` (no fault).
+    let capped = make_stream(
+        iso_height,
+        iso_columns,
+        iso_height + 100,
+        black_col0(iso_height + 100, true),
+    );
+    assert_eq!(
+        read(&capped, &DecodeOptions::ISO, &iso_limits).unwrap(),
+        (want_iso.clone(), vec![])
+    );
+
+    // 4. `/Rows == height + 100` with only 2,049 coded rows + EOFB: `MissingRows` still fires.
+    let short_of_stated = make_stream(
+        iso_height,
+        iso_columns,
+        iso_height + 100,
+        black_col0(iso_height, true),
+    );
+    let (back, faults) = read(&short_of_stated, &DecodeOptions::ISO, &iso_limits).unwrap();
+    assert_eq!(back, want_iso);
+    assert_eq!(
+        said(&faults),
+        [Said::Fax(FaultKind::MissingRows, iso_height)]
+    );
+
+    // Under `Rules::Pdfium`: `width = 1`, `height = 524,289`, `/Columns = 65,535`, `/Rows = 65,535`
+    // (`height * stride = 524,289 * 8,192 = 4,294,975,488 > u32::MAX`, RAM < 1.1 MiB).
+    let pdfium_height = 524_289_u32;
+    assert!(u64::from(pdfium_height) * 8_192 > u64::from(u32::MAX));
+    let mut pdfium_limits = Limits::DEFAULT;
+    pdfium_limits.max_width = 65_535;
+    pdfium_limits.max_height = pdfium_height;
+    let tall_pdfium = make_stream(
+        pdfium_height,
+        65_535,
+        65_535,
+        black_col0(pdfium_height, true),
+    );
+    let (back, faults) = read(&tall_pdfium, &DecodeOptions::PDFIUM, &pdfium_limits).unwrap();
+    assert_eq!(faults, []);
+    assert_eq!(back.len(), pdfium_height as usize);
+    assert!(back.iter().all(|&b| b == 0x80));
 }

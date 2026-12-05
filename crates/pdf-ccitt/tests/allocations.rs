@@ -254,7 +254,7 @@ fn one_bits_without_end_grow_the_buffer_to_the_output_cap_and_no_further() {
     let params = Params::group4(1728, Polarity::WhiteIs1);
     let stride = params.stride();
     let cap = 1000 * stride + 100;
-    let options = Options::new(Limits::DEFAULT.with_output(cap));
+    let options = Options::new(Limits::DEFAULT.with_output(cap as u64));
     let ones = vec![0xff; 4096];
     let mut out = Vec::new();
     let mut decoded = None;

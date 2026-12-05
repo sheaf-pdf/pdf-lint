@@ -36,7 +36,8 @@ const END_OF_LINE_ZEROS: u32 = 11;
 /// is no fault, as nothing is wrong with the data.
 ///
 /// `#[non_exhaustive]`, so that a cap it gains breaks no caller: outside the
-/// crate, one is made from [`Limits::DEFAULT`] by the `with_` methods.
+/// crate, one is made from [`Limits::DEFAULT`] or [`Limits::for_params`] by
+/// the `with_` methods.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct Limits {
@@ -49,7 +50,7 @@ pub struct Limits {
     /// room for no more than this; for the moment the buffer grows, an
     /// allocator that can't grow a block where it is holds its old room
     /// beside the new, each within this, as for any `Vec` that grows.
-    pub output: usize,
+    pub output: u64,
     /// The most room the decoder's own rows are given, in bytes: 8 for each
     /// change in the two rows it keeps, a change being 4 bytes. A row with
     /// more changes than that allows ends the decode ([`Cap::Working`]).
@@ -74,10 +75,32 @@ impl Limits {
         working: 16 << 20,
     };
 
+    /// [`Limits::DEFAULT`], with the output cap fitted to [`Params::rows`]
+    /// where a row count is stated (`Limits::DEFAULT.with_rows(params, rows)`),
+    /// and [`Limits::DEFAULT`] where none is.
+    #[must_use]
+    pub const fn for_params(params: &Params) -> Limits {
+        match params.rows {
+            Some(rows) => Limits::DEFAULT.with_rows(params, rows),
+            None => Limits::DEFAULT,
+        }
+    }
+
     /// These, with no more than `bytes` of rows given.
     #[must_use]
-    pub const fn with_output(mut self, bytes: usize) -> Limits {
+    pub const fn with_output(mut self, bytes: u64) -> Limits {
         self.output = bytes;
+        self
+    }
+
+    /// These, with the output cap fitted to `rows` of `params`
+    /// (`rows as u64 * params.stride() as u64`).
+    ///
+    /// Because `rows` and [`Params::columns`] are `u32`, the product is below
+    /// `2^61` on every target, including 32-bit platforms.
+    #[must_use]
+    pub const fn with_rows(mut self, params: &Params, rows: u32) -> Limits {
+        self.output = rows as u64 * params.stride() as u64;
         self
     }
 
@@ -154,8 +177,9 @@ pub enum Reading {
 /// how many damaged rows it tolerates, and whose reading it takes.
 ///
 /// `#[non_exhaustive]`, so that an option it gains breaks no caller:
-/// outside the crate, one is made by [`Options::new`] or is
-/// [`Options::DEFAULT`], and changed by its `with_` methods.
+/// outside the crate, one is made by [`Options::new`] or
+/// [`Options::for_params`], or is [`Options::DEFAULT`], and changed by its
+/// `with_` methods.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct Options {
@@ -288,6 +312,14 @@ impl Options {
         }
     }
 
+    /// A decode under [`Limits::for_params`], tolerating no damaged row, read
+    /// strictly: its output cap fits [`Params::rows`] where a row count is
+    /// stated, and stays [`Limits::DEFAULT`] where none is.
+    #[must_use]
+    pub const fn for_params(params: &Params) -> Options {
+        Options::new(Limits::for_params(params))
+    }
+
     /// These, tolerating `rows` damaged rows
     /// ([`damaged_rows`](Options::damaged_rows)).
     #[must_use]
@@ -328,7 +360,8 @@ pub enum Refused {
     /// so that a caller that matches on it needn't change then.
     #[error("parameters the decoder doesn't read")]
     Format,
-    /// Data of 2⁶¹ bytes or more, whose bits a `u64` can't count.
+    /// Data of more than 2⁶¹ − 17 bytes (`u64::MAX / 8 - 16`), whose bits and
+    /// lookahead a `u64` can't count.
     #[error("more data than its bits can be counted")]
     Input,
     /// What PDFium makes no fax decoder of: from [`Params::pdfium`] and
@@ -355,6 +388,16 @@ pub enum Cap {
     /// The most rows a `u32` counts, 4,294,967,295, were given where no
     /// count is stated, and the data goes on.
     Rows,
+}
+
+impl fmt::Display for Cap {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Cap::Output => "the output cap was reached",
+            Cap::Working => "the working cap was reached",
+            Cap::Rows => "4,294,967,295 rows were given, the most a u32 counts",
+        })
+    }
 }
 
 /// Why decoding ended where it did.
@@ -396,6 +439,19 @@ pub enum End {
     /// ends the decode as it's given ([`End::Rows`]), as stating no rows
     /// ends it as it's made.
     Unfinished,
+}
+
+impl fmt::Display for End {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            End::EndOfBlock => f.write_str("ended at the end-of-block pattern"),
+            End::Rows => f.write_str("ended at the rows stated"),
+            End::Data => f.write_str("ended at the data's end"),
+            End::Cap(cap) => cap.fmt(f),
+            End::Fault(fault) => fault.fmt(f),
+            End::Unfinished => f.write_str("not yet finished"),
+        }
+    }
 }
 
 /// What a decode came to: how many rows, how far it read, and why it ended.
@@ -535,12 +591,7 @@ impl fmt::Display for Why<'_> {
         }
         match self.0.end {
             End::Fault(last) if first != Some(last) => write!(f, "{then}{last}"),
-            End::Cap(Cap::Output) => write!(f, "{then}the output cap was reached"),
-            End::Cap(Cap::Working) => write!(f, "{then}the working cap was reached"),
-            End::Cap(Cap::Rows) => write!(
-                f,
-                "{then}4,294,967,295 rows were given, the most a u32 counts"
-            ),
+            End::Cap(cap) => write!(f, "{then}{cap}"),
             _ if first.is_none() => f.write_str("its rows aren't all there"),
             _ => Ok(()),
         }
@@ -651,12 +702,18 @@ pub fn decode_into_with<S: Sink + ?Sized>(
             let appended = out.len() - start;
             // The decoder counted this row within the cap, so the cap
             // leaves it a row at least.
-            let mut more = appended.max(stride).min(options.limits.output - appended);
+            let rem =
+                usize::try_from(options.limits.output - appended as u64).unwrap_or(usize::MAX);
+            let mut more = appended.max(stride).min(rem);
             if let Some(stated) = params.rows {
                 // This row and those after it.
                 let rows = u64::from(stated - decoder.rows + 1);
                 let bytes = rows.saturating_mul(stride as u64);
                 more = more.min(usize::try_from(bytes).unwrap_or(usize::MAX));
+            }
+            let max_grow = (isize::MAX as usize).saturating_sub(out.len());
+            if max_grow >= stride {
+                more = more.min(max_grow);
             }
             out.reserve_exact(more);
         }
@@ -684,8 +741,8 @@ pub fn decode_into_with<S: Sink + ?Sized>(
 /// ([`End::Rows`]) or the data's end ([`End::Data`]). A cap ends it sooner
 /// ([`End::Cap`]), where PDFium, which has none, reads on:
 /// [`Limits::output`] counts each row though none is made, so a caller that
-/// looks for PDFium's stop gives a cap the rows stated fit, their count
-/// times [`Params::stride`], under 512 MiB at the most, or takes a decode a
+/// looks for PDFium's stop fits the cap to the rows stated
+/// ([`Options::for_params`], under 512 MiB at the most), or takes a decode a
 /// cap ended as a stop not found.
 ///
 /// # Errors
@@ -742,7 +799,7 @@ pub struct Decoder<'d, S = ()> {
     /// The most changes a line may hold: the working cap's.
     most: usize,
     /// The bytes of rows the output cap leaves.
-    left: usize,
+    left: u64,
     /// The row above the next, as its changes: the last row given.
     reference: Line,
     /// The next row's changes, kept to keep their room.
@@ -806,6 +863,18 @@ impl<'d> Decoder<'d> {
     }
 }
 
+/// The most bytes of coded data a decoder takes (`2⁶¹ − 17`): [`Reader::seek`]
+/// may seek 64 bits past [`Reader::data_bits`] and refill up to 7 tail bytes,
+/// advancing `pos` by up to 15 bytes past `data.len()`, so `pos <= u64::MAX / 8`
+/// keeps `pos as u64 * 8` inside a `u64`.
+pub(crate) const MAX_INPUT_BYTES: u64 = u64::MAX / 8 - 16;
+const _: () = assert!((MAX_INPUT_BYTES + 16).checked_mul(8).is_some());
+
+#[inline]
+const fn accepts_input_len(len: u64) -> bool {
+    len <= MAX_INPUT_BYTES
+}
+
 impl<'d, S: Sink> Decoder<'d, S> {
     /// A decoder of `data` as `params` say, under `options`' caps, that
     /// gives each fault to `sink` as it's met. Nothing is read yet. `data`
@@ -837,7 +906,7 @@ impl<'d, S: Sink> Decoder<'d, S> {
         if params.columns == 0 {
             return Err(Refused::Columns);
         }
-        if data.len() as u64 > u64::MAX / 8 {
+        if !accepts_input_len(data.len() as u64) {
             return Err(Refused::Input);
         }
         let pdfium = matches!(options.reading, Reading::Pdfium);
@@ -1028,7 +1097,7 @@ impl<'d, S: Sink> Decoder<'d, S> {
             return Err(self.after_rows());
         }
         let eols = self.start_of_row()?;
-        let stride = self.params.stride();
+        let stride = self.params.stride() as u64;
         if self.left < stride {
             return Err(End::Cap(Cap::Output));
         }
@@ -2215,7 +2284,7 @@ pub(crate) mod tests {
     /// data's end, end as they would under any cap: never at the cap.
     #[test]
     fn rows_that_come_to_the_output_cap_exactly_end_as_under_any() {
-        let capped = Options::new(Limits::DEFAULT.with_output(PAGE.len()));
+        let capped = Options::new(Limits::DEFAULT.with_output(PAGE.len() as u64));
         for end_of_block in [true, false] {
             for data in [&WITH_PATTERN[..], &WITHOUT[..]] {
                 let params = sixteen().with_end_of_block(end_of_block);
@@ -2657,7 +2726,7 @@ pub(crate) mod tests {
         let ones = vec![0xff; 4096];
         let params = Params::group4(65_535, Polarity::BlackIs1);
         for (cap, rows) in [(3 * 8192 + 100, 3), (1 << 20, 128)] {
-            let options = Options::new(Limits::DEFAULT.with_output(cap));
+            let options = Options::new(Limits::DEFAULT.with_output(cap as u64));
             let mut out = Vec::new();
             let decoded = decode_into(&ones, &params, &options, &mut out).unwrap();
             let read = (rows as usize).div_ceil(8);
@@ -2900,7 +2969,7 @@ pub(crate) mod tests {
         widest.pass().v(0);
         let data = widest.code(END_OF_LINE).code(END_OF_LINE).bytes();
         let params = Params::group4(top, Polarity::BlackIs1);
-        let any = Options::new(Limits::DEFAULT.with_output(usize::MAX));
+        let any = Options::new(Limits::DEFAULT.with_output(u64::MAX));
         let mut faults = Vec::new();
         let decoded = scan_with(&data, &params, &any, &mut faults).unwrap();
         assert_eq!(decoded, came_to(4, data.len(), End::EndOfBlock, true));
@@ -3086,6 +3155,30 @@ pub(crate) mod tests {
             assert!(core::error::Error::source(&unclean).is_none());
         }
         assert!(core::error::Error::source(&Error::Refused(Refused::Format)).is_none());
+
+        for (cap, message) in [
+            (Cap::Output, "the output cap was reached"),
+            (Cap::Working, "the working cap was reached"),
+            (
+                Cap::Rows,
+                "4,294,967,295 rows were given, the most a u32 counts",
+            ),
+        ] {
+            assert_eq!(cap.to_string(), message);
+            assert_eq!(End::Cap(cap).to_string(), message);
+        }
+        for (end, message) in [
+            (End::EndOfBlock, "ended at the end-of-block pattern"),
+            (End::Rows, "ended at the rows stated"),
+            (End::Data, "ended at the data's end"),
+            (
+                End::Fault(pass),
+                "a pass code with nothing to pass, in row 1 at bit 9",
+            ),
+            (End::Unfinished, "not yet finished"),
+        ] {
+            assert_eq!(end.to_string(), message);
+        }
 
         // From `decode` itself: a pass code with nothing to pass, which
         // loses nothing, a V(0), then eight zeros and a one, which end
@@ -3298,6 +3391,63 @@ pub(crate) mod tests {
             .with_reading(Reading::Pdfium);
         assert_eq!(pdfium.reading, Reading::Pdfium);
         assert_eq!((pdfium.limits, pdfium.damaged_rows), (set, 3));
+
+        // Fitted caps (`with_rows`, `for_params`) and the input byte guard.
+        let unstated = Params::group4(65_535, Polarity::BlackIs1);
+        assert_eq!(Limits::for_params(&unstated), Limits::DEFAULT);
+        assert_eq!(Options::for_params(&unstated), Options::DEFAULT);
+
+        let zero = unstated.with_rows(0).with_end_of_block(false);
+        assert_eq!(Limits::for_params(&zero).output, 0);
+        assert_eq!(
+            scan(&[0xff], &zero, &Options::for_params(&zero)).unwrap(),
+            came_to(0, 0, End::Rows, true)
+        );
+        let zero_eob = unstated.with_rows(0);
+        let eob = Stream::new().code(END_OF_LINE).code(END_OF_LINE).bytes();
+        assert_eq!(
+            scan(&eob, &zero_eob, &Options::for_params(&zero_eob)).unwrap(),
+            came_to(0, eob.len(), End::EndOfBlock, true)
+        );
+
+        let max_pdfium = unstated.with_rows(65_535);
+        assert_eq!(Limits::for_params(&max_pdfium).output, 65_535 * 8_192);
+        let ones = vec![0xff; 9_000];
+        let opts = Options::for_params(&max_pdfium).with_reading(Reading::Pdfium);
+        assert_eq!(
+            scan(&ones, &max_pdfium, &opts).unwrap(),
+            came_to(65_535, 8_192, End::Rows, true)
+        );
+
+        // Above `u32::MAX` row bytes (`524,289 * 8,192 = 4,294,975,488 > u32::MAX`),
+        // exact on 32-bit and 64-bit targets alike.
+        let tall_rows = 524_289_u32;
+        let tall = unstated.with_rows(tall_rows).with_end_of_block(false);
+        let fitted = Options::for_params(&tall);
+        assert_eq!(fitted.limits.output, 4_294_975_488);
+        assert!(fitted.limits.output > u64::from(u32::MAX));
+        let tall_ones = vec![0xff; (tall_rows as usize).div_ceil(8)];
+        assert_eq!(
+            scan(&tall_ones, &tall, &fitted).unwrap(),
+            came_to(tall_rows, tall_ones.len(), End::Rows, true)
+        );
+        let u32_capped = Options::new(Limits::DEFAULT.with_output(u64::from(u32::MAX)));
+        assert_eq!(
+            scan(&tall_ones, &tall, &u32_capped).unwrap(),
+            came_to(524_287, 65_536, End::Cap(Cap::Output), false)
+        );
+
+        let widest = Params::group4(u32::MAX, Polarity::BlackIs1);
+        assert_eq!(
+            Limits::DEFAULT.with_rows(&widest, u32::MAX).output,
+            u64::from(u32::MAX) * (1 << 29)
+        );
+
+        assert!(accepts_input_len(0));
+        assert!(accepts_input_len(MAX_INPUT_BYTES));
+        assert!(!accepts_input_len(MAX_INPUT_BYTES + 1));
+        assert!(!accepts_input_len(u64::MAX / 8));
+        assert!(!accepts_input_len(u64::MAX));
     }
 
     /// Small xorshift steps, the seeded inputs' source.
@@ -3421,7 +3571,7 @@ pub(crate) mod tests {
                 _ => noise(&mut seed, (pick >> 40) as usize % 24),
             };
             let limits = match pick >> 45 & 7 {
-                0 => Limits::DEFAULT.with_output(stride * ((pick >> 48) as usize % 6)),
+                0 => Limits::DEFAULT.with_rows(&params, (pick >> 48) as u32 % 6),
                 1 => Limits::DEFAULT.with_working(8 * ((pick >> 48) as usize % 6)),
                 _ => Limits::DEFAULT,
             };

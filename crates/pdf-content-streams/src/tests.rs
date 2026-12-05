@@ -3420,6 +3420,200 @@ fn a_filters_own_end_of_data_is_iso_s_data() {
     assert_eq!(told_with(&s, &DECODED), []);
 }
 
+/// Decoded, with the `image-ends` feature and a collecting fault sink,
+/// finding ISO's end of inline fax data scans only `&s[start..end - 2]`
+/// once `EI` is found: repeating Group 3 1D inline images before a dense
+/// tail run in linear time under `image_ends: 0`, an end-of-block pattern
+/// after `EI` is never mistaken for the image's own, and unterminated or
+/// over-budget images fail before any ISO scan runs.
+#[cfg(feature = "image-ends")]
+#[test]
+fn inline_fax_iso_scan_stays_before_ei_and_honours_the_budget() {
+    use crate::decoders::ccitt_iso;
+    use pdf_ccitt::{Align, Coding, DecodeParms, Params, Polarity};
+
+    let zero_budget = Limits {
+        image_ends: 0,
+        ..DECODED
+    };
+    let none = ResCx::none();
+    let rtc = b"\x00\x10\x01\x00\x10\x01\x00\x10\x01";
+
+    // Under `/K 0 /Columns 3740 /Rows 1 /EncodedByteAlign true`, `" EI  "`
+    // followed by the next image's `BI ... ID ` dictionary decodes as one
+    // exact 3,740-column Group 3 1D row ending 2 zero bits before the next
+    // coded row; after the last image, `" EI  %3"` plus 297 `0xF3` bytes
+    // decodes as one 3,740-column row, and each `311 * [0xF3] + [0x98]` in
+    // the trailing comment decodes as 311 pairs of (white 7, black 5) plus
+    // white 8 = 3,740 columns (623 runs per row). An unscoped
+    // `ccitt_iso(&many[start..])` therefore decodes through every subsequent
+    // image and the entire tail to `rtc`; scoped to `&s[start..end - 2]`,
+    // each image scans 5 bytes.
+    let head =
+        b"BI /W 8 /H 1 /BPC 1 /CS /G /F /CCF /DP <</K 0 /Columns 3740 /Rows 1 /EncodedByteAlign true>> ID ";
+    let mut row_3740 = Vec::new();
+    let row_params = Params::new(Coding::Group3, 3_740, Polarity::WhiteIs1)
+        .with_rows(1)
+        .with_align(Align::RowStart)
+        .with_end_of_block(false);
+    pdf_ccitt::encode(&[0xFF; 468], &row_params, &mut row_3740).unwrap();
+    let g3_one = [&head[..], &row_3740, b" EI  "].concat();
+
+    let mut dense_3740 = vec![0xF3_u8; 311];
+    dense_3740.push(0x98);
+    let mut tail = Vec::with_capacity(2 + 297 + dense_3740.len() * 2_500 + rtc.len() + 1);
+    tail.extend_from_slice(b"%3");
+    tail.resize(tail.len() + 297, 0xF3);
+    for _ in 0..2_500 {
+        tail.extend_from_slice(&dense_3740);
+    }
+    tail.extend_from_slice(rtc);
+    tail.push(b'\n');
+    let many = [&g3_one.repeat(1_500)[..], &tail].concat();
+
+    let many_parms = DecodeParms {
+        k: 0,
+        columns: 3_740,
+        rows: 1,
+        encoded_byte_align: true,
+        ..DecodeParms::default()
+    };
+    let first_start = head.len();
+    let one_started = std::time::Instant::now();
+    assert_eq!(
+        ccitt_iso(&many[first_start..], 8, 1, &many_parms),
+        Some(many.len() - 1 - first_start),
+    );
+    let one_pass = one_started.elapsed();
+
+    let started = std::time::Instant::now();
+    assert_eq!(told_with(&many, &zero_budget), []);
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < std::time::Duration::from_secs(5)
+            && elapsed < one_pass * 50 + std::time::Duration::from_millis(500),
+        "inline fax ISO scans took {elapsed:?} (single unscoped pass: {one_pass:?})",
+    );
+
+    // Under `/Columns 150 /EncodedByteAlign true`, `"xy EI ("` decodes as
+    // one 150-column row in 56 bits right up to `rtc` after `EI`. Scoped to
+    // `&s[start..end - 2]`, `ccitt_iso` stops before `EI` and `xy` is told.
+    let mut row_150 = Vec::new();
+    let params_150 = Params::new(Coding::Group3, 150, Polarity::WhiteIs1)
+        .with_rows(1)
+        .with_align(Align::RowStart)
+        .with_end_of_block(false);
+    pdf_ccitt::encode(&[0xFF; 19], &params_150, &mut row_150).unwrap();
+    let after_head =
+        b"BI /W 8 /H 1 /BPC 1 /CS /G /F /CCF /DP <</K 0 /Columns 150 /Rows 1 /EncodedByteAlign true>> ID ";
+    let with_after = [&after_head[..], &row_150, b"xy EI (", rtc, b") Tj"].concat();
+    let after_parms = DecodeParms {
+        k: 0,
+        columns: 150,
+        rows: 1,
+        encoded_byte_align: true,
+        ..DecodeParms::default()
+    };
+    let after_start = after_head.len();
+    let after_ei = place(&with_after, b"EI").start;
+    assert!(ccitt_iso(&with_after[after_start..], 8, 1, &after_parms).is_some());
+    assert_eq!(
+        ccitt_iso(&with_after[after_start..after_ei], 8, 1, &after_parms),
+        None,
+    );
+    assert_eq!(
+        told_with(&with_after, &zero_budget),
+        vec![(
+            place(&with_after, b"xy"),
+            "xy is between an inline image's data and its EI".to_string(),
+        )]
+    );
+
+    // Every `0xF3` byte (`1111_0011`) is white 7 + black 5 = 12 columns in
+    // 8 bits: an unterminated image and an over-budget overshoot fail with
+    // a collecting sink before `ccitt_iso` ever runs over their rows.
+    let unclosed_head = b"BI /W 12 /H 1 /BPC 1 /CS /G /F /CCF /DP <</K 0 /Columns 12 /Rows 1>> ID ";
+    let unclosed = [&unclosed_head[..], &vec![0xF3; 1 << 18], rtc].concat();
+    let parms_12 = DecodeParms {
+        k: 0,
+        columns: 12,
+        rows: 1,
+        ..DecodeParms::default()
+    };
+    assert_eq!(
+        ccitt_iso(&unclosed[unclosed_head.len()..], 12, 1, &parms_12),
+        Some(unclosed.len() - unclosed_head.len()),
+    );
+    let mut kept = Collected::default();
+    let err = operations(&unclosed, &none, &zero_budget)
+        .with_sink(&mut kept)
+        .find_map(Result::err)
+        .unwrap();
+    assert_eq!(err.kind, ErrorKind::InlineImage);
+
+    let mut dense_150 = vec![0xF3_u8; 12];
+    dense_150.push(0xE0);
+    let over_head =
+        b"BI /W 12 /H 1 /BPC 1 /CS /G /F /CCF /DP <</K 0 /Columns 150 /Rows 65535 /EncodedByteAlign true>> ID ";
+    let overshoot = [
+        &over_head[..],
+        &row_150,
+        b"xy EI (",
+        &dense_150.repeat(8_000),
+        rtc,
+        b") Tj",
+    ]
+    .concat();
+    let over_parms = DecodeParms {
+        rows: 65_535,
+        ..after_parms
+    };
+    assert_eq!(
+        ccitt_iso(&overshoot[over_head.len()..], 12, 1, &over_parms),
+        Some(overshoot.len() - 4 - over_head.len()),
+    );
+    let mut kept = Collected::default();
+    let err = operations(&overshoot, &none, &zero_budget)
+        .with_sink(&mut kept)
+        .find_map(Result::err)
+        .unwrap();
+    assert_eq!(err.kind, ErrorKind::ImageEnds);
+}
+
+/// Decoded, with the `image-ends` feature, a 65,535 by 65,535 Group 4
+/// inline image (~512 MiB of virtual row bytes, twice `pdf-ccitt`'s 256 MiB
+/// default output cap) ending in T.6's 24-bit EOFB has its pattern read to
+/// the end—both when `/Rows` states 65,535 and when `/Rows` states 1—with
+/// neither `Fault::BeforeEi` for the pattern's non-space byte (`0x02`) nor
+/// `Fault::ImageLength` for `/L` counting through the pattern.
+#[cfg(feature = "image-ends")]
+#[test]
+fn a_65_535_by_65_535_inline_fax_pattern_is_read_past_256_mib_of_rows() {
+    // 65,535 `V(0)` 1-bits (8,191 * 8 + 7), followed by two 12-bit EOLs
+    // (`000000000001` twice) and 1 zero pad bit = 8,195 bytes total.
+    let mut coded = vec![0xFF_u8; 8_191];
+    coded.extend_from_slice(&[0xFE, 0x00, 0x20, 0x02]);
+    assert_eq!(coded.len(), 8_195);
+
+    for (rows, pdfium_data_len) in [(65_535, 8_192), (1, 1)] {
+        let dict = format!(
+            "BI /W 65535 /H 65535 /BPC 1 /CS /G /F /CCF \
+             /DP <</K -1 /Columns 65535 /Rows {rows}>> /L 8195 ID "
+        );
+        let s = [dict.as_bytes(), &coded, b" EI"].concat();
+        let start = dict.len();
+        assert_eq!(
+            first_image(&s, &DECODED),
+            (
+                &coded[..pdfium_data_len],
+                ImageStream::Data(start..start + 8_195)
+            ),
+            "/Rows {rows}"
+        );
+        assert_eq!(told_with(&s, &DECODED), [], "/Rows {rows}");
+    }
+}
+
 /// What content is made of, run together into tokens.
 const PIECES: &[&[u8]] = &[
     b" ",

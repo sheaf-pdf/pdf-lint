@@ -12,10 +12,10 @@ use pdf_objects::{
 
 use crate::inline_chain::decode_inline_standard;
 use crate::{
-    Bilevel, DecodeOptions, EncodeError, Fault, JpegCmyk, JpegColorSpace, Limits, SampleData,
-    decode_inline_with, decode_stream_raw_with, decode_stream_with, decode_xobject_raw,
-    decode_xobject_raw_with, decode_xobject_with, encode_ccitt_g4, encode_jpeg, encode_raw_flate,
-    encode_rgba_flate, wrap_jpeg, wrap_jpeg_with,
+    Bilevel, DecodeOptions, EncodeError, Error, Fault, ImageCodec, JpegCmyk, JpegColorSpace,
+    Limits, SampleData, decode_inline_with, decode_stream_raw_with, decode_stream_with,
+    decode_xobject_raw, decode_xobject_raw_with, decode_xobject_with, encode_ccitt_g4, encode_jpeg,
+    encode_raw_flate, encode_rgba_flate, wrap_jpeg, wrap_jpeg_with,
 };
 
 struct FuzzStore {
@@ -565,8 +565,23 @@ pub fn images(data: &[u8]) {
             (Err(quiet), Err(heard)) => assert_eq!(quiet, heard),
             _ => panic!("the silent and the loud decode part"),
         }
-        if rules == Rules::Pdfium && past {
-            assert!(loud.is_err());
+        let within_caps = u64::from(ww) * u64::from(wh) <= wide_lim.max_pixels
+            && payload.len() <= wide_lim.max_encoded_bytes;
+        if rules == Rules::Pdfium && (past || payload.is_empty()) {
+            if within_caps {
+                assert!(
+                    matches!(
+                        loud,
+                        Err(Error::Refused {
+                            codec: ImageCodec::CcittFax,
+                            ..
+                        })
+                    ),
+                    "{loud:?}"
+                );
+            } else {
+                assert!(matches!(loud, Err(Error::Limit { .. })), "{loud:?}");
+            }
         }
         if rules == Rules::Iso && past_budget {
             assert!(loud.is_err());

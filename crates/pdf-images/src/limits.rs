@@ -19,7 +19,8 @@ pub struct Limits {
     /// Of a `CCITTFaxDecode` image it counts, with the image's bytes, what the decode holds
     /// beside them: the decoder's own row where `/Columns` isn't the width, and the most its
     /// working rows can come to, 8 bytes for each of its columns, or 12 where
-    /// `/DamagedRowsBeforeError` is above 0 (256 KiB or 384 KiB at 32,768 columns). So a
+    /// `/DamagedRowsBeforeError` applies, under [`Rules::Iso`](pdf_objects::Rules::Iso) in
+    /// Group 3 with `/EndOfLine` (256 KiB or 384 KiB at 32,768 columns). So a
     /// [`LimitKind::SampleBytes`] error's value can be more than the image's own bytes.
     pub max_sample_bytes: usize,
     /// Maximum byte length read from `Streams::decoded_standard` or subsidiary streams such as

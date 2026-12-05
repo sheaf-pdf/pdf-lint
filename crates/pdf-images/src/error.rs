@@ -53,6 +53,15 @@ pub enum Error {
         /// Diagnostic message (never contains raw stream bytes).
         detail: String,
     },
+    /// Under [`Rules::Pdfium`](pdf_objects::Rules::Pdfium), PDFium refuses the image's parameters
+    /// or empty stream and draws nothing of it.
+    #[error("{codec:?} image refused under PDFium's rules: {detail}")]
+    Refused {
+        /// Which codec refused the image.
+        codec: ImageCodec,
+        /// Diagnostic message (never contains raw stream bytes).
+        detail: String,
+    },
 }
 
 /// Why clean image re-encoding failed.
