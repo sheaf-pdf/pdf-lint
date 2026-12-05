@@ -2,7 +2,7 @@
 # what CI checks, but pdf-structure's tests on Windows (CI's
 # `structure-windows` job), which no recipe runs.
 
-# The oldest Rust pdf-tokenizer, pdf-filters, pdf-crypt, pdf-ccitt,
+# The oldest Rust pdf-tokenizer, pdf-filters, pdf-crypt, ccitt,
 # pdf-objects, pdf-structure, pdf-content-streams, pdf-semantics, pdf-color,
 # pdf-images, pdf-fonts, pdf-gfx, pdf-annots, pdf-forms, pdf-raster,
 # pdf-linearize, pdfs, pdf-arlington and pdf-lint support, from their
@@ -11,7 +11,7 @@
 tokenizer_msrv := `grep -m1 '^rust-version' crates/pdf-tokenizer/Cargo.toml | cut -d'"' -f2`
 filters_msrv := `grep -m1 '^rust-version' crates/pdf-filters/Cargo.toml | cut -d'"' -f2`
 crypt_msrv := `grep -m1 '^rust-version' crates/pdf-crypt/Cargo.toml | cut -d'"' -f2`
-ccitt_msrv := `grep -m1 '^rust-version' crates/pdf-ccitt/Cargo.toml | cut -d'"' -f2`
+ccitt_msrv := `grep -m1 '^rust-version' crates/ccitt/Cargo.toml | cut -d'"' -f2`
 objects_msrv := `grep -m1 '^rust-version' crates/pdf-objects/Cargo.toml | cut -d'"' -f2`
 structure_msrv := `grep -m1 '^rust-version' crates/pdf-structure/Cargo.toml | cut -d'"' -f2`
 content_msrv := `grep -m1 '^rust-version' crates/pdf-content-streams/Cargo.toml | cut -d'"' -f2`
@@ -37,7 +37,7 @@ fuzz_toolchain := env("FUZZ_TOOLCHAIN", "nightly")
 pdfium_build := "8152"
 
 # The crates' PDFium cases, each a crate's tests/pdfium.
-pdfium_sets := "crates/pdf-tokenizer/tests/pdfium crates/pdf-objects/tests/pdfium crates/pdf-structure/tests/pdfium crates/pdf-content-streams/tests/pdfium crates/pdf-semantics/tests/pdfium crates/pdf-color/tests/pdfium crates/pdf-fonts/tests/pdfium crates/pdf-gfx/tests/pdfium crates/pdf-annots/tests/pdfium crates/pdf-forms/tests/pdfium crates/pdf-linearize/tests/pdfium crates/pdf-ccitt/tests/pdfium"
+pdfium_sets := "crates/pdf-tokenizer/tests/pdfium crates/pdf-objects/tests/pdfium crates/pdf-structure/tests/pdfium crates/pdf-content-streams/tests/pdfium crates/pdf-semantics/tests/pdfium crates/pdf-color/tests/pdfium crates/pdf-fonts/tests/pdfium crates/pdf-gfx/tests/pdfium crates/pdf-annots/tests/pdfium crates/pdf-forms/tests/pdfium crates/pdf-linearize/tests/pdfium crates/ccitt/tests/pdfium"
 
 # List the recipes.
 default:
@@ -282,7 +282,7 @@ test-qpdf: _qpdf
     PDF_LINT_QPDF="$PWD/target/qpdf-12.4.2/bin/qpdf" cargo test --locked -p pdf-linearize --test qpdf -- --ignored
     PDF_LINT_QPDF="$PWD/target/qpdf-12.4.2/bin/qpdf" cargo test --locked -p pdf-linearize-lopdf --test qpdf -- --ignored
 
-# libtiff, a witness to pdf-ccitt's encoder and its decoder: its tiffcp
+# libtiff, a witness to ccitt's encoder and its decoder: its tiffcp
 # codes the tests' generated pages to the encoder's bytes, in Group 4, in
 # Group 3 in each of tiffcp's four forms (one-dimensional and mixed, with
 # and without fill; the mixed by libtiff's cadence, 2, or 4 above 150 dpi),
@@ -291,7 +291,7 @@ test-qpdf: _qpdf
 # encoder's bytes back to the pages in each; and what it codes, in one
 # strip and in strips of 32 rows, the decoder reads back to the pages; in
 # the tests `just test` leaves out as ignored.
-# The tiffcp installed (libtiff's tools), or the one PDF_CCITT_TIFFCP names;
+# The tiffcp installed (libtiff's tools), or the one CCITT_TIFFCP names;
 # its version is said, not pinned: T.4 and T.6 fix a row's bytes, and the
 # framing and the mixed coding's cadence, which they leave to an encoder,
 # are libtiff's as the tests name them, so a libtiff that moved either
@@ -299,13 +299,13 @@ test-qpdf: _qpdf
 test-libtiff:
     #!/usr/bin/env bash
     set -euo pipefail
-    tiffcp=${PDF_CCITT_TIFFCP:-$(command -v tiffcp || true)}
+    tiffcp=${CCITT_TIFFCP:-$(command -v tiffcp || true)}
     if [ -z "$tiffcp" ]; then
-        echo "no tiffcp: install libtiff's tools, or name one in PDF_CCITT_TIFFCP" >&2
+        echo "no tiffcp: install libtiff's tools, or name one in CCITT_TIFFCP" >&2
         exit 2
     fi
     echo "tiffcp: $tiffcp, $("$tiffcp" -h 2>&1 | sed -n 1p)"
-    PDF_CCITT_TIFFCP="$tiffcp" cargo test --locked -p pdf-ccitt --test libtiff -- --ignored --nocapture --test-threads 1
+    CCITT_TIFFCP="$tiffcp" cargo test --locked -p ccitt --test libtiff -- --ignored --nocapture --test-threads 1
 
 # PDFium, the oracle of the readers that follow PDFium's rules: a
 # development snapshot, PDFium as of chromium/8152, pdfium-binaries' Linux
@@ -491,12 +491,12 @@ tokenizer-no-std:
 tokenizer-core-only:
     cargo +nightly build --locked -p pdf-tokenizer --target thumbv6m-none-eabi -Z build-std=core
 
-# Build pdf-ccitt for a target without std, which must be installed
+# Build ccitt for a target without std, which must be installed
 # (`rustup target add thumbv6m-none-eabi`): the crate alone, as the
 # workspace's other members turn on thiserror's std, which would hide a use
 # of std from it.
 ccitt-no-std:
-    cargo build --locked -p pdf-ccitt --target thumbv6m-none-eabi
+    cargo build --locked -p ccitt --target thumbv6m-none-eabi
 
 # Cross-platform, no_std, core-only and release-archive builds.
 targets: dist structure-cross lint-cross tokenizer-no-std tokenizer-core-only ccitt-no-std
@@ -618,17 +618,17 @@ filters-package: (_package "pdf-filters")
 # Package pdf-crypt as a publish would; `_package` says what's checked.
 crypt-package: (_package "pdf-crypt")
 
-# Package pdf-ccitt as a publish would; `_package` says what's checked.
-ccitt-package: (_package "pdf-ccitt")
+# Package ccitt as a publish would; `_package` says what's checked.
+ccitt-package: (_package "ccitt")
 
 # Package pdf-color as a publish would, pdf-objects beside it while the
 # version it names isn't published; `_package` says what's checked.
 color-package: (_package "pdf-color" "pdf-objects")
 
 # Package pdf-images as a publish would, pdf-objects, pdf-color,
-# pdf-content-streams, pdf-filters and pdf-ccitt beside it while the versions it
+# pdf-content-streams, pdf-filters and ccitt beside it while the versions it
 # and they name aren't published; `_package` says what's checked.
-images-package: (_package "pdf-images" "pdf-objects" "pdf-color" "pdf-content-streams" "pdf-filters" "pdf-ccitt")
+images-package: (_package "pdf-images" "pdf-objects" "pdf-color" "pdf-content-streams" "pdf-filters" "ccitt")
 
 # Package pdf-structure as a publish would, pdf-objects, pdf-crypt and
 # pdf-filters beside it while the versions it names aren't published;
@@ -636,43 +636,43 @@ images-package: (_package "pdf-images" "pdf-objects" "pdf-color" "pdf-content-st
 structure-package: (_package "pdf-structure" "pdf-objects" "pdf-crypt" "pdf-filters")
 
 # Package the content streams as a publish would, pdf-objects, pdf-color,
-# pdf-filters and pdf-ccitt beside them while the versions they name aren't
+# pdf-filters and ccitt beside them while the versions they name aren't
 # published; `_package` says what's checked.
-content-streams-package: (_package "pdf-content-streams" "pdf-objects" "pdf-color" "pdf-filters" "pdf-ccitt")
+content-streams-package: (_package "pdf-content-streams" "pdf-objects" "pdf-color" "pdf-filters" "ccitt")
 
 # Package pdf-semantics as a publish would, pdf-objects beside it while the
 # version it names isn't published; `_package` says what's checked.
 semantics-package: (_package "pdf-semantics" "pdf-objects")
 
 # Package pdf-fonts as a publish would, pdf-objects, pdf-color,
-# pdf-content-streams, pdf-filters and pdf-ccitt beside it while the versions
+# pdf-content-streams, pdf-filters and ccitt beside it while the versions
 # it and they name aren't published; `_package` says what's checked, and lists
 # the data the package holds with its terms.
-fonts-package: (_package "pdf-fonts" "pdf-objects" "pdf-color" "pdf-content-streams" "pdf-filters" "pdf-ccitt")
+fonts-package: (_package "pdf-fonts" "pdf-objects" "pdf-color" "pdf-content-streams" "pdf-filters" "ccitt")
 
 # Package pdf-gfx as a publish would, pdf-objects, pdf-color,
-# pdf-content-streams, pdf-semantics, pdf-fonts, pdf-filters and pdf-ccitt
+# pdf-content-streams, pdf-semantics, pdf-fonts, pdf-filters and ccitt
 # beside it while the versions it and they name aren't published; `_package`
 # says what's checked.
-gfx-package: (_package "pdf-gfx" "pdf-objects" "pdf-color" "pdf-content-streams" "pdf-semantics" "pdf-fonts" "pdf-filters" "pdf-ccitt")
+gfx-package: (_package "pdf-gfx" "pdf-objects" "pdf-color" "pdf-content-streams" "pdf-semantics" "pdf-fonts" "pdf-filters" "ccitt")
 
 # Package pdf-annots as a publish would, pdf-objects, pdf-color,
 # pdf-content-streams, pdf-semantics, pdf-fonts, pdf-gfx, pdf-filters and
-# pdf-ccitt beside it while the versions it and they name aren't published;
+# ccitt beside it while the versions it and they name aren't published;
 # `_package` says what's checked.
-annots-package: (_package "pdf-annots" "pdf-objects" "pdf-color" "pdf-content-streams" "pdf-semantics" "pdf-fonts" "pdf-gfx" "pdf-filters" "pdf-ccitt")
+annots-package: (_package "pdf-annots" "pdf-objects" "pdf-color" "pdf-content-streams" "pdf-semantics" "pdf-fonts" "pdf-gfx" "pdf-filters" "ccitt")
 
 # Package pdf-forms as a publish would, pdf-objects, pdf-color,
 # pdf-content-streams, pdf-semantics, pdf-fonts, pdf-gfx, pdf-annots,
-# pdf-filters and pdf-ccitt beside it while the versions it and they name
+# pdf-filters and ccitt beside it while the versions it and they name
 # aren't published; `_package` says what's checked.
-forms-package: (_package "pdf-forms" "pdf-objects" "pdf-color" "pdf-content-streams" "pdf-semantics" "pdf-fonts" "pdf-gfx" "pdf-annots" "pdf-filters" "pdf-ccitt")
+forms-package: (_package "pdf-forms" "pdf-objects" "pdf-color" "pdf-content-streams" "pdf-semantics" "pdf-fonts" "pdf-gfx" "pdf-annots" "pdf-filters" "ccitt")
 
 # Package pdf-raster as a publish would, pdf-objects, pdf-color, pdf-images,
 # pdf-content-streams, pdf-semantics, pdf-fonts, pdf-gfx, pdf-annots, pdf-forms,
-# pdf-filters and pdf-ccitt beside it while the versions it and they name aren't
+# pdf-filters and ccitt beside it while the versions it and they name aren't
 # published; `_package` says what's checked.
-raster-package: (_package "pdf-raster" "pdf-objects" "pdf-color" "pdf-images" "pdf-content-streams" "pdf-semantics" "pdf-fonts" "pdf-gfx" "pdf-annots" "pdf-forms" "pdf-filters" "pdf-ccitt")
+raster-package: (_package "pdf-raster" "pdf-objects" "pdf-color" "pdf-images" "pdf-content-streams" "pdf-semantics" "pdf-fonts" "pdf-gfx" "pdf-annots" "pdf-forms" "pdf-filters" "ccitt")
 
 # Package pdf-linearize as a publish would, pdf-objects, pdf-crypt,
 # pdf-structure, pdf-semantics and pdf-filters beside it while the versions it
@@ -680,11 +680,11 @@ raster-package: (_package "pdf-raster" "pdf-objects" "pdf-color" "pdf-images" "p
 linearize-package: (_package "pdf-linearize" "pdf-objects" "pdf-crypt" "pdf-structure" "pdf-semantics" "pdf-filters")
 
 # Package pdfs as a publish would, pdf-objects, pdf-crypt, pdf-color,
-# pdf-images, pdf-filters, pdf-ccitt, pdf-structure, pdf-content-streams,
+# pdf-images, pdf-filters, ccitt, pdf-structure, pdf-content-streams,
 # pdf-semantics, pdf-fonts, pdf-gfx, pdf-annots, pdf-forms, pdf-raster and
 # pdf-linearize beside it while the versions it and they name aren't published;
 # `_package` says what's checked.
-pdfs-package: (_package "pdfs" "pdf-objects" "pdf-crypt" "pdf-color" "pdf-images" "pdf-filters" "pdf-ccitt" "pdf-structure" "pdf-content-streams" "pdf-semantics" "pdf-fonts" "pdf-gfx" "pdf-annots" "pdf-forms" "pdf-raster" "pdf-linearize")
+pdfs-package: (_package "pdfs" "pdf-objects" "pdf-crypt" "pdf-color" "pdf-images" "pdf-filters" "ccitt" "pdf-structure" "pdf-content-streams" "pdf-semantics" "pdf-fonts" "pdf-gfx" "pdf-annots" "pdf-forms" "pdf-raster" "pdf-linearize")
 
 # Package pdf-arlington as a publish would, the model it embeds with its
 # licence and notice beside its sources, and pdf-objects and pdf-color
@@ -695,12 +695,12 @@ arlington-package: (_package "pdf-arlington" "pdf-objects" "pdf-color")
 
 # Package pdf-lint as a publish would, pdf-objects, pdf-filters, pdf-crypt,
 # pdf-color, pdf-structure, pdf-content-streams, pdf-semantics, pdf-fonts,
-# pdf-linearize, pdf-arlington and pdf-ccitt beside it while the versions it
+# pdf-linearize, pdf-arlington and ccitt beside it while the versions it
 # and they name aren't published; pdf-tokenizer is verified against crates.io's, as
 # the version they name is published. `_package` says what's checked. The
 # package's own tests don't build from it, as its manifest says: their file
 # writer, pdf-fixtures, is never published.
-lint-package: (_package "pdf-lint" "pdf-objects" "pdf-filters" "pdf-crypt" "pdf-color" "pdf-structure" "pdf-content-streams" "pdf-semantics" "pdf-fonts" "pdf-linearize" "pdf-arlington" "pdf-ccitt")
+lint-package: (_package "pdf-lint" "pdf-objects" "pdf-filters" "pdf-crypt" "pdf-color" "pdf-structure" "pdf-content-streams" "pdf-semantics" "pdf-fonts" "pdf-linearize" "pdf-arlington" "ccitt")
 
 # Package every published crate as a publish would; `_package` says what's checked.
 package: tokenizer-package objects-package filters-package crypt-package ccitt-package color-package images-package structure-package content-streams-package semantics-package fonts-package gfx-package annots-package forms-package raster-package linearize-package pdfs-package arlington-package lint-package
@@ -776,10 +776,10 @@ crypt-msrv:
     cargo +{{ crypt_msrv }} nextest run --locked -p pdf-crypt
     cargo +{{ crypt_msrv }} test --locked -p pdf-crypt --doc
 
-# Test pdf-ccitt on its oldest supported Rust, which must be installed.
+# Test ccitt on its oldest supported Rust, which must be installed.
 ccitt-msrv:
-    cargo +{{ ccitt_msrv }} nextest run --locked -p pdf-ccitt
-    cargo +{{ ccitt_msrv }} test --locked -p pdf-ccitt --doc
+    cargo +{{ ccitt_msrv }} nextest run --locked -p ccitt
+    cargo +{{ ccitt_msrv }} test --locked -p ccitt --doc
 
 # Test pdf-objects on its oldest supported Rust, which must be installed.
 objects-msrv:
@@ -971,16 +971,16 @@ msrv: tokenizer-msrv filters-msrv crypt-msrv ccitt-msrv objects-msrv structure-m
 # Fuzz a target for a while, on nightly with cargo-fuzz: `tokenize`, the
 # tokenizer, by ISO 32000-2's rules and PDFium's; `filters`, the filters,
 # decoding and encoding; `crypt`, pdf-crypt's security handler, new files'
-# dictionaries and a password's forms; `ccitt`, pdf-ccitt's Group 4
+# dictionaries and a password's forms; `ccitt`, ccitt's Group 4
 # encoder on any rows, read back by an outside decoder and its own, its
 # decoder on any bytes under any parameters and caps in Group 4, and
 # beside the outside decoder, and its bit writer and reader; `group3`,
-# pdf-ccitt's decoder in Group 3's two codings, on any bytes, code words
+# ccitt's decoder in Group 3's two codings, on any bytes, code words
 # and framed rows, read again with damaged rows tolerated, and beside the
 # outside decoder, and its Group 3 encoder on any rows in each framing it
 # writes, its bytes held to a reference writer written apart and to a
 # writer that frames the encoder's row codes by its own rules, and read
-# back by the outside decoder and its own; `ccitt_pdfium`, pdf-ccitt's
+# back by the outside decoder and its own; `ccitt_pdfium`, ccitt's
 # decoder under PDFium's reading in each coding, on any bytes, code words
 # and framed rows, held to a slow reader of that reading written apart, and
 # the encoder's blocks read back under it; `objects`, pdf-objects' parser, by
