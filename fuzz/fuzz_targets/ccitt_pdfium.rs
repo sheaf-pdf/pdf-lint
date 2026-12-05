@@ -1,4 +1,4 @@
-//! pdf-ccitt's promises under PDFium's reading, on any input: the decoder
+//! ccitt's promises under PDFium's reading, on any input: the decoder
 //! in each coding on any bytes, code words or framed rows under any
 //! parameters the reading takes and any caps, every call held to one answer
 //! and to what the reading promises, and its rows and how far it read held
@@ -10,5 +10,5 @@
 #![no_main]
 
 libfuzzer_sys::fuzz_target!(|data: &[u8]| {
-    pdf_ccitt::fuzz::pdfium(data);
+    ccitt::fuzz::pdfium(data);
 });

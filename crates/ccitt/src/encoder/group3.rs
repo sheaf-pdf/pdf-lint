@@ -162,7 +162,8 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::fuzz::{Frame, OnByte, RowCoding, group3_framed, noise};
-    use crate::params::{DecodeParms, Polarity};
+    use crate::params::Polarity;
+    use crate::pdf::DecodeParms;
     use crate::reference::{self, Layout, Tags};
     use crate::{
         Decoded, Fault, Options, Unencodable, decode_into_with, encode, scan_with, witnesses,
@@ -320,7 +321,7 @@ pub(crate) mod tests {
     /// field by field, but fill that ends each code on a byte, which is no
     /// alignment to a decoder, and no rows stated, which is rows not known.
     fn the_dictionary_says(written: &Params, what: &str) {
-        let back = Params::from(written.decode_parms());
+        let back = Params::from(DecodeParms::from_params(written));
         assert_eq!(back.coding, written.coding, "{what}");
         assert_eq!(back.columns, written.columns, "{what}");
         assert_eq!(back.rows, written.rows.filter(|&rows| rows > 0), "{what}");
@@ -705,7 +706,7 @@ pub(crate) mod tests {
             let written = encode(&pixels, &framed.params, &mut coded).unwrap();
             assert_eq!(coded, bytes_of(words), "{what}");
             reads_back(&coded, &written, &pixels, &what);
-            let dictionary = Params::from(written.decode_parms());
+            let dictionary = Params::from(DecodeParms::from_params(&written));
             reads_back(
                 &coded,
                 &dictionary,
@@ -758,7 +759,7 @@ pub(crate) mod tests {
                 .unwrap();
             assert_eq!((finished, &out), (written, &want), "{what}: finish");
             reads_back(&coded, &written, &[], &what);
-            let dictionary = Params::from(written.decode_parms());
+            let dictionary = Params::from(DecodeParms::from_params(&written));
             reads_back(
                 &coded,
                 &dictionary,
@@ -810,7 +811,7 @@ pub(crate) mod tests {
                 assert_eq!(coded[end / 8 - 2] & 0x0f, 0, "{what}");
                 fills.insert(fill);
                 reads_back(&coded, &written, &pixels, &what);
-                let dictionary = Params::from(written.decode_parms());
+                let dictionary = Params::from(DecodeParms::from_params(&written));
                 reads_back(&coded, &dictionary, &pixels, &what);
             }
             assert_eq!(fills, (0..8).collect(), "framing {n}");
@@ -1224,7 +1225,7 @@ pub(crate) mod tests {
                         black_is_1: polarity == Polarity::BlackIs1,
                         damaged_rows_before_error: 0,
                     };
-                    assert_eq!(written.decode_parms(), want, "{what}");
+                    assert_eq!(DecodeParms::from_params(&written), want, "{what}");
                     let mut cleared = pixels.clone();
                     for row in cleared.chunks_mut(3) {
                         row[2] &= 0xf0;
@@ -1260,7 +1261,7 @@ pub(crate) mod tests {
                 let mut out = Vec::new();
                 let written = encode(&pixels, &params, &mut out).unwrap();
                 assert_eq!(written, params.with_rows(6), "{what}");
-                let parms = written.decode_parms();
+                let parms = DecodeParms::from_params(&written);
                 assert_eq!(parms.k, 2_147_483_647, "{what}");
                 let dictionary = Params::from(parms);
                 assert_eq!(dictionary.coding, Coding::Group3Mixed { k: most }, "{what}");

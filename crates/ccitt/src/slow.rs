@@ -406,7 +406,7 @@ mod tests {
     use super::*;
     use crate::encoder::group3::tests::every_framing;
     use crate::fuzz::cut_at;
-    use crate::params::DecodeParms;
+    use crate::pdf::DecodeParms;
     use crate::{Decoded, Decoder, End, Fault, Options, Reading, encode};
 
     /// PDFium's reading, under the default caps.
@@ -685,7 +685,7 @@ mod tests {
 
     /// A number of a case's `/DecodeParms` as PDFium reads it into the
     /// dictionary's integer, which is the caller's to do before
-    /// [`Params::pdfium`] (its doc has the rule): an integer written with
+    /// [`DecodeParms::pdfium_params`] (its doc has the rule): an integer written with
     /// no sign as it is; one written with a sign as it is where a signed
     /// 32-bit integer holds it, and else 0; a real, its integer part.
     fn as_pdfium(name: &str, value: &str) -> i64 {
@@ -769,13 +769,13 @@ mod tests {
             let dict = fs::read_to_string(file("dict")).unwrap();
             let data = fs::read(file("fax")).unwrap();
             let (parms, width, height) = dictionary(name, dict.trim_end());
-            let Ok(drawn) = Params::pdfium(parms, width, height) else {
+            let Ok(drawn) = parms.pdfium_params(width, height) else {
                 refused += 1;
                 continue;
             };
             let got = alike(&data, &drawn, format_args!("{name}, drawn"));
             assert!(got.is_some(), "{name}: refused, drawn");
-            let inline = Params::pdfium_inline(parms, width, height).unwrap();
+            let inline = parms.pdfium_inline_params(width, height).unwrap();
             let content = [data.as_slice(), TAIL].concat();
             let got = alike(&content, &inline, format_args!("{name}, inline"));
             assert!(got.is_some(), "{name}: refused, inline");

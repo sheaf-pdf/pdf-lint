@@ -135,6 +135,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ccitt"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "thiserror",
+]
+
+[[package]]
 name = "cfg-if"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -521,13 +528,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "pdf-ccitt"
-version = "0.1.0-alpha.1"
-dependencies = [
- "thiserror",
-]
-
-[[package]]
 name = "pdf-color"
 version = "0.1.0-alpha.2"
 dependencies = [
@@ -540,8 +540,8 @@ dependencies = [
 name = "pdf-content-streams"
 version = "0.1.0-alpha.1"
 dependencies = [
+ "ccitt",
  "memchr",
- "pdf-ccitt",
  "pdf-color",
  "pdf-filters",
  "pdf-objects",
@@ -625,10 +625,10 @@ dependencies = [
 name = "pdf-images"
 version = "0.1.0-alpha.1"
 dependencies = [
+ "ccitt",
  "hayro-jbig2",
  "hayro-jpeg2000",
  "jpeg-encoder",
- "pdf-ccitt",
  "pdf-color",
  "pdf-content-streams",
  "pdf-filters",
@@ -727,11 +727,11 @@ dependencies = [
 name = "pdf-tokenizer-fuzz"
 version = "0.0.0"
 dependencies = [
+ "ccitt",
  "hayro-ccitt",
  "libfuzzer-sys",
  "pdf-annots",
  "pdf-arlington",
- "pdf-ccitt",
  "pdf-color",
  "pdf-content-streams",
  "pdf-crypt",
@@ -754,8 +754,8 @@ dependencies = [
 name = "pdfs"
 version = "0.1.0-alpha.1"
 dependencies = [
+ "ccitt",
  "pdf-annots",
- "pdf-ccitt",
  "pdf-color",
  "pdf-content-streams",
  "pdf-crypt",

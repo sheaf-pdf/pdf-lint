@@ -59,7 +59,7 @@ pub enum Fault {
     #[error(transparent)]
     Filter(#[from] pdf_filters::Fault),
     /// What the fax decoder found wrong in a `CCITTFaxDecode` stream: its kind, its row and the
-    /// bit it begins at ([`pdf_ccitt::Fault`]). Under `Rules::Iso`, damage that ends the image's
+    /// bit it begins at ([`ccitt::Fault`]). Under `Rules::Iso`, damage that ends the image's
     /// rows, a damaged row replaced under `/DamagedRowsBeforeError`, and data that says less
     /// than its dictionary promises (no end-of-block pattern, data after the rows, fewer rows
     /// than `/Rows`) are each said; under `Rules::Pdfium`, damage that PDFium's decoder reads
@@ -68,12 +68,12 @@ pub enum Fault {
     /// Its message is the decoder's, after the filter's name, so that a list of an image's or a
     /// page's faults says what the row and the bit are of.
     #[error("CCITTFaxDecode data: {0}")]
-    Fax(pdf_ccitt::Fault),
+    Fax(ccitt::Fault),
 }
 
-impl From<pdf_ccitt::Fault> for Fault {
+impl From<ccitt::Fault> for Fault {
     /// [`Fault::Fax`].
-    fn from(fault: pdf_ccitt::Fault) -> Fault {
+    fn from(fault: ccitt::Fault) -> Fault {
         Fault::Fax(fault)
     }
 }

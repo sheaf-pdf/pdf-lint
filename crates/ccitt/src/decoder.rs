@@ -128,27 +128,29 @@ impl Default for Limits {
 ///
 /// `#[non_exhaustive]`, so that a reading it gains breaks no caller.
 ///
-/// [`PDFIUM_MAX_DIMENSION`]: crate::PDFIUM_MAX_DIMENSION
+/// [`PDFIUM_MAX_DIMENSION`]: crate::pdf::PDFIUM_MAX_DIMENSION
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Reading {
-    /// The strict reading, the default: ISO 32000-2's filter (7.4.6, Table
-    /// 11) over T.4's and T.6's codings, which corrects nothing. A row
-    /// that can't be read ends the decode, the rows before it standing (but
-    /// where damaged rows are tolerated, [`Options::damaged_rows`]); the
+    /// The strict reading, the default: ITU-T T.4 and T.6 (and ISO 32000-2's
+    /// `/CCITTFaxDecode` filter, 7.4.6, Table 11), which corrects nothing. A
+    /// row that can't be read ends the decode, the rows before it standing
+    /// (but where damaged rows are tolerated, [`Options::damaged_rows`]); the
     /// end-of-block pattern ends the data; and each departure from the
     /// standards is said ([`FaultKind`]).
     #[default]
-    Iso,
+    Strict,
     /// PDFium's reading, as of chromium/8152: the rows its fax decoder
     /// gives of any data, and where it stops, so that a caller draws what a
     /// viewer built on PDFium draws, and finds where PDFium ends an inline
     /// image. A row count is required ([`Params::rows`]), as PDFium's
     /// decoder is always asked for one, and no more than 65,535 columns
-    /// ([`Refused::Pdfium`]); [`Params::pdfium`] makes the parameters PDFium
-    /// draws an image under from its `/DecodeParms`, the image's height of
-    /// rows stated, and [`Params::pdfium_inline`] those it finds the end of
-    /// an inline image's data with.
+    /// ([`Refused::Pdfium`]);
+    /// [`DecodeParms::pdfium_params`](crate::pdf::DecodeParms::pdfium_params)
+    /// makes the parameters PDFium draws an image under from its
+    /// `/DecodeParms`, the image's height of rows stated, and
+    /// [`DecodeParms::pdfium_inline_params`](crate::pdf::DecodeParms::pdfium_inline_params)
+    /// those it finds the end of an inline image's data with.
     ///
     /// A row is read as far as its codes go and given as painted so far,
     /// whatever ends it: bits that are no code, a run or a vertical code
@@ -187,7 +189,7 @@ pub struct Options {
     pub limits: Limits,
     /// How many damaged rows the strict reading tolerates before a damaged
     /// row ends a decode, a PDF's `/DamagedRowsBeforeError`
-    /// ([`DecodeParms::damaged_rows`](crate::DecodeParms::damaged_rows)).
+    /// ([`DecodeParms::damaged_rows`](crate::pdf::DecodeParms::damaged_rows)).
     /// 0, the default, tolerates none: a damaged row ends the decode, the
     /// rows before it standing. Under [`Reading::Pdfium`] it applies to
     /// nothing, as PDFium never reads the key and no fault ends a decode
@@ -263,7 +265,7 @@ pub struct Options {
     /// tolerated.
     ///
     /// ```
-    /// use pdf_ccitt::{Coding, End, FaultKind, Options, Params, Polarity, decode_into_with};
+    /// use ccitt::{Coding, End, FaultKind, Options, Params, Polarity, decode_into_with};
     ///
     /// // Three rows of 8 pixels coded alone, an end-of-line code before each:
     /// // white 2, black 4, white 2 (0111 011 0111); then ten zeros and a one,
@@ -293,7 +295,7 @@ pub struct Options {
     /// ```
     pub damaged_rows: u32,
     /// Whose reading of the data the decode takes: the strict reading,
-    /// [`Reading::Iso`], by default, or PDFium's, [`Reading::Pdfium`].
+    /// [`Reading::Strict`], by default, or PDFium's, [`Reading::Pdfium`].
     pub reading: Reading,
 }
 
@@ -308,7 +310,7 @@ impl Options {
         Options {
             limits,
             damaged_rows: 0,
-            reading: Reading::Iso,
+            reading: Reading::Strict,
         }
     }
 
@@ -364,10 +366,12 @@ pub enum Refused {
     /// lookahead a `u64` can't count.
     #[error("more data than its bits can be counted")]
     Input,
-    /// What PDFium makes no fax decoder of: from [`Params::pdfium`] and
-    /// [`Params::pdfium_inline`], columns, or the rows PDFium's decoder is
-    /// made with, below 1 or past
-    /// [`PDFIUM_MAX_DIMENSION`](crate::PDFIUM_MAX_DIMENSION); and under
+    /// What PDFium makes no fax decoder of: from
+    /// [`DecodeParms::pdfium_params`](crate::pdf::DecodeParms::pdfium_params)
+    /// and
+    /// [`DecodeParms::pdfium_inline_params`](crate::pdf::DecodeParms::pdfium_inline_params),
+    /// columns, or the rows PDFium's decoder is made with, below 1 or past
+    /// [`PDFIUM_MAX_DIMENSION`](crate::pdf::PDFIUM_MAX_DIMENSION); and under
     /// [`Reading::Pdfium`], no row count stated ([`Params::rows`]) or
     /// columns past that. [`Columns`](Refused::Columns) and
     /// [`Input`](Refused::Input) are said first, under either reading.
@@ -735,7 +739,8 @@ pub fn decode_into_with<S: Sink + ?Sized>(
 /// [`scan_with`] with no sink.
 ///
 /// Under [`Reading::Pdfium`] and the rows PDFium's decoder is made with
-/// ([`Params::pdfium_inline`]), it reads what that decoder reads of an
+/// ([`DecodeParms::pdfium_inline_params`](crate::pdf::DecodeParms::pdfium_inline_params)),
+/// it reads what that decoder reads of an
 /// inline image's data, everything after `ID`: [`Decoded::read`] is where
 /// PDFium's decoder stops, where the decode ends at the rows stated
 /// ([`End::Rows`]) or the data's end ([`End::Data`]). A cap ends it sooner
@@ -894,7 +899,7 @@ impl<'d, S: Sink> Decoder<'d, S> {
     /// [`Refused::Columns`] for no columns, and [`Refused::Input`] for data
     /// whose bits a `u64` can't count; then, under [`Reading::Pdfium`],
     /// [`Refused::Pdfium`] for no row count stated or more than
-    /// [`PDFIUM_MAX_DIMENSION`](crate::PDFIUM_MAX_DIMENSION) columns: each
+    /// [`PDFIUM_MAX_DIMENSION`](crate::pdf::PDFIUM_MAX_DIMENSION) columns: each
     /// before anything is read or allocated. [`Refused::Format`] is for
     /// parameters it doesn't read, and none is refused that way today.
     pub fn with_sink(
@@ -910,7 +915,7 @@ impl<'d, S: Sink> Decoder<'d, S> {
             return Err(Refused::Input);
         }
         let pdfium = matches!(options.reading, Reading::Pdfium);
-        if pdfium && (params.rows.is_none() || params.columns > crate::PDFIUM_MAX_DIMENSION) {
+        if pdfium && (params.rows.is_none() || params.columns > crate::pdf::PDFIUM_MAX_DIMENSION) {
             return Err(Refused::Pdfium);
         }
         let most = (params.columns as usize).min(options.limits.working / 8);
@@ -1068,7 +1073,7 @@ impl<'d, S: Sink> Decoder<'d, S> {
             return false;
         }
         let next = match self.reading {
-            Reading::Iso => self.next_or_end(),
+            Reading::Strict => self.next_or_end(),
             Reading::Pdfium => self.next_or_end_of_pdfium(),
         };
         match next {
@@ -1463,7 +1468,7 @@ pub struct WrongLength {
 /// Whether a fault ended a decode is the decode's to say, not the kind's:
 /// it's the one in [`End::Fault`], and the last its sink was given.
 ///
-/// That's the strict reading's ([`Reading::Iso`]). Under PDFium's
+/// That's the strict reading's ([`Reading::Strict`]). Under PDFium's
 /// ([`Reading::Pdfium`]) no fault ends a decode: where a row can't be read
 /// past, the row ends there, is given as painted so far, and what follows
 /// is read as the next. It notes faults by the strict reading's names for
@@ -3345,7 +3350,7 @@ pub(crate) mod tests {
         assert_eq!(
             format!("{:?}", Options::DEFAULT),
             "Options { limits: Limits { output: 268435456, working: 16777216 }, damaged_rows: 0, \
-             reading: Iso }"
+             reading: Strict }"
         );
         assert_eq!(
             format!(
@@ -3383,9 +3388,9 @@ pub(crate) mod tests {
         assert_eq!(Limits::DEFAULT.with_working(9).output, 256 << 20);
         assert_eq!(Options::new(set).limits, set);
         // The strict reading by default, and the reading set alone.
-        assert_eq!(Reading::default(), Reading::Iso);
-        assert_eq!(Options::DEFAULT.reading, Reading::Iso);
-        assert_eq!(Options::new(set).reading, Reading::Iso);
+        assert_eq!(Reading::default(), Reading::Strict);
+        assert_eq!(Options::DEFAULT.reading, Reading::Strict);
+        assert_eq!(Options::new(set).reading, Reading::Strict);
         let pdfium = Options::new(set)
             .with_damaged_rows(3)
             .with_reading(Reading::Pdfium);

@@ -1,5 +1,5 @@
 //! `encode_ccitt_g4`, through the public API alone: the dictionary it writes, its bytes beside
-//! pdf-ccitt's own, the samples read back by this crate's decoder, what the image shows in each
+//! ccitt's own, the samples read back by this crate's decoder, what the image shows in each
 //! polarity and kind, the same image as a Flate encoding of the same samples shows, and what it
 //! refuses; and images whose `/Columns` or `/Rows` state a size past PDFium's fax limit, read
 //! back under ISO 32000-2's rules and refused under PDFium's, a `/Columns` and a `/Rows` past
@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 use std::error::Error as _;
 
-use pdf_images::pdf_ccitt::{self, Coding, FaultKind, Params, Polarity, Unencodable};
+use pdf_images::ccitt::{self, Coding, FaultKind, Params, Polarity, Unencodable};
 use pdf_images::pdf_content_streams::{CodedEnds, ImageStream, ResCx, operations};
 use pdf_images::pdf_filters::Level;
 use pdf_images::pdf_objects::fault::Place;
@@ -242,7 +242,7 @@ fn the_dictionary_is_each_entry_in_order_and_nothing_else() {
             expected.set("DecodeParms", parms);
             // A stream's own, which `Stream::new` writes.
             let mut coded = Vec::new();
-            let written = pdf_ccitt::encode(
+            let written = ccitt::encode(
                 &samples,
                 &Params::group4(16, polarity).with_rows(3),
                 &mut coded,
@@ -260,7 +260,7 @@ fn the_dictionary_is_each_entry_in_order_and_nothing_else() {
 
             // The parameters are what the codec says read its block back, and the keys at
             // their defaults aren't written.
-            let said = written.decode_parms();
+            let said = ccitt::pdf::DecodeParms::from_params(&written);
             let parms = image
                 .dict
                 .get("DecodeParms")
@@ -300,7 +300,7 @@ fn the_dictionary_is_each_entry_in_order_and_nothing_else() {
 
 #[test]
 fn the_bytes_are_the_codecs_for_the_same_rows() {
-    // pdf-ccitt's own first example: three rows of 16 pixels, a 1 bit black.
+    // ccitt's own first example: three rows of 16 pixels, a 1 bit black.
     let rows = [0x00, 0x00, 0x3c, 0x0f, 0x3c, 0x0f];
     let seven = [0x97, 0x67, 0x9f, 0x80, 0x08, 0x00, 0x80];
     for kind in KINDS {
@@ -312,7 +312,7 @@ fn the_bytes_are_the_codecs_for_the_same_rows() {
         for polarity in POLARITIES {
             let samples = page(width, height, polarity, u64::from(width * 31 + height));
             let mut coded = Vec::new();
-            pdf_ccitt::encode(
+            ccitt::encode(
                 &samples,
                 &Params::group4(width, polarity).with_rows(height),
                 &mut coded,
@@ -540,7 +540,7 @@ fn a_size_of_none_or_samples_of_the_wrong_length_are_refused() {
 
 #[test]
 fn images_past_65_535_read_back_under_iso_rules_where_limits_allow() {
-    assert_eq!(pdf_ccitt::PDFIUM_MAX_DIMENSION, 65_535);
+    assert_eq!(ccitt::pdf::PDFIUM_MAX_DIMENSION, 65_535);
     for (width, height) in [(70_000_u32, 16_u32), (16, 70_000), ((1 << 20) + 5, 2)] {
         let raised = sides_to(width.max(height));
         let over = if width > height {
@@ -643,10 +643,10 @@ fn a_row_of_more_changes_than_2_097_152_reads_back_where_limits_allow() {
     let g3_params = Params::new(Coding::Group3, 16, Polarity::WhiteIs1)
         .with_rows(3)
         .with_end_of_line(true);
-    pdf_ccitt::encode(&[0xff; 6], &g3_params, &mut g3_coded).unwrap();
+    ccitt::encode(&[0xff; 6], &g3_params, &mut g3_coded).unwrap();
     let mut g3_no_eol = Vec::new();
     let no_eol_params = Params::new(Coding::Group3, 16, Polarity::WhiteIs1).with_rows(3);
-    pdf_ccitt::encode(&[0xff; 6], &no_eol_params, &mut g3_no_eol).unwrap();
+    ccitt::encode(&[0xff; 6], &no_eol_params, &mut g3_no_eol).unwrap();
     for (options, eol, coded, damaged, bytes) in [
         (&DecodeOptions::ISO, true, &g3_coded, 0, 6 + 8 * 16),
         (&DecodeOptions::ISO, true, &g3_coded, 1, 6 + 12 * 16),
@@ -1051,7 +1051,7 @@ fn an_inline_images_fax_data_is_read_to_its_own_end_under_iso_rules() {
     // white-space: the stream it keeps is two bytes, the pattern cut.
     let mut whole = Vec::new();
     let params = Params::group4(8, Polarity::WhiteIs1).with_rows(1);
-    pdf_ccitt::encode(&[0xff], &params, &mut whole).unwrap();
+    ccitt::encode(&[0xff], &params, &mut whole).unwrap();
     assert_eq!(whole, [0x80, 0x08, 0x00, 0x80]);
     for (ends, kept) in [(CodedEnds::Decoded, 2), (CodedEnds::StandIn, 4)] {
         for options in [DecodeOptions::ISO, DecodeOptions::PDFIUM] {
@@ -1089,7 +1089,7 @@ fn an_inline_images_fax_data_is_read_to_its_own_end_under_iso_rules() {
 
 /// When `/Columns` differs from `/Width`, `height * stride` can exceed `u32::MAX` while the
 /// image's own samples, single-row scratch buffer, and working rows fit comfortably inside
-/// `Limits::DEFAULT.max_sample_bytes`: fitting `pdf_ccitt::Limits` via `with_rows` (`u64`) decodes
+/// `Limits::DEFAULT.max_sample_bytes`: fitting `ccitt::Limits` via `with_rows` (`u64`) decodes
 /// every row without saturating at 4 GiB, under both `Rules::Iso` and `Rules::Pdfium`.
 #[test]
 fn wide_columns_whose_row_stride_passes_u32_max_decode_every_row() {
@@ -1103,7 +1103,7 @@ fn wide_columns_whose_row_stride_passes_u32_max_decode_every_row() {
             .with_rows(rows)
             .with_end_of_block(end_of_block);
         let mut coded = Vec::new();
-        pdf_ccitt::encode(&pixels, &params, &mut coded).unwrap();
+        ccitt::encode(&pixels, &params, &mut coded).unwrap();
         coded
     };
     let make_stream = |height: u32, columns: u32, rows: u32, coded: Vec<u8>| -> Stream {

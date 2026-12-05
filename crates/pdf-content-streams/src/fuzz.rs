@@ -217,14 +217,14 @@ fn fax(data: &[u8]) {
     let signed = |at: usize| i64::from(i16::from_le_bytes([head[at], head[at + 1]]));
     let flag = |bit: u8| head[5] & bit != 0;
     let lifted = |n: i64, by: u8| n + [0, 1 << 16, 1 << 32, 1 << 31][usize::from(by & 3)];
-    let parms = pdf_ccitt::DecodeParms {
+    let parms = ccitt::pdf::DecodeParms {
         k: i64::from(head[0] as i8),
         columns: lifted(signed(1), head[5] >> 3),
         rows: lifted(signed(3), head[5] >> 5),
         end_of_line: flag(1),
         encoded_byte_align: flag(2),
         end_of_block: !flag(4),
-        ..pdf_ccitt::DecodeParms::default()
+        ..ccitt::pdf::DecodeParms::default()
     };
     let (width, height) = (i32::from(head[6] as i8), i32::from(head[7] as i8));
     match ccitt(rest, width, height, &parms) {

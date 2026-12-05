@@ -17,7 +17,7 @@
 //! beside the old one and the old one freed.
 
 use allocation_counter::measure;
-use pdf_ccitt::{
+use ccitt::{
     Align, Cap, Coding, Decoder, Encoder, End, Limits, Options, Params, Polarity, Reading,
     decode_into, encode, scan,
 };
@@ -535,7 +535,7 @@ fn nothing_is_allocated_after_the_decoder_is_made_in_group_3() {
         let (coded, params, pixels) = group3_block(mixed);
         let options = Options::DEFAULT;
         assert!(
-            pdf_ccitt::decode(&coded, &params, &options) == Ok(pixels.clone()),
+            ccitt::decode(&coded, &params, &options) == Ok(pixels.clone()),
             "{mixed}: the rows written"
         );
 

@@ -148,7 +148,7 @@ pub enum CodedEnds {
     #[default]
     StandIn,
     /// Found by decoding the data as PDFium does, DCT data on zune-jpeg
-    /// and CCITTFax data on pdf-ccitt, what's decoded not kept
+    /// and CCITTFax data on ccitt, what's decoded not kept
     /// ([`tokens`](fn@crate::tokens) says where each ends). Only with the
     /// `image-ends` feature.
     #[cfg(feature = "image-ends")]

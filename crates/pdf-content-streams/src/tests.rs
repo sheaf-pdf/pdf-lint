@@ -3430,7 +3430,8 @@ fn a_filters_own_end_of_data_is_iso_s_data() {
 #[test]
 fn inline_fax_iso_scan_stays_before_ei_and_honours_the_budget() {
     use crate::decoders::ccitt_iso;
-    use pdf_ccitt::{Align, Coding, DecodeParms, Params, Polarity};
+    use ccitt::pdf::DecodeParms;
+    use ccitt::{Align, Coding, Params, Polarity};
 
     let zero_budget = Limits {
         image_ends: 0,
@@ -3456,7 +3457,7 @@ fn inline_fax_iso_scan_stays_before_ei_and_honours_the_budget() {
         .with_rows(1)
         .with_align(Align::RowStart)
         .with_end_of_block(false);
-    pdf_ccitt::encode(&[0xFF; 468], &row_params, &mut row_3740).unwrap();
+    ccitt::encode(&[0xFF; 468], &row_params, &mut row_3740).unwrap();
     let g3_one = [&head[..], &row_3740, b" EI  "].concat();
 
     let mut dense_3740 = vec![0xF3_u8; 311];
@@ -3503,7 +3504,7 @@ fn inline_fax_iso_scan_stays_before_ei_and_honours_the_budget() {
         .with_rows(1)
         .with_align(Align::RowStart)
         .with_end_of_block(false);
-    pdf_ccitt::encode(&[0xFF; 19], &params_150, &mut row_150).unwrap();
+    ccitt::encode(&[0xFF; 19], &params_150, &mut row_150).unwrap();
     let after_head =
         b"BI /W 8 /H 1 /BPC 1 /CS /G /F /CCF /DP <</K 0 /Columns 150 /Rows 1 /EncodedByteAlign true>> ID ";
     let with_after = [&after_head[..], &row_150, b"xy EI (", rtc, b") Tj"].concat();
@@ -3581,7 +3582,7 @@ fn inline_fax_iso_scan_stays_before_ei_and_honours_the_budget() {
 }
 
 /// Decoded, with the `image-ends` feature, a 65,535 by 65,535 Group 4
-/// inline image (~512 MiB of virtual row bytes, twice `pdf-ccitt`'s 256 MiB
+/// inline image (~512 MiB of virtual row bytes, twice `ccitt`'s 256 MiB
 /// default output cap) ending in T.6's 24-bit EOFB has its pattern read to
 /// the end—both when `/Rows` states 65,535 and when `/Rows` states 1—with
 /// neither `Fault::BeforeEi` for the pattern's non-space byte (`0x02`) nor

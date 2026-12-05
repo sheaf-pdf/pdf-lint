@@ -24,7 +24,7 @@ pdf-crypt.workspace = true
 # The CCITT fax codec pdf-images reads fax images and writes Group 4 with,
 # with no feature, so that `pdfs::ccitt` names it in every build; `no_std`,
 # its one dependency a derive.
-pdf-ccitt.workspace = true
+ccitt.workspace = true
 # pdf-filters' zlib-rs through pdf-structure's own feature, which its
 # reading's and writing's options name.
 pdf-structure = { workspace = true, features = ["zlib-rs"] }
@@ -102,7 +102,7 @@ icc = ["pdf-color/icc", "pdf-images?/icc", "pdf-raster?/icc"]
 embed = ["pdf-fonts/embed", "pdf-gfx/embed", "pdf-forms/embed"]
 # pdf-content-streams' `image-ends`: an inline image's DCT and CCITTFax
 # data ended by decoding it, as PDFium's decoders end it (zune-jpeg, and
-# pdf-ccitt's reading as PDFium's), for a reading that asks for that.
+# ccitt's reading as PDFium's), for a reading that asks for that.
 image-ends = ["pdf-content-streams/image-ends"]
 # pdf-fonts' `predefined-cmaps`: Adobe's predefined CMaps, from hayro-cmap's
 # bundle.
