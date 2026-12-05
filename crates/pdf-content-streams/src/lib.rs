@@ -35,7 +35,7 @@
 //!
 //! All optional and disabled by default:
 //!
-//! - **`image-ends`**: Decodes DCT (`zune-jpeg`) and CCITTFax (`pdf-ccitt`) inline images when
+//! - **`image-ends`**: Decodes DCT (`zune-jpeg`) and CCITTFax (`ccitt`) inline images when
 //!   requested via [`Limits::coded_ends`].
 //! - **`simd`**: Enables runtime SIMD acceleration in `memchr`, `twox-hash`, and `zune-jpeg`.
 //! - **`tracing`**: Emits numeric `tracing` spans over page passes ([`balance`],

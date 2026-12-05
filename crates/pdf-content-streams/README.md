@@ -102,7 +102,7 @@ assert_eq!(renamed.0[0].res, font);
 
 ## Cargo Features
 
-- **`image-ends`** *(optional)*: Enables exact DCT ([zune-jpeg](https://crates.io/crates/zune-jpeg)) and CCITTFax ([pdf-ccitt](https://crates.io/crates/pdf-ccitt)) inline-image end detection when `Limits::coded_ends` is set to `CodedEnds::Decoded`.
+- **`image-ends`** *(optional)*: Enables exact DCT ([zune-jpeg](https://crates.io/crates/zune-jpeg)) and CCITTFax ([ccitt](https://crates.io/crates/ccitt)) inline-image end detection when `Limits::coded_ends` is set to `CodedEnds::Decoded`.
 - **`simd`** *(optional)*: Enables runtime CPU SIMD dispatch in `memchr`, `twox-hash`, and (when enabled) `zune-jpeg`.
 - **`tracing`** *(optional)*: Emits `tracing` spans (byte lengths and counts only, never content) around page passes, splices, resource reads, and `ContentWriter::named`.
 

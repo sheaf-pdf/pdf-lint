@@ -1,13 +1,13 @@
 [package]
-name = "pdf-ccitt"
+name = "ccitt"
 version = "0.1.0-alpha.1"
 edition = "2024"
 rust-version = "1.92"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/sheaf-pdf/pdf-lint"
-documentation = "https://docs.rs/pdf-ccitt"
-description = "CCITT fax codec for PDF's CCITTFaxDecode filter, no_std: a Group 4 (ITU-T T.6) and Group 3 (ITU-T T.4) encoder and decoder"
-keywords = ["pdf", "ccitt", "fax", "group3", "group4"]
+documentation = "https://docs.rs/ccitt"
+description = "CCITT fax codec (ITU-T T.4 Group 3 and T.6 Group 4), no_std: encoder and decoder with PDF /CCITTFaxDecode support"
+keywords = ["ccitt", "fax", "group3", "group4", "pdf"]
 categories = ["compression", "encoding", "no-std"]
 # Only what users need, so local tooling files can't end up in the package.
 include = ["/src", "/README.md", "/CHANGELOG.md"]
@@ -41,7 +41,7 @@ fax = "0.3"
 # the crate.
 criterion = { version = "0.7", default-features = false, features = ["cargo_bench_support"] }
 
-# The benchmarks: `cargo bench -p pdf-ccitt`, which times the encoder and
+# The benchmarks: `cargo bench -p ccitt`, which times the encoder and
 # the decoder of Group 4 and Group 3, the `fax` crate's Group 4 encoder and
 # hayro-ccitt beside them. `benches/` is outside `include`, so the package
 # carries neither them nor this target.

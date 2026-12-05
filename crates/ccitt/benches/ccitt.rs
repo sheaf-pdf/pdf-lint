@@ -1,7 +1,7 @@
-//! pdf-ccitt's encoder and decoder, each of Group 4 and Group 3, timed on
+//! ccitt's encoder and decoder, each of Group 4 and Group 3, timed on
 //! pages made here, so that a change to either, the code tables, the bit
 //! I/O or the painter can be judged before and after it, by `cargo bench
-//! -p pdf-ccitt`:
+//! -p ccitt`:
 //!
 //! - `encode/g4`: a page a call to `encode`, into one buffer. `blank`, a
 //!   white page 2,550 by 3,300 (a letter page at 300 dpi); `text300`, text
@@ -190,19 +190,19 @@
 //! Each of its hostile streams is held to the end it comes to, its rows,
 //! the bytes read and its faults. Nothing is read from disk, and the pages
 //! are the same on every run.
-//! The set-up holds in any profile, so `cargo bench -p pdf-ccitt -- --test`
+//! The set-up holds in any profile, so `cargo bench -p ccitt -- --test`
 //! runs it and each cell once, and `cargo test --benches` runs it too.
 
 extern crate alloc;
 
 use std::hint::black_box;
 
-use criterion::{Criterion, Throughput};
-use pdf_ccitt::{
-    Align, Cap, Coding, Decoded, Decoder, Encoder, End, Fault, FaultKind, Limits, Options,
-    PDFIUM_MAX_DIMENSION, Params, Polarity, Reading, Refused, Unencodable, decode_into,
-    decode_into_with, encode, scan,
+use ccitt::pdf::PDFIUM_MAX_DIMENSION;
+use ccitt::{
+    Align, Cap, Coding, Decoded, Decoder, Encoder, End, Fault, FaultKind, Limits, Options, Params,
+    Polarity, Reading, Refused, Unencodable, decode_into, decode_into_with, encode, scan,
 };
+use criterion::{Criterion, Throughput};
 
 // The unit tests use all of it; these, the standard pages and the wide one.
 #[allow(dead_code)]

@@ -98,14 +98,14 @@ pub enum EncodeError {
     /// [`wrap_jpeg_with`](crate::wrap_jpeg_with)).
     #[error("the JPEG can't be an image XObject as it is: {0}")]
     Jpeg(JpegRefused),
-    /// The Group 4 coder refused the rows ([`pdf_ccitt::Unencodable`]).
+    /// The Group 4 coder refused the rows ([`ccitt::Unencodable`]).
     /// [`encode_ccitt_g4`](crate::encode_ccitt_g4) checks the size and the
     /// samples' length itself first, and past those checks Group 4 refuses
     /// nothing, so it doesn't return this today; it is here for the codec's
     /// own refusals, which its Group 3 codings have and this crate doesn't
     /// write.
     #[error(transparent)]
-    Fax(#[from] pdf_ccitt::Unencodable),
+    Fax(#[from] ccitt::Unencodable),
 }
 
 /// The message says why, so the reason isn't the error's `source()` too.

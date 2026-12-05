@@ -1,4 +1,4 @@
-"""pdf-ccitt's PDFium cases: what PDFium makes of `/CCITTFaxDecode` data,
+"""ccitt's PDFium cases: what PDFium makes of `/CCITTFaxDecode` data,
 clean and damaged, each case an image's dictionary entries (`.dict`) and
 its coded bytes (`.fax`), asked as an image XObject and as an inline image
 (oracle/README.md, `fax`). Every case's bytes are written here, from

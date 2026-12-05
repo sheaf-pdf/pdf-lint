@@ -414,7 +414,7 @@ pub fn images(data: &[u8]) {
     } else {
         Bilevel::Stencil
     };
-    let polarity = pdf_ccitt::Polarity::from_black_is_1(data[4] & 1 != 0);
+    let polarity = ccitt::Polarity::from_black_is_1(data[4] & 1 != 0);
     let stride = (fw as usize).div_ceil(8);
     let need = stride * fh as usize;
     let rows: Vec<u8> = (0..need).map(|i| payload[i % payload.len()]).collect();
@@ -481,7 +481,7 @@ pub fn images(data: &[u8]) {
     // a `/Rows` of the height, of none or past the limit, in each coding, read raw under limits
     // that let any width through and hold the samples to half a megabyte. Under PDFium's rules
     // the limit is on the decoder's columns and rows, not on the image's size: where PDFium
-    // makes no decoder of them (`pdf_ccitt::Params::pdfium`), or the decoder's row is fewer bytes
+    // makes no decoder of them (`ccitt::pdf::DecodeParms::pdfium_params`), or the decoder's row is fewer bytes
     // than the image's, there's no image. Under ISO 32000-2's the decoder takes any `u32` of
     // columns, so the budget is what bounds a row: an image whose bytes, with the decoder's own
     // row where `/Columns` isn't the width, pass the half megabyte is refused, as `u32::MAX`
@@ -533,12 +533,12 @@ pub fn images(data: &[u8]) {
         wcolumns
     };
     let row_bytes = |columns: u64| columns.div_ceil(8);
-    let decoder = pdf_ccitt::DecodeParms {
+    let decoder = ccitt::pdf::DecodeParms {
         columns: wcolumns,
         rows: wrows,
-        ..pdf_ccitt::DecodeParms::default()
+        ..ccitt::pdf::DecodeParms::default()
     };
-    let past = pdf_ccitt::Params::pdfium(decoder, ww, wh).map_or(true, |params| {
+    let past = decoder.pdfium_params(ww, wh).map_or(true, |params| {
         (params.stride() as u64) < row_bytes(u64::from(ww))
     });
     let own_row = if given == i64::from(ww) {
@@ -724,9 +724,9 @@ pub fn seeds() -> Vec<Vec<u8>> {
         row[8_192] = 0xf0;
     }
     let mut s8 = vec![3, 2 | (7 << 3), 0, 0, 1];
-    pdf_ccitt::encode(
+    ccitt::encode(
         &rows,
-        &pdf_ccitt::Params::group4(70_000, pdf_ccitt::Polarity::BlackIs1).with_rows(2),
+        &ccitt::Params::group4(70_000, ccitt::Polarity::BlackIs1).with_rows(2),
         &mut s8,
     )
     .unwrap();
@@ -737,9 +737,9 @@ pub fn seeds() -> Vec<Vec<u8>> {
     // the arm's budget under ISO 32000-2's rules, and under PDFium's -2 in 32 bits, which PDFium
     // makes no decoder of
     let mut s9 = vec![3, 4 << 3, 0, 0, 3];
-    pdf_ccitt::encode(
+    ccitt::encode(
         &[0; 4 * 8_192],
-        &pdf_ccitt::Params::group4(65_535, pdf_ccitt::Polarity::BlackIs1).with_rows(4),
+        &ccitt::Params::group4(65_535, ccitt::Polarity::BlackIs1).with_rows(4),
         &mut s9,
     )
     .unwrap();

@@ -1075,7 +1075,7 @@ impl<'a, 'r> Images<'a, 'r> {
     /// [`Images::coded_end`] gives it, found by decoding it. PDFium decodes
     /// both to find where they end (its `DecodeInlineStream`), DCT's on
     /// libjpeg-turbo and CCITTFax's on a decoder of its own; so is this
-    /// (zune-jpeg, and pdf-ccitt's reading as PDFium's), the image's `/W`
+    /// (zune-jpeg, and ccitt's reading as PDFium's), the image's `/W`
     /// and `/H` and its parameters read as PDFium reads them
     /// ([`Images::fax`]), PDFium's refusals the walk from the data's start
     /// ([`End::Refused`]), and the end the stand-in's
@@ -1167,10 +1167,10 @@ impl<'a, 'r> Images<'a, 'r> {
     /// defaults where there are none, and for `/BlackIs1` and
     /// `/DamagedRowsBeforeError`, which don't move where the data ends.
     /// What's past PDFium's range, `/Rows` past 65,535 the image's height
-    /// among it, pdf-ccitt settles ([`decoders::ccitt`](crate::decoders::ccitt)).
+    /// among it, ccitt settles ([`decoders::ccitt`](crate::decoders::ccitt)).
     #[cfg(feature = "image-ends")]
-    fn fax(&self, dict: &ImageDict) -> pdf_ccitt::DecodeParms {
-        use pdf_ccitt::DecodeParms;
+    fn fax(&self, dict: &ImageDict) -> ccitt::pdf::DecodeParms {
+        use ccitt::pdf::DecodeParms;
         let Some(entries) = self.decode_parms(dict) else {
             return DecodeParms::default();
         };
@@ -1875,6 +1875,6 @@ enum IsoEnd {
     Fax {
         width: i32,
         height: i32,
-        parms: pdf_ccitt::DecodeParms,
+        parms: ccitt::pdf::DecodeParms,
     },
 }

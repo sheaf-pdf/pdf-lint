@@ -29,11 +29,10 @@ use crate::fuzz::{Frame, OnByte, Outside, RowCoding, group3_framed};
 use crate::line::Line;
 use crate::pages::{self, Page};
 use crate::params::{Align, Coding, Params, Polarity};
+use crate::pdf::{DecodeParms, PDFIUM_MAX_DIMENSION};
 use crate::reference::{self, Framing, Tags};
 use crate::tables::{BLACK_ENCODE, HORIZONTAL, PASS, RunCodes, VERTICAL, WHITE_ENCODE};
-use crate::{
-    End, Fault, FaultKind, Options, PDFIUM_MAX_DIMENSION, decode, decode_into_with, encode,
-};
+use crate::{End, Fault, FaultKind, Options, decode, decode_into_with, encode};
 
 /// A run code as `(run, bits, length)`: the code word read as a binary
 /// number, and how many digits it has.
@@ -767,7 +766,11 @@ fn a_page_of_each_kind_coded_in_each_group_3_framing_reads_back_by_each_decoder(
                 assert_eq!(used, coded.len(), "{what}, strict {strict}: the bytes read");
             }
             read_back(&page, &coded, &written);
-            read_back(&page, &coded, &Params::from(written.decode_parms()));
+            read_back(
+                &page,
+                &coded,
+                &Params::from(DecodeParms::from_params(&written)),
+            );
         }
     }
 }
@@ -789,7 +792,11 @@ fn a_block_of_no_rows_is_the_one_an_outside_decoder_cant_be_told_the_count_of() 
             let written = encode(&[], &params, &mut coded).unwrap();
             assert_eq!(written.rows, Some(0), "{what}");
             read_back(&none, &coded, &written);
-            read_back(&none, &coded, &Params::from(written.decode_parms()));
+            read_back(
+                &none,
+                &coded,
+                &Params::from(DecodeParms::from_params(&written)),
+            );
             let strict = decoded(&coded, &written);
             assert!(strict.is_err(), "{what}: {strict:?}");
             if let Ok((rows, _)) = decoded_as(&coded, &written, false) {

@@ -65,7 +65,7 @@ jobs:
   # - `tokenizer-no-std` and `tokenizer-core-only`: pdf-tokenizer built for
   #   thumbv6m-none-eabi on stable, and against core alone (-Z build-std=core)
   #   on nightly.
-  # - `ccitt-no-std`: pdf-ccitt built alone for thumbv6m-none-eabi, where the
+  # - `ccitt-no-std`: ccitt built alone for thumbv6m-none-eabi, where the
   #   workspace's other members can't turn on its dependencies' std.
   targets:
     name: Cross targets, no_std, and release archive
@@ -94,7 +94,7 @@ jobs:
         run: just tokenizer-no-std
       - name: Build pdf-tokenizer on core alone
         run: just tokenizer-core-only
-      - name: Build pdf-ccitt without std
+      - name: Build ccitt without std
         run: just ccitt-no-std
 
   # pdf-structure's tests run on Windows, where a file is read by position
@@ -144,7 +144,7 @@ jobs:
         run: just filters-msrv
       - name: pdf-crypt
         run: just crypt-msrv
-      - name: pdf-ccitt
+      - name: ccitt
         run: just ccitt-msrv
       - name: pdf-objects
         run: just objects-msrv
@@ -198,7 +198,7 @@ jobs:
         run: just filters-package
       - name: pdf-crypt
         run: just crypt-package
-      - name: pdf-ccitt
+      - name: ccitt
         run: just ccitt-package
       - name: pdf-color
         run: just color-package

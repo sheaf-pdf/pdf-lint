@@ -121,7 +121,7 @@ impl fmt::Debug for Tok<'_> {
 ///   one scan as its rows need it, stopping past the marker it runs into
 ///   after the coded data, restarts read past: there it ends, a comment or
 ///   an application's segment between the scan and the end of image
-///   left out. Fax data on pdf-ccitt, read as PDFium's decoder reads it,
+///   left out. Fax data on ccitt, read as PDFium's decoder reads it,
 ///   its rows by `/Rows`, or `/H` (where `/Rows` is 0 or past 65,535),
 ///   each `/Columns` wide (1728 where it isn't written, `/W` where it's
 ///   0), by `/K`'s coding, `/EndOfLine` and `/EncodedByteAlign` as PDFium

@@ -6,7 +6,7 @@
 //! encoder's bytes back to the page in each; and what it codes, in one
 //! strip or in strips of 32 rows, the decoder reads back to the page, in
 //! each of those. Ignored, as `tiffcp` is an outside tool: `just
-//! test-libtiff` runs them, the `tiffcp` named in `PDF_CCITT_TIFFCP`.
+//! test-libtiff` runs them, the `tiffcp` named in `CCITT_TIFFCP`.
 //!
 //! Each page goes to `tiffcp` as a TIFF of one strip, uncompressed or coded
 //! by the encoder, ten tags, a 1 bit black (PhotometricInterpretation 0),
@@ -22,7 +22,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use pdf_ccitt::{Align, Coding, Fault, Options, Params, Polarity, decode_into_with, encode};
+use ccitt::{Align, Coding, Fault, Options, Params, Polarity, decode_into_with, encode};
 
 // The unit tests use all of it; these, the standard pages and the wide one.
 #[allow(dead_code)]
@@ -31,10 +31,10 @@ mod pages;
 
 use pages::Page;
 
-/// The `tiffcp` named in `PDF_CCITT_TIFFCP`.
+/// The `tiffcp` named in `CCITT_TIFFCP`.
 fn tiffcp() -> PathBuf {
-    env::var_os("PDF_CCITT_TIFFCP")
-        .expect("PDF_CCITT_TIFFCP names libtiff's tiffcp (`just test-libtiff`)")
+    env::var_os("CCITT_TIFFCP")
+        .expect("CCITT_TIFFCP names libtiff's tiffcp (`just test-libtiff`)")
         .into()
 }
 

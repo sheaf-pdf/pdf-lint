@@ -7,8 +7,8 @@
 //! `pdf-images` operates over any [`Resolve`](pdf_objects::Resolve) +
 //! [`Streams`](pdf_objects::Streams) provider without performing file I/O.
 //! It re-exports [`pdf_objects`], [`pdf_color`], [`pdf_filters`],
-//! [`pdf_content_streams`] and [`pdf_ccitt`] at the crate root, so the types
-//! its API takes and gives can be named through it.
+//! [`pdf_content_streams`] and [`ccitt`] (also as [`pdf_ccitt`]) at the crate
+//! root, so the types its API takes and gives can be named through it.
 //!
 //! # Core Concepts
 //!
@@ -27,7 +27,7 @@
 //!     into straight-alpha `RGBA8`.
 //! - **All PDF image codecs ([`ImageCodec`]):**
 //!   Supports raw/standard-filtered packed bitstreams, `DCTDecode` (`zune-jpeg`),
-//!   `CCITTFaxDecode` ([`pdf_ccitt`]: its strict reading under `Rules::Iso`,
+//!   `CCITTFaxDecode` ([`ccitt`]: its strict reading under `Rules::Iso`,
 //!   and under `Rules::Pdfium` its reading of PDFium's, the image made of
 //!   its rows as PDFium makes it, as of chromium/8152; each fault it meets a
 //!   [`Fault::Fax`]), `JBIG2Decode` (`hayro-jbig2` with `/JBIG2Globals`), and
@@ -46,9 +46,9 @@
 //!   with no EXIF, XMP, IPTC, comment, or JBIG2 dictionary leakage.
 //! - **Bilevel images as Group 4 ([`encode_ccitt_g4`], [`Bilevel`]):**
 //!   Packed 1-bit rows become a `CCITTFaxDecode` Image XObject in Group 4
-//!   (ITU-T T.6), coded by [`pdf_ccitt`], as a `/DeviceGray` image or an
+//!   (ITU-T T.6), coded by [`ccitt`], as a `/DeviceGray` image or an
 //!   `/ImageMask` stencil, with the `/DecodeParms` that read it back. A
-//!   [`Polarity`](pdf_ccitt::Polarity) says which bit value is black, and
+//!   [`Polarity`](ccitt::Polarity) says which bit value is black, and
 //!   the image shows it black. Any `u32` width and height is written, but
 //!   PDFium, and so Chrome, draws nothing of such an image wider or taller
 //!   than 65,535 (as of chromium/8152).
@@ -121,7 +121,10 @@
 //! assert!(rgba.pixel(3, 3).unwrap()[0] > 200);
 //! ```
 
-pub use pdf_ccitt;
+pub use ccitt;
+/// [`ccitt`] under its compatibility alias: the same crate, so either path
+/// names the same items.
+pub use ccitt as pdf_ccitt;
 pub use pdf_color;
 pub use pdf_content_streams;
 pub use pdf_filters;
@@ -186,6 +189,22 @@ mod doc_tests {
         check::<Bilevel>();
         check::<JpegRefused>();
         check::<JpegCmyk>();
+    }
+
+    #[test]
+    fn ccitt_and_pdf_ccitt_reexports_name_the_same_crate() {
+        fn same<T>(_: fn(T) -> T, _: fn(T) -> T) {}
+        fn id<T>(value: T) -> T {
+            value
+        }
+        same(
+            id::<crate::ccitt::Polarity>,
+            id::<crate::pdf_ccitt::Polarity>,
+        );
+        same(
+            id::<crate::ccitt::pdf::DecodeParms>,
+            id::<crate::pdf_ccitt::pdf::DecodeParms>,
+        );
     }
 
     #[test]

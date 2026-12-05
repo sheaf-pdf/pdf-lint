@@ -1,7 +1,6 @@
-//! The CCITT fax codings, ITU-T T.4 (Group 3) and T.6 (Group 4), as a
-//! PDF's `/CCITTFaxDecode` filter has them (ISO 32000-2, 7.4.6): a codec
-//! between packed rows of 1-bit pixels and coded bytes, which takes bytes
-//! and plain values and knows no object model.
+//! The CCITT fax codings, ITU-T T.4 (Group 3) and T.6 (Group 4): a standalone
+//! `#![no_std]` codec between packed rows of 1-bit pixels and coded bytes, with
+//! PDF `/CCITTFaxDecode` (ISO 32000-2, 7.4.6) and PDFium support in [`pdf`].
 //!
 //! **It encodes and decodes Group 4 and Group 3**: T.6's coding of each row
 //! against the row above it, and T.4's two, each row coded alone or, in the
@@ -9,8 +8,8 @@
 //! [`encode`] a page at once and [`Encoder`] rows as they come; [`decode`]
 //! a block at once, [`decode_into`] into a buffer of the caller's, [`scan`]
 //! its rows counted and none made, and [`Decoder`] a row at a time; each in
-//! any of the three, and read strictly, as ISO 32000-2 has the filter read,
-//! or as PDFium reads it ([`Reading`]). To read a PDF's fax images from
+//! any of the three, and read strictly ([`Reading::Strict`]) or as PDFium
+//! reads it ([`Reading::Pdfium`]). To read a PDF's fax images from
 //! their dictionaries, see pdf-images or pdfs, which decode them with this
 //! crate, by the strict reading under ISO 32000-2's rules and by PDFium's
 //! under PDFium's; to find where an inline image's fax data ends as PDFium
@@ -20,7 +19,7 @@
 //! that read the block back, its rows counted, so nothing is typed twice:
 //!
 //! ```
-//! use pdf_ccitt::{Options, Params, Polarity, decode, encode};
+//! use ccitt::{Options, Params, Polarity, decode, encode};
 //!
 //! // Three rows of 16 pixels, packed: one bit a pixel, the leftmost in a
 //! // byte's high bit, two bytes a row. Here a 1 bit is black.
@@ -36,10 +35,7 @@
 //! // The first row V(0); the second H, white 2, black 4, then H, white 6,
 //! // black 4; the third V(0) at each change; then the end-of-facsimile block.
 //! assert_eq!(coded, [0x97, 0x67, 0x9f, 0x80, 0x08, 0x00, 0x80]);
-//!
-//! // What the image's `/DecodeParms` is to say, the rows counted.
-//! let parms = written.decode_parms();
-//! assert_eq!((parms.k, parms.columns, parms.rows, parms.black_is_1), (-1, 16, 3, true));
+//! assert_eq!(written.rows, Some(3));
 //!
 //! // And back: the block decoded under the parameters the encoder gave.
 //! let decoded = decode(&coded, &written, &Options::DEFAULT).unwrap();
@@ -93,7 +89,8 @@
 //! refused (below).
 //!
 //! ```
-//! use pdf_ccitt::{Align, Coding, Options, Params, Polarity, decode, encode};
+//! use ccitt::pdf::DecodeParms;
+//! use ccitt::{Align, Coding, Options, Params, Polarity, decode, encode};
 //!
 //! // Two rows of 8 pixels: a white row, then black from the third pixel to
 //! // the sixth. A 1 bit is black.
@@ -123,9 +120,9 @@
 //! // tag 0, then H, white 2, black 4, and V(0).
 //! assert_eq!(coded, [0x00, 0x01, 0xcc, 0x00, 0x01, 0x17, 0x70]);
 //!
-//! // Fill needs no flag: the dictionary says `/EncodedByteAlign false`, and
+//! // Fill needs no flag: a PDF dictionary says `/EncodedByteAlign false`, and
 //! // its parameters read the block back.
-//! let parms = written.decode_parms();
+//! let parms = DecodeParms::from_params(&written);
 //! assert_eq!((parms.k, parms.end_of_line, parms.encoded_byte_align), (2, true, false));
 //! let decoded = decode(&coded, &Params::from(parms), &Options::DEFAULT).unwrap();
 //! assert_eq!(decoded, pixels);
@@ -138,7 +135,7 @@
 //! it counted:
 //!
 //! ```
-//! use pdf_ccitt::{Encoder, Params, Polarity, encode};
+//! use ccitt::{Encoder, Params, Polarity, encode};
 //!
 //! // Bands of 8 rows from a scanner, 1,728 pixels wide, each row padded to
 //! // 224 bytes, the page's height not known until the end. A 0 bit is black.
@@ -172,7 +169,7 @@
 //! a row, a row count stated that isn't the rows given, and more rows than
 //! a `u32` counts. Any `u32` width is taken, with no arithmetic that
 //! overflows; but PDFium, and so Chrome, draws nothing of an image wider or
-//! taller than [`PDFIUM_MAX_DIMENSION`], 65,535, whose `/Columns` and
+//! taller than [`pdf::PDFIUM_MAX_DIMENSION`], 65,535, whose `/Columns` and
 //! `/Rows` are its size.
 //!
 //! The encoder holds two rows' changes, 4 bytes a change, each row's with
@@ -216,7 +213,7 @@
 //!   PDFium reads, than what that reading takes after a row.
 //!
 //! ```
-//! use pdf_ccitt::{Coding, End, Options, Params, Polarity, decode_into};
+//! use ccitt::{Coding, End, Options, Params, Polarity, decode_into};
 //!
 //! // Two rows of 8 pixels in Group 3's one-dimensional coding, as T.4 frames
 //! // them: an end-of-line code, eleven zeros and a one, before each row; the
@@ -253,7 +250,7 @@
 //! it: data can be made to hold a fault for each bit read, so it's for data
 //! that's trusted, or short.
 //!
-//! Under the strict reading, the default ([`Reading::Iso`]), seven kinds
+//! Under the strict reading, the default ([`Reading::Strict`]), seven kinds
 //! are damage a row can't be read past, and each ends a decode
 //! ([`End::Fault`]): the rows end with the last whole row before the
 //! fault, as ISO 32000-2 has the filter correct nothing and resynchronize
@@ -268,7 +265,7 @@
 //! pattern, and a damaged row replaced.
 //!
 //! ```
-//! use pdf_ccitt::{End, Fault, FaultKind, Options, Params, Polarity, decode_into_with};
+//! use ccitt::{End, Fault, FaultKind, Options, Params, Polarity, decode_into_with};
 //!
 //! // The first example's block with one bit of its third row cleared: two
 //! // V(0) codes, then a V(-1), then ten zeros and a one, which are no code.
@@ -328,7 +325,7 @@
 //!
 //! **Damaged rows, tolerated.** A damaged row ends a decode, as in Group
 //! 4, unless the caller tolerates some ([`Options::damaged_rows`], a PDF's
-//! `/DamagedRowsBeforeError` as [`DecodeParms::damaged_rows`] gives it),
+//! `/DamagedRowsBeforeError` as [`pdf::DecodeParms::damaged_rows`] gives it),
 //! which Table 11 has apply in Group 3 with end-of-line codes promised
 //! alone. Then a damaged row's end is found at the first end-of-line code
 //! from its first bit, on the bits, and the row is given as the row before
@@ -384,7 +381,7 @@
 //! whatever the polarity.
 //!
 //! ```
-//! use pdf_ccitt::{Decoder, End, Options, Params, Polarity};
+//! use ccitt::{Decoder, End, Options, Params, Polarity};
 //!
 //! // The first example's block cut after its third byte: the last code of
 //! // its third row is gone, and the end-of-facsimile block.
@@ -411,33 +408,35 @@
 //! PDFium draws, or to find where PDFium ends an inline image, decodes
 //! under [`Reading::Pdfium`] ([`Options::with_reading`]), with the
 //! parameters PDFium makes of the image's `/DecodeParms`: to draw it,
-//! [`Params::pdfium`], which states the image's own height of rows, as
-//! PDFium asks its decoder for them whatever `/Rows` says; and to find
-//! where an inline image's data ends, [`Params::pdfium_inline`], which
-//! states the rows PDFium's decoder is made with. It gives the rows
-//! PDFium's fax decoder gives of any data, as of chromium/8152, and
-//! [`Decoded::read`] is where that decoder stops, unless a cap ended the
-//! decode first: PDFium has none, so a caller that looks for its stop
-//! fits the output cap to the rows stated ([`Options::for_params`], [`scan`]). A row is read as far
-//! as its codes go and given as painted; no fault ends a decode, though
-//! each is still said; no end-of-block pattern is read; and before and
-//! after rows the reading takes what PDFium takes. What's around the
-//! decoder in PDFium stays the caller's: the dictionary's values read as
-//! PDFium reads them, each as an integer, a real or a number where a flag
-//! is among them ([`Params::pdfium`]); no image of no data, nor where the
+//! [`pdf::DecodeParms::pdfium_params`], which states the image's own height of
+//! rows, as PDFium asks its decoder for them whatever `/Rows` says; and to
+//! find where an inline image's data ends,
+//! [`pdf::DecodeParms::pdfium_inline_params`], which states the rows PDFium's
+//! decoder is made with. It gives the rows PDFium's fax decoder gives of any
+//! data, as of chromium/8152, and [`Decoded::read`] is where that decoder
+//! stops, unless a cap ended the decode first: PDFium has none, so a caller
+//! that looks for its stop fits the output cap to the rows stated
+//! ([`Options::for_params`], [`scan`]). A row is read as far as its codes go
+//! and given as painted; no fault ends a decode, though each is still said;
+//! no end-of-block pattern is read; and before and after rows the reading
+//! takes what PDFium takes. What's around the decoder in PDFium stays the
+//! caller's: the dictionary's values read as PDFium reads them, each as an
+//! integer, a real or a number where a flag is among them
+//! ([`pdf::DecodeParms::pdfium_params`]); no image of no data, nor where the
 //! decoder isn't made or its rows are fewer bytes than the image's; each
 //! row cut, or made white, to the image's width; rows that never came,
 //! sample 0; and where an inline image ends, from the decoder's stop.
 //!
 //! ```
-//! use pdf_ccitt::{DecodeParms, End, Options, Params, Reading, decode_into};
+//! use ccitt::pdf::DecodeParms;
+//! use ccitt::{End, Options, Reading, decode_into};
 //!
 //! // The damaged block above: its third row's codes, two V(0) and a V(-1),
 //! // are followed by ten zeros and a one.
 //! let coded = [0x97, 0x67, 0x9e, 0x80, 0x08, 0x00, 0x80];
 //! // An image 16 by 3, its /DecodeParms with no /Rows.
 //! let parms = DecodeParms { k: -1, columns: 16, black_is_1: true, ..DecodeParms::default() };
-//! let params = Params::pdfium(parms, 16, 3).unwrap();
+//! let params = parms.pdfium_params(16, 3).unwrap();
 //! assert_eq!(params.rows, Some(3));
 //!
 //! let options = Options::for_params(&params).with_reading(Reading::Pdfium);
@@ -455,11 +454,12 @@
 //! Coded data doesn't say how it's to be read: not its width, its coding,
 //! whether an end-of-block pattern ends it, nor which bit value is black.
 //! One plain value, [`Params`], holds what must travel with it, and
-//! [`DecodeParms`] is the same as a PDF's `/DecodeParms` spells it, the
+//! [`pdf::DecodeParms`] is the same as a PDF's `/DecodeParms` spells it, the
 //! eight keys of Table 11, each made from the other:
 //!
 //! ```
-//! use pdf_ccitt::{Align, Coding, DecodeParms, Params, Polarity};
+//! use ccitt::pdf::{DecodeParms, coding_from_k};
+//! use ccitt::{Align, Coding, Params, Polarity};
 //!
 //! // A Group 4 stream's `/DecodeParms`, read from its dictionary by the caller.
 //! let parms = DecodeParms {
@@ -481,14 +481,14 @@
 //! assert_eq!(params.stride(), 319);
 //!
 //! // And back, as a PDF writes them.
-//! assert_eq!(params.decode_parms(), parms);
+//! assert_eq!(DecodeParms::from_params(&params), parms);
 //!
 //! // As PDFium reads them for an image 2,550 by 3,300: here the same.
-//! assert_eq!(Params::pdfium(parms, 2550, 3300), Ok(params));
+//! assert_eq!(parms.pdfium_params(2550, 3300), Ok(params));
 //!
 //! // Group 3, one-dimensional, no end-of-line codes, each row starting on a byte.
-//! let fax = Params::new(Coding::from_k(0), 1728, Polarity::WhiteIs1).with_align(Align::RowStart);
-//! let written = fax.decode_parms();
+//! let fax = Params::new(coding_from_k(0), 1728, Polarity::WhiteIs1).with_align(Align::RowStart);
+//! let written = DecodeParms::from_params(&fax);
 //! assert_eq!((written.k, written.end_of_line, written.encoded_byte_align), (0, false, true));
 //! ```
 //!
@@ -512,6 +512,7 @@ mod line;
 #[cfg(test)]
 mod pages;
 mod params;
+pub mod pdf;
 #[cfg(any(test, fuzzing))]
 mod reference;
 #[cfg(any(test, fuzzing))]
@@ -525,24 +526,7 @@ pub use decoder::{
     Sink, WrongLength, decode, decode_into, decode_into_with, scan, scan_with,
 };
 pub use encoder::{Encoder, Unencodable, encode};
-pub use params::{Align, Coding, DecodeParms, Params, Polarity};
-
-/// The most columns and the most rows PDFium's fax decoder takes, as of
-/// chromium/8152. [`Params::pdfium`] and [`Params::pdfium_inline`] hold
-/// its rule for the decoder PDFium makes: its columns are an image's
-/// `/Columns`, or the image's width where that is 0, and its rows the
-/// image's `/Rows`, or the image's height where that is 0, absent or past
-/// this; where either is past this, it's refused ([`Refused::Pdfium`]), as
-/// PDFium draws nothing of the image, nor does Chrome, which is built on
-/// it. So an image wider or taller than this
-/// whose `/Columns` and `/Rows` are its own size, as
-/// [`Params::decode_parms`] gives them for what was encoded, draws nothing
-/// there. The encoder takes any `u32` width and height and doesn't refuse
-/// past it; whoever writes such an image for a PDF has this to test
-/// against. Under [`Reading::Pdfium`] a decoder takes no more columns than
-/// this, and any count of rows: PDFium asks its decoder for an image's own
-/// height of rows, whatever `/Rows` says.
-pub const PDFIUM_MAX_DIMENSION: u32 = 65_535;
+pub use params::{Align, Coding, Params, Polarity};
 
 // A row's columns are a `u32` and its bytes a `usize` (`Params::stride`):
 // a target whose `usize` is narrower doesn't build, rather than cut them.

@@ -1,4 +1,4 @@
-//! pdf-ccitt's Group 3 promises, on any input: the decoder's in Group 3's
+//! ccitt's Group 3 promises, on any input: the decoder's in Group 3's
 //! two codings, on any bytes, code words or framed rows under any
 //! parameters and caps, read again with damaged rows tolerated, and its
 //! rows beside hayro-ccitt's, an outside decoder; and the encoder's on any
@@ -15,7 +15,7 @@
 mod hayro;
 
 libfuzzer_sys::fuzz_target!(|data: &[u8]| {
-    pdf_ccitt::fuzz::group3(data);
-    pdf_ccitt::fuzz::group3_differential(data, hayro::decoded);
-    pdf_ccitt::fuzz::encoder_group3(data, hayro::decoded);
+    ccitt::fuzz::group3(data);
+    ccitt::fuzz::group3_differential(data, hayro::decoded);
+    ccitt::fuzz::encoder_group3(data, hayro::decoded);
 });

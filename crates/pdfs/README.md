@@ -190,13 +190,13 @@ With the default `raster` and `images` features, `Page::render_pixmap` (or `Page
 
 ## Architecture & Re-exported Crates
 
-Every high-level method on `Pdf`, `Page`, and `Document` is also available as a standalone function in `pdfs::file`, `pdfs::page`, and `pdfs::build` over lower-level traits. When you need finer control, drop down to the re-exported crates directly through `pdfs`, each under its short name (`pdfs::gfx`) and its crate name (`pdfs::pdf_gfx`) alike:
+Every high-level method on `Pdf`, `Page`, and `Document` is also available as a standalone function in `pdfs::file`, `pdfs::page`, and `pdfs::build` over lower-level traits. When you need finer control, drop down to the re-exported crates directly through `pdfs`, each under its short name (`pdfs::gfx`) and its `pdf_`-prefixed name (`pdfs::pdf_gfx`) alike:
 
 - **[pdf-tokenizer](https://crates.io/crates/pdf-tokenizer)** — `pdfs::tokenizer`. Zero-copy, `no_std` PDF lexer (`Rules::Iso` and `Rules::Pdfium`).
 - **[pdf-objects](https://crates.io/crates/pdf-objects)** — `pdfs::objects`. Owned PDF objects with byte spans, object parser/writer, text string codecs, and `Resolve` / `Streams` traits.
 - **[pdf-filters](https://crates.io/crates/pdf-filters)** — `pdfs::filters`. Standard stream filter decoders and Flate encoder (`miniz_oxide` and `zlib-rs`).
 - **[pdf-crypt](https://crates.io/crates/pdf-crypt)** — `pdfs::crypt`. Standard security handler (RC4, AES-128, AES-256), password preparation, and permission flags.
-- **[pdf-ccitt](https://crates.io/crates/pdf-ccitt)** — `pdfs::ccitt`. `no_std` CCITT fax codec for `CCITTFaxDecode`: a Group 4 (ITU-T T.6) and Group 3 (ITU-T T.4) encoder and decoder of packed 1-bit rows (`encode`, `Encoder`; `decode`, `decode_into`, `scan`, `Decoder`), read strictly or as PDFium reads them (`Reading::Iso` and `Reading::Pdfium`), and the parameter types (`Params`, `DecodeParms`, `Polarity`).
+- **[ccitt](https://crates.io/crates/ccitt)** — `pdfs::ccitt` (also `pdfs::pdf_ccitt`). `no_std` CCITT fax codec (ITU-T T.4 Group 3 and T.6 Group 4): encoder and decoder of packed 1-bit rows (`encode`, `Encoder`; `decode`, `decode_into`, `scan`, `Decoder`), read strictly or as PDFium reads them (`Reading::Strict` and `Reading::Pdfium`), and PDF `/CCITTFaxDecode` parameters in `ccitt::pdf`.
 - **[pdf-structure](https://crates.io/crates/pdf-structure)** — `pdfs::structure`. Cross-reference tables/streams, object streams, lazy `Reading`, in-memory `Document`, and full/incremental writers (`Pdf::reading`, `Document::structure`).
 - **[pdf-color](https://crates.io/crates/pdf-color)** — `pdfs::color`. Color space parsing, §7.10 functions, and CIE/ICC evaluation.
 - **[pdf-images](https://crates.io/crates/pdf-images)** — `pdfs::images` (`images` feature, default). Image XObject and inline image decoding (`Page::decode_image`), mask compositing, pixel scrubbing, clean Flate/JPEG re-encoding, and Group 4 (`CCITTFaxDecode`) encoding of 1-bit samples (`encode_ccitt_g4`).

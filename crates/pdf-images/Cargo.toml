@@ -16,7 +16,7 @@ include = ["/src", "/README.md", "/CHANGELOG.md"]
 # The fax codec: the Group 4 encoder `encode_ccitt_g4` writes with, and the
 # decoder `CCITTFaxDecode` reads with under both rule sets, re-exported for its
 # parameter, fault and error types; `no_std`, its one dependency a derive.
-pdf-ccitt.workspace = true
+ccitt.workspace = true
 pdf-color.workspace = true
 pdf-content-streams.workspace = true
 pdf-filters = { workspace = true, features = ["miniz_oxide"] }

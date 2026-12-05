@@ -1,9 +1,9 @@
-//! hayro-ccitt, an outside decoder of Group 4 and Group 3, as pdf-ccitt's
+//! hayro-ccitt, an outside decoder of Group 4 and Group 3, as ccitt's
 //! fuzz bodies are given it: the `ccitt` and `group3` targets each take
 //! this file as a module.
 
-use pdf_ccitt::fuzz::Outside;
-use pdf_ccitt::{Align, Coding, Params};
+use ccitt::fuzz::Outside;
+use ccitt::{Align, Coding, Params};
 
 /// The rows an outside decoder gives, each as its changes.
 struct Rows(Vec<Vec<u32>>);

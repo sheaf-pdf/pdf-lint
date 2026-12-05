@@ -20,6 +20,7 @@ use crate::encoder;
 use crate::encoder::group3::one_dimensional;
 use crate::line::{self, Line};
 use crate::params::{Align, Coding, Params, Polarity};
+use crate::pdf::{DecodeParms, PDFIUM_MAX_DIMENSION};
 use crate::reference;
 use crate::slow;
 use crate::tables::{
@@ -27,9 +28,8 @@ use crate::tables::{
     VERTICAL, WHITE_ENCODE,
 };
 use crate::{
-    Decoded, Decoder, Encoder, End, Error, Fault, FaultKind, Limits, Options, PDFIUM_MAX_DIMENSION,
-    Reading, Refused, Sink, Unencodable, decode, decode_into, decode_into_with, encode, scan,
-    scan_with,
+    Decoded, Decoder, Encoder, End, Error, Fault, FaultKind, Limits, Options, Reading, Refused,
+    Sink, Unencodable, decode, decode_into, decode_into_with, encode, scan, scan_with,
 };
 
 /// Each row an outside decoder reads, as its changing elements (where a
@@ -603,7 +603,7 @@ pub fn encoder_group3(data: &[u8], decode: impl Fn(&[u8], &Params) -> Outside) -
     for row in cleared.chunks_mut(least) {
         row[least - 1] &= inside;
     }
-    let dictionary = Params::from(written.decode_parms());
+    let dictionary = Params::from(DecodeParms::from_params(&written));
     for (under, read_as) in [("given back", &written), ("its dictionary's", &dictionary)] {
         let mut ours = Vec::new();
         let mut faults: Vec<Fault> = Vec::new();

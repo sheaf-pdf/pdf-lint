@@ -1,9 +1,10 @@
-//! `CCITTFaxDecode` (ITU-T T.4 / T.6 Group 3 & Group 4) adapter over `pdf-ccitt`: its strict
+//! `CCITTFaxDecode` (ITU-T T.4 / T.6 Group 3 & Group 4) adapter over `ccitt`: its strict
 //! reading under `Rules::Iso`, and under `Rules::Pdfium` PDFium's, the image made of its rows as
 //! PDFium makes it.
 
-use pdf_ccitt::Reading as FaxReading;
-use pdf_ccitt::{Cap, Coding, DecodeParms, Decoded, Decoder, End, Options, Params};
+use ccitt::Reading as FaxReading;
+use ccitt::pdf::DecodeParms;
+use ccitt::{Cap, Coding, Decoded, Decoder, End, Options, Params};
 use pdf_objects::fault::{Place, Sink};
 use pdf_objects::{Dict, Resolve, Rules, Value};
 
@@ -26,7 +27,7 @@ const MOST_FAULTS: u32 = 64;
 /// - When `/BlackIs1` is `true`, black pixels produce sample `1` and white pixels produce sample
 ///   `0`.
 ///
-/// Under `Rules::Iso` the data is read by `pdf-ccitt`'s strict reading ([`decode_strictly`]);
+/// Under `Rules::Iso` the data is read by `ccitt`'s strict reading ([`decode_strictly`]);
 /// under `Rules::Pdfium` by its reading of PDFium's ([`decode_as_pdfium`]).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn decode_ccitt<'o, R, S>(
@@ -154,7 +155,7 @@ fn integer_for<'o, R: Resolve<'o>>(
 
 /// An integer as PDFium's parser holds it: one 0 to 4,294,967,295 in 32 bits unsigned, read as
 /// signed, so wrapping to below 0 past 2,147,483,647; one below 0 as it is to -2,147,483,648; and
-/// past those 0. `pdf-ccitt`'s parameters hold an integer in 32 bits so too, so holding it twice
+/// past those 0. `ccitt`'s parameters hold an integer in 32 bits so too, so holding it twice
 /// is holding it once.
 fn held(n: i64) -> i32 {
     match u32::try_from(n) {
@@ -190,10 +191,10 @@ fn fax_options(
     rules: Rules,
 ) -> Options {
     let reading = match rules {
-        Rules::Iso => FaxReading::Iso,
+        Rules::Iso => FaxReading::Strict,
         _ => FaxReading::Pdfium,
     };
-    let caps = pdf_ccitt::Limits::DEFAULT
+    let caps = ccitt::Limits::DEFAULT
         .with_rows(params, height)
         .with_working(working);
     Options::new(caps)
@@ -210,8 +211,8 @@ struct Forward<'s, S: ?Sized> {
     given: u32,
 }
 
-impl<S: Sink<Fault> + ?Sized> pdf_ccitt::Sink for Forward<'_, S> {
-    fn fault(&mut self, fault: pdf_ccitt::Fault) {
+impl<S: Sink<Fault> + ?Sized> ccitt::Sink for Forward<'_, S> {
+    fn fault(&mut self, fault: ccitt::Fault) {
         if self.given < MOST_FAULTS {
             self.given += 1;
             self.sink.fault(self.place, Fault::Fax(fault));
@@ -223,7 +224,7 @@ impl<S: Sink<Fault> + ?Sized> pdf_ccitt::Sink for Forward<'_, S> {
     }
 }
 
-/// `data` decoded by `pdf-ccitt`'s strict reading, as ISO 32000-2 has the filter read it
+/// `data` decoded by `ccitt`'s strict reading, as ISO 32000-2 has the filter read it
 /// (7.4.6): no damage is corrected, and the first row that can't be read ends the image, the
 /// rows before it standing; but in Group 3 with end-of-line codes, where
 /// `/DamagedRowsBeforeError` lets the decoder replace that many damaged rows.
@@ -315,12 +316,12 @@ fn ended(decoded: &Decoded) -> Result<(), Error> {
 }
 
 /// `data` decoded as PDFium draws a fax image `width` by `height` (as of chromium/8152), by
-/// `pdf-ccitt`'s reading of PDFium's fax decoder and the rules PDFium's image layer keeps around
+/// `ccitt`'s reading of PDFium's fax decoder and the rules PDFium's image layer keeps around
 /// it, under `Rules::Pdfium`:
 ///
 /// - No data is no image ([`Error::Refused`]).
 /// - The dictionary is read as PDFium reads it, every key an integer ([`pdfium_parms`]); then
-///   [`Params::pdfium`] settles the decoder's parameters, refusing those PDFium makes no decoder
+///   [`DecodeParms::pdfium_params`] settles the decoder's parameters, refusing those PDFium makes no decoder
 ///   of: columns (`/Columns`, or the width where it's 0) or the rows its decoder is made with
 ///   (`/Rows`, or the height where it's 0 or past 65,535) below 1 or past 65,535. So the limit is
 ///   on those, not on the image's own size: an image past 65,535 a side is drawn where they're
@@ -353,7 +354,8 @@ where
         return Err(pdfium_refused("no data"));
     }
     let parms = pdfium_parms(objects, parms)?;
-    let params = Params::pdfium(parms, width, height)
+    let params = parms
+        .pdfium_params(width, height)
         .map_err(|_| pdfium_refused(pdfium_param_refusal(&parms, width, height)))?;
     let row_bytes = (width as usize).div_ceil(8);
     if params.stride() < row_bytes {
@@ -399,7 +401,7 @@ where
     })
 }
 
-/// Which key and value made [`Params::pdfium`] refuse `parms` for an image `width` by `height`
+/// Which key and value made [`DecodeParms::pdfium_params`] refuse `parms` for an image `width` by `height`
 /// (`parms` having already been held in signed 32 bits by [`pdfium_parms`]).
 fn pdfium_param_refusal(parms: &DecodeParms, width: u32, height: u32) -> String {
     if parms.columns == 0 && !(1..=65_535).contains(&width) {
@@ -494,7 +496,7 @@ where
     let options = fax_options(params, height, working as usize, damaged_rows, rules);
     let mut samples = Vec::with_capacity(image_bytes);
     let decoded = if scratch == 0 {
-        pdf_ccitt::decode_into_with(data, params, &options, &mut samples, forward)
+        ccitt::decode_into_with(data, params, &options, &mut samples, forward)
             .map_err(|refused| codec_error(refused.to_string()))?
     } else {
         let black_is_1 = params.polarity.black_is_1();
@@ -577,7 +579,7 @@ fn fill_white(samples: &mut Vec<u8>, bytes: usize, row_bytes: usize, width: u32,
 mod tests {
     use std::collections::BTreeMap;
 
-    use pdf_ccitt::{Coding, FaultKind, Params, Polarity};
+    use ccitt::{Coding, FaultKind, Params, Polarity};
     use pdf_objects::fault::Place;
     use pdf_objects::{
         Dict, Object, ObjectId, Resolve, Stream, Unreadable, Why, WithStreams, dict,
@@ -675,7 +677,7 @@ mod tests {
         out
     }
 
-    /// pdf-ccitt's own damaged block: three rows of 16 pixels, the third's codes followed by ten
+    /// ccitt's own damaged block: three rows of 16 pixels, the third's codes followed by ten
     /// zeros and a one, which are no code word, at its bit 26.
     const DAMAGED: [u8; 7] = [0x97, 0x67, 0x9e, 0x80, 0x08, 0x00, 0x80];
 
@@ -697,7 +699,7 @@ mod tests {
             }
             rows[4..].fill(white);
             assert_eq!(samples, rows, "/BlackIs1 {black_is_1}");
-            let code = pdf_ccitt::Fault {
+            let code = ccitt::Fault {
                 kind: FaultKind::Code,
                 row: 2,
                 bit: 26,
@@ -771,7 +773,7 @@ mod tests {
             .collect();
         let params = Params::new(Coding::Group3, 16, Polarity::BlackIs1).with_rows(rows);
         let mut coded = Vec::new();
-        pdf_ccitt::encode(&samples, &params, &mut coded).unwrap();
+        ccitt::encode(&samples, &params, &mut coded).unwrap();
         (samples, coded)
     }
 
@@ -810,7 +812,7 @@ mod tests {
     fn damaged_rows_are_replaced_as_damaged_rows_before_error_allows() {
         // Three rows of 8 pixels coded alone, an end-of-line code before each: white 2, black 4,
         // white 2; then ten zeros and a one, which are no code; then white 8; then the last
-        // row's own code. pdf-ccitt's own example.
+        // row's own code. ccitt's own example.
         let coded = vec![0x00, 0x17, 0x6e, 0x00, 0x20, 0x04, 0x00, 0x66, 0x00, 0x20];
         let parms = |rows: i64, damaged: Option<i64>| {
             let mut parms = dict! {
@@ -900,7 +902,7 @@ mod tests {
             }
             let mut coded = Vec::new();
             let params = Params::group4(8, polarity).with_rows(2);
-            pdf_ccitt::encode(&rows, &params, &mut coded).unwrap();
+            ccitt::encode(&rows, &params, &mut coded).unwrap();
             let parms = dict! { "K" => -1_i64, "Columns" => 8_i64, "BlackIs1" => black_is_1 };
             let (samples, faults) = read(&image(16, 2, parms, coded), &Limits::DEFAULT).unwrap();
             let white = if black_is_1 { 0x00 } else { 0xff };
@@ -932,7 +934,7 @@ mod tests {
                 }
                 let mut coded = Vec::new();
                 let params = Params::group4(columns, polarity).with_rows(4);
-                pdf_ccitt::encode(&rows, &params, &mut coded).unwrap();
+                ccitt::encode(&rows, &params, &mut coded).unwrap();
                 let parms = dict! {
                     "K" => -1_i64,
                     "Columns" => i64::from(columns),
@@ -954,7 +956,7 @@ mod tests {
             let samples: Vec<u8> = (0..6_u8).flat_map(|y| [0x80 >> y, 0x01 << y]).collect();
             let mut coded = Vec::new();
             let params = Params::group4(16, Polarity::BlackIs1).with_rows(6);
-            pdf_ccitt::encode(&samples, &params, &mut coded).unwrap();
+            ccitt::encode(&samples, &params, &mut coded).unwrap();
             (samples, coded)
         };
         // In an image as wide as the rows, and in one wider, each row then decoded into a row of
@@ -1071,7 +1073,7 @@ mod tests {
             .with_rows((rows.len() / stride) as u32)
             .with_end_of_block(false);
         let mut coded = Vec::new();
-        pdf_ccitt::encode(rows, &params, &mut coded).unwrap();
+        ccitt::encode(rows, &params, &mut coded).unwrap();
         coded
     }
 
@@ -1106,7 +1108,7 @@ mod tests {
             })
         );
 
-        // Every `Params::pdfium` refusal names the exact key and value that put the decoder's
+        // Every `DecodeParms::pdfium_params` refusal names the exact key and value that put the decoder's
         // dimensions outside `1..=65535`, while `/Rows` past 65,535 with a valid `/Height` falls
         // back to `/Height` and decodes.
         let mut raised = Limits::DEFAULT;
@@ -1256,7 +1258,7 @@ mod tests {
 
     #[test]
     fn under_pdfium_rules_a_fault_ends_nothing_and_is_given() {
-        // pdf-ccitt's damaged block: under ISO 32000-2's rules the third row's fault ends the
+        // ccitt's damaged block: under ISO 32000-2's rules the third row's fault ends the
         // image; under PDFium's the decode reads on, the third row as far as its codes went.
         let parms = dict! { "K" => -1_i64, "Columns" => 16_i64, "Rows" => 3_i64 };
         let damaged = image(16, 3, parms, DAMAGED.to_vec());

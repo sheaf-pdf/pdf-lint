@@ -3103,7 +3103,7 @@ mod tests {
             } else {
                 Align::Unaligned
             };
-            let params = Params::new(Coding::from_k(k), 16, Polarity::BlackIs1)
+            let params = Params::new(crate::pdf::coding_from_k(k), 16, Polarity::BlackIs1)
                 .with_rows(rows)
                 .with_end_of_line(end_of_line)
                 .with_align(align)

@@ -774,10 +774,10 @@ mod tests {
     use crate::decoder::runs::tests::{codes_of, lengths_about_the_make_up_codes};
     use crate::fuzz::Unwanted;
     use crate::params::{Align, Params, Polarity};
+    use crate::pdf::DecodeParms;
     use crate::tables::END_OF_LINE;
     use crate::{
-        DecodeParms, Decoded, Decoder, Error, Limits, Options, Reading, Refused, decode,
-        decode_into_with, scan,
+        Decoded, Decoder, Error, Limits, Options, Reading, Refused, decode, decode_into_with, scan,
     };
 
     use FaultKind::{
@@ -1283,7 +1283,7 @@ mod tests {
             columns: 65_535,
             ..DecodeParms::default()
         };
-        let inline = Params::pdfium_inline(parms, 65_535, 65_535).unwrap();
+        let inline = parms.pdfium_inline_params(65_535, 65_535).unwrap();
         let data = vec![0xff; 9_000];
         let capped = scan(&data, &inline, &PDFIUM).unwrap();
         let rows = (Limits::DEFAULT.output / inline.stride() as u64) as u32;
@@ -1561,7 +1561,7 @@ mod tests {
         );
     }
 
-    /// `Params::pdfium` at each end of the 32-bit integers it reads.
+    /// `DecodeParms::pdfium_params` at each end of the 32-bit integers it reads.
     #[test]
     fn pdfiums_parameters_hold_each_integer_in_32_bits() {
         let parms = DecodeParms {
@@ -1570,7 +1570,8 @@ mod tests {
             ..DecodeParms::default()
         };
         let at = |k: i64| {
-            Params::pdfium(DecodeParms { k, ..parms }, 20, 6)
+            DecodeParms { k, ..parms }
+                .pdfium_params(20, 6)
                 .unwrap()
                 .coding
         };
@@ -1601,8 +1602,8 @@ mod tests {
                 rows,
                 ..parms
             };
-            let inline = Params::pdfium_inline(parms, width, height);
-            let drawn = Params::pdfium(parms, width, height);
+            let inline = parms.pdfium_inline_params(width, height);
+            let drawn = parms.pdfium_params(width, height);
             assert_eq!(drawn, inline.map(|p| p.with_rows(height)));
             inline.map(|p| (p.columns, p.rows.unwrap(), drawn.unwrap().rows.unwrap()))
         };
@@ -1641,7 +1642,7 @@ mod tests {
             damaged_rows_before_error: 9,
             ..parms
         };
-        let params = Params::pdfium(flagged, 20, 6).unwrap();
+        let params = flagged.pdfium_params(20, 6).unwrap();
         assert_eq!(
             params,
             Params::new(Coding::Group3, 20, Polarity::BlackIs1)
@@ -1650,7 +1651,7 @@ mod tests {
                 .with_align(Align::RowStart)
                 .with_end_of_block(false)
         );
-        assert_eq!(Params::pdfium_inline(flagged, 20, 6), Ok(params));
-        assert_eq!(Params::pdfium(parms, 20, 6).unwrap(), Params::from(parms));
+        assert_eq!(flagged.pdfium_inline_params(20, 6), Ok(params));
+        assert_eq!(parms.pdfium_params(20, 6).unwrap(), Params::from(parms));
     }
 }

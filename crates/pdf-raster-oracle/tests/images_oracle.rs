@@ -1,7 +1,8 @@
 //! Live PDFium (`as of chromium/8152`) + `0–100` rubric oracle suite for `pdf-images`.
 
 use pdf_fixtures::fixture::{self, Body, Xref};
-use pdf_images::pdf_ccitt::{self, Align, Coding, DecodeParms, Params, Polarity};
+use pdf_images::ccitt::pdf::{DecodeParms, PDFIUM_MAX_DIMENSION};
+use pdf_images::ccitt::{self, Align, Coding, Params, Polarity};
 use pdf_images::pdf_filters::{self, Backend, Encoder, Level, Prediction};
 use pdf_images::pdf_objects::fault::Place;
 use pdf_images::pdf_objects::{Dict, Object, ObjectId, Stream, dict};
@@ -769,7 +770,7 @@ fn pdfium_oracle_verifies_dct_dimension_and_component_mismatch_and_bilevel_bpc_c
 
 /// What PDFium draws of the Group 4 images `encode_ccitt_g4` writes, rendered 1:1: a page of
 /// text 17 by 5, 1,728 by 32 (a fax's row), 2,550 by 64 (a letter page's row at 300 dpi), and
-/// 65,535 by 3 and 3 by 65,535 (PDFium's fax limit, `pdf_ccitt::PDFIUM_MAX_DIMENSION`), each a
+/// 65,535 by 3 and 3 by 65,535 (PDFium's fax limit, `ccitt::pdf::PDFIUM_MAX_DIMENSION`), each a
 /// gray image and a stencil in each polarity. The fax image draws the text black and the ground
 /// white, pixel for pixel; a Flate image of the same samples, its dictionary written here under
 /// the same `/Decode`, draws the same bitmap, and so does the page's other polarity. And
@@ -828,7 +829,7 @@ fn pdfium_oracle_draws_group_4_images_as_their_flate_twins_and_as_pdf_images_rea
     }
 }
 
-/// The Group 3 framings `pdf_ccitt::encode` writes, `width` by `height` with the rows stated,
+/// The Group 3 framings `ccitt::encode` writes, `width` by `height` with the rows stated,
 /// pixels of `polarity`: in the one-dimensional coding, rows with no end-of-line codes, bare or
 /// each on a byte, and a code before each row, bare or filled so that it ends on a byte; in the
 /// mixed coding, at `k` 2, 4 and `u32::MAX` (the first row coded alone and no other), the two
@@ -866,14 +867,14 @@ fn group_3_framings(width: u32, height: u32, polarity: Polarity) -> Vec<Params> 
     framings
 }
 
-/// The image of `samples` that `pdf_ccitt::encode` codes under `params`: a gray image, its
+/// The image of `samples` that `ccitt::encode` codes under `params`: a gray image, its
 /// dictionary written here entry by entry, its `/DecodeParms` every key of Table 11 as the
 /// `Params` given back say it, `/K` within a signed 32-bit integer whatever the cadence, and
 /// `/Decode [1 0]` beside `/BlackIs1 true`, under which the filter gives a 1 for black
 /// (ISO 32000-2, 7.4.6, 8.9.5.2).
 fn group_3_image(samples: &[u8], width: u32, height: u32, params: &Params) -> Stream {
     let mut data = Vec::new();
-    let written = pdf_ccitt::encode(samples, params, &mut data).unwrap();
+    let written = ccitt::encode(samples, params, &mut data).unwrap();
     assert_eq!(written.rows, Some(height), "{params:?}");
     let DecodeParms {
         k,
@@ -884,7 +885,7 @@ fn group_3_image(samples: &[u8], width: u32, height: u32, params: &Params) -> St
         end_of_block,
         black_is_1,
         damaged_rows_before_error,
-    } = written.decode_parms();
+    } = DecodeParms::from_params(&written);
     assert!(i32::try_from(k).is_ok(), "{params:?}: /K {k}");
     let parms = dict! {
         "K" => k,
@@ -912,7 +913,7 @@ fn group_3_image(samples: &[u8], width: u32, height: u32, params: &Params) -> St
     Stream::new(dict, data)
 }
 
-/// What PDFium draws of the Group 3 images `pdf_ccitt::encode` writes, rendered 1:1: a page of
+/// What PDFium draws of the Group 3 images `ccitt::encode` writes, rendered 1:1: a page of
 /// text 17 by 23, 1,728 by 32, 2,550 by 64, 65,535 by 16 and 3 by 65,535, a gray image in each
 /// framing the encoder writes (`group_3_framings`), the mixed coding's at `k` 2, 4 and
 /// `u32::MAX`, the last said as `/K 2147483647`: PDFium reads a `/K` past that as below 0, and
@@ -966,7 +967,7 @@ fn pdfium_oracle_draws_group_3_images_as_their_flate_twins() {
 }
 
 /// What PDFium draws of a fax image whose `/Columns` and `/Rows` state its own size, as
-/// `encode_ccitt_g4` writes them, past its limit, `pdf_ccitt::PDFIUM_MAX_DIMENSION`: nothing. A
+/// `encode_ccitt_g4` writes them, past its limit, `ccitt::pdf::PDFIUM_MAX_DIMENSION`: nothing. A
 /// black Group 4 image 65,536 by 3, 3 by 65,536 or 70,000 by 3, a gray image or a stencil in
 /// either polarity, drawn scaled onto a page 256 by 3 (or 3 by 256), since the oracle makes no
 /// bitmap past 65,535 a side, leaves every pixel the background's, a color neither black nor
@@ -981,7 +982,7 @@ fn pdfium_oracle_draws_group_3_images_as_their_flate_twins() {
 #[ignore = "requires libpdfium (run via `just test-pdfium`)"]
 fn pdfium_oracle_draws_no_fax_image_stated_past_65_535_a_side() {
     let pdfium = require_pdfium();
-    let most = pdf_ccitt::PDFIUM_MAX_DIMENSION;
+    let most = PDFIUM_MAX_DIMENSION;
     let mut limits = Limits::DEFAULT;
     limits.max_width = 70_000;
     limits.max_height = 70_000;
@@ -1080,7 +1081,7 @@ struct FaxCase {
 #[ignore = "requires libpdfium (run via `just test-pdfium`)"]
 fn pdfium_oracle_holds_a_fax_images_columns_and_rows_to_65_535_not_its_size() {
     let pdfium = require_pdfium();
-    let most = pdf_ccitt::PDFIUM_MAX_DIMENSION;
+    let most = PDFIUM_MAX_DIMENSION;
     let mut limits = Limits::DEFAULT;
     limits.max_width = 70_000;
     limits.max_height = 70_000;
@@ -1248,13 +1249,11 @@ fn pdfium_oracle_draws_a_cut_group_4_image_black_where_its_rows_never_came() {
                 black_is_1: polarity.black_is_1(),
                 ..DecodeParms::default()
             };
-            let params = Params::pdfium(parms, width, height).unwrap();
-            let reading =
-                pdf_ccitt::Options::for_params(&params).with_reading(pdf_ccitt::Reading::Pdfium);
-            let came =
-                pdf_ccitt::decode_into_with(&kept, &params, &reading, &mut Vec::new(), &mut ())
-                    .unwrap()
-                    .rows;
+            let params = parms.pdfium_params(width, height).unwrap();
+            let reading = ccitt::Options::for_params(&params).with_reading(ccitt::Reading::Pdfium);
+            let came = ccitt::decode_into_with(&kept, &params, &reading, &mut Vec::new(), &mut ())
+                .unwrap()
+                .rows;
             for (kind, dict) in &kinds {
                 let what = format!("{polarity:?}, {quarters} quarters of its bytes, {kind}");
                 let image = Stream::new(dict.clone(), kept.clone());
@@ -1400,7 +1399,7 @@ fn pdfium_oracle_reads_a_fax_images_values_as_pdfium_writes_them() {
     ];
     for (parms, params, strictly) in cases {
         let mut data = Vec::new();
-        pdf_ccitt::encode(&samples, &params, &mut data).unwrap();
+        ccitt::encode(&samples, &params, &mut data).unwrap();
         let dict = format!(
             "<< /Type /XObject /Subtype /Image /Width {width} /Height {height} \
              /ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /CCITTFaxDecode \
@@ -1496,7 +1495,7 @@ fn runs(state: &mut u64, columns: u32, rows: u32) -> Vec<u8> {
 /// up to 64 by 8 (one in eight up to 300 wide), its coding, framing and polarity drawn from the
 /// seed; its `/Columns` mostly the width, else absent, 0, or a column or more either side of
 /// it; its `/Rows` mostly the height, else absent, 0, or a row or more either side of it. Its
-/// data is a page of runs coded by `pdf_ccitt::encode` under the parameters PDFium reads the
+/// data is a page of runs coded by `ccitt::encode` under the parameters PDFium reads the
 /// dictionary as, its `/EndOfBlock` and `/EndOfLine` at times not as written, and then left
 /// whole, cut at a byte, turned at a bit or more, or a byte put in or taken out; or bytes drawn
 /// from the seed. A fixed seed, sized to run well under a minute; a failure names the seed and
@@ -1578,7 +1577,7 @@ fn pdfium_oracle_draws_seeded_fax_data_as_pdf_images_reads_it() {
             ..DecodeParms::default()
         };
         let mut data = Vec::new();
-        let how = match Params::pdfium(decoder, width, height) {
+        let how = match decoder.pdfium_params(width, height) {
             Ok(params) if below(state, 6) != 0 => {
                 let mut params = params;
                 if below(state, 4) == 0 {
@@ -1597,7 +1596,7 @@ fn pdfium_oracle_draws_seeded_fax_data_as_pdf_images_reads_it() {
                     params.with_end_of_line(false).with_align(Align::Unaligned),
                 ];
                 let Some(params) = framings.into_iter().find(|params| {
-                    pdf_ccitt::encode(&[], &params.with_rows(0), &mut Vec::new()).is_ok()
+                    ccitt::encode(&[], &params.with_rows(0), &mut Vec::new()).is_ok()
                 }) else {
                     panic!("seed {SEED:#x}, case {case}: no framing of {params:?} is written");
                 };
@@ -1615,7 +1614,7 @@ fn pdfium_oracle_draws_seeded_fax_data_as_pdf_images_reads_it() {
                         row[stride - 1] &= !(0xff_u8 >> (params.columns % 8));
                     }
                 }
-                pdf_ccitt::encode(&page, &params, &mut data).unwrap();
+                ccitt::encode(&page, &params, &mut data).unwrap();
                 match below(state, 5) {
                     0 | 1 => "whole".to_string(),
                     2 if !data.is_empty() => {

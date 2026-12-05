@@ -1,0 +1,196 @@
+# name	the reading: strict or pdfium	what the reading makes of a case. Under strict, of one it doesn't read clean and as PDFium does: refused, or the rows given and why it ended, then the bytes read and the rows where it's clean, and each fault and its row where it isn't. Under pdfium, of one it reads with a fault, short of the rows asked, refused, or otherwise than PDFium: refused, or the XObject's decode, its rows, why it ended, the bytes read and each fault and its row; and where it reads the case otherwise than PDFium, each part of the record as it has it
+align-1d-pad-first-eol	strict	6 rows; end Rows; read 23; 20x6 r300000 r000700 r383000 r00e0c0 rf00f80 rfffff0
+align-1d-pad-first-eol	pdfium	6 rows; end Rows; read 23; Code in row 1, ShortRow in row 2, Fill in row 2
+align-1d-code-end	strict	6 rows; end Rows; read 24; 20x6 r300000 r000700 r383000 r00e0c0 rf00f80 rfffff0
+align-1d-code-end	pdfium	6 rows; end Rows; read 19; Overrun in row 1, Fill in row 1, Code in row 2, ShortRow in row 3
+align-1d-pad-after	strict	0 rows; end Fault; Overrun in row 0
+align-1d-pad-after	pdfium	6 rows; end Rows; read 17; Overrun in row 0, Fill in row 0, Code in row 1, Code in row 2, Overrun in row 3, Overrun in row 4, ShortRow in row 5
+align-1d-pad-after-eol	strict	0 rows; end Fault; Overrun in row 0
+align-1d-pad-after-eol	pdfium	6 rows; end Rows; read 17; Overrun in row 0, Fill in row 0, Code in row 1, Code in row 2, Overrun in row 3, Overrun in row 4, ShortRow in row 5
+align-2d-pad-first-eol	strict	6 rows; end Rows; read 26; 20x6 r300000 r000700 r383000 r00e0c0 rf00f80 rfffff0
+align-2d-pad-first-eol	pdfium	6 rows; end Rows; read 12; Overrun in row 1, Fill in row 1, ShortRow in row 2, Overrun in row 4, Overrun in row 5
+align-2d-code-end	strict	6 rows; end Rows; read 26; 20x6 r300000 r000700 r383000 r00e0c0 rf00f80 rfffff0
+align-2d-code-end	pdfium	6 rows; end Rows; read 23; Extension in row 3, Overrun in row 3, Fill in row 3, ShortRow in row 4
+align-2d-pad-after	strict	0 rows; end Fault; Overrun in row 0
+align-2d-pad-after	pdfium	6 rows; end Rows; read 11; Overrun in row 0, Extension in row 1, Code in row 1, Fill in row 1, Overrun in row 2, Code in row 3, Pass in row 4, Overrun in row 5
+align-2d-pad-after-eol	strict	0 rows; end Fault; Overrun in row 0
+align-2d-pad-after-eol	pdfium	6 rows; end Rows; read 15; Overrun in row 0, ZeroRun in row 1, Fill in row 1, Overrun in row 4, ShortRow in row 5
+align-1d-code-after	strict	1 rows; end Fault; Overrun in row 1
+align-1d-code-after	pdfium	6 rows; end Rows; read 17; Overrun in row 1, Fill in row 1, Code in row 2, ShortRow in row 3
+align-1d-pad-after-rows-eol	strict	3 rows; end Fault; Overrun in row 3
+eob-g4-unpromised	strict	6 rows; end EndOfBlock; StrayEndOfBlock in row 6
+eob-g4-then-rows	strict	3 rows; end EndOfBlock; StrayEndOfBlock in row 3
+eob-g4-then-rows	pdfium	6 rows; end Rows; read 12; ShortRow in row 3
+eob-g4-then-rows-promised	strict	3 rows; end EndOfBlock; read 8; 20x3 r383000 r1c3800 r000000
+eob-g4-then-rows-promised	pdfium	6 rows; end Rows; read 12; ShortRow in row 3
+eob-g4-first	strict	0 rows; end EndOfBlock; read 3; 20x0
+eob-g4-first	pdfium	6 rows; end Rows; read 12; ShortRow in row 0
+eob-1d-then-rows	strict	2 rows; end EndOfBlock; read 14; 20x2 r383000 r1c3800
+eob-1d-then-rows	pdfium	6 rows; end Rows; read 20; ShortRow in row 2, ShortRow in row 3
+eob-1d-first	strict	0 rows; end EndOfBlock; read 9; 20x0
+eob-1d-first	pdfium	6 rows; end Rows; read 20; ShortRow in row 0, ShortRow in row 1
+eob-1d-eol-then-rows	strict	2 rows; end EndOfBlock; read 17; 20x2 r383000 r1c3800
+eob-1d-eol-then-rows	pdfium	6 rows; end Rows; read 23; ShortRow in row 2, ShortRow in row 3, Overrun in row 4, ShortRow in row 5
+eob-1d-eol-then-bare-rows	strict	2 rows; end EndOfBlock; read 17; 20x2 r383000 r1c3800
+eob-1d-eol-then-bare-rows	pdfium	6 rows; end Rows; read 25; ShortRow in row 2
+eob-2d-then-rows	strict	2 rows; end EndOfBlock; read 17; 20x2 r383000 r1c3800
+eob-2d-then-rows	pdfium	6 rows; end Rows; read 23; ShortRow in row 2, ShortRow in row 3, ShortRow in row 4
+eol-after-last-ws	strict	6 rows; end Rows; read 26; 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0
+eol2-mid	strict	6 rows; end Rows; RepeatedEndOfLine { codes: 2 } in row 2
+eol2-mid	pdfium	6 rows; end Rows; read 13; ShortRow in row 2, Overrun in row 3, Overrun in row 4, Code in row 5
+eol3-mid	strict	6 rows; end Rows; RepeatedEndOfLine { codes: 3 } in row 2
+eol3-mid	pdfium	6 rows; end Rows; read 22; ShortRow in row 2
+eol4-mid	strict	6 rows; end Rows; RepeatedEndOfLine { codes: 4 } in row 2
+eol4-mid	pdfium	6 rows; end Rows; read 23; ShortRow in row 2
+eol5-mid	strict	6 rows; end Rows; RepeatedEndOfLine { codes: 5 } in row 2
+eol5-mid	pdfium	6 rows; end Rows; read 16; ShortRow in row 2, ShortRow in row 3, Overrun in row 4, Overrun in row 5
+eol6-mid	strict	2 rows; end EndOfBlock; StrayEndOfBlock in row 2, MissingRows in row 2
+eol6-mid	pdfium	6 rows; end Rows; read 22; ShortRow in row 2, ShortRow in row 3
+eol7-mid	strict	2 rows; end EndOfBlock; StrayEndOfBlock in row 2, MissingRows in row 2
+eol7-mid	pdfium	6 rows; end Rows; read 23; ShortRow in row 2, ShortRow in row 3
+eol2-mid-flagged	strict	6 rows; end Rows; RepeatedEndOfLine { codes: 2 } in row 2
+eol3-mid-flagged	strict	6 rows; end Rows; RepeatedEndOfLine { codes: 3 } in row 2
+eol3-mid-flagged	pdfium	6 rows; end Rows; read 15; ShortRow in row 2, Overrun in row 3, Overrun in row 4, Code in row 5
+eol4-mid-flagged	strict	6 rows; end Rows; RepeatedEndOfLine { codes: 4 } in row 2
+eol4-mid-flagged	pdfium	6 rows; end Rows; read 25; ShortRow in row 2
+eol5-mid-flagged	strict	6 rows; end Rows; RepeatedEndOfLine { codes: 5 } in row 2
+eol5-mid-flagged	pdfium	6 rows; end Rows; read 26; ShortRow in row 2
+eol6-mid-flagged	strict	2 rows; end EndOfBlock; StrayEndOfBlock in row 2, MissingRows in row 2
+eol6-mid-flagged	pdfium	6 rows; end Rows; read 28; ShortRow in row 2
+eol7-mid-flagged	strict	2 rows; end EndOfBlock; StrayEndOfBlock in row 2, MissingRows in row 2
+eol7-mid-flagged	pdfium	6 rows; end Rows; read 19; ShortRow in row 2, ShortRow in row 3, Overrun in row 4, Overrun in row 5
+eol2-end	strict	6 rows; end Rows; RepeatedEndOfLine { codes: 2 } in row 6, NoEndOfBlock in row 6
+eol3-end	strict	6 rows; end Rows; RepeatedEndOfLine { codes: 3 } in row 6, NoEndOfBlock in row 6
+eol4-end	strict	6 rows; end Rows; RepeatedEndOfLine { codes: 4 } in row 6, NoEndOfBlock in row 6
+eol5-end	strict	6 rows; end Rows; RepeatedEndOfLine { codes: 5 } in row 6, NoEndOfBlock in row 6
+eol2-mid-2d	strict	6 rows; end Rows; RepeatedEndOfLine { codes: 2 } in row 2
+eol2-mid-2d	pdfium	6 rows; end Rows; read 19; ShortRow in row 2, Overrun in row 3, ShortRow in row 4, ShortRow in row 5
+eol3-mid-2d	strict	6 rows; end Rows; RepeatedEndOfLine { codes: 3 } in row 2
+eol3-mid-2d	pdfium	6 rows; end Rows; read 25; ShortRow in row 2
+eol4-mid-2d	strict	6 rows; end Rows; RepeatedEndOfLine { codes: 4 } in row 2
+eol4-mid-2d	pdfium	6 rows; end Rows; read 18; ShortRow in row 2, ShortRow in row 3, Overrun in row 4, ShortRow in row 5
+eol5-mid-2d	strict	6 rows; end Rows; RepeatedEndOfLine { codes: 5 } in row 2
+eol5-mid-2d	pdfium	6 rows; end Rows; read 24; ShortRow in row 2, ShortRow in row 3
+eol6-mid-2d	strict	2 rows; end EndOfBlock; StrayEndOfBlock in row 2, MissingRows in row 2
+eol6-mid-2d	pdfium	6 rows; end Rows; read 18; ShortRow in row 2, ShortRow in row 3, ShortRow in row 4, Overrun in row 5
+first-row-tag-0	strict	6 rows; end Rows; FirstRow in row 0
+eol-promised-absent-1d	strict	6 rows; end Rows; NoEndOfLine in row 1, NoEndOfLine in row 2, NoEndOfLine in row 3, NoEndOfLine in row 4, NoEndOfLine in row 5
+eol-promised-absent-2d	strict	6 rows; end Rows; NoEndOfLine in row 1, NoEndOfLine in row 2, NoEndOfLine in row 3, NoEndOfLine in row 4, NoEndOfLine in row 5
+flagged-no-codes-rtc	strict	6 rows; end EndOfBlock; NoEndOfLine in row 1, NoEndOfLine in row 2, NoEndOfLine in row 3, NoEndOfLine in row 4, NoEndOfLine in row 5
+flagged-no-codes-rtc-damaged-1	strict	6 rows; end EndOfBlock; NoEndOfLine in row 1, NoEndOfLine in row 2, NoEndOfLine in row 3, NoEndOfLine in row 4, NoEndOfLine in row 5
+damaged-code-0	strict	2 rows; end Fault; Code in row 2
+damaged-code-0	pdfium	6 rows; end Rows; read 14; Code in row 2, Overrun in row 3, Code in row 4, Overrun in row 5
+damaged-short-0	strict	2 rows; end Fault; ShortRow in row 2
+damaged-short-0	pdfium	6 rows; end Rows; read 20; ShortRow in row 2, Overrun in row 3, ShortRow in row 4
+damaged-long-0	strict	2 rows; end Fault; Overrun in row 2
+damaged-long-0	pdfium	6 rows; end Rows; read 23; Overrun in row 2
+damaged-code-1	strict	6 rows; end Rows; Code in row 2, Replaced in row 2
+damaged-code-1	pdfium	6 rows; end Rows; read 14; Code in row 2, Overrun in row 3, Code in row 4, Overrun in row 5
+damaged-short-1	strict	6 rows; end Rows; ShortRow in row 2, Replaced in row 2
+damaged-short-1	pdfium	6 rows; end Rows; read 20; ShortRow in row 2, Overrun in row 3, ShortRow in row 4
+damaged-long-1	strict	6 rows; end Rows; Overrun in row 2, Replaced in row 2
+damaged-long-1	pdfium	6 rows; end Rows; read 23; Overrun in row 2
+damaged-code-100	strict	6 rows; end Rows; Code in row 2, Replaced in row 2
+damaged-code-100	pdfium	6 rows; end Rows; read 14; Code in row 2, Overrun in row 3, Code in row 4, Overrun in row 5
+damaged-short-100	strict	6 rows; end Rows; ShortRow in row 2, Replaced in row 2
+damaged-short-100	pdfium	6 rows; end Rows; read 20; ShortRow in row 2, Overrun in row 3, ShortRow in row 4
+damaged-long-100	strict	6 rows; end Rows; Overrun in row 2, Replaced in row 2
+damaged-long-100	pdfium	6 rows; end Rows; read 23; Overrun in row 2
+g4-short-row	strict	2 rows; end Fault; ShortRow in row 2
+g4-short-row	pdfium	6 rows; end Rows; read 15; ShortRow in row 2
+g4-extension-111	strict	2 rows; end Fault; Uncompressed in row 2
+g4-extension-111	pdfium	6 rows; end Rows; read 15; Uncompressed in row 2
+g4-extension-000	strict	2 rows; end Fault; Extension in row 2
+g4-extension-000	pdfium	6 rows; end Rows; read 15; Extension in row 2
+g4-bad-run-white	strict	2 rows; end Fault; Code in row 2
+g4-bad-run-white	pdfium	6 rows; end Rows; read 15; Code in row 2, Overrun in row 3, Overrun in row 4, Overrun in row 5
+g4-bad-run-black	strict	2 rows; end Fault; Code in row 2
+g4-bad-run-black	pdfium	6 rows; end Rows; read 15; Code in row 2, Overrun in row 3
+g4-long-run	strict	2 rows; end Fault; Overrun in row 2
+g4-long-run	pdfium	6 rows; end Rows; read 15; Overrun in row 2, Overrun in row 3
+g4-long-pair	strict	2 rows; end Fault; Overrun in row 2
+g4-long-pair	pdfium	6 rows; end Rows; read 15; Overrun in row 2
+g4-vertical-past	strict	2 rows; end Fault; Overrun in row 2
+g4-vertical-past	pdfium	6 rows; end Rows; read 15; Overrun in row 2
+g4-vertical-equal	strict	2 rows; end Fault; ZeroRun in row 2, ZeroRun in row 2, Overrun in row 2
+g4-vertical-equal	pdfium	6 rows; end Rows; read 14; ZeroRun in row 2
+g4-vertical-back	strict	2 rows; end Fault; Backwards in row 2
+g4-vertical-back	pdfium	6 rows; end Rows; read 14; Backwards in row 2
+g4-pass-no-b2	strict	6 rows; end Data; Pass in row 2
+g4-pass-no-b2	pdfium	6 rows; end Rows; read 14; Pass in row 2
+g4-zero-run	strict	6 rows; end Data; ZeroRun in row 2
+1d-zero-run	strict	6 rows; end Rows; ZeroRun in row 2
+g4-cut-mid-row	strict	2 rows; end Fault; Truncated in row 2
+g4-cut-mid-row	pdfium	3 rows; end Data; read 3; Truncated in row 2, MissingRows in row 3
+g4-cut-mid-row-black	strict	2 rows; end Fault; Truncated in row 2
+g4-cut-mid-row-black	pdfium	3 rows; end Data; read 3; Truncated in row 2, MissingRows in row 3
+1d-cut-mid-row	strict	3 rows; end Fault; Truncated in row 3
+1d-cut-mid-row	pdfium	4 rows; end Data; read 8; Truncated in row 3, MissingRows in row 4
+1d-cut-between-rows	strict	4 rows; end Data; read 9; 20x4 r000000 r383000 r1c3800 rf00f80
+1d-cut-between-rows	pdfium	4 rows; end Data; read 9; MissingRows in row 4
+g4-cut-in-vertical	strict	1 rows; end Fault; Truncated in row 1
+g4-cut-in-vertical	pdfium	2 rows; end Rows; read 3; Truncated in row 1
+1d-cut-in-run	strict	1 rows; end Fault; Truncated in row 1
+1d-cut-in-run	pdfium	2 rows; end Rows; read 3; Truncated in row 1
+g4-zeros	strict	0 rows; end Fault; Truncated in row 0
+g4-zeros	pdfium	0 rows; end Data; read 16; MissingRows in row 0
+g4-ones	strict	128 rows; end Data; read 16; 20x128 r000000*128
+g4-empty	strict	0 rows; end Data; read 0; 20x0
+g4-empty	pdfium	0 rows; end Data; read 0; MissingRows in row 0
+1d-zeros	strict	0 rows; end Fault; Truncated in row 0
+1d-zeros	pdfium	0 rows; end Data; read 16; MissingRows in row 0
+1d-ones	strict	0 rows; end Fault; Overrun in row 0
+1d-ones	pdfium	6 rows; end Rows; read 12; Overrun in row 0, Overrun in row 1, Overrun in row 2, Overrun in row 3, Overrun in row 4, Overrun in row 5
+1d-empty	strict	0 rows; end Data; read 0; 20x0
+1d-empty	pdfium	0 rows; end Data; read 0; MissingRows in row 0
+2d-cut-mid-row	strict	2 rows; end Fault; Truncated in row 2
+2d-cut-mid-row	pdfium	3 rows; end Data; read 9; Truncated in row 2, MissingRows in row 3
+k-minus-1	strict	3 rows; end Fault; NoEndOfLine in row 1, Pass in row 1, Pass in row 2, NoEndOfLine in row 3, Overrun in row 3
+k-minus-1	pdfium	6 rows; end Rows; read 6; Pass in row 1, Pass in row 2, Overrun in row 3
+k-0	strict	0 rows; end Fault; ShortRow in row 0
+k-0	pdfium	6 rows; end Rows; read 13; ShortRow in row 0, Overrun in row 1, Code in row 2, Overrun in row 3, Overrun in row 4, Code in row 5
+k-i32-max-plus-1	strict	6 rows; end Rows; read 24; 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0
+k-i32-max-plus-1	pdfium	6 rows; end Rows; read 6; Pass in row 1, Pass in row 2, Overrun in row 3
+k-u32-max	strict	6 rows; end Rows; read 24; 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0
+k-u32-max	pdfium	6 rows; end Rows; read 6; Pass in row 1, Pass in row 2, Overrun in row 3
+k-u32-max-plus-1	strict	6 rows; end Rows; read 24; 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0
+k-u32-max-plus-1	pdfium	6 rows; end Rows; read 13; ShortRow in row 0, Overrun in row 1, Code in row 2, Overrun in row 3, Overrun in row 4, Code in row 5
+k-u32-max-plus-2	strict	6 rows; end Rows; read 24; 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0
+k-u32-max-plus-2	pdfium	6 rows; end Rows; read 13; ShortRow in row 0, Overrun in row 1, Code in row 2, Overrun in row 3, Overrun in row 4, Code in row 5
+k-i32-min-minus-1	strict	3 rows; end Fault; NoEndOfLine in row 1, Pass in row 1, Pass in row 2, NoEndOfLine in row 3, Overrun in row 3
+k-i32-min-minus-1	pdfium	6 rows; end Rows; read 13; ShortRow in row 0, Overrun in row 1, Code in row 2, Overrun in row 3, Overrun in row 4, Code in row 5
+k-plus-i32-max-plus-1	strict	6 rows; end Rows; read 24; 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0
+k-plus-i32-max-plus-1	pdfium	6 rows; end Rows; read 13; ShortRow in row 0, Overrun in row 1, Code in row 2, Overrun in row 3, Overrun in row 4, Code in row 5
+k-real-above-minus-1	strict	0 rows; end Fault; ShortRow in row 0
+k-real-above-minus-1	pdfium	6 rows; end Rows; read 13; ShortRow in row 0, Overrun in row 1, Code in row 2, Overrun in row 3, Overrun in row 4, Code in row 5
+columns-absent	strict	0 rows; end Fault; Truncated in row 0
+columns-absent	pdfium	1 rows; end Data; read 14; Truncated in row 0, MissingRows in row 1
+columns-0	strict	refused Columns
+columns-narrower	strict	6 rows; end Data; read 12; 17x6 r000000 r383000 r1c3800 rf00f80*2 rffff80
+columns-narrower-a-byte	strict	6 rows; end Data; read 12; 16x6 r0000 r3830 r1c38 rf00f*2 rffff
+columns-wider	strict	6 rows; end Data; read 21; 24x6 r000009 r383009 r1c3809 rf00f89*2 rfffff9
+columns-wider-a-byte	strict	6 rows; end Data; read 34; 28x6 r00000950 r38300950 r1c380950 rf00f8950*2 rfffff950
+columns-negative	strict	refused Columns
+columns-negative	pdfium	refused Pdfium
+columns-u32-max-plus-1	strict	0 rows; end Cap
+columns-plus-i32-max-plus-1	strict	0 rows; end Fault; Truncated in row 0
+rows-fewer	strict	3 rows; end Rows; DataAfterRows in row 3
+rows-more	strict	6 rows; end EndOfBlock; MissingRows in row 6
+rows-negative	strict	6 rows; end EndOfBlock; read 13; 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0
+rows-negative	pdfium	refused Pdfium
+rows-i32-max-plus-1	strict	6 rows; end EndOfBlock; MissingRows in row 6
+rows-i32-max-plus-1	pdfium	refused Pdfium
+rows-past-65535	strict	6 rows; end EndOfBlock; MissingRows in row 6
+rows-plus-i32-max-plus-1	strict	6 rows; end EndOfBlock; MissingRows in row 6
+data-more-rows	strict	6 rows; end Data; read 10; 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0
+data-fewer-rows	strict	4 rows; end Data; read 8; 20x4 r000000 r383000 r1c3800 rf00f80
+data-fewer-rows	pdfium	4 rows; end Data; read 8; MissingRows in row 4
+data-fewer-rows-eob	strict	4 rows; end EndOfBlock; read 11; 20x4 r000000 r383000 r1c3800 rf00f80
+data-fewer-rows-eob	pdfium	5 rows; end Data; read 11; ShortRow in row 4, MissingRows in row 5
+black-integer	strict	6 rows; end EndOfBlock; read 13; 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0
+inline-g4-cut	strict	1 rows; end Fault; Truncated in row 1
+inline-g4-cut	pdfium	2 rows; end Data; read 2; Truncated in row 1, MissingRows in row 2
+inline-g4-damaged	strict	1 rows; end Fault; Code in row 1
+inline-g4-damaged	pdfium	4 rows; end Rows; read 3; Code in row 1
+unread-open-string	strict	6 rows; end Rows; read 10; 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0
+unread-open-string	pdfium	6 rows; end Rows; read 10; xobject 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0; drawn same; inline end 11 20x6 r000000 r383000 r1c3800 rf00f80*2 rfffff0

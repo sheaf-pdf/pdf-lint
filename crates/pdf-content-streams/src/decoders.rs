@@ -1,12 +1,13 @@
 //! With the `image-ends` feature: where an inline image's DCT and CCITTFax
 //! data ends, as PDFium's decoders find it (its `DecodeInlineStream`, which
 //! decodes every row of the image and takes where its decoder's source
-//! then stands), the data decoded by zune-jpeg and by pdf-ccitt, which say
+//! then stands), the data decoded by zune-jpeg and by ccitt, which say
 //! how far they read. What's decoded isn't kept.
 
 use std::cell::Cell;
 
-use pdf_ccitt::{DecodeParms, End, Limits, Options, Params, Reading};
+use ccitt::pdf::DecodeParms;
+use ccitt::{End, Limits, Options, Params, Reading};
 use zune_jpeg::JpegDecoder;
 use zune_jpeg::zune_core::bytestream::{ZByteIoError, ZByteReaderTrait, ZSeekFrom};
 use zune_jpeg::zune_core::colorspace::ColorSpace;
@@ -335,7 +336,7 @@ impl ZByteReaderTrait for Jpeg<'_, '_> {
 /// As PDFium: its rows `/Columns` wide, or `width` where that's 0, and
 /// `/Rows` of them, or `height` where that's 0 or past 65,535, each value
 /// held in 32 bits; refused where either is none or past 65,535 ([`fax`]).
-/// Then pdf-ccitt reads the data as PDFium's decoder reads it
+/// Then ccitt reads the data as PDFium's decoder reads it
 /// (`Reading::Pdfium`), every row, as far as its codes go, damaged rows
 /// and all, as no fault ends it there: its end is where the decoder
 /// stands once the last row is read, with what's read after any row (an
@@ -355,7 +356,7 @@ pub(crate) fn ccitt(data: &[u8], width: i32, height: i32, parms: &DecodeParms) -
         return Found::Refused(0);
     };
     let options = Options::for_params(&params).with_reading(Reading::Pdfium);
-    let Ok(decoded) = pdf_ccitt::scan(data, &params, &options) else {
+    let Ok(decoded) = ccitt::scan(data, &params, &options) else {
         return Found::Refused(0);
     };
     match decoded.end {
@@ -375,7 +376,7 @@ pub(crate) fn ccitt(data: &[u8], width: i32, height: i32, parms: &DecodeParms) -
 /// `height` and `parms` as [`ccitt`] takes them: at an end-of-block pattern,
 /// Group 4's EOFB or Group 3's RTC, which ISO's filter expects to end the
 /// data unless `/EndOfBlock` is false, whatever `/Rows` says (7.4.6), and
-/// which PDFium's decoder, counting rows, doesn't read. pdf-ccitt's strict
+/// which PDFium's decoder, counting rows, doesn't read. ccitt's strict
 /// reading finds it, in the rows [`fax`] settles without a row count, with
 /// no damaged row tolerated (so that no end is found through damage), and
 /// with no output byte cap (`u64::MAX`), as `scan` allocates no output rows
@@ -396,16 +397,16 @@ pub(crate) fn ccitt_iso(
     let mut params = fax(width, height, parms)?;
     params.rows = None;
     let options = Options::new(Limits::DEFAULT.with_output(u64::MAX));
-    let decoded = pdf_ccitt::scan(data, &params, &options).ok()?;
+    let decoded = ccitt::scan(data, &params, &options).ok()?;
     matches!(decoded.end, End::EndOfBlock).then_some(decoded.read)
 }
 
 /// What PDFium's fax decoder is made with to find where an inline image's
 /// data ends (its `CreateFaxDecoder`), `width` and `height` the image's
 /// `/W` and `/H` and `parms` its `/DecodeParms`, each as PDFium reads an
-/// integer: pdf-ccitt's `Params::pdfium_inline`, a side below 0 given as
+/// integer: ccitt's `DecodeParms::pdfium_inline_params`, a side below 0 given as
 /// 0, which is refused alike. None where PDFium makes no decoder.
 fn fax(width: i32, height: i32, parms: &DecodeParms) -> Option<Params> {
     let side = |n: i32| u32::try_from(n).unwrap_or(0);
-    Params::pdfium_inline(*parms, side(width), side(height)).ok()
+    parms.pdfium_inline_params(side(width), side(height)).ok()
 }

@@ -77,7 +77,9 @@ pub enum Unencodable {
 
 /// `pixels` encoded as `params` say and appended to `out`, the block
 /// ended. Gives the parameters that read it back: `params` with its rows
-/// counted, whose [`Params::decode_parms`] is the `/DecodeParms`.
+/// counted, whose
+/// [`DecodeParms::from_params`](crate::pdf::DecodeParms::from_params) is the
+/// `/DecodeParms`.
 ///
 /// `pixels` is whole rows of [`Params::stride`] bytes, one bit a pixel, the
 /// leftmost in a byte's high bit, black the bit value [`Params::polarity`]
@@ -313,7 +315,7 @@ impl Encoder {
     /// `finish` takes the encoder, so a push after it doesn't compile:
     ///
     /// ```compile_fail,E0382
-    /// use pdf_ccitt::{Encoder, Params, Polarity};
+    /// use ccitt::{Encoder, Params, Polarity};
     ///
     /// let mut encoder = Encoder::new(&Params::group4(8, Polarity::BlackIs1)).unwrap();
     /// let mut coded = Vec::new();
@@ -1457,14 +1459,14 @@ mod tests {
                     let mut out = Vec::new();
                     let written = encode(&pixels, &params, &mut out).unwrap();
                     assert_eq!(written, params.with_rows(6));
-                    let parms = written.decode_parms();
-                    let want = crate::DecodeParms {
+                    let parms = crate::pdf::DecodeParms::from_params(&written);
+                    let want = crate::pdf::DecodeParms {
                         k: -1,
                         columns: 20,
                         rows: 6,
                         end_of_block,
                         black_is_1: polarity == Polarity::BlackIs1,
-                        ..crate::DecodeParms::default()
+                        ..crate::pdf::DecodeParms::default()
                     };
                     assert_eq!(parms, want);
                     assert_eq!(Params::from(parms), written);
@@ -1524,7 +1526,10 @@ mod tests {
         encoder.push(&[], &mut out).unwrap();
         let written = encoder.finish(&mut out).unwrap();
         assert_eq!(out, [0x00, 0x10, 0x01]);
-        assert_eq!(written.decode_parms().columns, 4_294_967_295);
+        assert_eq!(
+            crate::pdf::DecodeParms::from_params(&written).columns,
+            4_294_967_295
+        );
         assert_eq!(written.rows, Some(0));
     }
 

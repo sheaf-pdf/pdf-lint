@@ -8,7 +8,7 @@
 //! page draws them, and, as an inline image, how many bytes it keeps and
 //! the rows it decodes of them.
 //!
-//! **The strict reading**, [`Reading::Iso`]: [`decode_into_with`] under
+//! **The strict reading**, [`Reading::Strict`]: [`decode_into_with`] under
 //! the case's `/DecodeParms` and nothing an image's layer would settle (a
 //! `/Columns` of 0 stays 0), is held to the record wherever it is clean,
 //! as [`decode`] means it: not refused, no fault, and complete. A clean
@@ -17,7 +17,7 @@
 //! keeps no more bytes than the reading read, and as many where no
 //! end-of-block pattern is promised, which PDFium never reads. Each case is
 //! in one of three classes, each held:
-//! - clean and agreeing: in neither file under `iso`;
+//! - clean and agreeing: in neither file under `strict`;
 //! - clean and read otherwise than PDFium: in `differ.tsv`, with why, and
 //!   in `readings.tsv`, with the rows the strict reading gives, its end and
 //!   the bytes it read;
@@ -25,8 +25,8 @@
 //!   it.
 //!
 //! **PDFium's reading**, [`Reading::Pdfium`], is held to the record in
-//! every part, on every case: the decoder under [`Params::pdfium`], and
-//! under [`Params::pdfium_inline`] where an inline image's end is found,
+//! every part, on every case: the decoder under [`DecodeParms::pdfium_params`], and
+//! under [`DecodeParms::pdfium_inline_params`] where an inline image's end is found,
 //! with what PDFium's image layer and page parser do around it done here, by
 //! a shim of the test's own ([`Image`], [`kept`]). A case it reads otherwise
 //! than PDFium in any part is in `differ.tsv`, with why. A case it reads
@@ -41,7 +41,7 @@
 //!
 //! A line of `readings.tsv` is compared whole with what the test writes of
 //! the case, so that the list changes only knowingly. A line of either
-//! file names, after the case, the reading it is of: `iso`, the strict
+//! file names, after the case, the reading it is of: `strict`, the strict
 //! reading, or `pdfium`; any other word fails.
 //!
 //! A case named `clean-...` is data the crate's encoder writes too: each
@@ -55,9 +55,10 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use pdf_ccitt::{
-    Align, DecodeParms, Decoded, Fault, Options, Params, Polarity, Reading, decode,
-    decode_into_with, encode, scan,
+use ccitt::pdf::DecodeParms;
+use ccitt::{
+    Align, Decoded, Fault, Options, Params, Polarity, Reading, decode, decode_into_with, encode,
+    scan,
 };
 
 /// A row longer than this is written by its length and FNV-1a 64 hash, as
@@ -94,7 +95,7 @@ fn rows(path: &Path) -> Vec<Vec<String>> {
 }
 
 /// The word a list names the strict reading by.
-const ISO: &str = "iso";
+const STRICT: &str = "strict";
 
 /// The word a list names PDFium's reading by.
 const PDFIUM: &str = "pdfium";
@@ -107,27 +108,27 @@ const TAIL: &[u8] = b" EI 0 0 m 9 9 l S EI 5 5 m 7 7 l S";
 /// of the case.
 struct Listed {
     file: String,
-    iso: BTreeMap<String, String>,
+    strict: BTreeMap<String, String>,
     pdfium: BTreeMap<String, String>,
 }
 
 impl Listed {
     /// Whether the case has a line under either reading.
     fn names(&self, name: &str) -> bool {
-        self.iso.contains_key(name) || self.pdfium.contains_key(name)
+        self.strict.contains_key(name) || self.pdfium.contains_key(name)
     }
 }
 
 /// A file's lines that aren't comments, each a case's name, the reading
 /// it is of and what it says of it. A line with nothing after its name, of
-/// a reading that is neither [`ISO`] nor [`PDFIUM`], or with nothing after
+/// a reading that is neither [`STRICT`] nor [`PDFIUM`], or with nothing after
 /// its reading, and a name listed twice under one reading, are said in
 /// `wrong`.
 fn listed(path: &Path, wrong: &mut Vec<String>) -> Listed {
     let file = path.file_name().unwrap().to_string_lossy().into_owned();
     let mut lines = Listed {
         file: file.clone(),
-        iso: BTreeMap::new(),
+        strict: BTreeMap::new(),
         pdfium: BTreeMap::new(),
     };
     for row in rows(path) {
@@ -139,11 +140,11 @@ fn listed(path: &Path, wrong: &mut Vec<String>) -> Listed {
                 wrong.push(format!("{name}: in {file} with nothing after its name"));
                 continue;
             }
-            ISO => &mut lines.iso,
+            STRICT => &mut lines.strict,
             PDFIUM => &mut lines.pdfium,
             other => {
                 wrong.push(format!(
-                    "{name}: in {file} under {other:?}, which is neither {ISO} nor {PDFIUM}"
+                    "{name}: in {file} under {other:?}, which is neither {STRICT} nor {PDFIUM}"
                 ));
                 continue;
             }
@@ -190,7 +191,7 @@ struct Case {
     /// As written, for the strict reading ([`Written::strictly`]).
     parms: DecodeParms,
     /// As PDFium reads the dictionary ([`Written::as_pdfium`]), for
-    /// [`Params::pdfium`] and [`Params::pdfium_inline`].
+    /// [`DecodeParms::pdfium_params`] and [`DecodeParms::pdfium_inline_params`].
     pdfium: DecodeParms,
     inverted: bool,
     width: u32,
@@ -251,7 +252,7 @@ impl Written<'_> {
     }
 
     /// An integer key as PDFium reads it into the dictionary's integer,
-    /// before [`Params::pdfium`] holds it in 32 bits: one written with no
+    /// before [`DecodeParms::pdfium_params`] holds it in 32 bits: one written with no
     /// sign as it is; one written with a sign as it is where a signed
     /// 32-bit integer holds it, and else 0; a real, its integer part,
     /// toward 0.
@@ -560,9 +561,9 @@ fn the_strict_reading_is_held_to_pdfiums_where_it_is_clean() {
         }
         let reading = Strict::of(case);
         let outcome = reading.outcome(case);
-        let in_differ = differ.iso.contains_key(name);
-        let listed = readings.iso.get(name);
-        let line = format!("{name}\t{ISO}\t{outcome}");
+        let in_differ = differ.strict.contains_key(name);
+        let listed = readings.strict.get(name);
+        let line = format!("{name}\t{STRICT}\t{outcome}");
         match &reading {
             Strict::Read {
                 params,
@@ -610,7 +611,7 @@ fn the_strict_reading_is_held_to_pdfiums_where_it_is_clean() {
         }
     }
     for list in [&differ, &readings] {
-        for name in list.iso.keys().chain(list.pdfium.keys()) {
+        for name in list.strict.keys().chain(list.pdfium.keys()) {
             if !cases.iter().any(|c| &c.name == name) {
                 wrong.push(format!("{name}: in {} but no case", list.file));
             }
@@ -622,10 +623,10 @@ fn the_strict_reading_is_held_to_pdfiums_where_it_is_clean() {
 /// PDFium's image layer around its fax decoder, for an image `width` by
 /// `height`, as the record shows it does for any filter, and as an image
 /// layer over this crate does it (the test's shim of it): no image of no
-/// data, nor where the decoder isn't made ([`Params::pdfium`] refuses), nor
+/// data, nor where the decoder isn't made ([`DecodeParms::pdfium_params`] refuses), nor
 /// where the decoder's row is fewer bytes than the image's; the decoder
 /// asked for the image's height of rows, whatever `/Rows` counts, which are
-/// the rows [`Params::pdfium`] states; each row the image's width, a wider
+/// the rows [`DecodeParms::pdfium_params`] states; each row the image's width, a wider
 /// one cut and a narrower one white from where it ends; and rows that never
 /// came sample 0, under either polarity.
 struct Image<'c> {
@@ -647,7 +648,9 @@ impl Image<'_> {
     /// decoder is made of the case's parameters.
     fn of(&self, data: &[u8]) -> Result<Drawn, String> {
         let case = self.case;
-        let params = Params::pdfium(case.pdfium, case.width, case.height)
+        let params = case
+            .pdfium
+            .pdfium_params(case.width, case.height)
             .map_err(|refused| format!("refused {refused:?}"))?;
         let options = Options::for_params(&params).with_reading(Reading::Pdfium);
         let mut pixels = Vec::new();
@@ -724,10 +727,10 @@ fn kept(content: &[u8], read: usize) -> Option<usize> {
 /// Where PDFium ends an inline image of fax data, of `parms` and of an
 /// image `width` by `height`, followed in the page's content by `content`:
 /// the bytes it keeps, or `None` where it makes no image. Its decoder reads
-/// the rows it's made with ([`Params::pdfium_inline`]) of everything after
+/// the rows it's made with ([`DecodeParms::pdfium_inline_params`]) of everything after
 /// `ID`.
 fn inline_end(parms: DecodeParms, width: u32, height: u32, content: &[u8]) -> Option<usize> {
-    let params = Params::pdfium_inline(parms, width, height).ok()?;
+    let params = parms.pdfium_inline_params(width, height).ok()?;
     let options = Options::for_params(&params).with_reading(Reading::Pdfium);
     let decoded = scan(content, &params, &options).unwrap();
     kept(content, decoded.read)

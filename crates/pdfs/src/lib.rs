@@ -54,17 +54,18 @@
 //!
 //! # Crates
 //!
-//! Every crate of the family is re-exported at the root under two names, its
-//! own and the one without `pdf_`; both name the same crate, so an item
-//! reached through either path is the same item.
+//! Every `pdf-*` crate of the family is re-exported at the root under two
+//! names, its own and the one without `pdf_` (and [`ccitt`] under its own name
+//! and its compatibility alias [`pdf_ccitt`]); both name the same crate, so an
+//! item reached through either path is the same item.
 //!
-//! | Short name | Crate | What it holds |
+//! | Short name | `pdf_*` name | What it holds |
 //! |---|---|---|
 //! | [`tokenizer`] | [`pdf_tokenizer`] | The lossless, zero-copy `no_std` lexer, under ISO 32000-2's rules and PDFium's. |
 //! | [`objects`] | [`pdf_objects`] | Object values with byte spans, the object parser and writer, text string codecs. |
 //! | [`filters`] | [`pdf_filters`] | The standard stream filter decoders and the Flate encoder. |
 //! | [`crypt`] | [`pdf_crypt`] | The standard security handler: decrypting and password-encrypting files. |
-//! | [`ccitt`] | [`pdf_ccitt`] | The `no_std` CCITT fax codec: a Group 4 (ITU-T T.6) and Group 3 (ITU-T T.4) encoder and decoder of packed 1-bit rows, the decoder reading strictly or as PDFium does, and the `/CCITTFaxDecode` parameters that travel with them. |
+//! | [`ccitt`] | [`pdf_ccitt`] | The `no_std` CCITT fax codec: a Group 4 (ITU-T T.6) and Group 3 (ITU-T T.4) encoder and decoder of packed 1-bit rows, the decoder reading strictly or as PDFium does, and the `/CCITTFaxDecode` parameters in `ccitt::pdf`. |
 //! | [`structure`] | [`pdf_structure`] | File structure: lazy positional reading, in-memory documents, full and incremental writers. |
 //! | [`color`] | [`pdf_color`] | Color space parsing, §7.10 functions, CIE/ICC evaluation, and resource lookup. |
 //! | `images` | `pdf_images` | *(with `images`)* Image XObject and inline image decoding, mask compositing, pixel scrubbing, Flate/JPEG re-encoding, and Group 4 encoding of 1-bit samples. |
@@ -194,11 +195,11 @@ pub use pdf_crypt;
 /// the same items.
 pub use pdf_crypt as crypt;
 
-/// `no_std` CCITT fax codec for `/CCITTFaxDecode`: a Group 4 (ITU-T T.6) and Group 3 (ITU-T T.4) encoder and decoder of packed 1-bit rows, and its parameter types.
-pub use pdf_ccitt;
-/// [`pdf_ccitt`] under its shorter name: the same crate, so either path names
-/// the same items.
-pub use pdf_ccitt as ccitt;
+/// `no_std` CCITT fax codec (ITU-T T.4 Group 3 and T.6 Group 4): encoder and decoder of packed 1-bit rows, with PDF `/CCITTFaxDecode` and PDFium parameters in `ccitt::pdf`.
+pub use ccitt;
+/// [`ccitt`] under its compatibility alias: the same crate, so either path
+/// names the same items.
+pub use ccitt as pdf_ccitt;
 
 /// PDF file structure: lazy positional reading, in-memory documents, and full/incremental writers.
 pub use pdf_structure;
@@ -273,9 +274,10 @@ pub use pdf_linearize as linearize;
 
 #[cfg(test)]
 mod tests {
-    /// Each crate of the family is at the root under two names, its own and
-    /// the one without `pdf_`, and an item named through either is the same
-    /// item: a value of one path's type is taken where the other's is asked.
+    /// Each crate of the family is at the root under two names (its `pdf_*`
+    /// name and its shorter name without `pdf_`, with `ccitt` also aliased as
+    /// `pdf_ccitt`), and an item named through either is the same item: a
+    /// value of one path's type is taken where the other's is asked.
     #[test]
     fn each_crate_is_under_its_short_name_and_its_own() {
         fn same<T>(_: fn(T) -> T, _: fn(T) -> T) {}
@@ -344,7 +346,15 @@ mod tests {
         }
         same(
             id::<crate::ccitt::Unencodable>,
+            id::<crate::images::ccitt::Unencodable>,
+        );
+        same(
+            id::<crate::ccitt::Unencodable>,
             id::<crate::images::pdf_ccitt::Unencodable>,
+        );
+        same(
+            id::<crate::pdf_ccitt::Unencodable>,
+            id::<crate::pdf_images::ccitt::Unencodable>,
         );
         same(
             id::<crate::pdf_ccitt::Unencodable>,

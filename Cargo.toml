@@ -18,7 +18,7 @@ members = [
     "crates/pdf-tokenizer",
     "crates/pdf-filters",
     "crates/pdf-crypt",
-    "crates/pdf-ccitt",
+    "crates/ccitt",
     "crates/pdf-objects",
     "crates/pdf-structure",
     "crates/pdf-fixtures",
@@ -43,7 +43,7 @@ exclude = ["fuzz"]
 
 # Each crate by its path here and the version its dependents require once
 # published: pdf-tokenizer's by caret; pdf-objects', pdf-filters',
-# pdf-crypt's, pdf-ccitt's, pdf-structure's, pdf-color's, pdf-images',
+# pdf-crypt's, ccitt's, pdf-structure's, pdf-color's, pdf-images',
 # pdf-content-streams', pdf-semantics', pdf-fonts', pdf-gfx's, pdf-annots',
 # pdf-forms', pdf-raster's, pdf-linearize's and pdf-arlington's exactly,
 # as an alpha promises nothing of the next, and a requirement matches a
@@ -66,7 +66,7 @@ pdf-tokenizer = { path = "crates/pdf-tokenizer", version = "0.2" }
 pdf-objects = { path = "crates/pdf-objects", version = "=0.1.0-alpha.3" }
 pdf-filters = { path = "crates/pdf-filters", version = "=0.1.0-alpha.3", default-features = false }
 pdf-crypt = { path = "crates/pdf-crypt", version = "=0.1.0-alpha.3" }
-pdf-ccitt = { path = "crates/pdf-ccitt", version = "=0.1.0-alpha.1" }
+ccitt = { path = "crates/ccitt", version = "=0.1.0-alpha.1" }
 pdf-structure = { path = "crates/pdf-structure", version = "=0.1.0-alpha.1" }
 pdf-color = { path = "crates/pdf-color", version = "=0.1.0-alpha.2" }
 pdf-images = { path = "crates/pdf-images", version = "=0.1.0-alpha.1", default-features = false }
@@ -102,11 +102,11 @@ opt-level = 3
 [profile.dev.package.sha2]
 opt-level = 3
 
-# pdf-ccitt's tests code every pair of rows to 10 pixels wide, 1.4 million
+# ccitt's tests code every pair of rows to 10 pixels wide, 1.4 million
 # small pages, through the encoder, a slow second encoder and an outside
 # decoder; the crate built optimized in tests too, they take seconds, not
 # half a minute. Debug assertions and overflow checks stay on.
-[profile.dev.package.pdf-ccitt]
+[profile.dev.package.ccitt]
 opt-level = 3
 
 # The writer's tests write and read back whole files of millions of
