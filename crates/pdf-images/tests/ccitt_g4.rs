@@ -644,10 +644,14 @@ fn a_row_of_more_changes_than_2_097_152_reads_back_where_limits_allow() {
         .with_rows(3)
         .with_end_of_line(true);
     pdf_ccitt::encode(&[0xff; 6], &g3_params, &mut g3_coded).unwrap();
-    for (options, damaged, bytes) in [
-        (&DecodeOptions::ISO, 0, 6 + 8 * 16),
-        (&DecodeOptions::ISO, 1, 6 + 12 * 16),
-        (&DecodeOptions::PDFIUM, 1, 6 + 8 * 16),
+    let mut g3_no_eol = Vec::new();
+    let no_eol_params = Params::new(Coding::Group3, 16, Polarity::WhiteIs1).with_rows(3);
+    pdf_ccitt::encode(&[0xff; 6], &no_eol_params, &mut g3_no_eol).unwrap();
+    for (options, eol, coded, damaged, bytes) in [
+        (&DecodeOptions::ISO, true, &g3_coded, 0, 6 + 8 * 16),
+        (&DecodeOptions::ISO, true, &g3_coded, 1, 6 + 12 * 16),
+        (&DecodeOptions::ISO, false, &g3_no_eol, 1, 6 + 8 * 16),
+        (&DecodeOptions::PDFIUM, true, &g3_coded, 1, 6 + 8 * 16),
     ] {
         let g3 = Stream::new(
             dict! {
@@ -661,11 +665,11 @@ fn a_row_of_more_changes_than_2_097_152_reads_back_where_limits_allow() {
                     "K" => 0_i64,
                     "Columns" => 16_i64,
                     "Rows" => 3_i64,
-                    "EndOfLine" => true,
+                    "EndOfLine" => eol,
                     "DamagedRowsBeforeError" => damaged,
                 },
             },
-            g3_coded.clone(),
+            coded.clone(),
         );
         let mut tight = Limits::DEFAULT;
         tight.max_sample_bytes = bytes;
@@ -673,7 +677,7 @@ fn a_row_of_more_changes_than_2_097_152_reads_back_where_limits_allow() {
         assert_eq!(
             read,
             Ok(vec![0xff; 6]),
-            "Group 3 {damaged} {:?}",
+            "Group 3 eol={eol} {damaged} {:?}",
             options.color.rules
         );
         tight.max_sample_bytes = bytes - 1;
@@ -685,7 +689,7 @@ fn a_row_of_more_changes_than_2_097_152_reads_back_where_limits_allow() {
                 value: bytes as u64,
                 max: bytes as u64 - 1,
             }),
-            "Group 3 {damaged} {:?}",
+            "Group 3 eol={eol} {damaged} {:?}",
             options.color.rules
         );
     }

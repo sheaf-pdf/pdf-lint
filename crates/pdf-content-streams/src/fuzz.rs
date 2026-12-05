@@ -230,10 +230,7 @@ fn fax(data: &[u8]) {
     match ccitt(rest, width, height, &parms) {
         Found::At { end, read } => {
             assert!(read <= rest.len(), "read within the data");
-            assert!(
-                end == read || end == rest.len(),
-                "where it stood, or the end"
-            );
+            assert_eq!(end, read, "where it stood");
         }
         Found::Refused(read) => {
             assert!(
