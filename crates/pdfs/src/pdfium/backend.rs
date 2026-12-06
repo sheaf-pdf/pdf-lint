@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use parking_lot::lock_api::{GetThreadId, RawMutex, ReentrantMutex, ReentrantMutexGuard};
 use parking_lot::{RawFairMutex, RawThreadId};
-use pdf_gfx::{PageGeom, Rect, Rotation};
+use pdf_gfx::{Matrix, PageGeom, PageSize, Rect, Rotation};
 use pdfium_render::prelude::{
     PdfBitmap, PdfBitmapFormat, PdfDocument, PdfMatrix, PdfPage, PdfPageIndex,
     PdfPageRenderRotation, PdfRenderConfig, Pdfium as RawPdfium, PdfiumError, PdfiumInternalError,
@@ -502,6 +502,23 @@ impl Seek for SourceReader {
 /// [`RenderedDoc::page_geom`] therefore populates `crop_box` from the effective
 /// bounding box, falls back to `crop_box` for `media_box` when `/MediaBox` is
 /// inherited from an ancestor `/Pages` node, and sets `user_unit = 1.0`.
+///
+/// # Placing a Page Drawn Without Widgets
+///
+/// PDFium draws a page with its form's widgets (`draw.forms`) at a size, an
+/// origin and a turn (`FPDF_RenderPageBitmap`, then `FPDF_FFLDraw`), and
+/// without them by a matrix (`FPDF_RenderPageBitmapWithMatrix`). Under
+/// [`Viewport::Page`], [`Viewport::Dpi`] and [`Viewport::Tile`], the adapter
+/// builds that matrix from the page's width and height as PDFium gives them
+/// (`FPDF_GetPageWidthF`, `FPDF_GetPageHeightF`, read with the page's
+/// geometry and kept beside it), in `f32`, in closed form, so a page drawn
+/// without widgets is placed where a draw with them places it: the same
+/// scale, turn and origin, to the last bit of the numbers PDFium is handed,
+/// not a matrix through [`PageGeom`] that agrees with them but in its last
+/// bits. That is where the page lands, not what is drawn: PDFium's two entry
+/// points may draw the same content otherwise. [`Viewport::Custom`] has no
+/// draw with widgets to agree with, and is drawn by its own matrix after
+/// PDFium's display space's inverse.
 #[derive(Clone, Copy)]
 pub struct PdfiumBackend {
     pdfium: &'static RawPdfium,
@@ -655,7 +672,7 @@ impl PdfiumBackend {
         let doc = PdfiumDoc {
             doc: Some(doc),
             page_count,
-            geoms: Mutex::new(HashMap::new()),
+            pages_read: Mutex::new(HashMap::new()),
             unread,
         };
         match doc.unread.get() {
@@ -676,9 +693,20 @@ pub struct PdfiumDoc {
     /// The document, there until the drop, which closes it under the lock.
     doc: Option<PdfDocument<'static>>,
     page_count: usize,
-    geoms: Mutex<HashMap<usize, PageGeom>>,
+    /// What's been read of each page, kept from its first read.
+    pages_read: Mutex<HashMap<usize, PageRead>>,
     /// A read the document's source failed, once one has.
     unread: Arc<Unread>,
+}
+
+/// What the adapter reads of a page once and keeps: its geometry, and its
+/// size as PDFium gives it (`FPDF_GetPageWidthF`, `FPDF_GetPageHeightF`: its
+/// visible box turned by its `/Rotate`, in points), which places a draw
+/// without widgets ([`placed`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct PageRead {
+    geom: PageGeom,
+    pdfium_size: PageSize,
 }
 
 impl fmt::Debug for PdfiumDoc {
@@ -789,27 +817,28 @@ impl PdfiumDoc {
         self.unless_unread(page).map(|page| LoadedPage(Some(page)))
     }
 
-    /// A page's geometry as it was read before, if it was.
-    fn known_geom(&self, page_index: usize) -> Option<PageGeom> {
-        let geoms = self
-            .geoms
+    /// What was read of a page before, if it was.
+    fn known(&self, page_index: usize) -> Option<PageRead> {
+        let pages_read = self
+            .pages_read
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        geoms.get(&page_index).copied()
+        pages_read.get(&page_index).copied()
     }
 
-    /// `page`'s geometry, read and kept. The caller holds the lock.
-    fn read_geom(&self, page_index: usize, page: &PdfPage<'_>) -> Result<PageGeom, BackendError> {
-        if let Some(geom) = self.known_geom(page_index) {
-            return Ok(geom);
+    /// What's read of `page` (its geometry and PDFium's size of it), read
+    /// and kept. The caller holds the lock.
+    fn read_page(&self, page_index: usize, page: &PdfPage<'_>) -> Result<PageRead, BackendError> {
+        if let Some(read) = self.known(page_index) {
+            return Ok(read);
         }
-        let geom = self.unless_unread(Ok(extract_pdf_page_geom(page)))?;
-        let mut geoms = self
-            .geoms
+        let read = self.unless_unread(Ok(read_pdf_page(page)))?;
+        let mut pages_read = self
+            .pages_read
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        geoms.insert(page_index, geom);
-        Ok(geom)
+        pages_read.insert(page_index, read);
+        Ok(read)
     }
 
     /// What `draw` makes of page `page_index`, under the lock from the
@@ -847,12 +876,12 @@ impl RenderedDoc for PdfiumDoc {
                 page_count: self.page_count,
             });
         }
-        if let Some(geom) = self.known_geom(page_index) {
-            return Ok(geom);
+        if let Some(read) = self.known(page_index) {
+            return Ok(read.geom);
         }
         let _pdfium = PdfiumLock::take();
         let page = self.page(page_index)?;
-        self.read_geom(page_index, page.get())
+        self.read_page(page_index, page.get()).map(|read| read.geom)
     }
 
     fn render_page(
@@ -875,18 +904,19 @@ impl RenderedDoc for PdfiumDoc {
         }
 
         // The lock is held for PDFium's own work alone (the page's load, its
-        // geometry where that isn't known yet, the draw, the page's close),
-        // not while the pixel buffer is made and filled before the draw or
-        // finished after it: renders on other threads wait for no more.
+        // geometry and size where they aren't known yet, the draw, the page's
+        // close), not while the pixel buffer is made and filled before the
+        // draw or finished after it: renders on other threads wait for no
+        // more.
         let mut loaded = None;
-        let geom = match self.known_geom(page_index) {
-            Some(geom) => geom,
+        let read = match self.known(page_index) {
+            Some(read) => read,
             None => {
                 let _pdfium = PdfiumLock::take();
                 let page = self.page(page_index)?;
-                let geom = self.read_geom(page_index, page.get())?;
+                let read = self.read_page(page_index, page.get())?;
                 loaded = Some(page);
-                geom
+                read
             }
         };
         // PDFium always ignores `/UserUnit`, so resolve `Viewport::Dpi` under
@@ -894,7 +924,7 @@ impl RenderedDoc for PdfiumDoc {
         let resolved = opts
             .viewport
             .resolve_with_rules(
-                &geom,
+                &read.geom,
                 pdf_objects::pdf_tokenizer::Rules::Pdfium,
                 &opts.limits,
             )
@@ -917,7 +947,7 @@ impl RenderedDoc for PdfiumDoc {
             .set_text_smoothing(opts.anti_alias.text)
             .set_image_smoothing(opts.anti_alias.images);
 
-        cfg = configure_viewport_render(cfg, opts, &geom, &resolved, w_px, h_px)?;
+        cfg = configure_viewport_render(cfg, opts, &read, &resolved, w_px, h_px)?;
 
         let pixmap = self.render_into_pixmap(
             page_index,
@@ -935,7 +965,7 @@ impl RenderedDoc for PdfiumDoc {
 fn configure_viewport_render(
     mut cfg: PdfRenderConfig,
     opts: &RenderOpts,
-    geom: &PageGeom,
+    read: &PageRead,
     resolved: &ResolvedViewport,
     w_px: Pixels,
     h_px: Pixels,
@@ -984,12 +1014,7 @@ fn configure_viewport_render(
                 .render_form_data(true))
         }
         _ => {
-            let Some(view0_to_page) = geom.to_view().inverse() else {
-                return Err(BackendError::Raster(pdf_raster::Error::InvalidViewport(
-                    "singular unrotated view transform",
-                )));
-            };
-            let m = view0_to_page.then(resolved.page_to_device);
+            let m = matrix_without_widgets(&opts.viewport, read, resolved)?;
             cfg = cfg
                 .set_fixed_size(w_px, h_px)
                 .render_form_data(false)
@@ -998,6 +1023,93 @@ fn configure_viewport_render(
             Ok(cfg)
         }
     }
+}
+
+/// The matrix PDFium draws a page by without widgets
+/// (`FPDF_RenderPageBitmapWithMatrix`, which applies it to the page's display
+/// space: the page as shown, its `/Rotate` applied, a pixel a point, `y`
+/// down), `resolved` being `viewport`'s for the page `read` is of.
+///
+/// Under [`Viewport::Page`], [`Viewport::Dpi`] and [`Viewport::Tile`], it's
+/// [`placed`] from PDFium's own size of the page, at the size, origin and
+/// turn a draw with widgets is given (`configure_viewport_render`), so the
+/// page lands where that draw puts it. Under any other viewport, it's the
+/// viewport's `page_to_device` after the display space's inverse.
+fn matrix_without_widgets(
+    viewport: &Viewport,
+    read: &PageRead,
+    resolved: &ResolvedViewport,
+) -> Result<Matrix, BackendError> {
+    let m = match *viewport {
+        Viewport::Page { rotation, .. } | Viewport::Dpi { rotation, .. } => placed(
+            read.pdfium_size,
+            (resolved.width, resolved.height),
+            (0, 0),
+            rotation,
+        ),
+        Viewport::Tile {
+            page_width,
+            page_height,
+            x,
+            y,
+            rotation,
+            ..
+        } => placed(
+            read.pdfium_size,
+            (page_width, page_height),
+            (x, y),
+            rotation,
+        ),
+        _ => {
+            let Some(view0_to_page) = read.geom.to_view().inverse() else {
+                return Err(BackendError::Raster(pdf_raster::Error::InvalidViewport(
+                    "singular unrotated view transform",
+                )));
+            };
+            return Ok(view0_to_page.then(resolved.page_to_device));
+        }
+    };
+    if !m.is_finite() || m.determinant() == 0.0 {
+        return Err(BackendError::Raster(pdf_raster::Error::InvalidViewport(
+            "singular placement of the page",
+        )));
+    }
+    Ok(m)
+}
+
+/// The matrix that places a page PDFium gives as `pdfium_size` (its width
+/// and height as shown, `/Rotate` applied) as PDFium places it drawing with
+/// widgets: scaled to `full` pixels once turned a further `rotation`, the
+/// pixel at `origin` of that at the bitmap's corner.
+///
+/// It's applied to the page's display space, so it's a scale, a turn and a
+/// shift alone, in closed form and in `f32`: PDFium places an edge to a
+/// fraction of a pixel, and a matrix through [`PageGeom`] (an inverse and two
+/// products) differs from this one in its last bits even where the boxes
+/// agree.
+fn placed(
+    pdfium_size: PageSize,
+    full: (u32, u32),
+    origin: (u32, u32),
+    rotation: Rotation,
+) -> Matrix {
+    let (w, h) = (pdfium_size.width, pdfium_size.height);
+    let (turned_w, turned_h) = if rotation.is_quarter() {
+        (h, w)
+    } else {
+        (w, h)
+    };
+    let sx = full.0 as f32 / turned_w.max(1.0);
+    let sy = full.1 as f32 / turned_h.max(1.0);
+    let (ox, oy) = (origin.0 as f32, origin.1 as f32);
+    // x' = a x + c y + e, y' = b x + d y + f.
+    let [a, b, c, d, e, f] = match rotation {
+        Rotation::R0 => [sx, 0.0, 0.0, sy, -ox, -oy],
+        Rotation::R90 => [0.0, sy, -sx, 0.0, sx * h - ox, -oy],
+        Rotation::R180 => [-sx, 0.0, 0.0, -sy, sx * w - ox, sy * h - oy],
+        Rotation::R270 => [0.0, -sy, sx, 0.0, -ox, sy * w - oy],
+    };
+    Matrix::new(a, b, c, d, e, f)
 }
 
 /// `buf`'s color channels multiplied by its alpha, in place.
@@ -1138,7 +1250,9 @@ fn from_pdfium_rotation(rot: PdfPageRenderRotation) -> Rotation {
     }
 }
 
-fn extract_pdf_page_geom(page: &PdfPage<'_>) -> PageGeom {
+/// What the adapter keeps of `page`: its geometry, and its width and height
+/// as PDFium gives them, read once together.
+fn read_pdf_page(page: &PdfPage<'_>) -> PageRead {
     let rotation = page.rotation().map_or(Rotation::R0, from_pdfium_rotation);
     let pdfium_w = page.width().value;
     let pdfium_h = page.height().value;
@@ -1176,7 +1290,13 @@ fn extract_pdf_page_geom(page: &PdfPage<'_>) -> PageGeom {
         )
     });
 
-    PageGeom::new(media_box, Some(effective_box), rotation)
+    PageRead {
+        geom: PageGeom::new(media_box, Some(effective_box), rotation),
+        pdfium_size: PageSize {
+            width: pdfium_w,
+            height: pdfium_h,
+        },
+    }
 }
 
 #[cfg(test)]
@@ -1397,6 +1517,148 @@ mod tests {
         });
         assert!(matches!(refused, Err(BackendError::Unsupported("that"))));
         assert_eq!(opens, 1);
+    }
+
+    #[test]
+    fn a_draw_without_widgets_is_placed_from_pdfiums_own_size_of_the_page() {
+        use pdf_objects::pdf_tokenizer::Rules;
+        use pdf_raster::Limits;
+
+        // A page whose crop box, 100 by 80, is offset in its media box, and
+        // which `/Rotate 90` shows 80 wide and 100 high, as PDFium gives it.
+        let geom = PageGeom::new(
+            Rect::new(0.0, 0.0, 200.0, 200.0),
+            Some(Rect::new(20.0, 10.0, 120.0, 90.0)),
+            Rotation::R90,
+        );
+        let read = PageRead {
+            geom,
+            pdfium_size: PageSize {
+                width: 80.0,
+                height: 100.0,
+            },
+        };
+        let matrix = |read: &PageRead, viewport: Viewport| {
+            let resolved = viewport
+                .resolve_with_rules(&read.geom, Rules::Pdfium, &Limits::DEFAULT)
+                .unwrap();
+            matrix_without_widgets(&viewport, read, &resolved)
+        };
+        let tile = |page_width, page_height, x, y, rotation| Viewport::Tile {
+            page_width,
+            page_height,
+            x,
+            y,
+            w: 64,
+            h: 32,
+            rotation,
+        };
+
+        // Tiles of it turned each way: the page scaled to the tile's page,
+        // turned on its display space, the tile's corner at the origin.
+        // A quarter turn shows it 100 by 80, here 250 by 200: 2.5 a point.
+        assert_eq!(
+            matrix(&read, tile(250, 200, 30, 40, Rotation::R90)).unwrap(),
+            Matrix::new(0.0, 2.5, -2.5, 0.0, 220.0, -40.0)
+        );
+        assert_eq!(
+            matrix(&read, tile(250, 200, 30, 40, Rotation::R270)).unwrap(),
+            Matrix::new(0.0, -2.5, 2.5, 0.0, -30.0, 160.0)
+        );
+        assert_eq!(
+            matrix(&read, tile(160, 200, 16, 8, Rotation::R0)).unwrap(),
+            Matrix::new(2.0, 0.0, 0.0, 2.0, -16.0, -8.0)
+        );
+        assert_eq!(
+            matrix(&read, tile(160, 200, 16, 8, Rotation::R180)).unwrap(),
+            Matrix::new(-2.0, 0.0, 0.0, -2.0, 144.0, 192.0)
+        );
+
+        // A whole page, by width or by resolution, at the size it resolves
+        // to (160 by 200) from the corner.
+        let page = Viewport::Page {
+            width: 160,
+            rotation: Rotation::R0,
+        };
+        assert_eq!(
+            matrix(&read, page).unwrap(),
+            Matrix::new(2.0, 0.0, 0.0, 2.0, 0.0, 0.0)
+        );
+        let dpi = Viewport::Dpi {
+            dpi: 144.0,
+            rotation: Rotation::R180,
+        };
+        assert_eq!(
+            matrix(&read, dpi).unwrap(),
+            Matrix::new(-2.0, 0.0, 0.0, -2.0, 160.0, 200.0)
+        );
+
+        // In `f32`, a scale is one division and a shift one product less the
+        // origin, each rounded once: a Letter page 1000 wide, turned a
+        // quarter (so 773 high), is 1000 / 792 and 773 / 612 a point, and its
+        // far edge lands at 1000 exactly.
+        let letter = PageRead {
+            geom: PageGeom::new(Rect::LETTER, None, Rotation::R0),
+            pdfium_size: PageSize {
+                width: 612.0,
+                height: 792.0,
+            },
+        };
+        let turned = Viewport::Page {
+            width: 1000,
+            rotation: Rotation::R90,
+        };
+        let m = matrix(&letter, turned).unwrap();
+        assert_eq!(
+            [m.b.to_bits(), m.c.to_bits(), m.e.to_bits()],
+            [0x3fa1_ac57, 0xbfa1_9dbd, 0x447a_0000],
+            "{m:?}"
+        );
+        assert_eq!(
+            m,
+            Matrix::new(0.0, 1.263_071_9, -1.262_626_3, 0.0, 1000.0, 0.0)
+        );
+
+        // It's PDFium's size of the page that places it, not the geometry's:
+        // told the page is half as big, a tile of the same size is twice
+        // the scale.
+        let halved = PageRead {
+            pdfium_size: PageSize {
+                width: 40.0,
+                height: 50.0,
+            },
+            ..read
+        };
+        assert_eq!(
+            matrix(&halved, tile(160, 200, 16, 8, Rotation::R0)).unwrap(),
+            Matrix::new(4.0, 0.0, 0.0, 4.0, -16.0, -8.0)
+        );
+        // A size that places the page nowhere is refused, not drawn by
+        // another matrix.
+        let endless = PageRead {
+            pdfium_size: PageSize {
+                width: f32::INFINITY,
+                height: 100.0,
+            },
+            ..read
+        };
+        assert!(matches!(
+            matrix(&endless, tile(160, 200, 16, 8, Rotation::R0)),
+            Err(BackendError::Raster(pdf_raster::Error::InvalidViewport(_)))
+        ));
+
+        // `Viewport::Custom` keeps its own matrix, after the display space's
+        // inverse.
+        let page_to_device = Matrix::new(1.5, 0.0, 0.0, -1.5, -30.0, 135.0);
+        let custom = Viewport::Custom {
+            width: 150,
+            height: 120,
+            page_to_device,
+        };
+        assert_eq!(
+            matrix(&read, custom).unwrap(),
+            geom.to_view().inverse().unwrap().then(page_to_device)
+        );
     }
 
     #[test]

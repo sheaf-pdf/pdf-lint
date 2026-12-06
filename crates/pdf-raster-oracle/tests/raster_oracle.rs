@@ -1879,3 +1879,130 @@ fn pdfium_document_opened_once_draws_and_answers_a_hosts_own_calls() {
     thread::spawn(move || drop(shared)).join().unwrap();
     drop(pdfium.lock());
 }
+
+#[test]
+#[ignore = "requires libpdfium (run via `just test-pdfium`)"]
+fn pdfium_places_a_page_drawn_without_widgets_where_it_places_one_drawn_with_them() {
+    let pdfium = require_pdfium_backend();
+
+    // Axis-aligned fills and no widget, their edges at fractions of a point,
+    // on a page whose crop box is offset in its media box and which
+    // `/Rotate 90` turns. PDFium's two entry points (with widgets and without,
+    // by a matrix) draw a page this simple alike, so where it lands is held
+    // by every byte: drawn without widgets, it's placed as drawn with them.
+    let content = b"0.12 0.47 0.82 rg 23.3 37.6 41.7 29.2 re f\n\
+        0.91 0.23 0.11 rg 80.25 60.5 63.3 51.9 re f\n\
+        0.2 0.7 0.3 rg 140.6 100.1 55.55 70.7 re f\n\
+        0 0 0 rg 12.4 22.2 0.6 150.3 re f\n";
+    let pdf: Arc<[u8]> = Arc::from(build_pdf_bytes(vec![
+        (
+            1,
+            Object::from(
+                dict! { "Type" => Object::name("Catalog"), "Pages" => Object::reference(2) },
+            ),
+        ),
+        (
+            2,
+            Object::from(dict! {
+                "Type" => Object::name("Pages"),
+                "Kids" => vec![Object::reference(3)],
+                "Count" => 1,
+            }),
+        ),
+        (
+            3,
+            Object::from(dict! {
+                "Type" => Object::name("Page"),
+                "Parent" => Object::reference(2),
+                "MediaBox" => vec![Object::from(0), Object::from(0), Object::from(300), Object::from(240)],
+                "CropBox" => vec![Object::from(10), Object::from(20), Object::from(210), Object::from(180)],
+                "Rotate" => 90,
+                "Resources" => dict! {},
+                "Contents" => Object::reference(4),
+            }),
+        ),
+        (4, Object::from(Stream::new(dict! {}, content.to_vec()))),
+    ]));
+    let doc = pdfium.open_bytes(pdf, None).unwrap();
+    let geom = doc.page_geom(0).unwrap();
+
+    // Where the two draws differ, as a message: how many bytes and the
+    // first pixel.
+    let differ = |with: &Pixmap, without: &Pixmap| {
+        let first = with
+            .as_bytes()
+            .iter()
+            .zip(without.as_bytes())
+            .position(|(a, b)| a != b)?;
+        let count = with
+            .as_bytes()
+            .iter()
+            .zip(without.as_bytes())
+            .filter(|(a, b)| a != b)
+            .count();
+        let px = u32::try_from(first / 4).unwrap();
+        Some(format!(
+            "{count} bytes differ, the first at ({}, {})",
+            px % with.width(),
+            px / with.width()
+        ))
+    };
+    let (mut tiles, mut tiles_drawn) = (0, 0);
+    for rotation in [Rotation::R0, Rotation::R90, Rotation::R180, Rotation::R270] {
+        // The whole page by width and by resolution, then tiles of it at two
+        // other sizes, edge to edge and past its far edges.
+        let mut viewports = vec![
+            Viewport::Page {
+                width: 157,
+                rotation,
+            },
+            Viewport::Dpi {
+                dpi: 101.0,
+                rotation,
+            },
+        ];
+        for width in [413, 1224] {
+            let full = Viewport::Page { width, rotation }
+                .resolve_with_rules(&geom, Rules::Pdfium, &pdf_raster::Limits::DEFAULT)
+                .unwrap();
+            let (page_width, page_height) = (full.width, full.height);
+            for y in (0..page_height).step_by(96) {
+                for x in (0..page_width).step_by(128) {
+                    viewports.push(Viewport::Tile {
+                        page_width,
+                        page_height,
+                        x,
+                        y,
+                        w: 128,
+                        h: 96,
+                        rotation,
+                    });
+                }
+            }
+        }
+        for viewport in viewports {
+            let mut with = RenderOpts::with_viewport(viewport);
+            with.draw = Draw::new(true, true);
+            let mut without = with.clone();
+            without.draw = Draw::new(true, false);
+            let (with, _) = doc.render_page(0, &with).unwrap();
+            let (without, _) = doc.render_page(0, &without).unwrap();
+            assert_eq!(
+                (with.width(), with.height()),
+                (without.width(), without.height())
+            );
+            if let Some(how) = differ(&with, &without) {
+                panic!("{viewport:?}: {how}");
+            }
+            let drawn = with.as_bytes().chunks(4).any(|px| px != [255; 4]);
+            if matches!(viewport, Viewport::Tile { .. }) {
+                tiles += 1;
+                tiles_drawn += usize::from(drawn);
+            } else {
+                assert!(drawn, "{viewport:?} drew nothing");
+            }
+        }
+    }
+    // The fills land in a good share of the tiles.
+    assert!(tiles_drawn * 4 > tiles, "{tiles_drawn} of {tiles}");
+}
