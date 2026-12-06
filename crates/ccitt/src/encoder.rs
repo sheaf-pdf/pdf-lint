@@ -234,7 +234,7 @@ impl Encoder {
             params: *params,
             reference: Line::white(params.columns),
             coding: Line::white(params.columns),
-            writer: Writer::new(),
+            writer: Writer::with_order(params.bit_order),
             rows: 0,
             framing,
             before_alone: 0,
@@ -1553,5 +1553,62 @@ mod tests {
         encoder.push(&[0xff], &mut out).unwrap();
         assert_eq!(encoder.push(&[0], &mut out), Err(Unencodable::TooManyRows));
         assert_eq!(encoder.finish(&mut out).unwrap().rows, Some(u32::MAX));
+    }
+
+    /// `BitOrder::LsbFirst` encodes every Group 4 and Group 3 framing to the
+    /// exact bytewise bit-reversal of `BitOrder::MsbFirst`, at once and in
+    /// bands, and decodes cleanly back to the same pixels.
+    #[test]
+    fn lsb_first_encodes_as_bit_reversed_bytes_and_decodes_cleanly() {
+        use crate::{BitOrder, Options, decode_into_with};
+        let mut seed = 0x91e1_0da5_c79e_7b1d;
+        let width = 37u32;
+        let stride = (width as usize).div_ceil(8);
+        let rows = 24usize;
+        let mut pixels = crate::fuzz::noise(&mut seed, rows * stride);
+        let mask = !((1u8 << (stride * 8 - width as usize)) - 1);
+        for row in pixels.chunks_exact_mut(stride) {
+            row[stride - 1] &= mask;
+        }
+        let mut all = vec![
+            Params::group4(width, Polarity::BlackIs1),
+            Params::group4(width, Polarity::WhiteIs1).with_end_of_block(false),
+        ];
+        all.extend(group3::tests::every_framing(width, Polarity::BlackIs1, 3));
+        for msb_params in all {
+            let lsb_params = msb_params.with_bit_order(BitOrder::LsbFirst);
+            let (mut msb_coded, mut lsb_coded) = (Vec::new(), Vec::new());
+            let written_msb = encode(&pixels, &msb_params, &mut msb_coded).unwrap();
+            let written_lsb = encode(&pixels, &lsb_params, &mut lsb_coded).unwrap();
+            assert_eq!(written_lsb, written_msb.with_bit_order(BitOrder::LsbFirst));
+            let expected: Vec<u8> = msb_coded.iter().map(|b| b.reverse_bits()).collect();
+            assert_eq!(lsb_coded, expected, "{lsb_params:?}");
+
+            // Pushed in bands of 3 rows.
+            let mut enc = Encoder::new(&lsb_params).unwrap();
+            let mut banded = Vec::new();
+            for band in pixels.chunks(3 * stride) {
+                enc.push(band, &mut banded).unwrap();
+            }
+            assert_eq!(enc.finish(&mut banded).unwrap(), written_lsb);
+            assert_eq!(banded, lsb_coded, "banded {lsb_params:?}");
+
+            // Decoded back cleanly under `written_lsb`.
+            let mut decoded_pixels = Vec::new();
+            let mut faults = Vec::new();
+            let decoded = decode_into_with(
+                &lsb_coded,
+                &written_lsb,
+                &Options::DEFAULT,
+                &mut decoded_pixels,
+                &mut faults,
+            )
+            .unwrap();
+            assert_eq!(faults, [], "{lsb_params:?}");
+            assert!(decoded.is_complete(), "{lsb_params:?}");
+            assert_eq!(decoded.rows as usize, rows, "{lsb_params:?}");
+            assert_eq!(decoded.read, lsb_coded.len(), "{lsb_params:?}");
+            assert_eq!(decoded_pixels, pixels, "{lsb_params:?}");
+        }
     }
 }

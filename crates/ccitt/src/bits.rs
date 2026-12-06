@@ -1,27 +1,43 @@
 //! The bit writer and the bit reader the coders stand on. Coded data is a
-//! string of bits, held in bytes high bit first, as ISO 32000-2 packs
-//! LZW's codes (7.4.4.2) and an image's samples (8.9.3), and a code word is
-//! put or taken whole, its first bit the highest of its value.
+//! string of bits, held in bytes high bit first ([`BitOrder::MsbFirst`]) or
+//! low bit first ([`BitOrder::LsbFirst`], TIFF `FillOrder = 2`), and a code
+//! word is put or taken whole, its first bit the highest of its value.
 //!
 //! Both hold the bits between the data and the codes in a `u64`: the writer
 //! appends four bytes at a time, and the reader loads up to eight at a time
-//! from wherever it is, so neither goes to memory for each code.
+//! from wherever it is, so neither goes to memory for each code. In
+//! [`BitOrder::LsbFirst`] the bit order within each byte is reversed at byte
+//! load and flush boundaries with `reverse_bits`, leaving the MSB-first
+//! internal accumulator and hot loops unchanged.
 
 use alloc::vec::Vec;
 
-/// Puts code words into a caller's `Vec<u8>`, the first bit of the first
-/// code in the high bit of the first byte.
+use crate::params::BitOrder;
+
+/// Puts code words into a caller's `Vec<u8>`, in either [`BitOrder`].
 pub(crate) struct Writer {
     /// The bits not yet appended, left-aligned, zeros below them.
     acc: u64,
     /// How many bits of `acc` are pending: fewer than 32 between calls.
     n: u32,
+    /// Whether each emitted byte is bit-reversed ([`BitOrder::LsbFirst`]).
+    lsb: bool,
 }
 
 impl Writer {
-    /// A writer with nothing pending.
+    /// A writer with nothing pending, high bit first ([`BitOrder::MsbFirst`]).
+    #[cfg(any(test, fuzzing))]
     pub(crate) const fn new() -> Writer {
-        Writer { acc: 0, n: 0 }
+        Writer::with_order(BitOrder::MsbFirst)
+    }
+
+    /// A writer with nothing pending in `bit_order`.
+    pub(crate) const fn with_order(bit_order: BitOrder) -> Writer {
+        Writer {
+            acc: 0,
+            n: 0,
+            lsb: matches!(bit_order, BitOrder::LsbFirst),
+        }
     }
 
     /// Puts the low `len` bits of `bits`, 1 to 32 of them, the highest of
@@ -36,7 +52,13 @@ impl Writer {
         self.acc |= u64::from(bits) << (64 - self.n - len);
         self.n += len;
         if self.n >= 32 {
-            out.extend_from_slice(&((self.acc >> 32) as u32).to_be_bytes());
+            let word = (self.acc >> 32) as u32;
+            let bytes = if self.lsb {
+                reverse_word(word)
+            } else {
+                word.to_be_bytes()
+            };
+            out.extend_from_slice(&bytes);
             self.acc <<= 32;
             self.n -= 32;
         }
@@ -46,7 +68,12 @@ impl Writer {
     /// start of a byte not yet whole, stay.
     pub(crate) fn flush(&mut self, out: &mut Vec<u8>) {
         let whole = self.n / 8;
-        out.extend_from_slice(&self.acc.to_be_bytes()[..whole as usize]);
+        let bytes = if self.lsb {
+            self.acc.reverse_bits().to_le_bytes()
+        } else {
+            self.acc.to_be_bytes()
+        };
+        out.extend_from_slice(&bytes[..whole as usize]);
         self.acc <<= whole * 8;
         self.n -= whole * 8;
     }
@@ -75,11 +102,26 @@ impl Writer {
     }
 }
 
-/// Takes bits from borrowed data, the high bit of the first byte first.
-/// Past the data's end it reads zero bits, as many as are asked for, and
-/// says so ([`past_end`](Reader::past_end)). It never allocates, and no
-/// width from 0 to 32 makes it panic, whatever the data. A copy is a look
-/// ahead: what it takes, the reader it was copied from hasn't.
+/// Reverses bits within each of the four big-endian bytes of `word`, keeping
+/// byte order (`[b0, b1, b2, b3]` -> `[b0.rev, b1.rev, b2.rev, b3.rev]`).
+/// Out of line so the MSB-first `Writer::put` path stays compact.
+#[cold]
+#[inline(never)]
+fn reverse_word(word: u32) -> [u8; 4] {
+    word.reverse_bits().to_le_bytes()
+}
+
+#[cold]
+#[inline(never)]
+fn reverse_u64(bytes: [u8; 8]) -> u64 {
+    u64::from_le_bytes(bytes).reverse_bits()
+}
+
+/// Takes bits from borrowed data, in either [`BitOrder`]. Past the data's end
+/// it reads zero bits, as many as are asked for, and says so
+/// ([`past_end`](Reader::past_end)). It never allocates, and no width from 0
+/// to 32 makes it panic, whatever the data. A copy is a look ahead: what it
+/// takes, the reader it was copied from hasn't.
 #[derive(Clone)]
 pub(crate) struct Reader<'d> {
     data: &'d [u8],
@@ -91,6 +133,8 @@ pub(crate) struct Reader<'d> {
     acc: u64,
     /// How many bits of `acc` are loaded and not taken: 0 to 64.
     n: u32,
+    /// Whether each loaded byte is bit-reversed ([`BitOrder::LsbFirst`]).
+    lsb: bool,
     /// The turns the decoder's loops took over these bits
     /// ([`step`](Reader::step)), so that the tests and the fuzz bodies can
     /// hold its work to the bits it takes.
@@ -99,13 +143,20 @@ pub(crate) struct Reader<'d> {
 }
 
 impl<'d> Reader<'d> {
-    /// A reader at the start of `data`.
+    /// A reader at the start of `data`, high bit first ([`BitOrder::MsbFirst`]).
+    #[cfg(test)]
     pub(crate) const fn new(data: &'d [u8]) -> Reader<'d> {
+        Reader::with_order(data, BitOrder::MsbFirst)
+    }
+
+    /// A reader at the start of `data` in `bit_order`.
+    pub(crate) const fn with_order(data: &'d [u8], bit_order: BitOrder) -> Reader<'d> {
         Reader {
             data,
             pos: 0,
             acc: 0,
             n: 0,
+            lsb: matches!(bit_order, BitOrder::LsbFirst),
             #[cfg(any(test, fuzzing))]
             steps: 0,
         }
@@ -137,7 +188,12 @@ impl<'d> Reader<'d> {
             // The whole word goes in under the bits held; those of it below
             // the whole bytes taken are the bits after them, which the next
             // load puts there again.
-            self.acc |= u64::from_be_bytes(bytes) >> self.n;
+            let loaded = if self.lsb {
+                reverse_u64(bytes)
+            } else {
+                u64::from_be_bytes(bytes)
+            };
+            self.acc |= loaded >> self.n;
             let taken = (63 - self.n) / 8;
             self.pos += taken as usize;
             self.n += taken * 8;
@@ -152,7 +208,10 @@ impl<'d> Reader<'d> {
     #[inline(never)]
     fn refill_tail(&mut self) {
         while self.n <= 56 {
-            let byte = self.data.get(self.pos).copied().unwrap_or(0);
+            let mut byte = self.data.get(self.pos).copied().unwrap_or(0);
+            if self.lsb {
+                byte = byte.reverse_bits();
+            }
             self.acc |= u64::from(byte) << (56 - self.n);
             self.n += 8;
             self.pos += 1;
@@ -661,6 +720,103 @@ mod tests {
             assert!(reader.skip_to_byte(), "{lead}");
             assert_eq!(reader.bits_read(), out.len() as u64 * 8, "{lead}");
             assert!(!reader.past_end());
+        }
+    }
+
+    /// `BitOrder::LsbFirst` writer output is the exact bytewise bit-reversal
+    /// of `BitOrder::MsbFirst`, across word flushes, explicit byte flushes,
+    /// pads, and every bit lead; and `BitOrder::LsbFirst` reader reads every
+    /// code back identically, including seeks, skips, ones, zeros, and tail
+    /// reads past the end.
+    #[test]
+    fn lsb_first_matches_bytewise_bit_reversal_in_writer_and_reader() {
+        let mut seed = 0x3b8f_42c1_9e0d_7a53;
+        let draws = noise(&mut seed, 2_000);
+        let codes: Vec<(u32, u32)> = draws
+            .chunks(4)
+            .map(|c| {
+                let len = u32::from(c[0]) % 32 + 1;
+                let bits = u32::from_be_bytes([c[0], c[1], c[2], c[3]]) >> (32 - len);
+                (bits, len)
+            })
+            .collect();
+        for lead in 0..8 {
+            let mut msb_w = Writer::with_order(BitOrder::MsbFirst);
+            let mut lsb_w = Writer::with_order(BitOrder::LsbFirst);
+            let (mut msb_out, mut lsb_out) = (Vec::new(), Vec::new());
+            if lead > 0 {
+                msb_w.put((1 << lead) - 1, lead, &mut msb_out);
+                lsb_w.put((1 << lead) - 1, lead, &mut lsb_out);
+            }
+            for (i, &(bits, len)) in codes.iter().enumerate() {
+                msb_w.put(bits, len, &mut msb_out);
+                lsb_w.put(bits, len, &mut lsb_out);
+                if i % 17 == 5 {
+                    msb_w.flush(&mut msb_out);
+                    lsb_w.flush(&mut lsb_out);
+                    assert_eq!(lsb_out.len(), msb_out.len(), "{lead} {i}");
+                }
+                if i % 29 == 11 {
+                    msb_w.pad(&mut msb_out);
+                    lsb_w.pad(&mut lsb_out);
+                }
+            }
+            msb_w.pad(&mut msb_out);
+            lsb_w.pad(&mut lsb_out);
+            let expected: Vec<u8> = msb_out.iter().map(|b| b.reverse_bits()).collect();
+            assert_eq!(lsb_out, expected, "writer lead {lead}");
+
+            // Read back through LsbFirst reader and verify every code.
+            let mut reader = Reader::with_order(&lsb_out, BitOrder::LsbFirst);
+            assert_eq!(reader.peek(lead), (1 << lead) - 1);
+            reader.consume(lead);
+            for (i, &(bits, len)) in codes.iter().enumerate() {
+                assert_eq!(reader.peek(len), bits, "reader {lead} {i}");
+                reader.consume(len);
+                if i % 29 == 11 {
+                    assert!(reader.skip_to_byte(), "pad {lead} {i}");
+                }
+            }
+            assert!(reader.skip_to_byte(), "end {lead}");
+            assert_eq!(reader.bits_read(), lsb_out.len() as u64 * 8, "{lead}");
+            assert!(!reader.past_end());
+        }
+
+        // Reader parity across lengths 0..=16, every width, ones, skip_zeros,
+        // skip_to_byte, and seek to every bit including past-end.
+        for len in 0..=16 {
+            let msb_data = noise(&mut seed, len);
+            let lsb_data: Vec<u8> = msb_data.iter().map(|b| b.reverse_bits()).collect();
+            let end = len as u64 * 8;
+            for width in 1..=32 {
+                let mut msb_r = Reader::with_order(&msb_data, BitOrder::MsbFirst);
+                let mut lsb_r = Reader::with_order(&lsb_data, BitOrder::LsbFirst);
+                while msb_r.bits_read() <= end + 32 {
+                    assert_eq!(lsb_r.peek(width), msb_r.peek(width), "{len} {width}");
+                    assert_eq!(lsb_r.ones(), msb_r.ones(), "ones {len} {width}");
+                    msb_r.consume(width);
+                    lsb_r.consume(width);
+                    assert_eq!(lsb_r.bits_read(), msb_r.bits_read());
+                    assert_eq!(lsb_r.past_end(), msb_r.past_end());
+                }
+            }
+            for at in 0..=end + 9 {
+                let mut msb_r = Reader::with_order(&msb_data, BitOrder::MsbFirst);
+                let mut lsb_r = Reader::with_order(&lsb_data, BitOrder::LsbFirst);
+                msb_r.seek(at);
+                lsb_r.seek(at);
+                assert_eq!(lsb_r.peek(32), msb_r.peek(32), "seek {len} {at}");
+                assert_eq!(lsb_r.skip_zeros(), msb_r.skip_zeros(), "zeros {len} {at}");
+                assert_eq!(lsb_r.bits_read(), msb_r.bits_read());
+                msb_r.seek(at);
+                lsb_r.seek(at);
+                assert_eq!(
+                    lsb_r.skip_to_byte(),
+                    msb_r.skip_to_byte(),
+                    "skip {len} {at}"
+                );
+                assert_eq!(lsb_r.bits_read(), msb_r.bits_read());
+            }
         }
     }
 }

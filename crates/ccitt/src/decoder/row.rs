@@ -76,6 +76,74 @@ pub(super) fn two_dimensional<S: Sink + ?Sized>(
     row: u32,
     sink: &mut S,
 ) -> Result<(), Stop> {
+    let mut ignored = None;
+    two_dimensional_inner::<false, S>(
+        reader,
+        reference,
+        coding,
+        columns,
+        most,
+        row,
+        sink,
+        &mut ignored,
+    )
+}
+
+/// Like [`two_dimensional`], and on replaceable `Err(Stop::Fault)` faults
+/// (where an EOL can follow in the stream; `Truncated` after valid codes never
+/// recovers) records in `open_black` the pixel position of any open black run
+/// in `coding` (`Some(at)` with `at < columns`) so [`close_partial`] can close
+/// the partially decoded row.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn two_dimensional_partial<S: Sink + ?Sized>(
+    reader: &mut Reader<'_>,
+    reference: &Line,
+    coding: &mut Line,
+    columns: u32,
+    most: usize,
+    row: u32,
+    sink: &mut S,
+    open_black: &mut Option<u32>,
+) -> Result<(), Stop> {
+    two_dimensional_inner::<true, S>(
+        reader, reference, coding, columns, most, row, sink, open_black,
+    )
+}
+
+/// Closes an unclosed `coding` line left by a mid-row fault so that the
+/// decoded prefix stands and the remainder of the row paints white, preserving
+/// `Line`'s strictly ascending invariant and working cap `most`.
+#[cold]
+#[inline(never)]
+pub(super) fn close_partial(coding: &mut Line, open_black: Option<u32>, columns: u32, most: usize) {
+    if let Some(at) = open_black {
+        debug_assert!(at < columns, "open black run at {at} >= {columns}");
+        if coding.last() == Some(at) {
+            coding.pop();
+        } else if !coding.push(at, most) {
+            // `Pass` advanced `a0` past `last` while `coding` was already at
+            // `most`: drop the unclosed black run so the remainder stays white
+            // without exceeding the working cap.
+            coding.pop();
+        }
+    }
+    coding.close(columns);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn two_dimensional_inner<const TRACK_PARTIAL: bool, S: Sink + ?Sized>(
+    reader: &mut Reader<'_>,
+    reference: &Line,
+    coding: &mut Line,
+    columns: u32,
+    most: usize,
+    row: u32,
+    sink: &mut S,
+    open_black: &mut Option<u32>,
+) -> Result<(), Stop> {
+    if TRACK_PARTIAL {
+        *open_black = None;
+    }
     let b = reference.with_sentinels();
     let above = reference.len();
     debug_assert_eq!(b[above], columns, "a row above of another width");
@@ -115,13 +183,24 @@ pub(super) fn two_dimensional<S: Sink + ?Sized>(
                         break;
                     } else {
                         if a1 > i64::from(columns) {
+                            if TRACK_PARTIAL && black {
+                                *open_black = Some(a0);
+                            }
                             return Err(ends(reader, FaultKind::Overrun, row, back));
                         }
                         if a1 < i64::from(a0) {
+                            if TRACK_PARTIAL && black {
+                                *open_black = Some(a0);
+                            }
                             return Err(ends(reader, FaultKind::Backwards, row, back));
                         }
-                        if !at_start(a0, coding) {
-                            said(reader, sink, FaultKind::ZeroRun, row, back)?;
+                        if !at_start(a0, coding)
+                            && let Err(stop) = said(reader, sink, FaultKind::ZeroRun, row, back)
+                        {
+                            if TRACK_PARTIAL && black {
+                                *open_black = Some(a0);
+                            }
+                            return Err(stop);
                         }
                         if !on_a0(coding, a0, most) {
                             return Err(full(reader, row));
@@ -145,7 +224,12 @@ pub(super) fn two_dimensional<S: Sink + ?Sized>(
                     reader.consume(len.into());
                     let b2 = b[bi + 1];
                     if b2 >= columns {
-                        said(reader, sink, FaultKind::Pass, row, len.into())?;
+                        if let Err(stop) = said(reader, sink, FaultKind::Pass, row, len.into()) {
+                            if TRACK_PARTIAL && black {
+                                *open_black = Some(a0);
+                            }
+                            return Err(stop);
+                        }
                         break;
                     }
                     a0 = b2;
@@ -157,10 +241,25 @@ pub(super) fn two_dimensional<S: Sink + ?Sized>(
                 } => {
                     reader.consume(len.into());
                     let start = at_start(a0, coding);
-                    let a1 = a0 + run(reader, !black, columns - a0, row)?;
+                    let first_run = match run(reader, !black, columns - a0, row) {
+                        Ok(len) => len,
+                        Err(stop) => {
+                            if TRACK_PARTIAL && black {
+                                *open_black = Some(a0);
+                            }
+                            return Err(stop);
+                        }
+                    };
+                    let a1 = a0 + first_run;
                     if a1 == a0 {
-                        if !start {
-                            said(reader, sink, FaultKind::ZeroRun, row, zero(!black))?;
+                        if !start
+                            && let Err(stop) =
+                                said(reader, sink, FaultKind::ZeroRun, row, zero(!black))
+                        {
+                            if TRACK_PARTIAL && black {
+                                *open_black = Some(a0);
+                            }
+                            return Err(stop);
                         }
                         if !on_a0(coding, a1, most) {
                             return Err(full(reader, row));
@@ -168,12 +267,27 @@ pub(super) fn two_dimensional<S: Sink + ?Sized>(
                     } else if a1 < columns && !coding.push(a1, most) {
                         return Err(full(reader, row));
                     }
-                    let a2 = a1 + run(reader, black, columns - a1, row)?;
+                    let second_run = match run(reader, black, columns - a1, row) {
+                        Ok(len) => len,
+                        Err(stop) => {
+                            if TRACK_PARTIAL && !black && a1 < columns {
+                                *open_black = Some(a1);
+                            }
+                            return Err(stop);
+                        }
+                    };
+                    let a2 = a1 + second_run;
                     if a2 == columns {
                         break;
                     }
                     if a2 == a1 {
-                        said(reader, sink, FaultKind::ZeroRun, row, zero(black))?;
+                        if let Err(stop) = said(reader, sink, FaultKind::ZeroRun, row, zero(black))
+                        {
+                            if TRACK_PARTIAL && !black {
+                                *open_black = Some(a1);
+                            }
+                            return Err(stop);
+                        }
                         if !on_a0(coding, a2, most) {
                             return Err(full(reader, row));
                         }
@@ -190,8 +304,18 @@ pub(super) fn two_dimensional<S: Sink + ?Sized>(
                         }
                     }
                 }
-                ModeCode::Extension => return Err(extension_for_mode(reader, row)),
-                ModeCode::Zeros => return Err(zeros_for_mode(reader, row)),
+                ModeCode::Extension => {
+                    if TRACK_PARTIAL && black {
+                        *open_black = Some(a0);
+                    }
+                    return Err(extension_for_mode(reader, row));
+                }
+                ModeCode::Zeros => {
+                    if TRACK_PARTIAL && black {
+                        *open_black = Some(a0);
+                    }
+                    return Err(zeros_for_mode(reader, row));
+                }
             }
         }
         debug_assert!(reader.bits_read() > before, "a turn that took no bit");

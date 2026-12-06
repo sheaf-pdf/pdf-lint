@@ -49,7 +49,7 @@
 //! assert_eq!((written.k, written.end_of_line, written.encoded_byte_align), (0, false, true));
 //! ```
 
-use crate::{Align, Coding, Params, Polarity, Refused};
+use crate::{Align, BitOrder, Coding, Params, Polarity, Refused};
 
 /// The most columns and the most rows PDFium's fax decoder takes, as of
 /// chromium/8152. [`DecodeParms::pdfium_params`] and
@@ -191,6 +191,7 @@ impl DecodeParms {
                 Align::Unaligned
             },
             end_of_block: self.end_of_block,
+            bit_order: BitOrder::MsbFirst,
         }
     }
 
@@ -198,15 +199,17 @@ impl DecodeParms {
     /// 0, and `/DamagedRowsBeforeError` 0, as what a reader tolerates isn't
     /// of the data.
     ///
-    /// [`DecodeParms::to_params`] gives `params` back except in four cases:
+    /// [`DecodeParms::to_params`] gives `params` back except in five cases:
     /// rows stated as `Some(0)`, which come back not known, as `/Rows` 0 says
     /// that; a [`Coding::Group3Mixed`] `k` of 0, which comes back as 1, as
     /// `/K` is above 0 to name that coding ([`coding_k`]); a `k` past
     /// 2,147,483,647, which comes back as that, as `/K` is kept within a
-    /// signed 32-bit integer and a decoder never reads the cadence; and
+    /// signed 32-bit integer and a decoder never reads the cadence;
     /// [`Align::EndOfLine`], which is `/EncodedByteAlign false` and comes back
     /// as [`Align::Unaligned`], as fill needs no flag and a decoder reads the
-    /// two alike.
+    /// two alike; and [`BitOrder::LsbFirst`], which comes back as
+    /// [`BitOrder::MsbFirst`], as PDF `/CCITTFaxDecode` has no bit-order key
+    /// and is always MSB-first.
     #[must_use]
     pub const fn from_params(params: &Params) -> DecodeParms {
         DecodeParms {
@@ -361,6 +364,7 @@ impl DecodeParms {
                 Align::Unaligned
             },
             end_of_block: self.end_of_block,
+            bit_order: BitOrder::MsbFirst,
         })
     }
 }
@@ -424,7 +428,7 @@ const fn within_u32(value: i64) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::{DecodeParms, coding_from_k, coding_k};
-    use crate::{Align, Coding, Params, Polarity};
+    use crate::{Align, BitOrder, Coding, Params, Polarity};
 
     /// Every coding, a `k` of each kind among them.
     const CODINGS: [Coding; 5] = [
@@ -560,7 +564,7 @@ mod tests {
 
     /// The way back says each field as Table 11's key, rows not known as
     /// `/Rows` 0 and no damaged row tolerated, and comes back as it was
-    /// but for its named cases: the three here, and fill that ends each
+    /// but for its named cases: the four here, and fill that ends each
     /// code on a byte, which has a test of its own.
     #[test]
     fn params_come_back_from_their_decode_parms() {
@@ -577,6 +581,7 @@ mod tests {
                             end_of_line: flags & 2 != 0,
                             align: [Align::Unaligned, Align::RowStart][flags >> 2 & 1],
                             end_of_block: flags & 8 != 0,
+                            bit_order: BitOrder::MsbFirst,
                         };
                         let parms = DecodeParms::from_params(&params);
                         assert_eq!(parms, DecodeParms::from(params));
@@ -600,7 +605,7 @@ mod tests {
             }
         }
         assert_eq!(seen, 5 * 4 * 4 * 16);
-        // The three that don't come back as they were.
+        // The four that don't come back as they were (plus Align::EndOfLine below).
         let stated_none = Params::group4(8, Polarity::WhiteIs1).with_rows(0);
         assert_eq!(DecodeParms::from_params(&stated_none).rows, 0);
         assert_eq!(
@@ -615,6 +620,9 @@ mod tests {
         assert_eq!(DecodeParms::from_params(&first_alone).k, 2_147_483_647);
         let back = Params::from(DecodeParms::from_params(&first_alone));
         assert_eq!(back.coding, Coding::Group3Mixed { k: MOST_K });
+        let lsb = Params::group4(8, Polarity::WhiteIs1).with_bit_order(BitOrder::LsbFirst);
+        let back = Params::from(DecodeParms::from_params(&lsb));
+        assert_eq!(back.bit_order, BitOrder::MsbFirst);
     }
 
     /// The `/K` said of a cadence is the cadence up to 2,147,483,647, the

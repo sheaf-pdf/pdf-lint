@@ -19,7 +19,7 @@ use crate::decoder::damage;
 use crate::encoder;
 use crate::encoder::group3::one_dimensional;
 use crate::line::{self, Line};
-use crate::params::{Align, Coding, Params, Polarity};
+use crate::params::{Align, BitOrder, Coding, Params, Polarity};
 use crate::pdf::{DecodeParms, PDFIUM_MAX_DIMENSION};
 use crate::reference;
 use crate::slow;
@@ -28,8 +28,9 @@ use crate::tables::{
     VERTICAL, WHITE_ENCODE,
 };
 use crate::{
-    Decoded, Decoder, Encoder, End, Error, Fault, FaultKind, Limits, Options, Reading, Refused,
-    Sink, Unencodable, decode, decode_into, decode_into_with, encode, scan, scan_with,
+    DamagedRowPolicy, DamagedRowScope, Decoded, Decoder, Encoder, End, Error, Fault, FaultKind,
+    Limits, Options, Reading, Refused, Replacement, Sink, Unencodable, decode, decode_into,
+    decode_into_with, encode, scan, scan_with,
 };
 
 /// Each row an outside decoder reads, as its changing elements (where a
@@ -252,6 +253,23 @@ pub fn encoder(data: &[u8], decode: impl Fn(&[u8], &Params) -> Outside) {
     let mut out = Vec::new();
     encode(&complement, &params.with_polarity(other), &mut out).expect("the same rows");
     assert_eq!(out, want, "{what}: the complement under {other:?}");
+
+    // LSB-first (`FillOrder = 2`): exact bytewise bit-reversal of MSB-first,
+    // and decodes back cleanly.
+    let mut lsb_coded = Vec::new();
+    let lsb_written = encode(
+        &packed,
+        &params.with_bit_order(BitOrder::LsbFirst),
+        &mut lsb_coded,
+    )
+    .expect("LSB-first");
+    assert_eq!(lsb_written, written.with_bit_order(BitOrder::LsbFirst));
+    let expected_lsb: Vec<u8> = want.iter().map(|b| b.reverse_bits()).collect();
+    assert_eq!(lsb_coded, expected_lsb, "{what}: LSB-first bytes");
+    let mut lsb_rows = Vec::new();
+    let lsb_dec = decode_into(&lsb_coded, &lsb_written, &Options::DEFAULT, &mut lsb_rows).unwrap();
+    assert!(lsb_dec.is_complete(), "{what}: LSB-first decode");
+    assert_eq!(lsb_rows, cleared, "{what}: LSB-first decoded rows");
 }
 
 /// A push the encoder must refuse.
@@ -691,6 +709,23 @@ pub fn encoder_group3(data: &[u8], decode: impl Fn(&[u8], &Params) -> Outside) -
     let mut out = Vec::new();
     encode(&complement, &params.with_polarity(other), &mut out).expect("the same rows");
     assert_eq!(out, want, "{what}: the complement under {other:?}");
+
+    // LSB-first (`FillOrder = 2`): exact bytewise bit-reversal of MSB-first,
+    // and decodes back cleanly.
+    let mut lsb_coded = Vec::new();
+    let lsb_written = encode(
+        &packed,
+        &params.with_bit_order(BitOrder::LsbFirst),
+        &mut lsb_coded,
+    )
+    .expect("LSB-first");
+    assert_eq!(lsb_written, written.with_bit_order(BitOrder::LsbFirst));
+    let expected_lsb: Vec<u8> = want.iter().map(|b| b.reverse_bits()).collect();
+    assert_eq!(lsb_coded, expected_lsb, "{what}: LSB-first bytes");
+    let mut lsb_rows = Vec::new();
+    let lsb_dec = decode_into(&lsb_coded, &lsb_written, &Options::DEFAULT, &mut lsb_rows).unwrap();
+    assert!(lsb_dec.is_complete(), "{what}: LSB-first decode");
+    assert_eq!(lsb_rows, cleared, "{what}: LSB-first decoded rows");
     held
 }
 
@@ -827,22 +862,29 @@ pub(crate) fn bits_at(data: &[u8], at: u64, len: u32) -> u32 {
 pub fn code_words(data: &[u8]) {
     let words = words(data);
     let mut writer = Writer::new();
+    let mut lsb_writer = Writer::with_order(BitOrder::LsbFirst);
     let mut out = Vec::new();
+    let mut lsb_out = Vec::new();
     let mut reference = Bits::default();
     for &word in &words {
         match word {
             Word::Flush => {
                 writer.flush(&mut out);
+                lsb_writer.flush(&mut lsb_out);
                 assert_eq!(out.len(), reference.0.len() / 8, "a flush's whole bytes");
+                assert_eq!(lsb_out.len(), out.len(), "LSB flush length");
             }
             Word::Pad => {
                 writer.pad(&mut out);
+                lsb_writer.pad(&mut lsb_out);
                 reference.pad();
                 assert_eq!(out.len() * 8, reference.0.len(), "a pad leaves none held");
+                assert_eq!(lsb_out.len(), out.len(), "LSB pad length");
             }
             word => {
                 let (bits, len) = bits_of(word).expect("a word of bits");
                 writer.put(bits, len, &mut out);
+                lsb_writer.put(bits, len, &mut lsb_out);
                 reference.put(bits, len);
             }
         }
@@ -852,67 +894,93 @@ pub fn code_words(data: &[u8]) {
     }
     let written = reference.0.len() as u64;
     writer.pad(&mut out);
+    lsb_writer.pad(&mut lsb_out);
     reference.pad();
     assert_eq!(out, reference.bytes(), "the bytes written");
+    let expected_lsb: Vec<u8> = out.iter().map(|b| b.reverse_bits()).collect();
+    assert_eq!(lsb_out, expected_lsb, "the LSB bytes written");
 
-    let mut reader = Reader::new(&out);
-    let mut at = 0u64;
-    for &word in &words {
-        let len = bits_of(word).map_or(0, |(_, len)| len);
-        let code_len = len as u8;
-        match word {
-            Word::Run { white, run } => {
-                let lookup = if white {
-                    tables::white_run
-                } else {
-                    tables::black_run
-                };
-                let code = match run {
-                    0..64 => RunCode::Terminating { run, len: code_len },
-                    _ => RunCode::MakeUp { run, len: code_len },
-                };
-                assert_eq!(lookup(reader.peek(RUN_BITS)), code, "at bit {at}");
-            }
-            Word::Mode(mode) => {
-                let code = ModeCode::Mode {
-                    mode,
-                    len: code_len,
-                };
-                assert_eq!(tables::mode(reader.peek(MODE_BITS)), code, "at bit {at}");
-            }
-            Word::EndOfLine => assert_eq!(reader.peek(len), 1, "end of line at bit {at}"),
-            Word::Extension {
-                one_dimensional,
-                which,
-            } => {
-                let window = reader.peek(MODE_BITS);
-                let mode = if one_dimensional {
-                    ModeCode::Zeros
-                } else {
-                    ModeCode::Extension
-                };
-                assert_eq!(tables::mode(window), mode, "an extension at bit {at}");
-                if one_dimensional {
-                    let window = reader.peek(RUN_BITS);
-                    for run in [tables::white_run, tables::black_run] {
-                        assert_eq!(run(window), RunCode::Zeros, "an extension at bit {at}");
-                    }
+    for (order, bytes) in [
+        (BitOrder::MsbFirst, out.as_slice()),
+        (BitOrder::LsbFirst, lsb_out.as_slice()),
+    ] {
+        let mut reader = Reader::with_order(bytes, order);
+        let mut at = 0u64;
+        for &word in &words {
+            let len = bits_of(word).map_or(0, |(_, len)| len);
+            let code_len = len as u8;
+            match word {
+                Word::Run { white, run } => {
+                    let lookup = if white {
+                        tables::white_run
+                    } else {
+                        tables::black_run
+                    };
+                    let code = match run {
+                        0..64 => RunCode::Terminating { run, len: code_len },
+                        _ => RunCode::MakeUp { run, len: code_len },
+                    };
+                    assert_eq!(lookup(reader.peek(RUN_BITS)), code, "{order:?} at bit {at}");
                 }
-                assert_eq!(reader.peek(len) & 7, u32::from(which), "at bit {at}");
+                Word::Mode(mode) => {
+                    let code = ModeCode::Mode {
+                        mode,
+                        len: code_len,
+                    };
+                    assert_eq!(
+                        tables::mode(reader.peek(MODE_BITS)),
+                        code,
+                        "{order:?} at bit {at}"
+                    );
+                }
+                Word::EndOfLine => {
+                    assert_eq!(reader.peek(len), 1, "{order:?} end of line at bit {at}")
+                }
+                Word::Extension {
+                    one_dimensional,
+                    which,
+                } => {
+                    let window = reader.peek(MODE_BITS);
+                    let mode = if one_dimensional {
+                        ModeCode::Zeros
+                    } else {
+                        ModeCode::Extension
+                    };
+                    assert_eq!(
+                        tables::mode(window),
+                        mode,
+                        "{order:?} an extension at bit {at}"
+                    );
+                    if one_dimensional {
+                        let window = reader.peek(RUN_BITS);
+                        for run in [tables::white_run, tables::black_run] {
+                            assert_eq!(
+                                run(window),
+                                RunCode::Zeros,
+                                "{order:?} an extension at bit {at}"
+                            );
+                        }
+                    }
+                    assert_eq!(
+                        reader.peek(len) & 7,
+                        u32::from(which),
+                        "{order:?} at bit {at}"
+                    );
+                }
+                Word::Zeros(_) => assert_eq!(reader.peek(len), 0, "{order:?} fill at bit {at}"),
+                Word::Pad => {
+                    assert!(reader.skip_to_byte(), "{order:?} a pad's zeros at bit {at}");
+                    at = at.next_multiple_of(8);
+                }
+                Word::Flush => {}
             }
-            Word::Zeros(_) => assert_eq!(reader.peek(len), 0, "fill at bit {at}"),
-            Word::Pad => {
-                assert!(reader.skip_to_byte(), "a pad's zeros at bit {at}");
-                at = at.next_multiple_of(8);
-            }
-            Word::Flush => {}
+            reader.consume(len);
+            at += u64::from(len);
+            assert_eq!(reader.bits_read(), at, "{order:?} the position");
         }
-        reader.consume(len);
-        at += u64::from(len);
-        assert_eq!(reader.bits_read(), at, "the position");
+        assert_eq!(at, written, "{order:?} the bits written");
+        assert!(!reader.past_end(), "{order:?} a bit past the end taken");
     }
-    assert_eq!(at, written, "the bits written");
-    assert!(!reader.past_end(), "a bit past the end taken");
 }
 
 /// Reads any bytes by widths the bytes choose and holds each read to the
@@ -929,45 +997,59 @@ pub fn reader(data: &[u8]) {
         [] => (data, data),
     };
     let end = input.len() as u64 * 8;
-    let mut reader = Reader::new(input);
-    let mut at = 0;
-    for &read in reads {
-        let len = u32::from(read >> 2) % 33;
-        match read % 4 {
-            0 => peeked(&mut reader, input, at, len),
-            1 => {
-                reader.consume(len);
-                at += u64::from(len);
+    let lsb_input: Vec<u8> = input.iter().map(|b| b.reverse_bits()).collect();
+    for (order, bytes) in [
+        (BitOrder::MsbFirst, input),
+        (BitOrder::LsbFirst, lsb_input.as_slice()),
+    ] {
+        let mut reader = Reader::with_order(bytes, order);
+        let mut at = 0;
+        for &read in reads {
+            let len = u32::from(read >> 2) % 33;
+            match read % 4 {
+                0 => peeked(&mut reader, input, at, len),
+                1 => {
+                    reader.consume(len);
+                    at += u64::from(len);
+                }
+                2 => {
+                    peeked(&mut reader, input, at, len);
+                    reader.consume(len);
+                    at += u64::from(len);
+                }
+                _ => {
+                    let skip = (8 - at % 8) % 8;
+                    let zeros = bits_at(input, at, skip as u32) == 0;
+                    assert_eq!(reader.skip_to_byte(), zeros, "{order:?} a skip at {at}");
+                    at += skip;
+                }
             }
-            2 => {
-                peeked(&mut reader, input, at, len);
-                reader.consume(len);
-                at += u64::from(len);
-            }
-            _ => {
-                let skip = (8 - at % 8) % 8;
-                let zeros = bits_at(input, at, skip as u32) == 0;
-                assert_eq!(reader.skip_to_byte(), zeros, "a skip at {at}");
-                at += skip;
-            }
+            assert_eq!(reader.bits_read(), at, "{order:?} the position");
+            assert_eq!(
+                reader.past_end(),
+                at > end,
+                "{order:?} past the end at {at}"
+            );
         }
-        assert_eq!(reader.bits_read(), at, "the position");
-        assert_eq!(reader.past_end(), at > end, "past the end at {at}");
-    }
-    // On past the end, by the reads' widths, 1 to 32.
-    let widths: Vec<u32> = reads
-        .iter()
-        .map(|read| u32::from(read >> 2) % 32 + 1)
-        .collect();
-    for &len in widths.iter().chain(&[13]).cycle() {
-        if at > end + 64 {
-            break;
+        // On past the end, by the reads' widths, 1 to 32.
+        let widths: Vec<u32> = reads
+            .iter()
+            .map(|read| u32::from(read >> 2) % 32 + 1)
+            .collect();
+        for &len in widths.iter().chain(&[13]).cycle() {
+            if at > end + 64 {
+                break;
+            }
+            peeked(&mut reader, input, at, len);
+            reader.consume(len);
+            at += u64::from(len);
+            assert_eq!(reader.bits_read(), at, "{order:?} the position");
+            assert_eq!(
+                reader.past_end(),
+                at > end,
+                "{order:?} past the end at {at}"
+            );
         }
-        peeked(&mut reader, input, at, len);
-        reader.consume(len);
-        at += u64::from(len);
-        assert_eq!(reader.bits_read(), at, "the position");
-        assert_eq!(reader.past_end(), at > end, "past the end at {at}");
     }
 }
 
@@ -1113,6 +1195,7 @@ pub(crate) fn every_call(data: &[u8], params: &Params, options: &Options) -> Rea
     let mut index = 0;
     let mut buffer = vec![0; (params.stride() as u64).min(options.limits.output) as usize];
     let mut replacements = Vec::new();
+    let (mut run, mut max_run) = (0u32, 0u32);
     while let Some(row) = decoder.next_row() {
         assert_eq!(row.index(), index, "{what}");
         assert_eq!(row.stride(), params.stride(), "{what}");
@@ -1123,9 +1206,17 @@ pub(crate) fn every_call(data: &[u8], params: &Params, options: &Options) -> Rea
         row.append_to(&mut appended);
         if row.is_replacement() {
             replacements.push(index);
+            run += 1;
+            max_run = max_run.max(run);
+        } else {
+            run = 0;
         }
         index += 1;
     }
+    assert_eq!(
+        max_run, decoded.max_consecutive_replaced,
+        "{what}: max consecutive replaced"
+    );
     assert!(decoder.next_row().is_none(), "{what}: a row after the end");
     assert_eq!(decoder.rows(), decoded.rows, "{what}");
     assert_eq!(
@@ -1227,8 +1318,30 @@ fn held(data: &[u8], params: &Params, decoded: &Decoded, faults: &[Fault], what:
         assert!(fault.row <= decoded.rows, "{what}: {fault}");
         assert!(fault.bit <= data_bits, "{what}: {fault}");
     }
-    let replaced = faults.iter().filter(|f| f.kind == FaultKind::Replaced);
-    assert_eq!(replaced.count(), decoded.replaced as usize, "{what}");
+    let replaced_rows: Vec<u32> = faults
+        .iter()
+        .filter(|f| f.kind == FaultKind::Replaced)
+        .map(|f| f.row)
+        .collect();
+    assert_eq!(replaced_rows.len(), decoded.replaced as usize, "{what}");
+    let (mut cur_run, mut max_run, mut prev_row) = (0u32, 0u32, None::<u32>);
+    for &row in &replaced_rows {
+        cur_run = if prev_row.is_some_and(|p| p + 1 == row) {
+            cur_run + 1
+        } else {
+            1
+        };
+        max_run = max_run.max(cur_run);
+        prev_row = Some(row);
+    }
+    assert_eq!(
+        decoded.max_consecutive_replaced, max_run,
+        "{what}: max_consecutive_replaced"
+    );
+    assert!(
+        decoded.max_consecutive_replaced <= decoded.replaced,
+        "{what}: max_consecutive_replaced > replaced"
+    );
     // Damage not followed by its row's replacement: the end's, and none
     // else.
     let ending: Vec<&Fault> = (faults.iter().enumerate())
@@ -1309,6 +1422,18 @@ pub(crate) fn promises(data: &[u8], params: &Params, options: &Options, after: &
         }
     }
 
+    // The other bit order (`BitOrder::LsbFirst` vs `BitOrder::MsbFirst`) on
+    // bytewise bit-reversed data gives the exact same decode, faults, and pixels.
+    let reversed: Vec<u8> = data.iter().map(|b| b.reverse_bits()).collect();
+    let other_order = match params.bit_order {
+        BitOrder::MsbFirst => BitOrder::LsbFirst,
+        BitOrder::LsbFirst => BitOrder::MsbFirst,
+    };
+    let swapped = once(&reversed, &params.with_bit_order(other_order), options);
+    assert_eq!(swapped.decoded, got.decoded, "{what}: other bit order");
+    assert_eq!(swapped.faults, got.faults, "{what}: other bit order");
+    assert_eq!(swapped.pixels, got.pixels, "{what}: other bit order");
+
     // The rows before a fault that ended decoding. Under the damaged-row
     // rule a row replaced as a line longer than a row stands as decoded
     // where it's the last row stated, after which nothing is looked at;
@@ -1377,7 +1502,15 @@ pub(crate) fn promises(data: &[u8], params: &Params, options: &Options, after: &
                 let (was, now) = (got.decoded, on.decoded);
                 let moved = now.read.checked_sub(was.read);
                 assert!(moved.is_some_and(|moved| moved <= most), "{what}: {now:?}");
-                let rest = |d: Decoded| (d.rows, d.end, d.is_complete(), d.replaced);
+                let rest = |d: Decoded| {
+                    (
+                        d.rows,
+                        d.end,
+                        d.is_complete(),
+                        d.replaced,
+                        d.max_consecutive_replaced,
+                    )
+                };
                 assert_eq!(rest(now), rest(was), "{what}: bytes after its end");
                 assert_eq!(on.faults, got.faults, "{what}: bytes after its end");
             } else if unmoved {
@@ -2672,6 +2805,23 @@ pub fn group3(data: &[u8]) -> HeldGroup3 {
         assert!(got.pixels == *page, "{what}: the rows");
     }
 
+    // Strict TIFF Compression 2 framing (`Reading::Tiff` on `Coding::Group3`,
+    // `!end_of_line`, `Align::RowStart`): never emits `Fill` and never
+    // consumes an RTC (`End::EndOfBlock`).
+    if params.coding == Coding::Group3 && !params.end_of_line && params.align == Align::RowStart {
+        let tiff_opts = Options::new(limits).with_reading(Reading::Tiff);
+        let tiff = promises(&data, &params, &tiff_opts, &after);
+        assert!(
+            !tiff.faults.iter().any(|f| f.kind == FaultKind::Fill),
+            "{params:?}: Reading::Tiff emitted Fill in Compression 2"
+        );
+        assert_ne!(
+            tiff.decoded.end,
+            End::EndOfBlock,
+            "{params:?}: Reading::Tiff recognized RTC in Compression 2"
+        );
+    }
+
     // The damaged-row rule.
     let what = format!("{params:?} {data:02x?}, {damaged_rows} tolerated");
     let options = Options::new(limits).with_damaged_rows(damaged_rows);
@@ -2683,6 +2833,33 @@ pub fn group3(data: &[u8]) -> HeldGroup3 {
                 Options::new(limits.with_output(u64::MAX)).with_damaged_rows(damaged_rows);
             scanned(&data, &params, &unpainted);
         }
+        // Also exercise `DamagedRowPolicy` (all 4 `Replacement` variants and
+        // both `DamagedRowScope` modes, under `Reading::Strict` and
+        // `Reading::Tiff`).
+        let pick = data.iter().fold(0u8, |acc, &b| acc.wrapping_add(b));
+        let replacement = [
+            Replacement::PreviousIfSoundElseWhite,
+            Replacement::RepeatPrevious,
+            Replacement::White,
+            Replacement::KeepPartial,
+        ][usize::from(pick % 4)];
+        let scope = if pick & 4 != 0 {
+            DamagedRowScope::Consecutive
+        } else {
+            DamagedRowScope::Total
+        };
+        let reading = if pick & 8 != 0 {
+            Reading::Tiff
+        } else {
+            Reading::Strict
+        };
+        let policy = DamagedRowPolicy::new(replacement, scope);
+        let alt_opts = Options::new(limits)
+            .with_reading(reading)
+            .with_damaged_rows(damaged_rows)
+            .with_damaged_row_policy(policy);
+        let alt = promises(&data, &params, &alt_opts, &after);
+        check_policy(&params, &got, &alt, damaged_rows, policy, &what);
         Some(tolerated(&params, &got, &tolerant, damaged_rows, &what))
     } else {
         let once = once(&data, &params, &options);
@@ -2756,6 +2933,88 @@ fn tolerated(params: &Params, none: &Read, tolerant: &Read, count: u32, what: &s
             .count() as u32,
         stopped: ended_at_damage && decoded.replaced == count,
         unfound: ended_at_damage && decoded.replaced < count,
+    }
+}
+
+/// Checks `DamagedRowPolicy` invariants on `alt` against `none` (0 tolerated).
+fn check_policy(
+    params: &Params,
+    none: &Read,
+    alt: &Read,
+    count: u32,
+    policy: DamagedRowPolicy,
+    what: &str,
+) {
+    let decoded = alt.decoded;
+    match policy.scope {
+        DamagedRowScope::Total => assert!(decoded.replaced <= count, "{what} {policy:?}"),
+        DamagedRowScope::Consecutive => {
+            assert!(
+                decoded.max_consecutive_replaced <= count,
+                "{what} {policy:?}"
+            );
+        }
+    }
+    let replaced: Vec<u32> = alt
+        .faults
+        .iter()
+        .filter(|f| f.kind == FaultKind::Replaced)
+        .map(|f| f.row)
+        .collect();
+    match replaced.first() {
+        None => {
+            assert_eq!(decoded, none.decoded, "{what} {policy:?}: none replaced");
+            assert_eq!(alt.faults, none.faults, "{what} {policy:?}: none replaced");
+            assert!(
+                alt.pixels == none.pixels,
+                "{what} {policy:?}: none replaced"
+            );
+        }
+        Some(&first) => {
+            let stride = params.stride();
+            let before = first as usize * stride;
+            assert!(none.pixels.len() >= before, "{what} {policy:?}");
+            assert!(
+                alt.pixels[..before] == none.pixels[..before],
+                "{what} {policy:?}: rows before first replacement"
+            );
+            // Verify pixel invariants for `White` and `RepeatPrevious`.
+            let pad = (8 - params.columns % 8) % 8;
+            let inside = !(((1u16 << pad) - 1) as u8);
+            let mut white = vec![
+                match params.polarity {
+                    Polarity::BlackIs1 => 0x00,
+                    Polarity::WhiteIs1 => 0xff,
+                };
+                stride
+            ];
+            white[stride - 1] &= inside;
+            let mut last_sound = white.as_slice();
+            for row in 0..decoded.rows {
+                let slice = &alt.pixels[row as usize * stride..(row as usize + 1) * stride];
+                if replaced.contains(&row) {
+                    match policy.replacement {
+                        Replacement::White => {
+                            assert_eq!(slice, white.as_slice(), "{what} {policy:?} row {row}");
+                        }
+                        Replacement::RepeatPrevious => {
+                            assert_eq!(slice, last_sound, "{what} {policy:?} row {row}");
+                        }
+                        Replacement::PreviousIfSoundElseWhite => {
+                            let expected = if row > 0 && !replaced.contains(&(row - 1)) {
+                                last_sound
+                            } else {
+                                white.as_slice()
+                            };
+                            assert_eq!(slice, expected, "{what} {policy:?} row {row}");
+                        }
+                        Replacement::KeepPartial => {}
+                    }
+                } else {
+                    last_sound = slice;
+                }
+            }
+        }
     }
 }
 
@@ -3169,6 +3428,7 @@ fn pdfium_calls(data: &[u8], params: &Params, options: &Options) -> (Read, u64) 
         "{what}: {decoded:?}"
     );
     assert_eq!(decoded.replaced, 0, "{what}");
+    assert_eq!(decoded.max_consecutive_replaced, 0, "{what}");
     assert_eq!(decoded.ended(), decoded.end == End::Rows, "{what}");
     assert_eq!(decoded.is_complete(), decoded.end == End::Rows, "{what}");
     let pad = (8 - params.columns % 8) % 8;
@@ -3624,12 +3884,15 @@ mod group_3_tests {
     use std::vec::Vec;
 
     use super::{
-        ComparedGroup3, Frame, Head3, HeldGroup3, OnByte, RowCoding, encoder_group3, group3,
-        group3_differential, group3_framed, noise,
+        ComparedGroup3, Frame, Head3, HeldGroup3, OnByte, RowCoding, check_policy, encoder_group3,
+        group3, group3_differential, group3_framed, noise, once, promises,
     };
-    use crate::params::{Coding, Polarity};
+    use crate::params::{Align, BitOrder, Coding, Params, Polarity};
     use crate::reference::{self, Framing, Layout, Tags};
-    use crate::{Cap, End, FaultKind, witnesses};
+    use crate::{
+        Cap, DamagedRowPolicy, DamagedRowScope, End, FaultKind, Options, Reading, Replacement,
+        witnesses,
+    };
 
     /// Rows of pixels packed, a 1 bit black, the bits past the width 0.
     fn packed(rows: &[Vec<bool>]) -> Vec<u8> {
@@ -4117,6 +4380,135 @@ mod group_3_tests {
         for (name, n) in names.iter().zip(counts) {
             assert!(n > 0, "{name}: never");
         }
+    }
+
+    /// Exercises `Reading::Tiff` (Compression 2 framing, non-zero row-end pad
+    /// bits, and EOL/RTC rejection), `BitOrder::LsbFirst` parity, and every
+    /// `(Replacement, DamagedRowScope)` policy across seeded Group 3 1D and 2D
+    /// inputs, asserting each branch is reached and keeps every decoder promise.
+    #[test]
+    fn random_tiff_and_damaged_row_policies_keep_every_promise() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15;
+        let mut tiff_clean = 0usize;
+        let mut tiff_short_row = 0usize;
+        let mut policy_hits = [[0usize; 2]; 4];
+        let mut consecutive_exceeded_total = 0usize;
+        let mut consecutive_stopped = 0usize;
+
+        for i in 0..1_000 {
+            let width = 1 + (noise(&mut seed, 1)[0] as u32 % 48);
+            let rows = 3 + (noise(&mut seed, 1)[0] as u32 % 8);
+            let stride = (width as usize).div_ceil(8);
+            let pixels = noise(&mut seed, rows as usize * stride);
+            let polarity = Polarity::from_black_is_1(i % 2 == 0);
+            let after = noise(&mut seed, 4);
+
+            // 1. Compression 2 under Reading::Tiff (including non-zero pad bits
+            //    and raw bytes / EOL injections).
+            let mh_params = Params::new(Coding::Group3, width, polarity)
+                .with_align(Align::RowStart)
+                .with_end_of_block(false)
+                .with_rows(rows)
+                .with_bit_order(if i % 2 == 0 {
+                    BitOrder::MsbFirst
+                } else {
+                    BitOrder::LsbFirst
+                });
+            let mut mh_coded = Vec::new();
+            crate::encode(&pixels, &mh_params, &mut mh_coded).unwrap();
+            let tiff_opts = Options::DEFAULT.with_reading(Reading::Tiff);
+            let got = promises(&mh_coded, &mh_params, &tiff_opts, &after);
+            assert!(got.faults.is_empty() && got.decoded.is_complete());
+            tiff_clean += 1;
+
+            // Raw bytes / EOL-prefixed stream under Reading::Tiff Compression 2.
+            let mut raw = vec![0x00, 0x10];
+            raw.extend_from_slice(&noise(&mut seed, 16));
+            let tiff_raw = promises(&raw, &mh_params, &tiff_opts, &after);
+            assert!(!tiff_raw.faults.iter().any(|f| f.kind == FaultKind::Fill));
+            assert_ne!(tiff_raw.decoded.end, End::EndOfBlock);
+            if tiff_raw
+                .faults
+                .iter()
+                .any(|f| f.kind == FaultKind::ShortRow)
+            {
+                tiff_short_row += 1;
+            }
+
+            // 2. Group 3 1D and 2D damaged streams across every DamagedRowPolicy.
+            let coding = if i % 2 == 0 {
+                Coding::Group3
+            } else {
+                Coding::Group3Mixed { k: 2 }
+            };
+            let g3_params = Params::new(coding, width, polarity)
+                .with_end_of_line(true)
+                .with_end_of_block(false)
+                .with_rows(rows);
+            let mut g3_coded = Vec::new();
+            crate::encode(&pixels, &g3_params, &mut g3_coded).unwrap();
+            // Corrupt several bit positions across the stream so multiple
+            // non-adjacent and adjacent rows can be damaged while keeping
+            // enough EOLs intact for recovery.
+            let flips = noise(&mut seed, 3);
+            if g3_coded.len() > 2 {
+                for &f in &flips {
+                    let pos = 2 + usize::from(f) % (g3_coded.len() - 2);
+                    g3_coded[pos] ^= 0x55;
+                }
+            }
+            let none = once(&g3_coded, &g3_params, &Options::DEFAULT);
+            let budget = 1 + (i as u32 % 2);
+            let replacements = [
+                Replacement::PreviousIfSoundElseWhite,
+                Replacement::RepeatPrevious,
+                Replacement::White,
+                Replacement::KeepPartial,
+            ];
+            let scopes = [DamagedRowScope::Total, DamagedRowScope::Consecutive];
+            for (r_idx, &replacement) in replacements.iter().enumerate() {
+                for (s_idx, &scope) in scopes.iter().enumerate() {
+                    let policy = DamagedRowPolicy::new(replacement, scope);
+                    let opts = Options::DEFAULT
+                        .with_reading(if i % 2 == 0 {
+                            Reading::Tiff
+                        } else {
+                            Reading::Strict
+                        })
+                        .with_damaged_rows(budget)
+                        .with_damaged_row_policy(policy);
+                    let alt = promises(&g3_coded, &g3_params, &opts, &after);
+                    check_policy(&g3_params, &none, &alt, budget, policy, "seeded policy");
+                    if alt.decoded.replaced > 0 {
+                        policy_hits[r_idx][s_idx] += 1;
+                    }
+                    if scope == DamagedRowScope::Consecutive {
+                        if alt.decoded.replaced > budget {
+                            consecutive_exceeded_total += 1;
+                        }
+                        if matches!(alt.decoded.end, End::Fault(_))
+                            && alt.decoded.max_consecutive_replaced == budget
+                        {
+                            consecutive_stopped += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(tiff_clean > 0 && tiff_short_row > 0);
+        for (r_idx, row_hits) in policy_hits.iter().enumerate() {
+            for (s_idx, &hits) in row_hits.iter().enumerate() {
+                assert!(hits > 0, "policy ({r_idx}, {s_idx}) never replaced a row");
+            }
+        }
+        assert!(
+            consecutive_exceeded_total > 0,
+            "Consecutive scope never exceeded total budget across separated runs"
+        );
+        assert!(
+            consecutive_stopped > 0,
+            "Consecutive scope never stopped at budget + 1 consecutive damaged rows"
+        );
     }
 }
 

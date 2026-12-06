@@ -18,8 +18,8 @@
 
 use allocation_counter::measure;
 use ccitt::{
-    Align, Cap, Coding, Decoder, Encoder, End, Limits, Options, Params, Polarity, Reading,
-    decode_into, encode, scan,
+    Align, BitOrder, Cap, Coding, DamagedRowPolicy, DamagedRowScope, Decoder, Encoder, End, Limits,
+    Options, Params, Polarity, Reading, Replacement, decode_into, encode, scan,
 };
 
 /// Bytes of no pattern, from `seed`.
@@ -824,6 +824,89 @@ fn nothing_is_allocated_a_row_under_pdfiums_reading() {
             assert_eq!(info.count_total, 2, "{what}: {info:?}");
             assert_eq!(info.count_current, 0, "{what}: {info:?}");
             assert!(info.bytes_total <= 2 * 16 * 1024, "{what}: {info:?}");
+        }
+    }
+}
+
+/// `BitOrder::LsbFirst`, `Reading::Tiff`, and all `DamagedRowPolicy`
+/// replacement/scope combinations allocate nothing after the encoder or
+/// decoder is made.
+#[test]
+fn nothing_is_allocated_for_lsb_first_tiff_reading_or_damaged_row_policies() {
+    let pixels = page();
+    // 1. LSB-first Group 4 & Modified Huffman (Reading::Tiff) encode + decode.
+    for (params, reading) in [
+        (
+            Params::group4(2550, Polarity::BlackIs1).with_bit_order(BitOrder::LsbFirst),
+            Reading::Tiff,
+        ),
+        (
+            Params::new(Coding::Group3, 2550, Polarity::BlackIs1)
+                .with_align(Align::RowStart)
+                .with_end_of_block(false)
+                .with_bit_order(BitOrder::LsbFirst),
+            Reading::Tiff,
+        ),
+    ] {
+        let mut coded = Vec::with_capacity(1 << 20);
+        let mut encoder = Encoder::new(&params).unwrap();
+        let info = measure(|| {
+            for band in pixels.chunks(319 * 8) {
+                encoder.push(band, &mut coded).unwrap();
+            }
+            encoder.finish(&mut coded).unwrap();
+        });
+        assert_eq!(info.count_total, 0, "encode {params:?}: {info:?}");
+
+        let written = params.with_rows(96);
+        let options = Options::DEFAULT.with_reading(reading);
+        let mut out = Vec::with_capacity(pixels.len());
+        let mut decoder = Decoder::new(&coded, &written, &options).unwrap();
+        let info = measure(|| {
+            while let Some(row) = decoder.next_row() {
+                row.append_to(&mut out);
+            }
+        });
+        assert_eq!(info.count_total, 0, "decode {params:?}: {info:?}");
+        assert!(out == decoded_page(), "{params:?}");
+        assert!(decoder.finish().is_complete());
+    }
+
+    // 2. All 4 Replacement strategies & Consecutive scope allocate nothing per row.
+    for mixed in [false, true] {
+        let (coded, params, _) = damaged_block(mixed);
+        for replacement in [
+            Replacement::PreviousIfSoundElseWhite,
+            Replacement::RepeatPrevious,
+            Replacement::White,
+            Replacement::KeepPartial,
+        ] {
+            for scope in [DamagedRowScope::Total, DamagedRowScope::Consecutive] {
+                let options = Options::DEFAULT
+                    .with_reading(Reading::Tiff)
+                    .with_damaged_rows(u32::MAX)
+                    .with_damaged_row_policy(DamagedRowPolicy::new(replacement, scope));
+                let mut out = Vec::with_capacity(96 * params.stride());
+                let mut decoder = Decoder::new(&coded, &params, &options).unwrap();
+                let info = measure(|| {
+                    while let Some(row) = decoder.next_row() {
+                        row.append_to(&mut out);
+                    }
+                });
+                assert_eq!(
+                    info.count_total, 0,
+                    "{mixed} {replacement:?} {scope:?}: {info:?}"
+                );
+                let decoded = decoder.finish();
+                assert_eq!(
+                    (
+                        decoded.rows,
+                        decoded.replaced,
+                        decoded.max_consecutive_replaced
+                    ),
+                    (96, 18, 2)
+                );
+            }
         }
     }
 }

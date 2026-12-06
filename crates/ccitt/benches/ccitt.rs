@@ -16,6 +16,8 @@
 //! - `encode/strips`: `text300` in strips of 32 rows, as a TIFF's strips
 //!   are, each its own block from an `Encoder` of its own.
 //! - `encode/white-is-1`: `text300` complemented, a 1 bit white.
+//! - `encode/g4-lsb`: `text300` encoded in `BitOrder::LsbFirst` (TIFF
+//!   `FillOrder = 2`).
 //! - `encode/g3`: each page a call to `encode` in Group 3 (ITU-T T.4) as
 //!   T.4 lays out a page, each row coded alone, an end-of-line code before
 //!   it and the return to control after the last row, into one buffer.
@@ -34,6 +36,8 @@
 //!   white.
 //! - `decode/sink`: `text300` through `decode_into_with` a `Vec<Fault>`,
 //!   which a clean page leaves empty.
+//! - `decode/g4-lsb`: `text300` decoded from `BitOrder::LsbFirst` (TIFF
+//!   `FillOrder = 2`) bytes.
 //! - `decode/g3`: each page's bytes as `encode/g3` codes them, a call to
 //!   `decode_into`, into one buffer.
 //! - `decode/g3-aligned`: `text300` and `text600` as `encode/g3-aligned`
@@ -199,8 +203,9 @@ use std::hint::black_box;
 
 use ccitt::pdf::PDFIUM_MAX_DIMENSION;
 use ccitt::{
-    Align, Cap, Coding, Decoded, Decoder, Encoder, End, Fault, FaultKind, Limits, Options, Params,
-    Polarity, Reading, Refused, Unencodable, decode_into, decode_into_with, encode, scan,
+    Align, BitOrder, Cap, Coding, Decoded, Decoder, Encoder, End, Fault, FaultKind, Limits,
+    Options, Params, Polarity, Reading, Refused, Unencodable, decode_into, decode_into_with,
+    encode, scan,
 };
 use criterion::{Criterion, Throughput};
 
@@ -437,6 +442,12 @@ fn ways_held(page: &Page, coded: &[u8]) -> Vec<u8> {
     out.clear();
     encode(&complement, &white_is_1, &mut out).expect("whole rows");
     assert!(out == coded, "white-is-1: the page's bytes");
+
+    let lsb = params.with_bit_order(BitOrder::LsbFirst);
+    out.clear();
+    encode(&page.data, &lsb, &mut out).expect("whole rows");
+    let reversed: Vec<u8> = coded.iter().map(|b| b.reverse_bits()).collect();
+    assert!(out == reversed, "g4-lsb: bytewise bit-reversed bytes");
     complement
 }
 
@@ -456,6 +467,11 @@ fn ways_group(c: &mut Criterion, page: &Page, coded: &[u8], complement: &[u8]) {
     time(c, "encode", "white-is-1/text300", bytes, || {
         out.clear();
         encode(black_box(complement), &white_is_1, &mut out)
+    });
+    let lsb = params.with_bit_order(BitOrder::LsbFirst);
+    time(c, "encode", "g4-lsb/text300", bytes, || {
+        out.clear();
+        encode(black_box(&page.data), &lsb, &mut out)
     });
 }
 
@@ -712,6 +728,28 @@ fn decode_group(c: &mut Criterion, pages: &[(&str, Page, Vec<u8>)]) {
             &mut out,
             &mut faults,
         )
+    });
+    let lsb_coded: Vec<u8> = coded.iter().map(|b| b.reverse_bits()).collect();
+    let lsb_params = params.with_bit_order(BitOrder::LsbFirst);
+    let mut check_faults = Vec::new();
+    out.clear();
+    let lsb_decoded = decode_into_with(
+        &lsb_coded,
+        &lsb_params,
+        &Options::DEFAULT,
+        &mut out,
+        &mut check_faults,
+    )
+    .expect("g4-lsb");
+    assert!(
+        check_faults.is_empty()
+            && lsb_decoded.is_complete()
+            && lsb_decoded.read == lsb_coded.len()
+            && out == page.data,
+        "g4-lsb: decoded pixels differ"
+    );
+    time(c, "decode", "g4-lsb/text300", bytes, || {
+        into(black_box(&lsb_coded), &lsb_params, &mut out)
     });
 }
 
