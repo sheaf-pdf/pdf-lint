@@ -255,6 +255,8 @@ jobs:
         run: just filters-semver
       - name: pdf-crypt
         run: just crypt-semver
+      - name: ccitt
+        run: just ccitt-semver
       - name: pdf-color
         run: just color-semver
       - name: pdf-lint

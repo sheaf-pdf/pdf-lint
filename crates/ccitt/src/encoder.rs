@@ -143,7 +143,102 @@ pub(crate) fn encode_in_scratch(
     encoder.finish(out)
 }
 
-fn validate_encoder(params: &Params) -> Result<Option<group3::Framing>, Unencodable> {
+/// An upper bound, in bytes, on what [`encode`] or [`Encoder`] writes for
+/// `rows` rows under `params`.
+///
+/// Useful for pre-allocating an output buffer or rejecting oversized jobs
+/// before encoding. Returns `None` if `params` are not encodable
+/// ([`Unencodable::Columns`] or [`Unencodable::Format`]) or if the bound does
+/// not fit in `usize` (possible on 32-bit targets for huge dimensions). When
+/// pre-allocating from untrusted dimensions, cap the returned size or use
+/// `Vec::try_reserve` (values above `isize::MAX` cannot fit in a `Vec`).
+///
+/// `rows` is the number of rows to bound regardless of [`Params::rows`].
+///
+/// The bound is proved unconditionally across all widths `1..=u32::MAX`:
+/// - Group 4 (2D): at most `7 * columns + 7` bits per row, plus the 24-bit
+///   end-of-facsimile block when [`Params::end_of_block`] is set.
+/// - Group 3 one-dimensional: at most `(9 * columns) / 2 + 8` bits per row,
+///   plus per-row end-of-line/alignment framing and the 6-code return to
+///   control when [`Params::end_of_block`] is set.
+/// - Group 3 mixed (`k >= 1`): counts the exact split of one-dimensional rows
+///   (row 0 and every `k`th row) and two-dimensional rows, plus per-row
+///   end-of-line, tag bit, fill, and tagged return to control.
+#[must_use]
+pub const fn max_encoded_len(params: &Params, rows: u32) -> Option<usize> {
+    let Ok(framing) = validate_encoder(params) else {
+        return None;
+    };
+    let w = params.columns as u64;
+    let r = rows as u128;
+    let row_1d_bits = ((9 * w) >> 1) + 8;
+    let row_2d_bits = 7 * w + 7;
+
+    let bytes: u128 = match framing {
+        None => {
+            let eob_bits = if params.end_of_block { 24 } else { 0 };
+            (r * row_2d_bits as u128 + eob_bits + 7) >> 3
+        }
+        Some(f) if f.k == 0 => {
+            if f.padded {
+                let eob_bytes = if params.end_of_block { 9 } else { 0 };
+                r * ((row_1d_bits + 7) >> 3) as u128 + eob_bytes
+            } else if f.filled {
+                let pair_bytes = ((row_1d_bits + 12 + 7) >> 3) as u128;
+                if params.end_of_block {
+                    10 + r * pair_bytes
+                } else if rows == 0 {
+                    0
+                } else {
+                    2 + (r - 1) * pair_bytes + ((row_1d_bits + 7) >> 3) as u128
+                }
+            } else {
+                let per_row = (row_1d_bits + if f.codes { 12 } else { 0 }) as u128;
+                let eob_bits = if params.end_of_block { 72 } else { 0 };
+                (r * per_row + eob_bits + 7) >> 3
+            }
+        }
+        Some(f) => {
+            let rows_1d = if rows == 0 {
+                0
+            } else {
+                ((rows - 1) / f.k) as u128 + 1
+            };
+            let rows_2d = r - rows_1d;
+            if f.filled {
+                let pair_1d = ((13 + row_1d_bits + 7) >> 3) as u128;
+                let pair_2d = ((13 + row_2d_bits + 7) >> 3) as u128;
+                if params.end_of_block {
+                    11 + rows_1d * pair_1d + rows_2d * pair_2d
+                } else if rows == 0 {
+                    0
+                } else {
+                    let last_is_1d = (rows - 1).is_multiple_of(f.k);
+                    let (pre_1d, pre_2d, last_body) = if last_is_1d {
+                        (rows_1d - 1, rows_2d, row_1d_bits)
+                    } else {
+                        (rows_1d, rows_2d - 1, row_2d_bits)
+                    };
+                    2 + pre_1d * pair_1d + pre_2d * pair_2d + ((1 + last_body + 7) >> 3) as u128
+                }
+            } else {
+                let eob_bits = if params.end_of_block { 78 } else { 0 };
+                let bits = rows_1d * (13 + row_1d_bits) as u128
+                    + rows_2d * (13 + row_2d_bits) as u128
+                    + eob_bits;
+                (bits + 7) >> 3
+            }
+        }
+    };
+
+    if bytes <= usize::MAX as u128 {
+        Some(bytes as usize)
+    } else {
+        None
+    }
+}
+
+const fn validate_encoder(params: &Params) -> Result<Option<group3::Framing>, Unencodable> {
     if params.columns == 0 {
         return Err(Unencodable::Columns);
     }
@@ -152,9 +247,10 @@ fn validate_encoder(params: &Params) -> Result<Option<group3::Framing>, Unencoda
             Err(Unencodable::Format)
         }
         Coding::Group4 => Ok(None),
-        Coding::Group3 | Coding::Group3Mixed { .. } => Ok(Some(
-            group3::Framing::of(params).ok_or(Unencodable::Format)?,
-        )),
+        Coding::Group3 | Coding::Group3Mixed { .. } => match group3::Framing::of(params) {
+            Some(framing) => Ok(Some(framing)),
+            None => Err(Unencodable::Format),
+        },
     }
 }
 
@@ -316,6 +412,12 @@ impl<S> Encoder<S> {
             framing,
             before_alone: 0,
         }
+    }
+
+    /// The number of rows pushed to this encoder so far.
+    #[must_use]
+    pub const fn rows(&self) -> u32 {
+        self.rows
     }
 }
 
@@ -791,6 +893,11 @@ mod tests {
                         .copy_from_slice(&packed(second).to_be_bytes()[4 - stride..]);
                     ours.clear();
                     encode(&page[..2 * stride], &params, &mut ours).unwrap();
+                    assert!(
+                        ours.len() <= max_encoded_len(&params, 2).unwrap(),
+                        "{what}: {} > max_encoded_len",
+                        ours.len()
+                    );
                     let below = bools(second);
                     let theirs = reference::page(
                         columns as usize,
@@ -811,8 +918,70 @@ mod tests {
                 }
             }
             assert!(
-                longest <= 7 * columns as usize + 26,
+                longest <= 7 * columns as usize + 7,
                 "{columns}: {longest} bits"
+            );
+        }
+    }
+
+    /// Exhaustive Group 4 check at widths 11 (4,194,304 pairs) and 12
+    /// (16,777,216 pairs): encodes every pair of rows through `Scratch::encode`,
+    /// holds the byte length to `max_encoded_len`, decodes back through our own
+    /// decoder, and verifies the independent `reference::row` bit count stays
+    /// within `7 * columns + 7`. Ignored by default due to runtime; run in
+    /// release mode (`cargo test --release -p ccitt -- --ignored`).
+    #[test]
+    #[ignore]
+    fn every_pair_of_rows_at_width_11_and_12_round_trips_within_bound() {
+        let mut ours = Vec::new();
+        let mut decoded_out = Vec::new();
+        let mut scratch = Scratch::new();
+        let mut bits = Vec::new();
+        for columns in 11..=12u32 {
+            let params = Params::group4(columns, Polarity::BlackIs1).with_rows(2);
+            let bound = max_encoded_len(&params, 2).unwrap();
+            let shift = 16 - columns;
+            let mut max_row_bits = 0usize;
+            let mut max_bytes = 0usize;
+            for first in 0..(1u32 << columns) {
+                let above: Vec<bool> = (0..columns)
+                    .map(|x| (first >> (columns - 1 - x)) & 1 == 1)
+                    .collect();
+                let p0 = ((first as u16) << shift).to_be_bytes();
+                for second in 0..(1u32 << columns) {
+                    let p1 = ((second as u16) << shift).to_be_bytes();
+                    let page = [p0[0], p0[1], p1[0], p1[1]];
+                    ours.clear();
+                    scratch.encode(&page, &params, &mut ours).unwrap();
+                    assert!(
+                        ours.len() <= bound,
+                        "{columns} {first:#x} {second:#x}: {} > {bound}",
+                        ours.len()
+                    );
+                    max_bytes = max_bytes.max(ours.len());
+                    decoded_out.clear();
+                    let done = scratch
+                        .decode_into(&ours, &params, &crate::Options::DEFAULT, &mut decoded_out)
+                        .unwrap();
+                    assert!(done.is_complete(), "{columns} {first:#x} {second:#x}");
+                    assert_eq!(decoded_out, page, "{columns} {first:#x} {second:#x}");
+                    let below: Vec<bool> = (0..columns)
+                        .map(|x| (second >> (columns - 1 - x)) & 1 == 1)
+                        .collect();
+                    bits.clear();
+                    reference::row(&above, &below, &mut bits);
+                    max_row_bits = max_row_bits.max(bits.len());
+                }
+            }
+            assert!(
+                max_row_bits <= 7 * columns as usize + 7,
+                "{columns}: {max_row_bits} bits"
+            );
+            std::eprintln!(
+                "width {columns}: {} pairs ok, max_row_bits={max_row_bits} ({:.3} bits/px, bound {}), max_bytes={max_bytes}/{bound}",
+                1u64 << (2 * columns),
+                max_row_bits as f64 / f64::from(columns),
+                7 * columns + 7
             );
         }
     }
@@ -1997,5 +2166,241 @@ mod tests {
         assert!(dec.finish().is_complete());
         enc.finish(&mut dense_out).unwrap();
         assert_eq!(dense_out, dense_coded);
+    }
+
+    #[test]
+    fn max_encoded_len_and_encoder_rows_hold_across_all_framings_and_extremes() {
+        // Unencodable params return None.
+        assert_eq!(
+            max_encoded_len(&Params::group4(0, Polarity::BlackIs1), 1),
+            None
+        );
+        assert_eq!(
+            max_encoded_len(
+                &Params::group4(8, Polarity::BlackIs1).with_end_of_line(true),
+                1
+            ),
+            None
+        );
+        assert_eq!(
+            max_encoded_len(
+                &Params::group4(8, Polarity::BlackIs1).with_align(Align::RowStart),
+                1
+            ),
+            None
+        );
+        assert_eq!(
+            max_encoded_len(
+                &Params::new(Coding::Group3Mixed { k: 0 }, 8, Polarity::BlackIs1)
+                    .with_end_of_line(true),
+                1
+            ),
+            None
+        );
+        assert_eq!(
+            max_encoded_len(
+                &Params::new(Coding::Group3Mixed { k: 2 }, 8, Polarity::BlackIs1)
+                    .with_end_of_line(false),
+                1
+            ),
+            None
+        );
+        assert_eq!(
+            max_encoded_len(
+                &Params::new(Coding::Group3, 8, Polarity::BlackIs1)
+                    .with_end_of_line(true)
+                    .with_align(Align::RowStart),
+                1
+            ),
+            None
+        );
+        assert_eq!(
+            max_encoded_len(
+                &Params::new(Coding::Group3, 8, Polarity::BlackIs1)
+                    .with_end_of_line(false)
+                    .with_align(Align::EndOfLine),
+                1
+            ),
+            None
+        );
+
+        // Zero rows: exact EOB sizes across every framing (Group 4 + 12 Group 3).
+        let mut all_framings = vec![
+            Params::group4(16, Polarity::BlackIs1).with_end_of_block(false),
+            Params::group4(16, Polarity::BlackIs1).with_end_of_block(true),
+        ];
+        all_framings.extend(group3::tests::every_framing(16, Polarity::BlackIs1, 3));
+        for params in &all_framings {
+            let mut coded = Vec::new();
+            encode(&[], params, &mut coded).unwrap();
+            assert_eq!(
+                Some(coded.len()),
+                max_encoded_len(params, 0),
+                "0 rows exact bound for {params:?}"
+            );
+        }
+
+        // Worst-case 1D alternating row starting black (`0b1010_1010`) hits
+        // `(9 * W) / 2 + 8` bits EXACTLY at every even width.
+        for width in [2u32, 4, 8, 16, 64, 128] {
+            let row = vec![0b1010_1010u8; (width as usize).div_ceil(8)];
+            let p_bare =
+                Params::new(Coding::Group3, width, Polarity::BlackIs1).with_end_of_block(false);
+            let mut coded = Vec::new();
+            encode(&row, &p_bare, &mut coded).unwrap();
+            assert_eq!(
+                Some(coded.len()),
+                max_encoded_len(&p_bare, 1),
+                "1D exact worst-case row at width {width}"
+            );
+            // Multi-row alternating in every framing stays <= max_encoded_len.
+            let mut framings = vec![
+                Params::group4(width, Polarity::BlackIs1).with_end_of_block(false),
+                Params::group4(width, Polarity::BlackIs1).with_end_of_block(true),
+            ];
+            framings.extend(group3::tests::every_framing(width, Polarity::BlackIs1, 2));
+            let rows_buf = row.repeat(5);
+            for params in &framings {
+                for count in 0..=5u32 {
+                    let mut out = Vec::new();
+                    let slice = &rows_buf[..count as usize * params.stride()];
+                    encode(slice, params, &mut out).unwrap();
+                    let bound = max_encoded_len(params, count).unwrap();
+                    assert!(
+                        out.len() <= bound,
+                        "width {width} rows {count} {params:?}: {} > {bound}",
+                        out.len()
+                    );
+                }
+            }
+        }
+
+        // Exact numeric bounds for every Group 3 framing branch (catching any
+        // bound-loosening arithmetic mutations in `max_encoded_len`).
+        // At columns = 8: row_1d_bits = 44, row_2d_bits = 63.
+        let g3_fill_no_eob = Params::new(Coding::Group3, 8, Polarity::BlackIs1)
+            .with_end_of_line(true)
+            .with_align(Align::EndOfLine)
+            .with_end_of_block(false);
+        // pair_bytes = ceil((44 + 12)/8) = 7; last = ceil(44/8) = 6.
+        assert_eq!(max_encoded_len(&g3_fill_no_eob, 0), Some(0));
+        assert_eq!(max_encoded_len(&g3_fill_no_eob, 1), Some(2 + 6));
+        assert_eq!(max_encoded_len(&g3_fill_no_eob, 2), Some(2 + 7 + 6));
+        assert_eq!(max_encoded_len(&g3_fill_no_eob, 3), Some(2 + 14 + 6));
+
+        let g3_mixed_fill_no_eob = Params::new(Coding::Group3Mixed { k: 3 }, 8, Polarity::BlackIs1)
+            .with_end_of_line(true)
+            .with_align(Align::EndOfLine)
+            .with_end_of_block(false);
+        // pair_1d = ceil((13 + 44)/8) = 8; pair_2d = ceil((13 + 63)/8) = 10;
+        // last_1d = ceil((1 + 44)/8) = 6; last_2d = ceil((1 + 63)/8) = 8.
+        assert_eq!(max_encoded_len(&g3_mixed_fill_no_eob, 0), Some(0));
+        assert_eq!(max_encoded_len(&g3_mixed_fill_no_eob, 1), Some(2 + 6));
+        assert_eq!(max_encoded_len(&g3_mixed_fill_no_eob, 2), Some(2 + 8 + 8));
+        assert_eq!(
+            max_encoded_len(&g3_mixed_fill_no_eob, 3),
+            Some(2 + 8 + 10 + 8)
+        );
+        assert_eq!(
+            max_encoded_len(&g3_mixed_fill_no_eob, 4),
+            Some(2 + 8 + 20 + 6)
+        );
+
+        let g3_mixed_unaligned_no_eob =
+            Params::new(Coding::Group3Mixed { k: 3 }, 8, Polarity::BlackIs1)
+                .with_end_of_line(true)
+                .with_end_of_block(false);
+        // 2 rows = 1D (13+44=57) + 2D (13+63=76) = 133 bits -> 17 bytes.
+        assert_eq!(max_encoded_len(&g3_mixed_unaligned_no_eob, 2), Some(17));
+
+        // Worst-case 2D VL(3) chain (`~7 bits/pixel`): row 0 has alternating pixels
+        // from pixel 3 onward, row 1 alternates from pixel 0 onward.
+        let w = 256u32;
+        let mut r0 = vec![0u8; 32];
+        let mut r1 = vec![0u8; 32];
+        for x in 0..w as usize {
+            if x >= 3 && (x - 3) % 2 == 0 {
+                r0[x / 8] |= 1 << (7 - (x % 8));
+            }
+            if x % 2 == 0 {
+                r1[x / 8] |= 1 << (7 - (x % 8));
+            }
+        }
+        let mut vl3_page = Vec::new();
+        vl3_page.extend_from_slice(&r0);
+        vl3_page.extend_from_slice(&r1);
+        let g4 = Params::group4(w, Polarity::BlackIs1).with_end_of_block(true);
+        let mut vl3_coded = Vec::new();
+        encode(&vl3_page, &g4, &mut vl3_coded).unwrap();
+        assert!(vl3_coded.len() <= max_encoded_len(&g4, 2).unwrap());
+
+        // Extreme dimensions (`u32::MAX x u32::MAX`) never panic or overflow.
+        for params in [
+            Params::group4(u32::MAX, Polarity::BlackIs1),
+            Params::new(Coding::Group3, u32::MAX, Polarity::BlackIs1).with_align(Align::RowStart),
+            Params::new(Coding::Group3Mixed { k: 1 }, u32::MAX, Polarity::BlackIs1)
+                .with_end_of_line(true)
+                .with_align(Align::EndOfLine),
+            Params::new(Coding::Group3Mixed { k: 4 }, u32::MAX, Polarity::BlackIs1)
+                .with_end_of_line(true)
+                .with_align(Align::EndOfLine),
+            Params::new(
+                Coding::Group3Mixed { k: u32::MAX },
+                u32::MAX,
+                Polarity::BlackIs1,
+            )
+            .with_end_of_line(true)
+            .with_align(Align::EndOfLine),
+        ] {
+            let bound = max_encoded_len(&params, u32::MAX);
+            if usize::BITS >= 64 {
+                assert!(bound.is_some(), "{params:?}");
+            } else {
+                assert!(bound.is_none(), "{params:?}");
+            }
+        }
+
+        // `Encoder::rows()` also works on `Encoder<&mut Scratch>`.
+        let mut ws = Scratch::new();
+        let mut ws_enc = ws.encoder(&Params::group4(16, Polarity::BlackIs1)).unwrap();
+        let mut ws_out = Vec::new();
+        assert_eq!(ws_enc.rows(), 0);
+        ws_enc.push(&[0xaa, 0x55], &mut ws_out).unwrap();
+        assert_eq!(ws_enc.rows(), 1);
+        assert_eq!(ws_enc.finish(&mut ws_out).unwrap().rows, Some(1));
+
+        // `Encoder::rows()` tracks pushed rows across `push`, `push_strided`, and `push_row`
+        // (and does not increment on refused pushes).
+        let p = Params::group4(16, Polarity::BlackIs1).with_rows(3);
+        let mut enc = Encoder::new(&p).unwrap();
+        let mut out = Vec::new();
+        assert_eq!(enc.rows(), 0);
+        enc.push(&[0xaa, 0x55], &mut out).unwrap();
+        assert_eq!(enc.rows(), 1);
+        assert!(enc.push(&[0x00], &mut out).is_err());
+        assert_eq!(enc.rows(), 1);
+        enc.push_strided(&[0x11, 0x22, 0xff], 3, &mut out).unwrap();
+        assert_eq!(enc.rows(), 2);
+        let mut dec = crate::Decoder::new(&vl3_coded, &g4, &crate::Options::DEFAULT).unwrap();
+        let wrong_row = dec.next_row().unwrap();
+        assert!(enc.push_row(&wrong_row, &mut out).is_err());
+        assert_eq!(enc.rows(), 2);
+        let mut one_coded = Vec::new();
+        encode(
+            &[0x33, 0xcc],
+            &Params::group4(16, Polarity::BlackIs1).with_rows(1),
+            &mut one_coded,
+        )
+        .unwrap();
+        let mut dec_ok = crate::Decoder::new(
+            &one_coded,
+            &Params::group4(16, Polarity::BlackIs1).with_rows(1),
+            &crate::Options::DEFAULT,
+        )
+        .unwrap();
+        let ok_row = dec_ok.next_row().unwrap();
+        enc.push_row(&ok_row, &mut out).unwrap();
+        assert_eq!(enc.rows(), 3);
+        assert_eq!(enc.finish(&mut out).unwrap().rows, Some(3));
     }
 }

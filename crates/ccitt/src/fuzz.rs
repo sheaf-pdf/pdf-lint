@@ -153,6 +153,10 @@ pub fn encoder(data: &[u8], decode: impl Fn(&[u8], &Params) -> Outside) {
     let pixels: Vec<&[bool]> = pixels.iter().map(Vec::as_slice).collect();
     let theirs = reference::page(columns as usize, &pixels, end_of_block);
     assert_eq!(want, theirs, "{what}: the reference's bytes");
+    assert!(
+        want.len() <= crate::max_encoded_len(&params, count).unwrap(),
+        "{what}: max_encoded_len"
+    );
 
     // Read back by an outside decoder, every byte of it.
     let (read, used) = decode(&want, &written).unwrap_or_else(|e| panic!("{what}: {e}"));
@@ -560,6 +564,11 @@ pub fn encoder_group3(data: &[u8], decode: impl Fn(&[u8], &Params) -> Outside) -
 
     // Parameters it doesn't write: refused before a row, nothing written.
     if framing.is_none() {
+        assert_eq!(
+            crate::max_encoded_len(&params, count),
+            None,
+            "{what}: bound"
+        );
         let made = Encoder::new(&params).err();
         assert_eq!(made, Some(Unencodable::Format), "{what}: made");
         let mut out = vec![0xa5];
@@ -572,6 +581,10 @@ pub fn encoder_group3(data: &[u8], decode: impl Fn(&[u8], &Params) -> Outside) -
     // At once.
     let mut want = Vec::new();
     let written = encode(&packed, &params, &mut want).expect("whole rows, as many as stated");
+    assert!(
+        want.len() <= crate::max_encoded_len(&params, count).unwrap(),
+        "{what}: max_encoded_len"
+    );
     assert_eq!(
         written,
         params.with_rows(count),

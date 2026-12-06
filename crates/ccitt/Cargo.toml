@@ -7,7 +7,7 @@ license = "MIT OR Apache-2.0"
 repository = "https://github.com/sheaf-pdf/pdf-lint"
 documentation = "https://docs.rs/ccitt"
 description = "CCITT fax codec (ITU-T T.4 Group 3 and T.6 Group 4), no_std: encoder and decoder with PDF /CCITTFaxDecode and TIFF support"
-keywords = ["ccitt", "fax", "group3", "group4", "pdf"]
+keywords = ["ccitt", "fax", "tiff", "pdf", "group4"]
 categories = ["compression", "encoding", "no-std"]
 # Only what users need, so local tooling files can't end up in the package.
 include = ["/src", "/README.md", "/CHANGELOG.md"]
@@ -52,5 +52,5 @@ harness = false
 [lints.rust]
 unsafe_code = "forbid"
 missing_docs = "warn"
-# cargo-fuzz builds with --cfg fuzzing, which compiles the `fuzz` module.
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
+# cargo-fuzz builds with --cfg fuzzing; cargo-kani builds with --cfg kani.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)", "cfg(kani)"] }

@@ -17,16 +17,16 @@ use crate::tables::END_OF_LINE;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Framing {
     /// An end-of-line code before each row ([`Params::end_of_line`]).
-    codes: bool,
+    pub(super) codes: bool,
     /// Zeros before each code so that it ends on a byte
     /// ([`Align::EndOfLine`]).
-    filled: bool,
+    pub(super) filled: bool,
     /// Zeros after each row's data so that what follows starts on a byte
     /// ([`Align::RowStart`]).
-    padded: bool,
+    pub(super) padded: bool,
     /// The mixed coding's cadence, 1 or more; 0 in the one-dimensional
     /// coding, whose rows have no tag bit.
-    k: u32,
+    pub(super) k: u32,
 }
 
 impl Framing {
@@ -37,7 +37,7 @@ impl Framing {
     /// `k` of 1 or more and codes, with [`Align::Unaligned`] or
     /// [`Align::EndOfLine`]. `None` for the rest, and for Group 4, whose
     /// framing isn't this.
-    pub(crate) fn of(params: &Params) -> Option<Framing> {
+    pub(crate) const fn of(params: &Params) -> Option<Framing> {
         let k = match params.coding {
             Coding::Group3 => 0,
             Coding::Group3Mixed { k } if k > 0 && params.end_of_line => k,
@@ -204,7 +204,8 @@ pub(crate) mod tests {
     use crate::pdf::DecodeParms;
     use crate::reference::{self, Layout, Tags};
     use crate::{
-        Decoded, Fault, Options, Unencodable, decode_into_with, encode, scan_with, witnesses,
+        Decoded, Fault, Options, Unencodable, decode_into_with, encode, max_encoded_len, scan_with,
+        witnesses,
     };
 
     /// The end-of-line code's digits (T.4, 4.1.2).
@@ -387,6 +388,12 @@ pub(crate) mod tests {
         let mut coded = Vec::new();
         let written = encode(&pixels, params, &mut coded).unwrap();
         assert_eq!(written, params.with_rows(rows.len() as u32), "{what}");
+        let bound = max_encoded_len(params, rows.len() as u32).unwrap();
+        assert!(
+            coded.len() <= bound,
+            "{what}: {} bytes > max_encoded_len {bound}",
+            coded.len()
+        );
         assert!(
             coded == by_reference(rows, framing),
             "{what}: the reference's bytes"
@@ -486,7 +493,7 @@ pub(crate) mod tests {
     /// 2, each pair's first row coded alone and its second against it. In
     /// the first of the four framings each second row is held to the bound
     /// the Group 4 tests hold a row coded against the row above to, 7 bits
-    /// a pixel and 26 more.
+    /// a pixel and 7 more.
     fn every_pair_to_8_wide(n: u8) {
         for columns in 1..=8 {
             let each = every_row(columns);
@@ -505,10 +512,7 @@ pub(crate) mod tests {
                 for pair in rows.chunks(2) {
                     bits.clear();
                     reference::row(&pair[0], &pair[1], &mut bits);
-                    assert!(
-                        bits.len() <= 7 * columns as usize + 26,
-                        "{columns} {pair:?}"
-                    );
+                    assert!(bits.len() <= 7 * columns as usize + 7, "{columns} {pair:?}");
                 }
             }
         }

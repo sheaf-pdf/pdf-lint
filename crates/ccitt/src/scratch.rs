@@ -507,6 +507,37 @@ mod tests {
         assert_eq!(decoded0.end, End::Cap(Cap::Working));
         assert_eq!(decoded0.rows, 0);
 
+        // `Scratch::decode` returns `Err(Error::Unclean { fault: None, .. })`
+        // when a cap stops decoding with zero faults (incomplete decode).
+        let out_cap = Options::new(Limits::DEFAULT.with_output(wide.stride() as u64));
+        match scratch.decode(&coded, &wide, &out_cap) {
+            Err(Error::Unclean {
+                pixels,
+                decoded,
+                fault,
+            }) => {
+                assert_eq!(pixels.len(), wide.stride());
+                assert_eq!(decoded.rows, 1);
+                assert_eq!(decoded.end, End::Cap(Cap::Output));
+                assert_eq!(fault, None);
+            }
+            other => panic!("expected Unclean(Cap::Output, fault: None), got {other:?}"),
+        }
+
+        // Reusing a warm `Scratch` under a cap divisible by 8 (e.g., `working = 160`
+        // -> `cap = 20`, where `160 % 8 == 0`) keeps the warm buffer on an
+        // all-white row (0 changes, so nothing regrows it) instead of shrinking
+        // it to `0 + 4` elements.
+        let mut keep_ws = Scratch::new();
+        let p20 = Params::group4(20, Polarity::BlackIs1).with_rows(1);
+        let mut c20 = Vec::new();
+        keep_ws.encode(&[0x00, 0x00, 0x00], &p20, &mut c20).unwrap();
+        assert_eq!(keep_ws.reference.capacity(), 24);
+        let cap20 = Options::new(Limits::DEFAULT.with_working(160));
+        let d20 = keep_ws.scan(&c20, &p20, &cap20).unwrap();
+        assert!(d20.is_complete());
+        assert_eq!(keep_ws.reference.capacity(), 24);
+
         // Also test `spare` shrink/drop after a lookahead decode with a large cap.
         let mut look_scratch = Scratch::new();
         let g3 = Params::new(Coding::Group3, 64, Polarity::BlackIs1)
