@@ -19,7 +19,7 @@
 use allocation_counter::measure;
 use ccitt::{
     Align, BitOrder, Cap, Coding, DamagedRowPolicy, DamagedRowScope, Decoder, Encoder, End, Limits,
-    Options, Params, Polarity, Reading, Replacement, decode_into, encode, scan,
+    Options, Params, Polarity, Reading, Replacement, Scratch, decode_into, encode, scan,
 };
 
 /// Bytes of no pattern, from `seed`.
@@ -909,4 +909,256 @@ fn nothing_is_allocated_for_lsb_first_tiff_reading_or_damaged_row_policies() {
             }
         }
     }
+}
+
+/// `Scratch` allocates nothing on creation, allocates once on strip 0, and
+/// allocates nothing across strips 1..N for multi-strip encode, multi-strip
+/// decode (including damaged lookahead and narrower edge tiles), and G3/MH -> G4
+/// transcoding via `Encoder::push_row`; shrinking `Limits::working` on reuse
+/// strictly enforces the smaller cap.
+#[test]
+fn scratch_allocates_nothing_after_first_strip_for_encode_decode_and_transcode() {
+    // 0. `Scratch::new()` does zero heap allocations.
+    let mut ws = None;
+    let info = measure(|| {
+        ws = Some(Scratch::new());
+    });
+    assert_eq!(info.count_total, 0, "Scratch::new: {info:?}");
+    let mut ws = ws.unwrap();
+
+    let pixels = page();
+    let expected_pixels = decoded_page();
+    let stride = 319usize;
+    let strip_rows = 32u32;
+
+    // 1. Multi-strip one-shot & streaming encode: 0 allocations after strip 0.
+    let strip_params_list = [
+        Params::group4(2550, Polarity::BlackIs1).with_rows(strip_rows),
+        Params::group4(2550, Polarity::BlackIs1)
+            .with_bit_order(BitOrder::LsbFirst)
+            .with_rows(strip_rows),
+        Params::new(Coding::Group3, 2550, Polarity::BlackIs1)
+            .with_align(Align::RowStart)
+            .with_end_of_block(false)
+            .with_rows(strip_rows),
+        Params::new(Coding::Group3Mixed { k: 4 }, 2550, Polarity::BlackIs1)
+            .with_end_of_line(true)
+            .with_end_of_block(false)
+            .with_rows(strip_rows),
+    ];
+
+    // Warm `ws` on strip 0 (<= 2 allocations of <= 16 KiB).
+    let mut strip_buf = Vec::with_capacity(1 << 20);
+    let info = measure(|| {
+        ws.encode(
+            &pixels[..strip_rows as usize * stride],
+            &strip_params_list[0],
+            &mut strip_buf,
+        )
+        .unwrap();
+    });
+    assert_eq!(info.count_total, 2, "warm strip 0: {info:?}");
+    assert!(info.bytes_total <= 2 * 16 * 1024, "warm strip 0: {info:?}");
+
+    // Strips 1..N across all encodings & both one-shot and streaming `ws.encoder`: 0 allocs!
+    let mut encoded_strips: Vec<(Params, Vec<Vec<u8>>)> = Vec::new();
+    for params in strip_params_list {
+        let mut one_shot_strips = Vec::with_capacity(3);
+        let mut streaming_strips = Vec::with_capacity(3);
+        for _ in 0..3 {
+            one_shot_strips.push(Vec::with_capacity(1 << 18));
+            streaming_strips.push(Vec::with_capacity(1 << 18));
+        }
+        let info = measure(|| {
+            for (i, band) in pixels.chunks(strip_rows as usize * stride).enumerate() {
+                ws.encode(band, &params, &mut one_shot_strips[i]).unwrap();
+                let mut enc = ws.encoder(&params).unwrap();
+                for sub in band.chunks(8 * stride) {
+                    enc.push(sub, &mut streaming_strips[i]).unwrap();
+                }
+                enc.finish(&mut streaming_strips[i]).unwrap();
+            }
+        });
+        assert_eq!(
+            info.count_total, 0,
+            "multi-strip encode {params:?}: {info:?}"
+        );
+        assert_eq!(one_shot_strips, streaming_strips, "{params:?}");
+        encoded_strips.push((params, one_shot_strips));
+    }
+
+    // 2. Multi-strip decode (`decode_into`, `scan`, `decoder`) across all readings: 0 allocs!
+    let mut decoded_out = Vec::with_capacity(pixels.len());
+    for (params, strips) in &encoded_strips {
+        for reading in [Reading::Strict, Reading::Tiff, Reading::Pdfium] {
+            let options = Options::for_params(params).with_reading(reading);
+            decoded_out.clear();
+            let info = measure(|| {
+                for strip in strips {
+                    let got = ws
+                        .decode_into(strip, params, &options, &mut decoded_out)
+                        .unwrap();
+                    assert_eq!(got.rows, strip_rows);
+                    let scanned = ws.scan(strip, params, &options).unwrap();
+                    assert_eq!(scanned, got);
+                }
+            });
+            assert_eq!(
+                info.count_total, 0,
+                "multi-strip decode {params:?} {reading:?}: {info:?}"
+            );
+            assert!(decoded_out == expected_pixels, "{params:?} {reading:?}");
+
+            decoded_out.clear();
+            let info = measure(|| {
+                for strip in strips {
+                    let mut dec = ws.decoder(strip, params, &options).unwrap();
+                    while let Some(row) = dec.next_row() {
+                        row.append_to(&mut decoded_out);
+                    }
+                    assert_eq!(dec.finish().rows, strip_rows);
+                }
+            });
+            assert_eq!(
+                info.count_total, 0,
+                "multi-strip streaming decoder {params:?} {reading:?}: {info:?}"
+            );
+            assert!(decoded_out == expected_pixels, "{params:?} {reading:?}");
+        }
+    }
+
+    // 3. Narrower right-edge tiles (2550 -> 128 -> 2550): 0 allocations!
+    let edge_params = Params::group4(128, Polarity::BlackIs1).with_rows(4);
+    let edge_pixels = vec![0x5au8; 4 * edge_params.stride()];
+    let mut edge_coded = Vec::with_capacity(1024);
+    let mut edge_decoded = Vec::with_capacity(1024);
+    let info = measure(|| {
+        ws.encode(&edge_pixels, &edge_params, &mut edge_coded)
+            .unwrap();
+        let got = ws
+            .decode_into(
+                &edge_coded,
+                &edge_params,
+                &Options::DEFAULT,
+                &mut edge_decoded,
+            )
+            .unwrap();
+        assert!(got.is_complete());
+    });
+    assert_eq!(info.count_total, 0, "edge tile reuse: {info:?}");
+    assert_eq!(edge_decoded, edge_pixels);
+
+    // 4. Damaged Group 3 lookahead strips reuse `spare` with 0 allocations after strip 0!
+    let (flagged_coded, flagged_params, flagged_pixels) = flagged_block(true);
+    let flagged_opts = Options::DEFAULT.with_damaged_rows(u32::MAX);
+    let mut flagged_ws = Scratch::new();
+    let mut flagged_out = Vec::with_capacity(flagged_pixels.len());
+    // Strip 0 warms `reference`, `coding`, and `spare` (3 allocations).
+    let warm_flagged = measure(|| {
+        let got = flagged_ws
+            .decode_into(
+                &flagged_coded,
+                &flagged_params,
+                &flagged_opts,
+                &mut flagged_out,
+            )
+            .unwrap();
+        assert_eq!(got.rows, 96);
+    });
+    assert_eq!(
+        warm_flagged.count_total, 3,
+        "warm lookahead: {warm_flagged:?}"
+    );
+    // Strips 1..3: 0 allocations!
+    let info = measure(|| {
+        for _ in 0..3 {
+            flagged_out.clear();
+            let got = flagged_ws
+                .decode_into(
+                    &flagged_coded,
+                    &flagged_params,
+                    &flagged_opts,
+                    &mut flagged_out,
+                )
+                .unwrap();
+            assert_eq!(got.rows, 96);
+        }
+    });
+    assert_eq!(info.count_total, 0, "reused lookahead strips: {info:?}");
+    assert_eq!(flagged_out, flagged_pixels);
+
+    // 5. Multi-strip MH -> G4 transcoding via `Scratch` + `Encoder::push_row`: 0 allocs after warm!
+    let (mh_params, mh_strips) = &encoded_strips[2];
+    let g4_strip_params = Params::group4(2550, Polarity::BlackIs1).with_rows(strip_rows);
+    let mut dec_ws = Scratch::new();
+    let mut enc_ws = Scratch::new();
+    let mut g4_out = Vec::with_capacity(1 << 20);
+    // Warm both scratch buffers on strip 0.
+    {
+        let mut dec = dec_ws
+            .decoder(
+                &mh_strips[0],
+                mh_params,
+                &Options::DEFAULT.with_reading(Reading::Tiff),
+            )
+            .unwrap();
+        let mut enc = enc_ws.encoder(&g4_strip_params).unwrap();
+        while let Some(row) = dec.next_row() {
+            enc.push_row(&row, &mut g4_out).unwrap();
+        }
+        assert!(dec.finish().is_complete());
+        enc.finish(&mut g4_out).unwrap();
+    }
+    assert_eq!(g4_out, encoded_strips[0].1[0]);
+    // Strips 1 and 2 transcode with 0 heap allocations!
+    let info = measure(|| {
+        for (mh_strip, g4_strip) in mh_strips[1..3].iter().zip(&encoded_strips[0].1[1..3]) {
+            g4_out.clear();
+            let mut dec = dec_ws
+                .decoder(
+                    mh_strip,
+                    mh_params,
+                    &Options::DEFAULT.with_reading(Reading::Tiff),
+                )
+                .unwrap();
+            let mut enc = enc_ws.encoder(&g4_strip_params).unwrap();
+            while let Some(row) = dec.next_row() {
+                enc.push_row(&row, &mut g4_out).unwrap();
+            }
+            assert!(dec.finish().is_complete());
+            enc.finish(&mut g4_out).unwrap();
+            assert_eq!(g4_out, *g4_strip);
+        }
+    });
+    assert_eq!(
+        info.count_total, 0,
+        "multi-strip push_row transcode: {info:?}"
+    );
+
+    // 6. Shrinking `Limits::working` on reuse strictly enforces the smaller cap and bounds memory.
+    let dense_params = Params::group4(5000, Polarity::BlackIs1).with_rows(2);
+    let dense_pixels = vec![0b1010_1010u8; 2 * dense_params.stride()];
+    let mut dense_coded = Vec::new();
+    let mut cap_ws = Scratch::new();
+    cap_ws
+        .encode(&dense_pixels, &dense_params, &mut dense_coded)
+        .unwrap();
+    let tight = Options::new(Limits::DEFAULT.with_working(80));
+    let info = measure(|| {
+        let got = cap_ws.scan(&dense_coded, &dense_params, &tight).unwrap();
+        assert_eq!(got.end, End::Cap(Cap::Working));
+        assert_eq!(got.rows, 0);
+    });
+    // Both oversized encoder buffers (~40 KiB total) are freed before allocating the
+    // two shrunk 14-element buffers (112 bytes total), so net live bytes drop and
+    // total allocated bytes stay within the tight working cap plus sentinels.
+    assert_eq!(info.count_total, 2, "tight cap shrink: {info:?}");
+    assert!(
+        info.bytes_total <= 2 * (10 + 4) * (core::mem::size_of::<u32>() as u64),
+        "tight cap shrink bytes: {info:?}"
+    );
+    assert!(
+        info.bytes_current < 0,
+        "tight cap frees oversized buffers: {info:?}"
+    );
 }

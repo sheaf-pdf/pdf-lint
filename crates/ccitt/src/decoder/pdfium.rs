@@ -114,10 +114,11 @@ impl<S: Sink> Decoder<'_, S> {
                 tag == 1
             }
         };
+        let ws = self.scratch.get_mut();
         let got = if alone {
             one_dimensional(
                 &mut self.reader,
-                &mut self.coding,
+                &mut ws.coding,
                 columns,
                 most,
                 row,
@@ -126,8 +127,8 @@ impl<S: Sink> Decoder<'_, S> {
         } else {
             two_dimensional(
                 &mut self.reader,
-                &self.reference,
-                &mut self.coding,
+                &ws.reference,
+                &mut ws.coding,
                 columns,
                 most,
                 row,
@@ -143,7 +144,8 @@ impl<S: Sink> Decoder<'_, S> {
         if self.aligned {
             self.pad_to_byte(end);
         }
-        core::mem::swap(&mut self.reference, &mut self.coding);
+        let ws = self.scratch.get_mut();
+        core::mem::swap(&mut ws.reference, &mut ws.coding);
         self.rows += 1;
         self.left -= stride;
         self.read = self.reader.bits_read().min(end);

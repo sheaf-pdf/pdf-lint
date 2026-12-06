@@ -80,7 +80,7 @@ impl<S: Sink> Decoder<'_, S> {
     }
 
     /// Whether another damaged row may still be replaced under the configured
-    /// [`Options::damaged_rows`] and [`DamagedRowScope`].
+    /// [`super::Options::damaged_rows`] and [`DamagedRowScope`].
     #[inline]
     fn can_replace(&self) -> bool {
         let count = match self.damaged_row_policy.scope {
@@ -155,10 +155,11 @@ impl<S: Sink> Decoder<'_, S> {
                 Replacement::KeepPartial
             );
         let mut open_black = None;
+        let ws = self.scratch.get_mut();
         let got = match (alone, keep_partial) {
             (true, false) => runs::one_dimensional(
                 &mut self.reader,
-                &mut self.coding,
+                &mut ws.coding,
                 self.params.columns,
                 self.most,
                 self.rows,
@@ -166,8 +167,8 @@ impl<S: Sink> Decoder<'_, S> {
             ),
             (false, false) => row::two_dimensional(
                 &mut self.reader,
-                &self.reference,
-                &mut self.coding,
+                &ws.reference,
+                &mut ws.coding,
                 self.params.columns,
                 self.most,
                 self.rows,
@@ -175,7 +176,7 @@ impl<S: Sink> Decoder<'_, S> {
             ),
             (true, true) => runs::one_dimensional_partial(
                 &mut self.reader,
-                &mut self.coding,
+                &mut ws.coding,
                 self.params.columns,
                 self.most,
                 self.rows,
@@ -184,8 +185,8 @@ impl<S: Sink> Decoder<'_, S> {
             ),
             (false, true) => row::two_dimensional_partial(
                 &mut self.reader,
-                &self.reference,
-                &mut self.coding,
+                &ws.reference,
+                &mut ws.coding,
                 self.params.columns,
                 self.most,
                 self.rows,
@@ -209,7 +210,8 @@ impl<S: Sink> Decoder<'_, S> {
                         return self.replace_or_end(fault, Some(code), Partial::Closed);
                     }
                 }
-                core::mem::swap(&mut self.reference, &mut self.coding);
+                let ws = self.scratch.get_mut();
+                core::mem::swap(&mut ws.reference, &mut ws.coding);
                 self.rows += 1;
                 self.left -= stride;
                 self.read = self.reader.bits_read();
@@ -336,10 +338,11 @@ impl<S: Sink> Decoder<'_, S> {
     fn redecode_current(&mut self, first: u64, alone: bool) {
         self.reader.seek(first);
         let (columns, most) = (self.params.columns, self.most);
+        let ws = self.scratch.get_mut();
         let again = if alone {
             runs::one_dimensional(
                 &mut self.reader,
-                &mut self.coding,
+                &mut ws.coding,
                 columns,
                 most,
                 self.rows,
@@ -348,8 +351,8 @@ impl<S: Sink> Decoder<'_, S> {
         } else {
             row::two_dimensional(
                 &mut self.reader,
-                &self.reference,
-                &mut self.coding,
+                &ws.reference,
+                &mut ws.coding,
                 columns,
                 most,
                 self.rows,
@@ -402,7 +405,7 @@ impl<S: Sink> Decoder<'_, S> {
         let mixed = matches!(self.params.coding, Coding::Group3Mixed { .. });
         let aligned = matches!(self.params.align, Align::RowStart);
         let (columns, most) = (self.params.columns, self.most);
-        let mut spare = match self.spare.take() {
+        let mut spare = match self.scratch.get_mut().spare.take() {
             Some(spare) => spare,
             None => Line::white_within(columns, most),
         };
@@ -444,7 +447,7 @@ impl<S: Sink> Decoder<'_, S> {
             } else {
                 row::two_dimensional(
                     &mut self.reader,
-                    &self.coding,
+                    &self.scratch.get().coding,
                     &mut spare,
                     columns,
                     most,
@@ -454,7 +457,7 @@ impl<S: Sink> Decoder<'_, S> {
             };
             match got {
                 Ok(()) => {
-                    core::mem::swap(&mut self.coding, &mut spare);
+                    core::mem::swap(&mut self.scratch.get_mut().coding, &mut spare);
                     rows += 1;
                     left -= stride;
                     ahead.rows += 1;
@@ -477,7 +480,7 @@ impl<S: Sink> Decoder<'_, S> {
         {
             self.looked = self.looked.max(self.reader.bits_read());
         }
-        self.spare = Some(spare);
+        self.scratch.get_mut().spare = Some(spare);
         ahead
     }
 
@@ -581,7 +584,8 @@ impl<S: Sink> Decoder<'_, S> {
 
     /// A damaged row, `fault` said already, under the damaged-row rule:
     /// where `code`, its end, was found and [`can_replace`](Decoder::can_replace)
-    /// holds, replaces the row according to [`DamagedRowPolicy::replacement`];
+    /// holds, replaces the row according to
+    /// [`super::DamagedRowPolicy::replacement`];
     /// says [`FaultKind::Replaced`] at the code; and reading goes on at the
     /// code, the next row's start, so that six from it are the end-of-block
     /// pattern. Else the decode ends at `fault`.
@@ -595,34 +599,30 @@ impl<S: Sink> Decoder<'_, S> {
             self.read = fault.bit;
             return Err(End::Fault(fault));
         };
+        let ws = self.scratch.get_mut();
         match self.damaged_row_policy.replacement {
             Replacement::PreviousIfSoundElseWhite => {
                 if self.rows == 0 || self.replacement {
                     // A white row, its line cleared and closed: no copy and no room.
-                    self.coding.clear();
-                    self.coding.close(self.params.columns);
-                    core::mem::swap(&mut self.reference, &mut self.coding);
+                    ws.coding.clear();
+                    ws.coding.close(self.params.columns);
+                    core::mem::swap(&mut ws.reference, &mut ws.coding);
                 }
             }
             Replacement::RepeatPrevious => {
-                // `self.reference` already holds the last sound row (or the
+                // `ws.reference` already holds the last sound row (or the
                 // initial imaginary white row before row 0).
             }
             Replacement::White => {
-                self.coding.clear();
-                self.coding.close(self.params.columns);
-                core::mem::swap(&mut self.reference, &mut self.coding);
+                ws.coding.clear();
+                ws.coding.close(self.params.columns);
+                core::mem::swap(&mut ws.reference, &mut ws.coding);
             }
             Replacement::KeepPartial => {
                 if let Partial::Unclosed(open_black) = partial {
-                    row::close_partial(
-                        &mut self.coding,
-                        open_black,
-                        self.params.columns,
-                        self.most,
-                    );
+                    row::close_partial(&mut ws.coding, open_black, self.params.columns, self.most);
                 }
-                core::mem::swap(&mut self.reference, &mut self.coding);
+                core::mem::swap(&mut ws.reference, &mut ws.coding);
             }
         }
         if self.sink.wants() {
@@ -2198,8 +2198,12 @@ mod tests {
                     assert_eq!(got.decoded.read, bytes_of(second), "{what}");
                 }
                 let decoder = Decoder::new(&data, &with_codes(coding), &options).unwrap();
-                assert_eq!(decoder.reference.room(), working / 8, "{what}");
-                assert_eq!(decoder.coding.room(), working / 8, "{what}");
+                assert_eq!(
+                    decoder.scratch.get().reference.room(),
+                    working / 8,
+                    "{what}"
+                );
+                assert_eq!(decoder.scratch.get().coding.room(), working / 8, "{what}");
             }
         }
     }

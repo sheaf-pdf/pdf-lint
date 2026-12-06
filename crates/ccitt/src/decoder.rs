@@ -17,6 +17,7 @@ use core::fmt;
 use crate::bits::Reader;
 use crate::line::{self, Line};
 use crate::params::{Align, Coding, Params, Polarity};
+use crate::scratch::Scratch;
 
 mod group3;
 mod pdfium;
@@ -777,6 +778,26 @@ pub fn decode(data: &[u8], params: &Params, options: &Options) -> Result<Vec<u8>
     }
 }
 
+pub(crate) fn decode_in_scratch(
+    data: &[u8],
+    params: &Params,
+    options: &Options,
+    scratch: &mut Scratch,
+) -> Result<Vec<u8>, Error> {
+    let mut first: Option<Fault> = None;
+    let mut pixels = Vec::new();
+    let decoded = decode_into_in_scratch(data, params, options, &mut pixels, &mut first, scratch)
+        .map_err(Error::Refused)?;
+    match first {
+        None if decoded.is_complete() => Ok(pixels),
+        fault => Err(Error::Unclean {
+            pixels,
+            decoded,
+            fault,
+        }),
+    }
+}
+
 /// `data` decoded as `params` say, under `options`' caps, its rows appended
 /// to `out` as [`decode`] gives them: [`decode_into_with`] with no sink, so
 /// that no work is done for faults.
@@ -834,7 +855,28 @@ pub fn decode_into_with<S: Sink + ?Sized>(
     out: &mut Vec<u8>,
     sink: &mut S,
 ) -> Result<Decoded, Refused> {
-    let mut decoder = Decoder::with_sink(data, params, options, sink)?;
+    let decoder = Decoder::with_sink(data, params, options, sink)?;
+    Ok(drive_decode_into(decoder, params, options, out))
+}
+
+pub(crate) fn decode_into_in_scratch<S: Sink + ?Sized>(
+    data: &[u8],
+    params: &Params,
+    options: &Options,
+    out: &mut Vec<u8>,
+    sink: &mut S,
+    scratch: &mut Scratch,
+) -> Result<Decoded, Refused> {
+    let decoder = Decoder::with_sink_and_scratch(data, params, options, sink, scratch)?;
+    Ok(drive_decode_into(decoder, params, options, out))
+}
+
+fn drive_decode_into<S: Sink>(
+    mut decoder: Decoder<'_, S>,
+    params: &Params,
+    options: &Options,
+    out: &mut Vec<u8>,
+) -> Decoded {
     let stride = params.stride();
     let start = out.len();
     while decoder.advance() {
@@ -860,13 +902,13 @@ pub fn decode_into_with<S: Sink + ?Sized>(
         let at = out.len();
         out.resize(at + stride, 0);
         line::paint(
-            &decoder.reference,
+            &decoder.scratch.get().reference,
             params.columns,
             params.polarity,
             &mut out[at..],
         );
     }
-    Ok(decoder.finish())
+    decoder.finish()
 }
 
 /// `data` read as [`decode_into`] reads it, with no pixel made, under any
@@ -911,6 +953,44 @@ pub fn scan_with<S: Sink + ?Sized>(
     Ok(decoder.finish())
 }
 
+pub(crate) fn scan_in_scratch<S: Sink + ?Sized>(
+    data: &[u8],
+    params: &Params,
+    options: &Options,
+    sink: &mut S,
+    scratch: &mut Scratch,
+) -> Result<Decoded, Refused> {
+    let mut decoder = Decoder::with_sink_and_scratch(data, params, options, sink, scratch)?;
+    while decoder.advance() {}
+    Ok(decoder.finish())
+}
+
+/// Either owned line buffers (for standalone [`Decoder::new`] /
+/// [`Decoder::with_sink`]) or borrowed from a caller-owned [`Scratch`] (for
+/// zero-allocation multi-strip / tiled decoding).
+enum Buffers<'d> {
+    Owned(Scratch),
+    Borrowed(&'d mut Scratch),
+}
+
+impl Buffers<'_> {
+    #[inline]
+    pub(crate) fn get(&self) -> &Scratch {
+        match self {
+            Buffers::Owned(scratch) => scratch,
+            Buffers::Borrowed(scratch) => scratch,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn get_mut(&mut self) -> &mut Scratch {
+        match self {
+            Buffers::Owned(scratch) => scratch,
+            Buffers::Borrowed(scratch) => scratch,
+        }
+    }
+}
+
 /// A decoder that gives one row at a time, of any [`Coding`] and under any
 /// reading ([`Options::reading`]), for a caller that paints rows into a
 /// layout of its own, or stops when it has the rows it wants.
@@ -941,10 +1021,9 @@ pub struct Decoder<'d, S = ()> {
     most: usize,
     /// The bytes of rows the output cap leaves.
     left: u64,
-    /// The row above the next, as its changes: the last row given.
-    reference: Line,
-    /// The next row's changes, kept to keep their room.
-    coding: Line,
+    /// The row buffers (`reference`, `coding`, and optional lookahead `spare`),
+    /// either owned or borrowed from a [`Scratch`].
+    scratch: Buffers<'d>,
     /// The rows given.
     rows: u32,
     /// The bits read: to the end of the last code taken, or to the bit a
@@ -982,8 +1061,6 @@ pub struct Decoder<'d, S = ()> {
     /// has ended at a code: no code is looked for after a row that ends at
     /// or before it.
     whole_to: u64,
-    /// A third row's changes, for reading rows ahead, made at the first.
-    spare: Option<Line>,
     /// Whose reading it takes ([`Options::reading`]).
     reading: Reading,
     /// Under [`Reading::Pdfium`], whether rows are still put on a byte:
@@ -1008,6 +1085,22 @@ impl<'d> Decoder<'d> {
     pub fn new(data: &'d [u8], params: &Params, options: &Options) -> Result<Decoder<'d>, Refused> {
         Decoder::with_sink(data, params, options, ())
     }
+
+    /// A decoder of `data` reusing `scratch`'s internal row buffers and giving
+    /// no fault to anyone: [`Decoder::with_sink_and_scratch`] given `()`.
+    /// Equivalent to [`Scratch::decoder`].
+    ///
+    /// # Errors
+    ///
+    /// [`Refused`], as [`Decoder::with_sink`], leaving `scratch` unchanged.
+    pub fn with_scratch(
+        data: &'d [u8],
+        params: &Params,
+        options: &Options,
+        scratch: &'d mut Scratch,
+    ) -> Result<Decoder<'d>, Refused> {
+        Decoder::with_sink_and_scratch(data, params, options, (), scratch)
+    }
 }
 
 /// The most bytes of coded data a decoder takes (`2⁶¹ − 17`): [`Reader::seek`]
@@ -1020,6 +1113,28 @@ const _: () = assert!((MAX_INPUT_BYTES + 16).checked_mul(8).is_some());
 #[inline]
 const fn accepts_input_len(len: u64) -> bool {
     len <= MAX_INPUT_BYTES
+}
+
+fn validate_decoder(
+    data: &[u8],
+    params: &Params,
+    options: &Options,
+) -> Result<(usize, bool), Refused> {
+    if params.columns == 0 {
+        return Err(Refused::Columns);
+    }
+    if !accepts_input_len(data.len() as u64) {
+        return Err(Refused::Input);
+    }
+    let pdfium = matches!(options.reading, Reading::Pdfium);
+    if pdfium && (params.rows.is_none() || params.columns > crate::pdf::PDFIUM_MAX_DIMENSION) {
+        return Err(Refused::Pdfium);
+    }
+    let most = (params.columns as usize).min(options.limits.working / 8);
+    // Table 11: only where end-of-line codes are promised and `/K` isn't
+    // below 0; and never under PDFium's reading.
+    let tolerant = params.end_of_line && !matches!(params.coding, Coding::Group4) && !pdfium;
+    Ok((most, tolerant))
 }
 
 impl<'d, S: Sink> Decoder<'d, S> {
@@ -1050,27 +1165,65 @@ impl<'d, S: Sink> Decoder<'d, S> {
         options: &Options,
         sink: S,
     ) -> Result<Decoder<'d, S>, Refused> {
-        if params.columns == 0 {
-            return Err(Refused::Columns);
-        }
-        if !accepts_input_len(data.len() as u64) {
-            return Err(Refused::Input);
-        }
-        let pdfium = matches!(options.reading, Reading::Pdfium);
-        if pdfium && (params.rows.is_none() || params.columns > crate::pdf::PDFIUM_MAX_DIMENSION) {
-            return Err(Refused::Pdfium);
-        }
-        let most = (params.columns as usize).min(options.limits.working / 8);
-        // Table 11: only where end-of-line codes are promised and `/K` isn't
-        // below 0; and never under PDFium's reading.
-        let tolerant = params.end_of_line && !matches!(params.coding, Coding::Group4) && !pdfium;
-        Ok(Decoder {
+        let (most, tolerant) = validate_decoder(data, params, options)?;
+        Ok(Decoder::build(
+            data,
+            params,
+            options,
+            most,
+            tolerant,
+            Buffers::Owned(Scratch::for_decoder(params.columns, most)),
+            sink,
+        ))
+    }
+
+    /// A decoder of `data` with fault `sink`, reusing `scratch`'s internal row
+    /// buffers. Equivalent to [`Scratch::decoder_with_sink`].
+    ///
+    /// When the decoder finishes or is dropped, `scratch` keeps its row
+    /// allocations for the next strip or tile. If `scratch`'s buffers exceed
+    /// `options.limits.working`, they are resized down so
+    /// [`Limits::working`] is strictly enforced.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused`], as [`Decoder::with_sink`], leaving `scratch` unchanged.
+    pub fn with_sink_and_scratch(
+        data: &'d [u8],
+        params: &Params,
+        options: &Options,
+        sink: S,
+        scratch: &'d mut Scratch,
+    ) -> Result<Decoder<'d, S>, Refused> {
+        let (most, tolerant) = validate_decoder(data, params, options)?;
+        let cap = options.limits.working / 8;
+        scratch.prepare_decoder(params.columns, most, cap);
+        Ok(Decoder::build(
+            data,
+            params,
+            options,
+            most,
+            tolerant,
+            Buffers::Borrowed(scratch),
+            sink,
+        ))
+    }
+
+    fn build(
+        data: &'d [u8],
+        params: &Params,
+        options: &Options,
+        most: usize,
+        tolerant: bool,
+        scratch: Buffers<'d>,
+        sink: S,
+    ) -> Decoder<'d, S> {
+        Decoder {
             reader: Reader::with_order(data, params.bit_order),
             params: *params,
             most,
             left: options.limits.output,
-            reference: Line::white_within(params.columns, most),
-            coding: Line::white_within(params.columns, most),
+            scratch,
             rows: 0,
             read: 0,
             end: None,
@@ -1084,13 +1237,12 @@ impl<'d, S: Sink> Decoder<'d, S> {
             no_code_ahead: false,
             lines: false,
             whole_to: 0,
-            spare: None,
             reading: options.reading,
             aligned: matches!(params.align, Align::RowStart),
             #[cfg(any(test, fuzzing))]
             looked: 0,
             sink,
-        })
+        }
     }
 
     /// The next row, or `None` once decoding has ended
@@ -1111,7 +1263,7 @@ impl<'d, S: Sink> Decoder<'d, S> {
             return None;
         }
         Some(Row {
-            line: &self.reference,
+            line: &self.scratch.get().reference,
             index: self.rows - 1,
             columns: self.params.columns,
             polarity: self.params.polarity,
@@ -1260,10 +1412,11 @@ impl<'d, S: Sink> Decoder<'d, S> {
             let bit = self.reader.bits_read();
             self.give(FaultKind::NoEndOfLine, bit);
         }
+        let buf = self.scratch.get_mut();
         let got = row::two_dimensional(
             &mut self.reader,
-            &self.reference,
-            &mut self.coding,
+            &buf.reference,
+            &mut buf.coding,
             self.params.columns,
             self.most,
             self.rows,
@@ -1271,7 +1424,7 @@ impl<'d, S: Sink> Decoder<'d, S> {
         );
         match got {
             Ok(()) => {
-                core::mem::swap(&mut self.reference, &mut self.coding);
+                core::mem::swap(&mut buf.reference, &mut buf.coding);
                 self.rows += 1;
                 self.left -= stride;
                 self.read = self.reader.bits_read();
@@ -1505,9 +1658,9 @@ fn end_of_line_in_32(reader: &mut Reader<'_>) -> bool {
 /// replacement, never a pixel.
 #[derive(Clone, Copy)]
 pub struct Row<'r> {
-    line: &'r Line,
+    pub(crate) line: &'r Line,
     index: u32,
-    columns: u32,
+    pub(crate) columns: u32,
     polarity: Polarity,
     replacement: bool,
 }
@@ -1517,6 +1670,12 @@ impl<'r> Row<'r> {
     #[must_use]
     pub fn index(&self) -> u32 {
         self.index
+    }
+
+    /// The width of this row in pixels ([`Params::columns`]).
+    #[must_use]
+    pub fn columns(&self) -> u32 {
+        self.columns
     }
 
     /// Whether it stands in for a damaged row, where damaged rows are
@@ -2484,15 +2643,23 @@ pub(crate) mod tests {
                 assert_eq!(got.decoded.read, 1, "{working}: to the row given");
             }
             let decoder = Decoder::new(&coded, &params, &options).unwrap();
-            assert_eq!(decoder.reference.room(), working / 8, "{working}");
-            assert_eq!(decoder.coding.room(), working / 8, "{working}");
+            assert_eq!(
+                decoder.scratch.get().reference.room(),
+                working / 8,
+                "{working}"
+            );
+            assert_eq!(
+                decoder.scratch.get().coding.room(),
+                working / 8,
+                "{working}"
+            );
         }
         // A wide row's room starts at 4,092 changes, the width's below it.
         let options = Options::DEFAULT;
         let wide = Decoder::new(&[], &Params::group4(u32::MAX, Polarity::BlackIs1), &options);
-        assert_eq!(wide.unwrap().reference.room(), 4092);
+        assert_eq!(wide.unwrap().scratch.get().reference.room(), 4092);
         let narrow = Decoder::new(&[], &Params::group4(100, Polarity::BlackIs1), &options);
-        assert_eq!(narrow.unwrap().coding.room(), 100);
+        assert_eq!(narrow.unwrap().scratch.get().coding.room(), 100);
     }
 
     /// With no count stated, a decode that has given `u32::MAX` rows ends
