@@ -22,6 +22,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use ccitt::tiff::{Compression, FillOrder, Photometric, T4Options, TiffParams};
 use ccitt::{Align, Coding, Fault, Options, Params, Polarity, decode_into_with, encode};
 
 // The unit tests use all of it; these, the standard pages and the wide one.
@@ -77,6 +78,26 @@ fn tiff(page: &Page, compression: u16, strip: &[u8]) -> Vec<u8> {
 /// type and its value, one SHORT, LONG or RATIONAL, the last the value
 /// over 1, its two LONGs after the tags and before the strip.
 fn tagged(page: &Page, compression: u16, more: &[(u16, u16, u32)], strip: &[u8]) -> Vec<u8> {
+    tagged_with(
+        page,
+        compression,
+        Photometric::WhiteIsZero,
+        FillOrder::MsbToLsb,
+        more,
+        strip,
+    )
+}
+
+/// Like [`tagged`], with explicit `photometric` (tag 262) and `fill_order`
+/// (tag 266).
+fn tagged_with(
+    page: &Page,
+    compression: u16,
+    photometric: Photometric,
+    fill_order: FillOrder,
+    more: &[(u16, u16, u32)],
+    strip: &[u8],
+) -> Vec<u8> {
     // The header, the count of tags, the tags and the offset of no next
     // directory; then each RATIONAL's two LONGs.
     let count = 10 + more.len();
@@ -92,10 +113,10 @@ fn tagged(page: &Page, compression: u16, more: &[(u16, u16, u32)], strip: &[u8])
         // BitsPerSample.
         (258, SHORT, 1),
         (259, SHORT, compression.into()),
-        // PhotometricInterpretation: WhiteIsZero, so a 1 bit is black.
-        (262, SHORT, 0),
-        // FillOrder: the leftmost pixel in a byte's high bit.
-        (266, SHORT, 1),
+        // PhotometricInterpretation.
+        (262, SHORT, photometric.tag().into()),
+        // FillOrder.
+        (266, SHORT, fill_order.tag().into()),
         // StripOffsets.
         (273, LONG, at),
         // SamplesPerPixel.
@@ -723,4 +744,331 @@ fn the_decoder_reads_libtiffs_rows_on_a_byte() {
             );
         }
     }
+}
+
+/// Decodes `strip` via `tiff_params.to_decode()` (`Reading::Tiff`) and holds
+/// it to `page`'s rows `first..first + rows`, every byte read, 0 faults.
+fn tiff_decodes_to_its_rows(
+    strip: &[u8],
+    page: &Page,
+    first: u32,
+    rows: u32,
+    tiff_params: TiffParams,
+    what: &str,
+) {
+    let (params, options) = tiff_params.with_rows(rows).to_decode().unwrap();
+    let mut pixels = Vec::new();
+    let mut faults: Vec<Fault> = Vec::new();
+    let decoded = decode_into_with(strip, &params, &options, &mut pixels, &mut faults).unwrap();
+    assert_eq!(faults, [], "{what}");
+    assert!(decoded.is_complete(), "{what}: {decoded:?}");
+    assert_eq!(decoded.rows, rows, "{what}");
+    assert_eq!(decoded.read, strip.len(), "{what}: the bytes read");
+    let (from, to) = (
+        first as usize * page.stride,
+        (first + rows) as usize * page.stride,
+    );
+    assert!(
+        pixels == page.data[from..to],
+        "{what}: the decoder's rows aren't the page's"
+    );
+}
+
+/// Bidirectional `FillOrder = 2` (`tiffcp -f lsb2msb`) witness across TIFF
+/// Compressions 2 (Modified Huffman), 3 (`g3`, `g3:fill`, `g3:2d`,
+/// `g3:2d:fill` at cadences 2 and 4), and 4 (Group 4), in one strip and in
+/// strips of 32 rows, driven through `ccitt::tiff::TiffParams` and
+/// `Reading::Tiff`.
+#[test]
+#[ignore = "runs libtiff's tiffcp: `just test-libtiff`"]
+fn libtiff_lsb_first_round_trips_every_compression_and_strip_layout() {
+    const ROWS: u32 = 32;
+    for page in pages() {
+        let uncompressed = tiff(&page, UNCOMPRESSED, &page.data);
+
+        // 1. Compression 4 (Group 4) with FillOrder = 2, single-strip & 32-row strips.
+        let g4_tiff =
+            TiffParams::new(Compression::Group4, page.width).with_fill_order(FillOrder::LsbToMsb);
+        for rows in [page.height, ROWS] {
+            let name = format!("{}-g4-lsb-{rows}", page.name);
+            let copied =
+                copied_in_strips(&uncompressed, &["-c", "g4", "-f", "lsb2msb"], rows, &name);
+            assert_eq!(values(&copied, 266, &name), [2], "{name}: FillOrder");
+            let strips = strips(&copied, &name);
+            assert_eq!(strips.len() as u32, page.height.div_ceil(rows), "{name}");
+            for (i, strip) in strips.iter().enumerate() {
+                let first = i as u32 * rows;
+                let count = rows.min(page.height - first);
+                let what = format!("{name}, strip {i}");
+                let (from, to) = (
+                    first as usize * page.stride,
+                    (first + count) as usize * page.stride,
+                );
+                let mut ours = Vec::new();
+                let params = g4_tiff.with_rows(count).to_params().unwrap();
+                encode(&page.data[from..to], &params, &mut ours).unwrap();
+                assert!(
+                    *strip == ours,
+                    "{what}: libtiff's {} bytes, ours {}",
+                    strip.len(),
+                    ours.len()
+                );
+                tiff_decodes_to_its_rows(strip, &page, first, count, g4_tiff, &what);
+            }
+            if rows == page.height {
+                // Feed our FillOrder = 2 Group 4 strip back into libtiff -> MSB uncompressed.
+                let coded = tagged_with(
+                    &page,
+                    GROUP_4,
+                    Photometric::WhiteIsZero,
+                    FillOrder::LsbToMsb,
+                    &[],
+                    &strips[0],
+                );
+                let dec_name = format!("{name}-none");
+                let decoded = strip(
+                    &copied_in_strips(
+                        &coded,
+                        &["-c", "none", "-f", "msb2lsb"],
+                        page.height,
+                        &dec_name,
+                    ),
+                    &dec_name,
+                );
+                assert!(
+                    decoded == page.data,
+                    "{dec_name}: libtiff decoded pixels differ"
+                );
+            }
+        }
+
+        // 2. Compression 3 (Group 3, all 4 T4Options forms x cadences 2 and 4) with FillOrder = 2.
+        for (form, dpi, k) in FORMS {
+            let t4 = T4Options::NONE
+                .with_two_dimensional(form.contains("2d"))
+                .with_fill_bits(form.contains("fill"));
+            let g3_tiff = TiffParams::new(Compression::Group3, page.width)
+                .with_fill_order(FillOrder::LsbToMsb)
+                .with_t4_options(t4)
+                .with_group3_2d_k(if k == 0 { 2 } else { k });
+            let more: Vec<(u16, u16, u32)> =
+                dpi.map(|dpi| (283, RATIONAL, dpi)).into_iter().collect();
+            let src = tagged(&page, UNCOMPRESSED, &more, &page.data);
+            for rows in [page.height, ROWS] {
+                let at = dpi.map_or(String::new(), |dpi| format!("-{dpi}dpi"));
+                let name = format!("{}-{}{at}-lsb-{rows}", page.name, form.replace(':', "-"));
+                let copied = copied_in_strips(&src, &["-c", form, "-f", "lsb2msb"], rows, &name);
+                assert_eq!(values(&copied, 266, &name), [2], "{name}: FillOrder");
+                let strips = strips(&copied, &name);
+                assert_eq!(strips.len() as u32, page.height.div_ceil(rows), "{name}");
+                for (i, strip) in strips.iter().enumerate() {
+                    let first = i as u32 * rows;
+                    let count = rows.min(page.height - first);
+                    let what = format!("{name}, strip {i}");
+                    let (from, to) = (
+                        first as usize * page.stride,
+                        (first + count) as usize * page.stride,
+                    );
+                    let mut ours = Vec::new();
+                    let params = g3_tiff.with_rows(count).to_params().unwrap();
+                    encode(&page.data[from..to], &params, &mut ours).unwrap();
+                    assert!(
+                        *strip == ours,
+                        "{what}: libtiff's {} bytes, ours {}",
+                        strip.len(),
+                        ours.len()
+                    );
+                    tiff_decodes_to_its_rows(strip, &page, first, count, g3_tiff, &what);
+                }
+                if rows == page.height {
+                    let coded = tagged_with(
+                        &page,
+                        GROUP_3,
+                        Photometric::WhiteIsZero,
+                        FillOrder::LsbToMsb,
+                        &[(292, LONG, t4.bits())],
+                        &strips[0],
+                    );
+                    let dec_name = format!("{name}-none");
+                    let decoded = strip(
+                        &copied_in_strips(
+                            &coded,
+                            &["-c", "none", "-f", "msb2lsb"],
+                            page.height,
+                            &dec_name,
+                        ),
+                        &dec_name,
+                    );
+                    assert!(
+                        decoded == page.data,
+                        "{dec_name}: libtiff decoded pixels differ"
+                    );
+                }
+            }
+        }
+
+        // 3. Compression 2 (Modified Huffman) with FillOrder = 2, single-strip & 32-row strips.
+        let mh_tiff = TiffParams::new(Compression::ModifiedHuffman, page.width)
+            .with_fill_order(FillOrder::LsbToMsb);
+        let mut given_mh = Vec::new();
+        encode(
+            &page.data,
+            &mh_tiff.with_rows(page.height).to_params().unwrap(),
+            &mut given_mh,
+        )
+        .unwrap();
+        let input_mh = tagged_with(
+            &page,
+            ROWS_ON_A_BYTE,
+            Photometric::WhiteIsZero,
+            FillOrder::LsbToMsb,
+            &[],
+            &given_mh,
+        );
+        let dec_mh_name = format!("{}-mh-lsb-none", page.name);
+        let dec_mh = strip(
+            &copied_in_strips(
+                &input_mh,
+                &["-c", "none", "-f", "msb2lsb"],
+                page.height,
+                &dec_mh_name,
+            ),
+            &dec_mh_name,
+        );
+        assert!(
+            dec_mh == page.data,
+            "{dec_mh_name}: libtiff decoded differs"
+        );
+        for rows in [page.height, ROWS] {
+            let name = format!("{}-mh-lsb-{rows}", page.name);
+            let copied = copied_in_strips(&input_mh, &["-f", "lsb2msb"], rows, &name);
+            assert_eq!(values(&copied, 259, &name), [2], "{name}: Compression");
+            assert_eq!(values(&copied, 266, &name), [2], "{name}: FillOrder");
+            let strips = strips(&copied, &name);
+            assert_eq!(strips.len() as u32, page.height.div_ceil(rows), "{name}");
+            for (i, strip) in strips.iter().enumerate() {
+                let first = i as u32 * rows;
+                let count = rows.min(page.height - first);
+                let what = format!("{name}, strip {i}");
+                let (from, to) = (
+                    first as usize * page.stride,
+                    (first + count) as usize * page.stride,
+                );
+                let mut ours = Vec::new();
+                let params = mh_tiff.with_rows(count).to_params().unwrap();
+                encode(&page.data[from..to], &params, &mut ours).unwrap();
+                assert!(
+                    *strip == ours,
+                    "{what}: libtiff's {} bytes, ours {}",
+                    strip.len(),
+                    ours.len()
+                );
+                tiff_decodes_to_its_rows(strip, &page, first, count, mh_tiff, &what);
+            }
+        }
+        println!(
+            "{}: FillOrder=2 (lsb2msb) round-tripped through libtiff across Compressions 2, 3 (all 4 forms), and 4 (1-strip & 32-row strips)",
+            page.name
+        );
+    }
+}
+
+/// Empirically verifies TIFF 6.0's `PhotometricInterpretation = 1` (`BlackIsZero`)
+/// rule against libtiff: libtiff encodes sample `0` as CCITT white runs and
+/// sample `1` as CCITT black runs regardless of PhotometricInterpretation, so
+/// raw sample decoding stays `Polarity::BlackIs1` (`invert_black_is_zero: false`),
+/// while `with_invert_black_is_zero(true)` decodes directly to visually inverted
+/// (`1 = visual black`) rows.
+#[test]
+#[ignore = "runs libtiff's tiffcp: `just test-libtiff`"]
+fn libtiff_photometric_black_is_zero_codes_raw_samples_as_black_is_1() {
+    let page = pages::standard()
+        .into_iter()
+        .find(|p| p.name == "text300-2550x3300")
+        .unwrap();
+    let pad = (8 - page.width % 8) % 8;
+    let inside = !(((1u16 << pad) - 1) as u8);
+    let mut inverted_page: Vec<u8> = page.data.iter().map(|&b| !b).collect();
+    for row in inverted_page.chunks_exact_mut(page.stride) {
+        row[page.stride - 1] &= inside;
+    }
+
+    let src = tagged_with(
+        &page,
+        UNCOMPRESSED,
+        Photometric::BlackIsZero,
+        FillOrder::MsbToLsb,
+        &[],
+        &page.data,
+    );
+    for (flag, comp) in [("g3", Compression::Group3), ("g4", Compression::Group4)] {
+        let name = format!("text300-blackiszero-{flag}");
+        let copied = copied(&src, &["-c", flag], &page, &name);
+        assert_eq!(values(&copied, 262, &name), [1], "{name}: Photometric");
+        let coded = strip(&copied, &name);
+
+        // Default `TiffParams` (raw samples, Polarity::BlackIs1): matches `page.data`!
+        let raw_tiff = TiffParams::new(comp, page.width)
+            .with_rows(page.height)
+            .with_photometric(Photometric::BlackIsZero);
+        let (raw_params, options) = raw_tiff.to_decode().unwrap();
+        let mut raw_pixels = Vec::new();
+        let mut faults = Vec::new();
+        let decoded =
+            decode_into_with(&coded, &raw_params, &options, &mut raw_pixels, &mut faults).unwrap();
+        assert_eq!(faults, [], "{name}: raw");
+        assert!(decoded.is_complete(), "{name}: raw");
+        assert!(raw_pixels == page.data, "{name}: raw samples differ");
+
+        // Explicit visual inversion opt-in (`with_invert_black_is_zero(true)`): matches `!page.data`!
+        let (vis_params, _) = raw_tiff
+            .with_invert_black_is_zero(true)
+            .to_decode()
+            .unwrap();
+        let mut vis_pixels = Vec::new();
+        let decoded =
+            decode_into_with(&coded, &vis_params, &options, &mut vis_pixels, &mut faults).unwrap();
+        assert_eq!(faults, [], "{name}: visual");
+        assert!(decoded.is_complete(), "{name}: visual");
+        assert!(vis_pixels == inverted_page, "{name}: visual pixels differ");
+    }
+
+    // Compression 2 (Modified Huffman) with PhotometricInterpretation = 1:
+    // encode raw samples as BlackIs1, wrap as Compression 2 + BlackIsZero,
+    // verify libtiff decodes back to the same raw samples (`page.data`) and
+    // preserves Photometric = 1 when re-stripping Compression 2.
+    let mh_tiff = TiffParams::new(Compression::ModifiedHuffman, page.width)
+        .with_rows(page.height)
+        .with_photometric(Photometric::BlackIsZero);
+    let mut mh_coded = Vec::new();
+    encode(&page.data, &mh_tiff.to_params().unwrap(), &mut mh_coded).unwrap();
+    let mh_in = tagged_with(
+        &page,
+        ROWS_ON_A_BYTE,
+        Photometric::BlackIsZero,
+        FillOrder::MsbToLsb,
+        &[],
+        &mh_coded,
+    );
+    let mh_none = copied(
+        &mh_in,
+        &["-c", "none"],
+        &page,
+        "text300-blackiszero-mh-none",
+    );
+    assert_eq!(values(&mh_none, 262, "text300-blackiszero-mh-none"), [1]);
+    assert!(
+        strip(&mh_none, "text300-blackiszero-mh-none") == page.data,
+        "text300-blackiszero-mh: libtiff raw samples differ"
+    );
+    let mh_re = copied(&mh_in, &[], &page, "text300-blackiszero-mh-re");
+    assert_eq!(values(&mh_re, 259, "text300-blackiszero-mh-re"), [2]);
+    assert_eq!(values(&mh_re, 262, "text300-blackiszero-mh-re"), [1]);
+    assert!(
+        strip(&mh_re, "text300-blackiszero-mh-re") == mh_coded,
+        "text300-blackiszero-mh: libtiff re-encoded strip differs"
+    );
+    println!(
+        "text300: PhotometricInterpretation=1 (BlackIsZero) verified against libtiff (Compressions 2, 3, 4)"
+    );
 }

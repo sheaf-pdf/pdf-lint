@@ -13,7 +13,8 @@ use crate::params::{Align, Coding};
 use super::row::{self, Stop};
 use super::runs;
 use super::{
-    Cap, Decoder, END_OF_LINE_ZEROS, End, Fault, FaultKind, Sink, Zeros, end_of_line_in_32, zeros,
+    Cap, DamagedRowScope, Decoder, END_OF_LINE_ZEROS, End, Fault, FaultKind, Reading, Replacement,
+    Sink, Zeros, end_of_line_in_32, zeros,
 };
 
 /// How many end-of-line codes one after another are Group 3's end-of-block
@@ -55,7 +56,39 @@ struct Ahead {
     code: Option<Found>,
 }
 
+/// State of `Decoder::coding` when a damaged row is handed to
+/// [`Decoder::replace_or_end`], used only under [`Replacement::KeepPartial`].
+enum Partial {
+    /// `self.coding` is already a closed complete row (from `line_past_the_row`).
+    Closed,
+    /// `self.coding` is unclosed from a mid-row fault; `Some(at)` if a black
+    /// run is open at `at`.
+    Unclosed(Option<u32>),
+}
+
 impl<S: Sink> Decoder<'_, S> {
+    /// Whether this decode is TIFF 6.0 section 10 Modified Huffman (Compression
+    /// 2): [`Reading::Tiff`], [`Coding::Group3`], no end-of-line codes, and
+    /// [`Align::RowStart`]. Under that framing EOL/RTC codes are forbidden and
+    /// row-end pad bits are ignored ("don't care").
+    #[inline]
+    fn tiff_modified_huffman(&self) -> bool {
+        matches!(self.reading, Reading::Tiff)
+            && matches!(self.params.coding, Coding::Group3)
+            && !self.params.end_of_line
+            && matches!(self.params.align, Align::RowStart)
+    }
+
+    /// Whether another damaged row may still be replaced under the configured
+    /// [`Options::damaged_rows`] and [`DamagedRowScope`].
+    #[inline]
+    fn can_replace(&self) -> bool {
+        let count = match self.damaged_row_policy.scope {
+            DamagedRowScope::Total => self.replaced,
+            DamagedRowScope::Consecutive => self.consecutive_replaced,
+        };
+        count < self.damaged_rows
+    }
     /// The next Group 3 row decoded into `reference`, or why there's none.
     /// At its start: [`start`](Decoder::start), the pad and the codes;
     /// then, where neither the pattern nor the data's end has been met, the
@@ -116,17 +149,22 @@ impl<S: Sink> Decoder<'_, S> {
             _ => true,
         };
         let first = self.reader.bits_read();
-        let got = if alone {
-            runs::one_dimensional(
+        let keep_partial = self.can_replace()
+            && matches!(
+                self.damaged_row_policy.replacement,
+                Replacement::KeepPartial
+            );
+        let mut open_black = None;
+        let got = match (alone, keep_partial) {
+            (true, false) => runs::one_dimensional(
                 &mut self.reader,
                 &mut self.coding,
                 self.params.columns,
                 self.most,
                 self.rows,
                 &mut self.sink,
-            )
-        } else {
-            row::two_dimensional(
+            ),
+            (false, false) => row::two_dimensional(
                 &mut self.reader,
                 &self.reference,
                 &mut self.coding,
@@ -134,7 +172,26 @@ impl<S: Sink> Decoder<'_, S> {
                 self.most,
                 self.rows,
                 &mut self.sink,
-            )
+            ),
+            (true, true) => runs::one_dimensional_partial(
+                &mut self.reader,
+                &mut self.coding,
+                self.params.columns,
+                self.most,
+                self.rows,
+                &mut self.sink,
+                &mut open_black,
+            ),
+            (false, true) => row::two_dimensional_partial(
+                &mut self.reader,
+                &self.reference,
+                &mut self.coding,
+                self.params.columns,
+                self.most,
+                self.rows,
+                &mut self.sink,
+                &mut open_black,
+            ),
         };
         match got {
             Ok(()) => {
@@ -149,7 +206,7 @@ impl<S: Sink> Decoder<'_, S> {
                         if self.sink.wants() {
                             self.sink.fault(fault);
                         }
-                        return self.replace_or_end(fault, Some(code));
+                        return self.replace_or_end(fault, Some(code), Partial::Closed);
                     }
                 }
                 core::mem::swap(&mut self.reference, &mut self.coding);
@@ -157,16 +214,17 @@ impl<S: Sink> Decoder<'_, S> {
                 self.left -= stride;
                 self.read = self.reader.bits_read();
                 self.replacement = false;
+                self.consecutive_replaced = 0;
                 Ok(())
             }
             Err(Stop::Fault(fault)) => {
-                if self.damaged_rows > self.replaced && !self.no_code_ahead {
+                if self.can_replace() && !self.no_code_ahead {
                     let code = self.code_from(first);
                     let fault = code.map_or(fault, |code| by_its_own_bits(fault, code));
                     if self.sink.wants() {
                         self.sink.fault(fault);
                     }
-                    return self.replace_or_end(fault, code);
+                    return self.replace_or_end(fault, code, Partial::Unclosed(open_black));
                 }
                 if self.sink.wants() {
                     self.sink.fault(fault);
@@ -254,38 +312,51 @@ impl<S: Sink> Decoder<'_, S> {
         if let Some(end) = end
             && (long || self.ends_a_line(end))
         {
+            if ahead.rows > 0
+                && matches!(
+                    self.damaged_row_policy.replacement,
+                    Replacement::KeepPartial
+                )
+            {
+                self.redecode_current(first, alone);
+            }
             self.reader.seek(end.start);
             return Some(end);
         }
         if ahead.rows > 0 {
-            // The rows read ahead used the coding line: the row again.
-            self.reader.seek(first);
-            let (columns, most) = (self.params.columns, self.most);
-            let again = if alone {
-                runs::one_dimensional(
-                    &mut self.reader,
-                    &mut self.coding,
-                    columns,
-                    most,
-                    self.rows,
-                    &mut (),
-                )
-            } else {
-                row::two_dimensional(
-                    &mut self.reader,
-                    &self.reference,
-                    &mut self.coding,
-                    columns,
-                    most,
-                    self.rows,
-                    &mut (),
-                )
-            };
-            debug_assert!(again.is_ok(), "a row read twice, whole once");
+            self.redecode_current(first, alone);
             self.whole_to = ahead.to;
         }
         self.reader.seek(past);
         None
+    }
+
+    /// Re-decodes the current row from `first` into `self.coding` after
+    /// [`rows_ahead`](Decoder::rows_ahead) reused `self.coding`.
+    fn redecode_current(&mut self, first: u64, alone: bool) {
+        self.reader.seek(first);
+        let (columns, most) = (self.params.columns, self.most);
+        let again = if alone {
+            runs::one_dimensional(
+                &mut self.reader,
+                &mut self.coding,
+                columns,
+                most,
+                self.rows,
+                &mut (),
+            )
+        } else {
+            row::two_dimensional(
+                &mut self.reader,
+                &self.reference,
+                &mut self.coding,
+                columns,
+                most,
+                self.rows,
+                &mut (),
+            )
+        };
+        debug_assert!(again.is_ok(), "a row read twice, whole once");
     }
 
     /// Whether what the next row's start would read first is an end-of-line
@@ -509,29 +580,59 @@ impl<S: Sink> Decoder<'_, S> {
     }
 
     /// A damaged row, `fault` said already, under the damaged-row rule:
-    /// where `code`, its end, was found and the count isn't used up, the
-    /// row is given as the row before it, where that was decoded sound, or
-    /// as a white row, where it was itself a replacement or there is none
-    /// (the row above a page's first row is white: T.6, 2.2.1); said, at the
-    /// code ([`FaultKind::Replaced`]); and reading goes on at the code, the
-    /// next row's start, so that six from it are the end-of-block pattern.
-    /// Else the decode ends at `fault`.
-    fn replace_or_end(&mut self, fault: Fault, code: Option<Found>) -> Result<(), End> {
-        let Some(code) = code.filter(|_| self.replaced < self.damaged_rows) else {
+    /// where `code`, its end, was found and [`can_replace`](Decoder::can_replace)
+    /// holds, replaces the row according to [`DamagedRowPolicy::replacement`];
+    /// says [`FaultKind::Replaced`] at the code; and reading goes on at the
+    /// code, the next row's start, so that six from it are the end-of-block
+    /// pattern. Else the decode ends at `fault`.
+    fn replace_or_end(
+        &mut self,
+        fault: Fault,
+        code: Option<Found>,
+        partial: Partial,
+    ) -> Result<(), End> {
+        let Some(code) = code.filter(|_| self.can_replace()) else {
             self.read = fault.bit;
             return Err(End::Fault(fault));
         };
-        if self.rows == 0 || self.replacement {
-            // A white row, its line cleared and closed: no copy and no room.
-            self.coding.clear();
-            self.coding.close(self.params.columns);
-            core::mem::swap(&mut self.reference, &mut self.coding);
+        match self.damaged_row_policy.replacement {
+            Replacement::PreviousIfSoundElseWhite => {
+                if self.rows == 0 || self.replacement {
+                    // A white row, its line cleared and closed: no copy and no room.
+                    self.coding.clear();
+                    self.coding.close(self.params.columns);
+                    core::mem::swap(&mut self.reference, &mut self.coding);
+                }
+            }
+            Replacement::RepeatPrevious => {
+                // `self.reference` already holds the last sound row (or the
+                // initial imaginary white row before row 0).
+            }
+            Replacement::White => {
+                self.coding.clear();
+                self.coding.close(self.params.columns);
+                core::mem::swap(&mut self.reference, &mut self.coding);
+            }
+            Replacement::KeepPartial => {
+                if let Partial::Unclosed(open_black) = partial {
+                    row::close_partial(
+                        &mut self.coding,
+                        open_black,
+                        self.params.columns,
+                        self.most,
+                    );
+                }
+                core::mem::swap(&mut self.reference, &mut self.coding);
+            }
         }
         if self.sink.wants() {
             self.give(FaultKind::Replaced, code.start);
         }
         self.replacement = true;
         self.replaced += 1;
+        self.consecutive_replaced += 1;
+        self.max_consecutive_replaced =
+            self.max_consecutive_replaced.max(self.consecutive_replaced);
         self.rows += 1;
         self.left -= self.params.stride() as u64;
         self.read = code.end;
@@ -559,6 +660,19 @@ impl<S: Sink> Decoder<'_, S> {
     /// bits and the leading zeros of the row's first code can be eleven
     /// zeros or more then a one, and are no code.
     fn start(&mut self) -> Result<Codes, End> {
+        if self.tiff_modified_huffman() {
+            // TIFF 6.0 section 10 (Compression 2): each row starts on a byte
+            // boundary, unused row-end pad bits are ignored ("don't care"),
+            // and no EOL codes or RTC exist.
+            self.reader.skip_to_byte();
+            if self.reader.bits_left() == 0 {
+                return Err(self.at_data_end());
+            }
+            return Ok(Codes {
+                count: 0,
+                tag: None,
+            });
+        }
         let aligned = matches!(self.params.align, Align::RowStart);
         if aligned && !self.has_codes {
             self.pad();
@@ -697,6 +811,19 @@ impl<S: Sink> Decoder<'_, S> {
                 }
                 self.reader = look;
                 self.read = self.reader.bits_read();
+            }
+            return End::Rows;
+        }
+        if self.tiff_modified_huffman() {
+            // TIFF 6.0 section 10 forbids RTC and ignores row-end pad bits.
+            look.skip_to_byte();
+            if self.sink.wants() {
+                let kind = if look.bits_left() == 0 {
+                    FaultKind::NoEndOfBlock
+                } else {
+                    FaultKind::DataAfterRows
+                };
+                self.give(kind, look.bits_read());
             }
             return End::Rows;
         }
@@ -1025,6 +1152,7 @@ mod tests {
             read,
             end,
             replaced: 0,
+            max_consecutive_replaced: 0,
             complete,
         }
     }
@@ -3607,11 +3735,25 @@ mod tests {
         promises(data, params, &options, &[0x00, 0x10, 0x01])
     }
 
-    /// The `Decoded` a decode is to come to, `replaced` rows replaced.
+    /// The `Decoded` a decode is to come to, `replaced` rows replaced (with
+    /// `max_consecutive_replaced == replaced`, for single runs).
     fn replaced_to(rows: u32, read: usize, end: End, replaced: u32) -> Decoded {
+        replaced_run(rows, read, end, replaced, replaced)
+    }
+
+    /// The `Decoded` a decode is to come to, `replaced` rows replaced with a
+    /// longest consecutive run of `max_consecutive_replaced`.
+    fn replaced_run(
+        rows: u32,
+        read: usize,
+        end: End,
+        replaced: u32,
+        max_consecutive_replaced: u32,
+    ) -> Decoded {
         let complete = !matches!(end, End::Fault(_));
         Decoded {
             replaced,
+            max_consecutive_replaced,
             ..came_to(rows, read, end, complete)
         }
     }
@@ -3673,7 +3815,7 @@ mod tests {
                 faults.extend([fault(Code, row, first), fault(Replaced, row, code)]);
             }
             assert_eq!(got.faults, faults, "{what}");
-            assert_eq!(got.decoded, replaced_to(6, data.len(), End::Rows, 4));
+            assert_eq!(got.decoded, replaced_run(6, data.len(), End::Rows, 4, 3));
         }
     }
 
@@ -3691,12 +3833,12 @@ mod tests {
                 let what = format!("{coding:?} {count}");
                 let got = tolerating(&data, &stated(coding, 6), count);
                 assert_eq!(got.pixels, page, "{what}");
-                assert_eq!(got.decoded, replaced_to(6, data.len(), End::Rows, 4));
+                assert_eq!(got.decoded, replaced_run(6, data.len(), End::Rows, 4, 2));
                 // No count stated: the last code, then the data's end.
                 let params = with_codes(coding).with_end_of_block(false);
                 let got = tolerating(&data, &params, count);
                 assert_eq!(got.pixels, page, "{what}");
-                assert_eq!(got.decoded, replaced_to(6, data.len(), End::Data, 4));
+                assert_eq!(got.decoded, replaced_run(6, data.len(), End::Data, 4, 2));
             }
         }
     }
@@ -3710,14 +3852,14 @@ mod tests {
             let lines = [NO_CODE, LINES[1], NO_CODE, NO_CODE, LINES[3], NO_CODE];
             let (data, at) = block(mixed, &lines);
             let page = page_of(&[WHITE, LINES[1], LINES[1], WHITE, LINES[3]]);
-            for (count, rows) in [(1, 2), (2, 3), (3, 5)] {
+            for (count, rows, max_run) in [(1, 2, 1), (2, 3, 1), (3, 5, 2)] {
                 let what = format!("{coding:?} {count}");
                 let got = tolerating(&data, &stated(coding, 6), count);
                 let stop = fault(Code, rows, at[rows as usize].0);
                 assert_eq!(got.pixels, page[..2 * rows as usize], "{what}");
                 assert_eq!(got.faults.last(), Some(&stop), "{what}");
                 let read = bytes_of(stop.bit);
-                let want = replaced_to(rows, read, End::Fault(stop), count);
+                let want = replaced_run(rows, read, End::Fault(stop), count, max_run);
                 assert_eq!(got.decoded, want, "{what}");
             }
         }
@@ -5160,6 +5302,363 @@ mod tests {
             .map(|(&replaced, &(_, code))| code + if replaced { 12 } else { 0 })
             .collect();
         assert_eq!(read, ends);
-        assert_eq!(decoder.finish().replaced, 4);
+        let decoded = decoder.finish();
+        assert_eq!((decoded.replaced, decoded.max_consecutive_replaced), (4, 3));
+    }
+
+    /// `Reading::Tiff` on TIFF Compression 2 (`Coding::Group3`,
+    /// `!end_of_line`, `Align::RowStart`): ignores non-zero row-end pad bits
+    /// (no `FaultKind::Fill`), and never recognizes or consumes EOL or RTC
+    /// codes at row boundaries (failing with `FaultKind::ShortRow` instead of
+    /// silently skipping an EOL or ending cleanly at an RTC).
+    #[test]
+    fn tiff_reading_enforces_strict_compression_2_framing() {
+        let mh = Params::new(Coding::Group3, 16, Polarity::BlackIs1)
+            .with_align(Align::RowStart)
+            .with_end_of_block(false);
+        let tiff = Options::DEFAULT.with_reading(Reading::Tiff);
+
+        // 1. Non-zero row-end pad bits: Strict reports `Fill`, Tiff ignores them.
+        let mut s = Bits::new();
+        s.alone(LINES[0]);
+        let pad0 = s.at();
+        let rem0 = (8 - pad0 % 8) % 8;
+        assert!(rem0 > 0);
+        for _ in 0..rem0 {
+            s.digits("1");
+        }
+        s.alone(LINES[1]);
+        let pad1 = s.at();
+        let rem1 = (8 - pad1 % 8) % 8;
+        assert!(rem1 > 0);
+        for _ in 0..rem1 {
+            s.digits("1");
+        }
+        let data = s.bytes();
+        let want_pixels = page_of(&[LINES[0], LINES[1]]);
+
+        // With rows stated and with rows unknown: Tiff decodes clean with 0 faults.
+        for params in [mh.with_rows(2), mh] {
+            let got = every_call(&data, &params, &tiff);
+            assert_eq!(got.pixels, want_pixels, "{params:?}");
+            assert_eq!(got.faults, [], "{params:?}");
+            assert!(got.decoded.is_complete(), "{params:?}");
+            assert_eq!(got.decoded.read, data.len(), "{params:?}");
+            assert_eq!(
+                crate::decode(&data, &params, &tiff),
+                Ok(want_pixels.clone()),
+                "{params:?}"
+            );
+            // Under Strict, the same bytes emit `FaultKind::Fill`.
+            let strict = every_call(&data, &params, &Options::DEFAULT);
+            assert!(
+                strict.faults.iter().any(|f| f.kind == Fill),
+                "strict expected Fill: {params:?}"
+            );
+        }
+
+        // 2. Leading EOL at bit 0: Strict consumes it (and sets `has_codes`),
+        //    Tiff rejects it as `ShortRow` at bit 0.
+        let mut s = Bits::new();
+        s.code().alone(LINES[0]);
+        let leading_eol = s.bytes();
+        let strict = every_call(&leading_eol, &mh.with_rows(1), &Options::DEFAULT);
+        assert_eq!(strict.pixels, page_of(&[LINES[0]]));
+        assert_eq!(strict.faults, []);
+        let got = every_call(&leading_eol, &mh.with_rows(1), &tiff);
+        assert_eq!(got.pixels, []);
+        assert_eq!(got.decoded.end, End::Fault(fault(ShortRow, 0, 0)));
+        assert_eq!(got.faults, [fault(ShortRow, 0, 0)]);
+
+        // 3. EOL and RTC between rows: Strict consumes them (RTC ends with
+        //    `End::EndOfBlock`), Tiff rejects at row 1 with `ShortRow`.
+        let mut s = Bits::new();
+        s.alone(LINES[0]).pad();
+        let row1_bit = s.at();
+        for _ in 0..6 {
+            s.code();
+        }
+        let with_rtc = s.bytes();
+        let strict = every_call(&with_rtc, &mh, &Options::DEFAULT);
+        assert_eq!(strict.decoded.end, End::EndOfBlock);
+        assert_eq!(strict.faults, [fault(StrayEndOfBlock, 1, row1_bit)]);
+        let got = every_call(&with_rtc, &mh, &tiff);
+        assert_eq!(got.pixels, page_of(&[LINES[0]]));
+        assert_eq!(got.decoded.end, End::Fault(fault(ShortRow, 1, row1_bit)));
+        assert_eq!(got.faults, [fault(ShortRow, 1, row1_bit)]);
+
+        // 4. Short strip ends cleanly at `End::Data` with `MissingRows`.
+        let mut s = Bits::new();
+        s.alone(LINES[0]).pad();
+        let one_row = s.bytes();
+        let got = every_call(&one_row, &mh.with_rows(2), &tiff);
+        assert_eq!(got.pixels, page_of(&[LINES[0]]));
+        assert_eq!(got.decoded.end, End::Data);
+        assert!(!got.decoded.is_complete());
+        assert_eq!(
+            got.faults,
+            [fault(MissingRows, 1, one_row.len() as u64 * 8)]
+        );
+
+        // 5. Manual `end_of_block: true` under Tiff Compression 2 still ignores
+        //    pad bits and never consumes an RTC after the stated rows.
+        let got = every_call(&with_rtc, &mh.with_rows(1).with_end_of_block(true), &tiff);
+        assert_eq!(got.decoded.end, End::Rows);
+        assert_eq!(got.faults, [fault(DataAfterRows, 1, row1_bit)]);
+    }
+
+    /// `DamagedRowPolicy`: all four `Replacement` strategies
+    /// (`PreviousIfSoundElseWhite`, `RepeatPrevious`, `White`, `KeepPartial`)
+    /// and both `DamagedRowScope` modes (`Total`, `Consecutive`), including
+    /// `max_consecutive_replaced`, 1D/2D partial-row closures, zero-run
+    /// mergers, working-cap `Pass` boundary, and `line_past_the_row` with
+    /// lookahead.
+    #[test]
+    fn damaged_row_policy_replacements_and_consecutive_scope() {
+        use crate::{DamagedRowPolicy, DamagedRowScope, Replacement};
+
+        // Sequence: [Damaged, Sound(A), Damaged, Damaged, Sound(B), Damaged].
+        // Total damaged = 4, max consecutive = 2.
+        for (coding, _) in codings() {
+            let mixed = coding != Coding::Group3;
+            let lines = [NO_CODE, LINES[1], NO_CODE, NO_CODE, LINES[3], NO_CODE];
+            let (data, _) = block(mixed, &lines);
+            let params = stated(coding, 6);
+
+            let cases: [(Replacement, &[&str]); 4] = [
+                (
+                    Replacement::PreviousIfSoundElseWhite,
+                    &[WHITE, LINES[1], LINES[1], WHITE, LINES[3], LINES[3]],
+                ),
+                (
+                    Replacement::RepeatPrevious,
+                    &[WHITE, LINES[1], LINES[1], LINES[1], LINES[3], LINES[3]],
+                ),
+                (
+                    Replacement::White,
+                    &[WHITE, LINES[1], WHITE, WHITE, LINES[3], WHITE],
+                ),
+                // `NO_CODE` fails at bit 0, so its decoded prefix is all white.
+                (
+                    Replacement::KeepPartial,
+                    &[WHITE, LINES[1], WHITE, WHITE, LINES[3], WHITE],
+                ),
+            ];
+            for (replacement, want_rows) in cases {
+                let options = Options::DEFAULT
+                    .with_damaged_rows(4)
+                    .with_damaged_row_policy(DamagedRowPolicy::new(
+                        replacement,
+                        DamagedRowScope::Total,
+                    ));
+                let got = promises(&data, &params, &options, &[0x00, 0x10, 0x01]);
+                assert_eq!(got.pixels, page_of(want_rows), "{coding:?} {replacement:?}");
+                assert_eq!(
+                    got.decoded,
+                    replaced_run(6, data.len(), End::Rows, 4, 2),
+                    "{coding:?} {replacement:?}"
+                );
+            }
+
+            // Consecutive scope: cap 2 tolerates all 4 damaged rows (runs of 1, 2, 1),
+            // whereas Total scope with cap 2 stops at row 3!
+            let consec_ok = Options::DEFAULT
+                .with_damaged_rows(2)
+                .with_damaged_row_policy(
+                    DamagedRowPolicy::DEFAULT.with_scope(DamagedRowScope::Consecutive),
+                );
+            let got = promises(&data, &params, &consec_ok, &[0x00, 0x10, 0x01]);
+            assert_eq!(
+                got.decoded,
+                replaced_run(6, data.len(), End::Rows, 4, 2),
+                "{coding:?} consecutive cap 2"
+            );
+
+            // Consecutive scope with cap 1 tolerates row 0, resets on sound row 1,
+            // tolerates row 2, and stops at row 3 (2nd consecutive!).
+            let consec_stop = Options::DEFAULT
+                .with_damaged_rows(1)
+                .with_damaged_row_policy(
+                    DamagedRowPolicy::DEFAULT.with_scope(DamagedRowScope::Consecutive),
+                );
+            let got = promises(&data, &params, &consec_stop, &[0x00, 0x10, 0x01]);
+            assert_eq!(got.decoded.rows, 3, "{coding:?} consecutive cap 1");
+            assert_eq!(got.decoded.replaced, 2, "{coding:?}");
+            assert_eq!(got.decoded.max_consecutive_replaced, 1, "{coding:?}");
+            assert!(matches!(got.decoded.end, End::Fault(f) if f.row == 3));
+        }
+
+        // `KeepPartial` on partial 1D rows:
+        // - Row 0: white 2, black 4, then invalid code (white run fails) -> keeps [2..6) black.
+        // - Row 1: white 2, black 4, white 2, then invalid code (black run fails) -> keeps [2..6) black, [6..16) white.
+        // - Row 2: white 2, black 3, white 0 (ZeroRun merger!), then invalid black code -> keeps [2..5) black, [5..16) white.
+        // - Row 3: sound row.
+        let mut s = Bits::new();
+        // Row 0: white 2 (0111), black 4 (011), NO_CODE (0000000001).
+        s.code().digits("0111").digits("011").digits(NO_CODE);
+        // Row 1: white 2 (0111), black 4 (011), white 2 (0111), NO_CODE.
+        s.code()
+            .digits("0111")
+            .digits("011")
+            .digits("0111")
+            .digits(NO_CODE);
+        // Row 2: white 2 (0111), black 3 (10), white 0 (00110101), NO_CODE.
+        s.code()
+            .digits("0111")
+            .digits("10")
+            .digits("00110101")
+            .digits(NO_CODE);
+        // Row 3: sound.
+        s.code().alone(LINES[3]).code();
+        let data = s.bytes();
+        let keep_opts = Options::DEFAULT
+            .with_reading(Reading::Tiff)
+            .with_damaged_rows(u32::MAX)
+            .with_damaged_row_policy(
+                DamagedRowPolicy::DEFAULT.with_replacement(Replacement::KeepPartial),
+            );
+        let got = promises(&data, &stated(Coding::Group3, 4), &keep_opts, &[]);
+        assert_eq!(
+            got.pixels,
+            page_of(&[
+                "..####..........",
+                "..####..........",
+                "..###...........",
+                LINES[3],
+            ])
+        );
+        assert_eq!(got.decoded.replaced, 3);
+        assert_eq!(got.decoded.max_consecutive_replaced, 3);
+
+        // `KeepPartial` on 2D row with `Pass`:
+        // Row 0 = [2, 5, 8] (`..###...########`), so after V(0)@2 (`coding = [2]`,
+        // `black = true`), `b1 = 5` and `b2 = 8 < 16`. `Pass` advances `a0 = 8`
+        // while keeping the black run open, then `000000001` faults (invalid mode).
+        // `close_partial` closes the open black run at `a0 = 8` -> `[2, 8]`.
+        let mut s = Bits::new();
+        // Row 0 (1D): white 2 (0111), black 3 (10), white 3 (1000), black 8 (000101).
+        s.code()
+            .tag(true)
+            .digits("0111")
+            .digits("10")
+            .digits("1000")
+            .digits("000101");
+        // Row 1 (2D): V(0) ("1"), Pass ("0001"), then 8 zeros + 1 (invalid mode).
+        s.code()
+            .tag(false)
+            .digits("1")
+            .digits("0001")
+            .digits("000000001");
+        // Row 2 (1D): white 16 (101010).
+        s.code().tag(true).alone(WHITE).code().tag(true);
+        let data = s.bytes();
+        let params = stated(Coding::Group3Mixed { k: 2 }, 3);
+        let got = promises(&data, &params, &keep_opts, &[]);
+        assert_eq!(
+            got.pixels,
+            page_of(&["..###...########", "..######........", WHITE])
+        );
+        // Working cap boundary (`most = 3`, working = 24 bytes):
+        // Row 0 has 3 changes [8, 10, 12]; Row 1 does H(w1, b1) -> [1, 2],
+        // V(0)@8 -> [1, 2, 8] (len 3 == most, black open), Pass -> a0 = 12,
+        // then invalid mode code. `close_partial` cannot push 12 past `most`,
+        // so it drops 8 cleanly and paints [1..2) black and [2..16) white.
+        let mut s3 = Bits::new();
+        // Row 0 (1D): white 8 (10011), black 2 (11), white 2 (0111), black 4 (011).
+        s3.code()
+            .tag(true)
+            .digits("10011")
+            .digits("11")
+            .digits("0111")
+            .digits("011");
+        // Row 1 (2D): H(w1, b1), V(0)@8, Pass to 12, invalid mode code.
+        s3.code()
+            .tag(false)
+            .digits("001")
+            .digits("000111")
+            .digits("010")
+            .digits("1")
+            .digits("0001")
+            .digits("000000001");
+        s3.code().tag(true).alone(WHITE).code().tag(true);
+        let data3 = s3.bytes();
+        let tight = Options::new(Limits::DEFAULT.with_working(24))
+            .with_reading(Reading::Tiff)
+            .with_damaged_rows(u32::MAX)
+            .with_damaged_row_policy(
+                DamagedRowPolicy::DEFAULT.with_replacement(Replacement::KeepPartial),
+            );
+        let got = promises(&data3, &params, &tight, &[]);
+        assert_eq!(
+            got.pixels,
+            page_of(&["........##..####", ".#..............", WHITE])
+        );
+        assert_eq!(got.decoded.replaced, 1);
+
+        // `KeepPartial` with `line_past_the_row` where `rows_ahead` overwrote
+        // `self.coding` (`ahead.rows > 0`) before finding the line's EOL!
+        let mut s4 = Bits::new();
+        // Row 0 (1D), then Row 1 (1D) with NO EOL between them, then EOL, then Row 2 (1D)!
+        s4.alone(LINES[1]);
+        s4.alone(LINES[2]);
+        s4.code();
+        s4.alone(LINES[3]);
+        s4.code();
+        let data4 = s4.bytes();
+        let unstated = with_codes(Coding::Group3).with_end_of_block(false);
+        let got = promises(&data4, &unstated, &keep_opts, &[]);
+        // Row 0 decoded completely as `LINES[1]` before `line_past_the_row`
+        // found `LINES[2]` trailing in the same line (with `ahead.rows == 1`);
+        // `KeepPartial` re-decodes and preserves `LINES[1]`, then reads `LINES[3]`!
+        assert_eq!(got.pixels, page_of(&[LINES[1], LINES[3]]));
+        assert_eq!(got.decoded.replaced, 1);
+
+        // `KeepPartial` on a 2D Horizontal row where `black == true && a1 == columns`
+        // followed by a fault in `second_run` (black run already closed at `columns`,
+        // so `open_black` is `None` and the whole black tail stands cleanly!).
+        let mut s5 = Bits::new();
+        // Row 0 (1D): white 4 (1011), black 12 (0000111).
+        s5.code().tag(true).digits("1011").digits("0000111");
+        // Row 1 (2D): V(0)@4 -> black open at 4, then H(b12, invalid second_run):
+        // 001 (H), 0000111 (b12 -> a1 == 16 == columns, closes black run cleanly),
+        // then 0000000001 (invalid white code in second_run -> FaultKind::Code).
+        s5.code()
+            .tag(false)
+            .digits("1")
+            .digits("001")
+            .digits("0000111")
+            .digits("0000000001");
+        s5.code().tag(true).alone(WHITE).code().tag(true);
+        let data5 = s5.bytes();
+        let got = promises(&data5, &params, &keep_opts, &[]);
+        assert_eq!(
+            got.pixels,
+            page_of(&["....############", "....############", WHITE])
+        );
+        assert_eq!(got.decoded.replaced, 1);
+
+        // Early `Decoder::finish()` (`End::Unfinished`) still reports accurate
+        // `replaced` and `max_consecutive_replaced`.
+        let mut early = Decoder::new(
+            &data,
+            &stated(Coding::Group3, 4),
+            &Options::DEFAULT
+                .with_reading(Reading::Tiff)
+                .with_damaged_rows(3)
+                .with_damaged_row_policy(DamagedRowPolicy::new(
+                    Replacement::White,
+                    DamagedRowScope::Consecutive,
+                )),
+        )
+        .unwrap();
+        // Pull row 0 (bad) and row 1 (bad) -> stop before row 2 and row 3!
+        for _ in 0..2 {
+            assert!(early.next_row().is_some());
+        }
+        let unfinished = early.finish();
+        assert_eq!(unfinished.end, End::Unfinished);
+        assert_eq!(unfinished.rows, 2);
+        assert_eq!(unfinished.replaced, 2);
+        assert_eq!(unfinished.max_consecutive_replaced, 2);
     }
 }

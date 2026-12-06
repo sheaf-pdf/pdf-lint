@@ -52,11 +52,53 @@ pub(super) fn one_dimensional<S: Sink + ?Sized>(
     row: u32,
     sink: &mut S,
 ) -> Result<(), Stop> {
+    let mut ignored = None;
+    one_dimensional_inner::<false, S>(reader, coding, columns, most, row, sink, &mut ignored)
+}
+
+/// Like [`one_dimensional`], and on replaceable `Err(Stop::Fault)` faults
+/// (where an EOL can follow in the stream; `Truncated` after valid codes never
+/// recovers) records in `open_black` the pixel position of any open black run
+/// in `coding` (`Some(a1)` with `a1 < columns`) so
+/// [`close_partial`](super::row::close_partial) can close the partially
+/// decoded row.
+pub(super) fn one_dimensional_partial<S: Sink + ?Sized>(
+    reader: &mut Reader<'_>,
+    coding: &mut Line,
+    columns: u32,
+    most: usize,
+    row: u32,
+    sink: &mut S,
+    open_black: &mut Option<u32>,
+) -> Result<(), Stop> {
+    one_dimensional_inner::<true, S>(reader, coding, columns, most, row, sink, open_black)
+}
+
+fn one_dimensional_inner<const TRACK_PARTIAL: bool, S: Sink + ?Sized>(
+    reader: &mut Reader<'_>,
+    coding: &mut Line,
+    columns: u32,
+    most: usize,
+    row: u32,
+    sink: &mut S,
+    open_black: &mut Option<u32>,
+) -> Result<(), Stop> {
+    if TRACK_PARTIAL {
+        *open_black = None;
+    }
     coding.clear();
     // Where the next run begins, a white run's.
     let mut a0 = 0;
     while let Some(a1) = turn::<true, S>(reader, coding, a0, columns, most, row, sink)? {
-        let Some(a2) = turn::<false, S>(reader, coding, a1, columns, most, row, sink)? else {
+        let Some(a2) = (match turn::<false, S>(reader, coding, a1, columns, most, row, sink) {
+            Ok(a2) => a2,
+            Err(stop) => {
+                if TRACK_PARTIAL {
+                    *open_black = Some(a1);
+                }
+                return Err(stop);
+            }
+        }) else {
             break;
         };
         a0 = a2;

@@ -1,8 +1,9 @@
 //! The parameters that travel with CCITT-coded data ([`Params`], [`Coding`],
-//! [`Polarity`], [`Align`]).
+//! [`Polarity`], [`Align`], [`BitOrder`]).
 //!
 //! For PDF `/CCITTFaxDecode` Table 11 dictionaries and PDFium parameter
-//! resolution, see [`crate::pdf`].
+//! resolution, see [`crate::pdf`]. For TIFF 6.0 / Class F strip and tile tags,
+//! see [`crate::tiff`].
 
 /// Which bit value is a black pixel in the packed rows. There's no
 /// default: a caller says it.
@@ -114,15 +115,39 @@ pub enum Align {
     EndOfLine,
 }
 
+/// Which bit of each coded byte comes first in the bitstream.
+///
+/// Governs the coded bytes read by the decoder and written by the encoder, not
+/// the packed pixel rows (whose leftmost pixel is always in the high bit of
+/// its byte).
+///
+/// Exhaustive on purpose: there are two.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum BitOrder {
+    /// High bit (`0x80`) first, low bit (`0x01`) last: ITU-T T.4/T.6's
+    /// canonical byte packing, PDF `/CCITTFaxDecode` (ISO 32000-2, 7.4.6),
+    /// and TIFF `FillOrder = 1` (TIFF 6.0, section 8). The default.
+    #[default]
+    MsbFirst,
+    /// Low bit (`0x01`) first, high bit (`0x80`) last: the wire order fax
+    /// modems transmit in, TIFF `FillOrder = 2` (TIFF 6.0, section 8;
+    /// RFC 2306 Class F). Each coded byte is the bit-reversal of its
+    /// [`MsbFirst`](BitOrder::MsbFirst) counterpart.
+    LsbFirst,
+}
+
 /// What must travel with coded data for it to be read as the same pixels: the
 /// coded bytes hold none of it, not their width, their coding, whether an
 /// end-of-block pattern ends them nor which bit value is black.
 ///
-/// Made by [`Params::new`], [`Params::group4`], or from a PDF
+/// Made by [`Params::new`], [`Params::group4`], from a PDF
 /// [`DecodeParms`](crate::pdf::DecodeParms) ([`Params::from`],
 /// [`DecodeParms::to_params`](crate::pdf::DecodeParms::to_params),
 /// [`DecodeParms::pdfium_params`](crate::pdf::DecodeParms::pdfium_params),
 /// [`DecodeParms::pdfium_inline_params`](crate::pdf::DecodeParms::pdfium_inline_params)),
+/// or from a TIFF [`TiffParams`](crate::tiff::TiffParams)
+/// ([`TiffParams::to_params`](crate::tiff::TiffParams::to_params),
+/// [`Params::try_from`]),
 /// then changed by the `with_` methods or by its fields, which are public.
 /// `#[non_exhaustive]`, so that a field it gains breaks no caller: outside
 /// the crate, one is never made by a literal.
@@ -303,12 +328,19 @@ pub struct Params {
     /// [`FaultKind::DataAfterRows`](crate::FaultKind::DataAfterRows) where
     /// the rows stated are followed by other data.
     pub end_of_block: bool,
+    /// Which bit of each coded byte comes first in the bitstream:
+    /// [`BitOrder::MsbFirst`] by default (PDF and TIFF `FillOrder = 1`), or
+    /// [`BitOrder::LsbFirst`] (TIFF `FillOrder = 2` / Class F).
+    ///
+    /// Packed pixel rows are always MSB-first regardless of this setting; only
+    /// the coded bitstream's bytes are affected.
+    pub bit_order: BitOrder,
 }
 
 impl Params {
     /// `columns` wide in `coding`, pixels of `polarity`, and the defaults:
-    /// rows not known, no end-of-line codes promised, no padding, and an
-    /// end-of-block pattern.
+    /// rows not known, no end-of-line codes promised, no padding, an
+    /// end-of-block pattern, and [`BitOrder::MsbFirst`].
     ///
     /// A decoder reads these in any coding. The encoder writes them in
     /// Group 4 and in Group 3's one-dimensional coding; the mixed coding
@@ -325,6 +357,7 @@ impl Params {
             end_of_line: false,
             align: Align::Unaligned,
             end_of_block: true,
+            bit_order: BitOrder::MsbFirst,
         }
     }
 
@@ -371,6 +404,13 @@ impl Params {
         self
     }
 
+    /// These, with coded bytes in `bit_order` ([`bit_order`](Params::bit_order)).
+    #[must_use]
+    pub const fn with_bit_order(mut self, bit_order: BitOrder) -> Params {
+        self.bit_order = bit_order;
+        self
+    }
+
     /// The bytes a row of pixels takes: `columns` over 8, rounded up, as
     /// each row is a whole number of bytes. The encoder takes rows of this
     /// many bytes, or padded past it
@@ -384,7 +424,7 @@ impl Params {
 
 #[cfg(test)]
 mod tests {
-    use super::{Align, Coding, Params, Polarity};
+    use super::{Align, BitOrder, Coding, Params, Polarity};
 
     /// `value` with `change` made to it.
     fn changed<T: Copy>(value: T, change: impl FnOnce(&mut T)) -> T {
@@ -440,6 +480,12 @@ mod tests {
             let with = base.with_polarity(polarity);
             assert_eq!(with, changed(base, |p| p.polarity = polarity));
         }
+        assert_eq!(base.bit_order, BitOrder::MsbFirst);
+        assert_eq!(BitOrder::default(), BitOrder::MsbFirst);
+        for bit_order in [BitOrder::LsbFirst, BitOrder::MsbFirst] {
+            let with = base.with_bit_order(bit_order);
+            assert_eq!(with, changed(base, |p| p.bit_order = bit_order));
+        }
     }
 
     /// Every public type can be sent and shared between threads, and
@@ -450,6 +496,7 @@ mod tests {
         holds::<Polarity>();
         holds::<Coding>();
         holds::<Align>();
+        holds::<BitOrder>();
         holds::<Params>();
     }
 }

@@ -1,15 +1,19 @@
 //! The CCITT fax codings, ITU-T T.4 (Group 3) and T.6 (Group 4): a standalone
 //! `#![no_std]` codec between packed rows of 1-bit pixels and coded bytes, with
-//! PDF `/CCITTFaxDecode` (ISO 32000-2, 7.4.6) and PDFium support in [`pdf`].
+//! PDF `/CCITTFaxDecode` (ISO 32000-2, 7.4.6) and PDFium support in [`pdf`] and
+//! TIFF 6.0 / Class F (RFC 2306) tag support in [`tiff`].
 //!
 //! **It encodes and decodes Group 4 and Group 3**: T.6's coding of each row
 //! against the row above it, and T.4's two, each row coded alone or, in the
-//! mixed coding, alone or against the row above as a tag bit says.
+//! mixed coding, alone or against the row above as a tag bit says, in either
+//! [`BitOrder::MsbFirst`] or [`BitOrder::LsbFirst`] byte bit order (TIFF
+//! `FillOrder = 1` or `2`).
 //! [`encode`] a page at once and [`Encoder`] rows as they come; [`decode`]
 //! a block at once, [`decode_into`] into a buffer of the caller's, [`scan`]
 //! its rows counted and none made, and [`Decoder`] a row at a time; each in
-//! any of the three, and read strictly ([`Reading::Strict`]) or as PDFium
-//! reads it ([`Reading::Pdfium`]). To read a PDF's fax images from
+//! any of the three codings, and under any of three readings: strictly
+//! ([`Reading::Strict`]), as TIFF 6.0 specifies ([`Reading::Tiff`]), or as
+//! PDFium reads it ([`Reading::Pdfium`]). To read a PDF's fax images from
 //! their dictionaries, see pdf-images or pdfs, which decode them with this
 //! crate, by the strict reading under ISO 32000-2's rules and by PDFium's
 //! under PDFium's; to find where an inline image's fax data ends as PDFium
@@ -82,6 +86,9 @@
 //!   six end-of-line codes, the first the last row's own, in the mixed
 //!   coding each tagged 1 (4.1.4, 4.2.4). Then zero bits to a whole byte
 //!   (ISO 32000-2, 7.4.6).
+//! - [`Params::bit_order`]: [`BitOrder::MsbFirst`] (high bit first, the
+//!   default and TIFF `FillOrder = 1`) or [`BitOrder::LsbFirst`] (low bit
+//!   first, TIFF `FillOrder = 2`).
 //!
 //! So every `/K 0` that Table 11's flags can say is written but
 //! `/EncodedByteAlign` with `/EndOfLine`, and the mixed coding wherever its
@@ -197,10 +204,13 @@
 //! says (4.2.2), whatever `k` the data was written with (Table 11). Its rows
 //! are those the encoder takes, black the bit value [`Params::polarity`]
 //! says and the bits past the width 0; `/BlackIs1` is the filter's key
-//! alone ([`Polarity::BlackIs1`]). It reads them two ways, which read sound
-//! data alike ([`Reading`], in [`Options`]): strictly by default, as
-//! ISO 32000-2 has the filter correct nothing, and as PDFium does (below).
-//! Three levels, over one loop, each under either reading:
+//! alone ([`Polarity::BlackIs1`]). It reads them three ways, which read sound
+//! data alike ([`Reading`], in [`Options`]): strictly by default
+//! ([`Reading::Strict`]), as ISO 32000-2 has the filter correct nothing; as
+//! TIFF 6.0 specifies ([`Reading::Tiff`]), which tightens Compression 2
+//! strips (no EOL/RTC recognition and non-zero row-end pad bits ignored); and
+//! as PDFium does ([`Reading::Pdfium`], below).
+//! Three levels, over one loop, each under any reading:
 //!
 //! - [`decode`], a block at once: the rows, where every row came with no
 //!   fault, or an [`Error`] that holds what decoded and why it's not clean.
@@ -237,7 +247,10 @@
 //! data, found before anything is read or allocated: no columns, and data
 //! whose bits a `u64` can't count; and under PDFium's reading (below), no
 //! row count or more than 65,535 columns ([`Refused::Pdfium`]).
-//! [`Refused::Format`], for parameters it doesn't read, names none today.
+//! [`Refused::Format`] is returned by [`tiff::TiffParams`] for unsupported
+//! TIFF uncompressed mode (bit 1 of `T4Options` / `T6Options`) or
+//! non-canonical TIFF strip layouts; the decoder itself reads every [`Coding`],
+//! [`Align`], and [`BitOrder`].
 //!
 //! **Faults go to a sink.** Damage in the data is no error: each [`Fault`],
 //! its kind ([`FaultKind`]), its row and the bit its code begins at, is
@@ -326,13 +339,22 @@
 //! **Damaged rows, tolerated.** A damaged row ends a decode, as in Group
 //! 4, unless the caller tolerates some ([`Options::damaged_rows`], a PDF's
 //! `/DamagedRowsBeforeError` as [`pdf::DecodeParms::damaged_rows`] gives it),
-//! which Table 11 has apply in Group 3 with end-of-line codes promised
-//! alone. Then a damaged row's end is found at the first end-of-line code
-//! from its first bit, on the bits, and the row is given as the row before
-//! it, where that was decoded sound, or as a white row, where that was
-//! itself replaced or there is none: its fault is said, then
-//! [`FaultKind::Replaced`], the row is marked ([`Row::is_replacement`])
-//! and counted ([`Decoded::replaced`]), and reading goes on at the code.
+//! which applies in Group 3 with end-of-line codes promised under both
+//! [`Reading::Strict`] and [`Reading::Tiff`]. Then a damaged row's end is
+//! found at the first end-of-line code from its first bit, on the bits, and
+//! [`Options::damaged_row_policy`] ([`DamagedRowPolicy`]) chooses how the
+//! row is replaced ([`Replacement`]) and how the budget is counted
+//! ([`DamagedRowScope`]). By default ([`DamagedRowPolicy::DEFAULT`]), matching
+//! ISO 32000-2 Table 11, a replaced row is the row before it where that was
+//! decoded sound else white ([`Replacement::PreviousIfSoundElseWhite`]), and
+//! the budget is total damaged rows ([`DamagedRowScope::Total`]); Class F
+//! callers can also choose [`Replacement::RepeatPrevious`],
+//! [`Replacement::White`], or [`Replacement::KeepPartial`], and
+//! [`DamagedRowScope::Consecutive`] to cap consecutive bad lines. Each
+//! replacement says its fault then [`FaultKind::Replaced`], marks the row
+//! ([`Row::is_replacement`]), and updates both [`Decoded::replaced`] (TIFF
+//! tag 326 `BadFaxLines`) and [`Decoded::max_consecutive_replaced`] (TIFF
+//! tag 328 `ConsecutiveBadFaxLines`), and reading goes on at the code.
 //! Past the count, or with no code after it, a damaged row ends the
 //! decode. Under the rule a row is a line, what lies between two codes,
 //! where the data has lines, a code between rows showing that it has:
@@ -452,10 +474,12 @@
 //! # Parameters
 //!
 //! Coded data doesn't say how it's to be read: not its width, its coding,
-//! whether an end-of-block pattern ends it, nor which bit value is black.
-//! One plain value, [`Params`], holds what must travel with it, and
-//! [`pdf::DecodeParms`] is the same as a PDF's `/DecodeParms` spells it, the
-//! eight keys of Table 11, each made from the other:
+//! whether an end-of-block pattern ends it, its bit order, nor which bit
+//! value is black. One plain value, [`Params`], holds what must travel with
+//! it; [`pdf::DecodeParms`] is the same as a PDF's `/DecodeParms` spells it
+//! (the eight keys of Table 11), and [`tiff::TiffParams`] is the same in
+//! TIFF 6.0 / Class F tag terms (`Compression`, `FillOrder`, `T4Options`,
+//! `T6Options`, `PhotometricInterpretation`):
 //!
 //! ```
 //! use ccitt::pdf::{DecodeParms, coding_from_k};
@@ -518,15 +542,17 @@ mod reference;
 #[cfg(any(test, fuzzing))]
 mod slow;
 pub(crate) mod tables;
+pub mod tiff;
 #[cfg(test)]
 mod witnesses;
 
 pub use decoder::{
-    Cap, Decoded, Decoder, End, Error, Fault, FaultKind, Limits, Options, Reading, Refused, Row,
-    Sink, WrongLength, decode, decode_into, decode_into_with, scan, scan_with,
+    Cap, DamagedRowPolicy, DamagedRowScope, Decoded, Decoder, End, Error, Fault, FaultKind, Limits,
+    Options, Reading, Refused, Replacement, Row, Sink, WrongLength, decode, decode_into,
+    decode_into_with, scan, scan_with,
 };
 pub use encoder::{Encoder, Unencodable, encode};
-pub use params::{Align, Coding, Params, Polarity};
+pub use params::{Align, BitOrder, Coding, Params, Polarity};
 
 // A row's columns are a `u32` and its bytes a `usize` (`Params::stride`):
 // a target whose `usize` is narrower doesn't build, rather than cut them.
