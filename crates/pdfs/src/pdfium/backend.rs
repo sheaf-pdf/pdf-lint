@@ -750,6 +750,17 @@ impl PdfiumDoc {
     /// made of the gap (no page, or a page without its content); the
     /// failure is kept, and the adapter's next geometry or render on this
     /// document, and every one after, fails with [`Error::Source`].
+    ///
+    /// The adapter doesn't follow a change made to the document through
+    /// this. It keeps the page count from the open, and each page's
+    /// geometry and size from the first [`RenderedDoc::page_geom`] or render
+    /// of it, and goes on answering with them, sizing a draw by them and
+    /// placing a draw without widgets by them ([`PdfiumBackend`]'s note on
+    /// placing a page). A host that changes a page's boxes or its `/Rotate`,
+    /// or which pages there are, after that gets the old count and
+    /// geometry, and draws sized and placed for the page as it was. A
+    /// change that leaves those as they were (a page's content, a flatten
+    /// that keeps the box the page shows) is drawn as PDFium then has it.
     #[must_use]
     pub fn document(&self) -> &PdfDocument<'static> {
         self.doc()
