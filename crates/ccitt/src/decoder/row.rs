@@ -1676,4 +1676,22 @@ pub(super) mod tests {
         let (got, faults, _) = decoded(top, &[top - 1], &s.bytes());
         assert_eq!((got, faults), (Ok(vec![]), vec![fault(Pass, 0)]));
     }
+
+    /// An extension code with exactly 10 bits left in the input (7-bit prefix
+    /// plus 3 extension bits, zero trailing bits) reports `Uncompressed` or
+    /// `Extension`, while 9 bits left reports `Truncated`.
+    #[test]
+    fn extension_at_exact_ten_bits_left_is_not_truncated() {
+        // 6-bit V(-2) (`000010`) + 10-bit extension = 16 bits (2 exact bytes).
+        let uncomp = [0b0000_1000, 0b0000_1111];
+        assert_eq!(
+            decoded(16, &[4], &uncomp).0,
+            stop(FaultKind::Uncompressed, 6)
+        );
+        let ext = [0b0000_1000, 0b0000_1000];
+        assert_eq!(decoded(16, &[4], &ext).0, stop(FaultKind::Extension, 6));
+        // 7-bit V(-3) (`0000010`) + 9 bits remaining = 16 bits -> `Truncated`.
+        let short = [0b0000_0100, 0b0000_0111];
+        assert_eq!(decoded(16, &[4], &short).0, stop(FaultKind::Truncated, 16));
+    }
 }

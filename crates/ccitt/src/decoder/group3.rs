@@ -5641,6 +5641,123 @@ mod tests {
         );
         assert_eq!(got.decoded.replaced, 1);
 
+        // `KeepPartial` across 2D `Backwards`, `Horizontal` (1st & 2nd run),
+        // and `Extension`, each tested while `black == true` and `black == false`.
+        // 1. Backwards while `black == true` (row 0 `....##.##.......`: b = [4,6,7,9]):
+        //    row 1: V(3) -> a0=7 (black open at 7), then VL(3) -> a1=9-3=6 < 7 (Backwards).
+        //    Closing open black at 7 leaves row 1 all white.
+        let mut s6 = Bits::new();
+        s6.code().tag(true).alone("....##.##.......");
+        s6.code().tag(false).digits("0000011").digits("0000010");
+        s6.code().tag(true).alone(WHITE).code().tag(true);
+        let got = promises(&s6.bytes(), &params, &keep_opts, &[]);
+        assert_eq!(got.pixels, page_of(&["....##.##.......", WHITE, WHITE]));
+        assert_eq!(got.decoded.replaced, 1);
+
+        // 2. Backwards while `black == false` (row 0 `.##.##.##.......`: b = [1,3,4,6,7,9]):
+        //    row 1: V(0)@1 (black=true), V(2)@5 (black=false, b=[7]), VL(3) -> a1=4 < 5.
+        //    Black 1..5 is already closed, so 5..16 stays white.
+        let mut s7 = Bits::new();
+        s7.code().tag(true).alone(".##.##.##.......");
+        s7.code()
+            .tag(false)
+            .digits("1")
+            .digits("000011")
+            .digits("0000010");
+        s7.code().tag(true).alone(WHITE).code().tag(true);
+        let got = promises(&s7.bytes(), &params, &keep_opts, &[]);
+        assert_eq!(
+            got.pixels,
+            page_of(&[".##.##.##.......", ".####...........", WHITE])
+        );
+        assert_eq!(got.decoded.replaced, 1);
+
+        // 3. Horizontal 1st-run bad code: `black == true` (closes open black at 4)
+        //    vs `black == false` (keeps closed black 2..4).
+        let mut s8a = Bits::new();
+        s8a.code().tag(true).alone("....############");
+        s8a.code()
+            .tag(false)
+            .digits("1")
+            .digits("001")
+            .digits("0000000001");
+        s8a.code().tag(true).alone(WHITE).code().tag(true);
+        let got = promises(&s8a.bytes(), &params, &keep_opts, &[]);
+        assert_eq!(got.pixels, page_of(&["....############", WHITE, WHITE]));
+        assert_eq!(got.decoded.replaced, 1);
+
+        let mut s8b = Bits::new();
+        s8b.code().tag(true).alone("..##............");
+        s8b.code()
+            .tag(false)
+            .digits("1")
+            .digits("1")
+            .digits("001")
+            .digits("0000000001");
+        s8b.code().tag(true).alone(WHITE).code().tag(true);
+        let got = promises(&s8b.bytes(), &params, &keep_opts, &[]);
+        assert_eq!(
+            got.pixels,
+            page_of(&["..##............", "..##............", WHITE])
+        );
+        assert_eq!(got.decoded.replaced, 1);
+
+        // 4. Horizontal 2nd-run bad code with `a1 < columns`:
+        //    `black == false` (1st run white 4 opens black at 4 -> closed to all white)
+        //    vs `black == true` (V(0)@2 then 1st run black 4 closes 2..6 -> stays `..####`).
+        let mut s9a = Bits::new();
+        s9a.code().tag(true).alone(WHITE);
+        s9a.code()
+            .tag(false)
+            .digits("001")
+            .digits("1011")
+            .digits("0000000001");
+        s9a.code().tag(true).alone(WHITE).code().tag(true);
+        let got = promises(&s9a.bytes(), &params, &keep_opts, &[]);
+        assert_eq!(got.pixels, page_of(&[WHITE, WHITE, WHITE]));
+        assert_eq!(got.decoded.replaced, 1);
+
+        let mut s9b = Bits::new();
+        s9b.code().tag(true).alone("..##############");
+        s9b.code()
+            .tag(false)
+            .digits("1")
+            .digits("001")
+            .digits("011")
+            .digits("0000000001");
+        s9b.code().tag(true).alone(WHITE).code().tag(true);
+        let got = promises(&s9b.bytes(), &params, &keep_opts, &[]);
+        assert_eq!(
+            got.pixels,
+            page_of(&["..##############", "..####..........", WHITE])
+        );
+        assert_eq!(got.decoded.replaced, 1);
+
+        // 5. Extension fault: `black == true` (closes open black at 2) vs
+        //    `black == false` (preserves closed black 2..4).
+        let mut s10a = Bits::new();
+        s10a.code().tag(true).alone("..##############");
+        s10a.code().tag(false).digits("1").digits("0000001000");
+        s10a.code().tag(true).alone(WHITE).code().tag(true);
+        let got = promises(&s10a.bytes(), &params, &keep_opts, &[]);
+        assert_eq!(got.pixels, page_of(&["..##############", WHITE, WHITE]));
+        assert_eq!(got.decoded.replaced, 1);
+
+        let mut s10b = Bits::new();
+        s10b.code().tag(true).alone("..##............");
+        s10b.code()
+            .tag(false)
+            .digits("1")
+            .digits("1")
+            .digits("0000001000");
+        s10b.code().tag(true).alone(WHITE).code().tag(true);
+        let got = promises(&s10b.bytes(), &params, &keep_opts, &[]);
+        assert_eq!(
+            got.pixels,
+            page_of(&["..##............", "..##............", WHITE])
+        );
+        assert_eq!(got.decoded.replaced, 1);
+
         // Early `Decoder::finish()` (`End::Unfinished`) still reports accurate
         // `replaced` and `max_consecutive_replaced`.
         let mut early = Decoder::new(

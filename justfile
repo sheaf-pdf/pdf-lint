@@ -732,10 +732,17 @@ lint-semver:
 _semver crate:
     #!/usr/bin/env bash
     set -euo pipefail
-    crate={{ crate }}
+    crate='{{ crate }}'
     version=$(sed -n 's/^version = "\(.*\)"$/\1/p' "crates/$crate/Cargo.toml" | head -n 1)
-    index=$(curl -fs "https://index.crates.io/${crate:0:2}/${crate:2:2}/$crate")
-    if grep -qF "\"vers\":\"$version\"" <<< "$index"; then
+    tmp=$(mktemp)
+    trap 'rm -f "$tmp"' EXIT
+    status=$(curl -sS --connect-timeout 15 --max-time 60 -o "$tmp" -w '%{http_code}' "https://index.crates.io/${crate:0:2}/${crate:2:2}/$crate")
+    if [ "$status" = "404" ]; then
+        echo "$crate $version isn't on crates.io yet: unpublished"
+    elif [ "$status" != "200" ]; then
+        echo "index.crates.io returned HTTP $status for $crate" >&2
+        exit 1
+    elif grep -qF "\"vers\":\"$version\"" "$tmp"; then
         cargo semver-checks check-release -p "$crate" --baseline-version "$version" --release-type patch
     else
         echo "$crate $version isn't on crates.io yet: the next alpha, whose CHANGELOG says what changed"
@@ -757,8 +764,12 @@ crypt-semver: (_semver "pdf-crypt")
 # says how an alpha is held.
 color-semver: (_semver "pdf-color")
 
+# Check ccitt's public API against its version on crates.io; `_semver`
+# says how an alpha is held.
+ccitt-semver: (_semver "ccitt")
+
 # Check every published crate's public API against crates.io.
-semver: tokenizer-semver objects-semver filters-semver crypt-semver color-semver lint-semver
+semver: tokenizer-semver objects-semver filters-semver crypt-semver ccitt-semver color-semver lint-semver
 
 # Test the tokenizer on its oldest supported Rust, which must be installed.
 tokenizer-msrv:

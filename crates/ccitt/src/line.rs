@@ -18,12 +18,12 @@ use alloc::vec::Vec;
 use crate::params::Polarity;
 
 /// The sentinels after a line's changes.
-const SENTINELS: usize = 4;
+pub(crate) const SENTINELS: usize = 4;
 
 /// The changes a line holds room for at first: 16 KiB of them with the
 /// sentinels. A row with more grows it, to no more than a row's every
 /// pixel.
-const FIRST_ROOM: u32 = 4092;
+pub(crate) const FIRST_ROOM: u32 = 4092;
 
 /// A row's changing elements, then four sentinels equal to its width.
 pub(crate) struct Line {

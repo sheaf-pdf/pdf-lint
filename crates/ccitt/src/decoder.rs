@@ -1119,7 +1119,7 @@ fn validate_decoder(
     data: &[u8],
     params: &Params,
     options: &Options,
-) -> Result<(usize, bool), Refused> {
+) -> Result<(usize, usize, bool), Refused> {
     if params.columns == 0 {
         return Err(Refused::Columns);
     }
@@ -1130,11 +1130,12 @@ fn validate_decoder(
     if pdfium && (params.rows.is_none() || params.columns > crate::pdf::PDFIUM_MAX_DIMENSION) {
         return Err(Refused::Pdfium);
     }
-    let most = (params.columns as usize).min(options.limits.working / 8);
+    let cap = options.limits.working / 8;
+    let most = (params.columns as usize).min(cap);
     // Table 11: only where end-of-line codes are promised and `/K` isn't
     // below 0; and never under PDFium's reading.
     let tolerant = params.end_of_line && !matches!(params.coding, Coding::Group4) && !pdfium;
-    Ok((most, tolerant))
+    Ok((most, cap, tolerant))
 }
 
 impl<'d, S: Sink> Decoder<'d, S> {
@@ -1165,7 +1166,7 @@ impl<'d, S: Sink> Decoder<'d, S> {
         options: &Options,
         sink: S,
     ) -> Result<Decoder<'d, S>, Refused> {
-        let (most, tolerant) = validate_decoder(data, params, options)?;
+        let (most, _, tolerant) = validate_decoder(data, params, options)?;
         Ok(Decoder::build(
             data,
             params,
@@ -1195,8 +1196,7 @@ impl<'d, S: Sink> Decoder<'d, S> {
         sink: S,
         scratch: &'d mut Scratch,
     ) -> Result<Decoder<'d, S>, Refused> {
-        let (most, tolerant) = validate_decoder(data, params, options)?;
-        let cap = options.limits.working / 8;
+        let (most, cap, tolerant) = validate_decoder(data, params, options)?;
         scratch.prepare_decoder(params.columns, most, cap);
         Ok(Decoder::build(
             data,
@@ -3777,6 +3777,7 @@ pub(crate) mod tests {
             u64::from(u32::MAX) * (1 << 29)
         );
 
+        assert_eq!(MAX_INPUT_BYTES, (1u64 << 61) - 17);
         assert!(accepts_input_len(0));
         assert!(accepts_input_len(MAX_INPUT_BYTES));
         assert!(!accepts_input_len(MAX_INPUT_BYTES + 1));
