@@ -725,9 +725,9 @@ where
 /// ([`shown`](crate::shown)), every promise held. It never panics. The budget never
 /// rises. It's the same twice, the second time over the fonts the first read and kept,
 /// and charged alike. Nothing fails to read for the caller's reason, as nothing is
-/// made to. Under a cap of fewer forms, under the content's caps made small and within
-/// a smaller budget, what's shown is what's shown under the defaults, less some. How
-/// many strings it shows.
+/// made to. When the baseline walk finishes without hitting a shared budget or form-use
+/// cap, what's shown under tighter form, content, or budget caps is a subsequence of
+/// what's shown under the defaults. How many strings it shows.
 pub fn shown(data: &[u8]) -> usize {
     let mut objects = objects_of(data);
     let resources = Object::from(dict! {
@@ -796,13 +796,26 @@ pub fn shown(data: &[u8]) -> usize {
         walk(&fonts, &small, SHOWN_BUDGET).0,
         walk(&fonts, &limits, spent / 2).0,
     ];
-    for fewer in fewer {
-        assert!(
-            within(&fewer.0, &read.0),
-            "{} of {}",
-            fewer.0.len(),
-            read.0.len()
-        );
+    // Subsequence monotonicity (`within(&fewer, &read)`) holds when the baseline walk did
+    // not exhaust a shared global cap (`SHOWN_BUDGET` or `form_uses`). If `read` ran out of
+    // budget or form uses while descending an earlier branch, stopping that branch earlier
+    // under `small.forms` (or skipping a larger form under `spent / 2`) leaves budget/uses
+    // available for a later sibling branch that `read` never entered.
+    let read_hit_shared_cap = read.1.iter().any(|u| {
+        matches!(
+            u,
+            Unread::Many { .. } | Unread::Form { .. } | Unread::Font { .. } | Unread::State { .. }
+        )
+    });
+    if !read_hit_shared_cap {
+        for fewer in fewer {
+            assert!(
+                within(&fewer.0, &read.0),
+                "{} of {}",
+                fewer.0.len(),
+                read.0.len()
+            );
+        }
     }
     read.0.len()
 }
@@ -1554,6 +1567,16 @@ mod tests {
     fn the_contents_among_the_seeds_show_strings() {
         let shows: Vec<usize> = content_fixtures().iter().map(|seed| shown(seed)).collect();
         assert_eq!(shows, [5, 5, 41, 6, 3]);
+    }
+
+    /// A self-recursive form with two `/X Do` calls that exhausts `SHOWN_BUDGET` along the
+    /// first branch under `Limits::DEFAULT` still leaves budget for the second branch under
+    /// `small.forms = 2`; `shown` must not assert subsequence monotonicity in that case.
+    #[test]
+    fn shown_recursive_form_exhausting_budget_keeps_every_promise() {
+        let mut content = b"/H 9 Tf (A) Tj /X Do (B) Tj /X Do ".to_vec();
+        content.resize(3_181, b' ');
+        assert_eq!(shown(&content), 42);
     }
 
     /// A seed's objects as a file, each stream's data as it is; a seed that's no such

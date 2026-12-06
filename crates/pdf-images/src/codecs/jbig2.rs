@@ -1,6 +1,7 @@
 //! `JBIG2Decode` (ITU-T T.88 / ISO/IEC 14492) adapter over `hayro-jbig2`.
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use hayro_jbig2::{DecodeSettings, File, Globals, Page};
@@ -10,7 +11,7 @@ use pdf_objects::{Data, Dict, Resolve, Streams};
 use crate::error::Error;
 use crate::fault::Fault;
 use crate::header::{ImageCodec, check_dimensions, check_sample_budget};
-use crate::limits::Limits;
+use crate::limits::{LimitKind, Limits};
 use crate::samples::SampleData;
 
 const JBIG2_FILE_HEADER: [u8; 8] = [0x97, 0x4A, 0x42, 0x32, 0x0D, 0x0A, 0x1A, 0x0A];
@@ -65,6 +66,19 @@ where
             }
         }
     };
+
+    let mut precheck = Jbig2PrecheckState::default();
+    if let Some(bytes) = globals_bytes.as_deref()
+        && !bytes.is_empty()
+    {
+        validate_jbig2_segments(bytes, false, limits, &mut precheck)?;
+    }
+    validate_jbig2_segments(
+        data,
+        data.starts_with(&JBIG2_FILE_HEADER),
+        limits,
+        &mut precheck,
+    )?;
 
     let settings = DecodeSettings { strict: false };
 
@@ -194,5 +208,754 @@ impl hayro_jbig2::Decoder for PackedJbig2Sink {
     fn next_line(&mut self) {
         self.row += 1;
         self.col = 0;
+    }
+}
+
+/// Upper bound on segment count scanned in a single JBIG2 file or stream.
+const MAX_JBIG2_SEGMENTS: usize = 16_384;
+
+/// Upper bound on cumulative decoded region pixels as a multiple of `limits.max_pixels`.
+const MAX_REGION_PIXEL_MULTIPLE: u64 = 16;
+
+/// Upper bound on total symbols matching `hayro-jbig2`'s `MAX_SYMBOLS`.
+const MAX_JBIG2_SYMBOLS: u64 = 1 << 20;
+
+#[derive(Default)]
+struct Jbig2PrecheckState {
+    exported_symbols: HashMap<u32, u64>,
+    total_new_symbols: u64,
+    total_region_pixels: u64,
+}
+
+struct ParsedSegmentHeader {
+    number: u32,
+    seg_type: u8,
+    referred: Vec<u32>,
+    data_length: Option<usize>,
+}
+
+/// Validates JBIG2 segment headers against `limits` and ITU-T T.88 invariants before handing
+/// untrusted bytes to `hayro-jbig2`.
+///
+/// `hayro-jbig2 0.4` allocates region, pattern, halftone, and symbol bitmaps up to `u16::MAX` per
+/// side and up to `1 << 20` symbols inside `Globals::new` / `Page::decode` without consulting
+/// `pdf-images`'s [`Limits`]. Checking segment headers up front catches oversized pages/regions,
+/// impossible symbol export counts, and MQ arithmetic symbol-count amplification before decoding.
+fn validate_jbig2_segments(
+    data: &[u8],
+    standalone: bool,
+    limits: &Limits,
+    state: &mut Jbig2PrecheckState,
+) -> Result<(), Error> {
+    let mut pos = 0_usize;
+    let mut sequential = true;
+
+    if standalone {
+        if data.len() < JBIG2_FILE_HEADER.len() + 1 {
+            return Ok(());
+        }
+        let flags = data[JBIG2_FILE_HEADER.len()];
+        if flags & 0xF0 != 0 {
+            return Ok(());
+        }
+        sequential = flags & 0x01 != 0;
+        let unknown_pages = flags & 0x02 != 0;
+        pos = JBIG2_FILE_HEADER.len() + 1;
+        if !unknown_pages {
+            if pos + 4 > data.len() {
+                return Ok(());
+            }
+            pos += 4;
+        }
+    }
+
+    let mut segments: Vec<(ParsedSegmentHeader, &[u8])> = Vec::new();
+    if sequential {
+        while pos < data.len() {
+            if segments.len() >= MAX_JBIG2_SEGMENTS {
+                return Err(Error::Codec {
+                    codec: ImageCodec::Jbig2,
+                    detail: "JBIG2 stream exceeds segment count limit".to_string(),
+                });
+            }
+            let Some(header) = parse_segment_header(data, &mut pos) else {
+                break;
+            };
+            let is_eof = header.seg_type == 51;
+            let seg_data = match header.data_length {
+                Some(len) => {
+                    let Some(end) = pos.checked_add(len) else {
+                        break;
+                    };
+                    if end > data.len() {
+                        break;
+                    }
+                    let slice = &data[pos..end];
+                    pos = end;
+                    slice
+                }
+                None => {
+                    if header.seg_type != 38 && header.seg_type != 39 {
+                        break;
+                    }
+                    let Some((slice, row_count)) = scan_unknown_length_generic(&data[pos..]) else {
+                        break;
+                    };
+                    if row_count > limits.max_height {
+                        return Err(Error::Limit {
+                            kind: LimitKind::Height,
+                            value: u64::from(row_count),
+                            max: u64::from(limits.max_height),
+                        });
+                    }
+                    pos += slice.len();
+                    slice
+                }
+            };
+            segments.push((header, seg_data));
+            if is_eof {
+                break;
+            }
+        }
+    } else {
+        let mut headers = Vec::new();
+        while pos < data.len() {
+            if headers.len() >= MAX_JBIG2_SEGMENTS {
+                return Err(Error::Codec {
+                    codec: ImageCodec::Jbig2,
+                    detail: "JBIG2 file exceeds segment count limit".to_string(),
+                });
+            }
+            let Some(header) = parse_segment_header(data, &mut pos) else {
+                return Ok(());
+            };
+            let is_eof = header.seg_type == 51;
+            headers.push(header);
+            if is_eof {
+                break;
+            }
+        }
+        for header in headers {
+            let Some(len) = header.data_length else {
+                return Ok(());
+            };
+            let Some(end) = pos.checked_add(len) else {
+                return Ok(());
+            };
+            if end > data.len() {
+                return Ok(());
+            }
+            let slice = &data[pos..end];
+            pos = end;
+            segments.push((header, slice));
+        }
+    }
+
+    if standalone {
+        segments.sort_by_key(|(h, _)| h.number);
+    }
+
+    for (header, seg_data) in &segments {
+        check_segment_limits(header, seg_data, limits, state)?;
+    }
+    Ok(())
+}
+
+fn parse_segment_header(data: &[u8], pos: &mut usize) -> Option<ParsedSegmentHeader> {
+    let number = read_u32_be(data, pos)?;
+    let flags = read_u8(data, pos)?;
+    let seg_type = flags & 0x3F;
+    let page_assoc_long = flags & 0x40 != 0;
+
+    let count_and_retention = read_u8(data, pos)?;
+    let short_count = (count_and_retention >> 5) & 0x07;
+    if short_count == 5 || short_count == 6 {
+        return None;
+    }
+    let referred_count = if short_count < 7 {
+        usize::from(short_count)
+    } else {
+        let rest = read_slice(data, pos, 3)?;
+        let count =
+            u32::from_be_bytes([count_and_retention & 0x1F, rest[0], rest[1], rest[2]]) as usize;
+        let retention_bytes = count.checked_add(1)?.div_ceil(8);
+        skip_bytes(data, pos, retention_bytes)?;
+        count
+    };
+
+    let number_size = if number <= 256 {
+        1_usize
+    } else if number <= 65_536 {
+        2
+    } else {
+        4
+    };
+    let numbers_bytes = read_slice(data, pos, referred_count.checked_mul(number_size)?)?;
+    let mut referred = Vec::with_capacity(referred_count);
+    match number_size {
+        1 => referred.extend(numbers_bytes.iter().copied().map(u32::from)),
+        2 => {
+            for &chunk in numbers_bytes.as_chunks::<2>().0 {
+                referred.push(u32::from(u16::from_be_bytes(chunk)));
+            }
+        }
+        _ => {
+            for &chunk in numbers_bytes.as_chunks::<4>().0 {
+                referred.push(u32::from_be_bytes(chunk));
+            }
+        }
+    }
+
+    skip_bytes(data, pos, if page_assoc_long { 4 } else { 1 })?;
+    let raw_len = read_u32_be(data, pos)?;
+    let data_length = (raw_len != 0xFFFF_FFFF).then_some(raw_len as usize);
+
+    Some(ParsedSegmentHeader {
+        number,
+        seg_type,
+        referred,
+        data_length,
+    })
+}
+
+fn scan_unknown_length_generic(rest: &[u8]) -> Option<(&[u8], u32)> {
+    let flags = *rest.get(17)?;
+    let uses_mmr = (flags & 1) != 0;
+    let at_bytes = match (uses_mmr, (flags >> 1) & 0x03, (flags & 0x10) != 0) {
+        (true, _, _) => 0,
+        (false, 0, false) => 8,
+        (false, 0, true) => 24,
+        (false, _, _) => 2,
+    };
+    let start = 18_usize.checked_add(at_bytes)?;
+    if start + 6 > rest.len() {
+        return None;
+    }
+    let marker: [u8; 2] = if uses_mmr { [0x00, 0x00] } else { [0xFF, 0xAC] };
+    for offset in start..=rest.len() - 6 {
+        if rest[offset..offset + 2] == marker {
+            let row_count = u32::from_be_bytes([
+                rest[offset + 2],
+                rest[offset + 3],
+                rest[offset + 4],
+                rest[offset + 5],
+            ]);
+            return Some((&rest[..offset + 6], row_count));
+        }
+    }
+    None
+}
+
+fn check_segment_limits(
+    header: &ParsedSegmentHeader,
+    seg_data: &[u8],
+    limits: &Limits,
+    state: &mut Jbig2PrecheckState,
+) -> Result<(), Error> {
+    match header.seg_type {
+        // Page Information (T.88 §7.4.8)
+        48 => {
+            if seg_data.len() >= 8 {
+                let w = u32::from_be_bytes([seg_data[0], seg_data[1], seg_data[2], seg_data[3]]);
+                let h = u32::from_be_bytes([seg_data[4], seg_data[5], seg_data[6], seg_data[7]]);
+                if w > limits.max_width {
+                    return Err(Error::Limit {
+                        kind: LimitKind::Width,
+                        value: u64::from(w),
+                        max: u64::from(limits.max_width),
+                    });
+                }
+                if h != 0xFFFF_FFFF {
+                    if h > limits.max_height {
+                        return Err(Error::Limit {
+                            kind: LimitKind::Height,
+                            value: u64::from(h),
+                            max: u64::from(limits.max_height),
+                        });
+                    }
+                    let pixels = u64::from(w) * u64::from(h);
+                    if pixels > limits.max_pixels {
+                        return Err(Error::Limit {
+                            kind: LimitKind::Pixels,
+                            value: pixels,
+                            max: limits.max_pixels,
+                        });
+                    }
+                    let stride = u64::from(w).div_ceil(8);
+                    let _ = check_sample_budget(stride.saturating_mul(u64::from(h)), limits)?;
+                }
+            }
+        }
+        // Region segments: Text (4, 6, 7), Halftone (20, 22, 23), Generic (36, 38, 39),
+        // Generic Refinement (40, 42, 43).
+        4 | 6 | 7 | 20 | 22 | 23 | 36 | 38 | 39 | 40 | 42 | 43 => {
+            if seg_data.len() >= 17 {
+                let w = u32::from_be_bytes([seg_data[0], seg_data[1], seg_data[2], seg_data[3]]);
+                let h = u32::from_be_bytes([seg_data[4], seg_data[5], seg_data[6], seg_data[7]]);
+                if w > limits.max_width {
+                    return Err(Error::Limit {
+                        kind: LimitKind::Width,
+                        value: u64::from(w),
+                        max: u64::from(limits.max_width),
+                    });
+                }
+                if h > limits.max_height {
+                    return Err(Error::Limit {
+                        kind: LimitKind::Height,
+                        value: u64::from(h),
+                        max: u64::from(limits.max_height),
+                    });
+                }
+                let pixels = u64::from(w) * u64::from(h);
+                if pixels > limits.max_pixels {
+                    return Err(Error::Limit {
+                        kind: LimitKind::Pixels,
+                        value: pixels,
+                        max: limits.max_pixels,
+                    });
+                }
+                state.total_region_pixels = state.total_region_pixels.saturating_add(pixels);
+                let max_total_pixels = limits.max_pixels.saturating_mul(MAX_REGION_PIXEL_MULTIPLE);
+                if state.total_region_pixels > max_total_pixels {
+                    return Err(Error::Limit {
+                        kind: LimitKind::Pixels,
+                        value: state.total_region_pixels,
+                        max: max_total_pixels,
+                    });
+                }
+                let stride = u64::from(w).div_ceil(8);
+                let _ = check_sample_budget(stride.saturating_mul(u64::from(h)), limits)?;
+
+                // Halftone grid dimensions (T.88 §7.4.5.1.2)
+                if matches!(header.seg_type, 20 | 22 | 23) && seg_data.len() >= 26 {
+                    let gw = u32::from_be_bytes([
+                        seg_data[18],
+                        seg_data[19],
+                        seg_data[20],
+                        seg_data[21],
+                    ]);
+                    let gh = u32::from_be_bytes([
+                        seg_data[22],
+                        seg_data[23],
+                        seg_data[24],
+                        seg_data[25],
+                    ]);
+                    if gw > limits.max_width {
+                        return Err(Error::Limit {
+                            kind: LimitKind::Width,
+                            value: u64::from(gw),
+                            max: u64::from(limits.max_width),
+                        });
+                    }
+                    if gh > limits.max_height {
+                        return Err(Error::Limit {
+                            kind: LimitKind::Height,
+                            value: u64::from(gh),
+                            max: u64::from(limits.max_height),
+                        });
+                    }
+                    let grid_pixels = u64::from(gw) * u64::from(gh);
+                    if grid_pixels > limits.max_pixels {
+                        return Err(Error::Limit {
+                            kind: LimitKind::Pixels,
+                            value: grid_pixels,
+                            max: limits.max_pixels,
+                        });
+                    }
+                }
+
+                // Text region instance count (T.88 §7.4.3.1.4)
+                if matches!(header.seg_type, 4 | 6 | 7) && seg_data.len() >= 19 {
+                    let tflags = u16::from_be_bytes([seg_data[17], seg_data[18]]);
+                    let use_huffman = (tflags & 0x0001) != 0;
+                    let use_refinement = (tflags & 0x0002) != 0;
+                    let ref_template = (tflags >> 15) & 1;
+                    let mut p = 19_usize;
+                    if use_huffman {
+                        p += 2;
+                    }
+                    if use_refinement && ref_template == 0 {
+                        p += 4;
+                    }
+                    if p + 4 <= seg_data.len() {
+                        let num_instances = u64::from(u32::from_be_bytes([
+                            seg_data[p],
+                            seg_data[p + 1],
+                            seg_data[p + 2],
+                            seg_data[p + 3],
+                        ]));
+                        if num_instances > limits.max_pixels {
+                            return Err(Error::Limit {
+                                kind: LimitKind::Pixels,
+                                value: num_instances,
+                                max: limits.max_pixels,
+                            });
+                        }
+                        let max_for_len = (seg_data.len() as u64).saturating_mul(32);
+                        if num_instances > max_for_len {
+                            return Err(Error::Codec {
+                                codec: ImageCodec::Jbig2,
+                                detail: format!(
+                                    "JBIG2 text region declares {num_instances} instances in {} bytes",
+                                    seg_data.len()
+                                ),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        // Pattern Dictionary (T.88 §7.4.4)
+        16 => {
+            if seg_data.len() >= 7 {
+                let pw = u64::from(seg_data[1]);
+                let ph = u64::from(seg_data[2]);
+                let gray_max = u64::from(u32::from_be_bytes([
+                    seg_data[3],
+                    seg_data[4],
+                    seg_data[5],
+                    seg_data[6],
+                ]));
+                let num_patterns = gray_max.saturating_add(1);
+                let collective_w = num_patterns.saturating_mul(pw);
+                let collective_pixels = collective_w.saturating_mul(ph);
+                if collective_pixels > limits.max_pixels {
+                    return Err(Error::Limit {
+                        kind: LimitKind::Pixels,
+                        value: collective_pixels,
+                        max: limits.max_pixels,
+                    });
+                }
+                if collective_w > u64::from(u16::MAX) {
+                    return Err(Error::Codec {
+                        codec: ImageCodec::Jbig2,
+                        detail: format!(
+                            "JBIG2 pattern dictionary width {collective_w} exceeds 65535"
+                        ),
+                    });
+                }
+                let _ = check_sample_budget(collective_w.div_ceil(8).saturating_mul(ph), limits)?;
+            }
+        }
+        // Symbol Dictionary (T.88 §7.4.2)
+        0 if seg_data.len() >= 2 => {
+            let sflags = u16::from_be_bytes([seg_data[0], seg_data[1]]);
+            let use_huffman = (sflags & 0x0001) != 0;
+            let use_refagg = (sflags & 0x0002) != 0;
+            let template = (sflags >> 10) & 0x03;
+            let ref_template = (sflags >> 12) & 0x01;
+            let mut p = 2_usize;
+            if !use_huffman {
+                p += if template == 0 { 8 } else { 2 };
+            }
+            if use_refagg && ref_template == 0 {
+                p += 4;
+            }
+            if p + 8 <= seg_data.len() {
+                let num_exported = u64::from(u32::from_be_bytes([
+                    seg_data[p],
+                    seg_data[p + 1],
+                    seg_data[p + 2],
+                    seg_data[p + 3],
+                ]));
+                let num_new = u64::from(u32::from_be_bytes([
+                    seg_data[p + 4],
+                    seg_data[p + 5],
+                    seg_data[p + 6],
+                    seg_data[p + 7],
+                ]));
+                let coded = &seg_data[p + 8..];
+
+                // Cap declared new symbols against the effective coded payload length so
+                // MQ arithmetic coding cannot spin past EOF / markers decoding thousands of
+                // synthetic symbols from a few bytes.
+                let max_new_for_coded = if use_huffman {
+                    (coded.len() as u64).saturating_mul(4)
+                } else {
+                    mq_effective_len(coded) as u64
+                };
+                if num_new > max_new_for_coded {
+                    return Err(Error::Codec {
+                        codec: ImageCodec::Jbig2,
+                        detail: format!(
+                            "JBIG2 symbol dictionary declares {num_new} new symbols in {} coded bytes",
+                            coded.len()
+                        ),
+                    });
+                }
+
+                // T.88 §6.5.10 / §7.4.2.1.5: exported symbols must come from SDINSYMS U SDNEWSYMS.
+                let input_symbols = header
+                    .referred
+                    .iter()
+                    .filter_map(|num| state.exported_symbols.get(num))
+                    .copied()
+                    .fold(0_u64, u64::saturating_add);
+                if num_exported > input_symbols.saturating_add(num_new) {
+                    return Err(Error::Codec {
+                        codec: ImageCodec::Jbig2,
+                        detail: format!(
+                            "JBIG2 symbol dictionary exports {num_exported} symbols with only {} available",
+                            input_symbols.saturating_add(num_new)
+                        ),
+                    });
+                }
+
+                let max_symbols = limits.max_pixels.min(MAX_JBIG2_SYMBOLS);
+                state.total_new_symbols = state.total_new_symbols.saturating_add(num_new);
+                if state.total_new_symbols > max_symbols || num_exported > max_symbols {
+                    return Err(Error::Limit {
+                        kind: LimitKind::Pixels,
+                        value: state.total_new_symbols.max(num_exported),
+                        max: max_symbols,
+                    });
+                }
+                state.exported_symbols.insert(header.number, num_exported);
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// Returns the byte length of an MQ arithmetic-coded payload up to the first marker code
+/// (`0xFF` followed by `0x90..=0xFF`, ITU-T T.88 Annex E.1.1 / G.2), past which the MQ decoder
+/// never advances its input pointer.
+fn mq_effective_len(coded: &[u8]) -> usize {
+    for i in 0..coded.len().saturating_sub(1) {
+        if coded[i] == 0xFF && coded[i + 1] > 0x8F {
+            return i;
+        }
+    }
+    coded.len()
+}
+
+fn read_u8(data: &[u8], pos: &mut usize) -> Option<u8> {
+    let b = *data.get(*pos)?;
+    *pos += 1;
+    Some(b)
+}
+
+fn read_u32_be(data: &[u8], pos: &mut usize) -> Option<u32> {
+    let s = read_slice(data, pos, 4)?;
+    Some(u32::from_be_bytes([s[0], s[1], s[2], s[3]]))
+}
+
+fn read_slice<'a>(data: &'a [u8], pos: &mut usize, len: usize) -> Option<&'a [u8]> {
+    let end = pos.checked_add(len)?;
+    if end > data.len() {
+        return None;
+    }
+    let slice = &data[*pos..end];
+    *pos = end;
+    Some(slice)
+}
+
+fn skip_bytes(data: &[u8], pos: &mut usize, len: usize) -> Option<()> {
+    let end = pos.checked_add(len)?;
+    if end > data.len() {
+        return None;
+    }
+    *pos = end;
+    Some(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::limits::Limits;
+
+    fn symbol_dict_segment(
+        seg_num: u32,
+        flags: u16,
+        num_exported: u32,
+        num_new: u32,
+        coded: &[u8],
+    ) -> Vec<u8> {
+        let mut out = Vec::new();
+        let use_huffman = (flags & 1) != 0;
+        let template = (flags >> 10) & 3;
+        let at_len = if use_huffman {
+            0
+        } else if template == 0 {
+            8
+        } else {
+            2
+        };
+        let data_len = (2 + at_len + 8 + coded.len()) as u32;
+        out.extend_from_slice(&seg_num.to_be_bytes());
+        out.push(0x00); // SymbolDictionary, short page assoc
+        out.push(0x00); // 0 referred segments
+        out.push(0x00); // global
+        out.extend_from_slice(&data_len.to_be_bytes());
+        out.extend_from_slice(&flags.to_be_bytes());
+        out.extend(std::iter::repeat_n(0xFF_u8, at_len));
+        out.extend_from_slice(&num_exported.to_be_bytes());
+        out.extend_from_slice(&num_new.to_be_bytes());
+        out.extend_from_slice(coded);
+        out
+    }
+
+    #[test]
+    fn symbol_dictionary_amplification_is_rejected_before_decoding() {
+        let limits = Limits {
+            max_width: 256,
+            max_height: 256,
+            max_pixels: 65_536,
+            max_sample_bytes: 512 * 1024,
+            max_encoded_bytes: 256 * 1024,
+            ..Limits::DEFAULT
+        };
+        let mut coded = vec![0x25_u8; 41];
+        coded.extend_from_slice(&[0xFF, 0xB2]);
+        let seg = symbol_dict_segment(0x3200_0000, 0x0000, 1536, 25_964, &coded);
+        let mut state = Jbig2PrecheckState::default();
+        let err = validate_jbig2_segments(&seg, false, &limits, &mut state).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                Error::Codec {
+                    codec: ImageCodec::Jbig2,
+                    ..
+                }
+            ),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn symbol_dictionary_exporting_more_than_available_is_rejected() {
+        let coded = vec![0x25_u8; 16];
+        let seg = symbol_dict_segment(0, 0x0000, 10, 4, &coded);
+        let mut state = Jbig2PrecheckState::default();
+        let err = validate_jbig2_segments(&seg, false, &Limits::DEFAULT, &mut state).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                Error::Codec {
+                    codec: ImageCodec::Jbig2,
+                    ..
+                }
+            ),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn symbol_dictionary_trailing_bytes_after_mq_marker_do_not_inflate_budget() {
+        let mut coded = vec![0xFF, 0xAC];
+        coded.extend(std::iter::repeat_n(0x00_u8, 256));
+        let seg = symbol_dict_segment(0, 0x0000, 1, 1, &coded);
+        let mut state = Jbig2PrecheckState::default();
+        let err = validate_jbig2_segments(&seg, false, &Limits::DEFAULT, &mut state).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                Error::Codec {
+                    codec: ImageCodec::Jbig2,
+                    ..
+                }
+            ),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn oversized_region_segment_is_rejected_against_limits() {
+        let mut seg = Vec::new();
+        seg.extend_from_slice(&0_u32.to_be_bytes());
+        seg.push(39); // ImmediateLosslessGenericRegion
+        seg.push(0);
+        seg.push(1);
+        seg.extend_from_slice(&18_u32.to_be_bytes());
+        seg.extend_from_slice(&1024_u32.to_be_bytes()); // width > 256
+        seg.extend_from_slice(&16_u32.to_be_bytes());
+        seg.extend_from_slice(&0_u32.to_be_bytes());
+        seg.extend_from_slice(&0_u32.to_be_bytes());
+        seg.push(0x04);
+        seg.push(0x01);
+
+        let limits = Limits {
+            max_width: 256,
+            max_height: 256,
+            max_pixels: 65_536,
+            ..Limits::DEFAULT
+        };
+        let mut state = Jbig2PrecheckState::default();
+        let err = validate_jbig2_segments(&seg, false, &limits, &mut state).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                Error::Limit {
+                    kind: LimitKind::Width,
+                    value: 1024,
+                    max: 256
+                }
+            ),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn oversized_halftone_grid_and_pattern_dictionary_are_rejected() {
+        let limits = Limits {
+            max_width: 64,
+            max_height: 64,
+            max_pixels: 4096,
+            ..Limits::DEFAULT
+        };
+
+        // PatternDictionary: 200x200 collective (> 4096 pixels)
+        let mut pat = Vec::new();
+        pat.extend_from_slice(&0_u32.to_be_bytes());
+        pat.push(16);
+        pat.push(0);
+        pat.push(0);
+        pat.extend_from_slice(&7_u32.to_be_bytes());
+        pat.push(0x01);
+        pat.push(16); // pw
+        pat.push(16); // ph
+        pat.extend_from_slice(&31_u32.to_be_bytes()); // 32 patterns -> 512x16 = 8192 pixels
+        let mut state = Jbig2PrecheckState::default();
+        let err = validate_jbig2_segments(&pat, false, &limits, &mut state).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                Error::Limit {
+                    kind: LimitKind::Pixels,
+                    ..
+                }
+            ),
+            "{err:?}"
+        );
+
+        // HalftoneRegion: 8x8 region, 128x8 grid (grid_width > 64)
+        let mut ht = Vec::new();
+        ht.extend_from_slice(&1_u32.to_be_bytes());
+        ht.push(23);
+        ht.push(0);
+        ht.push(1);
+        ht.extend_from_slice(&26_u32.to_be_bytes());
+        ht.extend_from_slice(&8_u32.to_be_bytes());
+        ht.extend_from_slice(&8_u32.to_be_bytes());
+        ht.extend_from_slice(&0_u32.to_be_bytes());
+        ht.extend_from_slice(&0_u32.to_be_bytes());
+        ht.push(0x04);
+        ht.push(0x01);
+        ht.extend_from_slice(&128_u32.to_be_bytes()); // grid_width
+        ht.extend_from_slice(&8_u32.to_be_bytes()); // grid_height
+        let mut state = Jbig2PrecheckState::default();
+        let err = validate_jbig2_segments(&ht, false, &limits, &mut state).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                Error::Limit {
+                    kind: LimitKind::Width,
+                    value: 128,
+                    max: 64
+                }
+            ),
+            "{err:?}"
+        );
     }
 }
