@@ -519,6 +519,13 @@ impl Seek for SourceReader {
 /// points may draw the same content otherwise. [`Viewport::Custom`] has no
 /// draw with widgets to agree with, and is drawn by its own matrix after
 /// PDFium's display space's inverse.
+///
+/// One page is placed otherwise: one PDFium gives a width or a height under
+/// a point. That side is scaled as a point is, so the scale stays finite
+/// and a page of no width or height still draws; a page half a point wide
+/// covers half the pixels across, where a draw with widgets stretches it
+/// over them all. A size that is not finite places the page nowhere, and the
+/// draw is refused ([`pdf_raster::Error::InvalidViewport`]).
 #[derive(Clone, Copy)]
 pub struct PdfiumBackend {
     pdfium: &'static RawPdfium,
@@ -1098,6 +1105,11 @@ fn matrix_without_widgets(
 /// fraction of a pixel, and a matrix through [`PageGeom`] (an inverse and two
 /// products) differs from this one in its last bits even where the boxes
 /// agree.
+///
+/// A side under a point is scaled as a point: no size, then, divides by
+/// nothing, and a page that narrow covers its share of `full` and no more,
+/// which is the one place this differs from the draw with widgets (that
+/// stretches the page over `full` whatever its size).
 fn placed(
     pdfium_size: PageSize,
     full: (u32, u32),
@@ -1644,6 +1656,30 @@ mod tests {
             matrix(&halved, tile(160, 200, 16, 8, Rotation::R0)).unwrap(),
             Matrix::new(4.0, 0.0, 0.0, 4.0, -16.0, -8.0)
         );
+        // A side under a point is scaled as a point: a page half a point
+        // wide covers half of the 160 pixels across (a draw with widgets
+        // stretches it over them all), and one of no width draws at the
+        // same scale, not at none.
+        for width in [0.5, 0.0] {
+            let narrow = PageRead {
+                pdfium_size: PageSize {
+                    width,
+                    height: 100.0,
+                },
+                ..read
+            };
+            assert_eq!(
+                matrix(&narrow, tile(160, 200, 16, 8, Rotation::R0)).unwrap(),
+                Matrix::new(160.0, 0.0, 0.0, 2.0, -16.0, -8.0),
+                "{width} wide"
+            );
+            // Turned a quarter, the narrow side is the one down the bitmap.
+            assert_eq!(
+                matrix(&narrow, tile(200, 160, 16, 8, Rotation::R90)).unwrap(),
+                Matrix::new(0.0, 160.0, -2.0, 0.0, 184.0, -8.0),
+                "{width} wide, turned"
+            );
+        }
         // A size that places the page nowhere is refused, not drawn by
         // another matrix.
         let endless = PageRead {
