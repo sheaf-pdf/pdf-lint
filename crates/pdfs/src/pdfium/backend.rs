@@ -171,10 +171,10 @@ fn check_cancelled(opts: &RenderOpts) -> Result<(), pdf_raster::Error> {
 
 /// `open` with no password, then with each of `passwords` in order, until one
 /// opens the document or it fails for another reason than its lock.
-fn each_password(
+fn each_password<T>(
     passwords: &[&str],
-    mut open: impl FnMut(Option<&str>) -> Result<Box<dyn RenderedDoc>, BackendError>,
-) -> Result<Box<dyn RenderedDoc>, BackendError> {
+    mut open: impl FnMut(Option<&str>) -> Result<T, BackendError>,
+) -> Result<T, BackendError> {
     match open(None) {
         Err(BackendError::Locked) if !passwords.is_empty() => {}
         opened => return opened,
@@ -447,8 +447,9 @@ impl Seek for SourceReader {
 /// document's drop. A [`RenderedDoc`] it opens is `Send + Sync` and safe to
 /// use from any thread; renders through PDFium run one at a time.
 ///
-/// A host that calls PDFium itself through [`PdfiumBackend::pdfium`] (text,
-/// a flatten, a save) holds the same lock around those calls:
+/// A host that calls PDFium itself through [`PdfiumBackend::pdfium`], or on
+/// a document the adapter opened through [`PdfiumDoc::document`] (text, a
+/// flatten, a save), holds the same lock around those calls:
 ///
 /// ```no_run
 /// # use pdfs::pdfium::PdfiumBackend;
@@ -604,6 +605,30 @@ impl PdfiumBackend {
         PdfiumLock::take()
     }
 
+    /// Opens `source` as [`RenderBackend::open`] does, and gives the
+    /// document as the adapter's own type: a [`RenderedDoc`] still, and
+    /// [`PdfiumDoc::document`] for a host's own calls on the same PDFium
+    /// document (its text, its form), so a host that draws a document and
+    /// asks PDFium about it opens it once.
+    ///
+    /// # Errors
+    ///
+    /// As [`RenderBackend::open`]: [`BackendError::Locked`] where no
+    /// password opens it, [`BackendError::Refused`] for a file PDFium refuses
+    /// (or a source that failed a read), and [`BackendError::Backend`] for the
+    /// adapter's own failure.
+    pub fn open_doc(
+        &self,
+        source: Arc<dyn ByteSource>,
+        passwords: &[&str],
+    ) -> Result<PdfiumDoc, BackendError> {
+        each_password(passwords, |password| {
+            let unread = Arc::<Unread>::default();
+            let reader = SourceReader::new(Arc::clone(&source), Arc::clone(&unread));
+            self.load(reader, unread, password)
+        })
+    }
+
     /// The document `reader` gives, loaded under the lock; `unread` is where
     /// `reader` keeps a read its source failed.
     fn load<R: Read + Seek + Send + 'static>(
@@ -611,7 +636,7 @@ impl PdfiumBackend {
         reader: R,
         unread: Arc<Unread>,
         password: Option<&str>,
-    ) -> Result<Box<dyn RenderedDoc>, BackendError> {
+    ) -> Result<PdfiumDoc, BackendError> {
         if password.is_some_and(|pw| pw.contains('\0')) {
             return Err(BackendError::custom(Error::InvalidPassword));
         }
@@ -627,7 +652,7 @@ impl PdfiumBackend {
         }
         let doc = loaded.map_err(|err| open_err(map_doc_err(err)))?;
         let page_count = usize::try_from(doc.pages().len()).unwrap_or(0);
-        let doc = PdfiumRenderedDoc {
+        let doc = PdfiumDoc {
             doc: Some(doc),
             page_count,
             geoms: Mutex::new(HashMap::new()),
@@ -635,12 +660,19 @@ impl PdfiumBackend {
         };
         match doc.unread.get() {
             Some(err) => Err(BackendError::refused(Refusal::Source, err)),
-            None => Ok(Box::new(doc)),
+            None => Ok(doc),
         }
     }
 }
 
-struct PdfiumRenderedDoc {
+/// A document [`PdfiumBackend`] opened: a [`RenderedDoc`], and the PDFium
+/// document under it ([`PdfiumDoc::document`]) for a host's own calls.
+///
+/// [`PdfiumBackend::open_doc`] gives one; [`RenderBackend::open`] gives the
+/// same, boxed. It's `Send + Sync`, and every call of the adapter's on it
+/// takes [`PdfiumBackend::lock`] itself. Dropped, it closes the PDFium
+/// document under the lock, from whichever thread drops it.
+pub struct PdfiumDoc {
     /// The document, there until the drop, which closes it under the lock.
     doc: Option<PdfDocument<'static>>,
     page_count: usize,
@@ -649,7 +681,54 @@ struct PdfiumRenderedDoc {
     unread: Arc<Unread>,
 }
 
-impl Drop for PdfiumRenderedDoc {
+impl fmt::Debug for PdfiumDoc {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PdfiumDoc")
+            .field("page_count", &self.page_count)
+            .finish_non_exhaustive()
+    }
+}
+
+impl PdfiumDoc {
+    /// The PDFium document, for a host's own calls on it through
+    /// [`pdfium_render`]: its pages' text, its form, a save. Each call, and
+    /// each use and drop of what it returns (a page, its text), is made
+    /// under [`PdfiumBackend::lock`], as every call on
+    /// [`PdfiumBackend::pdfium`] is:
+    ///
+    /// ```no_run
+    /// # use std::sync::Arc;
+    /// # use pdfs::RenderedDoc;
+    /// # use pdfs::pdfium::PdfiumBackend;
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// # let bytes: Vec<u8> = Vec::new();
+    /// let backend = PdfiumBackend::from_env()?;
+    /// let doc = backend.open_doc(Arc::new(bytes), &[])?;
+    /// let text = {
+    ///     let _pdfium = backend.lock();
+    ///     let page = doc.document().pages().get(0)?;
+    ///     page.text()?.all()
+    /// };
+    /// // The same document draws through the trait, which takes the lock itself.
+    /// let geom = doc.page_geom(0)?;
+    /// # let _ = (text, geom);
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// The document reads its source as PDFium asks for blocks, during these
+    /// calls too. A read the source fails during one is told to PDFium only
+    /// as a block that didn't read, so the call answers with what PDFium
+    /// made of the gap (no page, or a page without its content); the
+    /// failure is kept, and the adapter's next geometry or render on this
+    /// document, and every one after, fails with [`Error::Source`].
+    #[must_use]
+    pub fn document(&self) -> &PdfDocument<'static> {
+        self.doc()
+    }
+}
+
+impl Drop for PdfiumDoc {
     fn drop(&mut self) {
         let _pdfium = PdfiumLock::take();
         self.doc = None;
@@ -675,7 +754,7 @@ impl Drop for LoadedPage<'_> {
     }
 }
 
-impl PdfiumRenderedDoc {
+impl PdfiumDoc {
     fn doc(&self) -> &PdfDocument<'static> {
         self.doc.as_ref().expect("the document is held until drop")
     }
@@ -756,7 +835,7 @@ impl PdfiumRenderedDoc {
     }
 }
 
-impl RenderedDoc for PdfiumRenderedDoc {
+impl RenderedDoc for PdfiumDoc {
     fn page_count(&self) -> usize {
         self.page_count
     }
@@ -931,7 +1010,7 @@ fn premultiply(buf: &mut [u8]) {
     }
 }
 
-impl PdfiumRenderedDoc {
+impl PdfiumDoc {
     /// Page `page_index` drawn under `cfg` over `background`, as a pixmap of
     /// `opts.format`. PDFium draws straight into the pixmap's own buffer,
     /// made and filled before the lock is taken and finished after it's
@@ -1029,17 +1108,15 @@ impl RenderBackend for PdfiumBackend {
     }
 
     /// Opens `source` where it is, through PDFium's custom file access, and
-    /// tries each password on it there: no try copies the whole.
+    /// tries each password on it there: no try copies the whole. The
+    /// document is a [`PdfiumDoc`], boxed ([`PdfiumBackend::open_doc`]).
     fn open(
         &self,
         source: Arc<dyn ByteSource>,
         passwords: &[&str],
     ) -> Result<Box<dyn RenderedDoc>, BackendError> {
-        each_password(passwords, |password| {
-            let unread = Arc::<Unread>::default();
-            let reader = SourceReader::new(Arc::clone(&source), Arc::clone(&unread));
-            self.load(reader, unread, password)
-        })
+        self.open_doc(source, passwords)
+            .map(|doc| Box::new(doc) as Box<dyn RenderedDoc>)
     }
 }
 
@@ -1286,35 +1363,13 @@ mod tests {
 
     #[test]
     fn passwords_are_tried_in_order_after_none() {
-        struct NoPages;
-        impl RenderedDoc for NoPages {
-            fn page_count(&self) -> usize {
-                0
-            }
-            fn page_geom(&self, page_index: usize) -> Result<PageGeom, BackendError> {
-                Err(BackendError::PageOutOfBounds {
-                    page_index,
-                    page_count: 0,
-                })
-            }
-            fn render_page(
-                &self,
-                page_index: usize,
-                _: &RenderOpts,
-            ) -> Result<(Pixmap, RenderSummary), BackendError> {
-                Err(BackendError::PageOutOfBounds {
-                    page_index,
-                    page_count: 0,
-                })
-            }
-        }
         // What each open was given, for a document `password` opens.
         let tried = |password: Option<&str>, passwords: &[&str]| {
             let mut tried = Vec::new();
             let opened = each_password(passwords, |given| {
                 tried.push(given.map(str::to_owned));
                 if given == password {
-                    Ok(Box::new(NoPages) as Box<dyn RenderedDoc>)
+                    Ok(())
                 } else {
                     Err(BackendError::Locked)
                 }
@@ -1336,7 +1391,7 @@ mod tests {
         assert_eq!(tried(Some("x"), &[]), (vec![None], false));
         // A failure that isn't the lock ends the tries.
         let mut opens = 0;
-        let refused = each_password(&["a", "b"], |_| {
+        let refused = each_password::<()>(&["a", "b"], |_| {
             opens += 1;
             Err(BackendError::Unsupported("that"))
         });
@@ -1364,7 +1419,7 @@ mod tests {
         check::<PdfiumBackend>();
         check::<Error>();
         check::<LoadFailure>();
-        check::<PdfiumRenderedDoc>();
+        check::<PdfiumDoc>();
     }
 
     #[test]

@@ -1784,3 +1784,98 @@ fn pdfium_backend_trait_covers_dpi_premul_transparent_bg_crop_rotate_tile_overha
         assert_eq!(h.join().unwrap(), p_bgra);
     }
 }
+
+#[test]
+#[ignore = "requires libpdfium (run via `just test-pdfium`)"]
+fn pdfium_document_opened_once_draws_and_answers_a_hosts_own_calls() {
+    use pdfs::fonts::Std14;
+    use pdfs::pdfium::PdfiumDoc;
+    use pdfs::pdfium::pdfium_render::prelude::PdfPageIndex;
+
+    let pdfium = require_pdfium_backend();
+
+    // Two pages, each a filled square and a line of text, behind a user
+    // password.
+    let lines = ["The first page", "The second page"];
+    let mut doc = Document::new();
+    for line in lines {
+        let page = doc.add_page(Rect::new(0.0, 0.0, 200.0, 160.0));
+        page.fill_color(Color::rgb8([30, 100, 210]));
+        page.rect(20.0, 20.0, 70.0, 70.0);
+        page.paint(Paint::Fill);
+        page.fill_color(Color::rgb8([0, 0, 0]));
+        page.begin_text();
+        page.font(pdfs::standard_font(Std14::Helvetica), 12.0);
+        page.text_move(20.0, 120.0);
+        page.show(&Std14::Helvetica.codes(line).unwrap());
+        page.end_text();
+    }
+    let user_pw = Password("viewer-pass").prepared().unwrap();
+    doc.encrypt(&Protection::new(&user_pw)).unwrap();
+    let bytes: Arc<[u8]> = Arc::from(doc.to_bytes().unwrap());
+
+    // Its passwords are tried as `open` tries them: none first, then each.
+    assert!(matches!(
+        pdfium.open_doc(Arc::new(bytes.clone()), &[]),
+        Err(BackendError::Locked)
+    ));
+    assert!(matches!(
+        pdfium.open_doc(Arc::new(bytes.clone()), &["wrong"]),
+        Err(BackendError::Locked)
+    ));
+    let opened: PdfiumDoc = pdfium
+        .open_doc(Arc::new(bytes.clone()), &["wrong", "viewer-pass"])
+        .unwrap();
+    assert_eq!(format!("{opened:?}"), "PdfiumDoc { page_count: 2, .. }");
+
+    // It's a `RenderedDoc`, and draws as the document `open` gives does.
+    let boxed = pdfium.open_bytes(bytes, Some("viewer-pass")).unwrap();
+    assert_eq!(opened.page_count(), 2);
+    let opts = RenderOpts::dpi(96.0);
+    let mut drawn = Vec::new();
+    for page in 0..2 {
+        assert_eq!(
+            opened.page_geom(page).unwrap(),
+            boxed.page_geom(page).unwrap()
+        );
+        let (pixmap, _) = opened.render_page(page, &opts).unwrap();
+        assert_eq!(pixmap, boxed.render_page(page, &opts).unwrap().0);
+        assert_eq!(pixmap.pixel_rgba8(70, 150), Some([30, 100, 210, 255]));
+        drawn.push(pixmap);
+    }
+
+    // The PDFium document under it answers the host's own calls, made under
+    // the lock: its pages, their text, its form (none).
+    {
+        let _pdfium = pdfium.lock();
+        let document = opened.document();
+        assert_eq!(document.pages().len(), 2);
+        for (index, line) in lines.iter().enumerate() {
+            let page = document
+                .pages()
+                .get(PdfPageIndex::try_from(index).unwrap())
+                .unwrap();
+            assert_eq!(page.text().unwrap().all(), *line);
+        }
+        assert!(document.form().is_none());
+        // The lock is the adapter's own: a render made under it takes it
+        // again.
+        assert_eq!(opened.render_page(1, &opts).unwrap().0, drawn[1]);
+    }
+
+    // Shared across threads, and dropped on another, which closes it under
+    // the lock.
+    let shared = Arc::new(opened);
+    let renders: Vec<_> = (0..2)
+        .map(|page| {
+            let doc = Arc::clone(&shared);
+            let opts = opts.clone();
+            thread::spawn(move || doc.render_page(page, &opts).unwrap().0)
+        })
+        .collect();
+    for (page, render) in renders.into_iter().enumerate() {
+        assert_eq!(render.join().unwrap(), drawn[page]);
+    }
+    thread::spawn(move || drop(shared)).join().unwrap();
+    drop(pdfium.lock());
+}

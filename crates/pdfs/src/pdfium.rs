@@ -8,7 +8,10 @@
 //! `&dyn RenderBackend`, each opened from the same
 //! [`ByteSource`](pdf_structure::read::ByteSource). The adapter holds one
 //! process-wide lock over PDFium across each of its operations, which a host
-//! making PDFium calls of its own holds too ([`PdfiumBackend::lock`]).
+//! making PDFium calls of its own holds too ([`PdfiumBackend::lock`]). A
+//! document it opens is a [`PdfiumDoc`] ([`PdfiumBackend::open_doc`]), whose
+//! PDFium document a host asks itself ([`PdfiumDoc::document`]), so a
+//! document drawn and asked about is opened once.
 //!
 //! PDFium reads the file itself: nothing of the family's reader, its rules,
 //! its fault sinks or its limits beyond a pixmap's size applies to a document
@@ -28,5 +31,5 @@
 
 mod backend;
 
-pub use backend::{Error, LoadFailure, PdfiumBackend, PdfiumLock};
+pub use backend::{Error, LoadFailure, PdfiumBackend, PdfiumDoc, PdfiumLock};
 pub use pdfium_render;
