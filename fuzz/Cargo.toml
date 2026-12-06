@@ -1,7 +1,6 @@
 # The fuzz targets, in cargo-fuzz's layout, outside the workspace: they
 # build on nightly with libFuzzer. Locally, `just fuzz tokenize`,
-# `just fuzz filters`, `just fuzz crypt`, `just fuzz ccitt`, `just fuzz group3`,
-# `just fuzz ccitt_pdfium`, `just fuzz objects`, `just fuzz structure`,
+# `just fuzz filters`, `just fuzz crypt`, `just fuzz objects`, `just fuzz structure`,
 # `just fuzz write`, `just fuzz content`, `just fuzz semantics`,
 # `just fuzz color`, `just fuzz images`, `just fuzz fonts`, `just fuzz embed`,
 # `just fuzz gfx`, `just fuzz annots`, `just fuzz forms`, `just fuzz raster`,
@@ -32,46 +31,7 @@
 # `pdf_filters::fuzz::encoders`, which a third runs; `crypt` calls
 # `pdf_crypt::fuzz::handler`, on any dictionary and on new files'
 # dictionaries, and `pdf_crypt::fuzz::password`, which three stable unit
-# tests run, one on new files'; `ccitt` calls `ccitt::fuzz::encoder`,
-# the Group 4 encoder on any rows the input lays out, its bytes the
-# reference coder's and read back whole by hayro-ccitt, an outside
-# decoder, and by the crate's own decoder, and the same pushed in bands with
-# a refused push among them, with the bits past the width flipped, twice,
-# and complemented under the other polarity, which a stable unit test
-# (`random_rows_keep_every_promise`) runs with hayro-ccitt too;
-# `ccitt::fuzz::decoder`, the decoder on any bytes, code words or framed
-# rows the input chooses, under any parameters and caps, every call held to
-# one answer and to what it promises, and
-# `ccitt::fuzz::differential`, its rows beside hayro-ccitt's on the
-# same inputs, which two more run, the second with hayro-ccitt; and
-# `ccitt::fuzz::code_words` and `ccitt::fuzz::reader`, the bit
-# writer and reader with the code tables, which two others run; `group3`
-# calls `ccitt::fuzz::group3`, the same of Group 3's two codings, on any
-# bytes, Group 3's code words, or rows framed in T.4's forms and others,
-# whole, damaged or with bits of any kind after the last row stated
-# (Group 4's rows among them, one input in eight), rows framed as T.4 has
-# them decoding to their pixels clean, each input read again with damaged
-# rows tolerated, `ccitt::fuzz::group3_differential`, its rows beside
-# hayro-ccitt's, which two more run, the second with hayro-ccitt, and
-# `ccitt::fuzz::encoder_group3`, the Group 3 encoder on any rows the
-# input lays out in each framing it writes (parameters it refuses tried
-# too, and refused), its bytes the reference writer's and the fuzz
-# bodies' writer's and read back whole by hayro-ccitt and by the crate's
-# own decoder, under the parameters it gives back and their
-# `/DecodeParms`', and the same pushed in bands with a refused push among
-# them, with the bits past the width flipped, twice, and complemented under
-# the other polarity, which a stable unit test
-# (`random_group_3_rows_keep_every_promise_of_the_encoder`) runs with
-# hayro-ccitt too; `ccitt_pdfium` calls `ccitt::fuzz::pdfium`, the
-# decoder under PDFium's reading, in each coding, on any bytes, code words
-# or framed rows under any parameters it takes and any caps, every call held
-# to one answer and to what the reading promises (its work too), bytes
-# appended where it read short of the data's end changing nothing, and its
-# rows and how far it read held to a slow reader of that reading, written
-# apart; parameters it refuses refused; and the encoder's blocks in Group 4
-# and each Group 3 framing read back as their pixels, which a stable unit
-# test (`random_inputs_keep_every_promise_of_pdfiums_reading`) runs;
-# `objects`
+# tests run, one on new files'; `objects`
 # calls `pdf_objects::fuzz::parse`, the parser by ISO 32000-2's rules and
 # PDFium's and the two side by side, the walk of what it read's references
 # and the writer on what it read,
@@ -273,11 +233,6 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
-# An outside Group 4 and Group 3 decoder, for the ccitt and group3 targets,
-# which give it to ccitt's fuzz bodies (hayro.rs): the crate has it as
-# a dev-dependency only, so its fuzz module can't name it.
-hayro-ccitt = "0.5"
-ccitt = { path = "../crates/ccitt" }
 pdf-arlington = { path = "../crates/pdf-arlington" }
 # With `image-ends`, so the content target can read with DCT and CCITTFax
 # data decoded to find where an inline image's ends, as it asks to.
@@ -344,27 +299,6 @@ bench = false
 [[bin]]
 name = "crypt"
 path = "fuzz_targets/crypt.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "ccitt"
-path = "fuzz_targets/ccitt.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "group3"
-path = "fuzz_targets/group3.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "ccitt_pdfium"
-path = "fuzz_targets/ccitt_pdfium.rs"
 test = false
 doc = false
 bench = false

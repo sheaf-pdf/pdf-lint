@@ -34,16 +34,6 @@ PAGES = 64
 TYPES = {1: "text", 2: "path", 3: "image", 4: "shading", 5: "form"}
 SEGMENTS = {0: "l", 1: "c", 2: "m"}
 
-# The `fax` kind: what follows an inline image's data, so that where PDFium
-# ends the image shows in what it keeps and in the paths drawn after it;
-# the bytes a pixel takes in each bitmap format PDFium gives (gray, BGR,
-# BGRx, BGRA); the color a drawing's bitmap is filled with first, magenta
-# as ARGB; and the flag that draws images unsmoothed.
-FAX_TAIL = b" EI 0 0 m 9 9 l S EI 5 5 m 7 7 l S"
-FAX_FORMATS = {1: 1, 2: 3, 3: 4, 4: 4}
-FAX_CANVAS = 0xFFFF00FF
-FPDF_RENDER_NO_SMOOTHIMAGE = 0x2000
-
 
 def fnv(data):
     h = 0xCBF29CE484222325
@@ -60,31 +50,6 @@ def esc(data):
     if len(data) > LONG:
         return "#%d:%s" % (len(data), fnv(data))
     return "".join(chr(b) if 0x21 <= b <= 0x7E and b != 0x25 else "%%%02X" % b for b in data)
-
-
-def fax_packed(dark):
-    """A row of pixels, each true where it is dark, packed: a 1 bit a dark
-    pixel, the leftmost in a byte's high bit, the bits past the row 0."""
-    out = bytearray((len(dark) + 7) // 8)
-    for x, d in enumerate(dark):
-        if d:
-            out[x >> 3] |= 0x80 >> (x & 7)
-    return bytes(out)
-
-
-def fax_rows(width, rows):
-    """Packed rows as the `fax` kind writes an image: `WxH`, then each row
-    `r` and its bytes in hex, or past LONG bytes `r#` its length `:` its
-    hash, a row equal to the rows before it folded into theirs as `*N`."""
-    out, i = ["%dx%d" % (width, len(rows))], 0
-    while i < len(rows):
-        j = i
-        while j < len(rows) and rows[j] == rows[i]:
-            j += 1
-        row = rows[i].hex() if len(rows[i]) <= LONG else "#%d:%s" % (len(rows[i]), fnv(rows[i]))
-        out.append("r" + row + ("*%d" % (j - i) if j - i > 1 else ""))
-        i = j
-    return " ".join(out)
 
 
 def f32(x):
@@ -832,16 +797,6 @@ class Pdfium:
             ("FPDFFont_GetBaseFontName", S, [P, P, S]),
             ("FPDFImageObj_GetImageDataRaw", U, [P, P, U]),
             ("FPDFImageObj_GetImagePixelSize", I, [P, ctypes.POINTER(ctypes.c_uint), ctypes.POINTER(ctypes.c_uint)]),
-            ("FPDFImageObj_GetBitmap", P, [P]),
-            ("FPDFBitmap_GetFormat", I, [P]),
-            ("FPDFBitmap_GetWidth", I, [P]),
-            ("FPDFBitmap_GetHeight", I, [P]),
-            ("FPDFBitmap_GetStride", I, [P]),
-            ("FPDFBitmap_GetBuffer", P, [P]),
-            ("FPDFBitmap_Destroy", None, [P]),
-            ("FPDFBitmap_Create", P, [I, I, I]),
-            ("FPDFBitmap_FillRect", I, [P, I, I, I, I, U]),
-            ("FPDF_RenderPageBitmap", None, [P, P, I, I, I, I, I, I]),
             ("FPDFAvail_Create", P, [ctypes.POINTER(FileAvail), ctypes.POINTER(FileAccess)]),
             ("FPDFAvail_Destroy", None, [P]),
             ("FPDFAvail_IsLinearized", I, [P]),
@@ -1941,121 +1896,6 @@ class Pdfium:
         lib.FPDF_CloseDocument(doc)
         return out.raw[:max(n - 2, 0)].decode("utf-16le", "replace").encode("utf-8")
 
-    def _pixels(self, bitmap):
-        """A bitmap's size and its pixels' colors, row by row, each row its
-        blue, green and red channels as three byte strings (a gray bitmap's
-        one channel three times). A format this doesn't read stops the
-        recording."""
-        lib = self.lib
-        fmt = lib.FPDFBitmap_GetFormat(bitmap)
-        if fmt not in FAX_FORMATS:
-            raise SystemExit("fax: a bitmap of format %d" % fmt)
-        size = FAX_FORMATS[fmt]
-        width, height = lib.FPDFBitmap_GetWidth(bitmap), lib.FPDFBitmap_GetHeight(bitmap)
-        stride = lib.FPDFBitmap_GetStride(bitmap)
-        data = ctypes.string_at(lib.FPDFBitmap_GetBuffer(bitmap), stride * height)
-        rows = []
-        for y in range(height):
-            row = data[y * stride:y * stride + width * size]
-            rows.append(tuple(row[min(c, size - 1)::size] for c in range(3)))
-        return width, height, rows
-
-    def _image(self, o):
-        """An image object's bitmap as PDFium decodes it, as the record
-        writes it, or `no-bitmap`. A pixel that isn't black or white stops
-        the recording."""
-        lib = self.lib
-        bitmap = lib.FPDFImageObj_GetBitmap(o)
-        if not bitmap:
-            return "no-bitmap", None
-        width, height, pixels = self._pixels(bitmap)
-        lib.FPDFBitmap_Destroy(bitmap)
-        rows = []
-        for blue, green, red in pixels:
-            if blue != green or blue != red or blue.strip(b"\0\xff"):
-                raise SystemExit("fax: a pixel of an image's bitmap that isn't black or white")
-            rows.append(fax_packed([v == 0 for v in blue]))
-        return fax_rows(width, rows), (width, height, rows)
-
-    def fax(self, entries, data):
-        """A `/CCITTFaxDecode` image, its dictionary's `entries` as written,
-        asked twice: as an image XObject drawn on a page of its size, and as
-        an inline image (README.md, `fax`). The answer's three parts."""
-        lib = self.lib
-        m = re.match(rb"/Width (\d+) /Height (\d+)", entries)
-        if not m:
-            raise SystemExit("fax: the entries don't open with /Width and /Height")
-        width, height = int(m.group(1)), int(m.group(2))
-        image = b" /BitsPerComponent 1 /ColorSpace /DeviceGray /Filter /CCITTFaxDecode"
-        content = b"q %d 0 0 %d 0 0 cm /Im Do Q" % (width, height)
-        objs = [b"<< /Type /Catalog /Pages 2 0 R >>",
-                b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-                b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] /Contents 4 0 R"
-                b" /Resources << /XObject << /Im 5 0 R >> >> >>" % (width, height),
-                b"<< /Length %d >>\nstream\n" % len(content) + content + b"\nendstream",
-                b"<< /Type /XObject /Subtype /Image " + entries + image
-                + b" /Length %d >>\nstream\n" % len(data) + data + b"\nendstream"]
-        out = bytearray(b"%PDF-1.7\n")
-        offsets = []
-        for i, o in enumerate(objs, 1):
-            offsets.append(len(out))
-            out += b"%d 0 obj\n" % i + o + b"\nendobj\n"
-        xref = len(out)
-        out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objs) + 1)
-        for o in offsets:
-            out += b"%010d 00000 n \n" % o
-        out += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objs) + 1, xref)
-
-        # The XObject: its bitmap, and the page drawn at its size.
-        buf, doc = self._doc(bytes(out))
-        page = lib.FPDF_LoadPage(doc, 0) if doc else None
-        if not page:
-            raise SystemExit("fax: the XObject's page doesn't load")
-        found = [lib.FPDFPage_GetObject(page, i) for i in range(lib.FPDFPage_CountObjects(page))]
-        found = [o for o in found if TYPES.get(lib.FPDFPageObj_GetType(o)) == "image"]
-        xobject, bits = self._image(found[0]) if found else ("no-image", None)
-        canvas = lib.FPDFBitmap_Create(width, height, 0)
-        lib.FPDFBitmap_FillRect(canvas, 0, 0, width, height, FAX_CANVAS)
-        lib.FPDF_RenderPageBitmap(canvas, page, 0, 0, width, height, 0, FPDF_RENDER_NO_SMOOTHIMAGE)
-        _, _, pixels = self._pixels(canvas)
-        lib.FPDFBitmap_Destroy(canvas)
-        lib.FPDF_ClosePage(page)
-        lib.FPDF_CloseDocument(doc)
-        unpainted = (b"\xff" * width, b"\0" * width, b"\xff" * width)
-        drawn, odd = [], False
-        for blue, green, red in pixels:
-            drawn.append(fax_packed([b == g == r == 0 for b, g, r in zip(blue, green, red)]))
-            odd = odd or blue != green or blue != red or bool(blue.strip(b"\0\xff"))
-        if bits is not None and not odd and (width, height, drawn) == bits:
-            drawing = "same"
-        elif all(p == unpainted for p in pixels):
-            drawing = "nothing"
-        else:
-            drawing = fax_rows(width, drawn) + (" odd" if odd else "")
-
-        # The inline image, the tail after its data.
-        whole = data + FAX_TAIL
-        buf, doc = self._doc(pdf(b"BI " + entries + image + b" ID " + whole))
-        page = lib.FPDF_LoadPage(doc, 0) if doc else None
-        if not page:
-            raise SystemExit("fax: the inline image's page doesn't load")
-        objects = [lib.FPDFPage_GetObject(page, i) for i in range(lib.FPDFPage_CountObjects(page))]
-        kinds = [TYPES.get(lib.FPDFPageObj_GetType(o)) for o in objects]
-        paths = "paths %d" % kinds.count("path")
-        if "image" in kinds:
-            o = objects[kinds.index("image")]
-            n = lib.FPDFImageObj_GetImageDataRaw(o, None, 0)
-            raw = ctypes.create_string_buffer(max(n, 1))
-            lib.FPDFImageObj_GetImageDataRaw(o, raw, n)
-            if raw.raw[:n] != whole[:n]:
-                raise SystemExit("fax: the inline image keeps bytes that aren't those after `ID`")
-            inline = "end %d %s %s" % (n, self._image(o)[0], paths)
-        else:
-            inline = "none " + paths
-        lib.FPDF_ClosePage(page)
-        lib.FPDF_CloseDocument(doc)
-        return "xobject %s ; drawn %s ; inline %s" % (xobject, drawing, inline)
-
     def avail(self, data, password=None):
         """A file given PDFium only as its availability API asks, its first
         1,024 bytes to start with, opened by `password` if there is one: what each
@@ -2234,8 +2074,6 @@ def answer(pdfium, kind, files):
     if kind == "viewer":
         ans = pdfium.viewer(files["pdf"])
         return "no-document" if ans is None else ans
-    if kind == "fax":
-        return pdfium.fax(files["dict"], files["fax"])
     raise SystemExit("unknown kind %r" % kind)
 
 
