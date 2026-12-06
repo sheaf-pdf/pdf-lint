@@ -305,9 +305,14 @@ pub fn images(data: &[u8]) {
     }
 
     let id = ObjectId::new(1, 0);
+    let main_stream = if mode % 7 == 4 {
+        payload[mid..].to_vec()
+    } else {
+        payload.to_vec()
+    };
     store
         .objects
-        .insert(id, Object::from(Stream::new(d, payload.to_vec())));
+        .insert(id, Object::from(Stream::new(d, main_stream)));
 
     for rules in [Rules::Pdfium, Rules::Iso] {
         let opts = DecodeOptions {
@@ -320,6 +325,12 @@ pub fn images(data: &[u8]) {
         let raw_silent = decode_xobject_raw(&store, id, None, &opts, &lim);
         let raw_loud = decode_xobject_raw_with(&store, id, None, &opts, &lim, &mut faults_raw);
         assert_eq!(raw_silent.is_ok(), raw_loud.is_ok());
+
+        // `JBIG2Decode` ignores `Rules`; when raw decoding already fails, skip repeating the
+        // same failing JBIG2 decode through the RGBA entry points and the second rule set.
+        if mode % 7 == 4 && raw_silent.is_err() {
+            break;
+        }
 
         let mut faults_rgba: Vec<(Place, Fault)> = Vec::new();
         let rgba_silent = decode_xobject_with(&store, id, None, &opts, &lim, &mut ());
@@ -817,5 +828,18 @@ pub(crate) mod tests {
         let reading =
             pdf_structure::Reading::open(&pdf_bytes, &pdf_structure::Options::default()).unwrap();
         over(&reading, reading.trailer().dict());
+
+        // Regression: JBIG2 SymbolDictionary with inflated new/exported symbol counts in a short
+        // MQ arithmetic payload must be rejected quickly without timing out.
+        let mut jbig2_bomb = vec![4, 0, 255, 0, 0];
+        jbig2_bomb.extend_from_slice(&0x3200_0000_u32.to_be_bytes());
+        jbig2_bomb.extend_from_slice(&[0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x3D]);
+        jbig2_bomb.extend_from_slice(&[0x00, 0x00, 0xFD, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]);
+        jbig2_bomb.extend_from_slice(&1536_u32.to_be_bytes());
+        jbig2_bomb.extend_from_slice(&25_964_u32.to_be_bytes());
+        jbig2_bomb.extend(std::iter::repeat_n(0x25_u8, 41));
+        jbig2_bomb.extend_from_slice(&[0xFF, 0xB2]);
+        jbig2_bomb.extend(std::iter::repeat_n(0x25_u8, 88));
+        images(&jbig2_bomb);
     }
 }
