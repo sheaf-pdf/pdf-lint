@@ -7,12 +7,15 @@
 //! control.
 
 use alloc::vec::Vec;
+use core::borrow::BorrowMut;
 use core::fmt;
 
 use crate::bits::Writer;
 use crate::codes::Code;
+use crate::decoder::Row;
 use crate::line::{self, Line};
 use crate::params::{Align, Coding, Params};
+use crate::scratch::Scratch;
 use crate::tables::{BLACK_ENCODE, END_OF_LINE, HORIZONTAL, PASS, VERTICAL, WHITE_ENCODE};
 
 pub(crate) mod group3;
@@ -73,6 +76,15 @@ pub enum Unencodable {
     /// More rows than a `u32` counts, where no count is stated.
     #[error("more rows than 4,294,967,295")]
     TooManyRows,
+    /// A decoded [`Row`] whose pixel width isn't the encoder's
+    /// ([`Encoder::push_row`]).
+    #[error("a row of {actual} pixels given for an encoder of {expected}")]
+    Width {
+        /// The encoder's width ([`Params::columns`]).
+        expected: u32,
+        /// The row's width ([`Row::columns`]).
+        actual: u32,
+    },
 }
 
 /// `pixels` encoded as `params` say and appended to `out`, the block
@@ -110,21 +122,67 @@ pub enum Unencodable {
 /// whole rows, no more of them than a `u32` counts, and as many as are
 /// stated where a count is, there's none: every bit pattern is an image.
 pub fn encode(pixels: &[u8], params: &Params, out: &mut Vec<u8>) -> Result<Params, Unencodable> {
-    let mut encoder = Encoder::new(params)?;
-    let rows = encoder.rows_in(pixels, params.stride())?;
-    // Fewer rows than stated would otherwise be found by `finish`, once the
-    // rows were written.
-    match params.rows {
-        Some(stated) if (rows as u64) < u64::from(stated) => {
-            return Err(Unencodable::Rows {
-                stated,
-                given: rows as u64,
-            });
-        }
-        _ => {}
-    }
+    let framing = validate_encoder(params)?;
+    check_encode_slice(pixels, params)?;
+    let mut encoder = Encoder::build(params, framing, Scratch::for_encoder(params.columns));
     encoder.push(pixels, out)?;
     encoder.finish(out)
+}
+
+pub(crate) fn encode_in_scratch(
+    pixels: &[u8],
+    params: &Params,
+    out: &mut Vec<u8>,
+    scratch: &mut Scratch,
+) -> Result<Params, Unencodable> {
+    let framing = validate_encoder(params)?;
+    check_encode_slice(pixels, params)?;
+    scratch.prepare_encoder(params.columns);
+    let mut encoder = Encoder::build(params, framing, scratch);
+    encoder.push(pixels, out)?;
+    encoder.finish(out)
+}
+
+fn validate_encoder(params: &Params) -> Result<Option<group3::Framing>, Unencodable> {
+    if params.columns == 0 {
+        return Err(Unencodable::Columns);
+    }
+    match params.coding {
+        Coding::Group4 if params.end_of_line || !matches!(params.align, Align::Unaligned) => {
+            Err(Unencodable::Format)
+        }
+        Coding::Group4 => Ok(None),
+        Coding::Group3 | Coding::Group3Mixed { .. } => Ok(Some(
+            group3::Framing::of(params).ok_or(Unencodable::Format)?,
+        )),
+    }
+}
+
+fn check_encode_slice(pixels: &[u8], params: &Params) -> Result<(), Unencodable> {
+    let stride = params.stride();
+    let rows = rows_in_slice(pixels, stride, stride)?;
+    let given = rows as u64;
+    match params.rows {
+        Some(stated) if given != u64::from(stated) => {
+            return Err(Unencodable::Rows { stated, given });
+        }
+        None if u32::try_from(given).is_err() => return Err(Unencodable::TooManyRows),
+        _ => {}
+    }
+    Ok(())
+}
+
+fn rows_in_slice(rows: &[u8], stride: usize, least: usize) -> Result<usize, Unencodable> {
+    if stride < least {
+        return Err(Unencodable::Stride { stride, least });
+    }
+    match rows.len() % stride {
+        0 => Ok(rows.len() / stride),
+        part if part >= least => Ok(rows.len() / stride + 1),
+        part => Err(Unencodable::PartialRow {
+            missing: least - part,
+        }),
+    }
 }
 
 /// An encoder given rows as they come: bands from a scanner, or a page that
@@ -150,12 +208,11 @@ pub fn encode(pixels: &[u8], params: &Params, out: &mut Vec<u8>) -> Result<Param
 /// `Debug` prints its parameters and its row count, never a pixel or a
 /// coded bit.
 #[must_use = "an encoder codes nothing until it's given rows, and its block ends in `finish`"]
-pub struct Encoder {
+pub struct Encoder<S = Scratch> {
     params: Params,
-    /// The row above the next one, as its changes.
-    reference: Line,
-    /// The next row's changes, kept to keep their room.
-    coding: Line,
+    /// Reusable row buffers (`reference` and `coding`), owned or borrowed from
+    /// a [`Scratch`].
+    scratch: S,
     writer: Writer,
     /// The rows coded.
     rows: u32,
@@ -218,29 +275,51 @@ impl Encoder {
     /// none. Every refusal about the parameters comes here, before a row is
     /// given.
     pub fn new(params: &Params) -> Result<Encoder, Unencodable> {
-        if params.columns == 0 {
-            return Err(Unencodable::Columns);
-        }
-        let framing = match params.coding {
-            Coding::Group4 if params.end_of_line || !matches!(params.align, Align::Unaligned) => {
-                return Err(Unencodable::Format);
-            }
-            Coding::Group4 => None,
-            Coding::Group3 | Coding::Group3Mixed { .. } => {
-                Some(group3::Framing::of(params).ok_or(Unencodable::Format)?)
-            }
-        };
-        Ok(Encoder {
+        let framing = validate_encoder(params)?;
+        Ok(Encoder::build(
+            params,
+            framing,
+            Scratch::for_encoder(params.columns),
+        ))
+    }
+}
+
+impl<'s> Encoder<&'s mut Scratch> {
+    /// An encoder of rows as `params` say, borrowing `scratch`'s internal row
+    /// buffers so multi-strip and tiled encoding allocates nothing after the
+    /// first strip. Equivalent to [`Scratch::encoder`].
+    ///
+    /// When the encoder finishes (via [`Encoder::finish`]) or is dropped
+    /// early, `scratch` retains its row allocations for the next strip.
+    ///
+    /// # Errors
+    ///
+    /// [`Unencodable::Columns`] or [`Unencodable::Format`], as
+    /// [`Encoder::new`], leaving `scratch` unchanged.
+    pub fn with_scratch(
+        params: &Params,
+        scratch: &'s mut Scratch,
+    ) -> Result<Encoder<&'s mut Scratch>, Unencodable> {
+        let framing = validate_encoder(params)?;
+        scratch.prepare_encoder(params.columns);
+        Ok(Encoder::build(params, framing, scratch))
+    }
+}
+
+impl<S> Encoder<S> {
+    fn build(params: &Params, framing: Option<group3::Framing>, scratch: S) -> Encoder<S> {
+        Encoder {
             params: *params,
-            reference: Line::white(params.columns),
-            coding: Line::white(params.columns),
+            scratch,
             writer: Writer::with_order(params.bit_order),
             rows: 0,
             framing,
             before_alone: 0,
-        })
+        }
     }
+}
 
+impl<S: BorrowMut<Scratch>> Encoder<S> {
     /// Whole rows of [`Params::stride`] bytes, none or any number, encoded,
     /// and every whole byte coded so far appended to `out`, so that fewer
     /// than 8 bits are held after. The push that brings the last row of a
@@ -275,21 +354,101 @@ impl Encoder {
         let count = self.rows_in(rows, stride)?;
         let after = self.counted(count)?;
         let least = self.params.stride();
+        let buf = self.scratch.borrow_mut();
         // The coding chosen once a push, so that each loop is its own.
         match self.framing {
             None => {
+                let Params {
+                    columns, polarity, ..
+                } = self.params;
                 for row in rows.chunks(stride) {
-                    self.code(&row[..least], out);
+                    line::find(&row[..least], columns, polarity, &mut buf.coding);
+                    two_dimensional(&buf.reference, &buf.coding, columns, &mut self.writer, out);
+                    core::mem::swap(&mut buf.reference, &mut buf.coding);
                 }
             }
             Some(framing) => {
                 for row in rows.chunks(stride) {
-                    self.code_group3(framing, &row[..least], out);
+                    group3::code_row(
+                        framing,
+                        &row[..least],
+                        &self.params,
+                        buf,
+                        &mut self.writer,
+                        &mut self.before_alone,
+                        out,
+                    );
                 }
             }
         }
         self.rows = after;
         if count > 0 && self.ended() {
+            self.close(out);
+        } else {
+            self.writer.flush(out);
+        }
+        Ok(())
+    }
+
+    /// Encodes one decoded [`Row`] directly from a [`Decoder`](crate::Decoder)
+    /// without painting it to packed 1-bit pixels or scanning for changes.
+    ///
+    /// Intended for lossless transcoding between CCITT codings (for example,
+    /// Group 3 or TIFF Compression 2 strips into Group 4). May be freely
+    /// interleaved with [`Encoder::push`] and [`Encoder::push_strided`] on the
+    /// same encoder.
+    ///
+    /// [`Polarity`](crate::Polarity) plays no part: a decoded row holds coded
+    /// white/black colors, not packed sample bits, so `push_row` preserves the
+    /// decoded colors regardless of whether the decoder's and encoder's
+    /// `Params::polarity` match. A replaced row ([`Row::is_replacement`]) is
+    /// coded as given.
+    ///
+    /// As with [`Encoder::push`], every whole byte coded so far is appended to
+    /// `out`, and the row that completes a stated [`Params::rows`] ends the
+    /// block immediately.
+    ///
+    /// # Errors
+    ///
+    /// - [`Unencodable::Width`] if `row.columns() != self.params.columns`.
+    /// - [`Unencodable::Rows`] if this row would pass a stated [`Params::rows`].
+    /// - [`Unencodable::TooManyRows`] if no count is stated and the count
+    ///   would pass `u32::MAX`.
+    ///
+    /// Every refusal is checked before a bit is written, leaving `out` and
+    /// `self` unchanged.
+    pub fn push_row(&mut self, row: &Row<'_>, out: &mut Vec<u8>) -> Result<(), Unencodable> {
+        if row.columns != self.params.columns {
+            return Err(Unencodable::Width {
+                expected: self.params.columns,
+                actual: row.columns,
+            });
+        }
+        let after = self.counted(1)?;
+        let buf = self.scratch.borrow_mut();
+        match self.framing {
+            None => {
+                let columns = self.params.columns;
+                two_dimensional(&buf.reference, row.line, columns, &mut self.writer, out);
+                if self.params.rows != Some(after) {
+                    buf.reference.copy_from(row.line, columns);
+                }
+            }
+            Some(framing) => {
+                group3::code_line(
+                    framing,
+                    row.line,
+                    self.params.columns,
+                    &mut buf.reference,
+                    &mut self.writer,
+                    &mut self.before_alone,
+                    self.params.rows == Some(after),
+                    out,
+                );
+            }
+        }
+        self.rows = after;
+        if self.ended() {
             self.close(out);
         } else {
             self.writer.flush(out);
@@ -342,18 +501,7 @@ impl Encoder {
     /// How many rows `rows` holds `stride` bytes apart, the last ending at
     /// the stride or at its own bytes before it.
     fn rows_in(&self, rows: &[u8], stride: usize) -> Result<usize, Unencodable> {
-        // At least 1, as `new` refuses no columns.
-        let least = self.params.stride();
-        if stride < least {
-            return Err(Unencodable::Stride { stride, least });
-        }
-        match rows.len() % stride {
-            0 => Ok(rows.len() / stride),
-            part if part >= least => Ok(rows.len() / stride + 1),
-            part => Err(Unencodable::PartialRow {
-                missing: least - part,
-            }),
-        }
+        rows_in_slice(rows, stride, self.params.stride())
     }
 
     /// The rows coded once `more` are, held to the count stated or to a
@@ -368,22 +516,6 @@ impl Encoder {
         }
     }
 
-    /// Codes `row`, a row's bytes, against the row above it.
-    fn code(&mut self, row: &[u8], out: &mut Vec<u8>) {
-        let Params {
-            columns, polarity, ..
-        } = self.params;
-        line::find(row, columns, polarity, &mut self.coding);
-        two_dimensional(
-            &self.reference,
-            &self.coding,
-            columns,
-            &mut self.writer,
-            out,
-        );
-        core::mem::swap(&mut self.reference, &mut self.coding);
-    }
-
     /// Whether the block has ended itself, its last stated row coded.
     fn ended(&self) -> bool {
         matches!(self.params.rows, Some(stated) if stated > 0 && self.rows == stated)
@@ -393,7 +525,7 @@ impl Encoder {
     fn close(&mut self, out: &mut Vec<u8>) {
         match self.framing {
             None => self.end(out),
-            Some(framing) => self.end_group3(framing, out),
+            Some(framing) => group3::end(framing, self.params.end_of_block, &mut self.writer, out),
         }
     }
 
@@ -408,7 +540,7 @@ impl Encoder {
     }
 }
 
-impl fmt::Debug for Encoder {
+impl<S> fmt::Debug for Encoder<S> {
     /// Its parameters and its row count, never a pixel or a coded bit.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Encoder")
@@ -1610,5 +1742,260 @@ mod tests {
             assert_eq!(decoded.read, lsb_coded.len(), "{lsb_params:?}");
             assert_eq!(decoded_pixels, pixels, "{lsb_params:?}");
         }
+    }
+
+    #[test]
+    fn push_row_refuses_wrong_width_and_row_overflow_before_writing() {
+        use crate::Options;
+        let mut src_coded = Vec::new();
+        let src_params = Params::group4(16, Polarity::BlackIs1).with_rows(2);
+        let src_pixels = [0b0011_1100, 0b1010_0101, 0b1111_0000, 0b0000_1111];
+        encode(&src_pixels, &src_params, &mut src_coded).unwrap();
+
+        let mut wide_coded = Vec::new();
+        let wide_params = Params::group4(24, Polarity::BlackIs1).with_rows(1);
+        encode(&[0xaa, 0x55, 0xff], &wide_params, &mut wide_coded).unwrap();
+
+        // Width mismatch leaves output and encoder unchanged; valid rows still succeed after.
+        let mut enc = Encoder::new(&src_params).unwrap();
+        let mut out = vec![0xde, 0xad];
+        let mut bad_dec =
+            crate::Decoder::new(&wide_coded, &wide_params, &Options::DEFAULT).unwrap();
+        let bad_row = bad_dec.next_row().unwrap();
+        assert_eq!(bad_row.columns(), 24);
+        let err = enc.push_row(&bad_row, &mut out).unwrap_err();
+        assert_eq!(
+            err,
+            Unencodable::Width {
+                expected: 16,
+                actual: 24,
+            }
+        );
+        assert_eq!(
+            err.to_string(),
+            "a row of 24 pixels given for an encoder of 16"
+        );
+        assert_eq!(out, [0xde, 0xad]);
+
+        // Now feed the two matching rows; second row completes stated rows and ends the block.
+        let mut good_dec = crate::Decoder::new(&src_coded, &src_params, &Options::DEFAULT).unwrap();
+        let r0 = good_dec.next_row().unwrap();
+        assert_eq!(r0.columns(), 16);
+        enc.push_row(&r0, &mut out).unwrap();
+        // Wrong width mid-stream is also refused cleanly.
+        assert_eq!(
+            enc.push_row(&bad_row, &mut out),
+            Err(Unencodable::Width {
+                expected: 16,
+                actual: 24,
+            })
+        );
+        let r1 = good_dec.next_row().unwrap();
+        enc.push_row(&r1, &mut out).unwrap();
+        let after_second = out.clone();
+        // Pushing a 3rd row past stated 2 is refused without modifying `out`.
+        assert_eq!(
+            enc.push_row(&r1, &mut out),
+            Err(Unencodable::Rows {
+                stated: 2,
+                given: 3,
+            })
+        );
+        assert_eq!(out, after_second);
+        // `finish` writes nothing more and returns stated params.
+        let written = enc.finish(&mut out).unwrap();
+        assert_eq!(written, src_params);
+        assert_eq!(&out[2..], &src_coded);
+    }
+
+    #[test]
+    fn push_row_transcodes_every_framing_polarity_interleaving_and_replaced_rows() {
+        use crate::{BitOrder, DamagedRowPolicy, Options, Reading, Replacement, Scratch};
+
+        let width = 37u32;
+        let rows = 9u32;
+        let stride = (width as usize).div_ceil(8);
+        let mut seed = 0x1234_5678_9abc_def0u64;
+        let mut pixels = Vec::with_capacity(rows as usize * stride);
+        for _ in 0..rows as usize * stride {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            pixels.push(seed as u8);
+        }
+
+        // Source: TIFF Compression 2 (LSB-first, Polarity::WhiteIs1) -> verifies both
+        // BitOrder and opposite Polarity (color-preserving!) in `push_row`.
+        let src_params = Params::new(Coding::Group3, width, Polarity::BlackIs1)
+            .with_align(Align::RowStart)
+            .with_end_of_block(false)
+            .with_bit_order(BitOrder::LsbFirst)
+            .with_rows(rows);
+        let mut src_coded = Vec::new();
+        encode(&pixels, &src_params, &mut src_coded).unwrap();
+
+        let mut targets = vec![Params::group4(width, Polarity::BlackIs1)];
+        targets.extend(group3::tests::every_framing(width, Polarity::BlackIs1, 1));
+        targets.extend(group3::tests::every_framing(width, Polarity::BlackIs1, 2));
+        targets.extend(group3::tests::every_framing(width, Polarity::BlackIs1, 4));
+
+        let mut dec_scratch = Scratch::new();
+        let mut enc_scratch = Scratch::new();
+        for base in targets {
+            for bit_order in [BitOrder::MsbFirst, BitOrder::LsbFirst] {
+                for enc_pol in [Polarity::BlackIs1, Polarity::WhiteIs1] {
+                    // Notice: `expected` is encoded with `Polarity::BlackIs1` from `pixels`
+                    // (which are the coded colors of `src_coded`), then its polarity field
+                    // changed to `enc_pol` because `push_row` preserves coded colors regardless
+                    // of `enc_pol`!
+                    let target_for_expected = base.with_bit_order(bit_order);
+                    let mut expected = Vec::new();
+                    encode(&pixels, &target_for_expected, &mut expected).unwrap();
+
+                    let target = base.with_bit_order(bit_order).with_polarity(enc_pol);
+                    let mut transcoded = Vec::new();
+                    let mut dec = dec_scratch
+                        .decoder(
+                            &src_coded,
+                            &src_params.with_polarity(Polarity::WhiteIs1),
+                            &Options::DEFAULT.with_reading(Reading::Tiff),
+                        )
+                        .unwrap();
+                    let mut enc = enc_scratch.encoder(&target).unwrap();
+                    while let Some(row) = dec.next_row() {
+                        enc.push_row(&row, &mut transcoded).unwrap();
+                    }
+                    assert!(dec.finish().is_complete());
+                    let written = enc.finish(&mut transcoded).unwrap();
+                    assert_eq!(written, target.with_rows(rows));
+                    assert_eq!(transcoded, expected, "push_row {target:?}");
+                }
+            }
+
+            // Interleave `push`, `push_strided`, and `push_row` on the same Encoder.
+            let mut expected = Vec::new();
+            encode(&pixels, &base, &mut expected).unwrap();
+            let mut mixed_out = Vec::new();
+            let mut dec = dec_scratch
+                .decoder(
+                    &src_coded,
+                    &src_params,
+                    &Options::DEFAULT.with_reading(Reading::Tiff),
+                )
+                .unwrap();
+            let mut enc = enc_scratch.encoder(&base).unwrap();
+            let mut idx = 0usize;
+            while let Some(row) = dec.next_row() {
+                match idx % 3 {
+                    0 => enc.push_row(&row, &mut mixed_out).unwrap(),
+                    1 => enc
+                        .push(&pixels[idx * stride..(idx + 1) * stride], &mut mixed_out)
+                        .unwrap(),
+                    _ => {
+                        let mut padded = pixels[idx * stride..(idx + 1) * stride].to_vec();
+                        padded.extend_from_slice(&[0xff, 0xaa]);
+                        enc.push_strided(&padded, stride + 2, &mut mixed_out)
+                            .unwrap();
+                    }
+                }
+                idx += 1;
+            }
+            assert!(dec.finish().is_complete());
+            enc.finish(&mut mixed_out).unwrap();
+            assert_eq!(mixed_out, expected, "interleaved {base:?}");
+        }
+
+        // Replaced rows (damaged Group 3, and damaged `Reading::Pdfium`) are
+        // coded as given via `push_row`, matching painting every row and
+        // calling `encode`.
+        let g3_pixels = [
+            0b0011_1100,
+            0b1100_0011, // row 0 (sound)
+            0b0000_1111,
+            0b1111_0000, // row 2 (sound)
+        ];
+        let aligned_g3 = Params::new(Coding::Group3, 16, Polarity::BlackIs1)
+            .with_end_of_line(true)
+            .with_align(Align::EndOfLine)
+            .with_end_of_block(false);
+        let (mut r0_b, mut r2_b) = (Vec::new(), Vec::new());
+        encode(&g3_pixels[..2], &aligned_g3, &mut r0_b).unwrap();
+        encode(&g3_pixels[2..4], &aligned_g3, &mut r2_b).unwrap();
+        let mut damaged = Vec::new();
+        damaged.extend_from_slice(&r0_b);
+        // Corrupted row 1: EOL ending on byte (`0x00, 0x01`) + valid white 2 (`0111`) + invalid code (`0000000001`).
+        damaged.extend_from_slice(&[0x00, 0x01, 0b0111_0000, 0b0000_0100]);
+        damaged.extend_from_slice(&r2_b);
+        // Trailing EOL so damaged row finds its end cleanly.
+        damaged.extend_from_slice(&[0x00, 0x01]);
+        let dmg_params = aligned_g3.with_rows(3);
+        let g4_target = Params::group4(16, Polarity::BlackIs1).with_rows(3);
+
+        for replacement in [
+            Replacement::PreviousIfSoundElseWhite,
+            Replacement::RepeatPrevious,
+            Replacement::White,
+            Replacement::KeepPartial,
+        ] {
+            let opts = Options::DEFAULT
+                .with_damaged_rows(u32::MAX)
+                .with_damaged_row_policy(DamagedRowPolicy::DEFAULT.with_replacement(replacement));
+            let mut painted = Vec::new();
+            let mut transcoded = Vec::new();
+            let mut saw_replacement = false;
+            let mut dec = dec_scratch.decoder(&damaged, &dmg_params, &opts).unwrap();
+            let mut enc = enc_scratch.encoder(&g4_target).unwrap();
+            while let Some(row) = dec.next_row() {
+                saw_replacement |= row.is_replacement();
+                row.append_to(&mut painted);
+                enc.push_row(&row, &mut transcoded).unwrap();
+            }
+            let decoded = dec.finish();
+            assert!(saw_replacement && decoded.replaced == 1, "{replacement:?}");
+            enc.finish(&mut transcoded).unwrap();
+
+            let mut expected = Vec::new();
+            encode(&painted, &g4_target, &mut expected).unwrap();
+            assert_eq!(transcoded, expected, "replaced {replacement:?}");
+        }
+
+        // Damaged `Reading::Pdfium` stream fed into `push_row` matches painting + `encode`.
+        let pdfium_opts = Options::for_params(&dmg_params).with_reading(crate::Reading::Pdfium);
+        let mut pdfium_painted = Vec::new();
+        let mut pdfium_transcoded = Vec::new();
+        let mut dec = dec_scratch
+            .decoder(&damaged, &dmg_params, &pdfium_opts)
+            .unwrap();
+        let mut enc = enc_scratch
+            .encoder(&Params::group4(16, Polarity::BlackIs1))
+            .unwrap();
+        while let Some(row) = dec.next_row() {
+            row.append_to(&mut pdfium_painted);
+            enc.push_row(&row, &mut pdfium_transcoded).unwrap();
+        }
+        let pdfium_done = dec.finish();
+        let pdfium_written = enc.finish(&mut pdfium_transcoded).unwrap();
+        assert_eq!(pdfium_written.rows, Some(pdfium_done.rows));
+        let mut pdfium_expected = Vec::new();
+        encode(&pdfium_painted, &pdfium_written, &mut pdfium_expected).unwrap();
+        assert_eq!(pdfium_transcoded, pdfium_expected);
+
+        // Dense rows (> 4,092 changes) grow `reference` cleanly inside `push_row`.
+        let dense_width = 5000u32;
+        let dense_params = Params::group4(dense_width, Polarity::BlackIs1).with_rows(3);
+        let dense_pixels = vec![0b1010_1010u8; 3 * dense_params.stride()];
+        let mut dense_coded = Vec::new();
+        encode(&dense_pixels, &dense_params, &mut dense_coded).unwrap();
+        let mut dense_out = Vec::new();
+        let mut dec = dec_scratch
+            .decoder(&dense_coded, &dense_params, &Options::DEFAULT)
+            .unwrap();
+        let mut enc = enc_scratch.encoder(&dense_params).unwrap();
+        while let Some(row) = dec.next_row() {
+            enc.push_row(&row, &mut dense_out).unwrap();
+        }
+        assert!(dec.finish().is_complete());
+        enc.finish(&mut dense_out).unwrap();
+        assert_eq!(dense_out, dense_coded);
     }
 }

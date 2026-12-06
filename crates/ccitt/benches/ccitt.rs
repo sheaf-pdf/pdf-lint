@@ -15,6 +15,8 @@
 //!   `finish`.
 //! - `encode/strips`: `text300` in strips of 32 rows, as a TIFF's strips
 //!   are, each its own block from an `Encoder` of its own.
+//! - `encode/strips-scratch`: the same 32-row strips reusing one
+//!   [`Scratch`].
 //! - `encode/white-is-1`: `text300` complemented, a 1 bit white.
 //! - `encode/g4-lsb`: `text300` encoded in `BitOrder::LsbFirst` (TIFF
 //!   `FillOrder = 2`).
@@ -38,6 +40,13 @@
 //!   which a clean page leaves empty.
 //! - `decode/g4-lsb`: `text300` decoded from `BitOrder::LsbFirst` (TIFF
 //!   `FillOrder = 2`) bytes.
+//! - `decode/strips` and `decode/strips-scratch`: `text300` decoded from
+//!   104 Group 4 strips of 32 rows, each strip with a fresh decoder vs reusing
+//!   one [`Scratch`].
+//! - `transcode/g3-to-g4/{paint-push,push-row}` and
+//!   `transcode/mh-to-g4/{paint-push,push-row}`: transcoding `text300` from
+//!   Group 3 1D and TIFF Compression 2 (Modified Huffman) into Group 4 via
+//!   `Row::paint` + `Encoder::push` vs direct `Encoder::push_row`.
 //! - `decode/g3`: each page's bytes as `encode/g3` codes them, a call to
 //!   `decode_into`, into one buffer.
 //! - `decode/g3-aligned`: `text300` and `text600` as `encode/g3-aligned`
@@ -204,8 +213,8 @@ use std::hint::black_box;
 use ccitt::pdf::PDFIUM_MAX_DIMENSION;
 use ccitt::{
     Align, BitOrder, Cap, Coding, Decoded, Decoder, Encoder, End, Fault, FaultKind, Limits,
-    Options, Params, Polarity, Reading, Refused, Unencodable, decode_into, decode_into_with,
-    encode, scan,
+    Options, Params, Polarity, Reading, Refused, Scratch, Unencodable, decode_into,
+    decode_into_with, encode, scan,
 };
 use criterion::{Criterion, Throughput};
 
@@ -422,6 +431,23 @@ fn by_strips(page: &Page, params: &Params, out: &mut Vec<u8>) -> Result<(), Unen
     Ok(())
 }
 
+/// `page` in strips of [`STRIP_ROWS`] rows, each its own block, reusing one
+/// [`Scratch`].
+fn by_strips_scratch(
+    page: &Page,
+    params: &Params,
+    ws: &mut Scratch,
+    out: &mut Vec<u8>,
+) -> Result<(), Unencodable> {
+    out.clear();
+    for rows in page.data.chunks(STRIP_ROWS * page.stride) {
+        let mut encoder = ws.encoder(params)?;
+        encoder.push(black_box(rows), out)?;
+        encoder.finish(out)?;
+    }
+    Ok(())
+}
+
 /// `page`'s rows, strips and complement held to the bytes they code to:
 /// the page's, `coded`, for its rows and its complement under the other
 /// polarity, and the `fax` crate's for each strip's rows. Gives the
@@ -436,6 +462,11 @@ fn ways_held(page: &Page, coded: &[u8]) -> Vec<u8> {
     let strips = page.data.chunks(STRIP_ROWS * page.stride);
     let theirs: Vec<u8> = (strips.flat_map(|rows| by_fax(rows, page.width, page.stride))).collect();
     assert!(out == theirs, "strips: fax's bytes");
+
+    let mut ws = Scratch::new();
+    let mut ws_out = Vec::new();
+    by_strips_scratch(page, &params, &mut ws, &mut ws_out).expect("whole rows");
+    assert!(ws_out == out, "strips-scratch: differs from strips");
 
     let complement: Vec<u8> = page.data.iter().map(|b| !b).collect();
     let white_is_1 = params.with_polarity(Polarity::WhiteIs1);
@@ -462,6 +493,10 @@ fn ways_group(c: &mut Criterion, page: &Page, coded: &[u8], complement: &[u8]) {
     });
     time(c, "encode", "strips/text300", bytes, || {
         by_strips(page, &params, &mut out)
+    });
+    let mut ws = Scratch::new();
+    time(c, "encode", "strips-scratch/text300", bytes, || {
+        by_strips_scratch(page, &params, &mut ws, &mut out)
     });
     let white_is_1 = params.with_polarity(Polarity::WhiteIs1);
     time(c, "encode", "white-is-1/text300", bytes, || {
@@ -751,6 +786,145 @@ fn decode_group(c: &mut Criterion, pages: &[(&str, Page, Vec<u8>)]) {
     time(c, "decode", "g4-lsb/text300", bytes, || {
         into(black_box(&lsb_coded), &lsb_params, &mut out)
     });
+
+    // Multi-strip Group 4 decode: fresh decoder per strip vs reused `Scratch`.
+    let strip_base = Params::group4(page.width, Polarity::BlackIs1);
+    let g4_strips: Vec<(Vec<u8>, Params)> = page
+        .data
+        .chunks(STRIP_ROWS * page.stride)
+        .map(|band| {
+            let count = (band.len() / page.stride) as u32;
+            let p = strip_base.with_rows(count);
+            let mut buf = Vec::new();
+            encode(band, &p, &mut buf).expect("strip encode");
+            (buf, p)
+        })
+        .collect();
+    let mut check_strips = Vec::with_capacity(bytes);
+    for (strip, p) in &g4_strips {
+        let got = decode_into(strip, p, &Options::DEFAULT, &mut check_strips).expect("strip");
+        assert!(got.is_complete());
+    }
+    assert!(check_strips == page.data, "decode/strips: pixels differ");
+    let mut ws = Scratch::new();
+    check_strips.clear();
+    for (strip, p) in &g4_strips {
+        let got = ws
+            .decode_into(strip, p, &Options::DEFAULT, &mut check_strips)
+            .expect("strip ws");
+        assert!(got.is_complete());
+    }
+    assert!(
+        check_strips == page.data,
+        "decode/strips-scratch: pixels differ"
+    );
+    time(c, "decode", "strips/text300", bytes, || {
+        out.clear();
+        for (strip, p) in &g4_strips {
+            let _ = decode_into(black_box(strip), p, &Options::DEFAULT, &mut out).expect("strip");
+        }
+    });
+    time(c, "decode", "strips-scratch/text300", bytes, || {
+        out.clear();
+        for (strip, p) in &g4_strips {
+            let _ = ws
+                .decode_into(black_box(strip), p, &Options::DEFAULT, &mut out)
+                .expect("strip scratch");
+        }
+    });
+}
+
+/// Transcodes `src` into Group 4 via `Row::paint` + `Encoder::push` (baseline)
+/// vs direct `Encoder::push_row`, reusing `dec_ws` and `enc_ws`.
+fn transcode_group(c: &mut Criterion, text: &Page, g4_coded: &[u8], blocks: &[Group3]) {
+    let g4_params = Params::group4(text.width, Polarity::BlackIs1).with_rows(text.height);
+    let bytes = text.data.len();
+
+    let sources = [
+        ("g3-to-g4", Form::Codes, Options::DEFAULT),
+        (
+            "mh-to-g4",
+            Form::Aligned,
+            Options::DEFAULT.with_reading(Reading::Tiff),
+        ),
+    ];
+    for (label, form, options) in sources {
+        let block = of_form(blocks, form)
+            .find(|b| b.name == "text300")
+            .expect("text300 Group 3 block");
+        let mut dec_ws = Scratch::new();
+        let mut enc_ws = Scratch::new();
+        let mut row_buf = vec![0u8; text.stride];
+        let mut out = Vec::with_capacity(g4_coded.len());
+
+        // Verify paint-push produces identical Group 4 bytes before timing.
+        {
+            let mut dec = dec_ws
+                .decoder(&block.data, &block.params, &options)
+                .expect("transcode dec");
+            let mut enc = enc_ws.encoder(&g4_params).expect("transcode enc");
+            while let Some(row) = dec.next_row() {
+                row.paint(&mut row_buf).expect("paint");
+                enc.push(&row_buf, &mut out).expect("push");
+            }
+            assert!(dec.finish().is_complete(), "{label}: paint-push dec");
+            enc.finish(&mut out).expect("finish");
+            assert!(out == g4_coded, "{label}: paint-push bytes differ");
+        }
+
+        // Verify push_row produces identical Group 4 bytes before timing.
+        {
+            out.clear();
+            let mut dec = dec_ws
+                .decoder(&block.data, &block.params, &options)
+                .expect("transcode dec");
+            let mut enc = enc_ws.encoder(&g4_params).expect("transcode enc");
+            while let Some(row) = dec.next_row() {
+                enc.push_row(&row, &mut out).expect("push_row");
+            }
+            assert!(dec.finish().is_complete(), "{label}: push-row dec");
+            enc.finish(&mut out).expect("finish");
+            assert!(out == g4_coded, "{label}: push-row bytes differ");
+        }
+
+        time(
+            c,
+            "transcode",
+            &format!("{label}/paint-push/text300"),
+            bytes,
+            || {
+                out.clear();
+                let mut dec = dec_ws
+                    .decoder(black_box(&block.data), &block.params, &options)
+                    .expect("transcode dec");
+                let mut enc = enc_ws.encoder(&g4_params).expect("transcode enc");
+                while let Some(row) = dec.next_row() {
+                    row.paint(&mut row_buf).expect("paint");
+                    enc.push(&row_buf, &mut out).expect("push");
+                }
+                let _ = dec.finish();
+                enc.finish(&mut out).expect("finish")
+            },
+        );
+        time(
+            c,
+            "transcode",
+            &format!("{label}/push-row/text300"),
+            bytes,
+            || {
+                out.clear();
+                let mut dec = dec_ws
+                    .decoder(black_box(&block.data), &block.params, &options)
+                    .expect("transcode dec");
+                let mut enc = enc_ws.encoder(&g4_params).expect("transcode enc");
+                while let Some(row) = dec.next_row() {
+                    enc.push_row(&row, &mut out).expect("push_row");
+                }
+                let _ = dec.finish();
+                enc.finish(&mut out).expect("finish")
+            },
+        );
+    }
 }
 
 /// `scan/g4`: the pages `SCANNED` names, their rows counted a call; and
@@ -1677,6 +1851,7 @@ fn main() {
     ways_group(&mut criterion, text, coded, &complement);
     g3_group(&mut criterion, &blocks);
     decode_group(&mut criterion, &pages);
+    transcode_group(&mut criterion, text, coded, &blocks);
     group3_group(&mut criterion, &blocks, &replaced);
     scan_group(&mut criterion, &pages, &blocks);
     hostile_group(&mut criterion, &streams);

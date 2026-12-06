@@ -10,7 +10,8 @@ The CCITT fax codings, ITU-T T.4 (Group 3) and T.6 (Group 4): a standalone `#![n
 - **Group 3's framings, twelve:** in the one-dimensional coding, rows one after another; each padded to a byte (`Align::RowStart`, TIFF's compression 2); each after an end-of-line code (T.4 §4.1.2); or each after a code ended on a byte by the zeros before it (`Align::EndOfLine`, TIFF 6.0's fill, T4Options bit 2), the first code among them. In the mixed coding the last two, each code followed by its row's tag bit (§4.2.2). Each with T.4's return to control after the last row or without it: six codes, the first the last row's own, each tagged 1 in the mixed coding (§4.1.4, §4.2.4), the five after the first unfilled. No code after the last row where no pattern follows, and no rows is the pattern alone, or nothing.
 - **A block that ends itself where its height is known:** an `Encoder` told its rows ends the block in the push that brings the last of them, so there is nothing left to forget; one not told is ended by `finish`, which consumes it and gives the rows it counted. A push after `finish` doesn't compile, and one past the last stated row is refused.
 - **A row's changes found a word at a time:** a packed row is read eight bytes at a time, its changes found by bit operations on the word, four words tested at once for no change before any is scanned, so a row costs what its changes do, not its pixels. Either polarity by a mask, so no caller inverts a page first; the bits past the width in a row's last byte never read.
-- **Refusals before a bit is written (`Unencodable`):** no columns; parameters it doesn't write; pixels that aren't whole rows; a stride short of a row; a row count stated that isn't the rows given, or one past `u32::MAX`. After a refused push the buffer and the encoder are as they were; a refused `finish` leaves the buffer as it was and has used the encoder up, so a row count is stated only where it's sure. For the parameters it writes, with whole rows, as many as are stated and no more than a `u32` counts, there's none: every bit pattern is an image. Any `u32` width, with no arithmetic that overflows and no panic on any input, memory aside (Scope).
+- **Refusals before a bit is written (`Unencodable`):** no columns; parameters it doesn't write; pixels that aren't whole rows; a stride short of a row; a decoded `Row` of another width (`Unencodable::Width`); a row count stated that isn't the rows given, or one past `u32::MAX`. After a refused push the buffer and the encoder are as they were; a refused `finish` leaves the buffer as it was and has used the encoder up, so a row count is stated only where it's sure. For the parameters it writes, with whole rows, as many as are stated and no more than a `u32` counts, there's none: every bit pattern is an image. Any `u32` width, with no arithmetic that overflows and no panic on any input, memory aside (Scope).
+- **Reusable scratch buffers and direct transcoding (`Scratch`, `Encoder::push_row`):** `Scratch` holds reusable internal row buffers (0 bytes allocated until first used, no strip state carried between calls) with symmetric methods (`encode`, `encoder`, `decode`, `decode_into`, `decode_into_with`, `scan`, `scan_with`, `decoder`, `decoder_with_sink`, plus `Encoder::with_scratch` and `Decoder::with_scratch`) so multi-strip and tiled TIFFs allocate nothing after the first strip while strictly enforcing `Limits::working` on reuse. `Encoder::push_row(&Row)` codes a decoded row straight from a `Decoder` without painting to packed bits or scanning for changes (for lossless G3/MH → G4 transcoding), interleaving freely with `push` and `push_strided`.
 - **Decoding, Group 4 and Group 3 (`decode`, `decode_into`, `scan`, `Decoder`):** T.6's coding read back, whichever of its modes a writer took, and T.4's two: rows coded alone, each its runs, and the mixed coding, each row alone or against the row above as its tag bit says, whatever `/K` the data was written with. Three levels over one loop, each under any reading (`Reading`, in `Options`): a block at once, its rows clean or an `Error` that holds what decoded; the rows appended to the caller's `Vec`, or counted with no pixel made, each giving a `Decoded` (the rows, the bytes of the data read, and why it ended: the end-of-block pattern, the rows stated, the data's end, a cap, or a fault); or a row at a time, each painted into the caller's own layout (`Row::paint`), each byte written once. Either `Polarity` by a mask, and the bits past the width 0.
 - **The framing a PDF's filter allows (ISO 32000-2 Table 11):** end-of-line codes between rows taken whatever `/EndOfLine` says, with their fill, and a missing one said where they're promised; in the mixed coding a tag bit after each code and before every row; rows that start on a byte, the bits before them skipped whatever they hold, and in Group 3 the two layouts T.4's fill allows (the pad before a code, or fill that ends the code on the byte) read; the end-of-block pattern, Group 4's end-of-facsimile block and Group 3's return to control, six codes, two to five said as codes that repeat and ending nothing; and a stated `/Rows` never passed, nothing after its last row read but the codes that are the block's own where they're next (the pattern where it's promised, and in Group 3 the last row's own end-of-line code), each looked for in 32 bits and no further, so data may run on into bytes that aren't its own (`Decoded::read`, `Decoded::ended`) and a call costs what it reads, whatever follows, but where damaged rows are tolerated (Scope).
 - **Faults to a sink, each with its place (`Sink`, `Fault`, `FaultKind`):** damage in the data is no error. Each fault, its kind, its row and the bit its code begins at, is given as it's met to a sink of the caller's (`decode_into_with`, `scan_with`, `Decoder::with_sink`): `()` wants none, and the decoder skips the work that only finds a fault, the rows and the `Decoded` the same; an `Option<Fault>` keeps the first and wants none after it; a `Vec<Fault>` keeps every one. Under the strict reading, seven kinds are damage a row can't be read past and end a decode (`End::Fault`), the rows ending with the last whole row before the fault, as ISO 32000-2 has the filter correct nothing (§7.4.6), unless damaged rows are tolerated (next); the rest leave the pixels determined. Under PDFium's none ends a decode (next but one). A `Decoder` given a sink of its own shows it between rows (`Decoder::sink`) and gives it back (`Decoder::finish_with_sink`). What's refused (`Refused`) is about the parameters alone, before anything is read.
@@ -239,6 +240,40 @@ assert_eq!(coded, [0x00, 0x80, 0x33, 0x00, 0x80, 0xe8, 0x0e]);
 
 let decoded = decode(&coded, &params, &options).unwrap();
 assert_eq!(decoded, pixels);
+```
+
+## Multi-Strip Reuse and Direct Transcoding (`Scratch`, `Encoder::push_row`)
+
+```rust
+use ccitt::tiff::{Compression, TiffParams};
+use ccitt::{Encoder, Options, Params, Polarity, Scratch, decode};
+
+// Two 16-pixel strips in TIFF Compression 2 (Modified Huffman), transcoded
+// directly into one Group 4 block without painting or reallocating between strips.
+let strip_0_px = [0b0011_1100, 0b0000_1111, 0b0011_1100, 0b0000_1111];
+let strip_1_px = [0b1111_0000, 0b0000_0000, 0b0000_0000, 0b1111_0000];
+let mh = TiffParams::new(Compression::ModifiedHuffman, 16).with_rows(2);
+let (mh_params, mh_opts) = mh.to_decode().unwrap();
+
+let mut scratch = Scratch::new();
+let (mut s0, mut s1) = (Vec::new(), Vec::new());
+scratch.encode(&strip_0_px, &mh_params, &mut s0).unwrap();
+scratch.encode(&strip_1_px, &mh_params, &mut s1).unwrap();
+
+let g4_params = Params::group4(16, Polarity::BlackIs1).with_rows(4);
+let mut g4_coded = Vec::new();
+let mut encoder = Encoder::new(&g4_params).unwrap();
+for strip in [&s0, &s1] {
+    let mut decoder = scratch.decoder(strip, &mh_params, &mh_opts).unwrap();
+    while let Some(row) = decoder.next_row() {
+        encoder.push_row(&row, &mut g4_coded).unwrap();
+    }
+    assert!(decoder.finish().is_complete());
+}
+let written = encoder.finish(&mut g4_coded).unwrap();
+
+let decoded = decode(&g4_coded, &written, &Options::DEFAULT).unwrap();
+assert_eq!(decoded, [strip_0_px, strip_1_px].concat());
 ```
 
 ## A PDF's `/DecodeParms`

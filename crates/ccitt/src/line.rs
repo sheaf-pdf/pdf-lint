@@ -31,6 +31,13 @@ pub(crate) struct Line {
 }
 
 impl Line {
+    /// An empty line with no heap allocation, for an unused [`Scratch`](crate::Scratch).
+    pub(crate) const fn empty() -> Line {
+        Line {
+            changes: Vec::new(),
+        }
+    }
+
     /// The imaginary white row above a page's first row (T.6, 2.2.1): no
     /// change, only the sentinels, with room for the changes of a row
     /// `columns` wide up to 4,092 of them.
@@ -49,6 +56,65 @@ impl Line {
         let mut changes = Vec::with_capacity(room + SENTINELS);
         changes.extend_from_slice(&[columns; SENTINELS]);
         Line { changes }
+    }
+
+    /// Resets `self` to the imaginary white row for an encoder of `columns`
+    /// pixels, keeping its allocation where it already has room for at least
+    /// `min(columns, 4092) + SENTINELS` entries.
+    pub(crate) fn reset_for_encoder(&mut self, columns: u32) {
+        self.changes.clear();
+        let want = columns.min(FIRST_ROOM) as usize + SENTINELS;
+        if self.changes.capacity() < want {
+            self.changes.reserve_exact(want);
+        }
+        self.changes.extend_from_slice(&[columns; SENTINELS]);
+    }
+
+    /// Resets `self` to the imaginary white row for a decoder of `columns`
+    /// pixels whose working cap allows at most `cap` changes per line
+    /// (`most = min(columns, cap)`).
+    ///
+    /// Keeps the existing allocation when its capacity is already in
+    /// `[want, cap + SENTINELS]`. If a previous encode or higher-cap decode
+    /// grew the buffer past `cap + SENTINELS`, reallocates to `want` so
+    /// [`Line::push`] strictly enforces `cap`.
+    pub(crate) fn reset_within(&mut self, columns: u32, most: usize, cap: usize) {
+        let max_cap = cap.saturating_add(SENTINELS);
+        let want = (columns.min(FIRST_ROOM) as usize).min(most) + SENTINELS;
+        self.changes.clear();
+        if self.changes.capacity() > max_cap {
+            // Drop the oversized buffer before allocating the smaller one so
+            // peak memory stays within `cap`.
+            self.changes = Vec::new();
+            self.changes.reserve_exact(want);
+        } else if self.changes.capacity() < want {
+            self.changes.reserve_exact(want);
+        }
+        self.changes.extend_from_slice(&[columns; SENTINELS]);
+    }
+
+    /// Whether this line's allocation fits within a decoder working cap of
+    /// `cap` changes per line (plus the sentinels).
+    pub(crate) fn fits_cap(&self, cap: usize) -> bool {
+        self.changes.capacity() <= cap.saturating_add(SENTINELS)
+    }
+
+    /// The raw element capacity of this line's buffer (changes plus sentinels).
+    pub(crate) fn capacity(&self) -> usize {
+        self.changes.capacity()
+    }
+
+    /// Replaces `self` with a copy of `other` (including its four sentinels),
+    /// keeping `self`'s allocation where it suffices and growing capped at
+    /// `columns + SENTINELS` otherwise.
+    #[inline]
+    pub(crate) fn copy_from(&mut self, other: &Line, columns: u32) {
+        self.changes.clear();
+        let needed = other.changes.len();
+        if self.changes.capacity() < needed {
+            grow(&mut self.changes, columns, needed);
+        }
+        self.changes.extend_from_slice(&other.changes);
     }
 
     /// How many changes the line has room for, the sentinels not counted.
@@ -84,9 +150,14 @@ impl Line {
 }
 
 // The decoder's writing, each for a line being written: no sentinels until
-// `close`. A decoder's line has room for no more than `most` changes and
-// the sentinels, the cap it's given, so a change that would pass the cap
-// is one that would grow the line: only there is the cap compared.
+// `close`. A decoder's line has room for no more than `cap` changes (the
+// working cap, `working / 8`) plus the sentinels; `most = min(columns, cap)`.
+// Reused `Scratch` lines on narrower strips (`columns < cap`) may keep
+// capacity up to `cap + SENTINELS`, which is still sound because strictly
+// ascending changes below `columns` can never exceed `columns == most`. When
+// `cap <= columns` (`most == cap`), capacity is at most `most + SENTINELS`, so
+// a change that would pass the cap always hits the growth path where `most` is
+// compared.
 impl Line {
     /// Empties the line for a row to be written into it, its room kept.
     #[inline]

@@ -135,11 +135,14 @@
 //! assert_eq!(decoded, pixels);
 //! ```
 //!
-//! An [`Encoder`] takes rows in any number at a push, and rows padded past
-//! a row's bytes ([`Encoder::push_strided`]), and appends every whole byte
+//! An [`Encoder`] takes rows in any number at a push, rows padded past
+//! a row's bytes ([`Encoder::push_strided`]), and already-decoded [`Row`]s
+//! straight from a [`Decoder`] ([`Encoder::push_row`], for lossless transcoding
+//! without painting or change finding), and appends every whole byte
 //! coded so far. Told its rows, it ends the block itself at the last of
 //! them; not told, it's ended by [`Encoder::finish`], which gives the rows
-//! it counted:
+//! it counted. Multi-strip or tiled callers can reuse one [`Scratch`] across
+//! strips so subsequent strips allocate nothing:
 //!
 //! ```
 //! use ccitt::{Encoder, Params, Polarity, encode};
@@ -173,7 +176,8 @@
 //! to a byte, and in Group 3 end-of-line codes with rows that start on a
 //! byte, fill with no codes to fill before, the mixed coding with no
 //! codes, and a `k` of 0; pixels that aren't whole rows, a stride short of
-//! a row, a row count stated that isn't the rows given, and more rows than
+//! a row, a decoded [`Row`] of another width ([`Unencodable::Width`]), a row
+//! count stated that isn't the rows given, and more rows than
 //! a `u32` counts. Any `u32` width is taken, with no arithmetic that
 //! overflows; but PDFium, and so Chrome, draws nothing of an image wider or
 //! taller than [`pdf::PDFIUM_MAX_DIMENSION`], 65,535, whose `/Columns` and
@@ -219,8 +223,13 @@
 //!   how many rows, how many bytes of the data it read, and why it ended
 //!   ([`End`]), the same for the same arguments.
 //! - [`Decoder`], a row at a time, each painted where the caller wants it
-//!   ([`Row::paint`]), reading no further than the row it gave, or, as
+//!   ([`Row::paint`]) or fed straight into an [`Encoder`] via
+//!   [`Encoder::push_row`], reading no further than the row it gave, or, as
 //!   PDFium reads, than what that reading takes after a row.
+//! - [`Scratch`], reusable internal row buffers for multi-strip or tiled
+//!   encoding and decoding (`Scratch::encode`, `Scratch::encoder`,
+//!   `Scratch::decode`, `Scratch::decode_into`, `Scratch::scan`,
+//!   `Scratch::decoder`) with zero heap allocations after the first strip.
 //!
 //! ```
 //! use ccitt::{Coding, End, Options, Params, Polarity, decode_into};
@@ -539,6 +548,7 @@ mod params;
 pub mod pdf;
 #[cfg(any(test, fuzzing))]
 mod reference;
+mod scratch;
 #[cfg(any(test, fuzzing))]
 mod slow;
 pub(crate) mod tables;
@@ -553,6 +563,7 @@ pub use decoder::{
 };
 pub use encoder::{Encoder, Unencodable, encode};
 pub use params::{Align, BitOrder, Coding, Params, Polarity};
+pub use scratch::Scratch;
 
 // A row's columns are a `u32` and its bytes a `usize` (`Params::stride`):
 // a target whose `usize` is narrower doesn't build, rather than cut them.

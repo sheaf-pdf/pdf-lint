@@ -29,8 +29,8 @@ use crate::tables::{
 };
 use crate::{
     DamagedRowPolicy, DamagedRowScope, Decoded, Decoder, Encoder, End, Error, Fault, FaultKind,
-    Limits, Options, Reading, Refused, Replacement, Sink, Unencodable, decode, decode_into,
-    decode_into_with, encode, scan, scan_with,
+    Limits, Options, Reading, Refused, Replacement, Scratch, Sink, Unencodable, decode,
+    decode_into, decode_into_with, encode, scan, scan_with,
 };
 
 /// Each row an outside decoder reads, as its changing elements (where a
@@ -270,6 +270,29 @@ pub fn encoder(data: &[u8], decode: impl Fn(&[u8], &Params) -> Outside) {
     let lsb_dec = decode_into(&lsb_coded, &lsb_written, &Options::DEFAULT, &mut lsb_rows).unwrap();
     assert!(lsb_dec.is_complete(), "{what}: LSB-first decode");
     assert_eq!(lsb_rows, cleared, "{what}: LSB-first decoded rows");
+
+    // Scratch one-shot encode + streaming `Encoder::push_row` round-trip.
+    let mut enc_ws = Scratch::new();
+    let mut ws_coded = Vec::new();
+    let ws_written = enc_ws.encode(&packed, &params, &mut ws_coded).unwrap();
+    assert_eq!(ws_written, written, "{what}: Scratch::encode params");
+    assert_eq!(ws_coded, want, "{what}: Scratch::encode bytes");
+
+    let mut dec_ws = Scratch::new();
+    let mut dec = dec_ws.decoder(&want, &written, &Options::DEFAULT).unwrap();
+    let mut enc = enc_ws.encoder(&params).unwrap();
+    let mut via_row = Vec::new();
+    while let Some(row) = dec.next_row() {
+        assert_eq!(row.columns(), columns, "{what}: Row::columns");
+        enc.push_row(&row, &mut via_row).unwrap();
+    }
+    assert!(dec.finish().is_complete(), "{what}: push_row src decode");
+    assert_eq!(
+        enc.finish(&mut via_row).unwrap(),
+        written,
+        "{what}: push_row finish"
+    );
+    assert_eq!(via_row, want, "{what}: push_row bytes");
 }
 
 /// A push the encoder must refuse.
@@ -726,6 +749,29 @@ pub fn encoder_group3(data: &[u8], decode: impl Fn(&[u8], &Params) -> Outside) -
     let lsb_dec = decode_into(&lsb_coded, &lsb_written, &Options::DEFAULT, &mut lsb_rows).unwrap();
     assert!(lsb_dec.is_complete(), "{what}: LSB-first decode");
     assert_eq!(lsb_rows, cleared, "{what}: LSB-first decoded rows");
+
+    // Scratch one-shot encode + streaming `Encoder::push_row` round-trip.
+    let mut enc_ws = Scratch::new();
+    let mut ws_coded = Vec::new();
+    let ws_written = enc_ws.encode(&packed, &params, &mut ws_coded).unwrap();
+    assert_eq!(ws_written, written, "{what}: Scratch::encode params");
+    assert_eq!(ws_coded, want, "{what}: Scratch::encode bytes");
+
+    let mut dec_ws = Scratch::new();
+    let mut dec = dec_ws.decoder(&want, &written, &Options::DEFAULT).unwrap();
+    let mut enc = enc_ws.encoder(&params).unwrap();
+    let mut via_row = Vec::new();
+    while let Some(row) = dec.next_row() {
+        assert_eq!(row.columns(), columns, "{what}: Row::columns");
+        enc.push_row(&row, &mut via_row).unwrap();
+    }
+    assert!(dec.finish().is_complete(), "{what}: push_row src decode");
+    assert_eq!(
+        enc.finish(&mut via_row).unwrap(),
+        written,
+        "{what}: push_row finish"
+    );
+    assert_eq!(via_row, want, "{what}: push_row bytes");
     held
 }
 
@@ -1243,6 +1289,29 @@ pub(crate) fn every_call(data: &[u8], params: &Params, options: &Options) -> Rea
     assert_eq!(owning.sink(), &faults, "{what}: a sink of its own");
     let back = owning.finish_with_sink();
     assert_eq!(back, (decoded, faults.clone()), "{what}: its sink back");
+
+    // Scratch reuse: cold decode_into_with then warm scan_with on the same Scratch.
+    let mut ws = Scratch::new();
+    let mut ws_pixels = Vec::new();
+    let mut ws_faults = Vec::new();
+    let ws_dec = ws
+        .decode_into_with(data, params, options, &mut ws_pixels, &mut ws_faults)
+        .unwrap();
+    assert_eq!(ws_dec, decoded, "{what}: Scratch::decode_into_with");
+    assert_eq!(
+        ws_faults, faults,
+        "{what}: Scratch::decode_into_with faults"
+    );
+    assert_eq!(
+        ws_pixels, pixels,
+        "{what}: Scratch::decode_into_with pixels"
+    );
+    let mut ws_scan_faults = Vec::new();
+    let ws_scan = ws
+        .scan_with(data, params, options, &mut ws_scan_faults)
+        .unwrap();
+    assert_eq!(ws_scan, decoded, "{what}: Scratch::scan_with");
+    assert_eq!(ws_scan_faults, faults, "{what}: Scratch::scan_with faults");
 
     match decode(data, params, options) {
         Ok(clean) => {
@@ -3395,6 +3464,29 @@ fn pdfium_calls(data: &[u8], params: &Params, options: &Options) -> (Read, u64) 
     let back = owning.finish_with_sink();
     assert_eq!(back, (decoded, faults.clone()), "{what}: its sink back");
 
+    // Scratch reuse: cold decode_into_with then warm scan_with on the same Scratch.
+    let mut ws = Scratch::new();
+    let mut ws_pixels = Vec::new();
+    let mut ws_faults = Vec::new();
+    let ws_dec = ws
+        .decode_into_with(data, params, options, &mut ws_pixels, &mut ws_faults)
+        .unwrap();
+    assert_eq!(ws_dec, decoded, "{what}: Scratch::decode_into_with");
+    assert_eq!(
+        ws_faults, faults,
+        "{what}: Scratch::decode_into_with faults"
+    );
+    assert_eq!(
+        ws_pixels, pixels,
+        "{what}: Scratch::decode_into_with pixels"
+    );
+    let mut ws_scan_faults = Vec::new();
+    let ws_scan = ws
+        .scan_with(data, params, options, &mut ws_scan_faults)
+        .unwrap();
+    assert_eq!(ws_scan, decoded, "{what}: Scratch::scan_with");
+    assert_eq!(ws_scan_faults, faults, "{what}: Scratch::scan_with faults");
+
     match decode(data, params, options) {
         Ok(clean) => {
             assert!(decoded.is_complete() && faults.is_empty(), "{what}");
@@ -4612,5 +4704,169 @@ mod pdfium_tests {
         }
         assert!(refused > 0 && slow > 0 && appended > 0);
         assert!(most_rows > 8, "{most_rows} rows at most");
+    }
+
+    /// Exercises warm multi-strip `Scratch` reuse across varying widths,
+    /// codings, bit orders, readings, and shrinking `Limits::working` caps,
+    /// plus `Encoder::push_row` transcoding (clean, replaced rows, interleaved
+    /// `push`/`push_row`, and `Unencodable::Width` refusals).
+    #[test]
+    fn random_scratch_and_push_row_keep_every_promise() {
+        use crate::{
+            Align, BitOrder, DamagedRowPolicy, Limits, Options, Params, Polarity, Reading,
+            Replacement, Scratch, Unencodable, encode,
+        };
+
+        let mut seed = 0x243f_6a88_85a3_08d3u64;
+        let mut dec_ws = Scratch::new();
+        let mut enc_ws = Scratch::new();
+        let mut width_refusals = 0usize;
+        let mut working_caps = 0usize;
+        let mut replaced_transcoded = 0usize;
+
+        for i in 0..500 {
+            let width = 1 + u32::from(noise(&mut seed, 1)[0]) % 64;
+            let rows = 1 + u32::from(noise(&mut seed, 1)[0]) % 8;
+            let stride = (width as usize).div_ceil(8);
+            let pixels = noise(&mut seed, rows as usize * stride);
+            let polarity = Polarity::from_black_is_1(i % 2 == 0);
+            let bit_order = if i % 3 == 0 {
+                BitOrder::LsbFirst
+            } else {
+                BitOrder::MsbFirst
+            };
+            let src_params = match i % 4 {
+                0 => Params::group4(width, polarity)
+                    .with_bit_order(bit_order)
+                    .with_rows(rows),
+                1 => Params::new(Coding::Group3, width, polarity)
+                    .with_align(Align::RowStart)
+                    .with_end_of_block(false)
+                    .with_bit_order(bit_order)
+                    .with_rows(rows),
+                2 => Params::new(Coding::Group3, width, polarity)
+                    .with_end_of_line(true)
+                    .with_align(Align::EndOfLine)
+                    .with_end_of_block(false)
+                    .with_bit_order(bit_order)
+                    .with_rows(rows),
+                _ => Params::new(Coding::Group3Mixed { k: 2 }, width, polarity)
+                    .with_end_of_line(true)
+                    .with_end_of_block(false)
+                    .with_bit_order(bit_order)
+                    .with_rows(rows),
+            };
+            let mut coded = Vec::new();
+            enc_ws.encode(&pixels, &src_params, &mut coded).unwrap();
+
+            // Transcode into Group 4 (alternating MSB/LSB) via `push_row`,
+            // interleaving `push` on odd rows.
+            let dst_params = Params::group4(width, polarity)
+                .with_bit_order(if i % 2 == 0 {
+                    BitOrder::LsbFirst
+                } else {
+                    BitOrder::MsbFirst
+                })
+                .with_rows(rows);
+            let mut expected = Vec::new();
+            encode(&pixels, &dst_params, &mut expected).unwrap();
+
+            let mut out = Vec::new();
+            let reading = if i % 4 == 1 {
+                Reading::Tiff
+            } else {
+                Reading::Strict
+            };
+            let mut dec = dec_ws
+                .decoder(&coded, &src_params, &Options::DEFAULT.with_reading(reading))
+                .unwrap();
+            let mut enc = enc_ws.encoder(&dst_params).unwrap();
+            let mut idx = 0usize;
+            while let Some(row) = dec.next_row() {
+                assert_eq!(row.columns(), width);
+                if idx.is_multiple_of(2) {
+                    enc.push_row(&row, &mut out).unwrap();
+                } else {
+                    enc.push(&pixels[idx * stride..(idx + 1) * stride], &mut out)
+                        .unwrap();
+                }
+                idx += 1;
+            }
+            assert!(dec.finish().is_complete());
+            enc.finish(&mut out).unwrap();
+            assert_eq!(out, expected);
+
+            // Width mismatch refusal leaves `enc` and buffer untouched.
+            let other_width = if width == 1 { 2 } else { width - 1 };
+            let other_params = Params::group4(other_width, polarity).with_rows(1);
+            let mut other_coded = Vec::new();
+            enc_ws
+                .encode(
+                    &pixels[..other_params.stride()],
+                    &other_params,
+                    &mut other_coded,
+                )
+                .unwrap();
+            let mut other_dec = dec_ws
+                .decoder(&other_coded, &other_params, &Options::DEFAULT)
+                .unwrap();
+            let other_row = other_dec.next_row().unwrap();
+            let mut probe = enc_ws.encoder(&dst_params).unwrap();
+            let mut buf = Vec::new();
+            assert_eq!(
+                probe.push_row(&other_row, &mut buf),
+                Err(Unencodable::Width {
+                    expected: width,
+                    actual: other_width,
+                })
+            );
+            assert!(buf.is_empty());
+            drop(probe);
+            let _ = other_dec.finish();
+            width_refusals += 1;
+
+            // Shrinking `Limits::working` on warm `dec_ws` enforces `Cap::Working`.
+            let tight = Options::new(Limits::DEFAULT.with_working(8));
+            let scanned = dec_ws.scan(&coded, &src_params, &tight).unwrap();
+            if scanned.end == End::Cap(Cap::Working) {
+                working_caps += 1;
+            }
+
+            // Damaged Group 3 transcode with `push_row` matches painting + `encode`
+            // across all four `Replacement` policies.
+            if i % 4 >= 2 && coded.len() > 3 {
+                coded[2] ^= 0x55;
+                let opts = Options::DEFAULT
+                    .with_damaged_rows(u32::MAX)
+                    .with_damaged_row_policy(DamagedRowPolicy::DEFAULT.with_replacement(
+                        [
+                            Replacement::PreviousIfSoundElseWhite,
+                            Replacement::RepeatPrevious,
+                            Replacement::White,
+                            Replacement::KeepPartial,
+                        ][(i / 4) % 4],
+                    ));
+                let mut painted = Vec::new();
+                let mut transcoded = Vec::new();
+                let mut d = dec_ws.decoder(&coded, &src_params, &opts).unwrap();
+                let mut e = enc_ws.encoder(&Params::group4(width, polarity)).unwrap();
+                while let Some(row) = d.next_row() {
+                    row.append_to(&mut painted);
+                    e.push_row(&row, &mut transcoded).unwrap();
+                }
+                let done = d.finish();
+                let written = e.finish(&mut transcoded).unwrap();
+                assert_eq!(written.rows, Some(done.rows));
+                let mut want_dmg = Vec::new();
+                encode(&painted, &written, &mut want_dmg).unwrap();
+                assert_eq!(transcoded, want_dmg);
+                if done.replaced > 0 {
+                    replaced_transcoded += 1;
+                }
+            }
+        }
+        assert_eq!(width_refusals, 500);
+        assert!(working_caps > 0, "never hit Cap::Working on warm scratch");
+        assert!(replaced_transcoded > 0, "never transcoded a replaced row");
     }
 }

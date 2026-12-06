@@ -1,18 +1,19 @@
 //! Group 3's rows and framing (T.4, 4.1 and 4.2): [`one_dimensional`], a
 //! row coded alone, which the fuzz bodies' writer shares; and the
-//! [`Encoder`]'s Group 3 row and end, over the framing [`Encoder::new`]
-//! works out once from the parameters.
+//! [`super::Encoder`]'s Group 3 row and end, over the framing
+//! [`super::Encoder::new`] works out once from the parameters.
 
 use alloc::vec::Vec;
 
-use super::{Encoder, put, run, two_dimensional};
+use super::{put, run, two_dimensional};
 use crate::bits::Writer;
 use crate::line::{self, Line};
 use crate::params::{Align, Coding, Params};
+use crate::scratch::Scratch;
 use crate::tables::END_OF_LINE;
 
 /// How a Group 3 block is framed, as the parameters say it: worked out by
-/// [`Encoder::new`] once, for one of the framings it writes.
+/// [`super::Encoder::new`] once, for one of the framings it writes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Framing {
     /// An end-of-line code before each row ([`Params::end_of_line`]).
@@ -85,69 +86,105 @@ fn end_of_line(filled: bool, writer: &mut Writer, out: &mut Vec<u8>) {
     }
 }
 
-// The Group 3 row and end. Group 4's `code` and `end` are their own, so
-// that a push chooses the coding once and no Group 4 row asks it.
-impl Encoder {
-    /// Codes `row`, a row's bytes, as `framing` says: its end-of-line code,
-    /// where the data has codes; its tag bit, in the mixed coding, 1 where
-    /// it's coded alone by the cadence; its data; and the pad to the byte,
-    /// where rows start on one.
-    ///
-    /// Out of line, so that the push it's called from compiles Group 4's
-    /// loop as it would with no Group 3 row beside it: inlined there, it
-    /// made Group 4's rows slower.
-    #[inline(never)]
-    pub(super) fn code_group3(&mut self, framing: Framing, row: &[u8], out: &mut Vec<u8>) {
-        let Params {
-            columns, polarity, ..
-        } = self.params;
-        if framing.codes {
-            end_of_line(framing.filled, &mut self.writer, out);
-        }
-        line::find(row, columns, polarity, &mut self.coding);
-        if framing.k == 0 {
-            one_dimensional(&self.coding, columns, &mut self.writer, out);
+/// Codes `row`, a packed row's bytes, as `framing` says: its end-of-line code,
+/// where the data has codes; its tag bit, in the mixed coding, 1 where it's
+/// coded alone by the cadence; its data; and the pad to the byte, where rows
+/// start on one.
+///
+/// Out of line, so that the push it's called from compiles Group 4's loop as
+/// it would with no Group 3 row beside it: inlined there, it made Group 4's
+/// rows slower.
+#[inline(never)]
+pub(super) fn code_row(
+    framing: Framing,
+    row: &[u8],
+    params: &Params,
+    scratch: &mut Scratch,
+    writer: &mut Writer,
+    before_alone: &mut u32,
+    out: &mut Vec<u8>,
+) {
+    let Params {
+        columns, polarity, ..
+    } = *params;
+    if framing.codes {
+        end_of_line(framing.filled, writer, out);
+    }
+    line::find(row, columns, polarity, &mut scratch.coding);
+    if framing.k == 0 {
+        one_dimensional(&scratch.coding, columns, writer, out);
+    } else {
+        // Counted down from `k - 1` after each row coded alone, so that
+        // the first row and every `k`th after it are.
+        let alone = *before_alone == 0;
+        writer.put(u32::from(alone), 1, out);
+        if alone {
+            *before_alone = framing.k - 1;
+            one_dimensional(&scratch.coding, columns, writer, out);
         } else {
-            // Counted down from `k - 1` after each row coded alone, so that
-            // the first row and every `k`th after it are.
-            let alone = self.before_alone == 0;
-            self.writer.put(u32::from(alone), 1, out);
-            if alone {
-                self.before_alone = framing.k - 1;
-                one_dimensional(&self.coding, columns, &mut self.writer, out);
-            } else {
-                self.before_alone -= 1;
-                two_dimensional(
-                    &self.reference,
-                    &self.coding,
-                    columns,
-                    &mut self.writer,
-                    out,
-                );
-            }
-            core::mem::swap(&mut self.reference, &mut self.coding);
+            *before_alone -= 1;
+            two_dimensional(&scratch.reference, &scratch.coding, columns, writer, out);
         }
-        if framing.padded {
-            self.writer.pad(out);
-        }
+        core::mem::swap(&mut scratch.reference, &mut scratch.coding);
     }
+    if framing.padded {
+        writer.pad(out);
+    }
+}
 
-    /// Ends a Group 3 block: the return to control where asked, six
-    /// end-of-line codes one after another, the first the last row's own,
-    /// filled as any code is and the five after it with none, in the mixed
-    /// coding each with a tag of 1 (T.4, 4.1.4 and 4.2.4); then zero bits
-    /// to a whole byte (ISO 32000-2, 7.4.6).
-    pub(super) fn end_group3(&mut self, framing: Framing, out: &mut Vec<u8>) {
-        if self.params.end_of_block {
-            for code in 0..6 {
-                end_of_line(framing.filled && code == 0, &mut self.writer, out);
-                if framing.k > 0 {
-                    self.writer.put(1, 1, out);
-                }
+/// Like [`code_row`], taking an already-decoded [`Line`] (`Encoder::push_row`)
+/// without running `line::find`.
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn code_line(
+    framing: Framing,
+    line: &Line,
+    columns: u32,
+    reference: &mut Line,
+    writer: &mut Writer,
+    before_alone: &mut u32,
+    last_row: bool,
+    out: &mut Vec<u8>,
+) {
+    if framing.codes {
+        end_of_line(framing.filled, writer, out);
+    }
+    if framing.k == 0 {
+        one_dimensional(line, columns, writer, out);
+    } else {
+        let alone = *before_alone == 0;
+        writer.put(u32::from(alone), 1, out);
+        if alone {
+            *before_alone = framing.k - 1;
+            one_dimensional(line, columns, writer, out);
+        } else {
+            *before_alone -= 1;
+            two_dimensional(reference, line, columns, writer, out);
+        }
+        if !last_row && *before_alone > 0 {
+            reference.copy_from(line, columns);
+        }
+    }
+    if framing.padded {
+        writer.pad(out);
+    }
+}
+
+/// Ends a Group 3 block: the return to control where asked, six end-of-line
+/// codes one after another, the first the last row's own, filled as any code
+/// is and the five after it with none, in the mixed coding each with a tag of
+/// 1 (T.4, 4.1.4 and 4.2.4); then zero bits to a whole byte (ISO 32000-2,
+/// 7.4.6).
+pub(super) fn end(framing: Framing, end_of_block: bool, writer: &mut Writer, out: &mut Vec<u8>) {
+    if end_of_block {
+        for code in 0..6 {
+            end_of_line(framing.filled && code == 0, writer, out);
+            if framing.k > 0 {
+                writer.put(1, 1, out);
             }
         }
-        self.writer.pad(out);
     }
+    writer.pad(out);
 }
 
 #[cfg(test)]
@@ -161,6 +198,7 @@ pub(crate) mod tests {
     use std::vec::Vec;
 
     use super::*;
+    use crate::Encoder;
     use crate::fuzz::{Frame, OnByte, RowCoding, group3_framed, noise};
     use crate::params::Polarity;
     use crate::pdf::DecodeParms;
