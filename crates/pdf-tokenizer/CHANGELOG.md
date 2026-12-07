@@ -2,6 +2,7 @@
 
 ## 0.2.2 (unreleased)
 
+- **Bounded `Debug` for `Token`.** `Token::fmt` now prints `Kind::Data` tokens by byte length (`N bytes`) and all other tokens escaped as `b"..."` capped at their first 64 bytes followed by `...(N bytes)`, so formatting a token over a stream or long string never dumps unbounded input bytes.
 - **Rust 1.92.** Raised MSRV from Rust 1.89 to 1.92 to match the workspace (`hayro-jbig2` 0.4 and `hayro-jpeg2000` 0.5 in `pdf-images`). Under Cargo's MSRV-aware resolver (resolver 3, edition 2024), projects on older Rust keep `0.2.1`.
 
 ## 0.2.1 (2026-11-07)

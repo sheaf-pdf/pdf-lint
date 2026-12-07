@@ -556,11 +556,11 @@ impl<'a> Walk<'a> {
                             || place.object.is_some_and(|id| unfiltered.contains(&id)) => {}
                     _ => {
                         let object = place.object.or(font.id).or(font.holder);
-                        if self.of_the_unread(object, place.at, &damaged) {
+                        if self.of_the_unread(object, place.at(), &damaged) {
                             continue;
                         }
                         if let Some(made) = self.made(object) {
-                            tells.push(self.font_told(font, object, made, place.at, fault, n));
+                            tells.push(self.font_told(font, object, made, place.at(), fault, n));
                         }
                     }
                 }

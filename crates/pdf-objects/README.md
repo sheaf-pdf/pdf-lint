@@ -1,6 +1,6 @@
 # pdf-objects
 
-Owned PDF syntax objects, byte-span tracking, iterative parser and serializer, text string codecs, and shared resolver traits built on [pdf-tokenizer](https://crates.io/crates/pdf-tokenizer) (ISO 32000-2 §7.3). Supports `#![no_std]` + `alloc` when default features (`std`) are disabled.
+Owned PDF syntax objects, byte-span tracking, iterative parser and serializer, text string codecs, and shared resolver traits built on [pdf-tokenizer](https://crates.io/crates/pdf-tokenizer) (ISO 32000-2 §7.3).
 
 `pdf-objects` provides the zero-I/O object representation shared across higher-level crates (`pdf_objects::Object`, `Resolve`, `Streams`, and `fault::Sink`). For an end-to-end PDF reader and writer, see [pdfs](https://crates.io/crates/pdfs).
 

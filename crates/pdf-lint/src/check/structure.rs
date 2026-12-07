@@ -1002,7 +1002,7 @@ impl<'a> Walk<'a> {
             let key = match fault {
                 Fault::PageTreeChain => {
                     let root = root.filter(|_| place.object.is_none());
-                    self.key_holding(object, root, place.at)
+                    self.key_holding(object, root, place.at())
                 }
                 Fault::Unchecked { why, .. } => {
                     stops.extend(pages_unread(why));
@@ -1029,7 +1029,7 @@ impl<'a> Walk<'a> {
                 key,
                 rule: Rule::PageTree,
                 value: times(&fault.to_string(), n),
-                at: place.at,
+                at: place.at(),
                 revision: None,
             });
         }
@@ -1063,7 +1063,7 @@ impl<'a> Walk<'a> {
                 key: key.to_string(),
                 rule: Rule::Viewer,
                 value,
-                at: place.at,
+                at: place.at(),
                 revision: None,
             });
         }
@@ -1177,7 +1177,7 @@ impl<'a> Walk<'a> {
                 key: root.key.to_string(),
                 rule: Rule::Tree,
                 value: times(&fault.to_string(), n),
-                at: place.at,
+                at: place.at(),
                 revision: None,
             });
         }
@@ -1212,7 +1212,7 @@ impl<'a> Walk<'a> {
                     Fault::XmpNotUtf8 | Fault::XmpAttribute | Fault::XmpValue | Fault::XmpMixed
                 )
             })
-            .map(|(place, fault, n)| (place.at, times(&fault.to_string(), *n)))
+            .map(|(place, fault, n)| (place.at(), times(&fault.to_string(), *n)))
             .collect();
         let mut unread = unread;
         if let Some(stopped) = stopped {

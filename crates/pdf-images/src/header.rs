@@ -307,7 +307,7 @@ where
     let Some(raw) = dict.get(b"Decode") else {
         return Ok(default_decode);
     };
-    let at: Option<Span> = raw.at().or_else(|| place.and_then(|p| p.at));
+    let at: Option<Span> = raw.at().or_else(|| place.and_then(|p| p.at()));
     let fault_place = Place::new(place.and_then(|p| p.object), at);
     let emit_fault = |sink: &mut S| {
         sink.fault(fault_place, Fault::InvalidDecode);
@@ -359,7 +359,7 @@ where
     };
     let fault_place = Place::new(
         place.and_then(|p| p.object),
-        raw.at().or_else(|| place.and_then(|p| p.at)),
+        raw.at().or_else(|| place.and_then(|p| p.at())),
     );
     if stencil {
         sink.fault(fault_place, Fault::InvalidMask);

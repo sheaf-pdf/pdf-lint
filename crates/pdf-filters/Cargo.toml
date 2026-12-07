@@ -19,7 +19,9 @@ thiserror = "2"
 zlib-rs = { version = "0.6", default-features = false, features = ["rust-allocator", "std"], optional = true }
 
 # Each Flate backend, compiled in by its feature; with both, a caller names
-# the one each call takes (`Backend`). With neither, the crate doesn't build.
+# the one each call takes (`Backend`). With neither, the crate builds as a
+# backend-free vocabulary crate (`Filter`, `Predictor`, `Layout`, `Reading`,
+# `Fault`, `Encoder`, etc.) with zero compression dependencies.
 [features]
 default = ["miniz_oxide"]
 miniz_oxide = ["dep:miniz_oxide"]

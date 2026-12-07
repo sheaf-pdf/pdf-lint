@@ -33,14 +33,10 @@
 //! assert!(faults.is_empty());
 //! ```
 
-use alloc::borrow::Cow;
-use alloc::boxed::Box;
-use alloc::format;
-use alloc::string::String;
-use alloc::vec::Vec;
-use core::fmt::{self, Write as _};
-use core::ops::{Deref, Range};
-use core::sync::atomic::{AtomicBool, Ordering};
+use std::borrow::Cow;
+use std::fmt::{self, Write as _};
+use std::ops::{Deref, Range};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use memchr::memmem;
 use memchr::{memchr2, memchr2_iter};
@@ -351,6 +347,7 @@ impl Fault<'_> {
 }
 
 impl fmt::Debug for Fault<'_> {
+    /// Bounded output: formats raw token byte slices capped at 64 bytes.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Fault::IntegerOverflow => f.write_str("IntegerOverflow"),
@@ -585,6 +582,7 @@ impl Deref for Error {
 }
 
 impl fmt::Debug for Error {
+    /// Transparently delegates to the boxed [`ErrorKind`].
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt::Debug::fmt(&*self.0, f)
     }
@@ -771,6 +769,7 @@ pub struct Parser<'a> {
 }
 
 impl fmt::Debug for Parser<'_> {
+    /// Bounded output: prints the input slice by byte length rather than raw file contents.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Parser")
             .field("offset", &self.offset)
@@ -1772,6 +1771,7 @@ pub struct StreamHead<'a> {
 }
 
 impl fmt::Debug for StreamHead<'_> {
+    /// Bounded output: prints the backing input slice by byte length rather than raw file bytes.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("StreamHead")
             .field("id", &self.id)
@@ -2020,9 +2020,6 @@ fn decoded(token: &Token<'_>) -> SmallBytes {
 
 #[cfg(test)]
 mod tests {
-    use alloc::string::ToString;
-    use alloc::vec;
-
     use super::*;
     use crate::fuzz::Kept;
 

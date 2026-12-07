@@ -160,6 +160,7 @@ impl Quirks {
 }
 
 impl fmt::Debug for Quirks {
+    /// Formats the bitset as a set of [`How`] flags rather than a raw integer.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_set().entries(self.iter()).finish()
     }
@@ -453,7 +454,7 @@ impl fmt::Debug for Pieces<'_> {
 /// holds them without growing. A type of its own, as
 /// [`pdfium::Bytes`] is, so a reader can hold it or name it.
 #[must_use = "the bytes are lazy: nothing is decoded until one is asked for"]
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct Bytes<'a>(Pieces<'a>);
 
 // Each method is a hint to inline, as `core`'s own adapters' are
@@ -485,12 +486,6 @@ impl Iterator for Bytes<'_> {
 
 // The pieces are fused.
 impl FusedIterator for Bytes<'_> {}
-
-impl fmt::Debug for Bytes<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_tuple("Bytes").field(&self.0).finish()
-    }
-}
 
 /// A literal string's escape: `after` is what follows its backslash, and
 /// the length counts the backslash.

@@ -9653,8 +9653,8 @@ const DATA_NAMING: (u32, &[u8]) = (
 /// Rule 9: under a renumbering, an object as read whose references aren't
 /// where its bytes have them refuses the write, nothing written, as it
 /// isn't what its bytes say: a reference with no place, one the
-/// renumbering moves and one it doesn't, and one put in (by
-/// `as_written_mut`, which keeps the object's own); two whose places are
+/// renumbering moves and one it doesn't, and one put in (keeping the
+/// object's own span via `with_span`); two whose places are
 /// swapped, so out of the order walked; one placed past the object's bytes;
 /// one whose place reads as another reference; one placed on bytes that
 /// read as it inside a string's token, and inside a stream's data; and a
@@ -9675,19 +9675,22 @@ fn a_copy_whose_references_aren_t_where_its_bytes_have_them_is_refused() {
     let mut renumbered = options(XrefKind::Table, None);
     renumbered.renumber = Some(&to);
     let plain = options(XrefKind::Table, None);
-    // Object `n` as read, but as `edit` changes its dictionary's places.
+    let set_span = |o: &mut Object, at: Span| {
+        *o = std::mem::replace(o, Object::null()).with_span(at);
+    };
+    // Object `n` as read, but as `edit` changes its dictionary's places
+    // while explicitly re-attaching the outer span to simulate a forged copy.
     let edited = |n: u32, edit: &dyn Fn(&mut Dict)| {
         let mut object = doc.get(ObjectId::new(n, 0)).unwrap().clone();
-        match object.as_written_mut() {
+        let at = object.at().unwrap();
+        match object.value_mut() {
             Value::Dict(dict) => edit(dict),
             Value::Stream(stream) => edit(&mut stream.dict),
             other => panic!("{other:?}"),
         }
+        set_span(&mut object, at);
         assert!(object.at().is_some());
         object
-    };
-    let set_span = |o: &mut Object, at: Span| {
-        *o = std::mem::replace(o, Object::null()).with_span(at);
     };
     let span_of = |n: u32, key: &[u8]| -> Span {
         let object = doc.get(ObjectId::new(n, 0)).unwrap();
@@ -9722,10 +9725,13 @@ fn a_copy_whose_references_aren_t_where_its_bytes_have_them_is_refused() {
             7,
             edited(7, &|d| {
                 let (b, dd) = (span_of(7, b"B"), span_of(7, b"D"));
-                match d.get_mut(b"B").unwrap().as_written_mut() {
+                let array_obj = d.get_mut(b"B").unwrap();
+                let array_at = array_obj.at().unwrap();
+                match array_obj.value_mut() {
                     Value::Array(array) => set_span(&mut array[0], dd),
                     other => panic!("{other:?}"),
                 }
+                set_span(array_obj, array_at);
                 set_span(d.get_mut(b"D").unwrap(), b);
             }),
         ),
@@ -9741,7 +9747,10 @@ fn a_copy_whose_references_aren_t_where_its_bytes_have_them_is_refused() {
             "one that reads as another",
             3,
             edited(3, &|d| {
-                *d.get_mut(b"Contents").unwrap().as_written_mut() = Value::Ref(ObjectId::new(7, 0))
+                let entry = d.get_mut(b"Contents").unwrap();
+                let at = entry.at().unwrap();
+                *entry.value_mut() = Value::Ref(ObjectId::new(7, 0));
+                set_span(entry, at);
             }),
         ),
         (
@@ -9814,10 +9823,12 @@ fn a_copy_whose_references_aren_t_where_its_bytes_have_them_is_refused() {
     let mut pack = options(XrefKind::Stream, Some(write::Pack::DEFAULT));
     pack.renumber = Some(&to);
     let mut member = doc.get(ObjectId::new(5, 0)).unwrap().clone();
-    match member.as_written_mut() {
+    let member_at = member.at().unwrap();
+    match member.value_mut() {
         Value::Array(array) => array[2].clear_span(),
         other => panic!("{other:?}"),
     }
+    set_span(&mut member, member_at);
     let given = (write::bodies(&doc)).map(|(id, body)| match id {
         ObjectId {
             number: 5,

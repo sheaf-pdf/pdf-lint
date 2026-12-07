@@ -1,6 +1,7 @@
 //! A token: what kind it is, whether it closed, where it starts, and the
 //! bytes it was written as.
 
+use core::fmt::{self, Write as _};
 use core::ops::Range;
 
 /// What a token is. The kinds are lexical only: `obj`, `R`, `true` and
@@ -97,7 +98,11 @@ impl Kind {
 
 /// A token: its kind, whether it closed, where it starts, and its bytes as
 /// written.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+///
+/// Its `Debug` output is bounded: [`Kind::Data`] prints its byte length rather
+/// than stream contents, and every other kind prints up to its first 64 bytes
+/// escaped as `b"..."` followed by `...(N bytes)`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Token<'a> {
     /// What it is.
     pub kind: Kind,
@@ -137,16 +142,55 @@ impl Token<'_> {
     }
 }
 
+impl fmt::Debug for Token<'_> {
+    /// Bounded output: prints [`Kind::Data`] as a byte length (stream payloads
+    /// have no bound) and any other kind escaped up to its first 64 bytes.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut s = f.debug_struct("Token");
+        s.field("kind", &self.kind)
+            .field("closed", &self.closed)
+            .field("start", &self.start);
+        match self.kind {
+            Kind::Data => s.field("bytes", &format_args!("{} bytes", self.bytes.len())),
+            _ => s.field("bytes", &CappedBytes(self.bytes)),
+        };
+        s.finish()
+    }
+}
+
+/// First 64 bytes of a token's slice formatted as `b"..."` with ASCII escapes,
+/// followed by `...(N bytes)` when truncated.
+struct CappedBytes<'a>(&'a [u8]);
+
+impl fmt::Debug for CappedBytes<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("b\"")?;
+        let shown = self.0.len().min(64);
+        for &b in &self.0[..shown] {
+            for esc in core::ascii::escape_default(b) {
+                f.write_char(char::from(esc))?;
+            }
+        }
+        f.write_str("\"")?;
+        if self.0.len() > shown {
+            write!(f, "...({} bytes)", self.0.len())?;
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     extern crate std;
 
     use core::mem::size_of;
     use core::ops::Range;
+    use std::format;
+    use std::vec;
     use std::vec::Vec;
 
     use super::{Kind, Token};
-    use crate::Tokenizer;
+    use crate::{Tokenizer, decode};
 
     /// A kind is one byte, so a table can be indexed by it, and a token is
     /// four words: the kind and `closed` share the first.
@@ -214,5 +258,72 @@ mod tests {
                 .map(|t| t.is_keyword(b"obj")),
             Some(false)
         );
+    }
+
+    /// `Token`'s `Debug` prints escaped bytes up to 64 bytes and prints
+    /// `Kind::Data` as a byte length; every public tokenizer/decoder view stays
+    /// within a small size bound on large inputs.
+    #[test]
+    fn debug_output_is_bounded_and_hides_stream_data() {
+        let kw = Token {
+            kind: Kind::Keyword,
+            closed: true,
+            start: 4,
+            bytes: b"obj",
+        };
+        assert_eq!(
+            format!("{kw:?}"),
+            r#"Token { kind: Keyword, closed: true, start: 4, bytes: b"obj" }"#
+        );
+
+        let esc = Token {
+            kind: Kind::LiteralString,
+            closed: true,
+            start: 0,
+            bytes: b"(\x1b\r\n\0)",
+        };
+        let esc_dbg = format!("{esc:?}");
+        assert!(esc_dbg.contains(r#"b"(\x1b\r\n\x00)""#), "{esc_dbg}");
+        assert!(!esc_dbg.contains('\x1b') && !esc_dbg.contains('\n'));
+
+        let long_str = vec![b'A'; 4096];
+        let long_tok = Token {
+            kind: Kind::LiteralString,
+            closed: false,
+            start: 0,
+            bytes: &long_str,
+        };
+        let long_dbg = format!("{long_tok:?}");
+        assert!(long_dbg.len() < 200, "{long_dbg}");
+        assert!(long_dbg.contains("...(4096 bytes)"), "{long_dbg}");
+
+        let mut payload = vec![b'X'; 8192];
+        payload[100..124].copy_from_slice(b"STREAM_MARKER_DO_NOT_LOG");
+        let data_tok = Token {
+            kind: Kind::Data,
+            closed: true,
+            start: 12,
+            bytes: &payload,
+        };
+        let data_dbg = format!("{data_tok:?}");
+        assert_eq!(
+            data_dbg,
+            "Token { kind: Data, closed: true, start: 12, bytes: 8192 bytes }"
+        );
+        assert!(!data_dbg.contains("STREAM_MARKER_DO_NOT_LOG"));
+
+        let tokenizer = Tokenizer::new(&payload);
+        let pieces = decode::literal(&payload);
+        let bytes = decode::literal(&payload).bytes();
+        let pdfium_bytes = decode::pdfium::literal(&payload);
+        for dbg in [
+            format!("{tokenizer:?}"),
+            format!("{pieces:?}"),
+            format!("{bytes:?}"),
+            format!("{pdfium_bytes:?}"),
+        ] {
+            assert!(dbg.len() < 256, "{dbg}");
+            assert!(!dbg.contains("STREAM_MARKER_DO_NOT_LOG"), "{dbg}");
+        }
     }
 }

@@ -55,7 +55,7 @@ assert_eq!(&file[at.range()], b"<< /Type /Pages /Kids [] /Count 0 >>");
 
 let [(place, fault)] = doc.faults() else { panic!() };
 assert_eq!(*fault, Fault::AfterEof { bytes: 8 });
-assert_eq!(place.at.map(|at| &file[at.range()]), Some(&b"\n% more\n"[..]));
+assert_eq!(place.at().map(|at| &file[at.range()]), Some(&b"\n% more\n"[..]));
 ```
 
 ### Read lazily across threads or from disk

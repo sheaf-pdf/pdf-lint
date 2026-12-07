@@ -68,7 +68,7 @@ use pdf_linearize::check::{
 use pdf_linearize::hint::located;
 
 use super::content::times;
-use super::kept::{Kept, Where};
+use super::kept::Kept;
 use super::told::Told;
 use super::{
     Finding, Hold, Linearized, Made, Rule, Walk, entry_at, first_object, linearization, object_path,
@@ -504,10 +504,7 @@ struct Faults<'a> {
 impl Sink for Faults<'_> {
     fn finding(&mut self, finding: Fault) {
         let at = self.places.at(self.places.of(&finding));
-        let at = Where {
-            object: Some(self.object),
-            at,
-        };
+        let at = pdf_objects::fault::Place::new(Some(self.object), at);
         self.kept.keep_each(at, finding);
     }
 }
@@ -673,7 +670,7 @@ impl<'a> Walk<'a> {
                 key,
                 rule: Rule::Linearization,
                 value: times(&fault.to_string(), n),
-                at: at.at,
+                at: at.at(),
                 revision,
             };
             if whose == Whose::First || !of_the_model(&fault) {

@@ -188,7 +188,7 @@ fn a_date_that_does_not_read_is_kept_as_written() {
     assert_eq!(told.iter().map(|(_, f)| *f).collect::<Vec<_>>(), [fault]);
     assert_eq!(fault.to_string(), "/ModDate isn't a date: a date begins D:");
     assert_eq!(told[0].0.object, Some(id(4)));
-    assert!(told[0].0.at.is_none(), "a value built has no span");
+    assert!(told[0].0.at().is_none(), "a value built has no span");
 }
 
 /// A text string in each encoding, decoded by each rules as pdf-objects

@@ -43,8 +43,8 @@
 //! - **Values and spans ([`Object`], [`Value`], [`Dict`], [`Name`], [`Str`], [`Stream`], [`Span`]):**
 //!   Compact 64-byte [`Object`]s with inline small-buffer strings/names ([`SmallBytes`]). Mutating
 //!   an [`Object`] via [`Object::value_mut`] or `as_*_mut` clears the span on the edited node and
-//!   its ancestors, while [`Object::as_written_mut`] preserves spans for in-place transforms such
-//!   as string decryption.
+//!   its ancestors, while [`Object::decrypt`] allows narrow in-place decryption of encrypted
+//!   strings without invalidating spans. [`Structure`] provides a structure-only `Debug` view.
 //! - **Text string codecs ([`text`], [`text::pdfium`]):** [`text`] implements bidirectional
 //!   ISO 32000-2 §7.9.2.2 text string decoding and encoding (`PDFDocEncoding`, `UTF-16BE`, and
 //!   `UTF-8` with BOM, including language escape sequences). [`text::pdfium`] reproduces PDFium's
@@ -53,25 +53,24 @@
 //!   supporting direct values, indirect objects, streams, and positional windows under [`Limits`]
 //!   and lexical [`Rules`]; deterministic [`serialize`] functions with on-the-fly
 //!   [`serialize::Renumber`] and [`serialize::Encrypt`] hooks.
-//! - **Resolver and diagnostic traits ([`Resolve`], [`Streams`], [`fault`]):** Borrowed indirect
-//!   object lookup ([`Resolve`], [`ResolveFn`]), bounded decoded stream access ([`Streams`],
-//!   [`WithStreams`]), and zero-cost-when-disabled fault sinks ([`fault::Sink`]).
+//! - **Resolver, dual-mode access, bounds, and diagnostic traits ([`Resolve`], [`Streams`],
+//!   [`access`], [`limits`], [`fault`]):** Borrowed indirect object lookup ([`Resolve`],
+//!   [`ResolveFn`], [`Triage`]), ISO vs. PDFium object accessors ([`access`]), bounded decoded
+//!   stream access ([`Streams`], [`DecodedStream`], [`StreamStatus`], [`WithStreams`]), shared
+//!   resource bounds and live accounting ([`Bounds`], [`Budget`]), and zero-cost-when-disabled
+//!   fault sinks ([`fault::Sink`], [`fault::Place`], [`fault::quote`]).
 
-#![cfg_attr(not(feature = "std"), no_std)]
-
-extern crate alloc;
-#[cfg(all(not(feature = "std"), test))]
-extern crate std;
-
-use alloc::boxed::Box;
-use alloc::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::hash::BuildHasher;
 #[cfg(target_has_atomic = "ptr")]
-use alloc::sync::Arc;
+use std::sync::Arc;
 
+pub mod access;
 pub mod fault;
 #[cfg(any(test, fuzzing))]
 #[doc(hidden)]
 pub mod fuzz;
+pub mod limits;
 pub mod object;
 pub mod parse;
 pub mod serialize;
@@ -79,14 +78,19 @@ pub mod streams;
 pub mod text;
 pub mod version;
 
+pub use limits::{Bounds, Budget, BudgetExhausted};
 pub use object::{
-    Data, Dict, Entry, Form, Name, Object, ObjectId, SmallBytes, Span, Str, Stream, Value,
+    Data, Decrypt, Dict, Entry, Form, Name, Object, ObjectId, SmallBytes, Span, Str, Stream,
+    Structure, Value,
 };
 pub use parse::Limits;
+/// Re-export of `pdf-filters` for backend-neutral filter vocabulary translation (`filters` feature).
+#[cfg(feature = "filters")]
+pub use pdf_filters;
 /// Re-export of `pdf-tokenizer` for lexical tokenizing and [`Rules`].
 pub use pdf_tokenizer;
 pub use pdf_tokenizer::Rules;
-pub use streams::{DecodedStream, FilterStep, FilterTail, Streams, WithStreams};
+pub use streams::{DecodedStream, FilterStep, FilterTail, StreamStatus, Streams, WithStreams};
 pub use version::Version;
 
 /// Resolves indirect [`ObjectId`] references to borrowed [`Object`]s.
@@ -135,8 +139,10 @@ pub trait Resolve<'o> {
     ///
     /// # Errors
     ///
-    /// Returns [`Unreadable`] when `id` exists but cannot be read (never with [`Why::Filter`] or
-    /// [`Why::Detached`], which apply only to [`Streams::decoded`]).
+    /// Returns [`Unreadable`] when `id` exists but cannot be read—including [`Why::Filter`] when
+    /// `id` resides in an object stream whose `/Filter` or `/DecodeParms` is unsupported or
+    /// malformed (never [`Why::Detached`], which applies only to [`Streams::decoded`] and
+    /// [`Streams::decoded_standard`]).
     fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
         Ok(self.resolve(id))
     }
@@ -246,10 +252,7 @@ impl<'o> Resolve<'o> for &'o BTreeMap<ObjectId, Object> {
     }
 }
 
-#[cfg(feature = "std")]
-impl<'o, S: std::hash::BuildHasher> Resolve<'o>
-    for &'o std::collections::HashMap<ObjectId, Object, S>
-{
+impl<'o, S: BuildHasher> Resolve<'o> for &'o HashMap<ObjectId, Object, S> {
     fn resolve(&self, id: ObjectId) -> Option<&'o Object> {
         self.get(&id)
     }
@@ -279,6 +282,52 @@ impl Unreadable {
             message: message.into(),
         }
     }
+
+    /// Classifies this failure into the canonical three-way reader action ([`Triage`]).
+    ///
+    /// - [`Why::Damaged`] → [`Triage::Damaged`] (treat target as absent and emit a fault);
+    /// - [`Why::Limit`] → [`Triage::Limit`] (map to the caller's byte-limit / too-large error);
+    /// - [`Why::Capped`], [`Why::Locked`], [`Why::Source`], [`Why::Filter`], [`Why::Detached`],
+    ///   and any future [`Why`] variant → [`Triage::Propagate`].
+    #[must_use]
+    pub fn triage(self) -> Triage {
+        match self.why {
+            Why::Damaged => Triage::Damaged(self),
+            Why::Limit => Triage::Limit(self),
+            Why::Capped | Why::Locked | Why::Source | Why::Filter | Why::Detached => {
+                Triage::Propagate(self)
+            }
+        }
+    }
+}
+
+/// Canonical three-way classification of an [`Unreadable`] failure ([`Unreadable::triage`]).
+///
+/// Exhaustive on purpose: collapses `#[non_exhaustive]` [`Why`] into the three standard reader
+/// actions so domain crates can match exhaustively without wildcard arms that could silently
+/// swallow future [`Why`] variants.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Triage {
+    /// Recoverable file-level syntax, offset, or container corruption ([`Why::Damaged`]): treat
+    /// the object or stream as absent and report a domain fault when the sink wants faults.
+    Damaged(Unreadable),
+    /// Caller-supplied byte limit exceeded ([`Why::Limit`]): map to the crate's limit / too-large
+    /// error.
+    Limit(Unreadable),
+    /// Non-recoverable failure ([`Why::Capped`], [`Why::Locked`], [`Why::Source`],
+    /// [`Why::Filter`], [`Why::Detached`], or any future [`Why`] variant): propagate as an error
+    /// rather than pretending the target is absent.
+    Propagate(Unreadable),
+}
+
+impl Triage {
+    /// Unwraps the inner [`Unreadable`] error.
+    #[must_use]
+    pub fn into_inner(self) -> Unreadable {
+        match self {
+            Triage::Damaged(u) | Triage::Limit(u) | Triage::Propagate(u) => u,
+        }
+    }
 }
 
 /// Failure category for [`Unreadable`], letting callers branch on failure reasons without
@@ -298,8 +347,9 @@ pub enum Why {
     Locked,
     /// Underlying byte-source I/O failed; retrying may succeed.
     Source,
-    /// Unsupported filter or malformed `/Filter` / `/DecodeParms`. Returned only by
-    /// [`Streams::decoded`] and [`Streams::decoded_standard`].
+    /// Unsupported filter or malformed `/Filter` / `/DecodeParms`. Returned by
+    /// [`Streams::decoded`], [`Streams::decoded_standard`], and [`Resolve::try_resolve`] (when
+    /// an indirect object resides inside an object stream whose filters cannot be decoded).
     Filter,
     /// Stream bytes are detached from any backing byte source. Returned only by
     /// [`Streams::decoded`] and [`Streams::decoded_standard`].
@@ -312,10 +362,8 @@ pub struct ReadmeDoctests;
 
 #[cfg(test)]
 mod tests {
-    use alloc::collections::BTreeMap;
-    use alloc::format;
-    use alloc::string::ToString;
-    use core::hash::{Hash, Hasher};
+    use std::collections::{BTreeMap, HashMap};
+    use std::hash::{Hash, Hasher};
 
     use super::*;
 
@@ -369,10 +417,9 @@ mod tests {
         assert_eq!(by_value(dyn_send), (Some(7), true));
     }
 
-    #[cfg(feature = "std")]
     #[test]
     fn resolve_hashmap() {
-        let objects = std::collections::HashMap::from([(ObjectId::new(1, 0), Object::from(7))]);
+        let objects = HashMap::from([(ObjectId::new(1, 0), Object::from(7))]);
         assert_eq!(by_value(&objects), (Some(7), true));
         assert_eq!((&objects).try_resolve(ObjectId::new(2, 0)), Ok(None));
     }
@@ -404,6 +451,28 @@ mod tests {
         err.hash(&mut h1);
         err.clone().hash(&mut h2);
         assert_eq!(h1.finish(), h2.finish());
+
+        // Canonical `Triage` classifies every `Why` variant.
+        let id = ObjectId::new(4, 0);
+        assert!(matches!(
+            Unreadable::new(id, Why::Damaged, "d").triage(),
+            Triage::Damaged(_)
+        ));
+        assert!(matches!(
+            Unreadable::new(id, Why::Limit, "l").triage(),
+            Triage::Limit(_)
+        ));
+        for why in [
+            Why::Capped,
+            Why::Locked,
+            Why::Source,
+            Why::Filter,
+            Why::Detached,
+        ] {
+            let triaged = Unreadable::new(id, why, "p").triage();
+            assert!(matches!(triaged, Triage::Propagate(_)), "{why:?}");
+            assert_eq!(triaged.into_inner().why, why);
+        }
     }
 
     #[test]
@@ -430,7 +499,7 @@ mod tests {
                     .or_else(|| line.strip_prefix("//!"))
                     .expect("doc block line missing //! prefix")
             })
-            .collect::<alloc::vec::Vec<_>>()
+            .collect::<Vec<_>>()
             .join("\n");
         assert_eq!(
             lib_block, readme_block,

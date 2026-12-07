@@ -1072,18 +1072,18 @@ impl<'r> Once<'r> {
         let own = self.own_at.entry(on).or_insert_with(|| {
             let mut at = Told::new();
             for (place, fault) in own.iter().filter(|(place, _)| place.object == Some(on)) {
-                at.entry(place.at).or_default().push(fault);
+                at.entry(place.at()).or_default().push(fault);
             }
             at
         });
-        if own.get(&place.at).is_some_and(|own| own.contains(&fault)) {
+        if own.get(&place.at()).is_some_and(|own| own.contains(&fault)) {
             return false;
         }
         let said = self
             .said
             .entry(on)
             .or_default()
-            .entry(place.at)
+            .entry(place.at())
             .or_default();
         if said.contains(&fault) {
             return false;
@@ -2029,7 +2029,7 @@ impl Reader {
                     // A cross-reference stream is never encrypted (ISO 32000-2,
                     // 7.5.8.2).
                     if self.list.strings && is_xref_stream(&o) {
-                        plain_strings(&mut o);
+                        o.mark_strings_plain();
                     }
                     if self.scanned && !self.sections_gave(id.number) {
                         record.origin = Origin::Recovered;
@@ -3994,6 +3994,7 @@ impl Reader {
         // from those before it, newest first: a linearized file's last
         // may have only /Size, its first page's the rest.
         let mut found: Option<Object> = None;
+        let mut found_at: Option<Span> = None;
         let mut taken = Vec::new();
         for (at, end) in trailers.into_iter().rev() {
             let bytes = &file[..end];
@@ -4009,6 +4010,7 @@ impl Reader {
                 continue;
             };
             let Some(trailer) = &mut found else {
+                found_at = object.at();
                 found = Some(object);
                 continue;
             };
@@ -4016,7 +4018,7 @@ impl Reader {
         }
         if let Some(object) = found {
             if !taken.is_empty() {
-                cx.tell(None, object.at(), Fault::Taken { keys: taken });
+                cx.tell(None, found_at, Fault::Taken { keys: taken });
             }
             return Trailer {
                 stream: None,
@@ -4056,7 +4058,7 @@ impl Reader {
         // /XRef: so an object holding a string that doesn't close isn't
         // read to the file's end once an object.
         let named: BTreeSet<usize> = xref_streams.into_iter().collect();
-        let mut found: Option<(ObjectId, Object)> = None;
+        let mut found: Option<(ObjectId, Object, Option<Span>)> = None;
         let mut taken = Vec::new();
         for (k, &(offset, id)) in offsets.iter().enumerate().rev() {
             if found.is_some() && !named.contains(&offset) {
@@ -4075,9 +4077,10 @@ impl Reader {
             let Ok(read) = self.indirect(InMemory(file), &mut told, offset, Some(id));
             match (read, &mut found) {
                 (Ok((_, object, _)), found @ None) if is_xref_stream(&object) => {
-                    *found = Some((id, object));
+                    let at = object.at();
+                    *found = Some((id, object, at));
                 }
-                (Ok((_, object, _)), Some((_, last))) if is_xref_stream(&object) => {
+                (Ok((_, object, _)), Some((_, last, _))) if is_xref_stream(&object) => {
                     if let Value::Stream(earlier) = object.value() {
                         take_document_keys(last, &earlier.dict, &mut taken, cx.wants);
                     }
@@ -4086,7 +4089,7 @@ impl Reader {
             }
             cx.faults.append(&mut told.faults);
         }
-        let Some((id, object)) = found else {
+        let Some((id, object, found_at)) = found else {
             return Trailer {
                 stream: None,
                 object: Object::new(Value::Dict(Dict::new())),
@@ -4094,7 +4097,7 @@ impl Reader {
             };
         };
         if !taken.is_empty() {
-            cx.tell(None, object.at(), Fault::Taken { keys: taken });
+            cx.tell(None, found_at, Fault::Taken { keys: taken });
         }
         Trailer {
             stream: Some(id),
@@ -5765,17 +5768,29 @@ fn is_xref_stream(o: &Object) -> bool {
 /// an earlier one's dictionary, `earlier`: each key taken added to `taken`
 /// where faults are wanted (`wants`) ([`Fault::Taken`]).
 fn take_document_keys(trailer: &mut Object, earlier: &Dict, taken: &mut Vec<Vec<u8>>, wants: bool) {
-    let last = match trailer.as_written_mut() {
+    let existing = match trailer.value() {
+        Value::Dict(dict) => dict,
+        Value::Stream(stream) => &stream.dict,
+        _ => return,
+    };
+    let mut to_add: Vec<(&[u8], Entry)> = Vec::new();
+    for key in [&b"Root"[..], b"Encrypt", b"ID", b"Info"] {
+        if let (false, Some(entry)) = (existing.has(key), earlier.entry(key)) {
+            to_add.push((key, entry.clone()));
+        }
+    }
+    if to_add.is_empty() {
+        return;
+    }
+    let last = match trailer.value_mut() {
         Value::Dict(dict) => dict,
         Value::Stream(stream) => &mut stream.dict,
         _ => return,
     };
-    for key in [&b"Root"[..], b"Encrypt", b"ID", b"Info"] {
-        if let (false, Some(entry)) = (last.has(key), earlier.entry(key)) {
-            last.push_entry(entry.clone());
-            if wants {
-                taken.push(key.to_vec());
-            }
+    for (key, entry) in to_add {
+        last.push_entry(entry);
+        if wants {
+            taken.push(key.to_vec());
         }
     }
 }
@@ -5795,7 +5810,7 @@ fn decrypt_strings(
         return Vec::new();
     }
     let mut faults: Option<Unclean> = wants.then(BTreeMap::new);
-    plaintext(object, id, handler, &mut faults);
+    plaintext(object.decrypt(), id, handler, &mut faults);
     (faults.unwrap_or_default().into_values())
         .map(|(fault, count, at)| (Place::new(Some(id), at), Fault::Strings { count, fault }))
         .collect()
@@ -5833,7 +5848,7 @@ fn decrypt(
         };
         match plain {
             Ok(plain) => {
-                let left = decrypted(object, &plain);
+                let left = decrypted(object.decrypt(), &plain);
                 if left > 0 {
                     let place = Place::new(Some(id), object.at());
                     sink.fault(place, Fault::Ciphertext { left, id });
@@ -5847,65 +5862,77 @@ fn decrypt(
     }
 }
 
-/// `o`'s ciphertext strings, of object `id`, decrypted by `handler`, each
+/// `handle`'s ciphertext strings, of object `id`, decrypted by `handler`, each
 /// where it is; a signature's `/Contents` (a dictionary with `/ByteRange`
 /// and a string `/Contents`, of `/Type /Sig`, `/DocTimeStamp` or none)
 /// taken as plain, as it isn't encrypted (ISO 32000-2, 7.6.2). Each fault
 /// counted in `faults`, with where it was first, where they're counted.
-fn plaintext(o: &mut Object, id: ObjectId, handler: &Handler, faults: &mut Option<Unclean>) {
-    let at = o.at();
-    // A dictionary's values, or a stream's dictionary's.
-    let mut entries = |d: &mut Dict| {
-        let signature = crypt::signature(d);
-        for entry in d.entries_mut() {
-            match signature && entry.key() == b"Contents" {
-                true => plain_strings(entry.value_mut()),
-                false => plaintext(entry.value_mut(), id, handler, faults),
+fn plaintext(
+    mut handle: pdf_objects::Decrypt<'_>,
+    id: ObjectId,
+    handler: &Handler,
+    faults: &mut Option<Unclean>,
+) {
+    if let Some((at, result)) = match handle.object().value() {
+        Value::String(Str::Encrypted(bytes), _) => Some((
+            handle.object().at(),
+            handler.decrypt_string(id.into(), bytes),
+        )),
+        _ => None,
+    } {
+        match result {
+            Ok(plain) => {
+                handle.decrypt_string(plain);
             }
-        }
-    };
-    match o.as_written_mut() {
-        Value::String(s, _) => {
-            if let Str::Encrypted(bytes) = s {
-                match handler.decrypt_string(id.into(), bytes) {
-                    Ok(plain) => *s = Str::bytes(plain),
-                    Err(error) => {
-                        if let Some(faults) = faults {
-                            let words = error.fault.to_string();
-                            let fault = error.fault;
-                            faults.entry(words).or_insert((fault, 0, at)).1 += 1;
-                        }
-                        if let Some(plain) = error.data {
-                            *s = Str::bytes(plain);
-                        }
-                    }
+            Err(error) => {
+                if let Some(faults) = faults {
+                    let words = error.fault.to_string();
+                    let fault = error.fault;
+                    faults.entry(words).or_insert((fault, 0, at)).1 += 1;
+                }
+                if let Some(plain) = error.data {
+                    handle.decrypt_string(plain);
                 }
             }
         }
-        Value::Array(a) => {
-            for o in a {
-                plaintext(o, id, handler, faults);
+        return;
+    }
+    if let Some(signature) = handle.object().as_dict().map(crypt::signature) {
+        if let Some(entries) = handle.into_dict_entries() {
+            for (key, value) in entries {
+                match signature && key == b"Contents" {
+                    true => plain_strings(value),
+                    false => plaintext(value, id, handler, faults),
+                }
             }
         }
-        Value::Dict(d) => entries(d),
-        Value::Stream(s) => entries(&mut s.dict),
-        _ => {}
+        return;
+    }
+    if let Some(items) = handle.into_array() {
+        for item in items {
+            plaintext(item, id, handler, faults);
+        }
     }
 }
 
-/// `o` with each string in it taken as plain, not ciphertext.
-fn plain_strings(o: &mut Object) {
-    let mut stack = vec![o];
-    while let Some(o) = stack.pop() {
-        match o.as_written_mut() {
-            Value::String(s, _) => {
-                if let Str::Encrypted(bytes) = s {
-                    *s = Str::Bytes(std::mem::take(bytes));
+/// `handle` with each string in it taken as plain, not ciphertext.
+fn plain_strings(handle: pdf_objects::Decrypt<'_>) {
+    let mut stack = vec![handle];
+    while let Some(mut handle) = stack.pop() {
+        if handle.mark_string_plain() {
+            continue;
+        }
+        match handle.object().value() {
+            Value::Array(_) => {
+                if let Some(items) = handle.into_array() {
+                    stack.extend(items);
                 }
             }
-            Value::Array(a) => stack.extend(a.iter_mut()),
-            Value::Dict(d) => stack.extend(d.entries_mut().map(Entry::value_mut)),
-            Value::Stream(s) => stack.extend(s.dict.entries_mut().map(Entry::value_mut)),
+            Value::Dict(_) | Value::Stream(_) => {
+                if let Some(entries) = handle.into_dict_entries() {
+                    stack.extend(entries.map(|(_, value)| value));
+                }
+            }
             _ => {}
         }
     }
@@ -5928,37 +5955,48 @@ fn ciphertexts(value: &Value) -> usize {
     }
 }
 
-/// `object`'s ciphertext strings, each replaced by the string where it is in
+/// `handle`'s ciphertext strings, each replaced by the string where it is in
 /// `plain`, the same object as the decoder read it; how many it couldn't
 /// place, which stay ciphertext. Of a key written twice, only the last
 /// entry has a place in `plain`, as a reader keeps only that.
-fn decrypted(object: &mut Object, plain: &Object) -> usize {
+fn decrypted(mut handle: pdf_objects::Decrypt<'_>, plain: &Object) -> usize {
     // Two dictionaries' entries, or two streams' dictionaries'.
-    let entries = |d: &mut Dict, p: &Dict| -> usize {
+    let entries = |handle: pdf_objects::Decrypt<'_>, p: &Dict| -> usize {
         let mut placed = HashSet::new();
-        let mut entries: Vec<&mut Entry> = d.entries_mut().collect();
-        entries.reverse();
-        (entries.into_iter())
-            .map(|entry| match p.get(entry.key()) {
-                Some(p) if placed.insert(entry.key_name().clone()) => {
-                    decrypted(entry.value_mut(), p)
-                }
-                _ => ciphertexts(entry.value().value()),
+        let Some(iter) = handle.into_dict_entries() else {
+            return 0;
+        };
+        iter.rev()
+            .map(|(key, value)| match p.get(key.as_bytes()) {
+                Some(p) if placed.insert(key.clone()) => decrypted(value, p),
+                _ => ciphertexts(value.object().value()),
             })
             .sum()
     };
-    match (object.as_written_mut(), plain.value()) {
-        (Value::String(s @ Str::Encrypted(_), _), Value::String(p @ Str::Bytes(_), _)) => {
-            *s = p.clone();
-            0
-        }
-        (Value::Array(a), Value::Array(p)) if a.len() == p.len() => {
-            a.iter_mut().zip(p).map(|(a, p)| decrypted(a, p)).sum()
-        }
-        (Value::Dict(d), Value::Dict(p)) => entries(d, p),
-        (Value::Stream(d), Value::Stream(p)) => entries(&mut d.dict, &p.dict),
-        (value, _) => ciphertexts(value),
+    if let (Value::String(Str::Encrypted(_), _), Value::String(Str::Bytes(p), _)) =
+        (handle.object().value(), plain.value())
+    {
+        handle.decrypt_string(p.clone());
+        return 0;
     }
+    if let (Value::Array(a), Value::Array(p)) = (handle.object().value(), plain.value())
+        && a.len() == p.len()
+    {
+        return handle
+            .into_array()
+            .into_iter()
+            .flatten()
+            .zip(p)
+            .map(|(a, p)| decrypted(a, p))
+            .sum();
+    }
+    if let (Value::Dict(_), Value::Dict(p)) = (handle.object().value(), plain.value()) {
+        return entries(handle, p);
+    }
+    if let (Value::Stream(_), Value::Stream(p)) = (handle.object().value(), plain.value()) {
+        return entries(handle, &p.dict);
+    }
+    ciphertexts(handle.object().value())
 }
 
 /// Whether the cross-reference table's row at `row` is written as ISO
@@ -6285,7 +6323,7 @@ pub(crate) mod tests {
     /// its object doesn't know its file is encrypted.
     fn plain_bytes(o: &Object) -> Object {
         let mut o = plain(o);
-        plain_strings(&mut o);
+        o.mark_strings_plain();
         o
     }
 
@@ -6592,7 +6630,7 @@ pub(crate) mod tests {
         assert!(
             doc.faults()
                 .iter()
-                .all(|w| w.0.object.is_some() && w.0.at.is_some())
+                .all(|w| w.0.object.is_some() && w.0.at().is_some())
         );
     }
 
@@ -6897,7 +6935,7 @@ pub(crate) mod tests {
         assert_eq!(doc.faults().len(), 1, "{:?}", doc.faults());
         let warning = &doc.faults()[0];
         assert!(warning.1.to_string().contains("object 2"), "{warning:?}");
-        let at = warning.0.at.unwrap();
+        let at = warning.0.at().unwrap();
         let written = &file[at.range()];
         assert_eq!(at.start(), row, "the row");
         assert!(
@@ -6910,7 +6948,7 @@ pub(crate) mod tests {
     /// The faults reading `file` gives, each in its words, and where each is.
     fn warned(file: &[u8]) -> Vec<(String, Option<ObjectId>, Option<std::ops::Range<usize>>)> {
         (document(file, &Options::DEFAULT).faults().iter())
-            .map(|w| (w.1.to_string(), w.0.object, w.0.at.map(|at| at.range())))
+            .map(|w| (w.1.to_string(), w.0.object, w.0.at().map(|at| at.range())))
             .collect()
     }
 
@@ -7171,12 +7209,13 @@ pub(crate) mod tests {
             "{:?}",
             doc.faults()
         );
-        // Given what it lacks, it's still placed where the last trailer
-        // was written, and so is the fault.
-        let at = doc.trailer.object.at().expect("placed");
-        assert_eq!(&file[at.range()], b"<< /Size 6 >>");
+        // Given what it lacks, the merged trailer object no longer matches the
+        // bytes written for the last trailer so its span is cleared, while the
+        // fault stays placed where the last trailer was written.
+        assert_eq!(doc.trailer.object.at(), None);
         let warning = doc.faults().iter().find(|w| w.1.to_string() == message);
-        assert_eq!(warning.map(|w| w.0.at), Some(Some(at)));
+        let at = warning.and_then(|w| w.0.at()).expect("fault placed");
+        assert_eq!(&file[at.range()], b"<< /Size 6 >>");
     }
 
     #[test]
@@ -7719,7 +7758,7 @@ pub(crate) mod tests {
                 panic!("{filter}: {:?}", doc.faults());
             };
             assert_eq!(warning.0.object, Some(ObjectId::new(4, 0)), "{filter}");
-            let at = warning.0.at.unwrap();
+            let at = warning.0.at().unwrap();
             (warning.1.to_string(), file[at.range()].to_vec())
         };
         // A fault with a place in the data as written: its byte.

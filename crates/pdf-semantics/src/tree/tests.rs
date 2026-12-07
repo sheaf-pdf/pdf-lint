@@ -896,9 +896,9 @@ fn a_fault_says_where_it_is() {
     assert_eq!(no_limits.0.object, Some(ObjectId::new(2, 0)));
     assert_eq!(key.1, Fault::TreeKeyKind);
     assert_eq!(key.0.object, Some(ObjectId::new(2, 0)));
-    let key_at = key.0.at.unwrap();
+    let key_at = key.0.at().unwrap();
     assert_eq!(&text[key_at.range()], "1");
-    let node_at = no_limits.0.at.unwrap();
+    let node_at = no_limits.0.at().unwrap();
     assert_eq!((node_at.start(), node_at.end()), (0, text.len()));
 
     // An array by reference is in its own object; a node written in place
