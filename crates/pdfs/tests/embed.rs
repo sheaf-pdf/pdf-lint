@@ -466,12 +466,13 @@ fn an_appearances_fallback_glyphs_are_recorded_in_the_documents_font() {
         Fallback, FieldFont, TextField, WidgetLook, text, text_with_fallback,
     };
     use pdfs::gfx::WithFallback;
+    use pdfs::pdf_objects::limits::Budget;
 
     let latin = || pdf_fixtures::font::latin(1000).build();
     let limits = pdfs::forms::Limits::DEFAULT;
     let field = TextField::new("\u{141}ukasz Nguy\u{1EC5}n");
     let look = WidgetLook::new(200.0, 20.0);
-    let da = DefaultAppearance::parse(b"/Helv 12 Tf 0 g", &limits.annots.content).unwrap();
+    let da = DefaultAppearance::parse(b"/Helv 12 Tf 0 g", &mut Budget::default()).unwrap();
     let helvetica = FieldFont::standard(Std14::Helvetica);
     let res = || helvetica.res().unwrap();
 

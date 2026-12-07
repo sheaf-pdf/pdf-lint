@@ -44,10 +44,10 @@ pub enum Error {
     /// The page tree didn't read (pdf-semantics').
     #[error("{0}")]
     Pages(pages::Error),
-    /// A page's streams weren't joined (pdf-content-streams'): past
-    /// [`Limits::content`](crate::Limits::content)'s cap on what they come
-    /// to, or a stream that doesn't read, its [`Why`](pdf_objects::Why)
-    /// kept.
+    /// A page's streams weren't joined (pdf-content-streams'): past the
+    /// file's bounds' `stream_bytes` ([`Options::bounds`](crate::Options::bounds))
+    /// on what they come to, or a stream that doesn't read, its
+    /// [`Why`](pdf_objects::Why) kept.
     #[error("{0}")]
     Content(Pushed<Unreadable>),
     /// A page's content stream or Form XObject failed graphics interpretation

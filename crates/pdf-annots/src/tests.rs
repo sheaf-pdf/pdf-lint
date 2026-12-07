@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use pdf_content_streams::Color;
 use pdf_gfx::{Matrix, Point, Rect};
+use pdf_objects::limits::Budget;
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{Dict, Form, Object, ObjectId, Str, Stream, Value, Why, dict};
 use pdf_semantics::pages;
@@ -467,7 +468,7 @@ fn subtypes_borders_da_and_encrypted_string_locked_error() {
     assert_eq!(da.font_name.as_deref(), Some(&b"Helv"[..]));
     assert_eq!(da.font_size, Some(14.0));
     assert_eq!(da.color, Some(Color::Rgb([0.25, 0.5, 0.75])));
-    let reparsed = DefaultAppearance::parse(&da.to_bytes(), &Limits::DEFAULT.content).unwrap();
+    let reparsed = DefaultAppearance::parse(&da.to_bytes(), &mut Budget::default()).unwrap();
     assert_eq!(reparsed, *da);
     assert_eq!(ft_view.quadding, Quadding::Right);
     assert_eq!(ft_view.intent, FreeTextIntent::Callout);
@@ -553,7 +554,7 @@ fn appearances_are_read_alone_past_a_cap_on_the_rest() {
 
     // A chain of actions one past the cap, each the next's `/Next`.
     let mut next = None;
-    for _ in 0..=limits.semantics.action_chain {
+    for _ in 0..=pdf_semantics::ACTION_CHAIN {
         let mut action = dict! { "S" => Object::name("Named"), "N" => Object::name("NextPage") };
         if let Some(next) = next {
             action.set("Next", next);
@@ -693,14 +694,7 @@ fn dest_iso_vs_pdfium_action_cycle_and_reply_threads() {
         },
     };
 
-    let table = pages::pages(
-        &store.objects,
-        &catalog,
-        Rules::Pdfium,
-        &pdf_semantics::Limits::DEFAULT,
-        &mut (),
-    )
-    .unwrap();
+    let table = pages::pages(&store.objects, &catalog, Rules::Pdfium, &mut ()).unwrap();
 
     // Cross-boundary `/Name` in `/Names/Dests`: rejected under `Rules::Iso`, accepted under `Rules::Pdfium` with fault.
     let cross_dest = Dest::Named {
@@ -714,7 +708,7 @@ fn dest_iso_vs_pdfium_action_cycle_and_reply_threads() {
             &table,
             &cross_dest,
             Rules::Iso,
-            &pdf_semantics::Limits::DEFAULT,
+            &mut Budget::default(),
             &mut ()
         )
         .unwrap(),
@@ -727,7 +721,7 @@ fn dest_iso_vs_pdfium_action_cycle_and_reply_threads() {
         &table,
         &cross_dest,
         Rules::Pdfium,
-        &pdf_semantics::Limits::DEFAULT,
+        &mut Budget::default(),
         &mut dfaults,
     )
     .unwrap()
@@ -2656,7 +2650,7 @@ fn a_built_redaction_is_written_with_its_overlay_and_reads_back() {
         built.dict.get(b"DA").and_then(Object::as_bytes),
         Some(&b"/Helv 0 Tf 1 g"[..])
     );
-    let read = DefaultAppearance::parse(b"/Helv 0 Tf 1 g", &Limits::DEFAULT.content).unwrap();
+    let read = DefaultAppearance::parse(b"/Helv 0 Tf 1 g", &mut Budget::default()).unwrap();
     assert_eq!(
         synth_redact(MARK_RECT, &no_da.with_default_appearance(&read)),
         synth_redact(MARK_RECT, &no_da)
@@ -3224,12 +3218,12 @@ fn free_text_is_sized_to_its_box_only_for_a_size_of_zero() {
 fn a_default_appearances_other_operators_are_not_applied_to_the_text() {
     let rect = Rect::new(0.0, 0.0, 200.0, 60.0);
     let style = PaintStyle::new(None, None);
-    let plain = DefaultAppearance::parse(b"/Helv 10 Tf 0 g", &Limits::DEFAULT.content).unwrap();
+    let plain = DefaultAppearance::parse(b"/Helv 10 Tf 0 g", &mut Budget::default()).unwrap();
     // Invisible text (3 Tr) and the rest: read, kept, and the text still
     // filled where it was.
     let all = DefaultAppearance::parse(
         b"/Helv 10 Tf 0 g 3 Tr 2 Tc 3 Tw 50 Tz 40 TL 5 Ts",
-        &Limits::DEFAULT.content,
+        &mut Budget::default(),
     )
     .unwrap();
     assert_eq!(

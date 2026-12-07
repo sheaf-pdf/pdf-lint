@@ -13,7 +13,6 @@ use pdf_raster::pdf_gfx::{Canvas, Matrix, PageGeom, Rect, Rotation};
 use pdf_raster::pdf_images::{JpegColorSpace, encode_jpeg};
 use pdf_raster::pdf_objects::pdf_tokenizer::Rules;
 use pdf_raster::pdf_objects::{Object, Resolve, Stream, Value, dict};
-use pdf_raster::pdf_semantics::Limits as SemLimits;
 use pdf_raster::pdf_semantics::pages::pages;
 use pdf_raster::{
     AntiAlias, Draw, PixelFormat, Pixmap, RenderCache, RenderOpts, Viewport, render_page_with,
@@ -96,7 +95,7 @@ fn render_pdf_bytes_with_faults(
         .unwrap()
         .as_dict()
         .unwrap();
-    let tbl = pages(&reading, catalog, opts.rules, &SemLimits::DEFAULT, &mut ()).unwrap();
+    let tbl = pages(&reading, catalog, opts.rules, &mut ()).unwrap();
     let page = tbl.get(0).expect("page 0");
     let cache = RenderCache::new();
     let mut raw_faults = Vec::new();

@@ -34,10 +34,13 @@
 //!   and read or write `/ViewerPreferences` and catalog display properties.
 //!
 //! Spec departures are reported as [`Fault`]s to a [`Sink`](pdf_objects::fault::Sink) (skipped
-//! when `()` is passed). All walks enforce [`Limits`] without panicking: reader caps and locked
-//! files return `Err(Unreadable)` so failed reads never masquerade as empty trees, while corrupt
-//! objects emit [`Fault::Damaged`] and allow traversal to continue. `pdf-objects` is re-exported
-//! at [`pdf_objects`].
+//! when `()` is passed). All walks stop at the crate's constants ([`TREE_DEPTH`], [`PAGE_DEPTH`],
+//! [`PAGES`] and the rest), and those that read what a file can make as large as it likes spend
+//! the call's [`Budget`](pdf_objects::limits::Budget): a unit of work for each name or number
+//! tree node and each outline item, and an XMP packet's bytes at most its `stream_bytes`. None
+//! panics: reader caps and locked files return `Err(Unreadable)` so failed reads never masquerade
+//! as empty trees, while corrupt objects emit [`Fault::Damaged`] and allow traversal to continue.
+//! `pdf-objects` is re-exported at [`pdf_objects`].
 //!
 //! # Cargo Features
 //!
@@ -57,7 +60,8 @@
 //! use pdf_semantics::pages::{self, Origin, PdfBox};
 //! use pdf_semantics::pdf_objects::pdf_tokenizer::Rules;
 //! use pdf_semantics::pdf_objects::{Object, ObjectId, dict};
-//! use pdf_semantics::{Limits, xmp};
+//! use pdf_semantics::pdf_objects::limits::Budget;
+//! use pdf_semantics::xmp;
 //!
 //! // Three pages, objects 1 to 3, under a tree whose nodes are numbered from 10.
 //! let numbered = [ObjectId::new(1, 0), ObjectId::new(2, 0), ObjectId::new(3, 0)];
@@ -66,7 +70,7 @@
 //!     next += 1;
 //!     ObjectId::new(next - 1, 0)
 //! };
-//! let written = pages::write(&numbered, 2, &Limits::DEFAULT, ids).unwrap();
+//! let written = pages::write(&numbered, 2, ids).unwrap();
 //!
 //! // The nodes, a box on the root for every page, and each page under its node.
 //! let media = vec![Object::from(0), Object::from(0), Object::from(612), Object::from(792)];
@@ -84,7 +88,7 @@
 //! // Read back by ISO's rules with nothing told, the last page's box its root's.
 //! let catalog = dict! { "Pages" => written.root };
 //! let mut faults = Vec::new();
-//! let table = pages::pages(&objects, &catalog, Rules::Iso, &Limits::DEFAULT, &mut faults).unwrap();
+//! let table = pages::pages(&objects, &catalog, Rules::Iso, &mut faults).unwrap();
 //! assert!(faults.is_empty());
 //! let last = table.get(2).unwrap();
 //! assert_eq!(last.id, Some(ObjectId::new(3, 0)));
@@ -97,7 +101,7 @@
 //! claims.pdfa_part = Some("2".into());
 //! claims.pdfa_conformance = Some("B".into());
 //! let packet = xmp::write(&claims).unwrap();
-//! let read = xmp::read(packet.as_bytes(), None, &Limits::DEFAULT, &mut ()).unwrap();
+//! let read = xmp::read(packet.as_bytes(), None, &Budget::default(), &mut ()).unwrap();
 //! assert_eq!(read.conformance().unwrap().pdfa.unwrap().to_string(), "PDF/A-2b");
 //!
 //! // A date: the apostrophe PDF 1.7 wrote last is read past, and not written.
@@ -109,8 +113,11 @@
 pub use pdf_objects;
 
 pub use fault::Fault;
-pub use limits::Limits;
+pub use limits::{
+    ACTION_CHAIN, OC_DEPTH, OUTLINE_DEPTH, PAGE_DEPTH, PAGES, TREE_DEPTH, XMP_BINDINGS, XMP_DEPTH,
+};
 
+use pdf_objects::limits::HOPS;
 use pdf_objects::{Dict, Object, ObjectId, Resolve, Unreadable, Value, Why};
 
 pub mod action;
@@ -123,6 +130,8 @@ pub mod files;
 pub mod fuzz;
 pub mod info;
 pub mod labels;
+#[cfg(any(test, fuzzing))]
+mod lim;
 mod limits;
 pub mod ocg;
 pub mod outlines;
@@ -131,9 +140,6 @@ mod phases;
 pub mod tree;
 pub mod viewer;
 pub mod xmp;
-
-/// How many references a value may go through to its object.
-const HOPS: usize = 32;
 
 /// Reborrows a [`Resolve`] value by shared reference (`Resolve` cannot have a
 /// blanket `&R` impl because closure resolvers implement `Resolve` directly).
@@ -155,8 +161,10 @@ impl<'o, R: Resolve<'o>> Resolve<'o> for ByRef<'_, R> {
 /// # Errors
 ///
 /// The resolver's [`Unreadable`] for an object that doesn't read, and one of
-/// [`Why::Capped`] for a chain of 32 references or more, which a loop of them
-/// is.
+/// [`Why::Capped`] for a chain of [`HOPS`], 32,
+/// references or more, which a loop of them is: a value goes through 31 at
+/// most to its object, as the chain's last is followed only to see where it
+/// leads.
 pub fn follow<'o, R: Resolve<'o>>(
     objects: R,
     value: &'o Object,
@@ -204,7 +212,7 @@ fn too_long(last: ObjectId) -> Unreadable {
 /// use pdf_semantics::pages::pages;
 /// use pdf_semantics::pdf_objects::ObjectId;
 /// use pdf_semantics::pdf_objects::pdf_tokenizer::Rules;
-/// use pdf_semantics::{Limits, catalog, xmp};
+/// use pdf_semantics::{catalog, xmp};
 /// use pdf_structure::read::{Options, Reading};
 ///
 /// let file = b"%PDF-1.7\n\
@@ -214,14 +222,14 @@ fn too_long(last: ObjectId) -> Unreadable {
 ///     trailer\n<< /Root 1 0 R >>\n";
 /// let reading = Reading::open(&file[..], &Options::DEFAULT).unwrap();
 /// let root = catalog(&reading, reading.trailer().dict()).unwrap().unwrap();
-/// let table = pages(&reading, root, Rules::Iso, &Limits::DEFAULT, &mut ()).unwrap();
+/// let table = pages(&reading, root, Rules::Iso, &mut ()).unwrap();
 /// assert_eq!(table.get(0).unwrap().id, Some(ObjectId::new(3, 0)));
 /// assert_eq!(xmp::metadata_stream(&reading, root), Ok(None));
 ///
 /// // The file read whole, as a document, walks the same.
 /// let document = reading.to_document().unwrap();
 /// let root = catalog(&document, document.trailer().dict()).unwrap().unwrap();
-/// let table = pages(&document, root, Rules::Iso, &Limits::DEFAULT, &mut ()).unwrap();
+/// let table = pages(&document, root, Rules::Iso, &mut ()).unwrap();
 /// assert_eq!(table.get(0).unwrap().id, Some(ObjectId::new(3, 0)));
 /// ```
 ///

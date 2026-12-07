@@ -35,6 +35,7 @@ mod tests {
     use std::sync::{Mutex, Once};
     use std::thread::{self, ThreadId};
 
+    use pdf_objects::limits::Budget;
     use pdf_objects::pdf_tokenizer::Rules;
     use pdf_objects::{Object, ObjectId, Unreadable, Why, WithStreams, dict, resolve_fn};
     use tracing::field::{Field, Visit};
@@ -44,7 +45,7 @@ mod tests {
     use crate::date::Date;
     use crate::pages::{self, FANOUT};
     use crate::xmp::{self, Claims};
-    use crate::{Limits, catalog, follow, tree};
+    use crate::{catalog, follow, tree};
 
     /// A span as it was made: its name, its level, and each field's name
     /// and whether its value was a number.
@@ -186,10 +187,9 @@ mod tests {
     fn a_page_tree_walked_or_counted_is_a_span() {
         let objects = tree();
         let catalog = dict! { "Pages" => Object::reference(2) };
-        let limits = Limits::DEFAULT;
         for rules in [Rules::Iso, Rules::Pdfium] {
             let made = spans(|| {
-                let table = pages::pages(&objects, &catalog, rules, &limits, &mut ()).unwrap();
+                let table = pages::pages(&objects, &catalog, rules, &mut ()).unwrap();
                 assert_eq!(table.len(), 2);
                 let parents = table.iter().map(|page| page.parents().count());
                 assert_eq!(parents.sum::<usize>(), 2);
@@ -198,7 +198,7 @@ mod tests {
             assert_eq!(fields(&made[0]), ["pdfium"]);
         }
         let made = spans(|| {
-            assert_eq!(pages::counted(&objects, &catalog, &limits), Ok(2));
+            assert_eq!(pages::counted(&objects, &catalog), Ok(2));
         });
         assert_eq!(named(&made), [("counted", Level::DEBUG)]);
         assert_eq!(fields(&made[0]), Vec::<&str>::new());
@@ -214,7 +214,7 @@ mod tests {
                 next += 1;
                 ObjectId::new(next - 1, 0)
             };
-            pages::write(&numbered, FANOUT, &Limits::DEFAULT, ids).unwrap();
+            pages::write(&numbered, FANOUT, ids).unwrap();
         });
         assert_eq!(named(&made), [("write", Level::DEBUG)]);
         assert_eq!(fields(&made[0]), ["pages"]);
@@ -226,9 +226,8 @@ mod tests {
     #[test]
     fn a_packet_read_is_a_span() {
         let packet = br#"<x:xmpmeta xmlns:x="adobe:ns:meta/" xmlns:a="http://www.aiim.org/pdfa/ns/id/" a:part="4"/>"#;
-        let limits = Limits::DEFAULT;
         let made = spans(|| {
-            let claims = xmp::read(packet, None, &limits, &mut ()).unwrap();
+            let claims = xmp::read(packet, None, &Budget::default(), &mut ()).unwrap();
             assert_eq!(claims.pdfa_part.as_deref(), Some("4"));
         });
         assert_eq!(named(&made), [("read", Level::DEBUG)]);
@@ -244,7 +243,7 @@ mod tests {
         });
         let catalog = dict! { "Metadata" => Object::reference(5) };
         let made = spans(|| {
-            let claims = xmp::read_from(file, &catalog, &limits, &mut ()).unwrap();
+            let claims = xmp::read_from(file, &catalog, &mut Budget::default(), &mut ()).unwrap();
             assert_eq!(claims.unwrap().pdfa_part.as_deref(), Some("4"));
         });
         let both = [("read_from", Level::DEBUG), ("read", Level::DEBUG)];
@@ -271,10 +270,15 @@ mod tests {
         let made = spans(|| {
             let root = Object::from(tree::write_names([(b"a".to_vec(), Object::from(1))]).unwrap());
             let nothing = resolve_fn(|_: ObjectId| None);
-            let limits = Limits::DEFAULT;
-            assert_eq!(tree::names(nothing, &root, &limits, ()).count(), 1);
+            assert_eq!(
+                tree::names(nothing, &root, Budget::default(), ()).count(),
+                1
+            );
             let root = Object::from(tree::write_numbers([(1, Object::from(1))]).unwrap());
-            assert_eq!(tree::numbers(nothing, &root, &limits, ()).count(), 1);
+            assert_eq!(
+                tree::numbers(nothing, &root, Budget::default(), ()).count(),
+                1
+            );
             assert_eq!(Date::read("D:2026").unwrap().write(), "D:2026");
             let one = Object::reference(1);
             assert_eq!(follow(nothing, &one), Ok(None));

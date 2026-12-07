@@ -1,6 +1,8 @@
 //! The caps a font is read under, and the strings content shows: one value for all
 //! of them.
 
+use pdf_objects::limits::Bounds;
+
 /// The caps on reading a font, and on the strings content shows ([`shown`]): past
 /// one, what's being read isn't read. A caller sets them on a copy of
 /// [`Limits::DEFAULT`] (`limits.glyph_fuel = 1 << 10`, say), as more may come.
@@ -15,19 +17,13 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Limits {
-    /// The caps a CMap and a CharProc are lexed under, as content, and the content
-    /// [`shown`](fn@crate::shown) reads. A font's content is read under eight of them:
-    /// `operands` and `depth` for its operations, `values` and `depth` for each operand
-    /// read as an object, and `inline_image`, `image_ends`, `coded_ends`,
-    /// `space_values` and `color` for an inline image a CharProc holds. Past one, a
-    /// CMap or a CharProc is read as far as it lexes, and an operand past `values` is
-    /// none. `shown` lexes a page's content and its forms' under the same eight, a
-    /// form's own color spaces counted under `color`, and reads them as far as they
-    /// lex. The other four, `content`, `marked`, `splice_reads` and `hops`, bound what
-    /// neither asks (a page's streams joined, which its caller joins, marked content
-    /// kept, edits, the writer), and aren't read: a form's content is bounded by the
-    /// budget `shown` is given.
-    pub content: pdf_content_streams::Limits,
+    /// The bounds a CMap and a CharProc are lexed under, as content, and the content
+    /// [`shown`](fn@crate::shown) reads: each lexing is given a budget of its own from
+    /// them, as is each form's color spaces read, and the rest is pdf-content-streams'
+    /// constants. Past one, a CMap or a CharProc is read as far as it lexes, and an
+    /// operand past them is none. A form's content is bounded by the budget `shown` is
+    /// given. [`Bounds::DEFAULT`] by default.
+    pub bounds: Bounds,
     /// How long a CMap's chain by `/UseCMap` may be, past which what's read of it
     /// is guessed, and told as [`Fault::TooManyCMaps`](crate::Fault::TooManyCMaps).
     /// 512 by default.
@@ -81,7 +77,7 @@ pub struct Limits {
 impl Limits {
     /// The caps a font is read under unless it's given others.
     pub const DEFAULT: Limits = Limits {
-        content: pdf_content_streams::Limits::DEFAULT,
+        bounds: Bounds::DEFAULT,
         cmaps: 512,
         type1_work: 64,
         font_fuel: 1 << 24,

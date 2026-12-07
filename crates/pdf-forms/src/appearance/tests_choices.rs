@@ -7,6 +7,7 @@ use pdf_content_streams::Color;
 use pdf_fonts::Std14;
 use pdf_gfx::{BoxBorder, BoxBorderStyle, DefaultAppearance, UnencodableChar};
 use pdf_objects::fault::Place;
+use pdf_objects::limits::Budget;
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{Dict, Object, ObjectId, Resolve, Streams, Unreadable, Why, WithStreams, dict};
 
@@ -30,7 +31,7 @@ fn reading(objects: &Objects) -> impl Resolve<'_> + Streams + Copy + '_ {
 }
 
 fn da(text: &str) -> DefaultAppearance {
-    DefaultAppearance::parse(text.as_bytes(), &Limits::DEFAULT.annots.content).unwrap()
+    DefaultAppearance::parse(text.as_bytes(), &mut Budget::default()).unwrap()
 }
 
 fn helvetica() -> FieldFont {

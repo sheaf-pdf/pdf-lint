@@ -10,7 +10,6 @@ use pdf_raster::pdf_fonts::Std14;
 use pdf_raster::pdf_gfx::{Canvas, PageGeom, Rect, Rotation};
 use pdf_raster::pdf_objects::pdf_tokenizer::Rules;
 use pdf_raster::pdf_objects::{Object, ObjectId, Resolve, Stream, Value, dict};
-use pdf_raster::pdf_semantics::Limits as SemLimits;
 use pdf_raster::pdf_semantics::pages::pages;
 use pdf_raster::{
     AntiAlias, Appearances, Draw, Error, LimitKind, PixelFormat, Pixmap, RenderCache, RenderMedium,
@@ -53,7 +52,7 @@ fn render_pdf_bytes(
         .unwrap()
         .as_dict()
         .unwrap();
-    let tbl = pages(&reading, catalog, opts.rules, &SemLimits::DEFAULT, &mut ()).unwrap();
+    let tbl = pages(&reading, catalog, opts.rules, &mut ()).unwrap();
     let page = tbl.get(0).expect("page 0");
     let cache = RenderCache::new();
     let mut raw_faults = Vec::new();
@@ -366,7 +365,7 @@ fn caller_font_fallback_and_builtin_glyphs_render_unembedded_text() {
         .unwrap()
         .as_dict()
         .unwrap();
-    let tbl = pages(&reading, cat, Rules::Pdfium, &SemLimits::DEFAULT, &mut ()).unwrap();
+    let tbl = pages(&reading, cat, Rules::Pdfium, &mut ()).unwrap();
     let page = tbl.get(0).unwrap();
     let opts = RenderOpts::with_viewport(Viewport::Page {
         width: 100,
@@ -961,14 +960,7 @@ fn nested_pattern_and_type3_cycles_and_exponential_dags_are_bounded_and_cached()
             .as_reference()
             .unwrap();
         let catalog = (&reading).resolve(catalog_id).unwrap().as_dict().unwrap();
-        let tbl = pages(
-            &reading,
-            catalog,
-            Rules::Pdfium,
-            &SemLimits::DEFAULT,
-            &mut (),
-        )
-        .unwrap();
+        let tbl = pages(&reading, catalog, Rules::Pdfium, &mut ()).unwrap();
         let page = tbl.get(0).unwrap();
 
         let mut opts = RenderOpts::with_viewport(Viewport::Page {
@@ -1816,14 +1808,7 @@ fn renderer_builder_cancellation_png_and_buffer_length_behave_deterministically(
         .unwrap()
         .as_dict()
         .unwrap();
-    let tbl = pages(
-        &reading,
-        catalog,
-        Rules::Pdfium,
-        &SemLimits::DEFAULT,
-        &mut (),
-    )
-    .unwrap();
+    let tbl = pages(&reading, catalog, Rules::Pdfium, &mut ()).unwrap();
     let page = tbl.get(0).unwrap();
     let cache = RenderCache::new();
 
@@ -2150,14 +2135,7 @@ fn approximated_summary_faults_font_query_dedup_and_scene_limits() {
         .unwrap()
         .as_dict()
         .unwrap();
-    let tbl = pages(
-        &reading,
-        catalog,
-        Rules::Pdfium,
-        &SemLimits::DEFAULT,
-        &mut (),
-    )
-    .unwrap();
+    let tbl = pages(&reading, catalog, Rules::Pdfium, &mut ()).unwrap();
     let cache = RenderCache::new();
     let _ = Renderer::new(&RenderOpts::page_width(64))
         .with_cache(&cache)
@@ -2250,14 +2228,7 @@ fn approximated_summary_faults_font_query_dedup_and_scene_limits() {
         .unwrap()
         .as_dict()
         .unwrap();
-    let tile_tbl = pages(
-        &tile_reading,
-        tile_cat,
-        Rules::Pdfium,
-        &SemLimits::DEFAULT,
-        &mut (),
-    )
-    .unwrap();
+    let tile_tbl = pages(&tile_reading, tile_cat, Rules::Pdfium, &mut ()).unwrap();
     let tile_page = tile_tbl.get(0).unwrap();
 
     let mut small_tile_opts = RenderOpts::page_width(64);

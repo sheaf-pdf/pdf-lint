@@ -24,12 +24,13 @@ use std::collections::BTreeMap;
 use std::hint::black_box;
 
 use criterion::{Criterion, Throughput};
+use pdf_semantics::Fault;
 use pdf_semantics::pages::{self, FANOUT, pages};
 use pdf_semantics::pdf_objects::fault::{Place, Sink};
+use pdf_semantics::pdf_objects::limits::Budget;
 use pdf_semantics::pdf_objects::pdf_tokenizer::Rules;
 use pdf_semantics::pdf_objects::{Object, ObjectId, dict};
 use pdf_semantics::xmp::{Claims, read, write};
-use pdf_semantics::{Fault, Limits};
 
 /// What reading a packet back tells, kept.
 #[derive(Default)]
@@ -76,7 +77,7 @@ fn xmp_write_group(c: &mut Criterion) {
     for (name, claims) in claims() {
         let packet = write(&claims).unwrap_or_else(|e| panic!("xmp-write/{name}: {e}"));
         let mut faults = Faults::default();
-        let read_back = read(packet.as_bytes(), None, &Limits::DEFAULT, &mut faults);
+        let read_back = read(packet.as_bytes(), None, &Budget::default(), &mut faults);
         let read_back = read_back.unwrap_or_else(|e| panic!("xmp-write/{name}: {e}"));
         assert_eq!(read_back, claims, "xmp-write/{name}: read back");
         assert!(faults.0.is_empty(), "xmp-write/{name}: no fault");
@@ -95,7 +96,7 @@ fn tree_over(count: u32) -> (Vec<ObjectId>, pages::Written) {
         next += 1;
         ObjectId::new(next - 1, 0)
     };
-    let written = pages::write(&pages, FANOUT, &Limits::DEFAULT, ids);
+    let written = pages::write(&pages, FANOUT, ids);
     (
         pages,
         written.unwrap_or_else(|e| panic!("pages-write/{count}: {e}")),
@@ -122,7 +123,7 @@ fn held_tree(name: &str, listed: &[ObjectId], written: &pages::Written) {
     let catalog = dict! { "Pages" => written.root };
     for rules in [Rules::Iso, Rules::Pdfium] {
         let mut faults = Faults::default();
-        let read = pages(&objects, &catalog, rules, &Limits::DEFAULT, &mut faults);
+        let read = pages(&objects, &catalog, rules, &mut faults);
         let read = read.unwrap_or_else(|e| panic!("pages-write/{name}: {rules:?}: {e}"));
         assert!(
             faults.0.is_empty(),
@@ -157,7 +158,7 @@ fn pages_write_group(c: &mut Criterion) {
                     next += 1;
                     ObjectId::new(next - 1, 0)
                 };
-                pages::write(black_box(&listed), FANOUT, &Limits::DEFAULT, ids)
+                pages::write(black_box(&listed), FANOUT, ids)
             })
         });
     }

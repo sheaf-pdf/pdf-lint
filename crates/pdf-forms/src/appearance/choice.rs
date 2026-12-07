@@ -155,7 +155,7 @@ const HIGHLIGHT: Color = Color::Rgb([0.0, 51.0 / 255.0, 113.0 / 255.0]);
 /// // A combo box 100 by 20, its border black, showing its selected label.
 /// let mut look = WidgetLook::new(100.0, 20.0);
 /// look.border_color = Some(Color::Gray(0.0));
-/// let da = DefaultAppearance::parse(b"/Helv 10 Tf 0 g", &Limits::DEFAULT.annots.content).unwrap();
+/// let da = DefaultAppearance::parse(b"/Helv 10 Tf 0 g", &mut Limits::DEFAULT.annots.bounds.budget()).unwrap();
 /// let font = FieldFont::standard(Std14::Helvetica);
 ///
 /// let combo = ComboBox::new("Label two");
@@ -333,7 +333,7 @@ fn drop_button(canvas: &mut Canvas, rect: Rect) {
 /// let mut list = ListBox::new(&labels);
 /// list.selected = &[1];
 /// let look = WidgetLook::new(80.0, 40.0);
-/// let da = DefaultAppearance::parse(b"/Helv 10 Tf 0 g", &Limits::DEFAULT.annots.content).unwrap();
+/// let da = DefaultAppearance::parse(b"/Helv 10 Tf 0 g", &mut Limits::DEFAULT.annots.bounds.budget()).unwrap();
 /// let font = FieldFont::standard(Std14::Helvetica);
 ///
 /// let made = list_box(&list, &look, &da, font.res().unwrap(), &font.layout(), &Limits::DEFAULT)

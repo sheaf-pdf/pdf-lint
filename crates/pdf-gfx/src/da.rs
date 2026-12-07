@@ -3,10 +3,9 @@
 
 use std::fmt;
 
-use pdf_content_streams::{
-    Color, Limits, Operation, Operator, ResCx, TextMode, operations, write_number,
-};
+use pdf_content_streams::{Color, Operation, Operator, ResCx, TextMode, operations, write_number};
 use pdf_objects::fault::{Place, Sink};
+use pdf_objects::limits::Budget;
 use pdf_objects::serialize;
 
 use crate::fault::Fault;
@@ -25,9 +24,10 @@ use crate::fault::Fault;
 ///
 /// ```
 /// use pdf_gfx::DefaultAppearance;
-/// use pdf_gfx::pdf_content_streams::{Color, Limits};
+/// use pdf_gfx::pdf_content_streams::Color;
+/// use pdf_gfx::pdf_objects::limits::Budget;
 ///
-/// let da = DefaultAppearance::parse(b"/Helv 0 Tf 0 0 1 rg 2 Tc", &Limits::DEFAULT).unwrap();
+/// let da = DefaultAppearance::parse(b"/Helv 0 Tf 0 0 1 rg 2 Tc", &mut Budget::default()).unwrap();
 /// assert_eq!(da.font_name.as_deref(), Some(&b"Helv"[..]));
 /// assert_eq!(da.font_size, Some(0.0));
 /// assert_eq!(da.size(), None); // `0 Tf`: auto-size
@@ -135,7 +135,8 @@ impl DefaultAppearance {
         }
     }
 
-    /// Parses a `/DA` content fragment under `limits`.
+    /// Parses a `/DA` content fragment, spending `budget` as content's lexer
+    /// does (an inline image's end found, marked content held).
     ///
     /// Reads `Tf`, the device color operators (nonstroking `g`, `rg`, `k`
     /// into [`color`](Self::color), stroking `G`, `RG`, `K` into
@@ -144,22 +145,23 @@ impl DefaultAppearance {
     /// An operator is ignored where an operand it needs is missing or not
     /// finite, and `Tr` where its operand is outside `0..=7`.
     ///
-    /// Returns `None` if lexing fails or a cap of `limits` is passed. A `/DA`
+    /// Returns `None` if lexing fails, a cap of the lexer's is passed, or
+    /// `budget` runs out. A `/DA`
     /// without `Tf` parses with `font_name` `None`, which callers may diagnose.
     /// [`parse_with`](Self::parse_with) reads the same and says what it
     /// passed over.
     #[must_use]
-    pub fn parse(da: &[u8], limits: &Limits) -> Option<Self> {
-        Self::parse_with(da, limits, &mut ())
+    pub fn parse(da: &[u8], budget: &mut Budget) -> Option<Self> {
+        Self::parse_with(da, budget, &mut ())
     }
 
-    /// Parses a `/DA` content fragment under `limits` as
+    /// Parses a `/DA` content fragment, spending `budget`, as
     /// [`parse`](Self::parse) does, the same value whatever `sink` is, and
     /// tells `sink` what departs from ISO 32000-2, §12.7.4.3, each at its
     /// byte offset into `da` where it has one:
     ///
     /// - [`Fault::DefaultAppearanceUnreadable`]: `da` failed to lex or passed
-    ///   a cap of `limits`, and `None` is returned;
+    ///   a cap of the lexer's or `budget`, and `None` is returned;
     /// - [`Fault::DefaultAppearanceOperand`]: an operator ignored, or a `Tf`
     ///   read in part (its name or its size), for an operand it needs that's
     ///   missing or not finite, or a font that isn't a name;
@@ -173,12 +175,13 @@ impl DefaultAppearance {
     /// nothing is gathered for it.
     ///
     /// ```
-    /// use pdf_gfx::pdf_content_streams::{Limits, Operator};
+    /// use pdf_gfx::pdf_content_streams::Operator;
+    /// use pdf_gfx::pdf_objects::limits::Budget;
     /// use pdf_gfx::{DefaultAppearance, Fault};
     ///
     /// let mut faults = Vec::new();
-    /// let da = DefaultAppearance::parse_with(b"Tc 9 Tr 0 g", &Limits::DEFAULT, &mut faults);
-    /// assert_eq!(da, DefaultAppearance::parse(b"Tc 9 Tr 0 g", &Limits::DEFAULT));
+    /// let da = DefaultAppearance::parse_with(b"Tc 9 Tr 0 g", &mut Budget::default(), &mut faults);
+    /// assert_eq!(da, DefaultAppearance::parse(b"Tc 9 Tr 0 g", &mut Budget::default()));
     /// let faults: Vec<Fault> = faults.into_iter().map(|(_, fault)| fault).collect();
     /// assert_eq!(
     ///     faults,
@@ -192,7 +195,7 @@ impl DefaultAppearance {
     #[must_use]
     pub fn parse_with<S: Sink<Fault> + ?Sized>(
         da: &[u8],
-        limits: &Limits,
+        budget: &mut Budget,
         sink: &mut S,
     ) -> Option<Self> {
         let mut tell = |fault: Fault| {
@@ -201,10 +204,15 @@ impl DefaultAppearance {
             }
         };
         let mut out = Self::default();
-        for step in operations(da, &ResCx::none(), limits) {
+        // The lexer holds the budget while it reads, and gives back what's
+        // left, however the reading ends.
+        let none = ResCx::none();
+        let mut steps = operations(da, &none, budget.take());
+        while let Some(step) = steps.next() {
             let step = match step {
                 Ok(step) => step,
                 Err(error) => {
+                    *budget = steps.into_budget();
                     tell(Fault::DefaultAppearanceUnreadable(error));
                     return None;
                 }
@@ -278,6 +286,7 @@ impl DefaultAppearance {
                 });
             }
         }
+        *budget = steps.into_budget();
         if out.font_name.is_none() {
             tell(Fault::DefaultAppearanceNoFont);
         }

@@ -9,9 +9,10 @@ use std::fmt;
 use std::ops::ControlFlow;
 use std::sync::Arc;
 
-use pdf_content_streams::{Concat, Join, Limits as ContentLimits, Operations, ResCx};
+use pdf_content_streams::{Concat, Join, Operations, ResCx};
 use pdf_fonts::{Font, Fonts, Shown};
 use pdf_objects::fault::Sink;
+use pdf_objects::limits::Bounds;
 use pdf_objects::object::Value;
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{Dict, Object, Resolve, Streams, Unreadable};
@@ -30,7 +31,7 @@ use crate::phases::phase;
 pub struct Content {
     concat: Concat<'static>,
     res: ResCx,
-    limits: ContentLimits,
+    bounds: Bounds,
 }
 
 impl Content {
@@ -55,11 +56,11 @@ impl Content {
         &self.res
     }
 
-    /// Its operations, in order, under the caps it was joined under
-    /// ([`Limits::content`](crate::Limits::content)), at offsets into the
-    /// joined bytes ([`Concat::operations`]).
+    /// Its operations, in order, given a fresh budget of the bounds it was
+    /// joined under, at offsets into the joined bytes
+    /// ([`Concat::operations`]).
     pub fn operations(&self) -> Operations<'_, '_> {
-        self.concat.operations(&self.res, &self.limits)
+        self.concat.operations(&self.res, self.bounds.budget())
     }
 
     /// The streams joined, taken.
@@ -80,11 +81,11 @@ impl fmt::Debug for Content {
 }
 
 /// `page`'s content, as `objects` give its streams' data: its `/Contents`,
-/// a stream or an array of them (ISO 32000-2, 7.7.3.3), joined under
-/// `limits` as PDFium joins them (pdf-content-streams'
+/// a stream or an array of them (ISO 32000-2, 7.7.3.3), joined within
+/// `bounds`' `stream_bytes` as PDFium joins them (pdf-content-streams'
 /// [`Join::push_contents`]), and the color spaces its resources name, its
-/// own `/Resources` or what it inherits, counted under `limits.color`
-/// ([`ResCx::read`]). A place where the tree has no page, or a page with no
+/// own `/Resources` or what it inherits, sized within a fresh budget of
+/// `bounds` ([`ResCx::read`]). A place where the tree has no page, or a page with no
 /// `/Contents`, has none: no stream. A stream whose data doesn't decode for
 /// the file's own reason, damaged or through a filter the reader doesn't
 /// take, is joined as one of no data, its place kept, and said
@@ -97,7 +98,7 @@ impl fmt::Debug for Content {
 /// ```
 /// use std::collections::BTreeMap;
 ///
-/// use pdfs::pdf_content_streams::Limits;
+/// use pdfs::pdf_objects::limits::Bounds;
 /// use pdfs::pdf_objects::{Object, ObjectId, Unreadable, WithStreams, Why, dict};
 /// use pdfs::pdf_semantics::pages;
 /// use pdfs::pdf_tokenizer::Rules;
@@ -117,15 +118,14 @@ impl fmt::Debug for Content {
 ///     _ => Err(Unreadable::new(id, Why::Damaged, "no stream")),
 /// });
 /// let catalog = dict! { "Pages" => Object::reference(2) };
-/// let semantics = pdfs::pdf_semantics::Limits::DEFAULT;
-/// let table = pages::pages(file, &catalog, Rules::Pdfium, &semantics, &mut ()).unwrap();
-/// let content = pdfs::page::content(file, table.get(0).unwrap(), &Limits::DEFAULT).unwrap();
+/// let table = pages::pages(file, &catalog, Rules::Pdfium, &mut ()).unwrap();
+/// let content = pdfs::page::content(file, table.get(0).unwrap(), &Bounds::DEFAULT).unwrap();
 /// assert_eq!(content.bytes(), b"0 0 m 9 9 l S");
 /// ```
 ///
 /// # Errors
 ///
-/// [`Error::Content`] where its streams joined are past `limits.content`, or
+/// [`Error::Content`] where its streams joined are past `bounds`' `stream_bytes`, or
 /// a stream's data, or `/Contents` or an element of it, doesn't read for the
 /// reader's own reason, past a cap, behind a password or not given by the
 /// source ([`Why::Capped`](pdf_objects::Why::Capped),
@@ -134,16 +134,12 @@ impl fmt::Debug for Content {
 /// `Why` kept (pdf-content-streams' [`Pushed`](pdf_content_streams::Pushed));
 /// never for the file's own damage. [`Error::Unreadable`] where an object of
 /// its resources doesn't read for the reader's own reason.
-pub fn content<'o, O>(
-    objects: O,
-    page: &pages::Page<'o>,
-    limits: &ContentLimits,
-) -> Result<Content, Error>
+pub fn content<'o, O>(objects: O, page: &pages::Page<'o>, bounds: &Bounds) -> Result<Content, Error>
 where
     O: Resolve<'o> + Streams + Copy,
 {
     phase!(DEBUG, "content");
-    let mut join = Join::new(limits);
+    let mut join = Join::new(bounds);
     if let Some(contents) = page.dict.and_then(|dict| dict.get(b"Contents")) {
         join.push_contents(objects, contents)?;
     }
@@ -151,12 +147,12 @@ where
     let res = ResCx::read(
         objects,
         resources.map(|resources| resources.written),
-        limits,
+        &mut bounds.budget(),
     )?;
     Ok(Content {
         concat: join.finish(),
         res,
-        limits: *limits,
+        bounds: *bounds,
     })
 }
 
@@ -189,7 +185,7 @@ impl fmt::Debug for NamedFont {
 /// The fonts `page`'s resources name, its own `/Resources` or what it
 /// inherits, each by its name in their `/Font`, in the order it's written:
 /// each read through `fonts` ([`Fonts::get`]), once a file and kept, under
-/// `limits.fonts`, its `content` taken from `limits.content`, and charged to
+/// `limits.fonts`, its `bounds` the file's, and charged to
 /// `budget`, a font kept too. A font that isn't read says why, and the rest are
 /// read. The dictionaries are reached as PDFium reaches them, each its own or a
 /// stream's, through two references at most.
@@ -211,7 +207,7 @@ impl fmt::Debug for NamedFont {
 /// // Over the reading, as any caller with a reading of its own calls it.
 /// let (reading, limits) = (pdf.reading(), pdfs::Limits::DEFAULT);
 /// let catalog = pdf.catalog().unwrap();
-/// let table = pages::pages(reading, catalog, Rules::Pdfium, &limits.semantics, &mut ()).unwrap();
+/// let table = pages::pages(reading, catalog, Rules::Pdfium, &mut ()).unwrap();
 /// let fonts = Fonts::default();
 /// let mut budget = limits.font_budget;
 /// let named = pdfs::page::fonts(reading, &fonts, table.get(0).unwrap(), &limits, &mut budget).unwrap();
@@ -255,9 +251,9 @@ where
 /// The strings `page`'s content shows, in order, each in its font, the forms it
 /// draws followed, as PDFium reads them for its text, with no layout
 /// (pdf-fonts' [`shown`](fn@pdf_fonts::shown)): its content joined as
-/// [`content`](fn@content) joins it, under `limits.content`, handed to it with
+/// [`content`](fn@content) joins it, within the file's bounds, handed to it with
 /// the page's resources, its fonts read through `fonts` under `limits.fonts`,
-/// its `content` taken from `limits.content`, and what its fonts' streams and
+/// its `bounds` the file's, and what its fonts' streams and
 /// its forms' content decompress to charged to `budget`. What isn't read is in
 /// the answer ([`Shown::unread`]), never guessed: a stream of the page's or a
 /// form's whose data doesn't decode among it, which PDFium reads as written
@@ -281,7 +277,7 @@ where
 /// let reading = pdf.reading();
 /// let catalog = pdf.catalog().unwrap();
 /// let limits = pdfs::Limits::DEFAULT;
-/// let table = pages::pages(reading, catalog, Rules::Pdfium, &limits.semantics, &mut ()).unwrap();
+/// let table = pages::pages(reading, catalog, Rules::Pdfium, &mut ()).unwrap();
 /// let fonts = Fonts::default();
 /// let mut budget = limits.font_budget;
 /// let shown = pdfs::page::text(reading, &fonts, table.get(0).unwrap(), &limits, &mut budget).unwrap();
@@ -307,7 +303,7 @@ where
     O: Resolve<'o> + Streams + Copy,
 {
     phase!(DEBUG, "text");
-    let content = content(objects, page, &limits.content)?;
+    let content = content(objects, page, limits.bounds())?;
     let resources = page.attribute(Inheritable::Resources);
     Ok(pdf_fonts::shown(
         objects,
@@ -417,13 +413,13 @@ pub fn plan_flatten<'o, O: Resolve<'o> + Copy>(
 }
 
 /// Interprets `page`'s content stream and drawn Form XObjects (`Do`) under
-/// `limits.gfx` (with `content` and `fonts` synced from `limits`), streaming
+/// `limits.gfx` (with `bounds` the file's and `fonts` synced from `limits`), streaming
 /// typed [`pdf_gfx::Event`]s to `visit` without collecting non-fatal faults.
 ///
 /// # Errors
 ///
 /// [`Error::Content`] if `page`'s `/Contents` fails to join under
-/// `limits.content`, or [`Error::Gfx`] if interpretation hits a cap, overflows
+/// the file's bounds' `stream_bytes`, or [`Error::Gfx`] if interpretation hits a cap, overflows
 /// `f32`, fails to lex, or encounters an unreadable indirect object/stream.
 pub fn interpret<'o, O>(
     objects: O,
@@ -459,7 +455,7 @@ where
     K: Sink<pdf_gfx::Fault> + ?Sized,
 {
     phase!(DEBUG, "interpret");
-    let mut join = Join::new(&limits.content);
+    let mut join = Join::new(limits.bounds());
     if let Some(contents) = page.dict.and_then(|dict| dict.get(b"Contents")) {
         join.push_contents(objects, contents)?;
     }
@@ -485,7 +481,7 @@ where
 /// # Errors
 ///
 /// [`Error::Content`] if `page`'s `/Contents` fails to join under
-/// `limits.content`, or [`Error::Gfx`] if `page` has undecoded streams, capped
+/// the file's bounds' `stream_bytes`, or [`Error::Gfx`] if `page` has undecoded streams, capped
 /// inline images, unwritable constructs, or interpretation fails.
 pub fn encode<'o, O>(
     objects: O,
@@ -517,7 +513,7 @@ where
     K: Sink<pdf_gfx::Fault> + ?Sized,
 {
     phase!(DEBUG, "encode");
-    let mut join = Join::new(&limits.content);
+    let mut join = Join::new(limits.bounds());
     if let Some(contents) = page.dict.and_then(|dict| dict.get(b"Contents")) {
         join.push_contents(objects, contents)?;
     }
@@ -540,7 +536,7 @@ where
 /// # Errors
 ///
 /// [`Error::Content`] if `page`'s `/Contents` fails to join under
-/// `limits.content`, or [`Error::Gfx`] if interpretation fails.
+/// the file's bounds' `stream_bytes`, or [`Error::Gfx`] if interpretation fails.
 #[cfg(feature = "text-layout")]
 pub fn text_page<'o, O>(
     objects: O,
@@ -575,7 +571,7 @@ where
     K: Sink<pdf_gfx::Fault> + ?Sized,
 {
     phase!(DEBUG, "text_page");
-    let mut join = Join::new(&limits.content);
+    let mut join = Join::new(limits.bounds());
     if let Some(contents) = page.dict.and_then(|dict| dict.get(b"Contents")) {
         join.push_contents(objects, contents)?;
     }
@@ -681,7 +677,7 @@ where
         let Some(prof_id) = d.get(b"DestOutputProfile").and_then(Object::as_reference) else {
             continue;
         };
-        match objects.decoded(prof_id, limits.content.color.stream_bytes) {
+        match objects.decoded(prof_id, limits.bounds().stream_bytes) {
             Ok(bytes) => return Ok(Some(bytes.into_owned())),
             Err(e)
                 if matches!(

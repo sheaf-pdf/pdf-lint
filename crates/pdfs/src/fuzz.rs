@@ -119,7 +119,7 @@ fn answers<S: ByteSource>(pdf: &Pdf<S>, reached: &mut Reached) -> Answers {
             .map(|d| d.named_len())
             .map_err(words);
         assert_eq!(dt1, dt2, "dests fault sink invariance");
-        let cap = pdf.limits().content.content;
+        let cap = pdf.reading().bounds().stream_bytes;
         let read = |page: crate::Page<'_, S>| {
             let text = page.text().map_err(words);
             let content = page.content().map_err(words);
@@ -307,14 +307,6 @@ fn answers<S: ByteSource>(pdf: &Pdf<S>, reached: &mut Reached) -> Answers {
 /// Caps small enough that an input of a few hundred bytes meets them.
 fn small() -> Limits {
     let mut limits = Limits::DEFAULT;
-    limits.content.content = 48;
-    limits.content.operands = 4;
-    limits.content.depth = 4;
-    limits.semantics.pages = 4;
-    limits.semantics.page_depth = 3;
-    limits.semantics.tree_depth = 2;
-    limits.semantics.tree_nodes = 4;
-    limits.semantics.xmp_bytes = 128;
     limits.linearize.pages = 4;
     limits.fonts.forms = 2;
     limits.fonts.form_uses = 8;
@@ -396,7 +388,9 @@ pub fn read(data: &[u8]) -> Reached {
     );
 
     let mut capped = Options::DEFAULT;
-    capped.bounds = Bounds::DEFAULT.with_stream_bytes(64);
+    // A stream, a page's content joined and an XMP packet of 64 bytes at
+    // most, and a call's walk of four nodes, items or units of work.
+    capped.bounds = Bounds::DEFAULT.with_stream_bytes(64).with_work(4);
     capped.limits = small();
     let pdf_capped = capped.from_bytes(data).expect("bytes in memory open");
     answers(&pdf_capped, &mut Reached::default());
@@ -504,7 +498,7 @@ fn form_fonts(doc: &pdf_structure::Document) -> Option<&Dict> {
 fn registered(doc: &pdf_structure::Document, annot: ObjectId, before: &Dict) {
     let dict = doc.get_dict(annot).expect("the annotation added");
     let da = dict.get(b"DA").and_then(Object::as_bytes).expect("a /DA");
-    let da = pdf_annots::DefaultAppearance::parse(da, &pdf_content_streams::Limits::DEFAULT);
+    let da = pdf_annots::DefaultAppearance::parse(da, &mut pdf_objects::limits::Budget::default());
     let name = da
         .and_then(|da| da.font_name)
         .expect("a /DA that names a font");

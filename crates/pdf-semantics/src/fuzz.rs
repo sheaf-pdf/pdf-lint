@@ -15,17 +15,16 @@ use pdf_objects::{
 
 use crate::action::{self, Action};
 use crate::date::{Date, Quirk};
-use crate::dest::{self, DestTable};
+use crate::dest;
 use crate::files;
 use crate::info::{self, Dated, Info};
-use crate::labels;
+use crate::lim::{self, Lim, names, numbers, pages};
 use crate::ocg;
-use crate::outlines;
-use crate::pages::{Error, Inheritable, Origin, Page, Pages, PdfBox, pages};
-use crate::tree::{self, names, numbers};
+use crate::pages::{Error, Inheritable, Origin, Page, Pages, PdfBox};
+use crate::tree;
 use crate::viewer;
 use crate::xmp::{self, Claims, WriteError, XmpWhy, metadata_stream};
-use crate::{Fault, HOPS, Limits, catalog, follow};
+use crate::{Fault, HOPS, catalog, follow};
 
 /// How many values of an input are read as objects.
 const OBJECTS: usize = 4096;
@@ -75,7 +74,7 @@ fn walked<'o, R: Resolve<'o>>(
     objects: R,
     root: &'o Object,
     kind: Kind,
-    limits: &Limits,
+    limits: &Lim,
     sink: &mut dyn Sink<Fault>,
 ) -> Walked<'o> {
     let mut entries = Vec::new();
@@ -346,10 +345,10 @@ fn shaped<'o, R: Resolve<'o> + Copy>(
 ///   with no fault.
 fn a_tree<'o, R: Resolve<'o> + Copy>(objects: R, root: &'o Object, kind: Kind) -> Walked<'o> {
     let mut kept = Kept::default();
-    let full = walked(objects, root, kind, &Limits::DEFAULT, &mut kept);
-    let quiet = walked(objects, root, kind, &Limits::DEFAULT, &mut ());
+    let full = walked(objects, root, kind, &Lim::DEFAULT, &mut kept);
+    let quiet = walked(objects, root, kind, &Lim::DEFAULT, &mut ());
     assert_eq!(full, quiet, "the same through `()`");
-    let unwanted = walked(objects, root, kind, &Limits::DEFAULT, &mut Unwanted);
+    let unwanted = walked(objects, root, kind, &Lim::DEFAULT, &mut Unwanted);
     assert_eq!(full, unwanted, "the same through a sink that wants none");
 
     assert!(
@@ -374,13 +373,13 @@ fn a_tree<'o, R: Resolve<'o> + Copy>(objects: R, root: &'o Object, kind: Kind) -
         assert_eq!(told(Fault::TreeBothEntries), both, "{:?}", kept.0);
     }
     for depth in [0, 1, 2] {
-        let mut limits = Limits::DEFAULT;
+        let mut limits = Lim::DEFAULT;
         limits.tree_depth = depth;
         let cut = walked(objects, root, kind, &limits, &mut ());
         assert_eq!(cut, plainly(objects, root, kind, depth), "at depth {depth}");
     }
     for nodes in [0, 1, 3] {
-        let mut limits = Limits::DEFAULT;
+        let mut limits = Lim::DEFAULT;
         limits.tree_nodes = nodes;
         let cut = walked(objects, root, kind, &limits, &mut ());
         if full.failed.is_some() || cut.failed.is_some() {
@@ -413,7 +412,7 @@ fn written_back(walk: &Walked, kind: Kind) {
     let root = Object::from(tree.expect("each key once, no stream a value of a tree can be"));
     let nothing = resolve_fn(|_: ObjectId| None);
     let mut kept = Kept::default();
-    let back = walked(nothing, &root, kind, &Limits::DEFAULT, &mut kept);
+    let back = walked(nothing, &root, kind, &Lim::DEFAULT, &mut kept);
     assert_eq!(kept.0, [], "written, it has no fault");
     assert!(back.whole, "written, it's whole");
     let expected: Vec<(&[u8], &Object)> = entries.into_iter().collect();
@@ -427,13 +426,7 @@ fn written_back(walk: &Walked, kind: Kind) {
     if serialize::write(&mut out, &root).is_ok()
         && let Ok(again) = Parser::at(&out, 0).value(&mut ())
     {
-        let again = walked(
-            nothing,
-            &again,
-            kind,
-            &Limits::DEFAULT,
-            &mut Kept::default(),
-        );
+        let again = walked(nothing, &again, kind, &Lim::DEFAULT, &mut Kept::default());
         let keys = |walk: &Walked| -> Vec<Vec<u8>> {
             walk.entries.iter().map(|(key, _)| key.clone()).collect()
         };
@@ -473,7 +466,7 @@ fn paged<'o, R: Resolve<'o> + Copy, S: Sink<Fault> + ?Sized>(
     objects: R,
     catalog: &'o Dict,
     rules: Rules,
-    limits: &Limits,
+    limits: &Lim,
     sink: &mut S,
 ) -> Paged<'o> {
     pages(objects, catalog, rules, limits, sink).map_err(|error| match error {
@@ -497,7 +490,7 @@ fn a_table<'o, R: Resolve<'o> + Copy>(
     catalog: &'o Dict,
     rules: Rules,
 ) -> (Paged<'o>, Vec<Fault>) {
-    let limits = Limits::DEFAULT;
+    let limits = Lim::DEFAULT;
     let mut kept = Kept::default();
     let full = paged(objects, catalog, rules, &limits, &mut kept);
     let quiet = paged(objects, catalog, rules, &limits, &mut ());
@@ -537,7 +530,7 @@ fn a_table<'o, R: Resolve<'o> + Copy>(
 }
 
 /// The promises of a table that came to be.
-fn let_it_hold(table: &Pages, limits: &Limits, rules: Rules) {
+fn let_it_hold(table: &Pages, limits: &Lim, rules: Rules) {
     assert!(table.len() <= limits.pages);
     assert!(table.len() <= table.counted(), "{}", table.counted());
     if rules == Rules::Iso {
@@ -743,48 +736,37 @@ pub fn over<'o, R: Resolve<'o> + Copy>(objects: R, trailer: &'o Dict) -> Over<'o
     let pages_pair = both_tables(objects, catalog);
     for (idx, rules) in [Rules::Iso, Rules::Pdfium].into_iter().enumerate() {
         let mut kept = Kept::default();
-        let oa = action::open_action(objects, catalog, rules, &Limits::DEFAULT, &mut kept);
+        let oa = action::open_action(objects, catalog, rules, &mut kept);
+        assert_eq!(action::open_action(objects, catalog, rules, &mut ()), oa);
         assert_eq!(
-            action::open_action(objects, catalog, rules, &Limits::DEFAULT, &mut ()),
+            action::open_action(objects, catalog, rules, &mut Unwanted),
             oa
         );
+        let aa = action::read_additional(objects, catalog, None, rules, &mut kept);
         assert_eq!(
-            action::open_action(objects, catalog, rules, &Limits::DEFAULT, &mut Unwanted),
-            oa
-        );
-        let aa =
-            action::read_additional(objects, catalog, None, rules, &Limits::DEFAULT, &mut kept);
-        assert_eq!(
-            action::read_additional(objects, catalog, None, rules, &Limits::DEFAULT, &mut ()),
+            action::read_additional(objects, catalog, None, rules, &mut ()),
             aa
         );
         if let Ok(table) = &pages_pair[idx] {
-            let dt = DestTable::read(
+            let dt = lim::dest_table(
                 objects,
                 Some(catalog),
                 table,
                 rules,
-                &Limits::DEFAULT,
+                &Lim::DEFAULT,
                 &mut kept,
             );
             assert_eq!(
-                DestTable::read(
-                    objects,
-                    Some(catalog),
-                    table,
-                    rules,
-                    &Limits::DEFAULT,
-                    &mut ()
-                ),
+                lim::dest_table(objects, Some(catalog), table, rules, &Lim::DEFAULT, &mut ()),
                 dt
             );
             assert_eq!(
-                DestTable::read(
+                lim::dest_table(
                     objects,
                     Some(catalog),
                     table,
                     rules,
-                    &Limits::DEFAULT,
+                    &Lim::DEFAULT,
                     &mut Unwanted
                 ),
                 dt
@@ -798,28 +780,28 @@ pub fn over<'o, R: Resolve<'o> + Copy>(objects: R, trailer: &'o Dict) -> Over<'o
             }
         }
         let mut okept = Kept::default();
-        let ol = outlines::read(objects, catalog, rules, &Limits::DEFAULT, &mut okept);
+        let ol = lim::read_outlines(objects, catalog, rules, &Lim::DEFAULT, &mut okept);
         assert_eq!(
-            outlines::read(objects, catalog, rules, &Limits::DEFAULT, &mut ()),
+            lim::read_outlines(objects, catalog, rules, &Lim::DEFAULT, &mut ()),
             ol
         );
         assert_eq!(
-            outlines::read(objects, catalog, rules, &Limits::DEFAULT, &mut Unwanted),
+            lim::read_outlines(objects, catalog, rules, &Lim::DEFAULT, &mut Unwanted),
             ol
         );
-        let mut small_ol = Limits::DEFAULT;
+        let mut small_ol = Lim::DEFAULT;
         small_ol.outline_depth = 2;
         small_ol.outline_items = 4;
-        let _ = outlines::read(objects, catalog, rules, &small_ol, &mut Kept::default());
+        let _ = lim::read_outlines(objects, catalog, rules, &small_ol, &mut Kept::default());
 
         let mut lkept = Kept::default();
-        let lb = labels::read(objects, catalog, rules, &Limits::DEFAULT, &mut lkept);
+        let lb = lim::read_labels(objects, catalog, rules, &Lim::DEFAULT, &mut lkept);
         assert_eq!(
-            labels::read(objects, catalog, rules, &Limits::DEFAULT, &mut ()),
+            lim::read_labels(objects, catalog, rules, &Lim::DEFAULT, &mut ()),
             lb
         );
         assert_eq!(
-            labels::read(objects, catalog, rules, &Limits::DEFAULT, &mut Unwanted),
+            lim::read_labels(objects, catalog, rules, &Lim::DEFAULT, &mut Unwanted),
             lb
         );
         if let Ok(Some(lbls)) = &lb {
@@ -829,13 +811,13 @@ pub fn over<'o, R: Resolve<'o> + Copy>(objects: R, trailer: &'o Dict) -> Over<'o
         }
 
         let mut fkept = Kept::default();
-        let ef = files::embedded_files(objects, catalog, rules, &Limits::DEFAULT, &mut fkept);
+        let ef = lim::embedded_files(objects, catalog, rules, &Lim::DEFAULT, &mut fkept);
         assert_eq!(
-            files::embedded_files(objects, catalog, rules, &Limits::DEFAULT, &mut ()),
+            lim::embedded_files(objects, catalog, rules, &Lim::DEFAULT, &mut ()),
             ef
         );
         assert_eq!(
-            files::embedded_files(objects, catalog, rules, &Limits::DEFAULT, &mut Unwanted),
+            lim::embedded_files(objects, catalog, rules, &Lim::DEFAULT, &mut Unwanted),
             ef
         );
         let mut afkept = Kept::default();
@@ -850,15 +832,9 @@ pub fn over<'o, R: Resolve<'o> + Copy>(objects: R, trailer: &'o Dict) -> Over<'o
         );
 
         let mut ockept = Kept::default();
-        let ocp = ocg::read(objects, catalog, rules, &Limits::DEFAULT, &mut ockept);
-        assert_eq!(
-            ocg::read(objects, catalog, rules, &Limits::DEFAULT, &mut ()),
-            ocp
-        );
-        assert_eq!(
-            ocg::read(objects, catalog, rules, &Limits::DEFAULT, &mut Unwanted),
-            ocp
-        );
+        let ocp = ocg::read(objects, catalog, rules, &mut ockept);
+        assert_eq!(ocg::read(objects, catalog, rules, &mut ()), ocp);
+        assert_eq!(ocg::read(objects, catalog, rules, &mut Unwanted), ocp);
         if let Ok(Some(props)) = &ocp {
             let state = props.default_state();
             for obj in &props.groups {
@@ -937,13 +913,13 @@ pub fn walks(data: &[u8]) {
                 d
             );
             let mut akept = Kept::default();
-            let ch = action::read_chain(resolve, root, None, rules, &Limits::DEFAULT, &mut akept);
+            let ch = lim::read_chain(resolve, root, None, rules, &Lim::DEFAULT, &mut akept);
             assert_eq!(
-                action::read_chain(resolve, root, None, rules, &Limits::DEFAULT, &mut ()),
+                lim::read_chain(resolve, root, None, rules, &Lim::DEFAULT, &mut ()),
                 ch
             );
             assert_eq!(
-                action::read_chain(resolve, root, None, rules, &Limits::DEFAULT, &mut Unwanted),
+                lim::read_chain(resolve, root, None, rules, &Lim::DEFAULT, &mut Unwanted),
                 ch
             );
             let mut fkept = Kept::default();
@@ -972,7 +948,8 @@ pub fn walks(data: &[u8]) {
 /// the fanout, read back by both rules under the same caps with no fault,
 /// every page once and in order, each its `/Parent` chain up to the root.
 fn tree_written(data: &[u8]) {
-    use crate::pages::{WriteError, Written, write};
+    use crate::lim::write;
+    use crate::pages::{WriteError, Written};
 
     let byte = |at: usize| data.get(at).copied().unwrap_or(0);
     let fanout = match byte(1) {
@@ -992,7 +969,7 @@ fn tree_written(data: &[u8]) {
     if how & 2 != 0 && !pages.is_empty() {
         pages[at] = ObjectId::new(0, 0);
     }
-    let mut limits = Limits::DEFAULT;
+    let mut limits = Lim::DEFAULT;
     if how & 4 != 0 {
         limits.pages = usize::from(byte(5));
     }
@@ -1086,7 +1063,7 @@ fn tree_read_back(
     listed: &[ObjectId],
     fanout: usize,
     height: usize,
-    limits: &Limits,
+    limits: &Lim,
 ) {
     let mut objects: BTreeMap<ObjectId, Object> = BTreeMap::new();
     let mut up = BTreeMap::new();
@@ -1231,14 +1208,15 @@ pub fn xmp(data: &[u8]) {
         }
     }
 
-    let limits = Limits::DEFAULT;
+    let limits = Lim::DEFAULT;
     let mut told = Told(0);
-    let read = xmp::read(data, Some(PACKET), &limits, &mut told);
-    assert_eq!(xmp::read(data, None, &limits, &mut ()), read);
+    let read = lim::read_xmp(data, Some(PACKET), &limits, &mut told);
+    assert_eq!(lim::read_xmp(data, None, &limits, &mut ()), read);
     assert!(told.0 <= data.len());
     let (mut heard, mut expanded) = (Heard::default(), Heard::default());
-    let read_again = xmp::read(data, Some(PACKET), &limits, &mut heard);
-    let open_close = xmp::read_as(data, Some(PACKET), &limits, &mut expanded, true);
+    let read_again = lim::read_xmp(data, Some(PACKET), &limits, &mut heard);
+    let (caps, bytes) = (limits.caps(), limits.xmp_bytes);
+    let open_close = xmp::read_as(data, Some(PACKET), &caps, bytes, &mut expanded, true);
     assert_eq!(
         open_close, read_again,
         "an empty element read as open and closed"
@@ -1287,7 +1265,7 @@ pub fn xmp(data: &[u8]) {
     smaller[2].xmp_bindings = small.xmp_bindings;
     smaller[3] = small;
     for limits in smaller {
-        let under = xmp::read(data, None, &limits, &mut ());
+        let under = lim::read_xmp(data, None, &limits, &mut ());
         let under = under.unwrap_or_else(|error| error.read);
         for (under, all) in claim_values(&under).into_iter().zip(claim_values(claims)) {
             assert!(under.is_none() || under == all, "{under:?} {all:?}");
@@ -1295,16 +1273,16 @@ pub fn xmp(data: &[u8]) {
     }
 
     let mut meta_heard = Heard::default();
-    let meta_res = xmp::read_metadata(data, Some(PACKET), &limits, &mut meta_heard);
-    assert_eq!(xmp::read_metadata(data, None, &limits, &mut ()), meta_res);
+    let meta_res = lim::read_metadata(data, Some(PACKET), &limits, &mut meta_heard);
+    assert_eq!(lim::read_metadata(data, None, &limits, &mut ()), meta_res);
     assert_eq!(
-        xmp::read_metadata(data, None, &limits, &mut Unwanted),
+        lim::read_metadata(data, None, &limits, &mut Unwanted),
         meta_res
     );
     if let (Ok(c), Ok(m)) = (&read, &meta_res) {
         assert_eq!(&m.claims, c);
         if let Ok(serialized) = xmp::write_metadata(m) {
-            let back = xmp::read_metadata(serialized.as_bytes(), None, &limits, &mut ()).unwrap();
+            let back = lim::read_metadata(serialized.as_bytes(), None, &limits, &mut ()).unwrap();
             assert_eq!(&back, m);
         }
     }
@@ -1334,20 +1312,19 @@ fn from_streams(data: &[u8], read: &Result<Claims, xmp::Error>, heard: &[(Place,
         true => Err(Unreadable::new(id, Why::Limit, "past the limit")),
         false => Ok(data.to_vec()),
     };
-    let through = |given: &dyn Fn(ObjectId, usize) -> Result<Vec<u8>, Unreadable>,
-                   catalog,
-                   limits: &Limits| {
-        let with = WithStreams::new(objects, |id: ObjectId, limit: usize| {
-            assert_eq!(id, PACKET, "only the stream it leads to is asked for");
-            assert_eq!(limit, limits.xmp_bytes, "asked for under the cap");
-            given(id, limit)
-        });
-        let mut told = Heard::default();
-        let read = xmp::read_from(with, catalog, limits, &mut told);
-        assert_eq!(xmp::read_from(with, catalog, limits, &mut ()), read);
-        (read, told.0)
-    };
-    let mut at_cap = Limits::DEFAULT;
+    let through =
+        |given: &dyn Fn(ObjectId, usize) -> Result<Vec<u8>, Unreadable>, catalog, limits: &Lim| {
+            let with = WithStreams::new(objects, |id: ObjectId, limit: usize| {
+                assert_eq!(id, PACKET, "only the stream it leads to is asked for");
+                assert_eq!(limit, limits.xmp_bytes, "asked for under the cap");
+                given(id, limit)
+            });
+            let mut told = Heard::default();
+            let read = lim::read_xmp_from(with, catalog, limits, &mut told);
+            assert_eq!(lim::read_xmp_from(with, catalog, limits, &mut ()), read);
+            (read, told.0)
+        };
+    let mut at_cap = Lim::DEFAULT;
     at_cap.xmp_bytes = data.len();
     let too_long = xmp::Error {
         read: Claims::default(),
@@ -1355,25 +1332,25 @@ fn from_streams(data: &[u8], read: &Result<Claims, xmp::Error>, heard: &[(Place,
         why: XmpWhy::TooLong,
     };
     for given in [&all as &dyn Fn(_, _) -> _, &within] {
-        for limits in [Limits::DEFAULT, at_cap] {
+        for limits in [Lim::DEFAULT, at_cap] {
             let (from, told) = through(given, &catalogs[0], &limits);
             assert_eq!(from, read.clone().map(Some));
             assert_eq!(told, heard);
         }
         if let Some(less) = data.len().checked_sub(1) {
-            let mut past = Limits::DEFAULT;
+            let mut past = Lim::DEFAULT;
             past.xmp_bytes = less;
             let (from, told) = through(given, &catalogs[0], &past);
             assert_eq!(from, Err(too_long.clone()));
             assert_eq!(told, []);
         }
         for catalog in &catalogs[1..] {
-            let (from, told) = through(&|_, _| panic!("asked"), catalog, &Limits::DEFAULT);
+            let (from, told) = through(&|_, _| panic!("asked"), catalog, &Lim::DEFAULT);
             assert_eq!((from, told), (Ok(None), Vec::new()));
         }
     }
     let unread = Unreadable::new(PACKET, Why::Damaged, String::from_utf8_lossy(data));
-    let (from, told) = through(&|_, _| Err(unread.clone()), &catalogs[0], &Limits::DEFAULT);
+    let (from, told) = through(&|_, _| Err(unread.clone()), &catalogs[0], &Lim::DEFAULT);
     let failed = from.expect_err("its data doesn't read");
     assert_eq!((failed.at, &failed.read), (0, &Claims::default()));
     assert_eq!(failed.why, XmpWhy::Unreadable(unread));
@@ -1410,7 +1387,7 @@ fn written(claims: &Claims) {
     match (xmp::write(claims), first) {
         (Ok(packet), None) => {
             let mut kept = Kept::default();
-            let back = xmp::read(packet.as_bytes(), None, &Limits::DEFAULT, &mut kept);
+            let back = lim::read_xmp(packet.as_bytes(), None, &Lim::DEFAULT, &mut kept);
             assert_eq!(back.as_ref(), Ok(claims), "{packet}");
             assert_eq!(kept.0, [], "{packet}");
         }
@@ -1473,7 +1450,7 @@ fn mixed(data: &[u8]) {
              <a:part>{inside}</a:part><a:part>9</a:part></d>"
         );
         let mut kept = Kept::default();
-        let claims = xmp::read(xml.as_bytes(), None, &Limits::DEFAULT, &mut kept);
+        let claims = lim::read_xmp(xml.as_bytes(), None, &Lim::DEFAULT, &mut kept);
         let claims = claims.expect("text and elements read");
         assert_eq!(claims.pdfa_part.as_deref(), Some("9"), "{xml}");
         let told: &[Fault] = match white || inside == format!("<e>{text}</e>") {

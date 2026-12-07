@@ -6,6 +6,7 @@
 
 use pdf_linearize::check::{self, Verdict};
 use pdf_objects::fault::Sink;
+use pdf_objects::limits::Budget;
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::version::Version;
 use pdf_objects::{Unreadable, Why};
@@ -123,8 +124,8 @@ pub fn info<S: ByteSource, K: Sink<Fault> + ?Sized>(
 /// doc.claim(&claims).unwrap();
 /// let pdf = pdfs::from_bytes(doc.to_bytes().unwrap()).unwrap();
 ///
-/// let semantics = pdfs::Limits::DEFAULT.semantics;
-/// let read = pdfs::file::claims(pdf.reading(), &semantics, &mut ()).unwrap();
+/// let mut budget = pdf.reading().bounds().budget();
+/// let read = pdfs::file::claims(pdf.reading(), &mut budget, &mut ()).unwrap();
 /// assert_eq!(read, Some(claims));
 /// ```
 ///
@@ -132,23 +133,21 @@ pub fn info<S: ByteSource, K: Sink<Fault> + ?Sized>(
 ///
 /// [`Error::NoCatalog`] where there's no catalog, [`Error::Unreadable`]
 /// where it doesn't read, and [`Error::Xmp`] where the packet isn't read
-/// whole, or at all: past `limits.xmp_bytes`, or its stream doesn't read for
-/// the reader's own reason, among the rest.
+/// whole, or at all: past `budget`'s `stream_bytes` or its memory left, or
+/// its stream doesn't read for the reader's own reason, among the rest.
 pub fn claims<S: ByteSource, K: Sink<Fault> + ?Sized>(
     reading: &Reading<S>,
-    limits: &pdf_semantics::Limits,
+    budget: &mut Budget,
     sink: &mut K,
 ) -> Result<Option<Claims>, Error> {
     phase!(DEBUG, "claims");
     let root = catalog(reading, reading.trailer().dict())?.ok_or(Error::NoCatalog)?;
-    Ok(xmp::read_from(reading, root, limits, sink)?)
+    Ok(xmp::read_from(reading, root, budget, sink)?)
 }
 
 /// Whether the file `reading` reads is linearized and its linearization
 /// holds (pdf-linearize's [`check`](pdf_linearize::family::check())), under
-/// `limits.linearize` with the walks of its page tree and name trees under
-/// `limits.semantics`' caps on them, its pages under the lesser of the two
-/// crates' ([`Limits::linearize`]): a whole read only where the file says
+/// [`Limits::linearize`]: a whole read only where the file says
 /// it's linearized. What's wrong with it is told to `sink`, and what the
 /// reader didn't read, for a cap, a password or filters it doesn't take, is
 /// said as not judged ([`Verdict::judged_whole`]), never as the file's.
@@ -182,22 +181,22 @@ pub fn linearized<S: ByteSource, K: check::Sink + ?Sized>(
     sink: &mut K,
 ) -> Result<Verdict, pdf_linearize::family::Error> {
     phase!(DEBUG, "linearized", bytes = reading.size());
-    pdf_linearize::family::check(reading, &limits.linearizing(), sink)
+    pdf_linearize::family::check(reading, &limits.linearize, sink)
 }
 
 /// Builds a [`DestTable`] from `reading`'s catalog (`/Names/Dests` and `/Dests`)
-/// and `pages` under `rules` and `limits`.
+/// and `pages` under `rules`, its name tree's walk spending `budget`'s work.
 ///
 /// # Errors
 ///
 /// [`Error::NoCatalog`] if `/Root` names no catalog, or [`Error::Annots`] /
-/// [`Error::Unreadable`] if `/Names/Dests` exceeds `limits` or hits a locked /
-/// unreadable object.
+/// [`Error::Unreadable`] if `/Names/Dests` is past pdf-semantics' depth or
+/// `budget`'s work, or hits a locked / unreadable object.
 pub fn dests<S: ByteSource, K: Sink<Fault> + ?Sized>(
     reading: &Reading<S>,
     pages: &Pages<'_>,
     rules: Rules,
-    limits: &pdf_semantics::Limits,
+    budget: &mut Budget,
     sink: &mut K,
 ) -> Result<DestTable, Error> {
     let root = catalog(reading, reading.trailer().dict())?.ok_or(Error::NoCatalog)?;
@@ -206,7 +205,7 @@ pub fn dests<S: ByteSource, K: Sink<Fault> + ?Sized>(
         Some(root),
         pages,
         rules,
-        limits,
+        budget,
         sink,
     )?)
 }
@@ -217,34 +216,34 @@ pub fn dests<S: ByteSource, K: Sink<Fault> + ?Sized>(
 /// # Errors
 ///
 /// [`Error::NoCatalog`] if `/Root` names no catalog, or [`Error::Annots`] /
-/// [`Error::Unreadable`] if `/OpenAction` exceeds `limits.action_chain` or hits
-/// a locked/unreadable object.
+/// [`Error::Unreadable`] if `/OpenAction` exceeds pdf-semantics'
+/// `ACTION_CHAIN` or hits a locked/unreadable object.
 pub fn open_action<S: ByteSource, K: Sink<Fault> + ?Sized>(
     reading: &Reading<S>,
     rules: Rules,
-    limits: &pdf_semantics::Limits,
     sink: &mut K,
 ) -> Result<Option<OpenAction>, Error> {
     let root = catalog(reading, reading.trailer().dict())?.ok_or(Error::NoCatalog)?;
-    Ok(action::open_action(reading, root, rules, limits, sink)?)
+    Ok(action::open_action(reading, root, rules, sink)?)
 }
 
 /// Reads standard Dublin Core, XMP Basic, Adobe PDF, and conformance metadata
-/// from `reading`'s catalog `/Metadata` stream under `limits`.
+/// from `reading`'s catalog `/Metadata` stream, within `budget`.
 ///
 /// # Errors
 ///
 /// Same error conditions as [`claims`].
 pub fn metadata<S: ByteSource, K: Sink<Fault> + ?Sized>(
     reading: &Reading<S>,
-    limits: &pdf_semantics::Limits,
+    budget: &mut Budget,
     sink: &mut K,
 ) -> Result<Option<Metadata>, Error> {
     let root = catalog(reading, reading.trailer().dict())?.ok_or(Error::NoCatalog)?;
-    Ok(xmp::read_metadata_from(reading, root, limits, sink)?)
+    Ok(xmp::read_metadata_from(reading, root, budget, sink)?)
 }
 
-/// Reads the document outline (`/Outlines`) hierarchy from `reading`'s catalog.
+/// Reads the document outline (`/Outlines`) hierarchy from `reading`'s catalog,
+/// each item spending a unit of `budget`'s work.
 ///
 /// # Errors
 ///
@@ -253,14 +252,15 @@ pub fn metadata<S: ByteSource, K: Sink<Fault> + ?Sized>(
 pub fn outlines<S: ByteSource, K: Sink<Fault> + ?Sized>(
     reading: &Reading<S>,
     rules: Rules,
-    limits: &pdf_semantics::Limits,
+    budget: &mut Budget,
     sink: &mut K,
 ) -> Result<Option<Vec<OutlineItem>>, Error> {
     let root = catalog(reading, reading.trailer().dict())?.ok_or(Error::NoCatalog)?;
-    Ok(outlines::read(reading, root, rules, limits, sink)?)
+    Ok(outlines::read(reading, root, rules, budget, sink)?)
 }
 
-/// Reads the document's `/PageLabels` numbering table from `reading`'s catalog.
+/// Reads the document's `/PageLabels` numbering table from `reading`'s catalog,
+/// its number tree's walk spending `budget`'s work.
 ///
 /// # Errors
 ///
@@ -269,15 +269,15 @@ pub fn outlines<S: ByteSource, K: Sink<Fault> + ?Sized>(
 pub fn page_labels<S: ByteSource, K: Sink<Fault> + ?Sized>(
     reading: &Reading<S>,
     rules: Rules,
-    limits: &pdf_semantics::Limits,
+    budget: &mut Budget,
     sink: &mut K,
 ) -> Result<Option<PageLabels>, Error> {
     let root = catalog(reading, reading.trailer().dict())?.ok_or(Error::NoCatalog)?;
-    Ok(labels::read(reading, root, rules, limits, sink)?)
+    Ok(labels::read(reading, root, rules, budget, sink)?)
 }
 
 /// Reads all attachments from `reading`'s catalog `/Names /EmbeddedFiles` name
-/// tree.
+/// tree, its walk spending `budget`'s work.
 ///
 /// # Errors
 ///
@@ -286,11 +286,11 @@ pub fn page_labels<S: ByteSource, K: Sink<Fault> + ?Sized>(
 pub fn embedded_files<S: ByteSource, K: Sink<Fault> + ?Sized>(
     reading: &Reading<S>,
     rules: Rules,
-    limits: &pdf_semantics::Limits,
+    budget: &mut Budget,
     sink: &mut K,
 ) -> Result<Vec<FileSpec>, Error> {
     let root = catalog(reading, reading.trailer().dict())?.ok_or(Error::NoCatalog)?;
-    Ok(files::embedded_files(reading, root, rules, limits, sink)?)
+    Ok(files::embedded_files(reading, root, rules, budget, sink)?)
 }
 
 /// Reads catalog-level `/AF` Associated Files from `reading`'s catalog.
@@ -317,11 +317,10 @@ pub fn associated_files<S: ByteSource, K: Sink<Fault> + ?Sized>(
 pub fn optional_content<S: ByteSource, K: Sink<Fault> + ?Sized>(
     reading: &Reading<S>,
     rules: Rules,
-    limits: &pdf_semantics::Limits,
     sink: &mut K,
 ) -> Result<Option<OcProperties>, Error> {
     let root = catalog(reading, reading.trailer().dict())?.ok_or(Error::NoCatalog)?;
-    Ok(ocg::read(reading, root, rules, limits, sink)?)
+    Ok(ocg::read(reading, root, rules, sink)?)
 }
 
 /// Reads catalog display properties (`/PageLayout`, `/PageMode`, `/Lang`, and

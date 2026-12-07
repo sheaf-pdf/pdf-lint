@@ -939,11 +939,7 @@ fn inline_images_and_resource_limits_are_enforced() {
     let content =
         b"q BI /W 2 /H 2 /BPC 8 /CS [/I /RGB 1 <ff000000ff00>] /F /A85 ID !!*'\"!!~> EI Q";
     let res = ResCx::none();
-    let mut ops = operations(
-        content,
-        &res,
-        &pdf_images::pdf_content_streams::Limits::DEFAULT,
-    );
+    let mut ops = operations(content, &res, Limits::DEFAULT.bounds.budget());
     let _ = ops.next(); // `q`
     let inline = ops.next().unwrap().unwrap().inline_image().unwrap();
 

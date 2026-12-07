@@ -232,6 +232,7 @@ use std::num::ParseIntError;
 use std::rc::Rc;
 
 use pdf_objects::Resolve;
+use pdf_semantics::PAGE_DEPTH;
 use pdf_semantics::date::Date;
 use pdf_structure::pdf_filters;
 use pdf_structure::write::KeptOut;
@@ -262,10 +263,6 @@ pub(crate) use structure::{Packet, read_packet};
 /// How deeply direct objects may nest in an indirect one before the walk
 /// stops going in. A real file nests a few.
 pub const NESTING: usize = 64;
-
-/// How many `/Parent`s up an inheritable key is looked for: PDFium's
-/// `kMaxPageLevel`.
-const PAGE_TREE_DEPTH: usize = 1024;
 
 /// How many references a value goes through to its object, as one chain.
 const REFERENCES: usize = 64;
@@ -3952,7 +3949,7 @@ impl<'a> Walk<'a> {
     fn up<T>(&self, dict: &'a Dict, mut f: impl FnMut(&'a Dict) -> Option<T>) -> Option<T> {
         let mut seen = HashSet::new();
         let mut at = dict;
-        for _ in 0..PAGE_TREE_DEPTH {
+        for _ in 0..PAGE_DEPTH {
             let (id, parent) = match at.get(b"Parent").map(|p| self.resolve(p)) {
                 Some(Ok((id, parent))) => match parent.value() {
                     Value::Dict(parent) => (id, parent),
@@ -11130,7 +11127,7 @@ mod tests {
     /// it read all of it; what failed the walk is what's left unread.
     fn name_tree_keys<'a, R: Resolve<'a>>(objects: R, root: &'a Object) -> (Vec<&'a [u8]>, bool) {
         let mut walk =
-            pdf_semantics::tree::names(objects, root, &pdf_semantics::Limits::DEFAULT, ());
+            pdf_semantics::tree::names(objects, root, pdf_objects::limits::Budget::default(), ());
         let keys = walk
             .by_ref()
             .filter_map(Result::ok)

@@ -17,15 +17,16 @@ PDF color space and §7.10 function parser, component counter, and color evaluat
   - `Function::read` loads and evaluates `Type 0` (sampled, `1..=32` bps; `/Order 3` cubic-spline declarations evaluate with multilinear interpolation matching PDFium), `Type 2` (exponential), `Type 3` (stitching), and `Type 4` (PostScript calculator stack machine, enforcing strict Table 42 integer/boolean types under `Rules::Iso` and PDFium's float-coercing stack under `Rules::Pdfium`) functions.
   - `PreparedSpace::prepare` compiles device, CIE (`CalGray`, `CalRGB`, `Lab`), `Indexed`, `Separation`, and `DeviceN` spaces to sRGB under either `Rules::Iso` (including `/DefaultGray`, `/DefaultRGB`, `/DefaultCMYK`) or `Rules::Pdfium` (as of chromium/8152), with `PreparedSpace::eval_with_rules` switching policies without re-preparing.
   - Enabling the optional `icc` Cargo feature adds pure-Rust `ICCBased` and `/OutputIntents` profile conversion via `moxcms` (falling back to `/Alternate` or the `/N` device space and reporting `Fault::IccProfile` on malformed profiles; when `icc` is disabled, `ICCBased` spaces evaluate through their `/Alternate` or `/N` device fallback with no fault).
-- **Resource bounds & error handling (`Limits`):** `Limits` caps color space nesting depth, per-space object visits, decoded stream bytes, unpacked sample counts, and PostScript calculator steps/stack depth. Corrupt objects and streams are treated as missing/faulted, while reader caps, locked files, or I/O errors propagate as `pdf_objects::Unreadable`.
+- **Resource bounds & error handling (the call's `Budget`, and constants):** each reading spends the call's `pdf_objects::limits::Budget`: a unit of work for each object looked up, and each stream decoded, sample table and function kept charged to its memory, one stream coming to at most its `stream_bytes`. Past what's left, what's left of a space doesn't load, told as a fault. Nesting stops at `SPACE_DEPTH` (64), a PostScript calculator at `POSTSCRIPT_OPS` (4,096) tokens and a stack of `POSTSCRIPT_STACK` (100), and `OUTPUT_INTENTS` (16) says how many `/OutputIntents` entries are looked at. Corrupt objects and streams are treated as missing/faulted, while reader caps, locked files, or I/O errors propagate as `pdf_objects::Unreadable`.
 
 ## Quickstart
 
 Count components across a `/Resources` dictionary:
 
 ```rust
+use pdf_color::pdf_objects::limits::Budget;
 use pdf_color::pdf_objects::{Object, ObjectId, dict, resolve_fn};
-use pdf_color::{Limits, Spaces, components};
+use pdf_color::{Spaces, components};
 
 let resources = Object::from(dict! {
     "ColorSpace" => dict! {
@@ -36,10 +37,11 @@ let resources = Object::from(dict! {
 let nothing = resolve_fn(|_: ObjectId| None);
 let spaces = Spaces::read(nothing, Some(&resources)).unwrap().unwrap();
 let spot = spaces.get(b"Spot").unwrap();
-assert_eq!(components(nothing, spot.value, &Limits::DEFAULT), Ok(Some(1)));
+let mut budget = Budget::default();
+assert_eq!(components(nothing, spot.value, &mut budget), Ok(Some(1)));
 
 let counts: Vec<(&[u8], Option<u32>)> = spaces
-    .components(nothing, &Limits::DEFAULT)
+    .components(nothing, &mut budget)
     .map(|(named, counted)| (named.key, counted.unwrap().count))
     .collect();
 assert_eq!(counts, [(&b"Spot"[..], Some(1)), (&b"Plain"[..], Some(3))]);
@@ -48,8 +50,9 @@ assert_eq!(counts, [(&b"Spot"[..], Some(1)), (&b"Plain"[..], Some(3))]);
 Parse the same `Separation` space as a typed ISO 32000-2 `Space` and inspect spec faults:
 
 ```rust
+use pdf_color::pdf_objects::limits::Budget;
 use pdf_color::pdf_objects::{Object, ObjectId, resolve_fn};
-use pdf_color::{Colorant, Family, Fault, Limits, Space};
+use pdf_color::{Colorant, Family, Fault, Space};
 
 let spot = Object::from(vec![
     Object::name("Separation"),
@@ -58,7 +61,7 @@ let spot = Object::from(vec![
 ]);
 let nothing = resolve_fn(|_: ObjectId| None);
 let mut faults = Vec::new();
-let space = Space::read(nothing, &spot, &Limits::DEFAULT, &mut faults).unwrap().unwrap();
+let space = Space::read(nothing, &spot, &mut Budget::default(), &mut faults).unwrap().unwrap();
 assert_eq!(space.family(), Family::Separation);
 assert_eq!(space.alternate(), Some(&Space::DeviceCMYK));
 assert_eq!(Colorant::of(space.colorants().next().unwrap()), Colorant::Spot);

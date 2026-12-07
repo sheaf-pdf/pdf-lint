@@ -13,6 +13,7 @@ use std::sync::{Arc, OnceLock};
 
 use pdf_content_streams::{Concat, ResCx};
 use pdf_objects::fault::Place;
+use pdf_objects::limits::Bounds;
 use pdf_objects::object::Stream;
 use pdf_objects::parse::Parser;
 use pdf_objects::{Dict, Object, ObjectId, Resolve, Streams, Unreadable, Why, dict};
@@ -208,6 +209,14 @@ const VALUES: usize = 16;
 /// What a font is read within here: enough for what an input may hold, and little
 /// enough for a run to try many.
 const BUDGET: usize = 1 << 20;
+
+/// The small bounds the checks read content under, so the lexer stops
+/// early: a font's CMaps and CharProcs, and the content shown, each lexed
+/// under a budget of them with little memory and work.
+const SMALL: Bounds = Bounds::DEFAULT
+    .with_stream_bytes(1 << 10)
+    .with_memory(1 << 10)
+    .with_work(4);
 
 /// `data` split at each [`FONT_PART`], into six parts at most.
 fn font_parts(data: &[u8]) -> Vec<&[u8]> {
@@ -586,9 +595,7 @@ where
     // Smaller caps and a smaller budget: no more work, and a font or too large.
     let mut small = limits;
     small.cmaps = 1;
-    small.content.depth = 2;
-    small.content.operands = 4;
-    small.content.values = 8;
+    small.bounds = SMALL;
     asked.set(0);
     let mut budget = 16;
     let under = Font::read(counting, dict, &small, &mut budget, &mut ());
@@ -789,9 +796,7 @@ pub fn shown(data: &[u8]) -> usize {
     let mut small = Limits::DEFAULT;
     small.forms = 2;
     small.form_uses = 8;
-    small.content.operands = 4;
-    small.content.depth = 4;
-    small.content.values = 16;
+    small.bounds = SMALL;
     let fewer = [
         walk(&fonts, &small, SHOWN_BUDGET).0,
         walk(&fonts, &limits, spent / 2).0,

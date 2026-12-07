@@ -21,8 +21,8 @@ use pdf_gfx::pdf_content_streams::{Concat, FillRule, Join, LineCap, LineJoin, Pa
 use pdf_gfx::pdf_fonts::Fonts;
 use pdf_gfx::pdf_objects::pdf_tokenizer::Rules;
 use pdf_gfx::pdf_objects::{ObjectId, Resolve, Streams, WithStreams};
+use pdf_gfx::pdf_semantics::catalog;
 use pdf_gfx::pdf_semantics::pages::{Inheritable, pages};
-use pdf_gfx::pdf_semantics::{Limits as SemanticsLimits, catalog};
 use pdf_gfx::{
     Clip, ClipPart, Error, Kind, Limits, Marks, Opts, PageGeom, Point, Rect, Seg, Unwritable,
     encode, interpret,
@@ -106,13 +106,7 @@ fn geom_answer(bytes: &[u8]) -> String {
     let Ok(Some(cat)) = catalog(objects, reading.trailer().dict()) else {
         return "no-page".to_string();
     };
-    let Ok(table) = pages(
-        objects,
-        cat,
-        Rules::Pdfium,
-        &SemanticsLimits::DEFAULT,
-        &mut (),
-    ) else {
+    let Ok(table) = pages(objects, cat, Rules::Pdfium, &mut ()) else {
         return "no-page".to_string();
     };
     let Some(page) = table.get(0) else {
@@ -414,13 +408,7 @@ fn gfx_answer_and_reencoded(bytes: &[u8]) -> (String, Result<String, Error>) {
     let Ok(Some(cat)) = catalog(objects, reading.trailer().dict()) else {
         return ("no-page".to_string(), Ok("no-page".to_string()));
     };
-    let Ok(table) = pages(
-        objects,
-        cat,
-        Rules::Pdfium,
-        &SemanticsLimits::DEFAULT,
-        &mut (),
-    ) else {
+    let Ok(table) = pages(objects, cat, Rules::Pdfium, &mut ()) else {
         return ("no-page".to_string(), Ok("no-page".to_string()));
     };
     let Some(page) = table.get(0) else {
@@ -430,7 +418,7 @@ fn gfx_answer_and_reencoded(bytes: &[u8]) -> (String, Result<String, Error>) {
         return ("no-page".to_string(), Ok("no-page".to_string()));
     };
     let resources = page.attribute(Inheritable::Resources).map(|r| r.written);
-    let mut join = Join::new(&Limits::DEFAULT.content);
+    let mut join = Join::new(&Limits::DEFAULT.bounds);
     if let Some(contents) = page_dict.get(b"Contents") {
         join.push_contents(objects, contents)
             .expect("page contents decode");
@@ -466,13 +454,7 @@ fn text_layout_answer(bytes: &[u8], queries: Option<&str>) -> String {
     let Ok(Some(cat)) = catalog(objects, reading.trailer().dict()) else {
         return "no-page".to_string();
     };
-    let Ok(table) = pages(
-        objects,
-        cat,
-        Rules::Pdfium,
-        &SemanticsLimits::DEFAULT,
-        &mut (),
-    ) else {
+    let Ok(table) = pages(objects, cat, Rules::Pdfium, &mut ()) else {
         return "no-page".to_string();
     };
     let Some(page) = table.get(0) else {
@@ -482,7 +464,7 @@ fn text_layout_answer(bytes: &[u8], queries: Option<&str>) -> String {
         return "no-page".to_string();
     };
     let resources = page.attribute(Inheritable::Resources).map(|r| r.written);
-    let mut join = Join::new(&Limits::DEFAULT.content);
+    let mut join = Join::new(&Limits::DEFAULT.bounds);
     if let Some(contents) = page_dict.get(b"Contents") {
         join.push_contents(objects, contents)
             .expect("page contents decode");

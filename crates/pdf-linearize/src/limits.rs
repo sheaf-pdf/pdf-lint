@@ -6,7 +6,7 @@
 /// ([`plan::Error`](crate::plan::Error), [`hint::Error`](crate::hint::Error)),
 /// and a check says what it doesn't judge for it
 /// ([`Grade::Unjudged`](crate::check::Grade::Unjudged)). With `family`, a
-/// page tree's and a name tree's walks are under it too.
+/// page tree's pages and a name tree's walks are under it too.
 /// A caller sets them on a copy of [`Limits::DEFAULT`] (`limits.pages = 1000`,
 /// say), as more may come.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -18,10 +18,11 @@ pub struct Limits {
     /// indirect objects a file may hold (ISO 32000-1, Annex C).
     pub objects: usize,
     /// How many pages a file may have, or its hint tables say it has: 1,048,574
-    /// by default, the most PDFium counts. With `family`, a page tree's walk
-    /// lists no more pages than this, and visits no more of its nodes, so a
-    /// tree past it isn't walked whole; how deep it goes is
-    /// [`page_depth`](Limits::page_depth).
+    /// by default, the most PDFium counts. With `family`, a page tree that lists
+    /// more pages than this isn't taken: a document's isn't linearized, and a
+    /// file's is told as not judged. pdf-semantics' walk of it has caps of its
+    /// own, how deep it goes and how many nodes it visits (`PAGE_DEPTH` and
+    /// `PAGES`), past which it's taken as this one's.
     pub pages: usize,
     /// How many entries all the lists of shared objects hold together, which
     /// is what the hint tables will write of them
@@ -37,24 +38,13 @@ pub struct Limits {
     /// A field of no bits reads nothing, so what the data holds doesn't bound
     /// them by itself.
     pub hint_entries: u64,
-    /// With `family`, how many levels of nodes a page tree has, from its root
-    /// down, and how many nodes a page's `/Parent` chain has, as its walk
-    /// reads them: 1,024 by default, pdf-semantics' own
-    /// (`pdf_semantics::Limits::page_depth`). A tree past it isn't walked:
-    /// a document's isn't linearized, and a file's is told as not judged.
-    /// The engine, without `family`, reads no tree, nor this.
-    pub page_depth: usize,
-    /// With `family`, how many levels below its root a name tree is read, as
-    /// a document's `/Dests`, `/EmbeddedFiles` and templates are read for
-    /// where they go: 32 by default, pdf-semantics' own
-    /// (`pdf_semantics::Limits::tree_depth`). What's below isn't read, so a
-    /// destination there opens no page, and a file there isn't grouped as
-    /// one. The engine, without `family`, reads no tree, nor this.
-    pub tree_depth: usize,
-    /// With `family`, how many nodes of a name tree are read, as
-    /// [`tree_depth`](Limits::tree_depth) says: 100,000 by default,
-    /// pdf-semantics' own (`pdf_semantics::Limits::tree_nodes`). The engine,
-    /// without `family`, reads no tree, nor this.
+    /// With `family`, the work each name tree's walk is given, as a document's
+    /// `/Dests`, `/EmbeddedFiles` and templates are read for where they go: a
+    /// unit a node it reads, as pdf-semantics' walk spends it. 100,000 by
+    /// default. Past it, what's left of the tree isn't read, so a destination
+    /// there opens no page, and a file there isn't grouped as one. How deep a
+    /// tree is read is pdf-semantics' (`TREE_DEPTH`). The engine, without
+    /// `family`, reads no tree, nor this.
     pub tree_nodes: usize,
 }
 
@@ -66,23 +56,17 @@ impl Limits {
         shared_entries: 1 << 25,
         shared_visits: 1 << 28,
         hint_entries: 1 << 24,
-        page_depth: 1024,
-        tree_depth: 32,
         tree_nodes: 100_000,
     };
 
-    /// The caps pdf-semantics' walks of a page tree and a name tree are made
-    /// under: the pages, the page tree's depth, and a name tree's depth and
-    /// nodes, each this one's; the rest its defaults, which no walk here
-    /// reaches.
+    /// A fresh budget for a walk of a name tree: [`tree_nodes`](Limits::tree_nodes)
+    /// of work, a unit a node.
     #[cfg(feature = "family")]
-    pub(crate) fn trees(&self) -> pdf_semantics::Limits {
-        let mut trees = pdf_semantics::Limits::DEFAULT;
-        trees.pages = self.pages;
-        trees.page_depth = self.page_depth;
-        trees.tree_depth = self.tree_depth;
-        trees.tree_nodes = self.tree_nodes;
-        trees
+    pub(crate) fn tree_budget(&self) -> pdf_objects::limits::Budget {
+        let work = u64::try_from(self.tree_nodes).unwrap_or(u64::MAX);
+        pdf_objects::limits::Bounds::DEFAULT
+            .with_work(work)
+            .budget()
     }
 }
 
@@ -96,48 +80,21 @@ impl Default for Limits {
 mod tests {
     use super::*;
 
-    /// The caps a walk of pdf-semantics' is made under are its own defaults,
-    /// written here as numbers, as the engine builds without it.
+    /// The pages a file may have are the most PDFium counts, pdf-semantics'
+    /// `PAGES`, written here as a number, as the engine builds without it; and
+    /// a name tree's walk is given 100,000 units of work by default.
     #[test]
-    fn the_trees_caps_are_pdf_semantics_defaults() {
-        let theirs = pdf_semantics::Limits::DEFAULT;
-        assert_eq!(Limits::DEFAULT.trees(), theirs);
-        let ours = Limits::DEFAULT;
-        assert_eq!(
-            [
-                ours.pages,
-                ours.page_depth,
-                ours.tree_depth,
-                ours.tree_nodes
-            ],
-            [
-                theirs.pages,
-                theirs.page_depth,
-                theirs.tree_depth,
-                theirs.tree_nodes
-            ]
-        );
+    fn the_pages_are_pdf_semantics_and_a_trees_work_is_100_000() {
+        assert_eq!(Limits::DEFAULT.pages, pdf_semantics::PAGES);
+        assert_eq!(Limits::DEFAULT.tree_budget().work_limit(), 100_000);
     }
 
-    /// Each is the walk's own, not a default.
+    /// A name tree's walk is given the work `tree_nodes` says, the caller's
+    /// own, not a default.
     #[test]
-    fn each_tree_cap_is_the_callers() {
+    fn a_trees_work_is_the_callers() {
         let mut limits = Limits::DEFAULT;
-        (
-            limits.pages,
-            limits.page_depth,
-            limits.tree_depth,
-            limits.tree_nodes,
-        ) = (1, 2, 3, 4);
-        let trees = limits.trees();
-        assert_eq!(
-            [
-                trees.pages,
-                trees.page_depth,
-                trees.tree_depth,
-                trees.tree_nodes
-            ],
-            [1, 2, 3, 4]
-        );
+        limits.tree_nodes = 4;
+        assert_eq!(limits.tree_budget().work_limit(), 4);
     }
 }

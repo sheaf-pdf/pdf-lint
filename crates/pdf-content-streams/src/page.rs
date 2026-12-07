@@ -7,7 +7,8 @@
 //! (7.7.3.3, Table 31's `/Contents`).
 //!
 //! The streams are the caller's to read and decode: [`Join`] joins them
-//! as they're decoded, under [`Limits::content`], each decoded straight
+//! as they're decoded, within the call's
+//! [`stream_bytes`](pdf_objects::limits::Bounds::stream_bytes), each decoded straight
 //! into the joined bytes when the decoder appends to a buffer, or given by
 //! a reader of the file through pdf-objects' [`Streams`]
 //! ([`Join::push_from`]), a page's `/Contents` whole as PDFium reads it
@@ -19,10 +20,11 @@ use std::borrow::Cow;
 use std::fmt;
 use std::ops::Range;
 
+use pdf_objects::limits::{Bounds, Budget};
 use pdf_objects::{Object, ObjectId, Resolve, Streams, Unreadable, Value, Why};
 
 use crate::inline::ResCx;
-use crate::limits::Limits;
+use crate::limits::ReadAs;
 use crate::operations::Operations;
 use crate::tokens::{Tokens, tokens};
 use crate::unprinted::Len;
@@ -74,7 +76,7 @@ impl fmt::Display for SpanAcross {
 /// joins a page's. A token can still run from one into the next, as in
 /// PDFium, when a string or an inline image does. Offsets are into the
 /// joined bytes. A place in them ([`Pos`]) counts in 32 bits, which
-/// [`Join`] keeps within, refusing past 4 GiB whatever [`Limits::content`]
+/// [`Join`] keeps within, refusing past 4 GiB whatever the `stream_bytes`
 /// says; streams of more than 4 GiB together, joined by [`Concat::new`],
 /// which has no cap, give places past it as `u32::MAX`.
 #[derive(Clone)]
@@ -203,10 +205,10 @@ impl<'a> Concat<'a> {
     /// into them. With a sink ([`Tokens::with_sink`]), a string, a
     /// comment or an inline image that runs from one stream into the next
     /// is told too ([`Fault::Across`](crate::fault::Fault::Across)).
-    pub fn tokens<'s, 'r>(&'s self, res: &'r ResCx, limits: &Limits) -> Tokens<'s, 'r> {
+    pub fn tokens<'s, 'r>(&'s self, res: &'r ResCx, budget: Budget) -> Tokens<'s, 'r> {
         // Where each stream after the first starts.
         let joins = self.starts.get(1..).unwrap_or_default();
-        tokens(&self.bytes, res, limits).joined(joins)
+        tokens(&self.bytes, res, budget).joined(joins)
     }
 
     /// The joined bytes' operations ([`operations`](fn@crate::operations)),
@@ -215,8 +217,44 @@ impl<'a> Concat<'a> {
     /// ([`Operations::with_sink`]), a string, a comment or an inline image
     /// that runs from one stream into the next is told too
     /// ([`Fault::Across`](crate::fault::Fault::Across)).
-    pub fn operations<'s, 'r>(&'s self, res: &'r ResCx, limits: &Limits) -> Operations<'s, 'r> {
-        Operations::new(self.tokens(res, limits))
+    pub fn operations<'s, 'r>(&'s self, res: &'r ResCx, budget: Budget) -> Operations<'s, 'r> {
+        Operations::new(self.tokens(res, budget))
+    }
+
+    /// The joined bytes' tokens, read as `how` says, spending `budget`.
+    pub(crate) fn tokens_as<'s, 'r>(
+        &'s self,
+        res: &'r ResCx,
+        how: ReadAs,
+        budget: Budget,
+    ) -> Tokens<'s, 'r> {
+        (self.tokens(res, budget).caps(how.caps)).coded_ends(how.ends)
+    }
+
+    /// The joined bytes' operations, read as `how` says, spending `budget`.
+    pub(crate) fn operations_as<'s, 'r>(
+        &'s self,
+        res: &'r ResCx,
+        how: ReadAs,
+        budget: Budget,
+    ) -> Operations<'s, 'r> {
+        Operations::new(self.tokens_as(res, how, budget))
+    }
+
+    /// What `read` makes of the joined bytes' operations, read as `how`
+    /// says, `budget` lent to them, and what's left of it given back
+    /// whatever `read` gives.
+    pub(crate) fn lend<'s, 'r, T>(
+        &'s self,
+        res: &'r ResCx,
+        how: ReadAs,
+        budget: &mut Budget,
+        read: impl FnOnce(&mut Operations<'s, 'r>) -> T,
+    ) -> T {
+        let mut operations = self.operations_as(res, how, budget.take());
+        let read = read(&mut operations);
+        *budget = operations.into_budget();
+        read
     }
 }
 
@@ -225,15 +263,17 @@ fn small(n: usize) -> u32 {
 }
 
 /// Streams joined as they're read, a space between each, under
-/// [`Limits::content`]: the joined bytes, the spaces among them, are never
+/// the call's [`stream_bytes`](Bounds::stream_bytes): the joined bytes, the
+/// spaces among them, are one item, and never
 /// more. Stream `i` is the `i`th pushed, an empty one counted, as PDFium
 /// joins an empty stream too, its space and all, so a [`Pos`]'s stream is
 /// the index of the stream the caller gave.
 ///
 /// ```
-/// use pdf_content_streams::{Join, Limits, Pos};
+/// use pdf_content_streams::pdf_objects::limits::Bounds;
+/// use pdf_content_streams::{Join, Pos};
 ///
-/// let mut join = Join::new(&Limits::DEFAULT);
+/// let mut join = Join::new(&Bounds::DEFAULT);
 /// join.push(b"q 1 0 0 rg").unwrap();
 /// // A decoder that appends to a buffer decodes straight into the join.
 /// join.push_with(|out, room| {
@@ -271,14 +311,15 @@ impl fmt::Debug for Join {
 }
 
 impl Join {
-    /// None yet, under `limits.content`, and under 4 GiB, past which a
-    /// place in them can't be counted ([`Pos`]).
+    /// None yet, within `bounds`' [`stream_bytes`](Bounds::stream_bytes),
+    /// and under 4 GiB, past which a place in them can't be counted
+    /// ([`Pos`]).
     #[must_use]
-    pub fn new(limits: &Limits) -> Join {
+    pub fn new(bounds: &Bounds) -> Join {
         Join {
             bytes: Vec::new(),
             starts: Vec::new(),
-            cap: limits.content.min(PLACES),
+            cap: bounds.stream_bytes.min(PLACES),
             undecoded: Vec::new(),
         }
     }
@@ -375,7 +416,8 @@ impl Join {
     /// use pdf_content_streams::pdf_objects::{
     ///     Object, ObjectId, Unreadable, Why, WithStreams, resolve_fn,
     /// };
-    /// use pdf_content_streams::{Join, Limits, Pushed};
+    /// use pdf_content_streams::pdf_objects::limits::Bounds;
+    /// use pdf_content_streams::{Join, Pushed};
     ///
     /// // A page's two streams, and a third that doesn't decode.
     /// let nothing = resolve_fn(|_: ObjectId| None::<&Object>);
@@ -384,7 +426,7 @@ impl Join {
     ///     5 => Ok(b"0 0 9 9 re f Q".to_vec()),
     ///     _ => Err(Unreadable::new(id, Why::Damaged, "it doesn't decode")),
     /// });
-    /// let mut join = Join::new(&Limits::DEFAULT);
+    /// let mut join = Join::new(&Bounds::DEFAULT);
     /// join.push_from(&streams, ObjectId::new(4, 0)).unwrap();
     /// join.push_from(&streams, ObjectId::new(5, 0)).unwrap();
     /// let refused = join.push_from(&streams, ObjectId::new(6, 0));
@@ -433,7 +475,8 @@ impl Join {
     /// use pdf_content_streams::pdf_objects::{
     ///     Object, ObjectId, Unreadable, Why, WithStreams, resolve_fn,
     /// };
-    /// use pdf_content_streams::{Join, Limits};
+    /// use pdf_content_streams::pdf_objects::limits::Bounds;
+    /// use pdf_content_streams::Join;
     ///
     /// // A page's two streams, and between them one whose filter isn't read.
     /// let nothing = resolve_fn(|_: ObjectId| None::<&Object>);
@@ -442,7 +485,7 @@ impl Join {
     ///     6 => Ok(b"9 9 l S".to_vec()),
     ///     _ => Err(Unreadable::new(id, Why::Filter, "its filter isn't one the reader decodes")),
     /// });
-    /// let mut join = Join::new(&Limits::DEFAULT);
+    /// let mut join = Join::new(&Bounds::DEFAULT);
     /// for number in [4, 5, 6] {
     ///     join.push_or_empty(&streams, ObjectId::new(number, 0)).unwrap();
     /// }
@@ -498,7 +541,8 @@ impl Join {
     /// use pdf_content_streams::pdf_objects::{
     ///     Object, ObjectId, Unreadable, Why, WithStreams, dict, resolve_fn,
     /// };
-    /// use pdf_content_streams::{Join, Limits};
+    /// use pdf_content_streams::pdf_objects::limits::Bounds;
+    /// use pdf_content_streams::Join;
     ///
     /// // Streams 4 and 5, and 6 a dictionary, which is no stream.
     /// let stream = Object::stream(dict! {});
@@ -514,7 +558,7 @@ impl Join {
     ///     _ => Err(Unreadable::new(id, Why::Damaged, "no stream")),
     /// });
     /// let contents = Object::from(vec![Object::reference(4), Object::reference(6), Object::reference(5)]);
-    /// let mut join = Join::new(&Limits::DEFAULT);
+    /// let mut join = Join::new(&Bounds::DEFAULT);
     /// join.push_contents(file, &contents).unwrap();
     /// let page = join.finish();
     /// assert_eq!(page.bytes(), b"0 0 m 9 9 l  S");
@@ -600,7 +644,8 @@ fn named<'o, O: Resolve<'o>>(
     }
 }
 
-/// Streams joined past [`Limits::content`].
+/// Streams joined past the call's [`stream_bytes`](Bounds::stream_bytes),
+/// or 4 GiB.
 ///
 /// Exhaustive on purpose: the cap is the whole of what it says, taken apart
 /// by its field.

@@ -309,10 +309,8 @@ fn page_tree<S: ByteSource>(
     limits: &Limits,
     facts: &mut Facts,
 ) -> Result<(), Error> {
-    // The walk lists no more pages than the check takes, nor visits more
-    // nodes, so a tree past that isn't walked whole first, and goes no deeper
-    // than the caller's cap.
-    let tree_limits = limits.trees();
+    // A tree of more pages than the check takes isn't judged, as one past
+    // the walk's own caps isn't.
     let trailer = reading.trailer().dict();
     let root = match catalog(reading, trailer) {
         Ok(Some(root)) => root,
@@ -322,7 +320,11 @@ fn page_tree<S: ByteSource>(
             return Ok(());
         }
     };
-    let table = match pages(reading, root, Rules::Iso, &tree_limits, &mut ()) {
+    let table = match pages(reading, root, Rules::Iso, &mut ()) {
+        Ok(table) if table.len() > limits.pages => {
+            facts.unread.pages = Some(Unread::Capped);
+            return Ok(());
+        }
         Ok(table) => table,
         Err(pages::Error::TooDeep | pages::Error::TooManyPages) => {
             facts.unread.pages = Some(Unread::Capped);
@@ -379,8 +381,8 @@ fn page_tree<S: ByteSource>(
 /// caps, no key, or filters it doesn't take, is said as that, the hint
 /// stream's in its data ([`HintData::Unread`]), the sections' and the page
 /// tree's in [`Facts::unread`]. The caps are the reading's (its `read::Bounds`)
-/// and, on the page tree, [`Limits::pages`] on the pages and the nodes its
-/// walk reads, each, and [`Limits::page_depth`] on its depth. A page tree's
+/// and, on the page tree, pdf-semantics' (`PAGE_DEPTH` and `PAGES`), and
+/// [`Limits::pages`] on the pages it lists. A page tree's
 /// node in an object stream the reader doesn't decode, through filters it
 /// doesn't take or cut at its cap, the reader reads as damaged, so the tree
 /// is read without it, as the file's. A caller that holds the file read

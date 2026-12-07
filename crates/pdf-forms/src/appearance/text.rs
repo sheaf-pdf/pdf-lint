@@ -184,7 +184,7 @@ const MULTILINE_SIZES: usize = AUTO_SIZES.len() / 4;
 /// look.border_color = Some(Color::Gray(0.0));
 /// look.border = BoxBorder::new(1.0, BoxBorderStyle::Dashed).with_dash(&[3.0, 2.0]);
 /// // The field's default appearance, and the font it names.
-/// let da = DefaultAppearance::parse(b"/Helv 12 Tf 0 0 1 rg", &Limits::DEFAULT.annots.content).unwrap();
+/// let da = DefaultAppearance::parse(b"/Helv 12 Tf 0 0 1 rg", &mut Limits::DEFAULT.annots.bounds.budget()).unwrap();
 /// let font = FieldFont::standard(Std14::Helvetica);
 ///
 /// let made = text(&field, &look, &da, font.res().unwrap(), &font.layout(), &Limits::DEFAULT).unwrap();
@@ -343,7 +343,7 @@ impl fmt::Debug for MadeWithFallback {
 ///
 /// let field = TextField::new("Łukasz");
 /// let look = WidgetLook::new(100.0, 20.0);
-/// let da = DefaultAppearance::parse(b"/Helv 12 Tf 0 g", &Limits::DEFAULT.annots.content).unwrap();
+/// let da = DefaultAppearance::parse(b"/Helv 12 Tf 0 g", &mut Limits::DEFAULT.annots.bounds.budget()).unwrap();
 /// let font = FieldFont::standard(Std14::Helvetica);
 /// let made = text_with_fallback(
 ///     &field,

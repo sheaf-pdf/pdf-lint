@@ -268,22 +268,20 @@ impl CidMap {
     ) {
         let limits = reader.limits;
         let cid = |operand: &Operand| {
-            let cid = operand.object(&limits.content)?.as_integer()?;
+            let cid = operand.object()?.as_integer()?;
             u32::try_from(cid).ok()
         };
         let none = ResCx::none();
-        for operation in operations(data, &none, &limits.content) {
+        for operation in operations(data, &none, limits.bounds.budget()) {
             let Ok(operation) = operation else {
                 break;
             };
             match operation.name() {
-                b"endcodespacerange" => self.codespace.extend(codespace(&operation, limits)),
+                b"endcodespacerange" => self.codespace.extend(codespace(&operation)),
                 b"endcidrange" => {
                     let args: Vec<_> = operation.operands().collect();
                     for range in args.as_chunks::<3>().0 {
-                        let read = code(&range[0], limits)
-                            .zip(code(&range[1], limits))
-                            .zip(cid(&range[2]));
+                        let read = code(&range[0]).zip(code(&range[1])).zip(cid(&range[2]));
                         if let Some(((lo, hi), first)) = read {
                             ranges.push((lo, hi, (lo, first)));
                         }
@@ -292,13 +290,13 @@ impl CidMap {
                 b"endcidchar" => {
                     let args: Vec<_> = operation.operands().collect();
                     for pair in args.as_chunks::<2>().0 {
-                        if let Some((c, to)) = code(&pair[0], limits).zip(cid(&pair[1])) {
+                        if let Some((c, to)) = code(&pair[0]).zip(cid(&pair[1])) {
                             ranges.push((c, c, (c, to)));
                         }
                     }
                 }
                 b"def" if operation_name(&operation, 1).as_deref() == Some(&b"WMode"[..]) => {
-                    let mode = operation.arg(0).and_then(|m| m.object(&limits.content));
+                    let mode = operation.arg(0).and_then(|m| m.object());
                     let mode = mode.and_then(|m| m.as_integer());
                     self.vertical = mode.is_some_and(|m| m != 0);
                 }
@@ -344,8 +342,8 @@ fn operation_name<'a>(operation: &Operation<'a>, i: usize) -> Option<Cow<'a, [u8
 }
 
 /// The code a string operand of 1 to 4 bytes is.
-fn code(operand: &Operand, limits: &Limits) -> Option<u32> {
-    let string = operand.object(&limits.content)?;
+fn code(operand: &Operand) -> Option<u32> {
+    let string = operand.object()?;
     let string = string.as_bytes()?;
     (1..=4).contains(&string.len()).then(|| number(string))
 }
@@ -363,9 +361,9 @@ pub(crate) fn two_bytes(rest: &[u8]) -> (usize, u32) {
 
 /// A `codespacerange`'s ranges, from its operands: pairs of strings of one length,
 /// 1 to 4 bytes.
-fn codespace(operation: &Operation, limits: &Limits) -> Vec<(Vec<u8>, Vec<u8>)> {
+fn codespace(operation: &Operation) -> Vec<(Vec<u8>, Vec<u8>)> {
     let string = |operand: &Operand| {
-        let string = operand.object(&limits.content)?;
+        let string = operand.object()?;
         Some(string.as_bytes()?.to_vec())
     };
     let args: Vec<_> = operation.operands().collect();
@@ -470,7 +468,7 @@ impl CMap {
         let mut given = Given::new();
         let mut begun = None;
         let none = ResCx::none();
-        for operation in operations(bytes, &none, &limits.content) {
+        for operation in operations(bytes, &none, limits.bounds.budget()) {
             let Ok(operation) = operation else {
                 break;
             };
@@ -478,10 +476,10 @@ impl CMap {
             // its `end`, with nothing between them.
             let count = begun.take();
             match operation.name() {
-                b"endcodespacerange" => cmap.codespace.extend(codespace(&operation, limits)),
-                b"beginbfchar" | b"beginbfrange" => begun = Some(block_count(&operation, limits)),
-                b"endbfchar" => cmap.bfchars(&operation, count, &mut given, limits),
-                b"endbfrange" => cmap.bfranges(&operation, count, &mut given, limits),
+                b"endcodespacerange" => cmap.codespace.extend(codespace(&operation)),
+                b"beginbfchar" | b"beginbfrange" => begun = Some(block_count(&operation)),
+                b"endbfchar" => cmap.bfchars(&operation, count, &mut given),
+                b"endbfrange" => cmap.bfranges(&operation, count, &mut given),
                 _ => cmap.names_collection(&operation),
             }
         }
@@ -491,22 +489,16 @@ impl CMap {
 
     /// A `bfchar` block's mappings, where it holds `count` of them and each code is
     /// one. A destination of no text maps nothing.
-    fn bfchars(
-        &mut self,
-        block: &Operation,
-        count: Option<usize>,
-        given: &mut Given,
-        limits: &Limits,
-    ) {
+    fn bfchars(&mut self, block: &Operation, count: Option<usize>, given: &mut Given) {
         let args: Vec<_> = block.operands().collect();
         if count.is_none_or(|count| count.checked_mul(2) != Some(args.len())) {
             return;
         }
         let codes: Option<Vec<u32>> = (args.as_chunks::<2>().0.iter())
-            .map(|pair| source_code(&pair[0], limits).filter(|&c| c <= LAST_CODE))
+            .map(|pair| source_code(&pair[0]).filter(|&c| c <= LAST_CODE))
             .collect();
         for (code, pair) in codes.into_iter().flatten().zip(args.as_chunks::<2>().0) {
-            let units = destination(&pair[1], limits);
+            let units = destination(&pair[1]);
             self.map_each(code, units.as_deref(), given);
         }
     }
@@ -517,26 +509,17 @@ impl CMap {
     /// that's past it, on purpose: writers map `<0000> <FFFF> <0000>`, where PDFium's
     /// text is the same, by a code's own, and subsets' ranges cross a byte, whose blocks
     /// it loses. An array shorter than that is read by the low byte, as PDFium's.
-    fn bfranges(
-        &mut self,
-        block: &Operation,
-        count: Option<usize>,
-        given: &mut Given,
-        limits: &Limits,
-    ) {
+    fn bfranges(&mut self, block: &Operation, count: Option<usize>, given: &mut Given) {
         let args: Vec<_> = block.operands().collect();
         if count.is_none_or(|count| count.checked_mul(3) != Some(args.len())) {
             return;
         }
         let mut ranges = Vec::with_capacity(args.len() / 3);
         for range in args.as_chunks::<3>().0 {
-            let (Some(lo), Some(last)) = (
-                source_code(&range[0], limits),
-                source_code(&range[1], limits),
-            ) else {
+            let (Some(lo), Some(last)) = (source_code(&range[0]), source_code(&range[1])) else {
                 return;
             };
-            let to = range[2].object(&limits.content);
+            let to = range[2].object();
             let items = to.as_ref().and_then(|to| to.as_array());
             let whole = (lo..=LAST_CODE).contains(&last)
                 && items.is_none_or(|items| items.len() as u32 == last - lo + 1);
@@ -649,17 +632,17 @@ impl CMap {
 const LAST_CODE: u32 = 0xffff;
 
 /// The count a `beginbfchar` or `beginbfrange` says of its block; what's no count, 0.
-fn block_count(begin: &Operation, limits: &Limits) -> usize {
+fn block_count(begin: &Operation) -> usize {
     (begin.arg(0))
-        .and_then(|count| count.object(&limits.content)?.as_integer())
+        .and_then(|count| count.object()?.as_integer())
         .and_then(|count| usize::try_from(count).ok())
         .unwrap_or(0)
 }
 
 /// The code a string operand of a `/ToUnicode` CMap is, of any length its value fits
 /// 32 bits in; a string of nothing is none.
-fn source_code(operand: &Operand, limits: &Limits) -> Option<u32> {
-    let string = operand.object(&limits.content)?;
+fn source_code(operand: &Operand) -> Option<u32> {
+    let string = operand.object()?;
     let string = string.as_bytes().filter(|string| !string.is_empty())?;
     string
         .iter()
@@ -667,8 +650,8 @@ fn source_code(operand: &Operand, limits: &Limits) -> Option<u32> {
 }
 
 /// A `bfchar` destination's UTF-16 units: a string's, or a glyph name's text's.
-fn destination(operand: &Operand, limits: &Limits) -> Option<Vec<u16>> {
-    let destination = operand.object(&limits.content)?;
+fn destination(operand: &Operand) -> Option<Vec<u16>> {
+    let destination = operand.object()?;
     if let Some(s) = destination.as_bytes() {
         return Some(utf16_units(s));
     }

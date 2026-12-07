@@ -9,8 +9,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use pdf_content_streams::{
-    Blend, FillRule, Limits as ContentLimits, LineCap, LineJoin, Operand, Operation, Operator,
-    TextMode,
+    Blend, FillRule, LineCap, LineJoin, Operand, Operation, Operator, TextMode,
 };
 use pdf_fonts::FontId;
 use pdf_objects::{Object, ObjectId};
@@ -546,7 +545,7 @@ impl State {
     }
 
     /// Applies an operator that updates non-resource graphics/color/text state.
-    pub(crate) fn set(&mut self, op: Operator, step: &Operation<'_>, content_lim: &ContentLimits) {
+    pub(crate) fn set(&mut self, op: Operator, step: &Operation<'_>) {
         match op {
             Operator::Transform => {
                 if let Some(m) = matrix(step) {
@@ -563,7 +562,7 @@ impl State {
                 {
                     let dashes: Vec<f32> = array
                         .elements()
-                        .filter(|e| e.object(content_lim).is_some())
+                        .filter(|e| e.object().is_some())
                         .map(|e| e.number())
                         .filter(|v| v.is_finite())
                         .collect();
@@ -737,11 +736,11 @@ impl State {
 
     /// Computes the state after a line-moving text operator (`Td`, `TD`, `T*`,
     /// or the line-advance portion of `'` / `"`).
-    pub(crate) fn moved(&self, op: Operator, step: &Operation<'_>, lim: &ContentLimits) -> State {
+    pub(crate) fn moved(&self, op: Operator, step: &Operation<'_>) -> State {
         let mut moved = self.clone();
         match op {
             Operator::NextLineShow | Operator::NextLineShowSpaced => moved.next_line_of(op, step),
-            _ => moved.set(op, step, lim),
+            _ => moved.set(op, step),
         }
         moved
     }

@@ -20,8 +20,9 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use pdf_fonts::pdf_content_streams::{Limits as ContentLimits, ResCx, operations};
+use pdf_fonts::pdf_content_streams::{ResCx, operations};
 use pdf_fonts::{Fault, Font, FontKind, GlyphBox, Limits};
+use pdf_objects::limits::Budget;
 use pdf_objects::{ObjectId, Resolve};
 use pdf_structure::read::{Options, Reading};
 
@@ -204,13 +205,13 @@ fn ours(bytes: &[u8], kind: &str) -> String {
     let mut shown = Vec::new();
     let mut tw = 0.0;
     let none = ResCx::none();
-    for operation in operations(&content, &none, &ContentLimits::DEFAULT) {
+    for operation in operations(&content, &none, Budget::default()) {
         let operation = operation.expect("a case's content reads");
         match operation.name() {
             b"Tw" => tw = operation.arg(0).expect("its operand").number(),
             b"Tj" => {
                 let string = operation.arg(0).expect("its operand");
-                let string = string.object(&ContentLimits::DEFAULT).expect("a string");
+                let string = string.object().expect("a string");
                 shown = string.as_bytes().expect("a string").to_vec();
             }
             _ => {}

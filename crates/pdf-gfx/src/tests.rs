@@ -7,6 +7,7 @@ use pdf_content_streams::{
     Blend, Color, Concat, FillRule, GState, Join, LineCap, LineJoin, Paint, Res, Reserved, TextMode,
 };
 use pdf_fonts::{Fonts, Std14};
+use pdf_objects::limits::{Bounds, Budget};
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{Dict, Object, ObjectId, Stream, Unreadable, Why, WithStreams, dict};
 use pdf_semantics::pages;
@@ -1625,7 +1626,7 @@ fn encode_rewrites_relative_text_moves_into_position_independent_runs() {
     // Encoded page and Form stream must contain zero relative line-moving operators (`T*`, `TD`, `'`, `"`).
     for bytes in std::iter::once(&encoded.content).chain(encoded.forms.iter().map(|(_, b)| b)) {
         let res_cx = pdf_content_streams::ResCx::default();
-        for op in pdf_content_streams::operations(bytes, &res_cx, &Limits::DEFAULT.content) {
+        for op in pdf_content_streams::operations(bytes, &res_cx, Bounds::DEFAULT.budget()) {
             let op = op.unwrap();
             assert!(
                 !matches!(
@@ -1710,7 +1711,7 @@ fn encode_rejects_unwritable_inline_images_and_undecoded_page_streams() {
     bad_store
         .objects
         .insert(bad_id, Object::from(Stream::new(dict! {}, Vec::new())));
-    let mut join = Join::new(&Limits::DEFAULT.content);
+    let mut join = Join::new(&Bounds::DEFAULT);
     join.push_or_empty(&bad_store.as_streams(), bad_id).unwrap();
     let concat_with_undecoded = join.finish();
     let err = encode(
@@ -1889,14 +1890,7 @@ fn canvas_shapes_borders_xobjects_marks_and_page_geom_integration() {
         p.set("Parent", root_id);
     }
     let catalog = dict! { "Pages" => root_id };
-    let table = pages::pages(
-        &store.objects,
-        &catalog,
-        Rules::Pdfium,
-        &pdf_semantics::Limits::DEFAULT,
-        &mut (),
-    )
-    .unwrap();
+    let table = pages::pages(&store.objects, &catalog, Rules::Pdfium, &mut ()).unwrap();
     let geom = PageGeom::from_page(table.get(0).unwrap());
     assert_eq!(geom.rotation, Rotation::R90);
     assert_eq!(geom.user_unit, 2.0);
@@ -2581,7 +2575,7 @@ fn encode_preserves_inherited_spacing_on_reused_form_with_nonfinite_quote_op() {
 }
 
 fn parse_da(da: &[u8]) -> DefaultAppearance {
-    DefaultAppearance::parse(da, &pdf_content_streams::Limits::DEFAULT).expect("the /DA parses")
+    DefaultAppearance::parse(da, &mut Budget::default()).expect("the /DA parses")
 }
 
 #[test]
@@ -3024,7 +3018,7 @@ fn default_appearance_round_trips_what_it_writes() {
             state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
             buf.extend_from_slice(tokens[(state >> 32) as usize % tokens.len()]);
         }
-        if DefaultAppearance::parse(&buf, &pdf_content_streams::Limits::DEFAULT).is_some() {
+        if DefaultAppearance::parse(&buf, &mut Budget::default()).is_some() {
             parsed += 1;
             again(&buf);
         }
@@ -3056,24 +3050,52 @@ fn default_appearance_debug_reports_the_names_length_not_the_name() {
 
 #[test]
 fn default_appearance_parse_is_refused_past_a_content_cap() {
-    let src = b"/Helv 12 Tf 0.1 0.2 0.3 rg";
-    assert!(DefaultAppearance::parse(src, &pdf_content_streams::Limits::DEFAULT).is_some());
-
-    // `rg` has three operands: a cap of two refuses the string whole.
-    let mut limits = pdf_content_streams::Limits::DEFAULT;
-    limits.operands = 2;
-    assert_eq!(DefaultAppearance::parse(src, &limits), None);
-    // Under the same cap, what stays within it parses.
-    assert!(DefaultAppearance::parse(b"/Helv 12 Tf 0 g", &limits).is_some());
+    // An operator of `OPERANDS` operands parses; one more refuses the string
+    // whole.
+    let src = |n: usize| format!("/Helv 12 Tf {}rg", "0 ".repeat(n)).into_bytes();
+    let operands = pdf_content_streams::OPERANDS;
+    assert!(DefaultAppearance::parse(&src(operands), &mut Budget::default()).is_some());
+    assert_eq!(
+        DefaultAppearance::parse(&src(operands + 1), &mut Budget::default()),
+        None
+    );
 
     // What can't be lexed is refused too.
     assert_eq!(
-        DefaultAppearance::parse(
-            b"/Helv 12 Tf (unclosed",
-            &pdf_content_streams::Limits::DEFAULT
-        ),
+        DefaultAppearance::parse(b"/Helv 12 Tf (unclosed", &mut Budget::default()),
         None
     );
+}
+
+/// A `/DA` is read as content is, spending the budget it's given: an inline
+/// image's data decoded to find its end is work, and with too little left
+/// it's refused at its `BI`.
+/// What's left is given back however the reading ends.
+#[test]
+fn default_appearance_parse_spends_its_budget_and_gives_back_whats_left() {
+    use pdf_content_streams::ErrorKind;
+
+    // One sample, its data compressed: decoded to find where it ends.
+    let src =
+        b"/Helv 12 Tf BI /W 1 /H 1 /BPC 8 /CS /G /F /Fl ID x\x9cc\x00\x00\x00\x01\x00\x01 EI 0 g";
+    let mut budget = Budget::default();
+    let parsed = DefaultAppearance::parse(src, &mut budget).expect("it parses");
+    assert_eq!(parsed.color, Some(pdf_content_streams::Color::Gray(0.0)));
+    let spent = budget.work_used();
+    assert!(spent > 0);
+    // One with no image spends nothing.
+    assert!(DefaultAppearance::parse(b"/Helv 12 Tf 0 g", &mut budget).is_some());
+    assert_eq!(budget.work_used(), spent);
+
+    let mut none = Bounds::DEFAULT.with_work(spent - 1).budget();
+    let (parsed, faults) = da_faults_under(src, &none);
+    assert_eq!(parsed, None);
+    assert!(
+        matches!(&faults[..], [Fault::DefaultAppearanceUnreadable(e)] if e.kind == ErrorKind::ImageEnds && e.at == 12),
+        "{faults:?}"
+    );
+    assert_eq!(DefaultAppearance::parse(src, &mut none), None);
+    assert_eq!(none.work_used(), none.work_limit());
 }
 
 #[test]
@@ -4552,14 +4574,16 @@ fn box_bands_draw_box_borders_bands_alone() {
 
 /// `da` parsed with a sink, held to what `parse` gives: the value, and the
 /// faults told, each at a place with no object and no span.
-fn da_faults_under(
-    da: &[u8],
-    limits: &pdf_content_streams::Limits,
-) -> (Option<DefaultAppearance>, Vec<Fault>) {
+/// What `da` parses to and the faults told of it, each reading under a fresh
+/// copy of `budget`; read alike by each sink.
+fn da_faults_under(da: &[u8], budget: &Budget) -> (Option<DefaultAppearance>, Vec<Fault>) {
     let mut faults = Vec::new();
-    let parsed = DefaultAppearance::parse_with(da, limits, &mut faults);
-    assert_eq!(parsed, DefaultAppearance::parse(da, limits));
-    assert_eq!(parsed, DefaultAppearance::parse_with(da, limits, &mut ()));
+    let parsed = DefaultAppearance::parse_with(da, &mut budget.clone(), &mut faults);
+    assert_eq!(parsed, DefaultAppearance::parse(da, &mut budget.clone()));
+    assert_eq!(
+        parsed,
+        DefaultAppearance::parse_with(da, &mut budget.clone(), &mut ())
+    );
     let faults = faults
         .into_iter()
         .map(|(place, fault)| {
@@ -4571,7 +4595,7 @@ fn da_faults_under(
 }
 
 fn da_faults(da: &[u8]) -> (Option<DefaultAppearance>, Vec<Fault>) {
-    da_faults_under(da, &pdf_content_streams::Limits::DEFAULT)
+    da_faults_under(da, &Budget::default())
 }
 
 #[test]
@@ -4687,11 +4711,14 @@ fn default_appearance_parse_with_tells_each_fault_at_its_offset() {
         )
     );
     // A cap passed is told by its kind, at the first operand past it.
-    let mut limits = pdf_content_streams::Limits::DEFAULT;
-    limits.operands = 2;
+    let operands = pdf_content_streams::OPERANDS;
+    let past = format!("/Helv 12 Tf {}rg", "0 ".repeat(operands + 1));
     assert_eq!(
-        da_faults_under(b"/Helv 12 Tf 0.1 0.2 0.3 rg", &limits),
-        (None, vec![unreadable(20, ErrorKind::Operands)])
+        da_faults(past.as_bytes()),
+        (
+            None,
+            vec![unreadable(12 + 2 * operands, ErrorKind::Operands)]
+        )
     );
 
     // No `Tf` names a font: told last, with no offset.
@@ -4748,7 +4775,6 @@ fn default_appearance_parse_with_gives_what_parse_gives_whatever_the_sink() {
     .chain([format!("{huge} Tc /F {huge} Tf {huge} g 9 Tr").into_bytes()])
     .collect();
     for src in &sources {
-        let limits = pdf_content_streams::Limits::DEFAULT;
         let (parsed, told) = da_faults(src);
         // A sink that wants nothing is told nothing, and the value is the
         // same; one that wants faults is told each, through `dyn` too.
@@ -4757,7 +4783,7 @@ fn default_appearance_parse_with_gives_what_parse_gives_whatever_the_sink() {
             told: 0,
         };
         assert_eq!(
-            DefaultAppearance::parse_with(src, &limits, &mut quiet),
+            DefaultAppearance::parse_with(src, &mut Budget::default(), &mut quiet),
             parsed
         );
         assert_eq!(quiet.told, 0);
@@ -4766,7 +4792,10 @@ fn default_appearance_parse_with_gives_what_parse_gives_whatever_the_sink() {
             told: 0,
         };
         let sink: &mut dyn pdf_objects::fault::Sink<Fault> = &mut counted;
-        assert_eq!(DefaultAppearance::parse_with(src, &limits, sink), parsed);
+        assert_eq!(
+            DefaultAppearance::parse_with(src, &mut Budget::default(), sink),
+            parsed
+        );
         assert_eq!(counted.told, told.len());
         // The faults name no font and quote no operand.
         for fault in &told {

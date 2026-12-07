@@ -7,9 +7,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io::Write as _;
 
+use pdf_objects::limits::HOPS;
 use pdf_objects::{Data, Object, ObjectId, Resolve, Value, dict, serialize};
 
-use crate::Limits;
 use crate::iter;
 use crate::names::ResKind;
 use crate::operator::{FillRule, Paint};
@@ -280,7 +280,8 @@ impl Reserved {
     /// The names `resources`, a resources dictionary, binds in each
     /// category, read through `objects`: the dictionary, or a category of
     /// it, given by reference is followed, as are references to
-    /// references, up to [`Limits::hops`] in a row; a stream is read as
+    /// references, up to [`HOPS`](pdf_objects::limits::HOPS) in a row; a
+    /// stream is read as
     /// its dictionary, as pdf-objects reads one. `objects` is any resolver,
     /// taken by value: a [`resolve_fn`](pdf_objects::resolve_fn), a map, or
     /// a `&dyn Resolve`.
@@ -301,13 +302,9 @@ impl Reserved {
     /// binds hold, in time and in memory: an image's data in memory that a
     /// writer's name binds is copied.
     #[must_use]
-    pub fn read<'r, 'o: 'r, R: Resolve<'o>>(
-        objects: R,
-        resources: Option<&'r Object>,
-        limits: &Limits,
-    ) -> Reserved {
+    pub fn read<'r, 'o: 'r, R: Resolve<'o>>(objects: R, resources: Option<&'r Object>) -> Reserved {
         phase!(DEBUG, "reserved");
-        let hops = limits.hops;
+        let hops = HOPS;
         let mut names = BTreeMap::new();
         let mut told = BTreeMap::new();
         let resources = resources

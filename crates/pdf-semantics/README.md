@@ -16,7 +16,7 @@ Read and write PDF document-level data structures—dates, page trees, name and 
 - **Document `/Info` dictionaries (`info`):** `info::read` and `info::write` decode and serialize standard `/Info` text strings (under ISO or PDFium rules) and dates (`info::Dated`).
 - **Destinations, actions & outlines (`dest`, `action`, `outlines`):** `dest::DestTable`, `dest::resolve_dest`, and `dest::read` resolve explicit and named destinations across Catalog `/Names/Dests` and `/Dests`; `action::read_chain`, `action::read_additional`, and `action::open_action` walk bounded `/A`, `/Next`, `/AA`, and `/OpenAction` action chains; `outlines::read` and `outlines::write` read and construct `/Outlines` bookmark hierarchies.
 - **Page labels, embedded files, optional content & viewer preferences (`labels`, `files`, `ocg`, `viewer`):** `labels::read` and `labels::write` format and serialize `/PageLabels` ranges; `files::embedded_files`, `files::associated_files`, `files::write_embedded`, and `files::write_embedded_tree` inspect and build `/EmbeddedFiles` and `/AF` attachments; `ocg::read` and `OcState::is_visible` evaluate `/OCProperties` (`/OCG` and `/OCMD`) layer visibility; and `viewer::read` and `viewer::apply_catalog` handle `/ViewerPreferences`, `/PageLayout`, `/PageMode`, and `/Lang`.
-- **Diagnostics & safety (`Fault`, `Limits`):** Spec departures are reported with byte spans to a `pdf-objects` `fault::Sink<Fault>` (skipped at zero cost when `()` is passed). `Limits` bounds tree depth, node counts, page counts, and XMP packet sizes; locked or capped objects fail explicitly with `Unreadable` rather than silently truncating results.
+- **Diagnostics & safety (`Fault`, the constants, `Budget`):** Spec departures are reported with byte spans to a `pdf-objects` `fault::Sink<Fault>` (skipped at zero cost when `()` is passed). Constants (`TREE_DEPTH`, `PAGE_DEPTH`, `PAGES` and the rest) bound how deep things nest and how large a page tree is; what a file can make as large as it likes spends the call's `pdf-objects` `Budget`, a unit of work for each name or number tree node and each outline item, and an XMP packet's bytes at most its `stream_bytes`; locked or capped objects fail explicitly with `Unreadable` rather than silently truncating results.
 
 ## Quickstart
 
@@ -29,7 +29,8 @@ use pdf_semantics::date::Date;
 use pdf_semantics::pages::{self, Origin, PdfBox};
 use pdf_semantics::pdf_objects::pdf_tokenizer::Rules;
 use pdf_semantics::pdf_objects::{Object, ObjectId, dict};
-use pdf_semantics::{Limits, xmp};
+use pdf_semantics::pdf_objects::limits::Budget;
+use pdf_semantics::xmp;
 
 // Three pages, objects 1 to 3, under a tree whose nodes are numbered from 10.
 let numbered = [ObjectId::new(1, 0), ObjectId::new(2, 0), ObjectId::new(3, 0)];
@@ -38,7 +39,7 @@ let ids = || {
     next += 1;
     ObjectId::new(next - 1, 0)
 };
-let written = pages::write(&numbered, 2, &Limits::DEFAULT, ids).unwrap();
+let written = pages::write(&numbered, 2, ids).unwrap();
 
 // The nodes, a box on the root for every page, and each page under its node.
 let media = vec![Object::from(0), Object::from(0), Object::from(612), Object::from(792)];
@@ -56,7 +57,7 @@ for (&page, &parent) in numbered.iter().zip(&written.parents) {
 // Read back by ISO's rules with nothing told, the last page's box its root's.
 let catalog = dict! { "Pages" => written.root };
 let mut faults = Vec::new();
-let table = pages::pages(&objects, &catalog, Rules::Iso, &Limits::DEFAULT, &mut faults).unwrap();
+let table = pages::pages(&objects, &catalog, Rules::Iso, &mut faults).unwrap();
 assert!(faults.is_empty());
 let last = table.get(2).unwrap();
 assert_eq!(last.id, Some(ObjectId::new(3, 0)));
@@ -69,7 +70,7 @@ let mut claims = xmp::Claims::default();
 claims.pdfa_part = Some("2".into());
 claims.pdfa_conformance = Some("B".into());
 let packet = xmp::write(&claims).unwrap();
-let read = xmp::read(packet.as_bytes(), None, &Limits::DEFAULT, &mut ()).unwrap();
+let read = xmp::read(packet.as_bytes(), None, &Budget::default(), &mut ()).unwrap();
 assert_eq!(read.conformance().unwrap().pdfa.unwrap().to_string(), "PDF/A-2b");
 
 // A date: the apostrophe PDF 1.7 wrote last is read past, and not written.

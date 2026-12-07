@@ -8,6 +8,7 @@ use pdf_content_streams::{Concat, FillRule};
 use pdf_gfx::{ActiveColorSpace, Event, Matrix, Point, Rect};
 use pdf_objects::Why;
 use pdf_objects::fault::{Place, Sink};
+use pdf_objects::limits::Budget;
 use pdf_objects::{Dict, Object, ObjectId, Resolve, Streams, Unreadable};
 use vello_cpu::Pixmap as VelloPixmap;
 
@@ -179,20 +180,15 @@ where
 
     let prepared = if let Some(obj) = space_obj {
         let mut csink = ColorSink(sink);
-        if let Some(space) = Space::read(objects, obj, &ctx.opts.limits.color, &mut csink)? {
+        let mut budget = ctx.opts.limits.bounds.budget();
+        if let Some(space) = Space::read(objects, obj, &mut budget, &mut csink)? {
             // Uncolored `/Pattern` space `[/Pattern /BaseSpace]` evaluates its underlying
             // base space when painting an uncolored tiling pattern.
             let target_space = match &space {
                 Space::Pattern(Some(base)) => base.as_ref(),
                 other => other,
             };
-            PreparedSpace::from_space(
-                objects,
-                target_space,
-                &eval_opts,
-                &ctx.opts.limits.color,
-                &mut csink,
-            )?
+            PreparedSpace::from_space(objects, target_space, &eval_opts, &mut budget, &mut csink)?
         } else {
             None
         }
@@ -683,12 +679,13 @@ where
     eval_opts.output_intent_profile = ctx.output_intent_icc;
 
     let mut csink = ColorSink(sink);
-    let Some(space) = Space::read(objects, cs_obj, &opts.limits.color, &mut csink)? else {
+    let mut budget = opts.limits.bounds.budget();
+    let Some(space) = Space::read(objects, cs_obj, &mut budget, &mut csink)? else {
         state.approximated = true;
         return Ok(None);
     };
     let Some(prepared) =
-        PreparedSpace::from_space(objects, &space, &eval_opts, &opts.limits.color, &mut csink)?
+        PreparedSpace::from_space(objects, &space, &eval_opts, &mut budget, &mut csink)?
     else {
         state.approximated = true;
         return Ok(None);
@@ -819,7 +816,7 @@ fn read_shading_functions<'o, O, S>(
     objects: O,
     dict: &'o Dict,
     rules: pdf_objects::Rules,
-    limits: &pdf_color::Limits,
+    budget: &mut Budget,
     sink: &mut ColorSink<'_, S>,
 ) -> Result<Option<Vec<Function>>, Error>
 where
@@ -833,14 +830,14 @@ where
     if let Some(arr) = resolved.and_then(Object::as_array) {
         let mut funcs = Vec::with_capacity(arr.len().min(16));
         for item in arr.iter().take(16) {
-            let Some(f) = Function::read(objects, item, rules, limits, sink)? else {
+            let Some(f) = Function::read(objects, item, rules, budget, sink)? else {
                 return Ok(None);
             };
             funcs.push(f);
         }
         Ok((!funcs.is_empty()).then_some(funcs))
     } else {
-        Ok(Function::read(objects, fn_raw, rules, limits, sink)?.map(|f| vec![f]))
+        Ok(Function::read(objects, fn_raw, rules, budget, sink)?.map(|f| vec![f]))
     }
 }
 
@@ -878,7 +875,13 @@ where
     O: Resolve<'o> + Streams + Copy,
     S: Sink<Fault> + ?Sized,
 {
-    let Some(funcs) = read_shading_functions(objects, dict, opts.rules, &opts.limits.color, sink)?
+    let Some(funcs) = read_shading_functions(
+        objects,
+        dict,
+        opts.rules,
+        &mut opts.limits.bounds.budget(),
+        sink,
+    )?
     else {
         return Ok(());
     };
@@ -950,7 +953,13 @@ where
     let Some([ax0, ay0, ax1, ay1]) = dict_float4(objects, dict, b"Coords")? else {
         return Ok(());
     };
-    let Some(funcs) = read_shading_functions(objects, dict, opts.rules, &opts.limits.color, sink)?
+    let Some(funcs) = read_shading_functions(
+        objects,
+        dict,
+        opts.rules,
+        &mut opts.limits.bounds.budget(),
+        sink,
+    )?
     else {
         return Ok(());
     };
@@ -1047,7 +1056,13 @@ where
     if r0 < 0.0 || r1 < 0.0 {
         return Ok(());
     }
-    let Some(funcs) = read_shading_functions(objects, dict, opts.rules, &opts.limits.color, sink)?
+    let Some(funcs) = read_shading_functions(
+        objects,
+        dict,
+        opts.rules,
+        &mut opts.limits.bounds.budget(),
+        sink,
+    )?
     else {
         return Ok(());
     };
@@ -1178,7 +1193,13 @@ where
     {
         return Ok(());
     }
-    let funcs = read_shading_functions(objects, dict, opts.rules, &opts.limits.color, sink)?;
+    let funcs = read_shading_functions(
+        objects,
+        dict,
+        opts.rules,
+        &mut opts.limits.bounds.budget(),
+        sink,
+    )?;
     let n_vals = if funcs.is_some() {
         1usize
     } else {
@@ -1190,7 +1211,7 @@ where
     if decode_arr.len() < 4 + n_vals * 2 {
         return Ok(());
     }
-    let data = match objects.decoded(stream_id, opts.limits.color.stream_bytes) {
+    let data = match objects.decoded(stream_id, opts.limits.bounds.stream_bytes) {
         Ok(b) => b,
         Err(e) if matches!(e.why, Why::Damaged | Why::Filter | Why::Limit) => {
             sink.0

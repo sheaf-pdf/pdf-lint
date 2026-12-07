@@ -4,13 +4,14 @@
 #[cfg(feature = "icc")]
 use std::collections::BTreeMap;
 
+use pdf_color::pdf_objects::limits::{Bounds, Budget};
 use pdf_color::pdf_objects::{
     Object, ObjectId, Resolve, Rules, Stream, Streams, Unreadable, Why, WithStreams, dict,
     resolve_fn,
 };
 use pdf_color::{
-    EvalOptions, Fault, Function, FunctionKind, Limits, LookupError, Paint, PreparedSpace, Space,
-    Spaces,
+    EvalOptions, Fault, Function, FunctionKind, LookupError, Paint, PreparedSpace, SPACE_DEPTH,
+    Space, Spaces,
 };
 
 fn empty_streams<'o>() -> impl Resolve<'o> + Streams + Copy {
@@ -36,7 +37,7 @@ fn type0_sampled_functions_unpack_all_bit_depths_and_interpolate() {
         empty_streams(),
         &stream8,
         Rules::Iso,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
         &mut faults,
     )
     .unwrap()
@@ -67,7 +68,7 @@ fn type0_sampled_functions_unpack_all_bit_depths_and_interpolate() {
         empty_streams(),
         &stream4,
         Rules::Iso,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
         &mut (),
     )
     .unwrap()
@@ -92,9 +93,15 @@ fn type0_sampled_functions_unpack_all_bit_depths_and_interpolate() {
             "BitsPerSample" => bps,
         };
         let s = Object::from(Stream::new(d, bytes));
-        let func = Function::read(empty_streams(), &s, Rules::Iso, &Limits::DEFAULT, &mut ())
-            .unwrap()
-            .unwrap();
+        let func = Function::read(
+            empty_streams(),
+            &s,
+            Rules::Iso,
+            &mut Budget::default(),
+            &mut (),
+        )
+        .unwrap()
+        .unwrap();
         assert_eq!(func.eval_vec(&[0.0]), Some(vec![0.0]));
         assert!((func.eval_vec(&[1.0]).unwrap()[0] - want_hi).abs() < 1e-6);
     }
@@ -114,7 +121,7 @@ fn type0_sampled_functions_unpack_all_bit_depths_and_interpolate() {
             empty_streams(),
             &short_stream,
             Rules::Iso,
-            &Limits::DEFAULT,
+            &mut Budget::default(),
             &mut faults
         )
         .unwrap()
@@ -155,7 +162,7 @@ fn type2_and_type3_exponential_and_stitching_functions() {
         empty_streams(),
         &stitch,
         Rules::Iso,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
         &mut faults,
     )
     .unwrap()
@@ -195,7 +202,7 @@ fn type4_postscript_calculator_covers_table_42_and_enforces_caps() {
             empty_streams(),
             &s,
             Rules::Iso,
-            &Limits::DEFAULT,
+            &mut Budget::default(),
             &mut faults,
         )
         .unwrap()
@@ -258,7 +265,7 @@ fn type4_postscript_calculator_covers_table_42_and_enforces_caps() {
             empty_streams(),
             &bad,
             Rules::Iso,
-            &Limits::DEFAULT,
+            &mut Budget::default(),
             &mut faults
         )
         .unwrap()
@@ -283,23 +290,23 @@ fn default_decode_and_lookup_extraction_helpers() {
         Object::bytes(*b"\x10\x20\x30\x40\x50\x60"),
     ]);
 
-    let lab_sp = Space::read(empty_streams(), &lab, &Limits::DEFAULT, &mut ())
+    let lab_sp = Space::read(empty_streams(), &lab, &mut Budget::default(), &mut ())
         .unwrap()
         .unwrap();
     assert_eq!(
         lab_sp
-            .default_decode(empty_streams(), 8, &Limits::DEFAULT)
+            .default_decode(empty_streams(), 8, &mut Budget::default())
             .unwrap(),
         Some(vec![(0.0, 100.0), (-80.0, 80.0), (-50.0, 90.0)])
     );
 
     let store_idx = empty_streams();
-    let idx_sp = Space::read(store_idx, &indexed, &Limits::DEFAULT, &mut ())
+    let idx_sp = Space::read(store_idx, &indexed, &mut Budget::default(), &mut ())
         .unwrap()
         .unwrap();
     assert_eq!(
         idx_sp
-            .default_decode(store_idx, 4, &Limits::DEFAULT)
+            .default_decode(store_idx, 4, &mut Budget::default())
             .unwrap(),
         Some(vec![(0.0, 15.0)])
     );
@@ -328,7 +335,7 @@ fn iso_vs_pdfium_color_policies_and_special_colorants() {
         empty_streams(),
         &cal_gray,
         &EvalOptions::ISO,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
         &mut (),
     )
     .unwrap()
@@ -337,7 +344,7 @@ fn iso_vs_pdfium_color_policies_and_special_colorants() {
         empty_streams(),
         &cal_gray,
         &EvalOptions::PDFIUM,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
         &mut (),
     )
     .unwrap()
@@ -358,7 +365,7 @@ fn iso_vs_pdfium_color_policies_and_special_colorants() {
         empty_streams(),
         &dev_gray,
         &iso_with_defaults,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
         &mut (),
     )
     .unwrap()
@@ -391,7 +398,7 @@ fn iso_vs_pdfium_color_policies_and_special_colorants() {
         empty_streams(),
         &sep_none,
         &EvalOptions::PDFIUM,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
         &mut (),
     )
     .unwrap()
@@ -412,7 +419,7 @@ fn iso_vs_pdfium_color_policies_and_special_colorants() {
         empty_streams(),
         &sep_all,
         &EvalOptions::ISO,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
         &mut (),
     )
     .unwrap()
@@ -421,7 +428,7 @@ fn iso_vs_pdfium_color_policies_and_special_colorants() {
         empty_streams(),
         &sep_all,
         &EvalOptions::PDFIUM,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
         &mut (),
     )
     .unwrap()
@@ -483,7 +490,7 @@ fn icc_profiles_convert_via_moxcms_and_corrupt_profiles_fall_back_with_fault() {
         store,
         &icc_p3,
         &EvalOptions::ISO,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
         &mut faults,
     )
     .unwrap()
@@ -501,7 +508,7 @@ fn icc_profiles_convert_via_moxcms_and_corrupt_profiles_fall_back_with_fault() {
         store,
         &icc_gray,
         &EvalOptions::ISO,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
         &mut faults,
     )
     .unwrap()
@@ -516,7 +523,7 @@ fn icc_profiles_convert_via_moxcms_and_corrupt_profiles_fall_back_with_fault() {
         store,
         &icc_bad,
         &EvalOptions::ISO,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
         &mut faults,
     )
     .unwrap()
@@ -530,9 +537,10 @@ fn icc_profiles_convert_via_moxcms_and_corrupt_profiles_fall_back_with_fault() {
     let mut opts_oi = EvalOptions::ISO;
     opts_oi.output_intent_profile = Some(&p3_bytes);
     let dev_rgb = Object::name("DeviceRGB");
-    let prep_oi = PreparedSpace::prepare(store, &dev_rgb, &opts_oi, &Limits::DEFAULT, &mut ())
-        .unwrap()
-        .unwrap();
+    let prep_oi =
+        PreparedSpace::prepare(store, &dev_rgb, &opts_oi, &mut Budget::default(), &mut ())
+            .unwrap()
+            .unwrap();
     assert_eq!(prep_oi.eval_srgb8(&[0.8, 0.2, 0.1]), Some(p3_rgb));
     assert_eq!(
         prep_oi
@@ -544,7 +552,7 @@ fn icc_profiles_convert_via_moxcms_and_corrupt_profiles_fall_back_with_fault() {
 
     // Direct `from_icc_bytes` and batched `eval_pixels_srgb8` match per-pixel evaluation.
     let from_bytes =
-        PreparedSpace::from_icc_bytes(&p3_bytes, 3, &EvalOptions::ISO, &Limits::DEFAULT, &mut ())
+        PreparedSpace::from_icc_bytes(&p3_bytes, 3, &EvalOptions::ISO, &Budget::default(), &mut ())
             .unwrap();
     assert_eq!(from_bytes.eval_srgb8(&[0.8, 0.2, 0.1]), Some(p3_rgb));
     let mut batch_out = [[0_u8; 3]; 2];
@@ -556,10 +564,9 @@ fn icc_profiles_convert_via_moxcms_and_corrupt_profiles_fall_back_with_fault() {
 fn icc_based_at_space_depth_limit_never_panics_and_stitching_shares_sample_budget() {
     use std::collections::BTreeMap;
 
-    // 1. `ICCBased` with `limits.space_depth = 0` must gracefully return `Ok(None)`,
-    //    and an `ICCBased` space at `depth == limits.space_depth` (e.g. via `/DefaultRGB`
-    //    or a 70-deep `/Alternate` chain) must fall back to the unprofiled device space
-    //    without panicking!
+    // 1. An `ICCBased` space at `depth == SPACE_DEPTH`, as a chain of `/Alternate`s
+    //    reaches it, or past it (a 70-deep chain), must fall back to the unprofiled
+    //    device space without panicking! (The crate's own tests reach depths 0 and 1.)
     let mut store: BTreeMap<ObjectId, Object> = BTreeMap::new();
     store.insert(
         ObjectId::new(1, 0),
@@ -570,8 +577,6 @@ fn icc_based_at_space_depth_limit_never_panics_and_stitching_shares_sample_budge
     );
     let icc_root = Object::from(vec![Object::name("ICCBased"), Object::reference(1)]);
 
-    let mut zero_depth = Limits::DEFAULT;
-    zero_depth.space_depth = 0;
     let store_streams = WithStreams::new(&store, |id, limit| {
         let Some(s) = store.get(&id).and_then(Object::as_stream) else {
             return Err(Unreadable::new(id, Why::Damaged, "missing"));
@@ -582,35 +587,33 @@ fn icc_based_at_space_depth_limit_never_panics_and_stitching_shares_sample_budge
         }
         Ok(bytes.to_vec())
     });
-    let prep_zero = PreparedSpace::prepare(
+    let prep_root = PreparedSpace::prepare(
         store_streams,
         &icc_root,
         &EvalOptions::ISO,
-        &zero_depth,
+        &mut Budget::default(),
         &mut (),
     )
     .unwrap()
     .unwrap();
-    assert_eq!(prep_zero.eval_srgb8(&[1.0, 0.0, 0.0]), Some([255, 0, 0]));
-
-    // `/DefaultRGB` pointing to `ICCBased` with `space_depth = 1` reaches `prepare_icc`
-    // at `depth == 1 == limits.space_depth`, where `depth + 1 > space_depth`: must not panic!
-    let mut depth_one = Limits::DEFAULT;
-    depth_one.space_depth = 1;
+    assert_eq!(prep_root.eval_srgb8(&[1.0, 0.0, 0.0]), Some([255, 0, 0]));
+    // Behind `/DefaultRGB` too.
     let mut def_opts = EvalOptions::ISO;
     def_opts.default_rgb = Some(&icc_root);
     let prep_def = PreparedSpace::prepare(
         store_streams,
         &Object::name("DeviceRGB"),
         &def_opts,
-        &depth_one,
+        &mut Budget::default(),
         &mut (),
     )
     .unwrap()
     .unwrap();
     assert_eq!(prep_def.eval_srgb8(&[1.0, 0.0, 0.0]), Some([255, 0, 0]));
 
-    // Build a 70-deep chain of `ICCBased` `/Alternate`s exceeding `Limits::DEFAULT.space_depth` (64).
+    // Chains of `ICCBased` `/Alternate`s from 1 to 70 deep, so each depth around
+    // `SPACE_DEPTH` (64) is met, the deepest past it.
+    assert_eq!(SPACE_DEPTH, 64);
     let mut chain_store: BTreeMap<ObjectId, Object> = BTreeMap::new();
     chain_store.insert(
         ObjectId::new(100, 0),
@@ -632,10 +635,6 @@ fn icc_based_at_space_depth_limit_never_panics_and_stitching_shares_sample_budge
             )),
         );
     }
-    let chain_head = Object::from(vec![
-        Object::name("ICCBased"),
-        Object::from(ObjectId::new(100, 0)),
-    ]);
     let chain_streams = WithStreams::new(&chain_store, |id, limit| {
         let Some(s) = chain_store.get(&id).and_then(Object::as_stream) else {
             return Err(Unreadable::new(id, Why::Damaged, "missing"));
@@ -646,22 +645,25 @@ fn icc_based_at_space_depth_limit_never_panics_and_stitching_shares_sample_budge
         }
         Ok(bytes.to_vec())
     });
-    let prep_chain = PreparedSpace::prepare(
-        chain_streams,
-        &chain_head,
-        &EvalOptions::ISO,
-        &Limits::DEFAULT,
-        &mut (),
-    )
-    .unwrap();
-    // `Space::read` or `PreparedSpace::prepare` caps the deep chain cleanly without panicking;
+    // `Space::read` or `PreparedSpace::prepare` caps a deep chain cleanly without panicking;
     // if prepared, evaluating must also succeed without panicking.
-    if let Some(p) = prep_chain {
-        assert_eq!(p.eval_srgb8(&[0.0, 1.0, 0.0]), Some([0, 255, 0]));
+    for head in 100..170_u32 {
+        let chain_head = Object::from(vec![Object::name("ICCBased"), Object::reference(head)]);
+        let prep_chain = PreparedSpace::prepare(
+            chain_streams,
+            &chain_head,
+            &EvalOptions::ISO,
+            &mut Budget::default(),
+            &mut (),
+        )
+        .unwrap();
+        if let Some(p) = prep_chain {
+            assert_eq!(p.eval_srgb8(&[0.0, 1.0, 0.0]), Some([0, 255, 0]), "{head}");
+        }
     }
 
     // 2. Stitching (Type 3) function referencing a sampled (Type 0) stream 100 times
-    //    shares a single reader-wide `sample_values` budget instead of multiplying 100x.
+    //    spends the call's one memory budget instead of multiplying 100x.
     let mut fn_store: BTreeMap<ObjectId, Object> = BTreeMap::new();
     let sub_samples = 1_024_usize;
     fn_store.insert(
@@ -705,15 +707,17 @@ fn icc_based_at_space_depth_limit_never_panics_and_stitching_shares_sample_budge
         Ok(bytes.to_vec())
     });
 
-    let mut capped_fn_limits = Limits::DEFAULT;
-    // Allow 10 copies (`10_240` samples), far below 100 copies (`102_400` samples).
-    capped_fn_limits.sample_values = 10_240;
+    // Allow 10 copies (each its 1 KiB stream decoded and 1,024 samples kept, 4 bytes
+    // each), far below 100 copies.
+    let mut capped = Bounds::DEFAULT
+        .with_memory(10 * (sub_samples + 4 * sub_samples))
+        .budget();
     let mut fn_faults = Vec::new();
     let read_res = Function::read(
         fn_streams,
         &stitch_dict,
         Rules::Iso,
-        &capped_fn_limits,
+        &mut capped,
         &mut fn_faults,
     )
     .unwrap();
@@ -760,10 +764,15 @@ fn tint_surplus_outputs_default_space_families_tiny_domains_and_ps_edges() {
     let streams = WithStreams::new(&store, |id, _| {
         Err(Unreadable::new(id, Why::Damaged, "none"))
     });
-    let prep_sep =
-        PreparedSpace::prepare(streams, &sep, &EvalOptions::ISO, &Limits::DEFAULT, &mut ())
-            .unwrap()
-            .unwrap();
+    let prep_sep = PreparedSpace::prepare(
+        streams,
+        &sep,
+        &EvalOptions::ISO,
+        &mut Budget::default(),
+        &mut (),
+    )
+    .unwrap()
+    .unwrap();
     assert_eq!(prep_sep.eval_srgb8(&[1.0]), Some([255, 128, 0]));
 
     // 2. ISO 32000-2 §8.6.5.6 `/Default*` substitution:
@@ -781,7 +790,7 @@ fn tint_surplus_outputs_default_space_families_tiny_domains_and_ps_edges() {
         streams,
         &Object::name("DeviceRGB"),
         &opts_lab,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
         &mut (),
     )
     .unwrap()
@@ -807,7 +816,7 @@ fn tint_surplus_outputs_default_space_families_tiny_domains_and_ps_edges() {
         streams,
         &Object::name("DeviceGray"),
         &opts_sep,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
         &mut (),
     )
     .unwrap()
@@ -881,7 +890,7 @@ fn tint_surplus_outputs_default_space_families_tiny_domains_and_ps_edges() {
         by_id_streams,
         &Object::reference(20),
         Rules::Iso,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
         &mut (),
     )
     .unwrap()
@@ -923,7 +932,7 @@ fn tint_surplus_outputs_default_space_families_tiny_domains_and_ps_edges() {
         by_id_streams,
         &stitch_bounds,
         Rules::Iso,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
         &mut (),
     )
     .unwrap()
@@ -935,7 +944,7 @@ fn tint_surplus_outputs_default_space_families_tiny_domains_and_ps_edges() {
         by_id_streams,
         &Object::reference(21),
         Rules::Iso,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
         &mut (),
     )
     .unwrap()
@@ -947,7 +956,7 @@ fn tint_surplus_outputs_default_space_families_tiny_domains_and_ps_edges() {
         by_id_streams,
         &Object::reference(22),
         Rules::Iso,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
         &mut (),
     )
     .unwrap()
@@ -958,7 +967,7 @@ fn tint_surplus_outputs_default_space_families_tiny_domains_and_ps_edges() {
         by_id_streams,
         &Object::reference(23),
         Rules::Iso,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
         &mut (),
     )
     .unwrap()
@@ -981,7 +990,7 @@ fn tint_surplus_outputs_default_space_families_tiny_domains_and_ps_edges() {
         empty_streams(),
         &ps_float_int,
         Rules::Iso,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
         &mut (),
     )
     .unwrap()
@@ -990,7 +999,7 @@ fn tint_surplus_outputs_default_space_families_tiny_domains_and_ps_edges() {
         empty_streams(),
         &ps_float_int,
         Rules::Pdfium,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
         &mut (),
     )
     .unwrap()
@@ -1018,7 +1027,7 @@ fn tint_surplus_outputs_default_space_families_tiny_domains_and_ps_edges() {
         empty_streams(),
         &dn_none,
         &EvalOptions::PDFIUM,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
         &mut (),
     )
     .unwrap()

@@ -9,6 +9,7 @@ use pdf_structure::read::{self, Options, Reading};
 
 use super::*;
 use crate::catalog;
+use crate::lim::{Lim, counted, pages, write};
 use crate::tree::tests::ByPosition;
 
 /// What takes far less, even in a debug build: a walk's cost past a cap is
@@ -88,7 +89,7 @@ fn table<'o, R: Resolve<'o> + Copy>(
     objects: R,
     trailer: &'o Dict,
     rules: Rules,
-    limits: &Limits,
+    limits: &Lim,
 ) -> Table {
     let catalog = catalog(objects, trailer).unwrap().unwrap();
     let mut kept = Kept::default();
@@ -108,7 +109,7 @@ fn table<'o, R: Resolve<'o> + Copy>(
 
 /// `objects` as a file, opened through a document, a reading in memory and one
 /// by position, which all say the same, as `rules` have it under `limits`.
-fn open_with(objects: &[(u32, String)], rules: Rules, limits: &Limits) -> Table {
+fn open_with(objects: &[(u32, String)], rules: Rules, limits: &Lim) -> Table {
     let bytes = file(objects);
     let document = read::document(&bytes, &read::Options::DEFAULT);
     let reading = Reading::open(&bytes[..], &Options::DEFAULT).unwrap();
@@ -123,7 +124,7 @@ fn open_with(objects: &[(u32, String)], rules: Rules, limits: &Limits) -> Table 
 }
 
 fn open(objects: &[(u32, String)]) -> Result<Vec<Held>, Error> {
-    open_with(objects, Rules::Pdfium, &Limits::DEFAULT).pages
+    open_with(objects, Rules::Pdfium, &Lim::DEFAULT).pages
 }
 
 fn tree_error(objects: &[(u32, String)]) -> Error {
@@ -150,7 +151,7 @@ fn a_count_or_a_parent_past_a_cap_or_a_password_isn_t_checked() {
     ] {
         let resolver = failing(&objects, failed, why);
         let mut kept = Kept::default();
-        let walked = pages(resolver, &catalog, Rules::Iso, &Limits::DEFAULT, &mut kept);
+        let walked = pages(resolver, &catalog, Rules::Iso, &Lim::DEFAULT, &mut kept);
         assert_eq!(
             walked.map(|table| table.len()),
             Ok(2),
@@ -175,7 +176,7 @@ fn a_count_or_a_parent_past_a_cap_or_a_password_isn_t_checked() {
             } => assert!(!faults.iter().any(count), "{faults:?}"),
             _ => assert!(!faults.contains(&parent), "{faults:?}"),
         }
-        let quiet = pages(resolver, &catalog, Rules::Iso, &Limits::DEFAULT, &mut ());
+        let quiet = pages(resolver, &catalog, Rules::Iso, &Lim::DEFAULT, &mut ());
         assert_eq!(
             quiet.map(|table| table.len()),
             Ok(2),
@@ -184,12 +185,12 @@ fn a_count_or_a_parent_past_a_cap_or_a_password_isn_t_checked() {
     }
     // By PDFium's rules, the root's /Count is what it goes by, which fails it.
     let resolver = failing(&objects, ObjectId::new(6, 0), Why::Locked);
-    let walked = pages(resolver, &catalog, Rules::Pdfium, &Limits::DEFAULT, &mut ());
+    let walked = pages(resolver, &catalog, Rules::Pdfium, &Lim::DEFAULT, &mut ());
     assert!(matches!(walked, Err(Error::Unreadable(_))), "{walked:?}");
     // A count that doesn't read is the count said.
     let resolver = failing(&objects, ObjectId::new(6, 0), Why::Damaged);
     let mut kept = Kept::default();
-    pages(resolver, &catalog, Rules::Iso, &Limits::DEFAULT, &mut kept).unwrap();
+    pages(resolver, &catalog, Rules::Iso, &Lim::DEFAULT, &mut kept).unwrap();
     let not_a_number = Fault::PageTreeCount {
         count: None,
         under: 2,
@@ -223,10 +224,10 @@ fn pdfium_s_count_is_given_where_it_loads_no_page_under_the_root() {
         let objects = parsed(&objects);
         let resolve = &objects;
         let catalog = Dict::from_iter([(b"Pages".to_vec(), Object::reference(2))]);
-        let walked = pages(resolve, &catalog, Rules::Pdfium, &Limits::DEFAULT, &mut ());
+        let walked = pages(resolve, &catalog, Rules::Pdfium, &Lim::DEFAULT, &mut ());
         assert_eq!(walked, Err(Error::NoPages), "{root}");
         assert_eq!(
-            counted(resolve, &catalog, &Limits::DEFAULT),
+            counted(resolve, &catalog, &Lim::DEFAULT),
             Ok(count),
             "{root}"
         );
@@ -238,17 +239,17 @@ fn pdfium_s_count_is_given_where_it_loads_no_page_under_the_root() {
     ]);
     let resolve = &objects;
     let catalog = Dict::from_iter([(b"Pages".to_vec(), Object::reference(2))]);
-    let table = pages(resolve, &catalog, Rules::Pdfium, &Limits::DEFAULT, &mut ()).unwrap();
+    let table = pages(resolve, &catalog, Rules::Pdfium, &Lim::DEFAULT, &mut ()).unwrap();
     assert_eq!(
-        counted(resolve, &catalog, &Limits::DEFAULT),
+        counted(resolve, &catalog, &Lim::DEFAULT),
         Ok(table.counted())
     );
     assert_eq!(table.counted(), 4);
     let nowhere = Dict::from_iter([(b"Pages".to_vec(), Object::reference(9))]);
-    assert_eq!(counted(resolve, &nowhere, &Limits::DEFAULT), Ok(0));
+    assert_eq!(counted(resolve, &nowhere, &Lim::DEFAULT), Ok(0));
     // A cap or a password fails it as it fails the walk.
     let resolver = failing(&objects, ObjectId::new(3, 0), Why::Locked);
-    let failed = counted(resolver, &catalog, &Limits::DEFAULT);
+    let failed = counted(resolver, &catalog, &Lim::DEFAULT);
     assert!(matches!(failed, Err(Error::Unreadable(_))), "{failed:?}");
 }
 
@@ -263,7 +264,7 @@ fn media(page: &Held) -> [f64; 4] {
 
 /// By ISO's rules: what's listed, and what's told.
 fn iso(objects: &[(u32, String)]) -> (Vec<(Option<ObjectId>, u32)>, Vec<Fault>) {
-    let table = open_with(objects, Rules::Iso, &Limits::DEFAULT);
+    let table = open_with(objects, Rules::Iso, &Lim::DEFAULT);
     (ids(&table.pages.unwrap()), table.faults)
 }
 
@@ -456,7 +457,7 @@ fn a_parent_chain_is_read_no_further_than_its_cap() {
     let catalog = Dict::from_iter([(b"Pages".to_vec(), Object::reference(2))]);
     let asked = std::cell::RefCell::new(Vec::new());
     let resolve = asking(&objects, &asked);
-    let walked = pages(resolve, &catalog, Rules::Pdfium, &Limits::DEFAULT, &mut ());
+    let walked = pages(resolve, &catalog, Rules::Pdfium, &Lim::DEFAULT, &mut ());
     assert_eq!(walked, Err(Error::TooDeep));
     // The root, the page, and one past the most a chain can have.
     assert_eq!(asked.borrow().len(), 2 + 1025);
@@ -481,7 +482,7 @@ fn a_parent_chain_above_a_node_already_met_is_held_to_the_cap_too() {
 
 #[test]
 fn too_many_pages_or_none_are_typed_errors() {
-    let mut limits = Limits::DEFAULT;
+    let mut limits = Lim::DEFAULT;
     limits.pages = 2;
     let three = [
         catalog_object(),
@@ -518,7 +519,7 @@ fn too_many_pages_or_none_are_typed_errors() {
     let catalog = document.catalog().unwrap();
     let started = Instant::now();
     assert_eq!(
-        pages(resolver, catalog, Rules::Pdfium, &Limits::DEFAULT, &mut ()),
+        pages(resolver, catalog, Rules::Pdfium, &Lim::DEFAULT, &mut ()),
         Err(Error::TooManyPages)
     );
     assert!(started.elapsed() < QUICK, "{:?}", started.elapsed());
@@ -539,7 +540,7 @@ fn too_many_pages_or_none_are_typed_errors() {
         object(3, "<< /Kids [5 0 R] /Count 1048573 >>"),
         object(5, "<< /Type /Page >>"),
     ];
-    let table = open_with(&objects, Rules::Pdfium, &Limits::DEFAULT);
+    let table = open_with(&objects, Rules::Pdfium, &Lim::DEFAULT);
     assert_eq!(table.counted, 1_048_574);
     assert_eq!(table.pages.unwrap().len(), 2);
 
@@ -681,7 +682,7 @@ fn pages_share_what_they_hold_however_often_it_s_listed() {
         .unwrap()
         .unwrap();
     let started = Instant::now();
-    let table = pages(resolver, catalog, Rules::Pdfium, &Limits::DEFAULT, &mut ()).unwrap();
+    let table = pages(resolver, catalog, Rules::Pdfium, &Lim::DEFAULT, &mut ()).unwrap();
     assert!(started.elapsed() < QUICK, "{:?}", started.elapsed());
     assert_eq!(table.len(), 90_000);
     let first = table.get(0).unwrap();
@@ -713,7 +714,7 @@ fn a_page_listed_again_isn_t_read_again() {
     let catalog = Dict::from_iter([(b"Pages".to_vec(), Object::reference(2))]);
     let asked = std::cell::RefCell::new(Vec::new());
     let resolve = asking(&objects, &asked);
-    let table = pages(resolve, &catalog, Rules::Pdfium, &Limits::DEFAULT, &mut ()).unwrap();
+    let table = pages(resolve, &catalog, Rules::Pdfium, &Lim::DEFAULT, &mut ()).unwrap();
     assert_eq!(table.len(), 3);
     let asked_for = |id| asked.borrow().iter().filter(|asked| **asked == id).count();
     assert_eq!(
@@ -741,7 +742,7 @@ fn pages_under_one_node_share_its_chain() {
     let document = read::document(&bytes, &read::Options::DEFAULT);
     let resolver = &document;
     let catalog = document.catalog().unwrap();
-    let table = pages(resolver, catalog, Rules::Pdfium, &Limits::DEFAULT, &mut ()).unwrap();
+    let table = pages(resolver, catalog, Rules::Pdfium, &Lim::DEFAULT, &mut ()).unwrap();
     let chain = |index: usize| table.get(index).unwrap().parent.as_ref().unwrap();
     assert!(Arc::ptr_eq(chain(0), chain(1)));
     let parents: Vec<ObjectId> = table.get(0).unwrap().parents().collect();
@@ -763,7 +764,7 @@ fn parents_are_walked_alike_by_next_and_by_fold() {
     ]);
     let resolve = &objects;
     let catalog = Dict::from_iter([(b"Pages".to_vec(), Object::reference(2))]);
-    let table = pages(resolve, &catalog, Rules::Pdfium, &Limits::DEFAULT, &mut ()).unwrap();
+    let table = pages(resolve, &catalog, Rules::Pdfium, &Lim::DEFAULT, &mut ()).unwrap();
     let page = table.get(0).unwrap();
     let chain = [ObjectId::new(5, 0), ObjectId::new(2, 0)];
     let push = |mut ids: Vec<ObjectId>, id| {
@@ -833,7 +834,7 @@ fn every_attribute_is_listed_in_order_with_its_key() {
         ]);
         let resolve = &objects;
         let catalog = Dict::from_iter([(b"Pages".to_vec(), Object::reference(2))]);
-        let table = pages(resolve, &catalog, Rules::Iso, &Limits::DEFAULT, &mut ()).unwrap();
+        let table = pages(resolve, &catalog, Rules::Iso, &Lim::DEFAULT, &mut ()).unwrap();
         let page = table.get(0).unwrap();
         for other in Inheritable::ALL {
             let found = (page.attribute(other)).map(|at| (at.origin, at.written.as_reference()));
@@ -864,14 +865,7 @@ fn a_broken_object_every_page_names_is_read_once() {
         .unwrap();
     let started = Instant::now();
     let mut kept = Kept::default();
-    let table = pages(
-        resolver,
-        catalog,
-        Rules::Pdfium,
-        &Limits::DEFAULT,
-        &mut kept,
-    )
-    .unwrap();
+    let table = pages(resolver, catalog, Rules::Pdfium, &Lim::DEFAULT, &mut kept).unwrap();
     assert!(started.elapsed() < QUICK, "{:?}", started.elapsed());
     assert_eq!(table.len(), 1000);
     let last = table.get(999).unwrap();
@@ -900,7 +894,7 @@ fn the_root_s_count_ends_the_table_as_it_ends_pdfium_s() {
         objects.push(object(9, "1"));
         objects
     };
-    let read = |count: &str| open_with(&tree(count), Rules::Pdfium, &Limits::DEFAULT);
+    let read = |count: &str| open_with(&tree(count), Rules::Pdfium, &Lim::DEFAULT);
     // PDFium loads no page past a /Count it counts by, a real's whole part
     // and a reference followed.
     for (count, pages) in [("2", 2), ("2.9", 2), ("9 0 R", 1)] {
@@ -939,7 +933,7 @@ fn the_root_s_count_ends_the_table_as_it_ends_pdfium_s() {
     let document = read::document(&bytes, &read::Options::DEFAULT);
     let resolver = &document;
     let catalog = document.catalog().unwrap();
-    let table = pages(resolver, catalog, Rules::Pdfium, &Limits::DEFAULT, &mut ()).unwrap();
+    let table = pages(resolver, catalog, Rules::Pdfium, &Lim::DEFAULT, &mut ()).unwrap();
     assert_eq!((table.len(), table.counted()), (1, 1_048_574));
     assert!(table.pages.capacity() <= ROOM, "{}", table.pages.capacity());
 }
@@ -1094,7 +1088,7 @@ fn inherited_boxes_and_rotation_read_as_pdfium_reads_them() {
     );
 
     // By ISO's, null is absent: 15 inherits 3's crop.
-    let iso = open_with(&objects, Rules::Iso, &Limits::DEFAULT)
+    let iso = open_with(&objects, Rules::Iso, &Lim::DEFAULT)
         .pages
         .unwrap();
     assert_eq!(iso[7].crop.value, PdfBox([50.0, 50.0, 550.0, 750.0]));
@@ -1118,7 +1112,7 @@ fn an_attribute_says_where_it_s_from_and_what_it_s_written_as() {
     let document = read::document(&bytes, &read::Options::DEFAULT);
     let resolver = &document;
     let catalog = document.catalog().unwrap();
-    let table = pages(resolver, catalog, Rules::Pdfium, &Limits::DEFAULT, &mut ()).unwrap();
+    let table = pages(resolver, catalog, Rules::Pdfium, &Lim::DEFAULT, &mut ()).unwrap();
 
     let inherited = table
         .get(0)
@@ -1201,7 +1195,7 @@ fn by_pdfium_s_rules_a_kid_that_names_no_dictionary_takes_its_place() {
                 // A kid isn't followed through a chain.
                 object(10, "3 0 R"),
             ];
-            open_with(&objects, Rules::Pdfium, &Limits::DEFAULT)
+            open_with(&objects, Rules::Pdfium, &Lim::DEFAULT)
         };
         // Counted, the place takes the second number, and the last has 5.
         let counted = read("/Count 3");
@@ -1235,7 +1229,7 @@ fn by_pdfium_s_rules_a_node_s_count_is_trusted_where_the_root_s_isn_t_there() {
         ]
     };
     let read = |root, node| {
-        let table = open_with(&tree(root, node), Rules::Pdfium, &Limits::DEFAULT);
+        let table = open_with(&tree(root, node), Rules::Pdfium, &Lim::DEFAULT);
         let pages = table
             .pages
             .unwrap()
@@ -1265,7 +1259,7 @@ fn by_pdfium_s_rules_type_doesn_t_tell_a_node_from_a_page() {
             object(3, kid),
             object(4, "<< /Type /Page >>"),
         ];
-        open_with(&objects, Rules::Pdfium, &Limits::DEFAULT).pages
+        open_with(&objects, Rules::Pdfium, &Lim::DEFAULT).pages
     };
     // With /Kids, a node whatever its /Type.
     for kind in ["/Page", "/Foo", "(Pages)", "null"] {
@@ -1302,7 +1296,7 @@ fn by_pdfium_s_rules_type_doesn_t_tell_a_node_from_a_page() {
 fn by_pdfium_s_rules_the_root_s_type_doesn_t_stop_it_being_the_one_page() {
     let root = |dict: &str| {
         let objects = [catalog_object(), object(2, dict)];
-        open_with(&objects, Rules::Pdfium, &Limits::DEFAULT)
+        open_with(&objects, Rules::Pdfium, &Lim::DEFAULT)
             .pages
             .unwrap()
     };
@@ -1332,7 +1326,7 @@ fn by_pdfium_s_rules_only_what_doesn_t_read_is_said() {
         object(8, "9 0 R"),
         object(9, "2 0 R"),
     ];
-    let table = open_with(&objects, Rules::Pdfium, &Limits::DEFAULT);
+    let table = open_with(&objects, Rules::Pdfium, &Lim::DEFAULT);
     assert_eq!(table.faults, []);
     assert!(table.pages.is_ok());
 }
@@ -1349,7 +1343,7 @@ fn by_pdfium_s_rules_a_root_of_type_page_with_kids_no_array_is_page_0_of_its_cou
             object(10, "7"),
             object(11, "/Page"),
         ];
-        open_with(&objects, Rules::Pdfium, &Limits::DEFAULT)
+        open_with(&objects, Rules::Pdfium, &Lim::DEFAULT)
     };
     // However /Kids isn't one, by any /Count PDFium goes by: page 0, kept to
     // the count, and none past it.
@@ -1395,7 +1389,7 @@ fn by_pdfium_s_rules_a_root_of_type_page_with_kids_no_array_is_page_0_of_its_cou
         ),
         object(4, "<< /MediaBox [0 0 41 42] /Rotate 90 >>"),
     ];
-    let table = open_with(&objects, Rules::Pdfium, &Limits::DEFAULT);
+    let table = open_with(&objects, Rules::Pdfium, &Lim::DEFAULT);
     assert_eq!(table.counted, 3);
     let read = table.pages.unwrap();
     assert_eq!(ids(&read), [(None, 0)]);
@@ -1409,14 +1403,7 @@ fn by_pdfium_s_rules_a_root_of_type_page_with_kids_no_array_is_page_0_of_its_cou
     let catalog = Dict::from_iter([(b"Pages".to_vec(), Object::reference(2))]);
     let mut kept = Kept::default();
     let resolver = failing(&objects, ObjectId::new(6, 0), Why::Damaged);
-    let table = pages(
-        resolver,
-        &catalog,
-        Rules::Pdfium,
-        &Limits::DEFAULT,
-        &mut kept,
-    )
-    .unwrap();
+    let table = pages(resolver, &catalog, Rules::Pdfium, &Lim::DEFAULT, &mut kept).unwrap();
     assert_eq!((table.len(), table.counted()), (1, 3));
     assert_eq!(
         kept.faults(),
@@ -1426,7 +1413,7 @@ fn by_pdfium_s_rules_a_root_of_type_page_with_kids_no_array_is_page_0_of_its_cou
     );
     // One that fails the walk fails it here too.
     let resolver = failing(&objects, ObjectId::new(6, 0), Why::Locked);
-    let walked = pages(resolver, &catalog, Rules::Pdfium, &Limits::DEFAULT, &mut ());
+    let walked = pages(resolver, &catalog, Rules::Pdfium, &Lim::DEFAULT, &mut ());
     assert!(matches!(walked, Err(Error::Unreadable(_))), "{walked:?}");
     // By ISO's rules it's a page as well, its /Kids said.
     let objects = [
@@ -1453,7 +1440,7 @@ fn inheritance_goes_up_parent_not_the_path_walked() {
         object(4, "<< /Type /Pages /MediaBox [0 0 41 42] >>"),
     ];
     for rules in [Rules::Pdfium, Rules::Iso] {
-        let read = open_with(&objects, rules, &Limits::DEFAULT).pages.unwrap();
+        let read = open_with(&objects, rules, &Lim::DEFAULT).pages.unwrap();
         assert_eq!(read[0].media.value, PdfBox([0.0, 0.0, 41.0, 42.0]));
         assert_eq!(
             read[0].media.origin,
@@ -1475,7 +1462,7 @@ fn a_parent_is_read_written_in_place_and_through_a_chain() {
             object(3, &format!("<< /Type /Page /Parent {parent} >>")),
         ];
         objects.extend(extra);
-        open_with(&objects, Rules::Pdfium, &Limits::DEFAULT)
+        open_with(&objects, Rules::Pdfium, &Lim::DEFAULT)
             .pages
             .unwrap()
             .remove(0)
@@ -1562,7 +1549,7 @@ fn a_value_by_reference_is_found_as_each_set_of_rules_finds_it() {
             object(12, "13 0 R"),
             object(13, "180"),
         ];
-        open_with(&objects, rules, &Limits::DEFAULT)
+        open_with(&objects, rules, &Lim::DEFAULT)
             .pages
             .unwrap()
             .remove(0)
@@ -1614,7 +1601,7 @@ fn a_value_by_reference_is_found_as_each_set_of_rules_finds_it() {
             object(10, "11 0 R"),
             object(11, "90"),
         ];
-        open_with(&objects, rules, &Limits::DEFAULT)
+        open_with(&objects, rules, &Lim::DEFAULT)
             .pages
             .unwrap()
             .remove(0)
@@ -1636,7 +1623,7 @@ fn a_value_by_reference_is_found_as_each_set_of_rules_finds_it() {
             object(9, "10 0 R"),
             object(10, "3"),
         ];
-        open_with(&objects, rules, &Limits::DEFAULT)
+        open_with(&objects, rules, &Lim::DEFAULT)
             .pages
             .unwrap()
             .remove(0)
@@ -1779,7 +1766,7 @@ fn an_object_that_doesn_t_read_is_said_or_fails_the_walk_by_why() {
         ] {
             for why in [Why::Capped, Why::Locked, Why::Source] {
                 let resolver = failing(&objects, failed, why);
-                let walked = pages(resolver, &catalog, rules, &Limits::DEFAULT, &mut ());
+                let walked = pages(resolver, &catalog, rules, &Lim::DEFAULT, &mut ());
                 match walked {
                     Err(Error::Unreadable(unreadable)) => {
                         assert_eq!((unreadable.id, unreadable.why), (failed, why));
@@ -1790,7 +1777,7 @@ fn an_object_that_doesn_t_read_is_said_or_fails_the_walk_by_why() {
             // Damaged, it's an object that isn't there, and it's said.
             let resolver = failing(&objects, failed, Why::Damaged);
             let mut kept = Kept::default();
-            let walked = pages(resolver, &catalog, rules, &Limits::DEFAULT, &mut kept);
+            let walked = pages(resolver, &catalog, rules, &Lim::DEFAULT, &mut kept);
             assert!(
                 kept.faults().contains(&Fault::Damaged { id: failed }),
                 "{failed:?}: {:?}",
@@ -1805,7 +1792,7 @@ fn an_object_that_doesn_t_read_is_said_or_fails_the_walk_by_why() {
     }
     // A page damaged takes its place by PDFium's, and has none by ISO's.
     let resolver = failing(&objects, ObjectId::new(3, 0), Why::Damaged);
-    let by = |rules| pages(resolver, &catalog, rules, &Limits::DEFAULT, &mut ()).unwrap();
+    let by = |rules| pages(resolver, &catalog, rules, &Lim::DEFAULT, &mut ()).unwrap();
     assert_eq!(by(Rules::Pdfium).len(), 2);
     assert_eq!(by(Rules::Pdfium).get(0).unwrap().dict, None);
     assert_eq!(by(Rules::Iso).len(), 1);
@@ -1827,7 +1814,7 @@ fn a_source_that_fails_fails_the_walk_where_it_s_read() {
         .unwrap()
         .unwrap();
     source.failing.store(true, Ordering::Relaxed);
-    let walked = pages(resolver, catalog, Rules::Pdfium, &Limits::DEFAULT, &mut ());
+    let walked = pages(resolver, catalog, Rules::Pdfium, &Lim::DEFAULT, &mut ());
     match walked {
         Err(Error::Unreadable(unreadable)) => assert_eq!(unreadable.why, Why::Source),
         other => panic!("{other:?}"),
@@ -1841,7 +1828,7 @@ fn a_chain_of_references_too_long_fails_iso_s_walk() {
         objects.push(object(n, &format!("{} 0 R", n + 1)));
     }
     objects.push(object(40, "<< /Type /Pages /Kids [] >>"));
-    let walked = open_with(&objects, Rules::Iso, &Limits::DEFAULT).pages;
+    let walked = open_with(&objects, Rules::Iso, &Lim::DEFAULT).pages;
     match walked {
         Err(Error::Unreadable(unreadable)) => assert_eq!(unreadable.why, Why::Capped),
         other => panic!("{other:?}"),
@@ -1872,8 +1859,8 @@ fn well_formed() -> Vec<(u32, String)> {
 
 #[test]
 fn on_a_well_formed_tree_the_two_give_the_same_and_iso_s_says_nothing() {
-    let by_pdfium = open_with(&well_formed(), Rules::Pdfium, &Limits::DEFAULT);
-    let by_iso = open_with(&well_formed(), Rules::Iso, &Limits::DEFAULT);
+    let by_pdfium = open_with(&well_formed(), Rules::Pdfium, &Lim::DEFAULT);
+    let by_iso = open_with(&well_formed(), Rules::Iso, &Lim::DEFAULT);
     assert_eq!(by_iso.faults, []);
     assert_eq!(by_pdfium.faults, []);
     assert_eq!(by_iso.pages, by_pdfium.pages);
@@ -2114,7 +2101,7 @@ fn by_iso_s_rules_the_count_doesn_t_end_the_table() {
     let count = Some(1);
     assert_eq!(faults, [Fault::PageTreeCount { count, under: 3 }]);
     assert_eq!(open(&objects).unwrap().len(), 1);
-    let table = open_with(&objects, Rules::Iso, &Limits::DEFAULT);
+    let table = open_with(&objects, Rules::Iso, &Lim::DEFAULT);
     assert_eq!(table.counted, 3);
 }
 
@@ -2265,7 +2252,7 @@ fn by_iso_s_rules_a_root_s_departures_are_said() {
     // But a catalog with none is no table at all, by either.
     let objects = [object(1, "<< /Type /Catalog >>")];
     assert_eq!(
-        open_with(&objects, Rules::Iso, &Limits::DEFAULT).pages,
+        open_with(&objects, Rules::Iso, &Lim::DEFAULT).pages,
         Err(Error::NoPages)
     );
     // Written in place, a /Parent on it, a page by its /Type.
@@ -2319,7 +2306,7 @@ fn only_a_sink_that_wants_them_has_its_checks_run() {
         asked.borrow_mut().push(id);
         objects.get(&id)
     });
-    pages(resolve, &catalog, Rules::Iso, &Limits::DEFAULT, &mut ()).unwrap();
+    pages(resolve, &catalog, Rules::Iso, &Lim::DEFAULT, &mut ()).unwrap();
     // `()` doesn't want the /Count held to anything.
     assert!(
         !asked.borrow().contains(&ObjectId::new(8, 0)),
@@ -2328,7 +2315,7 @@ fn only_a_sink_that_wants_them_has_its_checks_run() {
     );
     asked.borrow_mut().clear();
     let mut kept = Kept::default();
-    pages(resolve, &catalog, Rules::Iso, &Limits::DEFAULT, &mut kept).unwrap();
+    pages(resolve, &catalog, Rules::Iso, &Lim::DEFAULT, &mut kept).unwrap();
     assert!(asked.borrow().contains(&ObjectId::new(8, 0)));
     assert_eq!(kept.faults(), [Fault::PageNoMediaBox]);
 }
@@ -2346,7 +2333,7 @@ fn a_walk_reads_nothing_past_the_count_or_any_content() {
         asked.borrow_mut().push(id);
         objects.get(&id)
     });
-    pages(resolve, &catalog, Rules::Pdfium, &Limits::DEFAULT, &mut ()).unwrap();
+    pages(resolve, &catalog, Rules::Pdfium, &Lim::DEFAULT, &mut ()).unwrap();
     assert_eq!(*asked.borrow(), [ObjectId::new(2, 0), ObjectId::new(3, 0)]);
 }
 
@@ -2387,7 +2374,7 @@ fn a_fault_says_where_it_is() {
     let resolver = &document;
     let catalog = document.catalog().unwrap();
     let mut kept = Kept::default();
-    pages(resolver, catalog, Rules::Iso, &Limits::DEFAULT, &mut kept).unwrap();
+    pages(resolver, catalog, Rules::Iso, &Lim::DEFAULT, &mut kept).unwrap();
     let (place, _) = (kept.0.iter())
         .find(|(_, fault)| *fault == Fault::PageTreeKidNotDictionary)
         .unwrap();
@@ -2412,7 +2399,7 @@ fn a_fault_says_where_it_is() {
     let resolver = &document;
     let catalog = document.catalog().unwrap();
     let mut kept = Kept::default();
-    pages(resolver, catalog, Rules::Iso, &Limits::DEFAULT, &mut kept).unwrap();
+    pages(resolver, catalog, Rules::Iso, &Lim::DEFAULT, &mut kept).unwrap();
     let places: Vec<Option<ObjectId>> = (kept.0.iter())
         .filter(|(_, fault)| *fault == Fault::PageTreeKidNotDictionary)
         .map(|(place, _)| place.object)
@@ -2442,7 +2429,7 @@ fn a_fault_says_where_it_is() {
     let resolver = &document;
     let catalog = document.catalog().unwrap();
     let mut kept = Kept::default();
-    pages(resolver, catalog, Rules::Iso, &Limits::DEFAULT, &mut kept).unwrap();
+    pages(resolver, catalog, Rules::Iso, &Lim::DEFAULT, &mut kept).unwrap();
     let of = |wanted: fn(&Fault) -> bool| -> Vec<Option<ObjectId>> {
         (kept.0.iter())
             .filter(|(_, fault)| wanted(fault))
@@ -2484,7 +2471,7 @@ fn a_fault_says_where_it_is() {
     let resolver = &document;
     let catalog = document.catalog().unwrap();
     let mut kept = Kept::default();
-    pages(resolver, catalog, Rules::Iso, &Limits::DEFAULT, &mut kept).unwrap();
+    pages(resolver, catalog, Rules::Iso, &Lim::DEFAULT, &mut kept).unwrap();
     let of = |wanted: fn(&Fault) -> bool| -> Vec<Option<ObjectId>> {
         (kept.0.iter())
             .filter(|(_, fault)| wanted(fault))
@@ -2515,7 +2502,7 @@ fn a_fault_says_where_it_is() {
     let resolver = &document;
     let catalog = document.catalog().unwrap();
     let mut kept = Kept::default();
-    pages(resolver, catalog, Rules::Iso, &Limits::DEFAULT, &mut kept).unwrap();
+    pages(resolver, catalog, Rules::Iso, &Lim::DEFAULT, &mut kept).unwrap();
     let (place, _) = (kept.0.iter())
         .find(|(_, fault)| *fault == Fault::PageTreeParentDirect)
         .unwrap();
@@ -2582,9 +2569,9 @@ fn what_only_a_sink_reads_fails_no_walk() {
                 },
                 failed,
             );
-            let quiet = pages(resolver, &catalog, Rules::Iso, &Limits::DEFAULT, &mut ());
+            let quiet = pages(resolver, &catalog, Rules::Iso, &Lim::DEFAULT, &mut ());
             let mut kept = Kept::default();
-            let told = pages(resolver, &catalog, Rules::Iso, &Limits::DEFAULT, &mut kept);
+            let told = pages(resolver, &catalog, Rules::Iso, &Lim::DEFAULT, &mut kept);
             assert_eq!(told, quiet, "{root} {kid} {why:?}");
             assert_eq!(told.unwrap().len(), 1, "{root} {kid} {why:?}");
             let faults = kept.faults();
@@ -2616,7 +2603,7 @@ fn kids_that_give_nothing_are_charged_to_the_walk() {
             object(3, "<< /Type /Page /Parent 2 0 R >>"),
         ]
     };
-    let mut limits = Limits::DEFAULT;
+    let mut limits = Lim::DEFAULT;
     limits.pages = 2;
     // Four to a page: eight kids are read, and a ninth isn't. By PDFium's rules
     // the count of the tree meets it, as the walk would stop at what's counted.
@@ -2649,11 +2636,11 @@ fn kids_that_give_nothing_are_charged_to_the_walk() {
     let catalog = document.catalog().unwrap();
     let started = Instant::now();
     assert_eq!(
-        pages(resolver, catalog, Rules::Iso, &Limits::DEFAULT, &mut ()),
+        pages(resolver, catalog, Rules::Iso, &Lim::DEFAULT, &mut ()),
         Err(Error::TooManyPages)
     );
     assert_eq!(
-        pages(resolver, catalog, Rules::Pdfium, &Limits::DEFAULT, &mut ()),
+        pages(resolver, catalog, Rules::Pdfium, &Lim::DEFAULT, &mut ()),
         Err(Error::TooManyPages)
     );
     assert!(started.elapsed() < QUICK, "{:?}", started.elapsed());
@@ -2683,7 +2670,7 @@ fn a_parent_chain_raised_past_the_stack_goes_along_in_a_loop() {
     );
     let resolve = &objects;
     let catalog = Dict::from_iter([(b"Pages".to_vec(), Object::reference(2))]);
-    let mut limits = Limits::DEFAULT;
+    let mut limits = Lim::DEFAULT;
     limits.page_depth = 2 * length as usize;
     let table = pages(resolve, &catalog, Rules::Pdfium, &limits, &mut ()).unwrap();
     let again = pages(resolve, &catalog, Rules::Pdfium, &limits, &mut ()).unwrap();
@@ -2717,8 +2704,11 @@ fn a_parent_chain_is_compared_and_shown_by_what_it_names() {
 
 #[test]
 fn the_default_caps_are_pdfium_s() {
-    assert_eq!(Limits::DEFAULT.page_depth, 1024);
-    assert_eq!(Limits::DEFAULT.pages, 1_048_574);
+    assert_eq!((crate::PAGE_DEPTH, crate::PAGES), (1024, 1_048_574));
+    assert_eq!(
+        (Lim::DEFAULT.page_depth, Lim::DEFAULT.pages),
+        (1024, 1_048_574)
+    );
 }
 
 /// `n` pages, numbered from 1.
@@ -2741,7 +2731,7 @@ fn ids_from(first: u32, asked: &std::cell::Cell<usize>) -> impl FnMut() -> Objec
 fn laid(pages: &[ObjectId], fanout: usize) -> Written {
     let asked = std::cell::Cell::new(0);
     let past = pages.iter().map(|id| id.number).max().unwrap_or(0) + 1;
-    let written = write(pages, fanout, &Limits::DEFAULT, ids_from(past, &asked)).unwrap();
+    let written = write(pages, fanout, &Lim::DEFAULT, ids_from(past, &asked)).unwrap();
     assert_eq!(asked.get(), written.nodes.len(), "an id a node");
     written
 }
@@ -2897,7 +2887,7 @@ fn read_back(
     catalog: &Dict,
     written: &Written,
     pages_given: &[ObjectId],
-    limits: &Limits,
+    limits: &Lim,
 ) {
     let resolve = objects;
     let chains = chains(written);
@@ -2927,7 +2917,7 @@ fn a_tree_written_reads_back_by_both_rules() {
             let pages = numbered(n);
             let written = laid(&pages, fanout);
             let (objects, catalog) = objects_of(&written, &pages);
-            read_back(&objects, &catalog, &written, &pages, &Limits::DEFAULT);
+            read_back(&objects, &catalog, &written, &pages, &Lim::DEFAULT);
         }
     }
     // Every small size under the small fanouts, where a node of one kid
@@ -2938,7 +2928,7 @@ fn a_tree_written_reads_back_by_both_rules() {
             let pages = numbered(n);
             let written = laid(&pages, fanout);
             let (objects, catalog) = objects_of(&written, &pages);
-            read_back(&objects, &catalog, &written, &pages, &Limits::DEFAULT);
+            read_back(&objects, &catalog, &written, &pages, &Lim::DEFAULT);
         }
     }
     // Numbers in any order, and any generation, nodes before the pages.
@@ -2950,11 +2940,11 @@ fn a_tree_written_reads_back_by_both_rules() {
         ObjectId::new(u32::MAX, u16::MAX),
     ];
     let asked = std::cell::Cell::new(0);
-    let written = write(&pages, 2, &Limits::DEFAULT, ids_from(1, &asked)).unwrap();
+    let written = write(&pages, 2, &Lim::DEFAULT, ids_from(1, &asked)).unwrap();
     assert_eq!(written.root, ObjectId::new(1, 0));
     assert_eq!(walk(&written, &pages, 2), [3; 5]);
     let (objects, catalog) = objects_of(&written, &pages);
-    read_back(&objects, &catalog, &written, &pages, &Limits::DEFAULT);
+    read_back(&objects, &catalog, &written, &pages, &Lim::DEFAULT);
 }
 
 /// A document's pages, given ids by it, the tree written over them with
@@ -2969,7 +2959,7 @@ fn a_tree_is_written_for_a_document_by_its_ids() {
             pdf_objects::dict! {},
         );
         let pages: Vec<ObjectId> = (0..n).map(|_| doc.new_id()).collect();
-        let written = write(&pages, FANOUT, &Limits::DEFAULT, || doc.new_id()).unwrap();
+        let written = write(&pages, FANOUT, &Lim::DEFAULT, || doc.new_id()).unwrap();
         for (id, node) in &written.nodes {
             doc.set(*id, node.clone());
         }
@@ -2995,7 +2985,7 @@ fn a_tree_is_written_for_a_document_by_its_ids() {
         let reading = Reading::open(&file[..], &Options::DEFAULT).unwrap();
         let chains = chains(&written);
         for rules in [Rules::Iso, Rules::Pdfium] {
-            let table = table(&reading, reading.trailer().dict(), rules, &Limits::DEFAULT);
+            let table = table(&reading, reading.trailer().dict(), rules, &Lim::DEFAULT);
             assert_eq!(table.faults, [], "{n}, {rules:?}");
             let held = table.pages.unwrap();
             let read: Vec<Option<ObjectId>> = held.iter().map(|page| page.id).collect();
@@ -3013,7 +3003,7 @@ fn a_tree_is_written_for_a_document_by_its_ids() {
 fn refused(
     pages: &[ObjectId],
     fanout: usize,
-    limits: &Limits,
+    limits: &Lim,
 ) -> (Result<Written, WriteError>, usize) {
     let asked = std::cell::Cell::new(0);
     let written = write(pages, fanout, limits, ids_from(1_000_000, &asked));
@@ -3022,7 +3012,7 @@ fn refused(
 
 #[test]
 fn what_wouldn_t_read_back_is_refused_before_an_id_is_asked_for() {
-    let limits = Limits::DEFAULT;
+    let limits = Lim::DEFAULT;
     let pages = numbered(9);
     assert_eq!(refused(&[], FANOUT, &limits), (Err(WriteError::NoPages), 0));
     for fanout in [0, 1] {
@@ -3139,7 +3129,7 @@ fn pages_of<'o>(
     resolve: impl Resolve<'o>,
     catalog: &'o Dict,
     rules: Rules,
-    limits: &Limits,
+    limits: &Lim,
 ) -> Result<usize, Error> {
     pages(resolve, catalog, rules, limits, &mut ()).map(|table| table.len())
 }
@@ -3163,7 +3153,7 @@ fn an_id_that_s_a_page_s_or_a_node_s_is_refused_as_it_s_given() {
     let pages = numbered(64);
     let nodes: Vec<ObjectId> = (100..140).map(id).collect();
     let asked = std::cell::Cell::new(0);
-    let fine = write(&pages, 3, &Limits::DEFAULT, answering(&nodes, &asked)).unwrap();
+    let fine = write(&pages, 3, &Lim::DEFAULT, answering(&nodes, &asked)).unwrap();
     assert_eq!((fine.nodes.len(), asked.get()), (40, 40));
     for at in [0, 17, 39] {
         // A page's number, whatever the generation; a node's; and 0.
@@ -3180,26 +3170,21 @@ fn an_id_that_s_a_page_s_or_a_node_s_is_refused_as_it_s_given() {
             let mut answers = nodes.clone();
             answers[at] = answer;
             let asked = std::cell::Cell::new(0);
-            let written = write(&pages, 3, &Limits::DEFAULT, answering(&answers, &asked));
+            let written = write(&pages, 3, &Lim::DEFAULT, answering(&answers, &asked));
             assert_eq!((written, asked.get()), (Err(error), at + 1), "at {at}");
         }
         if at > 0 {
             let mut answers = nodes.clone();
             answers[at] = ObjectId::new(answers[at - 1].number, 9);
             let asked = std::cell::Cell::new(0);
-            let written = write(&pages, 3, &Limits::DEFAULT, answering(&answers, &asked));
+            let written = write(&pages, 3, &Lim::DEFAULT, answering(&answers, &asked));
             let taken = WriteError::Taken { id: answers[at] };
             assert_eq!((written, asked.get()), (Err(taken), at + 1), "at {at}");
         }
     }
     // One page: one node, which mustn't be the page.
     let asked = std::cell::Cell::new(0);
-    let one = write(
-        &[id(1)],
-        FANOUT,
-        &Limits::DEFAULT,
-        answering(&[id(1)], &asked),
-    );
+    let one = write(&[id(1)], FANOUT, &Lim::DEFAULT, answering(&[id(1)], &asked));
     assert_eq!(
         (one, asked.get()),
         (Err(WriteError::Taken { id: id(1) }), 1)

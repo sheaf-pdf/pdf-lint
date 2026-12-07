@@ -37,8 +37,9 @@ use std::collections::BTreeMap;
 use std::hint::black_box;
 
 use criterion::{Criterion, Throughput};
-use pdf_color::{Colorant, Family, Fault, Limits, Space, Spaces, counted};
+use pdf_color::{Colorant, Family, Fault, Space, Spaces, counted};
 use pdf_objects::fault::Place;
+use pdf_objects::limits::Budget;
 use pdf_objects::parse::Parser;
 use pdf_objects::{Object, ObjectId, Resolve, Unreadable};
 
@@ -214,7 +215,7 @@ fn count_group(c: &mut Criterion) {
     group.throughput(Throughput::Elements(1));
     for (case, space) in SPACES.iter().zip(&spaces) {
         let name = case.name;
-        let read = counted(resolve, space, &Limits::DEFAULT);
+        let read = counted(resolve, space, &mut Budget::default());
         let read = read.unwrap_or_else(|e| panic!("count/{name}: {e}"));
         let expected = (Some(case.count), false);
         assert_eq!(
@@ -223,7 +224,7 @@ fn count_group(c: &mut Criterion) {
             "count/{name}: PDFium's count"
         );
         group.bench_function(name, |b| {
-            b.iter(|| counted(resolve, black_box(space), &Limits::DEFAULT))
+            b.iter(|| counted(resolve, black_box(space), &mut Budget::default()))
         });
     }
     group.finish();
@@ -237,7 +238,7 @@ type Faults = Vec<(Place, Fault)>;
 fn held<'o>(objects: impl Resolve<'o> + Copy, space: &'o Object, case: &Case) {
     let name = case.name;
     let expected = (case.family, Some(case.components));
-    let read = Space::read(objects, space, &Limits::DEFAULT, &mut ());
+    let read = Space::read(objects, space, &mut Budget::default(), &mut ());
     let read = read.unwrap_or_else(|e| panic!("read/{name}/none: {e}"));
     let read = read.unwrap_or_else(|| panic!("read/{name}/none: a space"));
     let typed = (read.family(), read.components());
@@ -246,7 +247,7 @@ fn held<'o>(objects: impl Resolve<'o> + Copy, space: &'o Object, case: &Case) {
         "read/{name}/none: its family and components"
     );
     let mut faults = Faults::new();
-    let read = Space::read(objects, space, &Limits::DEFAULT, &mut faults);
+    let read = Space::read(objects, space, &mut Budget::default(), &mut faults);
     let read = read.unwrap_or_else(|e| panic!("read/{name}/faults: {e}"));
     let read = read.unwrap_or_else(|| panic!("read/{name}/faults: a space"));
     let typed = (read.family(), read.components());
@@ -266,12 +267,17 @@ fn read_group(c: &mut Criterion) {
         let name = case.name;
         held(resolve, space, case);
         group.bench_function(format!("{name}/none"), |b| {
-            b.iter(|| Space::read(resolve, black_box(space), &Limits::DEFAULT, &mut ()))
+            b.iter(|| Space::read(resolve, black_box(space), &mut Budget::default(), &mut ()))
         });
         group.bench_function(format!("{name}/faults"), |b| {
             b.iter(|| {
                 let mut faults = Faults::new();
-                let read = Space::read(resolve, black_box(space), &Limits::DEFAULT, &mut faults);
+                let read = Space::read(
+                    resolve,
+                    black_box(space),
+                    &mut Budget::default(),
+                    &mut faults,
+                );
                 (read, faults)
             })
         });
@@ -308,7 +314,7 @@ fn kept<'o>(objects: impl Resolve<'o> + Copy, resources: &'o Object) -> Result<K
     let room = named.size_hint().1.unwrap_or_default();
     let (mut counts, mut capped) = (Vec::with_capacity(room), Vec::new());
     for space in named {
-        let read = counted(objects, space.value, &Limits::DEFAULT)?;
+        let read = counted(objects, space.value, &mut Budget::default())?;
         if read.capped {
             capped.push(space.key.to_vec());
         }
@@ -354,7 +360,8 @@ fn kept_by_components<'o>(
     let Some(spaces) = Spaces::read(objects, Some(resources))? else {
         return Ok((Vec::new(), Vec::new()));
     };
-    let named = spaces.components(objects, &Limits::DEFAULT);
+    let mut budget = Budget::default();
+    let named = spaces.components(objects, &mut budget);
     let room = named.size_hint().1.unwrap_or_default();
     let (mut counts, mut capped) = (Vec::with_capacity(room), Vec::new());
     for (space, read) in named {
@@ -447,7 +454,7 @@ fn colorants_group(c: &mut Criterion) {
     objects.insert(ObjectId::new(INK_TINT, 0), tint);
     let resolve = &objects;
     let mut faults = Faults::new();
-    let read = Space::read(resolve, &ink_set, &Limits::DEFAULT, &mut faults);
+    let read = Space::read(resolve, &ink_set, &mut Budget::default(), &mut faults);
     let read = read.unwrap_or_else(|e| panic!("colorants/device-n-32: {e}"));
     let space = read.unwrap_or_else(|| panic!("colorants/device-n-32: a space"));
     let typed = (space.family(), space.components());

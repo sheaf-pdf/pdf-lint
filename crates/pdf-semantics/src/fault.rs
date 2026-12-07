@@ -49,13 +49,13 @@ pub enum Fault {
         id: ObjectId,
     },
     /// A node below as many levels as the tree is read
-    /// ([`Limits::tree_depth`](crate::Limits::tree_depth)): the node and
-    /// what's under it aren't read. ISO 32000-2 sets no such cap.
+    /// ([`TREE_DEPTH`](crate::TREE_DEPTH)): the node and what's under it
+    /// aren't read. ISO 32000-2 sets no such cap.
     #[error("the tree goes deeper than it's read")]
     TreeTooDeep,
-    /// More nodes than a tree is read
-    /// ([`Limits::tree_nodes`](crate::Limits::tree_nodes)): the walk stops
-    /// there. ISO 32000-2 sets no such cap.
+    /// More nodes than a tree is read: the walk's budget has no work left,
+    /// a unit a node ([`tree`](crate::tree)), and it stops there. ISO 32000-2
+    /// sets no such cap.
     #[error("the tree has more nodes than are read")]
     TreeTooManyNodes,
     /// A node that isn't a dictionary (7.9.6, 7.9.7), or a kid that's null
@@ -309,11 +309,11 @@ pub enum Fault {
         id: ObjectId,
     },
     /// An outline item nested deeper than
-    /// [`Limits::outline_depth`](crate::Limits::outline_depth).
+    /// [`OUTLINE_DEPTH`](crate::OUTLINE_DEPTH).
     #[error("the document outline goes deeper than it's read")]
     OutlineTooDeep,
-    /// More outline items than
-    /// [`Limits::outline_items`](crate::Limits::outline_items).
+    /// More outline items than the walk's budget has work left for, a unit
+    /// an item ([`outlines::read`](crate::outlines::read)).
     #[error("the document outline has more items than are read")]
     OutlineTooManyItems,
     /// A catalog `/PageLabels` entry or label range value that isn't a
@@ -365,7 +365,7 @@ pub enum Fault {
         key: &'static str,
     },
     /// An optional-content `/Order` array or `/VE` visibility expression
-    /// nested deeper than [`Limits::oc_depth`](crate::Limits::oc_depth).
+    /// nested deeper than [`OC_DEPTH`](crate::OC_DEPTH).
     #[error("an optional-content expression or /Order array nests deeper than it's read")]
     OcTooDeep,
     /// A catalog `/ViewerPreferences` entry that isn't a dictionary, or a

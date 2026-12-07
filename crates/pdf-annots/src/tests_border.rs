@@ -470,14 +470,14 @@ fn a_border_read_alone_is_the_annotations() {
 }
 
 /// The border of an annotation that `Annot::from_dict` refuses under a cap
-/// on the rest of it (here a chain of actions one past
-/// `Limits::semantics.action_chain`) is read all the same.
+/// on the rest of it (here a chain of actions one past `pdf-semantics`'
+/// `ACTION_CHAIN`) is read all the same.
 #[test]
 fn a_border_is_read_past_a_cap_on_the_rest() {
     let limits = Limits::DEFAULT;
     let mut objects = Objects::new();
     let mut next = None;
-    for n in 0..=limits.semantics.action_chain {
+    for n in 0..=pdf_semantics::ACTION_CHAIN {
         let mut action = dict! { "S" => Object::name("Named"), "N" => Object::name("NextPage") };
         if let Some(next) = next {
             action.set("Next", next);

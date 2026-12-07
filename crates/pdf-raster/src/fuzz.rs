@@ -14,6 +14,7 @@ use pdf_gfx::{PageGeom, Rect, Rotation};
 use pdf_images::pdf_filters::{
     Backend as FilterBackend, Fault as FilterFault, Reading as FilterReading, decode_as,
 };
+use pdf_objects::limits::Bounds;
 use pdf_objects::parse::Parser;
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::streams::{DecodedStream, parse_filter_chain};
@@ -110,9 +111,11 @@ fn tight_limits() -> Limits {
     lim.images.max_pixels = 8_192;
     lim.images.max_sample_bytes = 32_768;
     lim.images.max_encoded_bytes = 32_768;
-    lim.color.stream_bytes = 16_384;
-    lim.color.sample_values = 8_192;
-    lim.color.postscript_ops = 512;
+    // A stream of color's 16 KiB at most, and 8,192 samples' memory (4 bytes
+    // each) beside it.
+    lim.bounds = Bounds::DEFAULT
+        .with_stream_bytes(16_384)
+        .with_memory(16_384 + 8_192 * 4);
     lim
 }
 
@@ -357,7 +360,7 @@ pub fn check(data: &[u8]) {
         } else {
             Appearances::WrittenOnly
         };
-        if let Ok(tbl) = pages(&store, &catalog, opts.rules, &lim.semantics, &mut ())
+        if let Ok(tbl) = pages(&store, &catalog, opts.rules, &mut ())
             && let Some(page) = tbl.get(0)
         {
             let mut pf = Vec::new();
@@ -390,7 +393,7 @@ where
     };
     let cache = RenderCache::new();
     for rules in [Rules::Pdfium, Rules::Iso] {
-        let Ok(tbl) = pages(objects, catalog, rules, &lim.semantics, &mut ()) else {
+        let Ok(tbl) = pages(objects, catalog, rules, &mut ()) else {
             continue;
         };
         let mut opts = RenderOpts::page_width(32);

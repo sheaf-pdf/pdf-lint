@@ -1,5 +1,7 @@
 //! Per-page resource caps for bounded content interpretation and re-encoding.
 
+use pdf_objects::limits::Bounds;
+
 /// Per-page caps enforced by [`interpret`](crate::interpret) and
 /// [`encode`](crate::encode).
 ///
@@ -9,9 +11,13 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Limits {
-    /// Lexing, operand-nesting, inline-image, and color-space caps passed to
-    /// `pdf-content-streams`.
-    pub content: pdf_content_streams::Limits,
+    /// The bounds `pdf-content-streams` reads under: each reading of a
+    /// content stream, and each resource dictionary's color spaces, is given a
+    /// fresh budget of them (its work spent finding inline images' ends and
+    /// sizing color spaces, its memory on marked content), and an inline
+    /// image's data comes to at most their `stream_bytes`
+    /// ([`Bounds::DEFAULT`] by default).
+    pub bounds: Bounds,
     /// Font dictionary, CMap, Type 3 CharProc, and outline-fuel caps passed to
     /// `pdf-fonts`.
     pub fonts: pdf_fonts::Limits,
@@ -48,7 +54,7 @@ pub struct Limits {
 impl Limits {
     /// Default per-page caps suitable for untrusted real-world PDFs.
     pub const DEFAULT: Limits = Limits {
-        content: pdf_content_streams::Limits::DEFAULT,
+        bounds: Bounds::DEFAULT,
         fonts: pdf_fonts::Limits::DEFAULT,
         form_depth: 40,
         states: 256,

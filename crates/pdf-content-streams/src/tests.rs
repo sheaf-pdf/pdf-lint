@@ -14,6 +14,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::ops::Range;
 
+use pdf_objects::limits::Bounds;
 use pdf_objects::parse::Parser;
 use pdf_objects::{Form, Object, ObjectId, Resolve, Str, Unreadable, Value, Why, dict, resolve_fn};
 use pdf_tokenizer::Rules;
@@ -23,6 +24,10 @@ use crate::fuzz::{
     BLOCK, COMMENT_EI, Collected, FLATE_EI, File, G4, LZW_EI, Unwanted, blank, faulted, fixtures,
     jpeg, stored,
 };
+use crate::lim::{
+    Lim, Under, balance, kept, marked, names_used, object, operations, tokens, without_keys,
+};
+use crate::limits::MARKED_VALUE;
 use crate::*;
 
 /// Numbers below what each call is given, the same each run.
@@ -41,19 +46,19 @@ impl Random {
     }
 }
 
-fn read<'a>(s: &'a [u8], res: &ResCx, lim: &Limits) -> Vec<(Range<usize>, Tok<'a>)> {
+fn read<'a>(s: &'a [u8], res: &ResCx, lim: &Lim) -> Vec<(Range<usize>, Tok<'a>)> {
     tokens(s, res, lim).map(Result::unwrap).collect()
 }
 
 /// `s`'s tokens under the default caps, with no resources.
 fn toks(s: &[u8]) -> Vec<Tok<'_>> {
-    read(s, &ResCx::none(), &Limits::DEFAULT)
+    read(s, &ResCx::none(), &Lim::DEFAULT)
         .into_iter()
         .map(|(_, t)| t)
         .collect()
 }
 
-fn error(s: &[u8], lim: &Limits) -> Error {
+fn error(s: &[u8], lim: &Lim) -> Error {
     tokens(s, &ResCx::none(), lim)
         .find_map(Result::err)
         .expect("an error")
@@ -62,7 +67,7 @@ fn error(s: &[u8], lim: &Limits) -> Error {
 /// Read until the end or an error, `s`'s tokens are in order, each
 /// within it, and only white-space and comments are between them; to the
 /// end, after the last one too. Reading stops after an error.
-fn assert_tiles(s: &[u8], res: &ResCx, lim: &Limits) {
+fn assert_tiles(s: &[u8], res: &ResCx, lim: &Lim) {
     let mut at = 0;
     let mut lexed = tokens(s, res, lim);
     for token in lexed.by_ref() {
@@ -136,7 +141,7 @@ fn tokens_are_as_written() {
             Operand(b">"),
         ]
     );
-    assert_tiles(PAGE, &ResCx::none(), &Limits::DEFAULT);
+    assert_tiles(PAGE, &ResCx::none(), &Lim::DEFAULT);
 }
 
 #[test]
@@ -245,7 +250,7 @@ fn operands_read_as_objects() {
 /// values than the cap reads as none.
 #[test]
 fn operands_read_as_pdf_objects_reads_them() {
-    let lim = &Limits::DEFAULT;
+    let lim = &Lim::DEFAULT;
     let integer = |s: &[u8]| object(s, lim).and_then(|o| o.as_integer());
     assert_eq!(integer(b"99999999999999999999"), Some(0));
     assert_eq!(integer(b"-99999999999999999999"), Some(0));
@@ -273,7 +278,7 @@ fn operands_read_as_pdf_objects_reads_them() {
 
     // Values: the operand, an array's elements, a dictionary's keys and
     // values, and theirs, what's no object among them.
-    let values = |values| Limits { values, ..*lim };
+    let values = |values| Lim { values, ..*lim };
     assert!(object(b"[1 foo 3]", &values(4)).is_some());
     assert_eq!(object(b"[1 foo 3]", &values(3)), None);
     assert!(object(b"<</A [1]>>", &values(4)).is_some());
@@ -313,7 +318,7 @@ fn operands_read_as_pdf_objects_reads_them() {
 /// as 0).
 #[test]
 fn a_long_word_of_digits_and_signs_reads_as_pdfium_reads_it() {
-    let lim = &Limits::DEFAULT;
+    let lim = &Lim::DEFAULT;
     for word in [
         &b"99999999999999999999--5"[..],
         b"-99999999999999999999+5",
@@ -345,7 +350,7 @@ fn a_long_word_of_digits_and_signs_reads_as_pdfium_reads_it() {
 /// doesn't end reads as none, alone or inside an array or a dictionary.
 #[test]
 fn a_string_reads_to_its_end_or_as_none() {
-    let lim = &Limits::DEFAULT;
+    let lim = &Lim::DEFAULT;
     assert_eq!(object(b"<4G1>", lim), Some(string(b"A", Form::Hex)));
     assert_eq!(object(b"<41 4G>", lim), Some(string(b"A@", Form::Hex)));
     for not in [&b"(a"[..], b"<41", b"[1 <41", b"<</A (b"] {
@@ -540,7 +545,7 @@ fn a_numbers_bytes_tell_it_as_its_token_does() {
 fn an_operands_number_is_read_as_pdfium_reads_it() {
     let number = |word: &[u8]| {
         let s = [word, b" cm"].concat();
-        let read = operations_of(&s, &ResCx::none(), &Limits::DEFAULT);
+        let read = operations_of(&s, &ResCx::none(), &Lim::DEFAULT);
         read[0].as_ref().unwrap().arg(0).unwrap().number()
     };
     for (word, n) in [
@@ -578,7 +583,7 @@ fn an_operands_number_is_read_as_pdfium_reads_it() {
     assert_eq!(number(&zeros(255, b"7.5")), 0.0);
 
     let s = b"[(a) -250 (b) --5 1.2.3 /N <</A 7>>] TJ";
-    let read = operations_of(s, &ResCx::none(), &Limits::DEFAULT);
+    let read = operations_of(s, &ResCx::none(), &Lim::DEFAULT);
     let tj = read[0].as_ref().unwrap().arg(0).unwrap();
     let numbers: Vec<f32> = tj.elements().map(|e| e.number()).collect();
     assert_eq!(numbers, [0.0, -250.0, 0.0, 0.0, 1.2, 0.0, 0.0]);
@@ -610,7 +615,7 @@ fn a_name_is_read_as_pdfium_reads_it() {
         let shown = String::from_utf8_lossy(written);
         assert_eq!(name(written).as_deref(), Some(read), "{shown}");
         let s = [b"BT ", written, b" 10 Tf ET"].concat();
-        let ops = operations_of(&s, &ResCx::none(), &Limits::DEFAULT);
+        let ops = operations_of(&s, &ResCx::none(), &Lim::DEFAULT);
         let font = ops[1].as_ref().unwrap().resource();
         assert_eq!(font, Some((ResKind::Font, read.into())), "{shown}");
     }
@@ -623,7 +628,7 @@ fn a_name_is_read_as_pdfium_reads_it() {
     let cut = [b"/", &f254[..252], b"#41"].concat();
     let kept = [&f254[..252], b"#4"].concat();
     assert_eq!(name(&cut).as_deref(), Some(&kept[..]));
-    let read = object(b"<</F#3G [/G#3G]>>", &Limits::DEFAULT);
+    let read = object(b"<</F#3G [/G#3G]>>", &Lim::DEFAULT);
     let g0 = Object::from(vec![Object::name("G0")]);
     assert_eq!(read, Some(Object::from(dict! { "F0" => g0 })));
 }
@@ -639,7 +644,7 @@ fn a_name_is_read_as_pdfium_reads_it() {
 #[test]
 fn a_string_is_read_as_pdfium_reads_it() {
     use Form::{Hex, Literal};
-    let lim = &Limits::DEFAULT;
+    let lim = &Lim::DEFAULT;
     assert_eq!(
         object(b"(a\rb\r\nc)", lim),
         Some(string(b"a\rb\r\nc", Literal))
@@ -751,7 +756,7 @@ fn an_inline_images_numbers_are_read_as_pdfium_reads_them() {
     ];
     for (content, data) in &cases {
         let s = content.as_bytes();
-        let read = operations_of(s, &res, &Limits::DEFAULT);
+        let read = operations_of(s, &res, &Lim::DEFAULT);
         let read: Vec<_> = read.into_iter().map(Result::unwrap).collect();
         let names: Vec<_> = read.iter().map(|op| op.name()).collect();
         assert_eq!(names, [&b"BI"[..], b"m", b"l", b"S"], "{content}");
@@ -773,7 +778,7 @@ fn an_inline_images_numbers_are_read_as_pdfium_reads_them() {
         "/W 1431655764 /H 1 /BPC 3 /CS /G",
     ] {
         let content = image(dict);
-        let e = error(content.as_bytes(), &Limits::DEFAULT);
+        let e = error(content.as_bytes(), &Lim::DEFAULT);
         assert_eq!((e.at, e.kind), (0, ErrorKind::InlineImage), "{content}");
     }
 
@@ -794,7 +799,7 @@ fn an_inline_images_numbers_are_read_as_pdfium_reads_them() {
     }
     for (content, data) in &cases {
         let s = content.as_bytes();
-        let read: Vec<_> = (operations_of(s, &res, &Limits::DEFAULT).into_iter())
+        let read: Vec<_> = (operations_of(s, &res, &Lim::DEFAULT).into_iter())
             .map(Result::unwrap)
             .collect();
         let found = read[0].inline_image().map(|i| &s[i.data()]);
@@ -857,7 +862,7 @@ fn an_inline_images_stream_is_what_pdfium_keeps() {
         ),
     ];
     for (s, kept) in &cases {
-        let read = operations_of(s, &res, &Limits::DEFAULT);
+        let read = operations_of(s, &res, &Lim::DEFAULT);
         let image = read[0].as_ref().unwrap().inline_image().unwrap();
         let want = match kept {
             Some(b"") => ImageStream::Empty,
@@ -879,7 +884,7 @@ fn deep_operands_read_in_one_pass() {
     s.push(b'>');
     s.extend(b"]>>".repeat(32));
     let started = std::time::Instant::now();
-    let mut o = object(&s, &Limits::DEFAULT).unwrap();
+    let mut o = object(&s, &Lim::DEFAULT).unwrap();
     assert!(started.elapsed() < std::time::Duration::from_secs(10));
     for _ in 0..32 {
         let Value::Dict(dict) = o.into_value() else {
@@ -895,7 +900,7 @@ fn deep_operands_read_in_one_pass() {
     let arrays = [b"[".repeat(500), b"1".to_vec(), b"]".repeat(500)].concat();
     let started = std::time::Instant::now();
     assert_eq!(toks(&arrays).len(), 500);
-    let one = object(&arrays, &Limits::DEFAULT);
+    let one = object(&arrays, &Lim::DEFAULT);
     assert_eq!(one, Some(Object::from(vec![1.into()])));
     assert!(started.elapsed() < std::time::Duration::from_secs(10));
 }
@@ -918,15 +923,15 @@ fn strings_keys_open_read_in_one_pass() {
 
 /// `s`'s one inline image: where the token is, and its data.
 /// The default caps but on depth, `depth`.
-fn deep(depth: usize) -> Limits {
-    Limits {
+fn deep(depth: usize) -> Lim {
+    Lim {
         depth,
-        ..Limits::DEFAULT
+        ..Lim::DEFAULT
     }
 }
 
 fn image<'a>(s: &'a [u8], res: &ResCx) -> (Range<usize>, &'a [u8]) {
-    read(s, res, &Limits::DEFAULT)
+    read(s, res, &Lim::DEFAULT)
         .into_iter()
         .find_map(|(r, t)| match t {
             Tok::InlineImage(data) => Some((r, &s[data])),
@@ -945,13 +950,13 @@ fn assert_image(dict: &str, data: &[u8], res: &ResCx) {
     assert_eq!(found, data, "{dict}");
     assert_eq!(&s[r.clone()][..2], b"BI");
     assert_eq!(&s[r.end - 2..r.end], b"EI");
-    let ops: Vec<Tok> = read(&s, res, &Limits::DEFAULT)
+    let ops: Vec<Tok> = read(&s, res, &Lim::DEFAULT)
         .into_iter()
         .map(|(_, t)| t)
         .collect();
     assert_eq!(ops.len(), 3, "{dict}");
     assert_eq!(ops[2], Tok::Op(b"Q"), "{dict}");
-    assert_tiles(&s, res, &Limits::DEFAULT);
+    assert_tiles(&s, res, &Lim::DEFAULT);
 }
 
 /// `text` as one value, by PDFium's rules.
@@ -976,7 +981,7 @@ fn objects_from_5(extra: &[&str]) -> BTreeMap<ObjectId, Object> {
 /// `resources` read, `extra` its objects, under the default caps.
 fn res_cx(resources: &str, extra: &[&str]) -> ResCx {
     let (resources, objects) = (parsed(resources), objects_from_5(extra));
-    ResCx::read(&objects, Some(&resources), &Limits::DEFAULT).unwrap()
+    ResCx::read(&objects, Some(&resources), &mut Lim::DEFAULT.budget()).unwrap()
 }
 
 /// `ResCx` of these names and counts.
@@ -1004,7 +1009,7 @@ fn color_spaces_count_their_components() {
     assert_eq!(res, want);
     let nothing = resolve_fn(|_: ObjectId| None);
     assert_eq!(
-        ResCx::read(nothing, None, &Limits::DEFAULT),
+        ResCx::read(nothing, None, &mut Lim::DEFAULT.budget()),
         Ok(ResCx::none())
     );
     // An image in one is sized by it.
@@ -1063,7 +1068,7 @@ impl<'o> Resolve<'o> for Failing {
 fn a_read_that_fails_is_the_err_whole() {
     let read = |why, text: &str| {
         let resources = parsed(text);
-        ResCx::read(Failing(why), Some(&resources), &Limits::DEFAULT)
+        ResCx::read(Failing(why), Some(&resources), &mut Lim::DEFAULT.budget())
     };
     let shapes = [
         // `/Resources`, `/ColorSpace`, an entry, and what an entry holds.
@@ -1085,27 +1090,43 @@ fn a_read_that_fails_is_the_err_whole() {
     assert_eq!(read(Why::Damaged, shapes[3]), Ok(counted(&[("X", 3)])));
 }
 
+/// A space counted past the work left doesn't load: in the resources, an
+/// underlying space given by reference, which spends a unit to look up.
+/// An image's array holds no reference, and PDFium's reading closes an
+/// array inside it, so no DeviceN space's function is read in one: it
+/// spends nothing, and counts whole with none left.
 #[test]
-fn limits_color_caps_what_is_counted() {
-    let mut low = Limits::DEFAULT;
-    low.color.space_depth = 0;
-    // In the resources: an underlying space past the cap doesn't load.
-    let resources = parsed("<< /ColorSpace << /X [/Pattern /DeviceRGB] >> >>");
-    let nothing = resolve_fn(|_: ObjectId| None);
-    let read = ResCx::read(nothing, Some(&resources), &low).unwrap();
+fn the_work_left_caps_what_is_counted() {
+    let none_left = Lim {
+        work: 0,
+        ..Lim::DEFAULT
+    };
+    // In the resources: an underlying space past the work doesn't load.
+    let resources = parsed("<< /ColorSpace << /X [/Pattern 1 0 R] >> >>");
+    let rgb = Object::name("DeviceRGB");
+    let objects = resolve_fn(|id: ObjectId| (id.number == 1).then_some(&rgb));
+    let read = ResCx::read(objects, Some(&resources), &mut none_left.budget()).unwrap();
     assert_eq!(read.spaces, counted(&[("X", 1)]).spaces);
     // And that's said, of the name it was met for.
     assert_eq!(read.capped().collect::<Vec<_>>(), [b"X"]);
-    let whole = ResCx::read(nothing, Some(&resources), &Limits::DEFAULT).unwrap();
+    let mut budget = Lim::DEFAULT.budget();
+    let whole = ResCx::read(objects, Some(&resources), &mut budget).unwrap();
     assert_eq!(whole, counted(&[("X", 4)]));
-    // And in an image's array, the same.
+    assert_eq!(budget.work_used(), 1, "a unit for the reference");
+    // And in an image's array, nothing spent.
     let content = b"BI /W 1 /H 1 /BPC 8 /CS [/Pattern /DeviceRGB] ID abcd EI Q";
-    assert_eq!(image_data(content, &Limits::DEFAULT), b"abcd");
-    assert_eq!(image_data(content, &low), b"a");
+    assert_eq!(
+        image_capped(content, &ResCx::none(), &none_left),
+        (&b"abcd"[..], false)
+    );
+    let none = ResCx::none();
+    let mut read = operations(content, &none, &Lim::DEFAULT);
+    read.next().unwrap().unwrap();
+    assert_eq!(read.into_budget().work_used(), 0);
 }
 
 /// The data of the inline image first in `s`, read under `lim`.
-fn image_data<'a>(s: &'a [u8], lim: &Limits) -> &'a [u8] {
+fn image_data<'a>(s: &'a [u8], lim: &Lim) -> &'a [u8] {
     let none = ResCx::none();
     let op = operations(s, &none, lim).next().unwrap().unwrap();
     &s[op.inline_image().unwrap().data()]
@@ -1113,24 +1134,24 @@ fn image_data<'a>(s: &'a [u8], lim: &Limits) -> &'a [u8] {
 
 /// The data of the inline image first in `s`, read with `res` under
 /// `lim`, and whether it's capped.
-fn image_capped<'a>(s: &'a [u8], res: &ResCx, lim: &Limits) -> (&'a [u8], bool) {
+fn image_capped<'a>(s: &'a [u8], res: &ResCx, lim: &Lim) -> (&'a [u8], bool) {
     let op = operations(s, res, lim).next().unwrap().unwrap();
     let image = op.inline_image().unwrap();
     (&s[image.data()], image.capped())
 }
 
 /// An image's array is counted before it's read, nothing built: at
-/// [`Limits::space_values`] it's read and counted, and past it, or past
-/// [`Limits::values`], it counts as a space that doesn't load, 3
+/// [`SPACE_VALUES`] it's read and counted, and past it, or past
+/// [`VALUES`], it counts as a space that doesn't load, 3
 /// components, and the image is capped.
 #[test]
 fn an_images_array_past_its_cap_counts_as_none() {
     // Five values: the array, two names, a number and a string.
     let s: &[u8] = b"BI /W 1 /H 1 /BPC 8 /CS [/Indexed /DeviceRGB 0 <000000>] ID xyz EI";
     let none = ResCx::none();
-    let at = |space_values| Limits {
+    let at = |space_values| Lim {
         space_values,
-        ..Limits::DEFAULT
+        ..Lim::DEFAULT
     };
     let built = || crate::operand::BUILT.with(|built| built.replace(0));
     built();
@@ -1140,9 +1161,9 @@ fn an_images_array_past_its_cap_counts_as_none() {
     assert_eq!(built(), 0, "counted, nothing built");
     assert_eq!(image_capped(s, &none, &at(0)), (&b"xyz"[..], true));
     // Past `values`, the lesser, alike.
-    let values = Limits {
+    let values = Lim {
         values: 4,
-        ..Limits::DEFAULT
+        ..Lim::DEFAULT
     };
     assert_eq!(image_capped(s, &none, &values), (&b"xyz"[..], true));
     // An array as wide as honest ones never are, at the default.
@@ -1152,7 +1173,7 @@ fn an_images_array_past_its_cap_counts_as_none() {
     );
     let wide = wide.as_bytes();
     assert_eq!(
-        image_capped(wide, &none, &Limits::DEFAULT),
+        image_capped(wide, &none, &Lim::DEFAULT),
         (&b"xyz"[..], true)
     );
     assert_eq!(built(), 0, "nothing built");
@@ -1160,44 +1181,44 @@ fn an_images_array_past_its_cap_counts_as_none() {
 }
 
 /// An image is capped where its size was counted past a cap, by each of
-/// the three ways: a name the resources counted past one, an array past
-/// [`Limits::space_values`], and an array whose count met a cap of
-/// [`Limits::color`]; never where it wasn't, or for a space no image is
-/// drawn in.
+/// the two ways: a name the resources counted past one, and an array past
+/// [`SPACE_VALUES`]; never where it wasn't, or for a space no image is
+/// drawn in. An array spends no work, so none left caps none.
 #[test]
 fn an_image_is_capped_where_a_cap_sized_it() {
-    let mut low = Limits::DEFAULT;
-    low.color.space_depth = 0;
-    let resources = parsed("<< /ColorSpace << /X [/Pattern /DeviceRGB] /Y /DeviceRGB >> >>");
-    let nothing = resolve_fn(|_: ObjectId| None);
-    let res = ResCx::read(nothing, Some(&resources), &low).unwrap();
+    let low = Lim {
+        work: 0,
+        ..Lim::DEFAULT
+    };
+    let resources = parsed("<< /ColorSpace << /X [/Pattern 1 0 R] /Y /DeviceRGB >> >>");
+    let rgb = Object::name("DeviceRGB");
+    let objects = resolve_fn(|id: ObjectId| (id.number == 1).then_some(&rgb));
+    let res = ResCx::read(objects, Some(&resources), &mut low.budget()).unwrap();
     assert_eq!(res.capped().collect::<Vec<_>>(), [b"X"]);
-    let by = |cs: &str, lim: &Limits| {
+    let by = |cs: &str, lim: &Lim| {
         let s = format!("BI /W 1 /H 1 /BPC 8 /CS {cs} ID abcd EI");
         let (data, capped) = image_capped(s.as_bytes(), &res, lim);
         (data.len(), capped)
     };
     // A name the resources counted past a cap; one they didn't, and a
     // device space.
-    assert_eq!(by("/X", &Limits::DEFAULT), (1, true));
-    assert_eq!(by("/Y", &Limits::DEFAULT), (3, false));
-    assert_eq!(by("/G", &Limits::DEFAULT), (1, false));
+    assert_eq!(by("/X", &Lim::DEFAULT), (1, true));
+    assert_eq!(by("/Y", &Lim::DEFAULT), (3, false));
+    assert_eq!(by("/G", &Lim::DEFAULT), (1, false));
     // An array past `space_values`.
-    let narrow = Limits {
+    let narrow = Lim {
         space_values: 2,
-        ..Limits::DEFAULT
+        ..Lim::DEFAULT
     };
     assert_eq!(by("[/Pattern /DeviceRGB]", &narrow), (3, true));
-    // An array whose count met a cap of `Limits::color`: its underlying
-    // space doesn't load.
-    assert_eq!(by("[/Pattern /DeviceRGB]", &low), (1, true));
-    assert_eq!(by("[/Pattern /DeviceRGB]", &Limits::DEFAULT), (4, false));
+    // An array with no work left, counted whole.
+    assert_eq!(by("[/Pattern /DeviceRGB]", &low), (4, false));
     // Filtered or not: its size decides whether PDFium reads it at all.
     let s = b"BI /W 1 /H 1 /BPC 8 /CS /X /F /AHx ID 61> EI";
-    assert_eq!(image_capped(s, &res, &Limits::DEFAULT), (&b"61>"[..], true));
+    assert_eq!(image_capped(s, &res, &Lim::DEFAULT), (&b"61>"[..], true));
     // Named in an operator, not an image's: nothing is sized by it.
     let s: &[u8] = b"/X cs 0 0 1 1 re f BI /W 1 /H 1 /BPC 8 /CS /Y ID abc EI";
-    let images: Vec<bool> = operations(s, &res, &Limits::DEFAULT)
+    let images: Vec<bool> = operations(s, &res, &Lim::DEFAULT)
         .filter_map(|op| Some(op.unwrap().inline_image()?.capped()))
         .collect();
     assert_eq!(images, [false]);
@@ -1235,15 +1256,15 @@ fn an_images_array_is_counted_as_the_resources_would_count_it() {
         assert_eq!(named, counted(&[("X", want as u32)]), "{array}");
         assert_image("/W 1 /H 1 /BPC 8 /CS /X", data, &named);
     }
-    // What isn't an array has 3, and an array past `Limits::values` reads as
+    // What isn't an array has 3, and an array past `VALUES` reads as
     // nothing, so it too.
     assert_image("/W 1 /H 1 /BPC 8 /CS << /A 1 >>", b"abc", &none);
     assert_image("/W 1 /H 1 /BPC 8 /CS (DeviceGray)", b"abc", &none);
-    let mut low = Limits::DEFAULT;
+    let mut low = Lim::DEFAULT;
     low.values = 1;
     let content = b"BI /W 1 /H 1 /BPC 8 /CS [/G] ID abc EI Q";
     assert_eq!(image_data(content, &low), b"abc");
-    assert_eq!(image_data(content, &Limits::DEFAULT), b"a");
+    assert_eq!(image_data(content, &Lim::DEFAULT), b"a");
 }
 
 #[test]
@@ -1529,7 +1550,7 @@ fn inline_images_read_as_pdfium_reads_them() {
     ];
     for (content, data, paths) in &cases {
         let s = content.as_bytes();
-        let read = operations_of(s, &res, &Limits::DEFAULT);
+        let read = operations_of(s, &res, &Lim::DEFAULT);
         let read: Vec<_> = read.into_iter().map(Result::unwrap).collect();
         let image = read[0].inline_image().expect("an image");
         assert_eq!(&s[image.data()], data.as_bytes(), "{content}");
@@ -1539,7 +1560,7 @@ fn inline_images_read_as_pdfium_reads_them() {
     // Either spelling finds the value PDFium reads, and the color space
     // used is the one PDFium looks up.
     let s = b"BI /W 1 /H 1 /BPC 8 /CS /CS0 /ColorSpace /CS1 ID a EI";
-    let op = operations_of(s, &res, &Limits::DEFAULT).remove(0).unwrap();
+    let op = operations_of(s, &res, &Lim::DEFAULT).remove(0).unwrap();
     let image = op.inline_image().unwrap();
     let cs = |key: &[u8]| image.entry(key).map(|o| o.bytes());
     assert_eq!(
@@ -1551,20 +1572,20 @@ fn inline_images_read_as_pdfium_reads_them() {
         Some((ResKind::ColorSpace, b"CS0"[..].into()))
     );
     let s = b"BI /W 1 /H 1 /BPC 8 /CS /G /ColorSpace /RGB ID abc EI";
-    let op = operations_of(s, &res, &Limits::DEFAULT).remove(0).unwrap();
+    let op = operations_of(s, &res, &Lim::DEFAULT).remove(0).unwrap();
     assert_eq!(
         op.inline_image().unwrap().entry(b"CS").unwrap().bytes(),
         b"/RGB"
     );
     let s = b"BI /W 1 /H 1 /BPC 8 /CS /I ID abc EI";
-    let op = operations_of(s, &res, &Limits::DEFAULT).remove(0).unwrap();
+    let op = operations_of(s, &res, &Lim::DEFAULT).remove(0).unwrap();
     assert_eq!(
         op.resource(),
         Some((ResKind::ColorSpace, b"Indexed"[..].into()))
     );
     // `/L` before `/Length`, as 8.9.7 has it.
     let s = b"BI /F /XYZ /Length 9 /L 2 ID ab EI";
-    let op = operations_of(s, &res, &Limits::DEFAULT).remove(0).unwrap();
+    let op = operations_of(s, &res, &Lim::DEFAULT).remove(0).unwrap();
     assert_eq!(op.inline_image().unwrap().length(), Some(2));
 }
 
@@ -1827,7 +1848,7 @@ fn an_inline_images_dictionary_ends_as_pdfium_reads_it() {
     let res = ResCx::none();
     for (content, data, names) in &cases {
         let s = content.as_bytes();
-        let read = operations_of(s, &res, &Limits::DEFAULT);
+        let read = operations_of(s, &res, &Lim::DEFAULT);
         let read: Vec<_> = read.into_iter().map(Result::unwrap).collect();
         let found: Vec<_> = read
             .iter()
@@ -1861,7 +1882,7 @@ fn a_lone_bi_is_an_operation_and_an_ended_dictionary_ends_there() {
         ]
     );
     let s = b"BT BI /F1 24 Tf 10 10 Td (Hi) Tj ET";
-    let read = operations_of(s, &res, &Limits::DEFAULT);
+    let read = operations_of(s, &res, &Lim::DEFAULT);
     let lone = read[1].as_ref().unwrap();
     assert_eq!(
         (lone.name(), lone.at(), lone.range()),
@@ -1878,14 +1899,14 @@ fn a_lone_bi_is_an_operation_and_an_ended_dictionary_ends_there() {
     assert_eq!(toks(b"BI foo"), [Tok::Op(&b"BI"[..]), Tok::Op(b"foo")]);
 
     let s = b"BI /W 2 /H 1 /BPC 8 /CS /G 7 /F /AHx xy EI";
-    let read = operations_of(s, &res, &Limits::DEFAULT);
+    let read = operations_of(s, &res, &Lim::DEFAULT);
     let image = read[0].as_ref().unwrap().inline_image().unwrap();
     assert_eq!(&s[image.dict()], b" /W 2 /H 1 /BPC 8 /CS /G ");
     assert_eq!(&s[image.data()], b"/F");
     assert_eq!(image.entry(b"F"), None, "past what ends it");
     assert_eq!(image.entry(b"W").unwrap().bytes(), b"2");
     let s = b"BI /W 1 /H 1 /BPC 8 /CS /G /CS foo /X 1 /X ) /Y 2 ID a EI";
-    let read = operations_of(s, &res, &Limits::DEFAULT);
+    let read = operations_of(s, &res, &Lim::DEFAULT);
     let image = read[0].as_ref().unwrap().inline_image().unwrap();
     assert_eq!(
         &s[image.dict()],
@@ -1901,7 +1922,7 @@ fn a_lone_bi_is_an_operation_and_an_ended_dictionary_ends_there() {
     );
     // `ID` as a value, then an object.
     let s = b"BI /W 1 /H 1 /BPC 8 /CS ID (k) x EI";
-    let read = operations_of(s, &res, &Limits::DEFAULT);
+    let read = operations_of(s, &res, &Lim::DEFAULT);
     let image = read[0].as_ref().unwrap().inline_image().unwrap();
     assert_eq!(&s[image.dict()], b" /W 1 /H 1 /BPC 8 /CS ID ");
     assert_eq!((&s[image.data()], image.entry(b"CS")), (&b"x"[..], None));
@@ -1981,7 +2002,7 @@ fn an_inline_images_dictionary_read_otherwise_is_told() {
     // not where an error stops reading before it.
     let s = b"BI foo (";
     let mut kept = Collected::default();
-    let read: Vec<_> = tokens(s, &ResCx::none(), &Limits::DEFAULT)
+    let read: Vec<_> = tokens(s, &ResCx::none(), &Lim::DEFAULT)
         .with_sink(&mut kept)
         .collect();
     assert_eq!(read.last().unwrap().as_ref().err().map(|e| e.at), Some(7));
@@ -1991,15 +2012,15 @@ fn an_inline_images_dictionary_read_otherwise_is_told() {
     // ends it, which the image tells when it's read.
     let s = b"BI /W <4G> 7";
     let mut kept = Collected::default();
-    let read: Vec<_> = tokens(s, &ResCx::none(), &Limits::DEFAULT)
+    let read: Vec<_> = tokens(s, &ResCx::none(), &Lim::DEFAULT)
         .with_sink(&mut kept)
         .collect();
     assert_eq!(read.last().unwrap().as_ref().err().map(|e| e.at), Some(0));
     assert_eq!(kept.0, [(6..10, Fault::HexString { written: &s[6..10] })]);
     let s = b"BI /a /b /c /d foo";
-    let small = Limits {
+    let small = Lim {
         operands: 3,
-        ..Limits::DEFAULT
+        ..Lim::DEFAULT
     };
     let mut kept = Collected::default();
     let read: Vec<_> = tokens(s, &ResCx::none(), &small)
@@ -2017,7 +2038,7 @@ fn an_inline_images_dictionary_read_otherwise_is_told() {
 #[test]
 fn an_inline_images_dictionary_as_iso_reads_it_ends_at_its_first_id() {
     let image = |s: &[u8]| {
-        let read = operations_of(s, &ResCx::none(), &Limits::DEFAULT);
+        let read = operations_of(s, &ResCx::none(), &Lim::DEFAULT);
         let image = read[0].as_ref().unwrap().inline_image().unwrap();
         (image.length(), image.data())
     };
@@ -2103,7 +2124,7 @@ fn pdfiums_white_space_has_0x80_and_0xff() {
     );
     let shown = ops(b"[(a)\x80-250\xff(b)]TJ");
     assert_eq!(shown, [(&b"TJ"[..], vec![&b"[(a)\x80-250\xff(b)]"[..]])]);
-    let tj = operations(b"[(a)\x80-250\xff(b)]TJ", &ResCx::none(), &Limits::DEFAULT)
+    let tj = operations(b"[(a)\x80-250\xff(b)]TJ", &ResCx::none(), &Lim::DEFAULT)
         .next()
         .unwrap()
         .unwrap();
@@ -2113,11 +2134,11 @@ fn pdfiums_white_space_has_0x80_and_0xff() {
         toks(b"(\x80\xff)Tj %\x80\nQ"),
         [Operand(&b"(\x80\xff)"[..]), Op(b"Tj"), Op(b"Q")]
     );
-    assert_tiles(b"q\x80\xff Q\x80", &ResCx::none(), &Limits::DEFAULT);
+    assert_tiles(b"q\x80\xff Q\x80", &ResCx::none(), &Lim::DEFAULT);
 
     let s = b"BI /W 1 /H 1 /BPC 8 /CS /G ID\x80x EI";
     assert_eq!(image(s, &ResCx::none()).1, b"x");
-    let read = operations(s, &ResCx::none(), &Limits::DEFAULT).next();
+    let read = operations(s, &ResCx::none(), &Lim::DEFAULT).next();
     let found = read.unwrap().unwrap().inline_image().unwrap();
     assert_eq!((found.dict(), found.data()), (2..27, 30..31));
     assert_eq!(
@@ -2218,7 +2239,7 @@ fn bytes_pdfium_reads_as_white_space_are_told() {
     );
     let none = ResCx::none();
     let mut unwanted = Unwanted::default();
-    let read = tokens(b"q\x80Q [1\xff2]", &none, &Limits::DEFAULT).with_sink(&mut unwanted);
+    let read = tokens(b"q\x80Q [1\xff2]", &none, &Lim::DEFAULT).with_sink(&mut unwanted);
     assert_eq!(read.count(), 3);
     assert_eq!(unwanted.0, []);
 }
@@ -2287,7 +2308,7 @@ fn every_high_byte_between_tokens_is_told_past_the_first() {
 
 #[test]
 fn errors_say_where() {
-    let lim = &Limits::DEFAULT;
+    let lim = &Lim::DEFAULT;
     let at = |s: &[u8]| {
         let e = error(s, lim);
         (e.at, e.kind)
@@ -2377,8 +2398,8 @@ fn an_array_or_a_dictionary_ends_where_its_tokens_close_it() {
     assert_eq!(toks(b"<< /A q >> Q"), [o(b"<< /A q"), o(b">>"), Op(b"Q")]);
     // A `(` that's no key opens no string, whatever follows.
     assert_eq!(toks(b"<< (x q"), [o(b"<< ("), Op(b"x"), Op(b"q")]);
-    let lim = &Limits::DEFAULT;
-    let at = |s: &[u8], lim: &Limits| {
+    let lim = &Lim::DEFAULT;
+    let at = |s: &[u8], lim: &Lim| {
         let e = error(s, lim);
         (e.at, e.kind)
     };
@@ -2420,7 +2441,7 @@ fn skims_and_searches_find_what_walks_find() {
     let read = |r: Option<Result<(Range<usize>, scan::Raw), Error>>| r.map(|r| r.map(|(at, _)| at));
     for s in contents {
         for at in 0..=s.len() + 1 {
-            for depth in [0, 1, 2, 3, Limits::DEFAULT.depth] {
+            for depth in [0, 1, 2, 3, DEPTH] {
                 let skimmed = read(next_raw(s, at, depth));
                 assert_eq!(
                     skimmed,
@@ -2449,7 +2470,7 @@ fn skims_and_searches_find_what_walks_find() {
     }
 }
 
-/// Each cap at the cap and one past. On depth: `Limits::depth`, and past
+/// Each cap at the cap and one past. On depth: `DEPTH`, here set small, and past
 /// it, an error; and PDFium's 64 levels, past which it reads what's
 /// nested as none (chromium/8076 and 8125; 7881, 512), an error too.
 #[test]
@@ -2462,31 +2483,31 @@ fn the_caps_hold() {
     // The outermost at 0, a value 64 levels in is read, and one 65 in
     // isn't, where it's an error at the dictionary holding it.
     assert_eq!(toks(&nested(64, b"1")).len(), 1);
-    let e = error(&nested(65, b"1"), &Limits::DEFAULT);
+    let e = error(&nested(65, b"1"), &Lim::DEFAULT);
     assert_eq!((e.at, e.kind), (320, ErrorKind::Depth));
     // A dictionary 64 levels in with nothing in it to read, or an array
     // whose `]` is all that's read in it, is read alike; an array there
     // with an element isn't.
     assert_eq!(toks(&nested(64, b"<< >>")).len(), 1);
     assert_eq!(toks(&nested(64, b"[ ]")).len(), 1);
-    let e = error(&nested(64, b"[1]"), &Limits::DEFAULT);
+    let e = error(&nested(64, b"[1]"), &Lim::DEFAULT);
     assert_eq!((e.at, e.kind), (320, ErrorKind::Depth));
     // Arrays outside a dictionary don't nest, so reach neither.
     let arrays = [b"[".repeat(600), b"]".repeat(600)].concat();
     assert_eq!(toks(&arrays).len(), 600);
     assert_eq!(read(&arrays, &ResCx::none(), &deep(1)).len(), 600);
 
-    let three = Limits {
+    let three = Lim {
         operands: 3,
-        ..Limits::DEFAULT
+        ..Lim::DEFAULT
     };
     assert_eq!(read(b"1 2 3 m 4 5 6 l", &ResCx::none(), &three).len(), 8);
     let e = error(b"1 2 3 4 m", &three);
     assert_eq!((e.at, e.kind), (6, ErrorKind::Operands));
 
-    let small = Limits {
-        inline_image: 3,
-        ..Limits::DEFAULT
+    let small = Lim {
+        stream_bytes: 3,
+        ..Lim::DEFAULT
     };
     let s = b"q BI /W 3 /H 1 /BPC 8 /CS /G ID abc EI BI /W 4 /H 1 /BPC 8 /CS /G ID abcd EI";
     let e = error(s, &small);
@@ -2507,7 +2528,7 @@ fn unended_images_dont_search_again() {
     ] {
         let s = unit.repeat(200_000);
         let started = std::time::Instant::now();
-        let read = tokens(&s, &ResCx::none(), &Limits::DEFAULT).count();
+        let read = tokens(&s, &ResCx::none(), &Lim::DEFAULT).count();
         assert_eq!(read, 200_000, "{}", String::from_utf8_lossy(unit));
         let took = started.elapsed();
         let unit = String::from_utf8_lossy(unit);
@@ -2584,8 +2605,8 @@ fn remembered_searches_find_what_plain_ones_find() {
             let mut walks = Walks::default();
             for at in order {
                 if at <= s.len() {
-                    let walked = walks.ei_from(s, at, Limits::DEFAULT.depth).ok();
-                    let plain = ei_from(s, at, Limits::DEFAULT.depth);
+                    let walked = walks.ei_from(s, at, DEPTH).ok();
+                    let plain = ei_from(s, at, DEPTH);
                     assert_eq!(walked, plain, "{s:?}: EI from {at}");
                 }
                 assert_eq!(
@@ -2617,7 +2638,7 @@ fn lone_bis_dont_read_again() {
     s.extend_from_slice(b"BI foo");
     let started = std::time::Instant::now();
     let (res, mut kept) = (ResCx::none(), Collected::default());
-    let read = tokens(&s, &res, &Limits::DEFAULT).with_sink(&mut kept);
+    let read = tokens(&s, &res, &Lim::DEFAULT).with_sink(&mut kept);
     assert_eq!(read.count(), 100_002);
     assert!(started.elapsed() < std::time::Duration::from_secs(10));
     let lone: Vec<_> = (0..=50_000)
@@ -2642,7 +2663,7 @@ fn lzw9(codes: &[u16]) -> Vec<u8> {
 
 /// `s`'s first inline image read under `lim`: its data, and what PDFium
 /// keeps of it.
-fn first_image<'a>(s: &'a [u8], lim: &Limits) -> (&'a [u8], ImageStream) {
+fn first_image<'a>(s: &'a [u8], lim: &Lim) -> (&'a [u8], ImageStream) {
     let none = ResCx::none();
     let image = (operations(s, &none, lim).map(Result::unwrap))
         .find_map(|op| op.inline_image().map(|i| (i.data(), i.stream())))
@@ -2657,7 +2678,7 @@ fn first_image<'a>(s: &'a [u8], lim: &Limits) -> (&'a [u8], ImageStream) {
 #[test]
 fn flate_and_lzw_data_ends_where_their_decoders_stop() {
     use ImageStream::{Data, Missing};
-    let lim = &Limits::DEFAULT;
+    let lim = &Lim::DEFAULT;
     let image = |dict: &str, data: &[u8], after: &str| {
         [format!("BI {dict} ID ").as_bytes(), data, after.as_bytes()].concat()
     };
@@ -2728,7 +2749,7 @@ fn flate_and_lzw_data_ends_where_their_decoders_stop() {
 /// it, reading on to `EI` from there: here that doesn't end.
 #[test]
 fn an_end_with_no_ei_after_it_reads_on_from_the_data() {
-    let lim = &Limits::DEFAULT;
+    let lim = &Lim::DEFAULT;
     for (dict, data) in [
         ("/F /AHx", &b"41 EI 1 2 m 3>4 5 l"[..]),
         ("/F /A85", b"9jqo EI 1 2 m ~>4 5 l"),
@@ -2755,7 +2776,7 @@ fn an_end_with_no_ei_after_it_reads_on_from_the_data() {
 /// Many inline images whose data shares one end, with no `EI` after it
 /// but a long tail: the tail is walked once, by the first, and each
 /// after stops where that walk began. What a walk in vain reads is spent
-/// from [`Limits::image_ends`], so the budget counts the walks: the tail
+/// from the reading's work, so the budget counts the walks: the tail
 /// once reads, where one walk each would be 5,000 times it.
 #[test]
 fn images_sharing_an_end_with_no_ei_after_it_walk_once() {
@@ -2763,9 +2784,10 @@ fn images_sharing_an_end_with_no_ei_after_it_walk_once() {
     s.push(b'>');
     let tail = b" 1 2 m".repeat(20_000);
     s.extend_from_slice(&tail);
-    let twice = Limits {
-        image_ends: 2 * tail.len(),
-        ..Limits::DEFAULT
+    let twice = Lim {
+        work: 2 * tail.len() as u64,
+        scan_unit: 1,
+        ..Lim::DEFAULT
     };
     let read: Vec<_> = tokens(&s, &ResCx::none(), &twice)
         .collect::<Result<_, _>>()
@@ -2776,9 +2798,10 @@ fn images_sharing_an_end_with_no_ei_after_it_walk_once() {
     assert_eq!(images.count(), 5_000);
     assert_eq!(read.len(), 5_000 + 1 + 60_000);
     // The walk is spent: under half the tail, the first image's stops it.
-    let half = Limits {
-        image_ends: tail.len() / 2,
-        ..Limits::DEFAULT
+    let half = Lim {
+        work: (tail.len() / 2) as u64,
+        scan_unit: 1,
+        ..Lim::DEFAULT
     };
     assert_eq!(
         error(&s, &half),
@@ -2831,21 +2854,138 @@ fn walks_out_of_step_stop_at_the_budget() {
         s[start + 5..start + 7].copy_from_slice(&(!n).to_le_bytes());
     }
     let none = ResCx::none();
-    let read: Vec<_> = (tokens(&s, &none, &Limits::DEFAULT).collect::<Result<_, _>>()).unwrap();
+    let read: Vec<_> = (tokens(&s, &none, &Lim::DEFAULT).collect::<Result<_, _>>()).unwrap();
     let images: Vec<_> = (read.iter())
         .filter_map(|(r, t)| matches!(t, Tok::InlineImage(_)).then_some(r.start))
         .collect();
     assert_eq!(images.len(), N);
     // Each walks the string from its `(`, about 100 KB, beyond what its
     // data decodes to.
-    let budget = Limits {
-        image_ends: 2 << 20,
-        ..Limits::DEFAULT
+    let budget = Lim {
+        work: 2 << 20,
+        scan_unit: 1,
+        ..Lim::DEFAULT
     };
     let e = error(&s, &budget);
     assert_eq!(e.kind, ErrorKind::ImageEnds);
     let stopped = images.iter().position(|&bi| bi == e.at).unwrap();
     assert!((10..30).contains(&stopped), "{stopped}");
+}
+
+/// Flate data that decodes to 300 zero bytes, in 13.
+const ZEROS: &[u8] = b"\x78\xda\x63\x60\x18\x05\xc4\x02\x00\x01\x2c\x00\x01";
+
+/// Two inline images of [`ZEROS`], then an operator.
+fn two_zeros() -> Vec<u8> {
+    let one = [
+        &b"BI /W 300 /H 1 /BPC 8 /CS /G /F /Fl ID "[..],
+        ZEROS,
+        b" EI ",
+    ]
+    .concat();
+    [&one[..], &one, b"Q"].concat()
+}
+
+/// A reading owns the budget it's handed and gives back what's left: the
+/// 300 bytes each image decodes to find its end, a unit each 64 bytes,
+/// five, spent by it, and nothing by the budget it was taken from, which
+/// refuses every charge meanwhile. A pass over a page lends its operations
+/// the budget it's given, and gives it back spent alike.
+#[test]
+fn a_reading_gives_back_what_it_left() {
+    let (s, none) = (two_zeros(), ResCx::none());
+    let mut budget = Bounds::DEFAULT.with_work(100).budget();
+    let mut read = crate::tokens(&s, &none, budget.take());
+    assert!(budget.charge_work(1).is_err(), "the budget taken refuses");
+    assert_eq!(read.by_ref().count(), 3);
+    assert_eq!(read.budget().work_used(), 10);
+    budget = read.into_budget();
+    assert_eq!((budget.work_used(), budget.work_remaining()), (10, 90));
+    // Operations alike, and a page's iterators.
+    let mut read = crate::operations(&s, &none, budget.take());
+    assert_eq!(read.by_ref().count(), 3);
+    budget = read.into_budget();
+    assert_eq!(budget.work_used(), 20);
+    let page = Concat::new(&[&s[..]]);
+    let mut read = page.operations(&none, budget.take());
+    read.by_ref().for_each(drop);
+    budget = read.into_budget();
+    assert_eq!(budget.work_used(), 30);
+    // A pass lends it, and it's given back spent.
+    let ends = CodedEnds::StandIn;
+    let balanced = crate::balance(&page, &none, ends, &mut budget).unwrap();
+    assert_eq!((balanced.net, budget.work_used()), (-1, 40));
+}
+
+/// Images' ends found are charged a unit each 64 bytes decoded, as they
+/// add up over the reading, and past the work left reading stops at the
+/// `BI` of the image that passes it ([`ErrorKind::ImageEnds`]).
+#[test]
+fn images_ends_are_charged_by_the_unit_and_stop_at_the_bi() {
+    let (s, none) = (two_zeros(), ResCx::none());
+    let at = |work| Lim {
+        work,
+        ..Lim::DEFAULT
+    };
+    assert_eq!(read(&s, &none, &at(10)).len(), 3);
+    let second = s.windows(2).rposition(|w| w == b"BI").unwrap();
+    let e = error(&s, &at(9));
+    assert_eq!((e.at, e.kind), (second, ErrorKind::ImageEnds));
+    let e = error(&s, &at(4));
+    assert_eq!((e.at, e.kind), (0, ErrorKind::ImageEnds));
+}
+
+/// What one image's data decodes to, to find its end, is one item: held
+/// while it's decoded, it comes to no more than the budget's
+/// `stream_bytes`, nor than its memory left, whatever work is left; past
+/// either, reading stops at its `BI`.
+#[test]
+fn one_images_decoding_comes_to_no_more_than_an_item() {
+    let s = [
+        &b"BI /W 300 /H 1 /BPC 8 /CS /G /F /Fl ID "[..],
+        ZEROS,
+        b" EI",
+    ]
+    .concat();
+    let none = ResCx::none();
+    let with = |stream_bytes, memory| Lim {
+        stream_bytes,
+        memory,
+        ..Lim::DEFAULT
+    };
+    assert_eq!(read(&s, &none, &with(300, 300)).len(), 1);
+    for (stream_bytes, memory) in [(299, 300), (300, 299)] {
+        let e = error(&s, &with(stream_bytes, memory));
+        assert_eq!(
+            (e.at, e.kind),
+            (0, ErrorKind::ImageEnds),
+            "{stream_bytes} {memory}"
+        );
+    }
+    // Its data itself, past `stream_bytes`, is too large.
+    let data = vec![b'a'; 300];
+    let s = [&b"BI /W 300 /H 1 /BPC 8 /CS /G ID "[..], &data, b" EI"].concat();
+    assert_eq!(read(&s, &none, &with(300, 0)).len(), 1);
+    let e = error(&s, &with(299, 0));
+    assert_eq!((e.at, e.kind), (0, ErrorKind::InlineImageSize));
+}
+
+/// Marked content nests [`DEPTH`] deep, and no deeper: the range past it
+/// is an error at its `BMC`.
+#[test]
+fn marked_content_nests_depth_deep_and_no_deeper() {
+    let (props, none) = (Properties::default(), ResCx::none());
+    let nested = |n: usize| [b"/A BMC ".repeat(n), b"EMC ".repeat(n)].concat();
+    let s = nested(DEPTH);
+    let found = marked(&Concat::new(&[&s[..]]), &props, &none, &Lim::DEFAULT);
+    assert_eq!(found.map(|found| found.len()), Ok(DEPTH));
+    let s = nested(DEPTH + 1);
+    let found = marked(&Concat::new(&[&s[..]]), &props, &none, &Lim::DEFAULT);
+    let past = Error {
+        at: DEPTH * b"/A BMC ".len() + 3,
+        kind: ErrorKind::Depth,
+    };
+    assert_eq!(found.map(|found| found.len()), Err(past));
 }
 
 /// What finding images' ends may cost in a reading holds at its edge, and
@@ -2854,9 +2994,10 @@ fn walks_out_of_step_stop_at_the_budget() {
 /// in vain to find that end.
 #[test]
 fn the_budget_holds_at_its_edge() {
-    let budget = |image_ends| Limits {
-        image_ends,
-        ..Limits::DEFAULT
+    let budget = |image_ends: u64| Lim {
+        work: image_ends,
+        scan_unit: 1,
+        ..Lim::DEFAULT
     };
     let hundred = stored(&[7; 100], true);
     let s = [&b"BI /F /Fl ID "[..], &hundred, b" EI"].concat();
@@ -2873,8 +3014,11 @@ fn the_budget_holds_at_its_edge() {
     // Walked in vain: what's after the `>`, to the end.
     let s = b"BI /F /AHx ID 41 EI 0>1 2 3 4";
     let after = s.len() - 22;
-    assert_eq!(read(s, &ResCx::none(), &budget(after)).len(), 7);
-    assert_eq!(error(s, &budget(after - 1)).kind, ErrorKind::ImageEnds);
+    assert_eq!(read(s, &ResCx::none(), &budget(after as u64)).len(), 7);
+    assert_eq!(
+        error(s, &budget(after as u64 - 1)).kind,
+        ErrorKind::ImageEnds
+    );
     // Decoded in vain: stored blocks of nothing, which give nothing, read
     // to the end, after a block of ` EI `.
     let mut data = stored(b" EI ", false);
@@ -2882,7 +3026,7 @@ fn the_budget_holds_at_its_edge() {
         data.extend_from_slice(b"\0\0\0\xff\xff");
     }
     let s = [&b"BI /F /Fl ID "[..], &data].concat();
-    assert_eq!(first_image(&s, &Limits::DEFAULT).1, ImageStream::Missing);
+    assert_eq!(first_image(&s, &Lim::DEFAULT).1, ImageStream::Missing);
     let e = error(&s, &budget(64 << 10));
     assert_eq!((e.at, e.kind), (0, ErrorKind::ImageEnds));
 }
@@ -2894,9 +3038,10 @@ fn the_budget_holds_at_its_edge() {
 /// predictor's rows, the short one read with zeros, are past it.
 #[test]
 fn behind_a_predictor_the_budget_holds_at_its_edge() {
-    let budget = |image_ends| Limits {
-        image_ends,
-        ..Limits::DEFAULT
+    let budget = |image_ends: u64| Lim {
+        work: image_ends,
+        scan_unit: 1,
+        ..Lim::DEFAULT
     };
     let hundred = stored(&[7; 100], true);
     for dp in [
@@ -2942,9 +3087,10 @@ fn behind_a_predictor_the_budget_holds_at_its_edge() {
 /// an image of 20 after it reads where 120 are left.
 #[test]
 fn behind_a_predictor_what_the_decoder_gives_is_spent() {
-    let budget = |image_ends| Limits {
-        image_ends,
-        ..Limits::DEFAULT
+    let budget = |image_ends: u64| Lim {
+        work: image_ends,
+        scan_unit: 1,
+        ..Lim::DEFAULT
     };
     let hundred = stored(&[7; 100], true);
     let three = [
@@ -2979,9 +3125,10 @@ fn behind_a_predictor_what_the_decoder_gives_is_spent() {
 /// Flate's and LZW's alike.
 #[test]
 fn a_predictors_rows_cost_nothing_to_find_an_end() {
-    let budget = |image_ends| Limits {
-        image_ends,
-        ..Limits::DEFAULT
+    let budget = |image_ends: u64| Lim {
+        work: image_ends,
+        scan_unit: 1,
+        ..Lim::DEFAULT
     };
     let dp = "<</Predictor 2 /Columns 2147483640 /BPC 1>>";
     let after = [
@@ -2996,12 +3143,12 @@ fn a_predictors_rows_cost_nothing_to_find_an_end() {
     ] {
         let first = format!("BI /W 1 /H 1 /CS /G /BPC 1 /F {filter} /DP {dp} ID ");
         let s = [first.as_bytes(), &data, b" EI ", &after].concat();
-        for lim in [Limits::DEFAULT, budget(4)] {
+        for lim in [Lim::DEFAULT, budget(4)] {
             let names: Vec<&[u8]> = (operations(&s, &ResCx::none(), &lim))
                 .map(|op| op.unwrap().name())
                 .collect();
             let want: [&[u8]; 5] = [b"BI", b"BI", b"m", b"l", b"S"];
-            assert_eq!(names, want, "{filter}, {}", lim.image_ends);
+            assert_eq!(names, want, "{filter}, {}", lim.work);
         }
         let e = error(&s, &budget(3));
         assert_eq!(
@@ -3046,11 +3193,12 @@ fn a_deflate_bomb_stops_at_the_budget() {
     let made = 1 + 258 * copies;
     out.extend_from_slice(&(((made % 65521) as u32) << 16 | 1).to_be_bytes());
     let s = [&b"BI /F /Fl ID "[..], &out, b" EI"].concat();
-    let read = read(&s, &ResCx::none(), &Limits::DEFAULT);
+    let read = read(&s, &ResCx::none(), &Lim::DEFAULT);
     assert_eq!(read[0].1, Tok::InlineImage(13..13 + out.len()));
-    let small = Limits {
-        image_ends: 1 << 20,
-        ..Limits::DEFAULT
+    let small = Lim {
+        work: 1 << 20,
+        scan_unit: 1,
+        ..Lim::DEFAULT
     };
     assert_eq!(error(&s, &small).kind, ErrorKind::ImageEnds);
 }
@@ -3065,7 +3213,7 @@ fn many_flate_images_decode_in_one_pass() {
         .repeat(50_000);
     s.extend_from_slice(&b"q Q ".repeat(1 << 20));
     let started = std::time::Instant::now();
-    let read = tokens(&s, &ResCx::none(), &Limits::DEFAULT).count();
+    let read = tokens(&s, &ResCx::none(), &Lim::DEFAULT).count();
     let took = started.elapsed();
     assert_eq!(read, 50_000 + (2 << 20));
     // Well past what one pass takes, with pdf-filters unoptimized too, and short
@@ -3076,9 +3224,9 @@ fn many_flate_images_decode_in_one_pass() {
 /// The default caps, an image's DCT and CCITTFax data's end found by
 /// decoding it.
 #[cfg(feature = "image-ends")]
-const DECODED: Limits = Limits {
+const DECODED: Lim = Lim {
     coded_ends: CodedEnds::Decoded,
-    ..Limits::DEFAULT
+    ..Lim::DEFAULT
 };
 
 /// With the `image-ends` feature, a reading finds DCT and CCITTFax data's
@@ -3098,11 +3246,11 @@ fn decoding_coded_data_is_asked_for() {
     let start = format!("BI {dict} ID ").len();
     let thumbnail = place(&whole, b"\xff\xd9").end;
     assert_eq!(
-        first_image(&s, &Limits::DEFAULT).0,
+        first_image(&s, &Lim::DEFAULT).0,
         &s[start..start + thumbnail]
     );
     assert_eq!(first_image(&s, &DECODED).0, &whole[..]);
-    assert_eq!(Limits::DEFAULT.coded_ends, CodedEnds::StandIn);
+    assert_eq!(Lim::DEFAULT.coded_ends, CodedEnds::StandIn);
 }
 
 /// Decoded, with the `image-ends` feature, DCT and CCITTFax data ends where PDFium's
@@ -3152,7 +3300,7 @@ fn dct_and_ccitt_data_ends_where_their_decoders_stop() {
     let s = image(g16, &restarts, " EI 0 0 m ) EI");
     let n = restarts.len();
     assert_eq!(first_image(&s, lim).0, &restarts[..n - 5]);
-    assert_eq!(first_image(&s, &Limits::DEFAULT).0, &restarts[..]);
+    assert_eq!(first_image(&s, &Lim::DEFAULT).0, &restarts[..]);
     // Narrower than `/W`, or no JPEG: refused.
     let s = image("/W 9 /H 8 /BPC 8 /CS /G /F /DCT", &whole, " EI");
     assert_eq!(first_image(&s, lim).1, Missing);
@@ -3246,8 +3394,9 @@ fn the_budget_counts_what_decoding_a_jpeg_holds() {
     // each of a 32 by 32 square, 2,048.
     let one = [&b"BI /F /DCT ID "[..], &jpeg(8, 8, b"", BLOCK), b" EI "].concat();
     let s = one.repeat(2);
-    let at = |image_ends| Limits {
-        image_ends,
+    let at = |image_ends: u64| Lim {
+        work: image_ends,
+        scan_unit: 1,
         ..DECODED
     };
     assert_eq!(read(&s, &none, &at(2 * 2112)).len(), 2);
@@ -3264,8 +3413,8 @@ fn the_budget_counts_what_decoding_a_jpeg_holds() {
     let made = (4 << 20) + (2048 * 32 * 2);
     assert_eq!(read(&wide, &none, &at(made)).len(), 1);
     assert_eq!(error(&wide, &at(made - 1)).kind, ErrorKind::ImageEnds);
-    // A header of 65,535 by 65,535 samples, 4 GiB decoded: past the
-    // default budget, nothing made.
+    // A header of 65,535 by 65,535 samples, 4 GiB decoded: past what one
+    // item may come to, the budget's `stream_bytes`, nothing made.
     let huge = jpeg(65535, 65535, b"", BLOCK);
     let s = [&b"BI /F /DCT ID "[..], &huge, b" EI"].concat();
     let started = std::time::Instant::now();
@@ -3286,8 +3435,9 @@ fn fax_data_read_past_the_contents_end_spends_what_follows_it() {
     let none = ResCx::none();
     // 65,535 rows, more than the content's bits.
     let image = b"BI /W 16 /H 4 /F /CCF /DP <</K -1 /Columns 16 /Rows 65535>> ID \x00\x00 EI ";
-    let at = |image_ends| Limits {
-        image_ends,
+    let at = |image_ends: usize| Lim {
+        work: image_ends as u64,
+        scan_unit: 1,
         ..DECODED
     };
     let data = image.len() - 6;
@@ -3297,17 +3447,17 @@ fn fax_data_read_past_the_contents_end_spends_what_follows_it() {
     assert_eq!(read(&s, &none, &at(rest)).len(), 201);
     assert_eq!(error(&s, &at(rest - 1)).kind, ErrorKind::ImageEnds);
     // 300 of them before a tail of 1 MiB of white-space, each read to the
-    // end: past the default budget, 256 MiB, at the 254th's `BI`.
+    // end: past a budget of 256 MiB, at the 254th's `BI`.
     let s = [&image.repeat(300)[..], &[0; 1 << 20]].concat();
     let mut spent = 0;
     let past = (0..300)
         .find(|i| {
             spent += s.len() - (i * image.len() + data);
-            spent > DECODED.image_ends
+            spent > 256 << 20
         })
         .unwrap();
     let started = std::time::Instant::now();
-    let e = error(&s, &DECODED);
+    let e = error(&s, &at(256 << 20));
     assert_eq!((e.at, e.kind), (past * image.len(), ErrorKind::ImageEnds));
     assert_eq!(past, 253);
     assert!(started.elapsed() < std::time::Duration::from_secs(20));
@@ -3433,8 +3583,9 @@ fn inline_fax_iso_scan_stays_before_ei_and_honours_the_budget() {
     use ccitt::pdf::DecodeParms;
     use ccitt::{Align, Coding, Params, Polarity};
 
-    let zero_budget = Limits {
-        image_ends: 0,
+    let zero_budget = Lim {
+        work: 0,
+        scan_unit: 1,
         ..DECODED
     };
     let none = ResCx::none();
@@ -3660,7 +3811,7 @@ fn tokens_tile_any_content() {
             .flat_map(|_| PIECES[random.below(PIECES.len())])
             .copied()
             .collect();
-        assert_tiles(&s, &res, &Limits::DEFAULT);
+        assert_tiles(&s, &res, &Lim::DEFAULT);
     }
 }
 
@@ -3674,7 +3825,7 @@ fn streams_lex_as_one() {
     assert_eq!(c.stream_count(), 3);
     assert_eq!(c.stream(1), second);
     assert_eq!(c.range(2), 31..36);
-    let lexed = read(c.bytes(), &ResCx::none(), &Limits::DEFAULT);
+    let lexed = read(c.bytes(), &ResCx::none(), &Lim::DEFAULT);
     // The string runs from the first stream into the second, as in PDFium.
     let (string, _) = &lexed[4];
     assert_eq!(
@@ -3690,7 +3841,7 @@ fn streams_lex_as_one() {
     assert_eq!(c.pos(24), Pos { stream: 0, at: 24 });
     assert_eq!(c.pos(36), Pos { stream: 2, at: 5 });
     assert_eq!(
-        c.tokens(&ResCx::none(), &Limits::DEFAULT).count(),
+        c.tokens_under(&ResCx::none(), &Lim::DEFAULT).count(),
         lexed.len()
     );
     // One stream is read where it is.
@@ -3698,13 +3849,10 @@ fn streams_lex_as_one() {
     assert!(std::ptr::eq(one.bytes(), first));
 }
 
-/// Streams joined under `content`, the cap: the three streams pushed and
-/// the bytes they join to, or the error.
+/// Streams joined under `content`, the bounds' `stream_bytes`: the three
+/// streams pushed and the bytes they join to, or the error.
 fn joined(content: usize, streams: &[&[u8]]) -> Result<Concat<'static>, TooLarge> {
-    let mut join = Join::new(&Limits {
-        content,
-        ..Limits::DEFAULT
-    });
+    let mut join = Join::new(&Bounds::DEFAULT.with_stream_bytes(content));
     for stream in streams {
         join.push(stream)?;
     }
@@ -3729,11 +3877,11 @@ fn streams_past_the_cap_are_refused() {
         "its streams decode to more than 999 bytes"
     );
     // No more than a place in them can count to, whatever the cap.
-    let uncapped = Limits {
-        content: usize::MAX,
-        ..Limits::DEFAULT
+    let uncapped = Lim {
+        stream_bytes: usize::MAX,
+        ..Lim::DEFAULT
     };
-    assert_eq!(Join::new(&uncapped).room(), u32::MAX as usize);
+    assert_eq!(Join::new(&uncapped.bounds()).room(), u32::MAX as usize);
     // A place past a stream, however far, is nowhere.
     let page = Concat::new(&streams);
     for at in [1001, u32::MAX] {
@@ -3750,12 +3898,12 @@ fn streams_past_the_cap_are_refused() {
 
 #[test]
 fn an_error_names_its_stream() {
-    let mut join = Join::new(&Limits::DEFAULT);
+    let mut join = Join::new(&Lim::DEFAULT.bounds());
     join.push(b"q").unwrap();
     join.push(b"0 g (open").unwrap();
     let content = join.finish();
     let e = content
-        .tokens(&ResCx::none(), &Limits::DEFAULT)
+        .tokens_under(&ResCx::none(), &Lim::DEFAULT)
         .find_map(Result::err)
         .unwrap();
     assert_eq!(e.at, 6);
@@ -3776,7 +3924,7 @@ fn an_error_names_its_stream() {
 /// kept: a place's stream is the index of the stream given.
 #[test]
 fn every_stream_pushed_is_one() {
-    let mut join = Join::new(&Limits::DEFAULT);
+    let mut join = Join::new(&Lim::DEFAULT.bounds());
     join.push(b"q").unwrap();
     join.push(b"").unwrap();
     join.push_with(|_, _| Ok::<_, ()>(())).unwrap();
@@ -3795,7 +3943,7 @@ fn every_stream_pushed_is_one() {
         Concat::new(&[&b"q"[..], b"", b"", b"Q"]).bytes()
     );
     // None at all.
-    let none = Join::new(&Limits::DEFAULT).finish();
+    let none = Join::new(&Lim::DEFAULT.bounds()).finish();
     assert_eq!((none.bytes(), none.stream_count()), (&b""[..], 0));
 }
 
@@ -3804,10 +3952,7 @@ fn every_stream_pushed_is_one() {
 /// the space too, and no stream.
 #[test]
 fn a_stream_decoded_into_the_join() {
-    let mut join = Join::new(&Limits {
-        content: 20,
-        ..Limits::DEFAULT
-    });
+    let mut join = Join::new(&Bounds::DEFAULT.with_stream_bytes(20));
     assert_eq!(join.room(), 20);
     join.push(b"q 0 g").unwrap();
     assert_eq!(join.room(), 14);
@@ -3879,10 +4024,7 @@ fn a_stream_given_by_a_reader_into_the_join() {
         };
         Ok(data)
     });
-    let mut join = Join::new(&Limits {
-        content: 20,
-        ..Limits::DEFAULT
-    });
+    let mut join = Join::new(&Bounds::DEFAULT.with_stream_bytes(20));
     let id = |n| ObjectId::new(n, 0);
     join.push_from(&streams, id(1)).unwrap();
     // A stream of no data is a stream, its space and all.
@@ -3966,7 +4108,7 @@ impl Pages {
     /// or what refused them, and what was joined before.
     fn joined(&self, contents: &str) -> Result<Vec<String>, (Pushed<Unreadable>, usize)> {
         let contents = Parser::at(contents.as_bytes(), 0).value(&mut ()).unwrap();
-        let mut join = Join::new(&Limits::DEFAULT);
+        let mut join = Join::new(&Lim::DEFAULT.bounds());
         let joined = join.push_contents(&self.0, &contents);
         let page = join.finish();
         match joined {
@@ -4012,7 +4154,7 @@ fn a_page_s_contents_joined_as_pdfium_reads_them() {
     }
     // A stream written in place has no number to ask its data by.
     let in_place = Object::from(vec![Object::stream(dict! {}), Object::reference(3)]);
-    let mut join = Join::new(&Limits::DEFAULT);
+    let mut join = Join::new(&Lim::DEFAULT.bounds());
     join.push_contents(&pages.0, &in_place).unwrap();
     let page = join.finish();
     assert_eq!((page.bytes(), page.stream_count()), (&b" Q"[..], 2));
@@ -4048,10 +4190,7 @@ fn a_page_s_contents_that_do_not_read_for_the_reader_are_an_error() {
         }
     }
     let contents = Parser::at(b"[1 0 R 2 0 R]", 0).value(&mut ()).unwrap();
-    let mut join = Join::new(&Limits {
-        content: 3,
-        ..Limits::DEFAULT
-    });
+    let mut join = Join::new(&Bounds::DEFAULT.with_stream_bytes(3));
     let refused = join.push_contents(&pages.0, &contents);
     assert_eq!(refused, Err(Pushed::TooLarge(TooLarge { cap: 3 })));
 }
@@ -4070,7 +4209,7 @@ fn a_page_s_stream_that_does_not_decode_is_joined_as_none_and_said() {
             (format!("[{n} 0 R {n} 0 R]"), b" ", 2, 2),
         ] {
             let written = Parser::at(contents.as_bytes(), 0).value(&mut ()).unwrap();
-            let mut join = Join::new(&Limits::DEFAULT);
+            let mut join = Join::new(&Lim::DEFAULT.bounds());
             join.push_contents(&pages.0, &written).unwrap();
             let page = join.finish();
             let joined = (page.bytes(), page.stream_count());
@@ -4083,15 +4222,12 @@ fn a_page_s_stream_that_does_not_decode_is_joined_as_none_and_said() {
     }
     // Joined as they are, none is said.
     let contents = Parser::at(b"[1 0 R 2 0 R]", 0).value(&mut ()).unwrap();
-    let mut join = Join::new(&Limits::DEFAULT);
+    let mut join = Join::new(&Lim::DEFAULT.bounds());
     join.push_contents(&pages.0, &contents).unwrap();
     assert!(join.finish().undecoded().is_empty());
     // One of no data is still past the cap, its space and all.
     let contents = Parser::at(b"[1 0 R 13 0 R]", 0).value(&mut ()).unwrap();
-    let mut join = Join::new(&Limits {
-        content: 1,
-        ..Limits::DEFAULT
-    });
+    let mut join = Join::new(&Bounds::DEFAULT.with_stream_bytes(1));
     let refused = join.push_contents(&pages.0, &contents);
     assert_eq!(refused, Err(Pushed::TooLarge(TooLarge { cap: 1 })));
     assert!(join.finish().undecoded().is_empty());
@@ -4129,14 +4265,14 @@ fn the_types_are_send_and_sync() {
 }
 
 /// `s`'s operations under `lim`, until the end or an error.
-fn operations_of<'a>(s: &'a [u8], res: &ResCx, lim: &Limits) -> Vec<Result<Operation<'a>, Error>> {
+fn operations_of<'a>(s: &'a [u8], res: &ResCx, lim: &Lim) -> Vec<Result<Operation<'a>, Error>> {
     operations(s, res, lim).collect()
 }
 
 /// `s`'s operations under the default caps, with no resources: each
 /// one's name and its operands' bytes.
 fn ops(s: &[u8]) -> Vec<(&[u8], Vec<&[u8]>)> {
-    operations_of(s, &ResCx::none(), &Limits::DEFAULT)
+    operations_of(s, &ResCx::none(), &Lim::DEFAULT)
         .into_iter()
         .map(|op| {
             let op = op.unwrap();
@@ -4148,7 +4284,7 @@ fn ops(s: &[u8]) -> Vec<(&[u8], Vec<&[u8]>)> {
 /// The operations of `s` are its tokens grouped: each operator or inline
 /// image where its token is, with the operands since the last, each where
 /// its token is, in order; operands at the end are none's.
-fn assert_grouped(s: &[u8], res: &ResCx, lim: &Limits) {
+fn assert_grouped(s: &[u8], res: &ResCx, lim: &Lim) {
     let mut read = operations(s, res, lim);
     let mut operands = Vec::new();
     for token in tokens(s, res, lim) {
@@ -4218,8 +4354,8 @@ fn operations_are_the_tokens_grouped() {
             ),
         ]
     );
-    assert_grouped(PAGE, &ResCx::none(), &Limits::DEFAULT);
-    let tf = operations(PAGE, &ResCx::none(), &Limits::DEFAULT)
+    assert_grouped(PAGE, &ResCx::none(), &Lim::DEFAULT);
+    let tf = operations(PAGE, &ResCx::none(), &Lim::DEFAULT)
         .nth(4)
         .unwrap()
         .unwrap();
@@ -4234,7 +4370,7 @@ fn operations_are_the_tokens_grouped() {
 
 #[test]
 fn args_are_taken_from_the_last() {
-    let read = operations_of(b"1 2 3 4 5 6 7 l h", &ResCx::none(), &Limits::DEFAULT);
+    let read = operations_of(b"1 2 3 4 5 6 7 l h", &ResCx::none(), &Lim::DEFAULT);
     let (l, h) = (read[0].as_ref().unwrap(), read[1].as_ref().unwrap());
     let arg = |i| l.arg(i).map(|o| o.bytes());
     assert_eq!(
@@ -4263,11 +4399,11 @@ fn numbered(n: usize) -> Vec<u8> {
 /// the cap; past the cap is the error where the first past it starts.
 #[test]
 fn every_operand_is_kept_to_the_cap() {
-    let cap = Limits::DEFAULT.operands;
+    let cap = OPERANDS;
     assert_eq!(cap, 65_536);
     for n in [0, 1, 15, 16, 17, 33, cap] {
         let s = numbered(n);
-        let read = operations_of(&s, &ResCx::none(), &Limits::DEFAULT);
+        let read = operations_of(&s, &ResCx::none(), &Lim::DEFAULT);
         assert_eq!(read.len(), 1, "{n}");
         let op = read[0].as_ref().unwrap();
         assert_eq!(op.operands().len(), n);
@@ -4283,7 +4419,7 @@ fn every_operand_is_kept_to_the_cap() {
     }
     let mut s = b"q ".to_vec();
     s.extend(numbered(cap + 1));
-    let read = operations_of(&s, &ResCx::none(), &Limits::DEFAULT);
+    let read = operations_of(&s, &ResCx::none(), &Lim::DEFAULT);
     assert_eq!(read.len(), 2);
     assert_eq!(read[0].as_ref().unwrap().name(), b"q");
     let first_past = s.len() - b"65536 scn".len();
@@ -4299,7 +4435,7 @@ fn every_operand_is_kept_to_the_cap() {
 #[test]
 fn an_inline_image_is_one_operation() {
     let s = b"/Im 0 BI /W 4 /H 1 /BPC 8 /CS /G /C#53 /RGB /L 4 ID abcd EI Q";
-    let read = operations_of(s, &ResCx::none(), &Limits::DEFAULT);
+    let read = operations_of(s, &ResCx::none(), &Lim::DEFAULT);
     assert_eq!(read.len(), 2);
     let op = read[0].as_ref().unwrap();
     assert_eq!((op.name(), op.at()), (&b"BI"[..], 6..59));
@@ -4339,7 +4475,7 @@ fn an_inline_image_is_one_operation() {
     // delimiter ends it; a length by either key, a real's whole part, or
     // none that isn't one.
     let image = |s: &'static [u8]| {
-        let op = operations_of(s, &ResCx::none(), &Limits::DEFAULT)
+        let op = operations_of(s, &ResCx::none(), &Lim::DEFAULT)
             .remove(0)
             .unwrap();
         op.inline_image().unwrap()
@@ -4362,7 +4498,7 @@ fn a_length_too_small_to_hold_is_zero() {
     let mut s = b"BI /W 1 /H 1 /BPC 8 /CS /G /L 0.".to_vec();
     s.extend(std::iter::repeat_n(b'0', 400));
     s.extend_from_slice(b"1 ID x EI");
-    let op = operations_of(&s, &ResCx::none(), &Limits::DEFAULT)
+    let op = operations_of(&s, &ResCx::none(), &Lim::DEFAULT)
         .remove(0)
         .unwrap();
     assert_eq!(op.inline_image().unwrap().length(), Some(0));
@@ -4381,7 +4517,7 @@ fn operands_at_the_end_are_no_operation() {
     // The same at the end of a page's streams.
     let page = Concat::new(&[b"q 1", b"0 0 RG Q 9"]);
     let read: Vec<_> = page
-        .operations(&ResCx::none(), &Limits::DEFAULT)
+        .operations_under(&ResCx::none(), &Lim::DEFAULT)
         .map(|op| op.unwrap().name())
         .collect();
     assert_eq!(read, [&b"q"[..], b"RG", b"Q"]);
@@ -4389,7 +4525,7 @@ fn operands_at_the_end_are_no_operation() {
 
 #[test]
 fn an_error_ends_the_operations() {
-    let lim = &Limits::DEFAULT;
+    let lim = &Lim::DEFAULT;
     let read = operations_of(b"q 1 0 0 1 0 0 cm (open", &ResCx::none(), lim);
     let names: Vec<_> = read[..2]
         .iter()
@@ -4433,7 +4569,7 @@ fn a_pages_operations_map_back_to_its_streams() {
     ];
     let page = Concat::new(&streams);
     let read: Vec<_> = page
-        .operations(&ResCx::none(), &Limits::DEFAULT)
+        .operations_under(&ResCx::none(), &Lim::DEFAULT)
         .collect::<Result<_, _>>()
         .unwrap();
     assert_eq!(read.len(), 6);
@@ -4460,13 +4596,13 @@ fn a_pages_operations_map_back_to_its_streams() {
         }
     );
     assert_eq!(page.pos(read[5].at().start), Pos { stream: 2, at: 10 });
-    assert_grouped(page.bytes(), &ResCx::none(), &Limits::DEFAULT);
+    assert_grouped(page.bytes(), &ResCx::none(), &Lim::DEFAULT);
 }
 
 #[test]
 fn operands_are_read_when_asked() {
     let s = b"/A#20B 12 -.5 (s) <41> <</K 1>> [1 (x) >> /N <</A [2 [3]]>>] true null --5 m";
-    let read = operations_of(s, &ResCx::none(), &Limits::DEFAULT);
+    let read = operations_of(s, &ResCx::none(), &Lim::DEFAULT);
     let op = read[0].as_ref().unwrap();
     let o: Vec<Operand> = op.operands().collect();
     let kinds = |o: &Operand| {
@@ -4490,15 +4626,15 @@ fn operands_are_read_when_asked() {
     assert_eq!(kinds(&o[8]), [f; 5]);
     // A number to PDFium, read as PDFium reads it.
     assert_eq!(kinds(&o[9]), [true, f, f, f, f]);
-    assert_eq!(o[9].object(&deep(8)), Some(Object::from(0)));
+    assert_eq!(o[9].object_under(deep(8).caps()), Some(Object::from(0)));
     assert_eq!(o[0].name().as_deref(), Some(&b"A B"[..]));
     assert_eq!(o[1].name(), None);
-    assert_eq!(o[1].object(&deep(8)), Some(Object::from(12)));
+    assert_eq!(o[1].object_under(deep(8).caps()), Some(Object::from(12)));
     assert_eq!(
-        o[5].object(&deep(8)),
+        o[5].object_under(deep(8).caps()),
         Some(Object::from(dict! { "K" => 1 }))
     );
-    assert_eq!(o[5].object(&deep(0)), None);
+    assert_eq!(o[5].object_under(deep(0).caps()), None);
 
     // An array's elements as written, each where it is: a stray closer
     // too, which isn't an element of the object it reads as; a
@@ -4512,12 +4648,15 @@ fn operands_are_read_when_asked() {
     }
     assert_eq!(elements[4].range(), 45..59);
     assert_eq!(elements[4].elements().count(), 0);
-    let read: Vec<_> = elements.iter().filter_map(|e| e.object(&deep(7))).collect();
-    assert_eq!(array.object(&deep(8)), Some(Object::from(read)));
+    let read: Vec<_> = elements
+        .iter()
+        .filter_map(|e| e.object_under(deep(7).caps()))
+        .collect();
+    assert_eq!(array.object_under(deep(8).caps()), Some(Object::from(read)));
     // An array inside an array, outside a dictionary, opens none: the
     // first `]` ends the outer one, its `[` an element that's no object
     // (PDFium's chromium/7881, 8076 and 8125: `[1 [2] 0 d` dashes 1 2).
-    let read = operations_of(b"[1 [2 3] 4] x", &ResCx::none(), &Limits::DEFAULT);
+    let read = operations_of(b"[1 [2 3] 4] x", &ResCx::none(), &Lim::DEFAULT);
     let op = read[0].as_ref().unwrap();
     let bytes: Vec<_> = op.operands().map(|o| o.bytes()).collect();
     assert_eq!(bytes, [&b"[1 [2 3]"[..], b"4", b"]"]);
@@ -4527,21 +4666,31 @@ fn operands_are_read_when_asked() {
         inner,
         [(1..2, &b"1"[..]), (3..4, b"["), (4..5, b"2"), (6..7, b"3")]
     );
-    assert_eq!(first.elements().nth(1).unwrap().object(&deep(8)), None);
+    assert_eq!(
+        first
+            .elements()
+            .nth(1)
+            .unwrap()
+            .object_under(deep(8).caps()),
+        None
+    );
     let numbers = Object::from(vec![1.into(), 2.into(), 3.into()]);
-    assert_eq!(first.object(&deep(8)), Some(numbers));
+    assert_eq!(first.object_under(deep(8).caps()), Some(numbers));
     // A dictionary that's none, whose reading stops at a `]`, ends the
     // array it's in, an element that's no object.
-    let read = operations_of(b"[1 <</A ] 2] x", &ResCx::none(), &Limits::DEFAULT);
+    let read = operations_of(b"[1 <</A ] 2] x", &ResCx::none(), &Lim::DEFAULT);
     let first = read[0].as_ref().unwrap().operands().next().unwrap();
     assert_eq!(first.bytes(), b"[1 <</A ]");
     let elements: Vec<_> = first.elements().map(|e| e.bytes()).collect();
     assert_eq!(elements, [&b"1"[..], b"<</A ]"]);
-    assert_eq!(first.object(&deep(8)), Some(Object::from(vec![1.into()])));
+    assert_eq!(
+        first.object_under(deep(8).caps()),
+        Some(Object::from(vec![1.into()]))
+    );
     // None for what isn't an array, and none in an empty one.
     assert_eq!(o[5].elements().count(), 0);
     assert_eq!(o[1].elements().count(), 0);
-    let empty = operations_of(b"[ %]\n] TJ", &ResCx::none(), &Limits::DEFAULT);
+    let empty = operations_of(b"[ %]\n] TJ", &ResCx::none(), &Lim::DEFAULT);
     assert_eq!(
         empty[0]
             .as_ref()
@@ -4565,7 +4714,7 @@ fn faults<'a>(page: &'a Concat) -> Vec<(Range<usize>, Fault<'a>)> {
     let mut kept = Collected::default();
     let none = ResCx::none();
     let read = page
-        .operations(&none, &Limits::DEFAULT)
+        .operations_under(&none, &Lim::DEFAULT)
         .with_sink(&mut kept);
     read.for_each(drop);
     kept.0
@@ -4745,14 +4894,14 @@ fn operands_pdfium_reads_otherwise_are_told() {
 
     // Inside an array, and as an inline image's value: as they're read.
     let s = b"[(a\rb) 4294967296] TJ BI /W 1 /H 1 /BPC 8 /CS /G /DP (c\rd) ID x EI";
-    let read: Vec<_> = operations(s, &ResCx::none(), &Limits::DEFAULT)
+    let read: Vec<_> = operations(s, &ResCx::none(), &Lim::DEFAULT)
         .collect::<Result<_, _>>()
         .unwrap();
     let mut kept = Collected::default();
     read[0]
         .arg(0)
         .unwrap()
-        .object_with(&Limits::DEFAULT, &mut kept);
+        .object_with_under(Lim::DEFAULT.caps(), &mut kept);
     let (cr, past) = (place(s, b"(a\rb)"), place(s, b"4294967296"));
     assert_eq!(
         kept.0,
@@ -4868,7 +5017,7 @@ fn whats_inside_is_told_when_its_read() {
         let i = from + s[from..].windows(w.len()).position(|x| x == w).unwrap();
         i..i + w.len()
     };
-    let read: Vec<_> = operations(s, &ResCx::none(), &Limits::DEFAULT)
+    let read: Vec<_> = operations(s, &ResCx::none(), &Lim::DEFAULT)
         .collect::<Result<_, _>>()
         .unwrap();
     let m = &read[1];
@@ -4880,8 +5029,8 @@ fn whats_inside_is_told_when_its_read() {
     );
     fn read_with(o: Operand<'_>) -> Vec<(Range<usize>, Fault<'_>)> {
         let mut kept = Collected::default();
-        let object = o.object_with(&deep(8), &mut kept);
-        assert_eq!(object, o.object(&deep(8)), "the same object");
+        let object = o.object_with_under(deep(8).caps(), &mut kept);
+        assert_eq!(object, o.object_under(deep(8).caps()), "the same object");
         kept.0
     }
     let w = |r: &Range<usize>| &s[r.clone()];
@@ -5080,7 +5229,7 @@ fn a_token_across_streams() {
         // The tokens tell the same.
         let mut kept = Collected::default();
         let none = ResCx::none();
-        let tokens = page.tokens(&none, &Limits::DEFAULT).with_sink(&mut kept);
+        let tokens = page.tokens_under(&none, &Lim::DEFAULT).with_sink(&mut kept);
         tokens.for_each(drop);
         let words: Vec<_> = kept
             .0
@@ -5191,7 +5340,7 @@ fn a_token_across_streams() {
     let page = Concat::new(&[b"q (ab", b"c) Tj Q"]);
     let mut kept = Collected::default();
     let none = ResCx::none();
-    tokens(page.bytes(), &none, &Limits::DEFAULT)
+    tokens(page.bytes(), &none, &Lim::DEFAULT)
         .with_sink(&mut kept)
         .for_each(drop);
     assert_eq!(kept.0, []);
@@ -5221,7 +5370,7 @@ fn operands_at_the_end_are_a_fault() {
     // Told once, however often the end is asked for.
     let mut kept = Collected::default();
     let none = ResCx::none();
-    let mut read = operations(b"q 1", &none, &Limits::DEFAULT).with_sink(&mut kept);
+    let mut read = operations(b"q 1", &none, &Lim::DEFAULT).with_sink(&mut kept);
     assert!(read.next().is_some());
     assert!(read.next().is_none() && read.next().is_none());
     assert_eq!(kept.0, [(2..3, Fault::Trailing { count: 1 })]);
@@ -5229,12 +5378,12 @@ fn operands_at_the_end_are_a_fault() {
 
 /// `content`'s faults, read whole with no error, and each's words.
 fn told(content: &[u8]) -> Vec<(Range<usize>, String)> {
-    told_with(content, &Limits::DEFAULT)
+    told_with(content, &Lim::DEFAULT)
 }
 
 /// What a sink is told of `content`'s operations under `lim`, as [`told`]
 /// gives it.
-fn told_with(content: &[u8], lim: &Limits) -> Vec<(Range<usize>, String)> {
+fn told_with(content: &[u8], lim: &Lim) -> Vec<(Range<usize>, String)> {
     let mut kept = Collected::default();
     let none = ResCx::none();
     operations(content, &none, lim)
@@ -5450,7 +5599,7 @@ fn moved_inputs() -> Vec<Vec<u8>> {
 #[test]
 fn faults_change_nothing() {
     let res = ResCx::new([(b"CS3".to_vec(), 3)]);
-    let lim = &Limits::DEFAULT;
+    let lim = &Lim::DEFAULT;
     let mut told = 0;
     for s in moved_inputs() {
         let (first, second) = s.split_at(s.len() / 2);
@@ -5512,21 +5661,21 @@ fn a_sink_that_wants_none_is_told_none() {
     let none = ResCx::none();
     let mut unwanted = Unwanted::default();
     let read: Vec<_> = page
-        .operations(&none, &Limits::DEFAULT)
+        .operations_under(&none, &Lim::DEFAULT)
         .with_sink(&mut unwanted)
         .map(|op| crate::operations::written(&op))
         .collect();
     let plain: Vec<_> = page
-        .operations(&none, &Limits::DEFAULT)
+        .operations_under(&none, &Lim::DEFAULT)
         .map(|op| crate::operations::written(&op))
         .collect();
     assert_eq!(read, plain);
-    page.tokens(&none, &Limits::DEFAULT)
+    page.tokens_under(&none, &Lim::DEFAULT)
         .with_sink(&mut &mut unwanted)
         .for_each(drop);
-    for op in page.operations(&none, &Limits::DEFAULT) {
+    for op in page.operations_under(&none, &Lim::DEFAULT) {
         for operand in op.unwrap().operands() {
-            operand.object_with(&deep(8), &mut unwanted);
+            operand.object_with_under(deep(8).caps(), &mut unwanted);
         }
     }
     assert_eq!(unwanted.0, []);
@@ -5566,25 +5715,25 @@ fn an_operands_faults_told_with_no_object_made_are_its_readings() {
     long.extend_from_slice(b"] TJ");
     inputs.push(long);
     let caps = [
-        Limits::DEFAULT,
+        Lim::DEFAULT,
         deep(2),
-        Limits {
+        Lim {
             values: 3,
-            ..Limits::DEFAULT
+            ..Lim::DEFAULT
         },
     ];
     let mut operands = 0;
     for s in &inputs {
         for lim in &caps {
             let page = Concat::new(&[s]);
-            for op in page.operations(&res, lim).flatten() {
+            for op in page.operations_under(&res, lim).flatten() {
                 for operand in op.operands() {
                     let (mut read, mut told) = (Collected::default(), Collected::default());
-                    operand.object_with(lim, &mut read);
-                    operand.faults_with(lim, &mut told);
+                    operand.object_with_under(lim.caps(), &mut read);
+                    operand.faults_under(lim.caps(), &mut told);
                     assert_eq!(told.0, read.0, "{operand:?} under {lim:?}");
                     let mut unwanted = Unwanted::default();
-                    operand.faults_with(lim, &mut unwanted);
+                    operand.faults_under(lim.caps(), &mut unwanted);
                     assert_eq!(unwanted.0, [], "{operand:?}");
                     operands += usize::from(!read.0.is_empty());
                 }
@@ -5648,14 +5797,14 @@ fn an_operand_that_opens_nothing_is_read_as_the_walk_reads_it() {
         .map(<[u8]>::to_vec),
     );
     let caps = [
-        Limits::DEFAULT,
-        Limits {
+        Lim::DEFAULT,
+        Lim {
             values: 0,
-            ..Limits::DEFAULT
+            ..Lim::DEFAULT
         },
-        Limits {
+        Lim {
             values: 1,
-            ..Limits::DEFAULT
+            ..Lim::DEFAULT
         },
         deep(0),
     ];
@@ -5664,8 +5813,8 @@ fn an_operand_that_opens_nothing_is_read_as_the_walk_reads_it() {
         let operand = Operand::new(word, 0..word.len());
         for lim in &caps {
             let (mut fast, mut walked) = (Collected::default(), Collected::default());
-            let got = operand.object_with(lim, &mut fast);
-            let want = operand.walked(lim, &mut walked);
+            let got = operand.object_with_under(lim.caps(), &mut fast);
+            let want = operand.walked(lim.caps(), &mut walked);
             assert_eq!(
                 (&got, &fast.0),
                 (&want, &walked.0),
@@ -5684,12 +5833,15 @@ fn a_dyn_sink_is_a_sink() {
     let none = ResCx::none();
     let mut kept = Collected::default();
     let sink: &mut dyn Sink = &mut kept;
-    let read: Vec<_> = operations(s, &none, &Limits::DEFAULT)
+    let read: Vec<_> = operations(s, &none, &Lim::DEFAULT)
         .with_sink(&mut *sink)
         .collect::<Result<_, _>>()
         .unwrap();
-    read[1].arg(1).unwrap().object_with(&deep(8), sink);
-    tokens(s, &none, &Limits::DEFAULT)
+    read[1]
+        .arg(1)
+        .unwrap()
+        .object_with_under(deep(8).caps(), sink);
+    tokens(s, &none, &Lim::DEFAULT)
         .with_sink(&mut &mut *sink)
         .for_each(drop);
     let kinds: Vec<_> = kept
@@ -5723,7 +5875,7 @@ fn a_dyn_sink_is_a_sink() {
 #[test]
 fn no_fault_where_iso_reads_alike() {
     let res = ResCx::new([(b"CS3".to_vec(), 3), (b"CS0".to_vec(), 3)]);
-    let lim = &Limits::DEFAULT;
+    let lim = &Lim::DEFAULT;
     // The page less its strays and its arrays inside arrays, outside a
     // dictionary, which PDFium ends sooner, those in a dictionary instead;
     // the images but the DeviceN space's, whose colorants' array PDFium
@@ -5750,13 +5902,13 @@ fn no_fault_where_iso_reads_alike() {
         let page = Concat::new(&[s]);
         let mut kept = Collected::default();
         let read: Vec<_> = page
-            .operations(&res, lim)
+            .operations_under(&res, lim)
             .with_sink(&mut kept)
             .collect::<Result<_, _>>()
             .unwrap();
         for op in &read {
             for operand in op.operands() {
-                operand.object_with(lim, &mut kept);
+                operand.object_with_under(lim.caps(), &mut kept);
             }
         }
         assert_eq!(kept.0, [], "{}", String::from_utf8_lossy(s));
@@ -6047,14 +6199,14 @@ fn a_word_thats_no_operator_is_other() {
     );
     // Through the operations: each operation's operator is its name's.
     let s = b"1 2 Sh 3 BM endstream q";
-    let read = operations_of(s, &ResCx::none(), &Limits::DEFAULT);
+    let read = operations_of(s, &ResCx::none(), &Lim::DEFAULT);
     let typed: Vec<_> = read
         .iter()
         .map(|op| op.as_ref().unwrap().operator())
         .collect();
     use Operator::{Other, Save};
     assert_eq!(typed, [Other, Other, Other, Save]);
-    for op in operations_of(PAGE, &ResCx::none(), &Limits::DEFAULT) {
+    for op in operations_of(PAGE, &ResCx::none(), &Lim::DEFAULT) {
         let op = op.unwrap();
         assert_eq!(op.operator(), Operator::of(op.name()));
     }
@@ -6157,7 +6309,7 @@ fn the_states_of_graphics_objects() {
 #[test]
 fn an_inline_image_steps_back_to_where_it_began() {
     let res = ResCx::none();
-    let lim = &Limits::DEFAULT;
+    let lim = &Lim::DEFAULT;
     let walk = |s: &[u8], start: State| -> Vec<Option<State>> {
         let mut state = Some(start);
         let mut states = Vec::new();
@@ -6221,7 +6373,7 @@ fn an_inline_image_steps_back_to_where_it_began() {
 #[test]
 fn a_lone_bi_steps_as_nothing_where_an_image_may_begin() {
     let res = ResCx::none();
-    let lim = &Limits::DEFAULT;
+    let lim = &Lim::DEFAULT;
     let read = operations_of(b"BI foo", &res, lim);
     let op = read[0].as_ref().unwrap();
     assert_eq!(
@@ -6338,7 +6490,7 @@ fn sets_of_operators() {
     );
 }
 
-const LIM: &Limits = &Limits::DEFAULT;
+const LIM: &Lim = &Lim::DEFAULT;
 
 /// `streams`' marked ranges, read as a page's with no color spaces.
 fn found<'p>(streams: &[&[u8]], props: &'p Properties) -> Result<Vec<Marked<'p>>, Error> {
@@ -6422,7 +6574,7 @@ fn marked_content_must_balance() {
             kind: ErrorKind::Marked
         }
     );
-    let deep = Limits { depth: 2, ..*LIM };
+    let deep = Lim { depth: 2, ..*LIM };
     let e = marked(
         &Concat::new(&[b"/A BMC /B BMC /C BMC EMC EMC EMC"]),
         &props,
@@ -6520,11 +6672,12 @@ fn marked_content_stepped_by_hand() {
     let s: &[u8] = b"/A BMC q /B /P0 BDC 0 0 m EMC Q /C <</K 1>> BDC EMC EMC";
     let page = Concat::new(&[s]);
     let none = ResCx::none();
-    let mut nest = MarkedNest::new(&props, LIM);
+    let mut nest = MarkedNest::new(&props).under(LIM.caps());
+    let mut budget = LIM.budget();
     let (mut names, mut events, mut open) = (Vec::new(), Vec::new(), Vec::new());
-    for op in page.operations(&none, LIM) {
+    for op in page.operations_under(&none, LIM) {
         let op = op.unwrap();
-        let event = nest.step(&page, &op).unwrap();
+        let event = nest.step(&page, &op, &mut budget).unwrap();
         open.push(nest.open().collect::<Vec<_>>());
         match event {
             Some(Opened(i)) => {
@@ -6600,11 +6753,12 @@ fn marked_content_stepped_by_hand() {
     // An `EMC` with none open, where it is; one still open at the end,
     // where the first of those starts; one past the cap, where its
     // operator is.
-    let stepped = |s: &[u8], lim: &Limits| {
+    let stepped = |s: &[u8], lim: &Lim| {
         let page = Concat::new(&[s]);
-        let mut nest = MarkedNest::new(&props, lim);
-        for op in page.operations(&none, lim) {
-            nest.step(&page, &op.unwrap())?;
+        let mut nest = MarkedNest::new(&props).under(lim.caps());
+        let mut budget = lim.budget();
+        for op in page.operations_under(&none, lim) {
+            nest.step(&page, &op.unwrap(), &mut budget)?;
         }
         nest.done()
     };
@@ -6618,7 +6772,7 @@ fn marked_content_stepped_by_hand() {
         stepped(b"q /A BMC /B BMC", LIM),
         error(2, ErrorKind::Marked)
     );
-    let deep = Limits { depth: 1, ..*LIM };
+    let deep = Lim { depth: 1, ..*LIM };
     assert_eq!(
         stepped(b"/A BMC /B BMC EMC EMC", &deep),
         error(10, ErrorKind::Depth)
@@ -6636,7 +6790,8 @@ fn marked_content_stepped_by_hand() {
     }
 }
 
-/// Marked content holds no more than [`Limits::marked`] lets a reading's:
+/// Marked content holds no more than the budget's memory lets a reading's,
+/// [`MARKED_VALUE`] bytes a value:
 /// each range one value, and a property list written in the content the
 /// values reading it built, at the cap read, past it an error at the
 /// `BMC` or `BDC` that passes it. A named list, or one that's no
@@ -6648,8 +6803,11 @@ fn marked_content_holds_no_more_than_its_cap() {
         dict! { "Subtype" => Object::name("Header") },
     )]);
     let read = |s: &[u8], marked| {
-        let lim = Limits { marked, ..*LIM };
-        let found = crate::marked(&Concat::new(&[s]), &props, &ResCx::none(), &lim);
+        let lim = Lim {
+            memory: Lim::marked(marked),
+            ..*LIM
+        };
+        let found = crate::lim::marked(&Concat::new(&[s]), &props, &ResCx::none(), &lim);
         found.map(|found| found.len())
     };
     let past = |at| {
@@ -6678,21 +6836,21 @@ fn marked_content_holds_no_more_than_its_cap() {
     }
     // Where `values` is what's left, a list past both reads as none, as
     // past `values` alone, its range kept.
-    let tied = Limits {
-        marked: 3,
+    let tied = Lim {
+        memory: Lim::marked(3),
         values: 2,
         ..*LIM
     };
-    let found = crate::marked(&Concat::new(&[listed]), &props, &ResCx::none(), &tied).unwrap();
+    let found = crate::lim::marked(&Concat::new(&[listed]), &props, &ResCx::none(), &tied).unwrap();
     assert_eq!((found.len(), &found[0].props), (1, &None));
     // Past both `depth` and the cap, the depth is what's said.
-    let both = Limits {
+    let both = Lim {
         depth: 1,
-        marked: 1,
+        memory: Lim::marked(1),
         ..*LIM
     };
     let nested: &[u8] = b"/A BMC /B BMC EMC EMC";
-    let found = crate::marked(&Concat::new(&[nested]), &props, &ResCx::none(), &both);
+    let found = crate::lim::marked(&Concat::new(&[nested]), &props, &ResCx::none(), &both);
     assert_eq!(
         found.map(|found| found.len()),
         Err(Error {
@@ -6701,7 +6859,7 @@ fn marked_content_holds_no_more_than_its_cap() {
         })
     );
     // Under the default, the words.
-    assert_eq!(read(three, LIM.marked), Ok(3));
+    assert_eq!(read(three, LIM.memory / MARKED_VALUE), Ok(3));
     assert_eq!(
         Error {
             at: 25,
@@ -6712,7 +6870,7 @@ fn marked_content_holds_no_more_than_its_cap() {
     );
 }
 
-/// Where a list would pass what's left of [`Limits::marked`], the error
+/// Where a list would pass what's left of the budget's memory, the error
 /// is at its `BDC`, every range before it kept with its list, none
 /// dropped; and the list is read no further than what was left, never
 /// built whole first.
@@ -6730,12 +6888,16 @@ fn a_list_past_the_cap_is_an_error_at_its_bdc() {
     let none = ResCx::none();
     // Four for each of the first two; the third's range, and ten left of
     // the 201 values its list holds.
-    let lim = Limits { marked: 19, ..*LIM };
-    let mut nest = MarkedNest::new(&props, &lim);
+    let lim = Lim {
+        memory: Lim::marked(19),
+        ..*LIM
+    };
+    let mut nest = MarkedNest::new(&props).under(lim.caps());
+    let mut budget = lim.budget();
     crate::operand::BUILT.with(|built| built.set(0));
     let mut error = None;
-    for op in page.operations(&none, &lim) {
-        if let Err(e) = nest.step(&page, &op.unwrap()) {
+    for op in page.operations_under(&none, &lim) {
+        if let Err(e) = nest.step(&page, &op.unwrap(), &mut budget) {
             error = Some(e);
             break;
         }
@@ -6754,8 +6916,8 @@ fn a_list_past_the_cap_is_an_error_at_its_bdc() {
     assert_eq!(crate::operand::BUILT.with(|built| built.get()), 3 + 3 + 10);
     // With room for it, it's read whole, its 201 values, and one less is
     // past it.
-    let lim = Limits {
-        marked: 210,
+    let lim = Lim {
+        memory: Lim::marked(210),
         ..*LIM
     };
     crate::operand::BUILT.with(|built| built.set(0));
@@ -6769,16 +6931,16 @@ fn a_list_past_the_cap_is_an_error_at_its_bdc() {
         Some(100)
     );
     assert_eq!(crate::operand::BUILT.with(|built| built.get()), 3 + 3 + 201);
-    let lim = Limits {
-        marked: 209,
+    let lim = Lim {
+        memory: Lim::marked(209),
         ..*LIM
     };
     assert_eq!(marked(&page, &props, &none, &lim), Err(past));
-    // Past `Limits::values` first, a list reads as none, as an operand does,
+    // Past `VALUES` first, a list reads as none, as an operand does,
     // and holds nothing.
-    let lim = Limits {
+    let lim = Lim {
         values: 200,
-        marked: 210,
+        memory: Lim::marked(210),
         ..*LIM
     };
     let found = marked(&page, &props, &none, &lim).unwrap();
@@ -6797,7 +6959,7 @@ fn balance_and_names_stepped_by_hand() {
     let mut counted = Balance::default();
     let mut names = NameSet::default();
     let mut each = Vec::new();
-    for op in page.operations(&none, LIM) {
+    for op in page.operations_under(&none, LIM) {
         let op = op.unwrap();
         counted.take(&op);
         names.take(&op);
@@ -7062,7 +7224,7 @@ fn no_debug_prints_content() {
     );
     let s = content.as_bytes();
     let none = ResCx::none();
-    let limits = Limits::DEFAULT;
+    let limits = Lim::DEFAULT;
 
     // Tokens, as they're read and each one.
     let mut read = tokens(s, &none, &limits);
@@ -7113,7 +7275,7 @@ fn no_debug_prints_content() {
     let tail = format!("({run}) Tj");
     let page = Concat::new(&[s, tail.as_bytes()]);
     unprinted("Concat", &format!("{page:?}"));
-    let mut join = Join::new(&limits);
+    let mut join = Join::new(&limits.bounds());
     join.push(s).unwrap();
     join.push(tail.as_bytes()).unwrap();
     unprinted("Join", &format!("{join:?}"));
@@ -7134,9 +7296,10 @@ fn no_debug_prints_content() {
     for m in &found {
         unprinted("Props", &format!("{:?}", m.props));
     }
-    let mut nest = MarkedNest::new(&props, &limits);
-    for op in page.operations(&none, &limits) {
-        nest.step(&page, &op.unwrap()).unwrap();
+    let mut nest = MarkedNest::new(&props).under(limits.caps());
+    let mut budget = limits.budget();
+    for op in page.operations_under(&none, &limits) {
+        nest.step(&page, &op.unwrap(), &mut budget).unwrap();
     }
     unprinted("MarkedNest", &format!("{nest:?}"));
 
@@ -7159,7 +7322,7 @@ fn no_debug_prints_content() {
         "Properties" => dict! { "ShAAAAAA" => dict! { "Alt" => Object::bytes(RUN) } },
     });
     let nothing = resolve_fn(|_: ObjectId| None);
-    let reserved = Reserved::read(nothing, Some(&resources), &limits);
+    let reserved = Reserved::read(nothing, Some(&resources));
     unprinted("Reserved", &format!("{reserved:?}"));
 
     // What the writer writes, and what it draws with.
@@ -7232,7 +7395,7 @@ fn a_faults_text_is_cut_at_a_character_and_marked() {
     let name = format!("{}€x", a(39));
     let content = format!("{name} 1 Tz");
     let none = ResCx::none();
-    let op = operations(content.as_bytes(), &none, &Limits::DEFAULT)
+    let op = operations(content.as_bytes(), &none, &Lim::DEFAULT)
         .next()
         .unwrap()
         .unwrap();
@@ -7283,12 +7446,12 @@ fn inline_image_abbreviation_expansion_and_to_dict() {
         /CS [/I /CMYK 1 <00000000ffffffff>] \
         /F [/AHx /DCT] /DP [null << /ColorTransform 0 >>] \
         /Intent /Perceptual /L 2 ID 00> EI";
-    let op = operations(content, &ResCx::none(), &Limits::DEFAULT)
+    let op = operations(content, &ResCx::none(), &Lim::DEFAULT)
         .next()
         .unwrap()
         .unwrap();
     let image = op.inline_image().unwrap();
-    let dict = image.to_dict(&Limits::DEFAULT).unwrap();
+    let dict = image.to_dict().unwrap();
 
     assert_eq!(dict.get(b"Width").and_then(Object::as_integer), Some(4));
     assert_eq!(dict.get(b"Height").and_then(Object::as_integer), Some(2));
@@ -7320,15 +7483,11 @@ fn inline_image_abbreviation_expansion_and_to_dict() {
 
     // Spot colorant `/G` in Separation is preserved while alternate space `/RGB` expands.
     let sep = b"BI /W 1 /H 1 /BPC 8 /CS [/Separation /G /RGB << /FunctionType 2 /Domain [0 1] /C0 [0 0 0] /C1 [1 1 1] /N 1 >>] /F /CCF ID x EI";
-    let sep_op = operations(sep, &ResCx::none(), &Limits::DEFAULT)
+    let sep_op = operations(sep, &ResCx::none(), &Lim::DEFAULT)
         .next()
         .unwrap()
         .unwrap();
-    let sep_dict = sep_op
-        .inline_image()
-        .unwrap()
-        .to_dict(&Limits::DEFAULT)
-        .unwrap();
+    let sep_dict = sep_op.inline_image().unwrap().to_dict().unwrap();
     let sep_cs = sep_dict
         .get(b"ColorSpace")
         .and_then(Object::as_array)
@@ -7341,8 +7500,8 @@ fn inline_image_abbreviation_expansion_and_to_dict() {
         Some(&b"CCITTFaxDecode"[..])
     );
 
-    // Operands exceeding `limits` return `None`.
-    let mut tight = Limits::DEFAULT;
+    // Operands past `VALUES`, here set small, are `None`.
+    let mut tight = Lim::DEFAULT;
     tight.values = 2;
-    assert!(image.to_dict(&tight).is_none());
+    assert!(image.to_dict_under(tight.caps()).is_none());
 }

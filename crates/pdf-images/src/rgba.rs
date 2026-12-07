@@ -504,7 +504,7 @@ where
 {
     let at = inline.at();
     phase!("decode_inline_raw", start = at.start, end = at.end);
-    let Some(dict) = inline.to_dict(&limits.content) else {
+    let Some(dict) = inline.to_dict() else {
         return Err(Error::NotAnImage);
     };
     let raw_slice: &[u8] = match inline.stream() {
@@ -1482,8 +1482,9 @@ where
         (None, false)
     } else if let Some(cs_obj) = lookup_color_space_object(objects, dict, spaces)? {
         let mut forwarder = ColorFaultForwarder { inner: sink };
+        let mut budget = limits.bounds.budget();
         let Some(prep) =
-            PreparedSpace::prepare(objects, cs_obj, &eval_opts, &limits.color, &mut forwarder)?
+            PreparedSpace::prepare(objects, cs_obj, &eval_opts, &mut budget, &mut forwarder)?
         else {
             return Err(Error::MissingColorSpace);
         };

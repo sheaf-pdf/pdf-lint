@@ -1,5 +1,7 @@
 //! Resource caps bounding untrusted PDF image decoding.
 
+use pdf_objects::limits::Bounds;
+
 /// Resource limits enforced before and during image decoding.
 ///
 /// Every dimension, pixel count, and buffer size is checked **before** allocating pixel buffers or
@@ -26,10 +28,10 @@ pub struct Limits {
     /// Maximum byte length read from `Streams::decoded_standard` or subsidiary streams such as
     /// `/JBIG2Globals` (`64 MiB` by default).
     pub max_encoded_bytes: usize,
-    /// Resource limits forwarded to [`pdf_color`] when parsing and evaluating `/ColorSpace`.
-    pub color: pdf_color::Limits,
-    /// Resource limits forwarded to [`pdf_content_streams`] when expanding inline image parameters.
-    pub content: pdf_content_streams::Limits,
+    /// The bounds each `/ColorSpace` read through [`pdf_color`] is given a fresh budget of
+    /// ([`Bounds::DEFAULT`] by default). An inline image's parameters are read under
+    /// [`pdf_content_streams`]' constants alone.
+    pub bounds: Bounds,
 }
 
 impl Default for Limits {
@@ -46,8 +48,7 @@ impl Limits {
         max_pixels: 128 * 1024 * 1024,
         max_sample_bytes: 256 * 1024 * 1024,
         max_encoded_bytes: 64 * 1024 * 1024,
-        color: pdf_color::Limits::DEFAULT,
-        content: pdf_content_streams::Limits::DEFAULT,
+        bounds: Bounds::DEFAULT,
     };
 }
 

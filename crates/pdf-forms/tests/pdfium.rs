@@ -97,13 +97,7 @@ fn forms_answer(bytes: &[u8]) -> String {
     let Ok(Some(catalog)) = pdf_forms::pdf_semantics::catalog(objects, trailer) else {
         return "no-page".to_string();
     };
-    let Ok(table) = pages::pages(
-        objects,
-        catalog,
-        Rules::Pdfium,
-        &pdf_forms::pdf_semantics::Limits::DEFAULT,
-        &mut (),
-    ) else {
+    let Ok(table) = pages::pages(objects, catalog, Rules::Pdfium, &mut ()) else {
         return "no-page".to_string();
     };
     let Some(page) = table.iter().next().and_then(|page| page.dict) else {
@@ -803,7 +797,8 @@ fn standard_faces_heights_are_the_recorded_ones() {
             .unwrap()
             .unwrap();
         let da = form.fields()[0].default_appearance().unwrap();
-        let da = DefaultAppearance::parse(da, &pdf_forms::pdf_content_streams::Limits::DEFAULT);
+        let da =
+            DefaultAppearance::parse(da, &mut pdf_forms::pdf_objects::limits::Budget::default());
         let font_name = da.and_then(|da| da.font_name).unwrap();
         let mut told: Vec<(pdf_forms::pdf_objects::fault::Place, pdf_forms::Fault)> = Vec::new();
         let font = form
@@ -1367,14 +1362,7 @@ fn pressed_here(name: &str) -> (Vec<String>, Vec<(String, String)>) {
     let catalog = pdf_forms::pdf_semantics::catalog(objects, reading.trailer().dict())
         .unwrap()
         .unwrap();
-    let table = pages::pages(
-        objects,
-        catalog,
-        Rules::Pdfium,
-        &pdf_forms::pdf_semantics::Limits::DEFAULT,
-        &mut (),
-    )
-    .unwrap();
+    let table = pages::pages(objects, catalog, Rules::Pdfium, &mut ()).unwrap();
     let page = table.iter().next().and_then(|page| page.dict).unwrap();
     let annots = page
         .get("Annots")
@@ -1733,14 +1721,7 @@ mod buttons_here {
         let catalog = pdf_forms::pdf_semantics::catalog(objects, reading.trailer().dict())
             .unwrap()
             .unwrap();
-        let table = pages::pages(
-            objects,
-            catalog,
-            Rules::Pdfium,
-            &pdf_forms::pdf_semantics::Limits::DEFAULT,
-            &mut (),
-        )
-        .unwrap();
+        let table = pages::pages(objects, catalog, Rules::Pdfium, &mut ()).unwrap();
         let page = table.iter().next().and_then(|page| page.dict).unwrap();
         let form = Form::read(objects, catalog, Rules::Pdfium, &Limits::DEFAULT)
             .unwrap()
@@ -2367,14 +2348,7 @@ mod choices_here {
         let catalog = pdf_forms::pdf_semantics::catalog(objects, reading.trailer().dict())
             .unwrap()
             .unwrap();
-        let table = pages::pages(
-            objects,
-            catalog,
-            Rules::Pdfium,
-            &pdf_forms::pdf_semantics::Limits::DEFAULT,
-            &mut (),
-        )
-        .unwrap();
+        let table = pages::pages(objects, catalog, Rules::Pdfium, &mut ()).unwrap();
         let page = table.iter().next().and_then(|page| page.dict).unwrap();
         let form = Form::read(objects, catalog, Rules::Pdfium, &Limits::DEFAULT)
             .unwrap()
@@ -3097,14 +3071,7 @@ mod made_here {
         let catalog = pdf_forms::pdf_semantics::catalog(objects, reading.trailer().dict())
             .unwrap()
             .unwrap();
-        let table = pages::pages(
-            objects,
-            catalog,
-            Rules::Pdfium,
-            &pdf_forms::pdf_semantics::Limits::DEFAULT,
-            &mut (),
-        )
-        .unwrap();
+        let table = pages::pages(objects, catalog, Rules::Pdfium, &mut ()).unwrap();
         let page = table.iter().next().and_then(|page| page.dict).unwrap();
         let form = Form::read(objects, catalog, Rules::Pdfium, &Limits::DEFAULT)
             .unwrap()

@@ -271,13 +271,14 @@ where
                     let spaces = pdf_color::Spaces::read(objects, form_res)?;
                     let mut eval_opts = pdf_color::EvalOptions::from_spaces(opts.rules, spaces);
                     eval_opts.output_intent_profile = ctx.output_intent_icc;
-                    let rgb = pdf_color::Space::read(objects, cs, &opts.limits.color, &mut ())?
+                    let mut budget = opts.limits.bounds.budget();
+                    let rgb = pdf_color::Space::read(objects, cs, &mut budget, &mut ())?
                         .and_then(|sp| {
                             pdf_color::PreparedSpace::from_space(
                                 objects,
                                 &sp,
                                 &eval_opts,
-                                &opts.limits.color,
+                                &mut budget,
                                 &mut (),
                             )
                             .ok()
@@ -344,7 +345,8 @@ where
     let (w16, h16) = (vello_pix.width(), vello_pix.height());
 
     let tr_fn = if let Some(tr) = transfer_obj {
-        pdf_color::Function::read(objects, tr, opts.rules, &opts.limits.color, &mut ())?
+        let mut budget = opts.limits.bounds.budget();
+        pdf_color::Function::read(objects, tr, opts.rules, &mut budget, &mut ())?
     } else {
         None
     };

@@ -10,6 +10,7 @@ use pdf_crypt::{Encoded, Refused};
 use pdf_fonts::{Fonts, Shown};
 use pdf_linearize::check::{self, Verdict};
 use pdf_objects::fault::{Place, Sink};
+use pdf_objects::limits::Budget;
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::version::Version;
 use pdf_objects::{Dict, ObjectId, Streams};
@@ -72,7 +73,7 @@ impl<S: ByteSource> Pdf<S> {
     ) -> Pdf<S> {
         Pdf {
             reading,
-            limits: options.limits,
+            limits: options.limits.bounded(&options.bounds),
             rules: options.rules,
             #[cfg(not(feature = "raster"))]
             fonts: Fonts::default(),
@@ -123,6 +124,13 @@ impl<S: ByteSource> Pdf<S> {
     #[must_use]
     pub const fn limits(&self) -> &Limits {
         &self.limits
+    }
+
+    /// A fresh budget of the bounds its reading reads under
+    /// ([`Options::bounds`](crate::Options::bounds)), for one call's walk of
+    /// what the file holds.
+    pub(crate) const fn budget(&self) -> Budget {
+        self.reading.bounds().budget()
     }
 
     /// The rules its page tree is walked by and its text decoded by.
@@ -365,7 +373,7 @@ impl<S: ByteSource> Pdf<S> {
         &self,
         sink: &mut K,
     ) -> Result<Option<Claims>, Error> {
-        file::claims(&self.reading, &self.limits.semantics, sink)
+        file::claims(&self.reading, &mut self.budget(), sink)
     }
 
     /// Reads the catalog's `/OpenAction` entry (ISO 32000-2, 7.7.2, Table 29),
@@ -388,7 +396,7 @@ impl<S: ByteSource> Pdf<S> {
         &self,
         sink: &mut K,
     ) -> Result<Option<pdf_semantics::action::OpenAction>, Error> {
-        file::open_action(&self.reading, self.rules, &self.limits.semantics, sink)
+        file::open_action(&self.reading, self.rules, sink)
     }
 
     /// Reads standard Dublin Core, XMP Basic, Adobe PDF, and conformance
@@ -410,7 +418,7 @@ impl<S: ByteSource> Pdf<S> {
         &self,
         sink: &mut K,
     ) -> Result<Option<pdf_semantics::xmp::Metadata>, Error> {
-        file::metadata(&self.reading, &self.limits.semantics, sink)
+        file::metadata(&self.reading, &mut self.budget(), sink)
     }
 
     /// Reads the document outline (`/Outlines`) hierarchy ([`file::outlines`]).
@@ -431,7 +439,7 @@ impl<S: ByteSource> Pdf<S> {
         &self,
         sink: &mut K,
     ) -> Result<Option<Vec<pdf_semantics::outlines::OutlineItem>>, Error> {
-        file::outlines(&self.reading, self.rules, &self.limits.semantics, sink)
+        file::outlines(&self.reading, self.rules, &mut self.budget(), sink)
     }
 
     /// Reads the catalog's `/PageLabels` table ([`file::page_labels`]).
@@ -452,7 +460,7 @@ impl<S: ByteSource> Pdf<S> {
         &self,
         sink: &mut K,
     ) -> Result<Option<pdf_semantics::labels::PageLabels>, Error> {
-        file::page_labels(&self.reading, self.rules, &self.limits.semantics, sink)
+        file::page_labels(&self.reading, self.rules, &mut self.budget(), sink)
     }
 
     /// Reads embedded file attachments from `/Names /EmbeddedFiles`
@@ -474,7 +482,7 @@ impl<S: ByteSource> Pdf<S> {
         &self,
         sink: &mut K,
     ) -> Result<Vec<pdf_semantics::files::FileSpec>, Error> {
-        file::embedded_files(&self.reading, self.rules, &self.limits.semantics, sink)
+        file::embedded_files(&self.reading, self.rules, &mut self.budget(), sink)
     }
 
     /// Reads catalog-level `/AF` Associated Files ([`file::associated_files`]).
@@ -516,7 +524,7 @@ impl<S: ByteSource> Pdf<S> {
         &self,
         sink: &mut K,
     ) -> Result<Option<pdf_semantics::ocg::OcProperties>, Error> {
-        file::optional_content(&self.reading, self.rules, &self.limits.semantics, sink)
+        file::optional_content(&self.reading, self.rules, sink)
     }
 
     /// Reads catalog display settings (`/PageLayout`, `/PageMode`, `/Lang`, and
@@ -547,13 +555,7 @@ impl<S: ByteSource> Pdf<S> {
         }
         phase!(DEBUG, "pages", pdfium = matches!(self.rules, Rules::Pdfium));
         let catalog = self.catalog()?;
-        let walked = pages::pages(
-            &self.reading,
-            catalog,
-            self.rules,
-            &self.limits.semantics,
-            &mut (),
-        )?;
+        let walked = pages::pages(&self.reading, catalog, self.rules, &mut ())?;
         let tbl = pages::PageTable::from_pages(&self.reading, &walked);
         let _ = self.pages_cache.set(tbl);
         Ok(self.pages_cache.get().expect("just initialized"))
@@ -574,7 +576,7 @@ impl<S: ByteSource> Pdf<S> {
     ///
     /// [`Error::NoCatalog`] and [`Error::Unreadable`] as [`Pdf::catalog`]
     /// fails; [`Error::Pages`] where the tree doesn't read: past
-    /// [`Limits::semantics`]' caps, by PDFium's rules a tree with no page or
+    /// pdf-semantics' `PAGE_DEPTH` or `PAGES`, by PDFium's rules a tree with no page or
     /// a loop, and an object on the way that doesn't read for the reader's
     /// own reason, never read as no pages.
     pub fn pages(&self) -> Result<Pages<'_, S>, Error> {
@@ -600,13 +602,7 @@ impl<S: ByteSource> Pdf<S> {
         }
         phase!(DEBUG, "pages", pdfium = matches!(self.rules, Rules::Pdfium));
         let catalog = self.catalog()?;
-        let walked = pages::pages(
-            &self.reading,
-            catalog,
-            self.rules,
-            &self.limits.semantics,
-            sink,
-        )?;
+        let walked = pages::pages(&self.reading, catalog, self.rules, sink)?;
         if self.pages_cache.get().is_none() {
             let _ = self
                 .pages_cache
@@ -815,7 +811,7 @@ impl<'p, S: ByteSource> Pages<'p, S> {
             &self.pdf.reading,
             &self.table,
             self.pdf.rules,
-            &self.pdf.limits.semantics,
+            &mut self.pdf.budget(),
             sink,
         )
     }
@@ -1003,8 +999,9 @@ impl<'a, S: ByteSource> Page<'a, S> {
         )
     }
 
-    /// Its content: its streams decoded and joined under
-    /// [`Limits::content`], as [`page::content`](fn@page::content) joins
+    /// Its content: its streams decoded and joined within its reading's
+    /// bounds ([`Options::bounds`](crate::Options::bounds)), as
+    /// [`page::content`](fn@page::content) joins
     /// them, and the color spaces its resources name. A stream whose data
     /// doesn't decode for the file's own reason is joined as none and said
     /// ([`Concat::undecoded`](pdf_content_streams::Concat::undecoded)), where
@@ -1018,7 +1015,7 @@ impl<'a, S: ByteSource> Page<'a, S> {
     /// [`Why`](pdf_objects::Why) kept, never for the file's own damage; and
     /// [`Error::Unreadable`] where its resources don't read for it.
     pub fn content(&self) -> Result<Content, Error> {
-        page::content(&self.pdf.reading, self.page, &self.pdf.limits.content)
+        page::content(&self.pdf.reading, self.page, self.pdf.reading.bounds())
     }
 
     /// The fonts its resources name, each by its name, read once a file and

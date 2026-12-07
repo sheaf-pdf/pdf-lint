@@ -1,7 +1,8 @@
 //! Live PDFium (`as of chromium/8152`) + `0–100` rubric oracle suite for `pdf-color`.
 
+use pdf_color::pdf_objects::limits::Budget;
 use pdf_color::pdf_objects::{Object, ObjectId, Resolve, Streams, dict};
-use pdf_color::{EvalOptions, Fault, Limits, PreparedSpace, Spaces};
+use pdf_color::{EvalOptions, Fault, PreparedSpace, Spaces};
 use pdf_fixtures::fixture::{self, Body, Xref};
 use pdf_raster_oracle::rubric::{
     BaselineRow, CaseEvaluation, RgbaImage, RgbaImageExt, RubricProfile, evaluate_case,
@@ -81,9 +82,10 @@ where
     let mut img = RgbaImage::from_solid(w, 16, [255, 255, 255, 255]).unwrap();
     for (i, (cs_name, comps)) in swatches.iter().enumerate() {
         let space_val = spaces.get(cs_name).expect("named in test dict").value;
-        let prep = PreparedSpace::prepare(reading, space_val, options, &Limits::DEFAULT, sink)
-            .unwrap()
-            .unwrap();
+        let prep =
+            PreparedSpace::prepare(reading, space_val, options, &mut Budget::default(), sink)
+                .unwrap()
+                .unwrap();
         let rgb = prep.eval(comps).unwrap().srgb8_over([255, 255, 255]);
         img.fill_rect((i * 16) as u32, 0, 16, 16, [rgb[0], rgb[1], rgb[2], 255]);
     }
@@ -583,23 +585,29 @@ fn pdfium_oracle_verifies_off_grid_cmyk_lab_whitepoint_short_c1_and_indirect_n()
     let si_val = spaces.get(b"SI").unwrap().value;
     let fn7 = (&reading).resolve(ObjectId::new(7, 0)).unwrap();
     assert!(
-        Function::read(&reading, fn7, Rules::Pdfium, &Limits::DEFAULT, &mut ())
-            .unwrap()
-            .is_none()
-    );
-    assert!(
-        PreparedSpace::prepare(
+        Function::read(
             &reading,
-            si_val,
-            &EvalOptions::PDFIUM,
-            &Limits::DEFAULT,
+            fn7,
+            Rules::Pdfium,
+            &mut Budget::default(),
             &mut ()
         )
         .unwrap()
         .is_none()
     );
     assert!(
-        Function::read(&reading, fn7, Rules::Iso, &Limits::DEFAULT, &mut ())
+        PreparedSpace::prepare(
+            &reading,
+            si_val,
+            &EvalOptions::PDFIUM,
+            &mut Budget::default(),
+            &mut ()
+        )
+        .unwrap()
+        .is_none()
+    );
+    assert!(
+        Function::read(&reading, fn7, Rules::Iso, &mut Budget::default(), &mut ())
             .unwrap()
             .is_some()
     );
@@ -608,7 +616,7 @@ fn pdfium_oracle_verifies_off_grid_cmyk_lab_whitepoint_short_c1_and_indirect_n()
             &reading,
             si_val,
             &EvalOptions::ISO,
-            &Limits::DEFAULT,
+            &mut Budget::default(),
             &mut ()
         )
         .unwrap()
@@ -621,7 +629,7 @@ fn pdfium_oracle_verifies_off_grid_cmyk_lab_whitepoint_short_c1_and_indirect_n()
             &reading,
             sp,
             &EvalOptions::PDFIUM,
-            &Limits::DEFAULT,
+            &mut Budget::default(),
             &mut (),
         )
         .unwrap()

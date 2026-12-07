@@ -49,6 +49,7 @@ use std::ops::ControlFlow;
 use pdf_content_streams::{Color, Concat, Join, Reserved};
 use pdf_fonts::Fonts;
 use pdf_objects::fault::{Place, Sink};
+use pdf_objects::limits::Budget;
 use pdf_objects::parse::Parser;
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{
@@ -294,18 +295,17 @@ impl Sink<Fault> for Unwanted {
 /// parses, holds the round trip: what `to_bytes` writes parses again, and
 /// writes the same bytes again.
 fn check_default_appearance(da: &[u8]) {
-    // The default content limits both times: what's written holds no more
-    // operands, nesting, or images than what was read, so no cap that took
+    // The default bounds each time: what's written holds no more operands,
+    // nesting, or images than what was read, so no cap nor budget that took
     // `da` refuses it.
-    let limits = pdf_content_streams::Limits::DEFAULT;
-    let parsed = DefaultAppearance::parse(da, &limits);
+    let parsed = DefaultAppearance::parse(da, &mut Budget::default());
     let mut faults = Vec::new();
     assert_eq!(
-        DefaultAppearance::parse_with(da, &limits, &mut faults),
+        DefaultAppearance::parse_with(da, &mut Budget::default(), &mut faults),
         parsed
     );
     assert_eq!(
-        DefaultAppearance::parse_with(da, &limits, &mut Unwanted),
+        DefaultAppearance::parse_with(da, &mut Budget::default(), &mut Unwanted),
         parsed
     );
     for (i, (place, fault)) in faults.iter().enumerate() {
@@ -344,8 +344,8 @@ fn check_default_appearance(da: &[u8]) {
     let _ = parsed.text_box_style();
 
     let written = parsed.to_bytes();
-    let again =
-        DefaultAppearance::parse(&written, &limits).expect("a written /DA must parse again");
+    let again = DefaultAppearance::parse(&written, &mut Budget::default())
+        .expect("a written /DA must parse again");
     // A content parser keeps the first 255 bytes of a word, so a font name
     // whose written form (its `/` and `#XX` escapes among it) is longer reads
     // back cut short. The bytes are held equal only where the name fits.
@@ -904,10 +904,7 @@ where
     let Ok(Some(cat)) = pdf_semantics::catalog(streams, trailer) else {
         return;
     };
-    let mut sem_limits = pdf_semantics::Limits::DEFAULT;
-    sem_limits.tree_depth = 16;
-    sem_limits.pages = 16;
-    let Ok(table) = pages::pages(streams, cat, Rules::Pdfium, &sem_limits, &mut ()) else {
+    let Ok(table) = pages::pages(streams, cat, Rules::Pdfium, &mut ()) else {
         return;
     };
     let limits = Limits {
@@ -929,7 +926,7 @@ where
         let Some(page_dict) = page.dict else {
             continue;
         };
-        let mut join = Join::new(&limits.content);
+        let mut join = Join::new(&limits.bounds);
         if let Some(contents) = page_dict.get(b"Contents")
             && join.push_contents(streams, contents).is_err()
         {

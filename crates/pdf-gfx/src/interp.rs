@@ -12,8 +12,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use pdf_content_streams::{
-    Concat, ImageStream, InlineImage, Limits as ContentLimits, Operand, Operation, Operator,
-    Operators, Paint, ResCx, operations,
+    Concat, ImageStream, InlineImage, Operand, Operation, Operator, Operators, Paint, ResCx,
+    operations,
 };
 use pdf_fonts::{Error as FontError, FontId, FontKind, FontScope, Fonts};
 use pdf_objects::fault::{Place, Sink};
@@ -378,7 +378,7 @@ where
     S: Sink<Fault> + ?Sized,
 {
     phase!(DEBUG, "interpret", bytes = content.bytes().len());
-    let page_res = ResCx::read(objects, resources, &limits.content)?;
+    let page_res = ResCx::read(objects, resources, &mut limits.bounds.budget())?;
     let reader = ObjReader::new(objects, sink);
     if content.bytes().len() > limits.decompressed {
         return Err(Error::Limit(Cap::Decompressed));
@@ -536,7 +536,7 @@ impl<'o, O: Resolve<'o> + Streams + Copy, S: Sink<Fault> + ?Sized> Run<'_, '_, '
             clip_texts: 0,
         };
         let mut run_ops = || -> Result<(), Stop> {
-            for step in operations(frame.content, frame.res, &self.lim.content) {
+            for step in operations(frame.content, frame.res, self.lim.bounds.budget()) {
                 let step = step?;
                 self.step(frame, &mut local, step)?;
             }
@@ -616,7 +616,7 @@ impl<'o, O: Resolve<'o> + Streams + Copy, S: Sink<Fault> + ?Sized> Run<'_, '_, '
             | Operator::MoveLine
             | Operator::MoveLineLeading
             | Operator::NextLine => {
-                local.state.set(op, &step, &self.lim.content);
+                local.state.set(op, &step);
                 if !local.state.is_finite() {
                     return Err(not_finite());
                 }
@@ -643,9 +643,9 @@ impl<'o, O: Resolve<'o> + Streams + Copy, S: Sink<Fault> + ?Sized> Run<'_, '_, '
             | Operator::Scale
             | Operator::Leading
             | Operator::Rise
-            | Operator::RenderMode => local.state.set(op, &step, &self.lim.content),
+            | Operator::RenderMode => local.state.set(op, &step),
             Operator::StrokeColorSpace | Operator::FillColorSpace => {
-                local.state.set(op, &step, &self.lim.content);
+                local.state.set(op, &step);
                 if self.reader.wants_faults() {
                     let space = if op == Operator::StrokeColorSpace {
                         &local.state.stroke_color_space
@@ -668,7 +668,7 @@ impl<'o, O: Resolve<'o> + Streams + Copy, S: Sink<Fault> + ?Sized> Run<'_, '_, '
                 }
             }
             Operator::StrokeColorN | Operator::FillColorN => {
-                local.state.set(op, &step, &self.lim.content);
+                local.state.set(op, &step);
                 if self.reader.wants_faults() {
                     let pat = if op == Operator::StrokeColorN {
                         local.state.stroke_pattern.as_deref()
@@ -706,7 +706,7 @@ impl<'o, O: Resolve<'o> + Streams + Copy, S: Sink<Fault> + ?Sized> Run<'_, '_, '
                 None => self.tell_at(frame, step.at().start, Fault::ExtraRestore),
             },
             Operator::Font => {
-                let name = string_or_name(step.arg(1), &self.lim.content);
+                let name = string_or_name(step.arg(1));
                 let name_bytes = name.as_deref().unwrap_or_default();
                 let prev = local.state.text.font;
                 self.pick_font(frame, &mut local.state, name_bytes, prev, step.at().start)?;
@@ -811,7 +811,7 @@ impl<'o, O: Resolve<'o> + Streams + Copy, S: Sink<Fault> + ?Sized> Run<'_, '_, '
         state: &mut State,
         step: &Operation<'_>,
     ) -> Result<(), Stop> {
-        let Some(name) = string_or_name(step.arg(0), &self.lim.content) else {
+        let Some(name) = string_or_name(step.arg(0)) else {
             return Ok(());
         };
         let gs = self
@@ -981,7 +981,7 @@ impl<'o, O: Resolve<'o> + Streams + Copy, S: Sink<Fault> + ?Sized> Run<'_, '_, '
         at: &At<'_>,
         operand: Option<Operand<'_>>,
     ) -> Result<(), Stop> {
-        let Some(string) = string_or_name(operand, &self.lim.content) else {
+        let Some(string) = string_or_name(operand) else {
             return Ok(());
         };
         if string.is_empty() {
@@ -1025,7 +1025,7 @@ impl<'o, O: Resolve<'o> + Streams + Copy, S: Sink<Fault> + ?Sized> Run<'_, '_, '
                 }
                 continue;
             }
-            match string_only(Some(item), &self.lim.content).filter(|s| !s.is_empty()) {
+            match string_only(Some(item)).filter(|s| !s.is_empty()) {
                 Some(s) => strings.push((s, 0.0)),
                 None => passed_over = true,
             }
@@ -1152,7 +1152,7 @@ impl<'o, O: Resolve<'o> + Streams + Copy, S: Sink<Fault> + ?Sized> Run<'_, '_, '
         if image.stream() == ImageStream::Missing {
             return Ok(());
         }
-        let facts = ImageFacts::from_inline(image, &self.lim.content);
+        let facts = ImageFacts::from_inline(image);
         let drawn = ImageDrawn::new(
             ImageOf::Inline { data: image.data() },
             &facts,
@@ -1171,7 +1171,7 @@ impl<'o, O: Resolve<'o> + Streams + Copy, S: Sink<Fault> + ?Sized> Run<'_, '_, '
         at: &At<'_>,
         step: &Operation<'_>,
     ) -> Result<(), Stop> {
-        let Some(name) = string_or_name(step.arg(0), &self.lim.content) else {
+        let Some(name) = string_or_name(step.arg(0)) else {
             return Ok(());
         };
         let id = self
@@ -1286,8 +1286,12 @@ impl<'o, O: Resolve<'o> + Streams + Copy, S: Sink<Fault> + ?Sized> Run<'_, '_, '
                     .filter(|r| self.category_dict(r, b"ColorSpace").is_some())
                 {
                     Some(r) => {
-                        let cx = ResCx::read(self.reader.objects, Some(r), &self.lim.content)
-                            .map_err(Error::Unreadable)?;
+                        let cx = ResCx::read(
+                            self.reader.objects,
+                            Some(r),
+                            &mut self.lim.bounds.budget(),
+                        )
+                        .map_err(Error::Unreadable)?;
                         Some(Box::new(cx))
                     }
                     None => None,
@@ -1313,7 +1317,7 @@ impl<'o, O: Resolve<'o> + Streams + Copy, S: Sink<Fault> + ?Sized> Run<'_, '_, '
         at: &At<'_>,
         step: &Operation<'_>,
     ) -> Result<(), Stop> {
-        let Some(name) = string_or_name(step.arg(0), &self.lim.content) else {
+        let Some(name) = string_or_name(step.arg(0)) else {
             return Ok(());
         };
         let written = self.entry(frame, b"Shading", &name);
@@ -1360,7 +1364,7 @@ impl<'o, O: Resolve<'o> + Streams + Copy, S: Sink<Fault> + ?Sized> Run<'_, '_, '
         step: &Operation<'_>,
         op: Operator,
     ) -> Result<(), Stop> {
-        let tag = |i: usize| string_or_name(step.arg(i), &self.lim.content).unwrap_or_default();
+        let tag = |i: usize| string_or_name(step.arg(i)).unwrap_or_default();
         let mark = match op {
             Operator::BeginMarkedProps => {
                 let parsed = step.arg(0).and_then(|list| self.props(frame, list));
@@ -1427,7 +1431,7 @@ impl<'o, O: Resolve<'o> + Streams + Copy, S: Sink<Fault> + ?Sized> Run<'_, '_, '
         step: &Operation<'_>,
         op: Operator,
     ) -> Result<(), Stop> {
-        let tag = |i: usize| string_or_name(step.arg(i), &self.lim.content).unwrap_or_default();
+        let tag = |i: usize| string_or_name(step.arg(i)).unwrap_or_default();
         let mark = match op {
             Operator::MarkedPointProps => {
                 let parsed = step.arg(0).and_then(|list| self.props(frame, list));
@@ -1460,7 +1464,7 @@ impl<'o, O: Resolve<'o> + Streams + Copy, S: Sink<Fault> + ?Sized> Run<'_, '_, '
         operand: Operand<'_>,
     ) -> Option<(MarkProps, Option<&'o Object>)> {
         let Some(name) = operand.name() else {
-            let obj = operand.object(&self.lim.content)?;
+            let obj = operand.object()?;
             let Value::Dict(dict) = obj.into_value() else {
                 return None;
             };
@@ -1533,7 +1537,7 @@ fn end_text(local: &mut Local) {
 
 /// Decodes a `/Name`, string, or boolean operand
 /// (`CPDF_StreamContentParser::GetString`).
-fn string_or_name(operand: Option<Operand<'_>>, lim: &ContentLimits) -> Option<Vec<u8>> {
+fn string_or_name(operand: Option<Operand<'_>>) -> Option<Vec<u8>> {
     let op = operand?;
     if let Some(name) = op.name() {
         return Some(name.into_owned());
@@ -1541,13 +1545,13 @@ fn string_or_name(operand: Option<Operand<'_>>, lim: &ContentLimits) -> Option<V
     if matches!(op.bytes(), b"true" | b"false") {
         return Some(op.bytes().to_vec());
     }
-    string_only(Some(op), lim)
+    string_only(Some(op))
 }
 
 /// Decodes a literal or hex string operand: a `TJ` array's element, which
 /// PDFium shows only where it's a string (`Handle_ShowText_Positioning`).
-fn string_only(operand: Option<Operand<'_>>, lim: &ContentLimits) -> Option<Vec<u8>> {
+fn string_only(operand: Option<Operand<'_>>) -> Option<Vec<u8>> {
     let op = operand.filter(Operand::is_string)?;
-    let obj = op.object(lim)?;
+    let obj = op.object()?;
     obj.as_bytes().map(<[u8]>::to_vec)
 }

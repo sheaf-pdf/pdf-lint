@@ -1,6 +1,8 @@
 //! Resource caps enforced before allocating framebuffers, offscreen group/mask
 //! layers, tiling pattern cells, or shading meshes.
 
+use pdf_objects::limits::Bounds;
+
 /// Which [`Limits`] cap refused a rendering operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]
@@ -72,10 +74,11 @@ pub struct Limits {
     pub gfx: pdf_gfx::Limits,
     /// Image decoder limits (`pdf-images`).
     pub images: pdf_images::Limits,
-    /// Color space & §7.10 function evaluation limits (`pdf-color`).
-    pub color: pdf_color::Limits,
-    /// Page-tree & optional-content limits (`pdf-semantics`).
-    pub semantics: pdf_semantics::Limits,
+    /// The bounds each color space, §7.10 function and optional-content
+    /// read (`pdf-color`, `pdf-semantics`) is given a fresh budget of, and an
+    /// ICC profile or a shading's sample data is decoded within (their
+    /// `stream_bytes`); [`Bounds::DEFAULT`] by default.
+    pub bounds: Bounds,
     /// Annotation inspection & appearance limits (`pdf-annots`).
     pub annots: pdf_annots::Limits,
     /// Interactive form tree & widget appearance limits (`pdf-forms`).
@@ -105,8 +108,7 @@ impl Limits {
         max_annots: 4_096,
         gfx: pdf_gfx::Limits::DEFAULT,
         images: pdf_images::Limits::DEFAULT,
-        color: pdf_color::Limits::DEFAULT,
-        semantics: pdf_semantics::Limits::DEFAULT,
+        bounds: Bounds::DEFAULT,
         annots: pdf_annots::Limits::DEFAULT,
         forms: pdf_forms::Limits::DEFAULT,
     };

@@ -7,12 +7,13 @@ use std::borrow::Cow;
 use std::fmt;
 use std::ops::Range;
 
+use pdf_objects::limits::{Bounds, Budget, BudgetExhausted};
 use pdf_tokenizer::is_white_space;
 
 use crate::error::Error;
 use crate::inline::{Found, ImageStream, InlineImage, ResCx};
-use crate::limits::Limits;
-use crate::operand::{Operand, name, object};
+use crate::limits::{Caps, CodedEnds, ReadAs, Scanned};
+use crate::operand::{Operand, name, object_under};
 use crate::page::{Concat, SpanAcross};
 use crate::phases::phase;
 use crate::scan::{Event, Raw, TOP, Visit, next_raw, walk};
@@ -23,8 +24,8 @@ use crate::unprinted::Len;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]
 pub enum SpliceError {
-    /// The content can't be read under the caps given: its error, at an
-    /// offset into the joined bytes.
+    /// The content can't be read: its error, at an offset into the joined
+    /// bytes.
     #[error(transparent)]
     Read(#[from] Error),
     /// A range that isn't in the content: an end past its stream's end or
@@ -55,17 +56,15 @@ pub enum SpliceError {
     /// caps that sized it and tries again.
     #[error("the inline image at {0} is sized by a color space counted past a cap")]
     Capped(SpanAcross),
-    /// [`splice_each`]'s checks would read more than
-    /// [`Limits::splice_reads`] bytes.
-    #[error("checking what to take out would read more than {cap} bytes")]
-    Reads {
-        /// The cap: the most the checks may read.
-        cap: u64,
-    },
+    /// [`splice_each`]'s checks would read more than what's left of the
+    /// budget's work lets them, a unit each
+    /// [`WORK_BYTES`](pdf_objects::limits::WORK_BYTES) bytes.
+    #[error(transparent)]
+    Budget(#[from] BudgetExhausted),
 }
 
 /// `content`'s streams with the ranges `drop` taken out, its tokens read
-/// with `res` under `limits`, every other byte as it was: content isn't
+/// with `res`, spending `budget`, every other byte as it was: content isn't
 /// read into operations and written again. A stream nothing is taken from
 /// is borrowed as it is. Where the bytes kept either side of a range taken
 /// out would join, neither of them white-space by ISO 32000-2's rules
@@ -121,20 +120,21 @@ pub enum SpliceError {
 ///
 /// The tokens are read as [`tokens`](fn@crate::tokens) reads them, by
 /// PDFium's rules, so a range is judged by where those end each token, an
-/// inline image's among them, by the reading `limits` names: its DCT and
+/// inline image's among them, by the reading `ends` names: its DCT and
 /// CCITTFax data's end by the stand-in, or decoded
-/// ([`Limits::coded_ends`]). A splice judged by one reading holds for that
+/// ([`CodedEnds`]). A splice judged by one reading holds for that
 /// one: a caller that wants what PDFium draws asks for the decoders'
 /// (`CodedEnds::Decoded`, with the `image-ends` feature). An image's size
 /// is counted from its color space, which, counted past a cap, a name
 /// [`ResCx::capped`](crate::ResCx::capped) names, or an array in its
-/// dictionary past [`Limits::space_values`] or a cap of [`Limits::color`],
-/// counts as one that doesn't load, with no error to a reader, where
+/// dictionary past [`SPACE_VALUES`](crate::SPACE_VALUES), pdf-color's depth
+/// or the work left, counts as one that doesn't load, with no error to a
+/// reader, where
 /// PDFium's count may be another: content that holds such an image is
 /// refused ([`SpliceError::Capped`]), as where it ends can't be sure; a
 /// space capped that no image is drawn in refuses nothing. Content that
-/// can't be read under `limits` is refused with its error
-/// ([`SpliceError::Read`]).
+/// can't be read, `budget` spent among the reasons, is refused with its
+/// error ([`SpliceError::Read`]).
 ///
 /// What's kept must read as it did, as how a token is read may depend on
 /// what's after it: a `BI` with a keyword where its dictionary's key
@@ -145,28 +145,33 @@ pub enum SpliceError {
 /// to its first `EI`; Flate data whose header asks for a preset
 /// dictionary is ended by the bytes naming it; a decoder of DCT or
 /// CCITTFax data may read on past `EI`). So what a splice gives is read
-/// again under `limits`, and it's refused ([`SpliceError::Unsafe`], naming
+/// again, beside the content, and it's refused ([`SpliceError::Unsafe`], naming
 /// the first range at or after the first token kept that reads otherwise,
 /// or the last) unless every token kept reads as it did: its kind and
 /// bytes, and an inline image's data and what PDFium keeps of it in the
 /// same places in it. It costs two readings, however many ranges it's
-/// given: of `content`, and of what it gives. A caller that splices again
-/// and again bounds how often; [`splice_each`] bounds its own checks
-/// ([`Limits::splice_reads`]).
+/// given: of `content`, and of what it gives, read side by side, both
+/// spending `budget`. A caller that splices again
+/// and again bounds how often; [`splice_each`] charges its own checks to
+/// the budget's work.
 ///
 /// ```
-/// use pdf_content_streams::{Concat, Limits, Properties, ResCx, SpliceError, marked, splice};
+/// use pdf_content_streams::pdf_objects::limits::Budget;
+/// use pdf_content_streams::{
+///     CodedEnds, Concat, Properties, ResCx, SpliceError, marked, splice,
+/// };
 ///
-/// let (res, limits, props) = (ResCx::none(), Limits::DEFAULT, Properties::default());
+/// let (res, ends, props) = (ResCx::none(), CodedEnds::StandIn, Properties::default());
+/// let mut budget = Budget::default();
 /// let page = Concat::new(&[b"0 g /Artifact BMC q 1 0 0 rg 0 0 9 9 re f Q EMC 9 9 m 20 20 l S"]);
-/// let found = marked(&page, &props, &res, &limits).unwrap();
-/// let kept = splice(&page, &res, &limits, &[found[0].span]).unwrap();
+/// let found = marked(&page, &props, &res, ends, &mut budget).unwrap();
+/// let kept = splice(&page, &res, ends, &mut budget, &[found[0].span]).unwrap();
 /// assert_eq!(&*kept[0], b"0 g  9 9 m 20 20 l S");
 ///
 /// // A color set outside a `q`...`Q` of its own would color what's after it.
 /// let page = Concat::new(&[b"/Artifact BMC 1 0 0 rg EMC 0 0 9 9 re f"]);
-/// let found = marked(&page, &props, &res, &limits).unwrap();
-/// let refused = splice(&page, &res, &limits, &[found[0].span]);
+/// let found = marked(&page, &props, &res, ends, &mut budget).unwrap();
+/// let refused = splice(&page, &res, ends, &mut budget, &[found[0].span]);
 /// assert!(matches!(refused, Err(SpliceError::Unsafe(_))));
 /// ```
 ///
@@ -177,11 +182,23 @@ pub enum SpliceError {
 /// [`SpliceError::Overlap`] and [`SpliceError::OutOfRange`] for ranges that
 /// overlap or aren't in the content; [`SpliceError::Capped`] for content that
 /// holds an image a cap sized; and [`SpliceError::Read`] for content that can't
-/// be read under `limits`.
+/// be read.
 pub fn splice<'a>(
     content: &'a Concat,
     res: &ResCx,
-    limits: &Limits,
+    ends: CodedEnds,
+    budget: &mut Budget,
+    drop: &[SpanAcross],
+) -> Result<Vec<Cow<'a, [u8]>>, SpliceError> {
+    splice_as(content, res, ReadAs::new(ends), budget, drop)
+}
+
+/// [`splice`], its content read as `how` says.
+pub(crate) fn splice_as<'a>(
+    content: &'a Concat,
+    res: &ResCx,
+    how: ReadAs,
+    budget: &mut Budget,
     drop: &[SpanAcross],
 ) -> Result<Vec<Cow<'a, [u8]>>, SpliceError> {
     phase!(
@@ -190,7 +207,7 @@ pub fn splice<'a>(
         len = content.bytes().len(),
         ranges = drop.len(),
     );
-    Ok(checked(content, res, limits, drop)?.1)
+    Ok(checked(content, res, how, budget, drop)?.1)
 }
 
 /// What [`splice_each`] takes out of a page's content: of that content, as
@@ -226,7 +243,7 @@ impl Spliced {
     /// read otherwise: an ASCII85 image's data ended by a `~` in one list
     /// and a comment in another may run on, both written again, over what
     /// was drawn after them. So with rewrites, what this gives is read
-    /// again, its tokens read with `res` under `limits`, as [`splice`]
+    /// again, its tokens read with `res` and `ends`, spending `budget`, as [`splice`]
     /// reads what it gives, and it's refused unless every token kept reads
     /// as it did, a list written again as it's now written: refused
     /// ([`SpliceError::Unsafe`] for a range taken out,
@@ -234,8 +251,8 @@ impl Spliced {
     /// first token kept that reads otherwise, or the last. Two rewrites of
     /// one list are refused ([`SpliceError::Overlap`]): its keys are taken
     /// out in one [`without_keys`]. A caller refused may make what's taken
-    /// out alone, or each rewrite alone. Content that can't be read under
-    /// `limits` is refused with its error ([`SpliceError::Read`]), and, with
+    /// out alone, or each rewrite alone. Content that can't be read is
+    /// refused with its error ([`SpliceError::Read`]), and, with
     /// rewrites, content that holds an image sized by a count past a cap
     /// ([`SpliceError::Capped`]). With rewrites, it costs two readings: of
     /// `content`, and of what it gives.
@@ -251,7 +268,20 @@ impl Spliced {
         &self,
         content: &'a Concat,
         res: &ResCx,
-        limits: &Limits,
+        ends: CodedEnds,
+        budget: &mut Budget,
+        rewrites: &[Rewrite],
+    ) -> Result<Option<Vec<Cow<'a, [u8]>>>, SpliceError> {
+        self.streams_as(content, res, ReadAs::new(ends), budget, rewrites)
+    }
+
+    /// [`Spliced::streams`], its content read as `how` says.
+    pub(crate) fn streams_as<'a>(
+        &self,
+        content: &'a Concat,
+        res: &ResCx,
+        how: ReadAs,
+        budget: &mut Budget,
         rewrites: &[Rewrite],
     ) -> Result<Option<Vec<Cow<'a, [u8]>>>, SpliceError> {
         phase!(
@@ -280,16 +310,16 @@ impl Spliced {
         if lists.is_empty() {
             return Ok((!self.cuts.is_empty()).then(|| written(content, &self.cuts, &[])));
         }
-        make(content, res, limits, &self.cuts, &lists).map(Some)
+        make(content, res, how, budget, &self.cuts, &lists).map(Some)
     }
 }
 
 /// `content`'s streams with as many of `groups` taken out as can be, its
-/// tokens read with `res` under `limits`: each group the ranges that take
+/// tokens read with `res` and `ends`, spending `budget`: each group the ranges that take
 /// one thing out, all of them where [`splice`] takes them together; else
 /// those it takes alone, together, or none where it refuses those
 /// together. A group it refuses stays as it is ([`Spliced::taken`]).
-/// Content that can't be read under `limits` is refused with its error
+/// Content that can't be read is refused with its error
 /// ([`SpliceError::Read`]), and content that holds an image sized by a
 /// count past a cap likewise ([`SpliceError::Capped`]), where a check reads
 /// as far as it, as every check reads the content alike, never taken for
@@ -297,19 +327,21 @@ impl Spliced {
 ///
 /// It costs a check of all of them together, and where that's refused,
 /// one for each group and one for those taken, each two readings
-/// ([`splice`]): of the content, and of what it keeps. Each is counted, by
-/// those readings' bytes, before it's made, and past
-/// [`Limits::splice_reads`] in all it's refused ([`SpliceError::Reads`]),
-/// never a group left in unchecked.
+/// ([`splice`]): of the content, and of what it keeps. Each is charged to
+/// `budget`'s work by those readings' bytes, a unit each
+/// [`WORK_BYTES`](pdf_objects::limits::WORK_BYTES), before it's made, and
+/// past what's left it's refused ([`SpliceError::Budget`]), never a group
+/// left in unchecked.
 ///
 /// # Errors
 ///
-/// [`SpliceError::Read`], [`SpliceError::Capped`] and [`SpliceError::Reads`],
+/// [`SpliceError::Read`], [`SpliceError::Capped`] and [`SpliceError::Budget`],
 /// each the call's: a group refused otherwise stays, and is no error.
 pub fn splice_each(
     content: &Concat,
     res: &ResCx,
-    limits: &Limits,
+    ends: CodedEnds,
+    budget: &mut Budget,
     groups: &[Vec<SpanAcross>],
 ) -> Result<Spliced, SpliceError> {
     phase!(
@@ -318,15 +350,17 @@ pub fn splice_each(
         len = content.bytes().len(),
         groups = groups.len(),
     );
-    each(content, res, limits, groups, &mut 0)
+    each(content, res, ReadAs::new(ends), budget, groups, &mut 0)
 }
 
-/// [`splice_each`], what its checks read added to `spent`, which the tests
-/// and the fuzz body hold its budget to.
+/// [`splice_each`], its content read as `how` says, what its checks read
+/// added to `spent`, in bytes, which the tests and the fuzz body hold its
+/// budget to.
 pub(crate) fn each(
     content: &Concat,
     res: &ResCx,
-    limits: &Limits,
+    how: ReadAs,
+    budget: &mut Budget,
     groups: &[Vec<SpanAcross>],
     spent: &mut u64,
 ) -> Result<Spliced, SpliceError> {
@@ -335,6 +369,7 @@ pub(crate) fn each(
     // take out. What a check reads is counted before it's made, and the
     // content's error where it can't be read, an image a cap sized and the
     // budget passed are the call's, never a group's.
+    let mut scanned = Scanned::new(how.caps.scan_unit);
     let mut check = |drop: &[SpanAcross]| -> Result<Option<Vec<Cut>>, SpliceError> {
         phase!(TRACE, "check", ranges = drop.len());
         let cuts = match cuts(content, drop) {
@@ -343,13 +378,10 @@ pub(crate) fn each(
             Err(e) => return Err(e),
         };
         let kept = written(content, &cuts, &[]);
-        *spent = spent.saturating_add(reads(content, &cuts, &kept));
-        if *spent > limits.splice_reads {
-            return Err(SpliceError::Reads {
-                cap: limits.splice_reads,
-            });
-        }
-        match safe(content, res, limits, &cuts, &[], &kept) {
+        let read = reads(content, &cuts, &kept);
+        scanned.charge(budget, read)?;
+        *spent = spent.saturating_add(read);
+        match safe(content, res, how, budget, &cuts, &[], &kept) {
             Ok(()) => Ok(Some(cuts)),
             Err(
                 SpliceError::Unsafe(_)
@@ -357,9 +389,9 @@ pub(crate) fn each(
                 | SpliceError::Overlap(_)
                 | SpliceError::List(_),
             ) => Ok(None),
-            Err(
-                e @ (SpliceError::Read(_) | SpliceError::Capped(_) | SpliceError::Reads { .. }),
-            ) => Err(e),
+            Err(e @ (SpliceError::Read(_) | SpliceError::Capped(_) | SpliceError::Budget(_))) => {
+                Err(e)
+            }
         }
     };
     let of = content.bytes().len();
@@ -427,14 +459,15 @@ impl fmt::Debug for Rewrite {
 /// it holds hold among them. None when it has none of them.
 ///
 /// The `BDC`'s operands are the content's tokens, read from its start as
-/// [`tokens`](fn@crate::tokens) reads them, with `res` under `limits`, from
+/// [`tokens`](fn@crate::tokens) reads them, with `res` and `ends`,
+/// spending `budget`, from
 /// the first at `span`'s start to the `BDC`, its list the last of them, so
 /// the list is a token of the page's, never bytes inside an image's data
 /// or a string; the list's entries are read as PDFium reads a dictionary,
 /// so arrays nest in it, and its keys decoded as [`name`] decodes them.
 /// Refused ([`SpliceError::List`]) when the range doesn't
 /// open with a `BDC` whose list is written in the content, in one stream,
-/// and reads as a dictionary ([`object`]); when what's left
+/// and reads as a dictionary ([`object`](crate::object)); when what's left
 /// of it isn't one operand that reads as the list without those entries
 /// (every entry of a key written twice goes); or when the content with it
 /// written again doesn't read as it did but for the list, read as one
@@ -452,16 +485,20 @@ impl fmt::Debug for Rewrite {
 /// what's taken out or with nothing.
 ///
 /// ```
-/// use pdf_content_streams::{Concat, Limits, Properties, ResCx, Spliced, marked, without_keys};
+/// use pdf_content_streams::pdf_objects::limits::Budget;
+/// use pdf_content_streams::{
+///     CodedEnds, Concat, Properties, ResCx, Spliced, marked, without_keys,
+/// };
 ///
-/// let (res, limits, props) = (ResCx::none(), Limits::DEFAULT, Properties::default());
+/// let (res, ends, props) = (ResCx::none(), CodedEnds::StandIn, Properties::default());
+/// let mut budget = Budget::default();
 /// let page = Concat::new(&[b"/Artifact <</Subtype /Watermark /Tool_Gen 1>> BDC q 0 g Q EMC"]);
-/// let span = marked(&page, &props, &res, &limits).unwrap()[0].span;
+/// let span = marked(&page, &props, &res, ends, &mut budget).unwrap()[0].span;
 /// let keys: [&[u8]; 1] = [b"Tool_Gen"];
-/// let rewrite = without_keys(&page, &res, &limits, span, &keys).unwrap().unwrap();
+/// let rewrite = without_keys(&page, &res, ends, &mut budget, span, &keys).unwrap().unwrap();
 /// // Made with nothing taken out.
 /// let nothing = Spliced::default();
-/// let made = nothing.streams(&page, &res, &limits, &[rewrite]).unwrap().unwrap();
+/// let made = nothing.streams(&page, &res, ends, &mut budget, &[rewrite]).unwrap().unwrap();
 /// assert_eq!(&*made[0], b"/Artifact <</Subtype /Watermark>> BDC q 0 g Q EMC");
 /// ```
 ///
@@ -475,7 +512,20 @@ impl fmt::Debug for Rewrite {
 pub fn without_keys(
     content: &Concat,
     res: &ResCx,
-    limits: &Limits,
+    ends: CodedEnds,
+    budget: &mut Budget,
+    span: SpanAcross,
+    keys: &[&[u8]],
+) -> Result<Option<Rewrite>, SpliceError> {
+    without_keys_as(content, res, ReadAs::new(ends), budget, span, keys)
+}
+
+/// [`without_keys`], its content read as `how` says.
+pub(crate) fn without_keys_as(
+    content: &Concat,
+    res: &ResCx,
+    how: ReadAs,
+    budget: &mut Budget,
     span: SpanAcross,
     keys: &[&[u8]],
 ) -> Result<Option<Rewrite>, SpliceError> {
@@ -490,26 +540,19 @@ pub fn without_keys(
     let s = content.bytes();
     // Its operands, the list last, to its `BDC`: the content's tokens from
     // its start, the first at the range's start or after it, inside it.
-    let mut list = None;
     reading(s.len());
-    let mut read = content.tokens(res, limits);
-    loop {
-        match read.next().transpose()? {
-            Some((r, _)) if r.end <= range.start => {}
-            Some((r, _)) if r.start < range.start || r.end > range.end => return Err(refused()),
-            Some((r, Tok::Operand(_))) => list = Some(r),
-            Some((_, Tok::Op(b"BDC"))) => break,
-            _ => return Err(refused()),
-        }
-    }
-    let list = list
+    let mut read = content.tokens_as(res, how, budget.take());
+    let list = operands_to_bdc(&mut read, range.clone());
+    *budget = read.into_budget();
+    let list = list?.ok_or_else(refused)?;
+    let list = Some(list)
         .filter(|r| s[r.clone()].starts_with(b"<<"))
         .ok_or_else(refused)?;
     let at = content.span(list.clone());
     if at.start.stream != at.end.stream {
         return Err(refused());
     }
-    let with = without_entries(&s[list.clone()], keys, limits).ok_or_else(refused)?;
+    let with = without_entries(&s[list.clone()], keys, how.caps).ok_or_else(refused)?;
     if with == s[list.clone()] {
         return Ok(None);
     }
@@ -521,20 +564,37 @@ pub fn without_keys(
     };
     // The content with it written again, read again beside the content:
     // each token as it was, the list as it's written.
-    make(content, res, limits, &[], &[&rewrite])?;
+    make(content, res, how, budget, &[], &[&rewrite])?;
     Ok(Some(rewrite))
+}
+
+/// The last operand before the `BDC` that's the first operator inside
+/// `range`, read by `read` from the content's start: none where a token
+/// crosses the range's start or end, or what's first inside it isn't
+/// operands and a `BDC`.
+fn operands_to_bdc(read: &mut Tokens, range: Range<usize>) -> Result<Option<Range<usize>>, Error> {
+    let mut list = None;
+    loop {
+        match read.next().transpose()? {
+            Some((r, _)) if r.end <= range.start => {}
+            Some((r, _)) if r.start < range.start || r.end > range.end => return Ok(None),
+            Some((r, Tok::Operand(_))) => list = Some(r),
+            Some((_, Tok::Op(b"BDC"))) => return Ok(list),
+            _ => return Ok(None),
+        }
+    }
 }
 
 /// A dictionary operand as written, but for its entries whose keys are
 /// among `keys`: each goes with the spaces and tabs before it on its line.
 /// Its entries are found as PDFium reads it ([`walk`]), each key at its
 /// first level and where its value ends. None when it doesn't read as a
-/// dictionary under `limits`, or what's left isn't one operand that reads
+/// dictionary under `caps`, or what's left isn't one operand that reads
 /// as it without those entries.
-fn without_entries(dict: &[u8], keys: &[&[u8]], limits: &Limits) -> Option<Vec<u8>> {
-    let mut left = object(dict, limits)?.as_dict()?.clone();
+fn without_entries(dict: &[u8], keys: &[&[u8]], caps: Caps) -> Option<Vec<u8>> {
+    let mut left = object_under(dict, caps)?.as_dict()?.clone();
     let mut entries = Entries::default();
-    walk(dict, 0, TOP, limits.depth, false, &mut entries)?.ok()?;
+    walk(dict, 0, TOP, caps.depth, false, &mut entries)?.ok()?;
     let mut cut = Vec::new();
     // Past the `<<`.
     let mut at = 2;
@@ -557,10 +617,10 @@ fn without_entries(dict: &[u8], keys: &[&[u8]], limits: &Limits) -> Option<Vec<u
         left.remove(key);
     }
     let whole = matches!(
-        next_raw(&out, 0, limits.depth),
+        next_raw(&out, 0, caps.depth),
         Some(Ok((r, Raw::Operand { .. }))) if r == (0..out.len())
     );
-    let read = object(&out, limits)?;
+    let read = object_under(&out, caps)?;
     (whole && read.as_dict() == Some(&left)).then_some(out)
 }
 
@@ -614,16 +674,18 @@ struct Cut {
 }
 
 /// The cuts that take `drop` out of `content`, its tokens read with `res`
-/// under `limits`, in order, once they're found safe to take out together;
-/// and the streams they give, read again as the tokens they keep.
+/// as `how` says, spending `budget`, in order, once they're found safe to
+/// take out together; and the streams they give, read again as the tokens
+/// they keep.
 fn checked<'a>(
     content: &'a Concat,
     res: &ResCx,
-    limits: &Limits,
+    how: ReadAs,
+    budget: &mut Budget,
     drop: &[SpanAcross],
 ) -> Result<(Vec<Cut>, Streams<'a>), SpliceError> {
     let cuts = cuts(content, drop)?;
-    let kept = make(content, res, limits, &cuts, &[])?;
+    let kept = make(content, res, how, budget, &cuts, &[])?;
     Ok((cuts, kept))
 }
 
@@ -649,41 +711,59 @@ fn cuts(content: &Concat, drop: &[SpanAcross]) -> Result<Vec<Cut>, SpliceError> 
 }
 
 /// `content`'s streams with `cuts` taken out and `lists` written again,
-/// apart and in order, its tokens read with `res` under `limits`, once
-/// they're found safe to make together ([`safe`]).
+/// apart and in order, its tokens read with `res` as `how` says, spending
+/// `budget`, once they're found safe to make together ([`safe`]).
 fn make<'a>(
     content: &'a Concat,
     res: &ResCx,
-    limits: &Limits,
+    how: ReadAs,
+    budget: &mut Budget,
     cuts: &[Cut],
     lists: &[&Rewrite],
 ) -> Result<Streams<'a>, SpliceError> {
     let kept = written(content, cuts, lists);
-    safe(content, res, limits, cuts, lists, &kept)?;
+    safe(content, res, how, budget, cuts, lists, &kept)?;
     Ok(kept)
 }
 
 /// Whether `kept`, `content`'s streams with `cuts` taken out and `lists`
-/// written again, its tokens read with `res` under `limits`, may be made:
-/// each cut by [`splice`]'s rules, and what they give read again as the
-/// tokens they keep, each list as it's now written. Two readings, or, with
+/// written again, its tokens read with `res` as `how` says, spending
+/// `budget`, may be made: each cut by [`splice`]'s rules, and what they
+/// give read again as the tokens they keep, each list as it's now written.
+/// Two readings, side by side, both spending `budget` (the one reading
+/// what they give spends it as it reads a token, [`Again`]), or, with
 /// neither, one, as [`reads`] counts them.
 fn safe(
     content: &Concat,
     res: &ResCx,
-    limits: &Limits,
+    how: ReadAs,
+    budget: &mut Budget,
     cuts: &[Cut],
     lists: &[&Rewrite],
     kept: &[Cow<[u8]>],
 ) -> Result<(), SpliceError> {
     if cuts.is_empty() && lists.is_empty() {
-        return check(content, res, limits, cuts, lists, None);
+        reading(content.bytes().len());
+        let mut tokens = content.tokens_as(res, how, budget.take());
+        let checked = check(content, cuts, lists, &mut tokens, &mut None);
+        *budget = tokens.into_budget();
+        return checked;
     }
     let streams: Vec<&[u8]> = kept.iter().map(|s| &**s).collect();
     let again = Concat::new(&streams);
     reading(again.bytes().len());
-    let again = Some(Again(again.tokens(res, limits)));
-    check(content, res, limits, cuts, lists, again)
+    // It's given nothing to spend: it's lent the budget the content's
+    // reading holds for each token it reads.
+    let nothing = Bounds::DEFAULT
+        .with_stream_bytes(0)
+        .with_memory(0)
+        .with_work(0);
+    let mut again = Some(Again(again.tokens_as(res, how, nothing.budget())));
+    reading(content.bytes().len());
+    let mut tokens = content.tokens_as(res, how, budget.take());
+    let checked = check(content, cuts, lists, &mut tokens, &mut again);
+    *budget = tokens.into_budget();
+    checked
 }
 
 /// What checking `cuts`, which give `kept`, reads of `content`, in bytes:
@@ -720,15 +800,33 @@ thread_local! {
 
 /// What a splice or a list written again gives, its tokens read again as
 /// the content it's made from was, to be held to what it keeps of them.
+/// It holds no budget of its own: it's lent the one the content's reading
+/// holds for each token it reads, so the two spend one budget, a charge
+/// at a time.
 struct Again<'s, 'r>(Tokens<'s, 'r>);
 
-impl Again<'_, '_> {
-    /// Whether the next token read again is `tok`, at `at` in `s`, read as
-    /// it was there: its kind and bytes, and an inline image's data and
-    /// what PDFium keeps of it in the same places in it, its data's end
-    /// found as `found` says.
-    fn next_is(&mut self, s: &[u8], at: Range<usize>, tok: &Tok, found: Found) -> bool {
-        let Some(Ok((again, read))) = self.0.next() else {
+impl<'s> Again<'s, '_> {
+    /// The next token read again, `budget` lent to the reading for it.
+    fn next(&mut self, budget: &mut Budget) -> Option<Result<(Range<usize>, Tok<'s>), Error>> {
+        std::mem::swap(self.0.budget_mut(), budget);
+        let next = self.0.next();
+        std::mem::swap(self.0.budget_mut(), budget);
+        next
+    }
+
+    /// Whether the next token read again, spending `budget`, is `tok`, at
+    /// `at` in `s`, read as it was there: its kind and bytes, and an inline
+    /// image's data and what PDFium keeps of it in the same places in it,
+    /// its data's end found as `found` says.
+    fn next_is(
+        &mut self,
+        s: &[u8],
+        at: Range<usize>,
+        tok: &Tok,
+        found: Found,
+        budget: &mut Budget,
+    ) -> bool {
+        let Some(Ok((again, read))) = self.next(budget) else {
             return false;
         };
         let content = self.0.content();
@@ -743,9 +841,10 @@ impl Again<'_, '_> {
         }
     }
 
-    /// Whether it's read to its end: no token is left, and no error.
-    fn done(&mut self) -> bool {
-        self.0.next().is_none()
+    /// Whether it's read to its end, spending `budget`: no token is left,
+    /// and no error.
+    fn done(&mut self, budget: &mut Budget) -> bool {
+        self.next(budget).is_none()
     }
 }
 
@@ -995,11 +1094,10 @@ fn ends_path(op: &[u8]) -> bool {
 /// written.
 fn check(
     content: &Concat,
-    res: &ResCx,
-    limits: &Limits,
     cuts: &[Cut],
     lists: &[&Rewrite],
-    mut again: Option<Again>,
+    tokens: &mut Tokens,
+    again: &mut Option<Again>,
 ) -> Result<(), SpliceError> {
     let s = content.bytes();
     let mut in_text = false;
@@ -1027,8 +1125,6 @@ fn check(
     let mut operand = false;
     let mut operands: [Option<&[u8]>; 2] = [None, None];
     let unsafe_cut = |i: usize| SpliceError::Unsafe(cuts[i].span);
-    reading(s.len());
-    let mut tokens = content.tokens(res, limits);
     loop {
         let token = tokens.next().transpose()?;
         let start = token.as_ref().map_or(s.len(), |(r, _)| r.start);
@@ -1074,7 +1170,10 @@ fn check(
             if pending != 0 {
                 return Err(unsafe_cut(opener));
             }
-            if again.as_mut().is_some_and(|again| !again.done()) {
+            if again
+                .as_mut()
+                .is_some_and(|again| !again.done(tokens.budget_mut()))
+            {
                 let last = content.span(s.len()..s.len());
                 return Err(blame(cuts, lists, s.len()).unwrap_or(SpliceError::Unsafe(last)));
             }
@@ -1099,12 +1198,14 @@ fn check(
             while lists.get(list).is_some_and(|l| l.range.start < r.start) {
                 list += 1;
             }
+            let found = tokens.found();
+            let budget = tokens.budget_mut();
             let same = match lists.get(list).filter(|l| l.range == r) {
                 Some(l) => {
                     let now = Tok::Operand(&l.with);
-                    again.next_is(&l.with, 0..l.with.len(), &now, Found::Walk)
+                    again.next_is(&l.with, 0..l.with.len(), &now, Found::Walk, budget)
                 }
-                None => again.next_is(s, r.clone(), &tok, tokens.found()),
+                None => again.next_is(s, r.clone(), &tok, found, budget),
             };
             if !same {
                 let token = SpliceError::Unsafe(content.span(r.clone()));

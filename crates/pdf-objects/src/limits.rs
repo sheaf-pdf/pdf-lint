@@ -163,6 +163,35 @@ impl Budget {
         }
     }
 
+    /// Moves the budget out, for something that runs past the call that hands it over, such as an
+    /// iterator, to own and give back, and leaves one with nothing to spend in its place: what's
+    /// charged to it meanwhile is refused, so nothing is spent twice. Giving it back is assigning
+    /// it again.
+    ///
+    /// ```
+    /// use pdf_objects::limits::{Bounds, Budget};
+    ///
+    /// let mut budget = Bounds::DEFAULT.with_work(10).budget();
+    /// let mut lent = budget.take();
+    /// assert!(budget.charge_work(1).is_err());
+    /// lent.charge_work(4).unwrap();
+    /// budget = lent;
+    /// assert_eq!(budget.work_remaining(), 6);
+    /// ```
+    #[must_use = "the budget taken is what's left to spend: give it back"]
+    pub fn take(&mut self) -> Budget {
+        std::mem::replace(
+            self,
+            Budget {
+                stream_bytes: 0,
+                bytes_limit: 0,
+                bytes_used: 0,
+                work_limit: 0,
+                work_used: 0,
+            },
+        )
+    }
+
     /// How many bytes one stream or decoded item may come to ([`Bounds::stream_bytes`]).
     #[must_use]
     #[inline]
@@ -440,5 +469,30 @@ mod tests {
         let unlimited = Budget::unlimited();
         assert_eq!(unlimited.bytes_remaining(), usize::MAX);
         assert_eq!(unlimited.work_remaining(), u64::MAX);
+    }
+
+    /// A budget taken is the whole of it, what's spent included, and what's
+    /// left in its place refuses every charge until it's given back.
+    #[test]
+    fn a_budget_taken_leaves_nothing_to_spend_until_its_given_back() {
+        let mut budget = Bounds::DEFAULT
+            .with_stream_bytes(8)
+            .with_memory(100)
+            .with_work(10)
+            .budget();
+        budget.charge_bytes(30).unwrap();
+        budget.charge_work(3).unwrap();
+        let whole = budget.clone();
+        let mut lent = budget.take();
+        assert_eq!(lent, whole);
+        assert_eq!(budget.stream_limit(), 0);
+        assert!(budget.charge_bytes(1).is_err());
+        assert!(budget.charge_work(1).is_err());
+        assert_eq!((budget.bytes_used(), budget.work_used()), (0, 0));
+        lent.charge_work(2).unwrap();
+        budget = lent;
+        assert_eq!(budget.work_remaining(), 5);
+        assert_eq!(budget.bytes_remaining(), 70);
+        assert_eq!(budget.stream_limit(), 8);
     }
 }

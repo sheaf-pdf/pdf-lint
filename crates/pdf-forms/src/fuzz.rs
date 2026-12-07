@@ -707,8 +707,8 @@ impl<'a> Cut<'a> {
             Some(at) => (&text[..at], Some(&text[at + 1..])),
             None => (text, None),
         };
-        let mut da =
-            DefaultAppearance::parse(da, &pdf_content_streams::Limits::DEFAULT).unwrap_or_default();
+        let mut da = DefaultAppearance::parse(da, &mut pdf_objects::limits::Budget::default())
+            .unwrap_or_default();
         if colors & 0x10 != 0 {
             da.font_size = Some(number(14));
         }
@@ -917,9 +917,8 @@ fn holds<F: pdf_gfx::LayoutFont + ?Sized>(
 /// code for `*` alone.
 #[cfg(feature = "text-layout")]
 fn content_holds(content: &[u8], star: Option<&[u8]>) {
-    use pdf_content_streams::{Limits as ContentLimits, ResCx, operations};
+    use pdf_content_streams::{ResCx, operations};
 
-    let limits = ContentLimits::DEFAULT;
     let (mut states, mut marked, mut texts, mut tagged) = (0usize, 0usize, 0usize, 0usize);
     let (mut at, mut size, mut word_space) = ((0.0f32, 0.0f32), 0.0f32, 0.0f32);
     // Operand `i` from the last, as `Operation::arg` takes them.
@@ -931,7 +930,11 @@ fn content_holds(content: &[u8], star: Option<&[u8]>) {
             .checked_sub(1)
             .unwrap_or_else(|| panic!("{what} closed before it's opened"));
     };
-    for operation in operations(content, &ResCx::none(), &limits) {
+    for operation in operations(
+        content,
+        &ResCx::none(),
+        pdf_objects::limits::Budget::default(),
+    ) {
         let operation = operation.expect("a made appearance's content reads");
         for operand in operation.operands() {
             let numbers: Vec<f32> = match operand.is_array() {
@@ -972,7 +975,7 @@ fn content_holds(content: &[u8], star: Option<&[u8]>) {
             b"Tj" | b"TJ" | b"'" | b"\"" => {
                 let shown = operation
                     .arg(0)
-                    .and_then(|s| s.object(&limits))
+                    .and_then(|s| s.object())
                     .and_then(|s| s.as_bytes().map(<[u8]>::to_vec))
                     .expect("a made appearance's text is shown by Tj alone");
                 let wide = (shown.len() as f64 + 1.0)
@@ -1786,11 +1789,14 @@ fn boxed(look: &crate::appearance::WidgetLook<'_>) -> bool {
 /// every number finite.
 #[cfg(feature = "text-layout")]
 fn button_content_holds(content: &[u8]) {
-    use pdf_content_streams::{Limits as ContentLimits, ResCx, operations};
+    use pdf_content_streams::{ResCx, operations};
 
-    let limits = ContentLimits::DEFAULT;
     let (mut states, mut texts) = (0isize, 0isize);
-    for operation in operations(content, &ResCx::none(), &limits) {
+    for operation in operations(
+        content,
+        &ResCx::none(),
+        pdf_objects::limits::Budget::default(),
+    ) {
         let operation = operation.expect("a made appearance's content reads");
         for operand in operation.operands() {
             if operand.is_number() {

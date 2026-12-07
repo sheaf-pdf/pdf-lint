@@ -2218,7 +2218,7 @@ fn said_of_glyph(data: &[u8], limits: &Limits) -> CharProc {
     let none = ResCx::none();
     let mut said = [0.0; 6];
     let mut uncolored = false;
-    for operation in operations(data, &none, &limits.content) {
+    for operation in operations(data, &none, limits.bounds.budget()) {
         let Ok(operation) = operation else {
             break;
         };

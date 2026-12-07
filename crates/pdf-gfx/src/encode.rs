@@ -26,6 +26,7 @@ use pdf_content_streams::{
 };
 use pdf_fonts::Fonts;
 use pdf_objects::fault::Sink;
+use pdf_objects::limits::Bounds;
 use pdf_objects::{Object, ObjectId, Resolve, Streams, serialize};
 
 use crate::error::{Error, Unwritable};
@@ -168,10 +169,8 @@ where
                 }
                 Kind::Op => {
                     let res = match uses.last_mut() {
-                        None => write_op(&mut page, None, &event, limits),
-                        Some(u) if u.first => {
-                            write_op(&mut forms[u.idx].1, Some(u.form), &event, limits)
-                        }
+                        None => write_op(&mut page, None, &event),
+                        Some(u) if u.first => write_op(&mut forms[u.idx].1, Some(u.form), &event),
                         Some(u) => check_repeat_op(
                             &mut forms[u.idx].1,
                             u.form,
@@ -330,7 +329,7 @@ fn finish_stream(
             if *verified_bytes > limits.interpreted {
                 return Err(Error::Limit(Cap::Interpreted));
             }
-            verify_encoded_inlines(&bytes, &out.inlines, res, &limits.content, form)?;
+            verify_encoded_inlines(&bytes, &out.inlines, res, &limits.bounds, form)?;
         }
     }
     Ok(bytes)
@@ -340,12 +339,12 @@ fn verify_encoded_inlines(
     bytes: &[u8],
     expected: &[InlineSnap],
     res: &ResCx,
-    content_limits: &pdf_content_streams::Limits,
+    bounds: &Bounds,
     form: Option<ObjectId>,
 ) -> Result<(), Error> {
     let fallback_at = expected.first().map_or(0, |s| s.orig_at);
     let mut idx = 0usize;
-    for step in operations(bytes, res, content_limits) {
+    for step in operations(bytes, res, bounds.budget()) {
         let Ok(step) = step else {
             let at = expected.get(idx).map_or(fallback_at, |s| s.orig_at);
             return Err(Error::Unwritable {
@@ -403,12 +402,7 @@ fn verify_encoded_inlines(
     Ok(())
 }
 
-fn write_op(
-    out: &mut StreamOut,
-    form: Option<ObjectId>,
-    event: &Event<'_>,
-    limits: &Limits,
-) -> Result<(), Error> {
+fn write_op(out: &mut StreamOut, form: Option<ObjectId>, event: &Event<'_>) -> Result<(), Error> {
     let at = &event.at;
     let Some(step) = at.operation() else {
         return Ok(());
@@ -447,7 +441,7 @@ fn write_op(
     }
 
     let before = &event.state.text;
-    let moved = event.state.moved(op, step, &limits.content);
+    let moved = event.state.moved(op, step);
     let after = &moved.text;
 
     // Preserve a no-op `Td`/`TD` verbatim (e.g. one with out-of-range operands

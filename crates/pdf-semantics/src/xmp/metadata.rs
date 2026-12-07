@@ -6,7 +6,8 @@ use std::fmt;
 use std::fmt::Write as _;
 
 use pdf_objects::fault::Sink;
-use pdf_objects::{Dict, ObjectId, Resolve, Streams, Why};
+use pdf_objects::limits::Budget;
+use pdf_objects::{Dict, ObjectId, Resolve, Streams};
 use quick_xml::NsReader;
 use quick_xml::errors::Error as XmlError;
 use quick_xml::events::Event;
@@ -14,12 +15,13 @@ use quick_xml::name::{Namespace, NamespaceError, ResolveResult};
 
 use super::{
     Claim, Claims, Error, PDFA, PDFUA, PDFVT, WriteError, XmpWhy, bound, character, escaped,
-    in_xml, not_utf8, stream_of, tell,
+    in_xml, not_utf8, packet, stream_of, tell,
 };
+use crate::Fault;
 use crate::date::{Date, Offset};
 use crate::info::{Dated, Info, Trapped, len};
+use crate::limits::Caps;
 use crate::phases::phase;
-use crate::{Fault, Limits};
 
 const RDF: &[u8] = b"http://www.w3.org/1999/02/22-rdf-syntax-ns#";
 const XML_NS: &[u8] = b"http://www.w3.org/XML/1998/namespace";
@@ -439,17 +441,31 @@ struct OpenLi {
 }
 
 /// Reads standard Dublin Core, XMP Basic, Adobe PDF, and ISO conformance
-/// properties from `xml` under `limits`.
+/// properties from `xml`, as far as `budget`'s
+/// [`stream_bytes`](Budget::stream_bytes).
 ///
 /// # Errors
 ///
-/// Returns [`Error`] on packets exceeding `limits` or malformed XML, preserving
-/// claims read up to the failure offset in [`Error::read`].
+/// Returns [`Error`] on packets exceeding the caps [`read`](super::read) has
+/// or malformed XML, preserving claims read up to the failure offset in
+/// [`Error::read`].
 #[allow(clippy::result_large_err)]
 pub fn read_metadata<S: Sink<Fault> + ?Sized>(
     xml: &[u8],
     stream: Option<ObjectId>,
-    limits: &Limits,
+    budget: &Budget,
+    sink: &mut S,
+) -> Result<Metadata, Error> {
+    read_metadata_under(xml, stream, &Caps::DEFAULT, budget.stream_bytes(), sink)
+}
+
+/// [`read_metadata`] under `caps`, `bytes` read at most.
+#[allow(clippy::result_large_err)]
+pub(crate) fn read_metadata_under<S: Sink<Fault> + ?Sized>(
+    xml: &[u8],
+    stream: Option<ObjectId>,
+    caps: &Caps,
+    bytes: usize,
     sink: &mut S,
 ) -> Result<Metadata, Error> {
     phase!(DEBUG, "read_metadata", bytes = xml.len());
@@ -458,12 +474,12 @@ pub fn read_metadata<S: Sink<Fault> + ?Sized>(
         tell(sink, stream, 0, end, Fault::XmpNotUtf8);
         return Ok(meta);
     }
-    let cut = xml.len() > limits.xmp_bytes;
-    let data = &xml[..xml.len().min(limits.xmp_bytes)];
+    let cut = xml.len() > bytes;
+    let data = &xml[..xml.len().min(bytes)];
     let mut reader = NsReader::from_reader(data);
     reader.config_mut().allow_dangling_amp = true;
-    (reader.resolver_mut()).set_max_declarations_per_element(limits.xmp_bindings);
-    let depth = limits.xmp_depth.min(usize::from(u16::MAX) - 1);
+    (reader.resolver_mut()).set_max_declarations_per_element(caps.xmp_bindings);
+    let depth = caps.xmp_depth.min(usize::from(u16::MAX) - 1);
 
     let (mut levels, mut bindings): (Vec<usize>, usize) = (Vec::new(), 0);
     let mut open_props: Vec<OpenProp> = Vec::new();
@@ -493,7 +509,7 @@ pub fn read_metadata<S: Sink<Fault> + ?Sized>(
                     return stop(meta.claims, start, XmpWhy::TooDeep);
                 }
                 let b = bound(tag);
-                if bindings + b > limits.xmp_bindings {
+                if bindings + b > caps.xmp_bindings {
                     return stop(meta.claims, start, XmpWhy::TooManyBindings);
                 }
 
@@ -773,7 +789,19 @@ fn pick_alt(items: &[(Option<String>, String)]) -> Option<String> {
 pub fn read_metadata_from<'o, O: Resolve<'o> + Streams, S: Sink<Fault> + ?Sized>(
     objects: O,
     catalog: &'o Dict,
-    limits: &Limits,
+    budget: &mut Budget,
+    sink: &mut S,
+) -> Result<Option<Metadata>, Error> {
+    read_metadata_from_under(objects, catalog, &Caps::DEFAULT, budget, sink)
+}
+
+/// [`read_metadata_from`], under `caps`.
+#[allow(clippy::result_large_err)]
+pub(crate) fn read_metadata_from_under<'o, O: Resolve<'o> + Streams, S: Sink<Fault> + ?Sized>(
+    objects: O,
+    catalog: &'o Dict,
+    caps: &Caps,
+    budget: &mut Budget,
     sink: &mut S,
 ) -> Result<Option<Metadata>, Error> {
     let unread = |why| Error {
@@ -785,13 +813,11 @@ pub fn read_metadata_from<'o, O: Resolve<'o> + Streams, S: Sink<Fault> + ?Sized>
     let Some(id) = found.map_err(|u| unread(XmpWhy::Unreadable(u)))? else {
         return Ok(None);
     };
-    let data = match objects.decoded(id, limits.xmp_bytes) {
-        Ok(data) if data.len() > limits.xmp_bytes => return Err(unread(XmpWhy::TooLong)),
-        Ok(data) => data,
-        Err(u) if u.why == Why::Limit => return Err(unread(XmpWhy::TooLong)),
-        Err(u) => return Err(unread(XmpWhy::Unreadable(u))),
-    };
-    read_metadata(&data, Some(id), limits, sink).map(Some)
+    let data = packet(&objects, id, budget).map_err(unread)?;
+    let bytes = budget.stream_bytes();
+    let read = read_metadata_under(&data, Some(id), caps, bytes, sink).map(Some);
+    budget.release_bytes(data.len());
+    read
 }
 
 /// Serializes `meta` (including [`Metadata::claims`] and Dublin Core / XMP
@@ -966,7 +992,8 @@ mod tests {
         InfoField, Metadata, check_info_sync, date_to_xmp, read_metadata, write_metadata,
         xmp_to_date,
     };
-    use crate::Limits;
+    use pdf_objects::limits::Budget;
+
     use crate::date::Date;
     use crate::info::{self, Dated, Info, Trapped};
 
@@ -999,7 +1026,7 @@ mod tests {
 
         let xml = write_metadata(&meta).unwrap();
         let mut faults = Vec::new();
-        let decoded = read_metadata(xml.as_bytes(), None, &Limits::DEFAULT, &mut faults).unwrap();
+        let decoded = read_metadata(xml.as_bytes(), None, &Budget::default(), &mut faults).unwrap();
         assert!(faults.is_empty(), "{faults:?}");
         assert_eq!(decoded, meta);
         assert!(check_info_sync(&decoded, &info).is_empty());

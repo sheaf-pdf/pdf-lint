@@ -51,7 +51,7 @@ zune-jpeg = { version = "0.5.15", default-features = false, optional = true }
 ccitt = { workspace = true, optional = true }
 
 # The decoders that find DCT's and CCITTFax's ends as PDFium finds them, for
-# a reading that asks for them (`Limits::coded_ends`), where without them
+# a reading that asks for them (`CodedEnds::Decoded`), where without them
 # they're found from the data's bytes: off by default, so a caller takes the
 # decoders only when it asks.
 [features]

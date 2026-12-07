@@ -12,7 +12,7 @@ use pdf_tokenizer::decode::pdfium::{self, Number};
 use pdf_tokenizer::{Kind, Token};
 
 use crate::fault::{self, Fault, Read, Sink};
-use crate::limits::Limits;
+use crate::limits::Caps;
 use crate::scan::{Event, TOP, Visit, element, is_number, tokenizer, walk, walk_from};
 use crate::unprinted::Len;
 
@@ -27,11 +27,12 @@ use crate::unprinted::Len;
 /// it is, from how it starts.
 ///
 /// ```
-/// use pdf_content_streams::{Limits, ResCx, operations};
+/// use pdf_content_streams::pdf_objects::limits::Budget;
+/// use pdf_content_streams::{ResCx, operations};
 ///
 /// let content = b"/F1 12 Tf [(Hel) -20 (lo)] TJ";
 /// let res = ResCx::none();
-/// let mut read = operations(content, &res, &Limits::DEFAULT);
+/// let mut read = operations(content, &res, Budget::default());
 /// let tf = read.next().unwrap().unwrap();
 /// // Operand 0 is the last, as PDFium takes them.
 /// let font = tf.arg(1).unwrap();
@@ -99,10 +100,11 @@ impl<'a> Operand<'a> {
     /// pdf-objects holds one, at 64 bits.
     ///
     /// ```
-    /// use pdf_content_streams::{Limits, ResCx, operations};
+    /// use pdf_content_streams::pdf_objects::limits::Budget;
+    /// use pdf_content_streams::{ResCx, operations};
     ///
     /// let content = b"--5 1.2.3 4294967296 +2147483648 0.5 7 re";
-    /// let read = operations(content, &ResCx::none(), &Limits::DEFAULT).next();
+    /// let read = operations(content, &ResCx::none(), Budget::default()).next();
     /// let re = read.unwrap().unwrap();
     /// let numbers: Vec<f32> = re.operands().map(|o| o.number()).collect();
     /// assert_eq!(numbers, [0.0, 1.2, 0.0, 0.0, 0.5, 7.0]);
@@ -115,12 +117,18 @@ impl<'a> Operand<'a> {
         pdfium::number(&self.bytes[..self.bytes.len().min(WORD)]).float()
     }
 
-    /// It read as a PDF object ([`object`]), under `limits`' caps on how
-    /// deep arrays and dictionaries nest and how many values it holds;
-    /// None for what isn't one.
+    /// It read as a PDF object ([`object`]), under the constants on how
+    /// deep arrays and dictionaries nest ([`DEPTH`](crate::DEPTH)) and how
+    /// many values it holds ([`VALUES`](crate::VALUES)); None for what
+    /// isn't one.
     #[must_use]
-    pub fn object(&self, limits: &Limits) -> Option<Object> {
-        object(self.bytes, limits)
+    pub fn object(&self) -> Option<Object> {
+        self.object_under(Caps::DEFAULT)
+    }
+
+    /// [`Operand::object`], under `caps`.
+    pub(crate) fn object_under(&self, caps: Caps) -> Option<Object> {
+        self.object_with_under(caps, &mut ())
     }
 
     /// It read as [`object`](Operand::object) reads it, and where ISO
@@ -140,29 +148,34 @@ impl<'a> Operand<'a> {
     ///
     /// ```
     /// use pdf_content_streams::fault::Fault;
-    /// use pdf_content_streams::{Limits, ResCx, operations};
+    /// use pdf_content_streams::pdf_objects::limits::Budget;
+    /// use pdf_content_streams::{ResCx, operations};
     /// use pdf_content_streams::pdf_objects::Object;
     ///
     /// let content = b"/Span <</MCID 0 /Alt (A) 1 /Lang>> BDC";
     /// let res = ResCx::none();
-    /// let limits = Limits::DEFAULT;
-    /// let bdc = operations(content, &res, &limits).next().unwrap().unwrap();
+    /// let bdc = operations(content, &res, Budget::default()).next().unwrap().unwrap();
     /// let mut kept = Vec::new();
     /// // A key that's no name: PDFium reads no dictionary, and ends the
     /// // operand there, `BDC`'s last operands what follows.
     /// let props = bdc.arg(2).unwrap();
     /// assert_eq!(props.bytes(), b"<</MCID 0 /Alt (A) 1");
-    /// assert_eq!(props.object_with(&limits, &mut kept), None);
+    /// assert_eq!(props.object_with(&mut kept), None);
     /// assert_eq!(kept, [(25..26, Fault::Key { written: b"1" })]);
     /// assert_eq!(bdc.arg(0).unwrap().bytes(), b">>");
     /// // Without the key that's no name, the list is read.
-    /// let read = pdf_content_streams::object(b"<</MCID 0 /Alt (A)>>", &limits);
+    /// let read = pdf_content_streams::object(b"<</MCID 0 /Alt (A)>>");
     /// let mcid = read.unwrap().as_dict().unwrap().get(b"MCID").cloned();
     /// assert_eq!(mcid, Some(Object::from(0)));
     /// ```
-    pub fn object_with(
+    pub fn object_with(&self, sink: &mut (impl Sink<'a> + ?Sized)) -> Option<Object> {
+        self.object_with_under(Caps::DEFAULT, sink)
+    }
+
+    /// [`Operand::object_with`], under `caps`.
+    pub(crate) fn object_with_under(
         &self,
-        limits: &Limits,
+        caps: Caps,
         sink: &mut (impl Sink<'a> + ?Sized),
     ) -> Option<Object> {
         // What opens nothing is read where it starts, as the walk reads it at
@@ -171,7 +184,7 @@ impl<'a> Operand<'a> {
         // a word that's no object.
         let mut tokens = tokenizer(self.bytes, 0);
         let first = tokens.next_significant()?;
-        let one = limits.values > 0;
+        let one = caps.values > 0;
         match first.kind {
             Kind::ArrayOpen | Kind::DictOpen => {}
             Kind::LiteralString | Kind::HexString if !first.closed => return None,
@@ -183,29 +196,20 @@ impl<'a> Operand<'a> {
             }
             _ => return None,
         }
-        let mut read = Reading::new(self, limits.values, sink, true);
-        walk_from(
-            self.bytes,
-            first,
-            tokens,
-            TOP,
-            limits.depth,
-            false,
-            &mut read,
-        )
-        .ok()?;
+        let mut read = Reading::new(self, caps.values, sink, true);
+        walk_from(self.bytes, first, tokens, TOP, caps.depth, false, &mut read).ok()?;
         read.read?
     }
 
     /// It read as [`object`](Operand::object) reads it, but under a cap of
     /// `cap` values too, and stopped at the lesser of the two, what's
     /// read past it not built: what's read and how many values reading it
-    /// counted, or which cap it met, `limits.values` where they're equal.
+    /// counted, or which cap it met, `caps.values` where they're equal.
     /// Built only if `make`, so that, without, it counts alone, nothing
     /// kept, and what's read is none.
-    pub(crate) fn object_within(&self, limits: &Limits, cap: usize, make: bool) -> Within {
-        let lesser = limits.values.min(cap);
-        let met = || match limits.values <= cap {
+    pub(crate) fn object_within(&self, caps: Caps, cap: usize, make: bool) -> Within {
+        let lesser = caps.values.min(cap);
+        let met = || match caps.values <= cap {
             true => Within::Values,
             false => Within::Cap,
         };
@@ -234,15 +238,7 @@ impl<'a> Operand<'a> {
         }
         let mut told = ();
         let mut read = Reading::new(self, lesser, &mut told, make);
-        let walked = walk_from(
-            self.bytes,
-            first,
-            tokens,
-            TOP,
-            limits.depth,
-            false,
-            &mut read,
-        );
+        let walked = walk_from(self.bytes, first, tokens, TOP, caps.depth, false, &mut read);
         if read.past {
             return met();
         }
@@ -256,13 +252,9 @@ impl<'a> Operand<'a> {
     /// [`Operand::object_with`] by the walk, whatever it opens: what the
     /// tests and the fuzz body hold its reading of what opens nothing to.
     #[cfg(any(test, fuzzing))]
-    pub(crate) fn walked(
-        &self,
-        limits: &Limits,
-        sink: &mut (impl Sink<'a> + ?Sized),
-    ) -> Option<Object> {
-        let mut read = Reading::new(self, limits.values, sink, true);
-        walk(self.bytes, 0, TOP, limits.depth, false, &mut read)?.ok()?;
+    pub(crate) fn walked(&self, caps: Caps, sink: &mut (impl Sink<'a> + ?Sized)) -> Option<Object> {
+        let mut read = Reading::new(self, caps.values, sink, true);
+        walk(self.bytes, 0, TOP, caps.depth, false, &mut read)?.ok()?;
         read.read?
     }
 
@@ -275,25 +267,30 @@ impl<'a> Operand<'a> {
     ///
     /// ```
     /// use pdf_content_streams::fault::Fault;
-    /// use pdf_content_streams::{Limits, ResCx, operations};
+    /// use pdf_content_streams::pdf_objects::limits::Budget;
+    /// use pdf_content_streams::{ResCx, operations};
     ///
     /// let content = b"[(a) 1.2.3 (b)] TJ";
     /// let res = ResCx::none();
-    /// let limits = Limits::DEFAULT;
-    /// let tj = operations(content, &res, &limits).next().unwrap().unwrap();
+    /// let tj = operations(content, &res, Budget::default()).next().unwrap().unwrap();
     /// let (mut told, mut read) = (Vec::new(), Vec::new());
-    /// tj.arg(0).unwrap().faults_with(&limits, &mut told);
-    /// tj.arg(0).unwrap().object_with(&limits, &mut read);
+    /// tj.arg(0).unwrap().faults_with(&mut told);
+    /// tj.arg(0).unwrap().object_with(&mut read);
     /// assert_eq!(told, [(5..10, Fault::Number { written: b"1.2.3" })]);
     /// assert_eq!(told, read);
     /// ```
-    pub fn faults_with(&self, limits: &Limits, sink: &mut (impl Sink<'a> + ?Sized)) {
+    pub fn faults_with(&self, sink: &mut (impl Sink<'a> + ?Sized)) {
+        self.faults_under(Caps::DEFAULT, sink);
+    }
+
+    /// [`Operand::faults_with`], under `caps`.
+    pub(crate) fn faults_under(&self, caps: Caps, sink: &mut (impl Sink<'a> + ?Sized)) {
         // What doesn't want faults is told none.
         if !sink.wants() {
             return;
         }
-        let mut read = Reading::new(self, limits.values, sink, false);
-        walk(self.bytes, 0, TOP, limits.depth, false, &mut read);
+        let mut read = Reading::new(self, caps.values, sink, false);
+        walk(self.bytes, 0, TOP, caps.depth, false, &mut read);
     }
 
     /// An array's elements, as written, each where it is, in order, as
@@ -482,8 +479,8 @@ pub(crate) fn iso_name(operand: &[u8]) -> Option<Cow<'_, [u8]>> {
 /// ([`Operand::bytes`]) with pdf-objects' `Parser`, by ISO's rules. None
 /// for what isn't an object, such as a stray closing delimiter or a word
 /// that's no number, and for one that doesn't end, nests deeper than
-/// [`Limits::depth`] or PDFium reads, or holds more values than
-/// [`Limits::values`]. Arrays and dictionaries are read as PDFium's
+/// [`DEPTH`](crate::DEPTH) or PDFium reads, or holds more values than
+/// [`VALUES`](crate::VALUES). Arrays and dictionaries are read as PDFium's
 /// `ReadNextObject` reads them, the first object in the bytes: in an
 /// array, outside any dictionary, a `[` opens no array, and the first `]`
 /// ends it, so `[[1] 2]` is the array of 1; a word that's no object in an
@@ -501,25 +498,29 @@ pub(crate) fn iso_name(operand: &[u8]) -> Option<Cow<'_, [u8]>> {
 /// read it through.
 ///
 /// ```
-/// use pdf_content_streams::{Limits, object};
+/// use pdf_content_streams::object;
 /// use pdf_content_streams::pdf_objects::Object;
 ///
-/// let limits = Limits::DEFAULT;
-/// let read = object(b"<</MCID 3 /Lang (en)>>", &limits).unwrap();
+/// let read = object(b"<</MCID 3 /Lang (en)>>").unwrap();
 /// let mcid = read.as_dict().and_then(|d| d.get(b"MCID"));
 /// assert_eq!(mcid.and_then(Object::as_integer), Some(3));
-/// assert_eq!(object(b"--5", &limits), Some(Object::from(0)));
-/// let big = object(b"4294967296", &limits);
+/// assert_eq!(object(b"--5"), Some(Object::from(0)));
+/// let big = object(b"4294967296");
 /// assert_eq!(big.as_ref().and_then(Object::as_integer), Some(0));
-/// assert_eq!(object(b"Tj", &limits), None);
+/// assert_eq!(object(b"Tj"), None);
 /// ```
 #[must_use]
-pub fn object(operand: &[u8], limits: &Limits) -> Option<Object> {
+pub fn object(operand: &[u8]) -> Option<Object> {
+    object_under(operand, Caps::DEFAULT)
+}
+
+/// [`object`], under `caps`.
+pub(crate) fn object_under(operand: &[u8], caps: Caps) -> Option<Object> {
     Operand {
         bytes: operand,
         at: 0,
     }
-    .object_with(limits, &mut ())
+    .object_under(caps)
 }
 
 /// What reading an operand as an object under a cap of the caller's gives
@@ -529,7 +530,7 @@ pub(crate) enum Within {
     /// Read under both caps: what's read, an object or none, and how many
     /// values reading it counted.
     Read(Option<Object>, usize),
-    /// Past [`Limits::values`] first, or with the cap: none, as
+    /// Past [`VALUES`](crate::VALUES) first, or with the cap: none, as
     /// [`Operand::object`] reads it.
     Values,
     /// Past the cap first: read no further.

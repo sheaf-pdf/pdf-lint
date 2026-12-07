@@ -9,6 +9,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use pdf_content_streams::{Concat, Join, Operand, Operator, Pushed, ResCx};
+use pdf_objects::limits::Bounds;
 use pdf_objects::object::Stream;
 use pdf_objects::{Object, ObjectId, Resolve, Streams, Unreadable};
 
@@ -66,8 +67,8 @@ const GIVEN: ObjectId = ObjectId::new(0, 0);
 /// or past how many may be drawn; a form or a font past what's left of `budget`, or
 /// that doesn't read for a reason that's the caller's ([`Error`]), whose strings then
 /// aren't shown, and a graphics state that doesn't, after which none are until a font
-/// is picked; content that doesn't lex past a point, a cap of `limits.content` among
-/// it; and a stream whose data doesn't decode, damaged or through a filter the reader
+/// is picked; content that doesn't lex past a point, a cap of pdf-content-streams' or
+/// what's left of the budget `limits.bounds` gives among it; and a stream whose data doesn't decode, damaged or through a filter the reader
 /// doesn't take, one of `content`'s ([`Concat::undecoded`]) or a form's, which shows
 /// nothing here, where PDFium reads its data as written, which a [`Streams`] doesn't
 /// give. A font's damage is the file's, and it's read as PDFium reads it: a font that
@@ -128,7 +129,7 @@ where
         owner: GIVEN,
         resources,
         res: ResOf::Given,
-        script: Rc::new(steps_of(content, res, &limits.content)),
+        script: Rc::new(steps_of(content, res, &limits.bounds)),
         next: 0,
         current: Current::None,
         saved: Vec::new(),
@@ -350,9 +351,9 @@ pub enum Unread {
         /// Why it isn't read.
         error: Error,
     },
-    /// Content read as far as `error` says, past a cap of
-    /// [`Limits::content`](crate::Limits::content) or where it can't be lexed: what
-    /// it shows after that isn't read.
+    /// Content read as far as `error` says, past one of pdf-content-streams' caps or
+    /// what's left of the budget [`Limits::bounds`](crate::Limits::bounds) gives, or
+    /// where it can't be lexed: what it shows after that isn't read.
     Content {
         /// The form it's of; none for the content given.
         form: Option<ObjectId>,
@@ -428,10 +429,10 @@ enum Step {
     Stop(pdf_content_streams::Error),
 }
 
-/// `content`'s steps, lexed under `limits` with `res`.
-fn steps_of(content: &Concat<'_>, res: &ResCx, limits: &pdf_content_streams::Limits) -> Vec<Step> {
+/// `content`'s steps, lexed with `res` under a budget of `bounds`.
+fn steps_of(content: &Concat<'_>, res: &ResCx, bounds: &Bounds) -> Vec<Step> {
     let mut steps = Vec::new();
-    for operation in content.operations(res, limits) {
+    for operation in content.operations(res, bounds.budget()) {
         let operation = match operation {
             Ok(operation) => operation,
             Err(error) => {
@@ -443,16 +444,16 @@ fn steps_of(content: &Concat<'_>, res: &ResCx, limits: &pdf_content_streams::Lim
             Operator::Save => steps.push(Step::Save),
             Operator::Restore => steps.push(Step::Restore),
             Operator::Font => {
-                let name = operation.arg(1).and_then(|o| string(o, limits));
+                let name = operation.arg(1).and_then(|o| string(o));
                 steps.push(Step::Font(name.unwrap_or_default()));
             }
             Operator::ExtGState => {
-                let name = operation.arg(0).and_then(|o| string(o, limits));
+                let name = operation.arg(0).and_then(|o| string(o));
                 steps.push(Step::State(name.unwrap_or_default()));
             }
             Operator::Show | Operator::NextLineShow | Operator::NextLineShowSpaced => {
                 if let Some(operand) = operation.arg(0)
-                    && let Some(bytes) = string(operand, limits)
+                    && let Some(bytes) = string(operand)
                     && !bytes.is_empty()
                 {
                     let at = operand.range();
@@ -465,7 +466,7 @@ fn steps_of(content: &Concat<'_>, res: &ResCx, limits: &pdf_content_streams::Lim
                     if !element.is_string() {
                         continue;
                     }
-                    let bytes = element.object(limits);
+                    let bytes = element.object();
                     if let Some(bytes) = bytes.as_ref().and_then(Object::as_bytes)
                         && !bytes.is_empty()
                     {
@@ -476,7 +477,7 @@ fn steps_of(content: &Concat<'_>, res: &ResCx, limits: &pdf_content_streams::Lim
                 }
             }
             Operator::Draw => {
-                let name = operation.arg(0).and_then(|o| string(o, limits));
+                let name = operation.arg(0).and_then(|o| string(o));
                 steps.push(Step::Draw(name.unwrap_or_default()));
             }
             _ => {}
@@ -488,12 +489,12 @@ fn steps_of(content: &Concat<'_>, res: &ResCx, limits: &pdf_content_streams::Lim
 /// What PDFium's content parser reads of `operand` as a string (`GetString`): a
 /// string's bytes, a name's, its `#` escapes decoded, and `true` or `false` as
 /// written; none of anything else, a number, an array or a dictionary.
-fn string(operand: Operand<'_>, limits: &pdf_content_streams::Limits) -> Option<Vec<u8>> {
+fn string(operand: Operand<'_>) -> Option<Vec<u8>> {
     if operand.is_name() {
         return operand.name().map(|name| name.into_owned());
     }
     if operand.is_string() {
-        return operand.object(limits)?.as_bytes().map(<[u8]>::to_vec);
+        return operand.object()?.as_bytes().map(<[u8]>::to_vec);
     }
     matches!(operand.bytes(), b"true" | b"false").then(|| operand.bytes().to_vec())
 }
@@ -701,7 +702,7 @@ impl<'o, O: Resolve<'o> + Streams + Copy> Walk<'_, 'o, O> {
                     ResOf::Given => self.given.1,
                     ResOf::Own(i) => &self.spaces[i],
                 };
-                let script = Rc::new(steps_of(&read.content, res_cx, &self.limits.content));
+                let script = Rc::new(steps_of(&read.content, res_cx, &self.limits.bounds));
                 self.scripts.insert((id, res), Rc::clone(&script));
                 script
             }
@@ -772,9 +773,7 @@ impl<'o, O: Resolve<'o> + Streams + Copy> Walk<'_, 'o, O> {
         if let Some(unreadable) = reader.failure() {
             return Err(unreadable.into());
         }
-        let mut limits = self.limits.content;
-        limits.content = *self.budget;
-        let mut join = Join::new(&limits);
+        let mut join = Join::new(&self.limits.bounds.with_stream_bytes(*self.budget));
         match join.push_or_empty(&self.objects, id) {
             Ok(()) => {}
             Err(Pushed::Decode(unreadable)) => return Err(unreadable.into()),
@@ -784,7 +783,7 @@ impl<'o, O: Resolve<'o> + Streams + Copy> Walk<'_, 'o, O> {
         }
         let own = match (own, spaces) {
             (Some(own), true) => {
-                let res = ResCx::read(self.objects, Some(own), &self.limits.content)?;
+                let res = ResCx::read(self.objects, Some(own), &mut self.limits.bounds.budget())?;
                 self.spaces.push(res);
                 Some((own, ResOf::Own(self.spaces.len() - 1)))
             }

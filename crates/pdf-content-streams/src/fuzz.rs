@@ -20,16 +20,19 @@ use pdf_tokenizer::decode::{self, NumberError};
 use crate::data::{RunLength, Searched, a85_stop, ei_scan, find};
 use crate::fault::{self, Fault, Sink};
 use crate::inline::{Walks, ei_from};
+use crate::lim::{
+    Lim, Under, balance, kept, marked, names_used, object, operations, splice, splice_each,
+    streams, tokens, without_keys,
+};
+use crate::limits::{DEPTH, MARKED_VALUE};
 use crate::operand::Within;
 use crate::res::{feed, same};
 use crate::scan::{Raw, UNCAPPED, next_raw, next_raw_walked, tokenizer};
 use crate::{
     Balance, Blend, Color, Concat, ContentWriter, Error, ErrorKind, FillRule, GState, ImageStream,
-    Join, Limits, LineCap, LineJoin, MarkedEvent, MarkedNest, NameSet, Operand, Operation,
-    Operations, Operator, Paint, Properties, Props, Pushed, Res, ResBody, ResCx, ResError, ResId,
-    ResKind, Reserved, ResourceNeeds, Rewrite, SpanAcross, SpliceError, Spliced, State, TextMode,
-    Tok, balance, kept, marked, name, names_used, object, operations, splice, splice_each, tokens,
-    without_keys,
+    Join, LineCap, LineJoin, MarkedEvent, MarkedNest, NameSet, Operand, Operation, Operations,
+    Operator, Paint, Properties, Props, Pushed, Res, ResBody, ResCx, ResError, ResId, ResKind,
+    Reserved, ResourceNeeds, Rewrite, SpanAcross, SpliceError, Spliced, State, TextMode, Tok, name,
 };
 
 /// A sink that keeps every fault it's told, in order, where it is.
@@ -64,14 +67,14 @@ type Read<'a> = Vec<Result<(Range<usize>, Tok<'a>), Error>>;
 /// with the `image-ends` feature, DCT and CCITTFax data's end found by
 /// decoding it.
 #[cfg(feature = "image-ends")]
-const LIMITS: Limits = Limits {
+const LIMITS: Lim = Lim {
     coded_ends: crate::CodedEnds::Decoded,
-    ..Limits::DEFAULT
+    ..Lim::DEFAULT
 };
 
 /// The caps the fuzz target's body reads under: the default caps.
 #[cfg(not(feature = "image-ends"))]
-const LIMITS: Limits = Limits::DEFAULT;
+const LIMITS: Lim = Lim::DEFAULT;
 
 /// The fuzz target's body: `data` as a page's content, read under
 /// [`LIMITS`], every token taken: whole, and as two streams split at
@@ -115,7 +118,7 @@ pub fn content(data: &[u8]) {
     let limits = &LIMITS;
     let (first, second) = data.split_at(data.len() / 2);
     let split = Concat::new(&[first, second]);
-    let mut join = Join::new(limits);
+    let mut join = Join::new(&limits.bounds());
     if join.push(first).is_ok() && join.push(second).is_ok() {
         let joined = join.finish();
         assert_eq!(joined.bytes(), split.bytes(), "joined alike");
@@ -131,21 +134,22 @@ pub fn content(data: &[u8]) {
     // The stand-in's reading too, which a reading gets unless it asks for
     // the decoders'.
     #[cfg(feature = "image-ends")]
-    tiled(&whole, &res, &Limits::DEFAULT);
-    grouped(data, whole.operations(&res, limits), &read, limits);
+    tiled(&whole, &res, &Lim::DEFAULT);
+    grouped(data, whole.operations_under(&res, limits), &read, limits);
     faulted(&whole, &res, limits);
     let halves = tiled(&split, &res, limits);
     grouped(
         split.bytes(),
-        split.operations(&res, limits),
+        split.operations_under(&res, limits),
         &halves,
         limits,
     );
     faulted(&split, &res, limits);
-    let small = Limits {
+    let small = Lim {
         operands: 3,
-        inline_image: 8,
-        image_ends: 24,
+        stream_bytes: 8,
+        work: 24,
+        scan_unit: 1,
         ..LIMITS
     };
     let capped: Read = tokens(data, &res, &small).collect();
@@ -156,7 +160,7 @@ pub fn content(data: &[u8]) {
                 match e.kind {
                     ErrorKind::Operands => assert!(matches!(tok, Tok::Operand(_))),
                     ErrorKind::InlineImageSize => {
-                        assert!(matches!(tok, Tok::InlineImage(d) if d.len() > small.inline_image));
+                        assert!(matches!(tok, Tok::InlineImage(d) if d.len() > small.stream_bytes));
                     }
                     ErrorKind::ImageEnds => assert!(matches!(tok, Tok::InlineImage(_))),
                     kind => panic!("{kind} where the caps' alone could be"),
@@ -182,7 +186,7 @@ pub fn content(data: &[u8]) {
     faulted(&whole, &res, &small);
     passes(data);
     searched(data);
-    written_again(data, &res, &Limits::DEFAULT);
+    written_again(data, &res, &Lim::DEFAULT);
     calls(data);
     resources(data);
     spliced(data);
@@ -257,8 +261,9 @@ fn fax(data: &[u8]) {
         parms.end_of_block,
     );
     let s = [dict.as_bytes(), rest].concat();
-    let limits = Limits {
-        image_ends: rest.len(),
+    let limits = Lim {
+        work: rest.len() as u64,
+        scan_unit: 1,
         ..LIMITS
     };
     let spent = tokens(&s, &ResCx::none(), &limits).find_map(Result::err);
@@ -433,12 +438,12 @@ pub(crate) fn page_contents(data: &[u8]) -> [Contents; 2] {
         1 => Object::null(),
         _ => reference(&mut input),
     };
-    [LIMITS.content, input.below(24)].map(|cap| {
-        let limits = Limits {
-            content: cap,
+    [LIMITS.stream_bytes, input.below(24)].map(|cap| {
+        let limits = Lim {
+            stream_bytes: cap,
             ..LIMITS
         };
-        let mut join = Join::new(&limits);
+        let mut join = Join::new(&limits.bounds());
         let pushed = join.push_contents(&file, &contents);
         let page = join.finish();
         let read = match pushed {
@@ -471,7 +476,7 @@ fn nothing<'o>(id: ObjectId) -> Option<&'o Object> {
 /// How much of `row` bytes an image read by `res` under `limits` takes for its
 /// data, drawn in `cs`, and whether it's capped; and whether `cs` was read
 /// whole as its color space.
-fn drawn(cs: &[u8], row: usize, res: &ResCx, limits: &Limits) -> (bool, Option<(usize, bool)>) {
+fn drawn(cs: &[u8], row: usize, res: &ResCx, limits: &Lim) -> (bool, Option<(usize, bool)>) {
     let data = vec![b'a'; row];
     let content = [b"BI /W 1 /H 1 /BPC 8 /CS ", cs, b" ID ", &data, b" EI Q"].concat();
     let op = operations(&content, res, limits)
@@ -491,9 +496,9 @@ fn drawn(cs: &[u8], row: usize, res: &ResCx, limits: &Limits) -> (bool, Option<(
 /// [`pdf_color::components`] counts, so an image drawn in the one ends where
 /// an image drawn in the other does, under any caps on color spaces, and is
 /// capped where its count met one. In the image, at
-/// [`Limits::space_values`] of its values it's counted so, and one under, it
+/// [`SPACE_VALUES`](crate::SPACE_VALUES) of its values it's counted so, and one under, it
 /// counts as a space that doesn't load, 3, capped.
-fn spaced(data: &[u8], limits: &Limits) {
+fn spaced(data: &[u8], limits: &Lim) {
     let Some(at) = data.iter().position(|&b| b == b'[') else {
         return;
     };
@@ -505,10 +510,11 @@ fn spaced(data: &[u8], limits: &Limits) {
         return;
     };
     let nothing = resolve_fn(nothing);
-    let read = pdf_color::counted(nothing, &space, &limits.color).expect("nothing to fail");
+    let read = pdf_color::counted(nothing, &space, &mut limits.budget()).expect("nothing to fail");
     let want = read.count.expect("a value that's no reference counts");
     let resources = Object::from(dict! { "ColorSpace" => dict! { "X" => space.clone() } });
-    let res = ResCx::read(nothing, Some(&resources), limits).expect("nothing to fail");
+    let res =
+        ResCx::read(nothing, Some(&resources), &mut limits.budget()).expect("nothing to fail");
     let whole = ResCx::new([(b"X".to_vec(), want)]);
     assert_eq!(res.spaces, whole.spaces, "counted alike");
     assert_eq!(
@@ -525,7 +531,7 @@ fn spaced(data: &[u8], limits: &Limits) {
     );
     // Its values, as an image's array counts them, nothing built.
     let Within::Read(_, values) =
-        Operand::new(array, 0..array.len()).object_within(limits, usize::MAX, false)
+        Operand::new(array, 0..array.len()).object_within(limits.caps(), usize::MAX, false)
     else {
         panic!("an array read as an object counts its values")
     };
@@ -536,7 +542,7 @@ fn spaced(data: &[u8], limits: &Limits) {
     }
     // At its values counted so, and one under them as one that doesn't
     // load, capped, which takes three bytes.
-    let at = |space_values| Limits {
+    let at = |space_values| Lim {
         space_values,
         ..*limits
     };
@@ -548,10 +554,10 @@ fn spaced(data: &[u8], limits: &Limits) {
         assert_eq!(past, (true, Some((3, true))), "past space_values");
     }
     let mut small = *limits;
-    for (depth, visits) in [(0, 0), (1, 1), (2, 8)] {
-        small.color.space_depth = depth;
-        small.color.space_visits = visits;
-        let res = ResCx::read(nothing, Some(&resources), &small).expect("nothing to fail");
+    for work in [0, 1, 8] {
+        small.work = work;
+        let res =
+            ResCx::read(nothing, Some(&resources), &mut small.budget()).expect("nothing to fail");
         let capped = res.capped().any(|name| name == b"X");
         if let (_, Some((_, read))) = drawn(b"/X", wide, &res, &small) {
             assert_eq!(read, capped, "capped by its name");
@@ -559,7 +565,7 @@ fn spaced(data: &[u8], limits: &Limits) {
         let by_name = drawn(b"/X", row, &res, &small);
         let in_place = drawn(array, row, &none, &small);
         if in_place.0 && values <= small.space_values {
-            let counted = pdf_color::counted(nothing, &space, &small.color);
+            let counted = pdf_color::counted(nothing, &space, &mut small.budget());
             let counted = counted.expect("nothing to fail");
             assert_eq!(
                 in_place.1.map(|(_, c)| c),
@@ -619,7 +625,7 @@ pub fn searched(s: &[u8]) {
     let mut run_length = RunLength::default();
     let mut remembered: [Searched; 3] = Default::default();
     let mut walks = Walks::default();
-    let depth = Limits::DEFAULT.depth;
+    let depth = DEPTH;
     for at in offsets {
         for (k, needle) in [&b"EI"[..], b">", b"\xff\xd9"].into_iter().enumerate() {
             assert_eq!(find(s, at, needle), next[k][at], "{needle:?} from {at}");
@@ -662,7 +668,7 @@ pub fn searched(s: &[u8]) {
     let openers: Vec<usize> = (0..n).filter(|&i| matches!(s[i], b'[' | b'<')).collect();
     let some = openers.iter().step_by((openers.len() / 32).max(1));
     for &at in std::iter::once(&0).chain(some) {
-        for depth in [Limits::DEFAULT.depth, 2] {
+        for depth in [DEPTH, 2] {
             let skimmed = next_raw(s, at, depth);
             assert_eq!(skimmed, next_raw_walked(s, at, depth), "from {at}");
         }
@@ -695,8 +701,8 @@ pub fn passes(data: &[u8]) {
         b"P0".to_vec(),
         dict! { "Type" => Object::name("Pagination"), "Subtype" => Object::name("Header") },
     )]);
-    let limits = &Limits::DEFAULT;
-    let ops: Vec<Result<Operation, Error>> = page.operations(&res, limits).collect();
+    let limits = &Lim::DEFAULT;
+    let ops: Vec<Result<Operation, Error>> = page.operations_under(&res, limits).collect();
     let error = ops.iter().find_map(|op| op.as_ref().err()).copied();
     let mut counted = Balance::default();
     let mut names = NameSet::default();
@@ -711,11 +717,11 @@ pub fn passes(data: &[u8]) {
     assert_eq!(read, error.map_or(Ok(names.clone()), Err), "names used");
     let found = stepped_marked(&page, &ops, &props, limits);
     assert_eq!(marked(&page, &props, &res, limits), found, "marked");
-    let shallow = Limits {
+    let shallow = Lim {
         depth: 2,
         ..*limits
     };
-    let ops_shallow: Vec<_> = page.operations(&res, &shallow).collect();
+    let ops_shallow: Vec<_> = page.operations_under(&res, &shallow).collect();
     assert_eq!(
         marked(&page, &props, &res, &shallow),
         stepped_marked(&page, &ops_shallow, &props, &shallow),
@@ -724,12 +730,12 @@ pub fn passes(data: &[u8]) {
     // What marked content holds under small caps, the values an operand
     // may build among them.
     for (cap, values) in [(0, limits.values), (5, 8), (data.len() / 8, limits.values)] {
-        let small = Limits {
-            marked: cap,
+        let small = Lim {
+            memory: Lim::marked(cap),
             values,
             ..*limits
         };
-        let ops_small: Vec<_> = page.operations(&res, &small).collect();
+        let ops_small: Vec<_> = page.operations_under(&res, &small).collect();
         assert_eq!(
             marked(&page, &props, &res, &small),
             stepped_marked(&page, &ops_small, &props, &small),
@@ -767,7 +773,7 @@ fn kept_by_hand(
     drop: &[SpanAcross],
     names: &NameSet,
 ) {
-    let limits = &Limits::DEFAULT;
+    let limits = &Lim::DEFAULT;
     let ranges: Vec<Range<usize>> = drop.iter().filter_map(|&s| page.offsets(s)).collect();
     assert_eq!(ranges.len(), drop.len(), "each range in the content");
     let mut kept_balance = Balance::default();
@@ -805,17 +811,18 @@ fn stepped_marked<'p>(
     page: &Concat,
     ops: &[Result<Operation, Error>],
     props: &'p Properties,
-    limits: &Limits,
+    limits: &Lim,
 ) -> Result<Vec<crate::Marked<'p>>, Error> {
-    let mut nest = MarkedNest::new(props, limits);
+    let mut nest = MarkedNest::new(props).under(limits.caps());
+    let mut budget = limits.budget();
     let mut open: Vec<usize> = Vec::new();
     let mut opened = 0;
-    let mut left = limits.marked;
+    let mut left = limits.memory / MARKED_VALUE;
     for op in ops {
         let op = op.as_ref().map_err(|e| *e)?;
         let name = op.name();
         let opens = matches!(name, b"BMC" | b"BDC");
-        let event = match nest.step(page, op) {
+        let event = match nest.step(page, op, &mut budget) {
             Ok(event) => event,
             Err(e) => {
                 assert_eq!(e.at, op.at().start, "{e} where its operator is");
@@ -852,8 +859,10 @@ fn stepped_marked<'p>(
                     }
                     (Some(Props::Inline(_)), Some(list)) => assert!(list.is_dict()),
                     (None, list) => {
-                        let dict =
-                            |l: &Operand| l.object(limits).is_some_and(|o| o.as_dict().is_some());
+                        let dict = |l: &Operand| {
+                            l.object_under(limits.caps())
+                                .is_some_and(|o| o.as_dict().is_some())
+                        };
                         assert!(list.is_none_or(|l| !l.is_name() && !dict(&l)));
                     }
                     (props, list) => panic!("{props:?} from {list:?}"),
@@ -891,7 +900,7 @@ fn stepped_marked<'p>(
 /// it's written in the content and kept, a dictionary; None where that's
 /// past `left`, read under it, or a list past `limits.values`, where
 /// that's not the lesser, which reads as none.
-fn holds(op: &Operation, left: usize, limits: &Limits) -> Option<usize> {
+fn holds(op: &Operation, left: usize, limits: &Lim) -> Option<usize> {
     let left = left.checked_sub(1)?;
     let list = op
         .arg(0)
@@ -899,7 +908,7 @@ fn holds(op: &Operation, left: usize, limits: &Limits) -> Option<usize> {
     let Some(list) = list else {
         return Some(1);
     };
-    match list.object_within(limits, usize::MAX, true) {
+    match list.object_within(limits.caps(), usize::MAX, true) {
         Within::Values | Within::Cap => (limits.values <= left).then_some(1),
         Within::Read(_, values) if values > left => None,
         Within::Read(Some(list), values) if list.as_dict().is_some() => Some(1 + values),
@@ -945,7 +954,7 @@ fn resource_typed(op: &Operation) {
 /// looked past its token too, its decoder reading past its `EI`, which
 /// `limits` with the stand-in's reading doesn't. Whether it was written
 /// again.
-pub fn written_again(data: &[u8], res: &ResCx, limits: &Limits) -> bool {
+pub(crate) fn written_again(data: &[u8], res: &ResCx, limits: &Lim) -> bool {
     let Ok(ops) = operations(data, res, limits).collect::<Result<Vec<_>, _>>() else {
         return false;
     };
@@ -1473,7 +1482,7 @@ fn bound_elsewhere(needs: &ResourceNeeds) -> Reserved {
         category.push(&need.name, Object::null());
     }
     let resources = Object::from(bound);
-    Reserved::read(resolve_fn(|_| None), Some(&resources), &LIMITS)
+    Reserved::read(resolve_fn(|_| None), Some(&resources))
 }
 
 /// Pairs of objects `data`'s bytes choose, the second the first written again
@@ -1750,8 +1759,11 @@ const RANGES: usize = 8;
 /// without one of the keys, are refused. And the lists written again made
 /// with what `splice_each` takes out, where they're made: what's kept reads
 /// as it did, each list as it did without the keys ([`assert_made`]).
-/// Under a cap on what `splice_each`'s checks read, at what they read it's
-/// as with none, and a byte under it refused ([`SpliceError::Reads`]).
+/// Under work counted to the byte, at the work `splice_each` spends, what
+/// its checks read among it, a unit a byte, it's as with all a call may
+/// spend; a unit under it, it takes no group it didn't, and where its
+/// checks spent only what they read (no inline image's end was found), it's
+/// refused ([`SpliceError::Budget`]).
 /// With a color space of the resources counted past a cap, content that
 /// holds an image drawn in it is refused, naming the first such image,
 /// wherever a check reads as far as it, and never spliced; content that
@@ -1800,21 +1812,35 @@ pub fn spliced(data: &[u8]) -> usize {
         }
     }
     let read = "content marked reads";
-    let mut spent = 0;
-    let each = crate::splice::each(&page, &res, limits, &groups, &mut spent).expect(read);
-    let at = |splice_reads| Limits {
-        splice_reads,
+    let bytes = Lim {
+        scan_unit: 1,
         ..*limits
     };
-    let at_cap = splice_each(&page, &res, &at(spent), &groups).expect("read at the cap");
-    assert_eq!(at_cap.taken, each.taken, "at the cap, as with none");
-    if let Some(under) = spent.checked_sub(1) {
-        let refused = splice_each(&page, &res, &at(under), &groups);
-        assert_eq!(
-            refused.map(|e| e.taken),
-            Err(SpliceError::Reads { cap: under }),
-            "past the cap"
-        );
+    let (mut spent, mut budget) = (0, bytes.budget());
+    let each = crate::splice::each(&page, &res, bytes.how(), &mut budget, &groups, &mut spent);
+    let each = each.expect(read);
+    let work = budget.work_used();
+    assert!(work >= spent, "a unit each byte its checks read");
+    let reads_alone = work == spent;
+    let at = |work| Lim { work, ..bytes };
+    let at_cap = splice_each(&page, &res, &at(work), &groups).expect("read at the cap");
+    assert_eq!(
+        at_cap.taken, each.taken,
+        "at the cap, as with all a call may spend"
+    );
+    if let Some(under) = work.checked_sub(1) {
+        match splice_each(&page, &res, &at(under), &groups) {
+            Err(SpliceError::Budget(_)) => {}
+            Ok(fewer) => {
+                assert!(!reads_alone, "refused past the cap");
+                let more = (fewer.taken.iter().zip(&each.taken)).any(|(&now, &was)| now && !was);
+                assert!(!more, "none taken past the cap that wasn't");
+            }
+            Err(e) => {
+                let read = matches!(e, SpliceError::Read(_) | SpliceError::Capped(_));
+                assert!(!reads_alone && read, "{e:?} past the cap");
+            }
+        }
     }
     assert_eq!(spent == 0, groups.is_empty(), "each check counted");
     if !groups.is_empty() {
@@ -1835,7 +1861,7 @@ pub fn spliced(data: &[u8]) -> usize {
         for (g, &t) in groups.iter().zip(&taken) {
             assert_eq!(each.takes(&page, g[0]), t, "where it takes");
         }
-        let streams = each.streams(&page, &res, limits, &[]).expect(read);
+        let streams = streams(&each, &page, &res, limits, &[]).expect(read);
         let want = (!cuts.is_empty()).then(|| splice(&page, &res, limits, &cuts).expect("taken"));
         assert_eq!(streams, want, "the streams splice_each gives");
     }
@@ -1843,11 +1869,17 @@ pub fn spliced(data: &[u8]) -> usize {
     let mut lists = Vec::new();
     for &span in top.iter().take(RANGES) {
         if let Ok(Some(rewrite)) = without_keys(&page, &res, limits, span, &KEYS) {
-            let alone = nothing.streams(&page, &res, limits, std::slice::from_ref(&rewrite));
+            let alone = streams(
+                &nothing,
+                &page,
+                &res,
+                limits,
+                std::slice::from_ref(&rewrite),
+            );
             let rewritten = alone.expect("a list written again").expect("made");
             assert_rewritten(&page, &res, &rewritten);
             let twice = [rewrite.clone(), rewrite.clone()];
-            let twice = nothing.streams(&page, &res, limits, &twice);
+            let twice = streams(&nothing, &page, &res, limits, &twice);
             assert_eq!(
                 twice,
                 Ok(Some(rewritten)),
@@ -1855,7 +1887,7 @@ pub fn spliced(data: &[u8]) -> usize {
             );
             let one = |key| without_keys(&page, &res, limits, span, &KEYS[key..=key]);
             if let (Ok(Some(a)), Ok(Some(b))) = (one(0), one(1)) {
-                let both = nothing.streams(&page, &res, limits, &[a, b]);
+                let both = streams(&nothing, &page, &res, limits, &[a, b]);
                 assert!(matches!(both, Err(SpliceError::Overlap(_))), "{both:?}");
             }
             lists.push(rewrite);
@@ -1867,7 +1899,7 @@ pub fn spliced(data: &[u8]) -> usize {
             .filter(|(_, taken)| **taken)
             .flat_map(|(g, _)| g.iter().copied())
             .collect();
-        match each.streams(&page, &res, limits, &lists) {
+        match streams(&each, &page, &res, limits, &lists) {
             Ok(Some(streams)) => assert_made(&page, &res, &streams, &drop, &lists),
             Ok(None) => panic!("lists written again, made none"),
             Err(SpliceError::Unsafe(_) | SpliceError::List(_)) => {}
@@ -1879,8 +1911,8 @@ pub fn spliced(data: &[u8]) -> usize {
 
 /// Where the first inline image `content` holds whose size was counted
 /// past a cap is, read with `res` under `limits`, as far as it reads.
-fn first_capped(content: &Concat, res: &ResCx, limits: &Limits) -> Option<SpanAcross> {
-    let mut read = content.tokens(res, limits);
+fn first_capped(content: &Concat, res: &ResCx, limits: &Lim) -> Option<SpanAcross> {
+    let mut read = content.tokens_under(res, limits);
     while let Some(Ok((r, tok))) = read.next() {
         if matches!(tok, Tok::InlineImage(_)) && read.capped() {
             return Some(content.span(r));
@@ -1974,7 +2006,7 @@ enum Seen<'a> {
 /// [`Seen`]; `what` names it, where it doesn't read to its end.
 fn seen<'a>(content: &'a Concat, res: &ResCx, what: &str) -> Vec<(Range<usize>, Seen<'a>)> {
     let s = content.bytes();
-    let mut read = content.tokens(res, &LIMITS);
+    let mut read = content.tokens_under(res, &LIMITS);
     let mut out = Vec::new();
     while let Some(token) = read.next() {
         let (r, tok) = token.unwrap_or_else(|e| panic!("{what}: {e}"));
@@ -2100,11 +2132,14 @@ fn assert_rewritten(content: &Concat, res: &ResCx, rewritten: &[Cow<[u8]>]) {
 /// where they are, and are white-space to the reading ([`high_bytes`]).
 /// Every operand read with a sink ([`faulted_operand`]) reads as it does
 /// without. Through a sink that wants none, none is told.
-pub(crate) fn faulted(content: &Concat, res: &ResCx, limits: &Limits) {
+pub(crate) fn faulted(content: &Concat, res: &ResCx, limits: &Lim) {
     let s = content.bytes();
-    let plain: Vec<_> = content.tokens(res, limits).collect();
+    let plain: Vec<_> = content.tokens_under(res, limits).collect();
     let mut kept = Collected::default();
-    let read: Vec<_> = content.tokens(res, limits).with_sink(&mut kept).collect();
+    let read: Vec<_> = content
+        .tokens_under(res, limits)
+        .with_sink(&mut kept)
+        .collect();
     assert_eq!(read, plain, "the same tokens through a sink");
     in_order(s, &kept.0);
     divided(content, &plain, &kept.0);
@@ -2125,12 +2160,12 @@ pub(crate) fn faulted(content: &Concat, res: &ResCx, limits: &Limits) {
 
     let shown = crate::operations::written;
     let plain: Vec<String> = content
-        .operations(res, limits)
+        .operations_under(res, limits)
         .map(|op| shown(&op))
         .collect();
     let mut faults = Collected::default();
     let read: Vec<_> = content
-        .operations(res, limits)
+        .operations_under(res, limits)
         .with_sink(&mut faults)
         .collect();
     let shown_read: Vec<String> = read.iter().map(shown).collect();
@@ -2159,7 +2194,7 @@ pub(crate) fn faulted(content: &Concat, res: &ResCx, limits: &Limits) {
 
     let mut unwanted = Unwanted::default();
     let count = content
-        .operations(res, limits)
+        .operations_under(res, limits)
         .with_sink(&mut unwanted)
         .count();
     assert_eq!(count, plain.len());
@@ -2172,19 +2207,19 @@ pub(crate) fn faulted(content: &Concat, res: &ResCx, limits: &Limits) {
 /// with no object made the same, in the same order; a sink that wants
 /// none is told none; and an operand that's no array or dictionary, whose
 /// faults are its token's, has none told here.
-fn faulted_operand(s: &[u8], operand: &Operand, limits: &Limits) {
+fn faulted_operand(s: &[u8], operand: &Operand, limits: &Lim) {
     let mut kept = Collected::default();
-    let read = operand.object_with(limits, &mut kept);
-    assert_eq!(read, operand.object(limits), "the same object");
+    let read = operand.object_with_under(limits.caps(), &mut kept);
+    assert_eq!(read, operand.object_under(limits.caps()), "the same object");
     let mut walked = Collected::default();
-    let by_walk = operand.walked(limits, &mut walked);
+    let by_walk = operand.walked(limits.caps(), &mut walked);
     assert_eq!(
         (&read, &kept.0),
         (&by_walk, &walked.0),
         "what the walk reads"
     );
     let mut told = Collected::default();
-    operand.faults_with(limits, &mut told);
+    operand.faults_under(limits.caps(), &mut told);
     assert_eq!(told.0, kept.0, "the same faults with no object made");
     let r = operand.range();
     for (at, _) in &kept.0 {
@@ -2195,8 +2230,8 @@ fn faulted_operand(s: &[u8], operand: &Operand, limits: &Limits) {
         assert!(kept.0.is_empty(), "a token's own faults are the tokens'");
     }
     let mut unwanted = Unwanted::default();
-    operand.object_with(limits, &mut unwanted);
-    operand.faults_with(limits, &mut unwanted);
+    operand.object_with_under(limits.caps(), &mut unwanted);
+    operand.faults_under(limits.caps(), &mut unwanted);
     assert!(unwanted.0.is_empty(), "none told where none is wanted");
 }
 
@@ -2247,7 +2282,7 @@ fn divided(content: &Concat, tokens: &Read, faults: &[(Range<usize>, Fault)]) {
 fn high_bytes(
     content: &Concat,
     res: &ResCx,
-    limits: &Limits,
+    limits: &Lim,
     tokens: &Read,
     faults: &[(Range<usize>, Fault)],
 ) {
@@ -2318,7 +2353,10 @@ fn high_bytes(
         })
     };
     let mut kept = Collected::default();
-    let read: Vec<_> = again.tokens(res, limits).with_sink(&mut kept).collect();
+    let read: Vec<_> = again
+        .tokens_under(res, limits)
+        .with_sink(&mut kept)
+        .collect();
     let (was, now): (Vec<_>, Vec<_>) = (
         tokens.iter().map(shape).collect(),
         read.iter().map(shape).collect(),
@@ -2369,7 +2407,7 @@ fn dict_end(s: &[u8], bi: usize, depth: usize) -> Option<(Range<usize>, bool)> {
 /// alone has a keyword where a key should be, told as [`Fault::LoneBi`],
 /// from the `BI` to the keyword, where reading reaches the keyword: where
 /// no error stops it before. And nothing else is told as either.
-fn dict_ends(s: &[u8], tokens: &Read, faults: &[(Range<usize>, Fault)], limits: &Limits) {
+fn dict_ends(s: &[u8], tokens: &Read, faults: &[(Range<usize>, Fault)], limits: &Lim) {
     let stop = tokens.last().and_then(|t| t.as_ref().err()).map(|e| e.at);
     let mut told = Vec::new();
     for (r, tok) in tokens.iter().flatten() {
@@ -2461,7 +2499,7 @@ fn in_order(s: &[u8], faults: &[(Range<usize>, Fault)]) {
 /// end no operation's; the same error, and nothing after. Each operand
 /// and each inline image as [`operation`] checks it, and each operation
 /// stepped through the graphics objects' states ([`stepped`]).
-fn grouped(s: &[u8], mut read: Operations, tokens: &Read, limits: &Limits) {
+fn grouped(s: &[u8], mut read: Operations, tokens: &Read, limits: &Lim) {
     let mut states = [State::ContentStream, State::GlyphStart];
     let mut operands = Vec::new();
     for token in tokens {
@@ -2507,7 +2545,7 @@ fn operation(
     at: Range<usize>,
     image: Option<Range<usize>>,
     operands: &[Range<usize>],
-    limits: &Limits,
+    limits: &Lim,
 ) {
     assert_eq!(op.at(), at);
     typed(op, image.is_some());
@@ -2641,7 +2679,7 @@ fn stepped(state: State, op: &Operation) -> State {
 /// last ending at its `]` or with it, read as the array's elements do,
 /// each its number too, and each but a keyword or a `[` that opens none,
 /// no objects, read again as itself ([`operand_reads`]).
-fn operand(s: &[u8], operand: &Operand, limits: &Limits) {
+fn operand(s: &[u8], operand: &Operand, limits: &Lim) {
     let bytes = operand.bytes();
     let kinds = [
         operand.is_number(),
@@ -2673,8 +2711,10 @@ fn operand(s: &[u8], operand: &Operand, limits: &Limits) {
         assert_eq!(element.bytes(), &s[e.clone()]);
         number(element);
         match next_raw(element.bytes(), 0, UNCAPPED) {
-            Some(Ok((_, Raw::Op))) => assert_eq!(element.object(limits), None, "a keyword"),
-            _ if element.bytes() == b"[" => assert_eq!(element.object(limits), None),
+            Some(Ok((_, Raw::Op))) => {
+                assert_eq!(element.object_under(limits.caps()), None, "a keyword")
+            }
+            _ if element.bytes() == b"[" => assert_eq!(element.object_under(limits.caps()), None),
             _ => operand_reads(element.bytes(), limits),
         }
         at = e.end;
@@ -2683,12 +2723,15 @@ fn operand(s: &[u8], operand: &Operand, limits: &Limits) {
     if at < r.end {
         assert!(blank(&s[at..r.end - 1]), "only white-space after");
     }
-    if let Some(Value::Array(read)) = operand.object(limits).map(Object::into_value) {
-        let inside = Limits {
+    if let Some(Value::Array(read)) = operand.object_under(limits.caps()).map(Object::into_value) {
+        let inside = Lim {
             depth: limits.depth.saturating_sub(1),
             ..*limits
         };
-        let each: Vec<Object> = elements.iter().filter_map(|e| e.object(&inside)).collect();
+        let each: Vec<Object> = elements
+            .iter()
+            .filter_map(|e| e.object_under(inside.caps()))
+            .collect();
         assert_eq!(each, read, "the elements read as the array's");
     }
 }
@@ -2748,11 +2791,11 @@ fn number(operand: &Operand) {
 /// as a walk of every token reads it, is the same: a token that opens
 /// nothing, read before the walk, and an array's tokens, skimmed, are the
 /// walk's, so every fault the tokens tell of them is too.
-fn tiled<'a>(content: &'a Concat, res: &ResCx, limits: &Limits) -> Read<'a> {
+fn tiled<'a>(content: &'a Concat, res: &ResCx, limits: &Lim) -> Read<'a> {
     let s = content.bytes();
     let mut at = 0;
     let mut read = Vec::new();
-    let mut lexed = content.tokens(res, limits);
+    let mut lexed = content.tokens_under(res, limits);
     for token in lexed.by_ref() {
         // Each token, or its error, as the walk reads it from where it's
         // read: the shortcut for one that opens nothing, and the skim, the
@@ -2789,7 +2832,7 @@ fn tiled<'a>(content: &'a Concat, res: &ResCx, limits: &Limits) -> Read<'a> {
                     r.start + 2 <= data.start && data.end <= r.end - 2,
                     "{data:?} in {r:?}"
                 );
-                assert!(data.len() <= limits.inline_image);
+                assert!(data.len() <= limits.stream_bytes);
             }
         }
         at = r.end;
@@ -2806,7 +2849,7 @@ fn tiled<'a>(content: &'a Concat, res: &ResCx, limits: &Limits) -> Read<'a> {
 /// too, by no more than the 255 bytes PDFium reads. Its bytes read again
 /// as a token are it, whole, and it's an object, a dictionary among them,
 /// where that reading makes one.
-fn operand_reads(operand: &[u8], limits: &Limits) {
+fn operand_reads(operand: &[u8], limits: &Lim) {
     let read = object(operand, limits).map(|o| o.into_value());
     let made = match next_raw(operand, 0, UNCAPPED) {
         Some(Ok((r, Raw::Operand { object }))) => {
@@ -3152,7 +3195,7 @@ mod tests {
         let res = ResCx::new([(b"CS3".to_vec(), 3)]);
         let seeds = fixtures();
         for (i, seed) in seeds.iter().enumerate() {
-            let read: Vec<_> = tokens(seed, &res, &Limits::DEFAULT)
+            let read: Vec<_> = tokens(seed, &res, &Lim::DEFAULT)
                 .collect::<Result<_, _>>()
                 .unwrap_or_else(|e| panic!("seed {i}: {e}"));
             if i < 15 {
@@ -3165,7 +3208,7 @@ mod tests {
             // image's Flate header asks for a dictionary named past it.
             let passed = matches!(i, 14 | 17 | 18 | 28);
             assert_eq!(
-                written_again(seed, &res, &Limits::DEFAULT),
+                written_again(seed, &res, &Lim::DEFAULT),
                 !passed,
                 "seed {i}"
             );
@@ -3179,7 +3222,7 @@ mod tests {
         let made: Vec<usize> = seeds[19..29].iter().map(|seed| spliced(seed)).collect();
         assert_eq!(made, [1, 0, 3, 1, 1, 3, 1, 1, 0, 0]);
         let last = seeds.last().unwrap();
-        let scn = operations(last, &res, &Limits::DEFAULT)
+        let scn = operations(last, &res, &Lim::DEFAULT)
             .nth(2)
             .unwrap()
             .unwrap();

@@ -258,16 +258,43 @@ fn a_damaged_file_reads_as_pdfium_reads_it_or_as_verified() {
 }
 
 /// A stream past the reader's cap is capped, never damaged and never read
-/// as none; streams joined past the content's cap are too large; each `Why`
-/// kept.
+/// as none; streams joined past the bounds they're joined within are too
+/// large; each `Why` kept. A page's content is joined within the file's
+/// bounds, so a stream past their `stream_bytes` is past both, and the join
+/// says so first.
 #[test]
 fn a_stream_past_a_cap_says_so() {
     let file = one_page("0 0 m 9 9 l S");
+    // The content of `pdf`'s page, as its reading's page tree lists it,
+    // joined within `bounds`.
+    let content = |pdf: &pdfs::Pdf<_>, bounds: &Bounds| {
+        let reading = pdf.reading();
+        let catalog = pdfs::pdf_semantics::catalog(reading, reading.trailer().dict());
+        let catalog = catalog.unwrap().unwrap();
+        let table = pdfs::pdf_semantics::pages::pages(reading, catalog, Rules::Pdfium, &mut ());
+        let table = table.unwrap();
+        pdfs::page::content(reading, table.get(0).unwrap(), bounds)
+    };
+    let too_large = |refused: &Error| {
+        assert!(
+            matches!(
+                refused,
+                Error::Content(Pushed::TooLarge(TooLarge { cap: 4 }))
+            ),
+            "{refused:?}"
+        );
+        assert_eq!(
+            refused.to_string(),
+            "its streams decode to more than 4 bytes"
+        );
+    };
+
     let mut options = Options::DEFAULT;
     options.bounds.stream_bytes = 4;
     let pdf = options.from_bytes(&file[..]).unwrap();
-    let refused = pdf.pages().unwrap().get(0).unwrap().content().unwrap_err();
-    match &refused {
+    too_large(&pdf.pages().unwrap().get(0).unwrap().content().unwrap_err());
+    // Joined within more, the stream is past the reader's cap alone.
+    match content(&pdf, &Bounds::DEFAULT).unwrap_err() {
         Error::Content(Pushed::Decode(unreadable)) => {
             assert_eq!(unreadable.why, Why::Capped);
             assert_eq!(unreadable.id, ObjectId::new(10, 0));
@@ -288,21 +315,9 @@ fn a_stream_past_a_cap_says_so() {
         other => panic!("{other:?}"),
     }
 
-    let mut options = Options::DEFAULT;
-    options.limits.content.content = 4;
-    let pdf = options.from_bytes(&file[..]).unwrap();
-    let refused = pdf.pages().unwrap().get(0).unwrap().content().unwrap_err();
-    assert!(
-        matches!(
-            refused,
-            Error::Content(Pushed::TooLarge(TooLarge { cap: 4 }))
-        ),
-        "{refused:?}"
-    );
-    assert_eq!(
-        refused.to_string(),
-        "its streams decode to more than 4 bytes"
-    );
+    // Joined within bounds of 4 bytes, the page's content is too large, the
+    // reading's own stream read whole.
+    too_large(&content(&whole, &Bounds::DEFAULT.with_stream_bytes(4)).unwrap_err());
 }
 
 /// The settings of a file encrypted under AES-256 by `user` and `owner`.

@@ -12,10 +12,12 @@
 //! accessors follow one more. The numbers it asks of a space are read as its
 //! accessors read them ([`integer`], [`float`]).
 
+use pdf_objects::limits::Budget;
 use pdf_objects::{Object, ObjectId, Resolve, Unreadable, Value, Why};
 
 use crate::function::{self, Shape};
-use crate::limits::Limits;
+use crate::limits::Caps;
+use crate::walk::Purse;
 
 /// What a space that doesn't load counts as: PDFium's default for an inline
 /// image's data whose space it can't make out.
@@ -37,14 +39,17 @@ const MOST_UNDERLYING: u32 = 16;
 /// bytes of a name or a string, and a function by its dictionary alone: no
 /// stream is decoded, so a sampled function too short for its sizes and a
 /// PostScript function that doesn't parse count as loading, where PDFium's
-/// don't. Past a cap of [`Limits`], a branch doesn't load.
+/// don't. Each object looked up is a unit of `budget`'s work, and past what's
+/// left of it, or past [`SPACE_DEPTH`](crate::SPACE_DEPTH) levels, a branch
+/// doesn't load.
 ///
 /// A count where a cap was met can't be told from one of a space that doesn't
 /// load: [`counted`] says which it is.
 ///
 /// ```
+/// use pdf_color::components;
+/// use pdf_color::pdf_objects::limits::Bounds;
 /// use pdf_color::pdf_objects::{Object, ObjectId, resolve_fn};
-/// use pdf_color::{Limits, components};
 ///
 /// let file: Vec<Object> = vec![
 ///     Object::name("DeviceCMYK"),
@@ -53,7 +58,7 @@ const MOST_UNDERLYING: u32 = 16;
 ///     Object::reference(9),
 /// ];
 /// let nothing = resolve_fn(|_: ObjectId| None);
-/// let count = |at: usize| components(nothing, &file[at], &Limits::DEFAULT);
+/// let count = |at: usize| components(nothing, &file[at], &mut Bounds::DEFAULT.budget());
 /// assert_eq!(count(0), Ok(Some(4)));
 /// // The underlying space's components, and the pattern's name.
 /// assert_eq!(count(1), Ok(Some(4)));
@@ -72,9 +77,9 @@ const MOST_UNDERLYING: u32 = 16;
 pub fn components<'o, R: Resolve<'o>>(
     objects: R,
     value: &'o Object,
-    limits: &Limits,
+    budget: &mut Budget,
 ) -> Result<Option<u32>, Unreadable> {
-    counted(objects, value, limits).map(|counted| counted.count)
+    counted(objects, value, budget).map(|counted| counted.count)
 }
 
 /// What [`counted`] gives: a space's count, and whether it's sure.
@@ -86,27 +91,31 @@ pub fn components<'o, R: Resolve<'o>>(
 pub struct Counted {
     /// What [`components`] gives.
     pub count: Option<u32>,
-    /// Whether a cap of [`Limits`] ended a branch of it, so that `count` is what
-    /// that branch not loading makes it, which may not be what PDFium counts.
+    /// Whether the budget running out, or [`SPACE_DEPTH`](crate::SPACE_DEPTH),
+    /// ended a branch of it, so that `count` is what that branch not loading
+    /// makes it, which may not be what PDFium counts.
     pub capped: bool,
 }
 
 /// What [`components`] gives, and whether a cap ended a branch of it, for a
 /// caller that acts on where an image's data ends and would refuse what it can't
-/// be sure of, or read it again under larger caps.
+/// be sure of, or read it again with more to spend.
 ///
 /// ```
+/// use pdf_color::counted;
+/// use pdf_color::pdf_objects::limits::Bounds;
 /// use pdf_color::pdf_objects::{Object, ObjectId, resolve_fn};
-/// use pdf_color::{Limits, counted};
 ///
-/// let nested = Object::from(vec![Object::from(vec![Object::name("DeviceGray")])]);
-/// let nothing = resolve_fn(|_: ObjectId| None);
-/// let whole = counted(nothing, &nested, &Limits::DEFAULT).unwrap();
+/// // An array of one, its element a reference to a gray space.
+/// let gray = Object::name("DeviceGray");
+/// let nested = Object::from(vec![Object::reference(1)]);
+/// let objects = resolve_fn(|id: ObjectId| (id.number == 1).then_some(&gray));
+/// let whole = counted(objects, &nested, &mut Bounds::DEFAULT.budget()).unwrap();
 /// assert_eq!((whole.count, whole.capped), (Some(1), false));
 ///
-/// let mut limits = Limits::DEFAULT;
-/// limits.space_depth = 0;
-/// let cut = counted(nothing, &nested, &limits).unwrap();
+/// // With no work left to look the reference up, that branch doesn't load.
+/// let mut spent = Bounds::DEFAULT.with_work(0).budget();
+/// let cut = counted(objects, &nested, &mut spent).unwrap();
 /// assert_eq!((cut.count, cut.capped), (Some(3), true));
 /// ```
 ///
@@ -116,9 +125,19 @@ pub struct Counted {
 pub fn counted<'o, R: Resolve<'o>>(
     objects: R,
     value: &'o Object,
-    limits: &Limits,
+    budget: &mut Budget,
 ) -> Result<Counted, Unreadable> {
-    let mut walk = Walk::within(objects, limits, 0);
+    counted_under(objects, value, Caps::DEFAULT, budget)
+}
+
+/// [`counted`], under `caps`.
+pub(crate) fn counted_under<'o, R: Resolve<'o>>(
+    objects: R,
+    value: &'o Object,
+    caps: Caps,
+    budget: &mut Budget,
+) -> Result<Counted, Unreadable> {
+    let mut walk = Walk::new(objects, caps, Purse::Work(budget));
     let count = match walk.hop(value)? {
         Some(at) => Some(walk.top(at, 0)?.map_or(UNLOADED, |space| space.components)),
         None if walk.capped => Some(UNLOADED),
@@ -174,11 +193,11 @@ pub(crate) struct Hop<'o> {
     pub(crate) id: Option<ObjectId>,
 }
 
-/// One space's reading: what's been spent, and what's on the way down.
+/// One space's reading: what it spends, and what's on the way down.
 pub(crate) struct Walk<'l, R> {
     objects: R,
-    limits: &'l Limits,
-    visits: usize,
+    caps: Caps,
+    purse: Purse<'l>,
     /// The objects on the current path, by number, as PDFium's `visited` has
     /// them: one seen again doesn't load. Pushed to only for a reference, and
     /// at most as long as the depth lets the path be.
@@ -263,20 +282,15 @@ pub(crate) fn float(object: &Object) -> f32 {
 }
 
 impl<'l, 'o, R: Resolve<'o>> Walk<'l, R> {
-    /// A walk with `visits` already spent, by one that goes on from there.
-    pub(crate) fn within(objects: R, limits: &'l Limits, visits: usize) -> Walk<'l, R> {
+    /// A walk under `caps` that spends its visits from `purse`.
+    pub(crate) fn new(objects: R, caps: Caps, purse: Purse<'l>) -> Walk<'l, R> {
         Walk {
             objects,
-            limits,
-            visits,
+            caps,
+            purse,
             path: Vec::new(),
             capped: false,
         }
-    }
-
-    /// The visits spent so far, those it was given among them.
-    pub(crate) fn spent(&self) -> usize {
-        self.visits
     }
 
     /// Whether a cap ended a branch.
@@ -294,11 +308,10 @@ impl<'l, 'o, R: Resolve<'o>> Walk<'l, R> {
 
     /// One visit spent, or none left to spend.
     pub(crate) fn spend(&mut self) -> bool {
-        if self.visits >= self.limits.space_visits {
+        if !self.purse.spend() {
             self.capped = true;
             return false;
         }
-        self.visits += 1;
         true
     }
 
@@ -357,7 +370,7 @@ impl<'l, 'o, R: Resolve<'o>> Walk<'l, R> {
         depth: usize,
         read: fn(&mut Self, Hop<'o>, usize) -> Result<Option<T>, Unreadable>,
     ) -> Result<Option<T>, Unreadable> {
-        if depth > self.limits.space_depth {
+        if depth > self.caps.space_depth {
             self.capped = true;
             return Ok(None);
         }
@@ -588,6 +601,7 @@ mod tests {
     use std::cell::{Cell, RefCell};
     use std::collections::BTreeMap;
 
+    use pdf_objects::limits::Bounds;
     use pdf_objects::parse::Parser;
     use pdf_objects::resolve_fn;
 
@@ -620,7 +634,7 @@ mod tests {
     /// What `text` counts as, with `extra` for its objects.
     fn counted(text: &str, extra: &[&str]) -> Option<u32> {
         let (value, objects) = (value(text), objects(extra));
-        components(&objects, &value, &Limits::DEFAULT).unwrap()
+        components(&objects, &value, &mut Budget::default()).unwrap()
     }
 
     /// Each `(value, count)`, with no objects.
@@ -1263,20 +1277,27 @@ mod tests {
         (Object::reference(5), objects)
     }
 
+    /// At [`SPACE_DEPTH`](crate::SPACE_DEPTH) itself, and past a depth set
+    /// either side of it.
     #[test]
     fn past_the_depth_a_chain_does_not_load() {
+        let under = |depth| Caps {
+            space_depth: depth,
+            ..Caps::DEFAULT
+        };
         let (value, objects) = chain(64);
-        assert_eq!(components(&objects, &value, &Limits::DEFAULT), Ok(Some(4)));
-        let mut small = Limits::DEFAULT;
-        small.space_depth = 63;
-        assert_eq!(components(&objects, &value, &small), Ok(Some(3)));
-        assert!(super::counted(&objects, &value, &small).unwrap().capped);
+        assert_eq!(crate::SPACE_DEPTH, 64);
+        assert_eq!(
+            components(&objects, &value, &mut Budget::default()),
+            Ok(Some(4))
+        );
+        let small = counted_under(&objects, &value, under(63), &mut Budget::default()).unwrap();
+        assert_eq!((small.count, small.capped), (Some(3), true));
         let (value, objects) = chain(65);
-        assert_eq!(components(&objects, &value, &Limits::DEFAULT), Ok(Some(3)));
-        let mut large = Limits::DEFAULT;
-        large.space_depth = 65;
-        assert_eq!(components(&objects, &value, &large), Ok(Some(4)));
-        assert!(!super::counted(&objects, &value, &large).unwrap().capped);
+        let past = super::counted(&objects, &value, &mut Budget::default()).unwrap();
+        assert_eq!((past.count, past.capped), (Some(3), true));
+        let large = counted_under(&objects, &value, under(65), &mut Budget::default()).unwrap();
+        assert_eq!((large.count, large.capped), (Some(4), false));
     }
 
     /// A resolver over `objects` that counts what it's asked.
@@ -1302,19 +1323,29 @@ mod tests {
             objects: &objects,
             asked: &asked,
         };
-        let mut limits = Limits::DEFAULT;
-        assert_eq!(components(&counting, &value, &limits), Ok(Some(4)));
+        let work = |units| Bounds::DEFAULT.with_work(units).budget();
+        let mut budget = Budget::default();
+        assert_eq!(components(&counting, &value, &mut budget), Ok(Some(4)));
         assert_eq!(asked.get(), 11);
-        limits.space_visits = 11;
-        assert_eq!(components(&counting, &value, &limits), Ok(Some(4)));
-        limits.space_visits = 10;
+        // Each visit is a unit of the call's work.
+        assert_eq!(budget.work_used(), 11);
+        let mut budget = work(11);
+        assert_eq!(components(&counting, &value, &mut budget), Ok(Some(4)));
+        assert_eq!(budget.work_remaining(), 0);
         asked.set(0);
-        assert_eq!(components(&counting, &value, &limits), Ok(Some(3)));
+        let mut budget = work(10);
+        assert_eq!(components(&counting, &value, &mut budget), Ok(Some(3)));
         assert_eq!(asked.get(), 10);
-        limits.space_visits = 0;
+        assert_eq!(budget.work_used(), 10);
         asked.set(0);
-        assert_eq!(components(&counting, &value, &limits), Ok(Some(3)));
+        assert_eq!(components(&counting, &value, &mut work(0)), Ok(Some(3)));
         assert_eq!(asked.get(), 0);
+        // What one count spent is gone for the next, under one budget.
+        let mut budget = work(15);
+        asked.set(0);
+        assert_eq!(components(&counting, &value, &mut budget), Ok(Some(4)));
+        assert_eq!(components(&counting, &value, &mut budget), Ok(Some(3)));
+        assert_eq!(asked.get(), 15);
     }
 
     /// Stitching functions `levels` deep, each with `width` subfunctions, the
@@ -1345,22 +1376,20 @@ mod tests {
             asked: &asked,
         };
         assert_eq!(
-            components(&counting, &device_n, &Limits::DEFAULT),
+            components(&counting, &device_n, &mut Budget::default()),
             Ok(Some(2))
         );
         assert_eq!(asked.get(), 1 + 2 + 4 + 8);
-        // Thirty levels of two is past any budget, and stops at it.
+        // Thirty levels of two is past the budget given, and stops at it.
         let objects = stitched(30, 2);
         let asked = Cell::new(0);
         let counting = Counting {
             objects: &objects,
             asked: &asked,
         };
-        assert_eq!(
-            components(&counting, &device_n, &Limits::DEFAULT),
-            Ok(Some(3))
-        );
-        assert_eq!(asked.get(), Limits::DEFAULT.space_visits);
+        let mut budget = Bounds::DEFAULT.with_work(4096).budget();
+        assert_eq!(components(&counting, &device_n, &mut budget), Ok(Some(3)));
+        assert_eq!(asked.get(), 4096);
     }
 
     #[test]
@@ -1372,10 +1401,12 @@ mod tests {
         );
         let space = value(&format!("[/DeviceN [/A /B] /DeviceGray {function}]"));
         let nothing = resolve_fn(|_: ObjectId| None);
-        assert_eq!(components(nothing, &space, &Limits::DEFAULT), Ok(Some(2)));
-        let mut limits = Limits::DEFAULT;
-        limits.space_visits = 99;
-        assert_eq!(components(nothing, &space, &limits), Ok(Some(3)));
+        assert_eq!(
+            components(nothing, &space, &mut Budget::default()),
+            Ok(Some(2))
+        );
+        let mut budget = Bounds::DEFAULT.with_work(99).budget();
+        assert_eq!(components(nothing, &space, &mut budget), Ok(Some(3)));
     }
 
     /// A resolver that fails each lookup for `why`.
@@ -1422,11 +1453,11 @@ mod tests {
             let parsed = value(text);
             let want = counted(text, &[]);
             let damaged = Failing { why: Why::Damaged };
-            let read = components(damaged, &parsed, &Limits::DEFAULT);
+            let read = components(damaged, &parsed, &mut Budget::default());
             assert_eq!(read, Ok(want), "{text}");
             // `Why::Filter` only a stream's data is, never a resolver's answer.
             for why in [Why::Capped, Why::Locked, Why::Source] {
-                let read = components(Failing { why }, &parsed, &Limits::DEFAULT);
+                let read = components(Failing { why }, &parsed, &mut Budget::default());
                 let error = read.expect_err(text);
                 assert_eq!((error.id, error.why), (ObjectId::new(5, 0), why), "{text}");
             }
@@ -1440,15 +1471,15 @@ mod tests {
         let dynamic: &dyn Resolve = &closure;
         let reference = Object::reference(5);
         assert_eq!(
-            components(&objects, &reference, &Limits::DEFAULT),
+            components(&objects, &reference, &mut Budget::default()),
             Ok(Some(4))
         );
         assert_eq!(
-            components(closure, &reference, &Limits::DEFAULT),
+            components(closure, &reference, &mut Budget::default()),
             Ok(Some(4))
         );
         assert_eq!(
-            components(dynamic, &reference, &Limits::DEFAULT),
+            components(dynamic, &reference, &mut Budget::default()),
             Ok(Some(4))
         );
         // Nothing's copied that a caller could see, nor kept between calls.
@@ -1458,11 +1489,11 @@ mod tests {
             objects.get(&id)
         });
         assert_eq!(
-            components(recording, &reference, &Limits::DEFAULT),
+            components(recording, &reference, &mut Budget::default()),
             Ok(Some(4))
         );
         assert_eq!(
-            components(recording, &reference, &Limits::DEFAULT),
+            components(recording, &reference, &mut Budget::default()),
             Ok(Some(4))
         );
         assert_eq!(*seen.borrow(), [ObjectId::new(5, 0), ObjectId::new(5, 0)]);

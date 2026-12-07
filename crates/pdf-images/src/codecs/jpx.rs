@@ -333,7 +333,7 @@ where
             profile,
             u32::from(*num_channels),
             &local_opts,
-            &limits.color,
+            &limits.bounds.budget(),
             &mut color_sink,
         )
     {
@@ -353,7 +353,7 @@ where
         empty,
         &fallback_space,
         &local_opts,
-        &limits.color,
+        &mut limits.bounds.budget(),
         &mut color_sink,
     )?
     .ok_or(Error::MissingColorSpace)

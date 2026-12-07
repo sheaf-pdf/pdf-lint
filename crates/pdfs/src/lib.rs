@@ -309,7 +309,7 @@ mod tests {
             id::<crate::structure::Document>,
             id::<crate::pdf_structure::Document>,
         );
-        same(id::<crate::color::Limits>, id::<crate::pdf_color::Limits>);
+        same(id::<crate::color::Family>, id::<crate::pdf_color::Family>);
         #[cfg(feature = "images")]
         same(id::<crate::images::Limits>, id::<crate::pdf_images::Limits>);
         same(

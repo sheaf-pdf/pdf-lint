@@ -1739,18 +1739,16 @@ pub fn over(data: &[u8]) -> Vec<Vec<u8>> {
     written
 }
 
-/// What [`over`] holds of `doc`, read from `reading`, under caps on its trees
-/// that the input picks: a page tree's depth, and a name tree's depth and nodes
-/// (`Limits::page_depth`, `tree_depth` and `tree_nodes`). Laid out under them,
-/// it's refused for an encryption the writer can't write as it is under the
-/// defaults, as that's refused before its page tree is walked; otherwise it's
-/// refused for its page tree's depth where a walk of it under them stops there,
-/// and is otherwise held as [`written_back`] holds a write. And `out`,
-/// what [`over`] wrote of it in the clear under the defaults, has its facts read
-/// under them: where a walk of its page tree under them stops at its depth, the
-/// page tree is told as not judged, and nothing that depends on it is judged;
-/// where it doesn't, its pages and nodes, and what wasn't read, are what they
-/// are under the defaults.
+/// What [`over`] holds of `doc`, read from `reading`, with its name trees each
+/// read within work that the input picks (`Limits::tree_nodes`, a unit a node,
+/// as pdf-semantics' walk spends it). Laid out so, it's refused for an
+/// encryption the writer can't write as it is under the defaults, as that's
+/// refused before its page tree is walked; otherwise it's refused for its page
+/// tree's depth where a walk of it stops there, as deep as pdf-semantics walks
+/// one, and is otherwise held as [`written_back`] holds a write. And `out`,
+/// what [`over`] wrote of it in the clear under the defaults, has its facts
+/// read so: its page tree, which was laid out, so walked whole, has its pages
+/// and nodes, and what wasn't read, as they are under the defaults.
 #[cfg(feature = "family")]
 fn under_lowered_caps<S: pdf_structure::ByteSource>(
     data: &[u8],
@@ -1769,18 +1767,15 @@ fn under_lowered_caps<S: pdf_structure::ByteSource>(
     // By the input's length, which a fuzzer's mutations move most.
     let mut options = family::Options::DEFAULT;
     options.threads = 1;
-    options.limits.page_depth = 1 + data.len() % 3;
-    options.limits.tree_depth = data.len() / 3 % 3;
-    options.limits.tree_nodes = 1 + data.len() / 9 % 8;
+    options.limits.tree_nodes = data.len() % 9;
     let lowered = options.limits;
-    // Whether ISO's walk of `doc`'s page tree reads under the defaults and
-    // stops at its depth under the lowered caps.
+    // Whether ISO's walk of `doc`'s page tree stops at its depth.
     let too_deep = |doc: &pdf_structure::Document| {
         let Ok(Some(root)) = catalog(doc, doc.trailer().dict()) else {
             return false;
         };
-        let walk = |limits: &Limits| pages::pages(doc, root, Rules::Iso, &limits.trees(), &mut ());
-        walk(&Limits::DEFAULT).is_ok() && matches!(walk(&lowered), Err(pages::Error::TooDeep))
+        let walk = pages::pages(doc, root, Rules::Iso, &mut ());
+        matches!(walk, Err(pages::Error::TooDeep))
     };
     let (_, written) = written_back(reading, doc, None, "", Kind::Table, &options);
     match doc.encryption() {
@@ -1809,19 +1804,10 @@ fn under_lowered_caps<S: pdf_structure::ByteSource>(
     let back = again.to_document().expect("it reads whole");
     let full = family::facts(&again, &Limits::DEFAULT).expect("it's in memory");
     let capped = family::facts(&again, &lowered).expect("it's in memory");
-    let (verdict, findings) = judged_alike(&capped, &lowered);
-    if too_deep(&back) {
-        assert_eq!(capped.unread.pages, Some(Unread::Capped));
-        assert!(verdict.linearized && !verdict.judged_whole, "{verdict:?}");
-        let why = Unread::Capped;
-        assert!(
-            findings.contains(&Finding::PagesUnread { why }),
-            "{findings:?}"
-        );
-    } else {
-        let parts = |facts: &Facts| (facts.pages.clone(), facts.nodes.clone(), facts.unread);
-        assert_eq!(parts(&capped), parts(&full));
-    }
+    let _ = judged_alike(&capped, &lowered);
+    assert!(!too_deep(&back), "a tree laid out is walked whole");
+    let parts = |facts: &Facts| (facts.pages.clone(), facts.nodes.clone(), facts.unread);
+    assert_eq!(parts(&capped), parts(&full));
 }
 
 /// What [`over`] holds of a file written under its own encryptor as it is,
@@ -1987,7 +1973,6 @@ fn written_back<S: pdf_structure::ByteSource>(
         &options.limits,
     );
     let planned = planned.expect("it was planned");
-    let limits = pdf_semantics::Limits::DEFAULT;
     let root = back
         .trailer()
         .dict()
@@ -1996,7 +1981,7 @@ fn written_back<S: pdf_structure::ByteSource>(
     let catalog = root
         .and_then(|root| back.get_dict(root))
         .expect("it has a catalog");
-    let listed = pages(&back, catalog, Rules::Iso, &limits, &mut ()).expect("it has pages");
+    let listed = pages(&back, catalog, Rules::Iso, &mut ()).expect("it has pages");
     assert_eq!(listed.len(), planned.page_count() as usize);
     // What's written holds, nothing that says otherwise of what a page reaches.
     let read = family::facts(&again, &Limits::DEFAULT).expect("it's in memory");

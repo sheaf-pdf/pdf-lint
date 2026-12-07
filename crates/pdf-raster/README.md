@@ -30,7 +30,6 @@ use pdf_raster::pdf_content_streams::{Color, Reserved};
 use pdf_raster::pdf_gfx::{Canvas, Rect, Rotation};
 use pdf_raster::pdf_objects::pdf_tokenizer::Rules;
 use pdf_raster::pdf_objects::{Object, ObjectId, Stream, Unreadable, Why, WithStreams, dict};
-use pdf_raster::pdf_semantics::Limits as SemLimits;
 use pdf_raster::pdf_semantics::pages::pages;
 use pdf_raster::{RenderCache, RenderOpts, Viewport, render_page};
 
@@ -74,7 +73,7 @@ let provider = WithStreams::new(&objects, |id, limit| {
     Ok(data.to_vec())
 });
 
-let table = pages(provider, &catalog, Rules::Pdfium, &SemLimits::DEFAULT, &mut ()).unwrap();
+let table = pages(provider, &catalog, Rules::Pdfium, &mut ()).unwrap();
 let opts = RenderOpts::with_viewport(Viewport::Page {
     width: 200,
     rotation: Rotation::R0,

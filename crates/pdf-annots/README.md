@@ -31,6 +31,7 @@ Inspect a page's `/Link` and `/Highlight` annotations and resolve a named destin
 ```rust
 use std::collections::BTreeMap;
 
+use pdf_annots::pdf_objects::limits::Budget;
 use pdf_annots::pdf_objects::pdf_tokenizer::Rules;
 use pdf_annots::pdf_objects::{Object, ObjectId, dict};
 use pdf_annots::pdf_semantics::pages;
@@ -102,9 +103,9 @@ assert_eq!(annots.len(), 2);
 assert!(annots[0].is_printable());
 
 // Resolve the Link's named destination ("intro") to page index 1.
-let sem_limits = pdf_annots::pdf_semantics::Limits::DEFAULT;
-let table = pages::pages(&objects, &catalog, Rules::Pdfium, &sem_limits, &mut ()).unwrap();
-let dests = DestTable::read(&objects, Some(&catalog), &table, Rules::Pdfium, &sem_limits, &mut ()).unwrap();
+let table = pages::pages(&objects, &catalog, Rules::Pdfium, &mut ()).unwrap();
+let mut budget = Budget::default();
+let dests = DestTable::read(&objects, Some(&catalog), &table, Rules::Pdfium, &mut budget, &mut ()).unwrap();
 let TypedAnnot::Link(link) = annots[0].typed() else { unreachable!() };
 let resolved = dests.resolve(link.effective_dest().unwrap(), Rules::Pdfium, &mut ()).unwrap();
 assert_eq!(resolved.page_index, 1);

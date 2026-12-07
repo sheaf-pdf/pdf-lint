@@ -8,7 +8,7 @@ use std::fmt;
 use std::ops::Range;
 use std::sync::Arc;
 
-use pdf_content_streams::{InlineImage, Limits as ContentLimits};
+use pdf_content_streams::InlineImage;
 use pdf_objects::fault::Sink;
 use pdf_objects::{Dict, Object, ObjectId, Resolve, Streams, Why};
 
@@ -259,22 +259,22 @@ pub(crate) struct ImageFacts {
 }
 
 impl ImageFacts {
-    pub(crate) fn from_inline(image: &InlineImage<'_>, lim: &ContentLimits) -> Self {
+    pub(crate) fn from_inline(image: &InlineImage<'_>) -> Self {
         let pos_u32 = |full: &[u8]| -> Option<u32> {
-            let obj = image.entry(full)?.object(lim)?;
+            let obj = image.entry(full)?.object()?;
             let n = obj.as_integer()?;
             u32::try_from(n).ok().filter(|&v| v > 0)
         };
         let bpc = image
             .entry(b"BitsPerComponent")
-            .and_then(|o| o.object(lim))
+            .and_then(|o| o.object())
             .and_then(|o| o.as_integer())
             .and_then(|n| u8::try_from(n).ok())
             .filter(|&v| (1..=32).contains(&v));
         let bool_entry = |full: &[u8]| -> bool {
             image
                 .entry(full)
-                .and_then(|o| o.object(lim))
+                .and_then(|o| o.object())
                 .and_then(|o| o.as_bool())
                 == Some(true)
         };

@@ -888,9 +888,9 @@ fn a_count_that_cant_count_another_page_is_refused() {
     );
 }
 
-/// An edited file's linearized save walks its trees under the caps the file
-/// was read under: a page tree deeper than they let is refused, as its own
-/// pages are, and under the defaults it's written.
+/// An edited file's linearized save is laid out under the caps the file was
+/// read under: a page tree of more pages than they let is refused, though
+/// the file's pages read, and under the defaults it's written.
 #[test]
 fn a_linearized_save_walks_under_the_files_caps() {
     // A page under five nodes, each the only kid of the one above it.
@@ -916,12 +916,12 @@ fn a_linearized_save_walks_under_the_files_caps() {
     let file = fixture::file("1.7", &objects, dict! { "Root" => r(1) }, Xref::Table);
 
     let mut options = pdfs::Options::DEFAULT;
-    options.limits.semantics.page_depth = 2;
-    let shallow = options.from_bytes(&file[..]).unwrap();
-    assert!(matches!(shallow.pages(), Err(Error::Pages(_))));
-    let mut doc = shallow.edit().unwrap();
+    options.limits.linearize.pages = 0;
+    let few = options.from_bytes(&file[..]).unwrap();
+    assert_eq!(few.pages().unwrap().len(), 1);
+    let mut doc = few.edit().unwrap();
     let linearize = doc.linearize_options();
-    assert_eq!(linearize.limits.page_depth, 2);
+    assert_eq!(linearize.limits.pages, 0);
     let mut out = Vec::new();
     let refused = doc.save_linearized_to(&mut out, &linearize);
     assert!(

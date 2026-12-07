@@ -15,17 +15,20 @@ PDF content stream lexer, operator parser, analyzer, writer, and byte-preserving
 - **Page analysis (`balance`, `marked`, `names_used`, `kept`):** Inspect `q`/`Q` graphics-state balance, marked-content sequences (`BMC`/`BDC`/`EMC`) with resolved property lists, and referenced resource names—either as whole-page passes or single-operation steppers (`Balance::take`, `MarkedNest::step`, `NameSet::take`).
 - **Content writing & deduplicated resources (`ContentWriter`, `Res`, `Reserved`):** Emit canonical PDF content operators while deferring resource naming (`ContentWriter::named`) so generated names avoid collisions with existing `/Resources` bindings (`Reserved::read`). `Res` hashes resource object graphs via XXH3-128 (`ResId`) so identical resources deduplicate cleanly in maps.
 - **Safe byte splicing (`splice`, `splice_each`, `without_keys`):** Remove byte ranges (such as marked-content blocks) from a page's streams while preserving surrounding bytes verbatim, rejecting removals that could alter downstream graphics state and re-verifying spliced output.
-- **Resource bounds & log hygiene (`Limits`):** Bounds operand counts, nesting, inline-image work, and splice checks before allocation, never panics on untrusted content, and omits raw string/image bytes from `Debug` output.
+- **Resource bounds & log hygiene (`Budget`, `OPERANDS`, `DEPTH`, `VALUES`, `SPACE_VALUES`):** Every pass spends the call's `pdf_objects::limits::Budget` (inline images' ends found, inline color spaces looked up, splice checks as work; marked content kept as memory; an inline image's data and a page's joined streams at most `stream_bytes`), and stops at the crate's constants for operands, nesting and values, never panics on untrusted content, and omits raw string/image bytes from `Debug` output. `Tokens` and `Operations` own the budget they're handed and give back what's left (`into_budget`).
 
 ## Quickstart
 
 Join two page content streams from a stream provider, iterate operations, and inspect graphics balance and marked content:
 
 ```rust
+use pdf_content_streams::pdf_objects::limits::{Bounds, Budget};
 use pdf_content_streams::pdf_objects::{
     Object, ObjectId, Unreadable, Why, WithStreams, resolve_fn,
 };
-use pdf_content_streams::{Join, Limits, Operator, Pos, Properties, ResCx, balance, marked};
+use pdf_content_streams::{
+    CodedEnds, Join, Operator, Pos, Properties, ResCx, balance, marked,
+};
 
 // A reader that gives streams 4 and 5, decoded.
 let nothing = resolve_fn(|_: ObjectId| None::<&Object>);
@@ -34,21 +37,23 @@ let streams = WithStreams::new(nothing, |id: ObjectId, _limit: usize| match id.n
     5 => Ok(b"lo) Tj ET EMC Q".to_vec()),
     _ => Err(Unreadable::new(id, Why::Damaged, "no such stream")),
 });
-let mut join = Join::new(&Limits::DEFAULT);
+let mut join = Join::new(&Bounds::DEFAULT);
 join.push_from(&streams, ObjectId::new(4, 0)).unwrap();
 join.push_from(&streams, ObjectId::new(5, 0)).unwrap();
 let page = join.finish();
 
-// Each operation, with the operands before it.
-let res = ResCx::none();
-let ops: Vec<_> = page.operations(&res, &Limits::DEFAULT).collect::<Result<_, _>>().unwrap();
+// Each operation, with the operands before it, spending the call's budget.
+let (res, mut budget) = (ResCx::none(), Budget::default());
+let mut read = page.operations(&res, budget.take());
+let ops: Vec<_> = read.by_ref().collect::<Result<_, _>>().unwrap();
+budget = read.into_budget();
 let names: Vec<_> = ops.iter().map(|op| op.name()).collect();
 assert_eq!(names, [&b"q"[..], b"BDC", b"BT", b"Tj", b"ET", b"EMC", b"Q"]);
 assert_eq!(ops[3].operator(), Operator::Show);
 
 // Operands are read when asked. Operand 0 is the last, as PDFium takes them.
 assert_eq!(ops[1].arg(1).unwrap().name().as_deref(), Some(&b"Span"[..]));
-let props = ops[1].arg(0).unwrap().object(&Limits::DEFAULT).unwrap();
+let props = ops[1].arg(0).unwrap().object().unwrap();
 let mcid = props.as_dict().and_then(|d| d.get(b"MCID"));
 assert_eq!(mcid.and_then(Object::as_integer), Some(0));
 
@@ -58,9 +63,10 @@ assert_eq!(shown.start, Pos { stream: 0, at: 27 });
 assert_eq!(shown.end, Pos { stream: 1, at: 6 });
 
 // The page's `q`/`Q` balance, and its marked content.
-assert_eq!(balance(&page, &res, &Limits::DEFAULT).unwrap().net, 0);
+let ends = CodedEnds::StandIn;
+assert_eq!(balance(&page, &res, ends, &mut budget).unwrap().net, 0);
 let lists = Properties::default();
-let found = marked(&page, &lists, &res, &Limits::DEFAULT).unwrap();
+let found = marked(&page, &lists, &res, ends, &mut budget).unwrap();
 assert_eq!(found[0].tag, b"Span");
 assert_eq!(found[0].span.to_string(), "stream 0 byte 2 to stream 1 byte 13");
 ```
@@ -69,7 +75,7 @@ Write content and assign collision-free resource names at finalization:
 
 ```rust
 use pdf_content_streams::pdf_objects::{Object, ObjectId, dict, resolve_fn};
-use pdf_content_streams::{ContentWriter, Limits, Res, Reserved};
+use pdf_content_streams::{ContentWriter, Res, Reserved};
 
 let font = Res::dict(dict! {
     "Type" => Object::name("Font"),
@@ -95,14 +101,14 @@ let objects = [Object::from(dict! {
 })];
 let resolve = resolve_fn(|id: ObjectId| objects.get((id.number as usize).checked_sub(1)?));
 let resources = Object::from(dict! { "Font" => dict! { name.as_str() => Object::reference(1) } });
-let (_, renamed) = w.named(&Reserved::read(resolve, Some(&resources), &Limits::DEFAULT));
+let (_, renamed) = w.named(&Reserved::read(resolve, Some(&resources)));
 assert_ne!(renamed.0[0].name, needs.0[0].name);
 assert_eq!(renamed.0[0].res, font);
 ```
 
 ## Cargo Features
 
-- **`image-ends`** *(optional)*: Enables exact DCT ([zune-jpeg](https://crates.io/crates/zune-jpeg)) and CCITTFax ([ccitt](https://crates.io/crates/ccitt)) inline-image end detection when `Limits::coded_ends` is set to `CodedEnds::Decoded`.
+- **`image-ends`** *(optional)*: Enables exact DCT ([zune-jpeg](https://crates.io/crates/zune-jpeg)) and CCITTFax ([ccitt](https://crates.io/crates/ccitt)) inline-image end detection when a reading's `CodedEnds` is `CodedEnds::Decoded` (`Tokens::coded_ends`, `Operations::coded_ends`, or the `ends` the page passes take).
 - **`simd`** *(optional)*: Enables runtime CPU SIMD dispatch in `memchr`, `twox-hash`, and (when enabled) `zune-jpeg`.
 - **`tracing`** *(optional)*: Emits `tracing` spans (byte lengths and counts only, never content) around page passes, splices, resource reads, and `ContentWriter::named`.
 

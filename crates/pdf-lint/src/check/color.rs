@@ -1,7 +1,8 @@
 //! Color spaces, read through pdf-color (ISO 32000-2, 8.6): each the walk
 //! reached in the newest revision as one of the model's color space tables,
 //! in the order it reached them, read again by [`Space::read`] under
-//! pdf-color's caps, from its number where it has one, so that what's told
+//! pdf-color's constants and a budget of its own ([`SPACE_WORK`]), from its
+//! number where it has one, so that what's told
 //! of it is in its object, else as it's written. What the read tells is
 //! kept ([`Kept`]), each read run to its end.
 //!
@@ -40,8 +41,9 @@
 use std::collections::HashSet;
 use std::mem::{self, Discriminant};
 
-use pdf_color::{Fault, Limits, Space};
+use pdf_color::{Fault, Space};
 use pdf_objects::fault::{Place, Sink};
+use pdf_objects::limits::{Bounds, Budget};
 use pdf_objects::{Unreadable, Why};
 
 use super::content::times;
@@ -86,9 +88,15 @@ pub(super) const PARTS: [&str; 12] = [
     "FunctionType4",
 ];
 
-/// What color spaces are read under: pdf-color's caps, which ISO 32000-2
-/// doesn't set.
-const LIMITS: Limits = Limits::DEFAULT;
+/// The work each color space's read is given, a unit an object it looks up:
+/// 4,096, a number of ours, which ISO 32000-2 doesn't set. Each space is
+/// read with a fresh budget of it, and the rest of the bounds' defaults.
+const SPACE_WORK: u64 = 4096;
+
+/// A fresh budget for one color space's read.
+fn space_budget() -> Budget {
+    Bounds::DEFAULT.with_work(SPACE_WORK).budget()
+}
 
 /// Why a space isn't read whole, other than for the file's faults: an
 /// object of it takes a password the reader wasn't given.
@@ -106,11 +114,11 @@ const UNGIVEN: &str = "a color space with an object whose bytes the source didn'
 const UNREAD: &str = "a color space with an object that doesn't read";
 
 /// Why a space isn't read whole: it nests deeper than pdf-color reads one
-/// ([`Limits::space_depth`]).
+/// ([`SPACE_DEPTH`](pdf_color::SPACE_DEPTH)).
 const DEEP: &str = "a color space nested deeper than it's read";
 
-/// Why a space isn't read whole: it looks up more than pdf-color reads of
-/// one ([`Limits::space_visits`]).
+/// Why a space isn't read whole: it looks up more than its read is given
+/// ([`SPACE_WORK`]).
 const VISITS: &str = "a color space with more looked up than is read";
 
 /// Why a space isn't read whole, given what stopped its read.
@@ -231,7 +239,7 @@ impl<'a> Walk<'a> {
                 None => space.object,
             };
             let mut faults = Faults::default();
-            let read = Space::read(self.source, value, &LIMITS, &mut faults);
+            let read = Space::read(self.source, value, &mut space_budget(), &mut faults);
             let mut stops: Vec<&str> = read.err().iter().map(unread).collect();
             for &(place, fault, n) in faults.kept.told() {
                 let damaged =

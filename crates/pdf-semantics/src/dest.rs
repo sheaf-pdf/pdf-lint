@@ -18,12 +18,12 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 
 use pdf_objects::fault::{Place, Sink};
+use pdf_objects::limits::Budget;
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{Dict, Object, ObjectId, Resolve, Span, Str, Unreadable, Value, Why};
 
 use crate::fault::Fault;
 use crate::info::Len;
-use crate::limits::Limits;
 use crate::pages::Pages;
 use crate::phases::phase;
 use crate::{HOPS, too_long, tree};
@@ -264,7 +264,8 @@ pub struct ResolvedDest {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
-    /// `/Names/Dests` exceeded [`Limits::tree_nodes`] or [`Limits::tree_depth`].
+    /// `/Names/Dests` read past the budget's work, a unit a node, or past
+    /// [`TREE_DEPTH`](crate::TREE_DEPTH).
     #[error("the /Names/Dests tree exceeds the configured node or depth limit")]
     TooManyDests,
     /// An object on the way could not be read due to reader caps, a missing
@@ -303,13 +304,15 @@ impl DestTable {
     /// # Errors
     ///
     /// Returns [`Error::Unreadable`] on locked/I/O/reader-cap failures or
-    /// [`Error::TooManyDests`] if `/Names/Dests` hits [`Limits::tree_nodes`].
+    /// [`Error::TooManyDests`] if `/Names/Dests` is read past what's left of
+    /// `budget`'s work, a unit a node, or past
+    /// [`TREE_DEPTH`](crate::TREE_DEPTH).
     pub fn read<'o, R: Resolve<'o> + Copy, S: Sink<Fault> + ?Sized>(
         objects: R,
         catalog: Option<&'o Dict>,
         pages: &Pages<'o>,
         rules: Rules,
-        limits: &Limits,
+        budget: &mut Budget,
         sink: &mut S,
     ) -> Result<Self, Error> {
         phase!(DEBUG, "dest_table", pages = pages.len());
@@ -351,14 +354,16 @@ impl DestTable {
                     inner: walk_read.sink,
                     hit_cap: &mut hit_cap,
                 };
-                let mut walk = tree::names(objects, dests_root, limits, &mut sink_proxy);
-                for item in &mut walk {
+                let mut walk = tree::names(objects, dests_root, budget.take(), &mut sink_proxy);
+                // Past its depth or its work, the walk says so, and the
+                // sink marks it capped.
+                let read = walk.try_for_each(|item| {
                     let (key, val) = item?;
                     pairs.push((key.to_vec(), val));
-                }
-                if !walk.whole() && pairs.len() >= limits.tree_nodes {
-                    hit_cap = true;
-                }
+                    Ok::<_, Unreadable>(())
+                });
+                *budget = walk.into_budget();
+                read?;
             }
             if hit_cap {
                 return Err(Error::TooManyDests);
@@ -486,10 +491,10 @@ pub fn resolve_dest<'o, R: Resolve<'o> + Copy, S: Sink<Fault> + ?Sized>(
     pages: &Pages<'o>,
     dest: &Dest,
     rules: Rules,
-    limits: &Limits,
+    budget: &mut Budget,
     sink: &mut S,
 ) -> Result<Option<ResolvedDest>, Error> {
-    let table = DestTable::read(objects, catalog, pages, rules, limits, sink)?;
+    let table = DestTable::read(objects, catalog, pages, rules, budget, sink)?;
     Ok(table.resolve(dest, rules, sink))
 }
 
@@ -794,14 +799,15 @@ pub(crate) fn parse_explicit_array<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
 mod tests {
     use std::collections::BTreeMap;
 
+    use pdf_objects::limits::{Bounds, Budget};
     use pdf_objects::pdf_tokenizer::Rules;
     use pdf_objects::{Object, ObjectId, dict};
 
     use super::{
         Dest, DestFit, DestNameKind, DestTable, Error, ExplicitDest, PageTarget, read, resolve_dest,
     };
+    use crate::Fault;
     use crate::pages::pages;
-    use crate::{Fault, Limits};
 
     #[test]
     fn dest_types_are_send_sync_and_debug_hygienic() {
@@ -855,7 +861,7 @@ mod tests {
                 },
             },
         };
-        let table = pages(&objects, &catalog, Rules::Pdfium, &Limits::DEFAULT, &mut ()).unwrap();
+        let table = pages(&objects, &catalog, Rules::Pdfium, &mut ()).unwrap();
 
         let cross = Dest::Named {
             name: b"chap2".to_vec(),
@@ -868,7 +874,7 @@ mod tests {
                 &table,
                 &cross,
                 Rules::Iso,
-                &Limits::DEFAULT,
+                &mut Budget::default(),
                 &mut ()
             )
             .unwrap(),
@@ -881,7 +887,7 @@ mod tests {
             &table,
             &cross,
             Rules::Pdfium,
-            &Limits::DEFAULT,
+            &mut Budget::default(),
             &mut faults,
         )
         .unwrap()
@@ -911,11 +917,67 @@ mod tests {
             &table,
             &parsed_pdfium,
             Rules::Pdfium,
-            &Limits::DEFAULT,
+            &mut Budget::default(),
             &mut (),
         )
         .unwrap()
         .unwrap();
         assert_eq!(res_int.page_index, 1);
+    }
+
+    /// `/Names/Dests` is walked spending the budget, a unit a node: past
+    /// what's left, the table isn't built, as past a cap; with enough, it is,
+    /// and what's left is the caller's.
+    #[test]
+    fn the_dests_tree_spends_the_budget_and_past_it_is_too_many() {
+        let (root, kid) = (ObjectId::new(1, 0), ObjectId::new(2, 0));
+        let (page, node) = (ObjectId::new(3, 0), ObjectId::new(4, 0));
+        let target = || vec![Object::from(page), Object::name("Fit")];
+        let objects = BTreeMap::from([
+            (
+                root,
+                Object::from(dict! { "Kids" => vec![Object::from(kid)] }),
+            ),
+            (
+                kid,
+                Object::from(dict! {
+                    "Limits" => vec![Object::text("a"), Object::text("b")],
+                    "Names" => vec![
+                        Object::text("a"), Object::from(target()),
+                        Object::text("b"), Object::from(target()),
+                    ],
+                }),
+            ),
+            (
+                page,
+                Object::from(dict! { "Type" => Object::name("Page"), "Parent" => node }),
+            ),
+            (
+                node,
+                Object::from(dict! {
+                    "Type" => Object::name("Pages"),
+                    "Kids" => vec![Object::from(page)],
+                    "Count" => 1,
+                }),
+            ),
+        ]);
+        let catalog = dict! { "Pages" => node, "Names" => dict! { "Dests" => root } };
+        let table = pages(&objects, &catalog, Rules::Iso, &mut ()).unwrap();
+        let with = |work| {
+            let mut budget = Bounds::DEFAULT.with_work(work).budget();
+            let read = DestTable::read(
+                &objects,
+                Some(&catalog),
+                &table,
+                Rules::Iso,
+                &mut budget,
+                &mut (),
+            );
+            (read.map(|read| read.tree_dests.len()), budget.work_used())
+        };
+        assert_eq!(with(2), (Ok(2), 2));
+        assert_eq!(with(3), (Ok(2), 2));
+        assert_eq!(with(1), (Err(Error::TooManyDests), 1));
+        assert_eq!(with(0), (Err(Error::TooManyDests), 0));
     }
 }

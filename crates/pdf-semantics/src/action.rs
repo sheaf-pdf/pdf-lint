@@ -5,7 +5,7 @@
 //! outline items (`/A`), form fields (`/AA`), pages (`/AA`), and the document
 //! catalog (`/OpenAction` and `/AA`). [`read_chain`] walks an action dictionary
 //! and any `/Next` sequence or tree iteratively with cycle detection and
-//! [`Limits::action_chain`] enforcement.
+//! [`ACTION_CHAIN`](crate::ACTION_CHAIN) enforcement.
 
 use std::collections::HashSet;
 use std::fmt;
@@ -17,7 +17,7 @@ use pdf_objects::{Dict, Object, ObjectId, Resolve, Str, Unreadable, Value, text}
 use crate::dest::{Dest, Walk, locked_string, parse_dest_value, parse_explicit_array};
 use crate::fault::Fault;
 use crate::info::{Len, len};
-use crate::limits::Limits;
+use crate::limits::Caps;
 
 /// Standard named actions defined in ISO 32000-2, 12.6.4.12, Table 215, plus
 /// viewer-specific extensions.
@@ -278,8 +278,9 @@ pub enum OpenAction {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
-    /// An action `/Next` chain or tree exceeded [`Limits::action_chain`].
-    #[error("an action chain exceeds Limits::action_chain")]
+    /// An action `/Next` chain or tree exceeded
+    /// [`ACTION_CHAIN`](crate::ACTION_CHAIN).
+    #[error("an action chain exceeds ACTION_CHAIN")]
     TooLong,
     /// An object or string could not be read due to reader caps, a missing
     /// password, or an I/O failure.
@@ -293,14 +294,15 @@ pub enum Error {
 /// # Errors
 ///
 /// Returns [`Error::Unreadable`] on locked/capped/I/O failures or
-/// [`Error::TooLong`] if an action chain exceeds [`Limits::action_chain`].
+/// [`Error::TooLong`] if an action chain exceeds
+/// [`ACTION_CHAIN`](crate::ACTION_CHAIN).
 pub fn open_action<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     objects: R,
     catalog: &'o Dict,
     rules: Rules,
-    limits: &Limits,
     sink: &mut S,
 ) -> Result<Option<OpenAction>, Error> {
+    let caps = &Caps::DEFAULT;
     let Some(raw) = catalog.get(b"OpenAction") else {
         return Ok(None);
     };
@@ -316,7 +318,7 @@ pub fn open_action<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
         Value::Array(arr) => Ok(parse_explicit_array(&mut w, arr, id, obj.at(), true)?
             .map(|exp| OpenAction::Dest(Dest::Explicit(exp)))),
         Value::Dict(_) => {
-            let chain = read_chain_inner(&mut w, raw, None, limits)?;
+            let chain = read_chain_inner(&mut w, raw, None, caps)?;
             if chain.is_empty() {
                 Ok(None)
             } else {
@@ -339,14 +341,26 @@ pub fn open_action<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
 ///
 /// # Errors
 ///
-/// Returns [`Error::TooLong`] if the chain exceeds [`Limits::action_chain`], or
-/// [`Error::Unreadable`] on locked/capped/I/O failures.
+/// Returns [`Error::TooLong`] if the chain exceeds
+/// [`ACTION_CHAIN`](crate::ACTION_CHAIN), or [`Error::Unreadable`] on
+/// locked/capped/I/O failures.
 pub fn read_chain<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     objects: R,
     root: &'o Object,
     within: Option<ObjectId>,
     rules: Rules,
-    limits: &Limits,
+    sink: &mut S,
+) -> Result<Vec<Action>, Error> {
+    read_chain_under(objects, root, within, rules, &Caps::DEFAULT, sink)
+}
+
+/// [`read_chain`], under `caps`.
+pub(crate) fn read_chain_under<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
+    objects: R,
+    root: &'o Object,
+    within: Option<ObjectId>,
+    rules: Rules,
+    caps: &Caps,
     sink: &mut S,
 ) -> Result<Vec<Action>, Error> {
     let mut w = Walk {
@@ -354,7 +368,7 @@ pub fn read_chain<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
         rules,
         sink,
     };
-    read_chain_inner(&mut w, root, within, limits)
+    read_chain_inner(&mut w, root, within, caps)
 }
 
 /// Reads the `/AA` additional-actions dictionary on `dict`, if present.
@@ -367,9 +381,9 @@ pub fn read_additional<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     dict: &'o Dict,
     within: Option<ObjectId>,
     rules: Rules,
-    limits: &Limits,
     sink: &mut S,
 ) -> Result<Option<AdditionalActions>, Error> {
+    let caps = &Caps::DEFAULT;
     let mut w = Walk {
         objects,
         rules,
@@ -380,7 +394,7 @@ pub fn read_additional<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     };
     let mut slot = |key: &[u8]| -> Result<Vec<Action>, Error> {
         match aa.get(key) {
-            Some(raw) => read_chain_inner(&mut w, raw, aa_id, limits),
+            Some(raw) => read_chain_inner(&mut w, raw, aa_id, caps),
             None => Ok(Vec::new()),
         }
     };
@@ -462,7 +476,7 @@ fn read_chain_inner<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     w: &mut Walk<'_, R, S>,
     root: &'o Object,
     within: Option<ObjectId>,
-    limits: &Limits,
+    caps: &Caps,
 ) -> Result<Vec<Action>, Error> {
     let mut out = Vec::new();
     let mut visited: HashSet<ObjectId> = HashSet::new();
@@ -480,7 +494,7 @@ fn read_chain_inner<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
         }
         match obj.value() {
             Value::Dict(d) => {
-                if out.len() >= limits.action_chain {
+                if out.len() >= caps.action_chain {
                     return Err(Error::TooLong);
                 }
                 if let Some(act) = parse_single_action(w, d, id)? {
@@ -748,10 +762,11 @@ mod tests {
 
     use super::{
         Action, AdditionalActions, Error, NamedAction, OpenAction, open_action, read_additional,
-        read_chain,
+        read_chain, read_chain_under,
     };
+    use crate::Fault;
     use crate::dest::Dest;
-    use crate::{Fault, Limits};
+    use crate::limits::Caps;
 
     #[test]
     fn action_types_are_send_sync_and_debug_hygienic() {
@@ -802,17 +817,16 @@ mod tests {
             &Object::from(a1),
             None,
             Rules::Pdfium,
-            &Limits::DEFAULT,
             &mut faults,
         )
         .unwrap();
         assert_eq!(chain.len(), 2);
         assert!(faults.iter().any(|(_, f)| *f == Fault::ActionInvalid));
 
-        let mut small = Limits::DEFAULT;
+        let mut small = Caps::DEFAULT;
         small.action_chain = 1;
         assert_eq!(
-            read_chain(
+            read_chain_under(
                 &objects,
                 &Object::from(a1),
                 None,
@@ -827,7 +841,7 @@ mod tests {
             "OpenAction" => vec![Object::from(ObjectId::new(5, 0)), Object::name("Fit")],
         };
         assert_eq!(
-            open_action(&objects, &cat_dest, Rules::Iso, &Limits::DEFAULT, &mut ()).unwrap(),
+            open_action(&objects, &cat_dest, Rules::Iso, &mut ()).unwrap(),
             Some(OpenAction::Dest(Dest::fit(ObjectId::new(5, 0))))
         );
 
@@ -836,16 +850,9 @@ mod tests {
                 "WC" => a1,
             },
         };
-        let aa = read_additional(
-            &objects,
-            &with_aa,
-            None,
-            Rules::Iso,
-            &Limits::DEFAULT,
-            &mut (),
-        )
-        .unwrap()
-        .unwrap();
+        let aa = read_additional(&objects, &with_aa, None, Rules::Iso, &mut ())
+            .unwrap()
+            .unwrap();
         assert_eq!(aa.will_close.len(), 2);
     }
 }

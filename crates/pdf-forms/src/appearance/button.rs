@@ -207,7 +207,7 @@ pub struct ToggleAppearances {
 /// button.caption = Some("8");
 /// let mut look = WidgetLook::new(12.0, 12.0);
 /// look.border_color = Some(Color::Gray(0.0));
-/// let da = DefaultAppearance::parse(b"/ZaDb 0 Tf 0 g", &Limits::DEFAULT.annots.content).unwrap();
+/// let da = DefaultAppearance::parse(b"/ZaDb 0 Tf 0 g", &mut Limits::DEFAULT.annots.bounds.budget()).unwrap();
 /// let font = FieldFont::standard(Std14::ZapfDingbats);
 ///
 /// let made = check_box(&button, &look, &da, font.res().unwrap(), &Limits::DEFAULT).unwrap();
@@ -503,7 +503,7 @@ pub struct PushAppearances {
 /// look.background = Some(Color::Gray(0.75));
 /// look.border_color = Some(Color::Gray(0.0));
 /// look.border = BoxBorder::new(1.0, BoxBorderStyle::Beveled);
-/// let da = DefaultAppearance::parse(b"/Helv 10 Tf 0 g", &Limits::DEFAULT.annots.content).unwrap();
+/// let da = DefaultAppearance::parse(b"/Helv 10 Tf 0 g", &mut Limits::DEFAULT.annots.bounds.budget()).unwrap();
 /// let font = FieldFont::standard(Std14::Helvetica);
 ///
 /// let made = push_button(&button, &look, &da, font.res().unwrap(), &font.layout(), &Limits::DEFAULT)

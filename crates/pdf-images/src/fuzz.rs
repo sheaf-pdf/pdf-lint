@@ -201,7 +201,7 @@ pub fn images(data: &[u8]) {
         }
         _ => {
             let res = ResCx::none();
-            let mut ops = operations(payload, &res, &lim.content);
+            let mut ops = operations(payload, &res, lim.bounds.budget());
             let empty_store = FuzzStore {
                 objects: BTreeMap::new(),
             };

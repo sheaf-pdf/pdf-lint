@@ -336,7 +336,7 @@ where
         drawn_count += 1;
     }
 
-    let reserved = Reserved::read(objects, page_resources, &limits.content);
+    let reserved = Reserved::read(objects, page_resources);
     let (overlay_content, needs) = canvas.finish(&reserved);
     let mut xobject_bindings = Vec::with_capacity(needs.0.len());
     for need in needs.0 {

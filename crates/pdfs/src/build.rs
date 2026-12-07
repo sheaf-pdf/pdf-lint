@@ -10,6 +10,7 @@ use pdf_annots::DefaultAppearance;
 use pdf_content_streams::{ContentWriter, Res, ResBody, Reserved, ResourceNeeds};
 use pdf_filters::Prediction;
 use pdf_fonts::Std14;
+use pdf_objects::limits::Budget;
 use pdf_objects::object::{Data, Stream, Value};
 use pdf_objects::{Dict, Object, ObjectId, dict, text};
 use pdf_semantics::files::{NewEmbeddedFile, write_embedded};
@@ -328,16 +329,13 @@ pub fn set_metadata(doc: &mut Document, meta: &Metadata) -> Result<ObjectId, Err
 /// # Errors
 ///
 /// [`Error::NoCatalog`] if `/Root` names no catalog, or [`Error::OutlinesWrite`]
-/// if `items` exceeds `limits` or contains an invalid RGB color.
-pub fn set_outlines(
-    doc: &mut Document,
-    items: &[OutlineNode],
-    limits: &pdf_semantics::Limits,
-) -> Result<ObjectId, Error> {
+/// if `items` nest past pdf-semantics' `OUTLINE_DEPTH` or contain an invalid
+/// RGB color.
+pub fn set_outlines(doc: &mut Document, items: &[OutlineNode]) -> Result<ObjectId, Error> {
     if doc.catalog().is_none() {
         return Err(Error::NoCatalog);
     }
-    let written = outlines::write(items, limits, || doc.new_id())?;
+    let written = outlines::write(items, || doc.new_id())?;
     for (id, node) in written.nodes {
         doc.set(id, node);
     }
@@ -380,7 +378,8 @@ pub fn set_catalog_view(doc: &mut Document, view: &CatalogView) -> Result<(), Er
 /// stream with `deflate`), registers its `/Filespec` in `doc`'s catalog
 /// `/Names /EmbeddedFiles` name tree (preserving any existing entries), and—when
 /// `spec.relationship.is_some()`—appends the `/Filespec` reference to the
-/// catalog's `/AF` array. Returns the `/Filespec` [`ObjectId`].
+/// catalog's `/AF` array. Returns the `/Filespec` [`ObjectId`]. The name
+/// tree's walk spends `budget`'s work, a unit a node.
 ///
 /// # Errors
 ///
@@ -391,7 +390,7 @@ pub fn add_embedded_file(
     doc: &mut Document,
     spec: &NewEmbeddedFile,
     data: Vec<u8>,
-    limits: &pdf_semantics::Limits,
+    budget: &mut Budget,
     deflate: Deflate,
 ) -> Result<ObjectId, Error> {
     let mut existing_entries: Vec<(Vec<u8>, Object)> = Vec::new();
@@ -399,10 +398,16 @@ pub fn add_embedded_file(
         let catalog = doc.catalog().ok_or(Error::NoCatalog)?;
         let names_d = owned(doc, catalog.get(b"Names"));
         if let Some(ef_root) = names_d.get(b"EmbeddedFiles") {
-            for item in names(&*doc, ef_root, limits, ()) {
+            // The walk holds the budget while it reads, and gives back
+            // what's left, however it ends.
+            let mut walk = names(&*doc, ef_root, budget.take(), ());
+            let read = walk.by_ref().try_for_each(|item| {
                 let (k, v) = item?;
                 existing_entries.push((k.to_vec(), v.clone()));
-            }
+                Ok::<(), Error>(())
+            });
+            *budget = walk.into_budget();
+            read?;
         }
         let af_vec = catalog
             .get(b"AF")
@@ -554,7 +559,7 @@ fn register(
     deflate: Deflate,
 ) -> Result<(), Error> {
     let da = dict.get(b"DA").and_then(Object::as_bytes);
-    let da = da.and_then(|da| DefaultAppearance::parse(da, &pdf_content_streams::Limits::DEFAULT));
+    let da = da.and_then(|da| DefaultAppearance::parse(da, &mut Budget::default()));
     let Some(mut da) = da else {
         return Ok(());
     };
@@ -627,9 +632,8 @@ fn register(
 fn renamed(da: &[u8], name: &[u8]) -> Option<Vec<u8>> {
     use pdf_content_streams::{Operator, ResCx, operations};
 
-    let limits = pdf_content_streams::Limits::DEFAULT;
     let mut at = None;
-    for step in operations(da, &ResCx::none(), &limits) {
+    for step in operations(da, &ResCx::none(), Budget::default()) {
         let step = step.ok()?;
         if step.operator() == Operator::Font
             && let Some(font) = step.arg(1).filter(|font| font.name().is_some())

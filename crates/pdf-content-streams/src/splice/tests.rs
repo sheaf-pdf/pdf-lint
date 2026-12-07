@@ -2,13 +2,15 @@
 //! would change the rest of the page refused; and property lists written
 //! again without some of their keys.
 
+use pdf_objects::limits::BudgetExhausted;
 use pdf_objects::{Object, ObjectId, dict, resolve_fn};
 
 use super::*;
 use crate::fuzz::KEYS;
-use crate::{Pos, Properties, marked, tokens};
+use crate::lim::{Lim, each, marked, object, splice, splice_each, streams, tokens, without_keys};
+use crate::{Pos, Properties};
 
-const LIM: &Limits = &Limits::DEFAULT;
+const LIM: &Lim = &Lim::DEFAULT;
 
 fn span(start: (u32, u32), end: (u32, u32)) -> SpanAcross {
     let pos = |(stream, at)| Pos { stream, at };
@@ -379,7 +381,7 @@ fn rewritten(streams: &[&[u8]]) -> Result<(Option<Rewrite>, Vec<Vec<u8>>), Splic
 /// `c`'s streams with `groups` taken out and `rewrites` made.
 fn content_with(c: &Concat, groups: &[Vec<SpanAcross>], rewrites: &[Rewrite]) -> Vec<Vec<u8>> {
     let spliced = splice_each(c, &ResCx::none(), LIM, groups).unwrap();
-    match spliced.streams(c, &ResCx::none(), LIM, rewrites).unwrap() {
+    match streams(&spliced, c, &ResCx::none(), LIM, rewrites).unwrap() {
         Some(streams) => streams.into_iter().map(Cow::into_owned).collect(),
         None => (0..c.stream_count())
             .map(|i| c.stream(i).to_vec())
@@ -491,10 +493,10 @@ fn lists_written_again_are_read_again_together() {
     let (a, b) = (list(found[0]), list(found[1]));
     let nothing = Spliced::default();
     for alone in [&a, &b] {
-        let made = nothing.streams(&c, &res, LIM, std::slice::from_ref(alone));
+        let made = streams(&nothing, &c, &res, LIM, std::slice::from_ref(alone));
         assert!(matches!(made, Ok(Some(_))));
     }
-    let both = nothing.streams(&c, &res, LIM, &[a, b]);
+    let both = streams(&nothing, &c, &res, LIM, &[a, b]);
     assert_eq!(both, Err(SpliceError::List(found[0])));
 
     let s: &[u8] = b"BI /W 1 /H 1 /CS /G /BPC 8 /F /AHx ID 41 EI q % > (\n Q \
@@ -505,9 +507,15 @@ fn lists_written_again_are_read_again_together() {
     assert_eq!(each.taken, [true]);
     let rewrite = without_keys(&c, &res, LIM, ranges(&c)[0], &KEYS);
     let rewrite = rewrite.unwrap().unwrap();
-    let alone = Spliced::default().streams(&c, &res, LIM, std::slice::from_ref(&rewrite));
+    let alone = streams(
+        &Spliced::default(),
+        &c,
+        &res,
+        LIM,
+        std::slice::from_ref(&rewrite),
+    );
     assert!(matches!(alone, Ok(Some(_))));
-    let both = each.streams(&c, &res, LIM, &[rewrite]);
+    let both = streams(&each, &c, &res, LIM, &[rewrite]);
     assert_eq!(both, Err(SpliceError::Unsafe(cut)));
 }
 
@@ -521,7 +529,7 @@ fn a_list_is_written_again_once() {
     let one = |key: &[u8]| without_keys(&c, &res, LIM, range, &[key]).unwrap().unwrap();
     let (a, b) = (one(b"Tool_Gen"), one(b"Tool_Block"));
     let nothing = Spliced::default();
-    let made = |lists: &[Rewrite]| nothing.streams(&c, &res, LIM, lists);
+    let made = |lists: &[Rewrite]| streams(&nothing, &c, &res, LIM, lists);
     assert_eq!(made(&[a.clone(), b]), Err(SpliceError::Overlap(range)));
     let once = made(std::slice::from_ref(&a)).unwrap().unwrap();
     assert_eq!(
@@ -532,19 +540,19 @@ fn a_list_is_written_again_once() {
     // Made in another content: of another length, refused as such; of the
     // same, where its place holds other tokens, it reads otherwise.
     let other = Concat::new(&[b"0 0 m 100 100 l S /Artifact <</Tool_Gen 1>> BDC EMC"]);
-    let made = nothing.streams(&other, &res, LIM, std::slice::from_ref(&a));
+    let made = streams(&nothing, &other, &res, LIM, std::slice::from_ref(&a));
     assert_eq!(made, Err(SpliceError::OutOfRange(range)));
     let other = Concat::new(&[
         b"q 0 g Q /Artifact <</Subtype /Watermark /Tool_Gen 1 /Tool_Block 2>> BDC EMC",
     ]);
     assert_eq!(other.bytes().len(), s.len());
-    let made = nothing.streams(&other, &res, LIM, &[a]);
+    let made = streams(&nothing, &other, &res, LIM, &[a]);
     assert_eq!(made, Err(SpliceError::List(range)));
     // What splice_each took out, likewise by its length.
     let each = splice_each(&c, &res, LIM, &[vec![range]]).unwrap();
     let short = Concat::new(&[&s[1..]]);
     assert_eq!(
-        each.streams(&short, &res, LIM, &[]),
+        streams(&each, &short, &res, LIM, &[]),
         Err(SpliceError::OutOfRange(range))
     );
 }
@@ -742,9 +750,9 @@ fn a_range_is_judged_by_the_reading_asked() {
     .concat();
     let c = Concat::new(&[&s]);
     let range = [span_of(&s, b"/A BMC EMC")];
-    let decoded = Limits {
+    let decoded = Lim {
         coded_ends: CodedEnds::Decoded,
-        ..Limits::DEFAULT
+        ..Lim::DEFAULT
     };
     let kept = splice(&c, &ResCx::none(), &decoded, &range).unwrap();
     assert_eq!(kept[0].len(), s.len() - b"/A BMC EMC".len());
@@ -774,9 +782,9 @@ fn a_range_that_a_decoder_reads_past_is_refused() {
         b"\nEI Q",
     ]
     .concat();
-    let decoded = Limits {
+    let decoded = Lim {
         coded_ends: CodedEnds::Decoded,
-        ..Limits::DEFAULT
+        ..Lim::DEFAULT
     };
     let read: Vec<_> = (tokens(&s, &ResCx::none(), &decoded).map(|t| t.unwrap().1)).collect();
     assert_eq!(read[2], Tok::Operand(b"/A"));
@@ -786,15 +794,20 @@ fn a_range_that_a_decoder_reads_past_is_refused() {
     assert!(matches!(refused, Err(SpliceError::Unsafe(_))));
 }
 
-/// Resources naming `X`, `[/Pattern /DeviceRGB]`, under the caps given:
-/// past `space_depth` 0 its underlying space doesn't load, so it counts 1,
-/// capped, where by default it counts 4.
-fn x_under(space_depth: usize) -> ResCx {
-    let space = Object::from(vec![Object::name("Pattern"), Object::name("DeviceRGB")]);
+/// Resources naming `X`, `[/Pattern 1 0 R]`, object 1 `/DeviceRGB`, read
+/// with `work` to spend: with none, its underlying space, given by
+/// reference, doesn't load, so it counts 1, capped, where with a unit it
+/// counts 4.
+fn x_under(work: u64) -> ResCx {
+    let space = Object::from(vec![Object::name("Pattern"), Object::reference(1)]);
     let resources = Object::from(dict! { "ColorSpace" => dict! { "X" => space } });
-    let mut lim = Limits::DEFAULT;
-    lim.color.space_depth = space_depth;
-    ResCx::read(resolve_fn(|_: ObjectId| None), Some(&resources), &lim).unwrap()
+    let rgb = Object::name("DeviceRGB");
+    let objects = resolve_fn(|id: ObjectId| (id.number == 1).then_some(&rgb));
+    let lim = Lim {
+        work,
+        ..Lim::DEFAULT
+    };
+    ResCx::read(objects, Some(&resources), &mut lim.budget()).unwrap()
 }
 
 /// Content that holds an inline image sized by a count past a cap is
@@ -825,8 +838,8 @@ fn content_with_an_image_sized_past_a_cap_is_refused() {
         "the inline image at stream 0 byte 11 to stream 1 byte 7 is sized by a color \
             space counted past a cap"
     );
-    // Counted under the default caps, it's taken.
-    let whole = x_under(LIM.color.space_depth);
+    // Counted with the work it needs, it's taken.
+    let whole = x_under(1);
     assert_eq!(whole.capped().count(), 0);
     let kept = splice(&c, &whole, LIM, &[a, b]).unwrap();
     assert_eq!(kept, [&b" BI /W 1 /H 1 /BPC 8 /CS /X ID"[..], b"abcd EI "]);
@@ -856,13 +869,15 @@ fn content_with_an_image_sized_past_a_cap_is_refused() {
     );
 }
 
-/// `splice_each`'s checks read no more than [`Limits::splice_reads`] in
-/// all: each counted before it's made, the content and what it keeps, so
-/// at the cap it's as with none, and past it refused before the check that
-/// would pass it, never a group left in unchecked; with a cap below the
-/// first check, nothing is read.
+/// `splice_each`'s checks are charged to the call's work as they read, a
+/// unit each [`WORK_BYTES`](pdf_objects::limits::WORK_BYTES) bytes, here
+/// each byte, in all: each counted before it's made, the content and what
+/// it keeps, so with the work they read it's as with all a call may spend,
+/// and with a unit less refused before the check that would pass it, never
+/// a group left in unchecked; with less than the first check, nothing is
+/// read.
 #[test]
-fn splice_each_reads_no_more_than_its_cap() {
+fn splice_each_spends_what_its_checks_read() {
     // The first group sets a color, so together they're refused, and each
     // is checked alone, then the two taken together.
     let s: &[u8] = b"/A BMC 1 0 0 rg EMC /B BMC EMC /C BMC EMC 0 0 9 9 re f";
@@ -870,41 +885,62 @@ fn splice_each_reads_no_more_than_its_cap() {
     let groups: Vec<Vec<SpanAcross>> = ranges(&c).into_iter().map(|r| vec![r]).collect();
     let readings = || READINGS.with(|r| r.take());
     let none = ResCx::none();
-    let at = |splice_reads| Limits {
-        splice_reads,
-        ..Limits::DEFAULT
+    let at = |work| Lim {
+        work,
+        scan_unit: 1,
+        ..Lim::DEFAULT
     };
     readings();
     let mut spent = 0;
-    let taken = each(&c, &none, LIM, &groups, &mut spent).unwrap().taken;
-    assert_eq!(taken, [false, true, true]);
-    // Five checks, two readings each: the content, and what it keeps.
+    let mut budget = at(Lim::DEFAULT.work).budget();
+    let how = at(0).how();
+    let taken = super::each(&c, &none, how, &mut budget, &groups, &mut spent).unwrap();
+    assert_eq!(taken.taken, [false, true, true]);
+    // Five checks, two readings each: the content, and what it keeps; and
+    // what they read is what's spent, a unit a byte.
     let read = readings();
     assert_eq!(read.len(), 10);
     assert_eq!(read.iter().sum::<usize>() as u64, spent);
+    assert_eq!(budget.work_used(), spent);
     let content_and_kept =
         |pair: &[usize]| pair.contains(&s.len()) && pair.iter().any(|&n| n < s.len());
     assert!(read.chunks(2).all(content_and_kept), "{read:?}");
     let first = (read[0] + read[1]) as u64;
-    // At the cap, as with none.
+    let last = (read[8] + read[9]) as u64;
+    // With what they read, as with all a call may spend.
     let at_cap = splice_each(&c, &none, &at(spent), &groups).unwrap();
-    assert_eq!(at_cap.taken, taken);
+    assert_eq!(at_cap.taken, taken.taken);
     readings();
-    // A byte under it, refused before the last check, nothing past it read.
+    // A unit less, refused before the last check, nothing past it read.
     let under = splice_each(&c, &none, &at(spent - 1), &groups);
-    assert_eq!(
-        under.map(|e| e.taken),
-        Err(SpliceError::Reads { cap: spent - 1 })
-    );
+    let short = BudgetExhausted::Work {
+        used: spent - last,
+        requested: last,
+        limit: spent - 1,
+    };
+    assert_eq!(under.map(|e| e.taken), Err(SpliceError::Budget(short)));
     let read = readings();
     assert_eq!(read.len(), 8);
     assert!((read.iter().sum::<usize>() as u64) < spent);
-    // Below the first check, none is made.
-    for cap in [0, first - 1] {
-        let refused = splice_each(&c, &none, &at(cap), &groups);
-        assert_eq!(refused.map(|e| e.taken), Err(SpliceError::Reads { cap }));
-        assert_eq!(readings(), [], "no reading under {cap}");
+    // Less than the first check, none is made.
+    for work in [0, first - 1] {
+        let refused = splice_each(&c, &none, &at(work), &groups);
+        let short = BudgetExhausted::Work {
+            used: 0,
+            requested: first,
+            limit: work,
+        };
+        assert_eq!(refused.map(|e| e.taken), Err(SpliceError::Budget(short)));
+        assert_eq!(readings(), [], "no reading with {work}");
     }
+    // At the crate's unit, what's read is charged rounded up once.
+    let mut budget = Lim::DEFAULT.budget();
+    let (mut bytes, how) = (0, Lim::DEFAULT.how());
+    super::each(&c, &none, how, &mut budget, &groups, &mut bytes).unwrap();
+    assert_eq!(
+        budget.work_used(),
+        spent.div_ceil(pdf_objects::limits::WORK_BYTES)
+    );
     // Across two streams alike, a range among them from one into the next:
     // what each check reads is what's spent.
     let streams: [&[u8]; 2] = [
@@ -920,10 +956,7 @@ fn splice_each_reads_no_more_than_its_cap() {
     let read = readings();
     assert!(!read.is_empty());
     assert_eq!(read.iter().sum::<usize>() as u64, spent);
-    assert_eq!(
-        SpliceError::Reads { cap: 7 }.to_string(),
-        "checking what to take out would read more than 7 bytes"
-    );
+    assert_eq!(SpliceError::Budget(short).to_string(), short.to_string());
     // No groups, no check.
     assert!(
         splice_each(&c, &none, &at(0), &[])

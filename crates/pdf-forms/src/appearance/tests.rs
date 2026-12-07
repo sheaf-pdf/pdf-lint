@@ -9,6 +9,7 @@ use pdf_content_streams::{Color, Res};
 use pdf_fonts::{Font, GlyphBox, Std14};
 use pdf_gfx::{BoxBorder, BoxBorderStyle, DefaultAppearance, LayoutFont, Matrix, UnencodableChar};
 use pdf_objects::fault::Place;
+use pdf_objects::limits::Budget;
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{
     Data, Dict, Object, ObjectId, Resolve, Stream, Streams, Unreadable, Value, Why, WithStreams,
@@ -900,9 +901,9 @@ fn debug_prints_no_name() {
     );
     // A `/DA` departure is a sentence, with no Rust syntax in it.
     let mut told = Vec::new();
-    let limits = pdf_content_streams::Limits::DEFAULT;
-    let _ = DefaultAppearance::parse_with(b"Tc 9 Tr 0 g", &limits, &mut told);
-    let _ = DefaultAppearance::parse_with(b"(open", &limits, &mut told);
+    let budget = Budget::default();
+    let _ = DefaultAppearance::parse_with(b"Tc 9 Tr 0 g", &mut budget.clone(), &mut told);
+    let _ = DefaultAppearance::parse_with(b"(open", &mut budget.clone(), &mut told);
     let said: Vec<String> = told
         .into_iter()
         .map(|(_, fault)| Fault::from(fault).to_string())
@@ -1232,7 +1233,7 @@ fn colors_are_written_with_their_digits() {
 fn a_stroking_color_in_da_never_colors_the_text() {
     let font = helvetica();
     let color = |da: &[u8]| {
-        let da = DefaultAppearance::parse(da, &Limits::DEFAULT.annots.content).unwrap();
+        let da = DefaultAppearance::parse(da, &mut Budget::default()).unwrap();
         let ap = text(
             &TextField::new("Hello"),
             &bare(100.0, 20.0),
@@ -2244,20 +2245,19 @@ fn rotation_turns_the_box_and_its_matrix_places_it() {
 /// Each string `content` shows: its font's resource name, where it's shown
 /// (`Tm`'s `e` and `f`), and its codes.
 fn shows(content: &[u8]) -> Vec<(Vec<u8>, [f32; 2], Vec<u8>)> {
-    use pdf_content_streams::{Limits as ContentLimits, ResCx, operations};
+    use pdf_content_streams::{ResCx, operations};
 
-    let limits = ContentLimits::DEFAULT;
     let (mut font, mut at, mut out) = (Vec::new(), [0.0; 2], Vec::new());
     let number = |op: &pdf_content_streams::Operation<'_>, i: usize| {
         op.arg(i).map_or(f32::NAN, |n| n.number())
     };
-    for op in operations(content, &ResCx::none(), &limits) {
+    for op in operations(content, &ResCx::none(), Budget::default()) {
         let op = op.unwrap();
         match op.name() {
             b"Tf" => font = op.arg(1).and_then(|n| n.name()).unwrap().into_owned(),
             b"Tm" => at = [number(&op, 1), number(&op, 0)],
             b"Tj" => {
-                let codes = op.arg(0).and_then(|s| s.object(&limits)).unwrap();
+                let codes = op.arg(0).and_then(|s| s.object()).unwrap();
                 out.push((font.clone(), at, codes.as_bytes().unwrap().to_vec()));
             }
             _ => {}

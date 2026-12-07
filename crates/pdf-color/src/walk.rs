@@ -4,6 +4,7 @@
 use std::borrow::Cow;
 
 use pdf_objects::fault::{Place, Sink};
+use pdf_objects::limits::Budget;
 use pdf_objects::{Object, ObjectId, Resolve, Span, Stream, Streams, Unreadable, Why};
 
 use crate::fault::Fault;
@@ -18,15 +19,42 @@ pub(crate) enum Reached<'o> {
     Stopped,
 }
 
-/// Follows indirect references starting from `written`, pushing resolved `ObjectId`s onto `path`.
+/// What a reading spends a visit from: the call's work, a unit a visit, or, for
+/// what only a check reads, an allowance of the check's own, so that what a
+/// sink wants can't use up what a space holds.
+pub(crate) enum Purse<'a> {
+    /// The call's budget.
+    Work(&'a mut Budget),
+    /// A check's own: what it's spent, and the most it may.
+    Own { spent: &'a mut usize, most: usize },
+}
+
+impl Purse<'_> {
+    /// One visit spent, or none left to spend.
+    pub(crate) fn spend(&mut self) -> bool {
+        match self {
+            Purse::Work(budget) => budget.charge_work(1).is_ok(),
+            Purse::Own { spent, most } => {
+                if **spent < *most {
+                    **spent += 1;
+                    true
+                } else {
+                    false
+                }
+            }
+        }
+    }
+}
+
+/// Follows indirect references starting from `written`, pushing resolved `ObjectId`s onto `path`,
+/// each lookup a visit spent from `purse`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn through_refs<'o, R, S>(
     objects: &R,
     written: &'o Object,
     stop_on_chain: bool,
     max_depth: usize,
-    max_visits: usize,
-    visits: &mut usize,
+    purse: &mut Purse<'_>,
     visits_told: &mut bool,
     path: &mut Vec<ObjectId>,
     sink: &mut S,
@@ -59,13 +87,12 @@ where
             say(sink, path, object.at(), Fault::TooDeep);
             return Ok(Reached::Stopped);
         }
-        if *visits >= max_visits {
+        if !purse.spend() {
             if !std::mem::replace(visits_told, true) {
                 say(sink, path, object.at(), Fault::TooManyVisits);
             }
             return Ok(Reached::Stopped);
         }
-        *visits += 1;
         match objects.try_resolve(id) {
             Ok(Some(next)) => {
                 path.push(id);
@@ -119,4 +146,19 @@ pub(crate) fn decode_stream_or_inline<'a, S: Streams + ?Sized>(
         }
         Ok(Cow::Borrowed(bytes))
     }
+}
+
+/// [`decode_stream_or_inline`], up to what one stream may come to under `budget`
+/// ([`Budget::stream_limit`]), its bytes charged to the budget's memory.
+pub(crate) fn decode_charged<'a, S: Streams + ?Sized>(
+    streams: &'a S,
+    stream: &'a Stream,
+    id: Option<ObjectId>,
+    budget: &mut Budget,
+) -> Result<Cow<'a, [u8]>, StreamDecodeErr> {
+    let bytes = decode_stream_or_inline(streams, stream, id, budget.stream_limit())?;
+    budget
+        .charge_bytes(bytes.len())
+        .map_err(|_| StreamDecodeErr::Limit)?;
+    Ok(bytes)
 }

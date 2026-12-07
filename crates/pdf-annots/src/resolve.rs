@@ -621,12 +621,7 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'_, R, S> {
         let mut fwd = SemanticsSink(self.sink);
         let r: &dyn Resolve<'o> = &self.objects;
         Ok(pdf_semantics::action::read_chain(
-            r,
-            raw,
-            within,
-            self.rules,
-            &self.limits.semantics,
-            &mut fwd,
+            r, raw, within, self.rules, &mut fwd,
         )?)
     }
 
@@ -638,12 +633,7 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'_, R, S> {
         let mut fwd = SemanticsSink(self.sink);
         let r: &dyn Resolve<'o> = &self.objects;
         Ok(pdf_semantics::action::read_additional(
-            r,
-            dict,
-            within,
-            self.rules,
-            &self.limits.semantics,
-            &mut fwd,
+            r, dict, within, self.rules, &mut fwd,
         )?)
     }
 

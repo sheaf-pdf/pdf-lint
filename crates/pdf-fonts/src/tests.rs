@@ -441,7 +441,7 @@ fn the_crate_s_names_are_there() {
     fn same<T>(_: fn(&T) -> &T) {}
     same::<pdf_objects::Dict>(|d: &crate::pdf_objects::Dict| d);
     same::<pdf_objects::Unreadable>(|d: &crate::pdf_objects::Unreadable| d);
-    same::<pdf_content_streams::Limits>(|d: &crate::pdf_content_streams::Limits| d);
+    same::<pdf_content_streams::Concat>(|d: &crate::pdf_content_streams::Concat| d);
     fn resolves<'o, R: pdf_objects::Resolve<'o>>() {}
     fn also<'o, R: crate::pdf_objects::Resolve<'o>>() {
         resolves::<R>();

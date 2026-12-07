@@ -661,7 +661,7 @@ fn a_stream_that_does_not_decode_shows_nothing_and_is_said() {
 
         // One of the content given's streams, joined as none, is said first.
         let page = file.add(Stream::new(dict! {}, b"/F1 9 Tf (GH) Tj".to_vec()));
-        let mut join = Join::new(&Limits::DEFAULT.content);
+        let mut join = Join::new(&Limits::DEFAULT.bounds);
         for stream in [page, form, page] {
             join.push_or_empty(&&file, stream).unwrap();
         }
@@ -969,13 +969,15 @@ fn content_read_as_far_as_it_lexes_is_told() {
         [(Some(form), ErrorKind::String), (None, ErrorKind::String)]
     );
     // Past a cap of the content's.
-    let mut limits = Limits::DEFAULT;
-    limits.content.operands = 2;
+    let past = format!(
+        "/F1 9 Tf (A) Tj {}(B) Tj",
+        "1 ".repeat(pdf_content_streams::OPERANDS)
+    );
     let read = walk_with(
         &file,
         &resources,
-        "/F1 9 Tf (A) Tj 1 2 3 (B) Tj",
-        &limits,
+        &past,
+        &Limits::DEFAULT,
         &mut BUDGET.clone(),
     );
     assert_eq!(read.text(), "A");

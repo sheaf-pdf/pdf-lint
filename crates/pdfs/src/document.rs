@@ -363,7 +363,6 @@ impl<'p> Document<'p> {
             &self.doc,
             catalog,
             pdf_objects::pdf_tokenizer::Rules::Pdfium,
-            &self.limits.semantics,
             &mut (),
         )?;
         Ok(table.iter().map(|p| p.id).collect())
@@ -515,7 +514,7 @@ impl<'p> Document<'p> {
         if !self.added.is_empty() {
             self.place_pages(deflate())?;
         }
-        build::set_outlines(&mut self.doc, items, &self.limits.semantics)
+        build::set_outlines(&mut self.doc, items)
     }
 
     /// Writes `ranges` as the catalog's `/PageLabels` number tree
@@ -556,7 +555,13 @@ impl<'p> Document<'p> {
         spec: &pdf_semantics::files::NewEmbeddedFile,
         data: Vec<u8>,
     ) -> Result<ObjectId, Error> {
-        build::add_embedded_file(&mut self.doc, spec, data, &self.limits.semantics, deflate())
+        build::add_embedded_file(
+            &mut self.doc,
+            spec,
+            data,
+            &mut self.limits.bounds().budget(),
+            deflate(),
+        )
     }
 
     /// Each save after this encrypted as `protection` says, under a new
@@ -687,7 +692,7 @@ impl<'p> Document<'p> {
         options.kind = XrefKind::Stream;
         options.pack = true;
         options.deflate = deflate();
-        options.limits = self.limits.linearizing();
+        options.limits = self.limits.linearize;
         options
     }
 
@@ -1020,9 +1025,8 @@ impl<'p> Document<'p> {
         }
         let doc = &mut self.doc;
         let mut old = self.nodes.iter().copied();
-        let limits = pdf_semantics::Limits::DEFAULT;
         let ids = || old.next().unwrap_or_else(|| doc.new_id());
-        let tree = pages::write(&self.placed, pages::FANOUT, &limits, ids)?;
+        let tree = pages::write(&self.placed, pages::FANOUT, ids)?;
         let numbered: Vec<ObjectId> = tree.nodes.iter().map(|(id, _)| *id).collect();
         for &id in &self.nodes {
             if !numbered.contains(&id) {

@@ -1,12 +1,15 @@
 //! Resource caps for bounded annotation inspection and reply-thread
 //! resolution.
 
+use pdf_objects::limits::Bounds;
+
 /// Per-call resource caps enforced by `pdf-annots` readers and walkers.
 ///
 /// Every traversal over `/Annots` arrays, `/IRT` reply chains, `/QuadPoints`,
 /// `/Vertices`, `/InkList` strokes, `/DA` content fragments, and delegated
 /// `pdf-semantics` action/destination walks terminates deterministically within
-/// fixed memory and CPU bounds.
+/// fixed memory and CPU bounds: those of this value, and the constants of
+/// `pdf-semantics` and `pdf-content-streams`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Limits {
@@ -25,12 +28,11 @@ pub struct Limits {
     /// Maximum points read across a `/Vertices` array or `/InkList` stroke set
     /// (`65_536` by default).
     pub points: usize,
-    /// Content-stream lexing caps used when parsing `/DA` default appearance
-    /// strings.
-    pub content: pdf_content_streams::Limits,
-    /// Action-chain, name-tree, and page-tree caps forwarded to
-    /// `pdf-semantics`.
-    pub semantics: pdf_semantics::Limits,
+    /// The bounds a `/DA` default appearance string is lexed under, given a
+    /// fresh budget of them each, and a page's resources read for an overlay
+    /// ([`Bounds::DEFAULT`] by default). An action chain is followed as far
+    /// as `pdf-semantics`' `ACTION_CHAIN`.
+    pub bounds: Bounds,
 }
 
 impl Limits {
@@ -41,8 +43,7 @@ impl Limits {
         reply_depth: 256,
         quads: 16_384,
         points: 65_536,
-        content: pdf_content_streams::Limits::DEFAULT,
-        semantics: pdf_semantics::Limits::DEFAULT,
+        bounds: Bounds::DEFAULT,
     };
 }
 
@@ -58,13 +59,14 @@ impl Default for Limits {
 pub enum Cap {
     /// Entries in a page's `/Annots` array exceeded [`Limits::annots_per_page`].
     AnnotsPerPage,
-    /// Actions in an action chain exceeded `Limits::semantics.action_chain`.
+    /// Actions in an action chain exceeded `pdf-semantics`' `ACTION_CHAIN`.
     ActionChain,
     /// Quadrilaterals in `/QuadPoints` exceeded [`Limits::quads`].
     Quads,
     /// Points in `/Vertices` or `/InkList` exceeded [`Limits::points`].
     Points,
-    /// Entries visited in `/Names/Dests` exceeded `Limits::semantics` tree caps.
+    /// The `/Names/Dests` tree was past `pdf-semantics`' `TREE_DEPTH`, or
+    /// past the work its walk was given.
     DestTree,
 }
 

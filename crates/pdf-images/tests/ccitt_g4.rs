@@ -1011,9 +1011,9 @@ fn inline_fax(
     let mut content = b"BI /W 8 /H 1 /BPC 1 /CS /G /F /CCF /DP << /K -1 /Columns 8 >> ID ".to_vec();
     content.extend_from_slice(data);
     content.extend_from_slice(b" EI");
-    let mut limits = Limits::DEFAULT;
-    limits.content.coded_ends = ends;
-    let op = operations(&content, &ResCx::none(), &limits.content)
+    let limits = Limits::DEFAULT;
+    let op = operations(&content, &ResCx::none(), limits.bounds.budget())
+        .coded_ends(ends)
         .next()
         .unwrap()
         .unwrap();

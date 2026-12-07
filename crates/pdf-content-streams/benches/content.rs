@@ -47,15 +47,18 @@ use std::ops::Range;
 
 use criterion::{Criterion, Throughput};
 use pdf_content_streams::{
-    Color, Concat, ContentWriter, GState, ImageStream, Join, Limits, Paint, Properties, Props, Res,
-    ResCx, ResId, ResKind, Reserved, SpanAcross, balance, marked, names_used, operations, splice,
-    splice_each, tokens,
+    CodedEnds, Color, Concat, ContentWriter, GState, ImageStream, Join, Paint, Properties, Props,
+    Res, ResCx, ResId, ResKind, Reserved, SpanAcross, balance, marked, names_used, operations,
+    splice, splice_each, tokens,
 };
 use pdf_filters::{Backend, Encoder, Layout, Level, Prediction, Row, encode};
+use pdf_objects::limits::{Bounds, Budget};
 use pdf_objects::parse::Parser;
 use pdf_objects::{Dict, Object, ObjectId, Stream, dict, resolve_fn};
 
-const LIM: &Limits = &Limits::DEFAULT;
+/// How inline images' DCT and CCITTFax data's ends are found: the
+/// stand-in's way.
+const ENDS: CodedEnds = CodedEnds::StandIn;
 
 /// A page of content, and what reading it gives, counted from how it's
 /// written: its tokens, its operations, and where each inline image's
@@ -253,10 +256,10 @@ fn pages() -> Vec<Page> {
 fn held(group: &str, page: &Page) {
     let name = page.name;
     let none = ResCx::none();
-    let read: Result<Vec<_>, _> = tokens(&page.bytes, &none, LIM).collect();
+    let read: Result<Vec<_>, _> = tokens(&page.bytes, &none, Budget::default()).collect();
     let read = read.unwrap_or_else(|e| panic!("{group}/{name}: {e}"));
     assert_eq!(read.len(), page.tokens, "{group}/{name}: its tokens");
-    let read: Result<Vec<_>, _> = operations(&page.bytes, &none, LIM).collect();
+    let read: Result<Vec<_>, _> = operations(&page.bytes, &none, Budget::default()).collect();
     let read = read.unwrap_or_else(|e| panic!("{group}/{name}: {e}"));
     assert_eq!(
         read.len(),
@@ -282,7 +285,7 @@ fn tokens_group(c: &mut Criterion) {
         held("tokens", &page);
         group.throughput(Throughput::Bytes(page.bytes.len() as u64));
         group.bench_function(page.name, |b| {
-            b.iter(|| tokens(black_box(&page.bytes), &none, LIM).count())
+            b.iter(|| tokens(black_box(&page.bytes), &none, Budget::default()).count())
         });
     }
     group.finish();
@@ -295,7 +298,7 @@ fn operations_group(c: &mut Criterion) {
         held("operations", &page);
         group.throughput(Throughput::Bytes(page.bytes.len() as u64));
         group.bench_function(page.name, |b| {
-            b.iter(|| operations(black_box(&page.bytes), &none, LIM).count())
+            b.iter(|| operations(black_box(&page.bytes), &none, Budget::default()).count())
         });
     }
     group.finish();
@@ -338,19 +341,22 @@ fn passes_group(c: &mut Criterion) {
     let bytes = tagged();
     let page = Concat::new(&[&bytes]);
     let (none, props) = (ResCx::none(), lists());
-    let read = balance(&page, &none, LIM).unwrap_or_else(|e| panic!("passes/balance: {e}"));
+    let read = balance(&page, &none, ENDS, &mut Budget::default())
+        .unwrap_or_else(|e| panic!("passes/balance: {e}"));
     assert_eq!(
         (read.net, read.min_prefix),
         (0, 0),
         "passes/balance: each q restored"
     );
-    let found = marked(&page, &props, &none, LIM).unwrap_or_else(|e| panic!("passes/marked: {e}"));
+    let found = marked(&page, &props, &none, ENDS, &mut Budget::default())
+        .unwrap_or_else(|e| panic!("passes/marked: {e}"));
     assert_eq!(found.len(), 2 * TAGGED, "passes/marked: its ranges");
     let listed = (found.iter())
         .filter(|m| m.props.as_ref().and_then(Props::dict).is_some())
         .count();
     assert_eq!(listed, 2 * TAGGED, "passes/marked: each range's list");
-    let names = names_used(&page, &none, LIM, &[]).unwrap_or_else(|e| panic!("passes/names: {e}"));
+    let names = names_used(&page, &none, ENDS, &mut Budget::default(), &[])
+        .unwrap_or_else(|e| panic!("passes/names: {e}"));
     let counted =
         [ResKind::Font, ResKind::ExtGState, ResKind::Properties].map(|kind| names.of(kind).count());
     assert_eq!(
@@ -361,13 +367,21 @@ fn passes_group(c: &mut Criterion) {
     let mut group = c.benchmark_group("passes");
     group.throughput(Throughput::Bytes(bytes.len() as u64));
     group.bench_function("balance", |b| {
-        b.iter(|| balance(black_box(&page), &none, LIM))
+        b.iter(|| balance(black_box(&page), &none, ENDS, &mut Budget::default()))
     });
     group.bench_function("marked", |b| {
-        b.iter(|| marked(black_box(&page), &props, &none, LIM))
+        b.iter(|| {
+            marked(
+                black_box(&page),
+                &props,
+                &none,
+                ENDS,
+                &mut Budget::default(),
+            )
+        })
     });
     group.bench_function("names-used", |b| {
-        b.iter(|| names_used(black_box(&page), &none, LIM, &[]))
+        b.iter(|| names_used(black_box(&page), &none, ENDS, &mut Budget::default(), &[]))
     });
     group.finish();
 }
@@ -436,7 +450,7 @@ fn rescx_group(c: &mut Criterion) {
     }
     text.push_str(" >> >>");
     let resources = value(&text);
-    let read = ResCx::read(&objects, Some(&resources), LIM);
+    let read = ResCx::read(&objects, Some(&resources), &mut Budget::default());
     let read = read.unwrap_or_else(|e| panic!("rescx/read-100: {e}"));
     let expected = ResCx::new(
         (0..SPACE_NAMES)
@@ -449,7 +463,13 @@ fn rescx_group(c: &mut Criterion) {
     let mut group = c.benchmark_group("rescx");
     group.throughput(Throughput::Bytes(written as u64));
     group.bench_function("read-100", |b| {
-        b.iter(|| ResCx::read(&objects, Some(black_box(&resources)), LIM))
+        b.iter(|| {
+            ResCx::read(
+                &objects,
+                Some(black_box(&resources)),
+                &mut Budget::default(),
+            )
+        })
     });
     group.finish();
 }
@@ -565,7 +585,7 @@ fn write_group(c: &mut Criterion) {
     let (font, image) = drawn();
     let w = calls(&font, &image);
     let (content, needs) = w.named(&Reserved::default());
-    let read: Result<Vec<_>, _> = operations(&content, &ResCx::none(), LIM).collect();
+    let read: Result<Vec<_>, _> = operations(&content, &ResCx::none(), Budget::default()).collect();
     let read = read.unwrap_or_else(|e| panic!("write/calls: {e}"));
     let expected = WRITTEN * WRITTEN_OPERATIONS;
     assert_eq!(read.len(), expected, "write/calls: its operations");
@@ -593,7 +613,7 @@ fn write_group(c: &mut Criterion) {
         "BaseFont" => Object::name("Courier"),
     });
     let resolve = resolve_fn(|id: ObjectId| (id == ObjectId::new(1, 0)).then_some(&other));
-    let reserved = Reserved::read(resolve, Some(&resources), LIM);
+    let reserved = Reserved::read(resolve, Some(&resources));
     assert_eq!(
         reserved.names().count(),
         100,
@@ -621,7 +641,7 @@ fn write_group(c: &mut Criterion) {
         b.iter(|| calls(black_box(&font), &image).finish(&Reserved::default()))
     });
     group.bench_function("reserved-100", |b| {
-        b.iter(|| Reserved::read(resolve, Some(black_box(&resources)), LIM))
+        b.iter(|| Reserved::read(resolve, Some(black_box(&resources))))
     });
     group.throughput(Throughput::Bytes(named.len() as u64));
     group.bench_function("named-100", |b| {
@@ -655,7 +675,7 @@ fn spliced(unsafe_at: Option<usize>) -> (Vec<u8>, Vec<u8>) {
 /// The spans of `page`'s marked ranges.
 fn spans(page: &Concat, group: &str) -> Vec<SpanAcross> {
     let (props, none) = (Properties::default(), ResCx::none());
-    let found = marked(page, &props, &none, LIM);
+    let found = marked(page, &props, &none, ENDS, &mut Budget::default());
     let found = found.unwrap_or_else(|e| panic!("{group}: {e}"));
     assert_eq!(found.len(), SPLICED, "{group}: its marked ranges");
     found.iter().map(|m| m.span).collect()
@@ -666,14 +686,15 @@ fn splice_group(c: &mut Criterion) {
     let (bytes, kept) = spliced(None);
     let page = Concat::new(&[&bytes]);
     let drop = spans(&page, "splice/splice-20");
-    let made = splice(&page, &none, LIM, &drop).unwrap_or_else(|e| panic!("splice/splice-20: {e}"));
+    let made = splice(&page, &none, ENDS, &mut Budget::default(), &drop)
+        .unwrap_or_else(|e| panic!("splice/splice-20: {e}"));
     assert_eq!(made.len(), 1, "splice/splice-20: one stream");
     assert!(*made[0] == kept[..], "splice/splice-20: every artifact out");
     let groups: Vec<Vec<SpanAcross>> = drop.iter().map(|&span| vec![span]).collect();
-    let each = splice_each(&page, &none, LIM, &groups);
+    let each = splice_each(&page, &none, ENDS, &mut Budget::default(), &groups);
     let each = each.unwrap_or_else(|e| panic!("splice/each-20: {e}"));
     assert_eq!(each.taken, [true; SPLICED], "splice/each-20: every group");
-    let made = each.streams(&page, &none, LIM, &[]);
+    let made = each.streams(&page, &none, ENDS, &mut Budget::default(), &[]);
     let made = made.unwrap_or_else(|e| panic!("splice/each-20: {e}"));
     let made = made.unwrap_or_else(|| panic!("splice/each-20: a stream changed"));
     assert!(*made[0] == kept[..], "splice/each-20: every artifact out");
@@ -683,7 +704,13 @@ fn splice_group(c: &mut Criterion) {
     let unsafe_page = Concat::new(&[&unsafe_bytes]);
     let unsafe_drop = spans(&unsafe_page, "splice/each-20-one-refused");
     let unsafe_groups: Vec<Vec<SpanAcross>> = unsafe_drop.iter().map(|&s| vec![s]).collect();
-    let each = splice_each(&unsafe_page, &none, LIM, &unsafe_groups);
+    let each = splice_each(
+        &unsafe_page,
+        &none,
+        ENDS,
+        &mut Budget::default(),
+        &unsafe_groups,
+    );
     let each = each.unwrap_or_else(|e| panic!("splice/each-20-one-refused: {e}"));
     let mut expected = [true; SPLICED];
     expected[refused_at] = false;
@@ -695,14 +722,30 @@ fn splice_group(c: &mut Criterion) {
     let mut group = c.benchmark_group("splice");
     group.throughput(Throughput::Bytes(bytes.len() as u64));
     group.bench_function("splice-20", |b| {
-        b.iter(|| splice(black_box(&page), &none, LIM, &drop))
+        b.iter(|| splice(black_box(&page), &none, ENDS, &mut Budget::default(), &drop))
     });
     group.bench_function("each-20", |b| {
-        b.iter(|| splice_each(black_box(&page), &none, LIM, &groups))
+        b.iter(|| {
+            splice_each(
+                black_box(&page),
+                &none,
+                ENDS,
+                &mut Budget::default(),
+                &groups,
+            )
+        })
     });
     group.throughput(Throughput::Bytes(unsafe_bytes.len() as u64));
     group.bench_function("each-20-one-refused", |b| {
-        b.iter(|| splice_each(black_box(&unsafe_page), &none, LIM, &unsafe_groups))
+        b.iter(|| {
+            splice_each(
+                black_box(&unsafe_page),
+                &none,
+                ENDS,
+                &mut Budget::default(),
+                &unsafe_groups,
+            )
+        })
     });
     group.finish();
 }
@@ -718,7 +761,7 @@ fn join_group(c: &mut Criterion) {
         .collect();
     let expected = streams.join(&b' ');
     let push = |streams: &[Vec<u8>]| {
-        let mut join = Join::new(LIM);
+        let mut join = Join::new(&Bounds::DEFAULT);
         for stream in streams {
             join.push(stream)
                 .unwrap_or_else(|e| panic!("join/push-20: {e}"));
@@ -726,7 +769,7 @@ fn join_group(c: &mut Criterion) {
         join.finish()
     };
     let push_with = |streams: &[Vec<u8>]| {
-        let mut join = Join::new(LIM);
+        let mut join = Join::new(&Bounds::DEFAULT);
         for stream in streams {
             let copied = join.push_with(|out, room| {
                 if stream.len() > room {

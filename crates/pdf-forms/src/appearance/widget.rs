@@ -230,7 +230,7 @@ where
     let parsed = da.and_then(|da| {
         DefaultAppearance::parse_with(
             da,
-            &limits.annots.content,
+            &mut limits.annots.bounds.budget(),
             &mut DaFaults {
                 sink: &mut *sink,
                 at,

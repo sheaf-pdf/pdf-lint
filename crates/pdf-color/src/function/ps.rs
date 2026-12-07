@@ -3,7 +3,7 @@
 
 use pdf_objects::Rules;
 
-use crate::limits::Limits;
+use crate::limits::Caps;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) enum PsParseError {
@@ -236,11 +236,12 @@ impl Program {
         self.code.len()
     }
 
-    pub(super) fn parse(
-        bytes: &[u8],
-        rules: Rules,
-        limits: &Limits,
-    ) -> Result<Program, PsParseError> {
+    /// The bytes the program's operations are held in.
+    pub(super) fn code_bytes(&self) -> usize {
+        size_of_val(self.code.as_slice())
+    }
+
+    pub(super) fn parse(bytes: &[u8], rules: Rules, caps: Caps) -> Result<Program, PsParseError> {
         let mut cursor = skip_ws_and_comments(bytes, 0);
         if bytes.get(cursor) != Some(&b'{') {
             return Err(PsParseError::Syntax);
@@ -259,10 +260,10 @@ impl Program {
             }
             let b = bytes[cursor];
             if b == b'{' {
-                if braces.len() > limits.space_depth {
+                if braces.len() > caps.space_depth {
                     return Err(PsParseError::TooDeep);
                 }
-                if code.len() >= limits.postscript_ops {
+                if code.len() >= caps.postscript_ops {
                     return Err(PsParseError::TooManyOps);
                 }
                 let ip = code.len();
@@ -299,7 +300,7 @@ impl Program {
                 cursor += 1;
             }
             let token = &bytes[start..cursor];
-            if code.len() >= limits.postscript_ops {
+            if code.len() >= caps.postscript_ops {
                 return Err(PsParseError::TooManyOps);
             }
             let op = parse_token(token).ok_or(PsParseError::Syntax)?;
@@ -316,9 +317,9 @@ impl Program {
 
         Ok(Program {
             code,
-            max_ops: limits.postscript_ops,
-            max_stack: limits.postscript_stack,
-            max_depth: limits.space_depth,
+            max_ops: caps.postscript_ops,
+            max_stack: caps.postscript_stack,
+            max_depth: caps.space_depth,
             rules,
         })
     }

@@ -1,77 +1,62 @@
 //! Unified resource limits across all PDF reading and writing subsystems.
 
+use pdf_objects::limits::Bounds;
+
 /// Resource caps bounding memory and work across every subsystem when reading or writing a PDF.
 ///
 /// Customize limits by mutating a copy of [`Limits::DEFAULT`] (for example,
-/// `limits.content.content = 1 << 20;`).
+/// `limits.gfx.operators = 1 << 20;`).
 ///
-/// Where multiple crates share overlapping tree/content limits, `pdfs` forwards a
-/// single source of truth: [`linearize`](Limits::linearize) inherits `page_depth`,
-/// `tree_depth`, and `tree_nodes` from [`semantics`](Limits::semantics) (and uses
-/// `min(linearize.pages, semantics.pages)`), while [`fonts`](Limits::fonts)
-/// inherits its content-lexing limits from [`content`](Limits::content).
+/// What each call is given to spend, its stream bytes, memory and work, is the
+/// file's [`Options::bounds`](crate::Options::bounds): `pdfs` hands them down
+/// to each crate's limits at each call, whatever those hold. How deep a tree
+/// or content nests, and the page tree's size, are each crate's constants.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Limits {
-    /// What a page's content is read under (pdf-content-streams'): what its
-    /// streams joined come to
-    /// ([`content`](pdf_content_streams::Limits::content)), its operands and
-    /// nesting, its inline images, and pdf-color's caps on a color space its
-    /// resources name.
-    pub content: pdf_content_streams::Limits,
-    /// What a page tree, a name tree and an XMP packet are walked under
-    /// (pdf-semantics'). Its `page_depth`, `tree_depth` and `tree_nodes` are
-    /// also the caps of [`linearize`](Limits::linearize)'s walks.
-    pub semantics: pdf_semantics::Limits,
     /// What a font is read under, and a page's text, how deep and how often
-    /// its forms are followed among it (pdf-fonts'). Its `content` is taken
-    /// from [`content`](Limits::content) at each call, whatever it's set to
-    /// here.
+    /// its forms are followed among it (pdf-fonts'). Its `bounds` are the
+    /// file's at each call, whatever they're set to here.
     pub fonts: pdf_fonts::Limits,
     /// What a page's graphics and text state machine and content re-encoder run
     /// under (`pdf-gfx`'s): per-page caps on saved states, operators, glyphs,
     /// path segments, nested marked content, interpreted bytes, Form XObject
-    /// depth, and decompressed bytes. Its `content` and `fonts` are taken from
-    /// [`content`](Limits::content) and [`fonts`](Limits::fonts) at each call.
+    /// depth, and decompressed bytes. Its `bounds` are the file's and its
+    /// `fonts` [`fonts`](Limits::fonts) at each call.
     pub gfx: pdf_gfx::Limits,
     /// What page annotations, reply threads, and flattening run under
-    /// (`pdf-annots`'s). Its `content` and `semantics` are synced from
-    /// [`content`](Limits::content) and [`semantics`](Limits::semantics) at each
-    /// call.
+    /// (`pdf-annots`'s). Its `bounds` are the file's at each call.
     pub annots: pdf_annots::Limits,
     /// What Image XObjects and inline images decode under (`pdf-images`'s,
-    /// `images` feature). Its `content` and `color` are synced from
-    /// [`content`](Limits::content) at each call.
+    /// `images` feature). Its `bounds` are the file's at each call.
     #[cfg(feature = "images")]
     pub images: pdf_images::Limits,
     /// What 2D page, tile, annotation, and form rasterization runs under
-    /// (`pdf-raster`'s, `raster` feature). Its `gfx`, `images`, `color`,
-    /// `semantics`, `annots`, and `forms` limits are synced from this struct's
-    /// fields at each call.
+    /// (`pdf-raster`'s, `raster` feature). Its `bounds`, `gfx`, `images`,
+    /// `annots`, and `forms` limits are synced from this struct's fields and
+    /// the file's bounds at each call.
     #[cfg(feature = "raster")]
     pub raster: pdf_raster::Limits,
     /// What a file's linearization is checked under, and a document is
-    /// linearized under (pdf-linearize's): the graph a plan is made of, and
-    /// its hint tables. Its `page_depth`, `tree_depth` and `tree_nodes` are
-    /// taken from [`semantics`](Limits::semantics)' at each call, whatever
-    /// they're set to here, and its `pages` is the lesser of its own and
-    /// `semantics.pages`, as it caps the page tree's walk and the pages its
-    /// hint tables may say.
+    /// linearized under (pdf-linearize's): the graph a plan is made of, its
+    /// hint tables, the pages its page tree lists and the work each name
+    /// tree's walk is given.
     pub linearize: pdf_linearize::Limits,
     /// What one call's fonts' streams, and a page's text's forms, may
     /// decompress to, in bytes, in all: 256 MiB by default. A font's cost is
     /// charged each time a call reads it, kept or not, and a form's content
     /// each time a page's text draws it. A page's own content isn't charged:
-    /// [`content`](Limits::content) caps it.
+    /// the file's bounds' `stream_bytes` caps it.
     pub font_budget: usize,
+    /// The file's bounds, handed down at each call: [`Bounds::DEFAULT`] until
+    /// a file's opened under others.
+    pub(crate) bounds: Bounds,
 }
 
 impl Limits {
     /// The caps a file is read under unless it's given others: each crate's
     /// own defaults, and a font budget of 256 MiB.
     pub const DEFAULT: Limits = Limits {
-        content: pdf_content_streams::Limits::DEFAULT,
-        semantics: pdf_semantics::Limits::DEFAULT,
         fonts: pdf_fonts::Limits::DEFAULT,
         gfx: pdf_gfx::Limits::DEFAULT,
         annots: pdf_annots::Limits::DEFAULT,
@@ -81,51 +66,59 @@ impl Limits {
         raster: pdf_raster::Limits::DEFAULT,
         linearize: pdf_linearize::Limits::DEFAULT,
         font_budget: 256 << 20,
+        bounds: Bounds::DEFAULT,
     };
 
-    /// [`fonts`](Limits::fonts), its `content` [`content`](Limits::content).
+    /// These, under `bounds`, the file's.
+    pub(crate) const fn bounded(mut self, bounds: &Bounds) -> Limits {
+        self.bounds = *bounds;
+        self
+    }
+
+    /// The bounds handed down: the file's.
+    pub(crate) const fn bounds(&self) -> &Bounds {
+        &self.bounds
+    }
+
+    /// [`fonts`](Limits::fonts), its `bounds` the file's.
     pub(crate) const fn reading_fonts(&self) -> pdf_fonts::Limits {
         let mut fonts = self.fonts;
-        fonts.content = self.content;
+        fonts.bounds = self.bounds;
         fonts
     }
 
-    /// [`gfx`](Limits::gfx), its `content` and `fonts` synced from
-    /// [`content`](Limits::content) and [`fonts`](Limits::fonts).
+    /// [`gfx`](Limits::gfx), its `bounds` the file's and its `fonts` synced
+    /// from [`fonts`](Limits::fonts).
     pub(crate) const fn reading_gfx(&self) -> pdf_gfx::Limits {
         let mut gfx = self.gfx;
-        gfx.content = self.content;
+        gfx.bounds = self.bounds;
         gfx.fonts = self.reading_fonts();
         gfx
     }
 
-    /// [`annots`](Limits::annots), its `content` and `semantics` synced from
-    /// [`content`](Limits::content) and [`semantics`](Limits::semantics).
+    /// [`annots`](Limits::annots), its `bounds` the file's.
     pub(crate) const fn reading_annots(&self) -> pdf_annots::Limits {
         let mut annots = self.annots;
-        annots.content = self.content;
-        annots.semantics = self.semantics;
+        annots.bounds = self.bounds;
         annots
     }
 
-    /// `images`, its `content` and `color` synced from
-    /// [`content`](Limits::content).
+    /// `images`, its `bounds` the file's.
     #[cfg(feature = "images")]
     pub(crate) const fn reading_images(&self) -> pdf_images::Limits {
         let mut images = self.images;
-        images.content = self.content;
-        images.color = self.content.color;
+        images.bounds = self.bounds;
         images
     }
 
-    /// `raster`, its subsystem limits synced from this struct's fields.
+    /// `raster`, its bounds the file's and its subsystem limits synced from
+    /// this struct's fields.
     #[cfg(feature = "raster")]
     pub(crate) const fn reading_raster(&self) -> pdf_raster::Limits {
         let mut raster = self.raster;
+        raster.bounds = self.bounds;
         raster.gfx = self.reading_gfx();
         raster.images = self.reading_images();
-        raster.color = self.content.color;
-        raster.semantics = self.semantics;
         raster.annots = self.reading_annots();
         raster.forms.annots = raster.annots;
         raster.forms.fonts = self.reading_fonts();
@@ -148,8 +141,9 @@ impl Limits {
         r.max_shading_samples = r.max_shading_samples.min(other.max_shading_samples);
         r.max_scene_bytes = r.max_scene_bytes.min(other.max_scene_bytes);
         r.max_annots = r.max_annots.min(other.max_annots);
+        r.bounds = min_bounds(&r.bounds, &other.bounds);
 
-        r.gfx.content = min_content(r.gfx.content, other.gfx.content);
+        r.gfx.bounds = min_bounds(&r.gfx.bounds, &other.gfx.bounds);
         r.gfx.fonts = min_fonts(r.gfx.fonts, other.gfx.fonts);
         r.gfx.form_depth = r.gfx.form_depth.min(other.gfx.form_depth);
         r.gfx.states = r.gfx.states.min(other.gfx.states);
@@ -168,11 +162,8 @@ impl Limits {
             .images
             .max_encoded_bytes
             .min(other.images.max_encoded_bytes);
-        r.images.color = min_color(r.images.color, other.images.color);
-        r.images.content = min_content(r.images.content, other.images.content);
+        r.images.bounds = min_bounds(&r.images.bounds, &other.images.bounds);
 
-        r.color = min_color(r.color, other.color);
-        r.semantics = min_semantics(r.semantics, other.semantics);
         r.annots = min_annots(r.annots, other.annots);
 
         r.forms.hops = r.forms.hops.min(other.forms.hops);
@@ -186,54 +177,20 @@ impl Limits {
         r.forms.font_budget = r.forms.font_budget.min(other.forms.font_budget);
         r
     }
-
-    /// [`linearize`](Limits::linearize), its walks' caps
-    /// [`semantics`](Limits::semantics)', its pages the lesser of the two.
-    pub(crate) const fn linearizing(&self) -> pdf_linearize::Limits {
-        let mut linearize = self.linearize;
-        if self.semantics.pages < linearize.pages {
-            linearize.pages = self.semantics.pages;
-        }
-        linearize.page_depth = self.semantics.page_depth;
-        linearize.tree_depth = self.semantics.tree_depth;
-        linearize.tree_nodes = self.semantics.tree_nodes;
-        linearize
-    }
 }
 
+/// The lesser of `a` and `b`, each of their bounds.
 #[cfg(feature = "raster")]
-fn min_color(mut a: pdf_color::Limits, b: pdf_color::Limits) -> pdf_color::Limits {
-    a.space_depth = a.space_depth.min(b.space_depth);
-    a.space_visits = a.space_visits.min(b.space_visits);
-    a.stream_bytes = a.stream_bytes.min(b.stream_bytes);
-    a.sample_values = a.sample_values.min(b.sample_values);
-    a.postscript_ops = a.postscript_ops.min(b.postscript_ops);
-    a.postscript_stack = a.postscript_stack.min(b.postscript_stack);
-    a
-}
-
-#[cfg(feature = "raster")]
-fn min_content(
-    mut a: pdf_content_streams::Limits,
-    b: pdf_content_streams::Limits,
-) -> pdf_content_streams::Limits {
-    a.operands = a.operands.min(b.operands);
-    a.depth = a.depth.min(b.depth);
-    a.values = a.values.min(b.values);
-    a.inline_image = a.inline_image.min(b.inline_image);
-    a.image_ends = a.image_ends.min(b.image_ends);
-    a.content = a.content.min(b.content);
-    a.color = min_color(a.color, b.color);
-    a.space_values = a.space_values.min(b.space_values);
-    a.marked = a.marked.min(b.marked);
-    a.splice_reads = a.splice_reads.min(b.splice_reads);
-    a.hops = a.hops.min(b.hops);
-    a
+fn min_bounds(a: &Bounds, b: &Bounds) -> Bounds {
+    Bounds::DEFAULT
+        .with_stream_bytes(a.stream_bytes.min(b.stream_bytes))
+        .with_memory(a.memory.min(b.memory))
+        .with_work(a.work.min(b.work))
 }
 
 #[cfg(feature = "raster")]
 fn min_fonts(mut a: pdf_fonts::Limits, b: pdf_fonts::Limits) -> pdf_fonts::Limits {
-    a.content = min_content(a.content, b.content);
+    a.bounds = min_bounds(&a.bounds, &b.bounds);
     a.cmaps = a.cmaps.min(b.cmaps);
     a.type1_work = a.type1_work.min(b.type1_work);
     a.font_fuel = a.font_fuel.min(b.font_fuel);
@@ -246,31 +203,13 @@ fn min_fonts(mut a: pdf_fonts::Limits, b: pdf_fonts::Limits) -> pdf_fonts::Limit
 }
 
 #[cfg(feature = "raster")]
-fn min_semantics(mut a: pdf_semantics::Limits, b: pdf_semantics::Limits) -> pdf_semantics::Limits {
-    a.tree_depth = a.tree_depth.min(b.tree_depth);
-    a.tree_nodes = a.tree_nodes.min(b.tree_nodes);
-    a.page_depth = a.page_depth.min(b.page_depth);
-    a.pages = a.pages.min(b.pages);
-    a.xmp_bytes = a.xmp_bytes.min(b.xmp_bytes);
-    a.xmp_depth = a.xmp_depth.min(b.xmp_depth);
-    a.xmp_bindings = a.xmp_bindings.min(b.xmp_bindings);
-    a.action_chain = a.action_chain.min(b.action_chain);
-    a.outline_depth = a.outline_depth.min(b.outline_depth);
-    a.outline_items = a.outline_items.min(b.outline_items);
-    a.embedded_bytes = a.embedded_bytes.min(b.embedded_bytes);
-    a.oc_depth = a.oc_depth.min(b.oc_depth);
-    a
-}
-
-#[cfg(feature = "raster")]
 fn min_annots(mut a: pdf_annots::Limits, b: pdf_annots::Limits) -> pdf_annots::Limits {
     a.hops = a.hops.min(b.hops);
     a.annots_per_page = a.annots_per_page.min(b.annots_per_page);
     a.reply_depth = a.reply_depth.min(b.reply_depth);
     a.quads = a.quads.min(b.quads);
     a.points = a.points.min(b.points);
-    a.content = min_content(a.content, b.content);
-    a.semantics = min_semantics(a.semantics, b.semantics);
+    a.bounds = min_bounds(&a.bounds, &b.bounds);
     a
 }
 
@@ -284,15 +223,13 @@ impl Default for Limits {
 mod tests {
     use super::*;
 
-    /// The defaults are each crate's own; the walks of a linearization take
-    /// the page tree's and a name tree's caps from pdf-semantics', whatever
-    /// pdf-linearize's say, and the lesser of the two crates' pages; and
-    /// fonts their content's from the content's.
+    /// The defaults are each crate's own; and each crate's bounds are the
+    /// file's at each call, whatever they're set to, fonts' among gfx's
+    /// synced from fonts'.
     #[test]
-    fn each_crates_defaults_and_one_value_for_the_walks() {
+    fn each_crates_defaults_and_the_files_bounds_handed_down() {
         let limits = Limits::DEFAULT;
-        assert_eq!(limits.content, pdf_content_streams::Limits::DEFAULT);
-        assert_eq!(limits.semantics, pdf_semantics::Limits::DEFAULT);
+        assert_eq!(limits.bounds, Bounds::DEFAULT);
         assert_eq!(limits.fonts, pdf_fonts::Limits::DEFAULT);
         assert_eq!(limits.gfx, pdf_gfx::Limits::DEFAULT);
         assert_eq!(limits.reading_gfx(), pdf_gfx::Limits::DEFAULT);
@@ -310,34 +247,40 @@ mod tests {
         }
         assert_eq!(limits.linearize, pdf_linearize::Limits::DEFAULT);
         assert_eq!(limits.font_budget, 256 << 20);
-        assert_eq!(limits.linearizing(), pdf_linearize::Limits::DEFAULT);
-        let mut limits = Limits::DEFAULT;
-        limits.semantics.page_depth = 4;
-        limits.semantics.tree_depth = 3;
-        limits.semantics.tree_nodes = 2;
-        limits.linearize.page_depth = 99;
-        limits.linearize.pages = 7;
-        let walked = limits.linearizing();
-        assert_eq!(
-            (walked.page_depth, walked.tree_depth, walked.tree_nodes),
-            (4, 3, 2)
-        );
-        assert_eq!(walked.pages, 7);
-        limits.semantics.pages = 5;
-        assert_eq!(limits.linearizing().pages, 5);
-        let mut limits = Limits::DEFAULT;
-        limits.content.operands = 9;
-        limits.fonts.content.operands = 99;
+        let bounds = Bounds::DEFAULT.with_stream_bytes(9).with_work(7);
+        let mut limits = Limits::DEFAULT.bounded(&bounds);
+        limits.fonts.bounds = Bounds::DEFAULT.with_stream_bytes(99);
         limits.fonts.forms = 3;
         let fonts = limits.reading_fonts();
-        assert_eq!((fonts.content, fonts.forms), (limits.content, 3));
-        limits.gfx.content.operands = 77;
+        assert_eq!((fonts.bounds, fonts.forms), (bounds, 3));
+        limits.gfx.bounds = Bounds::DEFAULT.with_stream_bytes(77);
         limits.gfx.fonts.forms = 88;
         limits.gfx.operators = 42;
         let gfx = limits.reading_gfx();
         assert_eq!(
-            (gfx.content, gfx.fonts.forms, gfx.operators),
-            (limits.content, 3, 42)
+            (gfx.bounds, gfx.fonts.forms, gfx.operators),
+            (bounds, 3, 42)
         );
+        limits.annots.bounds = Bounds::DEFAULT.with_memory(5);
+        assert_eq!(limits.reading_annots().bounds, bounds);
+        #[cfg(feature = "raster")]
+        {
+            let raster = limits.reading_raster();
+            let all = [
+                raster.bounds,
+                raster.gfx.bounds,
+                raster.images.bounds,
+                raster.annots.bounds,
+                raster.forms.annots.bounds,
+                raster.forms.fonts.bounds,
+            ];
+            assert_eq!(all, [bounds; 6]);
+            let mut other = pdf_raster::Limits::DEFAULT;
+            other.bounds = Bounds::DEFAULT.with_memory(5);
+            other.gfx.bounds = Bounds::DEFAULT.with_work(3);
+            let narrower = limits.narrower_raster(&other);
+            assert_eq!(narrower.bounds, bounds.with_memory(5));
+            assert_eq!(narrower.gfx.bounds, bounds.with_work(3));
+        }
     }
 }

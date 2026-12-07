@@ -33,6 +33,7 @@
 
 use std::collections::BTreeMap;
 
+use pdf_objects::limits::{Bounds, Budget};
 use pdf_objects::parse::Parser;
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{Dict, Object, ObjectId, Resolve, Str, Stream, Value, dict};
@@ -121,23 +122,17 @@ pub fn check(data: &[u8]) {
         }
     }
 
-    let mut sem_limits = pdf_semantics::Limits::DEFAULT;
-    sem_limits.tree_depth = 16;
-    sem_limits.tree_nodes = 64;
-    sem_limits.pages = 16;
-    sem_limits.action_chain = 32;
-
     let limits = Limits {
         hops: 16,
         annots_per_page: 64,
         reply_depth: 32,
         quads: 256,
         points: 1024,
-        semantics: sem_limits,
         ..Limits::DEFAULT
     };
 
-    let _ = DefaultAppearance::parse(page_bytes, &limits.content).map(|da| da.to_bytes());
+    let _ =
+        DefaultAppearance::parse(page_bytes, &mut limits.bounds.budget()).map(|da| da.to_bytes());
 
     for rules in [Rules::Iso, Rules::Pdfium] {
         let plain = page_annots(&map, &page_dict, None, rules, &limits);
@@ -241,9 +236,9 @@ pub fn check(data: &[u8]) {
             }
 
             if let Some(cat) = cat_dict.as_ref()
-                && let Ok(table) = pages::pages(&map, cat, rules, &limits.semantics, &mut ())
+                && let Ok(table) = pages::pages(&map, cat, rules, &mut ())
                 && let Ok(dests) =
-                    DestTable::read(&map, Some(cat), &table, rules, &limits.semantics, &mut ())
+                    DestTable::read(&map, Some(cat), &table, rules, &mut tree_budget(), &mut ())
             {
                 let _ = format!("{dests:?}");
                 for a in &annots {
@@ -362,27 +357,27 @@ fn free_text_in_fonts(
     }
 }
 
+/// The budget a `/Names/Dests` tree is read within: 64 nodes' work, so
+/// that a tree past it is reached.
+fn tree_budget() -> Budget {
+    Bounds::DEFAULT.with_work(64).budget()
+}
+
 /// Walks the first pages of a parsed PDF trailer and exercises `DestTable`,
 /// `page_annots_with`, `page_tabs`, and `resolve_threads`.
 pub fn over<'o, R: Resolve<'o> + Copy>(objects: R, trailer: &'o Dict) {
     let Ok(Some(cat)) = pdf_semantics::catalog(objects, trailer) else {
         return;
     };
-    let mut sem_limits = pdf_semantics::Limits::DEFAULT;
-    sem_limits.tree_depth = 16;
-    sem_limits.tree_nodes = 64;
-    sem_limits.pages = 16;
-    sem_limits.action_chain = 32;
     let limits = Limits {
         hops: 16,
         annots_per_page: 64,
         reply_depth: 32,
         quads: 256,
         points: 1024,
-        semantics: sem_limits,
         ..Limits::DEFAULT
     };
-    let Ok(table) = pages::pages(objects, cat, Rules::Pdfium, &limits.semantics, &mut ()) else {
+    let Ok(table) = pages::pages(objects, cat, Rules::Pdfium, &mut ()) else {
         return;
     };
     let dests = DestTable::read(
@@ -390,7 +385,7 @@ pub fn over<'o, R: Resolve<'o> + Copy>(objects: R, trailer: &'o Dict) {
         Some(cat),
         &table,
         Rules::Pdfium,
-        &limits.semantics,
+        &mut tree_budget(),
         &mut (),
     )
     .ok();

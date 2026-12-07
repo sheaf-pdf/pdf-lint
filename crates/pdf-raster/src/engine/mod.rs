@@ -691,9 +691,7 @@ where
         return Ok(None);
     };
     let mut ssink = SemSinkAdapter(sink);
-    let Some(props) =
-        read_oc_properties(objects, cat, opts.rules, &opts.limits.semantics, &mut ssink)?
-    else {
+    let Some(props) = read_oc_properties(objects, cat, opts.rules, &mut ssink)? else {
         return Ok(None);
     };
     let event = match opts.medium {
@@ -751,7 +749,7 @@ fn load_output_intent_icc<'o, O: Resolve<'o> + Streams + Copy>(
         let Some(prof_id) = d.get(b"DestOutputProfile").and_then(Object::as_reference) else {
             continue;
         };
-        match objects.decoded(prof_id, opts.limits.color.stream_bytes) {
+        match objects.decoded(prof_id, opts.limits.bounds.stream_bytes) {
             Ok(bytes) => return Ok(Some(bytes.into_owned())),
             Err(e) if matches!(e.why, Why::Damaged | Why::Filter | Why::Limit) => continue,
             Err(e) => return Err(Error::Unreadable(e)),
