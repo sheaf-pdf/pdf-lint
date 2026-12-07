@@ -1384,7 +1384,8 @@ fn pdfium_oracle_reads_a_fax_images_values_as_pdfium_writes_them() {
     let group_3 = Params::new(Coding::Group3, width, Polarity::WhiteIs1).with_rows(height);
     let group_4 = Params::group4(width, Polarity::WhiteIs1).with_rows(height);
     // Each value, the parameters PDFium reads it as, and whether a strict read of the file
-    // gives pdf-images the same.
+    // gives pdf-images the same. Read by PDFium's rules, by pdf-objects' parser alone or the
+    // file opened so, each gives what PDFium draws.
     let cases = [
         ("/K +2147483648 /Columns 24", group_3, false),
         ("/K 2147483648 /Columns 24", group_4, true),
@@ -1422,7 +1423,15 @@ fn pdfium_oracle_reads_a_fax_images_values_as_pdfium_writes_them() {
         let what = format!("{parms}: pdf-images, the dictionary read under PDFium's rules");
         assert_same(&composite_over_white(&pdfium_read), &drawn, &what);
 
+        // The file read by PDFium's rules: its numbers held as PDFium's parser holds them.
+        let mut viewer = Options::DEFAULT;
+        viewer.rules = Rules::Pdfium;
+        let viewed = Reading::open(&pdf, &viewer).unwrap();
         let id = ObjectId::new(5, 0);
+        let read = decode_xobject(&viewed, id, None, &DecodeOptions::PDFIUM, &limits).unwrap();
+        let what = format!("{parms}: pdf-images, the file read by PDFium's rules");
+        assert_same(&composite_over_white(&read), &drawn, &what);
+
         let strict = decode_xobject(&reading, id, None, &DecodeOptions::PDFIUM, &limits);
         let what = format!("{parms}: pdf-images, the file read by ISO 32000-2's rules");
         match strict {

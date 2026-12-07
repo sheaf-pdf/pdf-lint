@@ -47,7 +47,7 @@ use pdf_objects::{Unreadable, Why};
 use super::content::times;
 use super::kept::Kept;
 use super::told::{Keyed, Told, holding};
-use super::{Finding, Graphic, Made, Objects, REFERENCES, Rule, Walk};
+use super::{Finding, Graphic, Made, REFERENCES, Rule, Walk};
 use crate::object::{Object, ObjectId, Span};
 
 /// The model's color space tables: what the walk reaches as one is a color
@@ -231,7 +231,7 @@ impl<'a> Walk<'a> {
                 None => space.object,
             };
             let mut faults = Faults::default();
-            let read = Space::read(Objects(self.source), value, &LIMITS, &mut faults);
+            let read = Space::read(self.source, value, &LIMITS, &mut faults);
             let mut stops: Vec<&str> = read.err().iter().map(unread).collect();
             for &(place, fault, n) in faults.kept.told() {
                 let damaged =

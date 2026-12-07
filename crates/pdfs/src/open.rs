@@ -9,7 +9,7 @@ use pdf_filters::Backend;
 use pdf_objects::pdf_tokenizer::Rules;
 #[cfg(any(unix, windows))]
 use pdf_structure::read::FileBytes;
-use pdf_structure::read::{self, ByteSource, Faults, Identity, Reading, Recovery};
+use pdf_structure::read::{self, ByteSource, Faults, Identity, Reading};
 
 use crate::error::Error;
 use crate::limits::Limits;
@@ -22,18 +22,18 @@ use crate::phases::phase;
 /// `options.passwords = &passwords;`).
 ///
 /// By default, `Options::DEFAULT` uses viewer-compatible (PDFium) behavior:
-/// [`Recovery::Pdfium`] for damaged files, [`Rules::Pdfium`] for page trees and
-/// text decoding, [`Backend::ZlibRs`] for Flate decompression, and
-/// [`Faults::Off`] for zero-overhead silent parsing. For strict spec validation,
-/// set `Recovery::Verified`, `Rules::Iso`, `Faults::Kept`, and
-/// `Backend::MinizOxide`.
+/// [`Rules::Pdfium`] for parsing, filter decoding, damaged-file recovery, page
+/// trees and text decoding, [`Backend::ZlibRs`] for Flate decompression, and
+/// [`Faults::Off`] for zero-overhead silent parsing. `pdfs` is the one crate of
+/// the family that reads by PDFium's rules unless asked otherwise. For strict
+/// spec validation, set `Rules::Iso`, `Faults::Kept`, and `Backend::MinizOxide`.
 ///
 /// `Debug` prints only the password count, never the passwords themselves.
 ///
 /// ```
 /// use pdfs::Options;
 /// use pdfs::pdf_filters::Backend;
-/// use pdfs::pdf_structure::read::{Faults, Recovery};
+/// use pdfs::pdf_structure::read::Faults;
 /// use pdfs::pdf_tokenizer::Rules;
 ///
 /// let file = b"%PDF-1.7\n\
@@ -47,7 +47,6 @@ use crate::phases::phase;
 ///
 /// let mut options = Options::DEFAULT;
 /// options.rules = Rules::Iso;
-/// options.recovery = Recovery::Verified;
 /// options.faults = Faults::Kept;
 /// options.flate = Backend::MinizOxide;
 /// let pdf = options.from_bytes(&file[..]).unwrap();
@@ -68,13 +67,14 @@ pub struct Options<'a> {
     pub passwords: &'a [Password<'a>],
     /// The caps it's read under: [`Limits::DEFAULT`] by default.
     pub limits: Limits,
-    /// The rules its page tree is walked by and its text strings decoded
-    /// by: PDFium's by default, `Rules::Iso` for ISO 32000-2's.
+    /// The rules it's read by: PDFium's by default, `Rules::Iso` for ISO
+    /// 32000-2's. They're the rules the file is read by
+    /// ([`read::Options::rules`]: its objects' tokens, its streams' filters,
+    /// and how it's read where its sections or objects aren't where it says),
+    /// its page tree walked by, its text strings decoded by, and its pages
+    /// drawn, flattened and their images decoded by, whatever rules a call's
+    /// own options name.
     pub rules: Rules,
-    /// How it's read where its sections or objects aren't where it says:
-    /// as PDFium reads it ([`Recovery::Pdfium`]) by default, or only where
-    /// the file proves it ([`Recovery::Verified`]).
-    pub recovery: Recovery,
     /// The backend its Flate streams inflate on: zlib-rs
     /// ([`Backend::ZlibRs`]) by default, or miniz_oxide. On clean data the
     /// two decode alike; on damaged data, how much decodes can differ.
@@ -94,12 +94,11 @@ pub struct Options<'a> {
 impl Options<'static> {
     /// The options a file is opened with unless it's given others: no
     /// password but the empty one, [`Limits::DEFAULT`], and a viewer's
-    /// reading, PDFium's rules and recovery, zlib-rs, no fault looked for.
+    /// reading, PDFium's rules, zlib-rs, no fault looked for.
     pub const DEFAULT: Options<'static> = Options {
         passwords: &[],
         limits: Limits::DEFAULT,
         rules: Rules::Pdfium,
-        recovery: Recovery::Pdfium,
         flate: Backend::ZlibRs,
         faults: Faults::Off,
         #[cfg(feature = "raster")]
@@ -119,7 +118,6 @@ impl fmt::Debug for Options<'_> {
         s.field("passwords", &self.passwords.len())
             .field("limits", &self.limits)
             .field("rules", &self.rules)
-            .field("recovery", &self.recovery)
             .field("flate", &self.flate)
             .field("faults", &self.faults);
         #[cfg(feature = "raster")]
@@ -140,7 +138,8 @@ impl<'a> Options<'a> {
     /// Only on Unix and Windows, where a file is read by position.
     ///
     /// ```
-    /// use pdfs::pdf_structure::read::{Faults, Recovery};
+    /// use pdfs::pdf_structure::read::Faults;
+    /// use pdfs::pdf_tokenizer::Rules;
     /// use pdfs::prelude::*;
     ///
     /// let dir = tempfile::tempdir().unwrap();
@@ -149,10 +148,10 @@ impl<'a> Options<'a> {
     /// doc.add_page(Rect::LETTER);
     /// doc.save(&path).unwrap();
     ///
-    /// // Read as a checker reads it: no recovery past what's written, every
-    /// // fault kept.
+    /// // Read as a checker reads it: by ISO 32000-2's rules, no recovery past
+    /// // what the file proves, every fault kept.
     /// let mut options = Options::DEFAULT;
-    /// options.recovery = Recovery::Verified;
+    /// options.rules = Rules::Iso;
     /// options.faults = Faults::Kept;
     /// let pdf = options.open(&path).unwrap();
     /// assert_eq!(pdf.pages().unwrap().len(), 1);
@@ -203,7 +202,7 @@ impl<'a> Options<'a> {
         options.flate = self.flate;
         options.passwords = self.passwords;
         options.faults = self.faults;
-        options.recovery = self.recovery;
+        options.rules = self.rules;
         options
     }
 }

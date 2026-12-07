@@ -158,8 +158,14 @@ fn form<'a>(pdf: &'a Pdf<&[u8]>) -> (&'a Dict, &'a Dict, &'a Dict) {
 fn found(pdf: &Pdf<&[u8]>, name: &str) -> FieldFont {
     let catalog = pdf.catalog().unwrap();
     let limits = pdfs::forms::Limits::DEFAULT;
-    let font =
-        FieldFont::find_in_catalog(pdf.reading(), catalog, name.as_bytes(), &limits, &mut ());
+    let font = FieldFont::find_in_catalog(
+        pdf.reading(),
+        catalog,
+        name.as_bytes(),
+        pdf.rules(),
+        &limits,
+        &mut (),
+    );
     let font = font.unwrap();
     assert!(!font.is_fallback(), "{name} in the form's fonts");
     font

@@ -98,7 +98,6 @@ fn a_new_document_reads_back_as_written() {
         // and no fault said of its structure.
         let mut options = pdfs::Options::DEFAULT;
         options.faults = pdfs::pdf_structure::read::Faults::Kept;
-        options.recovery = pdfs::pdf_structure::read::Recovery::Verified;
         options.rules = pdfs::pdf_tokenizer::Rules::Iso;
         let checked = options.from_bytes(&file[..]).unwrap();
         assert_eq!(checked.pages().unwrap().len(), n);
@@ -850,15 +849,18 @@ fn a_page_needs_a_page_tree_to_go_under() {
 
 /// A file whose root's `/Count` can't count a page more within 64 bits:
 /// refused before anything is written in, never wrapped; one less, and the
-/// page is counted onto it.
+/// page is counted onto it. Read by ISO 32000-2's rules, which hold an
+/// integer past 32 bits: PDFium's read one past `u32` as 0.
 #[test]
 fn a_count_that_cant_count_another_page_is_refused() {
     let file = |count: i64| {
         let objects = objects_of(&[dict! {}], dict! { "Count" => count }, &[]);
         fixture::file("1.7", &objects, dict! { "Root" => r(1) }, Xref::Table)
     };
+    let mut iso = pdfs::Options::DEFAULT;
+    iso.rules = pdfs::pdf_tokenizer::Rules::Iso;
     let full = file(i64::MAX);
-    let pdf = pdfs::from_bytes(&full[..]).unwrap();
+    let pdf = iso.from_bytes(&full[..]).unwrap();
     let mut doc = pdf.edit().unwrap();
     doc.add_page(LETTER);
     let mut out = Vec::new();
@@ -875,7 +877,7 @@ fn a_count_that_cant_count_another_page_is_refused() {
     );
 
     let room = file(i64::MAX - 1);
-    let pdf = pdfs::from_bytes(&room[..]).unwrap();
+    let pdf = iso.from_bytes(&room[..]).unwrap();
     let mut doc = pdf.edit().unwrap();
     doc.add_page(LETTER);
     doc.save_to(&mut out).unwrap();

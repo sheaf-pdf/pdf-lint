@@ -4,7 +4,7 @@
 //!
 //! - `open`: a file of 2,000 pages opened from memory, by `pdfs::from_bytes`
 //!   (`facade`) and by pdf-structure's `Reading::open` under the facade's
-//!   defaults, PDFium's recovery, zlib-rs and no fault looked for (`direct`).
+//!   defaults, PDFium's rules, zlib-rs and no fault looked for (`direct`).
 //! - `pages`: opened, then its page tree walked by PDFium's rules, by
 //!   `Pdf::pages` (`facade`) and by pdf-semantics' `catalog` and
 //!   `pages::pages` (`direct`).
@@ -48,7 +48,7 @@ use pdfs::pdf_objects::version::Version;
 use pdfs::pdf_objects::{Object, dict};
 use pdfs::pdf_semantics::Limits as SemanticsLimits;
 use pdfs::pdf_semantics::pages::{self, Inheritable};
-use pdfs::pdf_structure::read::{self, Faults, Reading, Recovery};
+use pdfs::pdf_structure::read::{self, Faults, Reading};
 use pdfs::pdf_structure::write::{self, Deflate};
 use pdfs::pdf_structure::{Document, XrefKind};
 use pdfs::{Limits, Options};
@@ -146,7 +146,7 @@ fn stream(dict: pdfs::pdf_objects::Dict, data: Vec<u8>) -> Object {
 /// The reading's options the facade opens with by default.
 fn direct_options() -> read::Options<'static> {
     let mut options = read::Options::DEFAULT;
-    options.recovery = Recovery::Pdfium;
+    options.rules = Rules::Pdfium;
     options.flate = Backend::ZlibRs;
     options.faults = Faults::Off;
     options

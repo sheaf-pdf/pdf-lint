@@ -97,7 +97,7 @@ impl RustBackend {
         }
     }
 
-    /// Configures reader [`Options`] (limits, recovery, rules, Flate backend).
+    /// Configures reader [`Options`] (limits, rules, Flate backend).
     #[must_use]
     pub const fn with_options(mut self, options: Options<'static>) -> Self {
         self.options = options;
@@ -183,7 +183,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use pdf_fixtures::fixture::{Body, Xref, file};
-    use pdf_objects::{Object, Stream, dict};
+    use pdf_objects::{Object, Rules, Stream, dict};
     use pdf_raster::RenderOpts;
     use pdf_structure::read::Segments;
 
@@ -521,6 +521,85 @@ mod tests {
                     whole.render_page(page, &opts).unwrap()
                 );
             }
+        }
+    }
+
+    /// A page is drawn by the rules its file was opened by, whatever the
+    /// draw's options say: printed, a group that's off but on for print
+    /// (`/Usage /Print /PrintState /ON`) is on by PDFium's rules, which
+    /// apply `/Usage` directly, and off by ISO 32000-2's, which apply it
+    /// only through the configuration's `/AS` (8.11.4.4), here none.
+    #[test]
+    fn a_page_is_drawn_by_the_rules_its_file_was_opened_by() {
+        let content = b"/OC /L1 BDC 0 0 1 rg 0 0 72 72 re f EMC".to_vec();
+        let bytes = file(
+            "1.7",
+            &[
+                (
+                    1,
+                    Body::Object(Object::from(dict! {
+                        "Type" => Object::name("Catalog"),
+                        "Pages" => Object::reference(2),
+                        "OCProperties" => dict! {
+                            "OCGs" => vec![Object::reference(5)],
+                            "D" => dict! { "OFF" => vec![Object::reference(5)] },
+                        },
+                    })),
+                ),
+                (
+                    2,
+                    Body::Object(Object::from(dict! {
+                        "Type" => Object::name("Pages"),
+                        "Kids" => vec![Object::reference(3)],
+                        "Count" => 1,
+                    })),
+                ),
+                (
+                    3,
+                    Body::Object(Object::from(dict! {
+                        "Type" => Object::name("Page"),
+                        "Parent" => Object::reference(2),
+                        "MediaBox" => vec![Object::from(0), Object::from(0), Object::from(72), Object::from(72)],
+                        "Resources" => dict! {
+                            "Properties" => dict! { "L1" => Object::reference(5) },
+                        },
+                        "Contents" => Object::reference(4),
+                    })),
+                ),
+                (4, Body::Stream(dict! {}, content)),
+                (
+                    5,
+                    Body::Object(Object::from(dict! {
+                        "Type" => Object::name("OCG"),
+                        "Name" => Object::text("Print only"),
+                        "Usage" => dict! {
+                            "Print" => dict! { "PrintState" => Object::name("ON") },
+                        },
+                    })),
+                ),
+            ],
+            dict! { "Root" => Object::reference(1) },
+            Xref::Table,
+        );
+        let mut printed = RenderOpts::dpi(72.0);
+        printed.medium = pdf_raster::RenderMedium::Print;
+        let blue = Some([0, 0, 255, 255]);
+        let white = Some([255, 255, 255, 255]);
+        let mut iso = Options::DEFAULT;
+        iso.rules = Rules::Iso;
+        for (backend, drawn) in [
+            (RustBackend::new(), blue),
+            (RustBackend::new().with_options(iso), white),
+        ] {
+            let doc = backend.open(Arc::new(bytes.clone()), &[]).unwrap();
+            for rules in [Rules::Iso, Rules::Pdfium] {
+                printed.rules = rules;
+                let (pixmap, _) = doc.render_page(0, &printed).unwrap();
+                assert_eq!(pixmap.pixel_rgba8(36, 36), drawn, "{rules:?}");
+            }
+            // The defaults, `Rules::Iso`'s, draw the screen's: the group off.
+            let (pixmap, _) = doc.render_page(0, &RenderOpts::default()).unwrap();
+            assert_eq!(pixmap.pixel_rgba8(0, 0), white);
         }
     }
 }

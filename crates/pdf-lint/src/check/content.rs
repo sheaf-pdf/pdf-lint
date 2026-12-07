@@ -176,7 +176,7 @@ use pdf_content_streams::{
 use pdf_objects::{Resolve, Why};
 use pdf_structure::pdf_filters;
 
-use super::{Finding, Made, Objects, Rule, Step, TOKEN, Trail, Visit, Walk, checksummed};
+use super::{Finding, Made, Rule, Step, TOKEN, Trail, Visit, Walk, checksummed};
 use crate::bytes;
 use crate::object::{Dict, Object, ObjectId, Span, Value};
 
@@ -1407,7 +1407,7 @@ impl<'a> Walk<'a> {
                 (true, Some(Err(id))) if !self.damaged(id) => None,
                 (true, resources) => {
                     let resources = resources.and_then(Result::ok).map(|r| r.object);
-                    let objects = Objects(self.source);
+                    let objects = self.source;
                     (spaces.entry(resources.map(ptr::from_ref)))
                         .or_insert_with(|| ResCx::read(objects, resources, &limits).ok())
                         .as_ref()
@@ -1759,7 +1759,7 @@ impl<'a> Walk<'a> {
         let raw = dict.get(b"Resources")?;
         match self.resolve(raw) {
             Ok((id, object)) => (!object.is_null()).then_some(Ok(Resources { id, object })),
-            Err(id) => match Objects(self.source).try_resolve(id) {
+            Err(id) => match self.source.try_resolve(id) {
                 Ok(None) => None,
                 Ok(Some(_)) | Err(_) => Some(Err(id)),
             },
@@ -1773,7 +1773,7 @@ impl<'a> Walk<'a> {
     /// source), or reads, as it does at the end of more references than
     /// are followed: what spaces they name can't be told.
     fn damaged(&self, id: ObjectId) -> bool {
-        let why = Objects(self.source).try_resolve(id).err().map(|e| e.why);
+        let why = self.source.try_resolve(id).err().map(|e| e.why);
         why == Some(Why::Damaged)
     }
 
@@ -3982,7 +3982,7 @@ mod tests {
             let file = resourced("/Resources 40 0 R", tf(), &[(40, body), (50, FONT)]);
             let opened = WithReading::new(&file[..], &bytes::Options::DEFAULT).unwrap();
             let id = ObjectId::new(40, 0);
-            let why = match Objects(&opened).try_resolve(id) {
+            let why = match (&opened as &dyn Source).try_resolve(id) {
                 Err(unreadable) => unreadable.why,
                 Ok(read) => panic!("40 0 R reads: {read:?}"),
             };
@@ -4086,7 +4086,7 @@ mod tests {
         )];
         let file = resourced(resources, stream("", image), &[(40, &capped)]);
         let opened = WithReading::new(&file[..], &bytes::Options::DEFAULT).unwrap();
-        let why = Objects(&opened)
+        let why = (&opened as &dyn Source)
             .try_resolve(ObjectId::new(40, 0))
             .map(|_| ());
         assert!(

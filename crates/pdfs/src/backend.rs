@@ -149,18 +149,28 @@ pub trait RenderedDoc: Send + Sync {
     ///
     /// - **Pure-Rust ([`Pdf`](crate::Pdf) / [`RustBackend`]):** Honors every field
     ///   of [`RenderOpts`] (`viewport`, `medium`, `background`, `format`, `draw`,
-    ///   `appearances`, `anti_alias`, `hint_fonts`, `stop`), using the opened
-    ///   `Pdf`'s `rules` and the element-wise narrower of `opts.limits` and the
-    ///   `Pdf`'s `limits`, and returns a populated [`RenderSummary`] with
-    ///   `reported == true`.
+    ///   `appearances`, `anti_alias`, `hint_fonts`, `stop`) but `rules`, using
+    ///   the element-wise narrower of `opts.limits` and the `Pdf`'s `limits`,
+    ///   and returns a populated [`RenderSummary`] with `reported == true`. A
+    ///   page is drawn by the rules its document was opened by
+    ///   ([`Options::rules`](crate::Options::rules), [`Pdf::rules`](crate::Pdf::rules)),
+    ///   whatever `opts.rules` says: the rules a file is read by are chosen
+    ///   when it's opened, for every read of it, not for one draw.
     /// - **`PdfiumBackend` (`pdfium` feature):** Honors `viewport`, `medium`
     ///   (`FPDF_PRINTING`), `background`, `format`, `draw`, `anti_alias`, `stop`
     ///   (checked before entering FFI), and the pixmap dimensions/byte caps in
-    ///   `limits`; ignores `appearances`, `hint_fonts`, `rules`, and
-    ///   interpreter/codec sub-limits; returns [`BackendError::Unsupported`] for
-    ///   `Viewport::Custom` when `draw.forms == true` (PDFium's matrix path
-    ///   cannot render form-fill widgets), and returns
-    ///   [`RenderSummary::unreported`] (`reported == false`).
+    ///   `limits`; returns [`BackendError::Unsupported`] for `Viewport::Custom`
+    ///   when `draw.forms == true` (PDFium's matrix path cannot render
+    ///   form-fill widgets), and returns [`RenderSummary::unreported`]
+    ///   (`reported == false`). It reads, and refuses, none of three fields,
+    ///   each of which PDFium decides for itself: `rules`, as PDFium reads a
+    ///   file by its own rules alone, whatever the field says (so
+    ///   [`RenderOpts::default`]'s `Rules::Iso` draws as `Rules::Pdfium` would
+    ///   name); `appearances`, as which appearance it draws of an annotation or
+    ///   a widget, written or made, is PDFium's, its rendering flags having no
+    ///   switch for it; and `hint_fonts`, as PDFium's glyphs are hinted as its
+    ///   own font rendering hints them, its rendering flags having no switch
+    ///   for that either. Nor interpreter/codec sub-limits of `limits`.
     ///
     /// # Errors
     ///

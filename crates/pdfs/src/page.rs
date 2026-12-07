@@ -382,7 +382,8 @@ where
 }
 
 /// Plans flattening of `page`'s annotations according to `opts`
-/// ([`pdf_annots::plan_flatten`]).
+/// ([`pdf_annots::plan_flatten`]), its `/Annots` and each appearance's
+/// `/BBox` and `/Matrix` read under `rules`.
 ///
 /// `/Redact` marks stay on the page, undrawn, unless `opts` sets
 /// [`include_redactions`](pdf_annots::FlattenOpts::include_redactions):
@@ -395,6 +396,7 @@ where
 pub fn plan_flatten<'o, O: Resolve<'o> + Copy>(
     objects: O,
     page: &pages::Page<'o>,
+    rules: Rules,
     opts: pdf_annots::FlattenOpts,
     limits: &Limits,
 ) -> Result<pdf_annots::FlattenPlan, Error> {
@@ -408,6 +410,7 @@ pub fn plan_flatten<'o, O: Resolve<'o> + Copy>(
         dict,
         page.id,
         resources,
+        rules,
         opts,
         &annots_limits,
     )?)

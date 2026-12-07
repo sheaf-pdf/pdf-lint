@@ -14,7 +14,7 @@ use pdf_filters::{Backend, Level};
 use pdf_fonts::embed;
 use pdf_linearize::family::{self, Linearized};
 use pdf_objects::version::Version;
-use pdf_objects::{Object, ObjectId, dict};
+use pdf_objects::{Object, ObjectId, Rules, dict};
 use pdf_semantics::pages::{self, PdfBox};
 use pdf_semantics::xmp::Claims;
 use pdf_structure::XrefKind;
@@ -137,7 +137,9 @@ impl Default for Document<'static> {
 
 impl Document<'static> {
     /// A new document of no pages yet: its catalog object 1, its header 1.7,
-    /// nothing else. A page tree is written over its pages at each save that
+    /// nothing else; its streams decoded, and its annotations flattened, by
+    /// PDFium's rules ([`pdf_structure::Document::set_rules`]), as a file
+    /// [`Options::DEFAULT`](crate::Options::DEFAULT) opens is read. A page tree is written over its pages at each save that
     /// adds one, its nodes of 32 kids at most (pdf-semantics'
     /// [`pages::FANOUT`]), each page carrying its own attributes; no `/Info`
     /// is written unless a caller puts one in its trailer, and nothing is
@@ -146,6 +148,7 @@ impl Document<'static> {
     pub fn new() -> Document<'static> {
         let trailer = dict! { "Root" => ObjectId::new(1, 0) };
         let mut doc = pdf_structure::Document::new(NEW, trailer);
+        doc.set_rules(Rules::Pdfium);
         doc.insert(1, dict! { "Type" => Object::name("Catalog") });
         Document::of(doc, None, None, Limits::DEFAULT)
     }
