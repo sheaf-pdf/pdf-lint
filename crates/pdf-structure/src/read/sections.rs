@@ -9,11 +9,13 @@ use pdf_filters::Fault;
 use pdf_objects::object::{Object, ObjectId, Value};
 use pdf_tokenizer::{Kind, Tokenizer, is_white_space};
 
-use super::{Cx, Reader, Reading, Recovery, Unwritten, XrefEntry, offset_of, predictor_row, rfind};
+use super::{Cx, Reader, Reading, Unwritten, XrefEntry, offset_of, predictor_row, rfind};
 use crate::crypt::is_xref;
 use crate::read::reading::{ByteSource, Error};
 use crate::read::window::{Bytes, InMemory, Window};
 use crate::source::{Trailer, XrefKind};
+use pdf_objects::Rules;
+use pdf_objects::streams::filter_reading;
 
 /// One row of a cross-reference section, as written.
 /// Not exhaustive, so that it can come to say more of a row; made only by the
@@ -102,7 +104,7 @@ pub struct Sections {
 /// ([`Unwritten::NoStartxref`], [`Unwritten::StartxrefInWord`],
 /// [`Unwritten::StartxrefNoOffset`], which gives no byte, and
 /// [`Unwritten::Loop`], which only
-/// [`Recovery::Pdfium`](super::Recovery::Pdfium) gives), so a caller holding
+/// [`Rules::Pdfium`] gives), so a caller holding
 /// one beside the other matches the two by name.
 /// Not exhaustive, as reasons are found as the reader learns.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -259,7 +261,7 @@ impl Reader {
             return Ok(None);
         };
         let said = self.in_bytes(offset);
-        let search = self.recovery == Recovery::Verified;
+        let search = self.rules == Rules::Iso;
         let mut cx = Cx::opening(false);
         Ok(match self.section_found(file, &mut cx, said, search)? {
             Ok((_, found)) => Some((said, found.map_or(said, |found| found.found))),
@@ -468,7 +470,7 @@ impl Reader {
             }
         }
         let at = w.place(t.offset());
-        let mut parser = w.parser(at).limits(self.limits.parser);
+        let mut parser = w.parser(at, self.rules).limits(self.limits.parser);
         let trailer = w.parsed(parser.value(&mut cx.parsed(None)));
         let fault = |why| SectionFault::section(section, why);
         let trailer = trailer.map_err(|why| fault(Unwritten::Trailer(why)))?;
@@ -611,7 +613,13 @@ impl Reader {
                     size.saturating_add(predictor_row(&filters))
                         .min(self.limits.stream)
                 });
-                decoded = match pdf_filters::decode(written, &filters, limit, self.flate) {
+                decoded = match pdf_filters::decode_as(
+                    written,
+                    &filters,
+                    limit,
+                    self.flate,
+                    filter_reading(self.rules),
+                ) {
                     Ok(data) => data,
                     // What's past its rows, and a cut there, aren't its rows' fault.
                     Err(error) if size.is_some_and(|size| error.data.len() >= size) => error.data,

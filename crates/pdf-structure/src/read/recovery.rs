@@ -1,6 +1,6 @@
 //! Where a file's cross-reference sections or the objects they list aren't
 //! where it says, reading them where the file proves they are
-//! ([`Recovery::Verified`]): a section that doesn't read at its offset, read
+//! ([`Rules::Iso`]): a section that doesn't read at its offset, read
 //! where that offset puts it counted from the file's first byte rather
 //! than its header, else at the nearest `xref` or cross-reference stream
 //! within [`NEAR`] bytes, exactly there, that reads; and a section's
@@ -16,6 +16,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
+use pdf_objects::Rules;
 use pdf_objects::fault::Place;
 use pdf_objects::object::ObjectId;
 use pdf_objects::parse::{self, Parser};
@@ -23,8 +24,8 @@ use pdf_tokenizer::{Kind, Tokenizer, is_delimiter, is_white_space};
 
 use super::window::Bytes;
 use super::{
-    Cx, Fault, Late, Misnumbered, NEAR, Reader, Recovery, Rows, Unclosed, Unended, XrefEntry,
-    ended_of, scan_of, span,
+    Cx, Fault, Late, Misnumbered, NEAR, Reader, Rows, Unclosed, Unended, XrefEntry, ended_of,
+    scan_of, span,
 };
 use crate::source::Origin;
 
@@ -178,7 +179,7 @@ fn scanned(
     within: Option<usize>,
     limits: parse::Limits,
 ) -> (Scanned, Vec<Unended>, Unclosed, Vec<Late>) {
-    let scan = scan_of(file, limits, Recovery::Verified, within);
+    let scan = scan_of(file, limits, Rules::Iso, within);
     let before = |at: usize| within.is_none_or(|within| at < within);
     let exact: Vec<(ObjectId, usize)> = (scan.objects.into_iter())
         .filter(|&(id, at)| before(at) && header_exactly(file, 0, at, true) == Some(id))
@@ -229,7 +230,7 @@ impl Reader {
         at: usize,
     ) -> Result<Vec<(usize, bool)>, F::Error> {
         let mut places = Vec::new();
-        if self.recovery != Recovery::Verified {
+        if self.rules != Rules::Iso {
             return Ok(places);
         }
         let len = file.len();
@@ -277,6 +278,7 @@ impl Reader {
         if let Some(bytes) = file.get(offset..hi)? {
             let mut parser = Parser::at(&bytes, 0)
                 .window(offset, hi == len)
+                .rules(self.rules)
                 .limits(self.limits.parser);
             match parser.header(&mut ()) {
                 Err(e) if matches!(e.kind(), parse::ErrorKind::Short { .. }) => {}
@@ -285,7 +287,7 @@ impl Reader {
         }
         let mut cx = Cx::opening(false);
         file.read_from(&mut cx, offset, 0, |w, _| {
-            let mut parser = w.parser(offset).limits(self.limits.parser);
+            let mut parser = w.parser(offset, self.rules).limits(self.limits.parser);
             Ok(w.parsed(parser.header(&mut ())).ok())
         })
     }
@@ -486,7 +488,7 @@ impl Reader {
         within: Option<usize>,
     ) -> Result<Vec<Option<Shift>>, F::Error> {
         let mut own = Vec::with_capacity(lists.len());
-        if self.recovery == Recovery::Verified {
+        if self.rules == Rules::Iso {
             for ((rows, _), found) in lists.iter().zip(said) {
                 own.push(self.own_shift(file, rows, found.as_ref())?);
             }
@@ -630,10 +632,10 @@ impl Reader {
     /// found no object stream, or listed none and read every one's header.
     /// In a file whose sections read, a member no section lists isn't
     /// listed: a reference to it is to no object (ISO 32000-2, 7.3.10).
-    /// Under [`Recovery::Pdfium`], as PDFium lists them
+    /// Under [`Rules::Pdfium`], as PDFium lists them
     /// ([`Reader::members_as_pdfium`]).
     pub(super) fn members<'f, F: Bytes<'f>>(&mut self, file: F) -> Result<Option<Fault>, F::Error> {
-        if self.recovery == Recovery::Pdfium {
+        if self.rules == Rules::Pdfium {
             return self.members_as_pdfium(file);
         }
         if !self.scanned || self.object_streams.is_empty() {

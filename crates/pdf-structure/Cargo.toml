@@ -18,7 +18,7 @@ pdf-crypt.workspace = true
 # `Options::DEFAULT`'s backend, and `write::Deflate::DEFAULT`'s, which every
 # build of this crate has.
 pdf-filters = { workspace = true, features = ["miniz_oxide"] }
-pdf-objects.workspace = true
+pdf-objects = { workspace = true, features = ["filters"] }
 pdf-tokenizer.workspace = true
 # A written file's second `/ID` string, the first 16 bytes of SHA-256 of
 # what it wrote: RustCrypto's, as pdf-crypt takes it, without the default

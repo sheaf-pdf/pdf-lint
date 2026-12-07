@@ -9,13 +9,10 @@
 //! Where qpdf departs from the spec, the spec: TIFF's predictor takes 1,
 //! 2, 4, 8 or 16 bits a sample.
 
-use pdf_filters::{Filter, Layout, Predictor};
+use pdf_filters::Filter;
 use pdf_objects::object::{Dict, Object, ObjectId, Value};
 pub use pdf_objects::streams::{FILTERS, Unfiltered};
-use pdf_objects::streams::{
-    FilterChainError, FilterPredictor, FilterTail, PredictorLayout, StandardFilter,
-    parse_filter_chain_with,
-};
+use pdf_objects::streams::{FilterChainError, FilterTail, parse_filter_chain_with};
 
 /// What follows a reference to the object it refers to, none for no
 /// object; or none where references aren't followed, as in a
@@ -45,37 +42,6 @@ impl FilterChain {
     #[must_use]
     pub const fn new(standard: Vec<Filter>, tail: Option<FilterTail>) -> FilterChain {
         FilterChain { standard, tail }
-    }
-}
-
-fn to_pdf_predictor(pred: FilterPredictor) -> Predictor {
-    let to_layout = |l: PredictorLayout| Layout {
-        colors: l.colors,
-        bits_per_component: l.bits_per_component,
-        columns: l.columns,
-    };
-    match pred {
-        FilterPredictor::None => Predictor::None,
-        FilterPredictor::Tiff(l) => Predictor::Tiff(to_layout(l)),
-        FilterPredictor::Png(l) => Predictor::Png(to_layout(l)),
-    }
-}
-
-fn to_pdf_filter(step: StandardFilter) -> Filter {
-    match step {
-        StandardFilter::Flate { predictor } => Filter::Flate {
-            predictor: to_pdf_predictor(predictor),
-        },
-        StandardFilter::Lzw {
-            early_change,
-            predictor,
-        } => Filter::Lzw {
-            early_change,
-            predictor: to_pdf_predictor(predictor),
-        },
-        StandardFilter::AsciiHex => Filter::AsciiHex,
-        StandardFilter::Ascii85 => Filter::Ascii85,
-        StandardFilter::RunLength => Filter::RunLength,
     }
 }
 
@@ -120,7 +86,7 @@ pub(crate) fn chain_inner<'a>(
     };
     Ok((
         FilterChain {
-            standard: parsed.standard.into_iter().map(to_pdf_filter).collect(),
+            standard: parsed.to_filters(),
             tail: parsed.tail,
         },
         raw_tail,
@@ -253,6 +219,7 @@ fn parameters<'a>(
 mod tests {
     use std::collections::BTreeMap;
 
+    use pdf_filters::{Layout, Predictor};
     use pdf_objects::dict;
     use pdf_objects::streams::FilterStep;
 

@@ -1,5 +1,5 @@
 //! Files whose sections or objects aren't where they say, read where the
-//! file proves they are ([`Recovery::Verified`](super::Recovery::Verified)),
+//! file proves they are ([`Rules::Iso`](super::Rules::Iso)),
 //! every way a reading reads: each recovery one fault a section, each
 //! object read at a shift [`Origin::Shifted`], and nothing taken that the
 //! file doesn't prove.
@@ -11,7 +11,7 @@ use pdf_objects::object::{Object, ObjectId, Span, Value};
 
 use super::super::lengths::every_way_under;
 use super::super::{
-    Fault, Faults, Options, ParseKind, Reading, Recovery, SCAN_READ, SectionRows, Unclosing,
+    Fault, Faults, Options, ParseKind, Reading, Rules, SCAN_READ, SectionRows, Unclosing,
     Unwritten, document,
 };
 use crate::source::{Document, Origin, Source};
@@ -1375,7 +1375,7 @@ fn ended(id: Option<ObjectId>, start: usize, end: Option<usize>) -> (Place, Faul
 /// PDFium's does, and reads on, so the catalog, its page and the trailer
 /// after it are found, every way, and says where it ended it; and one at
 /// the file's end without `endobj` either, to which the scan finds no end,
-/// and says so. Under [`Recovery::Pdfium`] alike. The first stream's own
+/// and says so. Under [`Rules::Pdfium`] alike. The first stream's own
 /// read takes its data to that `endobj`, as the scan ended it, and reads;
 /// the last's finds no `endstream` after its data, and it doesn't read.
 #[test]
@@ -1409,7 +1409,7 @@ fn a_scanned_stream_without_endstream_ends_at_its_endobj_and_what_follows_reads(
         );
         assert_eq!(doc.get(ObjectId::new(9, 0)).is_ok(), end.is_some());
         let mut pdfium = Options::DEFAULT;
-        pdfium.recovery = Recovery::Pdfium;
+        pdfium.rules = Rules::Pdfium;
         let doc = document(file, &pdfium);
         each_object_at(&doc, places, &|_| Origin::Recovered);
         assert_eq!(stream_ends(&doc), std::slice::from_ref(&said), "pdfium");
@@ -1450,7 +1450,7 @@ fn a_scanned_streams_data_holding_endobj_is_passed_by_its_length() {
 /// found inside is taken back, so the file's own object 3 stands, nothing
 /// in the data is taken for an object, and nothing's said of its end,
 /// every way; the stream's own read takes its data by its `/Length`.
-/// Under [`Recovery::Pdfium`], the data's object 3 stands over the file's,
+/// Under [`Rules::Pdfium`], the data's object 3 stands over the file's,
 /// as PDFium and qpdf read it, and the scan says where it ended the data.
 /// Where the stream has no `endstream` of its own, the first after its data
 /// a later stream's, which the scan meets as it passes that one's data, or
@@ -1530,10 +1530,10 @@ fn an_entry_a_scan_finds_past_a_stream_without_endstream_is_read_there() {
     assert_eq!(stream_ends(&doc), [said]);
 }
 
-/// The options of a reading under [`Recovery::Pdfium`].
+/// The options of a reading under [`Rules::Pdfium`].
 fn as_pdfium() -> Options<'static> {
     let mut options = Options::DEFAULT;
-    options.recovery = Recovery::Pdfium;
+    options.rules = Rules::Pdfium;
     options
 }
 
@@ -1541,10 +1541,10 @@ fn as_pdfium() -> Options<'static> {
 /// word of its own, after its data, then its page, without `endobj`
 /// either: the scan finds no end to the stream's data and reads on through
 /// it, as PDFium's does, so the page is found, every way, and says so.
-/// Under [`Recovery::Pdfium`] alike. Where the data ends in `endstream` run
+/// Under [`Rules::Pdfium`] alike. Where the data ends in `endstream` run
 /// into a byte before it, the verified recovery ends it there, as it ends
 /// a stream at `endstream` wherever it's found, and says nothing, where
-/// [`Recovery::Pdfium`] reads on through it, as PDFium does, and says so.
+/// [`Rules::Pdfium`] reads on through it, as PDFium does, and says so.
 #[test]
 fn a_scanned_stream_with_no_end_is_read_on_through_and_what_follows_reads() {
     let head = b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\ntrailer\n<< /Size 10 /Root 1 0 R >>\n9 0 obj\n<< /Length 999 >>\nstream\n";
@@ -1569,7 +1569,7 @@ fn a_scanned_stream_with_no_end_is_read_on_through_and_what_follows_reads() {
 /// `endstream` run into `endobj`, neither a word of its own, then the
 /// catalog, its page and the trailer: the verified recovery ends its data
 /// at `endstream`, wherever it's found, so each object is found, every way,
-/// and nothing's said; [`Recovery::Pdfium`] ends it at the catalog's
+/// and nothing's said; [`Rules::Pdfium`] ends it at the catalog's
 /// `endobj`, the first word of its own after it, as PDFium does, so the
 /// catalog isn't found, and says so.
 #[test]
@@ -1592,7 +1592,7 @@ fn a_scanned_streams_endstream_run_into_endobj_ends_it_under_the_verified_recove
 /// A scanned file whose first stream no `n g obj` comes before, its data
 /// up to the catalog's `endobj`: the verified recovery passes over its data
 /// to that `endobj`, as it passes over any stream's, and says so, so the
-/// catalog isn't found; [`Recovery::Pdfium`] reads on through it, as
+/// catalog isn't found; [`Rules::Pdfium`] reads on through it, as
 /// PDFium's scan reads through any words but an object's, so every object
 /// is found and nothing's said. An `endstream` after the trailer, the
 /// first after the stream's data, takes nothing back, as the stream is no
@@ -1621,7 +1621,7 @@ fn a_stream_no_n_g_obj_comes_before_is_read_through_as_pdfium_reads_it() {
 /// recovery passes the data by its `/Length`, and its second scan, to each
 /// stream's first `endstream`, skips that data, which is the stream's, so
 /// object 5 isn't read, every way, object 4 is read where the first found
-/// it, and nothing's said; under [`Recovery::Pdfium`] alike, as PDFium
+/// it, and nothing's said; under [`Rules::Pdfium`] alike, as PDFium
 /// passes the data by its `/Length`.
 #[test]
 fn an_object_inside_a_streams_data_passed_by_its_length_isnt_read() {
@@ -1630,7 +1630,7 @@ fn an_object_inside_a_streams_data_passed_by_its_length_isnt_read() {
     let (file, places) =
         scanned_after(b"", format!("{head}{data}\nendstream\nendobj\n").as_bytes());
     for options in [Options::DEFAULT, as_pdfium()] {
-        let how = options.recovery;
+        let how = options.rules;
         let doc = read_as(&file, &options);
         each_object_at(&doc, &places, &|_| Origin::Recovered);
         reaches_its_page(&doc);
@@ -1650,7 +1650,7 @@ fn an_object_inside_a_streams_data_passed_by_its_length_isnt_read() {
 /// skips it, so neither the document's objects nor its trailer are taken,
 /// every way: the file's own catalog is the root, its page is reached, and
 /// what's said is what's said where the data holds no document but its
-/// `%%EOF`. Under [`Recovery::Pdfium`] alike, as PDFium passes the data by
+/// `%%EOF`. Under [`Rules::Pdfium`] alike, as PDFium passes the data by
 /// its `/Length`.
 #[test]
 fn a_document_in_data_passed_by_its_length_gives_no_object_nor_trailer() {
@@ -1668,7 +1668,7 @@ fn a_document_in_data_passed_by_its_length_gives_no_object_nor_trailer() {
     let plain = format!("{}{eof}", "x".repeat(data.len() - eof.len()));
     let (plain, _) = scanned_after(b"", embedded(&plain).as_bytes());
     for options in [Options::DEFAULT, as_pdfium()] {
-        let how = options.recovery;
+        let how = options.rules;
         let doc = read_as(&file, &options);
         each_object_at(&doc, &places, &|_| Origin::Recovered);
         reaches_its_page(&doc);
@@ -1692,7 +1692,7 @@ fn a_document_in_data_passed_by_its_length_gives_no_object_nor_trailer() {
 /// `/Length`. Its second scan, reading 9's data to its first `endstream`,
 /// comes to rest inside 7's data, and skips the rest of it, so 5 isn't
 /// read, every way, and the scan says where it ended 9's data. Under
-/// [`Recovery::Pdfium`] alike.
+/// [`Rules::Pdfium`] alike.
 #[test]
 fn data_passed_by_its_length_is_skipped_where_the_second_scan_comes_to_rest_inside() {
     let inner = "q Q\nendstream\n5 0 obj\n(five)\nendobj\n";
@@ -1704,7 +1704,7 @@ fn data_passed_by_its_length_is_skipped_where_the_second_scan_comes_to_rest_insi
     let start = b"%PDF-1.7\n9 0 obj\n<< /Length 999 >>\nstream\n".len();
     let said = ended(NINE, start, Some(start + "q Q\n".len()));
     for options in [Options::DEFAULT, as_pdfium()] {
-        let how = options.recovery;
+        let how = options.rules;
         let doc = read_as(&file, &options);
         each_object_at(&doc, &places, &|_| Origin::Recovered);
         reaches_its_page(&doc);
@@ -1821,7 +1821,7 @@ fn extent(doc: &Document, n: u32) -> (usize, usize, bool) {
 /// that its `/Length` doesn't end at `endstream`, and once, where the scan
 /// ended it. The stream is the one the parser makes of it with `endstream`
 /// there, but placed from its dictionary to its data's end; its record from
-/// its `n` to past its `endobj`. Under [`Recovery::Pdfium`] alike, as
+/// its `n` to past its `endobj`. Under [`Rules::Pdfium`] alike, as
 /// PDFium's read of a stream ends it at the first `endstream` or `endobj`.
 #[test]
 fn a_scanned_stream_ended_at_its_endobj_has_its_data_to_there() {
@@ -1831,7 +1831,7 @@ fn a_scanned_stream_ended_at_its_endobj_has_its_data_to_there() {
     let twin = [&file[..endobj], b"\nendstream\n", &file[endobj..]].concat();
     let nine = ObjectId::new(9, 0);
     for options in [Options::DEFAULT, as_pdfium()] {
-        let how = options.recovery;
+        let how = options.rules;
         let doc = read_as(&file, &options);
         each_object_at(&doc, &places, &|_| Origin::Recovered);
         reaches_its_page(&doc);
@@ -1874,7 +1874,7 @@ fn a_scanned_stream_ended_at_its_endobj_after_spaces_past_stream_has_its_data_to
     ] {
         let (file, places, keyword, endobj) = without_endstream(eol_bytes, b"\n");
         for options in [Options::DEFAULT, as_pdfium()] {
-            let how = options.recovery;
+            let how = options.rules;
             let doc = read_as(&file, &options);
             each_object_at(&doc, &places, &|_| Origin::Recovered);
             assert_eq!(
@@ -1900,7 +1900,7 @@ fn a_scanned_stream_ended_at_its_endobj_after_spaces_past_stream_has_its_data_to
 /// starts it right after `stream`, and the bytes between, which the scan
 /// didn't look at, hold the `endstream`. So 9's own read ends its data at
 /// that `endstream`, as any stream's is read, not at the `endobj` with the
-/// `endstream` inside, every way; under [`Recovery::Pdfium`] alike. The
+/// `endstream` inside, every way; under [`Rules::Pdfium`] alike. The
 /// stream is the parser's, placed from its dictionary to past `endstream`,
 /// its record from its `n` to past its `endobj`.
 #[test]
@@ -1914,7 +1914,7 @@ fn a_scanned_stream_with_endstream_on_its_stream_line_has_its_data_to_that_endst
         let (file, places) = scanned_after(nine, after);
         assert_eq!(&file[start..endstream], b" q Q ");
         for options in [Options::DEFAULT, as_pdfium()] {
-            let how = options.recovery;
+            let how = options.rules;
             let doc = read_as(&file, &options);
             each_object_at(&doc, &places, &|_| Origin::Recovered);
             reaches_its_page(&doc);
@@ -1949,7 +1949,7 @@ fn a_scanned_stream_with_endstream_on_its_stream_line_has_its_data_to_that_endst
 /// past its data, and [`LATER`] after the trailer: the verified recovery's
 /// scan ends the data at that `endstream`, as it ends one wherever it's
 /// written, and the object's read too, every way, nothing said of it. Under
-/// [`Recovery::Pdfium`] the scan takes only a word of its own, as PDFium's
+/// [`Rules::Pdfium`] the scan takes only a word of its own, as PDFium's
 /// does, so it ends the data at the `endobj`, and says so; and the
 /// object's read takes the data to there, the `endstream` inside, as
 /// PDFium's read of it does, every way: the bytes the scan looked at for
@@ -1984,7 +1984,7 @@ fn a_scanned_stream_ended_at_an_endobj_iso_doesnt_read_says_it_has_none() {
     let start = keyword + 1;
     let nine = ObjectId::new(9, 0);
     for options in [Options::DEFAULT, as_pdfium()] {
-        let how = options.recovery;
+        let how = options.rules;
         let doc = read_as(&file, &options);
         each_object_at(&doc, &places, &|_| Origin::Recovered);
         reaches_its_page(&doc);
@@ -2010,7 +2010,7 @@ fn a_scanned_stream_ended_at_an_endobj_iso_doesnt_read_says_it_has_none() {
 /// its `/Length`, every way, which checks, so nothing's said of it but
 /// where the scan ended it. Read by position, a window that holds that
 /// `endobj` but not where the `/Length` ends the data is read again in a
-/// larger one, as for any stream. Under [`Recovery::Pdfium`] alike.
+/// larger one, as for any stream. Under [`Rules::Pdfium`] alike.
 #[test]
 fn a_scanned_stream_whose_length_by_reference_checks_is_read_by_it() {
     let data = format!("q Q endobj %{}", "x".repeat(100));
@@ -2023,7 +2023,7 @@ fn a_scanned_stream_whose_length_by_reference_checks_is_read_by_it() {
     let start = b"%PDF-1.7\n".len() + head.len();
     let endobj = start + data.find("endobj").unwrap();
     for options in [Options::DEFAULT, as_pdfium()] {
-        let how = options.recovery;
+        let how = options.rules;
         let doc = read_as(&file, &options);
         each_object_at(&doc, &places, &|_| Origin::Recovered);
         reaches_its_page(&doc);
@@ -2053,7 +2053,7 @@ fn a_scanned_stream_whose_length_by_reference_checks_is_read_by_it() {
 /// after its data [`LATER`]'s: the scan ends 6's data at its `endobj`, and
 /// the open's search for the trailer, from the file's end, reads 6 to
 /// there, as its own read does, so the trailer is 6 as read, every way.
-/// Under [`Recovery::Pdfium`], whose rebuild reads each stream naming
+/// Under [`Rules::Pdfium`], whose rebuild reads each stream naming
 /// `/XRef` for its dictionary, alike.
 #[test]
 fn a_scanned_cross_reference_stream_ended_at_its_endobj_is_the_trailer_read_to_there() {
@@ -2077,7 +2077,7 @@ fn a_scanned_cross_reference_stream_ended_at_its_endobj_is_the_trailer_read_to_t
     file.extend_from_slice(b"%%EOF\n");
     let six = ObjectId::new(6, 0);
     for options in [Options::DEFAULT, as_pdfium()] {
-        let how = options.recovery;
+        let how = options.rules;
         let doc = read_as(&file, &options);
         each_object_at(&doc, &places, &|_| Origin::Recovered);
         reaches_its_page(&doc);
@@ -2087,7 +2087,7 @@ fn a_scanned_cross_reference_stream_ended_at_its_endobj_is_the_trailer_read_to_t
         let trailer = doc.trailer.object.at();
         assert_eq!(trailer, Some(Span::new(None, dict, endobj)), "{how:?}");
         assert_eq!(trailer, doc.get(six).unwrap().at(), "{how:?}");
-        if how == Recovery::Verified {
+        if how == Rules::Iso {
             assert_eq!(doc.trailer.stream, Some(six));
             assert_eq!(doc.trailer.object.value(), doc.get(six).unwrap().value());
         }
@@ -2298,7 +2298,7 @@ const NINE: Option<ObjectId> = Some(ObjectId::new(9, 0));
 /// objects, and where object 9's dictionary has a key. The verified
 /// recovery reads on from just past its `(`, so each object after it is
 /// found, every way, and says so once, at the `(`; under
-/// [`Recovery::Pdfium`] the scan reads the rest of the file as that string,
+/// [`Rules::Pdfium`] the scan reads the rest of the file as that string,
 /// as PDFium's does where it reads a string (a value, or a `(` between
 /// objects), so nothing after it is found, and says that. PDFium reads past
 /// a `(` where a key goes, which a scan of tokens doesn't tell from a value.
@@ -2334,7 +2334,7 @@ fn a_string_that_doesnt_close_is_read_past_under_the_verified_recovery() {
 /// page tree and the trailer: the scan finds no end to the data and reads
 /// on through it, as PDFium's does, and the verified recovery reads on from
 /// just past the string's `(`, so the page is found, every way, and says
-/// both; under [`Recovery::Pdfium`] the scan reads the rest of the file as
+/// both; under [`Rules::Pdfium`] the scan reads the rest of the file as
 /// that string, so the page isn't found, and says both. The string is no
 /// object's, as the scan reads its data. Its `(` first, the token right
 /// after the data the scan passed over to its start, it's read past as one
@@ -2367,7 +2367,7 @@ fn a_string_that_doesnt_close_in_data_read_on_through_is_read_past() {
 /// just past the string's `(` and meets `endstream` on its own, so the data
 /// ran there: what it found inside, that string among it, is taken back,
 /// and every object and the trailer are found, every way, nothing said of
-/// the scan. Under [`Recovery::Pdfium`] the scan ends the data at that
+/// the scan. Under [`Rules::Pdfium`] the scan ends the data at that
 /// `endobj` and reads the rest of the file as the string, so the catalog
 /// isn't found, and says both.
 #[test]
@@ -2424,7 +2424,7 @@ fn a_string_that_doesnt_close_met_by_the_second_scan_alone_is_read_past() {
 /// A scanned file with three strings that don't close before the catalog,
 /// its page and the trailer: the verified recovery reads on past each, and
 /// says so once, at the first, with their count; under
-/// [`Recovery::Pdfium`] it reads the rest of the file as the first, and
+/// [`Rules::Pdfium`] it reads the rest of the file as the first, and
 /// says so once.
 #[test]
 fn strings_that_dont_close_are_said_once_a_scan_with_their_count() {
@@ -2689,7 +2689,7 @@ fn a_string_whose_object_no_entry_takes_isnt_said_where_the_sections_read() {
 /// are found, every way, and says so once, in object 46, where the scan
 /// last found an `n g obj`; and finds stream 40, whose `n g obj` starts a
 /// line inside that string, there, and says so; under
-/// [`Recovery::Pdfium`] nothing after it is, nor 40.
+/// [`Rules::Pdfium`] nothing after it is, nor 40.
 #[test]
 fn objects_after_a_string_closed_late_into_data_that_doesnt_close_are_found() {
     let info = b"46 0 obj\n<< /Creator (MIX)) /Producer (BU\n/ModDate (D:1)\n>>\nendobj\n";
@@ -2771,9 +2771,9 @@ fn a_scan_reads_past_strings_that_dont_close_in_a_bounded_number_of_bytes() {
     ];
     for (middle, name) in shapes {
         let file = format!("{catalog}{middle}\n{trailer}").into_bytes();
-        for recovery in [Recovery::Verified, Recovery::Pdfium] {
+        for rules in [Rules::Iso, Rules::Pdfium] {
             let options = Options {
-                recovery,
+                rules,
                 ..Options::DEFAULT
             };
             SCAN_READ.with(|read| read.set(0));
@@ -2781,14 +2781,11 @@ fn a_scan_reads_past_strings_that_dont_close_in_a_bounded_number_of_bytes() {
             let read = SCAN_READ.with(|read| read.get());
             assert!(
                 read <= 3 * file.len(),
-                "{name}, {recovery:?}: {read} of {}",
+                "{name}, {rules:?}: {read} of {}",
                 file.len()
             );
-            assert!(
-                reading.ids().any(|id| id.number == 1),
-                "{name}, {recovery:?}"
-            );
-            if recovery == Recovery::Verified {
+            assert!(reading.ids().any(|id| id.number == 1), "{name}, {rules:?}");
+            if rules == Rules::Iso {
                 let root = reading.trailer().dict().get(b"Root").map(Object::value);
                 assert_eq!(root, Some(&Value::Ref(ObjectId::new(1, 0))), "{name}");
             }
@@ -2909,7 +2906,7 @@ fn width(doc: &Document) -> i64 {
 /// past strings, every way, and that's said. Where a whole page 3 comes
 /// between, past the string too, that one's read. Where object 5 doesn't
 /// read before the string either, the one before still stands, as the scan
-/// read it before, and that's said. Under [`Recovery::Pdfium`] the scan
+/// read it before, and that's said. Under [`Rules::Pdfium`] the scan
 /// reads no further than the string, and page 3 is read where it was found
 /// first, as PDFium reads it.
 #[test]
@@ -3118,7 +3115,7 @@ fn page() -> String {
 /// else: the verified recovery's scan finds page 3's `n g obj` where it
 /// starts a line inside the string, and object 5's, and reads them there,
 /// every way, saying so once, so the page is reached, and 5, closed twice,
-/// doesn't read; under [`Recovery::Pdfium`] neither is found, as PDFium
+/// doesn't read; under [`Rules::Pdfium`] neither is found, as PDFium
 /// reads the string as a dictionary's value, and nothing's said.
 #[test]
 fn an_object_starting_a_line_inside_a_string_closed_late_is_read_there() {
@@ -3502,10 +3499,10 @@ fn a_first_subsection_from_1_whose_rows_land_from_0_is_read_from_0() {
     each_object_at(&doc, &four_on, &|_| Origin::Renumbered { by: 4 });
     reaches_its_page(&doc);
     assert!(doc.get(ObjectId::new(5, 0)).is_err());
-    // Under Recovery::Pdfium, as PDFium reads it: its table's first
+    // Under Rules::Pdfium, as PDFium reads it: its table's first
     // object in use isn't where it's put, so the file is scanned.
     let mut pdfium = Options::DEFAULT;
-    pdfium.recovery = Recovery::Pdfium;
+    pdfium.rules = Rules::Pdfium;
     let doc = document(&file, &pdfium);
     assert!(doc.trailer.unwritten.is_some());
     assert!(

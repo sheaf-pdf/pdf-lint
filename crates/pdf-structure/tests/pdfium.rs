@@ -1,5 +1,5 @@
-//! The reader under [`Recovery::Pdfium`] held to PDFium's own reading, case
-//! by case, and under [`Recovery::Verified`] held to differ from it only
+//! The reader under [`Rules::Pdfium`] held to PDFium's own reading, case
+//! by case, and under [`Rules::Iso`] held to differ from it only
 //! where it's said to. Each case is in `tests/pdfium` (`cases.tsv`, its
 //! bytes in `cases/`, written by `cases.py`), with PDFium's answer for it
 //! recorded beside it at the pinned build (`chromium-N.txt`, by the
@@ -22,16 +22,13 @@ use std::path::{Path, PathBuf};
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_semantics::pages::{Error, Origin, Page, Pages, PdfBox, pages};
 use pdf_semantics::{Limits, catalog};
-use pdf_structure::read::{Options, Reading, Recovery};
+use pdf_structure::read::{Options, Reading};
 
 /// How many pages of a file the oracle asks for, as `oracle/pdfium.py` has it.
 const PAGES: usize = 64;
 
-/// Each recovery the cases are read under, by the name `differ.tsv` gives it.
-const RECOVERIES: [(&str, Recovery); 2] = [
-    ("verified", Recovery::Verified),
-    ("pdfium", Recovery::Pdfium),
-];
+/// Each policy the cases are read under, by the name `differ.tsv` gives it.
+const POLICIES: [(&str, Rules); 2] = [("verified", Rules::Iso), ("pdfium", Rules::Pdfium)];
 
 /// The set's folder.
 fn set() -> PathBuf {
@@ -142,10 +139,10 @@ fn answer(table: &Pages) -> String {
     format!("count {count} : {}", each.join(" ; "))
 }
 
-/// The answer for the file `bytes`, read under `recovery`.
-fn ours(bytes: &[u8], recovery: Recovery) -> String {
+/// The answer for the file `bytes`, read under `rules`.
+fn ours(bytes: &[u8], rules: Rules) -> String {
     let mut options = Options::DEFAULT;
-    options.recovery = recovery;
+    options.rules = rules;
     let Ok(reading) = Reading::open(bytes, &options) else {
         return "no-document".to_string();
     };
@@ -169,8 +166,8 @@ fn every_case_reads_as_pdfium_reads_it_under_its_recovery() {
     let listed = rows(&set().join("differ.tsv"));
     for r in &listed {
         assert!(
-            r.len() == 3 && RECOVERIES.iter().any(|(name, _)| *name == r[1]),
-            "differ.tsv: {r:?} isn't a name, the recovery it's read otherwise under and why"
+            r.len() == 3 && POLICIES.iter().any(|(name, _)| *name == r[1]),
+            "differ.tsv: {r:?} isn't a name, the policy it's read otherwise under and why"
         );
     }
     let differ: HashSet<(String, String)> = (listed.iter())
@@ -186,16 +183,16 @@ fn every_case_reads_as_pdfium_reads_it_under_its_recovery() {
         let pdfium = recorded
             .get(name)
             .unwrap_or_else(|| panic!("{name}: no answer recorded"));
-        for (recovery, how) in RECOVERIES {
+        for (policy, how) in POLICIES {
             let ours = ours(&bytes, how);
-            let listed = differ.contains(&(name.clone(), recovery.to_string()));
+            let listed = differ.contains(&(name.clone(), policy.to_string()));
             match (agree(pdfium, &ours), listed) {
                 (true, false) | (false, true) => {}
                 (false, false) => {
-                    wrong.push(format!("{name}, {recovery}: PDFium {pdfium}, here {ours}"));
+                    wrong.push(format!("{name}, {policy}: PDFium {pdfium}, here {ours}"));
                 }
                 (true, true) => wrong.push(format!(
-                    "{name}, {recovery}: read as PDFium reads it, but in differ.tsv"
+                    "{name}, {policy}: read as PDFium reads it, but in differ.tsv"
                 )),
             }
         }

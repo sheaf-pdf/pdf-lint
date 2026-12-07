@@ -8,7 +8,9 @@ use pdf_fixtures::fixture::{self, Body};
 use pdf_objects::{Streams, Why, dict};
 
 use super::lazy::{attachments_only, encrypted_objects, hex, only_attachments_encrypted, open};
-use super::tests::{KINDS, encryption_updated, filtered, objects_2_and_3, root, settings};
+use super::tests::{
+    KINDS, encryption_updated, filtered, filtered_at, objects_2_and_3, root, settings,
+};
 use super::*;
 use crate::fuzz::{self, Counted};
 
@@ -1106,6 +1108,7 @@ mod through_streams {
     use pdf_objects::{Resolve, Streams, Unreadable, Why};
 
     use super::*;
+    use crate::source::Source;
 
     /// What `Streams` gives of stream `id` of `reading`, within `limit`: its
     /// data, or why there's none, of `id`.
@@ -1240,6 +1243,59 @@ mod through_streams {
         let given = Streams::decoded(&reading, ObjectId::new(1, 0), 100);
         assert_eq!(given, Err(resolved));
         assert_eq!(asked(&reading, ObjectId::new(2, 0), 100), Err(Why::Capped));
+    }
+
+    /// A member of an object stream that doesn't decode says why, as the
+    /// resolver over any [`Source`] behind a trait object says it, the reading's
+    /// own: through a filter the reader doesn't take, [`Why::Filter`]; with its data
+    /// cut off at the reader's cap where its header still runs, or before or inside
+    /// the object, [`Why::Capped`], each read whole without the cap; and with a
+    /// header short in the file itself, a word not an integer in it before the cut,
+    /// [`Why::Damaged`], cut off or not.
+    #[test]
+    fn a_member_of_an_object_stream_that_doesnt_decode_says_why() {
+        let (objects, first) = objects_2_and_3();
+        // Object 3's offset, as the header has it.
+        let header = std::str::from_utf8(&objects[..first]).unwrap();
+        let three = header.split_whitespace().nth(3).unwrap();
+        // The header's two pairs 60 bytes apart, the second past a cut at 40 bytes;
+        // and so, a string before the cut.
+        let gap = |before: &str| {
+            let header = format!("2 0 {before}{}3 {three} ", " ".repeat(60));
+            (
+                header.len(),
+                [header.as_bytes(), &objects[first..]].concat(),
+            )
+        };
+        let why = |file: &[u8], cap: usize, id: ObjectId| {
+            let mut options = Options::DEFAULT;
+            options.limits.stream = cap;
+            let reading = Reading::open(file, &options).unwrap();
+            let source: &dyn Source = &reading;
+            let resolved = Resolve::try_resolve(&source, id);
+            assert_eq!(resolved, Resolve::try_resolve(&&reading, id), "{id:?}");
+            resolved
+                .map(|o| o.is_some())
+                .map_err(|unreadable| unreadable.why)
+        };
+        let flate = " /Filter /FlateDecode";
+        let unknown = filtered(false, " /Filter /XXXXXDecode", &objects);
+        let (at, cut_header) = gap("");
+        let cut_header = filtered_at(false, flate, at, &fixture::zlib(&cut_header));
+        let whole = filtered(false, flate, &fixture::zlib(&objects));
+        let (at, stringed) = gap("(x) ");
+        let stringed = filtered_at(false, flate, at, &fixture::zlib(&stringed));
+        for id in [ObjectId::new(2, 0), ObjectId::new(3, 0)] {
+            assert_eq!(why(&unknown, STREAM, id), Err(Why::Filter), "{id:?}");
+            assert_eq!(why(&cut_header, 40, id), Err(Why::Capped), "{id:?}");
+            assert_eq!(why(&cut_header, STREAM, id), Ok(true), "{id:?}");
+            // Cut inside object 2, before object 3.
+            assert_eq!(why(&whole, first + 20, id), Err(Why::Capped), "{id:?}");
+            assert_eq!(why(&whole, STREAM, id), Ok(true), "{id:?}");
+            for cap in [40, STREAM] {
+                assert_eq!(why(&stringed, cap, id), Err(Why::Damaged), "{id:?}, {cap}");
+            }
+        }
     }
 
     /// A locked file's stream is locked; opened, it's read. A stream that doesn't

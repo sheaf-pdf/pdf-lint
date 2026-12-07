@@ -145,7 +145,7 @@ impl Base {
     /// that's the file's newest: the place the last `startxref` gives, or
     /// where a reading of the whole file reads the section `startxref`
     /// gives, near it or counted from the file's first byte
-    /// ([`Recovery::Verified`](crate::read::Recovery::Verified)), which the
+    /// ([`Rules::Iso`](crate::read::Rules::Iso)), which the
     /// base keeps what `startxref` said of, as of a whole reading that
     /// read it there. A caller that means any of those describes the file
     /// by [`Base::new`].

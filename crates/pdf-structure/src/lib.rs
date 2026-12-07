@@ -17,9 +17,10 @@
 //!     object failures in memory for inspection and editing.
 //!   - [`WithReading`] pairs a [`Document`] with its [`Reading`] so stream payloads can still be
 //!     decoded on demand; [`Source`] unifies read access across all three.
-//! - **Damaged-file recovery & diagnostics:** [`Options::recovery`] selects between
-//!   [`read::Recovery::Verified`] (default offset-shift verification and fallback full-file scan)
-//!   and [`read::Recovery::Pdfium`] (PDFium-compatible cross-reference and fallback scan rules).
+//! - **Unified reading policy & diagnostics:** [`Options::rules`] selects between
+//!   [`read::Rules::Iso`] (default: ISO 32000-2's lexical rules, filters decoded by qpdf's
+//!   reading, offset-shift verification and fallback full-file scan) and [`read::Rules::Pdfium`]
+//!   (PDFium's lexical rules, filter reading, and cross-reference and fallback scan rules).
 //!   Every repair or syntax departure is recorded as a [`Fault`] (reported via
 //!   [`Source::tell_faults`], or skipped at zero cost with [`read::Faults::Off`]), and [`Record`]
 //!   and [`Facts`] describe how and where objects were found.

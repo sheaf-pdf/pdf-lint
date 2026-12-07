@@ -3,6 +3,7 @@
 
 use pdf_crypt::Password;
 use pdf_filters::Backend;
+use pdf_objects::Rules;
 
 use super::{BUDGET, SECTIONS, STREAM};
 
@@ -68,17 +69,17 @@ pub struct Options<'a> {
     /// The file as of the cross-reference section at this byte: read from
     /// there along its `/Prev` chain, as if it were the newest, so that
     /// what later updates wrote isn't in it, nor found by a scan for an
-    /// object its sections put elsewhere ([`Recovery::Verified`]). For an
+    /// object its sections put elsewhere ([`Rules::Iso`]). For an
     /// update's [`Update::previous`](crate::Update::previous), that's the
     /// revision it updates. A position in the file's bytes, as every
     /// position a reading gives is, taken exactly: no header's offset is
     /// added to it, nor is a section looked for near it, as one that
     /// `startxref` or a `/Prev` gives is. Where no section reads there,
-    /// under [`Recovery::Verified`] nothing is read, no object, and the
+    /// under [`Rules::Iso`] nothing is read, no object, and the
     /// trailer says why
     /// ([`Unwritten::AsOf`](super::Unwritten::AsOf)): a scan of the file
-    /// would find what later updates wrote. How [`Recovery::Pdfium`] reads
-    /// a file so, its doc says. None, the default, for the file as its
+    /// would find what later updates wrote. How [`Rules::Pdfium`] reads a
+    /// file so, [`Options::rules`] says. None, the default, for the file as its
     /// `startxref` gives it. A reading so is of the whole file's bytes, its
     /// length the whole file's: the file as a revision was written, its
     /// bytes up to its end alone, is
@@ -108,38 +109,36 @@ pub struct Options<'a> {
     /// Whether faults are looked for and kept: [`Faults::Kept`] by default
     /// ([`Source::faults`](crate::Source::faults)), or [`Faults::Off`].
     pub faults: Faults,
-    /// How a file is read where a section or an object isn't where the file
-    /// says: [`Recovery::Verified`] by default, or as PDFium reads it
-    /// ([`Recovery::Pdfium`]).
-    pub recovery: Recovery,
-}
-
-/// How a reading reads a file whose cross-reference sections or objects
-/// aren't where it says ([`Options::recovery`]). Whatever it takes, each
-/// recovery is said: by a fault ([`Fault`](super::Fault)), or, where the
-/// file is read by scanning, by why its trailer is the scan's
-/// ([`Trailer::unwritten`](crate::Trailer::unwritten)); and an object read
-/// elsewhere says so ([`Origin`](crate::Origin)). A reading with faults off
-/// still says whether it took one
-/// ([`Facts::recovered`](crate::Facts::recovered)).
-/// Not exhaustive, as other readers' ways may come.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-#[non_exhaustive]
-pub enum Recovery {
-    /// Only where the file proves it, the default. A section that doesn't
-    /// read where `startxref`, a `/Prev` or a `/XRefStm` puts it is read
-    /// where that offset puts it counted from the file's first byte rather
-    /// than its header, exactly there or past white-space alone, or at the
-    /// nearest `xref` or cross-reference stream within 64 bytes of it,
-    /// exactly there, where one reads ([`Fault::Moved`](super::Fault::Moved)).
-    /// A section's entries are read at one shift: the section's own move;
-    /// else one its first object in use or the one furthest into the file
-    /// proves, the header's offset taken back or its `n g obj` found exactly
-    /// within 64 bytes; else the shift another section has, as a cut moves
-    /// everything after it. Each entry is read where it's written, else at
-    /// its own `n g obj` at that shift (exactly, or, the header's offset
-    /// taken back, past white-space alone), else where a scan of the file
-    /// finds its `n g obj`, of its number and generation, exactly
+    /// The rules a file is read by: [`Rules::Iso`] by default, or as PDFium
+    /// reads it ([`Rules::Pdfium`]). They're the rules its objects' tokens
+    /// are read by
+    /// ([`Parser::rules`](pdf_objects::parse::Parser::rules)), the reading
+    /// its streams' filters decode by
+    /// ([`filter_reading`](pdf_objects::streams::filter_reading): qpdf's or
+    /// PDFium's), and how a file whose cross-reference sections or objects
+    /// aren't where it says is read. Whatever recovery they take, each is
+    /// said: by a fault ([`Fault`](super::Fault)), or, where the file is
+    /// read by scanning, by why its trailer is the scan's
+    /// ([`Trailer::unwritten`](crate::Trailer::unwritten)); and an object
+    /// read elsewhere says so ([`Origin`](crate::Origin)). A reading with
+    /// faults off still says whether it took one
+    /// ([`Facts::recovered`](crate::Facts::recovered)).
+    ///
+    /// Under [`Rules::Iso`], the default, a file is recovered only where it
+    /// proves it. A section that doesn't read where `startxref`, a `/Prev`
+    /// or a `/XRefStm` puts it is read where that offset puts it counted
+    /// from the file's first byte rather than its header, exactly there or
+    /// past white-space alone, or at the nearest `xref` or cross-reference
+    /// stream within 64 bytes of it, exactly there, where one reads
+    /// ([`Fault::Moved`](super::Fault::Moved)). A section's entries are read
+    /// at one shift: the section's own move; else one its first object in
+    /// use or the one furthest into the file proves, the header's offset
+    /// taken back or its `n g obj` found exactly within 64 bytes; else the
+    /// shift another section has, as a cut moves everything after it. Each
+    /// entry is read where it's written, else at its own `n g obj` at that
+    /// shift (exactly, or, the header's offset taken back, past white-space
+    /// alone), else where a scan of the file finds its `n g obj`, of its
+    /// number and generation, exactly
     /// ([`Origin::Recovered`](crate::Origin::Recovered)), else where it's
     /// written ([`Fault::Shifted`](super::Fault::Shifted)). A file whose
     /// newest section doesn't read is scanned for its objects. Either scan
@@ -182,66 +181,65 @@ pub enum Recovery {
     /// ([`Fault::Renumbered`](super::Fault::Renumbered)). A later section
     /// that doesn't read is said, and what the sections before it gave is
     /// kept.
-    #[default]
-    Verified,
-    /// As PDFium reads a file, as of chromium/8152: its sections where
-    /// they're said, none looked for near, a `/Prev` or `/XRefStm` of 0
-    /// taken for none, and the file scanned for its objects where
-    /// `startxref` gives no section that reads, a section along the `/Prev`
-    /// chain doesn't read or the chain comes back on itself, the first
-    /// object in use its first-written table lists isn't where the table
-    /// puts it, a later section's `/XRefStm` doesn't read, or, once the
-    /// file is opened, its trailer's `/Root` gives no page (an encrypted
-    /// file's, where a password opened it), each said by the trailer the
-    /// scan makes ([`Trailer::unwritten`](crate::Trailer::unwritten)).
-    /// The scan lists every `n g obj`, a later one of a number over an
-    /// earlier but where that has a higher generation, and each object
-    /// stream's members at its place in the file, where its data isn't
-    /// encrypted, passing over each stream's data as PDFium's does, by its
-    /// `/Length` where `endstream` follows that, else to the first
-    /// `endstream` or `endobj` that's a word of its own, else nowhere,
-    /// reading on through it, and reading on through a stream no `n g obj`
-    /// comes before, as PDFium reads through any words but an object's.
-    /// Where no `/Length` ends its data at `endstream`, a stream it ended at
-    /// its `endobj` is read no further, as PDFium reads the object. A
-    /// literal string it finds no `)` closing it reads to the file's end,
-    /// finding nothing after it, as PDFium reads a string, a dictionary's
-    /// value or one between objects. It says so
-    /// ([`Fault::Unclosed`](super::Fault::Unclosed)). Its trailer is each
-    /// `trailer` dictionary and cross-reference stream's, a later one's keys
-    /// over an earlier's; and it's merged over what the sections had given,
-    /// each object the scan doesn't find kept where they put it. A file it
-    /// doesn't scan reads as under [`Recovery::Verified`] where that takes
-    /// no recovery. A file it scans is read as one whose sections don't
-    /// read, whatever they gave: it has no revisions and no update
-    /// ([`Reading::revisions`](super::Reading::revisions),
-    /// [`Reading::update`](super::Reading::update)), and no base for an
-    /// update after it ([`write::Base::of`](crate::write::Base::of)). Read as
-    /// of a section ([`Options::section`]), it's read by the sections from
-    /// there: where one given doesn't read, the file is scanned, but none is
-    /// verified, a later one that doesn't read is said and what the newer gave
-    /// kept, and no page is looked for.
     ///
-    /// It parts from PDFium in what it parses: each object is read by this
-    /// crate's reader, by ISO 32000-2's rules, so a damaged dictionary
-    /// PDFium's parser reads past doesn't read here; and the scan reads
-    /// tokens, not objects, so a `(` PDFium passes over where a
-    /// dictionary's key goes is a string here. A stream's data written on
-    /// its `stream` keyword's line, its `endstream` there too, is read to
-    /// that `endstream`, where PDFium starts the data on the next line and
-    /// reads none. And a file PDFium
-    /// doesn't open, one without `%PDF-` or an encrypted one no password
-    /// given opens, is read all the same, as far as it reads. A few edges
-    /// of how PDFium finds and lists sections are read by this crate's
-    /// rules instead, among them: a `startxref` more than 4,096 bytes from
-    /// the file's end, where PDFium doesn't look, one under 9, and a
-    /// cross-reference stream's negative `/Prev`, or a `/Size` negative or
-    /// past PDFium's cap, each a file PDFium scans; a `/Prev` written as a
-    /// real, which PDFium takes as a number; the first-written section's
-    /// `/XRefStm`, which PDFium never reads; which section's entry is taken
-    /// where two that read list one object; and an object stream written
-    /// twice under one number, of which PDFium decodes both.
-    Pdfium,
+    /// Under [`Rules::Pdfium`], a file is read as PDFium reads it, as of
+    /// chromium/8152: its sections where they're said, none looked for near,
+    /// a `/Prev` or `/XRefStm` of 0 taken for none, and the file scanned for
+    /// its objects where `startxref` gives no section that reads, a section
+    /// along the `/Prev` chain doesn't read or the chain comes back on
+    /// itself, the first object in use its first-written table lists isn't
+    /// where the table puts it, a later section's `/XRefStm` doesn't read,
+    /// or, once the file is opened, its trailer's `/Root` gives no page (an
+    /// encrypted file's, where a password opened it), each said by the
+    /// trailer the scan makes
+    /// ([`Trailer::unwritten`](crate::Trailer::unwritten)). The scan lists
+    /// every `n g obj`, a later one of a number over an earlier but where
+    /// that has a higher generation, and each object stream's members at
+    /// its place in the file, where its data isn't encrypted, passing over
+    /// each stream's data as PDFium's does, by its `/Length` where
+    /// `endstream` follows that, else to the first `endstream` or `endobj`
+    /// that's a word of its own, else nowhere, reading on through it, and
+    /// reading on through a stream no `n g obj` comes before, as PDFium
+    /// reads through any words but an object's. Where no `/Length` ends its
+    /// data at `endstream`, a stream it ended at its `endobj` is read no
+    /// further, as PDFium reads the object. A literal string it finds no
+    /// `)` closing it reads to the file's end, finding nothing after it, as
+    /// PDFium reads a string, a dictionary's value or one between objects.
+    /// It says so ([`Fault::Unclosed`](super::Fault::Unclosed)). Its trailer
+    /// is each `trailer` dictionary and cross-reference stream's, a later
+    /// one's keys over an earlier's; and it's merged over what the sections
+    /// had given, each object the scan doesn't find kept where they put it.
+    /// A file it doesn't scan finds its objects as under [`Rules::Iso`]
+    /// where that takes no recovery. A file it scans is read as one whose
+    /// sections don't read, whatever they gave: it has no revisions and no
+    /// update ([`Reading::revisions`](super::Reading::revisions),
+    /// [`Reading::update`](super::Reading::update)), and no base for an
+    /// update after it ([`write::Base::of`](crate::write::Base::of)). Read
+    /// as of a section ([`Options::section`]), it's read by the sections
+    /// from there: where one given doesn't read, the file is scanned, but
+    /// none is verified, a later one that doesn't read is said and what the
+    /// newer gave kept, and no page is looked for.
+    ///
+    /// It parts from PDFium in what it parses: each object's tokens are read
+    /// by PDFium's rules, but its structure by this crate's reader, by ISO
+    /// 32000-2's rules, so a damaged dictionary PDFium's parser reads past
+    /// doesn't read here; and the scan reads tokens, not objects, so a `(`
+    /// PDFium passes over where a dictionary's key goes is a string here. A
+    /// stream's data written on its `stream` keyword's line, its `endstream`
+    /// there too, is read to that `endstream`, where PDFium starts the data
+    /// on the next line and reads none. And a file PDFium doesn't open, one
+    /// without `%PDF-` or an encrypted one no password given opens, is read
+    /// all the same, as far as it reads. A few edges of how PDFium finds and
+    /// lists sections are read by this crate's rules instead, among them: a
+    /// `startxref` more than 4,096 bytes from the file's end, where PDFium
+    /// doesn't look, one under 9, and a cross-reference stream's negative
+    /// `/Prev`, or a `/Size` negative or past PDFium's cap, each a file
+    /// PDFium scans; a `/Prev` written as a real, which PDFium takes as a
+    /// number; the first-written section's `/XRefStm`, which PDFium never
+    /// reads; which section's entry is taken where two that read list one
+    /// object; and an object stream written twice under one number, of
+    /// which PDFium decodes both.
+    pub rules: Rules,
 }
 
 /// What a reading does with the faults it finds ([`Options::faults`]).
@@ -269,15 +267,15 @@ pub enum Faults {
 impl Options<'static> {
     /// The options a file is opened with unless it's given others: the
     /// default limits, the file as its `startxref` gives it, miniz_oxide's
-    /// Flate, no password but the empty one, faults looked for, and the
-    /// verified recovery.
+    /// Flate, no password but the empty one, faults looked for, and
+    /// [`Rules::Iso`].
     pub const DEFAULT: Options<'static> = Options {
         limits: Limits::DEFAULT,
         section: None,
         flate: Backend::MinizOxide,
         passwords: &[],
         faults: Faults::Kept,
-        recovery: Recovery::Verified,
+        rules: Rules::Iso,
     };
 }
 
