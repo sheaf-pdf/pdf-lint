@@ -371,7 +371,7 @@ impl<'a> Bits<'a> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(feature = "miniz_oxide", feature = "zlib-rs")))]
 mod tests {
     use super::{CLEAR, END};
     use crate::fuzz::{backends, prefix, prefix_as};

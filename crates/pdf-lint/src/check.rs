@@ -4583,7 +4583,7 @@ impl<'a> Walk<'a> {
                 key: "-".to_string(),
                 rule: Rule::Reader,
                 value: fault.to_string(),
-                at: place.at,
+                at: place.at(),
                 revision: None,
             });
         }

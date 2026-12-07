@@ -822,7 +822,7 @@ fn within(file: &[u8], doc: &Document) {
         }
     }
     for (place, _) in doc.faults() {
-        if let Some(at) = place.at {
+        if let Some(at) = place.at() {
             inside(at, place.object);
         }
     }

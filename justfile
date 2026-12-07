@@ -80,7 +80,9 @@ clippy:
     cargo clippy --locked --workspace --all-targets -- -D warnings
     cargo clippy --locked --workspace --lib --bins -- -D warnings
     cargo clippy --locked -p pdf-filters --all-targets -- -D warnings
+    cargo clippy --locked -p pdf-filters --no-default-features --all-targets -- -D warnings
     cargo clippy --locked -p pdf-filters --no-default-features --features zlib-rs --all-targets -- -D warnings
+    cargo clippy --locked -p pdf-objects --features filters --all-targets -- -D warnings
     cargo clippy --locked -p pdf-color --no-default-features --all-targets -- -D warnings
     cargo clippy --locked -p pdf-color --features icc --all-targets -- -D warnings
     cargo clippy --locked -p pdf-images --all-targets -- -D warnings
@@ -158,8 +160,12 @@ test:
     cargo test --locked --workspace --doc
     cargo nextest run --locked -p pdf-filters
     cargo test --locked -p pdf-filters --doc
+    cargo nextest run --locked -p pdf-filters --no-default-features
+    cargo test --locked -p pdf-filters --no-default-features --doc
     cargo nextest run --locked -p pdf-filters --no-default-features --features zlib-rs
     cargo test --locked -p pdf-filters --no-default-features --features zlib-rs --doc
+    cargo nextest run --locked -p pdf-objects --features filters
+    cargo test --locked -p pdf-objects --features filters --doc
     cargo nextest run --locked -p pdf-color --no-default-features
     cargo test --locked -p pdf-color --no-default-features --doc
     cargo nextest run --locked -p pdf-color --features icc
@@ -383,6 +389,8 @@ fuzzing:
 doc:
     RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --no-deps --all-features
     RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --no-deps
+    RUSTDOCFLAGS="-D warnings" cargo doc --locked -p pdf-filters --no-deps --no-default-features
+    RUSTDOCFLAGS="-D warnings" cargo doc --locked -p pdf-objects --no-deps --features filters
     RUSTDOCFLAGS="-D warnings" cargo doc --locked -p pdf-color --no-deps --no-default-features
     RUSTDOCFLAGS="-D warnings" cargo doc --locked -p pdf-content-streams --no-deps
     RUSTDOCFLAGS="-D warnings" cargo doc --locked -p pdf-images --no-deps
@@ -576,8 +584,10 @@ _package crate *beside:
 # Package the tokenizer as a publish would; `_package` says what's checked.
 tokenizer-package: (_package "pdf-tokenizer")
 
-# Package pdf-objects as a publish would; `_package` says what's checked.
-objects-package: (_package "pdf-objects")
+# Package pdf-objects as a publish would, pdf-filters beside it while the
+# version its optional `filters` feature names isn't published; `_package` says
+# what's checked.
+objects-package: (_package "pdf-objects" "pdf-filters")
 
 # Package the filters as a publish would; `_package` says what's checked.
 filters-package: (_package "pdf-filters")
@@ -585,9 +595,9 @@ filters-package: (_package "pdf-filters")
 # Package pdf-crypt as a publish would; `_package` says what's checked.
 crypt-package: (_package "pdf-crypt")
 
-# Package pdf-color as a publish would, pdf-objects beside it while the
-# version it names isn't published; `_package` says what's checked.
-color-package: (_package "pdf-color" "pdf-objects")
+# Package pdf-color as a publish would, pdf-objects and pdf-filters beside it
+# while the versions they name aren't published; `_package` says what's checked.
+color-package: (_package "pdf-color" "pdf-objects" "pdf-filters")
 
 # Package pdf-images as a publish would, pdf-objects, pdf-color,
 # pdf-content-streams and pdf-filters beside it while the versions it
@@ -604,9 +614,10 @@ structure-package: (_package "pdf-structure" "pdf-objects" "pdf-crypt" "pdf-filt
 # published; `_package` says what's checked.
 content-streams-package: (_package "pdf-content-streams" "pdf-objects" "pdf-color" "pdf-filters")
 
-# Package pdf-semantics as a publish would, pdf-objects beside it while the
-# version it names isn't published; `_package` says what's checked.
-semantics-package: (_package "pdf-semantics" "pdf-objects")
+# Package pdf-semantics as a publish would, pdf-objects and pdf-filters beside
+# it while the versions they name aren't published; `_package` says what's
+# checked.
+semantics-package: (_package "pdf-semantics" "pdf-objects" "pdf-filters")
 
 # Package pdf-fonts as a publish would, pdf-objects, pdf-color,
 # pdf-content-streams and pdf-filters beside it while the versions
@@ -651,11 +662,11 @@ linearize-package: (_package "pdf-linearize" "pdf-objects" "pdf-crypt" "pdf-stru
 pdfs-package: (_package "pdfs" "pdf-objects" "pdf-crypt" "pdf-color" "pdf-images" "pdf-filters" "pdf-structure" "pdf-content-streams" "pdf-semantics" "pdf-fonts" "pdf-gfx" "pdf-annots" "pdf-forms" "pdf-raster" "pdf-linearize")
 
 # Package pdf-arlington as a publish would, the model it embeds with its
-# licence and notice beside its sources, and pdf-objects and pdf-color
-# beside it while the versions it names aren't published; `_package` says
-# what's checked, and lists the files the package holds beside its
-# sources.
-arlington-package: (_package "pdf-arlington" "pdf-objects" "pdf-color")
+# licence and notice beside its sources, and pdf-objects, pdf-color and
+# pdf-filters beside it while the versions they name aren't published;
+# `_package` says what's checked, and lists the files the package holds beside
+# its sources.
+arlington-package: (_package "pdf-arlington" "pdf-objects" "pdf-color" "pdf-filters")
 
 # Package pdf-lint as a publish would, pdf-objects, pdf-filters, pdf-crypt,
 # pdf-color, pdf-structure, pdf-content-streams, pdf-semantics, pdf-fonts,
@@ -737,8 +748,10 @@ tokenizer-msrv:
     cargo +{{ tokenizer_msrv }} test --locked -p pdf-tokenizer --doc
 
 # Test the filters on their oldest supported Rust, which must be installed,
-# with both Flate backends.
+# without a Flate backend and with both Flate backends.
 filters-msrv:
+    cargo +{{ filters_msrv }} nextest run --locked -p pdf-filters --no-default-features
+    cargo +{{ filters_msrv }} test --locked -p pdf-filters --no-default-features --doc
     cargo +{{ filters_msrv }} nextest run --locked -p pdf-filters --all-features
     cargo +{{ filters_msrv }} test --locked -p pdf-filters --all-features --doc
 
@@ -747,10 +760,13 @@ crypt-msrv:
     cargo +{{ crypt_msrv }} nextest run --locked -p pdf-crypt
     cargo +{{ crypt_msrv }} test --locked -p pdf-crypt --doc
 
-# Test pdf-objects on its oldest supported Rust, which must be installed.
+# Test pdf-objects on its oldest supported Rust, which must be installed,
+# with default features and with `filters`.
 objects-msrv:
     cargo +{{ objects_msrv }} nextest run --locked -p pdf-objects
     cargo +{{ objects_msrv }} test --locked -p pdf-objects --doc
+    cargo +{{ objects_msrv }} nextest run --locked -p pdf-objects --features filters
+    cargo +{{ objects_msrv }} test --locked -p pdf-objects --features filters --doc
 
 # Test pdf-structure on its oldest supported Rust, which must be installed,
 # without its spans and with them.

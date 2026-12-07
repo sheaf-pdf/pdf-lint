@@ -7,26 +7,34 @@ mod miniz;
 #[cfg(feature = "zlib-rs")]
 mod zlib;
 
-use crate::{Backend, Fault, Level, Out, Prefix};
+#[cfg(any(feature = "miniz_oxide", feature = "zlib-rs"))]
+use crate::Fault;
+use crate::{Backend, Level, Out, Prefix};
 
 /// How much room the output is first given, before it grows as it fills.
 #[derive(Clone, Copy)]
+#[cfg_attr(
+    not(any(feature = "miniz_oxide", feature = "zlib-rs")),
+    allow(dead_code)
+)]
 pub(crate) enum Room {
     /// As many bytes as the data's, 64 at least: data that's all its own.
     Given,
-    /// As many as the data's, from 64 to [`RUNS_ON`]: data that may run on
+    /// As many as the data's, from 64 to `RUNS_ON`: data that may run on
     /// into other bytes, which may be many more than its own, so that
     /// what decoding costs follows what it reads, not what it's given.
     RunsOn,
 }
 
 /// The most room data that may run on is first given ([`Room::RunsOn`]).
+#[cfg(any(feature = "miniz_oxide", feature = "zlib-rs"))]
 const RUNS_ON: usize = 4096;
 
 /// `data` decompressed by `backend`, its output first given `room`: a
 /// zlib header, deflate data and its checksum. As in qpdf, a checksum that
 /// doesn't match is read as the end, and data that ends early keeps what
 /// decompressed. What of `data` it read, as zlib counts it.
+#[cfg(any(feature = "miniz_oxide", feature = "zlib-rs"))]
 pub(crate) fn decode(data: &[u8], backend: Backend, room: Room, out: &mut Out) -> Prefix {
     if !header(data) {
         out.fault(Fault::Header);
@@ -58,9 +66,15 @@ pub(crate) fn decode(data: &[u8], backend: Backend, room: Room, out: &mut Out) -
     prefix
 }
 
+#[cfg(not(any(feature = "miniz_oxide", feature = "zlib-rs")))]
+pub(crate) fn decode(_data: &[u8], backend: Backend, _room: Room, _out: &mut Out) -> Prefix {
+    match backend {}
+}
+
 /// `data` compressed by `backend` at `level` into zlib data, appended to
 /// `out`: a window of 32 KiB, zlib's memory level 8 and its default
 /// strategy, each backend set and called as flate2 sets and calls it.
+#[cfg(any(feature = "miniz_oxide", feature = "zlib-rs"))]
 pub(crate) fn encode(data: &[u8], level: Level, backend: Backend, out: &mut Vec<u8>) {
     let start = out.len();
     // Each backend makes room as it fills.
@@ -73,8 +87,14 @@ pub(crate) fn encode(data: &[u8], level: Level, backend: Backend, out: &mut Vec<
     out.truncate(start + written);
 }
 
+#[cfg(not(any(feature = "miniz_oxide", feature = "zlib-rs")))]
+pub(crate) fn encode(_data: &[u8], _level: Level, backend: Backend, _out: &mut Vec<u8>) {
+    match backend {}
+}
+
 /// `data`'s room past `start` doubled, to `most` bytes at most: false when
 /// it's there already. What's added is zeros.
+#[cfg(any(feature = "miniz_oxide", feature = "zlib-rs"))]
 fn grow(data: &mut Vec<u8>, start: usize, most: usize) -> bool {
     let room = data.len() - start;
     if room >= most {
@@ -86,6 +106,7 @@ fn grow(data: &mut Vec<u8>, start: usize, most: usize) -> bool {
 
 /// Whether `data` begins with a zlib header for deflate data without a
 /// preset dictionary (RFC 1950, 2.2), which a PDF has no way to give.
+#[cfg(any(feature = "miniz_oxide", feature = "zlib-rs"))]
 fn header(data: &[u8]) -> bool {
     let [cmf, flg, ..] = *data else {
         return false;
@@ -96,6 +117,7 @@ fn header(data: &[u8]) -> bool {
 /// Whether a zlib header's two bytes are one for deflate data with a
 /// window zlib takes, its check right, whatever it says of a preset
 /// dictionary.
+#[cfg(any(feature = "miniz_oxide", feature = "zlib-rs"))]
 fn deflate(cmf: u8, flg: u8) -> bool {
     let deflate = cmf & 0x0F == 8 && cmf >> 4 <= 7;
     let check = (u16::from(cmf) << 8 | u16::from(flg)) % 31 == 0;
@@ -108,6 +130,7 @@ fn deflate(cmf: u8, flg: u8) -> bool {
 /// after it that name the dictionary are there, as zlib then stops for the
 /// dictionary without counting what it read, and as many as there are
 /// before.
+#[cfg(any(feature = "miniz_oxide", feature = "zlib-rs"))]
 fn refused(data: &[u8]) -> usize {
     match *data {
         [cmf, flg, ..] if deflate(cmf, flg) => match data.len() {
@@ -119,7 +142,7 @@ fn refused(data: &[u8]) -> usize {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(feature = "miniz_oxide", feature = "zlib-rs")))]
 mod tests {
     use crate::fuzz::{backends, prefix, zlib};
     use crate::{Backend, Fault, Filter, Layout, Level, Predictor, decode, decode_prefix_into};

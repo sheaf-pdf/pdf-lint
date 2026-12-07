@@ -4,17 +4,27 @@
 
 ### Added
 
-- `#![no_std]` + `alloc` support when `default-features = false` (`std` feature enabled by default).
 - `SmallBytes` and `Name` inline small-buffer byte types (`<= 15` bytes inline), shrinking `Object` to 64 bytes and `Entry` to 112 bytes on 64-bit targets.
-- `ResolveFn` / `resolve_fn` closure adapter and `Resolve` implementations for `&BTreeMap<ObjectId, Object>`, `&HashMap<ObjectId, Object, S>` (`std`), `Box<R>`, `Arc<R>`, `&WithStreams<R, F>`, and `&(dyn Resolve + Send + Sync)`.
+- `ResolveFn` / `resolve_fn` closure adapter and `Resolve` implementations for `&BTreeMap<ObjectId, Object>`, `&HashMap<ObjectId, Object, S>`, `Box<R>`, `Arc<R>`, `&WithStreams<R, F>`, and `&(dyn Resolve + Send + Sync)`.
 - `Streams::decoded_standard`, `DecodedStream`, `FilterTail`, `FilterStep`, and shared `/Filter` + `/DecodeParms` pipeline parsing (`streams::parse_filter_chain`, `parse_filter_chain_with`, `ParsedFilterChain`, `StandardFilter`, `FilterPredictor`, `PredictorLayout`, `Unfiltered`, `expand_filter_name`, `FILTERS`): decode indirect streams through leading standard filters while stopping at trailing non-standard or image codecs (`DCTDecode`, `CCITTFaxDecode`, `JBIG2Decode`, `JPXDecode`), defaulting to `Streams::decoded` for existing implementations.
 - `text::pdfium` submodule (`decode`, `Text`, `Encoding`, `Quirk`) for PDFium text-string decoding (as of chromium/8152), `text::decode_str(bytes, rules)`, `Str` decode helpers (`decode`, `decode_pdfium`, `decode_str`, `is_encrypted`), `Text::languages` for ISO 32000-2 §7.9.2.2.2 `0x1B` language tags, and `const fn pdf_doc_byte(char) -> Option<u8>`.
 - `OwnedFault` (`Fault::into_owned`), `FaultSink` adapter from `fault::Sink<OwnedFault>` to `parse::Sink`, and `parse::Sink` implementations for `Vec<(Span, Fault<'a>)>` and `Vec<(Span, OwnedFault)>`.
 - Parser faults `Fault::ZeroObjectNumber`, `Fault::SignedObjectId`, `Fault::StreamSpace`, `Fault::BeforeEndstream`, and `Fault::NoEndobj`; serializer errors `serialize::Error::RealOutOfRange`, `InlineStream`, `NulName`, and `ZeroObjectId`.
 - `Limits::new`, `Limits::with_nesting`, and `Limits::with_values`; `Object::eq_value`, `Object::name`, `Object::with_span`, and `Object::clear_span`; `Span::try_new`, `Span::slice_in`, and `Span::stream_slice_in`; `ExactSizeIterator` on `Dict` iterators (`Iter`, `IterMut`, `LastEntries`, `Duplicates`).
+- Optional `filters` Cargo feature (`pdf-filters` without Flate backends, re-exported as `pdf_objects::pdf_filters`): canonical bidirectional `From` conversions between `StandardFilter`/`FilterPredictor`/`PredictorLayout` and `pdf-filters`'s `Filter`/`Predictor`/`Layout`, `streams::filter_reading(Rules) -> pdf_filters::Reading`, and `ParsedFilterChain::to_filters`.
+- `StreamStatus` (`Intact`, `Partial`) on `DecodedStream` (`DecodedStream::partial`, `with_status`, `is_intact`, `is_partial`) so `Streams` implementations can report partial/damaged recovery honestly.
+- `Triage` (`Damaged`, `Limit`, `Propagate`) and `Unreadable::triage(self)` for canonical `Why` classification, with `Why::Filter` now documented as valid from `Resolve::try_resolve` for compressed object-stream containers.
+- `access` module: dual-mode ISO 32000-2 and PDFium (`as of chromium/8152`) object accessors (`follow`, `follow_non_null`, `follow_id`, `direct`, `integer_for`, `i64_for`, `number_for`, `f32_for`, `bool_for`, `dict_of`, `dict_for`, `array_of`, `array_for`, `name_for`, `byte_string_for`, `stream_of`, `own_dict`, `pdfium_i32`, `pdfium_f32`, `pdfium_integer_of`, `pdfium_float_of`, `pdfium_real_text`, `Access`, `Reached`, and `access::Fault`).
+- `limits` module: domain-neutral `Bounds` (`nesting`, `hops`, `stream_bytes`, `memory_budget`, `items`, `work`, `narrower`, `parser_limits`, `budget`) and live cumulative `Budget` / `BudgetExhausted` accounting.
+- `fault::DecodedSpan`, `Place::decoded()` (`Place::in_decoded`, `with_at`, `with_decoded`, `From<DecodedSpan>`), `fault::map_sink` (`MapSink`), and bounded control-escaped `Display` quoting (`fault::quote`, `quote_max`, `Quoted`, `QUOTE_MAX_BYTES`).
+- `Object::decrypt` (`Decrypt`) and `Object::mark_strings_plain` for narrow, span-preserving in-place decryption of `Str::Encrypted` leaves without permitting structural edits.
+- `Structure` (`Object::structure`, `Dict::structure`, `Value::structure`, etc.): zero-allocation structure-only `Debug` adapter printing kinds, lengths, numbers, object IDs, and spans without text bytes.
 
 ### Changed
 
+- **Breaking:** Removed `Object::as_written_mut` in favor of `Object::decrypt` (`Decrypt`) and `Object::mark_strings_plain`, ensuring every structural mutation unconditionally clears spans.
+- **Breaking:** Encapsulated `Place::at` behind `Place::at()` / `Place::decoded()` (mutually exclusive compact storage keeping `Place <= 48` bytes on 64-bit targets).
+- `FilterStep` now derives `Debug` (matching the bounded `Debug` policy); callers needing zero-text logging use `Structure`.
 - **Breaking:** Removed blanket `impl<F: Fn(ObjectId) -> Option<&Object>> Resolve for F` in favor of `ResolveFn` / `resolve_fn` to avoid trait coherence conflicts on smart pointers and wrapper types.
 - **Breaking:** Encapsulated `Span` fields (`start()`, `end()`, `stream()`, `len()`, `is_empty()`, `range()`), `Object::at` (`at()`, `with_span()`, `clear_span()`), and `Entry` fields (`key()`, `key_at()`, `value()`, `value_mut()`, `set_key()`).
 - **Breaking:** Replaced `Value::Name(Vec<u8>)` with `Value::Name(Name)` and `Str::Bytes` / `Str::Encrypted` payloads with `SmallBytes`; removed `Str::Text(String)` and `From<&str>` / `From<String>` -> `Value::Name` conversions on `Object` (use `Object::name` or `Object::text`).

@@ -4,25 +4,22 @@
 //! Every [`Object`] pairs a [`Value`] with an optional [`Span`] recording its byte range in the
 //! source file or decoded object stream (`size_of::<Object>() == 64` on 64-bit targets).
 //! Mutating an object via [`Object::value_mut`] or `as_*_mut` clears the span on the edited node
-//! and its containers while preserving untouched siblings' spans.
+//! and its containers while preserving untouched siblings' spans. Use [`Object::decrypt`] for
+//! narrow in-place string decryption that preserves spans without permitting structural edits.
 //!
 //! Recursive operations—`Drop`, `Clone`, `PartialEq`, [`Object::eq_value`],
 //! [`Object::references`], [`Object::renumber`], and [`Object::unplace`]—use explicit heap stacks
 //! so arbitrarily deep structures never overflow the call stack.
 
-use alloc::borrow::Cow;
-use alloc::boxed::Box;
-use alloc::string::String;
+use std::borrow::{Borrow, Cow};
+use std::cmp::Ordering;
+use std::fmt::{self, Write as _};
+use std::hash::{Hash, Hasher};
+use std::iter::{Enumerate, FusedIterator};
+use std::ops::{Deref, Range};
+use std::slice;
 #[cfg(target_has_atomic = "ptr")]
-use alloc::sync::Arc;
-use alloc::vec::Vec;
-use core::borrow::Borrow;
-use core::cmp::Ordering;
-use core::fmt::{self, Write as _};
-use core::hash::{Hash, Hasher};
-use core::iter::{Enumerate, FusedIterator};
-use core::ops::{Deref, Range};
-use core::slice;
+use std::sync::Arc;
 
 use crate::text;
 
@@ -346,6 +343,8 @@ impl Borrow<[u8]> for SmallBytes {
 }
 
 impl fmt::Debug for SmallBytes {
+    /// Bounded output: prints up to the first 64 bytes escaped as `b"..."` followed by
+    /// `...(N bytes)`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write_capped_bytes(f, self.as_slice())
     }
@@ -605,6 +604,8 @@ impl Borrow<[u8]> for Name {
 }
 
 impl fmt::Debug for Name {
+    /// Bounded output: prints up to the first 64 bytes escaped as `/...` followed by
+    /// `...(N bytes)`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("/")?;
         let bytes = self.as_bytes();
@@ -830,6 +831,8 @@ pub enum Str {
 }
 
 impl fmt::Debug for Str {
+    /// Bounded and ciphertext-redacting: prints decrypted bytes up to 64 bytes via [`SmallBytes`]
+    /// and un-decrypted [`Str::Encrypted`] ciphertext as a byte length only.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Str::Bytes(bytes) => f.debug_tuple("Bytes").field(bytes).finish(),
@@ -986,6 +989,7 @@ pub enum Data {
 }
 
 impl fmt::Debug for Data {
+    /// Bounded output: prints raw in-memory stream bytes as a length rather than raw contents.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Data::At(span) => f.debug_tuple("At").field(span).finish(),
@@ -1116,14 +1120,36 @@ impl Object {
         &mut self.value
     }
 
-    /// Mutably borrows the inner [`Value`] **without** clearing `self.at()`.
-    ///
-    /// Intended only for representations of the same source bytes (such as decrypting a parsed
-    /// [`Str::Encrypted`] into [`Str::Bytes`]); copy-on-write writers treat intact spans as
-    /// unchanged source bytes.
+    /// Returns a narrow [`Decrypt`] handle that permits replacing [`Str::Encrypted`] leaves with
+    /// decrypted [`Str::Bytes`] in place while preserving source [`Span`]s and forbidding any
+    /// structural mutation (keys, array lengths, value variants, or spans).
+    #[must_use]
     #[inline]
-    pub fn as_written_mut(&mut self) -> &mut Value {
-        &mut self.value
+    pub fn decrypt(&mut self) -> Decrypt<'_> {
+        Decrypt(self)
+    }
+
+    /// Marks every [`Str::Encrypted`] leaf reachable inside `self` as unencrypted [`Str::Bytes`]
+    /// in place without clearing any [`Span`], using an explicit heap stack (constant call-stack
+    /// usage on arbitrarily deep trees).
+    ///
+    /// Intended for PDF subtrees that are not encrypted under ISO 32000-2 §7.6.2 (such as a
+    /// signature dictionary's `/Contents` string).
+    pub fn mark_strings_plain(&mut self) {
+        let mut stack = vec![self.decrypt()];
+        while let Some(mut node) = stack.pop() {
+            if !node.mark_string_plain() {
+                node.push_children(&mut stack);
+            }
+        }
+    }
+
+    /// Returns a structure-only `Debug` adapter ([`Structure`]) that formats kinds, byte lengths,
+    /// numbers, object IDs, and spans without printing any name, string, or stream text.
+    #[must_use]
+    #[inline]
+    pub const fn structure(&self) -> Structure<'_, Object> {
+        Structure(self)
     }
 
     /// Returns the boolean value if [`Value::Bool`].
@@ -1285,7 +1311,7 @@ impl Object {
         if let Some(eq) = eq_scalar_values(&self.value, &other.value) {
             return eq;
         }
-        let mut stack = alloc::vec![(&self.value, &other.value)];
+        let mut stack = vec![(&self.value, &other.value)];
         while let Some((va, vb)) = stack.pop() {
             if let Some(eq) = eq_scalar_values(va, vb) {
                 if !eq {
@@ -1329,7 +1355,7 @@ impl Object {
     pub fn references(&self) -> References<'_> {
         let stack = match &self.value {
             Value::Ref(_) | Value::Array(_) | Value::Dict(_) | Value::Stream(_) => {
-                alloc::vec![self]
+                vec![self]
             }
             _ => Vec::new(),
         };
@@ -1361,7 +1387,7 @@ impl Object {
         let mut holders: Vec<&mut Option<Span>> = Vec::new();
         let mut dropped = 0;
         let mut changed = false;
-        let mut stack = alloc::vec![(self, 0)];
+        let mut stack = vec![(self, 0)];
         while let Some((Object { value, at }, depth)) = stack.pop() {
             holders.truncate(depth);
             dropped = dropped.min(depth);
@@ -1413,7 +1439,7 @@ impl Object {
             _ => return,
         }
 
-        let mut stack = alloc::vec![self];
+        let mut stack = vec![self];
         while let Some(Object { value, at }) = stack.pop() {
             *at = None;
             let entries = match value {
@@ -2322,7 +2348,7 @@ impl Shadowed {
             return Shadowed::None;
         }
 
-        let mut bits = alloc::vec![0u64; entries.len().div_ceil(64)].into_boxed_slice();
+        let mut bits = vec![0u64; entries.len().div_ceil(64)].into_boxed_slice();
         let mut count = 0usize;
         for w in order.windows(2) {
             if entries[w[0]].key.as_bytes() == entries[w[1]].key.as_bytes() {
@@ -2859,12 +2885,357 @@ macro_rules! dict {
     }};
 }
 
+/// Narrow span-preserving handle for decrypting [`Str::Encrypted`] leaves inside an [`Object`]
+/// in place ([`Object::decrypt`]).
+///
+/// Unlike [`Object::value_mut`], [`Decrypt`] preserves every [`Span`] along the traversed path by
+/// forbidding all structural edits: callers can inspect the structure immutably
+/// ([`Decrypt::object`]), walk into child array elements ([`Decrypt::into_array`]) or dictionary /
+/// stream-dictionary entries ([`Decrypt::into_dict_entries`]), and transition [`Str::Encrypted`]
+/// leaves to [`Str::Bytes`] ([`Decrypt::decrypt_string`], [`Decrypt::mark_string_plain`]).
+pub struct Decrypt<'a>(&'a mut Object);
+
+impl fmt::Debug for Decrypt<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("Decrypt").field(&self.0).finish()
+    }
+}
+
+impl<'a> Decrypt<'a> {
+    /// Immutably borrows the underlying [`Object`] (including its [`Object::at`] span and
+    /// dictionary/array structure).
+    #[must_use]
+    #[inline]
+    pub fn object(&self) -> &Object {
+        self.0
+    }
+
+    /// Replaces a `Value::String(Str::Encrypted(..), _)` leaf with [`Str::Bytes`] containing
+    /// `plain` without clearing any [`Span`].
+    ///
+    /// Returns `true` if `self` was an encrypted string and was updated; returns `false` and
+    /// leaves `self` unchanged for all other values (including already-decrypted strings).
+    #[inline]
+    pub fn decrypt_string(&mut self, plain: impl Into<SmallBytes>) -> bool {
+        if let Value::String(s @ Str::Encrypted(_), _) = &mut self.0.value {
+            *s = Str::Bytes(plain.into());
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Transitions a `Value::String(Str::Encrypted(bytes), _)` leaf to [`Str::Bytes`]
+    /// without copying or clearing any [`Span`].
+    ///
+    /// Returns `true` if `self` was an encrypted string and was marked plain; returns `false` for
+    /// all other values.
+    #[inline]
+    pub fn mark_string_plain(&mut self) -> bool {
+        if let Value::String(s, _) = &mut self.0.value
+            && let Str::Encrypted(bytes) = s
+        {
+            *s = Str::Bytes(core::mem::take(bytes));
+            true
+        } else {
+            false
+        }
+    }
+
+    /// If `self` is a [`Value::Array`], yields a [`Decrypt`] handle for each element in order
+    /// without permitting element insertion, removal, or replacement.
+    pub fn into_array(
+        self,
+    ) -> Option<impl DoubleEndedIterator<Item = Decrypt<'a>> + ExactSizeIterator> {
+        match &mut self.0.value {
+            Value::Array(items) => Some(items.iter_mut().map(Decrypt)),
+            _ => None,
+        }
+    }
+
+    /// If `self` is a [`Value::Dict`] or [`Value::Stream`], yields `(&Name, Decrypt)` pairs for
+    /// every dictionary entry in order without permitting key edits, insertion, or removal.
+    pub fn into_dict_entries(
+        self,
+    ) -> Option<impl DoubleEndedIterator<Item = (&'a Name, Decrypt<'a>)> + ExactSizeIterator> {
+        let dict = match &mut self.0.value {
+            Value::Dict(dict) => dict,
+            Value::Stream(stream) => &mut stream.dict,
+            _ => return None,
+        };
+        Some(
+            dict.entries
+                .iter_mut()
+                .map(|entry| (&entry.key, Decrypt(&mut entry.value))),
+        )
+    }
+
+    /// Internal helper pushing direct children of `self` onto `stack` for iterative traversal.
+    fn push_children(self, stack: &mut Vec<Decrypt<'a>>) {
+        match &mut self.0.value {
+            Value::Array(items) => {
+                stack.extend(items.iter_mut().map(Decrypt));
+            }
+            Value::Dict(dict) => {
+                stack.extend(dict.entries.iter_mut().map(|e| Decrypt(&mut e.value)));
+            }
+            Value::Stream(stream) => {
+                stack.extend(
+                    stream
+                        .dict
+                        .entries
+                        .iter_mut()
+                        .map(|e| Decrypt(&mut e.value)),
+                );
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Maximum container recursion depth formatted by [`Structure`].
+const MAX_STRUCTURE_DEPTH: usize = 16;
+
+/// Structure-only `Debug` adapter for PDF objects: prints kinds, byte lengths, numbers, object
+/// IDs, and source spans, omitting all name, string, and stream byte text.
+///
+/// Offered as an explicit opt-in tool for applications that log PDF object structure without
+/// logging any document text. Nothing inside the library uses [`Structure`] to hide values from
+/// ordinary `Debug` output.
+#[derive(Clone, Copy)]
+pub struct Structure<'a, T: ?Sized>(&'a T);
+
+impl<'a, T: ?Sized> Structure<'a, T> {
+    /// Wraps `value` in a structure-only `Debug` adapter.
+    #[must_use]
+    #[inline]
+    pub const fn new(value: &'a T) -> Structure<'a, T> {
+        Structure(value)
+    }
+}
+
+impl Value {
+    /// Returns a structure-only `Debug` adapter ([`Structure`]).
+    #[must_use]
+    #[inline]
+    pub const fn structure(&self) -> Structure<'_, Value> {
+        Structure(self)
+    }
+}
+
+impl Dict {
+    /// Returns a structure-only `Debug` adapter ([`Structure`]).
+    #[must_use]
+    #[inline]
+    pub const fn structure(&self) -> Structure<'_, Dict> {
+        Structure(self)
+    }
+}
+
+impl Entry {
+    /// Returns a structure-only `Debug` adapter ([`Structure`]).
+    #[must_use]
+    #[inline]
+    pub const fn structure(&self) -> Structure<'_, Entry> {
+        Structure(self)
+    }
+}
+
+impl Stream {
+    /// Returns a structure-only `Debug` adapter ([`Structure`]).
+    #[must_use]
+    #[inline]
+    pub const fn structure(&self) -> Structure<'_, Stream> {
+        Structure(self)
+    }
+}
+
+impl Name {
+    /// Returns a structure-only `Debug` adapter ([`Structure`]).
+    #[must_use]
+    #[inline]
+    pub const fn structure(&self) -> Structure<'_, Name> {
+        Structure(self)
+    }
+}
+
+impl Str {
+    /// Returns a structure-only `Debug` adapter ([`Structure`]).
+    #[must_use]
+    #[inline]
+    pub const fn structure(&self) -> Structure<'_, Str> {
+        Structure(self)
+    }
+}
+
+impl Data {
+    /// Returns a structure-only `Debug` adapter ([`Structure`]).
+    #[must_use]
+    #[inline]
+    pub const fn structure(&self) -> Structure<'_, Data> {
+        Structure(self)
+    }
+}
+
+struct ByteCount(usize);
+
+impl fmt::Debug for ByteCount {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} bytes", self.0)
+    }
+}
+
+struct StructureAt<'a, T: ?Sized>(&'a T, usize);
+
+impl fmt::Debug for Structure<'_, Name> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Name({} bytes)", self.0.len())
+    }
+}
+
+impl fmt::Debug for Structure<'_, Str> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            Str::Bytes(bytes) => write!(f, "Bytes({} bytes)", bytes.len()),
+            Str::Encrypted(bytes) => write!(f, "Encrypted({} bytes)", bytes.len()),
+        }
+    }
+}
+
+impl fmt::Debug for Structure<'_, Data> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(self.0, f)
+    }
+}
+
+impl fmt::Debug for Structure<'_, Object> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&StructureAt(self.0, 0), f)
+    }
+}
+
+impl fmt::Debug for Structure<'_, Value> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&StructureAt(self.0, 0), f)
+    }
+}
+
+impl fmt::Debug for Structure<'_, Dict> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&StructureAt(self.0, 0), f)
+    }
+}
+
+impl fmt::Debug for Structure<'_, Entry> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&StructureAt(self.0, 0), f)
+    }
+}
+
+impl fmt::Debug for Structure<'_, Stream> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&StructureAt(self.0, 0), f)
+    }
+}
+
+impl fmt::Debug for StructureAt<'_, Object> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Object")
+            .field("value", &StructureAt(self.0.value(), self.1))
+            .field("at", &self.0.at())
+            .finish()
+    }
+}
+
+impl fmt::Debug for StructureAt<'_, Entry> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Entry")
+            .field("key", &self.0.key_name().structure())
+            .field("key_at", &self.0.key_at())
+            .field("value", &StructureAt(self.0.value(), self.1))
+            .finish()
+    }
+}
+
+struct StructureEntries<'a>(&'a [Entry], usize);
+
+impl fmt::Debug for StructureEntries<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_list()
+            .entries(self.0.iter().map(|entry| StructureAt(entry, self.1)))
+            .finish()
+    }
+}
+
+struct StructureItems<'a>(&'a [Object], usize);
+
+impl fmt::Debug for StructureItems<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_list()
+            .entries(self.0.iter().map(|item| StructureAt(item, self.1)))
+            .finish()
+    }
+}
+
+impl fmt::Debug for StructureAt<'_, Dict> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.1 >= MAX_STRUCTURE_DEPTH {
+            return write!(f, "Dict({} entries, ...)", self.0.entries().len());
+        }
+        f.debug_struct("Dict")
+            .field("entries", &StructureEntries(self.0.entries(), self.1 + 1))
+            .finish()
+    }
+}
+
+impl fmt::Debug for StructureAt<'_, Stream> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Stream")
+            .field("dict", &StructureAt(&self.0.dict, self.1 + 1))
+            .field("data", &self.0.data)
+            .finish()
+    }
+}
+
+impl fmt::Debug for StructureAt<'_, Value> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            Value::Null | Value::Bool(_) | Value::Integer(_) | Value::Real(_) | Value::Ref(_) => {
+                fmt::Debug::fmt(self.0, f)
+            }
+            Value::Name(name) => f.debug_tuple("Name").field(&ByteCount(name.len())).finish(),
+            Value::String(Str::Bytes(bytes), form) => f
+                .debug_tuple("String")
+                .field(&ByteCount(bytes.len()))
+                .field(form)
+                .finish(),
+            Value::String(Str::Encrypted(bytes), form) => f
+                .debug_tuple("EncryptedString")
+                .field(&ByteCount(bytes.len()))
+                .field(form)
+                .finish(),
+            Value::Array(items) if self.1 >= MAX_STRUCTURE_DEPTH => {
+                write!(f, "Array({} items, ...)", items.len())
+            }
+            Value::Array(items) => f
+                .debug_tuple("Array")
+                .field(&StructureItems(items, self.1 + 1))
+                .finish(),
+            Value::Dict(dict) => f
+                .debug_tuple("Dict")
+                .field(&StructureAt(dict, self.1))
+                .finish(),
+            Value::Stream(stream) => f
+                .debug_tuple("Stream")
+                .field(&StructureAt(&**stream, self.1))
+                .finish(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use alloc::collections::BTreeSet;
-    use alloc::format;
-    use alloc::string::ToString;
-    use alloc::vec;
+    use std::collections::BTreeSet;
 
     use super::*;
 
@@ -3313,5 +3684,126 @@ mod tests {
         shared::<Stream>();
         shared::<Data>();
         shared::<Span>();
+        shared::<Structure<'_, Object>>();
+    }
+
+    #[test]
+    fn decrypt_updates_encrypted_strings_preserving_all_spans() {
+        let root_span = Span::new(None, 0, 80);
+        let arr_span = Span::new(None, 10, 40);
+        let str_span = Span::new(None, 12, 20);
+        let plain_span = Span::new(None, 22, 30);
+        let key_span = Span::new(None, 2, 8);
+
+        let mut inner = Dict::new();
+        inner.push_entry(
+            Entry::new(
+                "Secret",
+                Object::new(Value::String(Str::encrypted(*b"cipher"), Some(Form::Hex)))
+                    .with_span(str_span),
+            )
+            .with_key_span(key_span),
+        );
+        inner.push_entry(
+            Entry::new(
+                "Already",
+                Object::new(Value::String(Str::bytes(*b"plain"), Some(Form::Literal)))
+                    .with_span(plain_span),
+            )
+            .with_key_span(key_span),
+        );
+        let arr = Object::from(vec![Object::from(inner).with_span(arr_span)]).with_span(root_span);
+        let mut obj = arr;
+
+        // Walk through `Decrypt` and decrypt only encrypted strings.
+        let mut dec = obj.decrypt();
+        assert_eq!(dec.object().at(), Some(root_span));
+        assert!(!dec.decrypt_string(*b"noop"));
+        for elem in dec.into_array().unwrap() {
+            for (key, mut val) in elem.into_dict_entries().unwrap() {
+                if key == "Secret" {
+                    assert!(val.decrypt_string(*b"opened"));
+                    // Already decrypted now; second call returns false.
+                    assert!(!val.decrypt_string(*b"twice"));
+                } else {
+                    assert!(!val.decrypt_string(*b"nope"));
+                }
+            }
+        }
+
+        // Every span along the tree stayed intact.
+        assert_eq!(obj.at(), Some(root_span));
+        let dict_obj = &obj.as_array().unwrap()[0];
+        assert_eq!(dict_obj.at(), Some(arr_span));
+        let dict = dict_obj.as_dict().unwrap();
+        assert_eq!(dict.get("Secret").unwrap().as_bytes(), Some(&b"opened"[..]));
+        assert_eq!(dict.get("Secret").unwrap().at(), Some(str_span));
+        assert_eq!(dict.get("Already").unwrap().as_bytes(), Some(&b"plain"[..]));
+        assert_eq!(dict.get("Already").unwrap().at(), Some(plain_span));
+
+        // `mark_strings_plain` marks nested encrypted strings plain iteratively keeping spans.
+        let mut sig = Object::from(crate::dict! {
+            "Contents" => Object::new(Value::String(Str::encrypted(*b"raw-sig"), Some(Form::Hex)))
+                .with_span(str_span),
+        })
+        .with_span(root_span);
+        sig.mark_strings_plain();
+        assert_eq!(sig.at(), Some(root_span));
+        let contents = sig.as_dict().unwrap().get("Contents").unwrap();
+        assert_eq!(contents.at(), Some(str_span));
+        assert_eq!(contents.as_bytes(), Some(&b"raw-sig"[..]));
+    }
+
+    #[test]
+    fn structure_view_omits_all_text_and_debug_stays_bounded() {
+        let mut long_name = vec![b'N'; 2000];
+        long_name[0..11].copy_from_slice(b"NAME_MARKER");
+        let mut long_str = vec![b'S'; 2000];
+        long_str[0..10].copy_from_slice(b"STR_MARKER");
+        let mut stream_data = vec![b'D'; 8192];
+        stream_data[0..13].copy_from_slice(b"STREAM_MARKER");
+
+        let obj = Object::from(Stream::new(
+            crate::dict! {
+                Name::from(long_name.clone()) => Object::bytes(long_str.clone()),
+                "Secret" => Object::new(Value::String(Str::encrypted(*b"ENC_MARKER"), None)),
+                "Num" => 42,
+                "Ref" => Object::reference(7),
+            },
+            stream_data,
+        ))
+        .with_span(Span::new(None, 5, 100));
+
+        // Ordinary Debug: bounded string/name previews (<= 64 bytes), never prints stream or encrypted bytes.
+        let dbg = format!("{obj:?}");
+        assert!(dbg.len() < 1024, "ordinary Debug too large: {}", dbg.len());
+        assert!(!dbg.contains("STREAM_MARKER"), "{dbg}");
+        assert!(!dbg.contains("ENC_MARKER"), "{dbg}");
+        assert!(dbg.contains("...(2000 bytes)"), "{dbg}");
+        assert!(dbg.contains("Bytes(8192 bytes)"), "{dbg}");
+        assert!(dbg.contains("Encrypted(10 bytes)"), "{dbg}");
+
+        // Structure-only view: omits ALL name, string, encrypted, and stream text while preserving
+        // kinds, lengths, numbers, object IDs, and spans.
+        let sdbg = format!("{:?}", obj.structure());
+        assert!(!sdbg.contains("NAME_MARKER"), "{sdbg}");
+        assert!(!sdbg.contains("STR_MARKER"), "{sdbg}");
+        assert!(!sdbg.contains("STREAM_MARKER"), "{sdbg}");
+        assert!(!sdbg.contains("ENC_MARKER"), "{sdbg}");
+        assert!(!sdbg.contains("Secret"), "{sdbg}");
+        assert!(sdbg.contains("Name(2000 bytes)"), "{sdbg}");
+        assert!(sdbg.contains("2000 bytes"), "{sdbg}");
+        assert!(sdbg.contains("8192 bytes"), "{sdbg}");
+        assert!(sdbg.contains("Integer(42)"), "{sdbg}");
+        assert!(
+            sdbg.contains("ObjectId { number: 7, generation: 0 }"),
+            "{sdbg}"
+        );
+        assert!(sdbg.contains("start: 5, end: 100"), "{sdbg}");
+
+        // Depth cap prevents blowing the stack on deeply nested objects.
+        let deep = nested(100);
+        let deep_sdbg = format!("{:?}", deep.structure());
+        assert!(deep_sdbg.contains("...)"), "{deep_sdbg}");
     }
 }

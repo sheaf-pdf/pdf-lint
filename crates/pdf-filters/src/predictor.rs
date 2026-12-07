@@ -253,7 +253,7 @@ fn undo_tiff(row: &mut [u8], layout: Layout) {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(feature = "miniz_oxide", feature = "zlib-rs")))]
 mod tests {
     use super::png;
     use crate::fuzz::{backends, zlib};

@@ -30,9 +30,6 @@
 //! assert_eq!(text::pdfium::decode(b"\xFF\xFEA\x00").text, "A");
 //! ```
 
-use alloc::string::String;
-use alloc::vec::Vec;
-
 use pdf_tokenizer::Rules;
 
 /// Result of decoding a PDF text string under ISO 32000-2 §7.9.2.2 rules ([`decode`]).
@@ -426,9 +423,6 @@ pub const fn pdf_doc_char(b: u8) -> Option<char> {
 /// - `PDFDocEncoding` maps `0x00..=0x17` to `U+0000..=U+0017` and maps the 3 unassigned slots
 ///   (`0x7F`, `0x9F`, `0xAD`) to `U+0000`.
 pub mod pdfium {
-    use alloc::string::String;
-    use alloc::vec::Vec;
-
     /// Result of decoding a PDF text string under PDFium (`chromium/8152`) rules.
     #[derive(Debug, Clone, PartialEq, Eq)]
     #[non_exhaustive]
@@ -661,9 +655,6 @@ pub mod pdfium {
 
 #[cfg(test)]
 mod tests {
-    use alloc::format;
-    use alloc::string::ToString;
-
     use super::*;
 
     fn be(units: &[u16]) -> Vec<u8> {

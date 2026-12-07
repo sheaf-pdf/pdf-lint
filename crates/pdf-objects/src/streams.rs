@@ -1,22 +1,20 @@
 //! Bounded access to decrypted, filter-decoded PDF stream data ([`Streams`], [`WithStreams`]).
 //!
-//! [`Resolve`] looks up indirect objects—including stream dictionaries and raw [`Data`]
-//! locations—without running stream filters or ciphers. Domain crates that read decoded stream
+//! [`Resolve`] looks up indirect objects—including stream dictionaries and raw
+//! [`Data`](crate::object::Data) locations—without running stream filters or ciphers. Domain crates
+//! that read decoded stream
 //! payloads (such as content streams, `/ToUnicode` CMaps, or ICC profiles) accept [`Streams`] so
 //! any file reader, cache, or custom closure ([`WithStreams`]) can supply decoded bytes under a
 //! caller-enforced byte limit.
 
-use alloc::borrow::Cow;
-use alloc::boxed::Box;
-use alloc::format;
-use alloc::string::String;
+use std::borrow::Cow;
+use std::fmt;
 #[cfg(target_has_atomic = "ptr")]
-use alloc::sync::Arc;
-use alloc::vec;
-use alloc::vec::Vec;
-use core::fmt;
+use std::sync::Arc;
 
-use crate::object::{Data, Dict, Entry, Name, Object, ObjectId, Str, Value};
+#[cfg(feature = "filters")]
+use crate::Rules;
+use crate::object::{Dict, Name, Object, ObjectId, Value};
 use crate::{Resolve, Unreadable, Why};
 
 /// Maximum number of filters permitted in a single stream `/Filter` pipeline (matching `qpdf`).
@@ -177,6 +175,127 @@ pub struct ParsedFilterChain {
     pub standard: Vec<StandardFilter>,
     /// First non-standard filter and any filters listed after it.
     pub tail: Option<FilterTail>,
+}
+
+#[cfg(feature = "filters")]
+impl ParsedFilterChain {
+    /// Converts [`Self::standard`] into [`pdf_filters::Filter`] steps using the canonical
+    /// `pdf-objects` ↔ `pdf-filters` mapping.
+    #[must_use]
+    pub fn to_filters(&self) -> Vec<pdf_filters::Filter> {
+        self.standard
+            .iter()
+            .copied()
+            .map(pdf_filters::Filter::from)
+            .collect()
+    }
+}
+
+#[cfg(feature = "filters")]
+impl From<PredictorLayout> for pdf_filters::Layout {
+    #[inline]
+    fn from(layout: PredictorLayout) -> pdf_filters::Layout {
+        pdf_filters::Layout {
+            colors: layout.colors,
+            bits_per_component: layout.bits_per_component,
+            columns: layout.columns,
+        }
+    }
+}
+
+#[cfg(feature = "filters")]
+impl From<pdf_filters::Layout> for PredictorLayout {
+    #[inline]
+    fn from(layout: pdf_filters::Layout) -> PredictorLayout {
+        PredictorLayout {
+            colors: layout.colors,
+            bits_per_component: layout.bits_per_component,
+            columns: layout.columns,
+        }
+    }
+}
+
+#[cfg(feature = "filters")]
+impl From<FilterPredictor> for pdf_filters::Predictor {
+    #[inline]
+    fn from(pred: FilterPredictor) -> pdf_filters::Predictor {
+        match pred {
+            FilterPredictor::None => pdf_filters::Predictor::None,
+            FilterPredictor::Tiff(layout) => pdf_filters::Predictor::Tiff(layout.into()),
+            FilterPredictor::Png(layout) => pdf_filters::Predictor::Png(layout.into()),
+        }
+    }
+}
+
+#[cfg(feature = "filters")]
+impl From<pdf_filters::Predictor> for FilterPredictor {
+    #[inline]
+    fn from(pred: pdf_filters::Predictor) -> FilterPredictor {
+        match pred {
+            pdf_filters::Predictor::None => FilterPredictor::None,
+            pdf_filters::Predictor::Tiff(layout) => FilterPredictor::Tiff(layout.into()),
+            pdf_filters::Predictor::Png(layout) => FilterPredictor::Png(layout.into()),
+        }
+    }
+}
+
+#[cfg(feature = "filters")]
+impl From<StandardFilter> for pdf_filters::Filter {
+    #[inline]
+    fn from(filter: StandardFilter) -> pdf_filters::Filter {
+        match filter {
+            StandardFilter::Flate { predictor } => pdf_filters::Filter::Flate {
+                predictor: predictor.into(),
+            },
+            StandardFilter::Lzw {
+                early_change,
+                predictor,
+            } => pdf_filters::Filter::Lzw {
+                early_change,
+                predictor: predictor.into(),
+            },
+            StandardFilter::AsciiHex => pdf_filters::Filter::AsciiHex,
+            StandardFilter::Ascii85 => pdf_filters::Filter::Ascii85,
+            StandardFilter::RunLength => pdf_filters::Filter::RunLength,
+        }
+    }
+}
+
+#[cfg(feature = "filters")]
+impl From<pdf_filters::Filter> for StandardFilter {
+    #[inline]
+    fn from(filter: pdf_filters::Filter) -> StandardFilter {
+        match filter {
+            pdf_filters::Filter::Flate { predictor } => StandardFilter::Flate {
+                predictor: predictor.into(),
+            },
+            pdf_filters::Filter::Lzw {
+                early_change,
+                predictor,
+            } => StandardFilter::Lzw {
+                early_change,
+                predictor: predictor.into(),
+            },
+            pdf_filters::Filter::AsciiHex => StandardFilter::AsciiHex,
+            pdf_filters::Filter::Ascii85 => StandardFilter::Ascii85,
+            pdf_filters::Filter::RunLength => StandardFilter::RunLength,
+        }
+    }
+}
+
+/// Maps a [`Rules`] reading policy to the corresponding [`pdf_filters::Reading`].
+///
+/// - [`Rules::Iso`] → [`pdf_filters::Reading::Qpdf`]
+/// - [`Rules::Pdfium`] → [`pdf_filters::Reading::Pdfium`]
+#[cfg(feature = "filters")]
+#[must_use]
+#[inline]
+pub const fn filter_reading(rules: Rules) -> pdf_filters::Reading {
+    match rules {
+        Rules::Iso => pdf_filters::Reading::Qpdf,
+        Rules::Pdfium => pdf_filters::Reading::Pdfium,
+        _ => pdf_filters::Reading::Pdfium,
+    }
 }
 
 /// Error returned by [`parse_filter_chain`] and [`parse_filter_chain_with`].
@@ -460,11 +579,29 @@ fn chain_crypt<'a, E>(
     Ok(())
 }
 
-/// Stream payload decoded through all leading standard filters, paired with any trailing
-/// non-standard filters left for a caller's codec ([`Streams::decoded_standard`]).
+/// Completeness status of a [`DecodedStream`]'s payload returned by [`Streams`].
 ///
-/// `Debug` prints `data` by byte length rather than raw contents so stream payloads never leak into
-/// logs or diagnostics.
+/// Allows strict linters and lenient viewers to share one [`Streams`] seam honestly without
+/// hiding filter damage behind plain `Ok`. `#[non_exhaustive]` leaves room for future raw or
+/// undecoded fallback modes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
+pub enum StreamStatus {
+    /// Every leading standard filter decoded cleanly with zero faults.
+    #[default]
+    Intact,
+    /// One or more leading standard filters encountered damage (e.g., bad checksum, truncation,
+    /// corrupt deflate/LZW data, or short predictor row), and [`DecodedStream::data`] holds the
+    /// partially recovered bytes.
+    Partial,
+}
+
+/// Stream payload decoded through all leading standard filters, paired with any trailing
+/// non-standard filters left for a caller's codec ([`Streams::decoded_standard`]) and an explicit
+/// [`StreamStatus`].
+///
+/// `Debug` prints `data` by byte length rather than raw contents so unbounded stream payloads
+/// never flood logs or diagnostics.
 #[derive(Clone, PartialEq)]
 #[non_exhaustive]
 pub struct DecodedStream<'a> {
@@ -474,30 +611,73 @@ pub struct DecodedStream<'a> {
     /// `JPXDecode`) and any filters listed after it, or `None` when the stream used only standard
     /// filters (or none).
     pub tail: Option<FilterTail>,
+    /// Whether the leading standard filters decoded cleanly ([`StreamStatus::Intact`]) or
+    /// recovered partial/damaged output ([`StreamStatus::Partial`]).
+    pub status: StreamStatus,
 }
 
 impl<'a> DecodedStream<'a> {
-    /// Creates a [`DecodedStream`] from `data` and optional remaining `tail`.
+    /// Creates an intact [`DecodedStream`] from `data` and optional remaining `tail`.
     #[must_use]
     pub const fn new(data: Cow<'a, [u8]>, tail: Option<FilterTail>) -> DecodedStream<'a> {
-        DecodedStream { data, tail }
+        DecodedStream {
+            data,
+            tail,
+            status: StreamStatus::Intact,
+        }
     }
 
-    /// Converts borrowed `data` into an owned `'static` [`DecodedStream`].
+    /// Creates a partially recovered [`DecodedStream`] (`status = StreamStatus::Partial`) from
+    /// `data` and optional remaining `tail`.
+    #[must_use]
+    pub const fn partial(data: Cow<'a, [u8]>, tail: Option<FilterTail>) -> DecodedStream<'a> {
+        DecodedStream {
+            data,
+            tail,
+            status: StreamStatus::Partial,
+        }
+    }
+
+    /// Returns this [`DecodedStream`] with [`Self::status`] set to `status`.
+    #[must_use]
+    pub const fn with_status(mut self, status: StreamStatus) -> DecodedStream<'a> {
+        self.status = status;
+        self
+    }
+
+    /// Returns `true` when [`Self::status`] is [`StreamStatus::Intact`].
+    #[must_use]
+    #[inline]
+    pub const fn is_intact(&self) -> bool {
+        matches!(self.status, StreamStatus::Intact)
+    }
+
+    /// Returns `true` when [`Self::status`] is [`StreamStatus::Partial`].
+    #[must_use]
+    #[inline]
+    pub const fn is_partial(&self) -> bool {
+        matches!(self.status, StreamStatus::Partial)
+    }
+
+    /// Converts borrowed `data` into an owned `'static` [`DecodedStream`], preserving `tail` and
+    /// `status`.
     #[must_use]
     pub fn into_owned(self) -> DecodedStream<'static> {
         DecodedStream {
             data: Cow::Owned(self.data.into_owned()),
             tail: self.tail,
+            status: self.status,
         }
     }
 }
 
 impl fmt::Debug for DecodedStream<'_> {
+    /// Bounded output: prints `data` by byte length (stream payloads are unbounded).
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DecodedStream")
             .field("data", &ByteLen(self.data.len()))
             .field("tail", &self.tail)
+            .field("status", &self.status)
             .finish()
     }
 }
@@ -526,9 +706,7 @@ impl FilterTail {
 }
 
 /// A single stream filter and its resolved `/DecodeParms` dictionary.
-///
-/// `Debug` redacts string and stream byte payloads inside `parms` to byte lengths.
-#[derive(Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct FilterStep {
     /// Filter name, with ISO 32000-2 §8.9.7 Table 92 inline abbreviations (`AHx`, `A85`, `LZW`,
@@ -553,108 +731,11 @@ impl FilterStep {
     }
 }
 
-impl fmt::Debug for FilterStep {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let parms = self.parms.as_ref().map(|d| RedactedDict(d, 0));
-        f.debug_struct("FilterStep")
-            .field("name", &self.name)
-            .field("parms", &parms)
-            .finish()
-    }
-}
-
 struct ByteLen(usize);
 
 impl fmt::Debug for ByteLen {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{} bytes", self.0)
-    }
-}
-
-const MAX_DEBUG_DEPTH: usize = 16;
-
-struct RedactedDict<'a>(&'a Dict, usize);
-
-impl fmt::Debug for RedactedDict<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.1 >= MAX_DEBUG_DEPTH {
-            return write!(f, "Dict({} entries, ...)", self.0.entries().len());
-        }
-        let mut map = f.debug_struct("Dict");
-        let entries: Vec<_> = self
-            .0
-            .entries()
-            .iter()
-            .map(|entry| RedactedEntry(entry, self.1 + 1))
-            .collect();
-        map.field("entries", &entries).finish()
-    }
-}
-
-struct RedactedEntry<'a>(&'a Entry, usize);
-
-impl fmt::Debug for RedactedEntry<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Entry")
-            .field("key", &self.0.key_name())
-            .field("key_at", &self.0.key_at())
-            .field("value", &RedactedObject(self.0.value(), self.1))
-            .finish()
-    }
-}
-
-struct RedactedObject<'a>(&'a Object, usize);
-
-impl fmt::Debug for RedactedObject<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Object")
-            .field("value", &RedactedValue(self.0.value(), self.1))
-            .field("at", &self.0.at())
-            .finish()
-    }
-}
-
-struct RedactedValue<'a>(&'a Value, usize);
-
-impl fmt::Debug for RedactedValue<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.0 {
-            Value::String(Str::Bytes(bytes), form) => f
-                .debug_tuple("String")
-                .field(&ByteLen(bytes.len()))
-                .field(form)
-                .finish(),
-            Value::String(Str::Encrypted(bytes), form) => f
-                .debug_tuple("EncryptedString")
-                .field(&ByteLen(bytes.len()))
-                .field(form)
-                .finish(),
-            Value::Array(items) if self.1 >= MAX_DEBUG_DEPTH => {
-                write!(f, "Array({} items, ...)", items.len())
-            }
-            Value::Array(items) => {
-                let redacted: Vec<_> = items
-                    .iter()
-                    .map(|o| RedactedObject(o, self.1 + 1))
-                    .collect();
-                f.debug_tuple("Array").field(&redacted).finish()
-            }
-            Value::Dict(dict) => f
-                .debug_tuple("Dict")
-                .field(&RedactedDict(dict, self.1))
-                .finish(),
-            Value::Stream(stream) => {
-                let data: &dyn fmt::Debug = match &stream.data {
-                    Data::Bytes(bytes) => &ByteLen(bytes.len()),
-                    other => other,
-                };
-                f.debug_struct("Stream")
-                    .field("dict", &RedactedDict(&stream.dict, self.1 + 1))
-                    .field("data", data)
-                    .finish()
-            }
-            other => fmt::Debug::fmt(other, f),
-        }
     }
 }
 
@@ -802,6 +883,7 @@ impl<R, F> WithStreams<R, F> {
 }
 
 impl<R: fmt::Debug, F> fmt::Debug for WithStreams<R, F> {
+    /// Omits the stream-decoding closure `F`, which does not implement `Debug`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("WithStreams")
             .field("objects", &self.objects)
@@ -848,11 +930,9 @@ impl<R, F: Fn(ObjectId, usize) -> Result<Vec<u8>, Unreadable>> Streams for WithS
 
 #[cfg(test)]
 mod tests {
-    use alloc::collections::BTreeMap;
-    use alloc::string::ToString;
-    use alloc::vec;
-    use core::cell::Cell;
-    use core::sync::atomic::{AtomicUsize, Ordering};
+    use std::cell::Cell;
+    use std::collections::BTreeMap;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
     use crate::object::Stream;
@@ -1084,14 +1164,20 @@ mod tests {
             assert_eq!(tail.after.len(), 1);
             assert_eq!(tail.after[0].name.as_bytes(), b"FlateDecode");
 
-            // `Debug` must never print stream payload bytes or string plaintext inside `parms`.
+            // `Debug` prints stream payloads by byte length (unbounded data never prints) while
+            // derived `FilterStep` prints dictionary metadata bounded at 64 bytes per string;
+            // callers needing zero-text logging use `Dict::structure()`.
             let dbg = format!("{got:?}");
             assert!(!dbg.contains("SECRET_JPEG_PAYLOAD"), "{dbg}");
-            assert!(!dbg.contains("do-not-print-me"), "{dbg}");
             assert!(dbg.contains("19 bytes"), "{dbg}");
+            assert!(dbg.contains("status: Intact"), "{dbg}");
+            let struct_dbg = format!("{:?}", tail.first.parms.as_ref().unwrap().structure());
+            assert!(!struct_dbg.contains("do-not-print-me"), "{struct_dbg}");
 
             let owned = got.into_owned();
             assert_eq!(owned.data.as_ref(), b"SECRET_JPEG_PAYLOAD");
+            assert!(owned.is_intact());
+            assert!(!owned.is_partial());
         };
 
         check(&src);
@@ -1102,5 +1188,61 @@ mod tests {
         let shared: Arc<dyn Streams + Send + Sync> =
             Arc::new(CodecSource(b"SECRET_JPEG_PAYLOAD".to_vec()));
         check(&shared);
+
+        let partial = DecodedStream::partial(Cow::Borrowed(b"cut"), None);
+        assert!(partial.is_partial());
+        assert!(!partial.is_intact());
+        assert_eq!(partial.status, StreamStatus::Partial);
+        let owned_partial = partial.into_owned();
+        assert!(owned_partial.is_partial());
+        let flipped = owned_partial.with_status(StreamStatus::Intact);
+        assert!(flipped.is_intact());
+    }
+
+    #[cfg(feature = "filters")]
+    #[test]
+    fn filters_feature_translates_vocabulary_and_rules_canonically() {
+        let layout = PredictorLayout {
+            colors: 3,
+            bits_per_component: 8,
+            columns: 128,
+        };
+        let f_layout = pdf_filters::Layout::from(layout);
+        assert_eq!(PredictorLayout::from(f_layout), layout);
+
+        for pred in [
+            FilterPredictor::None,
+            FilterPredictor::Tiff(layout),
+            FilterPredictor::Png(layout),
+        ] {
+            let fp = pdf_filters::Predictor::from(pred);
+            assert_eq!(FilterPredictor::from(fp), pred);
+        }
+
+        let steps = [
+            StandardFilter::AsciiHex,
+            StandardFilter::Ascii85,
+            StandardFilter::RunLength,
+            StandardFilter::Flate {
+                predictor: FilterPredictor::Png(layout),
+            },
+            StandardFilter::Lzw {
+                early_change: false,
+                predictor: FilterPredictor::Tiff(layout),
+            },
+        ];
+        for step in steps {
+            let ff = pdf_filters::Filter::from(step);
+            assert_eq!(StandardFilter::from(ff), step);
+        }
+
+        let chain = ParsedFilterChain {
+            standard: steps.to_vec(),
+            tail: None,
+        };
+        assert_eq!(chain.to_filters().len(), steps.len());
+
+        assert_eq!(filter_reading(Rules::Iso), pdf_filters::Reading::Qpdf);
+        assert_eq!(filter_reading(Rules::Pdfium), pdf_filters::Reading::Pdfium);
     }
 }

@@ -1224,7 +1224,7 @@ pub fn xmp(data: &[u8]) {
     impl Sink<Fault> for Told {
         fn fault(&mut self, place: Place, _: Fault) {
             assert_eq!(place.object, Some(PACKET));
-            let at = place.at.expect("a place in the packet");
+            let at = place.at().expect("a place in the packet");
             assert_eq!(at.stream(), Some(PACKET));
             assert!(at.start() <= at.end());
             self.0 = self.0.max(at.end());
@@ -1249,7 +1249,7 @@ pub fn xmp(data: &[u8]) {
     );
     let mixed_at = (heard.0.iter()).filter(|(_, fault)| *fault == Fault::XmpMixed);
     for (place, _) in mixed_at {
-        let at = place.at.expect("a place in the packet");
+        let at = place.at().expect("a place in the packet");
         let bytes = &data[at.range()];
         assert!(bytes.starts_with(b"<") && bytes.ends_with(b">"), "{at:?}");
     }

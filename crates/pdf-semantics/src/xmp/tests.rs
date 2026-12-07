@@ -382,7 +382,7 @@ fn a_claim_s_element_holding_an_element_isn_t_its_value() {
             &mut kept,
         )
         .unwrap();
-        let at = kept.0[0].0.at.unwrap();
+        let at = kept.0[0].0.at().unwrap();
         assert_eq!(&xml[at.range()], claim, "{inside}");
         // Alone, it's no value.
         let xml = format!("<d {A}>{claim}</d>");
@@ -541,7 +541,7 @@ fn an_attribute_that_doesn_t_read_is_passed_and_said() {
     .unwrap();
     let (place, _) = kept.0[0];
     assert_eq!(place.object, Some(ObjectId::new(4, 0)));
-    let at = place.at.unwrap();
+    let at = place.at().unwrap();
     assert_eq!(at.stream(), Some(ObjectId::new(4, 0)));
     assert_eq!(&xml[at.range()], "<d a=1/>");
     // With none given, nothing says what its offsets would be of.
@@ -638,7 +638,7 @@ fn what_isn_t_utf_8_doesn_t_read() {
         let answer = read(&xml, stream, &Limits::DEFAULT, &mut kept);
         assert_eq!(answer, Ok(Claims::default()), "{mark:x?}");
         assert_eq!(kept.faults(), [Fault::XmpNotUtf8], "{mark:x?}");
-        let at = kept.0[0].0.at.unwrap();
+        let at = kept.0[0].0.at().unwrap();
         assert_eq!((at.start(), at.end()), (0, end), "{mark:x?}");
         // And a mark alone is enough.
         if !mark.is_empty() {
@@ -664,7 +664,7 @@ fn what_isn_t_utf_8_doesn_t_read() {
             Ok(Claims::default())
         );
         assert_eq!(kept.faults(), [Fault::XmpNotUtf8]);
-        let at = kept.0[0].0.at.unwrap();
+        let at = kept.0[0].0.at().unwrap();
         assert_eq!((at.start(), at.end()), (0, end), "{xml:x?}");
     }
     let late = format!("<d {A} pdfaid:part=\"3\"/>\0");
@@ -1525,7 +1525,7 @@ fn a_file_s_packet_is_read_through_its_streams() {
     assert_eq!(told.len(), 1);
     let (place, fault) = told[0];
     assert_eq!((place.object, fault), (Some(stream), Fault::XmpAttribute));
-    assert_eq!(place.at.and_then(|at| at.stream()), Some(stream));
+    assert_eq!(place.at().and_then(|at| at.stream()), Some(stream));
     for deflate in [false, true] {
         let objects = with_packet(xml.as_bytes(), deflate);
         let (read, faults) = read_each(&file_of(&objects), &[], &Limits::DEFAULT);

@@ -96,7 +96,7 @@ fn value(group: &[u8; 5], start: usize, out: &mut Out) -> [u8; 4] {
     (value as u32).to_be_bytes()
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(feature = "miniz_oxide", feature = "zlib-rs")))]
 mod tests {
     use crate::fuzz::{backends, prefix};
     use crate::{Fault, Filter, decode};

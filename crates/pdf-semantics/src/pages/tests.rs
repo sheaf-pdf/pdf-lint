@@ -2392,7 +2392,7 @@ fn a_fault_says_where_it_is() {
         .find(|(_, fault)| *fault == Fault::PageTreeKidNotDictionary)
         .unwrap();
     assert_eq!(place.object, Some(ObjectId::new(3, 0)));
-    assert!(place.at.is_some());
+    assert!(place.at().is_some());
 
     // Back at the node that lists it, the fault's in that node.
     let objects = [

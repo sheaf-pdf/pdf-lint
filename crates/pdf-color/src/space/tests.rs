@@ -1241,7 +1241,7 @@ fn a_fault_says_where_it_is() {
         Some(ObjectId::new(6, 0)),
         "in what it's written in"
     );
-    assert!(place.at.is_some());
+    assert!(place.at().is_some());
 
     let direct = value("/Foo");
     let nothing = resolve_fn(|_: ObjectId| None);
@@ -1304,7 +1304,7 @@ fn faults_placed(
             .unwrap_or_else(|| panic!("{fault:?} in none"))
             .number;
         let span = place
-            .at
+            .at()
             .unwrap_or_else(|| panic!("{fault:?} written nowhere"));
         let within = &at[&object];
         assert!(

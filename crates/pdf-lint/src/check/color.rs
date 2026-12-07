@@ -157,7 +157,7 @@ struct Faults {
 
 impl Sink<Fault> for Faults {
     fn fault(&mut self, at: Place, fault: Fault) {
-        if let (Fault::Damaged { .. }, Some(bytes)) = (fault, at.at) {
+        if let (Fault::Damaged { .. }, Some(bytes)) = (fault, at.at()) {
             self.damaged.insert((at.object, bytes));
         }
         self.kept.fault(at, fault);
@@ -235,7 +235,7 @@ impl<'a> Walk<'a> {
             let mut stops: Vec<&str> = read.err().iter().map(unread).collect();
             for &(place, fault, n) in faults.kept.told() {
                 let damaged =
-                    (place.at).is_some_and(|at| faults.damaged.contains(&(place.object, at)));
+                    (place.at()).is_some_and(|at| faults.damaged.contains(&(place.object, at)));
                 match fault {
                     Fault::TooDeep => stops.push(DEEP),
                     Fault::TooManyVisits => stops.push(VISITS),
@@ -246,7 +246,7 @@ impl<'a> Walk<'a> {
                     _ => {
                         let object = place.object.or(space.id).or(space.holder);
                         if let Some(made) = self.made(object) {
-                            let told = self.space_told(space, object, made, place.at, fault, n);
+                            let told = self.space_told(space, object, made, place.at(), fault, n);
                             tells.push(told);
                         }
                     }

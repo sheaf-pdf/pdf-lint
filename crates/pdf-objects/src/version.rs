@@ -59,8 +59,6 @@ impl fmt::Display for Version {
 
 #[cfg(test)]
 mod tests {
-    use alloc::string::ToString;
-
     use super::*;
 
     #[test]

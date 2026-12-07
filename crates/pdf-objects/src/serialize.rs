@@ -21,16 +21,12 @@
 //!
 //! On any [`Error`] or [`Refused`], the output buffer is rolled back to its starting length.
 
-use alloc::borrow::Cow;
-use alloc::boxed::Box;
-use alloc::format;
-use alloc::string::String;
-use alloc::sync::Arc;
-use alloc::vec::Vec;
-use core::convert::Infallible;
-use core::fmt::{self, Write as _};
-use core::marker::PhantomData;
-use core::slice;
+use std::borrow::Cow;
+use std::convert::Infallible;
+use std::fmt::{self, Write as _};
+use std::marker::PhantomData;
+use std::slice;
+use std::sync::Arc;
 
 use crate::object::{Dict, Entry, Form, Object, ObjectId, Str, Value};
 use crate::parse::Limits;
@@ -1113,9 +1109,7 @@ fn spaced(obj: &Object) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use alloc::collections::BTreeMap;
-    use alloc::string::ToString;
-    use alloc::vec;
+    use std::collections::BTreeMap;
 
     use super::*;
     use crate::dict;

@@ -481,7 +481,7 @@ pub fn zlib(data: &[u8], level: Level, backend: Backend) -> Vec<u8> {
     out
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(feature = "miniz_oxide", feature = "zlib-rs")))]
 mod tests {
     use super::{backends, encoders, filters, zlib};
     use crate::Level;

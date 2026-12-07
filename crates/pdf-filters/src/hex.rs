@@ -46,7 +46,7 @@ fn finish(high: Option<u8>, out: &mut Out) -> Result<(), ()> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(feature = "miniz_oxide", feature = "zlib-rs")))]
 mod tests {
     use crate::fuzz::{backends, prefix};
     use crate::{Fault, Filter, decode};

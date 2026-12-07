@@ -352,7 +352,7 @@ pub mod extension {
                     assert_eq!(*fault, Fault::XmpAttribute);
                     assert_eq!(*count, 1);
                     assert_eq!(place.object, Some(ObjectId::new(5, 0)));
-                    let at = place.at.unwrap();
+                    let at = place.at().unwrap();
                     assert_eq!(at.stream(), Some(ObjectId::new(5, 0)));
                     assert!(data[at.start()..at.end()].starts_with(b"<rdf:Description"));
                 }
@@ -365,7 +365,7 @@ pub mod extension {
             assert_eq!(got.stream, None);
             assert_eq!(got.kept.told().len(), 1);
             let place = got.kept.told()[0].0;
-            assert_eq!((place.object, place.at), (None, None));
+            assert_eq!((place.object, place.at()), (None, None));
             // What stops the read, with what's claimed before it.
             let stops = [packet(r#"pdfaid:part="3""#, ""), b"</e>".to_vec()].concat();
             alone.set_metadata(Some(stops));

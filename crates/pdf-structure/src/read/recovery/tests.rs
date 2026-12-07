@@ -3440,7 +3440,7 @@ fn a_scanned_files_last_cross_reference_stream_takes_root_from_an_earlier_one() 
     assert_eq!(taken.len(), 1);
     assert_eq!(taken[0].1, Fault::Taken { keys });
     let dict = last + "7 0 obj\n".len();
-    assert_eq!(taken[0].0.at.map(|at| at.start()), Some(dict));
+    assert_eq!(taken[0].0.at().map(|at| at.start()), Some(dict));
 }
 
 /// A file of [`OBJECTS`] whose table's one subsection is numbered from 1

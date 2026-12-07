@@ -5,10 +5,8 @@
 //! the first rule divergence, verifies resource limits and streaming windows, and round-trips
 //! parsed values through plain, encrypted ([`Toy`]), mutated, and renumbered serialization.
 
-use alloc::borrow::Cow;
-use alloc::string::{String, ToString};
-use alloc::vec::Vec;
-use core::cell::RefCell;
+use std::borrow::Cow;
+use std::cell::RefCell;
 
 use pdf_tokenizer::decode::{self, NumberError, pdfium};
 use pdf_tokenizer::{Kind, Pdfium, Rules, Token, Tokenizer};
@@ -812,7 +810,7 @@ fn shift(o: &mut Object, base: usize) {
             *entry = rebuilt;
         }
     };
-    match o.as_written_mut() {
+    match o.value_mut() {
         Value::Array(a) => a.iter_mut().for_each(|e| shift(e, base)),
         Value::Dict(d) => entries(d),
         Value::Stream(s) => {
@@ -881,7 +879,7 @@ fn shifted_error(error: Error, base: usize) -> Error {
 /// Replaces any `Data::At` stream payload on `o` with `Data::Bytes` copied from `data`, then
 /// strips all byte spans via [`Object::unplace`].
 pub fn unplace(o: &mut Object, data: &[u8]) {
-    if let Value::Stream(s) = o.as_written_mut()
+    if let Value::Stream(s) = o.value_mut()
         && let Some(at) = s.data.at()
     {
         s.data = Data::Bytes(data[at.start()..at.end()].to_vec());
@@ -921,7 +919,7 @@ fn sanitize_for_serialize(o: &mut Object) {
             sanitize_for_serialize(entry.value_mut());
         }
     };
-    match o.as_written_mut() {
+    match o.value_mut() {
         Value::Name(n) if n.as_bytes().contains(&0) => {
             let clean: Vec<u8> = n
                 .as_bytes()
@@ -1340,7 +1338,7 @@ impl Toy {
             *next += 1;
             bytes
         };
-        match o.as_written_mut() {
+        match o.value_mut() {
             Value::String(Str::Bytes(sealed), _) => {
                 let opened = open_vec(sealed.as_slice(), false);
                 *sealed = SmallBytes::from_vec(opened);
@@ -1425,20 +1423,19 @@ fn as_written(o: &mut Object) {
 }
 
 fn plain(o: &mut Object) -> usize {
-    let entries = |d: &mut Dict| -> usize { d.entries_mut().map(|e| plain(e.value_mut())).sum() };
-    match o.as_written_mut() {
-        Value::String(s, _) => {
-            if let Str::Encrypted(bytes) = s {
-                let raw = core::mem::replace(bytes, SmallBytes::new());
-                *s = Str::Bytes(raw);
-            }
-            1
+    fn walk(mut dec: crate::Decrypt<'_>) -> usize {
+        if dec.mark_string_plain() || dec.object().as_str().is_some() {
+            return 1;
         }
-        Value::Array(a) => a.iter_mut().map(plain).sum(),
-        Value::Dict(d) => entries(d),
-        Value::Stream(s) => entries(&mut s.dict),
-        _ => 0,
+        match dec.object().value() {
+            Value::Array(_) => dec.into_array().unwrap().map(walk).sum(),
+            Value::Dict(_) | Value::Stream(_) => {
+                dec.into_dict_entries().unwrap().map(|(_, v)| walk(v)).sum()
+            }
+            _ => 0,
+        }
     }
+    walk(o.decrypt())
 }
 
 fn within(inner: Span, outer: Span) -> bool {
@@ -1488,8 +1485,6 @@ fn placed(input: &[u8], o: &Object, outer: Span, how: How) {
 
 #[cfg(test)]
 mod tests {
-    use alloc::vec::Vec;
-
     use super::{every_window, parse, texts};
 
     const FRAGMENTS: &[&[u8]] = &[
@@ -1644,7 +1639,7 @@ mod tests {
     fn wide_dicts_over_64_entries_and_endstreamx_streams_keep_every_promise() {
         let mut wide = b"\x00\x00\x04\x00\x001 0 obj <<".to_vec();
         for i in 0..80 {
-            wide.extend_from_slice(alloc::format!(" /K{} {}", i % 50, i).as_bytes());
+            wide.extend_from_slice(format!(" /K{} {}", i % 50, i).as_bytes());
         }
         wide.extend_from_slice(b" >> endobj");
         parse(&wide);

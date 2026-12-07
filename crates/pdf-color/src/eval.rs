@@ -23,7 +23,7 @@ use crate::walk::{StreamDecodeErr, decode_stream_or_inline};
 const D65_WHITE: [f32; 3] = [0.950_47, 1.0, 1.088_83];
 
 /// Options controlling how [`PreparedSpace`] resolves defaults and evaluates colors.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub struct EvalOptions<'o> {
     /// Reading/evaluation policy:
@@ -44,6 +44,28 @@ pub struct EvalOptions<'o> {
     /// Optional decoded ICC profile bytes from the document's `/OutputIntents`
     /// `/DestOutputProfile` (used under `Rules::Iso` when the `icc` feature is enabled).
     pub output_intent_profile: Option<&'o [u8]>,
+}
+
+/// Bounds `output_intent_profile` to its byte length so `Debug` never prints a whole ICC profile.
+impl fmt::Debug for EvalOptions<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        struct ProfileLen(usize);
+        impl fmt::Debug for ProfileLen {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                write!(f, "{} bytes", self.0)
+            }
+        }
+        f.debug_struct("EvalOptions")
+            .field("rules", &self.rules)
+            .field("default_gray", &self.default_gray)
+            .field("default_rgb", &self.default_rgb)
+            .field("default_cmyk", &self.default_cmyk)
+            .field(
+                "output_intent_profile",
+                &self.output_intent_profile.map(|p| ProfileLen(p.len())),
+            )
+            .finish()
+    }
 }
 
 impl Default for EvalOptions<'_> {
@@ -1473,4 +1495,90 @@ fn xyz_d65_to_srgb(xyz: [f32; 3]) -> [f32; 3] {
     let g = -0.969_266 * xyz[0] + 1.876_010_8 * xyz[1] + 0.041_556 * xyz[2];
     let b = 0.055_643_4 * xyz[0] - 0.204_025_9 * xyz[1] + 1.057_225_2 * xyz[2];
     [linear_to_srgb(r), linear_to_srgb(g), linear_to_srgb(b)]
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::*;
+    use crate::RenderingIntent;
+    use pdf_objects::{Dict, Stream, Value, WithStreams};
+
+    #[test]
+    fn debug_output_is_bounded_for_large_profiles_and_spaces() {
+        let marker = b"ICC_PROFILE_MARKER_DO_NOT_DUMP";
+        let mut profile = vec![b'A'; 65_536];
+        profile[1024..1024 + marker.len()].copy_from_slice(marker);
+
+        let options = EvalOptions {
+            output_intent_profile: Some(&profile),
+            ..EvalOptions::ISO
+        };
+        let options_dbg = format!("{options:?}");
+        assert!(options_dbg.contains("Some(65536 bytes)"), "{options_dbg}");
+        assert!(!options_dbg.contains("ICC_PROFILE_MARKER_DO_NOT_DUMP"));
+        assert!(options_dbg.len() < 1024, "too long: {}", options_dbg.len());
+
+        let none_dbg = format!("{:?}", EvalOptions::PDFIUM);
+        assert!(
+            none_dbg.contains("output_intent_profile: None"),
+            "{none_dbg}"
+        );
+
+        let icc_stream = Object::new(Value::Stream(Box::new(Stream::new(
+            {
+                let mut dict = Dict::new();
+                dict.set("N", 3_i64);
+                dict
+            },
+            profile.clone(),
+        ))));
+        let icc_array = Object::from(vec![Object::name("ICCBased"), icc_stream]);
+        let empty: BTreeMap<ObjectId, Object> = BTreeMap::new();
+        let objects = WithStreams::new(&empty, |_: ObjectId, _: usize| {
+            Ok::<Vec<u8>, Unreadable>(Vec::new())
+        });
+        let space = Space::read(&empty, &icc_array, &Limits::DEFAULT, &mut ())
+            .unwrap()
+            .unwrap();
+        let space_dbg = format!("{space:?}");
+        assert!(!space_dbg.contains("ICC_PROFILE_MARKER_DO_NOT_DUMP"));
+        assert!(space_dbg.len() < 1024, "too long: {}", space_dbg.len());
+
+        let prepared =
+            PreparedSpace::prepare(objects, &icc_array, &options, &Limits::DEFAULT, &mut ())
+                .unwrap()
+                .unwrap();
+        let prepared_dbg = format!("{prepared:?}");
+        assert!(prepared_dbg.len() < 512, "too long: {}", prepared_dbg.len());
+
+        let mut fn_dict = Dict::new();
+        fn_dict.set("FunctionType", 0_i64);
+        fn_dict.set(
+            "Domain",
+            Object::from(vec![Object::from(0.0), Object::from(1.0)]),
+        );
+        fn_dict.set(
+            "Range",
+            Object::from(vec![Object::from(0.0), Object::from(1.0)]),
+        );
+        fn_dict.set("Size", Object::from(vec![Object::from(65_536_i64)]));
+        fn_dict.set("BitsPerSample", 8_i64);
+        let fn_stream = Object::new(Value::Stream(Box::new(Stream::new(
+            fn_dict,
+            profile.clone(),
+        ))));
+        let func = Function::read(objects, &fn_stream, Rules::Iso, &Limits::DEFAULT, &mut ())
+            .unwrap()
+            .unwrap();
+        let func_dbg = format!("{func:?}");
+        assert!(!func_dbg.contains("ICC_PROFILE_MARKER_DO_NOT_DUMP"));
+        assert!(func_dbg.len() < 1024, "too long: {}", func_dbg.len());
+
+        let intent = RenderingIntent::from_name(&profile);
+        let intent_dbg = format!("{intent:?}");
+        assert!(!intent_dbg.contains("ICC_PROFILE_MARKER_DO_NOT_DUMP"));
+        assert!(intent_dbg.len() < 256, "too long: {}", intent_dbg.len());
+    }
 }

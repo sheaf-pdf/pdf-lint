@@ -30,6 +30,8 @@
 //!   reports exact consumed byte counts via [`Prefix`].
 //!
 //! ```
+//! # #[cfg(any(feature = "miniz_oxide", feature = "zlib-rs"))]
+//! # {
 //! use pdf_filters::{Filter, decode};
 //! # #[cfg(feature = "miniz_oxide")]
 //! # let backend = pdf_filters::Backend::MinizOxide;
@@ -43,12 +45,8 @@
 //! let error = decode(b"48 69", &[Filter::AsciiHex], 1 << 20, backend).unwrap_err();
 //! assert_eq!(error.data, b"Hi");
 //! assert_eq!(error.faults, [(0, pdf_filters::Fault::NoEnd)]);
+//! # }
 //! ```
-
-#[cfg(not(any(feature = "miniz_oxide", feature = "zlib-rs")))]
-compile_error!(
-    "pdf-filters needs a Flate backend: turn on its `miniz_oxide` feature (the default), its `zlib-rs`, or both"
-);
 
 mod ascii85;
 mod flate;
@@ -68,7 +66,10 @@ use crate::flate::Room;
 /// with. Each exists only with its feature, `miniz_oxide` (the default)
 /// or `zlib-rs`; with both on, both do, and every call names the one it
 /// takes, so that a feature another crate turns on changes no call's
-/// output.
+/// output. With neither feature enabled, this enum has no variants and the
+/// crate compiles as a backend-free vocabulary crate (`Filter`, `Predictor`,
+/// `Layout`, `Reading`, `Fault`, `Encoder`, etc.) without pulling in any
+/// Flate dependency.
 ///
 /// On data that decodes cleanly, the two give the same. On damaged data,
 /// where each stops, how much it decoded before and the place a fault
@@ -478,6 +479,8 @@ pub fn decode(
 /// It's [`decode_into_as`] an empty `Vec`, which is then cut to its length.
 ///
 /// ```
+/// # #[cfg(any(feature = "miniz_oxide", feature = "zlib-rs"))]
+/// # {
 /// use pdf_filters::{Fault, Filter, Predictor, Reading, decode_as};
 /// # #[cfg(feature = "miniz_oxide")]
 /// # let backend = pdf_filters::Backend::MinizOxide;
@@ -493,6 +496,7 @@ pub fn decode(
 /// assert_eq!(pdfium.faults, [(0, Fault::AsNext { at: 3 })]);
 /// let qpdf = decode_as(&data, &[lzw], 1 << 20, backend, Reading::Qpdf).unwrap_err();
 /// assert_eq!(qpdf.data, b"AB");
+/// # }
 /// ```
 ///
 /// # Errors
@@ -546,6 +550,8 @@ pub fn decode_into(
 /// refuses it.
 ///
 /// ```
+/// # #[cfg(any(feature = "miniz_oxide", feature = "zlib-rs"))]
+/// # {
 /// use pdf_filters::{Fault, Faults, Filter, Predictor, Reading, decode_into_as};
 /// # #[cfg(feature = "miniz_oxide")]
 /// # let backend = pdf_filters::Backend::MinizOxide;
@@ -566,6 +572,7 @@ pub fn decode_into(
 /// let decoded = decode_into_as(&data, &[lzw], 1 << 20, backend, Reading::Qpdf, &mut out);
 /// assert_eq!(out, b"AB");
 /// assert_eq!(decoded, Err(Faults(vec![(0, Fault::Code { at: 3 })])));
+/// # }
 /// ```
 ///
 /// # Errors
@@ -711,6 +718,8 @@ impl Prefix {
 /// Nothing is read of nothing, which decodes to nothing.
 ///
 /// ```
+/// # #[cfg(any(feature = "miniz_oxide", feature = "zlib-rs"))]
+/// # {
 /// use pdf_filters::{Filter, decode_prefix_into};
 /// # #[cfg(feature = "miniz_oxide")]
 /// # let backend = pdf_filters::Backend::MinizOxide;
@@ -724,6 +733,7 @@ impl Prefix {
 ///     decode_prefix_into(b"48 69> EI Q", Filter::AsciiHex, 1 << 20, backend, &mut out);
 /// assert_eq!((out, decoded), (b"Hi".to_vec(), Ok(())));
 /// assert_eq!((prefix.read, prefix.ended), (6, true));
+/// # }
 /// ```
 ///
 /// # Errors
@@ -750,6 +760,8 @@ pub fn decode_prefix_into(
 /// where PDFium ends an inline image's data wants.
 ///
 /// ```
+/// # #[cfg(any(feature = "miniz_oxide", feature = "zlib-rs"))]
+/// # {
 /// use pdf_filters::{Fault, Filter, Predictor, Reading, decode_prefix_into_as};
 /// # #[cfg(feature = "miniz_oxide")]
 /// # let backend = pdf_filters::Backend::MinizOxide;
@@ -768,6 +780,7 @@ pub fn decode_prefix_into(
 /// let faults = decoded.unwrap_err().0;
 /// assert_eq!(faults, [(0, Fault::Code { at: 1 }), (0, Fault::Refused)]);
 /// assert!(out.is_empty());
+/// # }
 /// ```
 ///
 /// # Errors
@@ -1171,8 +1184,8 @@ const fn is_white_space(byte: u8) -> bool {
     matches!(byte, b'\0' | b'\t' | b'\n' | b'\x0c' | b'\r' | b' ')
 }
 
-#[cfg(test)]
-mod tests {
+#[cfg(all(test, any(feature = "miniz_oxide", feature = "zlib-rs")))]
+mod backend_tests {
     use super::{
         Encoder, Error, Fault, Faults, Filter, Layout, Level, Prediction, Predictor, Reading, Row,
         Unencodable, decode, decode_into, decode_into_as, decode_prefix_into,
@@ -1818,6 +1831,43 @@ mod tests {
             encode(b"plain", &[], backend, &mut out).unwrap();
             assert_eq!(out, b"heldplain");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        Encoder, Error, Fault, Filter, Layout, Level, Prediction, Predictor, Reading, Row,
+        Unencodable,
+    };
+
+    /// Vocabulary types and pure helpers work even when no Flate backend
+    /// feature is compiled in (`--no-default-features`).
+    #[test]
+    fn vocabulary_types_work_without_flate_backend() {
+        let layout = Layout::default();
+        assert_eq!(
+            layout,
+            Layout {
+                colors: 1,
+                bits_per_component: 8,
+                columns: 1,
+            }
+        );
+        let pred = Predictor::Png(layout);
+        assert!(pred.pdfium_refuses(0));
+        assert!(!pred.pdfium_refuses(4));
+        assert_eq!(Reading::default(), Reading::Qpdf);
+
+        let enc = Encoder::Flate {
+            level: Level::DEFAULT,
+            predictor: Prediction::Png(layout, Row::Up),
+        };
+        assert_eq!(enc.filter(), Filter::Flate { predictor: pred });
+        assert_eq!(Prediction::Png(layout, Row::Up).predictor(), 12);
+        assert_eq!(Prediction::None.predictor(), 1);
+        assert_eq!(Level::new(9), Some(Level::BEST));
+        assert_eq!(Level::new(10), None);
     }
 
     /// Each reason data can't be encoded says what's wrong, word for word.

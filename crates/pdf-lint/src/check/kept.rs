@@ -2,7 +2,7 @@
 //! common structures' through pdf-semantics, a color space's through
 //! pdf-color and a font's through pdf-fonts, each crate's faults by the one
 //! sink ([`Kept`]), pdf-objects' `Sink` over whichever crate's fault, each
-//! place as pdf-lint holds it ([`Where`]); and what pdf-linearize's check
+//! place kept as pdf-objects' [`Place`]; and what pdf-linearize's check
 //! of a linearized file told, each place given its bytes by the check's own
 //! sink ([`Kept::keep_each`]).
 
@@ -12,27 +12,7 @@ use std::mem::{self, Discriminant};
 
 use pdf_objects::fault::{Place, Sink};
 
-use crate::object::{ObjectId, Span};
-
-/// Where a kept fault is: the numbered object it's in, and where what's at
-/// fault was written, when the reader knows, as pdf-objects' place, which
-/// each crate tells, has them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Where {
-    /// The numbered object it's in.
-    pub(crate) object: Option<ObjectId>,
-    /// Where it was written.
-    pub(crate) at: Option<Span>,
-}
-
-impl From<Place> for Where {
-    fn from(place: Place) -> Where {
-        Where {
-            object: place.object,
-            at: place.at,
-        }
-    }
-}
+use crate::object::ObjectId;
 
 /// Keeps, of each kind of fault in each object, the first told, where it
 /// was, and how many were told, in the order each was first told: what a
@@ -46,9 +26,9 @@ impl From<Place> for Where {
 /// kind is a variant of `F`, the fault of the crate whose sink it is.
 pub(crate) struct Kept<F> {
     /// Each object's kind: its first fault, where, and how many.
-    told: Vec<(Where, F, usize)>,
-    /// The bytes each of `told` was last told at.
-    last: Vec<Option<Span>>,
+    told: Vec<(Place, F, usize)>,
+    /// The place each of `told` was last told at.
+    last: Vec<Place>,
     /// Where each object's kind is in `told`, only looked up.
     index: HashMap<(Option<ObjectId>, Discriminant<F>), usize>,
 }
@@ -67,7 +47,7 @@ impl<F> Default for Kept<F> {
 
 impl<F> Kept<F> {
     /// Keeps `fault`, told at `at`, as the type's documentation says.
-    fn keep(&mut self, at: Where, fault: F) {
+    fn keep(&mut self, at: Place, fault: F) {
         self.kept(at, fault, false);
     }
 
@@ -76,31 +56,32 @@ impl<F> Kept<F> {
     /// that tells each fault once, as pdf-linearize's does, where two told
     /// at one place are two, as two pages' entries in a hint table, each
     /// at the table's first byte.
-    pub(crate) fn keep_each(&mut self, at: Where, fault: F) {
+    pub(crate) fn keep_each(&mut self, at: Place, fault: F) {
         self.kept(at, fault, true);
     }
 
     /// Keeps `fault`, told at `at`: one told again at the bytes its kind was
     /// last told at in the object counted only where `each`.
-    fn kept(&mut self, at: Where, fault: F, each: bool) {
+    fn kept(&mut self, at: Place, fault: F, each: bool) {
+        let has_span = at.at().is_some() || at.decoded().is_some();
         match self.index.entry((at.object, mem::discriminant(&fault))) {
             Entry::Occupied(kind) => {
                 let i = *kind.get();
-                if each || at.at.is_none() || at.at != self.last[i] {
+                if each || !has_span || at != self.last[i] {
                     self.told[i].2 += 1;
-                    self.last[i] = at.at;
+                    self.last[i] = at;
                 }
             }
             Entry::Vacant(kind) => {
                 kind.insert(self.told.len());
                 self.told.push((at, fault, 1));
-                self.last.push(at.at);
+                self.last.push(at);
             }
         }
     }
 
     /// What's kept, in the order each was first told.
-    pub(crate) fn told(&self) -> &[(Where, F, usize)] {
+    pub(crate) fn told(&self) -> &[(Place, F, usize)] {
         &self.told
     }
 }
@@ -108,7 +89,7 @@ impl<F> Kept<F> {
 /// Keeps each crate's faults alike, whichever crate's `F` is.
 impl<F> Sink<F> for Kept<F> {
     fn fault(&mut self, at: Place, fault: F) {
-        self.keep(at.into(), fault);
+        self.keep(at, fault);
     }
 }
 
@@ -121,7 +102,7 @@ pub(crate) struct Each<'k, F>(pub(crate) &'k mut Kept<F>);
 
 impl<F> Sink<F> for Each<'_, F> {
     fn fault(&mut self, at: Place, fault: F) {
-        self.0.keep_each(at.into(), fault);
+        self.0.keep_each(at, fault);
     }
 }
 
@@ -135,15 +116,11 @@ mod tests {
     use pdf_semantics::Fault;
 
     use super::*;
+    use crate::object::Span;
 
     /// A fault's place in `object`, at no bytes in particular.
     fn at(object: Option<ObjectId>) -> Place {
         Place::new(object, None)
-    }
-
-    /// [`at`], as it's kept.
-    fn kept_at(object: Option<ObjectId>) -> Where {
-        at(object).into()
     }
 
     /// Of each kind in each object, the first told and its place, and how
@@ -152,10 +129,7 @@ mod tests {
     #[test]
     fn kept_is_each_kind_s_first_in_each_object_with_how_many() {
         let mut kept = Kept::default();
-        let first = Place::new(
-            Some(ObjectId::new(3, 0)),
-            Some(crate::object::Span::new(None, 5, 9)),
-        );
+        let first = Place::new(Some(ObjectId::new(3, 0)), Some(Span::new(None, 5, 9)));
         kept.fault(
             first,
             Fault::PageTreeRepeated {
@@ -184,25 +158,21 @@ mod tests {
             kept.told(),
             [
                 (
-                    first.into(),
+                    first,
                     Fault::PageTreeRepeated {
                         id: ObjectId::new(5, 0)
                     },
                     2
                 ),
+                (at(Some(ObjectId::new(3, 0))), Fault::TreeKeyOrder, 1001),
                 (
-                    kept_at(Some(ObjectId::new(3, 0))),
-                    Fault::TreeKeyOrder,
-                    1001
-                ),
-                (
-                    kept_at(Some(ObjectId::new(4, 0))),
+                    at(Some(ObjectId::new(4, 0))),
                     Fault::PageTreeRepeated {
                         id: ObjectId::new(5, 0)
                     },
                     1
                 ),
-                (kept_at(None), Fault::TreeKeyOrder, 2),
+                (at(None), Fault::TreeKeyOrder, 2),
             ]
         );
         assert_eq!(kept.index.len(), 4);
@@ -222,7 +192,7 @@ mod tests {
         }
         kept.fault(at(Some(ObjectId::new(2, 0))), Fault::PageTreeChain);
         kept.fault(at(Some(ObjectId::new(2, 0))), Fault::PageTreeChain);
-        assert_eq!(kept.told(), [(bytes(10).into(), Fault::PageTreeChain, 5)]);
+        assert_eq!(kept.told(), [(bytes(10), Fault::PageTreeChain, 5)]);
     }
 
     /// Kept each, a kind told again at the bytes it was last told at in the
@@ -232,23 +202,25 @@ mod tests {
     /// first told.
     #[test]
     fn kept_each_counts_a_kind_told_again_at_the_same_bytes() {
-        let bytes = |start| Where {
-            object: Some(ObjectId::new(2, 0)),
-            at: Some(Span::new(None, start, start + 5)),
+        let bytes = |start| {
+            Place::new(
+                Some(ObjectId::new(2, 0)),
+                Some(Span::new(None, start, start + 5)),
+            )
         };
         let mut kept = Kept::default();
         for start in [10, 10, 20, 10] {
             kept.keep_each(bytes(start), Fault::PageTreeChain);
         }
-        kept.keep_each(kept_at(Some(ObjectId::new(2, 0))), Fault::PageTreeChain);
-        kept.keep_each(kept_at(Some(ObjectId::new(3, 0))), Fault::PageTreeChain);
-        kept.keep_each(kept_at(Some(ObjectId::new(2, 0))), Fault::TreeKeyOrder);
+        kept.keep_each(at(Some(ObjectId::new(2, 0))), Fault::PageTreeChain);
+        kept.keep_each(at(Some(ObjectId::new(3, 0))), Fault::PageTreeChain);
+        kept.keep_each(at(Some(ObjectId::new(2, 0))), Fault::TreeKeyOrder);
         assert_eq!(
             kept.told(),
             [
                 (bytes(10), Fault::PageTreeChain, 5),
-                (kept_at(Some(ObjectId::new(3, 0))), Fault::PageTreeChain, 1),
-                (kept_at(Some(ObjectId::new(2, 0))), Fault::TreeKeyOrder, 1),
+                (at(Some(ObjectId::new(3, 0))), Fault::PageTreeChain, 1),
+                (at(Some(ObjectId::new(2, 0))), Fault::TreeKeyOrder, 1),
             ]
         );
     }
@@ -257,19 +229,21 @@ mod tests {
     /// through its sink by `tell`: `a` in object 3 at bytes 10 to 15, `b`
     /// there at none, `a` again at those bytes, at bytes 20 to 25 and at
     /// none, `a` in object 4, and `b` in no object.
-    fn kept_of<F: Copy>(a: F, b: F, tell: fn(&mut Kept<F>, Where, F)) -> Vec<(Where, F, usize)> {
-        let bytes = |start| Where {
-            object: Some(ObjectId::new(3, 0)),
-            at: Some(Span::new(None, start, start + 5)),
+    fn kept_of<F: Copy>(a: F, b: F, tell: fn(&mut Kept<F>, Place, F)) -> Vec<(Place, F, usize)> {
+        let bytes = |start| {
+            Place::new(
+                Some(ObjectId::new(3, 0)),
+                Some(Span::new(None, start, start + 5)),
+            )
         };
         let mut kept = Kept::default();
         tell(&mut kept, bytes(10), a);
-        tell(&mut kept, kept_at(Some(ObjectId::new(3, 0))), b);
+        tell(&mut kept, at(Some(ObjectId::new(3, 0))), b);
         tell(&mut kept, bytes(10), a);
         tell(&mut kept, bytes(20), a);
-        tell(&mut kept, kept_at(Some(ObjectId::new(3, 0))), a);
-        tell(&mut kept, kept_at(Some(ObjectId::new(4, 0))), a);
-        tell(&mut kept, kept_at(None), b);
+        tell(&mut kept, at(Some(ObjectId::new(3, 0))), a);
+        tell(&mut kept, at(Some(ObjectId::new(4, 0))), a);
+        tell(&mut kept, at(None), b);
         kept.told().to_vec()
     }
 
@@ -280,18 +254,15 @@ mod tests {
     #[test]
     fn each_crate_s_faults_are_kept_alike() {
         fn alike<F: Copy + PartialEq + Debug>(a: F, b: F) {
-            let tell: fn(&mut Kept<F>, Where, F) = |kept, at, fault| {
-                Sink::fault(kept, Place::new(at.object, at.at), fault);
+            let tell: fn(&mut Kept<F>, Place, F) = |kept, at, fault| {
+                Sink::fault(kept, at, fault);
             };
-            let first = Where {
-                object: Some(ObjectId::new(3, 0)),
-                at: Some(Span::new(None, 10, 15)),
-            };
+            let first = Place::new(Some(ObjectId::new(3, 0)), Some(Span::new(None, 10, 15)));
             let expected = [
                 (first, a, 3),
-                (kept_at(Some(ObjectId::new(3, 0))), b, 1),
-                (kept_at(Some(ObjectId::new(4, 0))), a, 1),
-                (kept_at(None), b, 1),
+                (at(Some(ObjectId::new(3, 0))), b, 1),
+                (at(Some(ObjectId::new(4, 0))), a, 1),
+                (at(None), b, 1),
             ];
             assert_eq!(kept_of(a, b, tell), expected);
         }
