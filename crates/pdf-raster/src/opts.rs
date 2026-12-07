@@ -412,7 +412,8 @@ pub struct RenderOpts {
     /// Whether to apply TrueType outline hinting at the effective device pixel
     /// size (`true` by default).
     pub hint_fonts: bool,
-    /// Strict ISO 32000-2 (`Rules::Iso`) or viewer (`Rules::Pdfium`) semantics.
+    /// Strict ISO 32000-2 (`Rules::Iso`, the default, as every library crate of the family
+    /// reads) or viewer (`Rules::Pdfium`) semantics.
     pub rules: Rules,
     /// Resource limits enforced across interpretation, image decoding, color
     /// evaluation, and layer allocation.
@@ -434,7 +435,7 @@ impl Default for RenderOpts {
             appearances: Appearances::Synthesize,
             anti_alias: AntiAlias::ALL,
             hint_fonts: true,
-            rules: Rules::Pdfium,
+            rules: Rules::Iso,
             limits: Limits::DEFAULT,
             stop: None,
         }
@@ -442,7 +443,7 @@ impl Default for RenderOpts {
 }
 
 impl RenderOpts {
-    /// Creates [`RenderOpts`] for `viewport` with viewer defaults (`Rules::Pdfium`,
+    /// Creates [`RenderOpts`] for `viewport` with the defaults (`Rules::Iso`,
     /// opaque white background, `PixelFormat::Rgba8`, `Draw::ALL`).
     #[must_use]
     pub fn with_viewport(viewport: Viewport) -> Self {
@@ -453,7 +454,7 @@ impl RenderOpts {
     }
 
     /// Creates [`RenderOpts`] at `dpi` dots per inch (`72.0` = 1 px/pt) with no
-    /// extra rotation and viewer defaults.
+    /// extra rotation and the defaults.
     #[must_use]
     pub fn dpi(dpi: f32) -> Self {
         Self::with_viewport(Viewport::Dpi {
@@ -463,7 +464,7 @@ impl RenderOpts {
     }
 
     /// Creates [`RenderOpts`] scaling the visible page to `width` pixels with no
-    /// extra rotation and viewer defaults.
+    /// extra rotation and the defaults.
     #[must_use]
     pub fn page_width(width: u32) -> Self {
         Self::with_viewport(Viewport::Page {

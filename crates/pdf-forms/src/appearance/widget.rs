@@ -337,7 +337,7 @@ where
 {
     let read = widget_text(field, widget, objects, rules, display, limits, sink)?;
     let font = match read.font_name() {
-        Some(name) => form.field_font(objects, name, limits, sink)?,
+        Some(name) => form.field_font(objects, name, rules, limits, sink)?,
         None => FieldFont::standard(Std14::Helvetica),
     };
     let res = font.res().ok_or(Unmade::FontNotBindable)?;

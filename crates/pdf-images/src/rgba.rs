@@ -5,8 +5,8 @@ use std::fmt;
 
 use pdf_color::{EvalOptions, Family, PreparedSpace, Spaces};
 use pdf_content_streams::{ImageStream, InlineImage};
-use pdf_filters::Reading as FilterReading;
 use pdf_objects::fault::{Place, Sink};
+use pdf_objects::streams::filter_reading;
 use pdf_objects::{Dict, Object, ObjectId, Resolve, Rules, Span, Streams};
 
 use crate::codecs::ccitt::decode_ccitt;
@@ -40,9 +40,11 @@ pub struct DecodeOptions<'o> {
     pub apply_masks: bool,
 }
 
+/// [`DecodeOptions::ISO`], ISO 32000-2's rules, as every library crate of the family reads by
+/// default; a viewer asks for [`DecodeOptions::PDFIUM`].
 impl Default for DecodeOptions<'_> {
     fn default() -> Self {
-        Self::PDFIUM
+        Self::ISO
     }
 }
 
@@ -380,10 +382,7 @@ where
     {
         return Err(Error::NotAnImage);
     }
-    let filter_reading = match options.color.rules {
-        Rules::Iso => FilterReading::Qpdf,
-        _ => FilterReading::Pdfium,
-    };
+    let filter_reading = filter_reading(options.color.rules);
     let (stream_cap, limit_kind) = standard_filter_cap(objects, &stream.dict, limits)?;
     let decoded_stream = decode_inline_standard(
         objects,
@@ -519,10 +518,7 @@ where
         ImageStream::Missing => return Err(Error::NotAnImage),
         _ => return Err(Error::NotAnImage),
     };
-    let filter_reading = match options.color.rules {
-        Rules::Iso => FilterReading::Qpdf,
-        _ => FilterReading::Pdfium,
-    };
+    let filter_reading = filter_reading(options.color.rules);
     let narrowed = NarrowResolve {
         inner: objects,
         _marker: core::marker::PhantomData,

@@ -367,9 +367,9 @@ where
     let read = widget_toggle(field, widget, objects, rules, limits, sink)?;
     let mut font = None;
     if let Some(name) = read.default_appearance().font_name.as_deref() {
-        match form.font(objects, name, limits)? {
+        match form.font(objects, name, rules, limits)? {
             Some((dict, _)) if plain_zapf_dingbats(dict, objects) => {
-                let found = form.field_font(objects, name, limits, sink)?;
+                let found = form.field_font(objects, name, rules, limits, sink)?;
                 if !found.is_fallback() && found.res().is_some() {
                     font = Some(found);
                 }
@@ -377,7 +377,7 @@ where
             Some(_) => {}
             // Read for what it tells: the default resources lack it.
             None => {
-                form.field_font(objects, name, limits, sink)?;
+                form.field_font(objects, name, rules, limits, sink)?;
             }
         }
     }
@@ -653,7 +653,7 @@ where
 {
     let read = widget_push(field, widget, objects, rules, limits, sink)?;
     let font = match read.font_name() {
-        Some(name) => form.field_font(objects, name, limits, sink)?,
+        Some(name) => form.field_font(objects, name, rules, limits, sink)?,
         None => FieldFont::standard(Std14::Helvetica),
     };
     let res = font.res().ok_or(Unmade::FontNotBindable)?;
@@ -1024,7 +1024,7 @@ where
     let choice = field_choice(field, objects, rules, limits, sink)?;
     let read = widget_choice(field, widget, &choice, objects, rules, limits, sink)?;
     let font = match read.font_name() {
-        Some(name) => form.field_font(objects, name, limits, sink)?,
+        Some(name) => form.field_font(objects, name, rules, limits, sink)?,
         None => FieldFont::standard(Std14::Helvetica),
     };
     let res = font.res().ok_or(Unmade::FontNotBindable)?;

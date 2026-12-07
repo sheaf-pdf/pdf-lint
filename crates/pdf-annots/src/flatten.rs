@@ -185,7 +185,8 @@ impl FlattenPlan {
 }
 
 /// Plans flattening of all eligible annotations on `page_dict` according to
-/// `opts`.
+/// `opts`, the page's `/Annots` and each appearance's `/BBox` and `/Matrix`
+/// read as `rules` reads them ([`page_annots`], [`stream_placement_matrix`]).
 ///
 /// `/Redact` marks are kept on the page, undrawn, unless
 /// [`FlattenOpts::include_redactions`] is set: painting a mark over content
@@ -201,6 +202,7 @@ pub fn plan_flatten<'o, R: Resolve<'o> + Copy>(
     page_dict: &'o Dict,
     page_id: Option<ObjectId>,
     page_resources: Option<&'o Object>,
+    rules: Rules,
     opts: FlattenOpts,
     limits: &Limits,
 ) -> Result<FlattenPlan, Error> {
@@ -209,6 +211,7 @@ pub fn plan_flatten<'o, R: Resolve<'o> + Copy>(
         page_dict,
         page_id,
         page_resources,
+        rules,
         opts,
         limits,
         |_| true,
@@ -226,11 +229,13 @@ pub fn plan_flatten<'o, R: Resolve<'o> + Copy>(
 /// # Errors
 ///
 /// Same error conditions as [`plan_flatten`].
+#[expect(clippy::too_many_arguments)]
 pub fn plan_flatten_filtered<'o, R, F>(
     objects: R,
     page_dict: &'o Dict,
     page_id: Option<ObjectId>,
     page_resources: Option<&'o Object>,
+    rules: Rules,
     opts: FlattenOpts,
     limits: &Limits,
     mut select: F,
@@ -239,7 +244,7 @@ where
     R: Resolve<'o> + Copy,
     F: FnMut(&Annot<'o>) -> bool,
 {
-    let annots = page_annots(objects, page_dict, page_id, Rules::Pdfium, limits)?;
+    let annots = page_annots(objects, page_dict, page_id, rules, limits)?;
     phase!(DEBUG, "plan_flatten", annots = annots.len());
     if annots.is_empty() {
         return Ok(FlattenPlan::default());
@@ -323,7 +328,7 @@ where
             continue;
         };
         let Some((_, _, place_mat)) =
-            stream_placement_matrix(objects, form_id, annot.rect(), limits)?
+            stream_placement_matrix(objects, form_id, annot.rect(), rules, limits)?
         else {
             continue;
         };

@@ -343,7 +343,7 @@ fn read<'o, R: Resolve<'o> + Streams + Copy>(objects: R, catalog: &'o Dict) {
         }
         assert!(form.full_name(fields.len()).is_none());
         for name in form.font_names() {
-            let _ = form.font(objects, name, &limits);
+            let _ = form.font(objects, name, rules, &limits);
         }
         let _ = (form.has_xfa(), form.quadding(), form.sig_flags());
         buttons_and_choices(objects, &form, rules, &limits);
@@ -1107,9 +1107,9 @@ fn widget_appearances<'o, R: Resolve<'o> + Streams + Copy>(
     use crate::appearance::{Unmade, text_for_widget, widget_text};
 
     for name in form.font_names() {
-        let quiet = form.field_font(objects, name, limits, &mut ());
+        let quiet = form.field_font(objects, name, rules, limits, &mut ());
         let mut faults: Vec<(Place, Fault)> = Vec::new();
-        let told = form.field_font(objects, name, limits, &mut faults);
+        let told = form.field_font(objects, name, rules, limits, &mut faults);
         same_font(&quiet, &told);
         let _ = format!("{faults:?}");
     }
@@ -1125,7 +1125,7 @@ fn widget_appearances<'o, R: Resolve<'o> + Streams + Copy>(
             let read = widget_text(field, widget, objects, rules, None, limits, &mut told);
             same_read(&quiet, &read);
             let expected = match &read {
-                Ok(read) => made_in_its_font(objects, form, read, limits, &mut told),
+                Ok(read) => made_in_its_font(objects, form, read, rules, limits, &mut told),
                 Err(err) => Err(err.clone()),
             };
 
@@ -1168,7 +1168,7 @@ fn widget_appearances<'o, R: Resolve<'o> + Streams + Copy>(
 }
 
 /// `read` made in the font its `/DA` names in `form`'s default resources
-/// (Helvetica where it names none), that font read under `&mut ()` and
+/// (Helvetica where it names none), that font read by `rules` under `&mut ()` and
 /// `told` alike; made twice the same, holding what `text` promises, and in
 /// a font the default resources lack, interpreted with no error and no
 /// fault.
@@ -1177,6 +1177,7 @@ fn made_in_its_font<'o, R: Resolve<'o> + Streams + Copy>(
     objects: R,
     form: &Form<'o>,
     read: &crate::appearance::WidgetText<'_>,
+    rules: Rules,
     limits: &Limits,
     told: &mut Vec<(Place, Fault)>,
 ) -> Result<crate::appearance::Appearance, crate::appearance::Unmade> {
@@ -1186,8 +1187,8 @@ fn made_in_its_font<'o, R: Resolve<'o> + Streams + Copy>(
 
     let (quiet, font) = match read.font_name() {
         Some(name) => (
-            form.field_font(objects, name, limits, &mut ()),
-            form.field_font(objects, name, limits, told),
+            form.field_font(objects, name, rules, limits, &mut ()),
+            form.field_font(objects, name, rules, limits, told),
         ),
         None => (
             Ok(FieldFont::standard(Std14::Helvetica)),
@@ -1933,7 +1934,7 @@ fn widget_buttons<'o, R: Resolve<'o> + Streams + Copy>(
                 assert!(!shows(&shown, caption), "a caption shown");
             }
             let font = match read.font_name() {
-                Some(name) => form.field_font(objects, name, limits, &mut told),
+                Some(name) => form.field_font(objects, name, rules, limits, &mut told),
                 None => Ok(FieldFont::standard(Std14::Helvetica)),
             };
             assert!(faults == told, "push_for_widget tells what reading tells");
@@ -2214,7 +2215,7 @@ fn widget_choices<'o, R: Resolve<'o> + Streams + Copy>(
                 assert!(!shows(&debug, label), "a label shown");
             }
             let font = match read.font_name() {
-                Some(name) => form.field_font(objects, name, limits, &mut told),
+                Some(name) => form.field_font(objects, name, rules, limits, &mut told),
                 None => Ok(FieldFont::standard(Std14::Helvetica)),
             };
             assert!(faults == told, "choice_for_widget tells what reading tells");

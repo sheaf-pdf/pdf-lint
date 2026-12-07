@@ -204,8 +204,13 @@ where
     if state.active_streams.contains(&stream_id) {
         return Ok(false);
     }
-    let Some((bbox, form_matrix, place)) =
-        stream_placement_matrix(objects, stream_id, annot_rect, &opts.limits.annots)?
+    let Some((bbox, form_matrix, place)) = stream_placement_matrix(
+        objects,
+        stream_id,
+        annot_rect,
+        opts.rules,
+        &opts.limits.annots,
+    )?
     else {
         return Ok(false);
     };

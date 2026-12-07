@@ -618,10 +618,15 @@ fn appearance_states_and_section_12_5_5_placement_matrix() {
     // Transformed BBox: `[0,0,20,10]` under `scale(2,2) + translate(10,20)` = `[10, 20, 50, 40]` (40x20).
     // Placed onto `annot_rect = [100, 200, 180, 240]` (80x40) -> `sx = 2, sy = 2`:
     // `tx = 100 - 10*2 = 80`, `ty = 200 - 20*2 = 160`!
-    let (_, form_mat, place) =
-        stream_placement_matrix(&store.objects, yes_id, annot.rect(), &Limits::DEFAULT)
-            .unwrap()
-            .unwrap();
+    let (_, form_mat, place) = stream_placement_matrix(
+        &store.objects,
+        yes_id,
+        annot.rect(),
+        Rules::Iso,
+        &Limits::DEFAULT,
+    )
+    .unwrap()
+    .unwrap();
     assert_eq!(
         place,
         Matrix {
@@ -1045,6 +1050,7 @@ fn builders_appearance_synthesis_and_page_flattening_roundtrip() {
         &page_dict,
         None,
         page_dict.get(b"Resources"),
+        Rules::Iso,
         disp_opts,
         &Limits::DEFAULT,
     )
@@ -1066,6 +1072,7 @@ fn builders_appearance_synthesis_and_page_flattening_roundtrip() {
         &page_dict,
         None,
         page_dict.get(b"Resources"),
+        Rules::Iso,
         disp_opts.with_redactions(true),
         &Limits::DEFAULT,
     )
@@ -1088,6 +1095,7 @@ fn builders_appearance_synthesis_and_page_flattening_roundtrip() {
         &page_dict,
         None,
         page_dict.get(b"Resources"),
+        Rules::Iso,
         print_opts,
         &Limits::DEFAULT,
     )
@@ -1101,6 +1109,7 @@ fn builders_appearance_synthesis_and_page_flattening_roundtrip() {
         &page_dict,
         None,
         page_dict.get(b"Resources"),
+        Rules::Iso,
         FlattenOpts::default(),
         &Limits::DEFAULT,
         |a| *a.subtype() == AnnotSubtype::Stamp,
@@ -1757,7 +1766,16 @@ fn flattening_keeps_redaction_marks_unless_asked() {
         assert!(push_page_annot(&mut page, id));
     }
     let plan = |page: &Dict, opts: FlattenOpts| {
-        plan_flatten(&store.objects, page, None, None, opts, &Limits::DEFAULT).unwrap()
+        plan_flatten(
+            &store.objects,
+            page,
+            None,
+            None,
+            Rules::Iso,
+            opts,
+            &Limits::DEFAULT,
+        )
+        .unwrap()
     };
     let ids = |ids: &[ObjectId]| ids.iter().map(|&id| Object::from(id)).collect::<Vec<_>>();
 
@@ -1819,6 +1837,7 @@ fn flattening_keeps_redaction_marks_unless_asked() {
             &page,
             None,
             None,
+            Rules::Iso,
             opts,
             &Limits::DEFAULT,
             |a| {
@@ -1846,6 +1865,7 @@ fn flattening_keeps_redaction_marks_unless_asked() {
         &page,
         None,
         None,
+        Rules::Iso,
         on,
         &Limits::DEFAULT,
         |a| *a.subtype() != AnnotSubtype::Redact,
@@ -1864,6 +1884,7 @@ fn flattening_keeps_redaction_marks_unless_asked() {
         &marks,
         None,
         None,
+        Rules::Iso,
         FlattenOpts::DEFAULT,
         &Limits::DEFAULT,
     )
@@ -1875,7 +1896,16 @@ fn flattening_keeps_redaction_marks_unless_asked() {
     assert!(p.removed_ids.is_empty());
     assert_eq!(p.kept_annots, ids(&[redact, second]));
     assert_eq!(p.combine_with_page(b"0 0 1 1 re f"), b"0 0 1 1 re f");
-    let p = plan_flatten(&store.objects, &marks, None, None, on, &Limits::DEFAULT).unwrap();
+    let p = plan_flatten(
+        &store.objects,
+        &marks,
+        None,
+        None,
+        Rules::Iso,
+        on,
+        &Limits::DEFAULT,
+    )
+    .unwrap();
     assert!(p.changed());
     assert_eq!((p.drawn_count, p.removed_count), (2, 2));
     assert!(p.kept_annots.is_empty());
@@ -1931,6 +1961,7 @@ fn flattening_keeps_a_kept_redaction_marks_popup() {
         &marks,
         None,
         None,
+        Rules::Iso,
         FlattenOpts::DEFAULT,
         &Limits::DEFAULT,
         |_| {
@@ -1947,7 +1978,16 @@ fn flattening_keeps_a_kept_redaction_marks_popup() {
 
     // With the marks asked for, their pop-ups go with them.
     let on = FlattenOpts::DEFAULT.with_redactions(true);
-    let p = plan_flatten(&store.objects, &marks, None, None, on, &Limits::DEFAULT).unwrap();
+    let p = plan_flatten(
+        &store.objects,
+        &marks,
+        None,
+        None,
+        Rules::Iso,
+        on,
+        &Limits::DEFAULT,
+    )
+    .unwrap();
     assert_eq!((p.drawn_count, p.removed_count), (3, 6));
     assert_eq!(p.removed_ids, marks_and_popups);
     assert!(p.kept_annots.is_empty());
@@ -1962,6 +2002,7 @@ fn flattening_keeps_a_kept_redaction_marks_popup() {
         &page,
         None,
         None,
+        Rules::Iso,
         FlattenOpts::DEFAULT,
         &Limits::DEFAULT,
     )

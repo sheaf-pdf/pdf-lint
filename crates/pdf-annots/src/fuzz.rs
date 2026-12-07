@@ -156,7 +156,7 @@ pub fn check(data: &[u8]) {
                 if let Some(ap) = a.appearances()
                     && let Some(sid) = ap.stream(AppearanceMode::Normal, false, false)
                 {
-                    let _ = stream_placement_matrix(&map, sid, a.rect(), &limits);
+                    let _ = stream_placement_matrix(&map, sid, a.rect(), rules, &limits);
                 }
                 let syn = synth_annot(a);
                 if let Some(syn) = &syn {
@@ -211,6 +211,7 @@ pub fn check(data: &[u8]) {
                     &page_dict,
                     None,
                     page_dict.get(b"Resources"),
+                    rules,
                     FlattenOpts::for_target(target),
                     &limits,
                 ) {
@@ -223,6 +224,7 @@ pub fn check(data: &[u8]) {
                         &page_dict,
                         None,
                         page_dict.get(b"Resources"),
+                        rules,
                         FlattenOpts::for_target(target).with_redactions(true),
                         &limits,
                     ) {
@@ -406,6 +408,7 @@ pub fn over<'o, R: Resolve<'o> + Copy>(objects: R, trailer: &'o Dict) {
             page.id,
             page.attribute(pdf_semantics::pages::Inheritable::Resources)
                 .map(|a| a.written),
+            Rules::Pdfium,
             FlattenOpts::default(),
             &limits,
         );
@@ -415,6 +418,7 @@ pub fn over<'o, R: Resolve<'o> + Copy>(objects: R, trailer: &'o Dict) {
             page.id,
             page.attribute(pdf_semantics::pages::Inheritable::Resources)
                 .map(|a| a.written),
+            Rules::Pdfium,
             FlattenOpts::default().with_redactions(true),
             &limits,
         );
