@@ -6,6 +6,7 @@ use std::path::Path;
 
 use pdf_crypt::Password;
 use pdf_filters::Backend;
+use pdf_objects::Bounds;
 use pdf_objects::pdf_tokenizer::Rules;
 #[cfg(any(unix, windows))]
 use pdf_structure::read::FileBytes;
@@ -65,7 +66,13 @@ pub struct Options<'a> {
     /// index here. None by default, for the empty password. They're
     /// borrowed for the open alone: nothing keeps them.
     pub passwords: &'a [Password<'a>],
-    /// The caps it's read under: [`Limits::DEFAULT`] by default.
+    /// The bounds its reading reads under ([`read::Options::bounds`]):
+    /// [`Bounds::DEFAULT`] by default. No stream it decodes comes to more
+    /// than `stream_bytes`, and the streams the reading decodes and keeps
+    /// to no more than `memory` in all.
+    pub bounds: Bounds,
+    /// The caps each crate's calls run under: [`Limits::DEFAULT`] by
+    /// default.
     pub limits: Limits,
     /// The rules it's read by: PDFium's by default, `Rules::Iso` for ISO
     /// 32000-2's. They're the rules the file is read by
@@ -93,10 +100,11 @@ pub struct Options<'a> {
 
 impl Options<'static> {
     /// The options a file is opened with unless it's given others: no
-    /// password but the empty one, [`Limits::DEFAULT`], and a viewer's
-    /// reading, PDFium's rules, zlib-rs, no fault looked for.
+    /// password but the empty one, [`Bounds::DEFAULT`], [`Limits::DEFAULT`],
+    /// and a viewer's reading, PDFium's rules, zlib-rs, no fault looked for.
     pub const DEFAULT: Options<'static> = Options {
         passwords: &[],
+        bounds: Bounds::DEFAULT,
         limits: Limits::DEFAULT,
         rules: Rules::Pdfium,
         flate: Backend::ZlibRs,
@@ -116,6 +124,7 @@ impl fmt::Debug for Options<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut s = f.debug_struct("Options");
         s.field("passwords", &self.passwords.len())
+            .field("bounds", &self.bounds)
             .field("limits", &self.limits)
             .field("rules", &self.rules)
             .field("flate", &self.flate)
@@ -198,7 +207,7 @@ impl<'a> Options<'a> {
     /// The reading's options: these, the rest pdf-structure's defaults.
     const fn reading(&self) -> read::Options<'a> {
         let mut options = read::Options::DEFAULT;
-        options.limits = self.limits.read;
+        options.bounds = self.bounds;
         options.flate = self.flate;
         options.passwords = self.passwords;
         options.faults = self.faults;

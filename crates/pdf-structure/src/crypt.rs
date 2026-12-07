@@ -264,13 +264,19 @@ pub(crate) fn is_xref(dict: &Dict) -> bool {
 /// doesn't read.
 pub(crate) type Get<'g, 'o, E> = &'g dyn Fn(ObjectId) -> Result<Option<&'o Object>, E>;
 
-/// `o` with its references followed, as many as an object's way to the
-/// catalog may take.
+/// How many references [`follow`] and [`metadata_stream`] follow, at the
+/// most, on the way from the trailer to the catalog and from the catalog
+/// to its metadata stream: a number of ours, past which a chain reads as
+/// none (a limit of kind 4, [`pdf_objects::limits`]).
+const REFERENCES: usize = 8;
+
+/// `o` with its references followed, at most [`REFERENCES`]; none for a
+/// reference to no object, or a longer chain.
 pub(crate) fn follow<'o, E>(
     get: Get<'_, 'o, E>,
     mut o: &'o Object,
 ) -> Result<Option<&'o Object>, E> {
-    for _ in 0..8 {
+    for _ in 0..REFERENCES {
         match o.value() {
             Value::Ref(id) => match get(*id)? {
                 Some(to) => o = to,
@@ -300,7 +306,7 @@ pub(crate) fn metadata_stream<'o, E>(
         return Ok(None);
     };
     let mut last = None;
-    for _ in 0..8 {
+    for _ in 0..REFERENCES {
         match o.value() {
             Value::Ref(id) => match get(*id)? {
                 Some(to) => (o, last) = (to, Some(*id)),

@@ -46,7 +46,8 @@
 //!   [`pdf_structure::Reading`] or [`pdf_structure::Document`]. Import common
 //!   types in one line with [`prelude`].
 //!
-//! Resource limits across all subsystems live in [`Limits`], and errors unify
+//! What a file's reading decodes is bounded by [`Options::bounds`], resource
+//! limits across the other subsystems live in [`Limits`], and errors unify
 //! into [`Error`]. Untrusted files never cause panics. Methods ending in
 //! `_with` report recoverable spec departures to a
 //! [`fault::Sink`](pdf_objects::fault::Sink), while plain methods skip fault

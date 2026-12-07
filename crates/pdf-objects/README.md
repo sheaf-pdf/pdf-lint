@@ -16,6 +16,7 @@ Owned PDF syntax objects, byte-span tracking, iterative parser and serializer, t
   - `Resolve` looks up indirect objects by `ObjectId` (implemented for `&BTreeMap`, `&HashMap`, smart pointers, trait objects, and closures wrapped in `ResolveFn` / `resolve_fn`), with `try_resolve` returning `Unreadable`.
   - `Streams` extends `Resolve` to return decrypted, filter-decoded stream bytes bounded by `limit` (`decoded`, plus `decoded_standard` returning `DecodedStream` with any trailing `FilterTail` / `FilterStep` for image codecs; `WithStreams` pairs any resolver with a bounded stream closure).
   - `fault::Sink<F>` collects recoverable spec departures with their `Place`; pass `&mut ()` to disable fault collection at zero cost.
+- **Resource limits by what each is for (`limits`):** Hostile input is the only kind a caller sets, as `Bounds` (`stream_bytes` for one stream or decoded item, `memory` for what one call decodes or allocates in all, `work` for the steps one call takes over items a file drives); each call spends one `Budget` made from them, handed down through every crate it reaches. The other kinds are constants: a rule of the API, where PDFium or ISO 32000 stops, and what an engine or the stack can't do, such as the family-wide `HOPS` (32) a chain of references is followed through.
 
 ## Quickstart: Objects, Dictionaries, and Text Strings
 

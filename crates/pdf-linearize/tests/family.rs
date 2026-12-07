@@ -1056,16 +1056,28 @@ fn linearize_bytes_is_linearize_of_what_it_reads() {
     );
 }
 
-/// What opens a file is the caller's: under caps it can't read under, it's
+/// What opens a file is the caller's: under bounds it can't read under, its
+/// catalog in an object stream that the reading's memory doesn't reach, it's
 /// refused.
 #[test]
 fn linearize_bytes_opens_a_file_as_it_s_told() {
-    let bytes = built(&two_pages(""));
+    let plain = built(&two_pages(""));
+    let reading = Reading::open(&plain[..], &read::Options::DEFAULT).unwrap();
+    let doc = reading.to_document().unwrap();
+    let mut packed = write::Options::DEFAULT;
+    packed.kind = XrefKind::Stream;
+    packed.pack = Some(write::Pack::DEFAULT);
+    let mut bytes = Vec::new();
+    write::document(&mut bytes, &doc, None, Some(&reading), &packed).unwrap();
     assert!(family::linearize_bytes(&bytes, &table()).is_ok());
     let mut options = table();
-    options.read.limits.parser.nesting = 0;
+    options.read.bounds.memory = 0;
     let refused = family::linearize_bytes(&bytes, &options);
-    assert!(refused.is_err(), "{:?}", refused.map(|_| ()));
+    assert!(
+        matches!(refused, Err(Error::NoCatalog)),
+        "{:?}",
+        refused.map(|_| ())
+    );
 }
 
 #[test]

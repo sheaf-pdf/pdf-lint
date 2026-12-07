@@ -13,10 +13,6 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Limits {
-    /// The reading's (pdf-structure's): what a stream and the reading's
-    /// streams in all decode to, how many cross-reference sections and
-    /// entries are read, and pdf-objects' parser's caps on each object.
-    pub read: pdf_structure::Limits,
     /// What a page's content is read under (pdf-content-streams'): what its
     /// streams joined come to
     /// ([`content`](pdf_content_streams::Limits::content)), its operands and
@@ -74,7 +70,6 @@ impl Limits {
     /// The caps a file is read under unless it's given others: each crate's
     /// own defaults, and a font budget of 256 MiB.
     pub const DEFAULT: Limits = Limits {
-        read: pdf_structure::Limits::DEFAULT,
         content: pdf_content_streams::Limits::DEFAULT,
         semantics: pdf_semantics::Limits::DEFAULT,
         fonts: pdf_fonts::Limits::DEFAULT,
@@ -296,7 +291,6 @@ mod tests {
     #[test]
     fn each_crates_defaults_and_one_value_for_the_walks() {
         let limits = Limits::DEFAULT;
-        assert_eq!(limits.read, pdf_structure::Limits::DEFAULT);
         assert_eq!(limits.content, pdf_content_streams::Limits::DEFAULT);
         assert_eq!(limits.semantics, pdf_semantics::Limits::DEFAULT);
         assert_eq!(limits.fonts, pdf_fonts::Limits::DEFAULT);

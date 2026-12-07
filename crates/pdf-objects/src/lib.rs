@@ -56,9 +56,11 @@
 //! - **Resolver, dual-mode access, bounds, and diagnostic traits ([`Resolve`], [`Streams`],
 //!   [`access`], [`limits`], [`fault`]):** Borrowed indirect object lookup ([`Resolve`],
 //!   [`ResolveFn`], [`Triage`]), ISO vs. PDFium object accessors ([`access`]), bounded decoded
-//!   stream access ([`Streams`], [`DecodedStream`], [`StreamStatus`], [`WithStreams`]), shared
-//!   resource bounds and live accounting ([`Bounds`], [`Budget`]), and zero-cost-when-disabled
-//!   fault sinks ([`fault::Sink`], [`fault::Place`], [`fault::quote`]).
+//!   stream access ([`Streams`], [`DecodedStream`], [`StreamStatus`], [`WithStreams`]), the
+//!   caller's bounds on hostile input and the budget each call spends of them ([`Bounds`],
+//!   [`Budget`]) beside the family-wide constants ([`limits::HOPS`], [`limits::WORK_BYTES`]),
+//!   and zero-cost-when-disabled fault sinks ([`fault::Sink`], [`fault::Place`],
+//!   [`fault::quote`]).
 
 use std::collections::{BTreeMap, HashMap};
 use std::hash::BuildHasher;

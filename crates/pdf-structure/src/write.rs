@@ -815,7 +815,7 @@ impl<S: ByteSource> sealed::Reads for Reading<S> {
         let ends = (revisions.iter().take(revisions.len().saturating_sub(1)))
             .filter_map(|revision| revision.end);
         for end in ends {
-            let Ok(prefix) = self.prefix(end.line(), self.limits()) else {
+            let Ok(prefix) = self.prefix(end.line(), self.bounds()) else {
                 continue;
             };
             if prefix.handler().is_some_and(|h| h.has_key(key)) {

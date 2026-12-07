@@ -1,56 +1,42 @@
-//! What a reading reads under: one value for every cap, and the options a
-//! caller opens a file with.
+//! What a reading reads under: the options a caller opens a file with,
+//! and the reader's own caps, which its tests set small.
 
 use pdf_crypt::Password;
 use pdf_filters::Backend;
-use pdf_objects::Rules;
+use pdf_objects::limits::Bounds;
+use pdf_objects::{Rules, parse};
 
-use super::{BUDGET, SECTIONS, STREAM};
+use super::SECTIONS;
 
-/// The caps a reading of a file reads under, so that what a file says
-/// can't make the reader read, or hold in memory, without end. A caller
-/// sets them on a copy of [`Limits::DEFAULT`] (`limits.stream = 1 << 20`,
-/// say), as it does [`Options`]'.
-/// Not exhaustive, as more caps may come.
+/// The reader's own caps, of the kinds a caller doesn't set: each a
+/// constant but in this crate's tests and fuzz body, which set them small
+/// ([`Options::caps`]). pdf-objects' parser's on each object
+/// ([`parse::Limits::DEFAULT`]: values nested at most
+/// [`NESTING`](super::NESTING) deep, and at most 2^25 of them in one); the
+/// cross-reference sections the `/Prev` chain may have ([`SECTIONS`]); and
+/// the cross-reference entries the reader reads, none for its rule from
+/// the file's length ([`Reading::entries`](super::Reading::entries)).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct Limits {
-    /// pdf-objects' parser's, on each object: values nested at most
-    /// [`NESTING`](super::NESTING) deep, and at most 2^25 of them in one.
-    pub parser: pdf_objects::parse::Limits,
-    /// How many cross-reference sections the `/Prev` chain may have:
-    /// [`SECTIONS`], 1024, by default.
-    pub sections: usize,
-    /// How many bytes a stream the reader decodes may decode to; more is
-    /// cut off there. [`STREAM`], 256 MiB, by default.
-    pub stream: usize,
-    /// How many bytes the streams a reading decodes, and keeps, may decode
-    /// to in all; more is cut off. [`BUDGET`], 1 GiB, by default.
-    pub budget: usize,
-    /// How many cross-reference entries the reader reads; none for as many
-    /// as the file has bytes, or 2²⁰ if that's more, the default. Objects
-    /// can be numbered sparsely, so not their numbers but their count.
-    pub entries: Option<usize>,
+pub(crate) struct Caps {
+    /// pdf-objects' parser's, on each object.
+    pub(crate) parser: parse::Limits,
+    /// How many cross-reference sections the `/Prev` chain may have.
+    pub(crate) sections: usize,
+    /// How many cross-reference entries the reader reads; none for as
+    /// many as the file has bytes, or 2²⁰ if that's more.
+    pub(crate) entries: Option<usize>,
 }
 
-impl Limits {
-    /// The limits a reading reads under unless it's given others.
-    pub const DEFAULT: Limits = Limits {
-        parser: pdf_objects::parse::Limits::DEFAULT,
+impl Caps {
+    /// The caps every reading but the tests' reads under.
+    pub(crate) const DEFAULT: Caps = Caps {
+        parser: parse::Limits::DEFAULT,
         sections: SECTIONS,
-        stream: STREAM,
-        budget: BUDGET,
         entries: None,
     };
 }
 
-impl Default for Limits {
-    fn default() -> Limits {
-        Limits::DEFAULT
-    }
-}
-
-/// How a file is opened: under which [`Limits`], as of which
+/// How a file is opened: under which [`Bounds`], as of which
 /// cross-reference section, by which passwords where it's encrypted, which
 /// Flate backend its streams inflate on, whether its faults are looked
 /// for, and how it's read where its sections or objects aren't where it
@@ -64,8 +50,13 @@ impl Default for Limits {
 #[derive(Debug, Clone, Copy)]
 #[non_exhaustive]
 pub struct Options<'a> {
-    /// The caps it reads under.
-    pub limits: Limits,
+    /// The bounds it reads under ([`Bounds::DEFAULT`] by default): no
+    /// stream it decodes comes to more than [`Bounds::stream_bytes`], more
+    /// being cut off there, and the streams it decodes and keeps come to
+    /// no more than [`Bounds::memory`] in all, more being cut off, in the
+    /// reading's own scope, apart from any call's. Its `work` isn't the
+    /// reading's: a call that reads through it spends its own.
+    pub bounds: Bounds,
     /// The file as of the cross-reference section at this byte: read from
     /// there along its `/Prev` chain, as if it were the newest, so that
     /// what later updates wrote isn't in it, nor found by a scan for an
@@ -240,6 +231,9 @@ pub struct Options<'a> {
     /// object; and an object stream written twice under one number, of
     /// which PDFium decodes both.
     pub rules: Rules,
+    /// The reader's own caps, [`Caps::DEFAULT`] but in this crate's tests
+    /// and fuzz body.
+    pub(crate) caps: Caps,
 }
 
 /// What a reading does with the faults it finds ([`Options::faults`]).
@@ -266,16 +260,17 @@ pub enum Faults {
 
 impl Options<'static> {
     /// The options a file is opened with unless it's given others: the
-    /// default limits, the file as its `startxref` gives it, miniz_oxide's
+    /// default bounds, the file as its `startxref` gives it, miniz_oxide's
     /// Flate, no password but the empty one, faults looked for, and
     /// [`Rules::Iso`].
     pub const DEFAULT: Options<'static> = Options {
-        limits: Limits::DEFAULT,
+        bounds: Bounds::DEFAULT,
         section: None,
         flate: Backend::MinizOxide,
         passwords: &[],
         faults: Faults::Kept,
         rules: Rules::Iso,
+        caps: Caps::DEFAULT,
     };
 }
 

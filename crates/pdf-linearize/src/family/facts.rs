@@ -288,14 +288,16 @@ fn decoded<S: ByteSource>(reading: &Reading<S>, id: ObjectId) -> Result<HintData
     let limited = |error: &pdf_structure::pdf_filters::Error| {
         (error.faults.iter()).any(|&(_, fault)| fault == Fault::Limit)
     };
-    Ok(match reading.decoded_within(id, reading.limits().stream) {
-        Ok(data) => HintData::Decoded(data),
-        Err(read::Error::NotAStream { .. }) => HintData::NotAStream,
-        Err(read::Error::Decode(error)) if !error.data.is_empty() && !limited(&error) => {
-            HintData::Decoded(error.data)
-        }
-        Err(error) => unread_by(error, id)?.map_or(HintData::Undecodable, HintData::Unread),
-    })
+    Ok(
+        match reading.decoded_within(id, reading.bounds().stream_bytes) {
+            Ok(data) => HintData::Decoded(data),
+            Err(read::Error::NotAStream { .. }) => HintData::NotAStream,
+            Err(read::Error::Decode(error)) if !error.data.is_empty() && !limited(&error) => {
+                HintData::Decoded(error.data)
+            }
+            Err(error) => unread_by(error, id)?.map_or(HintData::Undecodable, HintData::Unread),
+        },
+    )
 }
 
 /// The pages by ISO's rules, and what the nodes on their way hold, set on
@@ -376,7 +378,7 @@ fn page_tree<S: ByteSource>(
 /// with a file is a fact. What the reader didn't read for its own reason, its
 /// caps, no key, or filters it doesn't take, is said as that, the hint
 /// stream's in its data ([`HintData::Unread`]), the sections' and the page
-/// tree's in [`Facts::unread`]. The caps are the reading's (`read::Limits`)
+/// tree's in [`Facts::unread`]. The caps are the reading's (its `read::Bounds`)
 /// and, on the page tree, [`Limits::pages`] on the pages and the nodes its
 /// walk reads, each, and [`Limits::page_depth`] on its depth. A page tree's
 /// node in an object stream the reader doesn't decode, through filters it
@@ -730,10 +732,10 @@ mod tests {
         file
     }
 
-    /// Stream 1's data in `file`, as the facts read it, under `limits`.
-    fn data_of(file: &[u8], limits: read::Limits) -> HintData {
+    /// Stream 1's data in `file`, as the facts read it, under `bounds`.
+    fn data_of(file: &[u8], bounds: read::Bounds) -> HintData {
         let mut options = Open::DEFAULT;
-        options.limits = limits;
+        options.bounds = bounds;
         let reading = Reading::open(file, &options).unwrap();
         decoded(&reading, ObjectId::new(1, 0)).unwrap()
     }
@@ -744,22 +746,22 @@ mod tests {
     /// file's, and so is a `/Filter` or `/DecodeParms` that isn't one.
     #[test]
     fn what_the_reader_doesnt_read_is_told_from_damage() {
-        let mut limits = read::Limits::DEFAULT;
+        let mut limits = read::Bounds::DEFAULT;
         let plain = streamed("", "abcdef");
         assert_eq!(
             data_of(&plain, limits),
             HintData::Decoded(b"abcdef".to_vec())
         );
-        limits.stream = 6;
+        limits.stream_bytes = 6;
         assert_eq!(
             data_of(&plain, limits),
             HintData::Decoded(b"abcdef".to_vec())
         );
-        limits.stream = 5;
+        limits.stream_bytes = 5;
         assert_eq!(data_of(&plain, limits), HintData::Unread(Unread::Capped));
         let hex = streamed("/Filter /ASCIIHexDecode", "616263646566>");
         assert_eq!(data_of(&hex, limits), HintData::Unread(Unread::Capped));
-        let limits = read::Limits::DEFAULT;
+        let limits = read::Bounds::DEFAULT;
         assert_eq!(data_of(&hex, limits), HintData::Decoded(b"abcdef".to_vec()));
         for filter in ["/DCTDecode", "/XXXDecode"] {
             let image = streamed(&format!("/Filter {filter}"), "abcdef");

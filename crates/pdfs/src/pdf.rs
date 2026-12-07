@@ -620,7 +620,9 @@ impl<S: ByteSource> Pdf<S> {
 
     /// Stream `id`'s data, decrypted and decoded through its filters, as a
     /// viewer takes it (pdf-objects' [`Streams`]): what decodes of a stream
-    /// that decodes only in part, up to [`Limits::read`]'s cap on a stream.
+    /// that decodes only in part, up to the cap on a stream its
+    /// [`Options::bounds`](crate::Options::bounds) give
+    /// ([`Bounds::stream_bytes`](pdf_objects::Bounds::stream_bytes)).
     ///
     /// ```
     /// use pdfs::prelude::*;

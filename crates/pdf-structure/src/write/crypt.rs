@@ -178,9 +178,10 @@ impl Used {
         used.whole &= read.is_some();
         if let Some(at) = reading.as_of() {
             let options = Options {
-                limits: *reading.limits(),
+                bounds: *reading.bounds(),
                 passwords: &[],
                 faults: Faults::Off,
+                caps: reading.caps(),
                 ..Options::DEFAULT
             };
             let reached = match Reading::open(reading.source(), &options) {

@@ -248,7 +248,7 @@ mod tests {
         let file = file(Xref::Table);
         let reading = Reading::open(&file[..], &Options::DEFAULT).unwrap();
         let made = spans(|| {
-            reading.prefix(file.len(), reading.limits()).unwrap();
+            reading.prefix(file.len(), reading.bounds()).unwrap();
         });
         let prefix = [("prefix", Level::DEBUG), ("open", Level::DEBUG)];
         assert_eq!(

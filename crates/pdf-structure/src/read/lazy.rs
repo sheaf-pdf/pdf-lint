@@ -715,7 +715,7 @@ fn a_document_is_loaded_from_bytes_under_options_and_by_a_password() {
     let size = 64 << 10;
     let file = streams_of(2, size);
     let mut options = Options::DEFAULT;
-    (options.limits.stream, options.limits.budget) = (size, size + size / 2);
+    (options.bounds.stream_bytes, options.bounds.memory) = (size, size + size / 2);
     let reading = Reading::open(&file[..], &options).unwrap();
     let doc = reading.to_document().unwrap();
     assert!(doc.get(ObjectId::new(2, 0)).is_ok());
@@ -1179,8 +1179,8 @@ fn the_budget_cuts_the_stream_decoded_last_whole_by_number_on_demand_as_asked() 
     let size = 64 << 10;
     let file = streams_of(2, size);
     let mut options = Options::DEFAULT;
-    options.limits.stream = size;
-    options.limits.budget = size + size / 2;
+    options.bounds.stream_bytes = size;
+    options.bounds.memory = size + size / 2;
     let read = whole(&file, &[], &options);
     let doc = &read.document;
     assert!(read.reached);
@@ -1214,7 +1214,7 @@ fn the_budget_cuts_the_stream_decoded_last_whole_by_number_on_demand_as_asked() 
     assert!(reached(&reading));
     assert_eq!(reading.into_document().unwrap(), kept);
     // With the budget for both, neither reaches it.
-    options.limits.budget = 2 * size;
+    options.bounds.memory = 2 * size;
     let read = whole(&file, &[], &options);
     assert!(!read.reached);
     assert!(read.document.get(ObjectId::new(3, 0)).is_ok());
@@ -1228,7 +1228,7 @@ fn threads_decoding_near_the_budget_never_wrap_it() {
     let size = 16 << 10;
     let file = streams_of(17, size);
     let mut options = Options::DEFAULT;
-    options.limits.budget = 2 * size;
+    options.bounds.memory = 2 * size;
     for _ in 0..20 {
         let reading = open(&file, &[], &options);
         std::thread::scope(|scope| {
@@ -1330,7 +1330,7 @@ fn an_object_stream_bomb_is_cut_at_its_cap_quickly() {
     file.extend_from_slice(&rows);
     file.extend_from_slice(format!("\nendstream\nendobj\nstartxref\n{four}\n%%EOF\n").as_bytes());
     let mut options = Options::DEFAULT;
-    options.limits.stream = 1 << 20;
+    options.bounds.stream_bytes = 1 << 20;
     let started = Instant::now();
     let reading = open(&file, &[], &options);
     assert!(reading.get(ObjectId::new(1, 0)).is_ok());
@@ -1573,7 +1573,7 @@ fn a_reading_unlocked_decodes_on_what_opening_left_and_says_what_opening_says() 
     let at = find(&file, b"/Root 1 0 R").unwrap();
     let file = [&file[..at], encrypt.as_bytes(), &file[at + 11..]].concat();
     let mut options = Options::DEFAULT;
-    (options.limits.stream, options.limits.budget) = (objects.len(), objects.len());
+    (options.bounds.stream_bytes, options.bounds.memory) = (objects.len(), objects.len());
     let user = [Password("user")];
     let reading = Reading::open(&file[..], &options).unwrap();
     assert_eq!(*reading.encryption(), Encryption::Plain);

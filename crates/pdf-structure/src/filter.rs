@@ -167,13 +167,20 @@ pub(crate) fn without_identity_crypt<'a>(dict: &'a Dict, resolve: Resolve<'_, 'a
     Some(out)
 }
 
-/// `o`, or what it refers to: references followed, as many as a chain of
-/// them may take; none for a null, or a reference to no object.
+/// How many references a `/Filter` or `/DecodeParms` value, or one of
+/// their elements, is followed through, at the most: a number of ours, past
+/// which a chain reads as none (a limit of kind 4,
+/// [`pdf_objects::limits`]).
+const REFERENCES: usize = 8;
+
+/// `o`, or what it refers to: references followed, at most
+/// [`REFERENCES`]; none for a null, a reference to no object, or a longer
+/// chain.
 fn resolved<'a>(
     mut o: &'a Object,
     resolve: Resolve<'_, 'a>,
 ) -> Result<Option<&'a Object>, Unfiltered> {
-    for _ in 0..8 {
+    for _ in 0..REFERENCES {
         match (o.value(), resolve) {
             (Value::Ref(_), None) => return Err(Unfiltered::Reference),
             (Value::Ref(id), Some(resolve)) => match resolve(*id) {

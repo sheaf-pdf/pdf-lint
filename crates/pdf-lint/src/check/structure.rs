@@ -668,8 +668,9 @@ const XMP_UNPLACED: &str = "the packet's stream isn't known";
 
 /// Why a packet isn't read: its stream's data decodes past a cap the
 /// reader reads under
-/// ([`Limits::stream`](crate::pdf_structure::read::Limits::stream)) no
-/// further than what's read of a packet, so what came may not be all of it.
+/// ([`Bounds::stream_bytes`](crate::pdf_structure::read::Bounds::stream_bytes))
+/// no further than what's read of a packet, so what came may not be all of
+/// it.
 const XMP_CAPPED: &str = "a metadata stream decoded past a cap it's read under";
 
 /// Why a packet isn't read: the source gives no data of its stream, though
@@ -3485,7 +3486,7 @@ mod tests {
         let value = format!("<e xmlns=\"a:b\" a=\"{}\"/>", "a".repeat(2 << 10));
         let cut = [&claims[..at], value.as_bytes(), &claims[at..]].concat();
         let mut capped = default;
-        capped.limits.stream = 1 << 10;
+        capped.bounds.stream_bytes = 1 << 10;
         for file in [metadata(&cut, ""), metadata(&fixture::zlib(&cut), flate)] {
             let read = beside(&file, &capped, &ALL);
             assert_eq!(xmp_of(&read, &cut), [], "{read}");

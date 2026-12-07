@@ -441,11 +441,18 @@ fn map_filter_param<T, E>(
     })
 }
 
+/// How many references a `/Filter` or `/DecodeParms` value, or one of their elements, is followed
+/// through, at the most: a number of ours, past which a chain reads as none (a limit of kind 4,
+/// [`limits`](crate::limits)).
+const REFERENCES: usize = 8;
+
+/// `o`, or what its references lead to, followed at most [`REFERENCES`] times: none for a null,
+/// a reference to no object, or a longer chain.
 fn chain_resolved<'a, E>(
     mut o: &'a Object,
     resolve: Option<&dyn Fn(ObjectId) -> Result<Option<&'a Object>, E>>,
 ) -> Result<Option<&'a Object>, FilterChainError<E>> {
-    for _ in 0..8 {
+    for _ in 0..REFERENCES {
         match (o.value(), resolve) {
             (Value::Ref(_), None) => return Err(Unfiltered::Reference.into()),
             (Value::Ref(id), Some(resolve)) => {

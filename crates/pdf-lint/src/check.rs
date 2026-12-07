@@ -1491,9 +1491,9 @@ pub fn check(source: &dyn Source, hold: &Hold, options: &Options) -> Report {
 /// walk is over, what was asked of it kept for the check: at most
 /// 256 of them, the newest first, their cross-reference entries in all at
 /// most four times what the file's reading may list
-/// ([`Limits::entries`](crate::bytes::Limits::entries)), each under the
-/// file's reading's limits but a 64th of its budget
-/// ([`Limits::budget`](crate::bytes::Limits::budget)), so that what they
+/// ([`Reading::listable`](crate::bytes::Reading::listable)), each under the
+/// file's reading's bounds but a 64th of its memory
+/// ([`Bounds::memory`](crate::bytes::Bounds::memory)), so that what they
 /// decode and keep is at most four times what the file's may. Past either,
 /// for a revision whose end isn't known, and where the object doesn't read
 /// there, it's counted as not checked, as [`check`] counts it.
@@ -2072,7 +2072,7 @@ const UNTOLD: &str = "an earlier revision's trailer, before a revision whose num
 /// Why the earlier revisions' trailers of a file aren't checked, every
 /// object held, when the reader read more than one cross-reference section
 /// but kept no revisions: their numbers are more in all than it reads
-/// entries ([`Limits::entries`](crate::bytes::Limits::entries)).
+/// entries ([`Reading::listable`](crate::bytes::Reading::listable)).
 const UNKEPT: &str = "the earlier revisions' trailers, which the reader didn't keep";
 
 /// An earlier revision's trailer, as `table`, not checked for `why`.
@@ -8000,13 +8000,11 @@ mod tests {
         assert_eq!(report.checked.get("FileTrailer"), Some(&3), "{report}");
         assert_eq!(trailers(&check(&doc, &some, &Options::default())), []);
 
-        // Read listing no more than three entries: the four later
-        // revisions list four numbers in all, so none is kept.
-        let mut options = bytes::Options::DEFAULT;
-        options.limits.entries = Some(3);
-        let doc = (bytes::Reading::open(&file.out[..], &options))
-            .and_then(bytes::Reading::into_document)
-            .unwrap();
+        // None kept, as the reader keeps none where the later revisions
+        // list more numbers in all than it reads entries: its sections
+        // read all the same.
+        let mut doc = bytes::document(&file.out, &bytes::Options::DEFAULT);
+        doc.set_revisions(Vec::new());
         assert!(doc.revisions().is_empty() && doc.faults().is_empty());
         let report = check(&doc, &all, &Options::default());
         assert_eq!(missing(&report), Vec::<String>::new(), "{report}");

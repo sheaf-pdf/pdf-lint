@@ -24,7 +24,7 @@ use sha2::{Digest, Sha256};
 
 use super::{Deflate, Encryptor, Entry, Error, Section, Unencryptable};
 use crate::fuzz::Flipped;
-use crate::read::{self, ByteSource, Limits, Options, Reading, XrefEntry};
+use crate::read::{self, Bounds, ByteSource, Options, Reading, XrefEntry};
 use crate::{Encryption, Record, Source, Unread, XrefKind, write};
 
 fn open(bytes: &[u8]) -> Reading<Arc<[u8]>> {
@@ -831,7 +831,7 @@ fn a_container_lists_each_member_where_it_is() {
 fn a_container_past_what_the_reader_takes_isn_t_made() {
     assert!(write::fits(write::MAX_DATA));
     assert!(!write::fits(write::MAX_DATA + 1));
-    assert_eq!(write::MAX_DATA, Limits::DEFAULT.stream);
+    assert_eq!(write::MAX_DATA, Bounds::DEFAULT.stream_bytes);
     // "1 0\n", then the member and its newline: one byte too many.
     let member = vec![0; write::MAX_DATA - 4];
     let made = write::container(&[(1, member)], Deflate::DEFAULT).unwrap();
@@ -3157,7 +3157,7 @@ fn packing_runs_out_of_numbers_writes_plain() {
     let objects = numbered();
     let open = |bytes: &[u8]| {
         let mut options = Options::DEFAULT;
-        options.limits.entries = Some(write::NUMBERS as usize);
+        options.caps.entries = Some(write::NUMBERS as usize);
         Reading::open(Arc::<[u8]>::from(bytes), &options).unwrap()
     };
     let bytes = packed_from(&objects, &[], last - 4, None).unwrap();
@@ -10954,7 +10954,7 @@ fn a_document_a_reading_doesn_t_read_alike_isn_t_taken() {
 /// writes then what that reading's own document writes, refused or not.
 /// Nor is a document that holds unread what the reading reads: read under a
 /// parser's limit that its pages and page nest past, by a reading under the
-/// default limits; one under the same limit takes it.
+/// default caps; one under the same limit takes it.
 #[test]
 fn a_document_isn_t_taken_by_a_reading_opened_otherwise() {
     for kind in KINDS_ENCRYPTED {
@@ -11013,7 +11013,7 @@ fn a_document_isn_t_taken_by_a_reading_opened_otherwise() {
     // deeper, unread.
     let file = spelled();
     let mut shallow = Options::DEFAULT;
-    shallow.limits.parser.nesting = 1;
+    shallow.caps.parser.nesting = 1;
     let under = |options| Reading::open(Arc::<[u8]>::from(&file[..]), options).unwrap();
     let doc = under(&shallow).into_document().unwrap();
     let unread: Vec<ObjectId> = doc.unread().map(|(id, _)| id).collect();

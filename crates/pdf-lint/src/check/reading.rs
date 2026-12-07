@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use pdf_linearize::family;
 
 use super::linearization::Placing;
-use crate::bytes::{ByteSource, Limits, Prefix, Reading, WithReading};
+use crate::bytes::{Bounds, ByteSource, Prefix, Reading, WithReading};
 use crate::object::{Object, ObjectId, Span};
 use crate::source::{Revision, Source};
 
@@ -28,7 +28,7 @@ const READINGS: usize = 256;
 /// many times what the file's own reading may list.
 const ENTRIES: usize = 4;
 
-/// What part of the file's reading's budget each earlier revision's
+/// What part of the file's reading's memory each earlier revision's
 /// reading decodes and keeps its streams within: a 64th, so that
 /// [`READINGS`] of them keep at most four times what the file's may, as
 /// their entries are.
@@ -81,16 +81,16 @@ type AsWritten<'f, S> = Reading<Prefix<&'f S>>;
 /// of its objects is asked for, and dropped once its trailer's walk is over
 /// ([`Reads::done`]), what was asked of it kept for the check. At most
 /// [`READINGS`] of them, their entries in all at most [`ENTRIES`] times what
-/// the file's reading may list ([`Limits::entries`]), each under the file's
-/// reading's limits but its budget, of which each has a [`SHARE`]th; past
-/// either, and for a revision whose end isn't known, none is read.
+/// the file's reading may list ([`Reading::listable`]), each under the
+/// file's reading's bounds but its memory, of which each has a [`SHARE`]th;
+/// past either, and for a revision whose end isn't known, none is read.
 pub(super) struct Readings<'f, S> {
     /// The file read whole beside its reading.
     file: &'f WithReading<S>,
     reading: &'f Reading<S>,
     revisions: &'f [Revision],
-    /// Each one's limits.
-    limits: Limits,
+    /// Each one's bounds.
+    bounds: Bounds,
     /// How many entries they may list in all.
     most: usize,
     /// Each revision's reading, the first first, as it stands.
@@ -106,7 +106,7 @@ pub(super) struct Readings<'f, S> {
     /// Each object an earlier revision's reading gave, kept for the check.
     kept: Kept,
     /// The file as it was first written, for its linearization, under the
-    /// file's reading's own limits, once it's been asked for
+    /// file's reading's own bounds, once it's been asked for
     /// ([`Reads::first_written`]): no reading of an earlier revision's
     /// objects, and none of the caps theirs are under.
     first: OnceCell<AsWritten<'f, S>>,
@@ -160,18 +160,22 @@ impl Kept {
 impl<'f, S: ByteSource> Readings<'f, S> {
     /// The earlier revisions of `file`, none of them read yet.
     pub(super) fn new(file: &'f WithReading<S>) -> Readings<'f, S> {
+        Readings::listing(file, file.reading().listable())
+    }
+
+    /// The earlier revisions of `file`, as [`Readings::new`] makes them,
+    /// their entries in all at most [`ENTRIES`] times `listable`: the file's
+    /// reading's, or a number the tests set small.
+    fn listing(file: &'f WithReading<S>, listable: usize) -> Readings<'f, S> {
         let reading = file.reading();
-        let mut limits = *reading.limits();
-        limits.budget /= SHARE;
-        // As many as the file has bytes, or 2^20 if more, unless the
-        // reading was given a number.
-        let listable = (reading.limits().entries).unwrap_or_else(|| reading.size().max(1 << 20));
+        let mut bounds = *reading.bounds();
+        bounds.memory /= SHARE;
         let revisions = Source::revisions(file);
         Readings {
             file,
             reading,
             revisions,
-            limits,
+            bounds,
             most: listable.saturating_mul(ENTRIES),
             each: revisions
                 .iter()
@@ -196,7 +200,7 @@ impl<'f, S: ByteSource> Readings<'f, S> {
             return None;
         }
         self.opened.set(self.opened.get() + 1);
-        let prefix = self.reading.prefix(end, &self.limits).ok()?;
+        let prefix = self.reading.prefix(end, &self.bounds).ok()?;
         let entries = (self.entries.get()).saturating_add(prefix.entries().count());
         self.entries.set(entries);
         (entries <= self.most).then_some(prefix)
@@ -254,8 +258,8 @@ impl<S: ByteSource> Reads for Readings<'_, S> {
         let first = match self.first.get() {
             Some(first) => first,
             None => {
-                let limits = self.reading.limits();
-                let opened = (self.reading.prefix(len, limits)).map_err(family::Error::Read)?;
+                let bounds = self.reading.bounds();
+                let opened = (self.reading.prefix(len, bounds)).map_err(family::Error::Read)?;
                 self.first.get_or_init(|| opened)
             }
         };
@@ -611,19 +615,19 @@ mod tests {
     }
 
     /// The entries the earlier revisions' readings list are at most four
-    /// times what the file's reading may list, in all: under a reading that
-    /// may list 9, as its file's newest revision does, each earlier one's
-    /// lists 9, so of five, the four newest are read, and the first's
-    /// `/Info` is counted.
+    /// times what the file's reading may list, in all: where it may list 9,
+    /// as its file's newest revision does, each earlier one's lists 9, so of
+    /// five, the four newest are read, and the first isn't. The file's
+    /// reading's own rule, from its file's length, is past what a test's
+    /// file reaches, so this sets it small.
     #[test]
     fn the_earlier_revisions_list_at_most_four_times_the_files_entries() {
         let file = many(5);
-        let mut options = bytes::Options::DEFAULT;
-        options.limits.entries = Some(9);
+        let options = bytes::Options::DEFAULT;
         let read = WithReading::new(&file[..], &options).unwrap();
         assert_eq!(read.reading().entries().count(), 9);
         assert_eq!(read.document().revisions().len(), 6);
-        let readings = Readings::new(&read);
+        let readings = Readings::listing(&read, 9);
         assert_eq!(readings.most, 36);
         for revision in (2..=5).rev() {
             assert!(
@@ -634,17 +638,13 @@ mod tests {
         assert_eq!(readings.entries.get(), 36);
         assert!(readings.earlier(1, ObjectId::new(5, 0)).is_none());
         assert_eq!(readings.opened.get(), 4);
-        let (beside, alone) = both(&file, &options);
-        let counted = |n| [("Type", WRITTEN_OVER, "FileTrailer", "Info", n)];
-        assert_eq!(not_made(&beside), counted(1), "{beside}");
-        assert_eq!(not_made(&alone), counted(5), "{alone}");
-        // The file's reading's default: as many as it has bytes, or 2^20.
+        // The file's reading's rule: as many as it has bytes, or 2^20.
         let read = WithReading::new(&file[..], &bytes::Options::DEFAULT).unwrap();
         assert_eq!(Readings::new(&read).most, 4 << 20);
     }
 
     /// Each earlier revision's reading decodes within a 64th of the file's
-    /// reading's budget: an earlier `/Info` in an object stream whose data
+    /// reading's memory: an earlier `/Info` in an object stream whose data
     /// is past that share doesn't read there, and is counted, though under
     /// a budget 64 times both its cross-reference stream's rows and the
     /// object stream's data it's read.
@@ -663,17 +663,17 @@ mod tests {
         file.end(second);
         let mut options = bytes::Options::DEFAULT;
         // A share of the rows and 8 bytes more, short of the data.
-        options.limits.budget = SHARE * (rows + 8);
+        options.bounds.memory = SHARE * (rows + 8);
         let read = WithReading::new(&file.out[..], &options).unwrap();
         let readings = Readings::new(&read);
-        assert_eq!(readings.limits.budget, rows + 8);
+        assert_eq!(readings.bounds.memory, rows + 8);
         assert!(readings.earlier(1, ObjectId::new(5, 0)).is_none());
         assert!(readings.earlier(1, ObjectId::new(1, 0)).is_some());
         let counted = ("Type", WRITTEN_OVER, "XRefStream", "Info", 1);
         let (beside, _) = both(&file.out, &options);
         assert_eq!(not_made(&beside), [counted], "{beside}");
         // A share of both, the data's hex two bytes a byte.
-        options.limits.budget = SHARE * (rows + 2 * info.len() + 64);
+        options.bounds.memory = SHARE * (rows + 2 * info.len() + 64);
         let (beside, alone) = both(&file.out, &options);
         assert_eq!(not_made(&beside), [], "{beside}");
         assert_eq!(not_made(&alone), [counted], "{alone}");

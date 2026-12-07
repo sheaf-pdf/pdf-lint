@@ -21,7 +21,7 @@ use std::fmt;
 use pdf_tokenizer::Rules;
 
 use crate::fault::{Place, Sink};
-use crate::limits::DEFAULT_HOPS;
+use crate::limits::HOPS;
 use crate::object::{Dict, Object, ObjectId, Span, Str, Stream, Value};
 use crate::{Resolve, Triage, Unreadable, Why};
 
@@ -1187,10 +1187,10 @@ impl<'s, R, S: Sink<Fault> + ?Sized> Access<'s, R, S> {
         }
     }
 
-    /// Creates an [`Access`] using [`DEFAULT_HOPS`] (`32`).
+    /// Creates an [`Access`] following at most the family's [`HOPS`] (`32`).
     #[must_use]
     pub fn with_default_hops(objects: R, rules: Rules, sink: &'s mut S) -> Access<'s, R, S> {
-        Access::new(objects, rules, DEFAULT_HOPS, sink)
+        Access::new(objects, rules, HOPS, sink)
     }
 
     /// Active [`Rules`] policy.

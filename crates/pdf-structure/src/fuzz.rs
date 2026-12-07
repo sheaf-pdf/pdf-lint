@@ -70,13 +70,13 @@ const OWNER: Password<'static> = Password("owner");
 /// Passwords that open none of the unit test's encrypted files.
 const WRONG: [Password<'static>; 2] = [Password("wrong"), Password("also wrong")];
 
-/// The limits the fuzz target reads under: a stream decodes to at most
+/// The bounds the fuzz target reads under: a stream decodes to at most
 /// 1 MiB, and a reading's streams to 4 MiB, so that a run tries more
 /// inputs.
 pub fn options() -> Options<'static> {
     let mut options = Options::DEFAULT;
-    options.limits.stream = 1 << 20;
-    options.limits.budget = 4 << 20;
+    options.bounds.stream_bytes = 1 << 20;
+    options.bounds.memory = 4 << 20;
     options
 }
 
@@ -285,7 +285,7 @@ fn revisions(file: &[u8], passwords: &[Password], rules: Rules) {
     let by_position =
         open(&source, passwords, &options_under(rules), true).expect("it's in memory");
     let whole = |len: usize| {
-        let prefix = reading.prefix(len, reading.limits());
+        let prefix = reading.prefix(len, reading.bounds());
         prefix
             .and_then(Reading::into_document)
             .expect("it's in memory")
@@ -303,7 +303,7 @@ fn revisions(file: &[u8], passwords: &[Password], rules: Rules) {
         assert!(file[eof..line].iter().all(|b| matches!(b, b'\r' | b'\n')));
         let read = whole(line);
         assert_eq!(read, whole(line), "a prefix reads the same twice");
-        let prefix = by_position.prefix(line, by_position.limits());
+        let prefix = by_position.prefix(line, by_position.bounds());
         let by = prefix.and_then(Reading::into_document);
         let by = by.expect("bytes in memory are read by position without fail");
         assert_eq!(by, read, "a prefix by position is the prefix in memory");
@@ -324,11 +324,9 @@ fn sections(file: &[u8], rules: Rules) {
     let by_position = Reading::open_by(&source, &options(), true).expect("it's in memory");
     assert_eq!(by_position.sections().expect("it's in memory"), read);
     assert_eq!(by_position.first_object().expect("it's in memory"), first);
-    let mut limits = options().limits;
-    limits.sections = 1;
-    limits.entries = Some(4);
     let mut small = options();
-    small.limits = limits;
+    small.caps.sections = 1;
+    small.caps.entries = Some(4);
     let reading = Reading::in_memory(file, &small, true, None);
     let capped = reading.sections().expect("it's in memory");
     assert!(capped.sections.len() <= 1);

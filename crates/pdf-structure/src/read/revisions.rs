@@ -325,7 +325,7 @@ fn each_revisions_prefix_is_the_file_as_it_was_written() {
     for (k, revision) in revisions.iter().enumerate() {
         let end = revision.end.unwrap();
         let (eof, line) = (end.eof(), end.line());
-        let prefix = reading.prefix(line, reading.limits()).unwrap();
+        let prefix = reading.prefix(line, reading.bounds()).unwrap();
         assert_eq!(prefix.size(), line, "{k}");
         assert!(prefix.faults().is_empty(), "{k}: {:?}", prefix.faults());
         assert_eq!(prefix.trailer(), &revision.trailer, "{k}");
@@ -344,7 +344,7 @@ fn each_revisions_prefix_is_the_file_as_it_was_written() {
             }
         }
         // At the `%%EOF` alone.
-        let cut = reading.prefix(eof, reading.limits()).unwrap();
+        let cut = reading.prefix(eof, reading.bounds()).unwrap();
         assert!(cut.faults().is_empty(), "{k}: {:?}", cut.faults());
         assert_eq!(cut.revisions()[..k], revisions[..k], "{k}");
         let newest = cut.revisions().last().unwrap();
@@ -358,7 +358,7 @@ fn each_revisions_prefix_is_the_file_as_it_was_written() {
     // Into the third revision's body: the second's, and the bytes after its
     // last `%%EOF`, its line's end and seven more, said.
     let second = revisions[1].end.unwrap().line();
-    let prefix = reading.prefix(second + 7, reading.limits()).unwrap();
+    let prefix = reading.prefix(second + 7, reading.bounds()).unwrap();
     assert_eq!(prefix.revisions(), &revisions[..2]);
     let said = prefix.faults();
     assert!(
@@ -368,7 +368,7 @@ fn each_revisions_prefix_is_the_file_as_it_was_written() {
     );
     // Short of the first's `%%EOF`: its section read, its end not known.
     let eof = revisions[0].end.unwrap().eof();
-    let prefix = reading.prefix(eof - 1, reading.limits()).unwrap();
+    let prefix = reading.prefix(eof - 1, reading.bounds()).unwrap();
     let first = &prefix.revisions()[0];
     assert_eq!(
         (first.at, &first.trailer),
@@ -376,13 +376,13 @@ fn each_revisions_prefix_is_the_file_as_it_was_written() {
     );
     assert_eq!(first.end, None);
     // Past the file, the file.
-    let whole = reading.prefix(file.len() + 9, reading.limits()).unwrap();
+    let whole = reading.prefix(file.len() + 9, reading.bounds()).unwrap();
     assert_eq!(whole.size(), file.len());
     assert_eq!(whole.revisions(), revisions);
 }
 
-/// A prefix reads under the limits it's given, not its reading's: under a
-/// budget too small for the object stream its page is in, the page
+/// A prefix reads under the bounds it's given, not its reading's: under a
+/// memory too small for the object stream its page is in, the page
 /// doesn't read in it, though it does under the reading's own.
 #[test]
 fn a_prefix_reads_under_the_limits_its_given() {
@@ -392,15 +392,14 @@ fn a_prefix_reads_under_the_limits_its_given() {
     let reading = Reading::open(&file[..], &Options::DEFAULT).unwrap();
     assert!(reading.get(ObjectId::new(3, 0)).is_ok());
     let end = reading.revisions()[0].end.unwrap().line();
-    let full = reading.prefix(end, reading.limits()).unwrap();
-    assert_eq!(full.limits(), reading.limits());
+    let full = reading.prefix(end, reading.bounds()).unwrap();
+    assert_eq!(full.bounds(), reading.bounds());
     assert!(full.get(ObjectId::new(3, 0)).is_ok());
     // The cross-reference stream's 24 bytes of rows, then 40 for the object
     // stream.
-    let mut limits = *reading.limits();
-    limits.budget = 24 + 40;
-    let small = reading.prefix(end, &limits).unwrap();
-    assert_eq!(small.limits(), &limits);
+    let bounds = reading.bounds().with_memory(24 + 40);
+    let small = reading.prefix(end, &bounds).unwrap();
+    assert_eq!(small.bounds(), &bounds);
     assert!(small.get(ObjectId::new(1, 0)).is_ok());
     assert!(small.get(ObjectId::new(3, 0)).is_err());
     assert!(reading.get(ObjectId::new(3, 0)).is_ok());
@@ -415,13 +414,13 @@ fn a_prefix_by_position_is_the_prefix_in_memory() {
     let reading = Reading::open(&file[..], &Options::DEFAULT).unwrap();
     for revision in reading.revisions() {
         let end = revision.end.unwrap().line();
-        let in_memory = reading.prefix(end, reading.limits()).unwrap();
+        let in_memory = reading.prefix(end, reading.bounds()).unwrap();
         let in_memory = in_memory.into_document().unwrap();
         for first in [1, 3, 8, 21, 64, 4096] {
             for bound in [true, false] {
                 let source = Counted::new(&file, first);
                 let by = open(&source, &[], &Options::DEFAULT, bound).unwrap();
-                let prefix = by.prefix(end, by.limits()).unwrap();
+                let prefix = by.prefix(end, by.bounds()).unwrap();
                 assert!(prefix.source().whole().is_none());
                 let read = prefix.into_document().unwrap();
                 assert_eq!(read, in_memory, "{end} {first} {bound}");
@@ -482,7 +481,7 @@ fn an_encrypted_files_prefix_is_opened_by_its_readings_handler() {
             assert_eq!(&reading.encryption().as_opened(), &opened, "{kind:?}");
             let end = reading.revisions()[0].end.unwrap().line();
             assert_eq!(end, base.len());
-            let prefix = reading.prefix(end, reading.limits()).unwrap();
+            let prefix = reading.prefix(end, reading.bounds()).unwrap();
             assert_eq!(
                 &prefix.encryption().as_opened(),
                 &opened,
@@ -531,7 +530,7 @@ fn a_prefix_encrypted_otherwise_is_opened_as_any_file() {
     .unwrap();
     assert_eq!(&reading.encryption().as_opened(), &opened);
     assert_eq!(reading.revisions()[0].end, RevisionEnd::new(end - 1, end));
-    let prefix = reading.prefix(end, reading.limits()).unwrap();
+    let prefix = reading.prefix(end, reading.bounds()).unwrap();
     assert_eq!(prefix.encryption(), &Encryption::Locked);
     // Another encryption dictionary: its permissions another.
     let file = encryption_updated(&base, "/P -4", "/P -8", &[]);
@@ -544,7 +543,7 @@ fn a_prefix_encrypted_otherwise_is_opened_as_any_file() {
     )
     .unwrap();
     assert!(matches!(reading.encryption(), Encryption::Opened { .. }));
-    let prefix = reading.prefix(end, reading.limits()).unwrap();
+    let prefix = reading.prefix(end, reading.bounds()).unwrap();
     assert_eq!(prefix.encryption(), &Encryption::Locked);
     // The same dictionary written again: keyed.
     let file = encryption_updated(&base, "/P -4", "/P -4", &[]);
@@ -556,7 +555,7 @@ fn a_prefix_encrypted_otherwise_is_opened_as_any_file() {
         },
     )
     .unwrap();
-    let prefix = reading.prefix(end, reading.limits()).unwrap();
+    let prefix = reading.prefix(end, reading.bounds()).unwrap();
     assert_eq!(&prefix.encryption().as_opened(), &opened);
     // A locked reading's: locked, and unlocked by the password as any is.
     let file = encrypted_updated(&base, "0123456789abcdef");
@@ -570,7 +569,7 @@ fn a_prefix_encrypted_otherwise_is_opened_as_any_file() {
     )
     .unwrap();
     assert_eq!(reading.encryption(), &Encryption::Locked);
-    let prefix = reading.prefix(end, reading.limits()).unwrap();
+    let prefix = reading.prefix(end, reading.bounds()).unwrap();
     assert_eq!(prefix.encryption(), &Encryption::Locked);
     let encoded = [pdf_crypt::Encoded::verbatim(b"user")];
     let unlocked = prefix.unlock(&encoded).unwrap();
@@ -601,7 +600,7 @@ fn a_prefix_encrypted_otherwise_is_opened_as_any_file() {
             .by(Some((0, Encoding::Utf8)))
             .permitting(pdf_crypt::Permissions::ALL)
     );
-    let prefix = reading.prefix(end, reading.limits()).unwrap();
+    let prefix = reading.prefix(end, reading.bounds()).unwrap();
     assert_eq!(
         &prefix.encryption().as_opened(),
         &Encryption::opened(false).permitting(pdf_crypt::Permissions::ALL)

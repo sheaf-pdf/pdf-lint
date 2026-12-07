@@ -131,13 +131,13 @@ pub enum SectionFault {
         /// Where it comes back to.
         at: usize,
     },
-    /// More sections than [`Limits::sections`](super::Limits::sections).
+    /// More sections than the reader reads ([`SECTIONS`](super::SECTIONS)).
     #[error("more than {limit} cross-reference sections")]
     TooManySections {
         /// The cap.
         limit: usize,
     },
-    /// More rows than the reader reads ([`Limits::entries`](super::Limits::entries)).
+    /// More rows than the reader reads ([`Reading::listable`]).
     #[error("more than {limit} cross-reference rows")]
     TooManyRows {
         /// The cap.
@@ -185,7 +185,7 @@ impl<S: ByteSource> Reading<S> {
     /// `/Prev` chain (or from [`Options::section`](super::Options::section), as it
     /// was opened), each on its own, as written, which a reading doesn't keep: read
     /// again from the source each time it's asked, under the reading's
-    /// [`Limits`](super::Limits), and kept for nobody. What doesn't read ends the
+    /// [`Bounds`](super::Bounds) and caps, and kept for nobody. What doesn't read ends the
     /// list, and [`Sections::stopped`] says why; a file with no section that reads
     /// has none, though its reading found its objects by scanning. So what's here
     /// can differ from [`Reading::entries`], which is what a reader made of them.
@@ -322,8 +322,8 @@ impl Reader {
                 stopped = Some(SectionFault::Loop { at });
                 break;
             }
-            if seen.len() >= self.limits.sections {
-                let limit = self.limits.sections;
+            if seen.len() >= self.caps.sections {
+                let limit = self.caps.sections;
                 stopped = Some(SectionFault::TooManySections { limit });
                 break;
             }
@@ -470,7 +470,7 @@ impl Reader {
             }
         }
         let at = w.place(t.offset());
-        let mut parser = w.parser(at, self.rules).limits(self.limits.parser);
+        let mut parser = w.parser(at, self.rules).limits(self.caps.parser);
         let trailer = w.parsed(parser.value(&mut cx.parsed(None)));
         let fault = |why| SectionFault::section(section, why);
         let trailer = trailer.map_err(|why| fault(Unwritten::Trailer(why)))?;
@@ -609,9 +609,9 @@ impl Reader {
         let data = match filters.is_empty() {
             true => written,
             false => {
-                let limit = size.map_or(self.limits.stream, |size| {
+                let limit = size.map_or(self.bounds.stream_bytes, |size| {
                     size.saturating_add(predictor_row(&filters))
-                        .min(self.limits.stream)
+                        .min(self.bounds.stream_bytes)
                 });
                 decoded = match pdf_filters::decode_as(
                     written,
@@ -710,7 +710,7 @@ fn startxref_at(w: &Window<'_>, at: usize) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::read::{Limits, Options, Unfiltered};
+    use crate::read::{Options, SECTIONS, Unfiltered};
 
     /// A file of a catalog, its table at the end as `table` writes it, its trailer
     /// `trailer`, and its `startxref` at the table unless the file gives its own.
@@ -1185,9 +1185,7 @@ mod tests {
     fn too_many_sections_are_said() {
         let file = table_file(ROWS, "trailer\n<< /Size 2 /Prev 45 >>\n");
         let mut options = Options::DEFAULT;
-        let mut limits = Limits::DEFAULT;
-        limits.sections = 0;
-        options.limits = limits;
+        options.caps.sections = 0;
         let reading = Reading::open(&file[..], &options).unwrap();
         let read = reading.sections().unwrap();
         assert_eq!(read.sections, []);
@@ -1197,12 +1195,35 @@ mod tests {
         );
     }
 
+    /// A `/Prev` chain of one more section than [`SECTIONS`] stops there,
+    /// under the default caps: the constant itself, which the test above
+    /// sets small.
+    #[test]
+    fn one_more_section_than_sections_is_refused_at_the_constant() {
+        let mut file = b"%PDF-1.7\n1 0 obj\n<< >>\nendobj\n".to_vec();
+        let mut prev = String::new();
+        let mut at = 0;
+        for _ in 0..=SECTIONS {
+            at = file.len();
+            file.extend_from_slice(ROWS.as_bytes());
+            let trailer = format!("trailer\n<< /Size 2{prev} >>\n");
+            file.extend_from_slice(trailer.as_bytes());
+            prev = format!(" /Prev {at}");
+        }
+        file.extend_from_slice(format!("startxref\n{at}\n%%EOF\n").as_bytes());
+        let reading = Reading::open(&file[..], &Options::DEFAULT).unwrap();
+        let read = reading.sections().unwrap();
+        assert_eq!(read.sections.len(), SECTIONS);
+        assert_eq!(
+            read.stopped,
+            Some(SectionFault::TooManySections { limit: SECTIONS })
+        );
+    }
+
     #[test]
     fn too_many_rows_are_said_of_a_table_and_a_stream() {
-        let mut limits = Limits::DEFAULT;
-        limits.entries = Some(1);
         let mut options = Options::DEFAULT;
-        options.limits = limits;
+        options.caps.entries = Some(1);
         let file = table_file(ROWS, TRAILER);
         let reading = Reading::open(&file[..], &options).unwrap();
         let read = reading.sections().unwrap();
@@ -1224,10 +1245,8 @@ mod tests {
         let trailer = format!("trailer\n<< /Size 2 /Prev {first} >>\n");
         file.extend_from_slice(trailer.as_bytes());
         file.extend_from_slice(format!("startxref\n{second}\n%%EOF\n").as_bytes());
-        let mut limits = Limits::DEFAULT;
-        limits.entries = Some(3);
         let mut options = Options::DEFAULT;
-        options.limits = limits;
+        options.caps.entries = Some(3);
         let reading = Reading::open(&file[..], &options).unwrap();
         let read = reading.sections().unwrap();
         assert_eq!(read.sections.len(), 1);

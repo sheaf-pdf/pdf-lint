@@ -10,7 +10,7 @@ use std::ops::{ControlFlow, Range};
 use pdf_crypt::Password;
 use pdf_linearize::check::Verdict;
 use pdf_objects::version::Version;
-use pdf_objects::{Dict, Object, ObjectId, Why};
+use pdf_objects::{Bounds, Dict, Object, ObjectId, Why};
 use pdf_semantics::info::Info;
 use pdf_semantics::xmp::Claims;
 use pdf_structure::Encryption;
@@ -307,9 +307,6 @@ fn answers<S: ByteSource>(pdf: &Pdf<S>, reached: &mut Reached) -> Answers {
 /// Caps small enough that an input of a few hundred bytes meets them.
 fn small() -> Limits {
     let mut limits = Limits::DEFAULT;
-    limits.read.stream = 64;
-    limits.read.parser.values = 64;
-    limits.read.parser.nesting = 4;
     limits.content.content = 48;
     limits.content.operands = 4;
     limits.content.depth = 4;
@@ -399,6 +396,7 @@ pub fn read(data: &[u8]) -> Reached {
     );
 
     let mut capped = Options::DEFAULT;
+    capped.bounds = Bounds::DEFAULT.with_stream_bytes(64);
     capped.limits = small();
     let pdf_capped = capped.from_bytes(data).expect("bytes in memory open");
     answers(&pdf_capped, &mut Reached::default());

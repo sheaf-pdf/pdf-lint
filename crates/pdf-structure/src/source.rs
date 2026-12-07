@@ -331,7 +331,7 @@ pub struct Document {
     /// cross-reference sections: the last's trailer is
     /// [`Document::trailer`] as read. Empty where the file was scanned, or
     /// its later revisions list more numbers in all than the reader reads
-    /// entries ([`Limits::entries`](crate::Limits::entries)), and in a
+    /// entries ([`Reading::listable`](crate::Reading::listable)), and in a
     /// document built.
     pub(crate) revisions: Vec<Revision>,
     /// The object streams whose data an encrypted file leaves in the clear,
@@ -1020,8 +1020,8 @@ pub enum Unread {
         stream: u32,
     },
     /// It's in object stream `stream`, whose decoded data a cap the reader
-    /// decodes under cut off ([`Limits::stream`](crate::read::Limits::stream)
-    /// or [`Limits::budget`](crate::read::Limits::budget)) where the header
+    /// decodes under cut off ([`Bounds::stream_bytes`](crate::read::Bounds::stream_bytes)
+    /// or [`Bounds::memory`](crate::read::Bounds::memory)) where the header
     /// still runs, or before the object's place, or inside the object: what
     /// it is lies past the cut, so it isn't known.
     #[error("object stream {stream} 0 R's data is cut off at a cap before it")]
@@ -1344,7 +1344,9 @@ pub(crate) type Held = Result<(Object, Option<Record>), Unread>;
 /// new ids are once they've gone past every number ([`Document::new_id`]).
 const PAST: u64 = 1 << 32;
 
-/// How many references [`Document::dereference`] follows, at the most.
+/// How many references [`Document::dereference`] follows, at the most: a
+/// number of ours, past which a chain is taken for a loop (a limit of kind
+/// 4, [`pdf_objects::limits`]).
 const DEREFERENCES: usize = 128;
 
 /// Where new ids start in a document under `trailer` whose largest number
@@ -1927,7 +1929,7 @@ impl Document {
     /// cross-reference sections: the last's trailer is
     /// [`Document::trailer`] as read. Empty where the file was scanned, or
     /// its later revisions list more numbers in all than the reader reads
-    /// entries ([`Limits::entries`](crate::Limits::entries)), and in a
+    /// entries ([`Reading::listable`](crate::Reading::listable)), and in a
     /// document built.
     #[must_use]
     pub fn revisions(&self) -> &[Revision] {

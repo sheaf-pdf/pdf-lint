@@ -1420,7 +1420,7 @@ mod tests {
             panic!("decoded");
         };
         let mut options = bytes::Options::DEFAULT;
-        options.limits.stream = data.len() - 1;
+        options.bounds.stream_bytes = data.len() - 1;
         let read = WithReading::new(&file[..], &options).unwrap();
         let report = check_with_reading(&read, &Hold::All(Made::Merged), &Options::default());
         assert_eq!(told(&report), [], "{report}");

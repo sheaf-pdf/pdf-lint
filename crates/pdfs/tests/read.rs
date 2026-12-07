@@ -16,7 +16,7 @@ use pdfs::pdf_linearize::family;
 use pdfs::pdf_objects::fault::Place;
 use pdfs::pdf_objects::object::Stream;
 use pdfs::pdf_objects::version::Version;
-use pdfs::pdf_objects::{Dict, Object, ObjectId, Why, dict};
+use pdfs::pdf_objects::{Bounds, Dict, Object, ObjectId, Why, dict};
 use pdfs::pdf_semantics::info::{Dated, Trapped};
 use pdfs::pdf_semantics::pages::{Inheritable, Origin, PdfBox};
 use pdfs::pdf_semantics::xmp::{self, Claims};
@@ -77,10 +77,12 @@ fn the_defaults_are_a_viewers() {
     assert_eq!(options.rules, Rules::Pdfium);
     assert_eq!(options.flate, Backend::ZlibRs);
     assert_eq!(options.faults, Faults::Off);
+    assert_eq!(options.bounds, Bounds::DEFAULT);
     assert_eq!(options.limits, Limits::DEFAULT);
     assert!(options.passwords.is_empty());
     let pdf = pdfs::from_bytes(one_page("0 0 m")).unwrap();
     assert_eq!(pdf.rules(), Rules::Pdfium);
+    assert_eq!(*pdf.reading().bounds(), Bounds::DEFAULT);
     assert_eq!(*pdf.limits(), Limits::DEFAULT);
     assert!(pdf.identity().is_none());
 }
@@ -262,7 +264,7 @@ fn a_damaged_file_reads_as_pdfium_reads_it_or_as_verified() {
 fn a_stream_past_a_cap_says_so() {
     let file = one_page("0 0 m 9 9 l S");
     let mut options = Options::DEFAULT;
-    options.limits.read.stream = 4;
+    options.bounds.stream_bytes = 4;
     let pdf = options.from_bytes(&file[..]).unwrap();
     let refused = pdf.pages().unwrap().get(0).unwrap().content().unwrap_err();
     match &refused {

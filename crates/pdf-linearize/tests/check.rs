@@ -399,11 +399,11 @@ fn a_hint_stream_past_the_readers_cap_isnt_judged() {
     let file = laid_out(&plain(), XrefKind::Table, false);
     let len = hint_data(&file).len();
     let mut options = read::Options::DEFAULT;
-    options.limits.stream = len;
+    options.bounds.stream_bytes = len;
     let (verdict, findings) = checked_as(&file, &options);
     assert!(verdict.linearized && verdict.holds && verdict.hints_read);
     assert_eq!(findings, []);
-    options.limits.stream = len - 1;
+    options.bounds.stream_bytes = len - 1;
     let (verdict, findings) = checked_as(&file, &options);
     assert!(verdict.linearized && verdict.holds && !verdict.hints_read);
     let why = Unread::Capped;
@@ -417,7 +417,7 @@ fn a_hint_stream_past_the_readers_cap_isnt_judged() {
 fn sections_cut_at_the_readers_cap_on_a_stream_arent_judged() {
     let file = laid_out(&plain(), XrefKind::Stream, false);
     let mut options = read::Options::DEFAULT;
-    options.limits.stream = 16;
+    options.bounds.stream_bytes = 16;
     let reading = Reading::open(&file[..], &options).unwrap();
     let facts = family::facts(&reading, &Limits::DEFAULT).unwrap();
     assert_eq!(facts.unread.sections, Some(Unread::Capped));
@@ -427,14 +427,48 @@ fn sections_cut_at_the_readers_cap_on_a_stream_arent_judged() {
     assert_eq!(findings, [Finding::SectionsUnread { why }]);
 }
 
-/// Sections past how many the reader reads stop short of the main one, which is
-/// said: of what the first lists, its own shape and the hint stream it lists
-/// are judged, and nothing they'd place.
+/// [`plain`], its last page reaching 40 objects more, each its own: a main
+/// section of many more rows than the first page's, and a hint stream of
+/// about the same data.
+fn wide() -> Vec<u8> {
+    let refs: Vec<String> = (9..49).map(|n| format!("{n} 0 R")).collect();
+    let last = format!(
+        "<< /Type /Page /Parent 2 0 R /Zzzzzz [{}] >>",
+        refs.join(" ")
+    );
+    let more: Vec<String> = (9..49).map(|n| format!("<< /N {n} >>")).collect();
+    let mut objects = vec![
+        "<< /Type /Catalog /Pages 2 0 R /Outlines 7 0 R /AcroForm << /Fields [8 0 R] >> >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 /Zzzzzz 0 /MediaBox [0 0 9 9] /Resources 6 0 R >>",
+        "<< /Type /Page /Parent 2 0 R >>",
+        "<< /Type /Page /Parent 2 0 R >>",
+        &last,
+        "<< /Font << >> >>",
+        "<< /Count 0 >>",
+        "<< /FT /Tx /T (a string long enough to find) >>",
+    ];
+    objects.extend(more.iter().map(String::as_str));
+    written::file(&objects, "/Root 1 0 R")
+}
+
+/// The main section past the reader's cap on a stream stops its sections short
+/// of it, which is said: of what the first lists, its own shape and the hint
+/// stream it lists are judged, and nothing they'd place. The cap is what the
+/// first section's rows or the hint stream's data decode to, whichever is
+/// more, which the main section's rows pass.
 #[test]
-fn sections_past_the_readers_cap_on_how_many_it_reads_arent_judged() {
-    let file = laid_out(&plain(), XrefKind::Table, false);
+fn the_main_section_past_the_readers_cap_on_a_stream_isnt_judged() {
+    let file = laid_out(&wide(), XrefKind::Stream, false);
+    let reading = Reading::open(&file[..], &read::Options::DEFAULT).unwrap();
+    let decoded = |section: &read::SectionRows| {
+        let id = section.stream.unwrap();
+        reading.decoded_within(id, usize::MAX).unwrap().len()
+    };
+    let sections = reading.sections().unwrap().sections;
+    let cap = decoded(&sections[0]).max(hint_data(&file).len());
+    assert!(decoded(&sections[1]) > cap);
     let mut options = read::Options::DEFAULT;
-    options.limits.sections = 1;
+    options.bounds.stream_bytes = cap;
     let reading = Reading::open(&file[..], &options).unwrap();
     let facts = family::facts(&reading, &Limits::DEFAULT).unwrap();
     assert_eq!(facts.unread.sections, Some(Unread::Capped));
@@ -445,9 +479,10 @@ fn sections_past_the_readers_cap_on_how_many_it_reads_arent_judged() {
     assert_eq!(findings, [Finding::SectionsUnread { why }]);
 }
 
-/// Two sections and no hint stream: the first, read first, lists the
+/// Two sections and no hint stream: the first, read first, a table, lists the
 /// dictionary, the catalog, a root node of two pages holding `/Rotate` for
-/// them, and the first page; the main one, by its `/Prev`, the second page.
+/// them, and the first page; the main one, by its `/Prev`, a cross-reference
+/// stream in hex, the second page and itself.
 fn a_tree_across_the_sections() -> Vec<u8> {
     let made = |length: usize| {
         let page = "<< /Type /Page /Parent 3 0 R /MediaBox [0 0 9 9] /Resources << >> >>";
@@ -465,16 +500,28 @@ fn a_tree_across_the_sections() -> Vec<u8> {
             out.extend_from_slice(format!("{number} 0 obj\n{object}\nendobj\n").as_bytes());
         }
         let main = out.len();
+        // Object 0 free, and 5 and 6 in use: a type, four bytes of offset and
+        // two of generation each.
+        let mut data = vec![0, 0, 0, 0, 0, 0xFF, 0xFF];
+        for at in [rows[4], main] {
+            data.push(1);
+            data.extend_from_slice(&u32::try_from(at).unwrap().to_be_bytes());
+            data.extend_from_slice(&[0, 0]);
+        }
+        let hex: String = data.iter().map(|b| format!("{b:02X}")).collect();
+        let dict = format!(
+            "<< /Type /XRef /Size 7 /W [1 4 2] /Index [0 1 5 2] /Root 2 0 R /Filter /ASCIIHexDecode /Length {} >>",
+            hex.len() + 1
+        );
+        let xref = format!("6 0 obj\n{dict}\nstream\n{hex}>\nendstream\nendobj\n");
+        out.extend_from_slice(xref.as_bytes());
         let row = |at: usize| format!("{at:010} 00000 n \n");
-        out.extend_from_slice(b"xref\n0 1\n0000000000 65535 f \n5 1\n");
-        out.extend_from_slice(row(rows[4]).as_bytes());
-        out.extend_from_slice(b"trailer\n<< /Size 6 /Root 2 0 R >>\n");
         let first = out.len();
         out.extend_from_slice(b"xref\n1 4\n");
         for &at in &rows[..4] {
             out.extend_from_slice(row(at).as_bytes());
         }
-        let trailer = format!("<< /Size 6 /Root 2 0 R /Prev {main} >>");
+        let trailer = format!("<< /Size 7 /Root 2 0 R /Prev {main} >>");
         let end = format!("trailer\n{trailer}\nstartxref\n{first}\n%%EOF\n");
         out.extend_from_slice(end.as_bytes());
         out
@@ -483,9 +530,9 @@ fn a_tree_across_the_sections() -> Vec<u8> {
 }
 
 /// A page tree read past where the reader stopped the sections, at its cap on
-/// how many it reads, is read without the page listed past there: neither `/N`
-/// nor which page is first is judged of it, nor a page by its place, and what
-/// its node holds is.
+/// a stream, is read without the page listed past there: neither `/N` nor
+/// which page is first is judged of it, nor a page by its place, and what its
+/// node holds is.
 #[test]
 fn a_page_tree_read_past_where_the_sections_stopped_isnt_counted() {
     let file = a_tree_across_the_sections();
@@ -508,7 +555,8 @@ fn a_page_tree_read_past_where_the_sections_stopped_isnt_counted() {
             .any(|f| matches!(f, Finding::PageCount { .. })),
         "{findings:?}"
     );
-    options.limits.sections = 1;
+    // The main section's rows past what a stream may decode to.
+    options.bounds.stream_bytes = 1;
     assert_eq!(pages(&options), (Some(Unread::Capped), 1));
     let (verdict, findings) = checked_as(&file, &options);
     // The dictionary's own, as there's no hint stream; the cap; the node.
