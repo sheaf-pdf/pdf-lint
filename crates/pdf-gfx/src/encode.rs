@@ -26,14 +26,13 @@ use pdf_content_streams::{
 };
 use pdf_fonts::Fonts;
 use pdf_objects::fault::Sink;
-use pdf_objects::limits::Bounds;
+use pdf_objects::limits::Budget;
 use pdf_objects::{Object, ObjectId, Resolve, Streams, serialize};
 
 use crate::error::{Error, Unwritable};
 use crate::fault::Fault;
 use crate::geom::{Matrix, Point};
-use crate::interp::{At, Event, Forms, Kind, Opts, Wants, interpret_with};
-use crate::limits::{Cap, Limits};
+use crate::interp::{At, Event, Forms, Kind, Opts, Wants, interpret_with, scanned};
 use crate::phases::phase;
 use crate::state::nums;
 
@@ -68,23 +67,32 @@ impl fmt::Debug for EncodedPage {
 /// Re-encodes `content` and every Form XObject drawn on it without collecting
 /// non-fatal [`Fault`]s.
 ///
+/// It spends `budget` as [`interpret`](crate::interpret) does, and, where a
+/// stream written holds inline images, a unit of work each
+/// [`WORK_BYTES`](pdf_objects::limits::WORK_BYTES) of it read back to check
+/// them, with what that reading spends. What it writes, which it keeps until it
+/// returns, is charged to the budget's memory as it's written, each byte and
+/// each inline image noted to check, so a line move written out as its matrix,
+/// longer than the operator read, is held within the budget.
+///
 /// # Errors
 ///
 /// Returns [`Error::PageStream`] if `content.undecoded()` is non-empty,
 /// [`Error::CappedInlineImage`] if an inline image was sized under a
 /// color-space cap, [`Error::Unwritable`] if a line move or inline image cannot
-/// be written back safely, or any [`Error`] from [`interpret`](crate::interpret).
+/// be written back safely, [`Error::Budget`] if the budget runs out, or any
+/// [`Error`] from [`interpret`](crate::interpret).
 pub fn encode<'o, O>(
     objects: O,
     content: &Concat<'_>,
     resources: Option<&'o Object>,
-    limits: &Limits,
     fonts: &Fonts,
+    budget: &mut Budget,
 ) -> Result<EncodedPage, Error>
 where
     O: Resolve<'o> + Streams + Copy,
 {
-    encode_with(objects, content, resources, limits, fonts, &mut ())
+    encode_with(objects, content, resources, fonts, budget, &mut ())
 }
 
 /// Re-encodes `content` and every Form XObject drawn on it, reporting
@@ -97,8 +105,8 @@ pub fn encode_with<'o, O, S>(
     objects: O,
     content: &Concat<'_>,
     resources: Option<&'o Object>,
-    limits: &Limits,
     fonts: &Fonts,
+    budget: &mut Budget,
     sink: &mut S,
 ) -> Result<EncodedPage, Error>
 where
@@ -128,9 +136,9 @@ where
         objects,
         content,
         resources,
-        limits,
         fonts,
         opts,
+        budget,
         sink,
         |event| {
             match event.kind {
@@ -169,16 +177,21 @@ where
                 }
                 Kind::Op => {
                     let res = match uses.last_mut() {
-                        None => write_op(&mut page, None, &event),
-                        Some(u) if u.first => write_op(&mut forms[u.idx].1, Some(u.form), &event),
+                        None => written(&mut page, None, &event),
+                        Some(u) if u.first => written(&mut forms[u.idx].1, Some(u.form), &event),
                         Some(u) => check_repeat_op(
                             &mut forms[u.idx].1,
                             u.form,
                             &mut u.inline_cursor,
                             &event.at,
-                        ),
+                        )
+                        .map(|()| 0),
                     };
-                    if let Err(err) = res {
+                    // What's written is kept, and charged to the budget's
+                    // memory as it's written.
+                    let charged =
+                        res.and_then(|kept| event.budget.charge_bytes(kept).map_err(Error::Budget));
+                    if let Err(err) = charged {
                         stop_err = Some(err);
                         return ControlFlow::Break(());
                     }
@@ -195,10 +208,10 @@ where
 
     let reserved = Reserved::default();
     let mut verified_bytes = 0usize;
-    let content = finish_stream(page, None, &reserved, limits, &mut verified_bytes)?;
+    let content = finish_stream(page, None, &reserved, budget, &mut verified_bytes)?;
     let mut out_forms = Vec::with_capacity(forms.len());
     for (id, form_out) in forms {
-        let bytes = finish_stream(form_out, Some(id), &reserved, limits, &mut verified_bytes)?;
+        let bytes = finish_stream(form_out, Some(id), &reserved, budget, &mut verified_bytes)?;
         out_forms.push((id, bytes));
     }
     Ok(EncodedPage {
@@ -237,9 +250,21 @@ struct StreamOut {
     writer: ContentWriter,
     inlines: Vec<InlineSnap>,
     res_list: Vec<ResCx>,
+    /// What it keeps, in bytes: what's written, and each inline image's
+    /// snapshot.
+    kept: usize,
 }
 
 impl StreamOut {
+    /// Writes an operation as the writer does, counting what it writes: each
+    /// operand and a space, the operator and a line's end.
+    fn operation<'o>(&mut self, operands: impl IntoIterator<Item = &'o [u8]>, op: &[u8]) {
+        let mut written = op.len() + 1;
+        let operands = operands.into_iter().inspect(|o| written += o.len() + 1);
+        self.writer.operation(operands, op);
+        self.kept = self.kept.saturating_add(written);
+    }
+
     fn record_res(&mut self, res: &ResCx) {
         if !self.res_list.contains(res) {
             self.res_list.push(res.clone());
@@ -319,17 +344,15 @@ fn finish_stream(
     out: StreamOut,
     form: Option<ObjectId>,
     reserved: &Reserved,
-    limits: &Limits,
+    budget: &mut Budget,
     verified_bytes: &mut usize,
 ) -> Result<Vec<u8>, Error> {
     let bytes = out.writer.finish(reserved).0;
     if !out.inlines.is_empty() {
         for res in &out.res_list {
+            budget.charge_work(scanned(*verified_bytes, bytes.len()))?;
             *verified_bytes = verified_bytes.saturating_add(bytes.len());
-            if *verified_bytes > limits.interpreted {
-                return Err(Error::Limit(Cap::Interpreted));
-            }
-            verify_encoded_inlines(&bytes, &out.inlines, res, &limits.bounds, form)?;
+            verify_encoded_inlines(&bytes, &out.inlines, res, budget, form)?;
         }
     }
     Ok(bytes)
@@ -339,67 +362,80 @@ fn verify_encoded_inlines(
     bytes: &[u8],
     expected: &[InlineSnap],
     res: &ResCx,
-    bounds: &Bounds,
+    budget: &mut Budget,
     form: Option<ObjectId>,
 ) -> Result<(), Error> {
     let fallback_at = expected.first().map_or(0, |s| s.orig_at);
     let mut idx = 0usize;
-    for step in operations(bytes, res, bounds.budget()) {
-        let Ok(step) = step else {
+    let mut steps = operations(bytes, res, budget.take());
+    let mut check = || {
+        for step in &mut steps {
+            let Ok(step) = step else {
+                let at = expected.get(idx).map_or(fallback_at, |s| s.orig_at);
+                return Err(Error::Unwritable {
+                    form,
+                    at,
+                    why: Unwritable::InlineStream,
+                });
+            };
+            if let Some(image) = step.inline_image() {
+                let Some(exp) = expected.get(idx) else {
+                    return Err(Error::Unwritable {
+                        form,
+                        at: fallback_at,
+                        why: Unwritable::InlineStream,
+                    });
+                };
+                if image.capped() {
+                    return Err(Error::CappedInlineImage {
+                        form,
+                        at: exp.orig_at,
+                    });
+                }
+                let raw = &bytes[image.at()];
+                let snap = InlineSnap::of(&image);
+                if image.stream() == ImageStream::Missing
+                    || !raw.ends_with(b"EI")
+                    || snap.raw_len != exp.raw_len
+                    || snap.rel_data != exp.rel_data
+                    || snap.rel_kept != exp.rel_kept
+                {
+                    return Err(Error::Unwritable {
+                        form,
+                        at: exp.orig_at,
+                        why: Unwritable::InlineStream,
+                    });
+                }
+                idx += 1;
+            } else if step.operator() == Operator::BeginInlineImage {
+                let at = expected.get(idx).map_or(fallback_at, |s| s.orig_at);
+                return Err(Error::Unwritable {
+                    form,
+                    at,
+                    why: Unwritable::LoneBi,
+                });
+            }
+        }
+        if idx != expected.len() {
             let at = expected.get(idx).map_or(fallback_at, |s| s.orig_at);
             return Err(Error::Unwritable {
                 form,
                 at,
                 why: Unwritable::InlineStream,
             });
-        };
-        if let Some(image) = step.inline_image() {
-            let Some(exp) = expected.get(idx) else {
-                return Err(Error::Unwritable {
-                    form,
-                    at: fallback_at,
-                    why: Unwritable::InlineStream,
-                });
-            };
-            if image.capped() {
-                return Err(Error::CappedInlineImage {
-                    form,
-                    at: exp.orig_at,
-                });
-            }
-            let raw = &bytes[image.at()];
-            let snap = InlineSnap::of(&image);
-            if image.stream() == ImageStream::Missing
-                || !raw.ends_with(b"EI")
-                || snap.raw_len != exp.raw_len
-                || snap.rel_data != exp.rel_data
-                || snap.rel_kept != exp.rel_kept
-            {
-                return Err(Error::Unwritable {
-                    form,
-                    at: exp.orig_at,
-                    why: Unwritable::InlineStream,
-                });
-            }
-            idx += 1;
-        } else if step.operator() == Operator::BeginInlineImage {
-            let at = expected.get(idx).map_or(fallback_at, |s| s.orig_at);
-            return Err(Error::Unwritable {
-                form,
-                at,
-                why: Unwritable::LoneBi,
-            });
         }
-    }
-    if idx != expected.len() {
-        let at = expected.get(idx).map_or(fallback_at, |s| s.orig_at);
-        return Err(Error::Unwritable {
-            form,
-            at,
-            why: Unwritable::InlineStream,
-        });
-    }
-    Ok(())
+        Ok(())
+    };
+    let verified = check();
+    *budget = steps.into_budget();
+    verified
+}
+
+/// [`write_op`], and what it kept of it, in bytes.
+fn written(out: &mut StreamOut, form: Option<ObjectId>, event: &Event<'_>) -> Result<usize, Error> {
+    let before = out.kept;
+    write_op(out, form, event)?;
+    Ok(out.kept - before)
 }
 
 fn write_op(out: &mut StreamOut, form: Option<ObjectId>, event: &Event<'_>) -> Result<(), Error> {
@@ -412,9 +448,9 @@ fn write_op(out: &mut StreamOut, form: Option<ObjectId>, event: &Event<'_>) -> R
     if let Some(image) = step.inline_image() {
         let raw_inline = validate_inline(form, start, at.content(), &image)?;
         out.inlines.push(InlineSnap::of(&image));
+        out.kept = out.kept.saturating_add(size_of::<InlineSnap>());
         out.record_res(at.res);
-        out.writer
-            .operation(step.operands().map(|o| o.bytes()), raw_inline);
+        out.operation(step.operands().map(|o| o.bytes()), raw_inline);
         return Ok(());
     }
 
@@ -435,8 +471,7 @@ fn write_op(out: &mut StreamOut, form: Option<ObjectId>, event: &Event<'_>) -> R
             | Operator::NextLineShow
             | Operator::NextLineShowSpaced
     ) {
-        out.writer
-            .operation(step.operands().map(|o| o.bytes()), step.name());
+        out.operation(step.operands().map(|o| o.bytes()), step.name());
         return Ok(());
     }
 
@@ -451,8 +486,7 @@ fn write_op(out: &mut StreamOut, form: Option<ObjectId>, event: &Event<'_>) -> R
         && after.line == before.line
         && after.pen == before.pen
     {
-        out.writer
-            .operation(step.operands().map(|o| o.bytes()), step.name());
+        out.operation(step.operands().map(|o| o.bytes()), step.name());
         return Ok(());
     }
 
@@ -465,10 +499,8 @@ fn write_op(out: &mut StreamOut, form: Option<ObjectId>, event: &Event<'_>) -> R
     };
 
     if op == Operator::NextLineShowSpaced && nums::<3>(step).is_some() {
-        out.writer
-            .operation([real_at(after.word_space)?.as_slice()], b"Tw");
-        out.writer
-            .operation([real_at(after.char_space)?.as_slice()], b"Tc");
+        out.operation([real_at(after.word_space)?.as_slice()], b"Tw");
+        out.operation([real_at(after.char_space)?.as_slice()], b"Tc");
     }
 
     let Matrix { a, b, c, d, e, f } = after.matrix;
@@ -480,17 +512,17 @@ fn write_op(out: &mut StreamOut, form: Option<ObjectId>, event: &Event<'_>) -> R
         real_at(e)?,
         real_at(f)?,
     ];
-    out.writer.operation(tm.iter().map(Vec::as_slice), b"Tm");
+    out.operation(tm.iter().map(Vec::as_slice), b"Tm");
 
     if after.line != Point::ZERO {
         let td = [real_at(after.line.x)?, real_at(after.line.y)?];
-        out.writer.operation(td.iter().map(Vec::as_slice), b"Td");
+        out.operation(td.iter().map(Vec::as_slice), b"Td");
     }
 
     if matches!(op, Operator::NextLineShow | Operator::NextLineShowSpaced)
         && let Some(string) = step.arg(0)
     {
-        out.writer.operation([string.bytes()], b"Tj");
+        out.operation([string.bytes()], b"Tj");
     }
     Ok(())
 }

@@ -23,6 +23,7 @@ use std::ops::{ControlFlow, Range};
 use pdf_content_streams::Concat;
 use pdf_fonts::{Font, FontKind, Fonts};
 use pdf_objects::fault::Sink;
+use pdf_objects::limits::{Budget, BudgetExhausted};
 use pdf_objects::{Resolve, Streams};
 use unicode_bidi::{BidiClass, BidiInfo};
 
@@ -30,7 +31,6 @@ use crate::error::Error;
 use crate::fault::Fault;
 use crate::geom::{Matrix, Point, Quad, Rect};
 use crate::interp::{Forms, Kind, Opts, Summary, Wants, interpret_with};
-use crate::limits::Limits;
 use crate::marked::Marks;
 use crate::phases::phase;
 use crate::text::TextShow;
@@ -290,6 +290,14 @@ struct RawCluster {
     op: OpKey,
 }
 
+impl RawCluster {
+    /// What it keeps, in bytes, charged to the call's budget as it's kept:
+    /// itself and its text.
+    fn kept(&self) -> usize {
+        size_of::<RawCluster>().saturating_add(self.text.len())
+    }
+}
+
 struct ActualPending {
     key: ActualKey,
     replacement: String,
@@ -309,38 +317,44 @@ struct LineWork {
 
 impl TextPage {
     /// Extracts reading-order text and geometry from `content` without
-    /// collecting recoverable [`Fault`]s.
+    /// collecting recoverable [`Fault`]s, spending `budget` as
+    /// [`interpret`](crate::interpret) does, and charging its memory what's kept
+    /// as it's kept: each glyph placed, with its text, and what laying them out
+    /// holds, the characters and lines of the page given back included.
     ///
     /// # Errors
     ///
-    /// Propagates any [`Error`] returned by [`interpret_with`].
+    /// Propagates any [`Error`] returned by [`interpret_with`], and
+    /// [`Error::Budget`] where what's kept is past what's left of `budget`'s
+    /// memory.
     pub fn extract<'a, S>(
         streams: S,
         content: &Concat<'_>,
         resources: Option<&'a pdf_objects::Object>,
-        limits: &Limits,
         fonts: &Fonts,
         opts: TextPageOpts,
+        budget: &mut Budget,
     ) -> Result<Self, Error>
     where
         S: Resolve<'a> + Streams + Copy,
     {
-        Self::extract_with(streams, content, resources, limits, fonts, opts, &mut ())
+        Self::extract_with(streams, content, resources, fonts, opts, budget, &mut ())
     }
 
     /// Extracts reading-order text and geometry from `content`, reporting
-    /// recoverable [`Fault`]s to `sink`.
+    /// recoverable [`Fault`]s to `sink`, spending and charging `budget` as
+    /// [`TextPage::extract`] does.
     ///
     /// # Errors
     ///
-    /// Propagates any [`Error`] returned by [`interpret_with`].
+    /// As [`TextPage::extract`] fails.
     pub fn extract_with<'a, S, F>(
         streams: S,
         content: &Concat<'_>,
         resources: Option<&'a pdf_objects::Object>,
-        limits: &Limits,
         fonts: &Fonts,
         opts: TextPageOpts,
+        budget: &mut Budget,
         sink: &mut F,
     ) -> Result<Self, Error>
     where
@@ -350,6 +364,7 @@ impl TextPage {
         phase!(DEBUG, "gfx.text_page", content_len = content.bytes().len());
         let mut raw: Vec<RawCluster> = Vec::new();
         let mut pending_actual: Option<ActualPending> = None;
+        let mut ran_out = None;
 
         let interp_opts = Opts {
             forms: opts.forms,
@@ -363,11 +378,12 @@ impl TextPage {
             streams,
             content,
             resources,
-            limits,
             fonts,
             interp_opts,
+            budget,
             sink,
             |ev| {
+                let before = raw.len();
                 let active_actual = if opts.actual_text {
                     outermost_actual(ev.marks)
                 } else {
@@ -394,15 +410,28 @@ impl TextPage {
                         &mut raw,
                     );
                 }
+                // Each cluster is charged to the budget's memory as it's kept,
+                // as a glyph's work is spent, so that what a page's forms make
+                // it keep is bounded by the budget too.
+                let kept = raw[before..].iter().map(RawCluster::kept).sum();
+                if let Err(exhausted) = ev.budget.charge_bytes(kept) {
+                    ran_out = Some(exhausted);
+                    return ControlFlow::Break(());
+                }
                 ControlFlow::Continue(())
             },
         )?;
-
-        if let Some(pend) = pending_actual.take() {
-            flush_actual(pend, &mut raw);
+        if let Some(exhausted) = ran_out {
+            return Err(Error::Budget(exhausted));
         }
 
-        Ok(assemble_page(raw, opts, summary))
+        if let Some(pend) = pending_actual.take() {
+            let before = raw.len();
+            flush_actual(pend, &mut raw);
+            budget.charge_bytes(raw[before..].iter().map(RawCluster::kept).sum())?;
+        }
+
+        Ok(assemble_page(raw, opts, summary, budget)?)
     }
 
     /// Interpreter summary recorded while reading the page.
@@ -949,18 +978,28 @@ fn collect_show(
     }
 }
 
-fn assemble_page(raw: Vec<RawCluster>, opts: TextPageOpts, summary: Summary) -> TextPage {
+/// Lays `raw` out as a page, charging `budget`'s memory what laying it out
+/// holds beside it as it's made: each cluster again in its line, each line,
+/// each character in its line (a space that may come before a cluster's among
+/// them), and the page's characters, text and lines.
+fn assemble_page(
+    raw: Vec<RawCluster>,
+    opts: TextPageOpts,
+    summary: Summary,
+    budget: &mut Budget,
+) -> Result<TextPage, BudgetExhausted> {
     if raw.is_empty() {
-        return TextPage {
+        return Ok(TextPage {
             text: String::new(),
             chars: Vec::new(),
             lines: Vec::new(),
             summary,
-        };
+        });
     }
 
     // 1. Partition clusters into sequential lines (preserving stream block order
     //    while merging runs that share the same baseline).
+    budget.charge_bytes(raw.len().saturating_mul(size_of::<RawCluster>()))?;
     let mut line_works: Vec<LineWork> = Vec::new();
     for cluster in raw {
         let join_current = line_works.last().is_some_and(|line| {
@@ -978,6 +1017,7 @@ fn assemble_page(raw: Vec<RawCluster>, opts: TextPageOpts, summary: Summary) -> 
         if join_current {
             line_works.last_mut().unwrap().clusters.push(cluster);
         } else {
+            budget.charge_bytes(size_of::<LineWork>())?;
             let dir = cluster.dir;
             let norm = Point::new(-dir.y, dir.x);
             line_works.push(LineWork {
@@ -1004,6 +1044,8 @@ fn assemble_page(raw: Vec<RawCluster>, opts: TextPageOpts, summary: Summary) -> 
         let mut next_op_id = 1u32;
 
         for cluster in lw.clusters {
+            let made = cluster.text.chars().count().saturating_add(1);
+            budget.charge_bytes(made.saturating_mul(size_of::<PageChar>()))?;
             let cur_op_id = match prev_end {
                 Some((_, _, ref last_op, last_id)) if *last_op == cluster.op => last_id,
                 _ => {
@@ -1134,6 +1176,7 @@ fn assemble_page(raw: Vec<RawCluster>, opts: TextPageOpts, summary: Summary) -> 
         }
 
         if !line_chars.is_empty() {
+            budget.charge_bytes(size_of::<(Point, Point, Vec<PageChar>)>())?;
             let line_origin = line_chars[0].origin;
             expanded_lines.push((line_origin, lw.dir, line_chars));
         }
@@ -1177,6 +1220,16 @@ fn assemble_page(raw: Vec<RawCluster>, opts: TextPageOpts, summary: Summary) -> 
         .iter()
         .map(|(_, _, v)| v.len() + 1)
         .sum::<usize>();
+    let text_bytes: usize = expanded_lines
+        .iter()
+        .flat_map(|(_, _, v)| v.iter().map(|c| c.ch.len_utf8()))
+        .sum::<usize>()
+        .saturating_add(expanded_lines.len());
+    let page_bytes = total_chars
+        .saturating_mul(size_of::<PageChar>())
+        .saturating_add(text_bytes)
+        .saturating_add(expanded_lines.len().saturating_mul(size_of::<TextLine>()));
+    budget.charge_bytes(page_bytes)?;
     let mut text = String::with_capacity(total_chars);
     let mut chars = Vec::with_capacity(total_chars);
     let mut lines = Vec::with_capacity(expanded_lines.len());
@@ -1237,12 +1290,12 @@ fn assemble_page(raw: Vec<RawCluster>, opts: TextPageOpts, summary: Summary) -> 
         }
     }
 
-    TextPage {
+    Ok(TextPage {
         text,
         chars,
         lines,
         summary,
-    }
+    })
 }
 
 fn has_rtl_char(chars: &[PageChar]) -> bool {

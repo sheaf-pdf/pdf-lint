@@ -1043,9 +1043,9 @@ fn interprets<'a, R: Resolve<'a> + Streams + Copy>(
         objects,
         &Concat::new(&[&made.content]),
         Some(resources),
-        &pdf_gfx::Limits::DEFAULT,
         &Fonts::default(),
         Opts::default(),
+        &mut pdf_objects::limits::Budget::default(),
         &mut faults,
         |_| ControlFlow::Continue(()),
     );

@@ -8,6 +8,7 @@ use pdf_raster::pdf_annots::{AnnotColor, AnnotFlags, BuiltAnnot, ShapeKind};
 use pdf_raster::pdf_content_streams::{Color, Concat, Reserved};
 use pdf_raster::pdf_fonts::Std14;
 use pdf_raster::pdf_gfx::{Canvas, PageGeom, Rect, Rotation};
+use pdf_raster::pdf_objects::limits::{Bounds, BudgetExhausted};
 use pdf_raster::pdf_objects::pdf_tokenizer::Rules;
 use pdf_raster::pdf_objects::{Object, ObjectId, Resolve, Stream, Value, dict};
 use pdf_raster::pdf_semantics::pages::pages;
@@ -967,7 +968,7 @@ fn nested_pattern_and_type3_cycles_and_exponential_dags_are_bounded_and_cached()
             width: 64,
             rotation: Rotation::R0,
         });
-        opts.limits.gfx.operators = 500;
+        opts.limits.bounds = Bounds::DEFAULT.with_work(500);
         let err = render_page(
             &reading,
             Some(catalog),
@@ -980,11 +981,12 @@ fn nested_pattern_and_type3_cycles_and_exponential_dags_are_bounded_and_cached()
         assert!(
             matches!(
                 err,
-                Error::Gfx(pdf_raster::pdf_gfx::Error::Limit(
-                    pdf_raster::pdf_gfx::Cap::Operators
-                ))
+                Error::Gfx(pdf_raster::pdf_gfx::Error::Budget(BudgetExhausted::Work {
+                    limit: 500,
+                    ..
+                }))
             ),
-            "expected shared Cap::Operators on Type 3 DAG fan-out, got: {err:?}"
+            "expected the shared work run out on Type 3 DAG fan-out, got: {err:?}"
         );
     }
 }
@@ -1866,9 +1868,7 @@ fn renderer_builder_cancellation_png_and_buffer_length_behave_deterministically(
         assert!(png.windows(4).any(|w| w == b"IHDR"));
         assert!(png.windows(4).any(|w| w == b"IDAT"));
         assert!(png.ends_with(b"\x00\x00\x00\x00IEND\xaeB`\x82"));
-        let rgba = p
-            .to_rgba_image(&pdf_raster::pdf_images::Limits::DEFAULT)
-            .unwrap();
+        let rgba = p.to_rgba_image().unwrap();
         assert_eq!((rgba.width(), rgba.height()), (16, 12));
         assert_eq!(rgba.pixel(8, 6), p.pixel_rgba8(8, 6));
     }

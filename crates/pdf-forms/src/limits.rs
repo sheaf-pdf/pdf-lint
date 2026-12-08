@@ -36,12 +36,12 @@ pub struct Limits {
     /// the text, so the cells bound what an empty comb field's appearance
     /// holds.
     pub comb_cells: usize,
-    /// Caps forwarded to `pdf-fonts` when a field's font is read from the
-    /// default resources (`FieldFont::find`, `text-layout`).
-    pub fonts: pdf_fonts::Limits,
-    /// Maximum bytes one such font's streams decompress to: its `/ToUnicode`,
-    /// an embedded CMap's chain, and with `programs` its program (`128 MiB` by
-    /// default); past it, [`Cap::FontBudget`].
+    /// Maximum bytes a field's font, read from the default resources
+    /// (`FieldFont::find`, `text-layout`), spends of memory: what its streams
+    /// decompress to, its `/ToUnicode`, an embedded CMap's chain, and with
+    /// `programs` its program (`128 MiB` by default); past it,
+    /// [`Cap::FontBudget`]. The rest of the budget it's read within is
+    /// [`annots`](Self::annots)' `bounds`.
     pub font_budget: usize,
 }
 
@@ -55,7 +55,6 @@ impl Limits {
         annots: pdf_annots::Limits::DEFAULT,
         text: 262_144,
         comb_cells: 1_024,
-        fonts: pdf_fonts::Limits::DEFAULT,
         font_budget: 128 << 20,
     };
 }

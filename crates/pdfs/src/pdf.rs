@@ -1079,8 +1079,8 @@ impl<'a, S: ByteSource> Page<'a, S> {
         )
     }
 
-    /// Interprets its content stream and drawn Form XObjects (`Do`) under
-    /// [`Limits::gfx`], streaming placed paths, glyph origins/quads, images,
+    /// Interprets its content stream and drawn Form XObjects (`Do`) within a
+    /// budget of the file's [`Options::bounds`](crate::Options::bounds), streaming placed paths, glyph origins/quads, images,
     /// shadings, clips, and marked content to `visit`
     /// ([`page::interpret`](fn@page::interpret)).
     ///
@@ -1205,7 +1205,7 @@ impl<'a, S: ByteSource> Page<'a, S> {
     ///
     /// # Errors
     ///
-    /// As [`Page::interpret`] fails.
+    /// As [`page::images`](fn@page::images) fails.
     pub fn images(&self) -> Result<Vec<pdf_gfx::ImageDrawn>, Error> {
         self.images_with(&mut ())
     }
@@ -1259,7 +1259,8 @@ impl<'a, S: ByteSource> Page<'a, S> {
     ///
     /// [`Error::Unreadable`] if the catalog or page `/Resources` cannot be read
     /// (locked, capped, or I/O failure), or [`Error::Images`] if `image_id` is
-    /// missing, malformed, exceeds [`Limits::images`], or fails to decode.
+    /// missing, malformed, past a budget of the file's
+    /// [`Options::bounds`](crate::Options::bounds), or fails to decode.
     #[cfg(feature = "images")]
     pub fn decode_image(&self, image_id: ObjectId) -> Result<pdf_images::RgbaImage, Error> {
         self.decode_image_with(image_id, &mut ())
@@ -1297,8 +1298,9 @@ impl<'a, S: ByteSource> Page<'a, S> {
     ///
     /// # Errors
     ///
-    /// [`Error::Images`] if `image_id` is missing, malformed, exceeds
-    /// [`Limits::images`], or fails to decode.
+    /// [`Error::Images`] if `image_id` is missing, malformed, past a budget of
+    /// the file's [`Options::bounds`](crate::Options::bounds), or fails to
+    /// decode.
     #[cfg(feature = "images")]
     pub fn decode_image_raw(&self, image_id: ObjectId) -> Result<pdf_images::RawImage, Error> {
         self.decode_image_raw_with(image_id, &mut ())

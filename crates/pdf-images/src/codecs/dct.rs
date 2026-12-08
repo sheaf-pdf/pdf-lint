@@ -4,6 +4,7 @@ use std::borrow::Cow;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use pdf_objects::fault::{Place, Sink};
+use pdf_objects::limits::Budget;
 use pdf_objects::{Dict, Resolve, Rules};
 use zune_jpeg::JpegDecoder;
 use zune_jpeg::zune_core::bytestream::ZCursor;
@@ -12,8 +13,8 @@ use zune_jpeg::zune_core::options::DecoderOptions;
 
 use crate::error::Error;
 use crate::fault::Fault;
-use crate::header::{ImageCodec, check_dimensions, check_sample_budget, read_int};
-use crate::limits::Limits;
+use crate::header::{ImageCodec, check_dimensions, read_int};
+use crate::limits::{charge, fits};
 use crate::samples::SampleData;
 
 /// Decoded JPEG output before PDF `/Decode` or color space evaluation.
@@ -37,7 +38,7 @@ pub(crate) fn decode_dct<'o, R, S>(
     dict_height: u32,
     expected_components: u8,
     rules: Rules,
-    limits: &Limits,
+    budget: &mut Budget,
     place: Place,
     sink: &mut S,
 ) -> Result<DctDecoded, Error>
@@ -79,8 +80,8 @@ where
         }
         Some(c) => {
             if let (Some(w), Some(h)) = (scanned.width, scanned.height) {
-                let pixels = check_dimensions(u32::from(w), u32::from(h), limits)?;
-                let _ = check_sample_budget(pixels.saturating_mul(u64::from(c)), limits)?;
+                let pixels = check_dimensions(u32::from(w), u32::from(h))?;
+                let _ = fits(pixels.saturating_mul(u64::from(c)), budget)?;
             }
             c
         }
@@ -109,8 +110,10 @@ where
     };
 
     let patched = patch_jpeg_bytes(span, scanned.app14_range, synthetic_app14);
-    let max_w = (limits.max_width as usize).min(65_535);
-    let max_h = (limits.max_height as usize).min(65_535);
+    // A JPEG's frame holds a side of 65,535 at the most (ITU-T T.81, B.2.2): its own limit, and
+    // the decoder's to keep.
+    let max_w = 65_535;
+    let max_h = 65_535;
 
     let run = catch_unwind(AssertUnwindSafe(|| -> Result<DctDecoded, Error> {
         let options = DecoderOptions::default()
@@ -140,8 +143,8 @@ where
             });
         }
 
-        let pixels = check_dimensions(w, h, limits)?;
-        let out_bytes = check_sample_budget(pixels.saturating_mul(u64::from(comps)), limits)?;
+        let pixels = check_dimensions(w, h)?;
+        let out_bytes = charge(pixels.saturating_mul(u64::from(comps)), budget)?;
         let Some(buf_size) = decoder.output_buffer_size() else {
             return Err(Error::Codec {
                 codec: ImageCodec::Dct,

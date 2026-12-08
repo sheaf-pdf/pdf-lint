@@ -5,12 +5,13 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use hayro_jpeg2000::{ColorSpace as JpxColorSpace, DecodeSettings, DecoderContext, Image};
 use pdf_color::{EvalOptions, Family, PreparedSpace, Space};
 use pdf_objects::fault::{Place, Sink};
+use pdf_objects::limits::Budget;
 use pdf_objects::{Unreadable, Why, WithStreams, resolve_fn};
 
 use crate::error::Error;
 use crate::fault::Fault;
-use crate::header::{ImageCodec, SMaskInData, check_dimensions, check_sample_budget};
-use crate::limits::Limits;
+use crate::header::{ImageCodec, SMaskInData, check_dimensions};
+use crate::limits::charge;
 use crate::samples::SampleData;
 
 pub(crate) struct JpxDecoded {
@@ -36,7 +37,7 @@ pub(crate) fn decode_jpx<S>(
     is_stencil: bool,
     smask_in_data: SMaskInData,
     eval_opts: &EvalOptions<'_>,
-    limits: &Limits,
+    budget: &mut Budget,
     place: Place,
     sink: &mut S,
 ) -> Result<JpxDecoded, Error>
@@ -50,6 +51,9 @@ where
         target_resolution: None,
     };
 
+    // The decoder's `f32` working planes, charged before it makes them and given back once
+    // they're let go, the decode done or failed.
+    let mut working = 0_usize;
     let raw_out = catch_unwind(AssertUnwindSafe(|| -> Result<RawJpxPlanes, Error> {
         let image = Image::new(data, &settings).map_err(|e| Error::Codec {
             codec: ImageCodec::Jpx,
@@ -57,14 +61,14 @@ where
         })?;
         let w = image.width();
         let h = image.height();
-        let pixels = check_dimensions(w, h, limits)?;
+        let pixels = check_dimensions(w, h)?;
 
         // Bound f32 working planes before invoking wavelet synthesis (`4` bytes/sample/component).
         let est_channels =
             u64::from(image.color_space().num_channels()) + u64::from(u8::from(image.has_alpha()));
-        let _ = check_sample_budget(
+        working = charge(
             pixels.saturating_mul(est_channels.max(1)).saturating_mul(4),
-            limits,
+            budget,
         )?;
 
         let jpx_cs = image.color_space().clone();
@@ -109,7 +113,7 @@ where
             (SMaskInData::Separate | SMaskInData::Premultiplied, Some(a_comp)) if !is_stencil => {
                 let a_max = ((1_u32 << a_comp.bit_depth().clamp(1, 24)) - 1) as f32;
                 let a_scale = if a_max > 0.0 { 255.0 / a_max } else { 0.0 };
-                let mut alpha = Vec::with_capacity(pixel_count);
+                let mut alpha = Vec::with_capacity(charge(pixels, budget)?);
                 for &v in &a_comp.samples()[..pixel_count] {
                     alpha.push((v * a_scale).round().clamp(0.0, 255.0) as u8);
                 }
@@ -133,7 +137,7 @@ where
             } else {
                 None
             },
-            limits,
+            budget,
         )?;
 
         Ok(RawJpxPlanes {
@@ -148,6 +152,7 @@ where
         })
     }));
 
+    budget.release_bytes(working);
     let planes = match raw_out {
         Ok(res) => res?,
         Err(_) => {
@@ -174,7 +179,7 @@ where
             &planes.jpx_cs,
             planes.components,
             eval_opts,
-            limits,
+            budget,
             sink,
         )?)
     };
@@ -221,7 +226,7 @@ fn pack_jpx_planes(
     target_bpc: u8,
     rescale_to_target: bool,
     unpremul_alpha: Option<&[u8]>,
-    limits: &Limits,
+    budget: &mut Budget,
 ) -> Result<SampleData, Error> {
     let pixels = (width as usize) * (height as usize);
     let comps = usize::from(components);
@@ -264,7 +269,7 @@ fn pack_jpx_planes(
         1 | 2 | 4 => {
             let stride = ((u64::from(width) * u64::from(components) * u64::from(target_bpc))
                 .div_ceil(8)) as usize;
-            let needed = check_sample_budget((stride as u64) * u64::from(height), limits)?;
+            let needed = charge((stride as u64) * u64::from(height), budget)?;
             let mut buf = vec![0_u8; needed];
             let bpc_usize = usize::from(target_bpc);
             let mask = (1_u8 << bpc_usize) - 1;
@@ -288,7 +293,7 @@ fn pack_jpx_planes(
             })
         }
         8 => {
-            let needed = check_sample_budget((pixels as u64) * (comps as u64), limits)?;
+            let needed = charge((pixels as u64) * (comps as u64), budget)?;
             let mut buf = Vec::with_capacity(needed);
             for px_idx in 0..pixels {
                 for c in 0..comps {
@@ -298,7 +303,7 @@ fn pack_jpx_planes(
             Ok(SampleData::U8(buf))
         }
         16 => {
-            let needed_bytes = check_sample_budget((pixels as u64) * (comps as u64) * 2, limits)?;
+            let needed_bytes = charge((pixels as u64) * (comps as u64) * 2, budget)?;
             let mut buf = Vec::with_capacity(needed_bytes / 2);
             for px_idx in 0..pixels {
                 for c in 0..comps {
@@ -315,7 +320,7 @@ fn prepare_jpx_space<S>(
     jpx_cs: &JpxColorSpace,
     components: u8,
     eval_opts: &EvalOptions<'_>,
-    limits: &Limits,
+    budget: &mut Budget,
     sink: &mut S,
 ) -> Result<PreparedSpace, Error>
 where
@@ -333,7 +338,7 @@ where
             profile,
             u32::from(*num_channels),
             &local_opts,
-            &limits.bounds.budget(),
+            budget,
             &mut color_sink,
         )
     {
@@ -349,14 +354,8 @@ where
     let empty = WithStreams::new(resolve_fn(|_| None), |id, _| {
         Err(Unreadable::new(id, Why::Damaged, "none"))
     });
-    PreparedSpace::from_space(
-        empty,
-        &fallback_space,
-        &local_opts,
-        &mut limits.bounds.budget(),
-        &mut color_sink,
-    )?
-    .ok_or(Error::MissingColorSpace)
+    PreparedSpace::from_space(empty, &fallback_space, &local_opts, budget, &mut color_sink)?
+        .ok_or(Error::MissingColorSpace)
 }
 
 pub(crate) struct ColorFaultForwarder<'a, S: ?Sized> {

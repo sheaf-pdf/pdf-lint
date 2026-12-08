@@ -17,6 +17,7 @@ use pdf_content_streams::{Concat, FillRule};
 use pdf_gfx::{BlendState, Mark, MarkProps, PageGeom, Point, Rect, Seg, TransparencyGroup};
 use pdf_objects::Why;
 use pdf_objects::fault::{Place, Sink};
+use pdf_objects::limits::{Bounds, Budget, BudgetExhausted, WORK_BYTES};
 use pdf_objects::{Dict, Object, ObjectId, Resolve, Streams};
 use pdf_semantics::ocg::{OcEvent, OcState, read as read_oc_properties};
 use pdf_semantics::pages::{Inheritable, Page};
@@ -29,7 +30,7 @@ use crate::engine::stream::render_stream_into;
 use crate::error::Error;
 use crate::fallback::{FontFallback, RenderCache};
 use crate::fault::Fault;
-use crate::limits::LimitKind;
+use crate::limits::{DECOMPRESSED, GLYPHS, INTERPRETED, LimitKind, OPERATORS, SEGMENTS};
 use crate::opts::{RenderMedium, RenderOpts, RenderSummary};
 use crate::paint::{ActiveColorKey, resolve_opt};
 use crate::phases::phase;
@@ -99,8 +100,43 @@ impl<'o, 'a, O> RenderCtx<'o, 'a, O> {
     }
 }
 
+/// What one render's own counts start at: [`OPERATORS`], [`GLYPHS`],
+/// [`INTERPRETED`] and [`DECOMPRESSED`], or the bounds' work and memory where
+/// they're less.
+#[derive(Clone, Copy)]
+pub(crate) struct Counts {
+    pub(crate) ops: usize,
+    pub(crate) glyphs: usize,
+    pub(crate) interpreted: usize,
+    pub(crate) decompressed: usize,
+}
+
+impl Counts {
+    fn of(opts: &RenderOpts) -> Counts {
+        let bounds = &opts.limits.bounds;
+        let work = usize::try_from(bounds.work).unwrap_or(usize::MAX);
+        Counts {
+            ops: OPERATORS.min(work),
+            glyphs: GLYPHS.min(work),
+            interpreted: INTERPRETED.min(work.saturating_mul(WORK_BYTES as usize)),
+            decompressed: DECOMPRESSED.min(bounds.memory),
+        }
+    }
+}
+
+/// The render's own count of work run out: `left` of `limit` when `requested`
+/// more came.
+fn out_of_work(limit: usize, left: usize, requested: usize) -> Error {
+    Error::Gfx(pdf_gfx::Error::Budget(BudgetExhausted::Work {
+        used: (limit - left.min(limit)) as u64,
+        requested: requested as u64,
+        limit: limit as u64,
+    }))
+}
+
 pub(crate) struct RenderState {
     pub(crate) summary: RenderSummary,
+    pub(crate) counts: Counts,
     pub(crate) ops_left: usize,
     pub(crate) glyphs_left: usize,
     pub(crate) interpreted_left: usize,
@@ -119,16 +155,18 @@ pub(crate) struct RenderState {
 
 impl RenderState {
     pub(crate) fn new(opts: &RenderOpts) -> Self {
+        let counts = Counts::of(opts);
         Self {
             summary: RenderSummary {
                 reported: true,
                 ..RenderSummary::default()
             },
-            ops_left: opts.limits.gfx.operators,
-            glyphs_left: opts.limits.gfx.glyphs,
-            interpreted_left: opts.limits.gfx.interpreted,
-            decompressed_left: opts.limits.gfx.decompressed,
-            subrenders_left: opts.limits.gfx.operators.max(1),
+            counts,
+            ops_left: counts.ops,
+            glyphs_left: counts.glyphs,
+            interpreted_left: counts.interpreted,
+            decompressed_left: counts.decompressed,
+            subrenders_left: counts.ops.max(1),
             offscreen_pixels_left: opts.limits.max_pixels.saturating_mul(4),
             scene_bytes_used: 0,
             active_streams: Vec::new(),
@@ -141,13 +179,61 @@ impl RenderState {
         }
     }
 
-    pub(crate) fn snapshot_gfx_limits(&self, base: &pdf_gfx::Limits) -> pdf_gfx::Limits {
-        let mut lim = *base;
-        lim.operators = self.ops_left;
-        lim.glyphs = self.glyphs_left;
-        lim.interpreted = self.interpreted_left;
-        lim.decompressed = self.decompressed_left;
-        lim
+    /// A budget of `bounds` for one content stream's interpretation, its forms'
+    /// and its fonts': its work no more than what's left of the render's
+    /// operators, glyphs and content bytes (a unit each [`WORK_BYTES`]) and
+    /// [`SEGMENTS`] path segments painted, and its memory no more than what's
+    /// left of the bytes decompressed and [`SEGMENTS`] held. So that what
+    /// one interpretation spends stays within what the render's own counts
+    /// held it to, whatever the bounds allow.
+    pub(crate) fn interpretation(&self, bounds: &Bounds) -> Budget {
+        let work = [
+            self.ops_left,
+            self.glyphs_left,
+            self.interpreted_left.div_ceil(WORK_BYTES as usize),
+            SEGMENTS,
+        ]
+        .iter()
+        .fold(0u64, |sum, &n| sum.saturating_add(n as u64));
+        let memory = self
+            .decompressed_left
+            .saturating_add(SEGMENTS.saturating_mul(size_of::<Seg>()));
+        bounds
+            .with_work(bounds.work.min(work))
+            .with_memory(bounds.memory.min(memory))
+            .budget()
+    }
+
+    /// The render's operators run out, or its subrenders, which are as many.
+    pub(crate) fn ops_out(&self, left: usize) -> Error {
+        out_of_work(self.counts.ops.max(1), left, 1)
+    }
+
+    /// The render's glyphs run out with `requested` more to draw.
+    pub(crate) fn glyphs_out(&self, requested: usize) -> Error {
+        out_of_work(self.counts.glyphs, self.glyphs_left, requested)
+    }
+
+    /// The render's content bytes run out with `requested` more to interpret,
+    /// in units of work of [`WORK_BYTES`].
+    pub(crate) fn interpreted_out(&self, requested: usize) -> Error {
+        let units = |bytes: usize| bytes.div_ceil(WORK_BYTES as usize);
+        let limit = units(self.counts.interpreted);
+        out_of_work(
+            limit,
+            limit - units(self.counts.interpreted - self.interpreted_left),
+            units(requested),
+        )
+    }
+
+    /// The render's bytes decompressed run out: a stream past what's left.
+    pub(crate) fn decompressed_out(&self) -> Error {
+        let limit = self.counts.decompressed;
+        Error::Gfx(pdf_gfx::Error::Budget(BudgetExhausted::Bytes {
+            used: limit - self.decompressed_left.min(limit),
+            requested: self.decompressed_left.saturating_add(1),
+            limit,
+        }))
     }
 
     pub(crate) fn charge_offscreen_pixels(
@@ -662,11 +748,7 @@ where
                 }
                 slices.push(owned);
             }
-            Err(u) if u.why == Why::Limit => {
-                return Err(Error::Gfx(pdf_gfx::Error::Limit(
-                    pdf_gfx::Cap::Decompressed,
-                )));
-            }
+            Err(u) if u.why == Why::Limit => return Err(state.decompressed_out()),
             Err(u) if matches!(u.why, Why::Damaged | Why::Filter) => {
                 sink.fault(Place::new(Some(sid), None), Fault::SkippedStream);
                 state.approximated = true;

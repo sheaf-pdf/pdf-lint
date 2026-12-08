@@ -6,12 +6,13 @@ use ccitt::Reading as FaxReading;
 use ccitt::pdf::DecodeParms;
 use ccitt::{Cap, Coding, Decoded, Decoder, End, Options, Params};
 use pdf_objects::fault::{Place, Sink};
+use pdf_objects::limits::Budget;
 use pdf_objects::{Dict, Resolve, Rules, Value};
 
 use crate::error::Error;
 use crate::fault::Fault;
-use crate::header::{ImageCodec, check_dimensions, check_sample_budget, read_bool, read_int};
-use crate::limits::{LimitKind, Limits};
+use crate::header::{ImageCodec, check_dimensions, read_bool, read_int};
+use crate::limits::charge;
 use crate::samples::SampleData;
 
 /// The most of the decoder's faults an image gives the caller's sink. A stream can be made to
@@ -37,7 +38,7 @@ pub(crate) fn decode_ccitt<'o, R, S>(
     width: u32,
     height: u32,
     rules: Rules,
-    limits: &Limits,
+    budget: &mut Budget,
     place: Place,
     sink: &mut S,
 ) -> Result<SampleData, Error>
@@ -45,13 +46,13 @@ where
     R: Resolve<'o> + Copy,
     S: Sink<Fault> + ?Sized,
 {
-    check_dimensions(width, height, limits)?;
+    check_dimensions(width, height)?;
     match rules {
         Rules::Iso => {
             let parms = decode_parms(objects, parms)?;
-            decode_strictly(data, parms, width, height, limits, place, sink)
+            decode_strictly(data, parms, width, height, budget, place, sink)
         }
-        _ => decode_as_pdfium(objects, data, parms, width, height, limits, place, sink),
+        _ => decode_as_pdfium(objects, data, parms, width, height, budget, place, sink),
     }
 }
 
@@ -238,13 +239,13 @@ impl<S: Sink<Fault> + ?Sized> ccitt::Sink for Forward<'_, S> {
 /// first [`MOST_FAULTS`] of them, so where the data says less than its dictionary promises (no
 /// end-of-block pattern, data after the rows, fewer rows than `/Rows`), that is said too.
 ///
-/// `limits` bound what is made ([`decode_rows`]).
+/// `budget` is charged what is made ([`decode_rows`]).
 fn decode_strictly<S>(
     data: &[u8],
     parms: DecodeParms,
     width: u32,
     height: u32,
-    limits: &Limits,
+    budget: &mut Budget,
     place: Place,
     sink: &mut S,
 ) -> Result<SampleData, Error>
@@ -276,7 +277,7 @@ where
         Rules::Iso,
         width,
         height,
-        limits,
+        budget,
         &mut forward,
     )?;
     ended(&rows.decoded)?;
@@ -334,7 +335,7 @@ fn ended(decoded: &Decoded) -> Result<(), Error> {
 ///   ([`Fault::TruncatedFax`]). Each fault the reading notes is given to `sink` as
 ///   [`Fault::Fax`], the first [`MOST_FAULTS`] of them.
 ///
-/// `limits` bound what is made ([`decode_rows`]).
+/// `budget` is charged what is made ([`decode_rows`]).
 #[allow(clippy::too_many_arguments)]
 fn decode_as_pdfium<'o, R, S>(
     objects: R,
@@ -342,7 +343,7 @@ fn decode_as_pdfium<'o, R, S>(
     parms: Option<&Dict>,
     width: u32,
     height: u32,
-    limits: &Limits,
+    budget: &mut Budget,
     place: Place,
     sink: &mut S,
 ) -> Result<SampleData, Error>
@@ -377,7 +378,7 @@ where
         Rules::Pdfium,
         width,
         height,
-        limits,
+        budget,
         &mut forward,
     )?;
     match rows.decoded.end {
@@ -448,13 +449,13 @@ struct Rows {
 /// height of rows is decoded: the output cap is that many of the decoder's rows. The decoder's
 /// faults go to `forward`.
 ///
-/// `limits` bound what is made: the columns are held to [`Limits::max_width`], and to
-/// [`Limits::max_sample_bytes`] the image's bytes with what the decode holds beside them, each
-/// before anything is allocated: the decoder's own row where `/Columns` isn't the width, and the
-/// most the decoder's working rows can come to under the working cap it's given, which holds a
-/// row's every change ([`working_rows`]). So no row has more changes than its cap allows, and
-/// the decoder's own default, 16 MiB, bounds nothing here: a row of more than 2,097,152 changes
-/// is read where `limits` let the image through.
+/// `budget`'s memory is charged the image's bytes with what the decode holds beside them, before
+/// anything is allocated: the decoder's own row where `/Columns` isn't the width, and the most
+/// the decoder's working rows can come to under the working cap it's given, which holds a row's
+/// every change ([`working_rows`]); all of them together are one buffer, held to the budget's
+/// `stream_bytes`. So no row has more changes than its cap allows, and the decoder's own
+/// default, 16 MiB, bounds nothing here: a row of more than 2,097,152 changes is read where the
+/// budget lets the image through.
 #[allow(clippy::too_many_arguments)]
 fn decode_rows<S>(
     data: &[u8],
@@ -463,20 +464,13 @@ fn decode_rows<S>(
     rules: Rules,
     width: u32,
     height: u32,
-    limits: &Limits,
+    budget: &mut Budget,
     forward: &mut Forward<'_, S>,
 ) -> Result<Rows, Error>
 where
     S: Sink<Fault> + ?Sized,
 {
     let columns = params.columns;
-    if columns > limits.max_width {
-        return Err(Error::Limit {
-            kind: LimitKind::Width,
-            value: u64::from(columns),
-            max: u64::from(limits.max_width),
-        });
-    }
 
     // The image's rows; where the decoder's rows aren't the image's, a row of the decoder's to
     // paint each into; and the decoder's working rows. The sum is within a `usize`, so each of
@@ -485,9 +479,9 @@ where
     let scratch = if columns == width { 0 } else { params.stride() };
     let (working, held) = working_rows(params, damaged_rows, rules);
     let beside = (scratch as u64).saturating_add(held);
-    let bytes = check_sample_budget(
+    let bytes = charge(
         (row_bytes as u64 * u64::from(height)).saturating_add(beside),
-        limits,
+        budget,
     )?;
     let image_bytes = bytes - beside as usize;
 
@@ -586,7 +580,9 @@ mod tests {
     };
 
     use super::integer_for;
-    use crate::{DecodeOptions, Error, Fault, ImageCodec, Limits, SampleData};
+    use pdf_objects::limits::Bounds;
+
+    use crate::{DecodeOptions, Error, Fault, ImageCodec, SampleData};
 
     /// A gray fax image `width` by `height` of `data`, its `/DecodeParms` `parms`.
     fn image(width: u32, height: u32, parms: Dict, data: Vec<u8>) -> Stream {
@@ -604,22 +600,23 @@ mod tests {
         )
     }
 
-    /// `image`'s samples under ISO 32000-2's rules and `limits`, with the faults a sink that
-    /// keeps them was given; and `()`, a sink that wants none, given the same samples or error.
-    fn read(image: &Stream, limits: &Limits) -> Result<(Vec<u8>, Vec<Fault>), Error> {
-        read_under(&DecodeOptions::ISO, image, limits)
+    /// `image`'s samples under ISO 32000-2's rules and the default bounds, with the faults a
+    /// sink that keeps them was given; and `()`, a sink that wants none, given the same samples
+    /// or error, spending the same.
+    fn read(image: &Stream) -> Result<(Vec<u8>, Vec<Fault>), Error> {
+        read_under(&DecodeOptions::ISO, image, &Bounds::DEFAULT)
     }
 
-    /// `image`'s samples under PDFium's rules and the default limits, as [`read`] has them.
+    /// `image`'s samples under PDFium's rules and the default bounds, as [`read`] has them.
     fn read_as_pdfium(image: &Stream) -> Result<(Vec<u8>, Vec<Fault>), Error> {
-        read_under(&DecodeOptions::PDFIUM, image, &Limits::DEFAULT)
+        read_under(&DecodeOptions::PDFIUM, image, &Bounds::DEFAULT)
     }
 
-    /// `image`'s samples under `options` and `limits`, as [`read`] has them.
+    /// `image`'s samples under `options` and a budget of `bounds`, as [`read`] has them.
     fn read_under(
         options: &DecodeOptions<'_>,
         image: &Stream,
-        limits: &Limits,
+        bounds: &Bounds,
     ) -> Result<(Vec<u8>, Vec<Fault>), Error> {
         let objects = BTreeMap::<ObjectId, Object>::new();
         let objects = WithStreams::new(&objects, |id, _| {
@@ -632,13 +629,19 @@ mod tests {
             })
         };
         let mut faults: Vec<(Place, Fault)> = Vec::new();
+        let (mut spent, mut spent_quiet) = (bounds.budget(), bounds.budget());
         let heard =
-            crate::decode_stream_raw_with(objects, image, None, options, limits, &mut faults);
-        let quiet = crate::decode_stream_raw_with(objects, image, None, options, limits, &mut ());
+            crate::decode_stream_raw_with(objects, image, None, options, &mut spent, &mut faults);
+        let quiet =
+            crate::decode_stream_raw_with(objects, image, None, options, &mut spent_quiet, &mut ());
         let (heard, quiet) = (samples(heard), samples(quiet));
         assert_eq!(
             heard, quiet,
             "the samples a sink that wants no faults is given"
+        );
+        assert_eq!(
+            spent, spent_quiet,
+            "what a sink that wants no faults spends"
         );
         let faults = faults.into_iter().map(|(_, fault)| fault).collect();
         heard.map(|samples| (samples, faults))
@@ -691,7 +694,7 @@ mod tests {
                 "BlackIs1" => black_is_1,
             };
             let damaged = image(16, 3, parms, DAMAGED.to_vec());
-            let (samples, faults) = read(&damaged, &Limits::DEFAULT).unwrap();
+            let (samples, faults) = read(&damaged).unwrap();
             // The two rows before the fault, then a white row where the third never came.
             let mut rows = [0x00, 0x00, 0x3c, 0x0f, 0x00, 0x00];
             if !black_is_1 {
@@ -720,7 +723,7 @@ mod tests {
         let parms = dict! { "K" => -1_i64, "Columns" => 16_i64, "Rows" => 3_i64 };
         let none = image(16, 3, parms, bits("00000001 00000000 00000000"));
         assert_eq!(
-            read(&none, &Limits::DEFAULT).err(),
+            read(&none).err(),
             Some(Error::Codec {
                 codec: ImageCodec::CcittFax,
                 detail: "bits that are no code word, in row 0 at bit 0".to_string(),
@@ -750,7 +753,7 @@ mod tests {
                         parms.set("Rows", rows);
                     }
                     let empty = image(13, 2, parms, data.to_vec());
-                    let (samples, faults) = read(&empty, &Limits::DEFAULT).unwrap();
+                    let (samples, faults) = read(&empty).unwrap();
                     // White, the three bits past the width in each row's last byte 0.
                     let white = [if black_is_1 { 0x00 } else { 0xff }, tail];
                     let at = format!("{data:?}, /Rows {rows:?}, /EndOfBlock {end_of_block}");
@@ -791,16 +794,13 @@ mod tests {
         };
         // As written: no fault.
         let clean = image(16, 200, parms(false), coded.clone());
-        assert_eq!(
-            read(&clean, &Limits::DEFAULT),
-            Ok((samples.clone(), vec![]))
-        );
+        assert_eq!(read(&clean), Ok((samples.clone(), vec![])));
 
         // Said to have an end-of-line code before each row, it has none after the first: a
         // fault each row, which ends nothing. The first 64 are given, the rest aren't, and the
         // rows are the same.
         let promised = image(16, 200, parms(true), coded);
-        let (back, faults) = read(&promised, &Limits::DEFAULT).unwrap();
+        let (back, faults) = read(&promised).unwrap();
         assert_eq!(back, samples);
         let first: Vec<Said> = (1..=64)
             .map(|row| Said::Fax(FaultKind::NoEndOfLine, row))
@@ -831,7 +831,7 @@ mod tests {
         // None tolerated: the second row ends the image, the rest white.
         for damaged in [None, Some(0), Some(-1)] {
             let fax = image(8, 3, parms(3, damaged), coded.clone());
-            let (samples, faults) = read(&fax, &Limits::DEFAULT).unwrap();
+            let (samples, faults) = read(&fax).unwrap();
             assert_eq!(samples, [0x3c, 0x00, 0x00], "{damaged:?}");
             let reported = [
                 Said::Fax(FaultKind::Code, 1),
@@ -842,7 +842,7 @@ mod tests {
         // One or more: the second row is the row before it, said, and the third row is read.
         for damaged in [1, 2, 1 << 40] {
             let fax = image(8, 3, parms(3, Some(damaged)), coded.clone());
-            let (samples, faults) = read(&fax, &Limits::DEFAULT).unwrap();
+            let (samples, faults) = read(&fax).unwrap();
             assert_eq!(samples, [0x3c, 0x3c, 0x00], "{damaged}");
             let reported = [
                 Said::Fax(FaultKind::Code, 1),
@@ -856,14 +856,14 @@ mod tests {
         let first = bits("000000000001 0000000001 000000000001 0111 011 0111 000000000001");
         let none_tolerated = image(8, 2, parms(2, None), first.clone());
         assert_eq!(
-            read(&none_tolerated, &Limits::DEFAULT).err(),
+            read(&none_tolerated).err(),
             Some(Error::Codec {
                 codec: ImageCodec::CcittFax,
                 detail: "bits that are no code word, in row 0 at bit 12".to_string(),
             })
         );
         let one_tolerated = image(8, 2, parms(2, Some(1)), first);
-        let (samples, faults) = read(&one_tolerated, &Limits::DEFAULT).unwrap();
+        let (samples, faults) = read(&one_tolerated).unwrap();
         assert_eq!(samples, [0x00, 0x3c]);
         let reported = [
             Said::Fax(FaultKind::Code, 0),
@@ -904,7 +904,7 @@ mod tests {
             let params = Params::group4(8, polarity).with_rows(2);
             ccitt::encode(&rows, &params, &mut coded).unwrap();
             let parms = dict! { "K" => -1_i64, "Columns" => 8_i64, "BlackIs1" => black_is_1 };
-            let (samples, faults) = read(&image(16, 2, parms, coded), &Limits::DEFAULT).unwrap();
+            let (samples, faults) = read(&image(16, 2, parms, coded)).unwrap();
             let white = if black_is_1 { 0x00 } else { 0xff };
             assert_eq!(samples, [rows[0], white, rows[1], white], "{polarity:?}");
             assert_eq!(faults, []);
@@ -941,7 +941,7 @@ mod tests {
                     "BlackIs1" => black_is_1,
                 };
                 let fax = image(width, 4, parms, coded);
-                let (samples, faults) = read(&fax, &Limits::DEFAULT).unwrap();
+                let (samples, faults) = read(&fax).unwrap();
                 let at = format!("/Columns {columns}, /Width {width}, {polarity:?}");
                 assert_eq!(samples, fitted(&rows, columns, width, black_is_1), "{at}");
                 assert_eq!(faults, [], "{at}");
@@ -968,7 +968,7 @@ mod tests {
                 if let Some(rows) = rows {
                     parms.set("Rows", rows);
                 }
-                read(&image(width, 4, parms, coded.clone()), &Limits::DEFAULT).unwrap()
+                read(&image(width, 4, parms, coded.clone())).unwrap()
             };
             // A count past the height, past the data's rows or not: the image's four rows, and
             // nothing said, as nothing is read past them.
@@ -1111,19 +1111,17 @@ mod tests {
         // Every `DecodeParms::pdfium_params` refusal names the exact key and value that put the decoder's
         // dimensions outside `1..=65535`, while `/Rows` past 65,535 with a valid `/Height` falls
         // back to `/Height` and decodes.
-        let mut raised = Limits::DEFAULT;
-        raised.max_width = 70_000;
-        raised.max_height = 70_000;
-        let read_raised = |fax: &Stream| {
+        let read_raw = |fax: &Stream| {
             let objects = BTreeMap::new();
             let streams = WithStreams::new(&objects, |id, _| {
                 Err(Unreadable::new(id, Why::Damaged, "no indirect streams"))
             });
-            crate::decode_stream_raw(streams, fax, None, &DecodeOptions::PDFIUM, &raised)
+            let mut budget = Bounds::DEFAULT.budget();
+            crate::decode_stream_raw(streams, fax, None, &DecodeOptions::PDFIUM, &mut budget)
         };
         let fallback =
             dict! { "K" => -1_i64, "Columns" => 16_i64, "Rows" => 70_000_i64, "BlackIs1" => true };
-        assert!(read_raised(&image(16, 2, fallback, coded.clone())).is_ok());
+        assert!(read_raw(&image(16, 2, fallback, coded.clone())).is_ok());
 
         for (width, height, parms, expected) in [
             (
@@ -1158,7 +1156,7 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                read_raised(&image(width, height, parms, coded.clone())).err(),
+                read_raw(&image(width, height, parms, coded.clone())).err(),
                 Some(Error::Refused {
                     codec: ImageCodec::CcittFax,
                     detail: expected.to_string(),

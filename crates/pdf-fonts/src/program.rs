@@ -14,7 +14,7 @@
 //! names it: an SFNT (TrueType, or OpenType over CFF), a Type 1 font, or a
 //! bare CFF. One that can't be read is
 //! [`FontProgram::Malformed`](crate::FontProgram::Malformed), and a Type 1 program
-//! whose reading would cost past [`Limits::type1_work`] is
+//! whose reading would cost past what's left of the budget's work is
 //! [`FontProgram::Capped`](crate::FontProgram::Capped); either way the font's boxes and
 //! heights are guessed, as without a program. A code is
 //! mapped to its glyph as PDFium maps it (`LoadGlyphMap`,
@@ -27,8 +27,9 @@
 //! Programs are untrusted, so their work is bounded: a TrueType glyph's
 //! composites and points are counted before skrifa draws it; a CFF or
 //! Type 1 glyph's charstrings are evaluated within fuel, its share of the
-//! font's, an accented character's components charged for being looked up; and a
-//! Type 1 program is scanned ahead of read-fonts, and read once ([`type1`]). A
+//! font's ([`FONT_FUEL`](crate::FONT_FUEL)), an accented character's components charged for being looked up; and a
+//! Type 1 program is scanned ahead of read-fonts, within the budget's work, and read
+//! once ([`type1`]). A
 //! glyph or a font past its bound has
 //! its boxes unknown. What a program decompresses to is charged to the
 //! budget its font is read within, and so is what drawing its glyphs
@@ -56,7 +57,10 @@ use skrifa::raw::{FontRead, FontRef, TableProvider};
 
 use crate::font::{Base, OutlineOutcome, OutlineVerb, OwnText, Simple, SimpleMap};
 use crate::type1::Refusal;
-use crate::{Encoding, GlyphBox, Limits, glyph_text, name_code_point, type1};
+use pdf_objects::limits::Budget;
+
+use crate::limits::Caps;
+use crate::{Encoding, GlyphBox, glyph_text, name_code_point, type1};
 
 /// A font's program, read, as FreeType opens it: its format, its units per
 /// em, what its face says of its heights, and what drawing its glyphs
@@ -150,12 +154,17 @@ enum Drawn {
 }
 
 impl Face {
-    /// `data`, a font's program, read under `limits`, its format told apart as
+    /// `data`, a font's program, read under `caps`, its format told apart as
     /// FreeType tells it; refused where it can't be read, or where it's a Type 1
-    /// program whose reading would cost past [`Limits::type1_work`] (`type1::read`).
-    /// `named` is the font's name in the PDF, for FreeType's tricky fonts. A Type 1
-    /// program is read here, once.
-    pub(crate) fn open(mut data: Vec<u8>, named: &[u8], limits: &Limits) -> Result<Face, Refusal> {
+    /// program whose reading would cost past what's left of `budget`'s work
+    /// (`type1::read`), which reading it is charged. `named` is the font's name in
+    /// the PDF, for FreeType's tricky fonts. A Type 1 program is read here, once.
+    pub(crate) fn open(
+        mut data: Vec<u8>,
+        named: &[u8],
+        caps: &Caps,
+        budget: &mut Budget,
+    ) -> Result<Face, Refusal> {
         use Refusal::Malformed;
         // FreeType takes this tag for TrueType's (`tt_face_init`), which read-fonts
         // doesn't.
@@ -174,8 +183,8 @@ impl Face {
             exact: true,
             units: true,
             glyphs: 0,
-            fuel: limits.glyph_fuel,
-            composites: (limits.composite_glyphs, limits.composite_depth),
+            fuel: caps.glyph_fuel,
+            composites: (caps.composite_glyphs, caps.composite_depth),
             type1: None,
             cids: None,
             outline_cache: Mutex::new(FaceOutlineCache::default()),
@@ -183,8 +192,7 @@ impl Face {
         if let Some(font) = sfnt(&data) {
             face.sfnt(&font, named).ok_or(Malformed)?;
         }
-        let fuel =
-            |glyphs: u32| (limits.glyph_fuel).max(limits.font_fuel / (glyphs.max(1) as usize));
+        let fuel = |glyphs: u32| (caps.glyph_fuel).max(caps.font_fuel / (glyphs.max(1) as usize));
         match format {
             Format::Glyf => {}
             Format::Cff { .. } => {
@@ -213,7 +221,7 @@ impl Face {
             // ours: read-fonts' own evaluation of a glyph, whose charstrings it keeps,
             // bounds its operations and not what its accents and subroutines read.
             Format::Type1 => {
-                let scanned = type1::read(&data, limits)?;
+                let scanned = type1::read(&data, budget)?;
                 let font = Type1Font::new(&data).map_err(|_| Malformed)?;
                 let bbox = font.bbox();
                 face.bbox = rounded_out([bbox.x_min, bbox.y_min, bbox.x_max, bbox.y_max]);
@@ -1356,7 +1364,7 @@ impl CharstringContext for Type1<'_> {
     /// name, one by one, and a charstring may ask for as many as it has room for: a
     /// look-up is a far smaller thing than a byte of charstring evaluated, so a sixteenth
     /// of a byte a glyph, and one in a font of the most glyphs a charstring can name is
-    /// within [`Limits::glyph_fuel`].
+    /// within [`GLYPH_FUEL`](crate::GLYPH_FUEL).
     fn seac_components(&self, base_code: i32, accent_code: i32) -> Result<[&[u8]; 2], PsError> {
         self.fuel.spend(self.font.num_glyphs() as usize / 8)?;
         let [base, accent] = self.font.seac_components(base_code, accent_code)?;

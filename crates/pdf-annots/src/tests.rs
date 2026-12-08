@@ -1139,9 +1139,9 @@ fn builders_appearance_synthesis_and_page_flattening_roundtrip() {
         streams,
         &concat,
         Some(&res_obj),
-        &pdf_gfx::Limits::DEFAULT,
         &pdf_fonts::Fonts::default(),
         pdf_gfx::Opts::default(),
+        &mut pdf_objects::limits::Budget::default(),
         |_| {
             events += 1;
             std::ops::ControlFlow::Continue(())
@@ -1237,9 +1237,9 @@ fn read_back(ap: &SynthesizedAp) -> (usize, usize) {
         streams,
         &pdf_content_streams::Concat::new(&slices),
         Some(&resources),
-        &pdf_gfx::Limits::DEFAULT,
         &pdf_fonts::Fonts::default(),
         pdf_gfx::Opts::default(),
+        &mut pdf_objects::limits::Budget::default(),
         &mut faults,
         |ev| {
             if let Kind::Path(path) = &ev.kind
@@ -3355,9 +3355,9 @@ fn painted_points(ap: &SynthesizedAp) -> Vec<Point> {
         streams,
         &pdf_content_streams::Concat::new(&slices),
         Some(&resources),
-        &pdf_gfx::Limits::DEFAULT,
         &pdf_fonts::Fonts::default(),
         pdf_gfx::Opts::default(),
+        &mut pdf_objects::limits::Budget::default(),
         &mut faults,
         |ev| {
             if let Kind::Path(path) = &ev.kind

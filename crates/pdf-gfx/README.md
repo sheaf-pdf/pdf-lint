@@ -12,6 +12,7 @@ PDF 2D geometry, bounded graphics and text state interpreter, content re-encoder
 - **Bounded content & Form XObject interpreter (`interpret`, `interpret_with`, `Event`, `State`):**
   - Steps through content streams and nested Form XObjects (`Do` under `Forms::Descend` or shallow `Forms::Skip`), tracking the CTM stack (`q`/`Q`/`cm`), line style, active color spaces & patterns (`ActiveColorSpace`, `ColorValues`), `ExtGState` parameters (`gs`), paths & stroked bounds (`PathDrawn`, `Seg`), path/text/form clipping (`Clip`), placed images & effective DPI (`ImageDrawn`), shadings (`ShadingDrawn`), marked content (`Mark`, `MarkProps`, `Marks`), and placed text glyphs (`TextShow`, `Glyph`).
   - `Opts` (`Wants`) skips unselected event construction while keeping `Summary` counts and errors identical; `interpret_with` reports recoverable departures (`Fault`) to any `pdf-objects` `fault::Sink<Fault>` at zero cost when `()` is passed.
+  - Each call spends the caller's `pdf-objects` `Budget` across the page and every form it draws: of its work, a unit each operator, glyph placed, and path segment painted or clipped, and a unit each 64 bytes of content interpreted, a form's again each time it's drawn; of its memory, the page's content, each form's stream the first time it's drawn, the fonts' streams and glyph outlines (as `pdf-fonts` charges them), and the path segments held at once, as they reach a new peak, and what the call keeps as it's kept (each glyph and line a `TextPage` lays out, what `encode` writes, the glyph boxes of a clip of text), a visitor charging what it keeps through `Event::budget`. Running out is `Error::Budget`, and a form's stream past the budget's `stream_bytes` is `Error::FormStream`. A form drawn 40 deep (`pdf-content-streams`' `FORM_DEPTH`, PDFium's) is refused, and saved states and open marked-content sequences stop at `STATES` and `MARKED`, 256 each (`Error::Limit`).
 - **Position-independent content re-encoding (`encode`, `encode_with`, `EncodedPage`):**
   - Rewrites relative line-moving text operators (`Td`, `TD`, `T*`, `'`, `"`) across a page stream and every Form XObject it draws into standalone `Tm` + `Td` pairs so lines no longer depend on `TL` or earlier lines, while round-tripping every placed glyph, path, clip, and mark bit-for-bit.
 - **Vector, XObject & text canvas (`Canvas`, `TextPiece`):**
@@ -34,8 +35,9 @@ use std::ops::ControlFlow;
 
 use pdf_gfx::pdf_content_streams::{Color, Concat, Res, Reserved};
 use pdf_gfx::pdf_fonts::{Fonts, Std14};
+use pdf_gfx::pdf_objects::limits::Budget;
 use pdf_gfx::pdf_objects::{Object, ObjectId, Unreadable, Why, WithStreams};
-use pdf_gfx::{Canvas, Kind, Limits, Opts, PageGeom, Point, Rect, Rotation, interpret};
+use pdf_gfx::{Canvas, Kind, Opts, PageGeom, Point, Rect, Rotation, interpret};
 
 // Draw a filled rectangle and a line of Helvetica text onto a Letter page.
 let mut canvas = Canvas::new();
@@ -64,13 +66,14 @@ let streams = WithStreams::new(&objects, |id, _| {
 });
 let content = Concat::new(&[&bytes]);
 let mut glyph_boxes = Vec::new();
+let mut budget = Budget::default();
 let summary = interpret(
     streams,
     &content,
     Some(&resources),
-    &Limits::DEFAULT,
     &Fonts::default(),
     Opts::default(),
+    &mut budget,
     |event| {
         if let Kind::Text(show) = event.kind {
             glyph_boxes.extend(show.glyphs().map(|g| g.quad.bounds()));
@@ -80,6 +83,7 @@ let summary = interpret(
 )
 .unwrap();
 assert_eq!(summary.glyphs, 5);
+assert!(budget.work_used() >= 5);
 
 // Convert the first glyph's bounding box from PageSpace (`y` up) to ViewSpace (`y` down).
 let geom = PageGeom::new(Rect::LETTER, None, Rotation::R0);

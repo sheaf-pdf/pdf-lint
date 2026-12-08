@@ -13,10 +13,10 @@
 //!   Unicode text across Type 1, MMType1, TrueType, Type 3, and Type 0 fonts, tracking estimated
 //!   values in [`FontApprox`].
 //! - **Caching ([`Fonts`], [`FontScope`]):** Shares parsed fonts across pages while charging
-//!   stream and glyph-outline budgets per page.
+//!   what each cost to each page's budget, and keeps none its budget cut short.
 //! - **Page text extraction ([`shown`]):** Walks page content streams and nested Form XObjects
-//!   (up to [`Limits::forms`] deep and [`Limits::form_uses`] draws) in content order, reporting
-//!   skipped or undecodable streams in [`Unread`].
+//!   (up to [`FORM_DEPTH`](pdf_content_streams::FORM_DEPTH) deep, a unit of the budget's work
+//!   each draw) in content order, reporting skipped or undecodable streams in [`Unread`].
 //! - **Encodings & Standard 14 fonts ([`Encoding`], [`Std14`]):** Maps codes and glyph names to
 //!   Unicode ([`glyph_text`], [`name_code_point`], [`cp1252`]), resolves Standard 14 fonts and
 //!   PDFium aliases ([`Std14::named`]) with Adobe metrics, and builds Standard 14 font
@@ -30,9 +30,14 @@
 //!   `/ToUnicode` CMap, as `pdf-objects` values.
 //!
 //! Spec departures emit [`Fault`]s to a [`Sink`](pdf_objects::fault::Sink) (skipped when `()` is
-//! passed). Reads enforce [`Limits`] and caller byte budgets without panicking, failing only when
-//! a budget is exceeded ([`Error::TooLarge`]) or the underlying provider fails
-//! ([`Error::Unreadable`]). `pdf-objects` and `pdf-content-streams` are re-exported at
+//! passed). Reads spend the caller's [`Budget`](pdf_objects::limits::Budget), from pdf-objects'
+//! [`Bounds`](pdf_objects::limits::Bounds), and stop at the crate's constants ([`CMAPS`],
+//! [`FONT_FUEL`], [`GLYPH_FUEL`], [`COMPOSITE_GLYPHS`], [`COMPOSITE_DEPTH`]) without panicking:
+//! a font's streams and what drawing its glyphs costs are charged to its memory, a Type 1
+//! program's scan and its CMaps' and CharProcs' lexing to its work. They fail only when the
+//! budget's memory runs out ([`Error::Budget`]) or the underlying provider fails, a stream past
+//! the budget's `stream_bytes` among it ([`Error::Unreadable`]); a Type 1 program past its work
+//! is read as none ([`FontProgram::Capped`]). `pdf-objects` and `pdf-content-streams` are re-exported at
 //! [`pdf_objects`] and [`pdf_content_streams`].
 //!
 //! # Cargo Features
@@ -60,10 +65,11 @@
 //! ```
 //! use std::collections::BTreeMap;
 //!
+//! use pdf_fonts::pdf_objects::limits::Bounds;
 //! use pdf_fonts::pdf_objects::{
 //!     Object, ObjectId, Stream, Unreadable, Why, WithStreams, dict,
 //! };
-//! use pdf_fonts::{Error, Font, Limits};
+//! use pdf_fonts::{Error, Font};
 //!
 //! // Helvetica-Bold, by a name PDFium takes for it, its /ToUnicode object 1.
 //! let font = dict! {
@@ -81,12 +87,11 @@
 //!     let data = data.and_then(|stream| stream.data.bytes()).map(<[u8]>::to_vec);
 //!     data.ok_or_else(|| Unreadable::new(id, Why::Damaged, "no such stream"))
 //! });
-//! let limits = Limits::DEFAULT;
-//! let mut budget = 1 << 20;
+//! let mut budget = Bounds::DEFAULT.with_memory(1 << 20).budget();
 //! let mut faults = Vec::new();
-//! let read = Font::read(streams, &font, &limits, &mut budget, &mut faults).unwrap();
+//! let read = Font::read(streams, &font, &mut budget, &mut faults).unwrap();
 //! assert!(faults.is_empty());
-//! assert_eq!(budget, (1 << 20) - cmap.len());
+//! assert_eq!(budget.bytes_used(), cmap.len());
 //!
 //! // Adobe's widths; the /ToUnicode's text, then WinAnsiEncoding's; heights guessed.
 //! assert_eq!(read.width(u32::from(b'A')), 722.0);
@@ -98,10 +103,10 @@
 //! let capped = WithStreams::new(&objects, |id, _| {
 //!     Err(Unreadable::new(id, Why::Capped, "past the reader's cap"))
 //! });
-//! let mut budget = 1 << 20;
-//! let error = Font::read(capped, &font, &limits, &mut budget, &mut ()).unwrap_err();
+//! let mut budget = Bounds::DEFAULT.with_memory(1 << 20).budget();
+//! let error = Font::read(capped, &font, &mut budget, &mut ()).unwrap_err();
 //! assert!(matches!(error, Error::Unreadable(u) if u.why == Why::Capped));
-//! assert_eq!(budget, 1 << 20);
+//! assert_eq!(budget.bytes_used(), 0);
 //! ```
 //!
 //! The metrics and the glyph lists are Adobe's, each under its own terms, in the file
@@ -120,7 +125,7 @@ pub use font::{
     FontStyle, GlyphBox, OutlineOutcome, OutlineVerb, Type3Glyph, VerticalMetrics,
 };
 pub use fonts::{FontId, FontScope, Fonts};
-pub use limits::Limits;
+pub use limits::{CMAPS, COMPOSITE_DEPTH, COMPOSITE_GLYPHS, FONT_FUEL, GLYPH_FUEL};
 pub use shown::{Shown, ShownString, Unread, shown};
 pub use std14::{Std14, Unencodable};
 

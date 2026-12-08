@@ -52,10 +52,11 @@ use std::ops::Range;
 use criterion::{Criterion, Throughput};
 use pdf_fonts::pdf_content_streams::{Concat, ResCx};
 use pdf_fonts::pdf_objects::fault::Place;
+use pdf_fonts::pdf_objects::limits::{Bounds, Budget};
 use pdf_fonts::pdf_objects::object::Stream;
 use pdf_fonts::pdf_objects::{Dict, Object, ObjectId, Resolve, Streams, Unreadable, Why, dict};
 use pdf_fonts::{
-    Descendant, Encoding, Fault, Font, FontKind, Fonts, GlyphBox, Limits, Std14, glyph_text,
+    Descendant, Encoding, Fault, Font, FontKind, Fonts, GlyphBox, Std14, glyph_text,
     name_code_point, shown,
 };
 
@@ -66,7 +67,7 @@ type Faults = Vec<(Place, Fault)>;
 type Split = Vec<(Range<usize>, u32)>;
 
 /// The budget a font is read within: a page's, as pdf-lint reads one.
-const BUDGET: usize = 256 << 20;
+const BUDGET: Bounds = Bounds::DEFAULT.with_memory(256 << 20);
 
 /// How long each string timed is.
 const STRING: usize = 64 << 10;
@@ -139,8 +140,8 @@ fn descriptor(name: &str) -> Dict {
 /// A font read for text as pdf-lint reads one, its faults kept.
 fn read_for_text(pdf: &Pdf, font: &Dict) -> (Font, Faults) {
     let mut faults = Faults::new();
-    let mut budget = BUDGET;
-    let read = Font::read_for_text(pdf, font, &Limits::DEFAULT, &mut budget, &mut faults);
+    let mut budget = BUDGET.budget();
+    let read = Font::read_for_text(pdf, font, &mut budget, &mut faults);
     (read.expect("within the budget"), faults)
 }
 
@@ -367,10 +368,10 @@ fn inputs() -> Inputs {
 /// `font` read over `pdf`, its program where `programs`, as one timing of it.
 fn timed_read(pdf: &Pdf, font: &Dict, programs: bool) -> (Option<Font>, Faults) {
     let mut faults = Faults::new();
-    let mut budget = BUDGET;
+    let mut budget = BUDGET.budget();
     let read = match programs {
-        true => Font::read(pdf, font, &Limits::DEFAULT, &mut budget, &mut faults),
-        false => Font::read_for_text(pdf, font, &Limits::DEFAULT, &mut budget, &mut faults),
+        true => Font::read(pdf, font, &mut budget, &mut faults),
+        false => Font::read_for_text(pdf, font, &mut budget, &mut faults),
     };
     (read.ok(), faults)
 }
@@ -504,8 +505,8 @@ fn read_group(c: &mut Criterion) {
     #[cfg(feature = "programs")]
     for (name, pdf, font, a) in programs() {
         let mut faults = Faults::new();
-        let mut budget = BUDGET;
-        let read = Font::read(&pdf, &font, &Limits::DEFAULT, &mut budget, &mut faults);
+        let mut budget = BUDGET.budget();
+        let read = Font::read(&pdf, &font, &mut budget, &mut faults);
         let read = read.unwrap_or_else(|e| panic!("read/program/{name}: {e}"));
         assert!(faults.is_empty(), "read/program/{name}: no fault");
         let program = read.program();
@@ -950,17 +951,10 @@ fn scope_group(c: &mut Criterion) {
     // Picked in an order that isn't theirs: 37 is prime to 100.
     let order: Vec<usize> = (0..PICKS).map(|pick| pick * 37 % PICKED).collect();
     let fonts = Fonts::for_text();
-    let mut budget = BUDGET;
+    let mut budget = BUDGET.budget();
     let mut scope = fonts.scope();
     for &at in &order {
-        let picked = scope.font(
-            &pdf,
-            page,
-            Some(&resources),
-            &names[at],
-            &Limits::DEFAULT,
-            &mut budget,
-        );
+        let picked = scope.font(&pdf, page, Some(&resources), &names[at], &mut budget);
         let picked = picked
             .expect("within the budget")
             .expect("a font of the name");
@@ -974,7 +968,7 @@ fn scope_group(c: &mut Criterion) {
     group.throughput(Throughput::Elements(PICKS as u64));
     group.bench_function("pick", |b| {
         b.iter(|| {
-            let mut budget = BUDGET;
+            let mut budget = BUDGET.budget();
             let mut scope = fonts.scope();
             for &at in &order {
                 let picked = scope.font(
@@ -982,7 +976,6 @@ fn scope_group(c: &mut Criterion) {
                     page,
                     Some(&resources),
                     black_box(&names[at]),
-                    &Limits::DEFAULT,
                     &mut budget,
                 );
                 black_box(picked.ok());
@@ -1037,18 +1030,8 @@ fn shown_group(c: &mut Criterion) {
     let res = ResCx::none();
     let strings = 3 * TEXT_OBJECTS + 10 * FORM_USES;
     let fonts = Fonts::for_text();
-    let walk = |budget: &mut usize| {
-        shown(
-            &pdf,
-            &fonts,
-            Some(&resources),
-            &content,
-            &res,
-            &Limits::DEFAULT,
-            budget,
-        )
-    };
-    let read = walk(&mut BUDGET.clone());
+    let walk = |budget: &mut Budget| shown(&pdf, &fonts, Some(&resources), &content, &res, budget);
+    let read = walk(&mut BUDGET.budget());
     assert!(read.is_whole(), "shown/page: all read");
     assert_eq!(read.strings.len(), strings, "shown/page: its strings");
     let text = read.text();
@@ -1065,7 +1048,7 @@ fn shown_group(c: &mut Criterion) {
     group.throughput(Throughput::Elements(strings as u64));
     group.bench_function("page", |b| {
         b.iter(|| {
-            let mut budget = BUDGET;
+            let mut budget = BUDGET.budget();
             black_box(walk(&mut budget).strings.len())
         })
     });

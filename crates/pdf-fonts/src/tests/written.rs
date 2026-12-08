@@ -14,8 +14,9 @@ use pdf_objects::object::Stream;
 use pdf_objects::{Dict, Object, ObjectId, Unreadable, Value, Why, WithStreams, dict};
 use skrifa::raw::{FontRef, TableProvider};
 
+use super::bytes;
 use crate::embed::{Embedding, Error, Glyphs, Options, Program, write};
-use crate::{Font, Fonts, Limits, shown};
+use crate::{Font, Fonts, shown};
 
 /// Texts read back, none with two characters one glyph of the sample draws: Latin, a
 /// composite and a composite of composites among it; Chinese; Hebrew and Arabic, their
@@ -68,9 +69,9 @@ fn read(objects: &BTreeMap<ObjectId, Object>, font: u32) -> Font {
         data.ok_or_else(|| Unreadable::new(id, Why::Damaged, "no such stream"))
     });
     let dict = objects[&ObjectId::new(font, 0)].as_dict().unwrap();
-    let mut budget = 1 << 24;
+    let mut budget = bytes(1 << 24);
     let mut faults = Vec::new();
-    let read = Font::read(file, dict, &Limits::DEFAULT, &mut budget, &mut faults).unwrap();
+    let read = Font::read(file, dict, &mut budget, &mut faults).unwrap();
     assert!(faults.is_empty(), "{faults:?}");
     read
 }
@@ -239,7 +240,7 @@ fn the_font_reads_back_as_drawn() {
             .map(<[u8]>::to_vec);
         data.ok_or_else(|| Unreadable::new(id, Why::Damaged, "no such stream"))
     });
-    let mut budget = 1 << 24;
+    let mut budget = bytes(1 << 24);
     let fonts = Fonts::default();
     let read = shown(
         streams,
@@ -247,7 +248,6 @@ fn the_font_reads_back_as_drawn() {
         Some(&resources),
         &content,
         &ResCx::none(),
-        &Limits::DEFAULT,
         &mut budget,
     );
     assert!(read.is_whole(), "{read:?}");

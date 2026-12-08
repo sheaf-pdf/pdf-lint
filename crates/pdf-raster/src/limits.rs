@@ -70,14 +70,19 @@ pub struct Limits {
     pub max_scene_bytes: usize,
     /// Maximum annotations evaluated per page (`4,096` by default).
     pub max_annots: usize,
-    /// Graphics interpreter limits (`pdf-gfx`).
-    pub gfx: pdf_gfx::Limits,
-    /// Image decoder limits (`pdf-images`).
-    pub images: pdf_images::Limits,
-    /// The bounds each color space, §7.10 function and optional-content
-    /// read (`pdf-color`, `pdf-semantics`) is given a fresh budget of, and an
-    /// ICC profile or a shading's sample data is decoded within (their
-    /// `stream_bytes`); [`Bounds::DEFAULT`] by default.
+    /// The bounds each image's decoding (`pdf-images`), each fallback font
+    /// program opened, and each color space, §7.10 function and
+    /// optional-content read (`pdf-color`, `pdf-semantics`) is given a fresh
+    /// budget of, and an ICC profile or a shading's sample data is decoded
+    /// within (their `stream_bytes`); [`Bounds::DEFAULT`] by default. Its
+    /// `work` and `memory` bound, too, the render's own counts across its
+    /// content streams: the operators and the glyphs it draws (2,000,000 each
+    /// at the most), the content bytes interpreted (256 MiB, a unit of work
+    /// each 64) and the bytes decompressed (128 MiB). Each content stream's
+    /// interpretation (`pdf-gfx`, with the fonts it reads) is given a budget
+    /// of them whose work is no more than what's left of those counts and
+    /// 2,000,000 path segments, and whose memory no more than what's left to
+    /// decompress and those segments held.
     pub bounds: Bounds,
     /// Annotation inspection & appearance limits (`pdf-annots`).
     pub annots: pdf_annots::Limits,
@@ -90,6 +95,25 @@ impl Default for Limits {
         Self::DEFAULT
     }
 }
+
+/// The most operators one render's visitor sees across its content streams,
+/// where the bounds' work isn't less.
+pub(crate) const OPERATORS: usize = 2_000_000;
+
+/// The most glyphs one render draws, where the bounds' work isn't less.
+pub(crate) const GLYPHS: usize = 2_000_000;
+
+/// The most content bytes one render interprets across its content streams,
+/// where the bounds' work, a unit each 64 bytes, isn't less.
+pub(crate) const INTERPRETED: usize = 256 << 20;
+
+/// The most bytes one render decompresses across its content streams, where
+/// the bounds' memory isn't less.
+pub(crate) const DECOMPRESSED: usize = 128 << 20;
+
+/// The path segments one content stream's interpretation may paint, and hold
+/// at once, beside what's left of the render's own counts.
+pub(crate) const SEGMENTS: usize = 2_000_000;
 
 impl Limits {
     /// Default production resource caps (`16,384 × 16,384` max side,
@@ -106,8 +130,6 @@ impl Limits {
         max_shading_samples: 1_048_576,
         max_scene_bytes: 134_217_728,
         max_annots: 4_096,
-        gfx: pdf_gfx::Limits::DEFAULT,
-        images: pdf_images::Limits::DEFAULT,
         bounds: Bounds::DEFAULT,
         annots: pdf_annots::Limits::DEFAULT,
         forms: pdf_forms::Limits::DEFAULT,

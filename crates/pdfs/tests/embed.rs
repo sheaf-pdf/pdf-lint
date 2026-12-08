@@ -593,7 +593,8 @@ fn form_text(pdf: &Pdf<&[u8]>, id: ObjectId) -> (String, Vec<ObjectId>) {
     use std::ops::ControlFlow;
 
     use pdfs::content_streams::Concat;
-    use pdfs::gfx::{Kind, Limits, Opts, interpret};
+    use pdfs::gfx::{Kind, Opts, interpret};
+    use pdfs::objects::limits::Budget;
 
     let reading = pdf.reading();
     let form = reading.resolve(id).unwrap().as_stream().unwrap();
@@ -615,9 +616,9 @@ fn form_text(pdf: &Pdf<&[u8]>, id: ObjectId) -> (String, Vec<ObjectId>) {
         reading,
         &Concat::new(&slices),
         resources,
-        &Limits::DEFAULT,
         &pdfs::fonts::Fonts::default(),
         Opts::default(),
+        &mut Budget::default(),
         |event| {
             if let Kind::Text(show) = &event.kind {
                 for glyph in show.glyphs() {

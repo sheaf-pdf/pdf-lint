@@ -9,8 +9,8 @@ PDF font reader, page text extractor, Standard 14 font metrics, CMap interpreter
 - **Font parsing & character decoding (`Font`, `Fonts`, `FontScope`):**
   - `Font::read` parses Type 1, MMType1, TrueType, Type 3, and Type 0 (CIDFont) dictionaries—including widths, encodings, `/Differences`, CMaps, `/ToUnicode` maps, and embedded font programs—using PDFium's rules.
   - `Font::codes` splits byte strings into character codes (`Codes`), exposing each code's CID (`cid`), advance width (`width`), vertical metrics (`vertical`), glyph bounding box (`glyph_box`, `char_box`), and Unicode text (`code_text`, `Font::text`). `Font::approx` (`FontApprox`) records whenever widths, heights, codes, or boxes had to be estimated. `Font::metrics` gives its ascent and descent held within its box, and `Font::descriptor_heights` its descriptor's `/Ascent` and `/Descent` as given, past the box, as PDFium as of chromium/8152 sets a form field's lines by them.
-  - `Fonts` caches parsed fonts across pages while charging stream/outline costs fairly against each page's budget; `FontScope` resolves named font resources within a content stream.
-- **Page text extraction (`shown`, `Shown`):** Walks joined page content streams (`Tf`, `gs` `/Font`, `q`/`Q`, text-showing operators, and nested Form XObjects up to `Limits::forms` deep), yielding `ShownString` runs in content order (`Shown::text`) and reporting skipped or undecodable regions via `Unread`.
+  - `Fonts` caches parsed fonts across pages while charging stream/outline costs fairly against each page's budget, keeping none a budget cut short; `FontScope` resolves named font resources within a content stream.
+- **Page text extraction (`shown`, `Shown`):** Walks joined page content streams (`Tf`, `gs` `/Font`, `q`/`Q`, text-showing operators, and nested Form XObjects up to pdf-content-streams' `FORM_DEPTH` deep, a unit of the budget's work each draw), yielding `ShownString` runs in content order (`Shown::text`) and reporting skipped or undecodable regions via `Unread`.
 - **Standard 14 fonts & encodings (`Std14`, `Encoding`):**
   - `Std14::named` matches the 14 standard PDF fonts and PDFium's 75 alias names (such as `Arial,Bold`), providing Adobe AFM widths/boxes and building Standard 14 font dictionaries (`Std14::dict`) and encoded byte strings (`Std14::codes`, rejecting unencodable characters via `Unencodable`).
   - `Encoding`, `glyph_text`, `name_code_point`, and `cp1252` map character codes and glyph names to Unicode per the Adobe Glyph List and Windows-1252.
@@ -18,7 +18,7 @@ PDF font reader, page text extractor, Standard 14 font metrics, CMap interpreter
   - `Program::open` opens a TrueType program (or a face of a `.ttc` collection) for embedding, refusing CFF, CFF2, and bitmap-only outlines (`Outlines`) and tables a subset couldn't be cut from safely or whole (`Error::Malformed`), so later work is linear in the program's size and any glyphs of it are cut. `Program::embedding` reports what its licence (`OS/2` `fsType`) allows; restricted programs are refused at write time unless `Options::licensed` says the caller has the right (`Embedding::allows`, to ask first).
   - `Program::codes` encodes Unicode strings as two-byte codes for a Type 0 font over `/Identity-H`, each code the glyph's number in the program, so codes never change as more text is drawn. There is no shaping (one glyph per character, in the order given), and characters without a glyph are rejected (`Unmapped`).
   - `Glyphs` records the glyphs a document draws with their text (`Glyphs::merge` joins sets gathered apart, the same in any order; `Glyphs::iter` reads each glyph's number and text); `embed::write` writes the Type 0 font, its CIDFontType2 (`/W`, `/CIDToGIDMap`), `/FontDescriptor`, the program subset to the drawn glyphs as `/FontFile2` (ISO 32000-2, §9.9), a `/ToUnicode` CMap, and an optional `/CIDSet`, as `pdf-objects` values ready for `Res::of`. The subset's tag is derived from the program and its glyphs, so output is deterministic; streams are left unfiltered for the file writer to compress.
-- **Diagnostics & resource budgets (`Fault`, `Limits`):** Spec departures emit `Fault`s to a `pdf-objects` `fault::Sink<Fault>` (skipped at zero cost when `()` is passed). `Limits` and caller byte budgets bound CMap chains, Type 1 scans, glyph counts, form recursion, and decompressed stream sizes (`Error::TooLarge`, `Error::Unreadable`) without panicking on untrusted files.
+- **Diagnostics & resource budgets (`Fault`, the call's `Budget`, constants):** Spec departures emit `Fault`s to a `pdf-objects` `fault::Sink<Fault>` (skipped at zero cost when `()` is passed). The caller's `pdf-objects` `Budget` bounds what a font's streams decompress to, its glyphs cost and the strings `shown` keeps (memory), and its Type 1 scan, its CMaps' and CharProcs' lexing and the forms `shown` draws (work); the crate's constants (`CMAPS`, `COMPOSITE_GLYPHS`, `COMPOSITE_DEPTH`, `FONT_FUEL`, `GLYPH_FUEL`) bound CMap chains and glyph drawing (`Error::Budget`, `Error::Unreadable`) without panicking on untrusted files.
 
 ## Quickstart
 
@@ -27,10 +27,11 @@ Read `Arial,Bold` (mapped to `Helvetica-Bold`) with a `/ToUnicode` CMap stream a
 ```rust
 use std::collections::BTreeMap;
 
+use pdf_fonts::pdf_objects::limits::Bounds;
 use pdf_fonts::pdf_objects::{
     Object, ObjectId, Stream, Unreadable, Why, WithStreams, dict,
 };
-use pdf_fonts::{Error, Font, Limits};
+use pdf_fonts::{Error, Font};
 
 // Helvetica-Bold, by a name PDFium takes for it, its /ToUnicode object 1.
 let font = dict! {
@@ -48,12 +49,11 @@ let streams = WithStreams::new(&objects, |id, _| {
     let data = data.and_then(|stream| stream.data.bytes()).map(<[u8]>::to_vec);
     data.ok_or_else(|| Unreadable::new(id, Why::Damaged, "no such stream"))
 });
-let limits = Limits::DEFAULT;
-let mut budget = 1 << 20;
+let mut budget = Bounds::DEFAULT.with_memory(1 << 20).budget();
 let mut faults = Vec::new();
-let read = Font::read(streams, &font, &limits, &mut budget, &mut faults).unwrap();
+let read = Font::read(streams, &font, &mut budget, &mut faults).unwrap();
 assert!(faults.is_empty());
-assert_eq!(budget, (1 << 20) - cmap.len());
+assert_eq!(budget.bytes_used(), cmap.len());
 
 // Adobe's widths; the /ToUnicode's text, then WinAnsiEncoding's; heights guessed.
 assert_eq!(read.width(u32::from(b'A')), 722.0);
@@ -65,10 +65,10 @@ assert!(read.approx().heights);
 let capped = WithStreams::new(&objects, |id, _| {
     Err(Unreadable::new(id, Why::Capped, "past the reader's cap"))
 });
-let mut budget = 1 << 20;
-let error = Font::read(capped, &font, &limits, &mut budget, &mut ()).unwrap_err();
+let mut budget = Bounds::DEFAULT.with_memory(1 << 20).budget();
+let error = Font::read(capped, &font, &mut budget, &mut ()).unwrap_err();
 assert!(matches!(error, Error::Unreadable(u) if u.why == Why::Capped));
-assert_eq!(budget, 1 << 20);
+assert_eq!(budget.bytes_used(), 0);
 ```
 
 ## Cargo Features

@@ -33,12 +33,12 @@
 //!   [`Fault::Fax`]), `JBIG2Decode` (`hayro-jbig2` with `/JBIG2Globals`), and
 //!   `JPXDecode` (`hayro-jpeg2000` with `/SMaskInData` and embedded JP2
 //!   color specifications). A fax image wider or taller than 65,535, or a
-//!   `/Columns` past it, is decoded under `Rules::Iso` where [`Limits`]
-//!   allow, the decoder's working rows counted in
-//!   [`Limits::max_sample_bytes`]; under `Rules::Pdfium` the limit is on
-//!   the columns and rows PDFium's fax decoder is made with, no more than
-//!   65,535 of each, not on the image's own size, and an image PDFium draws
-//!   nothing of is refused with [`Error::Refused`].
+//!   `/Columns` past it, is decoded under `Rules::Iso` where the budget
+//!   allows, the decoder's working rows charged to its memory; under
+//!   `Rules::Pdfium` the limit is on the columns and rows PDFium's fax
+//!   decoder is made with, no more than 65,535 of each, not on the image's
+//!   own size, and an image PDFium draws nothing of is refused with
+//!   [`Error::Refused`].
 //! - **Redaction pixel scrubbing & clean re-encoding ([`RawImage::fill_rect_raw`], [`encode_raw_flate`], [`encode_rgba_flate`], [`encode_jpeg`]):**
 //!   Scrubs rectangular regions directly in native sample space and re-encodes
 //!   cleanly via `FlateDecode` + PNG `Sub` prediction (preserving `/Mask`,
@@ -60,9 +60,15 @@
 //!   or said by the caller ([`JpegCmyk`]). A JPEG a PDF reader won't decode
 //!   (lossless, hierarchical, arithmetic-coded, 12-bit, two components) is
 //!   refused with a typed [`JpegRefused`].
-//! - **Bounded resources & third-party codec isolation ([`Limits`], [`Fault`]):**
-//!   Dimensions, pixel counts, and byte budgets are checked before allocating
-//!   buffers, and internal panics in third-party decoders (`zune-jpeg`,
+//! - **Bounded resources & third-party codec isolation ([`Budget`](pdf_objects::limits::Budget), [`Fault`]):**
+//!   A decode spends the call's budget: every buffer it makes, the stream's
+//!   decoded bytes, the samples, a codec's working planes and the `RGBA8`
+//!   pixels, is charged to its memory before it's allocated, and a decode
+//!   past it is refused with [`Error::Budget`]; one buffer past the
+//!   budget's `stream_bytes` is refused with [`Error::TooLarge`], the
+//!   budget left as it was. A codec's own format keeps its own limit (a
+//!   JPEG's sides of 65,535; `JBIG2Decode`'s bitmaps, checked before
+//!   `hayro-jbig2` allocates them). Internal panics in third-party decoders (`zune-jpeg`,
 //!   `hayro-jpeg2000`, `hayro-jbig2`) are converted into
 //!   [`Error::Codec`] via `std::panic::catch_unwind` under default
 //!   `panic = "unwind"` builds (note that `panic = "abort"` binaries bypass
@@ -77,9 +83,10 @@
 //! use std::collections::BTreeMap;
 //!
 //! use pdf_images::pdf_filters::Level;
+//! use pdf_images::pdf_objects::limits::Budget;
 //! use pdf_images::pdf_objects::{Object, ObjectId, Unreadable, Why, WithStreams};
 //! use pdf_images::{
-//!     DecodeOptions, JpegColorSpace, Limits, decode_stream, decode_stream_raw, encode_jpeg,
+//!     DecodeOptions, JpegColorSpace, decode_stream, decode_stream_raw, encode_jpeg,
 //!     encode_raw_flate,
 //! };
 //!
@@ -97,14 +104,17 @@
 //! });
 //!
 //! // Tier 1: decode native 8-bit RGB samples, scrub top-left 2x2 to black, and re-encode as Flate.
+//! // The samples' 48 bytes are charged to the call's budget.
+//! let mut budget = Budget::default();
 //! let mut raw = decode_stream_raw(
 //!     provider,
 //!     &jpeg_xobj,
 //!     None,
 //!     &DecodeOptions::PDFIUM,
-//!     &Limits::DEFAULT,
+//!     &mut budget,
 //! )
 //! .unwrap();
+//! assert!(budget.bytes_used() >= 48);
 //! raw.fill_rect_raw(0, 0, 2, 2, &[0, 0, 0]).unwrap();
 //! let clean_flate = encode_raw_flate(&raw, None, Level::DEFAULT).unwrap();
 //!
@@ -114,7 +124,7 @@
 //!     &clean_flate.stream,
 //!     None,
 //!     &DecodeOptions::PDFIUM,
-//!     &Limits::DEFAULT,
+//!     &mut Budget::default(),
 //! )
 //! .unwrap();
 //! assert_eq!(rgba.pixel(0, 0), Some([0, 0, 0, 255]));
@@ -152,7 +162,6 @@ pub use encode::{
 pub use error::{EncodeError, Error, JpegRefused, ScrubError};
 pub use fault::Fault;
 pub use header::{ImageCodec, ImageMeta, MaskSpec, RenderingIntent, SMaskInData};
-pub use limits::{LimitKind, Limits};
 pub use rgba::{
     DecodeOptions, RgbaImage, decode_inline, decode_inline_raw, decode_inline_raw_with,
     decode_inline_with, decode_stream, decode_stream_raw, decode_stream_raw_with,
@@ -169,8 +178,6 @@ mod doc_tests {
     #[test]
     fn public_types_are_send_and_sync() {
         fn check<T: Send + Sync>() {}
-        check::<Limits>();
-        check::<LimitKind>();
         check::<Error>();
         check::<EncodeError>();
         check::<ScrubError>();
@@ -265,16 +272,11 @@ mod doc_tests {
                 "none",
             ))
         });
-        let raw = decode_stream_raw(
-            provider,
-            &stream,
-            None,
-            &DecodeOptions::PDFIUM,
-            &Limits::DEFAULT,
-        )
-        .unwrap();
+        let mut budget = pdf_objects::limits::Budget::default();
+        let raw = decode_stream_raw(provider, &stream, None, &DecodeOptions::PDFIUM, &mut budget)
+            .unwrap();
         let rgba = raw
-            .to_rgba8(provider, &DecodeOptions::PDFIUM, &Limits::DEFAULT)
+            .to_rgba8(provider, &DecodeOptions::PDFIUM, &mut budget)
             .unwrap();
 
         let raw_dbg = format!("{raw:?}");

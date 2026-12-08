@@ -371,9 +371,9 @@ fn flatten_answer(bytes: &[u8], target: FlattenTarget) -> String {
         &reading,
         &concat,
         Some(&merged_res),
-        &pdf_gfx::Limits::DEFAULT,
         &Fonts::default(),
         Opts::default(),
+        &mut pdf_objects::limits::Budget::default(),
         |ev| {
             if let Kind::Path(path) = ev.kind {
                 let mut w = vec![

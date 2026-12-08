@@ -10,12 +10,13 @@ use std::borrow::Cow;
 
 use pdf_filters::{Backend, Reading, decode_as};
 use pdf_objects::fault::{Place, Sink};
+use pdf_objects::limits::Budget;
 use pdf_objects::streams::{DecodedStream, FilterChainError, Unfiltered, parse_filter_chain};
 use pdf_objects::{Dict, Resolve};
 
 use crate::error::Error;
 use crate::fault::Fault;
-use crate::limits::LimitKind;
+use crate::limits::{past, past_stream};
 
 /// Selects `zlib-rs` when the `zlib-rs` Cargo feature is enabled, or `miniz_oxide` otherwise.
 #[inline]
@@ -54,12 +55,13 @@ fn map_unfiltered(why: Unfiltered) -> Error {
 /// first non-standard filter (`DCTDecode`, `CCITTFaxDecode`, `JBIG2Decode`, `JPXDecode`, etc.).
 /// What a fault stopped short is [`StreamStatus::Partial`](pdf_objects::StreamStatus::Partial),
 /// each fault told to `sink`, as [`Streams::decoded_standard`](pdf_objects::Streams::decoded_standard)
-/// marks an indirect stream's.
+/// marks an indirect stream's. What it decodes to comes to no more than `budget`'s
+/// [`Budget::stream_limit`], past which it's refused as the budget's or the item's.
 pub(crate) fn decode_inline_standard<'a, 'o, R, S>(
     objects: R,
     dict: &'o Dict,
     raw_bytes: &'a [u8],
-    limit: usize,
+    budget: &Budget,
     reading: Reading,
     place: Option<Place>,
     sink: &mut S,
@@ -74,13 +76,10 @@ where
         Err(FilterChainError::Unfiltered(why)) => return Err(map_unfiltered(why)),
     };
 
+    let limit = budget.stream_limit();
     if parsed.standard.is_empty() {
         if raw_bytes.len() > limit {
-            return Err(Error::Limit {
-                kind: LimitKind::EncodedBytes,
-                value: raw_bytes.len() as u64,
-                max: limit as u64,
-            });
+            return Err(past(budget, raw_bytes.len() as u64));
         }
         return Ok(DecodedStream::new(Cow::Borrowed(raw_bytes), parsed.tail));
     }
@@ -92,11 +91,7 @@ where
         Err(err) => {
             for &(_, f) in &err.faults {
                 if f == pdf_filters::Fault::Limit {
-                    return Err(Error::Limit {
-                        kind: LimitKind::EncodedBytes,
-                        value: (limit as u64).saturating_add(1),
-                        max: limit as u64,
-                    });
+                    return Err(past_stream(budget));
                 }
             }
             if err.data.is_empty() && !raw_bytes.is_empty() {

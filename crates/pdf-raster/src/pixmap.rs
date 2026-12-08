@@ -175,31 +175,23 @@ impl Pixmap {
     }
 
     /// Converts this [`Pixmap`] into a straight-alpha `sRGB`
-    /// [`pdf_images::RgbaImage`] under `limits`.
+    /// [`pdf_images::RgbaImage`].
     ///
     /// # Errors
     ///
-    /// Returns [`pdf_images::Error::Limit`] if `limits` refuses the image
-    /// dimensions or buffer size.
-    pub fn to_rgba_image(
-        &self,
-        limits: &pdf_images::Limits,
-    ) -> Result<pdf_images::RgbaImage, pdf_images::Error> {
-        pdf_images::RgbaImage::new(self.width, self.height, self.to_rgba8_vec(), limits)
+    /// Returns [`pdf_images::Error::NotAnImage`] if a side is `0`.
+    pub fn to_rgba_image(&self) -> Result<pdf_images::RgbaImage, pdf_images::Error> {
+        pdf_images::RgbaImage::new(self.width, self.height, self.to_rgba8_vec())
     }
 
     /// Consumes this [`Pixmap`] into a straight-alpha `sRGB`
-    /// [`pdf_images::RgbaImage`] under `limits` (moving the underlying buffer
-    /// without copying when `self.format() == PixelFormat::Rgba8`).
+    /// [`pdf_images::RgbaImage`] (moving the underlying buffer without copying
+    /// when `self.format() == PixelFormat::Rgba8`).
     ///
     /// # Errors
     ///
-    /// Returns [`pdf_images::Error::Limit`] if `limits` refuses the image
-    /// dimensions or buffer size.
-    pub fn into_rgba_image(
-        mut self,
-        limits: &pdf_images::Limits,
-    ) -> Result<pdf_images::RgbaImage, pdf_images::Error> {
+    /// Returns [`pdf_images::Error::NotAnImage`] if a side is `0`.
+    pub fn into_rgba_image(mut self) -> Result<pdf_images::RgbaImage, pdf_images::Error> {
         match self.format {
             PixelFormat::Rgba8 => {}
             PixelFormat::Bgra8 => {
@@ -213,7 +205,7 @@ impl Pixmap {
                 }
             }
         }
-        pdf_images::RgbaImage::new(self.width, self.height, self.data, limits)
+        pdf_images::RgbaImage::new(self.width, self.height, self.data)
     }
 
     /// Encodes this [`Pixmap`] as a standard 8-bit straight-alpha `RGBA` PNG

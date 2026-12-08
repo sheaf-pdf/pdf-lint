@@ -311,7 +311,10 @@ mod tests {
         );
         same(id::<crate::color::Family>, id::<crate::pdf_color::Family>);
         #[cfg(feature = "images")]
-        same(id::<crate::images::Limits>, id::<crate::pdf_images::Limits>);
+        same(
+            id::<crate::images::RgbaImage>,
+            id::<crate::pdf_images::RgbaImage>,
+        );
         same(
             id::<crate::content_streams::ContentWriter>,
             id::<crate::pdf_content_streams::ContentWriter>,
@@ -436,7 +439,6 @@ mod tests {
         shared::<pdf_gfx::Summary>();
         shared::<pdf_gfx::EncodedPage>();
         shared::<pdf_gfx::Canvas>();
-        shared::<pdf_gfx::Limits>();
         shared::<pdf_gfx::Error>();
         shared::<pdf_annots::Annot<'static>>();
         shared::<pdf_annots::BuiltAnnot>();
@@ -472,7 +474,6 @@ mod tests {
         {
             shared::<pdf_images::RawImage>();
             shared::<pdf_images::RgbaImage>();
-            shared::<pdf_images::Limits>();
             shared::<pdf_images::Error>();
         }
         #[cfg(feature = "raster")]

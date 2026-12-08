@@ -184,9 +184,9 @@ impl fmt::Debug for NamedFont {
 
 /// The fonts `page`'s resources name, its own `/Resources` or what it
 /// inherits, each by its name in their `/Font`, in the order it's written:
-/// each read through `fonts` ([`Fonts::get`]), once a file and kept, under
-/// `limits.fonts`, its `bounds` the file's, and charged to
-/// `budget`, a font kept too. A font that isn't read says why, and the rest are
+/// each read through `fonts` ([`Fonts::get`]), once a file and kept, within a
+/// budget of the file's bounds whose memory is what's left of `budget`, what
+/// it spends taken off `budget`, a font kept too. A font that isn't read says why, and the rest are
 /// read. The dictionaries are reached as PDFium reaches them, each its own or a
 /// stream's, through two references at most.
 ///
@@ -240,21 +240,23 @@ where
         Some(named) => dictionary(objects, named)?,
         None => None,
     };
-    let limits_fonts = limits.reading_fonts();
-    let read = |(name, font): (&[u8], &'o Object)| NamedFont {
-        name: name.to_vec(),
-        font: fonts.get(objects, font, &limits_fonts, budget),
-    };
-    Ok(named.map_or_else(Vec::new, |named| named.iter().map(read).collect()))
+    Ok(limits.spending(budget, |budget| {
+        let read = |(name, font): (&[u8], &'o Object)| NamedFont {
+            name: name.to_vec(),
+            font: fonts.get(objects, font, budget),
+        };
+        named.map_or_else(Vec::new, |named| named.iter().map(read).collect())
+    }))
 }
 
 /// The strings `page`'s content shows, in order, each in its font, the forms it
 /// draws followed, as PDFium reads them for its text, with no layout
 /// (pdf-fonts' [`shown`](fn@pdf_fonts::shown)): its content joined as
 /// [`content`](fn@content) joins it, within the file's bounds, handed to it with
-/// the page's resources, its fonts read through `fonts` under `limits.fonts`,
-/// its `bounds` the file's, and what its fonts' streams and
-/// its forms' content decompress to charged to `budget`. What isn't read is in
+/// the page's resources, its fonts read through `fonts` within a budget of the
+/// file's bounds whose memory is what's left of `budget`, and what its fonts,
+/// its forms' content and the strings kept spend of memory taken off `budget`.
+/// What isn't read is in
 /// the answer ([`Shown::unread`]), never guessed: a stream of the page's or a
 /// form's whose data doesn't decode among it, which PDFium reads as written
 /// ([`Unread::Undecoded`](pdf_fonts::Unread::Undecoded)).
@@ -305,15 +307,16 @@ where
     phase!(DEBUG, "text");
     let content = content(objects, page, limits.bounds())?;
     let resources = page.attribute(Inheritable::Resources);
-    Ok(pdf_fonts::shown(
-        objects,
-        fonts,
-        resources.map(|resources| resources.written),
-        content.concat(),
-        content.res(),
-        &limits.reading_fonts(),
-        budget,
-    ))
+    Ok(limits.spending(budget, |budget| {
+        pdf_fonts::shown(
+            objects,
+            fonts,
+            resources.map(|resources| resources.written),
+            content.concat(),
+            content.res(),
+            budget,
+        )
+    }))
 }
 
 /// Computes `page`'s 2D geometry ([`pdf_gfx::PageGeom`]): normalized
@@ -412,9 +415,9 @@ pub fn plan_flatten<'o, O: Resolve<'o> + Copy>(
     )?)
 }
 
-/// Interprets `page`'s content stream and drawn Form XObjects (`Do`) under
-/// `limits.gfx` (with `bounds` the file's and `fonts` synced from `limits`), streaming
-/// typed [`pdf_gfx::Event`]s to `visit` without collecting non-fatal faults.
+/// Interprets `page`'s content stream and drawn Form XObjects (`Do`) within a
+/// budget of the file's bounds, its fonts' reading among it, streaming typed
+/// [`pdf_gfx::Event`]s to `visit` without collecting non-fatal faults.
 ///
 /// # Errors
 ///
@@ -461,14 +464,13 @@ where
     }
     let concat = join.finish();
     let resources = page.attribute(Inheritable::Resources).map(|r| r.written);
-    let gfx_limits = limits.reading_gfx();
     Ok(pdf_gfx::interpret_with(
         objects,
         &concat,
         resources,
-        &gfx_limits,
         fonts,
         opts,
+        &mut limits.bounds().budget(),
         sink,
         visit,
     )?)
@@ -519,24 +521,26 @@ where
     }
     let concat = join.finish();
     let resources = page.attribute(Inheritable::Resources).map(|r| r.written);
-    let gfx_limits = limits.reading_gfx();
     Ok(pdf_gfx::encode_with(
         objects,
         &concat,
         resources,
-        &gfx_limits,
         fonts,
+        &mut limits.bounds().budget(),
         sink,
     )?)
 }
 
 /// Extracts reading-order text, lines, selection geometry, and search metadata
-/// (`pdf_gfx::TextPage`) from `page` without collecting non-fatal faults.
+/// (`pdf_gfx::TextPage`) from `page` without collecting non-fatal faults, within
+/// a budget of the file's bounds, each glyph kept and what laying them out holds
+/// charged to its memory.
 ///
 /// # Errors
 ///
 /// [`Error::Content`] if `page`'s `/Contents` fails to join under
-/// the file's bounds' `stream_bytes`, or [`Error::Gfx`] if interpretation fails.
+/// the file's bounds' `stream_bytes`, or [`Error::Gfx`] if interpretation fails
+/// or what's kept is past the budget's memory.
 #[cfg(feature = "text-layout")]
 pub fn text_page<'o, O>(
     objects: O,
@@ -577,25 +581,26 @@ where
     }
     let concat = join.finish();
     let resources = page.attribute(Inheritable::Resources).map(|r| r.written);
-    let gfx_limits = limits.reading_gfx();
     Ok(pdf_gfx::TextPage::extract_with(
         objects,
         &concat,
         resources,
-        &gfx_limits,
         fonts,
         opts,
+        &mut limits.bounds().budget(),
         sink,
     )?)
 }
 
 /// Lists every Image XObject and inline image drawn on `page` (including inside
 /// Form XObjects) in drawing order, without decoding pixel samples or collecting
-/// non-fatal faults.
+/// non-fatal faults, each image listed charged to the memory of the call's budget
+/// of the file's bounds as it's kept.
 ///
 /// # Errors
 ///
-/// As [`interpret`](fn@interpret) fails.
+/// As [`interpret`](fn@interpret) fails, and [`Error::Gfx`] with
+/// [`pdf_gfx::Error::Budget`] where the list is past the budget's memory.
 pub fn images<'o, O>(
     objects: O,
     fonts: &Fonts,
@@ -627,17 +632,28 @@ where
 {
     phase!(DEBUG, "images");
     let mut drawn = Vec::new();
+    let mut ran_out = None;
     let opts = pdf_gfx::Opts {
         forms: pdf_gfx::Forms::Descend,
         wants: pdf_gfx::Wants::NONE,
     };
     interpret_with(objects, fonts, page, limits, opts, sink, |event| {
         if let pdf_gfx::Kind::Image(img) = event.kind {
+            // Each image drawn is charged to the call's memory as it's kept,
+            // so that forms drawing one many times can't make the list longer
+            // than the budget allows.
+            if let Err(exhausted) = event.budget.charge_bytes(size_of::<pdf_gfx::ImageDrawn>()) {
+                ran_out = Some(exhausted);
+                return ControlFlow::Break(());
+            }
             drawn.push(img);
         }
         ControlFlow::Continue(())
     })?;
-    Ok(drawn)
+    match ran_out {
+        Some(exhausted) => Err(Error::Gfx(pdf_gfx::Error::Budget(exhausted))),
+        None => Ok(drawn),
+    }
 }
 
 #[cfg(feature = "images")]
@@ -702,8 +718,8 @@ where
 ///
 /// [`Error::Unreadable`] if `page`'s `/Resources` or `catalog`'s
 /// `/OutputIntents` cannot be read due to locked, capped, or failed I/O, or
-/// [`Error::Images`] if `image_id` is missing, malformed, exceeds
-/// `limits.images`, or fails to decode.
+/// [`Error::Images`] if `image_id` is missing, malformed, past the budget of
+/// the file's bounds it's decoded within, or fails to decode.
 #[cfg(feature = "images")]
 pub fn decode_image<'o, O>(
     objects: O,
@@ -801,13 +817,12 @@ where
     let shortened = Shorten(objects, std::marker::PhantomData);
     let mut dec_opts = pdf_images::DecodeOptions::from_resources(shortened, rules, resources)?;
     dec_opts.color.output_intent_profile = intent_icc;
-    let img_limits = limits.reading_images();
     Ok(pdf_images::decode_xobject_with(
         shortened,
         image_id,
         resources,
         &dec_opts,
-        &img_limits,
+        &mut limits.bounds().budget(),
         sink,
     )?)
 }
@@ -819,8 +834,8 @@ where
 /// # Errors
 ///
 /// [`Error::Unreadable`] if `page`'s `/Resources` cannot be read, or
-/// [`Error::Images`] if `image_id` is missing, malformed, exceeds
-/// `limits.images`, or fails to decode.
+/// [`Error::Images`] if `image_id` is missing, malformed, past the budget of
+/// the file's bounds it's decoded within, or fails to decode.
 #[cfg(feature = "images")]
 pub fn decode_image_raw<'o, O>(
     objects: O,
@@ -857,13 +872,12 @@ where
     phase!(DEBUG, "decode_image");
     let resources = page.attribute(Inheritable::Resources).map(|r| r.written);
     let dec_opts = pdf_images::DecodeOptions::from_resources(objects, rules, resources)?;
-    let img_limits = limits.reading_images();
     Ok(pdf_images::decode_xobject_raw_with(
         objects,
         image_id,
         resources,
         &dec_opts,
-        &img_limits,
+        &mut limits.bounds().budget(),
         sink,
     )?)
 }

@@ -320,6 +320,83 @@ fn a_stream_past_a_cap_says_so() {
     too_large(&content(&whole, &Bounds::DEFAULT.with_stream_bytes(4)).unwrap_err());
 }
 
+/// One page drawing form 20, of forms 20 to 59 each drawing the next twice, the
+/// last drawing image 60, one pixel, and showing a letter in font 61: 2 to the
+/// 39 of each from a few kilobytes.
+fn twice_drawn_forms() -> Vec<u8> {
+    let page = dict! {
+        "Contents" => r(10),
+        "Resources" => dict! { "XObject" => dict! { "X" => r(20) } },
+    };
+    let form = |resources: Dict, content: &str| {
+        let dict = dict! {
+            "Type" => Object::name("XObject"), "Subtype" => Object::name("Form"),
+            "BBox" => vec![Object::from(0), 0.into(), 1.into(), 1.into()],
+            "Resources" => resources,
+        };
+        Body::stream(dict, content.as_bytes())
+    };
+    let mut more = vec![(10, content_stream("/X Do"))];
+    for n in 20..59 {
+        let resources = dict! { "XObject" => dict! { "X" => r(n + 1) } };
+        more.push((n, form(resources, "/X Do /X Do")));
+    }
+    let helvetica = dict! {
+        "Type" => Object::name("Font"), "Subtype" => Object::name("Type1"),
+        "BaseFont" => Object::name("Helvetica"),
+    };
+    let last = dict! {
+        "XObject" => dict! { "I" => r(60) }, "Font" => dict! { "F1" => r(61) },
+    };
+    more.push((59, form(last, "/I Do BT /F1 9 Tf (A) Tj ET")));
+    let image = dict! {
+        "Type" => Object::name("XObject"), "Subtype" => Object::name("Image"),
+        "Width" => 1, "Height" => 1, "ColorSpace" => Object::name("DeviceGray"),
+        "BitsPerComponent" => 8,
+    };
+    more.push((60, Body::stream(image, &[0x80][..])));
+    more.push((61, Body::from(helvetica)));
+    file_of("1.7", &[page], &more, catalog())
+}
+
+/// What a page call keeps is charged to its budget of the file's bounds: the
+/// images a page draws, listed, and its text laid out, so forms that each draw
+/// another twice, 40 deep, are refused past its memory, with work to spare,
+/// where they'd keep one image and one letter for each of 2 to the 39 draws.
+#[test]
+fn what_a_page_call_keeps_is_within_the_files_bounds() {
+    use pdfs::pdf_objects::limits::BudgetExhausted;
+
+    let file = twice_drawn_forms();
+    let mut options = Options::DEFAULT;
+    options.bounds = Bounds::DEFAULT.with_memory(1 << 16).with_work(1 << 22);
+    let pdf = options.from_bytes(&file[..]).unwrap();
+    let pages = pdf.pages().unwrap();
+    let page = pages.get(0).unwrap();
+    let past = |refused: Error| {
+        assert!(
+            matches!(
+                refused,
+                Error::Gfx(pdfs::gfx::Error::Budget(BudgetExhausted::Bytes {
+                    limit: 65_536,
+                    ..
+                }))
+            ),
+            "{refused:?}"
+        );
+    };
+    past(page.images().unwrap_err());
+    #[cfg(feature = "text-layout")]
+    {
+        // Each draw's letter at the same place: none passed over as a duplicate.
+        let opts = pdfs::gfx::TextPageOpts {
+            dedup_overlaps: false,
+            ..pdfs::gfx::TextPageOpts::default()
+        };
+        past(page.text_page(opts).unwrap_err());
+    }
+}
+
 /// The settings of a file encrypted under AES-256 by `user` and `owner`.
 fn aes256() -> Settings<'static> {
     Settings {

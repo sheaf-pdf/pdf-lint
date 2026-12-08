@@ -322,8 +322,8 @@ fn a_missing_font_falls_back_by_name_and_keeps_its_style() {
     for face in Std14::ALL {
         let fallback = FieldFont::standard(face);
         let written = face.dict();
-        let limits = pdf_fonts::Limits::DEFAULT;
-        let read = Font::read(reading(&objects), &written, &limits, &mut 0, &mut ()).unwrap();
+        let mut budget = pdf_objects::limits::Budget::default();
+        let read = Font::read(reading(&objects), &written, &mut budget, &mut ()).unwrap();
         for code in 0..=255 {
             let (ours, theirs) = (fallback.font(), &read);
             assert_eq!(
@@ -3002,9 +3002,9 @@ mod fallback {
                 source,
                 &Concat::new(&[&ap.content]),
                 Some(&res_obj),
-                &pdf_gfx::Limits::DEFAULT,
                 &Fonts::default(),
                 TextPageOpts::default(),
+                &mut pdf_objects::limits::Budget::default(),
             )
             .unwrap();
             assert_eq!(page.text(), want);

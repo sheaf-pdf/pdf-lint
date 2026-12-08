@@ -3,9 +3,9 @@
 use std::borrow::Cow;
 
 use pdf_objects::Unreadable;
+use pdf_objects::limits::BudgetExhausted;
 
 use crate::header::ImageCodec;
-use crate::limits::LimitKind;
 
 /// Why an Image XObject or inline image could not be decoded.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -19,16 +19,22 @@ pub enum Error {
     /// `/Height`.
     #[error("not a valid PDF image stream or inline image")]
     NotAnImage,
-    /// Image dimensions, byte budget, or mask depth exceeded [`Limits`](crate::Limits).
-    #[error("image {kind:?} ({value}) exceeds limit ({max})")]
-    Limit {
-        /// Which cap was exceeded.
-        kind: LimitKind,
-        /// Requested value.
-        value: u64,
-        /// Configured cap.
+    /// One of the image's buffers (the stream its standard filters leave, its samples, an
+    /// alpha channel, its `RGBA8` pixels, or what a codec makes of it) comes to more than the
+    /// budget's [`stream_bytes`](pdf_objects::limits::Bounds::stream_bytes): the image is
+    /// refused alone.
+    #[error("an image's buffer of {bytes} bytes is past the {max} one may come to")]
+    TooLarge {
+        /// The buffer's bytes, or one more than `max` where a stream stopped there.
+        bytes: u64,
+        /// The budget's `stream_bytes`.
         max: u64,
     },
+    /// The call's budget ran out: what the image's buffers come to is past what's left of its
+    /// memory. The caller's budget running out, never the image's fault, so that with more it
+    /// may be decoded.
+    #[error(transparent)]
+    Budget(#[from] BudgetExhausted),
     /// Non-stencil image has no usable `/ColorSpace` (and is not a `JPXDecode` stream carrying its
     /// own color specification).
     #[error("image lacks a usable /ColorSpace")]

@@ -8,15 +8,16 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use pdf_content_streams::{Concat, Join, Operand, Operator, Pushed, ResCx};
-use pdf_objects::limits::Bounds;
+use pdf_content_streams::{Concat, FORM_DEPTH, Join, Operand, Operator, Pushed, ResCx};
+use pdf_objects::limits::{Bounds, Budget};
 use pdf_objects::object::Stream;
 use pdf_objects::{Object, ObjectId, Resolve, Streams, Unreadable};
 
 use crate::fonts::{FontId, FontScope, Fonts};
+use crate::limits::{Caps, past};
 use crate::phases::phase;
 use crate::reader::{Reader, dict_of};
-use crate::{Error, Font, Limits};
+use crate::{Error, Font};
 
 /// Whose resources the content given is drawn with, as a [`FontScope`] keys them:
 /// object 0, which no object is (ISO 32000-2, 7.5.4), so a form's never are.
@@ -50,37 +51,43 @@ const GIVEN: ObjectId = ObjectId::new(0, 0);
 ///   what it picks isn't kept after it. Its resources are its own `/Resources`, else
 ///   those of what draws it; a category its own lack, such as `/Font`, is looked up
 ///   in `resources`, the page's. A form is followed each time it's drawn, a form
-///   within itself too, to [`Limits::forms`] deep: PDFium draws none deeper.
+///   within itself too, to [`FORM_DEPTH`] deep: PDFium draws none deeper.
 ///
-/// Each form's content is decoded once a call, and is charged to `budget` each time
-/// it's drawn, as reading it is work each time; so is each font's streams, once a
-/// call ([`FontScope::font`]). Forms are drawn [`Limits::form_uses`] times a call at
-/// most, as forms that each draw another twice are drawn 2 to the 40 times, each
-/// little work, but not so many. A Type 3 font's glyphs, which are content, aren't
-/// walked: a string in one is its codes' text, as for any font. Nor is anything an
-/// annotation draws: only `content` and the forms it draws. Nor is any position,
-/// size or order on the page: strings are given as the content shows them, so where
-/// PDFium's text orders them by where they are, or leaves out what it can't see, it
-/// reads otherwise.
+/// What it reads spends `budget`: lexing `content` and
+/// each form's content, once a call, as pdf-content-streams' lexing spends it; each
+/// form's content, decoded once a call, its bytes of memory each time it's drawn, as
+/// reading it is work each time, and a unit of work each time; what each font
+/// costs, once a call ([`FontScope::font`]); and each string kept, its bytes and its
+/// place in [`Shown::strings`], of memory as it's kept. Forms that each draw another
+/// twice are drawn 2 to the 40 times, each little work, but not so many: past what's
+/// left of `budget`'s work, a form isn't drawn, and past what's left of its memory,
+/// a string isn't kept, nor anything shown after it. A Type 3 font's glyphs, which
+/// are content, aren't walked: a string in one is its codes' text, as for any font.
+/// Nor is anything an annotation draws: only `content` and the forms it draws. Nor is
+/// any position, size or order on the page: strings are given as the content shows
+/// them, so where PDFium's text orders them by where they are, or leaves out what it
+/// can't see, it reads otherwise.
 ///
 /// What isn't read is said ([`Shown::unread`]), never guessed: a form drawn too deep,
-/// or past how many may be drawn; a form or a font past what's left of `budget`, or
-/// that doesn't read for a reason that's the caller's ([`Error`]), whose strings then
-/// aren't shown, and a graphics state that doesn't, after which none are until a font
-/// is picked; content that doesn't lex past a point, a cap of pdf-content-streams' or
-/// what's left of the budget `limits.bounds` gives among it; and a stream whose data doesn't decode, damaged or through a filter the reader
-/// doesn't take, one of `content`'s ([`Concat::undecoded`]) or a form's, which shows
-/// nothing here, where PDFium reads its data as written, which a [`Streams`] doesn't
-/// give. A font's damage is the file's, and it's read as PDFium reads it: a font that
-/// doesn't load leaves the one before, or none after `gs`. Nothing in it panics on
-/// what a file holds.
+/// or past what's left of `budget`'s work; a form or a font past what's left of its
+/// memory, or that doesn't read for a reason that's the caller's ([`Error`]), whose
+/// strings then aren't shown, and a graphics state that doesn't, after which none are
+/// until a font is picked; a string past what's left of its memory, and the rest;
+/// content that doesn't lex past a point, a constant of pdf-content-streams' or
+/// what's left of `budget` among it; and a stream whose data doesn't decode, damaged
+/// or through a filter the reader doesn't take, one of `content`'s
+/// ([`Concat::undecoded`]) or a form's, which shows nothing here, where PDFium reads
+/// its data as written, which a [`Streams`] doesn't give. A font's damage is the
+/// file's, and it's read as PDFium reads it: a font that doesn't load leaves the one
+/// before, or none after `gs`. Nothing in it panics on what a file holds.
 ///
 /// ```
 /// use std::collections::BTreeMap;
 ///
 /// use pdf_fonts::pdf_content_streams::{Concat, ResCx};
+/// use pdf_fonts::pdf_objects::limits::Bounds;
 /// use pdf_fonts::pdf_objects::{Object, ObjectId, Stream, Unreadable, WithStreams, Why, dict};
-/// use pdf_fonts::{Fonts, Limits, shown};
+/// use pdf_fonts::{Fonts, shown};
 ///
 /// // A form, object 1, that shows a string in the font of what draws it.
 /// let form = Stream::new(dict! { "Subtype" => Object::name("Form") }, b"(Hi) Tj".to_vec());
@@ -100,10 +107,9 @@ const GIVEN: ObjectId = ObjectId::new(0, 0);
 ///     "XObject" => dict! { "X" => Object::reference(1) },
 /// });
 /// let content = Concat::new(&[b"BT /F1 12 Tf [(Hel) -20 (lo)] TJ ET /X Do"]);
-/// let mut budget = 1 << 20;
+/// let mut budget = Bounds::DEFAULT.with_memory(1 << 20).budget();
 /// let read = shown(
-///     file, &Fonts::default(), Some(&resources), &content, &ResCx::none(),
-///     &Limits::DEFAULT, &mut budget,
+///     file, &Fonts::default(), Some(&resources), &content, &ResCx::none(), &mut budget,
 /// );
 /// assert!(read.unread.is_empty());
 /// assert_eq!(read.text(), "HelloHi");
@@ -117,8 +123,7 @@ pub fn shown<'o, O>(
     resources: Option<&'o Object>,
     content: &Concat<'_>,
     res: &ResCx,
-    limits: &Limits,
-    budget: &mut usize,
+    budget: &mut Budget,
 ) -> Shown
 where
     O: Resolve<'o> + Streams + Copy,
@@ -129,7 +134,7 @@ where
         owner: GIVEN,
         resources,
         res: ResOf::Given,
-        script: Rc::new(steps_of(content, res, &limits.bounds)),
+        script: Rc::new(steps_of(content, res, budget)),
         next: 0,
         current: Current::None,
         saved: Vec::new(),
@@ -137,13 +142,11 @@ where
     let mut walk = Walk {
         objects,
         scope: fonts.scope(),
-        limits,
         budget,
         given: (resources, res),
         forms: HashMap::new(),
         scripts: HashMap::new(),
         spaces: Vec::new(),
-        uses: 0,
         shown: Shown::default(),
     };
     for error in content.undecoded() {
@@ -185,6 +188,14 @@ where
             }
             Step::Show { bytes, at } => {
                 if let Current::Font(font) = frame.current {
+                    // Each string kept is charged to the budget's memory as it's
+                    // kept: past what's left, it and what's shown after it aren't.
+                    let kept = size_of::<ShownString>().saturating_add(bytes.len());
+                    if let Err(exhausted) = walk.budget.charge_bytes(kept) {
+                        let (form, at, error) = (frame.form, at.clone(), Error::Budget(exhausted));
+                        walk.shown.unread.push(Unread::Strings { form, at, error });
+                        break;
+                    }
                     walk.shown.strings.push(ShownString {
                         bytes: bytes.clone(),
                         font: Arc::clone(walk.scope.shared(font)),
@@ -309,22 +320,24 @@ impl fmt::Debug for ShownString {
 #[derive(Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Unread {
-    /// Form `form`, drawn deeper in forms than [`Limits::forms`]: not followed, so
-    /// what it shows isn't read.
+    /// Form `form`, drawn deeper in forms than
+    /// [`FORM_DEPTH`](pdf_content_streams::FORM_DEPTH): not followed, so what it shows
+    /// isn't read.
     Deep {
         /// The form.
         form: ObjectId,
     },
-    /// Form `form`, drawn after [`Limits::form_uses`] forms were drawn in all: not
-    /// followed, so what it shows isn't read.
+    /// Form `form`, drawn once the budget's work was spent, as forms that each draw
+    /// another many times spend it: not followed, so what it shows isn't read.
     Many {
         /// The form.
         form: ObjectId,
     },
     /// The form `Do` draws by `name`, which isn't drawn: what its content decodes to
-    /// is past what's left of the budget ([`Error::TooLarge`]), or it, its resources,
-    /// or what's on the way to it doesn't read for a reason that's the caller's
-    /// ([`Error::Unreadable`]).
+    /// is past what's left of the budget's memory ([`Error::Budget`]), or it, its
+    /// resources, or what's on the way to it doesn't read for a reason that's the
+    /// caller's ([`Error::Unreadable`]), its content past the budget's
+    /// [`stream_bytes`](pdf_objects::limits::Bounds::stream_bytes) among it.
     Form {
         /// Its name in the resources' `/XObject`.
         name: Vec<u8>,
@@ -351,14 +364,26 @@ pub enum Unread {
         /// Why it isn't read.
         error: Error,
     },
-    /// Content read as far as `error` says, past one of pdf-content-streams' caps or
-    /// what's left of the budget [`Limits::bounds`](crate::Limits::bounds) gives, or
-    /// where it can't be lexed: what it shows after that isn't read.
+    /// Content read as far as `error` says, past one of pdf-content-streams' constants
+    /// or what's left of the budget, or where it can't be lexed: what it shows after
+    /// that isn't read.
     Content {
         /// The form it's of; none for the content given.
         form: Option<ObjectId>,
         /// Where and why its reading stopped (pdf-content-streams').
         error: pdf_content_streams::Error,
+    },
+    /// The string written at `at` in a form's content or the content given, and
+    /// what's shown after it: keeping it is past what's left of the budget's
+    /// memory, which each string kept is charged, its bytes and its place in
+    /// [`Shown::strings`].
+    Strings {
+        /// The form whose content shows it, the innermost; none for the content given.
+        form: Option<ObjectId>,
+        /// Where it's written in that content.
+        at: Range<usize>,
+        /// Why it isn't kept: the budget run out ([`Error::Budget`]).
+        error: Error,
     },
     /// A stream of the content given, or of a form's content, whose data doesn't
     /// decode for the file's own reason, damaged or through a filter the reader
@@ -400,6 +425,12 @@ impl fmt::Debug for Unread {
                 .field("form", form)
                 .field("error", error)
                 .finish(),
+            Unread::Strings { form, at, error } => f
+                .debug_struct("Strings")
+                .field("form", form)
+                .field("at", at)
+                .field("error", error)
+                .finish(),
             Unread::Undecoded { form, error } => f
                 .debug_struct("Undecoded")
                 .field("form", form)
@@ -429,10 +460,11 @@ enum Step {
     Stop(pdf_content_streams::Error),
 }
 
-/// `content`'s steps, lexed with `res` under a budget of `bounds`.
-fn steps_of(content: &Concat<'_>, res: &ResCx, bounds: &Bounds) -> Vec<Step> {
+/// `content`'s steps, lexed with `res`, spending `budget`.
+fn steps_of(content: &Concat<'_>, res: &ResCx, budget: &mut Budget) -> Vec<Step> {
     let mut steps = Vec::new();
-    for operation in content.operations(res, bounds.budget()) {
+    let mut operations = content.operations(res, budget.take());
+    for operation in &mut operations {
         let operation = match operation {
             Ok(operation) => operation,
             Err(error) => {
@@ -483,6 +515,7 @@ fn steps_of(content: &Concat<'_>, res: &ResCx, bounds: &Bounds) -> Vec<Step> {
             _ => {}
         }
     }
+    *budget = operations.into_budget();
     steps
 }
 
@@ -552,8 +585,7 @@ struct FormRead<'o> {
 struct Walk<'w, 'o, O> {
     objects: O,
     scope: FontScope<'w>,
-    limits: &'w Limits,
-    budget: &'w mut usize,
+    budget: &'w mut Budget,
     /// The content given's resources, and what lexing needs of them.
     given: (Option<&'o Object>, &'w ResCx),
     forms: HashMap<ObjectId, Result<Rc<FormRead<'o>>, Error>>,
@@ -561,8 +593,6 @@ struct Walk<'w, 'o, O> {
     scripts: HashMap<(ObjectId, ResOf), Rc<Vec<Step>>>,
     /// The color spaces of the forms' own resources that have some.
     spaces: Vec<ResCx>,
-    /// How many times a form was drawn.
-    uses: usize,
     shown: Shown,
 }
 
@@ -579,7 +609,7 @@ impl<'o, O: Resolve<'o> + Streams + Copy> Walk<'_, 'o, O> {
             return Ok((GIVEN, frame.resources));
         }
         let mut none = ();
-        let reader = Reader::new(self.objects, self.limits, &mut none);
+        let reader = Reader::new(self.objects, &Caps::DEFAULT, &mut none);
         let has = (frame.resources)
             .and_then(|resources| reader.dict_of_value(resources))
             .and_then(|resources| reader.dict(resources, category))
@@ -604,7 +634,7 @@ impl<'o, O: Resolve<'o> + Streams + Copy> Walk<'_, 'o, O> {
     fn state(&mut self, frame: &Frame<'o>, name: &[u8]) -> Option<Current> {
         let font = self.holder(frame, b"ExtGState").and_then(|(_, resources)| {
             let mut none = ();
-            let reader = Reader::new(self.objects, self.limits, &mut none);
+            let reader = Reader::new(self.objects, &Caps::DEFAULT, &mut none);
             let font = resources
                 .and_then(|resources| reader.dict_of_value(resources))
                 .and_then(|resources| reader.dict(resources, b"ExtGState"))
@@ -632,8 +662,7 @@ impl<'o, O: Resolve<'o> + Streams + Copy> Walk<'_, 'o, O> {
     /// and `unloaded` where it's one PDFium doesn't load.
     fn font(&mut self, frame: &Frame<'o>, name: &[u8], unloaded: Current) -> Current {
         let picked = self.holder(frame, b"Font").and_then(|(owner, resources)| {
-            let limits = self.limits;
-            (self.scope).font(self.objects, owner, resources, name, limits, self.budget)
+            (self.scope).font(self.objects, owner, resources, name, self.budget)
         });
         match picked {
             Ok(Some(font)) if self.scope.get(font).loaded() => Current::Font(font),
@@ -663,11 +692,12 @@ impl<'o, O: Resolve<'o> + Streams + Copy> Walk<'_, 'o, O> {
                 return None;
             }
         };
-        if depth > self.limits.forms {
+        if depth > FORM_DEPTH {
             self.shown.unread.push(Unread::Deep { form: id });
             return None;
         }
-        if self.uses >= self.limits.form_uses {
+        // A unit of work each form drawn, charged once it's drawn.
+        if self.budget.work_remaining() == 0 {
             self.shown.unread.push(Unread::Many { form: id });
             return None;
         }
@@ -680,13 +710,12 @@ impl<'o, O: Resolve<'o> + Streams + Copy> Walk<'_, 'o, O> {
             }
         };
         let len = read.content.bytes().len();
-        let Some(left) = self.budget.checked_sub(len) else {
-            let (name, form, error) = (name.to_vec(), Some(id), Error::TooLarge);
+        if let Err(exhausted) = self.budget.charge_bytes(len) {
+            let (name, form, error) = (name.to_vec(), Some(id), Error::Budget(exhausted));
             self.shown.unread.push(Unread::Form { name, form, error });
             return None;
-        };
-        *self.budget = left;
-        self.uses += 1;
+        }
+        let _ = self.budget.charge_work(1);
         for error in read.content.undecoded() {
             let (form, error) = (Some(id), error.clone());
             self.shown.unread.push(Unread::Undecoded { form, error });
@@ -702,7 +731,7 @@ impl<'o, O: Resolve<'o> + Streams + Copy> Walk<'_, 'o, O> {
                     ResOf::Given => self.given.1,
                     ResOf::Own(i) => &self.spaces[i],
                 };
-                let script = Rc::new(steps_of(&read.content, res_cx, &self.limits.bounds));
+                let script = Rc::new(steps_of(&read.content, res_cx, self.budget));
                 self.scripts.insert((id, res), Rc::clone(&script));
                 script
             }
@@ -730,7 +759,7 @@ impl<'o, O: Resolve<'o> + Streams + Copy> Walk<'_, 'o, O> {
         name: &[u8],
     ) -> Result<Option<(ObjectId, &'o Stream)>, Missed> {
         let mut none = ();
-        let reader = Reader::new(self.objects, self.limits, &mut none);
+        let reader = Reader::new(self.objects, &Caps::DEFAULT, &mut none);
         let id = resources
             .and_then(|resources| reader.dict_of_value(resources))
             .and_then(|resources| reader.dict(resources, b"XObject"))
@@ -746,9 +775,10 @@ impl<'o, O: Resolve<'o> + Streams + Copy> Walk<'_, 'o, O> {
     }
 
     /// Form `id`'s content and its own resources, read once a call: its content
-    /// decoded within what's left of the budget, a stream whose data doesn't decode for
-    /// the file's own reason read as none and said ([`Join::push_or_empty`]), and its
-    /// own color spaces counted.
+    /// decoded within the budget's stream limit ([`Budget::stream_limit`]), a stream
+    /// whose data doesn't decode for the file's own reason read as none and said
+    /// ([`Join::push_or_empty`]), and its own color spaces counted, spending the
+    /// budget.
     fn read(&mut self, id: ObjectId, stream: &'o Stream) -> Result<Rc<FormRead<'o>>, Error> {
         if let Some(read) = self.forms.get(&id) {
             return read.clone();
@@ -760,7 +790,7 @@ impl<'o, O: Resolve<'o> + Streams + Copy> Walk<'_, 'o, O> {
 
     fn read_anew(&mut self, id: ObjectId, stream: &'o Stream) -> Result<FormRead<'o>, Error> {
         let mut none = ();
-        let reader = Reader::new(self.objects, self.limits, &mut none);
+        let reader = Reader::new(self.objects, &Caps::DEFAULT, &mut none);
         let own = stream
             .dict
             .get(b"Resources")
@@ -773,17 +803,18 @@ impl<'o, O: Resolve<'o> + Streams + Copy> Walk<'_, 'o, O> {
         if let Some(unreadable) = reader.failure() {
             return Err(unreadable.into());
         }
-        let mut join = Join::new(&self.limits.bounds.with_stream_bytes(*self.budget));
+        let room = Bounds::DEFAULT.with_stream_bytes(self.budget.stream_limit());
+        let mut join = Join::new(&room);
         match join.push_or_empty(&self.objects, id) {
             Ok(()) => {}
             Err(Pushed::Decode(unreadable)) => return Err(unreadable.into()),
-            // Past the room, which is what's left of the budget (`TooLarge`); and any
-            // other refusal, which leaves the form unread as that does.
-            Err(_) => return Err(Error::TooLarge),
+            // Past the room, which is the budget's stream limit; and any other refusal,
+            // which leaves the form unread as that does.
+            Err(_) => return Err(past(self.budget, id, None)),
         }
         let own = match (own, spaces) {
             (Some(own), true) => {
-                let res = ResCx::read(self.objects, Some(own), &mut self.limits.bounds.budget())?;
+                let res = ResCx::read(self.objects, Some(own), self.budget)?;
                 self.spaces.push(res);
                 Some((own, ResOf::Own(self.spaces.len() - 1)))
             }

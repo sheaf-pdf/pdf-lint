@@ -28,14 +28,14 @@
 //! says, as PDFium's FreeType reads it: each glyph's outline box, its heights where its
 //! descriptor lacks them, and the text of the codes PDFium's encoding leaves to it. A
 //! program FreeType wouldn't load reads as PDFium reads it, as no program at all, and
-//! so does a Type 1 program whose reading would cost past
-//! [`Limits::type1_work`](crate::Limits::type1_work), refused before it's read.
+//! so does a Type 1 program whose reading would cost past what's left of the work of
+//! the budget it's read within, refused before it's read.
 //!
 //! Every array is read within its own length: a `/W` range of 2³¹ CIDs is one range,
 //! as it's written, not 2³¹ widths. What a font's streams decompress to (its
 //! `/ToUnicode`, its CMap's chain, its CharProcs, its program and `/CIDToGIDMap`) is
-//! charged to a budget it's read within, a page's in an interpreter, so a page's fonts
-//! are bounded with its content ([`Font::read`],
+//! charged to the memory of the budget it's read within, a page's in an interpreter,
+//! so a page's fonts are bounded with its content ([`Font::read`],
 //! [`FontScope::font`](crate::FontScope::font)), as is what drawing a program's glyphs
 //! costs.
 
@@ -45,18 +45,19 @@ use std::fmt;
 use std::iter::FusedIterator;
 use std::ops::Range;
 
-use pdf_content_streams::{ResCx, operations};
 use pdf_objects::fault::Sink;
+use pdf_objects::limits::Budget;
 use pdf_objects::object::Value;
 use pdf_objects::{Dict, Object, ObjectId, Resolve, Streams};
 
 use crate::cmap::{CMap, CidMap, Ranges, Scheme, number, two_bytes};
+use crate::limits::Caps;
 use crate::phases::phase;
 use crate::predefined::{self, BfString, Collection, Split};
 use crate::program::{CidGlyphs, Face, FallbackMap, SimpleGlyphs};
 use crate::reader::Reader;
 use crate::type1::Refusal;
-use crate::{Encoding, Error, Fault, Limits, Std14, glyph_text};
+use crate::{Encoding, Error, Fault, Std14, glyph_text};
 
 /// One contour segment of a glyph outline in glyph units (`1/1000` of text
 /// space at font size `1.0`).
@@ -121,7 +122,10 @@ pub struct FontStyle {
 }
 
 /// Standalone font program (TrueType, OpenType/CFF, CFF, or Type 1) opened
-/// under [`Limits`] for rendering unembedded fallback glyphs.
+/// for rendering unembedded fallback glyphs, its glyphs drawn within the crate's
+/// constants ([`FONT_FUEL`](crate::FONT_FUEL), [`GLYPH_FUEL`](crate::GLYPH_FUEL),
+/// [`COMPOSITE_GLYPHS`](crate::COMPOSITE_GLYPHS),
+/// [`COMPOSITE_DEPTH`](crate::COMPOSITE_DEPTH)).
 pub struct FallbackProgram {
     face: Face,
     charmap: FallbackMap,
@@ -136,20 +140,22 @@ impl fmt::Debug for FallbackProgram {
 }
 
 impl FallbackProgram {
-    /// Opens `bytes` as a TrueType, OpenType/CFF, CFF, or Type 1 font program
-    /// under `limits`. Returns `None` if `programs` is disabled, `bytes` is
-    /// malformed, or `limits` refuses it.
+    /// Opens `bytes` as a TrueType, OpenType/CFF, CFF, or Type 1 font program,
+    /// what scanning a Type 1 program reads charged to `budget`'s work, a unit each
+    /// [`WORK_BYTES`](pdf_objects::limits::WORK_BYTES) bytes. Returns `None` if
+    /// `programs` is disabled, `bytes` is malformed, or it's a Type 1 program whose
+    /// reading costs past what's left of `budget`'s work.
     #[must_use]
-    pub fn open(bytes: Vec<u8>, limits: &Limits) -> Option<FallbackProgram> {
-        let face = Face::open(bytes, b"", limits).ok()?;
+    pub fn open(bytes: Vec<u8>, budget: &mut Budget) -> Option<FallbackProgram> {
+        let face = Face::open(bytes, b"", &Caps::DEFAULT, budget).ok()?;
         let charmap = face.fallback_map();
         Some(FallbackProgram { face, charmap })
     }
 
-    /// Opens a borrowed font-program byte slice under `limits`.
+    /// Opens a borrowed font-program byte slice, as [`FallbackProgram::open`] does.
     #[must_use]
-    pub fn from_slice(bytes: &[u8], limits: &Limits) -> Option<FallbackProgram> {
-        Self::open(bytes.to_vec(), limits)
+    pub fn from_slice(bytes: &[u8], budget: &mut Budget) -> Option<FallbackProgram> {
+        Self::open(bytes.to_vec(), budget)
     }
 
     /// Appends the contour of `ch` in glyph units (`1000.0` = 1 em) to `out`
@@ -367,10 +373,10 @@ pub enum FontProgram {
     /// doesn't decode ([`Why::Filter`](pdf_objects::Why::Filter)), which is the reader's
     /// and not the file's ([`Fault::ProgramMalformed`]).
     Malformed,
-    /// A Type 1 program whose reading would cost past
-    /// [`Limits::type1_work`](crate::Limits::type1_work), refused before it's read: a cap
-    /// of this reading's, which says nothing of the program. It's read as
-    /// [`FontProgram::Malformed`] is, as without one.
+    /// A Type 1 program whose reading would cost past what's left of the work of the
+    /// budget it's read within, refused before it's read: the budget's, which says
+    /// nothing of the program. It's read as [`FontProgram::Malformed`] is, as without
+    /// one.
     Capped,
 }
 
@@ -438,9 +444,15 @@ pub struct Font {
     /// advances and origins, ascent and descent; infinite where one isn't finite
     /// ([`Font::extent`]).
     extent: f32,
-    /// What reading its streams decompressed, in bytes: its `/ToUnicode`, its CMap's
-    /// chain and its CharProcs, each once.
+    /// What reading it charged to its budget's memory, in bytes: what its streams
+    /// decompressed, its `/ToUnicode`, its CMap's chain, its CharProcs and its program,
+    /// each once, and what drawing its glyphs cost as it was read.
     cost: usize,
+    /// What reading it charged to its budget's work.
+    work: u64,
+    /// Whether its budget ran out before what it read was read whole
+    /// ([`Reader::cut`]).
+    cut: bool,
     decoder: Decoder,
     /// A Type 0 font's codes' text where its `/ToUnicode` has none.
     cid_text: Option<CidText>,
@@ -618,19 +630,23 @@ struct VerticalWidths {
 }
 
 impl Font {
-    /// The font `font`, a font dictionary, reads as, what its streams decompress to
-    /// charged to `budget`. What it can't read it guesses, and says so, and where it
-    /// isn't as ISO 32000-2 says it's told to `sink`, what's read being the same
-    /// whatever the sink.
+    /// The font `font`, a font dictionary, reads as, spending `budget`: what its
+    /// streams decompress to, and what drawing its program's glyphs costs as it's
+    /// read, of its memory; what scanning a Type 1 program reads, and what lexing its
+    /// CMaps and CharProcs spends, of its work. What it
+    /// can't read it guesses, and says so, and where it isn't as ISO 32000-2 says
+    /// it's told to `sink`, what's read being the same whatever the sink.
     ///
     /// # Errors
     ///
-    /// [`Error::TooLarge`] where its streams decompress past what's left of `budget`
-    /// ([`Why::Limit`](pdf_objects::Why::Limit)). [`Error::Unreadable`] where an object
-    /// or a stream it reads doesn't read for a reason that's the caller's, the first
-    /// that didn't: any [`Why`](pdf_objects::Why) but `Damaged` and `Filter`, which
-    /// read as none, and a stream's `Limit`; so past a cap of what gives it
-    /// ([`Why::Capped`](pdf_objects::Why::Capped)), in a locked file
+    /// [`Error::Budget`] where its streams decompress past what's left of `budget`'s
+    /// memory, or drawing its glyphs costs past it. [`Error::Unreadable`] where an
+    /// object or a stream it reads doesn't read for a reason that's the caller's, the
+    /// first that didn't: any [`Why`](pdf_objects::Why) but `Damaged` and `Filter`,
+    /// which read as none; so past a cap of what gives it
+    /// ([`Why::Capped`](pdf_objects::Why::Capped)), a stream past `budget`'s
+    /// [`stream_bytes`](pdf_objects::limits::Bounds::stream_bytes)
+    /// ([`Why::Limit`](pdf_objects::Why::Limit)), in a locked file
     /// ([`Why::Locked`](pdf_objects::Why::Locked)), from a source that failed
     /// ([`Why::Source`](pdf_objects::Why::Source)), or a stream whose data its reader
     /// doesn't hold ([`Why::Detached`](pdf_objects::Why::Detached)). Nothing is told to
@@ -638,15 +654,14 @@ impl Font {
     pub fn read<'o, O, S>(
         objects: O,
         font: &'o Dict,
-        limits: &Limits,
-        budget: &mut usize,
+        budget: &mut Budget,
         sink: &mut S,
     ) -> Result<Font, Error>
     where
         O: Resolve<'o> + Streams + Copy,
         S: Sink<Fault> + ?Sized,
     {
-        Font::read_as(objects, font, limits, budget, sink, true)
+        Font::read_as(objects, font, &Caps::DEFAULT, budget, sink, true)
     }
 
     /// [`Font::read`], no program read: what fonts made for text read
@@ -659,28 +674,28 @@ impl Font {
     ///
     /// # Errors
     ///
-    /// As [`Font::read`]'s: [`Error::TooLarge`] past `budget`, [`Error::Unreadable`]
-    /// for what doesn't read for a reason that's the caller's, `budget` as it was.
+    /// As [`Font::read`]'s: [`Error::Budget`] past `budget`'s memory,
+    /// [`Error::Unreadable`] for what doesn't read for a reason that's the caller's,
+    /// `budget` as it was.
     pub fn read_for_text<'o, O, S>(
         objects: O,
         font: &'o Dict,
-        limits: &Limits,
-        budget: &mut usize,
+        budget: &mut Budget,
         sink: &mut S,
     ) -> Result<Font, Error>
     where
         O: Resolve<'o> + Streams + Copy,
         S: Sink<Fault> + ?Sized,
     {
-        Font::read_as(objects, font, limits, budget, sink, false)
+        Font::read_as(objects, font, &Caps::DEFAULT, budget, sink, false)
     }
 
-    /// [`Font::read`], its program read where `programs` says.
+    /// [`Font::read`] under `caps`, its program read where `programs` says.
     pub(crate) fn read_as<'o, O, S>(
         objects: O,
         font: &'o Dict,
-        limits: &Limits,
-        budget: &mut usize,
+        caps: &Caps,
+        budget: &mut Budget,
         sink: &mut S,
         programs: bool,
     ) -> Result<Font, Error>
@@ -688,18 +703,18 @@ impl Font {
         O: Resolve<'o> + Streams + Copy,
         S: Sink<Fault> + ?Sized,
     {
-        Font::read_full(
-            objects, font, None, limits, budget, sink, programs, programs,
-        )
+        Font::read_full(objects, font, None, caps, budget, sink, programs, programs)
     }
 
+    /// [`Font::read`] of the font `font_id` is, under `caps`: what it spends of
+    /// `budget` spent where it reads, and none of it where it doesn't.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn read_full<'o, O, S>(
         objects: O,
         font: &'o Dict,
         font_id: Option<ObjectId>,
-        limits: &Limits,
-        budget: &mut usize,
+        caps: &Caps,
+        budget: &mut Budget,
         sink: &mut S,
         programs: bool,
         keep_simple_face: bool,
@@ -709,8 +724,8 @@ impl Font {
         S: Sink<Fault> + ?Sized,
     {
         phase!(DEBUG, "read", programs = programs);
-        let reader = Reader::new(objects, limits, sink);
-        let mut left = *budget;
+        let reader = Reader::new(objects, caps, sink);
+        let mut left = budget.clone();
         let read = read_kind(
             &reader,
             font,
@@ -724,7 +739,9 @@ impl Font {
         }
         let mut read = read?;
         read.id = font_id;
-        read.cost = *budget - left;
+        read.cost = left.bytes_used() - budget.bytes_used();
+        read.work = left.work_used() - budget.work_used();
+        read.cut = reader.cut();
         read.extent = read.extent_of_metrics();
         *budget = left;
         Ok(read)
@@ -770,12 +787,25 @@ impl Font {
         self.program
     }
 
-    /// What reading its streams decompressed, in bytes, charged to the budget it was
-    /// read within: for who keeps a font and charges it again at each use, as
-    /// [`Fonts::get`](crate::Fonts::get) does.
+    /// What reading it charged to the memory of the budget it was read within, in
+    /// bytes, what its streams decompressed among it: for who keeps a font and charges
+    /// it again at each use, as [`Fonts::get`](crate::Fonts::get) does.
     #[must_use]
     pub const fn cost(&self) -> usize {
         self.cost
+    }
+
+    /// What reading it charged to the work of the budget it was read within, which
+    /// [`Fonts::get`](crate::Fonts::get) charges again at each use.
+    pub(crate) const fn work(&self) -> u64 {
+        self.work
+    }
+
+    /// Whether the budget it was read within ran out before what it read was read
+    /// whole, so it's what that budget allowed and not the font's own: kept by no
+    /// [`Fonts`](crate::Fonts).
+    pub(crate) const fn cut(&self) -> bool {
+        self.cut
     }
 
     /// The codes `s`, a string shown in it, is, in order, each with where it is in
@@ -1112,23 +1142,24 @@ impl Font {
     }
 
     /// Each glyph `s` shows drawn, where it's a CIDFont whose program's outlines are read
-    /// as they're asked for ([`Font::char_box`]); and what drawing each cost charged to
-    /// `budget` where `first`, given the glyph, says it's its first charge, so what shows
-    /// them pays for the glyphs it shows whichever drew them first. The glyph is one of
+    /// as they're asked for ([`Font::char_box`]); and what drawing each cost, and what the
+    /// font keeps of it so as not to draw it again, charged to `budget` where `first`,
+    /// given the glyph, says it's its first charge, so what shows them pays for the
+    /// glyphs it shows whichever drew them first. The glyph is one of
     /// the font's program, `u32::MAX` where a CID maps to none, so a caller that shares
     /// a font across pages, as [`Fonts`](crate::Fonts) does, keeps its record of what's
     /// charged by font and glyph.
     ///
     /// # Errors
     ///
-    /// [`Error::TooLarge`] where a glyph's cost is past what's left of `budget`, which
-    /// keeps what the glyphs before it were charged. Nothing's read, so it's never
+    /// [`Error::Budget`] where a glyph's cost is past what's left of `budget`'s memory,
+    /// which keeps what the glyphs before it were charged. Nothing's read, so it's never
     /// [`Error::Unreadable`].
     pub fn charge_outlines(
         &self,
         s: &[u8],
         mut first: impl FnMut(u32) -> bool,
-        budget: &mut usize,
+        budget: &mut Budget,
     ) -> Result<(), Error> {
         let Outlines::Glyphs(glyphs) = &self.outlines else {
             return Ok(());
@@ -1139,7 +1170,7 @@ impl Font {
             };
             let (glyph, _, cost) = glyphs.drawn(cid);
             if first(glyph) {
-                *budget = budget.checked_sub(cost).ok_or(Error::TooLarge)?;
+                budget.charge_bytes(cost.saturating_add(DRAWN))?;
             }
         }
         Ok(())
@@ -1338,6 +1369,10 @@ impl fmt::Debug for Codes<'_> {
     }
 }
 
+/// What a CIDFont keeps of each glyph drawn, so as not to draw it again
+/// ([`Font::charge_outlines`]): the glyph, its box and what drawing it cost.
+pub(crate) const DRAWN: usize = size_of::<(u32, (Option<GlyphBox>, usize))>();
+
 /// How far a CIDFont's glyph's outline box may be from its origin, in glyph units: an
 /// `int`'s most, which PDFium's normalized boxes are held within.
 const OUTLINE_REACH: f32 = 2_147_483_648.0;
@@ -1349,7 +1384,7 @@ fn read_kind<'o, O, S>(
     reader: &Reader<'_, O, S>,
     font: &'o Dict,
     font_id: Option<ObjectId>,
-    budget: &mut usize,
+    budget: &mut Budget,
     programs: bool,
     keep_simple_face: bool,
 ) -> Result<Font, Error>
@@ -1380,7 +1415,7 @@ where
     let encoded =
         (!by_cid).then(|| Encoded::read(reader, font, subtype, name, descriptor, &program));
     let decoder = Decoder::read(reader, font, encoded.as_ref(), budget)?;
-    let simple_as = |kind, decoder, encoded, budget: &mut usize, program| {
+    let simple_as = |kind, decoder, encoded, budget: &mut Budget, program| {
         simple(
             reader,
             font,
@@ -1439,7 +1474,7 @@ fn read_program<'o, O, S>(
     reader: &Reader<'_, O, S>,
     descriptor: Option<&'o Dict>,
     named: &[u8],
-    budget: &mut usize,
+    budget: &mut Budget,
     programs: bool,
 ) -> Result<Embedded, Error>
 where
@@ -1465,7 +1500,7 @@ where
     }
     let data = reader.charged(id, budget)?.unwrap_or_default();
     phase!(DEBUG, "program", bytes = data.len());
-    let face = Face::open(data, named, reader.limits);
+    let face = Face::open(data, named, reader.caps, budget);
     let program = match &face {
         Ok(_) => FontProgram::Read,
         Err(Refusal::Malformed) => {
@@ -1474,6 +1509,7 @@ where
         }
         Err(Refusal::Capped) => {
             reader.tell(Some(id), None, Fault::ProgramCapped);
+            reader.cut_by_budget();
             FontProgram::Capped
         }
     };
@@ -1697,7 +1733,7 @@ fn simple<'o, O, S>(
     kind: FontKind,
     mut decoder: Decoder,
     encoded: &Encoded<'o>,
-    budget: &mut usize,
+    budget: &mut Budget,
     read: Embedded,
     keep_simple_face: bool,
 ) -> Result<Font, Error>
@@ -1819,7 +1855,7 @@ where
     };
     let outlines = match map {
         Some(map) => {
-            *budget = budget.checked_sub(map.cost).ok_or(Error::TooLarge)?;
+            budget.charge_bytes(map.cost)?;
             decoder.take_own_text(map.text);
             let glyphs = if keep_simple_face {
                 read_face.map(|face| Box::new(SimpleGlyphs::new(face, map.gids)))
@@ -1863,6 +1899,8 @@ where
         type3: None,
         extent: 0.0,
         cost: 0,
+        work: 0,
+        cut: false,
         decoder,
         cid_text: None,
         approx,
@@ -1957,6 +1995,8 @@ where
         guessed: [0; 4],
         extent: 0.0,
         cost: 0,
+        work: 0,
+        cut: false,
         decoder,
         approx,
     }
@@ -1980,7 +2020,7 @@ fn type3<'o, O, S>(
     font_id: Option<ObjectId>,
     decoder: Decoder,
     encoded: &Encoded<'o>,
-    budget: &mut usize,
+    budget: &mut Budget,
 ) -> Result<Font, Error>
 where
     O: Resolve<'o> + Streams,
@@ -2160,6 +2200,8 @@ where
         guessed: [0; 4],
         extent: 0.0,
         cost: 0,
+        work: 0,
+        cut: false,
         decoder,
         cid_text: None,
         approx,
@@ -2198,7 +2240,7 @@ fn glyph_units(matrix: Affine, d1: [f32; 4]) -> Option<GlyphBox> {
 fn char_proc<'o, O, S>(
     reader: &Reader<'_, O, S>,
     id: ObjectId,
-    budget: &mut usize,
+    budget: &mut Budget,
 ) -> Result<Option<CharProc>, Error>
 where
     O: Resolve<'o> + Streams,
@@ -2207,21 +2249,21 @@ where
     let Some(data) = reader.charged(id, budget)? else {
         return Ok(None);
     };
-    Ok(Some(said_of_glyph(&data, reader.limits)))
+    Ok(Some(said_of_glyph(reader, &data, budget)))
 }
 
 /// What `data`, a CharProc's content, says of its glyph ([`CharProc`]), as PDFium
 /// takes it (`Handle_SetCharWidth`, `Handle_SetCachedDevice`): wherever in it a `d0` or
 /// a `d1` is, each over what one before it said, a `d0` leaving a box that was said;
 /// a number by `GetNumber`, so what's no number or isn't there is 0.
-fn said_of_glyph(data: &[u8], limits: &Limits) -> CharProc {
-    let none = ResCx::none();
+fn said_of_glyph<O, S: ?Sized>(
+    reader: &Reader<'_, O, S>,
+    data: &[u8],
+    budget: &mut Budget,
+) -> CharProc {
     let mut said = [0.0; 6];
     let mut uncolored = false;
-    for operation in operations(data, &none, limits.bounds.budget()) {
-        let Ok(operation) = operation else {
-            break;
-        };
+    reader.lex(data, budget, |operation| {
         let n = |i: usize| operation.arg(i).map_or(0.0, |operand| operand.number());
         match operation.name() {
             b"d0" => {
@@ -2234,7 +2276,7 @@ fn said_of_glyph(data: &[u8], limits: &Limits) -> CharProc {
             }
             _ => {}
         }
-    }
+    });
     let [wx, _, llx, lly, urx, ury] = said;
     CharProc {
         wx,
@@ -2256,7 +2298,7 @@ fn type0<'o, O, S>(
     reader: &Reader<'_, O, S>,
     font: &'o Dict,
     decoder: Decoder,
-    budget: &mut usize,
+    budget: &mut Budget,
     programs: bool,
 ) -> Result<Font, Error>
 where
@@ -2428,6 +2470,8 @@ where
         guessed: [0; 4],
         extent: 0.0,
         cost: 0,
+        work: 0,
+        cut: false,
         decoder,
         cid_text,
         approx,
@@ -2442,7 +2486,7 @@ where
             };
             let (a, g) = (drawn(b'A'), drawn(b'g'));
             let cost = [a, g].iter().flatten().map(|&(_, cost)| cost).sum();
-            *budget = budget.checked_sub(cost).ok_or(Error::TooLarge)?;
+            budget.charge_bytes(cost)?;
             let found = |d: Option<(Option<GlyphBox>, usize)>| d.and_then(|(found, _)| found);
             ProgramHeights::of(glyphs.face(), found(a), found(g))
         }
@@ -2917,7 +2961,7 @@ impl Decoder {
         reader: &Reader<'_, O, S>,
         font: &'o Dict,
         encoded: Option<&Encoded<'o>>,
-        budget: &mut usize,
+        budget: &mut Budget,
     ) -> Result<Decoder, Error>
     where
         O: Resolve<'o> + Streams,
@@ -2929,7 +2973,7 @@ impl Decoder {
                 let read = reader.decompressed(id, budget)?;
                 read.map(|bytes| {
                     phase!(DEBUG, "to_unicode", bytes = bytes.len());
-                    CMap::parse(&bytes, reader.limits)
+                    CMap::parse(&bytes, reader, budget)
                 })
             }
             None => None,

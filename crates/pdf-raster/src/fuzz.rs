@@ -100,22 +100,14 @@ fn tight_limits() -> Limits {
     lim.max_shading_samples = 16_384;
     lim.max_scene_bytes = 2 * 1024 * 1024;
     lim.max_annots = 32;
-    lim.gfx.operators = 2_048;
-    lim.gfx.segments = 4_096;
-    lim.gfx.glyphs = 2_048;
-    lim.gfx.decompressed = 65_536;
-    lim.gfx.interpreted = 65_536;
-    lim.gfx.form_depth = 4;
-    lim.images.max_width = 128;
-    lim.images.max_height = 128;
-    lim.images.max_pixels = 8_192;
-    lim.images.max_sample_bytes = 32_768;
-    lim.images.max_encoded_bytes = 32_768;
-    // A stream of color's 16 KiB at most, and 8,192 samples' memory (4 bytes
-    // each) beside it.
+    // A stream or an image's buffer of 16 KiB at most, 128 KiB of memory for
+    // each content stream's interpretation, image, color space and function
+    // (8,192 samples' 4 bytes each among it), and 2,048 units of work: the
+    // render's operators and glyphs, and each interpretation's.
     lim.bounds = Bounds::DEFAULT
         .with_stream_bytes(16_384)
-        .with_memory(16_384 + 8_192 * 4);
+        .with_memory(128 << 10)
+        .with_work(2_048);
     lim
 }
 

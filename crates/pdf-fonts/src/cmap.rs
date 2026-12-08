@@ -8,14 +8,15 @@ use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashSet};
 
-use pdf_content_streams::{Operand, Operation, ResCx, operations};
+use pdf_content_streams::{Operand, Operation};
 use pdf_objects::fault::Sink;
+use pdf_objects::limits::Budget;
 use pdf_objects::{ObjectId, Resolve, Streams};
 
 use crate::phases::phase;
 use crate::predefined::{self, BfString, Collection};
 use crate::reader::Reader;
-use crate::{Error, Fault, Limits, glyph_text};
+use crate::{Error, Fault, glyph_text};
 
 /// Values for ranges of codes or CIDs, kept as the ranges they're given in, so a
 /// range of 2³¹ costs what a range of one does. Where ranges overlap, the first
@@ -138,7 +139,8 @@ type CidRange = (u32, u32, (u32, u32));
 impl CidMap {
     /// The CMap stream `id`, over the CMaps it uses: the stream its `/UseCMap`
     /// names, followed while they're streams it hasn't read yet, at most
-    /// [`Limits::cmaps`] of them, each decompressed within `budget`; and the
+    /// [`CMAPS`](crate::CMAPS) of them, each decompressed within `budget` and lexed
+    /// spending it; and the
     /// predefined CMap one names, by name or by `usecmap`. That's the standard's
     /// reading (ISO 32000-2, 9.7.5.3); PDFium uses none of them, and gives a code past
     /// the stream's own ranges CID 0, so anything taken from them sets `unknown`, as
@@ -148,7 +150,7 @@ impl CidMap {
         reader: &Reader<'_, O, S>,
         id: ObjectId,
         unknown: &mut bool,
-        budget: &mut usize,
+        budget: &mut Budget,
     ) -> Result<CidMap, Error> {
         let mut chain = Vec::new();
         let mut seen = HashSet::new();
@@ -169,7 +171,7 @@ impl CidMap {
                 break;
             };
             // A stream past the cap: the chain is ours to cut, not the file's fault.
-            if chain.len() >= reader.limits.cmaps {
+            if chain.len() >= reader.caps.cmaps {
                 reader.tell(Some(id), None, Fault::TooManyCMaps);
                 *unknown = true;
                 break;
@@ -195,11 +197,11 @@ impl CidMap {
             map.uses(reader, last, name, &mut ranges, unknown);
         }
         for (id, data) in chain.iter().skip(1).rev() {
-            map.parse(reader, *id, data, &mut ranges, unknown);
+            map.parse(reader, *id, data, &mut ranges, unknown, budget);
         }
         *unknown |= !ranges.is_empty() || !map.codespace.is_empty() || map.vertical;
         if let Some((id, data)) = chain.first() {
-            map.parse(reader, *id, data, &mut ranges, unknown);
+            map.parse(reader, *id, data, &mut ranges, unknown, budget);
         }
         let (within, beyond): (Vec<_>, Vec<_>) = ranges.iter().partition(|r| r.1 <= 0xffff);
         map.cids = Ranges::new(&within, true);
@@ -257,7 +259,7 @@ impl CidMap {
 
     /// The mappings of `data`, the CMap stream `id`, onto `ranges`: its codespace ranges,
     /// `cidrange`s and `cidchar`s, its `/WMode`, and the predefined CMap its
-    /// `usecmap` names; read as far as it lexes.
+    /// `usecmap` names; read as far as it lexes, spending `budget`.
     fn parse<'o, O: Resolve<'o> + Streams, S: Sink<Fault> + ?Sized>(
         &mut self,
         reader: &Reader<'_, O, S>,
@@ -265,49 +267,43 @@ impl CidMap {
         data: &[u8],
         ranges: &mut Vec<CidRange>,
         unknown: &mut bool,
+        budget: &mut Budget,
     ) {
-        let limits = reader.limits;
         let cid = |operand: &Operand| {
             let cid = operand.object()?.as_integer()?;
             u32::try_from(cid).ok()
         };
-        let none = ResCx::none();
-        for operation in operations(data, &none, limits.bounds.budget()) {
-            let Ok(operation) = operation else {
-                break;
-            };
-            match operation.name() {
-                b"endcodespacerange" => self.codespace.extend(codespace(&operation)),
-                b"endcidrange" => {
-                    let args: Vec<_> = operation.operands().collect();
-                    for range in args.as_chunks::<3>().0 {
-                        let read = code(&range[0]).zip(code(&range[1])).zip(cid(&range[2]));
-                        if let Some(((lo, hi), first)) = read {
-                            ranges.push((lo, hi, (lo, first)));
-                        }
+        reader.lex(data, budget, |operation| match operation.name() {
+            b"endcodespacerange" => self.codespace.extend(codespace(operation)),
+            b"endcidrange" => {
+                let args: Vec<_> = operation.operands().collect();
+                for range in args.as_chunks::<3>().0 {
+                    let read = code(&range[0]).zip(code(&range[1])).zip(cid(&range[2]));
+                    if let Some(((lo, hi), first)) = read {
+                        ranges.push((lo, hi, (lo, first)));
                     }
                 }
-                b"endcidchar" => {
-                    let args: Vec<_> = operation.operands().collect();
-                    for pair in args.as_chunks::<2>().0 {
-                        if let Some((c, to)) = code(&pair[0]).zip(cid(&pair[1])) {
-                            ranges.push((c, c, (c, to)));
-                        }
-                    }
-                }
-                b"def" if operation_name(&operation, 1).as_deref() == Some(&b"WMode"[..]) => {
-                    let mode = operation.arg(0).and_then(|m| m.object());
-                    let mode = mode.and_then(|m| m.as_integer());
-                    self.vertical = mode.is_some_and(|m| m != 0);
-                }
-                b"usecmap" => {
-                    if let Some(name) = operation_name(&operation, 0) {
-                        self.uses(reader, Some(id), &name, ranges, unknown);
-                    }
-                }
-                _ => {}
             }
-        }
+            b"endcidchar" => {
+                let args: Vec<_> = operation.operands().collect();
+                for pair in args.as_chunks::<2>().0 {
+                    if let Some((c, to)) = code(&pair[0]).zip(cid(&pair[1])) {
+                        ranges.push((c, c, (c, to)));
+                    }
+                }
+            }
+            b"def" if operation_name(operation, 1).as_deref() == Some(&b"WMode"[..]) => {
+                let mode = operation.arg(0).and_then(|m| m.object());
+                let mode = mode.and_then(|m| m.as_integer());
+                self.vertical = mode.is_some_and(|m| m != 0);
+            }
+            b"usecmap" => {
+                if let Some(name) = operation_name(operation, 0) {
+                    self.uses(reader, Some(id), &name, ranges, unknown);
+                }
+            }
+            _ => {}
+        });
     }
 
     /// The predefined CMap `name` used by the stream `by`, under what's mapped after it:
@@ -462,27 +458,28 @@ pub(crate) struct CMap {
 type Given = Vec<(u32, u32, (u32, u32, u32))>;
 
 impl CMap {
-    /// The mappings of `bytes`, a CMap; read as far as it lexes.
-    pub(crate) fn parse(bytes: &[u8], limits: &Limits) -> CMap {
+    /// The mappings of `bytes`, a CMap, the font `reader` reads' `/ToUnicode`; read as
+    /// far as it lexes, spending `budget`.
+    pub(crate) fn parse<O, S: ?Sized>(
+        bytes: &[u8],
+        reader: &Reader<'_, O, S>,
+        budget: &mut Budget,
+    ) -> CMap {
         let mut cmap = CMap::default();
         let mut given = Given::new();
         let mut begun = None;
-        let none = ResCx::none();
-        for operation in operations(bytes, &none, limits.bounds.budget()) {
-            let Ok(operation) = operation else {
-                break;
-            };
+        reader.lex(bytes, budget, |operation| {
             // A block's count is what's before its `begin`, its mappings what's before
             // its `end`, with nothing between them.
             let count = begun.take();
             match operation.name() {
-                b"endcodespacerange" => cmap.codespace.extend(codespace(&operation)),
-                b"beginbfchar" | b"beginbfrange" => begun = Some(block_count(&operation)),
-                b"endbfchar" => cmap.bfchars(&operation, count, &mut given),
-                b"endbfrange" => cmap.bfranges(&operation, count, &mut given),
-                _ => cmap.names_collection(&operation),
+                b"endcodespacerange" => cmap.codespace.extend(codespace(operation)),
+                b"beginbfchar" | b"beginbfrange" => begun = Some(block_count(operation)),
+                b"endbfchar" => cmap.bfchars(operation, count, &mut given),
+                b"endbfrange" => cmap.bfranges(operation, count, &mut given),
+                _ => cmap.names_collection(operation),
             }
-        }
+        });
         cmap.mapped = Ranges::new(&given, true);
         cmap
     }

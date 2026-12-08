@@ -5,10 +5,11 @@ use std::borrow::Cow;
 use std::fmt;
 
 use pdf_color::PreparedSpace;
+use pdf_objects::limits::Budget;
 
 use crate::error::{Error, ScrubError};
-use crate::header::{ImageCodec, ImageMeta, MaskSpec, check_dimensions, check_sample_budget};
-use crate::limits::Limits;
+use crate::header::{ImageCodec, ImageMeta, MaskSpec, check_dimensions};
+use crate::limits::charge;
 
 /// Native sample storage for a decoded PDF image before `/Decode` mapping or color conversion.
 ///
@@ -97,11 +98,11 @@ impl fmt::Debug for RawImage {
 }
 
 impl RawImage {
-    /// Constructs a [`RawImage`] from validated parts under `limits`.
+    /// Constructs a [`RawImage`] from validated parts, its buffers the caller's.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Limit`] if dimensions or buffer sizes exceed `limits`,
+    /// Returns [`Error::NotAnImage`] if a side is `0` or a buffer's length isn't the size's,
     /// [`Error::InvalidBitsPerComponent`] if `meta.bits_per_component` does not match `samples`
     /// (or is not `1` for `/ImageMask true`), or [`Error::NotAnImage`] if `meta.components == 0`,
     /// `meta.decode.len() != meta.components`, or `prepared_space` disagrees with `meta`.
@@ -111,9 +112,8 @@ impl RawImage {
         samples: SampleData,
         embedded_alpha: Option<Vec<u8>>,
         prepared_space: Option<PreparedSpace>,
-        limits: &Limits,
     ) -> Result<Self, Error> {
-        let pixels = check_dimensions(meta.width, meta.height, limits)?;
+        let pixels = check_dimensions(meta.width, meta.height)?;
         if meta.components == 0 {
             return Err(Error::NotAnImage);
         }
@@ -148,13 +148,9 @@ impl RawImage {
                         bpc: i64::from(meta.bits_per_component),
                     });
                 }
-                let expected_stride =
-                    ((u64::from(meta.width) * comps * u64::from(*bpc)).div_ceil(8)) as usize;
-                let expected_len = check_sample_budget(
-                    (expected_stride as u64).saturating_mul(u64::from(meta.height)),
-                    limits,
-                )?;
-                if *stride != expected_stride || data.len() != expected_len {
+                let expected_stride = (u64::from(meta.width) * comps * u64::from(*bpc)).div_ceil(8);
+                let expected_len = expected_stride.saturating_mul(u64::from(meta.height));
+                if *stride as u64 != expected_stride || data.len() as u64 != expected_len {
                     return Err(Error::NotAnImage);
                 }
             }
@@ -164,8 +160,7 @@ impl RawImage {
                         bpc: i64::from(meta.bits_per_component),
                     });
                 }
-                let expected = check_sample_budget(pixels.saturating_mul(comps), limits)?;
-                if data.len() != expected {
+                if data.len() as u64 != pixels.saturating_mul(comps) {
                     return Err(Error::NotAnImage);
                 }
             }
@@ -175,19 +170,15 @@ impl RawImage {
                         bpc: i64::from(meta.bits_per_component),
                     });
                 }
-                let expected_samples =
-                    check_sample_budget(pixels.saturating_mul(comps).saturating_mul(2), limits)?
-                        / 2;
-                if data.len() != expected_samples {
+                if data.len() as u64 != pixels.saturating_mul(comps) {
                     return Err(Error::NotAnImage);
                 }
             }
         }
-        if let Some(alpha) = &embedded_alpha {
-            let expected_alpha = check_sample_budget(pixels, limits)?;
-            if alpha.len() != expected_alpha {
-                return Err(Error::NotAnImage);
-            }
+        if let Some(alpha) = &embedded_alpha
+            && alpha.len() as u64 != pixels
+        {
+            return Err(Error::NotAnImage);
         }
         Ok(RawImage {
             meta,
@@ -575,31 +566,31 @@ pub(crate) fn decode_raw_samples<S>(
     height: u32,
     components: u8,
     bpc: u8,
-    limits: &Limits,
+    budget: &mut Budget,
     place: pdf_objects::fault::Place,
     sink: &mut S,
 ) -> Result<SampleData, Error>
 where
     S: pdf_objects::fault::Sink<crate::Fault> + ?Sized,
 {
-    let pixels = check_dimensions(width, height, limits)?;
+    let pixels = check_dimensions(width, height)?;
     let comps = u64::from(components);
     match bpc {
         1 | 2 | 4 => {
-            let stride = ((u64::from(width) * comps * u64::from(bpc)).div_ceil(8)) as usize;
-            let needed = check_sample_budget((stride as u64) * u64::from(height), limits)?;
+            let stride = (u64::from(width) * comps * u64::from(bpc)).div_ceil(8);
+            let needed = charge(stride.saturating_mul(u64::from(height)), budget)?;
+            let stride = stride as usize;
             let data = copy_padded_bytes(bytes, needed, place, sink);
             Ok(SampleData::Packed { bpc, stride, data })
         }
         8 => {
-            let needed = check_sample_budget(pixels.saturating_mul(comps), limits)?;
+            let needed = charge(pixels.saturating_mul(comps), budget)?;
             Ok(SampleData::U8(copy_padded_bytes(
                 bytes, needed, place, sink,
             )))
         }
         16 => {
-            let needed_bytes =
-                check_sample_budget(pixels.saturating_mul(comps).saturating_mul(2), limits)?;
+            let needed_bytes = charge(pixels.saturating_mul(comps).saturating_mul(2), budget)?;
             let sample_count = needed_bytes / 2;
             let mut buf = vec![0_u16; sample_count];
             let usable_bytes = bytes.len().min(needed_bytes);

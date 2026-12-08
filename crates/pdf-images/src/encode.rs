@@ -504,10 +504,10 @@ pub enum Bilevel {
 /// image where it is wider or taller than [`ccitt::pdf::PDFIUM_MAX_DIMENSION`], 65,535 (as of
 /// chromium/8152): its fax decoder takes no more columns or rows than that, and the `/Columns`
 /// and `/Rows` written here are the image's own. Whoever makes one decides. This crate reads
-/// back what it writes where [`Limits`](crate::Limits) allow, its defaults stopping at 32,768 a
-/// side; past 65,535 a side, under `Rules::Iso` ([`DecodeOptions::ISO`](crate::DecodeOptions::ISO))
-/// alone, as under `Rules::Pdfium` it makes no decoder of a `/Columns` or `/Rows` past that, as
-/// PDFium makes none. How large the coded bytes may grow on data Group 4 doesn't suit, and what
+/// back what it writes where the budget a decode is given allows; past 65,535 a side, under
+/// `Rules::Iso` ([`DecodeOptions::ISO`](crate::DecodeOptions::ISO)) alone, as under
+/// `Rules::Pdfium` it makes no decoder of a `/Columns` or `/Rows` past that, as PDFium makes
+/// none. How large the coded bytes may grow on data Group 4 doesn't suit, and what
 /// the coder holds while it works, [`ccitt`] says.
 ///
 /// There is no bytes-only twin, as [`encode_jpeg_bytes`] is [`encode_jpeg`]'s: fax data doesn't
@@ -529,8 +529,9 @@ pub enum Bilevel {
 /// use std::collections::BTreeMap;
 ///
 /// use pdf_images::ccitt::Polarity;
+/// use pdf_images::pdf_objects::limits::Budget;
 /// use pdf_images::pdf_objects::{Object, ObjectId, Unreadable, Why, WithStreams};
-/// use pdf_images::{Bilevel, DecodeOptions, Limits, SampleData, decode_stream_raw, encode_ccitt_g4};
+/// use pdf_images::{Bilevel, DecodeOptions, SampleData, decode_stream_raw, encode_ccitt_g4};
 ///
 /// // Three rows of 16 pixels, two bytes a row.
 /// let samples = [
@@ -549,7 +550,8 @@ pub enum Bilevel {
 /// let provider = WithStreams::new(&objects, |id, _| {
 ///     Err(Unreadable::new(id, Why::Damaged, "no indirect streams"))
 /// });
-/// let raw = decode_stream_raw(provider, &image, None, &DecodeOptions::PDFIUM, &Limits::DEFAULT)
+/// let mut budget = Budget::default();
+/// let raw = decode_stream_raw(provider, &image, None, &DecodeOptions::PDFIUM, &mut budget)
 ///     .unwrap();
 /// assert!(matches!(raw.samples(), SampleData::Packed { data, .. } if data[..] == samples));
 /// ```
@@ -560,8 +562,9 @@ pub enum Bilevel {
 /// use std::collections::BTreeMap;
 ///
 /// use pdf_images::ccitt::Polarity;
+/// use pdf_images::pdf_objects::limits::Budget;
 /// use pdf_images::pdf_objects::{Object, ObjectId, Unreadable, Why, WithStreams};
-/// use pdf_images::{Bilevel, DecodeOptions, Limits, decode_stream, encode_ccitt_g4};
+/// use pdf_images::{Bilevel, DecodeOptions, decode_stream, encode_ccitt_g4};
 ///
 /// // The same page with its bits the other way round: the same coded bytes.
 /// let samples = [
@@ -580,7 +583,8 @@ pub enum Bilevel {
 /// let provider = WithStreams::new(&objects, |id, _| {
 ///     Err(Unreadable::new(id, Why::Damaged, "no indirect streams"))
 /// });
-/// let rgba = decode_stream(provider, &image, None, &DecodeOptions::PDFIUM, &Limits::DEFAULT)
+/// let mut budget = Budget::default();
+/// let rgba = decode_stream(provider, &image, None, &DecodeOptions::PDFIUM, &mut budget)
 ///     .unwrap();
 /// // A 1 bit is black and a 0 bit white.
 /// assert_eq!(rgba.pixel(2, 1), Some([0, 0, 0, 255]));

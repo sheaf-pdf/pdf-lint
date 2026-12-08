@@ -232,9 +232,7 @@ where
             b
         }
         Err(e) if e.why == Why::Limit => {
-            return Err(Error::Gfx(pdf_gfx::Error::Limit(
-                pdf_gfx::Cap::Decompressed,
-            )));
+            return Err(state.decompressed_out());
         }
         Err(e) if matches!(e.why, Why::Damaged | Why::Filter) => {
             sink.fault(Place::new(Some(group_id), None), Fault::InvalidSoftMask);

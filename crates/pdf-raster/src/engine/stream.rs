@@ -133,7 +133,7 @@ impl StreamState {
         match &event.kind {
             Kind::Op => {
                 if state.ops_left == 0 {
-                    return Err(Error::Gfx(pdf_gfx::Error::Limit(pdf_gfx::Cap::Operators)));
+                    return Err(state.ops_out(0));
                 }
                 state.ops_left -= 1;
                 if state.ops_left & 63 == 0 {
@@ -477,11 +477,22 @@ where
     }
     if layer_depth > 0 {
         if state.subrenders_left == 0 {
-            return Err(Error::Gfx(pdf_gfx::Error::Limit(pdf_gfx::Cap::Operators)));
+            return Err(state.ops_out(state.subrenders_left));
         }
         state.subrenders_left -= 1;
     }
-    let local_gfx_limits = state.snapshot_gfx_limits(&ctx.opts.limits.gfx);
+    // What's left of the render's own counts of content bytes and bytes
+    // decompressed holds this stream's; its interpretation, its forms' and its
+    // fonts', spends a budget of its own, no more than what's left of them,
+    // and what it came to is taken off them after.
+    let length = content.bytes().len();
+    if length > state.interpreted_left {
+        return Err(state.interpreted_out(length));
+    }
+    if length > state.decompressed_left {
+        return Err(state.decompressed_out());
+    }
+    let mut budget = state.interpretation(&ctx.opts.limits.bounds);
 
     let mut erased = EraseSink(sink);
     let shared_sink = SharedSink::new(&mut erased);
@@ -494,12 +505,12 @@ where
         ctx.objects,
         content,
         resources,
-        &local_gfx_limits,
         ctx.cache.fonts(),
         GfxOpts {
             forms: Forms::Descend,
             wants: Wants::ALL,
         },
+        &mut budget,
         &mut gfx_sink,
         |event: Event<'_>| {
             if hard_error.is_some() {
@@ -521,11 +532,13 @@ where
         return Err(err);
     }
     let sub_summary = gfx_res?;
-    state.interpreted_left = state
-        .interpreted_left
-        .saturating_sub(sub_summary.interpreted);
-    state.decompressed_left = state
-        .decompressed_left
-        .saturating_sub(sub_summary.decompressed);
+    if sub_summary.interpreted > state.interpreted_left {
+        return Err(state.interpreted_out(sub_summary.interpreted));
+    }
+    state.interpreted_left -= sub_summary.interpreted;
+    if sub_summary.decompressed > state.decompressed_left {
+        return Err(state.decompressed_out());
+    }
+    state.decompressed_left -= sub_summary.decompressed;
     Ok(sub_summary)
 }

@@ -232,6 +232,7 @@ use std::num::ParseIntError;
 use std::rc::Rc;
 
 use pdf_objects::Resolve;
+use pdf_objects::limits::{Bounds, Budget};
 use pdf_semantics::PAGE_DEPTH;
 use pdf_semantics::date::Date;
 use pdf_structure::pdf_filters;
@@ -287,9 +288,12 @@ pub const CONTENT_BUDGET: usize = 2 << 30;
 
 /// How many bytes of fonts' streams a check of a file decodes in all, their
 /// `/ToUnicode`s, embedded CMaps and Type 3 glyphs, unless
-/// [`Options::font_budget`] says another: 256 MiB. A font whose streams
-/// decode past what's left of it isn't read whole: what it told before the
-/// budget ran out is found, and it's counted as not checked.
+/// [`Options::font_budget`] says another: 256 MiB, the memory of one budget
+/// (pdf-objects' `Budget`, of [`Bounds::DEFAULT`] otherwise) the file's fonts
+/// are read within, carried from one font to the next. A font whose streams
+/// decode past what's left of it, or whose reading runs out of the budget's
+/// work, isn't read whole: what it told before the budget ran out is found,
+/// and it's counted as not checked.
 pub const FONT_BUDGET: usize = 256 << 20;
 
 /// How a writer made an object it wrote.
@@ -1550,7 +1554,7 @@ fn walking<R>(
     reads: Option<&dyn Reads>,
     hold: &Hold,
     options: &Options,
-    f: impl FnOnce(&mut Walk, usize) -> R,
+    f: impl FnOnce(&mut Walk, Budget) -> R,
 ) -> R {
     let version = options.version.unwrap_or_else(|| file_version(source));
     let written = source.trailer();
@@ -1589,7 +1593,8 @@ fn walking<R>(
     // Which fonts have Latin characters, before the walk, which the
     // predicates read; the fonts read for it, within the file's budget, are
     // the pass's after.
-    let mut font_budget = options.font_budget.unwrap_or(FONT_BUDGET);
+    let memory = options.font_budget.unwrap_or(FONT_BUDGET);
+    let mut font_budget = Bounds::DEFAULT.with_memory(memory).budget();
     let (latin, fonts_read) = fonts::latin(source, &mut font_budget);
     // What every predicate of the file is evaluated in, once.
     let file = FileCx::new(trailer, version, source)
@@ -4444,7 +4449,7 @@ impl<'a> Walk<'a> {
     /// order it reached them, the spaces first, through pdf-color and
     /// pdf-fonts, the fonts' streams within `budget` bytes decoded in all:
     /// see the module's documentation.
-    fn graphics(&mut self, budget: usize) {
+    fn graphics(&mut self, budget: Budget) {
         self.spaces();
         self.fonts(budget);
     }

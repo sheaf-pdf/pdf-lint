@@ -46,7 +46,9 @@ mod tests {
     use tracing::span::{Attributes, Id, Record};
     use tracing::{Event, Level, Metadata, Subscriber};
 
-    use crate::{Encoding, Font, Fonts, Limits, Std14, glyph_text, name_code_point, shown};
+    use pdf_objects::limits::{Bounds, Budget};
+
+    use crate::{Encoding, Font, Fonts, Std14, glyph_text, name_code_point, shown};
 
     /// A span as it was made: its name, its level, and each field's name and its
     /// value, where that was a number.
@@ -175,11 +177,10 @@ mod tests {
             data.map(<[u8]>::to_vec)
                 .ok_or_else(|| Unreadable::new(id, Why::Damaged, "no such stream"))
         });
-        let mut budget = 1 << 20;
-        let limits = Limits::DEFAULT;
+        let mut budget = Bounds::DEFAULT.with_memory(1 << 20).budget();
         let read = match programs {
-            true => Font::read(objects, font, &limits, &mut budget, &mut ()),
-            false => Font::read_for_text(objects, font, &limits, &mut budget, &mut ()),
+            true => Font::read(objects, font, &mut budget, &mut ()),
+            false => Font::read_for_text(objects, font, &mut budget, &mut ()),
         };
         read.unwrap()
     }
@@ -207,13 +208,25 @@ mod tests {
         });
         let fonts = Fonts::for_text();
         let one = Object::reference(1);
-        let get = |budget: &mut usize| fonts.get(objects, &one, &Limits::DEFAULT, budget);
-        let made = spans(|| assert!(get(&mut 0).unwrap().is_some()));
+        let get = |budget: &mut Budget| fonts.get(objects, &one, budget);
+        let made = spans(|| {
+            assert!(
+                get(&mut Bounds::DEFAULT.with_memory(0).budget())
+                    .unwrap()
+                    .is_some()
+            )
+        });
         assert_eq!(
             named(&made),
             [("read", Level::DEBUG, vec![("programs", 0)])]
         );
-        let made = spans(|| assert!(get(&mut 0).unwrap().is_some()));
+        let made = spans(|| {
+            assert!(
+                get(&mut Bounds::DEFAULT.with_memory(0).budget())
+                    .unwrap()
+                    .is_some()
+            )
+        });
         assert_eq!(named(&made), []);
     }
 
@@ -357,14 +370,13 @@ mod tests {
         let content = Concat::new(&[b"/F1 9 Tf (A) Tj /X Do"]);
         let fonts = Fonts::for_text();
         let made = spans(|| {
-            let mut budget = 1 << 20;
+            let mut budget = Bounds::DEFAULT.with_memory(1 << 20).budget();
             let read = shown(
                 objects,
                 &fonts,
                 Some(&resources),
                 &content,
                 &ResCx::none(),
-                &Limits::DEFAULT,
                 &mut budget,
             );
             assert_eq!(read.text(), "AB");
@@ -423,7 +435,7 @@ mod tests {
                 font.char_box(65),
             );
             let _ = (font.code_text(65), font.text(b"AB"), font.glyph_box(65));
-            let mut budget = 1 << 20;
+            let mut budget = Bounds::DEFAULT.with_memory(1 << 20).budget();
             assert!(font.charge_outlines(b"AB", |_| true, &mut budget).is_ok());
             assert_eq!(glyph_text("f_i", false).as_deref(), Some("fi"));
             assert_eq!(name_code_point(b"uni0041"), Some((0x41, false)));

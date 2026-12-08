@@ -286,9 +286,11 @@ mod doc_tests {
             ))
         });
         let font = pdf_fonts::Fonts::for_rendering()
-            .get(prov, &font_dict, &pdf_fonts::Limits::DEFAULT, &mut {
-                usize::MAX
-            })
+            .get(
+                prov,
+                &font_dict,
+                &mut pdf_objects::limits::Budget::default(),
+            )
             .unwrap()
             .unwrap();
         let query = FontQuery::from_font(&font).with_sample_char(Some('祕'));

@@ -1630,9 +1630,9 @@ mod buttons_here {
             objects,
             &Concat::new(&[&made.content]),
             Some(&resources),
-            &pdf_gfx::Limits::DEFAULT,
             &Fonts::default(),
             Opts::default(),
+            &mut pdf_objects::limits::Budget::default(),
             |event| {
                 match event.kind {
                     Kind::Op if event.at.name() == b"q" => saved.push(clips),
@@ -2996,9 +2996,9 @@ mod made_here {
             objects,
             &content,
             Some(&resources),
-            &pdf_gfx::Limits::DEFAULT,
             &Fonts::default(),
             Opts::default(),
+            &mut pdf_objects::limits::Budget::default(),
             |event| {
                 match event.kind {
                     Kind::Op if event.at.name() == b"Tf" => {
@@ -3460,7 +3460,7 @@ mod written {
     use pdf_forms::pdf_content_streams::{Concat, Res, ResBody};
     use pdf_forms::pdf_fonts::embed::{self, Glyphs, Program};
     use pdf_forms::pdf_fonts::{Fonts, Std14};
-    use pdf_forms::pdf_gfx::{self, DefaultAppearance, TextPage, TextPageOpts};
+    use pdf_forms::pdf_gfx::{DefaultAppearance, TextPage, TextPageOpts};
     use pdf_forms::pdf_objects::{Dict, Object, ObjectId, Resolve, Streams, dict};
     use pdf_forms::{FieldFlags, Limits};
     use pdf_structure::{Reading, read};
@@ -3891,9 +3891,9 @@ mod written {
                 &reading,
                 &Concat::new(&[&content]),
                 Some(resources),
-                &pdf_gfx::Limits::DEFAULT,
                 &Fonts::default(),
                 TextPageOpts::default(),
+                &mut pdf_objects::limits::Budget::default(),
             )
             .unwrap();
             let ours: Vec<(char, [f32; 2])> = (text.chars().iter())

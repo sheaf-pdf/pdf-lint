@@ -28,7 +28,7 @@ use pdf_forms::pdf_annots::{
 };
 use pdf_forms::pdf_content_streams::{Concat, ResBody, ResId};
 use pdf_forms::pdf_fonts::{Fonts, Std14};
-use pdf_forms::pdf_gfx::{self, Rect, TextPage, TextPageOpts};
+use pdf_forms::pdf_gfx::{Rect, TextPage, TextPageOpts};
 use pdf_forms::pdf_objects::pdf_tokenizer::Rules;
 use pdf_forms::pdf_objects::{Dict, Object, ObjectId, Resolve, Stream, Version, dict};
 use pdf_forms::{FieldFlags, FieldKind, Form, Limits};
@@ -316,9 +316,9 @@ fn made_appearances_read_back_as_their_text_on_their_widgets() {
             &reading,
             &Concat::new(&[content.as_bytes()]),
             Some(&resources),
-            &pdf_gfx::Limits::DEFAULT,
             &Fonts::default(),
             TextPageOpts::default(),
+            &mut pdf_objects::limits::Budget::default(),
         )
         .unwrap();
 
@@ -943,9 +943,9 @@ fn made_choices_read_back_as_their_text_on_their_widgets() {
             &reading,
             &Concat::new(&[content.as_bytes()]),
             Some(&resources),
-            &pdf_gfx::Limits::DEFAULT,
             &Fonts::default(),
             TextPageOpts::default(),
+            &mut pdf_objects::limits::Budget::default(),
         )
         .unwrap();
         let drawn: Vec<_> = page.chars().iter().filter(|c| !c.generated).collect();
@@ -1214,9 +1214,9 @@ fn fallback_appearances_read_back_as_their_values() {
             &reading,
             &Concat::new(&[content.as_bytes()]),
             Some(&resources),
-            &pdf_gfx::Limits::DEFAULT,
             &Fonts::default(),
             TextPageOpts::default(),
+            &mut pdf_objects::limits::Budget::default(),
         )
         .unwrap();
         let drawn: Vec<_> = page.chars().iter().filter(|c| !c.generated).collect();

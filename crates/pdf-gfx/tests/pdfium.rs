@@ -19,13 +19,14 @@ use std::path::{Path, PathBuf};
 
 use pdf_gfx::pdf_content_streams::{Concat, FillRule, Join, LineCap, LineJoin, Paint, TextMode};
 use pdf_gfx::pdf_fonts::Fonts;
+use pdf_gfx::pdf_objects::limits::{Bounds, Budget};
 use pdf_gfx::pdf_objects::pdf_tokenizer::Rules;
 use pdf_gfx::pdf_objects::{ObjectId, Resolve, Streams, WithStreams};
 use pdf_gfx::pdf_semantics::catalog;
 use pdf_gfx::pdf_semantics::pages::{Inheritable, pages};
 use pdf_gfx::{
-    Clip, ClipPart, Error, Kind, Limits, Marks, Opts, PageGeom, Point, Rect, Seg, Unwritable,
-    encode, interpret,
+    Clip, ClipPart, Error, Kind, Marks, Opts, PageGeom, Point, Rect, Seg, Unwritable, encode,
+    interpret,
 };
 use pdf_structure::read::{Options, Reading};
 
@@ -272,9 +273,9 @@ where
         objects,
         content,
         resources,
-        &Limits::DEFAULT,
         fonts,
         Opts::default(),
+        &mut Budget::default(),
         |ev| {
             let top = ev.at.stream.is_none();
             match ev.kind {
@@ -418,7 +419,7 @@ fn gfx_answer_and_reencoded(bytes: &[u8]) -> (String, Result<String, Error>) {
         return ("no-page".to_string(), Ok("no-page".to_string()));
     };
     let resources = page.attribute(Inheritable::Resources).map(|r| r.written);
-    let mut join = Join::new(&Limits::DEFAULT.bounds);
+    let mut join = Join::new(&Bounds::DEFAULT);
     if let Some(contents) = page_dict.get(b"Contents") {
         join.push_contents(objects, contents)
             .expect("page contents decode");
@@ -427,18 +428,19 @@ fn gfx_answer_and_reencoded(bytes: &[u8]) -> (String, Result<String, Error>) {
     let fonts = Fonts::default();
     let direct = render_gfx(objects, &content, resources, &fonts);
 
-    let reencoded = encode(objects, &content, resources, &Limits::DEFAULT, &fonts).map(|encoded| {
-        let form_overrides: HashMap<ObjectId, Vec<u8>> = encoded.forms.into_iter().collect();
-        let patched = WithStreams::new(objects, |id, limit| {
-            if let Some(overridden) = form_overrides.get(&id) {
-                Ok(overridden.clone())
-            } else {
-                objects.decoded(id, limit).map(|b| b.into_owned())
-            }
+    let reencoded =
+        encode(objects, &content, resources, &fonts, &mut Budget::default()).map(|encoded| {
+            let form_overrides: HashMap<ObjectId, Vec<u8>> = encoded.forms.into_iter().collect();
+            let patched = WithStreams::new(objects, |id, limit| {
+                if let Some(overridden) = form_overrides.get(&id) {
+                    Ok(overridden.clone())
+                } else {
+                    objects.decoded(id, limit).map(|b| b.into_owned())
+                }
+            });
+            let enc_content = Concat::new(&[encoded.content.as_slice()]);
+            render_gfx(patched, &enc_content, resources, &fonts)
         });
-        let enc_content = Concat::new(&[encoded.content.as_slice()]);
-        render_gfx(patched, &enc_content, resources, &fonts)
-    });
 
     (direct, reencoded)
 }
@@ -464,7 +466,7 @@ fn text_layout_answer(bytes: &[u8], queries: Option<&str>) -> String {
         return "no-page".to_string();
     };
     let resources = page.attribute(Inheritable::Resources).map(|r| r.written);
-    let mut join = Join::new(&Limits::DEFAULT.bounds);
+    let mut join = Join::new(&Bounds::DEFAULT);
     if let Some(contents) = page_dict.get(b"Contents") {
         join.push_contents(objects, contents)
             .expect("page contents decode");
@@ -475,14 +477,14 @@ fn text_layout_answer(bytes: &[u8], queries: Option<&str>) -> String {
         objects,
         &content,
         resources,
-        &Limits::DEFAULT,
         &fonts,
         TextPageOpts::default(),
+        &mut Budget::default(),
     )
     .expect("text page extracts");
 
     // Also verify re-encoding preserves TextPage text and line structure.
-    let encoded = encode(objects, &content, resources, &Limits::DEFAULT, &fonts)
+    let encoded = encode(objects, &content, resources, &fonts, &mut Budget::default())
         .expect("gfx-text case encodes");
     let form_overrides: HashMap<ObjectId, Vec<u8>> = encoded.forms.into_iter().collect();
     let patched = WithStreams::new(objects, |id, limit| {
@@ -497,9 +499,9 @@ fn text_layout_answer(bytes: &[u8], queries: Option<&str>) -> String {
         patched,
         &enc_content,
         resources,
-        &Limits::DEFAULT,
         &fonts,
         TextPageOpts::default(),
+        &mut Budget::default(),
     )
     .expect("reencoded text page extracts");
     assert_eq!(

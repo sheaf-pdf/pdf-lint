@@ -67,7 +67,8 @@ use std::ops::RangeInclusive;
 use std::ptr;
 
 use pdf_arlington::Latin;
-use pdf_fonts::{Error, Fault, Font, Limits};
+use pdf_fonts::{Error, Fault, Font};
+use pdf_objects::limits::Budget;
 use pdf_objects::{Resolve, Streams, Unreadable, Why, WithStreams};
 use unicode_script::{Script, UnicodeScript};
 
@@ -116,10 +117,6 @@ pub(super) const PARTS: [&str; 15] = [
 /// 9.5).
 const KINDS: [&[u8]; 5] = [b"Type1", b"MMType1", b"TrueType", b"Type3", b"Type0"];
 
-/// What fonts are read under: pdf-fonts' caps, which ISO 32000-2 doesn't
-/// set.
-const LIMITS: Limits = Limits::DEFAULT;
-
 /// Why a font isn't read whole, other than for the file's faults: an object
 /// of it takes a password the reader wasn't given.
 const LOCKED: &str = "a font with an object that takes a password";
@@ -136,13 +133,15 @@ const UNGIVEN: &str = "a font with an object whose bytes the source didn't give"
 const UNREAD: &str = "a font with an object that doesn't read";
 
 /// Why a font isn't read whole: its streams decode past what's left of the
-/// file's budget for fonts' streams ([`FONT_BUDGET`]).
+/// file's budget for fonts ([`FONT_BUDGET`]), or reading them runs out of its
+/// work.
 ///
 /// [`FONT_BUDGET`]: super::FONT_BUDGET
 const BUDGET: &str = "a font whose streams decode past the file's budget for fonts' streams";
 
 /// Why a font isn't read whole: a CMap's `/UseCMap` chain is longer than
-/// pdf-fonts reads ([`Limits::cmaps`]).
+/// pdf-fonts reads ([`CMAPS`](pdf_fonts::CMAPS)), which ISO 32000-2 doesn't
+/// set.
 const CMAPS: &str = "a font with a CMap chain longer than is read";
 
 /// Why a font isn't read whole: a stream of it, a `/ToUnicode`, a CMap or a
@@ -152,7 +151,7 @@ const UNFILTERED: &str = "a font with a stream through filters the reader doesn'
 /// Why a font isn't read whole, given what stopped its read.
 fn unread(error: &Error) -> &'static str {
     match error {
-        Error::TooLarge => BUDGET,
+        Error::Budget(_) => BUDGET,
         Error::Unreadable(unreadable) => match unreadable.why {
             Why::Locked => LOCKED,
             Why::Limit | Why::Capped => CAPPED,
@@ -270,11 +269,11 @@ pub(super) struct Taken {
 /// pdf-fonts tells nothing ([`Font::read`]'s errors); none where it asked a
 /// stream's data of a source that gives none ([`decoded`]), as what it read
 /// then isn't the file's font.
-fn read<'a>(source: &'a dyn Source, font: &'a Dict, budget: &mut usize) -> Option<Taken> {
+fn read<'a>(source: &'a dyn Source, font: &'a Dict, budget: &mut Budget) -> Option<Taken> {
     let asked = Asked::default();
     let streams = WithStreams::new(source, |id, limit| decoded(source, id, limit, &asked));
     let mut kept = Kept::default();
-    let read = Font::read_for_text(streams, font, &LIMITS, budget, &mut kept);
+    let read = Font::read_for_text(streams, font, budget, &mut kept);
     (!asked.ungiven.get()).then(|| Taken {
         font: read,
         kept,
@@ -313,7 +312,7 @@ pub(super) type Read = HashMap<Key, Option<Taken>>;
 /// read fails, or a stream it asked for is through filters the reader
 /// doesn't take, so the function can't be told. A descriptor two fonts
 /// name has them where either has.
-pub(super) fn latin(source: &dyn Source, budget: &mut usize) -> (Latin, Read) {
+pub(super) fn latin(source: &dyn Source, budget: &mut Budget) -> (Latin, Read) {
     let (mut latin, mut read) = (Latin::default(), Read::new());
     for id in source.ids() {
         let Ok(object) = source.get(id) else {
@@ -484,11 +483,11 @@ fn refers(value: &Object, unread: impl Fn(ObjectId) -> bool) -> bool {
 }
 
 impl<'a> Walk<'a> {
-    /// Reads each font the walk reached, in the order it reached them, its
-    /// streams within `budget` bytes decoded in all, but those [`latin`]
-    /// read already, which are as it read them, and finds what each read
-    /// tells that the walk can't say: see the module's documentation.
-    pub(super) fn fonts(&mut self, budget: usize) {
+    /// Reads each font the walk reached, in the order it reached them, within
+    /// what's left of `budget`, but those [`latin`] read already, which are
+    /// as it read them, and finds what each read tells that the walk can't
+    /// say: see the module's documentation.
+    pub(super) fn fonts(&mut self, budget: Budget) {
         let fonts = mem::take(&mut self.fonts);
         let mut read = mem::take(&mut self.fonts_read);
         let mut left = budget;
@@ -678,6 +677,7 @@ mod tests {
 
     use pdf_fixtures::fixture::{self, Body, Xref};
     use pdf_objects::dict;
+    use pdf_objects::limits::{Bounds, BudgetExhausted};
     use pdf_structure::pdf_crypt::writer::{Kind, Settings};
 
     use super::*;
@@ -767,16 +767,21 @@ mod tests {
         }
 
         let font = read.get(ObjectId::new(1, 0)).unwrap().as_dict().unwrap();
-        let mut budget = PLAIN.len();
+        let within = |memory| Bounds::DEFAULT.with_memory(memory).budget();
+        let mut budget = within(PLAIN.len());
         let taken = super::read(&read, font, &mut budget).unwrap();
         assert_eq!(taken.font.unwrap().code_text(0x41).as_deref(), Some("A"));
         assert!(taken.kept.told().is_empty());
         assert!(taken.unfiltered.is_empty());
-        assert_eq!(budget, 0);
-        let mut budget = PLAIN.len() - 1;
+        assert_eq!(budget.bytes_remaining(), 0);
+        let mut budget = within(PLAIN.len() - 1);
         let too_large = super::read(&read, font, &mut budget).unwrap();
-        assert_eq!(too_large.font.err(), Some(Error::TooLarge));
-        let mut budget = PLAIN.len();
+        assert!(matches!(
+            too_large.font.err(),
+            Some(Error::Budget(BudgetExhausted::Bytes { used: 0, limit, .. }))
+                if limit == PLAIN.len() - 1
+        ));
+        let mut budget = within(PLAIN.len());
         assert!(super::read(read.document(), font, &mut budget).is_none());
         let plain = dict! {
             "Subtype" => Object::name("Type1"),
@@ -861,7 +866,7 @@ mod tests {
         let given = asked(&locked, ObjectId::new(2, 0), 100);
         assert_eq!(given, (Err(Why::Locked), false));
         let font = locked.get(ObjectId::new(1, 0)).unwrap().as_dict().unwrap();
-        let mut budget = 100;
+        let mut budget = Bounds::DEFAULT.with_memory(100).budget();
         let font_read = super::read(&locked, font, &mut budget).unwrap().font;
         let Err(Error::Unreadable(unreadable)) = font_read else {
             panic!("{font_read:?}");
@@ -870,7 +875,7 @@ mod tests {
             (unreadable.id, unreadable.why),
             (ObjectId::new(2, 0), Why::Locked)
         );
-        assert_eq!(budget, 100);
+        assert_eq!(budget.bytes_used(), 0);
     }
 
     /// A file read by position, whose source fails once it's told to.
@@ -914,11 +919,12 @@ mod tests {
         ));
         let given = asked(&read, ObjectId::new(2, 0), 100);
         assert_eq!(given, (Err(Why::Source), true));
-        assert!(super::read(&read, font, &mut 100).is_none());
+        assert!(super::read(&read, font, &mut Bounds::DEFAULT.with_memory(100).budget()).is_none());
         source.failing.store(false, Ordering::Relaxed);
         let given = asked(&read, ObjectId::new(2, 0), 100);
         assert_eq!(given, (Ok(PLAIN.to_vec()), false));
-        let taken = super::read(&read, font, &mut 100).unwrap();
+        let taken =
+            super::read(&read, font, &mut Bounds::DEFAULT.with_memory(100).budget()).unwrap();
         assert_eq!(taken.font.unwrap().code_text(0x41).as_deref(), Some("A"));
     }
 

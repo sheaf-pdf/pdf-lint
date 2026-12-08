@@ -5,7 +5,8 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use pdf_fonts::{FallbackProgram, Font, FontStyle, Fonts, Limits as FontLimits, Std14};
+use pdf_fonts::{FallbackProgram, Font, FontStyle, Fonts, Std14};
+use pdf_objects::limits::Bounds;
 
 const MAX_CACHED_QUERIES: usize = 1_024;
 const MAX_CACHED_PROGRAMS: usize = 64;
@@ -185,7 +186,7 @@ impl RenderCache {
         &self,
         provider: &dyn FontFallback,
         query: FontQuery,
-        limits: &FontLimits,
+        bounds: &Bounds,
     ) -> Option<Arc<FallbackProgram>> {
         let prov_ptr = (provider as *const dyn FontFallback).cast::<()>() as usize;
         let key = (prov_ptr, query);
@@ -225,7 +226,8 @@ impl RenderCache {
                         return p;
                     }
                 }
-                let parsed = FallbackProgram::from_slice(&bytes, limits).map(Arc::new);
+                let parsed =
+                    FallbackProgram::from_slice(&bytes, &mut bounds.budget()).map(Arc::new);
                 let mut guard = self
                     .fallbacks
                     .lock()

@@ -307,25 +307,9 @@ fn answers<S: ByteSource>(pdf: &Pdf<S>, reached: &mut Reached) -> Answers {
 /// Caps small enough that an input of a few hundred bytes meets them.
 fn small() -> Limits {
     let mut limits = Limits::DEFAULT;
+    // A page's interpretation, its fonts, its text and its images spend a
+    // budget of the file's bounds, which the capped read sets small.
     limits.linearize.pages = 4;
-    limits.fonts.forms = 2;
-    limits.fonts.form_uses = 8;
-    limits.gfx.form_depth = 2;
-    limits.gfx.states = 4;
-    limits.gfx.operators = 32;
-    limits.gfx.glyphs = 32;
-    limits.gfx.segments = 64;
-    limits.gfx.marked = 4;
-    limits.gfx.interpreted = 256;
-    limits.gfx.decompressed = 1 << 12;
-    #[cfg(feature = "images")]
-    {
-        limits.images.max_width = 64;
-        limits.images.max_height = 64;
-        limits.images.max_pixels = 2048;
-        limits.images.max_sample_bytes = 8192;
-        limits.images.max_encoded_bytes = 8192;
-    }
     #[cfg(feature = "raster")]
     {
         limits.raster.max_width = 64;
@@ -402,7 +386,11 @@ pub fn read(data: &[u8]) -> Reached {
         use pdf_structure::read::Segments;
 
         use crate::RenderBackend;
-        let backend = crate::RustBackend::new().with_options(capped);
+        // Drawn within work for a few dozen operators, glyphs and segments, as
+        // the caps gave a page's drawing, where the walks above keep their four.
+        let mut drawing = capped;
+        drawing.bounds = capped.bounds.with_work(64);
+        let backend = crate::RustBackend::new().with_options(drawing);
         let opts = RenderOpts::page_width(16);
         let whole = backend.open(Arc::new(data.to_vec()), &[]);
         let drawn = match &whole {

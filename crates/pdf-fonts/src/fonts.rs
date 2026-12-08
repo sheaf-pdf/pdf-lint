@@ -4,26 +4,32 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
+use pdf_objects::limits::{Bounds, Budget};
 use pdf_objects::object::Value;
 use pdf_objects::{Dict, Object, ObjectId, Resolve, Streams, Unreadable, Why};
 
 use crate::font::Font;
+use crate::limits::Caps;
 use crate::reader::{Reader, dict_of};
-use crate::{Error, Limits, Std14};
+use crate::{Error, Std14};
 
 /// A source's fonts, each read once: those that are objects by number, kept for
 /// every page that draws in them. Nothing is told to a
 /// [`Sink`](pdf_objects::fault::Sink) here: a font kept would be told to no one
 /// twice, so who wants faults calls [`Font::read`]. A font that doesn't read isn't
-/// kept: asked again, it's read again, and a source that reads it then gives it. A
-/// [`FontScope`] keeps it for its picks.
+/// kept: asked again, it's read again, and a source that reads it then gives it. Nor
+/// is one the budget it was read within ran out on before it was read whole, a Type 1
+/// program refused past its work, or a CMap or a CharProc lexed no further: it's
+/// what that budget allowed, so it's given to the call that read it, and read again
+/// for the next. A [`FontScope`] keeps it for its picks.
 ///
 /// [`Fonts::default`] reads each font's program with it, for its glyphs' boxes, its
 /// heights and what its encoding leaves to it of its text, charged to the budget it's
 /// read within. Fonts made for text ([`Fonts::for_text`]) read none.
 ///
-/// It's meant to be used under one [`Limits`]: a font it holds is given as it was first
-/// read, whatever limits are asked for later, and its CID glyphs are drawn under those.
+/// What a font it holds is, and its CID glyphs' boxes, are the font's own, whatever
+/// budget asks for it: its glyphs are drawn within the crate's constants
+/// ([`FONT_FUEL`](crate::FONT_FUEL)), and a font cut by its budget isn't held.
 #[derive(Debug, Default)]
 pub struct Fonts {
     read: Mutex<HashMap<ObjectId, Arc<Font>>>,
@@ -83,21 +89,35 @@ impl Fonts {
 
     /// The font `font`, a font resource as written, is: read once where it's an
     /// object, kept; read anew where it's a dictionary. None for anything else. What
-    /// its streams decompress to is charged to `budget` whether it's read now or was
-    /// before ([`Font::cost`]), so what it costs is the same whichever page read it
-    /// first.
+    /// reading it spends ([`Font::read`]) is charged to `budget` whether it's read now
+    /// or was before ([`Font::cost`], and its work), so what it costs is the same
+    /// whichever page read it first; and one `budget` ran out on before it was read
+    /// whole isn't kept, so what it is doesn't rest on what an earlier page spent.
     ///
     /// # Errors
     ///
-    /// [`Error::TooLarge`] where what it costs is past what's left of `budget`, and
+    /// [`Error::Budget`] where what it costs is past what's left of `budget`, and
     /// [`Error::Unreadable`] where `font`'s object, or what it reads, doesn't read for a
     /// reason that's the caller's, as [`Font::read`] says. `budget` is then as it was.
     pub fn get<'o, O>(
         &self,
         objects: O,
         font: &'o Object,
-        limits: &Limits,
-        budget: &mut usize,
+        budget: &mut Budget,
+    ) -> Result<Option<Arc<Font>>, Error>
+    where
+        O: Resolve<'o> + Streams + Copy,
+    {
+        self.get_under(objects, font, &Caps::DEFAULT, budget)
+    }
+
+    /// [`Fonts::get`] under `caps`.
+    pub(crate) fn get_under<'o, O>(
+        &self,
+        objects: O,
+        font: &'o Object,
+        caps: &Caps,
+        budget: &mut Budget,
     ) -> Result<Option<Arc<Font>>, Error>
     where
         O: Resolve<'o> + Streams + Copy,
@@ -106,14 +126,18 @@ impl Fonts {
             let Some(dict) = dict_of(font) else {
                 return Ok(None);
             };
-            return Ok(Some(Arc::new(self.read(objects, dict, limits, budget)?)));
+            return Ok(Some(Arc::new(self.read(objects, dict, caps, budget)?)));
         };
-        if let Some(known) = self.lock().get(&id) {
-            *budget = budget.checked_sub(known.cost()).ok_or(Error::TooLarge)?;
-            return Ok(Some(known.clone()));
+        let known = self.lock().get(&id).cloned();
+        if let Some(known) = known {
+            let mut left = budget.clone();
+            left.charge_bytes(known.cost())?;
+            left.charge_work(known.work())?;
+            *budget = left;
+            return Ok(Some(known));
         }
         let mut none = ();
-        let reader = Reader::new(objects, limits, &mut none);
+        let reader = Reader::new(objects, caps, &mut none);
         let dict = reader.hop(font).and_then(dict_of);
         if let Some(unreadable) = reader.failure() {
             return Err(unreadable.into());
@@ -121,7 +145,10 @@ impl Fonts {
         let Some(dict) = dict else {
             return Ok(None);
         };
-        let read = self.read_with_id(objects, dict, Some(id), limits, budget)?;
+        let read = self.read_with_id(objects, dict, Some(id), caps, budget)?;
+        if read.cut() {
+            return Ok(Some(Arc::new(read)));
+        }
         Ok(Some(
             self.lock().entry(id).or_insert(Arc::new(read)).clone(),
         ))
@@ -134,7 +161,8 @@ impl Fonts {
     pub fn stock(&self) -> Arc<Font> {
         let read = || {
             let helvetica = Std14::Helvetica.dict();
-            let read = Font::read(NoObjects, &helvetica, &Limits::DEFAULT, &mut 0, &mut ());
+            let mut nothing = Bounds::DEFAULT.with_memory(0).with_work(0).budget();
+            let read = Font::read(NoObjects, &helvetica, &mut nothing, &mut ());
             Arc::new(read.expect("a font by name alone has no stream to decompress"))
         };
         self.stock.get_or_init(read).clone()
@@ -145,13 +173,13 @@ impl Fonts {
         &self,
         objects: O,
         font: &'o Dict,
-        limits: &Limits,
-        budget: &mut usize,
+        caps: &Caps,
+        budget: &mut Budget,
     ) -> Result<Font, Error>
     where
         O: Resolve<'o> + Streams + Copy,
     {
-        self.read_with_id(objects, font, None, limits, budget)
+        self.read_with_id(objects, font, None, caps, budget)
     }
 
     fn read_with_id<'o, O>(
@@ -159,8 +187,8 @@ impl Fonts {
         objects: O,
         font: &'o Dict,
         id: Option<ObjectId>,
-        limits: &Limits,
-        budget: &mut usize,
+        caps: &Caps,
+        budget: &mut Budget,
     ) -> Result<Font, Error>
     where
         O: Resolve<'o> + Streams + Copy,
@@ -169,7 +197,7 @@ impl Fonts {
             objects,
             font,
             id,
-            limits,
+            caps,
             budget,
             &mut (),
             !self.for_text,
@@ -237,15 +265,30 @@ impl FontScope<'_> {
     /// `/Font`, doesn't read for a reason that's the caller's. `budget` is then as it
     /// was. An [`Error::Unreadable`] is kept: a later pick by that name, or of that
     /// font by another name, gives it again without reading anything.
-    /// [`Error::TooLarge`] isn't, as within more of a budget the font may read.
+    /// [`Error::Budget`] isn't, as within more of a budget the font may read.
     pub fn font<'o, O>(
         &mut self,
         objects: O,
         owner: ObjectId,
         resources: Option<&'o Object>,
         name: &[u8],
-        limits: &Limits,
-        budget: &mut usize,
+        budget: &mut Budget,
+    ) -> Result<Option<FontId>, Error>
+    where
+        O: Resolve<'o> + Streams + Copy,
+    {
+        self.font_under(objects, owner, resources, name, &Caps::DEFAULT, budget)
+    }
+
+    /// [`FontScope::font`] under `caps`.
+    pub(crate) fn font_under<'o, O>(
+        &mut self,
+        objects: O,
+        owner: ObjectId,
+        resources: Option<&'o Object>,
+        name: &[u8],
+        caps: &Caps,
+        budget: &mut Budget,
     ) -> Result<Option<FontId>, Error>
     where
         O: Resolve<'o> + Streams + Copy,
@@ -253,7 +296,7 @@ impl FontScope<'_> {
         if let Some(picked) = self.by_name.get(&owner).and_then(|n| n.get(name)) {
             return picked.clone().map_err(Error::Unreadable);
         }
-        let picked = self.pick(objects, resources, name, limits, budget);
+        let picked = self.pick(objects, resources, name, caps, budget);
         let kept = match &picked {
             Ok(font) => Ok(*font),
             Err(Error::Unreadable(unreadable)) => Err(unreadable.clone()),
@@ -270,14 +313,14 @@ impl FontScope<'_> {
         objects: O,
         resources: Option<&'o Object>,
         name: &[u8],
-        limits: &Limits,
-        budget: &mut usize,
+        caps: &Caps,
+        budget: &mut Budget,
     ) -> Result<Option<FontId>, Error>
     where
         O: Resolve<'o> + Streams + Copy,
     {
         let mut none = ();
-        let reader = Reader::new(objects, limits, &mut none);
+        let reader = Reader::new(objects, caps, &mut none);
         let written = resources
             .and_then(|r| reader.dict_of_value(r))
             .and_then(|r| reader.dict(r, b"Font"))
@@ -297,7 +340,7 @@ impl FontScope<'_> {
                 return Err(Error::Unreadable(unreadable.clone()));
             }
         }
-        let read = match self.fonts.get(objects, written, limits, budget) {
+        let read = match self.fonts.get_under(objects, written, caps, budget) {
             Err(Error::Unreadable(unreadable)) => {
                 if let Some(id) = object {
                     self.unread.insert(id, unreadable.clone());

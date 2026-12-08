@@ -158,7 +158,7 @@ where
     if !clips {
         let n = show.glyphs().count();
         if n > state.glyphs_left {
-            return Err(Error::Gfx(pdf_gfx::Error::Limit(pdf_gfx::Cap::Glyphs)));
+            return Err(state.glyphs_out(n));
         }
         state.glyphs_left -= n;
         return Ok(());
@@ -175,7 +175,7 @@ where
 
     for glyph in show.glyphs() {
         if state.glyphs_left == 0 {
-            return Err(Error::Gfx(pdf_gfx::Error::Limit(pdf_gfx::Cap::Glyphs)));
+            return Err(state.glyphs_out(1));
         }
         state.glyphs_left -= 1;
         if state.glyphs_left & 63 == 0 {
@@ -249,9 +249,9 @@ where
             let target_w = font.width(code);
             let used_external = if let (Some(fb), Some(ch)) = (ctx.fallback, decoded_char) {
                 let query = FontQuery::from_font(font).with_sample_char(Some(ch));
-                if let Some(prog) =
-                    ctx.cache
-                        .fallback_program(fb, query, &ctx.opts.limits.gfx.fonts)
+                if let Some(prog) = ctx
+                    .cache
+                    .fallback_program(fb, query, &ctx.opts.limits.bounds)
                 {
                     if let Some(fb_adv) = prog.outline_char(ch, hint_ppem, verbs) {
                         if target_w > 10.0 && fb_adv > 10.0 {
@@ -325,7 +325,7 @@ where
     if !fills && !strokes && !clips {
         let n = show.glyphs().count();
         if n > state.glyphs_left {
-            return Err(Error::Gfx(pdf_gfx::Error::Limit(pdf_gfx::Cap::Glyphs)));
+            return Err(state.glyphs_out(n));
         }
         state.glyphs_left -= n;
         return Ok(());
@@ -367,7 +367,7 @@ where
 
     for glyph in show.glyphs() {
         if state.glyphs_left == 0 {
-            return Err(Error::Gfx(pdf_gfx::Error::Limit(pdf_gfx::Cap::Glyphs)));
+            return Err(state.glyphs_out(1));
         }
         state.glyphs_left -= 1;
         if state.glyphs_left & 63 == 0 {
@@ -543,7 +543,7 @@ where
     for glyph in show.glyphs() {
         check_cancelled(ctx.opts)?;
         if state.glyphs_left == 0 {
-            return Err(Error::Gfx(pdf_gfx::Error::Limit(pdf_gfx::Cap::Glyphs)));
+            return Err(state.glyphs_out(1));
         }
         state.glyphs_left -= 1;
         let Some(t3) = font.type3_glyph(glyph.code) else {
@@ -565,9 +565,7 @@ where
                     arc
                 }
                 Err(e) if e.why == Why::Limit => {
-                    return Err(Error::Gfx(pdf_gfx::Error::Limit(
-                        pdf_gfx::Cap::Decompressed,
-                    )));
+                    return Err(state.decompressed_out());
                 }
                 Err(e) if matches!(e.why, Why::Damaged | Why::Filter) => {
                     sink.fault(Place::new(Some(t3.stream), None), Fault::SkippedStream);
@@ -702,7 +700,7 @@ where
                     *id,
                     active_res,
                     &dec_opts,
-                    &opts.limits.images,
+                    &mut opts.limits.bounds.budget(),
                     &mut img_sink,
                 ) {
                     Ok(im) => {
@@ -741,7 +739,7 @@ where
                 event.at.content(),
                 active_res,
                 &dec_opts,
-                &opts.limits.images,
+                &mut opts.limits.bounds.budget(),
                 &mut img_sink,
             ) {
                 Ok(im) => Arc::new(im),

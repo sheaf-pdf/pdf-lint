@@ -191,8 +191,6 @@ fn direct_text(reading: &Reading<&[u8]>) -> Vec<String> {
     let table = pages::pages(reading, catalog, Rules::Pdfium, &mut ()).unwrap();
     let fonts = Fonts::default();
     let bounds = Bounds::DEFAULT;
-    let mut fonts_limits = limits.fonts;
-    fonts_limits.bounds = bounds;
     (table.iter())
         .map(|page| {
             let mut join = Join::new(&bounds);
@@ -202,16 +200,9 @@ fn direct_text(reading: &Reading<&[u8]>) -> Vec<String> {
             let resources = page.attribute(Inheritable::Resources).map(|a| a.written);
             let res = ResCx::read(reading, resources, &mut bounds.budget()).unwrap();
             let content = join.finish();
-            let mut budget = limits.font_budget;
-            let shown = pdfs::pdf_fonts::shown(
-                reading,
-                &fonts,
-                resources,
-                &content,
-                &res,
-                &fonts_limits,
-                &mut budget,
-            );
+            let mut budget = bounds.with_memory(limits.font_budget).budget();
+            let shown =
+                pdfs::pdf_fonts::shown(reading, &fonts, resources, &content, &res, &mut budget);
             shown.text()
         })
         .collect()
