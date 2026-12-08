@@ -1154,32 +1154,32 @@ where
         #[cfg(feature = "icc")]
         if let Some(stream) = icc.stream {
             match decode_held(&self.objects, stream, icc.id, self.budget) {
-                Ok(bytes) => match {
+                Ok(bytes) => {
                     let opened = open_icc_transform(&bytes, n, self.budget.stream_bytes());
                     // The profile is let go once its transform is made.
                     self.budget.release_bytes(bytes.len());
-                    opened
-                } {
-                    Some((transform, is_lab)) => {
-                        let range_f32 =
-                            range64.iter().map(|&(a, b)| (a as f32, b as f32)).collect();
-                        return Ok(Some(PreparedSpace {
-                            family: Family::ICCBased,
-                            components: n,
-                            decode_ranges: Some(range64),
-                            kind: PreparedKind::Icc {
-                                n,
-                                is_lab_pcs_input: is_lab,
-                                only_iso: false,
-                                rules: self.options.rules,
-                                range: range_f32,
-                                transform,
-                                fallback: Box::new(fallback),
-                            },
-                        }));
+                    match opened {
+                        Some((transform, is_lab)) => {
+                            let range_f32 =
+                                range64.iter().map(|&(a, b)| (a as f32, b as f32)).collect();
+                            return Ok(Some(PreparedSpace {
+                                family: Family::ICCBased,
+                                components: n,
+                                decode_ranges: Some(range64),
+                                kind: PreparedKind::Icc {
+                                    n,
+                                    is_lab_pcs_input: is_lab,
+                                    only_iso: false,
+                                    rules: self.options.rules,
+                                    range: range_f32,
+                                    transform,
+                                    fallback: Box::new(fallback),
+                                },
+                            }));
+                        }
+                        None => self.say(icc.id, None, Fault::IccProfile),
                     }
-                    None => self.say(icc.id, None, Fault::IccProfile),
-                },
+                }
                 Err(StreamDecodeErr::Limit | StreamDecodeErr::Corrupt) => {
                     self.say(icc.id, None, Fault::IccProfile);
                 }
