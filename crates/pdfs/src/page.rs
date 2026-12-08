@@ -85,12 +85,15 @@ impl fmt::Debug for Content {
 /// `bounds`' `stream_bytes` as PDFium joins them (pdf-content-streams'
 /// [`Join::push_contents`]), and the color spaces its resources name, its
 /// own `/Resources` or what it inherits, sized within a fresh budget of
-/// `bounds` ([`ResCx::read`]). A place where the tree has no page, or a page with no
-/// `/Contents`, has none: no stream. A stream whose data doesn't decode for
-/// the file's own reason, damaged or through a filter the reader doesn't
-/// take, is joined as one of no data, its place kept, and said
-/// ([`Concat::undecoded`]), where PDFium reads its data as written: the one
-/// way this joins them otherwise than PDFium.
+/// `bounds` ([`ResCx::read`]). What it gives back is the caller's to hold:
+/// the joined bytes, at most `stream_bytes`, are charged to no budget of
+/// the caller's, the fresh one let go once they're joined. A place where
+/// the tree has no page, or a page with no `/Contents`, has none: no
+/// stream. A stream whose data doesn't decode for the file's own reason,
+/// damaged or through a filter the reader doesn't take, is joined as one of
+/// no data, its place kept, and said ([`Concat::undecoded`]), where PDFium
+/// reads its data as written: the one way this joins them otherwise than
+/// PDFium.
 ///
 /// Over any reader of a file's objects and streams' data, such as
 /// pdf-objects' `WithStreams` of a map and a function:
