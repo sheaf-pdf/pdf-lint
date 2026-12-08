@@ -10,14 +10,15 @@ use pdf_images::pdf_color::Family;
 use pdf_images::pdf_content_streams::{ResCx, operations};
 use pdf_images::pdf_filters::Level;
 use pdf_images::pdf_objects::fault::Place;
+use pdf_images::pdf_objects::limits::{Bounds, Budget, BudgetExhausted};
 use pdf_images::pdf_objects::{
     Dict, Object, ObjectId, Resolve, Stream, Unreadable, Why, WithStreams, dict,
 };
 use pdf_images::{
-    DecodeOptions, EncodeError, Error, Fault, ImageCodec, JpegColorSpace, LimitKind, Limits,
-    MaskSpec, SMaskInData, SampleData, ScrubError, decode_inline, decode_inline_raw, decode_stream,
-    decode_stream_raw, decode_stream_with, decode_xobject, encode_jpeg, encode_jpeg_bytes,
-    encode_raw_flate, encode_rgba_flate,
+    DecodeOptions, EncodeError, Error, Fault, ImageCodec, JpegColorSpace, MaskSpec, SMaskInData,
+    SampleData, ScrubError, decode_inline, decode_inline_raw, decode_stream, decode_stream_raw,
+    decode_stream_with, decode_xobject, encode_jpeg, encode_jpeg_bytes, encode_raw_flate,
+    encode_rgba_flate,
 };
 
 fn empty_provider(
@@ -345,12 +346,12 @@ fn raw_and_flate_bit_depths_1_2_4_8_16_and_scrubbing() {
         &s2,
         None,
         &DecodeOptions::PDFIUM,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
     )
     .unwrap();
     assert_eq!(raw2.bits_per_component(), 2);
     let rgba2 = raw2
-        .to_rgba8(provider, &DecodeOptions::PDFIUM, &Limits::DEFAULT)
+        .to_rgba8(provider, &DecodeOptions::PDFIUM, &mut Budget::default())
         .unwrap();
     assert_eq!(rgba2.pixel(0, 0), Some([0, 0, 0, 255]));
     assert_eq!(rgba2.pixel(1, 0), Some([85, 85, 85, 255]));
@@ -360,7 +361,7 @@ fn raw_and_flate_bit_depths_1_2_4_8_16_and_scrubbing() {
     // Scrub middle two pixels in 2-bit packed buffer to `0` (black) without touching pixel 3.
     raw2.fill_rect_raw(1, 0, 2, 1, &[0]).unwrap();
     let rgba2_scrubbed = raw2
-        .to_rgba8(provider, &DecodeOptions::PDFIUM, &Limits::DEFAULT)
+        .to_rgba8(provider, &DecodeOptions::PDFIUM, &mut Budget::default())
         .unwrap();
     assert_eq!(rgba2_scrubbed.pixel(1, 0), Some([0, 0, 0, 255]));
     assert_eq!(rgba2_scrubbed.pixel(2, 0), Some([0, 0, 0, 255]));
@@ -388,11 +389,11 @@ fn raw_and_flate_bit_depths_1_2_4_8_16_and_scrubbing() {
         &s4,
         None,
         &DecodeOptions::PDFIUM,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
     )
     .unwrap();
     let rgba4 = raw4
-        .to_rgba8(provider, &DecodeOptions::PDFIUM, &Limits::DEFAULT)
+        .to_rgba8(provider, &DecodeOptions::PDFIUM, &mut Budget::default())
         .unwrap();
     assert_eq!(rgba4.pixel(0, 0), Some([255, 0, 0, 255]));
     assert_eq!(rgba4.pixel(1, 0), Some([0, 255, 0, 255]));
@@ -406,7 +407,7 @@ fn raw_and_flate_bit_depths_1_2_4_8_16_and_scrubbing() {
         &enc4.stream,
         None,
         &DecodeOptions::PDFIUM,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
     )
     .unwrap();
     assert_eq!(rt4.pixel(0, 0), Some([255, 0, 0, 255]));
@@ -435,7 +436,7 @@ fn raw_and_flate_bit_depths_1_2_4_8_16_and_scrubbing() {
         &s16,
         None,
         &DecodeOptions::PDFIUM,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
     )
     .unwrap();
     assert!(matches!(raw16.samples(), SampleData::U16(_)));
@@ -445,10 +446,28 @@ fn raw_and_flate_bit_depths_1_2_4_8_16_and_scrubbing() {
         &enc16.stream,
         None,
         &DecodeOptions::PDFIUM,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
     )
     .unwrap();
     assert_eq!(raw16.samples(), raw16_rt.samples());
+}
+
+/// A JPEG is decoded as wide as its frame can say, 65,535 pixels (ITU-T
+/// T.81, B.2.2), past where the decoder stops by default.
+#[test]
+fn a_jpeg_as_wide_as_its_frame_can_say_is_decoded() {
+    let objects = BTreeMap::new();
+    let provider = empty_provider(&objects);
+    let wide = encode_jpeg(&[128; 65_535], 65_535, 1, JpegColorSpace::Gray, 90).unwrap();
+    let rgba = decode_stream(
+        provider,
+        &wide,
+        None,
+        &DecodeOptions::ISO,
+        &mut Budget::default(),
+    )
+    .unwrap();
+    assert_eq!((rgba.width(), rgba.height()), (65_535, 1));
 }
 
 #[test]
@@ -464,7 +483,7 @@ fn dct_gray_rgb_cmyk_color_transform_and_12bit_rejection() {
         &gray_stream,
         None,
         &DecodeOptions::PDFIUM,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
     )
     .unwrap();
     assert!((i16::from(gray_rgba.pixel(0, 0).unwrap()[0]) - 20).abs() <= 2);
@@ -495,7 +514,7 @@ fn dct_gray_rgb_cmyk_color_transform_and_12bit_rejection() {
         &cmyk_stream,
         None,
         &DecodeOptions::ISO,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
     )
     .unwrap();
     assert_eq!(cmyk_raw.codec(), ImageCodec::Dct);
@@ -509,10 +528,10 @@ fn dct_gray_rgb_cmyk_color_transform_and_12bit_rejection() {
 
     // Verify ISO vs PDFium CMYK evaluation differs cleanly on pure cyan `(1, 0, 0, 0)`.
     let iso_rgba = cmyk_raw
-        .to_rgba8(provider, &DecodeOptions::ISO, &Limits::DEFAULT)
+        .to_rgba8(provider, &DecodeOptions::ISO, &mut Budget::default())
         .unwrap();
     let pdfium_rgba = cmyk_raw
-        .to_rgba8(provider, &DecodeOptions::PDFIUM, &Limits::DEFAULT)
+        .to_rgba8(provider, &DecodeOptions::PDFIUM, &mut Budget::default())
         .unwrap();
     assert!(iso_rgba.pixel(0, 0).unwrap()[0] <= 2);
     assert!(iso_rgba.pixel(0, 0).unwrap()[1] >= 245);
@@ -540,7 +559,7 @@ fn dct_gray_rgb_cmyk_color_transform_and_12bit_rejection() {
         &s12,
         None,
         &DecodeOptions::PDFIUM,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
     )
     .unwrap_err();
     assert!(
@@ -573,7 +592,7 @@ fn ccitt_group4_black_is_1_and_truncated_row_recovery() {
         &fax_stream,
         None,
         &DecodeOptions::PDFIUM,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
     )
     .unwrap();
     assert!(matches!(
@@ -585,7 +604,7 @@ fn ccitt_group4_black_is_1_and_truncated_row_recovery() {
         }
     ));
     let rgba = raw
-        .to_rgba8(provider, &DecodeOptions::PDFIUM, &Limits::DEFAULT)
+        .to_rgba8(provider, &DecodeOptions::PDFIUM, &mut Budget::default())
         .unwrap();
     // Row 0: left black `[0, 0, 0, 255]`, right white `[255, 255, 255, 255]`
     assert_eq!(rgba.pixel(0, 0), Some([0, 0, 0, 255]));
@@ -616,7 +635,7 @@ fn ccitt_group4_black_is_1_and_truncated_row_recovery() {
         &trunc_stream,
         None,
         &DecodeOptions::PDFIUM,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
         &mut faults,
     )
     .unwrap();
@@ -627,7 +646,7 @@ fn ccitt_group4_black_is_1_and_truncated_row_recovery() {
             &trunc_stream,
             None,
             &DecodeOptions::PDFIUM,
-            &Limits::DEFAULT
+            &mut Budget::default()
         )
         .unwrap()
     );
@@ -662,12 +681,12 @@ fn jbig2_embedded_and_jbig2_globals_halftone_and_clean_flate_reencode() {
         &jb_stream,
         None,
         &DecodeOptions::PDFIUM,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
     )
     .unwrap();
     assert_eq!(jb_raw.codec(), ImageCodec::Jbig2);
     let jb_rgba = jb_raw
-        .to_rgba8(provider, &DecodeOptions::PDFIUM, &Limits::DEFAULT)
+        .to_rgba8(provider, &DecodeOptions::PDFIUM, &mut Budget::default())
         .unwrap();
     assert_eq!(jb_rgba.pixel(0, 0), Some([0, 0, 0, 255]));
     assert_eq!(jb_rgba.pixel(7, 0), Some([255, 255, 255, 255]));
@@ -713,7 +732,7 @@ fn jbig2_embedded_and_jbig2_globals_halftone_and_clean_flate_reencode() {
         &ht_stream,
         None,
         &DecodeOptions::PDFIUM,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
     )
     .unwrap();
     // Grid cell 0 (`x=0..4`) placed pattern 1 (all-black), cell 1 (`x=4..8`) placed pattern 0 (all-white)
@@ -744,7 +763,7 @@ fn jpx_native_16bit_omitted_colorspace_and_smask_in_data() {
         &s16,
         None,
         &DecodeOptions::PDFIUM,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
     )
     .unwrap();
     assert_eq!(raw16.codec(), ImageCodec::Jpx);
@@ -774,12 +793,12 @@ fn jpx_native_16bit_omitted_colorspace_and_smask_in_data() {
         &s_sep,
         None,
         &DecodeOptions::PDFIUM,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
     )
     .unwrap();
     assert_eq!(raw_sep.meta().smask_in_data, SMaskInData::Separate);
     let rgba_sep = raw_sep
-        .to_rgba8(provider, &DecodeOptions::PDFIUM, &Limits::DEFAULT)
+        .to_rgba8(provider, &DecodeOptions::PDFIUM, &mut Budget::default())
         .unwrap();
     assert_eq!(rgba_sep.pixel(0, 0), Some([128, 128, 128, 128]));
 
@@ -798,7 +817,7 @@ fn jpx_native_16bit_omitted_colorspace_and_smask_in_data() {
         &s_pre,
         None,
         &DecodeOptions::PDFIUM,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
     )
     .unwrap();
     // Premultiplied `128` at alpha `128/255` un-premultiplies to `~255` (`[255, 255, 255, 128]`)!
@@ -828,7 +847,7 @@ fn stencil_explicit_mask_colorkey_and_smask_matte_compositing() {
         &stencil_stream,
         None,
         &opts,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
     )
     .unwrap();
     assert_eq!(stencil_rgba.pixel(0, 0), Some([10, 200, 30, 240]));
@@ -857,7 +876,7 @@ fn stencil_explicit_mask_colorkey_and_smask_matte_compositing() {
         &ck_stream,
         None,
         &DecodeOptions::PDFIUM,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
     )
     .unwrap();
     assert_eq!(ck_raw.meta().mask, MaskSpec::ColorKey(vec![(1, 1)]));
@@ -865,7 +884,7 @@ fn stencil_explicit_mask_colorkey_and_smask_matte_compositing() {
         .to_rgba8(
             empty_provider(&store),
             &DecodeOptions::PDFIUM,
-            &Limits::DEFAULT,
+            &mut Budget::default(),
         )
         .unwrap();
     assert_eq!(ck_rgba.pixel(0, 0), Some([0x10, 0x20, 0x30, 255]));
@@ -907,7 +926,7 @@ fn stencil_explicit_mask_colorkey_and_smask_matte_compositing() {
             &base_stream,
             None,
             &decode_opts,
-            &Limits::DEFAULT,
+            &mut Budget::default(),
         )
         .unwrap();
         let p0 = out.pixel(0, 0).unwrap();
@@ -924,7 +943,7 @@ fn stencil_explicit_mask_colorkey_and_smask_matte_compositing() {
         &base_stream,
         None,
         &DecodeOptions::PDFIUM,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
     )
     .unwrap();
     let encoded = encode_rgba_flate(&rgba_with_alpha, Level::DEFAULT).unwrap();
@@ -939,11 +958,7 @@ fn inline_images_and_resource_limits_are_enforced() {
     let content =
         b"q BI /W 2 /H 2 /BPC 8 /CS [/I /RGB 1 <ff000000ff00>] /F /A85 ID !!*'\"!!~> EI Q";
     let res = ResCx::none();
-    let mut ops = operations(
-        content,
-        &res,
-        &pdf_images::pdf_content_streams::Limits::DEFAULT,
-    );
+    let mut ops = operations(content, &res, Budget::default());
     let _ = ops.next(); // `q`
     let inline = ops.next().unwrap().unwrap().inline_image().unwrap();
 
@@ -953,7 +968,7 @@ fn inline_images_and_resource_limits_are_enforced() {
         content,
         None,
         &DecodeOptions::PDFIUM,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
     )
     .unwrap();
     assert_eq!(raw.width(), 2);
@@ -964,12 +979,13 @@ fn inline_images_and_resource_limits_are_enforced() {
         content,
         None,
         &DecodeOptions::PDFIUM,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
     )
     .unwrap();
     assert_eq!(rgba.pixel(0, 0), Some([255, 0, 0, 255]));
 
-    // Enforce upfront dimension / pixel / byte caps BEFORE decoding!
+    // A buffer past the budget's `stream_bytes` is refused alone, before it's allocated: no
+    // side is capped for its own sake, but 50,000 by 50,000 RGB samples are 7.5 GB.
     let huge = Stream::new(
         dict! {
             "Subtype" => Object::name("Image"),
@@ -980,27 +996,20 @@ fn inline_images_and_resource_limits_are_enforced() {
         },
         vec![0; 16],
     );
-    let err = decode_stream(
-        provider,
-        &huge,
-        None,
-        &DecodeOptions::PDFIUM,
-        &Limits::DEFAULT,
-    )
-    .unwrap_err();
-    assert!(
-        matches!(
-            err,
-            Error::Limit {
-                kind: LimitKind::Width,
-                ..
-            }
-        ),
-        "{err:?}"
+    let mut budget = Budget::default();
+    let err =
+        decode_stream(provider, &huge, None, &DecodeOptions::PDFIUM, &mut budget).unwrap_err();
+    assert_eq!(
+        err,
+        Error::TooLarge {
+            bytes: 50_000 * 50_000 * 3,
+            max: 256 << 20,
+        }
     );
+    assert_eq!(budget.bytes_used(), 16, "the stream's bytes alone");
 
-    let mut small_budget = Limits::DEFAULT;
-    small_budget.max_sample_bytes = 32;
+    // 4 by 4 RGB: its 48 bytes of stream, then its 48 of samples. A buffer of 32 refuses the
+    // stream; memory for the stream and a byte short of its samples runs out at the samples.
     let over_budget = Stream::new(
         dict! {
             "Subtype" => Object::name("Image"),
@@ -1016,18 +1025,50 @@ fn inline_images_and_resource_limits_are_enforced() {
         &over_budget,
         None,
         &DecodeOptions::PDFIUM,
-        &small_budget,
+        &mut Bounds::DEFAULT.with_stream_bytes(32).budget(),
     )
     .unwrap_err();
-    assert!(
-        matches!(
-            err2,
-            Error::Limit {
-                kind: LimitKind::SampleBytes,
-                ..
-            }
-        ),
-        "{err2:?}"
+    assert_eq!(err2, Error::TooLarge { bytes: 48, max: 32 });
+    let mut short = Bounds::DEFAULT.with_memory(48 + 47).budget();
+    let err3 = decode_stream_raw(
+        provider,
+        &over_budget,
+        None,
+        &DecodeOptions::PDFIUM,
+        &mut short,
+    )
+    .unwrap_err();
+    assert_eq!(
+        err3,
+        Error::Budget(BudgetExhausted::Bytes {
+            used: 48,
+            requested: 48,
+            limit: 95,
+        })
+    );
+    assert_eq!(
+        short.bytes_used(),
+        48,
+        "nothing charged for the samples refused"
+    );
+    let mut enough = Bounds::DEFAULT.with_memory(48 + 48).budget();
+    let raw = decode_stream_raw(
+        provider,
+        &over_budget,
+        None,
+        &DecodeOptions::PDFIUM,
+        &mut enough,
+    )
+    .unwrap();
+    assert_eq!(enough.bytes_remaining(), 0);
+    // The `RGBA8` pixels are a buffer more, 64 bytes, charged as they're made.
+    assert_eq!(
+        raw.to_rgba8(provider, &DecodeOptions::PDFIUM, &mut enough),
+        Err(Error::Budget(BudgetExhausted::Bytes {
+            used: 96,
+            requested: 64,
+            limit: 96,
+        }))
     );
 }
 
@@ -1099,7 +1140,7 @@ fn raw_image_with_more_than_32_components_decodes_without_panicking() {
         objects.get(&xobj_id).unwrap().as_stream().unwrap(),
         None,
         &DecodeOptions::ISO,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
     )
     .unwrap();
     assert_eq!(raw.components(), 33);
@@ -1114,7 +1155,7 @@ fn raw_image_with_more_than_32_components_decodes_without_panicking() {
         xobj_id,
         None,
         &DecodeOptions::ISO,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
     )
     .unwrap();
     assert_eq!(rgba.pixel(0, 0), Some([255, 128, 0, 255]));
@@ -1162,7 +1203,7 @@ fn explicit_stencil_mask_different_resolution_smask_precedence_and_indexed_matte
         &parent_with_mask,
         None,
         &DecodeOptions::PDFIUM,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
     )
     .unwrap();
     assert_eq!(raw_masked.meta().mask, MaskSpec::Stencil(mask_id));
@@ -1170,7 +1211,7 @@ fn explicit_stencil_mask_different_resolution_smask_precedence_and_indexed_matte
         .to_rgba8(
             empty_provider(&store),
             &DecodeOptions::PDFIUM,
-            &Limits::DEFAULT,
+            &mut Budget::default(),
         )
         .unwrap();
     // Top-left 2x2 quadrant `(0..2, 0..2)` is opaque; top-right `(2..4, 0..2)` is transparent;
@@ -1214,7 +1255,7 @@ fn explicit_stencil_mask_different_resolution_smask_precedence_and_indexed_matte
         &both_masks,
         None,
         &DecodeOptions::ISO,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
     )
     .unwrap();
     // Quadrant `(2, 0)` would have been masked to alpha `0` by `mask_id`, but `/SMask` wins (`180`)!
@@ -1250,7 +1291,7 @@ fn explicit_stencil_mask_different_resolution_smask_precedence_and_indexed_matte
         &both_ck_and_smask,
         None,
         &DecodeOptions::PDFIUM,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
     )
     .unwrap();
     assert_eq!(out_ck_smask.pixel(0, 0), Some([0, 0, 0, 200]));
@@ -1297,7 +1338,7 @@ fn explicit_stencil_mask_different_resolution_smask_precedence_and_indexed_matte
             &indexed_parent,
             None,
             &opts,
-            &Limits::DEFAULT,
+            &mut Budget::default(),
             &mut faults,
         )
         .unwrap();
@@ -1348,7 +1389,7 @@ fn explicit_stencil_mask_different_resolution_smask_precedence_and_indexed_matte
         &bad_indexed_parent,
         None,
         &DecodeOptions::ISO,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
         &mut bad_faults,
     )
     .unwrap();
@@ -1393,7 +1434,7 @@ fn lab_color_space_multi_component_decode_and_jpx_stencil_and_indexed_precision(
         &lab_stream,
         None,
         &DecodeOptions::ISO,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
     )
     .unwrap();
     let white = lab_rgba.pixel(0, 0).unwrap();
@@ -1427,7 +1468,7 @@ fn lab_color_space_multi_component_decode_and_jpx_stencil_and_indexed_precision(
         &inv_rg_stream,
         None,
         &DecodeOptions::ISO,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
     )
     .unwrap();
     assert_eq!(inv_rgba.pixel(0, 0), Some([255, 0, 200, 255]));
@@ -1454,7 +1495,7 @@ fn lab_color_space_multi_component_decode_and_jpx_stencil_and_indexed_precision(
         &jpx_stencil_default,
         None,
         &stencil_opts,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
     )
     .unwrap();
     assert_eq!(st_def.pixel(0, 0), Some([0, 0, 0, 0]));
@@ -1475,7 +1516,7 @@ fn lab_color_space_multi_component_decode_and_jpx_stencil_and_indexed_precision(
         &jpx_stencil_inv,
         None,
         &stencil_opts,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
     )
     .unwrap();
     assert_eq!(st_inv.pixel(0, 0), Some([30, 140, 220, 255]));
@@ -1503,12 +1544,12 @@ fn lab_color_space_multi_component_decode_and_jpx_stencil_and_indexed_precision(
         &jpx_ignored_entries,
         None,
         &DecodeOptions::ISO,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
     )
     .unwrap();
     assert_eq!(raw_jpx.bits_per_component(), 8);
     let rgba_jpx = raw_jpx
-        .to_rgba8(provider, &DecodeOptions::ISO, &Limits::DEFAULT)
+        .to_rgba8(provider, &DecodeOptions::ISO, &mut Budget::default())
         .unwrap();
     assert_eq!(rgba_jpx.pixel(0, 0), Some([128, 128, 128, 255]));
 
@@ -1539,7 +1580,7 @@ fn lab_color_space_multi_component_decode_and_jpx_stencil_and_indexed_precision(
         &jpx_indexed_3bit,
         None,
         &DecodeOptions::ISO,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
     )
     .unwrap();
     assert_eq!(idx_rgba.pixel(0, 0), Some([0, 255, 0, 255]));
@@ -1548,8 +1589,8 @@ fn lab_color_space_multi_component_decode_and_jpx_stencil_and_indexed_precision(
 #[test]
 fn flate_raw_sample_limit_scrub_safety_and_encode_raw_flate_preservation() {
     // 1. Flate-compressed raw `16x16` `DeviceRGB` image (`768` decoded sample bytes, `< 30` compressed bytes):
-    //    with `max_encoded_bytes = 64` and `max_sample_bytes = 4096`, BOTH `decode_stream` and `decode_xobject`
-    //    must succeed (enforcing `max_sample_bytes`, NOT `max_encoded_bytes`, on non-image-codec streams!).
+    //    within `stream_bytes = 1024`, BOTH `decode_stream` and `decode_xobject` must succeed (each buffer a
+    //    decode makes, the samples among them, is one item of at most `stream_bytes`).
     let solid_rgb = vec![42_u8; 16 * 16 * 3];
     let raw_in = decode_stream_raw(
         empty_provider(&BTreeMap::new()),
@@ -1565,7 +1606,7 @@ fn flate_raw_sample_limit_scrub_safety_and_encode_raw_flate_preservation() {
         ),
         None,
         &DecodeOptions::ISO,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
     )
     .unwrap();
     let flate_img = encode_raw_flate(&raw_in, None, Level::DEFAULT).unwrap();
@@ -1573,10 +1614,10 @@ fn flate_raw_sample_limit_scrub_safety_and_encode_raw_flate_preservation() {
 
     let mut store = BTreeMap::new();
     let xobj_id = ObjectId::new(10, 0);
-    // Uncompressed raw `16x16` `DeviceRGB` stream (`768` bytes) in `store` so `decode_xobject`
-    // directly verifies `objects.decoded(id, fetch_cap)` uses `max_sample_bytes` (`4096`),
-    // NOT `max_encoded_bytes` (`64`), while `decode_stream` on `flate_img.stream` verifies
-    // `FlateDecode` raw streams also enforce `max_sample_bytes` (`4096`)!
+    // Uncompressed raw `16x16` `DeviceRGB` stream (`768` bytes) in `store`: `decode_xobject`
+    // asks for it within the budget's `stream_bytes`, as `decode_stream` decodes
+    // `flate_img.stream`'s `FlateDecode` to them, each a buffer of its own, as the `1024` bytes
+    // of `RGBA8` are.
     store.insert(
         xobj_id,
         Object::from(Stream::new(
@@ -1590,15 +1631,13 @@ fn flate_raw_sample_limit_scrub_safety_and_encode_raw_flate_preservation() {
             vec![42_u8; 16 * 16 * 3],
         )),
     );
-    let mut lim = Limits::DEFAULT;
-    lim.max_encoded_bytes = 64;
-    lim.max_sample_bytes = 4096;
+    let bounds = Bounds::DEFAULT.with_stream_bytes(1024);
     let d1 = decode_stream(
         empty_provider(&store),
         &flate_img.stream,
         None,
         &DecodeOptions::ISO,
-        &lim,
+        &mut bounds.budget(),
     )
     .unwrap();
     let d2 = decode_xobject(
@@ -1606,11 +1645,37 @@ fn flate_raw_sample_limit_scrub_safety_and_encode_raw_flate_preservation() {
         xobj_id,
         None,
         &DecodeOptions::ISO,
-        &lim,
+        &mut bounds.budget(),
     )
     .unwrap();
     assert_eq!(d1.pixel(0, 0), Some([42, 42, 42, 255]));
     assert_eq!(d2.pixel(15, 15), Some([42, 42, 42, 255]));
+    // A byte less, and the stream that decodes to 768 is refused, as is the one that holds them.
+    let narrow = bounds.with_stream_bytes(767);
+    for decoded in [
+        decode_stream(
+            empty_provider(&store),
+            &flate_img.stream,
+            None,
+            &DecodeOptions::ISO,
+            &mut narrow.budget(),
+        ),
+        decode_xobject(
+            empty_provider(&store),
+            xobj_id,
+            None,
+            &DecodeOptions::ISO,
+            &mut narrow.budget(),
+        ),
+    ] {
+        assert_eq!(
+            decoded.err(),
+            Some(Error::TooLarge {
+                bytes: 768,
+                max: 767
+            })
+        );
+    }
 
     // 2. `fill_rect_raw` rejects short `fill` slices and color-key-transparent fills, leaving samples intact!
     let ck_rgb_stream = Stream::new(
@@ -1635,7 +1700,7 @@ fn flate_raw_sample_limit_scrub_safety_and_encode_raw_flate_preservation() {
         &ck_rgb_stream,
         None,
         &DecodeOptions::ISO,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
     )
     .unwrap();
     assert_eq!(
@@ -1707,7 +1772,7 @@ fn flate_raw_sample_limit_scrub_safety_and_encode_raw_flate_preservation() {
         &idx_stream,
         None,
         &DecodeOptions::ISO,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
     )
     .unwrap();
     assert_eq!(
@@ -1796,7 +1861,7 @@ fn dct_subsampled_progressive_restart_markers_and_app14_transform_pinning() {
             &s,
             None,
             &DecodeOptions::ISO,
-            &Limits::DEFAULT,
+            &mut Budget::default(),
         )
         .unwrap();
         let left = rgba.pixel(0, 0).unwrap();
@@ -1874,7 +1939,7 @@ fn dct_subsampled_progressive_restart_markers_and_app14_transform_pinning() {
         &s_ct0,
         None,
         &DecodeOptions::ISO,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
     )
     .unwrap()
     .pixel(0, 0)
@@ -1884,7 +1949,7 @@ fn dct_subsampled_progressive_restart_markers_and_app14_transform_pinning() {
         &s_ct1,
         None,
         &DecodeOptions::ISO,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
     )
     .unwrap()
     .pixel(0, 0)
@@ -1919,7 +1984,6 @@ fn raw_image_from_parts_fill_rect_decoded_png_and_mask_combinations() {
         SampleData::U8(vec![255; 16]),
         None,
         None,
-        &Limits::DEFAULT,
     )
     .unwrap();
     // Reject mismatched decode length or 0 components in `from_parts`:
@@ -1932,7 +1996,6 @@ fn raw_image_from_parts_fill_rect_decoded_png_and_mask_combinations() {
             SampleData::U8(vec![0; 12]),
             None,
             None,
-            &Limits::DEFAULT,
         )
         .is_err()
     );
@@ -2008,7 +2071,7 @@ fn raw_image_from_parts_fill_rect_decoded_png_and_mask_combinations() {
         parent_id,
         None,
         &DecodeOptions::ISO,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
     )
     .unwrap();
     // Left pixels `(0,0)` and `(1,1)` unmasked (`alpha = 255`), right pixels `(2,0)` and `(3,1)` masked (`alpha = 0`).
@@ -2032,7 +2095,7 @@ fn raw_image_from_parts_fill_rect_decoded_png_and_mask_combinations() {
         parent_id,
         None,
         &DecodeOptions::ISO,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
     )
     .unwrap();
     assert_eq!(smask_wins.pixel(0, 0).unwrap()[3], 0);
@@ -2069,7 +2132,7 @@ fn raw_image_from_parts_fill_rect_decoded_png_and_mask_combinations() {
         &lab_stream,
         None,
         &DecodeOptions::ISO,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
     )
     .unwrap();
     let wp = lab_rgba.pixel(0, 0).unwrap();
@@ -2125,8 +2188,23 @@ fn raw_image_from_parts_fill_rect_decoded_png_and_mask_combinations() {
         &devn_stream,
         None,
         &DecodeOptions::ISO,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
     )
     .unwrap();
     assert_eq!(devn_rgba.pixel(0, 0), Some([200, 100, 50, 255]));
+}
+
+/// A solid image the allocator can't give, its size the caller's, is refused
+/// as too large, not an abort: 2^30 on a side is 4 EiB of pixels.
+#[test]
+fn a_solid_image_past_what_can_be_allocated_is_refused() {
+    use pdf_images::RgbaImage;
+
+    let side = 1 << 30;
+    assert!(matches!(
+        RgbaImage::solid(side, side, [1, 2, 3, 4]),
+        Err(Error::TooLarge { bytes, .. }) if bytes == 1 << 62
+    ));
+    let small = RgbaImage::solid(2, 1, [1, 2, 3, 4]).unwrap();
+    assert_eq!(small.as_bytes(), [1, 2, 3, 4, 1, 2, 3, 4]);
 }

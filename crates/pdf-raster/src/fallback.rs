@@ -5,7 +5,8 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use pdf_fonts::{FallbackProgram, Font, FontStyle, Fonts, Limits as FontLimits, Std14};
+use pdf_fonts::{FallbackProgram, Font, FontStyle, Fonts, Std14};
+use pdf_objects::limits::Bounds;
 
 const MAX_CACHED_QUERIES: usize = 1_024;
 const MAX_CACHED_PROGRAMS: usize = 64;
@@ -181,11 +182,15 @@ impl RenderCache {
     }
 
     /// Resolves and caches a [`FallbackProgram`] from `provider` for `query`.
+    ///
+    /// The program is the host's, not the file's, and it's kept across
+    /// renders: it's opened within a budget of its own under
+    /// [`Bounds::DEFAULT`], never a render's, so what's kept doesn't depend on
+    /// what the render that first asked for it had left.
     pub(crate) fn fallback_program(
         &self,
         provider: &dyn FontFallback,
         query: FontQuery,
-        limits: &FontLimits,
     ) -> Option<Arc<FallbackProgram>> {
         let prov_ptr = (provider as *const dyn FontFallback).cast::<()>() as usize;
         let key = (prov_ptr, query);
@@ -225,7 +230,8 @@ impl RenderCache {
                         return p;
                     }
                 }
-                let parsed = FallbackProgram::from_slice(&bytes, limits).map(Arc::new);
+                let parsed = FallbackProgram::from_slice(&bytes, &mut Bounds::DEFAULT.budget())
+                    .map(Arc::new);
                 let mut guard = self
                     .fallbacks
                     .lock()

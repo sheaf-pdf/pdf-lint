@@ -21,7 +21,8 @@ use std::path::{Path, PathBuf};
 
 use pdf_linearize::check::{Facts, Finding, HintData, Raw, Unread, Verdict};
 use pdf_linearize::hint::{self, HintKeys};
-use pdf_linearize::{Limits, check, family};
+use pdf_linearize::pdf_objects::limits::Bounds;
+use pdf_linearize::{check, family};
 use pdf_structure::pdf_crypt::Password;
 use pdf_structure::read::{Options, Reading};
 
@@ -74,9 +75,9 @@ fn checked(name: &str) -> (Facts, Verdict, Vec<Finding>) {
     let mut options = Options::DEFAULT;
     options.passwords = &given;
     let reading = Reading::open(&bytes[..], &options).unwrap();
-    let facts = family::facts(&reading, &Limits::DEFAULT).unwrap();
+    let facts = family::facts(&reading, &mut Bounds::DEFAULT.budget()).unwrap();
     let mut findings = Vec::new();
-    let verdict = check(&facts, &Limits::DEFAULT, &mut findings);
+    let verdict = check(&facts, &mut Bounds::DEFAULT.budget(), &mut findings);
     (facts, verdict, findings)
 }
 
@@ -239,7 +240,7 @@ fn page_lengths(facts: &Facts) -> Vec<u64> {
         panic!("/N");
     };
     let keys = HintKeys::new(*shared as u64);
-    let tables = hint::tables(data, &keys, pages as u32, &Limits::DEFAULT).unwrap();
+    let tables = hint::tables(data, &keys, pages as u32, &mut Bounds::DEFAULT.budget()).unwrap();
     (tables.pages.pages.iter())
         .zip(0..)
         .map(|(entry, _)| {

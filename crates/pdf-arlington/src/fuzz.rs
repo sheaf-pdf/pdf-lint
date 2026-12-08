@@ -12,13 +12,14 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
+use pdf_objects::limits::Bounds;
 use pdf_objects::parse::Parser;
 use pdf_objects::{Dict, Object, ObjectId, Resolve, Unreadable, Value, Version, Why, resolve_fn};
 use sha2::{Digest as _, Sha256};
 
 use crate::grammar::{ArlType, At, Digest, Error, File, Grammar, Row, Table, Wrapped, version};
 use crate::predicate::{
-    self, Cx, DEPTH, Expr, FileCx, Latin, Limits, Reference, SUPPORTED, Since, Truth,
+    self, Caps, Cx, DEPTH, Expr, FileCx, Latin, Reference, SUPPORTED, Since, Truth,
 };
 
 /// How many pieces of an input are read as tables: more than the embedded
@@ -758,12 +759,15 @@ fn asking(data: &[u8], asked: &mut dyn FnMut(&str)) {
 
     if TREES.contains(&function) {
         for (depth, nodes) in SMALL {
-            let mut limits = Limits::DEFAULT;
-            (limits.tree_depth, limits.tree_nodes) = (depth, nodes);
-            (limits.field_depth, limits.field_nodes) = (depth, nodes);
-            limits.field_bytes = nodes * 4;
-            (limits.structure_depth, limits.structure_nodes) = (depth, nodes);
-            let small = file(resolve, false).limits(limits);
+            let caps = Caps {
+                tree_depth: depth,
+                field_depth: depth,
+                structure_depth: depth,
+            };
+            let limits = Bounds::DEFAULT
+                .with_work(nodes as u64)
+                .with_memory(nodes * 4);
+            let small = file(resolve, false).caps(caps).bounds(limits);
             for at in places(container) {
                 let by_default = predicate::holds(&text, &cx(&alone, at));
                 let under = placed(&small, container, at, &parents, defaults, id);
@@ -783,7 +787,7 @@ fn asking(data: &[u8], asked: &mut dyn FnMut(&str)) {
     }
 }
 
-/// The functions that read one of a file's trees, under its [`Limits`].
+/// The functions that read one of a file's trees, under its [`Bounds`].
 const TREES: [&str; 4] = [
     "fn:InNameTree",
     "fn:IsFullyQualifiedFieldName",
@@ -792,8 +796,8 @@ const TREES: [&str; 4] = [
 ];
 
 /// The caps the predicates body reads the trees under beside the default:
-/// each depth and nodes cap, for all three walks, and the fields' names
-/// four bytes a node.
+/// each depth, for all three walks, and the work each walk is given, a
+/// unit a node, with the memory for the fields' names four bytes a node.
 const SMALL: [(usize, usize); 4] = [(0, 0), (1, 2), (2, 4), (3, 8)];
 
 /// The call `text` is, in brackets or `fn:Eval` or neither, as the model's

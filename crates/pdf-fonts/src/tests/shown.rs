@@ -7,13 +7,20 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use pdf_content_streams::{Concat, Join, ResCx};
+use pdf_objects::limits::{Bounds, Budget};
 use pdf_objects::object::Stream;
 use pdf_objects::{Object, ObjectId, Resolve, Streams, Unreadable, Why, dict};
 
+use super::{bytes, out_of};
 use crate::*;
 
 /// A page's budget, as the tests read within it.
 const BUDGET: usize = 256 << 20;
+
+/// What a string of `len` bytes shown is charged of the budget's memory, kept.
+const fn kept(len: usize) -> usize {
+    size_of::<ShownString>() + len
+}
 
 /// A file's objects in a map, each stream's data as it is but one's, which doesn't
 /// read for `why`, and each object as it is but one, which doesn't read for its own.
@@ -99,15 +106,9 @@ fn courier_as(glyph: &str) -> Object {
     .into()
 }
 
-/// What `content`, drawn with `resources`, shows over `file`, under `limits` and
-/// within `budget`, fonts read anew.
-fn walk_with(
-    file: &File,
-    resources: &Object,
-    content: &str,
-    limits: &Limits,
-    budget: &mut usize,
-) -> Shown {
+/// What `content`, drawn with `resources`, shows over `file`, within `budget`, fonts
+/// read anew.
+fn walk_with(file: &File, resources: &Object, content: &str, budget: &mut Budget) -> Shown {
     let content = Concat::new(&[content.as_bytes()]);
     let fonts = Fonts::default();
     shown(
@@ -116,20 +117,13 @@ fn walk_with(
         Some(resources),
         &content,
         &ResCx::none(),
-        limits,
         budget,
     )
 }
 
-/// [`walk_with`] the default caps and a page's budget.
+/// [`walk_with`] a page's budget.
 fn walk(file: &File, resources: &Object, content: &str) -> Shown {
-    walk_with(
-        file,
-        resources,
-        content,
-        &Limits::DEFAULT,
-        &mut BUDGET.clone(),
-    )
+    walk_with(file, resources, content, &mut bytes(BUDGET))
 }
 
 /// Each string's text, and the form it's in.
@@ -661,7 +655,7 @@ fn a_stream_that_does_not_decode_shows_nothing_and_is_said() {
 
         // One of the content given's streams, joined as none, is said first.
         let page = file.add(Stream::new(dict! {}, b"/F1 9 Tf (GH) Tj".to_vec()));
-        let mut join = Join::new(&Limits::DEFAULT.content);
+        let mut join = Join::new(&Bounds::DEFAULT);
         for stream in [page, form, page] {
             join.push_or_empty(&&file, stream).unwrap();
         }
@@ -672,8 +666,7 @@ fn a_stream_that_does_not_decode_shows_nothing_and_is_said() {
             Some(&resources),
             &content,
             &ResCx::none(),
-            &Limits::DEFAULT,
-            &mut BUDGET.clone(),
+            &mut bytes(BUDGET),
         );
         let undecoded = Unread::Undecoded {
             form: None,
@@ -684,8 +677,9 @@ fn a_stream_that_does_not_decode_shows_nothing_and_is_said() {
     }
 }
 
-/// Forms are followed `forms` deep and no deeper, the next told as not followed; a
-/// form within itself too, to that depth, as PDFium draws it.
+/// Forms are followed [`FORM_DEPTH`](pdf_content_streams::FORM_DEPTH) deep and no
+/// deeper, the next, 41 deep, told as not followed; a form within itself too, to that
+/// depth, as PDFium draws it.
 #[test]
 fn forms_are_followed_to_the_cap() {
     let mut file = File::default();
@@ -706,27 +700,17 @@ fn forms_are_followed_to_the_cap() {
         "XObject" => dict! { "X" => Object::from(next.unwrap()) },
     });
     let read = walk(&file, &resources, "/F1 9 Tf /X Do");
-    assert_eq!(read.strings.len(), 40);
+    assert_eq!(read.strings.len(), pdf_content_streams::FORM_DEPTH);
     assert_eq!(read.text(), "1234567890".repeat(4));
     assert_eq!(read.unread, [Unread::Deep { form: ids[0] }]);
-    for forms in [0, 1, 39] {
-        let mut limits = Limits::DEFAULT;
-        limits.forms = forms;
-        let read = walk_with(
-            &file,
-            &resources,
-            "/F1 9 Tf /X Do",
-            &limits,
-            &mut BUDGET.clone(),
-        );
-        assert_eq!(read.strings.len(), forms);
-        assert_eq!(
-            read.unread,
-            [Unread::Deep {
-                form: ids[40 - forms]
-            }]
-        );
-    }
+    // Within as little work as the forms drawn, the same.
+    let mut budget = Bounds::DEFAULT.with_work(40).budget();
+    let within = walk_with(&file, &resources, "/F1 9 Tf /X Do", &mut budget);
+    assert_eq!(
+        (texts(&within), &within.unread),
+        (texts(&read), &read.unread)
+    );
+    assert_eq!(budget.work_remaining(), 0);
     // Within itself: drawn 40 deep, the 41st told.
     let mut file = File::default();
     let font = dict! { "F1" => courier() };
@@ -745,11 +729,12 @@ fn forms_are_followed_to_the_cap() {
     assert_eq!(read.unread, [Unread::Deep { form: itself }]);
 }
 
-/// Forms are drawn `form_uses` times a call and no more, a form a form draws among
-/// them, each past it told as not followed; forms that each draw another twice are
-/// drawn so far and stop.
+/// Forms are drawn as many times a call as its budget's work, a unit each, and no
+/// more, a form a form draws among them, each past it told as not followed; forms that
+/// each draw another twice, 40 deep, are drawn so far and stop, on the work or on the
+/// memory each draw and each string kept is charged.
 #[test]
-fn forms_are_drawn_as_many_times_as_the_cap() {
+fn forms_are_drawn_as_many_times_as_the_budget_allows() {
     let mut file = File::default();
     let inner = file.form("(B) Tj", None);
     let outer = file.form(
@@ -760,19 +745,13 @@ fn forms_are_drawn_as_many_times_as_the_cap() {
         "Font" => dict! { "F1" => courier() },
         "XObject" => dict! { "X" => Object::from(outer) },
     });
-    let mut limits = Limits::DEFAULT;
-    limits.form_uses = 3;
-    let read = walk_with(
-        &file,
-        &resources,
-        "/F1 9 Tf /X Do /X Do /X Do",
-        &limits,
-        &mut BUDGET.clone(),
-    );
+    let mut budget = Bounds::DEFAULT.with_work(3).budget();
+    let read = walk_with(&file, &resources, "/F1 9 Tf /X Do /X Do /X Do", &mut budget);
     assert_eq!(read.text(), "ABA");
     let many = |form| Unread::Many { form };
     assert_eq!(read.unread, [many(inner), many(outer)]);
-    // Twice in each, 40 deep: 2 to the 40 uses, cut at the cap's.
+    assert_eq!(budget.work_remaining(), 0);
+    // Twice in each, 40 deep: 2 to the 40 uses, cut where the work runs out.
     let mut file = File::default();
     let twice = file.form("/F1 9 Tf (A) Tj /X Do /X Do", None);
     let own = dict! { "Font" => dict! { "F1" => courier() }, "XObject" => dict! { "X" => Object::from(twice) } };
@@ -783,9 +762,29 @@ fn forms_are_drawn_as_many_times_as_the_cap() {
         .unwrap()
         .dict
         .set("Resources", own.clone());
-    let read = walk(&file, &Object::from(own), "/X Do");
-    assert_eq!(read.strings.len(), Limits::DEFAULT.form_uses);
+    let own = Object::from(own);
+    let mut budget = Bounds::DEFAULT.with_work(1 << 16).budget();
+    let read = walk_with(&file, &own, "/X Do", &mut budget);
+    assert_eq!(read.strings.len(), 1 << 16);
     assert!(read.unread.contains(&Unread::Many { form: twice }));
+    // Each deepest draw, 41 deep, is past the depth; the rest, past the work.
+    let deep = Unread::Deep { form: twice };
+    let many = Unread::Many { form: twice };
+    assert!(read.unread.iter().all(|u| *u == deep || *u == many));
+    // Or where the memory its draws and their strings are charged runs out first.
+    let len = "/F1 9 Tf (A) Tj /X Do /X Do".len();
+    let each = len + kept(1);
+    let mut budget = bytes(1000 * each);
+    let read = walk_with(&file, &own, "/X Do", &mut budget);
+    assert_eq!(read.strings.len(), 1000);
+    let out = Unread::Form {
+        name: b"X".to_vec(),
+        form: Some(twice),
+        error: out_of(1000 * each, len, 1000 * each),
+    };
+    assert!(read.unread.contains(&out));
+    assert!(read.unread.iter().all(|u| *u == deep || *u == out));
+    assert_eq!(budget.work_used(), 1000);
 }
 
 /// A form whose stream doesn't read for a reason that's the caller's is told, with
@@ -853,48 +852,86 @@ fn a_font_that_doesnt_read_is_told() {
     );
 }
 
-/// A font and a form are charged to the budget: a font once a call, a form each time
-/// it's drawn. One past what's left is told, and what's shown in it isn't; what's
-/// within it after is read.
+/// A font, a form and a string kept are charged to the budget: a font once a call, a
+/// form each time it's drawn, a string as it's kept. One past what's left is told, and
+/// what's shown in it isn't; what's within it after is read. A string past it is
+/// told, and the walk stops there.
 #[test]
 fn what_s_past_the_budget_is_told() {
     let mut file = File::default();
-    let map =
-        b"1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfchar <41> <0042> endbfchar";
-    let to_unicode = file.add(Stream::new(dict! {}, map.to_vec()));
+    // A map, and a form's content, each longer than a string kept costs.
+    let map = [
+        &b"1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfchar <41> <0042> endbfchar"[..],
+        &[b' '; 512],
+    ]
+    .concat();
+    let to_unicode = file.add(Stream::new(dict! {}, map.clone()));
     let mut mapped = courier().as_dict().unwrap().clone();
     mapped.set("ToUnicode", Object::from(to_unicode));
-    let form = file.form("(C) Tj", None);
+    let c = format!("(C) Tj{}", " ".repeat(kept(1)));
+    let form = file.form(&c, None);
     let resources = Object::from(dict! {
         "Font" => dict! { "F1" => courier(), "M" => mapped },
         "XObject" => dict! { "X" => Object::from(form) },
     });
     let content = "/M 9 Tf (A) Tj /F1 9 Tf /X Do /X Do /M 9 Tf (A) Tj";
-    let mut budget = BUDGET;
-    let read = walk_with(&file, &resources, content, &Limits::DEFAULT, &mut budget);
+    let mut budget = bytes(BUDGET);
+    let read = walk_with(&file, &resources, content, &mut budget);
     assert_eq!(read.text(), "BCCB");
-    assert_eq!(BUDGET - budget, map.len() + 2 * "(C) Tj".len());
+    assert_eq!(budget.bytes_used(), map.len() + 2 * c.len() + 4 * kept(1));
+    assert_eq!(budget.work_used(), 2);
     // Too little for the font: it's told each time it's picked, the forms read.
-    let mut budget = map.len() - 1;
-    let read = walk_with(&file, &resources, content, &Limits::DEFAULT, &mut budget);
+    let less = map.len() - 1;
+    let mut budget = bytes(less);
+    let read = walk_with(&file, &resources, content, &mut budget);
     assert_eq!(read.text(), "CC");
-    let font = Unread::Font {
+    let font = |used| Unread::Font {
         name: b"M".to_vec(),
-        error: Error::TooLarge,
+        error: out_of(used, less - used + 1, less),
     };
-    assert_eq!(read.unread, [font.clone(), font]);
-    assert_eq!(budget, map.len() - 1 - 12);
-    // Enough for the font and one use of the form.
-    let mut budget = map.len() + 6;
-    let read = walk_with(&file, &resources, content, &Limits::DEFAULT, &mut budget);
+    let forms = 2 * (c.len() + kept(1));
+    assert_eq!(read.unread, [font(0), font(forms)]);
+    assert_eq!(budget.bytes_remaining(), less - forms);
+    // Enough for the font, one use of the form and the strings.
+    let enough = map.len() + c.len() + 3 * kept(1);
+    let mut budget = bytes(enough);
+    let read = walk_with(&file, &resources, content, &mut budget);
     assert_eq!(read.text(), "BCB");
     let unread = Unread::Form {
         name: b"X".to_vec(),
         form: Some(form),
-        error: Error::TooLarge,
+        error: out_of(enough - kept(1), c.len(), enough),
     };
     assert_eq!(read.unread, [unread]);
-    assert_eq!(budget, 0);
+    assert_eq!(budget.bytes_remaining(), 0);
+    // A byte less: the last string isn't kept, and that's told where it's written.
+    let mut budget = bytes(enough - 1);
+    let read = walk_with(&file, &resources, content, &mut budget);
+    assert_eq!(read.text(), "BC");
+    let last = content.rfind("(A)").unwrap();
+    let strings = Unread::Strings {
+        form: None,
+        at: last..last + 3,
+        error: out_of(enough - kept(1), kept(1), enough - 1),
+    };
+    assert_eq!(read.unread[1..], [strings]);
+    assert_eq!(budget.bytes_remaining(), kept(1) - 1);
+    // A form past the budget's `stream_bytes` is refused alone, the rest read.
+    let mut budget = Bounds::DEFAULT.with_stream_bytes(5).budget();
+    let read = walk_with(&file, &resources, "/F1 9 Tf /X Do (A) Tj", &mut budget);
+    assert_eq!(read.text(), "A");
+    match &read.unread[..] {
+        [
+            Unread::Form {
+                form: f,
+                error: Error::Unreadable(u),
+                ..
+            },
+        ] => {
+            assert_eq!((*f, u.id, u.why), (Some(form), form, Why::Limit));
+        }
+        other => panic!("{other:?}"),
+    }
 }
 
 /// A second page's walk over the same fonts is charged for each it picks again, as
@@ -913,7 +950,8 @@ fn each_page_is_charged_for_its_fonts() {
     let resources = Object::from(dict! { "Font" => dict! { "F1" => Object::from(font) } });
     let content = Concat::new(&[b"/F1 9 Tf (A) Tj /F1 9 Tf (A) Tj"]);
     let fonts = Fonts::default();
-    let mut budget = 2 * map.len();
+    let page = map.len() + 2 * kept(1);
+    let mut budget = bytes(2 * page);
     for _ in 0..2 {
         let read = shown(
             &file,
@@ -921,26 +959,24 @@ fn each_page_is_charged_for_its_fonts() {
             Some(&resources),
             &content,
             &ResCx::none(),
-            &Limits::DEFAULT,
             &mut budget,
         );
         assert_eq!(read.text(), "BB");
         assert!(read.is_whole());
     }
-    assert_eq!(budget, 0);
+    assert_eq!(budget.bytes_remaining(), 0);
     let read = shown(
         &file,
         &fonts,
         Some(&resources),
         &content,
         &ResCx::none(),
-        &Limits::DEFAULT,
         &mut budget,
     );
     assert_eq!(read.text(), "");
     let past = Unread::Font {
         name: b"F1".to_vec(),
-        error: Error::TooLarge,
+        error: out_of(2 * page, map.len(), 2 * page),
     };
     assert_eq!(read.unread, [past.clone(), past]);
 }
@@ -969,15 +1005,11 @@ fn content_read_as_far_as_it_lexes_is_told() {
         [(Some(form), ErrorKind::String), (None, ErrorKind::String)]
     );
     // Past a cap of the content's.
-    let mut limits = Limits::DEFAULT;
-    limits.content.operands = 2;
-    let read = walk_with(
-        &file,
-        &resources,
-        "/F1 9 Tf (A) Tj 1 2 3 (B) Tj",
-        &limits,
-        &mut BUDGET.clone(),
+    let past = format!(
+        "/F1 9 Tf (A) Tj {}(B) Tj",
+        "1 ".repeat(pdf_content_streams::OPERANDS)
     );
+    let read = walk_with(&file, &resources, &past, &mut bytes(BUDGET));
     assert_eq!(read.text(), "A");
     assert!(
         matches!(&read.unread[..], [Unread::Content { form: None, error }] if error.kind == pdf_content_streams::ErrorKind::Operands)

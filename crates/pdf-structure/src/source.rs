@@ -331,7 +331,7 @@ pub struct Document {
     /// cross-reference sections: the last's trailer is
     /// [`Document::trailer`] as read. Empty where the file was scanned, or
     /// its later revisions list more numbers in all than the reader reads
-    /// entries ([`Limits::entries`](crate::Limits::entries)), and in a
+    /// entries ([`Reading::listable`](crate::Reading::listable)), and in a
     /// document built.
     pub(crate) revisions: Vec<Revision>,
     /// The object streams whose data an encrypted file leaves in the clear,
@@ -1020,8 +1020,8 @@ pub enum Unread {
         stream: u32,
     },
     /// It's in object stream `stream`, whose decoded data a cap the reader
-    /// decodes under cut off ([`Limits::stream`](crate::read::Limits::stream)
-    /// or [`Limits::budget`](crate::read::Limits::budget)) where the header
+    /// decodes under cut off ([`Bounds::stream_bytes`](crate::read::Bounds::stream_bytes)
+    /// or [`Bounds::memory`](crate::read::Bounds::memory)) where the header
     /// still runs, or before the object's place, or inside the object: what
     /// it is lies past the cut, so it isn't known.
     #[error("object stream {stream} 0 R's data is cut off at a cap before it")]
@@ -1344,7 +1344,9 @@ pub(crate) type Held = Result<(Object, Option<Record>), Unread>;
 /// new ids are once they've gone past every number ([`Document::new_id`]).
 const PAST: u64 = 1 << 32;
 
-/// How many references [`Document::dereference`] follows, at the most.
+/// How many references [`Document::dereference`] follows, at the most: a
+/// number of ours, past which a chain is taken for a loop (a limit of kind
+/// 4, [`pdf_objects::limits`]).
 const DEREFERENCES: usize = 128;
 
 /// Where new ids start in a document under `trailer` whose largest number
@@ -1927,7 +1929,7 @@ impl Document {
     /// cross-reference sections: the last's trailer is
     /// [`Document::trailer`] as read. Empty where the file was scanned, or
     /// its later revisions list more numbers in all than the reader reads
-    /// entries ([`Limits::entries`](crate::Limits::entries)), and in a
+    /// entries ([`Reading::listable`](crate::Reading::listable)), and in a
     /// document built.
     #[must_use]
     pub fn revisions(&self) -> &[Revision] {
@@ -3659,6 +3661,29 @@ pub(crate) mod tests {
         doc.set_max_id(0);
         assert_eq!(doc.max_id(), u32::MAX);
         assert_eq!(doc.new_id(), ObjectId::new(3, 0));
+    }
+
+    /// A chain of [`DEREFERENCES`] references is followed to the object it
+    /// ends at; one more reference, and it's taken for a loop.
+    #[test]
+    fn a_chain_of_dereferences_references_ends_and_one_more_is_none() {
+        let most = u32::try_from(DEREFERENCES).unwrap();
+        let mut bodies: Vec<(u32, Vec<u8>)> = (1..=most)
+            .map(|n| (n, format!("{} 0 R", n + 1).into_bytes()))
+            .collect();
+        bodies.push((most + 1, b"<< /Type /Catalog >>".to_vec()));
+        let bodies: Vec<(u32, &[u8])> = bodies.iter().map(|(n, b)| (*n, &b[..])).collect();
+        let trailer = format!("<< /Size {} /Root {} 0 R >>", most + 2, most + 1);
+        let file = pdf_fixtures::fixture::assembled("1.7", &bodies, &trailer);
+        let doc = crate::read::document(&file, &crate::read::Options::DEFAULT);
+        let end = doc.get(ObjectId::new(most + 1, 0)).unwrap();
+        // Object 1 refers to 2, and so on: from a reference to object 1,
+        // DEREFERENCES + 1 references; from one to object 2, DEREFERENCES.
+        assert_eq!(
+            doc.dereference(&Object::reference(2)),
+            Some((Some(ObjectId::new(most + 1, 0)), end))
+        );
+        assert_eq!(doc.dereference(&Object::reference(1)), None);
     }
 
     /// A reference followed to the object its chain ends at, as many as

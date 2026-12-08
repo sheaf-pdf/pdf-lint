@@ -35,8 +35,8 @@ struct Node {
     /// the way PDFium's `m_TextList` counts (`objects + 1` per `ET` sentinel).
     texts: usize,
     /// Cumulative path segment count across this node and its ancestors, what
-    /// [`Limits::segments`](crate::Limits::segments) holds the clip to, kept
-    /// here so that holding it never walks the list.
+    /// the budget's memory is charged for as the clip is held, kept here so
+    /// that counting it never walks the list.
     segments: usize,
     outer: Clip,
 }

@@ -57,8 +57,9 @@
 //! use pdf_forms::pdf_fonts::Std14;
 //! use pdf_forms::pdf_gfx::Matrix;
 //! use pdf_forms::pdf_objects::pdf_tokenizer::Rules;
+//! use pdf_forms::Form;
+//! use pdf_forms::pdf_objects::limits::Budget;
 //! use pdf_forms::pdf_objects::{Object, ObjectId, Unreadable, Why, WithStreams, dict};
-//! use pdf_forms::{Form, Limits};
 //!
 //! let (name, helv) = (ObjectId::new(2, 0), ObjectId::new(3, 0));
 //! let mut objects = BTreeMap::new();
@@ -86,11 +87,11 @@
 //!     Err(Unreadable::new(id, Why::Damaged, "no streams".to_string()))
 //! });
 //!
-//! let limits = Limits::DEFAULT;
-//! let form = Form::read(&source, &catalog, Rules::Iso, &limits).unwrap().unwrap();
+//! let mut budget = Budget::default();
+//! let form = Form::read(&source, &catalog, Rules::Iso, &mut budget).unwrap().unwrap();
 //! let field = &form.fields()[form.find("name").unwrap()];
 //! let widget = &field.widgets()[0];
-//! let made = text_for_widget(&form, field, widget, &source, Rules::Iso, None, &limits, &mut ()).unwrap();
+//! let made = text_for_widget(&form, field, widget, &source, Rules::Iso, None, &mut budget, &mut ()).unwrap();
 //!
 //! // The form XObject to write as the widget's `/AP /N`: its `/BBox`, its
 //! // `/Matrix`, its content, and in its `/Resources` each resource the content
@@ -140,6 +141,10 @@ pub use read::{
 };
 #[cfg(any(test, fuzzing))]
 pub(crate) use text::REACH;
+#[cfg(any(test, fuzzing))]
+pub(crate) use text::text_under;
+#[cfg(all(feature = "embed", any(test, fuzzing)))]
+pub(crate) use text::text_with_fallback_under;
 #[cfg(feature = "embed")]
 pub use text::{Fallback, MadeWithFallback, text_with_fallback};
 pub use text::{TextField, text};

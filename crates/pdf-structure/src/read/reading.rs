@@ -23,7 +23,7 @@ use pdf_objects::{
 
 use super::window::{ByPosition, Bytes, InMemory};
 use super::{
-    Crypt, Decode, Fault, Faults, Limits, Options, Reader, Stored, Unfiltered, Unwritten, Whole,
+    Bounds, Crypt, Decode, Fault, Faults, Options, Reader, Stored, Unfiltered, Unwritten, Whole,
     XrefEntry,
 };
 use crate::crypt::{List, is_xref};
@@ -312,7 +312,7 @@ pub enum Error {
     /// The stream's data doesn't decode cleanly through its filters:
     /// pdf-filters' error, which holds what decoded, however far that went,
     /// and each fault. A stream that decodes past
-    /// [`Limits::stream`](super::Limits::stream) is cut off there, with
+    /// [`Bounds::stream_bytes`] is cut off there, with
     /// [`Fault::Limit`](pdf_filters::Fault::Limit) among them; and so is
     /// a stream with no filters past the limit it's read to
     /// ([`Reading::decoded_within`]), its fault the first filter's, the one
@@ -381,7 +381,7 @@ fn outside(span: &Span) -> String {
 /// Read in any order, on any threads, then made a [`Document`], a reading
 /// is the whole read, the same objects, faults in the same order and the
 /// same decoded data, so long as no stream it decodes reaches its
-/// [`budget`](super::Limits::budget): that's spent in the order streams
+/// [`memory`](Bounds::memory): that's spent in the order streams
 /// are decoded, so which stream it cuts depends on the order objects are
 /// asked for, where the whole read decodes them by number.
 ///
@@ -711,7 +711,7 @@ impl<S: ByteSource> Reading<S> {
             return;
         };
         let options = Options {
-            limits: reader.limits,
+            bounds: reader.bounds,
             section: None,
             flate: reader.flate,
             passwords: &[],
@@ -720,6 +720,7 @@ impl<S: ByteSource> Reading<S> {
                 false => Faults::Off,
             },
             rules: reader.rules,
+            caps: reader.caps,
         };
         let why = || Some(Unwritten::NoPages);
         let again = match self.source.whole() {
@@ -987,7 +988,7 @@ impl<S: ByteSource> Reading<S> {
     /// gives them: none where it was read by scanning
     /// ([`Trailer::unwritten`](crate::Trailer::unwritten)), whatever its
     /// sections gave, nor where its later revisions list more numbers in all
-    /// than it reads entries ([`Limits::entries`](crate::Limits::entries)).
+    /// than it reads entries ([`Reading::listable`]).
     #[must_use]
     pub fn revisions(&self) -> &[Revision] {
         &self.reader.revisions
@@ -999,16 +1000,36 @@ impl<S: ByteSource> Reading<S> {
         self.source.len()
     }
 
-    /// The caps it reads under, as it was opened with them
-    /// ([`Options::limits`]).
+    /// The bounds it reads under, as it was opened with them
+    /// ([`Options::bounds`]).
     #[must_use]
-    pub const fn limits(&self) -> &Limits {
-        &self.reader.limits
+    pub const fn bounds(&self) -> &Bounds {
+        &self.reader.bounds
+    }
+
+    /// How many cross-reference entries it reads, at the most: as many as
+    /// the file has bytes, or 2²⁰ if that's more, a rule of ours from the
+    /// file's length (a limit of kind 4, [`pdf_objects::limits`]). Objects
+    /// can be numbered sparsely, so not their numbers but their count. The
+    /// entries past it aren't read ([`Fault::Entries`],
+    /// [`Fault::StreamEntries`],
+    /// [`SectionFault::TooManyRows`](super::SectionFault::TooManyRows)),
+    /// and a file whose later revisions list more numbers in all has no
+    /// revisions ([`Reading::revisions`]).
+    #[must_use]
+    pub const fn listable(&self) -> usize {
+        self.reader.listable
+    }
+
+    /// The reader's own caps, which a reading opened again from this one
+    /// reads under too.
+    pub(crate) const fn caps(&self) -> super::Caps {
+        self.reader.caps
     }
 
     /// The file's first `len` bytes, read as a file of their own, from
-    /// their last `startxref`, under `limits` (this reading's,
-    /// [`Reading::limits`], or less) and this reading's Flate backend: at a
+    /// their last `startxref`, under `bounds` (this reading's,
+    /// [`Reading::bounds`], or less) and this reading's Flate backend: at a
     /// revision's end ([`Revision::end`]), the file as that revision was
     /// written, opened lazily as any reading is, with a budget of its own.
     /// Read by position as this reading is, or in memory. Encrypted by an
@@ -1037,7 +1058,7 @@ impl<S: ByteSource> Reading<S> {
     /// let ends: Vec<_> = reading.revisions().iter().map(|r| r.end).collect();
     /// let end = |eof, line| RevisionEnd::new(eof, line);
     /// assert_eq!(ends, [end(146, 147), end(285, 286)]);
-    /// let before = reading.prefix(147, reading.limits()).unwrap();
+    /// let before = reading.prefix(147, reading.bounds()).unwrap();
     /// assert_eq!(before.revisions(), &reading.revisions()[..1]);
     /// let catalog = before.get(ObjectId::new(1, 0)).unwrap().as_dict().unwrap();
     /// assert!(!catalog.has(b"Lang"));
@@ -1047,13 +1068,13 @@ impl<S: ByteSource> Reading<S> {
     ///
     /// It fails only where the source doesn't give the bytes asked of it
     /// ([`Error::Io`]).
-    pub fn prefix(&self, len: usize, limits: &Limits) -> Result<Reading<Prefix<&S>>, Error> {
+    pub fn prefix(&self, len: usize, bounds: &Bounds) -> Result<Reading<Prefix<&S>>, Error> {
         phase!(DEBUG, "prefix", len = len);
         // Every option named, so that one more has its say here.
         // Opened by the empty password, its handler's key given it after;
         // its faults looked for where this reading's are.
         let options = Options {
-            limits: *limits,
+            bounds: *bounds,
             section: None,
             flate: self.reader.flate,
             passwords: &[],
@@ -1062,6 +1083,7 @@ impl<S: ByteSource> Reading<S> {
                 false => Faults::Off,
             },
             rules: self.reader.rules,
+            caps: self.reader.caps,
         };
         let source = Prefix::new(&self.source, len);
         let part = source.len() < self.source.len();
@@ -1254,7 +1276,7 @@ impl<S: ByteSource> Reading<S> {
     /// read as the reader reads an object stream's (references followed
     /// through what's read and kept, but in a cross-reference stream's,
     /// whose values are direct), up to `limit` bytes or
-    /// [`Limits::stream`](super::Limits::stream), whichever is less, so a
+    /// [`Bounds::stream_bytes`], whichever is less, so a
     /// caller with a budget of its own has a stream decoded no further than
     /// it could take; `usize::MAX` for the reading's own cap alone. What's
     /// decoded isn't kept, nor counted against the reading's budget, which
@@ -1302,7 +1324,7 @@ impl<S: ByteSource> Reading<S> {
     /// `JPXDecode`) and returning the decoded bytes together with any remaining [`FilterTail`].
     ///
     /// Decryption, `/Filter` and `/DecodeParms` resolution, and output size caps (`limit` and
-    /// [`Limits::stream`](super::Limits::stream), whichever is smaller) follow the exact same rules
+    /// [`Bounds::stream_bytes`], whichever is smaller) follow the exact same rules
     /// as [`Reading::decoded_within`], including streams with no leading standard filters (whose
     /// raw/decrypted payload is capped at `limit` with [`Fault::Limit`](pdf_filters::Fault::Limit)).
     ///
@@ -1338,12 +1360,12 @@ impl<S: ByteSource> Reading<S> {
 
     /// Whether a decode asked for within `limit` is held to the reader's own
     /// cap on a stream's data instead
-    /// ([`Limits::stream`](super::Limits::stream)), that being the less:
+    /// ([`Bounds::stream_bytes`]), that being the less:
     /// past it is then [`Why::Capped`], not the caller's [`Why::Limit`]. At
     /// equal it's the caller's, the data being past what was asked for
     /// either way.
     pub(super) fn capped_at(&self, limit: usize) -> bool {
-        self.reader.limits.stream < limit
+        self.reader.bounds.stream_bytes < limit
     }
 
     /// [`Reading::decoded_within`], the stream `object` where it's given:
@@ -1356,7 +1378,7 @@ impl<S: ByteSource> Reading<S> {
         object: Option<Result<&'f Object, &Unread>>,
         limit: usize,
     ) -> Result<Vec<u8>, Error> {
-        let limit = limit.min(self.reader.limits.stream);
+        let limit = limit.min(self.reader.bounds.stream_bytes);
         match self.decoded_as(id, object, limit) {
             // Only a stream with no filters comes back longer than its limit.
             Ok(mut data) if data.len() > limit => {
@@ -1378,7 +1400,7 @@ impl<S: ByteSource> Reading<S> {
         object: Option<Result<&'f Object, &Unread>>,
         limit: usize,
     ) -> (Result<Vec<u8>, Error>, Option<FilterTail>) {
-        let limit = limit.min(self.reader.limits.stream);
+        let limit = limit.min(self.reader.bounds.stream_bytes);
         let (decoded, tail) = self.decoded_standard_as(id, object, limit);
         let decoded = match decoded {
             Ok(mut data) if data.len() > limit => {
@@ -1701,7 +1723,7 @@ impl<S: ByteSource> Reading<S> {
     /// object streams they're in decoded and kept: about what reading the
     /// file whole takes again. Each object `doc` holds unread
     /// ([`Document::unread`]) is one the reading doesn't read either: one
-    /// it reads, as under larger [`Limits`], would be left out of what
+    /// it reads, as under larger [`Bounds`], would be left out of what
     /// `doc` writes and not out of what the reading's own document writes.
     /// One `doc` doesn't list at all, removed or never listed (an object
     /// stream's members past where its data was cut off), isn't asked of,
@@ -1734,7 +1756,7 @@ impl<S: ByteSource> Reading<S> {
     /// and it's refused ([`Error::Unlike`]): another file, the file changed
     /// since `doc` was read, a reading as of another revision
     /// ([`Options::section`]) whose object at a number isn't `doc`'s, or
-    /// under other limits. So it is where the encryption isn't alike
+    /// under other bounds. So it is where the encryption isn't alike
     /// ([`Error::UnlikeEncryption`]): the same objects' bytes under another
     /// `/ID`, whose key is another, or `doc` read by no password that opens
     /// the file, or by one where the reading wasn't. And so it is where the
@@ -1881,7 +1903,7 @@ impl<'o, S: ByteSource> Resolve<'o> for &'o Reading<S> {
 /// A stream's data as a viewer takes it ([`Streams`]), by
 /// [`Reading::decoded_within`], owned: what decoded of a stream that decodes
 /// in part, as PDFium takes it, unless what stopped it is the limit, at most
-/// `limit` bytes or [`Limits::stream`](super::Limits::stream), whichever is
+/// `limit` bytes or [`Bounds::stream_bytes`], whichever is
 /// less. Where it gives none, it says why in a resolver's words ([`Why`]):
 /// first what its resolver says of the object ([`Resolve::try_resolve`]), so
 /// that an object that doesn't read is said as a reference to it is; then,
@@ -2030,7 +2052,7 @@ pub(crate) fn missing(id: ObjectId) -> Unreadable {
 /// as [`Unread::unreadable`] says. A decode the limit stopped is past the
 /// caller's limit ([`Why::Limit`]), or past the reader's own cap
 /// ([`Why::Capped`]) where `capped` says that was the bound: where the
-/// limit asked for is past [`Limits::stream`](super::Limits::stream), as a
+/// limit asked for is past [`Bounds::stream_bytes`], as a
 /// reading's `capped` is. So a [`Source`] of one's own whose
 /// `decoded_within` is a reading's, or reads as one does, gives a viewer
 /// what a reading's [`Streams`] gives, through this.

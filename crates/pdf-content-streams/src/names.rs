@@ -7,11 +7,13 @@ use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::ops::{Bound, Range};
 
+use pdf_objects::limits::Budget;
+
 use crate::balance::Balance;
 use crate::error::Error;
 use crate::inline::{ResCx, expanded};
 use crate::iter;
-use crate::limits::Limits;
+use crate::limits::{CodedEnds, ReadAs};
 use crate::operations::Operation;
 use crate::page::{Concat, SpanAcross};
 use crate::phases::phase;
@@ -149,11 +151,12 @@ impl<'a> Operation<'a> {
     /// for an operation that names none.
     ///
     /// ```
-    /// use pdf_content_streams::{Limits, ResCx, ResKind, operations};
+    /// use pdf_content_streams::pdf_objects::limits::Budget;
+    /// use pdf_content_streams::{ResCx, ResKind, operations};
     ///
     /// let content = b"/F1 12 Tf /DeviceRGB cs /Im#201 Do";
-    /// let (res, limits) = (ResCx::none(), Limits::DEFAULT);
-    /// let named: Vec<_> = operations(content, &res, &limits)
+    /// let res = ResCx::none();
+    /// let named: Vec<_> = operations(content, &res, Budget::default())
     ///     .map(|op| op.unwrap().resource())
     ///     .collect();
     /// assert_eq!(named[0], Some((ResKind::Font, b"F1"[..].into())));
@@ -187,8 +190,9 @@ impl<'a> Operation<'a> {
     }
 }
 
-/// The resource names `content` uses, its operations read with `res`
-/// under `limits`, but for those only operations inside `except` use
+/// The resource names `content` uses, its operations read with `res`,
+/// inline images' coded data's ends found as `ends` says, spending
+/// `budget`, but for those only operations inside `except` use
 /// (ranges to be taken out, whole streams among them):
 /// - `Tf`'s font, `Do`'s XObject, `gs`'s ExtGState and `sh`'s shading;
 /// - `cs` and `CS`'s color space, and an inline image's, but for the
@@ -204,18 +208,19 @@ impl<'a> Operation<'a> {
 /// to its operator is.
 ///
 /// ```
-/// use pdf_content_streams::{Concat, Limits, ResCx, ResKind, names_used};
+/// use pdf_content_streams::pdf_objects::limits::Budget;
+/// use pdf_content_streams::{CodedEnds, Concat, ResCx, ResKind, names_used};
 ///
 /// let first: &[u8] = b"/GS0 gs /F1 9 Tf";
 /// let page = Concat::new(&[first, b"/Artifact BMC /F2 9 Tf EMC"]);
-/// let (res, limits) = (ResCx::none(), Limits::DEFAULT);
-/// let names = names_used(&page, &res, &limits, &[]).unwrap();
+/// let (res, ends, mut budget) = (ResCx::none(), CodedEnds::StandIn, Budget::default());
+/// let names = names_used(&page, &res, ends, &mut budget, &[]).unwrap();
 /// let fonts: Vec<_> = names.of(ResKind::Font).collect();
 /// assert_eq!(fonts, [b"F1", b"F2"]);
 ///
 /// // The second stream to be taken out.
 /// let second = page.span(page.range(1));
-/// let names = names_used(&page, &res, &limits, &[second]).unwrap();
+/// let names = names_used(&page, &res, ends, &mut budget, &[second]).unwrap();
 /// let fonts: Vec<_> = names.of(ResKind::Font).collect();
 /// assert_eq!(fonts, [b"F1"]);
 /// assert!(names.contains(ResKind::ExtGState, b"GS0"));
@@ -227,7 +232,19 @@ impl<'a> Operation<'a> {
 pub fn names_used(
     content: &Concat,
     res: &ResCx,
-    limits: &Limits,
+    ends: CodedEnds,
+    budget: &mut Budget,
+    except: &[SpanAcross],
+) -> Result<NameSet, Error> {
+    names_used_as(content, res, ReadAs::new(ends), budget, except)
+}
+
+/// [`names_used`], its operations read as `how` says.
+pub(crate) fn names_used_as(
+    content: &Concat,
+    res: &ResCx,
+    how: ReadAs,
+    budget: &mut Budget,
     except: &[SpanAcross],
 ) -> Result<NameSet, Error> {
     phase!(
@@ -237,7 +254,7 @@ pub fn names_used(
         streams = content.stream_count(),
         ranges = except.len(),
     );
-    Ok(kept(content, res, limits, except)?.names)
+    Ok(kept_as(content, res, how, budget, except)?.names)
 }
 
 /// What's left of content once ranges are taken out, read in one pass
@@ -254,7 +271,8 @@ pub struct Kept {
     pub dropped: NameSet,
 }
 
-/// What `content`, its operations read with `res` under `limits`, keeps
+/// What `content`, its operations read with `res`, inline images' coded
+/// data's ends found as `ends` says, spending `budget`, keeps
 /// once the operations inside `drop` (ranges to be taken out, whole
 /// streams among them) are taken out: an operation is inside a range when
 /// everything from its first operand to its operator is.
@@ -265,7 +283,19 @@ pub struct Kept {
 pub fn kept(
     content: &Concat,
     res: &ResCx,
-    limits: &Limits,
+    ends: CodedEnds,
+    budget: &mut Budget,
+    drop: &[SpanAcross],
+) -> Result<Kept, Error> {
+    kept_as(content, res, ReadAs::new(ends), budget, drop)
+}
+
+/// [`kept`], its operations read as `how` says.
+pub(crate) fn kept_as(
+    content: &Concat,
+    res: &ResCx,
+    how: ReadAs,
+    budget: &mut Budget,
     drop: &[SpanAcross],
 ) -> Result<Kept, Error> {
     phase!(
@@ -278,16 +308,19 @@ pub fn kept(
     let drop = Dropped::new(drop.iter().filter_map(|&s| content.offsets(s)));
     let mut kept = Kept::default();
     let mut inside = NameSet::default();
-    for op in content.operations(res, limits) {
-        let op = op?;
-        match drop.holds(op.range()) {
-            true => inside.take(&op),
-            false => {
-                kept.names.take(&op);
-                kept.balance.take(&op);
+    content.lend(res, how, budget, |operations| {
+        for op in operations {
+            let op = op?;
+            match drop.holds(op.range()) {
+                true => inside.take(&op),
+                false => {
+                    kept.names.take(&op);
+                    kept.balance.take(&op);
+                }
             }
         }
-    }
+        Ok::<_, Error>(())
+    })?;
     kept.dropped.names = (inside.names)
         .into_iter()
         .filter(|n| !kept.names.names.contains(n))

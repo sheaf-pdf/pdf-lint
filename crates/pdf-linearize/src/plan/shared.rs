@@ -5,14 +5,16 @@
 //! twice at most, so a third page stops where the second did and learns nothing
 //! of what's under what they share. These are walks of their own, under the
 //! same stops: one for each list, marking what it's seen with a stamp so that
-//! nothing is cleared between walks. So they cost the sum over the lists of
-//! what each reaches, and stop at a cap.
+//! nothing is cleared between walks, and a cycle is walked once. So they cost
+//! the sum over the lists of what each reaches, which a check spends of its
+//! budget, and stop where that runs out.
 
 use std::ops::Range;
 
 use super::place::{Flat, NONE};
+use pdf_objects::limits::Budget;
+
 use super::{Error, Group};
-use crate::Limits;
 
 /// What the lists are made from.
 pub(super) struct Walks<'a> {
@@ -27,7 +29,6 @@ pub(super) struct Walks<'a> {
     /// Each embedded file's root.
     pub files: &'a [u32],
     pub entries: usize,
-    pub limits: &'a Limits,
 }
 
 /// The lists, one after another, and each page's and group's range of them.
@@ -40,8 +41,11 @@ pub(super) struct Lists {
 }
 
 /// A walk's state, kept between them.
-struct Walker<'a> {
+struct Walker<'a, 'b> {
     walks: &'a Walks<'a>,
+    /// What making them spends: a unit of work each object and reference
+    /// looked at, and each entry listed's bytes of memory.
+    budget: &'b mut Budget,
     /// The walk each object and each entry was last met on.
     object_met: Vec<u32>,
     entry_met: Vec<u32>,
@@ -51,10 +55,11 @@ struct Walker<'a> {
     visits: u64,
 }
 
-/// Every list `walks` asks for, or the cap that stopped them.
-pub(super) fn lists(walks: Walks<'_>) -> Result<Lists, Error> {
+/// Every list `walks` asks for, or the budget that stopped them.
+pub(super) fn lists(walks: Walks<'_>, budget: &mut Budget) -> Result<Lists, Error> {
     let mut walker = Walker {
         walks: &walks,
+        budget,
         object_met: vec![0; walks.flat.ids.len()],
         entry_met: vec![0; walks.entries],
         walk: 0,
@@ -88,7 +93,7 @@ pub(super) fn lists(walks: Walks<'_>) -> Result<Lists, Error> {
     })
 }
 
-impl Walker<'_> {
+impl Walker<'_, '_> {
     /// The entries of what `roots` reach, listed in order, `page` being the
     /// page walked from, if one is, which a walk may enter though it's a stop.
     fn walk(&mut self, roots: &[u32], page: Option<u32>) -> Result<Range<usize>, Error> {
@@ -100,24 +105,15 @@ impl Walker<'_> {
         }
         while let Some(at) = self.stack.pop() {
             let refs = walks.flat.refs(at);
-            self.visits = self.visits.saturating_add(1 + refs.len() as u64);
-            if self.visits > walks.limits.shared_visits {
-                return Err(Error::TooManySharedVisits {
-                    visits: self.visits,
-                    limit: walks.limits.shared_visits,
-                });
-            }
+            let looked = 1 + refs.len() as u64;
+            self.budget.charge_work(looked)?;
+            self.visits = self.visits.saturating_add(looked);
             let entry = walks.entry[at as usize];
             if entry != NONE {
                 let met = &mut self.entry_met[entry as usize];
                 if std::mem::replace(met, self.walk) != self.walk {
+                    self.budget.charge_bytes(size_of::<u32>())?;
                     self.listed.push(entry);
-                    if self.listed.len() > walks.limits.shared_entries {
-                        return Err(Error::TooManySharedEntries {
-                            entries: self.listed.len(),
-                            limit: walks.limits.shared_entries,
-                        });
-                    }
                 }
             }
             for &r in refs {

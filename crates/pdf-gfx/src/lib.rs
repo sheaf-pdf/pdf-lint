@@ -18,8 +18,13 @@
 //!   `ExtGState` parameters (`gs`), paths & stroked bounds ([`PathDrawn`],
 //!   [`Seg`]), path/text/form clipping ([`Clip`]), placed images & effective
 //!   DPI ([`ImageDrawn`]), shadings ([`ShadingDrawn`]), marked content
-//!   ([`Mark`], [`Marks`]), and placed text glyphs ([`TextShow`], [`Glyph`])
-//!   under strict per-page [`Limits`].
+//!   ([`Mark`], [`Marks`]), and placed text glyphs ([`TextShow`], [`Glyph`]),
+//!   spending the call's [`Budget`](pdf_objects::limits::Budget) across the
+//!   page and every form it draws (its work on operators, glyphs, path
+//!   segments and content interpreted, its memory on what's decompressed and
+//!   held) and stopping forms at
+//!   [`FORM_DEPTH`](pdf_content_streams::FORM_DEPTH), saved states at
+//!   [`STATES`] and marked content at [`MARKED`].
 //! - **Position-independent content re-encoding ([`encode`], [`encode_with`], [`EncodedPage`]):**
 //!   Rewrites relative line-moving text operators (`Td`, `TD`, `T*`, `'`, `"`)
 //!   into standalone `Tm` + `Td` pairs so lines no longer depend on `TL` or
@@ -32,9 +37,10 @@
 //!   underline), rounded rectangles, ellipses, placed images/Form XObjects, and
 //!   `TJ`-kerned text over [`ContentWriter`](pdf_content_streams::ContentWriter).
 //! - **Default appearance strings ([`DefaultAppearance`]):**
-//!   Parses a `/DA` string (ISO 32000-2, §12.7.4.3) under
-//!   [`pdf_content_streams::Limits`] into its font resource name and size
-//!   (`Tf`, with a size of exactly `0` kept as auto-size), device color, and
+//!   Parses a `/DA` string (ISO 32000-2, §12.7.4.3), spending a
+//!   [`Budget`](pdf_objects::limits::Budget) as content's lexer does, into
+//!   its font resource name and size (`Tf`, with a size of exactly `0` kept
+//!   as auto-size), device color, and
 //!   text-state scalars (`Tc`, `Tw`, `Tz`, `TL`, `Tr`, `Ts`), and writes it
 //!   back deterministically,
 //!   so annotations and form fields share one reader and writer.
@@ -82,8 +88,9 @@
 //!
 //! use pdf_gfx::pdf_content_streams::{Color, Concat, Res, Reserved};
 //! use pdf_gfx::pdf_fonts::{Fonts, Std14};
+//! use pdf_gfx::pdf_objects::limits::Budget;
 //! use pdf_gfx::pdf_objects::{Object, ObjectId, Unreadable, Why, WithStreams};
-//! use pdf_gfx::{Canvas, Kind, Limits, Opts, PageGeom, Point, Rect, Rotation, interpret};
+//! use pdf_gfx::{Canvas, Kind, Opts, PageGeom, Point, Rect, Rotation, interpret};
 //!
 //! // Draw a filled rectangle and a line of Helvetica text onto a Letter page.
 //! let mut canvas = Canvas::new();
@@ -112,13 +119,14 @@
 //! });
 //! let content = Concat::new(&[&bytes]);
 //! let mut glyph_boxes = Vec::new();
+//! let mut budget = Budget::default();
 //! let summary = interpret(
 //!     streams,
 //!     &content,
 //!     Some(&resources),
-//!     &Limits::DEFAULT,
 //!     &Fonts::default(),
 //!     Opts::default(),
+//!     &mut budget,
 //!     |event| {
 //!         if let Kind::Text(show) = event.kind {
 //!             glyph_boxes.extend(show.glyphs().map(|g| g.quad.bounds()));
@@ -128,6 +136,7 @@
 //! )
 //! .unwrap();
 //! assert_eq!(summary.glyphs, 5);
+//! assert!(budget.work_used() >= 5);
 //!
 //! // Convert the first glyph's bounding box from PageSpace (`y` up) to ViewSpace (`y` down).
 //! let geom = PageGeom::new(Rect::LETTER, None, Rotation::R0);
@@ -181,7 +190,7 @@ pub use geom::{Matrix, PageGeom, PageSize, Point, Quad, Rect, Rotation};
 pub use interp::{At, Event, Forms, Kind, Opts, Summary, Wants, interpret, interpret_with};
 #[cfg(feature = "text-layout")]
 pub use layout::{PageChar, SearchOpts, TextLine, TextMatch, TextPage, TextPageOpts};
-pub use limits::{Cap, Limits};
+pub use limits::{Cap, MARKED, STATES};
 pub use marked::{Mark, MarkProps, Marks, MarksIter};
 pub use path::{PathDrawn, Seg};
 #[cfg(all(feature = "embed", feature = "text-layout"))]

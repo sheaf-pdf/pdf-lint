@@ -20,16 +20,19 @@
 //! The reader goes on past what it can: an attribute that doesn't read, a
 //! value that doesn't, or one that holds an element beside its text, is a
 //! [`Fault`] and the walk goes on, so a claim elsewhere still counts. Past
-//! that, XML that stops making sense or a packet past its caps
-//! ([`Limits::xmp_bytes`], [`Limits::xmp_depth`], [`Limits::xmp_bindings`])
+//! that, XML that stops making sense or a packet past its caps (the
+//! budget's [`stream_bytes`](pdf_objects::limits::Bounds::stream_bytes),
+//! [`XMP_DEPTH`](crate::XMP_DEPTH), [`XMP_BINDINGS`](crate::XMP_BINDINGS))
 //! is an [`Error`], holding what was read before it. No DOCTYPE is read: an
 //! entity it declares isn't expanded, and only the five XML predefines, and
 //! character references, stand for anything.
 
+use std::borrow::Cow;
 use std::fmt;
 use std::fmt::Write as _;
 
 use pdf_objects::fault::{Place, Sink};
+use pdf_objects::limits::{Budget, HOPS};
 use pdf_objects::{Dict, ObjectId, Resolve, Span, Streams, Unreadable, Value, Why};
 use quick_xml::NsReader;
 use quick_xml::encoding::EncodingError;
@@ -39,13 +42,16 @@ use quick_xml::events::{BytesRef, BytesStart, Event};
 use quick_xml::name::{LocalName, Namespace, NamespaceError, ResolveResult};
 
 use crate::info::{Len, len};
+use crate::limits::Caps;
 use crate::phases::phase;
-use crate::{Fault, HOPS, Limits, too_long};
+use crate::{Fault, too_long};
 
 mod metadata;
 #[cfg(test)]
 mod tests;
 
+#[cfg(any(test, fuzzing))]
+pub(crate) use metadata::read_metadata_under;
 pub use metadata::{
     InfoField, Metadata, check_info_sync, date_to_xmp, read_metadata, read_metadata_from,
     write_metadata, xmp_to_date,
@@ -325,14 +331,17 @@ pub struct Error {
 #[derive(Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum XmpWhy {
-    /// It's longer than [`Limits::xmp_bytes`]: the rest isn't read, or, read
-    /// through a file's streams ([`read_from`]), none of it.
+    /// It's longer than the budget's
+    /// [`stream_bytes`](pdf_objects::limits::Bounds::stream_bytes): the rest
+    /// isn't read, or, read through a file's streams ([`read_from`]), none of
+    /// it, as where it's longer than the budget's memory left.
     #[error("it's longer than is read")]
     TooLong,
-    /// An element below [`Limits::xmp_depth`] levels.
+    /// An element below [`XMP_DEPTH`](crate::XMP_DEPTH) levels.
     #[error("it nests deeper than is read")]
     TooDeep,
-    /// More namespaces bound at once than [`Limits::xmp_bindings`].
+    /// More namespaces bound at once than
+    /// [`XMP_BINDINGS`](crate::XMP_BINDINGS).
     #[error("it binds more namespaces at once than are read")]
     TooManyBindings,
     /// What isn't XML, in the XML reader's words.
@@ -451,7 +460,7 @@ struct Open {
 /// comment claims nothing:
 ///
 /// ```
-/// use pdf_semantics::Limits;
+/// use pdf_semantics::pdf_objects::limits::Budget;
 /// use pdf_semantics::xmp::{self, PdfA};
 ///
 /// let packet = br#"<rdf:Description xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
@@ -460,7 +469,7 @@ struct Open {
 ///     <!-- <a:part>3</a:part> -->
 /// </rdf:Description>"#;
 ///
-/// let claims = xmp::read(packet, None, &Limits::DEFAULT, &mut ()).unwrap();
+/// let claims = xmp::read(packet, None, &Budget::default(), &mut ()).unwrap();
 /// assert_eq!(claims.pdfa_part.as_deref(), Some("2"));
 /// assert_eq!(claims.pdfa_conformance.as_deref(), Some("b"));
 ///
@@ -471,31 +480,45 @@ struct Open {
 /// # Errors
 ///
 /// An [`Error`] holding what was read before it and where it stopped:
-/// [`XmpWhy::TooLong`] for a packet past [`Limits::xmp_bytes`], read as far
-/// as that; [`XmpWhy::TooDeep`] for an element below [`Limits::xmp_depth`]
+/// [`XmpWhy::TooLong`] for a packet past `budget`'s
+/// [`stream_bytes`](Budget::stream_bytes), read as far as that;
+/// [`XmpWhy::TooDeep`] for an element below [`XMP_DEPTH`](crate::XMP_DEPTH)
 /// levels; [`XmpWhy::TooManyBindings`] for more namespaces bound at once
-/// than [`Limits::xmp_bindings`]; and [`XmpWhy::Xml`] for what isn't XML,
-/// in the XML reader's words.
+/// than [`XMP_BINDINGS`](crate::XMP_BINDINGS); and [`XmpWhy::Xml`] for what
+/// isn't XML, in the XML reader's words.
 // A packet's read once a file, and its error holds what's read.
 #[allow(clippy::result_large_err)]
 pub fn read<S: Sink<Fault> + ?Sized>(
     xml: &[u8],
     stream: Option<ObjectId>,
-    limits: &Limits,
+    budget: &Budget,
+    sink: &mut S,
+) -> Result<Claims, Error> {
+    read_under(xml, stream, &Caps::DEFAULT, budget.stream_bytes(), sink)
+}
+
+/// [`read`] under `caps`, `bytes` read at most.
+#[allow(clippy::result_large_err)]
+pub(crate) fn read_under<S: Sink<Fault> + ?Sized>(
+    xml: &[u8],
+    stream: Option<ObjectId>,
+    caps: &Caps,
+    bytes: usize,
     sink: &mut S,
 ) -> Result<Claims, Error> {
     phase!(DEBUG, "read", bytes = xml.len());
-    read_as(xml, stream, limits, sink, false)
+    read_as(xml, stream, caps, bytes, sink, false)
 }
 
-/// [`read`], and with `expand`, each empty element given by the XML reader
-/// as a start tag and an end tag, which reads the same: the fuzz body's
-/// check that the two forms are read alike.
+/// [`read_under`], and with `expand`, each empty element given by the XML
+/// reader as a start tag and an end tag, which reads the same: the fuzz
+/// body's check that the two forms are read alike.
 #[allow(clippy::result_large_err)]
 pub(crate) fn read_as<S: Sink<Fault> + ?Sized>(
     xml: &[u8],
     stream: Option<ObjectId>,
-    limits: &Limits,
+    caps: &Caps,
+    bytes: usize,
     sink: &mut S,
     expand: bool,
 ) -> Result<Claims, Error> {
@@ -504,13 +527,13 @@ pub(crate) fn read_as<S: Sink<Fault> + ?Sized>(
         tell(sink, stream, 0, end, Fault::XmpNotUtf8);
         return Ok(claims);
     }
-    let cut = xml.len() > limits.xmp_bytes;
-    let data = &xml[..xml.len().min(limits.xmp_bytes)];
+    let cut = xml.len() > bytes;
+    let data = &xml[..xml.len().min(bytes)];
     let mut reader = NsReader::from_reader(data);
     reader.config_mut().allow_dangling_amp = true;
     reader.config_mut().expand_empty_elements = expand;
-    (reader.resolver_mut()).set_max_declarations_per_element(limits.xmp_bindings);
-    let depth = limits.xmp_depth.min(usize::from(u16::MAX) - 1);
+    (reader.resolver_mut()).set_max_declarations_per_element(caps.xmp_bindings);
+    let depth = caps.xmp_depth.min(usize::from(u16::MAX) - 1);
     // How many namespaces each element open has bound, and them all.
     let (mut levels, mut bindings): (Vec<usize>, usize) = (Vec::new(), 0);
     // The claims' elements open, innermost last: at most one a level.
@@ -539,7 +562,7 @@ pub(crate) fn read_as<S: Sink<Fault> + ?Sized>(
                     return stop(claims, start, XmpWhy::TooDeep);
                 }
                 let bound = bound(tag);
-                if bindings + bound > limits.xmp_bindings {
+                if bindings + bound > caps.xmp_bindings {
                     return stop(claims, start, XmpWhy::TooManyBindings);
                 }
                 for attribute in tag.attributes() {
@@ -771,10 +794,12 @@ fn stream_of<'o, R: Resolve<'o>>(
 /// decoded through its filters, read ([`read`]) as that stream's, so each
 /// fault's [`Place`] names it. None where there's no such stream.
 ///
-/// The data is asked for under [`Limits::xmp_bytes`], so a packet longer
-/// than that has nothing read, where [`read`], given its bytes, reads as
-/// far as the cap. Data longer than was asked for, whatever gave it, is
-/// past the cap too. pdf-structure's reading, by reference, gives both the
+/// The data is asked for under `budget`'s
+/// [`stream_limit`](Budget::stream_limit), its stream's bytes or the memory
+/// it has left, whichever's less, and charged to its memory while it's read,
+/// so a packet longer than that has nothing read, where [`read`], given its
+/// bytes, reads as far as the cap. Data longer than was asked for, whatever
+/// gave it, is past the cap too. pdf-structure's reading, by reference, gives both the
 /// objects and the data, as its document does where it holds the data or
 /// is read beside its reading; pdf-objects'
 /// [`WithStreams`](pdf_objects::WithStreams) makes one of a resolver and a
@@ -788,7 +813,7 @@ fn stream_of<'o, R: Resolve<'o>>(
 /// ([`Streams::decoded`]), and [`read`].
 ///
 /// ```
-/// use pdf_semantics::Limits;
+/// use pdf_semantics::pdf_objects::limits::Budget;
 /// use pdf_semantics::pdf_objects::{
 ///     Object, ObjectId, Unreadable, Why, WithStreams, dict, resolve_fn,
 /// };
@@ -807,7 +832,7 @@ fn stream_of<'o, R: Resolve<'o>>(
 /// });
 /// let catalog = dict! { "Type" => Object::name("Catalog"), "Metadata" => Object::reference(5) };
 ///
-/// let claims = xmp::read_from(file, &catalog, &Limits::DEFAULT, &mut ()).unwrap();
+/// let claims = xmp::read_from(file, &catalog, &mut Budget::default(), &mut ()).unwrap();
 /// assert_eq!(claims.unwrap().pdfa_part.as_deref(), Some("4"));
 /// ```
 ///
@@ -824,7 +849,19 @@ fn stream_of<'o, R: Resolve<'o>>(
 pub fn read_from<'o, O: Resolve<'o> + Streams, S: Sink<Fault> + ?Sized>(
     objects: O,
     catalog: &'o Dict,
-    limits: &Limits,
+    budget: &mut Budget,
+    sink: &mut S,
+) -> Result<Option<Claims>, Error> {
+    read_from_under(objects, catalog, &Caps::DEFAULT, budget, sink)
+}
+
+/// [`read_from`], under `caps`.
+#[allow(clippy::result_large_err)]
+pub(crate) fn read_from_under<'o, O: Resolve<'o> + Streams, S: Sink<Fault> + ?Sized>(
+    objects: O,
+    catalog: &'o Dict,
+    caps: &Caps,
+    budget: &mut Budget,
     sink: &mut S,
 ) -> Result<Option<Claims>, Error> {
     phase!(DEBUG, "read_from");
@@ -837,14 +874,32 @@ pub fn read_from<'o, O: Resolve<'o> + Streams, S: Sink<Fault> + ?Sized>(
     let Some(id) = found.map_err(|unreadable| unread(XmpWhy::Unreadable(unreadable)))? else {
         return Ok(None);
     };
-    let data = match objects.decoded(id, limits.xmp_bytes) {
+    let data = packet(&objects, id, budget).map_err(unread)?;
+    let read = read_under(&data, Some(id), caps, budget.stream_bytes(), sink).map(Some);
+    budget.release_bytes(data.len());
+    read
+}
+
+/// The data of the packet in stream `id`, asked of `objects` under
+/// `budget`'s [`stream_limit`](Budget::stream_limit) and charged to its
+/// memory, which the caller gives back once it's read; or why it isn't
+/// given: [`XmpWhy::TooLong`] past the limit, [`XmpWhy::Unreadable`] where
+/// it doesn't read.
+pub(crate) fn packet<'a, 'o, O: Resolve<'o> + Streams>(
+    objects: &'a O,
+    id: ObjectId,
+    budget: &mut Budget,
+) -> Result<Cow<'a, [u8]>, XmpWhy> {
+    let limit = budget.stream_limit();
+    match objects.decoded(id, limit) {
         // What gave it is distrusted: past the cap is past it.
-        Ok(data) if data.len() > limits.xmp_bytes => return Err(unread(XmpWhy::TooLong)),
-        Ok(data) => data,
-        Err(unreadable) if unreadable.why == Why::Limit => return Err(unread(XmpWhy::TooLong)),
-        Err(unreadable) => return Err(unread(XmpWhy::Unreadable(unreadable))),
-    };
-    read(&data, Some(id), limits, sink).map(Some)
+        Ok(data) if data.len() > limit || budget.charge_bytes(data.len()).is_err() => {
+            Err(XmpWhy::TooLong)
+        }
+        Ok(data) => Ok(data),
+        Err(unreadable) if unreadable.why == Why::Limit => Err(XmpWhy::TooLong),
+        Err(unreadable) => Err(XmpWhy::Unreadable(unreadable)),
+    }
 }
 
 /// A packet claiming what `claims` hold, for a file's `/Metadata` stream
@@ -863,7 +918,7 @@ pub fn read_from<'o, O: Resolve<'o> + Streams, S: Sink<Fault> + ?Sized>(
 /// /Metadata /Subtype /XML`, unfiltered where a PDF/A part wants it so.
 ///
 /// ```
-/// use pdf_semantics::Limits;
+/// use pdf_semantics::pdf_objects::limits::Budget;
 /// use pdf_semantics::xmp::{self, Claims, WriteError};
 ///
 /// let mut claims = Claims::default();
@@ -871,7 +926,7 @@ pub fn read_from<'o, O: Resolve<'o> + Streams, S: Sink<Fault> + ?Sized>(
 /// claims.pdfa_conformance = Some("B".into());
 /// let packet = xmp::write(&claims).unwrap();
 /// assert!(packet.contains("<pdfaid:conformance>B</pdfaid:conformance>"));
-/// assert_eq!(xmp::read(packet.as_bytes(), None, &Limits::DEFAULT, &mut ()), Ok(claims.clone()));
+/// assert_eq!(xmp::read(packet.as_bytes(), None, &Budget::default(), &mut ()), Ok(claims.clone()));
 ///
 /// // Read back, a value is trimmed, so one with white space round it is refused.
 /// claims.pdfua_part = Some(" 1".into());

@@ -4,9 +4,11 @@ use std::collections::BTreeMap;
 use std::ops::ControlFlow;
 
 use pdf_content_streams::{
-    Blend, Color, Concat, FillRule, GState, Join, LineCap, LineJoin, Paint, Res, Reserved, TextMode,
+    Blend, Color, Concat, FORM_DEPTH, FillRule, GState, Join, LineCap, LineJoin, Paint, Res,
+    Reserved, TextMode,
 };
 use pdf_fonts::{Fonts, Std14};
+use pdf_objects::limits::{Bounds, Budget, BudgetExhausted, WORK_BYTES};
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{Dict, Object, ObjectId, Stream, Unreadable, Why, WithStreams, dict};
 use pdf_semantics::pages;
@@ -14,8 +16,8 @@ use pdf_semantics::pages;
 use crate::{
     ActiveColorSpace, BlendState, BoxBorder, BoxBorderStyle, Canvas, Cap, Clip, ClipPart,
     ColorValues, DashPattern, DefaultAppearance, EncodedPage, Error, Fault, FormUse, Forms,
-    ImageDrawn, ImageOf, Kind, Limits, Mark, MarkProps, Marks, Matrix, Opts, PageGeom, PathDrawn,
-    Point, Quad, Rect, Refused, RenderingIntent, Rotation, Seg, ShadingDrawn, SoftMask,
+    ImageDrawn, ImageOf, Kind, MARKED, Mark, MarkProps, Marks, Matrix, Opts, PageGeom, PathDrawn,
+    Point, Quad, Rect, Refused, RenderingIntent, Rotation, STATES, Seg, ShadingDrawn, SoftMask,
     SoftMaskKind, SoftMaskParams, State, Summary, TextPiece, TextState, TransparencyGroup,
     Unwritable, UseId, Wants, encode, encode_with, fuzz, interpret, interpret_with,
 };
@@ -86,7 +88,6 @@ fn public_types_are_send_and_sync() {
     check::<Matrix>();
     check::<Rotation>();
     check::<PageGeom>();
-    check::<Limits>();
     check::<Cap>();
     check::<Error>();
     check::<Unwritable>();
@@ -246,9 +247,9 @@ fn debug_hygiene_never_leaks_plaintext_names_or_tags() {
         store.as_streams(),
         &concat,
         Some(&resources),
-        &Limits::DEFAULT,
         &fonts,
         Opts::default(),
+        &mut Budget::default(),
         &mut faults,
         |ev| {
             debugs.push(format!("{:?}", ev.state));
@@ -271,8 +272,8 @@ fn debug_hygiene_never_leaks_plaintext_names_or_tags() {
         store.as_streams(),
         &concat,
         Some(&resources),
-        &Limits::DEFAULT,
         &fonts,
+        &mut Budget::default(),
     )
     .unwrap();
     debugs.push(format!("{encoded:?}"));
@@ -283,9 +284,9 @@ fn debug_hygiene_never_leaks_plaintext_names_or_tags() {
             store.as_streams(),
             &concat,
             Some(&resources),
-            &Limits::DEFAULT,
             &fonts,
             crate::TextPageOpts::default(),
+            &mut Budget::default(),
         )
         .unwrap();
         debugs.push(format!("{tp:?}"));
@@ -392,8 +393,8 @@ fn tracing_spans_never_contain_plaintext_or_names() {
             store.as_streams(),
             &concat,
             Some(&res),
-            &Limits::DEFAULT,
             &fonts,
+            &mut Budget::default(),
         )
         .unwrap();
     });
@@ -497,9 +498,9 @@ fn state_operators_colors_and_extgstate_rules() {
         store.as_streams(),
         &content,
         Some(&resources),
-        &Limits::DEFAULT,
         &fonts,
         Opts::default(),
+        &mut Budget::default(),
         &mut faults,
         |ev| {
             match ev.kind {
@@ -631,9 +632,9 @@ fn text_layout_tj_empty_string_quirk_and_vertical_writing() {
         store.as_streams(),
         &content,
         Some(&resources),
-        &Limits::DEFAULT,
         &fonts,
         Opts::default(),
+        &mut Budget::default(),
         |ev| {
             if let Kind::Text(show) = ev.kind {
                 if show.font.is_some_and(|f| f.is_vertical()) {
@@ -684,9 +685,9 @@ fn a_name_shown_by_tj_and_the_quotes_is_its_bytes() {
         store.as_streams(),
         &content,
         Some(&resources),
-        &Limits::DEFAULT,
         &fonts,
         Opts::default(),
+        &mut Budget::default(),
         |ev| {
             if let Kind::Text(show) = ev.kind {
                 let x = show.glyphs().next().map_or(f32::NAN, |g| g.origin.x);
@@ -741,9 +742,9 @@ fn booleans_are_strings_where_pdfiums_get_string_reads_them() {
         store.as_streams(),
         &content,
         Some(&resources),
-        &Limits::DEFAULT,
         &fonts,
         Opts::default(),
+        &mut Budget::default(),
         |ev| {
             match ev.kind {
                 Kind::Text(show) => shown.push(show.string.to_vec()),
@@ -762,14 +763,13 @@ fn booleans_are_strings_where_pdfiums_get_string_reads_them() {
     );
     assert_eq!(tags, [b"true".to_vec()]);
 
-    let mut budget = 1 << 20;
+    let mut budget = Bounds::DEFAULT.with_memory(1 << 20).budget();
     let fonts_shown = pdf_fonts::shown(
         store.as_streams(),
         &fonts,
         Some(&resources),
         &content,
         &pdf_content_streams::ResCx::none(),
-        &pdf_fonts::Limits::DEFAULT,
         &mut budget,
     );
     assert_eq!(fonts_shown.text(), "truefalsetrueABok");
@@ -811,9 +811,9 @@ fn embedded_truetype_outline_expands_glyph_quad() {
         store.as_streams(),
         &content,
         Some(&resources),
-        &Limits::DEFAULT,
         &fonts,
         Opts::default(),
+        &mut Budget::default(),
         |ev| {
             if let Kind::Text(show) = ev.kind {
                 for g in show.glyphs() {
@@ -865,9 +865,9 @@ fn predefined_cjk_cmap_decodes_glyphs() {
         store.as_streams(),
         &content,
         Some(&resources),
-        &Limits::DEFAULT,
         &fonts,
         Opts::default(),
+        &mut Budget::default(),
         |ev| {
             if let Kind::Text(show) = ev.kind {
                 for g in show.glyphs() {
@@ -912,9 +912,9 @@ fn paths_stroked_bounds_fast_buffer_and_single_point_clips() {
         store.as_streams(),
         &content,
         None,
-        &Limits::DEFAULT,
         &fonts,
         Opts::default(),
+        &mut Budget::default(),
         |ev| {
             if let Kind::Path(p) = ev.kind {
                 path_bounds.push(p.bounds);
@@ -958,9 +958,9 @@ fn clip_auto_merge_text_clips_and_deep_drop_safety() {
         store.as_streams(),
         &content,
         Some(&resources),
-        &Limits::DEFAULT,
         &fonts,
         Opts::default(),
+        &mut Budget::default(),
         |ev| {
             if matches!(ev.kind, Kind::Path(ref p) if p.paint != Paint::None) {
                 final_clip = ev.state.clip.clone();
@@ -1006,11 +1006,12 @@ fn clip_auto_merge_text_clips_and_deep_drop_safety() {
 }
 
 /// A clip's path segments are counted as it's built, each part's once, so
-/// that holding [`Limits::segments`] at every path operator never walks the
+/// that charging the segments held at every path operator never walks the
 /// clip: the count is what its parts hold, through a merge, a text part and
 /// the clip saved before them; 100,000 clips, each wider than the last so
-/// that none merges, are interpreted as quickly as one; and the cap still
-/// counts the clip's segments with those of the path being built.
+/// that none merges, are interpreted as quickly as one; and the budget's
+/// memory is charged for the clip's segments with those of the path being
+/// built, as they reach a new peak.
 #[test]
 fn a_clip_s_segments_are_counted_as_it_is_built() {
     let walked = |clip: &Clip| -> usize {
@@ -1075,15 +1076,15 @@ fn a_clip_s_segments_are_counted_as_it_is_built() {
             .flat_map(|i| format!("0 0 {i} {i} re W n ").into_bytes())
             .collect()
     };
-    let run = |content: &[u8], limits: &Limits| {
+    let run = |content: &[u8], budget: &mut Budget| {
         let mut ops = 0;
         let read = interpret(
             store.as_streams(),
             &Concat::new(&[content]),
             None,
-            limits,
             &fonts,
             Opts::default(),
+            budget,
             |ev| {
                 ops += usize::from(matches!(ev.kind, Kind::Op));
                 ControlFlow::Continue(())
@@ -1091,19 +1092,30 @@ fn a_clip_s_segments_are_counted_as_it_is_built() {
         );
         (read, ops)
     };
-    let (read, _) = run(&clips(100_000), &Limits::DEFAULT);
+    let (read, _) = run(&clips(100_000), &mut Budget::default());
     assert_eq!(read.unwrap().operators, 300_000);
     // 1,000 clips of 6 segments (`re` is `m`, four `l` and `h`), then a
-    // rectangle more being built, which passes 6,005 at its `re`.
+    // rectangle more being built, which holds 6,006 at its `re`.
     let content = clips(1_001);
-    let at = |segments: usize| Limits {
-        segments,
-        ..Limits::DEFAULT
+    let seg = size_of::<Seg>();
+    let held = |segments: usize| {
+        Bounds::DEFAULT
+            .with_memory(content.len() + segments * seg)
+            .budget()
     };
-    let (read, ops) = run(&content, &at(6_005));
-    assert_eq!(read.unwrap_err(), Error::Limit(Cap::Segments));
+    let (read, ops) = run(&content, &mut held(6_005));
+    assert_eq!(
+        read.unwrap_err(),
+        Error::Budget(BudgetExhausted::Bytes {
+            used: content.len() + 6_000 * seg,
+            requested: 6 * seg,
+            limit: content.len() + 6_005 * seg,
+        })
+    );
     assert_eq!(ops, 3_001);
-    assert!(run(&content, &at(6_006)).0.is_ok());
+    let mut budget = held(6_006);
+    assert!(run(&content, &mut budget).0.is_ok());
+    assert_eq!(budget.bytes_used(), content.len() + 6_006 * seg);
 }
 
 #[test]
@@ -1207,9 +1219,9 @@ fn forms_resource_fallback_cycles_images_shadings_and_marks() {
         store.as_streams(),
         &Concat::new(&[page_bytes]),
         Some(&resources),
-        &Limits::DEFAULT,
         &fonts,
         Opts::default(),
+        &mut Budget::default(),
         &mut faults,
         |ev| {
             match ev.kind {
@@ -1285,9 +1297,9 @@ fn forms_resource_fallback_cycles_images_shadings_and_marks() {
         store.as_streams(),
         &Concat::new(&[missing_stream_inline]),
         None,
-        &Limits::DEFAULT,
         &fonts,
         Opts::default(),
+        &mut Budget::default(),
         |ev| {
             if matches!(ev.kind, Kind::Image(_)) {
                 trunc_images += 1;
@@ -1304,12 +1316,12 @@ fn forms_resource_fallback_cycles_images_shadings_and_marks() {
         store.as_streams(),
         &Concat::new(&[b"/Fm1 Do /TopImg Do"]),
         Some(&resources),
-        &Limits::DEFAULT,
         &fonts,
         Opts {
             forms: Forms::Skip,
             wants: Wants::ALL,
         },
+        &mut Budget::default(),
         |ev| {
             if matches!(ev.kind, Kind::Image(_)) {
                 skip_images += 1;
@@ -1341,166 +1353,154 @@ fn limits_caps_not_finite_unreadable_and_wants_invariance() {
         "XObject" => dict! { "F1" => f1 },
     });
     let fonts = Fonts::default();
+    let run = |content: &[u8], resources: Option<&Object>, budget: &mut Budget| {
+        interpret(
+            store.as_streams(),
+            &Concat::new(&[content]),
+            resources,
+            &fonts,
+            Opts::default(),
+            budget,
+            |_| ControlFlow::Continue(()),
+        )
+    };
+    let work = |work: u64| Bounds::DEFAULT.with_work(work).budget();
+    let out_of_work = |used: u64, requested: u64, limit: u64| {
+        Error::Budget(BudgetExhausted::Work {
+            used,
+            requested,
+            limit,
+        })
+    };
 
-    // 1. States cap
-    let err = interpret(
-        store.as_streams(),
-        &Concat::new(&[b"q q q Q Q Q"]),
-        None,
-        &Limits {
-            states: 2,
-            ..Limits::DEFAULT
-        },
-        &fonts,
-        Opts::default(),
-        |_| ControlFlow::Continue(()),
-    )
-    .unwrap_err();
+    // 1. `q` saves at once stop at `STATES`.
+    let saves = |n: usize| b"q ".repeat(n);
+    assert!(run(&saves(STATES), None, &mut Budget::default()).is_ok());
+    let err = run(&saves(STATES + 1), None, &mut Budget::default()).unwrap_err();
     assert_eq!(err, Error::Limit(Cap::States));
 
-    // 2. Operators cap
-    let err = interpret(
-        store.as_streams(),
-        &Concat::new(&[b"q Q q Q"]),
-        None,
-        &Limits {
-            operators: 3,
-            ..Limits::DEFAULT
-        },
-        &fonts,
-        Opts::default(),
-        |_| ControlFlow::Continue(()),
-    )
-    .unwrap_err();
-    assert_eq!(err, Error::Limit(Cap::Operators));
+    // 2. Each operator is a unit of work, after the unit its 7 bytes are.
+    let err = run(b"q Q q Q", None, &mut work(4)).unwrap_err();
+    assert_eq!(err, out_of_work(4, 1, 4));
+    assert_eq!(run(b"q Q q Q", None, &mut work(5)).unwrap().operators, 4);
 
-    // 3. Glyphs cap
-    let err = interpret(
-        store.as_streams(),
-        &Concat::new(&[b"BT /F1 12 Tf (Hello) Tj ET"]),
-        Some(&res),
-        &Limits {
-            glyphs: 4,
-            ..Limits::DEFAULT
-        },
-        &fonts,
-        Opts::default(),
-        |_| ControlFlow::Continue(()),
-    )
-    .unwrap_err();
-    assert_eq!(err, Error::Limit(Cap::Glyphs));
+    // 3. Each glyph is a unit: `BT` and `Tf` before the string's five.
+    let hello = b"BT /F1 12 Tf (Hello) Tj ET";
+    let err = run(hello, Some(&res), &mut work(8)).unwrap_err();
+    assert_eq!(err, out_of_work(4, 5, 8));
+    let mut budget = work(10);
+    assert_eq!(run(hello, Some(&res), &mut budget).unwrap().glyphs, 5);
+    assert_eq!(budget.work_used(), 10);
 
-    // 4. Segments cap
-    let err = interpret(
-        store.as_streams(),
-        &Concat::new(&[b"0 0 10 10 re f"]),
-        None,
-        &Limits {
-            segments: 3,
-            ..Limits::DEFAULT
-        },
-        &fonts,
-        Opts::default(),
-        |_| ControlFlow::Continue(()),
-    )
-    .unwrap_err();
-    assert_eq!(err, Error::Limit(Cap::Segments));
+    // 4. Each segment painted is a unit: `re` is six of them.
+    let err = run(b"0 0 10 10 re f", None, &mut work(8)).unwrap_err();
+    assert_eq!(err, out_of_work(3, 6, 8));
+    assert_eq!(
+        run(b"0 0 10 10 re f", None, &mut work(9)).unwrap().segments,
+        6
+    );
 
-    // 5. Marked cap
-    let err = interpret(
-        store.as_streams(),
-        &Concat::new(&[b"/A BMC /B BMC /C BMC EMC EMC EMC"]),
-        None,
-        &Limits {
-            marked: 2,
-            ..Limits::DEFAULT
-        },
-        &fonts,
-        Opts::default(),
-        |_| ControlFlow::Continue(()),
-    )
-    .unwrap_err();
+    // 5. Open marked-content sequences stop at `MARKED`.
+    let marks = |n: usize| b"/A BMC ".repeat(n);
+    assert!(run(&marks(MARKED), None, &mut Budget::default()).is_ok());
+    let err = run(&marks(MARKED + 1), None, &mut Budget::default()).unwrap_err();
     assert_eq!(err, Error::Limit(Cap::Marked));
 
-    // 6. Interpreted byte cap
-    let err = interpret(
-        store.as_streams(),
-        &Concat::new(&[b"0 0 10 10 re f"]),
-        None,
-        &Limits {
-            interpreted: 5,
-            ..Limits::DEFAULT
-        },
-        &fonts,
-        Opts::default(),
-        |_| ControlFlow::Continue(()),
+    // 6. Content interpreted is a unit each 64 bytes, charged as it's begun.
+    let mut spaced = vec![b' '; 200];
+    spaced.extend_from_slice(b"q Q");
+    let err = run(&spaced, None, &mut work(3)).unwrap_err();
+    assert_eq!(err, out_of_work(0, 4, 3));
+    let mut budget = work(6);
+    assert_eq!(run(&spaced, None, &mut budget).unwrap().interpreted, 203);
+    assert_eq!(budget.work_used(), 6);
+
+    // 7. The page's content and each form's stream are charged to memory, the
+    //    forms' as they're first drawn: past what's left, the budget runs out,
+    //    and past `stream_bytes` the form is refused.
+    let memory = |memory: usize| Bounds::DEFAULT.with_memory(memory).budget();
+    let err = run(b"/F1 Do", Some(&res), &mut memory(6 + 6 + 11)).unwrap_err();
+    assert_eq!(
+        err,
+        Error::Budget(BudgetExhausted::Bytes {
+            used: 12,
+            requested: 12,
+            limit: 23
+        })
+    );
+    let mut budget = memory(1 << 20);
+    let summary = run(b"/F1 Do /F1 Do", Some(&res), &mut budget).unwrap();
+    assert_eq!(summary.decompressed, 13 + 6 + 12);
+    let err = run(
+        b"/F1 Do",
+        Some(&res),
+        &mut Bounds::DEFAULT.with_stream_bytes(11).budget(),
     )
     .unwrap_err();
-    assert_eq!(err, Error::Limit(Cap::Interpreted));
+    assert!(
+        matches!(&err, Error::FormStream { form, source } if *form == f2 && source.why == Why::Limit),
+        "{err:?}"
+    );
 
-    // 7. Decompressed byte cap on Form XObject
-    let err = interpret(
-        store.as_streams(),
-        &Concat::new(&[b"/F1 Do"]),
-        Some(&res),
-        &Limits {
-            decompressed: 10,
-            ..Limits::DEFAULT
-        },
-        &fonts,
-        Opts::default(),
-        |_| ControlFlow::Continue(()),
-    )
-    .unwrap_err();
-    assert_eq!(err, Error::Limit(Cap::Decompressed));
-
-    // 8. FormDepth cap emits Refused::Depth + Fault::FormDepth
-    let mut faults = Vec::new();
-    let mut depth_refused = 0usize;
-    interpret_with(
-        store.as_streams(),
-        &Concat::new(&[b"/F1 Do"]),
-        Some(&res),
-        &Limits {
-            form_depth: 1,
-            ..Limits::DEFAULT
-        },
-        &fonts,
-        Opts::default(),
-        &mut faults,
-        |ev| {
-            if matches!(
-                ev.kind,
-                Kind::FormRefused {
-                    why: Refused::Depth,
-                    ..
+    // 8. A form drawn `FORM_DEPTH` deep is refused: Refused::Depth and
+    //    Fault::FormDepth.
+    let mut chain = Store::default();
+    let mut inner = chain.put_stream(
+        dict! { "Subtype" => Object::name("Form") },
+        b"0 0 1 1 re f".to_vec(),
+    );
+    let deepest = inner;
+    let mut forms = vec![inner];
+    for _ in 0..FORM_DEPTH {
+        inner = chain.put_stream(
+            dict! {
+                "Subtype" => Object::name("Form"),
+                "Resources" => dict! { "XObject" => dict! { "X" => inner } },
+            },
+            b"/X Do".to_vec(),
+        );
+        forms.push(inner);
+    }
+    let drawn = |top: ObjectId| {
+        let resources = Object::from(dict! { "XObject" => dict! { "X" => top } });
+        let mut faults = Vec::new();
+        let mut refused = Vec::new();
+        let summary = interpret_with(
+            chain.as_streams(),
+            &Concat::new(&[b"/X Do"]),
+            Some(&resources),
+            &fonts,
+            Opts::default(),
+            &mut Budget::default(),
+            &mut faults,
+            |ev| {
+                if let Kind::FormRefused { form, why } = ev.kind {
+                    refused.push((form, why));
                 }
-            ) {
-                depth_refused += 1;
-            }
-            ControlFlow::Continue(())
-        },
-    )
-    .unwrap();
-    assert_eq!(depth_refused, 1);
+                ControlFlow::Continue(())
+            },
+        )
+        .unwrap();
+        (summary, refused, faults)
+    };
+    // `FORM_DEPTH` forms, the page drawing the first: all drawn.
+    let (summary, refused, faults) = drawn(forms[FORM_DEPTH - 1]);
+    assert_eq!((summary.deepest_form, summary.segments), (FORM_DEPTH, 6));
+    assert!(refused.is_empty() && faults.is_empty(), "{faults:?}");
+    // One more: the last, drawn `FORM_DEPTH` deep, is refused.
+    let (summary, refused, faults) = drawn(forms[FORM_DEPTH]);
+    assert_eq!((summary.deepest_form, summary.segments), (FORM_DEPTH, 0));
+    assert_eq!(refused, [(deepest, Refused::Depth)]);
     assert!(
         faults
             .iter()
-            .any(|(_, f)| *f == Fault::FormDepth { form: f2 })
+            .any(|(_, f)| *f == Fault::FormDepth { form: deepest })
     );
 
     // 9. NotFinite on CTM overflow (10^20 * 10^20 = 10^40 > f32::MAX)
-    let err = interpret(
-        store.as_streams(),
-        &Concat::new(&[
+    let err = interpret(store.as_streams(), &Concat::new(&[
             b"100000000000000000000.0 0 0 100000000000000000000.0 0 0 cm 100000000000000000000.0 0 0 100000000000000000000.0 0 0 cm 0 0 1 1 re f",
-        ]),
-        None,
-        &Limits::DEFAULT,
-        &fonts,
-        Opts::default(),
-        |_| ControlFlow::Continue(()),
-    )
+        ]), None, &fonts, Opts::default(), &mut Budget::default(), |_| ControlFlow::Continue(()))
     .unwrap_err();
     assert_eq!(err, Error::NotFinite);
 
@@ -1512,9 +1512,9 @@ fn limits_caps_not_finite_unreadable_and_wants_invariance() {
         locked_streams,
         &Concat::new(&[b"/F1 Do"]),
         Some(&res),
-        &Limits::DEFAULT,
         &fonts,
         Opts::default(),
+        &mut Budget::default(),
         |_| ControlFlow::Continue(()),
     )
     .unwrap_err();
@@ -1526,9 +1526,9 @@ fn limits_caps_not_finite_unreadable_and_wants_invariance() {
         store.as_streams(),
         &Concat::new(&[b"0 0 1 1 re f 2 2 1 1 re f 4 4 1 1 re f"]),
         None,
-        &Limits::DEFAULT,
         &fonts,
         Opts::default(),
+        &mut Budget::default(),
         |ev| {
             if matches!(ev.kind, Kind::Path(_)) {
                 seen += 1;
@@ -1540,6 +1540,391 @@ fn limits_caps_not_finite_unreadable_and_wants_invariance() {
     .unwrap();
     assert_eq!(seen, 1);
     assert!(sum.stopped);
+}
+
+/// Forms that each draw the next twice, 40 deep, would draw the last 2^39
+/// times: each use is spent from the call's work, its operators and its
+/// content's bytes again, so the page stops on the budget, with memory to
+/// spare, as each form's stream is charged to memory once. Ten deep, every
+/// use is drawn, and the work spent is what each was charged.
+#[test]
+fn forms_that_each_draw_another_twice_stop_on_the_budget() {
+    let mut store = Store::default();
+    let mut inner = store.put_stream(
+        dict! { "Subtype" => Object::name("Form") },
+        b"0 0 1 1 re f".to_vec(),
+    );
+    let mut forms = vec![inner];
+    for _ in 1..FORM_DEPTH {
+        inner = store.put_stream(
+            dict! {
+                "Subtype" => Object::name("Form"),
+                "Resources" => dict! { "XObject" => dict! { "X" => inner } },
+            },
+            b"/X Do /X Do".to_vec(),
+        );
+        forms.push(inner);
+    }
+    let fonts = Fonts::default();
+    let draw = |top: ObjectId, budget: &mut Budget| {
+        let resources = Object::from(dict! { "XObject" => dict! { "X" => top } });
+        interpret(
+            store.as_streams(),
+            &Concat::new(&[b"/X Do"]),
+            Some(&resources),
+            &fonts,
+            Opts::default(),
+            budget,
+            |_| ControlFlow::Continue(()),
+        )
+    };
+
+    let mut budget = Budget::default();
+    let summary = draw(forms[9], &mut budget).unwrap();
+    assert_eq!(summary.uses, (1 << 10) - 1);
+    assert_eq!(summary.segments, 6 << 9);
+    assert_eq!(summary.decompressed, 5 + 9 * 11 + 12);
+    let scanned = (summary.interpreted as u64).div_ceil(WORK_BYTES);
+    assert_eq!(
+        budget.work_used(),
+        summary.operators as u64 + summary.segments as u64 + scanned
+    );
+
+    let mut budget = Bounds::DEFAULT.with_work(1 << 16).budget();
+    let err = draw(forms[FORM_DEPTH - 1], &mut budget).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            Error::Budget(BudgetExhausted::Work { limit: 65_536, .. })
+        ),
+        "{err:?}"
+    );
+    assert!(budget.bytes_used() < 1 << 12, "{budget:?}");
+}
+
+/// A font's streams are charged to the page's budget, as pdf-fonts charges
+/// them, and told in [`Summary::decompressed`]: past what's left, the budget
+/// runs out. Re-encoding spends what interpreting does, and a unit each 64
+/// bytes it reads back where a stream it writes holds an inline image.
+#[test]
+fn fonts_and_the_encoders_check_spend_the_page_s_budget() {
+    let mut store = Store::default();
+    let cmap = b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap \
+        1 begincodespacerange <00> <FF> endcodespacerange \
+        1 beginbfchar <41> <0042> endbfchar endcmap end end"
+        .to_vec();
+    let to_unicode = store.put_stream(Dict::new(), cmap.clone());
+    let mut font = Std14::Helvetica.dict();
+    font.set("ToUnicode", to_unicode);
+    let resources = Object::from(dict! { "Font" => dict! { "F1" => font } });
+    let content = b"BT /F1 12 Tf (A) Tj ET";
+    let fonts = || Fonts::default();
+    let run = |budget: &mut Budget| {
+        interpret(
+            store.as_streams(),
+            &Concat::new(&[content]),
+            Some(&resources),
+            &fonts(),
+            Opts::default(),
+            budget,
+            |_| ControlFlow::Continue(()),
+        )
+    };
+    let mut budget = Budget::default();
+    let summary = run(&mut budget).unwrap();
+    assert_eq!(summary.decompressed, content.len() + cmap.len());
+    let memory = budget.bytes_used();
+    let err = run(&mut Bounds::DEFAULT.with_memory(memory - 1).budget()).unwrap_err();
+    assert!(
+        matches!(err, Error::Budget(BudgetExhausted::Bytes { .. })),
+        "{err:?}"
+    );
+
+    let content = b"BT /F1 12 Tf 1 0 0 1 10 10 Tm (A) Tj 0 -14 Td (A) Tj ET \
+        BI /W 1 /H 1 /BPC 8 /CS /G ID x EI";
+    let encoded = |budget: &mut Budget| {
+        encode(
+            store.as_streams(),
+            &Concat::new(&[content]),
+            Some(&resources),
+            &fonts(),
+            budget,
+        )
+    };
+    let mut interpreted = Budget::default();
+    interpret(
+        store.as_streams(),
+        &Concat::new(&[content]),
+        Some(&resources),
+        &fonts(),
+        Opts::default(),
+        &mut interpreted,
+        |_| ControlFlow::Continue(()),
+    )
+    .unwrap();
+    let mut budget = Budget::default();
+    let page = encoded(&mut budget).unwrap();
+    let checked = budget.work_used() - interpreted.work_used();
+    assert!(checked >= (page.content.len() as u64).div_ceil(WORK_BYTES));
+    let err = encoded(&mut Bounds::DEFAULT.with_work(budget.work_used() - 1).budget()).unwrap_err();
+    assert!(
+        matches!(err, Error::Budget(BudgetExhausted::Work { .. })),
+        "{err:?}"
+    );
+    assert!(encoded(&mut Bounds::DEFAULT.with_work(budget.work_used()).budget()).is_ok());
+}
+
+/// Forms that each draw the next twice, `FORM_DEPTH` deep, the last showing
+/// `shown` in Helvetica: the forms, the first drawn last.
+#[cfg(feature = "text-layout")]
+fn twice_drawn_forms(store: &mut Store, shown: &[u8]) -> Vec<ObjectId> {
+    let font = dict! { "F1" => Std14::Helvetica.dict() };
+    let mut inner = store.put_stream(
+        dict! { "Subtype" => Object::name("Form"), "Resources" => dict! { "Font" => font } },
+        shown.to_vec(),
+    );
+    let mut forms = vec![inner];
+    for _ in 1..FORM_DEPTH {
+        inner = store.put_stream(
+            dict! {
+                "Subtype" => Object::name("Form"),
+                "Resources" => dict! { "XObject" => dict! { "X" => inner } },
+            },
+            b"/X Do /X Do".to_vec(),
+        );
+        forms.push(inner);
+    }
+    forms
+}
+
+/// What a page's text layout keeps of each glyph, its place and its text, and what
+/// laying them out into characters and lines holds, is charged to the call's memory
+/// as it's kept: forms that each draw another twice, 40 deep, a string at the
+/// bottom, stop on the memory, where interpreting them alone runs its work out. A
+/// page that fits is charged more than interpreting it, at least two characters a
+/// glyph, and a byte less than it spent is refused.
+#[cfg(feature = "text-layout")]
+#[test]
+fn a_text_page_s_glyphs_are_charged_as_they_re_kept() {
+    use crate::{PageChar, TextPage, TextPageOpts};
+
+    let mut store = Store::default();
+    let forms = twice_drawn_forms(&mut store, b"BT /F1 9 Tf (AB) Tj ET");
+    let fonts = Fonts::default();
+    let content = Concat::new(&[b"/X Do"]);
+    let resources = |top: ObjectId| Object::from(dict! { "XObject" => dict! { "X" => top } });
+    let interpreted = |top: ObjectId, budget: &mut Budget| {
+        let resources = resources(top);
+        let (store, opts) = (store.as_streams(), Opts::default());
+        interpret(
+            store,
+            &content,
+            Some(&resources),
+            &fonts,
+            opts,
+            budget,
+            |_| ControlFlow::Continue(()),
+        )
+    };
+    // Each draw's glyphs at the same places: none passed over as a duplicate.
+    let opts = TextPageOpts {
+        dedup_overlaps: false,
+        ..TextPageOpts::default()
+    };
+    let laid_out = |top: ObjectId, budget: &mut Budget| {
+        let resources = resources(top);
+        TextPage::extract(
+            store.as_streams(),
+            &content,
+            Some(&resources),
+            &fonts,
+            opts,
+            budget,
+        )
+    };
+
+    let bounds = Bounds::DEFAULT.with_memory(1 << 16).with_work(1 << 18);
+    let err = interpreted(forms[FORM_DEPTH - 1], &mut bounds.budget()).unwrap_err();
+    assert!(
+        matches!(err, Error::Budget(BudgetExhausted::Work { .. })),
+        "{err:?}"
+    );
+    let mut budget = bounds.budget();
+    let err = laid_out(forms[FORM_DEPTH - 1], &mut budget).unwrap_err();
+    assert!(
+        matches!(err, Error::Budget(BudgetExhausted::Bytes { .. })),
+        "{err:?}"
+    );
+    assert!(budget.work_used() < 1 << 14, "{budget:?}");
+
+    // Six deep: 32 strings of two glyphs.
+    let mut alone = Budget::default();
+    interpreted(forms[5], &mut alone).unwrap();
+    let mut budget = Budget::default();
+    let page = laid_out(forms[5], &mut budget).unwrap();
+    assert_eq!(page.summary().glyphs, 64);
+    let kept = budget.bytes_used() - alone.bytes_used();
+    assert!(kept >= 64 * 2 * size_of::<PageChar>(), "{kept}");
+    let spent = budget.bytes_used();
+    let within = |memory| laid_out(forms[5], &mut Bounds::DEFAULT.with_memory(memory).budget());
+    assert_eq!(within(spent).unwrap().text(), page.text());
+    assert!(
+        matches!(
+            within(spent - 1),
+            Err(Error::Budget(BudgetExhausted::Bytes { .. }))
+        ),
+        "{:?}",
+        within(spent - 1)
+    );
+}
+
+/// Each glyph's box kept for a clip of text (`7 Tr`) is charged to the page's memory
+/// as it's kept, so a long string shown into a clip is bounded by the budget.
+#[test]
+fn a_text_clip_s_glyph_boxes_are_charged_as_they_re_kept() {
+    let store = Store::default();
+    let resources = Object::from(dict! { "Font" => dict! { "F1" => Std14::Helvetica.dict() } });
+    let fonts = Fonts::default();
+    let spent = |content: &[u8], budget: &mut Budget| {
+        let (content, opts) = (Concat::new(&[content]), Opts::default());
+        let resources = Some(&resources);
+        interpret(
+            store.as_streams(),
+            &content,
+            resources,
+            &fonts,
+            opts,
+            budget,
+            |_| ControlFlow::Continue(()),
+        )
+        .map(|_| budget.bytes_used())
+    };
+    let painted = spent(b"BT 0 Tr /F1 9 Tf (ABCDEFGH) Tj ET", &mut Budget::default()).unwrap();
+    let clip = b"BT 7 Tr /F1 9 Tf (ABCDEFGH) Tj ET";
+    let clipped = spent(clip, &mut Budget::default()).unwrap();
+    assert_eq!(clipped - painted, 8 * size_of::<Quad>());
+    let short = Bounds::DEFAULT.with_memory(clipped - 1);
+    assert!(
+        matches!(
+            spent(clip, &mut short.budget()),
+            Err(Error::Budget(BudgetExhausted::Bytes { .. }))
+        ),
+        "a byte short"
+    );
+}
+
+/// What re-encoding writes is kept, and charged to the page's memory as it's
+/// written, to the byte: a line moved by `T*` or `'` is written as its matrix, more
+/// than the operator, so content of little else is held within the budget, not by
+/// how many operators it has.
+#[test]
+fn what_encode_writes_is_charged_as_it_s_written() {
+    let store = Store::default();
+    let resources = Object::from(dict! { "Font" => dict! { "F1" => Std14::Helvetica.dict() } });
+    let fonts = Fonts::default();
+    let content = b"BT /F1 9 Tf 0.1 TL T* T* T* (A) ' ET";
+    let concat = Concat::new(&[content]);
+    let mut alone = Budget::default();
+    let opts = Opts::default();
+    interpret(
+        store.as_streams(),
+        &concat,
+        Some(&resources),
+        &fonts,
+        opts,
+        &mut alone,
+        |_| ControlFlow::Continue(()),
+    )
+    .unwrap();
+    let encoded = |budget: &mut Budget| {
+        encode(
+            store.as_streams(),
+            &concat,
+            Some(&resources),
+            &fonts,
+            budget,
+        )
+    };
+    let mut budget = Budget::default();
+    let page = encoded(&mut budget).unwrap();
+    assert!(page.content.len() > content.len(), "{page:?}");
+    assert_eq!(budget.bytes_used() - alone.bytes_used(), page.content.len());
+    let spent = budget.bytes_used();
+    assert!(encoded(&mut Bounds::DEFAULT.with_memory(spent).budget()).is_ok());
+    let err = encoded(&mut Bounds::DEFAULT.with_memory(spent - 1).budget()).unwrap_err();
+    assert!(
+        matches!(err, Error::Budget(BudgetExhausted::Bytes { .. })),
+        "{err:?}"
+    );
+}
+
+/// Each glyph of an embedded CIDFont drawn first in a call is charged, beside what
+/// pdf-fonts charges for drawing it, what the interpreter keeps to know it charged,
+/// so glyphs drawn first across many fonts are bounded by the budget too.
+#[cfg(feature = "programs")]
+#[test]
+fn a_cid_font_s_glyphs_first_drawn_are_charged_what_s_kept_of_them() {
+    use std::collections::HashSet;
+
+    use pdf_fonts::{Font, FontId};
+
+    let mut store = Store::default();
+    let program = pdf_fixtures::font::sample(1000).build();
+    let ff2 = store.put_stream(dict! {}, program);
+    let descriptor = store.put(Object::from(dict! {
+        "Type" => Object::name("FontDescriptor"),
+        "FontName" => Object::name("Sample"),
+        "Flags" => 4,
+        "FontBBox" => vec![Object::from(0), Object::from(-400), Object::from(1000), Object::from(1100)],
+        "FontFile2" => ff2,
+    }));
+    let cid_font = store.put(Object::from(dict! {
+        "Type" => Object::name("Font"),
+        "Subtype" => Object::name("CIDFontType2"),
+        "BaseFont" => Object::name("Sample"),
+        "CIDSystemInfo" => dict! {
+            "Registry" => Object::text("Adobe"),
+            "Ordering" => Object::text("Identity"),
+            "Supplement" => 0,
+        },
+        "FontDescriptor" => descriptor,
+    }));
+    let type0 = dict! {
+        "Type" => Object::name("Font"),
+        "Subtype" => Object::name("Type0"),
+        "BaseFont" => Object::name("Sample"),
+        "Encoding" => Object::name("Identity-H"),
+        "DescendantFonts" => vec![Object::from(cid_font)],
+    };
+    let resources = Object::from(dict! { "Font" => dict! { "F1" => type0.clone() } });
+    let shown = b"\x00\x01\x00\x02\x00\x01";
+    let content = b"BT /F1 9 Tf <000100020001> Tj ET";
+
+    let mut read = Budget::default();
+    let font = Font::read(store.as_streams(), &type0, &mut read, &mut ()).unwrap();
+    assert!(font.outlined());
+    let mut first = HashSet::new();
+    let mut drawn = Budget::default();
+    font.charge_outlines(shown, |glyph| first.insert(glyph), &mut drawn)
+        .unwrap();
+    assert_eq!(first.len(), 2);
+
+    let mut budget = Budget::default();
+    interpret(
+        store.as_streams(),
+        &Concat::new(&[content]),
+        Some(&resources),
+        &Fonts::default(),
+        Opts::default(),
+        &mut budget,
+        |_| ControlFlow::Continue(()),
+    )
+    .unwrap();
+    let noted = 2 * size_of::<(FontId, u32)>();
+    assert_eq!(
+        budget.bytes_used(),
+        content.len() + read.bytes_used() + drawn.bytes_used() + noted
+    );
 }
 
 #[test]
@@ -1588,9 +1973,9 @@ fn encode_rewrites_relative_text_moves_into_position_independent_runs() {
             st.as_streams(),
             content,
             Some(&resources),
-            &Limits::DEFAULT,
             &fonts,
             Opts::default(),
+            &mut Budget::default(),
             |ev| {
                 if let Kind::Text(show) = ev.kind {
                     for g in show.glyphs() {
@@ -1616,8 +2001,8 @@ fn encode_rewrites_relative_text_moves_into_position_independent_runs() {
         store.as_streams(),
         &original,
         Some(&resources),
-        &Limits::DEFAULT,
         &fonts,
+        &mut Budget::default(),
         &mut (),
     )
     .unwrap();
@@ -1625,7 +2010,7 @@ fn encode_rewrites_relative_text_moves_into_position_independent_runs() {
     // Encoded page and Form stream must contain zero relative line-moving operators (`T*`, `TD`, `'`, `"`).
     for bytes in std::iter::once(&encoded.content).chain(encoded.forms.iter().map(|(_, b)| b)) {
         let res_cx = pdf_content_streams::ResCx::default();
-        for op in pdf_content_streams::operations(bytes, &res_cx, &Limits::DEFAULT.content) {
+        for op in pdf_content_streams::operations(bytes, &res_cx, Bounds::DEFAULT.budget()) {
             let op = op.unwrap();
             assert!(
                 !matches!(
@@ -1675,8 +2060,8 @@ fn encode_rejects_unwritable_inline_images_and_undecoded_page_streams() {
         store.as_streams(),
         &Concat::new(&[b"BI /W 1 /H 1 /BPC 8 /CS /G /F /XYZ ID xy EI"]),
         None,
-        &Limits::DEFAULT,
         &fonts,
+        &mut Budget::default(),
     )
     .unwrap_err();
     assert!(matches!(
@@ -1692,8 +2077,8 @@ fn encode_rejects_unwritable_inline_images_and_undecoded_page_streams() {
         store.as_streams(),
         &Concat::new(&[b"BI /W 1 /H 1 /BPC 8 /CS /G /L 99 ID a EI"]),
         None,
-        &Limits::DEFAULT,
         &fonts,
+        &mut Budget::default(),
     )
     .unwrap_err();
     assert!(matches!(
@@ -1710,15 +2095,15 @@ fn encode_rejects_unwritable_inline_images_and_undecoded_page_streams() {
     bad_store
         .objects
         .insert(bad_id, Object::from(Stream::new(dict! {}, Vec::new())));
-    let mut join = Join::new(&Limits::DEFAULT.content);
+    let mut join = Join::new(&Bounds::DEFAULT);
     join.push_or_empty(&bad_store.as_streams(), bad_id).unwrap();
     let concat_with_undecoded = join.finish();
     let err = encode(
         bad_store.as_streams(),
         &concat_with_undecoded,
         None,
-        &Limits::DEFAULT,
         &fonts,
+        &mut Budget::default(),
     )
     .unwrap_err();
     assert!(matches!(err, Error::PageStream(_)));
@@ -1849,9 +2234,9 @@ fn canvas_shapes_borders_xobjects_marks_and_page_geom_integration() {
         store.as_streams(),
         &Concat::new(&[&bytes]),
         Some(&resources),
-        &Limits::DEFAULT,
         &Fonts::default(),
         Opts::default(),
+        &mut Budget::default(),
         |ev| {
             match ev.kind {
                 Kind::Image(_) => seen_images += 1,
@@ -1889,14 +2274,7 @@ fn canvas_shapes_borders_xobjects_marks_and_page_geom_integration() {
         p.set("Parent", root_id);
     }
     let catalog = dict! { "Pages" => root_id };
-    let table = pages::pages(
-        &store.objects,
-        &catalog,
-        Rules::Pdfium,
-        &pdf_semantics::Limits::DEFAULT,
-        &mut (),
-    )
-    .unwrap();
+    let table = pages::pages(&store.objects, &catalog, Rules::Pdfium, &mut ()).unwrap();
     let geom = PageGeom::from_page(table.get(0).unwrap());
     assert_eq!(geom.rotation, Rotation::R90);
     assert_eq!(geom.user_unit, 2.0);
@@ -1994,15 +2372,8 @@ fn byte_codes_end_where_laid_out() {
             "LastChar" => 255,
             "Widths" => widths,
         };
-        let mut budget = 1 << 20;
-        let font = pdf_fonts::Font::read(
-            store.as_streams(),
-            &font,
-            &pdf_fonts::Limits::DEFAULT,
-            &mut budget,
-            &mut (),
-        )
-        .unwrap();
+        let mut budget = Bounds::DEFAULT.with_memory(1 << 20).budget();
+        let font = pdf_fonts::Font::read(store.as_streams(), &font, &mut budget, &mut ()).unwrap();
         let byte_widths = font.byte_widths().expect("a simple font's codes are bytes");
         assert!((0..256u32).all(|c| byte_widths[c as usize].to_bits() == font.width(c).to_bits()));
         let size = match cases.next() % 4 {
@@ -2176,9 +2547,9 @@ fn text_page_dehyphenation_hit_testing_bounded_text_and_options() {
         store.as_streams(),
         &concat,
         Some(&resources),
-        &Limits::DEFAULT,
         &fonts,
         TextPageOpts::default(),
+        &mut Budget::default(),
     )
     .unwrap();
 
@@ -2214,13 +2585,13 @@ fn text_page_dehyphenation_hit_testing_bounded_text_and_options() {
         store.as_streams(),
         &concat,
         Some(&resources),
-        &Limits::DEFAULT,
         &fonts,
         TextPageOpts {
             forms: Forms::Skip,
             include_invisible: false,
             ..TextPageOpts::default()
         },
+        &mut Budget::default(),
     )
     .unwrap();
     assert_eq!(visible_top.text(), "inter-\nnational trade");
@@ -2334,9 +2705,9 @@ fn canvas_text_box_wrapping_alignment_autosize_comb_and_custom_fonts() {
         store.as_streams(),
         &Concat::new(&[&after_bytes]),
         Some(&resources),
-        &Limits::DEFAULT,
         &Fonts::default(),
         TextPageOpts::default(),
+        &mut Budget::default(),
     )
     .unwrap();
     assert!(tp.text().contains("The quick brown fox"));
@@ -2370,15 +2741,9 @@ fn canvas_text_box_wrapping_alignment_autosize_comb_and_custom_fonts() {
         "DescendantFonts" => vec![Object::from(cid_font)],
         "ToUnicode" => to_uni,
     };
-    let mut budget = 1 << 20;
-    let parsed_type0 = pdf_fonts::Font::read(
-        store2.as_streams(),
-        &type0_dict,
-        &pdf_fonts::Limits::DEFAULT,
-        &mut budget,
-        &mut (),
-    )
-    .unwrap();
+    let mut budget = Bounds::DEFAULT.with_memory(1 << 20).budget();
+    let parsed_type0 =
+        pdf_fonts::Font::read(store2.as_streams(), &type0_dict, &mut budget, &mut ()).unwrap();
     let encoder = FontEncoder::new(&parsed_type0);
     let cjk_laid = layout_text(
         &encoder,
@@ -2409,13 +2774,7 @@ fn encode_refuses_lone_bi_and_unstable_inline_image_ends() {
         &b"BI /SMask /None/W 1 / W* BI /W 1 /W n /Fm1 C\x01\x00\x00\x00\x00\x00\x00\"] I /CS /] ID x E\x01\x00\x00\x00\x00\x00\x00\x05KC 8 /CS /] ID x D x EIH;1 /BPKC 8 /CS /] ID x EI"[..],
     ] {
         crate::fuzz::check(raw);
-        let err = encode(
-            store.as_streams(),
-            &Concat::new(&[raw]),
-            None,
-            &Limits::DEFAULT,
-            &fonts,
-        )
+        let err = encode(store.as_streams(), &Concat::new(&[raw]), None, &fonts, &mut Budget::default())
         .unwrap_err();
         assert_eq!(
             err,
@@ -2436,8 +2795,8 @@ fn encode_refuses_lone_bi_and_unstable_inline_image_ends() {
         store.as_streams(),
         &Concat::new(&[trailing_fdict]),
         None,
-        &Limits::DEFAULT,
         &fonts,
+        &mut Budget::default(),
     )
     .unwrap_err();
     assert_eq!(
@@ -2457,8 +2816,8 @@ fn encode_refuses_lone_bi_and_unstable_inline_image_ends() {
         store.as_streams(),
         &Concat::new(&[followed_fdict]),
         None,
-        &Limits::DEFAULT,
         &fonts,
+        &mut Budget::default(),
     )
     .unwrap();
     assert!(!enc.content.is_empty());
@@ -2496,8 +2855,8 @@ fn encode_refuses_lone_bi_and_unstable_inline_image_ends() {
         store2.as_streams(),
         &Concat::new(&[b"/Inner Do /Outer Do"]),
         Some(&page_res),
-        &Limits::DEFAULT,
         &fonts,
+        &mut Budget::default(),
     )
     .unwrap_err();
     assert_eq!(
@@ -2540,9 +2899,9 @@ fn encode_preserves_inherited_spacing_on_reused_form_with_nonfinite_quote_op() {
             s_store.as_streams(),
             c,
             Some(&page_res),
-            &Limits::DEFAULT,
             &fonts,
             Opts::default(),
+            &mut Budget::default(),
             |ev| {
                 if let Kind::Text(show) = &ev.kind {
                     xs.extend(show.glyphs().map(|g| g.origin.x));
@@ -2559,8 +2918,8 @@ fn encode_preserves_inherited_spacing_on_reused_form_with_nonfinite_quote_op() {
         store.as_streams(),
         &concat,
         Some(&page_res),
-        &Limits::DEFAULT,
         &fonts,
+        &mut Budget::default(),
     )
     .unwrap();
     for (fid, bytes) in encoded.forms {
@@ -2581,7 +2940,7 @@ fn encode_preserves_inherited_spacing_on_reused_form_with_nonfinite_quote_op() {
 }
 
 fn parse_da(da: &[u8]) -> DefaultAppearance {
-    DefaultAppearance::parse(da, &pdf_content_streams::Limits::DEFAULT).expect("the /DA parses")
+    DefaultAppearance::parse(da, &mut Budget::default()).expect("the /DA parses")
 }
 
 #[test]
@@ -3024,7 +3383,7 @@ fn default_appearance_round_trips_what_it_writes() {
             state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
             buf.extend_from_slice(tokens[(state >> 32) as usize % tokens.len()]);
         }
-        if DefaultAppearance::parse(&buf, &pdf_content_streams::Limits::DEFAULT).is_some() {
+        if DefaultAppearance::parse(&buf, &mut Budget::default()).is_some() {
             parsed += 1;
             again(&buf);
         }
@@ -3056,24 +3415,52 @@ fn default_appearance_debug_reports_the_names_length_not_the_name() {
 
 #[test]
 fn default_appearance_parse_is_refused_past_a_content_cap() {
-    let src = b"/Helv 12 Tf 0.1 0.2 0.3 rg";
-    assert!(DefaultAppearance::parse(src, &pdf_content_streams::Limits::DEFAULT).is_some());
-
-    // `rg` has three operands: a cap of two refuses the string whole.
-    let mut limits = pdf_content_streams::Limits::DEFAULT;
-    limits.operands = 2;
-    assert_eq!(DefaultAppearance::parse(src, &limits), None);
-    // Under the same cap, what stays within it parses.
-    assert!(DefaultAppearance::parse(b"/Helv 12 Tf 0 g", &limits).is_some());
+    // An operator of `OPERANDS` operands parses; one more refuses the string
+    // whole.
+    let src = |n: usize| format!("/Helv 12 Tf {}rg", "0 ".repeat(n)).into_bytes();
+    let operands = pdf_content_streams::OPERANDS;
+    assert!(DefaultAppearance::parse(&src(operands), &mut Budget::default()).is_some());
+    assert_eq!(
+        DefaultAppearance::parse(&src(operands + 1), &mut Budget::default()),
+        None
+    );
 
     // What can't be lexed is refused too.
     assert_eq!(
-        DefaultAppearance::parse(
-            b"/Helv 12 Tf (unclosed",
-            &pdf_content_streams::Limits::DEFAULT
-        ),
+        DefaultAppearance::parse(b"/Helv 12 Tf (unclosed", &mut Budget::default()),
         None
     );
+}
+
+/// A `/DA` is read as content is, spending the budget it's given: an inline
+/// image's data decoded to find its end is work, and with too little left
+/// it's refused at its `BI`.
+/// What's left is given back however the reading ends.
+#[test]
+fn default_appearance_parse_spends_its_budget_and_gives_back_whats_left() {
+    use pdf_content_streams::ErrorKind;
+
+    // One sample, its data compressed: decoded to find where it ends.
+    let src =
+        b"/Helv 12 Tf BI /W 1 /H 1 /BPC 8 /CS /G /F /Fl ID x\x9cc\x00\x00\x00\x01\x00\x01 EI 0 g";
+    let mut budget = Budget::default();
+    let parsed = DefaultAppearance::parse(src, &mut budget).expect("it parses");
+    assert_eq!(parsed.color, Some(pdf_content_streams::Color::Gray(0.0)));
+    let spent = budget.work_used();
+    assert!(spent > 0);
+    // One with no image spends nothing.
+    assert!(DefaultAppearance::parse(b"/Helv 12 Tf 0 g", &mut budget).is_some());
+    assert_eq!(budget.work_used(), spent);
+
+    let mut none = Bounds::DEFAULT.with_work(spent - 1).budget();
+    let (parsed, faults) = da_faults_under(src, &none);
+    assert_eq!(parsed, None);
+    assert!(
+        matches!(&faults[..], [Fault::DefaultAppearanceUnreadable(e)] if e.kind == ErrorKind::ImageEnds && e.at == 12),
+        "{faults:?}"
+    );
+    assert_eq!(DefaultAppearance::parse(src, &mut none), None);
+    assert_eq!(none.work_used(), none.work_limit());
 }
 
 #[test]
@@ -3189,9 +3576,9 @@ fn unreadable_or_damaged_group_bc_and_tr_do_not_disturb_non_rasterizing_callers(
         streams,
         &concat,
         Some(&resources),
-        &crate::Limits::DEFAULT,
         &fonts,
         crate::Opts::default(),
+        &mut Budget::default(),
         &mut faults,
         |ev| {
             if matches!(ev.kind, crate::Kind::FormBegin(_)) {
@@ -3258,9 +3645,9 @@ fn painted_paths(content: &[u8]) -> Vec<Painted> {
         store.as_streams(),
         &Concat::new(&[content]),
         None,
-        &Limits::DEFAULT,
         &Fonts::default(),
         Opts::default(),
+        &mut Budget::default(),
         &mut faults,
         |ev| {
             if let Kind::Path(path) = &ev.kind {
@@ -3945,9 +4332,9 @@ fn user_segments_transparency_groups_and_soft_mask_params_track_state() {
         store.as_streams(),
         &content,
         Some(&resources),
-        &Limits::DEFAULT,
         &fonts,
         Opts::default(),
+        &mut Budget::default(),
         |ev| {
             match ev.kind {
                 Kind::Path(drawn) => {
@@ -4552,14 +4939,16 @@ fn box_bands_draw_box_borders_bands_alone() {
 
 /// `da` parsed with a sink, held to what `parse` gives: the value, and the
 /// faults told, each at a place with no object and no span.
-fn da_faults_under(
-    da: &[u8],
-    limits: &pdf_content_streams::Limits,
-) -> (Option<DefaultAppearance>, Vec<Fault>) {
+/// What `da` parses to and the faults told of it, each reading under a fresh
+/// copy of `budget`; read alike by each sink.
+fn da_faults_under(da: &[u8], budget: &Budget) -> (Option<DefaultAppearance>, Vec<Fault>) {
     let mut faults = Vec::new();
-    let parsed = DefaultAppearance::parse_with(da, limits, &mut faults);
-    assert_eq!(parsed, DefaultAppearance::parse(da, limits));
-    assert_eq!(parsed, DefaultAppearance::parse_with(da, limits, &mut ()));
+    let parsed = DefaultAppearance::parse_with(da, &mut budget.clone(), &mut faults);
+    assert_eq!(parsed, DefaultAppearance::parse(da, &mut budget.clone()));
+    assert_eq!(
+        parsed,
+        DefaultAppearance::parse_with(da, &mut budget.clone(), &mut ())
+    );
     let faults = faults
         .into_iter()
         .map(|(place, fault)| {
@@ -4571,7 +4960,7 @@ fn da_faults_under(
 }
 
 fn da_faults(da: &[u8]) -> (Option<DefaultAppearance>, Vec<Fault>) {
-    da_faults_under(da, &pdf_content_streams::Limits::DEFAULT)
+    da_faults_under(da, &Budget::default())
 }
 
 #[test]
@@ -4687,11 +5076,14 @@ fn default_appearance_parse_with_tells_each_fault_at_its_offset() {
         )
     );
     // A cap passed is told by its kind, at the first operand past it.
-    let mut limits = pdf_content_streams::Limits::DEFAULT;
-    limits.operands = 2;
+    let operands = pdf_content_streams::OPERANDS;
+    let past = format!("/Helv 12 Tf {}rg", "0 ".repeat(operands + 1));
     assert_eq!(
-        da_faults_under(b"/Helv 12 Tf 0.1 0.2 0.3 rg", &limits),
-        (None, vec![unreadable(20, ErrorKind::Operands)])
+        da_faults(past.as_bytes()),
+        (
+            None,
+            vec![unreadable(12 + 2 * operands, ErrorKind::Operands)]
+        )
     );
 
     // No `Tf` names a font: told last, with no offset.
@@ -4748,7 +5140,6 @@ fn default_appearance_parse_with_gives_what_parse_gives_whatever_the_sink() {
     .chain([format!("{huge} Tc /F {huge} Tf {huge} g 9 Tr").into_bytes()])
     .collect();
     for src in &sources {
-        let limits = pdf_content_streams::Limits::DEFAULT;
         let (parsed, told) = da_faults(src);
         // A sink that wants nothing is told nothing, and the value is the
         // same; one that wants faults is told each, through `dyn` too.
@@ -4757,7 +5148,7 @@ fn default_appearance_parse_with_gives_what_parse_gives_whatever_the_sink() {
             told: 0,
         };
         assert_eq!(
-            DefaultAppearance::parse_with(src, &limits, &mut quiet),
+            DefaultAppearance::parse_with(src, &mut Budget::default(), &mut quiet),
             parsed
         );
         assert_eq!(quiet.told, 0);
@@ -4766,7 +5157,10 @@ fn default_appearance_parse_with_gives_what_parse_gives_whatever_the_sink() {
             told: 0,
         };
         let sink: &mut dyn pdf_objects::fault::Sink<Fault> = &mut counted;
-        assert_eq!(DefaultAppearance::parse_with(src, &limits, sink), parsed);
+        assert_eq!(
+            DefaultAppearance::parse_with(src, &mut Budget::default(), sink),
+            parsed
+        );
         assert_eq!(counted.told, told.len());
         // The faults name no font and quote no operand.
         for fault in &told {
@@ -5838,9 +6232,9 @@ fn transparency_group_resets_entry_state_and_user_segments_match_ctm() {
         store.as_streams(),
         &content,
         Some(&resources),
-        &Limits::DEFAULT,
         &fonts,
         Opts::default(),
+        &mut Budget::default(),
         |ev| {
             match &ev.kind {
                 Kind::FormBegin(f) if f.form == group_form => {

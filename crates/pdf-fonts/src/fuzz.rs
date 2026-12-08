@@ -13,6 +13,7 @@ use std::sync::{Arc, OnceLock};
 
 use pdf_content_streams::{Concat, ResCx};
 use pdf_objects::fault::Place;
+use pdf_objects::limits::{Bounds, Budget};
 use pdf_objects::object::Stream;
 use pdf_objects::parse::Parser;
 use pdf_objects::{Dict, Object, ObjectId, Resolve, Streams, Unreadable, Why, dict};
@@ -24,11 +25,11 @@ use crate::fixture::{
     truetype_program, type1_accents_program, type1_integers_program, type1_lookups_program,
     type1_program,
 };
+use crate::limits::Caps;
 use crate::predefined::{Collection, scheme};
 use crate::type1::{Refusal, scan};
 use crate::{
-    Encoding, Error, Fault, Font, Fonts, Limits, Shown, Std14, Unread, cp1252, glyph_text,
-    name_code_point,
+    Encoding, Error, Fault, Font, Fonts, Shown, Std14, Unread, cp1252, glyph_text, name_code_point,
 };
 
 /// How many of an input's words are read as names, as a run of the target
@@ -39,40 +40,41 @@ const NAMES: usize = 64;
 /// more finds nothing more.
 const CODES: usize = 4;
 
-/// `data` as a Type 1 program: what's held no more than what's given; and a cap
-/// refuses a program and never reads it otherwise, by the scan alone, never read-fonts,
-/// whose work under a larger cap is what the cap bounds. A program read under a cap is
-/// read the same under a larger, one malformed under a cap is malformed under a larger,
-/// and one past a cap is past every smaller: the scan's fuel says when it stops, never
-/// what it reads.
+/// `data` as a Type 1 program: what's held no more than what's given; and a budget's
+/// work refuses a program and never reads it otherwise, by the scan alone, never
+/// read-fonts, whose work under more is what the work bounds. A program read within
+/// some work is read the same within more, and charged the same, one malformed within
+/// some is malformed within more, charged the same, and one past some work is past all
+/// less, all of it charged: the scan's fuel says when it stops, never what it reads.
 pub fn type1(data: &[u8]) {
-    let limits = Limits::DEFAULT;
-    let read = scan(data, &limits);
+    let read = scan(data, &mut Budget::default());
     if let Some(charstrings) = &read {
         assert!(charstrings.contains_key(&b".notdef"[..]));
         let held: usize = charstrings.values().flatten().map(Vec::len).sum();
         // The one `.notdef` a program may have made up for it is 5 bytes.
         assert!(held <= data.len() + 5, "{held} of {}", data.len());
     }
-    // From the largest cap to none, each what the scan comes to.
-    let caps = [2 * limits.type1_work, limits.type1_work, 4, 1, 0];
-    let scanned = caps.map(|type1_work| {
-        let limits = Limits {
-            type1_work,
-            ..limits
-        };
-        crate::type1::read(data, &limits).map(|scanned| scanned.charstrings)
+    // From the most work to none, each what the scan comes to and what it charged.
+    let work = Bounds::DEFAULT.work;
+    let works = [2 * work, work, 4, 1, 0];
+    let scanned = works.map(|work| {
+        let mut budget = Bounds::DEFAULT.with_work(work).budget();
+        let read = crate::type1::read(data, &mut budget).map(|scanned| scanned.charstrings);
+        if read == Err(Refusal::Capped) {
+            assert_eq!(budget.work_remaining(), 0);
+        }
+        assert_eq!(budget.bytes_used(), 0);
+        (read, budget.work_used())
     });
-    assert_eq!(scanned[1].as_ref().ok(), read.as_ref());
+    assert_eq!(scanned[1].0.as_ref().ok(), read.as_ref());
     for (i, smaller) in scanned.iter().enumerate() {
         for larger in &scanned[..i] {
-            match smaller {
-                Ok(_) => assert_eq!(larger, smaller),
-                Err(Refusal::Malformed) => assert_eq!(larger, smaller),
+            match smaller.0 {
+                Ok(_) | Err(Refusal::Malformed) => assert_eq!(larger, smaller),
                 Err(Refusal::Capped) => {}
             }
-            if larger == &Err(Refusal::Capped) {
-                assert_eq!(smaller, larger);
+            if larger.0 == Err(Refusal::Capped) {
+                assert_eq!(smaller.0, larger.0);
             }
         }
     }
@@ -163,7 +165,8 @@ pub fn written(data: &[u8]) {
     let read = READ.get_or_init(|| {
         let read = |font: Std14| {
             let (dict, none) = (font.dict(), crate::fonts::NoObjects);
-            let read = Font::read(none, &dict, &Limits::DEFAULT, &mut 0, &mut ());
+            let mut nothing = Bounds::DEFAULT.with_memory(0).with_work(0).budget();
+            let read = Font::read(none, &dict, &mut nothing, &mut ());
             read.expect("a font by name alone has no stream to decompress")
         };
         Std14::ALL.map(read).into()
@@ -207,7 +210,13 @@ const VALUES: usize = 16;
 
 /// What a font is read within here: enough for what an input may hold, and little
 /// enough for a run to try many.
-const BUDGET: usize = 1 << 20;
+const BUDGET: Bounds = Bounds::DEFAULT.with_memory(1 << 20);
+
+/// The small bounds the checks read under, so that reading stops early: a
+/// font's streams past a KiB, its CMaps and CharProcs lexed, a Type 1 program
+/// scanned and forms drawn within little work, and what a reading keeps within
+/// the memory each check gives.
+const SMALL: Bounds = Bounds::DEFAULT.with_stream_bytes(1 << 10).with_work(8);
 
 /// `data` split at each [`FONT_PART`], into six parts at most.
 fn font_parts(data: &[u8]) -> Vec<&[u8]> {
@@ -449,7 +458,8 @@ pub(crate) fn digest(font: &Font) -> String {
     assert!(read || !font.outlined());
     assert!(cfg!(feature = "programs") || font.program() == crate::FontProgram::None);
     // Showing what's drawn already costs what its first charge says, and nothing after.
-    let (mut none, mut all, mut most) = (0, usize::MAX, usize::MAX);
+    let mut none = Bounds::DEFAULT.with_memory(0).budget();
+    let (mut all, mut most) = (Budget::unlimited(), Budget::unlimited());
     assert_eq!(font.charge_outlines(s, |_| false, &mut none), Ok(()));
     assert_eq!(font.charge_outlines(s, |_| true, &mut all), Ok(()));
     let mut seen = std::collections::HashSet::new();
@@ -457,7 +467,8 @@ pub(crate) fn digest(font: &Font) -> String {
         font.charge_outlines(s, |glyph| seen.insert(glyph), &mut most),
         Ok(())
     );
-    assert!(none == 0 && most >= all && (font.outlined() || all == usize::MAX));
+    let (all, most) = (all.bytes_used(), most.bytes_used());
+    assert!(none.bytes_used() == 0 && most <= all && (font.outlined() || all == 0));
     let more = format!(
         "{} {:?} {:?} {:?} {extent:?} {:?} {:?} {:?} {:?} {:?} {}\n",
         font.loaded(),
@@ -469,7 +480,7 @@ pub(crate) fn digest(font: &Font) -> String {
         font.text(s),
         font.program(),
         font.outlined(),
-        usize::MAX - all,
+        all,
     );
     out.push_str(&more);
     out
@@ -492,11 +503,12 @@ fn said(read: &Result<Font, Error>) -> Result<String, Error> {
 }
 
 /// `font` read over `objects`, every promise of a reading held: it never panics; the
-/// budget never rises, and what's taken off it is the font's cost, or nothing where
-/// it fails; a sink changes nothing; `Fonts` read it the same, twice, charged alike;
-/// smaller caps do no more work; a `Streams` that gives more than it's asked is too
-/// large; and it fails only for what was made to fail, as it was made to, telling nothing
-/// after it. `by_number` is what refers to it, where the file has one. Whether it read.
+/// budget never falls, and what's charged to its memory is the font's cost, or nothing
+/// where it fails; a sink changes nothing; `Fonts` read it the same, twice, charged
+/// alike; smaller caps and a smaller budget do no more work; a `Streams` that gives more
+/// than it's asked runs the budget out; and it fails only for what was made to fail, as
+/// it was made to, telling nothing after it. `by_number` is what refers to it, where the
+/// file has one. Whether it read.
 fn a_font<'o, O>(
     objects: O,
     font: &'o Object,
@@ -509,32 +521,31 @@ where
     let Some(dict) = font.as_dict() else {
         return false;
     };
-    let limits = Limits::DEFAULT;
     let asked = Cell::new(0);
     let counting = Counting {
         objects,
         asked: &asked,
     };
-    let mut budget = BUDGET;
-    let read = Font::read(counting, dict, &limits, &mut budget, &mut ());
+    let mut budget = BUDGET.budget();
+    let read = Font::read(counting, dict, &mut budget, &mut ());
     let work = asked.get();
     match &read {
-        Ok(read) => assert_eq!(BUDGET - budget, read.cost()),
-        Err(_) => assert_eq!(budget, BUDGET),
+        Ok(read) => assert_eq!(budget.bytes_used(), read.cost()),
+        Err(_) => assert_eq!(spent(&budget), (0, 0)),
     }
     if failing_is_all {
         // These objects and streams don't fail, so only the budget can stop it.
-        assert!(matches!(&read, Ok(_) | Err(Error::TooLarge)), "{read:?}");
+        assert!(matches!(&read, Ok(_) | Err(Error::Budget(_))), "{read:?}");
     }
     let first = said(&read);
 
     // The same with a sink: what's read, what it costs and what's looked up.
     asked.set(0);
     let mut told: Vec<(Place, Fault)> = Vec::new();
-    let mut kept = BUDGET;
-    let with_sink = Font::read(counting, dict, &limits, &mut kept, &mut told);
+    let mut kept = BUDGET.budget();
+    let with_sink = Font::read(counting, dict, &mut kept, &mut told);
     assert_eq!(said(&with_sink), first);
-    assert_eq!((kept, asked.get()), (budget, work));
+    assert_eq!((spent(&kept), asked.get()), (spent(&budget), work));
     for (_, fault) in &told {
         assert!(!fault.to_string().is_empty());
     }
@@ -549,7 +560,9 @@ where
     // refuses it, and it's what the font says of its program.
     let mut capped = false;
     for (place, _) in told.iter().filter(|(_, f)| *f == Fault::ProgramCapped) {
-        let data = place.object.and_then(|id| objects.decoded(id, BUDGET).ok());
+        let data = place
+            .object
+            .and_then(|id| objects.decoded(id, BUDGET.memory).ok());
         assert!(
             data.is_some_and(|data| type1_by_its_bytes(&data)),
             "{place:?}"
@@ -563,41 +576,50 @@ where
     // Written in the resources, read anew each time and charged each time; by number,
     // once, and charged each time.
     let fonts = Fonts::default();
-    let (mut one, mut two) = (BUDGET, BUDGET);
-    let once = fonts.get(objects, font, &limits, &mut one);
-    let twice = fonts.get(objects, font, &limits, &mut two);
-    assert_eq!(one, two);
+    let (mut one, mut two) = (BUDGET.budget(), BUDGET.budget());
+    let once = fonts.get(objects, font, &mut one);
+    let twice = fonts.get(objects, font, &mut two);
+    assert_eq!(spent(&one), spent(&two));
     let digests = |got: &Result<Option<Arc<Font>>, Error>| match got {
         Ok(font) => Ok(font.as_deref().map(digest)),
         Err(error) => Err(error.clone()),
     };
     assert_eq!(digests(&once), digests(&twice));
     if let Some(by_number) = by_number {
-        let (mut one, mut two) = (BUDGET, BUDGET);
-        let once = fonts.get(objects, by_number, &limits, &mut one);
-        let twice = fonts.get(objects, by_number, &limits, &mut two);
-        assert_eq!(one, two);
+        let (mut one, mut two) = (BUDGET.budget(), BUDGET.budget());
+        let once = fonts.get(objects, by_number, &mut one);
+        let twice = fonts.get(objects, by_number, &mut two);
+        assert_eq!(spent(&one), spent(&two));
         if let (Ok(Some(once)), Ok(Some(twice))) = (&once, &twice) {
             assert!(Arc::ptr_eq(once, twice));
         }
         assert_eq!(digests(&once).is_ok(), digests(&twice).is_ok());
     }
 
-    // Smaller caps and a smaller budget: no more work, and a font or too large.
-    let mut small = limits;
-    small.cmaps = 1;
-    small.content.depth = 2;
-    small.content.operands = 4;
-    small.content.values = 8;
+    // Smaller caps and a smaller budget: no more work, and a font or the budget run
+    // out. A font cut short by it is never kept as whole.
+    let small = Caps {
+        cmaps: 1,
+        ..Caps::DEFAULT
+    };
     asked.set(0);
-    let mut budget = 16;
-    let under = Font::read(counting, dict, &small, &mut budget, &mut ());
+    let mut budget = SMALL.with_memory(16).budget();
+    let under = Font::read_as(counting, dict, &small, &mut budget, &mut (), true);
     assert!(asked.get() <= work, "{} past {work}", asked.get());
     if let Ok(under) = &under {
         digest(under);
     }
     if failing_is_all {
-        assert!(matches!(&under, Ok(_) | Err(Error::TooLarge)), "{under:?}");
+        assert!(matches!(&under, Ok(_) | Err(Error::Budget(_))), "{under:?}");
+    }
+    if let Some(by_number) = by_number {
+        let fonts = Fonts::default();
+        let mut little = SMALL.with_memory(BUDGET.memory).budget();
+        let cut = fonts.get(objects, by_number, &mut little);
+        let whole = fonts.get(objects, by_number, &mut BUDGET.budget());
+        if let (Ok(Some(cut)), Ok(Some(whole))) = (&cut, &whole) {
+            assert_eq!(Arc::ptr_eq(cut, whole), !cut.cut(), "kept only where whole");
+        }
     }
 
     // Streams that give past what's asked.
@@ -606,11 +628,11 @@ where
         objects,
         asked: &gave,
     };
-    let mut budget = BUDGET;
-    let over = Font::read(overgiving, dict, &limits, &mut budget, &mut ());
+    let mut budget = BUDGET.budget();
+    let over = Font::read(overgiving, dict, &mut budget, &mut ());
     if gave.get() && !matches!(&over, Err(Error::Unreadable(_))) {
-        assert_eq!(over.err(), Some(Error::TooLarge));
-        assert_eq!(budget, BUDGET);
+        assert!(matches!(&over, Err(Error::Budget(_))), "{over:?}");
+        assert_eq!(spent(&budget), (0, 0));
     }
 
     // Made to fail, each way: the first object asked, and the first stream; a stream
@@ -639,11 +661,11 @@ where
             streams,
             failed: &failed,
         };
-        let mut budget = BUDGET;
+        let mut budget = BUDGET.budget();
         let mut failing_told: Vec<(Place, Fault)> = Vec::new();
-        let read = Font::read(failing, dict, &limits, &mut budget, &mut failing_told);
+        let read = Font::read(failing, dict, &mut budget, &mut failing_told);
         if read.is_err() {
-            assert_eq!(budget, BUDGET);
+            assert_eq!(spent(&budget), (0, 0));
         }
         // What fails is the whole answer: up to it the reading is the one that didn't
         // fail, and it tells nothing after it. Not so where it's read as none.
@@ -666,11 +688,11 @@ where
                 // decode, is read as none, and so is an object that's damaged.
                 Ok(_) => assert!(!failed.get() || matches!(why, Why::Damaged | Why::Filter)),
             }
-            // A stream past the budget is too large, and one past a cap of what gives
-            // it the caller's to know, as an object past one is.
+            // A stream past the budget runs it out, and one past a cap of what gives
+            // it is the caller's to know, as an object past one is.
             if streams && failed.get() {
                 match why {
-                    Why::Limit => assert!(matches!(&read, Err(Error::TooLarge)), "{read:?}"),
+                    Why::Limit => assert!(matches!(&read, Err(Error::Budget(_))), "{read:?}"),
                     Why::Capped => assert!(
                         matches!(&read, Err(Error::Unreadable(u)) if u.why == why),
                         "{read:?}"
@@ -723,11 +745,11 @@ where
 /// resources of its own, and two graphics states, one picking a font by its name and
 /// one by a reference, which PDFium reads as the stock Helvetica: what it shows
 /// ([`shown`](crate::shown)), every promise held. It never panics. The budget never
-/// rises. It's the same twice, the second time over the fonts the first read and kept,
+/// falls. It's the same twice, the second time over the fonts the first read and kept,
 /// and charged alike. Nothing fails to read for the caller's reason, as nothing is
-/// made to. When the baseline walk finishes without hitting a shared budget or form-use
-/// cap, what's shown under tighter form, content, or budget caps is a subsequence of
-/// what's shown under the defaults. How many strings it shows.
+/// made to, but a stream past the budget's `stream_bytes`. When the baseline walk
+/// finishes without running its budget out, what's shown within a smaller budget is a
+/// subsequence of what's shown within the default. How many strings it shows.
 pub fn shown(data: &[u8]) -> usize {
     let mut objects = objects_of(data);
     let resources = Object::from(dict! {
@@ -754,57 +776,55 @@ pub fn shown(data: &[u8]) -> usize {
     objects.insert(ObjectId::new(8, 0), form(None, b"(Y) Tj /F2 9 Tf (y) Tj"));
     let file = Map(&objects);
     let content = Concat::new(&[data]);
-    let walk = |fonts: &Fonts, limits: &Limits, budget: usize| {
-        let mut left = budget;
+    let walk = |fonts: &Fonts, bounds: Bounds| {
+        let mut budget = bounds.budget();
         let read = crate::shown(
             file,
             fonts,
             Some(&resources),
             &content,
             &ResCx::none(),
-            limits,
-            &mut left,
+            &mut budget,
         );
-        assert!(left <= budget);
         for unread in &read.unread {
             let failed = match unread {
                 Unread::Form { error, .. }
                 | Unread::Font { error, .. }
-                | Unread::State { error, .. } => error,
+                | Unread::State { error, .. }
+                | Unread::Strings { error, .. } => error,
                 _ => continue,
             };
-            assert_eq!(failed, &Error::TooLarge, "nothing was made to fail");
+            let past = |u: &Unreadable| u.why == Why::Limit;
+            assert!(
+                matches!(failed, Error::Budget(_))
+                    || matches!(failed, Error::Unreadable(u) if past(u)),
+                "nothing was made to fail: {failed:?}"
+            );
         }
         let _ = read.text();
-        (said_of(&read), budget - left)
+        (said_of(&read), spent(&budget))
     };
-    let limits = Limits::DEFAULT;
     let fonts = Fonts::default();
-    let (read, spent) = walk(&fonts, &limits, SHOWN_BUDGET);
-    assert_eq!(walk(&fonts, &limits, SHOWN_BUDGET), (read.clone(), spent));
-    assert_eq!(
-        walk(&Fonts::default(), &limits, SHOWN_BUDGET),
-        (read.clone(), spent)
-    );
-    let mut small = Limits::DEFAULT;
-    small.forms = 2;
-    small.form_uses = 8;
-    small.content.operands = 4;
-    small.content.depth = 4;
-    small.content.values = 16;
+    let (read, used) = walk(&fonts, SHOWN_BUDGET);
+    assert_eq!(walk(&fonts, SHOWN_BUDGET), (read.clone(), used));
+    assert_eq!(walk(&Fonts::default(), SHOWN_BUDGET), (read.clone(), used));
     let fewer = [
-        walk(&fonts, &small, SHOWN_BUDGET).0,
-        walk(&fonts, &limits, spent / 2).0,
+        walk(&fonts, SMALL.with_memory(SHOWN_BUDGET.memory)).0,
+        walk(&fonts, SHOWN_BUDGET.with_memory(used.0 / 2)).0,
     ];
     // Subsequence monotonicity (`within(&fewer, &read)`) holds when the baseline walk did
-    // not exhaust a shared global cap (`SHOWN_BUDGET` or `form_uses`). If `read` ran out of
-    // budget or form uses while descending an earlier branch, stopping that branch earlier
-    // under `small.forms` (or skipping a larger form under `spent / 2`) leaves budget/uses
-    // available for a later sibling branch that `read` never entered.
+    // not run out its budget. If `read` ran it out while descending an earlier branch,
+    // stopping that branch earlier within less work (or skipping a larger form within
+    // half the memory) leaves budget for a later sibling branch that `read` never
+    // entered.
     let read_hit_shared_cap = read.1.iter().any(|u| {
         matches!(
             u,
-            Unread::Many { .. } | Unread::Form { .. } | Unread::Font { .. } | Unread::State { .. }
+            Unread::Many { .. }
+                | Unread::Form { .. }
+                | Unread::Font { .. }
+                | Unread::State { .. }
+                | Unread::Strings { .. }
         )
     });
     if !read_hit_shared_cap {
@@ -821,8 +841,13 @@ pub fn shown(data: &[u8]) -> usize {
 }
 
 /// What content is read within here ([`shown`]): a form drawn within itself twice is
-/// drawn until this is spent, which a run spends in a few milliseconds.
-const SHOWN_BUDGET: usize = 1 << 16;
+/// drawn until this memory is spent, which a run spends in a few milliseconds.
+const SHOWN_BUDGET: Bounds = Bounds::DEFAULT.with_memory(1 << 16);
+
+/// What's been spent of `budget`: its memory and its work.
+fn spent(budget: &Budget) -> (usize, u64) {
+    (budget.bytes_used(), budget.work_used())
+}
 
 /// A string shown, as what can be held the same across fonts read apart: its bytes,
 /// its form, where it's written, its font's object and its text.
@@ -1284,8 +1309,8 @@ fn given(program: &crate::embed::Program, index: u32, written: &[Object]) -> Opt
     objects[3] = Object::from(file);
     let objects = numbered(&objects);
     let dict = objects[&ObjectId::new(1, 0)].as_dict()?;
-    let mut budget = EMBEDDED_BUDGET;
-    let read = Font::read(Map(&objects), dict, &Limits::DEFAULT, &mut budget, &mut ());
+    let mut budget = Bounds::DEFAULT.with_memory(EMBEDDED_BUDGET).budget();
+    let read = Font::read(Map(&objects), dict, &mut budget, &mut ());
     read.ok()
 }
 
@@ -1425,15 +1450,9 @@ fn read_back(
 ) -> Font {
     let objects = numbered(objects);
     let dict = objects[&ObjectId::new(1, 0)].as_dict().unwrap();
-    let mut budget = EMBEDDED_BUDGET;
+    let mut budget = Bounds::DEFAULT.with_memory(EMBEDDED_BUDGET).budget();
     let mut told: Vec<(Place, Fault)> = Vec::new();
-    let font = Font::read(
-        Map(&objects),
-        dict,
-        &Limits::DEFAULT,
-        &mut budget,
-        &mut told,
-    );
+    let font = Font::read(Map(&objects), dict, &mut budget, &mut told);
     let font = font.expect("a font written reads");
     assert!(told.is_empty(), "{told:?}");
     let text_of = |glyph: u16| {
@@ -1536,7 +1555,7 @@ mod tests {
         let mut random = generator(0x5EED);
         let mut found = 0;
         for seed in fixtures() {
-            found += usize::from(scan(&seed, &Limits::DEFAULT).is_some());
+            found += usize::from(scan(&seed, &mut Budget::default()).is_some());
             type1(&seed);
             names(&seed);
             written(&seed);
@@ -1570,13 +1589,15 @@ mod tests {
     }
 
     /// A self-recursive form with two `/X Do` calls that exhausts `SHOWN_BUDGET` along the
-    /// first branch under `Limits::DEFAULT` still leaves budget for the second branch under
-    /// `small.forms = 2`; `shown` must not assert subsequence monotonicity in that case.
+    /// first branch still leaves budget for the second branch within less; `shown` must
+    /// not assert subsequence monotonicity in that case. Its memory is spent on the
+    /// first branch's draws and strings, 21 `A`s, and then on 8 `B`s as it unwinds, until
+    /// a string past it stops the walk.
     #[test]
     fn shown_recursive_form_exhausting_budget_keeps_every_promise() {
         let mut content = b"/H 9 Tf (A) Tj /X Do (B) Tj /X Do ".to_vec();
         content.resize(3_181, b' ');
-        assert_eq!(shown(&content), 42);
+        assert_eq!(shown(&content), 29);
     }
 
     /// A seed's objects as a file, each stream's data as it is; a seed that's no such
@@ -1603,20 +1624,19 @@ mod tests {
         use pdf_structure::read::{Options, Reading};
 
         let mut random = generator(0xF11E5);
-        let limits = Limits::DEFAULT;
         for seed in font_fixtures() {
             let objects = objects_of(&seed);
             let dict = objects[&ObjectId::new(1, 0)].as_dict().unwrap();
-            let mut budget = BUDGET;
-            let in_map = Font::read(Map(&objects), dict, &limits, &mut budget, &mut ());
+            let mut budget = BUDGET.budget();
+            let in_map = Font::read(Map(&objects), dict, &mut budget, &mut ());
 
             let file = file_of(&seed);
             let reading = Reading::open(&file[..], &Options::DEFAULT).unwrap();
             let dict = reading.get(ObjectId::new(1, 0)).unwrap().as_dict().unwrap();
-            let mut read = BUDGET;
-            let in_file = Font::read(&reading, dict, &limits, &mut read, &mut ());
+            let mut read = BUDGET.budget();
+            let in_file = Font::read(&reading, dict, &mut read, &mut ());
             assert_eq!(said(&in_file), said(&in_map), "{}", seed.escape_ascii());
-            assert_eq!(read, budget);
+            assert_eq!(spent(&read), spent(&budget));
             assert!(
                 over(&reading, reading.ids()) >= 1,
                 "{}",
@@ -1632,8 +1652,9 @@ mod tests {
         }
     }
 
-    /// A font whose Type 1 program is past `type1_work` keeps every promise, its
-    /// program refused for the cap and told so, and the program itself keeps the scan's.
+    /// A font whose Type 1 program is past its budget's work keeps every promise, its
+    /// program refused for the budget and told so, and the program itself keeps the
+    /// scan's.
     #[cfg(feature = "programs")]
     #[test]
     fn a_program_past_its_cap_keeps_every_promise() {
@@ -1645,14 +1666,9 @@ mod tests {
         type1(&program);
         let objects = objects_of(&seed);
         let dict = objects[&ObjectId::new(1, 0)].as_dict().unwrap();
-        let (mut budget, mut told) = (BUDGET, Vec::new());
-        let read = Font::read(
-            Map(&objects),
-            dict,
-            &Limits::DEFAULT,
-            &mut budget,
-            &mut told,
-        );
+        let mut budget = BUDGET.with_work(1 << 16).budget();
+        let mut told = Vec::new();
+        let read = Font::read(Map(&objects), dict, &mut budget, &mut told);
         assert_eq!(read.unwrap().program(), crate::FontProgram::Capped);
         let told: Vec<Fault> = told.into_iter().map(|(_, fault)| fault).collect();
         assert_eq!(told, [Fault::ProgramCapped]);

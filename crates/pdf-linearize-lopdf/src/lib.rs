@@ -37,9 +37,10 @@ use std::io::Write as _;
 
 use ::lopdf::{Dictionary, Document, Object, Stream};
 
-use pdf_linearize::Limits;
+use pdf_linearize::PAGES;
 use pdf_linearize::layout::{self, Encoded, Layout, Piece, assemble};
 use pdf_linearize::pdf_objects::ObjectId;
+use pdf_linearize::pdf_objects::limits::Bounds;
 use pdf_linearize::pdf_objects::version::Version;
 pub use pdf_linearize::plan::FirstPage;
 use pdf_linearize::plan::{self, Graph, Group, Kind, Page, Plan, What, plan};
@@ -227,15 +228,17 @@ pub enum Error {
 pub struct Options {
     /// Which page goes first.
     pub first_page: FirstPage,
-    /// The plan's caps, the most pages among them.
-    pub limits: Limits,
+    /// What the plan spends, a budget of them each call: a unit of work each
+    /// object and reference its lists of shared objects look at, and four
+    /// bytes of memory each entry they list.
+    pub bounds: Bounds,
 }
 
 impl Options {
-    /// Opening where `/OpenAction` says, under [`Limits::DEFAULT`].
+    /// Opening where `/OpenAction` says, within [`Bounds::DEFAULT`].
     pub const DEFAULT: Options = Options {
         first_page: FirstPage::OpenAction,
-        limits: Limits::DEFAULT,
+        bounds: Bounds::DEFAULT,
     };
 }
 
@@ -258,11 +261,13 @@ pub fn graph(doc: &Document, options: &Options) -> Result<Graph, Error> {
 /// everything is.
 ///
 /// Refused, with `out` as it was given, by an [`Error`]: what the module says;
-/// a trailer with no catalog; a document past [`Options::limits`], or a file
-/// past the 4 GiB a hint table can describe.
+/// a trailer with no catalog; a document past what a plan takes or what's
+/// left of [`Options::bounds`], or a file past the 4 GiB a hint table can
+/// describe.
 pub fn linearize(out: &mut Vec<u8>, doc: &Document, options: &Options) -> Result<Layout, Error> {
     let prepared = Prepared::of(doc, options)?;
-    let plan = plan(&prepared.graph(), &options.limits).map_err(Error::Plan)?;
+    let mut budget = options.bounds.budget();
+    let plan = plan(&prepared.graph(), &mut budget).map_err(Error::Plan)?;
 
     // Bodies first: a table's positions depend only on their lengths.
     let mut bodies = Vec::new();
@@ -517,7 +522,7 @@ impl<'d> Prepared<'d> {
             .and_then(|(id, object)| Some((id?, object.as_dict().ok()?)))
             .ok_or(Error::NoCatalog)?;
 
-        let tree = page_tree(doc, catalog, &options.limits).map_err(Error::PageTree)?;
+        let tree = page_tree(doc, catalog).map_err(Error::PageTree)?;
         let table = &tree.pages;
         let reached = reached(doc);
         let mut bodies: Bodies<'d> = (doc.objects.iter())
@@ -969,12 +974,8 @@ fn is_null(doc: &Document, dict: &Dictionary, key: &[u8]) -> Result<bool, PageTr
 /// what PDFium's rules read it as, and what each inherits what going down
 /// `/Kids` from the root reads it as. Nothing the walk reads by may fail to
 /// read, as it's a tree of other pages to a reader that stops there.
-fn page_tree<'d>(
-    doc: &'d Document,
-    catalog: &'d Dictionary,
-    limits: &Limits,
-) -> Result<Tree<'d>, PageTree> {
-    let most = limits.pages.max(Limits::DEFAULT.pages);
+fn page_tree<'d>(doc: &'d Document, catalog: &'d Dictionary) -> Result<Tree<'d>, PageTree> {
+    let most = PAGES;
     let mut table = Vec::new();
     let mut seen = HashSet::new();
     let mut above = HashMap::new();
@@ -1593,7 +1594,7 @@ mod tests {
         graph.object(ObjectId::new(1, 0), [ObjectId::new(2, 0)]);
         graph.object(ObjectId::new(2, 0), []);
         graph.page(Page::new(ObjectId::new(2, 0)));
-        plan(&graph, &Limits::DEFAULT).unwrap()
+        plan(&graph, &mut Bounds::DEFAULT.budget()).unwrap()
     }
 
     fn write(object: &Object) -> Result<String, Error> {

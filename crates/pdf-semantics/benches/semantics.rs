@@ -42,14 +42,15 @@ use std::collections::BTreeMap;
 use std::hint::black_box;
 
 use criterion::{Criterion, Throughput};
+use pdf_semantics::Fault;
 use pdf_semantics::date::{Date, Quirk};
 use pdf_semantics::pages::{Origin, Pages, pages};
 use pdf_semantics::pdf_objects::fault::{Place, Sink};
+use pdf_semantics::pdf_objects::limits::Budget;
 use pdf_semantics::pdf_objects::pdf_tokenizer::Rules;
 use pdf_semantics::pdf_objects::{Dict, Object, ObjectId, Unreadable};
 use pdf_semantics::tree::{names, write_names};
 use pdf_semantics::xmp::{Claims, read};
-use pdf_semantics::{Fault, Limits};
 
 /// Each departure a walk or a packet tells, kept.
 type Faults = Vec<(Place, Fault)>;
@@ -259,12 +260,9 @@ fn held_pages(name: &str, tree: &Tree, rules: Rules) {
             "pages/{name}/{sink}: each /MediaBox from the root"
         );
     };
-    held(
-        "none",
-        pages(resolve, &tree.catalog, rules, &Limits::DEFAULT, &mut ()),
-    );
+    held("none", pages(resolve, &tree.catalog, rules, &mut ()));
     let mut faults = Faults::new();
-    let read = pages(resolve, &tree.catalog, rules, &Limits::DEFAULT, &mut faults);
+    let read = pages(resolve, &tree.catalog, rules, &mut faults);
     held("faults", read);
     // By ISO's rules each listing of a page after its first is told; by
     // PDFium's, only what doesn't read is.
@@ -310,26 +308,12 @@ fn pages_group(c: &mut Criterion) {
             held_pages(&format!("{name}/{said}"), tree, rules);
             let catalog = &tree.catalog;
             group.bench_function(format!("{name}/{said}/none"), |b| {
-                b.iter(|| {
-                    pages(
-                        resolve,
-                        black_box(catalog),
-                        rules,
-                        &Limits::DEFAULT,
-                        &mut (),
-                    )
-                })
+                b.iter(|| pages(resolve, black_box(catalog), rules, &mut ()))
             });
             group.bench_function(format!("{name}/{said}/faults"), |b| {
                 b.iter(|| {
                     let mut faults = Faults::new();
-                    let read = pages(
-                        resolve,
-                        black_box(catalog),
-                        rules,
-                        &Limits::DEFAULT,
-                        &mut faults,
-                    );
+                    let read = pages(resolve, black_box(catalog), rules, &mut faults);
                     (read, faults)
                 })
             });
@@ -359,13 +343,7 @@ fn parents_group(c: &mut Criterion) {
     let mut group = c.benchmark_group("pages/parents");
     for (name, tree, depth) in trees.iter().filter(|(name, ..)| *name != "repeated") {
         let resolve = &tree.objects;
-        let table = pages(
-            resolve,
-            &tree.catalog,
-            Rules::Iso,
-            &Limits::DEFAULT,
-            &mut (),
-        );
+        let table = pages(resolve, &tree.catalog, Rules::Iso, &mut ());
         let table = table.unwrap_or_else(|e| panic!("pages/parents/{name}: {e}"));
         let chains: Vec<Vec<ObjectId>> = (table.iter())
             .map(|page| page.parents().collect())
@@ -481,7 +459,7 @@ fn walked<S: Sink<Fault>>(
     root: &Object,
     sink: S,
 ) -> Result<(u32, u64, bool, S), Unreadable> {
-    let mut walk = names(objects, root, &Limits::DEFAULT, sink);
+    let mut walk = names(objects, root, Budget::default(), sink);
     let (mut count, mut sum) = (0, 0);
     for entry in walk.by_ref() {
         let (_, value) = entry?;
@@ -494,7 +472,7 @@ fn walked<S: Sink<Fault>>(
 /// The name tree at `root` held to every entry, in order, whole, with no
 /// fault.
 fn held_tree(name: &str, objects: &Objects, root: &Object) {
-    let walk = names(objects, root, &Limits::DEFAULT, Faults::new());
+    let walk = names(objects, root, Budget::default(), Faults::new());
     let entries: Vec<(Vec<u8>, Option<ObjectId>)> = (walk.map(|entry| {
         let (key, value) = entry.unwrap_or_else(|e| panic!("trees/{name}: {e}"));
         (key.to_vec(), value.as_reference())
@@ -673,7 +651,7 @@ fn xmp_group(c: &mut Criterion) {
     let mut group = c.benchmark_group("xmp");
     for (name, packet, claims) in &packets {
         let mut faults = Faults::new();
-        let read_back = read(packet, None, &Limits::DEFAULT, &mut faults);
+        let read_back = read(packet, None, &Budget::default(), &mut faults);
         let read_back = read_back.unwrap_or_else(|e| panic!("xmp/{name}: {e}"));
         assert_eq!(&read_back, claims, "xmp/{name}: its claims");
         assert_eq!(faults, [], "xmp/{name}: no fault");
@@ -687,7 +665,7 @@ fn xmp_group(c: &mut Criterion) {
         group.bench_function(*name, |b| {
             b.iter(|| {
                 let mut faults = Faults::new();
-                let claims = read(black_box(packet), None, &Limits::DEFAULT, &mut faults);
+                let claims = read(black_box(packet), None, &Budget::default(), &mut faults);
                 (claims, faults)
             })
         });

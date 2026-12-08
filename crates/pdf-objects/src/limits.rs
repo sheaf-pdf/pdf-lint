@@ -1,110 +1,120 @@
-//! Domain-neutral resource bounds ([`Bounds`]) and cumulative live accounting ([`Budget`]).
+//! Resource limits by what each is for: the caller's [`Bounds`], the live [`Budget`] each call
+//! spends, and the family-wide constants [`HOPS`] and [`WORK_BYTES`].
 //!
-//! [`Bounds`] holds **resource caps only**—never behavioral modes—so upper crates can share one
-//! canonical set of universal limits (`nesting`, `hops`, `stream_bytes`, `memory_budget`, `items`,
-//! `work`) alongside their own domain-unique caps rather than duplicating fields or nesting
-//! diamond copies of lower-crate `Limits`.
+//! Every limit in the crate family is one of four kinds, and only the first is the caller's to
+//! set:
 //!
-//! [`Budget`] tracks cumulative byte and work/fuel consumption across nested calls (for example,
-//! content interpretation calling into font loading, form appearance synthesis, and image
-//! decoding).
+//! 1. **Hostile input ([`Bounds`], one [`Budget`] per call):** wherever a file's bytes drive the
+//!    cost (decompression, reference chains, work that multiplies, decoded images, functions,
+//!    and font programs), on every path that reads file data. Each cap of this kind bounds one
+//!    of three things: what one stream or decoded item may come to ([`Bounds::stream_bytes`]),
+//!    what one call may decode or allocate for file data in all ([`Bounds::memory`]), and how
+//!    many steps one call may take over items the file drives ([`Bounds::work`]). A call makes
+//!    one [`Budget`] from its [`Bounds`] and hands it down through every crate it reaches, so no
+//!    crate keeps a cap of this kind of its own but for what parsing one object builds: the
+//!    parser stops there at its own [`parse::Limits`](crate::parse::Limits) (2^25 values in one
+//!    object by default, which can hold some 8 GiB at the worst), which the family's readers
+//!    parse under as it is, as pdf-content-streams reads an operand as an object under a
+//!    constant of its own; neither is lowered by a caller's [`Bounds`], and the objects a
+//!    reading keeps aren't counted against them. The defaults ([`Bounds::DEFAULT`]) sit far
+//!    above anything a real file reaches; they're settable only because hosts differ.
+//! 2. **A rule of the API (constant):** what a caller may ask for, documented where it's asked
+//!    for, such as the most pixels a render draws in one call.
+//! 3. **Where PDFium or ISO 32000 stops (constant):** documented beside the rules it belongs to,
+//!    such as the page tree's 1,024 levels; changing one would make `Rules::Pdfium` stop reading
+//!    as PDFium does.
+//! 4. **What an engine or the stack can't do (constant):** kept local to the code it protects,
+//!    such as how deep a recursive reader goes ([`parse::NESTING`](crate::parse::NESTING)) or how
+//!    many references a chain followed reference by reference passes through ([`HOPS`]).
+//!
+//! A [`Budget`] refuses a charge past its limit and leaves what it has used unchanged
+//! ([`BudgetExhausted`]); only a release saturates. Behavioral modes are never limits: they're
+//! options of the readers that take them.
+//!
+//! ```
+//! use pdf_objects::limits::{Bounds, BudgetExhausted};
+//!
+//! // A host with less memory to give, set in a constant.
+//! const SMALL: Bounds = Bounds::DEFAULT.with_memory(64 << 20).with_stream_bytes(16 << 20);
+//!
+//! let mut budget = SMALL.budget();
+//! // One stream may decode to at most `stream_bytes`, and no more than what's left.
+//! assert_eq!(budget.stream_limit(), 16 << 20);
+//! budget.charge_bytes(60 << 20).unwrap();
+//! assert_eq!(budget.stream_limit(), 4 << 20);
+//! // A charge past the limit is refused, and what's used stays as it was.
+//! assert!(matches!(budget.charge_bytes(5 << 20), Err(BudgetExhausted::Bytes { .. })));
+//! assert_eq!(budget.bytes_used(), 60 << 20);
+//! ```
 
-use crate::parse;
+/// How many indirect references a chain followed reference by reference passes through, at the
+/// most, across the family: a number of ours (kind 4), past which a chain is taken for a loop.
+/// [`access`](crate::access)'s `follow` functions take theirs as an argument, and the family
+/// passes this one.
+pub const HOPS: usize = 32;
 
-/// Default maximum indirect reference hops followed for a single object lookup ([`Bounds::hops`]).
-pub const DEFAULT_HOPS: usize = 32;
+/// How many bytes scanned, rather than kept, count as one unit of [`Bounds::work`]: content
+/// interpreted, re-read, or searched for an inline image's end.
+pub const WORK_BYTES: u64 = 64;
 
-/// Default maximum decompressed bytes permitted for a single stream ([`Bounds::stream_bytes`],
-/// 256 MiB).
-pub const DEFAULT_STREAM_BYTES: usize = 256 << 20;
-
-/// Default cumulative memory budget across a session or operation ([`Bounds::memory_budget`],
-/// 1 GiB).
-pub const DEFAULT_MEMORY_BUDGET: usize = 1 << 30;
-
-/// Default maximum items, tree nodes, fields, or annotations visited in one operation
-/// ([`Bounds::items`]).
-pub const DEFAULT_ITEMS: usize = 1_000_000;
-
-/// Default maximum abstract work/fuel units across an operation ([`Bounds::work`]).
-pub const DEFAULT_WORK: u64 = 1 << 24;
-
-/// Shared, domain-neutral resource bounds enforced across the PDF crate family.
+/// The caller's bounds on what reading a hostile file may cost: the only limits the family's
+/// readers take from a caller. pdf-objects' parser, which they parse each object with, has its
+/// own, which a caller using it alone sets ([`parse::Limits`](crate::parse::Limits)).
 ///
-/// Holds resource caps only—never behavioral modes. Callers typically start from
-/// [`Bounds::DEFAULT`] and adjust specific fields, or combine two sets with [`Bounds::narrower`].
+/// A call makes one [`Budget`] from them ([`Bounds::budget`]) and spends it through every crate
+/// it reaches. A reading's cache of decoded streams keeps at most [`Bounds::memory`] bytes in
+/// all, in its own scope, apart from any call's. Callers start from [`Bounds::DEFAULT`] and
+/// change a field with the `const` setters ([`Bounds::with_stream_bytes`],
+/// [`Bounds::with_memory`], [`Bounds::with_work`]), or on a copy (`bounds.memory = 64 << 20`).
+/// Not exhaustive, as other bounds may come.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct Bounds {
-    /// Maximum nesting depth for recursive containers, trees, form/layer stacks, or chains
-    /// (`256` by default).
-    pub nesting: usize,
-    /// Maximum indirect reference hops followed for a single lookup (`32` by default).
-    pub hops: usize,
-    /// Maximum decompressed bytes permitted for a single stream (`256 MiB` by default).
+    /// How many bytes one stream or one decoded item may come to (`256 MiB` by default). Past
+    /// it, that one item is refused, as it would be alone, and the rest still reads.
     pub stream_bytes: usize,
-    /// Maximum cumulative decoded/retained bytes across a session or operation (`1 GiB` by
-    /// default).
-    pub memory_budget: usize,
-    /// Maximum items, tree nodes, fields, annotations, or entries visited in one operation
-    /// (`1_000_000` by default).
-    pub items: usize,
-    /// Maximum abstract work/fuel units (interpreter operators, glyph instructions, PostScript
-    /// operations, or traversal steps; `16_777_216` by default).
+    /// How many bytes one call may decode or allocate for file data in all (`2 GiB` by
+    /// default, within a 32-bit `usize`). A reading's cache of decoded streams keeps at most as
+    /// many. What parsing one object builds is the parser's to bound
+    /// ([`parse::Limits`](crate::parse::Limits)), not this.
+    pub memory: usize,
+    /// How many steps one call may take over items the file drives (`2^30` by default): one
+    /// unit an operator, a glyph, a charstring instruction, a tree node, an annotation, a field,
+    /// or a hint entry, and one every [`WORK_BYTES`] bytes scanned.
     pub work: u64,
 }
 
 impl Bounds {
-    /// Default bounds suitable for untrusted real-world PDFs.
+    /// The bounds a call reads under unless it's given others: `256 MiB` a stream, `2 GiB` of
+    /// memory, and `2^30` units of work.
     pub const DEFAULT: Bounds = Bounds {
-        nesting: parse::NESTING,
-        hops: DEFAULT_HOPS,
-        stream_bytes: DEFAULT_STREAM_BYTES,
-        memory_budget: DEFAULT_MEMORY_BUDGET,
-        items: DEFAULT_ITEMS,
-        work: DEFAULT_WORK,
+        stream_bytes: 256 << 20,
+        memory: 2 << 30,
+        work: 1 << 30,
     };
 
-    /// Returns the componentwise minimum of `self` and `other`.
-    ///
-    /// Destructures every field exhaustively so adding a new field to [`Bounds`] requires
-    /// updating this method at compile time.
+    /// Returns a copy with `stream_bytes` set.
     #[must_use]
-    pub const fn narrower(self, other: Bounds) -> Bounds {
-        let Bounds {
-            nesting: a_nesting,
-            hops: a_hops,
-            stream_bytes: a_stream_bytes,
-            memory_budget: a_memory_budget,
-            items: a_items,
-            work: a_work,
-        } = self;
-        let Bounds {
-            nesting: b_nesting,
-            hops: b_hops,
-            stream_bytes: b_stream_bytes,
-            memory_budget: b_memory_budget,
-            items: b_items,
-            work: b_work,
-        } = other;
-        Bounds {
-            nesting: min_usize(a_nesting, b_nesting),
-            hops: min_usize(a_hops, b_hops),
-            stream_bytes: min_usize(a_stream_bytes, b_stream_bytes),
-            memory_budget: min_usize(a_memory_budget, b_memory_budget),
-            items: min_usize(a_items, b_items),
-            work: min_u64(a_work, b_work),
-        }
+    pub const fn with_stream_bytes(mut self, stream_bytes: usize) -> Bounds {
+        self.stream_bytes = stream_bytes;
+        self
     }
 
-    /// Derives [`parse::Limits`] from `self.nesting` while preserving [`parse::Limits::DEFAULT`]'s
-    /// per-object value cap.
+    /// Returns a copy with `memory` set.
     #[must_use]
-    pub const fn parser_limits(self) -> parse::Limits {
-        parse::Limits::DEFAULT.with_nesting(self.nesting)
+    pub const fn with_memory(mut self, memory: usize) -> Bounds {
+        self.memory = memory;
+        self
     }
 
-    /// Initializes a fresh live [`Budget`] from `self.memory_budget` and `self.work`.
+    /// Returns a copy with `work` set.
+    #[must_use]
+    pub const fn with_work(mut self, work: u64) -> Bounds {
+        self.work = work;
+        self
+    }
+
+    /// A fresh [`Budget`] for one call under these bounds.
     #[must_use]
     pub const fn budget(&self) -> Budget {
         Budget::from_bounds(self)
@@ -121,18 +131,15 @@ const fn min_usize(a: usize, b: usize) -> usize {
     if a < b { a } else { b }
 }
 
-const fn min_u64(a: u64, b: u64) -> u64 {
-    if a < b { a } else { b }
-}
-
-/// Live cumulative resource accumulator tracking decoded/retained bytes and abstract work/fuel
-/// across nested calls.
+/// What one call has spent of its [`Bounds`]: bytes decoded or allocated for file data, and
+/// units of work.
 ///
-/// Pass `&mut Budget` across cooperating readers (such as content interpretation, font loading,
-/// form appearance synthesis, and image decoding) so their combined allocations and work remain
-/// bounded under one caller ceiling.
+/// One is made per call ([`Bounds::budget`]) and handed down as `&mut Budget` through every crate
+/// the call reaches, so what they spend together stays under one ceiling. A host that wants one
+/// budget across calls, such as one drawing a page in tiles, passes the same one to each.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Budget {
+    stream_bytes: usize,
     bytes_limit: usize,
     bytes_used: usize,
     work_limit: u64,
@@ -140,88 +147,124 @@ pub struct Budget {
 }
 
 impl Budget {
-    /// Creates a live [`Budget`] with explicit cumulative byte and work ceilings.
+    /// A fresh [`Budget`] under `bounds` ([`Bounds::budget`]).
     #[must_use]
-    pub const fn new(bytes_limit: usize, work_limit: u64) -> Budget {
+    pub const fn from_bounds(bounds: &Bounds) -> Budget {
         Budget {
-            bytes_limit,
+            stream_bytes: bounds.stream_bytes,
+            bytes_limit: bounds.memory,
             bytes_used: 0,
-            work_limit,
+            work_limit: bounds.work,
             work_used: 0,
         }
     }
 
-    /// Creates a live [`Budget`] initialized from `bounds.memory_budget` and `bounds.work`.
-    #[must_use]
-    pub const fn from_bounds(bounds: &Bounds) -> Budget {
-        Budget::new(bounds.memory_budget, bounds.work)
-    }
-
-    /// Creates a live [`Budget`] with maximum possible ceilings (`usize::MAX` bytes and `u64::MAX`
-    /// work units).
+    /// A [`Budget`] that never runs out: `usize::MAX` bytes a stream and in all, and `u64::MAX`
+    /// units of work.
     #[must_use]
     pub const fn unlimited() -> Budget {
-        Budget::new(usize::MAX, u64::MAX)
+        Budget {
+            stream_bytes: usize::MAX,
+            bytes_limit: usize::MAX,
+            bytes_used: 0,
+            work_limit: u64::MAX,
+            work_used: 0,
+        }
     }
 
-    /// Configured cumulative byte ceiling.
+    /// Moves the budget out, for something that runs past the call that hands it over, such as an
+    /// iterator, to own and give back, and leaves one with nothing to spend in its place: what's
+    /// charged to it meanwhile is refused, so nothing is spent twice. Giving it back is assigning
+    /// it again.
+    ///
+    /// ```
+    /// use pdf_objects::limits::{Bounds, Budget};
+    ///
+    /// let mut budget = Bounds::DEFAULT.with_work(10).budget();
+    /// let mut lent = budget.take();
+    /// assert!(budget.charge_work(1).is_err());
+    /// lent.charge_work(4).unwrap();
+    /// budget = lent;
+    /// assert_eq!(budget.work_remaining(), 6);
+    /// ```
+    #[must_use = "the budget taken is what's left to spend: give it back"]
+    pub fn take(&mut self) -> Budget {
+        std::mem::replace(
+            self,
+            Budget {
+                stream_bytes: 0,
+                bytes_limit: 0,
+                bytes_used: 0,
+                work_limit: 0,
+                work_used: 0,
+            },
+        )
+    }
+
+    /// How many bytes one stream or decoded item may come to ([`Bounds::stream_bytes`]).
+    #[must_use]
+    #[inline]
+    pub const fn stream_bytes(&self) -> usize {
+        self.stream_bytes
+    }
+
+    /// How many bytes the call may charge in all ([`Bounds::memory`]).
     #[must_use]
     #[inline]
     pub const fn bytes_limit(&self) -> usize {
         self.bytes_limit
     }
 
-    /// Cumulative bytes currently charged against this budget.
+    /// How many bytes are charged now.
     #[must_use]
     #[inline]
     pub const fn bytes_used(&self) -> usize {
         self.bytes_used
     }
 
-    /// Remaining bytes available before [`Self::charge_bytes`] fails.
+    /// How many bytes are left before [`Self::charge_bytes`] refuses.
     #[must_use]
     #[inline]
     pub const fn bytes_remaining(&self) -> usize {
         self.bytes_limit.saturating_sub(self.bytes_used)
     }
 
-    /// Configured cumulative work/fuel ceiling.
+    /// How many units of work the call may charge in all ([`Bounds::work`]).
     #[must_use]
     #[inline]
     pub const fn work_limit(&self) -> u64 {
         self.work_limit
     }
 
-    /// Cumulative work/fuel units charged against this budget.
+    /// How many units of work are charged now.
     #[must_use]
     #[inline]
     pub const fn work_used(&self) -> u64 {
         self.work_used
     }
 
-    /// Remaining work/fuel units available before [`Self::charge_work`] fails.
+    /// How many units of work are left before [`Self::charge_work`] refuses.
     #[must_use]
     #[inline]
     pub const fn work_remaining(&self) -> u64 {
         self.work_limit.saturating_sub(self.work_used)
     }
 
-    /// Returns the effective byte cap for decoding a single stream: the smaller of
-    /// `per_stream_cap` and [`Self::bytes_remaining`].
+    /// How many bytes the next stream or decoded item may come to: the lesser of
+    /// [`Self::stream_bytes`] and [`Self::bytes_remaining`]. An item cut at the first is refused
+    /// alone; at the second, the call has run out.
     #[must_use]
     #[inline]
-    pub const fn stream_limit(&self, per_stream_cap: usize) -> usize {
-        min_usize(per_stream_cap, self.bytes_remaining())
+    pub const fn stream_limit(&self) -> usize {
+        min_usize(self.stream_bytes, self.bytes_remaining())
     }
 
-    /// Charges `bytes` against the cumulative byte budget.
-    ///
-    /// On failure, `bytes_used` is left unchanged and [`BudgetExhausted::Bytes`] is returned.
+    /// Charges `bytes` against the call's memory.
     ///
     /// # Errors
     ///
-    /// Returns [`BudgetExhausted::Bytes`] when `self.bytes_used() + bytes > self.bytes_limit()`
-    /// (including arithmetic overflow).
+    /// [`BudgetExhausted::Bytes`] where `self.bytes_used() + bytes` would pass
+    /// `self.bytes_limit()` (or overflow); what's used is left as it was.
     #[inline]
     pub fn charge_bytes(&mut self, bytes: usize) -> Result<(), BudgetExhausted> {
         match self.bytes_used.checked_add(bytes) {
@@ -237,21 +280,19 @@ impl Budget {
         }
     }
 
-    /// Releases `bytes` previously charged for a temporary buffer or evicted cache entry,
-    /// saturating at zero.
+    /// Gives back `bytes` charged for a buffer let go or a cache entry evicted, down to zero at
+    /// the least.
     #[inline]
     pub fn release_bytes(&mut self, bytes: usize) {
         self.bytes_used = self.bytes_used.saturating_sub(bytes);
     }
 
-    /// Charges `units` against the cumulative work/fuel budget.
-    ///
-    /// On failure, `work_used` is left unchanged and [`BudgetExhausted::Work`] is returned.
+    /// Charges `units` of work.
     ///
     /// # Errors
     ///
-    /// Returns [`BudgetExhausted::Work`] when `self.work_used() + units > self.work_limit()`
-    /// (including arithmetic overflow).
+    /// [`BudgetExhausted::Work`] where `self.work_used() + units` would pass
+    /// `self.work_limit()` (or overflow); what's used is left as it was.
     #[inline]
     pub fn charge_work(&mut self, units: u64) -> Result<(), BudgetExhausted> {
         match self.work_used.checked_add(units) {
@@ -270,32 +311,32 @@ impl Budget {
 
 impl Default for Budget {
     fn default() -> Budget {
-        Budget::from_bounds(&Bounds::DEFAULT)
+        Bounds::DEFAULT.budget()
     }
 }
 
-/// Resource exhaustion error returned by [`Budget::charge_bytes`] and [`Budget::charge_work`].
+/// A charge a [`Budget`] refused ([`Budget::charge_bytes`], [`Budget::charge_work`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]
 pub enum BudgetExhausted {
-    /// Cumulative memory budget exceeded.
+    /// The call's memory ran out.
     #[error("memory budget exceeded ({used} + {requested} > {limit} bytes)")]
     Bytes {
         /// Bytes already charged.
         used: usize,
-        /// Additional bytes requested.
+        /// Bytes asked for.
         requested: usize,
-        /// Configured byte budget ceiling.
+        /// The call's memory ([`Bounds::memory`]).
         limit: usize,
     },
-    /// Cumulative work/fuel budget exceeded.
+    /// The call's work ran out.
     #[error("work budget exceeded ({used} + {requested} > {limit} units)")]
     Work {
-        /// Work units already charged.
+        /// Units already charged.
         used: u64,
-        /// Additional work units requested.
+        /// Units asked for.
         requested: u64,
-        /// Configured work budget ceiling.
+        /// The call's work ([`Bounds::work`]).
         limit: u64,
     },
 }
@@ -304,48 +345,83 @@ pub enum BudgetExhausted {
 mod tests {
     use super::*;
 
+    /// The defaults, and each `const` setter changing its field alone, in
+    /// a `const` as a caller outside the crate sets them.
     #[test]
-    fn bounds_defaults_and_narrower_take_componentwise_minimum() {
+    fn bounds_default_and_const_setters() {
         assert_eq!(Bounds::default(), Bounds::DEFAULT);
-        let mut a = Bounds::DEFAULT;
-        a.nesting = 64;
-        a.stream_bytes = 16 << 20;
-        a.work = 4096;
+        assert_eq!(Bounds::DEFAULT.stream_bytes, 256 << 20);
+        assert_eq!(Bounds::DEFAULT.memory, 2 << 30);
+        assert_eq!(Bounds::DEFAULT.work, 1 << 30);
+        const SET: Bounds = Bounds::DEFAULT
+            .with_stream_bytes(1)
+            .with_memory(2)
+            .with_work(3);
+        assert_eq!((SET.stream_bytes, SET.memory, SET.work), (1, 2, 3));
+        let only = |bounds: Bounds| {
+            let d = Bounds::DEFAULT;
+            [
+                bounds.stream_bytes != d.stream_bytes,
+                bounds.memory != d.memory,
+                bounds.work != d.work,
+            ]
+        };
+        assert_eq!(
+            only(Bounds::DEFAULT.with_stream_bytes(1)),
+            [true, false, false]
+        );
+        assert_eq!(only(Bounds::DEFAULT.with_memory(1)), [false, true, false]);
+        assert_eq!(only(Bounds::DEFAULT.with_work(1)), [false, false, true]);
+        let budget = SET.budget();
+        assert_eq!(budget, Budget::from_bounds(&SET));
+        assert_eq!(
+            (
+                budget.stream_bytes(),
+                budget.bytes_limit(),
+                budget.work_limit()
+            ),
+            (1, 2, 3)
+        );
+        assert_eq!(Budget::default(), Bounds::DEFAULT.budget());
+        assert_eq!(HOPS, 32);
+        assert_eq!(WORK_BYTES, 64);
+    }
 
-        let mut b = Bounds::DEFAULT;
-        b.hops = 8;
-        b.memory_budget = 64 << 20;
-        b.items = 10_000;
-
-        let merged = a.narrower(b);
-        assert_eq!(merged.nesting, 64);
-        assert_eq!(merged.hops, 8);
-        assert_eq!(merged.stream_bytes, 16 << 20);
-        assert_eq!(merged.memory_budget, 64 << 20);
-        assert_eq!(merged.items, 10_000);
-        assert_eq!(merged.work, 4096);
-        assert_eq!(merged, b.narrower(a));
-
-        let parser = merged.parser_limits();
-        assert_eq!(parser.nesting, 64);
-        assert_eq!(parser.values, parse::Limits::DEFAULT.values);
+    /// A stream may come to `stream_bytes` while the call has more left
+    /// than that, and to what's left once it hasn't.
+    #[test]
+    fn a_streams_limit_is_the_lesser_of_stream_bytes_and_whats_left() {
+        let mut budget = Bounds::DEFAULT
+            .with_stream_bytes(40)
+            .with_memory(100)
+            .budget();
+        assert_eq!(budget.stream_bytes(), 40);
+        assert_eq!(budget.stream_limit(), 40);
+        budget.charge_bytes(60).unwrap();
+        assert_eq!(budget.stream_limit(), 40);
+        budget.charge_bytes(25).unwrap();
+        assert_eq!(budget.stream_limit(), 15);
+        budget.charge_bytes(15).unwrap();
+        assert_eq!(budget.stream_limit(), 0);
+        assert_eq!(budget.stream_bytes(), 40);
+        budget.release_bytes(70);
+        assert_eq!(budget.stream_limit(), 40);
+        let unlimited = Budget::unlimited();
+        assert_eq!(unlimited.stream_limit(), usize::MAX);
     }
 
     #[test]
     fn budget_tracks_bytes_work_release_and_overflow() {
-        let mut budget = Budget::new(100, 10);
+        let mut budget = Bounds::DEFAULT.with_memory(100).with_work(10).budget();
         assert_eq!(budget.bytes_limit(), 100);
         assert_eq!(budget.bytes_used(), 0);
         assert_eq!(budget.bytes_remaining(), 100);
-        assert_eq!(budget.stream_limit(256), 100);
-        assert_eq!(budget.stream_limit(40), 40);
 
         budget.charge_bytes(60).unwrap();
         assert_eq!(budget.bytes_used(), 60);
         assert_eq!(budget.bytes_remaining(), 40);
-        assert_eq!(budget.stream_limit(64), 40);
 
-        // Exceeding leaves bytes_used intact.
+        // A refused charge leaves what's used as it was, and says why.
         let err = budget.charge_bytes(41).unwrap_err();
         assert_eq!(
             err,
@@ -361,20 +437,24 @@ mod tests {
         );
         assert_eq!(budget.bytes_used(), 60);
 
-        // Overflow is rejected cleanly without wrapping.
+        // One that would overflow is refused, not wrapped.
         assert!(matches!(
             budget.charge_bytes(usize::MAX),
             Err(BudgetExhausted::Bytes { used: 60, .. })
         ));
         assert_eq!(budget.bytes_used(), 60);
 
-        // Releasing restores headroom and saturates at 0.
-        budget.release_bytes(25);
-        assert_eq!(budget.bytes_used(), 35);
+        // A charge up to the limit exactly is taken.
+        budget.charge_bytes(40).unwrap();
+        assert_eq!(budget.bytes_remaining(), 0);
+
+        // A release gives back headroom, and saturates at 0.
+        budget.release_bytes(75);
+        assert_eq!(budget.bytes_used(), 25);
         budget.release_bytes(1000);
         assert_eq!(budget.bytes_used(), 0);
 
-        // Work accounting mirrors byte accounting.
+        // Work is charged as bytes are.
         budget.charge_work(10).unwrap();
         assert_eq!(budget.work_used(), 10);
         assert_eq!(budget.work_remaining(), 0);
@@ -388,13 +468,40 @@ mod tests {
             }
         );
         assert_eq!(err.to_string(), "work budget exceeded (10 + 1 > 10 units)");
+        assert_eq!(budget.work_used(), 10);
         assert!(matches!(
             budget.charge_work(u64::MAX),
             Err(BudgetExhausted::Work { used: 10, .. })
         ));
+        assert_eq!(budget.work_used(), 10);
 
-        let unlim = Budget::unlimited();
-        assert_eq!(unlim.bytes_remaining(), usize::MAX);
-        assert_eq!(unlim.work_remaining(), u64::MAX);
+        let unlimited = Budget::unlimited();
+        assert_eq!(unlimited.bytes_remaining(), usize::MAX);
+        assert_eq!(unlimited.work_remaining(), u64::MAX);
+    }
+
+    /// A budget taken is the whole of it, what's spent included, and what's
+    /// left in its place refuses every charge until it's given back.
+    #[test]
+    fn a_budget_taken_leaves_nothing_to_spend_until_its_given_back() {
+        let mut budget = Bounds::DEFAULT
+            .with_stream_bytes(8)
+            .with_memory(100)
+            .with_work(10)
+            .budget();
+        budget.charge_bytes(30).unwrap();
+        budget.charge_work(3).unwrap();
+        let whole = budget.clone();
+        let mut lent = budget.take();
+        assert_eq!(lent, whole);
+        assert_eq!(budget.stream_limit(), 0);
+        assert!(budget.charge_bytes(1).is_err());
+        assert!(budget.charge_work(1).is_err());
+        assert_eq!((budget.bytes_used(), budget.work_used()), (0, 0));
+        lent.charge_work(2).unwrap();
+        budget = lent;
+        assert_eq!(budget.work_remaining(), 5);
+        assert_eq!(budget.bytes_remaining(), 70);
+        assert_eq!(budget.stream_limit(), 8);
     }
 }

@@ -1,18 +1,20 @@
 //! What reads a [`Space`]. It reads what a space holds whatever its sink, and what
-//! only a check reads behind the sink's `wants`, on a budget of the check's own,
+//! only a check reads behind the sink's `wants`, on an allowance of the check's
+//! own, as much as the read was given of the call's work and never charged to it,
 //! so what a sink wants can't change what's given. Its references are its own to
 //! follow, each lookup a visit, so that a chain, a loop and each cap can be told.
 
 use std::cell::Cell;
 
 use pdf_objects::fault::{Place, Sink};
+use pdf_objects::limits::Budget;
 use pdf_objects::{Dict, Entry, Object, ObjectId, Resolve, Span, Unreadable, Value, Why};
 
 use crate::count::{Hop, Walk, float};
 use crate::fault::Fault;
 use crate::function;
-use crate::limits::Limits;
-use crate::walk::{Reached, through_refs};
+use crate::limits::{Caps, as_visits};
+use crate::walk::{Purse, Reached, through_refs};
 
 use super::{
     Attributes, Cie, Colorant, ColorantSpace, DeviceN, Family, Icc, Indexed, Lookup, Process,
@@ -48,17 +50,20 @@ impl<'o, R: Resolve<'o>> Resolve<'o> for Noting<'_, R> {
     }
 }
 
-/// One space's reading: what's been spent, and what's on the way down.
+/// One space's reading: what it spends, and what's on the way down.
 pub(super) struct Reader<'l, R, S: ?Sized> {
     objects: R,
-    limits: &'l Limits,
+    caps: Caps,
+    /// The call's budget, a unit of work for each lookup for what a space holds.
+    budget: &'l mut Budget,
     sink: &'l mut S,
-    /// What's been looked up for what a space holds, and whether the cap's told.
-    visits: usize,
+    /// Whether the budget's running out has been told.
     visits_told: bool,
-    /// What's been looked up for what only a check reads, and whether the cap's
+    /// What's been looked up for what only a check reads, the most it may be,
+    /// what the read was given of the budget's work, and whether that's been
     /// told. Apart, so that what a sink wants can't use up what a space holds.
     checks: usize,
+    allowance: usize,
     checks_told: bool,
     /// Whether a check is reading.
     checking: bool,
@@ -102,14 +107,21 @@ fn direct_f32_array<const N: usize>(dict: &Dict, key: &[u8]) -> Option<[f32; N]>
 }
 
 impl<'l, 'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'l, R, S> {
-    pub(super) fn new(objects: R, limits: &'l Limits, sink: &'l mut S) -> Reader<'l, R, S> {
+    pub(super) fn new(
+        objects: R,
+        caps: Caps,
+        budget: &'l mut Budget,
+        sink: &'l mut S,
+    ) -> Reader<'l, R, S> {
+        let allowance = as_visits(budget.work_remaining());
         Reader {
             objects,
-            limits,
+            caps,
+            budget,
             sink,
-            visits: 0,
             visits_told: false,
             checks: 0,
+            allowance,
             checks_told: false,
             checking: false,
             path: Vec::new(),
@@ -127,13 +139,14 @@ impl<'l, 'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'l, R, S> {
     /// One visit spent, or none left to spend, which is told once for what a
     /// space holds and once for what its checks read.
     fn spend(&mut self, at: Option<Span>) -> bool {
-        let (spent, told) = if self.checking {
-            (&mut self.checks, &mut self.checks_told)
+        let (mut purse, told) = if self.checking {
+            let most = self.allowance;
+            let spent = &mut self.checks;
+            (Purse::Own { spent, most }, &mut self.checks_told)
         } else {
-            (&mut self.visits, &mut self.visits_told)
+            (Purse::Work(&mut *self.budget), &mut self.visits_told)
         };
-        if *spent < self.limits.space_visits {
-            *spent += 1;
+        if purse.spend() {
             return true;
         }
         let told = std::mem::replace(told, true);
@@ -145,18 +158,19 @@ impl<'l, 'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'l, R, S> {
 
     /// `written` after its references, each put on the path.
     fn through(&mut self, written: &'o Object) -> Result<Reached<'o>, Unreadable> {
-        let (spent, told) = if self.checking {
-            (&mut self.checks, &mut self.checks_told)
+        let (mut purse, told) = if self.checking {
+            let most = self.allowance;
+            let spent = &mut self.checks;
+            (Purse::Own { spent, most }, &mut self.checks_told)
         } else {
-            (&mut self.visits, &mut self.visits_told)
+            (Purse::Work(&mut *self.budget), &mut self.visits_told)
         };
         through_refs(
             &self.objects,
             written,
             false,
-            self.limits.space_depth,
-            self.limits.space_visits,
-            spent,
+            self.caps.space_depth,
+            &mut purse,
             told,
             &mut self.path,
             self.sink,
@@ -221,7 +235,7 @@ impl<'l, 'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'l, R, S> {
         written: &'o Object,
         depth: usize,
     ) -> Result<Option<Space<'o>>, Unreadable> {
-        if depth > self.limits.space_depth {
+        if depth > self.caps.space_depth {
             self.say(written.at(), Fault::TooDeep);
             return Ok(None);
         }
@@ -744,15 +758,20 @@ impl<'l, 'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'l, R, S> {
                 objects: &reader.objects,
                 damaged: &damaged,
             };
-            let mut walk = Walk::within(noting, reader.limits, reader.checks);
+            let most = reader.allowance;
+            let purse = Purse::Own {
+                spent: &mut reader.checks,
+                most,
+            };
+            let mut walk = Walk::new(noting, reader.caps, purse);
             let shape = function::shape(&mut walk, Some(hop), depth)?;
-            let (spent, capped) = (walk.spent(), walk.capped());
-            reader.checks = spent;
+            let capped = walk.capped();
+            let spent = reader.checks;
             if let Some(id) = damaged.get() {
                 reader.say(object.at(), Fault::Damaged { id });
             }
             if capped {
-                if spent < reader.limits.space_visits {
+                if spent < most {
                     reader.say(object.at(), Fault::TooDeep);
                 } else if !std::mem::replace(&mut reader.checks_told, true) {
                     reader.say(object.at(), Fault::TooManyVisits);

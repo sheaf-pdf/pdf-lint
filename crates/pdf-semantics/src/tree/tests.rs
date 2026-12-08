@@ -6,6 +6,7 @@ use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use pdf_fixtures::fixture::{self, Body, Xref};
+use pdf_objects::limits::Bounds;
 use pdf_objects::parse::Parser;
 use pdf_objects::{Str, dict, resolve_fn, serialize};
 use pdf_structure::read::{self, ByteSource, Options, Reading};
@@ -14,6 +15,7 @@ use pdf_structure::source::Document;
 use super::*;
 use crate::catalog;
 use crate::follow;
+use crate::lim::{Lim, names, numbers};
 
 /// Keeps what it's told.
 #[derive(Default)]
@@ -97,7 +99,7 @@ struct Walked {
 }
 
 /// The name tree whose root is object 1 of `objects`, walked to its end.
-fn walked(objects: &[&str], limits: &Limits) -> Walked {
+fn walked(objects: &[&str], limits: &Lim) -> Walked {
     let objects = file(objects);
     let root = Object::reference(1);
     let mut walk = names(&objects, &root, limits, Kept::default());
@@ -115,7 +117,7 @@ fn walked(objects: &[&str], limits: &Limits) -> Walked {
 
 /// [`walked`] under the default caps: its keys, and whether it's whole.
 fn read(objects: &[&str]) -> (Vec<String>, bool, Vec<Fault>) {
-    let walk = walked(objects, &Limits::DEFAULT);
+    let walk = walked(objects, &Lim::DEFAULT);
     (walk.keys, walk.whole, walk.faults)
 }
 
@@ -175,7 +177,7 @@ fn reads_a_number_tree_with_kids() {
     ) -> Vec<(i64, ObjectId, bool)> {
         let catalog = catalog(objects, trailer).unwrap().unwrap();
         let root = catalog.get(b"PageLabels").unwrap();
-        let mut walk = numbers(objects, root, &Limits::DEFAULT, ());
+        let mut walk = numbers(objects, root, &Lim::DEFAULT, ());
         let entries = (walk.by_ref())
             .map(|entry| {
                 let (key, value) = entry.unwrap();
@@ -239,7 +241,7 @@ fn no_labels_is_none() {
     assert!(catalog.get(b"PageLabels").is_none());
     let roots = [Object::null(), Object::reference(2), Object::reference(9)];
     for root in &roots {
-        let mut walk = numbers(resolve, root, &Limits::DEFAULT, Kept::default());
+        let mut walk = numbers(resolve, root, &Lim::DEFAULT, Kept::default());
         assert!(walk.next().is_none(), "{root:?}");
         assert!(walk.whole(), "{root:?}");
         assert_eq!(walk.into_sink().faults(), [], "{root:?}");
@@ -276,7 +278,7 @@ fn number_tree_round_trips() {
         .unwrap()
         .unwrap();
     let root = catalog.get(b"PageLabels").unwrap();
-    let mut walk = numbers(objects, root, &Limits::DEFAULT, Kept::default());
+    let mut walk = numbers(objects, root, &Lim::DEFAULT, Kept::default());
     let read: Vec<(i64, Vec<u8>)> = (walk.by_ref())
         .map(|entry| {
             let (key, value) = entry.unwrap();
@@ -311,7 +313,7 @@ fn a_name_tree_written_reads_back_sorted_with_no_fault() {
     let expected: [&[u8]; 5] = [b"", b"(a)\\\n\xFF", b"a", b"ab", b"b"];
     for root in [&root, &again] {
         let nothing = resolve_fn(|_: ObjectId| None);
-        let mut walk = names(nothing, root, &Limits::DEFAULT, Kept::default());
+        let mut walk = names(nothing, root, &Lim::DEFAULT, Kept::default());
         let keys: Vec<&[u8]> = (walk.by_ref()).map(|entry| entry.unwrap().0).collect();
         assert_eq!(keys, expected);
         assert!(walk.whole());
@@ -367,7 +369,7 @@ fn a_tree_written_is_sorted_with_each_key_once() {
     assert_eq!(empty.get(b"Names").unwrap().as_array(), Some(&[][..]));
     let empty = Object::from(empty);
     let nothing = resolve_fn(|_: ObjectId| None);
-    let mut walk = names(nothing, &empty, &Limits::DEFAULT, Kept::default());
+    let mut walk = names(nothing, &empty, &Lim::DEFAULT, Kept::default());
     assert!(walk.next().is_none());
     assert!(walk.whole());
     assert_eq!(walk.into_sink().faults(), []);
@@ -469,7 +471,7 @@ fn a_tree_is_read_to_its_depth_and_cut_below_it() {
     let read = |levels, depth| {
         let objects = deep(levels);
         let objects: Vec<&str> = objects.iter().map(String::as_str).collect();
-        let mut limits = Limits::DEFAULT;
+        let mut limits = Lim::DEFAULT;
         limits.tree_depth = depth;
         walked(&objects, &limits)
     };
@@ -480,7 +482,7 @@ fn a_tree_is_read_to_its_depth_and_cut_below_it() {
     let past = read(33, 32);
     assert_eq!((past.keys, past.whole), (strings(&["b"]), false));
     assert!(past.faults.contains(&Fault::TreeTooDeep));
-    assert_eq!(Limits::DEFAULT.tree_depth, 32);
+    assert_eq!(Lim::DEFAULT.tree_depth, 32);
 
     // Below a cap of none, only the root's.
     let none = read(1, 0);
@@ -492,7 +494,7 @@ fn a_tree_is_read_to_its_depth_and_cut_below_it() {
         "<< /Kids [<< /Limits [(a) (a)] /Kids [<< /Limits [(a) (a)] /Names [(a) 0] >>] >> 2 0 R] >>",
         &leaf(&["c"]),
     ];
-    let mut limits = Limits::DEFAULT;
+    let mut limits = Lim::DEFAULT;
     limits.tree_depth = 1;
     let cut = walked(&in_place, &limits);
     assert_eq!((cut.keys, cut.whole), (strings(&["c"]), false));
@@ -513,32 +515,63 @@ fn a_tree_is_read_to_its_depth_and_cut_below_it() {
 }
 
 #[test]
-fn a_tree_is_read_to_its_count_of_nodes_and_stops() {
+fn a_tree_is_read_as_far_as_its_budgets_work_and_stops() {
     let objects = [
         "<< /Kids [2 0 R 3 0 R 4 0 R] >>",
         &leaf(&["a"]),
         &leaf(&["b"]),
         &leaf(&["c"]),
     ];
-    let with = |nodes| {
-        let mut limits = Limits::DEFAULT;
-        limits.tree_nodes = nodes;
-        walked(&objects, &limits)
+    // Through the public walk: a unit of work a node read, what's left
+    // given back.
+    let with = |work| {
+        let objects = file(&objects);
+        let root = Object::reference(1);
+        let budget = Bounds::DEFAULT.with_work(work).budget();
+        let mut walk = super::names(&objects, &root, budget, Kept::default());
+        let keys: Vec<String> = (walk.by_ref())
+            .map(|entry| String::from_utf8_lossy(entry.unwrap().0).into_owned())
+            .collect();
+        let whole = walk.whole();
+        let (budget, sink) = walk.into_parts();
+        let walked = Walked {
+            keys,
+            whole,
+            faults: sink.faults(),
+        };
+        (walked, budget.work_used(), budget.work_remaining())
     };
-    let all = with(4);
+    let (all, used, left) = with(5);
     assert_eq!((all.keys, all.whole), (strings(&["a", "b", "c"]), true));
     assert_eq!(all.faults, []);
-    let cut = with(3);
+    assert_eq!((used, left), (4, 1));
+    let (exact, used, left) = with(4);
+    assert_eq!(
+        (exact.whole, exact.faults, used, left),
+        (true, vec![], 4, 0)
+    );
+    let (cut, used, _) = with(3);
     assert_eq!((cut.keys, cut.whole), (strings(&["a", "b"]), false));
     assert_eq!(cut.faults, [Fault::TreeTooManyNodes]);
+    assert_eq!(used, 3);
     // Said once, however many kids are left.
-    let two = with(2);
+    let (two, ..) = with(2);
     assert_eq!((two.keys, two.whole), (strings(&["a"]), false));
     assert_eq!(two.faults, [Fault::TreeTooManyNodes]);
-    let none = with(0);
+    let (none, used, _) = with(0);
     assert_eq!((none.keys, none.whole), (strings(&[]), false));
-    assert_eq!(none.faults, [Fault::TreeTooManyNodes]);
-    assert_eq!(Limits::DEFAULT.tree_nodes, 100_000);
+    assert_eq!((none.faults, used), (vec![Fault::TreeTooManyNodes], 0));
+
+    // A budget spent before the walk is spent for it: a call's walks share
+    // one, and the work left is what the next is given.
+    let mut budget = Bounds::DEFAULT.with_work(6).budget();
+    budget.charge_work(3).unwrap();
+    let objects = file(&objects);
+    let root = Object::reference(1);
+    let mut walk = super::names(&objects, &root, budget, ());
+    assert_eq!((walk.by_ref().count(), walk.whole()), (2, false));
+    assert_eq!(walk.budget().work_remaining(), 0);
+    assert_eq!(walk.into_budget().work_used(), 6);
 }
 
 #[test]
@@ -838,7 +871,7 @@ fn a_number_tree_says_the_same_of_its_own_keys() {
         "<< /Limits [1 2] /Nums [-3 0] >>",
     ]);
     let root = Object::reference(1);
-    let mut walk = numbers(&objects, &root, &Limits::DEFAULT, Kept::default());
+    let mut walk = numbers(&objects, &root, &Lim::DEFAULT, Kept::default());
     let keys: Vec<i64> = (walk.by_ref()).map(|entry| entry.unwrap().0).collect();
     assert_eq!(keys, [20, 10, 5, -3]);
     assert!(!walk.whole());
@@ -872,7 +905,7 @@ fn a_key_the_reader_didn_t_give_is_said_and_lost() {
         ],
     });
     let nothing = resolve_fn(|_: ObjectId| None);
-    let mut walk = names(nothing, &root, &Limits::DEFAULT, Kept::default());
+    let mut walk = names(nothing, &root, &Lim::DEFAULT, Kept::default());
     let keys: Vec<&[u8]> = (walk.by_ref()).map(|entry| entry.unwrap().0).collect();
     assert_eq!(keys, [b"b"], "{string:?}");
     assert!(!walk.whole(), "{string:?}");
@@ -888,7 +921,7 @@ fn a_fault_says_where_it_is() {
     let text = "<< /Names [(a) 0 1 0] >>";
     let objects = file(&["<< /Kids [2 0 R] >>", text]);
     let root = Object::reference(1);
-    let mut walk = names(&objects, &root, &Limits::DEFAULT, Kept::default());
+    let mut walk = names(&objects, &root, &Lim::DEFAULT, Kept::default());
     walk.by_ref().for_each(|entry| assert!(entry.is_ok()));
     let told = walk.into_sink().0;
     let (no_limits, key) = (&told[0], &told[1]);
@@ -904,7 +937,7 @@ fn a_fault_says_where_it_is() {
     // An array by reference is in its own object; a node written in place
     // in its parent's, and a root in place, in none.
     let objects = file(&["<< /Names 2 0 R >>", "[1 0]"]);
-    let mut walk = names(&objects, &root, &Limits::DEFAULT, Kept::default());
+    let mut walk = names(&objects, &root, &Lim::DEFAULT, Kept::default());
     walk.by_ref().for_each(|entry| assert!(entry.is_ok()));
     assert_eq!(walk.into_sink().0[0].0.object, Some(ObjectId::new(2, 0)));
 
@@ -914,7 +947,7 @@ fn a_fault_says_where_it_is() {
         "<< /Kids 2 0 R >>",
         "[7 << /Limits [(a) (a)] /Names [] >> 8]",
     ]);
-    let mut walk = names(&objects, &root, &Limits::DEFAULT, Kept::default());
+    let mut walk = names(&objects, &root, &Lim::DEFAULT, Kept::default());
     walk.by_ref().for_each(|entry| assert!(entry.is_ok()));
     let told = walk.into_sink().0;
     let of = |fault| {
@@ -932,21 +965,21 @@ fn a_fault_says_where_it_is() {
     );
 
     let objects = file(&["<< /Kids [<< /Limits [(a) (a)] /Kids [] >>] >>"]);
-    let mut walk = names(&objects, &root, &Limits::DEFAULT, Kept::default());
+    let mut walk = names(&objects, &root, &Lim::DEFAULT, Kept::default());
     walk.by_ref().for_each(|entry| assert!(entry.is_ok()));
     let told = walk.into_sink().0;
     assert_eq!(told[0], (told[0].0, Fault::TreeKidDirect));
     assert_eq!(told[0].0.object, Some(ObjectId::new(1, 0)));
 
     let in_place = parsed("<< >>");
-    let mut walk = names(&objects, &in_place, &Limits::DEFAULT, Kept::default());
+    let mut walk = names(&objects, &in_place, &Lim::DEFAULT, Kept::default());
     assert!(walk.next().is_none());
     assert_eq!(walk.into_sink().0[0].0.object, None);
 
     // What's at a reference that isn't what it should be is in that object,
     // its place being there, and what's after it back in the node.
     let objects = file(&["<< /Kids [2 0 R 3 0 R] /Names 4 0 R >>", "7", "8", "9"]);
-    let mut walk = names(&objects, &root, &Limits::DEFAULT, Kept::default());
+    let mut walk = names(&objects, &root, &Lim::DEFAULT, Kept::default());
     walk.by_ref().for_each(|entry| assert!(entry.is_ok()));
     let told = walk.into_sink().0;
     let of = |wanted: fn(&Fault) -> bool| -> Vec<Option<ObjectId>> {
@@ -983,7 +1016,7 @@ fn what_s_read_is_the_same_whatever_the_sink() {
         let objects = file(objects);
         let resolve = &objects;
         let root = Object::reference(1);
-        let limits = Limits::DEFAULT;
+        let limits = Lim::DEFAULT;
 
         let mut kept = names(resolve, &root, &limits, Kept::default());
         let with_kept: Vec<_> = kept.by_ref().map(Result::unwrap).collect();
@@ -1031,19 +1064,19 @@ fn limits_are_read_only_for_a_sink_that_wants_them() {
     ]);
     let quiet = Saying::new(&objects, &[]);
     let root = Object::reference(1);
-    let walk = names(&quiet, &root, &Limits::DEFAULT, ());
+    let walk = names(&quiet, &root, &Lim::DEFAULT, ());
     assert_eq!(walk.count(), 1);
     assert_eq!(quiet.asked.get(), 2, "the two nodes");
 
     let told = Saying::new(&objects, &[]);
-    let walk = names(&told, &root, &Limits::DEFAULT, Kept::default());
+    let walk = names(&told, &root, &Lim::DEFAULT, Kept::default());
     assert_eq!(walk.count(), 1);
     assert_eq!(told.asked.get(), 3, "and /Limits");
 
     // What doesn't read is bad /Limits; past a cap or a password, unchecked.
     for why in [Why::Damaged, Why::Capped, Why::Locked, Why::Source] {
         let saying = Saying::new(&objects, &[(3, why)]);
-        let mut walk = names(&saying, &root, &Limits::DEFAULT, Kept::default());
+        let mut walk = names(&saying, &root, &Lim::DEFAULT, Kept::default());
         assert_eq!(walk.by_ref().map(Result::unwrap).count(), 1, "{why:?}");
         assert!(walk.whole(), "{why:?}");
         let said = match why {
@@ -1068,7 +1101,7 @@ fn a_walk_reads_only_what_it_gives() {
     ]);
     let saying = Saying::new(&objects, &[]);
     let root = Object::reference(1);
-    let mut walk = names(&saying, &root, &Limits::DEFAULT, ());
+    let mut walk = names(&saying, &root, &Lim::DEFAULT, ());
     assert_eq!(saying.asked.get(), 0, "nothing yet");
     assert_eq!(walk.next().unwrap().unwrap().0, b"a");
     assert_eq!(saying.asked.get(), 1, "the root");
@@ -1106,7 +1139,7 @@ fn a_node_s_kids_or_entries_that_don_t_read_are_there() {
     for (objects, what, shape) in shapes {
         let objects = file(objects);
         let saying = Saying::new(&objects, &[(2, Why::Damaged)]);
-        let mut walk = names(&saying, &root, &Limits::DEFAULT, Kept::default());
+        let mut walk = names(&saying, &root, &Lim::DEFAULT, Kept::default());
         assert_eq!(walk.by_ref().count(), 0, "{what}");
         assert!(!walk.whole(), "{what}");
         let damaged = Fault::Damaged {
@@ -1116,7 +1149,7 @@ fn a_node_s_kids_or_entries_that_don_t_read_are_there() {
         assert_eq!(walk.into_sink().faults(), faults, "{what}");
         for why in [Why::Capped, Why::Locked, Why::Source] {
             let saying = Saying::new(&objects, &[(2, why)]);
-            let mut walk = names(&saying, &root, &Limits::DEFAULT, Kept::default());
+            let mut walk = names(&saying, &root, &Lim::DEFAULT, Kept::default());
             assert_eq!(walk.next().unwrap().unwrap_err().why, why, "{what}");
             assert!(walk.next().is_none(), "{what}");
             assert_eq!(walk.into_sink().faults(), shape, "{what}, {why:?}");
@@ -1126,11 +1159,11 @@ fn a_node_s_kids_or_entries_that_don_t_read_are_there() {
     // walk's the same without one; read only for that sink.
     let objects = file(&["<< /Kids 2 0 R /Names [(a) 0] >>", "9 0 R"]);
     let told = Saying::new(&objects, &[]);
-    let mut walk = names(&told, &root, &Limits::DEFAULT, Kept::default());
+    let mut walk = names(&told, &root, &Lim::DEFAULT, Kept::default());
     assert_eq!(walk.by_ref().map(Result::unwrap).count(), 1);
     assert_eq!(walk.into_sink().faults(), []);
     let quiet = Saying::new(&objects, &[]);
-    let walk = names(&quiet, &root, &Limits::DEFAULT, ());
+    let walk = names(&quiet, &root, &Lim::DEFAULT, ());
     assert_eq!(walk.map(Result::unwrap).count(), 1);
     assert_eq!(
         (told.asked.get(), quiet.asked.get()),
@@ -1185,7 +1218,7 @@ fn what_doesn_t_read_is_said_or_ends_the_walk() {
         let root = Object::reference(1);
 
         let saying = Saying::new(&objects, &[(broken, Why::Damaged)]);
-        let mut walk = names(&saying, &root, &Limits::DEFAULT, Kept::default());
+        let mut walk = names(&saying, &root, &Lim::DEFAULT, Kept::default());
         let keys: Vec<&[u8]> = (walk.by_ref()).map(|entry| entry.unwrap().0).collect();
         assert_eq!(keys, [b"a"], "{what}");
         assert!(!walk.whole(), "{what}");
@@ -1199,7 +1232,7 @@ fn what_doesn_t_read_is_said_or_ends_the_walk() {
 
         for why in [Why::Capped, Why::Locked, Why::Source] {
             let saying = Saying::new(&objects, &[(broken, why)]);
-            let mut walk = names(&saying, &root, &Limits::DEFAULT, Kept::default());
+            let mut walk = names(&saying, &root, &Lim::DEFAULT, Kept::default());
             assert_eq!(walk.next().unwrap().unwrap().0, b"a", "{what}, {why:?}");
             assert!(walk.whole(), "so far, {what}, {why:?}");
             let failed = walk.next().unwrap().unwrap_err();
@@ -1218,7 +1251,7 @@ fn what_doesn_t_read_is_said_or_ends_the_walk() {
     let objects = file(&["<< /Kids [2 0 R 3 0 R] >>", &leaf(&["a"]), &leaf(&["b"])]);
     let root = Object::reference(1);
     let saying = Saying::new(&objects, &[(2, Why::Locked)]);
-    let mut walk = names(&saying, &root, &Limits::DEFAULT, ());
+    let mut walk = names(&saying, &root, &Lim::DEFAULT, ());
     assert_eq!(walk.next().unwrap().unwrap_err().why, Why::Locked);
     assert!(walk.next().is_none());
     assert_eq!(saying.asked.get(), 2, "the root and the kid");
@@ -1227,7 +1260,7 @@ fn what_doesn_t_read_is_said_or_ends_the_walk() {
     let objects = file(&["<< >>"]);
     let root = Object::reference(1);
     let saying = Saying::new(&objects, &[(1, Why::Damaged)]);
-    let mut walk = numbers(&saying, &root, &Limits::DEFAULT, Kept::default());
+    let mut walk = numbers(&saying, &root, &Lim::DEFAULT, Kept::default());
     assert!(walk.next().is_none());
     assert!(!walk.whole());
     assert_eq!(
@@ -1237,7 +1270,7 @@ fn what_doesn_t_read_is_said_or_ends_the_walk() {
         }]
     );
     let saying = Saying::new(&objects, &[(1, Why::Locked)]);
-    let mut walk = numbers(&saying, &root, &Limits::DEFAULT, ());
+    let mut walk = numbers(&saying, &root, &Lim::DEFAULT, ());
     assert_eq!(walk.next().unwrap().unwrap_err().why, Why::Locked);
 }
 
@@ -1261,7 +1294,7 @@ fn limits_that_don_t_read_past_a_cap_or_a_password_aren_t_checked() {
         let objects = file(objects);
         for why in [Why::Capped, Why::Locked, Why::Source] {
             let saying = Saying::new(&objects, &[(3, why)]);
-            let mut walk = names(&saying, &root, &Limits::DEFAULT, Kept::default());
+            let mut walk = names(&saying, &root, &Lim::DEFAULT, Kept::default());
             let keys: Vec<&[u8]> = (walk.by_ref()).map(|entry| entry.unwrap().0).collect();
             assert_eq!(keys, [b"a"], "{why:?}");
             assert!(walk.whole(), "{why:?}");
@@ -1271,13 +1304,13 @@ fn limits_that_don_t_read_past_a_cap_or_a_password_aren_t_checked() {
             };
             // Not held to the /Limits it couldn't read, so not outside them.
             assert_eq!(walk.into_sink().faults(), [unchecked], "{why:?}");
-            let quiet = names(&saying, &root, &Limits::DEFAULT, ());
+            let quiet = names(&saying, &root, &Lim::DEFAULT, ());
             let keys: Vec<&[u8]> = quiet.map(|entry| entry.unwrap().0).collect();
             assert_eq!(keys, [b"a"], "the same with no sink, {why:?}");
         }
         // Damaged, they're /Limits that don't read, the file's fault.
         let saying = Saying::new(&objects, &[(3, Why::Damaged)]);
-        let mut walk = names(&saying, &root, &Limits::DEFAULT, Kept::default());
+        let mut walk = names(&saying, &root, &Lim::DEFAULT, Kept::default());
         assert_eq!(walk.by_ref().count(), 1);
         assert_eq!(walk.into_sink().faults(), [Fault::TreeBadLimits]);
     }
@@ -1305,10 +1338,10 @@ fn a_chain_of_references_too_long_ends_the_walk() {
     };
     let root = Object::reference(1);
     let at = chain(31);
-    let mut walk = names(&at, &root, &Limits::DEFAULT, ());
+    let mut walk = names(&at, &root, &Lim::DEFAULT, ());
     assert_eq!(walk.next().unwrap().unwrap().0, b"a");
     let past = chain(32);
-    let mut walk = names(&past, &root, &Limits::DEFAULT, ());
+    let mut walk = names(&past, &root, &Lim::DEFAULT, ());
     assert_eq!(walk.next().unwrap().unwrap_err().why, Why::Capped);
     assert!(walk.next().is_none());
 
@@ -1317,7 +1350,7 @@ fn a_chain_of_references_too_long_ends_the_walk() {
     for at in 2..34 {
         long.insert(ObjectId::new(at, 0), Object::reference(at + 1));
     }
-    let mut walk = names(&long, &root, &Limits::DEFAULT, ());
+    let mut walk = names(&long, &root, &Lim::DEFAULT, ());
     let failed = walk.next().unwrap().unwrap_err();
     assert_eq!(failed.why, Why::Capped);
     assert_eq!(
@@ -1347,7 +1380,7 @@ fn over_a_reading_the_walk_knows_why() {
     let objects = &reading;
     let catalog_of = catalog(objects, reading.trailer().dict()).unwrap().unwrap();
     let root = catalog_of.get(b"PageLabels").unwrap();
-    let mut walk = numbers(objects, root, &Limits::DEFAULT, Kept::default());
+    let mut walk = numbers(objects, root, &Lim::DEFAULT, Kept::default());
     let keys: Vec<i64> = (walk.by_ref()).map(|entry| entry.unwrap().0).collect();
     assert_eq!(keys, [0]);
     assert!(!walk.whole());
@@ -1361,7 +1394,7 @@ fn over_a_reading_the_walk_knows_why() {
     let catalog_of = catalog(objects, reading.trailer().dict()).unwrap().unwrap();
     let root = catalog_of.get(b"PageLabels").unwrap();
     source.failing.store(true, Ordering::Relaxed);
-    let mut walk = numbers(objects, root, &Limits::DEFAULT, Kept::default());
+    let mut walk = numbers(objects, root, &Lim::DEFAULT, Kept::default());
     let failed = walk.next().unwrap().unwrap_err();
     assert_eq!((failed.id, failed.why), (ObjectId::new(2, 0), Why::Source));
     assert!(!walk.whole());
@@ -1393,7 +1426,7 @@ fn a_document_gives_what_its_reading_gives() {
             .unwrap()
             .get(b"Dests"))
         .unwrap();
-        let mut walk = names(objects, root, &Limits::DEFAULT, Kept::default());
+        let mut walk = names(objects, root, &Lim::DEFAULT, Kept::default());
         let entries = walk.by_ref().map(Result::unwrap).collect();
         let whole = walk.whole();
         (entries, whole, walk.into_sink().faults())

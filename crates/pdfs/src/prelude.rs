@@ -2,16 +2,18 @@
 //! workflows (`use pdfs::prelude::*;`).
 //!
 //! Includes `pdfs`'s primary entry points (`Pdf`, `Document`, `Page`, `Options`,
-//! `Limits`, `open`, `from_bytes`, `standard_font`, `EmbeddedFont` with `embed`,
+//! `open`, `from_bytes`, `standard_font`, `EmbeddedFont` with `embed`,
 //! `RenderBackend` / `RenderedDoc` / `BackendError` / `Refusal` / `RustBackend`
 //! with `raster`, and `PdfiumBackend` with `pdfium`) alongside
 //! frequently used types from the re-exported crate family (`Rect`, `Std14`,
 //! `Color`, `Paint`, `Password`, `Protection`, `Permissions`, `Encryption`,
-//! `Object`, `Dict`, `ImageDrawn`, `ImageOf`, `RawImage` / `RgbaImage` with
+//! `Object`, `Dict`, the `Bounds` a file is read under and the `Budget` a call
+//! spends, `ImageDrawn`, `ImageOf`, `RawImage` / `RgbaImage` with
 //! `images`, `Pixmap` / `RenderOpts` / `RenderSummary` / `Renderer` / `Viewport`
-//! with `raster`, `ByteSource` / `Segments`, etc.) and annotation builder
+//! with `raster`, `ByteSource` / `Segments`, etc.), annotation builder
 //! types (`BuiltAnnot`, `RedactMark`, `DefaultAppearance`, `Quadding`,
-//! `QuadPoints`, `PaintStyle`).
+//! `QuadPoints`, `PaintStyle`), and what `Pdf::form` gives (`Form`, `Field`,
+//! `FieldKind`, `FieldValue`).
 
 #[cfg(feature = "embed")]
 pub use crate::EmbeddedFont;
@@ -22,8 +24,7 @@ pub use crate::open;
 #[cfg(feature = "raster")]
 pub use crate::{BackendError, Refusal, RenderBackend, RenderedDoc, RustBackend};
 pub use crate::{
-    Content, Document, Error, Limits, NamedFont, Options, Page, Pages, Pdf, Rect, from_bytes,
-    standard_font,
+    Content, Document, Error, NamedFont, Options, Page, Pages, Pdf, Rect, from_bytes, standard_font,
 };
 
 pub use pdf_annots::{
@@ -34,6 +35,7 @@ pub use pdf_annots::{
 pub use pdf_content_streams::{Color, ContentWriter, Paint, Res};
 pub use pdf_crypt::{Encoded, Password, Permissions, Protection};
 pub use pdf_fonts::{Font, Shown, ShownString, Std14, Unread};
+pub use pdf_forms::{Field, FieldKind, FieldValue, Form};
 pub use pdf_gfx::{
     Canvas, EncodedPage, ImageDrawn, ImageOf, Matrix, PageGeom, Point, Quad, Rotation,
 };
@@ -46,7 +48,7 @@ pub use pdf_images::{RawImage, RgbaImage};
 pub use pdf_linearize::check::Verdict;
 pub use pdf_objects::pdf_tokenizer::Rules;
 pub use pdf_objects::version::Version;
-pub use pdf_objects::{Dict, Object, ObjectId, Why};
+pub use pdf_objects::{Bounds, Budget, Dict, Object, ObjectId, Why};
 #[cfg(feature = "raster")]
 pub use pdf_raster::{PixelFormat, Pixmap, RenderOpts, RenderSummary, Renderer, Viewport};
 pub use pdf_semantics::action::{Action, OpenAction};

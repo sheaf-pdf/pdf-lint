@@ -1,4 +1,7 @@
+use std::cell::Cell;
+
 use pdf_fixtures::fixture::{self, Body, Xref};
+use pdf_objects::limits::{Bounds, Budget};
 use pdf_objects::{Object, Stream, Version, Why, WithStreams, dict, resolve_fn};
 use pdf_structure::pdf_crypt::Password;
 use pdf_structure::pdf_crypt::writer::{Kind, Settings};
@@ -7,7 +10,10 @@ use pdf_structure::source::Document;
 
 use super::*;
 use crate::catalog;
+use crate::lim::{Lim, read_xmp as read, read_xmp_from as read_from};
+use crate::limits::Caps;
 use crate::tree::tests::ByPosition;
+use crate::{XMP_BINDINGS, XMP_DEPTH};
 
 const A: &str = "xmlns:pdfaid=\"http://www.aiim.org/pdfa/ns/id/\"";
 const UA: &str = "xmlns:pdfuaid=\"http://www.aiim.org/pdfua/ns/id/\"";
@@ -32,7 +38,7 @@ impl Kept {
 /// What a packet claims, and what was said reading it.
 fn claims_of(xml: &str) -> (Claims, Vec<Fault>) {
     let mut kept = Kept::default();
-    let claims = read(xml.as_bytes(), None, &Limits::DEFAULT, &mut kept).expect("it reads");
+    let claims = read(xml.as_bytes(), None, &Lim::DEFAULT, &mut kept).expect("it reads");
     (claims, kept.faults())
 }
 
@@ -90,7 +96,7 @@ fn conformance_of(file: &[u8]) -> Result<Conformance, ClaimError> {
         return Ok(Conformance::default());
     };
     let xml = reading.decoded_within(id, usize::MAX).unwrap();
-    read(&xml, None, &Limits::DEFAULT, &mut ())
+    read(&xml, None, &Lim::DEFAULT, &mut ())
         .unwrap()
         .conformance()
 }
@@ -370,7 +376,7 @@ fn a_claim_s_element_holding_an_element_isn_t_its_value() {
         let claim = format!("<pdfaid:part>{inside}</pdfaid:part>");
         let xml = format!("<d {A}>{claim}{then}</d>");
         let mut kept = Kept::default();
-        let claims = read(xml.as_bytes(), None, &Limits::DEFAULT, &mut kept).unwrap();
+        let claims = read(xml.as_bytes(), None, &Lim::DEFAULT, &mut kept).unwrap();
         assert_eq!(claims, claims_with_part("2"), "{inside}");
         assert_eq!(kept.faults(), [Fault::XmpMixed], "{inside}");
         // Where it is: the claim's element, start tag to end tag.
@@ -378,7 +384,7 @@ fn a_claim_s_element_holding_an_element_isn_t_its_value() {
         read(
             xml.as_bytes(),
             Some(ObjectId::new(4, 0)),
-            &Limits::DEFAULT,
+            &Lim::DEFAULT,
             &mut kept,
         )
         .unwrap();
@@ -494,7 +500,7 @@ fn a_claim_s_value_is_its_own_level_s_text() {
         assert_eq!(claims_of(&xml), (Claims::default(), vec![]), "{inside}");
         let xml = format!("<d {A}><pdfaid:part>{inside}</x>{then}");
         let mut kept = Kept::default();
-        let error = read(xml.as_bytes(), None, &Limits::DEFAULT, &mut kept).unwrap_err();
+        let error = read(xml.as_bytes(), None, &Lim::DEFAULT, &mut kept).unwrap_err();
         assert_eq!((error.read, kept.faults()), (Claims::default(), vec![]));
     }
 }
@@ -514,7 +520,7 @@ fn an_attribute_that_doesn_t_read_is_passed_and_said() {
     // A quote left open has no end to its tag: that's XML's error, and what's
     // before it counts.
     let open = format!("<d {A} pdfaid:part=\"3\"/><e a='/>");
-    let error = read(open.as_bytes(), None, &Limits::DEFAULT, &mut ()).unwrap_err();
+    let error = read(open.as_bytes(), None, &Lim::DEFAULT, &mut ()).unwrap_err();
     assert_eq!(error.read.pdfa_part, some("3"));
     // A claim elsewhere in the packet still counts, as it does when elements
     // close round it.
@@ -535,7 +541,7 @@ fn an_attribute_that_doesn_t_read_is_passed_and_said() {
     read(
         xml.as_bytes(),
         Some(ObjectId::new(4, 0)),
-        &Limits::DEFAULT,
+        &Lim::DEFAULT,
         &mut kept,
     )
     .unwrap();
@@ -546,7 +552,7 @@ fn an_attribute_that_doesn_t_read_is_passed_and_said() {
     assert_eq!(&xml[at.range()], "<d a=1/>");
     // With none given, nothing says what its offsets would be of.
     let mut kept = Kept::default();
-    read(xml.as_bytes(), None, &Limits::DEFAULT, &mut kept).unwrap();
+    read(xml.as_bytes(), None, &Lim::DEFAULT, &mut kept).unwrap();
     assert_eq!(kept.0[0].0, Place::new(None, None));
 }
 
@@ -635,7 +641,7 @@ fn what_isn_t_utf_8_doesn_t_read() {
         let xml = [mark, &units].concat();
         let mut kept = Kept::default();
         let stream = Some(ObjectId::new(4, 0));
-        let answer = read(&xml, stream, &Limits::DEFAULT, &mut kept);
+        let answer = read(&xml, stream, &Lim::DEFAULT, &mut kept);
         assert_eq!(answer, Ok(Claims::default()), "{mark:x?}");
         assert_eq!(kept.faults(), [Fault::XmpNotUtf8], "{mark:x?}");
         let at = kept.0[0].0.at().unwrap();
@@ -644,7 +650,7 @@ fn what_isn_t_utf_8_doesn_t_read() {
         if !mark.is_empty() {
             let bare = [mark, text.as_bytes()].concat();
             let mut kept = Kept::default();
-            let answer = read(&bare, None, &Limits::DEFAULT, &mut kept);
+            let answer = read(&bare, None, &Lim::DEFAULT, &mut kept);
             assert_eq!(answer, Ok(Claims::default()), "{mark:x?}");
             assert_eq!(kept.faults(), [Fault::XmpNotUtf8], "{mark:x?}");
         }
@@ -660,7 +666,7 @@ fn what_isn_t_utf_8_doesn_t_read() {
         let mut kept = Kept::default();
         let stream = Some(ObjectId::new(4, 0));
         assert_eq!(
-            read(xml, stream, &Limits::DEFAULT, &mut kept),
+            read(xml, stream, &Lim::DEFAULT, &mut kept),
             Ok(Claims::default())
         );
         assert_eq!(kept.faults(), [Fault::XmpNotUtf8]);
@@ -681,7 +687,7 @@ fn what_isn_t_utf_8_doesn_t_read() {
         let mut kept = Kept::default();
         let xml = xml.replace('~', "\u{1}").into_bytes();
         let xml: Vec<u8> = xml.iter().map(|&b| if b == 1 { 0xFF } else { b }).collect();
-        let claims = read(&xml, None, &Limits::DEFAULT, &mut kept).unwrap();
+        let claims = read(&xml, None, &Lim::DEFAULT, &mut kept).unwrap();
         (claims.pdfa_part, kept.faults())
     };
     assert_eq!(
@@ -706,7 +712,7 @@ fn an_error_keeps_what_was_read() {
         "<d {A} pdfaid:part=\"3\"><pdfaid:rev>2</pdfaid:rev></e>\
          <d {UA} pdfuaid:part=\"1\"/>"
     );
-    let error = read(xml.as_bytes(), None, &Limits::DEFAULT, &mut ()).unwrap_err();
+    let error = read(xml.as_bytes(), None, &Lim::DEFAULT, &mut ()).unwrap_err();
     assert_eq!(error.read.pdfa_part, some("3"));
     assert_eq!(error.read.pdfa_rev, some("2"));
     assert_eq!(error.read.pdfua_part, None, "what's after it isn't read");
@@ -717,13 +723,13 @@ fn an_error_keeps_what_was_read() {
     assert!(std::error::Error::source(&error).is_none());
     // Binding a prefix XML keeps for itself is such an error too.
     let xml = format!("<d {A} pdfaid:part=\"3\"/><e xmlns:xml=\"u\"/>");
-    let error = read(xml.as_bytes(), None, &Limits::DEFAULT, &mut ()).unwrap_err();
+    let error = read(xml.as_bytes(), None, &Lim::DEFAULT, &mut ()).unwrap_err();
     assert_eq!(error.read.pdfa_part, some("3"));
     // A tag not closed at the end is one; an element left open isn't.
     let error = read(
         format!("<d {A} pdfaid:part=\"3\"/><e").as_bytes(),
         None,
-        &Limits::DEFAULT,
+        &Lim::DEFAULT,
         &mut (),
     );
     let error = error.unwrap_err();
@@ -736,17 +742,17 @@ fn an_error_keeps_what_was_read() {
 #[allow(clippy::result_large_err)]
 fn past_a_cap_is_an_error_keeping_what_was_read() {
     let claim = format!("<c {A} pdfaid:part=\"3\"/>");
-    let limits = |set: fn(&mut Limits)| {
-        let mut limits = Limits::DEFAULT;
+    let limits = |set: fn(&mut Lim)| {
+        let mut limits = Lim::DEFAULT;
         set(&mut limits);
         limits
     };
-    let run = |xml: &str, limits: &Limits| read(xml.as_bytes(), None, limits, &mut ());
+    let run = |xml: &str, limits: &Lim| read(xml.as_bytes(), None, limits, &mut ());
 
     // Bytes: a claim that ends by the cap counts, one past it doesn't.
     let xml = format!("{claim}{}<d {UA} pdfuaid:part=\"1\"/>", " ".repeat(64));
     let at = xml.find("<d").unwrap();
-    let mut small = Limits::DEFAULT;
+    let mut small = Lim::DEFAULT;
     small.xmp_bytes = xml.len();
     assert_eq!(run(&xml, &small).unwrap().pdfua_part, some("1"));
     small.xmp_bytes = xml.len() - 1;
@@ -767,32 +773,34 @@ fn past_a_cap_is_an_error_keeping_what_was_read() {
     let in_reference = format!("{claim}<e>&#51;</e>");
     small.xmp_bytes = in_reference.len() - 7;
     assert_eq!(run(&in_reference, &small).unwrap_err().why, XmpWhy::TooLong);
-    // By default, 16 MiB of it.
+    // The call's budget's stream_bytes, read through the public call: here
+    // 16 MiB of it, and by default 256 MiB, which it comes to.
     let long = format!("{claim}{}", " ".repeat(16 << 20));
-    let error = run(&long, &Limits::DEFAULT).unwrap_err();
+    let sixteen = Bounds::DEFAULT.with_stream_bytes(16 << 20).budget();
+    let error = super::read(long.as_bytes(), None, &sixteen, &mut ()).unwrap_err();
     assert_eq!((error.why, error.at), (XmpWhy::TooLong, 16 << 20));
     assert_eq!(error.read.pdfa_part, some("3"));
-    assert!(run(&long, &limits(|l| l.xmp_bytes = 17 << 20)).is_ok());
+    assert!(super::read(long.as_bytes(), None, &Budget::default(), &mut ()).is_ok());
 
     // Depth, by default 256: an element at the level past it isn't read,
     // whichever kind.
     let nested = |levels: usize, inside: &str| format!("{claim}{}{inside}", "<a>".repeat(levels));
     let inner = format!("<i {UA} pdfuaid:part=\"1\"/>");
-    let read_at = run(&nested(255, &inner), &Limits::DEFAULT).unwrap();
+    let read_at = run(&nested(255, &inner), &Lim::DEFAULT).unwrap();
     assert_eq!(read_at.pdfua_part, some("1"));
-    let error = run(&nested(256, &inner), &Limits::DEFAULT).unwrap_err();
+    let error = run(&nested(256, &inner), &Lim::DEFAULT).unwrap_err();
     assert_eq!(error.why, XmpWhy::TooDeep);
     assert_eq!(error.at, nested(256, "").len());
     assert_eq!(
         (error.read.pdfa_part, error.read.pdfua_part),
         (some("3"), None)
     );
-    let open = run(&nested(257, ""), &Limits::DEFAULT).unwrap_err();
+    let open = run(&nested(257, ""), &Lim::DEFAULT).unwrap_err();
     assert_eq!(open.why, XmpWhy::TooDeep);
     assert_eq!(open.read.pdfa_part, some("3"));
     // What's closed is no longer deep.
     let wide = format!("{}{}", "<a></a>".repeat(1000), nested(255, &inner));
-    assert_eq!(run(&wide, &Limits::DEFAULT).unwrap().pdfua_part, some("1"));
+    assert_eq!(run(&wide, &Lim::DEFAULT).unwrap().pdfua_part, some("1"));
     let raised = limits(|l| l.xmp_depth = 1000);
     assert_eq!(
         run(&nested(999, &inner), &raised).unwrap().pdfua_part,
@@ -815,12 +823,12 @@ fn past_a_cap_is_an_error_keeping_what_was_read() {
     for (levels, each) in [(1, 127), (127, 1), (6, 21)] {
         let xml = spread(levels, each, &inner);
         assert_eq!(
-            run(&xml, &Limits::DEFAULT).unwrap().pdfua_part,
+            run(&xml, &Lim::DEFAULT).unwrap().pdfua_part,
             some("1"),
             "{levels} {each}"
         );
     }
-    let error = run(&spread(1, 128, &inner), &Limits::DEFAULT).unwrap_err();
+    let error = run(&spread(1, 128, &inner), &Lim::DEFAULT).unwrap_err();
     assert_eq!(error.why, XmpWhy::TooManyBindings);
     assert_eq!(error.at, spread(1, 128, "").len());
     assert_eq!(
@@ -830,14 +838,14 @@ fn past_a_cap_is_an_error_keeping_what_was_read() {
     // One tag alone past it, the XML reader's own count, the same; raised, it
     // lets it through.
     let one = format!("{claim}<a{}/>", binds(0, 129));
-    let error = run(&one, &Limits::DEFAULT).unwrap_err();
+    let error = run(&one, &Lim::DEFAULT).unwrap_err();
     assert_eq!(error.why, XmpWhy::TooManyBindings);
     assert_eq!(error.read.pdfa_part, some("3"));
     assert!(run(&one, &limits(|l| l.xmp_bindings = 129)).is_ok());
     // What's closed is no longer bound.
     let closed: String = (0..300).map(|i| format!("<a{}/>", binds(i, 100))).collect();
     let closed = format!("{closed}{}", "<b xmlns:r=\"u\"></b>".repeat(300));
-    assert!(run(&closed, &Limits::DEFAULT).is_ok());
+    assert!(run(&closed, &Lim::DEFAULT).is_ok());
     // A level's bindings go with it.
     let lowered = limits(|l| l.xmp_bindings = 1);
     assert_eq!(
@@ -851,10 +859,14 @@ fn past_a_cap_is_an_error_keeping_what_was_read() {
         XmpWhy::TooManyBindings
     );
     // The default caps are the documented ones.
-    let default = Limits::DEFAULT;
+    let default = Lim::DEFAULT;
     assert_eq!(
         (default.xmp_bytes, default.xmp_depth, default.xmp_bindings),
-        (16 << 20, 256, 128)
+        (256 << 20, 256, 128)
+    );
+    assert_eq!(
+        (Bounds::DEFAULT.stream_bytes, XMP_DEPTH, XMP_BINDINGS),
+        (256 << 20, 256, 128)
     );
 }
 
@@ -889,7 +901,7 @@ fn a_bare_ampersand_is_read_past() {
 /// where it can still count, however deep the packet.
 #[test]
 fn a_cap_of_depth_raised_past_the_xml_reader_s_stops_there() {
-    let mut limits = Limits::DEFAULT;
+    let mut limits = Lim::DEFAULT;
     limits.xmp_depth = 100_000;
     let open = "<b>".repeat(70_000);
     let xml = format!("<d {A} pdfaid:part=\"3\">{open}<pdfaid:conformance>B</pdfaid:conformance>");
@@ -903,7 +915,7 @@ fn a_cap_of_depth_raised_past_the_xml_reader_s_stops_there() {
 /// isn't a unit test's to time.
 #[test]
 fn the_worst_shapes_under_the_caps_read_to_the_end() {
-    let mut limits = Limits::DEFAULT;
+    let mut limits = Lim::DEFAULT;
     limits.xmp_bytes = 1 << 20;
     // The most bound at once: over levels, one to a level but the first's two,
     // and on one tag.
@@ -935,16 +947,16 @@ fn what_s_read_is_the_same_whatever_the_sink() {
     ];
     for xml in &packets {
         let mut kept = Kept::default();
-        let told = read(xml.as_bytes(), None, &Limits::DEFAULT, &mut kept);
-        let quiet = read(xml.as_bytes(), None, &Limits::DEFAULT, &mut ());
+        let told = read(xml.as_bytes(), None, &Lim::DEFAULT, &mut kept);
+        let quiet = read(xml.as_bytes(), None, &Lim::DEFAULT, &mut ());
         assert_eq!(told, quiet, "{xml}");
     }
     let mut kept = Kept::default();
-    read(packets[0].as_bytes(), None, &Limits::DEFAULT, &mut kept).unwrap();
+    read(packets[0].as_bytes(), None, &Lim::DEFAULT, &mut kept).unwrap();
     assert_eq!(kept.faults(), [Fault::XmpAttribute, Fault::XmpValue]);
     // Through `&mut dyn` it's told the same.
     let dynamic: &mut dyn Sink<Fault> = &mut kept;
-    read(packets[0].as_bytes(), None, &Limits::DEFAULT, dynamic).unwrap();
+    read(packets[0].as_bytes(), None, &Lim::DEFAULT, dynamic).unwrap();
     assert_eq!(kept.faults().len(), 4);
 }
 
@@ -1185,7 +1197,7 @@ fn every_claim() -> Claims {
 fn written_back(claims: &Claims) -> String {
     let packet = write(claims).unwrap_or_else(|refused| panic!("{claims:?}: {refused}"));
     let mut kept = Kept::default();
-    let read_back = read(packet.as_bytes(), None, &Limits::DEFAULT, &mut kept);
+    let read_back = read(packet.as_bytes(), None, &Lim::DEFAULT, &mut kept);
     assert_eq!(read_back.as_ref(), Ok(claims), "{packet}");
     assert_eq!(kept.faults(), [], "{packet}");
     // And with each empty element given open and closed, as a reader may.
@@ -1193,7 +1205,8 @@ fn written_back(claims: &Claims) -> String {
     let read_back = read_as(
         packet.as_bytes(),
         None,
-        &Limits::DEFAULT,
+        &Caps::DEFAULT,
+        Lim::DEFAULT.xmp_bytes,
         &mut expanded,
         true,
     );
@@ -1464,7 +1477,7 @@ type ReadFrom = (Result<Option<Claims>, Error>, Vec<(Place, Fault)>);
 fn read_through<'o, O: Resolve<'o> + Streams + Copy>(
     objects: O,
     trailer: &'o Dict,
-    limits: &Limits,
+    limits: &Lim,
 ) -> ReadFrom {
     let catalog = catalog(objects, trailer).unwrap().unwrap();
     let mut kept = Kept::default();
@@ -1476,7 +1489,7 @@ fn read_through<'o, O: Resolve<'o> + Streams + Copy>(
 /// What [`read_from`] reads of `file`, opened by `passwords`, through a
 /// reading in memory, one by position, and the document read beside its
 /// reading, which all say the same.
-fn read_each(file: &[u8], passwords: &[Password], limits: &Limits) -> ReadFrom {
+fn read_each(file: &[u8], passwords: &[Password], limits: &Lim) -> ReadFrom {
     let mut options = Options::DEFAULT;
     options.passwords = passwords;
     let reading = Reading::open(file, &options).unwrap();
@@ -1519,7 +1532,7 @@ fn a_file_s_packet_is_read_through_its_streams() {
     };
     let stream = ObjectId::new(4, 0);
     let mut kept = Kept::default();
-    let read_alone = read(xml.as_bytes(), Some(stream), &Limits::DEFAULT, &mut kept);
+    let read_alone = read(xml.as_bytes(), Some(stream), &Lim::DEFAULT, &mut kept);
     assert_eq!(read_alone, Ok(claims.clone()));
     let told = kept.0;
     assert_eq!(told.len(), 1);
@@ -1528,11 +1541,11 @@ fn a_file_s_packet_is_read_through_its_streams() {
     assert_eq!(place.at().and_then(|at| at.stream()), Some(stream));
     for deflate in [false, true] {
         let objects = with_packet(xml.as_bytes(), deflate);
-        let (read, faults) = read_each(&file_of(&objects), &[], &Limits::DEFAULT);
+        let (read, faults) = read_each(&file_of(&objects), &[], &Lim::DEFAULT);
         assert_eq!(read, Ok(Some(claims.clone())), "deflated: {deflate}");
         assert_eq!(faults, told, "deflated: {deflate}");
         let document = document_of(objects);
-        let held = read_through(&document, document.trailer().dict(), &Limits::DEFAULT);
+        let held = read_through(&document, document.trailer().dict(), &Lim::DEFAULT);
         assert_eq!(held, (Ok(Some(claims.clone())), told.clone()));
     }
 
@@ -1540,7 +1553,7 @@ fn a_file_s_packet_is_read_through_its_streams() {
     let file = file_of(&with_packet(xml.as_bytes(), false));
     let alone = Reading::open(&file[..], &Options::DEFAULT).unwrap();
     let alone = alone.to_document().unwrap();
-    let (read, faults) = read_through(&alone, alone.trailer().dict(), &Limits::DEFAULT);
+    let (read, faults) = read_through(&alone, alone.trailer().dict(), &Lim::DEFAULT);
     let error = read.unwrap_err();
     assert!(
         matches!(&error.why, XmpWhy::Unreadable(unread) if unread.why == Why::Detached && unread.id == stream),
@@ -1564,7 +1577,7 @@ fn the_way_to_a_file_s_packet_is_metadata_stream_s() {
         (4, Body::from(Object::reference(5))),
         (5, Body::Stream(metadata(), xml.clone().into_bytes())),
     ];
-    let (read, faults) = read_each(&file_of(&chain), &[], &Limits::DEFAULT);
+    let (read, faults) = read_each(&file_of(&chain), &[], &Lim::DEFAULT);
     assert_eq!(read.unwrap().unwrap().pdfa_part, some("2"));
     assert_eq!(faults.len(), 1);
     assert_eq!(faults[0].0.object, Some(ObjectId::new(5, 0)));
@@ -1577,7 +1590,7 @@ fn the_way_to_a_file_s_packet_is_metadata_stream_s() {
             (1, catalog),
             (5, Body::from(dict! { "Type" => Object::name("Metadata") })),
         ];
-        read_each(&file_of(&objects), &[], &Limits::DEFAULT)
+        read_each(&file_of(&objects), &[], &Lim::DEFAULT)
     };
     for metadata in [
         None,
@@ -1598,7 +1611,7 @@ fn the_way_to_a_file_s_packet_is_metadata_stream_s() {
         (1, catalog_with(Object::reference(4))),
         (4, Body::from(Object::reference(4))),
     ];
-    let (read, faults) = read_each(&file_of(&looped), &[], &Limits::DEFAULT);
+    let (read, faults) = read_each(&file_of(&looped), &[], &Lim::DEFAULT);
     let error = read.unwrap_err();
     assert!(matches!(&error.why, XmpWhy::Unreadable(unread) if unread.why == Why::Capped));
     assert_eq!(
@@ -1629,10 +1642,10 @@ fn an_encrypted_file_s_packet_is_read_as_its_reader_gives_it() {
             encrypt_metadata,
         };
         let file = fixture::encrypted(&settings, &objects, root());
-        let (read, faults) = read_each(&file, &user, &Limits::DEFAULT);
+        let (read, faults) = read_each(&file, &user, &Lim::DEFAULT);
         assert_eq!(read.unwrap().unwrap().pdfa_part, some("2"));
         assert_eq!(faults.len(), 1);
-        let (read, faults) = read_each(&file, &[], &Limits::DEFAULT);
+        let (read, faults) = read_each(&file, &[], &Lim::DEFAULT);
         match encrypt_metadata {
             false => {
                 assert_eq!(read.unwrap().unwrap().pdfa_part, some("2"));
@@ -1663,7 +1676,7 @@ fn a_packet_past_the_cap_has_nothing_read_through_its_streams() {
     let objects = with_packet(xml.as_bytes(), true);
     let file = file_of(&objects);
     let document = document_of(objects);
-    let mut limits = Limits::DEFAULT;
+    let mut limits = Lim::DEFAULT;
     let too_long = Error {
         read: Claims::default(),
         at: 0,
@@ -1703,9 +1716,8 @@ fn a_packet_is_read_through_any_resolver_and_its_streams() {
     let objects = resolve_fn(|id: ObjectId| (id == ObjectId::new(4, 0)).then_some(&stream));
     let catalog = dict! { "Type" => Object::name("Catalog"), "Metadata" => Object::reference(4) };
     let len = xml.len();
-    let mut limits = Limits::DEFAULT;
-    let through = |given: &dyn Fn(ObjectId, usize) -> Result<Vec<u8>, Unreadable>,
-                   limits: &Limits| {
+    let mut limits = Lim::DEFAULT;
+    let through = |given: &dyn Fn(ObjectId, usize) -> Result<Vec<u8>, Unreadable>, limits: &Lim| {
         let with = WithStreams::new(objects, |id: ObjectId, limit: usize| {
             assert_eq!(limit, limits.xmp_bytes, "asked for under the cap");
             given(id, limit)
@@ -1741,7 +1753,7 @@ fn a_packet_is_read_through_any_resolver_and_its_streams() {
     for given in [&all as &dyn Fn(_, _) -> _, &within] {
         assert_eq!(through(given, &limits), (Err(too_long.clone()), vec![]));
     }
-    limits = Limits::DEFAULT;
+    limits = Lim::DEFAULT;
     for why in [
         Why::Damaged,
         Why::Capped,
@@ -1788,6 +1800,57 @@ fn a_packet_is_read_through_any_resolver_and_its_streams() {
     }
 }
 
+/// A packet read from a stream is asked for under the budget's stream
+/// limit, its stream's bytes or the memory it has left, whichever's less,
+/// and charged to its memory while it's read and given back after: one
+/// longer than the memory left is too long, as one longer than its stream's
+/// bytes is, and the budget's left as it was.
+#[test]
+fn a_packets_data_spends_the_budgets_memory_while_its_read() {
+    let xml = told_packet();
+    let stream = Object::stream(metadata());
+    let objects = resolve_fn(|id: ObjectId| (id == ObjectId::new(4, 0)).then_some(&stream));
+    let catalog = dict! { "Type" => Object::name("Catalog"), "Metadata" => Object::reference(4) };
+    let len = xml.len();
+    let asked = Cell::new(0);
+    let given = |_: ObjectId, limit: usize| {
+        asked.set(limit);
+        Ok(xml.clone().into_bytes())
+    };
+    let with = WithStreams::new(objects, given);
+    let alone = super::read(
+        xml.as_bytes(),
+        Some(ObjectId::new(4, 0)),
+        &Budget::default(),
+        &mut (),
+    );
+    let mut kept = Kept::default();
+    let mut budget = Budget::default();
+    let read = super::read_from(with, &catalog, &mut budget, &mut kept);
+    assert_eq!(read, alone.map(Some));
+    assert_eq!(asked.get(), Bounds::DEFAULT.stream_bytes);
+    assert_eq!(budget.bytes_used(), 0, "given back once it's read");
+
+    // Room for the packet and no more, with some of the memory spent.
+    let held = 1000;
+    let bounds = Bounds::DEFAULT.with_memory(held + len);
+    let mut budget = bounds.budget();
+    budget.charge_bytes(held).unwrap();
+    let read = super::read_from(with, &catalog, &mut budget, &mut ());
+    assert!(read.unwrap().is_some());
+    assert_eq!((asked.get(), budget.bytes_used()), (len, held));
+    // A byte short.
+    let mut budget = Bounds::DEFAULT.with_memory(held + len - 1).budget();
+    budget.charge_bytes(held).unwrap();
+    let error = super::read_from(with, &catalog, &mut budget, &mut ()).unwrap_err();
+    assert_eq!((error.why, error.at), (XmpWhy::TooLong, 0));
+    assert_eq!((asked.get(), budget.bytes_used()), (len - 1, held));
+    // The same through read_metadata_from.
+    let error = super::read_metadata_from(with, &catalog, &mut budget, &mut ()).unwrap_err();
+    assert_eq!(error.why, XmpWhy::TooLong);
+    assert_eq!(budget.bytes_used(), held);
+}
+
 /// What a packet says is never in a `Debug`, read or refused: the claims'
 /// values by their length, and the XML reader's words, which quote the
 /// packet, by theirs.
@@ -1801,7 +1864,7 @@ fn a_debug_holds_no_text() {
          pdfaid:part=\"{MARK}\" pdfaid:conformance=\"{MARK}\"/><{MARK}>\
          </rdf:RDF></x:xmpmeta>"
     );
-    let error = read(packet.as_bytes(), None, &Limits::DEFAULT, &mut ()).unwrap_err();
+    let error = read(packet.as_bytes(), None, &Lim::DEFAULT, &mut ()).unwrap_err();
     assert_eq!(error.read.pdfa_part.as_deref(), Some(MARK));
     assert!(matches!(&error.why, XmpWhy::Xml(words) if words.contains(MARK)));
     let claims = error.read.clone();
@@ -1812,7 +1875,7 @@ fn a_debug_holds_no_text() {
     );
     assert!(!shown.contains(MARK), "{shown}");
     assert!(shown.contains("9 bytes"), "{shown}");
-    let mut deep = Limits::DEFAULT;
+    let mut deep = Lim::DEFAULT;
     deep.xmp_depth = 2;
     let error = read(packet.as_bytes(), None, &deep, &mut ()).unwrap_err();
     assert_eq!(error.why, XmpWhy::TooDeep);

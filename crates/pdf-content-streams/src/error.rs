@@ -44,23 +44,23 @@ pub enum ErrorKind {
     #[error("an inline image that doesn't end")]
     InlineImage,
     /// Arrays and dictionaries, or marked content, nested past
-    /// [`Limits::depth`](crate::Limits::depth); or arrays and dictionaries
+    /// [`DEPTH`](crate::DEPTH); or arrays and dictionaries
     /// nested deeper than PDFium reads ([`tokens`](fn@crate::tokens)), where
     /// it's the innermost's first byte.
     #[error("arrays, dictionaries or marked content nested too deep")]
     Depth,
     /// More operands before an operator than
-    /// [`Limits::operands`](crate::Limits::operands).
+    /// [`OPERANDS`](crate::OPERANDS).
     #[error("too many operands for one operator")]
     Operands,
-    /// An inline image's data past
-    /// [`Limits::inline_image`](crate::Limits::inline_image).
+    /// An inline image's data past the budget's
+    /// [`stream_bytes`](pdf_objects::limits::Bounds::stream_bytes).
     #[error("an inline image too large")]
     InlineImageSize,
-    /// Finding inline images' data's ends past what
-    /// [`Limits::image_ends`](crate::Limits::image_ends) lets it cost in
-    /// one reading: decoding an image's data, or reading in vain past its
-    /// end, or both.
+    /// Finding inline images' data's ends past what's left of the
+    /// reading's budget's work
+    /// ([`Tokens`](crate::Tokens)): decoding an image's data, or reading in
+    /// vain past its end, or both.
     #[error("too much read to find inline images' ends")]
     ImageEnds,
     /// Marked content, `BMC` or `BDC`, that no `EMC` ends.
@@ -69,9 +69,9 @@ pub enum ErrorKind {
     /// An `EMC` with no marked content open to end.
     #[error("an EMC that ends no marked content")]
     Emc,
-    /// Marked content holding more than
-    /// [`Limits::marked`](crate::Limits::marked) lets one reading's hold:
-    /// its ranges, and the values of the property lists written in it.
+    /// Marked content holding more than what's left of the budget's memory
+    /// lets it hold ([`MarkedNest::step`](crate::MarkedNest::step)): its
+    /// ranges, and the values of the property lists written in it.
     #[error("too much marked content")]
     MarkedSize,
 }

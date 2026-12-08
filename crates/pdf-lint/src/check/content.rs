@@ -170,9 +170,10 @@ use std::rc::Rc;
 
 use pdf_content_streams::fault::{Fault, Sink};
 use pdf_content_streams::{
-    CodedEnds, Concat, Error, Join, Limits, Operand, Operands, Operation, Operator, ResCx, ResKind,
-    State, Type,
+    CodedEnds, Concat, Error, Join, Operand, Operands, Operation, Operations, Operator, ResCx,
+    ResKind, State, Type,
 };
+use pdf_objects::limits::Bounds;
 use pdf_objects::{Resolve, Why};
 use pdf_structure::pdf_filters;
 
@@ -180,14 +181,18 @@ use super::{Finding, Made, Rule, Step, TOKEN, Trail, Visit, Walk, checksummed};
 use crate::bytes;
 use crate::object::{Dict, Object, ObjectId, Span, Value};
 
-/// How many objects are looked up for one color space an inline image is
-/// drawn in, and how many subfunctions written in place are read, where
-/// pdf-color reads 4,096: the cost of sizing a resources dictionary's
-/// spaces is its entries times this, which a file can make its own, so the
-/// checker reads with less. A space past it is sized as one that doesn't
-/// load, and an unfiltered image drawn in it may end where PDFium's
-/// doesn't; no honest space comes near it.
-const SPACE_VISITS: usize = 256;
+/// What content is read within: the bounds' defaults, but for their work,
+/// 2^22 units, a number of ours, which ISO 32000-2 doesn't set: 256 MiB of
+/// inline images' data searched for their ends, at 64 bytes a unit. Each
+/// reading of a unit's content, and each resources dictionary's color
+/// spaces sized, is given a fresh budget of them: finding its inline
+/// images' ends and sizing the spaces they're drawn in spend its work. An
+/// honest unit spends far less, and a space made to be sized slowly, such
+/// as one whose functions each name the next twice, is given up in about a
+/// second, where the bounds' 2^30 would take minutes. A space past what's
+/// left is sized as one that doesn't load, and an unfiltered image drawn in
+/// it may end where PDFium's doesn't.
+const BOUNDS: Bounds = Bounds::DEFAULT.with_work(1 << 22);
 
 /// How many kinds of what a rule finds a unit's findings tell apart: past
 /// them, one more finding says how many more there are, so that what
@@ -1080,14 +1085,11 @@ struct Found {
     stopped: bool,
 }
 
-/// What content is read under: pdf-content-streams' caps, an inline
-/// image's DCT and CCITTFax data ended by decoding it, as PDFium ends it,
-/// and its color space sized within [`SPACE_VISITS`].
-fn limits() -> Limits {
-    let mut limits = Limits::DEFAULT;
-    limits.coded_ends = CodedEnds::Decoded;
-    limits.color.space_visits = SPACE_VISITS;
-    limits
+/// `content`'s operations as the checker reads them: within a fresh budget
+/// of [`BOUNDS`], an inline image's DCT and CCITTFax data ended by decoding
+/// it, as PDFium ends it.
+fn operations<'s, 'r>(content: &'s Concat, res: &'r ResCx) -> Operations<'s, 'r> {
+    (content.operations(res, BOUNDS.budget())).coded_ends(CodedEnds::Decoded)
 }
 
 /// What `table` makes `object`, reached as it, as `id`, the object it is
@@ -1106,7 +1108,7 @@ fn kind(table: &str, object: &Object, id: Option<ObjectId>) -> Option<Kind> {
 }
 
 /// Reads `content`, which begins at `start`, with `res` for its inline
-/// images' color spaces, under `limits`: its operations, to their end or to
+/// images' color spaces, as [`operations`] reads it: its operations, to their end or to
 /// what stops them, each `q` and `Q`, each `BMC`, `BDC` and `EMC`, each
 /// stepping where content is, among the graphics objects, its operands
 /// held to its operator's, the resource it names, if any, as ISO 32000-2
@@ -1117,7 +1119,6 @@ fn pass(
     content: &Concat,
     start: State,
     res: &ResCx,
-    limits: &Limits,
     look: &mut dyn FnMut(ResKind, &[u8]) -> Looked,
 ) -> Found {
     let (mut saved, mut marked) = (Depth::default(), Depth::default());
@@ -1135,7 +1136,7 @@ fn pass(
     // Each kind is told apart in each stream it's in, by the stream's place
     // among the unit's.
     let stream = |at: &Range<usize>| content.pos(at.start).stream;
-    for read in content.operations(res, limits).with_sink(&mut faults) {
+    for read in operations(content, res).with_sink(&mut faults) {
         let op = match read {
             Ok(op) => op,
             Err(error) => {
@@ -1202,9 +1203,9 @@ fn pass(
         }
         for operand in op.operands() {
             if operand.is_array() || operand.is_dict() {
-                operand.faults_with(limits, &mut inside);
+                operand.faults_with(&mut inside);
                 #[cfg(any(test, fuzzing))]
-                operand.object_with(limits, &mut made);
+                operand.object_with(&mut made);
             }
         }
     }
@@ -1356,7 +1357,6 @@ impl<'a> Walk<'a> {
         let lookups: Vec<Lookup> = (units.iter())
             .map(|(i, unit)| self.lookup(&holders[*i], unit, &mut categories))
             .collect();
-        let limits = limits();
         let none = ResCx::none();
         let mut spaces = HashMap::new();
         let mut budget = Budget {
@@ -1383,7 +1383,7 @@ impl<'a> Walk<'a> {
                     }
                 }
             }
-            let (content, checksums) = match self.read(unit, &limits, &mut budget) {
+            let (content, checksums) = match self.read(unit, &mut budget) {
                 Read::Joined(content, checksums) => (content, checksums),
                 Read::Unread(why) => {
                     if held {
@@ -1409,7 +1409,9 @@ impl<'a> Walk<'a> {
                     let resources = resources.and_then(Result::ok).map(|r| r.object);
                     let objects = self.source;
                     (spaces.entry(resources.map(ptr::from_ref)))
-                        .or_insert_with(|| ResCx::read(objects, resources, &limits).ok())
+                        .or_insert_with(|| {
+                            ResCx::read(objects, resources, &mut BOUNDS.budget()).ok()
+                        })
                         .as_ref()
                 }
             };
@@ -1425,7 +1427,7 @@ impl<'a> Walk<'a> {
             self.checksums.extend(checksums);
             let mut untold = Vec::new();
             let mut look = |kind, name: &[u8]| categories.look(lookup, kind, name, &mut untold);
-            let found = pass(&content, unit.start, res, &limits, &mut look);
+            let found = pass(&content, unit.start, res, &mut look);
             if found.stopped {
                 categories.untell(lookup);
             }
@@ -1818,8 +1820,8 @@ impl<'a> Walk<'a> {
     /// ([`Walk::checksums`](super::Walk)): not where a stream after it, or
     /// the join, or the color spaces of its inline images leave the unit
     /// unread, as nothing of it is read then.
-    fn read(&self, unit: &Unit<'a>, limits: &Limits, budget: &mut Budget) -> Read {
-        let mut join = Join::new(limits);
+    fn read(&self, unit: &Unit<'a>, budget: &mut Budget) -> Read {
+        let mut join = Join::new(&BOUNDS);
         let mut checksums = Vec::new();
         for &(id, _) in &unit.streams {
             // Once the source is known to give streams' data, none is asked
@@ -2248,7 +2250,7 @@ mod tests {
         let file = three_pages(stream("", &"q Q ".repeat(5)));
         let hold = Hold::All(Made::Merged);
         let asked_within = |budget| asked(&file, &hold, budget);
-        let room = Limits::DEFAULT.content;
+        let room = BOUNDS.stream_bytes;
         let each = [
             (ObjectId::new(10, 0), room),
             (ObjectId::new(11, 0), room),
@@ -2300,7 +2302,7 @@ mod tests {
             without: None,
         };
         let _ = check(&counting, &Hold::All(Made::Merged), &Options::default());
-        let room = Limits::DEFAULT.content;
+        let room = BOUNDS.stream_bytes;
         assert_eq!(counting.asked.into_inner(), [(ObjectId::new(10, 0), room)]);
     }
 
@@ -2530,17 +2532,18 @@ mod tests {
             contents.extend(last.iter().cloned());
         }
         assert_eq!(contents.len(), 1 + 6 + 36 + 216 + 1296 + 7776);
-        let (res, limits, props) = (ResCx::none(), Limits::DEFAULT, Properties::default());
+        let (res, props) = (ResCx::none(), Properties::default());
         for content in &contents {
             let joined = Concat::new(&[content.as_bytes()]);
             let (mut saved, mut marked) = (Depth::default(), Depth::default());
             let mut balance = Balance::default();
-            let mut nest = MarkedNest::new(&props, &limits);
+            let mut nest = MarkedNest::new(&props);
             let (mut emcs, mut first_emc) = (0, None);
-            for op in joined.operations(&res, &limits) {
+            let mut budget = BOUNDS.budget();
+            for op in joined.operations(&res, BOUNDS.budget()) {
                 let op = op.unwrap();
                 balance.take(&op);
-                match nest.step(&joined, &op) {
+                match nest.step(&joined, &op, &mut budget) {
                     Err(e) if e.kind == ErrorKind::Emc => {
                         emcs += 1;
                         first_emc.get_or_insert(e.at);
@@ -2590,8 +2593,9 @@ mod tests {
         }
         let deep = format!("{}{}", "/T BMC ".repeat(600), "EMC ".repeat(600));
         let joined = Concat::new(&[deep.as_bytes()]);
-        let mut nest = MarkedNest::new(&props, &limits);
-        let stepped = (joined.operations(&res, &limits)).map(|op| nest.step(&joined, &op.unwrap()));
+        let (mut nest, mut budget) = (MarkedNest::new(&props), BOUNDS.budget());
+        let stepped = (joined.operations(&res, BOUNDS.budget()))
+            .map(|op| nest.step(&joined, &op.unwrap(), &mut budget));
         let depth = stepped.filter_map(Result::err).next().map(|e| e.kind);
         assert_eq!(depth, Some(ErrorKind::Depth));
         assert_eq!(found_in_page(&[&deep]), []);
@@ -3807,9 +3811,10 @@ mod tests {
             BI /CS /C#41 /W 1 /H 1 /BPC 8 /F /AHx ID 00> EI \
             BI /ColorSpace /I /W 1 /H 1 /BPC 8 /F /AHx ID 00> EI \
             /DeviceRGB cs /Pattern CS 0.5 scn BI /CS /G /W 1 /H 1 /BPC 8 /F /AHx ID 00> EI";
-        let (res, limits) = (ResCx::none(), limits());
+        let res = ResCx::none();
         let mut named = Vec::new();
-        for op in pdf_content_streams::operations(content, &res, &limits) {
+        let joined = Concat::new(&[content]);
+        for op in operations(&joined, &res) {
             let op = op.unwrap();
             let Some((kind, name)) = op.resource() else {
                 continue;
@@ -4170,6 +4175,47 @@ mod tests {
             assert_eq!(named(Rule::Balance, &file), open, "{report}");
             assert_eq!((report.content, not_made(&report, SPACES)), (1, vec![]));
         }
+    }
+
+    /// A space is sized within content's own work ([`BOUNDS`]), not the
+    /// bounds' default: one whose tint is a chain of stitching functions,
+    /// each naming the next twice, so that sizing it looks up twice as many
+    /// objects a level, is sized whole at four levels, and at 22 levels,
+    /// past the work, as a space that doesn't load, so that an unfiltered
+    /// image drawn in it doesn't end, as it did before content had a budget
+    /// (256 lookups a space). Its 2^23 lookups would be sized whole within
+    /// the bounds' default work.
+    #[test]
+    fn a_space_past_contents_work_is_sized_as_one_that_doesnt_load() {
+        let doubling = |levels: u32| {
+            let mut tint: Vec<(u32, String)> = (40..40 + levels)
+                .map(|n| {
+                    let next = n + 1;
+                    let functions = format!("/Functions [{next} 0 R {next} 0 R]");
+                    let rest = "/Bounds [0.5] /Encode [0 1 0 1]";
+                    (
+                        n,
+                        format!("<< /FunctionType 3 /Domain [0 1] {functions} {rest} >>"),
+                    )
+                })
+                .collect();
+            let last = "<< /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >>";
+            tint.push((40 + levels, last.to_string()));
+            let tint: Vec<(u32, &str)> =
+                (tint.iter()).map(|(n, body)| (*n, body.as_str())).collect();
+            let space = "[/DeviceN [/A] /DeviceGray 40 0 R]";
+            let resources = format!("/Resources << /ColorSpace << /CS0 {space} >> >>");
+            let image = "q BI /CS /CS0 /W 1 /H 1 /BPC 8 ID x EI Q";
+            resourced(&resources, stream("", image), &tint)
+        };
+        assert_eq!(found(&doubling(4)), []);
+        let image = "BI /CS /CS0 /W 1 /H 1 /BPC 8 ID x EI Q";
+        let unended = "an inline image that doesn't end: content is read no further";
+        let at = "Root/Pages/Kids[0]/Contents";
+        assert_eq!(
+            found(&doubling(22)),
+            [(Rule::Content, 10, at.into(), unended.into(), image.into())]
+        );
     }
 
     /// A category the resources don't have, or that's null, lacks every

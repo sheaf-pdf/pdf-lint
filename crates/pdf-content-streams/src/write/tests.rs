@@ -9,9 +9,8 @@ use pdf_objects::{Data, Dict, Object, ObjectId, Span, Str, Stream, Value, dict, 
 
 use super::*;
 use crate::fuzz::read_as_written as close;
-use crate::{
-    Limits, Operation, ResBody, ResCx, ResError, ResId, Tok, Unheld, object, operations, tokens,
-};
+use crate::lim::{Lim, object, operations, tokens};
+use crate::{Operation, ResBody, ResCx, ResError, ResId, Tok, Unheld};
 
 /// The text of what `w` wrote, with no resources reserved or given.
 fn written(w: ContentWriter) -> (String, ResourceNeeds) {
@@ -52,12 +51,12 @@ fn next(name: &[u8]) -> Vec<u8> {
 
 /// The names `resources` binds, its references resolved in `objects`.
 fn reserved(objects: &BTreeMap<ObjectId, Object>, resources: &Object) -> Reserved {
-    Reserved::read(objects, Some(resources), &Limits::DEFAULT)
+    Reserved::read(objects, Some(resources))
 }
 
 /// `content`'s operations, every one read.
 fn read(content: &[u8]) -> Vec<Operation<'_>> {
-    operations(content, &ResCx::none(), &Limits::DEFAULT)
+    operations(content, &ResCx::none(), &Lim::DEFAULT)
         .collect::<Result<_, _>>()
         .unwrap()
 }
@@ -229,7 +228,7 @@ fn content_written_again_reads_as_it_did() {
     /// `s`'s tokens but its inline images, whose data's ranges are its
     /// own.
     fn kept<'s>(s: &'s [u8], res: &ResCx) -> Vec<Tok<'s>> {
-        tokens(s, res, &Limits::DEFAULT)
+        tokens(s, res, &Lim::DEFAULT)
             .map(|t| t.unwrap().1)
             .filter(|t| !matches!(t, Tok::InlineImage(_)))
             .collect()
@@ -321,16 +320,16 @@ fn flate_data_asking_for_a_dictionary_past_its_ei_may_read_otherwise_written_aga
     assert_eq!(last_again, b"BI /F /Fl /L 6 ID x EI\n");
     assert_eq!(stream(last), ImageStream::Data(18..19));
     assert_eq!(stream(&last_again), ImageStream::Missing);
-    assert!(!written_again(last, &res, &Limits::DEFAULT));
+    assert!(!written_again(last, &res, &Lim::DEFAULT));
     let followed: &[u8] = b"BI /F /Fl /L 6 ID x EI q Q";
     let followed_again = again(followed);
     assert_eq!(followed_again, b"BI /F /Fl /L 6 ID x EI\nq\nQ\n");
     for s in [followed, &followed_again] {
         assert_eq!(stream(s), ImageStream::Data(18..19));
     }
-    assert!(written_again(followed, &res, &Limits::DEFAULT));
+    assert!(written_again(followed, &res, &Lim::DEFAULT));
     let unfiltered: &[u8] = b"BI /W 2 /H 1 /BPC 8 /CS /G ID xy EI % a comment";
-    assert!(written_again(unfiltered, &res, &Limits::DEFAULT));
+    assert!(written_again(unfiltered, &res, &Lim::DEFAULT));
 }
 
 /// Where a reading decodes CCITTFax data to find its end, as PDFium does,
@@ -357,9 +356,9 @@ fn fax_data_decoded_past_its_ei_may_read_otherwise_written_again() {
     }
     assert_eq!(w.finish(&Reserved::default()).0, again);
     let stream = |s: &[u8], coded_ends| {
-        let limits = Limits {
+        let limits = Lim {
             coded_ends,
-            ..Limits::DEFAULT
+            ..Lim::DEFAULT
         };
         let ops: Vec<_> = operations(s, &ResCx::none(), &limits)
             .collect::<Result<_, _>>()
@@ -584,39 +583,51 @@ fn names_are_bound_at_the_end() {
 }
 
 /// A resources dictionary, and a category of it, given by reference are
-/// followed, sixteen references in a row at most by default; a stream is
-/// read as its dictionary.
+/// followed, [`HOPS`](pdf_objects::limits::HOPS) references in a row at
+/// most; a stream is read as its dictionary.
 #[test]
 fn resources_by_reference_are_followed() {
+    let hops = u32::try_from(pdf_objects::limits::HOPS).unwrap();
     let mut w = ContentWriter::new();
     w.begin_marked("Artifact", props("Header"));
     let (_, needs) = w.clone().finish(&Reserved::default());
     let name = needs.0[0].name.clone();
     let category = dict! { name.clone() => list("Other") };
-    // Objects 1 to 17 each refer to the next; 18 is the category, 19 the
-    // resources, 20 a stream of the category.
-    let mut objects: BTreeMap<ObjectId, Object> = (1..18)
+    // Objects 1 to `hops` + 1 each refer to the next; the one after is the
+    // category, the next the resources, and the next a stream of the
+    // category.
+    let (category_at, resources_at, stream_at) = (hops + 2, hops + 3, hops + 4);
+    let mut objects: BTreeMap<ObjectId, Object> = (1..category_at)
         .map(|n| (ObjectId::new(n, 0), Object::reference(n + 1)))
         .collect();
-    objects.insert(ObjectId::new(18, 0), Object::from(category.clone()));
     objects.insert(
-        ObjectId::new(19, 0),
-        Object::from(dict! { "Properties" => Object::reference(18) }),
+        ObjectId::new(category_at, 0),
+        Object::from(category.clone()),
+    );
+    objects.insert(
+        ObjectId::new(resources_at, 0),
+        Object::from(dict! { "Properties" => Object::reference(category_at) }),
     );
     let mut stream = Stream::default();
     stream.dict = category;
-    objects.insert(ObjectId::new(20, 0), Object::from(stream));
+    objects.insert(ObjectId::new(stream_at, 0), Object::from(stream));
     let bumped = |resources: Object| {
         let (_, needs) = w.named(&reserved(&objects, &resources));
         needs.0[0].name != name
     };
     let by = |category: Object| Object::from(dict! { "Properties" => category });
-    assert!(bumped(Object::reference(19)), "the resources by reference");
-    assert!(bumped(by(Object::reference(18))));
-    assert!(bumped(by(Object::reference(3))), "sixteen in a row");
-    assert!(!bumped(by(Object::reference(2))), "seventeen");
+    assert!(
+        bumped(Object::reference(resources_at)),
+        "the resources by reference"
+    );
+    assert!(bumped(by(Object::reference(category_at))));
+    assert!(bumped(by(Object::reference(3))), "`HOPS` in a row");
+    assert!(!bumped(by(Object::reference(2))), "one more");
     assert!(!bumped(by(Object::reference(99))), "a reference to none");
-    assert!(bumped(by(Object::reference(20))), "a stream's dictionary");
+    assert!(
+        bumped(by(Object::reference(stream_at))),
+        "a stream's dictionary"
+    );
     assert!(!bumped(Object::null()));
 }
 
@@ -714,7 +725,7 @@ fn each_object_names_bind_is_read_once() {
         five.set(five.get() + usize::from(id == ObjectId::new(5, 0)));
         objects.get(&id)
     });
-    let kept = Reserved::read(resolve, Some(&resources), &Limits::DEFAULT);
+    let kept = Reserved::read(resolve, Some(&resources));
     assert_eq!(five.get(), 1, "object 5 read once");
     assert_eq!(kept.names().count(), 400);
     // Copied once: every name of the writer's binds it shared.
@@ -732,7 +743,7 @@ fn each_object_names_bind_is_read_once() {
         .collect();
     let resources = Object::from(dict! { "XObject" => others });
     five.set(0);
-    let kept = Reserved::read(resolve, Some(&resources), &Limits::DEFAULT);
+    let kept = Reserved::read(resolve, Some(&resources));
     assert_eq!((five.get(), kept.names().count()), (0, 200));
     // A name of the writer's binding the very resource, through a
     // reference of its own, is used again.
@@ -746,53 +757,48 @@ fn each_object_names_bind_is_read_once() {
     assert_eq!(again.0[0].name, needs.0[0].name);
 }
 
-/// References in a row are followed as far as [`Limits::hops`] says and
-/// no further, to a category and to what a name binds: at 0 none, at 8 a
-/// chain of eight, and at 9 one of nine. A dictionary given as it is needs
-/// none.
+/// References in a row are followed as far as
+/// [`HOPS`](pdf_objects::limits::HOPS) and no further, to a category and
+/// to what a name binds: a chain of `HOPS` read, and one of `HOPS + 1`
+/// not. A dictionary given as it is needs none.
 #[test]
-fn references_are_followed_as_far_as_hops_says() {
+fn references_are_followed_as_far_as_hops() {
+    use pdf_objects::limits::HOPS;
+    let hops = u32::try_from(HOPS).unwrap();
     let mut w = ContentWriter::new();
     w.begin_marked("Artifact", props("Header"));
     let name = w.named(&Reserved::default()).1.0[0].name.clone();
-    // Objects 1 to 9 each refer to the next, and 10 is a category binding
-    // the name to another list; 21 to 29 likewise, and 30 is the very list.
+    // Objects 1 to 40 each refer to the next, and 41 is a category binding
+    // the name to another list; 101 to 140 likewise, and 141 is the very
+    // list. From `n`, a chain of 42 - `n` references reaches 41.
     let mut objects = BTreeMap::new();
-    for n in (1..10).chain(21..30) {
+    for n in (1..41).chain(101..141) {
         objects.insert(ObjectId::new(n, 0), Object::reference(n + 1));
     }
     let other = dict! { name.clone() => list("Other") };
-    objects.insert(ObjectId::new(10, 0), Object::from(other.clone()));
-    objects.insert(ObjectId::new(30, 0), Object::from(list("Header")));
-    let named = |category: Object, hops: usize| {
+    objects.insert(ObjectId::new(41, 0), Object::from(other.clone()));
+    objects.insert(ObjectId::new(141, 0), Object::from(list("Header")));
+    let named = |category: Object| {
         let resources = Object::from(dict! { "Properties" => category });
-        let limits = Limits {
-            hops,
-            ..Limits::DEFAULT
-        };
-        w.named(&Reserved::read(&objects, Some(&resources), &limits))
-            .1
-            .0[0]
+        w.named(&Reserved::read(&objects, Some(&resources))).1.0[0]
             .name
             .clone()
     };
-    for (hops, eight, nine) in [(0, false, false), (8, true, false), (9, true, true)] {
-        // The category through eight references, from 3, and nine, from 2:
-        // read, the name is bumped past it.
-        let bumped = |from: u32| named(Object::reference(from), hops) != name;
-        assert_eq!((bumped(3), bumped(2)), (eight, nine), "category, {hops}");
-        // The name bound to the very list through eight, from 23, and
-        // nine, from 22: told by what it is, it's the name's again; past
-        // them, it's kept clear of.
-        let again = |from: u32| {
-            let category = dict! { name.clone() => Object::reference(from) };
-            named(Object::from(category), hops) == name
-        };
-        assert_eq!((again(23), again(22)), (eight, nine), "name, {hops}");
-        assert_ne!(named(Object::from(other.clone()), hops), name);
-        let category = dict! { name.clone() => list("Header") };
-        assert_eq!(named(Object::from(category), hops), name);
-    }
+    // The category through `HOPS` references, and one more: read, the name
+    // is bumped past it.
+    let (at, past) = (42 - hops, 41 - hops);
+    let bumped = |from: u32| named(Object::reference(from)) != name;
+    assert_eq!((bumped(at), bumped(past)), (true, false), "category");
+    // The name bound to the very list through `HOPS`, and one more: told by
+    // what it is, it's the name's again; past them, it's kept clear of.
+    let again = |from: u32| {
+        let category = dict! { name.clone() => Object::reference(from) };
+        named(Object::from(category)) == name
+    };
+    assert_eq!((again(100 + at), again(100 + past)), (true, false), "name");
+    assert_ne!(named(Object::from(other.clone())), name);
+    let category = dict! { name.clone() => list("Header") };
+    assert_eq!(named(Object::from(category)), name);
 }
 
 /// Two resources given one id by hand, of objects that aren't the same,
@@ -863,9 +869,7 @@ fn a_resolver_reads_resources_made_after_it() {
         let resources = Object::from(dict! {
             "Properties" => dict! { name => Object::reference(1) },
         });
-        read += Reserved::read(resolve, Some(&resources), &Limits::DEFAULT)
-            .names()
-            .count();
+        read += Reserved::read(resolve, Some(&resources)).names().count();
     }
     assert_eq!(read, 2);
 }
@@ -1117,7 +1121,7 @@ fn what_each_call_writes_reads_back_as_written() {
     let name = |op: &Operation, i: usize| op.arg(i).unwrap().name().unwrap().into_owned();
     assert_eq!(number(&ops[0], 0), 9.5);
     for (op, codes) in ops[1..5].iter().zip(shown) {
-        let read = object(op.arg(0).unwrap().bytes(), &Limits::DEFAULT).unwrap();
+        let read = object(op.arg(0).unwrap().bytes(), &Lim::DEFAULT).unwrap();
         assert!(
             matches!(read.value(), Value::String(Str::Bytes(b), _) if b == codes),
             "{read:?}"
@@ -1221,7 +1225,7 @@ fn a_long_name_and_string_are_written_whole() {
     let ops = read(&content);
     let tag_read = ops[0].arg(0).unwrap().name().unwrap();
     assert_eq!(&tag_read[..], &tag.as_bytes()[..254]);
-    let string = object(ops[1].arg(0).unwrap().bytes(), &Limits::DEFAULT).unwrap();
+    let string = object(ops[1].arg(0).unwrap().bytes(), &Lim::DEFAULT).unwrap();
     assert_eq!(string.as_bytes(), Some(&codes[..32_767]));
 }
 

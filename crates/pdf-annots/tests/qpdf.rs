@@ -42,13 +42,7 @@ fn qpdf_accepts_synthesized_annotations_and_flattened_pages() {
     let mut doc = Document::new(Version::new(1, 7), dict! {});
     let p1 = doc.new_id();
     let p2 = doc.new_id();
-    let tree = write(
-        &[p1, p2],
-        FANOUT,
-        &pdf_annots::pdf_semantics::Limits::DEFAULT,
-        || doc.new_id(),
-    )
-    .unwrap();
+    let tree = write(&[p1, p2], FANOUT, || doc.new_id()).unwrap();
     for (id, node) in tree.nodes {
         doc.set(id, node);
     }
@@ -158,7 +152,7 @@ fn qpdf_accepts_synthesized_annotations_and_flattened_pages() {
             p1_dict.get(b"Resources"),
             Rules::Iso,
             FlattenOpts::DEFAULT,
-            &pdf_annots::Limits::DEFAULT,
+            &mut pdf_annots::pdf_objects::limits::Budget::default(),
         )
         .unwrap()
     };

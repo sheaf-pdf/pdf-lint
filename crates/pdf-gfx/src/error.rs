@@ -1,5 +1,6 @@
 //! Errors returned by content interpretation and re-encoding.
 
+use pdf_objects::limits::BudgetExhausted;
 use pdf_objects::{ObjectId, Unreadable};
 
 use crate::limits::Cap;
@@ -48,7 +49,9 @@ pub enum Error {
         error: pdf_content_streams::Error,
     },
     /// A Form XObject's stream could not be decoded (e.g., damaged filter data
-    /// or an unsupported stream filter).
+    /// or an unsupported stream filter), or decodes past the budget's
+    /// [`stream_bytes`](pdf_objects::limits::Bounds::stream_bytes)
+    /// ([`Why::Limit`](pdf_objects::Why::Limit)).
     #[error("form XObject {form} stream failed to decode: {source}")]
     FormStream {
         /// Object ID of the Form XObject.
@@ -84,9 +87,17 @@ pub enum Error {
         /// Reason the operator cannot be re-encoded.
         why: Unwritable,
     },
-    /// One of [`Limits`](crate::Limits)'s per-page caps was exceeded.
+    /// Saved graphics states or open marked-content sequences passed their
+    /// constant ([`STATES`](crate::STATES), [`MARKED`](crate::MARKED)).
     #[error("exceeded cap on {0}")]
     Limit(Cap),
+    /// The call's budget ran out: its work, on operators, glyphs, path
+    /// segments and content interpreted, or its memory, on what's decompressed
+    /// and held (as [`interpret`](crate::interpret) says). The caller's budget
+    /// running out, never the content's fault, so that with more it may be
+    /// read.
+    #[error(transparent)]
+    Budget(#[from] BudgetExhausted),
     /// Placed coordinates or matrix products overflowed finite `f32` geometry.
     #[error("placed geometry exceeded finite f32 range")]
     NotFinite,

@@ -7,13 +7,13 @@
 //! 2. Sink invariance: `&mut ()` and `Vec` fault sinks read the same form
 //!    under both `Rules::Iso` and `Rules::Pdfium`.
 //! 3. The tree is a tree: every field but a root has a parent before it that
-//!    lists it once, and fields and widgets together stay within
-//!    `Limits::fields`.
+//!    lists it once, and fields and widgets together stay within the
+//!    budget's work.
 //! 4. `Debug` formatting never panics on a `Form`, `Field`, `Widget`, or
 //!    `Fault`.
 //! 5. Buttons and choices: for each field, `Field::options`, `selected`,
 //!    `selection`, and `top_index`, and for each widget `Widget::states`,
-//!    each alike under `&mut ()` and a `Vec` sink, within `Limits::items`
+//!    each alike under `&mut ()` and a `Vec` sink, within the budget's work
 //!    or refused for it, a selection sorted, each once, and of an option,
 //!    `Field::option_count` the options' count, and each widget's index its
 //!    place; for each check box and radio button field, `Field::group` alike
@@ -39,10 +39,10 @@
 //!    `/Opt` told for it, and `toggle_for_widget` or `push_for_widget`, which
 //!    make what `make` makes in their font and tell what reading the widget
 //!    and its font tells; any other field's refused (`Unmade::NotButton`).
-//!    Each is made the same twice; a caption past `Limits::text` and no box
-//!    are refused as they say, a character a font lacks told at its offset
-//!    in a caption; a toggle's `Off` is its on state's frame without the
-//!    mark, none where that paints nothing, and its on state has at most
+//!    Each is made the same twice; a caption past the budget's memory and no
+//!    box are refused as they say, a character a font lacks told at its
+//!    offset in a caption; a toggle's `Off` is its on state's frame without
+//!    the mark, none where that paints nothing, and its on state has at most
 //!    the font it's given as its resource; each content's `q`/`Q` and
 //!    `BT`/`ET` balanced, no `/Tx`, its numbers finite, and in a standard 14
 //!    font it interprets with no error and no fault; and no `Debug` shows a
@@ -56,8 +56,8 @@
 //!    `choice_for_widget`, which makes what `make` makes in its font and
 //!    tells what reading the field, the widget and its font tells; any
 //!    other field's refused (`Unmade::NotChoice`). Each is made the same twice; a text past
-//!    `Limits::text`, a list's lines from its top past `Limits::items` or
-//!    their bytes past `Limits::text`, and no box are refused as they say,
+//!    the budget's memory, a list's lines from its top past its work or
+//!    their bytes past its memory, and no box are refused as they say,
 //!    a character a font lacks told at its offset in the text or in its
 //!    option's label; each content's `q`/`Q`, one `/Tx BMC`/`EMC`, and
 //!    `BT`/`ET` balanced, its numbers finite, and in a standard 14 font it
@@ -105,13 +105,32 @@
 use std::collections::BTreeMap;
 
 use pdf_objects::fault::Place;
+#[cfg(feature = "text-layout")]
+use pdf_objects::limits::BudgetExhausted;
+use pdf_objects::limits::{Bounds, Budget};
 use pdf_objects::parse::Parser;
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{
     Dict, Object, ObjectId, Resolve, Stream, Streams, Unreadable, Value, Why, WithStreams,
 };
 
-use crate::{Fault, Form, FormKind, Limits};
+use crate::limits::Caps;
+use crate::{Fault, Form, FormKind};
+
+/// What the fuzz body reads and makes within: the bounds each call spends a
+/// budget of, and this crate's constants, each set small.
+#[derive(Debug, Clone, Copy)]
+struct Room {
+    bounds: Bounds,
+    caps: Caps,
+}
+
+impl Room {
+    /// A budget of the bounds, for one call.
+    fn budget(&self) -> Budget {
+        self.bounds.budget()
+    }
+}
 
 /// Built-in seed inputs: a catalog, then objects 1, 2, … split on `0xFF`, an
 /// object holding `\nstream\n` a stream of the bytes after it. The last are
@@ -172,7 +191,7 @@ pub const SEEDS: &[&[u8]] = &[
     // NaN, infinity, and -1, in black over gray, in a box 200 by 30:
     // `/Helv 9 Tf`, `x`.
     b"\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x80\xd8\x05\n\x00\x00HC\x00\x00\xf0A\xca\xf2Iq\x00\x00\xc0\x7f\x00\x00\x80\x7f\x00\x00\x80\xbf\x00\x00\x00?\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00/Helv 9 Tf\xffx",
-    // Comb, `u32::MAX` cells under a `Limits::text` of 16, turned 450 degrees,
+    // Comb, `u32::MAX` cells under a cap of 16, turned 450 degrees,
     // underlined in black: `/Helv 12 Tf`, `abc`, refused.
     b"\x00\x00\x00\x01\xff\xff\xff\xff\xc2\x01\x00\x00!\x04\x04\x00\x00\xc8B\x00\x00\xa0A\x00\x00\x80?\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00/Helv 12 Tf\xffabc",
     // A character no standard 14 font's encoding holds after two the Latin
@@ -277,19 +296,22 @@ pub fn over<'o, R: Resolve<'o> + Streams + Copy>(objects: R, trailer: &'o Dict) 
 }
 
 fn read<'o, R: Resolve<'o> + Streams + Copy>(objects: R, catalog: &'o Dict) {
-    let mut limits = Limits::DEFAULT;
-    limits.hops = 8;
-    limits.fields = 48;
-    limits.depth = 4;
-    limits.items = 8;
-    limits.text = 1 << 10;
-    limits.comb_cells = 1 << 6;
-    limits.font_budget = 1 << 16;
+    let within = Room {
+        bounds: Bounds::DEFAULT.with_work(1 << 6).with_memory(1 << 18),
+        caps: Caps {
+            depth: 4,
+            comb_cells: 1 << 6,
+        },
+    };
 
     for rules in [Rules::Iso, Rules::Pdfium] {
-        let quiet = Form::read(objects, catalog, rules, &limits);
+        let read = |sink: &mut dyn pdf_objects::fault::Sink<Fault>| {
+            let caps = &within.caps;
+            Form::read_under(objects, catalog, rules, caps, &mut within.budget(), sink)
+        };
+        let quiet = read(&mut ());
         let mut faults: Vec<(Place, Fault)> = Vec::new();
-        let told = Form::read_with(objects, catalog, rules, &limits, &mut faults);
+        let told = read(&mut faults);
         assert_eq!(format!("{quiet:?}"), format!("{told:?}"));
         let _ = format!("{faults:?}");
         for (_, fault) in &faults {
@@ -299,9 +321,9 @@ fn read<'o, R: Resolve<'o> + Streams + Copy>(objects: R, catalog: &'o Dict) {
         // The document's kind of form: read or refused, never a panic, the
         // same with a sink as without; none exactly where no form is read,
         // and of XFA what the form itself says by the same rules.
-        let kind = FormKind::read(objects, catalog, rules, &limits);
+        let kind = FormKind::read(objects, catalog, rules);
         let mut kind_faults: Vec<(Place, Fault)> = Vec::new();
-        let kind_told = FormKind::read_with(objects, catalog, rules, &limits, &mut kind_faults);
+        let kind_told = FormKind::read_with(objects, catalog, rules, &mut kind_faults);
         assert_eq!(format!("{kind:?}"), format!("{kind_told:?}"));
         match (&quiet, &kind) {
             (Ok(None), kind) => assert!(matches!(kind, Ok(FormKind::None)), "{kind:?}"),
@@ -323,7 +345,8 @@ fn read<'o, R: Resolve<'o> + Streams + Copy>(objects: R, catalog: &'o Dict) {
             .flat_map(|field| field.widgets())
             .filter(|widget| !widget.is_merged())
             .count();
-        assert!(fields.len() + widgets <= limits.fields);
+        // A unit of work each field and widget.
+        assert!(fields.len() + widgets <= within.bounds.work as usize);
         for (index, field) in fields.iter().enumerate() {
             assert_eq!(format!("{field:?}"), format!("{:?}", told.fields()[index]));
             match field.parent() {
@@ -338,22 +361,22 @@ fn read<'o, R: Resolve<'o> + Streams + Copy>(objects: R, catalog: &'o Dict) {
             let _ = field.kind();
             for widget in field.widgets() {
                 let _ = format!("{widget:?}");
-                let _ = widget.annot(objects, rules, &limits);
+                let _ = widget.annot(objects, rules, &mut within.budget());
             }
         }
         assert!(form.full_name(fields.len()).is_none());
         for name in form.font_names() {
-            let _ = form.font(objects, name, rules, &limits);
+            let _ = form.font(objects, name, rules);
         }
         let _ = (form.has_xfa(), form.quadding(), form.sig_flags());
-        buttons_and_choices(objects, &form, rules, &limits);
+        buttons_and_choices(objects, &form, rules, &within);
         #[cfg(feature = "text-layout")]
-        widget_buttons(objects, &form, rules, &limits);
+        widget_buttons(objects, &form, rules, &within);
         #[cfg(feature = "text-layout")]
-        widget_choices(objects, &form, rules, &limits);
+        widget_choices(objects, &form, rules, &within);
 
         #[cfg(feature = "text-layout")]
-        widget_appearances(objects, &form, rules, &limits);
+        widget_appearances(objects, &form, rules, &within);
     }
 }
 
@@ -369,10 +392,10 @@ fn split_once<'a>(haystack: &'a [u8], needle: &[u8]) -> Option<(&'a [u8], &'a [u
 /// with no error and no fault.
 #[cfg(feature = "text-layout")]
 pub fn check_appearance(data: &[u8]) {
-    use crate::appearance::text;
+    use crate::appearance::text_under;
 
     let cut = Cut::of(data);
-    let (field, look, limits) = (cut.field(), cut.look(), cut.limits());
+    let (field, look, within) = (cut.field(), cut.look(), cut.within());
     let store: BTreeMap<ObjectId, Object> = BTreeMap::new();
     let nothing = WithStreams::new(&store, |id: ObjectId, _: usize| {
         Err(Unreadable::new(id, Why::Damaged, "no stream"))
@@ -382,10 +405,26 @@ pub fn check_appearance(data: &[u8]) {
         let res = font
             .res()
             .expect("a standard 14 font is named by its dictionary");
-        let made = text(&field, &look, &cut.da, res.clone(), &layout, &limits);
-        let again = text(&field, &look, &cut.da, res.clone(), &layout, &limits);
+        let made = text_under(
+            &field,
+            &look,
+            &cut.da,
+            res.clone(),
+            &layout,
+            &within.caps,
+            &mut within.budget(),
+        );
+        let again = text_under(
+            &field,
+            &look,
+            &cut.da,
+            res.clone(),
+            &layout,
+            &within.caps,
+            &mut within.budget(),
+        );
         assert_eq!(made, again, "the same appearance made twice");
-        holds(&field, &look, &cut.da, &limits, &layout, &res, &made);
+        holds(&field, &look, &cut.da, &within, &layout, &res, &made);
         if let Ok(made) = &made {
             let resources = resources(made);
             if let Err(why) = interprets(nothing, made, &resources) {
@@ -411,8 +450,8 @@ fn check_fallback(cut: &Cut<'_>) {
 
     use crate::FieldFlags;
     use crate::appearance::{
-        ComboBox, Fallback, ListBox, PushButton, Unmade, combo_box, list_box, push_button, text,
-        text_with_fallback,
+        ComboBox, Fallback, ListBox, PushButton, Unmade, combo_box, list_box, push_button,
+        text_under, text_with_fallback_under,
     };
 
     let Some(bytes) = cut.program else {
@@ -421,7 +460,7 @@ fn check_fallback(cut: &Cut<'_>) {
     let Ok(program) = Program::open(bytes.to_vec(), 0) else {
         return;
     };
-    let (field, look, limits) = (cut.field(), cut.look(), cut.limits());
+    let (field, look, within) = (cut.field(), cut.look(), cut.within());
     let res = Res::written(ObjectId::new(7, 0));
     let fallback = Fallback::new(res.clone(), &program);
     let given = field.text;
@@ -440,14 +479,15 @@ fn check_fallback(cut: &Cut<'_>) {
             .res()
             .expect("a standard 14 font is named by its dictionary");
         let make = || {
-            text_with_fallback(
+            text_with_fallback_under(
                 &field,
                 &look,
                 &cut.da,
                 font_res.clone(),
                 &layout,
                 &fallback,
-                &limits,
+                &within.caps,
+                &mut within.budget(),
             )
         };
         let made = make();
@@ -467,7 +507,15 @@ fn check_fallback(cut: &Cut<'_>) {
             glyphs(&again),
             "the same appearance made twice"
         );
-        let alone = text(&field, &look, &cut.da, font_res.clone(), &layout, &limits);
+        let alone = text_under(
+            &field,
+            &look,
+            &cut.da,
+            font_res.clone(),
+            &layout,
+            &within.caps,
+            &mut within.budget(),
+        );
         let made = match made {
             Ok(made) => made,
             Err(Unmade::Unencodable(told)) => {
@@ -572,8 +620,22 @@ fn check_fallback(cut: &Cut<'_>) {
         let prog_push = ProgramFont::new(&program, &rec_push);
         let set_push = WithFallback::new(&layout, &prog_push, res.clone());
         let btn = PushButton::new(given);
-        let push_made = push_button(&btn, &look, &cut.da, font_res.clone(), &set_push, &limits);
-        let push_alone = push_button(&btn, &look, &cut.da, font_res.clone(), &layout, &limits);
+        let push_made = push_button(
+            &btn,
+            &look,
+            &cut.da,
+            font_res.clone(),
+            &set_push,
+            &mut within.budget(),
+        );
+        let push_alone = push_button(
+            &btn,
+            &look,
+            &cut.da,
+            font_res.clone(),
+            &layout,
+            &mut within.budget(),
+        );
         if let Ok(push_made) = &push_made {
             button_content_holds(&push_made.normal.content);
             check_recorded(&rec_push.into_inner().unwrap(), &push_made.normal);
@@ -595,9 +657,16 @@ fn check_fallback(cut: &Cut<'_>) {
             &cut.da,
             font_res.clone(),
             &set_combo,
-            &limits,
+            &mut within.budget(),
         );
-        let combo_alone = combo_box(&combo, &look, &cut.da, font_res.clone(), &layout, &limits);
+        let combo_alone = combo_box(
+            &combo,
+            &look,
+            &cut.da,
+            font_res.clone(),
+            &layout,
+            &mut within.budget(),
+        );
         if let Ok(combo_made) = &combo_made {
             content_holds(&combo_made.content, None);
             check_recorded(&rec_combo.into_inner().unwrap(), combo_made);
@@ -613,8 +682,22 @@ fn check_fallback(cut: &Cut<'_>) {
         let set_list = WithFallback::new(&layout, &prog_list, res.clone());
         let labels: Vec<&str> = given.split('\n').collect();
         let lb = ListBox::new(&labels);
-        let list_made = list_box(&lb, &look, &cut.da, font_res.clone(), &set_list, &limits);
-        let list_alone = list_box(&lb, &look, &cut.da, font_res.clone(), &layout, &limits);
+        let list_made = list_box(
+            &lb,
+            &look,
+            &cut.da,
+            font_res.clone(),
+            &set_list,
+            &mut within.budget(),
+        );
+        let list_alone = list_box(
+            &lb,
+            &look,
+            &cut.da,
+            font_res.clone(),
+            &layout,
+            &mut within.budget(),
+        );
         if let Ok(list_made) = &list_made {
             content_holds(&list_made.content, None);
             check_recorded(&rec_list.into_inner().unwrap(), list_made);
@@ -640,7 +723,8 @@ fn check_fallback(cut: &Cut<'_>) {
 /// - byte 13: bits 0 and 1, the background's color space, and bits 2 and 3
 ///   the border color's (none, gray, RGB, CMYK); bit 4, the `/DA`'s size
 ///   replaced by number 14.
-/// - byte 14: `Limits::text` is 2 to its power modulo 11 (1 to 1,024).
+/// - byte 14: the cap, 2 to its power modulo 11 (1 to 1,024): the memory an
+///   appearance's text is charged to, and the most comb cells.
 /// - bytes 15 to 74: 15 numbers, each an `f32` of any bits, little-endian:
 ///   the box's width and height, the border's width, three dash numbers,
 ///   four background components and four border color components (as many
@@ -707,8 +791,8 @@ impl<'a> Cut<'a> {
             Some(at) => (&text[..at], Some(&text[at + 1..])),
             None => (text, None),
         };
-        let mut da =
-            DefaultAppearance::parse(da, &pdf_content_streams::Limits::DEFAULT).unwrap_or_default();
+        let mut da = DefaultAppearance::parse(da, &mut pdf_objects::limits::Budget::default())
+            .unwrap_or_default();
         if colors & 0x10 != 0 {
             da.font_size = Some(number(14));
         }
@@ -754,11 +838,16 @@ impl<'a> Cut<'a> {
         look
     }
 
-    fn limits(&self) -> Limits {
-        let mut limits = Limits::DEFAULT;
-        limits.text = self.cap;
-        limits.comb_cells = self.cap;
-        limits
+    /// Memory of the cap's bytes, which an appearance's text is charged to,
+    /// and the cap's comb cells.
+    fn within(&self) -> Room {
+        Room {
+            bounds: Bounds::DEFAULT.with_memory(self.cap),
+            caps: Caps {
+                comb_cells: self.cap,
+                ..Caps::DEFAULT
+            },
+        }
     }
 }
 
@@ -780,13 +869,13 @@ fn faces() -> &'static [crate::appearance::FieldFont] {
 }
 
 /// Holds what `appearance::text` promises of `made`, made of `field` in
-/// `look` at `da`'s size and color in `font`, named by `res`, under `limits`.
+/// `look` at `da`'s size and color in `font`, named by `res`, under `within`.
 #[cfg(feature = "text-layout")]
 fn holds<F: pdf_gfx::LayoutFont + ?Sized>(
     field: &crate::appearance::TextField<'_>,
     look: &crate::appearance::WidgetLook<'_>,
     da: &pdf_gfx::DefaultAppearance,
-    limits: &Limits,
+    within: &Room,
     font: &F,
     res: &pdf_content_streams::Res,
     made: &Result<crate::appearance::Appearance, crate::appearance::Unmade>,
@@ -797,8 +886,11 @@ fn holds<F: pdf_gfx::LayoutFont + ?Sized>(
     use crate::{Cap, FieldFlags};
 
     let text = field.text;
-    if text.len() > limits.text {
-        assert_eq!(made, &Err(Unmade::Limit(Cap::Text)), "a text past its cap");
+    if text.len() > within.bounds.memory {
+        assert!(
+            matches!(made, Err(Unmade::Budget(BudgetExhausted::Bytes { .. }))),
+            "a text past the memory"
+        );
         return;
     }
     let sized = |v: f32| v.is_finite() && v > 0.0;
@@ -812,7 +904,8 @@ fn holds<F: pdf_gfx::LayoutFont + ?Sized>(
     let cells = field
         .max_len
         .filter(|&n| n > 0 && field.flags.contains(FieldFlags::COMB));
-    let past = cells.is_some_and(|n| usize::try_from(n).map_or(true, |n| n > limits.comb_cells));
+    let past =
+        cells.is_some_and(|n| usize::try_from(n).map_or(true, |n| n > within.caps.comb_cells));
     let made = match made {
         Ok(made) => made,
         Err(Unmade::Unencodable(told)) => {
@@ -917,9 +1010,8 @@ fn holds<F: pdf_gfx::LayoutFont + ?Sized>(
 /// code for `*` alone.
 #[cfg(feature = "text-layout")]
 fn content_holds(content: &[u8], star: Option<&[u8]>) {
-    use pdf_content_streams::{Limits as ContentLimits, ResCx, operations};
+    use pdf_content_streams::{ResCx, operations};
 
-    let limits = ContentLimits::DEFAULT;
     let (mut states, mut marked, mut texts, mut tagged) = (0usize, 0usize, 0usize, 0usize);
     let (mut at, mut size, mut word_space) = ((0.0f32, 0.0f32), 0.0f32, 0.0f32);
     // Operand `i` from the last, as `Operation::arg` takes them.
@@ -931,7 +1023,11 @@ fn content_holds(content: &[u8], star: Option<&[u8]>) {
             .checked_sub(1)
             .unwrap_or_else(|| panic!("{what} closed before it's opened"));
     };
-    for operation in operations(content, &ResCx::none(), &limits) {
+    for operation in operations(
+        content,
+        &ResCx::none(),
+        pdf_objects::limits::Budget::default(),
+    ) {
         let operation = operation.expect("a made appearance's content reads");
         for operand in operation.operands() {
             let numbers: Vec<f32> = match operand.is_array() {
@@ -972,7 +1068,7 @@ fn content_holds(content: &[u8], star: Option<&[u8]>) {
             b"Tj" | b"TJ" | b"'" | b"\"" => {
                 let shown = operation
                     .arg(0)
-                    .and_then(|s| s.object(&limits))
+                    .and_then(|s| s.object())
                     .and_then(|s| s.as_bytes().map(<[u8]>::to_vec))
                     .expect("a made appearance's text is shown by Tj alone");
                 let wide = (shown.len() as f64 + 1.0)
@@ -1040,9 +1136,9 @@ fn interprets<'a, R: Resolve<'a> + Streams + Copy>(
         objects,
         &Concat::new(&[&made.content]),
         Some(resources),
-        &pdf_gfx::Limits::DEFAULT,
         &Fonts::default(),
         Opts::default(),
+        &mut pdf_objects::limits::Budget::default(),
         &mut faults,
         |_| ControlFlow::Continue(()),
     );
@@ -1101,37 +1197,52 @@ fn widget_appearances<'o, R: Resolve<'o> + Streams + Copy>(
     objects: R,
     form: &Form<'o>,
     rules: Rules,
-    limits: &Limits,
+    within: &Room,
 ) {
     use crate::FieldKind;
     use crate::appearance::{Unmade, text_for_widget, widget_text};
 
     for name in form.font_names() {
-        let quiet = form.field_font(objects, name, rules, limits, &mut ());
+        let quiet = form.field_font(objects, name, rules, &mut within.budget(), &mut ());
         let mut faults: Vec<(Place, Fault)> = Vec::new();
-        let told = form.field_font(objects, name, rules, limits, &mut faults);
+        let told = form.field_font(objects, name, rules, &mut within.budget(), &mut faults);
         same_font(&quiet, &told);
         let _ = format!("{faults:?}");
     }
 
     for field in form.fields() {
         for widget in field.widgets() {
-            let quiet = widget_text(field, widget, objects, rules, None, limits, &mut ());
+            let quiet = widget_text(
+                field,
+                widget,
+                objects,
+                rules,
+                None,
+                &mut within.budget(),
+                &mut (),
+            );
             if field.kind() != Some(FieldKind::Text) {
                 assert!(matches!(quiet, Err(Unmade::NotText)));
                 continue;
             }
             let mut told: Vec<(Place, Fault)> = Vec::new();
-            let read = widget_text(field, widget, objects, rules, None, limits, &mut told);
+            let read = widget_text(
+                field,
+                widget,
+                objects,
+                rules,
+                None,
+                &mut within.budget(),
+                &mut told,
+            );
             same_read(&quiet, &read);
             let expected = match &read {
-                Ok(read) => made_in_its_font(objects, form, read, rules, limits, &mut told),
+                Ok(read) => made_in_its_font(objects, form, read, rules, within, &mut told),
                 Err(err) => Err(err.clone()),
             };
 
             let mut faults: Vec<(Place, Fault)> = Vec::new();
             let made = [
-                text_for_widget(form, field, widget, objects, rules, None, limits, &mut ()),
                 text_for_widget(
                     form,
                     field,
@@ -1139,7 +1250,17 @@ fn widget_appearances<'o, R: Resolve<'o> + Streams + Copy>(
                     objects,
                     rules,
                     None,
-                    limits,
+                    &mut within.budget(),
+                    &mut (),
+                ),
+                text_for_widget(
+                    form,
+                    field,
+                    widget,
+                    objects,
+                    rules,
+                    None,
+                    &mut within.budget(),
                     &mut faults,
                 ),
             ];
@@ -1178,7 +1299,7 @@ fn made_in_its_font<'o, R: Resolve<'o> + Streams + Copy>(
     form: &Form<'o>,
     read: &crate::appearance::WidgetText<'_>,
     rules: Rules,
-    limits: &Limits,
+    within: &Room,
     told: &mut Vec<(Place, Fault)>,
 ) -> Result<crate::appearance::Appearance, crate::appearance::Unmade> {
     use pdf_fonts::Std14;
@@ -1187,8 +1308,8 @@ fn made_in_its_font<'o, R: Resolve<'o> + Streams + Copy>(
 
     let (quiet, font) = match read.font_name() {
         Some(name) => (
-            form.field_font(objects, name, rules, limits, &mut ()),
-            form.field_font(objects, name, rules, limits, told),
+            form.field_font(objects, name, rules, &mut within.budget(), &mut ()),
+            form.field_font(objects, name, rules, &mut within.budget(), told),
         ),
         None => (
             Ok(FieldFont::standard(Std14::Helvetica)),
@@ -1206,17 +1327,17 @@ fn made_in_its_font<'o, R: Resolve<'o> + Streams + Copy>(
     }
     let res = font.res().ok_or(Unmade::FontNotBindable)?;
     let layout = font.layout();
-    let made = read.make(res.clone(), &layout, limits);
+    let made = read.make(res.clone(), &layout, &mut within.budget());
     assert_eq!(
         made,
-        read.make(res.clone(), &layout, limits),
+        read.make(res.clone(), &layout, &mut within.budget()),
         "made twice the same"
     );
     holds(
         &read.field(),
         &read.look(),
         read.default_appearance(),
-        limits,
+        within,
         &layout,
         &res,
         &made,
@@ -1279,19 +1400,23 @@ fn buttons_and_choices<'o, R: Resolve<'o> + Copy>(
     objects: R,
     form: &Form<'o>,
     rules: Rules,
-    limits: &Limits,
+    within: &Room,
 ) {
     use crate::FieldKind;
 
     for field in form.fields() {
-        let quiet = field.options(objects, rules, limits);
+        let quiet = field.options(objects, rules, &mut within.budget());
         let mut faults: Vec<(Place, Fault)> = Vec::new();
-        let told = field.options_with(objects, rules, limits, &mut faults);
+        let told = field.options_with(objects, rules, &mut within.budget(), &mut faults);
         assert_eq!(quiet, told, "a sink changed a field's options");
         if let Ok(options) = &told {
-            assert!(options.len() <= limits.items, "options past the cap");
+            // A unit of work each item.
+            assert!(
+                options.len() as u64 <= within.bounds.work,
+                "options past the work"
+            );
             // An array's items each keep their place; anything else is none.
-            match field.option_count(objects, rules, limits) {
+            match field.option_count(objects, rules) {
                 Ok(Some(count)) => assert_eq!(count, options.len(), "/Opt's count"),
                 Ok(None) => assert!(options.is_empty(), "options of no array"),
                 Err(_) => panic!("/Opt read, and its count refused"),
@@ -1303,15 +1428,18 @@ fn buttons_and_choices<'o, R: Resolve<'o> + Copy>(
             }
         }
 
-        let quiet = field.selected(objects, rules, limits);
-        let told_selected = field.selected_with(objects, rules, limits, &mut faults);
+        let quiet = field.selected(objects, rules, &mut within.budget());
+        let told_selected = field.selected_with(objects, rules, &mut within.budget(), &mut faults);
         assert_eq!(quiet, told_selected, "a sink changed a field's /I");
         if let Ok(selected) = &told_selected {
-            assert!(selected.len() <= limits.items, "/I past the cap");
+            assert!(
+                selected.len() as u64 <= within.bounds.work,
+                "/I past the work"
+            );
         }
 
-        let quiet = field.selection(objects, rules, limits);
-        let selection = field.selection_with(objects, rules, limits, &mut faults);
+        let quiet = field.selection(objects, rules, &mut within.budget());
+        let selection = field.selection_with(objects, rules, &mut within.budget(), &mut faults);
         assert_eq!(quiet, selection, "a sink changed a field's selection");
         match (&selection, &told, &told_selected) {
             (Ok(selection), Ok(options), Ok(_)) => {
@@ -1325,15 +1453,20 @@ fn buttons_and_choices<'o, R: Resolve<'o> + Copy>(
                 );
             }
             (Ok(_), _, _) => panic!("a selection made of options or /I unread"),
-            (Err(_), _, _) => assert!(told.is_err() || told_selected.is_err()),
+            // One budget pays for both `/Opt` and `/I`, so the selection may
+            // run out where each read alone doesn't.
+            (Err(err), _, _) => assert!(
+                told.is_err() || told_selected.is_err() || matches!(err, crate::Error::Budget(_)),
+                "a selection refused where its options and /I are read"
+            ),
         }
         let _ = (field.top_index(), format!("{faults:?}"));
 
         for (index, widget) in field.widgets().iter().enumerate() {
             assert_eq!(widget.index(), index, "a widget's index is its place");
-            let quiet = widget.states(objects, rules, limits);
+            let quiet = widget.states(objects, rules);
             let mut faults: Vec<(Place, Fault)> = Vec::new();
-            let told = widget.states_with(objects, rules, limits, &mut faults);
+            let told = widget.states_with(objects, rules, &mut faults);
             assert_eq!(quiet, told, "a sink changed a widget's states");
             if let Ok(states) = &told {
                 assert!(
@@ -1353,9 +1486,9 @@ fn buttons_and_choices<'o, R: Resolve<'o> + Copy>(
             }
         }
 
-        let quiet = field.group(objects, rules, limits);
+        let quiet = field.group(objects, rules, &mut within.budget());
         let mut faults: Vec<(Place, Fault)> = Vec::new();
-        let told = field.group_with(objects, rules, limits, &mut faults);
+        let told = field.group_with(objects, rules, &mut within.budget(), &mut faults);
         let (quiet, told) = match (quiet, told) {
             (Ok(quiet), Ok(told)) => (quiet, told),
             (Err(quiet), Err(told)) => {
@@ -1380,9 +1513,7 @@ fn buttons_and_choices<'o, R: Resolve<'o> + Copy>(
         );
         assert_eq!(
             Ok(group.has_opt),
-            field
-                .option_count(objects, rules, limits)
-                .map(|n| n.is_some()),
+            field.option_count(objects, rules).map(|n| n.is_some()),
             "a group's /Opt is its field's"
         );
         assert_eq!(told.states().len(), widgets, "a state for each widget");
@@ -1598,7 +1729,7 @@ pub fn check_buttons(data: &[u8]) {
     };
 
     let cut = Cut::of(data);
-    let (look, limits) = (cut.look(), cut.limits());
+    let (look, within) = (cut.look(), cut.within());
     let caption: &str = &cut.text;
     let half = (0..=caption.len() / 2)
         .rev()
@@ -1611,9 +1742,12 @@ pub fn check_buttons(data: &[u8]) {
         .res()
         .expect("a standard 14 font is named by its dictionary");
     for make in [check_box, radio_button] {
-        let made = make(&toggle, &look, &cut.da, res.clone(), &limits);
-        assert_eq!(made, make(&toggle, &look, &cut.da, res.clone(), &limits));
-        toggle_holds(&look, caption, &limits, &res, &made);
+        let made = make(&toggle, &look, &cut.da, res.clone(), &mut within.budget());
+        assert_eq!(
+            made,
+            make(&toggle, &look, &cut.da, res.clone(), &mut within.budget())
+        );
+        toggle_holds(&look, caption, &within, &res, &made);
     }
 
     let mut push = PushButton::new(caption);
@@ -1625,29 +1759,43 @@ pub fn check_buttons(data: &[u8]) {
         let res = font
             .res()
             .expect("a standard 14 font is named by its dictionary");
-        let made = push_button(&push, &look, &cut.da, res.clone(), &layout, &limits);
+        let made = push_button(
+            &push,
+            &look,
+            &cut.da,
+            res.clone(),
+            &layout,
+            &mut within.budget(),
+        );
         assert_eq!(
             made,
-            push_button(&push, &look, &cut.da, res.clone(), &layout, &limits)
+            push_button(
+                &push,
+                &look,
+                &cut.da,
+                res.clone(),
+                &layout,
+                &mut within.budget()
+            )
         );
-        push_holds(&push, &look, &limits, &res, &made);
+        push_holds(&push, &look, &within, &res, &made);
     }
 }
 
 /// Holds what `appearance::check_box` and `radio_button` promise of
-/// `made`, made with `caption` in `look` under `limits` in the font `res`.
+/// `made`, made with `caption` in `look` under `within` in the font `res`.
 #[cfg(feature = "text-layout")]
 fn toggle_holds(
     look: &crate::appearance::WidgetLook<'_>,
     caption: &str,
-    limits: &Limits,
+    within: &Room,
     res: &pdf_content_streams::Res,
     made: &Result<crate::appearance::ToggleAppearances, crate::appearance::Unmade>,
 ) {
     let made = match made {
         Ok(made) => made,
         Err(err) => {
-            refused_as_said(look, caption.len() > limits.text, err);
+            refused_as_said(look, caption.len() > within.bounds.memory, err);
             assert!(
                 !shows(&format!("{err:?} {err}"), caption),
                 "an error shows a caption"
@@ -1655,7 +1803,10 @@ fn toggle_holds(
             return;
         }
     };
-    assert!(caption.len() <= limits.text, "a caption past its cap");
+    assert!(
+        caption.len() <= within.bounds.memory,
+        "a caption past the memory"
+    );
     assert!(boxed(look), "made in no box");
     for (on, off) in [(&made.on, &made.off), (&made.down_on, &made.down_off)] {
         button_content_holds(&on.content);
@@ -1690,12 +1841,12 @@ fn toggle_holds(
 }
 
 /// Holds what `appearance::push_button` promises of `made`, made of
-/// `button` in `look` under `limits` in the font `res`.
+/// `button` in `look` under `within` in the font `res`.
 #[cfg(feature = "text-layout")]
 fn push_holds(
     button: &crate::appearance::PushButton<'_>,
     look: &crate::appearance::WidgetLook<'_>,
-    limits: &Limits,
+    within: &Room,
     res: &pdf_content_streams::Res,
     made: &Result<crate::appearance::PushAppearances, crate::appearance::Unmade>,
 ) {
@@ -1706,7 +1857,14 @@ fn push_holds(
         button.rollover_caption,
         button.down_caption,
     ];
-    let past = captions.iter().flatten().any(|c| c.len() > limits.text);
+    // Each caption made is charged, the normal one standing for one not
+    // given or empty.
+    let bytes = button.caption.len()
+        + [button.rollover_caption, button.down_caption]
+            .iter()
+            .map(|c| c.filter(|c| !c.is_empty()).unwrap_or(button.caption).len())
+            .sum::<usize>();
+    let past = bytes > within.bounds.memory;
     let made = match made {
         Ok(made) => made,
         Err(Unmade::Unencodable(told)) => {
@@ -1727,7 +1885,7 @@ fn push_holds(
             return;
         }
     };
-    assert!(!past, "a caption past its cap");
+    assert!(!past, "captions past the memory");
     assert!(boxed(look), "made in no box");
     assert_eq!(made.rollover.is_some(), button.pressed_states);
     assert_eq!(made.down.is_some(), button.pressed_states);
@@ -1763,11 +1921,12 @@ fn refused_as_said(
     past: bool,
     err: &crate::appearance::Unmade,
 ) {
-    use crate::Cap;
     use crate::appearance::Unmade;
 
     match err {
-        Unmade::Limit(Cap::Text) => assert!(past, "refused for a cap not passed"),
+        Unmade::Budget(BudgetExhausted::Bytes { .. }) => {
+            assert!(past, "refused for memory not passed");
+        }
         Unmade::NoBox => assert!(!past && !boxed(look), "no box for a box"),
         Unmade::NotFinite => assert!(!past && boxed(look), "not finite for no box"),
         other => panic!("a maker of plain data refused with {other:?}"),
@@ -1786,11 +1945,14 @@ fn boxed(look: &crate::appearance::WidgetLook<'_>) -> bool {
 /// every number finite.
 #[cfg(feature = "text-layout")]
 fn button_content_holds(content: &[u8]) {
-    use pdf_content_streams::{Limits as ContentLimits, ResCx, operations};
+    use pdf_content_streams::{ResCx, operations};
 
-    let limits = ContentLimits::DEFAULT;
     let (mut states, mut texts) = (0isize, 0isize);
-    for operation in operations(content, &ResCx::none(), &limits) {
+    for operation in operations(
+        content,
+        &ResCx::none(),
+        pdf_objects::limits::Budget::default(),
+    ) {
         let operation = operation.expect("a made appearance's content reads");
         for operand in operation.operands() {
             if operand.is_number() {
@@ -1835,7 +1997,7 @@ fn widget_buttons<'o, R: Resolve<'o> + Streams + Copy>(
     objects: R,
     form: &Form<'o>,
     rules: Rules,
-    limits: &Limits,
+    within: &Room,
 ) {
     use pdf_fonts::Std14;
 
@@ -1849,11 +2011,18 @@ fn widget_buttons<'o, R: Resolve<'o> + Streams + Copy>(
         let toggle = matches!(kind, Some(FieldKind::CheckBox | FieldKind::Radio));
         let push = kind == Some(FieldKind::PushButton);
         // Read once for the field: each widget's on state is held to it.
-        let group = field.group(objects, rules, limits);
+        let group = field.group(objects, rules, &mut within.budget());
         for widget in field.widgets() {
-            let quiet = widget_toggle(field, widget, objects, rules, limits, &mut ());
+            let quiet = widget_toggle(field, widget, objects, rules, &mut within.budget(), &mut ());
             let mut told: Vec<(Place, Fault)> = Vec::new();
-            let read = widget_toggle(field, widget, objects, rules, limits, &mut told);
+            let read = widget_toggle(
+                field,
+                widget,
+                objects,
+                rules,
+                &mut within.budget(),
+                &mut told,
+            );
             assert_eq!(
                 format!("{quiet:?}"),
                 format!("{read:?}"),
@@ -1880,16 +2049,33 @@ fn widget_buttons<'o, R: Resolve<'o> + Streams + Copy>(
                 let caption = read.button().caption.unwrap_or_default();
                 assert!(!shows(&format!("{read:?}"), caption), "a caption shown");
                 let mut faults = Vec::new();
-                let made =
-                    toggle_for_widget(form, field, widget, objects, rules, limits, &mut faults);
-                let made_quiet =
-                    toggle_for_widget(form, field, widget, objects, rules, limits, &mut ());
+                let made = toggle_for_widget(
+                    form,
+                    field,
+                    widget,
+                    objects,
+                    rules,
+                    &mut within.budget(),
+                    &mut faults,
+                );
+                let made_quiet = toggle_for_widget(
+                    form,
+                    field,
+                    widget,
+                    objects,
+                    rules,
+                    &mut within.budget(),
+                    &mut (),
+                );
                 assert_eq!(format!("{made:?}"), format!("{made_quiet:?}"));
                 assert!(faults.starts_with(&told), "the reader's faults first");
                 if let Ok(made) = made {
                     assert_eq!(made.on_state, read.on_state());
                     let res = made.font.res().expect("a toggle's font is named");
-                    assert_eq!(read.make(res, limits).as_ref(), Ok(&made.appearances));
+                    assert_eq!(
+                        read.make(res, &mut within.budget()).as_ref(),
+                        Ok(&made.appearances)
+                    );
                     let standard = FieldFont::standard(Std14::ZapfDingbats);
                     if made.font.is_fallback() {
                         assert_eq!(made.font.res(), standard.res());
@@ -1897,9 +2083,16 @@ fn widget_buttons<'o, R: Resolve<'o> + Streams + Copy>(
                 }
             }
 
-            let quiet = widget_push(field, widget, objects, rules, limits, &mut ());
+            let quiet = widget_push(field, widget, objects, rules, &mut within.budget(), &mut ());
             let mut told: Vec<(Place, Fault)> = Vec::new();
-            let read = widget_push(field, widget, objects, rules, limits, &mut told);
+            let read = widget_push(
+                field,
+                widget,
+                objects,
+                rules,
+                &mut within.budget(),
+                &mut told,
+            );
             assert_eq!(
                 format!("{quiet:?}"),
                 format!("{read:?}"),
@@ -1910,12 +2103,28 @@ fn widget_buttons<'o, R: Resolve<'o> + Streams + Copy>(
             }
             let Ok(read) = &read else { continue };
             let mut faults = Vec::new();
-            let made = push_for_widget(form, field, widget, objects, rules, limits, &mut faults);
+            let made = push_for_widget(
+                form,
+                field,
+                widget,
+                objects,
+                rules,
+                &mut within.budget(),
+                &mut faults,
+            );
             assert_eq!(
                 format!("{made:?}"),
                 format!(
                     "{:?}",
-                    push_for_widget(form, field, widget, objects, rules, limits, &mut ())
+                    push_for_widget(
+                        form,
+                        field,
+                        widget,
+                        objects,
+                        rules,
+                        &mut within.budget(),
+                        &mut ()
+                    )
                 )
             );
             let button = read.button();
@@ -1934,13 +2143,15 @@ fn widget_buttons<'o, R: Resolve<'o> + Streams + Copy>(
                 assert!(!shows(&shown, caption), "a caption shown");
             }
             let font = match read.font_name() {
-                Some(name) => form.field_font(objects, name, rules, limits, &mut told),
+                Some(name) => {
+                    form.field_font(objects, name, rules, &mut within.budget(), &mut told)
+                }
                 None => Ok(FieldFont::standard(Std14::Helvetica)),
             };
             assert!(faults == told, "push_for_widget tells what reading tells");
             let expected = match font {
                 Ok(font) => match font.res() {
-                    Some(res) => read.make(res, &font.layout(), limits),
+                    Some(res) => read.make(res, &font.layout(), &mut within.budget()),
                     None => Err(Unmade::FontNotBindable),
                 },
                 Err(err) => Err(err.into()),
@@ -1959,7 +2170,7 @@ fn widget_buttons<'o, R: Resolve<'o> + Streams + Copy>(
 /// box's, shown with a drop button where the flags' first bit is clear;
 /// its lines the list box's labels, those the flags' bits name selected
 /// (with one past them and one twice), from the maximum length's line;
-/// `Limits::items` the cut's cap, as `Limits::text` is; in the standard 14
+/// the cut's cap its work, as it's its memory; in the standard 14
 /// font the input's length picks; each made twice the same, and holding
 /// what the makers promise ([`choice_holds`]).
 #[cfg(feature = "text-layout")]
@@ -1968,8 +2179,8 @@ pub fn check_choices(data: &[u8]) {
 
     let cut = Cut::of(data);
     let look = cut.look();
-    let mut limits = cut.limits();
-    limits.items = cut.cap;
+    let mut within = cut.within();
+    within.bounds = within.bounds.with_work(cut.cap as u64);
     let font = &faces()[data.len() % faces().len()];
     let layout = font.layout();
     let res = font
@@ -1979,12 +2190,26 @@ pub fn check_choices(data: &[u8]) {
 
     let mut combo = ComboBox::new(&cut.text);
     combo.drop_button = flags & 1 == 0;
-    let made = combo_box(&combo, &look, &cut.da, res.clone(), &layout, &limits);
+    let made = combo_box(
+        &combo,
+        &look,
+        &cut.da,
+        res.clone(),
+        &layout,
+        &mut within.budget(),
+    );
     assert_eq!(
         made,
-        combo_box(&combo, &look, &cut.da, res.clone(), &layout, &limits)
+        combo_box(
+            &combo,
+            &look,
+            &cut.da,
+            res.clone(),
+            &layout,
+            &mut within.budget()
+        )
     );
-    choice_holds(&look, &[combo.text], 0, &limits, &layout, &res, true, &made);
+    choice_holds(&look, &[combo.text], 0, &within, &layout, &res, true, &made);
 
     let labels: Vec<&str> = cut.text.split('\n').collect();
     let mut selected: Vec<usize> = (0..32).filter(|i| flags >> i & 1 != 0).collect();
@@ -1995,38 +2220,53 @@ pub fn check_choices(data: &[u8]) {
     list.top = cut
         .max_len
         .map_or(0, |n| usize::try_from(n).unwrap_or(0) % (labels.len() + 2));
-    let made = list_box(&list, &look, &cut.da, res.clone(), &layout, &limits);
+    let made = list_box(
+        &list,
+        &look,
+        &cut.da,
+        res.clone(),
+        &layout,
+        &mut within.budget(),
+    );
     assert_eq!(
         made,
-        list_box(&list, &look, &cut.da, res.clone(), &layout, &limits)
+        list_box(
+            &list,
+            &look,
+            &cut.da,
+            res.clone(),
+            &layout,
+            &mut within.budget()
+        )
     );
     choice_holds(
-        &look, &labels, list.top, &limits, &layout, &res, false, &made,
+        &look, &labels, list.top, &within, &layout, &res, false, &made,
     );
 }
 
 /// Holds what `appearance::combo_box` (`combo`, whose text is `texts`' one)
 /// and `list_box` (whose labels are `texts`, from `top`) promise of `made`,
-/// made in `look` under `limits` in `font`, named by `res`.
+/// made in `look` under `within` in `font`, named by `res`.
 #[cfg(feature = "text-layout")]
 #[allow(clippy::too_many_arguments)]
 fn choice_holds<F: pdf_gfx::LayoutFont + ?Sized>(
     look: &crate::appearance::WidgetLook<'_>,
     texts: &[&str],
     top: usize,
-    limits: &Limits,
+    within: &Room,
     font: &F,
     res: &pdf_content_streams::Res,
     combo: bool,
     made: &Result<crate::appearance::Appearance, crate::appearance::Unmade>,
 ) {
-    use crate::Cap;
     use crate::appearance::Unmade;
 
     let shown = texts.get(top..).unwrap_or_default();
-    let many = !combo && shown.len() > limits.items;
+    // A list box's lines are a unit of work each, and the bytes of what's
+    // shown are charged to memory.
+    let many = !combo && shown.len() as u64 > within.bounds.work;
     let bytes: usize = shown.iter().map(|t| t.len()).sum();
-    let long = !many && bytes > limits.text;
+    let long = !many && bytes > within.bounds.memory;
     let made = match made {
         Ok(made) => made,
         Err(Unmade::Unencodable(told)) => {
@@ -2060,8 +2300,12 @@ fn choice_holds<F: pdf_gfx::LayoutFont + ?Sized>(
         }
         Err(err) => {
             match err {
-                Unmade::Limit(Cap::Items) => assert!(many, "refused for a cap not passed"),
-                Unmade::Limit(Cap::Text) => assert!(long, "refused for a cap not passed"),
+                Unmade::Budget(BudgetExhausted::Work { .. }) => {
+                    assert!(many, "refused for work not passed");
+                }
+                Unmade::Budget(BudgetExhausted::Bytes { .. }) => {
+                    assert!(long, "refused for memory not passed");
+                }
                 Unmade::NoBox => assert!(!many && !long && !boxed(look), "no box for a box"),
                 Unmade::NotFinite => assert!(!many && !long && boxed(look), "not finite, no box"),
                 other => panic!("a maker of plain data refused with {other:?}"),
@@ -2130,7 +2374,7 @@ fn widget_choices<'o, R: Resolve<'o> + Streams + Copy>(
     objects: R,
     form: &Form<'o>,
     rules: Rules,
-    limits: &Limits,
+    within: &Room,
 ) {
     use pdf_fonts::Std14;
 
@@ -2139,9 +2383,9 @@ fn widget_choices<'o, R: Resolve<'o> + Streams + Copy>(
 
     for field in form.fields() {
         let choice = matches!(field.kind(), Some(FieldKind::Combo | FieldKind::List));
-        let quiet = field_choice(field, objects, rules, limits, &mut ());
+        let quiet = field_choice(field, objects, rules, &mut within.budget(), &mut ());
         let mut of_field: Vec<(Place, Fault)> = Vec::new();
-        let shows_what = field_choice(field, objects, rules, limits, &mut of_field);
+        let shows_what = field_choice(field, objects, rules, &mut within.budget(), &mut of_field);
         assert_eq!(
             format!("{quiet:?}"),
             format!("{shows_what:?}"),
@@ -2182,9 +2426,25 @@ fn widget_choices<'o, R: Resolve<'o> + Streams + Copy>(
             "a selection sorted, each once, of an option"
         );
         for widget in field.widgets() {
-            let quiet = widget_choice(field, widget, shows_what, objects, rules, limits, &mut ());
+            let quiet = widget_choice(
+                field,
+                widget,
+                shows_what,
+                objects,
+                rules,
+                &mut within.budget(),
+                &mut (),
+            );
             let mut told: Vec<(Place, Fault)> = of_field.clone();
-            let read = widget_choice(field, widget, shows_what, objects, rules, limits, &mut told);
+            let read = widget_choice(
+                field,
+                widget,
+                shows_what,
+                objects,
+                rules,
+                &mut within.budget(),
+                &mut told,
+            );
             assert_eq!(
                 format!("{quiet:?}"),
                 format!("{read:?}"),
@@ -2193,12 +2453,28 @@ fn widget_choices<'o, R: Resolve<'o> + Streams + Copy>(
             let Ok(read) = &read else { continue };
             assert!(std::ptr::eq(read.choice(), shows_what));
             let mut faults = Vec::new();
-            let made = choice_for_widget(form, field, widget, objects, rules, limits, &mut faults);
+            let made = choice_for_widget(
+                form,
+                field,
+                widget,
+                objects,
+                rules,
+                &mut within.budget(),
+                &mut faults,
+            );
             assert_eq!(
                 format!("{made:?}"),
                 format!(
                     "{:?}",
-                    choice_for_widget(form, field, widget, objects, rules, limits, &mut ())
+                    choice_for_widget(
+                        form,
+                        field,
+                        widget,
+                        objects,
+                        rules,
+                        &mut within.budget(),
+                        &mut ()
+                    )
                 )
             );
             let mut debug = format!("{read:?} {faults:?}");
@@ -2215,13 +2491,15 @@ fn widget_choices<'o, R: Resolve<'o> + Streams + Copy>(
                 assert!(!shows(&debug, label), "a label shown");
             }
             let font = match read.font_name() {
-                Some(name) => form.field_font(objects, name, rules, limits, &mut told),
+                Some(name) => {
+                    form.field_font(objects, name, rules, &mut within.budget(), &mut told)
+                }
                 None => Ok(FieldFont::standard(Std14::Helvetica)),
             };
             assert!(faults == told, "choice_for_widget tells what reading tells");
             let expected = match font {
                 Ok(font) => match font.res() {
-                    Some(res) => read.make(res, &font.layout(), limits),
+                    Some(res) => read.make(res, &font.layout(), &mut within.budget()),
                     None => Err(Unmade::FontNotBindable),
                 },
                 Err(err) => Err(err.into()),
@@ -2354,7 +2632,7 @@ mod tests {
             helvetica.res().unwrap(),
             &helvetica.layout(),
             &fallback,
-            &cut.limits(),
+            &mut cut.within().budget(),
         )
         .unwrap();
         assert_eq!(made.glyphs.len(), 2);
@@ -2387,7 +2665,7 @@ mod tests {
     #[cfg(feature = "text-layout")]
     impl Input {
         /// A single line in a box 100 by 20 with a solid border 1 wide and
-        /// no colors, under a `Limits::text` of 1,024.
+        /// no colors, under a cap of 1,024.
         fn new(da: &'static [u8], text: &'static str) -> Input {
             let mut numbers = [0.0; 15];
             numbers[..3].copy_from_slice(&[100.0, 20.0, 1.0]);
@@ -2439,7 +2717,7 @@ mod tests {
     /// the standard 14 fonts.
     #[cfg(feature = "text-layout")]
     fn seeds_made() -> Vec<Vec<Result<crate::appearance::Appearance, crate::appearance::Unmade>>> {
-        use crate::appearance::text;
+        use crate::appearance::text_under;
 
         let seeds = [
             Input {
@@ -2501,17 +2779,18 @@ mod tests {
             .iter()
             .map(|seed| {
                 let cut = super::Cut::of(seed);
-                let (field, look, limits) = (cut.field(), cut.look(), cut.limits());
+                let (field, look, within) = (cut.field(), cut.look(), cut.within());
                 super::faces()
                     .iter()
                     .map(|font| {
-                        text(
+                        text_under(
                             &field,
                             &look,
                             &cut.da,
                             font.res().unwrap(),
                             &font.layout(),
-                            &limits,
+                            &within.caps,
+                            &mut within.budget(),
                         )
                     })
                     .collect()
@@ -2547,11 +2826,11 @@ mod tests {
         assert!(!strings(&password.content).contains("secret"));
         let inset = made[3][0].as_ref().unwrap();
         assert!(strings(&inset.content).contains("(x) Tj"));
-        assert!(
-            made[4]
-                .iter()
-                .all(|m| matches!(m, Err(Unmade::Limit(Cap::Text | Cap::CombCells))))
-        );
+        assert!(made[4].iter().all(|m| matches!(
+            m,
+            Err(Unmade::Limit(Cap::CombCells)
+                | Unmade::Budget(pdf_objects::limits::BudgetExhausted::Bytes { .. }))
+        )));
         for unencodable in latin(&made[5]) {
             let Err(Unmade::Unencodable(told)) = unencodable else {
                 panic!("the snowman is drawn")
@@ -2569,15 +2848,20 @@ mod tests {
         use pdf_objects::pdf_tokenizer::Rules;
 
         use crate::appearance::{Unmade, text_for_widget};
-        use crate::{FieldKind, Form, Limits};
+        use crate::{FieldKind, Form};
 
         let made = |seed: &[u8]| {
             let parsed = super::Parsed::of(seed);
             let objects = parsed.objects();
-            let limits = Limits::DEFAULT;
-            let form = Form::read(objects, &parsed.catalog, Rules::Pdfium, &limits)
-                .unwrap()
-                .unwrap();
+            let within = pdf_objects::limits::Bounds::DEFAULT;
+            let form = Form::read(
+                objects,
+                &parsed.catalog,
+                Rules::Pdfium,
+                &mut within.budget(),
+            )
+            .unwrap()
+            .unwrap();
             let mut made = Vec::new();
             for field in form.fields() {
                 assert_eq!(field.kind(), Some(FieldKind::Text));
@@ -2590,7 +2874,7 @@ mod tests {
                         objects,
                         Rules::Pdfium,
                         None,
-                        &limits,
+                        &mut within.budget(),
                         &mut faults,
                     );
                     made.push(widget.map(|made| (made.font.is_fallback(), faults.len())));
@@ -2622,12 +2906,12 @@ mod tests {
     /// up to past finite, comb and not; `/DA` sizes and boxes so large the
     /// text reaches past what can be placed, and two inputs the target
     /// stopped on there; and comb fields with more cells than a small
-    /// `Limits::text`. `check_choices` is driven by the same inputs.
+    /// cap. `check_choices` is driven by the same inputs.
     #[cfg(feature = "text-layout")]
     #[test]
     fn appearances_hold_at_every_edge() {
         use crate::Cap;
-        use crate::appearance::{Unmade, text};
+        use crate::appearance::{Unmade, text_under};
 
         let base = Input {
             border_color: 1,
@@ -2822,24 +3106,29 @@ mod tests {
             b"<< /AcroForm << /Fields [1 0 R 2 0 R 3 0 R 4 0 R 5 0 R] /DA (/Helv 10 Tf 0 g) >> >>\xff<< /T (t) /FT /Tx /V <FEFF2603> /Subtype /Widget /Rect [0 0 80 20] >>\xff<< /T (p) /FT /Tx /Ff 8192 /V (*) /DA (/ZaDb 10 Tf 0 g) /Subtype /Widget /Rect [0 0 80 20] >>\xff<< /T (b) /FT /Btn /Ff 65536 /Subtype /Widget /Rect [0 0 80 20] /MK << /CA <FEFF2603> >> >>\xff<< /T (c) /FT /Ch /Ff 131072 /V <FEFF2603> /Subtype /Widget /Rect [0 0 80 20] >>\xff<< /T (l) /FT /Ch /Opt [<FEFF2603>] /V <FEFF2603> /Subtype /Widget /Rect [0 0 80 40] >>",
         );
 
-        // A comb field of more cells than `Limits::comb_cells` is refused,
-        // as is a text longer than `Limits::text`.
+        // A comb field of more cells than the cap's is refused, as is a
+        // text past its memory.
         let font = &super::faces()[0];
         for input in &inputs[inputs.len() - 24..] {
             let bytes = input.bytes();
             let cut = super::Cut::of(&bytes);
-            let (field, look, limits) = (cut.field(), cut.look(), cut.limits());
-            let made = text(
+            let (field, look, within) = (cut.field(), cut.look(), cut.within());
+            let made = text_under(
                 &field,
                 &look,
                 &cut.da,
                 font.res().unwrap(),
                 &font.layout(),
-                &limits,
+                &within.caps,
+                &mut within.budget(),
             );
             let past = input.max_len.is_some_and(|n| n > 16) || input.text.len() > 16;
             assert_eq!(
-                matches!(made, Err(Unmade::Limit(Cap::Text | Cap::CombCells))),
+                matches!(
+                    made,
+                    Err(Unmade::Limit(Cap::CombCells)
+                        | Unmade::Budget(pdf_objects::limits::BudgetExhausted::Bytes { .. }))
+                ),
                 past
             );
         }

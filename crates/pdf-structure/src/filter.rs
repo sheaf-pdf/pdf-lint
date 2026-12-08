@@ -167,13 +167,20 @@ pub(crate) fn without_identity_crypt<'a>(dict: &'a Dict, resolve: Resolve<'_, 'a
     Some(out)
 }
 
-/// `o`, or what it refers to: references followed, as many as a chain of
-/// them may take; none for a null, or a reference to no object.
+/// How many references a `/Filter` or `/DecodeParms` value, or one of
+/// their elements, is followed through, at the most: a number of ours, past
+/// which a chain reads as none (a limit of kind 4,
+/// [`pdf_objects::limits`]).
+const REFERENCES: usize = 8;
+
+/// `o`, or what it refers to: references followed, at most
+/// [`REFERENCES`]; none for a null, a reference to no object, or a longer
+/// chain.
 fn resolved<'a>(
     mut o: &'a Object,
     resolve: Resolve<'_, 'a>,
 ) -> Result<Option<&'a Object>, Unfiltered> {
-    for _ in 0..8 {
+    for _ in 0..REFERENCES {
         match (o.value(), resolve) {
             (Value::Ref(_), None) => return Err(Unfiltered::Reference),
             (Value::Ref(id), Some(resolve)) => match resolve(*id) {
@@ -510,6 +517,42 @@ mod tests {
             read(&dict! { "Filter" => Object::name("Crypt"), "DecodeParms" => typed }),
             Ok(vec![])
         );
+    }
+
+    /// A stream's own `/Crypt` filter, and the `/Name` its parameters give
+    /// it, are each found through a chain of fewer references than
+    /// [`REFERENCES`]; a chain of as many reads as none.
+    #[test]
+    fn a_crypt_filter_is_followed_through_fewer_references_than_references() {
+        // Object 1 refers to 2, and so on, `references` in all from a
+        // reference to object 1, the last ending at `end`.
+        let chain = |references: u32, end: Object| {
+            let mut objects = BTreeMap::new();
+            for n in 1..references {
+                objects.insert(ObjectId::new(n, 0), Object::reference(n + 1));
+            }
+            objects.insert(ObjectId::new(references, 0), end);
+            objects
+        };
+        let most = u32::try_from(REFERENCES).unwrap();
+        let named = |references: u32| {
+            let objects = chain(references, Object::name("Crypt"));
+            let resolve = |id| objects.get(&id);
+            crypt_filter(&dict! { "Filter" => Object::reference(1) }, Some(&resolve))
+        };
+        assert_eq!(named(most - 1), Some(b"Identity".to_vec()));
+        assert_eq!(named(most), None);
+        let parameters = |references: u32| {
+            let objects = chain(references, Object::name("Secret"));
+            let resolve = |id| objects.get(&id);
+            let dict = dict! {
+                "Filter" => Object::name("Crypt"),
+                "DecodeParms" => dict! { "Name" => Object::reference(1) },
+            };
+            crypt_filter(&dict, Some(&resolve))
+        };
+        assert_eq!(parameters(most - 1), Some(b"Secret".to_vec()));
+        assert_eq!(parameters(most), Some(b"Identity".to_vec()));
     }
 
     #[test]

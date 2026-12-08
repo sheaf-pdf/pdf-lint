@@ -48,7 +48,6 @@
 //! ```
 //! use std::collections::BTreeMap;
 //!
-//! use pdf_semantics::Limits;
 //! use pdf_semantics::pages::{Origin, PdfBox, pages};
 //! use pdf_semantics::pdf_objects::pdf_tokenizer::Rules;
 //! use pdf_semantics::pdf_objects::{Object, ObjectId, dict};
@@ -67,7 +66,7 @@
 //! ]);
 //! let catalog = dict! { "Pages" => Object::reference(2) };
 //!
-//! let table = pages(&objects, &catalog, Rules::Pdfium, &Limits::DEFAULT, &mut ()).unwrap();
+//! let table = pages(&objects, &catalog, Rules::Pdfium, &mut ()).unwrap();
 //! assert_eq!(table.len(), 1);
 //! let page = table.get(0).unwrap();
 //! assert_eq!(page.id, Some(ObjectId::new(3, 0)));
@@ -88,7 +87,7 @@ use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{Dict, Object, ObjectId, Resolve, Span, Unreadable, Value, Why};
 
 use crate::fault::Fault;
-use crate::limits::Limits;
+use crate::limits::Caps;
 use crate::phases::phase;
 use crate::{HOPS, too_long};
 
@@ -96,7 +95,7 @@ use crate::{HOPS, too_long};
 /// The root's or a node's `/Count` is counted by if it's positive and under.
 const PDFIUM_PAGE_MAX: i64 = 0xFFFFF;
 
-/// How many kids a pass over the tree looks at, for each of [`Limits::pages`]:
+/// How many kids a pass over the tree looks at, for each of [`PAGES`](crate::PAGES):
 /// a kid that gives neither a page nor a node costs as one that does, and in a
 /// node listed again, adds up to the square of what's written. Those that do
 /// give one are at most two for each, as pages and nodes have that cap each.
@@ -123,11 +122,21 @@ pub fn pages<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     objects: R,
     catalog: &'o Dict,
     rules: Rules,
-    limits: &Limits,
+    sink: &mut S,
+) -> Result<Pages<'o>, Error> {
+    pages_under(objects, catalog, rules, &Caps::DEFAULT, sink)
+}
+
+/// [`pages`], under `caps`.
+pub(crate) fn pages_under<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
+    objects: R,
+    catalog: &'o Dict,
+    rules: Rules,
+    caps: &Caps,
     sink: &mut S,
 ) -> Result<Pages<'o>, Error> {
     phase!(DEBUG, "pages", pdfium = matches!(rules, Rules::Pdfium));
-    let walk = walked(objects, catalog, rules, limits, sink)?;
+    let walk = walked(objects, catalog, rules, caps, sink)?;
     if walk.pdfium && walk.pages.is_empty() {
         return Err(Error::NoPages);
     }
@@ -148,13 +157,18 @@ pub fn pages<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
 /// # Errors
 ///
 /// As [`pages`] fails by PDFium's rules, but never [`Error::NoPages`].
-pub fn counted<'o, R: Resolve<'o>>(
+pub fn counted<'o, R: Resolve<'o>>(objects: R, catalog: &'o Dict) -> Result<usize, Error> {
+    counted_under(objects, catalog, &Caps::DEFAULT)
+}
+
+/// [`counted`], under `caps`.
+pub(crate) fn counted_under<'o, R: Resolve<'o>>(
     objects: R,
     catalog: &'o Dict,
-    limits: &Limits,
+    caps: &Caps,
 ) -> Result<usize, Error> {
     phase!(DEBUG, "counted");
-    match walked(objects, catalog, Rules::Pdfium, limits, &mut ()) {
+    match walked(objects, catalog, Rules::Pdfium, caps, &mut ()) {
         Ok(walk) => Ok(walk.count.unwrap_or(walk.pages.len())),
         Err(Error::NoPages) => Ok(0),
         Err(error) => Err(error),
@@ -167,13 +181,13 @@ fn walked<'o, 'r, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     objects: R,
     catalog: &'o Dict,
     rules: Rules,
-    limits: &Limits,
+    caps: &Caps,
     sink: &'r mut S,
 ) -> Result<Walk<'o, 'r, R, S>, Error> {
     let mut walk = Walk {
         objects,
         sink,
-        limits: *limits,
+        caps: *caps,
         pdfium: matches!(rules, Rules::Pdfium),
         count: None,
         nodes: HashMap::new(),
@@ -446,7 +460,6 @@ impl PageTable {
 /// ```
 /// use std::collections::BTreeMap;
 ///
-/// use pdf_semantics::Limits;
 /// use pdf_semantics::pages::{Inheritable, Origin, PdfBox, pages};
 /// use pdf_semantics::pdf_objects::pdf_tokenizer::Rules;
 /// use pdf_semantics::pdf_objects::{Object, ObjectId, dict};
@@ -466,7 +479,7 @@ impl PageTable {
 /// ]);
 /// let catalog = dict! { "Pages" => Object::reference(2) };
 ///
-/// let table = pages(&objects, &catalog, Rules::Pdfium, &Limits::DEFAULT, &mut ()).unwrap();
+/// let table = pages(&objects, &catalog, Rules::Pdfium, &mut ()).unwrap();
 /// assert_eq!((table.len(), table.counted()), (2, 2));
 ///
 /// // Listed twice, it's two pages, the second saying so.
@@ -723,11 +736,11 @@ pub enum Error {
     /// A `/Parent` chain that comes back to itself, by PDFium's rules.
     #[error("a page's /Parent chain loops")]
     ParentLoop,
-    /// More levels of nodes than [`Limits::page_depth`], under the root or on
+    /// More levels of nodes than [`PAGE_DEPTH`](crate::PAGE_DEPTH), under the root or on
     /// a `/Parent` chain.
     #[error("the page tree is too deep")]
     TooDeep,
-    /// More pages or visits to nodes than [`Limits::pages`], more kids looked
+    /// More pages or visits to nodes than [`PAGES`](crate::PAGES), more kids looked
     /// at than a few times that, or by PDFium's rules, a count of the tree past
     /// what PDFium would give.
     #[error("the page tree lists too many pages")]
@@ -756,9 +769,9 @@ struct Parent {
     up: Option<Arc<Parent>>,
 }
 
-/// A chain is as long as [`Limits::page_depth`] lets it be, which a caller can
-/// raise, so what goes along one goes in a loop: these three aren't derived, as
-/// what's derived goes down it on the stack.
+/// A chain is as long as [`PAGE_DEPTH`](crate::PAGE_DEPTH) lets it be, which
+/// the crate's tests raise, so what goes along one goes in a loop: these three
+/// aren't derived, as what's derived goes down it on the stack.
 impl Drop for Parent {
     fn drop(&mut self) {
         let mut up = self.up.take();
@@ -849,7 +862,7 @@ enum Class {
 struct Walk<'o, 'r, R, S: ?Sized> {
     objects: R,
     sink: &'r mut S,
-    limits: Limits,
+    caps: Caps,
     pdfium: bool,
     /// The count of pages PDFium gives, at which its walk stops.
     count: Option<usize>,
@@ -1047,7 +1060,7 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Walk<'o, '_, R, S> {
             };
             frame.next += 1;
             kids_looked_at += 1;
-            if kids_looked_at > self.limits.pages.saturating_mul(KIDS_A_PAGE) {
+            if kids_looked_at > self.caps.pages.saturating_mul(KIDS_A_PAGE) {
                 return Err(Error::TooManyPages);
             }
             let Reached::Object(object, id) = self.reach(kid, 1)? else {
@@ -1067,7 +1080,7 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Walk<'o, '_, R, S> {
                 continue;
             }
             visits += 1;
-            if visits > self.limits.pages {
+            if visits > self.caps.pages {
                 return Err(Error::TooManyPages);
             }
             if let Some(count) = self.trusted(dict)? {
@@ -1124,7 +1137,7 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Walk<'o, '_, R, S> {
             };
             frame.next += 1;
             self.kids_looked_at += 1;
-            if self.kids_looked_at > self.limits.pages.saturating_mul(KIDS_A_PAGE) {
+            if self.kids_looked_at > self.caps.pages.saturating_mul(KIDS_A_PAGE) {
                 return Err(Error::TooManyPages);
             }
             let holder = frame.id;
@@ -1179,11 +1192,11 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Walk<'o, '_, R, S> {
                         self.say(kid.at(), Fault::PageTreeCycle { id });
                         continue;
                     }
-                    if stack.len() >= self.limits.page_depth {
+                    if stack.len() >= self.caps.page_depth {
                         return Err(Error::TooDeep);
                     }
                     self.visits += 1;
-                    if self.visits > self.limits.pages {
+                    if self.visits > self.caps.pages {
                         return Err(Error::TooManyPages);
                     }
                     if let (Some(id), true) = (id, self.checking())
@@ -1363,7 +1376,7 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Walk<'o, '_, R, S> {
     /// `page` added to the table, numbered by how often its object was listed
     /// before.
     fn push(&mut self, mut page: Page<'o>) -> Result<(), Error> {
-        if self.pages.len() >= self.limits.pages {
+        if self.pages.len() >= self.caps.pages {
             return Err(Error::TooManyPages);
         }
         if let Some(id) = page.id {
@@ -1407,7 +1420,7 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Walk<'o, '_, R, S> {
                     break;
                 }
             }
-            if chain.len() >= self.limits.page_depth {
+            if chain.len() >= self.caps.page_depth {
                 return Err(Error::TooDeep);
             }
             let Some(dict) = node.as_dict() else {
@@ -1421,7 +1434,7 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Walk<'o, '_, R, S> {
             self.object = id.or(self.object);
             let up = above.as_deref();
             let depth = up.map_or(0, |up| up.depth) + 1;
-            if depth > self.limits.page_depth {
+            if depth > self.caps.page_depth {
                 return Err(Error::TooDeep);
             }
             let mut attributes = [None; 4];
@@ -1601,16 +1614,13 @@ pub const FANOUT: usize = 32;
 /// `/Parent` the node [`Written::parents`] names.
 ///
 /// With each page `/Type /Page`, that `/Parent` and a `/MediaBox`, its own or
-/// the root's, [`pages`] reads the tree back by either rules under the same
-/// `limits` with no fault, every page once and in order. Ids are told apart
-/// by number, as a file has one object at a number (7.5.4). More pages than
-/// PDFium counts, [`Limits::DEFAULT`]'s cap, are written only under a cap
-/// raised past it, and by PDFium's rules read as too many.
+/// the root's, [`pages`] reads the tree back by either rules with no fault,
+/// every page once and in order. Ids are told apart by number, as a file has
+/// one object at a number (7.5.4).
 ///
 /// ```
 /// use std::collections::BTreeMap;
 ///
-/// use pdf_semantics::Limits;
 /// use pdf_semantics::pages::{self, pages};
 /// use pdf_semantics::pdf_objects::pdf_tokenizer::Rules;
 /// use pdf_semantics::pdf_objects::{Object, ObjectId, dict};
@@ -1622,7 +1632,7 @@ pub const FANOUT: usize = 32;
 ///     next += 1;
 ///     ObjectId::new(next - 1, 0)
 /// };
-/// let written = pages::write(&numbered, 2, &Limits::DEFAULT, ids).unwrap();
+/// let written = pages::write(&numbered, 2, ids).unwrap();
 /// assert_eq!(written.root, ObjectId::new(10, 0));
 /// let (eleven, twelve) = (ObjectId::new(11, 0), ObjectId::new(12, 0));
 /// assert_eq!(written.parents, [eleven, eleven, twelve]);
@@ -1637,7 +1647,7 @@ pub const FANOUT: usize = 32;
 /// }
 /// let catalog = dict! { "Pages" => written.root };
 /// let mut faults = Vec::new();
-/// let table = pages(&objects, &catalog, Rules::Iso, &Limits::DEFAULT, &mut faults).unwrap();
+/// let table = pages(&objects, &catalog, Rules::Iso, &mut faults).unwrap();
 /// assert!(faults.is_empty());
 /// let listed: Vec<_> = table.iter().map(|page| page.id.unwrap()).collect();
 /// assert_eq!(listed, numbered);
@@ -1647,12 +1657,14 @@ pub const FANOUT: usize = 32;
 ///
 /// A [`WriteError`], with nothing written, checked in this order, `ids`
 /// called for none but the last: no pages ([`WriteError::NoPages`]); a
-/// fanout under 2 ([`WriteError::Fanout`]); more pages than `limits.pages`
-/// ([`WriteError::TooManyPages`]); more levels of nodes than
-/// `limits.page_depth`, which only a small fanout over many pages comes to,
-/// and under the default caps none ([`WriteError::TooDeep`]); the first page
-/// of number 0 ([`WriteError::Zero`]) or of a page's number before it
-/// ([`WriteError::Repeated`]); more nodes under the root than `limits.pages`,
+/// fanout under 2 ([`WriteError::Fanout`]); more pages than
+/// [`PAGES`](crate::PAGES) ([`WriteError::TooManyPages`]); more levels of
+/// nodes than [`PAGE_DEPTH`](crate::PAGE_DEPTH), which only a small fanout
+/// over many pages comes to, and under [`PAGES`](crate::PAGES) none
+/// ([`WriteError::TooDeep`]); the first page of number 0
+/// ([`WriteError::Zero`]) or of a page's number before it
+/// ([`WriteError::Repeated`]); more nodes under the root than
+/// [`PAGES`](crate::PAGES),
 /// as a walk visits them, which only a fanout of 2 comes to
 /// ([`WriteError::TooManyPages`]); and as `ids` gives each node's id, one of
 /// number 0 ([`WriteError::Zero`]) or of a page's number or a node's before it
@@ -1660,7 +1672,16 @@ pub const FANOUT: usize = 32;
 pub fn write(
     pages: &[ObjectId],
     fanout: usize,
-    limits: &Limits,
+    ids: impl FnMut() -> ObjectId,
+) -> Result<Written, WriteError> {
+    write_under(pages, fanout, &Caps::DEFAULT, ids)
+}
+
+/// [`write()`], under `caps`.
+pub(crate) fn write_under(
+    pages: &[ObjectId],
+    fanout: usize,
+    caps: &Caps,
     mut ids: impl FnMut() -> ObjectId,
 ) -> Result<Written, WriteError> {
     phase!(DEBUG, "write", pages = pages.len());
@@ -1670,14 +1691,14 @@ pub fn write(
     if fanout < 2 {
         return Err(WriteError::Fanout { fanout });
     }
-    let too_many = WriteError::TooManyPages { cap: limits.pages };
-    if pages.len() > limits.pages {
+    let too_many = WriteError::TooManyPages { cap: caps.pages };
+    if pages.len() > caps.pages {
         return Err(too_many);
     }
     let height = height(pages.len(), fanout);
-    if height as usize > limits.page_depth {
+    if height as usize > caps.page_depth {
         return Err(WriteError::TooDeep {
-            cap: limits.page_depth,
+            cap: caps.page_depth,
         });
     }
     let mut numbers = HashSet::with_capacity(pages.len());
@@ -1690,7 +1711,7 @@ pub fn write(
         }
     }
     let shape = balanced(pages.len(), fanout, height);
-    if shape.nodes.len() - 1 > limits.pages {
+    if shape.nodes.len() - 1 > caps.pages {
         return Err(too_many);
     }
     let mut numbered = Vec::with_capacity(shape.nodes.len());
@@ -1778,14 +1799,14 @@ pub enum WriteError {
         /// The id `ids` gave.
         id: ObjectId,
     },
-    /// More pages than [`Limits::pages`], or more nodes under the root, as a
+    /// More pages than [`PAGES`](crate::PAGES), or more nodes under the root, as a
     /// walk visits them.
     #[error("the page tree would list more pages, or have more nodes under its root, than {cap}")]
     TooManyPages {
         /// The cap.
         cap: usize,
     },
-    /// More levels of nodes than [`Limits::page_depth`].
+    /// More levels of nodes than [`PAGE_DEPTH`](crate::PAGE_DEPTH).
     #[error("the page tree would have more levels of nodes than {cap}")]
     TooDeep {
         /// The cap.

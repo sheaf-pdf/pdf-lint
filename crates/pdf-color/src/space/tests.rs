@@ -5,12 +5,14 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 use pdf_objects::fault::Place;
+use pdf_objects::limits::Bounds;
 use pdf_objects::parse::Parser;
 use pdf_objects::{ObjectId, Unreadable, Why, resolve_fn};
 use pdf_structure::read::{Options, Reading};
 
 use super::*;
 use crate::fault::Fault;
+use crate::limits::Caps;
 use crate::{components, counted};
 
 /// A white point, as a CIE-based dictionary has it.
@@ -90,32 +92,54 @@ impl Sink<Fault> for Unwanted {
     }
 }
 
-/// The space read of `file` under `limits`, and its faults, the same by `()`, by a
-/// sink that wants none and through a `dyn`, and no more looked up than the caps
-/// allow.
-fn read_under(file: File, limits: &Limits) -> (Option<Space<'static>>, Vec<Fault>) {
+/// The constants, with [`SPACE_DEPTH`](crate::SPACE_DEPTH) at `levels`.
+fn depth(levels: usize) -> Caps {
+    Caps {
+        space_depth: levels,
+        ..Caps::DEFAULT
+    }
+}
+
+/// The default bounds, with `units` of work.
+fn work(units: u64) -> Bounds {
+    Bounds::DEFAULT.with_work(units)
+}
+
+/// The space read of `file` under `caps`, a budget of `bounds` for each reading,
+/// and its faults, the same by `()`, by a sink that wants none and through a
+/// `dyn`, each spending the same of its budget, no more than what's read looks
+/// up, whatever a check reads.
+fn read_under(file: File, caps: Caps, bounds: Bounds) -> (Option<Space<'static>>, Vec<Fault>) {
     let resolve = file.objects;
     let mut kept = Vec::new();
-    let space = Space::read(resolve, file.value, limits, &mut kept).unwrap();
+    let mut budget = bounds.budget();
+    let space = Space::read_under(resolve, file.value, caps, &mut budget, &mut kept).unwrap();
+    let spent = budget.work_used();
+    let mut budget = bounds.budget();
     assert_eq!(
-        Space::read(resolve, file.value, limits, &mut ()).unwrap(),
+        Space::read_under(resolve, file.value, caps, &mut budget, &mut ()).unwrap(),
         space
     );
+    assert_eq!(budget.work_used(), spent, "() spends what a sink does");
+    let mut budget = bounds.budget();
     assert_eq!(
-        Space::read(resolve, file.value, limits, &mut Unwanted).unwrap(),
+        Space::read_under(resolve, file.value, caps, &mut budget, &mut Unwanted).unwrap(),
         space
     );
+    assert_eq!(budget.work_used(), spent);
     let dynamic: &mut dyn Sink<Fault> = &mut ();
+    let mut budget = bounds.budget();
     assert_eq!(
-        Space::read(resolve, file.value, limits, dynamic).unwrap(),
+        Space::read_under(resolve, file.value, caps, &mut budget, dynamic).unwrap(),
         space
     );
+    assert_eq!(budget.work_used(), spent);
     (space, kept.into_iter().map(|(_, fault)| fault).collect())
 }
 
-/// [`read_under`] the default limits.
+/// [`read_under`] the constants and the default bounds.
 fn read(text: &str, extra: &[&str]) -> (Option<Space<'static>>, Vec<Fault>) {
-    read_under(file(text, extra), &Limits::DEFAULT)
+    read_under(file(text, extra), Caps::DEFAULT, Bounds::DEFAULT)
 }
 
 /// What's looked up, in order, of `file`, by `()` and by a sink that keeps faults.
@@ -126,10 +150,10 @@ fn lookups(file: File) -> (Vec<u32>, Vec<u32>) {
         asked: &asked,
         failing: &[],
     };
-    Space::read(resolver, file.value, &Limits::DEFAULT, &mut ()).unwrap();
+    Space::read(resolver, file.value, &mut Budget::default(), &mut ()).unwrap();
     let plain = asked.replace(Vec::new());
     let mut kept = Vec::new();
-    Space::read(resolver, file.value, &Limits::DEFAULT, &mut kept).unwrap();
+    Space::read(resolver, file.value, &mut Budget::default(), &mut kept).unwrap();
     (plain, asked.take())
 }
 
@@ -237,7 +261,7 @@ fn each_family_well_formed_tells_nothing_and_counts_as_pdfium() {
         assert_eq!(space.family(), *family, "{text}");
         assert_eq!(space.components(), Some(*count), "{text}");
         let file = file(text, extra);
-        let counted = components(file.objects, file.value, &Limits::DEFAULT);
+        let counted = components(file.objects, file.value, &mut Budget::default());
         assert_eq!(counted, Ok(Some(*count)), "{text}");
     }
 }
@@ -648,23 +672,19 @@ fn each_fault_by_its_clause() {
 /// object: each told by what it is.
 #[test]
 fn caps_and_damage_are_told() {
-    let mut limits = Limits::DEFAULT;
-    limits.space_depth = 1;
+    let all = Bounds::DEFAULT;
     let deep = file("[/Pattern [/Pattern [/Pattern /DeviceGray]]]", &[]);
-    assert!(read_under(deep, &limits).1.contains(&Fault::TooDeep));
+    assert!(read_under(deep, depth(1), all).1.contains(&Fault::TooDeep));
 
     // A chain as long as the depth, and one past it.
     let chain = file("5 0 R", &["6 0 R", "7 0 R", "/DeviceGray"]);
-    limits.space_depth = 2;
-    assert_eq!(read_under(chain, &limits).0, Some(Space::DeviceGray));
-    limits.space_depth = 1;
-    let (space, faults) = read_under(chain, &limits);
+    assert_eq!(read_under(chain, depth(2), all).0, Some(Space::DeviceGray));
+    let (space, faults) = read_under(chain, depth(1), all);
     assert_eq!(space, None);
     assert!(faults.contains(&Fault::TooDeep), "{faults:?}");
 
-    let mut limits = Limits::DEFAULT;
-    limits.space_visits = 1;
-    let (space, faults) = read_under(chain, &limits);
+    // The call's work running out stops it, as the visits' cap did.
+    let (space, faults) = read_under(chain, Caps::DEFAULT, work(1));
     assert_eq!(space, None);
     assert_eq!(faults, [Fault::Chained, Fault::TooManyVisits]);
 
@@ -673,7 +693,7 @@ fn caps_and_damage_are_told() {
         "[/DeviceN [5 0 R 5 0 R 5 0 R] /DeviceGray 6 0 R]",
         &["/A", TINT_1],
     );
-    let (_, faults) = read_under(names, &limits);
+    let (_, faults) = read_under(names, Caps::DEFAULT, work(1));
     let told = faults.iter().filter(|f| **f == Fault::TooManyVisits);
     assert_eq!(told.count(), 1, "{faults:?}");
 
@@ -685,13 +705,31 @@ fn caps_and_damage_are_told() {
             TINT_1,
         ],
     );
-    limits.space_visits = 2;
-    let (space, faults) = read_under(shared, &limits);
+    let (space, faults) = read_under(shared, Caps::DEFAULT, work(2));
     assert_eq!(faults, [Fault::TooManyVisits]);
     assert_eq!(space.unwrap().family(), Family::Separation);
-    let mut limits = Limits::DEFAULT;
-    limits.space_depth = 0;
-    let (_, faults) = read_under(shared, &limits);
+    let (_, faults) = read_under(shared, depth(0), all);
+    assert!(faults.contains(&Fault::TooDeep), "{faults:?}");
+}
+
+/// A space nested [`SPACE_DEPTH`](crate::SPACE_DEPTH) levels down reads, and
+/// one a level past it doesn't, told.
+#[test]
+fn a_space_past_the_depth_is_told_at_the_constant() {
+    let nested = |levels: usize| {
+        let mut text = "/DeviceGray".to_string();
+        for _ in 0..levels {
+            text = format!("[/Pattern {text}]");
+        }
+        text
+    };
+    assert_eq!(crate::SPACE_DEPTH, 64);
+    let (space, faults) = read(&nested(64), &[]);
+    assert!(
+        space.is_some() && !faults.contains(&Fault::TooDeep),
+        "{faults:?}"
+    );
+    let (_, faults) = read(&nested(65), &[]);
     assert!(faults.contains(&Fault::TooDeep), "{faults:?}");
 }
 
@@ -705,7 +743,7 @@ fn damaged_is_told_as_nothing_there() {
         failing: &failing,
     };
     let mut kept = Vec::new();
-    let space = Space::read(resolver, file.value, &Limits::DEFAULT, &mut kept).unwrap();
+    let space = Space::read(resolver, file.value, &mut Budget::default(), &mut kept).unwrap();
     assert_eq!(space, Some(Space::Pattern(None)));
     let faults: Vec<Fault> = kept.into_iter().map(|(_, fault)| fault).collect();
     assert_eq!(
@@ -1140,11 +1178,11 @@ fn a_failing_read_in_a_check_reads_alike_under_every_sink() {
                 asked: &asked,
                 failing: &fails,
             };
-            let limits = &Limits::DEFAULT;
-            let by_unit = Space::read(resolver, file.value, limits, &mut ());
-            let by_none = Space::read(resolver, file.value, limits, &mut Unwanted);
+            let budget = &mut Budget::default();
+            let by_unit = Space::read(resolver, file.value, budget, &mut ());
+            let by_none = Space::read(resolver, file.value, budget, &mut Unwanted);
             let mut kept = Vec::new();
-            let by_sink = Space::read(resolver, file.value, limits, &mut kept);
+            let by_sink = Space::read(resolver, file.value, budget, &mut kept);
             assert!(by_unit.is_ok(), "{text}: {by_unit:?}");
             assert_eq!(by_none, by_unit, "{text}");
             assert_eq!(by_sink, by_unit, "{text}");
@@ -1169,21 +1207,22 @@ fn a_failing_read_in_a_check_reads_alike_under_every_sink() {
                 asked: &asked,
                 failing: &fails,
             };
-            let limits = &Limits::DEFAULT;
-            let by_unit = Space::read(resolver, file.value, limits, &mut ());
+            let budget = &mut Budget::default();
+            let by_unit = Space::read(resolver, file.value, budget, &mut ());
             let error = by_unit.clone().unwrap_err();
             assert_eq!((error.id, error.why), (ObjectId::new(failing, 0), why));
-            let by_none = Space::read(resolver, file.value, limits, &mut Unwanted);
+            let by_none = Space::read(resolver, file.value, budget, &mut Unwanted);
             let mut kept = Vec::new();
-            let by_sink = Space::read(resolver, file.value, limits, &mut kept);
+            let by_sink = Space::read(resolver, file.value, budget, &mut kept);
             assert_eq!(by_none, by_unit);
             assert_eq!(by_sink, by_unit);
         }
     }
 }
 
-/// A check's lookups come off a budget of their own, so a sink that wants faults
-/// reads what `()` reads under the smallest cap.
+/// A check's lookups come off an allowance of their own, as large as the work the
+/// read was given, so a sink that wants faults reads what `()` reads, and spends
+/// what it spends, under the least work.
 #[test]
 fn a_sink_spends_what_it_reads_on_its_own_budget() {
     let file = file(
@@ -1195,14 +1234,30 @@ fn a_sink_spends_what_it_reads_on_its_own_budget() {
             "<< >>",
         ],
     );
-    let mut limits = Limits::DEFAULT;
-    limits.space_visits = 3;
-    let (space, faults) = read_under(file, &limits);
+    let (space, faults) = read_under(file, Caps::DEFAULT, work(3));
     let Some(Space::DeviceN(device_n)) = space else {
         panic!("not DeviceN");
     };
     assert!(device_n.attributes.unwrap().mixing_hints.is_some());
     assert_eq!(faults, [Fault::TooManyVisits], "the tint's, and once");
+    // What the space holds spent the work given, and the check its allowance
+    // apart: neither `()` nor the sink was charged for the tint's walk.
+    let mut by_unit = work(3).budget();
+    let mut by_sink = work(3).budget();
+    let mut kept = Vec::new();
+    Space::read(file.objects, file.value, &mut by_unit, &mut ()).unwrap();
+    Space::read(file.objects, file.value, &mut by_sink, &mut kept).unwrap();
+    assert_eq!(by_unit.work_used(), 3);
+    assert_eq!(by_sink, by_unit);
+    // With work to spare, the checks spend none of it either.
+    let mut by_unit = work(10).budget();
+    let mut by_sink = work(10).budget();
+    let mut kept = Vec::new();
+    Space::read(file.objects, file.value, &mut by_unit, &mut ()).unwrap();
+    Space::read(file.objects, file.value, &mut by_sink, &mut kept).unwrap();
+    assert_eq!(by_unit.work_used(), 3);
+    assert_eq!(by_sink, by_unit);
+    assert!(kept.is_empty(), "{kept:?}");
 }
 
 /// A shared array of names is spent by its elements, whether they're in place or
@@ -1211,9 +1266,7 @@ fn a_sink_spends_what_it_reads_on_its_own_budget() {
 fn names_spend_visits_so_a_space_stays_small() {
     let many: Vec<String> = (0..64).map(|n| format!("/N{n}")).collect();
     let text = format!("[/DeviceN [{}] /DeviceGray 5 0 R]", many.join(" "));
-    let mut limits = Limits::DEFAULT;
-    limits.space_visits = 10;
-    let (space, faults) = read_under(file(&text, &[TINT_1]), &limits);
+    let (space, faults) = read_under(file(&text, &[TINT_1]), Caps::DEFAULT, work(10));
     let Some(Space::DeviceN(device_n)) = space else {
         panic!("not DeviceN");
     };
@@ -1233,7 +1286,7 @@ fn a_fault_says_where_it_is() {
         &["[/CalGray << /WhitePoint 6 0 R >>]", "7"],
     );
     let mut kept = Vec::new();
-    Space::read(file.objects, file.value, &Limits::DEFAULT, &mut kept).unwrap();
+    Space::read(file.objects, file.value, &mut Budget::default(), &mut kept).unwrap();
     let (place, fault) = kept[0];
     assert_eq!(fault, Fault::WhitePoint);
     assert_eq!(
@@ -1246,7 +1299,7 @@ fn a_fault_says_where_it_is() {
     let direct = value("/Foo");
     let nothing = resolve_fn(|_: ObjectId| None);
     let mut kept = Vec::new();
-    Space::read(nothing, &direct, &Limits::DEFAULT, &mut kept).unwrap();
+    Space::read(nothing, &direct, &mut Budget::default(), &mut kept).unwrap();
     assert_eq!(kept[0].0.object, None, "written in place");
     assert_eq!(kept[0].0, Place::new(None, direct.at()));
 }
@@ -1289,7 +1342,7 @@ fn told_in(objects: &[&str]) -> Vec<(Fault, u32)> {
     let start = Object::reference(5);
     let space_at: &Object = Box::leak(Box::new(start));
     let mut faults = Vec::new();
-    Space::read(&reading, space_at, &Limits::DEFAULT, &mut faults).unwrap();
+    Space::read(&reading, space_at, &mut Budget::default(), &mut faults).unwrap();
     faults_placed(&faults, &at)
 }
 
@@ -1398,7 +1451,7 @@ fn separations_are_told_in_the_object_colorants_is_in() {
         let reading = Reading::open(&bytes, &Options::DEFAULT).unwrap();
         let value: &Object = Box::leak(Box::new(Object::reference(5)));
         let mut faults = Vec::new();
-        let space = Space::read(&reading, value, &Limits::DEFAULT, &mut faults).unwrap();
+        let space = Space::read(&reading, value, &mut Budget::default(), &mut faults).unwrap();
         let by_read = faults_placed(&faults, &at);
         assert_eq!(
             by_read,
@@ -1412,7 +1465,7 @@ fn separations_are_told_in_the_object_colorants_is_in() {
         let mut faults = Vec::new();
         let attributes = device_n.attributes.unwrap();
         attributes
-            .separations(&reading, &Limits::DEFAULT, &mut faults)
+            .separations(&reading, &mut Budget::default(), &mut faults)
             .unwrap();
         assert_eq!(faults_placed(&faults, &at), by_read, "{objects:?}");
     }
@@ -1430,7 +1483,7 @@ fn a_stream_held_can_have_its_data_asked_for() {
     let (bytes, _) = laid_out(&objects);
     let reading = Reading::open(&bytes, &Options::DEFAULT).unwrap();
     let value: &Object = Box::leak(Box::new(Object::reference(5)));
-    let space = Space::read(&reading, value, &Limits::DEFAULT, &mut ());
+    let space = Space::read(&reading, value, &mut Budget::default(), &mut ());
     let Ok(Some(Space::Indexed(indexed))) = space else {
         panic!("not Indexed");
     };
@@ -1454,7 +1507,7 @@ fn a_stream_held_can_have_its_data_asked_for() {
 
     // A stream that has no number has none to say.
     let file = file("[/ICCBased 5 0 R]", &["<< /Length 0 /N 1 >>"]);
-    let (space, _) = read_under(file, &Limits::DEFAULT);
+    let (space, _) = read_under(file, Caps::DEFAULT, Bounds::DEFAULT);
     let Some(Space::ICCBased(icc)) = space else {
         panic!("not ICCBased");
     };
@@ -1465,7 +1518,7 @@ fn a_stream_held_can_have_its_data_asked_for() {
     ]);
     let built: &Object = Box::leak(Box::new(built));
     let nothing = resolve_fn(|_: ObjectId| None);
-    let space = Space::read(nothing, built, &Limits::DEFAULT, &mut ());
+    let space = Space::read(nothing, built, &mut Budget::default(), &mut ());
     let Ok(Some(Space::ICCBased(icc))) = space else {
         panic!("not ICCBased");
     };
@@ -1513,22 +1566,23 @@ fn stitched_by_reference(n: u32) -> File {
 #[test]
 fn a_tint_past_the_depth_is_told_where_components_meets_it() {
     let at = stitched_by_reference(63);
-    let (space, faults) = read_under(at, &Limits::DEFAULT);
+    let (space, faults) = read_under(at, Caps::DEFAULT, Bounds::DEFAULT);
     assert_eq!(faults, []);
-    let read = counted(at.objects, at.value, &Limits::DEFAULT).unwrap();
+    let read = counted(at.objects, at.value, &mut Budget::default()).unwrap();
     assert_eq!((read.count, read.capped), (Some(1), false));
     assert_eq!(space.unwrap().components(), Some(1));
 
     let past = stitched_by_reference(64);
-    let (space, faults) = read_under(past, &Limits::DEFAULT);
+    let (space, faults) = read_under(past, Caps::DEFAULT, Bounds::DEFAULT);
     assert_eq!(faults, [Fault::TooDeep]);
-    let read = counted(past.objects, past.value, &Limits::DEFAULT).unwrap();
+    let read = counted(past.objects, past.value, &mut Budget::default()).unwrap();
     assert_eq!((read.count, read.capped), (Some(3), true));
     assert_eq!(space.unwrap().components(), Some(1));
 }
 
 /// The promise's condition, as each reading spends its own: `components` spends one
-/// budget on an alternate and a tint, where a typed space's checks have their own.
+/// budget on an alternate and a tint, where a typed space's checks have an
+/// allowance of their own, as large as the work it was given: 4,096 here.
 #[test]
 fn each_reading_spends_its_own_visits() {
     let at = |kids: usize| {
@@ -1543,21 +1597,24 @@ fn each_reading_spends_its_own_visits() {
         )
     };
     let under = at(4094);
-    let read = counted(under.objects, under.value, &Limits::DEFAULT).unwrap();
+    let read = counted(under.objects, under.value, &mut work(4096).budget()).unwrap();
     assert_eq!((read.count, read.capped), (Some(1), false));
-    let (_, faults) = read_under(under, &Limits::DEFAULT);
+    let (_, faults) = read_under(under, Caps::DEFAULT, work(4096));
     assert_eq!(faults, []);
 
     let met = at(4095);
-    let read = counted(met.objects, met.value, &Limits::DEFAULT).unwrap();
+    let read = counted(met.objects, met.value, &mut work(4096).budget()).unwrap();
     assert_eq!((read.count, read.capped), (Some(3), true));
-    let (space, faults) = read_under(met, &Limits::DEFAULT);
+    let (space, faults) = read_under(met, Caps::DEFAULT, work(4096));
     assert_eq!(faults, [], "no cap met by this one");
     assert_eq!(space.unwrap().components(), Some(1));
 
     let past = at(4096);
-    let (_, faults) = read_under(past, &Limits::DEFAULT);
+    let (_, faults) = read_under(past, Caps::DEFAULT, work(4096));
     assert_eq!(faults, [Fault::TooManyVisits]);
+    // With the default work, none is met.
+    let read = counted(past.objects, past.value, &mut Budget::default()).unwrap();
+    assert_eq!((read.count, read.capped), (Some(1), false));
 }
 
 #[test]
@@ -1570,13 +1627,13 @@ fn separations_are_read_on_asking() {
     ];
     let file = file(text, &extra);
     let resolve = file.objects;
-    let (space, _) = read_under(file, &Limits::DEFAULT);
+    let (space, _) = read_under(file, Caps::DEFAULT, Bounds::DEFAULT);
     let Some(Space::DeviceN(device_n)) = space else {
         panic!("not DeviceN");
     };
     let attributes = device_n.attributes.unwrap();
     let mut kept = Vec::new();
-    let read = attributes.separations(resolve, &Limits::DEFAULT, &mut kept);
+    let read = attributes.separations(resolve, &mut Budget::default(), &mut kept);
     let read = read.unwrap();
     let keys: Vec<&[u8]> = read.iter().map(|entry| entry.name).collect();
     assert_eq!(keys, [&b"B"[..], b"C", b"A"], "by each key's last entry");
@@ -1593,9 +1650,8 @@ fn separations_are_read_on_asking() {
     );
 
     // One budget for the whole of it.
-    let mut limits = Limits::DEFAULT;
-    limits.space_visits = 1;
-    let read = attributes.separations(resolve, &limits, &mut ()).unwrap();
+    let mut one = work(1).budget();
+    let read = attributes.separations(resolve, &mut one, &mut ()).unwrap();
     assert_eq!(read.len(), 1);
 
     // None written, none read; a failure is the `Err`.
@@ -1606,7 +1662,7 @@ fn separations_are_read_on_asking() {
         asked: &asked,
         failing: &fails,
     };
-    let error = attributes.separations(resolver, &Limits::DEFAULT, &mut ());
+    let error = attributes.separations(resolver, &mut Budget::default(), &mut ());
     assert_eq!(error.unwrap_err().why, Why::Source);
     let empty = Attributes {
         colorants_in: None,
@@ -1616,7 +1672,7 @@ fn separations_are_read_on_asking() {
         mixing_hints: None,
     };
     assert_eq!(
-        empty.separations(resolve, &Limits::DEFAULT, &mut ()),
+        empty.separations(resolve, &mut Budget::default(), &mut ()),
         Ok(vec![])
     );
 }
@@ -1637,7 +1693,7 @@ fn a_pattern_over_more_than_sixteen_is_the_promise_s_exception() {
     assert_eq!(space.unwrap().components(), Some(18));
     let file = file(&text, &[&function]);
     assert_eq!(
-        components(file.objects, file.value, &Limits::DEFAULT),
+        components(file.objects, file.value, &mut Budget::default()),
         Ok(Some(3))
     );
 }

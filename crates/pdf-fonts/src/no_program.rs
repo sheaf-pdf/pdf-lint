@@ -1,9 +1,12 @@
 //! What stands for the `programs` feature's reading of a font's program, without it:
 //! nothing can be opened, so nothing here is reached.
 
+use pdf_objects::limits::Budget;
+
+use crate::GlyphBox;
 use crate::font::{OutlineOutcome, OutlineVerb, Simple, SimpleMap};
+use crate::limits::Caps;
 use crate::type1::Refusal;
-use crate::{GlyphBox, Limits};
 
 /// A font's program, open: there's never one.
 #[allow(dead_code)]
@@ -14,7 +17,7 @@ pub(crate) struct FallbackMap(());
 
 impl Face {
     /// Refused, whatever it's given.
-    pub(crate) fn open(_: Vec<u8>, _: &[u8], _: &Limits) -> Result<Face, Refusal> {
+    pub(crate) fn open(_: Vec<u8>, _: &[u8], _: &Caps, _: &mut Budget) -> Result<Face, Refusal> {
         Err(Refusal::Malformed)
     }
 

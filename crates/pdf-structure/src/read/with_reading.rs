@@ -27,7 +27,7 @@ use crate::source::{Document, Facts, Record, Revision, Source, Trailer, Unread};
 /// ([`Source::decoded_within`]), by the reading
 /// ([`Reading::decoded_within`]), decrypted in an encrypted file it opened
 /// and decoded through the stream's filters, at most the limit asked for or
-/// [`Limits::stream`](super::Limits::stream), whichever is less. What's
+/// [`Bounds::stream_bytes`](super::Bounds::stream_bytes), whichever is less. What's
 /// decoded isn't kept, nor counted against the reading's budget; and the
 /// stream is the document's, which is what the reading reads at its number,
 /// so the reading doesn't read it again, nor keep a copy of it beside the
@@ -119,7 +119,7 @@ impl<'o, S: ByteSource> Resolve<'o> for &'o WithReading<S> {
 /// A stream's data as a viewer takes it ([`Streams`]), as its reading gives
 /// it ([`Reading`]'s), of the stream its document holds, so that the reading
 /// doesn't read it again: within the limit asked for or
-/// [`Limits::stream`](super::Limits::stream), whichever is less, owned. An
+/// [`Bounds::stream_bytes`](super::Bounds::stream_bytes), whichever is less, owned. An
 /// object stream's too, decoded anew: what the document holds of one
 /// ([`Document::held`]) is what the whole read decoded, under the
 /// reading's budget and with what didn't decrypt cleanly kept, which the
@@ -425,13 +425,13 @@ mod tests {
         let unclean = super::super::lazy::encrypted_objects(flate, Some(&part));
         let limited = |stream: usize, budget: usize| {
             let mut options = Options::DEFAULT;
-            options.limits.stream = stream;
-            options.limits.budget = budget;
+            options.bounds.stream_bytes = stream;
+            options.bounds.memory = budget;
             options
         };
         let (default, budget) = (
-            Options::DEFAULT.limits.stream,
-            Options::DEFAULT.limits.budget,
+            Options::DEFAULT.bounds.stream_bytes,
+            Options::DEFAULT.bounds.memory,
         );
         let (none, user) = (&[][..], &[Password("user")][..]);
         let cases = [

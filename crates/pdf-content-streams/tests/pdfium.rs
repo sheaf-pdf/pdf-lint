@@ -54,12 +54,13 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use pdf_content_streams::pdf_objects::limits::{Bounds, Budget};
 use pdf_content_streams::pdf_objects::parse::Parser;
 use pdf_content_streams::pdf_objects::pdf_tokenizer::Rules;
 use pdf_content_streams::pdf_objects::{
     Dict, Object, ObjectId, Resolve, Str, Streams, Unreadable, Value, Why, resolve_fn,
 };
-use pdf_content_streams::{ImageStream, Join, Limits, Operand, ResCx, operations};
+use pdf_content_streams::{CodedEnds, ImageStream, Join, Operand, ResCx, operations};
 
 /// A case's text or data longer than this is written by its length and
 /// FNV-1a 64 hash, as the oracle writes it.
@@ -218,7 +219,7 @@ impl Res {
             .collect();
         // The resources are written in place, with no objects of their own.
         let nothing = resolve_fn(|_: ObjectId| None);
-        let spaces = ResCx::read(nothing, read.as_ref(), &Limits::DEFAULT).unwrap();
+        let spaces = ResCx::read(nothing, read.as_ref(), &mut Budget::default()).unwrap();
         Res { fonts, spaces }
     }
 }
@@ -235,15 +236,14 @@ struct Reader<'r> {
     clip: bool,
     /// The marks open, each its `/MCID`, where it has one.
     marks: Vec<Option<i32>>,
-    /// The caps it reads under, which say how DCT and CCITTFax data's end
-    /// is found.
-    lim: Limits,
+    /// How DCT and CCITTFax data's end is found.
+    ends: CodedEnds,
 }
 
 /// An operand's string, as shown: a string's bytes, read as PDFium reads
 /// them.
 fn shown(o: Option<Operand>) -> Option<Vec<u8>> {
-    match o?.object(&Limits::DEFAULT)?.into_value() {
+    match o?.object()?.into_value() {
         Value::String(Str::Bytes(b), _) => Some(b.into_vec()),
         _ => None,
     }
@@ -422,9 +422,9 @@ impl Reader<'_> {
 
     fn read(&mut self, content: &[u8]) {
         let res = self.res;
-        let lim = self.lim;
         let mut fast: Option<[f32; 6]> = None;
-        for op in operations(content, &res.spaces, &lim) {
+        let read = operations(content, &res.spaces, Budget::default());
+        for op in read.coded_ends(self.ends) {
             let Ok(op) = op else { break };
             let n = |i: usize| op.arg(i).map_or(0.0, |o| o.number());
             let count = op.operands().len();
@@ -501,7 +501,7 @@ impl Reader<'_> {
                     let Some(array) = op.arg(1).filter(Operand::is_array) else {
                         continue;
                     };
-                    let objects = array.elements().filter(|e| e.object(&lim).is_some());
+                    let objects = array.elements().filter(|e| e.object().is_some());
                     self.st.dash = Some((objects.map(|e| e.number()).collect(), n(0)));
                 }
                 b"m" if count == 2 => {
@@ -577,7 +577,7 @@ impl Reader<'_> {
                     self.text_object(&strings);
                 }
                 b"BDC" => {
-                    let props = op.arg(0).and_then(|o| o.object(&lim));
+                    let props = op.arg(0).and_then(|o| o.object());
                     let Some(props) = props.as_ref().and_then(Object::as_dict) else {
                         continue;
                     };
@@ -598,9 +598,9 @@ impl Reader<'_> {
     }
 }
 
-/// The crate's answer for a case, read under `lim`: its page objects, as
-/// the oracle writes PDFium's.
-fn answer(content: &[u8], res: &[u8], lim: Limits) -> String {
+/// The crate's answer for a case, its coded data's ends found as `ends`
+/// says: its page objects, as the oracle writes PDFium's.
+fn answer(content: &[u8], res: &[u8], ends: CodedEnds) -> String {
     let res = Res::read(res);
     let mut reader = Reader {
         res: &res,
@@ -618,7 +618,7 @@ fn answer(content: &[u8], res: &[u8], lim: Limits) -> String {
         current: (0.0, 0.0),
         clip: false,
         marks: Vec::new(),
-        lim,
+        ends,
     };
     reader.read(content);
     if reader.out.is_empty() {
@@ -706,18 +706,18 @@ impl Streams for &File {
     }
 }
 
-/// The crate's answer for a `contents` case, read under `lim`: the page's
+/// The crate's answer for a `contents` case, read as `ends` says: the page's
 /// streams joined as [`Join::push_contents`] joins them, as the page objects
 /// they draw; or what refused them.
-fn contents_answer(contents: &[u8], objects: &[u8], lim: Limits) -> String {
+fn contents_answer(contents: &[u8], objects: &[u8], ends: CodedEnds) -> String {
     let file = File::read(objects);
     let contents = Parser::at(contents, 0)
         .rules(Rules::Pdfium)
         .value(&mut ())
         .unwrap();
-    let mut join = Join::new(&lim);
+    let mut join = Join::new(&Bounds::DEFAULT);
     match join.push_contents(&file, &contents) {
-        Ok(()) => answer(join.finish().bytes(), b"<< >>", lim),
+        Ok(()) => answer(join.finish().bytes(), b"<< >>", ends),
         Err(refused) => format!("refused {refused}"),
     }
 }
@@ -726,15 +726,11 @@ fn contents_answer(contents: &[u8], objects: &[u8], lim: Limits) -> String {
 /// data's end is found, by the stand-in, `default`, and, with the
 /// `image-ends` feature, by decoding it, `image-ends`, as differ.tsv names
 /// them.
-fn readings() -> Vec<(&'static str, Limits)> {
+fn readings() -> Vec<(&'static str, CodedEnds)> {
     #[cfg_attr(not(feature = "image-ends"), allow(unused_mut))]
-    let mut ways = vec![("default", Limits::DEFAULT)];
+    let mut ways = vec![("default", CodedEnds::StandIn)];
     #[cfg(feature = "image-ends")]
-    {
-        let mut decoded = Limits::DEFAULT;
-        decoded.coded_ends = pdf_content_streams::CodedEnds::Decoded;
-        ways.push(("image-ends", decoded));
-    }
+    ways.push(("image-ends", CodedEnds::Decoded));
     ways
 }
 
@@ -754,7 +750,7 @@ fn every_case_reads_as_pdfium_reads_it() {
     // Each case read otherwise in every reading, `all`, or only by the
     // stand-in, `default`, or only by decoding, `image-ends`; each held
     // to those of each reading this build has.
-    for (reading, lim) in readings() {
+    for (reading, ends) in readings() {
         let differ: HashMap<String, String> = (listed.iter())
             .filter(|r| r[1] == "all" || r[1] == reading)
             .map(|r| (r[0].clone(), r[2].clone()))
@@ -766,10 +762,10 @@ fn every_case_reads_as_pdfium_reads_it() {
                 "content" => {
                     let content = read("content").unwrap();
                     let res = read("res").unwrap_or_else(|_| b"<< >>".to_vec());
-                    answer(&content, &res, lim)
+                    answer(&content, &res, ends)
                 }
                 "contents" => {
-                    contents_answer(&read("contents").unwrap(), &read("objects").unwrap(), lim)
+                    contents_answer(&read("contents").unwrap(), &read("objects").unwrap(), ends)
                 }
                 _ => panic!("{name}: a kind this test doesn't read"),
             };

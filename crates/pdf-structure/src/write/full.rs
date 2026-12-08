@@ -139,9 +139,8 @@ use crate::source::{Document, XrefKind};
 /// A whole file's section lists every number from 0 to the last, so
 /// objects numbered sparsely make many rows: as a stream, deflated, more
 /// than the reader takes of a file its size (as many as it has bytes, or
-/// 2²⁰ if that's more, [`Limits::entries`](crate::Limits::entries)), so
-/// that the objects past them read back missing, but by a reading told to
-/// take as many.
+/// 2²⁰ if that's more, [`Reading::listable`](crate::Reading::listable)),
+/// so that the objects past them read back missing.
 ///
 /// # Errors
 ///

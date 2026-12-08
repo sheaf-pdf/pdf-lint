@@ -6,6 +6,7 @@ use std::fmt;
 use pdf_content_streams::{Color, LineCap, Paint, ResourceNeeds};
 use pdf_gfx::{BoxBorder, BoxBorderStyle, Canvas, Matrix, Point, Rect, Seg, UnencodableChar};
 use pdf_objects::Unreadable;
+use pdf_objects::limits::BudgetExhausted;
 
 use crate::error::Error;
 use crate::limits::Cap;
@@ -118,7 +119,8 @@ impl fmt::Debug for Appearance {
 /// [`Unreadable`](Self::Unreadable) come from reading a widget for it
 /// ([`widget_text`](super::widget_text),
 /// [`text_for_widget`](super::text_for_widget)). An [`Error`] of the read
-/// layer converts into it, a cap to [`Limit`](Self::Limit).
+/// layer converts into it, a cap to [`Limit`](Self::Limit) and the budget
+/// run out to [`Budget`](Self::Budget).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum Unmade {
@@ -141,9 +143,15 @@ pub enum Unmade {
          or sets the text too far out to be placed"
     )]
     NotFinite,
-    /// One of [`Limits`](crate::Limits)'s caps was exceeded.
+    /// One of this crate's constants, or of `pdf-annots`', was passed.
     #[error("exceeded cap on {0}")]
     Limit(Cap),
+    /// What the appearance is made of is past what's left of the caller's
+    /// budget: the bytes of its text, of a text stream decoded for it, and of
+    /// what its field's font decompresses to; or, from the read layer, what
+    /// [`Error::Budget`] says.
+    #[error(transparent)]
+    Budget(#[from] BudgetExhausted),
     /// The field isn't a text field.
     #[error("the field isn't a text field")]
     NotText,
@@ -201,6 +209,7 @@ impl From<Error> for Unmade {
     fn from(err: Error) -> Self {
         match err {
             Error::Limit(cap) => Self::Limit(cap),
+            Error::Budget(spent) => Self::Budget(spent),
             Error::Unreadable(unreadable) => Self::Unreadable(unreadable),
         }
     }

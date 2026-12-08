@@ -10,6 +10,7 @@ use std::ops::Range;
 
 use pdf_color::Spaces;
 use pdf_filters::{Backend, Faults, Layout, Predictor, Reading, decode_prefix_into_as};
+use pdf_objects::limits::Budget;
 use pdf_objects::{Dict, Object, ObjectId, Resolve, Unreadable};
 use pdf_tokenizer::decode::{self, NumberError, pdfium};
 use pdf_tokenizer::is_white_space;
@@ -18,7 +19,7 @@ use crate::data::{Places, RunLength, Searched, a85_end, a85_stop, ei_scan, find}
 use crate::error::{Error, ErrorKind};
 use crate::fault::{self, Fault, Sink};
 use crate::iter;
-use crate::limits::{CodedEnds, Limits};
+use crate::limits::{Caps, CodedEnds, Scanned};
 use crate::operand::{Operand, WORD, Within, hex, iso_name, literal, name};
 use crate::phases::phase;
 use crate::scan::{
@@ -33,7 +34,7 @@ use crate::unprinted::Len;
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ResCx {
     pub(crate) spaces: HashMap<Vec<u8>, u32>,
-    /// The names a cap of `Limits::color` was met for, in the order of
+    /// The names a count stopped short of, in the order of
     /// their bytes, so an image drawn in one is told in time that grows
     /// with their count's logarithm, not with it.
     pub(crate) capped: BTreeSet<Vec<u8>>,
@@ -48,7 +49,7 @@ impl ResCx {
 
     /// The color spaces `resources` names, a page's or a form's `/Resources`
     /// as written, each with its components as PDFium counts them
-    /// ([`pdf_color::components`]), under `limits.color`: none where it has no
+    /// ([`pdf_color::components`]), spending `budget`: none where it has no
     /// `/ColorSpace` dictionary as PDFium reaches one
     /// ([`Spaces`]), and no entry for a name whose value is a reference to
     /// nothing, as PDFium has no space there. An object that's
@@ -63,29 +64,31 @@ impl ResCx {
     /// says. Nothing is kept between calls, so a caller reading many pages of
     /// the same resources can hold what this gives.
     ///
-    /// Past a cap of `limits.color` a branch of a space doesn't load, with no
-    /// error, so it counts as that makes it, mostly 3, and an unfiltered
-    /// image drawn in it ends by that: [`ResCx::capped`] names them, an image
-    /// drawn in one says so ([`InlineImage::capped`]), and edits refuse
-    /// content that holds one ([`SpliceError::Capped`](crate::SpliceError::Capped)).
-    /// The cost has no cap of its own: it's the entries, times
-    /// [`space_visits`](pdf_color::Limits::space_visits), times what each
-    /// visit scans, and a caller reading untrusted files bounds it by its
-    /// own means for now.
+    /// Each object looked up for a space, and each subfunction written in
+    /// place, is a unit of `budget`'s work, as pdf-color counts them, the
+    /// dictionary's names one after another. Past what's left a branch of a
+    /// space doesn't load, with no error, as past pdf-color's depth, so it
+    /// counts as that makes it, mostly 3, and an unfiltered image drawn in it
+    /// ends by that: [`ResCx::capped`] names them, an image drawn in one says
+    /// so ([`InlineImage::capped`]), and edits refuse content that holds one
+    /// ([`SpliceError::Capped`](crate::SpliceError::Capped)). So the cost of
+    /// sizing a dictionary's spaces is bounded by the work given, whatever
+    /// its entries.
     ///
     /// ```
+    /// use pdf_content_streams::pdf_objects::limits::Budget;
     /// use pdf_content_streams::pdf_objects::{Object, ObjectId, dict, resolve_fn};
-    /// use pdf_content_streams::{Limits, ResCx, operations};
+    /// use pdf_content_streams::{ResCx, operations};
     ///
     /// let space = Object::from(vec![Object::name("Pattern"), Object::name("DeviceRGB")]);
     /// let resources = Object::from(dict! { "ColorSpace" => dict! { "CS0" => space } });
     /// let nothing = resolve_fn(|_: ObjectId| None);
-    /// let res = ResCx::read(nothing, Some(&resources), &Limits::DEFAULT).unwrap();
+    /// let res = ResCx::read(nothing, Some(&resources), &mut Budget::default()).unwrap();
     /// assert_eq!(res, ResCx::new([(b"CS0".to_vec(), 4)]));
     ///
     /// // An image drawn in it is sized by it, four components of 8 bits.
     /// let content = b"BI /W 1 /H 1 /BPC 8 /CS /CS0 ID EI x EI Q";
-    /// let mut read = operations(content, &res, &Limits::DEFAULT);
+    /// let mut read = operations(content, &res, Budget::default());
     /// let image = read.next().unwrap().unwrap().inline_image().unwrap();
     /// assert_eq!(&content[image.data()], b"EI x");
     /// ```
@@ -98,13 +101,13 @@ impl ResCx {
     pub fn read<'o, R: Resolve<'o> + Copy>(
         objects: R,
         resources: Option<&'o Object>,
-        limits: &Limits,
+        budget: &mut Budget,
     ) -> Result<ResCx, Unreadable> {
         phase!(DEBUG, "spaces");
         let Some(named) = Spaces::read(objects, resources)? else {
             return Ok(ResCx::none());
         };
-        let named = named.components(objects, &limits.color);
+        let named = named.components(objects, budget);
         // Room for every name at once, as most count: as many as the
         // dictionary's entries.
         let room = named.size_hint().1.unwrap_or_default();
@@ -121,25 +124,29 @@ impl ResCx {
         Ok(ResCx { spaces, capped })
     }
 
-    /// The names [`ResCx::read`] met a cap of `Limits::color` for, in the
-    /// order of their bytes, whose counts are what a branch not loading
-    /// makes them, and may not be what PDFium counts: empty but for a space
-    /// nested or spread far past anything written honestly, and always of
+    /// The names [`ResCx::read`] stopped short of counting whole, past
+    /// pdf-color's depth or the work it was given, in the order of their
+    /// bytes, whose counts are what a branch not loading makes them, and may
+    /// not be what PDFium counts: empty but for a space nested or spread far
+    /// past anything written honestly, or a budget spent, and always of
     /// [`ResCx::new`] and [`ResCx::none`]. An inline image drawn in one is
     /// capped ([`InlineImage::capped`]).
     ///
     /// ```
+    /// use pdf_content_streams::pdf_objects::limits::Bounds;
     /// use pdf_content_streams::pdf_objects::{Object, ObjectId, dict, resolve_fn};
-    /// use pdf_content_streams::{Limits, ResCx};
+    /// use pdf_content_streams::ResCx;
     ///
-    /// let nested = Object::from(vec![Object::from(vec![Object::name("DeviceGray")])]);
-    /// let resources = Object::from(dict! { "ColorSpace" => dict! { "CS0" => nested } });
-    /// let nothing = resolve_fn(|_: ObjectId| None);
-    /// let mut limits = Limits::DEFAULT;
-    /// assert_eq!(ResCx::read(nothing, Some(&resources), &limits).unwrap().capped().count(), 0);
-    /// limits.color.space_depth = 0;
-    /// let read = ResCx::read(nothing, Some(&resources), &limits).unwrap();
-    /// assert_eq!(read.capped().collect::<Vec<_>>(), [b"CS0"]);
+    /// // A space by reference: looking it up is a unit of work.
+    /// let gray = Object::from(vec![Object::name("DeviceGray")]);
+    /// let resources = Object::from(dict! { "ColorSpace" => dict! { "CS0" => Object::reference(5) } });
+    /// let objects = resolve_fn(|id: ObjectId| (id.number == 5).then_some(&gray));
+    /// let read = |work| {
+    ///     let mut budget = Bounds::DEFAULT.with_work(work).budget();
+    ///     ResCx::read(objects, Some(&resources), &mut budget).unwrap()
+    /// };
+    /// assert_eq!(read(1).capped().count(), 0);
+    /// assert_eq!(read(0).capped().collect::<Vec<_>>(), [b"CS0"]);
     /// ```
     pub fn capped(&self) -> iter::Capped<'_> {
         iter::Capped::new(self.capped.iter())
@@ -170,11 +177,12 @@ impl ResCx {
 /// it is, its dictionary and its data, as written.
 ///
 /// ```
-/// use pdf_content_streams::{Limits, ResCx, operations};
+/// use pdf_content_streams::pdf_objects::limits::Budget;
+/// use pdf_content_streams::{ResCx, operations};
 ///
 /// let content = b"q BI /W 4 /H 1 /BPC 8 /CS /G /L 4 ID abcd EI Q";
 /// let res = ResCx::none();
-/// let mut read = operations(content, &res, &Limits::DEFAULT);
+/// let mut read = operations(content, &res, Budget::default());
 /// read.next();
 /// let image = read.next().unwrap().unwrap().inline_image().unwrap();
 /// assert_eq!((image.at(), image.data()), (2..44, 37..41));
@@ -216,8 +224,8 @@ impl<'a> InlineImage<'a> {
     /// where its data ends, and what's read after it, may not be where
     /// PDFium has them: a name [`ResCx::capped`] names, or an array written
     /// in its dictionary that holds more values than
-    /// [`Limits::space_values`] (or [`Limits::values`]) or meets a cap of
-    /// [`Limits::color`] as it's counted. Such a space counts as one that
+    /// [`SPACE_VALUES`](crate::SPACE_VALUES), or past pdf-color's depth or
+    /// the work left as it's counted. Such a space counts as one that
     /// doesn't load, or a branch of it does, with no error, as a reader may
     /// read on; an edit refuses content that holds such an image
     /// ([`SpliceError::Capped`](crate::SpliceError::Capped)). A filtered
@@ -225,23 +233,22 @@ impl<'a> InlineImage<'a> {
     /// size decides whether PDFium reads its data at all.
     ///
     /// ```
-    /// use pdf_content_streams::{Limits, ResCx, operations};
+    /// use pdf_content_streams::pdf_objects::limits::Budget;
+    /// use pdf_content_streams::{ResCx, SPACE_VALUES, operations};
     ///
-    /// let content = b"BI /W 1 /H 1 /BPC 8 /CS [/Indexed /DeviceRGB 0 <000000>] ID xyz EI";
     /// let res = ResCx::none();
-    /// let image = |limits: &Limits| {
-    ///     let op = operations(content, &res, limits).next().unwrap().unwrap();
-    ///     let image = op.inline_image().unwrap();
+    /// let image = |space: &str| {
+    ///     let content = format!("BI /W 1 /H 1 /BPC 8 /CS {space} ID xyz EI");
+    ///     let read = operations(content.as_bytes(), &res, Budget::default()).next();
+    ///     let image = read.unwrap().unwrap().inline_image().unwrap();
     ///     (image.data().len(), image.capped())
     /// };
-    /// let mut limits = Limits::DEFAULT;
     /// // One component, of 8 bits, so a byte.
-    /// assert_eq!(image(&limits), (1, false));
-    /// // Its array holds five values: the array, two names, a number and a
-    /// // string. Past a cap of four, it counts as a space that doesn't load,
-    /// // three components.
-    /// limits.space_values = 4;
-    /// assert_eq!(image(&limits), (3, true));
+    /// assert_eq!(image("[/Indexed /DeviceRGB 0 <000000>]"), (1, false));
+    /// // Past `SPACE_VALUES` values, the array counts as a space that
+    /// // doesn't load, three components.
+    /// let many = format!("[/Indexed /DeviceRGB 0 <000000> {}]", "0 ".repeat(SPACE_VALUES));
+    /// assert_eq!(image(&many), (3, true));
     /// ```
     #[must_use]
     pub const fn capped(&self) -> bool {
@@ -281,13 +288,14 @@ impl<'a> InlineImage<'a> {
     /// of none, or no stream and so no image ([`ImageStream`]).
     ///
     /// ```
-    /// use pdf_content_streams::{ImageStream, Limits, ResCx, operations};
+    /// use pdf_content_streams::pdf_objects::limits::Budget;
+    /// use pdf_content_streams::{ImageStream, ResCx, operations};
     ///
     /// let content = b"BI /W 1 /H 1 /BPC 8 /CS /G /F /AHx ID 41> 7 EI \
     ///     BI /W 0 /H 1 /BPC 8 /CS /G ID xy EI \
     ///     BI /W 1 /H 1 /BPC 8 /CS /G /F /XYZ ID xy EI";
     /// let res = ResCx::none();
-    /// let read: Vec<_> = operations(content, &res, &Limits::DEFAULT)
+    /// let read: Vec<_> = operations(content, &res, Budget::default())
     ///     .map(|op| op.unwrap().inline_image().unwrap().stream())
     ///     .collect();
     /// // The filter's end, and the tokens before `EI` with it.
@@ -375,21 +383,21 @@ impl<'a> InlineImage<'a> {
     }
 
     /// Converts this inline image's parameters into an expanded [`Dict`] suitable for stream
-    /// filter-chain and color-space readers, under `limits`.
+    /// filter-chain and color-space readers, each read as [`Operand::object`] reads it.
     ///
     /// Abbreviated keys from ISO 32000-2 §8.9.7 Table 91 (`BPC`, `CS`, `D`, `DP`, `F`, `H`, `IM`,
     /// `I`, `L`, `W`) are expanded to their canonical names using the same duplicate/conflict
     /// selection as [`InlineImage::entry`], and abbreviated value names from Table 92 (`G`, `RGB`,
     /// `CMYK`, `I`, `AHx`, `A85`, `LZW`, `Fl`, `RL`, `CCF`, `DCT`) are expanded on `/ColorSpace`
-    /// and `/Filter`. Returns `None` if any selected parameter fails to parse as an [`Object`]
-    /// within `limits`.
+    /// and `/Filter`. Returns `None` if any selected parameter fails to parse as an [`Object`].
     ///
     /// ```
-    /// use pdf_content_streams::{Limits, ResCx, operations};
+    /// use pdf_content_streams::pdf_objects::limits::Budget;
+    /// use pdf_content_streams::{ResCx, operations};
     ///
     /// let content = b"BI /W 2 /H 1 /BPC 8 /CS [/I /RGB 1 <000000ffffff>] /F [/A85 /CCF] /DP [null << /K -1 >>] ID ~> EI";
-    /// let op = operations(content, &ResCx::none(), &Limits::DEFAULT).next().unwrap().unwrap();
-    /// let dict = op.inline_image().unwrap().to_dict(&Limits::DEFAULT).unwrap();
+    /// let op = operations(content, &ResCx::none(), Budget::default()).next().unwrap().unwrap();
+    /// let dict = op.inline_image().unwrap().to_dict().unwrap();
     /// assert_eq!(dict.get(b"Width").and_then(|o| o.as_integer()), Some(2));
     /// let cs = dict.get(b"ColorSpace").and_then(|o| o.as_array()).unwrap();
     /// assert_eq!(cs[0].as_name(), Some(&b"Indexed"[..]));
@@ -399,7 +407,12 @@ impl<'a> InlineImage<'a> {
     /// assert_eq!(filters[1].as_name(), Some(&b"CCITTFaxDecode"[..]));
     /// ```
     #[must_use]
-    pub fn to_dict(&self, limits: &Limits) -> Option<Dict> {
+    pub fn to_dict(&self) -> Option<Dict> {
+        self.to_dict_under(Caps::DEFAULT)
+    }
+
+    /// [`InlineImage::to_dict`], its values read under `caps`.
+    pub(crate) fn to_dict_under(&self, caps: Caps) -> Option<Dict> {
         let mut known = ImageDict::default();
         let mut extras: Vec<(Vec<u8>, Range<usize>)> = Vec::new();
         image_dict(
@@ -436,7 +449,7 @@ impl<'a> InlineImage<'a> {
         let mut out = Dict::new();
         for (i, &(full, _, _)) in KEYS.iter().enumerate() {
             if let Some(range) = known.get(self.content, i) {
-                let obj = Operand::new(self.content, range).object(limits)?;
+                let obj = Operand::new(self.content, range).object_under(caps)?;
                 let obj = match i {
                     CS => expand_color_space(obj, 0),
                     F => expand_filter_value(obj),
@@ -446,7 +459,7 @@ impl<'a> InlineImage<'a> {
             }
         }
         for (key, range) in extras {
-            let obj = Operand::new(self.content, range).object(limits)?;
+            let obj = Operand::new(self.content, range).object_under(caps)?;
             out.set(key, obj);
         }
         Some(out)
@@ -506,13 +519,16 @@ pub(crate) enum Found {
 /// its searches for where an image's data ends, and its walks to `EI` past
 /// those ends, remembered, so content of many images whose data doesn't
 /// end, or whose ends have no `EI` after them, is searched and walked
-/// once, not once for each image; and what finding their ends may cost
-/// yet ([`Limits::image_ends`]), with one buffer for what decoding gives.
+/// once, not once for each image; the reading's budget, which finding
+/// their ends and counting their color spaces spend, with what finding ends
+/// has scanned; and one buffer for what decoding gives.
 #[derive(Clone)]
 pub(crate) struct Images<'a, 'r> {
     s: &'a [u8],
     res: &'r ResCx,
-    lim: Limits,
+    caps: Caps,
+    /// How DCT and CCITTFax data's ends are found.
+    pub(crate) ends: CodedEnds,
     /// The last search for ASCIIHex data's end, its `>`.
     hex: Searched,
     /// The last search for where ASCII85 data stops.
@@ -527,8 +543,11 @@ pub(crate) struct Images<'a, 'r> {
     soi: Searched,
     /// The walks to `EI` from where a filter's data ends.
     walks: Walks,
-    /// What finding images' ends may cost yet in this reading, in bytes.
-    budget: usize,
+    /// The reading's budget, the call's, lent to it.
+    pub(crate) budget: Budget,
+    /// What finding images' ends has decoded or read in vain so far, a unit
+    /// of the budget's work each [`WORK_BYTES`](pdf_objects::limits::WORK_BYTES).
+    scanned: Scanned,
     /// What decoding an image's data gives, emptied after each image.
     decoded: Vec<u8>,
 }
@@ -539,18 +558,21 @@ impl fmt::Debug for Images<'_, '_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Images")
             .field("content", &Len(self.s.len()))
+            .field("ends", &self.ends)
             .field("budget", &self.budget)
+            .field("scanned", &self.scanned)
             .field("decoded", &Len(self.decoded.len()))
             .finish_non_exhaustive()
     }
 }
 
 impl<'a, 'r> Images<'a, 'r> {
-    pub(crate) fn new(s: &'a [u8], res: &'r ResCx, lim: Limits) -> Images<'a, 'r> {
+    pub(crate) fn new(s: &'a [u8], res: &'r ResCx, caps: Caps, budget: Budget) -> Images<'a, 'r> {
         Images {
             s,
             res,
-            lim,
+            caps,
+            ends: CodedEnds::StandIn,
             hex: Searched::default(),
             a85: Searched::default(),
             run_length: RunLength::default(),
@@ -558,9 +580,16 @@ impl<'a, 'r> Images<'a, 'r> {
             #[cfg(feature = "image-ends")]
             soi: Searched::default(),
             walks: Walks::default(),
-            budget: lim.image_ends,
+            budget,
+            scanned: Scanned::new(caps.scan_unit),
             decoded: Vec::new(),
         }
+    }
+
+    /// The same, read under `caps`, before any image is.
+    pub(crate) fn under(&mut self, caps: Caps) {
+        self.caps = caps;
+        self.scanned = Scanned::new(caps.scan_unit);
     }
 
     /// The inline image whose `BI` is at `bi`, or none, where a keyword
@@ -570,8 +599,9 @@ impl<'a, 'r> Images<'a, 'r> {
     /// as they're read; then, the image read, its keys', what ends its
     /// dictionary, its `ID`'s, its length's and what's before its `EI`,
     /// white-space among it. Where finding its data's end would cost more
-    /// than is left of [`Limits::image_ends`] for the reading, an error at
-    /// `bi` ([`ErrorKind::ImageEnds`]).
+    /// than is left of the reading's work, an error at `bi`
+    /// ([`ErrorKind::ImageEnds`]); and where its data is past the budget's
+    /// `stream_bytes`, one ([`ErrorKind::InlineImageSize`]).
     pub(crate) fn read(&mut self, bi: usize, sink: &mut impl Sink<'a>) -> Result<Image, Error> {
         let s = self.s;
         let unterminated = Error {
@@ -580,12 +610,12 @@ impl<'a, 'r> Images<'a, 'r> {
         };
         let mut dict = ImageDict::default();
         let set = |key: &[u8], value| dict.set(key, value);
-        let read = image_dict(s, bi, self.lim.depth, set, &mut ());
+        let read = image_dict(s, bi, self.caps.depth, set, &mut ());
         // An image's dictionary, or one that doesn't end, read again for
         // its tokens' faults, told as they're read, before what's after
         // them; not a `BI`'s that begins none, whose tokens are content.
         if sink.wants() && !matches!(read, Ok(Ends::Keyword(_))) {
-            image_dict(s, bi, self.lim.depth, |_, _| {}, sink)?;
+            image_dict(s, bi, self.caps.depth, |_, _| {}, sink)?;
         }
         let ends = read?;
         let (between, at) = match &ends {
@@ -636,7 +666,7 @@ impl<'a, 'r> Images<'a, 'r> {
                 (start..end, ei.end, Found::Counted)
             }
             End::Size(_) => return Err(unterminated),
-            End::Filter(end, decoded) => match self.walks.ei_from(s, end, self.lim.depth) {
+            End::Filter(end, decoded) => match self.walks.ei_from(s, end, self.caps.depth) {
                 Ok(ei) => (start..end, ei.end, Found::Filter),
                 // No `EI` after the filter's end: PDFium keeps no stream
                 // of the data, and reads on from its start. What was read
@@ -667,7 +697,7 @@ impl<'a, 'r> Images<'a, 'r> {
             }
         };
         self.spend(bi, vain)?;
-        if data.len() > self.lim.inline_image {
+        if data.len() > self.budget.stream_bytes() {
             return Err(Error {
                 at: bi,
                 kind: ErrorKind::InlineImageSize,
@@ -768,7 +798,7 @@ impl<'a, 'r> Images<'a, 'r> {
         let mut between: Option<Range<usize>> = None;
         let mut before_ei = None;
         let mut at = data.end;
-        while let Some(Ok((r, _))) = next_raw(s, at, self.lim.depth) {
+        while let Some(Ok((r, _))) = next_raw(s, at, self.caps.depth) {
             if r.end == end && &s[r.clone()] == b"EI" {
                 before_ei = Some(at..r.start);
                 break;
@@ -846,7 +876,7 @@ impl<'a, 'r> Images<'a, 'r> {
     /// overflows there; chromium/8076 and chromium/8125, which this follows,
     /// divide, rounding up, as here.) And whether its color space was
     /// counted past a cap ([`Images::components`]).
-    fn size(&self, dict: &ImageDict) -> (Option<u32>, bool) {
+    fn size(&mut self, dict: &ImageDict) -> (Option<u32>, bool) {
         let s = self.s;
         let value = |key| dict.get(s, key).map_or(0, |r| integer(&s[r]));
         let counted = dict.get(s, CS).and_then(|cs| self.components(&s[cs]));
@@ -872,9 +902,10 @@ impl<'a, 'r> Images<'a, 'r> {
     /// an abbreviation looked up by its full name (`/I` as `/Indexed`).
     /// What it can't make out has 3, as in PDFium. And whether that's
     /// counted past a cap: a name [`ResCx::capped`] names, or an array past
-    /// [`Limits::space_values`] or [`Limits::values`], or one a cap of
-    /// [`Limits::color`] was met for, counting it.
-    fn components(&self, cs: &[u8]) -> Option<(u64, bool)> {
+    /// [`SPACE_VALUES`](crate::SPACE_VALUES) or [`VALUES`](crate::VALUES),
+    /// or one counting it stopped short of, past pdf-color's depth or the
+    /// reading's work, which its subfunctions written in place spend.
+    fn components(&mut self, cs: &[u8]) -> Option<(u64, bool)> {
         if let Some(n) = name(cs) {
             return match expanded(&n).unwrap_or(&n) {
                 b"DeviceGray" => Some((1, false)),
@@ -888,7 +919,7 @@ impl<'a, 'r> Images<'a, 'r> {
         }
         // An array is the object PDFium's parser holds ([`object`]), counted
         // as a resources dictionary's would be, once its values are counted,
-        // nothing built, under [`Limits::space_values`]. A DeviceN space
+        // nothing built, under [`SPACE_VALUES`](crate::SPACE_VALUES). A DeviceN space
         // names its colorants in an array, which an array here never holds,
         // as PDFium opens none in an array outside a dictionary: so it's one
         // that doesn't load. It holds no reference, as content has none to
@@ -897,15 +928,15 @@ impl<'a, 'r> Images<'a, 'r> {
         //
         // [`object`]: crate::object
         let array = Operand::new(cs, 0..cs.len());
-        let space = match array.object_within(&self.lim, self.lim.space_values, false) {
-            Within::Read(..) => array.object_within(&self.lim, self.lim.space_values, true),
+        let space = match array.object_within(self.caps, self.caps.space_values, false) {
+            Within::Read(..) => array.object_within(self.caps, self.caps.space_values, true),
             Within::Values | Within::Cap => return Some((3, true)),
         };
         let Within::Read(Some(space), _) = space else {
             return Some((3, false));
         };
         let nothing = pdf_objects::resolve_fn(|_: ObjectId| None);
-        let counted = pdf_color::counted(nothing, &space, &self.lim.color);
+        let counted = pdf_color::counted(nothing, &space, &mut self.budget);
         Some(counted.map_or((3, false), |read| {
             (read.count.map_or(3, u64::from), read.capped)
         }))
@@ -957,16 +988,17 @@ impl<'a, 'r> Images<'a, 'r> {
                 predictor: Predictor::None,
             },
         };
+        let room = self.room();
         let (prefix, decoded) = decode_prefix_into_as(
             data,
             filter,
-            self.budget.saturating_add(1),
+            room.saturating_add(1),
             Backend::ZlibRs,
             Reading::Pdfium,
             &mut self.decoded,
         );
         self.decoded.clear();
-        if prefix.decoded > self.budget {
+        if prefix.decoded > room {
             return Err(Error {
                 at: bi,
                 kind: ErrorKind::ImageEnds,
@@ -1052,7 +1084,7 @@ impl<'a, 'r> Images<'a, 'r> {
     /// Where an image's DCT or CCITTFax data from `start` ends, what
     /// finding it read in vain, whatever comes after it, and, where a
     /// decoder found its end, how to find where the data ends as ISO 32000-2
-    /// reads it ([`IsoEnd`]): as the reading asks ([`Limits::coded_ends`]),
+    /// reads it ([`IsoEnd`]): as the reading asks ([`CodedEnds`]),
     /// the stand-in's ([`Images::stand_in`]), nothing decoded, or, with the
     /// `image-ends` feature, the decoders' (`Images::decoders_end`).
     // Without the feature, the stand-in takes only where the data starts.
@@ -1064,7 +1096,7 @@ impl<'a, 'r> Images<'a, 'r> {
         filter: Filter,
         dict: &ImageDict,
     ) -> Result<(End, usize, IsoEnd), Error> {
-        match self.lim.coded_ends {
+        match self.ends {
             CodedEnds::StandIn => Ok((self.stand_in(start, filter), 0, IsoEnd::None)),
             #[cfg(feature = "image-ends")]
             CodedEnds::Decoded => self.decoders_end(bi, start, filter, dict),
@@ -1102,13 +1134,12 @@ impl<'a, 'r> Images<'a, 'r> {
             Filter::Dct => {
                 let soi = (self.soi.from(start, |at| find(s, at, b"\xff\xd8")))
                     .map_or(0, |soi| soi - start);
-                let decoded =
-                    decoders::dct(data, soi, width as u32, self.budget, &mut self.decoded).ok_or(
-                        Error {
-                            at: bi,
-                            kind: ErrorKind::ImageEnds,
-                        },
-                    )?;
+                let room = self.room();
+                let decoded = decoders::dct(data, soi, width as u32, room, &mut self.decoded)
+                    .ok_or(Error {
+                        at: bi,
+                        kind: ErrorKind::ImageEnds,
+                    })?;
                 self.spend(bi, decoded.made)?;
                 // Its decoder read to just past its end of image, or, a
                 // JPEG of one scan, to past the marker it stopped at, where
@@ -1190,11 +1221,20 @@ impl<'a, 'r> Images<'a, 'r> {
     /// reading spent, for the image whose `BI` is at `bi`: past the
     /// budget, an error there.
     fn spend(&mut self, bi: usize, n: usize) -> Result<(), Error> {
-        self.budget = self.budget.checked_sub(n).ok_or(Error {
+        let n = u64::try_from(n).unwrap_or(u64::MAX);
+        (self.scanned.charge(&mut self.budget, n)).map_err(|_| Error {
             at: bi,
             kind: ErrorKind::ImageEnds,
-        })?;
-        Ok(())
+        })
+    }
+
+    /// What finding an image's end may decode yet, in bytes: what's left of
+    /// the reading's work, and, as what's decoded is held while it's
+    /// decoded, no more than one item may come to, nor than the memory left
+    /// ([`Budget::stream_limit`]).
+    fn room(&self) -> usize {
+        let work = usize::try_from(self.scanned.room(&self.budget)).unwrap_or(usize::MAX);
+        work.min(self.budget.stream_limit())
     }
 
     /// An image's data from `start` to the next `EI` operator, the
@@ -1208,7 +1248,7 @@ impl<'a, 'r> Images<'a, 'r> {
 
     /// The next `EI` operator from `at` ([`ei_from`]).
     fn ei_from(&self, at: usize) -> Option<Range<usize>> {
-        ei_from(self.s, at, self.lim.depth)
+        ei_from(self.s, at, self.caps.depth)
     }
 }
 

@@ -6,14 +6,15 @@
 use std::fmt;
 
 use pdf_objects::fault::{Place, Sink};
+use pdf_objects::limits::Budget;
 use pdf_objects::{
     Dict, Object, ObjectId, Resolve, Rules, Span, Stream, Streams, Unreadable, Value,
 };
 
 use crate::count::{Hop, Walk, float, integer};
 use crate::fault::Fault;
-use crate::limits::Limits;
-use crate::walk::{Reached, StreamDecodeErr, decode_stream_or_inline, through_refs};
+use crate::limits::Caps;
+use crate::walk::{Purse, Reached, StreamDecodeErr, decode_held, through_refs};
 
 use ps::{Program, PsParseError};
 
@@ -227,10 +228,12 @@ pub enum FunctionKind {
 
 /// A parsed, ready-to-evaluate ISO 32000-2 §7.10 PDF function.
 ///
-/// Constructed via [`Function::read`] (or [`Function::read_at`]) under explicit [`Limits`] and
-/// [`Rules`], and evaluated via [`Function::eval`] or [`Function::eval_vec`] with zero panics on
-/// any input. Execution bounds (`postscript_ops`, `postscript_stack`, `space_depth`) and active
-/// [`Rules`] are captured when the function is read so evaluation requires no `&Limits` parameter.
+/// Constructed via [`Function::read`] (or [`Function::read_at`]) under the call's
+/// [`Budget`] and explicit [`Rules`], and evaluated via [`Function::eval`] or
+/// [`Function::eval_vec`] with zero panics on any input. A PostScript function's bounds
+/// ([`POSTSCRIPT_OPS`](crate::POSTSCRIPT_OPS), [`POSTSCRIPT_STACK`](crate::POSTSCRIPT_STACK),
+/// [`SPACE_DEPTH`](crate::SPACE_DEPTH)) and the active [`Rules`] are captured when the function
+/// is read, so evaluation needs no budget.
 #[derive(Clone, PartialEq)]
 pub struct Function {
     domain: Vec<(f32, f32)>,
@@ -308,28 +311,54 @@ impl Function {
     /// Note that `Type 0` sampled functions with `/Order 3` (cubic spline) are accepted without
     /// fault and evaluated using multilinear (`/Order 1`) interpolation, matching PDFium.
     ///
-    /// Returns `Ok(None)` when `value` cannot be loaded as a function under `rules` and `limits`,
-    /// reporting spec departures to `sink` when `sink.wants()` is `true`. Passing `&mut ()`
-    /// produces the exact same `Result<Option<Function>, Unreadable>` without constructing fault
-    /// diagnostics.
+    /// Returns `Ok(None)` when `value` cannot be loaded as a function under `rules` and what's left
+    /// of `budget`, reporting spec departures to `sink` when `sink.wants()` is `true`. Passing
+    /// `&mut ()` produces the exact same `Result<Option<Function>, Unreadable>` without
+    /// constructing fault diagnostics. Each object looked up and each subfunction written in place
+    /// is a unit of `budget`'s work; a sampled function's values (4 bytes each), and each function
+    /// read what it keeps of its own (itself and its arrays), are charged to its memory, the
+    /// function holding them; and each stream decoded, one coming to at most
+    /// [`Budget::stream_limit`], is charged its bytes to the memory while they're held, given back
+    /// once the values or the program are made of them, and to the work, a unit each
+    /// [`WORK_BYTES`](pdf_objects::limits::WORK_BYTES). So a function that names one subfunction
+    /// many times, kept once for each, keeps no more than `budget`'s memory
+    /// ([`Fault::TooMuchKept`]); and what a caller gives back once it lets the function go is what
+    /// the read left charged.
     ///
     /// # Errors
     ///
     /// Returns [`Unreadable`] for non-recoverable reader failures (`Why::Capped`, `Why::Locked`,
     /// `Why::Source`, `Why::Detached`). Damaged objects/streams (`Why::Damaged`, `Why::Filter`)
-    /// and `Limits` caps (`Why::Limit`) report a [`Fault`] and return `Ok(None)`.
+    /// and a stream past its limit (`Why::Limit`) report a [`Fault`] and return `Ok(None)`.
     pub fn read<'o, O, S>(
         objects: O,
         value: &'o Object,
         rules: Rules,
-        limits: &Limits,
+        budget: &mut Budget,
         sink: &mut S,
     ) -> Result<Option<Function>, Unreadable>
     where
         O: Resolve<'o> + Streams,
         S: Sink<Fault> + ?Sized,
     {
-        FuncReader::new(objects, rules, limits, sink).func(value, None, 0)
+        FuncReader::new(objects, rules, Caps::DEFAULT, budget, sink).func(value, None, 0)
+    }
+
+    /// [`Function::read`], under `caps`.
+    #[cfg(any(test, fuzzing))]
+    pub(crate) fn read_under<'o, O, S>(
+        objects: O,
+        value: &'o Object,
+        rules: Rules,
+        caps: Caps,
+        budget: &mut Budget,
+        sink: &mut S,
+    ) -> Result<Option<Function>, Unreadable>
+    where
+        O: Resolve<'o> + Streams,
+        S: Sink<Fault> + ?Sized,
+    {
+        FuncReader::new(objects, rules, caps, budget, sink).func(value, None, 0)
     }
 
     /// Like [`Function::read`], but supplies an explicit `direct_id` when `value` is an already-
@@ -344,14 +373,39 @@ impl Function {
         value: &'o Object,
         direct_id: Option<ObjectId>,
         rules: Rules,
-        limits: &Limits,
+        budget: &mut Budget,
         sink: &mut S,
     ) -> Result<Option<Function>, Unreadable>
     where
         O: Resolve<'o> + Streams,
         S: Sink<Fault> + ?Sized,
     {
-        FuncReader::new(objects, rules, limits, sink).func(value, direct_id, 0)
+        Function::read_at_under(
+            objects,
+            value,
+            direct_id,
+            rules,
+            Caps::DEFAULT,
+            budget,
+            sink,
+        )
+    }
+
+    /// [`Function::read_at`], under `caps`.
+    pub(crate) fn read_at_under<'o, O, S>(
+        objects: O,
+        value: &'o Object,
+        direct_id: Option<ObjectId>,
+        rules: Rules,
+        caps: Caps,
+        budget: &mut Budget,
+        sink: &mut S,
+    ) -> Result<Option<Function>, Unreadable>
+    where
+        O: Resolve<'o> + Streams,
+        S: Sink<Fault> + ?Sized,
+    {
+        FuncReader::new(objects, rules, caps, budget, sink).func(value, direct_id, 0)
     }
 
     /// Function type (`Sampled`, `Exponential`, `Stitching`, or `PostScript`).
@@ -387,6 +441,42 @@ impl Function {
     #[must_use]
     pub fn range(&self) -> Option<&[(f32, f32)]> {
         self.range.as_deref()
+    }
+
+    /// What the function keeps of its own, in bytes, as its read charges the
+    /// call's memory for it: itself and the arrays it holds, but not its
+    /// subfunctions, each charged as it's read, nor a sampled function's
+    /// values, charged as they're decoded.
+    fn own_bytes(&self) -> usize {
+        let inner = match &self.inner {
+            FunctionInner::Sampled(d) => {
+                size_of_val(d.sizes.as_slice()) + size_of_val(d.encode.as_slice())
+            }
+            FunctionInner::Exponential(d) => {
+                size_of_val(d.c0.as_slice()) + size_of_val(d.c1.as_slice())
+            }
+            FunctionInner::Stitching(d) => {
+                size_of_val(d.bounds.as_slice()) + size_of_val(d.encode.as_slice())
+            }
+            FunctionInner::PostScript(p) => p.code_bytes(),
+        };
+        size_of::<Function>()
+            + size_of_val(self.domain.as_slice())
+            + self.range.as_deref().map_or(0, size_of_val)
+            + inner
+    }
+
+    /// What the function and its subfunctions keep, in bytes, a sampled
+    /// function's values among it: what their reads charged the call's
+    /// memory for what they keep.
+    #[cfg(any(test, fuzzing))]
+    pub(crate) fn kept(&self) -> usize {
+        let below = match &self.inner {
+            FunctionInner::Sampled(d) => d.samples.len() * SAMPLE_BYTES,
+            FunctionInner::Stitching(d) => d.functions.iter().map(Function::kept).sum(),
+            FunctionInner::Exponential(_) | FunctionInner::PostScript(_) => 0,
+        };
+        self.own_bytes() + below
     }
 
     /// Evaluates the function on `inputs[..self.inputs()]`, writing into
@@ -537,14 +627,19 @@ fn eval_stitching(
     data.functions[idx].eval_with_rules(&[mapped], out, rules_override)
 }
 
+/// The bytes a sampled function's value is held in.
+const SAMPLE_BYTES: usize = size_of::<f32>();
+
 struct FuncReader<'l, O, S: ?Sized> {
     objects: O,
     rules: Rules,
-    limits: &'l Limits,
+    caps: Caps,
+    /// The call's budget: a unit of work a lookup or a subfunction written in
+    /// place, and what's decoded and kept, in bytes, of its memory.
+    budget: &'l mut Budget,
     sink: &'l mut S,
-    visits: usize,
     visits_told: bool,
-    samples_used: usize,
+    kept_told: bool,
     path: Vec<ObjectId>,
 }
 
@@ -553,15 +648,15 @@ where
     O: Resolve<'o> + Streams,
     S: Sink<Fault> + ?Sized,
 {
-    fn new(objects: O, rules: Rules, limits: &'l Limits, sink: &'l mut S) -> Self {
+    fn new(objects: O, rules: Rules, caps: Caps, budget: &'l mut Budget, sink: &'l mut S) -> Self {
         Self {
             objects,
             rules,
-            limits,
+            caps,
+            budget,
             sink,
-            visits: 0,
             visits_told: false,
-            samples_used: 0,
+            kept_told: false,
             path: Vec::new(),
         }
     }
@@ -574,8 +669,7 @@ where
     }
 
     fn spend(&mut self, at: Option<Span>) -> bool {
-        if self.visits < self.limits.space_visits {
-            self.visits += 1;
+        if self.budget.charge_work(1).is_ok() {
             return true;
         }
         if !std::mem::replace(&mut self.visits_told, true) {
@@ -584,14 +678,27 @@ where
         false
     }
 
+    /// `function`, read where `at` has it written, charged what it keeps of
+    /// its own to the call's memory: none past what's left, told once. So a
+    /// function that names one subfunction many times, kept once for each,
+    /// keeps no more than the memory it's read with.
+    fn keep(&mut self, at: Option<Span>, function: Function) -> Option<Function> {
+        if self.budget.charge_bytes(function.own_bytes()).is_ok() {
+            return Some(function);
+        }
+        if !std::mem::replace(&mut self.kept_told, true) {
+            self.say(at, Fault::TooMuchKept);
+        }
+        None
+    }
+
     fn through(&mut self, written: &'o Object) -> Result<Reached<'o>, Unreadable> {
         through_refs(
             &self.objects,
             written,
             self.rules == Rules::Pdfium,
-            self.limits.space_depth,
-            self.limits.space_visits,
-            &mut self.visits,
+            self.caps.space_depth,
+            &mut Purse::Work(&mut *self.budget),
             &mut self.visits_told,
             &mut self.path,
             self.sink,
@@ -685,11 +792,11 @@ where
         direct_id: Option<ObjectId>,
         depth: usize,
     ) -> Result<Option<Function>, Unreadable> {
-        if depth > self.limits.space_depth {
+        if depth > self.caps.space_depth {
             self.say(written.at(), Fault::TooDeep);
             return Ok(None);
         }
-        self.entered(written, Some(Fault::NotAFunction), |reader, obj| {
+        let read = self.entered(written, Some(Fault::NotAFunction), |reader, obj| {
             let stream_id = written
                 .as_reference()
                 .and(reader.path.last().copied())
@@ -825,7 +932,8 @@ where
                 }
                 _ => Ok(None),
             }
-        })
+        })?;
+        Ok(read.and_then(|function| self.keep(written.at(), function)))
     }
 
     fn read_sampled(
@@ -909,25 +1017,17 @@ where
             })?;
         }
 
+        // The values are kept, each charged to the call's memory: past what's
+        // left of it, the function doesn't load, its stream not decoded.
+        let room = self.budget.bytes_remaining() / SAMPLE_BYTES;
         let mut total_samples = n;
         for &s in &sizes {
-            let Some(prod) = total_samples
-                .checked_mul(s)
-                .filter(|&p| p <= self.limits.sample_values)
-            else {
+            let Some(prod) = total_samples.checked_mul(s).filter(|&p| p <= room) else {
                 self.say(at, Fault::TooManySamples);
                 return Ok(None);
             };
             total_samples = prod;
         }
-        let Some(new_samples_used) = self
-            .samples_used
-            .checked_add(total_samples)
-            .filter(|&u| u <= self.limits.sample_values)
-        else {
-            self.say(at, Fault::TooManySamples);
-            return Ok(None);
-        };
         let Some(total_bits) = total_samples.checked_mul(bps as usize) else {
             self.say(at, Fault::TooManySamples);
             return Ok(None);
@@ -971,18 +1071,27 @@ where
             None => range.to_vec(),
         };
 
-        let samples = match decode_stream_or_inline(
-            &self.objects,
-            stream,
-            stream_id,
-            self.limits.stream_bytes,
-        ) {
+        let samples = match decode_held(&self.objects, stream, stream_id, self.budget) {
             Ok(raw) => {
-                if raw.len() < needed_bytes {
+                let held = raw.len();
+                let unpacked = if held < needed_bytes {
                     self.say(at, Fault::SampleDataLength);
-                    return Ok(None);
+                    None
+                } else if (self.budget)
+                    .charge_bytes(total_samples.saturating_mul(SAMPLE_BYTES))
+                    .is_err()
+                {
+                    self.say(at, Fault::TooManySamples);
+                    None
+                } else {
+                    Some(unpack_samples(&raw, total_samples, bps, n, &decode))
+                };
+                // The stream's bytes are let go once its values are unpacked.
+                self.budget.release_bytes(held);
+                match unpacked {
+                    Some(samples) => samples,
+                    None => return Ok(None),
                 }
-                unpack_samples(&raw, total_samples, bps, n, &decode)
             }
             Err(StreamDecodeErr::Limit) => {
                 self.say(at, Fault::TooManySamples);
@@ -995,7 +1104,6 @@ where
             Err(StreamDecodeErr::Unreadable(e)) => return Err(e),
         };
 
-        self.samples_used = new_samples_used;
         Ok(Some(SampledData {
             sizes,
             encode,
@@ -1234,13 +1342,14 @@ where
         stream_id: Option<ObjectId>,
         at: Option<Span>,
     ) -> Result<Option<Program>, Unreadable> {
-        let parsed = match decode_stream_or_inline(
-            &self.objects,
-            stream,
-            stream_id,
-            self.limits.stream_bytes,
-        ) {
-            Ok(bytes) => Program::parse(&bytes, self.rules, self.limits),
+        let parsed = match decode_held(&self.objects, stream, stream_id, self.budget) {
+            Ok(bytes) => {
+                let parsed = Program::parse(&bytes, self.rules, self.caps);
+                // The program's text is let go once it's parsed: what it
+                // keeps is charged as the function is kept.
+                self.budget.release_bytes(bytes.len());
+                parsed
+            }
             Err(StreamDecodeErr::Limit) => {
                 self.say(at, Fault::TooManyOps);
                 return Ok(None);

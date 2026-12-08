@@ -8,15 +8,16 @@ use pdf_content_streams::{Concat, FillRule};
 use pdf_gfx::{ActiveColorSpace, Event, Matrix, Point, Rect};
 use pdf_objects::Why;
 use pdf_objects::fault::{Place, Sink};
+use pdf_objects::limits::Budget;
 use pdf_objects::{Dict, Object, ObjectId, Resolve, Streams, Unreadable};
 use vello_cpu::Pixmap as VelloPixmap;
 
 use crate::canvas2d::{Canvas2d, build_vello_pixmap_straight, segs_to_bez_path};
 use crate::engine::stream::render_stream_into;
-use crate::engine::{RenderCtx, RenderState, check_cancelled, rect_to_segs};
+use crate::engine::{Decoded, RenderCtx, RenderState, check_cancelled, rect_to_segs};
 use crate::error::Error;
 use crate::fault::Fault;
-use crate::limits::LimitKind;
+use crate::limits::MESH_TRIANGLES;
 use crate::opts::RenderOpts;
 use crate::phases::phase;
 
@@ -177,22 +178,20 @@ where
         ActiveColorSpace::Pattern | _ => None,
     };
 
+    // What the space prepared holds is charged as it's prepared, and given
+    // back when the cache lets it go.
+    let since = state.since();
     let prepared = if let Some(obj) = space_obj {
         let mut csink = ColorSink(sink);
-        if let Some(space) = Space::read(objects, obj, &ctx.opts.limits.color, &mut csink)? {
+        let budget = &mut state.budget;
+        if let Some(space) = Space::read(objects, obj, budget, &mut csink)? {
             // Uncolored `/Pattern` space `[/Pattern /BaseSpace]` evaluates its underlying
             // base space when painting an uncolored tiling pattern.
             let target_space = match &space {
                 Space::Pattern(Some(base)) => base.as_ref(),
                 other => other,
             };
-            PreparedSpace::from_space(
-                objects,
-                target_space,
-                &eval_opts,
-                &ctx.opts.limits.color,
-                &mut csink,
-            )?
+            PreparedSpace::from_space(objects, target_space, &eval_opts, budget, &mut csink)?
         } else {
             None
         }
@@ -208,10 +207,12 @@ where
         None => Some([0, 0, 0, alpha_u8]),
     };
 
+    let held = state.charged_since(since);
     if state.color_cache.len() >= 64 {
-        state.color_cache.clear();
+        state.let_go_colors();
     }
     state.color_cache.insert(full_key, prepared);
+    state.color_held = state.color_held.saturating_add(held);
     Ok(result)
 }
 
@@ -314,7 +315,7 @@ where
 {
     let objects = ctx.objects;
     check_cancelled(ctx.opts)?;
-    if layer_depth + 1 > ctx.opts.limits.max_layer_depth {
+    if layer_depth + 1 > state.caps.layer_depth {
         sink.fault(Place::new(None, None), Fault::LayerDepthExceeded);
         state.approximated = true;
         return Ok(ResolvedPaint::None);
@@ -385,12 +386,12 @@ where
                 return Ok(ResolvedPaint::None);
             }
 
-            if ctx.opts.limits.max_tile_side == 0 || ctx.opts.limits.max_tile_pixels == 0 {
-                return Err(Error::Limit(LimitKind::PatternCells));
-            }
+            // A cell is drawn at no more than `TILE_SIDE` a side and scaled to
+            // fit; its pixels are charged to the budget's memory as it's
+            // drawn, and again as the scene caches keep it.
             let sx = pat_to_device.a.hypot(pat_to_device.b);
             let sy = pat_to_device.c.hypot(pat_to_device.d);
-            let max_side = ctx.opts.limits.max_tile_side.min(u32::from(u16::MAX));
+            let max_side = state.caps.tile_side.clamp(1, u32::from(u16::MAX));
             let ideal_w = (x_step * sx).round().max(1.0);
             let ideal_h = (y_step * sy).round().max(1.0);
             if ideal_w > (max_side as f32) || ideal_h > (max_side as f32) {
@@ -398,9 +399,6 @@ where
             }
             let tile_w = (ideal_w as u32).clamp(1, max_side);
             let tile_h = (ideal_h as u32).clamp(1, max_side);
-            if u64::from(tile_w) * u64::from(tile_h) > ctx.opts.limits.max_tile_pixels {
-                return Err(Error::Limit(LimitKind::PatternCells));
-            }
 
             let uncolored_rgba = if paint_type == 2 {
                 match eval_solid_color(
@@ -443,29 +441,21 @@ where
                 });
             }
 
-            let data = match objects.decoded(sid, state.decompressed_left) {
-                Ok(b) => {
-                    state.decompressed_left = state.decompressed_left.saturating_sub(b.len());
-                    b
-                }
-                Err(e) if e.why == Why::Limit => {
-                    return Err(Error::Gfx(pdf_gfx::Error::Limit(
-                        pdf_gfx::Cap::Decompressed,
-                    )));
-                }
-                Err(e) if matches!(e.why, Why::Damaged | Why::Filter) => {
+            let data = match state.decoded_content(&objects, sid, 0) {
+                Ok(b) => b,
+                Err(Decoded::Unreadable(e)) if matches!(e.why, Why::Damaged | Why::Filter) => {
                     sink.fault(Place::new(Some(sid), None), Fault::InvalidPattern);
                     state.approximated = true;
                     return Ok(ResolvedPaint::None);
                 }
-                Err(e) => return Err(Error::Unreadable(e)),
+                Err(e) => return Err(e.into()),
             };
 
-            state.charge_offscreen_pixels(tile_w, tile_h, ctx.opts.limits.max_scene_bytes)?;
+            state.charge_offscreen(tile_w, tile_h)?;
             let mut tile_canvas = Canvas2d::new(tile_w, tile_h)?;
             let clip_segs = rect_to_segs(bbox);
             let (clip_bez, _) = segs_to_bez_path(&clip_segs);
-            tile_canvas.push_clip(&clip_bez, FillRule::NonZero, pat_to_tile);
+            tile_canvas.push_clip(&clip_bez, FillRule::NonZero, pat_to_tile, state)?;
 
             let slice: &[u8] = &data;
             let concat = Concat::new(&[slice]);
@@ -483,16 +473,16 @@ where
                 sink,
             );
             state.active_streams.pop();
-            tile_canvas.pop_clip();
+            tile_canvas.pop_clip(state);
             let _ = tile_res?;
 
-            let mut vello_tile = tile_canvas.render_to_vello_pixmap(None)?;
+            let mut vello_tile = tile_canvas.render_to_vello_pixmap(None, state)?;
             if alpha_u8 < 255 {
                 vello_tile.multiply_alpha(alpha_u8);
             }
             let arc_tile = Arc::new(vello_tile);
             let tile_bytes = (tile_w as usize) * (tile_h as usize) * 4;
-            if state.note_cached_bytes(tile_bytes, ctx.opts.limits.max_scene_bytes) {
+            if state.keep_in_caches(tile_bytes) {
                 state.tile_cache.insert(tile_key, arc_tile.clone());
             }
             state.patterns_drawn += 1;
@@ -571,7 +561,13 @@ pub(crate) fn configure_paint_on_canvas(
 
 /// Evaluates a shading dictionary or stream (`sh` or `PatternType 2`) over the
 /// integer device-pixel rectangle `[x0..x1] × [y0..y1]`, proportionally
-/// downsampling the evaluation grid when `w * h > max_shading_samples`.
+/// downsampling the evaluation grid when `w * h` passes
+/// [`SHADING_SAMPLES`](crate::SHADING_SAMPLES).
+///
+/// What it reads to draw the grid, its color space prepared, its functions
+/// and a mesh's data, is charged to the budget's memory while it's held and
+/// given back once the grid is drawn, so a shading painted again holds no
+/// more each time; the grid stays charged, as every offscreen buffer does.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn evaluate_shading_rect<'o, 'a, 'r, O, S>(
     ctx: &RenderCtx<'o, 'a, O>,
@@ -590,6 +586,47 @@ where
     O: Resolve<'o> + Streams + Copy,
     S: Sink<Fault> + ?Sized,
 {
+    let since = state.since();
+    let mut grid = 0;
+    let shaded = shade_rect(
+        ctx,
+        shading_obj,
+        shading_to_device,
+        device_bounds,
+        include_background,
+        alpha,
+        resources,
+        page_resources,
+        state,
+        sink,
+        &mut grid,
+    );
+    let read = state.charged_since(since).saturating_sub(grid);
+    state.let_go(read);
+    shaded
+}
+
+/// [`evaluate_shading_rect`], saying in `grid` what the grid it charged
+/// to the budget's memory comes to.
+#[allow(clippy::too_many_arguments)]
+fn shade_rect<'o, 'a, 'r, O, S>(
+    ctx: &RenderCtx<'o, 'a, O>,
+    shading_obj: &'r Object,
+    shading_to_device: Matrix,
+    device_bounds: (u32, u32, u32, u32),
+    include_background: bool,
+    alpha: f32,
+    resources: Option<&'r Object>,
+    page_resources: Option<&'r Object>,
+    state: &mut RenderState,
+    sink: &mut S,
+    grid: &mut usize,
+) -> Result<Option<(Arc<VelloPixmap>, Matrix)>, Error>
+where
+    'o: 'r,
+    O: Resolve<'o> + Streams + Copy,
+    S: Sink<Fault> + ?Sized,
+{
     let objects = ctx.objects;
     let opts = ctx.opts;
     check_cancelled(opts)?;
@@ -599,7 +636,7 @@ where
     }
     let (w, h) = (x1 - x0, y1 - y0);
     let total_px = u64::from(w) * u64::from(h);
-    let max_samples = opts.limits.max_shading_samples.max(1);
+    let max_samples = state.caps.shading_samples.max(1);
     let (grid_w, grid_h, step_x, step_y) = if total_px > u64::from(max_samples) {
         state.approximated = true;
         let scale = (f64::from(max_samples) / (total_px as f64)).sqrt();
@@ -683,12 +720,12 @@ where
     eval_opts.output_intent_profile = ctx.output_intent_icc;
 
     let mut csink = ColorSink(sink);
-    let Some(space) = Space::read(objects, cs_obj, &opts.limits.color, &mut csink)? else {
+    let Some(space) = Space::read(objects, cs_obj, &mut state.budget, &mut csink)? else {
         state.approximated = true;
         return Ok(None);
     };
     let Some(prepared) =
-        PreparedSpace::from_space(objects, &space, &eval_opts, &opts.limits.color, &mut csink)?
+        PreparedSpace::from_space(objects, &space, &eval_opts, &mut state.budget, &mut csink)?
     else {
         state.approximated = true;
         return Ok(None);
@@ -714,7 +751,7 @@ where
         );
         state.approximated = true;
         if let Some(bg) = bg_rgba {
-            state.charge_offscreen_pixels(grid_w, grid_h, opts.limits.max_scene_bytes)?;
+            *grid = state.charge_offscreen(grid_w, grid_h)?;
             let mut rgba = vec![0u8; (grid_w as usize) * (grid_h as usize) * 4];
             for px in rgba.as_chunks_mut::<4>().0 {
                 *px = bg;
@@ -736,7 +773,12 @@ where
     let shading_bbox =
         dict_float4(objects, dict, b"BBox")?.map(|[a, b, c, d]| Rect::new(a, b, c, d));
 
-    state.charge_offscreen_pixels(grid_w, grid_h, opts.limits.max_scene_bytes)?;
+    // Each sample a function-based, axial or radial shading evaluates is a
+    // unit of the render's work; a mesh's are charged as it steps.
+    if matches!(shading_type, 1..=3) {
+        state.work(u64::from(grid_w) * u64::from(grid_h))?;
+    }
+    *grid = state.charge_offscreen(grid_w, grid_h)?;
     let mut rgba = vec![0u8; (grid_w as usize) * (grid_h as usize) * 4];
     if let Some(bg) = bg_rgba {
         for px in rgba.as_chunks_mut::<4>().0 {
@@ -754,6 +796,7 @@ where
             (grid_w, grid_h),
             alpha_u8,
             opts,
+            &mut state.budget,
             &mut csink,
             &mut rgba,
         )?,
@@ -766,6 +809,7 @@ where
             (grid_w, grid_h),
             alpha_u8,
             opts,
+            &mut state.budget,
             &mut csink,
             &mut rgba,
         )?,
@@ -778,6 +822,7 @@ where
             (grid_w, grid_h),
             alpha_u8,
             opts,
+            &mut state.budget,
             &mut csink,
             &mut rgba,
         )?,
@@ -819,7 +864,7 @@ fn read_shading_functions<'o, O, S>(
     objects: O,
     dict: &'o Dict,
     rules: pdf_objects::Rules,
-    limits: &pdf_color::Limits,
+    budget: &mut Budget,
     sink: &mut ColorSink<'_, S>,
 ) -> Result<Option<Vec<Function>>, Error>
 where
@@ -833,14 +878,14 @@ where
     if let Some(arr) = resolved.and_then(Object::as_array) {
         let mut funcs = Vec::with_capacity(arr.len().min(16));
         for item in arr.iter().take(16) {
-            let Some(f) = Function::read(objects, item, rules, limits, sink)? else {
+            let Some(f) = Function::read(objects, item, rules, budget, sink)? else {
                 return Ok(None);
             };
             funcs.push(f);
         }
         Ok((!funcs.is_empty()).then_some(funcs))
     } else {
-        Ok(Function::read(objects, fn_raw, rules, limits, sink)?.map(|f| vec![f]))
+        Ok(Function::read(objects, fn_raw, rules, budget, sink)?.map(|f| vec![f]))
     }
 }
 
@@ -871,6 +916,7 @@ fn eval_type1_shading<'o, O, S>(
     (w, h): (u32, u32),
     alpha_u8: u8,
     opts: &RenderOpts,
+    budget: &mut Budget,
     sink: &mut ColorSink<'_, S>,
     rgba: &mut [u8],
 ) -> Result<(), Error>
@@ -878,8 +924,7 @@ where
     O: Resolve<'o> + Streams + Copy,
     S: Sink<Fault> + ?Sized,
 {
-    let Some(funcs) = read_shading_functions(objects, dict, opts.rules, &opts.limits.color, sink)?
-    else {
+    let Some(funcs) = read_shading_functions(objects, dict, opts.rules, budget, sink)? else {
         return Ok(());
     };
     let domain = dict_float4(objects, dict, b"Domain")?.unwrap_or([0.0, 1.0, 0.0, 1.0]);
@@ -940,6 +985,7 @@ fn eval_type2_axial<'o, O, S>(
     (w, h): (u32, u32),
     alpha_u8: u8,
     opts: &RenderOpts,
+    budget: &mut Budget,
     sink: &mut ColorSink<'_, S>,
     rgba: &mut [u8],
 ) -> Result<(), Error>
@@ -950,8 +996,7 @@ where
     let Some([ax0, ay0, ax1, ay1]) = dict_float4(objects, dict, b"Coords")? else {
         return Ok(());
     };
-    let Some(funcs) = read_shading_functions(objects, dict, opts.rules, &opts.limits.color, sink)?
-    else {
+    let Some(funcs) = read_shading_functions(objects, dict, opts.rules, budget, sink)? else {
         return Ok(());
     };
     let [t0, t1] = dict_float2(objects, dict, b"Domain")?.unwrap_or([0.0, 1.0]);
@@ -1034,6 +1079,7 @@ fn eval_type3_radial<'o, O, S>(
     (w, h): (u32, u32),
     alpha_u8: u8,
     opts: &RenderOpts,
+    budget: &mut Budget,
     sink: &mut ColorSink<'_, S>,
     rgba: &mut [u8],
 ) -> Result<(), Error>
@@ -1047,8 +1093,7 @@ where
     if r0 < 0.0 || r1 < 0.0 {
         return Ok(());
     }
-    let Some(funcs) = read_shading_functions(objects, dict, opts.rules, &opts.limits.color, sink)?
-    else {
+    let Some(funcs) = read_shading_functions(objects, dict, opts.rules, budget, sink)? else {
         return Ok(());
     };
     let [t0, t1] = dict_float2(objects, dict, b"Domain")?.unwrap_or([0.0, 1.0]);
@@ -1178,7 +1223,7 @@ where
     {
         return Ok(());
     }
-    let funcs = read_shading_functions(objects, dict, opts.rules, &opts.limits.color, sink)?;
+    let funcs = read_shading_functions(objects, dict, opts.rules, &mut state.budget, sink)?;
     let n_vals = if funcs.is_some() {
         1usize
     } else {
@@ -1190,15 +1235,21 @@ where
     if decode_arr.len() < 4 + n_vals * 2 {
         return Ok(());
     }
-    let data = match objects.decoded(stream_id, opts.limits.color.stream_bytes) {
+    // A mesh's data past the budget's `stream_bytes`, or past what's left of
+    // its memory, isn't drawn, as one past its limit wasn't.
+    let data = match state.decoded_data(&objects, stream_id) {
         Ok(b) => b,
-        Err(e) if matches!(e.why, Why::Damaged | Why::Filter | Why::Limit) => {
+        Err(Decoded::Unreadable(e))
+            if !matches!(e.why, Why::Damaged | Why::Filter | Why::Limit) =>
+        {
+            return Err(Error::Unreadable(e));
+        }
+        Err(_) => {
             sink.0
                 .fault(Place::new(Some(stream_id), None), Fault::InvalidShading);
             state.approximated = true;
             return Ok(());
         }
-        Err(e) => return Err(Error::Unreadable(e)),
     };
 
     #[derive(Clone, Copy)]
@@ -1231,7 +1282,7 @@ where
         })
     };
 
-    let max_tris = (opts.limits.max_shading_samples as usize).clamp(1, 65_536);
+    let max_tris = (state.caps.shading_samples as usize).clamp(1, MESH_TRIANGLES);
     let mut triangles: Vec<[MeshVertex; 3]> = Vec::new();
     let mut truncated = false;
 
@@ -1333,7 +1384,7 @@ where
     let mut param_lut: Option<Box<ParamLut>> = None;
 
     let grid_to_sh = shading_to_grid.inverse();
-    let mut steps_left = u64::from(opts.limits.max_shading_samples.max(1)).saturating_mul(4);
+    let mut steps_left = u64::from(state.caps.shading_samples.max(1)).saturating_mul(4);
     let mut steps_used = 0u64;
     let mut comps = [0.0f32; 16];
     let mut interp_vals = [0.0f32; 16];
@@ -1375,6 +1426,10 @@ where
         if area.abs() < 1e-6 {
             continue;
         }
+        // Each pixel of the triangle's box it steps over is a unit of the
+        // render's work, charged before it steps.
+        let box_px = u64::from(max_x - min_x) * u64::from(max_y - min_y);
+        state.work(box_px.min(steps_left))?;
         let inv_area = 1.0 / area;
         for py_u in min_y..max_y {
             let py = (py_u as f32) + 0.5;

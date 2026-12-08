@@ -10,11 +10,12 @@ use std::path::PathBuf;
 use pdf_annots::pdf_content_streams::{Concat, FillRule, Paint};
 use pdf_annots::pdf_fonts::Fonts;
 use pdf_annots::pdf_gfx::{self, Kind, Opts, Seg};
+use pdf_annots::pdf_objects::limits::Budget;
 use pdf_annots::pdf_objects::pdf_tokenizer::Rules;
 use pdf_annots::pdf_objects::{Dict, Object, Streams, dict};
 use pdf_annots::pdf_semantics::pages::{self, Inheritable};
 use pdf_annots::{
-    Action, AnnotSubtype, Dest, DestFit, DestTable, FlattenOpts, FlattenTarget, Limits, PolyAnnot,
+    Action, AnnotSubtype, Dest, DestFit, DestTable, FlattenOpts, FlattenTarget, PolyAnnot,
     TextMarkupAnnot, TypedAnnot, page_annots, plan_flatten,
 };
 use pdf_structure::{Reading, read};
@@ -100,13 +101,7 @@ fn annots_answer(bytes: &[u8]) -> String {
     let Ok(Some(catalog)) = pdf_annots::pdf_semantics::catalog(&reading, trailer) else {
         return "no-page".to_string();
     };
-    let Ok(table) = pages::pages(
-        &reading,
-        catalog,
-        Rules::Pdfium,
-        &pdf_annots::pdf_semantics::Limits::DEFAULT,
-        &mut (),
-    ) else {
+    let Ok(table) = pages::pages(&reading, catalog, Rules::Pdfium, &mut ()) else {
         return "no-page".to_string();
     };
     let Some(page0) = table.get(0) else {
@@ -121,7 +116,7 @@ fn annots_answer(bytes: &[u8]) -> String {
         Some(catalog),
         &table,
         Rules::Pdfium,
-        &pdf_annots::pdf_semantics::Limits::DEFAULT,
+        &mut Budget::default(),
         &mut (),
     )
     .unwrap();
@@ -131,7 +126,7 @@ fn annots_answer(bytes: &[u8]) -> String {
         page_dict,
         page0.id,
         Rules::Pdfium,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
     )
     .unwrap();
     if annots.is_empty() {
@@ -326,13 +321,7 @@ fn flatten_answer(bytes: &[u8], target: FlattenTarget) -> String {
     let Ok(Some(catalog)) = pdf_annots::pdf_semantics::catalog(&reading, trailer) else {
         return "no-page".to_string();
     };
-    let Ok(table) = pages::pages(
-        &reading,
-        catalog,
-        Rules::Pdfium,
-        &pdf_annots::pdf_semantics::Limits::DEFAULT,
-        &mut (),
-    ) else {
+    let Ok(table) = pages::pages(&reading, catalog, Rules::Pdfium, &mut ()) else {
         return "no-page".to_string();
     };
     let Some(page0) = table.get(0) else {
@@ -352,7 +341,7 @@ fn flatten_answer(bytes: &[u8], target: FlattenTarget) -> String {
         page_res,
         Rules::Pdfium,
         FlattenOpts::for_target(target).with_redactions(true),
-        &Limits::DEFAULT,
+        &mut Budget::default(),
     )
     .unwrap();
 
@@ -382,9 +371,9 @@ fn flatten_answer(bytes: &[u8], target: FlattenTarget) -> String {
         &reading,
         &concat,
         Some(&merged_res),
-        &pdf_gfx::Limits::DEFAULT,
         &Fonts::default(),
         Opts::default(),
+        &mut pdf_objects::limits::Budget::default(),
         |ev| {
             if let Kind::Path(path) = ev.kind {
                 let mut w = vec![

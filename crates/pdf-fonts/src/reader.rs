@@ -2,16 +2,20 @@
 //! streams, each with its reference followed, what doesn't read kept for the
 //! reading's end, and faults told.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
+use pdf_content_streams::{ErrorKind, Operation, ResCx, operations};
 use pdf_objects::fault::{Place, Sink};
+use pdf_objects::limits::Budget;
 use pdf_objects::object::{Stream, Value};
 use pdf_objects::{Dict, Object, ObjectId, Resolve, Streams, Unreadable, Why};
 
-use crate::{Error, Fault, Limits};
+use crate::limits::{Caps, past};
+use crate::{Error, Fault};
 
-/// One font's reading: its objects, its caps and its sink, and the first object
-/// that didn't read for a reason that's the caller's to know.
+/// One font's reading: its objects, its constants and its sink, the first object
+/// that didn't read for a reason that's the caller's to know, and whether what it
+/// spent of its budget cut what it read.
 ///
 /// Where something fails to read the reading goes on as if it weren't there, and
 /// its failure is what the reading comes to in the end ([`Reader::failure`]), so
@@ -21,18 +25,20 @@ use crate::{Error, Fault, Limits};
 /// is no font of the file's, and the failure is the whole answer.
 pub(crate) struct Reader<'c, O, S: ?Sized> {
     objects: O,
-    pub(crate) limits: &'c Limits,
+    pub(crate) caps: &'c Caps,
     sink: RefCell<&'c mut S>,
     failed: RefCell<Option<Unreadable>>,
+    cut: Cell<bool>,
 }
 
 impl<'c, O, S: Sink<Fault> + ?Sized> Reader<'c, O, S> {
-    pub(crate) fn new(objects: O, limits: &'c Limits, sink: &'c mut S) -> Reader<'c, O, S> {
+    pub(crate) fn new(objects: O, caps: &'c Caps, sink: &'c mut S) -> Reader<'c, O, S> {
         Reader {
             objects,
-            limits,
+            caps,
             sink: RefCell::new(sink),
             failed: RefCell::new(None),
+            cut: Cell::new(false),
         }
     }
 
@@ -271,7 +277,7 @@ impl<'o, O: Resolve<'o> + Streams, S: Sink<Fault> + ?Sized> Reader<'_, O, S> {
     pub(crate) fn decompressed(
         &self,
         id: ObjectId,
-        budget: &mut usize,
+        budget: &mut Budget,
     ) -> Result<Option<Vec<u8>>, Error> {
         match self.stream(id) {
             Some((id, _)) => self.charged(id, budget),
@@ -279,31 +285,37 @@ impl<'o, O: Resolve<'o> + Streams, S: Sink<Fault> + ?Sized> Reader<'_, O, S> {
         }
     }
 
-    /// The content of stream `id`, its own number, decompressed within `budget`
-    /// and charged to it: every stream a font reads goes through here. None where
-    /// it doesn't decode: its decode fails before it gives a byte, or it isn't there
-    /// ([`Why::Damaged`]), or its filters are ones the reader doesn't decode
-    /// ([`Why::Filter`]), what the font makes of having none being what's told.
-    /// Too large past `budget` ([`Why::Limit`]), whatever gave it. None too where
-    /// it doesn't read for a reason that's the caller's, past a cap of what gives
-    /// it ([`Why::Capped`]) among them, which is the reading's failure, as an object's
-    /// is ([`Reader::failure`]).
+    /// The content of stream `id`, its own number, decompressed within `budget`'s
+    /// stream limit ([`Budget::stream_limit`]) and charged to its memory: every
+    /// stream a font reads goes through here. None where it doesn't decode: its
+    /// decode fails before it gives a byte, or it isn't there ([`Why::Damaged`]), or
+    /// its filters are ones the reader doesn't decode ([`Why::Filter`]), what the
+    /// font makes of having none being what's told. Past the limit ([`Why::Limit`]),
+    /// whatever gave it, the budget's running out where what's left of its memory
+    /// was the lesser, else the stream past its `stream_bytes` alone
+    /// ([`limits::past`](crate::limits::past)). None too where it doesn't read for a
+    /// reason that's the caller's, past a cap of what gives it ([`Why::Capped`])
+    /// among them, which is the reading's failure, as an object's is
+    /// ([`Reader::failure`]).
     pub(crate) fn charged(
         &self,
         id: ObjectId,
-        budget: &mut usize,
+        budget: &mut Budget,
     ) -> Result<Option<Vec<u8>>, Error> {
         // What's read after a failure counts for nothing: it needn't be decoded.
         if self.failed.borrow().is_some() {
             return Ok(None);
         }
-        match self.objects.decoded(id, *budget) {
+        let limit = budget.stream_limit();
+        match self.objects.decoded(id, limit) {
+            // What gave it is distrusted: past the limit is past it.
+            Ok(data) if data.len() > limit => Err(past(budget, id, None)),
             Ok(data) => {
-                *budget = budget.checked_sub(data.len()).ok_or(Error::TooLarge)?;
+                budget.charge_bytes(data.len())?;
                 Ok(Some(data.into_owned()))
             }
             Err(unreadable) => match unreadable.why {
-                Why::Limit => Err(Error::TooLarge),
+                Why::Limit => Err(past(budget, id, Some(unreadable))),
                 Why::Damaged | Why::Filter => Ok(None),
                 _ => {
                     self.fail(unreadable);
@@ -311,6 +323,55 @@ impl<'o, O: Resolve<'o> + Streams, S: Sink<Fault> + ?Sized> Reader<'_, O, S> {
                 }
             },
         }
+    }
+}
+
+impl<O, S: ?Sized> Reader<'_, O, S> {
+    /// Whether the budget it was read within ran out before something it read was
+    /// read whole: a Type 1 program refused past its work, or a CMap or a CharProc
+    /// lexed no further. What it read is then what that budget allowed, and isn't
+    /// kept as the font's own ([`Fonts`](crate::Fonts)).
+    pub(crate) fn cut(&self) -> bool {
+        self.cut.get()
+    }
+
+    /// Says what it read was cut by its budget ([`Reader::cut`]).
+    pub(crate) fn cut_by_budget(&self) {
+        self.cut.set(true);
+    }
+
+    /// `data`, a CMap's or a CharProc's content, lexed with no resources, each
+    /// operation handed to `each` in order as far as it lexes, spending `budget` as
+    /// content's lexing does (pdf-content-streams'), which holds it while it lexes
+    /// and gives it back. Where the budget stopped the lexing, finding an inline
+    /// image's end past what's left of its work ([`ErrorKind::ImageEnds`]) or an
+    /// inline image's data past its `stream_bytes` ([`ErrorKind::InlineImageSize`]),
+    /// or sized an inline image's space short of what it holds
+    /// ([`InlineImage::capped`]), what's read is cut ([`Reader::cut`]).
+    ///
+    /// [`InlineImage::capped`]: pdf_content_streams::InlineImage::capped
+    pub(crate) fn lex(&self, data: &[u8], budget: &mut Budget, mut each: impl FnMut(&Operation)) {
+        let none = ResCx::none();
+        let mut steps = operations(data, &none, budget.take());
+        for operation in &mut steps {
+            let operation = match operation {
+                Ok(operation) => operation,
+                Err(error) => {
+                    if matches!(
+                        error.kind,
+                        ErrorKind::ImageEnds | ErrorKind::InlineImageSize
+                    ) {
+                        self.cut_by_budget();
+                    }
+                    break;
+                }
+            };
+            if operation.inline_image().is_some_and(|image| image.capped()) {
+                self.cut_by_budget();
+            }
+            each(&operation);
+        }
+        *budget = steps.into_budget();
     }
 }
 

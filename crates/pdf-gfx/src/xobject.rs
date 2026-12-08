@@ -8,9 +8,10 @@ use std::fmt;
 use std::ops::Range;
 use std::sync::Arc;
 
-use pdf_content_streams::{InlineImage, Limits as ContentLimits};
+use pdf_content_streams::InlineImage;
 use pdf_objects::fault::Sink;
-use pdf_objects::{Dict, Object, ObjectId, Resolve, Streams, Why};
+use pdf_objects::limits::{Budget, BudgetExhausted};
+use pdf_objects::{Dict, Object, ObjectId, Resolve, Streams, Unreadable, Why};
 
 use crate::error::Error;
 use crate::fault::Fault;
@@ -141,8 +142,9 @@ pub enum Refused {
     /// Recursive `Do` cycle: `form` is already active on the current Form
     /// XObject call chain.
     Cycle,
-    /// Nesting depth reached [`Limits::form_depth`](crate::Limits::form_depth)
-    /// (PDFium's `kMaxFormLevel = 40` by default).
+    /// Nesting depth reached
+    /// [`FORM_DEPTH`](pdf_content_streams::FORM_DEPTH) (PDFium's
+    /// `kMaxFormLevel`, 40).
     Depth,
 }
 
@@ -259,22 +261,22 @@ pub(crate) struct ImageFacts {
 }
 
 impl ImageFacts {
-    pub(crate) fn from_inline(image: &InlineImage<'_>, lim: &ContentLimits) -> Self {
+    pub(crate) fn from_inline(image: &InlineImage<'_>) -> Self {
         let pos_u32 = |full: &[u8]| -> Option<u32> {
-            let obj = image.entry(full)?.object(lim)?;
+            let obj = image.entry(full)?.object()?;
             let n = obj.as_integer()?;
             u32::try_from(n).ok().filter(|&v| v > 0)
         };
         let bpc = image
             .entry(b"BitsPerComponent")
-            .and_then(|o| o.object(lim))
+            .and_then(|o| o.object())
             .and_then(|o| o.as_integer())
             .and_then(|n| u8::try_from(n).ok())
             .filter(|&v| (1..=32).contains(&v));
         let bool_entry = |full: &[u8]| -> bool {
             image
                 .entry(full)
-                .and_then(|o| o.object(lim))
+                .and_then(|o| o.object())
                 .and_then(|o| o.as_bool())
                 == Some(true)
         };
@@ -306,14 +308,13 @@ pub(crate) enum XObject<'o> {
     Image(ImageFacts),
     Other,
     None,
-    TooLarge,
 }
 
 impl<'o> XObject<'o> {
     pub(crate) fn read<O: Resolve<'o> + Streams, S: Sink<Fault> + ?Sized>(
         reader: &ObjReader<'_, O, S>,
         id: ObjectId,
-        budget: usize,
+        budget: &mut Budget,
         decode_forms: bool,
     ) -> Result<XObject<'o>, Error> {
         let Some(obj) = reader.resolve(id) else {
@@ -343,9 +344,39 @@ impl<'o> XObject<'o> {
             _ => return Ok(XObject::Other),
         }
 
-        let decoded = match reader.objects.decoded(id, budget) {
-            Ok(d) => d.into_owned(),
-            Err(unreadable) if unreadable.why == Why::Limit => return Ok(XObject::TooLarge),
+        // A form's stream is asked for within what's left of the budget's
+        // memory and its `stream_bytes`: past the one, the budget runs out; past
+        // the other, the form alone is refused, as a stream past a cap.
+        let limit = budget.stream_limit();
+        let past = |budget: &Budget, unreadable: Option<Unreadable>| {
+            if budget.bytes_remaining() <= budget.stream_bytes() {
+                Error::Budget(BudgetExhausted::Bytes {
+                    used: budget.bytes_used(),
+                    requested: budget.bytes_remaining().saturating_add(1),
+                    limit: budget.bytes_limit(),
+                })
+            } else {
+                Error::FormStream {
+                    form: id,
+                    source: unreadable.unwrap_or_else(|| {
+                        Unreadable::new(
+                            id,
+                            Why::Limit,
+                            format!("{id} R decodes past {limit} bytes"),
+                        )
+                    }),
+                }
+            }
+        };
+        let decoded = match reader.objects.decoded(id, limit) {
+            Ok(d) if d.len() > limit => return Err(past(budget, None)),
+            Ok(d) => {
+                budget.charge_bytes(d.len())?;
+                d.into_owned()
+            }
+            Err(unreadable) if unreadable.why == Why::Limit => {
+                return Err(past(budget, Some(unreadable)));
+            }
             Err(unreadable) if matches!(unreadable.why, Why::Damaged | Why::Filter) => {
                 return Err(Error::FormStream {
                     form: id,

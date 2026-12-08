@@ -12,12 +12,14 @@ use pdf_objects::object::{Dict, Object, ObjectId, Stream, Value};
 use pdf_objects::serialize;
 
 use super::{Deflate, Error, usable};
-use crate::read::Limits;
 
-/// The most a container's data may hold, as the reader decodes a stream:
-/// [`Limits::stream`]'s default, 256 MiB, so a container the writer makes
-/// is one the reader reads whole.
-pub const MAX_DATA: usize = Limits::DEFAULT.stream;
+/// The most a container's data may hold: 256 MiB, what a reader under the
+/// default bounds decodes a stream to
+/// ([`Bounds::DEFAULT`](pdf_objects::Bounds::DEFAULT)'s `stream_bytes`), so
+/// that a container the writer makes is one a reader reads back whole (a
+/// limit of kind 3, [`pdf_objects::limits`]: kept so that the file reads
+/// back).
+pub const MAX_DATA: usize = 256 << 20;
 
 /// The most objects a container holds where a writer chooses: qpdf's
 /// default.

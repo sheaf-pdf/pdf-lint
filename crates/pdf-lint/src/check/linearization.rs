@@ -51,21 +51,21 @@
 //! ([`Grade::Unjudged`]), a part of the file the reader didn't read for a
 //! reason of its own, a hint stream whose data is encrypted and not
 //! decrypted among it, sections or a page tree no key opens, past a cap of
-//! the reader's, or through filters it doesn't take, or past a cap of the
-//! check's own ([`LIMITS`]), and a file whose bytes the source didn't give,
-//! are counted as not checked, once each, where the dictionary is held, and
-//! never as a finding. Of a file no password given opens, pdf-linearize
-//! reads no page tree and so builds no graph of its objects: where each
-//! page's objects are isn't judged, the page tree counted as not checked;
-//! its sections are, and its hint data where that's in the clear.
+//! the reader's, or through filters it doesn't take, or past the check's own
+//! constants or its budget ([`BOUNDS`]), and a file whose bytes the source
+//! didn't give, are counted as not checked, once each, where the dictionary
+//! is held, and never as a finding. Of a file no password given opens,
+//! pdf-linearize reads no page tree and so builds no graph of its objects:
+//! where each page's objects are isn't judged, the page tree counted as not
+//! checked; its sections are, and its hint data where that's in the clear.
 
 use std::collections::HashMap;
 
-use pdf_linearize::Limits;
 use pdf_linearize::check::{
     Facts, Finding as Fault, Grade, KeyName, Place, Raw, Sink, Unread, Verdict,
 };
 use pdf_linearize::hint::located;
+use pdf_objects::limits::Bounds;
 
 use super::content::times;
 use super::kept::Kept;
@@ -80,9 +80,10 @@ use crate::source::{Revision, Source};
 /// dictionary that says a file is linearized (Table F.1).
 const TABLE: &str = "LinearizationParameterDict";
 
-/// What pdf-linearize's check reads hint tables under: its caps, which ISO
-/// 32000-2 doesn't set.
-const LIMITS: Limits = Limits::DEFAULT;
+/// What pdf-linearize spends reading a file's facts and checking them, a
+/// budget of these each: the work and memory of its name trees, its hint
+/// tables and the plan of its graph, which ISO 32000-2 doesn't bound.
+pub(super) const BOUNDS: Bounds = Bounds::DEFAULT;
 
 /// Why a linearization isn't checked whole: its hint stream's data is
 /// encrypted, and the reader didn't decrypt it.
@@ -91,8 +92,9 @@ const LOCKED: &str = "a linearization whose hint stream's data isn't decrypted";
 /// Why a linearization isn't checked whole, for what pdf-linearize told it
 /// didn't judge, `fault`: [`LOCKED`] for a hint stream no key opens, and
 /// otherwise the part that wasn't read and why, in pdf-linearize's words for
-/// the reason, or the part past a cap of its check's ([`LIMITS`]), its count
-/// left out, as each file's would make a row of its own.
+/// the reason, or the part past its check's constants or budget
+/// ([`BOUNDS`]), its count left out, as each file's would make a row of its
+/// own.
 fn unjudged(fault: &Fault) -> String {
     match fault {
         Fault::HintUnread {
@@ -634,7 +636,7 @@ impl<'a> Walk<'a> {
             places,
             object: id,
         };
-        let verdict = pdf_linearize::check(facts, &LIMITS, &mut faults);
+        let verdict = pdf_linearize::check(facts, &mut BOUNDS.budget(), &mut faults);
         let Some(made) = self.made_as(id, whose) else {
             return verdict;
         };
@@ -841,7 +843,7 @@ mod tests {
     /// The facts pdf-linearize reads of `file`.
     fn facts(file: &[u8]) -> Facts {
         let reading = bytes::Reading::open(file, &bytes::Options::DEFAULT).unwrap();
-        family::facts(&reading, &LIMITS).unwrap()
+        family::facts(&reading, &mut BOUNDS.budget()).unwrap()
     }
 
     /// `file` with its hint stream's data changed by `change`, which keeps
@@ -900,7 +902,7 @@ mod tests {
     /// The page offset table of `data`, changed by `change`, written back
     /// in its widths.
     fn pages_changed(facts: &Facts, data: &mut [u8], change: impl FnOnce(&mut PageOffsets)) {
-        let mut table = PageOffsets::read(data, pages(facts), &LIMITS).unwrap();
+        let mut table = PageOffsets::read(data, pages(facts), &mut BOUNDS.budget()).unwrap();
         change(&mut table);
         let mut out = Vec::new();
         table.write(&mut out).unwrap();
@@ -912,7 +914,7 @@ mod tests {
     /// in its widths.
     fn shared_changed(facts: &Facts, data: &mut [u8], change: impl FnOnce(&mut SharedObjects)) {
         let at = shared_at(facts);
-        let mut table = SharedObjects::read(&data[at..], &LIMITS).unwrap();
+        let mut table = SharedObjects::read(&data[at..], &mut BOUNDS.budget()).unwrap();
         change(&mut table);
         let mut out = Vec::new();
         table.write(&mut out).unwrap();
@@ -1420,7 +1422,7 @@ mod tests {
             panic!("decoded");
         };
         let mut options = bytes::Options::DEFAULT;
-        options.limits.stream = data.len() - 1;
+        options.bounds.stream_bytes = data.len() - 1;
         let read = WithReading::new(&file[..], &options).unwrap();
         let report = check_with_reading(&read, &Hold::All(Made::Merged), &Options::default());
         assert_eq!(told(&report), [], "{report}");

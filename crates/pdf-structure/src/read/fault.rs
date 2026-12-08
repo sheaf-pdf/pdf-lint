@@ -69,8 +69,7 @@ pub enum Fault {
         at: usize,
     },
     /// The `/Prev` chain has more sections than the reader reads,
-    /// [`Limits::sections`](super::Limits::sections): those past it aren't
-    /// read.
+    /// [`SECTIONS`](super::SECTIONS): those past it aren't read.
     #[error("more than {limit} cross-reference sections")]
     Sections {
         /// How many it reads.
@@ -333,7 +332,7 @@ pub enum Fault {
     },
     /// The sections list `past` objects past the first `most`, as many
     /// entries as the reader reads of a file of `len` bytes
-    /// ([`Limits::entries`](super::Limits::entries)): those aren't read.
+    /// ([`Reading::listable`](super::Reading::listable)): those aren't read.
     #[error(
         "the cross-reference sections list {past} objects past the first {most}, as many as the reader reads of a file of {len} bytes, which aren't read"
     )]
@@ -371,7 +370,7 @@ pub enum Fault {
     },
     /// A cross-reference stream's rows list `past` entries past the first
     /// `most`, as many as the reader reads of a file of `len` bytes
-    /// ([`Limits::entries`](super::Limits::entries)): those aren't read.
+    /// ([`Reading::listable`](super::Reading::listable)): those aren't read.
     #[error(
         "its rows list {past} entries past the first {most}, as many as the reader reads of a file of {len} bytes, which aren't read"
     )]
@@ -657,8 +656,9 @@ pub enum Unwritten {
     /// What follows the last `startxref` isn't an offset.
     #[error("startxref gives no offset")]
     StartxrefNoOffset,
-    /// No section was read: the reader reads none, under
-    /// [`Limits::sections`](super::Limits::sections) of 0.
+    /// No section was read, the reader reading none: under a cap on the
+    /// sections it reads ([`SECTIONS`](super::SECTIONS)) of 0, which only
+    /// this crate's own tests set.
     #[error("no section")]
     NoSection,
     /// Neither `xref` nor an object is at byte `at`, where `startxref` or a

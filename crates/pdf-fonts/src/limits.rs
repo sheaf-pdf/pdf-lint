@@ -1,100 +1,126 @@
-//! The caps a font is read under, and the strings content shows: one value for all
-//! of them.
+//! What a font is read under, and the strings content shows: the call's
+//! [`Budget`], and the constants reading stops at whatever it's given.
+//!
+//! A font's reading spends the budget it's given
+//! ([`Font::read`](crate::Font::read)): what its streams decompress to, and what
+//! drawing its glyphs costs, of its memory, in bytes; what scanning a Type 1
+//! program reads, a unit of work each [`WORK_BYTES`] bytes read as tokens or names
+//! looked for, past what's left of which the program is refused before it's read
+//! ([`FontProgram::Capped`](crate::FontProgram::Capped)); and what lexing its CMaps
+//! and CharProcs spends as content's lexing does (pdf-content-streams'). A stream
+//! is asked for within the budget's stream limit
+//! ([`Budget::stream_limit`]): one past its
+//! [`stream_bytes`](pdf_objects::limits::Bounds::stream_bytes) is refused alone, as
+//! a stream past a cap of what gives it is
+//! ([`Why::Limit`]), and one past what's left of its
+//! memory is the budget's running out ([`Error::Budget`]).
+//! [`shown`](fn@crate::shown) spends a unit of work each form it draws, and the
+//! form's content's bytes of memory each time it's drawn.
+//!
+//! What nests or chains stops at a constant: [`CMAPS`], [`COMPOSITE_GLYPHS`] and
+//! [`COMPOSITE_DEPTH`], and a form drawn
+//! [`FORM_DEPTH`](pdf_content_streams::FORM_DEPTH) deep, PDFium's; what a
+//! glyph's charstring may evaluate, its share of [`FONT_FUEL`] and no less than
+//! [`GLYPH_FUEL`], is fixed by its program, so its box is the program's own, the
+//! same whichever call draws it first.
 
-/// The caps on reading a font, and on the strings content shows ([`shown`]): past
-/// one, what's being read isn't read. A caller sets them on a copy of
-/// [`Limits::DEFAULT`] (`limits.glyph_fuel = 1 << 10`, say), as more may come.
-///
-/// What a font's streams decompress to isn't capped here: that's the budget
-/// [`Font::read`](crate::Font::read) is given, the caller's, shared with what else
-/// it reads, a form's content among it where [`shown`] reads one. What a font holds
-/// beyond its streams is bounded by what it reads: its `/W` by the array's length,
-/// its encoding at 256 strings, a CMap's mappings by the CMap's bytes.
-///
-/// [`shown`]: fn@crate::shown
+use pdf_objects::limits::{Budget, BudgetExhausted, WORK_BYTES};
+use pdf_objects::{ObjectId, Unreadable, Why};
+
+use crate::Error;
+
+/// How long a CMap's chain by `/UseCMap` may be: past it, what's read of it is
+/// guessed, and told as [`Fault::TooManyCMaps`](crate::Fault::TooManyCMaps). A
+/// number of ours (kind 4, as [`pdf_objects::limits`] has the kinds), which ISO
+/// 32000-2 doesn't set and PDFium, which uses none of the chain, has none of.
+pub const CMAPS: usize = 512;
+
+/// How much charstring a program's glyphs may evaluate, in bytes, shared out
+/// between them: each glyph its share, but no less than [`GLYPH_FUEL`]. Past its
+/// share, a glyph's box is none ([`Font::char_box`](crate::Font::char_box)), and
+/// nothing's told. A number of ours (kind 4), fixed so that a glyph's box is its
+/// program's, drawn once and kept in the font whoever asks first. A real glyph
+/// evaluates a few hundred. read-fonts' evaluator has a bound of its own, which no
+/// fuel raises: a glyph past a million operations, each number and operator one, is
+/// unknown.
+pub const FONT_FUEL: usize = 1 << 24;
+
+/// The least charstring a glyph may evaluate, in bytes, whatever its share of
+/// [`FONT_FUEL`]: a number of ours (kind 4). It doesn't raise read-fonts' million
+/// operations.
+pub const GLYPH_FUEL: usize = 1 << 14;
+
+/// The most glyphs a TrueType glyph's composites may draw, itself and empty ones
+/// counted, past which its box is none, and nothing's told: itself and 2,048
+/// components, as skrifa draws no more components than that, empty ones aside, so
+/// none is drawn past it (kind 4). A real composite draws a few.
+pub const COMPOSITE_GLYPHS: u64 = 2049;
+
+/// How deep a TrueType glyph's composites may nest, past which its box is none, and
+/// nothing's told: a number of ours (kind 4). skrifa draws none nested deeper than
+/// 64.
+pub const COMPOSITE_DEPTH: u8 = 32;
+
+/// The constants a font is read under, as a value of the crate's own: the public
+/// paths read under [`Caps::DEFAULT`], and the crate's tests and fuzz body set them
+/// small to reach what's past them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct Limits {
-    /// The caps a CMap and a CharProc are lexed under, as content, and the content
-    /// [`shown`](fn@crate::shown) reads. A font's content is read under eight of them:
-    /// `operands` and `depth` for its operations, `values` and `depth` for each operand
-    /// read as an object, and `inline_image`, `image_ends`, `coded_ends`,
-    /// `space_values` and `color` for an inline image a CharProc holds. Past one, a
-    /// CMap or a CharProc is read as far as it lexes, and an operand past `values` is
-    /// none. `shown` lexes a page's content and its forms' under the same eight, a
-    /// form's own color spaces counted under `color`, and reads them as far as they
-    /// lex. The other four, `content`, `marked`, `splice_reads` and `hops`, bound what
-    /// neither asks (a page's streams joined, which its caller joins, marked content
-    /// kept, edits, the writer), and aren't read: a form's content is bounded by the
-    /// budget `shown` is given.
-    pub content: pdf_content_streams::Limits,
-    /// How long a CMap's chain by `/UseCMap` may be, past which what's read of it
-    /// is guessed, and told as [`Fault::TooManyCMaps`](crate::Fault::TooManyCMaps).
-    /// 512 by default.
-    pub cmaps: usize,
-    /// What reading a Type 1 program may cost: this many times its size, or times 16
-    /// KiB if it's smaller, in bytes read as tokens, and in names of its `/Encoding`
-    /// looked for among its glyphs, each glyph a name. Past it, the program is refused
-    /// before it's read, and read as no program
-    /// ([`FontProgram::Capped`](crate::FontProgram::Capped)), told as this reading's cap,
-    /// not the program's fault ([`Fault::ProgramCapped`](crate::Fault::ProgramCapped)).
-    /// 64 by default: a real program's 256 names at most, over glyphs of at least 16
-    /// bytes each, cost about 16 times its size.
-    pub type1_work: usize,
-    /// How much charstring a program's glyphs may evaluate, in bytes, shared out
-    /// between them: each glyph its share, but no less than
-    /// [`glyph_fuel`](Limits::glyph_fuel). Past its share, a glyph's box is none
-    /// ([`Font::char_box`](crate::Font::char_box)), and nothing's told. 2^24 by
-    /// default. A real glyph evaluates a few hundred. read-fonts' evaluator has a bound
-    /// of its own, which no fuel raises: a glyph past a million operations, each number
-    /// and operator one, is unknown.
-    pub font_fuel: usize,
-    /// The least charstring a glyph may evaluate, in bytes. 2^14 by default. Setting it
-    /// higher doesn't raise read-fonts' million operations
-    /// ([`font_fuel`](Limits::font_fuel)).
-    pub glyph_fuel: usize,
-    /// The most glyphs a TrueType glyph's composites may draw, itself and empty ones
-    /// counted, past which its box is none, and nothing's told. 2,049 by default,
-    /// itself and 2,048 components: skrifa draws no more components than that, empty
-    /// ones aside, whatever's set here, so raising it draws no more of them. A real
-    /// composite draws a few.
-    pub composite_glyphs: u64,
-    /// How deep a TrueType glyph's composites may nest, past which its box is none, and
-    /// nothing's told. 32 by default. skrifa draws none nested deeper than 64,
-    /// whatever's set here.
-    pub composite_depth: u8,
-    /// How deep in forms [`shown`](fn@crate::shown) follows a `Do`: a form the content
-    /// given draws is 1 deep, one that form draws 2. A form deeper isn't followed, and
-    /// that's told ([`Unread::Deep`](crate::Unread::Deep)). 40 by default, as PDFium
-    /// (chromium/8152) draws a form 40 deep and none deeper, a form within itself
-    /// among them: past that, what PDFium shows isn't what's read.
-    pub forms: usize,
-    /// How many times one call of [`shown`](fn@crate::shown) draws a form, in all:
-    /// past it, a form drawn isn't followed, and that's told
-    /// ([`Unread::Many`](crate::Unread::Many)). 65,536 by default. PDFium draws a
-    /// form each time it's drawn, however many times, so forms that each draw
-    /// another twice, 40 deep, are drawn 2 to the 40 times: each is little work,
-    /// but not so many.
-    pub form_uses: usize,
+pub(crate) struct Caps {
+    /// [`CMAPS`].
+    pub(crate) cmaps: usize,
+    /// [`FONT_FUEL`].
+    pub(crate) font_fuel: usize,
+    /// [`GLYPH_FUEL`].
+    pub(crate) glyph_fuel: usize,
+    /// [`COMPOSITE_GLYPHS`].
+    pub(crate) composite_glyphs: u64,
+    /// [`COMPOSITE_DEPTH`].
+    pub(crate) composite_depth: u8,
 }
 
-impl Limits {
-    /// The caps a font is read under unless it's given others.
-    pub const DEFAULT: Limits = Limits {
-        content: pdf_content_streams::Limits::DEFAULT,
-        cmaps: 512,
-        type1_work: 64,
-        font_fuel: 1 << 24,
-        glyph_fuel: 1 << 14,
-        composite_glyphs: 2049,
-        composite_depth: 32,
-        forms: 40,
-        form_uses: 1 << 16,
+impl Caps {
+    /// The constants themselves.
+    pub(crate) const DEFAULT: Caps = Caps {
+        cmaps: CMAPS,
+        font_fuel: FONT_FUEL,
+        glyph_fuel: GLYPH_FUEL,
+        composite_glyphs: COMPOSITE_GLYPHS,
+        composite_depth: COMPOSITE_DEPTH,
     };
 }
 
-impl Default for Limits {
-    fn default() -> Limits {
-        Limits::DEFAULT
+/// Why stream `id`, asked for within `budget`'s stream limit
+/// ([`Budget::stream_limit`]), wasn't given whole: where what's left of the
+/// budget's memory was the lesser, or as much, its running out, at least a byte
+/// more than that asked for; else the stream past the budget's `stream_bytes`
+/// alone, as `unreadable` says, or as a stream past a cap of what gives it is
+/// ([`Why::Limit`]) where none's given.
+pub(crate) fn past(budget: &Budget, id: ObjectId, unreadable: Option<Unreadable>) -> Error {
+    if budget.bytes_remaining() <= budget.stream_bytes() {
+        return Error::Budget(BudgetExhausted::Bytes {
+            used: budget.bytes_used(),
+            requested: budget.bytes_remaining().saturating_add(1),
+            limit: budget.bytes_limit(),
+        });
     }
+    let past = || {
+        let cap = budget.stream_bytes();
+        Unreadable::new(id, Why::Limit, format!("{id} R decodes past {cap} bytes"))
+    };
+    Error::Unreadable(unreadable.unwrap_or_else(past))
+}
+
+/// What scanning `spent` bytes, read as tokens or names looked for, costs of a
+/// budget's work: a unit each [`WORK_BYTES`], rounded up once.
+pub(crate) fn scan_units(spent: usize) -> u64 {
+    u64::try_from(spent)
+        .unwrap_or(u64::MAX)
+        .div_ceil(WORK_BYTES)
+}
+
+/// How many bytes scanning may read within what's left of `budget`'s work:
+/// [`WORK_BYTES`] a unit.
+pub(crate) fn scan_room(budget: &Budget) -> usize {
+    let bytes = budget.work_remaining().saturating_mul(WORK_BYTES);
+    usize::try_from(bytes).unwrap_or(usize::MAX)
 }

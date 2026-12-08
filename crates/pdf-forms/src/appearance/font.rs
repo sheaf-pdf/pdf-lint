@@ -9,12 +9,12 @@ use pdf_content_streams::Res;
 use pdf_fonts::{Font, FontKind, FontMetrics, Std14};
 use pdf_gfx::{FontEncoder, LayoutFont};
 use pdf_objects::fault::{Place, Sink};
+use pdf_objects::limits::Budget;
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{Dict, Object, ObjectId, Resolve, Streams, Unreadable, Value, Why};
 
 use crate::error::Error;
 use crate::fault::Fault;
-use crate::limits::{Cap, Limits};
 use crate::read::Reader;
 
 /// The font a field's text is drawn in, read once: a `pdf_fonts::Font`, the
@@ -49,9 +49,9 @@ impl FieldFont {
     /// [`Fault::FontNotInResources`]. [`Form::field_font`](crate::Form::field_font)
     /// passes the form's own.
     ///
-    /// A font found is read with `pdf_fonts::Font::read` under
-    /// [`Limits::fonts`], its streams decompressed within
-    /// [`Limits::font_budget`], and its departures told to `sink` as
+    /// A font found is read with `pdf_fonts::Font::read` within `budget`, the
+    /// call's, what its streams decompress to charged to its memory, and its
+    /// departures told to `sink` as
     /// [`Fault::Font`]; what's read is the same whatever the sink. Its codes
     /// are its encoding's (WinAnsiEncoding, MacRomanEncoding, a built-in
     /// encoding with `/Differences`, each by glyph name), its widths its
@@ -69,15 +69,16 @@ impl FieldFont {
     ///
     /// # Errors
     ///
-    /// [`Error::Limit`] with [`Cap::FontBudget`] where the font's streams
-    /// decompress past [`Limits::font_budget`]; [`Error::Unreadable`] on
-    /// locked, I/O, or reader-cap failures.
+    /// [`Error::Budget`] where what the font's streams decompress to is past
+    /// what's left of `budget`'s memory; [`Error::Unreadable`] on locked, I/O,
+    /// or reader-cap failures, or for a stream past `budget`'s
+    /// `stream_bytes` on its own.
     pub fn find<'o, R, S>(
         objects: R,
         fonts: Option<(&'o Dict, Option<ObjectId>)>,
         name: &[u8],
         rules: Rules,
-        limits: &Limits,
+        budget: &mut Budget,
         sink: &mut S,
     ) -> Result<FieldFont, Error>
     where
@@ -90,7 +91,7 @@ impl FieldFont {
             let mut reader = Reader {
                 objects,
                 rules,
-                limits,
+                budget,
                 sink: &mut *sink,
             };
             if let Some((object, id)) = reader.reached(raw, within)? {
@@ -105,13 +106,11 @@ impl FieldFont {
             return Ok(FieldFont::standard(fallback(name)));
         };
 
-        let mut budget = limits.font_budget;
         let mut lifted = Lift {
             sink,
             within: own.or(within),
         };
-        let font = Font::read(objects, dict, &limits.fonts, &mut budget, &mut lifted)
-            .map_err(font_error)?;
+        let font = Font::read(objects, dict, budget, &mut lifted).map_err(font_error)?;
         let res = match own {
             Some(id) => Some(Res::written(id)),
             // A reference held in a resource's objects names one of them
@@ -162,7 +161,7 @@ impl FieldFont {
         catalog: &'o Dict,
         name: &[u8],
         rules: Rules,
-        limits: &Limits,
+        budget: &mut Budget,
         sink: &mut S,
     ) -> Result<FieldFont, Error>
     where
@@ -172,11 +171,11 @@ impl FieldFont {
         let mut reader = Reader {
             objects,
             rules,
-            limits,
+            budget,
             sink: &mut *sink,
         };
         let fonts = crate::form::catalog_fonts(&mut reader, catalog)?;
-        Self::find(objects, fonts, name, rules, limits, sink)
+        Self::find(objects, fonts, name, rules, budget, sink)
     }
 
     /// The standard 14 font `font`, as a field whose `/DA` font the default
@@ -188,14 +187,8 @@ impl FieldFont {
     #[must_use]
     pub fn standard(font: Std14) -> FieldFont {
         let dict = font.dict();
-        let read = Font::read(
-            NoObjects,
-            &dict,
-            &pdf_fonts::Limits::DEFAULT,
-            &mut 0,
-            &mut (),
-        )
-        .expect("a font by name alone has no stream to decompress");
+        let read = Font::read(NoObjects, &dict, &mut Budget::default(), &mut ())
+            .expect("a font by name alone has no stream to decompress");
         let mut metrics = measured(&read, Some(font));
         metrics.bbox = None;
         FieldFont {
@@ -459,11 +452,11 @@ fn holds_reference(dict: &Dict) -> bool {
 /// What reading a field's font failed by, as this crate's error.
 fn font_error(err: pdf_fonts::Error) -> Error {
     match err {
-        pdf_fonts::Error::TooLarge => Error::Limit(Cap::FontBudget),
+        pdf_fonts::Error::Budget(spent) => Error::Budget(spent),
         pdf_fonts::Error::Unreadable(unreadable) => Error::Unreadable(unreadable),
         // `pdf_fonts::Error` is non-exhaustive: a kind added later is a cap
         // or a read failure this crate can't name yet.
-        _ => Error::Limit(Cap::FontBudget),
+        other => Error::unnamed(&other),
     }
 }
 

@@ -8,11 +8,13 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use pdf_objects::fault::{Place, Sink};
+use pdf_objects::limits::{Budget, BudgetExhausted};
 use pdf_objects::object::Stream;
 use pdf_objects::{Dict, Object, ObjectId, Resolve, Streams, Unreadable, Why, WithStreams, dict};
 
-use super::afm;
+use super::{afm, bytes};
 use crate::fuzz::digest;
+use crate::limits::Caps;
 use crate::*;
 
 /// A page's budget, as the tests read within it.
@@ -53,10 +55,15 @@ impl Streams for &Pdf {
     }
 }
 
+/// Whether `error` is a budget's memory run out.
+fn out(error: Option<Error>) -> bool {
+    matches!(error, Some(Error::Budget(BudgetExhausted::Bytes { .. })))
+}
+
 /// `font` read over `pdf`'s objects, within a page's budget.
 fn font_of(pdf: &Pdf, font: Dictionary) -> Font {
-    let mut budget = BUDGET;
-    Font::read(pdf, &font, &Limits::DEFAULT, &mut budget, &mut ()).expect("within the budget")
+    let mut budget = bytes(BUDGET);
+    Font::read(pdf, &font, &mut budget, &mut ()).expect("within the budget")
 }
 
 /// The codes `s` is in `font`, each with where it is.
@@ -791,16 +798,12 @@ fn reading_a_font_is_charged_to_its_budget() {
         "CharProcs" => dict! { "a" => proc, "b" => proc, "c" => proc },
         "ToUnicode" => to_unicode,
     };
-    let lim = &Limits::DEFAULT;
-    let mut budget = cost;
-    let font = Font::read(&pdf, &type3, lim, &mut budget, &mut ()).unwrap();
-    assert_eq!((font.width(98), budget), (100.0, 0));
-    let mut budget = cost - 1;
-    assert_eq!(
-        Font::read(&pdf, &type3, lim, &mut budget, &mut ()).err(),
-        Some(Error::TooLarge)
-    );
-    assert_eq!(budget, cost - 1);
+    let mut budget = bytes(cost);
+    let font = Font::read(&pdf, &type3, &mut budget, &mut ()).unwrap();
+    assert_eq!((font.width(98), budget.bytes_remaining()), (100.0, 0));
+    let mut budget = bytes(cost - 1);
+    assert!(out(Font::read(&pdf, &type3, &mut budget, &mut ()).err()));
+    assert_eq!(budget.bytes_remaining(), cost - 1);
 
     let by_ref = pdf.add_object(type3.clone());
     let resources: Object = dict! {
@@ -808,22 +811,21 @@ fn reading_a_font_is_charged_to_its_budget() {
     }
     .into();
     let fonts = Fonts::default();
-    let mut budget = 10 * cost;
-    fonts.get(&pdf, &by_ref.into(), lim, &mut budget).unwrap();
-    fonts.get(&pdf, &by_ref.into(), lim, &mut budget).unwrap();
-    assert_eq!(budget, 8 * cost);
-    let mut budget = cost - 1;
-    let again = fonts.get(&pdf, &by_ref.into(), lim, &mut budget);
-    assert_eq!(again.err(), Some(Error::TooLarge));
+    let mut budget = bytes(10 * cost);
+    fonts.get(&pdf, &by_ref.into(), &mut budget).unwrap();
+    fonts.get(&pdf, &by_ref.into(), &mut budget).unwrap();
+    assert_eq!(budget.bytes_remaining(), 8 * cost);
+    let mut budget = bytes(cost - 1);
+    let again = fonts.get(&pdf, &by_ref.into(), &mut budget);
+    assert!(out(again.err()));
     let mut scope = fonts.scope();
-    let mut budget = 10 * cost;
+    let mut budget = bytes(10 * cost);
     for name in [&b"R1"[..], b"R2", b"R1", b"D1", b"D1"] {
         let picked = scope.font(
             &pdf,
             ObjectId::new(1, 0),
             Some(&resources),
             name,
-            lim,
             &mut budget,
         );
         assert!(picked.unwrap().is_some());
@@ -833,12 +835,11 @@ fn reading_a_font_is_charged_to_its_budget() {
         ObjectId::new(2, 0),
         Some(&resources),
         b"D1",
-        lim,
         &mut budget,
     );
     assert!(picked.unwrap().is_some());
     // R1 and R2 once, and D1 once for each owner it's picked by.
-    assert_eq!(budget, 7 * cost);
+    assert_eq!(budget.bytes_remaining(), 7 * cost);
 
     // An embedded CMap's chain: the CMap, and the one it uses.
     let base_program = b"1 begincodespacerange <00> <FF> endcodespacerange".to_vec();
@@ -847,14 +848,11 @@ fn reading_a_font_is_charged_to_its_budget() {
     let base = pdf.add_object(Stream::new(dict! {}, base_program));
     let own = pdf.add_object(Stream::new(dict! { "UseCMap" => base }, own_program));
     let font = type0(&mut pdf, own.into(), dict! {});
-    let mut budget = chain;
-    assert!(Font::read(&pdf, &font, lim, &mut budget, &mut ()).is_ok());
-    assert_eq!(budget, 0);
-    let mut budget = chain - 1;
-    assert_eq!(
-        Font::read(&pdf, &font, lim, &mut budget, &mut ()).err(),
-        Some(Error::TooLarge)
-    );
+    let mut budget = bytes(chain);
+    assert!(Font::read(&pdf, &font, &mut budget, &mut ()).is_ok());
+    assert_eq!(budget.bytes_remaining(), 0);
+    let mut budget = bytes(chain - 1);
+    assert!(out(Font::read(&pdf, &font, &mut budget, &mut ()).err()));
 }
 
 /// What an embedded CMap takes from one it uses, which PDFium doesn't read, is guessed:
@@ -897,7 +895,7 @@ fn what_a_cmap_takes_from_one_it_uses_is_guessed() {
 
 /// An embedded CMap whose chain can't be read whole has its codes
 /// guessed: a `/UseCMap` that's no stream, and a chain past
-/// [`Limits::cmaps`].
+/// [`CMAPS`].
 #[test]
 fn a_cmap_chain_read_in_part_is_guessed() {
     let mut pdf = Pdf::default();
@@ -911,23 +909,24 @@ fn a_cmap_chain_read_in_part_is_guessed() {
     next = pdf.add_object(Stream::new(dict! { "UseCMap" => next }, Vec::new()));
     next = pdf.add_object(Stream::new(dict! { "UseCMap" => next }, program()));
     let long = type0(&mut pdf, next.into(), dict! {});
-    let mut lim = Limits::DEFAULT;
-    lim.cmaps = 3;
-    let read = |lim: &Limits| {
-        let mut budget = BUDGET;
-        Font::read(&pdf, &long, lim, &mut budget, &mut ())
+    let read = |cmaps| {
+        let caps = Caps {
+            cmaps,
+            ..Caps::DEFAULT
+        };
+        let mut budget = bytes(BUDGET);
+        Font::read_as(&pdf, &long, &caps, &mut budget, &mut (), true)
             .unwrap()
             .approx()
             .codes
     };
-    assert!(!read(&lim));
-    lim.cmaps = 2;
-    assert!(read(&lim));
+    assert!(!read(3));
+    assert!(read(2));
 }
 
 /// What's told of a CMap's chain that can't be read whole: a chain back to a
 /// CMap read, a loop, as the file's `UseCMap`, in the CMap it names again; and a
-/// chain longer than [`Limits::cmaps`] as the cap's `TooManyCMaps`, in the first
+/// chain longer than [`CMAPS`] as the cap's `TooManyCMaps`, in the first
 /// CMap past it, and no `UseCMap`, the chain read up to it; but one as long as the
 /// cap that ends in a reference to nothing as the file's `UseCMap`.
 #[test]
@@ -953,7 +952,7 @@ fn a_cmap_chain_s_loop_and_its_cap_are_told_apart() {
     // 513 CMaps, each using the one before: the first read is the last added.
     let mut next = pdf.add_object(Stream::new(dict! {}, Vec::new()));
     let past = next;
-    for _ in 1..Limits::DEFAULT.cmaps {
+    for _ in 1..CMAPS {
         next = pdf.add_object(Stream::new(dict! { "UseCMap" => next }, Vec::new()));
     }
     next = pdf.add_object(Stream::new(dict! { "UseCMap" => next }, program()));
@@ -986,7 +985,7 @@ fn a_cmap_chain_s_loop_and_its_cap_are_told_apart() {
     // cap, so the file's `UseCMap`, in what it names, and no `TooManyCMaps`.
     let nothing = ObjectId::new(99_999, 0);
     let mut next = pdf.add_object(Stream::new(dict! { "UseCMap" => nothing }, Vec::new()));
-    for _ in 2..Limits::DEFAULT.cmaps {
+    for _ in 2..CMAPS {
         next = pdf.add_object(Stream::new(dict! { "UseCMap" => next }, Vec::new()));
     }
     next = pdf.add_object(Stream::new(dict! { "UseCMap" => next }, program()));
@@ -1013,8 +1012,8 @@ fn a_to_unicode_that_doesn_t_decode_is_told() {
         Err(Unreadable::new(id, Why::Damaged, "it decodes to nothing"))
     });
     let mut told = Vec::new();
-    let mut budget = BUDGET;
-    let read = Font::read(undecoded, &font, &Limits::DEFAULT, &mut budget, &mut told).unwrap();
+    let mut budget = bytes(BUDGET);
+    let read = Font::read(undecoded, &font, &mut budget, &mut told).unwrap();
     assert_eq!(read.code_text(0x41).as_deref(), Some("A"));
     let at = font.get(b"ToUnicode").and_then(Object::at);
     assert_eq!(told, [(Place::new(None, at), Fault::ToUnicode)]);
@@ -1266,10 +1265,9 @@ fn fonts_are_read_once() {
         },
     }
     .into();
-    let lim = &Limits::DEFAULT;
-    let budget = &mut BUDGET.clone();
+    let budget = &mut bytes(BUDGET);
     let fonts = Fonts::default();
-    let get = |font: &Object, budget: &mut usize| fonts.get(&pdf, font, lim, budget).unwrap();
+    let get = |font: &Object, budget: &mut Budget| fonts.get(&pdf, font, budget).unwrap();
     let by_ref = get(&helvetica.into(), budget).unwrap();
     assert!(Arc::ptr_eq(
         &by_ref,
@@ -1277,7 +1275,7 @@ fn fonts_are_read_once() {
     ));
     let (page, other) = (ObjectId::new(1, 0), ObjectId::new(2, 0));
     let mut pick = |scope: &mut FontScope<'_>, owner, name: &[u8]| {
-        let picked = scope.font(&pdf, owner, Some(&resources), name, lim, budget);
+        let picked = scope.font(&pdf, owner, Some(&resources), name, budget);
         picked.unwrap()
     };
     let mut scope = fonts.scope();
@@ -1294,6 +1292,41 @@ fn fonts_are_read_once() {
     assert!(std::ptr::eq(&*by_ref, again.get(f2)));
     assert!(get(&Object::from(1), budget).is_none());
 }
+/// A font a spent budget cut short isn't kept: its Type 1 program, refused past what's
+/// left of the work, is read again by the next call with room, and that reading kept.
+#[cfg(feature = "programs")]
+#[test]
+fn a_font_a_spent_budget_cut_is_not_kept() {
+    let mut pdf = Pdf::default();
+    let program = pdf.add_object(Stream::new(dict! {}, crate::fixture::type1_program()));
+    let descriptor = pdf.add_object(dict! {
+        "Type" => Object::name("FontDescriptor"),
+        "FontFile" => program,
+    });
+    let font: Object = pdf
+        .add_object(dict! {
+            "Type" => Object::name("Font"),
+            "Subtype" => Object::name("Type1"),
+            "BaseFont" => Object::name("ABCDEF+Helvetica"),
+            "FontDescriptor" => descriptor,
+        })
+        .into();
+    let fonts = Fonts::default();
+    let mut no_work = pdf_objects::limits::Bounds::DEFAULT.with_work(0).budget();
+    let cut = fonts.get(&pdf, &font, &mut no_work).unwrap().unwrap();
+    assert_eq!(cut.program(), FontProgram::Capped);
+    let read = fonts
+        .get(&pdf, &font, &mut Budget::default())
+        .unwrap()
+        .unwrap();
+    assert_eq!(read.program(), FontProgram::Read);
+    let kept = fonts
+        .get(&pdf, &font, &mut Budget::default())
+        .unwrap()
+        .unwrap();
+    assert!(Arc::ptr_eq(&read, &kept));
+}
+
 /// A file's Arial draws at Helvetica's widths: the other half of
 /// `standard_14_by_pdfium_s_names`.
 #[test]
@@ -1479,7 +1512,7 @@ fn a_font_s_debug_holds_no_text_of_its_file() {
     let id = pdf.add_object(dict! {
         "Subtype" => Object::name("TrueType"), "BaseFont" => Object::name("Foo"), "ToUnicode" => to_unicode,
     });
-    let got = fonts.get(&pdf, &Object::from(id), &Limits::DEFAULT, &mut { BUDGET });
+    let got = fonts.get(&pdf, &Object::from(id), &mut bytes(BUDGET));
     assert!(got.unwrap().is_some());
     assert!(!format!("{fonts:?}").contains("QZXQ"));
 }
@@ -1742,7 +1775,7 @@ fn a_stream_is_no_dictionary() {
     let mut pdf = Pdf::default();
     let cid_font = pdf.add_object(Stream::new(dict! { "DW" => 500 }, Vec::new()));
     let by_ref = Object::from(cid_font);
-    let got = Fonts::default().get(&pdf, &by_ref, &Limits::DEFAULT, &mut 0);
+    let got = Fonts::default().get(&pdf, &by_ref, &mut bytes(0));
     assert!(got.unwrap().is_none());
 
     let descriptor = pdf.add_object(Stream::new(
@@ -1774,13 +1807,13 @@ fn each_why_over_a_failing_resolver() {
                     failing,
                     why,
                 };
-                let mut budget = BUDGET;
-                let read = Font::read(objects, font, &Limits::DEFAULT, &mut budget, &mut ());
+                let mut budget = bytes(BUDGET);
+                let read = Font::read(objects, font, &mut budget, &mut ());
                 let Err(Error::Unreadable(unreadable)) = read else {
                     panic!("{failing:?} {why:?}: {read:?}");
                 };
                 assert_eq!((unreadable.id, unreadable.why), (failing, why));
-                assert_eq!(budget, BUDGET, "{failing:?} {why:?}");
+                assert_eq!(budget.bytes_remaining(), BUDGET, "{failing:?} {why:?}");
                 assert_eq!(Error::from(unreadable).to_string(), "it doesn't read");
             }
             let objects = Failing {
@@ -1788,9 +1821,9 @@ fn each_why_over_a_failing_resolver() {
                 failing,
                 why: Why::Damaged,
             };
-            let mut budget = BUDGET;
+            let mut budget = bytes(BUDGET);
             let mut told = Vec::new();
-            Font::read(objects, font, &Limits::DEFAULT, &mut budget, &mut told)
+            Font::read(objects, font, &mut budget, &mut told)
                 .unwrap_or_else(|e| panic!("{failing:?}: {e}"));
             let at = told.iter().find_map(|(place, fault)| match fault {
                 Fault::Damaged { id } => Some((*id, place.object)),
@@ -1812,7 +1845,6 @@ fn fonts_and_their_scope_say_why_a_font_doesn_t_read() {
     let named = pdf.add_object(dict! { "F1" => font });
     let held = pdf.add_object(dict! { "Font" => named });
     let resources = Object::from(held);
-    let lim = &Limits::DEFAULT;
     let by_ref = Object::from(font);
     for why in [Why::Capped, Why::Locked, Why::Source] {
         for failing in [font, named, held] {
@@ -1822,13 +1854,12 @@ fn fonts_and_their_scope_say_why_a_font_doesn_t_read() {
                 why,
             };
             let fonts = Fonts::default();
-            let mut budget = 100;
+            let mut budget = bytes(100);
             let picked = fonts.scope().font(
                 objects,
                 ObjectId::new(1000, 0),
                 Some(&resources),
                 b"F1",
-                lim,
                 &mut budget,
             );
             let Err(Error::Unreadable(unreadable)) = picked else {
@@ -1842,17 +1873,17 @@ fn fonts_and_their_scope_say_why_a_font_doesn_t_read() {
             why,
         };
         let fonts = Fonts::default();
-        let got = fonts.get(objects, &by_ref, lim, &mut 100);
+        let got = fonts.get(objects, &by_ref, &mut bytes(100));
         assert!(matches!(got, Err(Error::Unreadable(_))), "{got:?}");
         // Asked again of what reads, it's read: the failure isn't kept.
-        assert!(fonts.get(&pdf, &by_ref, lim, &mut 100).unwrap().is_some());
+        assert!(fonts.get(&pdf, &by_ref, &mut bytes(100)).unwrap().is_some());
     }
     let objects = Failing {
         pdf: &pdf,
         failing: font,
         why: Why::Damaged,
     };
-    let got = Fonts::default().get(objects, &by_ref, lim, &mut 100);
+    let got = Fonts::default().get(objects, &by_ref, &mut bytes(100));
     assert!(got.unwrap().is_none());
 }
 
@@ -1869,7 +1900,7 @@ fn a_scope_reads_a_font_that_doesn_t_read_once() {
     let font = pdf.add_object(font);
     let named = pdf.add_object(dict! { "F1" => font, "F2" => font });
     let resources = Object::from(pdf.add_object(dict! { "Font" => named }));
-    let (page, lim) = (ObjectId::new(1000, 0), &Limits::DEFAULT);
+    let page = ObjectId::new(1000, 0);
     let asked = Cell::new(0);
     let capped = WithStreams::new(&pdf, |id, _| {
         asked.set(asked.get() + 1);
@@ -1879,23 +1910,27 @@ fn a_scope_reads_a_font_that_doesn_t_read_once() {
     let fonts = Fonts::default();
     let mut scope = fonts.scope();
     for name in [b"F1", b"F1", b"F2", b"F1", b"F2"] {
-        let mut budget = BUDGET;
-        let picked = scope.font(capped, page, Some(&resources), name, lim, &mut budget);
-        assert_eq!((picked, budget), (Err(failed.clone()), BUDGET));
+        let mut budget = bytes(BUDGET);
+        let picked = scope.font(capped, page, Some(&resources), name, &mut budget);
+        assert_eq!(
+            (picked, budget.bytes_remaining()),
+            (Err(failed.clone()), BUDGET)
+        );
     }
     assert_eq!(asked.get(), 1);
-    let mut budget = BUDGET;
+    let mut budget = bytes(BUDGET);
     let picked = fonts
         .scope()
-        .font(capped, page, Some(&resources), b"F1", lim, &mut budget);
+        .font(capped, page, Some(&resources), b"F1", &mut budget);
     assert_eq!((picked, asked.get()), (Err(failed), 2));
 
     let mut scope = fonts.scope();
-    let mut budget = 1;
-    let picked = scope.font(&pdf, page, Some(&resources), b"F1", lim, &mut budget);
-    assert_eq!((picked, budget), (Err(Error::TooLarge), 1));
-    let mut budget = BUDGET;
-    let picked = scope.font(&pdf, page, Some(&resources), b"F1", lim, &mut budget);
+    let mut budget = bytes(1);
+    let picked = scope.font(&pdf, page, Some(&resources), b"F1", &mut budget);
+    assert!(out(picked.err()));
+    assert_eq!(budget.bytes_remaining(), 1);
+    let mut budget = bytes(BUDGET);
+    let picked = scope.font(&pdf, page, Some(&resources), b"F1", &mut budget);
     assert!(matches!(picked, Ok(Some(_))), "{picked:?}");
 }
 
@@ -1910,47 +1945,46 @@ fn a_font_holds_a_streams_to_what_it_asked() {
     let mut pdf = Pdf::default();
     let to_unicode = pdf.add_object(Stream::new(dict! {}, Vec::new()));
     let font = dict! { "Subtype" => Object::name("Type1"), "BaseFont" => Object::name("Helvetica"), "ToUnicode" => to_unicode };
-    let lim = &Limits::DEFAULT;
     type Given<'g> = &'g dyn Fn(usize) -> Result<Vec<u8>, Unreadable>;
-    let read = |given: Given, budget: &mut usize, told: &mut Vec<(Place, Fault)>| {
+    let read = |given: Given, budget: &mut Budget, told: &mut Vec<(Place, Fault)>| {
         let asked = Cell::new(None);
         let objects = WithStreams::new(&pdf, |id, limit| {
             assert_eq!(id, to_unicode);
             asked.set(Some(limit));
             given(limit)
         });
-        let read = Font::read(objects, &font, lim, budget, told);
+        let read = Font::read(objects, &font, budget, told);
         (read, asked.get())
     };
     let many = |_: usize| Ok(vec![b' '; 100]);
     for over in [0, 1, 99] {
-        let mut budget = over;
+        let mut budget = bytes(over);
         let (font, asked) = read(&many, &mut budget, &mut Vec::new());
-        assert_eq!(font.err(), Some(Error::TooLarge));
-        assert_eq!((budget, asked), (over, Some(over)));
+        assert!(out(font.err()));
+        assert_eq!((budget.bytes_remaining(), asked), (over, Some(over)));
     }
-    let mut budget = 100;
+    let mut budget = bytes(100);
     let (font, asked) = read(&many, &mut budget, &mut Vec::new());
     assert_eq!(font.unwrap().cost(), 100);
-    assert_eq!((budget, asked), (0, Some(100)));
+    assert_eq!((budget.bytes_remaining(), asked), (0, Some(100)));
 
     let given = |why: Why| move |_: usize| Err(Unreadable::new(to_unicode, why, "no"));
-    let mut budget = 100;
+    let mut budget = bytes(100);
     let (font, _) = read(&given(Why::Limit), &mut budget, &mut Vec::new());
-    assert_eq!(font.err(), Some(Error::TooLarge));
-    assert_eq!(budget, 100);
+    assert!(out(font.err()));
+    assert_eq!(budget.bytes_remaining(), 100);
     for why in [Why::Capped, Why::Locked, Why::Source] {
-        let mut budget = 100;
+        let mut budget = bytes(100);
         let (font, _) = read(&given(why), &mut budget, &mut Vec::new());
         let unreadable = Unreadable::new(to_unicode, why, "no");
         assert_eq!(font.err(), Some(Error::Unreadable(unreadable)));
-        assert_eq!(budget, 100);
+        assert_eq!(budget.bytes_remaining(), 100);
     }
     for why in [Why::Damaged, Why::Filter] {
         let mut told = Vec::new();
         let (font, _) = read(&given(why), &mut budget, &mut told);
         assert_eq!(font.unwrap().cost(), 0);
-        assert_eq!(budget, 100);
+        assert_eq!(budget.bytes_remaining(), 100);
         let faults: Vec<Fault> = told.into_iter().map(|(_, fault)| fault).collect();
         assert_eq!(faults, [Fault::ToUnicode], "{why:?}");
     }
@@ -1987,18 +2021,18 @@ fn a_font_reads_on_past_a_capped_stream() {
                 false => pdf.decoded_by(id, limit).map(Cow::into_owned),
             }
         });
-        let mut budget = BUDGET;
+        let mut budget = bytes(BUDGET);
         let mut told = Vec::new();
-        let read = Font::read(objects, &font, &Limits::DEFAULT, &mut budget, &mut told);
+        let read = Font::read(objects, &font, &mut budget, &mut told);
         let failed = Unreadable::new(to_unicode, why, "no");
         assert_eq!(read.err(), Some(Error::Unreadable(failed)), "{why:?}");
-        assert_eq!(budget, BUDGET);
+        assert_eq!(budget.bytes_remaining(), BUDGET);
         assert_eq!(asked.into_inner(), [to_unicode]);
         assert_eq!(told, [], "{why:?}");
     }
     // Read whole, the `/W` is told: of the font the failure hid.
-    let (mut budget, mut told) = (BUDGET, Vec::new());
-    Font::read(&pdf, &font, &Limits::DEFAULT, &mut budget, &mut told).unwrap();
+    let (mut budget, mut told) = (bytes(BUDGET), Vec::new());
+    Font::read(&pdf, &font, &mut budget, &mut told).unwrap();
     let told: Vec<(Option<ObjectId>, Fault)> = told
         .into_iter()
         .map(|(place, fault)| (place.object, fault))
@@ -2023,8 +2057,8 @@ fn a_failed_reading_tells_what_it_found_before_it() {
             Some(why) => Err(Unreadable::new(id, why, "no")),
             None => pdf.decoded_by(id, limit).map(Cow::into_owned),
         });
-        let (mut budget, mut told) = (BUDGET, Vec::new());
-        let read = Font::read(objects, &font, &Limits::DEFAULT, &mut budget, &mut told);
+        let (mut budget, mut told) = (bytes(BUDGET), Vec::new());
+        let read = Font::read(objects, &font, &mut budget, &mut told);
         let told: Vec<Fault> = told.into_iter().map(|(_, fault)| fault).collect();
         (read.err(), told)
     };
@@ -2063,16 +2097,20 @@ fn a_program_that_doesn_t_read_is_told_where_it_s_the_file_s() {
                 Some(why) => Err(Unreadable::new(id, why, "no")),
                 None => pdf.decoded_by(id, limit).map(Cow::into_owned),
             });
-            let (lim, mut budget, mut told) = (&Limits::DEFAULT, BUDGET, Vec::new());
+            let (mut budget, mut told) = (bytes(BUDGET), Vec::new());
             let read = match text {
-                true => Font::read_for_text(streams, &font, lim, &mut budget, &mut told),
-                false => Font::read(streams, &font, lim, &mut budget, &mut told),
+                true => Font::read_for_text(streams, &font, &mut budget, &mut told),
+                false => Font::read(streams, &font, &mut budget, &mut told),
             };
             let told: Vec<(Option<ObjectId>, Fault)> = told
                 .into_iter()
                 .map(|(place, fault)| (place.object, fault))
                 .collect();
-            (read.map(|font| font.program()), budget, told)
+            (
+                read.map(|font| font.program()),
+                budget.bytes_remaining(),
+                told,
+            )
         };
         let reads = programs && !text;
         let fine = Failing {
@@ -2161,8 +2199,8 @@ fn a_stream_is_asked_for_by_its_own_number() {
     let once = pdf.add_object(Object::from(cmap));
     let font = type0(&mut pdf, once.into(), dict! {});
     let mut told = Vec::new();
-    let mut budget = BUDGET;
-    let font = Font::read(&pdf, &font, &Limits::DEFAULT, &mut budget, &mut told).unwrap();
+    let mut budget = bytes(BUDGET);
+    let font = Font::read(&pdf, &font, &mut budget, &mut told).unwrap();
     assert!(font.approx().codes);
     assert!(told.iter().any(|(_, fault)| *fault == Fault::CMap));
 
@@ -2183,8 +2221,8 @@ fn a_stream_is_asked_for_by_its_own_number() {
     pdf.objects.insert(looped, Object::from(looped));
     let font = dict! { "Subtype" => Object::name("Type1"), "ToUnicode" => looped };
     let mut told = Vec::new();
-    let mut budget = BUDGET;
-    let font = Font::read(&pdf, &font, &Limits::DEFAULT, &mut budget, &mut told).unwrap();
+    let mut budget = bytes(BUDGET);
+    let font = Font::read(&pdf, &font, &mut budget, &mut told).unwrap();
     assert_eq!(font.code_text(0x41).as_deref(), Some("A"));
     assert!(told.iter().any(|(_, fault)| *fault == Fault::ToUnicode));
 }
@@ -2824,9 +2862,8 @@ fn a_symbol_font_with_no_program_reads_as_pdfium_s_table_in_truetype() {
         "FontDescriptor" => dict! { "Flags" => 4, "FontFile2" => file },
     });
     let read = |fonts: Fonts| {
-        let mut budget = BUDGET;
-        let lim = &Limits::DEFAULT;
-        let read = fonts.get(&pdf, &font, lim, &mut budget).unwrap().unwrap();
+        let mut budget = bytes(BUDGET);
+        let read = fonts.get(&pdf, &font, &mut budget).unwrap().unwrap();
         read.code_text(0x44).map(|text| text.into_owned())
     };
     let own = if cfg!(feature = "programs") {
@@ -3238,21 +3275,20 @@ fn a_sink_costs_no_lookups() {
             pdf: &pdf,
             asked: &asked,
         };
-        let mut budget = BUDGET;
-        let none = Font::read(objects, font, &Limits::DEFAULT, &mut budget, &mut ()).unwrap();
+        let mut budget = bytes(BUDGET);
+        let none = Font::read(objects, font, &mut budget, &mut ()).unwrap();
         assert_eq!(asked.get(), expected, "{font:?}");
 
         asked.set(0);
         let mut told = Vec::new();
-        let mut budget = BUDGET;
-        let kept = Font::read(objects, font, &Limits::DEFAULT, &mut budget, &mut told).unwrap();
+        let mut budget = bytes(BUDGET);
+        let kept = Font::read(objects, font, &mut budget, &mut told).unwrap();
         assert_eq!(asked.get(), expected, "{font:?}");
         assert_eq!(digest(&kept), digest(&none));
 
         asked.set(0);
-        let mut budget = BUDGET;
-        let unwanted =
-            Font::read(objects, font, &Limits::DEFAULT, &mut budget, &mut Unwanting).unwrap();
+        let mut budget = bytes(BUDGET);
+        let unwanted = Font::read(objects, font, &mut budget, &mut Unwanting).unwrap();
         assert_eq!(asked.get(), expected, "{font:?}");
         assert_eq!(digest(&unwanted), digest(&none));
     }
@@ -3262,19 +3298,19 @@ fn a_sink_costs_no_lookups() {
 /// and in what it costs.
 fn told(pdf: &Pdf, dict: &Dict) -> Vec<(Place, Fault)> {
     let mut told = Vec::new();
-    let (mut kept, mut none) = (BUDGET, BUDGET);
-    let read = Font::read(pdf, dict, &Limits::DEFAULT, &mut kept, &mut told);
-    let without = Font::read(pdf, dict, &Limits::DEFAULT, &mut none, &mut ());
+    let (mut kept, mut none) = (bytes(BUDGET), bytes(BUDGET));
+    let read = Font::read(pdf, dict, &mut kept, &mut told);
+    let without = Font::read(pdf, dict, &mut none, &mut ());
     let mut borrowed = Vec::new();
     let mut dynamic: &mut dyn Sink<Fault> = &mut borrowed;
-    let mut again = BUDGET;
-    let by_dyn = Font::read(pdf, dict, &Limits::DEFAULT, &mut again, &mut dynamic);
+    let mut again = bytes(BUDGET);
+    let by_dyn = Font::read(pdf, dict, &mut again, &mut dynamic);
     assert_eq!(digest(&read.unwrap()), digest(&without.unwrap()));
     assert_eq!(
         digest(&by_dyn.unwrap()),
         digest(&font_of(pdf, dict.clone()))
     );
-    assert_eq!((kept, again), (none, none));
+    assert_eq!((&kept, &again), (&none, &none));
     assert_eq!(told, borrowed);
     told
 }
@@ -3486,10 +3522,9 @@ fn fonts_for_text_read_the_same() {
     let (pdf, fonts) = fonts_that_reach();
     for (font, _) in fonts {
         let font = Object::from(font);
-        let lim = &Limits::DEFAULT;
-        let (mut one, mut other) = (BUDGET, BUDGET);
-        let text = Fonts::for_text().get(&pdf, &font, lim, &mut one).unwrap();
-        let all = Fonts::default().get(&pdf, &font, lim, &mut other).unwrap();
+        let (mut one, mut other) = (bytes(BUDGET), bytes(BUDGET));
+        let text = Fonts::for_text().get(&pdf, &font, &mut one).unwrap();
+        let all = Fonts::default().get(&pdf, &font, &mut other).unwrap();
         assert_eq!(digest(&text.unwrap()), digest(&all.unwrap()));
         assert_eq!(one, other);
     }
@@ -3625,11 +3660,9 @@ fn program_font(
         true => Fonts::default(),
         false => Fonts::for_text(),
     };
-    let mut budget = BUDGET;
+    let mut budget = bytes(BUDGET);
     let font = Object::reference(fonts.1[name].number);
-    read.get(&fonts.0, &font, &Limits::DEFAULT, &mut budget)
-        .unwrap()
-        .unwrap()
+    read.get(&fonts.0, &font, &mut budget).unwrap().unwrap()
 }
 
 /// Each glyph's box is its program's, as FreeType loads it unscaled and
@@ -3721,11 +3754,13 @@ fn heights_from_the_program_where_the_descriptor_lacks_them() {
 }
 
 /// A program that doesn't read, cut short, garbage or of no format, is malformed, and a
-/// Type 1 program whose reading would cost past `type1_work` is refused for the cap:
+/// Type 1 program whose reading would cost past its budget's work is refused for it:
 /// either way the font's boxes guessed, its heights as without one; never a panic.
 #[cfg(feature = "programs")]
 #[test]
 fn malformed_programs_fall_back() {
+    use pdf_objects::limits::Bounds;
+
     use crate::fixture::{cff_program, truetype_program, type1_lookups_program, type1_program};
     use FontProgram::{Capped, Malformed};
     let half = |p: Vec<u8>| p[..p.len() / 2].to_vec();
@@ -3755,14 +3790,15 @@ fn malformed_programs_fall_back() {
         };
         descriptor.set(key, program);
         let descriptor = pdf.add_object(descriptor);
-        let font = font_of(
-            &pdf,
-            dict! {
-                "Type" => Object::name("Font"), "Subtype" => Object::name(subtype), "BaseFont" => Object::name("Bad"),
-                "FirstChar" => 65, "LastChar" => 65, "Widths" => vec![Object::from(600)],
-                "FontDescriptor" => descriptor,
-            },
-        );
+        let font = dict! {
+            "Type" => Object::name("Font"), "Subtype" => Object::name(subtype), "BaseFont" => Object::name("Bad"),
+            "FirstChar" => 65, "LastChar" => 65, "Widths" => vec![Object::from(600)],
+            "FontDescriptor" => descriptor,
+        };
+        // Within work that's room for 2^22 bytes of a Type 1 program scanned or names
+        // looked up, which 3,000 names among 3,000 glyphs are past.
+        let mut budget = Bounds::DEFAULT.with_work(1 << 16).budget();
+        let font = Font::read(&pdf, &font, &mut budget, &mut ()).unwrap();
         assert_eq!(font.program(), read, "{subtype} {key}");
         assert!(font.approx().boxes && font.approx().heights);
         assert_eq!(font.char_box(65), None);
@@ -3889,7 +3925,7 @@ fn programs_past_their_work_are_unknown() {
 #[test]
 fn a_composite_s_components_end_at_skrifa_s_bound() {
     use crate::fixture::composite_of_program;
-    let read = |(groups, leaves, empties), limits: Limits| {
+    let read = |(groups, leaves, empties), limits: Caps| {
         let mut pdf = Pdf::default();
         let program = composite_of_program(groups, leaves, empties);
         let file = pdf.add_object(Stream::new(dict! {}, program));
@@ -3899,12 +3935,12 @@ fn a_composite_s_components_end_at_skrifa_s_bound() {
             Object::name("Identity-H"),
             dict! { "Subtype" => Object::name("CIDFontType2"), "FontDescriptor" => descriptor },
         );
-        let mut budget = BUDGET;
-        Font::read(&pdf, &font, &limits, &mut budget, &mut ()).unwrap()
+        let mut budget = bytes(BUDGET);
+        Font::read_as(&pdf, &font, &limits, &mut budget, &mut (), true).unwrap()
     };
     let boxed = |shape, limits| read(shape, limits).char_box(0);
     let triangle = Some(rect(0.0, 0.0, 600.0, 761.0));
-    let default = Limits::DEFAULT;
+    let default = Caps::DEFAULT;
     assert_eq!(default.composite_glyphs, 2049);
     let mut raised = default;
     raised.composite_glyphs = 1 << 12;
@@ -3920,11 +3956,11 @@ fn a_composite_s_components_end_at_skrifa_s_bound() {
     // Past the limit, what's charged is what's counted; past skrifa's bound alone, a
     // raised limit charges what it would have drawn.
     let charged = |limits| {
-        let mut budget = BUDGET;
+        let mut budget = bytes(BUDGET);
         let font = read((0, 2049, 0), limits);
         font.charge_outlines(&[0, 0], |_| true, &mut budget)
             .unwrap();
-        BUDGET - budget
+        budget.bytes_used()
     };
     assert_eq!(charged(raised), charged(default) + 2050 + 3 * 2049);
 }
@@ -3936,17 +3972,17 @@ fn a_composite_s_components_end_at_skrifa_s_bound() {
 #[test]
 fn a_charstring_ends_at_read_fonts_operations() {
     use crate::fixture::{long_cff_program, moving_cff_program};
-    let boxed = |program: Vec<u8>, limits: Limits| {
+    let boxed = |program: Vec<u8>, limits: Caps| {
         let mut pdf = Pdf::default();
         let font = over_program(&mut pdf, "Type1", "FontFile3", program, 32, None);
-        let mut budget = BUDGET;
-        let read = Font::read(&pdf, &font, &limits, &mut budget, &mut ()).unwrap();
+        let mut budget = bytes(BUDGET);
+        let read = Font::read_as(&pdf, &font, &limits, &mut budget, &mut (), true).unwrap();
         (read.program(), read.char_box(65))
     };
-    let mut fuelled = Limits::DEFAULT;
+    let mut fuelled = Caps::DEFAULT;
     fuelled.font_fuel = usize::MAX;
     fuelled.glyph_fuel = usize::MAX;
-    for limits in [Limits::DEFAULT, fuelled] {
+    for limits in [Caps::DEFAULT, fuelled] {
         for (program, known) in [
             (long_cff_program(499_999), true),
             (long_cff_program(500_000), false),
@@ -3968,27 +4004,26 @@ fn a_charstring_ends_at_read_fonts_operations() {
 fn a_program_is_charged_to_the_budget() {
     let f = program_fonts();
     let font = |name: &str| -> Dictionary { f.0.objects[&f.1[name]].as_dict().unwrap().clone() };
-    let lim = &Limits::DEFAULT;
     let program = crate::fixture::truetype_program().len();
     let pt = font("PT");
-    let read = |budget: &mut usize| Font::read(&f.0, &pt, lim, budget, &mut ());
-    let mut budget = usize::MAX;
+    let read = |budget: &mut Budget| Font::read(&f.0, &pt, budget, &mut ());
+    let mut budget = bytes(usize::MAX);
     read(&mut budget).unwrap();
-    let charged = usize::MAX - budget;
+    let charged = budget.bytes_used();
     assert!(
         charged > program,
         "{charged} charged, the program {program}"
     );
-    let mut budget = charged;
+    let mut budget = bytes(charged);
     read(&mut budget).unwrap();
-    assert_eq!(budget, 0);
-    let mut budget = charged - 1;
-    assert_eq!(read(&mut budget).err(), Some(Error::TooLarge));
-    assert_eq!(budget, charged - 1);
-    let mut budget = 0;
+    assert_eq!(budget.bytes_remaining(), 0);
+    let mut budget = bytes(charged - 1);
+    assert!(out(read(&mut budget).err()));
+    assert_eq!(budget.bytes_remaining(), charged - 1);
+    let mut budget = bytes(0);
     let text = Fonts::for_text();
     let by_ref = Object::reference(f.1["PT"].number);
-    assert!(text.get(&f.0, &by_ref, lim, &mut budget).unwrap().is_some());
+    assert!(text.get(&f.0, &by_ref, &mut budget).unwrap().is_some());
 
     let (mut pdf, names) = program_fonts();
     let map = pdf.add_object(Stream::new(dict! {}, vec![0, 0, 0, 2, 0, 1]));
@@ -3999,18 +4034,15 @@ fn a_program_is_charged_to_the_budget() {
     let mut dictionary = pdf.objects[&descendant].as_dict().unwrap().clone();
     dictionary.set("CIDToGIDMap", map);
     pdf.objects.insert(descendant, dictionary.into());
-    let mut budget = program + 6;
-    let mapped = Font::read(&pdf, &cid, lim, &mut budget, &mut ()).unwrap();
-    assert_eq!(budget, 0);
+    let mut budget = bytes(program + 6);
+    let mapped = Font::read(&pdf, &cid, &mut budget, &mut ()).unwrap();
+    assert_eq!(budget.bytes_remaining(), 0);
     // CID 1 draws glyph 2, CID 2 glyph 1, and CID 3 is past the map.
     assert_eq!(mapped.char_box(1), Some(rect(20.0, -199.0, 480.0, 568.0)));
     assert_eq!(mapped.char_box(2), Some(rect(0.0, 0.0, 600.0, 761.0)));
     assert_eq!(mapped.char_box(3), Some(GlyphBox::default()));
-    let mut budget = program + 5;
-    assert_eq!(
-        Font::read(&pdf, &cid, lim, &mut budget, &mut ()).err(),
-        Some(Error::TooLarge)
-    );
+    let mut budget = bytes(program + 5);
+    assert!(out(Font::read(&pdf, &cid, &mut budget, &mut ()).err()));
     // `A` and `g`, for its heights, are drawn as it's read, and charged.
     let mut to_gid = vec![0; 0x68 * 2];
     to_gid[0x41 * 2 + 1] = 1;
@@ -4020,15 +4052,12 @@ fn a_program_is_charged_to_the_budget() {
     let mut dictionary = pdf.objects[&descendant].as_dict().unwrap().clone();
     dictionary.set("CIDToGIDMap", map);
     pdf.objects.insert(descendant, dictionary.into());
-    let mut budget = usize::MAX;
-    Font::read(&pdf, &cid, lim, &mut budget, &mut ()).unwrap();
-    let charged = usize::MAX - budget;
+    let mut budget = bytes(usize::MAX);
+    Font::read(&pdf, &cid, &mut budget, &mut ()).unwrap();
+    let charged = budget.bytes_used();
     assert!(charged > program + len, "{charged}");
-    let mut budget = charged - 1;
-    assert_eq!(
-        Font::read(&pdf, &cid, lim, &mut budget, &mut ()).err(),
-        Some(Error::TooLarge)
-    );
+    let mut budget = bytes(charged - 1);
+    assert!(out(Font::read(&pdf, &cid, &mut budget, &mut ()).err()));
 }
 
 /// A font over `program` under `key`, `/Flags` as given, showing what its `/Encoding`,
@@ -4069,7 +4098,7 @@ fn programs_read_where_arithmetic_could_overflow() {
     for program in [doubled_sign_type1_program(), rolling_type1_program()] {
         let mut pdf = Pdf::default();
         let font = over_program(&mut pdf, "Type1", "FontFile", program, 32, None);
-        let read = Font::read(&pdf, &font, &Limits::DEFAULT, &mut BUDGET.clone(), &mut ());
+        let read = Font::read(&pdf, &font, &mut bytes(BUDGET), &mut ());
         assert_eq!(read.unwrap().program(), FontProgram::Read);
     }
 }
@@ -4118,10 +4147,10 @@ fn a_program_says_the_text_its_encoding_leaves_to_it() {
     );
     let win = font_of(&pdf, win);
     assert_eq!(win.code_text(97).as_deref(), Some("a"));
-    let mut budget = BUDGET;
+    let mut budget = bytes(BUDGET);
     let font = pdf.add_object(symbolic);
     let text = Fonts::for_text()
-        .get(&pdf, &font.into(), &Limits::DEFAULT, &mut budget)
+        .get(&pdf, &font.into(), &mut budget)
         .unwrap()
         .unwrap();
     assert_eq!(text.code_text(97).as_deref(), Some("a"), "the guess");
@@ -4272,18 +4301,18 @@ fn a_program_that_doesn_t_load_is_read_as_none() {
         4,
         None,
     );
-    let mut budget = BUDGET;
+    let mut budget = bytes(BUDGET);
     let mut faults = Vec::new();
-    let read = Font::read(&pdf, &bad, &Limits::DEFAULT, &mut budget, &mut faults).unwrap();
+    let read = Font::read(&pdf, &bad, &mut budget, &mut faults).unwrap();
     assert_eq!(read.program(), FontProgram::Malformed);
     assert!(faults.iter().any(|(_, f)| *f == Fault::ProgramMalformed));
     assert_eq!(read.code_text(0xe4).as_deref(), Some("\u{e4}"));
     assert!(!read.outlined());
     // Read for text it can't be told, and it's taken to be embedded.
     let font = pdf.add_object(bad);
-    let mut budget = BUDGET;
+    let mut budget = bytes(BUDGET);
     let text = Fonts::for_text()
-        .get(&pdf, &font.into(), &Limits::DEFAULT, &mut budget)
+        .get(&pdf, &font.into(), &mut budget)
         .unwrap()
         .unwrap();
     assert_eq!(text.program(), FontProgram::None);
@@ -4316,14 +4345,16 @@ fn a_lower_case_with_no_glyph_takes_its_capital_s() {
     assert_eq!(read.width(98), 300.0);
 }
 
-/// Each of a program's bounds is what's in `Limits`: under smaller ones, what's past them
-/// is unknown; and a Type 1 program past `type1_work` is refused before read-fonts has
-/// it.
+/// Each of a program's bounds is a constant of the crate's: under smaller ones, what's
+/// past them is unknown; and a Type 1 program past what's left of its budget's work is
+/// refused before read-fonts has it.
 #[cfg(feature = "programs")]
 #[test]
 fn a_program_s_bounds_are_the_limits() {
+    use pdf_objects::limits::Bounds;
+
     use crate::fixture::{composite_bomb_program, heavy_cff_program, truetype_program};
-    let read = |subtype: &str, key: &str, program: Vec<u8>, limits: Limits| {
+    let read_within = |subtype: &str, key: &str, program, caps: Caps, budget: &mut Budget| {
         let mut pdf = Pdf::default();
         let font = over_program(
             &mut pdf,
@@ -4333,11 +4364,13 @@ fn a_program_s_bounds_are_the_limits() {
             32,
             Some(Object::name("WinAnsiEncoding")),
         );
-        let mut budget = BUDGET;
-        Font::read(&pdf, &font, &limits, &mut budget, &mut ()).unwrap()
+        Font::read_as(&pdf, &font, &caps, budget, &mut (), true).unwrap()
+    };
+    let read = |subtype: &str, key: &str, program: Vec<u8>, caps: Caps| {
+        read_within(subtype, key, program, caps, &mut bytes(BUDGET))
     };
     let light = || heavy_cff_program(3);
-    let mut limits = Limits::DEFAULT;
+    let mut limits = Caps::DEFAULT;
     assert!(
         read("Type1", "FontFile3", light(), limits)
             .char_box(65)
@@ -4350,7 +4383,7 @@ fn a_program_s_bounds_are_the_limits() {
         None
     );
     // A font's fuel is what each glyph's share is of, whatever the least.
-    let mut limits = Limits::DEFAULT;
+    let mut limits = Caps::DEFAULT;
     limits.glyph_fuel = 16;
     assert!(
         read("Type1", "FontFile3", light(), limits)
@@ -4358,7 +4391,7 @@ fn a_program_s_bounds_are_the_limits() {
             .is_some()
     );
 
-    let composite = |limits: Limits, cid: u32| {
+    let composite = |limits: Caps, cid: u32| {
         let mut pdf = Pdf::default();
         let program = pdf.add_object(Stream::new(dict! {}, composite_bomb_program()));
         let descriptor = pdf.add_object(dict! { "Flags" => 4, "FontFile2" => program });
@@ -4367,18 +4400,18 @@ fn a_program_s_bounds_are_the_limits() {
             Object::name("Identity-H"),
             dict! { "Subtype" => Object::name("CIDFontType2"), "FontDescriptor" => descriptor },
         );
-        let mut budget = BUDGET;
-        let read = Font::read(&pdf, &font, &limits, &mut budget, &mut ()).unwrap();
+        let mut budget = bytes(BUDGET);
+        let read = Font::read_as(&pdf, &font, &limits, &mut budget, &mut (), true).unwrap();
         read.char_box(cid)
     };
     // Glyph 5 draws 50 of glyph 6.
-    assert!(composite(Limits::DEFAULT, 5).is_some());
-    let mut limits = Limits::DEFAULT;
+    assert!(composite(Caps::DEFAULT, 5).is_some());
+    let mut limits = Caps::DEFAULT;
     limits.composite_glyphs = 50;
     assert_eq!(composite(limits, 5), None);
     limits.composite_glyphs = 51;
     assert!(composite(limits, 5).is_some());
-    let mut limits = Limits::DEFAULT;
+    let mut limits = Caps::DEFAULT;
     limits.composite_depth = 0;
     assert_eq!(composite(limits, 5), None);
     limits.composite_depth = 1;
@@ -4388,53 +4421,58 @@ fn a_program_s_bounds_are_the_limits() {
     // An accented character's components are looked up among all the glyphs: charged, so
     // that drawing one in a font of many glyphs doesn't cost what the glyphs do.
     use crate::fixture::type1_accents_program as accents;
-    let limits = Limits::DEFAULT;
+    let limits = Caps::DEFAULT;
     let boxed = |program| read("Type1", "FontFile", program, limits).char_box(65);
     assert!(boxed(accents(100, 64)).is_some());
     assert!(boxed(accents(30_000, 2)).is_some());
     assert_eq!(boxed(accents(30_000, 6)), None);
 
-    let mut limits = Limits::DEFAULT;
     let lookups = crate::fixture::type1_lookups_program(100);
-    assert_eq!(
-        read("Type1", "FontFile", lookups.clone(), limits).program(),
-        FontProgram::Read
+    let mut budget = bytes(BUDGET);
+    let font = read_within(
+        "Type1",
+        "FontFile",
+        lookups.clone(),
+        Caps::DEFAULT,
+        &mut budget,
     );
-    limits.type1_work = 0;
-    assert_eq!(
-        read("Type1", "FontFile", lookups, limits).program(),
-        FontProgram::Capped
-    );
+    assert_eq!(font.program(), FontProgram::Read);
+    let work = budget.work_used();
+    assert!(work > 0);
+    let mut short = Bounds::DEFAULT.with_work(work - 1).budget();
+    let font = read_within("Type1", "FontFile", lookups, Caps::DEFAULT, &mut short);
+    assert_eq!(font.program(), FontProgram::Capped);
+    assert_eq!(short.work_remaining(), 0);
 }
 
-/// A Type 1 program past `type1_work` is refused for the cap, told so, never as a
-/// program that doesn't read, and read as one that doesn't, but for what it says of
-/// its program; one whose scan finds it broken before the cap's spent is malformed, and
-/// what's no Type 1 program is malformed whatever the cap.
+/// A Type 1 program past what's left of its budget's work is refused for the budget,
+/// told so, never as a program that doesn't read, and read as one that doesn't, but for
+/// what it says of its program; one whose scan finds it broken before the work's spent
+/// is malformed, and what's no Type 1 program is malformed whatever the work.
 #[cfg(feature = "programs")]
 #[test]
 fn a_type1_program_past_its_cap_is_told_as_the_cap_s() {
-    let read = |program: Vec<u8>, type1_work: usize| {
+    use pdf_objects::limits::Bounds;
+
+    let read = |program: Vec<u8>, work: u64| {
         let mut pdf = Pdf::default();
         let encoding = Some(Object::name("WinAnsiEncoding"));
         let font = over_program(&mut pdf, "Type1", "FontFile", program, 32, encoding);
-        let limits = Limits {
-            type1_work,
-            ..Limits::DEFAULT
-        };
-        let (mut budget, mut told) = (BUDGET, Vec::new());
-        let read = Font::read(&pdf, &font, &limits, &mut budget, &mut told).unwrap();
+        let mut budget = Bounds::DEFAULT.with_memory(BUDGET).with_work(work).budget();
+        let mut told = Vec::new();
+        let read = Font::read(&pdf, &font, &mut budget, &mut told).unwrap();
         let faults: Vec<Fault> = told.into_iter().map(|(_, fault)| fault).collect();
         (read, faults)
     };
+    let work = Bounds::DEFAULT.work;
     let lookups = crate::fixture::type1_lookups_program(100);
-    let (font, faults) = read(lookups.clone(), Limits::DEFAULT.type1_work);
+    let (font, faults) = read(lookups.clone(), work);
     assert_eq!((font.program(), faults), (FontProgram::Read, vec![]));
     let (capped, faults) = read(lookups, 0);
     assert_eq!(capped.program(), FontProgram::Capped);
     assert_eq!(faults, [Fault::ProgramCapped]);
     let no_eexec = b"%!PS-AdobeFont-1.0: Fix\n/FontName /Fix def\n".to_vec();
-    let (malformed, faults) = read(no_eexec, Limits::DEFAULT.type1_work);
+    let (malformed, faults) = read(no_eexec, work);
     assert_eq!(malformed.program(), FontProgram::Malformed);
     assert_eq!(faults, [Fault::ProgramMalformed]);
     let said = |font: &Font| {
@@ -4454,14 +4492,15 @@ fn a_type1_program_past_its_cap_is_told_as_the_cap_s() {
         )
     };
     assert_eq!(said(&capped), said(&malformed));
-    for type1_work in [0, Limits::DEFAULT.type1_work] {
-        let (font, faults) = read(b"garbage".to_vec(), type1_work);
-        assert_eq!(font.program(), FontProgram::Malformed, "{type1_work}");
-        assert_eq!(faults, [Fault::ProgramMalformed], "{type1_work}");
+    for work in [0, work] {
+        let (font, faults) = read(b"garbage".to_vec(), work);
+        assert_eq!(font.program(), FontProgram::Malformed, "{work}");
+        assert_eq!(faults, [Fault::ProgramMalformed], "{work}");
     }
 }
 
-/// Drawing a CIDFont's glyphs is charged as what shows them says it's the first to.
+/// Drawing a CIDFont's glyphs, and what the font keeps of each, is charged as what
+/// shows them says it's the first to.
 #[cfg(feature = "programs")]
 #[test]
 fn a_cid_font_s_outlines_are_charged_as_they_re_shown() {
@@ -4469,20 +4508,25 @@ fn a_cid_font_s_outlines_are_charged_as_they_re_shown() {
     let cid = program_font(&f, "PI", true);
     let s = b"\x00\x01\x00\x02\x00\x01";
     let mut first = std::collections::HashSet::new();
-    let mut budget = usize::MAX;
+    let mut budget = bytes(usize::MAX);
     cid.charge_outlines(s, |glyph| first.insert(glyph), &mut budget)
         .unwrap();
     assert_eq!(first.len(), 2);
-    let spent = usize::MAX - budget;
+    let spent = budget.bytes_used();
     assert!(spent > 0);
-    let mut budget = spent - 1;
+    let mut budget = bytes(spent - 1);
     let mut first = std::collections::HashSet::new();
     let shown = cid.charge_outlines(s, |glyph| first.insert(glyph), &mut budget);
-    assert_eq!(shown, Err(Error::TooLarge));
-    let mut budget = 0;
+    assert!(out(shown.err()));
+    let mut budget = bytes(0);
     assert_eq!(cid.charge_outlines(s, |_| false, &mut budget), Ok(()));
+    // A glyph the program hasn't costs nothing to draw, but what the font keeps of it.
+    let mut budget = bytes(usize::MAX);
+    cid.charge_outlines(b"\xFF\xFF", |_| true, &mut budget)
+        .unwrap();
+    assert_eq!(budget.bytes_used(), crate::font::DRAWN);
     let pt = program_font(&f, "PT", true);
-    let mut budget = 0;
+    let mut budget = bytes(0);
     assert_eq!(pt.charge_outlines(b"Ag", |_| true, &mut budget), Ok(()));
 }
 
@@ -4493,10 +4537,10 @@ fn a_cid_font_s_outlines_are_charged_as_they_re_shown() {
 fn for_text_reads_no_program() {
     let f = program_fonts();
     for name in ["PT", "PC", "P1", "PI", "PN", "PZ", "PS"] {
-        let mut budget = 0;
+        let mut budget = bytes(0);
         let font = Object::reference(f.1[name].number);
         let read = Fonts::for_text()
-            .get(&f.0, &font, &Limits::DEFAULT, &mut budget)
+            .get(&f.0, &font, &mut budget)
             .unwrap()
             .unwrap();
         assert_eq!(read.program(), FontProgram::None, "{name}");
@@ -4526,14 +4570,13 @@ fn without_the_feature_a_font_reads_as_for_text() {
             "FirstChar" => 65, "Widths" => vec![Object::from(500)],
         });
         let font = Object::from(font);
-        let lim = &Limits::DEFAULT;
-        let (mut one, mut other) = (0, 0);
+        let (mut one, mut other) = (bytes(0), bytes(0));
         let text = Fonts::for_text()
-            .get(&pdf, &font, lim, &mut one)
+            .get(&pdf, &font, &mut one)
             .unwrap()
             .unwrap();
         let all = Fonts::default()
-            .get(&pdf, &font, lim, &mut other)
+            .get(&pdf, &font, &mut other)
             .unwrap()
             .unwrap();
         assert_eq!(digest(&text), digest(&all));
@@ -4574,7 +4617,7 @@ fn identity_truetype(pdf: &mut Pdf, program: Vec<u8>) -> Dict {
 #[test]
 fn a_loca_entry_past_its_table_charges_nothing() {
     use crate::fixture::truetype_program;
-    let read = |patch: Option<usize>, budget: &mut usize| {
+    let read = |patch: Option<usize>, budget: &mut Budget| {
         let mut program = truetype_program();
         let (loca, _) = sfnt_table(&program, b"loca");
         if let Some(entry) = patch {
@@ -4587,17 +4630,18 @@ fn a_loca_entry_past_its_table_charges_nothing() {
             "Subtype" => Object::name("TrueType"), "BaseFont" => Object::name("Fix"), "Encoding" => Object::name("WinAnsiEncoding"),
             "FontDescriptor" => descriptor, "FirstChar" => 65, "Widths" => vec![Object::from(500)],
         };
-        Font::read(&pdf, &font, &Limits::DEFAULT, budget, &mut ()).map(|font| font.cost())
+        Font::read(&pdf, &font, budget, &mut ()).map(|font| font.cost())
     };
-    let whole = read(None, &mut BUDGET.clone()).unwrap();
+    let whole = read(None, &mut bytes(BUDGET)).unwrap();
     for entry in 1..=6 {
-        let mut budget = 1 << 16;
+        let mut budget = bytes(1 << 16);
         let cost = read(Some(entry), &mut budget).expect("what it holds is within this");
         assert!(cost <= whole, "entry {entry}: {cost} past {whole}");
     }
 }
 
-/// A composite of itself ends at any depth a `Limits` can say, 255 among them: past it
+/// A composite of itself ends at any depth the crate's constants can be set to, 255 among
+/// them: past it
 /// its box is unknown.
 #[cfg(feature = "programs")]
 #[test]
@@ -4613,12 +4657,12 @@ fn a_composite_of_itself_ends_at_any_depth() {
     let mut pdf = Pdf::default();
     let font = identity_truetype(&mut pdf, program);
     for depth in [0, 1, 32, 254, u8::MAX] {
-        let limits = Limits {
+        let limits = Caps {
             composite_depth: depth,
-            ..Limits::DEFAULT
+            ..Caps::DEFAULT
         };
-        let mut budget = BUDGET;
-        let read = Font::read(&pdf, &font, &limits, &mut budget, &mut ()).unwrap();
+        let mut budget = bytes(BUDGET);
+        let read = Font::read_as(&pdf, &font, &limits, &mut budget, &mut (), true).unwrap();
         assert_eq!(read.char_box(5), None, "at a depth of {depth}");
     }
 }
@@ -4827,7 +4871,7 @@ fn whether_a_font_is_loaded_is_said() {
         assert_eq!(refused, !loaded, "{font:?}");
         assert_eq!(font_of(&pdf, font.clone()).loaded(), loaded, "{font:?}");
         let written = Object::from(font);
-        let read = Fonts::default().get(&pdf, &written, &Limits::DEFAULT, &mut BUDGET.clone());
+        let read = Fonts::default().get(&pdf, &written, &mut bytes(BUDGET));
         assert_eq!(read.unwrap().unwrap().loaded(), loaded);
     }
 }
@@ -4840,22 +4884,19 @@ fn a_font_read_for_text_reads_no_program() {
     let mut pdf = Pdf::default();
     let file = pdf.add_object(Stream::new(dict! {}, truetype_program()));
     let bad = pdf.add_object(Stream::new(dict! {}, vec![0u8; 8]));
-    let lim = &Limits::DEFAULT;
     for program in [file, bad] {
         let descriptor = dict! { "Flags" => 4, "FontFile2" => program };
         let font = dict! {
             "Subtype" => Object::name("TrueType"), "BaseFont" => Object::name("Fix"), "FontDescriptor" => descriptor,
             "FirstChar" => Object::name("A"), "Widths" => vec![Object::from(500)],
         };
-        let (mut one, mut other) = (BUDGET, BUDGET);
+        let (mut one, mut other) = (bytes(BUDGET), bytes(BUDGET));
         let mut faults = Vec::new();
-        let text = Font::read_for_text(&pdf, &font, lim, &mut one, &mut faults).unwrap();
+        let text = Font::read_for_text(&pdf, &font, &mut one, &mut faults).unwrap();
         let written = Object::from(font);
-        let kept = Fonts::for_text()
-            .get(&pdf, &written, lim, &mut other)
-            .unwrap();
+        let kept = Fonts::for_text().get(&pdf, &written, &mut other).unwrap();
         assert_eq!(digest(&text), digest(&kept.unwrap()));
-        assert_eq!((one, other), (BUDGET, BUDGET));
+        assert_eq!((one, other), (bytes(BUDGET), bytes(BUDGET)));
         assert_eq!(text.program(), FontProgram::None);
         assert!(!text.outlined() && text.approx().boxes);
         let faults: Vec<_> = faults.into_iter().map(|(_, fault)| fault).collect();
@@ -4990,8 +5031,8 @@ fn streams_go_on_the_type_and_a_font_is_read_over_a_reference() {
     };
     let font =
         dict! { "Subtype" => Object::name("Type1"), "BaseFont" => Object::name("Helvetica") };
-    let mut budget = BUDGET;
-    let read = Font::read(&source, &font, &Limits::DEFAULT, &mut budget, &mut ()).unwrap();
+    let mut budget = bytes(BUDGET);
+    let read = Font::read(&source, &font, &mut budget, &mut ()).unwrap();
     assert_eq!(read.width(u32::from(b'A')), 667.0);
 }
 
@@ -5238,11 +5279,11 @@ mod reading {
 
     fn font_of_reading<S: ByteSource>(
         reading: &Reading<S>,
-        budget: &mut usize,
+        budget: &mut Budget,
         told: &mut Vec<(Place, Fault)>,
     ) -> Result<Font, Error> {
         let font = reading.get(ObjectId::new(1, 0)).unwrap().as_dict().unwrap();
-        Font::read(reading, font, &Limits::DEFAULT, budget, told)
+        Font::read(reading, font, budget, told)
     }
 
     /// A font over a reading is charged what its streams decoded, and fails a byte
@@ -5252,27 +5293,26 @@ mod reading {
     fn a_font_is_charged_what_it_decoded() {
         let file = fixture::file("1.7", &objects(), dict! {}, Xref::Table);
         let reading = Reading::open(&file[..], &Options::DEFAULT).unwrap();
-        let mut budget = PLAIN.len();
+        let mut budget = bytes(PLAIN.len());
         let font = font_of_reading(&reading, &mut budget, &mut Vec::new()).unwrap();
-        assert_eq!(budget, 0);
+        assert_eq!(budget.bytes_remaining(), 0);
         assert_eq!(font.code_text(0x41).as_deref(), Some("A"));
-        let mut budget = PLAIN.len() - 1;
+        let mut budget = bytes(PLAIN.len() - 1);
         let font = font_of_reading(&reading, &mut budget, &mut Vec::new());
-        assert_eq!(font.err(), Some(Error::TooLarge));
-        assert_eq!(budget, PLAIN.len() - 1);
+        assert!(out(font.err()));
+        assert_eq!(budget.bytes_remaining(), PLAIN.len() - 1);
 
         let with = WithReading::new(&file[..], &Options::DEFAULT).unwrap();
         let dict = (&with).resolve(ObjectId::new(1, 0)).unwrap();
         let dict = dict.as_dict().unwrap();
-        let read =
-            |budget: &mut usize| Font::read(&with, dict, &Limits::DEFAULT, budget, &mut Vec::new());
-        let mut budget = PLAIN.len();
+        let read = |budget: &mut Budget| Font::read(&with, dict, budget, &mut Vec::new());
+        let mut budget = bytes(PLAIN.len());
         let font = read(&mut budget).unwrap();
-        assert_eq!(budget, 0);
+        assert_eq!(budget.bytes_remaining(), 0);
         assert_eq!(font.code_text(0x41).as_deref(), Some("A"));
-        let mut budget = PLAIN.len() - 1;
-        assert_eq!(read(&mut budget).err(), Some(Error::TooLarge));
-        assert_eq!(budget, PLAIN.len() - 1);
+        let mut budget = bytes(PLAIN.len() - 1);
+        assert!(out(read(&mut budget).err()));
+        assert_eq!(budget.bytes_remaining(), PLAIN.len() - 1);
     }
 
     /// A `/ToUnicode` whose data decodes to nothing, or is through a filter the reader
@@ -5292,11 +5332,11 @@ mod reading {
             objects[1] = (2, Body::stream(dict, data));
             let file = fixture::file("1.7", &objects, dict! {}, Xref::Table);
             let reading = Reading::open(&file[..], &Options::DEFAULT).unwrap();
-            let (mut budget, mut told) = (100, Vec::new());
+            let (mut budget, mut told) = (bytes(100), Vec::new());
             let font = font_of_reading(&reading, &mut budget, &mut told);
             let told: Vec<Fault> = told.into_iter().map(|(_, fault)| fault).collect();
             let text = font.map(|font| font.code_text(0x41).map(Cow::into_owned));
-            (text, budget, told)
+            (text, budget.bytes_remaining(), told)
         };
         let [nothing, unfiltered, capped] = to_unicode;
         for (dict, data) in [(nothing, &b"zz"[..]), (unfiltered, b"data")] {
@@ -5326,7 +5366,7 @@ mod reading {
     fn a_locked_file_s_font_isn_t_made_up() {
         let file = fixture::encrypted(&settings(b"user"), &objects(), dict! {});
         let locked = Reading::open(&file[..], &Options::DEFAULT).unwrap();
-        let mut budget = 100;
+        let mut budget = bytes(100);
         let font = font_of_reading(&locked, &mut budget, &mut Vec::new());
         let Err(Error::Unreadable(unreadable_font)) = font else {
             panic!("{font:?}");
@@ -5335,12 +5375,12 @@ mod reading {
             (unreadable_font.id, unreadable_font.why),
             (ObjectId::new(2, 0), Why::Locked)
         );
-        assert_eq!(budget, 100);
+        assert_eq!(budget.bytes_remaining(), 100);
 
         let mut options = Options::DEFAULT;
         options.passwords = &[Password("user")];
         let opened = Reading::open(&file[..], &options).unwrap();
-        let mut budget = 100;
+        let mut budget = bytes(100);
         let font = font_of_reading(&opened, &mut budget, &mut Vec::new()).unwrap();
         assert_eq!(font.code_text(0x41).as_deref(), Some("A"));
     }
@@ -5372,9 +5412,9 @@ mod reading {
     /// its budget as it was; given them again, it's read.
     #[test]
     fn a_font_whose_source_fails() {
-        let bytes = fixture::file("1.7", &objects(), dict! {}, Xref::Table);
+        let file = fixture::file("1.7", &objects(), dict! {}, Xref::Table);
         let source = Failing {
-            bytes,
+            bytes: file,
             failing: AtomicBool::new(false),
         };
         let reading = Reading::open(&source, &Options::DEFAULT).unwrap();
@@ -5383,13 +5423,13 @@ mod reading {
         assert!(reading.get(ObjectId::new(2, 0)).is_ok());
         assert!(reading.get(ObjectId::new(1, 0)).is_ok());
         fail(true);
-        let mut budget = 100;
+        let mut budget = bytes(100);
         let font = font_of_reading(&reading, &mut budget, &mut Vec::new());
         assert!(
             matches!(&font, Err(Error::Unreadable(u)) if u.why == Why::Source),
             "{font:?}"
         );
-        assert_eq!(budget, 100);
+        assert_eq!(budget.bytes_remaining(), 100);
         fail(false);
         let font = font_of_reading(&reading, &mut budget, &mut Vec::new()).unwrap();
         assert_eq!(font.code_text(0x41).as_deref(), Some("A"));

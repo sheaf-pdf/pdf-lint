@@ -9,6 +9,7 @@ use pdf_content_streams::{Color, Res};
 use pdf_fonts::Std14;
 use pdf_gfx::{BoxBorder, BoxBorderStyle, DefaultAppearance};
 use pdf_objects::fault::{Place, Sink};
+use pdf_objects::limits::Budget;
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{Dict, Object, ObjectId, Resolve, Streams, Value};
 
@@ -24,7 +25,6 @@ use crate::fault::Fault;
 use crate::field::{Field, FieldKind, FieldOption, FieldValue, Widget, WidgetStates};
 use crate::form::Form;
 use crate::group;
-use crate::limits::Limits;
 use crate::read::Reader;
 
 /// What every button's reader reads of a widget: its box, colors, rotation,
@@ -79,14 +79,14 @@ fn read_look<'o, R, S>(
     widget: &Widget<'o>,
     objects: R,
     rules: Rules,
-    limits: &Limits,
+    budget: &mut Budget,
     sink: &mut S,
 ) -> Result<(Annot<'o>, Look, Option<ObjectId>), Unmade>
 where
     R: Resolve<'o> + Copy,
     S: Sink<Fault> + ?Sized,
 {
-    let annot = widget.annot_with(objects, rules, limits, &mut WithoutDa(&mut *sink))?;
+    let annot = widget.annot_with(objects, rules, budget, &mut WithoutDa(&mut *sink))?;
     let mk = mk_of(&annot);
     let border = annot.border();
     let border_style = match border.style {
@@ -102,7 +102,7 @@ where
             let mut reader = Reader {
                 objects,
                 rules,
-                limits,
+                budget,
                 sink: &mut (),
             };
             match reader.bytes_entry(widget.dict(), widget.id(), "DA")? {
@@ -114,7 +114,7 @@ where
     let parsed = da.and_then(|da| {
         DefaultAppearance::parse_with(
             da,
-            &limits.annots.content,
+            budget,
             &mut DaFaults {
                 sink: &mut *sink,
                 at,
@@ -212,7 +212,7 @@ impl WidgetToggle {
     /// # Errors
     ///
     /// As [`check_box`](super::check_box).
-    pub fn make(&self, font_res: Res, limits: &Limits) -> Result<ToggleAppearances, Unmade> {
+    pub fn make(&self, font_res: Res, budget: &mut Budget) -> Result<ToggleAppearances, Unmade> {
         let made = match self.radio {
             true => radio_button,
             false => check_box,
@@ -222,7 +222,7 @@ impl WidgetToggle {
             &self.look(),
             &self.look.da,
             font_res,
-            limits,
+            budget,
         )
     }
 }
@@ -267,14 +267,15 @@ impl fmt::Debug for WidgetToggle {
 /// # Errors
 ///
 /// [`Unmade::NotButton`] for a field that isn't a check box or radio button
-/// field; [`Unmade::Limit`] for a cap of [`Limits::annots`] passed;
+/// field; [`Unmade::Limit`] for one of `pdf-annots`' constants passed;
+/// [`Unmade::Budget`] where what's read is past what's left of `budget`;
 /// [`Unmade::Unreadable`] on locked, I/O, or reader-cap failures.
 pub fn widget_toggle<'o, R, S>(
     field: &Field<'o>,
     widget: &Widget<'o>,
     objects: R,
     rules: Rules,
-    limits: &Limits,
+    budget: &mut Budget,
     sink: &mut S,
 ) -> Result<WidgetToggle, Unmade>
 where
@@ -286,10 +287,10 @@ where
         Some(FieldKind::Radio) => true,
         _ => return Err(Unmade::NotButton),
     };
-    let (annot, look, _) = read_look(field, widget, objects, rules, limits, sink)?;
+    let (annot, look, _) = read_look(field, widget, objects, rules, budget, sink)?;
     let caption = mk_of(&annot).and_then(|mk| mk.normal_caption.clone());
     let states = WidgetStates::of(annot.appearances().cloned(), rules);
-    let has_opt = field.option_count(objects, rules, limits)?.is_some();
+    let has_opt = field.option_count(objects, rules)?.is_some();
     let on_state = group::on_state_name(states.on_state.as_deref(), has_opt, widget.index());
     Ok(WidgetToggle {
         radio,
@@ -357,19 +358,19 @@ pub fn toggle_for_widget<'o, R, S>(
     widget: &Widget<'o>,
     objects: R,
     rules: Rules,
-    limits: &Limits,
+    budget: &mut Budget,
     sink: &mut S,
 ) -> Result<MadeToggle, Unmade>
 where
     R: Resolve<'o> + Streams + Copy,
     S: Sink<Fault> + ?Sized,
 {
-    let read = widget_toggle(field, widget, objects, rules, limits, sink)?;
+    let read = widget_toggle(field, widget, objects, rules, budget, sink)?;
     let mut font = None;
     if let Some(name) = read.default_appearance().font_name.as_deref() {
-        match form.font(objects, name, rules, limits)? {
+        match form.font(objects, name, rules)? {
             Some((dict, _)) if plain_zapf_dingbats(dict, objects) => {
-                let found = form.field_font(objects, name, rules, limits, sink)?;
+                let found = form.field_font(objects, name, rules, budget, sink)?;
                 if !found.is_fallback() && found.res().is_some() {
                     font = Some(found);
                 }
@@ -377,13 +378,13 @@ where
             Some(_) => {}
             // Read for what it tells: the default resources lack it.
             None => {
-                form.field_font(objects, name, rules, limits, sink)?;
+                form.field_font(objects, name, rules, budget, sink)?;
             }
         }
     }
     let font = font.unwrap_or_else(|| FieldFont::standard(Std14::ZapfDingbats));
     let res = font.res().ok_or(Unmade::FontNotBindable)?;
-    let appearances = read.make(res, limits)?;
+    let appearances = read.make(res, budget)?;
     Ok(MadeToggle {
         appearances,
         on_state: read.on_state,
@@ -476,7 +477,7 @@ impl WidgetPush {
         &self,
         font_res: Res,
         font: &F,
-        limits: &Limits,
+        budget: &mut Budget,
     ) -> Result<PushAppearances, Unmade> {
         push_button(
             &self.button(),
@@ -484,7 +485,7 @@ impl WidgetPush {
             &self.look.da,
             font_res,
             font,
-            limits,
+            budget,
         )
     }
 }
@@ -519,14 +520,15 @@ impl fmt::Debug for WidgetPush {
 /// [`Unmade::NotButton`] for a field that isn't a push button field;
 /// [`Unmade::Icon`] for a widget whose `/MK` has an icon (`/I`, a stream)
 /// and whose caption isn't shown alone (`/TP` other than `0`), as no icon is
-/// drawn; [`Unmade::Limit`] for a cap of [`Limits::annots`] passed;
+/// drawn; [`Unmade::Limit`] for one of `pdf-annots`' constants passed;
+/// [`Unmade::Budget`] where what's read is past what's left of `budget`;
 /// [`Unmade::Unreadable`] on locked, I/O, or reader-cap failures.
 pub fn widget_push<'o, R, S>(
     field: &Field<'o>,
     widget: &Widget<'o>,
     objects: R,
     rules: Rules,
-    limits: &Limits,
+    budget: &mut Budget,
     sink: &mut S,
 ) -> Result<WidgetPush, Unmade>
 where
@@ -536,14 +538,14 @@ where
     if field.kind() != Some(FieldKind::PushButton) {
         return Err(Unmade::NotButton);
     }
-    let (annot, mut look, at) = read_look(field, widget, objects, rules, limits, sink)?;
+    let (annot, mut look, at) = read_look(field, widget, objects, rules, budget, sink)?;
     let (mk, highlight) = match annot.typed() {
         TypedAnnot::Widget(typed) => (typed.appearance_chars.as_ref(), typed.highlight),
         _ => (None, HighlightMode::default()),
     };
     let icon_only = mk.and_then(|mk| mk.text_position) == Some(1);
     let caption_only = mk.and_then(|mk| mk.text_position).unwrap_or(0) == 0;
-    if !caption_only && has_icon(widget, objects, rules, limits)? {
+    if !caption_only && has_icon(widget, objects, rules)? {
         return Err(Unmade::Icon);
     }
     let caption = |text: Option<&String>| text.filter(|_| !icon_only).cloned();
@@ -578,12 +580,11 @@ fn has_icon<'o, R: Resolve<'o> + Copy>(
     widget: &Widget<'o>,
     objects: R,
     rules: Rules,
-    limits: &Limits,
 ) -> Result<bool, Unmade> {
     let mut reader = Reader {
         objects,
         rules,
-        limits,
+        budget: &mut Budget::unlimited(),
         sink: &mut (),
     };
     let Some((mk, within)) = reader.dict_entry(widget.dict(), widget.id(), "MK")? else {
@@ -644,20 +645,20 @@ pub fn push_for_widget<'o, R, S>(
     widget: &Widget<'o>,
     objects: R,
     rules: Rules,
-    limits: &Limits,
+    budget: &mut Budget,
     sink: &mut S,
 ) -> Result<MadePush, Unmade>
 where
     R: Resolve<'o> + Streams + Copy,
     S: Sink<Fault> + ?Sized,
 {
-    let read = widget_push(field, widget, objects, rules, limits, sink)?;
+    let read = widget_push(field, widget, objects, rules, budget, sink)?;
     let font = match read.font_name() {
-        Some(name) => form.field_font(objects, name, rules, limits, sink)?,
+        Some(name) => form.field_font(objects, name, rules, budget, sink)?,
         None => FieldFont::standard(Std14::Helvetica),
     };
     let res = font.res().ok_or(Unmade::FontNotBindable)?;
-    let appearances = read.make(res, &font.layout(), limits)?;
+    let appearances = read.make(res, &font.layout(), budget)?;
     Ok(MadePush {
         appearances,
         font,
@@ -798,13 +799,14 @@ impl fmt::Debug for FieldChoice {
 /// # Errors
 ///
 /// [`Unmade::NotChoice`] for a field that isn't a combo box or list box
-/// field; [`Unmade::Limit`] for `/Opt` or `/I` past [`Limits::items`];
-/// [`Unmade::Unreadable`] on locked, I/O, or reader-cap failures.
+/// field; [`Unmade::Budget`] where `/Opt`'s or `/I`'s items, or what's kept
+/// of them, are past what's left of `budget`; [`Unmade::Unreadable`] on
+/// locked, I/O, or reader-cap failures.
 pub fn field_choice<'o, R, S>(
     field: &Field<'o>,
     objects: R,
     rules: Rules,
-    limits: &Limits,
+    budget: &mut Budget,
     sink: &mut S,
 ) -> Result<FieldChoice, Unmade>
 where
@@ -816,8 +818,8 @@ where
         Some(FieldKind::List) => false,
         _ => return Err(Unmade::NotChoice),
     };
-    let options = field.options_with(objects, rules, limits, &mut *sink)?;
-    let indices = field.selected_with(objects, rules, limits, &mut *sink)?;
+    let options = field.options_with(objects, rules, budget, &mut *sink)?;
+    let indices = field.selected_with(objects, rules, budget, &mut *sink)?;
     let values: Vec<&str> = match field.value() {
         None => Vec::new(),
         Some(FieldValue::Text(text)) => vec![text.as_str()],
@@ -904,13 +906,13 @@ impl<'c> WidgetChoice<'c> {
         &self,
         font_res: Res,
         font: &F,
-        limits: &Limits,
+        budget: &mut Budget,
     ) -> Result<Appearance, Unmade> {
         let look = self.look();
         let da = &self.look.da;
         match &self.choice.choice {
             Choice::Combo(text) => {
-                combo_box(&ComboBox::new(text), &look, da, font_res, font, limits)
+                combo_box(&ComboBox::new(text), &look, da, font_res, font, budget)
             }
             Choice::List {
                 labels,
@@ -920,7 +922,7 @@ impl<'c> WidgetChoice<'c> {
                 let mut list = ListBox::new(labels);
                 list.selected = selected;
                 list.top = *top;
-                list_box(&list, &look, da, font_res, font, limits)
+                list_box(&list, &look, da, font_res, font, budget)
             }
         }
     }
@@ -951,7 +953,8 @@ impl fmt::Debug for WidgetChoice<'_> {
 /// # Errors
 ///
 /// [`Unmade::NotChoice`] for a field that isn't a combo box or list box
-/// field; [`Unmade::Limit`] for a cap of [`Limits::annots`] passed;
+/// field; [`Unmade::Limit`] for one of `pdf-annots`' constants passed;
+/// [`Unmade::Budget`] where what's read is past what's left of `budget`;
 /// [`Unmade::Unreadable`] on locked, I/O, or reader-cap failures.
 pub fn widget_choice<'o, 'c, R, S>(
     field: &Field<'o>,
@@ -959,7 +962,7 @@ pub fn widget_choice<'o, 'c, R, S>(
     choice: &'c FieldChoice,
     objects: R,
     rules: Rules,
-    limits: &Limits,
+    budget: &mut Budget,
     sink: &mut S,
 ) -> Result<WidgetChoice<'c>, Unmade>
 where
@@ -969,7 +972,7 @@ where
     if !matches!(field.kind(), Some(FieldKind::Combo | FieldKind::List)) {
         return Err(Unmade::NotChoice);
     }
-    let (_, look, at) = read_look(field, widget, objects, rules, limits, sink)?;
+    let (_, look, at) = read_look(field, widget, objects, rules, budget, sink)?;
     if look.da.font_name.is_none() && sink.wants() {
         sink.fault(Place::new(at, None), Fault::MissingDefaultAppearance);
     }
@@ -1014,21 +1017,21 @@ pub fn choice_for_widget<'o, R, S>(
     widget: &Widget<'o>,
     objects: R,
     rules: Rules,
-    limits: &Limits,
+    budget: &mut Budget,
     sink: &mut S,
 ) -> Result<MadeText, Unmade>
 where
     R: Resolve<'o> + Streams + Copy,
     S: Sink<Fault> + ?Sized,
 {
-    let choice = field_choice(field, objects, rules, limits, sink)?;
-    let read = widget_choice(field, widget, &choice, objects, rules, limits, sink)?;
+    let choice = field_choice(field, objects, rules, budget, sink)?;
+    let read = widget_choice(field, widget, &choice, objects, rules, budget, sink)?;
     let font = match read.font_name() {
-        Some(name) => form.field_font(objects, name, rules, limits, sink)?,
+        Some(name) => form.field_font(objects, name, rules, budget, sink)?,
         None => FieldFont::standard(Std14::Helvetica),
     };
     let res = font.res().ok_or(Unmade::FontNotBindable)?;
-    let appearance = read.make(res, &font.layout(), limits)?;
+    let appearance = read.make(res, &font.layout(), budget)?;
     Ok(MadeText {
         appearance,
         font,

@@ -20,6 +20,7 @@ use pdf_fixtures::qpdf::Qpdf;
 use pdfs::forms::appearance::FieldFont;
 use pdfs::pdf_content_streams::ResBody;
 use pdfs::pdf_fonts::FontKind;
+use pdfs::pdf_objects::limits::Budget;
 use pdfs::pdf_objects::version::Version;
 use pdfs::pdf_objects::{Resolve as _, dict};
 use pdfs::pdf_structure::write::Deflate;
@@ -157,13 +158,12 @@ fn form<'a>(pdf: &'a Pdf<&[u8]>) -> (&'a Dict, &'a Dict, &'a Dict) {
 /// The font pdf-forms finds by `name` in `pdf`'s form, found there.
 fn found(pdf: &Pdf<&[u8]>, name: &str) -> FieldFont {
     let catalog = pdf.catalog().unwrap();
-    let limits = pdfs::forms::Limits::DEFAULT;
     let font = FieldFont::find_in_catalog(
         pdf.reading(),
         catalog,
         name.as_bytes(),
         pdf.rules(),
-        &limits,
+        &mut Budget::default(),
         &mut (),
     );
     let font = font.unwrap();
@@ -384,7 +384,7 @@ fn a_font_an_annotation_is_built_in_is_the_forms_by_its_da_name() {
                     pdf.reading(),
                     catalog.0,
                     Rules::Pdfium,
-                    &pdfs::forms::Limits::DEFAULT,
+                    &mut Budget::default(),
                 );
                 assert_eq!(fields.unwrap().unwrap().fields().len(), 1);
                 old_fonts
@@ -456,7 +456,8 @@ fn of_objects() -> (Vec<u8>, pdfs::pdf_structure::Document, [ObjectId; 2]) {
     let da = DefaultAppearance::new("Helv", 12.0, Some(Color::Gray(0.0)));
     let add = |doc: &mut Document<'_>| {
         let built = in_helvetica_of_objects(&da);
-        pdfs::build::add_annot(doc.structure_mut(), page, built, Deflate::DEFAULT).unwrap()
+        let budget = &mut Budget::default();
+        pdfs::build::add_annot(doc.structure_mut(), page, built, budget, Deflate::DEFAULT).unwrap()
     };
     let annots = [add(&mut doc), add(&mut doc)];
     let file = doc.to_bytes().unwrap();
@@ -536,7 +537,8 @@ fn a_font_of_objects_is_written_with_its_references_its_own() {
     plain.insert(1, dict! { "Type" => Object::name("Catalog") });
     let page = plain.add(dict! { "Type" => Object::name("Page") });
     let built = in_helvetica_of_objects(&bare);
-    let annot = pdfs::build::add_annot(&mut plain, page, built, Deflate::DEFAULT).unwrap();
+    let budget = &mut Budget::default();
+    let annot = pdfs::build::add_annot(&mut plain, page, built, budget, Deflate::DEFAULT).unwrap();
     assert_eq!(da_of(&plain, annot), b"0 g");
     assert!(!plain.catalog().unwrap().has("AcroForm"));
 
@@ -550,6 +552,7 @@ fn a_font_of_objects_is_written_with_its_references_its_own() {
         &mut rootless,
         page,
         in_helvetica_of_objects(&da),
+        budget,
         Deflate::DEFAULT,
     );
     assert!(matches!(refused, Err(pdfs::Error::NoCatalog)));
@@ -557,7 +560,8 @@ fn a_font_of_objects_is_written_with_its_references_its_own() {
     assert!(!rootless.get_dict(page).unwrap().has("Annots"));
     let mut fontless = in_helvetica_of_objects(&da);
     fontless.da_font = None;
-    assert!(pdfs::build::add_annot(&mut rootless, page, fontless, Deflate::DEFAULT).is_ok());
+    let added = pdfs::build::add_annot(&mut rootless, page, fontless, budget, Deflate::DEFAULT);
+    assert!(added.is_ok());
 }
 
 /// Each file the tests above save, written to `folder`, by name.

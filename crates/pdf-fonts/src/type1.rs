@@ -4,15 +4,17 @@
 //!
 //! read-fonts reads a program's tokens in time that grows as the program does, but
 //! for its `/Encoding`, each of whose names it looks for among all the glyphs, one by
-//! one, however many it's given. The scan counts that with its own reading
-//! ([`Limits::type1_work`]), so that a reader of programs need hand it only a program
-//! within that. The charstrings found can be evaluated through read-fonts'
+//! one, however many it's given. The scan counts that with its own reading, and
+//! spends it from the budget it's given, so that a reader of programs need hand it
+//! only a program read within that. The charstrings found can be evaluated through read-fonts'
 //! interpreter within fuel of the caller's own, and a multiple master font's
 //! `/BuildCharArray` is read where FreeType reads it, the private dictionary, for it.
 
 use std::collections::HashMap;
 
-use crate::Limits;
+use pdf_objects::limits::Budget;
+
+use crate::limits::{scan_room, scan_units};
 
 /// A Type 1 program's charstrings by glyph name, each decrypted and past
 /// its `lenIV` bytes, as read-fonts reads them (`read_charstrings`): a name
@@ -23,8 +25,8 @@ pub(crate) type Charstrings = HashMap<Vec<u8>, Option<Vec<u8>>>;
 
 /// [`read`]'s charstrings alone, none for either refusal.
 #[cfg(any(test, fuzzing))]
-pub(crate) fn scan(data: &[u8], limits: &Limits) -> Option<Charstrings> {
-    read(data, limits).ok().map(|scanned| scanned.charstrings)
+pub(crate) fn scan(data: &[u8], budget: &mut Budget) -> Option<Charstrings> {
+    read(data, budget).ok().map(|scanned| scanned.charstrings)
 }
 
 /// Why [`read`] refuses a program.
@@ -33,8 +35,8 @@ pub(crate) enum Refusal {
     /// It's not one read-fonts reads: no header, no `eexec`, no `/CharStrings`, or
     /// what's there broken.
     Malformed,
-    /// Reading it costs past [`Limits::type1_work`]: the scan's fuel was spent before
-    /// it was read, which says nothing of the program.
+    /// Reading it costs past what's left of the budget's work: the scan's fuel was
+    /// spent before it was read, which says nothing of the program.
     Capped,
 }
 
@@ -55,24 +57,73 @@ pub(crate) struct Scanned {
 }
 
 /// `data`, a Type 1 program, scanned as read-fonts reads it: its charstrings, where
-/// reading it costs within [`Limits::type1_work`]; refused where not
-/// ([`Refusal::Capped`]), or where read-fonts wouldn't read it either
-/// ([`Refusal::Malformed`]): no header, no `eexec`, no `/CharStrings`. The scan reads
-/// the same whatever its fuel, but where it runs out, so a program it reads under a cap
-/// it reads the same under a larger, one it finds malformed it finds so under a
-/// larger, and one past a cap is past every smaller.
-pub(crate) fn read(data: &[u8], limits: &Limits) -> Result<Scanned, Refusal> {
-    let fuel = (limits.type1_work).saturating_mul(data.len().max(1 << 14));
-    let mut parser = Parser::new(data, fuel);
-    let (base, private) = dicts(data, &mut parser)?;
+/// reading it costs within what's left of `budget`'s work, a unit each
+/// [`WORK_BYTES`](pdf_objects::limits::WORK_BYTES) bytes read as tokens or names
+/// looked for, which it's charged, rounded up once; refused where not
+/// ([`Refusal::Capped`]), all that's left charged, or where read-fonts wouldn't read it
+/// either ([`Refusal::Malformed`]): no header, no `eexec`, no `/CharStrings`, what it
+/// read so far charged. The scan reads the same whatever its fuel, but where it runs
+/// out, so a program it reads within some work it reads the same within more, one it
+/// finds malformed it finds so within more, and one past some work is past all less.
+pub(crate) fn read(data: &[u8], budget: &mut Budget) -> Result<Scanned, Refusal> {
+    let fuel = scan_room(budget);
+    let mut left = fuel;
+    let scanned = scanned(data, &mut left);
+    // Units for what was read, which within the room's whole units is never past
+    // what's left; run out, it's all of it.
+    let units = match scanned {
+        Err(Refusal::Capped) => budget.work_remaining(),
+        _ => scan_units(fuel - left).min(budget.work_remaining()),
+    };
+    let _ = budget.charge_work(units);
+    scanned
+}
+
+/// [`read`], within `fuel` bytes, what's left of it left there.
+fn scanned(data: &[u8], fuel: &mut usize) -> Result<Scanned, Refusal> {
+    let mut parser = Parser::new(data, *fuel);
+    let (base, private) = dicts(data, &mut parser).inspect_err(|_| *fuel = parser.fuel)?;
     let mut parser = Parser::new(base, parser.fuel);
     let mut encodings = Vec::new();
-    while let Some(token) = parser.next()? {
-        if token == Token::Name(b"Encoding") {
-            encodings.push(parser.pos);
+    loop {
+        match parser.next() {
+            Ok(Some(token)) => {
+                if token == Token::Name(b"Encoding") {
+                    encodings.push(parser.pos);
+                }
+            }
+            Ok(None) => break,
+            Err(refused) => {
+                *fuel = parser.fuel;
+                return Err(refused.into());
+            }
         }
     }
     let mut parser = Parser::new(&private, parser.fuel);
+    let found = private_dict(&mut parser);
+    *fuel = parser.fuel;
+    let (found, build_char_len) = found?;
+    let (found, glyphs) = found.ok_or(Refusal::Malformed)?;
+    // Which of them read-fonts reads rests on what it takes for a value before it: each
+    // is counted, as a program has one or two.
+    for at in encodings {
+        let at = base.get(at..).ok_or(Refusal::Malformed)?;
+        let mut parser = Parser::new(at, *fuel);
+        let names = parser.encoding_names();
+        *fuel = parser.fuel;
+        let looked_for = names?.saturating_mul(glyphs);
+        *fuel = fuel.checked_sub(looked_for).ok_or(Refusal::Capped)?;
+    }
+    Ok(Scanned {
+        charstrings: found,
+        build_char_len,
+    })
+}
+
+/// The private dictionary's charstrings, as read-fonts finds them, with how many
+/// glyphs they're of, and how long its `/BuildCharArray` is.
+#[allow(clippy::type_complexity)]
+fn private_dict(parser: &mut Parser<'_>) -> Result<(Option<(Charstrings, usize)>, usize), Refusal> {
     let mut len_iv = 4;
     let mut found = None;
     let mut build_char_len = 0;
@@ -90,20 +141,7 @@ pub(crate) fn read(data: &[u8], limits: &Limits) -> Result<Scanned, Refusal> {
             Some(_) => {}
         }
     }
-    let (found, glyphs) = found.ok_or(Refusal::Malformed)?;
-    // Which of them read-fonts reads rests on what it takes for a value before it: each
-    // is counted, as a program has one or two.
-    let mut fuel = parser.fuel;
-    for at in encodings {
-        let mut parser = Parser::new(base.get(at..).ok_or(Refusal::Malformed)?, fuel);
-        let names = parser.encoding_names()?;
-        let looked_for = names.saturating_mul(glyphs);
-        fuel = parser.fuel.checked_sub(looked_for).ok_or(Refusal::Capped)?;
-    }
-    Ok(Scanned {
-        charstrings: found,
-        build_char_len,
-    })
+    Ok((found, build_char_len))
 }
 
 /// The program's base dictionary and its private one decrypted, as

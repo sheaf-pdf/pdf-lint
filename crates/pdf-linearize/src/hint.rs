@@ -18,9 +18,10 @@
 //! data is an error that says which bit; a width past 32 is an error before
 //! it's used; a count that needs more bits than the data holds is an error
 //! before there's room made for it; and as a width of 0 reads no bits at all,
-//! every entry is also charged against [`Limits::hint_entries`], and pages
-//! against [`Limits::pages`]. So a file of a hundred bytes can't ask for four
-//! billion of anything.
+//! every entry is also charged to the caller's [`Budget`], a unit of work and
+//! what's kept of it in bytes of memory, before there's room made for it, and
+//! pages are held to [`PAGES`](crate::PAGES). So a file of a hundred bytes
+//! can't ask for four billion of anything.
 //!
 //! # Positions
 //!
@@ -40,7 +41,9 @@
 //! A shared object's signature (F.4.3) is a value here, kept as read and
 //! written as held, never computed: nothing's hashed.
 
-use crate::Limits;
+use pdf_objects::limits::{Budget, BudgetExhausted};
+
+use crate::limits::Caps;
 
 mod bits;
 #[cfg(test)]
@@ -80,7 +83,7 @@ pub enum Error {
         /// How many bytes the data has.
         len: u64,
     },
-    /// More pages than [`Limits::pages`].
+    /// More pages than [`PAGES`](crate::PAGES), the most PDFium counts.
     #[error("{pages} pages, past the cap of {limit}")]
     TooManyPages {
         /// How many were asked for.
@@ -88,14 +91,10 @@ pub enum Error {
         /// The cap.
         limit: usize,
     },
-    /// More entries than [`Limits::hint_entries`].
-    #[error("{entries} entries in hint tables, past the cap of {limit}")]
-    TooManyEntries {
-        /// How many were asked for by then.
-        entries: u64,
-        /// The cap.
-        limit: u64,
-    },
+    /// More entries than what's left of the budget they're read within: a
+    /// unit of work each, and what's kept of each, in bytes, of memory.
+    #[error(transparent)]
+    Budget(#[from] BudgetExhausted),
     /// A value that the widths its table says can't hold, in what's to be
     /// written.
     #[error("{what} can't hold {value} in the {width} bits its table has")]
@@ -315,19 +314,19 @@ impl PageOffsets {
     ///
     /// # Errors
     ///
-    /// More pages than `limits` lets it have ([`Error::TooManyPages`]), data
+    /// More pages than [`PAGES`](crate::PAGES) ([`Error::TooManyPages`]), data
     /// that ends before the table ([`Error::PastEnd`]), a width past 32
-    /// ([`Error::Width`]), or more entries than `limits` lets the tables hold
-    /// ([`Error::TooManyEntries`]).
-    pub fn read(data: &[u8], pages: u32, limits: &Limits) -> Result<PageOffsets, Error> {
-        PageOffsets::read_bits(&mut Reader::new(data, limits), pages, limits)
+    /// ([`Error::Width`]), or more entries than what's left of `budget`
+    /// ([`Error::Budget`]).
+    pub fn read(data: &[u8], pages: u32, budget: &mut Budget) -> Result<PageOffsets, Error> {
+        PageOffsets::read_bits(&mut Reader::new(data, budget), pages, &Caps::DEFAULT)
     }
 
-    fn read_bits(bits: &mut Reader, pages: u32, limits: &Limits) -> Result<PageOffsets, Error> {
-        if u64::from(pages) > limits.pages as u64 {
+    fn read_bits(bits: &mut Reader, pages: u32, caps: &Caps) -> Result<PageOffsets, Error> {
+        if u64::from(pages) > caps.pages as u64 {
             return Err(Error::TooManyPages {
                 pages: u64::from(pages),
-                limit: limits.pages,
+                limit: caps.pages,
             });
         }
         let header = PageHeader {
@@ -355,7 +354,7 @@ impl PageOffsets {
         ];
         let each = widths.iter().map(|w| u64::from(*w)).sum();
         bits.room(count, each, "the page offset table's entries")?;
-        bits.charge(count)?;
+        bits.charge(count, size_of::<PageEntry>() + size_of::<u32>())?;
 
         let mut entries = vec![PageEntry::default(); pages as usize];
         let what = "a page's number of objects";
@@ -379,7 +378,7 @@ impl PageOffsets {
         bits.align();
         let each = u64::from(header.id_bits) + u64::from(header.numerator_bits);
         bits.room(shared, each, "the page offset table's shared objects")?;
-        bits.charge(shared)?;
+        bits.charge(shared, size_of::<(u32, u32)>())?;
         for (entry, &count) in entries.iter_mut().zip(&counts) {
             entry.shared.reserve_exact(count as usize);
             for _ in 0..count {
@@ -538,10 +537,10 @@ impl SharedObjects {
     /// # Errors
     ///
     /// Data that ends before the table ([`Error::PastEnd`]), a width past 32
-    /// ([`Error::Width`]), or more entries than `limits` lets the tables hold
-    /// ([`Error::TooManyEntries`]).
-    pub fn read(data: &[u8], limits: &Limits) -> Result<SharedObjects, Error> {
-        SharedObjects::read_bits(&mut Reader::new(data, limits))
+    /// ([`Error::Width`]), or more entries than what's left of `budget`
+    /// ([`Error::Budget`]).
+    pub fn read(data: &[u8], budget: &mut Budget) -> Result<SharedObjects, Error> {
+        SharedObjects::read_bits(&mut Reader::new(data, budget))
     }
 
     fn read_bits(bits: &mut Reader) -> Result<SharedObjects, Error> {
@@ -558,7 +557,7 @@ impl SharedObjects {
         // Its flag is a bit of its own, so this can't be nothing.
         let each = u64::from(header.length_bits) + u64::from(header.objects_bits) + 1;
         bits.room(count, each, "the shared object table's entries")?;
-        bits.charge(count)?;
+        bits.charge(count, size_of::<GroupEntry>() + size_of::<bool>())?;
         let mut groups = vec![GroupEntry::default(); header.entries as usize];
         for group in &mut groups {
             let delta = bits.field(header.length_bits, "a shared entry's length")?;
@@ -637,10 +636,10 @@ impl Generic {
     /// # Errors
     ///
     /// Data that ends before the table ([`Error::PastEnd`]), a width past 32
-    /// ([`Error::Width`]), or more entries than `limits` lets the tables hold
-    /// ([`Error::TooManyEntries`]).
-    pub fn read(data: &[u8], limits: &Limits) -> Result<Generic, Error> {
-        Generic::read_bits(&mut Reader::new(data, limits))
+    /// ([`Error::Width`]), or more entries than what's left of `budget`
+    /// ([`Error::Budget`]).
+    pub fn read(data: &[u8], budget: &mut Budget) -> Result<Generic, Error> {
+        Generic::read_bits(&mut Reader::new(data, budget))
     }
 
     fn read_bits(bits: &mut Reader) -> Result<Generic, Error> {
@@ -701,10 +700,10 @@ impl Extended {
     /// # Errors
     ///
     /// Data that ends before the table ([`Error::PastEnd`]), a width past 32
-    /// ([`Error::Width`]), or more entries than `limits` lets the tables hold
-    /// ([`Error::TooManyEntries`]).
-    pub fn read(data: &[u8], limits: &Limits) -> Result<Extended, Error> {
-        Extended::read_bits(&mut Reader::new(data, limits))
+    /// ([`Error::Width`]), or more entries than what's left of `budget`
+    /// ([`Error::Budget`]).
+    pub fn read(data: &[u8], budget: &mut Budget) -> Result<Extended, Error> {
+        Extended::read_bits(&mut Reader::new(data, budget))
     }
 
     fn read_bits(bits: &mut Reader) -> Result<Extended, Error> {
@@ -713,7 +712,7 @@ impl Extended {
         let id_bits = bits.width("an extended table's identifier")?;
         let each = u64::from(id_bits);
         bits.room(u64::from(count), each, "an extended table's identifiers")?;
-        bits.charge(u64::from(count))?;
+        bits.charge(u64::from(count), size_of::<u32>())?;
         let mut shared = Vec::with_capacity(count as usize);
         for _ in 0..count {
             shared.push(bits.field(id_bits, "an extended table's identifier")?);
@@ -834,10 +833,10 @@ impl Thumbnails {
     /// # Errors
     ///
     /// Data that ends before the table ([`Error::PastEnd`]), a width past 32
-    /// ([`Error::Width`]), or more entries than `limits` lets the tables hold
-    /// ([`Error::TooManyEntries`]).
-    pub fn read(data: &[u8], limits: &Limits) -> Result<Thumbnails, Error> {
-        Thumbnails::read_bits(&mut Reader::new(data, limits))
+    /// ([`Error::Width`]), or more entries than what's left of `budget`
+    /// ([`Error::Budget`]).
+    pub fn read(data: &[u8], budget: &mut Budget) -> Result<Thumbnails, Error> {
+        Thumbnails::read_bits(&mut Reader::new(data, budget))
     }
 
     fn read_bits(bits: &mut Reader) -> Result<Thumbnails, Error> {
@@ -860,7 +859,7 @@ impl Thumbnails {
             + u64::from(header.objects_bits)
             + u64::from(header.length_bits);
         bits.room(count, each, "the thumbnail table's entries")?;
-        bits.charge(count)?;
+        bits.charge(count, size_of::<ThumbEntry>())?;
         let mut pages = vec![ThumbEntry::default(); header.pages as usize];
         for page in &mut pages {
             page.gap = bits.field(header.gap_bits, "a thumbnail's gap")?;
@@ -980,10 +979,10 @@ impl EmbeddedFiles {
     /// # Errors
     ///
     /// Data that ends before the table ([`Error::PastEnd`]), a width past 32
-    /// ([`Error::Width`]), or more entries than `limits` lets the tables hold
-    /// ([`Error::TooManyEntries`]).
-    pub fn read(data: &[u8], id_bits: u16, limits: &Limits) -> Result<EmbeddedFiles, Error> {
-        EmbeddedFiles::read_bits(&mut Reader::new(data, limits), id_bits)
+    /// ([`Error::Width`]), or more entries than what's left of `budget`
+    /// ([`Error::Budget`]).
+    pub fn read(data: &[u8], id_bits: u16, budget: &mut Budget) -> Result<EmbeddedFiles, Error> {
+        EmbeddedFiles::read_bits(&mut Reader::new(data, budget), id_bits)
     }
 
     fn read_bits(bits: &mut Reader, id_bits: u16) -> Result<EmbeddedFiles, Error> {
@@ -1002,7 +1001,7 @@ impl EmbeddedFiles {
             + u64::from(header.length_bits)
             + u64::from(header.count_bits);
         bits.room(count, each, "the embedded file table's entries")?;
-        bits.charge(count)?;
+        bits.charge(count, size_of::<FileEntry>() + size_of::<u32>())?;
         let mut groups = vec![FileEntry::default(); header.groups as usize];
         for group in &mut groups {
             group.number = bits.field(header.number_bits, "an embedded file's number")?;
@@ -1032,7 +1031,7 @@ impl EmbeddedFiles {
             u64::from(id_bits),
             "the embedded file table's identifiers",
         )?;
-        bits.charge(shared)?;
+        bits.charge(shared, size_of::<u32>())?;
         for (group, &count) in groups.iter_mut().zip(&counts) {
             group.shared.reserve_exact(count as usize);
             for _ in 0..count {
@@ -1167,24 +1166,37 @@ pub struct Tables {
 }
 
 /// Every table of a hint stream's decoded `data`, primary and any overflow
-/// joined, for a file of `pages` pages, where `keys` says each is, under
-/// `limits`: all of it charged to one count of entries.
+/// joined, for a file of `pages` pages, where `keys` says each is, each
+/// table's entries charged to `budget`: a unit of work each, and what's kept
+/// of each, in bytes, of its memory.
 ///
 /// # Errors
 ///
 /// A table whose key puts it past the data ([`Error::TableAt`]), and each
-/// table's own: more pages than `limits` lets the file have
+/// table's own: more pages than [`PAGES`](crate::PAGES)
 /// ([`Error::TooManyPages`]), data that ends before a table
 /// ([`Error::PastEnd`]), a width past 32 ([`Error::Width`]), or more entries
-/// than `limits` lets the tables hold ([`Error::TooManyEntries`]).
-pub fn tables(data: &[u8], keys: &HintKeys, pages: u32, limits: &Limits) -> Result<Tables, Error> {
-    let mut at = At {
-        data,
-        limits,
-        charged: 0,
-    };
+/// than what's left of `budget` ([`Error::Budget`]).
+pub fn tables(
+    data: &[u8],
+    keys: &HintKeys,
+    pages: u32,
+    budget: &mut Budget,
+) -> Result<Tables, Error> {
+    tables_under(data, keys, pages, &Caps::DEFAULT, budget)
+}
+
+/// [`tables`], the pages held to `caps`.
+pub(crate) fn tables_under(
+    data: &[u8],
+    keys: &HintKeys,
+    pages: u32,
+    caps: &Caps,
+    budget: &mut Budget,
+) -> Result<Tables, Error> {
+    let mut at = At { data, budget };
     let pages = at.read(Table::PageOffsets, 0, |bits| {
-        PageOffsets::read_bits(bits, pages, limits)
+        PageOffsets::read_bits(bits, pages, caps)
     })?;
     let id_bits = pages.header.id_bits;
     Ok(Tables {
@@ -1206,20 +1218,19 @@ pub fn tables(data: &[u8], keys: &HintKeys, pages: u32, limits: &Limits) -> Resu
 }
 
 /// A hint stream's data, each table read from where its key says, charged to
-/// one count of entries.
-struct At<'a> {
+/// one budget.
+struct At<'a, 'b> {
     data: &'a [u8],
-    limits: &'a Limits,
-    charged: u64,
+    budget: &'b mut Budget,
 }
 
-impl<'a> At<'a> {
+impl<'a> At<'a, '_> {
     /// The table `read` reads, at byte `key`.
     fn read<T>(
         &mut self,
         table: Table,
         key: u64,
-        read: impl FnOnce(&mut Reader<'a>) -> Result<T, Error>,
+        read: impl FnOnce(&mut Reader<'a, '_>) -> Result<T, Error>,
     ) -> Result<T, Error> {
         let len = self.data.len() as u64;
         if key >= len {
@@ -1229,11 +1240,8 @@ impl<'a> At<'a> {
                 len,
             });
         }
-        let mut bits = Reader::new(&self.data[key as usize..], self.limits);
-        bits.charged_already(self.charged);
-        let read = read(&mut bits)?;
-        self.charged = bits.charged();
-        Ok(read)
+        let mut bits = Reader::new(&self.data[key as usize..], self.budget);
+        read(&mut bits)
     }
 
     /// The table `read` reads, if there's a `key`.
@@ -1241,7 +1249,7 @@ impl<'a> At<'a> {
         &mut self,
         table: Table,
         key: Option<u64>,
-        read: impl FnOnce(&mut Reader<'a>) -> Result<T, Error>,
+        read: impl FnOnce(&mut Reader<'a, '_>) -> Result<T, Error>,
     ) -> Result<Option<T>, Error> {
         key.map(|key| self.read(table, key, read)).transpose()
     }

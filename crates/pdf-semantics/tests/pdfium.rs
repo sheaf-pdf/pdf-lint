@@ -21,17 +21,21 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use pdf_objects::limits::Budget;
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{Object, ObjectId};
 use pdf_semantics::action::Action;
 use pdf_semantics::dest::DestTable;
 use pdf_semantics::outlines::OutlineItem;
 use pdf_semantics::pages::{Error, FANOUT, Origin, Page, Pages, PdfBox, counted, pages, write};
-use pdf_semantics::{Limits, catalog, files, labels, outlines, viewer};
+use pdf_semantics::{catalog, files, labels, outlines, viewer};
 use pdf_structure::read::{self, Options, Reading};
 
 /// How many pages of a file the oracle asks for, as `oracle/pdfium.py` has it.
 const PAGES: usize = 64;
+
+/// How many bytes of an embedded file are read.
+const EMBEDDED: usize = 64 << 20;
 
 /// The set's folder.
 fn set() -> PathBuf {
@@ -173,7 +177,7 @@ fn ours_pages(bytes: &[u8]) -> String {
     let Ok(Some(catalog)) = catalog(objects, reading.trailer().dict()) else {
         return "count 0 : null ; null".to_string();
     };
-    match pages(objects, catalog, Rules::Pdfium, &Limits::DEFAULT, &mut ()) {
+    match pages(objects, catalog, Rules::Pdfium, &mut ()) {
         Ok(table) => answer(&table),
         Err(Error::NoPages) => "count 0 : null ; null".to_string(),
         Err(error) => format!("error: {error}"),
@@ -187,7 +191,7 @@ fn ours_outlines(bytes: &[u8]) -> String {
     let Ok(Some(cat)) = catalog(&reading, reading.trailer().dict()) else {
         return "none".to_string();
     };
-    let Ok(page_table) = pages(&reading, cat, Rules::Pdfium, &Limits::DEFAULT, &mut ()) else {
+    let Ok(page_table) = pages(&reading, cat, Rules::Pdfium, &mut ()) else {
         return "none".to_string();
     };
     let Ok(dests) = DestTable::read(
@@ -195,13 +199,18 @@ fn ours_outlines(bytes: &[u8]) -> String {
         Some(cat),
         &page_table,
         Rules::Pdfium,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
         &mut (),
     ) else {
         return "none".to_string();
     };
-    let Ok(Some(items)) = outlines::read(&reading, cat, Rules::Pdfium, &Limits::DEFAULT, &mut ())
-    else {
+    let Ok(Some(items)) = outlines::read(
+        &reading,
+        cat,
+        Rules::Pdfium,
+        &mut Budget::default(),
+        &mut (),
+    ) else {
         return "none".to_string();
     };
     let mut rows = Vec::new();
@@ -277,10 +286,16 @@ fn ours_labels(bytes: &[u8]) -> String {
     let Ok(Some(cat)) = catalog(&reading, reading.trailer().dict()) else {
         return "count 0 : null".to_string();
     };
-    let count = counted(&reading, cat, &Limits::DEFAULT).unwrap_or(0);
-    let tbl = labels::read(&reading, cat, Rules::Pdfium, &Limits::DEFAULT, &mut ())
-        .ok()
-        .flatten();
+    let count = counted(&reading, cat).unwrap_or(0);
+    let tbl = labels::read(
+        &reading,
+        cat,
+        Rules::Pdfium,
+        &mut Budget::default(),
+        &mut (),
+    )
+    .ok()
+    .flatten();
     let each: Vec<String> = (0..count.min(PAGES) + 1)
         .map(|idx| {
             if idx >= count {
@@ -303,8 +318,13 @@ fn ours_attachments(bytes: &[u8]) -> String {
     let Ok(Some(cat)) = catalog(&reading, reading.trailer().dict()) else {
         return "none".to_string();
     };
-    let Ok(specs) = files::embedded_files(&reading, cat, Rules::Pdfium, &Limits::DEFAULT, &mut ())
-    else {
+    let Ok(specs) = files::embedded_files(
+        &reading,
+        cat,
+        Rules::Pdfium,
+        &mut Budget::default(),
+        &mut (),
+    ) else {
         return "none".to_string();
     };
     if specs.is_empty() {
@@ -325,7 +345,7 @@ fn ours_attachments(bytes: &[u8]) -> String {
                 .as_ref()
                 .map_or(&b""[..], files::AfRelationship::as_bytes);
             let data_word = match &sp.embedded {
-                Some(emb) => match emb.bytes(&reading, Limits::DEFAULT.embedded_bytes) {
+                Some(emb) => match emb.bytes(&reading, EMBEDDED) {
                     Ok(b) => esc(&b),
                     Err(_) => "unreadable".to_string(),
                 },
@@ -467,8 +487,8 @@ fn where_no_page_is_under_the_root_the_count_is_pdfiums() {
         let Ok(Some(catalog)) = catalog(objects, reading.trailer().dict()) else {
             continue;
         };
-        let walked = pages(objects, catalog, Rules::Pdfium, &Limits::DEFAULT, &mut ());
-        let ours = counted(objects, catalog, &Limits::DEFAULT);
+        let walked = pages(objects, catalog, Rules::Pdfium, &mut ());
+        let ours = counted(objects, catalog);
         match walked {
             Err(Error::NoPages) => {
                 none_under += 1;
@@ -520,7 +540,7 @@ fn the_writer_writes_the_trees_pdfium_is_asked_of() {
             next += 1;
             ObjectId::new(next - 1, 0)
         };
-        let written = write(&pages, fanout, &Limits::DEFAULT, ids).unwrap();
+        let written = write(&pages, fanout, ids).unwrap();
         let catalog = document.catalog().expect("a catalog");
         let root = catalog.get(b"Pages").and_then(Object::as_reference);
         assert_eq!(root, Some(written.root), "{name}");

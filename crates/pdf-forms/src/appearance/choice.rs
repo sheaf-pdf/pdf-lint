@@ -11,7 +11,7 @@ use pdf_gfx::{
 
 use super::frame::{self, Appearance, Unmade, WidgetLook};
 use super::text::{self, NO_SIZE, is_bigger};
-use crate::limits::{Cap, Limits};
+use pdf_objects::limits::Budget;
 
 /// What a combo box shows, as plain data: the text in its box, and whether
 /// a drop button is drawn beside it.
@@ -150,16 +150,16 @@ const HIGHLIGHT: Color = Color::Rgb([0.0, 51.0 / 255.0, 113.0 / 255.0]);
 /// use pdf_forms::pdf_annots::pdf_content_streams::Color;
 /// use pdf_forms::pdf_annots::pdf_gfx::DefaultAppearance;
 /// use pdf_forms::pdf_fonts::Std14;
-/// use pdf_forms::Limits;
+/// use pdf_forms::pdf_objects::limits::Budget;
 ///
 /// // A combo box 100 by 20, its border black, showing its selected label.
 /// let mut look = WidgetLook::new(100.0, 20.0);
 /// look.border_color = Some(Color::Gray(0.0));
-/// let da = DefaultAppearance::parse(b"/Helv 10 Tf 0 g", &Limits::DEFAULT.annots.content).unwrap();
+/// let da = DefaultAppearance::parse(b"/Helv 10 Tf 0 g", &mut Budget::default()).unwrap();
 /// let font = FieldFont::standard(Std14::Helvetica);
 ///
 /// let combo = ComboBox::new("Label two");
-/// let made = combo_box(&combo, &look, &da, font.res().unwrap(), &font.layout(), &Limits::DEFAULT)
+/// let made = combo_box(&combo, &look, &da, font.res().unwrap(), &font.layout(), &mut Budget::default())
 ///     .unwrap();
 /// let content = String::from_utf8(made.content).unwrap();
 /// // The text set in the box less its border and the drop button's 13 points.
@@ -171,7 +171,7 @@ const HIGHLIGHT: Color = Color::Rgb([0.0, 51.0 / 255.0, 113.0 / 255.0]);
 /// // With no drop button, the text has the whole box.
 /// let mut combo = ComboBox::new("Label two");
 /// combo.drop_button = false;
-/// let made = combo_box(&combo, &look, &da, font.res().unwrap(), &font.layout(), &Limits::DEFAULT)
+/// let made = combo_box(&combo, &look, &da, font.res().unwrap(), &font.layout(), &mut Budget::default())
 ///     .unwrap();
 /// let content = String::from_utf8(made.content).unwrap();
 /// assert!(content.contains("/Tx BMC\nq\n1 1 98 18 re\nW\nn\n"));
@@ -180,8 +180,8 @@ const HIGHLIGHT: Color = Color::Rgb([0.0, 51.0 / 255.0, 113.0 / 255.0]);
 ///
 /// # Errors
 ///
-/// [`Unmade::Limit`] with [`Cap::Text`] where the text is longer than
-/// [`Limits::text`] bytes; [`Unmade::NoBox`] for a box with no width or no
+/// [`Unmade::Budget`] where the text's bytes are past what's left of
+/// `budget`'s memory; [`Unmade::NoBox`] for a box with no width or no
 /// height; [`Unmade::NotFinite`] where a number of `look` or `da`'s size or
 /// color isn't finite, or the text laid out isn't, or reaches past `1e35`
 /// from the box's origin; [`Unmade::Unencodable`] for a grapheme cluster no
@@ -196,11 +196,9 @@ pub fn combo_box<F: FontSet + ?Sized>(
     da: &DefaultAppearance,
     font_res: Res,
     font: &F,
-    limits: &Limits,
+    budget: &mut Budget,
 ) -> Result<Appearance, Unmade> {
-    if field.text.len() > limits.text {
-        return Err(Unmade::Limit(Cap::Text));
-    }
+    budget.charge_bytes(field.text.len())?;
     let (bbox, matrix) = frame::placed(look)?;
     if da.font_size.is_some_and(|s| !s.is_finite()) || !frame::finite_color(da.color) {
         return Err(Unmade::NotFinite);
@@ -326,17 +324,17 @@ fn drop_button(canvas: &mut Canvas, rect: Rect) {
 /// use pdf_forms::appearance::{FieldFont, ListBox, WidgetLook, list_box};
 /// use pdf_forms::pdf_annots::pdf_gfx::DefaultAppearance;
 /// use pdf_forms::pdf_fonts::Std14;
-/// use pdf_forms::Limits;
+/// use pdf_forms::pdf_objects::limits::Budget;
 ///
 /// // A list box 80 by 40 of five options, the second selected.
 /// let labels = ["alpha", "bravo", "charlie", "delta", "echo"];
 /// let mut list = ListBox::new(&labels);
 /// list.selected = &[1];
 /// let look = WidgetLook::new(80.0, 40.0);
-/// let da = DefaultAppearance::parse(b"/Helv 10 Tf 0 g", &Limits::DEFAULT.annots.content).unwrap();
+/// let da = DefaultAppearance::parse(b"/Helv 10 Tf 0 g", &mut Budget::default()).unwrap();
 /// let font = FieldFont::standard(Std14::Helvetica);
 ///
-/// let made = list_box(&list, &look, &da, font.res().unwrap(), &font.layout(), &Limits::DEFAULT)
+/// let made = list_box(&list, &look, &da, font.res().unwrap(), &font.layout(), &mut Budget::default())
 ///     .unwrap();
 /// let content = String::from_utf8(made.content).unwrap();
 /// assert!(content.starts_with("/Tx BMC\nq\n1 1 78 38 re\nW\nn\n"));
@@ -351,10 +349,9 @@ fn drop_button(canvas: &mut Canvas, rect: Rect) {
 ///
 /// # Errors
 ///
-/// [`Unmade::Limit`] with [`Cap::Items`] where more labels than
-/// [`Limits::items`] are listed from the top, or with [`Cap::Text`] where
-/// their bytes together are more than [`Limits::text`], each before
-/// anything is laid out; [`Unmade::NoBox`] for a box with no width or no
+/// [`Unmade::Budget`] where the labels listed from the top, a unit of work
+/// each, or their bytes together are past what's left of `budget`, each
+/// before anything is laid out; [`Unmade::NoBox`] for a box with no width or no
 /// height; [`Unmade::NotFinite`] where a number of `look` or `da`'s size or
 /// color isn't finite, or a line laid out isn't, or reaches past `1e35`
 /// from the box's origin; [`Unmade::UnencodableOption`] for a grapheme
@@ -371,19 +368,13 @@ pub fn list_box<S: AsRef<str>, F: FontSet + ?Sized>(
     da: &DefaultAppearance,
     font_res: Res,
     font: &F,
-    limits: &Limits,
+    budget: &mut Budget,
 ) -> Result<Appearance, Unmade> {
     let shown = field.labels.get(field.top..).unwrap_or_default();
-    if shown.len() > limits.items {
-        return Err(Unmade::Limit(Cap::Items));
-    }
-    let bytes = shown.iter().try_fold(0usize, |n, label| {
-        n.checked_add(label.as_ref().len())
-            .filter(|n| *n <= limits.text)
-    });
-    if bytes.is_none() {
-        return Err(Unmade::Limit(Cap::Text));
-    }
+    budget.charge_work(shown.len() as u64)?;
+    budget.charge_bytes(
+        (shown.iter()).fold(0, |n: usize, label| n.saturating_add(label.as_ref().len())),
+    )?;
     let (bbox, matrix) = frame::placed(look)?;
     if da.font_size.is_some_and(|s| !s.is_finite()) || !frame::finite_color(da.color) {
         return Err(Unmade::NotFinite);

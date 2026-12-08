@@ -5,9 +5,10 @@ use pdf_images::ccitt::pdf::{DecodeParms, PDFIUM_MAX_DIMENSION};
 use pdf_images::ccitt::{self, Align, Coding, Params, Polarity};
 use pdf_images::pdf_filters::{self, Backend, Encoder, Level, Prediction};
 use pdf_images::pdf_objects::fault::Place;
+use pdf_images::pdf_objects::limits::{Bounds, Budget};
 use pdf_images::pdf_objects::{Dict, Object, ObjectId, Stream, dict};
 use pdf_images::{
-    Bilevel, DecodeOptions, Error, Fault, ImageCodec, JpegColorSpace, Limits, decode_xobject,
+    Bilevel, DecodeOptions, Error, Fault, ImageCodec, JpegColorSpace, decode_xobject,
     decode_xobject_with, encode_ccitt_g4, encode_jpeg,
 };
 use pdf_raster_oracle::rubric::{
@@ -561,7 +562,7 @@ fn pdfium_oracle_rubric_verifies_all_codecs_and_masks_against_chromium_8152() {
                 xobj_id,
                 None,
                 &DecodeOptions::PDFIUM,
-                &Limits::DEFAULT,
+                &mut Budget::default(),
                 &mut faults,
             )
             .unwrap(),
@@ -572,7 +573,7 @@ fn pdfium_oracle_rubric_verifies_all_codecs_and_masks_against_chromium_8152() {
                 xobj_id,
                 None,
                 &DecodeOptions::ISO,
-                &Limits::DEFAULT,
+                &mut Budget::default(),
             )
             .unwrap(),
         );
@@ -642,7 +643,7 @@ fn pdfium_oracle_verifies_dct_dimension_and_component_mismatch_and_bilevel_bpc_c
         ObjectId::new(5, 0),
         None,
         &DecodeOptions::PDFIUM,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
         &mut dct_faults,
     )
     .unwrap();
@@ -679,7 +680,7 @@ fn pdfium_oracle_verifies_dct_dimension_and_component_mismatch_and_bilevel_bpc_c
             ObjectId::new(5, 0),
             None,
             &DecodeOptions::PDFIUM,
-            &Limits::DEFAULT,
+            &mut Budget::default(),
         )
         .is_err()
     );
@@ -714,7 +715,7 @@ fn pdfium_oracle_verifies_dct_dimension_and_component_mismatch_and_bilevel_bpc_c
             ObjectId::new(5, 0),
             None,
             &DecodeOptions::PDFIUM,
-            &Limits::DEFAULT,
+            &mut Budget::default(),
             &mut bpc_faults,
         )
         .unwrap(),
@@ -731,7 +732,7 @@ fn pdfium_oracle_verifies_dct_dimension_and_component_mismatch_and_bilevel_bpc_c
             ObjectId::new(5, 0),
             None,
             &DecodeOptions::ISO,
-            &Limits::DEFAULT,
+            &mut Budget::default(),
         )
         .is_err()
     );
@@ -761,7 +762,7 @@ fn pdfium_oracle_verifies_dct_dimension_and_component_mismatch_and_bilevel_bpc_c
             ObjectId::new(5, 0),
             None,
             &DecodeOptions::PDFIUM,
-            &Limits::DEFAULT,
+            &mut Budget::default(),
         )
         .unwrap(),
     );
@@ -780,9 +781,7 @@ fn pdfium_oracle_verifies_dct_dimension_and_component_mismatch_and_bilevel_bpc_c
 #[ignore = "requires libpdfium (run via `just test-pdfium`)"]
 fn pdfium_oracle_draws_group_4_images_as_their_flate_twins_and_as_pdf_images_reads_them() {
     let pdfium = require_pdfium();
-    let mut limits = Limits::DEFAULT;
-    limits.max_width = 65_535;
-    limits.max_height = 65_535;
+    let bounds = Bounds::DEFAULT;
     let shown = |x, y| if text(x, y) { BLACK } else { WHITE };
     for (width, height) in [(17, 5), (1_728, 32), (2_550, 64), (65_535, 3), (3, 65_535)] {
         let options = RenderOptions::crisp_swatches(width, height);
@@ -815,7 +814,7 @@ fn pdfium_oracle_draws_group_4_images_as_their_flate_twins_and_as_pdf_images_rea
                         ObjectId::new(5, 0),
                         None,
                         &decode,
-                        &limits,
+                        &mut bounds.budget(),
                         &mut faults,
                     )
                     .unwrap();
@@ -974,7 +973,7 @@ fn pdfium_oracle_draws_group_3_images_as_their_flate_twins() {
 /// white, so that an image drawn white can't pass for none. On the same page the image at
 /// 65,535 by 3 and 3 by 65,535 draws black, so the scaling isn't what hides it; and a Flate
 /// image of the same samples draws black at every size, so what PDFium refuses is the fax
-/// image, not an image that size. pdf-images, its limits raised, refuses the three under
+/// image, not an image that size. pdf-images, under its default bounds, refuses the three under
 /// PDFium's rules, whose `/Columns` or `/Rows` PDFium makes no decoder of, with
 /// `Error::Refused`, and reads them under ISO 32000-2's, which set no such
 /// limit.
@@ -983,9 +982,7 @@ fn pdfium_oracle_draws_group_3_images_as_their_flate_twins() {
 fn pdfium_oracle_draws_no_fax_image_stated_past_65_535_a_side() {
     let pdfium = require_pdfium();
     let most = PDFIUM_MAX_DIMENSION;
-    let mut limits = Limits::DEFAULT;
-    limits.max_width = 70_000;
-    limits.max_height = 70_000;
+    let bounds = Bounds::DEFAULT;
     let background = [255, 0, 255, 255];
     let black = |_, _| true;
     for (width, height, drawn) in [
@@ -1024,9 +1021,22 @@ fn pdfium_oracle_draws_no_fax_image_stated_past_65_535_a_side() {
                     assert_eq!((read.width(), read.height()), (width, height), "{what}");
                     assert_shows(read, |_, _| BLACK, &what);
                 };
-                let iso = decode_xobject(&reading, id, None, &DecodeOptions::ISO, &limits).unwrap();
+                let iso = decode_xobject(
+                    &reading,
+                    id,
+                    None,
+                    &DecodeOptions::ISO,
+                    &mut bounds.budget(),
+                )
+                .unwrap();
                 read_black(&iso, "ISO's rules");
-                match decode_xobject(&reading, id, None, &DecodeOptions::PDFIUM, &limits) {
+                match decode_xobject(
+                    &reading,
+                    id,
+                    None,
+                    &DecodeOptions::PDFIUM,
+                    &mut bounds.budget(),
+                ) {
                     Ok(read) if drawn => read_black(&read, "PDFium's rules"),
                     Err(Error::Refused {
                         codec: ImageCodec::CcittFax,
@@ -1082,9 +1092,7 @@ struct FaxCase {
 fn pdfium_oracle_holds_a_fax_images_columns_and_rows_to_65_535_not_its_size() {
     let pdfium = require_pdfium();
     let most = PDFIUM_MAX_DIMENSION;
-    let mut limits = Limits::DEFAULT;
-    limits.max_width = 70_000;
-    limits.max_height = 70_000;
+    let bounds = Bounds::DEFAULT;
     let background = [255, 0, 255, 255];
     let black = |_, _| true;
     let case = |size, columns, rows, coded, draws, reads| FaxCase {
@@ -1168,9 +1176,22 @@ fn pdfium_oracle_holds_a_fax_images_columns_and_rows_to_65_535_not_its_size() {
 
             let reading = Reading::open(&fax_pdf, &Options::DEFAULT).unwrap();
             let id = ObjectId::new(5, 0);
-            let iso = decode_xobject(&reading, id, None, &DecodeOptions::ISO, &limits).unwrap();
+            let iso = decode_xobject(
+                &reading,
+                id,
+                None,
+                &DecodeOptions::ISO,
+                &mut bounds.budget(),
+            )
+            .unwrap();
             assert_eq!((iso.width(), iso.height()), (width, height), "{what}");
-            match decode_xobject(&reading, id, None, &DecodeOptions::PDFIUM, &limits) {
+            match decode_xobject(
+                &reading,
+                id,
+                None,
+                &DecodeOptions::PDFIUM,
+                &mut bounds.budget(),
+            ) {
                 Ok(read) if reads => {
                     assert_eq!((read.width(), read.height()), (width, height), "{what}");
                     // A gray image, opaque: its pixels as they are, as the oracle's own image
@@ -1266,7 +1287,7 @@ fn pdfium_oracle_draws_a_cut_group_4_image_black_where_its_rows_never_came() {
                     ObjectId::new(5, 0),
                     None,
                     &DecodeOptions::PDFIUM,
-                    &Limits::DEFAULT,
+                    &mut Budget::default(),
                     &mut faults,
                 )
                 .unwrap();
@@ -1416,10 +1437,15 @@ fn pdfium_oracle_reads_a_fax_images_values_as_pdfium_writes_them() {
             .value(&mut ())
             .unwrap();
         let image = Stream::new(read.as_dict().unwrap().clone(), data.clone());
-        let limits = Limits::DEFAULT;
-        let pdfium_read =
-            pdf_images::decode_stream(&reading, &image, None, &DecodeOptions::PDFIUM, &limits)
-                .unwrap();
+        let bounds = Bounds::DEFAULT;
+        let pdfium_read = pdf_images::decode_stream(
+            &reading,
+            &image,
+            None,
+            &DecodeOptions::PDFIUM,
+            &mut bounds.budget(),
+        )
+        .unwrap();
         let what = format!("{parms}: pdf-images, the dictionary read under PDFium's rules");
         assert_same(&composite_over_white(&pdfium_read), &drawn, &what);
 
@@ -1428,11 +1454,24 @@ fn pdfium_oracle_reads_a_fax_images_values_as_pdfium_writes_them() {
         viewer.rules = Rules::Pdfium;
         let viewed = Reading::open(&pdf, &viewer).unwrap();
         let id = ObjectId::new(5, 0);
-        let read = decode_xobject(&viewed, id, None, &DecodeOptions::PDFIUM, &limits).unwrap();
+        let read = decode_xobject(
+            &viewed,
+            id,
+            None,
+            &DecodeOptions::PDFIUM,
+            &mut bounds.budget(),
+        )
+        .unwrap();
         let what = format!("{parms}: pdf-images, the file read by PDFium's rules");
         assert_same(&composite_over_white(&read), &drawn, &what);
 
-        let strict = decode_xobject(&reading, id, None, &DecodeOptions::PDFIUM, &limits);
+        let strict = decode_xobject(
+            &reading,
+            id,
+            None,
+            &DecodeOptions::PDFIUM,
+            &mut bounds.budget(),
+        );
         let what = format!("{parms}: pdf-images, the file read by ISO 32000-2's rules");
         match strict {
             Ok(read) if strictly => assert_same(&composite_over_white(&read), &drawn, &what),
@@ -1685,7 +1724,13 @@ fn pdfium_oracle_draws_seeded_fax_data_as_pdf_images_reads_it() {
         let drawn = pdfium.render_page(&pdf, 0, &options).unwrap();
         let reading = Reading::open(&pdf, &Options::DEFAULT).unwrap();
         let id = ObjectId::new(5, 0);
-        match decode_xobject(&reading, id, None, &DecodeOptions::PDFIUM, &Limits::DEFAULT) {
+        match decode_xobject(
+            &reading,
+            id,
+            None,
+            &DecodeOptions::PDFIUM,
+            &mut Budget::default(),
+        ) {
             Ok(read) => {
                 assert_same(&composite_over_white(&read), &drawn, &what);
                 if how == "whole" {

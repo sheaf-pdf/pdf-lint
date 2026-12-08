@@ -16,12 +16,13 @@ use pdf_gfx::{
     Canvas, DefaultAppearance, FontSet, LaidOutText, Point, Rect, TextAlign, TextBoxStyle,
     UnencodableChar, VerticalAlign, WrapMode, face_for, layout_text,
 };
+use pdf_objects::limits::Budget;
 use unicode_normalization::{IsNormalized, UnicodeNormalization, is_nfc_quick};
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::frame::{self, Appearance, Unmade, WidgetLook};
 use crate::field::FieldFlags;
-use crate::limits::{Cap, Limits};
+use crate::limits::{Cap, Caps};
 
 /// What a text field shows, and how, as plain data: the text, the field's
 /// flags (`/Ff`), its maximum length (`/MaxLen`), and its quadding (`/Q`).
@@ -173,7 +174,8 @@ const MULTILINE_SIZES: usize = AUTO_SIZES.len() / 4;
 /// use pdf_forms::pdf_annots::pdf_content_streams::Color;
 /// use pdf_forms::pdf_annots::pdf_gfx::{BoxBorder, BoxBorderStyle, DefaultAppearance};
 /// use pdf_forms::pdf_fonts::Std14;
-/// use pdf_forms::{Limits, Quadding};
+/// use pdf_forms::Quadding;
+/// use pdf_forms::pdf_objects::limits::Budget;
 ///
 /// // What's shown and how: the text, right-justified.
 /// let mut field = TextField::new("Hello");
@@ -184,10 +186,10 @@ const MULTILINE_SIZES: usize = AUTO_SIZES.len() / 4;
 /// look.border_color = Some(Color::Gray(0.0));
 /// look.border = BoxBorder::new(1.0, BoxBorderStyle::Dashed).with_dash(&[3.0, 2.0]);
 /// // The field's default appearance, and the font it names.
-/// let da = DefaultAppearance::parse(b"/Helv 12 Tf 0 0 1 rg", &Limits::DEFAULT.annots.content).unwrap();
+/// let da = DefaultAppearance::parse(b"/Helv 12 Tf 0 0 1 rg", &mut Budget::default()).unwrap();
 /// let font = FieldFont::standard(Std14::Helvetica);
 ///
-/// let made = text(&field, &look, &da, font.res().unwrap(), &font.layout(), &Limits::DEFAULT).unwrap();
+/// let made = text(&field, &look, &da, font.res().unwrap(), &font.layout(), &mut Budget::default()).unwrap();
 /// assert_eq!(made.font_size, 12.0);
 /// assert!(!made.overflowed);
 /// // The font is the content's one resource, under the name the content uses.
@@ -202,20 +204,21 @@ const MULTILINE_SIZES: usize = AUTO_SIZES.len() / 4;
 ///
 /// # Errors
 ///
-/// [`Unmade::Limit`] with [`Cap::Text`] where the text is longer than
-/// [`Limits::text`] bytes, or with [`Cap::CombCells`] where a comb field has
-/// more cells than [`Limits::comb_cells`]; [`Unmade::NoBox`] for a box with no width or no
-/// height; [`Unmade::NotFinite`] where a number of `look`, `da`'s size or
-/// color, the text box, or the text laid out isn't finite, or a string of
-/// the text laid out reaches past `1e35` from the box's origin (its place,
-/// and one more than the bytes of its codes, each its size wide), further
-/// than a reader working in `f32` may place it; [`Unmade::Unencodable`] for
-/// a grapheme cluster no font has the whole of, as given or composed: the
-/// first of its characters as given that the first font can't draw, at its
-/// offset in the text given; [`Unmade::FontNotBindable`] where a font of a
-/// set past the first, which some of the text is drawn in, has no resource.
-/// Never [`Unmade::NotText`] or [`Unmade::Unreadable`], which are the read
-/// layer's ([`widget_text`](super::widget_text),
+/// [`Unmade::Budget`] where the text's bytes are past what's left of
+/// `budget`'s memory; [`Unmade::Limit`] with [`Cap::CombCells`] where a comb
+/// field has more cells than [`COMB_CELLS`](crate::COMB_CELLS);
+/// [`Unmade::NoBox`] for a box with no width or no height;
+/// [`Unmade::NotFinite`] where a number of `look`, `da`'s size or color, the
+/// text box, or the text laid out isn't finite, or a string of the text laid
+/// out reaches past `1e35` from the box's origin (its place, and one more
+/// than the bytes of its codes, each its size wide), further than a reader
+/// working in `f32` may place it; [`Unmade::Unencodable`] for a grapheme
+/// cluster no font has the whole of, as given or composed: the first of its
+/// characters as given that the first font can't draw, at its offset in the
+/// text given; [`Unmade::FontNotBindable`] where a font of a set past the
+/// first, which some of the text is drawn in, has no resource. Never
+/// [`Unmade::NotText`] or [`Unmade::Unreadable`], which are the read layer's
+/// ([`widget_text`](super::widget_text),
 /// [`text_for_widget`](super::text_for_widget)).
 pub fn text<F: FontSet + ?Sized>(
     field: &TextField<'_>,
@@ -223,9 +226,22 @@ pub fn text<F: FontSet + ?Sized>(
     da: &DefaultAppearance,
     font_res: Res,
     font: &F,
-    limits: &Limits,
+    budget: &mut Budget,
 ) -> Result<Appearance, Unmade> {
-    Ok(made(field, look, da, font_res, font, limits)?.appearance)
+    text_under(field, look, da, font_res, font, &Caps::DEFAULT, budget)
+}
+
+/// [`text`], held to `caps`.
+pub(crate) fn text_under<F: FontSet + ?Sized>(
+    field: &TextField<'_>,
+    look: &WidgetLook<'_>,
+    da: &DefaultAppearance,
+    font_res: Res,
+    font: &F,
+    caps: &Caps,
+    budget: &mut Budget,
+) -> Result<Appearance, Unmade> {
+    Ok(made(field, look, da, font_res, font, caps, budget)?.appearance)
 }
 
 /// A TrueType program to draw what a field's font can't, and the resource
@@ -327,7 +343,7 @@ impl fmt::Debug for MadeWithFallback {
 /// no appearance of PDFium's to be held to.
 ///
 /// ```
-/// use pdf_forms::Limits;
+/// use pdf_forms::pdf_objects::limits::Budget;
 /// use pdf_forms::appearance::{Fallback, FieldFont, TextField, WidgetLook, text_with_fallback};
 /// use pdf_forms::pdf_content_streams::Res;
 /// use pdf_forms::pdf_fonts::Std14;
@@ -343,7 +359,7 @@ impl fmt::Debug for MadeWithFallback {
 ///
 /// let field = TextField::new("Łukasz");
 /// let look = WidgetLook::new(100.0, 20.0);
-/// let da = DefaultAppearance::parse(b"/Helv 12 Tf 0 g", &Limits::DEFAULT.annots.content).unwrap();
+/// let da = DefaultAppearance::parse(b"/Helv 12 Tf 0 g", &mut Budget::default()).unwrap();
 /// let font = FieldFont::standard(Std14::Helvetica);
 /// let made = text_with_fallback(
 ///     &field,
@@ -352,7 +368,7 @@ impl fmt::Debug for MadeWithFallback {
 ///     font.res().unwrap(),
 ///     &font.layout(),
 ///     &fallback,
-///     &Limits::DEFAULT,
+///     &mut Budget::default(),
 /// )?;
 ///
 /// // Helvetica has no `Ł`, which the program draws: the content names both.
@@ -380,10 +396,35 @@ pub fn text_with_fallback<F: FontSet + ?Sized>(
     font_res: Res,
     font: &F,
     fallback: &Fallback<'_>,
-    limits: &Limits,
+    budget: &mut Budget,
+) -> Result<MadeWithFallback, Unmade> {
+    text_with_fallback_under(
+        field,
+        look,
+        da,
+        font_res,
+        font,
+        fallback,
+        &Caps::DEFAULT,
+        budget,
+    )
+}
+
+/// [`text_with_fallback`], held to `caps`.
+#[cfg(feature = "embed")]
+#[expect(clippy::too_many_arguments)]
+pub(crate) fn text_with_fallback_under<F: FontSet + ?Sized>(
+    field: &TextField<'_>,
+    look: &WidgetLook<'_>,
+    da: &DefaultAppearance,
+    font_res: Res,
+    font: &F,
+    fallback: &Fallback<'_>,
+    caps: &Caps,
+    budget: &mut Budget,
 ) -> Result<MadeWithFallback, Unmade> {
     let fonts = WithFallback::new(font, fallback.program, fallback.res.clone());
-    let made = made(field, look, da, font_res, &fonts, limits)?;
+    let made = made(field, look, da, font_res, &fonts, caps, budget)?;
     let glyphs = made.glyphs(font.faces());
     Ok(MadeWithFallback {
         appearance: made.appearance,
@@ -409,11 +450,10 @@ fn made<F: FontSet + ?Sized>(
     da: &DefaultAppearance,
     font_res: Res,
     font: &F,
-    limits: &Limits,
+    caps: &Caps,
+    budget: &mut Budget,
 ) -> Result<Made, Unmade> {
-    if field.text.len() > limits.text {
-        return Err(Unmade::Limit(Cap::Text));
-    }
+    budget.charge_bytes(field.text.len())?;
     let (bbox, matrix) = frame::placed(look)?;
     if da.font_size.is_some_and(|s| !s.is_finite()) || !frame::finite_color(da.color) {
         return Err(Unmade::NotFinite);
@@ -423,7 +463,7 @@ fn made<F: FontSet + ?Sized>(
     let cells = field
         .max_len
         .filter(|&n| n > 0 && field.flags.contains(FieldFlags::COMB));
-    if cells.is_some_and(|n| usize::try_from(n).map_or(true, |n| n > limits.comb_cells)) {
+    if cells.is_some_and(|n| usize::try_from(n).map_or(true, |n| n > caps.comb_cells)) {
         return Err(Unmade::Limit(Cap::CombCells));
     }
     let shown = Shown::of(field, cells, font);

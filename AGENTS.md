@@ -74,7 +74,14 @@ Real-world PDFs often violate ISO 32000-2 while rendering fine in viewers. Sever
 - **One policy per reading:** `pdf_structure::read::Options::rules` picks how a file's tokens are parsed, its filters decoded and its damage recovered, together; a library crate takes `Rules` as an argument after the objects and the target, and hard-codes `Rules::Pdfium` in a public call only where the call is named and documented as PDFium's own (such as `pdf_semantics::pages::counted`).
 
 ### Non-Fatal `Fault`s vs. Hard `Error`s (and Zero Panics)
-- **No panics on untrusted input:** Every parser, decoder, tree walker, and font/content reader enforces explicit resource caps (`Limits::DEFAULT`) and returns typed errors when caps or budgets are exceeded.
+- **No panics on untrusted input:** Every parser, decoder, tree walker, and font/content reader is bounded, and returns a typed error, or reads on with a fault, where a bound stops it.
+- **Limits by what each is for (`pdf_objects::limits`):** every limit is one of four kinds, and only the first is the caller's to set.
+  1. **Hostile input:** `Bounds { stream_bytes, memory, work }`, `Bounds::DEFAULT` 256 MiB a stream or decoded item, 2 GiB of memory a call, and 2^30 units of work a call. A call makes one `Budget` of them and hands it down as `&mut Budget` through every crate it reaches (after the rules and options, before the sink; a lazy iterator owns one and gives it back, `into_budget`); running out is `BudgetExhausted`, wrapped as the crate's `Error::Budget` where the cap it replaced was an error, or the same fault and partial read where it degraded. One item past `stream_bytes` is refused alone. A reading's cache of decoded streams keeps at most `memory` in all, in its own scope. No crate keeps a cap of this kind of its own but for what parsing one object builds, which pdf-objects' parser bounds by its own `parse::Limits` (2^25 values an object) and pdf-content-streams by `VALUES` for an operand read as an object, apart from `Bounds`. pdf-lint's own numbers (its color check's and content's work, its font budget, its trees' nodes) are `Bounds` it makes, but for its content budget (`Options::content_budget`), which it counts itself.
+  2. **A rule of the API (constant):** such as `pdf_raster::MAX_PIXELS`, 8K's area a render.
+  3. **Where PDFium or ISO 32000 stops (constant):** such as `pdf_semantics::PAGE_DEPTH` and `PAGES`, and `pdf_content_streams::FORM_DEPTH`.
+  4. **What an engine or the stack can't do (constant):** such as `pdf_objects::parse::NESTING` and `pdf_objects::limits::HOPS`.
+
+  A constant is read through a crate-private `Caps` seam that the crate's tests and fuzz body set small where reaching the constant itself is too costly.
 - **Fault sinks (`pdf_objects::fault::Sink<F>`):** Recoverable spec departures (e.g., bad stream `/Length`, duplicate dict keys, malformed dates, damaged filter checksums) are reported with byte/object locations (`Place` / `Span`) to a `Sink`. Passing `&mut ()` disables fault collection and skips fault-only work at zero cost while producing the exact same parsed result.
 
 ### Byte Spans & Copy-on-Write Serialization

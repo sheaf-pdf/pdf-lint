@@ -591,7 +591,7 @@ impl Reader {
             // looks at no string's lines.
             past: _,
             late: _,
-        } = scan_of(file, self.limits.parser, Rules::Pdfium, None);
+        } = scan_of(file, self.caps.parser, Rules::Pdfium, None);
         if cx.wants {
             for unended in &unended {
                 cx.tell(None, Some(unended.at()), unended.fault());
@@ -631,7 +631,7 @@ impl Reader {
             super::scan_read(bytes.len() - at);
             let read = Parser::at(bytes, at)
                 .rules(self.rules)
-                .limits(self.limits.parser)
+                .limits(self.caps.parser)
                 .value(&mut cx.parsed(None));
             if let Ok(object) = read
                 && object.as_dict().is_some()

@@ -18,7 +18,8 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use pdf_color::{Limits, Space, Spaces, components, counted};
+use pdf_color::{Space, Spaces, components, counted};
+use pdf_objects::limits::{Bounds, Budget};
 use pdf_objects::parse::Parser;
 use pdf_objects::{Object, ObjectId, Resolve};
 use pdf_structure::read::{Options, Reading};
@@ -68,6 +69,15 @@ fn asked(file: &[u8]) -> Vec<&[u8]> {
     names
 }
 
+/// The work each space is counted with here, a budget of its own: as much as a
+/// checker gives each space it reads (`differ.tsv` names the case past it).
+const WORK: u64 = 4096;
+
+/// A fresh budget of [`WORK`].
+fn budget() -> Budget {
+    Bounds::DEFAULT.with_work(WORK).budget()
+}
+
 /// The word for the image drawn in `name`, as written.
 fn word<'o, R: Resolve<'o> + Copy>(objects: R, spaces: Option<Spaces<'o>>, name: &[u8]) -> String {
     let name = Parser::at(name, 0).value(&mut ()).expect("a name");
@@ -75,7 +85,7 @@ fn word<'o, R: Resolve<'o> + Copy>(objects: R, spaces: Option<Spaces<'o>>, name:
     let Some(named) = spaces.and_then(|spaces| spaces.get(name)) else {
         return "none".to_string();
     };
-    match components(objects, named.value, &Limits::DEFAULT) {
+    match components(objects, named.value, &mut budget()) {
         Ok(Some(count)) => count.to_string(),
         Ok(None) => "none".to_string(),
         Err(error) => format!("error: {error}"),
@@ -199,10 +209,10 @@ fn a_space_with_no_fault_told_counts_as_it_counts() {
         let bytes = fs::read(set().join("cases").join(format!("{name}.pdf"))).unwrap();
         let reading = Reading::open(&bytes, &Options::DEFAULT).expect("a case opens");
         for value in named_values(&reading) {
-            let limits = &Limits::DEFAULT;
             let mut faults = Vec::new();
-            let space = Space::read(&reading, value, limits, &mut faults).expect("a case reads");
-            let plain = Space::read(&reading, value, limits, &mut ()).expect("a case reads");
+            let space =
+                Space::read(&reading, value, &mut budget(), &mut faults).expect("a case reads");
+            let plain = Space::read(&reading, value, &mut budget(), &mut ()).expect("a case reads");
             assert_eq!(space, plain, "{name}");
             if !faults.is_empty() {
                 told += 1;
@@ -212,7 +222,7 @@ fn a_space_with_no_fault_told_counts_as_it_counts() {
             let space = space.unwrap_or_else(|| panic!("{name}: none, with no fault told"));
             let over = matches!(space.base(), Some(under) if space.family().name() == "Pattern"
                 && under.components().is_some_and(|n| n > 16));
-            let read = counted(&reading, value, limits).expect("a case reads");
+            let read = counted(&reading, value, &mut budget()).expect("a case reads");
             if !over && !read.capped {
                 assert_eq!(space.components(), read.count, "{name}: {value:?}");
             }

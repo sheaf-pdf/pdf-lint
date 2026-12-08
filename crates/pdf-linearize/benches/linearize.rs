@@ -42,7 +42,6 @@ use std::convert::Infallible;
 use std::hint::black_box;
 
 use criterion::{Criterion, Throughput};
-use pdf_linearize::Limits;
 use pdf_linearize::check::{
     Extent, Facts, Finding, FirstObject, HintData, HintFacts, PageFacts, Raw, RowEntry, RowFacts,
     SectionFacts, check,
@@ -50,6 +49,7 @@ use pdf_linearize::check::{
 use pdf_linearize::hint::{self, PageEntry, PageOffsets};
 use pdf_linearize::layout::{self, Encoded, Layout, Piece, assemble};
 use pdf_linearize::pdf_objects::ObjectId;
+use pdf_linearize::pdf_objects::limits::Bounds;
 use pdf_linearize::pdf_objects::version::Version;
 use pdf_linearize::plan::{self, Graph, Group, Kind, MEMBERS, Page, Part, Plan, Use, What};
 
@@ -214,7 +214,7 @@ const KINDS: [(&str, Kind, bool); 2] = [
 /// The plan of `doc` in `kind`, held to its pages, every object written once,
 /// and its size, `name` saying which.
 fn planned(name: &str, doc: &Doc, kind: Kind, packed: bool) -> Plan {
-    let planned = plan::plan(&doc.graph(kind, packed, id), &Limits::DEFAULT)
+    let planned = plan::plan(&doc.graph(kind, packed, id), &mut Bounds::DEFAULT.budget())
         .unwrap_or_else(|e| panic!("{name}: {e}"));
     assert_eq!(planned.page_count(), PAGES, "{name}: its pages");
     let written = (planned.writes().iter())
@@ -246,7 +246,7 @@ fn plan_group(c: &mut Criterion) {
         let graph = doc.graph(kind, packed, id);
         planned(&format!("plan/{name}"), &doc, kind, packed);
         group.bench_function(name, |b| {
-            b.iter(|| plan::plan(black_box(&graph), &Limits::DEFAULT))
+            b.iter(|| plan::plan(black_box(&graph), &mut Bounds::DEFAULT.budget()))
         });
     }
     group.finish();
@@ -378,7 +378,7 @@ fn hint_group(c: &mut Criterion) {
     table
         .write(&mut data)
         .unwrap_or_else(|e| panic!("hint/page-offsets/write: {e}"));
-    let read = PageOffsets::read(&data, ENTRIES, &Limits::DEFAULT)
+    let read = PageOffsets::read(&data, ENTRIES, &mut Bounds::DEFAULT.budget())
         .unwrap_or_else(|e| panic!("hint/page-offsets/read: {e}"));
     assert_eq!(read, table, "hint/page-offsets/read: the table written");
 
@@ -391,7 +391,7 @@ fn hint_group(c: &mut Criterion) {
         })
     });
     group.bench_function("page-offsets/read", |b| {
-        b.iter(|| PageOffsets::read(black_box(&data), ENTRIES, &Limits::DEFAULT))
+        b.iter(|| PageOffsets::read(black_box(&data), ENTRIES, &mut Bounds::DEFAULT.budget()))
     });
 
     let doc = doc();
@@ -401,7 +401,7 @@ fn hint_group(c: &mut Criterion) {
         let plan = planned(&format!("hint/{name}"), &doc, kind, packed);
         let layout = assembled(&format!("hint/{name}"), &plan);
         let (data, keys) = (layout.hint_data(), layout.hint_keys());
-        let tables = hint::tables(data, keys, PAGES, &Limits::DEFAULT)
+        let tables = hint::tables(data, keys, PAGES, &mut Bounds::DEFAULT.budget())
             .unwrap_or_else(|e| panic!("hint/{name}: {e}"));
         assert_eq!(
             tables.pages.pages.len(),
@@ -418,7 +418,7 @@ fn hint_group(c: &mut Criterion) {
             "hint/{name}: the outline's and the form's"
         );
         group.bench_function(name, |b| {
-            b.iter(|| hint::tables(black_box(data), keys, PAGES, &Limits::DEFAULT))
+            b.iter(|| hint::tables(black_box(data), keys, PAGES, &mut Bounds::DEFAULT.budget()))
         });
     }
     group.finish();
@@ -563,24 +563,28 @@ fn check_group(c: &mut Criterion) {
         let graph = doc.graph(Kind::Table, false, numbered);
         let facts = facts_of(&plan, &layout, graph);
         let mut findings: Vec<Finding> = Vec::new();
-        let verdict = check(&facts, &Limits::DEFAULT, &mut findings);
+        let verdict = check(&facts, &mut Bounds::DEFAULT.budget(), &mut findings);
         assert_eq!(findings, [], "check/{name}: nothing to say");
         assert!(
             verdict.linearized && verdict.holds && verdict.hints_read,
             "check/{name}: it holds"
         );
         assert_eq!(
-            check(&facts, &Limits::DEFAULT, &mut ()),
+            check(&facts, &mut Bounds::DEFAULT.budget(), &mut ()),
             verdict,
             "check/{name}/none: the verdict"
         );
         group.bench_function(format!("{name}/none"), |b| {
-            b.iter(|| check(black_box(&facts), &Limits::DEFAULT, &mut ()))
+            b.iter(|| check(black_box(&facts), &mut Bounds::DEFAULT.budget(), &mut ()))
         });
         group.bench_function(format!("{name}/vec"), |b| {
             b.iter(|| {
                 let mut findings: Vec<Finding> = Vec::new();
-                let verdict = check(black_box(&facts), &Limits::DEFAULT, &mut findings);
+                let verdict = check(
+                    black_box(&facts),
+                    &mut Bounds::DEFAULT.budget(),
+                    &mut findings,
+                );
                 (verdict, findings)
             })
         });
@@ -594,7 +598,7 @@ fn check_group(c: &mut Criterion) {
 /// and each page with its resources and its own content stream, under a table.
 #[cfg(feature = "family")]
 mod family {
-    use super::{Criterion, FONT_PAGES, Finding, Limits, Throughput, black_box, check};
+    use super::{Bounds, Criterion, FONT_PAGES, Finding, Throughput, black_box, check};
     use pdf_linearize::family::{self, Options};
     use pdf_linearize::pdf_structure::XrefKind;
     use pdf_linearize::pdf_structure::read::{self, Reading};
@@ -705,7 +709,7 @@ mod family {
             );
             let back = Reading::open(&out[..], &read::Options::DEFAULT)
                 .unwrap_or_else(|e| panic!("family/{name}: read back: {e}"));
-            let facts = family::facts(&back, &Limits::DEFAULT)
+            let facts = family::facts(&back, &mut Bounds::DEFAULT.budget())
                 .unwrap_or_else(|e| panic!("family/{name}: its facts: {e}"));
             assert_eq!(
                 facts.pages.len(),
@@ -713,7 +717,7 @@ mod family {
                 "family/{name}: its pages"
             );
             let mut findings: Vec<Finding> = Vec::new();
-            let verdict = check(&facts, &Limits::DEFAULT, &mut findings);
+            let verdict = check(&facts, &mut Bounds::DEFAULT.budget(), &mut findings);
             assert_eq!(findings, [], "family/{name}: nothing to say");
             assert!(
                 verdict.linearized && verdict.holds && verdict.hints_read,

@@ -7,18 +7,19 @@ use std::fmt;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use pdf_objects::fault::{Place, Sink};
+use pdf_objects::limits::Budget;
 use pdf_objects::{Object, ObjectId, Resolve, Rules, Span, Streams, Unreadable, Why};
 
 use crate::cmyk_lut::pdfium_cmyk_to_srgb;
 use crate::fault::Fault;
 use crate::function::{Function, clamp_pair};
-use crate::limits::Limits;
+use crate::limits::Caps;
 use crate::resources::Spaces;
 use crate::space::{
     Cie, Colorant, DeviceN, Family, Icc, Indexed, LookupError, Separation, Space, table_90_decode,
 };
 #[cfg(feature = "icc")]
-use crate::walk::{StreamDecodeErr, decode_stream_or_inline};
+use crate::walk::{StreamDecodeErr, decode_held};
 
 const D65_WHITE: [f32; 3] = [0.950_47, 1.0, 1.088_83];
 
@@ -176,7 +177,7 @@ fn quantize_u8(v: f32) -> u8 {
 ///
 /// Decodes lookup tables, tint-transform functions, and (with `feature = "icc"`) ICC profiles once
 /// at preparation time so per-pixel / per-scanline evaluation performs zero object lookups and
-/// requires no [`Limits`] parameter. When the `icc` feature is disabled, `ICCBased` spaces
+/// needs no budget. When the `icc` feature is disabled, `ICCBased` spaces
 /// silently evaluate through their `/Alternate` (or `/N` device space) without emitting
 /// [`Fault::IccProfile`].
 #[derive(Clone)]
@@ -256,8 +257,14 @@ impl fmt::Debug for PreparedSpace {
 }
 
 impl PreparedSpace {
-    /// Reads `value` as a [`Space`] and prepares it for color evaluation under `options` and
-    /// `limits`.
+    /// Reads `value` as a [`Space`] and prepares it for color evaluation under `options`, spending
+    /// `budget` as [`Space::read`] and [`Function::read`] do: a unit of work for each object
+    /// looked up, and a lookup table and each function kept charged its bytes to the memory, the
+    /// space holding them; a profile's stream is charged to the memory while its transform is
+    /// made and given back then, and to the work, a unit each
+    /// [`WORK_BYTES`](pdf_objects::limits::WORK_BYTES), as a function's stream is; one stream
+    /// comes to at most [`Budget::stream_limit`]. So what's left charged is what the space
+    /// holds, for a caller to give back once it lets the space go.
     ///
     /// Returns `Ok(None)` for `Pattern` spaces (which carry no standalone color conversion) or
     /// spaces that cannot be loaded. Passing `&mut ()` produces the exact same result as passing
@@ -271,20 +278,44 @@ impl PreparedSpace {
         objects: O,
         value: &'o Object,
         options: &EvalOptions<'o>,
-        limits: &Limits,
+        budget: &mut Budget,
         sink: &mut S,
     ) -> Result<Option<PreparedSpace>, Unreadable>
     where
         O: Resolve<'o> + Streams + Copy,
         S: Sink<Fault> + ?Sized,
     {
-        let Some(space) = Space::read(objects, value, limits, sink)? else {
-            return Ok(None);
-        };
-        Self::from_space(objects, &space, options, limits, sink)
+        Self::prepare_under(objects, value, options, Caps::DEFAULT, budget, sink)
     }
 
-    /// Prepares an already-parsed [`Space`] for color evaluation.
+    /// [`PreparedSpace::prepare`], under `caps`.
+    pub(crate) fn prepare_under<'o, O, S>(
+        objects: O,
+        value: &'o Object,
+        options: &EvalOptions<'o>,
+        caps: Caps,
+        budget: &mut Budget,
+        sink: &mut S,
+    ) -> Result<Option<PreparedSpace>, Unreadable>
+    where
+        O: Resolve<'o> + Streams + Copy,
+        S: Sink<Fault> + ?Sized,
+    {
+        let Some(space) = Space::read_under(objects, value, caps, budget, sink)? else {
+            return Ok(None);
+        };
+        PrepCtx {
+            objects,
+            options,
+            caps,
+            budget,
+            sink,
+        }
+        .build(&space, 0, true)
+    }
+
+    /// Prepares an already-parsed [`Space`] for color evaluation, spending `budget` as
+    /// [`PreparedSpace::prepare`] does.
     ///
     /// # Errors
     ///
@@ -293,7 +324,7 @@ impl PreparedSpace {
         objects: O,
         space: &Space<'o>,
         options: &EvalOptions<'o>,
-        limits: &Limits,
+        budget: &mut Budget,
         sink: &mut S,
     ) -> Result<Option<PreparedSpace>, Unreadable>
     where
@@ -303,7 +334,8 @@ impl PreparedSpace {
         PrepCtx {
             objects,
             options,
-            limits,
+            caps: Caps::DEFAULT,
+            budget,
             sink,
         }
         .build(space, 0, true)
@@ -315,12 +347,13 @@ impl PreparedSpace {
     /// Used for ICC profiles embedded inside image containers (such as JP2 `colr` boxes). When
     /// `profile` is invalid or the `icc` feature is disabled, falls back to the unprofiled device
     /// space for `n` (emitting [`Fault::IccProfile`] when `icc` is enabled and `profile` fails to
-    /// parse). Returns `None` if `n` is not `1`, `3`, or `4`.
+    /// parse, or is longer than `budget`'s [`stream_bytes`](Budget::stream_bytes)). Returns
+    /// `None` if `n` is not `1`, `3`, or `4`.
     pub fn from_icc_bytes<S: Sink<Fault> + ?Sized>(
         profile: &[u8],
         n: u32,
         options: &EvalOptions<'_>,
-        limits: &Limits,
+        budget: &Budget,
         sink: &mut S,
     ) -> Option<PreparedSpace> {
         if !matches!(n, 1 | 3 | 4) {
@@ -331,7 +364,8 @@ impl PreparedSpace {
 
         #[cfg(feature = "icc")]
         {
-            if let Some((transform, is_lab)) = open_icc_transform(profile, n, limits) {
+            if let Some((transform, is_lab)) = open_icc_transform(profile, n, budget.stream_bytes())
+            {
                 return Some(PreparedSpace {
                     family: Family::ICCBased,
                     components: n,
@@ -352,7 +386,7 @@ impl PreparedSpace {
             }
         }
         #[cfg(not(feature = "icc"))]
-        let _ = (profile, limits, sink);
+        let _ = (profile, budget, sink);
 
         Some(PreparedSpace {
             family: Family::ICCBased,
@@ -904,7 +938,8 @@ fn unprofiled_device_space(n: u32, rules: Rules) -> PreparedSpace {
 struct PrepCtx<'l, 'o, O, S: ?Sized> {
     objects: O,
     options: &'l EvalOptions<'o>,
-    limits: &'l Limits,
+    caps: Caps,
+    budget: &'l mut Budget,
     sink: &'l mut S,
 }
 
@@ -925,7 +960,7 @@ where
         depth: usize,
         allow_defaults: bool,
     ) -> Result<Option<PreparedSpace>, Unreadable> {
-        if depth > self.limits.space_depth {
+        if depth > self.caps.space_depth {
             return Ok(None);
         }
         match space {
@@ -982,7 +1017,8 @@ where
         //    `Pattern` may substitute for an unprofiled device space.
         if self.options.rules == Rules::Iso
             && let Some(def_obj) = default_override
-            && let Some(def_space) = Space::read(self.objects, def_obj, self.limits, self.sink)?
+            && let Some(def_space) =
+                Space::read_under(self.objects, def_obj, self.caps, self.budget, self.sink)?
             && !matches!(
                 def_space.family(),
                 Family::Lab | Family::Indexed | Family::Pattern
@@ -1013,7 +1049,7 @@ where
         if self.options.rules == Rules::Iso
             && let Some(profile_bytes) = self.options.output_intent_profile
             && let Some((transform, is_lab)) =
-                open_icc_transform(profile_bytes, components, self.limits)
+                open_icc_transform(profile_bytes, components, self.budget.stream_bytes())
         {
             let fallback = PreparedSpace {
                 family,
@@ -1045,10 +1081,10 @@ where
         }))
     }
 
-    fn prepare_cal_gray(&self, cie: &Cie<'o>) -> Result<PreparedSpace, Unreadable> {
+    fn prepare_cal_gray(&mut self, cie: &Cie<'o>) -> Result<PreparedSpace, Unreadable> {
         let white = valid_white(cie.white_point);
         let gamma = cie
-            .cal_gray_gamma(&self.objects, self.limits)?
+            .cal_gray_gamma(&self.objects, self.budget)?
             .unwrap_or(1.0);
         Ok(PreparedSpace {
             family: Family::CalGray,
@@ -1062,9 +1098,9 @@ where
         })
     }
 
-    fn prepare_cal_rgb(&self, cie: &Cie<'o>) -> Result<PreparedSpace, Unreadable> {
+    fn prepare_cal_rgb(&mut self, cie: &Cie<'o>) -> Result<PreparedSpace, Unreadable> {
         let white = valid_white(cie.white_point);
-        let (gamma, matrix) = cie.cal_rgb_params(&self.objects, self.limits)?;
+        let (gamma, matrix) = cie.cal_rgb_params(&self.objects, self.budget)?;
         Ok(PreparedSpace {
             family: Family::CalRGB,
             components: 3,
@@ -1077,9 +1113,9 @@ where
         })
     }
 
-    fn prepare_lab(&self, cie: &Cie<'o>) -> Result<PreparedSpace, Unreadable> {
+    fn prepare_lab(&mut self, cie: &Cie<'o>) -> Result<PreparedSpace, Unreadable> {
         let white = valid_white(cie.white_point);
-        let r64 = cie.lab_range(self.objects, self.limits)?;
+        let r64 = cie.lab_range(self.objects, self.budget)?;
         let range = [r64[0] as f32, r64[1] as f32, r64[2] as f32, r64[3] as f32];
         Ok(PreparedSpace {
             family: Family::Lab,
@@ -1102,7 +1138,7 @@ where
             return Ok(None);
         };
         let range64 = icc
-            .range(self.objects, self.limits)?
+            .range(self.objects, self.budget)?
             .unwrap_or_else(|| vec![(0.0, 1.0); n as usize]);
 
         // Build `/Alternate` or device fallback for `n`.
@@ -1117,28 +1153,33 @@ where
 
         #[cfg(feature = "icc")]
         if let Some(stream) = icc.stream {
-            match decode_stream_or_inline(&self.objects, stream, icc.id, self.limits.stream_bytes) {
-                Ok(bytes) => match open_icc_transform(&bytes, n, self.limits) {
-                    Some((transform, is_lab)) => {
-                        let range_f32 =
-                            range64.iter().map(|&(a, b)| (a as f32, b as f32)).collect();
-                        return Ok(Some(PreparedSpace {
-                            family: Family::ICCBased,
-                            components: n,
-                            decode_ranges: Some(range64),
-                            kind: PreparedKind::Icc {
-                                n,
-                                is_lab_pcs_input: is_lab,
-                                only_iso: false,
-                                rules: self.options.rules,
-                                range: range_f32,
-                                transform,
-                                fallback: Box::new(fallback),
-                            },
-                        }));
+            match decode_held(&self.objects, stream, icc.id, self.budget) {
+                Ok(bytes) => {
+                    let opened = open_icc_transform(&bytes, n, self.budget.stream_bytes());
+                    // The profile is let go once its transform is made.
+                    self.budget.release_bytes(bytes.len());
+                    match opened {
+                        Some((transform, is_lab)) => {
+                            let range_f32 =
+                                range64.iter().map(|&(a, b)| (a as f32, b as f32)).collect();
+                            return Ok(Some(PreparedSpace {
+                                family: Family::ICCBased,
+                                components: n,
+                                decode_ranges: Some(range64),
+                                kind: PreparedKind::Icc {
+                                    n,
+                                    is_lab_pcs_input: is_lab,
+                                    only_iso: false,
+                                    rules: self.options.rules,
+                                    range: range_f32,
+                                    transform,
+                                    fallback: Box::new(fallback),
+                                },
+                            }));
+                        }
+                        None => self.say(icc.id, None, Fault::IccProfile),
                     }
-                    None => self.say(icc.id, None, Fault::IccProfile),
-                },
+                }
                 Err(StreamDecodeErr::Limit | StreamDecodeErr::Corrupt) => {
                     self.say(icc.id, None, Fault::IccProfile);
                 }
@@ -1170,8 +1211,9 @@ where
         let Some(base) = self.build(base_space, depth + 1, true)? else {
             return Ok(None);
         };
-        let bytes = match idx.lookup_bytes(&self.objects, self.limits.stream_bytes) {
-            Ok(Some(b)) => b,
+        let bytes = match idx.lookup_bytes(&self.objects, self.budget.stream_limit()) {
+            Ok(Some(b)) if self.budget.charge_bytes(b.len()).is_ok() => b,
+            Ok(Some(_)) => return Ok(None),
             Ok(None) | Err(LookupError::Locked) => return Ok(None),
             Err(LookupError::Limit) => {
                 let lookup_id = match &idx.lookup {
@@ -1232,12 +1274,20 @@ where
                 && let Some(alternate) = (PrepCtx {
                     objects: self.objects,
                     options: self.options,
-                    limits: self.limits,
+                    caps: self.caps,
+                    budget: &mut *self.budget,
                     sink: &mut (),
                 })
                 .build(alt_space, depth + 1, true)?
-                && let Some(tint) =
-                    Function::read(self.objects, tint_obj, Rules::Pdfium, self.limits, &mut ())?
+                && let Some(tint) = Function::read_at_under(
+                    self.objects,
+                    tint_obj,
+                    None,
+                    Rules::Pdfium,
+                    self.caps,
+                    self.budget,
+                    &mut (),
+                )?
                 && tint.inputs() == 1
                 && tint.outputs() >= alternate.components()
             {
@@ -1261,11 +1311,13 @@ where
         let Some(alternate) = self.build(alt_space, depth + 1, true)? else {
             return Ok(None);
         };
-        let Some(tint) = Function::read(
+        let Some(tint) = Function::read_at_under(
             self.objects,
             tint_obj,
+            None,
             self.options.rules,
-            self.limits,
+            self.caps,
+            self.budget,
             self.sink,
         )?
         else {
@@ -1308,11 +1360,13 @@ where
         let Some(alternate) = self.build(alt_space, depth + 1, true)? else {
             return Ok(None);
         };
-        let Some(tint) = Function::read(
+        let Some(tint) = Function::read_at_under(
             self.objects,
             tint_obj,
+            None,
             self.options.rules,
-            self.limits,
+            self.caps,
+            self.budget,
             self.sink,
         )?
         else {
@@ -1370,11 +1424,11 @@ fn icc_memo() -> &'static Mutex<IccMemo> {
 fn open_icc_transform(
     bytes: &[u8],
     n: u32,
-    limits: &Limits,
+    stream_bytes: usize,
 ) -> Option<(Arc<moxcms::TransformF32Executor>, bool)> {
     use moxcms::{ColorProfile, DataColorSpace, Layout, ParsingOptions, TransformOptions};
 
-    if bytes.len() > limits.stream_bytes {
+    if bytes.len() > stream_bytes {
         return None;
     }
 
@@ -1389,7 +1443,7 @@ fn open_icc_transform(
     }
 
     let parse_opts = ParsingOptions {
-        max_profile_size: limits.stream_bytes.saturating_add(1),
+        max_profile_size: stream_bytes.saturating_add(1),
         ..ParsingOptions::default()
     };
     let profile = ColorProfile::new_from_slice_with_options(bytes, parse_opts).ok()?;
@@ -1505,6 +1559,7 @@ mod tests {
 
     use super::*;
     use crate::RenderingIntent;
+    use pdf_objects::limits::Bounds;
     use pdf_objects::{Dict, Stream, Value, WithStreams};
 
     #[test]
@@ -1541,17 +1596,22 @@ mod tests {
         let objects = WithStreams::new(&empty, |_: ObjectId, _: usize| {
             Ok::<Vec<u8>, Unreadable>(Vec::new())
         });
-        let space = Space::read(&empty, &icc_array, &Limits::DEFAULT, &mut ())
+        let space = Space::read(&empty, &icc_array, &mut Budget::default(), &mut ())
             .unwrap()
             .unwrap();
         let space_dbg = format!("{space:?}");
         assert!(!space_dbg.contains("ICC_PROFILE_MARKER_DO_NOT_DUMP"));
         assert!(space_dbg.len() < 1024, "too long: {}", space_dbg.len());
 
-        let prepared =
-            PreparedSpace::prepare(objects, &icc_array, &options, &Limits::DEFAULT, &mut ())
-                .unwrap()
-                .unwrap();
+        let prepared = PreparedSpace::prepare(
+            objects,
+            &icc_array,
+            &options,
+            &mut Budget::default(),
+            &mut (),
+        )
+        .unwrap()
+        .unwrap();
         let prepared_dbg = format!("{prepared:?}");
         assert!(prepared_dbg.len() < 512, "too long: {}", prepared_dbg.len());
 
@@ -1571,9 +1631,15 @@ mod tests {
             fn_dict,
             profile.clone(),
         ))));
-        let func = Function::read(objects, &fn_stream, Rules::Iso, &Limits::DEFAULT, &mut ())
-            .unwrap()
-            .unwrap();
+        let func = Function::read(
+            objects,
+            &fn_stream,
+            Rules::Iso,
+            &mut Budget::default(),
+            &mut (),
+        )
+        .unwrap()
+        .unwrap();
         let func_dbg = format!("{func:?}");
         assert!(!func_dbg.contains("ICC_PROFILE_MARKER_DO_NOT_DUMP"));
         assert!(func_dbg.len() < 1024, "too long: {}", func_dbg.len());
@@ -1582,5 +1648,399 @@ mod tests {
         let intent_dbg = format!("{intent:?}");
         assert!(!intent_dbg.contains("ICC_PROFILE_MARKER_DO_NOT_DUMP"));
         assert!(intent_dbg.len() < 256, "too long: {}", intent_dbg.len());
+    }
+
+    /// A stream in place, unfiltered, of `dict` and `data`.
+    fn stream(dict: Dict, data: &[u8]) -> Object {
+        Object::new(Value::Stream(Box::new(Stream::new(dict, data.to_vec()))))
+    }
+
+    /// A PostScript calculator function of one input and one output, its
+    /// program `program`, read, and its faults.
+    fn calculator(program: &str) -> (Option<Function>, Vec<Fault>) {
+        let mut dict = Dict::new();
+        dict.set("FunctionType", 4_i64);
+        dict.set(
+            "Domain",
+            Object::from(vec![Object::from(0), Object::from(1)]),
+        );
+        dict.set(
+            "Range",
+            Object::from(vec![Object::from(0), Object::from(1)]),
+        );
+        let function = stream(dict, program.as_bytes());
+        let empty: BTreeMap<ObjectId, Object> = BTreeMap::new();
+        let objects = WithStreams::new(&empty, |id: ObjectId, _: usize| {
+            Err::<Vec<u8>, _>(Unreadable::new(id, Why::Damaged, "none"))
+        });
+        let mut faults = Vec::new();
+        let mut budget = Budget::default();
+        let read = Function::read(objects, &function, Rules::Iso, &mut budget, &mut faults);
+        let faults = faults.into_iter().map(|(_, fault)| fault).collect();
+        (read.unwrap(), faults)
+    }
+
+    /// A program of [`POSTSCRIPT_OPS`](crate::POSTSCRIPT_OPS) tokens loads,
+    /// and one of one more doesn't, told; a stack of
+    /// [`POSTSCRIPT_STACK`](crate::POSTSCRIPT_STACK) evaluates, and one of one
+    /// more doesn't.
+    #[test]
+    fn a_calculator_stops_at_its_tokens_and_its_stack() {
+        assert_eq!(
+            (crate::POSTSCRIPT_OPS, crate::POSTSCRIPT_STACK),
+            (4096, 100)
+        );
+        let (at, faults) = calculator(&format!("{{ {}}}", "abs ".repeat(4096)));
+        assert!(faults.is_empty(), "{faults:?}");
+        assert_eq!(at.unwrap().eval_vec(&[0.5]), Some(vec![0.5]));
+        let (past, faults) = calculator(&format!("{{ {}}}", "abs ".repeat(4097)));
+        assert_eq!((past, faults), (None, vec![Fault::TooManyOps]));
+
+        // The input and 99 copies: 100 on the stack at once.
+        let full = format!("{{ {}{}}}", "dup ".repeat(99), "pop ".repeat(99));
+        let (full, _) = calculator(&full);
+        assert_eq!(full.unwrap().eval_vec(&[0.5]), Some(vec![0.5]));
+        let over = format!("{{ {}{}}}", "dup ".repeat(100), "pop ".repeat(100));
+        let (over, _) = calculator(&over);
+        assert_eq!(over.unwrap().eval_vec(&[0.5]), None);
+    }
+
+    /// A sampled function of `size` samples of 8 bits, its data `data`.
+    fn sampled(size: i64, data: &[u8]) -> Object {
+        let mut dict = Dict::new();
+        dict.set("FunctionType", 0_i64);
+        dict.set(
+            "Domain",
+            Object::from(vec![Object::from(0), Object::from(1)]),
+        );
+        dict.set(
+            "Range",
+            Object::from(vec![Object::from(0), Object::from(1)]),
+        );
+        dict.set("Size", Object::from(vec![Object::from(size)]));
+        dict.set("BitsPerSample", 8_i64);
+        stream(dict, data)
+    }
+
+    /// A sampled function's stream decoded is charged to the call's memory
+    /// while it's unpacked, and to its work, a unit each `WORK_BYTES`; its
+    /// values kept, and what else it keeps, are charged to the memory as
+    /// they're kept, the stream's bytes given back once they're unpacked.
+    /// Past what's left for the stream and its values together, or past
+    /// what one stream may come to, it doesn't load, told as too many
+    /// samples, as past the cap on samples it was; past what's left for
+    /// what it keeps besides, it's told as keeping too much.
+    #[test]
+    fn a_sampled_function_spends_memory_and_stops_where_it_runs_out() {
+        let empty: BTreeMap<ObjectId, Object> = BTreeMap::new();
+        let objects = WithStreams::new(&empty, |id: ObjectId, _: usize| {
+            Err::<Vec<u8>, _>(Unreadable::new(id, Why::Damaged, "none"))
+        });
+        let read = |function: &Object, bounds: Bounds| {
+            let mut budget = bounds.budget();
+            let mut faults = Vec::new();
+            let read = Function::read(objects, function, Rules::Iso, &mut budget, &mut faults);
+            let faults: Vec<Fault> = faults.into_iter().map(|(_, fault)| fault).collect();
+            (read.unwrap(), faults, budget)
+        };
+        // Its 256 bytes and its 256 values of 4 bytes held at once, then the
+        // values and what else it keeps.
+        let function = sampled(256, &[7; 256]);
+        let (read_whole, faults, spent) = read(&function, Bounds::DEFAULT);
+        let kept = read_whole.as_ref().map_or(0, Function::kept);
+        assert!(kept > 256 * 4 && kept < 256 + 256 * 4, "{kept}");
+        assert_eq!((read_whole.is_some(), faults), (true, vec![]));
+        assert_eq!((spent.bytes_used(), spent.work_used()), (kept, 256 / 64));
+        let held = 256 + 256 * 4;
+        let fits = read(&function, Bounds::DEFAULT.with_memory(held));
+        assert_eq!((fits.0.is_some(), fits.1), (true, vec![]));
+        assert_eq!(fits.2.bytes_used(), kept);
+        let short = read(&function, Bounds::DEFAULT.with_memory(held - 1));
+        assert_eq!(
+            (short.0.is_some(), short.1, short.2.bytes_used()),
+            (false, vec![Fault::TooManySamples], 0)
+        );
+        // Its stream's decode is past what's left of the work.
+        let short = read(&function, Bounds::DEFAULT.with_work(256 / 64 - 1));
+        assert_eq!(
+            (short.0.is_some(), short.1, short.2.bytes_used()),
+            (false, vec![Fault::TooManySamples], 0)
+        );
+        let past = read(&function, Bounds::DEFAULT.with_stream_bytes(255));
+        assert_eq!(
+            (past.0.is_some(), past.1, past.2.bytes_used()),
+            (false, vec![Fault::TooManySamples], 0)
+        );
+        // Of 16 samples, what it keeps besides its values is more than its
+        // stream: short of that, it's told as keeping too much.
+        let small = sampled(16, &[7; 16]);
+        let kept = read(&small, Bounds::DEFAULT).0.map_or(0, |f| f.kept());
+        assert!(kept > 16 + 16 * 4, "{kept}");
+        let fits = read(&small, Bounds::DEFAULT.with_memory(kept));
+        assert_eq!((fits.0.is_some(), fits.1), (true, vec![]));
+        let short = read(&small, Bounds::DEFAULT.with_memory(kept - 1));
+        assert_eq!(
+            (short.0.is_some(), short.1),
+            (false, vec![Fault::TooMuchKept])
+        );
+    }
+
+    /// A function's stream read again and again, as a shading painted again
+    /// reads its function, holds no more of the call's memory each time:
+    /// only what each function read keeps stays charged.
+    #[test]
+    fn a_functions_stream_read_again_holds_no_more_each_time() {
+        let empty: BTreeMap<ObjectId, Object> = BTreeMap::new();
+        let objects = WithStreams::new(&empty, |id: ObjectId, _: usize| {
+            Err::<Vec<u8>, _>(Unreadable::new(id, Why::Damaged, "none"))
+        });
+        let mut dict = Dict::new();
+        dict.set("FunctionType", 4_i64);
+        dict.set(
+            "Domain",
+            Object::from(vec![Object::from(0), Object::from(1)]),
+        );
+        dict.set(
+            "Range",
+            Object::from(vec![Object::from(0), Object::from(1)]),
+        );
+        let text = format!("{{ {} }}", " ".repeat(64 << 10));
+        let program = stream(dict, text.as_bytes());
+        let sampled = sampled(256, &[7; 256]);
+        for (function, bytes) in [(&program, text.len()), (&sampled, 256)] {
+            let mut alone = Budget::default();
+            let kept = Function::read(objects, function, Rules::Iso, &mut alone, &mut ())
+                .unwrap()
+                .map_or(0, |f| f.kept());
+            assert_eq!(alone.bytes_used(), kept);
+            // Room for the stream once and what's kept sixteen times: less
+            // than the stream held sixteen times.
+            let room = bytes + 16 * kept;
+            assert!(room < 16 * (bytes + kept));
+            let mut budget = Bounds::DEFAULT.with_memory(room).budget();
+            for n in 0..16 {
+                let read = Function::read(objects, function, Rules::Iso, &mut budget, &mut ());
+                assert!(read.unwrap().is_some(), "{n}");
+            }
+            assert_eq!(budget.bytes_used(), 16 * kept);
+        }
+    }
+
+    /// A stitching function of one input, whose subfunctions are `kids`.
+    fn stitching_of(kids: Vec<Object>) -> Object {
+        let k = kids.len();
+        let mut dict = Dict::new();
+        dict.set("FunctionType", 3_i64);
+        dict.set(
+            "Domain",
+            Object::from(vec![Object::from(0), Object::from(1)]),
+        );
+        dict.set("Functions", Object::from(kids));
+        let bounds = (1..k).map(|i| Object::from(i as f64 / k as f64));
+        dict.set("Bounds", Object::from(bounds.collect::<Vec<_>>()));
+        let encode = (0..k).flat_map(|_| [Object::from(0), Object::from(1)]);
+        dict.set("Encode", Object::from(encode.collect::<Vec<_>>()));
+        Object::from(dict)
+    }
+
+    /// Each function read is charged what it keeps of its own to the call's
+    /// memory: one that fits keeps what's charged, and one that names a
+    /// subfunction twice at each of thirty levels, 2^30 copies kept once for
+    /// each, stops where the memory runs out, told once, long before its
+    /// work does, read alone or as a DeviceN space's tint.
+    #[test]
+    fn a_functions_parts_spend_memory_and_stop_where_it_runs_out() {
+        // Object 1 a Type 2 function, and each above it a stitching function
+        // naming the one below twice: object n holds 2^(n - 1) copies of 1.
+        let mut store: BTreeMap<ObjectId, Object> = BTreeMap::new();
+        let mut leaf = Dict::new();
+        leaf.set("FunctionType", 2_i64);
+        leaf.set(
+            "Domain",
+            Object::from(vec![Object::from(0), Object::from(1)]),
+        );
+        leaf.set("N", 1_i64);
+        store.insert(ObjectId::new(1, 0), Object::from(leaf));
+        for n in 2..=31 {
+            let kids = vec![Object::reference(n - 1); 2];
+            store.insert(ObjectId::new(n, 0), stitching_of(kids));
+        }
+        let objects = WithStreams::new(&store, |id: ObjectId, _: usize| {
+            Err::<Vec<u8>, _>(Unreadable::new(id, Why::Damaged, "none"))
+        });
+        let read = |at: u32, bounds: Bounds| {
+            let mut budget = bounds.budget();
+            let mut faults = Vec::new();
+            let function = Object::reference(at);
+            let read = Function::read(objects, &function, Rules::Iso, &mut budget, &mut faults);
+            let faults: Vec<Fault> = faults.into_iter().map(|(_, fault)| fault).collect();
+            (read.unwrap(), faults, budget)
+        };
+
+        // Three levels: fifteen functions, each looked up once, and each
+        // charged what it keeps, nothing else.
+        let (whole, faults, spent) = read(4, Bounds::DEFAULT);
+        let kept = whole.as_ref().map_or(0, Function::kept);
+        assert_eq!((whole.is_some(), faults), (true, vec![]));
+        assert_eq!((spent.work_used(), spent.bytes_used()), (15, kept));
+        let fits = read(4, Bounds::DEFAULT.with_memory(kept));
+        assert_eq!((fits.0, fits.1), (whole, vec![]));
+        let short = read(4, Bounds::DEFAULT.with_memory(kept - 1));
+        assert_eq!((short.0, short.1), (None, vec![Fault::TooMuchKept]));
+
+        // What one keeps counts its arrays: a Type 2 function of 1,000
+        // outputs keeps its domain's pair and its /C0 and /C1, 4 bytes an
+        // element, beside itself.
+        let mut wide = Dict::new();
+        wide.set("FunctionType", 2_i64);
+        wide.set(
+            "Domain",
+            Object::from(vec![Object::from(0), Object::from(1)]),
+        );
+        wide.set("C0", Object::from(vec![Object::from(0); 1000]));
+        wide.set("C1", Object::from(vec![Object::from(1); 1000]));
+        wide.set("N", 1_i64);
+        let mut budget = Budget::default();
+        let wide = Function::read(
+            objects,
+            &Object::from(wide),
+            Rules::Iso,
+            &mut budget,
+            &mut (),
+        );
+        assert_eq!(wide.unwrap().map(|f| f.outputs()), Some(1000));
+        let arrays = size_of::<(f32, f32)>() + 2 * 1000 * size_of::<f32>();
+        assert_eq!(budget.bytes_used(), size_of::<Function>() + arrays);
+
+        // Thirty levels, under 64 KiB and a million lookups: the memory runs
+        // out, told once, each function on the way up not loading.
+        let small = Bounds::DEFAULT.with_memory(64 << 10).with_work(1 << 20);
+        let (deep, faults, spent) = read(31, small);
+        assert_eq!(deep, None);
+        let told = |fault| faults.iter().filter(|&&told| told == fault).count();
+        assert_eq!(
+            (told(Fault::TooMuchKept), told(Fault::TooManyVisits)),
+            (1, 0)
+        );
+        assert!(spent.bytes_used() <= 64 << 10);
+        let built = (64 << 10) / size_of::<Function>();
+        assert!(spent.work_used() <= (built + 31) as u64, "{spent:?}");
+
+        // As a DeviceN space's tint, prepared, the same.
+        let space = Object::from(vec![
+            Object::name("DeviceN"),
+            Object::from(vec![Object::name("Spot")]),
+            Object::name("DeviceGray"),
+            Object::reference(31),
+        ]);
+        let mut budget = small.budget();
+        let prepared =
+            PreparedSpace::prepare(objects, &space, &EvalOptions::ISO, &mut budget, &mut ());
+        assert!(prepared.unwrap().is_none());
+        assert!(budget.work_used() <= (built + 31) as u64, "{budget:?}");
+        let mut budget = Budget::default();
+        let space = Object::from(vec![
+            Object::name("DeviceN"),
+            Object::from(vec![Object::name("Spot")]),
+            Object::name("DeviceGray"),
+            Object::reference(4),
+        ]);
+        let prepared =
+            PreparedSpace::prepare(objects, &space, &EvalOptions::ISO, &mut budget, &mut ());
+        assert_eq!(prepared.unwrap().map(|p| p.components()), Some(1));
+    }
+
+    /// An `ICCBased` space's profile is charged to the call's memory while
+    /// its transform is made, and given back then, and to its work, a unit
+    /// each `WORK_BYTES`: so a space prepared again and again, as a render
+    /// paints it, holds no more of the memory each time, and is drawn
+    /// through its profile each time under room for the profile once.
+    #[cfg(feature = "icc")]
+    #[test]
+    fn an_icc_profile_is_given_back_once_its_transform_is_made() {
+        let mut profile = moxcms::ColorProfile::new_display_p3().encode().unwrap();
+        profile.resize(64 << 10, 0);
+        let mut store: BTreeMap<ObjectId, Object> = BTreeMap::new();
+        let mut dict = Dict::new();
+        dict.set("N", 3_i64);
+        dict.set("Alternate", Object::name("DeviceRGB"));
+        store.insert(ObjectId::new(1, 0), stream(dict, &profile));
+        let icc = Object::from(vec![Object::name("ICCBased"), Object::reference(1)]);
+        let objects = WithStreams::new(&store, |id: ObjectId, limit: usize| {
+            let bytes = store[&id].as_stream().unwrap().data.bytes().unwrap();
+            if bytes.len() > limit {
+                return Err(Unreadable::new(id, Why::Limit, "past limit"));
+            }
+            Ok(bytes.to_vec())
+        });
+        let green = [0.2, 0.6, 0.3];
+        let painted = |budget: &mut Budget| {
+            let mut faults = Vec::new();
+            let prepared =
+                PreparedSpace::prepare(objects, &icc, &EvalOptions::ISO, budget, &mut faults);
+            let rgb = prepared.unwrap().unwrap().eval_srgb8(&green);
+            let faults: Vec<Fault> = faults.into_iter().map(|(_, fault)| fault).collect();
+            (rgb, faults)
+        };
+        let device = Object::name("DeviceRGB");
+        let mut budget = Budget::default();
+        let alternate =
+            PreparedSpace::prepare(objects, &device, &EvalOptions::ISO, &mut budget, &mut ());
+        let alternate = alternate.unwrap().unwrap().eval_srgb8(&green);
+        // Through the profile, not its alternate.
+        let (profiled, faults) = painted(&mut Budget::default());
+        assert_eq!(faults, vec![]);
+        assert_ne!(profiled, alternate);
+        let mut budget = Bounds::DEFAULT.with_memory(profile.len()).budget();
+        for n in 0..16 {
+            assert_eq!(painted(&mut budget), (profiled, vec![]), "{n}");
+        }
+        assert_eq!(budget.bytes_used(), 0);
+        // A unit each looking its stream up, and one each 64 bytes of it.
+        assert_eq!(
+            budget.work_used(),
+            16 * (1 + (64 << 10) / pdf_objects::limits::WORK_BYTES)
+        );
+        // Without room for it held, it's drawn through its alternate, told.
+        let mut short = Bounds::DEFAULT.with_memory(profile.len() - 1).budget();
+        assert_eq!(painted(&mut short), (alternate, vec![Fault::IccProfile]));
+    }
+
+    /// An `ICCBased` space whose `/Alternate` is past the depth, a level down
+    /// at 0 and behind `/DefaultRGB` at 1, falls back to its device space.
+    #[test]
+    fn an_icc_space_at_the_depth_falls_back_to_its_device_space() {
+        let mut store: BTreeMap<ObjectId, Object> = BTreeMap::new();
+        let mut dict = Dict::new();
+        dict.set("N", 3_i64);
+        dict.set("Alternate", Object::name("DeviceRGB"));
+        store.insert(
+            ObjectId::new(1, 0),
+            stream(dict, b"not-a-valid-icc-profile"),
+        );
+        let icc_root = Object::from(vec![Object::name("ICCBased"), Object::reference(1)]);
+        let objects = WithStreams::new(&store, |id: ObjectId, limit: usize| {
+            let bytes = store[&id].as_stream().unwrap().data.bytes().unwrap();
+            if bytes.len() > limit {
+                return Err(Unreadable::new(id, Why::Limit, "past limit"));
+            }
+            Ok(bytes.to_vec())
+        });
+        let depth = |space_depth| Caps {
+            space_depth,
+            ..Caps::DEFAULT
+        };
+        let prepare = |value: &Object, options: &EvalOptions, caps: Caps| {
+            let mut budget = Budget::default();
+            PreparedSpace::prepare_under(objects, value, options, caps, &mut budget, &mut ())
+                .unwrap()
+                .unwrap()
+        };
+        let zero = prepare(&icc_root, &EvalOptions::ISO, depth(0));
+        assert_eq!(zero.eval_srgb8(&[1.0, 0.0, 0.0]), Some([255, 0, 0]));
+        let mut defaulted = EvalOptions::ISO;
+        defaulted.default_rgb = Some(&icc_root);
+        let one = prepare(&Object::name("DeviceRGB"), &defaulted, depth(1));
+        assert_eq!(one.eval_srgb8(&[1.0, 0.0, 0.0]), Some([255, 0, 0]));
     }
 }

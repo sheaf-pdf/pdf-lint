@@ -21,10 +21,10 @@
 //! - **Streams, encryption, and revisions:** Cross-reference streams, object streams, and general
 //!   stream payloads ([`Reading::data`], [`Reading::decoded_within`]) are decrypted via
 //!   [`pdf_crypt`] ([`Options::passwords`], [`Reading::unlock`], [`Document::encryption`]) and
-//!   inflated via [`pdf_filters`] within [`Limits::stream`] and [`Limits::budget`]. Objects inside
-//!   object streams carry [`Span::stream`] spans, locked strings remain [`Str::Encrypted`], and
-//!   earlier revisions can be opened as standalone byte prefixes via [`Reading::prefix`]
-//!   ([`Prefix`]).
+//!   inflated via [`pdf_filters`] within [`Options::bounds`] ([`Bounds::stream_bytes`] a stream,
+//!   [`Bounds::memory`] in all). Objects inside object streams carry [`Span::stream`] spans,
+//!   locked strings remain [`Str::Encrypted`], and earlier revisions can be opened as standalone
+//!   byte prefixes via [`Reading::prefix`] ([`Prefix`]).
 //!
 //! # What's Encrypted
 //!
@@ -280,7 +280,7 @@ use crate::source::{
 
 mod fault;
 mod file;
-mod limits;
+mod options;
 mod pdfium;
 mod reading;
 pub(crate) mod recovery;
@@ -293,8 +293,9 @@ pub use fault::{Fault, ParseKind, RowShape, Unwritten};
 #[cfg(any(unix, windows))]
 pub use file::FileBytes;
 pub use file::Identity;
-pub use limits::{Faults, Limits, Options};
-pub use pdf_objects::Rules;
+pub(crate) use options::Caps;
+pub use options::{Faults, Options};
+pub use pdf_objects::{Bounds, Rules};
 use pdfium::{Loaded, Rebuild, Stop};
 pub(crate) use reading::missing;
 pub use reading::{
@@ -308,18 +309,22 @@ pub use segments::Segments;
 use window::{Bytes, InMemory, Window};
 pub use with_reading::WithReading;
 
-/// How deeply arrays and dictionaries may nest in an object, unless a
-/// reading is given other [`Limits`]: pdf-objects' parser's default,
-/// [`pdf_objects::parse::NESTING`], at the version the reader takes.
+/// How deeply arrays and dictionaries may nest in an object the reader
+/// reads: pdf-objects' parser's default, [`pdf_objects::parse::NESTING`],
+/// at the version the reader takes, a limit for the stack's sake (of kind
+/// 4, [`pdf_objects::limits`]).
 pub const NESTING: usize = pdf_objects::parse::NESTING;
 
-/// How many cross-reference sections the `/Prev` chain may have, unless a
-/// reading is given other [`Limits`].
+/// How many cross-reference sections the reader reads along the `/Prev`
+/// chain, at the most: a number of ours, far past what a file's updates
+/// come to (a limit of kind 4, [`pdf_objects::limits`]). Those past it
+/// aren't read ([`Fault::Sections`]).
 pub const SECTIONS: usize = 1024;
 
-/// How many bytes a stream the reader decodes may decode to, unless a
-/// reading is given other [`Limits`]; more is cut off there.
-pub const STREAM: usize = 256 << 20;
+/// How many bytes a stream the reader decodes may decode to under the
+/// default bounds ([`Bounds::DEFAULT`]'s
+/// [`stream_bytes`](Bounds::stream_bytes)); more is cut off there.
+pub const STREAM: usize = Bounds::DEFAULT.stream_bytes;
 
 /// How far from where the file puts a cross-reference section, or the
 /// first object a section lists, the reader looks for it, in bytes either
@@ -327,11 +332,12 @@ pub const STREAM: usize = 256 << 20;
 pub(crate) const NEAR: usize = 64;
 
 /// How many bytes the streams the reader decodes in a reading of a file
-/// may decode to in all, unless it's given other [`Limits`]; more is cut
-/// off. (The file read again as of an earlier section
-/// ([`Options::section`]), or as an earlier revision was written, by
-/// [`Reading::prefix`], is a reading of its own.)
-pub const BUDGET: usize = 1 << 30;
+/// may decode to in all, and keep, under the default bounds
+/// ([`Bounds::DEFAULT`]'s [`memory`](Bounds::memory)); more is cut off.
+/// (The file read again as of an earlier section ([`Options::section`]),
+/// or as an earlier revision was written, by [`Reading::prefix`], is a
+/// reading of its own.)
+pub const BUDGET: usize = Bounds::DEFAULT.memory;
 
 /// What a cross-reference section says of an object number.
 /// Not exhaustive: ISO 32000-2 leaves room for other kinds of entry (7.5.8.3),
@@ -712,21 +718,20 @@ pub(crate) fn read_through(file: &[u8], decoder: &dyn Decode) -> Document {
 }
 
 /// The file `file` is, a stream decoding to at most `stream` bytes and
-/// the file's to `budget` in all: for the tests of the limits.
+/// the file's to `budget` in all: for the tests of the bounds.
 #[cfg(test)]
 pub(crate) fn read_limited(file: &[u8], stream: usize, budget: usize) -> Document {
     let mut options = Options::DEFAULT;
-    options.limits.stream = stream;
-    options.limits.budget = budget;
+    options.bounds = options.bounds.with_stream_bytes(stream).with_memory(budget);
     read_as(file, None, true, &options)
 }
 
 /// The file `file` is, reading no more than `entries` cross-reference
-/// entries: for the tests of that limit.
+/// entries: for the tests of that cap.
 #[cfg(test)]
 pub(crate) fn read_listing(file: &[u8], entries: usize) -> Document {
     let mut options = Options::DEFAULT;
-    options.limits.entries = Some(entries);
+    options.caps.entries = Some(entries);
     read_as(file, None, true, &options)
 }
 
@@ -827,8 +832,8 @@ struct Known {
 struct Marks {
     /// Whether a fault cut it off.
     cut: bool,
-    /// Whether that was a cap the reader decodes under
-    /// ([`Limits::stream`], [`Limits::budget`]).
+    /// Whether that was a bound the reader decodes under
+    /// ([`Bounds::stream_bytes`], [`Bounds::memory`]).
     capped: bool,
     /// Whether it didn't decrypt cleanly, what decrypted decoded.
     unclean: bool,
@@ -1166,8 +1171,10 @@ fn metadata<'f, 'o, F: Bytes<'f>>(
 struct Reader {
     /// Which reading it is, which each record it makes holds.
     id: SourceId,
-    /// What it reads under.
-    limits: Limits,
+    /// The bounds it reads under.
+    bounds: Bounds,
+    /// Its own caps ([`Caps`]).
+    caps: Caps,
     /// The backend its Flate streams inflate on.
     flate: Backend,
     /// Whether it decodes streams itself, as it does but in the tests that
@@ -1347,8 +1354,8 @@ struct Container {
     data: Vec<u8>,
     /// Whether a fault cut its data off.
     cut: bool,
-    /// Whether a cap the reader decodes under cut its data off
-    /// ([`Limits::stream`], [`Limits::budget`]), so that an object of it
+    /// Whether a bound the reader decodes under cut its data off
+    /// ([`Bounds::stream_bytes`], [`Bounds::memory`]), so that an object of it
     /// past the cut doesn't read for that ([`Unread::ContainerCapped`]).
     capped: bool,
     /// Whether its data is the stream's whole, as a reading of the stream
@@ -1764,13 +1771,14 @@ impl Reader {
         untried: bool,
     ) -> Result<Reader, F::Error> {
         phase!(DEBUG, "open", len = file.len());
-        let limits = options.limits;
+        let (bounds, caps) = (options.bounds, options.caps);
         let mut reader = Reader {
             id: SourceId::next(),
-            limits,
+            bounds,
+            caps,
             flate: options.flate,
             native,
-            listable: limits.entries.unwrap_or_else(|| listable(file.len())),
+            listable: caps.entries.unwrap_or_else(|| listable(file.len())),
             version: None,
             trailer: Trailer::new(Object::new(Value::Dict(Dict::new()))),
             wants: options.faults == Faults::Kept,
@@ -1797,7 +1805,7 @@ impl Reader {
             stored: None,
             encryption: Encryption::None,
             list: List::default(),
-            budget: AtomicUsize::new(limits.budget),
+            budget: AtomicUsize::new(bounds.memory),
             reached: AtomicBool::new(false),
             slots: Box::default(),
             containers: BTreeMap::new(),
@@ -1849,7 +1857,7 @@ impl Reader {
             cx.tell(None, None, Fault::ObjectZero);
         }
         reader.facts.linearized = match reader.facts.header_offset {
-            Some(at) => holds_linearization(file, at, limits.parser, reader.rules)?,
+            Some(at) => holds_linearization(file, at, caps.parser, reader.rules)?,
             None => false,
         };
         reader.empty_slots();
@@ -2577,7 +2585,7 @@ impl Reader {
         filters: &[Filter],
         limit: usize,
     ) -> (Vec<u8>, Vec<(usize, pdf_filters::Fault)>) {
-        let own = limit.min(self.limits.stream);
+        let own = limit.min(self.bounds.stream_bytes);
         let left = self.budget.load(Ordering::Relaxed);
         if left < own {
             self.reached.store(true, Ordering::Relaxed);
@@ -2706,7 +2714,7 @@ impl Reader {
         if filters.is_empty() {
             return Ok(data);
         }
-        let (decoded, faults) = self.decode_stream(&data, &filters, self.limits.stream);
+        let (decoded, faults) = self.decode_stream(&data, &filters, self.bounds.stream_bytes);
         marks.capped |= (faults.iter()).any(|(_, fault)| *fault == pdf_filters::Fault::Limit);
         marks.cut |= faults.iter().any(|(_, fault)| stops(fault));
         // A fault's place is in the data as written only when it wasn't
@@ -2982,8 +2990,8 @@ impl Reader {
                 }
                 break;
             }
-            if seen.len() > self.limits.sections {
-                let limit = self.limits.sections;
+            if seen.len() > self.caps.sections {
+                let limit = self.caps.sections;
                 cx.tell(None, None, Fault::Sections { limit });
                 break;
             }
@@ -3599,7 +3607,7 @@ impl Reader {
         }
         let mut parser = w
             .parser(w.place(t.offset()), self.rules)
-            .limits(self.limits.parser);
+            .limits(self.caps.parser);
         let trailer = parser.value(&mut cx.parsed(None));
         let trailer = w.parsed(trailer).map_err(Unwritten::Trailer)?;
         let Some(dict) = trailer.as_dict() else {
@@ -3752,7 +3760,7 @@ impl Reader {
                     false => {
                         // A predictor's rows are read whole: its rows, and
                         // one of the predictor's past them.
-                        let limit = rows_size.map_or(self.limits.stream, |size| {
+                        let limit = rows_size.map_or(self.bounds.stream_bytes, |size| {
                             size.saturating_add(predictor_row(&filters))
                         });
                         let (decoded, mut faults) = self.decode_stream(written, &filters, limit);
@@ -3965,7 +3973,7 @@ impl Reader {
             unclosed,
             past,
             late,
-        } = scan_of(file, self.limits.parser, self.rules, None);
+        } = scan_of(file, self.caps.parser, self.rules, None);
         if cx.wants {
             for unended in &unended {
                 cx.tell(None, Some(unended.at()), unended.fault());
@@ -4037,7 +4045,7 @@ impl Reader {
             scan_read(bytes.len() - at);
             let read = Parser::at(bytes, at)
                 .rules(self.rules)
-                .limits(self.limits.parser)
+                .limits(self.caps.parser)
                 .value(&mut cx.parsed(None));
             let Ok(object) = read else {
                 continue;
@@ -4102,7 +4110,7 @@ impl Reader {
             }
             let bound = ends(k, offset).unwrap_or(file.len());
             if !matches!(
-                stream_type(file, offset, bound, self.limits.parser, self.rules),
+                stream_type(file, offset, bound, self.caps.parser, self.rules),
                 Named::XRef
             ) {
                 continue;
@@ -4464,7 +4472,7 @@ impl Reader {
         let data = &container.data;
         let object = match (Parser::at(data, offset).in_stream(ObjectId::new(stream, 0)))
             .rules(self.rules)
-            .limits(self.limits.parser)
+            .limits(self.caps.parser)
             .value(&mut cx.parsed(Some(id)))
         {
             Ok(object) => object,
@@ -4563,7 +4571,7 @@ impl Reader {
         offset: usize,
         expected: Option<ObjectId>,
     ) -> Result<Indirect, F::Error> {
-        let mut parser = w.parser(offset, self.rules).limits(self.limits.parser);
+        let mut parser = w.parser(offset, self.rules).limits(self.caps.parser);
         let mut head_cx = Cx::new(cx.wants);
         let id = match w.parsed(parser.header(&mut head_cx.parsed(None))) {
             Ok(id) => id,

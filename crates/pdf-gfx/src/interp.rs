@@ -3,7 +3,7 @@
 //!
 //! Walks a [`Concat`] content stream (and, under [`Forms::Descend`], each Form
 //! XObject it draws via `Do`) in PDFium's order, emitting typed [`Event`]s to a
-//! caller closure while enforcing [`Limits`] across the whole page.
+//! caller closure while spending the call's [`Budget`] across the whole page.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -12,19 +12,20 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use pdf_content_streams::{
-    Concat, ImageStream, InlineImage, Limits as ContentLimits, Operand, Operation, Operator,
-    Operators, Paint, ResCx, operations,
+    Concat, FORM_DEPTH, ImageStream, InlineImage, Operand, Operation, Operator, Operators, Paint,
+    ResCx, operations,
 };
 use pdf_fonts::{Error as FontError, FontId, FontKind, FontScope, Fonts};
 use pdf_objects::fault::{Place, Sink};
+use pdf_objects::limits::{Budget, BudgetExhausted, WORK_BYTES};
 use pdf_objects::object::{Span, Value};
-use pdf_objects::{Dict, Object, ObjectId, Resolve, Streams};
+use pdf_objects::{Dict, Object, ObjectId, Resolve, Streams, Unreadable, Why};
 
 use crate::clip;
 use crate::error::Error;
 use crate::fault::Fault;
-use crate::geom::Rect;
-use crate::limits::{Cap, Limits};
+use crate::geom::{Quad, Rect};
+use crate::limits::{Cap, MARKED, STATES};
 use crate::marked::{Mark, MarkProps, Marks};
 use crate::path::{self, Builder, PathDrawn};
 use crate::phases::phase;
@@ -51,7 +52,7 @@ const PAGE_OWNER: ObjectId = ObjectId::new(0, 0);
 pub enum Forms {
     /// Enter each Form XObject invocation in place between [`Kind::FormBegin`]
     /// and [`Kind::FormEnd`] (refusing cycles and uses deeper than
-    /// [`Limits::form_depth`] via [`Kind::FormRefused`]).
+    /// [`FORM_DEPTH`] via [`Kind::FormRefused`]).
     #[default]
     Descend,
     /// Do not decode or enter Form XObject streams on `Do` (Image XObjects in
@@ -63,7 +64,7 @@ pub enum Forms {
 ///
 /// Skipping unwanted [`Kind::Op`], [`Kind::Text`], or [`Kind::Path`] events
 /// avoids constructing visitor payloads while keeping state transitions,
-/// [`Summary`] counters, [`Limits`] enforcement, and [`Error::NotFinite`]
+/// [`Summary`] counters, the budget's charges and the caps, and [`Error::NotFinite`]
 /// checks identical to [`Wants::ALL`]. Structural events (`FormBegin`,
 /// `FormEnd`, `FormRefused`, `Image`, `Shading`, `Ignored`, and marked-content
 /// events) are always delivered.
@@ -248,6 +249,15 @@ pub struct Event<'e> {
     pub marks: &'e Marks,
     /// Event payload.
     pub kind: Kind<'e>,
+    /// The call's budget, for what the visitor keeps of the events it's handed.
+    /// A visitor that collects (a glyph's text, an image drawn, an operation
+    /// written again) charges what it keeps to the budget's memory here, as the
+    /// interpreter charges what it keeps, so that forms that each draw another
+    /// many times, a few bytes of them, can't make it keep more than the budget
+    /// allows. A charge refused leaves the budget as it was: the visitor then
+    /// stops ([`ControlFlow::Break`]) and says so to its caller, as
+    /// [`encode`](fn@crate::encode) does with [`Error::Budget`].
+    pub budget: &'e mut Budget,
 }
 
 /// Payload of an [`Event`].
@@ -300,8 +310,9 @@ pub struct Summary {
     /// Total content bytes interpreted across the page and every Form XObject
     /// use.
     pub interpreted: usize,
-    /// Bytes charged against [`Limits::decompressed`] (page content, distinct
-    /// Form XObject streams, font streams, and CID glyph outlines).
+    /// Bytes decompressed and charged to the budget's memory: the page's
+    /// content, distinct Form XObject streams, font streams, and CID glyph
+    /// outlines.
     pub decompressed: usize,
     /// Placed path segments across painted and clipping paths.
     pub segments: usize,
@@ -323,19 +334,41 @@ pub struct Summary {
 /// object as written), resolving fonts through `fonts` and indirect
 /// objects/streams through `objects`, without collecting non-fatal [`Fault`]s.
 ///
+/// What it does is spent from `budget`, across the page's content and every
+/// form it draws: of its work, a unit each operator, each glyph placed and each
+/// path segment painted or clipped, and a unit each
+/// [`WORK_BYTES`] of content interpreted, a
+/// form's content again each time it's drawn; of its memory, the page's content,
+/// each form's stream the first time it's drawn, the fonts' streams and glyph
+/// outlines (as pdf-fonts charges them) with the note of each glyph whose outline
+/// is charged, the path segments held at once (the path being built and the clip)
+/// as they reach a new peak, and each glyph's box held for a clip of text as it's
+/// held; and what reading the content and its resources spends
+/// (pdf-content-streams'). A form drawn [`FORM_DEPTH`] deep is refused
+/// ([`Refused::Depth`]).
+///
+/// What `visit` keeps of the events it's handed it charges to the same budget,
+/// through [`Event::budget`], and stops ([`ControlFlow::Break`]) where a charge is
+/// refused, so a page whose forms each draw another many times can't make it keep
+/// more than the budget's memory.
+///
 /// # Errors
 ///
 /// Returns [`Error`] if content lexing fails, a Form XObject stream fails to
-/// decode, a [`Limits`] cap is exceeded, placed coordinates overflow `f32`
-/// ([`Error::NotFinite`]), or `objects` fails to read an indirect object/stream
-/// ([`Error::Unreadable`]).
+/// decode or decodes past the budget's
+/// [`stream_bytes`](pdf_objects::limits::Bounds::stream_bytes)
+/// ([`Error::FormStream`]), the budget runs out ([`Error::Budget`]), saved
+/// states or marked content pass [`STATES`] or
+/// [`MARKED`] ([`Error::Limit`]), placed coordinates overflow
+/// `f32` ([`Error::NotFinite`]), or `objects` fails to read an indirect
+/// object/stream ([`Error::Unreadable`]).
 pub fn interpret<'o, O>(
     objects: O,
     content: &Concat<'_>,
     resources: Option<&'o Object>,
-    limits: &Limits,
     fonts: &Fonts,
     opts: Opts,
+    budget: &mut Budget,
     visit: impl FnMut(Event<'_>) -> ControlFlow<()>,
 ) -> Result<Summary, Error>
 where
@@ -345,9 +378,9 @@ where
         objects,
         content,
         resources,
-        limits,
         fonts,
         opts,
+        budget,
         &mut (),
         visit,
     )
@@ -367,9 +400,9 @@ pub fn interpret_with<'o, O, S>(
     objects: O,
     content: &Concat<'_>,
     resources: Option<&'o Object>,
-    limits: &Limits,
     fonts: &Fonts,
     opts: Opts,
+    budget: &mut Budget,
     sink: &mut S,
     mut visit: impl FnMut(Event<'_>) -> ControlFlow<()>,
 ) -> Result<Summary, Error>
@@ -378,15 +411,11 @@ where
     S: Sink<Fault> + ?Sized,
 {
     phase!(DEBUG, "interpret", bytes = content.bytes().len());
-    let page_res = ResCx::read(objects, resources, &limits.content)?;
+    budget.charge_bytes(content.bytes().len())?;
+    let page_res = ResCx::read(objects, resources, budget)?;
     let reader = ObjReader::new(objects, sink);
-    if content.bytes().len() > limits.decompressed {
-        return Err(Error::Limit(Cap::Decompressed));
-    }
-    let budget = limits.decompressed - content.bytes().len();
     let mut run = Run {
         reader: &reader,
-        lim: limits,
         page: resources,
         page_res: &page_res,
         fonts: fonts.scope(),
@@ -399,7 +428,9 @@ where
         xobjects: HashMap::new(),
         outlines: HashSet::new(),
         budget,
+        held: 0,
     };
+    run.summary.decompressed = content.bytes().len();
     let top = Frame {
         content: content.bytes(),
         form_id: None,
@@ -419,13 +450,11 @@ where
     if let Some(unreadable) = reader.take_failure() {
         return Err(Error::Unreadable(unreadable));
     }
-    run.summary.decompressed = limits.decompressed - run.budget;
     Ok(run.summary)
 }
 
 struct Run<'a, 'c, 'o, O, S: ?Sized> {
     reader: &'a ObjReader<'c, O, S>,
-    lim: &'a Limits,
     page: Option<&'o Object>,
     page_res: &'a ResCx,
     fonts: FontScope<'a>,
@@ -437,7 +466,12 @@ struct Run<'a, 'c, 'o, O, S: ?Sized> {
     chain: Vec<ObjectId>,
     xobjects: HashMap<ObjectId, Rc<Drawn<'o>>>,
     outlines: HashSet<(FontId, u32)>,
-    budget: usize,
+    /// The call's budget, lent to the lexer while it reads the next operation
+    /// and the interpreter's again while it's stepped.
+    budget: &'a mut Budget,
+    /// The most path segments held at once so far (the path being built and
+    /// the clip), what the budget's memory has been charged for.
+    held: usize,
 }
 
 enum Drawn<'o> {
@@ -466,7 +500,7 @@ struct Local {
     path: Builder,
     marks: Marks,
     own: usize,
-    clip_glyphs: Vec<crate::geom::Quad>,
+    clip_glyphs: Vec<Quad>,
     clip_texts: usize,
 }
 
@@ -505,6 +539,35 @@ fn past(cap: Cap) -> Stop {
     Stop::Halt(Halt::Fail(Error::Limit(cap)))
 }
 
+impl From<BudgetExhausted> for Stop {
+    fn from(e: BudgetExhausted) -> Self {
+        Stop::Halt(Halt::Fail(Error::Budget(e)))
+    }
+}
+
+/// What stops the interpreter where pdf-fonts stops reading a font of
+/// `owner`'s or drawing its glyphs: its budget running out, or an object that
+/// doesn't read.
+fn font_stop(err: FontError, owner: ObjectId) -> Stop {
+    match err {
+        FontError::Budget(e) => Stop::from(e),
+        FontError::Unreadable(u) => Stop::from(Error::Unreadable(u)),
+        other => Stop::from(Error::Unreadable(Unreadable::new(
+            owner,
+            Why::Limit,
+            other.to_string(),
+        ))),
+    }
+}
+
+/// The units of work bytes scanned come to, once `before` bytes were: what
+/// takes the total from `before` to `before + len`, so the sum is rounded up
+/// once however it's made up.
+pub(crate) fn scanned(before: usize, len: usize) -> u64 {
+    let units = |bytes: usize| (bytes as u64).div_ceil(WORK_BYTES);
+    units(before.saturating_add(len)) - units(before)
+}
+
 fn not_finite() -> Stop {
     Stop::Halt(Halt::Fail(Error::NotFinite))
 }
@@ -521,11 +584,22 @@ impl<'o, O: Resolve<'o> + Streams + Copy, S: Sink<Fault> + ?Sized> Run<'_, '_, '
         }
     }
 
-    fn stream(&mut self, frame: &Frame<'_, 'o>, state: State, marks: Marks) -> Result<(), Stop> {
-        self.summary.interpreted = self.summary.interpreted.saturating_add(frame.content.len());
-        if self.summary.interpreted > self.lim.interpreted {
-            return Err(past(Cap::Interpreted));
+    /// Charges the budget's memory for `held` path segments held at once, as
+    /// far as they pass the most held before.
+    fn hold(&mut self, held: usize) -> Result<(), Stop> {
+        if held > self.held {
+            let bytes = (held - self.held).saturating_mul(size_of::<path::Seg>());
+            self.budget.charge_bytes(bytes)?;
+            self.held = held;
         }
+        Ok(())
+    }
+
+    fn stream(&mut self, frame: &Frame<'_, 'o>, state: State, marks: Marks) -> Result<(), Stop> {
+        let before = self.summary.interpreted;
+        self.budget
+            .charge_work(scanned(before, frame.content.len()))?;
+        self.summary.interpreted = before.saturating_add(frame.content.len());
         let mut local = Local {
             state,
             saved: Vec::new(),
@@ -535,14 +609,24 @@ impl<'o, O: Resolve<'o> + Streams + Copy, S: Sink<Fault> + ?Sized> Run<'_, '_, '
             clip_glyphs: Vec::new(),
             clip_texts: 0,
         };
-        let mut run_ops = || -> Result<(), Stop> {
-            for step in operations(frame.content, frame.res, &self.lim.content) {
-                let step = step?;
-                self.step(frame, &mut local, step)?;
+        let mut operations = operations(frame.content, frame.res, self.budget.take());
+        let done = loop {
+            let next = operations.next();
+            // The budget is the interpreter's while an operation is stepped,
+            // and the lexer's again for the next.
+            std::mem::swap(self.budget, operations.budget_mut());
+            let Some(step) = next else {
+                break Ok(());
+            };
+            let stepped = match step {
+                Ok(step) => self.step(frame, &mut local, step),
+                Err(error) => Err(Stop::from(error)),
+            };
+            if stepped.is_err() {
+                break stepped;
             }
-            Ok(())
+            std::mem::swap(self.budget, operations.budget_mut());
         };
-        let done = run_ops();
         self.saved -= local.saved.len();
         done?;
 
@@ -581,10 +665,8 @@ impl<'o, O: Resolve<'o> + Streams + Copy, S: Sink<Fault> + ?Sized> Run<'_, '_, '
         local: &mut Local,
         step: Operation<'_>,
     ) -> Result<(), Stop> {
+        self.budget.charge_work(1)?;
         self.summary.operators += 1;
-        if self.summary.operators > self.lim.operators {
-            return Err(past(Cap::Operators));
-        }
         let op = step.operator();
         let inline = step.inline_image();
         let at = At {
@@ -600,10 +682,7 @@ impl<'o, O: Resolve<'o> + Streams + Copy, S: Sink<Fault> + ?Sized> Run<'_, '_, '
         }
         if inline.is_none() && op.builds_path() {
             local.path.build(op, &step);
-            if local.state.clip.segments() + local.path.len() > self.lim.segments {
-                return Err(past(Cap::Segments));
-            }
-            return Ok(());
+            return self.hold(local.state.clip.segments() + local.path.len());
         }
         local.path.interrupt();
 
@@ -616,7 +695,7 @@ impl<'o, O: Resolve<'o> + Streams + Copy, S: Sink<Fault> + ?Sized> Run<'_, '_, '
             | Operator::MoveLine
             | Operator::MoveLineLeading
             | Operator::NextLine => {
-                local.state.set(op, &step, &self.lim.content);
+                local.state.set(op, &step);
                 if !local.state.is_finite() {
                     return Err(not_finite());
                 }
@@ -643,9 +722,9 @@ impl<'o, O: Resolve<'o> + Streams + Copy, S: Sink<Fault> + ?Sized> Run<'_, '_, '
             | Operator::Scale
             | Operator::Leading
             | Operator::Rise
-            | Operator::RenderMode => local.state.set(op, &step, &self.lim.content),
+            | Operator::RenderMode => local.state.set(op, &step),
             Operator::StrokeColorSpace | Operator::FillColorSpace => {
-                local.state.set(op, &step, &self.lim.content);
+                local.state.set(op, &step);
                 if self.reader.wants_faults() {
                     let space = if op == Operator::StrokeColorSpace {
                         &local.state.stroke_color_space
@@ -668,7 +747,7 @@ impl<'o, O: Resolve<'o> + Streams + Copy, S: Sink<Fault> + ?Sized> Run<'_, '_, '
                 }
             }
             Operator::StrokeColorN | Operator::FillColorN => {
-                local.state.set(op, &step, &self.lim.content);
+                local.state.set(op, &step);
                 if self.reader.wants_faults() {
                     let pat = if op == Operator::StrokeColorN {
                         local.state.stroke_pattern.as_deref()
@@ -691,7 +770,7 @@ impl<'o, O: Resolve<'o> + Streams + Copy, S: Sink<Fault> + ?Sized> Run<'_, '_, '
                 }
             }
             Operator::Save => {
-                if local.saved.len() >= self.lim.states {
+                if local.saved.len() >= STATES {
                     return Err(past(Cap::States));
                 }
                 local.saved.push(local.state.clone());
@@ -706,7 +785,7 @@ impl<'o, O: Resolve<'o> + Streams + Copy, S: Sink<Fault> + ?Sized> Run<'_, '_, '
                 None => self.tell_at(frame, step.at().start, Fault::ExtraRestore),
             },
             Operator::Font => {
-                let name = string_or_name(step.arg(1), &self.lim.content);
+                let name = string_or_name(step.arg(1));
                 let name_bytes = name.as_deref().unwrap_or_default();
                 let prev = local.state.text.font;
                 self.pick_font(frame, &mut local.state, name_bytes, prev, step.at().start)?;
@@ -750,7 +829,7 @@ impl<'o, O: Resolve<'o> + Streams + Copy, S: Sink<Fault> + ?Sized> Run<'_, '_, '
         marks: &Marks,
         kind: Kind<'_>,
     ) -> Result<(), Stop> {
-        hand(self.visit, at, state, marks, kind)
+        hand(self.visit, self.budget, at, state, marks, kind)
     }
 
     fn pick_font(
@@ -764,21 +843,21 @@ impl<'o, O: Resolve<'o> + Streams + Copy, S: Sink<Fault> + ?Sized> Run<'_, '_, '
         let holder = self.holder(frame, b"Font");
         self.check_reader()?;
         let picked = match holder {
-            Some((owner, resources)) => self
-                .fonts
-                .font(
-                    self.reader.objects,
-                    owner,
-                    Some(resources),
-                    name,
-                    &self.lim.fonts,
-                    &mut self.budget,
-                )
-                .map_err(|err| match err {
-                    FontError::TooLarge => past(Cap::Decompressed),
-                    FontError::Unreadable(u) => Stop::from(Error::Unreadable(u)),
-                    _ => past(Cap::Decompressed),
-                })?,
+            Some((owner, resources)) => {
+                let used = self.budget.bytes_used();
+                let picked = self
+                    .fonts
+                    .font(
+                        self.reader.objects,
+                        owner,
+                        Some(resources),
+                        name,
+                        self.budget,
+                    )
+                    .map_err(|err| font_stop(err, owner))?;
+                self.summary.decompressed += self.budget.bytes_used() - used;
+                picked
+            }
             None => None,
         };
         match picked {
@@ -811,7 +890,7 @@ impl<'o, O: Resolve<'o> + Streams + Copy, S: Sink<Fault> + ?Sized> Run<'_, '_, '
         state: &mut State,
         step: &Operation<'_>,
     ) -> Result<(), Stop> {
-        let Some(name) = string_or_name(step.arg(0), &self.lim.content) else {
+        let Some(name) = string_or_name(step.arg(0)) else {
             return Ok(());
         };
         let gs = self
@@ -981,7 +1060,7 @@ impl<'o, O: Resolve<'o> + Streams + Copy, S: Sink<Fault> + ?Sized> Run<'_, '_, '
         at: &At<'_>,
         operand: Option<Operand<'_>>,
     ) -> Result<(), Stop> {
-        let Some(string) = string_or_name(operand, &self.lim.content) else {
+        let Some(string) = string_or_name(operand) else {
             return Ok(());
         };
         if string.is_empty() {
@@ -1025,7 +1104,7 @@ impl<'o, O: Resolve<'o> + Streams + Copy, S: Sink<Fault> + ?Sized> Run<'_, '_, '
                 }
                 continue;
             }
-            match string_only(Some(item), &self.lim.content).filter(|s| !s.is_empty()) {
+            match string_only(Some(item)).filter(|s| !s.is_empty()) {
                 Some(s) => strings.push((s, 0.0)),
                 None => passed_over = true,
             }
@@ -1049,7 +1128,14 @@ impl<'o, O: Resolve<'o> + Streams + Copy, S: Sink<Fault> + ?Sized> Run<'_, '_, '
             if wanted {
                 for (string, _) in strings {
                     let show = TextShow::new(string, &local.state, None, 0.0);
-                    hand(self.visit, at, &local.state, &local.marks, Kind::Text(show))?;
+                    hand(
+                        self.visit,
+                        self.budget,
+                        at,
+                        &local.state,
+                        &local.marks,
+                        Kind::Text(show),
+                    )?;
                 }
             }
             return Ok(());
@@ -1072,23 +1158,39 @@ impl<'o, O: Resolve<'o> + Streams + Copy, S: Sink<Fault> + ?Sized> Run<'_, '_, '
         let mut run = 0.0;
         for (i, (string, after)) in strings.iter().enumerate() {
             let (end, glyphs) = text::advance(font, &local.state.text, string, run);
+            self.budget.charge_work(glyphs as u64)?;
             self.summary.glyphs = self.summary.glyphs.saturating_add(glyphs);
-            if self.summary.glyphs > self.lim.glyphs {
-                return Err(past(Cap::Glyphs));
-            }
             let outlines = &mut self.outlines;
+            let seen = outlines.len();
             let first_seen = |glyph| id.is_some_and(|fid| outlines.insert((fid, glyph)));
-            font.charge_outlines(string, first_seen, &mut self.budget)
-                .map_err(|_| past(Cap::Decompressed))?;
+            let used = self.budget.bytes_used();
+            font.charge_outlines(string, first_seen, self.budget)
+                .map_err(|err| font_stop(err, PAGE_OWNER))?;
+            self.summary.decompressed += self.budget.bytes_used() - used;
+            // What's kept to know a glyph's outline charged is the interpreter's
+            // own, charged beside the outline.
+            let noted = (self.outlines.len() - seen).saturating_mul(size_of::<(FontId, u32)>());
+            self.budget.charge_bytes(noted)?;
             let show = TextShow::new(string, &local.state, Some(font), run);
             if !show.bounded(font, glyphs, end) {
                 return Err(not_finite());
             }
             if clips && local.clip_texts <= clip::TEXTS {
+                let before = local.clip_glyphs.len();
                 local.clip_glyphs.extend(show.glyphs().map(|g| g.quad));
+                // Each glyph's box kept for the clip is charged as it's kept.
+                let kept = (local.clip_glyphs.len() - before).saturating_mul(size_of::<Quad>());
+                self.budget.charge_bytes(kept)?;
             }
             if wanted {
-                hand(self.visit, at, &local.state, &local.marks, Kind::Text(show))?;
+                hand(
+                    self.visit,
+                    self.budget,
+                    at,
+                    &local.state,
+                    &local.marks,
+                    Kind::Text(show),
+                )?;
             }
             let text = &mut local.state.text;
             text.guessed = text.guessed || guessed || font.width_guessed_in(string);
@@ -1117,10 +1219,8 @@ impl<'o, O: Resolve<'o> + Streams + Copy, S: Sink<Fault> + ?Sized> Run<'_, '_, '
         let Some(ended) = local.path.end(paint, &local.state) else {
             return Ok(());
         };
+        self.budget.charge_work(ended.segs.len() as u64)?;
         self.summary.segments = self.summary.segments.saturating_add(ended.segs.len());
-        if self.summary.segments > self.lim.segments {
-            return Err(past(Cap::Segments));
-        }
         if !(path::finite(ended.segs) && ended.bounds.is_finite()) {
             return Err(not_finite());
         }
@@ -1136,9 +1236,7 @@ impl<'o, O: Resolve<'o> + Streams + Copy, S: Sink<Fault> + ?Sized> Run<'_, '_, '
         }
         if let Some(rule) = ended.clip {
             local.state.clip = local.state.clip.with_path(ended.segs, rule, ended.points);
-            if local.state.clip.segments() > self.lim.segments {
-                return Err(past(Cap::Segments));
-            }
+            self.hold(local.state.clip.segments())?;
         }
         Ok(())
     }
@@ -1152,7 +1250,7 @@ impl<'o, O: Resolve<'o> + Streams + Copy, S: Sink<Fault> + ?Sized> Run<'_, '_, '
         if image.stream() == ImageStream::Missing {
             return Ok(());
         }
-        let facts = ImageFacts::from_inline(image, &self.lim.content);
+        let facts = ImageFacts::from_inline(image);
         let drawn = ImageDrawn::new(
             ImageOf::Inline { data: image.data() },
             &facts,
@@ -1171,7 +1269,7 @@ impl<'o, O: Resolve<'o> + Streams + Copy, S: Sink<Fault> + ?Sized> Run<'_, '_, '
         at: &At<'_>,
         step: &Operation<'_>,
     ) -> Result<(), Stop> {
-        let Some(name) = string_or_name(step.arg(0), &self.lim.content) else {
+        let Some(name) = string_or_name(step.arg(0)) else {
             return Ok(());
         };
         let id = self
@@ -1206,7 +1304,7 @@ impl<'o, O: Resolve<'o> + Streams + Copy, S: Sink<Fault> + ?Sized> Run<'_, '_, '
         };
         let why = if self.chain.contains(&id) {
             Some(Refused::Cycle)
-        } else if self.chain.len() >= self.lim.form_depth {
+        } else if self.chain.len() >= FORM_DEPTH {
             Some(Refused::Depth)
         } else {
             None
@@ -1257,9 +1355,7 @@ impl<'o, O: Resolve<'o> + Streams + Copy, S: Sink<Fault> + ?Sized> Run<'_, '_, '
             .emit(at, state, marks, Kind::FormBegin(shown))
             .and_then(|()| {
                 let begun = state.form(shown.matrix, shown.bbox, shown.group.is_some());
-                if begun.clip.segments() > self.lim.segments {
-                    return Err(past(Cap::Segments));
-                }
+                self.hold(begun.clip.segments())?;
                 self.stream(&inner, begun, marks.clone())
             })
             .map_err(|e| Stop::Halt(e.within(Some(id))));
@@ -1277,16 +1373,13 @@ impl<'o, O: Resolve<'o> + Streams + Copy, S: Sink<Fault> + ?Sized> Run<'_, '_, '
         let read = XObject::read(self.reader, id, self.budget, decode_forms)?;
         let drawn = match read {
             XObject::Form(form) => {
-                self.budget = self
-                    .budget
-                    .checked_sub(form.data.len())
-                    .ok_or_else(|| past(Cap::Decompressed))?;
+                self.summary.decompressed += form.data.len();
                 let res = match form
                     .resources
                     .filter(|r| self.category_dict(r, b"ColorSpace").is_some())
                 {
                     Some(r) => {
-                        let cx = ResCx::read(self.reader.objects, Some(r), &self.lim.content)
+                        let cx = ResCx::read(self.reader.objects, Some(r), self.budget)
                             .map_err(Error::Unreadable)?;
                         Some(Box::new(cx))
                     }
@@ -1299,7 +1392,6 @@ impl<'o, O: Resolve<'o> + Streams + Copy, S: Sink<Fault> + ?Sized> Run<'_, '_, '
             XObject::Image(facts) => Drawn::Image(facts),
             XObject::Other => Drawn::Other,
             XObject::None => Drawn::None,
-            XObject::TooLarge => return Err(past(Cap::Decompressed)),
         };
         let drawn = Rc::new(drawn);
         self.xobjects.insert(id, drawn.clone());
@@ -1313,7 +1405,7 @@ impl<'o, O: Resolve<'o> + Streams + Copy, S: Sink<Fault> + ?Sized> Run<'_, '_, '
         at: &At<'_>,
         step: &Operation<'_>,
     ) -> Result<(), Stop> {
-        let Some(name) = string_or_name(step.arg(0), &self.lim.content) else {
+        let Some(name) = string_or_name(step.arg(0)) else {
             return Ok(());
         };
         let written = self.entry(frame, b"Shading", &name);
@@ -1360,7 +1452,7 @@ impl<'o, O: Resolve<'o> + Streams + Copy, S: Sink<Fault> + ?Sized> Run<'_, '_, '
         step: &Operation<'_>,
         op: Operator,
     ) -> Result<(), Stop> {
-        let tag = |i: usize| string_or_name(step.arg(i), &self.lim.content).unwrap_or_default();
+        let tag = |i: usize| string_or_name(step.arg(i)).unwrap_or_default();
         let mark = match op {
             Operator::BeginMarkedProps => {
                 let parsed = step.arg(0).and_then(|list| self.props(frame, list));
@@ -1386,7 +1478,7 @@ impl<'o, O: Resolve<'o> + Streams + Copy, S: Sink<Fault> + ?Sized> Run<'_, '_, '
             _ => Mark::new(tag(0), None, None, frame.stream, at.range()),
         };
         let total_open = local.marks.iter().count();
-        if total_open >= self.lim.marked {
+        if total_open >= MARKED {
             return Err(past(Cap::Marked));
         }
         self.emit(at, &local.state, &local.marks, Kind::MarkedBegin(&mark))?;
@@ -1427,7 +1519,7 @@ impl<'o, O: Resolve<'o> + Streams + Copy, S: Sink<Fault> + ?Sized> Run<'_, '_, '
         step: &Operation<'_>,
         op: Operator,
     ) -> Result<(), Stop> {
-        let tag = |i: usize| string_or_name(step.arg(i), &self.lim.content).unwrap_or_default();
+        let tag = |i: usize| string_or_name(step.arg(i)).unwrap_or_default();
         let mark = match op {
             Operator::MarkedPointProps => {
                 let parsed = step.arg(0).and_then(|list| self.props(frame, list));
@@ -1460,7 +1552,7 @@ impl<'o, O: Resolve<'o> + Streams + Copy, S: Sink<Fault> + ?Sized> Run<'_, '_, '
         operand: Operand<'_>,
     ) -> Option<(MarkProps, Option<&'o Object>)> {
         let Some(name) = operand.name() else {
-            let obj = operand.object(&self.lim.content)?;
+            let obj = operand.object()?;
             let Value::Dict(dict) = obj.into_value() else {
                 return None;
             };
@@ -1506,6 +1598,7 @@ impl<'c, O, S: Sink<Fault> + ?Sized> ObjReader<'c, O, S> {
 
 fn hand(
     visit: &mut dyn FnMut(Event<'_>) -> ControlFlow<()>,
+    budget: &mut Budget,
     at: &At<'_>,
     state: &State,
     marks: &Marks,
@@ -1516,6 +1609,7 @@ fn hand(
         state,
         marks,
         kind,
+        budget,
     };
     match visit(event) {
         ControlFlow::Continue(()) => Ok(()),
@@ -1533,7 +1627,7 @@ fn end_text(local: &mut Local) {
 
 /// Decodes a `/Name`, string, or boolean operand
 /// (`CPDF_StreamContentParser::GetString`).
-fn string_or_name(operand: Option<Operand<'_>>, lim: &ContentLimits) -> Option<Vec<u8>> {
+fn string_or_name(operand: Option<Operand<'_>>) -> Option<Vec<u8>> {
     let op = operand?;
     if let Some(name) = op.name() {
         return Some(name.into_owned());
@@ -1541,13 +1635,13 @@ fn string_or_name(operand: Option<Operand<'_>>, lim: &ContentLimits) -> Option<V
     if matches!(op.bytes(), b"true" | b"false") {
         return Some(op.bytes().to_vec());
     }
-    string_only(Some(op), lim)
+    string_only(Some(op))
 }
 
 /// Decodes a literal or hex string operand: a `TJ` array's element, which
 /// PDFium shows only where it's a string (`Handle_ShowText_Positioning`).
-fn string_only(operand: Option<Operand<'_>>, lim: &ContentLimits) -> Option<Vec<u8>> {
+fn string_only(operand: Option<Operand<'_>>) -> Option<Vec<u8>> {
     let op = operand.filter(Operand::is_string)?;
-    let obj = op.object(lim)?;
+    let obj = op.object()?;
     obj.as_bytes().map(<[u8]>::to_vec)
 }

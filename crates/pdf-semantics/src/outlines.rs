@@ -1,23 +1,27 @@
 //! Document outline / bookmarks (ISO 32000-2, §12.3.3, Tables 150–152).
 //!
 //! [`read`] walks a catalog's `/Outlines` doubly-linked hierarchy under
-//! [`Limits::outline_depth`] and [`Limits::outline_items`], guarding against
-//! sibling and ancestor reference loops while checking signed `/Count` totals
-//! against visible descendants. [`write()`] constructs a complete doubly-linked
-//! `/Outlines` root and item dictionaries over caller-supplied [`ObjectId`]s.
+//! [`OUTLINE_DEPTH`](crate::OUTLINE_DEPTH), spending a unit of its budget's
+//! work on each item, guarding against sibling and ancestor reference loops
+//! while checking signed `/Count` totals against visible descendants.
+//! [`write()`] constructs a complete doubly-linked `/Outlines` root and item
+//! dictionaries over caller-supplied [`ObjectId`]s, an id given twice refused,
+//! as it would make a loop.
 
 use std::collections::HashSet;
 use std::fmt;
 
 use pdf_objects::fault::{Place, Sink};
+use pdf_objects::limits::{Budget, HOPS};
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{Dict, Object, ObjectId, Resolve, Span, Str, Unreadable, Value, Why, dict, text};
 
 use crate::action::{self, Action};
 use crate::dest::{self, Dest};
 use crate::info::Len;
+use crate::limits::Caps;
 use crate::phases::phase;
-use crate::{ByRef, Fault, HOPS, Limits, too_long};
+use crate::{ByRef, Fault, too_long};
 
 /// Visual style flags on an outline item (`/F`, ISO 32000-2 §12.3.3 Table 152).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -132,7 +136,8 @@ pub enum Error {
     /// An indirect object or encrypted string could not be read.
     #[error("{0}")]
     Unreadable(#[from] Unreadable),
-    /// An action chain on an outline item exceeded [`Limits::action_chain`].
+    /// An action chain on an outline item exceeded
+    /// [`ACTION_CHAIN`](crate::ACTION_CHAIN).
     #[error("an outline item's /A chain exceeds the configured action_chain limit")]
     ActionTooLong,
 }
@@ -155,12 +160,24 @@ impl From<action::Error> for Error {
 /// # Errors
 ///
 /// Returns [`Error`] on reader caps, locked objects/strings, or action chains
-/// exceeding [`Limits::action_chain`].
+/// exceeding [`ACTION_CHAIN`](crate::ACTION_CHAIN).
 pub fn read<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     objects: R,
     catalog: &'o Dict,
     rules: Rules,
-    limits: &Limits,
+    budget: &mut Budget,
+    sink: &mut S,
+) -> Result<Option<Vec<OutlineItem>>, Error> {
+    read_under(objects, catalog, rules, &Caps::DEFAULT, budget, sink)
+}
+
+/// [`read`], under `caps`.
+pub(crate) fn read_under<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
+    objects: R,
+    catalog: &'o Dict,
+    rules: Rules,
+    caps: &Caps,
+    budget: &mut Budget,
     sink: &mut S,
 ) -> Result<Option<Vec<OutlineItem>>, Error> {
     let Some(raw_root) = catalog.get(b"Outlines") else {
@@ -169,7 +186,8 @@ pub fn read<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     let mut w = Walk {
         objects: &objects,
         rules,
-        limits,
+        caps,
+        budget,
         sink,
         visited: HashSet::new(),
         items_read: 0,
@@ -225,7 +243,9 @@ fn dict_has_non_null(dict: &Dict, key: &[u8]) -> bool {
 struct Walk<'a, 's, R, S: ?Sized> {
     objects: &'a R,
     rules: Rules,
-    limits: &'a Limits,
+    caps: &'a Caps,
+    /// The call's, a unit of its work each item read.
+    budget: &'a mut Budget,
     sink: &'s mut S,
     visited: HashSet<ObjectId>,
     items_read: usize,
@@ -275,7 +295,7 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Walk<'_, '_, R, S> {
         let Some(mut cursor) = first else {
             return Ok((Vec::new(), 0));
         };
-        if depth >= self.limits.outline_depth {
+        if depth >= self.caps.outline_depth {
             self.capped = true;
             self.say(parent_id, cursor.at(), Fault::OutlineTooDeep);
             return Ok((Vec::new(), 0));
@@ -285,7 +305,7 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Walk<'_, '_, R, S> {
         let mut visible_total = 0usize;
 
         loop {
-            if self.items_read >= self.limits.outline_items {
+            if self.budget.work_remaining() == 0 {
                 self.capped = true;
                 self.say(parent_id, cursor.at(), Fault::OutlineTooManyItems);
                 break;
@@ -304,6 +324,8 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Walk<'_, '_, R, S> {
                 break;
             };
 
+            // A unit is left, checked above, and nothing else spends it.
+            let _ = self.budget.charge_work(1);
             self.items_read += 1;
             let (item, item_visible_under) = self.read_item(dict, item_id, depth)?;
             visible_total += 1 + if item.open { item_visible_under } else { 0 };
@@ -363,12 +385,12 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Walk<'_, '_, R, S> {
             None => None,
         };
         let actions = match dict.get(b"A") {
-            Some(raw) => action::read_chain(
+            Some(raw) => action::read_chain_under(
                 ByRef(self.objects),
                 raw,
                 id,
                 self.rules,
-                self.limits,
+                self.caps,
                 self.sink,
             )?,
             None => Vec::new(),
@@ -631,16 +653,10 @@ pub struct WrittenOutlines {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum WriteError {
-    /// Tree depth exceeded [`Limits::outline_depth`].
-    #[error("the outline tree exceeds Limits::outline_depth ({max})")]
+    /// Tree depth exceeded [`OUTLINE_DEPTH`](crate::OUTLINE_DEPTH).
+    #[error("the outline tree exceeds OUTLINE_DEPTH ({max})")]
     TooDeep {
-        /// Configured depth limit.
-        max: usize,
-    },
-    /// Total item count exceeded [`Limits::outline_items`].
-    #[error("the outline tree exceeds Limits::outline_items ({max})")]
-    TooManyItems {
-        /// Configured item limit.
+        /// The depth limit.
         max: usize,
     },
     /// An RGB component in `/C` is non-finite or outside `0.0..=1.0`.
@@ -658,11 +674,22 @@ pub enum WriteError {
 ///
 /// # Errors
 ///
-/// Returns [`WriteError`] if `items` exceeds [`Limits`], contains an invalid
-/// RGB color, or `next_id` yields a duplicate [`ObjectId`].
+/// Returns [`WriteError`] if `items` nest deeper than
+/// [`OUTLINE_DEPTH`](crate::OUTLINE_DEPTH), contain an invalid RGB color, or
+/// `next_id` yields a duplicate [`ObjectId`], which would make the items'
+/// links a loop. `items` own their children, so they hold no loop of their
+/// own, and every item is written.
 pub fn write(
     items: &[OutlineNode],
-    limits: &Limits,
+    next_id: impl FnMut() -> ObjectId,
+) -> Result<WrittenOutlines, WriteError> {
+    write_under(items, &Caps::DEFAULT, next_id)
+}
+
+/// [`write()`], under `caps`.
+pub(crate) fn write_under(
+    items: &[OutlineNode],
+    caps: &Caps,
     mut next_id: impl FnMut() -> ObjectId,
 ) -> Result<WrittenOutlines, WriteError> {
     let mut seen = HashSet::new();
@@ -675,20 +702,11 @@ pub fn write(
     };
 
     let root = alloc()?;
-    let mut count_items = 0usize;
     let mut out = Vec::new();
     let root_slot = out.len();
     out.push((root, Dict::new()));
 
-    let (first_last, visible) = write_siblings(
-        items,
-        root,
-        0,
-        limits,
-        &mut count_items,
-        &mut alloc,
-        &mut out,
-    )?;
+    let (first_last, visible) = write_siblings(items, root, 0, caps, &mut alloc, &mut out)?;
 
     let mut root_dict = dict! {
         "Type" => Object::name("Outlines"),
@@ -707,25 +725,18 @@ fn write_siblings(
     items: &[OutlineNode],
     parent: ObjectId,
     depth: usize,
-    limits: &Limits,
-    count_items: &mut usize,
+    caps: &Caps,
     alloc: &mut impl FnMut() -> Result<ObjectId, WriteError>,
     out: &mut Vec<(ObjectId, Dict)>,
 ) -> Result<(Option<(ObjectId, ObjectId)>, usize), WriteError> {
     if items.is_empty() {
         return Ok((None, 0));
     }
-    if depth >= limits.outline_depth {
+    if depth >= caps.outline_depth {
         return Err(WriteError::TooDeep {
-            max: limits.outline_depth,
+            max: caps.outline_depth,
         });
     }
-    if count_items.saturating_add(items.len()) > limits.outline_items {
-        return Err(WriteError::TooManyItems {
-            max: limits.outline_items,
-        });
-    }
-    *count_items += items.len();
 
     let mut ids = Vec::with_capacity(items.len());
     let mut slots = Vec::with_capacity(items.len());
@@ -739,15 +750,8 @@ fn write_siblings(
     let mut total_visible = 0usize;
     for (idx, node) in items.iter().enumerate() {
         let id = ids[idx];
-        let (child_fl, child_vis) = write_siblings(
-            &node.children,
-            id,
-            depth + 1,
-            limits,
-            count_items,
-            alloc,
-            out,
-        )?;
+        let (child_fl, child_vis) =
+            write_siblings(&node.children, id, depth + 1, caps, alloc, out)?;
 
         let mut d = dict! {
             "Title" => Object::text(&node.title),
@@ -869,9 +873,11 @@ mod tests {
     use pdf_objects::pdf_tokenizer::Rules;
     use pdf_objects::{Object, ObjectId, dict};
 
-    use super::{OutlineFlags, OutlineItem, OutlineNode, read, write};
+    use pdf_objects::limits::{Bounds, Budget};
+
+    use super::{OutlineFlags, OutlineItem, OutlineNode, WriteError, read, write};
+    use crate::Fault;
     use crate::dest::Dest;
-    use crate::{Fault, Limits};
 
     #[test]
     fn round_trip_outlines_and_debug_hygiene() {
@@ -897,7 +903,7 @@ mod tests {
         ];
 
         let mut next = 10u32;
-        let written = write(&tree, &Limits::DEFAULT, || {
+        let written = write(&tree, || {
             let id = ObjectId::new(next, 0);
             next += 1;
             id
@@ -918,7 +924,7 @@ mod tests {
             &objects,
             &catalog,
             Rules::Iso,
-            &Limits::DEFAULT,
+            &mut Budget::default(),
             &mut faults,
         )
         .unwrap()
@@ -975,7 +981,7 @@ mod tests {
             &objects,
             &catalog,
             Rules::Pdfium,
-            &Limits::DEFAULT,
+            &mut Budget::default(),
             &mut faults,
         )
         .unwrap()
@@ -990,6 +996,163 @@ mod tests {
             faults
                 .iter()
                 .any(|(_, f)| matches!(f, Fault::OutlineCount { .. }))
+        );
+    }
+
+    /// Each item read spends a unit of the budget's work: past what's
+    /// left, the walk stops where it is and says so, once, and the counts
+    /// aren't checked, as past a cap; what's left is the caller's.
+    #[test]
+    fn items_spend_the_budgets_work_and_stop_where_it_runs_out() {
+        let (root, a, b, c) = (
+            ObjectId::new(10, 0),
+            ObjectId::new(11, 0),
+            ObjectId::new(12, 0),
+            ObjectId::new(13, 0),
+        );
+        let objects = BTreeMap::from([
+            (
+                root,
+                Object::from(dict! { "First" => a, "Last" => b, "Count" => 9 }),
+            ),
+            (
+                a,
+                Object::from(dict! {
+                    "Title" => Object::text("A"),
+                    "Next" => b,
+                    "First" => c,
+                    "Last" => c,
+                    "Count" => 1,
+                }),
+            ),
+            (
+                b,
+                Object::from(dict! { "Title" => Object::text("B"), "Prev" => a }),
+            ),
+            (
+                c,
+                Object::from(dict! { "Title" => Object::text("C"), "Parent" => a }),
+            ),
+        ]);
+        let catalog = dict! { "Outlines" => root };
+        let with = |work| {
+            let mut budget = Bounds::DEFAULT.with_work(work).budget();
+            let mut faults = Vec::new();
+            let items = read(&objects, &catalog, Rules::Iso, &mut budget, &mut faults);
+            let titles = |items: &[OutlineItem]| -> Vec<String> {
+                let mut titles = Vec::new();
+                for item in items {
+                    titles.push(item.title.clone());
+                    titles.extend(item.children.iter().map(|child| child.title.clone()));
+                }
+                titles
+            };
+            let faults: Vec<Fault> = faults.into_iter().map(|(_, fault)| fault).collect();
+            (titles(&items.unwrap().unwrap()), faults, budget.work_used())
+        };
+        let (all, faults, used) = with(4);
+        assert_eq!((all, used), (vec!["A".into(), "C".into(), "B".into()], 3));
+        assert!(
+            faults
+                .iter()
+                .any(|f| matches!(f, Fault::OutlineCount { .. }))
+        );
+        assert!(!faults.contains(&Fault::OutlineTooManyItems));
+        assert_eq!(with(3).1, faults, "exactly enough");
+        let (cut, faults, used) = with(2);
+        assert_eq!((cut, used), (vec!["A".into(), "C".into()], 2));
+        assert_eq!(faults, [Fault::OutlineTooManyItems]);
+        let (none, faults, used) = with(0);
+        assert_eq!(
+            (none, faults, used),
+            (vec![], vec![Fault::OutlineTooManyItems], 0)
+        );
+    }
+
+    /// An outline is read [`OUTLINE_DEPTH`](crate::OUTLINE_DEPTH) levels
+    /// deep: an item at the deepest is read, one below it isn't, and the
+    /// reader says so once.
+    #[test]
+    fn an_outline_is_read_as_deep_as_outline_depth_and_no_deeper() {
+        let read_deep = |levels: u32| {
+            let id = |n: u32| ObjectId::new(n, 0);
+            let mut objects = BTreeMap::new();
+            objects.insert(
+                id(1),
+                Object::from(dict! { "First" => id(2), "Last" => id(2) }),
+            );
+            for n in 2..levels + 2 {
+                let mut item = dict! { "Title" => Object::text("x"), "Parent" => id(n - 1) };
+                if n < levels + 1 {
+                    item.set("First", id(n + 1));
+                    item.set("Last", id(n + 1));
+                }
+                objects.insert(id(n), Object::from(item));
+            }
+            let catalog = dict! { "Outlines" => id(1) };
+            let mut faults = Vec::new();
+            let items = read(
+                &objects,
+                &catalog,
+                Rules::Iso,
+                &mut Budget::default(),
+                &mut faults,
+            )
+            .unwrap()
+            .unwrap();
+            let (mut deep, mut at) = (0, &items);
+            while let Some(first) = at.first() {
+                deep += 1;
+                at = &first.children;
+            }
+            let told = faults
+                .iter()
+                .filter(|(_, f)| *f == Fault::OutlineTooDeep)
+                .count();
+            (deep, told)
+        };
+        let most = u32::try_from(crate::OUTLINE_DEPTH).unwrap();
+        assert_eq!(read_deep(most), (most, 0));
+        assert_eq!(read_deep(most + 1), (most, 1));
+    }
+
+    /// The writer writes every item, however many, and refuses a tree past
+    /// its depth or an id given twice, which would make a loop.
+    #[test]
+    fn the_writer_has_no_count_of_items_and_refuses_a_loop() {
+        let many: Vec<OutlineNode> = (0..1000).map(|n| OutlineNode::new(n.to_string())).collect();
+        let mut next = 1u32;
+        let written = write(&many, || {
+            next += 1;
+            ObjectId::new(next, 0)
+        })
+        .unwrap();
+        assert_eq!(written.nodes.len(), 1001);
+
+        let mut deep = OutlineNode::new("leaf");
+        for _ in 0..crate::OUTLINE_DEPTH {
+            deep = OutlineNode::new("node").with_children([deep]);
+        }
+        let mut next = 1u32;
+        let refused = write(&[deep], || {
+            next += 1;
+            ObjectId::new(next, 0)
+        });
+        assert_eq!(
+            refused.unwrap_err(),
+            WriteError::TooDeep {
+                max: crate::OUTLINE_DEPTH
+            }
+        );
+
+        let pair = [OutlineNode::new("a"), OutlineNode::new("b")];
+        let mut ids = [1, 2, 2].into_iter();
+        let looped = write(&pair, || ObjectId::new(ids.next().unwrap(), 0));
+        assert_eq!(
+            looped.unwrap_err(),
+            WriteError::DuplicateId {
+                id: ObjectId::new(2, 0)
+            }
         );
     }
 }

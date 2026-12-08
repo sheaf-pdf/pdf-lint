@@ -5,6 +5,7 @@ use std::io;
 use pdf_content_streams::Pushed;
 use pdf_crypt::Unusable;
 use pdf_objects::Unreadable;
+use pdf_objects::limits::BudgetExhausted;
 use pdf_semantics::{labels, outlines, pages, tree, xmp};
 use pdf_structure::write;
 
@@ -44,12 +45,19 @@ pub enum Error {
     /// The page tree didn't read (pdf-semantics').
     #[error("{0}")]
     Pages(pages::Error),
-    /// A page's streams weren't joined (pdf-content-streams'): past
-    /// [`Limits::content`](crate::Limits::content)'s cap on what they come
-    /// to, or a stream that doesn't read, its [`Why`](pdf_objects::Why)
-    /// kept.
+    /// A page's streams weren't joined (pdf-content-streams'): past the
+    /// file's bounds' `stream_bytes` ([`Options::bounds`](crate::Options::bounds))
+    /// on what they come to, or a stream that doesn't read, its
+    /// [`Why`](pdf_objects::Why) kept.
     #[error("{0}")]
     Content(Pushed<Unreadable>),
+    /// What a call of this crate's keeps itself ran past what's left of its
+    /// budget's memory: the images a page draws, listed
+    /// ([`Page::images`](crate::Page::images)). Where a crate below ran the
+    /// budget out, its own error says so (such as [`Error::Gfx`] with
+    /// pdf-gfx's `Error::Budget`); [`Error::budget`] finds either.
+    #[error("{0}")]
+    Budget(BudgetExhausted),
     /// A page's content stream or Form XObject failed graphics interpretation
     /// or re-encoding (`pdf-gfx`'s).
     #[error("{0}")]
@@ -58,6 +66,12 @@ pub enum Error {
     /// (`pdf-annots`'s / `pdf-semantics`'s).
     #[error("{0}")]
     Annots(pdf_annots::Error),
+    /// Reading a document's interactive form failed (pdf-forms'): its
+    /// fields, widgets and items, or what's kept of them, past the call's
+    /// budget, or an object of it that doesn't read for the reader's own
+    /// reason ([`Pdf::form`](crate::Pdf::form)).
+    #[error("{0}")]
+    Forms(pdf_forms::Error),
     /// Decoding or re-encoding a PDF Image XObject or inline image failed
     /// (`pdf-images`'s, `images` feature).
     #[cfg(feature = "images")]
@@ -179,6 +193,54 @@ impl From<Pushed<Unreadable>> for Error {
     }
 }
 
+impl Error {
+    /// The budget's running out, where that's why the call failed: this
+    /// crate's own ([`Error::Budget`]) or that of a crate below it that the
+    /// call reached, its error kept as that crate gives it (pdf-gfx's,
+    /// pdf-annots', pdf-forms', pdf-images', pdf-raster's, and pdf-linearize's
+    /// plan's). So a caller can tell its bounds running out from a constant
+    /// the file was past, whichever crate ran them out.
+    ///
+    /// ```
+    /// use pdfs::Error;
+    /// use pdfs::pdf_objects::limits::Bounds;
+    ///
+    /// let spent = Bounds::DEFAULT.with_work(8).budget().charge_work(9).unwrap_err();
+    /// assert_eq!(Error::Budget(spent).budget(), Some(&spent));
+    /// let below = Error::Gfx(pdfs::gfx::Error::Budget(spent));
+    /// assert_eq!(below.budget(), Some(&spent));
+    /// assert_eq!(Error::NoCatalog.budget(), None);
+    /// ```
+    #[must_use]
+    pub fn budget(&self) -> Option<&BudgetExhausted> {
+        match self {
+            Error::Budget(spent)
+            | Error::Gfx(pdf_gfx::Error::Budget(spent))
+            | Error::Annots(pdf_annots::Error::Budget(spent))
+            | Error::Forms(pdf_forms::Error::Budget(spent))
+            | Error::Linearize(pdf_linearize::family::Error::Plan(
+                pdf_linearize::plan::Error::Budget(spent),
+            )) => Some(spent),
+            #[cfg(feature = "images")]
+            Error::Images(pdf_images::Error::Budget(spent)) => Some(spent),
+            #[cfg(feature = "raster")]
+            Error::Raster(
+                pdf_raster::Error::Budget(spent)
+                | pdf_raster::Error::Gfx(pdf_gfx::Error::Budget(spent))
+                | pdf_raster::Error::Annot(pdf_annots::Error::Budget(spent))
+                | pdf_raster::Error::Form(pdf_forms::Error::Budget(spent)),
+            ) => Some(spent),
+            _ => None,
+        }
+    }
+}
+
+impl From<BudgetExhausted> for Error {
+    fn from(exhausted: BudgetExhausted) -> Error {
+        Error::Budget(exhausted)
+    }
+}
+
 impl From<pdf_gfx::Error> for Error {
     fn from(error: pdf_gfx::Error) -> Error {
         Error::Gfx(error)
@@ -188,6 +250,12 @@ impl From<pdf_gfx::Error> for Error {
 impl From<pdf_annots::Error> for Error {
     fn from(error: pdf_annots::Error) -> Error {
         Error::Annots(error)
+    }
+}
+
+impl From<pdf_forms::Error> for Error {
+    fn from(error: pdf_forms::Error) -> Error {
+        Error::Forms(error)
     }
 }
 

@@ -5,13 +5,14 @@
 //! each sort changed says so. Each part has its constructor, so a way in that's
 //! missing doesn't compile.
 
+use pdf_linearize::check;
 use pdf_linearize::check::{
     Attribute, DictKey, Extent, Facts, Finding, FirstObject, Grade, HintData, HintFacts, PageFacts,
     Raw, RowEntry, RowFacts, SectionFacts, Sink,
 };
 use pdf_linearize::pdf_objects::ObjectId;
+use pdf_linearize::pdf_objects::limits::Bounds;
 use pdf_linearize::plan::{Kind, Part};
-use pdf_linearize::{Limits, check};
 
 mod cases;
 use cases::{Written, all, two_pages};
@@ -158,7 +159,7 @@ fn every_case_holds_with_nothing_to_say() {
         let written = doc.written();
         let facts = facts_of(&written);
         let mut findings: Vec<Finding> = Vec::new();
-        let verdict = check(&facts, &Limits::DEFAULT, &mut findings);
+        let verdict = check(&facts, &mut Bounds::DEFAULT.budget(), &mut findings);
         assert_eq!(findings, [], "{name}");
         assert!(
             verdict.linearized && verdict.holds && verdict.hints_read,
@@ -176,7 +177,7 @@ fn a_fact_changed_is_said() {
         let mut facts = facts_of(&written);
         change(&mut facts);
         let mut findings = Vec::new();
-        let verdict = check(&facts, &Limits::DEFAULT, &mut findings);
+        let verdict = check(&facts, &mut Bounds::DEFAULT.budget(), &mut findings);
         (verdict, findings)
     };
     let (verdict, findings) = said(&|facts| {
@@ -215,20 +216,29 @@ fn a_sink_outside_the_crate_is_a_sink() {
     let mut facts = facts_of(&written);
     facts.first_object.as_mut().unwrap().o = Raw::Other;
     let mut counted = Counted::default();
-    let verdict = check(&facts, &Limits::DEFAULT, &mut counted);
+    let verdict = check(&facts, &mut Bounds::DEFAULT.budget(), &mut counted);
     assert_eq!(counted.0, 0, "it wants none");
-    assert_eq!(verdict, check(&facts, &Limits::DEFAULT, &mut ()));
+    assert_eq!(
+        verdict,
+        check(&facts, &mut Bounds::DEFAULT.budget(), &mut ())
+    );
     let dyn_sink: &mut dyn Sink = &mut Vec::<Finding>::new();
-    assert_eq!(verdict, check(&facts, &Limits::DEFAULT, dyn_sink));
+    assert_eq!(
+        verdict,
+        check(&facts, &mut Bounds::DEFAULT.budget(), dyn_sink)
+    );
     let mut kept: Vec<Finding> = Vec::new();
-    assert_eq!(verdict, check(&facts, &Limits::DEFAULT, &mut &mut kept));
+    assert_eq!(
+        verdict,
+        check(&facts, &mut Bounds::DEFAULT.budget(), &mut &mut kept)
+    );
     assert!(!kept.is_empty());
 }
 
 #[test]
 fn nothing_known_is_nothing_said() {
     let mut findings: Vec<Finding> = Vec::new();
-    let verdict = check(&Facts::new(0), &Limits::DEFAULT, &mut findings);
+    let verdict = check(&Facts::new(0), &mut Bounds::DEFAULT.budget(), &mut findings);
     assert!(!verdict.linearized && !verdict.holds && !verdict.hints_read);
     assert_eq!(findings, []);
 }

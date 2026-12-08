@@ -7,12 +7,13 @@ use std::iter::FusedIterator;
 use std::ops::Range;
 
 use memchr::memchr2;
+use pdf_objects::limits::Budget;
 use pdf_tokenizer::{Kind, is_white_space};
 
 use crate::error::{Error, ErrorKind};
 use crate::fault::{self, Fault, Sink};
 use crate::inline::{Found, Image, Images, ResCx};
-use crate::limits::Limits;
+use crate::limits::{Caps, CodedEnds};
 use crate::scan::{Raw, next_raw, tokenizer};
 use crate::unprinted::Len;
 
@@ -68,7 +69,8 @@ impl fmt::Debug for Tok<'_> {
 /// and `]`, and `<< (x) 1 >>` is `<< (`, then `x`, an operator, `)`, `1`
 /// and `>>`.
 /// Where PDFium reads on regardless, this fails: a string, array,
-/// dictionary or inline image that doesn't end, one past `limits`, or
+/// dictionary or inline image that doesn't end, one past a constant
+/// ([`OPERANDS`](crate::OPERANDS), [`DEPTH`](crate::DEPTH)) or `budget`, or
 /// arrays and dictionaries nested deeper than the 64 levels PDFium reads,
 /// past which it reads what's nested as no object (chromium/8076 and
 /// chromium/8125; chromium/7881, 512), is an [`Error`] saying where. It
@@ -83,10 +85,11 @@ impl fmt::Debug for Tok<'_> {
 ///   image mask's, one bit of one component; a name `res` doesn't have
 ///   reads as none, as in PDFium. An array is counted as PDFium counts it,
 ///   as one the resources named would be ([`ResCx::read`]), once its values
-///   are counted, nothing built, under [`Limits::space_values`]. A space
-///   counted past a cap, that one, [`Limits::values`] or one of
-///   [`Limits::color`], counts as one that doesn't load, or a branch of it
-///   does, and the image says so
+///   are counted, nothing built, under [`SPACE_VALUES`](crate::SPACE_VALUES),
+///   its subfunctions written in place spending `budget`'s work. A space
+///   counted past a cap, that one, [`VALUES`](crate::VALUES), pdf-color's
+///   depth or the work left, counts as one that doesn't load, or a branch of
+///   it does, and the image says so
 ///   ([`InlineImage::capped`](crate::InlineImage::capped)), as does one
 ///   drawn in a name [`ResCx::capped`] names.
 /// - `/AHx` to its `>`, `/A85` past the first byte that's none of its
@@ -110,8 +113,8 @@ impl fmt::Debug for Tok<'_> {
 ///   none.
 /// - `/DCT` and `/CCF`, which PDFium decodes to find their end too: by a
 ///   stand-in, unless the reading asks for them to be decoded
-///   ([`Limits::coded_ends`], [`CodedEnds`](crate::CodedEnds)'
-///   `Decoded`, with the `image-ends` feature). Decoded so, every row, to
+///   ([`Tokens::coded_ends`], [`CodedEnds`]' `Decoded`, with the
+///   `image-ends` feature). Decoded so, every row, to
 ///   where the decoder stands after the last: a JPEG on zune-jpeg, from
 ///   its first start of image, its end counted from there, as PDFium
 ///   counts it; refused where its header doesn't read or it's narrower
@@ -154,9 +157,24 @@ impl fmt::Debug for Tok<'_> {
 /// ([`ImageStream::Missing`](crate::ImageStream::Missing)), and reads on
 /// from its start to the next `EI`; but an unfiltered image's counted
 /// data with no `EI` after it doesn't end. Its `/L` or `/Length` isn't
-/// read, as PDFium reads neither. What finding the ends costs, decoding
-/// and reading in vain past an end, is capped for the reading
-/// ([`Limits::image_ends`]).
+/// read, as PDFium reads neither. Past the budget's `stream_bytes`, an
+/// image's data is refused
+/// ([`ErrorKind::InlineImageSize`]).
+///
+/// The tokens own `budget`, the call's, handed to them by value
+/// ([`Budget::take`]), and give back what's left
+/// ([`into_budget`](Tokens::into_budget)): finding inline images' data's
+/// ends spends its work, a unit each
+/// [`WORK_BYTES`](pdf_objects::limits::WORK_BYTES) bytes that decoding
+/// gives, and that a decoder reads of data it can't decode, and those read
+/// in vain past an end, looking for an `EI` (a place from which none was
+/// found is remembered, and not read from again). So no content can make
+/// finding its images' ends cost more than the work given, whether by a
+/// deflate bomb or by many images read again. Past it, reading stops with
+/// an error at the image's `BI`
+/// ([`ErrorKind::ImageEnds`]), where PDFium,
+/// which has no such cap, reads on. A caller charges what it does with each
+/// token to the same budget ([`budget_mut`](Tokens::budget_mut)).
 ///
 /// The dictionary is read as PDFium's `Handle_BeginImage` reads it: a
 /// name, its value, and so on, to `ID`, each value, or an object written
@@ -180,23 +198,24 @@ impl fmt::Debug for Tok<'_> {
 /// [`Tokens::with_sink`] is told ([`fault`]); the tokens are the same.
 ///
 /// ```
-/// use pdf_content_streams::{Limits, ResCx, Tok, tokens};
+/// use pdf_content_streams::pdf_objects::limits::Budget;
+/// use pdf_content_streams::{ResCx, Tok, tokens};
 ///
 /// let content = b"q BI /W 4 /H 1 /BPC 8 /CS /G ID  EI \nEI Q";
-/// let read: Vec<_> = tokens(content, &ResCx::none(), &Limits::DEFAULT)
+/// let read: Vec<_> = tokens(content, &ResCx::none(), Budget::default())
 ///     .collect::<Result<_, _>>()
 ///     .unwrap();
 /// // The image's data is its 4 bytes, ` EI ` among them.
 /// assert_eq!(read[1], (2..39, Tok::InlineImage(32..36)));
 /// assert_eq!(read[2], (40..41, Tok::Op(b"Q")));
 /// ```
-pub fn tokens<'a, 'r>(s: &'a [u8], res: &'r ResCx, limits: &Limits) -> Tokens<'a, 'r> {
+pub fn tokens<'a, 'r>(s: &'a [u8], res: &'r ResCx, budget: Budget) -> Tokens<'a, 'r> {
     Tokens {
         s,
         at: 0,
-        lim: *limits,
+        caps: Caps::DEFAULT,
         operands: 0,
-        images: Images::new(s, res, *limits),
+        images: Images::new(s, res, Caps::DEFAULT, budget),
         found: Found::Walk,
         capped: false,
         done: false,
@@ -212,13 +231,13 @@ pub fn tokens<'a, 'r>(s: &'a [u8], res: &'r ResCx, limits: &Limits) -> Tokens<'a
 
 /// A content stream's tokens, each with where it is ([`tokens`]), and
 /// where ISO 32000-2 would read them otherwise told to `S`, a
-/// [`Sink`]: none for `()`.
+/// [`Sink`]: none for `()`. They own the call's budget they're handed, so
+/// they aren't `Clone`: a copy would spend it a second time.
 #[must_use = "tokens are lazy: nothing is read until one is asked for"]
-#[derive(Clone)]
 pub struct Tokens<'a, 'r, S = ()> {
     s: &'a [u8],
     at: usize,
-    lim: Limits,
+    caps: Caps,
     /// Operands since the last operator.
     operands: usize,
     images: Images<'a, 'r>,
@@ -267,7 +286,7 @@ impl<S> fmt::Debug for Tokens<'_, '_, S> {
             .field("at", &self.at)
             .field("content", &Len(self.s.len()))
             .field("joins", &self.joins.len())
-            .field("limits", &self.lim)
+            .field("caps", &self.caps)
             .field("images", &self.images)
             .field("done", &self.done)
             .finish_non_exhaustive()
@@ -305,12 +324,13 @@ impl<'a, 'r, S> Tokens<'a, 'r, S> {
     ///
     /// ```
     /// use pdf_content_streams::fault::Fault;
-    /// use pdf_content_streams::{Limits, ResCx, tokens};
+    /// use pdf_content_streams::pdf_objects::limits::Budget;
+    /// use pdf_content_streams::{ResCx, tokens};
     ///
     /// let content = b"q 1.2.3 w <4G> Tj Q";
     /// let mut kept = Vec::new();
     /// let res = ResCx::none();
-    /// let read = tokens(content, &res, &Limits::DEFAULT).with_sink(&mut kept);
+    /// let read = tokens(content, &res, Budget::default()).with_sink(&mut kept);
     /// assert_eq!(read.count(), 6);
     /// let written = &content[2..7];
     /// assert_eq!(kept[0], (2..7, Fault::Number { written }));
@@ -324,7 +344,7 @@ impl<'a, 'r, S> Tokens<'a, 'r, S> {
         Tokens {
             s: self.s,
             at: self.at,
-            lim: self.lim,
+            caps: self.caps,
             operands: self.operands,
             images: self.images,
             found: self.found,
@@ -338,6 +358,43 @@ impl<'a, 'r, S> Tokens<'a, 'r, S> {
             high: self.high,
             sink,
         }
+    }
+
+    /// The same tokens, inline images' DCT and CCITTFax data's ends found
+    /// as `ends` says: by the stand-in, as they are unless asked, or, with
+    /// the `image-ends` feature, by decoding them as PDFium does
+    /// ([`CodedEnds`]). A mode of reading, as `Rules` is pdf-objects'
+    /// parser's, and no limit.
+    pub fn coded_ends(mut self, ends: CodedEnds) -> Tokens<'a, 'r, S> {
+        self.images.ends = ends;
+        self
+    }
+
+    /// What's left of the budget the tokens were given, as reading them
+    /// has spent it.
+    #[must_use]
+    pub fn budget(&self) -> &Budget {
+        &self.images.budget
+    }
+
+    /// The budget the tokens were given, for a caller to charge what it
+    /// does with each token to, so that the call spends one budget.
+    pub fn budget_mut(&mut self) -> &mut Budget {
+        &mut self.images.budget
+    }
+
+    /// What's left of the budget the tokens were given, given back, for
+    /// the call to spend on: `*budget = tokens.into_budget()`.
+    #[must_use]
+    pub fn into_budget(self) -> Budget {
+        self.images.budget
+    }
+
+    /// The same tokens, read under `caps`.
+    pub(crate) fn caps(mut self, caps: Caps) -> Tokens<'a, 'r, S> {
+        self.caps = caps;
+        self.images.under(caps);
+        self
     }
 
     /// The content read.
@@ -393,7 +450,7 @@ impl<'a, S: Sink<'a>> Tokens<'a, '_, S> {
     #[inline]
     fn token(&mut self) -> Option<Result<(Range<usize>, Tok<'a>), Error>> {
         let s = self.s;
-        let (r, kind) = match next_raw(s, self.at, self.lim.depth) {
+        let (r, kind) = match next_raw(s, self.at, self.caps.depth) {
             None => {
                 self.ended = true;
                 return None;
@@ -450,7 +507,7 @@ impl<'a, S: Sink<'a>> Tokens<'a, '_, S> {
             }
             Raw::Operand { .. } => {
                 self.operands += 1;
-                if self.operands > self.lim.operands {
+                if self.operands > self.caps.operands {
                     return Some(Err(Error {
                         at: r.start,
                         kind: ErrorKind::Operands,

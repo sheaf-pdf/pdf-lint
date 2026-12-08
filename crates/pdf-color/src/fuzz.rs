@@ -6,15 +6,15 @@ use std::cell::Cell;
 use std::collections::BTreeMap;
 
 use pdf_objects::fault::{Place, Sink};
+use pdf_objects::limits::{Bounds, Budget};
 use pdf_objects::parse::Parser;
 use pdf_objects::{
     Dict, Object, ObjectId, Resolve, Rules, Streams, Unreadable, Why, WithStreams, resolve_fn,
 };
 
-use crate::count::counted;
-use crate::{
-    EvalOptions, Family, Fault, Function, Limits, PreparedSpace, Space, Spaces, components,
-};
+use crate::count::{counted, counted_under};
+use crate::limits::Caps;
+use crate::{EvalOptions, Family, Fault, Function, PreparedSpace, Space, Spaces, components};
 
 /// How many values of an input are read as objects.
 const OBJECTS: usize = 4096;
@@ -28,6 +28,16 @@ const STARTS: usize = 512;
 
 /// How many numbers of a file are read, from 1 on, whatever its `/Size` says.
 const NUMBERS: u32 = 256;
+
+/// The work each reading here is given: far more than any space written
+/// honestly looks up, and little enough that one whose lookups grow as an
+/// exponent stops soon.
+const WORK: u64 = 4096;
+
+/// A fresh budget of [`WORK`].
+fn budget() -> Budget {
+    Bounds::DEFAULT.with_work(WORK).budget()
+}
 
 /// `data` as a series of values, the `n`th of them object `n`, read by
 /// pdf-objects' parser, a dictionary with a `/Length` as a stream with no data,
@@ -95,12 +105,17 @@ impl<'o> Resolve<'o> for Failing {
     }
 }
 
-/// Limits of these two caps.
-fn limits(space_depth: usize, space_visits: usize) -> Limits {
-    let mut limits = Limits::DEFAULT;
-    limits.space_depth = space_depth;
-    limits.space_visits = space_visits;
-    limits
+/// The constants with [`SPACE_DEPTH`](crate::SPACE_DEPTH) at `space_depth`.
+fn depth(space_depth: usize) -> Caps {
+    Caps {
+        space_depth,
+        ..Caps::DEFAULT
+    }
+}
+
+/// A fresh budget of `units` of work.
+fn work(units: u64) -> Budget {
+    Bounds::DEFAULT.with_work(units).budget()
 }
 
 /// `value`, counted over `objects`, a closure over `data`'s values so nothing to
@@ -114,9 +129,15 @@ fn a_value<'o, R: Resolve<'o> + Copy>(objects: R, value: &'o Object, most: u32) 
         objects,
         asked: &asked,
     };
-    let read = counted(counting, value, &Limits::DEFAULT).expect("nothing fails");
+    let mut given = budget();
+    let read = counted(counting, value, &mut given).expect("nothing fails");
     let (count, capped) = (read.count, read.capped);
-    assert!(asked.get() <= Limits::DEFAULT.space_visits);
+    assert!(asked.get() <= WORK as usize);
+    // A unit a lookup, and one for each subfunction written in place.
+    assert!(
+        given.work_used() >= asked.get() as u64,
+        "{value:?}: a lookup unspent"
+    );
     match count {
         Some(count) => assert!((1..=most.max(17)).contains(&count), "{count} of {value:?}"),
         None => {
@@ -126,39 +147,39 @@ fn a_value<'o, R: Resolve<'o> + Copy>(objects: R, value: &'o Object, most: u32) 
             assert_eq!(objects.resolve(id), None, "{value:?}");
         }
     }
-    assert_eq!(components(objects, value, &Limits::DEFAULT), Ok(count));
+    assert_eq!(components(objects, value, &mut budget()), Ok(count));
     if !capped {
-        let larger = limits(256, Limits::DEFAULT.space_visits * 4);
-        assert_eq!(components(objects, value, &larger), Ok(count), "{value:?}");
+        let larger = counted_under(objects, value, depth(256), &mut work(WORK * 4));
+        assert_eq!(larger.map(|read| read.count), Ok(count), "{value:?}");
     }
 
-    for (depth, visits) in [(0, 0), (1, 1), (2, 8), (3, 64)] {
+    for (levels, visits) in [(0, 0), (1, 1), (2, 8), (3, 64)] {
         let asked = Cell::new(0);
         let counting = Counting {
             objects,
             asked: &asked,
         };
-        let small = limits(depth, visits);
-        let read = counted(counting, value, &small).expect("nothing fails");
+        let small = depth(levels);
+        let read = counted_under(counting, value, small, &mut work(visits)).expect("nothing fails");
         let (under, met) = (read.count, read.capped);
         assert!(
-            asked.get() <= visits,
+            asked.get() as u64 <= visits,
             "{} of {visits} on {value:?}",
             asked.get()
         );
         if !met {
-            assert_eq!(under, count, "{value:?} under {small:?}");
+            assert_eq!(under, count, "{value:?} under {small:?} and {visits}");
         }
     }
 
     // What a resolver can't read: `Why::Damaged` as nothing there, as a
     // resolver with nothing has it; any other, the `Err`, if it's asked at all.
-    let nothing = components(Failing { why: None }, value, &Limits::DEFAULT);
+    let nothing = components(Failing { why: None }, value, &mut budget());
     let damaged = Failing {
         why: Some(Why::Damaged),
     };
     assert_eq!(
-        components(damaged, value, &Limits::DEFAULT),
+        components(damaged, value, &mut budget()),
         nothing,
         "{value:?}"
     );
@@ -171,7 +192,7 @@ fn a_value<'o, R: Resolve<'o> + Copy>(objects: R, value: &'o Object, most: u32) 
             objects: failing,
             asked: &asked,
         };
-        let read = components(counting, value, &Limits::DEFAULT);
+        let read = components(counting, value, &mut budget());
         match (read, asked.get()) {
             (Err(error), 0) => panic!("an error with nothing asked: {error:?}"),
             (Err(error), _) => assert_eq!(error.why, why),
@@ -216,36 +237,41 @@ impl Sink<Fault> for Unwanted {
 }
 
 /// `value` as a typed space, over `objects`, and held to its promises: the same
-/// whatever the sink, what `()` looks up within its cap and a sink's within twice
-/// that; a space or none with a fault told; and, the one between the two readings,
+/// whatever the sink, and spending the same of its budget; what `()` looks up
+/// within the work it's given and a sink's within twice that, its checks'
+/// allowance apart; a space or none with a fault told; and, the one between the
+/// two readings,
 /// a space with no fault told counts by [`Space::components`] as [`components`]
 /// does, where no cap ended a branch of that, but for a Pattern space over more
 /// than 16. And failing reads, of some objects or all, alike under every sink.
 fn a_space<'o, R: Resolve<'o> + Copy>(objects: R, value: &'o Object) {
-    let defaults = Limits::DEFAULT;
     let asked = Cell::new(0);
     let counting = Counting {
         objects,
         asked: &asked,
     };
-    let plain = Space::read(counting, value, &defaults, &mut ()).expect("nothing fails");
-    assert!(asked.get() <= defaults.space_visits, "{value:?}");
+    let mut given = budget();
+    let plain = Space::read(counting, value, &mut given, &mut ()).expect("nothing fails");
+    assert!(asked.get() <= WORK as usize, "{value:?}");
+    let spent = given.work_used();
     asked.set(0);
     let mut faults = Vec::new();
-    let told = Space::read(counting, value, &defaults, &mut faults).expect("nothing fails");
-    assert!(asked.get() <= 2 * defaults.space_visits, "{value:?}");
+    let mut given = budget();
+    let told = Space::read(counting, value, &mut given, &mut faults).expect("nothing fails");
+    assert!(asked.get() <= 2 * WORK as usize, "{value:?}");
     assert_eq!(told, plain, "{value:?}");
-    let unwanted = Space::read(objects, value, &defaults, &mut Unwanted);
+    assert_eq!(given.work_used(), spent, "{value:?}: a check charged");
+    let unwanted = Space::read(objects, value, &mut budget(), &mut Unwanted);
     assert_eq!(unwanted.as_ref(), Ok(&plain), "{value:?}");
     let by_dyn: &mut dyn Sink<Fault> = &mut ();
     assert_eq!(
-        Space::read(objects, value, &defaults, by_dyn),
+        Space::read(objects, value, &mut budget(), by_dyn),
         Ok(plain.clone())
     );
 
     if faults.is_empty() {
         let space = plain.as_ref().expect("no space without a fault");
-        let read = counted(objects, value, &defaults).expect("nothing fails");
+        let read = counted(objects, value, &mut budget()).expect("nothing fails");
         let (count, capped) = (read.count, read.capped);
         let over = |under: &Space<'o>| under.components().is_some_and(|n| n > 16);
         if !capped && !matches!(space, Space::Pattern(Some(under)) if over(under)) {
@@ -268,24 +294,32 @@ fn a_space<'o, R: Resolve<'o> + Copy>(objects: R, value: &'o Object) {
         }
     }
 
-    for (depth, visits) in [(0, 0), (1, 1), (2, 8), (3, 64)] {
-        let small = limits(depth, visits);
+    for (levels, visits) in [(0, 0), (1, 1), (2, 8), (3, 64)] {
+        let small = depth(levels);
         asked.set(0);
-        let under = Space::read(counting, value, &small, &mut ()).expect("nothing fails");
+        let mut given = work(visits);
+        let under =
+            Space::read_under(counting, value, small, &mut given, &mut ()).expect("nothing fails");
         assert!(
-            asked.get() <= visits,
+            asked.get() as u64 <= visits,
             "{} of {visits} on {value:?}",
             asked.get()
         );
         let mut told = Vec::new();
         asked.set(0);
-        let by_sink = Space::read(counting, value, &small, &mut told).expect("nothing fails");
+        let mut by_sink_given = work(visits);
+        let by_sink = Space::read_under(counting, value, small, &mut by_sink_given, &mut told)
+            .expect("nothing fails");
         assert!(
-            asked.get() <= 2 * visits,
+            asked.get() as u64 <= 2 * visits,
             "{} of 2 x {visits} on {value:?}",
             asked.get()
         );
-        assert_eq!(by_sink, under, "{value:?} under {small:?}");
+        assert_eq!(by_sink, under, "{value:?} under {small:?} and {visits}");
+        assert_eq!(
+            by_sink_given, given,
+            "{value:?} under {small:?} and {visits}"
+        );
     }
 
     // Each kind a resolver gives: `Why::Filter` and `Why::Detached` only a stream's
@@ -297,11 +331,11 @@ fn a_space<'o, R: Resolve<'o> + Copy>(objects: R, value: &'o Object) {
                 every,
                 why,
             };
-            let plain = Space::read(failing, value, &defaults, &mut ());
+            let plain = Space::read(failing, value, &mut budget(), &mut ());
             let mut faults = Vec::new();
-            let told = Space::read(failing, value, &defaults, &mut faults);
+            let told = Space::read(failing, value, &mut budget(), &mut faults);
             assert_eq!(told, plain, "{value:?} by {why:?}");
-            let unwanted = Space::read(failing, value, &defaults, &mut Unwanted);
+            let unwanted = Space::read(failing, value, &mut budget(), &mut Unwanted);
             assert_eq!(unwanted, plain, "{value:?} by {why:?}");
             if let Err(error) = plain {
                 assert!(why != Why::Damaged, "{error:?}");
@@ -319,8 +353,9 @@ pub type Names<'o> = Result<Option<Vec<(&'o [u8], Result<Option<u32>, Why>)>>, W
 /// [`Spaces::get`], each once and none with an empty key, and at most four
 /// objects looked up to find them; and the first of them counted by
 /// [`Spaces::components`], the same names in the same order, each with what
-/// [`counted`] gives for its value, or a failure for the same reason, its
-/// upper bound [`Spaces::iter`]'s.
+/// [`counted`] gives for its value alone, or a failure for the same reason, its
+/// upper bound [`Spaces::iter`]'s, and all of them under one budget spending
+/// what each alone does, together.
 fn a_resources<'o, R: Resolve<'o> + Copy>(objects: R, resources: Option<&'o Object>) -> Names<'o> {
     let asked = Cell::new(0);
     let counting = Counting {
@@ -340,50 +375,76 @@ fn a_resources<'o, R: Resolve<'o> + Copy>(objects: R, resources: Option<&'o Obje
     }
     assert_eq!(spaces.get(b""), None);
 
-    let each = spaces.components(objects, &Limits::DEFAULT);
+    // Enough for every name to count as alone, so each does.
+    let mut all = work(WORK * VALUES as u64);
+    let each = spaces.components(objects, &mut all);
     assert_eq!(each.size_hint().1, spaces.iter().size_hint().1);
     let mut names = spaces.iter().take(VALUES);
     let mut counts = Vec::new();
+    let mut spent = 0;
     for (named, read) in each.take(VALUES) {
         assert_eq!(Some(named), names.next(), "{:?}", named.key);
         let read = read.map_err(|unreadable| unreadable.why);
-        let alone = counted(objects, named.value, &Limits::DEFAULT);
+        let mut alone_given = budget();
+        let alone = counted(objects, named.value, &mut alone_given);
         let alone = alone.map_err(|unreadable| unreadable.why);
         assert_eq!(read, alone, "{:?}", named.key);
+        spent += alone_given.work_used();
         counts.push((named.key, read.map(|read| read.count)));
     }
     assert_eq!(names.next(), None, "a name not counted");
+    assert_eq!(all.work_used(), spent);
     Ok(Some(counts))
 }
 
 /// `value` read and evaluated as a §7.10 [`Function`] and a [`PreparedSpace`] under both
-/// [`Rules::Iso`] and [`Rules::Pdfium`]: sink-independent (`()` vs `Vec` vs `Unwanted`), bounded
-/// under tight [`Limits`], and panic-free on arbitrary sample inputs.
+/// [`Rules::Iso`] and [`Rules::Pdfium`]: sink-independent (`()` vs `Vec` vs `Unwanted`, what's
+/// read and what's spent), bounded under tight constants and a small budget, and panic-free on
+/// arbitrary sample inputs.
 fn an_eval<'o, O>(objects: O, value: &'o Object)
 where
     O: Resolve<'o> + Streams + Copy,
 {
-    let mut small = Limits::DEFAULT;
-    small.space_depth = 8;
-    small.space_visits = 64;
-    small.stream_bytes = 16 * 1024;
-    small.sample_values = 512;
-    small.postscript_ops = 128;
-    small.postscript_stack = 32;
+    let small = Caps {
+        space_depth: 8,
+        postscript_ops: 128,
+        postscript_stack: 32,
+    };
+    // 64 lookups, a stream of 16 KiB, and memory for one such stream and 512
+    // samples kept, less what the functions read keep besides.
+    let tight = Bounds::DEFAULT
+        .with_work(64)
+        .with_stream_bytes(16 * 1024)
+        .with_memory(16 * 1024 + 512 * 4);
 
     let sample_inputs = [0.0_f32, 0.25, 0.5, 1.0, -0.5, 50.0, f32::NAN, f32::INFINITY];
 
     for rules in [Rules::Iso, Rules::Pdfium] {
-        let fn_plain = Function::read(objects, value, rules, &small, &mut ()).expect("no hard err");
+        let read = |sink: &mut dyn Sink<Fault>| {
+            let mut given = tight.budget();
+            let read = Function::read_under(objects, value, rules, small, &mut given, sink);
+            (read.expect("no hard err"), given)
+        };
+        let (fn_plain, spent) = read(&mut ());
         let mut fn_faults = Vec::new();
-        let fn_told =
-            Function::read(objects, value, rules, &small, &mut fn_faults).expect("no hard err");
-        assert_eq!(fn_plain, fn_told, "{value:?} under {rules:?}");
-        let fn_unwanted =
-            Function::read(objects, value, rules, &small, &mut Unwanted).expect("no hard err");
-        assert_eq!(fn_plain, fn_unwanted, "{value:?} under {rules:?}");
+        let told = read(&mut fn_faults);
+        assert_eq!(
+            (&told.0, &told.1),
+            (&fn_plain, &spent),
+            "{value:?} under {rules:?}"
+        );
+        let unwanted = read(&mut Unwanted);
+        assert_eq!(
+            (&unwanted.0, &unwanted.1),
+            (&fn_plain, &spent),
+            "{value:?} under {rules:?}"
+        );
 
         if let Some(func) = &fn_plain {
+            assert!(
+                spent.bytes_used() >= func.kept(),
+                "{value:?}: kept uncharged"
+            );
             let _dbg = format!("{func:?}");
             let m = func.inputs() as usize;
             let mut ins = vec![0.5_f32; m];
@@ -397,13 +458,15 @@ where
             Rules::Iso => EvalOptions::ISO,
             _ => EvalOptions::PDFIUM,
         };
-        let sp_plain =
-            PreparedSpace::prepare(objects, value, &opts, &small, &mut ()).expect("no hard err");
+        let prepare = |sink: &mut dyn Sink<Fault>| {
+            let mut given = tight.budget();
+            PreparedSpace::prepare_under(objects, value, &opts, small, &mut given, sink)
+                .expect("no hard err")
+        };
+        let sp_plain = prepare(&mut ());
         let mut sp_faults = Vec::new();
-        let sp_told = PreparedSpace::prepare(objects, value, &opts, &small, &mut sp_faults)
-            .expect("no hard err");
-        let sp_unwanted = PreparedSpace::prepare(objects, value, &opts, &small, &mut Unwanted)
-            .expect("no hard err");
+        let sp_told = prepare(&mut sp_faults);
+        let sp_unwanted = prepare(&mut Unwanted);
         assert_eq!(
             sp_plain.as_ref().map(|s| (s.family(), s.components())),
             sp_told.as_ref().map(|s| (s.family(), s.components())),
@@ -446,8 +509,8 @@ pub fn counts(data: &[u8]) {
         a_value(resolve, value, most);
         a_space(resolve, value);
         an_eval(with_streams, value);
-        if let Ok(Some(sp)) = Space::read(resolve, value, &Limits::DEFAULT, &mut ()) {
-            let _ = sp.default_decode(resolve, 8, &Limits::DEFAULT);
+        if let Ok(Some(sp)) = Space::read(resolve, value, &mut budget(), &mut ()) {
+            let _ = sp.default_decode(resolve, 8, &mut budget());
             if let Space::Indexed(idx) = &sp {
                 let _ = idx.lookup_bytes(&with_streams, 256);
             }
@@ -459,7 +522,7 @@ pub fn counts(data: &[u8]) {
         oi_opts.output_intent_profile = Some(data);
         for dev in [Space::DeviceGray, Space::DeviceRGB, Space::DeviceCMYK] {
             if let Ok(Some(prep)) =
-                PreparedSpace::from_space(with_streams, &dev, &oi_opts, &Limits::DEFAULT, &mut ())
+                PreparedSpace::from_space(with_streams, &dev, &oi_opts, &mut budget(), &mut ())
             {
                 let _ = prep.eval(&[0.2, 0.4, 0.6, 0.1]);
             }
@@ -513,7 +576,7 @@ pub struct Counted<'o> {
 /// `object` as a typed space, as [`Counted::space`] has it.
 fn typed<'o, R: Resolve<'o> + Copy>(objects: R, object: &'o Object) -> Result<Typed, Why> {
     let mut faults = Vec::new();
-    let space = Space::read(objects, object, &Limits::DEFAULT, &mut faults);
+    let space = Space::read(objects, object, &mut budget(), &mut faults);
     let space = space.map_err(|unreadable| unreadable.why)?;
     Ok(Typed {
         space: space.map(|space| (space.family(), space.components())),
@@ -537,7 +600,7 @@ pub fn over<'o, R: Resolve<'o> + Copy>(objects: R, trailer: &'o Dict) -> Vec<Cou
                 let holds = object.as_dict().and_then(|dict| dict.get(b"Resources"));
                 counted.push(Counted {
                     number,
-                    count: components(objects, object, &Limits::DEFAULT).map_err(|e| e.why),
+                    count: components(objects, object, &mut budget()).map_err(|e| e.why),
                     space: typed(objects, object),
                     spaces: a_resources(objects, Some(object)),
                     named: a_resources(objects, holds),

@@ -16,7 +16,8 @@
 //! - **It goes on** past anything else, told to its [`Sink`]. What leaves
 //!   part of the tree unread makes [`Names::whole`] false, as a kid that's
 //!   no dictionary or an object that doesn't read do, and a tree past
-//!   [`Limits::tree_depth`] or [`Limits::tree_nodes`]. What loses nothing
+//!   [`TREE_DEPTH`](crate::TREE_DEPTH), or past the work its budget has
+//!   left, a unit each node read. What loses nothing
 //!   leaves it true, as a node reached a second time does: it isn't read
 //!   again, so a loop ends and everything's been read once.
 //!
@@ -25,7 +26,7 @@
 //!
 //! ```
 //! use pdf_semantics::tree::{names, write_names};
-//! use pdf_semantics::Limits;
+//! use pdf_semantics::pdf_objects::limits::Budget;
 //! use pdf_semantics::pdf_objects::{Object, ObjectId, resolve_fn};
 //!
 //! let tree = write_names([
@@ -36,13 +37,15 @@
 //! let root = Object::from(tree);
 //!
 //! let nothing = resolve_fn(|_: ObjectId| None);
-//! let mut walk = names(nothing, &root, &Limits::DEFAULT, ());
+//! let mut walk = names(nothing, &root, Budget::default(), ());
 //! let (key, value) = walk.next().unwrap().unwrap();
 //! assert_eq!((key, value.as_integer()), (&b"a"[..], Some(1)));
 //! let (key, value) = walk.next().unwrap().unwrap();
 //! assert_eq!((key, value.as_reference()), (&b"b"[..], Some(ObjectId::new(5, 0))));
 //! assert!(walk.next().is_none());
 //! assert!(walk.whole());
+//! // One node read, a unit of the budget's work.
+//! assert_eq!(walk.into_budget().work_used(), 1);
 //! ```
 
 use std::collections::HashSet;
@@ -52,24 +55,28 @@ use std::iter::FusedIterator;
 use pdf_objects::fault::{Place, Sink};
 use pdf_objects::{Dict, Object, ObjectId, Resolve, Span, Unreadable, Value, Why};
 
+use pdf_objects::limits::{Budget, HOPS};
+
 use crate::fault::Fault;
-use crate::limits::Limits;
-use crate::{HOPS, followed};
+use crate::followed;
+use crate::limits::Caps;
 
 /// The entries of the name tree at `root`, in the order the tree is written:
 /// each key's bytes and its value. `root` may be a reference, followed as a
 /// node's kids are; null, or a reference to nothing, is a tree with no
-/// entries.
+/// entries. The walk owns `budget`, the call's, a unit of its work spent on
+/// each node read, and gives back what's left ([`Names::into_budget`]).
 ///
 /// A tree over a closure, a sink of one's own hearing what's read past:
 ///
 /// ```
 /// use std::collections::BTreeMap;
 ///
+/// use pdf_semantics::Fault;
 /// use pdf_semantics::pdf_objects::fault::{Place, Sink};
+/// use pdf_semantics::pdf_objects::limits::Budget;
 /// use pdf_semantics::pdf_objects::{Object, ObjectId, dict, resolve_fn};
 /// use pdf_semantics::tree::names;
-/// use pdf_semantics::{Fault, Limits};
 ///
 /// #[derive(Default)]
 /// struct Faults(Vec<Fault>);
@@ -92,7 +99,7 @@ use crate::{HOPS, followed};
 /// let resolve = resolve_fn(|id: ObjectId| objects.get(&id));
 /// let root = Object::from(dict! { "Kids" => vec![Object::reference(2), Object::reference(2)] });
 ///
-/// let mut walk = names(resolve, &root, &Limits::DEFAULT, Faults::default());
+/// let mut walk = names(resolve, &root, Budget::default(), Faults::default());
 /// let (key, value) = walk.next().unwrap().unwrap();
 /// assert_eq!((key, value.as_reference()), (&b"a"[..], Some(ObjectId::new(7, 0))));
 /// let (key, value) = walk.next().unwrap().unwrap();
@@ -106,10 +113,21 @@ use crate::{HOPS, followed};
 pub fn names<'o, R: Resolve<'o>, S: Sink<Fault>>(
     objects: R,
     root: &'o Object,
-    limits: &Limits,
+    budget: Budget,
     sink: S,
 ) -> Names<'o, R, S> {
-    Names(Walk::new(objects, root, limits, sink))
+    names_under(objects, root, Caps::DEFAULT, budget, sink)
+}
+
+/// [`names`], under `caps`.
+pub(crate) fn names_under<'o, R: Resolve<'o>, S: Sink<Fault>>(
+    objects: R,
+    root: &'o Object,
+    caps: Caps,
+    budget: Budget,
+    sink: S,
+) -> Names<'o, R, S> {
+    Names(Walk::new(objects, root, caps, budget, sink))
 }
 
 /// The entries of the number tree at `root`, as [`names`] gives a name
@@ -117,10 +135,21 @@ pub fn names<'o, R: Resolve<'o>, S: Sink<Fault>>(
 pub fn numbers<'o, R: Resolve<'o>, S: Sink<Fault>>(
     objects: R,
     root: &'o Object,
-    limits: &Limits,
+    budget: Budget,
     sink: S,
 ) -> Numbers<'o, R, S> {
-    Numbers(Walk::new(objects, root, limits, sink))
+    numbers_under(objects, root, Caps::DEFAULT, budget, sink)
+}
+
+/// [`numbers`], under `caps`.
+pub(crate) fn numbers_under<'o, R: Resolve<'o>, S: Sink<Fault>>(
+    objects: R,
+    root: &'o Object,
+    caps: Caps,
+    budget: Budget,
+    sink: S,
+) -> Numbers<'o, R, S> {
+    Numbers(Walk::new(objects, root, caps, budget, sink))
 }
 
 /// A name tree's entries, as [`names`] gives them.
@@ -162,6 +191,25 @@ macro_rules! walks {
             #[must_use]
             pub fn into_sink(self) -> S {
                 self.0.sink
+            }
+
+            /// What's left of the budget the walk was given.
+            #[must_use]
+            pub const fn budget(&self) -> &Budget {
+                &self.0.budget
+            }
+
+            /// What's left of the budget the walk was given, given back.
+            #[must_use]
+            pub fn into_budget(self) -> Budget {
+                self.0.budget
+            }
+
+            /// The budget and the sink given, what's left of the one, and
+            /// what the other was told.
+            #[must_use]
+            pub fn into_parts(self) -> (Budget, S) {
+                (self.0.budget, self.0.sink)
             }
         }
 
@@ -236,7 +284,9 @@ enum Reached<'o> {
 struct Walk<'o, R, S, K> {
     objects: R,
     sink: S,
-    limits: Limits,
+    caps: Caps,
+    /// The call's, a unit of its work each node read.
+    budget: Budget,
     /// The root, until it's asked for its first entry.
     root: Option<&'o Object>,
     /// The nodes from the root down to the one being read.
@@ -247,8 +297,6 @@ struct Walk<'o, R, S, K> {
     object: Option<ObjectId>,
     /// Every object reached by reference as a node or an array of one.
     seen: HashSet<ObjectId>,
-    /// How many nodes it's read.
-    nodes: usize,
     /// The last key given, when a sink wants faults.
     last: Option<K>,
     whole: bool,
@@ -256,17 +304,17 @@ struct Walk<'o, R, S, K> {
 }
 
 impl<'o, R: Resolve<'o>, S: Sink<Fault>, K: Key<'o>> Walk<'o, R, S, K> {
-    fn new(objects: R, root: &'o Object, limits: &Limits, sink: S) -> Walk<'o, R, S, K> {
+    fn new(objects: R, root: &'o Object, caps: Caps, budget: Budget, sink: S) -> Walk<'o, R, S, K> {
         Walk {
             objects,
             sink,
-            limits: *limits,
+            caps,
+            budget,
             root: Some(root),
             path: Vec::new(),
             entries: &[],
             object: None,
             seen: HashSet::new(),
-            nodes: 0,
             last: None,
             whole: true,
             done: false,
@@ -344,11 +392,13 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault>, K: Key<'o>> Walk<'o, R, S, K> {
     /// to its own entries; or says why not.
     fn enter(&mut self, value: &'o Object, depth: usize) -> Result<(), Unreadable> {
         let root = depth == 0;
-        if depth > self.limits.tree_depth {
+        if depth > self.caps.tree_depth {
             self.lost(value.at(), Fault::TreeTooDeep);
             return Ok(());
         }
-        if self.nodes >= self.limits.tree_nodes {
+        // A node is read only where a unit is left for it, charged once
+        // it's found to be one.
+        if self.budget.work_remaining() == 0 {
             self.lost(value.at(), Fault::TreeTooManyNodes);
             self.path.clear();
             return Ok(());
@@ -367,7 +417,8 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault>, K: Key<'o>> Walk<'o, R, S, K> {
             self.lost(node.at(), Fault::TreeNodeNotDictionary);
             return Ok(());
         };
-        self.nodes += 1;
+        // A unit is left, checked above, and nothing else spends it.
+        let _ = self.budget.charge_work(1);
         let limits = if self.sink.wants() {
             if !root && id.is_none() {
                 self.say(node.at(), Fault::TreeKidDirect);

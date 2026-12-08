@@ -7,7 +7,6 @@ use pdf_objects::{Dict, Object, ObjectId, Resolve, Span};
 
 use crate::error::Error;
 use crate::fault::Fault;
-use crate::limits::{LimitKind, Limits};
 
 /// Codec used to compress the image's sample stream after any leading standard filters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -219,51 +218,13 @@ pub(crate) fn read_bool<'o, R: Resolve<'o>>(
     Ok(raw.as_bool())
 }
 
-/// Checks `width` and `height` against `limits` before any pixel allocation.
-pub(crate) fn check_dimensions(width: u32, height: u32, limits: &Limits) -> Result<u64, Error> {
+/// The pixels of a `width × height` image, refusing a side of `0`: what its buffers come to is
+/// the budget's to bound, as each is made.
+pub(crate) fn check_dimensions(width: u32, height: u32) -> Result<u64, Error> {
     if width == 0 || height == 0 {
         return Err(Error::NotAnImage);
     }
-    if width > limits.max_width {
-        return Err(Error::Limit {
-            kind: LimitKind::Width,
-            value: u64::from(width),
-            max: u64::from(limits.max_width),
-        });
-    }
-    if height > limits.max_height {
-        return Err(Error::Limit {
-            kind: LimitKind::Height,
-            value: u64::from(height),
-            max: u64::from(limits.max_height),
-        });
-    }
-    let pixels = u64::from(width) * u64::from(height);
-    if pixels > limits.max_pixels {
-        return Err(Error::Limit {
-            kind: LimitKind::Pixels,
-            value: pixels,
-            max: limits.max_pixels,
-        });
-    }
-    Ok(pixels)
-}
-
-/// Checks that `bytes` fits within `limits.max_sample_bytes`.
-pub(crate) fn check_sample_budget(bytes: u64, limits: &Limits) -> Result<usize, Error> {
-    let max = limits.max_sample_bytes as u64;
-    if bytes > max {
-        return Err(Error::Limit {
-            kind: LimitKind::SampleBytes,
-            value: bytes,
-            max,
-        });
-    }
-    usize::try_from(bytes).map_err(|_| Error::Limit {
-        kind: LimitKind::SampleBytes,
-        value: bytes,
-        max,
-    })
+    Ok(u64::from(width) * u64::from(height))
 }
 
 /// Resolves a `/ColorSpace` entry from an image dictionary or `/Resources/ColorSpace`.

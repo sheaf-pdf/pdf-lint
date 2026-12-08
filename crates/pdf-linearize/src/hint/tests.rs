@@ -1,6 +1,8 @@
 //! The tables both ways, each held to bits laid out here by hand, one field at
 //! a time with no bit reader or writer, so neither way grades the other.
 
+use pdf_objects::limits::Bounds;
+
 use super::*;
 
 /// Bits by hand: each field in its width, high-order bit first, and `Pad` to go
@@ -112,7 +114,7 @@ fn page_table() -> PageOffsets {
 #[test]
 fn the_page_table_reads_and_writes_as_laid_out_by_hand() {
     let bytes = page_table_bytes();
-    let table = PageOffsets::read(&bytes, 3, &Limits::DEFAULT).unwrap();
+    let table = PageOffsets::read(&bytes, 3, &mut Bounds::DEFAULT.budget()).unwrap();
     assert_eq!(table, page_table());
     let mut written = Vec::new();
     table.write(&mut written).unwrap();
@@ -168,7 +170,10 @@ fn a_page_tables_header_is_as_narrow_as_readers_take() {
     assert_eq!(table.header.content_at_bits, 0);
     let mut bytes = Vec::new();
     table.write(&mut bytes).unwrap();
-    assert_eq!(PageOffsets::read(&bytes, 2, &Limits::DEFAULT), Ok(table));
+    assert_eq!(
+        PageOffsets::read(&bytes, 2, &mut Bounds::DEFAULT.budget()),
+        Ok(table)
+    );
 }
 
 #[test]
@@ -189,7 +194,7 @@ fn a_width_of_nothing_reads_nothing_and_32_reads_all() {
         F(0, 16),
         F(u64::from(u32::MAX), 32),
     ]);
-    let table = PageOffsets::read(&bytes, 1, &Limits::DEFAULT).unwrap();
+    let table = PageOffsets::read(&bytes, 1, &mut Bounds::DEFAULT.budget()).unwrap();
     assert_eq!(table.pages[0].objects, u64::from(u32::MAX));
     // The least and a difference of all 32 bits, which don't fit 32 bits.
     assert_eq!(table.pages[0].length, 2 * u64::from(u32::MAX));
@@ -227,7 +232,7 @@ fn the_shared_table_reads_and_writes_as_laid_out_by_hand() {
     let mut signature = [0; 16];
     signature[0] = 0xAA;
     signature[1] = 0xBB;
-    let table = SharedObjects::read(&bytes, &Limits::DEFAULT).unwrap();
+    let table = SharedObjects::read(&bytes, &mut Bounds::DEFAULT.budget()).unwrap();
     assert_eq!(
         table,
         SharedObjects {
@@ -283,7 +288,10 @@ fn a_shared_tables_header_is_as_table_f5_has_it() {
     assert_eq!(table.header.length_bits, 1);
     let mut bytes = Vec::new();
     table.write(&mut bytes).unwrap();
-    assert_eq!(SharedObjects::read(&bytes, &Limits::DEFAULT), Ok(table));
+    assert_eq!(
+        SharedObjects::read(&bytes, &mut Bounds::DEFAULT.budget()),
+        Ok(table)
+    );
 }
 
 #[test]
@@ -295,7 +303,10 @@ fn a_generic_and_an_extended_table_read_and_write_as_laid_out_by_hand() {
         objects: 3,
         length: 4,
     };
-    assert_eq!(Generic::read(&bytes, &Limits::DEFAULT), Ok(generic));
+    assert_eq!(
+        Generic::read(&bytes, &mut Bounds::DEFAULT.budget()),
+        Ok(generic)
+    );
     let mut written = Vec::new();
     generic.write(&mut written).unwrap();
     assert_eq!(written, bytes);
@@ -313,7 +324,10 @@ fn a_generic_and_an_extended_table_read_and_write_as_laid_out_by_hand() {
     ]);
     let table = Extended::of(generic, vec![16, 1, 0]);
     assert_eq!(table.id_bits, 5);
-    assert_eq!(Extended::read(&bytes, &Limits::DEFAULT), Ok(table.clone()));
+    assert_eq!(
+        Extended::read(&bytes, &mut Bounds::DEFAULT.budget()),
+        Ok(table.clone())
+    );
     let mut written = Vec::new();
     table.write(&mut written).unwrap();
     assert_eq!(written, bytes);
@@ -365,7 +379,7 @@ fn the_thumbnail_table_reads_and_writes_as_laid_out_by_hand() {
     };
     let table = Thumbnails::of(70, 900, pages, shared);
     assert_eq!(
-        Thumbnails::read(&bytes, &Limits::DEFAULT),
+        Thumbnails::read(&bytes, &mut Bounds::DEFAULT.budget()),
         Ok(table.clone())
     );
     let mut written = Vec::new();
@@ -419,14 +433,17 @@ fn the_embedded_file_table_reads_and_writes_as_laid_out_by_hand() {
         ],
     );
     assert_eq!(
-        EmbeddedFiles::read(&bytes, 4, &Limits::DEFAULT),
+        EmbeddedFiles::read(&bytes, 4, &mut Bounds::DEFAULT.budget()),
         Ok(table.clone())
     );
     let mut written = Vec::new();
     table.write(&mut written, 4).unwrap();
     assert_eq!(written, bytes);
     // In another width they're other values, so it's that one that's used.
-    assert_ne!(EmbeddedFiles::read(&bytes, 3, &Limits::DEFAULT), Ok(table));
+    assert_ne!(
+        EmbeddedFiles::read(&bytes, 3, &mut Bounds::DEFAULT.budget()),
+        Ok(table)
+    );
 }
 
 /// All of them, from where the keys say, each on a byte boundary.
@@ -488,7 +505,7 @@ fn tables_reads_each_from_where_its_key_says() {
     keys.files = key(&data);
     files.write(&mut data, pages.header.id_bits).unwrap();
 
-    let read = tables(&data, &keys, 3, &Limits::DEFAULT).unwrap();
+    let read = tables(&data, &keys, 3, &mut Bounds::DEFAULT.budget()).unwrap();
     assert_eq!(read.pages, pages);
     assert_eq!(read.shared, shared);
     assert_eq!(read.thumbnails, Some(thumbnails));
@@ -505,7 +522,7 @@ fn tables_reads_each_from_where_its_key_says() {
     // What isn't asked for isn't there.
     let mut few = HintKeys::new(keys.shared);
     few.outlines = keys.outlines;
-    let read = tables(&data, &few, 3, &Limits::DEFAULT).unwrap();
+    let read = tables(&data, &few, 3, &mut Bounds::DEFAULT.budget()).unwrap();
     assert_eq!(read.thumbnails, None);
     assert_eq!(read.outlines, Some(generic(10)));
 }
@@ -524,14 +541,14 @@ fn a_position_is_as_if_the_hint_stream_werent_there() {
 fn reading_past_the_data_is_an_error_at_the_bit() {
     let bytes = page_table_bytes();
     for len in 0..bytes.len() {
-        let read = PageOffsets::read(&bytes[..len], 3, &Limits::DEFAULT);
+        let read = PageOffsets::read(&bytes[..len], 3, &mut Bounds::DEFAULT.budget());
         assert!(
             matches!(read, Err(Error::PastEnd { .. })),
             "{len}: {read:?}"
         );
     }
     assert_eq!(
-        PageOffsets::read(&bytes[..3], 3, &Limits::DEFAULT),
+        PageOffsets::read(&bytes[..3], 3, &mut Bounds::DEFAULT.budget()),
         Err(Error::PastEnd {
             what: "the fewest objects a page has",
             bit: 0,
@@ -540,7 +557,7 @@ fn reading_past_the_data_is_an_error_at_the_bit() {
     );
     // Two fields in: the third starts at bit 64.
     assert_eq!(
-        PageOffsets::read(&bytes[..9], 3, &Limits::DEFAULT),
+        PageOffsets::read(&bytes[..9], 3, &mut Bounds::DEFAULT.budget()),
         Err(Error::PastEnd {
             what: "a page's number of objects",
             bit: 64,
@@ -550,7 +567,7 @@ fn reading_past_the_data_is_an_error_at_the_bit() {
     let mut bytes = Vec::new();
     Generic::default().write(&mut bytes).unwrap();
     for len in 0..bytes.len() {
-        let read = Generic::read(&bytes[..len], &Limits::DEFAULT);
+        let read = Generic::read(&bytes[..len], &mut Bounds::DEFAULT.budget());
         assert!(matches!(read, Err(Error::PastEnd { .. })), "{len}");
     }
 }
@@ -563,7 +580,7 @@ fn a_table_past_the_data_is_an_error() {
     let len = bytes.len() as u64;
     let keys = HintKeys::new(len);
     assert_eq!(
-        tables(&bytes, &keys, 3, &Limits::DEFAULT),
+        tables(&bytes, &keys, 3, &mut Bounds::DEFAULT.budget()),
         Err(Error::TableAt {
             table: Table::Shared,
             at: len,
@@ -571,7 +588,7 @@ fn a_table_past_the_data_is_an_error() {
         })
     );
     assert!(matches!(
-        tables(&[], &keys, 3, &Limits::DEFAULT),
+        tables(&[], &keys, 3, &mut Bounds::DEFAULT.budget()),
         Err(Error::TableAt {
             table: Table::PageOffsets,
             ..
@@ -582,7 +599,7 @@ fn a_table_past_the_data_is_an_error() {
     let mut keys = HintKeys::new(0);
     keys.labels = Some(u64::MAX);
     assert!(matches!(
-        tables(&[0; 200], &keys, 0, &Limits::DEFAULT),
+        tables(&[0; 200], &keys, 0, &mut Bounds::DEFAULT.budget()),
         Err(Error::TableAt {
             table: Table::Labels,
             at: u64::MAX,
@@ -627,7 +644,7 @@ fn a_width_past_32_is_an_error_before_its_used() {
     // The third field of each's header, where the first width is.
     let bytes = by_hand(&[F(1, 32), F(1, 32), F(33, 16), F(0, 64), F(0, 64), F(0, 64)]);
     assert_eq!(
-        PageOffsets::read(&bytes, 1, &Limits::DEFAULT),
+        PageOffsets::read(&bytes, 1, &mut Bounds::DEFAULT.budget()),
         Err(Error::Width {
             what: "a page's number of objects",
             width: 33,
@@ -635,7 +652,7 @@ fn a_width_past_32_is_an_error_before_its_used() {
     );
     let bytes = by_hand(&[F(0, 64), F(0, 64), F(40_000, 16), F(0, 64)]);
     assert_eq!(
-        SharedObjects::read(&bytes, &Limits::DEFAULT),
+        SharedObjects::read(&bytes, &mut Bounds::DEFAULT.budget()),
         Err(Error::Width {
             what: "a shared entry's count of objects",
             width: 40_000,
@@ -645,7 +662,7 @@ fn a_width_past_32_is_an_error_before_its_used() {
     let mut bytes = Vec::new();
     table.write(&mut bytes, 1).unwrap();
     assert_eq!(
-        EmbeddedFiles::read(&bytes, 33, &Limits::DEFAULT),
+        EmbeddedFiles::read(&bytes, 33, &mut Bounds::DEFAULT.budget()),
         Err(Error::Width {
             what: "an embedded file's identifier",
             width: 33,
@@ -659,7 +676,7 @@ fn a_width_past_32_is_an_error_before_its_used() {
 #[test]
 fn a_count_is_checked_before_theres_room_for_it() {
     assert_eq!(
-        PageOffsets::read(&[], u32::MAX, &Limits::DEFAULT),
+        PageOffsets::read(&[], u32::MAX, &mut Bounds::DEFAULT.budget()),
         Err(Error::TooManyPages {
             pages: u64::from(u32::MAX),
             limit: 0xFFFFE,
@@ -683,23 +700,23 @@ fn a_count_is_checked_before_theres_room_for_it() {
         ])
     };
     assert_eq!(
-        PageOffsets::read(&widths(1), 0xFFFFE, &Limits::DEFAULT),
+        PageOffsets::read(&widths(1), 0xFFFFE, &mut Bounds::DEFAULT.budget()),
         Err(Error::PastEnd {
             what: "the page offset table's entries",
             bit: 288,
             bits: 288,
         })
     );
-    let mut limits = Limits::DEFAULT;
-    limits.hint_entries = 1000;
+    let thousand = Bounds::DEFAULT.with_work(1000);
     assert_eq!(
-        PageOffsets::read(&widths(0), 1001, &limits),
-        Err(Error::TooManyEntries {
-            entries: 1001,
+        PageOffsets::read(&widths(0), 1001, &mut thousand.budget()),
+        Err(Error::Budget(BudgetExhausted::Work {
+            used: 0,
+            requested: 1001,
             limit: 1000,
-        })
+        }))
     );
-    assert!(PageOffsets::read(&widths(0), 1000, &limits).is_ok());
+    assert!(PageOffsets::read(&widths(0), 1000, &mut thousand.budget()).is_ok());
 
     // A page's count of shared objects asks for four billion, with widths of 0
     // for them too.
@@ -720,11 +737,12 @@ fn a_count_is_checked_before_theres_room_for_it() {
     ]);
     bytes.extend_from_slice(&[0xFF; 4]);
     assert_eq!(
-        PageOffsets::read(&bytes, 1, &Limits::DEFAULT),
-        Err(Error::TooManyEntries {
-            entries: 1 + u64::from(u32::MAX),
-            limit: 1 << 24,
-        })
+        PageOffsets::read(&bytes, 1, &mut Bounds::DEFAULT.budget()),
+        Err(Error::Budget(BudgetExhausted::Work {
+            used: 1,
+            requested: u64::from(u32::MAX),
+            limit: 1 << 30,
+        }))
     );
 
     // Each other table's count.
@@ -737,7 +755,7 @@ fn a_count_is_checked_before_theres_room_for_it() {
         F(0, 16),
     ]);
     assert_eq!(
-        SharedObjects::read(&shared, &Limits::DEFAULT),
+        SharedObjects::read(&shared, &mut Bounds::DEFAULT.budget()),
         Err(Error::PastEnd {
             what: "the shared object table's entries",
             bit: 192,
@@ -746,17 +764,30 @@ fn a_count_is_checked_before_theres_room_for_it() {
     );
     let extended = by_hand(&[F(0, 64), F(0, 64), F(u64::from(u32::MAX), 32), F(1, 16)]);
     assert_eq!(
-        Extended::read(&extended, &Limits::DEFAULT),
+        Extended::read(&extended, &mut Bounds::DEFAULT.budget()),
         Err(Error::PastEnd {
             what: "an extended table's identifiers",
             bit: 176,
             bits: 176,
         })
     );
-    let extended = by_hand(&[F(0, 64), F(0, 64), F(1 << 25, 32), F(0, 16)]);
+    // Identifiers of no bits, more than the work there is, and as many as
+    // there's work for but not the memory to keep.
+    let extended = by_hand(&[F(0, 64), F(0, 64), F(1 << 31, 32), F(0, 16)]);
     assert!(matches!(
-        Extended::read(&extended, &Limits::DEFAULT),
-        Err(Error::TooManyEntries { .. })
+        Extended::read(&extended, &mut Bounds::DEFAULT.budget()),
+        Err(Error::Budget(BudgetExhausted::Work { .. }))
+    ));
+    let extended = by_hand(&[F(0, 64), F(0, 64), F(1 << 20, 32), F(0, 16)]);
+    let small = Bounds::DEFAULT.with_memory(4 << 20);
+    assert!(Extended::read(&extended, &mut small.budget()).is_ok());
+    let smaller = small.with_memory((4 << 20) - 1);
+    assert!(matches!(
+        Extended::read(&extended, &mut smaller.budget()),
+        Err(Error::Budget(BudgetExhausted::Bytes {
+            requested: 0x40_0000,
+            ..
+        }))
     ));
     let thumbnails = by_hand(&[
         F(0, 64),
@@ -770,7 +801,7 @@ fn a_count_is_checked_before_theres_room_for_it() {
         F(0, 64),
     ]);
     assert!(matches!(
-        Thumbnails::read(&thumbnails, &Limits::DEFAULT),
+        Thumbnails::read(&thumbnails, &mut Bounds::DEFAULT.budget()),
         Err(Error::PastEnd {
             what: "the thumbnail table's entries",
             ..
@@ -778,7 +809,7 @@ fn a_count_is_checked_before_theres_room_for_it() {
     ));
     let files = by_hand(&[F(0, 64), F(u64::from(u32::MAX), 32), F(1, 16), F(0, 48)]);
     assert!(matches!(
-        EmbeddedFiles::read(&files, 1, &Limits::DEFAULT),
+        EmbeddedFiles::read(&files, 1, &mut Bounds::DEFAULT.budget()),
         Err(Error::PastEnd {
             what: "the embedded file table's entries",
             ..
@@ -787,9 +818,9 @@ fn a_count_is_checked_before_theres_room_for_it() {
 }
 
 /// What's charged goes on from table to table, so a stream can't ask for the
-/// cap from each.
+/// whole budget from each.
 #[test]
-fn one_count_of_entries_covers_all_the_tables() {
+fn one_budget_covers_all_the_tables() {
     let mut data = Vec::new();
     PageOffsets::default().write(&mut data).unwrap();
     SharedObjects::default().write(&mut data).unwrap();
@@ -799,16 +830,17 @@ fn one_count_of_entries_covers_all_the_tables() {
     data.extend_from_slice(&empty);
     keys.form = Some(at);
     keys.structure = Some(at);
-    let mut limits = Limits::DEFAULT;
-    limits.hint_entries = 1200;
-    assert!(tables(&data, &keys, 0, &limits).is_ok());
-    limits.hint_entries = 1199;
+    let mut budget = Bounds::DEFAULT.with_work(1200).budget();
+    assert!(tables(&data, &keys, 0, &mut budget).is_ok());
+    assert_eq!(budget.work_used(), 1200);
+    let mut budget = Bounds::DEFAULT.with_work(1199).budget();
     assert_eq!(
-        tables(&data, &keys, 0, &limits),
-        Err(Error::TooManyEntries {
-            entries: 1200,
+        tables(&data, &keys, 0, &mut budget),
+        Err(Error::Budget(BudgetExhausted::Work {
+            used: 600,
+            requested: 600,
             limit: 1199,
-        })
+        }))
     );
 }
 

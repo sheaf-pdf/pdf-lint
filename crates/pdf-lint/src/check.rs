@@ -232,6 +232,8 @@ use std::num::ParseIntError;
 use std::rc::Rc;
 
 use pdf_objects::Resolve;
+use pdf_objects::limits::{Bounds, Budget};
+use pdf_semantics::PAGE_DEPTH;
 use pdf_semantics::date::Date;
 use pdf_structure::pdf_filters;
 use pdf_structure::write::KeptOut;
@@ -263,10 +265,6 @@ pub(crate) use structure::{Packet, read_packet};
 /// stops going in. A real file nests a few.
 pub const NESTING: usize = 64;
 
-/// How many `/Parent`s up an inheritable key is looked for: PDFium's
-/// `kMaxPageLevel`.
-const PAGE_TREE_DEPTH: usize = 1024;
-
 /// How many references a value goes through to its object, as one chain.
 const REFERENCES: usize = 64;
 
@@ -290,10 +288,21 @@ pub const CONTENT_BUDGET: usize = 2 << 30;
 
 /// How many bytes of fonts' streams a check of a file decodes in all, their
 /// `/ToUnicode`s, embedded CMaps and Type 3 glyphs, unless
-/// [`Options::font_budget`] says another: 256 MiB. A font whose streams
-/// decode past what's left of it isn't read whole: what it told before the
-/// budget ran out is found, and it's counted as not checked.
+/// [`Options::font_budget`] says another: 256 MiB, the memory of one budget
+/// (pdf-objects' `Budget`, of [`Bounds::DEFAULT`] otherwise) the file's fonts
+/// are read within, carried from one font to the next. A font whose streams
+/// decode past what's left of it, or whose reading runs out of the budget's
+/// work, isn't read whole: what it told before the budget ran out is found,
+/// and it's counted as not checked.
 pub const FONT_BUDGET: usize = 256 << 20;
+
+/// What the predicates read the file's trees within, a budget of these each
+/// walk they keep the result of (a name tree's, the form's fields' or the
+/// structure tree's): 1,000,000 nodes of work, and 16 MiB of memory, of the
+/// fields' fully qualified names or of what reading the structure tree's
+/// arrays again under other pages holds, numbers of ours, which ISO 32000-2
+/// doesn't set. Past them, what wasn't read is unknown, never false.
+const PREDICATE_BOUNDS: Bounds = Bounds::DEFAULT.with_work(1_000_000).with_memory(16 << 20);
 
 /// How a writer made an object it wrote.
 ///
@@ -1491,9 +1500,9 @@ pub fn check(source: &dyn Source, hold: &Hold, options: &Options) -> Report {
 /// walk is over, what was asked of it kept for the check: at most
 /// 256 of them, the newest first, their cross-reference entries in all at
 /// most four times what the file's reading may list
-/// ([`Limits::entries`](crate::bytes::Limits::entries)), each under the
-/// file's reading's limits but a 64th of its budget
-/// ([`Limits::budget`](crate::bytes::Limits::budget)), so that what they
+/// ([`Reading::listable`](crate::bytes::Reading::listable)), each under the
+/// file's reading's bounds but a 64th of its memory
+/// ([`Bounds::memory`](crate::bytes::Bounds::memory)), so that what they
 /// decode and keep is at most four times what the file's may. Past either,
 /// for a revision whose end isn't known, and where the object doesn't read
 /// there, it's counted as not checked, as [`check`] counts it.
@@ -1501,13 +1510,14 @@ pub fn check(source: &dyn Source, hold: &Hold, options: &Options) -> Report {
 /// And whether a file that says it's linearized holds (ISO 32000-2, Annex
 /// F), as pdf-linearize's check judges it from the file's reading and the
 /// document read whole beside it (pdf-linearize's
-/// `family::facts_with_reading`), under that crate's own caps, so the file
-/// isn't read whole again ([`Rule::Linearization`],
-/// [`Report::linearized`]); or, of one linearized as first written and
-/// updated after, that it was ([`Rule::Updated`]), and whether it held as
-/// first written, judged so of the file's first bytes, up to where its
-/// `/L` says, read as a file of their own under the file's reading's own
-/// limits.
+/// `family::facts_with_reading`), within a budget of
+/// [`Bounds::DEFAULT`](crate::bytes::Bounds::DEFAULT) for the facts and
+/// another for the check, so the file isn't read whole again
+/// ([`Rule::Linearization`], [`Report::linearized`]); or, of one linearized
+/// as first written and updated after, that it was ([`Rule::Updated`]), and
+/// whether it held as first written, judged so of the file's first bytes, up
+/// to where its `/L` says, read as a file of their own under the file's
+/// reading's own bounds.
 #[must_use]
 pub fn check_with_reading<S: ByteSource>(
     file: &WithReading<S>,
@@ -1553,7 +1563,7 @@ fn walking<R>(
     reads: Option<&dyn Reads>,
     hold: &Hold,
     options: &Options,
-    f: impl FnOnce(&mut Walk, usize) -> R,
+    f: impl FnOnce(&mut Walk, Budget) -> R,
 ) -> R {
     let version = options.version.unwrap_or_else(|| file_version(source));
     let written = source.trailer();
@@ -1592,13 +1602,15 @@ fn walking<R>(
     // Which fonts have Latin characters, before the walk, which the
     // predicates read; the fonts read for it, within the file's budget, are
     // the pass's after.
-    let mut font_budget = options.font_budget.unwrap_or(FONT_BUDGET);
+    let memory = options.font_budget.unwrap_or(FONT_BUDGET);
+    let mut font_budget = Bounds::DEFAULT.with_memory(memory).budget();
     let (latin, fonts_read) = fonts::latin(source, &mut font_budget);
     // What every predicate of the file is evaluated in, once.
     let file = FileCx::new(trailer, version, source)
         .size(source.size())
         .extensions(&extensions)
         .latin(&latin)
+        .bounds(PREDICATE_BOUNDS)
         .grammar(grammar());
     let file = match &pages {
         Some(pages) => file.pages(pages),
@@ -1655,6 +1667,7 @@ fn walking<R>(
             let file = FileCx::new(dict, version, as_of)
                 .size(end.or(source.size()))
                 .extensions(&extensions)
+                .bounds(PREDICATE_BOUNDS)
                 .grammar(grammar());
             Earlier {
                 revision,
@@ -2072,7 +2085,7 @@ const UNTOLD: &str = "an earlier revision's trailer, before a revision whose num
 /// Why the earlier revisions' trailers of a file aren't checked, every
 /// object held, when the reader read more than one cross-reference section
 /// but kept no revisions: their numbers are more in all than it reads
-/// entries ([`Limits::entries`](crate::bytes::Limits::entries)).
+/// entries ([`Reading::listable`](crate::bytes::Reading::listable)).
 const UNKEPT: &str = "the earlier revisions' trailers, which the reader didn't keep";
 
 /// An earlier revision's trailer, as `table`, not checked for `why`.
@@ -3952,7 +3965,7 @@ impl<'a> Walk<'a> {
     fn up<T>(&self, dict: &'a Dict, mut f: impl FnMut(&'a Dict) -> Option<T>) -> Option<T> {
         let mut seen = HashSet::new();
         let mut at = dict;
-        for _ in 0..PAGE_TREE_DEPTH {
+        for _ in 0..PAGE_DEPTH {
             let (id, parent) = match at.get(b"Parent").map(|p| self.resolve(p)) {
                 Some(Ok((id, parent))) => match parent.value() {
                     Value::Dict(parent) => (id, parent),
@@ -4447,7 +4460,7 @@ impl<'a> Walk<'a> {
     /// order it reached them, the spaces first, through pdf-color and
     /// pdf-fonts, the fonts' streams within `budget` bytes decoded in all:
     /// see the module's documentation.
-    fn graphics(&mut self, budget: usize) {
+    fn graphics(&mut self, budget: Budget) {
         self.spaces();
         self.fonts(budget);
     }
@@ -8000,13 +8013,11 @@ mod tests {
         assert_eq!(report.checked.get("FileTrailer"), Some(&3), "{report}");
         assert_eq!(trailers(&check(&doc, &some, &Options::default())), []);
 
-        // Read listing no more than three entries: the four later
-        // revisions list four numbers in all, so none is kept.
-        let mut options = bytes::Options::DEFAULT;
-        options.limits.entries = Some(3);
-        let doc = (bytes::Reading::open(&file.out[..], &options))
-            .and_then(bytes::Reading::into_document)
-            .unwrap();
+        // None kept, as the reader keeps none where the later revisions
+        // list more numbers in all than it reads entries: its sections
+        // read all the same.
+        let mut doc = bytes::document(&file.out, &bytes::Options::DEFAULT);
+        doc.set_revisions(Vec::new());
         assert!(doc.revisions().is_empty() && doc.faults().is_empty());
         let report = check(&doc, &all, &Options::default());
         assert_eq!(missing(&report), Vec::<String>::new(), "{report}");
@@ -11132,7 +11143,7 @@ mod tests {
     /// it read all of it; what failed the walk is what's left unread.
     fn name_tree_keys<'a, R: Resolve<'a>>(objects: R, root: &'a Object) -> (Vec<&'a [u8]>, bool) {
         let mut walk =
-            pdf_semantics::tree::names(objects, root, &pdf_semantics::Limits::DEFAULT, ());
+            pdf_semantics::tree::names(objects, root, pdf_objects::limits::Budget::default(), ());
         let keys = walk
             .by_ref()
             .filter_map(Result::ok)

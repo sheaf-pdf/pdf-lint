@@ -3,9 +3,11 @@
 //! save, counted from its operations; content that can't be read gives
 //! the operations' error, never a count.
 
+use pdf_objects::limits::Budget;
+
 use crate::error::Error;
 use crate::inline::ResCx;
-use crate::limits::Limits;
+use crate::limits::{CodedEnds, ReadAs};
 use crate::operations::Operation;
 use crate::page::Concat;
 use crate::phases::phase;
@@ -21,15 +23,17 @@ use crate::phases::phase;
 /// the same pass; [`balance`] counts a page's.
 ///
 /// ```
-/// use pdf_content_streams::{Balance, Concat, Limits, ResCx, balance};
+/// use pdf_content_streams::pdf_objects::limits::Budget;
+/// use pdf_content_streams::{Balance, CodedEnds, Concat, ResCx, balance};
 ///
 /// let page = Concat::new(&[b"Q q q 1 0 0 1 9 9 cm", b"Q"]);
 /// let res = ResCx::none();
-/// let counted = balance(&page, &res, &Limits::DEFAULT).unwrap();
+/// let mut budget = Budget::default();
+/// let counted = balance(&page, &res, CodedEnds::StandIn, &mut budget).unwrap();
 /// assert_eq!((counted.net, counted.min_prefix), (0, -1));
 ///
 /// let mut stepped = Balance::default();
-/// for op in page.operations(&res, &Limits::DEFAULT) {
+/// for op in page.operations(&res, budget) {
 ///     stepped.take(&op.unwrap());
 /// }
 /// assert_eq!(stepped, counted);
@@ -58,23 +62,41 @@ impl Balance {
     }
 }
 
-/// How `content`'s `q`s and `Q`s balance, its operations read with `res`
-/// under `limits`; the error that stops them, if one does.
+/// How `content`'s `q`s and `Q`s balance, its operations read with `res`,
+/// inline images' coded data's ends found as `ends` says, spending
+/// `budget`; the error that stops them, if one does.
 ///
 /// # Errors
 ///
 /// The [`Error`] that stops its operations
 /// ([`operations`](fn@crate::operations)).
-pub fn balance(content: &Concat, res: &ResCx, limits: &Limits) -> Result<Balance, Error> {
+pub fn balance(
+    content: &Concat,
+    res: &ResCx,
+    ends: CodedEnds,
+    budget: &mut Budget,
+) -> Result<Balance, Error> {
+    balance_as(content, res, ReadAs::new(ends), budget)
+}
+
+/// [`balance`], its operations read as `how` says.
+pub(crate) fn balance_as(
+    content: &Concat,
+    res: &ResCx,
+    how: ReadAs,
+    budget: &mut Budget,
+) -> Result<Balance, Error> {
     phase!(
         DEBUG,
         "balance",
         len = content.bytes().len(),
         streams = content.stream_count(),
     );
-    let mut balance = Balance::default();
-    for op in content.operations(res, limits) {
-        balance.take(&op?);
-    }
-    Ok(balance)
+    content.lend(res, how, budget, |operations| {
+        let mut balance = Balance::default();
+        for op in operations {
+            balance.take(&op?);
+        }
+        Ok(balance)
+    })
 }

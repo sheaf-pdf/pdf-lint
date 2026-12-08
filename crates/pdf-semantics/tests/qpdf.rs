@@ -11,7 +11,6 @@ use std::path::Path;
 
 use pdf_fixtures::qpdf::Qpdf;
 use pdf_objects::{Object, ObjectId, Version, dict};
-use pdf_semantics::Limits;
 use pdf_semantics::pages::{FANOUT, write};
 use pdf_structure::source::Document;
 
@@ -23,7 +22,7 @@ use pdf_structure::source::Document;
 fn file_of(n: usize, fanout: usize) -> (Vec<u8>, Vec<ObjectId>) {
     let mut doc = Document::new(Version::new(1, 7), dict! {});
     let pages: Vec<ObjectId> = (0..n).map(|_| doc.new_id()).collect();
-    let mut written = write(&pages, fanout, &Limits::DEFAULT, || doc.new_id()).unwrap();
+    let mut written = write(&pages, fanout, || doc.new_id()).unwrap();
     written.nodes[0].1.push("Resources", dict! {});
     for (id, node) in written.nodes {
         doc.set(id, node);
@@ -119,7 +118,7 @@ fn qpdf_checks_written_outlines_labels_attachments_viewer_info_and_xmp() {
 
     let mut doc = Document::new(Version::new(1, 7), dict! {});
     let pages: Vec<ObjectId> = (0..3).map(|_| doc.new_id()).collect();
-    let mut written_pages = write(&pages, FANOUT, &Limits::DEFAULT, || doc.new_id()).unwrap();
+    let mut written_pages = write(&pages, FANOUT, || doc.new_id()).unwrap();
     written_pages.nodes[0].1.push("Resources", dict! {});
     for (id, node) in written_pages.nodes {
         doc.set(id, node);
@@ -142,8 +141,7 @@ fn qpdf_checks_written_outlines_labels_attachments_viewer_info_and_xmp() {
             .with_children([OutlineNode::new("Details").with_dest(Dest::fit(pages[1]))]),
         OutlineNode::new("Appendix").with_uri("https://example.org"),
     ];
-    let written_outlines =
-        pdf_semantics::outlines::write(&outline_tree, &Limits::DEFAULT, || doc.new_id()).unwrap();
+    let written_outlines = pdf_semantics::outlines::write(&outline_tree, || doc.new_id()).unwrap();
     for (id, node) in written_outlines.nodes {
         doc.set(id, node);
     }

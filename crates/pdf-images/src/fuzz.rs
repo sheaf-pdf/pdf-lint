@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use pdf_content_streams::{ResCx, operations};
 use pdf_filters::{Level, Reading as FilterReading};
 use pdf_objects::fault::Place;
+use pdf_objects::limits::Bounds;
 use pdf_objects::streams::DecodedStream;
 use pdf_objects::{
     Dict, Object, ObjectId, Resolve, Rules, Stream, Streams, Unreadable, Value, Why, dict,
@@ -13,9 +14,9 @@ use pdf_objects::{
 use crate::inline_chain::decode_inline_standard;
 use crate::{
     Bilevel, DecodeOptions, EncodeError, Error, Fault, ImageCodec, JpegCmyk, JpegColorSpace,
-    Limits, SampleData, decode_inline_with, decode_stream_raw_with, decode_stream_with,
-    decode_xobject_raw, decode_xobject_raw_with, decode_xobject_with, encode_ccitt_g4, encode_jpeg,
-    encode_raw_flate, encode_rgba_flate, wrap_jpeg, wrap_jpeg_with,
+    SampleData, decode_inline_with, decode_stream_raw_with, decode_stream_with, decode_xobject_raw,
+    decode_xobject_raw_with, decode_xobject_with, encode_ccitt_g4, encode_jpeg, encode_raw_flate,
+    encode_rgba_flate, wrap_jpeg, wrap_jpeg_with,
 };
 
 struct FuzzStore {
@@ -56,13 +57,18 @@ impl Streams for &FuzzStore {
             *self,
             &stream.dict,
             bytes,
-            limit,
+            &Bounds::DEFAULT
+                .with_stream_bytes(limit)
+                .with_memory(limit)
+                .budget(),
             FilterReading::Pdfium,
             Some(Place::new(Some(id), None)),
             &mut (),
         )
         .map_err(|e| match e {
-            crate::Error::Limit { .. } => Unreadable::new(id, Why::Limit, "past limit"),
+            crate::Error::TooLarge { .. } | crate::Error::Budget(_) => {
+                Unreadable::new(id, Why::Limit, "past limit")
+            }
             crate::Error::UnsupportedFilter { .. } => {
                 Unreadable::new(id, Why::Filter, "unsupported filter")
             }
@@ -72,25 +78,20 @@ impl Streams for &FuzzStore {
     }
 }
 
-fn tight_limits() -> Limits {
-    let mut lim = Limits::DEFAULT;
-    lim.max_width = 256;
-    lim.max_height = 256;
-    lim.max_pixels = 65_536;
-    lim.max_sample_bytes = 512 * 1024;
-    lim.max_encoded_bytes = 256 * 1024;
-    lim
-}
+/// The bounds each decode's budget is made of: half a megabyte a buffer, 2 MiB in all.
+const BOUNDS: Bounds = Bounds::DEFAULT
+    .with_stream_bytes(512 << 10)
+    .with_memory(2 << 20)
+    .with_work(1 << 16);
 
 /// Exercises all `pdf-images` codecs, standard filter chains, `/Mask`, `/SMask` + `/Matte`,
 /// `/Decode`, inline images, scrubbing, re-encoders (the Group 4 encoder's round trip among
-/// them), fax data in images past PDFium's fax limit, and fault-sink parity invariants on
-/// arbitrary `data` without panicking.
+/// them), fax data in images past PDFium's fax limit, and fault-sink parity invariants (the same
+/// result, and as much of the budget spent) on arbitrary `data` without panicking.
 pub fn images(data: &[u8]) {
     if data.len() < 6 {
         return;
     }
-    let lim = tight_limits();
     let mode = data[0];
     let w = i64::from((data[1] % 32).max(1));
     let h = i64::from((data[2] % 32).max(1));
@@ -201,20 +202,21 @@ pub fn images(data: &[u8]) {
         }
         _ => {
             let res = ResCx::none();
-            let mut ops = operations(payload, &res, &lim.content);
+            let mut ops = operations(payload, &res, BOUNDS.budget());
             let empty_store = FuzzStore {
                 objects: BTreeMap::new(),
             };
             while let Some(Ok(op)) = ops.next() {
                 if let Some(inline) = op.inline_image() {
                     let mut faults: Vec<(Place, Fault)> = Vec::new();
+                    let (mut spent1, mut spent2) = (BOUNDS.budget(), BOUNDS.budget());
                     let r1 = decode_inline_with(
                         &empty_store,
                         &inline,
                         payload,
                         None,
                         &DecodeOptions::PDFIUM,
-                        &lim,
+                        &mut spent1,
                         &mut (),
                     );
                     let r2 = decode_inline_with(
@@ -223,10 +225,11 @@ pub fn images(data: &[u8]) {
                         payload,
                         None,
                         &DecodeOptions::PDFIUM,
-                        &lim,
+                        &mut spent2,
                         &mut faults,
                     );
                     assert_eq!(r1, r2);
+                    assert_eq!(spent1, spent2);
                 }
             }
             return;
@@ -322,9 +325,12 @@ pub fn images(data: &[u8]) {
         };
 
         let mut faults_raw: Vec<(Place, Fault)> = Vec::new();
-        let raw_silent = decode_xobject_raw(&store, id, None, &opts, &lim);
-        let raw_loud = decode_xobject_raw_with(&store, id, None, &opts, &lim, &mut faults_raw);
+        let (mut spent_silent, mut spent_loud) = (BOUNDS.budget(), BOUNDS.budget());
+        let raw_silent = decode_xobject_raw(&store, id, None, &opts, &mut spent_silent);
+        let raw_loud =
+            decode_xobject_raw_with(&store, id, None, &opts, &mut spent_loud, &mut faults_raw);
         assert_eq!(raw_silent.is_ok(), raw_loud.is_ok());
+        assert_eq!(spent_silent, spent_loud);
 
         // `JBIG2Decode` ignores `Rules`; when raw decoding already fails, skip repeating the
         // same failing JBIG2 decode through the RGBA entry points and the second rule set.
@@ -333,9 +339,12 @@ pub fn images(data: &[u8]) {
         }
 
         let mut faults_rgba: Vec<(Place, Fault)> = Vec::new();
-        let rgba_silent = decode_xobject_with(&store, id, None, &opts, &lim, &mut ());
-        let rgba_loud = decode_xobject_with(&store, id, None, &opts, &lim, &mut faults_rgba);
+        let (mut spent_silent, mut spent_loud) = (BOUNDS.budget(), BOUNDS.budget());
+        let rgba_silent = decode_xobject_with(&store, id, None, &opts, &mut spent_silent, &mut ());
+        let rgba_loud =
+            decode_xobject_with(&store, id, None, &opts, &mut spent_loud, &mut faults_rgba);
         assert_eq!(rgba_silent, rgba_loud);
+        assert_eq!(spent_silent, spent_loud);
 
         if let (Ok(mut raw), Ok(rgba)) = (raw_silent, rgba_silent) {
             let fill = [0_u16; 16];
@@ -354,11 +363,25 @@ pub fn images(data: &[u8]) {
                 )
                 && let Ok(enc) = encode_raw_flate(&raw, None, Level::NONE)
             {
-                let _ = decode_stream_with(&store, &enc.stream, None, &opts, &lim, &mut ());
+                let _ = decode_stream_with(
+                    &store,
+                    &enc.stream,
+                    None,
+                    &opts,
+                    &mut BOUNDS.budget(),
+                    &mut (),
+                );
             }
             if rgba.width() <= 16 && rgba.height() <= 16 {
                 let enc = encode_rgba_flate(&rgba, Level::NONE).unwrap();
-                let _ = decode_stream_with(&store, &enc.stream, None, &opts, &lim, &mut ());
+                let _ = decode_stream_with(
+                    &store,
+                    &enc.stream,
+                    None,
+                    &opts,
+                    &mut BOUNDS.budget(),
+                    &mut (),
+                );
                 let _ = rgba.to_png().unwrap();
             }
         }
@@ -381,9 +404,15 @@ pub fn images(data: &[u8]) {
         let empty = FuzzStore {
             objects: BTreeMap::new(),
         };
-        let decoded =
-            decode_stream_with(&empty, &stream, None, &DecodeOptions::PDFIUM, &lim, &mut ())
-                .unwrap();
+        let decoded = decode_stream_with(
+            &empty,
+            &stream,
+            None,
+            &DecodeOptions::PDFIUM,
+            &mut BOUNDS.budget(),
+            &mut (),
+        )
+        .unwrap();
         assert_eq!(decoded.width(), jw);
         assert_eq!(decoded.height(), jh);
 
@@ -407,7 +436,7 @@ pub fn images(data: &[u8]) {
             &wrapped,
             None,
             &DecodeOptions::PDFIUM,
-            &lim,
+            &mut BOUNDS.budget(),
             &mut (),
         )
         .unwrap();
@@ -447,14 +476,16 @@ pub fn images(data: &[u8]) {
             apply_masks: true,
         };
         let mut faults: Vec<(Place, Fault)> = Vec::new();
-        let raw = decode_stream_raw_with(&empty, &fax, None, &opts, &lim, &mut faults).unwrap();
+        let mut budget = BOUNDS.budget();
+        let raw =
+            decode_stream_raw_with(&empty, &fax, None, &opts, &mut budget, &mut faults).unwrap();
         assert!(faults.is_empty());
         assert!(matches!(
             raw.samples(),
             SampleData::Packed { bpc: 1, data: back, .. } if *back == given
         ));
         read_back.push(raw.samples().clone());
-        let shown = raw.to_rgba8(&empty, &opts, &lim).unwrap();
+        let shown = raw.to_rgba8(&empty, &opts, &mut budget).unwrap();
         // Black where the polarity said: opaque black in a gray image, painted in a stencil.
         for y in 0..fh {
             for x in 0..fw {
@@ -470,8 +501,15 @@ pub fn images(data: &[u8]) {
             }
         }
         let twin = encode_raw_flate(&raw, None, Level::NONE).unwrap();
-        let twin_shown =
-            decode_stream_with(&empty, &twin.stream, None, &opts, &lim, &mut ()).unwrap();
+        let twin_shown = decode_stream_with(
+            &empty,
+            &twin.stream,
+            None,
+            &opts,
+            &mut BOUNDS.budget(),
+            &mut (),
+        )
+        .unwrap();
         assert_eq!(twin_shown, shown);
     }
     assert!(read_back[0] == read_back[1]);
@@ -489,8 +527,8 @@ pub fn images(data: &[u8]) {
 
     // The input's bytes as fax data in an image as wide as PDFium's fax limit or wider, at a
     // width and a `/Columns` from the edges past it or from 16 bits of the input, 1 to 4 rows,
-    // a `/Rows` of the height, of none or past the limit, in each coding, read raw under limits
-    // that let any width through and hold the samples to half a megabyte. Under PDFium's rules
+    // a `/Rows` of the height, of none or past the limit, in each coding, read raw under bounds
+    // that hold a buffer to half a megabyte. Under PDFium's rules
     // the limit is on the decoder's columns and rows, not on the image's size: where PDFium
     // makes no decoder of them (`ccitt::pdf::DecodeParms::pdfium_params`), or the decoder's row is fewer bytes
     // than the image's, there's no image. Under ISO 32000-2's the decoder takes any `u32` of
@@ -534,10 +572,6 @@ pub fn images(data: &[u8]) {
         },
         payload.to_vec(),
     );
-    let mut wide_lim = tight_limits();
-    wide_lim.max_width = u32::MAX;
-    wide_lim.max_pixels = 4 << 20;
-    wide_lim.max_sample_bytes = 512 * 1024;
     let given = if wcolumns == 0 {
         i64::from(ww)
     } else {
@@ -558,7 +592,7 @@ pub fn images(data: &[u8]) {
         u64::try_from(given).map_or(0, row_bytes)
     };
     let budget = row_bytes(u64::from(ww)) * u64::from(wh) + own_row;
-    let past_budget = budget > wide_lim.max_sample_bytes as u64;
+    let past_budget = budget > BOUNDS.stream_bytes as u64;
     for rules in [Rules::Pdfium, Rules::Iso] {
         let opts = DecodeOptions {
             color: pdf_color::EvalOptions::from_spaces(rules, None),
@@ -566,8 +600,18 @@ pub fn images(data: &[u8]) {
             apply_masks: true,
         };
         let mut faults: Vec<(Place, Fault)> = Vec::new();
-        let silent = decode_stream_raw_with(&empty, &wide_image, None, &opts, &wide_lim, &mut ());
-        let loud = decode_stream_raw_with(&empty, &wide_image, None, &opts, &wide_lim, &mut faults);
+        let (mut spent_silent, mut spent_loud) = (BOUNDS.budget(), BOUNDS.budget());
+        let silent =
+            decode_stream_raw_with(&empty, &wide_image, None, &opts, &mut spent_silent, &mut ());
+        let loud = decode_stream_raw_with(
+            &empty,
+            &wide_image,
+            None,
+            &opts,
+            &mut spent_loud,
+            &mut faults,
+        );
+        assert_eq!(spent_silent, spent_loud);
         match (&silent, &loud) {
             (Ok(quiet), Ok(heard)) => {
                 assert!(quiet.samples() == heard.samples());
@@ -576,8 +620,7 @@ pub fn images(data: &[u8]) {
             (Err(quiet), Err(heard)) => assert_eq!(quiet, heard),
             _ => panic!("the silent and the loud decode part"),
         }
-        let within_caps = u64::from(ww) * u64::from(wh) <= wide_lim.max_pixels
-            && payload.len() <= wide_lim.max_encoded_bytes;
+        let within_caps = payload.len() <= BOUNDS.stream_bytes;
         if rules == Rules::Pdfium && (past || payload.is_empty()) {
             if within_caps {
                 assert!(
@@ -591,7 +634,10 @@ pub fn images(data: &[u8]) {
                     "{loud:?}"
                 );
             } else {
-                assert!(matches!(loud, Err(Error::Limit { .. })), "{loud:?}");
+                assert!(
+                    matches!(loud, Err(Error::TooLarge { .. } | Error::Budget(_))),
+                    "{loud:?}"
+                );
             }
         }
         if rules == Rules::Iso && past_budget {
@@ -617,7 +663,7 @@ pub fn images(data: &[u8]) {
             &wrapped,
             None,
             &DecodeOptions::PDFIUM,
-            &lim,
+            &mut BOUNDS.budget(),
             &mut (),
         );
     }
@@ -629,7 +675,6 @@ pub fn over<'o, O>(objects: O, trailer: &'o Dict)
 where
     O: Resolve<'o> + Streams + Copy,
 {
-    let lim = tight_limits();
     let mut stack: Vec<ObjectId> = trailer.iter().flat_map(|(_, v)| v.references()).collect();
     let mut visited = std::collections::BTreeSet::new();
     let mut images_checked = 0_usize;
@@ -651,9 +696,13 @@ where
                     apply_masks: true,
                 };
                 let mut faults: Vec<(Place, Fault)> = Vec::new();
-                let silent = decode_xobject_with(objects, id, None, &opts, &lim, &mut ());
-                let loud = decode_xobject_with(objects, id, None, &opts, &lim, &mut faults);
+                let (mut spent_silent, mut spent_loud) = (BOUNDS.budget(), BOUNDS.budget());
+                let silent =
+                    decode_xobject_with(objects, id, None, &opts, &mut spent_silent, &mut ());
+                let loud =
+                    decode_xobject_with(objects, id, None, &opts, &mut spent_loud, &mut faults);
                 assert_eq!(silent, loud);
+                assert_eq!(spent_silent, spent_loud);
             }
             images_checked += 1;
             if images_checked >= 32 {

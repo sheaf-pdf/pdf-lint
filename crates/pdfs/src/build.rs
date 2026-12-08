@@ -10,8 +10,10 @@ use pdf_annots::DefaultAppearance;
 use pdf_content_streams::{ContentWriter, Res, ResBody, Reserved, ResourceNeeds};
 use pdf_filters::Prediction;
 use pdf_fonts::Std14;
+use pdf_objects::limits::Budget;
 use pdf_objects::object::{Data, Stream, Value};
 use pdf_objects::{Dict, Object, ObjectId, dict, text};
+use pdf_semantics::PAGE_DEPTH;
 use pdf_semantics::files::{NewEmbeddedFile, write_embedded};
 use pdf_semantics::info::{self, Info};
 use pdf_semantics::labels::{self, LabelRange};
@@ -24,7 +26,6 @@ use pdf_structure::Document;
 use pdf_structure::write::{self, Deflate};
 
 use crate::error::Error;
-use crate::limits::Limits;
 
 /// The resource a standard 14 font is, to draw text in it
 /// ([`ContentWriter::font`]): its dictionary, pdf-fonts'
@@ -328,16 +329,13 @@ pub fn set_metadata(doc: &mut Document, meta: &Metadata) -> Result<ObjectId, Err
 /// # Errors
 ///
 /// [`Error::NoCatalog`] if `/Root` names no catalog, or [`Error::OutlinesWrite`]
-/// if `items` exceeds `limits` or contains an invalid RGB color.
-pub fn set_outlines(
-    doc: &mut Document,
-    items: &[OutlineNode],
-    limits: &pdf_semantics::Limits,
-) -> Result<ObjectId, Error> {
+/// if `items` nest past pdf-semantics' `OUTLINE_DEPTH` or contain an invalid
+/// RGB color.
+pub fn set_outlines(doc: &mut Document, items: &[OutlineNode]) -> Result<ObjectId, Error> {
     if doc.catalog().is_none() {
         return Err(Error::NoCatalog);
     }
-    let written = outlines::write(items, limits, || doc.new_id())?;
+    let written = outlines::write(items, || doc.new_id())?;
     for (id, node) in written.nodes {
         doc.set(id, node);
     }
@@ -380,7 +378,8 @@ pub fn set_catalog_view(doc: &mut Document, view: &CatalogView) -> Result<(), Er
 /// stream with `deflate`), registers its `/Filespec` in `doc`'s catalog
 /// `/Names /EmbeddedFiles` name tree (preserving any existing entries), and—when
 /// `spec.relationship.is_some()`—appends the `/Filespec` reference to the
-/// catalog's `/AF` array. Returns the `/Filespec` [`ObjectId`].
+/// catalog's `/AF` array. Returns the `/Filespec` [`ObjectId`]. The name
+/// tree's walk spends `budget`'s work, a unit a node.
 ///
 /// # Errors
 ///
@@ -391,7 +390,7 @@ pub fn add_embedded_file(
     doc: &mut Document,
     spec: &NewEmbeddedFile,
     data: Vec<u8>,
-    limits: &pdf_semantics::Limits,
+    budget: &mut Budget,
     deflate: Deflate,
 ) -> Result<ObjectId, Error> {
     let mut existing_entries: Vec<(Vec<u8>, Object)> = Vec::new();
@@ -399,10 +398,16 @@ pub fn add_embedded_file(
         let catalog = doc.catalog().ok_or(Error::NoCatalog)?;
         let names_d = owned(doc, catalog.get(b"Names"));
         if let Some(ef_root) = names_d.get(b"EmbeddedFiles") {
-            for item in names(&*doc, ef_root, limits, ()) {
+            // The walk holds the budget while it reads, and gives back
+            // what's left, however it ends.
+            let mut walk = names(&*doc, ef_root, budget.take(), ());
+            let read = walk.by_ref().try_for_each(|item| {
                 let (k, v) = item?;
                 existing_entries.push((k.to_vec(), v.clone()));
-            }
+                Ok::<(), Error>(())
+            });
+            *budget = walk.into_budget();
+            read?;
         }
         let af_vec = catalog
             .get(b"AF")
@@ -458,7 +463,9 @@ pub fn add_embedded_file(
 /// another font's, under the first free one pdf-forms'
 /// [`font_name`](pdf_forms::default_resources::font_name) gives, and `/DA`
 /// is written again to name it: the name its last `Tf` reads alone
-/// replaced, every other byte of the string as it was. The font's
+/// replaced, every other byte of the string as it was. `/DA` is read, and
+/// read again to rename it, within `budget`, as content is: one it runs out
+/// in names no font, so registers nothing. The font's
 /// object is the number a resource already written names
 /// ([`Res::written`]), as an embedded font's is; a resource of objects is
 /// written first, as [`resource`] writes one, here for each annotation. The
@@ -477,9 +484,10 @@ pub fn add_annot(
     doc: &mut Document,
     page_id: ObjectId,
     built: pdf_annots::BuiltAnnot,
+    budget: &mut Budget,
     deflate: Deflate,
 ) -> Result<ObjectId, Error> {
-    add_annot_in(doc, &mut HashMap::new(), page_id, built, deflate)
+    add_annot_in(doc, &mut HashMap::new(), page_id, built, budget, deflate)
 }
 
 /// [`add_annot`], a resource of objects the font is written once through
@@ -489,13 +497,14 @@ pub(crate) fn add_annot_in(
     written: &mut HashMap<Res, ObjectId>,
     page_id: ObjectId,
     mut built: pdf_annots::BuiltAnnot,
+    budget: &mut Budget,
     deflate: Deflate,
 ) -> Result<ObjectId, Error> {
     if doc.get_dict(page_id).is_none() {
         return Err(Error::NoPageTree);
     }
     if let Some(font) = built.da_font.take() {
-        register(doc, written, &mut built.dict, &font, deflate)?;
+        register(doc, written, &mut built.dict, &font, budget, deflate)?;
     }
     let mut ro_id = None;
     if let Some(ro) = built.redact_overlay.take() {
@@ -544,17 +553,18 @@ fn annot_stream(
 
 /// `font` put in `doc`'s form's default resources under the name the
 /// annotation `dict`'s `/DA` gives it, or the first free one after it, and
-/// `/DA` written again where that moved ([`add_annot`]). Nothing where `/DA`
-/// names no font.
+/// `/DA` written again where that moved ([`add_annot`]), each read within
+/// `budget`. Nothing where `/DA` names no font.
 fn register(
     doc: &mut Document,
     written: &mut HashMap<Res, ObjectId>,
     dict: &mut Dict,
     font: &Res,
+    budget: &mut Budget,
     deflate: Deflate,
 ) -> Result<(), Error> {
     let da = dict.get(b"DA").and_then(Object::as_bytes);
-    let da = da.and_then(|da| DefaultAppearance::parse(da, &pdf_content_streams::Limits::DEFAULT));
+    let da = da.and_then(|da| DefaultAppearance::parse(da, budget));
     let Some(mut da) = da else {
         return Ok(());
     };
@@ -603,7 +613,7 @@ fn register(
     }
     if name != wanted {
         let written = (dict.get(b"DA").and_then(Object::as_bytes))
-            .and_then(|written| renamed(written, &name));
+            .and_then(|written| renamed(written, &name, budget));
         match written {
             Some(written) => dict.set("DA", Object::bytes(written)),
             // What was read of it, written anew: for a name that can't be
@@ -622,21 +632,28 @@ fn register(
 /// the name operand of its last `Tf` that has one, which is the font read
 /// from it, replaced, and every other byte as it was, the operators a
 /// reader of default appearances doesn't model and the numbers as written
-/// among them. `None` where `da` doesn't read as content, no `Tf` names a
-/// font, or `name` can't be written as a name.
-fn renamed(da: &[u8], name: &[u8]) -> Option<Vec<u8>> {
+/// among them, read within `budget`. `None` where `da` doesn't read as
+/// content, within `budget` or at all, no `Tf` names a font, or `name` can't
+/// be written as a name.
+fn renamed(da: &[u8], name: &[u8], budget: &mut Budget) -> Option<Vec<u8>> {
     use pdf_content_streams::{Operator, ResCx, operations};
 
-    let limits = pdf_content_streams::Limits::DEFAULT;
     let mut at = None;
-    for step in operations(da, &ResCx::none(), &limits) {
+    // The reading holds the budget while it reads, and gives back what's
+    // left, however it ends.
+    let none = ResCx::none();
+    let mut steps = operations(da, &none, budget.take());
+    let read = steps.by_ref().try_for_each(|step| {
         let step = step.ok()?;
         if step.operator() == Operator::Font
             && let Some(font) = step.arg(1).filter(|font| font.name().is_some())
         {
             at = Some(font.range());
         }
-    }
+        Some(())
+    });
+    *budget = steps.into_budget();
+    read?;
     let at = at?;
     let mut out = Vec::with_capacity(da.len() + name.len());
     out.extend_from_slice(da.get(..at.start)?);
@@ -658,12 +675,14 @@ fn held(doc: &Document, value: Option<&Object>) -> (Option<ObjectId>, Option<Dic
     }
 }
 
-/// Flattens eligible annotations on `page_id` in `doc` according to `opts` and
-/// `limits`, isolating any existing `/Contents` streams inside `q ... Q`
+/// Flattens eligible annotations on `page_id` in `doc` according to `opts`,
+/// isolating any existing `/Contents` streams inside `q ... Q`
 /// without decompressing untouched base streams (so copy-on-write and
 /// incremental updates remain intact), binding new `/Resources/XObject` entries,
 /// and updating `/Annots`. Its annotations and their appearances are read by
-/// the document's rules ([`Document::rules`]).
+/// the document's rules ([`Document::rules`]) within `budget`, and the
+/// resources it inherits through as many `/Parent`s as PDFium's page tree is
+/// deep (pdf-semantics' [`PAGE_DEPTH`]), which a `/Parent` that loops stops at.
 ///
 /// `/Redact` marks stay on the page, undrawn, unless `opts` sets
 /// [`include_redactions`](pdf_annots::FlattenOpts::include_redactions):
@@ -673,29 +692,20 @@ fn held(doc: &Document, value: Option<&Object>) -> (Option<ObjectId>, Option<Dic
 /// # Errors
 ///
 /// [`Error::NoPageTree`] if `page_id` is not a dictionary in `doc`,
-/// [`Error::Annots`] if `plan_flatten` fails, or [`Error::Write`] if deflating
-/// the overlay content stream fails.
+/// [`Error::Annots`] if `plan_flatten` fails, past `budget` among it, or
+/// [`Error::Write`] if deflating the overlay content stream fails.
 pub fn flatten_page(
     doc: &mut Document,
     page_id: ObjectId,
     opts: pdf_annots::FlattenOpts,
-    limits: &Limits,
+    budget: &mut Budget,
     deflate: Deflate,
 ) -> Result<pdf_annots::FlattenPlan, Error> {
-    let annots_limits = limits.reading_annots();
     let plan = {
         let page_dict = doc.get_dict(page_id).ok_or(Error::NoPageTree)?;
         let res = inherited_resources(doc, page_dict);
         let rules = doc.rules();
-        pdf_annots::plan_flatten(
-            &*doc,
-            page_dict,
-            Some(page_id),
-            res,
-            rules,
-            opts,
-            &annots_limits,
-        )?
+        pdf_annots::plan_flatten(&*doc, page_dict, Some(page_id), res, rules, opts, budget)?
     };
     if !plan.changed() {
         return Ok(plan);
@@ -770,8 +780,11 @@ pub fn flatten_page(
     Ok(plan)
 }
 
+/// The `/Resources` `cur` holds, or the nearest of its `/Parent`s' within
+/// [`PAGE_DEPTH`] of it, as PDFium's page tree is read; none past that, a
+/// `/Parent` that loops among it.
 fn inherited_resources<'d>(doc: &'d Document, mut cur: &'d Dict) -> Option<&'d Object> {
-    for _ in 0..64 {
+    for _ in 0..PAGE_DEPTH {
         if let Some(res) = cur.get(b"Resources") {
             return Some(res);
         }

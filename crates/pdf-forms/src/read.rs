@@ -1,12 +1,12 @@
 //! Internal object-following and typed dictionary-entry helpers.
 
 use pdf_objects::fault::{Place, Sink};
+use pdf_objects::limits::{Budget, HOPS};
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{Dict, Object, ObjectId, Resolve, Span, Str, Unreadable, Value, Why, text};
 
 use crate::error::Error;
 use crate::fault::Fault;
-use crate::limits::Limits;
 
 /// An array reached through an entry, with the object it was read within.
 pub(crate) type ArrayAt<'o> = (&'o [Object], Option<ObjectId>);
@@ -18,7 +18,7 @@ pub(crate) type EntryAt<'o> = (&'o Object, Option<ObjectId>);
 pub(crate) struct Reader<'s, R, S: ?Sized> {
     pub(crate) objects: R,
     pub(crate) rules: Rules,
-    pub(crate) limits: &'s Limits,
+    pub(crate) budget: &'s mut Budget,
     pub(crate) sink: &'s mut S,
 }
 
@@ -32,7 +32,7 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'_, R, S> {
 
     /// Follows `value` through its references to what it names: `None` for
     /// `null`, a dangling reference, a damaged object, or a chain past
-    /// [`Limits::hops`]. The second value is the object the result was read
+    /// `pdf_objects::limits::HOPS`. The second value is the object the result was read
     /// within: its own number when it was reached by reference, else `within`.
     pub(crate) fn reached(
         &mut self,
@@ -46,14 +46,14 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'_, R, S> {
 
     /// Follows `value` as [`reached`](Self::reached) does, but gives a `null`
     /// it comes to as the object it is: `None` for a dangling reference, a
-    /// damaged object, or a chain past [`Limits::hops`] alone.
+    /// damaged object, or a chain past `pdf_objects::limits::HOPS` alone.
     fn followed(
         &mut self,
         value: &'o Object,
         within: Option<ObjectId>,
     ) -> Result<Option<(&'o Object, Option<ObjectId>)>, Error> {
         let (mut at, mut last) = (value, None);
-        for _ in 0..self.limits.hops {
+        for _ in 0..HOPS {
             match at.value() {
                 Value::Ref(id) => {
                     last = Some(*id);
@@ -146,15 +146,28 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'_, R, S> {
         }
     }
 
+    /// A text string entry, decoded to be kept: what it decodes to is
+    /// charged to the budget's memory, as [`decoded`](Self::decoded) does.
     pub(crate) fn text_entry(
         &mut self,
         dict: &'o Dict,
         within: Option<ObjectId>,
         key: &'static str,
     ) -> Result<Option<String>, Error> {
-        Ok(self
-            .bytes_entry(dict, within, key)?
-            .map(|bytes| text::decode_str(bytes, self.rules)))
+        match self.bytes_entry(dict, within, key)? {
+            Some(bytes) => Ok(Some(self.decoded(bytes)?)),
+            None => Ok(None),
+        }
+    }
+
+    /// The text string `bytes` decoded to be kept, its text charged to the
+    /// budget's memory: a string many items or fields reach by reference is
+    /// decoded and kept once for each, so what's kept is charged as each is
+    /// decoded, not as the file holds it.
+    pub(crate) fn decoded(&mut self, bytes: &[u8]) -> Result<String, Error> {
+        let text = text::decode_str(bytes, self.rules);
+        self.budget.charge_bytes(text.len())?;
+        Ok(text)
     }
 
     pub(crate) fn bytes_entry(
@@ -209,7 +222,7 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'_, R, S> {
     /// An integer entry as [`int_entry`](Self::int_entry) reads it, told
     /// apart from one that reaches no object: `None` where the entry is
     /// absent or reaches no object (a reference to none, or to a damaged one,
-    /// or a chain past [`Limits::hops`]), `Some(None)` where it reaches
+    /// or a chain past `pdf_objects::limits::HOPS`), `Some(None)` where it reaches
     /// `null`, held directly or by the object a reference names, or an object
     /// that gives no integer.
     pub(crate) fn held_int_entry(

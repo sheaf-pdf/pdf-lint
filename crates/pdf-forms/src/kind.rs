@@ -2,12 +2,12 @@
 //! place of one.
 
 use pdf_objects::fault::Sink;
+use pdf_objects::limits::Budget;
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{Dict, Object, ObjectId, Resolve};
 
 use crate::error::Error;
 use crate::fault::Fault;
-use crate::limits::Limits;
 use crate::read::Reader;
 
 /// The kind of interactive form a document holds, as a viewer tells them
@@ -31,10 +31,10 @@ use crate::read::Reader;
 ///
 /// use pdf_forms::pdf_objects::pdf_tokenizer::Rules;
 /// use pdf_forms::pdf_objects::{Object, ObjectId, dict};
-/// use pdf_forms::{FormKind, Limits};
+/// use pdf_forms::FormKind;
 ///
 /// let none = HashMap::<ObjectId, Object>::new();
-/// let read = |catalog| FormKind::read(&none, catalog, Rules::Pdfium, &Limits::DEFAULT).unwrap();
+/// let read = |catalog| FormKind::read(&none, catalog, Rules::Pdfium).unwrap();
 ///
 /// let bare = dict! { "Type" => Object::name("Catalog") };
 /// assert_eq!(read(&bare), FormKind::None);
@@ -97,9 +97,8 @@ impl FormKind {
         objects: R,
         catalog: &'o Dict,
         rules: Rules,
-        limits: &Limits,
     ) -> Result<Self, Error> {
-        Self::read_with(objects, catalog, rules, limits, &mut ())
+        Self::read_with(objects, catalog, rules, &mut ())
     }
 
     /// The kind of form a document holds, as [`read`](Self::read) reads it,
@@ -114,13 +113,12 @@ impl FormKind {
         objects: R,
         catalog: &'o Dict,
         rules: Rules,
-        limits: &Limits,
         sink: &mut S,
     ) -> Result<Self, Error> {
         let mut reader = Reader {
             objects,
             rules,
-            limits,
+            budget: &mut Budget::unlimited(),
             sink,
         };
         let Some((form, id)) = reader.dict_entry(catalog, None, "AcroForm")? else {
@@ -182,7 +180,7 @@ mod tests {
     use super::*;
 
     fn kinds(catalog: &Dict, objects: &HashMap<ObjectId, Object>) -> (FormKind, FormKind) {
-        let read = |rules| FormKind::read(objects, catalog, rules, &Limits::DEFAULT).unwrap();
+        let read = |rules| FormKind::read(objects, catalog, rules).unwrap();
         (read(Rules::Pdfium), read(Rules::Iso))
     }
 
@@ -304,11 +302,9 @@ mod tests {
         let told = |xfa: Object, rules| {
             let catalog = dict! { "AcroForm" => dict! { "XFA" => xfa } };
             let mut faults: Vec<(Place, Fault)> = Vec::new();
-            let kind =
-                FormKind::read_with(&objects, &catalog, rules, &Limits::DEFAULT, &mut faults)
-                    .unwrap();
+            let kind = FormKind::read_with(&objects, &catalog, rules, &mut faults).unwrap();
             // A sink changes nothing of what's read.
-            let quiet = FormKind::read(&objects, &catalog, rules, &Limits::DEFAULT).unwrap();
+            let quiet = FormKind::read(&objects, &catalog, rules).unwrap();
             assert_eq!(kind, quiet);
             let faults: Vec<Fault> = faults.into_iter().map(|(_, fault)| fault).collect();
             (kind, faults)
@@ -347,8 +343,7 @@ mod tests {
         let catalog = dict! { "AcroForm" => 1 };
         for rules in [Rules::Iso, Rules::Pdfium] {
             let mut faults: Vec<(Place, Fault)> = Vec::new();
-            let kind =
-                FormKind::read_with(&objects, &catalog, rules, &Limits::DEFAULT, &mut faults);
+            let kind = FormKind::read_with(&objects, &catalog, rules, &mut faults);
             assert_eq!(kind.unwrap(), FormKind::None);
             assert!(matches!(
                 faults[..],
@@ -371,15 +366,15 @@ mod tests {
         ] {
             let catalog = dict! { "AcroForm" => dict! { "XFA" => xfa } };
             for (rules, expected) in [(Rules::Pdfium, pdfium), (Rules::Iso, iso)] {
-                let form = Form::read(&objects, &catalog, rules, &Limits::DEFAULT)
+                let form = Form::read(&objects, &catalog, rules, &mut Budget::default())
                     .unwrap()
                     .unwrap();
-                let kind = FormKind::read(&objects, &catalog, rules, &Limits::DEFAULT).unwrap();
+                let kind = FormKind::read(&objects, &catalog, rules).unwrap();
                 assert_eq!((form.has_xfa(), kind.has_xfa()), (expected, expected));
             }
         }
         let bare = dict! { "AcroForm" => dict! {} };
-        let form = Form::read(&objects, &bare, Rules::Iso, &Limits::DEFAULT);
+        let form = Form::read(&objects, &bare, Rules::Iso, &mut Budget::default());
         assert!(!form.unwrap().unwrap().has_xfa());
     }
 
@@ -396,12 +391,7 @@ mod tests {
         }
         let catalog = dict! { "AcroForm" => Object::reference(5) };
         for rules in [Rules::Pdfium, Rules::Iso] {
-            let read = FormKind::read(
-                Locked(std::marker::PhantomData),
-                &catalog,
-                rules,
-                &Limits::DEFAULT,
-            );
+            let read = FormKind::read(Locked(std::marker::PhantomData), &catalog, rules);
             assert!(matches!(read, Err(Error::Unreadable(u)) if u.why == Why::Locked));
         }
     }

@@ -1,69 +1,53 @@
-//! Resource caps bounding untrusted PDF image decoding.
+//! What decoding an image spends of the call's [`Budget`].
+//!
+//! Each buffer a decode makes of an image's bytes is one item: the stream as its standard
+//! filters leave it, the samples, an alpha channel, the `RGBA8` pixels, a codec's working planes,
+//! and what a fax decode holds beside its rows. An item comes to no more than the budget's
+//! [`stream_bytes`](pdf_objects::limits::Bounds::stream_bytes), past which the image is refused
+//! alone ([`Error::TooLarge`]), and is charged to its memory as it's made, past what's left of
+//! which the budget runs out ([`Error::Budget`]). What a codec will make is checked to fit before
+//! it's decoded, and charged as it's made.
 
-/// Resource limits enforced before and during image decoding.
-///
-/// Every dimension, pixel count, and buffer size is checked **before** allocating pixel buffers or
-/// running image codecs so adversarial headers cannot exhaust memory.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct Limits {
-    /// Maximum allowed image `/Width` in pixels (`32_768` by default).
-    pub max_width: u32,
-    /// Maximum allowed image `/Height` in pixels (`32_768` by default).
-    pub max_height: u32,
-    /// Maximum total pixel count `width * height` (`134_217_728`, i.e., 128 megapixels by default).
-    pub max_pixels: u64,
-    /// Maximum unpacked sample, RGBA8, or transient `JPXDecode` `f32` wavelet working-plane buffer
-    /// size (`width * height * channels * 4` bytes) (`256 MiB` by default).
-    ///
-    /// Of a `CCITTFaxDecode` image it counts, with the image's bytes, what the decode holds
-    /// beside them: the decoder's own row where `/Columns` isn't the width, and the most its
-    /// working rows can come to, 8 bytes for each of its columns, or 12 where
-    /// `/DamagedRowsBeforeError` applies, under [`Rules::Iso`](pdf_objects::Rules::Iso) in
-    /// Group 3 with `/EndOfLine` (256 KiB or 384 KiB at 32,768 columns). So a
-    /// [`LimitKind::SampleBytes`] error's value can be more than the image's own bytes.
-    pub max_sample_bytes: usize,
-    /// Maximum byte length read from `Streams::decoded_standard` or subsidiary streams such as
-    /// `/JBIG2Globals` (`64 MiB` by default).
-    pub max_encoded_bytes: usize,
-    /// Resource limits forwarded to [`pdf_color`] when parsing and evaluating `/ColorSpace`.
-    pub color: pdf_color::Limits,
-    /// Resource limits forwarded to [`pdf_content_streams`] when expanding inline image parameters.
-    pub content: pdf_content_streams::Limits,
-}
+use pdf_objects::limits::{Budget, BudgetExhausted};
 
-impl Default for Limits {
-    fn default() -> Self {
-        Self::DEFAULT
+use crate::error::Error;
+
+/// What `bytes` of an item are past: the budget's `stream_bytes`, or what's left of its memory.
+pub(crate) fn past(budget: &Budget, bytes: u64) -> Error {
+    let max = budget.stream_bytes() as u64;
+    if bytes > max {
+        Error::TooLarge { bytes, max }
+    } else {
+        Error::Budget(BudgetExhausted::Bytes {
+            used: budget.bytes_used(),
+            requested: usize::try_from(bytes).unwrap_or(usize::MAX),
+            limit: budget.bytes_limit(),
+        })
     }
 }
 
-impl Limits {
-    /// Default resource caps suitable for untrusted PDF documents.
-    pub const DEFAULT: Limits = Limits {
-        max_width: 32_768,
-        max_height: 32_768,
-        max_pixels: 128 * 1024 * 1024,
-        max_sample_bytes: 256 * 1024 * 1024,
-        max_encoded_bytes: 64 * 1024 * 1024,
-        color: pdf_color::Limits::DEFAULT,
-        content: pdf_content_streams::Limits::DEFAULT,
-    };
+/// What a stream asked for within the budget's [`Budget::stream_limit`] and found longer is
+/// past: what's left of its memory where that's the less, else its `stream_bytes`.
+pub(crate) fn past_stream(budget: &Budget) -> Error {
+    if budget.bytes_remaining() <= budget.stream_bytes() {
+        past(budget, (budget.bytes_remaining() as u64).saturating_add(1))
+    } else {
+        past(budget, (budget.stream_bytes() as u64).saturating_add(1))
+    }
 }
 
-/// Which cap of [`Limits`] refused an image.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub enum LimitKind {
-    /// `/Width` exceeded [`Limits::max_width`].
-    Width,
-    /// `/Height` exceeded [`Limits::max_height`].
-    Height,
-    /// `width * height` exceeded [`Limits::max_pixels`].
-    Pixels,
-    /// Decoded sample or RGBA buffer size, with what a fax decode holds beside the image's
-    /// bytes, exceeded [`Limits::max_sample_bytes`].
-    SampleBytes,
-    /// Encoded or standard-filtered stream size exceeded [`Limits::max_encoded_bytes`].
-    EncodedBytes,
+/// `bytes` as a `usize`, where they'd fit as one item within what's left of `budget`, without
+/// charging them: for what a codec makes once it's run.
+pub(crate) fn fits(bytes: u64, budget: &Budget) -> Result<usize, Error> {
+    match usize::try_from(bytes) {
+        Ok(n) if n <= budget.stream_bytes() && n <= budget.bytes_remaining() => Ok(n),
+        _ => Err(past(budget, bytes)),
+    }
+}
+
+/// `bytes` as a `usize`, charged to `budget` as one item: for a buffer about to be made.
+pub(crate) fn charge(bytes: u64, budget: &mut Budget) -> Result<usize, Error> {
+    let n = fits(bytes, budget)?;
+    budget.charge_bytes(n)?;
+    Ok(n)
 }

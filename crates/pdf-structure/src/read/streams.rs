@@ -936,7 +936,7 @@ fn a_streams_data_that_doesnt_decode_cleanly_is_an_error_holding_what_did() {
     assert_eq!(error.data, b"Hello");
     let file = a_stream("/Filter /FlateDecode", &fixture::zlib(&[b'a'; 4096]), &[]);
     let mut options = Options::DEFAULT;
-    options.limits.stream = 100;
+    options.bounds.stream_bytes = 100;
     let reading = open(&file, &[], &options);
     let Err(Error::Decode(error)) = reading.decoded_within(ObjectId::new(2, 0), usize::MAX) else {
         panic!("decoded past its limit")
@@ -986,7 +986,7 @@ fn a_streams_data_handed_out_leaves_the_reading_the_whole_read() {
     let (objects, _) = objects_2_and_3();
     let file = filtered(false, " /Filter /FlateDecode", &fixture::zlib(&objects));
     let mut options = Options::DEFAULT;
-    options.limits.budget = objects.len();
+    options.bounds.memory = objects.len();
     let reading = open(&file, &[], &options);
     assert_eq!(
         reading
@@ -1074,7 +1074,7 @@ fn decoded_within_holds_its_limit_for_a_stream_with_or_without_filters() {
     // without filters held to it as one with them is, whatever the caller
     // asks; and a viewer is told the reader's cap stopped it.
     let mut options = Options::DEFAULT;
-    options.limits.stream = 4;
+    options.bounds.stream_bytes = 4;
     let small = open(&file, &[], &options);
     for limit in [100, usize::MAX] {
         cut(
@@ -1162,7 +1162,7 @@ mod through_streams {
             assert!(matches!(given, Ok(Cow::Owned(_))), "{id:?}");
         }
         let mut options = Options::DEFAULT;
-        options.limits.stream = 4;
+        options.bounds.stream_bytes = 4;
         let small = Reading::open(&file[..], &options).unwrap();
         assert_eq!(asked(&small, ObjectId::new(2, 0), 1000), Err(Why::Capped));
         assert_eq!(asked(&small, ObjectId::new(3, 0), 1000), Err(Why::Capped));
@@ -1269,7 +1269,7 @@ mod through_streams {
         };
         let why = |file: &[u8], cap: usize, id: ObjectId| {
             let mut options = Options::DEFAULT;
-            options.limits.stream = cap;
+            options.bounds.stream_bytes = cap;
             let reading = Reading::open(file, &options).unwrap();
             let source: &dyn Source = &reading;
             let resolved = Resolve::try_resolve(&source, id);
@@ -1562,9 +1562,9 @@ mod through_streams {
         assert_eq!(cut.data, &ccitt[..3]);
         assert_eq!(cut.faults, [(0, Fault::Limit)]);
 
-        // `Limits::stream` cap reports `Why::Capped` when smaller than caller's `limit`.
+        // `Bounds::stream_bytes` reports `Why::Capped` when smaller than caller's `limit`.
         let mut small_opts = Options::DEFAULT;
-        small_opts.limits.stream = 512;
+        small_opts.bounds.stream_bytes = 512;
         let small = Reading::open(&file[..], &small_opts).unwrap();
         assert_eq!(
             Streams::decoded_standard(&small, ObjectId::new(5, 0), usize::MAX)

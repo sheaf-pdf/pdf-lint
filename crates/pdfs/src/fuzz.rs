@@ -10,7 +10,7 @@ use std::ops::{ControlFlow, Range};
 use pdf_crypt::Password;
 use pdf_linearize::check::Verdict;
 use pdf_objects::version::Version;
-use pdf_objects::{Dict, Object, ObjectId, Why};
+use pdf_objects::{Bounds, Dict, Object, ObjectId, Why};
 use pdf_semantics::info::Info;
 use pdf_semantics::xmp::Claims;
 use pdf_structure::Encryption;
@@ -33,7 +33,7 @@ use pdf_objects::{Resolve, Streams};
 #[cfg(feature = "embed")]
 use pdf_semantics::pages::Inheritable;
 
-use crate::{Document, Error, Limits, Options, Pdf};
+use crate::{Document, Error, Options, Pdf};
 
 /// The password of what [`read`] writes under a new encryption.
 const PASSWORD: &str = "fuzz";
@@ -49,6 +49,7 @@ struct Answers {
     claims: Result<Option<Claims>, String>,
     pages: Result<Vec<Result<Content, String>>, String>,
     verdict: Result<Verdict, String>,
+    form: Result<Option<usize>, String>,
 }
 
 /// What a page's content gave: its bytes, how many streams, and how many
@@ -103,8 +104,8 @@ pub struct Reached {
     pub registered: usize,
 }
 
-/// `pdf`'s answers, each page's content held within `limits`' cap on it and
-/// its operations walked to their end.
+/// `pdf`'s answers, each page's content held within its bounds'
+/// `stream_bytes` and its operations walked to their end.
 fn answers<S: ByteSource>(pdf: &Pdf<S>, reached: &mut Reached) -> Answers {
     let words = |error: Error| error.to_string();
     let oa1 = pdf.open_action().map_err(words);
@@ -119,7 +120,7 @@ fn answers<S: ByteSource>(pdf: &Pdf<S>, reached: &mut Reached) -> Answers {
             .map(|d| d.named_len())
             .map_err(words);
         assert_eq!(dt1, dt2, "dests fault sink invariance");
-        let cap = pdf.limits().content.content;
+        let cap = pdf.reading().bounds().stream_bytes;
         let read = |page: crate::Page<'_, S>| {
             let text = page.text().map_err(words);
             let content = page.content().map_err(words);
@@ -294,6 +295,11 @@ fn answers<S: ByteSource>(pdf: &Pdf<S>, reached: &mut Reached) -> Answers {
     let vw = pdf.catalog_view().map_err(words);
     let mut vw_faults = Vec::new();
     assert_eq!(vw, pdf.catalog_view_with(&mut vw_faults).map_err(words));
+    let fields = |form: Option<pdf_forms::Form<'_>>| form.map(|form| form.fields().len());
+    let form = pdf.form().map(fields).map_err(words);
+    let mut form_faults = Vec::new();
+    let form_with = pdf.form_with(&mut form_faults).map(fields).map_err(words);
+    assert_eq!(form, form_with, "form fault sink invariance");
     Answers {
         version: pdf.version().map_err(words),
         catalog: pdf.catalog().map(|_| ()).map_err(words),
@@ -301,72 +307,23 @@ fn answers<S: ByteSource>(pdf: &Pdf<S>, reached: &mut Reached) -> Answers {
         claims: pdf.claims().map_err(words),
         pages,
         verdict,
+        form,
     }
-}
-
-/// Caps small enough that an input of a few hundred bytes meets them.
-fn small() -> Limits {
-    let mut limits = Limits::DEFAULT;
-    limits.read.stream = 64;
-    limits.read.parser.values = 64;
-    limits.read.parser.nesting = 4;
-    limits.content.content = 48;
-    limits.content.operands = 4;
-    limits.content.depth = 4;
-    limits.semantics.pages = 4;
-    limits.semantics.page_depth = 3;
-    limits.semantics.tree_depth = 2;
-    limits.semantics.tree_nodes = 4;
-    limits.semantics.xmp_bytes = 128;
-    limits.linearize.pages = 4;
-    limits.fonts.forms = 2;
-    limits.fonts.form_uses = 8;
-    limits.gfx.form_depth = 2;
-    limits.gfx.states = 4;
-    limits.gfx.operators = 32;
-    limits.gfx.glyphs = 32;
-    limits.gfx.segments = 64;
-    limits.gfx.marked = 4;
-    limits.gfx.interpreted = 256;
-    limits.gfx.decompressed = 1 << 12;
-    #[cfg(feature = "images")]
-    {
-        limits.images.max_width = 64;
-        limits.images.max_height = 64;
-        limits.images.max_pixels = 2048;
-        limits.images.max_sample_bytes = 8192;
-        limits.images.max_encoded_bytes = 8192;
-    }
-    #[cfg(feature = "raster")]
-    {
-        limits.raster.max_width = 64;
-        limits.raster.max_height = 64;
-        limits.raster.max_pixels = 2048;
-        limits.raster.max_pixmap_bytes = 8192;
-        limits.raster.max_layer_depth = 4;
-        limits.raster.max_tile_side = 32;
-        limits.raster.max_tile_pixels = 1024;
-        limits.raster.max_shading_samples = 4096;
-        limits.raster.max_scene_bytes = 32768;
-        limits.raster.max_annots = 16;
-    }
-    limits.font_budget = 1 << 12;
-    limits
 }
 
 /// `data` read as a file by the facade, every answer `Ok` or an error,
 /// never a panic: opened from memory, which always opens; its version,
 /// catalog, document information dictionary, claims, page tree, each page's
-/// content joined within its cap and its operations walked, its fonts and its
-/// text, which fails only as its content does, and its linearization's
-/// verdict, which holds and is judged whole only where it's
-/// linearized. With faults kept, every answer the same as with none looked
-/// for, which finds none; and under small caps, the same promises. Its file
-/// edited, a page added to its page tree's root and a `/FreeText` to a page
-/// whose font the form's default resources are to hold, and saved whole:
-/// the annotation added or refused, and where it's added, the font in the
-/// form's fonts under the name its `/DA` gives, every other font kept,
-/// wherever and however the file holds the form; written or refused, and
+/// content joined within its bounds and its operations walked, its fonts and
+/// its text, which fails only as its content does, its linearization's
+/// verdict, which holds and is judged whole only where it's linearized, and
+/// its form's fields, counted. With faults kept, every answer the same as with
+/// none looked for, which finds none; and under small bounds, the same
+/// promises. Its file edited, a page added to its page tree's root and a
+/// `/FreeText` to a page whose font the form's default resources are to hold,
+/// and saved whole: the annotation added or refused, and where it's added, the
+/// font in the form's fonts under the name its `/DA` gives, every other font
+/// kept, wherever and however the file holds the form; written or refused, and
 /// what's written opens.
 ///
 /// Then, where it isn't encrypted, its document written whole in the clear
@@ -399,7 +356,14 @@ pub fn read(data: &[u8]) -> Reached {
     );
 
     let mut capped = Options::DEFAULT;
-    capped.limits = small();
+    // A stream, a page's content joined and an XMP packet of 64 bytes at
+    // most, a call's walk of four nodes, items or units of work, and four
+    // KiB of memory a call, which a page's fonts and text, the reading's own
+    // cache among the rest, meet.
+    capped.bounds = Bounds::DEFAULT
+        .with_stream_bytes(64)
+        .with_work(4)
+        .with_memory(1 << 12);
     let pdf_capped = capped.from_bytes(data).expect("bytes in memory open");
     answers(&pdf_capped, &mut Reached::default());
     #[cfg(feature = "raster")]
@@ -410,7 +374,13 @@ pub fn read(data: &[u8]) -> Reached {
         use pdf_structure::read::Segments;
 
         use crate::RenderBackend;
-        let backend = crate::RustBackend::new().with_options(capped);
+        // Drawn within work for a few dozen operators, glyphs and segments, as
+        // the caps gave a page's drawing, where the walks above keep their four,
+        // and memory for a few small layers and pattern cells, where a cell
+        // drawn at the rasterizer's 2,048 pixels a side would be 16 MiB.
+        let mut drawing = capped;
+        drawing.bounds = capped.bounds.with_work(64).with_memory(1 << 20);
+        let backend = crate::RustBackend::new().with_options(drawing);
         let opts = RenderOpts::page_width(16);
         let whole = backend.open(Arc::new(data.to_vec()), &[]);
         let drawn = match &whole {
@@ -506,7 +476,7 @@ fn form_fonts(doc: &pdf_structure::Document) -> Option<&Dict> {
 fn registered(doc: &pdf_structure::Document, annot: ObjectId, before: &Dict) {
     let dict = doc.get_dict(annot).expect("the annotation added");
     let da = dict.get(b"DA").and_then(Object::as_bytes).expect("a /DA");
-    let da = pdf_annots::DefaultAppearance::parse(da, &pdf_content_streams::Limits::DEFAULT);
+    let da = pdf_annots::DefaultAppearance::parse(da, &mut pdf_objects::limits::Budget::default());
     let name = da
         .and_then(|da| da.font_name)
         .expect("a /DA that names a font");

@@ -13,7 +13,7 @@ use pdf_objects::ObjectId;
 #[derive(Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Fault {
-    /// An indirect reference chain exceeded [`Limits::hops`](crate::Limits::hops)
+    /// An indirect reference chain exceeded pdf-objects' `HOPS`
     /// or formed a cycle.
     ReferenceLoop,
     /// An indirect object could not be parsed (`Why::Damaged`).
@@ -31,7 +31,7 @@ pub enum Fault {
     /// The same field is reached a second time (a cycle through `/Kids`, or one
     /// field listed twice); the second is left out.
     FieldLoop(ObjectId),
-    /// A field lies deeper than [`Limits::depth`](crate::Limits::depth); it and
+    /// A field lies deeper than [`FIELD_DEPTH`](crate::FIELD_DEPTH); it and
     /// its descendants are left out.
     TooDeep,
     /// A terminal field has no `/FT`, its own or inherited, or one that names no

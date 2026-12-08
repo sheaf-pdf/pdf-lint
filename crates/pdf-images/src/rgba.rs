@@ -6,6 +6,7 @@ use std::fmt;
 use pdf_color::{EvalOptions, Family, PreparedSpace, Spaces};
 use pdf_content_streams::{ImageStream, InlineImage};
 use pdf_objects::fault::{Place, Sink};
+use pdf_objects::limits::Budget;
 use pdf_objects::streams::filter_reading;
 use pdf_objects::{Dict, Object, ObjectId, Resolve, Rules, Span, Streams};
 
@@ -18,11 +19,10 @@ use crate::error::{EncodeError, Error};
 use crate::fault::Fault;
 use crate::header::{
     ImageCodec, ImageMeta, MaskSpec, RenderingIntent, SMaskInData, check_dimensions,
-    check_sample_budget, lookup_color_space_object, parse_decode, parse_mask, read_bool, read_int,
-    resolve_obj,
+    lookup_color_space_object, parse_decode, parse_mask, read_bool, read_int, resolve_obj,
 };
 use crate::inline_chain::decode_inline_standard;
-use crate::limits::{LimitKind, Limits};
+use crate::limits::{charge, past, past_stream};
 use crate::phases::phase;
 use crate::samples::{RawImage, SampleData, decode_raw_samples};
 
@@ -105,16 +105,15 @@ impl fmt::Debug for RgbaImage {
 }
 
 impl RgbaImage {
-    /// Constructs an [`RgbaImage`] from `width`, `height`, and `width * height * 4` `RGBA8` bytes.
+    /// Constructs an [`RgbaImage`] from `width`, `height`, and `width * height * 4` `RGBA8` bytes,
+    /// the caller's.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Limit`] if dimensions or buffer length exceed `limits`, or
-    /// [`Error::NotAnImage`] if `pixels.len() != width * height * 4`.
-    pub fn new(width: u32, height: u32, pixels: Vec<u8>, limits: &Limits) -> Result<Self, Error> {
-        let count = check_dimensions(width, height, limits)?;
-        let expected = check_sample_budget(count.saturating_mul(4), limits)?;
-        if pixels.len() != expected {
+    /// Returns [`Error::NotAnImage`] if a side is `0` or `pixels.len() != width * height * 4`.
+    pub fn new(width: u32, height: u32, pixels: Vec<u8>) -> Result<Self, Error> {
+        let count = check_dimensions(width, height)?;
+        if pixels.len() as u64 != count.saturating_mul(4) {
             return Err(Error::NotAnImage);
         }
         Ok(Self {
@@ -124,16 +123,28 @@ impl RgbaImage {
         })
     }
 
-    /// Allocates a `width × height` [`RgbaImage`] filled uniformly with `rgba` under `limits`.
+    /// Allocates a `width × height` [`RgbaImage`] filled uniformly with `rgba`: the size is the
+    /// caller's, so nothing bounds it but what allocating needs.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Limit`] if dimensions or buffer length exceed `limits`, or
-    /// [`Error::NotAnImage`] if `width` or `height` is `0`.
-    pub fn solid(width: u32, height: u32, rgba: [u8; 4], limits: &Limits) -> Result<Self, Error> {
-        let count = check_dimensions(width, height, limits)?;
-        let expected = check_sample_budget(count.saturating_mul(4), limits)?;
-        let mut pixels = Vec::with_capacity(expected);
+    /// Returns [`Error::NotAnImage`] if `width` or `height` is `0`, or [`Error::TooLarge`] if its
+    /// bytes are more than an allocation may be (`isize::MAX`) or than the allocator gives.
+    pub fn solid(width: u32, height: u32, rgba: [u8; 4]) -> Result<Self, Error> {
+        let count = check_dimensions(width, height)?;
+        let bytes = count.saturating_mul(4);
+        let too_large = || Error::TooLarge {
+            bytes,
+            max: isize::MAX as u64,
+        };
+        let expected = usize::try_from(bytes)
+            .ok()
+            .filter(|&n| n <= isize::MAX as usize)
+            .ok_or_else(too_large)?;
+        let mut pixels = Vec::new();
+        pixels
+            .try_reserve_exact(expected)
+            .map_err(|_| too_large())?;
         for _ in 0..(count as usize) {
             pixels.extend_from_slice(&rgba);
         }
@@ -248,19 +259,19 @@ impl RgbaImage {
 ///
 /// # Errors
 ///
-/// Returns [`Error`] if `id` is unreadable, is not an Image XObject, exceeds `limits`, or fails
+/// Returns [`Error`] if `id` is unreadable, is not an Image XObject, passes the budget, or fails
 /// codec decoding.
 pub fn decode_xobject_raw<'o, O>(
     objects: O,
     id: ObjectId,
     resources: Option<&'o Object>,
     options: &DecodeOptions<'o>,
-    limits: &Limits,
+    budget: &mut Budget,
 ) -> Result<RawImage, Error>
 where
     O: Resolve<'o> + Streams + Copy,
 {
-    decode_xobject_raw_with(objects, id, resources, options, limits, &mut ())
+    decode_xobject_raw_with(objects, id, resources, options, budget, &mut ())
 }
 
 /// Decodes an indirect Image XObject stream `id` into native-sample [`RawImage`] (Tier 1),
@@ -268,13 +279,14 @@ where
 ///
 /// # Errors
 ///
-/// Returns [`Error`] on hard failures or resource cap violations.
+/// Returns [`Error`] on hard failures, a buffer past the budget's `stream_bytes`
+/// ([`Error::TooLarge`]), or the budget running out ([`Error::Budget`]).
 pub fn decode_xobject_raw_with<'o, O, S>(
     objects: O,
     id: ObjectId,
     resources: Option<&'o Object>,
     options: &DecodeOptions<'o>,
-    limits: &Limits,
+    budget: &mut Budget,
     sink: &mut S,
 ) -> Result<RawImage, Error>
 where
@@ -305,25 +317,21 @@ where
     }
 
     let place = Place::new(Some(id), obj.at());
-    let (stream_cap, limit_kind) = standard_filter_cap(objects, dict, limits)?;
+    let stream_cap = budget.stream_limit();
     let decoded_stream = match objects.decoded_standard(id, stream_cap) {
+        Ok(ds) if ds.data.len() > stream_cap => return Err(past_stream(budget)),
         Ok(ds) => ds,
-        Err(u) if u.why == pdf_objects::Why::Limit => {
-            return Err(Error::Limit {
-                kind: limit_kind,
-                value: (stream_cap as u64).saturating_add(1),
-                max: stream_cap as u64,
-            });
-        }
+        Err(u) if u.why == pdf_objects::Why::Limit => return Err(past_stream(budget)),
         Err(u) => return Err(Error::Unreadable(u)),
     };
+    charge(decoded_stream.data.len() as u64, budget)?;
     decode_from_dict_and_stream(
         objects,
         dict,
         &decoded_stream,
         resources,
         options,
-        limits,
+        budget,
         Some(place),
         sink,
     )
@@ -336,18 +344,18 @@ where
 /// # Errors
 ///
 /// Returns [`Error::NotAnImage`] if `stream.data` is not in-memory bytes, or [`Error`] if filter or
-/// codec decoding fails or exceeds `limits`.
+/// codec decoding fails or passes the budget.
 pub fn decode_stream_raw<'o, O>(
     objects: O,
     stream: &'o pdf_objects::Stream,
     resources: Option<&'o Object>,
     options: &DecodeOptions<'o>,
-    limits: &Limits,
+    budget: &mut Budget,
 ) -> Result<RawImage, Error>
 where
     O: Resolve<'o> + Streams + Copy,
 {
-    decode_stream_raw_with(objects, stream, resources, options, limits, &mut ())
+    decode_stream_raw_with(objects, stream, resources, options, budget, &mut ())
 }
 
 /// Decodes an in-memory [`Stream`](pdf_objects::Stream) (`Data::Bytes`) into native-sample
@@ -355,13 +363,14 @@ where
 ///
 /// # Errors
 ///
-/// Returns [`Error`] on hard failures or resource cap violations.
+/// Returns [`Error`] on hard failures, a buffer past the budget's `stream_bytes`
+/// ([`Error::TooLarge`]), or the budget running out ([`Error::Budget`]).
 pub fn decode_stream_raw_with<'o, O, S>(
     objects: O,
     stream: &'o pdf_objects::Stream,
     resources: Option<&'o Object>,
     options: &DecodeOptions<'o>,
-    limits: &Limits,
+    budget: &mut Budget,
     sink: &mut S,
 ) -> Result<RawImage, Error>
 where
@@ -383,24 +392,23 @@ where
         return Err(Error::NotAnImage);
     }
     let filter_reading = filter_reading(options.color.rules);
-    let (stream_cap, limit_kind) = standard_filter_cap(objects, &stream.dict, limits)?;
     let decoded_stream = decode_inline_standard(
         objects,
         &stream.dict,
         raw_bytes,
-        stream_cap,
+        budget,
         filter_reading,
         None,
         sink,
-    )
-    .map_err(|e| remap_inline_limit(e, limit_kind, stream_cap))?;
+    )?;
+    charge(decoded_stream.data.len() as u64, budget)?;
     decode_from_dict_and_stream(
         objects,
         &stream.dict,
         &decoded_stream,
         resources,
         options,
-        limits,
+        budget,
         None,
         sink,
     )
@@ -411,18 +419,19 @@ where
 ///
 /// # Errors
 ///
-/// Returns [`Error`] on hard failures or resource cap violations.
+/// Returns [`Error`] on hard failures, a buffer past the budget's `stream_bytes`
+/// ([`Error::TooLarge`]), or the budget running out ([`Error::Budget`]).
 pub fn decode_stream<'o, O>(
     objects: O,
     stream: &'o pdf_objects::Stream,
     resources: Option<&'o Object>,
     options: &DecodeOptions<'o>,
-    limits: &Limits,
+    budget: &mut Budget,
 ) -> Result<RgbaImage, Error>
 where
     O: Resolve<'o> + Streams + Copy,
 {
-    decode_stream_with(objects, stream, resources, options, limits, &mut ())
+    decode_stream_with(objects, stream, resources, options, budget, &mut ())
 }
 
 /// Decodes an in-memory [`Stream`](pdf_objects::Stream) (`Data::Bytes`) into `RGBA8`
@@ -430,21 +439,22 @@ where
 ///
 /// # Errors
 ///
-/// Returns [`Error`] on hard failures or resource cap violations.
+/// Returns [`Error`] on hard failures, a buffer past the budget's `stream_bytes`
+/// ([`Error::TooLarge`]), or the budget running out ([`Error::Budget`]).
 pub fn decode_stream_with<'o, O, S>(
     objects: O,
     stream: &'o pdf_objects::Stream,
     resources: Option<&'o Object>,
     options: &DecodeOptions<'o>,
-    limits: &Limits,
+    budget: &mut Budget,
     sink: &mut S,
 ) -> Result<RgbaImage, Error>
 where
     O: Resolve<'o> + Streams + Copy,
     S: Sink<Fault> + ?Sized,
 {
-    let raw = decode_stream_raw_with(objects, stream, resources, options, limits, sink)?;
-    raw.to_rgba8_with(objects, options, limits, sink)
+    let raw = decode_stream_raw_with(objects, stream, resources, options, budget, sink)?;
+    raw.to_rgba8_with(objects, options, budget, sink)
 }
 
 /// Decodes an inline image (`BI..ID..EI`) from a content stream into native-sample [`RawImage`]
@@ -452,14 +462,14 @@ where
 ///
 /// # Errors
 ///
-/// Returns [`Error`] if the inline image dictionary or stream is malformed or exceeds `limits`.
+/// Returns [`Error`] if the inline image dictionary or stream is malformed or passes the budget.
 pub fn decode_inline_raw<'o, O>(
     objects: O,
     inline: &InlineImage<'_>,
     content: &[u8],
     resources: Option<&'o Object>,
     options: &DecodeOptions<'o>,
-    limits: &Limits,
+    budget: &mut Budget,
 ) -> Result<RawImage, Error>
 where
     O: Resolve<'o> + Streams + Copy,
@@ -470,7 +480,7 @@ where
         content,
         resources,
         options,
-        limits,
+        budget,
         &mut (),
     )
 }
@@ -488,14 +498,15 @@ where
 ///
 /// # Errors
 ///
-/// Returns [`Error`] on hard failures or resource cap violations.
+/// Returns [`Error`] on hard failures, a buffer past the budget's `stream_bytes`
+/// ([`Error::TooLarge`]), or the budget running out ([`Error::Budget`]).
 pub fn decode_inline_raw_with<'o, O, S>(
     objects: O,
     inline: &InlineImage<'_>,
     content: &[u8],
     resources: Option<&'o Object>,
     options: &DecodeOptions<'o>,
-    limits: &Limits,
+    budget: &mut Budget,
     sink: &mut S,
 ) -> Result<RawImage, Error>
 where
@@ -504,7 +515,7 @@ where
 {
     let at = inline.at();
     phase!("decode_inline_raw", start = at.start, end = at.end);
-    let Some(dict) = inline.to_dict(&limits.content) else {
+    let Some(dict) = inline.to_dict() else {
         return Err(Error::NotAnImage);
     };
     let raw_slice: &[u8] = match inline.stream() {
@@ -524,17 +535,16 @@ where
         _marker: core::marker::PhantomData,
     };
     let place = Place::from(Span::new(None, at.start, at.end));
-    let (stream_cap, limit_kind) = standard_filter_cap(narrowed, &dict, limits)?;
     let decoded_stream = decode_inline_standard(
         narrowed,
         &dict,
         raw_slice,
-        stream_cap,
+        budget,
         filter_reading,
         Some(place),
         sink,
-    )
-    .map_err(|e| remap_inline_limit(e, limit_kind, stream_cap))?;
+    )?;
+    charge(decoded_stream.data.len() as u64, budget)?;
     let local_opts = *options;
     decode_from_dict_and_stream(
         narrowed,
@@ -542,7 +552,7 @@ where
         &decoded_stream,
         resources,
         &local_opts,
-        limits,
+        budget,
         Some(place),
         sink,
     )
@@ -587,18 +597,19 @@ impl<'o, O: Streams> Streams for NarrowResolve<'o, O> {
 ///
 /// # Errors
 ///
-/// Returns [`Error`] on hard failures or resource cap violations.
+/// Returns [`Error`] on hard failures, a buffer past the budget's `stream_bytes`
+/// ([`Error::TooLarge`]), or the budget running out ([`Error::Budget`]).
 pub fn decode_xobject<'o, O>(
     objects: O,
     id: ObjectId,
     resources: Option<&'o Object>,
     options: &DecodeOptions<'o>,
-    limits: &Limits,
+    budget: &mut Budget,
 ) -> Result<RgbaImage, Error>
 where
     O: Resolve<'o> + Streams + Copy,
 {
-    decode_xobject_with(objects, id, resources, options, limits, &mut ())
+    decode_xobject_with(objects, id, resources, options, budget, &mut ())
 }
 
 /// Decodes an indirect Image XObject stream `id` into `RGBA8` ([`RgbaImage`], Tier 2), reporting
@@ -606,21 +617,22 @@ where
 ///
 /// # Errors
 ///
-/// Returns [`Error`] on hard failures or resource cap violations.
+/// Returns [`Error`] on hard failures, a buffer past the budget's `stream_bytes`
+/// ([`Error::TooLarge`]), or the budget running out ([`Error::Budget`]).
 pub fn decode_xobject_with<'o, O, S>(
     objects: O,
     id: ObjectId,
     resources: Option<&'o Object>,
     options: &DecodeOptions<'o>,
-    limits: &Limits,
+    budget: &mut Budget,
     sink: &mut S,
 ) -> Result<RgbaImage, Error>
 where
     O: Resolve<'o> + Streams + Copy,
     S: Sink<Fault> + ?Sized,
 {
-    let raw = decode_xobject_raw_with(objects, id, resources, options, limits, sink)?;
-    raw.to_rgba8_with(objects, options, limits, sink)
+    let raw = decode_xobject_raw_with(objects, id, resources, options, budget, sink)?;
+    raw.to_rgba8_with(objects, options, budget, sink)
 }
 
 /// Decodes an inline image (`BI..ID..EI`) into color-evaluated, mask-composited `RGBA8`
@@ -628,14 +640,15 @@ where
 ///
 /// # Errors
 ///
-/// Returns [`Error`] on hard failures or resource cap violations.
+/// Returns [`Error`] on hard failures, a buffer past the budget's `stream_bytes`
+/// ([`Error::TooLarge`]), or the budget running out ([`Error::Budget`]).
 pub fn decode_inline<'o, O>(
     objects: O,
     inline: &InlineImage<'_>,
     content: &[u8],
     resources: Option<&'o Object>,
     options: &DecodeOptions<'o>,
-    limits: &Limits,
+    budget: &mut Budget,
 ) -> Result<RgbaImage, Error>
 where
     O: Resolve<'o> + Streams + Copy,
@@ -646,7 +659,7 @@ where
         content,
         resources,
         options,
-        limits,
+        budget,
         &mut (),
     )
 }
@@ -656,22 +669,23 @@ where
 ///
 /// # Errors
 ///
-/// Returns [`Error`] on hard failures or resource cap violations.
+/// Returns [`Error`] on hard failures, a buffer past the budget's `stream_bytes`
+/// ([`Error::TooLarge`]), or the budget running out ([`Error::Budget`]).
 pub fn decode_inline_with<'o, O, S>(
     objects: O,
     inline: &InlineImage<'_>,
     content: &[u8],
     resources: Option<&'o Object>,
     options: &DecodeOptions<'o>,
-    limits: &Limits,
+    budget: &mut Budget,
     sink: &mut S,
 ) -> Result<RgbaImage, Error>
 where
     O: Resolve<'o> + Streams + Copy,
     S: Sink<Fault> + ?Sized,
 {
-    let raw = decode_inline_raw_with(objects, inline, content, resources, options, limits, sink)?;
-    raw.to_rgba8_with(objects, options, limits, sink)
+    let raw = decode_inline_raw_with(objects, inline, content, resources, options, budget, sink)?;
+    raw.to_rgba8_with(objects, options, budget, sink)
 }
 
 impl RawImage {
@@ -681,18 +695,18 @@ impl RawImage {
     ///
     /// # Errors
     ///
-    /// Returns [`Error`] if RGBA buffer allocation exceeds `limits` or a subsidiary stream fails
+    /// Returns [`Error`] if the RGBA buffer passes the budget or a subsidiary stream fails
     /// with a hard reader error.
     pub fn to_rgba8<'o, O>(
         &self,
         objects: O,
         options: &DecodeOptions<'o>,
-        limits: &Limits,
+        budget: &mut Budget,
     ) -> Result<RgbaImage, Error>
     where
         O: Resolve<'o> + Streams + Copy,
     {
-        self.to_rgba8_with(objects, options, limits, &mut ())
+        self.to_rgba8_with(objects, options, budget, &mut ())
     }
 
     /// Evaluates this [`RawImage`] into `RGBA8` ([`RgbaImage`]), reporting recoverable mask
@@ -700,13 +714,13 @@ impl RawImage {
     ///
     /// # Errors
     ///
-    /// Returns [`Error`] if RGBA buffer allocation exceeds `limits` or a subsidiary stream fails
+    /// Returns [`Error`] if the RGBA buffer passes the budget or a subsidiary stream fails
     /// with a hard reader error.
     pub fn to_rgba8_with<'o, O, S>(
         &self,
         objects: O,
         options: &DecodeOptions<'o>,
-        limits: &Limits,
+        budget: &mut Budget,
         sink: &mut S,
     ) -> Result<RgbaImage, Error>
     where
@@ -721,8 +735,8 @@ impl RawImage {
             height = height,
             components = self.meta.components
         );
-        let pixels = check_dimensions(width, height, limits)?;
-        let rgba_len = check_sample_budget(pixels.saturating_mul(4), limits)?;
+        let pixels = check_dimensions(width, height)?;
+        let rgba_len = charge(pixels.saturating_mul(4), budget)?;
 
         // 1. Stencil mask (`/ImageMask true`).
         if self.meta.stencil {
@@ -781,7 +795,7 @@ impl RawImage {
         let resolved_smask = if options.apply_masks {
             match self.meta.smask {
                 Some(smask_id) => {
-                    load_smask(objects, smask_id, matte_comps, options, limits, sink)?
+                    load_smask(objects, smask_id, matte_comps, options, budget, sink)?
                 }
                 None => None,
             }
@@ -794,7 +808,7 @@ impl RawImage {
         let resolved_stencil_mask = if options.apply_masks && !has_soft_alpha {
             match &self.meta.mask {
                 MaskSpec::Stencil(mask_id) => {
-                    load_stencil_mask(objects, *mask_id, options, limits, sink)?
+                    load_stencil_mask(objects, *mask_id, options, budget, sink)?
                 }
                 _ => None,
             }
@@ -1107,23 +1121,6 @@ impl RawImage {
     }
 }
 
-fn is_standard_or_crypt_filter(name: &[u8]) -> bool {
-    matches!(
-        name,
-        b"FlateDecode"
-            | b"Fl"
-            | b"LZWDecode"
-            | b"LZW"
-            | b"ASCIIHexDecode"
-            | b"AHx"
-            | b"ASCII85Decode"
-            | b"A85"
-            | b"RunLengthDecode"
-            | b"RL"
-            | b"Crypt"
-    )
-}
-
 /// Whether fax data is what an inline image's bytes are: `CCITTFaxDecode` its only filter, or
 /// the first of them, in `dict`, the image's dictionary with its names in full
 /// ([`InlineImage::to_dict`]).
@@ -1148,60 +1145,6 @@ fn iso_data_end(content: &[u8], kept: usize, image_end: usize) -> usize {
     match content.get(before..image_end) {
         Some([b'\0' | b'\t' | b'\n' | b'\x0c' | b'\r' | b' ', b'E', b'I']) => kept.max(before),
         _ => kept,
-    }
-}
-
-fn standard_filter_cap<'o, R: Resolve<'o> + Copy>(
-    objects: R,
-    dict: &'o Dict,
-    limits: &Limits,
-) -> Result<(usize, LimitKind), Error> {
-    let has_codec_tail = match dict
-        .get(b"Filter")
-        .or_else(|| dict.get(b"F"))
-        .map(|o| resolve_obj(objects, o))
-        .transpose()?
-        .flatten()
-    {
-        None => false,
-        Some(obj) if obj.is_null() => false,
-        Some(obj) => {
-            if let Some(name) = obj.as_name() {
-                !is_standard_or_crypt_filter(name)
-            } else if let Some(arr) = obj.as_array() {
-                let mut non_std = false;
-                for item in arr {
-                    if let Some(name) = resolve_obj(objects, item)?.and_then(Object::as_name)
-                        && !is_standard_or_crypt_filter(name)
-                    {
-                        non_std = true;
-                        break;
-                    }
-                }
-                non_std
-            } else {
-                false
-            }
-        }
-    };
-    if has_codec_tail {
-        Ok((limits.max_encoded_bytes, LimitKind::EncodedBytes))
-    } else {
-        Ok((limits.max_sample_bytes, LimitKind::SampleBytes))
-    }
-}
-
-fn remap_inline_limit(err: Error, limit_kind: LimitKind, cap: usize) -> Error {
-    match err {
-        Error::Limit {
-            kind: LimitKind::EncodedBytes,
-            ..
-        } => Error::Limit {
-            kind: limit_kind,
-            value: (cap as u64).saturating_add(1),
-            max: cap as u64,
-        },
-        other => other,
     }
 }
 
@@ -1239,7 +1182,7 @@ fn load_smask<'o, O, S>(
     smask_id: ObjectId,
     parent_components: u8,
     options: &DecodeOptions<'o>,
-    limits: &Limits,
+    budget: &mut Budget,
     sink: &mut S,
 ) -> Result<Option<LoadedSMask>, Error>
 where
@@ -1263,7 +1206,7 @@ where
         stencil_color: [0, 0, 0, 255],
         apply_masks: false,
     };
-    match decode_xobject_raw_with(objects, smask_id, None, &sub_opts, limits, sink) {
+    match decode_xobject_raw_with(objects, smask_id, None, &sub_opts, budget, sink) {
         Ok(raw) if !raw.meta.stencil && raw.meta.components == 1 => {
             Ok(Some(LoadedSMask { image: raw, matte }))
         }
@@ -1332,7 +1275,7 @@ fn load_stencil_mask<'o, O, S>(
     objects: O,
     mask_id: ObjectId,
     options: &DecodeOptions<'o>,
-    limits: &Limits,
+    budget: &mut Budget,
     sink: &mut S,
 ) -> Result<Option<RawImage>, Error>
 where
@@ -1345,7 +1288,7 @@ where
         stencil_color: [0, 0, 0, 255],
         apply_masks: false,
     };
-    match decode_xobject_raw_with(objects, mask_id, None, &sub_opts, limits, sink) {
+    match decode_xobject_raw_with(objects, mask_id, None, &sub_opts, budget, sink) {
         Ok(raw) if raw.meta.stencil => Ok(Some(raw)),
         Ok(_) => {
             sink.fault(place, Fault::InvalidMask);
@@ -1376,7 +1319,7 @@ fn decode_from_dict_and_stream<'o, O, S>(
     decoded_stream: &pdf_objects::DecodedStream<'_>,
     resources: Option<&'o Object>,
     options: &DecodeOptions<'o>,
-    limits: &Limits,
+    budget: &mut Budget,
     place: Option<Place>,
     sink: &mut S,
 ) -> Result<RawImage, Error>
@@ -1391,17 +1334,15 @@ where
     if width_i64 <= 0 || height_i64 <= 0 {
         return Err(Error::NotAnImage);
     }
-    let width = u32::try_from(width_i64).map_err(|_| Error::Limit {
-        kind: LimitKind::Width,
-        value: width_i64 as u64,
-        max: u64::from(limits.max_width),
-    })?;
-    let height = u32::try_from(height_i64).map_err(|_| Error::Limit {
-        kind: LimitKind::Height,
-        value: height_i64 as u64,
-        max: u64::from(limits.max_height),
-    })?;
-    let _ = check_dimensions(width, height, limits)?;
+    // A side past what a `u32` holds comes to more than any buffer of the image may: a bit a
+    // pixel, its rows are past the most `stream_bytes` can be for it.
+    let (Ok(width), Ok(height)) = (u32::try_from(width_i64), u32::try_from(height_i64)) else {
+        let least = (width_i64 as u64)
+            .div_ceil(8)
+            .saturating_mul(height_i64 as u64);
+        return Err(past(budget, least.max(budget.stream_bytes() as u64 + 1)));
+    };
+    let _ = check_dimensions(width, height)?;
 
     // Determine trailing codec filter (if any) and reject unsupported post-codec chains.
     let (codec, codec_parms) = match &decoded_stream.tail {
@@ -1483,7 +1424,7 @@ where
     } else if let Some(cs_obj) = lookup_color_space_object(objects, dict, spaces)? {
         let mut forwarder = ColorFaultForwarder { inner: sink };
         let Some(prep) =
-            PreparedSpace::prepare(objects, cs_obj, &eval_opts, &limits.color, &mut forwarder)?
+            PreparedSpace::prepare(objects, cs_obj, &eval_opts, budget, &mut forwarder)?
         else {
             return Err(Error::MissingColorSpace);
         };
@@ -1542,7 +1483,7 @@ where
                     height,
                     comps,
                     initial_bpc,
-                    limits,
+                    budget,
                     place_or_nowhere,
                     sink,
                 )?;
@@ -1573,7 +1514,7 @@ where
                     width,
                     height,
                     eval_opts.rules,
-                    limits,
+                    budget,
                     place_or_nowhere,
                     sink,
                 )?;
@@ -1603,7 +1544,7 @@ where
                     codec_parms,
                     width,
                     height,
-                    limits,
+                    budget,
                     place_or_nowhere,
                     sink,
                 )?;
@@ -1634,7 +1575,7 @@ where
                     height,
                     expected_comps,
                     eval_opts.rules,
-                    limits,
+                    budget,
                     place_or_nowhere,
                     sink,
                 )?;
@@ -1666,7 +1607,7 @@ where
                     stencil,
                     smask_in_data,
                     &eval_opts,
-                    limits,
+                    budget,
                     place_or_nowhere,
                     sink,
                 )?;

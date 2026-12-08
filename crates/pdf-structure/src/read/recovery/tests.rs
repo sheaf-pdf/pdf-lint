@@ -1155,7 +1155,7 @@ fn a_scanned_files_object_streams_members_are_listed() {
     assert_eq!(decodes, 1, "{told:?}");
     // The budget of what 10 decodes to reads its member, decoded once.
     let mut options = Options::DEFAULT;
-    options.limits.budget = decoded;
+    options.bounds.memory = decoded;
     let reading = Reading::open(&file[..], &options).unwrap();
     let doc = reading.into_document().unwrap();
     let pages = doc.get(ObjectId::new(2, 0)).unwrap().as_dict().unwrap();

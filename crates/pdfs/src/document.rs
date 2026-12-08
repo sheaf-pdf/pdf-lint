@@ -13,6 +13,7 @@ use pdf_filters::{Backend, Level};
 #[cfg(feature = "embed")]
 use pdf_fonts::embed;
 use pdf_linearize::family::{self, Linearized};
+use pdf_objects::limits::Bounds;
 use pdf_objects::version::Version;
 use pdf_objects::{Object, ObjectId, Rules, dict};
 use pdf_semantics::pages::{self, PdfBox};
@@ -25,7 +26,6 @@ use crate::build;
 #[cfg(feature = "embed")]
 use crate::embed::{EmbeddedFont, Kept};
 use crate::error::Error;
-use crate::limits::Limits;
 use crate::phases::phase;
 
 /// Default PDF header version for new documents (PDF 1.7).
@@ -89,9 +89,10 @@ pub struct Document<'p> {
     encryptor: Option<Encryptor>,
     /// The file it was read from, where it was.
     read: Option<Read<'p>>,
-    /// The caps the file it was read from was read under, which a linearized
-    /// save walks its trees under; each crate's defaults for a new one.
-    limits: Limits,
+    /// The bounds the file it was read from was read under, which what it
+    /// reads of itself is read within, a budget of them a call;
+    /// [`Bounds::DEFAULT`] for a new one.
+    bounds: Bounds,
     /// The fonts embedded in it, in order, each written at every save.
     #[cfg(feature = "embed")]
     fonts: Vec<Kept>,
@@ -143,25 +144,26 @@ impl Document<'static> {
     /// adds one, its nodes of 32 kids at most (pdf-semantics'
     /// [`pages::FANOUT`]), each page carrying its own attributes; no `/Info`
     /// is written unless a caller puts one in its trailer, and nothing is
-    /// stamped on it.
+    /// stamped on it. What it reads of itself is read within a budget of
+    /// [`Bounds::DEFAULT`] a call ([`Document::bounds`]).
     #[must_use]
     pub fn new() -> Document<'static> {
         let trailer = dict! { "Root" => ObjectId::new(1, 0) };
         let mut doc = pdf_structure::Document::new(NEW, trailer);
         doc.set_rules(Rules::Pdfium);
         doc.insert(1, dict! { "Type" => Object::name("Catalog") });
-        Document::of(doc, None, None, Limits::DEFAULT)
+        Document::of(doc, None, None, Bounds::DEFAULT)
     }
 }
 
 impl<'p> Document<'p> {
     /// `doc`, encrypted by `encryptor`, edited from the file `read` is of,
-    /// which was read under `limits`.
+    /// which was read under `bounds`.
     fn of(
         doc: pdf_structure::Document,
         encryptor: Option<Encryptor>,
         read: Option<Read<'p>>,
-        limits: Limits,
+        bounds: Bounds,
     ) -> Document<'p> {
         Document {
             doc,
@@ -172,13 +174,13 @@ impl<'p> Document<'p> {
             written: HashMap::new(),
             encryptor,
             read,
-            limits,
+            bounds,
             #[cfg(feature = "embed")]
             fonts: Vec::new(),
         }
     }
 
-    /// `doc`, read under `limits` from the file `from` reads, to write under
+    /// `doc`, read under `bounds` from the file `from` reads, to write under
     /// `encryptor`, its encryption, after `base`, the file read, which
     /// `identity` names where that reading reads it by position.
     pub(crate) fn edited(
@@ -187,14 +189,49 @@ impl<'p> Document<'p> {
         from: &'p dyn ReadFrom,
         base: Result<Base, write::Error>,
         identity: Option<Identity>,
-        limits: Limits,
+        bounds: Bounds,
     ) -> Document<'p> {
         let read = Read {
             from,
             base,
             identity,
         };
-        Document::of(doc, encryptor, Some(read), limits)
+        Document::of(doc, encryptor, Some(read), bounds)
+    }
+
+    /// The bounds what it reads of itself is read within, a budget of them
+    /// a call: a page's annotations and their appearances as it's flattened
+    /// ([`Document::flatten_page`]), the `/DA` of an annotation
+    /// whose font is registered ([`Document::add_annot`]), the name tree an
+    /// attachment is added to ([`Document::add_embedded_file`]), and a
+    /// linearized save's walks of its trees and its plan
+    /// ([`Document::linearize_options`]). An edited document's are the
+    /// file's, as it was read ([`Pdf::bounds`](crate::Pdf::bounds)); a new
+    /// one's [`Bounds::DEFAULT`]. What it writes has no limits of its own: a
+    /// page tree, an outline or a tree written is the caller's, in memory,
+    /// and refused where it would loop, or nest deeper or hold more than a
+    /// reader reads.
+    #[must_use]
+    pub const fn bounds(&self) -> &Bounds {
+        &self.bounds
+    }
+
+    /// The same document, what it reads of itself read within a budget of
+    /// `bounds` a call from now on ([`Document::bounds`]): for a host that
+    /// builds a document and adds what it's given to it, under bounds of its
+    /// own.
+    ///
+    /// ```
+    /// use pdfs::Document;
+    /// use pdfs::prelude::Bounds;
+    ///
+    /// let doc = Document::new().with_bounds(Bounds::DEFAULT.with_memory(1 << 20));
+    /// assert_eq!(doc.bounds().memory, 1 << 20);
+    /// ```
+    #[must_use]
+    pub const fn with_bounds(mut self, bounds: Bounds) -> Document<'p> {
+        self.bounds = bounds;
+        self
     }
 
     /// pdf-structure's document, which is written: its objects, its trailer
@@ -363,7 +400,6 @@ impl<'p> Document<'p> {
             &self.doc,
             catalog,
             pdf_objects::pdf_tokenizer::Rules::Pdfium,
-            &self.limits.semantics,
             &mut (),
         )?;
         Ok(table.iter().map(|p| p.id).collect())
@@ -382,7 +418,8 @@ impl<'p> Document<'p> {
     /// draw. The font is put in the form's default resources under the name
     /// its `/DA` gives, or the first free one after it, which `/DA` is then
     /// written to name, a form made where the document has none, as
-    /// [`build::add_annot`] says; a font given as a resource of objects is
+    /// [`build::add_annot`] says, its `/DA` read within a budget of its
+    /// bounds ([`Document::bounds`]); a font given as a resource of objects is
     /// written once a document, as a page's resources are.
     ///
     /// ```
@@ -433,11 +470,20 @@ impl<'p> Document<'p> {
         if !self.added.is_empty() {
             self.place_pages(deflate())?;
         }
-        build::add_annot_in(&mut self.doc, &mut self.written, page_id, built, deflate())
+        build::add_annot_in(
+            &mut self.doc,
+            &mut self.written,
+            page_id,
+            built,
+            &mut self.bounds.budget(),
+            deflate(),
+        )
     }
 
     /// Flattens eligible annotations on `page_id` into its page content stream
-    /// according to `opts` ([`build::flatten_page`]).
+    /// according to `opts` ([`build::flatten_page`]), its annotations and
+    /// their appearances read within a budget of its bounds
+    /// ([`Document::bounds`]).
     ///
     /// `/Redact` marks stay on the page, undrawn, unless `opts` sets
     /// [`include_redactions`](pdf_annots::FlattenOpts::include_redactions):
@@ -456,7 +502,13 @@ impl<'p> Document<'p> {
         if !self.added.is_empty() {
             self.place_pages(deflate())?;
         }
-        build::flatten_page(&mut self.doc, page_id, opts, &self.limits, deflate())
+        build::flatten_page(
+            &mut self.doc,
+            page_id,
+            opts,
+            &mut self.bounds.budget(),
+            deflate(),
+        )
     }
 
     /// What `claims` says written as its catalog's metadata stream, an XMP
@@ -515,7 +567,7 @@ impl<'p> Document<'p> {
         if !self.added.is_empty() {
             self.place_pages(deflate())?;
         }
-        build::set_outlines(&mut self.doc, items, &self.limits.semantics)
+        build::set_outlines(&mut self.doc, items)
     }
 
     /// Writes `ranges` as the catalog's `/PageLabels` number tree
@@ -556,7 +608,13 @@ impl<'p> Document<'p> {
         spec: &pdf_semantics::files::NewEmbeddedFile,
         data: Vec<u8>,
     ) -> Result<ObjectId, Error> {
-        build::add_embedded_file(&mut self.doc, spec, data, &self.limits.semantics, deflate())
+        build::add_embedded_file(
+            &mut self.doc,
+            spec,
+            data,
+            &mut self.bounds.budget(),
+            deflate(),
+        )
     }
 
     /// Each save after this encrypted as `protection` says, under a new
@@ -675,11 +733,11 @@ impl<'p> Document<'p> {
     /// How [`Document::save_linearized`] lays it out, for a caller to change:
     /// as [`Document::save_options`] writes it, cross-reference streams,
     /// object streams and zlib-rs, its header the document's version, at
-    /// least 1.5; the first page where `/OpenAction` says; and under the
-    /// caps an edited document's file was read under
-    /// ([`Pdf::limits`](crate::Pdf::limits)), its page tree and name trees
-    /// walked as [`Limits::linearize`] says, or each crate's defaults for a
-    /// new one. The rest as pdf-linearize's [`family::Options::DEFAULT`].
+    /// least 1.5; the first page where `/OpenAction` says; and within its
+    /// bounds ([`Document::bounds`]), its page tree, name trees and plan
+    /// spending a budget of them: an edited document's file's, as it was
+    /// read, or the defaults for a new one. The rest as pdf-linearize's
+    /// [`family::Options::DEFAULT`].
     /// Its `rc4` isn't read: [`Document::reuse_rc4_keystreams`] says it.
     #[must_use]
     pub fn linearize_options(&self) -> family::Options<'static> {
@@ -687,7 +745,7 @@ impl<'p> Document<'p> {
         options.kind = XrefKind::Stream;
         options.pack = true;
         options.deflate = deflate();
-        options.limits = self.limits.linearizing();
+        options.bounds = self.bounds;
         options
     }
 
@@ -1020,9 +1078,8 @@ impl<'p> Document<'p> {
         }
         let doc = &mut self.doc;
         let mut old = self.nodes.iter().copied();
-        let limits = pdf_semantics::Limits::DEFAULT;
         let ids = || old.next().unwrap_or_else(|| doc.new_id());
-        let tree = pages::write(&self.placed, pages::FANOUT, &limits, ids)?;
+        let tree = pages::write(&self.placed, pages::FANOUT, ids)?;
         let numbered: Vec<ObjectId> = tree.nodes.iter().map(|(id, _)| *id).collect();
         for &id in &self.nodes {
             if !numbered.contains(&id) {

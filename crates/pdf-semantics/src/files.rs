@@ -11,6 +11,7 @@
 use std::fmt;
 
 use pdf_objects::fault::{Place, Sink};
+use pdf_objects::limits::Budget;
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{
     Dict, Object, ObjectId, Resolve, Span, Str, Streams, Unreadable, Value, Why, dict, text,
@@ -20,7 +21,7 @@ use crate::date::Date;
 use crate::info::{Dated, Len, len};
 use crate::phases::phase;
 use crate::tree::{self, names, write_names};
-use crate::{ByRef, Fault, HOPS, Limits, too_long};
+use crate::{ByRef, Fault, HOPS, too_long};
 
 /// Associated-file relationship (`/AFRelationship`, ISO 32000-2 §14.13
 /// Table 43).
@@ -468,7 +469,8 @@ fn read_ef_dict<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     }))
 }
 
-/// Walks `catalog`'s `/Names /EmbeddedFiles` name tree (ISO 32000-2 §7.7.4).
+/// Walks `catalog`'s `/Names /EmbeddedFiles` name tree (ISO 32000-2 §7.7.4),
+/// spending `budget`, a unit of its work a node ([`names`]).
 ///
 /// Returns an empty `Vec` when `/Names` or `/EmbeddedFiles` is absent.
 ///
@@ -480,7 +482,7 @@ pub fn embedded_files<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     objects: R,
     catalog: &'o Dict,
     rules: Rules,
-    limits: &Limits,
+    budget: &mut Budget,
     sink: &mut S,
 ) -> Result<Vec<FileSpec>, Unreadable> {
     let Some(raw_names) = catalog.get(b"Names") else {
@@ -506,16 +508,16 @@ pub fn embedded_files<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     let mut tree_faults = Vec::new();
     let wants = sink.wants();
     {
-        let walk = names(
+        let mut walk = names(
             ByRef(&objects),
             ef_root,
-            limits,
+            budget.take(),
             TreeCollector {
                 wants,
                 out: &mut tree_faults,
             },
         );
-        for item in walk {
+        let read = walk.try_for_each(|item| {
             let (key_bytes, val) = item?;
             let key_str = text::decode_str(key_bytes, rules);
             if let Some(spec) =
@@ -523,7 +525,10 @@ pub fn embedded_files<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
             {
                 out.push(spec);
             }
-        }
+            Ok::<_, Unreadable>(())
+        });
+        *budget = walk.into_budget();
+        read?;
     }
     if wants {
         for (place, fault) in tree_faults {
@@ -878,7 +883,8 @@ mod tests {
         AfRelationship, NewEmbeddedFile, associated_files, embedded_files, write_embedded,
         write_embedded_tree,
     };
-    use crate::Limits;
+    use pdf_objects::limits::Budget;
+
     use crate::date::Date;
 
     #[test]
@@ -908,7 +914,7 @@ mod tests {
             &objects,
             &catalog,
             Rules::Iso,
-            &Limits::DEFAULT,
+            &mut Budget::default(),
             &mut faults,
         )
         .unwrap();

@@ -9,6 +9,7 @@ use pdf_content_streams::{Color, Res};
 use pdf_fonts::{Font, GlyphBox, Std14};
 use pdf_gfx::{BoxBorder, BoxBorderStyle, DefaultAppearance, LayoutFont, Matrix, UnencodableChar};
 use pdf_objects::fault::Place;
+use pdf_objects::limits::{Bounds, Budget, BudgetExhausted};
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{
     Data, Dict, Object, ObjectId, Resolve, Stream, Streams, Unreadable, Value, Why, WithStreams,
@@ -16,10 +17,11 @@ use pdf_objects::{
 };
 
 use super::{
-    Appearance, FieldFont, FieldLayoutFont, TextField, Unmade, WidgetLook, text, text_for_widget,
-    widget_text,
+    Appearance, FieldFont, FieldLayoutFont, TextField, Unmade, WidgetLook, text, text::text_under,
+    text_for_widget, widget_text,
 };
-use crate::{Cap, Error, Fault, FieldFlags, Form, Limits};
+use crate::limits::Caps;
+use crate::{Cap, Error, Fault, FieldFlags, Form};
 
 type Objects = BTreeMap<ObjectId, Object>;
 
@@ -105,10 +107,17 @@ fn find_told(
     fonts: Option<(&Dict, Option<ObjectId>)>,
     name: &[u8],
     objects: &Objects,
-    limits: &Limits,
+    bounds: &Bounds,
 ) -> (Result<FieldFont, Error>, Vec<(Place, Fault)>) {
     let mut told = Vec::new();
-    let found = FieldFont::find(reading(objects), fonts, name, Rules::Iso, limits, &mut told);
+    let found = FieldFont::find(
+        reading(objects),
+        fonts,
+        name,
+        Rules::Iso,
+        &mut bounds.budget(),
+        &mut told,
+    );
     (found, told)
 }
 
@@ -204,7 +213,7 @@ fn dr_fonts_encode_by_their_encodings_and_measure_by_adobes_metrics() {
         ),
     ];
     for (name, want) in expected {
-        let (found, told) = find_told(Some((&fonts, None)), name, &objects, &Limits::DEFAULT);
+        let (found, told) = find_told(Some((&fonts, None)), name, &objects, &Bounds::DEFAULT);
         let font = found.unwrap();
         assert!(told.is_empty(), "{told:?}");
         assert!(!font.is_fallback());
@@ -239,7 +248,7 @@ fn a_described_font_measures_by_its_widths_and_descriptor() {
     objects.insert(id(1), Object::from(font));
     objects.insert(id(2), Object::from(descriptor));
     let fonts = dict! { "Desc" => id(1) };
-    let (found, told) = find_told(Some((&fonts, None)), b"Desc", &objects, &Limits::DEFAULT);
+    let (found, told) = find_told(Some((&fonts, None)), b"Desc", &objects, &Bounds::DEFAULT);
     let font = found.unwrap();
     assert!(told.is_empty(), "{told:?}");
     let layout = font.layout();
@@ -303,7 +312,7 @@ fn a_missing_font_falls_back_by_name_and_keeps_its_style() {
     let dr_fonts = dict! { "Other" => id(9) };
     for &(name, face) in cases {
         for fonts in [None, Some((&dr_fonts, Some(id(4))))] {
-            let (found, told) = find_told(fonts, name.as_bytes(), &objects, &Limits::DEFAULT);
+            let (found, told) = find_told(fonts, name.as_bytes(), &objects, &Bounds::DEFAULT);
             let font = found.unwrap();
             assert!(font.is_fallback(), "{name}");
             // The dictionary it will be written as names the face.
@@ -321,8 +330,8 @@ fn a_missing_font_falls_back_by_name_and_keeps_its_style() {
     for face in Std14::ALL {
         let fallback = FieldFont::standard(face);
         let written = face.dict();
-        let limits = pdf_fonts::Limits::DEFAULT;
-        let read = Font::read(reading(&objects), &written, &limits, &mut 0, &mut ()).unwrap();
+        let mut budget = pdf_objects::limits::Budget::default();
+        let read = Font::read(reading(&objects), &written, &mut budget, &mut ()).unwrap();
         for code in 0..=255 {
             let (ours, theirs) = (fallback.font(), &read);
             assert_eq!(
@@ -347,7 +356,7 @@ fn an_entry_that_isnt_a_font_dictionary_falls_back() {
             Some((&fonts, Some(id(7)))),
             name,
             &objects,
-            &Limits::DEFAULT,
+            &Bounds::DEFAULT,
         );
         assert!(found.unwrap().is_fallback());
         assert_eq!(
@@ -388,7 +397,7 @@ fn res_names_what_can_be_written() {
             Some((&fonts, None)),
             name,
             Rules::Iso,
-            &Limits::DEFAULT,
+            &mut Budget::default(),
             &mut (),
         )
         .unwrap()
@@ -446,7 +455,7 @@ fn find_in_catalog_is_the_forms_font_without_its_tree() {
         dict! { "AcroForm" => dict! { "DR" => dict! { "Font" => id(6) } } },
     ];
     for catalog in &catalogs {
-        let form = Form::read(&objects, catalog, Rules::Pdfium, &Limits::DEFAULT)
+        let form = Form::read(&objects, catalog, Rules::Pdfium, &mut Budget::default())
             .unwrap()
             .unwrap();
         for name in [&b"Ind"[..], b"DirectRef", b"Missing"] {
@@ -456,7 +465,7 @@ fn find_in_catalog_is_the_forms_font_without_its_tree() {
                 catalog,
                 name,
                 Rules::Iso,
-                &Limits::DEFAULT,
+                &mut Budget::default(),
                 &mut told,
             )
             .unwrap();
@@ -465,7 +474,7 @@ fn find_in_catalog_is_the_forms_font_without_its_tree() {
                     reading(&objects),
                     name,
                     Rules::Iso,
-                    &Limits::DEFAULT,
+                    &mut Budget::default(),
                     &mut form_told,
                 )
                 .unwrap();
@@ -497,7 +506,7 @@ fn find_in_catalog_is_the_forms_font_without_its_tree() {
             catalog,
             b"Helv",
             Rules::Iso,
-            &Limits::DEFAULT,
+            &mut Budget::default(),
             &mut told,
         )
         .unwrap();
@@ -515,7 +524,7 @@ fn find_in_catalog_is_the_forms_font_without_its_tree() {
             catalog,
             b"Helv",
             Rules::Iso,
-            &Limits::DEFAULT,
+            &mut Budget::default(),
             &mut (),
         )
         .unwrap();
@@ -523,10 +532,11 @@ fn find_in_catalog_is_the_forms_font_without_its_tree() {
     }
 }
 
-/// What a font's streams decompress to is held to `Limits::font_budget`; a
-/// stream that can't be read for the caller's reason is that error.
+/// What a font's streams decompress to is charged to the call's budget, and
+/// past what's left of its memory the font isn't read; a stream that can't be
+/// read for the caller's reason is that error.
 #[test]
-fn a_font_past_font_budget_is_a_cap() {
+fn a_font_past_the_budget_is_refused() {
     let cmap =
         b"1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfchar <41> <0042> endbfchar"
             .to_vec();
@@ -540,16 +550,14 @@ fn a_font_past_font_budget_is_a_cap() {
     );
     let fonts = dict! { "F" => id(1) };
 
-    let mut limits = Limits::DEFAULT;
-    limits.font_budget = cmap.len() - 1;
-    let (found, _) = find_told(Some((&fonts, None)), b"F", &objects, &limits);
-    assert_eq!(found.unwrap_err(), Error::Limit(Cap::FontBudget));
-    assert_eq!(
-        Error::Limit(Cap::FontBudget).to_string(),
-        "exceeded cap on bytes a field's font decompresses to"
-    );
-    limits.font_budget = cmap.len();
-    let (found, _) = find_told(Some((&fonts, None)), b"F", &objects, &limits);
+    let bounds = Bounds::DEFAULT.with_memory(cmap.len() - 1);
+    let (found, _) = find_told(Some((&fonts, None)), b"F", &objects, &bounds);
+    assert!(matches!(
+        found.unwrap_err(),
+        Error::Budget(BudgetExhausted::Bytes { .. })
+    ));
+    let bounds = Bounds::DEFAULT.with_memory(cmap.len());
+    let (found, _) = find_told(Some((&fonts, None)), b"F", &objects, &bounds);
     let font = found.unwrap();
     assert_eq!(font.font().cost(), cmap.len());
     // The `/ToUnicode` gives `A` the text `B`.
@@ -563,7 +571,7 @@ fn a_font_past_font_budget_is_a_cap() {
         Some((&fonts, None)),
         b"F",
         Rules::Iso,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
         &mut (),
     )
     .unwrap_err();
@@ -611,7 +619,7 @@ fn standard_fonts_take_the_heights_pdfium_draws_them_with() {
             Some((&fonts, None)),
             b"F",
             Rules::Iso,
-            &Limits::DEFAULT,
+            &mut Budget::default(),
             &mut (),
         )
         .unwrap();
@@ -648,7 +656,7 @@ fn standard_fonts_take_the_heights_pdfium_draws_them_with() {
             Some((&fonts, None)),
             b"F",
             Rules::Iso,
-            &Limits::DEFAULT,
+            &mut Budget::default(),
             &mut (),
         )
         .unwrap();
@@ -667,7 +675,7 @@ fn standard_fonts_take_the_heights_pdfium_draws_them_with() {
         Some((&fonts, None)),
         b"F",
         Rules::Iso,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
         &mut (),
     )
     .unwrap();
@@ -699,7 +707,7 @@ fn standard_fonts_take_the_heights_pdfium_draws_them_with() {
         Some((&fonts, None)),
         b"F",
         Rules::Iso,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
         &mut (),
     )
     .unwrap();
@@ -714,7 +722,7 @@ fn standard_fonts_take_the_heights_pdfium_draws_them_with() {
         Some((&fonts, None)),
         b"F",
         Rules::Iso,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
         &mut (),
     )
     .unwrap();
@@ -735,7 +743,7 @@ fn a_forms_field_font_is_found_in_its_default_resources() {
             "DR" => dict! { "Font" => dict! { "Cour" => id(1) } },
         },
     };
-    let form = Form::read(&objects, &catalog, Rules::Pdfium, &Limits::DEFAULT)
+    let form = Form::read(&objects, &catalog, Rules::Pdfium, &mut Budget::default())
         .unwrap()
         .unwrap();
     let mut told: Vec<(Place, Fault)> = Vec::new();
@@ -744,7 +752,7 @@ fn a_forms_field_font_is_found_in_its_default_resources() {
             reading(&objects),
             b"Cour",
             Rules::Iso,
-            &Limits::DEFAULT,
+            &mut Budget::default(),
             &mut told,
         )
         .unwrap();
@@ -756,7 +764,7 @@ fn a_forms_field_font_is_found_in_its_default_resources() {
             reading(&objects),
             b"TiRo",
             Rules::Iso,
-            &Limits::DEFAULT,
+            &mut Budget::default(),
             &mut told,
         )
         .unwrap();
@@ -806,7 +814,7 @@ fn the_same_font_whatever_the_sink() {
             Some((&fonts, Some(id(9)))),
             name,
             Rules::Iso,
-            &Limits::DEFAULT,
+            &mut Budget::default(),
             &mut (),
         )
         .unwrap();
@@ -815,7 +823,7 @@ fn the_same_font_whatever_the_sink() {
             Some((&fonts, Some(id(9)))),
             name,
             Rules::Iso,
-            &Limits::DEFAULT,
+            &mut Budget::default(),
             &mut Unwanted,
         )
         .unwrap();
@@ -824,7 +832,7 @@ fn the_same_font_whatever_the_sink() {
             Some((&fonts, Some(id(9)))),
             name,
             &objects,
-            &Limits::DEFAULT,
+            &Bounds::DEFAULT,
         );
         let told = told.unwrap();
         assert_eq!(format!("{quiet:?}"), format!("{told:?}"));
@@ -867,14 +875,14 @@ fn debug_prints_no_name() {
         Some((&fonts, None)),
         b"SECRETNAME",
         &objects,
-        &Limits::DEFAULT,
+        &Bounds::DEFAULT,
     );
     let found = found.unwrap();
     let (fallback, more) = find_told(
         Some((&fonts, None)),
         b"SECRETBold",
         &objects,
-        &Limits::DEFAULT,
+        &Bounds::DEFAULT,
     );
     let fallback = fallback.unwrap();
     told.extend(more);
@@ -900,9 +908,9 @@ fn debug_prints_no_name() {
     );
     // A `/DA` departure is a sentence, with no Rust syntax in it.
     let mut told = Vec::new();
-    let limits = pdf_content_streams::Limits::DEFAULT;
-    let _ = DefaultAppearance::parse_with(b"Tc 9 Tr 0 g", &limits, &mut told);
-    let _ = DefaultAppearance::parse_with(b"(open", &limits, &mut told);
+    let budget = Budget::default();
+    let _ = DefaultAppearance::parse_with(b"Tc 9 Tr 0 g", &mut budget.clone(), &mut told);
+    let _ = DefaultAppearance::parse_with(b"(open", &mut budget.clone(), &mut told);
     let said: Vec<String> = told
         .into_iter()
         .map(|(_, fault)| Fault::from(fault).to_string())
@@ -943,10 +951,6 @@ fn debug_prints_no_name() {
             "Font(NoWidths)".into(),
             "a simple font with no /Widths".into()
         )
-    );
-    assert_eq!(
-        Error::Limit(Cap::Text).to_string(),
-        "exceeded cap on bytes of an appearance's text"
     );
     assert_eq!(
         Error::Limit(Cap::CombCells).to_string(),
@@ -1003,7 +1007,7 @@ fn made(field: &TextField<'_>) -> Result<Appearance, Unmade> {
         &DefaultAppearance::new("Helv", 10.0, Some(Color::Gray(0.0))),
         font.res().unwrap(),
         &font.layout(),
-        &Limits::DEFAULT,
+        &mut Budget::default(),
     )
 }
 
@@ -1098,7 +1102,7 @@ fn a_passwords_value_reaches_nothing() {
         &DefaultAppearance::new("ZaDb", 10.0, None),
         dingbats.res().unwrap(),
         &dingbats.layout(),
-        &Limits::DEFAULT,
+        &mut Budget::default(),
     )
     .unwrap_err();
     assert_eq!(
@@ -1132,7 +1136,7 @@ fn a_passwords_value_reaches_nothing() {
         }),
     );
     let catalog = dict! { "AcroForm" => dict! { "Fields" => vec![Object::from(id(1))] } };
-    let form = Form::read(&objects, &catalog, Rules::Pdfium, &Limits::DEFAULT)
+    let form = Form::read(&objects, &catalog, Rules::Pdfium, &mut Budget::default())
         .unwrap()
         .unwrap();
     let field = &form.fields()[0];
@@ -1142,7 +1146,7 @@ fn a_passwords_value_reaches_nothing() {
         reading(&objects),
         Rules::Pdfium,
         None,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
         &mut (),
     )
     .unwrap();
@@ -1153,7 +1157,7 @@ fn a_passwords_value_reaches_nothing() {
         reading(&objects),
         Rules::Pdfium,
         None,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
         &mut (),
     )
     .unwrap();
@@ -1177,7 +1181,7 @@ fn colors_are_written_with_their_digits() {
         &DefaultAppearance::new("Helv", 10.0, Some(Color::Rgb([0.0, 0.0, 0.502]))),
         font.res().unwrap(),
         &font.layout(),
-        &Limits::DEFAULT,
+        &mut Budget::default(),
     )
     .unwrap();
     let content = String::from_utf8_lossy(&ap.content);
@@ -1191,7 +1195,7 @@ fn colors_are_written_with_their_digits() {
         &DefaultAppearance::new("Helv", 10.0, None),
         font.res().unwrap(),
         &font.layout(),
-        &Limits::DEFAULT,
+        &mut Budget::default(),
     )
     .unwrap();
     let content = String::from_utf8_lossy(&ap.content);
@@ -1211,7 +1215,7 @@ fn colors_are_written_with_their_digits() {
         &DefaultAppearance::new("Helv", 10.0, Some(Color::Gray(-3.0))),
         font.res().unwrap(),
         &font.layout(),
-        &Limits::DEFAULT,
+        &mut Budget::default(),
     )
     .unwrap();
     let content = String::from_utf8_lossy(&ap.content);
@@ -1232,14 +1236,14 @@ fn colors_are_written_with_their_digits() {
 fn a_stroking_color_in_da_never_colors_the_text() {
     let font = helvetica();
     let color = |da: &[u8]| {
-        let da = DefaultAppearance::parse(da, &Limits::DEFAULT.annots.content).unwrap();
+        let da = DefaultAppearance::parse(da, &mut Budget::default()).unwrap();
         let ap = text(
             &TextField::new("Hello"),
             &bare(100.0, 20.0),
             &da,
             font.res().unwrap(),
             &font.layout(),
-            &Limits::DEFAULT,
+            &mut Budget::default(),
         )
         .unwrap();
         let content = String::from_utf8(ap.content).unwrap();
@@ -1265,7 +1269,7 @@ fn a_size_too_small_to_write_is_automatic() {
             &DefaultAppearance::new("Helv", size, None),
             font.res().unwrap(),
             &font.layout(),
-            &Limits::DEFAULT,
+            &mut Budget::default(),
         )
         .unwrap();
         let content = String::from_utf8(ap.content).unwrap();
@@ -1298,11 +1302,12 @@ fn an_empty_text_is_an_empty_tx() {
 /// A box with no width or no height, or one that isn't finite, is no box;
 /// a number of the look or of the default appearance that isn't finite,
 /// or a size or box at which the text's place isn't, or reaches past
-/// `1e35`, is refused; text past `Limits::text` is a cap.
+/// `1e35`, is refused; text past what's left of the budget's memory is
+/// refused for it.
 #[test]
-fn unmade_for_no_box_numbers_not_finite_and_the_text_cap() {
+fn unmade_for_no_box_numbers_not_finite_and_text_past_the_budget() {
     let font = helvetica();
-    let aligned = |quadding, look: &WidgetLook<'_>, da: &DefaultAppearance, limits: &Limits| {
+    let aligned = |quadding, look: &WidgetLook<'_>, da: &DefaultAppearance, bounds: &Bounds| {
         let mut field = TextField::new("Hello");
         field.quadding = quadding;
         text(
@@ -1311,11 +1316,11 @@ fn unmade_for_no_box_numbers_not_finite_and_the_text_cap() {
             da,
             font.res().unwrap(),
             &font.layout(),
-            limits,
+            &mut bounds.budget(),
         )
     };
-    let make = |look: &WidgetLook<'_>, da: &DefaultAppearance, limits: &Limits| {
-        aligned(pdf_annots::Quadding::Right, look, da, limits)
+    let make = |look: &WidgetLook<'_>, da: &DefaultAppearance, bounds: &Bounds| {
+        aligned(pdf_annots::Quadding::Right, look, da, bounds)
     };
     let da = DefaultAppearance::new("Helv", 10.0, None);
     for (w, h) in [
@@ -1326,7 +1331,7 @@ fn unmade_for_no_box_numbers_not_finite_and_the_text_cap() {
         (100.0, f32::INFINITY),
     ] {
         assert_eq!(
-            make(&WidgetLook::new(w, h), &da, &Limits::DEFAULT),
+            make(&WidgetLook::new(w, h), &da, &Bounds::DEFAULT),
             Err(Unmade::NoBox),
             "{w} {h}"
         );
@@ -1352,7 +1357,7 @@ fn unmade_for_no_box_numbers_not_finite_and_the_text_cap() {
     looks.push(look);
     for look in &looks {
         assert_eq!(
-            make(look, &da, &Limits::DEFAULT),
+            make(look, &da, &Bounds::DEFAULT),
             Err(Unmade::NotFinite),
             "{look:?}"
         );
@@ -1362,9 +1367,9 @@ fn unmade_for_no_box_numbers_not_finite_and_the_text_cap() {
     // far to be placed.
     let mut look = WidgetLook::new(100.0, 20.0);
     look.border = BoxBorder::solid(1.0e38);
-    let centered = aligned(pdf_annots::Quadding::Center, &look, &da, &Limits::DEFAULT);
+    let centered = aligned(pdf_annots::Quadding::Center, &look, &da, &Bounds::DEFAULT);
     assert!(centered.is_ok());
-    assert_eq!(make(&look, &da, &Limits::DEFAULT), Err(Unmade::NotFinite));
+    assert_eq!(make(&look, &da, &Bounds::DEFAULT), Err(Unmade::NotFinite));
     let look = WidgetLook::new(100.0, 20.0);
     let mut nan_size = da.clone();
     nan_size.font_size = Some(f32::NAN);
@@ -1377,20 +1382,25 @@ fn unmade_for_no_box_numbers_not_finite_and_the_text_cap() {
     let far = DefaultAppearance::new("Helv", 1.0e36, None);
     for da in [nan_size, nan_color, huge, far] {
         assert_eq!(
-            make(&look, &da, &Limits::DEFAULT),
+            make(&look, &da, &Bounds::DEFAULT),
             Err(Unmade::NotFinite),
             "{da:?}"
         );
     }
     // One huge but within it is made.
     let near = DefaultAppearance::new("Helv", 1.0e33, None);
-    assert!(make(&look, &near, &Limits::DEFAULT).is_ok());
+    assert!(make(&look, &near, &Bounds::DEFAULT).is_ok());
 
-    let mut limits = Limits::DEFAULT;
-    limits.text = 4;
-    assert_eq!(make(&look, &da, &limits), Err(Unmade::Limit(Cap::Text)));
-    limits.text = 5;
-    assert!(make(&look, &da, &limits).is_ok());
+    // The text's bytes are charged to the budget's memory.
+    assert_eq!(
+        make(&look, &da, &Bounds::DEFAULT.with_memory(4)),
+        Err(Unmade::Budget(BudgetExhausted::Bytes {
+            used: 0,
+            requested: 5,
+            limit: 4,
+        }))
+    );
+    assert!(make(&look, &da, &Bounds::DEFAULT.with_memory(5)).is_ok());
 
     for (unmade, said) in [
         (Unmade::NoBox, "the widget's box has no width or no height"),
@@ -1400,8 +1410,8 @@ fn unmade_for_no_box_numbers_not_finite_and_the_text_cap() {
              or sets the text too far out to be placed",
         ),
         (
-            Unmade::Limit(Cap::Text),
-            "exceeded cap on bytes of an appearance's text",
+            Unmade::Limit(Cap::CombCells),
+            "exceeded cap on cells of a comb field",
         ),
         (Unmade::NotText, "the field isn't a text field"),
         (
@@ -1419,9 +1429,16 @@ fn unmade_for_no_box_numbers_not_finite_and_the_text_cap() {
     assert_eq!(unreadable.to_string(), locked.to_string());
     assert!(std::error::Error::source(&unreadable).is_none());
     assert_eq!(
-        Unmade::from(Error::Limit(Cap::FontBudget)),
-        Unmade::Limit(Cap::FontBudget)
+        Unmade::from(Error::Limit(Cap::CombCells)),
+        Unmade::Limit(Cap::CombCells)
     );
+    let spent = BudgetExhausted::Work {
+        used: 1,
+        requested: 2,
+        limit: 2,
+    };
+    assert_eq!(Unmade::from(Error::Budget(spent)), Unmade::Budget(spent));
+    assert_eq!(Unmade::Budget(spent).to_string(), spent.to_string());
 }
 
 /// A standard 14 Type 1 font that embeds no program has no box of its own,
@@ -1436,7 +1453,7 @@ fn a_standard_font_has_no_box_unless_it_embeds_a_program() {
             Some((fonts, None)),
             b"F",
             Rules::Iso,
-            &Limits::DEFAULT,
+            &mut Budget::default(),
             &mut (),
         )
         .unwrap()
@@ -1623,11 +1640,10 @@ fn the_convenience_reads_its_widget_and_tells_once() {
             "DR" => dict! { "Font" => dict! { "F1" => id(1) } },
         },
     };
-    let form = Form::read(&objects, &catalog, Rules::Pdfium, &Limits::DEFAULT)
+    let form = Form::read(&objects, &catalog, Rules::Pdfium, &mut Budget::default())
         .unwrap()
         .unwrap();
-    let mut limits = Limits::DEFAULT;
-    limits.text = 32;
+    let bounds = Bounds::DEFAULT.with_stream_bytes(32);
     let read = |at: usize, widget: usize, told: &mut Vec<(Place, Fault)>| {
         let field = &form.fields()[at];
         widget_text(
@@ -1636,7 +1652,7 @@ fn the_convenience_reads_its_widget_and_tells_once() {
             reading(&objects),
             Rules::Pdfium,
             None,
-            &limits,
+            &mut bounds.budget(),
             told,
         )
     };
@@ -1685,7 +1701,7 @@ fn the_convenience_reads_its_widget_and_tells_once() {
             reading(&objects),
             Rules::Pdfium,
             None,
-            &limits,
+            &mut Budget::default(),
             &mut told,
         )
         .unwrap();
@@ -1700,11 +1716,15 @@ fn the_convenience_reads_its_widget_and_tells_once() {
         );
     }
 
-    // A text stream's value; one past `Limits::text`; a name.
+    // A text stream's value; one past the budget's `stream_bytes`, refused
+    // alone; a name.
     let mut told = Vec::new();
     assert_eq!(read(3, 0, &mut told).unwrap().field().text, "streamed");
     assert!(told.is_empty());
-    assert_eq!(read(4, 0, &mut told).unwrap_err(), Unmade::Limit(Cap::Text));
+    assert!(matches!(
+        read(4, 0, &mut told).unwrap_err(),
+        Unmade::Unreadable(unreadable) if unreadable.why == Why::Limit
+    ));
     let named = read(5, 0, &mut told).unwrap();
     assert_eq!(named.field().text, "");
     assert_eq!(
@@ -1719,7 +1739,13 @@ fn the_convenience_reads_its_widget_and_tells_once() {
 
     // What's read is what `text` makes from it.
     let font = form
-        .field_font(reading(&objects), b"F1", Rules::Iso, &limits, &mut ())
+        .field_font(
+            reading(&objects),
+            b"F1",
+            Rules::Iso,
+            &mut Budget::default(),
+            &mut (),
+        )
         .unwrap();
     let field = &form.fields()[0];
     let by_hand = text(
@@ -1728,7 +1754,7 @@ fn the_convenience_reads_its_widget_and_tells_once() {
         own.default_appearance(),
         font.res().unwrap(),
         &font.layout(),
-        &limits,
+        &mut Budget::default(),
     )
     .unwrap();
     let made = text_for_widget(
@@ -1738,7 +1764,7 @@ fn the_convenience_reads_its_widget_and_tells_once() {
         reading(&objects),
         Rules::Pdfium,
         None,
-        &limits,
+        &mut Budget::default(),
         &mut (),
     )
     .unwrap();
@@ -1746,7 +1772,7 @@ fn the_convenience_reads_its_widget_and_tells_once() {
     assert_eq!(made.font_name.as_deref(), own.font_name());
     assert!(made.font_name.is_some());
     assert_eq!(
-        own.make(font.res().unwrap(), &font.layout(), &limits)
+        own.make(font.res().unwrap(), &font.layout(), &mut Budget::default())
             .unwrap(),
         by_hand
     );
@@ -1757,7 +1783,7 @@ fn the_convenience_reads_its_widget_and_tells_once() {
         reading(&objects),
         Rules::Pdfium,
         Some("$1.00"),
-        &limits,
+        &mut Budget::default(),
         &mut (),
     )
     .unwrap();
@@ -1789,7 +1815,7 @@ fn the_convenience_reads_its_widget_and_tells_once() {
             "DR" => dict! { "Font" => dict! { "Direct" => Object::from(direct) } },
         },
     };
-    let form = Form::read(&objects, &catalog, Rules::Pdfium, &Limits::DEFAULT)
+    let form = Form::read(&objects, &catalog, Rules::Pdfium, &mut Budget::default())
         .unwrap()
         .unwrap();
     let field = &form.fields()[0];
@@ -1800,7 +1826,7 @@ fn the_convenience_reads_its_widget_and_tells_once() {
         reading(&objects),
         Rules::Pdfium,
         None,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
         &mut (),
     )
     .unwrap_err();
@@ -1826,7 +1852,7 @@ fn debug_prints_no_text() {
         }),
     );
     let catalog = dict! { "AcroForm" => dict! { "Fields" => vec![Object::from(id(1))] } };
-    let form = Form::read(&objects, &catalog, Rules::Pdfium, &Limits::DEFAULT)
+    let form = Form::read(&objects, &catalog, Rules::Pdfium, &mut Budget::default())
         .unwrap()
         .unwrap();
     let form_field = &form.fields()[0];
@@ -1837,7 +1863,7 @@ fn debug_prints_no_text() {
         reading(&objects),
         Rules::Pdfium,
         None,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
         &mut (),
     )
     .unwrap();
@@ -1848,7 +1874,7 @@ fn debug_prints_no_text() {
         reading(&objects),
         Rules::Pdfium,
         None,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
         &mut (),
     )
     .unwrap();
@@ -1901,12 +1927,12 @@ fn a_thousand_widgets_read_their_font_once() {
         objects: &objects,
         reads: &reads,
     };
-    let form = Form::read(counting, &catalog, Rules::Pdfium, &Limits::DEFAULT)
+    let form = Form::read(counting, &catalog, Rules::Pdfium, &mut Budget::default())
         .unwrap()
         .unwrap();
     assert_eq!(reads.get(), 0);
     let font = form
-        .field_font(counting, b"F1", Rules::Iso, &Limits::DEFAULT, &mut ())
+        .field_font(counting, b"F1", Rules::Iso, &mut Budget::default(), &mut ())
         .unwrap();
     let layout = font.layout();
     let res = font.res().unwrap();
@@ -1918,12 +1944,14 @@ fn a_thousand_widgets_read_their_font_once() {
             counting,
             Rules::Pdfium,
             None,
-            &Limits::DEFAULT,
+            &mut Budget::default(),
             &mut (),
         )
         .unwrap();
         assert_eq!(read.font_name(), Some(&b"F1"[..]));
-        let ap = read.make(res.clone(), &layout, &Limits::DEFAULT).unwrap();
+        let ap = read
+            .make(res.clone(), &layout, &mut Budget::default())
+            .unwrap();
         assert_eq!(ap.needs.0.len(), 1);
         made += 1;
     }
@@ -1937,7 +1965,7 @@ fn a_thousand_widgets_read_their_font_once() {
         counting,
         Rules::Pdfium,
         None,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
         &mut (),
     )
     .unwrap();
@@ -1967,7 +1995,7 @@ fn drawn(field: &TextField<'_>, look: &WidgetLook<'_>) -> String {
         &DefaultAppearance::new("Helv", 10.0, None),
         font.res().unwrap(),
         &font.layout(),
-        &Limits::DEFAULT,
+        &mut Budget::default(),
     )
     .unwrap();
     String::from_utf8(ap.content).unwrap()
@@ -2075,9 +2103,9 @@ fn each_border_style_is_drawn_as_pdfium_draws_it() {
 /// cells divided, at the cells' edges across the box less the border, with
 /// or without text: solid lines with square caps, or dashed ones under the
 /// border's dash array. No other border draws them, nor one with no color,
-/// nor a field of one cell. A field with more cells than
-/// `Limits::comb_cells` is past that cap, whatever its text, so an empty
-/// field's dividers are bounded.
+/// nor a field of one cell. A field with more cells than `COMB_CELLS` is
+/// past that cap, whatever its text, so an empty field's dividers are
+/// bounded.
 #[test]
 fn a_comb_fields_cells_are_divided_by_solid_and_dashed_borders() {
     use BoxBorderStyle::{Beveled, Dashed, Inset, Solid, Underline};
@@ -2129,18 +2157,19 @@ fn a_comb_fields_cells_are_divided_by_solid_and_dashed_borders() {
     unset.max_len = None;
     assert_eq!(count(&drawn(&unset, &bordered(Solid, &[], true))), 0);
 
-    // More cells than `Limits::comb_cells`: the cap.
+    // More cells than the constant, set small: the cap.
     let font = helvetica();
-    let mut limits = Limits::DEFAULT;
-    limits.comb_cells = 4;
+    let mut caps = Caps::DEFAULT;
+    caps.comb_cells = 4;
     let make = |field: &TextField<'_>| {
-        text(
+        text_under(
             field,
             &bordered(Solid, &[], true),
             &DefaultAppearance::new("Helv", 10.0, None),
             font.res().unwrap(),
             &font.layout(),
-            &limits,
+            &caps,
+            &mut Budget::default(),
         )
     };
     assert_eq!(make(&comb), Err(Unmade::Limit(Cap::CombCells)));
@@ -2149,9 +2178,8 @@ fn a_comb_fields_cells_are_divided_by_solid_and_dashed_borders() {
     comb.max_len = Some(u32::MAX);
     assert_eq!(make(&comb), Err(Unmade::Limit(Cap::CombCells)));
 
-    // Under the defaults an empty comb field of very many cells is
+    // At `COMB_CELLS` itself an empty comb field of very many cells is
     // refused, and one at the cap makes dividers of a bounded size.
-    let limits = Limits::DEFAULT;
     let make = |cells: u32| {
         let mut empty = TextField::new("");
         empty.flags = FieldFlags::COMB;
@@ -2162,11 +2190,12 @@ fn a_comb_fields_cells_are_divided_by_solid_and_dashed_borders() {
             &DefaultAppearance::new("Helv", 10.0, None),
             font.res().unwrap(),
             &font.layout(),
-            &limits,
+            &mut Budget::default(),
         )
     };
     assert_eq!(make(262_144), Err(Unmade::Limit(Cap::CombCells)));
     assert_eq!(make(1_025), Err(Unmade::Limit(Cap::CombCells)));
+    assert_eq!(crate::COMB_CELLS, 1_024);
     let most = make(1_024).unwrap();
     assert!(most.content.len() < 64 << 10, "{}", most.content.len());
 }
@@ -2210,7 +2239,7 @@ fn rotation_turns_the_box_and_its_matrix_places_it() {
             &DefaultAppearance::new("Helv", 10.0, None),
             font.res().unwrap(),
             &font.layout(),
-            &Limits::DEFAULT,
+            &mut Budget::default(),
         )
         .unwrap();
         let turned = turns % 2 == 1;
@@ -2244,20 +2273,19 @@ fn rotation_turns_the_box_and_its_matrix_places_it() {
 /// Each string `content` shows: its font's resource name, where it's shown
 /// (`Tm`'s `e` and `f`), and its codes.
 fn shows(content: &[u8]) -> Vec<(Vec<u8>, [f32; 2], Vec<u8>)> {
-    use pdf_content_streams::{Limits as ContentLimits, ResCx, operations};
+    use pdf_content_streams::{ResCx, operations};
 
-    let limits = ContentLimits::DEFAULT;
     let (mut font, mut at, mut out) = (Vec::new(), [0.0; 2], Vec::new());
     let number = |op: &pdf_content_streams::Operation<'_>, i: usize| {
         op.arg(i).map_or(f32::NAN, |n| n.number())
     };
-    for op in operations(content, &ResCx::none(), &limits) {
+    for op in operations(content, &ResCx::none(), Budget::default()) {
         let op = op.unwrap();
         match op.name() {
             b"Tf" => font = op.arg(1).and_then(|n| n.name()).unwrap().into_owned(),
             b"Tm" => at = [number(&op, 1), number(&op, 0)],
             b"Tj" => {
-                let codes = op.arg(0).and_then(|s| s.object(&limits)).unwrap();
+                let codes = op.arg(0).and_then(|s| s.object()).unwrap();
                 out.push((font.clone(), at, codes.as_bytes().unwrap().to_vec()));
             }
             _ => {}
@@ -2306,7 +2334,7 @@ fn clusters_are_drawn_composed_where_a_font_has_them_so() {
             &DefaultAppearance::new("F", 10.0, None),
             Res::written(id(9)),
             &Only(font),
-            &Limits::DEFAULT,
+            &mut Budget::default(),
         );
         made.map(|made| shows(&made.content).concat_codes())
     };
@@ -2362,7 +2390,7 @@ fn clusters_are_drawn_composed_where_a_font_has_them_so() {
         &DefaultAppearance::new("F", 10.0, None),
         Res::written(id(9)),
         &Only(&['a', '\u{200d}', 'b', 'c']),
-        &Limits::DEFAULT,
+        &mut Budget::default(),
     )
     .unwrap();
     let cells: Vec<Vec<u8>> = shows(&ap.content).into_iter().map(|s| s.2).collect();
@@ -2400,7 +2428,7 @@ fn a_descriptors_heights_are_taken_as_given() {
     objects.insert(id(1), Object::from(font));
     objects.insert(id(2), Object::from(descriptor));
     let fonts = dict! { "Desc" => id(1) };
-    let (found, _) = find_told(Some((&fonts, None)), b"Desc", &objects, &Limits::DEFAULT);
+    let (found, _) = find_told(Some((&fonts, None)), b"Desc", &objects, &Bounds::DEFAULT);
     let font = found.unwrap();
     let metrics = font.layout().font_metrics();
     assert_eq!((metrics.ascent, metrics.descent), (1079.0, -250.0));
@@ -2417,9 +2445,11 @@ mod fallback {
     use pdf_gfx::{DefaultAppearance, FontSet, LayoutFont, UnencodableChar};
     use unicode_normalization::UnicodeNormalization;
 
+    use pdf_objects::limits::Budget;
+
     use super::super::{Fallback, FieldFont, TextField, Unmade, text, text_with_fallback};
     use super::{Only, bare, helvetica, id, shows};
-    use crate::{FieldFlags, Limits};
+    use crate::FieldFlags;
 
     const VALUE: &str = "\u{141}ukasz Nguy\u{1ec5}n \u{d6}l\u{e7}er";
 
@@ -2447,7 +2477,7 @@ mod fallback {
             font.res().unwrap(),
             &font.layout(),
             &fallback,
-            &Limits::DEFAULT,
+            &mut Budget::default(),
         )
     }
 
@@ -2602,7 +2632,7 @@ mod fallback {
                     &da(size),
                     font.res().unwrap(),
                     &font.layout(),
-                    &Limits::DEFAULT,
+                    &mut Budget::default(),
                 )
                 .unwrap();
                 assert_eq!(made.appearance, alone, "{value:?} {flags:?}");
@@ -2727,7 +2757,7 @@ mod fallback {
                 font.res().unwrap(),
                 &font.layout(),
                 &fallback,
-                &Limits::DEFAULT,
+                &mut Budget::default(),
             );
             made.unwrap().appearance.font_size
         };
@@ -2749,7 +2779,7 @@ mod fallback {
             Res::written(id(9)),
             &Only(&['a']),
             &fallback,
-            &Limits::DEFAULT,
+            &mut Budget::default(),
         )
         .unwrap();
         let mut expected = vec![
@@ -2798,7 +2828,7 @@ mod fallback {
                 &da(12.0),
                 font.res().unwrap(),
                 &set,
-                &Limits::DEFAULT,
+                &mut Budget::default(),
             )
         };
         assert_eq!(made("a\u{141}"), Err(Unmade::FontNotBindable));
@@ -2811,7 +2841,7 @@ mod fallback {
                 &da(12.0),
                 font.res().unwrap(),
                 &set,
-                &Limits::DEFAULT,
+                &mut Budget::default(),
             )
         };
         assert_eq!(push("a\u{141}"), Err(Unmade::FontNotBindable));
@@ -2824,7 +2854,7 @@ mod fallback {
                 &da(12.0),
                 font.res().unwrap(),
                 &set,
-                &Limits::DEFAULT,
+                &mut Budget::default(),
             )
         };
         assert_eq!(combo("a\u{141}"), Err(Unmade::FontNotBindable));
@@ -2837,7 +2867,7 @@ mod fallback {
                 &da(12.0),
                 font.res().unwrap(),
                 &set,
-                &Limits::DEFAULT,
+                &mut Budget::default(),
             )
         };
         assert_eq!(list(&["ab", "a\u{141}"]), Err(Unmade::FontNotBindable));
@@ -2885,7 +2915,7 @@ mod fallback {
             &da(0.0),
             helv_res.clone(),
             &set,
-            &Limits::DEFAULT,
+            &mut Budget::default(),
         )
         .unwrap();
         let mut got = glyphs(&rec.into_inner().unwrap());
@@ -2906,7 +2936,7 @@ mod fallback {
             &da(0.0),
             helv_res.clone(),
             &set_nfd,
-            &Limits::DEFAULT,
+            &mut Budget::default(),
         )
         .unwrap();
         assert_eq!(made_nfc, made_nfd);
@@ -2921,7 +2951,7 @@ mod fallback {
             &da(12.0),
             helv_res.clone(),
             &set,
-            &Limits::DEFAULT,
+            &mut Budget::default(),
         )
         .unwrap();
         let combo_nfd = combo_box(
@@ -2930,7 +2960,7 @@ mod fallback {
             &da(12.0),
             helv_res.clone(),
             &set,
-            &Limits::DEFAULT,
+            &mut Budget::default(),
         )
         .unwrap();
         assert_eq!(combo_nfc, combo_nfd);
@@ -2949,7 +2979,7 @@ mod fallback {
             &da(12.0),
             helv_res.clone(),
             &set,
-            &Limits::DEFAULT,
+            &mut Budget::default(),
         )
         .unwrap();
         let recorded = rec.into_inner().unwrap();
@@ -3002,9 +3032,9 @@ mod fallback {
                 source,
                 &Concat::new(&[&ap.content]),
                 Some(&res_obj),
-                &pdf_gfx::Limits::DEFAULT,
                 &Fonts::default(),
                 TextPageOpts::default(),
+                &mut pdf_objects::limits::Budget::default(),
             )
             .unwrap();
             assert_eq!(page.text(), want);
@@ -3036,7 +3066,7 @@ mod fallback {
             }),
         );
         let catalog = dict! { "AcroForm" => dict! { "Fields" => vec![Object::from(id(1))] } };
-        let form = Form::read(&objects, &catalog, Rules::Pdfium, &Limits::DEFAULT)
+        let form = Form::read(&objects, &catalog, Rules::Pdfium, &mut Budget::default())
             .unwrap()
             .unwrap();
         let field = &form.fields()[0];
@@ -3046,7 +3076,7 @@ mod fallback {
             reading(&objects),
             Rules::Pdfium,
             None,
-            &Limits::DEFAULT,
+            &mut Budget::default(),
             &mut (),
         )
         .unwrap();
@@ -3057,7 +3087,7 @@ mod fallback {
                 font.res().unwrap(),
                 &font.layout(),
                 &fallback,
-                &Limits::DEFAULT,
+                &mut Budget::default(),
             )
             .unwrap();
         let direct = text_with_fallback(
@@ -3067,7 +3097,7 @@ mod fallback {
             font.res().unwrap(),
             &font.layout(),
             &fallback,
-            &Limits::DEFAULT,
+            &mut Budget::default(),
         )
         .unwrap();
         assert_eq!(made.appearance, direct.appearance);

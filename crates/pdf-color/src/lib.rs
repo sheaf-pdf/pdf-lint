@@ -3,8 +3,9 @@
 //! `pdf-color` reads color spaces through any [`Resolve`](pdf_objects::Resolve) implementation
 //! (`&reading`, `&document`, `&BTreeMap`, or [`resolve_fn`](pdf_objects::resolve_fn)) without
 //! performing file I/O, and prepares functions ([`Function`]) and color spaces ([`PreparedSpace`])
-//! over [`Resolve`](pdf_objects::Resolve) + [`Streams`](pdf_objects::Streams) under bounded
-//! [`Limits`] and explicit ISO 32000-2 vs. PDFium [`Rules`](pdf_objects::Rules).
+//! over [`Resolve`](pdf_objects::Resolve) + [`Streams`](pdf_objects::Streams), spending the
+//! call's [`Budget`](pdf_objects::limits::Budget), under explicit ISO 32000-2 vs. PDFium
+//! [`Rules`](pdf_objects::Rules).
 //!
 //! # Core Concepts
 //!
@@ -19,16 +20,21 @@
 //!   intervals ([`Space::default_decode`]), base/alternate spaces, lookup tables
 //!   ([`Indexed::lookup_bytes`]), and spot/process colorants, reporting spec departures as
 //!   [`Fault`]s to a [`Sink`](pdf_objects::fault::Sink) (skipped when `()` is passed). On
-//!   fault-free spaces within [`Limits`], [`Space::components`] matches [`components`] (except for
+//!   fault-free spaces read whole, [`Space::components`] matches [`components`] (except for
 //!   `Pattern` spaces with >16 components).
 //! - **Functions & color evaluation ([`Function`], [`PreparedSpace`], [`EvalOptions`], [`Paint`]):**
 //!   Evaluates ISO 32000-2 §7.10 `Type 0`, `Type 2`, `Type 3`, and `Type 4` (PostScript calculator)
 //!   functions and converts colors across device, CIE (`CalGray`, `CalRGB`, `Lab`), `Indexed`,
 //!   `Separation`, `DeviceN`, and (with the optional `icc` Cargo feature) `ICCBased` /
 //!   `/OutputIntents` profiles to sRGB under both `Rules::Iso` and `Rules::Pdfium`.
-//! - **Per-space resource caps ([`Limits`]):** Bounds nesting depth, object visits, stream decode
-//!   bytes, unpacked sample counts, and PostScript calculator steps/stack so cyclic or adversarial
-//!   inputs cannot panic or exhaust memory/CPU.
+//! - **Resource bounds (the call's [`Budget`](pdf_objects::limits::Budget), and constants):**
+//!   Each object looked up is a unit of the budget's work, and each lookup table, sample table
+//!   and function kept is charged its bytes to its memory; a profile's or a function's stream is
+//!   charged to the memory while it's held and to the work as it's decoded, one stream coming to
+//!   at most its [`stream_bytes`](pdf_objects::limits::Bounds::stream_bytes); nesting stops at
+//!   [`SPACE_DEPTH`], a PostScript calculator at [`POSTSCRIPT_OPS`] tokens and a stack of
+//!   [`POSTSCRIPT_STACK`], so cyclic or adversarial inputs cannot panic or exhaust memory/CPU.
+//!   Past what's left of the budget, what's left of a space doesn't load, and a fault says so.
 //!   Reader caps, locked files, and source I/O errors propagate as [`Unreadable`](pdf_objects::Unreadable).
 //!
 //! `pdf-objects` is re-exported at [`pdf_objects`] (`Object`, `Resolve`, `Streams`,
@@ -43,7 +49,7 @@ pub use eval::{EvalOptions, Paint, PreparedSpace};
 pub use fault::Fault;
 pub use function::{Function, FunctionKind};
 pub use intent::RenderingIntent;
-pub use limits::Limits;
+pub use limits::{OUTPUT_INTENTS, POSTSCRIPT_OPS, POSTSCRIPT_STACK, SPACE_DEPTH};
 pub use resources::{Components, Iter, Named, Spaces};
 pub use space::{
     Attributes, Cie, Colorant, ColorantSpace, Colorants, DeviceN, Family, Icc, Indexed, Lookup,

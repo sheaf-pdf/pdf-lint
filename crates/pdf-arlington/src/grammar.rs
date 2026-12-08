@@ -1598,17 +1598,14 @@ mod tests {
     }
 
     /// What's `const` makes a constant: a type's name and a wrapping
-    /// predicate's, a comparison's symbol and an operator's, and the trees'
-    /// default caps.
+    /// predicate's, and a comparison's symbol and an operator's.
     #[test]
     fn const_fns_make_constants() {
-        use crate::predicate::{Arith, Cmp, Limits};
+        use crate::predicate::{Arith, Cmp};
         const NAMES: [&str; 2] = [ArlType::NameTree.name(), WrapFn::IsPDFVersion.name()];
         const SYMBOLS: [&str; 2] = [Cmp::Le.symbol(), Arith::Mod.symbol()];
-        const CAPS: Limits = Limits::DEFAULT;
         assert_eq!(NAMES, ["name-tree", "IsPDFVersion"]);
         assert_eq!(SYMBOLS, ["<=", " mod "]);
-        assert_eq!(CAPS, Limits::default());
     }
 
     #[test]

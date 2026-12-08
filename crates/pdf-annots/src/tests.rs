@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use pdf_content_streams::Color;
 use pdf_gfx::{Matrix, Point, Rect};
+use pdf_objects::limits::{Bounds, Budget, BudgetExhausted};
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{Dict, Form, Object, ObjectId, Str, Stream, Value, Why, dict};
 use pdf_semantics::pages;
@@ -13,14 +14,15 @@ use crate::{
     AppearanceChars, AppearanceEntry, AppearanceMode, Appearances, AttachmentIcon, Border,
     BorderStyle, BuiltAnnot, Cap, CaretAnnot, CaretSymbol, DefaultAppearance, Dest, DestFit,
     DestNameKind, DestTable, Error, ExplicitDest, Fault, FileAttachmentAnnot, FlattenOpts,
-    FlattenPlan, FlattenTarget, FreeTextAnnot, FreeTextIntent, HighlightMode, InkAnnot, Limits,
-    LineAnnot, LineEnding, LineIntent, LinkAnnot, MarkedState, MarkupInfo, NamedAction, OpenAction,
+    FlattenPlan, FlattenTarget, FreeTextAnnot, FreeTextIntent, HighlightMode, InkAnnot, LineAnnot,
+    LineEnding, LineIntent, LinkAnnot, MarkedState, MarkupInfo, NamedAction, OpenAction,
     PageTarget, PaintStyle, PolyAnnot, PolyIntent, PolyKind, PopupAnnot, QuadPoints, Quadding,
-    RedactAnnot, RedactMark, ReplyKind, ResolvedDest, ReviewState, ShapeAnnot, ShapeKind,
-    StampAnnot, StampName, SynthesizedAp, TabOrder, TextAnnot, TextIcon, TextMarkupAnnot,
-    TextMarkupKind, TypedAnnot, WidgetAnnot, fuzz, page_annots, page_annots_with, page_tabs,
-    placement_matrix, plan_flatten, plan_flatten_filtered, push_page_annot, resolve_dest,
-    resolve_threads, stream_placement_matrix, synth_annot, synth_free_text, synth_redact,
+    REPLY_DEPTH, RedactAnnot, RedactMark, ReplyKind, ResolvedDest, ReviewState, ShapeAnnot,
+    ShapeKind, StampAnnot, StampName, SynthesizedAp, TabOrder, TextAnnot, TextIcon,
+    TextMarkupAnnot, TextMarkupKind, TypedAnnot, WidgetAnnot, fuzz, page_annots, page_annots_with,
+    page_tabs, placement_matrix, plan_flatten, plan_flatten_filtered, push_page_annot,
+    resolve_dest, resolve_threads, stream_placement_matrix, synth_annot, synth_free_text,
+    synth_redact,
 };
 
 #[derive(Default)]
@@ -45,7 +47,6 @@ impl Store {
 #[test]
 fn public_types_are_send_and_sync() {
     fn check<T: Send + Sync>() {}
-    check::<Limits>();
     check::<Cap>();
     check::<Error>();
     check::<Fault>();
@@ -253,7 +254,7 @@ fn debug_hygiene_never_leaks_plaintext_uris_or_names() {
         &page,
         None,
         Rules::Pdfium,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
         &mut faults,
     )
     .unwrap();
@@ -356,8 +357,14 @@ fn a_line_s_and_a_poly_s_intent_is_read() {
         (line(None), None),
     ];
     for (dict, want) in &lines {
-        let annot =
-            Annot::from_dict(&store.objects, dict, None, Rules::Pdfium, &Limits::DEFAULT).unwrap();
+        let annot = Annot::from_dict(
+            &store.objects,
+            dict,
+            None,
+            Rules::Pdfium,
+            &mut Budget::default(),
+        )
+        .unwrap();
         let TypedAnnot::Line(view) = annot.typed() else {
             panic!("expected Line");
         };
@@ -382,8 +389,14 @@ fn a_line_s_and_a_poly_s_intent_is_read() {
         (poly("PolyLine", None), None),
     ];
     for (dict, want) in &polys {
-        let annot =
-            Annot::from_dict(&store.objects, dict, None, Rules::Pdfium, &Limits::DEFAULT).unwrap();
+        let annot = Annot::from_dict(
+            &store.objects,
+            dict,
+            None,
+            Rules::Pdfium,
+            &mut Budget::default(),
+        )
+        .unwrap();
         let TypedAnnot::Poly(view) = annot.typed() else {
             panic!("expected Poly");
         };
@@ -440,18 +453,17 @@ fn subtypes_borders_da_and_encrypted_string_locked_error() {
     };
 
     assert_eq!(
-        page_tabs(
-            &store.objects,
-            &page,
-            None,
-            Rules::Iso,
-            &Limits::DEFAULT,
-            &mut ()
-        )
-        .unwrap(),
+        page_tabs(&store.objects, &page, None, Rules::Iso, &mut ()).unwrap(),
         Some(TabOrder::Structure)
     );
-    let annots = page_annots(&store.objects, &page, None, Rules::Iso, &Limits::DEFAULT).unwrap();
+    let annots = page_annots(
+        &store.objects,
+        &page,
+        None,
+        Rules::Iso,
+        &mut Budget::default(),
+    )
+    .unwrap();
     assert_eq!(annots.len(), 2);
     assert_eq!(annots[0].rect(), Rect::new(50.0, 120.0, 100.0, 200.0));
     assert_eq!(annots[0].raw_rect(), [100.0, 200.0, 50.0, 120.0]);
@@ -467,7 +479,7 @@ fn subtypes_borders_da_and_encrypted_string_locked_error() {
     assert_eq!(da.font_name.as_deref(), Some(&b"Helv"[..]));
     assert_eq!(da.font_size, Some(14.0));
     assert_eq!(da.color, Some(Color::Rgb([0.25, 0.5, 0.75])));
-    let reparsed = DefaultAppearance::parse(&da.to_bytes(), &Limits::DEFAULT.content).unwrap();
+    let reparsed = DefaultAppearance::parse(&da.to_bytes(), &mut Budget::default()).unwrap();
     assert_eq!(reparsed, *da);
     assert_eq!(ft_view.quadding, Quadding::Right);
     assert_eq!(ft_view.intent, FreeTextIntent::Callout);
@@ -506,7 +518,7 @@ fn subtypes_borders_da_and_encrypted_string_locked_error() {
         &locked_dict,
         Some(ObjectId::new(99, 0)),
         Rules::Pdfium,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
     )
     .unwrap_err();
     assert!(matches!(err, Error::Unreadable(u) if u.why == Why::Locked));
@@ -541,11 +553,17 @@ fn appearances_are_read_alone_past_a_cap_on_the_rest() {
         }
         d
     };
-    let limits = Limits::DEFAULT;
 
     let plain = widget(None);
-    let whole = Annot::from_dict(&store.objects, &plain, None, Rules::Pdfium, &limits).unwrap();
-    let alone = Appearances::read(&store.objects, &plain, None, Rules::Pdfium, &limits)
+    let whole = Annot::from_dict(
+        &store.objects,
+        &plain,
+        None,
+        Rules::Pdfium,
+        &mut Budget::default(),
+    )
+    .unwrap();
+    let alone = Appearances::read(&store.objects, &plain, None, Rules::Pdfium)
         .unwrap()
         .expect("an /AP");
     assert_eq!(Some(&alone), whole.appearances());
@@ -553,7 +571,7 @@ fn appearances_are_read_alone_past_a_cap_on_the_rest() {
 
     // A chain of actions one past the cap, each the next's `/Next`.
     let mut next = None;
-    for _ in 0..=limits.semantics.action_chain {
+    for _ in 0..=pdf_semantics::ACTION_CHAIN {
         let mut action = dict! { "S" => Object::name("Named"), "N" => Object::name("NextPage") };
         if let Some(next) = next {
             action.set("Next", next);
@@ -561,14 +579,21 @@ fn appearances_are_read_alone_past_a_cap_on_the_rest() {
         next = Some(store.put(action));
     }
     let chained = widget(next);
-    let err = Annot::from_dict(&store.objects, &chained, None, Rules::Pdfium, &limits).unwrap_err();
+    let err = Annot::from_dict(
+        &store.objects,
+        &chained,
+        None,
+        Rules::Pdfium,
+        &mut Budget::default(),
+    )
+    .unwrap_err();
     assert_eq!(err, Error::Limit(Cap::ActionChain));
-    let read = Appearances::read(&store.objects, &chained, None, Rules::Pdfium, &limits).unwrap();
+    let read = Appearances::read(&store.objects, &chained, None, Rules::Pdfium).unwrap();
     assert_eq!(read, Some(alone));
 
     // Neither `/AP` nor `/AS`: none.
     let bare = dict! { "Subtype" => Object::name("Square") };
-    let read = Appearances::read(&store.objects, &bare, None, Rules::Pdfium, &limits).unwrap();
+    let read = Appearances::read(&store.objects, &bare, None, Rules::Pdfium).unwrap();
     assert_eq!(read, None);
 }
 
@@ -605,8 +630,14 @@ fn appearance_states_and_section_12_5_5_placement_matrix() {
             },
         },
     };
-    let annot =
-        Annot::from_dict(&store.objects, &widget, None, Rules::Iso, &Limits::DEFAULT).unwrap();
+    let annot = Annot::from_dict(
+        &store.objects,
+        &widget,
+        None,
+        Rules::Iso,
+        &mut Budget::default(),
+    )
+    .unwrap();
     let ap = annot.appearances().unwrap();
     assert_eq!(ap.stream(AppearanceMode::Normal, true, false), Some(yes_id));
     // Rollover falls back to Normal when `fallback_to_normal = true`.
@@ -618,15 +649,10 @@ fn appearance_states_and_section_12_5_5_placement_matrix() {
     // Transformed BBox: `[0,0,20,10]` under `scale(2,2) + translate(10,20)` = `[10, 20, 50, 40]` (40x20).
     // Placed onto `annot_rect = [100, 200, 180, 240]` (80x40) -> `sx = 2, sy = 2`:
     // `tx = 100 - 10*2 = 80`, `ty = 200 - 20*2 = 160`!
-    let (_, form_mat, place) = stream_placement_matrix(
-        &store.objects,
-        yes_id,
-        annot.rect(),
-        Rules::Iso,
-        &Limits::DEFAULT,
-    )
-    .unwrap()
-    .unwrap();
+    let (_, form_mat, place) =
+        stream_placement_matrix(&store.objects, yes_id, annot.rect(), Rules::Iso)
+            .unwrap()
+            .unwrap();
     assert_eq!(
         place,
         Matrix {
@@ -693,14 +719,7 @@ fn dest_iso_vs_pdfium_action_cycle_and_reply_threads() {
         },
     };
 
-    let table = pages::pages(
-        &store.objects,
-        &catalog,
-        Rules::Pdfium,
-        &pdf_semantics::Limits::DEFAULT,
-        &mut (),
-    )
-    .unwrap();
+    let table = pages::pages(&store.objects, &catalog, Rules::Pdfium, &mut ()).unwrap();
 
     // Cross-boundary `/Name` in `/Names/Dests`: rejected under `Rules::Iso`, accepted under `Rules::Pdfium` with fault.
     let cross_dest = Dest::Named {
@@ -714,7 +733,7 @@ fn dest_iso_vs_pdfium_action_cycle_and_reply_threads() {
             &table,
             &cross_dest,
             Rules::Iso,
-            &pdf_semantics::Limits::DEFAULT,
+            &mut Budget::default(),
             &mut ()
         )
         .unwrap(),
@@ -727,7 +746,7 @@ fn dest_iso_vs_pdfium_action_cycle_and_reply_threads() {
         &table,
         &cross_dest,
         Rules::Pdfium,
-        &pdf_semantics::Limits::DEFAULT,
+        &mut Budget::default(),
         &mut dfaults,
     )
     .unwrap()
@@ -770,7 +789,7 @@ fn dest_iso_vs_pdfium_action_cycle_and_reply_threads() {
         &link_dict,
         None,
         Rules::Pdfium,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
         &mut afaults,
     )
     .unwrap();
@@ -833,10 +852,10 @@ fn dest_iso_vs_pdfium_action_cycle_and_reply_threads() {
         &page_dict,
         None,
         Rules::Pdfium,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
     )
     .unwrap();
-    let threads = resolve_threads(&page_list, &Limits::DEFAULT, &mut ());
+    let threads = resolve_threads(&page_list, &mut ());
     assert_eq!(threads.len(), 1);
     assert_eq!(threads[0].root_index, 0);
     assert_eq!(threads[0].replies, vec![1]);
@@ -1034,7 +1053,7 @@ fn builders_appearance_synthesis_and_page_flattening_roundtrip() {
         &page_dict,
         None,
         Rules::Iso,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
         &mut read_faults,
     )
     .unwrap();
@@ -1052,7 +1071,7 @@ fn builders_appearance_synthesis_and_page_flattening_roundtrip() {
         page_dict.get(b"Resources"),
         Rules::Iso,
         disp_opts,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
     )
     .unwrap();
     assert!(disp_plan.changed());
@@ -1074,7 +1093,7 @@ fn builders_appearance_synthesis_and_page_flattening_roundtrip() {
         page_dict.get(b"Resources"),
         Rules::Iso,
         disp_opts.with_redactions(true),
-        &Limits::DEFAULT,
+        &mut Budget::default(),
     )
     .unwrap();
     assert_eq!(with_marks.drawn_count, 11);
@@ -1097,7 +1116,7 @@ fn builders_appearance_synthesis_and_page_flattening_roundtrip() {
         page_dict.get(b"Resources"),
         Rules::Iso,
         print_opts,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
     )
     .unwrap();
     assert_eq!(print_plan.drawn_count, 10); // 9 printable markups + 1 printable widget; screen_only skipped!
@@ -1111,7 +1130,7 @@ fn builders_appearance_synthesis_and_page_flattening_roundtrip() {
         page_dict.get(b"Resources"),
         Rules::Iso,
         FlattenOpts::default(),
-        &Limits::DEFAULT,
+        &mut Budget::default(),
         |a| *a.subtype() == AnnotSubtype::Stamp,
     )
     .unwrap();
@@ -1145,9 +1164,9 @@ fn builders_appearance_synthesis_and_page_flattening_roundtrip() {
         streams,
         &concat,
         Some(&res_obj),
-        &pdf_gfx::Limits::DEFAULT,
         &pdf_fonts::Fonts::default(),
         pdf_gfx::Opts::default(),
+        &mut pdf_objects::limits::Budget::default(),
         |_| {
             events += 1;
             std::ops::ControlFlow::Continue(())
@@ -1243,9 +1262,9 @@ fn read_back(ap: &SynthesizedAp) -> (usize, usize) {
         streams,
         &pdf_content_streams::Concat::new(&slices),
         Some(&resources),
-        &pdf_gfx::Limits::DEFAULT,
         &pdf_fonts::Fonts::default(),
         pdf_gfx::Opts::default(),
+        &mut pdf_objects::limits::Budget::default(),
         &mut faults,
         |ev| {
             if let Kind::Path(path) = &ev.kind
@@ -1773,7 +1792,7 @@ fn flattening_keeps_redaction_marks_unless_asked() {
             None,
             Rules::Iso,
             opts,
-            &Limits::DEFAULT,
+            &mut Budget::default(),
         )
         .unwrap()
     };
@@ -1839,7 +1858,7 @@ fn flattening_keeps_redaction_marks_unless_asked() {
             None,
             Rules::Iso,
             opts,
-            &Limits::DEFAULT,
+            &mut Budget::default(),
             |a| {
                 asked.push(a.subtype().clone());
                 *a.subtype() == AnnotSubtype::Redact
@@ -1867,7 +1886,7 @@ fn flattening_keeps_redaction_marks_unless_asked() {
         None,
         Rules::Iso,
         on,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
         |a| *a.subtype() != AnnotSubtype::Redact,
     )
     .unwrap();
@@ -1886,7 +1905,7 @@ fn flattening_keeps_redaction_marks_unless_asked() {
         None,
         Rules::Iso,
         FlattenOpts::DEFAULT,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
     )
     .unwrap();
     assert!(!p.changed());
@@ -1903,7 +1922,7 @@ fn flattening_keeps_redaction_marks_unless_asked() {
         None,
         Rules::Iso,
         on,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
     )
     .unwrap();
     assert!(p.changed());
@@ -1963,7 +1982,7 @@ fn flattening_keeps_a_kept_redaction_marks_popup() {
         None,
         Rules::Iso,
         FlattenOpts::DEFAULT,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
         |_| {
             asked += 1;
             true
@@ -1985,7 +2004,7 @@ fn flattening_keeps_a_kept_redaction_marks_popup() {
         None,
         Rules::Iso,
         on,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
     )
     .unwrap();
     assert_eq!((p.drawn_count, p.removed_count), (3, 6));
@@ -2004,7 +2023,7 @@ fn flattening_keeps_a_kept_redaction_marks_popup() {
         None,
         Rules::Iso,
         FlattenOpts::DEFAULT,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
     )
     .unwrap();
     assert_eq!((p.drawn_count, p.removed_count), (1, 2));
@@ -2436,7 +2455,14 @@ fn a_redactions_quads_outside_its_rect_are_not_drawn() {
         "QuadPoints" => outside[0].0.iter().map(|&v| Object::from(f64::from(v))).collect::<Vec<_>>(),
     });
     let page = dict! { "Annots" => vec![Object::from(id)] };
-    let annots = page_annots(&store.objects, &page, None, Rules::Iso, &Limits::DEFAULT).unwrap();
+    let annots = page_annots(
+        &store.objects,
+        &page,
+        None,
+        Rules::Iso,
+        &mut Budget::default(),
+    )
+    .unwrap();
     assert_eq!(crate::synth_annot(&annots[0]).as_ref(), Some(&whole.0));
 
     // One inside and one outside: the one inside alone.
@@ -2512,7 +2538,7 @@ fn a_built_redaction_is_written_with_its_overlay_and_reads_back() {
         &page,
         None,
         Rules::Iso,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
         &mut faults,
     )
     .unwrap();
@@ -2656,7 +2682,7 @@ fn a_built_redaction_is_written_with_its_overlay_and_reads_back() {
         built.dict.get(b"DA").and_then(Object::as_bytes),
         Some(&b"/Helv 0 Tf 1 g"[..])
     );
-    let read = DefaultAppearance::parse(b"/Helv 0 Tf 1 g", &Limits::DEFAULT.content).unwrap();
+    let read = DefaultAppearance::parse(b"/Helv 0 Tf 1 g", &mut Budget::default()).unwrap();
     assert_eq!(
         synth_redact(MARK_RECT, &no_da.with_default_appearance(&read)),
         synth_redact(MARK_RECT, &no_da)
@@ -3224,12 +3250,12 @@ fn free_text_is_sized_to_its_box_only_for_a_size_of_zero() {
 fn a_default_appearances_other_operators_are_not_applied_to_the_text() {
     let rect = Rect::new(0.0, 0.0, 200.0, 60.0);
     let style = PaintStyle::new(None, None);
-    let plain = DefaultAppearance::parse(b"/Helv 10 Tf 0 g", &Limits::DEFAULT.content).unwrap();
+    let plain = DefaultAppearance::parse(b"/Helv 10 Tf 0 g", &mut Budget::default()).unwrap();
     // Invisible text (3 Tr) and the rest: read, kept, and the text still
     // filled where it was.
     let all = DefaultAppearance::parse(
         b"/Helv 10 Tf 0 g 3 Tr 2 Tc 3 Tw 50 Tz 40 TL 5 Ts",
-        &Limits::DEFAULT.content,
+        &mut Budget::default(),
     )
     .unwrap();
     assert_eq!(
@@ -3361,9 +3387,9 @@ fn painted_points(ap: &SynthesizedAp) -> Vec<Point> {
         streams,
         &pdf_content_streams::Concat::new(&slices),
         Some(&resources),
-        &pdf_gfx::Limits::DEFAULT,
         &pdf_fonts::Fonts::default(),
         pdf_gfx::Opts::default(),
+        &mut pdf_objects::limits::Budget::default(),
         &mut faults,
         |ev| {
             if let Kind::Path(path) = &ev.kind
@@ -3680,7 +3706,14 @@ fn a_caret_is_its_triangle_through_its_frame_and_is_drawn_so() {
         "Sy" => Object::name("None"),
     });
     let page = dict! { "Annots" => vec![Object::from(id)] };
-    let annots = page_annots(&store.objects, &page, None, Rules::Iso, &Limits::DEFAULT).unwrap();
+    let annots = page_annots(
+        &store.objects,
+        &page,
+        None,
+        Rules::Iso,
+        &mut Budget::default(),
+    )
+    .unwrap();
     assert_eq!(synth_annot(&annots[0]), Some(own));
 }
 
@@ -3776,7 +3809,14 @@ fn an_attachment_s_icon_is_its_strokes_through_its_frame_and_is_drawn_so() {
         "C" => vec![Object::from(1), Object::from(0), Object::from(0)],
     });
     let page = dict! { "Annots" => vec![Object::from(id)] };
-    let annots = page_annots(&store.objects, &page, None, Rules::Iso, &Limits::DEFAULT).unwrap();
+    let annots = page_annots(
+        &store.objects,
+        &page,
+        None,
+        Rules::Iso,
+        &mut Budget::default(),
+    )
+    .unwrap();
     assert_eq!(
         synth_annot(&annots[0]),
         synth_file_attachment(b, &graph, frame, red, 1.0)
@@ -3935,11 +3975,183 @@ fn clouds_bulge_outward_whichever_way_round() {
         "BE" => dict! { "S" => Object::name("C"), "I" => 1 },
     });
     let page = dict! { "Annots" => vec![Object::from(id)] };
-    let annots = page_annots(&store.objects, &page, None, Rules::Iso, &Limits::DEFAULT).unwrap();
+    let annots = page_annots(
+        &store.objects,
+        &page,
+        None,
+        Rules::Iso,
+        &mut Budget::default(),
+    )
+    .unwrap();
     let read = synth_annot(&annots[0]).unwrap();
     assert_eq!(
         read,
         synth_shape(ShapeKind::Square, rect, &cloudy(1.0), rd).unwrap()
     );
     assert!(content_text(&read).matches(" c\n").count() > 4);
+}
+
+/// A page's annotations spend the budget they're read within: a unit of work
+/// each entry of `/Annots`, read or not, and of memory what's kept of each, its
+/// own size and its text, quadrilaterals and points. Past what's left, the read
+/// is refused; at it, nothing's left out.
+#[test]
+fn a_pages_annotations_spend_the_budget_and_stop_where_it_runs_out() {
+    let mut store = Store::default();
+    let rect = || {
+        vec![
+            Object::from(0),
+            Object::from(0),
+            Object::from(10),
+            Object::from(10),
+        ]
+    };
+    let mark = store.put(dict! {
+        "Subtype" => Object::name("Highlight"),
+        "Rect" => rect(),
+        "QuadPoints" => (0..16).map(Object::from).collect::<Vec<_>>(),
+        "Contents" => Object::text("abc"),
+    });
+    let ink = store.put(dict! {
+        "Subtype" => Object::name("Ink"),
+        "Rect" => rect(),
+        "InkList" => vec![Object::from((0..6).map(Object::from).collect::<Vec<_>>())],
+    });
+    let missing = ObjectId::new(99, 0);
+    let page = dict! {
+        "Annots" => vec![Object::from(mark), Object::from(ink), Object::from(missing)],
+    };
+    let read = |bounds: Bounds| {
+        page_annots(
+            &store.objects,
+            &page,
+            None,
+            Rules::Iso,
+            &mut bounds.budget(),
+        )
+    };
+    let mut budget = Bounds::DEFAULT.budget();
+    let whole = page_annots(&store.objects, &page, None, Rules::Iso, &mut budget).unwrap();
+    assert_eq!(whole.len(), 2);
+    assert_eq!(budget.work_used(), 3);
+    let bytes = budget.bytes_used();
+    let kept = 2 * size_of::<Annot<'_>>()
+        + 2 * size_of::<QuadPoints>()
+        + 3 * size_of::<Point>()
+        + size_of::<Vec<Point>>()
+        + "abc".len();
+    assert!(bytes >= kept, "{bytes} {kept}");
+
+    assert_eq!(read(Bounds::DEFAULT.with_work(3)).as_ref(), Ok(&whole));
+    assert_eq!(
+        read(Bounds::DEFAULT.with_work(2)),
+        Err(Error::Budget(BudgetExhausted::Work {
+            used: 0,
+            requested: 3,
+            limit: 2,
+        }))
+    );
+    assert_eq!(
+        read(Bounds::DEFAULT.with_memory(bytes)).as_ref(),
+        Ok(&whole)
+    );
+    assert!(matches!(
+        read(Bounds::DEFAULT.with_memory(bytes - 1)),
+        Err(Error::Budget(BudgetExhausted::Bytes { .. }))
+    ));
+}
+
+/// What an annotation keeps of its arrays and its text is charged before it's
+/// kept: a thousand quadrilaterals, an ink list's thousand points, or text of
+/// ten thousand bytes past what's left of the memory aren't read at all.
+#[test]
+fn quads_points_and_text_past_the_memory_are_refused() {
+    let objects = BTreeMap::new();
+    let rect = || {
+        vec![
+            Object::from(0),
+            Object::from(0),
+            Object::from(10),
+            Object::from(10),
+        ]
+    };
+    let numbers = |count: i64| (0..count).map(Object::from).collect::<Vec<_>>();
+    let mark = dict! {
+        "Subtype" => Object::name("Highlight"),
+        "Rect" => rect(),
+        "QuadPoints" => numbers(8_000),
+    };
+    let ink = dict! {
+        "Subtype" => Object::name("Ink"),
+        "Rect" => rect(),
+        "InkList" => vec![Object::from(numbers(2_000))],
+    };
+    let note = dict! {
+        "Subtype" => Object::name("Text"),
+        "Rect" => rect(),
+        "Contents" => Object::text(&"a".repeat(10_000)),
+    };
+    fn from<'o>(
+        objects: &'o BTreeMap<ObjectId, Object>,
+        dict: &'o Dict,
+        memory: usize,
+    ) -> Result<Annot<'o>, Error> {
+        let mut budget = Bounds::DEFAULT.with_memory(memory).budget();
+        Annot::from_dict(objects, dict, None, Rules::Iso, &mut budget)
+    }
+    let each = [
+        (&mark, 1_000 * size_of::<QuadPoints>()),
+        (&ink, 1_000 * size_of::<Point>()),
+        (&note, 10_000),
+    ];
+    for (dict, kept) in each {
+        let read = from(&objects, dict, 1 << 20).unwrap();
+        assert!(matches!(
+            from(&objects, dict, kept - 1),
+            Err(Error::Budget(BudgetExhausted::Bytes { .. }))
+        ));
+        assert_eq!(from(&objects, dict, kept + (64 << 10)).as_ref(), Ok(&read));
+    }
+}
+
+/// A reply is followed to its root `REPLY_DEPTH` hops up `/IRT`: a chain one
+/// deeper leaves its last reply a root of its own, which is told.
+#[test]
+fn a_reply_chain_is_followed_as_far_as_reply_depth() {
+    let mut store = Store::default();
+    let rect = || {
+        vec![
+            Object::from(0),
+            Object::from(0),
+            Object::from(10),
+            Object::from(10),
+        ]
+    };
+    let mut ids = vec![store.put(dict! { "Subtype" => Object::name("Text"), "Rect" => rect() })];
+    for _ in 0..=REPLY_DEPTH {
+        let above = *ids.last().unwrap();
+        ids.push(store.put(dict! {
+            "Subtype" => Object::name("Text"),
+            "Rect" => rect(),
+            "IRT" => above,
+        }));
+    }
+    let page = dict! { "Annots" => ids.iter().copied().map(Object::from).collect::<Vec<_>>() };
+    let annots = page_annots(
+        &store.objects,
+        &page,
+        None,
+        Rules::Iso,
+        &mut Budget::default(),
+    )
+    .unwrap();
+    let mut told = Vec::new();
+    let threads = resolve_threads(&annots, &mut told);
+    assert_eq!(threads.len(), 2);
+    assert_eq!(threads[0].root_index, 0);
+    assert_eq!(threads[0].replies, (1..=REPLY_DEPTH).collect::<Vec<_>>());
+    assert_eq!(threads[1].root_index, REPLY_DEPTH + 1);
+    let faults: Vec<_> = told.iter().map(|(_, fault)| fault.clone()).collect();
+    assert_eq!(faults, [Fault::InvalidReplyChain]);
+    assert_eq!(REPLY_DEPTH, 256);
 }

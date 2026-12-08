@@ -1,7 +1,6 @@
 //! Straight-alpha sRGB [`RgbaImage`] re-export and compositing helpers.
 
 use pdf_raster::Pixmap;
-use pdf_raster::pdf_images::Limits as ImageLimits;
 pub use pdf_raster::pdf_images::RgbaImage;
 
 use super::Error;
@@ -9,17 +8,6 @@ use super::Error;
 /// Maximum pixel count permitted in a single [`RgbaImage`] scored by the rubric
 /// (64 megapixels = 256 MiB).
 pub const MAX_PIXELS: usize = 64 * 1024 * 1024;
-
-const fn rubric_image_limits() -> ImageLimits {
-    let mut lim = ImageLimits::DEFAULT;
-    lim.max_width = 65_535;
-    lim.max_height = 65_535;
-    lim.max_pixels = MAX_PIXELS as u64;
-    lim.max_sample_bytes = MAX_PIXELS * 4;
-    lim
-}
-
-const RUBRIC_IMAGE_LIMITS: ImageLimits = rubric_image_limits();
 
 /// Rubric construction, [`Pixmap`] conversion, backdrop compositing, and PPM
 /// inspection helpers on [`pdf_raster::pdf_images::RgbaImage`].
@@ -65,7 +53,7 @@ pub trait RgbaImageExt: Sized {
 impl RgbaImageExt for RgbaImage {
     fn from_solid(width: u32, height: u32, rgba: [u8; 4]) -> Result<Self, Error> {
         let _ = checked_pixel_count(width, height)?;
-        RgbaImage::solid(width, height, rgba, &RUBRIC_IMAGE_LIMITS)
+        RgbaImage::solid(width, height, rgba)
             .map_err(|_| Error::InvalidDimensions { width, height })
     }
 
@@ -74,13 +62,14 @@ impl RgbaImageExt for RgbaImage {
         if pixels.len() != count * 4 {
             return Err(Error::InvalidDimensions { width, height });
         }
-        RgbaImage::new(width, height, pixels, &RUBRIC_IMAGE_LIMITS)
+        RgbaImage::new(width, height, pixels)
             .map_err(|_| Error::InvalidDimensions { width, height })
     }
 
     fn from_pixmap(pixmap: &Pixmap) -> Result<Self, Error> {
+        let _ = checked_pixel_count(pixmap.width(), pixmap.height())?;
         pixmap
-            .to_rgba_image(&RUBRIC_IMAGE_LIMITS)
+            .to_rgba_image()
             .map_err(|_| Error::InvalidDimensions {
                 width: pixmap.width(),
                 height: pixmap.height(),

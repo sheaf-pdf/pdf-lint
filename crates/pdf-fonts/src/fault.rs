@@ -72,7 +72,7 @@ pub enum Fault {
     CMap,
     /// A CMap's `/UseCMap` chain that can't be read whole: a stream that doesn't
     /// read, or a loop (9.7.5.3). What's read of it is. A chain past
-    /// [`Limits::cmaps`](crate::Limits::cmaps) is [`Fault::TooManyCMaps`]. A stream
+    /// [`CMAPS`](crate::CMAPS) is [`Fault::TooManyCMaps`]. A stream
     /// of the chain whose filters the reader doesn't decode
     /// ([`Why::Filter`](pdf_objects::Why::Filter)) is told so too, though that's the
     /// reader's and not the file's: a caller tells the two apart by what its own
@@ -81,7 +81,7 @@ pub enum Fault {
     #[error("a CMap's /UseCMap chain can't be read whole")]
     UseCMap,
     /// A CMap's `/UseCMap` chain of more streams than
-    /// [`Limits::cmaps`](crate::Limits::cmaps): a cap of this reading's, which ISO
+    /// [`CMAPS`](crate::CMAPS): a cap of this reading's, which ISO
     /// 32000-2 doesn't set, told in the first stream past it. What's read of it is,
     /// and its codes are guessed past it.
     #[error("a CMap's /UseCMap chain longer than is read")]
@@ -120,9 +120,9 @@ pub enum Fault {
     /// itself.
     #[error("a font program that doesn't read")]
     ProgramMalformed,
-    /// A Type 1 program whose reading would cost past
-    /// [`Limits::type1_work`](crate::Limits::type1_work): a cap of this reading's, which
-    /// ISO 32000-2 doesn't set and which says nothing of the program, told in its stream.
+    /// A Type 1 program whose reading would cost past what's left of the work of the
+    /// budget it's read within: the budget's, which ISO 32000-2 doesn't set and which
+    /// says nothing of the program, told in its stream.
     /// It reads as no program at all, as [`Fault::ProgramMalformed`]'s does.
     #[error("a Type 1 font program past what reading one may cost")]
     ProgramCapped,

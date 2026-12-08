@@ -9,6 +9,7 @@ use std::iter::FusedIterator;
 
 use pdf_objects::{Object, ObjectId, dict, resolve_fn};
 
+use crate::lim::{Lim, Under, names_used, operations};
 use crate::*;
 
 /// What `iter` gives, walked by `next` and by `fold` alike: its hints hold
@@ -83,7 +84,7 @@ where
 
 #[test]
 fn an_operations_operands_walk_alike() {
-    let limits = Limits::DEFAULT;
+    let limits = Lim::DEFAULT;
     // Three operands held in the item, and twenty spilled to the heap.
     let many: String = (0..20).map(|i| format!("{i} ")).collect();
     let content = format!("1 (a) /N Tj {many}l");
@@ -148,7 +149,9 @@ fn a_sets_operators_walk_alike_in_order() {
 
 #[test]
 fn capped_names_walk_alike() {
-    let nested = || Object::from(vec![Object::from(vec![Object::name("DeviceGray")])]);
+    // A space given by reference spends a unit of work, which none is left
+    // for.
+    let nested = || Object::reference(1);
     let spaces = dict! {
         "CS2" => nested(),
         "CS0" => nested(),
@@ -157,9 +160,9 @@ fn capped_names_walk_alike() {
     };
     let resources = Object::from(dict! { "ColorSpace" => spaces });
     let nothing = resolve_fn(|_: ObjectId| None);
-    let mut limits = Limits::DEFAULT;
-    limits.color.space_depth = 0;
-    let res = ResCx::read(nothing, Some(&resources), &limits).unwrap();
+    let mut limits = Lim::DEFAULT;
+    limits.work = 0;
+    let res = ResCx::read(nothing, Some(&resources), &mut limits.budget()).unwrap();
     let names = walked(res.capped());
     assert_eq!(names, [&b"CS0"[..], b"CS2", b"CS3"]);
     hinted_exactly(res.capped());
@@ -174,7 +177,7 @@ fn names_walk_alike_by_category() {
     );
     let content = b"/F2 9 Tf /F1 9 Tf /GS0 gs /Im0 Do /X /P0 BDC EMC /Sh0 sh /CS0 cs /P1 scn";
     let page = Concat::new(&[content]);
-    let names = names_used(&page, &ResCx::none(), &Limits::DEFAULT, &[]).unwrap();
+    let names = names_used(&page, &ResCx::none(), &Lim::DEFAULT, &[]).unwrap();
     let every = walked(names.iter());
     assert_eq!(every.len(), names.len());
     hinted_exactly(names.iter());
@@ -213,10 +216,11 @@ fn property_lists_walk_alike() {
 fn ranges_still_open_walk_alike() {
     let props = Properties::default();
     let page = Concat::new(&[b"/A BMC /B BMC EMC /C BMC /D BMC"]);
-    let mut nest = MarkedNest::new(&props, &Limits::DEFAULT);
+    let mut nest = MarkedNest::new(&props);
+    let mut budget = Lim::DEFAULT.budget();
     let mut seen = Vec::new();
-    for op in page.operations(&ResCx::none(), &Limits::DEFAULT) {
-        nest.step(&page, &op.unwrap()).unwrap();
+    for op in page.operations_under(&ResCx::none(), &Lim::DEFAULT) {
+        nest.step(&page, &op.unwrap(), &mut budget).unwrap();
         seen.push(walked(nest.open()));
         assert_eq!(nest.open().len(), seen.last().unwrap().len());
     }
@@ -230,7 +234,7 @@ fn reserved_names_walk_alike() {
         "ExtGState" => dict! { "GS0" => dict! { "ca" => 0.5 } },
     });
     let nothing = resolve_fn(|_: ObjectId| None);
-    let reserved = Reserved::read(nothing, Some(&resources), &Limits::DEFAULT);
+    let reserved = Reserved::read(nothing, Some(&resources));
     let names = walked(reserved.names());
     hinted_exactly(reserved.names());
     let want = [

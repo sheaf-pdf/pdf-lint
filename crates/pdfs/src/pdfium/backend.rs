@@ -965,14 +965,12 @@ impl RenderedDoc for PdfiumDoc {
             }
         };
         // PDFium always ignores `/UserUnit`, so resolve `Viewport::Dpi` under
-        // PDFium's unscaled user-unit policy (`Rules::Pdfium`).
+        // PDFium's unscaled user-unit policy (`Rules::Pdfium`). An area past
+        // `pdf_raster::MAX_PIXELS` is refused here, before PDFium allocates
+        // anything; a side isn't, as PDFium draws past 65,535 pixels.
         let resolved = opts
             .viewport
-            .resolve_with_rules(
-                &read.geom,
-                pdf_objects::pdf_tokenizer::Rules::Pdfium,
-                &opts.limits,
-            )
+            .resolve_with_rules(&read.geom, pdf_objects::pdf_tokenizer::Rules::Pdfium)
             .map_err(BackendError::Raster)?;
 
         let w_px = Pixels::try_from(resolved.width)
@@ -1220,8 +1218,7 @@ impl PdfiumDoc {
         if opts.format == PixelFormat::Rgba8Premul {
             premultiply(&mut buf);
         }
-        Pixmap::from_bytes(width, height, opts.format, buf, &opts.limits)
-            .map_err(BackendError::Raster)
+        Pixmap::from_bytes(width, height, opts.format, buf).map_err(BackendError::Raster)
     }
 
     /// Page `page_index` drawn under `cfg` over `background`, as a pixmap of
@@ -1259,8 +1256,7 @@ impl PdfiumDoc {
             }
             PixelFormat::Rgba8Premul => premultiply(&mut buf),
         }
-        Pixmap::from_bytes(width, height, opts.format, buf, &opts.limits)
-            .map_err(BackendError::Raster)
+        Pixmap::from_bytes(width, height, opts.format, buf).map_err(BackendError::Raster)
     }
 }
 
@@ -1572,7 +1568,6 @@ mod tests {
     #[test]
     fn a_draw_without_widgets_is_placed_from_pdfiums_own_size_of_the_page() {
         use pdf_objects::pdf_tokenizer::Rules;
-        use pdf_raster::Limits;
 
         // A page whose crop box, 100 by 80, is offset in its media box, and
         // which `/Rotate 90` shows 80 wide and 100 high, as PDFium gives it.
@@ -1590,7 +1585,7 @@ mod tests {
         };
         let matrix = |read: &PageRead, viewport: Viewport| {
             let resolved = viewport
-                .resolve_with_rules(&read.geom, Rules::Pdfium, &Limits::DEFAULT)
+                .resolve_with_rules(&read.geom, Rules::Pdfium)
                 .unwrap();
             matrix_without_widgets(&viewport, read, &resolved)
         };

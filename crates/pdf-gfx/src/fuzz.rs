@@ -3,9 +3,10 @@
 //! Verifies on arbitrary byte inputs:
 //! 1. Zero panics across `interpret`, `interpret_with`, and `encode`.
 //! 2. Sink invariance: `interpret` (`&mut ()`) and `interpret_with` (`Vec`)
-//!    produce identical `Result<Summary, Error>`.
+//!    produce identical `Result<Summary, Error>`, and spend the same of their
+//!    budgets.
 //! 3. `Wants` invariance: `Wants::NONE` produces the exact same
-//!    `Result<Summary, Error>` as `Wants::ALL`.
+//!    `Result<Summary, Error>` as `Wants::ALL`, and spends the same.
 //! 4. Re-encode round-trip invariance: whenever `encode` succeeds, re-interpreting
 //!    the encoded page and Form XObject streams reproduces the exact same
 //!    non-`Op` geometry, text, clip, form, image, shading, and mark events.
@@ -49,6 +50,7 @@ use std::ops::ControlFlow;
 use pdf_content_streams::{Color, Concat, Join, Reserved};
 use pdf_fonts::Fonts;
 use pdf_objects::fault::{Place, Sink};
+use pdf_objects::limits::{Bounds, Budget};
 use pdf_objects::parse::Parser;
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{
@@ -62,7 +64,6 @@ use crate::encode::{EncodedPage, encode, encode_with};
 use crate::fault::Fault;
 use crate::geom::{Matrix, PageGeom, Rect};
 use crate::interp::{Event, Forms, Kind, Opts, Wants, interpret, interpret_with};
-use crate::limits::Limits;
 use crate::path::Seg;
 
 /// Built-in seed inputs exercising paths, text operators, Form XObjects, inline
@@ -94,6 +95,13 @@ pub const SEEDS: &[&[u8]] = &[
     b"abcdefgh\xce\xb1",
     b"1 Tw 2 Tc /Fm1 Do 5 Tw 6 Tc /Fm1 Do\xff<< /XObject << /Fm1 1 0 R >> /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >>\xff<< /Subtype /Form /BBox [0 0 80 80] >>\nstream\nBT /F1 10 Tf 1e39 0 (Hi) \" ET",
 ];
+
+/// What each call of the body is given: little enough of work and memory
+/// that a fan-out of forms, or a font that decompresses to a bomb, ends soon.
+const BOUNDS: Bounds = Bounds::DEFAULT
+    .with_stream_bytes(128 << 10)
+    .with_memory(256 << 10)
+    .with_work(1 << 14);
 
 /// Runs `interpret`, `interpret_with`, `Wants::NONE`, and `encode` round-trip
 /// checks over an arbitrary byte slice split into page content, resources, and
@@ -140,18 +148,6 @@ pub fn check(data: &[u8]) {
         }
     }
 
-    let limits = Limits {
-        form_depth: 6,
-        states: 32,
-        operators: 4_096,
-        glyphs: 4_096,
-        segments: 4_096,
-        marked: 32,
-        interpreted: 64 << 10,
-        decompressed: 128 << 10,
-        ..Limits::DEFAULT
-    };
-
     let streams = WithStreams::new(&map, |id: ObjectId, cap: usize| {
         match stream_bytes.get(&id) {
             Some(bytes) if bytes.len() <= cap => Ok(bytes.clone()),
@@ -163,13 +159,14 @@ pub fn check(data: &[u8]) {
     let fonts = Fonts::default();
 
     let mut events_before = Vec::new();
+    let mut spent_all = BOUNDS.budget();
     let res_all = interpret(
         streams,
         &concat,
         resources.as_ref(),
-        &limits,
         &fonts,
         Opts::default(),
+        &mut spent_all,
         |ev| {
             if let Some(snap) = snapshot(&ev) {
                 events_before.push(snap);
@@ -179,47 +176,57 @@ pub fn check(data: &[u8]) {
     );
 
     let mut faults = Vec::new();
+    let mut spent_sink = BOUNDS.budget();
     let res_sink = interpret_with(
         streams,
         &concat,
         resources.as_ref(),
-        &limits,
         &fonts,
         Opts::default(),
+        &mut spent_sink,
         &mut faults,
         |_| ControlFlow::Continue(()),
     );
     assert_eq!(res_all, res_sink);
+    assert_eq!(spent_all, spent_sink, "a sink changes what's spent");
     for (_, fault) in &faults {
         let _ = format!("{fault:?}");
     }
 
+    let mut spent_none = BOUNDS.budget();
     let res_none = interpret(
         streams,
         &concat,
         resources.as_ref(),
-        &limits,
         &fonts,
         Opts {
             forms: Forms::Descend,
             wants: Wants::NONE,
         },
+        &mut spent_none,
         |_| ControlFlow::Continue(()),
     );
     assert_eq!(res_all, res_none);
+    assert_eq!(spent_all, spent_none, "what's wanted changes what's spent");
 
     #[cfg(feature = "text-layout")]
-    fuzz_text_layout(streams, &concat, resources.as_ref(), &limits, &fonts, data);
+    fuzz_text_layout(streams, &concat, resources.as_ref(), &fonts, data);
 
     if res_all.is_ok() {
-        let enc_plain = encode(streams, &concat, resources.as_ref(), &limits, &fonts);
+        let enc_plain = encode(
+            streams,
+            &concat,
+            resources.as_ref(),
+            &fonts,
+            &mut BOUNDS.budget(),
+        );
         let mut enc_faults = Vec::new();
         let enc_sink = encode_with(
             streams,
             &concat,
             resources.as_ref(),
-            &limits,
             &fonts,
+            &mut BOUNDS.budget(),
             &mut enc_faults,
         );
         assert_eq!(enc_plain, enc_sink);
@@ -253,9 +260,9 @@ pub fn check(data: &[u8]) {
                 streams2,
                 &concat2,
                 resources.as_ref(),
-                &limits,
                 &fonts,
                 Opts::default(),
+                &mut BOUNDS.budget(),
                 |ev| {
                     if let Some(snap) = snapshot(&ev) {
                         events_after.push(snap);
@@ -294,18 +301,17 @@ impl Sink<Fault> for Unwanted {
 /// parses, holds the round trip: what `to_bytes` writes parses again, and
 /// writes the same bytes again.
 fn check_default_appearance(da: &[u8]) {
-    // The default content limits both times: what's written holds no more
-    // operands, nesting, or images than what was read, so no cap that took
+    // The default bounds each time: what's written holds no more operands,
+    // nesting, or images than what was read, so no cap nor budget that took
     // `da` refuses it.
-    let limits = pdf_content_streams::Limits::DEFAULT;
-    let parsed = DefaultAppearance::parse(da, &limits);
+    let parsed = DefaultAppearance::parse(da, &mut Budget::default());
     let mut faults = Vec::new();
     assert_eq!(
-        DefaultAppearance::parse_with(da, &limits, &mut faults),
+        DefaultAppearance::parse_with(da, &mut Budget::default(), &mut faults),
         parsed
     );
     assert_eq!(
-        DefaultAppearance::parse_with(da, &limits, &mut Unwanted),
+        DefaultAppearance::parse_with(da, &mut Budget::default(), &mut Unwanted),
         parsed
     );
     for (i, (place, fault)) in faults.iter().enumerate() {
@@ -344,8 +350,8 @@ fn check_default_appearance(da: &[u8]) {
     let _ = parsed.text_box_style();
 
     let written = parsed.to_bytes();
-    let again =
-        DefaultAppearance::parse(&written, &limits).expect("a written /DA must parse again");
+    let again = DefaultAppearance::parse(&written, &mut Budget::default())
+        .expect("a written /DA must parse again");
     // A content parser keeps the first 255 bytes of a word, so a font name
     // whose written form (its `/` and `#XX` escapes among it) is longer reads
     // back cut short. The bytes are held equal only where the name fits.
@@ -439,9 +445,9 @@ fn check_box_border(data: &[u8]) {
             streams,
             &Concat::new(&[&bytes]),
             None,
-            &Limits::DEFAULT,
             &Fonts::default(),
             Opts::default(),
+            &mut Budget::default(),
             &mut faults,
             |ev| {
                 if matches!(ev.kind, Kind::Path(_)) {
@@ -515,7 +521,6 @@ fn fuzz_text_layout<'a, S>(
     streams: S,
     concat: &Concat<'_>,
     resources: Option<&'a Object>,
-    limits: &Limits,
     fonts: &Fonts,
     raw_data: &[u8],
 ) where
@@ -527,25 +532,27 @@ fn fuzz_text_layout<'a, S>(
     use crate::layout::{SearchOpts, TextPage, TextPageOpts};
     use crate::wrap::{TextAlign, TextBoxStyle, WrapMode, layout_text};
 
+    let (mut spent_plain, mut spent_sink) = (BOUNDS.budget(), BOUNDS.budget());
     let r1 = TextPage::extract(
         streams,
         concat,
         resources,
-        limits,
         fonts,
         TextPageOpts::default(),
+        &mut spent_plain,
     );
     let mut faults = Vec::new();
     let r2 = TextPage::extract_with(
         streams,
         concat,
         resources,
-        limits,
         fonts,
         TextPageOpts::default(),
+        &mut spent_sink,
         &mut faults,
     );
     assert_eq!(r1, r2);
+    assert_eq!(spent_plain, spent_sink);
 
     if let Ok(tp) = r1 {
         let txt = tp.text();
@@ -707,9 +714,9 @@ fn check_fallback(text: &str) {
                 streams,
                 &Concat::new(&[&bytes]),
                 Some(&resources),
-                &Limits::DEFAULT,
                 &Fonts::default(),
                 Opts::default(),
+                &mut Budget::default(),
                 |_| ControlFlow::Continue(()),
             )
             .expect("a layout drawn interprets");
@@ -904,22 +911,8 @@ where
     let Ok(Some(cat)) = pdf_semantics::catalog(streams, trailer) else {
         return;
     };
-    let mut sem_limits = pdf_semantics::Limits::DEFAULT;
-    sem_limits.tree_depth = 16;
-    sem_limits.pages = 16;
-    let Ok(table) = pages::pages(streams, cat, Rules::Pdfium, &sem_limits, &mut ()) else {
+    let Ok(table) = pages::pages(streams, cat, Rules::Pdfium, &mut ()) else {
         return;
-    };
-    let limits = Limits {
-        form_depth: 6,
-        states: 32,
-        operators: 4_096,
-        glyphs: 4_096,
-        segments: 4_096,
-        marked: 32,
-        interpreted: 64 << 10,
-        decompressed: 128 << 10,
-        ..Limits::DEFAULT
     };
     let fonts = Fonts::default();
     for page in table.iter().take(4) {
@@ -929,7 +922,7 @@ where
         let Some(page_dict) = page.dict else {
             continue;
         };
-        let mut join = Join::new(&limits.content);
+        let mut join = Join::new(&BOUNDS);
         if let Some(contents) = page_dict.get(b"Contents")
             && join.push_contents(streams, contents).is_err()
         {
@@ -941,9 +934,9 @@ where
             streams,
             &content,
             resources,
-            &limits,
             &fonts,
             Opts::default(),
+            &mut BOUNDS.budget(),
             |_| ControlFlow::Continue(()),
         );
         let mut faults = Vec::new();
@@ -951,16 +944,23 @@ where
             streams,
             &content,
             resources,
-            &limits,
             &fonts,
             Opts::default(),
+            &mut BOUNDS.budget(),
             &mut faults,
             |_| ControlFlow::Continue(()),
         );
         assert_eq!(r1, r2);
-        let e1 = encode(streams, &content, resources, &limits, &fonts);
+        let e1 = encode(streams, &content, resources, &fonts, &mut BOUNDS.budget());
         let mut efaults = Vec::new();
-        let e2 = encode_with(streams, &content, resources, &limits, &fonts, &mut efaults);
+        let e2 = encode_with(
+            streams,
+            &content,
+            resources,
+            &fonts,
+            &mut BOUNDS.budget(),
+            &mut efaults,
+        );
         assert_eq!(e1, e2);
     }
 }

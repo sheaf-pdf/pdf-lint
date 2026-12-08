@@ -6,12 +6,13 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use hayro_jbig2::{DecodeSettings, File, Globals, Page};
 use pdf_objects::fault::{Place, Sink};
-use pdf_objects::{Data, Dict, Resolve, Streams};
+use pdf_objects::limits::Budget;
+use pdf_objects::{Data, Dict, Resolve, Streams, Why};
 
 use crate::error::Error;
 use crate::fault::Fault;
-use crate::header::{ImageCodec, check_dimensions, check_sample_budget};
-use crate::limits::{LimitKind, Limits};
+use crate::header::{ImageCodec, check_dimensions};
+use crate::limits::{charge, fits, past_stream};
 use crate::samples::SampleData;
 
 const JBIG2_FILE_HEADER: [u8; 8] = [0x97, 0x4A, 0x42, 0x32, 0x0D, 0x0A, 0x1A, 0x0A];
@@ -34,7 +35,7 @@ pub(crate) fn decode_jbig2<'o, O, S>(
     parms: Option<&Dict>,
     dict_width: u32,
     dict_height: u32,
-    limits: &Limits,
+    budget: &mut Budget,
     place: Place,
     sink: &mut S,
 ) -> Result<Jbig2Decoded, Error>
@@ -46,17 +47,27 @@ where
         None => None,
         Some(raw) => {
             if let Some(id) = raw.as_reference() {
-                Some(objects.decoded(id, limits.max_encoded_bytes)?)
+                // Within what's left of the budget's memory and its `stream_bytes`, past the one
+                // the budget runs out, and past the other the stream doesn't read, as a stream
+                // past a cap.
+                let limit = budget.stream_limit();
+                let globals = match objects.decoded(id, limit) {
+                    Ok(bytes) if bytes.len() > limit => return Err(past_stream(budget)),
+                    Ok(bytes) => bytes,
+                    Err(u)
+                        if u.why == Why::Limit
+                            && budget.bytes_remaining() <= budget.stream_bytes() =>
+                    {
+                        return Err(past_stream(budget));
+                    }
+                    Err(u) => return Err(Error::Unreadable(u)),
+                };
+                charge(globals.len() as u64, budget)?;
+                Some(globals)
             } else if let Some(stream) = raw.as_stream() {
                 match &stream.data {
                     Data::Bytes(bytes) => {
-                        if bytes.len() > limits.max_encoded_bytes {
-                            return Err(Error::Limit {
-                                kind: crate::limits::LimitKind::EncodedBytes,
-                                value: bytes.len() as u64,
-                                max: limits.max_encoded_bytes as u64,
-                            });
-                        }
+                        let _ = fits(bytes.len() as u64, budget)?;
                         Some(Cow::Borrowed(bytes.as_slice()))
                     }
                     _ => None,
@@ -71,12 +82,12 @@ where
     if let Some(bytes) = globals_bytes.as_deref()
         && !bytes.is_empty()
     {
-        validate_jbig2_segments(bytes, false, limits, &mut precheck)?;
+        validate_jbig2_segments(bytes, false, budget, &mut precheck)?;
     }
     validate_jbig2_segments(
         data,
         data.starts_with(&JBIG2_FILE_HEADER),
-        limits,
+        budget,
         &mut precheck,
     )?;
 
@@ -102,7 +113,7 @@ where
                 codec: ImageCodec::Jbig2,
                 detail: "JBIG2 file contains no pages".to_string(),
             })?;
-            decode_page(&page, limits)
+            decode_page(&page, budget)
         } else {
             let page =
                 Page::new_embedded(data, parsed_globals.as_ref(), &settings).map_err(|e| {
@@ -111,7 +122,7 @@ where
                         detail: format!("{e:?}"),
                     }
                 })?;
-            decode_page(&page, limits)
+            decode_page(&page, budget)
         }
     }));
 
@@ -132,13 +143,13 @@ where
     Ok(decoded)
 }
 
-fn decode_page(page: &Page<'_>, limits: &Limits) -> Result<Jbig2Decoded, Error> {
+fn decode_page(page: &Page<'_>, budget: &mut Budget) -> Result<Jbig2Decoded, Error> {
     let w = page.width();
     let h = page.height();
-    check_dimensions(w, h, limits)?;
+    check_dimensions(w, h)?;
 
     let stride = (w as usize).div_ceil(8);
-    let total_bytes = check_sample_budget((stride as u64) * u64::from(h), limits)?;
+    let total_bytes = charge((stride as u64) * u64::from(h), budget)?;
     let mut writer = PackedJbig2Sink {
         width: w,
         stride,
@@ -214,7 +225,13 @@ impl hayro_jbig2::Decoder for PackedJbig2Sink {
 /// Upper bound on segment count scanned in a single JBIG2 file or stream.
 const MAX_JBIG2_SEGMENTS: usize = 16_384;
 
-/// Upper bound on cumulative decoded region pixels as a multiple of `limits.max_pixels`.
+/// The most pixels a bitmap `hayro-jbig2` is given to make may have, a page's, a region's, a
+/// halftone grid's or a pattern dictionary's, and the most instances a text region may place: a
+/// number of ours (kind 4, as [`pdf_objects::limits`] has the kinds), checked before decoding
+/// since the decoder allocates them itself. What each comes to in bytes fits the budget too.
+const BITMAP_PIXELS: u64 = 128 << 20;
+
+/// Upper bound on cumulative decoded region pixels as a multiple of [`BITMAP_PIXELS`].
 const MAX_REGION_PIXEL_MULTIPLE: u64 = 16;
 
 /// Upper bound on total symbols matching `hayro-jbig2`'s `MAX_SYMBOLS`.
@@ -234,17 +251,17 @@ struct ParsedSegmentHeader {
     data_length: Option<usize>,
 }
 
-/// Validates JBIG2 segment headers against `limits` and ITU-T T.88 invariants before handing
-/// untrusted bytes to `hayro-jbig2`.
+/// Validates JBIG2 segment headers against [`BITMAP_PIXELS`], `budget` and ITU-T T.88 invariants
+/// before handing untrusted bytes to `hayro-jbig2`.
 ///
 /// `hayro-jbig2 0.4` allocates region, pattern, halftone, and symbol bitmaps up to `u16::MAX` per
 /// side and up to `1 << 20` symbols inside `Globals::new` / `Page::decode` without consulting
-/// `pdf-images`'s [`Limits`]. Checking segment headers up front catches oversized pages/regions,
+/// `pdf-images`'s budget. Checking segment headers up front catches oversized pages/regions,
 /// impossible symbol export counts, and MQ arithmetic symbol-count amplification before decoding.
 fn validate_jbig2_segments(
     data: &[u8],
     standalone: bool,
-    limits: &Limits,
+    budget: &Budget,
     state: &mut Jbig2PrecheckState,
 ) -> Result<(), Error> {
     let mut pos = 0_usize;
@@ -301,12 +318,8 @@ fn validate_jbig2_segments(
                     let Some((slice, row_count)) = scan_unknown_length_generic(&data[pos..]) else {
                         break;
                     };
-                    if row_count > limits.max_height {
-                        return Err(Error::Limit {
-                            kind: LimitKind::Height,
-                            value: u64::from(row_count),
-                            max: u64::from(limits.max_height),
-                        });
+                    if u64::from(row_count) > BITMAP_PIXELS {
+                        return Err(past_pixels("region rows", u64::from(row_count)));
                     }
                     pos += slice.len();
                     slice
@@ -356,7 +369,7 @@ fn validate_jbig2_segments(
     }
 
     for (header, seg_data) in &segments {
-        check_segment_limits(header, seg_data, limits, state)?;
+        check_segment_limits(header, seg_data, budget, state)?;
     }
     Ok(())
 }
@@ -449,7 +462,7 @@ fn scan_unknown_length_generic(rest: &[u8]) -> Option<(&[u8], u32)> {
 fn check_segment_limits(
     header: &ParsedSegmentHeader,
     seg_data: &[u8],
-    limits: &Limits,
+    budget: &Budget,
     state: &mut Jbig2PrecheckState,
 ) -> Result<(), Error> {
     match header.seg_type {
@@ -458,31 +471,13 @@ fn check_segment_limits(
             if seg_data.len() >= 8 {
                 let w = u32::from_be_bytes([seg_data[0], seg_data[1], seg_data[2], seg_data[3]]);
                 let h = u32::from_be_bytes([seg_data[4], seg_data[5], seg_data[6], seg_data[7]]);
-                if w > limits.max_width {
-                    return Err(Error::Limit {
-                        kind: LimitKind::Width,
-                        value: u64::from(w),
-                        max: u64::from(limits.max_width),
-                    });
-                }
                 if h != 0xFFFF_FFFF {
-                    if h > limits.max_height {
-                        return Err(Error::Limit {
-                            kind: LimitKind::Height,
-                            value: u64::from(h),
-                            max: u64::from(limits.max_height),
-                        });
-                    }
                     let pixels = u64::from(w) * u64::from(h);
-                    if pixels > limits.max_pixels {
-                        return Err(Error::Limit {
-                            kind: LimitKind::Pixels,
-                            value: pixels,
-                            max: limits.max_pixels,
-                        });
+                    if pixels > BITMAP_PIXELS {
+                        return Err(past_pixels("page", pixels));
                     }
                     let stride = u64::from(w).div_ceil(8);
-                    let _ = check_sample_budget(stride.saturating_mul(u64::from(h)), limits)?;
+                    let _ = fits(stride.saturating_mul(u64::from(h)), budget)?;
                 }
             }
         }
@@ -492,39 +487,17 @@ fn check_segment_limits(
             if seg_data.len() >= 17 {
                 let w = u32::from_be_bytes([seg_data[0], seg_data[1], seg_data[2], seg_data[3]]);
                 let h = u32::from_be_bytes([seg_data[4], seg_data[5], seg_data[6], seg_data[7]]);
-                if w > limits.max_width {
-                    return Err(Error::Limit {
-                        kind: LimitKind::Width,
-                        value: u64::from(w),
-                        max: u64::from(limits.max_width),
-                    });
-                }
-                if h > limits.max_height {
-                    return Err(Error::Limit {
-                        kind: LimitKind::Height,
-                        value: u64::from(h),
-                        max: u64::from(limits.max_height),
-                    });
-                }
                 let pixels = u64::from(w) * u64::from(h);
-                if pixels > limits.max_pixels {
-                    return Err(Error::Limit {
-                        kind: LimitKind::Pixels,
-                        value: pixels,
-                        max: limits.max_pixels,
-                    });
+                if pixels > BITMAP_PIXELS {
+                    return Err(past_pixels("region", pixels));
                 }
                 state.total_region_pixels = state.total_region_pixels.saturating_add(pixels);
-                let max_total_pixels = limits.max_pixels.saturating_mul(MAX_REGION_PIXEL_MULTIPLE);
+                let max_total_pixels = BITMAP_PIXELS.saturating_mul(MAX_REGION_PIXEL_MULTIPLE);
                 if state.total_region_pixels > max_total_pixels {
-                    return Err(Error::Limit {
-                        kind: LimitKind::Pixels,
-                        value: state.total_region_pixels,
-                        max: max_total_pixels,
-                    });
+                    return Err(past_pixels("regions", state.total_region_pixels));
                 }
                 let stride = u64::from(w).div_ceil(8);
-                let _ = check_sample_budget(stride.saturating_mul(u64::from(h)), limits)?;
+                let _ = fits(stride.saturating_mul(u64::from(h)), budget)?;
 
                 // Halftone grid dimensions (T.88 §7.4.5.1.2)
                 if matches!(header.seg_type, 20 | 22 | 23) && seg_data.len() >= 26 {
@@ -540,27 +513,9 @@ fn check_segment_limits(
                         seg_data[24],
                         seg_data[25],
                     ]);
-                    if gw > limits.max_width {
-                        return Err(Error::Limit {
-                            kind: LimitKind::Width,
-                            value: u64::from(gw),
-                            max: u64::from(limits.max_width),
-                        });
-                    }
-                    if gh > limits.max_height {
-                        return Err(Error::Limit {
-                            kind: LimitKind::Height,
-                            value: u64::from(gh),
-                            max: u64::from(limits.max_height),
-                        });
-                    }
                     let grid_pixels = u64::from(gw) * u64::from(gh);
-                    if grid_pixels > limits.max_pixels {
-                        return Err(Error::Limit {
-                            kind: LimitKind::Pixels,
-                            value: grid_pixels,
-                            max: limits.max_pixels,
-                        });
+                    if grid_pixels > BITMAP_PIXELS {
+                        return Err(past_pixels("halftone grid", grid_pixels));
                     }
                 }
 
@@ -584,12 +539,8 @@ fn check_segment_limits(
                             seg_data[p + 2],
                             seg_data[p + 3],
                         ]));
-                        if num_instances > limits.max_pixels {
-                            return Err(Error::Limit {
-                                kind: LimitKind::Pixels,
-                                value: num_instances,
-                                max: limits.max_pixels,
-                            });
+                        if num_instances > BITMAP_PIXELS {
+                            return Err(past_pixels("text region instances", num_instances));
                         }
                         let max_for_len = (seg_data.len() as u64).saturating_mul(32);
                         if num_instances > max_for_len {
@@ -619,12 +570,8 @@ fn check_segment_limits(
                 let num_patterns = gray_max.saturating_add(1);
                 let collective_w = num_patterns.saturating_mul(pw);
                 let collective_pixels = collective_w.saturating_mul(ph);
-                if collective_pixels > limits.max_pixels {
-                    return Err(Error::Limit {
-                        kind: LimitKind::Pixels,
-                        value: collective_pixels,
-                        max: limits.max_pixels,
-                    });
+                if collective_pixels > BITMAP_PIXELS {
+                    return Err(past_pixels("pattern dictionary", collective_pixels));
                 }
                 if collective_w > u64::from(u16::MAX) {
                     return Err(Error::Codec {
@@ -634,7 +581,7 @@ fn check_segment_limits(
                         ),
                     });
                 }
-                let _ = check_sample_budget(collective_w.div_ceil(8).saturating_mul(ph), limits)?;
+                let _ = fits(collective_w.div_ceil(8).saturating_mul(ph), budget)?;
             }
         }
         // Symbol Dictionary (T.88 §7.4.2)
@@ -701,14 +648,13 @@ fn check_segment_limits(
                     });
                 }
 
-                let max_symbols = limits.max_pixels.min(MAX_JBIG2_SYMBOLS);
+                let max_symbols = BITMAP_PIXELS.min(MAX_JBIG2_SYMBOLS);
                 state.total_new_symbols = state.total_new_symbols.saturating_add(num_new);
                 if state.total_new_symbols > max_symbols || num_exported > max_symbols {
-                    return Err(Error::Limit {
-                        kind: LimitKind::Pixels,
-                        value: state.total_new_symbols.max(num_exported),
-                        max: max_symbols,
-                    });
+                    return Err(past_pixels(
+                        "symbols",
+                        state.total_new_symbols.max(num_exported),
+                    ));
                 }
                 state.exported_symbols.insert(header.number, num_exported);
             }
@@ -716,6 +662,14 @@ fn check_segment_limits(
         _ => {}
     }
     Ok(())
+}
+
+/// What a bitmap or a count past [`BITMAP_PIXELS`] is told as: the decoder refusing it.
+fn past_pixels(what: &str, count: u64) -> Error {
+    Error::Codec {
+        codec: ImageCodec::Jbig2,
+        detail: format!("JBIG2 {what} of {count} past the {BITMAP_PIXELS} decoded"),
+    }
 }
 
 /// Returns the byte length of an MQ arithmetic-coded payload up to the first marker code
@@ -762,8 +716,9 @@ fn skip_bytes(data: &[u8], pos: &mut usize, len: usize) -> Option<()> {
 
 #[cfg(test)]
 mod tests {
+    use pdf_objects::limits::{Bounds, BudgetExhausted};
+
     use super::*;
-    use crate::limits::Limits;
 
     fn symbol_dict_segment(
         seg_num: u32,
@@ -798,19 +753,12 @@ mod tests {
 
     #[test]
     fn symbol_dictionary_amplification_is_rejected_before_decoding() {
-        let limits = Limits {
-            max_width: 256,
-            max_height: 256,
-            max_pixels: 65_536,
-            max_sample_bytes: 512 * 1024,
-            max_encoded_bytes: 256 * 1024,
-            ..Limits::DEFAULT
-        };
+        let budget = Bounds::DEFAULT.with_memory(512 * 1024).budget();
         let mut coded = vec![0x25_u8; 41];
         coded.extend_from_slice(&[0xFF, 0xB2]);
         let seg = symbol_dict_segment(0x3200_0000, 0x0000, 1536, 25_964, &coded);
         let mut state = Jbig2PrecheckState::default();
-        let err = validate_jbig2_segments(&seg, false, &limits, &mut state).unwrap_err();
+        let err = validate_jbig2_segments(&seg, false, &budget, &mut state).unwrap_err();
         assert!(
             matches!(
                 err,
@@ -828,7 +776,7 @@ mod tests {
         let coded = vec![0x25_u8; 16];
         let seg = symbol_dict_segment(0, 0x0000, 10, 4, &coded);
         let mut state = Jbig2PrecheckState::default();
-        let err = validate_jbig2_segments(&seg, false, &Limits::DEFAULT, &mut state).unwrap_err();
+        let err = validate_jbig2_segments(&seg, false, &Budget::default(), &mut state).unwrap_err();
         assert!(
             matches!(
                 err,
@@ -847,7 +795,91 @@ mod tests {
         coded.extend(std::iter::repeat_n(0x00_u8, 256));
         let seg = symbol_dict_segment(0, 0x0000, 1, 1, &coded);
         let mut state = Jbig2PrecheckState::default();
-        let err = validate_jbig2_segments(&seg, false, &Limits::DEFAULT, &mut state).unwrap_err();
+        let err = validate_jbig2_segments(&seg, false, &Budget::default(), &mut state).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                Error::Codec {
+                    codec: ImageCodec::Jbig2,
+                    ..
+                }
+            ),
+            "{err:?}"
+        );
+    }
+
+    /// An immediate lossless generic region segment `width` by `height`.
+    fn region(width: u32, height: u32) -> Vec<u8> {
+        let mut seg = Vec::new();
+        seg.extend_from_slice(&0_u32.to_be_bytes());
+        seg.push(39); // ImmediateLosslessGenericRegion
+        seg.push(0);
+        seg.push(1);
+        seg.extend_from_slice(&18_u32.to_be_bytes());
+        seg.extend_from_slice(&width.to_be_bytes());
+        seg.extend_from_slice(&height.to_be_bytes());
+        seg.extend_from_slice(&0_u32.to_be_bytes());
+        seg.extend_from_slice(&0_u32.to_be_bytes());
+        seg.push(0x04);
+        seg.push(0x01);
+        seg
+    }
+
+    #[test]
+    fn a_region_past_the_budget_or_the_decoders_bitmap_is_rejected_before_decoding() {
+        // 1,024 by 16 is 2,048 bytes: within a budget of that much memory, and nothing charged
+        // for it until it's decoded.
+        let seg = region(1024, 16);
+        let fitting = Bounds::DEFAULT.with_memory(2048).budget();
+        let mut state = Jbig2PrecheckState::default();
+        assert_eq!(
+            validate_jbig2_segments(&seg, false, &fitting, &mut state),
+            Ok(())
+        );
+        assert_eq!(fitting.bytes_used(), 0);
+
+        // A byte less and the budget runs out.
+        let short = Bounds::DEFAULT.with_memory(2047).budget();
+        let mut state = Jbig2PrecheckState::default();
+        assert_eq!(
+            validate_jbig2_segments(&seg, false, &short, &mut state),
+            Err(Error::Budget(BudgetExhausted::Bytes {
+                used: 0,
+                requested: 2048,
+                limit: 2047,
+            }))
+        );
+
+        // Past the budget's `stream_bytes`, the region is refused as one buffer too large.
+        let narrow = Bounds::DEFAULT.with_stream_bytes(2047).budget();
+        let mut state = Jbig2PrecheckState::default();
+        assert_eq!(
+            validate_jbig2_segments(&seg, false, &narrow, &mut state),
+            Err(Error::TooLarge {
+                bytes: 2048,
+                max: 2047,
+            })
+        );
+
+        // A side past 65,535 is no longer refused for its own sake: 70,000 by 3 fits.
+        let mut state = Jbig2PrecheckState::default();
+        assert_eq!(
+            validate_jbig2_segments(&region(70_000, 3), false, &Budget::default(), &mut state),
+            Ok(())
+        );
+
+        // Past the decoder's most pixels, whatever the budget, before it allocates them.
+        let mut state = Jbig2PrecheckState::default();
+        let err = validate_jbig2_segments(
+            &region(1 << 16, (BITMAP_PIXELS >> 16) as u32 + 1),
+            false,
+            &Bounds::DEFAULT
+                .with_memory(usize::MAX)
+                .with_stream_bytes(usize::MAX)
+                .budget(),
+            &mut state,
+        )
+        .unwrap_err();
         assert!(
             matches!(
                 err,
@@ -861,51 +893,9 @@ mod tests {
     }
 
     #[test]
-    fn oversized_region_segment_is_rejected_against_limits() {
-        let mut seg = Vec::new();
-        seg.extend_from_slice(&0_u32.to_be_bytes());
-        seg.push(39); // ImmediateLosslessGenericRegion
-        seg.push(0);
-        seg.push(1);
-        seg.extend_from_slice(&18_u32.to_be_bytes());
-        seg.extend_from_slice(&1024_u32.to_be_bytes()); // width > 256
-        seg.extend_from_slice(&16_u32.to_be_bytes());
-        seg.extend_from_slice(&0_u32.to_be_bytes());
-        seg.extend_from_slice(&0_u32.to_be_bytes());
-        seg.push(0x04);
-        seg.push(0x01);
-
-        let limits = Limits {
-            max_width: 256,
-            max_height: 256,
-            max_pixels: 65_536,
-            ..Limits::DEFAULT
-        };
-        let mut state = Jbig2PrecheckState::default();
-        let err = validate_jbig2_segments(&seg, false, &limits, &mut state).unwrap_err();
-        assert!(
-            matches!(
-                err,
-                Error::Limit {
-                    kind: LimitKind::Width,
-                    value: 1024,
-                    max: 256
-                }
-            ),
-            "{err:?}"
-        );
-    }
-
-    #[test]
     fn oversized_halftone_grid_and_pattern_dictionary_are_rejected() {
-        let limits = Limits {
-            max_width: 64,
-            max_height: 64,
-            max_pixels: 4096,
-            ..Limits::DEFAULT
-        };
-
-        // PatternDictionary: 200x200 collective (> 4096 pixels)
+        // PatternDictionary: 32 patterns of 16 by 16, a collective bitmap 512 by 16, 1,024
+        // bytes: past a budget of 1,000.
         let mut pat = Vec::new();
         pat.extend_from_slice(&0_u32.to_be_bytes());
         pat.push(16);
@@ -917,19 +907,23 @@ mod tests {
         pat.push(16); // ph
         pat.extend_from_slice(&31_u32.to_be_bytes()); // 32 patterns -> 512x16 = 8192 pixels
         let mut state = Jbig2PrecheckState::default();
-        let err = validate_jbig2_segments(&pat, false, &limits, &mut state).unwrap_err();
-        assert!(
-            matches!(
-                err,
-                Error::Limit {
-                    kind: LimitKind::Pixels,
-                    ..
-                }
-            ),
-            "{err:?}"
+        let budget = Bounds::DEFAULT.with_memory(1000).budget();
+        assert_eq!(
+            validate_jbig2_segments(&pat, false, &budget, &mut state),
+            Err(Error::Budget(BudgetExhausted::Bytes {
+                used: 0,
+                requested: 1024,
+                limit: 1000,
+            }))
+        );
+        let mut state = Jbig2PrecheckState::default();
+        assert_eq!(
+            validate_jbig2_segments(&pat, false, &Budget::default(), &mut state),
+            Ok(())
         );
 
-        // HalftoneRegion: 8x8 region, 128x8 grid (grid_width > 64)
+        // HalftoneRegion: 8x8 region, a grid of 16,384 by 16,384, past the decoder's most
+        // pixels.
         let mut ht = Vec::new();
         ht.extend_from_slice(&1_u32.to_be_bytes());
         ht.push(23);
@@ -942,18 +936,17 @@ mod tests {
         ht.extend_from_slice(&0_u32.to_be_bytes());
         ht.push(0x04);
         ht.push(0x01);
-        ht.extend_from_slice(&128_u32.to_be_bytes()); // grid_width
-        ht.extend_from_slice(&8_u32.to_be_bytes()); // grid_height
+        ht.extend_from_slice(&16_384_u32.to_be_bytes()); // grid_width
+        ht.extend_from_slice(&16_384_u32.to_be_bytes()); // grid_height
         let mut state = Jbig2PrecheckState::default();
-        let err = validate_jbig2_segments(&ht, false, &limits, &mut state).unwrap_err();
+        let err = validate_jbig2_segments(&ht, false, &Budget::default(), &mut state).unwrap_err();
         assert!(
             matches!(
                 err,
-                Error::Limit {
-                    kind: LimitKind::Width,
-                    value: 128,
-                    max: 64
-                }
+                Error::Codec {
+                    codec: ImageCodec::Jbig2,
+                    ref detail,
+                } if detail.contains("halftone grid")
             ),
             "{err:?}"
         );

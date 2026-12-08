@@ -11,12 +11,13 @@
 use std::collections::HashMap;
 use std::fmt;
 
+use pdf_objects::limits::Budget;
 use pdf_objects::{Dict, Value};
 
 use crate::error::{Error, ErrorKind};
 use crate::inline::ResCx;
 use crate::iter;
-use crate::limits::Limits;
+use crate::limits::{Caps, CodedEnds, MARKED_VALUE, ReadAs};
 use crate::operand::{Operand, Within};
 use crate::operations::Operation;
 use crate::page::{Concat, SpanAcross};
@@ -135,17 +136,19 @@ pub struct Marked<'p> {
 }
 
 /// `content`'s marked ranges, in the order they open, its operations read
-/// with `res` under `limits`. Named lists are looked up in `props`.
+/// with `res`, inline images' coded data's ends found as `ends` says,
+/// spending `budget`. Named lists are looked up in `props`.
 ///
 /// ```
-/// use pdf_content_streams::{Concat, Limits, Properties, Props, ResCx, marked};
+/// use pdf_content_streams::pdf_objects::limits::Budget;
 /// use pdf_content_streams::pdf_objects::{Object, dict};
+/// use pdf_content_streams::{CodedEnds, Concat, Properties, Props, ResCx, marked};
 ///
 /// let header = dict! { "Subtype" => Object::name("Header") };
 /// let props = Properties::new([(b"P0".to_vec(), header)]);
 /// let page = Concat::new(&[b"/Artifact /P0 BDC q", b"/Span BMC EMC Q EMC"]);
-/// let (res, limits) = (ResCx::none(), Limits::DEFAULT);
-/// let found = marked(&page, &props, &res, &limits).unwrap();
+/// let (res, mut budget) = (ResCx::none(), Budget::default());
+/// let found = marked(&page, &props, &res, CodedEnds::StandIn, &mut budget).unwrap();
 /// assert_eq!(found.len(), 2);
 /// assert_eq!((&found[0].tag[..], found[0].depth), (&b"Artifact"[..], 0));
 /// // The first runs from the first stream into the second.
@@ -160,12 +163,25 @@ pub struct Marked<'p> {
 ///
 /// The [`Error`] that stops its operations, or that [`MarkedNest::step`] or
 /// [`MarkedNest::done`] gives: an `EMC` that ends none, a range past
-/// [`Limits::depth`] or [`Limits::marked`], or one still open at the end.
+/// [`DEPTH`](crate::DEPTH) or the budget's memory, or one still open at
+/// the end.
 pub fn marked<'p>(
     content: &Concat,
     props: &'p Properties,
     res: &ResCx,
-    limits: &Limits,
+    ends: CodedEnds,
+    budget: &mut Budget,
+) -> Result<Vec<Marked<'p>>, Error> {
+    marked_as(content, props, res, ReadAs::new(ends), budget)
+}
+
+/// [`marked`], its operations read as `how` says.
+pub(crate) fn marked_as<'p>(
+    content: &Concat,
+    props: &'p Properties,
+    res: &ResCx,
+    how: ReadAs,
+    budget: &mut Budget,
 ) -> Result<Vec<Marked<'p>>, Error> {
     phase!(
         DEBUG,
@@ -173,11 +189,13 @@ pub fn marked<'p>(
         len = content.bytes().len(),
         streams = content.stream_count(),
     );
-    let mut nest = MarkedNest::new(props, limits);
-    for op in content.operations(res, limits) {
-        nest.step(content, &op?)?;
-    }
-    nest.done()
+    let mut nest = MarkedNest::new(props).under(how.caps);
+    content.lend(res, how, budget, |operations| {
+        while let Some(op) = operations.next() {
+            nest.step(content, &op?, operations.budget_mut())?;
+        }
+        nest.done()
+    })
 }
 
 /// Marked content as content is stepped through, an operation at a time
@@ -187,16 +205,17 @@ pub fn marked<'p>(
 /// pass, and is told as each range opens and ends ([`MarkedEvent`]).
 ///
 /// ```
-/// use pdf_content_streams::{
-///     Concat, Limits, MarkedEvent, MarkedNest, Properties, ResCx,
-/// };
+/// use pdf_content_streams::pdf_objects::limits::Budget;
+/// use pdf_content_streams::{Concat, MarkedEvent, MarkedNest, Properties, ResCx};
 ///
-/// let props = Properties::default();
+/// let (props, res) = (Properties::default(), ResCx::none());
 /// let page = Concat::new(&[b"/Artifact BMC 0 0 9 9 re f EMC"]);
-/// let mut nest = MarkedNest::new(&props, &Limits::DEFAULT);
+/// let mut nest = MarkedNest::new(&props);
 /// let mut events = Vec::new();
-/// for op in page.operations(&ResCx::none(), &Limits::DEFAULT) {
-///     match nest.step(&page, &op.unwrap()).unwrap() {
+/// // The marked content's memory spent from the operations' budget.
+/// let mut read = page.operations(&res, Budget::default());
+/// while let Some(op) = read.next() {
+///     match nest.step(&page, &op.unwrap(), read.budget_mut()).unwrap() {
 ///         Some(MarkedEvent::Opened(i)) => events.push(("opened", i)),
 ///         Some(MarkedEvent::Ended(i)) => events.push(("ended", i)),
 ///         None => {}
@@ -210,12 +229,10 @@ pub fn marked<'p>(
 #[derive(Debug, Clone)]
 pub struct MarkedNest<'p> {
     props: &'p Properties,
-    limits: Limits,
+    caps: Caps,
     /// Each range open: where it is in `found`, and where it starts.
     open: Vec<(usize, usize)>,
     found: Vec<Marked<'p>>,
-    /// The values those found may hold yet ([`Limits::marked`]).
-    left: usize,
 }
 
 /// What an operation did to marked content: the range it opened or
@@ -233,37 +250,52 @@ pub enum MarkedEvent {
 
 impl<'p> MarkedNest<'p> {
     /// None open and none found yet, named lists to be looked up in
-    /// `props`, ranges nested up to [`Limits::depth`] deep, and property
-    /// lists read under `limits`, those found holding up to
-    /// [`Limits::marked`] values.
+    /// `props`, ranges nested up to [`DEPTH`](crate::DEPTH) deep, and
+    /// property lists read as an operand is
+    /// ([`Operand::object`](crate::Operand::object)).
     #[must_use]
-    pub const fn new(props: &'p Properties, limits: &Limits) -> MarkedNest<'p> {
+    pub const fn new(props: &'p Properties) -> MarkedNest<'p> {
         MarkedNest {
             props,
-            limits: *limits,
+            caps: Caps::DEFAULT,
             open: Vec::new(),
             found: Vec::new(),
-            left: limits.marked,
         }
+    }
+
+    /// The same, under `caps`.
+    pub(crate) const fn under(mut self, caps: Caps) -> MarkedNest<'p> {
+        self.caps = caps;
+        self
     }
 
     /// Marked content after `op`, content's next operation, read from
     /// `content`: a range opened by a `BMC` or `BDC`, its span from its
     /// first operand and, until its `EMC`, empty; or ended by an `EMC`,
     /// its span then through it. An error for an `EMC` with none open
-    /// ([`ErrorKind::Emc`]), a range opened past [`Limits::depth`]
+    /// ([`ErrorKind::Emc`]), a range opened past [`DEPTH`](crate::DEPTH)
     /// ([`ErrorKind::Depth`]), or one that, with its property list, would
-    /// hold more than is left of [`Limits::marked`]
+    /// hold more than is left of `budget`'s memory
     /// ([`ErrorKind::MarkedSize`]): each range is one value, and a list
-    /// written in the content the values reading it built, read under
-    /// what's left, so a list past it is read no further; the error is
-    /// where its operator is.
+    /// written in the content the values reading it built, each charged
+    /// what one holds in memory, about 112 bytes, and read under what's
+    /// left, so a list past it is read no further, never built whole first,
+    /// and never dropped, as a range whose list is dropped loses what it
+    /// marks (its `/MCID`, say); the error is where its operator is. A list
+    /// past [`VALUES`](crate::VALUES) alone, where that's the lesser, reads
+    /// as none, as an operand does. What's charged stays charged, as the
+    /// ranges are kept.
     ///
     /// # Errors
     ///
     /// [`ErrorKind::Emc`], [`ErrorKind::Depth`] or [`ErrorKind::MarkedSize`],
     /// where `op` is, as above.
-    pub fn step(&mut self, content: &Concat, op: &Operation) -> Result<Option<MarkedEvent>, Error> {
+    pub fn step(
+        &mut self,
+        content: &Concat,
+        op: &Operation,
+        budget: &mut Budget,
+    ) -> Result<Option<MarkedEvent>, Error> {
         let at = op.at();
         let name = op.name();
         if name == b"EMC" {
@@ -277,7 +309,7 @@ impl<'p> MarkedNest<'p> {
         if name != b"BMC" && name != b"BDC" {
             return Ok(None);
         }
-        if self.open.len() >= self.limits.depth {
+        if self.open.len() >= self.caps.depth {
             return Err(Error {
                 at: at.start,
                 kind: ErrorKind::Depth,
@@ -287,17 +319,21 @@ impl<'p> MarkedNest<'p> {
             at: at.start,
             kind: ErrorKind::MarkedSize,
         };
-        let mut left = self.left.checked_sub(1).ok_or(past)?;
-        let (tag, props) = match (name, op.arg(0)) {
+        // The values what's left of the budget's memory holds, the range one
+        // of them.
+        let left = (budget.bytes_remaining() / MARKED_VALUE)
+            .checked_sub(1)
+            .ok_or(past)?;
+        let (tag, props, held) = match (name, op.arg(0)) {
             (b"BDC", Some(list)) => {
                 let (props, held) = self.props(&list, left).ok_or(past)?;
-                left -= held;
-                (op.arg(1), props)
+                (op.arg(1), props, held)
             }
-            (b"BDC", None) => (op.arg(1), None),
-            _ => (op.arg(0), None),
+            (b"BDC", None) => (op.arg(1), None, 0),
+            _ => (op.arg(0), None, 0),
         };
-        self.left = left;
+        let bytes = (held + 1).saturating_mul(MARKED_VALUE);
+        budget.charge_bytes(bytes).map_err(|_| past)?;
         let start = op.range().start;
         let index = self.found.len();
         self.found.push(Marked {
@@ -325,7 +361,7 @@ impl<'p> MarkedNest<'p> {
         if !operand.is_dict() {
             return Some((None, 0));
         }
-        match operand.object_within(&self.limits, left, true) {
+        match operand.object_within(self.caps, left, true) {
             Within::Read(Some(object), held) => match object.into_value() {
                 Value::Dict(dict) => Some((Some(Props::Inline(dict)), held)),
                 _ => Some((None, 0)),

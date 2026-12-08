@@ -14,10 +14,12 @@ use std::borrow::Cow;
 use std::iter::FusedIterator;
 
 use pdf_objects::fault::Sink;
+use pdf_objects::limits::Budget;
 use pdf_objects::{Dict, Object, ObjectId, Resolve, Str, Stream, Streams, Unreadable, Why};
 
 use crate::fault::Fault;
-use crate::limits::Limits;
+use crate::limits::Caps;
+use crate::walk::Purse;
 
 use read::Reader;
 
@@ -263,8 +265,8 @@ pub struct Separation<'o> {
 pub struct DeviceN<'o> {
     /// Its colorants, each through its references, by position, so that `names[i]`
     /// is component `i`'s: none for an element that isn't a name. Past
-    /// [`Limits::space_visits`] the rest aren't kept, so it can be shorter than
-    /// [`components`](DeviceN::components).
+    /// what's left of the call's work the rest aren't kept, so it can be shorter
+    /// than [`components`](DeviceN::components).
     pub names: Vec<Option<&'o [u8]>>,
     /// How many components it has: as many as its array of names has elements,
     /// whatever they are, as PDFium counts them; none where it has none.
@@ -333,8 +335,8 @@ pub struct Process<'o> {
     /// `/ColorSpace`.
     pub space: Option<Box<Space<'o>>>,
     /// `/Components`, each through its references, by position: none for an
-    /// element that isn't a name, and past [`Limits::space_visits`] the rest aren't
-    /// kept.
+    /// element that isn't a name, and past what's left of the call's work the
+    /// rest aren't kept.
     pub components: Vec<Option<&'o [u8]>>,
 }
 
@@ -428,12 +430,19 @@ impl<'o> Space<'o> {
     /// content stream a space isn't named: [`Spaces`](crate::Spaces) looks a name
     /// up, and a reader of `cs` applies `DefaultGray` and the like (8.6.5.6).
     ///
-    /// What's read is the same whatever the sink, an `Err` included. Checks
-    /// have a [`Limits::space_visits`] of their own.
+    /// Each object looked up for what a space holds, and each subfunction
+    /// written in place that's read, is a unit of `budget`'s work: past what's
+    /// left, what's left of the space isn't read, told once
+    /// ([`Fault::TooManyVisits`]), as past
+    /// [`SPACE_DEPTH`](crate::SPACE_DEPTH) levels. What's read is the same
+    /// whatever the sink, an `Err` included: what only a check reads spends an
+    /// allowance of its own, as much as the read was given, and none of the
+    /// budget.
     ///
     /// ```
+    /// use pdf_color::pdf_objects::limits::Budget;
     /// use pdf_color::pdf_objects::{Object, ObjectId, resolve_fn};
-    /// use pdf_color::{Fault, Family, Limits, Space};
+    /// use pdf_color::{Fault, Family, Space};
     ///
     /// let gray = Object::from(vec![
     ///     Object::name("Indexed"),
@@ -443,7 +452,8 @@ impl<'o> Space<'o> {
     /// ]);
     /// let nothing = resolve_fn(|_: ObjectId| None);
     /// let mut faults = Vec::new();
-    /// let space = Space::read(nothing, &gray, &Limits::DEFAULT, &mut faults).unwrap().unwrap();
+    /// let mut budget = Budget::default();
+    /// let space = Space::read(nothing, &gray, &mut budget, &mut faults).unwrap().unwrap();
     /// assert_eq!(space.family(), Family::Indexed);
     /// assert_eq!(space.components(), Some(1));
     /// assert_eq!(space.base(), Some(&Space::DeviceGray));
@@ -455,7 +465,7 @@ impl<'o> Space<'o> {
     ///     Object::from(1),
     ///     Object::bytes(*b"\x00"),
     /// ]);
-    /// Space::read(nothing, &short, &Limits::DEFAULT, &mut faults).unwrap();
+    /// Space::read(nothing, &short, &mut budget, &mut faults).unwrap();
     /// assert_eq!(faults[0].1, Fault::LookupLength);
     /// ```
     ///
@@ -471,10 +481,21 @@ impl<'o> Space<'o> {
     pub fn read<R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
         objects: R,
         value: &'o Object,
-        limits: &Limits,
+        budget: &mut Budget,
         sink: &mut S,
     ) -> Result<Option<Space<'o>>, Unreadable> {
-        Reader::new(objects, limits, sink).space(value, 0)
+        Space::read_under(objects, value, Caps::DEFAULT, budget, sink)
+    }
+
+    /// [`Space::read`], under `caps`.
+    pub(crate) fn read_under<R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
+        objects: R,
+        value: &'o Object,
+        caps: Caps,
+        budget: &mut Budget,
+        sink: &mut S,
+    ) -> Result<Option<Space<'o>>, Unreadable> {
+        Reader::new(objects, caps, budget, sink).space(value, 0)
     }
 
     /// Its family.
@@ -564,22 +585,22 @@ impl<'o> Space<'o> {
     /// # Errors
     ///
     /// Propagates [`Unreadable`] (other than [`Why::Damaged`]) when resolving indirect `/Range`
-    /// arrays on `Lab` or `ICCBased` spaces.
+    /// arrays on `Lab` or `ICCBased` spaces. Each object looked up is a unit of `budget`'s work.
     pub fn default_decode<R: Resolve<'o>>(
         &self,
         objects: R,
         bits_per_component: u8,
-        limits: &Limits,
+        budget: &mut Budget,
     ) -> Result<Option<Vec<(f64, f64)>>, Unreadable> {
         if !(1..=32).contains(&bits_per_component) {
             return Ok(None);
         }
         let custom = match self {
             Space::Lab(cie) => {
-                let [amin, amax, bmin, bmax] = cie.lab_range(objects, limits)?;
+                let [amin, amax, bmin, bmax] = cie.lab_range(objects, budget)?;
                 Some(vec![(0.0, 100.0), (amin, amax), (bmin, bmax)])
             }
-            Space::ICCBased(icc) => icc.range(objects, limits)?,
+            Space::ICCBased(icc) => icc.range(objects, budget)?,
             _ => None,
         };
         Ok(table_90_decode(
@@ -626,7 +647,7 @@ impl<'o> Cie<'o> {
     pub(crate) fn cal_gray_gamma<R: Resolve<'o>>(
         &self,
         objects: &R,
-        limits: &Limits,
+        budget: &mut Budget,
     ) -> Result<Option<f32>, Unreadable> {
         if let Some(g) = self.direct_cal_gray_gamma {
             return Ok(Some(g));
@@ -638,8 +659,7 @@ impl<'o> Cie<'o> {
         else {
             return Ok(None);
         };
-        let mut visits = 0;
-        let Some((obj, _)) = resolve_bounded(objects, entry, &mut visits, limits)? else {
+        let Some((obj, _)) = resolve_bounded(objects, entry, budget)? else {
             return Ok(None);
         };
         Ok(obj
@@ -653,7 +673,7 @@ impl<'o> Cie<'o> {
     pub(crate) fn cal_rgb_params<R: Resolve<'o>>(
         &self,
         objects: &R,
-        limits: &Limits,
+        budget: &mut Budget,
     ) -> Result<([f32; 3], [f32; 9]), Unreadable> {
         let gamma = if let Some(g) = self.direct_cal_rgb_gamma {
             g
@@ -662,7 +682,7 @@ impl<'o> Cie<'o> {
             .and_then(|d| d.get(b"Gamma"))
             .filter(|v| !v.is_null())
         {
-            match read_number_vec(objects, entry, 3, limits)? {
+            match read_number_vec(objects, entry, 3, budget)? {
                 Some(nums) if nums.iter().all(|&v| v > 0.0) => {
                     [nums[0] as f32, nums[1] as f32, nums[2] as f32]
                 }
@@ -679,7 +699,7 @@ impl<'o> Cie<'o> {
             .and_then(|d| d.get(b"Matrix"))
             .filter(|v| !v.is_null())
         {
-            match read_number_vec(objects, entry, 9, limits)? {
+            match read_number_vec(objects, entry, 9, budget)? {
                 Some(nums) => {
                     let mut out = [0.0_f32; 9];
                     for (dst, src) in out.iter_mut().zip(nums) {
@@ -702,10 +722,11 @@ impl<'o> Cie<'o> {
     /// # Errors
     ///
     /// Propagates [`Unreadable`] (other than [`Why::Damaged`]) when resolving indirect references.
+    /// Each object looked up is a unit of `budget`'s work.
     pub fn lab_range<R: Resolve<'o>>(
         &self,
         objects: R,
-        limits: &Limits,
+        budget: &mut Budget,
     ) -> Result<[f64; 4], Unreadable> {
         const DEFAULT: [f64; 4] = [-100.0, 100.0, -100.0, 100.0];
         let Some(dict) = self.dict else {
@@ -714,7 +735,7 @@ impl<'o> Cie<'o> {
         let Some(entry) = dict.get(b"Range").filter(|v| !v.is_null()) else {
             return Ok(DEFAULT);
         };
-        let Some(nums) = read_number_vec(&objects, entry, 4, limits)? else {
+        let Some(nums) = read_number_vec(&objects, entry, 4, budget)? else {
             return Ok(DEFAULT);
         };
         let [a0, a1, b0, b1] = [nums[0], nums[1], nums[2], nums[3]];
@@ -733,10 +754,11 @@ impl<'o> Icc<'o> {
     /// # Errors
     ///
     /// Propagates [`Unreadable`] (other than [`Why::Damaged`]) when resolving indirect references.
+    /// Each object looked up is a unit of `budget`'s work.
     pub fn range<R: Resolve<'o>>(
         &self,
         objects: R,
-        limits: &Limits,
+        budget: &mut Budget,
     ) -> Result<Option<Vec<(f64, f64)>>, Unreadable> {
         let (Some(stream), Some(n)) = (self.stream, self.n) else {
             return Ok(None);
@@ -745,7 +767,7 @@ impl<'o> Icc<'o> {
             return Ok(None);
         };
         let count = (n as usize) * 2;
-        let Some(nums) = read_number_vec(&objects, entry, count, limits)? else {
+        let Some(nums) = read_number_vec(&objects, entry, count, budget)? else {
             return Ok(None);
         };
         let mut pairs = Vec::with_capacity(n as usize);
@@ -847,8 +869,7 @@ impl<'o> Lookup<'o> {
 pub(crate) fn resolve_bounded<'o, R: Resolve<'o>>(
     objects: &R,
     obj: &'o Object,
-    visits: &mut usize,
-    limits: &Limits,
+    budget: &mut Budget,
 ) -> Result<Option<(&'o Object, Option<ObjectId>)>, Unreadable> {
     let mut told = false;
     let mut path = Vec::new();
@@ -856,9 +877,8 @@ pub(crate) fn resolve_bounded<'o, R: Resolve<'o>>(
         objects,
         obj,
         false,
-        limits.space_depth,
-        limits.space_visits,
-        visits,
+        Caps::DEFAULT.space_depth,
+        &mut Purse::Work(budget),
         &mut told,
         &mut path,
         &mut (),
@@ -872,10 +892,9 @@ pub(crate) fn read_number_vec<'o, R: Resolve<'o>>(
     objects: &R,
     written: &'o Object,
     expected_len: usize,
-    limits: &Limits,
+    budget: &mut Budget,
 ) -> Result<Option<Vec<f64>>, Unreadable> {
-    let mut visits = 0;
-    let Some((arr_obj, _)) = resolve_bounded(objects, written, &mut visits, limits)? else {
+    let Some((arr_obj, _)) = resolve_bounded(objects, written, budget)? else {
         return Ok(None);
     };
     let Some(items) = arr_obj.as_array().filter(|a| a.len() == expected_len) else {
@@ -883,7 +902,7 @@ pub(crate) fn read_number_vec<'o, R: Resolve<'o>>(
     };
     let mut out = Vec::with_capacity(expected_len);
     for item in items {
-        let Some((num_obj, _)) = resolve_bounded(objects, item, &mut visits, limits)? else {
+        let Some((num_obj, _)) = resolve_bounded(objects, item, budget)? else {
             return Ok(None);
         };
         let Some(n) = num_obj.as_number().filter(|v| v.is_finite()) else {
@@ -900,9 +919,9 @@ impl<'o> Attributes<'o> {
     /// [`Fault::ColorantNotSeparation`](crate::Fault::ColorantNotSeparation), and
     /// given as it is.
     ///
-    /// Read on asking, as [`Space::read`] holds only the dictionary: under one
-    /// [`Limits::space_visits`] for the whole of it, past which the rest aren't
-    /// given. A fault's [`Place::object`](pdf_objects::fault::Place::object)
+    /// Read on asking, as [`Space::read`] holds only the dictionary: each object
+    /// looked up a unit of `budget`'s work, past what's left of which the rest
+    /// aren't given. A fault's [`Place::object`](pdf_objects::fault::Place::object)
     /// is the object `/Colorants` is written in, or what an entry leads to, as
     /// [`Space::read`] tells it.
     ///
@@ -914,12 +933,12 @@ impl<'o> Attributes<'o> {
     pub fn separations<R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
         &self,
         objects: R,
-        limits: &Limits,
+        budget: &mut Budget,
         sink: &mut S,
     ) -> Result<Vec<ColorantSpace<'o>>, Unreadable> {
         let Some(colorants) = self.colorants else {
             return Ok(Vec::new());
         };
-        Reader::new(objects, limits, sink).separations(colorants, self.colorants_in)
+        Reader::new(objects, Caps::DEFAULT, budget, sink).separations(colorants, self.colorants_in)
     }
 }

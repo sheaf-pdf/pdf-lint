@@ -185,15 +185,15 @@ pub enum Fault {
     /// that's itself: what's there isn't read.
     #[error("a color space reaches itself")]
     Loop,
-    /// Nested deeper than a space is read
-    /// ([`Limits::space_depth`](crate::Limits::space_depth)): what's there
-    /// isn't read. ISO 32000-2 sets no such cap.
+    /// Nested deeper than a space is read ([`SPACE_DEPTH`](crate::SPACE_DEPTH)):
+    /// what's there isn't read. ISO 32000-2 sets no such cap.
     #[error("a color space nests deeper than it's read")]
     TooDeep,
-    /// More looked up than a space is read
-    /// ([`Limits::space_visits`](crate::Limits::space_visits)): what's left
-    /// isn't read. Told once of what a space holds, once of what its checks
-    /// read. ISO 32000-2 sets no such cap.
+    /// More looked up than is left of the call's work
+    /// ([`Bounds::work`](pdf_objects::limits::Bounds::work)): what's left isn't
+    /// read. Told once of what a space holds, once of what its checks read,
+    /// which have an allowance of their own as large. ISO 32000-2 sets no such
+    /// cap.
     #[error("a color space takes more looked up than it's read with")]
     TooManyVisits,
     /// A reference to an object the file lists but whose bytes aren't that
@@ -251,8 +251,10 @@ pub enum Fault {
     /// than `/Size`, `/BitsPerSample` and `/Range` require (7.10.2).
     #[error("a sampled function's stream is shorter than its sample table")]
     SampleDataLength,
-    /// A Type 0 sampled function whose total sample count exceeds
-    /// [`Limits::sample_values`](crate::Limits::sample_values).
+    /// A Type 0 sampled function whose sample values would take more than is
+    /// left of the call's memory
+    /// ([`Bounds::memory`](pdf_objects::limits::Bounds::memory)), 4 bytes each,
+    /// or whose stream decodes to more than one may come to.
     #[error("a sampled function exceeds the sample cap")]
     TooManySamples,
     /// A Type 2 exponential function's `/N` that's missing, not a number, or
@@ -277,8 +279,9 @@ pub enum Fault {
     /// the ISO 32000-2 §7.10.5 Table 42 subset.
     #[error("a PostScript calculator stream isn't valid Table 42 syntax")]
     PostScriptSyntax,
-    /// A Type 4 PostScript calculator stream that exceeds
-    /// [`Limits::postscript_ops`](crate::Limits::postscript_ops).
+    /// A Type 4 PostScript calculator stream that holds more than
+    /// [`POSTSCRIPT_OPS`](crate::POSTSCRIPT_OPS) tokens, or decodes to more
+    /// than one stream may come to.
     #[error("a PostScript calculator stream exceeds the operation cap")]
     TooManyOps,
     /// An ICCBased stream whose ICC profile is unreadable, malformed, or
@@ -286,4 +289,14 @@ pub enum Fault {
     /// the device space for `/N`.
     #[error("an ICCBased stream's ICC profile is invalid or mismatches /N")]
     IccProfile,
+    /// A function that keeps more than is left of the call's memory
+    /// ([`Bounds::memory`](pdf_objects::limits::Bounds::memory)): each one
+    /// read is charged what it keeps of its own, itself and its arrays (its
+    /// subfunctions each as they're read, and a sampled function's values as
+    /// [`TooManySamples`](Fault::TooManySamples) has them), so one that names
+    /// the same subfunction many times, kept once for each, is bounded by
+    /// what it keeps as well as by what it looks up. What's left isn't read.
+    /// Told once of a function read. ISO 32000-2 sets no such cap.
+    #[error("a function keeps more than the memory it's read with")]
+    TooMuchKept,
 }

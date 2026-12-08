@@ -108,10 +108,11 @@ use std::mem::{self, Discriminant};
 use std::rc::Rc;
 
 use pdf_objects::fault::{Place, Sink};
+use pdf_objects::limits::{Bounds, Budget};
 use pdf_objects::{Unreadable, Why};
 use pdf_semantics::pages::{self, Page, Pages, PdfBox, pages};
 use pdf_semantics::tree::{names, numbers};
-use pdf_semantics::{Fault, Limits, xmp};
+use pdf_semantics::{Fault, xmp};
 use pdf_structure::pdf_filters;
 use pdf_tokenizer::Rules;
 
@@ -122,9 +123,24 @@ use crate::bytes;
 use crate::object::{Dict, Object, ObjectId, Span};
 use crate::source::Source;
 
-/// What the structures are read under: pdf-semantics' caps, which ISO
-/// 32000-2 doesn't set.
-const LIMITS: Limits = Limits::DEFAULT;
+/// The work each name or number tree's walk is given, a unit a node it
+/// reads: 100,000, a number of ours, which ISO 32000-2 doesn't set. Past
+/// it, the rest of the tree isn't read, and that's said.
+const TREE_NODES: u64 = 100_000;
+
+/// The most of an XMP packet that's read, in bytes: 16 MiB, a number of
+/// ours, which ISO 32000-2 doesn't set.
+const XMP_BYTES: usize = 16 << 20;
+
+/// A fresh budget for one tree's walk: [`TREE_NODES`] of work.
+fn tree_budget() -> Budget {
+    Bounds::DEFAULT.with_work(TREE_NODES).budget()
+}
+
+/// The budget an XMP packet is read within: [`XMP_BYTES`] of it.
+fn xmp_budget() -> Budget {
+    Bounds::DEFAULT.with_stream_bytes(XMP_BYTES).budget()
+}
 
 /// Notes whether a walk told of an object that doesn't read
 /// ([`Fault::Damaged`]), the one fault a walk by PDFium's rules tells, and
@@ -176,11 +192,11 @@ const UNGIVEN: &str = "a tree with an object whose bytes the source didn't give"
 const UNREAD: &str = "a tree with an object that doesn't read";
 
 /// Why a tree isn't read whole: it goes deeper than pdf-semantics reads a
-/// tree ([`Limits::tree_depth`]).
+/// tree ([`TREE_DEPTH`](pdf_semantics::TREE_DEPTH)).
 const DEEP: &str = "a tree deeper than it's read";
 
-/// Why a tree isn't read whole: it has more nodes than pdf-semantics reads
-/// of a tree ([`Limits::tree_nodes`]).
+/// Why a tree isn't read whole: it has more nodes than its walk is given
+/// work for ([`TREE_NODES`]).
 const NODES: &str = "a tree with more nodes than are read";
 
 /// Why a tree isn't read whole: a key's bytes are ciphertext the reader
@@ -338,11 +354,11 @@ const PAGES_UNGIVEN: &str = "a page tree with an object whose bytes the source d
 const PAGES_UNREAD: &str = "a page tree with an object that doesn't read";
 
 /// Why the page tree isn't read whole: it goes deeper than pdf-semantics
-/// reads one ([`Limits::page_depth`]).
+/// reads one ([`PAGE_DEPTH`](pdf_semantics::PAGE_DEPTH)).
 const PAGES_DEEP: &str = "a page tree deeper than it's read";
 
 /// Why the page tree isn't read whole: it has more pages, or nodes, than
-/// pdf-semantics reads of one ([`Limits::pages`]).
+/// pdf-semantics reads of one ([`PAGES`](pdf_semantics::PAGES)).
 const PAGES_MANY: &str = "a page tree with more pages than are read";
 
 /// Why the page tree isn't read whole, given why an object of it didn't
@@ -379,15 +395,9 @@ pub(super) fn page_trees<'a>(
         }
     };
     tree.root = root(source, catalog).and_then(|(id, root)| id.is_none().then_some(root));
-    let iso = pages(
-        source,
-        catalog,
-        Rules::Iso,
-        &LIMITS,
-        &mut PageFaults(&mut tree.kept),
-    );
+    let iso = pages(source, catalog, Rules::Iso, &mut PageFaults(&mut tree.kept));
     let mut damage = Damage::default();
-    let pdfium = pages(source, catalog, Rules::Pdfium, &LIMITS, &mut damage);
+    let pdfium = pages(source, catalog, Rules::Pdfium, &mut damage);
     let read = match iso {
         Ok(read) => read,
         Err(stopped) => {
@@ -415,7 +425,7 @@ pub(super) fn page_trees<'a>(
             parted: parted(source, catalog, &read, Some(&viewer), viewer.counted()),
             unread: None,
         },
-        Err(pages::Error::NoPages) => match pages::counted(source, catalog, &LIMITS) {
+        Err(pages::Error::NoPages) => match pages::counted(source, catalog) {
             Ok(counted) => Viewer {
                 parted: parted(source, catalog, &read, None, counted),
                 unread: None,
@@ -648,15 +658,15 @@ pub(crate) struct Packet {
 }
 
 /// Why a packet isn't read whole, other than for the file's faults: it's
-/// longer than pdf-semantics reads ([`Limits::xmp_bytes`]).
+/// longer than it's read ([`XMP_BYTES`]).
 const XMP_LONG: &str = "a packet longer than it's read";
 
 /// Why a packet isn't read whole: it nests deeper than pdf-semantics reads
-/// ([`Limits::xmp_depth`]).
+/// ([`XMP_DEPTH`](pdf_semantics::XMP_DEPTH)).
 const XMP_DEEP: &str = "a packet nested deeper than it's read";
 
 /// Why a packet isn't read whole: it binds more namespaces at once than
-/// pdf-semantics reads ([`Limits::xmp_bindings`]).
+/// pdf-semantics reads ([`XMP_BINDINGS`](pdf_semantics::XMP_BINDINGS)).
 const XMP_BINDINGS: &str = "a packet binding more namespaces at once than are read";
 
 /// Why a packet isn't read whole, for another reason its reader gives.
@@ -668,8 +678,9 @@ const XMP_UNPLACED: &str = "the packet's stream isn't known";
 
 /// Why a packet isn't read: its stream's data decodes past a cap the
 /// reader reads under
-/// ([`Limits::stream`](crate::pdf_structure::read::Limits::stream)) no
-/// further than what's read of a packet, so what came may not be all of it.
+/// ([`Bounds::stream_bytes`](crate::pdf_structure::read::Bounds::stream_bytes))
+/// no further than what's read of a packet, so what came may not be all of
+/// it.
 const XMP_CAPPED: &str = "a metadata stream decoded past a cap it's read under";
 
 /// Why a packet isn't read: the source gives no data of its stream, though
@@ -770,7 +781,12 @@ pub(crate) fn read_packet(source: &dyn Source, trailer: &Dict) -> (xmp::Claims, 
         return (xmp::Claims::default(), packet);
     };
     packet.len = xml.len();
-    let read = xmp::read(&xml, packet.stream, &LIMITS, &mut Each(&mut packet.kept));
+    let read = xmp::read(
+        &xml,
+        packet.stream,
+        &xmp_budget(),
+        &mut Each(&mut packet.kept),
+    );
     match read {
         Ok(claims) => (claims, packet),
         Err(mut stopped) => {
@@ -789,7 +805,7 @@ pub(crate) fn read_packet(source: &dyn Source, trailer: &Dict) -> (xmp::Claims, 
 /// ([`Source::decoded_within`]), as a reading does, it's the data of the
 /// catalog's metadata stream ([`xmp::metadata_stream`]) so, decrypted and
 /// decoded through its filters, as content is read, asked for no further
-/// than a byte past what's read of a packet ([`Limits::xmp_bytes`]): a
+/// than a byte past what's read of a packet ([`XMP_BYTES`]): a
 /// longer one is read to there, and said to be longer ([`xmp::read`]),
 /// where data cut off no further than that is the reader's own cap on a
 /// stream, and may not be the whole packet. One whose only fault is its
@@ -832,7 +848,7 @@ fn packet_data<'s>(source: &'s dyn Source, trailer: &'s Dict) -> (Option<Cow<'s,
         }
     };
     packet.stream = Some(id);
-    let error = match source.decoded_within(id, LIMITS.xmp_bytes.saturating_add(1)) {
+    let error = match source.decoded_within(id, XMP_BYTES.saturating_add(1)) {
         Some(Ok(data)) => return (Some(Cow::Owned(data)), packet),
         Some(Err(error)) => error,
         None => {
@@ -851,7 +867,7 @@ fn packet_data<'s>(source: &'s dyn Source, trailer: &'s Dict) -> (Option<Cow<'s,
             if !cut.faults.is_empty()
                 && (cut.faults.iter()).all(|&(_, f)| f == pdf_filters::Fault::Limit) =>
         {
-            if cut.data.len() <= LIMITS.xmp_bytes {
+            if cut.data.len() <= XMP_BYTES {
                 packet.unread = Some(XMP_CAPPED);
                 return (None, packet);
             }
@@ -1113,10 +1129,13 @@ impl<'a> Walk<'a> {
         let objects = self.source;
         let mut kept = Kept::default();
         let (entries, ended): (&[u8], _) = match root.names {
-            true => (b"Names", stopped(names(objects, given, &LIMITS, &mut kept))),
+            true => (
+                b"Names",
+                stopped(names(objects, given, tree_budget(), &mut kept)),
+            ),
             false => (
                 b"Nums",
-                stopped(numbers(objects, given, &LIMITS, &mut kept)),
+                stopped(numbers(objects, given, tree_budget(), &mut kept)),
             ),
         };
         // A root with neither /Kids nor entries has no node under it, so a
@@ -3466,7 +3485,7 @@ mod tests {
     /// the cut, where the whole packet reads.
     #[test]
     fn a_packet_past_what_s_read_is_read_to_there_and_one_the_reader_cut_isnt() {
-        let xmp_bytes = LIMITS.xmp_bytes;
+        let xmp_bytes = XMP_BYTES;
         let default = bytes::Options::DEFAULT;
         let claims = xmp_with(r#"pdfaid:part="2""#, r#"pdfaid:part="3""#);
         let long = [claims.clone(), vec![b' '; xmp_bytes]].concat();
@@ -3485,7 +3504,7 @@ mod tests {
         let value = format!("<e xmlns=\"a:b\" a=\"{}\"/>", "a".repeat(2 << 10));
         let cut = [&claims[..at], value.as_bytes(), &claims[at..]].concat();
         let mut capped = default;
-        capped.limits.stream = 1 << 10;
+        capped.bounds.stream_bytes = 1 << 10;
         for file in [metadata(&cut, ""), metadata(&fixture::zlib(&cut), flate)] {
             let read = beside(&file, &capped, &ALL);
             assert_eq!(xmp_of(&read, &cut), [], "{read}");

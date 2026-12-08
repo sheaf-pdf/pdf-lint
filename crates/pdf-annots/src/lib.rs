@@ -74,12 +74,11 @@
 //! ```
 //! use std::collections::BTreeMap;
 //!
+//! use pdf_annots::pdf_objects::limits::Budget;
 //! use pdf_annots::pdf_objects::pdf_tokenizer::Rules;
 //! use pdf_annots::pdf_objects::{Object, ObjectId, dict};
 //! use pdf_annots::pdf_semantics::pages;
-//! use pdf_annots::{
-//!     AnnotFlags, DestFit, DestTable, Limits, TextMarkupKind, TypedAnnot, page_annots,
-//! };
+//! use pdf_annots::{AnnotFlags, DestFit, DestTable, TextMarkupKind, TypedAnnot, page_annots};
 //!
 //! let page1_id = ObjectId::new(3, 0);
 //! let page2_id = ObjectId::new(4, 0);
@@ -140,14 +139,14 @@
 //!     },
 //! };
 //!
-//! let annots = page_annots(&objects, &page1, Some(page1_id), Rules::Pdfium, &Limits::DEFAULT).unwrap();
+//! let mut budget = Budget::default();
+//! let annots = page_annots(&objects, &page1, Some(page1_id), Rules::Pdfium, &mut budget).unwrap();
 //! assert_eq!(annots.len(), 2);
 //! assert!(annots[0].is_printable());
 //!
 //! // Resolve the Link's named destination ("intro") to page index 1.
-//! let sem_limits = pdf_annots::pdf_semantics::Limits::DEFAULT;
-//! let table = pages::pages(&objects, &catalog, Rules::Pdfium, &sem_limits, &mut ()).unwrap();
-//! let dests = DestTable::read(&objects, Some(&catalog), &table, Rules::Pdfium, &sem_limits, &mut ()).unwrap();
+//! let table = pages::pages(&objects, &catalog, Rules::Pdfium, &mut ()).unwrap();
+//! let dests = DestTable::read(&objects, Some(&catalog), &table, Rules::Pdfium, &mut budget, &mut ()).unwrap();
 //! let TypedAnnot::Link(link) = annots[0].typed() else { unreachable!() };
 //! let resolved = dests.resolve(link.effective_dest().unwrap(), Rules::Pdfium, &mut ()).unwrap();
 //! assert_eq!(resolved.page_index, 1);
@@ -205,7 +204,7 @@ pub use fault::Fault;
 pub use flags::AnnotFlags;
 pub use flatten::{FlattenOpts, FlattenPlan, FlattenTarget, plan_flatten, plan_flatten_filtered};
 pub use geometry::{attachment_icon_strokes, caret_outline, cloud_outline, cloud_step};
-pub use limits::{Cap, Limits};
+pub use limits::{Cap, REPLY_DEPTH};
 pub use pdf_semantics::action::{Action, AdditionalActions, NamedAction, OpenAction};
 pub use pdf_semantics::dest::{
     Dest, DestFit, DestNameKind, DestTable, ExplicitDest, PageTarget, ResolvedDest, resolve_dest,

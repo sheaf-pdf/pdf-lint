@@ -21,11 +21,12 @@ use crate::operator::{Operator, Operators};
 /// only inside `BX` and `EX` (7.8.2), which a caller counts.
 ///
 /// ```
-/// use pdf_content_streams::{Limits, Operator, ResCx, State, operations};
+/// use pdf_content_streams::pdf_objects::limits::Budget;
+/// use pdf_content_streams::{Operator, ResCx, State, operations};
 ///
 /// let content = b"q 0 0 9 9 re W n BT /F1 12 Tf (Hi) Tj ET Q";
 /// let mut state = State::ContentStream;
-/// for op in operations(content, &ResCx::none(), &Limits::DEFAULT) {
+/// for op in operations(content, &ResCx::none(), Budget::default()) {
 ///     state = state.step(&op.unwrap()).expect("allowed where it is");
 /// }
 /// assert_eq!(state, State::ContentStream);

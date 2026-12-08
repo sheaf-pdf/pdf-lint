@@ -32,9 +32,11 @@
     doc = "  validate `Facts` directly from a `Reading`."
 )]
 //!
-//! Resource usage is bounded by [`Limits`] across planning, hint decoding, validation, and
-//! `family` tree walks without panicking on untrusted input. `pdf-objects` is re-exported at
-//! [`pdf_objects`] (and with `family`, `pdf-structure` and `pdf-semantics` are re-exported too).
+//! Each call spends the caller's `pdf_objects::limits::Budget` on what it reads and plans
+//! (hint tables' entries, the lists of shared objects, `family`'s name-tree walks), and stops
+//! at [`OBJECTS`] and [`PAGES`], without panicking on untrusted input. `pdf-objects` is
+//! re-exported at [`pdf_objects`] (and with `family`, `pdf-structure` and `pdf-semantics` are
+//! re-exported too).
 //!
 //! # Cargo Features
 //!
@@ -54,9 +56,10 @@
 //!
 //! use pdf_linearize::layout::{Encoded, Options, Piece, Stream};
 //! use pdf_linearize::pdf_objects::ObjectId;
+//! use pdf_linearize::pdf_objects::limits::Bounds;
 //! use pdf_linearize::pdf_objects::version::Version;
 //! use pdf_linearize::plan::{Kind, Page, Part, What};
-//! use pdf_linearize::{Graph, Limits, assemble, hint, plan};
+//! use pdf_linearize::{Graph, assemble, hint, plan};
 //!
 //! // A catalog (1), a page tree node (2), two pages (3, 4), a content stream
 //! // each (5, 6), and a font both pages use (7).
@@ -72,7 +75,7 @@
 //! graph.page(Page::new(id(3)));
 //! graph.page(Page::new(id(4)));
 //! graph.tree_node(id(2));
-//! let plan = plan(&graph, &Limits::DEFAULT).unwrap();
+//! let plan = plan(&graph, &mut Bounds::DEFAULT.budget()).unwrap();
 //!
 //! // The font goes with the first page, though the second uses it too. The
 //! // second page is numbered from 1, and lists the font's shared entry.
@@ -102,13 +105,13 @@
 //!
 //! // Its hint tables read back: the second page lists the font's entry.
 //! let (data, keys) = (layout.hint_data(), layout.hint_keys());
-//! let tables = hint::tables(data, keys, 2, &Limits::DEFAULT).unwrap();
+//! let tables = hint::tables(data, keys, 2, &mut Bounds::DEFAULT.budget()).unwrap();
 //! assert_eq!(tables.pages.pages[1].shared, [(1, 0)]);
 //! ```
 
 pub use check::check;
 pub use layout::{Layout, assemble};
-pub use limits::Limits;
+pub use limits::{OBJECTS, PAGES};
 pub use pdf_objects;
 pub use plan::{Graph, Plan, plan};
 #[cfg(feature = "family")]

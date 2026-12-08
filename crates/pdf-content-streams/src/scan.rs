@@ -23,7 +23,7 @@ pub(crate) const UNCAPPED: usize = usize::MAX;
 /// was 512): an object inside one at this depth it reads as none, a word
 /// read for it. Where that reads otherwise than ISO 32000-2, it's an
 /// error here ([`ErrorKind::Depth`]), as past
-/// [`Limits::depth`](crate::Limits::depth).
+/// [`DEPTH`](crate::DEPTH).
 pub(crate) const PDFIUM_DEPTH: usize = 64;
 
 /// What a raw token is, before an inline image is made one.

@@ -320,7 +320,9 @@ mod tests {
 
         use pdf_objects::{ObjectId, WithStreams};
 
-        use crate::{DecodeOptions, Limits, decode_stream_with};
+        use pdf_objects::limits::Budget;
+
+        use crate::{DecodeOptions, decode_stream_with};
 
         // 30/200/60/10 of 255 ink: a strong magenta.
         let ink = [30_u8, 200, 60, 10].repeat(16 * 16);
@@ -334,9 +336,10 @@ mod tests {
             ))
         });
         let pixel = |stream: &Stream| {
-            let lim = Limits::DEFAULT;
+            let mut budget = Budget::default();
             let opts = DecodeOptions::PDFIUM;
-            let image = decode_stream_with(store, stream, None, &opts, &lim, &mut ()).unwrap();
+            let image =
+                decode_stream_with(store, stream, None, &opts, &mut budget, &mut ()).unwrap();
             image.pixel(8, 8).unwrap()
         };
         let own = pixel(&encode_jpeg(&ink, 16, 16, JpegColorSpace::Cmyk, 95).unwrap());

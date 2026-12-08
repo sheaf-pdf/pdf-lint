@@ -6,6 +6,7 @@ use std::fmt;
 
 use pdf_gfx::Rect;
 use pdf_objects::fault::Sink;
+use pdf_objects::limits::Budget;
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{Dict, ObjectId, Resolve, Value};
 use pdf_semantics::action::AdditionalActions;
@@ -15,7 +16,6 @@ use crate::ap::{Appearances, read_appearances};
 use crate::error::Error;
 use crate::fault::Fault;
 use crate::flags::AnnotFlags;
-use crate::limits::{Cap, Limits};
 use crate::phases::phase;
 use crate::replies::ReplyKind;
 use crate::resolve::Reader;
@@ -64,13 +64,13 @@ pub fn page_tabs<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     page_dict: &'o Dict,
     page_id: Option<ObjectId>,
     rules: Rules,
-    limits: &Limits,
     sink: &mut S,
 ) -> Result<Option<TabOrder>, Error> {
+    // A name, kept by nobody: nothing a budget bounds.
     let mut reader = Reader {
         objects,
         rules,
-        limits,
+        budget: &mut Budget::unlimited(),
         sink,
     };
     let Some(name) = reader.name_entry(page_dict, page_id, "Tabs")? else {
@@ -190,16 +190,19 @@ impl<'o> Annot<'o> {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Unreadable`] on locked/I/O/reader-cap failures or
-    /// [`Error::Limit`] if a coordinate/action cap is exceeded.
+    /// Returns [`Error::Unreadable`] on locked/I/O/reader-cap failures,
+    /// [`Error::Limit`] if an action chain or a destination tree is past
+    /// pdf-semantics' constants, or [`Error::Budget`] if what it keeps, its
+    /// text, points, quadrilaterals and actions, is past what's left of
+    /// `budget`'s memory.
     pub fn from_dict<R: Resolve<'o>>(
         objects: R,
         dict: &'o Dict,
         id: Option<ObjectId>,
         rules: Rules,
-        limits: &Limits,
+        budget: &mut Budget,
     ) -> Result<Self, Error> {
-        Self::from_dict_with(objects, dict, id, rules, limits, &mut ())
+        Self::from_dict_with(objects, dict, id, rules, budget, &mut ())
     }
 
     /// Parses a single annotation dictionary `dict`, reporting recoverable ISO
@@ -213,13 +216,13 @@ impl<'o> Annot<'o> {
         dict: &'o Dict,
         id: Option<ObjectId>,
         rules: Rules,
-        limits: &Limits,
+        budget: &mut Budget,
         sink: &mut S,
     ) -> Result<Self, Error> {
         let mut reader = Reader {
             objects,
             rules,
-            limits,
+            budget,
             sink,
         };
         read_one(&mut reader, dict, id, None)
@@ -373,16 +376,19 @@ impl<'o> Annot<'o> {
 ///
 /// # Errors
 ///
-/// Returns [`Error::Unreadable`] on locked/I/O/reader-cap failures or
-/// [`Error::Limit`] if [`Limits::annots_per_page`] or another cap is exceeded.
+/// Returns [`Error::Unreadable`] on locked/I/O/reader-cap failures,
+/// [`Error::Limit`] if an action chain or a destination tree is past
+/// pdf-semantics' constants, or [`Error::Budget`] if `/Annots` has more
+/// entries than `budget` has work left, a unit each, or what's kept of them is
+/// past what's left of its memory.
 pub fn page_annots<'o, R: Resolve<'o>>(
     objects: R,
     page_dict: &'o Dict,
     page_id: Option<ObjectId>,
     rules: Rules,
-    limits: &Limits,
+    budget: &mut Budget,
 ) -> Result<Vec<Annot<'o>>, Error> {
-    page_annots_with(objects, page_dict, page_id, rules, limits, &mut ())
+    page_annots_with(objects, page_dict, page_id, rules, budget, &mut ())
 }
 
 /// Reads every dictionary annotation in `page_dict`'s `/Annots` array,
@@ -401,13 +407,13 @@ pub fn page_annots_with<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     page_dict: &'o Dict,
     page_id: Option<ObjectId>,
     rules: Rules,
-    limits: &Limits,
+    budget: &mut Budget,
     sink: &mut S,
 ) -> Result<Vec<Annot<'o>>, Error> {
     let mut reader = Reader {
         objects,
         rules,
-        limits,
+        budget,
         sink,
     };
     let Some(raw_annots) = page_dict.get(b"Annots") else {
@@ -421,9 +427,7 @@ pub fn page_annots_with<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
         return Ok(Vec::new());
     };
     phase!(DEBUG, "page_annots", count = items.len());
-    if items.len() > limits.annots_per_page {
-        return Err(Error::Limit(Cap::AnnotsPerPage));
-    }
+    reader.budget.charge_work(items.len() as u64)?;
 
     let mut seen_ids = HashSet::new();
     let mut out = Vec::with_capacity(items.len().min(64));
@@ -452,7 +456,9 @@ pub fn page_annots_with<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
         } else {
             reader.say(annots_id, item.at(), Fault::DirectAnnot);
         }
-        out.push(read_one(&mut reader, dict, own_id, Some(index))?);
+        let annot = read_one(&mut reader, dict, own_id, Some(index))?;
+        reader.charge(1, size_of::<Annot<'_>>())?;
+        out.push(annot);
     }
     Ok(out)
 }

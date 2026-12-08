@@ -27,8 +27,8 @@
 //! - **Encryption & streams:** Passwords in [`Options::passwords`] or [`Reading::unlock`]
 //!   transparently decrypt strings, object streams, and stream payloads through [`pdf_crypt`]
 //!   ([`Reading::decoded_within`], [`Reading::decoded_standard_within`], [`read::filter_chain`]).
-//!   [`Encryption`] summarizes unlock state and permissions, and [`Limits`] bounds stream and
-//!   total per-reading decode sizes.
+//!   [`Encryption`] summarizes unlock state and permissions, and [`Options::bounds`]
+//!   ([`read::Bounds`]) bounds what one stream, and a reading's streams in all, decode to.
 //! - **Writing ([`write`](mod@write)):**
 //!   - [`write::document`] and [`write::full`] write complete files with cross-reference tables
 //!     or compressed cross-reference/object streams, optional renumbering, and preserved or new
@@ -68,8 +68,7 @@ pub use pdf_objects;
 #[cfg(any(unix, windows))]
 pub use read::FileBytes;
 pub use read::{
-    ByteSource, Error, Fault, Identity, Limits, Options, Prefix, Reading, Segments, SourceId,
-    WithReading,
+    ByteSource, Error, Fault, Identity, Options, Prefix, Reading, Segments, SourceId, WithReading,
 };
 pub use source::{
     DataExtent, Document, Encryption, Facts, Origin, Record, Revision, RevisionEnd, Source,

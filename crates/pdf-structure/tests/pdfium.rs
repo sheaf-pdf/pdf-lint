@@ -20,8 +20,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use pdf_objects::pdf_tokenizer::Rules;
+use pdf_semantics::catalog;
 use pdf_semantics::pages::{Error, Origin, Page, Pages, PdfBox, pages};
-use pdf_semantics::{Limits, catalog};
 use pdf_structure::read::{Options, Reading};
 
 /// How many pages of a file the oracle asks for, as `oracle/pdfium.py` has it.
@@ -153,7 +153,7 @@ fn ours(bytes: &[u8], rules: Rules) -> String {
             None => "count 0 : null ; null".to_string(),
         };
     };
-    match pages(objects, catalog, Rules::Pdfium, &Limits::DEFAULT, &mut ()) {
+    match pages(objects, catalog, Rules::Pdfium, &mut ()) {
         Ok(table) => answer(&table),
         Err(Error::NoPages) => "count 0 : null ; null".to_string(),
         Err(error) => format!("error: {error}"),

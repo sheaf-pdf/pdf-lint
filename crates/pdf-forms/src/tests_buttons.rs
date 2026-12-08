@@ -5,13 +5,12 @@
 use std::collections::BTreeMap;
 
 use pdf_objects::fault::Place;
+use pdf_objects::limits::{Bounds, Budget, BudgetExhausted};
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{Dict, Object, ObjectId, Resolve, Str, Unreadable, Value, Why, dict};
 
 use crate::group::GroupKind;
-use crate::{
-    Cap, Error, Fault, Field, FieldOption, Form, Limits, WidgetStates, fuzz, selected_options,
-};
+use crate::{Error, Fault, Field, FieldOption, Form, WidgetStates, fuzz, selected_options};
 
 #[derive(Default)]
 struct Store {
@@ -61,9 +60,14 @@ fn catalog_of(fields: Vec<Object>) -> Dict {
 }
 
 fn read<'o>(store: &'o Store, catalog: &'o Dict) -> Form<'o> {
-    Form::read(&store.objects, catalog, Rules::Pdfium, &Limits::DEFAULT)
-        .unwrap()
-        .unwrap()
+    Form::read(
+        &store.objects,
+        catalog,
+        Rules::Pdfium,
+        &mut Budget::default(),
+    )
+    .unwrap()
+    .unwrap()
 }
 
 fn field<'f, 'o>(form: &'f Form<'o>, name: &str) -> &'f Field<'o> {
@@ -77,7 +81,7 @@ fn options_told<'o>(
 ) -> (Vec<FieldOption>, Vec<Fault>) {
     let mut sink: Vec<(Place, Fault)> = Vec::new();
     let options = field
-        .options_with(&store.objects, rules, &Limits::DEFAULT, &mut sink)
+        .options_with(&store.objects, rules, &mut Budget::default(), &mut sink)
         .unwrap();
     (options, sink.into_iter().map(|(_, fault)| fault).collect())
 }
@@ -134,7 +138,7 @@ fn options_are_strings_pairs_and_wrong_items_in_their_places() {
         // Each wrong item told once, where it is; none without a sink.
         assert_eq!(faults, vec![Fault::WrongType { key: "Opt" }; 5]);
         let quiet = list
-            .options(&store.objects, rules, &Limits::DEFAULT)
+            .options(&store.objects, rules, &mut Budget::default())
             .unwrap();
         assert_eq!(quiet, expected);
     }
@@ -217,12 +221,12 @@ fn opt_ti_and_i_are_inherited_for_a_button_and_a_choice() {
     }
     let catalog = catalog_of(refs(&[choices, buttons]));
     for rules in [Rules::Iso, Rules::Pdfium] {
-        let form = Form::read(&store.objects, &catalog, rules, &Limits::DEFAULT)
+        let form = Form::read(&store.objects, &catalog, rules, &mut Budget::default())
             .unwrap()
             .unwrap();
         let list = field(&form, "choices.list");
         let options = list
-            .options(&store.objects, rules, &Limits::DEFAULT)
+            .options(&store.objects, rules, &mut Budget::default())
             .unwrap();
         assert_eq!(
             options,
@@ -230,12 +234,12 @@ fn opt_ti_and_i_are_inherited_for_a_button_and_a_choice() {
         );
         assert_eq!(list.top_index(), 1);
         assert_eq!(
-            list.selected(&store.objects, rules, &Limits::DEFAULT)
+            list.selected(&store.objects, rules, &mut Budget::default())
                 .unwrap(),
             [2]
         );
         assert_eq!(
-            list.selection(&store.objects, rules, &Limits::DEFAULT)
+            list.selection(&store.objects, rules, &mut Budget::default())
                 .unwrap(),
             [2]
         );
@@ -244,11 +248,11 @@ fn opt_ti_and_i_are_inherited_for_a_button_and_a_choice() {
 
         let check = field(&form, "buttons.check");
         let exports = check
-            .options(&store.objects, rules, &Limits::DEFAULT)
+            .options(&store.objects, rules, &mut Budget::default())
             .unwrap();
         assert_eq!(exports, [option("apple", None), option("pear", None)]);
         let read = check
-            .group(&store.objects, rules, &Limits::DEFAULT)
+            .group(&store.objects, rules, &mut Budget::default())
             .unwrap()
             .unwrap();
         let group = read.group();
@@ -292,19 +296,19 @@ fn a_fields_own_entries_come_before_its_parents() {
     let form = read(&store, &catalog);
     let kid = field(&form, "p.k");
     let options = kid
-        .options(&store.objects, Rules::Pdfium, &Limits::DEFAULT)
+        .options(&store.objects, Rules::Pdfium, &mut Budget::default())
         .unwrap();
     assert_eq!(options, [option("b", None), option("c", None)]);
     assert_eq!(kid.top_index(), 0);
     assert_eq!(
-        kid.selected(&store.objects, Rules::Pdfium, &Limits::DEFAULT)
+        kid.selected(&store.objects, Rules::Pdfium, &mut Budget::default())
             .unwrap(),
         [0]
     );
     // A null `/Opt` is none, and the parent's is taken.
     let none = field(&form, "p.n");
     let options = none
-        .options(&store.objects, Rules::Pdfium, &Limits::DEFAULT)
+        .options(&store.objects, Rules::Pdfium, &mut Budget::default())
         .unwrap();
     assert_eq!(options, [option("a", None)]);
     assert_eq!(none.top_index(), 3);
@@ -315,17 +319,17 @@ fn a_fields_own_entries_come_before_its_parents() {
     let form = read(&store, &catalog);
     let bare = field(&form, "b");
     assert_eq!(
-        bare.options(&store.objects, Rules::Iso, &Limits::DEFAULT)
+        bare.options(&store.objects, Rules::Iso, &mut Budget::default())
             .unwrap(),
         []
     );
     assert_eq!(
-        bare.selected(&store.objects, Rules::Iso, &Limits::DEFAULT)
+        bare.selected(&store.objects, Rules::Iso, &mut Budget::default())
             .unwrap(),
         []
     );
     assert_eq!(
-        bare.selection(&store.objects, Rules::Iso, &Limits::DEFAULT)
+        bare.selection(&store.objects, Rules::Iso, &mut Budget::default())
             .unwrap(),
         []
     );
@@ -363,7 +367,7 @@ fn selected_indexes_are_read_as_given_and_wrong_ones_left_out() {
     let told = |name: &str, rules: Rules| {
         let mut sink: Vec<(Place, Fault)> = Vec::new();
         let selected = field(&form, name)
-            .selected_with(&store.objects, rules, &Limits::DEFAULT, &mut sink)
+            .selected_with(&store.objects, rules, &mut Budget::default(), &mut sink)
             .unwrap();
         (selected, sink.len())
     };
@@ -438,7 +442,7 @@ fn a_selection_takes_i_only_where_it_agrees_with_v() {
     let form = read(&store, &catalog);
     let selected = |name: &str| {
         field(&form, name)
-            .selection(&store.objects, Rules::Pdfium, &Limits::DEFAULT)
+            .selection(&store.objects, Rules::Pdfium, &mut Budget::default())
             .unwrap()
     };
     assert_eq!(selected("against"), [1]);
@@ -449,10 +453,10 @@ fn a_selection_takes_i_only_where_it_agrees_with_v() {
 }
 
 #[test]
-fn options_past_the_cap_are_refused_by_options_alone() {
+fn options_past_the_budget_are_refused_by_options_alone() {
     let mut store = Store::default();
-    let mut limits = Limits::DEFAULT;
-    limits.items = 3;
+    // A unit of work each item: three, and four are asked for.
+    let bounds = Bounds::DEFAULT.with_work(3);
     let locked = Object::from(Value::String(Str::Encrypted(b"\x01".to_vec().into()), None));
     let many = store.put(dict! {
         "T" => Object::text("many"),
@@ -475,35 +479,70 @@ fn options_past_the_cap_are_refused_by_options_alone() {
     // The form reads as it would with no `/Opt` or `/I`: nothing is decoded,
     // and nothing of them is told.
     let mut sink: Vec<(Place, Fault)> = Vec::new();
-    let form = Form::read_with(&store.objects, &catalog, Rules::Pdfium, &limits, &mut sink)
-        .unwrap()
-        .unwrap();
+    let form = Form::read_with(
+        &store.objects,
+        &catalog,
+        Rules::Pdfium,
+        &mut Budget::default(),
+        &mut sink,
+    )
+    .unwrap()
+    .unwrap();
     assert_eq!(form.fields().len(), 3);
     assert!(sink.is_empty(), "{sink:?}");
 
     let many = field(&form, "many");
-    let cap = Err(Error::Limit(Cap::Items));
-    assert_eq!(many.options(&store.objects, Rules::Pdfium, &limits), cap);
+    let cap = Err(Error::Budget(BudgetExhausted::Work {
+        used: 0,
+        requested: 4,
+        limit: 3,
+    }));
     assert_eq!(
-        many.selected(&store.objects, Rules::Pdfium, &limits),
+        many.options(&store.objects, Rules::Pdfium, &mut bounds.budget()),
+        cap
+    );
+    assert_eq!(
+        many.selected(&store.objects, Rules::Pdfium, &mut bounds.budget()),
         cap.clone().map(|_: Vec<FieldOption>| Vec::new())
     );
     assert!(matches!(
-        many.selection(&store.objects, Rules::Pdfium, &limits),
-        Err(Error::Limit(Cap::Items))
+        many.selection(&store.objects, Rules::Pdfium, &mut bounds.budget()),
+        Err(Error::Budget(BudgetExhausted::Work { .. }))
     ));
+    // What's kept of them is charged to memory: the options before they're
+    // decoded, and each one's text, a byte here, as it's decoded.
+    let kept = 4 * size_of::<FieldOption>();
+    let memory = |memory| Bounds::DEFAULT.with_memory(memory).budget();
+    let options = |mut budget| many.options(&store.objects, Rules::Pdfium, &mut budget);
+    assert_eq!(options(memory(kept + 4)).map(|o| o.len()), Ok(4));
+    assert_eq!(
+        options(memory(kept + 3)),
+        Err(Error::Budget(BudgetExhausted::Bytes {
+            used: kept + 3,
+            requested: 1,
+            limit: kept + 3,
+        }))
+    );
+    assert_eq!(
+        options(memory(kept - 1)),
+        Err(Error::Budget(BudgetExhausted::Bytes {
+            used: 0,
+            requested: kept,
+            limit: kept - 1,
+        }))
+    );
     // A choice field has no group, and its `/Opt` isn't asked for one.
     assert!(matches!(
-        many.group(&store.objects, Rules::Pdfium, &limits),
+        many.group(&store.objects, Rules::Pdfium, &mut bounds.budget()),
         Ok(None)
     ));
-    // The count is the array's, decoded or not, past the cap or not.
+    // The count is the array's, decoded or not, past the budget or not.
     assert_eq!(
-        many.option_count(&store.objects, Rules::Pdfium, &limits),
+        many.option_count(&store.objects, Rules::Pdfium),
         Ok(Some(4))
     );
     assert_eq!(
-        many.options(&store.objects, Rules::Pdfium, &Limits::DEFAULT)
+        many.options(&store.objects, Rules::Pdfium, &mut Budget::default())
             .unwrap()
             .len(),
         4
@@ -512,11 +551,85 @@ fn options_past_the_cap_are_refused_by_options_alone() {
     // A string still encrypted is unreadable, in an option or a pair.
     let wrong = field(&form, "wrong");
     let err = wrong
-        .options(&store.objects, Rules::Pdfium, &limits)
+        .options(&store.objects, Rules::Pdfium, &mut Budget::default())
         .unwrap_err();
     assert!(matches!(err, Error::Unreadable(u) if u.why == Why::Locked));
-    let err = (field(&form, "locked").options(&store.objects, Rules::Iso, &limits)).unwrap_err();
+    let err = (field(&form, "locked").options(&store.objects, Rules::Iso, &mut Budget::default()))
+        .unwrap_err();
     assert!(matches!(err, Error::Unreadable(u) if u.why == Why::Locked));
+}
+
+/// A string many options reach by reference, and the state names an
+/// appearance dictionary many widgets share holds, are kept once for each,
+/// and charged to memory as each is: a few bytes of references to one long
+/// string stop the call on memory.
+#[test]
+fn options_and_a_group_charge_the_text_they_keep_once_for_each() {
+    const LONG: usize = 1_024;
+    let mut store = Store::default();
+    let long = store.put(Object::bytes(vec![b'a'; LONG]));
+    // Thirty-two options that are it, and thirty-two pairs of it.
+    let mut opt = vec![Object::from(long); 32];
+    opt.extend((0..32).map(|_| Object::from(vec![Object::from(long); 2])));
+    let choice = store.put(dict! {
+        "T" => Object::text("choice"),
+        "FT" => Object::name("Ch"),
+        "Opt" => opt,
+    });
+    // A check box of sixteen widgets that share an appearance dictionary
+    // whose on state's name is as long, each in that state.
+    let on = "a".repeat(LONG);
+    let appearance = store.form();
+    let shared = store.put(dict! { "N" => dict! { on.as_str() => appearance } });
+    let check = store.reserve();
+    let widgets: Vec<_> = (0..16)
+        .map(|_| {
+            store.put(dict! {
+                "Parent" => check,
+                "Subtype" => Object::name("Widget"),
+                "Rect" => rect(),
+                "AS" => Object::name(on.as_str()),
+                "AP" => shared,
+            })
+        })
+        .collect();
+    store.set(
+        check,
+        dict! { "T" => Object::text("check"), "FT" => Object::name("Btn"), "Kids" => refs(&widgets) },
+    );
+    let catalog = catalog_of(refs(&[choice, check]));
+    let form = read(&store, &catalog);
+    let memory = |memory| Bounds::DEFAULT.with_memory(memory).budget();
+
+    let choice = field(&form, "choice");
+    let options = |mut budget| choice.options(&store.objects, Rules::Pdfium, &mut budget);
+    let kept = 64 * size_of::<FieldOption>() + 96 * LONG;
+    assert_eq!(options(memory(kept)).map(|o| o.len()), Ok(64));
+    assert_eq!(
+        options(memory(kept - 1)),
+        Err(Error::Budget(BudgetExhausted::Bytes {
+            used: kept - LONG,
+            requested: LONG,
+            limit: kept - 1,
+        }))
+    );
+
+    // Each widget's on state and state, its export value none.
+    let check = field(&form, "check");
+    let group = |mut budget| {
+        (check.group(&store.objects, Rules::Pdfium, &mut budget))
+            .map(|group| group.map(|group| group.group().on_state(15).map(|name| name.len())))
+    };
+    let kept = 16 * 2 * LONG;
+    assert_eq!(group(memory(kept)), Ok(Some(Some(LONG))));
+    assert_eq!(
+        group(memory(kept - 1)),
+        Err(Error::Budget(BudgetExhausted::Bytes {
+            used: kept - 2 * LONG,
+            requested: 2 * LONG,
+            limit: kept - 1,
+        }))
+    );
 }
 
 /// A store's objects, but each of `unreadable` can't be read, for the reason
@@ -626,16 +739,15 @@ fn an_unreadable_opt_or_i_fails_the_call_not_the_read() {
         objects: &store.objects,
         unreadable: &reasons,
     };
-    let limits = Limits::DEFAULT;
     for rules in [Rules::Iso, Rules::Pdfium] {
         // The form reads as it would with none of them, telling nothing.
         let mut sink: Vec<(Place, Fault)> = Vec::new();
-        let form = Form::read_with(&objects, &catalog, rules, &limits, &mut sink)
+        let form = Form::read_with(&objects, &catalog, rules, &mut Budget::default(), &mut sink)
             .unwrap()
             .unwrap();
         assert!(sink.is_empty(), "{sink:?}");
         assert_eq!(form.fields().len(), 6);
-        let quiet = Form::read(&objects, &catalog, rules, &limits);
+        let quiet = Form::read(&objects, &catalog, rules, &mut Budget::default());
         assert_eq!(
             format!("{form:?}"),
             format!("{:?}", quiet.unwrap().unwrap())
@@ -644,28 +756,28 @@ fn an_unreadable_opt_or_i_fails_the_call_not_the_read() {
         // What can't be read fails the call, inherited or not.
         let list = field(&form, "list");
         assert_eq!(
-            unreadable(list.options(&objects, rules, &limits)),
+            unreadable(list.options(&objects, rules, &mut Budget::default())),
             Some(Why::Capped)
         );
         assert_eq!(
-            unreadable(list.selected(&objects, rules, &limits)),
+            unreadable(list.selected(&objects, rules, &mut Budget::default())),
             Some(Why::Locked)
         );
         assert_eq!(
-            unreadable(list.selection(&objects, rules, &limits)),
+            unreadable(list.selection(&objects, rules, &mut Budget::default())),
             Some(Why::Capped)
         );
         let check = field(&form, "check");
         assert_eq!(
-            unreadable(check.options(&objects, rules, &limits)),
+            unreadable(check.options(&objects, rules, &mut Budget::default())),
             Some(Why::Capped)
         );
         assert_eq!(
-            unreadable(check.group(&objects, rules, &limits)),
+            unreadable(check.group(&objects, rules, &mut Budget::default())),
             Some(Why::Capped)
         );
         for name in ["p", "p.k"] {
-            let options = field(&form, name).options(&objects, rules, &limits);
+            let options = field(&form, name).options(&objects, rules, &mut Budget::default());
             assert_eq!(unreadable(options), Some(Why::Source), "{name}");
         }
 
@@ -673,14 +785,20 @@ fn an_unreadable_opt_or_i_fails_the_call_not_the_read() {
         // entries taken.
         let bad = field(&form, "h.b");
         let mut sink: Vec<(Place, Fault)> = Vec::new();
-        let options = bad.options_with(&objects, rules, &limits, &mut sink);
+        let options = bad.options_with(&objects, rules, &mut Budget::default(), &mut sink);
         assert_eq!(options, Ok(vec![option("a", None), option("b", None)]));
-        assert_eq!(bad.options(&objects, rules, &limits), options);
-        let selected = bad.selected_with(&objects, rules, &limits, &mut sink);
+        assert_eq!(
+            bad.options(&objects, rules, &mut Budget::default()),
+            options
+        );
+        let selected = bad.selected_with(&objects, rules, &mut Budget::default(), &mut sink);
         assert_eq!(selected, Ok(vec![1]));
-        assert_eq!(bad.selected(&objects, rules, &limits), selected);
+        assert_eq!(
+            bad.selected(&objects, rules, &mut Budget::default()),
+            selected
+        );
         // The field has no value, so nothing is selected.
-        let selection = bad.selection_with(&objects, rules, &limits, &mut sink);
+        let selection = bad.selection_with(&objects, rules, &mut Budget::default(), &mut sink);
         assert_eq!(selection, Ok(vec![]));
         let faults: Vec<Fault> = sink.into_iter().map(|(_, fault)| fault).collect();
         let told = [Fault::DamagedObject(damaged), Fault::ReferenceLoop];
@@ -689,7 +807,7 @@ fn an_unreadable_opt_or_i_fails_the_call_not_the_read() {
         let mut sink: Vec<(Place, Fault)> = Vec::new();
         let held = field(&form, "h");
         assert!(
-            held.selection_with(&objects, rules, &limits, &mut sink)
+            held.selection_with(&objects, rules, &mut Budget::default(), &mut sink)
                 .is_ok()
         );
         assert!(sink.is_empty(), "{sink:?}");
@@ -770,7 +888,7 @@ fn a_widgets_states_are_its_on_state_as_and_off() {
     let g = field(&form, "g");
     let read = |rules: Rules| {
         (g.widgets().iter())
-            .map(|w| w.states(&store.objects, rules, &Limits::DEFAULT).unwrap())
+            .map(|w| w.states(&store.objects, rules).unwrap())
             .collect::<Vec<_>>()
     };
     let states = |on: Option<&[u8]>, state: Option<&[u8]>, has_off: bool| WidgetStates {
@@ -806,7 +924,7 @@ fn a_widgets_states_are_its_on_state_as_and_off() {
     // and each state by its `/AS`; the one with no `/AP` and `/AS /1` is
     // off, since it would be made under `Yes`.
     let read = g
-        .group(&store.objects, Rules::Iso, &Limits::DEFAULT)
+        .group(&store.objects, Rules::Iso, &mut Budget::default())
         .unwrap()
         .unwrap();
     let group = read.group();
@@ -872,7 +990,7 @@ fn a_groups_flags_and_states_come_from_the_field_and_its_widgets() {
     let form = read(&store, &store_catalog);
 
     let read = field(&form, "g")
-        .group(&store.objects, Rules::Pdfium, &Limits::DEFAULT)
+        .group(&store.objects, Rules::Pdfium, &mut Budget::default())
         .unwrap()
         .unwrap();
     let group = read.group();
@@ -885,7 +1003,12 @@ fn a_groups_flags_and_states_come_from_the_field_and_its_widgets() {
     let mut sink: Vec<(Place, Fault)> = Vec::new();
     let check = field(&form, "c");
     let read = check
-        .group_with(&store.objects, Rules::Pdfium, &Limits::DEFAULT, &mut sink)
+        .group_with(
+            &store.objects,
+            Rules::Pdfium,
+            &mut Budget::default(),
+            &mut sink,
+        )
         .unwrap()
         .unwrap();
     assert!(sink.is_empty());
@@ -901,7 +1024,7 @@ fn a_groups_flags_and_states_come_from_the_field_and_its_widgets() {
     // A text field has no group, which a check box field with no widget
     // has.
     let read = field(&form, "t")
-        .group(&store.objects, Rules::Iso, &Limits::DEFAULT)
+        .group(&store.objects, Rules::Iso, &mut Budget::default())
         .unwrap();
     assert!(read.is_none());
 
@@ -940,18 +1063,35 @@ fn a_groups_flags_and_states_come_from_the_field_and_its_widgets() {
         fields.push(id);
     }
     let catalog = catalog_of(refs(&fields));
-    let form = Form::read(&store.objects, &catalog, Rules::Iso, &Limits::DEFAULT)
+    let form = Form::read(&store.objects, &catalog, Rules::Iso, &mut Budget::default())
         .unwrap()
         .unwrap();
     let states = |name: &str| {
         let read = field(&form, name)
-            .group(&store.objects, Rules::Iso, &Limits::DEFAULT)
+            .group(&store.objects, Rules::Iso, &mut Budget::default())
             .unwrap()
             .unwrap();
         read.states().to_vec()
     };
     assert_eq!(states("plain"), [true, false, false]);
     assert_eq!(states("indexed"), [false, true, false]);
+}
+
+/// One budget pays for a field's `/Opt` and `/I` when its selection is
+/// read: the fuzz body holds of a field whose two items pass its work
+/// together, and each alone doesn't.
+#[test]
+fn the_fuzz_body_holds_a_selection_past_the_work_its_options_and_i_each_fit() {
+    let opt: Vec<String> = (0..40).map(|i| format!("(o{i})")).collect();
+    let selected: Vec<String> = (0..40).map(|i| i.to_string()).collect();
+    let mut data = b"<< /AcroForm << /Fields [1 0 R] >> >>\xff".to_vec();
+    let field = format!(
+        "<< /T (c) /FT /Ch /Opt [{}] /I [{}] >>",
+        opt.join(" "),
+        selected.join(" ")
+    );
+    data.extend(field.bytes());
+    fuzz::check(&data);
 }
 
 #[test]
@@ -975,19 +1115,19 @@ fn the_button_and_choice_seeds_reach_what_they_hold() {
     }
     let parsed = fuzz::parsed(seeds[0]);
     let objects = &parsed.0;
-    let form = Form::read(objects, &parsed.1, Rules::Pdfium, &Limits::DEFAULT)
+    let form = Form::read(objects, &parsed.1, Rules::Pdfium, &mut Budget::default())
         .unwrap()
         .unwrap();
     let kinds: Vec<_> = form.terminals().map(|(_, f)| f.kind().unwrap()).collect();
     assert_eq!(kinds.len(), 4, "{kinds:?}");
     let unison = field(&form, "unison")
-        .group(objects, Rules::Pdfium, &Limits::DEFAULT)
+        .group(objects, Rules::Pdfium, &mut Budget::default())
         .unwrap()
         .unwrap();
     assert_eq!(unison.states(), [true, false, false]);
     assert!(unison.group().in_unison);
     let fruit = field(&form, "fruit")
-        .group(objects, Rules::Pdfium, &Limits::DEFAULT)
+        .group(objects, Rules::Pdfium, &mut Budget::default())
         .unwrap()
         .unwrap();
     assert_eq!(fruit.group().export_value(2).as_deref(), Some("apple"));
@@ -995,19 +1135,19 @@ fn the_button_and_choice_seeds_reach_what_they_hold() {
 
     let parsed = fuzz::parsed(seeds[1]);
     let objects = &parsed.0;
-    let form = Form::read(objects, &parsed.1, Rules::Pdfium, &Limits::DEFAULT)
+    let form = Form::read(objects, &parsed.1, Rules::Pdfium, &mut Budget::default())
         .unwrap()
         .unwrap();
     let combo = field(&form, "combo");
     let mut sink: Vec<(Place, Fault)> = Vec::new();
     let options = combo
-        .options_with(objects, Rules::Pdfium, &Limits::DEFAULT, &mut sink)
+        .options_with(objects, Rules::Pdfium, &mut Budget::default(), &mut sink)
         .unwrap();
     assert_eq!(options.len(), 3);
     assert_eq!(sink.len(), 1);
     assert_eq!(
         combo
-            .selection(objects, Rules::Pdfium, &Limits::DEFAULT)
+            .selection(objects, Rules::Pdfium, &mut Budget::default())
             .unwrap(),
         [1]
     );
@@ -1015,14 +1155,14 @@ fn the_button_and_choice_seeds_reach_what_they_hold() {
     assert_eq!(multi.top_index(), 2);
     assert_eq!(
         multi
-            .selection(objects, Rules::Pdfium, &Limits::DEFAULT)
+            .selection(objects, Rules::Pdfium, &mut Budget::default())
             .unwrap(),
         [0, 2]
     );
     let single = field(&form, "lists.single");
     assert_eq!(
         single
-            .selection(objects, Rules::Pdfium, &Limits::DEFAULT)
+            .selection(objects, Rules::Pdfium, &mut Budget::default())
             .unwrap(),
         [1]
     );

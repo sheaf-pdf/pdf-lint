@@ -7,7 +7,8 @@ use pdf_objects::fault::Place;
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{Dict, Object, ObjectId, dict};
 
-use crate::{Annot, Border, BorderStyle, Cap, Error, Fault, Limits};
+use crate::{Annot, Border, BorderStyle, Cap, Error, Fault};
+use pdf_objects::limits::Budget;
 
 type Objects = BTreeMap<ObjectId, Object>;
 type Told = Vec<(Place, Fault)>;
@@ -371,7 +372,7 @@ fn cases() -> Vec<Case> {
 /// What `Annot::from_dict_with` tells of `dict`.
 fn told_by_annot(objects: &Objects, dict: &Dict, id: Option<ObjectId>, rules: Rules) -> Told {
     let mut told = Vec::new();
-    Annot::from_dict_with(objects, dict, id, rules, &Limits::DEFAULT, &mut told)
+    Annot::from_dict_with(objects, dict, id, rules, &mut Budget::default(), &mut told)
         .expect("the annotation is read");
     told
 }
@@ -384,7 +385,6 @@ fn told_by_annot(objects: &Objects, dict: &Dict, id: Option<ObjectId>, rules: Ru
 #[test]
 fn a_border_read_alone_is_the_annotations() {
     let objects = objects();
-    let limits = Limits::DEFAULT;
     for Case {
         what,
         dict,
@@ -394,14 +394,14 @@ fn a_border_read_alone_is_the_annotations() {
     {
         for rules in [Rules::Iso, Rules::Pdfium] {
             for id in [None, Some(ObjectId::new(99, 0))] {
-                let annot = Annot::from_dict(&objects, &dict, id, rules, &limits).unwrap();
-                let alone = Border::read(&objects, &dict, id, rules, &limits).unwrap();
+                let annot =
+                    Annot::from_dict(&objects, &dict, id, rules, &mut Budget::default()).unwrap();
+                let alone = Border::read(&objects, &dict, id, rules).unwrap();
                 assert_eq!(&alone, annot.border(), "{what}");
                 assert_eq!(alone, border, "{what}");
 
                 let mut told = Vec::new();
-                let with_sink =
-                    Border::read_with(&objects, &dict, id, rules, &limits, &mut told).unwrap();
+                let with_sink = Border::read_with(&objects, &dict, id, rules, &mut told).unwrap();
                 assert_eq!(with_sink, alone, "{what}");
                 let faults: Vec<_> = told.iter().map(|(_, fault)| fault.clone()).collect();
                 assert_eq!(faults, expected, "{what}");
@@ -414,7 +414,7 @@ fn a_border_read_alone_is_the_annotations() {
                 let has_bs_dict = crate::resolve::Reader {
                     objects: &objects,
                     rules,
-                    limits: &limits,
+                    budget: &mut Budget::default(),
                     sink: &mut (),
                 }
                 .dict_entry(&dict, id, "BS")
@@ -423,8 +423,7 @@ fn a_border_read_alone_is_the_annotations() {
                 let mut of_border = told;
                 if has_bs_dict && let Some(legacy) = dict.get(b"Border") {
                     let legacy = dict! { "Border" => legacy.clone() };
-                    Border::read_with(&objects, &legacy, id, rules, &limits, &mut of_border)
-                        .unwrap();
+                    Border::read_with(&objects, &legacy, id, rules, &mut of_border).unwrap();
                 }
                 let whole = told_by_annot(&objects, &dict, id, rules);
                 assert!(
@@ -448,7 +447,7 @@ fn a_border_read_alone_is_the_annotations() {
         &without_bs,
         None,
         Rules::Iso,
-        &limits,
+        &mut Budget::default(),
         &mut annot_faults,
     )
     .unwrap();
@@ -457,27 +456,18 @@ fn a_border_read_alone_is_the_annotations() {
     assert_eq!(annot_faults.len(), 1, "{annot_faults:?}");
     assert_eq!(annot_faults[0].1, Fault::WrongType { key: "Border" });
     let mut border_faults = Vec::new();
-    Border::read_with(
-        &objects,
-        &without_bs,
-        None,
-        Rules::Iso,
-        &limits,
-        &mut border_faults,
-    )
-    .unwrap();
+    Border::read_with(&objects, &without_bs, None, Rules::Iso, &mut border_faults).unwrap();
     assert_eq!(annot_faults, border_faults);
 }
 
 /// The border of an annotation that `Annot::from_dict` refuses under a cap
-/// on the rest of it (here a chain of actions one past
-/// `Limits::semantics.action_chain`) is read all the same.
+/// on the rest of it (here a chain of actions one past `pdf-semantics`'
+/// `ACTION_CHAIN`) is read all the same.
 #[test]
 fn a_border_is_read_past_a_cap_on_the_rest() {
-    let limits = Limits::DEFAULT;
     let mut objects = Objects::new();
     let mut next = None;
-    for n in 0..=limits.semantics.action_chain {
+    for n in 0..=pdf_semantics::ACTION_CHAIN {
         let mut action = dict! { "S" => Object::name("Named"), "N" => Object::name("NextPage") };
         if let Some(next) = next {
             action.set("Next", next);
@@ -493,9 +483,16 @@ fn a_border_is_read_past_a_cap_on_the_rest() {
         "BE" => dict! { "S" => Object::name("C"), "I" => 1 },
         "A" => next.unwrap(),
     };
-    let err = Annot::from_dict(&objects, &widget, None, Rules::Pdfium, &limits).unwrap_err();
+    let err = Annot::from_dict(
+        &objects,
+        &widget,
+        None,
+        Rules::Pdfium,
+        &mut Budget::default(),
+    )
+    .unwrap_err();
     assert_eq!(err, Error::Limit(Cap::ActionChain));
-    let alone = Border::read(&objects, &widget, None, Rules::Pdfium, &limits).unwrap();
+    let alone = Border::read(&objects, &widget, None, Rules::Pdfium).unwrap();
     assert_eq!(
         alone,
         Border {
@@ -506,6 +503,13 @@ fn a_border_is_read_past_a_cap_on_the_rest() {
 
     // Without the chain, the annotation's own.
     widget.remove(b"A");
-    let annot = Annot::from_dict(&objects, &widget, None, Rules::Pdfium, &limits).unwrap();
+    let annot = Annot::from_dict(
+        &objects,
+        &widget,
+        None,
+        Rules::Pdfium,
+        &mut Budget::default(),
+    )
+    .unwrap();
     assert_eq!(annot.border(), &alone);
 }

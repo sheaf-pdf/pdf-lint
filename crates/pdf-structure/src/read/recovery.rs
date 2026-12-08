@@ -279,7 +279,7 @@ impl Reader {
             let mut parser = Parser::at(&bytes, 0)
                 .window(offset, hi == len)
                 .rules(self.rules)
-                .limits(self.limits.parser);
+                .limits(self.caps.parser);
             match parser.header(&mut ()) {
                 Err(e) if matches!(e.kind(), parse::ErrorKind::Short { .. }) => {}
                 read => return Ok(read.ok()),
@@ -287,7 +287,7 @@ impl Reader {
         }
         let mut cx = Cx::opening(false);
         file.read_from(&mut cx, offset, 0, |w, _| {
-            let mut parser = w.parser(offset, self.rules).limits(self.limits.parser);
+            let mut parser = w.parser(offset, self.rules).limits(self.caps.parser);
             Ok(w.parsed(parser.header(&mut ())).ok())
         })
     }
@@ -536,7 +536,7 @@ impl Reader {
                 if scan.is_none() {
                     let all = file.all()?;
                     let (found, unended, unclosed, found_late) =
-                        scanned(&all, within, self.limits.parser);
+                        scanned(&all, within, self.caps.parser);
                     for unended in &unended {
                         cx.tell(None, Some(unended.at()), unended.fault());
                     }

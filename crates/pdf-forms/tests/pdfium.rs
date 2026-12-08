@@ -25,10 +25,11 @@ use std::fs;
 use std::path::PathBuf;
 
 use pdf_forms::group::FieldGroup;
+use pdf_forms::pdf_objects::limits::Budget;
 use pdf_forms::pdf_objects::pdf_tokenizer::Rules;
 use pdf_forms::pdf_objects::{Object, Resolve, Str, Value};
 use pdf_forms::pdf_semantics::pages;
-use pdf_forms::{Field, FieldKind, FieldValue, Form, FormKind, Limits};
+use pdf_forms::{Field, FieldKind, FieldValue, Form, FormKind};
 use pdf_structure::{Reading, read};
 
 fn set() -> PathBuf {
@@ -97,19 +98,13 @@ fn forms_answer(bytes: &[u8]) -> String {
     let Ok(Some(catalog)) = pdf_forms::pdf_semantics::catalog(objects, trailer) else {
         return "no-page".to_string();
     };
-    let Ok(table) = pages::pages(
-        objects,
-        catalog,
-        Rules::Pdfium,
-        &pdf_forms::pdf_semantics::Limits::DEFAULT,
-        &mut (),
-    ) else {
+    let Ok(table) = pages::pages(objects, catalog, Rules::Pdfium, &mut ()) else {
         return "no-page".to_string();
     };
     let Some(page) = table.iter().next().and_then(|page| page.dict) else {
         return "no-page".to_string();
     };
-    let form = Form::read(objects, catalog, Rules::Pdfium, &Limits::DEFAULT).unwrap();
+    let form = Form::read(objects, catalog, Rules::Pdfium, &mut Budget::default()).unwrap();
 
     let follow = |object: &Object| match object.as_reference() {
         Some(id) => objects.resolve(id).cloned(),
@@ -248,7 +243,7 @@ fn kind_answer(bytes: &[u8], rules: Rules) -> String {
     let Ok(Some(catalog)) = pdf_forms::pdf_semantics::catalog(&reading, trailer) else {
         return "no-document".to_string();
     };
-    let number = match FormKind::read(&reading, catalog, rules, &Limits::DEFAULT).unwrap() {
+    let number = match FormKind::read(&reading, catalog, rules).unwrap() {
         FormKind::None => 0,
         FormKind::AcroForm => 1,
         FormKind::XfaFull => 2,
@@ -799,11 +794,11 @@ fn standard_faces_heights_are_the_recorded_ones() {
         let catalog = pdf_forms::pdf_semantics::catalog(&reading, reading.trailer().dict())
             .unwrap()
             .unwrap();
-        let form = Form::read(&reading, catalog, Rules::Pdfium, &Limits::DEFAULT)
+        let form = Form::read(&reading, catalog, Rules::Pdfium, &mut Budget::default())
             .unwrap()
             .unwrap();
         let da = form.fields()[0].default_appearance().unwrap();
-        let da = DefaultAppearance::parse(da, &pdf_forms::pdf_content_streams::Limits::DEFAULT);
+        let da = DefaultAppearance::parse(da, &mut Budget::default());
         let font_name = da.and_then(|da| da.font_name).unwrap();
         let mut told: Vec<(pdf_forms::pdf_objects::fault::Place, pdf_forms::Fault)> = Vec::new();
         let font = form
@@ -811,7 +806,7 @@ fn standard_faces_heights_are_the_recorded_ones() {
                 &reading,
                 &font_name,
                 Rules::Pdfium,
-                &Limits::DEFAULT,
+                &mut Budget::default(),
                 &mut told,
             )
             .unwrap();
@@ -1367,14 +1362,7 @@ fn pressed_here(name: &str) -> (Vec<String>, Vec<(String, String)>) {
     let catalog = pdf_forms::pdf_semantics::catalog(objects, reading.trailer().dict())
         .unwrap()
         .unwrap();
-    let table = pages::pages(
-        objects,
-        catalog,
-        Rules::Pdfium,
-        &pdf_forms::pdf_semantics::Limits::DEFAULT,
-        &mut (),
-    )
-    .unwrap();
+    let table = pages::pages(objects, catalog, Rules::Pdfium, &mut ()).unwrap();
     let page = table.iter().next().and_then(|page| page.dict).unwrap();
     let annots = page
         .get("Annots")
@@ -1384,7 +1372,7 @@ fn pressed_here(name: &str) -> (Vec<String>, Vec<(String, String)>) {
         })
         .and_then(Object::as_array)
         .unwrap();
-    let form = Form::read(objects, catalog, Rules::Pdfium, &Limits::DEFAULT)
+    let form = Form::read(objects, catalog, Rules::Pdfium, &mut Budget::default())
         .unwrap()
         .unwrap();
     // The field and the index among its widgets of a page's annotation.
@@ -1401,7 +1389,7 @@ fn pressed_here(name: &str) -> (Vec<String>, Vec<(String, String)>) {
         let (field, at) = widget_of(&annots[press]).unwrap();
         let (group, states) = groups.entry(field).or_insert_with(|| {
             let group = form.fields()[field]
-                .group(objects, Rules::Pdfium, &Limits::DEFAULT)
+                .group(objects, Rules::Pdfium, &mut Budget::default())
                 .unwrap()
                 .unwrap();
             let states = group.states().to_vec();
@@ -1549,10 +1537,11 @@ mod buttons_here {
     use pdf_forms::pdf_content_streams::{Concat, ResBody};
     use pdf_forms::pdf_fonts::{Encoding, Fonts, Std14};
     use pdf_forms::pdf_gfx::{self, Kind, Opts};
+    use pdf_forms::pdf_objects::limits::{Bounds, Budget};
     use pdf_forms::pdf_objects::pdf_tokenizer::Rules;
     use pdf_forms::pdf_objects::{Dict, Object, Resolve};
     use pdf_forms::pdf_semantics::pages;
-    use pdf_forms::{FieldKind, Form, Limits};
+    use pdf_forms::{FieldKind, Form};
     use pdf_structure::{Reading, read};
 
     use super::made_here::{
@@ -1642,9 +1631,9 @@ mod buttons_here {
             objects,
             &Concat::new(&[&made.content]),
             Some(&resources),
-            &pdf_gfx::Limits::DEFAULT,
             &Fonts::default(),
             Opts::default(),
+            &mut pdf_objects::limits::Budget::default(),
             |event| {
                 match event.kind {
                     Kind::Op if event.at.name() == b"q" => saved.push(clips),
@@ -1733,16 +1722,9 @@ mod buttons_here {
         let catalog = pdf_forms::pdf_semantics::catalog(objects, reading.trailer().dict())
             .unwrap()
             .unwrap();
-        let table = pages::pages(
-            objects,
-            catalog,
-            Rules::Pdfium,
-            &pdf_forms::pdf_semantics::Limits::DEFAULT,
-            &mut (),
-        )
-        .unwrap();
+        let table = pages::pages(objects, catalog, Rules::Pdfium, &mut ()).unwrap();
         let page = table.iter().next().and_then(|page| page.dict).unwrap();
-        let form = Form::read(objects, catalog, Rules::Pdfium, &Limits::DEFAULT)
+        let form = Form::read(objects, catalog, Rules::Pdfium, &mut Budget::default())
             .unwrap()
             .unwrap();
         let fonts = form
@@ -1755,7 +1737,7 @@ mod buttons_here {
                 Some(id) => objects.resolve(id),
                 None => Some(object),
             });
-        let limits = Limits::DEFAULT;
+        let bounds = Bounds::DEFAULT;
         let mut made = Vec::new();
         for entry in annots.and_then(Object::as_array).unwrap_or(&[]) {
             let id = entry.as_reference();
@@ -1771,7 +1753,9 @@ mod buttons_here {
                 continue;
             };
             let widget = &field.widgets()[index];
-            let annot = widget.annot(objects, Rules::Pdfium, &limits).unwrap();
+            let annot = widget
+                .annot(objects, Rules::Pdfium, &mut Budget::default())
+                .unwrap();
             let own_state = widget.dict().get("AS");
             let toggle = field.kind() != Some(FieldKind::PushButton);
             let mut annotation = Annotation {
@@ -1793,8 +1777,10 @@ mod buttons_here {
                 // PDFium names the on state the widget's index where the
                 // field has `/Opt`, else by the least name its normal
                 // appearance has for on, else `Yes`.
-                let options = field.options(objects, Rules::Pdfium, &limits).unwrap();
-                let states = widget.states(objects, Rules::Pdfium, &limits).unwrap();
+                let options = field
+                    .options(objects, Rules::Pdfium, &mut Budget::default())
+                    .unwrap();
+                let states = widget.states(objects, Rules::Pdfium).unwrap();
                 let pdfium_on = match (options.is_empty(), &states.on_state) {
                     (false, _) => index.to_string().into_bytes(),
                     (true, Some(own)) => own.to_vec(),
@@ -1806,7 +1792,7 @@ mod buttons_here {
                     widget,
                     objects,
                     Rules::Pdfium,
-                    &limits,
+                    &mut bounds.budget(),
                     &mut (),
                 );
                 annotation.made = made.map_err(|e| e.to_string()).and_then(|made| {
@@ -1833,7 +1819,7 @@ mod buttons_here {
                     widget,
                     objects,
                     Rules::Pdfium,
-                    &limits,
+                    &mut bounds.budget(),
                     &mut (),
                 );
                 let made = appearance::push_for_widget(
@@ -1842,7 +1828,7 @@ mod buttons_here {
                     widget,
                     objects,
                     Rules::Pdfium,
-                    &limits,
+                    &mut bounds.budget(),
                     &mut (),
                 );
                 annotation.made = match (read, made) {
@@ -2315,10 +2301,11 @@ mod choices_here {
 
     use pdf_forms::appearance;
     use pdf_forms::pdf_gfx::LayoutFont;
+    use pdf_forms::pdf_objects::limits::{Bounds, Budget};
     use pdf_forms::pdf_objects::pdf_tokenizer::Rules;
     use pdf_forms::pdf_objects::{Object, Resolve};
     use pdf_forms::pdf_semantics::pages;
-    use pdf_forms::{FieldKind, Form, Limits};
+    use pdf_forms::{FieldKind, Form};
     use pdf_structure::{Reading, read};
 
     use super::buttons_here::drawn;
@@ -2367,16 +2354,9 @@ mod choices_here {
         let catalog = pdf_forms::pdf_semantics::catalog(objects, reading.trailer().dict())
             .unwrap()
             .unwrap();
-        let table = pages::pages(
-            objects,
-            catalog,
-            Rules::Pdfium,
-            &pdf_forms::pdf_semantics::Limits::DEFAULT,
-            &mut (),
-        )
-        .unwrap();
+        let table = pages::pages(objects, catalog, Rules::Pdfium, &mut ()).unwrap();
         let page = table.iter().next().and_then(|page| page.dict).unwrap();
-        let form = Form::read(objects, catalog, Rules::Pdfium, &Limits::DEFAULT)
+        let form = Form::read(objects, catalog, Rules::Pdfium, &mut Budget::default())
             .unwrap()
             .unwrap();
         let fonts = form
@@ -2389,7 +2369,7 @@ mod choices_here {
                 Some(id) => objects.resolve(id),
                 None => Some(object),
             });
-        let limits = Limits::DEFAULT;
+        let bounds = Bounds::DEFAULT;
         let mut made = Vec::new();
         for entry in annots.and_then(Object::as_array).unwrap_or(&[]) {
             let id = entry.as_reference();
@@ -2404,7 +2384,9 @@ mod choices_here {
                 made.push(None);
                 continue;
             };
-            let annot = widget.annot(objects, Rules::Pdfium, &limits).unwrap();
+            let annot = widget
+                .annot(objects, Rules::Pdfium, &mut Budget::default())
+                .unwrap();
             let [x, y, w, h] = client_box(&annot);
             let text_box = match field.kind() {
                 Some(FieldKind::Combo) => {
@@ -2425,7 +2407,7 @@ mod choices_here {
                 &widget,
                 objects,
                 Rules::Pdfium,
-                &limits,
+                &mut bounds.budget(),
                 &mut (),
             );
             annotation.made = made_here.map_err(|e| e.to_string()).and_then(|made| {
@@ -2739,10 +2721,11 @@ mod made_here {
     use pdf_forms::pdf_gfx::{
         self, ActiveColorSpace, ColorValues, Kind, Opts, PathDrawn, Seg, State,
     };
+    use pdf_forms::pdf_objects::limits::{Bounds, Budget};
     use pdf_forms::pdf_objects::pdf_tokenizer::Rules;
     use pdf_forms::pdf_objects::{Dict, Object, Resolve};
     use pdf_forms::pdf_semantics::pages;
-    use pdf_forms::{Field, Form, Limits, Widget};
+    use pdf_forms::{Field, Form, Widget};
     use pdf_structure::{Reading, read};
 
     use super::{
@@ -2971,14 +2954,14 @@ mod made_here {
         widget: &Widget<'o>,
         objects: &'o Reading<&[u8]>,
     ) -> Result<Made, String> {
-        let limits = Limits::DEFAULT;
+        let bounds = Bounds::DEFAULT;
         let read = appearance::widget_text(
             field,
             widget,
             objects,
             Rules::Pdfium,
             None,
-            &limits,
+            &mut bounds.budget(),
             &mut (),
         )
         .map_err(|e| e.to_string())?;
@@ -2989,7 +2972,7 @@ mod made_here {
             objects,
             Rules::Pdfium,
             None,
-            &limits,
+            &mut bounds.budget(),
             &mut (),
         )
         .map_err(|e| e.to_string())?;
@@ -3022,9 +3005,9 @@ mod made_here {
             objects,
             &content,
             Some(&resources),
-            &pdf_gfx::Limits::DEFAULT,
             &Fonts::default(),
             Opts::default(),
+            &mut pdf_objects::limits::Budget::default(),
             |event| {
                 match event.kind {
                     Kind::Op if event.at.name() == b"Tf" => {
@@ -3097,16 +3080,9 @@ mod made_here {
         let catalog = pdf_forms::pdf_semantics::catalog(objects, reading.trailer().dict())
             .unwrap()
             .unwrap();
-        let table = pages::pages(
-            objects,
-            catalog,
-            Rules::Pdfium,
-            &pdf_forms::pdf_semantics::Limits::DEFAULT,
-            &mut (),
-        )
-        .unwrap();
+        let table = pages::pages(objects, catalog, Rules::Pdfium, &mut ()).unwrap();
         let page = table.iter().next().and_then(|page| page.dict).unwrap();
-        let form = Form::read(objects, catalog, Rules::Pdfium, &Limits::DEFAULT)
+        let form = Form::read(objects, catalog, Rules::Pdfium, &mut Budget::default())
             .unwrap()
             .unwrap();
         let fonts = form
@@ -3136,7 +3112,7 @@ mod made_here {
                 },
                 Some((field, widget)) => {
                     let annot = widget
-                        .annot(objects, Rules::Pdfium, &Limits::DEFAULT)
+                        .annot(objects, Rules::Pdfium, &mut Budget::default())
                         .unwrap();
                     Annotation {
                         made: record(&form, field, &widget, objects),
@@ -3489,13 +3465,14 @@ mod written {
     use std::path::PathBuf;
 
     use pdf_fixtures::fixture::{self, Body, Xref};
+    use pdf_forms::FieldFlags;
     use pdf_forms::appearance::{Fallback, FieldFont, TextField, WidgetLook, text_with_fallback};
     use pdf_forms::pdf_content_streams::{Concat, Res, ResBody};
     use pdf_forms::pdf_fonts::embed::{self, Glyphs, Program};
     use pdf_forms::pdf_fonts::{Fonts, Std14};
-    use pdf_forms::pdf_gfx::{self, DefaultAppearance, TextPage, TextPageOpts};
+    use pdf_forms::pdf_gfx::{DefaultAppearance, TextPage, TextPageOpts};
+    use pdf_forms::pdf_objects::limits::Budget;
     use pdf_forms::pdf_objects::{Dict, Object, ObjectId, Resolve, Streams, dict};
-    use pdf_forms::{FieldFlags, Limits};
     use pdf_structure::{Reading, read};
     use unicode_normalization::UnicodeNormalization;
 
@@ -3656,7 +3633,7 @@ mod written {
             font.res().unwrap(),
             &font.layout(),
             &fallback,
-            &Limits::DEFAULT,
+            &mut Budget::default(),
         )
         .unwrap();
         assert!(!made.appearance.overflowed, "{value:?}");
@@ -3924,9 +3901,9 @@ mod written {
                 &reading,
                 &Concat::new(&[&content]),
                 Some(resources),
-                &pdf_gfx::Limits::DEFAULT,
                 &Fonts::default(),
                 TextPageOpts::default(),
+                &mut pdf_objects::limits::Budget::default(),
             )
             .unwrap();
             let ours: Vec<(char, [f32; 2])> = (text.chars().iter())

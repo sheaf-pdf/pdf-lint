@@ -34,7 +34,8 @@ pub enum Fault {
         /// Object ID of the recursive Form XObject.
         form: ObjectId,
     },
-    /// A Form XObject (`Do`) exceeded [`Limits::form_depth`](crate::Limits::form_depth).
+    /// A Form XObject (`Do`) was drawn
+    /// [`FORM_DEPTH`](pdf_content_streams::FORM_DEPTH) deep.
     FormDepth {
         /// Object ID of the Form XObject not entered.
         form: ObjectId,

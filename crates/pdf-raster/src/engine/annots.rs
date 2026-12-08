@@ -22,10 +22,11 @@ use crate::engine::sinks::{
     AnnotSinkAdapter, EPHEMERAL_GEN, EphemeralOverlay, Narrow, alloc_ephemeral_block,
 };
 use crate::engine::stream::render_stream_into;
-use crate::engine::{RenderCtx, RenderState, check_cancelled, is_srgb_group_cs, rect_to_segs};
+use crate::engine::{
+    Decoded, RenderCtx, RenderState, check_cancelled, is_srgb_group_cs, rect_to_segs,
+};
 use crate::error::Error;
 use crate::fault::Fault;
-use crate::limits::LimitKind;
 use crate::opts::{Appearances, RenderMedium};
 use crate::phases::phase;
 
@@ -54,13 +55,10 @@ where
             page_dict,
             page_id,
             opts.rules,
-            &opts.limits.annots,
+            &mut state.budget,
             &mut asink,
         )?
     };
-    if annots.len() > opts.limits.max_annots {
-        return Err(Error::Limit(LimitKind::Annotations));
-    }
     phase!(DEBUG, "render_annots", count = annots.len());
 
     #[cfg(feature = "text-layout")]
@@ -100,7 +98,6 @@ where
             annot.dict(),
             annot.id(),
             opts.rules,
-            &opts.limits.annots,
             &mut AnnotSinkAdapter(sink),
         )?
         .and_then(|ap| ap.stream(AppearanceMode::Normal, strict_state, false));
@@ -143,7 +140,7 @@ where
                                 objects,
                                 cat,
                                 opts.rules,
-                                &opts.limits.forms,
+                                &mut state.budget,
                                 &mut fsink,
                             )?
                         }
@@ -204,13 +201,8 @@ where
     if state.active_streams.contains(&stream_id) {
         return Ok(false);
     }
-    let Some((bbox, form_matrix, place)) = stream_placement_matrix(
-        objects,
-        stream_id,
-        annot_rect,
-        opts.rules,
-        &opts.limits.annots,
-    )?
+    let Some((bbox, form_matrix, place)) =
+        stream_placement_matrix(objects, stream_id, annot_rect, opts.rules)?
     else {
         return Ok(false);
     };
@@ -220,22 +212,14 @@ where
     let Some(stream) = stream_obj.as_stream() else {
         return Ok(false);
     };
-    let data = match objects.decoded(stream_id, state.decompressed_left) {
-        Ok(b) => {
-            state.decompressed_left = state.decompressed_left.saturating_sub(b.len());
-            b
-        }
-        Err(e) if e.why == Why::Limit => {
-            return Err(Error::Gfx(pdf_gfx::Error::Limit(
-                pdf_gfx::Cap::Decompressed,
-            )));
-        }
-        Err(e) if matches!(e.why, Why::Damaged | Why::Filter) => {
+    let data = match state.decoded_content(&objects, stream_id, 0) {
+        Ok(b) => b,
+        Err(Decoded::Unreadable(e)) if matches!(e.why, Why::Damaged | Why::Filter) => {
             sink.fault(Place::new(Some(stream_id), None), Fault::SkippedStream);
             state.approximated = true;
             return Ok(false);
         }
-        Err(e) => return Err(Error::Unreadable(e)),
+        Err(e) => return Err(e.into()),
     };
 
     let form_to_page = form_matrix.then(place);
@@ -257,9 +241,12 @@ where
     let clip_segs = rect_to_segs(bbox);
     let (clip_bez, _) = segs_to_bez_path(&clip_segs);
     canvas.set_anti_alias(opts.anti_alias.paths);
-    canvas.push_clip(&clip_bez, FillRule::NonZero, form_to_device);
-    if group.is_some() {
-        canvas.push_group_layer(None, &BlendState::default(), 1.0, None);
+    canvas.push_clip(&clip_bez, FillRule::NonZero, form_to_device, state)?;
+    if group.is_some()
+        && let Err(err) = canvas.push_group_layer(None, &BlendState::default(), 1.0, None, state)
+    {
+        canvas.pop_clip(state);
+        return Err(err);
     }
 
     let slice: &[u8] = &data;
@@ -282,7 +269,7 @@ where
     if group.is_some() {
         canvas.pop_layer();
     }
-    canvas.pop_clip();
+    canvas.pop_clip(state);
     let _ = res_run?;
     Ok(true)
 }
@@ -342,7 +329,7 @@ where
                 objects,
                 opts.rules,
                 None,
-                &opts.limits.forms,
+                &mut state.budget,
                 &mut fsink,
             ) {
                 Ok(made) => Some(made.appearance),
@@ -360,12 +347,11 @@ where
                 widget,
                 objects,
                 opts.rules,
-                &opts.limits.forms,
+                &mut state.budget,
                 &mut fsink,
             ) {
                 Ok(made) => {
-                    let states =
-                        widget.states_with(objects, opts.rules, &opts.limits.forms, &mut fsink)?;
+                    let states = widget.states_with(objects, opts.rules, &mut fsink)?;
                     let active: Option<&[u8]> =
                         states.state.as_deref().or_else(|| match field.value() {
                             Some(pdf_forms::FieldValue::State(s)) => Some(*s),
@@ -391,7 +377,7 @@ where
                 widget,
                 objects,
                 opts.rules,
-                &opts.limits.forms,
+                &mut state.budget,
                 &mut fsink,
             ) {
                 Ok(made) => Some(made.appearances.normal),
@@ -409,7 +395,7 @@ where
                 widget,
                 objects,
                 opts.rules,
-                &opts.limits.forms,
+                &mut state.budget,
                 &mut fsink,
             ) {
                 Ok(made) => Some(made.appearance),
@@ -509,7 +495,7 @@ where
     let clip_segs = rect_to_segs(bbox);
     let (clip_bez, _) = segs_to_bez_path(&clip_segs);
     canvas.set_anti_alias(ctx.opts.anti_alias.paths);
-    canvas.push_clip(&clip_bez, FillRule::NonZero, form_to_device);
+    canvas.push_clip(&clip_bez, FillRule::NonZero, form_to_device, state)?;
 
     let concat = Concat::new(&[content_bytes]);
     let overlay = EphemeralOverlay::new(ctx.objects, &extra);
@@ -526,7 +512,7 @@ where
         sink,
     );
 
-    canvas.pop_clip();
+    canvas.pop_clip(state);
     let _ = run_res?;
     Ok(true)
 }

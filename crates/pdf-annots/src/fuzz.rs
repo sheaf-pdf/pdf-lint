@@ -33,6 +33,7 @@
 
 use std::collections::BTreeMap;
 
+use pdf_objects::limits::{Bounds, Budget};
 use pdf_objects::parse::Parser;
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{Dict, Object, ObjectId, Resolve, Str, Stream, Value, dict};
@@ -43,7 +44,6 @@ use crate::annot::{Annot, page_annots, page_annots_with, page_tabs};
 use crate::ap::{AppearanceEntry, AppearanceMode, Appearances, stream_placement_matrix};
 use crate::build::{AnnotMut, BuiltAnnot};
 use crate::flatten::{FlattenOpts, FlattenTarget, plan_flatten};
-use crate::limits::Limits;
 use crate::replies::resolve_threads;
 use crate::style::{AnnotColor, AppearanceChars, Border, DefaultAppearance};
 use crate::subtypes::TypedAnnot;
@@ -121,34 +121,27 @@ pub fn check(data: &[u8]) {
         }
     }
 
-    let mut sem_limits = pdf_semantics::Limits::DEFAULT;
-    sem_limits.tree_depth = 16;
-    sem_limits.tree_nodes = 64;
-    sem_limits.pages = 16;
-    sem_limits.action_chain = 32;
+    let bounds = Bounds::DEFAULT.with_work(1 << 12).with_memory(1 << 20);
 
-    let limits = Limits {
-        hops: 16,
-        annots_per_page: 64,
-        reply_depth: 32,
-        quads: 256,
-        points: 1024,
-        semantics: sem_limits,
-        ..Limits::DEFAULT
-    };
-
-    let _ = DefaultAppearance::parse(page_bytes, &limits.content).map(|da| da.to_bytes());
+    let _ = DefaultAppearance::parse(page_bytes, &mut bounds.budget()).map(|da| da.to_bytes());
 
     for rules in [Rules::Iso, Rules::Pdfium] {
-        let plain = page_annots(&map, &page_dict, None, rules, &limits);
+        let plain = page_annots(&map, &page_dict, None, rules, &mut bounds.budget());
         let mut faults = Vec::new();
-        let with_sink = page_annots_with(&map, &page_dict, None, rules, &limits, &mut faults);
+        let with_sink = page_annots_with(
+            &map,
+            &page_dict,
+            None,
+            rules,
+            &mut bounds.budget(),
+            &mut faults,
+        );
         assert_eq!(plain, with_sink);
         for (_, fault) in &faults {
             let _ = format!("{fault:?}");
             let _ = format!("{fault}");
         }
-        let _ = page_tabs(&map, &page_dict, None, rules, &limits, &mut ());
+        let _ = page_tabs(&map, &page_dict, None, rules, &mut ());
 
         if let Ok(annots) = plain {
             for a in &annots {
@@ -156,7 +149,7 @@ pub fn check(data: &[u8]) {
                 if let Some(ap) = a.appearances()
                     && let Some(sid) = ap.stream(AppearanceMode::Normal, false, false)
                 {
-                    let _ = stream_placement_matrix(&map, sid, a.rect(), rules, &limits);
+                    let _ = stream_placement_matrix(&map, sid, a.rect(), rules);
                 }
                 let syn = synth_annot(a);
                 if let Some(syn) = &syn {
@@ -202,8 +195,8 @@ pub fn check(data: &[u8]) {
                         ft.quadding,
                     );
                 }
-                border_read_alone(&map, a, rules, &limits);
-                setters_read_back(&map, a, rules, &limits);
+                border_read_alone(&map, a, rules, bounds);
+                setters_read_back(&map, a, rules, bounds);
             }
             for target in [FlattenTarget::Display, FlattenTarget::Print] {
                 if let Ok(plan) = plan_flatten(
@@ -213,7 +206,7 @@ pub fn check(data: &[u8]) {
                     page_dict.get(b"Resources"),
                     rules,
                     FlattenOpts::for_target(target),
-                    &limits,
+                    &mut bounds.budget(),
                 ) {
                     let _ = format!("{plan:?}");
                     // With redaction marks flattened too (a mark's own
@@ -226,7 +219,7 @@ pub fn check(data: &[u8]) {
                         page_dict.get(b"Resources"),
                         rules,
                         FlattenOpts::for_target(target).with_redactions(true),
-                        &limits,
+                        &mut bounds.budget(),
                     ) {
                         assert!(with_marks.drawn_count >= plan.drawn_count);
                         assert!(with_marks.removed_count >= plan.removed_count);
@@ -235,15 +228,15 @@ pub fn check(data: &[u8]) {
                 }
             }
             let mut rfaults = Vec::new();
-            let threads = resolve_threads(&annots, &limits, &mut rfaults);
+            let threads = resolve_threads(&annots, &mut rfaults);
             for t in &threads {
                 let _ = format!("{t:?}");
             }
 
             if let Some(cat) = cat_dict.as_ref()
-                && let Ok(table) = pages::pages(&map, cat, rules, &limits.semantics, &mut ())
+                && let Ok(table) = pages::pages(&map, cat, rules, &mut ())
                 && let Ok(dests) =
-                    DestTable::read(&map, Some(cat), &table, rules, &limits.semantics, &mut ())
+                    DestTable::read(&map, Some(cat), &table, rules, &mut tree_budget(), &mut ())
             {
                 let _ = format!("{dests:?}");
                 for a in &annots {
@@ -362,27 +355,20 @@ fn free_text_in_fonts(
     }
 }
 
+/// The budget a `/Names/Dests` tree is read within: 64 nodes' work, so
+/// that a tree past it is reached.
+fn tree_budget() -> Budget {
+    Bounds::DEFAULT.with_work(64).budget()
+}
+
 /// Walks the first pages of a parsed PDF trailer and exercises `DestTable`,
 /// `page_annots_with`, `page_tabs`, and `resolve_threads`.
 pub fn over<'o, R: Resolve<'o> + Copy>(objects: R, trailer: &'o Dict) {
     let Ok(Some(cat)) = pdf_semantics::catalog(objects, trailer) else {
         return;
     };
-    let mut sem_limits = pdf_semantics::Limits::DEFAULT;
-    sem_limits.tree_depth = 16;
-    sem_limits.tree_nodes = 64;
-    sem_limits.pages = 16;
-    sem_limits.action_chain = 32;
-    let limits = Limits {
-        hops: 16,
-        annots_per_page: 64,
-        reply_depth: 32,
-        quads: 256,
-        points: 1024,
-        semantics: sem_limits,
-        ..Limits::DEFAULT
-    };
-    let Ok(table) = pages::pages(objects, cat, Rules::Pdfium, &limits.semantics, &mut ()) else {
+    let bounds = Bounds::DEFAULT.with_work(1 << 12).with_memory(1 << 20);
+    let Ok(table) = pages::pages(objects, cat, Rules::Pdfium, &mut ()) else {
         return;
     };
     let dests = DestTable::read(
@@ -390,7 +376,7 @@ pub fn over<'o, R: Resolve<'o> + Copy>(objects: R, trailer: &'o Dict) {
         Some(cat),
         &table,
         Rules::Pdfium,
-        &limits.semantics,
+        &mut tree_budget(),
         &mut (),
     )
     .ok();
@@ -398,9 +384,16 @@ pub fn over<'o, R: Resolve<'o> + Copy>(objects: R, trailer: &'o Dict) {
         let Some(pdict) = page.dict else {
             continue;
         };
-        let p1 = page_annots(objects, pdict, page.id, Rules::Pdfium, &limits);
+        let p1 = page_annots(objects, pdict, page.id, Rules::Pdfium, &mut bounds.budget());
         let mut faults = Vec::new();
-        let p2 = page_annots_with(objects, pdict, page.id, Rules::Pdfium, &limits, &mut faults);
+        let p2 = page_annots_with(
+            objects,
+            pdict,
+            page.id,
+            Rules::Pdfium,
+            &mut bounds.budget(),
+            &mut faults,
+        );
         assert_eq!(p1, p2);
         let _ = plan_flatten(
             objects,
@@ -410,7 +403,7 @@ pub fn over<'o, R: Resolve<'o> + Copy>(objects: R, trailer: &'o Dict) {
                 .map(|a| a.written),
             Rules::Pdfium,
             FlattenOpts::default(),
-            &limits,
+            &mut bounds.budget(),
         );
         let _ = plan_flatten(
             objects,
@@ -420,10 +413,10 @@ pub fn over<'o, R: Resolve<'o> + Copy>(objects: R, trailer: &'o Dict) {
                 .map(|a| a.written),
             Rules::Pdfium,
             FlattenOpts::default().with_redactions(true),
-            &limits,
+            &mut bounds.budget(),
         );
         if let Ok(annots) = p1 {
-            let _ = resolve_threads(&annots, &limits, &mut ());
+            let _ = resolve_threads(&annots, &mut ());
             if let Some(dt) = &dests {
                 for a in &annots {
                     if let TypedAnnot::Link(lnk) = a.typed()
@@ -447,29 +440,28 @@ fn border_read_alone(
     map: &BTreeMap<ObjectId, Object>,
     annot: &Annot<'_>,
     rules: Rules,
-    limits: &Limits,
+    bounds: Bounds,
 ) {
     let (dict, id) = (annot.dict(), annot.id());
-    let read = Border::read(map, dict, id, rules, limits);
+    let read = Border::read(map, dict, id, rules);
     assert_eq!(read.as_ref(), Ok(annot.border()));
     let mut told = Vec::new();
-    assert_eq!(
-        Border::read_with(map, dict, id, rules, limits, &mut told),
-        read
-    );
+    assert_eq!(Border::read_with(map, dict, id, rules, &mut told), read);
 
     let mut whole = Vec::new();
-    assert!(Annot::from_dict_with(map, dict, id, rules, limits, &mut whole).is_ok());
+    assert!(Annot::from_dict_with(map, dict, id, rules, &mut bounds.budget(), &mut whole).is_ok());
     let mut others = dict.clone();
     for key in ["BS", "Border", "BE"] {
         others.remove(key);
     }
     let mut rest = Vec::new();
-    assert!(Annot::from_dict_with(map, &others, id, rules, limits, &mut rest).is_ok());
+    assert!(
+        Annot::from_dict_with(map, &others, id, rules, &mut bounds.budget(), &mut rest).is_ok()
+    );
     let has_bs_dict = crate::resolve::Reader {
         objects: map,
         rules,
-        limits,
+        budget: &mut bounds.budget(),
         sink: &mut (),
     }
     .dict_entry(dict, id, "BS")
@@ -479,7 +471,7 @@ fn border_read_alone(
     let mut of_border = told;
     if has_bs_dict && let Some(legacy) = dict.get(b"Border") {
         let legacy = dict! { "Border" => legacy.clone() };
-        assert!(Border::read_with(map, &legacy, id, rules, limits, &mut of_border).is_ok());
+        assert!(Border::read_with(map, &legacy, id, rules, &mut of_border).is_ok());
     }
     assert!(
         (0..=rest.len()).any(|at| whole == [&rest[..at], &of_border[..], &rest[at..]].concat())
@@ -497,7 +489,7 @@ fn setters_read_back(
     map: &BTreeMap<ObjectId, Object>,
     annot: &Annot<'_>,
     rules: Rules,
-    limits: &Limits,
+    bounds: Bounds,
 ) {
     // Two forms of the fuzzer's own, at numbers no input chunk has. An input
     // may still refer to them, so what was there is read with them too.
@@ -516,13 +508,13 @@ fn setters_read_back(
     let (dict, id) = (annot.dict(), annot.id());
     let objects = &objects;
     let appearances =
-        |dict: &Dict| Appearances::read(objects, dict, id, rules, limits).expect("no object fails");
-    let whole = Annot::from_dict(objects, dict, id, rules, limits).is_ok();
+        |dict: &Dict| Appearances::read(objects, dict, id, rules).expect("no object fails");
+    let whole = Annot::from_dict(objects, dict, id, rules, &mut bounds.budget()).is_ok();
     // `Annot::from_dict` reads the copy where it reads the dictionary, the
     // copy's appearances those `Appearances::read` reads.
     let read_back = |copy: &Dict, ap: &Option<Appearances>| {
         if whole {
-            let read = Annot::from_dict(objects, copy, id, rules, limits);
+            let read = Annot::from_dict(objects, copy, id, rules, &mut bounds.budget());
             assert_eq!(read.expect("the copy is read").appearances(), ap.as_ref());
         }
     };
@@ -690,8 +682,8 @@ fn setters_read_back(
             mk_others(dict).unwrap_or_default()
         );
         if whole && let TypedAnnot::Widget(_) = annot.typed() {
-            let read =
-                Annot::from_dict(objects, &copy, id, rules, limits).expect("the copy is read");
+            let read = Annot::from_dict(objects, &copy, id, rules, &mut bounds.budget())
+                .expect("the copy is read");
             let TypedAnnot::Widget(widget) = read.typed() else {
                 panic!("a widget is read as one");
             };

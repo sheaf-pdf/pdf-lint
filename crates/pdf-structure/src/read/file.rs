@@ -343,9 +343,9 @@ mod tests {
         let ended = |eof, line| RevisionEnd::new(eof, line);
         assert_eq!(ends, [ended(length - 1, length), ended(all - 1, all)]);
         for end in ends.into_iter().flatten().map(RevisionEnd::line) {
-            let prefix = reading.prefix(end, reading.limits()).unwrap();
+            let prefix = reading.prefix(end, reading.bounds()).unwrap();
             assert!(prefix.source().whole().is_none());
-            let expected = in_memory.prefix(end, in_memory.limits()).unwrap();
+            let expected = in_memory.prefix(end, in_memory.bounds()).unwrap();
             assert_eq!(prefix.revisions(), expected.revisions());
             let (read, expected) = (prefix.into_document(), expected.into_document());
             assert_eq!(read.unwrap(), expected.unwrap(), "{end}");

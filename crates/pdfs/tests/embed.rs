@@ -466,12 +466,12 @@ fn an_appearances_fallback_glyphs_are_recorded_in_the_documents_font() {
         Fallback, FieldFont, TextField, WidgetLook, text, text_with_fallback,
     };
     use pdfs::gfx::WithFallback;
+    use pdfs::pdf_objects::limits::Budget;
 
     let latin = || pdf_fixtures::font::latin(1000).build();
-    let limits = pdfs::forms::Limits::DEFAULT;
     let field = TextField::new("\u{141}ukasz Nguy\u{1EC5}n");
     let look = WidgetLook::new(200.0, 20.0);
-    let da = DefaultAppearance::parse(b"/Helv 12 Tf 0 g", &limits.annots.content).unwrap();
+    let da = DefaultAppearance::parse(b"/Helv 12 Tf 0 g", &mut Budget::default()).unwrap();
     let helvetica = FieldFont::standard(Std14::Helvetica);
     let res = || helvetica.res().unwrap();
 
@@ -485,7 +485,7 @@ fn an_appearances_fallback_glyphs_are_recorded_in_the_documents_font() {
         res(),
         &helvetica.layout(),
         &fallback,
-        &limits,
+        &mut Budget::default(),
     );
     let made = made.unwrap();
     assert_eq!(made.glyphs.len(), 2);
@@ -510,7 +510,7 @@ fn an_appearances_fallback_glyphs_are_recorded_in_the_documents_font() {
     let font = doc.embed_font(latin()).unwrap();
     let field_font = helvetica.layout();
     let set = WithFallback::new(&field_font, &font, font.res());
-    let drawn = text(&field, &look, &da, res(), &set, &limits).unwrap();
+    let drawn = text(&field, &look, &da, res(), &set, &mut Budget::default()).unwrap();
     assert_eq!(drawn, made.appearance);
     assert!(format!("{font:?}").contains("glyphs: 2"), "{font:?}");
     add(&mut doc, Canvas::new());
@@ -592,7 +592,8 @@ fn form_text(pdf: &Pdf<&[u8]>, id: ObjectId) -> (String, Vec<ObjectId>) {
     use std::ops::ControlFlow;
 
     use pdfs::content_streams::Concat;
-    use pdfs::gfx::{Kind, Limits, Opts, interpret};
+    use pdfs::gfx::{Kind, Opts, interpret};
+    use pdfs::objects::limits::Budget;
 
     let reading = pdf.reading();
     let form = reading.resolve(id).unwrap().as_stream().unwrap();
@@ -614,9 +615,9 @@ fn form_text(pdf: &Pdf<&[u8]>, id: ObjectId) -> (String, Vec<ObjectId>) {
         reading,
         &Concat::new(&slices),
         resources,
-        &Limits::DEFAULT,
         &pdfs::fonts::Fonts::default(),
         Opts::default(),
+        &mut Budget::default(),
         |event| {
             if let Kind::Text(show) = &event.kind {
                 for glyph in show.glyphs() {

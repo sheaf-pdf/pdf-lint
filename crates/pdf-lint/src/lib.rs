@@ -265,7 +265,8 @@ pub mod extension {
     #[cfg(test)]
     mod tests {
         use pdf_objects::dict;
-        use pdf_semantics::{Fault, Limits, xmp};
+        use pdf_objects::limits::Budget;
+        use pdf_semantics::{Fault, xmp};
 
         use super::*;
         use crate::object::{Object, ObjectId};
@@ -301,7 +302,7 @@ pub mod extension {
             let resolve = |id| doc.get(id).ok().cloned();
             let read = (doc.metadata())
                 .map(|xml| {
-                    xmp::read(xml, None, &Limits::DEFAULT, &mut ())
+                    xmp::read(xml, None, &Budget::default(), &mut ())
                         .unwrap_or_else(|error| error.read)
                 })
                 .unwrap_or_default();

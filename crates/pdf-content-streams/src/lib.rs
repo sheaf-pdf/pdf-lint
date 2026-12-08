@@ -14,7 +14,7 @@
 //! - **Inline images ([`InlineImage`], [`ResCx`]):** Sizes unfiltered inline images via resource
 //!   color space component counts ([`ResCx::read`]), decodes Flate and LZW inline images via
 //!   `pdf-filters` to PDFium's stop point, optionally decodes DCT and CCITTFax ends with the
-//!   `image-ends` feature ([`Limits::coded_ends`]), and expands inline key/value abbreviations into
+//!   `image-ends` feature ([`CodedEnds`]), and expands inline key/value abbreviations into
 //!   a standard dictionary ([`InlineImage::to_dict`], [`expand_inline_key`],
 //!   [`expand_inline_value`]).
 //! - **Multi-stream pages ([`Join`], [`Concat`]):** Joins a page's `/Contents` streams
@@ -27,16 +27,19 @@
 //!   and removes byte ranges from existing streams only when downstream graphics state is
 //!   unaffected.
 //!
-//! All passes enforce [`Limits`] up front without panicking, and `Debug` implementations never
-//! include raw string or image bytes. `pdf-objects` and `pdf-color` are re-exported at
-//! [`pdf_objects`] and [`pdf_color`].
+//! Every pass spends the call's [`Budget`](pdf_objects::limits::Budget), from pdf-objects'
+//! [`Bounds`](pdf_objects::limits::Bounds), and stops at the crate's constants ([`OPERANDS`],
+//! [`DEPTH`], [`VALUES`], [`SPACE_VALUES`]) without panicking; an iterator owns the budget it's
+//! handed and gives it back ([`Operations::into_budget`]). `Debug` implementations never include
+//! raw string or image bytes. `pdf-objects` and `pdf-color` are re-exported at [`pdf_objects`]
+//! and [`pdf_color`].
 //!
 //! # Cargo Features
 //!
 //! All optional and disabled by default:
 //!
 //! - **`image-ends`**: Decodes DCT (`zune-jpeg`) and CCITTFax (`ccitt`) inline images when
-//!   requested via [`Limits::coded_ends`].
+//!   requested via [`CodedEnds`].
 //! - **`simd`**: Enables runtime SIMD acceleration in `memchr`, `twox-hash`, and `zune-jpeg`.
 //! - **`tracing`**: Emits numeric `tracing` spans over page passes ([`balance`],
 //!   [`marked`](fn@marked), [`names_used`], [`kept`]), splices ([`splice`](fn@splice),
@@ -48,10 +51,13 @@
 //! Join two page content streams from a reader and inspect operations, balance, and marked content:
 //!
 //! ```
+//! use pdf_content_streams::pdf_objects::limits::{Bounds, Budget};
 //! use pdf_content_streams::pdf_objects::{
 //!     Object, ObjectId, Unreadable, Why, WithStreams, resolve_fn,
 //! };
-//! use pdf_content_streams::{Join, Limits, Operator, Pos, Properties, ResCx, balance, marked};
+//! use pdf_content_streams::{
+//!     CodedEnds, Join, Operator, Pos, Properties, ResCx, balance, marked,
+//! };
 //!
 //! // A reader that gives streams 4 and 5, decoded.
 //! let nothing = resolve_fn(|_: ObjectId| None::<&Object>);
@@ -60,21 +66,23 @@
 //!     5 => Ok(b"lo) Tj ET EMC Q".to_vec()),
 //!     _ => Err(Unreadable::new(id, Why::Damaged, "no such stream")),
 //! });
-//! let mut join = Join::new(&Limits::DEFAULT);
+//! let mut join = Join::new(&Bounds::DEFAULT);
 //! join.push_from(&streams, ObjectId::new(4, 0)).unwrap();
 //! join.push_from(&streams, ObjectId::new(5, 0)).unwrap();
 //! let page = join.finish();
 //!
-//! // Each operation, with the operands before it.
-//! let res = ResCx::none();
-//! let ops: Vec<_> = page.operations(&res, &Limits::DEFAULT).collect::<Result<_, _>>().unwrap();
+//! // Each operation, with the operands before it, spending the call's budget.
+//! let (res, mut budget) = (ResCx::none(), Budget::default());
+//! let mut read = page.operations(&res, budget.take());
+//! let ops: Vec<_> = read.by_ref().collect::<Result<_, _>>().unwrap();
+//! budget = read.into_budget();
 //! let names: Vec<_> = ops.iter().map(|op| op.name()).collect();
 //! assert_eq!(names, [&b"q"[..], b"BDC", b"BT", b"Tj", b"ET", b"EMC", b"Q"]);
 //! assert_eq!(ops[3].operator(), Operator::Show);
 //!
 //! // Operands are read when asked. Operand 0 is the last, as PDFium takes them.
 //! assert_eq!(ops[1].arg(1).unwrap().name().as_deref(), Some(&b"Span"[..]));
-//! let props = ops[1].arg(0).unwrap().object(&Limits::DEFAULT).unwrap();
+//! let props = ops[1].arg(0).unwrap().object().unwrap();
 //! let mcid = props.as_dict().and_then(|d| d.get(b"MCID"));
 //! assert_eq!(mcid.and_then(Object::as_integer), Some(0));
 //!
@@ -84,9 +92,10 @@
 //! assert_eq!(shown.end, Pos { stream: 1, at: 6 });
 //!
 //! // The page's `q`/`Q` balance, and its marked content.
-//! assert_eq!(balance(&page, &res, &Limits::DEFAULT).unwrap().net, 0);
+//! let ends = CodedEnds::StandIn;
+//! assert_eq!(balance(&page, &res, ends, &mut budget).unwrap().net, 0);
 //! let lists = Properties::default();
-//! let found = marked(&page, &lists, &res, &Limits::DEFAULT).unwrap();
+//! let found = marked(&page, &lists, &res, ends, &mut budget).unwrap();
 //! assert_eq!(found[0].tag, b"Span");
 //! assert_eq!(found[0].span.to_string(), "stream 0 byte 2 to stream 1 byte 13");
 //! ```
@@ -102,6 +111,8 @@ pub mod fault;
 pub mod fuzz;
 mod inline;
 pub mod iter;
+#[cfg(any(test, fuzzing))]
+mod lim;
 mod limits;
 mod marked;
 mod names;
@@ -123,14 +134,14 @@ mod write;
 /// with.
 pub use pdf_objects;
 
-/// pdf-color, whose [`Limits`](pdf_color::Limits) [`Limits::color`] is:
+/// pdf-color, which counts an inline image's color space's components:
 /// named through it, it's the version this crate is built with.
 pub use pdf_color;
 
 pub use balance::{Balance, balance};
 pub use error::{Error, ErrorKind};
 pub use inline::{ImageStream, InlineImage, ResCx, expand_inline_key, expand_inline_value};
-pub use limits::{CodedEnds, Limits};
+pub use limits::{CodedEnds, DEPTH, FORM_DEPTH, OPERANDS, SPACE_VALUES, VALUES};
 pub use marked::{Marked, MarkedEvent, MarkedNest, Properties, Props, marked};
 pub use names::{Kept, NameSet, ResKind, kept, names_used};
 pub use operand::{Elements, Operand, name, object};

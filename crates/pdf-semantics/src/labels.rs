@@ -10,13 +10,14 @@
 use std::fmt;
 
 use pdf_objects::fault::{Place, Sink};
+use pdf_objects::limits::Budget;
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{Dict, Object, ObjectId, Resolve, Span, Str, Unreadable, Value, Why, dict, text};
 
 use crate::info::Len;
 use crate::phases::phase;
 use crate::tree::{self, numbers, write_numbers};
-use crate::{ByRef, Fault, HOPS, Limits, too_long};
+use crate::{ByRef, Fault, HOPS, too_long};
 
 /// Numbering style for the numeric portion of a page label (`/S`, ISO 32000-2
 /// §12.4.2 Table 161).
@@ -269,7 +270,9 @@ impl PageLabels {
     }
 }
 
-/// Reads catalog `/PageLabels` (ISO 32000-2 §12.4.2).
+/// Reads catalog `/PageLabels` (ISO 32000-2 §12.4.2), its number tree
+/// walked spending `budget`, a unit of its work a node
+/// ([`numbers`]).
 ///
 /// Returns `Ok(None)` when `/PageLabels` is absent, `null`, a dangling
 /// reference, or not a dictionary.
@@ -282,7 +285,7 @@ pub fn read<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     objects: R,
     catalog: &'o Dict,
     rules: Rules,
-    limits: &Limits,
+    budget: &mut Budget,
     sink: &mut S,
 ) -> Result<Option<PageLabels>, Unreadable> {
     let Some(raw_root) = catalog.get(b"PageLabels") else {
@@ -300,35 +303,38 @@ pub fn read<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     let mut tree_faults: Vec<(Place, Fault)> = Vec::new();
     let wants = sink.wants();
     {
-        let walk = numbers(
+        let mut walk = numbers(
             ByRef(&objects),
             raw_root,
-            limits,
+            budget.take(),
             TreeCollector {
                 wants,
                 out: &mut tree_faults,
             },
         );
-        for item in walk {
+        let read = walk.try_for_each(|item| {
             let (key, val) = item?;
             if key < 0 {
                 say(sink, root_id, val.at(), Fault::PageLabelNegativeKey);
                 if matches!(rules, Rules::Iso) {
-                    continue;
+                    return Ok(());
                 }
             }
             let Some((val_obj, val_id)) = reached(&objects, val, root_id, sink)? else {
                 say(sink, root_id, val.at(), Fault::PageLabelsInvalid);
-                continue;
+                return Ok(());
             };
             let Some(dict) = val_obj.as_dict() else {
                 say(sink, val_id, val_obj.at(), Fault::PageLabelsInvalid);
-                continue;
+                return Ok(());
             };
             if let Some(range) = read_range(&objects, dict, val_id, key, rules, sink)? {
                 ranges.push(range);
             }
-        }
+            Ok::<_, Unreadable>(())
+        });
+        *budget = walk.into_budget();
+        read?;
     }
     if wants {
         for (place, fault) in tree_faults {
@@ -554,8 +560,9 @@ mod tests {
     use pdf_objects::pdf_tokenizer::Rules;
     use pdf_objects::{Object, ObjectId, dict};
 
+    use pdf_objects::limits::Budget;
+
     use super::{LabelRange, LabelStyle, read, write};
-    use crate::Limits;
 
     #[test]
     fn round_trip_page_labels_and_formatting() {
@@ -577,7 +584,7 @@ mod tests {
             &objects,
             &catalog,
             Rules::Iso,
-            &Limits::DEFAULT,
+            &mut Budget::default(),
             &mut faults,
         )
         .unwrap()

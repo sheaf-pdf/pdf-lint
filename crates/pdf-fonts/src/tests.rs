@@ -3,8 +3,11 @@
 
 use std::collections::HashMap;
 
+use pdf_objects::limits::{Bounds, Budget, BudgetExhausted};
+
 use super::afm::Afm;
 use super::fixture;
+use super::limits::Caps;
 use super::type1::Refusal::{Capped, Malformed};
 use super::*;
 
@@ -14,6 +17,21 @@ mod fonts;
 mod shown;
 #[cfg(feature = "embed")]
 mod written;
+
+/// A budget of `memory` bytes, the rest of it as [`Bounds::DEFAULT`] has it: a font's
+/// reading charges its memory what it decompresses and draws.
+fn bytes(memory: usize) -> Budget {
+    Bounds::DEFAULT.with_memory(memory).budget()
+}
+
+/// What a budget of `limit` bytes, `used` of them spent, refuses `requested` more with.
+fn out_of(used: usize, requested: usize, limit: usize) -> Error {
+    Error::Budget(BudgetExhausted::Bytes {
+        used,
+        requested,
+        limit,
+    })
+}
 
 /// An AFM's widths and codes, read here as plainly as it can be: each
 /// `C <code> ; WX <width> ; N <name>` line.
@@ -215,13 +233,7 @@ fn each_character_s_code_reads_back_as_it() {
 fn a_standard_14_font_s_codes_read_back_as_its_text() {
     for font in Std14::ALL {
         let dict = font.dict();
-        let read = Font::read(
-            crate::fonts::NoObjects,
-            &dict,
-            &Limits::DEFAULT,
-            &mut 0,
-            &mut (),
-        );
+        let read = Font::read(crate::fonts::NoObjects, &dict, &mut bytes(0), &mut ());
         let read = read.unwrap();
         let encoding = font.written_in();
         let mut all = String::new();
@@ -434,14 +446,25 @@ fn glyph_names_read_as_text() {
 fn the_crate_s_names_are_there() {
     #[allow(unused_imports)]
     use crate::{
-        Codes, Descendant, Encoding, Error, Fault, Font, FontApprox, FontId, FontKind, FontMetrics,
-        FontProgram, FontScope, Fonts, GlyphBox, Limits, Std14, VerticalMetrics, cp1252,
-        glyph_text, name_code_point,
+        CMAPS, COMPOSITE_DEPTH, COMPOSITE_GLYPHS, Codes, Descendant, Encoding, Error, FONT_FUEL,
+        Fault, Font, FontApprox, FontId, FontKind, FontMetrics, FontProgram, FontScope, Fonts,
+        GLYPH_FUEL, GlyphBox, Std14, VerticalMetrics, cp1252, glyph_text, name_code_point,
     };
+    assert_eq!(
+        (
+            CMAPS,
+            FONT_FUEL,
+            GLYPH_FUEL,
+            COMPOSITE_GLYPHS,
+            COMPOSITE_DEPTH
+        ),
+        (512, 1 << 24, 1 << 14, 2049, 32)
+    );
+    assert_eq!(Caps::DEFAULT.cmaps, CMAPS);
     fn same<T>(_: fn(&T) -> &T) {}
     same::<pdf_objects::Dict>(|d: &crate::pdf_objects::Dict| d);
     same::<pdf_objects::Unreadable>(|d: &crate::pdf_objects::Unreadable| d);
-    same::<pdf_content_streams::Limits>(|d: &crate::pdf_content_streams::Limits| d);
+    same::<pdf_content_streams::Concat>(|d: &crate::pdf_content_streams::Concat| d);
     fn resolves<'o, R: pdf_objects::Resolve<'o>>() {}
     fn also<'o, R: crate::pdf_objects::Resolve<'o>>() {
         resolves::<R>();
@@ -579,11 +602,11 @@ fn type1_tokens_are_read_as_read_fonts_reads_them() {
         ("% currentfile eexec\n/N def", true, "`eexec` in a comment"),
         ("/N (currentfile eexec) def", true, "`eexec` in a string"),
     ];
-    let limits = Limits::DEFAULT;
+    let limits = Bounds::DEFAULT;
     for (clear, read, what) in cases {
         let program = type1_holding(clear);
         assert_eq!(
-            type1::scan(&program, &limits).is_some(),
+            type1::scan(&program, &mut limits.budget()).is_some(),
             *read,
             "{what}: {clear}"
         );
@@ -604,7 +627,7 @@ fn type1_tokens_are_read_as_read_fonts_reads_them() {
     ]
     .concat();
     let program = fixture::type1_private(b"", &private);
-    assert!(type1::scan(&program, &limits).is_some());
+    assert!(type1::scan(&program, &mut limits.budget()).is_some());
     #[cfg(feature = "programs")]
     assert!(skrifa::raw::ps::type1::Type1Font::new(&program).is_ok());
     // However deep its procedures nest, and however many integers run together, each is
@@ -617,7 +640,7 @@ fn type1_tokens_are_read_as_read_fonts_reads_them() {
         )),
         fixture::type1_integers_program(1 << 16),
     ] {
-        assert!(type1::scan(&program, &limits).is_some());
+        assert!(type1::scan(&program, &mut limits.budget()).is_some());
     }
 }
 
@@ -636,10 +659,10 @@ fn a_type1_blob_s_length_is_followed_only_by_whitespace() {
         .concat();
         fixture::type1_private(b"", &private)
     };
-    let limits = Limits::DEFAULT;
-    assert!(type1::scan(&glyph(" "), &limits).is_some());
-    assert!(type1::scan(&glyph(" \t\r\n "), &limits).is_some());
-    assert!(type1::scan(&glyph(" % a comment\n"), &limits).is_none());
+    let limits = Bounds::DEFAULT;
+    assert!(type1::scan(&glyph(" "), &mut limits.budget()).is_some());
+    assert!(type1::scan(&glyph(" \t\r\n "), &mut limits.budget()).is_some());
+    assert!(type1::scan(&glyph(" % a comment\n"), &mut limits.budget()).is_none());
     assert_eq!(refused(&glyph(" % a comment\n"), &limits), Some(Malformed));
 }
 
@@ -659,12 +682,16 @@ fn a_type1_name_s_bytes_as_read_fonts_keeps_them() {
         private.extend(b"end\n");
         fixture::type1_private(b"", &private)
     };
-    let limits = Limits::DEFAULT;
-    let found = type1::scan(&program(&[b"caf\xe9", b"plain"]), &limits).unwrap();
+    let limits = Bounds::DEFAULT;
+    let found = type1::scan(&program(&[b"caf\xe9", b"plain"]), &mut limits.budget()).unwrap();
     assert!(found.get("caf\u{e9}".as_bytes()).unwrap().is_some());
     assert!(!found.contains_key(&b"caf\xe9"[..]));
     assert!(found.get(&b"plain"[..]).unwrap().is_some());
-    let found = type1::scan(&program(&[b"caf\xe9", "caf\u{e9}".as_bytes()]), &limits).unwrap();
+    let found = type1::scan(
+        &program(&[b"caf\xe9", "caf\u{e9}".as_bytes()]),
+        &mut limits.budget(),
+    )
+    .unwrap();
     assert_eq!(found.get("caf\u{e9}".as_bytes()), Some(&None));
 }
 
@@ -673,9 +700,11 @@ fn a_type1_name_s_bytes_as_read_fonts_keeps_them() {
 /// allowed, and past that it isn't read.
 #[test]
 fn a_type1_encoding_s_names_are_counted_among_its_glyphs() {
-    let limits = Limits::DEFAULT;
-    assert!(type1::scan(&fixture::type1_lookups_program(256), &limits).is_some());
-    assert!(type1::scan(&fixture::type1_lookups_program(3000), &limits).is_none());
+    // Within work that's room for 2^22 bytes scanned or names looked up: a real one's are
+    // within it, and 3,000 names among 3,000 glyphs aren't.
+    let limits = Bounds::DEFAULT.with_work(1 << 16);
+    assert!(type1::scan(&fixture::type1_lookups_program(256), &mut limits.budget()).is_some());
+    assert!(type1::scan(&fixture::type1_lookups_program(3000), &mut limits.budget()).is_none());
     assert_eq!(
         refused(&fixture::type1_lookups_program(3000), &limits),
         Some(Capped)
@@ -695,30 +724,36 @@ fn a_type1_encoding_s_names_are_counted_among_its_glyphs() {
             "dup 0 /nope put\n".repeat(n)
         )
     };
-    assert!(type1::scan(&program(in_a_map(256)), &limits).is_some());
-    assert!(type1::scan(&program(in_a_map(glyphs)), &limits).is_none());
+    assert!(type1::scan(&program(in_a_map(256)), &mut limits.budget()).is_some());
+    assert!(type1::scan(&program(in_a_map(glyphs)), &mut limits.budget()).is_none());
     assert_eq!(refused(&program(in_a_map(glyphs)), &limits), Some(Capped));
     // A map's codes and an array's names come to the same.
     let in_an_array = |n: usize| format!("/Encoding [{}] def", "/nope ".repeat(n));
-    assert!(type1::scan(&program(in_an_array(256)), &limits).is_some());
-    assert!(type1::scan(&program(in_an_array(glyphs)), &limits).is_none());
+    assert!(type1::scan(&program(in_an_array(256)), &mut limits.budget()).is_some());
+    assert!(type1::scan(&program(in_an_array(glyphs)), &mut limits.budget()).is_none());
     assert_eq!(
         refused(&program(in_an_array(glyphs)), &limits),
         Some(Capped)
     );
     // What's no name ends an array, and `def` a map.
     let cut = format!("/Encoding [ 1 {}] def", "/nope ".repeat(glyphs));
-    assert!(type1::scan(&program(cut), &limits).is_some());
+    assert!(type1::scan(&program(cut), &mut limits.budget()).is_some());
     let ended = format!("/Encoding 256 array def {}", "1 /nope ".repeat(glyphs));
-    assert!(type1::scan(&program(ended), &limits).is_some());
+    assert!(type1::scan(&program(ended), &mut limits.budget()).is_some());
     // A predefined one looks nothing up, nor a name that follows no key.
-    assert!(type1::scan(&program("/Encoding StandardEncoding def".into()), &limits).is_some());
+    assert!(
+        type1::scan(
+            &program("/Encoding StandardEncoding def".into()),
+            &mut limits.budget()
+        )
+        .is_some()
+    );
     let unkeyed = format!("[{}]", "/nope ".repeat(glyphs));
-    assert!(type1::scan(&program(unkeyed), &limits).is_some());
+    assert!(type1::scan(&program(unkeyed), &mut limits.budget()).is_some());
     // Each is counted: two of what one may have aren't read.
-    assert!(type1::scan(&program(in_an_array(800)), &limits).is_some());
+    assert!(type1::scan(&program(in_an_array(800)), &mut limits.budget()).is_some());
     let twice = format!("{0} {0}", in_an_array(800));
-    assert!(type1::scan(&program(twice.clone()), &limits).is_none());
+    assert!(type1::scan(&program(twice.clone()), &mut limits.budget()).is_none());
     assert_eq!(refused(&program(twice), &limits), Some(Capped));
     // A glyph is a glyph, whatever its name: read-fonts goes through them all.
     let clear = in_an_array(glyphs);
@@ -726,7 +761,7 @@ fn a_type1_encoding_s_names_are_counted_among_its_glyphs() {
         clear.as_bytes(),
         std::iter::repeat_n(("g", empty.clone()), glyphs),
     );
-    assert!(type1::scan(&once, &limits).is_none());
+    assert!(type1::scan(&once, &mut limits.budget()).is_none());
     assert_eq!(refused(&once, &limits), Some(Capped));
 }
 
@@ -734,8 +769,8 @@ fn a_type1_encoding_s_names_are_counted_among_its_glyphs() {
 /// A program of no work to spare isn't read, and neither is what's no program.
 #[test]
 fn type1_charstrings_found() {
-    let limits = Limits::DEFAULT;
-    let found = type1::scan(&fixture::type1_program(), &limits).unwrap();
+    let limits = Bounds::DEFAULT;
+    let found = type1::scan(&fixture::type1_program(), &mut limits.budget()).unwrap();
     let mut names: Vec<&[u8]> = found.keys().map(Vec::as_slice).collect();
     names.sort_unstable();
     assert_eq!(names, [&b".notdef"[..], b"A", b"g", b"space"]);
@@ -743,25 +778,50 @@ fn type1_charstrings_found() {
     let a = found[&b"A"[..]].as_ref().unwrap();
     assert_eq!(a[..4], [139, 248, 236, 13]);
     assert_eq!(a.last(), Some(&14));
-    let no_work = Limits {
-        type1_work: 0,
-        ..limits
-    };
-    assert!(type1::scan(&fixture::type1_program(), &no_work).is_none());
+    let no_work = Bounds::DEFAULT.with_work(0);
+    assert!(type1::scan(&fixture::type1_program(), &mut no_work.budget()).is_none());
     assert_eq!(refused(&fixture::type1_program(), &no_work), Some(Capped));
-    assert!(type1::scan(b"", &limits).is_none());
+    assert!(type1::scan(b"", &mut limits.budget()).is_none());
     assert_eq!(refused(b"", &limits), Some(Malformed));
     let no_eexec = b"%!PS-AdobeFont-1.0: no eexec\n";
-    assert!(type1::scan(no_eexec, &limits).is_none());
+    assert!(type1::scan(no_eexec, &mut limits.budget()).is_none());
     assert_eq!(refused(no_eexec, &limits), Some(Malformed));
     // Whose fuel's spent before it's found broken, whatever it is: no work to spare.
     assert_eq!(refused(no_eexec, &no_work), Some(Capped));
     assert_eq!(refused(b"", &no_work), Some(Malformed));
 }
 
-/// Why [`type1::read`] refuses `program` under `limits`: none where it reads it.
-fn refused(program: &[u8], limits: &Limits) -> Option<type1::Refusal> {
-    type1::read(program, limits).err()
+/// Why [`type1::read`] refuses `program` within a budget of `bounds`: none where it
+/// reads it.
+fn refused(program: &[u8], bounds: &Bounds) -> Option<type1::Refusal> {
+    type1::read(program, &mut bounds.budget()).err()
+}
+
+/// What scanning a Type 1 program spends of a budget's work: a unit each
+/// [`WORK_BYTES`](pdf_objects::limits::WORK_BYTES) bytes read, rounded up once where
+/// it's read or found malformed; all that's left where it's past it.
+#[test]
+fn a_type1_scan_spends_its_budget_s_work() {
+    let program = fixture::type1_program();
+    let mut budget = Budget::default();
+    assert!(type1::scan(&program, &mut budget).is_some());
+    let spent = budget.work_used();
+    assert!(spent > 0);
+    assert_eq!(budget.bytes_used(), 0);
+    // Within as much as it spent, the same; within a unit less, refused, all of it spent.
+    let mut just = Bounds::DEFAULT.with_work(spent).budget();
+    assert!(type1::scan(&program, &mut just).is_some());
+    assert_eq!(just.work_remaining(), 0);
+    let mut short = Bounds::DEFAULT.with_work(spent - 1).budget();
+    assert_eq!(type1::read(&program, &mut short).err(), Some(Capped));
+    assert_eq!(short.work_remaining(), 0);
+    // Found malformed, what it read is spent.
+    let mut budget = Budget::default();
+    assert_eq!(
+        type1::read(b"%!PS-AdobeFont-1.0: no eexec\n", &mut budget).err(),
+        Some(Malformed)
+    );
+    assert!(budget.work_used() <= 1);
 }
 
 #[test]
@@ -827,15 +887,8 @@ fn classify_style_strips_subset_tags_excludes_monotype_and_emits_no_faults() {
         "DescendantFonts" => vec![Object::reference(11)],
     };
     let mut faults = Vec::new();
-    let mut budget = 1 << 20;
-    let t0 = Font::read(
-        streams,
-        &t0_dict,
-        &Limits::DEFAULT,
-        &mut budget,
-        &mut faults,
-    )
-    .unwrap();
+    let mut budget = bytes(1 << 20);
+    let t0 = Font::read(streams, &t0_dict, &mut budget, &mut faults).unwrap();
     assert!(faults.is_empty(), "unexpected faults: {faults:?}");
     assert!(!t0.style().bold, "subset tag ABBOLD+ must not trigger bold");
     assert!(
@@ -853,14 +906,7 @@ fn classify_style_strips_subset_tags_excludes_monotype_and_emits_no_faults() {
         "LastChar" => 32,
         "Widths" => vec![Object::from(500)],
     };
-    let monotype = Font::read(
-        streams,
-        &monotype_dict,
-        &Limits::DEFAULT,
-        &mut budget,
-        &mut (),
-    )
-    .unwrap();
+    let monotype = Font::read(streams, &monotype_dict, &mut budget, &mut ()).unwrap();
     assert!(
         !monotype.style().fixed_pitch,
         "MonotypeCorsiva must not be classified as fixed_pitch"
@@ -874,7 +920,7 @@ fn classify_style_strips_subset_tags_excludes_monotype_and_emits_no_faults() {
         "LastChar" => 32,
         "Widths" => vec![Object::from(600)],
     };
-    let mono = Font::read(streams, &mono_dict, &Limits::DEFAULT, &mut budget, &mut ()).unwrap();
+    let mono = Font::read(streams, &mono_dict, &mut budget, &mut ()).unwrap();
     assert!(mono.style().fixed_pitch);
     assert!(!mono.style().serif);
     assert!(mono.style().bold);
@@ -897,14 +943,14 @@ fn classify_style_strips_subset_tags_excludes_monotype_and_emits_no_faults() {
             "B" => Object::reference(21),
         },
     };
-    let t3 = Font::read(streams, &t3_dict, &Limits::DEFAULT, &mut budget, &mut ()).unwrap();
+    let t3 = Font::read(streams, &t3_dict, &mut budget, &mut ()).unwrap();
     let ga = t3.type3_glyph(65).unwrap();
     let gb = t3.type3_glyph(66).unwrap();
     assert!(!ga.uncolored);
     assert!(gb.uncolored);
 
     #[cfg(not(feature = "programs"))]
-    assert!(FallbackProgram::open(fixture::truetype_program(), &Limits::DEFAULT).is_none());
+    assert!(FallbackProgram::open(fixture::truetype_program(), &mut Budget::default()).is_none());
 }
 
 #[cfg(feature = "programs")]
@@ -1008,7 +1054,7 @@ fn outline_bounds_match_char_box_with_shifted_matrices_and_fallback_advances_are
         Ok(bytes.to_vec())
     });
 
-    let mut budget = 16 << 20;
+    let mut budget = bytes(16 << 20);
 
     // 1. TrueType (`glyf`) outline bounds == `char_box`, plus `/BaseEncoding /PDFDocEncoding`
     //    (`Gid::Unknown` in `char_box` still draws the outline!).
@@ -1022,7 +1068,7 @@ fn outline_bounds_match_char_box_with_shifted_matrices_and_fallback_advances_are
         "LastChar" => 122,
         "Widths" => vec![Object::from(600); 91],
     };
-    let tt_font = Font::read(streams, &tt_dict, &Limits::DEFAULT, &mut budget, &mut ()).unwrap();
+    let tt_font = Font::read(streams, &tt_dict, &mut budget, &mut ()).unwrap();
     // Under `PDFDocEncoding`, `char_box(b'A')` is `None` (`Gid::Unknown`), YET `outline` succeeds!
     assert_eq!(tt_font.char_box(u32::from(b'A')), None);
     let mut verbs = Vec::new();
@@ -1043,14 +1089,7 @@ fn outline_bounds_match_char_box_with_shifted_matrices_and_fallback_advances_are
         "LastChar" => 122,
         "Widths" => vec![Object::from(600); 91],
     };
-    let tt_win = Font::read(
-        streams,
-        &tt_win_dict,
-        &Limits::DEFAULT,
-        &mut budget,
-        &mut (),
-    )
-    .unwrap();
+    let tt_win = Font::read(streams, &tt_win_dict, &mut budget, &mut ()).unwrap();
     for code in [
         u32::from(b'A'),
         u32::from(b'B'),
@@ -1087,7 +1126,7 @@ fn outline_bounds_match_char_box_with_shifted_matrices_and_fallback_advances_are
         "LastChar" => 122,
         "Widths" => vec![Object::from(600); 91],
     };
-    let t1_font = Font::read(streams, &t1_dict, &Limits::DEFAULT, &mut budget, &mut ()).unwrap();
+    let t1_font = Font::read(streams, &t1_dict, &mut budget, &mut ()).unwrap();
     for code in [u32::from(b'A'), u32::from(b'g')] {
         verbs.clear();
         assert!(t1_font.outline(code, None, &mut verbs));
@@ -1117,7 +1156,7 @@ fn outline_bounds_match_char_box_with_shifted_matrices_and_fallback_advances_are
         "Encoding" => Object::name("Identity-H"),
         "DescendantFonts" => vec![Object::reference(7)],
     };
-    let cid_font = Font::read(streams, &cid_dict, &Limits::DEFAULT, &mut budget, &mut ()).unwrap();
+    let cid_font = Font::read(streams, &cid_dict, &mut budget, &mut ()).unwrap();
     verbs.clear();
     assert!(cid_font.outline(7, None, &mut verbs));
     let cid_got = verb_control_bounds(&verbs).unwrap();
@@ -1130,9 +1169,11 @@ fn outline_bounds_match_char_box_with_shifted_matrices_and_fallback_advances_are
     );
     assert_eq!(cid_got, GlyphBox::new(119.0, -40.0, 719.0, 710.0));
     // Out-of-fuel glyph leaves `verbs` unchanged!
-    let mut zero_fuel_limits = Limits::DEFAULT;
-    zero_fuel_limits.glyph_fuel = 2;
-    zero_fuel_limits.font_fuel = 2;
+    let zero_fuel = Caps {
+        glyph_fuel: 2,
+        font_fuel: 2,
+        ..Caps::DEFAULT
+    };
     let heavy_id = ObjectId::new(30, 0);
     objs.insert(
         heavy_id,
@@ -1168,12 +1209,13 @@ fn outline_bounds_match_char_box_with_shifted_matrices_and_fallback_advances_are
         "LastChar" => 65,
         "Widths" => vec![Object::from(600)],
     };
-    let heavy_font = Font::read(
+    let heavy_font = Font::read_as(
         streams2,
         &heavy_dict,
-        &zero_fuel_limits,
+        &zero_fuel,
         &mut budget,
         &mut (),
+        true,
     )
     .unwrap();
     verbs = sentinel.clone();
@@ -1183,7 +1225,7 @@ fn outline_bounds_match_char_box_with_shifted_matrices_and_fallback_advances_are
     // 4. `FallbackProgram::outline_char` returns exact charstring/hmtx advances (not fixed 600.0),
     //    and returns `None` (leaving `out` untouched) when a bare CFF defines neither charstring
     //    width nor `defaultWidthX`!
-    let fb_t1 = FallbackProgram::open(fixture::type1_program(), &Limits::DEFAULT).unwrap();
+    let fb_t1 = FallbackProgram::open(fixture::type1_program(), &mut Budget::default()).unwrap();
     verbs.clear();
     assert_eq!(fb_t1.outline_char('A', None, &mut verbs), Some(600.0));
     assert!(!verbs.is_empty());
@@ -1193,13 +1235,14 @@ fn outline_bounds_match_char_box_with_shifted_matrices_and_fallback_advances_are
     assert_eq!(fb_t1.outline_char(' ', None, &mut verbs), Some(250.0));
     assert!(verbs.is_empty());
 
-    let fb_tt = FallbackProgram::open(fixture::truetype_program(), &Limits::DEFAULT).unwrap();
+    let fb_tt = FallbackProgram::open(fixture::truetype_program(), &mut Budget::default()).unwrap();
     verbs.clear();
     assert_eq!(fb_tt.outline_char('B', None, &mut verbs), Some(450.0));
     verbs.clear();
     assert_eq!(fb_tt.outline_char('C', None, &mut verbs), Some(700.0));
 
-    let fb_cff_no_w = FallbackProgram::open(fixture::cff_program(), &Limits::DEFAULT).unwrap();
+    let fb_cff_no_w =
+        FallbackProgram::open(fixture::cff_program(), &mut Budget::default()).unwrap();
     verbs = sentinel.clone();
     assert_eq!(fb_cff_no_w.outline_char('A', None, &mut verbs), None);
     assert_eq!(verbs, sentinel);
@@ -1210,14 +1253,7 @@ fn outline_bounds_match_char_box_with_shifted_matrices_and_fallback_advances_are
         "Subtype" => Object::name("Type1"),
         "BaseFont" => Object::name("Helvetica"),
     };
-    let unembedded_font = Font::read(
-        streams2,
-        &unembedded_dict,
-        &Limits::DEFAULT,
-        &mut budget,
-        &mut (),
-    )
-    .unwrap();
+    let unembedded_font = Font::read(streams2, &unembedded_dict, &mut budget, &mut ()).unwrap();
     verbs.clear();
     assert_eq!(
         unembedded_font.outline_status(u32::from(b'A'), None, &mut verbs),
@@ -1271,14 +1307,7 @@ fn outline_bounds_match_char_box_with_shifted_matrices_and_fallback_advances_are
             "FontWeight" => 700,
         },
     };
-    let styled_font = Font::read(
-        streams2,
-        &styled_dict,
-        &Limits::DEFAULT,
-        &mut budget,
-        &mut (),
-    )
-    .unwrap();
+    let styled_font = Font::read(streams2, &styled_dict, &mut budget, &mut ()).unwrap();
     let st = styled_font.style();
     assert!(st.fixed_pitch && st.serif && st.italic && st.bold);
     assert_eq!(
@@ -1330,12 +1359,7 @@ fn outline_bounds_match_char_box_with_shifted_matrices_and_fallback_advances_are
     });
     let cache_default = crate::Fonts::default();
     let cached_t3 = cache_default
-        .get(
-            t3_streams,
-            &Object::from(t3_font_id),
-            &Limits::DEFAULT,
-            &mut budget,
-        )
+        .get(t3_streams, &Object::from(t3_font_id), &mut budget)
         .unwrap()
         .unwrap();
     assert_eq!(

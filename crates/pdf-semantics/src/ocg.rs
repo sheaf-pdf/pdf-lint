@@ -5,7 +5,7 @@
 //! (groups, default configuration `/D`, and alternate `/Configs`), and
 //! [`OcState::is_visible`] evaluates both `/Type /OCG` groups and `/Type /OCMD`
 //! membership dictionaries (`/P` policies and `/VE` boolean visibility
-//! expressions) under [`Limits::oc_depth`].
+//! expressions) under [`OC_DEPTH`].
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -16,7 +16,7 @@ use pdf_objects::{Dict, Object, ObjectId, Resolve, Span, Str, Unreadable, Value,
 
 use crate::info::{Len, len};
 use crate::phases::phase;
-use crate::{Fault, HOPS, Limits, too_long};
+use crate::{Fault, HOPS, OC_DEPTH, too_long};
 
 /// Base visibility state of optional content groups in a configuration
 /// (`/BaseState`, ISO 32000-2 §8.11.4.3 Table 99).
@@ -361,7 +361,7 @@ impl OcProperties {
         }
         OcState {
             states,
-            max_depth: Limits::DEFAULT.oc_depth,
+            max_depth: OC_DEPTH,
         }
     }
 }
@@ -575,7 +575,6 @@ pub fn read<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     objects: R,
     catalog: &'o Dict,
     rules: Rules,
-    limits: &Limits,
     sink: &mut S,
 ) -> Result<Option<OcProperties>, Unreadable> {
     let Some(raw_ocp) = catalog.get(b"OCProperties") else {
@@ -630,7 +629,7 @@ pub fn read<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     let default_config = match ocp_dict.get(b"D") {
         Some(raw_d) => match reached(&objects, raw_d, ocp_id, sink)? {
             Some((d_obj, d_id)) => match d_obj.as_dict() {
-                Some(d_dict) => read_config(&objects, d_dict, d_id, rules, limits, sink)?,
+                Some(d_dict) => read_config(&objects, d_dict, d_id, rules, sink)?,
                 None => {
                     say(sink, d_id, d_obj.at(), Fault::OcWrongType { key: "D" });
                     OcConfig::default()
@@ -657,7 +656,7 @@ pub fn read<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
                     continue;
                 };
                 if let Some(c_dict) = c_obj.as_dict() {
-                    configs.push(read_config(&objects, c_dict, c_id, rules, limits, sink)?);
+                    configs.push(read_config(&objects, c_dict, c_id, rules, sink)?);
                 } else {
                     say(
                         sink,
@@ -789,7 +788,6 @@ fn read_config<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     dict: &'o Dict,
     within: Option<ObjectId>,
     rules: Rules,
-    limits: &Limits,
     sink: &mut S,
 ) -> Result<OcConfig, Unreadable> {
     let name = text_entry(objects, dict, within, "Name", rules, sink)?;
@@ -813,7 +811,7 @@ fn read_config<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     let order = match dict.get(b"Order") {
         Some(raw) => match reached(objects, raw, within, sink)? {
             Some((o, oid)) => match o.as_array() {
-                Some(arr) => read_order_array(objects, arr, oid, 0, rules, limits, sink)?,
+                Some(arr) => read_order_array(objects, arr, oid, 0, rules, sink)?,
                 None => {
                     say(sink, oid, o.at(), Fault::OcWrongType { key: "Order" });
                     Vec::new()
@@ -900,10 +898,9 @@ fn read_order_array<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     within: Option<ObjectId>,
     depth: usize,
     rules: Rules,
-    limits: &Limits,
     sink: &mut S,
 ) -> Result<Vec<OcOrderItem>, Unreadable> {
-    if depth >= limits.oc_depth {
+    if depth >= OC_DEPTH {
         say(sink, within, None, Fault::OcTooDeep);
         return Ok(Vec::new());
     }
@@ -920,7 +917,6 @@ fn read_order_array<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
                     Some(gid),
                     depth + 1,
                     rules,
-                    limits,
                     sink,
                 )?);
             } else if resolved.as_dict().is_some() {
@@ -940,7 +936,6 @@ fn read_order_array<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
                 within,
                 depth + 1,
                 rules,
-                limits,
                 sink,
             )?);
         } else if !item.is_null() {
@@ -956,10 +951,9 @@ fn read_order_section<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     within: Option<ObjectId>,
     depth: usize,
     rules: Rules,
-    limits: &Limits,
     sink: &mut S,
 ) -> Result<OcOrderItem, Unreadable> {
-    if depth >= limits.oc_depth {
+    if depth >= OC_DEPTH {
         say(sink, within, None, Fault::OcTooDeep);
         return Ok(OcOrderItem::Section {
             label: None,
@@ -970,7 +964,7 @@ fn read_order_section<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
         match first.value() {
             Value::String(Str::Bytes(bytes), _) => {
                 let label = Some(text::decode_str(bytes, rules));
-                let items = read_order_array(objects, rest, within, depth, rules, limits, sink)?;
+                let items = read_order_array(objects, rest, within, depth, rules, sink)?;
                 return Ok(OcOrderItem::Section { label, items });
             }
             Value::String(Str::Encrypted(_), _) => {
@@ -984,7 +978,7 @@ fn read_order_section<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
             _ => {}
         }
     }
-    let items = read_order_array(objects, arr, within, depth, rules, limits, sink)?;
+    let items = read_order_array(objects, arr, within, depth, rules, sink)?;
     Ok(OcOrderItem::Section { label: None, items })
 }
 
@@ -1094,7 +1088,6 @@ mod tests {
     use pdf_objects::{Object, ObjectId, dict};
 
     use super::{BaseState, read};
-    use crate::Limits;
 
     #[test]
     fn ocg_and_ocmd_visibility_policies_and_ve_expressions() {
@@ -1154,15 +1147,9 @@ mod tests {
         };
 
         let mut faults = Vec::new();
-        let ocp = read(
-            &objects,
-            &catalog,
-            Rules::Iso,
-            &Limits::DEFAULT,
-            &mut faults,
-        )
-        .unwrap()
-        .unwrap();
+        let ocp = read(&objects, &catalog, Rules::Iso, &mut faults)
+            .unwrap()
+            .unwrap();
         assert!(faults.is_empty(), "{faults:?}");
         assert_eq!(ocp.groups.len(), 2);
         assert_eq!(ocp.default_config.base_state, BaseState::On);
@@ -1223,7 +1210,7 @@ mod tests {
                 },
             },
         };
-        let ocp = read(&objects, &catalog, Rules::Iso, &Limits::DEFAULT, &mut ())
+        let ocp = read(&objects, &catalog, Rules::Iso, &mut ())
             .unwrap()
             .unwrap();
 
@@ -1241,5 +1228,80 @@ mod tests {
         let pdfium_print = ocp.default_state_for_event(OcEvent::Print, Rules::Pdfium);
         assert!(pdfium_print.is_ocg_on(g_print_as));
         assert!(pdfium_print.is_ocg_on(g_print_no_as));
+    }
+
+    /// Optional content is read as deep as [`OC_DEPTH`](crate::OC_DEPTH): a
+    /// visibility expression's group that many levels down less one is
+    /// evaluated, one at the depth isn't, the membership dictionary left
+    /// visible as one with nothing it can read; an `/Order` section that
+    /// many arrays down less one is read, the one at the depth told and left
+    /// empty.
+    #[test]
+    fn optional_content_is_read_as_deep_as_oc_depth_and_no_deeper() {
+        use super::OcOrderItem;
+        use crate::{Fault, OC_DEPTH};
+
+        let (on, off) = (ObjectId::new(10, 0), ObjectId::new(11, 0));
+        let group = || Object::from(dict! { "Type" => Object::name("OCG") });
+        let objects = BTreeMap::from([(on, group()), (off, group())]);
+        let catalog = |nested: usize| {
+            let mut order = Object::from(on);
+            for _ in 0..nested {
+                order = Object::from(vec![order]);
+            }
+            dict! {
+                "OCProperties" => dict! {
+                    "OCGs" => vec![Object::from(on), Object::from(off)],
+                    "D" => dict! { "OFF" => vec![Object::from(off)], "Order" => vec![order] },
+                },
+            }
+        };
+        let nots = |n: usize, group: ObjectId| {
+            let mut ve = Object::from(group);
+            for _ in 0..n {
+                ve = Object::from(vec![Object::name("Not"), ve]);
+            }
+            Object::from(dict! { "Type" => Object::name("OCMD"), "VE" => ve })
+        };
+
+        let state = read(&objects, &catalog(0), Rules::Iso, &mut ())
+            .unwrap()
+            .unwrap()
+            .default_state();
+        // Read where it's within the depth: an even count of `Not`s round
+        // the group that's off hides, an odd count round the one that's on.
+        assert!(
+            !state
+                .is_visible(&objects, &nots(OC_DEPTH - 2, off))
+                .unwrap()
+        );
+        assert!(!state.is_visible(&objects, &nots(OC_DEPTH - 1, on)).unwrap());
+        // At the depth, the group isn't read: visible, where read it'd hide.
+        assert!(state.is_visible(&objects, &nots(OC_DEPTH, off)).unwrap());
+
+        let order = |nested: usize| {
+            let mut faults = Vec::new();
+            let ocp = read(&objects, &catalog(nested), Rules::Iso, &mut faults)
+                .unwrap()
+                .unwrap();
+            let (mut sections, mut items) = (0, &ocp.default_config.order);
+            let found = loop {
+                match items.first() {
+                    Some(OcOrderItem::Section { items: inner, .. }) => {
+                        sections += 1;
+                        items = inner;
+                    }
+                    Some(OcOrderItem::Group(id)) => break Some(*id),
+                    None => break None,
+                }
+            };
+            let deep = faults
+                .iter()
+                .filter(|(_, f)| *f == Fault::OcTooDeep)
+                .count();
+            (sections, found, deep)
+        };
+        assert_eq!(order(OC_DEPTH - 1), (OC_DEPTH - 1, Some(on), 0));
+        assert_eq!(order(OC_DEPTH), (OC_DEPTH, None, 1));
     }
 }

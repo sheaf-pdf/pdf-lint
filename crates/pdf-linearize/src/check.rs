@@ -18,8 +18,8 @@
 //!   within them. A file with no such dictionary has no findings at all.
 //! - **`holds`** is that, with no finding of [`Grade::Error`].
 //! - **`hints_read`** is whether the hint stream's data decoded and every table
-//!   it says it has read, under [`Limits`]. So a reading with no key for the
-//!   data can hold, as far as anything can say, with this false.
+//!   it says it has read, within the caller's budget. So a reading with no key
+//!   for the data can hold, as far as anything can say, with this false.
 //! - **`judged_whole`** is whether every part was judged, below: a file can
 //!   hold as far as it was, with this false.
 //!
@@ -30,11 +30,12 @@
 //! opens, past a cap the reader reads under, or through filters it doesn't
 //! take. Of each, one finding says so ([`Grade::Unjudged`]), and nothing
 //! that depends on it is judged: it isn't the file's fault, and a verdict
-//! holds as far as the rest says. So is what's past a cap the check itself
-//! reads under ([`Limits`]): hint tables past its pages or entries, the file's
-//! graph past what a plan is made under. A sink that wants no findings learns
-//! of each but the graph's by `judged_whole`, which is false where any wasn't
-//! judged, whatever the sink.
+//! holds as far as the rest says. So is what's past what the check itself
+//! reads within: hint tables past [`PAGES`](crate::PAGES) or what's left of
+//! the caller's [`Budget`], the file's graph past what a plan is made within or
+//! what's left of it. A sink that wants no findings learns of each but the
+//! graph's by `judged_whole`, which is false where any wasn't judged, whatever
+//! the sink.
 //!
 //! # A caller that ignores findings
 //!
@@ -56,9 +57,13 @@
 //!
 //! # What it reads under
 //!
-//! Facts can say anything: it never panics, nothing it does is more than a sort
-//! and a search per entry of a table, and those are as many as
-//! [`Limits::hint_entries`](crate::Limits::hint_entries) lets them be.
+//! Facts can say anything: it never panics, and nothing it does is more than a
+//! sort and a search per entry of a table. The caller's [`Budget`] pays for
+//! those entries as they're read, a unit of work each and what's kept of each
+//! in bytes of memory, and for the plan of the file's graph a sink that wants
+//! findings has made, a unit of work each object and reference its lists of
+//! shared objects look at, and four bytes each entry they list: past what's
+//! left of it, what's left isn't judged.
 
 mod facts;
 mod finding;
@@ -72,7 +77,9 @@ pub use facts::{
 };
 pub use finding::{DictKey, Finding, Grade, KeyName, Place};
 
-use crate::Limits;
+use pdf_objects::limits::Budget;
+
+use crate::limits::Caps;
 use crate::phases::phase;
 
 /// Where findings are told: `Vec<Finding>` keeps them; `()` drops them and
@@ -152,17 +159,27 @@ pub struct Verdict {
     pub judged_whole: bool,
 }
 
-/// What `facts` say of each other, told to `sink`, under `limits`: the module
-/// says how.
-pub fn check<S: Sink + ?Sized>(facts: &Facts, limits: &Limits, sink: &mut S) -> Verdict {
+/// What `facts` say of each other, told to `sink`, what's read and planned of
+/// them spent of `budget`: the module says how.
+pub fn check<S: Sink + ?Sized>(facts: &Facts, budget: &mut Budget, sink: &mut S) -> Verdict {
+    checked(facts, &Caps::DEFAULT, budget, sink)
+}
+
+/// [`check`], stopping at `caps`.
+pub(crate) fn checked<S: Sink + ?Sized>(
+    facts: &Facts,
+    caps: &Caps,
+    budget: &mut Budget,
+    sink: &mut S,
+) -> Verdict {
     phase!(DEBUG, "check", pages = facts.pages.len());
-    judge::check(facts, limits, sink)
+    judge::check(facts, caps, budget, sink)
 }
 
 /// Whether `facts` say the file is linearized, as [`check`]'s verdict has it,
-/// with no span of its own: what a reader of a file's facts asks before it
-/// reads the rest.
+/// with no span of its own and nothing read: what a reader of a file's facts
+/// asks before it reads the rest.
 #[cfg(feature = "family")]
-pub(crate) fn linearized(facts: &Facts, limits: &Limits) -> bool {
-    judge::check(facts, limits, &mut ()).linearized
+pub(crate) fn linearized(facts: &Facts) -> bool {
+    judge::linearized(facts, &mut ())
 }

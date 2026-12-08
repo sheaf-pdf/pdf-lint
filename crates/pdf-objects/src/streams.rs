@@ -441,11 +441,18 @@ fn map_filter_param<T, E>(
     })
 }
 
+/// How many references a `/Filter` or `/DecodeParms` value, or one of their elements, is followed
+/// through, at the most: a number of ours, past which a chain reads as none (a limit of kind 4,
+/// [`limits`](crate::limits)).
+const REFERENCES: usize = 8;
+
+/// `o`, or what its references lead to, followed at most [`REFERENCES`] times: none for a null,
+/// a reference to no object, or a longer chain.
 fn chain_resolved<'a, E>(
     mut o: &'a Object,
     resolve: Option<&dyn Fn(ObjectId) -> Result<Option<&'a Object>, E>>,
 ) -> Result<Option<&'a Object>, FilterChainError<E>> {
-    for _ in 0..8 {
+    for _ in 0..REFERENCES {
         match (o.value(), resolve) {
             (Value::Ref(_), None) => return Err(Unfiltered::Reference.into()),
             (Value::Ref(id), Some(resolve)) => {
@@ -1197,6 +1204,29 @@ mod tests {
         assert!(owned_partial.is_partial());
         let flipped = owned_partial.with_status(StreamStatus::Intact);
         assert!(flipped.is_intact());
+    }
+
+    /// A `/Filter` is followed through a chain of fewer references than
+    /// [`REFERENCES`]; a chain of as many reads as no filter.
+    #[test]
+    fn a_filter_is_followed_through_fewer_references_than_references() {
+        let filters = |references: u32| {
+            let mut objects = BTreeMap::new();
+            for n in 1..references {
+                objects.insert(ObjectId::new(n, 0), Object::reference(n + 1));
+            }
+            objects.insert(ObjectId::new(references, 0), Object::name("FlateDecode"));
+            let dict = crate::dict! { "Filter" => Object::reference(1) };
+            let resolve = |id: ObjectId| Ok::<_, ()>(objects.get(&id));
+            parse_filter_chain_with(&dict, Some(&resolve))
+                .unwrap()
+                .0
+                .standard
+                .len()
+        };
+        let most = u32::try_from(REFERENCES).unwrap();
+        assert_eq!(filters(most - 1), 1);
+        assert_eq!(filters(most), 0);
     }
 
     #[cfg(feature = "filters")]

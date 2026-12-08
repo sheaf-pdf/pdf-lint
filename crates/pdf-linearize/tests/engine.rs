@@ -7,9 +7,10 @@ use std::convert::Infallible;
 use pdf_linearize::hint::{self, Tables, located};
 use pdf_linearize::layout::{Encoded, Error, Options, Piece, Pieces, Stream, StreamKind};
 use pdf_linearize::pdf_objects::ObjectId;
+use pdf_linearize::pdf_objects::limits::Bounds;
 use pdf_linearize::pdf_objects::version::Version;
 use pdf_linearize::plan::{Group, Kind, Page, Part, What};
-use pdf_linearize::{Graph, Limits, assemble, plan};
+use pdf_linearize::{Graph, assemble, plan};
 
 mod cases;
 use cases::{
@@ -318,7 +319,13 @@ fn holds(written: &Written) -> Read {
     ] {
         assert_eq!(number_of(&hint_dictionary, key), at, "{key}");
     }
-    let tables = hint::tables(&data, keys, plan.page_count(), &Limits::DEFAULT).unwrap();
+    let tables = hint::tables(
+        &data,
+        keys,
+        plan.page_count(),
+        &mut Bounds::DEFAULT.budget(),
+    )
+    .unwrap();
 
     // The hints: where each page is by adding up lengths and numbers, as Table
     // F.4 has a reader do, each landing on the page's object.
@@ -545,7 +552,7 @@ fn shows(shown: &str, marker: &[u8]) -> bool {
 fn a_layouts_debug_holds_none_of_its_bytes() {
     const MARKER: &[u8] = b"a marker of what's written";
     let doc = cases::two_pages(Kind::Stream, false);
-    let plan = plan(&doc.graph(), &Limits::DEFAULT).unwrap();
+    let plan = plan(&doc.graph(), &mut Bounds::DEFAULT.budget()).unwrap();
     let lengths = vec![40; plan.writes().len()];
     let trailer = [&b"/Info << /Title ("[..], MARKER, b") >>"].concat();
     let mut options = Options::new(Version::new(1, 7));
@@ -634,7 +641,7 @@ fn the_shared_tables_first_object_is_never_0() {
     graph.object(ObjectId::new(1, 0), []);
     graph.object(ObjectId::new(2, 0), []);
     graph.page(Page::new(ObjectId::new(2, 0)));
-    let plan = plan(&graph, &Limits::DEFAULT).unwrap();
+    let plan = plan(&graph, &mut Bounds::DEFAULT.budget()).unwrap();
     let layout = assemble(
         &plan,
         &[10, 10],
@@ -642,7 +649,13 @@ fn the_shared_tables_first_object_is_never_0() {
         |stream| Ok::<_, Infallible>(plain(stream)),
     )
     .unwrap();
-    let tables = hint::tables(layout.hint_data(), layout.hint_keys(), 1, &Limits::DEFAULT).unwrap();
+    let tables = hint::tables(
+        layout.hint_data(),
+        layout.hint_keys(),
+        1,
+        &mut Bounds::DEFAULT.budget(),
+    )
+    .unwrap();
     assert_eq!(tables.shared.header.first_object, plan.dictionary_number());
     assert_eq!(
         u64::from(tables.shared.header.first_at),
@@ -1187,7 +1200,7 @@ fn the_closure_is_told_what_each_stream_is() {
 #[test]
 fn what_cant_be_assembled_is_refused() {
     let doc = two_pages(Kind::Table, false);
-    let plan = plan(&doc.graph(), &Limits::DEFAULT).unwrap();
+    let plan = plan(&doc.graph(), &mut Bounds::DEFAULT.budget()).unwrap();
     let options = Options::new(Version::new(1, 7));
     let fine = |stream: Stream<'_>| Ok::<_, Infallible>(plain(stream));
     assert_eq!(
@@ -1246,7 +1259,7 @@ fn what_cant_be_assembled_is_refused() {
     assert_eq!(refused, Err(Error::Encode("no")));
     assert_eq!(refused.unwrap_err().to_string(), "no");
     let stream = two_pages(Kind::Stream, false);
-    let stream = pdf_linearize::plan(&stream.graph(), &Limits::DEFAULT).unwrap();
+    let stream = pdf_linearize::plan(&stream.graph(), &mut Bounds::DEFAULT.budget()).unwrap();
     let lengths = vec![1; stream.writes().len()];
     for fails in [
         StreamKind::Hint,

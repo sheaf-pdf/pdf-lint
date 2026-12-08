@@ -4,11 +4,11 @@
 use std::fmt;
 use std::iter::FusedIterator;
 
+use pdf_objects::limits::Budget;
 use pdf_objects::object::LastEntries;
 use pdf_objects::{Dict, Entry, Object, Resolve, Span, Unreadable, Value};
 
 use crate::count::{Counted, counted, look};
-use crate::limits::Limits;
 
 /// A resources dictionary's named color spaces: its `/ColorSpace` dictionary.
 /// A key a reader of the file gave no bytes is no name: PDFium drops an empty
@@ -90,14 +90,15 @@ impl<'o> Spaces<'o> {
     /// of chromium/8152 there's no dictionary, and that's no error.
     ///
     /// ```
+    /// use pdf_color::pdf_objects::limits::Budget;
     /// use pdf_color::pdf_objects::{Object, ObjectId, dict, resolve_fn};
-    /// use pdf_color::{Limits, Spaces, components};
+    /// use pdf_color::{Spaces, components};
     ///
     /// let resources = Object::from(dict! { "ColorSpace" => dict! { "A" => Object::name("DeviceCMYK") } });
     /// let nothing = resolve_fn(|_: ObjectId| None);
     /// let spaces = Spaces::read(nothing, Some(&resources)).unwrap().unwrap();
     /// let named = spaces.get(b"A").unwrap();
-    /// assert_eq!(components(nothing, named.value, &Limits::DEFAULT), Ok(Some(4)));
+    /// assert_eq!(components(nothing, named.value, &mut Budget::default()), Ok(Some(4)));
     /// assert_eq!(Spaces::read(nothing, None), Ok(None));
     /// ```
     ///
@@ -132,8 +133,8 @@ impl<'o> Spaces<'o> {
     }
 
     /// Each name, as [`iter`](Spaces::iter) gives them, with its count as
-    /// [`counted`](crate::counted) gives it for the name's value, under
-    /// `limits`: PDFium's count, which sizes an unfiltered inline image drawn
+    /// [`counted`] gives it for the name's value, spending
+    /// `budget`: PDFium's count, which sizes an unfiltered inline image drawn
     /// in it, and not ISO's ([`Space::components`](crate::Space::components)).
     /// Its [`count`](Counted::count) is none for a name whose value is a
     /// reference to nothing, as PDFium has no space there, and
@@ -142,14 +143,16 @@ impl<'o> Spaces<'o> {
     ///
     /// Each name is counted as it's asked for, and nothing is kept between
     /// them, so a caller that stops early pays for what it asked, and the
-    /// whole costs what each name's [`counted`](crate::counted) does, with no
-    /// cap over all of them ([`Limits::space_visits`] says what that can come
-    /// to). Its upper bound is the dictionary's distinct keys, for a caller
-    /// that makes room for every name at once.
+    /// whole costs what each name's [`counted`] does, under
+    /// one budget over all of them: once its work runs out, the names after
+    /// count as a space that doesn't load, capped. Its upper bound is the
+    /// dictionary's distinct keys, for a caller that makes room for every name
+    /// at once.
     ///
     /// ```
+    /// use pdf_color::Spaces;
+    /// use pdf_color::pdf_objects::limits::Budget;
     /// use pdf_color::pdf_objects::{Object, ObjectId, dict, resolve_fn};
-    /// use pdf_color::{Limits, Spaces};
     ///
     /// let spaces = dict! {
     ///     "A" => Object::name("DeviceCMYK"),
@@ -159,7 +162,8 @@ impl<'o> Spaces<'o> {
     /// let resources = Object::from(dict! { "ColorSpace" => spaces });
     /// let nothing = resolve_fn(|_: ObjectId| None);
     /// let spaces = Spaces::read(nothing, Some(&resources)).unwrap().unwrap();
-    /// let counts: Vec<(&[u8], Option<u32>)> = (spaces.components(nothing, &Limits::DEFAULT))
+    /// let mut budget = Budget::default();
+    /// let counts: Vec<(&[u8], Option<u32>)> = (spaces.components(nothing, &mut budget))
     ///     .map(|(named, counted)| (named.key, counted.unwrap().count))
     ///     .collect();
     /// // A reference to nothing is no space at all.
@@ -176,15 +180,15 @@ impl<'o> Spaces<'o> {
     /// rest without it. An object that's
     /// [`Why::Damaged`](pdf_objects::Why::Damaged) isn't there, and is no
     /// error.
-    pub fn components<R: Resolve<'o> + Copy>(
+    pub fn components<'b, R: Resolve<'o> + Copy>(
         &self,
         objects: R,
-        limits: &Limits,
-    ) -> Components<'o, R> {
+        budget: &'b mut Budget,
+    ) -> Components<'o, 'b, R> {
         Components {
             names: self.iter(),
             objects,
-            limits: *limits,
+            budget,
         }
     }
 
@@ -256,20 +260,19 @@ impl FusedIterator for Iter<'_> {}
 /// says. A name that fails ends nothing: the names after it are counted all
 /// the same.
 #[must_use = "an iterator is lazy: it gives nothing until asked"]
-#[derive(Clone)]
-pub struct Components<'o, R> {
+pub struct Components<'o, 'b, R> {
     names: Iter<'o>,
     objects: R,
-    limits: Limits,
+    budget: &'b mut Budget,
 }
 
-impl<'o, R: Resolve<'o> + Copy> Iterator for Components<'o, R> {
+impl<'o, R: Resolve<'o> + Copy> Iterator for Components<'o, '_, R> {
     type Item = (Named<'o>, Result<Counted, Unreadable>);
 
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
         let named = self.names.next()?;
-        Some((named, counted(self.objects, named.value, &self.limits)))
+        Some((named, counted(self.objects, named.value, self.budget)))
     }
 
     /// [`Iter`]'s: at most one an entry left.
@@ -279,16 +282,16 @@ impl<'o, R: Resolve<'o> + Copy> Iterator for Components<'o, R> {
     }
 }
 
-impl<'o, R: Resolve<'o> + Copy> FusedIterator for Components<'o, R> {}
+impl<'o, R: Resolve<'o> + Copy> FusedIterator for Components<'o, '_, R> {}
 
-/// The names it has left, as [`Iter`] prints them, and its caps, but not its
-/// resolver, which a closure can't print: as `core`'s adapters print what
+/// The names it has left, as [`Iter`] prints them, and its budget, but not
+/// its resolver, which a closure can't print: as `core`'s adapters print what
 /// they walk and not their closures.
-impl<R> fmt::Debug for Components<'_, R> {
+impl<R> fmt::Debug for Components<'_, '_, R> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         (f.debug_struct("Components"))
             .field("names", &self.names)
-            .field("limits", &self.limits)
+            .field("budget", &self.budget)
             .finish_non_exhaustive()
     }
 }
@@ -302,7 +305,8 @@ mod tests {
     use pdf_objects::{Object, ObjectId, Why, dict, resolve_fn};
 
     use super::*;
-    use crate::{Limits, components};
+    use crate::components;
+    use pdf_objects::limits::Bounds;
 
     /// `text` as one value.
     fn value(text: &str) -> Object {
@@ -374,7 +378,7 @@ mod tests {
         let spaces = Spaces::read(resolve, Some(&resources)).unwrap().unwrap();
         let counted: Vec<(&[u8], Option<u32>)> = (spaces.iter())
             .map(|named| {
-                let count = components(resolve, named.value, &Limits::DEFAULT);
+                let count = components(resolve, named.value, &mut Budget::default());
                 (named.key, count.unwrap())
             })
             .collect();
@@ -389,7 +393,7 @@ mod tests {
         ];
         assert_eq!(counted, want);
         // The same, name by name, from the dictionary's own iterator.
-        let named: Vec<(&[u8], Option<u32>)> = (spaces.components(resolve, &Limits::DEFAULT))
+        let named: Vec<(&[u8], Option<u32>)> = (spaces.components(resolve, &mut Budget::default()))
             .map(|(named, counted)| (named.key, counted.unwrap().count))
             .collect();
         assert_eq!(named, want);
@@ -567,15 +571,15 @@ mod tests {
         let objects = objects(&["/DeviceRGB", "<< /Length 0 /N 4 >>"]);
         let locked = LockedFive(&objects);
         let spaces = Spaces::read(locked, Some(&resources)).unwrap().unwrap();
-        let components: Components<'_, LockedFive<'_>> =
-            spaces.components(locked, &Limits::DEFAULT);
+        let mut budget = Budget::default();
+        let components: Components<'_, '_, LockedFive<'_>> = spaces.components(locked, &mut budget);
         assert_eq!(components.size_hint(), (0, Some(3)));
-        // Its names left and its caps, and not its resolver.
+        // Its names left and its budget, and not its resolver.
         let debug = format!("{components:?}");
-        let (names, limits) = (spaces.iter(), Limits::DEFAULT);
-        let names_and_caps = format!("names: {names:?}, limits: {limits:?}");
-        assert_eq!(debug, format!("Components {{ {names_and_caps}, .. }}"));
-        let read: Vec<(&[u8], Result<Counted, Unreadable>)> = (components.clone())
+        let (names, budget) = (spaces.iter(), Budget::default());
+        let names_and_budget = format!("names: {names:?}, budget: {budget:?}");
+        assert_eq!(debug, format!("Components {{ {names_and_budget}, .. }}"));
+        let read: Vec<(&[u8], Result<Counted, Unreadable>)> = components
             .map(|(named, counted)| (named.key, counted))
             .collect();
         assert_eq!(read.len(), 3);
@@ -589,11 +593,13 @@ mod tests {
         );
         assert_eq!(read[2], (&b"C"[..], sure(1)));
         // Each as `counted` gives it, and so are the names after it.
-        for (named, counted) in components {
-            let alone = crate::counted(locked, named.value, &Limits::DEFAULT);
+        let mut budget = Budget::default();
+        for (named, counted) in spaces.components(locked, &mut budget) {
+            let alone = crate::counted(locked, named.value, &mut Budget::default());
             assert_eq!(counted, alone);
         }
-        let mut components = spaces.components(locked, &Limits::DEFAULT);
+        let mut budget = Budget::default();
+        let mut components = spaces.components(locked, &mut budget);
         components.next();
         assert_eq!(components.size_hint(), (0, Some(2)));
         components.by_ref().for_each(drop);
@@ -602,22 +608,31 @@ mod tests {
 
     #[test]
     fn components_says_which_names_met_a_cap() {
-        let resources = value("<< /ColorSpace << /N [[/DeviceGray]] /G /DeviceGray >> >>");
-        let nothing = resolve_fn(|_: ObjectId| None);
-        let spaces = Spaces::read(nothing, Some(&resources)).unwrap().unwrap();
-        let mut limits = Limits::DEFAULT;
-        limits.space_depth = 0;
-        let read: Vec<(&[u8], Result<Counted, Unreadable>)> = (spaces.components(nothing, &limits))
-            .map(|(named, counted)| (named.key, counted))
-            .collect();
+        let resources = value("<< /ColorSpace << /N [5 0 R] /G /DeviceGray >> >>");
+        let objects = objects(&["/DeviceGray"]);
+        let spaces = Spaces::read(&objects, Some(&resources)).unwrap().unwrap();
+        let mut spent = Bounds::DEFAULT.with_work(0).budget();
+        let read: Vec<(&[u8], Result<Counted, Unreadable>)> = (spaces
+            .components(&objects, &mut spent))
+        .map(|(named, counted)| (named.key, counted))
+        .collect();
         let n = count_of(Some(3), true);
         let g = count_of(Some(1), false);
         assert_eq!(read, [(&b"N"[..], Ok(n)), (&b"G"[..], Ok(g))]);
-        // Under the default caps, neither.
-        let whole: Vec<Counted> = (spaces.components(nothing, &Limits::DEFAULT))
+        // With work for the one lookup, neither.
+        let mut one = Bounds::DEFAULT.with_work(1).budget();
+        let whole: Vec<Counted> = (spaces.components(&objects, &mut one))
             .map(|(_, counted)| counted.unwrap())
             .collect();
         assert_eq!(whole, [count_of(Some(1), false), g]);
+        // One budget over every name: what the first spent, the second can't.
+        let twice = value("<< /ColorSpace << /A [5 0 R] /B [5 0 R] >> >>");
+        let spaces = Spaces::read(&objects, Some(&twice)).unwrap().unwrap();
+        let mut one = Bounds::DEFAULT.with_work(1).budget();
+        let counts: Vec<Counted> = (spaces.components(&objects, &mut one))
+            .map(|(_, counted)| counted.unwrap())
+            .collect();
+        assert_eq!(counts, [count_of(Some(1), false), n]);
     }
 
     /// A resolver that fails each lookup for `why`, and counts them.

@@ -1,142 +1,179 @@
-//! The caps content is read under, how far it decodes to find where
-//! inline images end, what a splice's checks may read, and how far the
-//! writer follows references: one value for all of them.
+//! What content is read under: the call's
+//! [`Budget`], the constants reading stops at
+//! whatever it's given, and how inline images' DCT and CCITTFax data's ends
+//! are found ([`CodedEnds`]), a mode of reading, not a limit.
+//!
+//! A reading spends the call's budget: what finding inline images' data's
+//! ends decodes, or reads in vain past an end, one unit of work each
+//! [`WORK_BYTES`] bytes; each object an
+//! inline image's color space looks up, and each subfunction written in
+//! place, a unit, as pdf-color counts it; marked content's ranges and
+//! property lists kept, of memory; and what a splice's checks read, a unit
+//! each [`WORK_BYTES`] bytes. One item
+//! comes to at most the budget's
+//! [`stream_bytes`](pdf_objects::limits::Bounds::stream_bytes): an inline
+//! image's data, and a page's streams joined ([`Join`](crate::Join)).
 
-/// The caps on reading content, and how far its edits and its writer go.
-///
-/// Past most of the caps on reading, content can't be read, and reading
-/// stops with an [`Error`](crate::Error) saying which and where. Past
-/// [`Limits::values`], [`Limits::color`] and [`Limits::space_values`],
-/// values read otherwise and no error says so, but an image sized by such
-/// a count is told ([`InlineImage::capped`](crate::InlineImage::capped)).
-/// Past [`Limits::content`], [`Join`](crate::Join) refuses a stream
-/// ([`TooLarge`](crate::TooLarge)). Past [`Limits::splice_reads`],
-/// [`splice_each`](crate::splice_each) is refused, and past
-/// [`Limits::hops`] the writer binds nothing. [`Limits::coded_ends`] says
-/// how an inline image's DCT and CCITTFax data's end is found.
-///
-/// A caller sets them on a copy of [`Limits::DEFAULT`]
-/// (`limits.operands = 64`, say), as more may come.
+use pdf_objects::limits::{Budget, BudgetExhausted, WORK_BYTES};
+
+/// Operands before an operator: past them, reading stops
+/// ([`ErrorKind::Operands`](crate::ErrorKind::Operands)). A number of ours
+/// (kind 4, as [`pdf_objects::limits`] has the kinds): PDFium keeps the last
+/// 16, and no operator of ISO 32000-2 takes more than six but `SCN` and
+/// `scn`, which take a component for each of a DeviceN space's colorants,
+/// to which PDF 2.0 sets no limit, and a pattern's name; and a stream may
+/// hold runs of numbers no operator ends.
+pub const OPERANDS: usize = 1 << 16;
+
+/// How deep arrays and dictionaries nest, and marked content: past it,
+/// reading stops ([`ErrorKind::Depth`](crate::ErrorKind::Depth)). A number
+/// of ours (kind 4). PDFium reads arrays and dictionaries 64 levels deep,
+/// the outermost at 0, and what's nested deeper as no object, which is an
+/// error here too ([`tokens`](fn@crate::tokens)); an array inside an array,
+/// outside any dictionary, opens none, so nests no deeper. What's open is
+/// kept on the heap, however deep.
+pub const DEPTH: usize = 512;
+
+/// How many values reading one operand as an object may build
+/// ([`Operand::object`](crate::Operand::object)): it, an array's elements,
+/// a dictionary's keys and values, and theirs; past it, it reads as none.
+/// What a value holds in memory grows with its count of values more than
+/// with its bytes (an empty array is two bytes written, and tens in
+/// memory), so this caps that. As pdf-objects' parser has it (kind 4), and,
+/// as the parser's does a reading's bounds, apart from the budget the
+/// operand was read with: one operand can come to some 8 GiB at the worst
+/// whatever the budget. An inline image's color space written as an array
+/// is read so, under [`SPACE_VALUES`] too.
+pub const VALUES: usize = 1 << 25;
+
+/// How many values an inline image's color space written as an array may
+/// hold, as [`VALUES`] counts them: a number of ours (kind 4). They're
+/// counted before the array is read into an object, nothing kept; past it,
+/// the space counts as one that doesn't load, 3 components, and the image
+/// is capped ([`InlineImage::capped`](crate::InlineImage::capped)). PDFium
+/// opens no array in an array outside a dictionary, and the dictionaries
+/// such a space holds are CalGray's, CalRGB's or Lab's, so one written
+/// honestly holds a few dozen.
+pub const SPACE_VALUES: usize = 4096;
+
+/// How deep forms draw forms: PDFium's `kMaxFormLevel`, past which it
+/// draws no further (kind 3). The readers that follow a form into the
+/// forms it draws, pdf-fonts' and pdf-gfx's, stop there.
+pub const FORM_DEPTH: usize = 40;
+
+/// What one value of marked content's is charged to the call's memory, in
+/// bytes: each range one, and each value reading a property list written
+/// in the content built ([`MarkedNest`](crate::MarkedNest)). About what one
+/// holds in memory, measured: 2^22 of them came to some 400 to 470 MB.
+pub(crate) const MARKED_VALUE: usize = 112;
+
+/// The constants reading stops at, as a value of the crate's own: the
+/// public paths read under [`Caps::DEFAULT`], and the crate's tests and fuzz
+/// body set them small to reach what's past them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct Limits {
-    /// Operands before an operator: 65,536 by default. PDFium keeps the
-    /// last 16, and no operator of ISO 32000-2 takes more than six but
-    /// `SCN` and `scn`, which take a component for each of a DeviceN
-    /// space's colorants, to which PDF 2.0 sets no limit, and a pattern's
-    /// name; and a stream may hold runs of numbers no operator ends.
-    pub operands: usize,
-    /// How deep arrays and dictionaries nest, and marked content: 512 by
-    /// default. PDFium reads arrays and dictionaries 64 levels deep, the
-    /// outermost at 0, and what's nested deeper as no object, which is an
-    /// error here too ([`tokens`](fn@crate::tokens)), whatever this says; an
-    /// array inside an array, outside any dictionary, opens none, so nests
-    /// no deeper. What's open is kept on the heap, however deep.
-    pub depth: usize,
-    /// How many values reading one operand as an object may build
-    /// ([`Operand::object`](crate::Operand::object)): it, an array's
-    /// elements, a dictionary's keys and values, and theirs; past it, it
-    /// reads as none. What a value holds in memory grows with its count
-    /// of values more than with its bytes (an empty array is two bytes
-    /// written, and tens in memory), so this caps that. 2^25 by default,
-    /// as pdf-objects' parser has it. An inline image's color space written
-    /// as an array is read so, under [`Limits::space_values`] too.
-    pub values: usize,
-    /// An inline image's data, in bytes: 64 MiB by default.
-    pub inline_image: usize,
-    /// What finding inline images' data's ends may cost in one reading of
-    /// content ([`tokens`](fn@crate::tokens)), in bytes, in all: 256 MiB by
-    /// default. Where PDFium decodes an image's data to find where it ends
-    /// (Flate and LZW), what the decoder gives counts, its predictor not
-    /// undone; where DCT and CCITTFax data is decoded too ([`CodedEnds`]'
-    /// `Decoded`, with the `image-ends` feature), what decoding a JPEG
-    /// holds, its output and, decoding several scans, its coefficients,
-    /// counted from its header before it's decoded (fax data is read in a
-    /// pass that makes no rows); and, where the decoder can't decode the
-    /// data, what it read. And where that end comes to nothing, the decoder
-    /// refusing the data or no `EI` coming after it (fax data whose rows
-    /// run on past the content's end among it), PDFium makes no stream of
-    /// the data and reads on from its start, so the data, read on as
-    /// content, may hold further images, each decoded again from inside it:
-    /// the bytes such a decode read count too, and, for any filter, those
-    /// read past an end in vain, looking for an `EI` (a place from which
-    /// none was found is remembered, and not read from again). So no
-    /// content can make finding its images' ends cost more than this past
-    /// its own length, whether by a deflate bomb or by many images read
-    /// again; content whose images' ends each have an `EI` after them
-    /// spends only what decoding gives, and what a decoder read of data it
-    /// can't decode. Past it, reading stops with an error at the image's
-    /// `BI` ([`ErrorKind::ImageEnds`](crate::ErrorKind::ImageEnds)), where
-    /// PDFium, which has no such cap, reads on.
-    pub image_ends: usize,
-    /// A page's streams joined ([`Join`](crate::Join)), in bytes, the
-    /// space between each among them: 256 MiB by default. A place in them
-    /// is counted in 32 bits ([`Pos`](crate::Pos)), so `Join` refuses past
-    /// 4 GiB, whatever this says.
-    pub content: usize,
-    /// How an inline image's DCT and CCITTFax data's end is found, which
-    /// PDFium finds by decoding it: by the stand-in, by default, or, with
-    /// the `image-ends` feature, by decoding it as PDFium does
-    /// ([`CodedEnds`]). Turning the feature on changes nothing until a
-    /// reading asks for it here.
-    pub coded_ends: CodedEnds,
-    /// The caps a color space is counted under, in an inline image's array
-    /// and by [`ResCx::read`](crate::ResCx::read): past one, a branch of it
-    /// doesn't load, as [`pdf_color::Limits`] says, and that's no error, so
-    /// the image is sized by that count and may end where PDFium's doesn't.
-    /// [`ResCx::capped`](crate::ResCx::capped) names the spaces it was met
-    /// for, and an image sized by one says so
-    /// ([`InlineImage::capped`](crate::InlineImage::capped)), as edits
-    /// refuse content that holds one
-    /// ([`SpliceError::Capped`](crate::SpliceError::Capped)).
-    pub color: pdf_color::Limits,
-    /// How many values an inline image's color space written as an array
-    /// may hold, as [`Limits::values`] counts them: 4,096 by default.
-    /// They're counted before the array is read into an object, nothing
-    /// kept; past it, or past [`Limits::values`], the space counts as one
-    /// that doesn't load, 3 components, and the image is capped, as past a
-    /// cap of [`Limits::color`]. PDFium opens no array in an array outside a
-    /// dictionary, and the dictionaries such a space holds are CalGray's,
-    /// CalRGB's or Lab's, so one written honestly holds a few dozen.
-    pub space_values: usize,
-    /// How many values one reading's marked content may hold
-    /// ([`marked`](fn@crate::marked), [`MarkedNest`](crate::MarkedNest)): each
-    /// range one, and each property list written in the content, kept with
-    /// its range, the values reading it built, as [`Limits::values`] counts
-    /// them: 2^22 by default, some 400 to 470 MB. Each list is read under
-    /// what's left, so one past it stops there, never built whole first,
-    /// and past it reading stops with an error at the `BMC` or `BDC`
-    /// ([`ErrorKind::MarkedSize`](crate::ErrorKind::MarkedSize)), never a
-    /// list dropped, as a range whose list is dropped loses what it marks
-    /// (its `/MCID`, say). A list past [`Limits::values`] alone, where
-    /// that's the lesser, reads as none, as an operand does.
-    pub marked: usize,
-    /// How many bytes one [`splice_each`](crate::splice_each)'s checks may
-    /// read in all: 16 GiB by default. Each check reads the content, and,
-    /// where it takes something out, what that keeps, and is counted before
-    /// it's made; past it, `splice_each` is refused
-    /// ([`SpliceError::Reads`](crate::SpliceError::Reads)), never a group
-    /// left in unchecked. A `u64`, as it sums many readings, and holds 16
-    /// GiB on a 32-bit target too. [`splice`](fn@crate::splice) and
-    /// [`without_keys`](crate::without_keys) read the content two and three
-    /// times a call, whatever this says: a caller calling them in a loop
-    /// bounds the loop.
-    pub splice_reads: u64,
-    /// How many references in a row [`Reserved::read`](crate::Reserved::read)
-    /// follows to find what a resources dictionary, a category of it or a
-    /// name binds: 16 by default. Past it, a dictionary or a category isn't
-    /// read, and a name binds nothing that can be told by what it is, so
-    /// the writer keeps clear of it. These are the only references this
-    /// crate follows in a row: [`Join::push_contents`](crate::Join::push_contents)
-    /// follows one, as PDFium does, and a color space's are pdf-color's to
-    /// follow, under [`Limits::color`].
-    pub hops: usize,
+pub(crate) struct Caps {
+    /// [`OPERANDS`].
+    pub(crate) operands: usize,
+    /// [`DEPTH`].
+    pub(crate) depth: usize,
+    /// [`VALUES`].
+    pub(crate) values: usize,
+    /// [`SPACE_VALUES`].
+    pub(crate) space_values: usize,
+    /// How many bytes scanned are a unit of work:
+    /// [`WORK_BYTES`], and 1 in the tests
+    /// that count a reading's budget to the byte.
+    pub(crate) scan_unit: u64,
 }
 
-/// How an inline image's DCT and CCITTFax data's end is found
-/// ([`Limits::coded_ends`]): PDFium decodes the data to find it, every row,
-/// and ends it where its decoder then stands. Flate's and LZW's ends are
-/// found by decoding them always.
+impl Caps {
+    /// The constants themselves.
+    pub(crate) const DEFAULT: Caps = Caps {
+        operands: OPERANDS,
+        depth: DEPTH,
+        values: VALUES,
+        space_values: SPACE_VALUES,
+        scan_unit: WORK_BYTES,
+    };
+}
+
+/// How content is read: under what constants, and how inline images' DCT
+/// and CCITTFax data's ends are found. What every reading of content in
+/// the crate is given, beside the budget it spends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ReadAs {
+    /// The constants.
+    pub(crate) caps: Caps,
+    /// How inline images' DCT and CCITTFax data's ends are found.
+    pub(crate) ends: CodedEnds,
+}
+
+impl ReadAs {
+    /// Under the constants themselves, coded data's ends found as `ends`
+    /// says.
+    pub(crate) const fn new(ends: CodedEnds) -> ReadAs {
+        ReadAs {
+            caps: Caps::DEFAULT,
+            ends,
+        }
+    }
+}
+
+/// Bytes scanned rather than kept, charged to a budget's work, a unit each
+/// [`WORK_BYTES`] bytes ([`Caps::scan_unit`]), as they add up: what's
+/// scanned in all, never a unit more than that rounded up, however many
+/// pieces it comes in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Scanned {
+    /// The bytes scanned so far.
+    bytes: u64,
+    /// The bytes a unit of work is: never 0.
+    unit: u64,
+}
+
+impl Scanned {
+    /// None scanned yet, `unit` bytes a unit of work.
+    pub(crate) fn new(unit: u64) -> Scanned {
+        Scanned {
+            bytes: 0,
+            unit: unit.max(1),
+        }
+    }
+
+    /// `bytes` more scanned, the units they round up to charged to
+    /// `budget`; refused, as the budget refuses it, with nothing counted,
+    /// where they're past what's left.
+    pub(crate) fn charge(
+        &mut self,
+        budget: &mut Budget,
+        bytes: u64,
+    ) -> Result<(), BudgetExhausted> {
+        let total = self.bytes.saturating_add(bytes);
+        let units = total.div_ceil(self.unit) - self.bytes.div_ceil(self.unit);
+        budget.charge_work(units)?;
+        self.bytes = total;
+        Ok(())
+    }
+
+    /// How many bytes more may be scanned under `budget`: its work left, and
+    /// what's left of the last unit charged.
+    pub(crate) fn room(&self, budget: &Budget) -> u64 {
+        let paid = self.bytes.div_ceil(self.unit).saturating_mul(self.unit) - self.bytes;
+        (budget.work_remaining().saturating_mul(self.unit)).saturating_add(paid)
+    }
+
+    /// The bytes scanned so far.
+    #[cfg(test)]
+    pub(crate) fn bytes(&self) -> u64 {
+        self.bytes
+    }
+}
+
+/// How an inline image's DCT and CCITTFax data's end is found, an option
+/// of the reading ([`Tokens::coded_ends`](crate::Tokens::coded_ends)):
+/// PDFium decodes the data to find it, every row, and ends it where its
+/// decoder then stands. Flate's and LZW's ends are found by decoding them
+/// always.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[non_exhaustive]
 pub enum CodedEnds {
@@ -155,26 +192,28 @@ pub enum CodedEnds {
     Decoded,
 }
 
-impl Limits {
-    /// The caps content is read under unless it's given others.
-    pub const DEFAULT: Limits = Limits {
-        operands: 1 << 16,
-        depth: 512,
-        values: 1 << 25,
-        inline_image: 64 << 20,
-        image_ends: 256 << 20,
-        content: 256 << 20,
-        coded_ends: CodedEnds::StandIn,
-        color: pdf_color::Limits::DEFAULT,
-        space_values: 4096,
-        marked: 1 << 22,
-        splice_reads: 16 << 30,
-        hops: 16,
-    };
-}
+#[cfg(test)]
+mod tests {
+    use pdf_objects::limits::Bounds;
 
-impl Default for Limits {
-    fn default() -> Limits {
-        Limits::DEFAULT
+    use super::*;
+
+    /// Bytes scanned in pieces are charged as their sum is, rounded up
+    /// once; past the work left, refused, nothing counted.
+    #[test]
+    fn bytes_scanned_are_charged_as_they_add_up() {
+        let mut budget = Bounds::DEFAULT.with_work(3).budget();
+        let mut scanned = Scanned::new(WORK_BYTES);
+        assert_eq!(scanned.room(&budget), 192);
+        scanned.charge(&mut budget, 1).unwrap();
+        assert_eq!((budget.work_used(), scanned.room(&budget)), (1, 191));
+        scanned.charge(&mut budget, 63).unwrap();
+        assert_eq!((budget.work_used(), scanned.room(&budget)), (1, 128));
+        scanned.charge(&mut budget, 65).unwrap();
+        assert_eq!((budget.work_used(), scanned.room(&budget)), (3, 63));
+        assert!(scanned.charge(&mut budget, 64).is_err());
+        assert_eq!((budget.work_used(), scanned.bytes()), (3, 129));
+        scanned.charge(&mut budget, 63).unwrap();
+        assert_eq!((budget.work_used(), scanned.room(&budget)), (3, 0));
     }
 }

@@ -4,13 +4,14 @@
 
 use std::collections::BTreeMap;
 
+use pdf_objects::limits::Budget;
 use pdf_objects::parse::Parser;
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{Dict, Object, ObjectId, Stream, Value, dict};
 
 use crate::{
     Annot, AnnotColor, AnnotMut, AppearanceChars, AppearanceEntry, AppearanceMode, Appearances,
-    Limits, TypedAnnot,
+    TypedAnnot,
 };
 
 type Objects = BTreeMap<ObjectId, Object>;
@@ -55,16 +56,16 @@ fn states(pairs: &[(&[u8], ObjectId)]) -> AppearanceEntry {
 }
 
 fn read(objects: &Objects, dict: &Dict) -> Appearances {
-    let alone = Appearances::read(objects, dict, None, Rules::Iso, &Limits::DEFAULT)
+    let alone = Appearances::read(objects, dict, None, Rules::Iso)
         .unwrap()
         .expect("an /AP or an /AS");
-    let whole = Annot::from_dict(objects, dict, None, Rules::Iso, &Limits::DEFAULT).unwrap();
+    let whole = Annot::from_dict(objects, dict, None, Rules::Iso, &mut Budget::default()).unwrap();
     assert_eq!(whole.appearances(), Some(&alone));
     alone
 }
 
 fn chars_read(objects: &Objects, dict: &Dict) -> Option<AppearanceChars> {
-    let annot = Annot::from_dict(objects, dict, None, Rules::Iso, &Limits::DEFAULT).unwrap();
+    let annot = Annot::from_dict(objects, dict, None, Rules::Iso, &mut Budget::default()).unwrap();
     let TypedAnnot::Widget(widget) = annot.typed() else {
         panic!("a widget");
     };
@@ -425,7 +426,8 @@ fn debug_prints_no_caption() {
     let mut m = AnnotMut::new(&mut dict);
     m.set_appearance_chars(&chars);
     let printed = format!("{m:?} {chars:?}");
-    let annot = Annot::from_dict(&objects, &dict, None, Rules::Iso, &Limits::DEFAULT).unwrap();
+    let annot =
+        Annot::from_dict(&objects, &dict, None, Rules::Iso, &mut Budget::default()).unwrap();
     let printed = format!("{printed} {annot:?}");
     for secret in ["SECRET", "CAPTION", "ROLLOVER", "DOWN"] {
         assert!(!printed.contains(secret), "{printed}");

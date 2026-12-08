@@ -36,22 +36,20 @@ use std::collections::HashMap;
 use std::hint::black_box;
 
 use criterion::{Criterion, Throughput};
-use pdfs::pdf_content_streams::{
-    ContentWriter, Join, Limits as ContentLimits, Paint, Res, ResCx, Reserved,
-};
+use pdfs::Options;
+use pdfs::pdf_content_streams::{ContentWriter, Join, Paint, Res, ResCx, Reserved};
 use pdfs::pdf_filters::{Backend, Prediction};
 use pdfs::pdf_fonts::Fonts;
 use pdfs::pdf_fonts::Std14;
+use pdfs::pdf_objects::limits::Bounds;
 use pdfs::pdf_objects::object::{Stream, Value};
 use pdfs::pdf_objects::pdf_tokenizer::Rules;
 use pdfs::pdf_objects::version::Version;
 use pdfs::pdf_objects::{Object, dict};
-use pdfs::pdf_semantics::Limits as SemanticsLimits;
 use pdfs::pdf_semantics::pages::{self, Inheritable};
 use pdfs::pdf_structure::read::{self, Faults, Reading};
 use pdfs::pdf_structure::write::{self, Deflate};
 use pdfs::pdf_structure::{Document, XrefKind};
-use pdfs::{Limits, Options};
 
 /// How many pages the file has.
 const PAGES: u32 = 2_000;
@@ -157,8 +155,7 @@ fn direct_options() -> read::Options<'static> {
 fn direct_pages(reading: &Reading<&[u8]>) -> usize {
     let catalog = pdfs::pdf_semantics::catalog(reading, reading.trailer().dict());
     let catalog = catalog.unwrap().unwrap();
-    let limits = SemanticsLimits::DEFAULT;
-    pages::pages(reading, catalog, Rules::Pdfium, &limits, &mut ())
+    pages::pages(reading, catalog, Rules::Pdfium, &mut ())
         .unwrap()
         .len()
 }
@@ -168,17 +165,16 @@ fn direct_pages(reading: &Reading<&[u8]>) -> usize {
 fn direct_content(reading: &Reading<&[u8]>) -> Vec<Vec<u8>> {
     let catalog = pdfs::pdf_semantics::catalog(reading, reading.trailer().dict());
     let catalog = catalog.unwrap().unwrap();
-    let limits = SemanticsLimits::DEFAULT;
-    let table = pages::pages(reading, catalog, Rules::Pdfium, &limits, &mut ()).unwrap();
-    let content = ContentLimits::DEFAULT;
+    let table = pages::pages(reading, catalog, Rules::Pdfium, &mut ()).unwrap();
+    let bounds = Bounds::DEFAULT;
     (table.iter())
         .map(|page| {
-            let mut join = Join::new(&content);
+            let mut join = Join::new(&bounds);
             if let Some(contents) = page.dict.and_then(|dict| dict.get(b"Contents")) {
                 join.push_contents(reading, contents).unwrap();
             }
             let resources = page.attribute(Inheritable::Resources).map(|a| a.written);
-            let res = ResCx::read(reading, resources, &content).unwrap();
+            let res = ResCx::read(reading, resources, &mut bounds.budget()).unwrap();
             black_box(res);
             join.finish().bytes().to_vec()
         })
@@ -187,34 +183,25 @@ fn direct_content(reading: &Reading<&[u8]>) -> Vec<Vec<u8>> {
 
 /// The direct side's text: each page's content joined and its color spaces
 /// counted, then the strings it shows walked, over fonts read once a file and a
-/// font budget each page, as the facade reads it; each page's text.
+/// budget of the bounds each page, as the facade reads it; each page's text.
 fn direct_text(reading: &Reading<&[u8]>) -> Vec<String> {
     let catalog = pdfs::pdf_semantics::catalog(reading, reading.trailer().dict());
     let catalog = catalog.unwrap().unwrap();
-    let limits = Limits::DEFAULT;
-    let table = pages::pages(reading, catalog, Rules::Pdfium, &limits.semantics, &mut ()).unwrap();
+    let table = pages::pages(reading, catalog, Rules::Pdfium, &mut ()).unwrap();
     let fonts = Fonts::default();
-    let mut fonts_limits = limits.fonts;
-    fonts_limits.content = limits.content;
+    let bounds = Bounds::DEFAULT;
     (table.iter())
         .map(|page| {
-            let mut join = Join::new(&limits.content);
+            let mut budget = bounds.budget();
+            let mut join = Join::new(&bounds);
             if let Some(contents) = page.dict.and_then(|dict| dict.get(b"Contents")) {
                 join.push_contents(reading, contents).unwrap();
             }
             let resources = page.attribute(Inheritable::Resources).map(|a| a.written);
-            let res = ResCx::read(reading, resources, &limits.content).unwrap();
+            let res = ResCx::read(reading, resources, &mut budget).unwrap();
             let content = join.finish();
-            let mut budget = limits.font_budget;
-            let shown = pdfs::pdf_fonts::shown(
-                reading,
-                &fonts,
-                resources,
-                &content,
-                &res,
-                &fonts_limits,
-                &mut budget,
-            );
+            let shown =
+                pdfs::pdf_fonts::shown(reading, &fonts, resources, &content, &res, &mut budget);
             shown.text()
         })
         .collect()
@@ -384,8 +371,7 @@ fn direct_save(font: &Res, line: &[u8]) -> Vec<u8> {
         };
         placed.push(doc.add(dict));
     }
-    let limits = SemanticsLimits::DEFAULT;
-    let tree = pages::write(&placed, pages::FANOUT, &limits, || doc.new_id()).unwrap();
+    let tree = pages::write(&placed, pages::FANOUT, || doc.new_id()).unwrap();
     for (id, node) in tree.nodes {
         doc.set(id, node);
     }

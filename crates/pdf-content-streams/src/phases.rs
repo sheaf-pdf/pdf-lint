@@ -35,6 +35,7 @@ mod tests {
     use std::sync::{Mutex, Once};
     use std::thread::{self, ThreadId};
 
+    use pdf_objects::limits::Budget;
     use pdf_objects::{Object, ObjectId, dict, resolve_fn};
     use tracing::field::{Field, Visit};
     use tracing::span::{Attributes, Id, Record};
@@ -167,27 +168,27 @@ mod tests {
     /// tokens and operations are none.
     #[test]
     fn a_pages_passes_are_spans() {
-        let (page, none, limits) = (page(), ResCx::none(), Limits::DEFAULT);
-        let props = Properties::default();
+        let (page, none, ends) = (page(), ResCx::none(), CodedEnds::StandIn);
+        let (props, budget) = (Properties::default(), &mut Budget::default());
         let fields = |made: &Made| made.fields.iter().map(|(f, _)| *f).collect::<Vec<_>>();
         let made = spans(|| {
-            balance(&page, &none, &limits).unwrap();
+            balance(&page, &none, ends, budget).unwrap();
         });
         assert_eq!(named(&made), [("balance", Level::DEBUG)]);
         assert_eq!(fields(&made[0]), ["len", "streams"]);
         let made = spans(|| {
-            marked(&page, &props, &none, &limits).unwrap();
+            marked(&page, &props, &none, ends, budget).unwrap();
         });
         assert_eq!(named(&made), [("marked", Level::DEBUG)]);
         let made = spans(|| {
-            names_used(&page, &none, &limits, &[]).unwrap();
+            names_used(&page, &none, ends, budget, &[]).unwrap();
         });
         let used = [("names_used", Level::DEBUG), ("kept", Level::DEBUG)];
         assert_eq!(named(&made), used);
         assert_eq!(fields(&made[1]), ["len", "streams", "ranges"]);
         let made = spans(|| {
-            tokens(page.bytes(), &none, &limits).for_each(drop);
-            page.operations(&none, &limits).for_each(drop);
+            tokens(page.bytes(), &none, Budget::default()).for_each(drop);
+            page.operations(&none, Budget::default()).for_each(drop);
         });
         assert_eq!(named(&made), []);
     }
@@ -197,19 +198,19 @@ mod tests {
     /// out made with it.
     #[test]
     fn a_splice_and_its_checks_are_spans() {
-        let (page, none, limits) = (page(), ResCx::none(), Limits::DEFAULT);
-        let props = Properties::default();
-        let found = marked(&page, &props, &none, &limits).unwrap();
+        let (page, none, ends) = (page(), ResCx::none(), CodedEnds::StandIn);
+        let (props, budget) = (Properties::default(), &mut Budget::default());
+        let found = marked(&page, &props, &none, ends, budget).unwrap();
         let (a, b) = (found[0].span, found[1].span);
         let made = spans(|| {
-            splice(&page, &none, &limits, &[a]).unwrap();
+            splice(&page, &none, ends, budget, &[a]).unwrap();
         });
         assert_eq!(named(&made), [("splice", Level::DEBUG)]);
         // The second sets a color outside a `q`...`Q` of its own: refused
         // together, so each is checked, and the one taken again.
         let groups = [vec![a], vec![b]];
         let made = spans(|| {
-            let taken = splice_each(&page, &none, &limits, &groups).unwrap();
+            let taken = splice_each(&page, &none, ends, budget, &groups).unwrap();
             assert_eq!(taken.taken, [true, false]);
         });
         let check = ("check", Level::TRACE);
@@ -217,11 +218,13 @@ mod tests {
         assert_eq!(named(&made), each);
         let keys: [&[u8]; 1] = [b"K"];
         let made = spans(|| {
-            let rewrite = without_keys(&page, &none, &limits, b, &keys)
+            let rewrite = without_keys(&page, &none, ends, budget, b, &keys)
                 .unwrap()
                 .unwrap();
             let nothing = Spliced::default();
-            nothing.streams(&page, &none, &limits, &[rewrite]).unwrap();
+            nothing
+                .streams(&page, &none, ends, budget, &[rewrite])
+                .unwrap();
         });
         let written = [("without_keys", Level::DEBUG), ("streams", Level::DEBUG)];
         assert_eq!(named(&made), written);
@@ -231,18 +234,17 @@ mod tests {
     /// and the writer's names are a span each.
     #[test]
     fn resources_and_the_writers_names_are_spans() {
-        let limits = Limits::DEFAULT;
         let resources = Object::from(dict! {
             "ColorSpace" => dict! { "CS0" => Object::name("DeviceRGB") },
             "Font" => dict! { "F1" => Object::reference(1) },
         });
         let nothing = resolve_fn(|_: ObjectId| None);
         let made = spans(|| {
-            ResCx::read(nothing, Some(&resources), &limits).unwrap();
+            ResCx::read(nothing, Some(&resources), &mut Budget::default()).unwrap();
         });
         assert_eq!(named(&made), [("spaces", Level::DEBUG)]);
         let made = spans(|| {
-            let _ = Reserved::read(nothing, Some(&resources), &limits);
+            let _ = Reserved::read(nothing, Some(&resources));
         });
         assert_eq!(named(&made), [("reserved", Level::DEBUG)]);
         let mut w = ContentWriter::new();

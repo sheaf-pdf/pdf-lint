@@ -47,9 +47,9 @@ pub enum Fault {
     /// non-Form `/G` stream or had an invalid `/S` subtype.
     #[error("invalid or recursive /ExtGState /SMask")]
     InvalidSoftMask,
-    /// Nested tiling pattern, soft mask, or Type 3 glyph exceeded
-    /// [`crate::Limits::max_layer_depth`] and was skipped.
-    #[error("nested pattern, soft mask, or Type 3 glyph exceeded max_layer_depth")]
+    /// Nested tiling pattern, soft mask, or Type 3 glyph past
+    /// [`crate::LAYER_DEPTH`], and skipped.
+    #[error("nested pattern, soft mask, or Type 3 glyph exceeded LAYER_DEPTH")]
     LayerDepthExceeded,
     /// An image XObject or inline image failed to decode and was skipped
     /// (matching viewer recovery).

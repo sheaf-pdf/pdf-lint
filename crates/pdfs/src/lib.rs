@@ -31,8 +31,8 @@
 //!   claims, bookmarks ([`Pdf::outlines`]), page labels ([`Pdf::page_labels`]),
 //!   embedded/associated files ([`Pdf::embedded_files`],
 //!   [`Pdf::associated_files`]), optional content ([`Pdf::optional_content`]),
-//!   viewer preferences ([`Pdf::catalog_view`]), and linearization validity
-//!   ([`Pdf::linearized`]).
+//!   viewer preferences ([`Pdf::catalog_view`]), the interactive form's field
+//!   tree ([`Pdf::form`]), and linearization validity ([`Pdf::linearized`]).
 //! - **Create, edit, encrypt, and linearize** documents via [`Document::new`]
 //!   or [`Pdf::edit`]: draw pages with [`standard_font`] and [`pdf_gfx::Canvas`]
 //!   (including multiline `Canvas::text_box` under `text-layout`), draw Unicode
@@ -46,8 +46,11 @@
 //!   [`pdf_structure::Reading`] or [`pdf_structure::Document`]. Import common
 //!   types in one line with [`prelude`].
 //!
-//! Resource limits across all subsystems live in [`Limits`], and errors unify
-//! into [`Error`]. Untrusted files never cause panics. Methods ending in
+//! What a file's reading decodes is bounded by [`Options::bounds`], the only
+//! limits a caller sets: each call that spends what a file may make as large
+//! as it likes is given a budget of them of its own, and how deep a tree or
+//! content nests is each crate's constant. Errors unify into [`Error`].
+//! Untrusted files never cause panics. Methods ending in
 //! `_with` report recoverable spec departures to a
 //! [`fault::Sink`](pdf_objects::fault::Sink), while plain methods skip fault
 //! collection at zero cost.
@@ -141,7 +144,6 @@ pub use document::Document;
 #[cfg(feature = "embed")]
 pub use embed::EmbeddedFont;
 pub use error::Error;
-pub use limits::Limits;
 #[cfg(any(unix, windows))]
 pub use open::open;
 pub use open::{Options, from_bytes};
@@ -162,7 +164,6 @@ pub mod file;
 #[cfg(any(test, fuzzing))]
 #[doc(hidden)]
 pub mod fuzz;
-mod limits;
 mod open;
 pub mod page;
 mod pdf;
@@ -308,9 +309,12 @@ mod tests {
             id::<crate::structure::Document>,
             id::<crate::pdf_structure::Document>,
         );
-        same(id::<crate::color::Limits>, id::<crate::pdf_color::Limits>);
+        same(id::<crate::color::Family>, id::<crate::pdf_color::Family>);
         #[cfg(feature = "images")]
-        same(id::<crate::images::Limits>, id::<crate::pdf_images::Limits>);
+        same(
+            id::<crate::images::RgbaImage>,
+            id::<crate::pdf_images::RgbaImage>,
+        );
         same(
             id::<crate::content_streams::ContentWriter>,
             id::<crate::pdf_content_streams::ContentWriter>,
@@ -325,12 +329,12 @@ mod tests {
             id::<crate::annots::BuiltAnnot>,
             id::<crate::pdf_annots::BuiltAnnot>,
         );
-        same(id::<crate::forms::Limits>, id::<crate::pdf_forms::Limits>);
+        same(id::<crate::forms::Cap>, id::<crate::pdf_forms::Cap>);
         #[cfg(feature = "raster")]
         same(id::<crate::raster::Pixmap>, id::<crate::pdf_raster::Pixmap>);
         same(
-            id::<crate::linearize::Limits>,
-            id::<crate::pdf_linearize::Limits>,
+            id::<crate::linearize::family::Options<'static>>,
+            id::<crate::pdf_linearize::family::Options<'static>>,
         );
     }
 
@@ -435,16 +439,15 @@ mod tests {
         shared::<pdf_gfx::Summary>();
         shared::<pdf_gfx::EncodedPage>();
         shared::<pdf_gfx::Canvas>();
-        shared::<pdf_gfx::Limits>();
         shared::<pdf_gfx::Error>();
         shared::<pdf_annots::Annot<'static>>();
         shared::<pdf_annots::BuiltAnnot>();
         shared::<pdf_annots::FlattenPlan>();
-        shared::<pdf_annots::Limits>();
+        shared::<pdf_annots::Cap>();
         shared::<pdf_annots::Error>();
         shared::<pdf_forms::Form<'static>>();
         shared::<pdf_forms::Field<'static>>();
-        shared::<pdf_forms::Limits>();
+        shared::<pdf_forms::Cap>();
         shared::<pdf_forms::Error>();
         #[cfg(feature = "text-layout")]
         {
@@ -465,13 +468,11 @@ mod tests {
             shared::<pdf_gfx::WithFallback<'static, pdf_fonts::Std14, crate::EmbeddedFont>>();
         }
         shared::<crate::Options<'_>>();
-        shared::<crate::Limits>();
         shared::<crate::Error>();
         #[cfg(feature = "images")]
         {
             shared::<pdf_images::RawImage>();
             shared::<pdf_images::RgbaImage>();
-            shared::<pdf_images::Limits>();
             shared::<pdf_images::Error>();
         }
         #[cfg(feature = "raster")]
@@ -482,7 +483,6 @@ mod tests {
             shared::<pdf_raster::RenderSummary>();
             shared::<pdf_raster::Renderer<'_>>();
             shared::<pdf_raster::RenderCache>();
-            shared::<pdf_raster::Limits>();
             shared::<pdf_raster::Error>();
         }
     }
@@ -558,7 +558,7 @@ mod tests {
         assert_eq!(dpix, pix);
 
         // `RustBackend` (`RenderBackend` trait) + `Page::render` both honor `Options::rules`
-        // (`Rules::Iso` vs `Rules::Pdfium` on CMYK cyan `(1, 0, 0, 0)`) and custom `Options::limits`!
+        // (`Rules::Iso` vs `Rules::Pdfium` on CMYK cyan `(1, 0, 0, 0)`) and the area a render draws!
         let mut cmyk_doc = Document::new();
         {
             let cp = cmyk_doc.add_page(Rect::new(0.0, 0.0, 40.0, 40.0));
@@ -608,36 +608,77 @@ mod tests {
         assert_eq!(iso_backend_px, [0, 255, 255, 255]);
         assert!(pdfium_page_px[1] < 200, "PDFium LUT cyan != [0, 255, 255]");
 
-        let mut tight_open = Options::DEFAULT;
-        tight_open.rules = Rules::Iso;
-        tight_open.limits.raster.max_pixels = 5_000;
-        let tight_pdf = tight_open.from_bytes(&bytes[..]).unwrap();
-        let backend = RustBackend::new().with_options(tight_open);
+        let mut iso_open = Options::DEFAULT;
+        iso_open.rules = Rules::Iso;
+        let iso_pdf = iso_open.from_bytes(&bytes[..]).unwrap();
+        let backend = RustBackend::new().with_options(iso_open);
         let rendered_doc = backend.open(Arc::new(bytes.clone()), &[]).unwrap();
         assert_eq!(rendered_doc.page_count(), 1);
-        // Customizing one field on `opts.limits` must NOT drop `Pdf`'s `max_pixels = 5_000` cap
-        // on EITHER `Page::render` OR `RustBackend`!
-        let mut tweaked_opts = opts.clone();
-        tweaked_opts.limits.max_annots = 10;
+        // A tile one pixel past `MAX_PIXELS` is refused on EITHER `Page::render` OR
+        // `RustBackend`, before anything is drawn:
+        let past_8k = RenderOpts::with_viewport(Viewport::Tile {
+            page_width: 7681,
+            page_height: 7681,
+            x: 0,
+            y: 0,
+            w: 7681,
+            h: 4320,
+            rotation: Rotation::R0,
+        });
         assert!(matches!(
-            tight_pdf
+            iso_pdf
                 .pages()
                 .unwrap()
                 .get(0)
                 .unwrap()
-                .render(&tweaked_opts)
+                .render(&past_8k)
                 .unwrap_err(),
             Error::Raster(crate::pdf_raster::Error::Limit(
                 crate::pdf_raster::LimitKind::Pixels
             ))
         ));
-        let capped_err = rendered_doc.render_page(0, &tweaked_opts).unwrap_err();
+        let capped_err = rendered_doc.render_page(0, &past_8k).unwrap_err();
         assert!(matches!(
             Error::from(capped_err),
             Error::Raster(crate::pdf_raster::Error::Limit(
                 crate::pdf_raster::LimitKind::Pixels
             ))
         ));
+
+        // A render spends a budget of the bounds its file was opened with, on
+        // EITHER `Page::render`, `Pdf` as a `RenderedDoc` OR `RustBackend`,
+        // `RenderOpts` holding none: with no work to spend, nothing is drawn.
+        let mut spent = Options::DEFAULT;
+        spent.bounds = crate::pdf_objects::limits::Bounds::DEFAULT.with_work(0);
+        let spent_pdf = spent.from_bytes(&bytes[..]).unwrap();
+        let spent_doc = RustBackend::new()
+            .with_options(spent)
+            .open(Arc::new(bytes.clone()), &[])
+            .unwrap();
+        let refusals = [
+            spent_pdf
+                .pages()
+                .unwrap()
+                .get(0)
+                .unwrap()
+                .render(&opts)
+                .unwrap_err(),
+            Error::from(RenderedDoc::render_page(&spent_pdf, 0, &opts).unwrap_err()),
+            Error::from(spent_doc.render_page(0, &opts).unwrap_err()),
+        ];
+        for refused in refusals {
+            assert!(
+                matches!(
+                    refused,
+                    Error::Raster(crate::pdf_raster::Error::Gfx(
+                        crate::pdf_gfx::Error::Budget(
+                            crate::pdf_objects::limits::BudgetExhausted::Work { limit: 0, .. }
+                        )
+                    ))
+                ),
+                "{refused:?}"
+            );
+        }
 
         // `From<BackendError> for Error` unwraps a boxed `pdfs::Error` directly,
         // from the engine's own failure and from a refusal alike:

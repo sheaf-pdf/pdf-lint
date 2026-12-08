@@ -10,6 +10,7 @@ use pdf_crypt::{Encoded, Refused};
 use pdf_fonts::{Fonts, Shown};
 use pdf_linearize::check::{self, Verdict};
 use pdf_objects::fault::{Place, Sink};
+use pdf_objects::limits::{Bounds, Budget};
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::version::Version;
 use pdf_objects::{Dict, ObjectId, Streams};
@@ -23,7 +24,6 @@ use pdf_structure::write::{Base, Encryptor, ReadFrom};
 use crate::document::Document;
 use crate::error::Error;
 use crate::file;
-use crate::limits::Limits;
 use crate::open::Options;
 use crate::page::{self, Content, NamedFont};
 use crate::phases::phase;
@@ -40,7 +40,6 @@ use crate::phases::phase;
 /// length, encryption status, and reader configuration), never document content.
 pub struct Pdf<S: ByteSource = Vec<u8>> {
     reading: Reading<S>,
-    limits: Limits,
     rules: Rules,
     #[cfg(not(feature = "raster"))]
     fonts: Fonts,
@@ -57,7 +56,7 @@ impl<S: ByteSource> fmt::Debug for Pdf<S> {
         f.debug_struct("Pdf")
             .field("bytes", &self.reading.size())
             .field("encryption", self.reading.encryption())
-            .field("limits", &self.limits)
+            .field("bounds", self.reading.bounds())
             .field("rules", &self.rules)
             .finish_non_exhaustive()
     }
@@ -72,7 +71,6 @@ impl<S: ByteSource> Pdf<S> {
     ) -> Pdf<S> {
         Pdf {
             reading,
-            limits: options.limits,
             rules: options.rules,
             #[cfg(not(feature = "raster"))]
             fonts: Fonts::default(),
@@ -119,10 +117,18 @@ impl<S: ByteSource> Pdf<S> {
         self.reading
     }
 
-    /// The caps it's read under.
+    /// The bounds it's read under ([`Options::bounds`](crate::Options::bounds)),
+    /// its reading's: each call that spends is given a budget of them of its
+    /// own.
     #[must_use]
-    pub const fn limits(&self) -> &Limits {
-        &self.limits
+    pub const fn bounds(&self) -> &Bounds {
+        self.reading.bounds()
+    }
+
+    /// A fresh budget of the bounds its reading reads under
+    /// ([`Options::bounds`](crate::Options::bounds)), for one call.
+    pub(crate) const fn budget(&self) -> Budget {
+        self.reading.bounds().budget()
     }
 
     /// The rules its page tree is walked by and its text decoded by.
@@ -210,7 +216,6 @@ impl<S: ByteSource> Pdf<S> {
     pub fn unlock(self, passwords: &[Encoded]) -> Result<Pdf<S>, (Pdf<S>, Refused)> {
         let Pdf {
             reading,
-            limits,
             rules,
             #[cfg(not(feature = "raster"))]
             fonts,
@@ -224,7 +229,6 @@ impl<S: ByteSource> Pdf<S> {
         match reading.unlock(passwords) {
             Ok(reading) => Ok(Pdf {
                 reading,
-                limits,
                 rules,
                 #[cfg(not(feature = "raster"))]
                 fonts: Fonts::default(),
@@ -238,7 +242,6 @@ impl<S: ByteSource> Pdf<S> {
             Err((reading, refused)) => Err((
                 Pdf {
                     reading,
-                    limits,
                     rules,
                     #[cfg(not(feature = "raster"))]
                     fonts,
@@ -365,7 +368,7 @@ impl<S: ByteSource> Pdf<S> {
         &self,
         sink: &mut K,
     ) -> Result<Option<Claims>, Error> {
-        file::claims(&self.reading, &self.limits.semantics, sink)
+        file::claims(&self.reading, &mut self.budget(), sink)
     }
 
     /// Reads the catalog's `/OpenAction` entry (ISO 32000-2, 7.7.2, Table 29),
@@ -388,7 +391,7 @@ impl<S: ByteSource> Pdf<S> {
         &self,
         sink: &mut K,
     ) -> Result<Option<pdf_semantics::action::OpenAction>, Error> {
-        file::open_action(&self.reading, self.rules, &self.limits.semantics, sink)
+        file::open_action(&self.reading, self.rules, sink)
     }
 
     /// Reads standard Dublin Core, XMP Basic, Adobe PDF, and conformance
@@ -410,7 +413,7 @@ impl<S: ByteSource> Pdf<S> {
         &self,
         sink: &mut K,
     ) -> Result<Option<pdf_semantics::xmp::Metadata>, Error> {
-        file::metadata(&self.reading, &self.limits.semantics, sink)
+        file::metadata(&self.reading, &mut self.budget(), sink)
     }
 
     /// Reads the document outline (`/Outlines`) hierarchy ([`file::outlines`]).
@@ -431,7 +434,7 @@ impl<S: ByteSource> Pdf<S> {
         &self,
         sink: &mut K,
     ) -> Result<Option<Vec<pdf_semantics::outlines::OutlineItem>>, Error> {
-        file::outlines(&self.reading, self.rules, &self.limits.semantics, sink)
+        file::outlines(&self.reading, self.rules, &mut self.budget(), sink)
     }
 
     /// Reads the catalog's `/PageLabels` table ([`file::page_labels`]).
@@ -452,7 +455,7 @@ impl<S: ByteSource> Pdf<S> {
         &self,
         sink: &mut K,
     ) -> Result<Option<pdf_semantics::labels::PageLabels>, Error> {
-        file::page_labels(&self.reading, self.rules, &self.limits.semantics, sink)
+        file::page_labels(&self.reading, self.rules, &mut self.budget(), sink)
     }
 
     /// Reads embedded file attachments from `/Names /EmbeddedFiles`
@@ -474,7 +477,7 @@ impl<S: ByteSource> Pdf<S> {
         &self,
         sink: &mut K,
     ) -> Result<Vec<pdf_semantics::files::FileSpec>, Error> {
-        file::embedded_files(&self.reading, self.rules, &self.limits.semantics, sink)
+        file::embedded_files(&self.reading, self.rules, &mut self.budget(), sink)
     }
 
     /// Reads catalog-level `/AF` Associated Files ([`file::associated_files`]).
@@ -516,7 +519,7 @@ impl<S: ByteSource> Pdf<S> {
         &self,
         sink: &mut K,
     ) -> Result<Option<pdf_semantics::ocg::OcProperties>, Error> {
-        file::optional_content(&self.reading, self.rules, &self.limits.semantics, sink)
+        file::optional_content(&self.reading, self.rules, sink)
     }
 
     /// Reads catalog display settings (`/PageLayout`, `/PageMode`, `/Lang`, and
@@ -541,19 +544,76 @@ impl<S: ByteSource> Pdf<S> {
         file::catalog_view(&self.reading, self.rules, sink)
     }
 
+    /// Its interactive form (ISO 32000-2, 12.7.3), the `/AcroForm` its
+    /// catalog names, with its field tree read by the file's rules (pdf-forms'
+    /// [`Form::read`](pdf_forms::Form::read)) within a budget of the file's
+    /// [`Options::bounds`](crate::Options::bounds): each field, widget and
+    /// item a unit of its work, and what's kept of them of its memory. None
+    /// where the catalog names no form dictionary. Nothing departing from the
+    /// clause is told: [`Pdf::form_with`] tells it, a field that's damaged
+    /// among it, which is left out.
+    ///
+    /// ```
+    /// use pdfs::pdf_objects::dict;
+    /// use pdfs::prelude::*;
+    ///
+    /// // A file of one page whose form holds a text field, "name", of "Ada".
+    /// let mut doc = Document::new();
+    /// doc.add_page(Rect::LETTER);
+    /// let objects = doc.structure_mut();
+    /// let field = objects.add(dict! {
+    ///     "FT" => Object::name("Tx"), "T" => Object::text("name"), "V" => Object::text("Ada"),
+    /// });
+    /// let form = objects.add(dict! { "Fields" => vec![Object::from(field)] });
+    /// objects.catalog_mut().unwrap().set("AcroForm", form);
+    /// let pdf = pdfs::from_bytes(doc.to_bytes().unwrap()).unwrap();
+    ///
+    /// let form = pdf.form().unwrap().unwrap();
+    /// let field: &Field = &form.fields()[0];
+    /// assert_eq!(field.partial_name(), Some("name"));
+    /// assert_eq!(field.kind(), Some(FieldKind::Text));
+    /// assert_eq!(field.value(), Some(&FieldValue::Text("Ada".into())));
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NoCatalog`] and [`Error::Unreadable`] as [`Pdf::catalog`]
+    /// fails; [`Error::Forms`] where the form's fields, widgets and items, or
+    /// what's kept of them, are past the budget, or an object of it doesn't
+    /// read for the reader's own reason, behind a password among them.
+    pub fn form(&self) -> Result<Option<pdf_forms::Form<'_>>, Error> {
+        self.form_with(&mut ())
+    }
+
+    /// [`Pdf::form`], what departs from the clause told to `sink`
+    /// (pdf-forms' [`Fault`](pdf_forms::Fault)s).
+    ///
+    /// # Errors
+    ///
+    /// As [`Pdf::form`] fails.
+    pub fn form_with<K: Sink<pdf_forms::Fault> + ?Sized>(
+        &self,
+        sink: &mut K,
+    ) -> Result<Option<pdf_forms::Form<'_>>, Error> {
+        phase!(DEBUG, "form");
+        let catalog = self.catalog()?;
+        let read = pdf_forms::Form::read_with(
+            &self.reading,
+            catalog,
+            self.rules,
+            &mut self.budget(),
+            sink,
+        );
+        Ok(read?)
+    }
+
     pub(crate) fn cached_page_table(&self) -> Result<&pages::PageTable, Error> {
         if let Some(tbl) = self.pages_cache.get() {
             return Ok(tbl);
         }
         phase!(DEBUG, "pages", pdfium = matches!(self.rules, Rules::Pdfium));
         let catalog = self.catalog()?;
-        let walked = pages::pages(
-            &self.reading,
-            catalog,
-            self.rules,
-            &self.limits.semantics,
-            &mut (),
-        )?;
+        let walked = pages::pages(&self.reading, catalog, self.rules, &mut ())?;
         let tbl = pages::PageTable::from_pages(&self.reading, &walked);
         let _ = self.pages_cache.set(tbl);
         Ok(self.pages_cache.get().expect("just initialized"))
@@ -574,7 +634,7 @@ impl<S: ByteSource> Pdf<S> {
     ///
     /// [`Error::NoCatalog`] and [`Error::Unreadable`] as [`Pdf::catalog`]
     /// fails; [`Error::Pages`] where the tree doesn't read: past
-    /// [`Limits::semantics`]' caps, by PDFium's rules a tree with no page or
+    /// pdf-semantics' `PAGE_DEPTH` or `PAGES`, by PDFium's rules a tree with no page or
     /// a loop, and an object on the way that doesn't read for the reader's
     /// own reason, never read as no pages.
     pub fn pages(&self) -> Result<Pages<'_, S>, Error> {
@@ -600,13 +660,7 @@ impl<S: ByteSource> Pdf<S> {
         }
         phase!(DEBUG, "pages", pdfium = matches!(self.rules, Rules::Pdfium));
         let catalog = self.catalog()?;
-        let walked = pages::pages(
-            &self.reading,
-            catalog,
-            self.rules,
-            &self.limits.semantics,
-            sink,
-        )?;
+        let walked = pages::pages(&self.reading, catalog, self.rules, sink)?;
         if self.pages_cache.get().is_none() {
             let _ = self
                 .pages_cache
@@ -620,7 +674,9 @@ impl<S: ByteSource> Pdf<S> {
 
     /// Stream `id`'s data, decrypted and decoded through its filters, as a
     /// viewer takes it (pdf-objects' [`Streams`]): what decodes of a stream
-    /// that decodes only in part, up to [`Limits::read`]'s cap on a stream.
+    /// that decodes only in part, up to the cap on a stream its
+    /// [`Options::bounds`](crate::Options::bounds) give
+    /// ([`Bounds::stream_bytes`](pdf_objects::Bounds::stream_bytes)).
     ///
     /// ```
     /// use pdfs::prelude::*;
@@ -666,7 +722,7 @@ impl<S: ByteSource> Pdf<S> {
     ///
     /// As [`Pdf::linearized`] fails.
     pub fn linearized_with<K: check::Sink + ?Sized>(&self, sink: &mut K) -> Result<Verdict, Error> {
-        Ok(file::linearized(&self.reading, &self.limits, sink)?)
+        Ok(file::linearized(&self.reading, &mut self.budget(), sink)?)
     }
 
     /// Its document, to edit and save ([`Document`]): every object its
@@ -677,10 +733,13 @@ impl<S: ByteSource> Pdf<S> {
     /// file is saved encrypted as it was unless [`Document::decrypt`] or
     /// [`Document::encrypt`] says otherwise; and after the file as its last
     /// section describes it ([`Base::of`]), for an update
-    /// ([`Document::save_update`]); and under the caps it's read under, which
-    /// a linearized save's walks of its trees are made under
-    /// ([`Document::linearize_options`]). It borrows the reading, which what's
-    /// as read is copied from.
+    /// ([`Document::save_update`]); and under the bounds it's read under
+    /// ([`Pdf::bounds`]), which what the document reads of itself is read
+    /// within, a budget of them a call: a page's annotations and their
+    /// appearances as it's flattened, a `/DA` as an annotation's font is
+    /// registered, an attachment's name tree, and a linearized save's
+    /// walks of its trees and its plan ([`Document::linearize_options`]). It
+    /// borrows the reading, which what's as read is copied from.
     ///
     /// What the file permits isn't held to here: opened by its user's
     /// password, a file that withholds changes is edited and saved all the
@@ -704,9 +763,13 @@ impl<S: ByteSource> Pdf<S> {
         let base = Base::of(&self.reading);
         let from: &dyn ReadFrom = &self.reading;
         let identity = self.identity.clone();
-        let limits = self.limits;
         Ok(Document::edited(
-            doc, encryptor, from, base, identity, limits,
+            doc,
+            encryptor,
+            from,
+            base,
+            identity,
+            *self.bounds(),
         ))
     }
 
@@ -813,7 +876,7 @@ impl<'p, S: ByteSource> Pages<'p, S> {
             &self.pdf.reading,
             &self.table,
             self.pdf.rules,
-            &self.pdf.limits.semantics,
+            &mut self.pdf.budget(),
             sink,
         )
     }
@@ -952,8 +1015,8 @@ impl<'a, S: ByteSource> Page<'a, S> {
         page::geom(&self.pdf.reading, self.page)
     }
 
-    /// Reads the page's `/Annots` array under the file's rules and
-    /// [`Limits::annots`] without collecting non-fatal faults.
+    /// Reads the page's `/Annots` array under the file's rules, within a
+    /// budget of its bounds, without collecting non-fatal faults.
     ///
     /// # Errors
     ///
@@ -973,7 +1036,7 @@ impl<'a, S: ByteSource> Page<'a, S> {
         sink: &mut K,
     ) -> Result<Vec<pdf_annots::Annot<'a>>, Error> {
         let pdf = self.pdf;
-        page::annots_with(&pdf.reading, self.page, pdf.rules, &pdf.limits, sink)
+        page::annots_with(&pdf.reading, self.page, pdf.rules, &mut pdf.budget(), sink)
     }
 
     /// Plans flattening of eligible annotations on this page according to
@@ -997,12 +1060,13 @@ impl<'a, S: ByteSource> Page<'a, S> {
             self.page,
             self.pdf.rules,
             opts,
-            &self.pdf.limits,
+            &mut self.pdf.budget(),
         )
     }
 
-    /// Its content: its streams decoded and joined under
-    /// [`Limits::content`], as [`page::content`](fn@page::content) joins
+    /// Its content: its streams decoded and joined within its reading's
+    /// bounds ([`Options::bounds`](crate::Options::bounds)), as
+    /// [`page::content`](fn@page::content) joins
     /// them, and the color spaces its resources name. A stream whose data
     /// doesn't decode for the file's own reason is joined as none and said
     /// ([`Concat::undecoded`](pdf_content_streams::Concat::undecoded)), where
@@ -1016,12 +1080,12 @@ impl<'a, S: ByteSource> Page<'a, S> {
     /// [`Why`](pdf_objects::Why) kept, never for the file's own damage; and
     /// [`Error::Unreadable`] where its resources don't read for it.
     pub fn content(&self) -> Result<Content, Error> {
-        page::content(&self.pdf.reading, self.page, &self.pdf.limits.content)
+        page::content(&self.pdf.reading, self.page, self.pdf.reading.bounds())
     }
 
     /// The fonts its resources name, each by its name, read once a file and
-    /// kept, as [`page::fonts`](fn@page::fonts) reads them, within
-    /// [`Limits::font_budget`].
+    /// kept, as [`page::fonts`](fn@page::fonts) reads them, within a budget
+    /// of the file's [`Options::bounds`](crate::Options::bounds).
     ///
     /// ```
     /// use pdfs::prelude::*;
@@ -1048,20 +1112,14 @@ impl<'a, S: ByteSource> Page<'a, S> {
     /// reason.
     pub fn fonts(&self) -> Result<Vec<NamedFont>, Error> {
         let pdf = self.pdf;
-        let mut budget = pdf.limits.font_budget;
-        page::fonts(
-            &pdf.reading,
-            pdf.fonts(),
-            self.page,
-            &pdf.limits,
-            &mut budget,
-        )
+        page::fonts(&pdf.reading, pdf.fonts(), self.page, &mut pdf.budget())
     }
 
     /// The strings its content shows, in order, each in its font, the forms
     /// it draws followed, as PDFium reads them for its text, with no layout,
-    /// as [`page::text`](fn@page::text) reads them, within
-    /// [`Limits::font_budget`]: [`Shown::text`] joins them. What isn't read
+    /// as [`page::text`](fn@page::text) reads them, within a budget of the
+    /// file's [`Options::bounds`](crate::Options::bounds): [`Shown::text`]
+    /// joins them. What isn't read
     /// is said in the answer ([`Shown::unread`]), a stream whose data doesn't
     /// decode among it.
     ///
@@ -1070,20 +1128,13 @@ impl<'a, S: ByteSource> Page<'a, S> {
     /// As [`Page::content`] fails.
     pub fn text(&self) -> Result<Shown, Error> {
         let pdf = self.pdf;
-        let mut budget = pdf.limits.font_budget;
-        page::text(
-            &pdf.reading,
-            pdf.fonts(),
-            self.page,
-            &pdf.limits,
-            &mut budget,
-        )
+        page::text(&pdf.reading, pdf.fonts(), self.page, &mut pdf.budget())
     }
 
-    /// Interprets its content stream and drawn Form XObjects (`Do`) under
-    /// [`Limits::gfx`], streaming placed paths, glyph origins/quads, images,
-    /// shadings, clips, and marked content to `visit`
-    /// ([`page::interpret`](fn@page::interpret)).
+    /// Interprets its content stream and drawn Form XObjects (`Do`) within a
+    /// budget of the file's [`Options::bounds`](crate::Options::bounds),
+    /// streaming placed paths, glyph origins/quads, images, shadings, clips,
+    /// and marked content to `visit` ([`page::interpret`](fn@page::interpret)).
     ///
     /// # Errors
     ///
@@ -1113,8 +1164,8 @@ impl<'a, S: ByteSource> Page<'a, S> {
             &pdf.reading,
             pdf.fonts(),
             self.page,
-            &pdf.limits,
             opts,
+            &mut pdf.budget(),
             sink,
             visit,
         )
@@ -1142,7 +1193,13 @@ impl<'a, S: ByteSource> Page<'a, S> {
         sink: &mut K,
     ) -> Result<pdf_gfx::EncodedPage, Error> {
         let pdf = self.pdf;
-        page::encode_with(&pdf.reading, pdf.fonts(), self.page, &pdf.limits, sink)
+        page::encode_with(
+            &pdf.reading,
+            pdf.fonts(),
+            self.page,
+            &mut pdf.budget(),
+            sink,
+        )
     }
 
     /// Extracts reading-order text, line geometry, and search index
@@ -1173,8 +1230,8 @@ impl<'a, S: ByteSource> Page<'a, S> {
             &pdf.reading,
             pdf.fonts(),
             self.page,
-            &pdf.limits,
             opts,
+            &mut pdf.budget(),
             sink,
         )
     }
@@ -1206,7 +1263,7 @@ impl<'a, S: ByteSource> Page<'a, S> {
     ///
     /// # Errors
     ///
-    /// As [`Page::interpret`] fails.
+    /// As [`page::images`](fn@page::images) fails.
     pub fn images(&self) -> Result<Vec<pdf_gfx::ImageDrawn>, Error> {
         self.images_with(&mut ())
     }
@@ -1222,7 +1279,13 @@ impl<'a, S: ByteSource> Page<'a, S> {
         sink: &mut K,
     ) -> Result<Vec<pdf_gfx::ImageDrawn>, Error> {
         let pdf = self.pdf;
-        page::images_with(&pdf.reading, pdf.fonts(), self.page, &pdf.limits, sink)
+        page::images_with(
+            &pdf.reading,
+            pdf.fonts(),
+            self.page,
+            &mut pdf.budget(),
+            sink,
+        )
     }
 
     /// Decodes any indirect Image XObject stream `image_id` in the document
@@ -1260,7 +1323,8 @@ impl<'a, S: ByteSource> Page<'a, S> {
     ///
     /// [`Error::Unreadable`] if the catalog or page `/Resources` cannot be read
     /// (locked, capped, or I/O failure), or [`Error::Images`] if `image_id` is
-    /// missing, malformed, exceeds [`Limits::images`], or fails to decode.
+    /// missing, malformed, past a budget of the file's
+    /// [`Options::bounds`](crate::Options::bounds), or fails to decode.
     #[cfg(feature = "images")]
     pub fn decode_image(&self, image_id: ObjectId) -> Result<pdf_images::RgbaImage, Error> {
         self.decode_image_with(image_id, &mut ())
@@ -1286,7 +1350,7 @@ impl<'a, S: ByteSource> Page<'a, S> {
             self.page,
             image_id,
             pdf.rules,
-            &pdf.limits,
+            &mut pdf.budget(),
             sink,
         )
     }
@@ -1298,8 +1362,9 @@ impl<'a, S: ByteSource> Page<'a, S> {
     ///
     /// # Errors
     ///
-    /// [`Error::Images`] if `image_id` is missing, malformed, exceeds
-    /// [`Limits::images`], or fails to decode.
+    /// [`Error::Images`] if `image_id` is missing, malformed, past a budget of
+    /// the file's [`Options::bounds`](crate::Options::bounds), or fails to
+    /// decode.
     #[cfg(feature = "images")]
     pub fn decode_image_raw(&self, image_id: ObjectId) -> Result<pdf_images::RawImage, Error> {
         self.decode_image_raw_with(image_id, &mut ())
@@ -1323,7 +1388,7 @@ impl<'a, S: ByteSource> Page<'a, S> {
             self.page,
             image_id,
             pdf.rules,
-            &pdf.limits,
+            &mut pdf.budget(),
             sink,
         )
     }
@@ -1332,9 +1397,8 @@ impl<'a, S: ByteSource> Page<'a, S> {
     /// feature), discarding [`RenderSummary`](pdf_raster::RenderSummary) for
     /// concise call sites (e.g. `page.render_pixmap(&RenderOpts::dpi(150.0))?.to_png()`).
     ///
-    /// As with [`Page::render`], [`Pdf::rules`] overrides `opts.rules` and
-    /// resource caps take the element-wise narrower of [`Pdf::limits`] and
-    /// `opts.limits`.
+    /// As with [`Page::render`], [`Pdf::rules`] overrides `opts.rules` and the
+    /// render spends a budget of the file's bounds.
     ///
     /// # Errors
     ///
@@ -1351,10 +1415,11 @@ impl<'a, S: ByteSource> Page<'a, S> {
     /// under `opts`, reusing [`Pdf::render_cache`] and [`Pdf::font_fallback`]
     /// without collecting non-fatal faults.
     ///
-    /// **Policy & limits override:** [`Pdf::rules`] always overrides
-    /// `opts.rules`, and resource limits take the element-wise narrower of
-    /// [`Pdf::limits`] and `opts.limits` so customizing a single cap on `opts`
-    /// never widens the caps the [`Pdf`] was opened with. Call
+    /// **Policy & budget:** [`Pdf::rules`] always overrides `opts.rules`, and
+    /// the render spends a budget of the bounds the [`Pdf`] was opened with
+    /// ([`Options::bounds`](crate::Options::bounds)), its own for the call. It
+    /// draws at most [`pdf_raster::MAX_PIXELS`] (7680 × 4320) and, in this
+    /// pure-Rust engine, 65,535 pixels a side. Call
     /// [`Pixmap::to_png`](pdf_raster::Pixmap::to_png) to encode PNG bytes, or
     /// [`Page::render_pixmap`] when [`RenderSummary`](pdf_raster::RenderSummary)
     /// is not needed.
@@ -1412,7 +1477,7 @@ impl<'a, S: ByteSource> Page<'a, S> {
             pdf.font_fallback(),
             opts,
             pdf.rules,
-            &pdf.limits,
+            &mut pdf.budget(),
             sink,
         )
     }
@@ -1495,7 +1560,7 @@ impl<S: ByteSource> crate::RenderedDoc for Pdf<S> {
             self.font_fallback(),
             opts,
             self.rules,
-            &self.limits,
+            &mut self.budget(),
             &mut (),
         )
         .map_err(|err| match err {

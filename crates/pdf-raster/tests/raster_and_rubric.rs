@@ -8,9 +8,9 @@ use pdf_raster::pdf_annots::{AnnotColor, AnnotFlags, BuiltAnnot, ShapeKind};
 use pdf_raster::pdf_content_streams::{Color, Concat, Reserved};
 use pdf_raster::pdf_fonts::Std14;
 use pdf_raster::pdf_gfx::{Canvas, PageGeom, Rect, Rotation};
+use pdf_raster::pdf_objects::limits::{Bounds, Budget, BudgetExhausted};
 use pdf_raster::pdf_objects::pdf_tokenizer::Rules;
 use pdf_raster::pdf_objects::{Object, ObjectId, Resolve, Stream, Value, dict};
-use pdf_raster::pdf_semantics::Limits as SemLimits;
 use pdf_raster::pdf_semantics::pages::pages;
 use pdf_raster::{
     AntiAlias, Appearances, Draw, Error, LimitKind, PixelFormat, Pixmap, RenderCache, RenderMedium,
@@ -53,7 +53,7 @@ fn render_pdf_bytes(
         .unwrap()
         .as_dict()
         .unwrap();
-    let tbl = pages(&reading, catalog, opts.rules, &SemLimits::DEFAULT, &mut ()).unwrap();
+    let tbl = pages(&reading, catalog, opts.rules, &mut ()).unwrap();
     let page = tbl.get(0).expect("page 0");
     let cache = RenderCache::new();
     let mut raw_faults = Vec::new();
@@ -64,6 +64,7 @@ fn render_pdf_bytes(
         &cache,
         None,
         opts,
+        &mut Budget::default(),
         &mut raw_faults,
     )
     .expect("render_page_with succeeds");
@@ -145,8 +146,17 @@ fn vector_paths_even_odd_winding_anisotropic_strokes_and_clips() {
             "none",
         ))
     });
-    let (apix, _) =
-        render_content(prov, &concat, None, &geom, &RenderCache::new(), None, &opts).unwrap();
+    let (apix, _) = render_content(
+        prov,
+        &concat,
+        None,
+        &geom,
+        &RenderCache::new(),
+        None,
+        &opts,
+        &mut Budget::default(),
+    )
+    .unwrap();
     // Vertical line centered at `x = 4 * 12.5 = 50`, width `4 * 4 = 16` (`42..58`),
     // clipped to `y in 20..80` (`ViewSpace y in 20..80`):
     assert_eq!(apix.pixel_rgba8(50, 50), Some([255, 0, 0, 255]));
@@ -366,7 +376,7 @@ fn caller_font_fallback_and_builtin_glyphs_render_unembedded_text() {
         .unwrap()
         .as_dict()
         .unwrap();
-    let tbl = pages(&reading, cat, Rules::Pdfium, &SemLimits::DEFAULT, &mut ()).unwrap();
+    let tbl = pages(&reading, cat, Rules::Pdfium, &mut ()).unwrap();
     let page = tbl.get(0).unwrap();
     let opts = RenderOpts::with_viewport(Viewport::Page {
         width: 100,
@@ -374,8 +384,16 @@ fn caller_font_fallback_and_builtin_glyphs_render_unembedded_text() {
     });
 
     // 1. Built-in vector fallback (`fallback = None`): renders non-white ink!
-    let (pix_builtin, sum_builtin) =
-        render_page(&reading, Some(cat), page, &RenderCache::new(), None, &opts).unwrap();
+    let (pix_builtin, sum_builtin) = render_page(
+        &reading,
+        Some(cat),
+        page,
+        &RenderCache::new(),
+        None,
+        &opts,
+        &mut Budget::default(),
+    )
+    .unwrap();
     assert_eq!(sum_builtin.substituted_glyphs, 2);
     assert!(sum_builtin.approximated);
     let non_white_builtin = pix_builtin
@@ -398,6 +416,7 @@ fn caller_font_fallback_and_builtin_glyphs_render_unembedded_text() {
             &RenderCache::new(),
             Some(&fb),
             &opts,
+            &mut Budget::default(),
         )
         .unwrap();
         assert_eq!(sum_fb.substituted_glyphs, 2);
@@ -496,15 +515,134 @@ fn tile_viewport_stitches_identically_to_full_page_and_pixel_formats_roundtrip()
     assert_eq!(&bgra.as_bytes()[raw_idx..raw_idx + 4], &[210, 120, 30, 255]);
     assert_eq!(bgra.pixel_rgba8(20, 60), Some([30, 120, 210, 255]));
 
-    // Check `Limits` upfront refusals without allocation:
-    let mut capped = RenderOpts::with_viewport(Viewport::Page {
-        width: 500,
+    // A width past 65,535 pixels is resolved, as the area is within
+    // `MAX_PIXELS`, and refused by the pure-Rust engine alone:
+    let wide = RenderOpts::with_viewport(Viewport::Page {
+        width: 70_000,
         rotation: Rotation::R0,
     });
-    capped.limits.max_width = 256;
+    let strip = PageGeom::new(Rect::new(0.0, 0.0, 70_000.0, 4.0), None, Rotation::R0);
+    let resolved = wide.viewport.resolve(&strip).unwrap();
+    assert_eq!((resolved.width, resolved.height), (70_000, 4));
+}
+
+/// A render draws at most `MAX_PIXELS`, 7680 × 4320, by area, whatever its
+/// shape: one pixel more is refused as the viewport is resolved, before
+/// anything is allocated, as is an area that could never be.
+#[test]
+fn a_viewport_past_the_area_of_8k_is_refused_before_allocating() {
     let geom = PageGeom::new(Rect::LETTER, None, Rotation::R0);
+    let at = |w, h| Viewport::Tile {
+        page_width: w,
+        page_height: h,
+        x: 0,
+        y: 0,
+        w,
+        h,
+        rotation: Rotation::R0,
+    };
+    assert_eq!(pdf_raster::MAX_PIXELS, 7680 * 4320);
+    for (w, h) in [(7680, 4320), (4320, 7680), (1_000_000, 33)] {
+        let vp = at(w, h).resolve(&geom).unwrap();
+        assert_eq!((vp.width, vp.height), (w, h));
+    }
+    for (w, h) in [
+        (7681, 4320),
+        (4320, 7681),
+        (1_000_000, 34),
+        (u32::MAX, u32::MAX),
+    ] {
+        for rules in [Rules::Iso, Rules::Pdfium] {
+            assert!(
+                matches!(
+                    at(w, h).resolve_with_rules(&geom, rules),
+                    Err(Error::Limit(LimitKind::Pixels))
+                ),
+                "{w} x {h}"
+            );
+        }
+    }
+    // As a page fit: a letter page 7,681 pixels wide is 9,941 high.
     assert!(matches!(
-        capped.viewport.resolve(&geom, &capped.limits),
+        Viewport::Page {
+            width: 7681,
+            rotation: Rotation::R0,
+        }
+        .resolve(&geom),
+        Err(Error::Limit(LimitKind::Pixels))
+    ));
+
+    // A render asked for it is refused the same way, before its canvas is
+    // made (a 2^64-byte one never could be).
+    let pdf = build_pdf_bytes(vec![
+        (
+            1,
+            Object::from(
+                dict! { "Type" => Object::name("Catalog"), "Pages" => Object::reference(2) },
+            ),
+        ),
+        (
+            2,
+            Object::from(dict! {
+                "Type" => Object::name("Pages"),
+                "Kids" => vec![Object::reference(3)],
+                "Count" => 1,
+                "MediaBox" => vec![Object::from(0), Object::from(0), Object::from(612), Object::from(792)],
+            }),
+        ),
+        (
+            3,
+            Object::from(
+                dict! { "Type" => Object::name("Page"), "Parent" => Object::reference(2) },
+            ),
+        ),
+    ]);
+    let reading = Reading::open(&pdf[..], &OpenOptions::DEFAULT).unwrap();
+    let catalog = (&reading)
+        .resolve(
+            reading
+                .trailer()
+                .dict()
+                .get(b"Root")
+                .unwrap()
+                .as_reference()
+                .unwrap(),
+        )
+        .unwrap()
+        .as_dict()
+        .unwrap();
+    let tbl = pages(&reading, catalog, Rules::Pdfium, &mut ()).unwrap();
+    for (w, h) in [(7681, 4320), (u32::MAX, u32::MAX)] {
+        let opts = RenderOpts::with_viewport(at(w, h));
+        let mut budget = Budget::default();
+        assert!(matches!(
+            render_page(
+                &reading,
+                Some(catalog),
+                tbl.get(0).unwrap(),
+                &RenderCache::new(),
+                None,
+                &opts,
+                &mut budget,
+            ),
+            Err(Error::Limit(LimitKind::Pixels))
+        ));
+        assert_eq!(budget, Budget::default(), "nothing was spent");
+    }
+
+    // A strip 70,000 × 4 is within the area, and past the 65,535 pixels a
+    // side the pure-Rust engine draws.
+    let opts = RenderOpts::with_viewport(at(70_000, 4));
+    assert!(matches!(
+        render_page(
+            &reading,
+            Some(catalog),
+            tbl.get(0).unwrap(),
+            &RenderCache::new(),
+            None,
+            &opts,
+            &mut Budget::default(),
+        ),
         Err(Error::Limit(LimitKind::Dimensions))
     ));
 }
@@ -717,7 +855,7 @@ fn nested_pattern_and_type3_cycles_and_exponential_dags_are_bounded_and_cached()
     }
 
     // 2. Self-recursive Type 3 `CharProc` (`'A'` invokes `BT /F3 1 Tf (AA) Tj ET`)
-    //    must refuse the cycle immediately without recursing to `max_layer_depth`.
+    //    must refuse the cycle immediately without recursing to `LAYER_DEPTH`.
     {
         let page_content = b"0 0 1 rg BT /F3 32 Tf 8 8 Td (A) Tj ET\n";
         let cp_a = b"1 0 d0 0 0.6 0 rg 0 0 0.5 0.5 re f BT /F3 1 Tf (AA) Tj ET";
@@ -961,21 +1099,13 @@ fn nested_pattern_and_type3_cycles_and_exponential_dags_are_bounded_and_cached()
             .as_reference()
             .unwrap();
         let catalog = (&reading).resolve(catalog_id).unwrap().as_dict().unwrap();
-        let tbl = pages(
-            &reading,
-            catalog,
-            Rules::Pdfium,
-            &SemLimits::DEFAULT,
-            &mut (),
-        )
-        .unwrap();
+        let tbl = pages(&reading, catalog, Rules::Pdfium, &mut ()).unwrap();
         let page = tbl.get(0).unwrap();
 
-        let mut opts = RenderOpts::with_viewport(Viewport::Page {
+        let opts = RenderOpts::with_viewport(Viewport::Page {
             width: 64,
             rotation: Rotation::R0,
         });
-        opts.limits.gfx.operators = 500;
         let err = render_page(
             &reading,
             Some(catalog),
@@ -983,16 +1113,18 @@ fn nested_pattern_and_type3_cycles_and_exponential_dags_are_bounded_and_cached()
             &RenderCache::new(),
             None,
             &opts,
+            &mut Bounds::DEFAULT.with_work(500).budget(),
         )
         .unwrap_err();
         assert!(
             matches!(
                 err,
-                Error::Gfx(pdf_raster::pdf_gfx::Error::Limit(
-                    pdf_raster::pdf_gfx::Cap::Operators
-                ))
+                Error::Gfx(pdf_raster::pdf_gfx::Error::Budget(BudgetExhausted::Work {
+                    limit: 500,
+                    ..
+                }))
             ),
-            "expected shared Cap::Operators on Type 3 DAG fan-out, got: {err:?}"
+            "expected the shared work run out on Type 3 DAG fan-out, got: {err:?}"
         );
     }
 }
@@ -1048,9 +1180,9 @@ fn bgra8_transparent_semi_opaque_pixels_and_large_shading_downsampling() {
     let idx = (20 * 40 + 20) * 4;
     assert_eq!(&vec_rgba[idx..idx + 4], &px);
 
-    // 2. Full-page axial shading rendered at `1200 × 1000 = 1,200,000` pixels (> default
-    //    `max_shading_samples = 1,048,576`): must succeed with `summary.approximated == true`
-    //    rather than failing the page with `Error::Limit(ShadingSamples)`!
+    // 2. Full-page axial shading rendered at `1200 × 1000 = 1,200,000` pixels (>
+    //    `SHADING_SAMPLES = 1,048,576`): must succeed with `summary.approximated == true`
+    //    rather than failing the page!
     let sh_pdf = build_pdf_bytes(vec![
         (
             1,
@@ -1445,13 +1577,66 @@ fn type4_and_type5_gouraud_meshes_byte_alignment_parametric_interp_and_caps() {
     assert_eq!(mpix.pixel_rgba8(35, 10), Some([0, 255, 0, 255]));
     assert_eq!(mpix.pixel_rgba8(60, 20), Some([0, 0, 255, 255]));
 
-    // Capping `max_shading_samples = 1` truncates the 2-triangle mesh, setting `approximated`
-    // and reporting `Fault::InvalidShading`!
-    let mut capped_mesh_opts = mesh_opts;
-    capped_mesh_opts.limits.max_shading_samples = 1;
-    let (_, csum, cfaults) = render_pdf_bytes(&mesh_pdf, &capped_mesh_opts);
-    assert!(csum.approximated);
-    assert!(cfaults.contains(&pdf_raster::Fault::InvalidShading));
+    // A lattice reads at most 65,536 triangles (`VerticesPerRow 2`, two a row
+    // after the first): 32,769 rows are drawn whole, and a row more is cut,
+    // setting `approximated` and reporting `Fault::InvalidShading`. Every
+    // vertex is at the origin (8-bit coordinates, three 8-bit components: 5
+    // bytes), so nothing is stepped over.
+    let lattice = |rows: usize| {
+        build_pdf_bytes(vec![
+            (
+                1,
+                Object::from(
+                    dict! { "Type" => Object::name("Catalog"), "Pages" => Object::reference(2) },
+                ),
+            ),
+            (
+                2,
+                Object::from(dict! {
+                    "Type" => Object::name("Pages"),
+                    "Kids" => vec![Object::reference(3)],
+                    "Count" => 1,
+                    "MediaBox" => vec![Object::from(0), Object::from(0), Object::from(80), Object::from(40)],
+                }),
+            ),
+            (
+                3,
+                Object::from(dict! {
+                    "Type" => Object::name("Page"),
+                    "Parent" => Object::reference(2),
+                    "Resources" => dict! { "Shading" => dict! { "Sh" => Object::reference(5) } },
+                    "Contents" => Object::reference(4),
+                }),
+            ),
+            (4, Object::from(Stream::new(dict! {}, b"/Sh sh\n".to_vec()))),
+            (
+                5,
+                Object::from(Stream::new(
+                    dict! {
+                        "ShadingType" => 5,
+                        "ColorSpace" => Object::name("DeviceRGB"),
+                        "VerticesPerRow" => 2,
+                        "BitsPerCoordinate" => 8,
+                        "BitsPerComponent" => 8,
+                        "Decode" => vec![
+                            Object::from(0), Object::from(80),
+                            Object::from(0), Object::from(40),
+                            Object::from(0), Object::from(1),
+                            Object::from(0), Object::from(1),
+                            Object::from(0), Object::from(1),
+                        ],
+                    },
+                    vec![0; rows * 2 * 5],
+                )),
+            ),
+        ])
+    };
+    let (_, whole, whole_faults) = render_pdf_bytes(&lattice(32_769), &mesh_opts);
+    assert!(!whole.approximated, "{whole_faults:?}");
+    assert!(whole_faults.is_empty(), "{whole_faults:?}");
+    let (_, cut, cut_faults) = render_pdf_bytes(&lattice(32_770), &mesh_opts);
+    assert!(cut.approximated);
+    assert_eq!(cut_faults, [pdf_raster::Fault::InvalidShading]);
 }
 
 #[test]
@@ -1767,7 +1952,7 @@ fn user_unit_dpi_and_embedded_missing_glyph_follow_iso_and_pdfium_rules() {
 
 #[test]
 fn renderer_builder_cancellation_png_and_buffer_length_behave_deterministically() {
-    use pdf_raster::{Limits, Renderer};
+    use pdf_raster::Renderer;
     use std::sync::atomic::{AtomicBool, Ordering};
 
     let pdf = build_pdf_bytes(vec![
@@ -1816,21 +2001,14 @@ fn renderer_builder_cancellation_png_and_buffer_length_behave_deterministically(
         .unwrap()
         .as_dict()
         .unwrap();
-    let tbl = pages(
-        &reading,
-        catalog,
-        Rules::Pdfium,
-        &SemLimits::DEFAULT,
-        &mut (),
-    )
-    .unwrap();
+    let tbl = pages(&reading, catalog, Rules::Pdfium, &mut ()).unwrap();
     let page = tbl.get(0).unwrap();
     let cache = RenderCache::new();
 
     let dpi_opts = RenderOpts::dpi(72.0);
     let (pix_dpi, sum_dpi) = Renderer::new(&dpi_opts)
         .with_cache(&cache)
-        .render_page(&reading, Some(catalog), page)
+        .render_page(&reading, Some(catalog), page, &mut Budget::default())
         .unwrap();
     assert_eq!((pix_dpi.width(), pix_dpi.height()), (64, 48));
     assert!(sum_dpi.reported && !sum_dpi.approximated);
@@ -1838,7 +2016,7 @@ fn renderer_builder_cancellation_png_and_buffer_length_behave_deterministically(
     let width_opts = RenderOpts::page_width(32);
     let (pix_w, _) = Renderer::new(&width_opts)
         .with_cache(&cache)
-        .render_page(&reading, None, page)
+        .render_page(&reading, None, page, &mut Budget::default())
         .unwrap();
     assert_eq!((pix_w.width(), pix_w.height()), (32, 24));
 
@@ -1846,19 +2024,19 @@ fn renderer_builder_cancellation_png_and_buffer_length_behave_deterministically(
     let stop = Arc::new(AtomicBool::new(true));
     let stopped_opts = RenderOpts::dpi(72.0).with_stop(stop.clone());
     assert!(matches!(
-        Renderer::new(&stopped_opts).render_page(&reading, None, page),
+        Renderer::new(&stopped_opts).render_page(&reading, None, page, &mut Budget::default()),
         Err(Error::Cancelled)
     ));
     stop.store(false, Ordering::Relaxed);
     assert!(
         Renderer::new(&stopped_opts)
-            .render_page(&reading, None, page)
+            .render_page(&reading, None, page, &mut Budget::default())
             .is_ok()
     );
 
     // `Pixmap::from_bytes` reports `Error::BufferLength`:
     assert!(matches!(
-        Pixmap::from_bytes(4, 4, PixelFormat::Rgba8, vec![0; 12], &Limits::DEFAULT),
+        Pixmap::from_bytes(4, 4, PixelFormat::Rgba8, vec![0; 12]),
         Err(Error::BufferLength {
             actual: 12,
             expected: 64,
@@ -1874,16 +2052,14 @@ fn renderer_builder_cancellation_png_and_buffer_length_behave_deterministically(
         let mut fopts = RenderOpts::page_width(16);
         fopts.format = fmt;
         let (p, _) = Renderer::new(&fopts)
-            .render_page(&reading, None, page)
+            .render_page(&reading, None, page, &mut Budget::default())
             .unwrap();
         let png = p.to_png().unwrap();
         assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
         assert!(png.windows(4).any(|w| w == b"IHDR"));
         assert!(png.windows(4).any(|w| w == b"IDAT"));
         assert!(png.ends_with(b"\x00\x00\x00\x00IEND\xaeB`\x82"));
-        let rgba = p
-            .to_rgba_image(&pdf_raster::pdf_images::Limits::DEFAULT)
-            .unwrap();
+        let rgba = p.to_rgba_image().unwrap();
         assert_eq!((rgba.width(), rgba.height()), (16, 12));
         assert_eq!(rgba.pixel(8, 6), p.pixel_rgba8(8, 6));
     }
@@ -2150,25 +2326,28 @@ fn approximated_summary_faults_font_query_dedup_and_scene_limits() {
         .unwrap()
         .as_dict()
         .unwrap();
-    let tbl = pages(
-        &reading,
-        catalog,
-        Rules::Pdfium,
-        &SemLimits::DEFAULT,
-        &mut (),
-    )
-    .unwrap();
+    let tbl = pages(&reading, catalog, Rules::Pdfium, &mut ()).unwrap();
     let cache = RenderCache::new();
     let _ = Renderer::new(&RenderOpts::page_width(64))
         .with_cache(&cache)
         .with_fallback(&spy)
-        .render_page(&reading, Some(catalog), tbl.get(0).unwrap())
+        .render_page(
+            &reading,
+            Some(catalog),
+            tbl.get(0).unwrap(),
+            &mut Budget::default(),
+        )
         .unwrap();
     // Re-rendering with the same `&cache` and `&spy` hits the memo without re-querying:
     let _ = Renderer::new(&RenderOpts::page_width(64))
         .with_cache(&cache)
         .with_fallback(&spy)
-        .render_page(&reading, Some(catalog), tbl.get(0).unwrap())
+        .render_page(
+            &reading,
+            Some(catalog),
+            tbl.get(0).unwrap(),
+            &mut Budget::default(),
+        )
         .unwrap();
     let seen = spy.seen.lock().unwrap();
     assert_eq!(
@@ -2186,7 +2365,7 @@ fn approximated_summary_faults_font_query_dedup_and_scene_limits() {
         "shared Arc<[u8]> font buffer is parsed once: {cache_dbg}"
     );
 
-    // 4. `max_tile_pixels` and `max_scene_bytes` caps:
+    // 4. A pattern's cell, charged to the budget's memory:
     let tile_and_img_pdf = build_pdf_bytes(vec![
         (
             1,
@@ -2250,27 +2429,677 @@ fn approximated_summary_faults_font_query_dedup_and_scene_limits() {
         .unwrap()
         .as_dict()
         .unwrap();
-    let tile_tbl = pages(
-        &tile_reading,
-        tile_cat,
-        Rules::Pdfium,
-        &SemLimits::DEFAULT,
-        &mut (),
-    )
-    .unwrap();
+    let tile_tbl = pages(&tile_reading, tile_cat, Rules::Pdfium, &mut ()).unwrap();
     let tile_page = tile_tbl.get(0).unwrap();
 
-    let mut small_tile_opts = RenderOpts::page_width(64);
-    small_tile_opts.limits.max_tile_pixels = 64;
+    // The cell, 16 × 16 pixels, is charged to the budget's memory as it's
+    // drawn (1,024 bytes, for good) and again as the scene caches keep it
+    // (given back as they let it go); what the canvases record is given back
+    // as each is drawn. Where what's left can't hold the page's fill, the
+    // caches let the cell go to make room, the picture the same.
+    let opts = RenderOpts::page_width(64);
+    let render = |memory: usize| {
+        let mut budget = Bounds::DEFAULT.with_memory(memory).budget();
+        Renderer::new(&opts)
+            .render_page(&tile_reading, Some(tile_cat), tile_page, &mut budget)
+            .map(|drawn| (drawn, budget.bytes_used()))
+    };
+    let ((kept_pix, kept_sum), used) = render(Bounds::DEFAULT.memory).unwrap();
+    assert_eq!(kept_sum.patterns_drawn, 1);
+    // The least memory each holds from, found by halves: both hold from
+    // there up.
+    let least = |holds: &dyn Fn(usize) -> bool| {
+        let (mut no, mut yes) = (0, used + (1 << 20));
+        while yes - no > 1 {
+            let mid = no + (yes - no) / 2;
+            if holds(mid) { yes = mid } else { no = mid }
+        }
+        yes
+    };
+    let keeps = least(&|m| matches!(render(m), Ok((_, left)) if left == used));
+    let (unkept, left) = render(keeps - 1).unwrap();
+    assert_eq!(unkept, (kept_pix, kept_sum));
+    assert_eq!(left, used - 16 * 16 * 4, "the cell let go");
+    // Without room for the page's drawing even so, the render stops on the
+    // budget.
+    let draws = least(&|m| render(m).is_ok());
+    assert!(draws < keeps);
     assert!(matches!(
-        Renderer::new(&small_tile_opts).render_page(&tile_reading, Some(tile_cat), tile_page),
-        Err(Error::Limit(LimitKind::PatternCells))
+        render(draws - 1),
+        Err(Error::Budget(BudgetExhausted::Bytes { .. }))
     ));
+}
 
-    let mut small_scene_opts = RenderOpts::page_width(64);
-    small_scene_opts.limits.max_scene_bytes = 64;
+// ---------------------------------------------------------------------------
+// The render's budget, and the constants it stops at
+// ---------------------------------------------------------------------------
+
+/// A one-page file of `page` (its content, resources and the objects they
+/// name, from 4 up), its media box `size` points square.
+fn one_page(size: i64, content: &[u8], resources: Object, more: Vec<(u32, Object)>) -> Vec<u8> {
+    let mut objects = vec![
+        (
+            1,
+            Object::from(
+                dict! { "Type" => Object::name("Catalog"), "Pages" => Object::reference(2) },
+            ),
+        ),
+        (
+            2,
+            Object::from(dict! {
+                "Type" => Object::name("Pages"),
+                "Kids" => vec![Object::reference(3)],
+                "Count" => 1,
+                "MediaBox" => vec![Object::from(0), Object::from(0), Object::from(size), Object::from(size)],
+            }),
+        ),
+        (
+            3,
+            Object::from(dict! {
+                "Type" => Object::name("Page"),
+                "Parent" => Object::reference(2),
+                "Resources" => resources,
+                "Contents" => Object::reference(4),
+            }),
+        ),
+        (4, Object::from(Stream::new(dict! {}, content.to_vec()))),
+    ];
+    objects.extend(more);
+    build_pdf_bytes(objects)
+}
+
+/// Renders page 0 of `pdf` at `width` pixels wide, spending `budget`.
+fn render_spending(
+    pdf: &[u8],
+    width: u32,
+    budget: &mut Budget,
+) -> Result<(Pixmap, pdf_raster::RenderSummary), Error> {
+    let reading = Reading::open(pdf, &OpenOptions::DEFAULT).unwrap();
+    let catalog = (&reading)
+        .resolve(
+            reading
+                .trailer()
+                .dict()
+                .get(b"Root")
+                .unwrap()
+                .as_reference()
+                .unwrap(),
+        )
+        .unwrap()
+        .as_dict()
+        .unwrap();
+    let tbl = pages(&reading, catalog, Rules::Pdfium, &mut ()).unwrap();
+    render_page(
+        &reading,
+        Some(catalog),
+        tbl.get(0).unwrap(),
+        &RenderCache::new(),
+        None,
+        &RenderOpts::page_width(width),
+        budget,
+    )
+}
+
+/// A pattern's cell is drawn at no more than `TILE_SIDE` pixels a side, and
+/// its pixels are charged to the render's memory before it's drawn.
+#[test]
+fn a_patterns_cell_is_drawn_at_tile_side_and_charged_to_memory() {
+    let pattern = |step: i64| {
+        Object::from(Stream::new(
+            dict! {
+                "Type" => Object::name("Pattern"),
+                "PatternType" => 1,
+                "PaintType" => 1,
+                "TilingType" => 1,
+                "BBox" => vec![Object::from(0), Object::from(0), Object::from(step), Object::from(step)],
+                "XStep" => step,
+                "YStep" => step,
+            },
+            b"0 0 1 rg 0 0 1 1 re f\n".to_vec(),
+        ))
+    };
+    let resources = || Object::from(dict! { "Pattern" => dict! { "P1" => Object::reference(5) } });
+    let content = b"/Pattern cs /P1 scn 0 0 64 64 re f\n";
+    // A cell 4,000 points a side on a page drawn at one pixel a point is drawn
+    // at 2,048 and scaled: 16 MiB, past 8 MiB of memory.
+    let big = one_page(64, content, resources(), vec![(5, pattern(4000))]);
+    assert_eq!(pdf_raster::TILE_SIDE, 2_048);
+    let mut budget = Bounds::DEFAULT.with_memory(8 << 20).budget();
     assert!(matches!(
-        Renderer::new(&small_scene_opts).render_page(&tile_reading, Some(tile_cat), tile_page),
-        Err(Error::Limit(LimitKind::SceneBytes))
+        render_spending(&big, 64, &mut budget),
+        Err(Error::Budget(BudgetExhausted::Bytes {
+            requested: 16_777_216,
+            ..
+        }))
     ));
+    let (_, sum) = render_spending(&big, 64, &mut Budget::default()).unwrap();
+    assert!(sum.approximated, "the cell was scaled to fit");
+    assert_eq!(sum.patterns_drawn, 1);
+    // At 2,048 itself, it's drawn as it is, and a pixel more is scaled.
+    for (step, scaled) in [(2048, false), (2049, true)] {
+        let pdf = one_page(64, content, resources(), vec![(5, pattern(step))]);
+        let (_, sum) = render_spending(&pdf, 64, &mut Budget::default()).unwrap();
+        assert_eq!(sum.approximated, scaled, "{step}");
+    }
+}
+
+/// A soft mask's offscreen layer, the size of the viewport, is charged to the
+/// render's memory, four bytes a pixel, before it's made.
+#[test]
+fn a_soft_masks_layer_is_charged_to_memory() {
+    let resources = Object::from(dict! {
+        "ExtGState" => dict! {
+            "GS1" => dict! {
+                "SMask" => dict! {
+                    "S" => Object::name("Luminosity"),
+                    "G" => Object::reference(5),
+                },
+            },
+        },
+    });
+    let group = Object::from(Stream::new(
+        dict! {
+            "Type" => Object::name("XObject"),
+            "Subtype" => Object::name("Form"),
+            "BBox" => vec![Object::from(0), Object::from(0), Object::from(64), Object::from(64)],
+            "Group" => dict! { "S" => Object::name("Transparency"), "CS" => Object::name("DeviceGray") },
+        },
+        b"1 g 0 0 32 64 re f\n".to_vec(),
+    ));
+    let pdf = one_page(
+        64,
+        b"/GS1 gs 0 0 1 rg 0 0 64 64 re f\n",
+        resources,
+        vec![(5, group)],
+    );
+    let mut budget = Bounds::DEFAULT.with_memory(1 << 20).budget();
+    assert!(matches!(
+        render_spending(&pdf, 600, &mut budget),
+        Err(Error::Budget(BudgetExhausted::Bytes {
+            requested: 1_440_000,
+            ..
+        }))
+    ));
+    let (pix, _) = render_spending(&pdf, 64, &mut Budget::default()).unwrap();
+    assert_eq!(pix.pixel_rgba8(10, 32), Some([0, 0, 255, 255]));
+    assert_eq!(pix.pixel_rgba8(50, 32), Some([255, 255, 255, 255]));
+}
+
+/// A sampled function of 1 input and 3 outputs, `size` samples of `rgb`
+/// each, 8 bits a sample: `size × 12` bytes of values kept once it's read.
+fn sampled_rgb(size: i64, rgb: [u8; 3]) -> Object {
+    let samples: Vec<u8> = (0..size).flat_map(|_| rgb).collect();
+    Object::from(Stream::new(
+        dict! {
+            "FunctionType" => 0,
+            "Domain" => vec![Object::from(0), Object::from(1)],
+            "Range" => vec![
+                Object::from(0), Object::from(1), Object::from(0),
+                Object::from(1), Object::from(0), Object::from(1),
+            ],
+            "Size" => vec![Object::from(size)],
+            "BitsPerSample" => 8,
+        },
+        samples,
+    ))
+}
+
+/// A shading painted again holds no more of the render's memory each time:
+/// what its function keeps is given back once its grid is drawn. So under
+/// memory for its function a few times, not forty, the last of forty paints
+/// draws as the first does.
+#[test]
+fn a_shading_painted_again_holds_no_more_of_the_memory_each_time() {
+    let resources = Object::from(dict! { "Shading" => dict! { "Sh1" => Object::reference(5) } });
+    let shading = Object::from(dict! {
+        "ShadingType" => 2,
+        "ColorSpace" => Object::name("DeviceRGB"),
+        "Coords" => vec![Object::from(0), Object::from(0), Object::from(0), Object::from(80)],
+        "Function" => Object::reference(6),
+    });
+    // 768 KiB of values kept each time it's read.
+    let function = sampled_rgb(1 << 16, [30, 160, 200]);
+    let content: String = (0..40)
+        .map(|column| format!("q {} 0 2 80 re W n /Sh1 sh Q\n", 2 * column))
+        .collect();
+    let pdf = one_page(
+        80,
+        content.as_bytes(),
+        resources,
+        vec![(5, shading), (6, function)],
+    );
+    let mut budget = Bounds::DEFAULT.with_memory(4 << 20).budget();
+    let (pix, sum) = render_spending(&pdf, 80, &mut budget).unwrap();
+    assert_eq!(sum.shadings_drawn, 40);
+    let first = pix.pixel_rgba8(1, 40);
+    assert_eq!(first, Some([30, 160, 200, 255]));
+    assert_eq!(pix.pixel_rgba8(79, 40), first);
+}
+
+/// A color space the solid colors' cache lets go of gives back what it
+/// held: 65 spaces painted in turn, one more than the cache holds, three
+/// times over, each prepared again each time, draw the last as the first
+/// under memory for each held once, not for each time it's prepared.
+#[test]
+fn a_color_space_the_cache_lets_go_of_gives_back_what_it_held() {
+    let names: Vec<(String, Object)> = (0..65)
+        .map(|n| {
+            let space = vec![
+                Object::name("Separation"),
+                Object::name("Spot"),
+                Object::name("DeviceRGB"),
+                Object::reference(5),
+            ];
+            (format!("CS{n}"), Object::from(space))
+        })
+        .collect();
+    let mut spaces = pdf_raster::pdf_objects::Dict::new();
+    for (name, space) in names {
+        spaces.set(name.as_str(), space);
+    }
+    let resources = Object::from(dict! { "ColorSpace" => spaces });
+    // 192 KiB of values kept each time a space is prepared.
+    let function = sampled_rgb(1 << 14, [200, 50, 100]);
+    let content: String = (0..195)
+        .map(|column| format!("/CS{} cs 1 sc {column} 0 1 195 re f\n", column % 65))
+        .collect();
+    let pdf = one_page(195, content.as_bytes(), resources, vec![(5, function)]);
+    let mut budget = Bounds::DEFAULT.with_memory(24 << 20).budget();
+    let (pix, _) = render_spending(&pdf, 195, &mut budget).unwrap();
+    let first = pix.pixel_rgba8(0, 90);
+    assert_eq!(first, Some([200, 50, 100, 255]));
+    assert_eq!(pix.pixel_rgba8(194, 90), first);
+}
+
+/// Each sample an axial shading evaluates is a unit of the render's work, up
+/// to `SHADING_SAMPLES` a shading, past which its grid is scaled to fit.
+#[test]
+fn a_shadings_samples_are_charged_to_work_up_to_shading_samples() {
+    let resources = Object::from(dict! { "Shading" => dict! { "Sh1" => Object::reference(5) } });
+    let shading = Object::from(dict! {
+        "ShadingType" => 2,
+        "ColorSpace" => Object::name("DeviceRGB"),
+        "Coords" => vec![Object::from(0), Object::from(0), Object::from(64), Object::from(0)],
+        "Function" => dict! {
+            "FunctionType" => 2,
+            "Domain" => vec![Object::from(0), Object::from(1)],
+            "C0" => vec![Object::from(1), Object::from(0), Object::from(0)],
+            "C1" => vec![Object::from(0), Object::from(0), Object::from(1)],
+            "N" => 1,
+        },
+    });
+    let pdf = one_page(64, b"/Sh1 sh\n", resources, vec![(5, shading)]);
+    let work = |width| {
+        let mut budget = Budget::default();
+        render_spending(&pdf, width, &mut budget).unwrap();
+        budget.work_used()
+    };
+    assert_eq!(work(128) - work(64), 128 * 128 - 64 * 64);
+
+    assert_eq!(pdf_raster::SHADING_SAMPLES, 1 << 20);
+    for width in [1024, 2048] {
+        let mut budget = Bounds::DEFAULT.with_work(1_000_000).budget();
+        assert!(
+            matches!(
+                render_spending(&pdf, width, &mut budget),
+                Err(Error::Budget(BudgetExhausted::Work {
+                    requested: 1_048_576,
+                    ..
+                }))
+            ),
+            "{width}"
+        );
+    }
+}
+
+/// Each content stream drawn inside another is a unit of the render's work:
+/// a pattern's cell with nothing in it costs that alone.
+#[test]
+fn a_content_stream_drawn_inside_another_is_a_unit_of_work() {
+    let resources = Object::from(dict! { "Pattern" => dict! { "P1" => Object::reference(5) } });
+    let empty_cell = Object::from(Stream::new(
+        dict! {
+            "Type" => Object::name("Pattern"),
+            "PatternType" => 1,
+            "PaintType" => 1,
+            "TilingType" => 1,
+            "BBox" => vec![Object::from(0), Object::from(0), Object::from(8), Object::from(8)],
+            "XStep" => 8,
+            "YStep" => 8,
+        },
+        Vec::new(),
+    ));
+    let pdf = one_page(
+        64,
+        b"/Pattern cs /P1 scn 0 0 64 64 re f\n",
+        resources,
+        vec![(5, empty_cell)],
+    );
+    let mut budget = Budget::default();
+    let (_, sum) = render_spending(&pdf, 64, &mut budget).unwrap();
+    assert_eq!(sum.patterns_drawn, 1);
+    let used = budget.work_used();
+    let mut short = Bounds::DEFAULT.with_work(used - 1).budget();
+    assert!(matches!(
+        render_spending(&pdf, 64, &mut short),
+        Err(Error::Budget(BudgetExhausted::Work { requested: 1, .. }))
+    ));
+}
+
+/// A page's `/Contents` array is drawn as far as its 4,096th element: a fill
+/// there is drawn, one after it isn't.
+#[test]
+fn a_contents_array_is_drawn_to_its_4096th_element() {
+    let black_at = |before: usize| {
+        let mut contents = vec![Object::reference(4); before];
+        contents.push(Object::reference(5));
+        let pdf = build_pdf_bytes(vec![
+            (
+                1,
+                Object::from(
+                    dict! { "Type" => Object::name("Catalog"), "Pages" => Object::reference(2) },
+                ),
+            ),
+            (
+                2,
+                Object::from(dict! {
+                    "Type" => Object::name("Pages"),
+                    "Kids" => vec![Object::reference(3)],
+                    "Count" => 1,
+                    "MediaBox" => vec![Object::from(0), Object::from(0), Object::from(8), Object::from(8)],
+                }),
+            ),
+            (
+                3,
+                Object::from(dict! {
+                    "Type" => Object::name("Page"),
+                    "Parent" => Object::reference(2),
+                    "Contents" => contents,
+                }),
+            ),
+            (4, Object::from(Stream::new(dict! {}, Vec::new()))),
+            (
+                5,
+                Object::from(Stream::new(dict! {}, b"0 g 0 0 8 8 re f\n".to_vec())),
+            ),
+        ]);
+        let (pix, _) = render_spending(&pdf, 8, &mut Budget::default()).unwrap();
+        pix.pixel_rgba8(4, 4).unwrap()
+    };
+    assert_eq!(black_at(4_095), [0, 0, 0, 255]);
+    assert_eq!(black_at(4_096), [255, 255, 255, 255]);
+}
+
+/// Under ISO's rules a render looks for an output intent's profile among the
+/// catalog's first [`OUTPUT_INTENTS`](pdf_raster::pdf_color::OUTPUT_INTENTS)
+/// output intents and no further: the last of them has its profile decoded
+/// and charged to the render's memory, the one after isn't read.
+#[test]
+fn output_intents_are_looked_through_as_far_as_output_intents() {
+    const PROFILE: usize = 1_000;
+    let used = |before: Option<usize>| {
+        let mut catalog =
+            dict! { "Type" => Object::name("Catalog"), "Pages" => Object::reference(2) };
+        if let Some(before) = before {
+            let mut intents =
+                vec![Object::from(dict! { "S" => Object::name("GTS_PDFA1") }); before];
+            intents.push(Object::from(dict! {
+                "S" => Object::name("GTS_PDFA1"),
+                "DestOutputProfile" => Object::reference(5),
+            }));
+            catalog.set("OutputIntents", intents);
+        }
+        let pdf = build_pdf_bytes(vec![
+            (1, Object::from(catalog)),
+            (
+                2,
+                Object::from(dict! {
+                    "Type" => Object::name("Pages"),
+                    "Kids" => vec![Object::reference(3)],
+                    "Count" => 1,
+                    "MediaBox" => vec![Object::from(0), Object::from(0), Object::from(8), Object::from(8)],
+                }),
+            ),
+            (
+                3,
+                Object::from(dict! {
+                    "Type" => Object::name("Page"),
+                    "Parent" => Object::reference(2),
+                    "Contents" => Object::reference(4),
+                }),
+            ),
+            (4, Object::from(Stream::new(dict! {}, Vec::new()))),
+            (
+                5,
+                Object::from(Stream::new(dict! { "N" => 4 }, vec![0; PROFILE])),
+            ),
+        ]);
+        let reading = Reading::open(&pdf, &OpenOptions::DEFAULT).unwrap();
+        let catalog = (&reading)
+            .resolve(ObjectId::new(1, 0))
+            .and_then(Object::as_dict)
+            .unwrap();
+        let tbl = pages(&reading, catalog, Rules::Iso, &mut ()).unwrap();
+        let mut opts = RenderOpts::page_width(8);
+        opts.rules = Rules::Iso;
+        let mut budget = Budget::default();
+        render_page(
+            &reading,
+            Some(catalog),
+            tbl.get(0).unwrap(),
+            &RenderCache::new(),
+            None,
+            &opts,
+            &mut budget,
+        )
+        .unwrap();
+        budget.bytes_used()
+    };
+    let last = pdf_raster::pdf_color::OUTPUT_INTENTS;
+    let none = used(None);
+    assert!(used(Some(last - 1)) >= none + PROFILE);
+    assert_eq!(used(Some(last)), none);
+}
+
+/// Forms that each draw the next twice, 30 deep, would draw 2^30 rectangles:
+/// the render stops on its budget's work.
+#[test]
+fn forms_that_each_draw_the_next_twice_stop_on_the_renders_budget() {
+    let mut more = Vec::new();
+    for i in 0..30_u32 {
+        let id = 5 + i;
+        let body = if i == 29 {
+            b"0 0 1 1 re f\n".to_vec()
+        } else {
+            b"/Fn Do /Fn Do\n".to_vec()
+        };
+        more.push((
+            id,
+            Object::from(Stream::new(
+                dict! {
+                    "Type" => Object::name("XObject"),
+                    "Subtype" => Object::name("Form"),
+                    "BBox" => vec![Object::from(0), Object::from(0), Object::from(64), Object::from(64)],
+                    "Resources" => dict! { "XObject" => dict! { "Fn" => Object::reference(id + 1) } },
+                },
+                body,
+            )),
+        ));
+    }
+    let resources = Object::from(dict! { "XObject" => dict! { "Fn" => Object::reference(5) } });
+    let pdf = one_page(64, b"/Fn Do\n", resources, more);
+    let mut budget = Bounds::DEFAULT.with_work(1 << 16).budget();
+    let err = render_spending(&pdf, 64, &mut budget).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            Error::Gfx(pdf_raster::pdf_gfx::Error::Budget(BudgetExhausted::Work {
+                limit: 65_536,
+                ..
+            }))
+        ),
+        "{err:?}"
+    );
+}
+
+/// What the canvas records of each fill and stroke is charged to the
+/// render's memory until the page is drawn: a fan-out of one-pixel fills
+/// stops on it, the fills one after another or forms that each draw the next
+/// twice down to one, and so do as many short strokes, where fewer of them
+/// draw.
+#[test]
+fn a_fan_out_of_one_pixel_fills_and_strokes_stops_on_the_renders_memory() {
+    const MEMORY: usize = 1 << 20;
+    let render = |pdf: &[u8]| {
+        let mut budget = Bounds::DEFAULT.with_memory(MEMORY).budget();
+        render_spending(pdf, 64, &mut budget)
+    };
+    let out_of_memory = |drawn: Result<_, Error>| {
+        let err = drawn.unwrap_err();
+        assert!(
+            matches!(
+                err,
+                Error::Budget(BudgetExhausted::Bytes { limit: MEMORY, .. })
+            ),
+            "{err:?}"
+        );
+    };
+    let dots = |n: usize| {
+        let content = b"0 0 1 1 re f\n".repeat(n);
+        one_page(64, &content, Object::from(dict! {}), Vec::new())
+    };
+    render(&dots(100)).unwrap();
+    out_of_memory(render(&dots(10_000)));
+    let strokes = |n: usize| {
+        let content = b"0 0 m 1 1 l S\n".repeat(n);
+        one_page(64, &content, Object::from(dict! {}), Vec::new())
+    };
+    render(&strokes(100)).unwrap();
+    out_of_memory(render(&strokes(10_000)));
+
+    let forms = |depth: u32| {
+        let mut more = Vec::new();
+        for i in 0..depth {
+            let id = 5 + i;
+            let body = if i + 1 == depth {
+                b"0 0 1 1 re f\n".to_vec()
+            } else {
+                b"/Fn Do /Fn Do\n".to_vec()
+            };
+            more.push((
+                id,
+                Object::from(Stream::new(
+                    dict! {
+                        "Type" => Object::name("XObject"),
+                        "Subtype" => Object::name("Form"),
+                        "BBox" => vec![Object::from(0), Object::from(0), Object::from(64), Object::from(64)],
+                        "Resources" => dict! { "XObject" => dict! { "Fn" => Object::reference(id + 1) } },
+                    },
+                    body,
+                )),
+            ));
+        }
+        let resources = Object::from(dict! { "XObject" => dict! { "Fn" => Object::reference(5) } });
+        one_page(64, b"/Fn Do\n", resources, more)
+    };
+    render(&forms(7)).unwrap();
+    out_of_memory(render(&forms(20)));
+}
+
+/// The glyph outlines text holds at once, in the paths a string is drawn
+/// into until it's painted and a clip's until its text object ends, are
+/// charged to the render's memory as far as they pass the most held before: a
+/// clip of many glyphs stops on it, and as many glyphs drawn a string at a
+/// time don't.
+#[test]
+fn the_outlines_text_holds_at_once_are_charged_to_memory() {
+    let resources = || Object::from(dict! { "Font" => dict! { "F1" => Std14::Helvetica.dict() } });
+    let mut clip = b"BT /F1 12 Tf 7 Tr 0 10 Td (".to_vec();
+    clip.extend(std::iter::repeat_n(b'W', 4_000));
+    clip.extend_from_slice(b") Tj ET 0 0 1 rg 0 0 64 64 re f\n");
+    let clip = one_page(64, &clip, resources(), Vec::new());
+    let mut roomy = Budget::default();
+    render_spending(&clip, 64, &mut roomy).unwrap();
+    assert!(roomy.bytes_used() > 1 << 20, "{}", roomy.bytes_used());
+    let mut budget = Bounds::DEFAULT.with_memory(1 << 20).budget();
+    let err = render_spending(&clip, 64, &mut budget).unwrap_err();
+    assert!(
+        matches!(err, Error::Budget(BudgetExhausted::Bytes { .. })),
+        "{err:?}"
+    );
+
+    let mut strings = b"BT /F1 12 Tf 0 10 Td".to_vec();
+    for _ in 0..4_000 {
+        strings.extend_from_slice(b" (W) Tj");
+    }
+    strings.extend_from_slice(b" ET\n");
+    let strings = one_page(64, &strings, resources(), Vec::new());
+    let mut budget = Bounds::DEFAULT.with_memory(1 << 20).budget();
+    render_spending(&strings, 64, &mut budget).unwrap();
+    assert!(budget.bytes_used() < 1 << 18, "{}", budget.bytes_used());
+
+    // A clip's outlines are let go as its text object ends.
+    let mut clips = Vec::new();
+    for _ in 0..400 {
+        clips.extend_from_slice(b"q BT /F1 12 Tf 7 Tr 0 10 Td (WWWWWWWWWW) Tj ET Q\n");
+    }
+    let clips = one_page(64, &clips, resources(), Vec::new());
+    let mut budget = Bounds::DEFAULT.with_memory(1 << 20).budget();
+    render_spending(&clips, 64, &mut budget).unwrap();
+    assert!(budget.bytes_used() < 1 << 18, "{}", budget.bytes_used());
+}
+
+/// Transparency groups nest `LAYER_DEPTH` deep, and one more stops the
+/// render.
+#[test]
+fn groups_nest_layer_depth_deep_and_no_deeper() {
+    let chain = |depth: u32| {
+        let mut more = Vec::new();
+        for i in 0..depth {
+            let id = 5 + i;
+            let last = i + 1 == depth;
+            let body = if last {
+                b"0 0 1 rg 0 0 64 64 re f\n".to_vec()
+            } else {
+                b"/Gn Do\n".to_vec()
+            };
+            let mut form = dict! {
+                "Type" => Object::name("XObject"),
+                "Subtype" => Object::name("Form"),
+                "BBox" => vec![Object::from(0), Object::from(0), Object::from(64), Object::from(64)],
+                "Group" => dict! { "S" => Object::name("Transparency"), "I" => true },
+            };
+            if !last {
+                form.set(
+                    "Resources",
+                    dict! { "XObject" => dict! { "Gn" => Object::reference(id + 1) } },
+                );
+            }
+            more.push((id, Object::from(Stream::new(form, body))));
+        }
+        let resources = Object::from(dict! { "XObject" => dict! { "Gn" => Object::reference(5) } });
+        one_page(64, b"/Gn Do\n", resources, more)
+    };
+    assert_eq!(pdf_raster::LAYER_DEPTH, 32);
+    let (pix, _) = render_spending(&chain(32), 16, &mut Budget::default()).unwrap();
+    assert_eq!(pix.pixel_rgba8(8, 8), Some([0, 0, 255, 255]));
+    assert!(matches!(
+        render_spending(&chain(33), 16, &mut Budget::default()),
+        Err(Error::Limit(LimitKind::LayerDepth))
+    ));
+}
+
+/// A pixmap the allocator can't give, its size the caller's, is refused as
+/// past the dimensions, not an abort: 2^30 on a side is 4 EiB of pixels.
+#[test]
+fn a_pixmap_past_what_can_be_allocated_is_refused() {
+    let side = 1 << 30;
+    assert!(matches!(
+        Pixmap::new(side, side, PixelFormat::Rgba8),
+        Err(Error::Limit(LimitKind::Dimensions))
+    ));
+    assert_eq!(
+        Pixmap::new(3, 2, PixelFormat::Rgba8).unwrap().as_bytes(),
+        [0; 24]
+    );
 }

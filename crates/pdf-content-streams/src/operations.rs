@@ -6,13 +6,14 @@ use std::fmt;
 use std::iter::FusedIterator;
 use std::ops::Range;
 
+use pdf_objects::limits::Budget;
 use tinyvec::TinyVec;
 
 use crate::error::Error;
 use crate::fault::{self, Fault, Sink};
 use crate::inline::{Found, InlineImage, ResCx};
 use crate::iter;
-use crate::limits::Limits;
+use crate::limits::CodedEnds;
 use crate::operand::Operand;
 use crate::operator::Operator;
 use crate::tokens::{Tok, Tokens, tokens};
@@ -24,10 +25,12 @@ type Ranges = TinyVec<[Range<usize>; 16]>;
 
 /// The operations of `s`, in order: each operator, or inline image, with
 /// the operands before it ([`Operation`]). They're its [`tokens`], read
-/// under `limits`, grouped: operands at the end, which no operator takes,
-/// are no operation. After an error there's nothing more.
+/// spending `budget`, grouped: operands at the end, which no operator
+/// takes, are no operation. After an error there's nothing more. They own
+/// the budget, and give back what's left
+/// ([`into_budget`](Operations::into_budget)), as the tokens do.
 ///
-/// Every operand is kept, up to [`Limits::operands`], past which is the
+/// Every operand is kept, up to [`OPERANDS`](crate::OPERANDS), past which is the
 /// error [`tokens`] gives, where the first past it starts: PDFium keeps
 /// the last sixteen, which are [`Operation::arg`]`(0)` to `arg(15)`, and
 /// a reader that counts them, or reads a color with more components,
@@ -38,10 +41,11 @@ type Ranges = TinyVec<[Range<usize>; 16]>;
 /// same.
 ///
 /// ```
-/// use pdf_content_streams::{Limits, ResCx, operations};
+/// use pdf_content_streams::pdf_objects::limits::Budget;
+/// use pdf_content_streams::{ResCx, operations};
 ///
 /// let content = b"q 1 0 0 1 72 720 cm /F1 12 Tf Q 3";
-/// let read: Vec<_> = operations(content, &ResCx::none(), &Limits::DEFAULT)
+/// let read: Vec<_> = operations(content, &ResCx::none(), Budget::default())
 ///     .collect::<Result<_, _>>()
 ///     .unwrap();
 /// let names: Vec<_> = read.iter().map(|op| op.name()).collect();
@@ -52,15 +56,14 @@ type Ranges = TinyVec<[Range<usize>; 16]>;
 /// assert_eq!(cm.operands().len(), 6);
 /// assert_eq!(cm.arg(0).unwrap().bytes(), b"720");
 /// ```
-pub fn operations<'a, 'r>(s: &'a [u8], res: &'r ResCx, limits: &Limits) -> Operations<'a, 'r> {
-    Operations::new(tokens(s, res, limits))
+pub fn operations<'a, 'r>(s: &'a [u8], res: &'r ResCx, budget: Budget) -> Operations<'a, 'r> {
+    Operations::new(tokens(s, res, budget))
 }
 
 /// A content stream's operations, in order ([`operations`]), and where
 /// ISO 32000-2 would read them otherwise told to `S`, a
-/// [`Sink`]: none for `()`.
+/// [`Sink`]: none for `()`. Not `Clone`, as their [`Tokens`] aren't.
 #[must_use = "operations are lazy: nothing is read until one is asked for"]
-#[derive(Clone)]
 pub struct Operations<'a, 'r, S = ()> {
     tokens: Tokens<'a, 'r, S>,
 }
@@ -79,12 +82,13 @@ impl<'a, 'r, S> Operations<'a, 'r, S> {
     ///
     /// ```
     /// use pdf_content_streams::fault::Fault;
-    /// use pdf_content_streams::{Limits, ResCx, operations};
+    /// use pdf_content_streams::pdf_objects::limits::Budget;
+    /// use pdf_content_streams::{ResCx, operations};
     ///
     /// let content = b"q 0 0 m 9 9 l S Q 1 2";
     /// let mut kept = Vec::new();
     /// let res = ResCx::none();
-    /// let read = operations(content, &res, &Limits::DEFAULT);
+    /// let read = operations(content, &res, Budget::default());
     /// let read = read.with_sink(&mut kept);
     /// assert_eq!(read.count(), 5);
     /// assert_eq!(kept, [(18..21, Fault::Trailing { count: 2 })]);
@@ -97,6 +101,51 @@ impl<'a, 'r, S> Operations<'a, 'r, S> {
         Operations {
             tokens: self.tokens.with_sink(sink),
         }
+    }
+
+    /// The same operations, inline images' DCT and CCITTFax data's ends
+    /// found as `ends` says ([`Tokens::coded_ends`]).
+    ///
+    /// ```
+    /// use pdf_content_streams::pdf_objects::limits::Bounds;
+    /// use pdf_content_streams::{CodedEnds, ResCx, operations};
+    ///
+    /// // Flate data that decodes to 300 bytes, which finding its end
+    /// // spends: 5 units of work, of 64 bytes each.
+    /// let content = b"BI /W 300 /H 1 /BPC 8 /CS /G /F /Fl ID \x78\xda\x63\x60\x18\x05\xc4\x02\x00\x01\x2c\x00\x01 EI Q";
+    /// let res = ResCx::none();
+    /// let mut budget = Bounds::DEFAULT.with_work(100).budget();
+    /// let mut read = operations(content, &res, budget.take()).coded_ends(CodedEnds::StandIn);
+    /// assert!(read.next().unwrap().unwrap().inline_image().is_some());
+    /// assert_eq!(read.budget().work_used(), 5);
+    /// // What's left, given back.
+    /// budget = read.into_budget();
+    /// assert_eq!(budget.work_remaining(), 95);
+    /// ```
+    pub fn coded_ends(self, ends: CodedEnds) -> Operations<'a, 'r, S> {
+        Operations {
+            tokens: self.tokens.coded_ends(ends),
+        }
+    }
+
+    /// What's left of the budget the operations were given
+    /// ([`Tokens::budget`]).
+    #[must_use]
+    pub fn budget(&self) -> &Budget {
+        self.tokens.budget()
+    }
+
+    /// The budget the operations were given, for a caller to charge what
+    /// it does with each operation to ([`Tokens::budget_mut`]).
+    pub fn budget_mut(&mut self) -> &mut Budget {
+        self.tokens.budget_mut()
+    }
+
+    /// What's left of the budget the operations were given, given back
+    /// ([`Tokens::into_budget`]).
+    #[must_use]
+    pub fn into_budget(self) -> Budget {
+        self.tokens.into_budget()
     }
 }
 

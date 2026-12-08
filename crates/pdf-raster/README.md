@@ -7,7 +7,7 @@ Zero-I/O pure-Rust PDF 2D page, Form XObject, annotation, and interactive form r
 ## Core Concepts
 
 - **Viewer-aligned `Viewport`s & `Pixmap` formats:**
-  - `Viewport::Page` (`RenderOpts::page_width`), `Viewport::Tile` (zoomed sub-rectangle tile), `Viewport::Dpi` (`RenderOpts::dpi`, honoring page `/UserUnit` under `Rules::Iso` and matching PDFium's unscaled user units under `Rules::Pdfium`), and `Viewport::Custom` (explicit affine `PageSpace -> DeviceSpace` matrix) resolve closed-form transforms over `PageGeom` and check `Limits` before allocating pixel buffers.
+  - `Viewport::Page` (`RenderOpts::page_width`), `Viewport::Tile` (zoomed sub-rectangle tile), `Viewport::Dpi` (`RenderOpts::dpi`, honoring page `/UserUnit` under `Rules::Iso` and matching PDFium's unscaled user units under `Rules::Pdfium`), and `Viewport::Custom` (explicit affine `PageSpace -> DeviceSpace` matrix) resolve closed-form transforms over `PageGeom` and refuse an area past `MAX_PIXELS` (7680 × 4320, an 8K screen's, whatever the shape and the engine) before allocating pixel buffers; a larger picture is drawn in tiles. The pure-Rust engine also draws no more than 65,535 pixels a side.
   - Outputs straight `RGBA8` (`PixelFormat::Rgba8`), straight `BGRA8` (`PixelFormat::Bgra8`, matching `BGRA8Unorm` GPU textures and PDFium's `FPDFBitmap_BGRA`), or premultiplied `RGBA8` (`PixelFormat::Rgba8Premul`), with zero-dependency PNG export (`Pixmap::to_png`), `RgbaImage` conversion (`Pixmap::to_rgba_image`), and redacted `Debug` formatting that never prints pixel contents.
 - **2D PDF imaging pipeline (`Renderer`, `render_page`, `render_page_with`, `render_content`, `render_content_with`):**
   - **Paths & clips:** `NonZero` and `EvenOdd` fills, anisotropic user-space strokes, caps, joins, miter limits, dash patterns, `0 w` device hairlines, `W`/`W*` path clips, `4..=7 Tr` glyph-outline text clips, and Form XObject `/BBox` clips.
@@ -17,7 +17,7 @@ Zero-I/O pure-Rust PDF 2D page, Form XObject, annotation, and interactive form r
   - **Optional content, annotations & AcroForms:** Evaluates catalog `/OCProperties` (`/OCG`, `/OCMD`, `/AS`, and `/Usage` `/View` vs. `/Print`), draws written `/AP /N` streams, and optionally synthesizes missing annotation and AcroForm widget appearances (`Appearances::Synthesize` vs. `Appearances::WrittenOnly`) without mutating the document.
 - **A page in, pixels out:** The crate opens no file and holds no document. Opening one from its bytes and swapping engines behind a trait (`RenderBackend`, `RenderedDoc`, the pure-Rust `RustBackend`, the optional `PdfiumBackend`) is [pdfs](https://crates.io/crates/pdfs)'s, which draws through this crate.
 - **Supported vs. approximated constructs (`RenderSummary::approximated` & `Fault`):** Non-isolated (`/I false`), knockout (`/K true`), or non-sRGB (`/CS`) transparency groups composite as isolated `sRGB` groups (`Fault::ApproximatedGroup`); `ShadingType 6` and `7` patch meshes are skipped after painting any `/Background` (`Fault::UnsupportedShading`); unembedded fonts without a matching `FontFallback` face use built-in legibility contours (`Fault::SubstitutedFont`); and overprint, `/TR2` transfer curves, and halftone screens are not modeled. Every approximation sets `RenderSummary::approximated = true`.
-- **Resource budgets, cooperative cancellation & unwind note:** Coordinates, dash expansions, layer nesting, and retained scene caches (`Limits::max_scene_bytes`) are bounded upfront, and `RenderOpts::with_stop` aborts queued or in-flight renders with `Error::Cancelled`. Internal calls into third-party rasterizer dependencies are additionally guarded with `std::panic::catch_unwind` (`Error::RasterizerPanic` under `panic = "unwind"`; under `panic = "abort"`, an upstream dependency panic aborts).
+- **Resource budgets, cooperative cancellation & unwind note:** A render spends the `Budget` it's given (`pdf_objects::limits`) across everything it draws: the content interpreted, the streams and images decoded, what its canvases record until they're drawn (a group's layer among them), the soft masks, pattern cells and shading grids it draws offscreen, the outlines of its text, what its scene caches keep, and its annotations and form; past it, it stops with `Error::Budget` (or the error of the crate whose charge ran it out). A buffer drawn offscreen stays charged until the render returns, so a page of many soft masks needs more of it the finer it's drawn: one that needs a fraction of `Bounds::DEFAULT`'s memory at 72 dpi can need more than all of it at 300 dpi. It stops at constants of its own beside: `MAX_PIXELS`, `LAYER_DEPTH` (32 nested layers), `TILE_SIDE` (a pattern's cell drawn at 2,048 pixels a side at most) and `SHADING_SAMPLES` (1,048,576 samples a shading). Coordinates and dash expansions are clamped before the rasterizer runs, and `RenderOpts::with_stop` aborts queued or in-flight renders with `Error::Cancelled`. Internal calls into third-party rasterizer dependencies are additionally guarded with `std::panic::catch_unwind` (`Error::RasterizerPanic` under `panic = "unwind"`; under `panic = "abort"`, an upstream dependency panic aborts).
 
 ## Quickstart
 
@@ -28,9 +28,9 @@ use std::collections::BTreeMap;
 
 use pdf_raster::pdf_content_streams::{Color, Reserved};
 use pdf_raster::pdf_gfx::{Canvas, Rect, Rotation};
+use pdf_raster::pdf_objects::limits::Budget;
 use pdf_raster::pdf_objects::pdf_tokenizer::Rules;
 use pdf_raster::pdf_objects::{Object, ObjectId, Stream, Unreadable, Why, WithStreams, dict};
-use pdf_raster::pdf_semantics::Limits as SemLimits;
 use pdf_raster::pdf_semantics::pages::pages;
 use pdf_raster::{RenderCache, RenderOpts, Viewport, render_page};
 
@@ -74,7 +74,7 @@ let provider = WithStreams::new(&objects, |id, limit| {
     Ok(data.to_vec())
 });
 
-let table = pages(provider, &catalog, Rules::Pdfium, &SemLimits::DEFAULT, &mut ()).unwrap();
+let table = pages(provider, &catalog, Rules::Pdfium, &mut ()).unwrap();
 let opts = RenderOpts::with_viewport(Viewport::Page {
     width: 200,
     rotation: Rotation::R0,
@@ -86,6 +86,7 @@ let (pixmap, _) = render_page(
     &RenderCache::default(),
     None,
     &opts,
+    &mut Budget::default(),
 )
 .unwrap();
 
