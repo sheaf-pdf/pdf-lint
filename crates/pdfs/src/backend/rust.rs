@@ -97,7 +97,7 @@ impl RustBackend {
         }
     }
 
-    /// Configures reader [`Options`] (limits, rules, Flate backend).
+    /// Configures reader [`Options`] (bounds, rules, Flate backend).
     #[must_use]
     pub const fn with_options(mut self, options: Options<'static>) -> Self {
         self.options = options;

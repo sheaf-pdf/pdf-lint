@@ -36,6 +36,7 @@ use std::collections::HashMap;
 use std::hint::black_box;
 
 use criterion::{Criterion, Throughput};
+use pdfs::Options;
 use pdfs::pdf_content_streams::{ContentWriter, Join, Paint, Res, ResCx, Reserved};
 use pdfs::pdf_filters::{Backend, Prediction};
 use pdfs::pdf_fonts::Fonts;
@@ -49,7 +50,6 @@ use pdfs::pdf_semantics::pages::{self, Inheritable};
 use pdfs::pdf_structure::read::{self, Faults, Reading};
 use pdfs::pdf_structure::write::{self, Deflate};
 use pdfs::pdf_structure::{Document, XrefKind};
-use pdfs::{Limits, Options};
 
 /// How many pages the file has.
 const PAGES: u32 = 2_000;
@@ -183,24 +183,23 @@ fn direct_content(reading: &Reading<&[u8]>) -> Vec<Vec<u8>> {
 
 /// The direct side's text: each page's content joined and its color spaces
 /// counted, then the strings it shows walked, over fonts read once a file and a
-/// font budget each page, as the facade reads it; each page's text.
+/// budget of the bounds each page, as the facade reads it; each page's text.
 fn direct_text(reading: &Reading<&[u8]>) -> Vec<String> {
     let catalog = pdfs::pdf_semantics::catalog(reading, reading.trailer().dict());
     let catalog = catalog.unwrap().unwrap();
-    let limits = Limits::DEFAULT;
     let table = pages::pages(reading, catalog, Rules::Pdfium, &mut ()).unwrap();
     let fonts = Fonts::default();
     let bounds = Bounds::DEFAULT;
     (table.iter())
         .map(|page| {
+            let mut budget = bounds.budget();
             let mut join = Join::new(&bounds);
             if let Some(contents) = page.dict.and_then(|dict| dict.get(b"Contents")) {
                 join.push_contents(reading, contents).unwrap();
             }
             let resources = page.attribute(Inheritable::Resources).map(|a| a.written);
-            let res = ResCx::read(reading, resources, &mut bounds.budget()).unwrap();
+            let res = ResCx::read(reading, resources, &mut budget).unwrap();
             let content = join.finish();
-            let mut budget = bounds.with_memory(limits.font_budget).budget();
             let shown =
                 pdfs::pdf_fonts::shown(reading, &fonts, resources, &content, &res, &mut budget);
             shown.text()

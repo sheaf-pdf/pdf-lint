@@ -24,7 +24,7 @@ use pdfs::pdf_structure::read::{ByteSource, Faults, Identity};
 use pdfs::pdf_structure::write::{self, Encryptor, Pack};
 use pdfs::pdf_structure::{Document, Encryption, Source as _, XrefKind};
 use pdfs::pdf_tokenizer::Rules;
-use pdfs::{Error, Limits, Options};
+use pdfs::{Error, Options};
 
 fn r(n: u32) -> Object {
     Object::reference(n)
@@ -70,7 +70,9 @@ fn one_page(content: &str) -> Vec<u8> {
 }
 
 /// The defaults are a viewer's: PDFium's rules, zlib-rs, no
-/// fault looked for, each crate's caps, no password.
+/// fault looked for, the default bounds, no password; and the bounds a file's
+/// opened with are its reading's, and what its edited document reads itself
+/// within.
 #[test]
 fn the_defaults_are_a_viewers() {
     let options = Options::DEFAULT;
@@ -78,13 +80,23 @@ fn the_defaults_are_a_viewers() {
     assert_eq!(options.flate, Backend::ZlibRs);
     assert_eq!(options.faults, Faults::Off);
     assert_eq!(options.bounds, Bounds::DEFAULT);
-    assert_eq!(options.limits, Limits::DEFAULT);
     assert!(options.passwords.is_empty());
     let pdf = pdfs::from_bytes(one_page("0 0 m")).unwrap();
     assert_eq!(pdf.rules(), Rules::Pdfium);
     assert_eq!(*pdf.reading().bounds(), Bounds::DEFAULT);
-    assert_eq!(*pdf.limits(), Limits::DEFAULT);
+    assert_eq!(*pdf.bounds(), Bounds::DEFAULT);
     assert!(pdf.identity().is_none());
+    assert_eq!(*pdf.edit().unwrap().bounds(), Bounds::DEFAULT);
+    assert_eq!(*pdfs::Document::new().bounds(), Bounds::DEFAULT);
+
+    let mut small = Options::DEFAULT;
+    small.bounds = Bounds::DEFAULT
+        .with_stream_bytes(1 << 20)
+        .with_work(1 << 10);
+    let pdf = small.from_bytes(one_page("0 0 m")).unwrap();
+    assert_eq!(*pdf.reading().bounds(), small.bounds);
+    assert_eq!(*pdf.bounds(), small.bounds);
+    assert_eq!(*pdf.edit().unwrap().bounds(), small.bounds);
 }
 
 /// A page's `/Contents` joined whole, a space between each stream, an
@@ -433,6 +445,161 @@ fn encrypted() -> Vec<u8> {
         &objects,
         dict! { "Root" => r(1), "Info" => r(5) },
     )
+}
+
+/// A file of one page whose catalog's form lists a text field, 6, a check
+/// box, 7, and object 8, whose body is `eighth`, as written.
+fn form_file(eighth: &[u8]) -> Vec<u8> {
+    let objects: [(u32, &[u8]); 7] = [
+        (1, b"<< /Type /Catalog /Pages 2 0 R /AcroForm 5 0 R >>"),
+        (
+            2,
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>",
+        ),
+        (3, b"<< /Type /Page /Parent 2 0 R >>"),
+        (5, b"<< /Fields [6 0 R 7 0 R 8 0 R] >>"),
+        (6, b"<< /FT /Tx /T (name) /V (Ada) >>"),
+        (7, b"<< /FT /Btn /T (agreed) /V /Yes >>"),
+        (8, eighth),
+    ];
+    fixture::assembled("1.7", &objects, "<< /Root 1 0 R /Size 9 >>")
+}
+
+/// A file's interactive form, read by its rules within a budget of its
+/// bounds: its fields as typed; none where its catalog names none; a field
+/// that's damaged told and left out, the rest read; and a form past the
+/// budget, or whose names are behind a password no one gave, refused
+/// through `Error::Forms`, pdf-forms' error kept and said as it says it.
+#[test]
+fn a_files_form_is_read_within_its_bounds() {
+    use pdfs::forms::Fault;
+    use pdfs::pdf_objects::limits::BudgetExhausted;
+    use pdfs::prelude::{Field, FieldKind, FieldValue, Form};
+
+    /// What a field reads as: its name, its kind and its value.
+    fn read<'o>(field: &Field<'o>) -> (Option<String>, Option<FieldKind>, Option<FieldValue<'o>>) {
+        let value = field.value().cloned();
+        (field.partial_name().map(str::to_owned), field.kind(), value)
+    }
+    let named = |name: &str| Some(name.to_owned());
+    let ada = Some(FieldValue::Text("Ada".into()));
+    let yes = Some(FieldValue::State(b"Yes"));
+
+    let file = form_file(b"<< /FT /Tx /T (third) /V (C) >>");
+    let pdf = pdfs::from_bytes(&file[..]).unwrap();
+    let form: Form<'_> = pdf.form().unwrap().unwrap();
+    let fields: Vec<_> = form.fields().iter().map(read).collect();
+    assert_eq!(
+        fields,
+        [
+            (named("name"), Some(FieldKind::Text), ada.clone()),
+            (named("agreed"), Some(FieldKind::CheckBox), yes.clone()),
+            (
+                named("third"),
+                Some(FieldKind::Text),
+                Some(FieldValue::Text("C".into()))
+            ),
+        ]
+    );
+
+    // No form.
+    let pdf = pdfs::from_bytes(one_page("0 0 m")).unwrap();
+    assert!(pdf.form().unwrap().is_none());
+    let mut faults = Vec::new();
+    assert!(pdf.form_with(&mut faults).unwrap().is_none());
+    assert!(faults.is_empty(), "{faults:?}");
+
+    // A field whose dictionary never closes: told, and the rest read, the
+    // same with faults looked for and without.
+    let file = form_file(b"<< /FT /Tx /T (third) /V (C)");
+    let pdf = pdfs::from_bytes(&file[..]).unwrap();
+    let mut faults = Vec::new();
+    let form = pdf.form_with(&mut faults).unwrap().unwrap();
+    let fields: Vec<_> = form.fields().iter().map(read).collect();
+    assert_eq!(
+        fields,
+        [
+            (named("name"), Some(FieldKind::Text), ada),
+            (named("agreed"), Some(FieldKind::CheckBox), yes),
+        ]
+    );
+    let told: Vec<_> = faults.iter().map(|(_, fault)| fault).collect();
+    assert_eq!(told, [&Fault::DamagedObject(ObjectId::new(8, 0))]);
+    let quiet = pdf.form().unwrap().unwrap();
+    assert_eq!(quiet.fields().iter().map(read).collect::<Vec<_>>(), fields);
+
+    // Past the budget's work, a unit a field: refused, pdf-forms' error
+    // kept.
+    let file = form_file(b"<< /FT /Tx /T (third) /V (C) >>");
+    let mut options = Options::DEFAULT;
+    options.bounds = Bounds::DEFAULT.with_work(2);
+    let pdf = options.from_bytes(&file[..]).unwrap();
+    let refused = pdf.form().unwrap_err();
+    let Error::Forms(pdfs::forms::Error::Budget(BudgetExhausted::Work { limit: 2, .. })) = &refused
+    else {
+        panic!("{refused:?}");
+    };
+    let Error::Forms(forms) = &refused else {
+        unreachable!();
+    };
+    assert_eq!(refused.to_string(), forms.to_string());
+    assert!(matches!(
+        pdf.form_with(&mut Vec::new()).unwrap_err(),
+        Error::Forms(pdfs::forms::Error::Budget(_))
+    ));
+    let mut options = Options::DEFAULT;
+    options.bounds = Bounds::DEFAULT.with_work(3);
+    let pdf = options.from_bytes(&file[..]).unwrap();
+    assert_eq!(pdf.form().unwrap().unwrap().fields().len(), 3);
+
+    // Its field's name behind a password: refused as locked, never read as
+    // ciphertext.
+    let objects = [
+        (
+            1,
+            Body::from(dict! {
+                "Type" => Object::name("Catalog"), "Pages" => r(2), "AcroForm" => r(5),
+            }),
+        ),
+        (
+            2,
+            Body::from(
+                dict! { "Type" => Object::name("Pages"), "Kids" => vec![r(3)], "Count" => 1 },
+            ),
+        ),
+        (
+            3,
+            Body::from(dict! { "Type" => Object::name("Page"), "Parent" => r(2) }),
+        ),
+        (5, Body::from(dict! { "Fields" => vec![r(6)] })),
+        (
+            6,
+            Body::from(dict! { "FT" => Object::name("Tx"), "T" => Object::text("name") }),
+        ),
+    ];
+    let file = fixture::encrypted(&aes256(), &objects, dict! { "Root" => r(1) });
+    let locked = pdfs::from_bytes(&file[..]).unwrap();
+    assert_eq!(*locked.encryption(), Encryption::Locked);
+    match locked.form().unwrap_err() {
+        Error::Forms(pdfs::forms::Error::Unreadable(unreadable)) => {
+            assert_eq!(unreadable.why, Why::Locked);
+        }
+        other => panic!("{other:?}"),
+    }
+    let given = [Password("user")];
+    let mut options = Options::DEFAULT;
+    options.passwords = &given;
+    let pdf = options.from_bytes(&file[..]).unwrap();
+    let form = pdf.form().unwrap().unwrap();
+    assert_eq!(form.fields()[0].partial_name(), Some("name"));
+
+    // A form's error is the facade's by `?`.
+    let error = pdfs::forms::Error::Budget(BudgetExhausted::Work {
+        used: 2,
+        requested: 1,
+        limit: 2,
+    });
+    assert!(matches!(Error::from(error.clone()), Error::Forms(forms) if forms == error));
 }
 
 /// An encrypted file opened by no password is locked: its page's content
@@ -814,7 +981,7 @@ fn no_debug_holds_a_files_text_or_a_password() {
         format!("{info:?}"),
         format!("{error:?}"),
         format!("{xmp:?}"),
-        format!("{:?}", pdf.limits()),
+        format!("{:?}", pdf.bounds()),
     ];
     for debug in debugs {
         assert!(!debug.contains(MARKER), "{debug}");

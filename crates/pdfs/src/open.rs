@@ -13,7 +13,6 @@ use pdf_structure::read::FileBytes;
 use pdf_structure::read::{self, ByteSource, Faults, Identity, Reading};
 
 use crate::error::Error;
-use crate::limits::Limits;
 use crate::pdf::Pdf;
 use crate::phases::phase;
 
@@ -66,14 +65,17 @@ pub struct Options<'a> {
     /// index here. None by default, for the empty password. They're
     /// borrowed for the open alone: nothing keeps them.
     pub passwords: &'a [Password<'a>],
-    /// The bounds its reading reads under ([`read::Options::bounds`]):
-    /// [`Bounds::DEFAULT`] by default. No stream it decodes comes to more
-    /// than `stream_bytes`, and the streams the reading decodes and keeps
-    /// to no more than `memory` in all.
+    /// The bounds it's read under, [`Bounds::DEFAULT`] by default: the only
+    /// limits a caller sets. Its reading reads under them
+    /// ([`read::Options::bounds`]): no stream it decodes comes to more than
+    /// `stream_bytes`, and the streams the reading decodes and keeps to no
+    /// more than `memory` in all. And each call that spends what a file may
+    /// make as large as it likes (a page's interpretation, its fonts, text
+    /// and images, a render, a form, a tree's walk, a linearization checked or
+    /// made, an edited document's reads) is given a budget of them of its own
+    /// ([`Bounds::budget`]). How deep a tree or content nests, the page tree's
+    /// size and how many pixels a render draws are each crate's constants.
     pub bounds: Bounds,
-    /// The caps each crate's calls run under: [`Limits::DEFAULT`] by
-    /// default.
-    pub limits: Limits,
     /// The rules it's read by: PDFium's by default, `Rules::Iso` for ISO
     /// 32000-2's. They're the rules the file is read by
     /// ([`read::Options::rules`]: its objects' tokens, its streams' filters,
@@ -100,12 +102,11 @@ pub struct Options<'a> {
 
 impl Options<'static> {
     /// The options a file is opened with unless it's given others: no
-    /// password but the empty one, [`Bounds::DEFAULT`], [`Limits::DEFAULT`],
-    /// and a viewer's reading, PDFium's rules, zlib-rs, no fault looked for.
+    /// password but the empty one, [`Bounds::DEFAULT`], and a viewer's
+    /// reading, PDFium's rules, zlib-rs, no fault looked for.
     pub const DEFAULT: Options<'static> = Options {
         passwords: &[],
         bounds: Bounds::DEFAULT,
-        limits: Limits::DEFAULT,
         rules: Rules::Pdfium,
         flate: Backend::ZlibRs,
         faults: Faults::Off,
@@ -125,7 +126,6 @@ impl fmt::Debug for Options<'_> {
         let mut s = f.debug_struct("Options");
         s.field("passwords", &self.passwords.len())
             .field("bounds", &self.bounds)
-            .field("limits", &self.limits)
             .field("rules", &self.rules)
             .field("flate", &self.flate)
             .field("faults", &self.faults);

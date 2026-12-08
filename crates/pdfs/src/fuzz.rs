@@ -33,7 +33,7 @@ use pdf_objects::{Resolve, Streams};
 #[cfg(feature = "embed")]
 use pdf_semantics::pages::Inheritable;
 
-use crate::{Document, Error, Limits, Options, Pdf};
+use crate::{Document, Error, Options, Pdf};
 
 /// The password of what [`read`] writes under a new encryption.
 const PASSWORD: &str = "fuzz";
@@ -49,6 +49,7 @@ struct Answers {
     claims: Result<Option<Claims>, String>,
     pages: Result<Vec<Result<Content, String>>, String>,
     verdict: Result<Verdict, String>,
+    form: Result<Option<usize>, String>,
 }
 
 /// What a page's content gave: its bytes, how many streams, and how many
@@ -103,8 +104,8 @@ pub struct Reached {
     pub registered: usize,
 }
 
-/// `pdf`'s answers, each page's content held within `limits`' cap on it and
-/// its operations walked to their end.
+/// `pdf`'s answers, each page's content held within its bounds'
+/// `stream_bytes` and its operations walked to their end.
 fn answers<S: ByteSource>(pdf: &Pdf<S>, reached: &mut Reached) -> Answers {
     let words = |error: Error| error.to_string();
     let oa1 = pdf.open_action().map_err(words);
@@ -294,6 +295,11 @@ fn answers<S: ByteSource>(pdf: &Pdf<S>, reached: &mut Reached) -> Answers {
     let vw = pdf.catalog_view().map_err(words);
     let mut vw_faults = Vec::new();
     assert_eq!(vw, pdf.catalog_view_with(&mut vw_faults).map_err(words));
+    let fields = |form: Option<pdf_forms::Form<'_>>| form.map(|form| form.fields().len());
+    let form = pdf.form().map(fields).map_err(words);
+    let mut form_faults = Vec::new();
+    let form_with = pdf.form_with(&mut form_faults).map(fields).map_err(words);
+    assert_eq!(form, form_with, "form fault sink invariance");
     Answers {
         version: pdf.version().map_err(words),
         catalog: pdf.catalog().map(|_| ()).map_err(words),
@@ -301,27 +307,18 @@ fn answers<S: ByteSource>(pdf: &Pdf<S>, reached: &mut Reached) -> Answers {
         claims: pdf.claims().map_err(words),
         pages,
         verdict,
+        form,
     }
-}
-
-/// Caps small enough that an input of a few hundred bytes meets them.
-fn small() -> Limits {
-    let mut limits = Limits::DEFAULT;
-    // A page's interpretation, its fonts, its text and its images, its
-    // annotations, its render and a linearization checked spend a budget of
-    // the file's bounds, which the capped read sets small.
-    limits.font_budget = 1 << 12;
-    limits
 }
 
 /// `data` read as a file by the facade, every answer `Ok` or an error,
 /// never a panic: opened from memory, which always opens; its version,
 /// catalog, document information dictionary, claims, page tree, each page's
-/// content joined within its cap and its operations walked, its fonts and its
-/// text, which fails only as its content does, and its linearization's
-/// verdict, which holds and is judged whole only where it's
-/// linearized. With faults kept, every answer the same as with none looked
-/// for, which finds none; and under small caps, the same promises. Its file
+/// content joined within its bounds and its operations walked, its fonts and
+/// its text, which fails only as its content does, its linearization's
+/// verdict, which holds and is judged whole only where it's linearized, and
+/// its form's fields, counted. With faults kept, every answer the same as with none looked
+/// for, which finds none; and under small bounds, the same promises. Its file
 /// edited, a page added to its page tree's root and a `/FreeText` to a page
 /// whose font the form's default resources are to hold, and saved whole:
 /// the annotation added or refused, and where it's added, the font in the
@@ -360,9 +357,13 @@ pub fn read(data: &[u8]) -> Reached {
 
     let mut capped = Options::DEFAULT;
     // A stream, a page's content joined and an XMP packet of 64 bytes at
-    // most, and a call's walk of four nodes, items or units of work.
-    capped.bounds = Bounds::DEFAULT.with_stream_bytes(64).with_work(4);
-    capped.limits = small();
+    // most, a call's walk of four nodes, items or units of work, and four
+    // KiB of memory a call, which a page's fonts and text, the reading's own
+    // cache among the rest, meet.
+    capped.bounds = Bounds::DEFAULT
+        .with_stream_bytes(64)
+        .with_work(4)
+        .with_memory(1 << 12);
     let pdf_capped = capped.from_bytes(data).expect("bytes in memory open");
     answers(&pdf_capped, &mut Reached::default());
     #[cfg(feature = "raster")]

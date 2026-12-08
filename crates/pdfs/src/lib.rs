@@ -31,8 +31,8 @@
 //!   claims, bookmarks ([`Pdf::outlines`]), page labels ([`Pdf::page_labels`]),
 //!   embedded/associated files ([`Pdf::embedded_files`],
 //!   [`Pdf::associated_files`]), optional content ([`Pdf::optional_content`]),
-//!   viewer preferences ([`Pdf::catalog_view`]), and linearization validity
-//!   ([`Pdf::linearized`]).
+//!   viewer preferences ([`Pdf::catalog_view`]), the interactive form's field
+//!   tree ([`Pdf::form`]), and linearization validity ([`Pdf::linearized`]).
 //! - **Create, edit, encrypt, and linearize** documents via [`Document::new`]
 //!   or [`Pdf::edit`]: draw pages with [`standard_font`] and [`pdf_gfx::Canvas`]
 //!   (including multiline `Canvas::text_box` under `text-layout`), draw Unicode
@@ -46,9 +46,11 @@
 //!   [`pdf_structure::Reading`] or [`pdf_structure::Document`]. Import common
 //!   types in one line with [`prelude`].
 //!
-//! What a file's reading decodes is bounded by [`Options::bounds`], resource
-//! limits across the other subsystems live in [`Limits`], and errors unify
-//! into [`Error`]. Untrusted files never cause panics. Methods ending in
+//! What a file's reading decodes is bounded by [`Options::bounds`], the only
+//! limits a caller sets: each call that spends what a file may make as large
+//! as it likes is given a budget of them of its own, and how deep a tree or
+//! content nests is each crate's constant. Errors unify into [`Error`].
+//! Untrusted files never cause panics. Methods ending in
 //! `_with` report recoverable spec departures to a
 //! [`fault::Sink`](pdf_objects::fault::Sink), while plain methods skip fault
 //! collection at zero cost.
@@ -142,7 +144,6 @@ pub use document::Document;
 #[cfg(feature = "embed")]
 pub use embed::EmbeddedFont;
 pub use error::Error;
-pub use limits::Limits;
 #[cfg(any(unix, windows))]
 pub use open::open;
 pub use open::{Options, from_bytes};
@@ -163,7 +164,6 @@ pub mod file;
 #[cfg(any(test, fuzzing))]
 #[doc(hidden)]
 pub mod fuzz;
-mod limits;
 mod open;
 pub mod page;
 mod pdf;
@@ -468,7 +468,6 @@ mod tests {
             shared::<pdf_gfx::WithFallback<'static, pdf_fonts::Std14, crate::EmbeddedFont>>();
         }
         shared::<crate::Options<'_>>();
-        shared::<crate::Limits>();
         shared::<crate::Error>();
         #[cfg(feature = "images")]
         {
@@ -645,6 +644,41 @@ mod tests {
                 crate::pdf_raster::LimitKind::Pixels
             ))
         ));
+
+        // A render spends a budget of the bounds its file was opened with, on
+        // EITHER `Page::render`, `Pdf` as a `RenderedDoc` OR `RustBackend`,
+        // `RenderOpts` holding none: with no work to spend, nothing is drawn.
+        let mut spent = Options::DEFAULT;
+        spent.bounds = crate::pdf_objects::limits::Bounds::DEFAULT.with_work(0);
+        let spent_pdf = spent.from_bytes(&bytes[..]).unwrap();
+        let spent_doc = RustBackend::new()
+            .with_options(spent)
+            .open(Arc::new(bytes.clone()), &[])
+            .unwrap();
+        let refusals = [
+            spent_pdf
+                .pages()
+                .unwrap()
+                .get(0)
+                .unwrap()
+                .render(&opts)
+                .unwrap_err(),
+            Error::from(RenderedDoc::render_page(&spent_pdf, 0, &opts).unwrap_err()),
+            Error::from(spent_doc.render_page(0, &opts).unwrap_err()),
+        ];
+        for refused in refusals {
+            assert!(
+                matches!(
+                    refused,
+                    Error::Raster(crate::pdf_raster::Error::Gfx(
+                        crate::pdf_gfx::Error::Budget(
+                            crate::pdf_objects::limits::BudgetExhausted::Work { limit: 0, .. }
+                        )
+                    ))
+                ),
+                "{refused:?}"
+            );
+        }
 
         // `From<BackendError> for Error` unwraps a boxed `pdfs::Error` directly,
         // from the engine's own failure and from a refusal alike:

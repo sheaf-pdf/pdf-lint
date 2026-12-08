@@ -168,11 +168,11 @@
 # derived, so that an input writes the same bytes each run, which a fourth
 # (`what_is_written_of_an_input_is_the_same_bytes_each_time`) holds.
 # `pdfs` calls `pdfs::fuzz::read`, a file read through the facade under its
-# defaults, with faults kept, the same, and under small caps: its version,
-# catalog, `/Info`, claims, pages, each page's content joined within its cap
+# defaults, with faults kept, the same, and under small bounds: its version,
+# catalog, `/Info`, claims, pages, each page's content joined within its bounds
 # and its operations walked, its fonts and its text, which fails only as its
-# content does, and its linearization's verdict, holding only where it's
-# linearized; its file edited, a page added and a `/FreeText` whose font the
+# content does, its linearization's verdict, holding only where it's
+# linearized, and its form's fields; its file edited, a page added and a `/FreeText` whose font the
 # form is to hold, and saved, written or refused, the font in the form's fonts
 # under the name its `/DA` gives wherever it's added;
 # and its document written in the clear and under a new

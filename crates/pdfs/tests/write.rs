@@ -954,6 +954,277 @@ fn a_linearized_save_plans_within_the_files_bounds() {
     assert_eq!(read_texts(&out).len(), 2);
 }
 
+/// A letter page's box, as a file writes it.
+fn letter() -> Vec<Object> {
+    vec![Object::from(0), 0.into(), 612.into(), 792.into()]
+}
+
+/// An annotation, 11, drawn by its appearance, 12, a square filled: what a
+/// page's flattening draws into its content.
+fn square_annotation() -> [(u32, Body); 2] {
+    let annot = dict! {
+        "Type" => Object::name("Annot"), "Subtype" => Object::name("Square"),
+        "Rect" => vec![Object::from(10), 10.into(), 20.into(), 20.into()],
+        "AP" => dict! { "N" => r(12) },
+    };
+    let form = dict! {
+        "Type" => Object::name("XObject"), "Subtype" => Object::name("Form"),
+        "BBox" => vec![Object::from(0), 0.into(), 10.into(), 10.into()],
+    };
+    [
+        (11, Body::from(annot)),
+        (12, Body::stream(form, b"0 0 10 10 re f")),
+    ]
+}
+
+/// `doc`, edited from `file`, saved whole, linearized and as an update of
+/// `file`: each save returned, and what it wrote, where it wrote, as the
+/// file it makes.
+fn saved_three_ways(file: &[u8], doc: &mut Document<'_>) -> [Result<Vec<u8>, Error>; 3] {
+    let whole = doc.to_bytes();
+    let options = doc.linearize_options();
+    let mut out = Vec::new();
+    let linearized = doc.save_linearized_to(&mut out, &options).map(|_| out);
+    let mut out = Vec::new();
+    let update = doc.save_update_to(&mut out);
+    let update = update.map(|_| [file, &out[..]].concat());
+    [whole, linearized, update]
+}
+
+/// What an edited document reads of itself is read within the bounds its
+/// file was read under, a budget of them a call: a page whose annotations
+/// are past their work is refused its flattening, nothing changed; within
+/// them, flattened. A new document reads within the defaults.
+#[test]
+fn a_flattening_reads_within_the_files_bounds() {
+    use pdfs::annots::FlattenOpts;
+    use pdfs::pdf_objects::limits::BudgetExhausted;
+
+    let page = dict! { "Annots" => vec![r(11)] };
+    let objects = objects_of(&[page], dict! {}, &square_annotation());
+    let file = fixture::file("1.7", &objects, dict! { "Root" => r(1) }, Xref::Table);
+    let page = ObjectId::new(3, 0);
+
+    // A page's annotations are a unit of work each.
+    let mut options = pdfs::Options::DEFAULT;
+    options.bounds = Bounds::DEFAULT.with_work(0);
+    let pdf = options.from_bytes(&file[..]).unwrap();
+    let mut doc = pdf.edit().unwrap();
+    assert_eq!(*doc.bounds(), options.bounds);
+    let refused = doc.flatten_page(page, FlattenOpts::DEFAULT).unwrap_err();
+    assert!(
+        matches!(
+            refused,
+            Error::Annots(pdfs::annots::Error::Budget(BudgetExhausted::Work {
+                limit: 0,
+                ..
+            }))
+        ),
+        "{refused:?}"
+    );
+    assert!(doc.save_update_to(&mut Vec::new()).unwrap().is_none());
+    let held = doc.structure().get_dict(page).unwrap();
+    assert!(held.has(b"Annots"));
+
+    options.bounds = Bounds::DEFAULT.with_work(1 << 10);
+    let pdf = options.from_bytes(&file[..]).unwrap();
+    let mut doc = pdf.edit().unwrap();
+    let plan = doc.flatten_page(page, FlattenOpts::DEFAULT).unwrap();
+    assert_eq!((plan.drawn_count, plan.removed_count), (1, 1));
+    assert!(!doc.structure().get_dict(page).unwrap().has(b"Annots"));
+
+    assert_eq!(*Document::new().bounds(), Bounds::DEFAULT);
+}
+
+/// A file whose outline's items loop through `/Next`, its catalog asking
+/// for its outline shown: read as far as the loop, and edited, saved whole,
+/// linearized and as an update, each returning and read back so; and its
+/// outline written anew from what was read, read back as written.
+#[test]
+fn an_outline_that_loops_is_written_without_hanging() {
+    use pdfs::pdf_semantics::outlines::OutlineNode;
+
+    let item = |title: &str, other: u32| {
+        dict! {
+            "Title" => Object::text(title), "Parent" => r(20),
+            "Next" => r(other), "Prev" => r(other),
+            "Dest" => vec![r(3), Object::name("Fit")],
+        }
+    };
+    let outlines = dict! {
+        "Type" => Object::name("Outlines"), "First" => r(21), "Last" => r(22), "Count" => 2,
+    };
+    let more = [
+        (20, Body::from(outlines)),
+        (21, Body::from(item("one", 22))),
+        (22, Body::from(item("two", 21))),
+    ];
+    let mut objects = objects_of(&[dict! {}], dict! { "MediaBox" => letter() }, &more);
+    let catalog = dict! {
+        "Type" => Object::name("Catalog"), "Pages" => r(2),
+        "Outlines" => r(20), "PageMode" => Object::name("UseOutlines"),
+    };
+    objects[0] = (1, Body::from(catalog));
+    let file = fixture::file("1.7", &objects, dict! { "Root" => r(1) }, Xref::Table);
+    let titles = |file: &[u8]| -> Vec<String> {
+        let pdf = pdfs::from_bytes(file).unwrap();
+        let items = pdf.outlines().unwrap().unwrap();
+        items.into_iter().map(|item| item.title).collect()
+    };
+    assert_eq!(titles(&file), ["one", "two"]);
+
+    let pdf = pdfs::from_bytes(&file[..]).unwrap();
+    let mut doc = pdf.edit().unwrap();
+    doc.add_page(LETTER);
+    for saved in saved_three_ways(&file, &mut doc) {
+        assert_eq!(titles(&saved.unwrap()), ["one", "two"]);
+    }
+
+    let read = pdf.outlines().unwrap().unwrap();
+    let nodes: Vec<_> = read
+        .iter()
+        .map(|item| OutlineNode::new(&item.title))
+        .collect();
+    doc.set_outlines(&nodes).unwrap();
+    for saved in saved_three_ways(&file, &mut doc) {
+        assert_eq!(titles(&saved.unwrap()), ["one", "two"]);
+    }
+}
+
+/// Files whose page trees loop, which the reader refuses as PDFium does,
+/// edited: one whose root's kid has the root for its kid, and one whose
+/// page's `/Parent`s go round. Its page is flattened by its number, none of
+/// the resources it'd inherit found, as `/Parent`s are followed only as deep
+/// as a page tree goes; a page is added under its root; and it's saved
+/// whole, linearized and as an update, each returning: the whole and the
+/// update written, the loop kept as it was and refused again, and the
+/// linearized refused, as a page tree that loops can't be laid out.
+#[test]
+fn a_page_tree_that_loops_is_written_without_hanging() {
+    use pdfs::annots::FlattenOpts;
+    use pdfs::pdf_semantics::pages;
+
+    let node = |parent: u32, kids: Vec<Object>| {
+        Body::from(dict! {
+            "Type" => Object::name("Pages"), "Parent" => r(parent), "Kids" => kids, "Count" => 1,
+        })
+    };
+    // A file of page 3, under `parent`, root 2 over the page and `kids`, and
+    // `more`.
+    let file = |parent: u32, kids: &[u32], more: Vec<(u32, Body)>| {
+        let page = dict! {
+            "Type" => Object::name("Page"), "Parent" => r(parent), "MediaBox" => letter(),
+            "Annots" => vec![r(11)],
+        };
+        let kids: Vec<Object> = [3].iter().chain(kids).map(|&kid| r(kid)).collect();
+        let root = dict! {
+            "Type" => Object::name("Pages"), "Count" => kids.len() as i64, "Kids" => kids,
+        };
+        let mut objects = vec![
+            (
+                1,
+                Body::from(dict! { "Type" => Object::name("Catalog"), "Pages" => r(2) }),
+            ),
+            (2, Body::from(root)),
+            (3, Body::from(page)),
+        ];
+        objects.extend(more);
+        objects.extend(square_annotation());
+        fixture::file("1.7", &objects, dict! { "Root" => r(1) }, Xref::Table)
+    };
+    // Node 4, a kid of the root, has the root for its kid.
+    let kid_loop = file(2, &[4], vec![(4, node(2, vec![r(2)]))]);
+    // The page's `/Parent` is 5, whose `/Parent` is 6, whose is 5.
+    let more = vec![(5, node(6, vec![r(3)])), (6, node(5, vec![r(5)]))];
+    let parent_loop = file(5, &[], more);
+
+    let page = ObjectId::new(3, 0);
+    for (file, refusal) in [
+        (kid_loop, pages::Error::Cycle),
+        (parent_loop, pages::Error::ParentLoop),
+    ] {
+        let refused = |pdf: &Pdf<&[u8]>| match pdf.pages().unwrap_err() {
+            Error::Pages(error) => assert_eq!(error, refusal),
+            other => panic!("{other:?}"),
+        };
+        let pdf = pdfs::from_bytes(&file[..]).unwrap();
+        refused(&pdf);
+        let mut doc = pdf.edit().unwrap();
+        assert!(matches!(doc.page_ids(), Err(Error::Pages(_))));
+
+        let plan = doc.flatten_page(page, FlattenOpts::DEFAULT).unwrap();
+        assert_eq!((plan.drawn_count, plan.removed_count), (1, 1));
+        let resources = doc.structure().get_dict(page).unwrap().get(b"Resources");
+        let resources = resources.and_then(Object::as_dict).unwrap();
+        let keys: Vec<_> = resources.iter().map(|(key, _)| key.to_vec()).collect();
+        assert_eq!(keys, [b"XObject".to_vec()]);
+
+        doc.add_page(LETTER);
+        let [whole, linearized, update] = saved_three_ways(&file, &mut doc);
+        for saved in [whole, update] {
+            let saved = saved.unwrap();
+            refused(&pdfs::from_bytes(&saved[..]).unwrap());
+        }
+        assert!(linearized.is_err());
+    }
+}
+
+/// The resources a page inherits are found as far up as a page tree goes,
+/// 1,024 nodes, as PDFium reads them: a page flattened under 100 nodes keeps
+/// the fonts its top node gives, with the appearance drawn beside them.
+#[test]
+fn a_flattened_page_keeps_what_it_inherits_from_far_up() {
+    use pdfs::annots::FlattenOpts;
+
+    const DEPTH: u32 = 100;
+    // Node 2 the root, each node from 100 to 100 + DEPTH - 2 under the one
+    // before, the page, 3, under the last.
+    let node = |n: u32| 100 + n;
+    let mut objects = vec![(
+        1,
+        Body::from(dict! { "Type" => Object::name("Catalog"), "Pages" => r(2) }),
+    )];
+    for n in 0..DEPTH - 1 {
+        let id = if n == 0 { 2 } else { node(n) };
+        let kid = if n + 1 == DEPTH - 1 { 3 } else { node(n + 1) };
+        let mut dict =
+            dict! { "Type" => Object::name("Pages"), "Kids" => vec![r(kid)], "Count" => 1 };
+        if n == 0 {
+            dict.set("MediaBox", letter());
+            dict.set("Resources", dict! { "Font" => dict! { "F1" => r(9) } });
+        } else {
+            dict.set("Parent", r(if n == 1 { 2 } else { node(n - 1) }));
+        }
+        objects.push((id, Body::from(dict)));
+    }
+    let page = dict! {
+        "Type" => Object::name("Page"), "Parent" => r(node(DEPTH - 2)),
+        "Contents" => r(10), "Annots" => vec![r(11)],
+    };
+    objects.push((3, Body::from(page)));
+    objects.push((9, Body::from(Std14::Courier.dict())));
+    objects.push((10, Body::stream(dict! {}, b"BT /F1 9 Tf (deep) Tj ET")));
+    objects.extend(square_annotation());
+    let file = fixture::file("1.7", &objects, dict! { "Root" => r(1) }, Xref::Table);
+    assert_eq!(read_texts(&file), ["deep"]);
+
+    let pdf = pdfs::from_bytes(&file[..]).unwrap();
+    let mut doc = pdf.edit().unwrap();
+    let page = ObjectId::new(3, 0);
+    let plan = doc.flatten_page(page, FlattenOpts::DEFAULT).unwrap();
+    assert_eq!((plan.drawn_count, plan.removed_count), (1, 1));
+    let resources = doc.structure().get_dict(page).unwrap().get(b"Resources");
+    let resources = resources.and_then(Object::as_dict).unwrap();
+    let fonts = resources.get(b"Font").and_then(Object::as_dict).unwrap();
+    assert_eq!(
+        fonts.get(b"F1").and_then(Object::as_reference),
+        Some(ObjectId::new(9, 0))
+    );
+    assert!(resources.has(b"XObject"));
+    let saved = doc.to_bytes().unwrap();
+    assert_eq!(read_texts(&saved), ["deep"]);
+}
+
 /// A page's box that isn't finite is written as the content writer writes
 /// such a number, 0, so every save writes; and a resource of no objects is
 /// never made, as no object would be its own.

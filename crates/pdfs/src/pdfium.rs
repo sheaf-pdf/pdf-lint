@@ -14,7 +14,7 @@
 //! document drawn and asked about is opened once.
 //!
 //! PDFium reads the file itself: nothing of the family's reader, its rules,
-//! its fault sinks or its limits beyond a pixmap's size applies to a document
+//! its fault sinks or its bounds beyond a pixmap's size applies to a document
 //! opened here.
 //!
 //! # Dynamic Linking & Semver Notes

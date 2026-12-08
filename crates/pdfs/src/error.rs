@@ -58,6 +58,12 @@ pub enum Error {
     /// (`pdf-annots`'s / `pdf-semantics`'s).
     #[error("{0}")]
     Annots(pdf_annots::Error),
+    /// Reading a document's interactive form failed (pdf-forms'): its
+    /// fields, widgets and items, or what's kept of them, past the call's
+    /// budget, or an object of it that doesn't read for the reader's own
+    /// reason ([`Pdf::form`](crate::Pdf::form)).
+    #[error("{0}")]
+    Forms(pdf_forms::Error),
     /// Decoding or re-encoding a PDF Image XObject or inline image failed
     /// (`pdf-images`'s, `images` feature).
     #[cfg(feature = "images")]
@@ -188,6 +194,12 @@ impl From<pdf_gfx::Error> for Error {
 impl From<pdf_annots::Error> for Error {
     fn from(error: pdf_annots::Error) -> Error {
         Error::Annots(error)
+    }
+}
+
+impl From<pdf_forms::Error> for Error {
+    fn from(error: pdf_forms::Error) -> Error {
+        Error::Forms(error)
     }
 }
 

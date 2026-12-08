@@ -1,6 +1,6 @@
 //! Pages' fonts and text through the facade, over files written by pdf-fixtures:
 //! the strings each page shows in its fonts, forms followed, each font read once a
-//! file, a page written in place, what a call's caps and budget leave unread, and a
+//! file, a page written in place, what a call's budget leaves unread, and a
 //! locked file.
 
 use std::sync::Arc;
@@ -10,9 +10,9 @@ use pdfs::pdf_content_streams::Pushed;
 use pdfs::pdf_crypt::Password;
 use pdfs::pdf_crypt::writer::{Kind, Settings};
 use pdfs::pdf_fonts::{Error as FontError, Unread};
-use pdfs::pdf_objects::limits::BudgetExhausted;
+use pdfs::pdf_objects::limits::{Bounds, BudgetExhausted};
 use pdfs::pdf_objects::{Dict, Object, ObjectId, Why, dict};
-use pdfs::{Error, Limits, Options};
+use pdfs::{Error, Options};
 
 fn r(n: u32) -> Object {
     Object::reference(n)
@@ -178,20 +178,19 @@ fn a_page_with_no_object_shows_its_text() {
     assert_eq!(page.fonts().unwrap().len(), 1);
 }
 
-/// The budget each call is given: a font past its memory is told, and what's
-/// shown in it isn't; each call has a budget of its own. (How deep forms are
-/// followed is pdf-content-streams' `FORM_DEPTH`, which pdf-fonts' own tests
-/// meet.)
+/// The budget each call is given of the file's bounds: a font past its memory
+/// is told, and what's shown in it isn't; each call has a budget of its own.
+/// (How deep forms are followed is pdf-content-streams' `FORM_DEPTH`, which
+/// pdf-fonts' own tests meet.)
 #[test]
 fn whats_past_the_budget_is_told() {
     let mut options = Options::DEFAULT;
 
-    // A budget a byte short of the `/ToUnicode`: F1 is told, each page, and the
-    // rest, what's shown and drawn, is within it.
+    // Memory a byte short of the `/ToUnicode`: F1 is told, each page, and the
+    // rest, what's shown and drawn, is within it. (The file keeps no object
+    // stream, which the reading's own cache would hold of the same bounds.)
     let short = a_is_z_spaced().len() - 1;
-    let mut limits = Limits::DEFAULT;
-    limits.font_budget = short;
-    options.limits = limits;
+    options.bounds = Bounds::DEFAULT.with_memory(short);
     let pdf = options.from_bytes(two_pages()).unwrap();
     let pages = pdf.pages().unwrap();
     for (page, text) in [(0, "CDE"), (1, "")] {

@@ -1,7 +1,8 @@
 //! Standalone file-level inspection functions over [`pdf_structure::Reading`].
 //!
 //! [`Pdf`](crate::Pdf) methods delegate to these functions using its configured
-//! rules and limits. Call them directly when you manage your own [`Reading`]
+//! rules, each with a budget of its bounds of its own. Call them directly when
+//! you manage your own [`Reading`]
 //! (version resolution, `/Info` metadata, XMP claims, and linearization checks).
 
 use pdf_linearize::check::{self, Verdict};
@@ -24,7 +25,6 @@ use pdf_semantics::{Fault, catalog};
 use pdf_structure::read::{ByteSource, Reading};
 
 use crate::error::Error;
-use crate::limits::Limits;
 use crate::phases::phase;
 
 /// The version of the file `reading` reads: the later, by number, of its
@@ -108,7 +108,7 @@ pub fn info<S: ByteSource, K: Sink<Fault> + ?Sized>(
 }
 
 /// What the file `reading` reads claims to conform to: its catalog's
-/// metadata stream's packet, read under `limits` (pdf-semantics'
+/// metadata stream's packet, read within `budget` (pdf-semantics'
 /// [`xmp::read_from`]); none where the catalog has no metadata stream.
 /// What departs from XMP is told to `sink`. A packet that isn't UTF-8 is
 /// told and has nothing read, so with `()` as the sink it reads as one that
@@ -146,9 +146,9 @@ pub fn claims<S: ByteSource, K: Sink<Fault> + ?Sized>(
 }
 
 /// Whether the file `reading` reads is linearized and its linearization
-/// holds (pdf-linearize's [`check`](pdf_linearize::family::check())), within
-/// a budget of the file's bounds: a whole read only where the file says
-/// it's linearized. What's wrong with it is told to `sink`, and what the
+/// holds (pdf-linearize's [`check`](pdf_linearize::family::check())), its
+/// facts' reads and the check within `budget`: a whole read only where the
+/// file says it's linearized. What's wrong with it is told to `sink`, and what the
 /// reader didn't read, for a cap, a password or filters it doesn't take, is
 /// said as not judged ([`Verdict::judged_whole`]), never as the file's.
 ///
@@ -166,7 +166,8 @@ pub fn claims<S: ByteSource, K: Sink<Fault> + ?Sized>(
 ///
 /// // Over the reading, every finding told: none.
 /// let mut findings = Vec::new();
-/// let verdict = pdfs::file::linearized(pdf.reading(), pdf.limits(), &mut findings).unwrap();
+/// let mut budget = pdf.bounds().budget();
+/// let verdict = pdfs::file::linearized(pdf.reading(), &mut budget, &mut findings).unwrap();
 /// assert!(verdict.linearized && verdict.holds && verdict.judged_whole);
 /// assert!(findings.is_empty());
 /// ```
@@ -177,11 +178,11 @@ pub fn claims<S: ByteSource, K: Sink<Fault> + ?Sized>(
 /// ([`family::Error::Read`](pdf_linearize::family::Error::Read)).
 pub fn linearized<S: ByteSource, K: check::Sink + ?Sized>(
     reading: &Reading<S>,
-    limits: &Limits,
+    budget: &mut Budget,
     sink: &mut K,
 ) -> Result<Verdict, pdf_linearize::family::Error> {
     phase!(DEBUG, "linearized", bytes = reading.size());
-    pdf_linearize::family::check(reading, &mut limits.bounds().budget(), sink)
+    pdf_linearize::family::check(reading, budget, sink)
 }
 
 /// Builds a [`DestTable`] from `reading`'s catalog (`/Names/Dests` and `/Dests`)
