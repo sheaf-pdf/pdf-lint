@@ -28,9 +28,10 @@
 //!   `Separation`, `DeviceN`, and (with the optional `icc` Cargo feature) `ICCBased` /
 //!   `/OutputIntents` profiles to sRGB under both `Rules::Iso` and `Rules::Pdfium`.
 //! - **Resource bounds (the call's [`Budget`](pdf_objects::limits::Budget), and constants):**
-//!   Each object looked up is a unit of the budget's work, and each stream decoded, sample
-//!   table and function kept is charged its bytes to its memory, one stream coming to at most its
-//!   [`stream_bytes`](pdf_objects::limits::Bounds::stream_bytes); nesting stops at
+//!   Each object looked up is a unit of the budget's work, and each lookup table, sample table
+//!   and function kept is charged its bytes to its memory; a profile's or a function's stream is
+//!   charged to the memory while it's held and to the work as it's decoded, one stream coming to
+//!   at most its [`stream_bytes`](pdf_objects::limits::Bounds::stream_bytes); nesting stops at
 //!   [`SPACE_DEPTH`], a PostScript calculator at [`POSTSCRIPT_OPS`] tokens and a stack of
 //!   [`POSTSCRIPT_STACK`], so cyclic or adversarial inputs cannot panic or exhaust memory/CPU.
 //!   Past what's left of the budget, what's left of a space doesn't load, and a fault says so.

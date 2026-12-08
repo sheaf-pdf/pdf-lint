@@ -19,7 +19,7 @@ use crate::space::{
     Cie, Colorant, DeviceN, Family, Icc, Indexed, LookupError, Separation, Space, table_90_decode,
 };
 #[cfg(feature = "icc")]
-use crate::walk::{StreamDecodeErr, decode_charged};
+use crate::walk::{StreamDecodeErr, decode_held};
 
 const D65_WHITE: [f32; 3] = [0.950_47, 1.0, 1.088_83];
 
@@ -259,9 +259,12 @@ impl fmt::Debug for PreparedSpace {
 impl PreparedSpace {
     /// Reads `value` as a [`Space`] and prepares it for color evaluation under `options`, spending
     /// `budget` as [`Space::read`] and [`Function::read`] do: a unit of work for each object
-    /// looked up, and each stream decoded (a profile, a lookup table, a tint transform's) and
-    /// each function kept charged its bytes, one stream coming to at most
-    /// [`Budget::stream_limit`].
+    /// looked up, and a lookup table and each function kept charged its bytes to the memory, the
+    /// space holding them; a profile's stream is charged to the memory while its transform is
+    /// made and given back then, and to the work, a unit each
+    /// [`WORK_BYTES`](pdf_objects::limits::WORK_BYTES), as a function's stream is; one stream
+    /// comes to at most [`Budget::stream_limit`]. So what's left charged is what the space
+    /// holds, for a caller to give back once it lets the space go.
     ///
     /// Returns `Ok(None)` for `Pattern` spaces (which carry no standalone color conversion) or
     /// spaces that cannot be loaded. Passing `&mut ()` produces the exact same result as passing
@@ -1150,8 +1153,13 @@ where
 
         #[cfg(feature = "icc")]
         if let Some(stream) = icc.stream {
-            match decode_charged(&self.objects, stream, icc.id, self.budget) {
-                Ok(bytes) => match open_icc_transform(&bytes, n, self.budget.stream_bytes()) {
+            match decode_held(&self.objects, stream, icc.id, self.budget) {
+                Ok(bytes) => match {
+                    let opened = open_icc_transform(&bytes, n, self.budget.stream_bytes());
+                    // The profile is let go once its transform is made.
+                    self.budget.release_bytes(bytes.len());
+                    opened
+                } {
                     Some((transform, is_lab)) => {
                         let range_f32 =
                             range64.iter().map(|&(a, b)| (a as f32, b as f32)).collect();
@@ -1551,7 +1559,7 @@ mod tests {
 
     use super::*;
     use crate::RenderingIntent;
-    use pdf_objects::limits::Bounds;
+    use pdf_objects::limits::{Bounds, WORK_BYTES};
     use pdf_objects::{Dict, Stream, Value, WithStreams};
 
     #[test]
@@ -1714,48 +1722,108 @@ mod tests {
         stream(dict, data)
     }
 
-    /// A sampled function's stream decoded and its values kept are charged to
-    /// the call's memory; past what's left, or past what one stream may come
-    /// to, it doesn't load, told as too many samples, as past the cap on
-    /// samples it was. What it keeps besides is charged too, and short of
-    /// that, it's told as keeping too much.
+    /// A sampled function's stream decoded is charged to the call's memory
+    /// while it's unpacked, and to its work, a unit each `WORK_BYTES`; its
+    /// values kept, and what else it keeps, are charged to the memory as
+    /// they're kept, the stream's bytes given back once they're unpacked.
+    /// Past what's left for the stream and its values together, or past
+    /// what one stream may come to, it doesn't load, told as too many
+    /// samples, as past the cap on samples it was; past what's left for
+    /// what it keeps besides, it's told as keeping too much.
     #[test]
     fn a_sampled_function_spends_memory_and_stops_where_it_runs_out() {
         let empty: BTreeMap<ObjectId, Object> = BTreeMap::new();
         let objects = WithStreams::new(&empty, |id: ObjectId, _: usize| {
             Err::<Vec<u8>, _>(Unreadable::new(id, Why::Damaged, "none"))
         });
-        let function = sampled(256, &[7; 256]);
-        let read = |bounds: Bounds| {
+        let read = |function: &Object, bounds: Bounds| {
             let mut budget = bounds.budget();
             let mut faults = Vec::new();
-            let read = Function::read(objects, &function, Rules::Iso, &mut budget, &mut faults);
+            let read = Function::read(objects, function, Rules::Iso, &mut budget, &mut faults);
             let faults: Vec<Fault> = faults.into_iter().map(|(_, fault)| fault).collect();
-            (read.unwrap(), faults, budget.bytes_used())
+            (read.unwrap(), faults, budget)
         };
-        // Its 256 bytes, its 256 values of 4 bytes, and what else it keeps.
-        let (read_whole, faults, used) = read(Bounds::DEFAULT);
+        // Its 256 bytes and its 256 values of 4 bytes held at once, then the
+        // values and what else it keeps.
+        let function = sampled(256, &[7; 256]);
+        let (read_whole, faults, spent) = read(&function, Bounds::DEFAULT);
         let kept = read_whole.as_ref().map_or(0, Function::kept);
-        assert!(kept > 256 * 4, "{kept}");
-        let whole = 256 + kept;
-        assert_eq!((read_whole.is_some(), faults, used), (true, vec![], whole));
-        let fits = read(Bounds::DEFAULT.with_memory(whole));
-        assert_eq!((fits.0.is_some(), fits.1, fits.2), (true, vec![], whole));
-        let short = read(Bounds::DEFAULT.with_memory(256 + 256 * 4 - 1));
+        assert!(kept > 256 * 4 && kept < 256 + 256 * 4, "{kept}");
+        assert_eq!((read_whole.is_some(), faults), (true, vec![]));
+        assert_eq!((spent.bytes_used(), spent.work_used()), (kept, 256 / 64));
+        let held = 256 + 256 * 4;
+        let fits = read(&function, Bounds::DEFAULT.with_memory(held));
+        assert_eq!((fits.0.is_some(), fits.1), (true, vec![]));
+        assert_eq!(fits.2.bytes_used(), kept);
+        let short = read(&function, Bounds::DEFAULT.with_memory(held - 1));
         assert_eq!(
-            (short.0.is_some(), short.1),
-            (false, vec![Fault::TooManySamples])
+            (short.0.is_some(), short.1, short.2.bytes_used()),
+            (false, vec![Fault::TooManySamples], 0)
         );
-        let short = read(Bounds::DEFAULT.with_memory(whole - 1));
+        // Its stream's decode is past what's left of the work.
+        let short = read(&function, Bounds::DEFAULT.with_work(256 / 64 - 1));
+        assert_eq!(
+            (short.0.is_some(), short.1, short.2.bytes_used()),
+            (false, vec![Fault::TooManySamples], 0)
+        );
+        let past = read(&function, Bounds::DEFAULT.with_stream_bytes(255));
+        assert_eq!(
+            (past.0.is_some(), past.1, past.2.bytes_used()),
+            (false, vec![Fault::TooManySamples], 0)
+        );
+        // Of 16 samples, what it keeps besides its values is more than its
+        // stream: short of that, it's told as keeping too much.
+        let small = sampled(16, &[7; 16]);
+        let kept = read(&small, Bounds::DEFAULT).0.map_or(0, |f| f.kept());
+        assert!(kept > 16 + 16 * 4, "{kept}");
+        let fits = read(&small, Bounds::DEFAULT.with_memory(kept));
+        assert_eq!((fits.0.is_some(), fits.1), (true, vec![]));
+        let short = read(&small, Bounds::DEFAULT.with_memory(kept - 1));
         assert_eq!(
             (short.0.is_some(), short.1),
             (false, vec![Fault::TooMuchKept])
         );
-        let past = read(Bounds::DEFAULT.with_stream_bytes(255));
-        assert_eq!(
-            (past.0.is_some(), past.1, past.2),
-            (false, vec![Fault::TooManySamples], 0)
+    }
+
+    /// A function's stream read again and again, as a shading painted again
+    /// reads its function, holds no more of the call's memory each time:
+    /// only what each function read keeps stays charged.
+    #[test]
+    fn a_functions_stream_read_again_holds_no_more_each_time() {
+        let empty: BTreeMap<ObjectId, Object> = BTreeMap::new();
+        let objects = WithStreams::new(&empty, |id: ObjectId, _: usize| {
+            Err::<Vec<u8>, _>(Unreadable::new(id, Why::Damaged, "none"))
+        });
+        let mut dict = Dict::new();
+        dict.set("FunctionType", 4_i64);
+        dict.set(
+            "Domain",
+            Object::from(vec![Object::from(0), Object::from(1)]),
         );
+        dict.set(
+            "Range",
+            Object::from(vec![Object::from(0), Object::from(1)]),
+        );
+        let text = format!("{{ {} }}", " ".repeat(64 << 10));
+        let program = stream(dict, text.as_bytes());
+        let sampled = sampled(256, &[7; 256]);
+        for (function, bytes) in [(&program, text.len()), (&sampled, 256)] {
+            let mut alone = Budget::default();
+            let kept = Function::read(objects, function, Rules::Iso, &mut alone, &mut ())
+                .unwrap()
+                .map_or(0, |f| f.kept());
+            assert_eq!(alone.bytes_used(), kept);
+            // Room for the stream once and what's kept sixteen times: less
+            // than the stream held sixteen times.
+            let room = bytes + 16 * kept;
+            assert!(room < 16 * (bytes + kept));
+            let mut budget = Bounds::DEFAULT.with_memory(room).budget();
+            for n in 0..16 {
+                let read = Function::read(objects, function, Rules::Iso, &mut budget, &mut ());
+                assert!(read.unwrap().is_some(), "{n}");
+            }
+            assert_eq!(budget.bytes_used(), 16 * kept);
+        }
     }
 
     /// A stitching function of one input, whose subfunctions are `kids`.
@@ -1880,6 +1948,59 @@ mod tests {
         let prepared =
             PreparedSpace::prepare(objects, &space, &EvalOptions::ISO, &mut budget, &mut ());
         assert_eq!(prepared.unwrap().map(|p| p.components()), Some(1));
+    }
+
+    /// An `ICCBased` space's profile is charged to the call's memory while
+    /// its transform is made, and given back then, and to its work, a unit
+    /// each `WORK_BYTES`: so a space prepared again and again, as a render
+    /// paints it, holds no more of the memory each time, and is drawn
+    /// through its profile each time under room for the profile once.
+    #[cfg(feature = "icc")]
+    #[test]
+    fn an_icc_profile_is_given_back_once_its_transform_is_made() {
+        let mut profile = moxcms::ColorProfile::new_display_p3().encode().unwrap();
+        profile.resize(64 << 10, 0);
+        let mut store: BTreeMap<ObjectId, Object> = BTreeMap::new();
+        let mut dict = Dict::new();
+        dict.set("N", 3_i64);
+        dict.set("Alternate", Object::name("DeviceRGB"));
+        store.insert(ObjectId::new(1, 0), stream(dict, &profile));
+        let icc = Object::from(vec![Object::name("ICCBased"), Object::reference(1)]);
+        let objects = WithStreams::new(&store, |id: ObjectId, limit: usize| {
+            let bytes = store[&id].as_stream().unwrap().data.bytes().unwrap();
+            if bytes.len() > limit {
+                return Err(Unreadable::new(id, Why::Limit, "past limit"));
+            }
+            Ok(bytes.to_vec())
+        });
+        let green = [0.2, 0.6, 0.3];
+        let painted = |budget: &mut Budget| {
+            let mut faults = Vec::new();
+            let prepared =
+                PreparedSpace::prepare(objects, &icc, &EvalOptions::ISO, budget, &mut faults);
+            let rgb = prepared.unwrap().unwrap().eval_srgb8(&green);
+            let faults: Vec<Fault> = faults.into_iter().map(|(_, fault)| fault).collect();
+            (rgb, faults)
+        };
+        let device = Object::name("DeviceRGB");
+        let mut budget = Budget::default();
+        let alternate =
+            PreparedSpace::prepare(objects, &device, &EvalOptions::ISO, &mut budget, &mut ());
+        let alternate = alternate.unwrap().unwrap().eval_srgb8(&green);
+        // Through the profile, not its alternate.
+        let (profiled, faults) = painted(&mut Budget::default());
+        assert_eq!(faults, vec![]);
+        assert_ne!(profiled, alternate);
+        let mut budget = Bounds::DEFAULT.with_memory(profile.len()).budget();
+        for n in 0..16 {
+            assert_eq!(painted(&mut budget), (profiled, vec![]), "{n}");
+        }
+        assert_eq!(budget.bytes_used(), 0);
+        // A unit each looking its stream up, and one each 64 bytes of it.
+        assert_eq!(budget.work_used(), 16 * (1 + (64 << 10) / WORK_BYTES));
+        // Without room for it held, it's drawn through its alternate, told.
+        let mut short = Bounds::DEFAULT.with_memory(profile.len() - 1).budget();
+        assert_eq!(painted(&mut short), (alternate, vec![Fault::IccProfile]));
     }
 
     /// An `ICCBased` space whose `/Alternate` is past the depth, a level down

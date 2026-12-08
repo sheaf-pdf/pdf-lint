@@ -115,6 +115,13 @@ pub(crate) struct RenderState {
     /// What the scene caches below keep, charged to the budget's memory, at
     /// most half of it, and given back when they let it go.
     pub(crate) scene_bytes_used: usize,
+    /// What the scene caches have given back over the render, so that what a
+    /// read charged while they let go is told whole
+    /// ([`RenderState::charged_since`]).
+    caches_let_go: usize,
+    /// What the color spaces in `color_cache` hold, charged as each was
+    /// prepared, and given back when the cache lets them go.
+    pub(crate) color_held: usize,
     /// The bytes of glyph outlines the paths of text being drawn or clipped
     /// hold now, and the most they've held at once, which is what's charged.
     outlines_held: usize,
@@ -141,6 +148,8 @@ impl RenderState {
             caps: opts.caps,
             polls: 0,
             scene_bytes_used: 0,
+            caches_let_go: 0,
+            color_held: 0,
             outlines_held: 0,
             outlines_peak: 0,
             active_streams: Vec::new(),
@@ -181,6 +190,32 @@ impl RenderState {
     /// Gives back `bytes` kept and no longer held.
     pub(crate) fn let_go(&mut self, bytes: usize) {
         self.budget.release_bytes(bytes);
+    }
+
+    /// Where the budget's memory stands now, to tell what's charged after it
+    /// ([`RenderState::charged_since`]).
+    pub(crate) fn since(&self) -> Since {
+        Since {
+            used: self.budget.bytes_used(),
+            let_go: self.caches_let_go,
+        }
+    }
+
+    /// What's been charged to the budget's memory since `since` and is still
+    /// held, what the scene caches let go of meanwhile apart: what the reads
+    /// since then keep, to give back when they're dropped
+    /// ([`RenderState::let_go`]).
+    pub(crate) fn charged_since(&self, since: Since) -> usize {
+        let let_go = self.caches_let_go.saturating_sub(since.let_go);
+        (self.budget.bytes_used().saturating_add(let_go)).saturating_sub(since.used)
+    }
+
+    /// Lets the color spaces prepared for solid colors go
+    /// ([`RenderState::color_cache`]), giving back what they held.
+    pub(crate) fn let_go_colors(&mut self) {
+        self.color_cache.clear();
+        let held = std::mem::take(&mut self.color_held);
+        self.let_go(held);
     }
 
     /// Runs `decode`, a decode by `pdf-images` within the budget, and gives
@@ -228,15 +263,18 @@ impl RenderState {
         Ok(self.budget.charge_work(units)?)
     }
 
-    /// Charges an offscreen buffer of `width × height` pixels, a layer, a
-    /// mask, a pattern's cell or a shading's grid, to the budget's memory, four
-    /// bytes a pixel, before it's allocated.
-    pub(crate) fn charge_offscreen(&mut self, width: u32, height: u32) -> Result<(), Error> {
+    /// Charges an offscreen buffer of `width × height` pixels, a soft mask's,
+    /// a stencil's filled with a pattern or a shading, a pattern's cell or a
+    /// shading's grid, to the budget's memory, four bytes a pixel, before it's
+    /// allocated, and gives back how many bytes that is. A group's layer isn't
+    /// one: its canvas charges what it records of it.
+    pub(crate) fn charge_offscreen(&mut self, width: u32, height: u32) -> Result<usize, Error> {
         let bytes = (u64::from(width) * u64::from(height))
             .checked_mul(4)
             .and_then(|b| usize::try_from(b).ok())
             .unwrap_or(usize::MAX);
-        self.keep(bytes)
+        self.keep(bytes)?;
+        Ok(bytes)
     }
 
     /// Content stream `id`, decoded within what the budget allows one stream
@@ -324,8 +362,16 @@ impl RenderState {
         self.smask_cache.clear();
         self.type3_stream_cache.clear();
         self.budget.release_bytes(self.scene_bytes_used);
+        self.caches_let_go = self.caches_let_go.saturating_add(self.scene_bytes_used);
         self.scene_bytes_used = 0;
     }
+}
+
+/// Where a render's budget's memory stood ([`RenderState::since`]).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Since {
+    used: usize,
+    let_go: usize,
 }
 
 /// Why a stream the rasterizer decodes itself didn't decode: the budget's
@@ -1132,6 +1178,33 @@ mod tests {
         assert_eq!(used(&state), (190, 0));
         state.let_go(180);
         assert_eq!(used(&state), (10, 0));
+    }
+
+    /// What's charged since a mark is told whole across the scene caches
+    /// letting go meanwhile; and what the solid colors' spaces hold is given
+    /// back when their cache lets them go.
+    #[test]
+    fn what_a_read_holds_is_told_across_the_caches_letting_go() {
+        let mut state = state(110);
+        assert!(state.keep_in_caches(50));
+        let since = state.since();
+        state.keep(20).unwrap();
+        assert_eq!(state.charged_since(since), 20);
+        // The caches let their 50 go to make room for 40: what's charged
+        // since is still the 60 kept.
+        state.keep(40).unwrap();
+        assert_eq!((state.budget.bytes_used(), state.scene_bytes_used), (70, 0));
+        assert_eq!(state.charged_since(since), 60);
+        state.let_go(60);
+        assert_eq!(state.charged_since(since), 0);
+        state.keep(30).unwrap();
+        state.color_held = 30;
+        state
+            .color_cache
+            .insert((0, 0, ActiveColorKey::DeviceRgb), None);
+        state.let_go_colors();
+        assert!(state.color_cache.is_empty());
+        assert_eq!((state.budget.bytes_used(), state.color_held), (10, 0));
     }
 
     /// What an image's decode charged to memory is given back and charged to

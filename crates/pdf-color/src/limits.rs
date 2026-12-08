@@ -3,11 +3,14 @@
 //! at whatever it's given.
 //!
 //! A space's reading spends the call's budget: one unit of work for each
-//! object looked up and each subfunction written in place that's read, and,
-//! for each stream decoded (a profile, a lookup table, a sampled or
-//! PostScript function), its bytes, a sampled function's values, and what
-//! each function read keeps of its own, of memory. One stream may come to the
-//! budget's [`stream_bytes`](pdf_objects::limits::Bounds::stream_bytes).
+//! object looked up and each subfunction written in place that's read, and
+//! of memory what it keeps, a lookup table's bytes, a sampled function's
+//! values and what each function read keeps of its own. A profile's stream,
+//! a sampled function's and a PostScript program's are charged to the memory
+//! while they're held, given back once what's kept is made of them, and to
+//! the work, a unit each [`WORK_BYTES`](pdf_objects::limits::WORK_BYTES)
+//! bytes. One stream may come to the budget's
+//! [`stream_bytes`](pdf_objects::limits::Bounds::stream_bytes).
 //! Past what's left, what's left of the space doesn't load, as what doesn't
 //! load in the file wouldn't, and a fault says so ([`Fault::TooManyVisits`],
 //! [`Fault::TooManySamples`], [`Fault::TooManyOps`], [`Fault::TooMuchKept`]).

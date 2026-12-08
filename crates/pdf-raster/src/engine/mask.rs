@@ -263,6 +263,9 @@ where
                     let spaces = pdf_color::Spaces::read(objects, form_res)?;
                     let mut eval_opts = pdf_color::EvalOptions::from_spaces(opts.rules, spaces);
                     eval_opts.output_intent_profile = ctx.output_intent_icc;
+                    // The space is let go once the backdrop is evaluated in
+                    // it, and what it held given back.
+                    let since = state.since();
                     let budget = &mut state.budget;
                     let rgb = pdf_color::Space::read(objects, cs, budget, &mut ())?
                         .and_then(|sp| {
@@ -281,6 +284,7 @@ where
                                 .and_then(pdf_color::Paint::srgb8)
                         })
                         .unwrap_or([0, 0, 0]);
+                    state.let_go(state.charged_since(since));
                     Some([rgb[0], rgb[1], rgb[2], 255])
                 } else {
                     match bc_vals.len() {
@@ -336,13 +340,15 @@ where
     let vello_pix = mask_canvas.render_to_vello_pixmap(bg, state)?;
     let (w16, h16) = (vello_pix.width(), vello_pix.height());
 
+    // The transfer function is let go once its table is made, and what it
+    // held given back.
+    let since = state.since();
     let tr_fn = if let Some(tr) = transfer_obj {
         pdf_color::Function::read(objects, tr, opts.rules, &mut state.budget, &mut ())?
     } else {
         None
     };
-
-    if let Some(func) = tr_fn {
+    let tr_lut = tr_fn.map(|func| {
         let mut lut = [0u8; 256];
         for (i, slot) in lut.iter_mut().enumerate() {
             let x = (i as f32) / 255.0;
@@ -350,6 +356,11 @@ where
             let _ = func.eval(&[x], &mut y);
             *slot = (y[0].clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
         }
+        lut
+    });
+    state.let_go(state.charged_since(since));
+
+    if let Some(lut) = tr_lut {
         let alphas: Vec<u8> = vello_pix
             .data()
             .iter()

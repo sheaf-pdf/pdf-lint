@@ -2625,6 +2625,92 @@ fn a_soft_masks_layer_is_charged_to_memory() {
     assert_eq!(pix.pixel_rgba8(50, 32), Some([255, 255, 255, 255]));
 }
 
+/// A sampled function of 1 input and 3 outputs, `size` samples of `rgb`
+/// each, 8 bits a sample: `size × 12` bytes of values kept once it's read.
+fn sampled_rgb(size: i64, rgb: [u8; 3]) -> Object {
+    let samples: Vec<u8> = (0..size).flat_map(|_| rgb).collect();
+    Object::from(Stream::new(
+        dict! {
+            "FunctionType" => 0,
+            "Domain" => vec![Object::from(0), Object::from(1)],
+            "Range" => vec![
+                Object::from(0), Object::from(1), Object::from(0),
+                Object::from(1), Object::from(0), Object::from(1),
+            ],
+            "Size" => vec![Object::from(size)],
+            "BitsPerSample" => 8,
+        },
+        samples,
+    ))
+}
+
+/// A shading painted again holds no more of the render's memory each time:
+/// what its function keeps is given back once its grid is drawn. So under
+/// memory for its function a few times, not forty, the last of forty paints
+/// draws as the first does.
+#[test]
+fn a_shading_painted_again_holds_no_more_of_the_memory_each_time() {
+    let resources = Object::from(dict! { "Shading" => dict! { "Sh1" => Object::reference(5) } });
+    let shading = Object::from(dict! {
+        "ShadingType" => 2,
+        "ColorSpace" => Object::name("DeviceRGB"),
+        "Coords" => vec![Object::from(0), Object::from(0), Object::from(0), Object::from(80)],
+        "Function" => Object::reference(6),
+    });
+    // 768 KiB of values kept each time it's read.
+    let function = sampled_rgb(1 << 16, [30, 160, 200]);
+    let content: String = (0..40)
+        .map(|column| format!("q {} 0 2 80 re W n /Sh1 sh Q\n", 2 * column))
+        .collect();
+    let pdf = one_page(
+        80,
+        content.as_bytes(),
+        resources,
+        vec![(5, shading), (6, function)],
+    );
+    let mut budget = Bounds::DEFAULT.with_memory(4 << 20).budget();
+    let (pix, sum) = render_spending(&pdf, 80, &mut budget).unwrap();
+    assert_eq!(sum.shadings_drawn, 40);
+    let first = pix.pixel_rgba8(1, 40);
+    assert_eq!(first, Some([30, 160, 200, 255]));
+    assert_eq!(pix.pixel_rgba8(79, 40), first);
+}
+
+/// A color space the solid colors' cache lets go of gives back what it
+/// held: 65 spaces painted in turn, one more than the cache holds, three
+/// times over, each prepared again each time, draw the last as the first
+/// under memory for each held once, not for each time it's prepared.
+#[test]
+fn a_color_space_the_cache_lets_go_of_gives_back_what_it_held() {
+    let names: Vec<(String, Object)> = (0..65)
+        .map(|n| {
+            let space = vec![
+                Object::name("Separation"),
+                Object::name("Spot"),
+                Object::name("DeviceRGB"),
+                Object::reference(5),
+            ];
+            (format!("CS{n}"), Object::from(space))
+        })
+        .collect();
+    let mut spaces = pdf_raster::pdf_objects::Dict::new();
+    for (name, space) in names {
+        spaces.set(name.as_str(), space);
+    }
+    let resources = Object::from(dict! { "ColorSpace" => spaces });
+    // 192 KiB of values kept each time a space is prepared.
+    let function = sampled_rgb(1 << 14, [200, 50, 100]);
+    let content: String = (0..195)
+        .map(|column| format!("/CS{} cs 1 sc {column} 0 1 195 re f\n", column % 65))
+        .collect();
+    let pdf = one_page(195, content.as_bytes(), resources, vec![(5, function)]);
+    let mut budget = Bounds::DEFAULT.with_memory(24 << 20).budget();
+    let (pix, _) = render_spending(&pdf, 195, &mut budget).unwrap();
+    let first = pix.pixel_rgba8(0, 90);
+    assert_eq!(first, Some([200, 50, 100, 255]));
+    assert_eq!(pix.pixel_rgba8(194, 90), first);
+}
+
 /// Each sample an axial shading evaluates is a unit of the render's work, up
 /// to `SHADING_SAMPLES` a shading, past which its grid is scaled to fit.
 #[test]

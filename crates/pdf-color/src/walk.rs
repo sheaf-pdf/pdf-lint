@@ -4,7 +4,7 @@
 use std::borrow::Cow;
 
 use pdf_objects::fault::{Place, Sink};
-use pdf_objects::limits::Budget;
+use pdf_objects::limits::{Budget, WORK_BYTES};
 use pdf_objects::{Object, ObjectId, Resolve, Span, Stream, Streams, Unreadable, Why};
 
 use crate::fault::Fault;
@@ -149,8 +149,14 @@ pub(crate) fn decode_stream_or_inline<'a, S: Streams + ?Sized>(
 }
 
 /// [`decode_stream_or_inline`], up to what one stream may come to under `budget`
-/// ([`Budget::stream_limit`]), its bytes charged to the budget's memory.
-pub(crate) fn decode_charged<'a, S: Streams + ?Sized>(
+/// ([`Budget::stream_limit`]), its bytes charged to the budget's memory while they're held,
+/// and to its work, a unit each [`WORK_BYTES`]. The caller gives the memory back
+/// ([`Budget::release_bytes`]) once it has made of them what it keeps (an ICC profile's
+/// transform, a sampled function's values, a PostScript program), which is charged apart: so
+/// a space prepared again and again holds no more each time, and the work bounds how much a
+/// call decodes in all. Past what's left of either, [`StreamDecodeErr::Limit`], with nothing
+/// charged.
+pub(crate) fn decode_held<'a, S: Streams + ?Sized>(
     streams: &'a S,
     stream: &'a Stream,
     id: Option<ObjectId>,
@@ -160,5 +166,12 @@ pub(crate) fn decode_charged<'a, S: Streams + ?Sized>(
     budget
         .charge_bytes(bytes.len())
         .map_err(|_| StreamDecodeErr::Limit)?;
+    if budget
+        .charge_work((bytes.len() as u64).div_ceil(WORK_BYTES))
+        .is_err()
+    {
+        budget.release_bytes(bytes.len());
+        return Err(StreamDecodeErr::Limit);
+    }
     Ok(bytes)
 }

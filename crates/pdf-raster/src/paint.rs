@@ -178,6 +178,9 @@ where
         ActiveColorSpace::Pattern | _ => None,
     };
 
+    // What the space prepared holds is charged as it's prepared, and given
+    // back when the cache lets it go.
+    let since = state.since();
     let prepared = if let Some(obj) = space_obj {
         let mut csink = ColorSink(sink);
         let budget = &mut state.budget;
@@ -204,10 +207,12 @@ where
         None => Some([0, 0, 0, alpha_u8]),
     };
 
+    let held = state.charged_since(since);
     if state.color_cache.len() >= 64 {
-        state.color_cache.clear();
+        state.let_go_colors();
     }
     state.color_cache.insert(full_key, prepared);
+    state.color_held = state.color_held.saturating_add(held);
     Ok(result)
 }
 
@@ -558,6 +563,11 @@ pub(crate) fn configure_paint_on_canvas(
 /// integer device-pixel rectangle `[x0..x1] × [y0..y1]`, proportionally
 /// downsampling the evaluation grid when `w * h` passes
 /// [`SHADING_SAMPLES`](crate::SHADING_SAMPLES).
+///
+/// What it reads to draw the grid, its color space prepared, its functions
+/// and a mesh's data, is charged to the budget's memory while it's held and
+/// given back once the grid is drawn, so a shading painted again holds no
+/// more each time; the grid stays charged, as every offscreen buffer does.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn evaluate_shading_rect<'o, 'a, 'r, O, S>(
     ctx: &RenderCtx<'o, 'a, O>,
@@ -570,6 +580,47 @@ pub(crate) fn evaluate_shading_rect<'o, 'a, 'r, O, S>(
     page_resources: Option<&'r Object>,
     state: &mut RenderState,
     sink: &mut S,
+) -> Result<Option<(Arc<VelloPixmap>, Matrix)>, Error>
+where
+    'o: 'r,
+    O: Resolve<'o> + Streams + Copy,
+    S: Sink<Fault> + ?Sized,
+{
+    let since = state.since();
+    let mut grid = 0;
+    let shaded = shade_rect(
+        ctx,
+        shading_obj,
+        shading_to_device,
+        device_bounds,
+        include_background,
+        alpha,
+        resources,
+        page_resources,
+        state,
+        sink,
+        &mut grid,
+    );
+    let read = state.charged_since(since).saturating_sub(grid);
+    state.let_go(read);
+    shaded
+}
+
+/// [`evaluate_shading_rect`], saying in `grid` what the grid it charged
+/// to the budget's memory comes to.
+#[allow(clippy::too_many_arguments)]
+fn shade_rect<'o, 'a, 'r, O, S>(
+    ctx: &RenderCtx<'o, 'a, O>,
+    shading_obj: &'r Object,
+    shading_to_device: Matrix,
+    device_bounds: (u32, u32, u32, u32),
+    include_background: bool,
+    alpha: f32,
+    resources: Option<&'r Object>,
+    page_resources: Option<&'r Object>,
+    state: &mut RenderState,
+    sink: &mut S,
+    grid: &mut usize,
 ) -> Result<Option<(Arc<VelloPixmap>, Matrix)>, Error>
 where
     'o: 'r,
@@ -700,7 +751,7 @@ where
         );
         state.approximated = true;
         if let Some(bg) = bg_rgba {
-            state.charge_offscreen(grid_w, grid_h)?;
+            *grid = state.charge_offscreen(grid_w, grid_h)?;
             let mut rgba = vec![0u8; (grid_w as usize) * (grid_h as usize) * 4];
             for px in rgba.as_chunks_mut::<4>().0 {
                 *px = bg;
@@ -727,7 +778,7 @@ where
     if matches!(shading_type, 1..=3) {
         state.work(u64::from(grid_w) * u64::from(grid_h))?;
     }
-    state.charge_offscreen(grid_w, grid_h)?;
+    *grid = state.charge_offscreen(grid_w, grid_h)?;
     let mut rgba = vec![0u8; (grid_w as usize) * (grid_h as usize) * 4];
     if let Some(bg) = bg_rgba {
         for px in rgba.as_chunks_mut::<4>().0 {

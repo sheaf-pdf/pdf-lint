@@ -14,7 +14,7 @@ use pdf_objects::{
 use crate::count::{Hop, Walk, float, integer};
 use crate::fault::Fault;
 use crate::limits::Caps;
-use crate::walk::{Purse, Reached, StreamDecodeErr, decode_charged, through_refs};
+use crate::walk::{Purse, Reached, StreamDecodeErr, decode_held, through_refs};
 
 use ps::{Program, PsParseError};
 
@@ -315,11 +315,15 @@ impl Function {
     /// of `budget`, reporting spec departures to `sink` when `sink.wants()` is `true`. Passing
     /// `&mut ()` produces the exact same `Result<Option<Function>, Unreadable>` without
     /// constructing fault diagnostics. Each object looked up and each subfunction written in place
-    /// is a unit of `budget`'s work; each stream decoded is charged its bytes, a sampled function
-    /// its values' (4 bytes each), and each function read what it keeps of its own (itself and its
-    /// arrays), to its memory, one stream coming to at most [`Budget::stream_limit`]. So a function
-    /// that names one subfunction many times, kept once for each, keeps no more than `budget`'s
-    /// memory ([`Fault::TooMuchKept`]).
+    /// is a unit of `budget`'s work; a sampled function's values (4 bytes each), and each function
+    /// read what it keeps of its own (itself and its arrays), are charged to its memory, the
+    /// function holding them; and each stream decoded, one coming to at most
+    /// [`Budget::stream_limit`], is charged its bytes to the memory while they're held, given back
+    /// once the values or the program are made of them, and to the work, a unit each
+    /// [`WORK_BYTES`](pdf_objects::limits::WORK_BYTES). So a function that names one subfunction
+    /// many times, kept once for each, keeps no more than `budget`'s memory
+    /// ([`Fault::TooMuchKept`]); and what a caller gives back once it lets the function go is what
+    /// the read left charged.
     ///
     /// # Errors
     ///
@@ -1067,18 +1071,27 @@ where
             None => range.to_vec(),
         };
 
-        let samples = match decode_charged(&self.objects, stream, stream_id, self.budget) {
+        let samples = match decode_held(&self.objects, stream, stream_id, self.budget) {
             Ok(raw) => {
-                if raw.len() < needed_bytes {
+                let held = raw.len();
+                let unpacked = if held < needed_bytes {
                     self.say(at, Fault::SampleDataLength);
-                    return Ok(None);
-                }
-                let kept = total_samples.saturating_mul(SAMPLE_BYTES);
-                if self.budget.charge_bytes(kept).is_err() {
+                    None
+                } else if (self.budget)
+                    .charge_bytes(total_samples.saturating_mul(SAMPLE_BYTES))
+                    .is_err()
+                {
                     self.say(at, Fault::TooManySamples);
-                    return Ok(None);
+                    None
+                } else {
+                    Some(unpack_samples(&raw, total_samples, bps, n, &decode))
+                };
+                // The stream's bytes are let go once its values are unpacked.
+                self.budget.release_bytes(held);
+                match unpacked {
+                    Some(samples) => samples,
+                    None => return Ok(None),
                 }
-                unpack_samples(&raw, total_samples, bps, n, &decode)
             }
             Err(StreamDecodeErr::Limit) => {
                 self.say(at, Fault::TooManySamples);
@@ -1329,8 +1342,14 @@ where
         stream_id: Option<ObjectId>,
         at: Option<Span>,
     ) -> Result<Option<Program>, Unreadable> {
-        let parsed = match decode_charged(&self.objects, stream, stream_id, self.budget) {
-            Ok(bytes) => Program::parse(&bytes, self.rules, self.caps),
+        let parsed = match decode_held(&self.objects, stream, stream_id, self.budget) {
+            Ok(bytes) => {
+                let parsed = Program::parse(&bytes, self.rules, self.caps);
+                // The program's text is let go once it's parsed: what it
+                // keeps is charged as the function is kept.
+                self.budget.release_bytes(bytes.len());
+                parsed
+            }
             Err(StreamDecodeErr::Limit) => {
                 self.say(at, Fault::TooManyOps);
                 return Ok(None);
