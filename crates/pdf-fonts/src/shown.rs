@@ -321,7 +321,7 @@ impl fmt::Debug for ShownString {
 #[non_exhaustive]
 pub enum Unread {
     /// Form `form`, drawn deeper in forms than
-    /// [`FORM_DEPTH`](pdf_content_streams::FORM_DEPTH): not followed, so what it shows
+    /// [`FORM_DEPTH`]: not followed, so what it shows
     /// isn't read.
     Deep {
         /// The form.

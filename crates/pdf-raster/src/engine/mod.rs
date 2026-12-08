@@ -582,20 +582,21 @@ impl<'a> Renderer<'a> {
 /// Type 3 glyphs it draws, the images it decodes, and its annotations and
 /// form. Of its work: what `pdf-gfx` charges for each content stream
 /// interpreted (an operator, a glyph, a path segment, each
-/// [`WORK_BYTES`](pdf_objects::limits::WORK_BYTES) of content), a unit each
+/// [`WORK_BYTES`] of content), a unit each
 /// content stream drawn inside another, a unit each sample a shading
 /// evaluates and each pixel a mesh shading steps over, and a unit each
-/// [`WORK_BYTES`](pdf_objects::limits::WORK_BYTES) an image decodes to. Of its
+/// [`WORK_BYTES`] an image decodes to. Of its
 /// memory: each stream it decodes itself, what its canvases record of each
 /// fill, stroke, clip, layer and image until they're drawn (a clip's until
-/// it's popped), each offscreen layer, mask, pattern cell and shading grid
+/// it's popped), each buffer drawn offscreen, a soft mask's, a stencil's
+/// filled with a pattern or a shading, a pattern's cell and a shading's grid
 /// (four bytes a pixel), the outlines of the text it draws, what its scene
 /// caches keep (at most half of it, given back as they let it go), and what
 /// `pdf-gfx`, `pdf-color`, `pdf-annots` and `pdf-forms` charge; an image's
 /// pixels are charged as a canvas or the caches keep them. A host that draws
 /// a page in tiles under one budget passes the same one to each. An offscreen
 /// buffer stays charged until the render returns, a bound on what a page
-/// composites in all, so what its layers and masks cost grows with the
+/// composites in all, so what its masks and cells cost grows with the
 /// resolution it's drawn at: a page of many soft masks that needs a fraction
 /// of [`Bounds::DEFAULT`](pdf_objects::limits::Bounds::DEFAULT)'s memory at 72
 /// dpi can need more than all of it at 300 dpi.

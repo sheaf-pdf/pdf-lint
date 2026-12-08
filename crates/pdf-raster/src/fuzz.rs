@@ -1,10 +1,10 @@
 //! Fuzzing harness and seed generator for `pdf-raster`.
 //!
 //! Exercises [`crate::render_page_with`] and [`crate::render_content_with`]
-//! under small constants and a small budget for each render across `Rules::Iso` and `Rules::Pdfium`, asserting
-//! zero panics and exact `Sink<Fault>` parity (`&mut ()` vs. active sink) across
-//! raw content streams, multi-object/multi-stream `FuzzStore` graphs, and full
-//! parsed PDFs (`over`).
+//! under small constants and a small budget for each render across `Rules::Iso`
+//! and `Rules::Pdfium`, asserting zero panics and exact `Sink<Fault>` parity
+//! (`&mut ()` vs. active sink) across raw content streams,
+//! multi-object/multi-stream `FuzzStore` graphs, and full parsed PDFs (`over`).
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;

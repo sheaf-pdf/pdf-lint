@@ -366,15 +366,15 @@ pub enum Error {
 ///
 /// Refused, with `out` as it was given, by an [`Error`]: what the module says,
 /// a page tree that gives a page no place of its own ([`Error::PageTree`]) or
-/// doesn't read, past pdf-semantics' caps on its walk (`PAGE_DEPTH`,
-/// `PAGES`) among it ([`Error::Pages`]), and a document no password opened
+/// doesn't read, past pdf-semantics' caps on its walk (`PAGE_DEPTH`, `PAGES`)
+/// among it ([`Error::Pages`]), and a document no password opened
 /// ([`Error::Locked`]); a trailer with no catalog ([`Error::NoCatalog`]), or a
 /// catalog that's a page, or a document past [`OBJECTS`](crate::OBJECTS) or
-/// what's left of [`Options::bounds`] ([`Error::Plan`]); a file past the 4 GiB a hint table can describe
-/// ([`Error::Layout`]); and, as [`Error::Write`], a table asked to pack
-/// ([`write::Error::PackedTable`]), an object at the number the encryption
-/// dictionary has in the file an `encryptor` was read from
-/// ([`write::Error::EncryptAt`]), as a whole file's write refuses, what
+/// what's left of [`Options::bounds`] ([`Error::Plan`]); a file past the 4 GiB
+/// a hint table can describe ([`Error::Layout`]); and, as [`Error::Write`], a
+/// table asked to pack ([`write::Error::PackedTable`]), an object at the
+/// number the encryption dictionary has in the file an `encryptor` was read
+/// from ([`write::Error::EncryptAt`]), as a whole file's write refuses, what
 /// pdf-structure's writer or the encryptor refuses of a body or of the hint
 /// stream's data, a string or stream at a keystream used among it
 /// ([`Unencryptable::Keystream`]), and a write stopped

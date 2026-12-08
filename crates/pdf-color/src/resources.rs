@@ -133,7 +133,7 @@ impl<'o> Spaces<'o> {
     }
 
     /// Each name, as [`iter`](Spaces::iter) gives them, with its count as
-    /// [`counted`](crate::counted) gives it for the name's value, spending
+    /// [`counted`] gives it for the name's value, spending
     /// `budget`: PDFium's count, which sizes an unfiltered inline image drawn
     /// in it, and not ISO's ([`Space::components`](crate::Space::components)).
     /// Its [`count`](Counted::count) is none for a name whose value is a
@@ -143,7 +143,7 @@ impl<'o> Spaces<'o> {
     ///
     /// Each name is counted as it's asked for, and nothing is kept between
     /// them, so a caller that stops early pays for what it asked, and the
-    /// whole costs what each name's [`counted`](crate::counted) does, under
+    /// whole costs what each name's [`counted`] does, under
     /// one budget over all of them: once its work runs out, the names after
     /// count as a space that doesn't load, capped. Its upper bound is the
     /// dictionary's distinct keys, for a caller that makes room for every name

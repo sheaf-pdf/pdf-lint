@@ -1,15 +1,15 @@
 //! What content is read under: the call's
-//! [`Budget`](pdf_objects::limits::Budget), the constants reading stops at
+//! [`Budget`], the constants reading stops at
 //! whatever it's given, and how inline images' DCT and CCITTFax data's ends
 //! are found ([`CodedEnds`]), a mode of reading, not a limit.
 //!
 //! A reading spends the call's budget: what finding inline images' data's
 //! ends decodes, or reads in vain past an end, one unit of work each
-//! [`WORK_BYTES`](pdf_objects::limits::WORK_BYTES) bytes; each object an
+//! [`WORK_BYTES`] bytes; each object an
 //! inline image's color space looks up, and each subfunction written in
 //! place, a unit, as pdf-color counts it; marked content's ranges and
 //! property lists kept, of memory; and what a splice's checks read, a unit
-//! each [`WORK_BYTES`](pdf_objects::limits::WORK_BYTES) bytes. One item
+//! each [`WORK_BYTES`] bytes. One item
 //! comes to at most the budget's
 //! [`stream_bytes`](pdf_objects::limits::Bounds::stream_bytes): an inline
 //! image's data, and a page's streams joined ([`Join`](crate::Join)).
@@ -39,9 +39,11 @@ pub const DEPTH: usize = 512;
 /// a dictionary's keys and values, and theirs; past it, it reads as none.
 /// What a value holds in memory grows with its count of values more than
 /// with its bytes (an empty array is two bytes written, and tens in
-/// memory), so this caps that. As pdf-objects' parser has it (kind 4). An
-/// inline image's color space written as an array is read so, under
-/// [`SPACE_VALUES`] too.
+/// memory), so this caps that. As pdf-objects' parser has it (kind 4), and,
+/// as the parser's does a reading's bounds, apart from the budget the
+/// operand was read with: one operand can come to some 8 GiB at the worst
+/// whatever the budget. An inline image's color space written as an array
+/// is read so, under [`SPACE_VALUES`] too.
 pub const VALUES: usize = 1 << 25;
 
 /// How many values an inline image's color space written as an array may
@@ -79,7 +81,7 @@ pub(crate) struct Caps {
     /// [`SPACE_VALUES`].
     pub(crate) space_values: usize,
     /// How many bytes scanned are a unit of work:
-    /// [`WORK_BYTES`](pdf_objects::limits::WORK_BYTES), and 1 in the tests
+    /// [`WORK_BYTES`], and 1 in the tests
     /// that count a reading's budget to the byte.
     pub(crate) scan_unit: u64,
 }

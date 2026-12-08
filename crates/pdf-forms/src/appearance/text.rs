@@ -207,17 +207,18 @@ const MULTILINE_SIZES: usize = AUTO_SIZES.len() / 4;
 /// [`Unmade::Budget`] where the text's bytes are past what's left of
 /// `budget`'s memory; [`Unmade::Limit`] with [`Cap::CombCells`] where a comb
 /// field has more cells than [`COMB_CELLS`](crate::COMB_CELLS);
-/// [`Unmade::NoBox`] for a box with no width or no height; [`Unmade::NotFinite`] where a number of `look`, `da`'s size or
-/// color, the text box, or the text laid out isn't finite, or a string of
-/// the text laid out reaches past `1e35` from the box's origin (its place,
-/// and one more than the bytes of its codes, each its size wide), further
-/// than a reader working in `f32` may place it; [`Unmade::Unencodable`] for
-/// a grapheme cluster no font has the whole of, as given or composed: the
-/// first of its characters as given that the first font can't draw, at its
-/// offset in the text given; [`Unmade::FontNotBindable`] where a font of a
-/// set past the first, which some of the text is drawn in, has no resource.
-/// Never [`Unmade::NotText`] or [`Unmade::Unreadable`], which are the read
-/// layer's ([`widget_text`](super::widget_text),
+/// [`Unmade::NoBox`] for a box with no width or no height;
+/// [`Unmade::NotFinite`] where a number of `look`, `da`'s size or color, the
+/// text box, or the text laid out isn't finite, or a string of the text laid
+/// out reaches past `1e35` from the box's origin (its place, and one more
+/// than the bytes of its codes, each its size wide), further than a reader
+/// working in `f32` may place it; [`Unmade::Unencodable`] for a grapheme
+/// cluster no font has the whole of, as given or composed: the first of its
+/// characters as given that the first font can't draw, at its offset in the
+/// text given; [`Unmade::FontNotBindable`] where a font of a set past the
+/// first, which some of the text is drawn in, has no resource. Never
+/// [`Unmade::NotText`] or [`Unmade::Unreadable`], which are the read layer's
+/// ([`widget_text`](super::widget_text),
 /// [`text_for_widget`](super::text_for_widget)).
 pub fn text<F: FontSet + ?Sized>(
     field: &TextField<'_>,

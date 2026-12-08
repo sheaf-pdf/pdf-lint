@@ -32,12 +32,12 @@
 //! Spec departures emit [`Fault`]s to a [`Sink`](pdf_objects::fault::Sink) (skipped when `()` is
 //! passed). Reads spend the caller's [`Budget`](pdf_objects::limits::Budget), from pdf-objects'
 //! [`Bounds`](pdf_objects::limits::Bounds), and stop at the crate's constants ([`CMAPS`],
-//! [`FONT_FUEL`], [`GLYPH_FUEL`], [`COMPOSITE_GLYPHS`], [`COMPOSITE_DEPTH`]) without panicking:
-//! a font's streams and what drawing its glyphs costs are charged to its memory, a Type 1
-//! program's scan and its CMaps' and CharProcs' lexing to its work. They fail only when the
-//! budget's memory runs out ([`Error::Budget`]) or the underlying provider fails, a stream past
-//! the budget's `stream_bytes` among it ([`Error::Unreadable`]); a Type 1 program past its work
-//! is read as none ([`FontProgram::Capped`]). `pdf-objects` and `pdf-content-streams` are re-exported at
+//! [`FONT_FUEL`], [`GLYPH_FUEL`], [`COMPOSITE_GLYPHS`], [`COMPOSITE_DEPTH`]) without panicking: a
+//! font's streams and what drawing its glyphs costs are charged to its memory, a Type 1 program's
+//! scan and its CMaps' and CharProcs' lexing to its work. They fail only when the budget's memory
+//! runs out ([`Error::Budget`]) or the underlying provider fails, a stream past the budget's
+//! `stream_bytes` among it ([`Error::Unreadable`]); a Type 1 program past its work is read as
+//! none ([`FontProgram::Capped`]). `pdf-objects` and `pdf-content-streams` are re-exported at
 //! [`pdf_objects`] and [`pdf_content_streams`].
 //!
 //! # Cargo Features

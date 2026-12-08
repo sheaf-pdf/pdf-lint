@@ -11,8 +11,13 @@
 //!    what one call may decode or allocate for file data in all ([`Bounds::memory`]), and how
 //!    many steps one call may take over items the file drives ([`Bounds::work`]). A call makes
 //!    one [`Budget`] from its [`Bounds`] and hands it down through every crate it reaches, so no
-//!    crate keeps a cap of this kind of its own. The defaults ([`Bounds::DEFAULT`]) sit far above
-//!    anything a real file reaches; they're settable only because hosts differ.
+//!    crate keeps a cap of this kind of its own but for what parsing one object builds: the
+//!    parser stops there at its own [`parse::Limits`](crate::parse::Limits) (2^25 values in one
+//!    object by default, which can hold some 8 GiB at the worst), which the family's readers
+//!    parse under as it is, as pdf-content-streams reads an operand as an object under a
+//!    constant of its own; neither is lowered by a caller's [`Bounds`], and the objects a
+//!    reading keeps aren't counted against them. The defaults ([`Bounds::DEFAULT`]) sit far
+//!    above anything a real file reaches; they're settable only because hosts differ.
 //! 2. **A rule of the API (constant):** what a caller may ask for, documented where it's asked
 //!    for, such as the most pixels a render draws in one call.
 //! 3. **Where PDFium or ISO 32000 stops (constant):** documented beside the rules it belongs to,
@@ -52,7 +57,9 @@ pub const HOPS: usize = 32;
 /// interpreted, re-read, or searched for an inline image's end.
 pub const WORK_BYTES: u64 = 64;
 
-/// The caller's bounds on what reading a hostile file may cost: the only limits a caller sets.
+/// The caller's bounds on what reading a hostile file may cost: the only limits the family's
+/// readers take from a caller. pdf-objects' parser, which they parse each object with, has its
+/// own, which a caller using it alone sets ([`parse::Limits`](crate::parse::Limits)).
 ///
 /// A call makes one [`Budget`] from them ([`Bounds::budget`]) and spends it through every crate
 /// it reaches. A reading's cache of decoded streams keeps at most [`Bounds::memory`] bytes in
@@ -68,7 +75,8 @@ pub struct Bounds {
     pub stream_bytes: usize,
     /// How many bytes one call may decode or allocate for file data in all (`2 GiB` by
     /// default, within a 32-bit `usize`). A reading's cache of decoded streams keeps at most as
-    /// many.
+    /// many. What parsing one object builds is the parser's to bound
+    /// ([`parse::Limits`](crate::parse::Limits)), not this.
     pub memory: usize,
     /// How many steps one call may take over items the file drives (`2^30` by default): one
     /// unit an operator, a glyph, a charstring instruction, a tree node, an annotation, a field,

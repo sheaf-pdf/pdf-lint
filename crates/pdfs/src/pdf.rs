@@ -1132,9 +1132,9 @@ impl<'a, S: ByteSource> Page<'a, S> {
     }
 
     /// Interprets its content stream and drawn Form XObjects (`Do`) within a
-    /// budget of the file's [`Options::bounds`](crate::Options::bounds), streaming placed paths, glyph origins/quads, images,
-    /// shadings, clips, and marked content to `visit`
-    /// ([`page::interpret`](fn@page::interpret)).
+    /// budget of the file's [`Options::bounds`](crate::Options::bounds),
+    /// streaming placed paths, glyph origins/quads, images, shadings, clips,
+    /// and marked content to `visit` ([`page::interpret`](fn@page::interpret)).
     ///
     /// # Errors
     ///

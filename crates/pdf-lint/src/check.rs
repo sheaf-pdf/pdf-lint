@@ -1510,13 +1510,14 @@ pub fn check(source: &dyn Source, hold: &Hold, options: &Options) -> Report {
 /// And whether a file that says it's linearized holds (ISO 32000-2, Annex
 /// F), as pdf-linearize's check judges it from the file's reading and the
 /// document read whole beside it (pdf-linearize's
-/// `family::facts_with_reading`), under that crate's own caps, so the file
-/// isn't read whole again ([`Rule::Linearization`],
-/// [`Report::linearized`]); or, of one linearized as first written and
-/// updated after, that it was ([`Rule::Updated`]), and whether it held as
-/// first written, judged so of the file's first bytes, up to where its
-/// `/L` says, read as a file of their own under the file's reading's own
-/// limits.
+/// `family::facts_with_reading`), within a budget of
+/// [`Bounds::DEFAULT`](crate::bytes::Bounds::DEFAULT) for the facts and
+/// another for the check, so the file isn't read whole again
+/// ([`Rule::Linearization`], [`Report::linearized`]); or, of one linearized
+/// as first written and updated after, that it was ([`Rule::Updated`]), and
+/// whether it held as first written, judged so of the file's first bytes, up
+/// to where its `/L` says, read as a file of their own under the file's
+/// reading's own bounds.
 #[must_use]
 pub fn check_with_reading<S: ByteSource>(
     file: &WithReading<S>,

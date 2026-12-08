@@ -800,7 +800,8 @@ impl fmt::Debug for FieldChoice {
 ///
 /// [`Unmade::NotChoice`] for a field that isn't a combo box or list box
 /// field; [`Unmade::Budget`] where `/Opt`'s or `/I`'s items, or what's kept
-/// of them, are past what's left of `budget`; [`Unmade::Unreadable`] on locked, I/O, or reader-cap failures.
+/// of them, are past what's left of `budget`; [`Unmade::Unreadable`] on
+/// locked, I/O, or reader-cap failures.
 pub fn field_choice<'o, R, S>(
     field: &Field<'o>,
     objects: R,

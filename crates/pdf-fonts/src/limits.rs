@@ -12,8 +12,8 @@
 //! ([`Budget::stream_limit`]): one past its
 //! [`stream_bytes`](pdf_objects::limits::Bounds::stream_bytes) is refused alone, as
 //! a stream past a cap of what gives it is
-//! ([`Why::Limit`](pdf_objects::Why::Limit)), and one past what's left of its
-//! memory is the budget's running out ([`Error::Budget`](crate::Error::Budget)).
+//! ([`Why::Limit`]), and one past what's left of its
+//! memory is the budget's running out ([`Error::Budget`]).
 //! [`shown`](fn@crate::shown) spends a unit of work each form it draws, and the
 //! form's content's bytes of memory each time it's drawn.
 //!

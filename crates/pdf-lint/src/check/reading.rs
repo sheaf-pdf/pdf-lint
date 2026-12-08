@@ -313,7 +313,7 @@ mod tests {
     use crate::bytes;
     use crate::check::tests::{CATALOG, NO_PAGES, PAGES, Sections, Walked, not_made, walked};
     use crate::check::{
-        self, Hold, Made, Options, Report, Rule, WRITTEN_OVER, check, check_with_reading,
+        self, Hold, Made, Options, Report, Rule, WRITTEN_OVER, check, check_in, check_with_reading,
     };
     use crate::object::{Str, Value};
     use crate::source::RevisionEnd;
@@ -618,9 +618,10 @@ mod tests {
     /// The entries the earlier revisions' readings list are at most four
     /// times what the file's reading may list, in all: where it may list 9,
     /// as its file's newest revision does, each earlier one's lists 9, so of
-    /// five, the four newest are read, and the first isn't. The file's
-    /// reading's own rule, from its file's length, is past what a test's
-    /// file reaches, so this sets it small.
+    /// five, the four newest are read, and the first isn't, its `/Info`
+    /// counted, once in a check beside the reading. The file's reading's own
+    /// rule, from its file's length, is past what a test's file reaches, so
+    /// this sets it small.
     #[test]
     fn the_earlier_revisions_list_at_most_four_times_the_files_entries() {
         let file = many(5);
@@ -639,6 +640,16 @@ mod tests {
         assert_eq!(readings.entries.get(), 36);
         assert!(readings.earlier(1, ObjectId::new(5, 0)).is_none());
         assert_eq!(readings.opened.get(), 4);
+        // A check beside the reading, the earlier revisions read as a check
+        // reads them but listing as few, and one of the document alone.
+        let read = WithReading::new(&file[..], &options).unwrap();
+        let hold = Hold::All(Made::Merged);
+        let readings = Readings::listing(&read, 9);
+        let beside = check_in(&read, Some(&readings), &hold, &Options::default());
+        let alone = check(read.document(), &hold, &Options::default());
+        let counted = |n| [("Type", WRITTEN_OVER, "FileTrailer", "Info", n)];
+        assert_eq!(not_made(&beside), counted(1), "{beside}");
+        assert_eq!(not_made(&alone), counted(5), "{alone}");
         // The file's reading's rule: as many as it has bytes, or 2^20.
         let read = WithReading::new(&file[..], &bytes::Options::DEFAULT).unwrap();
         assert_eq!(Readings::new(&read).most, 4 << 20);

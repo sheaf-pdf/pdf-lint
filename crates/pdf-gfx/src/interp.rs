@@ -256,7 +256,7 @@ pub struct Event<'e> {
     /// many times, a few bytes of them, can't make it keep more than the budget
     /// allows. A charge refused leaves the budget as it was: the visitor then
     /// stops ([`ControlFlow::Break`]) and says so to its caller, as
-    /// [`encode`](crate::encode) does with [`Error::Budget`].
+    /// [`encode`](fn@crate::encode) does with [`Error::Budget`].
     pub budget: &'e mut Budget,
 }
 
@@ -337,7 +337,7 @@ pub struct Summary {
 /// What it does is spent from `budget`, across the page's content and every
 /// form it draws: of its work, a unit each operator, each glyph placed and each
 /// path segment painted or clipped, and a unit each
-/// [`WORK_BYTES`](pdf_objects::limits::WORK_BYTES) of content interpreted, a
+/// [`WORK_BYTES`] of content interpreted, a
 /// form's content again each time it's drawn; of its memory, the page's content,
 /// each form's stream the first time it's drawn, the fonts' streams and glyph
 /// outlines (as pdf-fonts charges them) with the note of each glyph whose outline
@@ -358,8 +358,8 @@ pub struct Summary {
 /// decode or decodes past the budget's
 /// [`stream_bytes`](pdf_objects::limits::Bounds::stream_bytes)
 /// ([`Error::FormStream`]), the budget runs out ([`Error::Budget`]), saved
-/// states or marked content pass [`STATES`](crate::STATES) or
-/// [`MARKED`](crate::MARKED) ([`Error::Limit`]), placed coordinates overflow
+/// states or marked content pass [`STATES`] or
+/// [`MARKED`] ([`Error::Limit`]), placed coordinates overflow
 /// `f32` ([`Error::NotFinite`]), or `objects` fails to read an indirect
 /// object/stream ([`Error::Unreadable`]).
 pub fn interpret<'o, O>(

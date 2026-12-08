@@ -50,9 +50,10 @@
 //!   `UTF-8` with BOM, including language escape sequences). [`text::pdfium`] reproduces PDFium's
 //!   text decoding rules as of chromium/8152.
 //! - **Parser and serializer ([`parse`], [`serialize`]):** Stack-safe iterative [`parse::Parser`]
-//!   supporting direct values, indirect objects, streams, and positional windows under [`Limits`]
-//!   and lexical [`Rules`]; deterministic [`serialize`] functions with on-the-fly
-//!   [`serialize::Renumber`] and [`serialize::Encrypt`] hooks.
+//!   supporting direct values, indirect objects, streams, and positional windows under its own
+//!   caps on one object ([`Limits`], apart from a caller's [`Bounds`]) and lexical [`Rules`];
+//!   deterministic [`serialize`] functions with on-the-fly [`serialize::Renumber`] and
+//!   [`serialize::Encrypt`] hooks.
 //! - **Resolver, dual-mode access, bounds, and diagnostic traits ([`Resolve`], [`Streams`],
 //!   [`access`], [`limits`], [`fault`]):** Borrowed indirect object lookup ([`Resolve`],
 //!   [`ResolveFn`], [`Triage`]), ISO vs. PDFium object accessors ([`access`]), bounded decoded

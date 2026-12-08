@@ -27,13 +27,12 @@
 //! Programs are untrusted, so their work is bounded: a TrueType glyph's
 //! composites and points are counted before skrifa draws it; a CFF or
 //! Type 1 glyph's charstrings are evaluated within fuel, its share of the
-//! font's ([`FONT_FUEL`](crate::FONT_FUEL)), an accented character's components charged for being looked up; and a
-//! Type 1 program is scanned ahead of read-fonts, within the budget's work, and read
-//! once ([`type1`]). A
-//! glyph or a font past its bound has
-//! its boxes unknown. What a program decompresses to is charged to the
-//! budget its font is read within, and so is what drawing its glyphs
-//! costs ([`Face::draw`]).
+//! font's ([`FONT_FUEL`](crate::FONT_FUEL)), an accented character's
+//! components charged for being looked up; and a Type 1 program is
+//! scanned ahead of read-fonts, within the budget's work, and read once
+//! ([`type1`]). A glyph or a font past its bound has its boxes unknown.
+//! What a program decompresses to is charged to the budget its font is
+//! read within, and so is what drawing its glyphs costs ([`Face::draw`]).
 
 use std::cell::Cell;
 use std::collections::HashMap;

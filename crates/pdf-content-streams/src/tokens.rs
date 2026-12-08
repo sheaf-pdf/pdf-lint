@@ -159,7 +159,7 @@ impl fmt::Debug for Tok<'_> {
 /// data with no `EI` after it doesn't end. Its `/L` or `/Length` isn't
 /// read, as PDFium reads neither. Past the budget's `stream_bytes`, an
 /// image's data is refused
-/// ([`ErrorKind::InlineImageSize`](crate::ErrorKind::InlineImageSize)).
+/// ([`ErrorKind::InlineImageSize`]).
 ///
 /// The tokens own `budget`, the call's, handed to them by value
 /// ([`Budget::take`]), and give back what's left
@@ -172,7 +172,7 @@ impl fmt::Debug for Tok<'_> {
 /// finding its images' ends cost more than the work given, whether by a
 /// deflate bomb or by many images read again. Past it, reading stops with
 /// an error at the image's `BI`
-/// ([`ErrorKind::ImageEnds`](crate::ErrorKind::ImageEnds)), where PDFium,
+/// ([`ErrorKind::ImageEnds`]), where PDFium,
 /// which has no such cap, reads on. A caller charges what it does with each
 /// token to the same budget ([`budget_mut`](Tokens::budget_mut)).
 ///

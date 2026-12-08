@@ -433,7 +433,7 @@ impl<'o> Space<'o> {
     /// Each object looked up for what a space holds, and each subfunction
     /// written in place that's read, is a unit of `budget`'s work: past what's
     /// left, what's left of the space isn't read, told once
-    /// ([`Fault::TooManyVisits`](crate::Fault::TooManyVisits)), as past
+    /// ([`Fault::TooManyVisits`]), as past
     /// [`SPACE_DEPTH`](crate::SPACE_DEPTH) levels. What's read is the same
     /// whatever the sink, an `Err` included: what only a check reads spends an
     /// allowance of its own, as much as the read was given, and none of the

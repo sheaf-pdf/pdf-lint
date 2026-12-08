@@ -280,7 +280,7 @@ impl Reserved {
     /// The names `resources`, a resources dictionary, binds in each
     /// category, read through `objects`: the dictionary, or a category of
     /// it, given by reference is followed, as are references to
-    /// references, up to [`HOPS`](pdf_objects::limits::HOPS) in a row; a
+    /// references, up to [`HOPS`] in a row; a
     /// stream is read as
     /// its dictionary, as pdf-objects reads one. `objects` is any resolver,
     /// taken by value: a [`resolve_fn`](pdf_objects::resolve_fn), a map, or

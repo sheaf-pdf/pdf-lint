@@ -1,6 +1,6 @@
 //! What a page's interpretation spends, and the nestings it stops at.
 //!
-//! [`interpret`](crate::interpret), [`encode`](crate::encode) and
+//! [`interpret`](crate::interpret), [`encode`](fn@crate::encode) and
 //! [`TextPage::extract`](crate::TextPage) spend the call's
 //! [`Budget`](pdf_objects::limits::Budget), across the page's content and every
 //! form it draws, so that a fan-out of forms (`Do` drawing `Do`) or a font that
@@ -16,7 +16,7 @@
 //!   as they reach a new peak; and what the call keeps, charged as it's kept,
 //!   however few bytes of content drew it: each glyph's box held for a clip of
 //!   text, the note of each glyph whose outline is charged, what
-//!   [`encode`](crate::encode) writes, and each glyph, character and line a
+//!   [`encode`](fn@crate::encode) writes, and each glyph, character and line a
 //!   text page lays out, as a visitor of [`interpret`](crate::interpret)
 //!   charges what it keeps through [`Event::budget`](crate::Event::budget);
 //! - and what reading the content and its resources spends, as

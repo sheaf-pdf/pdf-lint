@@ -5,9 +5,9 @@
 //! and written again; any facts, judged the same whatever the sink, and of
 //! what they say wasn't read, nothing that depends on it judged; with
 //! `family`, any bytes as a file, laid out and read back, the check of what's
-//! written clean, and laid out and checked again under caps on its trees, a
-//! page tree past them refused and told as not judged. It's compiled only for
-//! tests and under cargo-fuzz's `--cfg fuzzing`.
+//! written clean, and laid out and checked again within work the input picks,
+//! a page tree past pdf-semantics' depth refused and told as not judged. It's
+//! compiled only for tests and under cargo-fuzz's `--cfg fuzzing`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
@@ -1688,9 +1688,9 @@ fn spoiled(facts: &mut Facts, bytes: &mut Bytes) {
 /// what's refused as it is but written told to reuse keystreams is refused at
 /// a keystream used, at an object the write told to lists, and what's written
 /// both ways is the same bytes, none listed (see `own_alike`). Under a new
-/// encryption nothing is listed. Then it's laid out and checked under caps on
-/// its trees the input picks ([`under_lowered_caps`]). It gives each write's
-/// `out` under the defaults, in the order written.
+/// encryption nothing is listed. Then it's laid out and checked within work
+/// the input picks ([`under_lowered_work`]). It gives each write's `out` under
+/// the defaults, in the order written.
 ///
 /// Built with the test writer (`insecure-test-writer`, which the fuzz target
 /// turns on, and for the crate's tests), the new encryption's key and salts are
@@ -1754,7 +1754,7 @@ pub fn over(data: &[u8]) -> Vec<Vec<u8>> {
             written.push(out);
         }
     }
-    under_lowered_caps(data, &reading, &doc, &written[0]);
+    under_lowered_work(data, &reading, &doc, &written[0]);
     written
 }
 
@@ -1764,13 +1764,14 @@ pub fn over(data: &[u8]) -> Vec<Vec<u8>> {
 /// look at. Laid out so, it's refused for an encryption the writer can't write
 /// as it is under the defaults, as that's refused before its page tree is
 /// walked; otherwise it's refused for its page tree's depth where a walk of it
-/// stops there, as deep as pdf-semantics walks one, and is otherwise held as
-/// [`written_back`] holds a write. And `out`, what [`over`] wrote of it in the
-/// clear under the defaults, has its facts read so: its page tree, which was
-/// laid out, so walked whole, has its pages and nodes, and what wasn't read,
-/// as they are under the defaults.
+/// stops there, as deep as pdf-semantics walks one (its `PAGE_DEPTH`, which
+/// mutated inputs seldom reach, so the tests' page tree past it holds it too),
+/// and is otherwise held as [`written_back`] holds a write. And `out`, what
+/// [`over`] wrote of it in the clear under the defaults, has its facts read
+/// so: its page tree, which was laid out, so walked whole, has its pages and
+/// nodes, and what wasn't read, as they are under the defaults.
 #[cfg(feature = "family")]
-fn under_lowered_caps<S: pdf_structure::ByteSource>(
+fn under_lowered_work<S: pdf_structure::ByteSource>(
     data: &[u8],
     reading: &pdf_structure::Reading<S>,
     doc: &pdf_structure::Document,
