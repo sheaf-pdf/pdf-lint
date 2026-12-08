@@ -1559,7 +1559,7 @@ mod tests {
 
     use super::*;
     use crate::RenderingIntent;
-    use pdf_objects::limits::{Bounds, WORK_BYTES};
+    use pdf_objects::limits::Bounds;
     use pdf_objects::{Dict, Stream, Value, WithStreams};
 
     #[test]
@@ -1997,7 +1997,10 @@ mod tests {
         }
         assert_eq!(budget.bytes_used(), 0);
         // A unit each looking its stream up, and one each 64 bytes of it.
-        assert_eq!(budget.work_used(), 16 * (1 + (64 << 10) / WORK_BYTES));
+        assert_eq!(
+            budget.work_used(),
+            16 * (1 + (64 << 10) / pdf_objects::limits::WORK_BYTES)
+        );
         // Without room for it held, it's drawn through its alternate, told.
         let mut short = Bounds::DEFAULT.with_memory(profile.len() - 1).budget();
         assert_eq!(painted(&mut short), (alternate, vec![Fault::IccProfile]));
