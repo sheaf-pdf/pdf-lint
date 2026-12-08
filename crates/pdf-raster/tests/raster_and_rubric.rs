@@ -3088,3 +3088,18 @@ fn groups_nest_layer_depth_deep_and_no_deeper() {
         Err(Error::Limit(LimitKind::LayerDepth))
     ));
 }
+
+/// A pixmap the allocator can't give, its size the caller's, is refused as
+/// past the dimensions, not an abort: 2^30 on a side is 4 EiB of pixels.
+#[test]
+fn a_pixmap_past_what_can_be_allocated_is_refused() {
+    let side = 1 << 30;
+    assert!(matches!(
+        Pixmap::new(side, side, PixelFormat::Rgba8),
+        Err(Error::Limit(LimitKind::Dimensions))
+    ));
+    assert_eq!(
+        Pixmap::new(3, 2, PixelFormat::Rgba8).unwrap().as_bytes(),
+        [0; 24]
+    );
+}

@@ -129,18 +129,22 @@ impl RgbaImage {
     /// # Errors
     ///
     /// Returns [`Error::NotAnImage`] if `width` or `height` is `0`, or [`Error::TooLarge`] if its
-    /// bytes are more than an allocation may be (`isize::MAX`).
+    /// bytes are more than an allocation may be (`isize::MAX`) or than the allocator gives.
     pub fn solid(width: u32, height: u32, rgba: [u8; 4]) -> Result<Self, Error> {
         let count = check_dimensions(width, height)?;
         let bytes = count.saturating_mul(4);
+        let too_large = || Error::TooLarge {
+            bytes,
+            max: isize::MAX as u64,
+        };
         let expected = usize::try_from(bytes)
             .ok()
             .filter(|&n| n <= isize::MAX as usize)
-            .ok_or(Error::TooLarge {
-                bytes,
-                max: isize::MAX as u64,
-            })?;
-        let mut pixels = Vec::with_capacity(expected);
+            .ok_or_else(too_large)?;
+        let mut pixels = Vec::new();
+        pixels
+            .try_reserve_exact(expected)
+            .map_err(|_| too_large())?;
         for _ in 0..(count as usize) {
             pixels.extend_from_slice(&rgba);
         }

@@ -62,9 +62,8 @@ pub fn operations<'a, 'r>(s: &'a [u8], res: &'r ResCx, budget: Budget) -> Operat
 
 /// A content stream's operations, in order ([`operations`]), and where
 /// ISO 32000-2 would read them otherwise told to `S`, a
-/// [`Sink`]: none for `()`.
+/// [`Sink`]: none for `()`. Not `Clone`, as their [`Tokens`] aren't.
 #[must_use = "operations are lazy: nothing is read until one is asked for"]
-#[derive(Clone)]
 pub struct Operations<'a, 'r, S = ()> {
     tokens: Tokens<'a, 'r, S>,
 }

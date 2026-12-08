@@ -7,7 +7,8 @@
 //! with `raster`, and `PdfiumBackend` with `pdfium`) alongside
 //! frequently used types from the re-exported crate family (`Rect`, `Std14`,
 //! `Color`, `Paint`, `Password`, `Protection`, `Permissions`, `Encryption`,
-//! `Object`, `Dict`, `ImageDrawn`, `ImageOf`, `RawImage` / `RgbaImage` with
+//! `Object`, `Dict`, the `Bounds` a file is read under and the `Budget` a call
+//! spends, `ImageDrawn`, `ImageOf`, `RawImage` / `RgbaImage` with
 //! `images`, `Pixmap` / `RenderOpts` / `RenderSummary` / `Renderer` / `Viewport`
 //! with `raster`, `ByteSource` / `Segments`, etc.), annotation builder
 //! types (`BuiltAnnot`, `RedactMark`, `DefaultAppearance`, `Quadding`,
@@ -47,7 +48,7 @@ pub use pdf_images::{RawImage, RgbaImage};
 pub use pdf_linearize::check::Verdict;
 pub use pdf_objects::pdf_tokenizer::Rules;
 pub use pdf_objects::version::Version;
-pub use pdf_objects::{Dict, Object, ObjectId, Why};
+pub use pdf_objects::{Bounds, Budget, Dict, Object, ObjectId, Why};
 #[cfg(feature = "raster")]
 pub use pdf_raster::{PixelFormat, Pixmap, RenderOpts, RenderSummary, Renderer, Viewport};
 pub use pdf_semantics::action::{Action, OpenAction};

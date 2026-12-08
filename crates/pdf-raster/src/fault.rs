@@ -49,7 +49,7 @@ pub enum Fault {
     InvalidSoftMask,
     /// Nested tiling pattern, soft mask, or Type 3 glyph past
     /// [`crate::LAYER_DEPTH`], and skipped.
-    #[error("nested pattern, soft mask, or Type 3 glyph exceeded max_layer_depth")]
+    #[error("nested pattern, soft mask, or Type 3 glyph exceeded LAYER_DEPTH")]
     LayerDepthExceeded,
     /// An image XObject or inline image failed to decode and was skipped
     /// (matching viewer recovery).

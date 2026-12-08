@@ -585,8 +585,8 @@ where
 ///
 /// # Errors
 ///
-/// As [`interpret`](fn@interpret) fails, and [`Error::Gfx`] with
-/// [`pdf_gfx::Error::Budget`] where the list is past the budget's memory.
+/// As [`interpret`](fn@interpret) fails, and [`Error::Budget`] where the
+/// list is past the budget's memory.
 pub fn images<'o, O>(
     objects: O,
     fonts: &Fonts,
@@ -637,7 +637,7 @@ where
         ControlFlow::Continue(())
     })?;
     match ran_out {
-        Some(exhausted) => Err(Error::Gfx(pdf_gfx::Error::Budget(exhausted))),
+        Some(exhausted) => Err(Error::Budget(exhausted)),
         None => Ok(drawn),
     }
 }

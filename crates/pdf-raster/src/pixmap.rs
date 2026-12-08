@@ -58,14 +58,18 @@ impl Pixmap {
     ///
     /// Returns [`Error::InvalidViewport`] if `width == 0` or `height == 0`, or
     /// [`Error::Limit`] with [`LimitKind::Dimensions`] if `width * height * 4`
-    /// bytes overflow `usize`.
+    /// bytes overflow `usize` or are more than the allocator gives.
     pub fn new(width: u32, height: u32, format: PixelFormat) -> Result<Self, Error> {
         let byte_len = byte_len(width, height)?;
+        let mut data = Vec::new();
+        data.try_reserve_exact(byte_len)
+            .map_err(|_| Error::Limit(LimitKind::Dimensions))?;
+        data.resize(byte_len, 0);
         Ok(Self {
             width,
             height,
             format,
-            data: vec![0; byte_len],
+            data,
         })
     }
 

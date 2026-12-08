@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 
 use pdf_objects::fault::{Place, Sink};
-use pdf_objects::limits::Budget;
+use pdf_objects::limits::{Budget, BudgetExhausted};
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{Dict, Object, ObjectId, Resolve, Span, Str, Unreadable, Value, Why};
 
@@ -264,10 +264,13 @@ pub struct ResolvedDest {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
-    /// `/Names/Dests` read past the budget's work, a unit a node, or past
-    /// [`TREE_DEPTH`](crate::TREE_DEPTH).
-    #[error("the /Names/Dests tree exceeds the configured node or depth limit")]
+    /// `/Names/Dests` nested past [`TREE_DEPTH`](crate::TREE_DEPTH).
+    #[error("the /Names/Dests tree is nested past the depth it's read to")]
     TooManyDests,
+    /// `/Names/Dests` read past what's left of the budget's work, a unit a
+    /// node.
+    #[error(transparent)]
+    Budget(#[from] BudgetExhausted),
     /// An object on the way could not be read due to reader caps, a missing
     /// password, or an I/O failure.
     #[error("{0}")]
@@ -303,10 +306,10 @@ impl DestTable {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Unreadable`] on locked/I/O/reader-cap failures or
-    /// [`Error::TooManyDests`] if `/Names/Dests` is read past what's left of
-    /// `budget`'s work, a unit a node, or past
-    /// [`TREE_DEPTH`](crate::TREE_DEPTH).
+    /// Returns [`Error::Unreadable`] on locked/I/O/reader-cap failures,
+    /// [`Error::Budget`] if `/Names/Dests` is read past what's left of
+    /// `budget`'s work, a unit a node, or [`Error::TooManyDests`] if it's
+    /// nested past [`TREE_DEPTH`](crate::TREE_DEPTH).
     pub fn read<'o, R: Resolve<'o> + Copy, S: Sink<Fault> + ?Sized>(
         objects: R,
         catalog: Option<&'o Dict>,
@@ -348,15 +351,16 @@ impl DestTable {
             && let Some(dests_root) = names_dict.get(b"Dests")
         {
             let mut pairs = Vec::new();
-            let mut hit_cap = false;
+            let (mut deep, mut spent) = (false, false);
             {
                 let mut sink_proxy = TreeSink {
                     inner: walk_read.sink,
-                    hit_cap: &mut hit_cap,
+                    deep: &mut deep,
+                    spent: &mut spent,
                 };
                 let mut walk = tree::names(objects, dests_root, budget.take(), &mut sink_proxy);
                 // Past its depth or its work, the walk says so, and the
-                // sink marks it capped.
+                // sink marks which.
                 let read = walk.try_for_each(|item| {
                     let (key, val) = item?;
                     pairs.push((key.to_vec(), val));
@@ -365,8 +369,16 @@ impl DestTable {
                 *budget = walk.into_budget();
                 read?;
             }
-            if hit_cap {
+            if deep {
                 return Err(Error::TooManyDests);
+            }
+            if spent {
+                // The walk stopped where no work was left, so a unit more is
+                // refused, saying what was spent.
+                return Err(match budget.charge_work(1) {
+                    Err(exhausted) => Error::Budget(exhausted),
+                    Ok(()) => Error::TooManyDests,
+                });
             }
             for (key, val) in pairs {
                 if let Some(exp) = parse_dest_target(&mut walk_read, val, names_id, true)? {
@@ -459,9 +471,12 @@ impl DestTable {
     }
 }
 
+/// A sink that marks where a walk of `/Names/Dests` stopped short: past
+/// its depth, or past its work.
 struct TreeSink<'a, S: ?Sized> {
     inner: &'a mut S,
-    hit_cap: &'a mut bool,
+    deep: &'a mut bool,
+    spent: &'a mut bool,
 }
 
 impl<S: Sink<Fault> + ?Sized> Sink<Fault> for TreeSink<'_, S> {
@@ -470,8 +485,10 @@ impl<S: Sink<Fault> + ?Sized> Sink<Fault> for TreeSink<'_, S> {
     }
 
     fn fault(&mut self, place: Place, fault: Fault) {
-        if matches!(fault, Fault::TreeTooDeep | Fault::TreeTooManyNodes) {
-            *self.hit_cap = true;
+        match fault {
+            Fault::TreeTooDeep => *self.deep = true,
+            Fault::TreeTooManyNodes => *self.spent = true,
+            _ => {}
         }
         if self.inner.wants() {
             self.inner.fault(place, fault);
@@ -977,7 +994,13 @@ mod tests {
         };
         assert_eq!(with(2), (Ok(2), 2));
         assert_eq!(with(3), (Ok(2), 2));
-        assert_eq!(with(1), (Err(Error::TooManyDests), 1));
-        assert_eq!(with(0), (Err(Error::TooManyDests), 0));
+        // All of it spent, and a unit more refused.
+        let spent = |used| {
+            let mut budget = Bounds::DEFAULT.with_work(used).budget();
+            budget.charge_work(used).unwrap();
+            Err(Error::Budget(budget.charge_work(1).unwrap_err()))
+        };
+        assert_eq!(with(1), (spent(1), 1));
+        assert_eq!(with(0), (spent(0), 0));
     }
 }

@@ -37,6 +37,7 @@ impl From<pdf_semantics::dest::Error> for Error {
     fn from(err: pdf_semantics::dest::Error) -> Self {
         match err {
             pdf_semantics::dest::Error::TooManyDests => Self::Limit(Cap::DestTree),
+            pdf_semantics::dest::Error::Budget(spent) => Self::Budget(spent),
             pdf_semantics::dest::Error::Unreadable(u) => Self::Unreadable(u),
             _ => Self::Limit(Cap::DestTree),
         }

@@ -388,16 +388,15 @@ fn what_a_page_call_keeps_is_within_the_files_bounds() {
     let past = |refused: Error| {
         assert!(
             matches!(
-                refused,
-                Error::Gfx(pdfs::gfx::Error::Budget(BudgetExhausted::Bytes {
-                    limit: 65_536,
-                    ..
-                }))
+                refused.budget(),
+                Some(BudgetExhausted::Bytes { limit: 65_536, .. })
             ),
             "{refused:?}"
         );
     };
-    past(page.images().unwrap_err());
+    let listed = page.images().unwrap_err();
+    assert!(matches!(listed, Error::Budget(_)), "{listed:?}");
+    past(listed);
     #[cfg(feature = "text-layout")]
     {
         // Each draw's letter at the same place: none passed over as a duplicate.

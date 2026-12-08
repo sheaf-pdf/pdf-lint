@@ -22,8 +22,7 @@ pub const REPLY_DEPTH: usize = 256;
 pub enum Cap {
     /// Actions in an action chain exceeded `pdf-semantics`' `ACTION_CHAIN`.
     ActionChain,
-    /// The `/Names/Dests` tree was past `pdf-semantics`' `TREE_DEPTH`, or
-    /// past the work its walk was given.
+    /// The `/Names/Dests` tree was past `pdf-semantics`' `TREE_DEPTH`.
     DestTree,
 }
 
@@ -31,7 +30,7 @@ impl std::fmt::Display for Cap {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Cap::ActionChain => f.write_str("chained actions"),
-            Cap::DestTree => f.write_str("destination name-tree nodes"),
+            Cap::DestTree => f.write_str("destination name-tree depth"),
         }
     }
 }

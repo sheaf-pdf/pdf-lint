@@ -231,9 +231,9 @@ pub fn tokens<'a, 'r>(s: &'a [u8], res: &'r ResCx, budget: Budget) -> Tokens<'a,
 
 /// A content stream's tokens, each with where it is ([`tokens`]), and
 /// where ISO 32000-2 would read them otherwise told to `S`, a
-/// [`Sink`]: none for `()`.
+/// [`Sink`]: none for `()`. They own the call's budget they're handed, so
+/// they aren't `Clone`: a copy would spend it a second time.
 #[must_use = "tokens are lazy: nothing is read until one is asked for"]
-#[derive(Clone)]
 pub struct Tokens<'a, 'r, S = ()> {
     s: &'a [u8],
     at: usize,

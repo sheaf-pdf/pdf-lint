@@ -2193,3 +2193,18 @@ fn raw_image_from_parts_fill_rect_decoded_png_and_mask_combinations() {
     .unwrap();
     assert_eq!(devn_rgba.pixel(0, 0), Some([200, 100, 50, 255]));
 }
+
+/// A solid image the allocator can't give, its size the caller's, is refused
+/// as too large, not an abort: 2^30 on a side is 4 EiB of pixels.
+#[test]
+fn a_solid_image_past_what_can_be_allocated_is_refused() {
+    use pdf_images::RgbaImage;
+
+    let side = 1 << 30;
+    assert!(matches!(
+        RgbaImage::solid(side, side, [1, 2, 3, 4]),
+        Err(Error::TooLarge { bytes, .. }) if bytes == 1 << 62
+    ));
+    let small = RgbaImage::solid(2, 1, [1, 2, 3, 4]).unwrap();
+    assert_eq!(small.as_bytes(), [1, 2, 3, 4, 1, 2, 3, 4]);
+}

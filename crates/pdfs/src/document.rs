@@ -216,6 +216,24 @@ impl<'p> Document<'p> {
         &self.bounds
     }
 
+    /// The same document, what it reads of itself read within a budget of
+    /// `bounds` a call from now on ([`Document::bounds`]): for a host that
+    /// builds a document and adds what it's given to it, under bounds of its
+    /// own.
+    ///
+    /// ```
+    /// use pdfs::Document;
+    /// use pdfs::prelude::Bounds;
+    ///
+    /// let doc = Document::new().with_bounds(Bounds::DEFAULT.with_memory(1 << 20));
+    /// assert_eq!(doc.bounds().memory, 1 << 20);
+    /// ```
+    #[must_use]
+    pub const fn with_bounds(mut self, bounds: Bounds) -> Document<'p> {
+        self.bounds = bounds;
+        self
+    }
+
     /// pdf-structure's document, which is written: its objects, its trailer
     /// and its header's version. Pages added are in it once a save has
     /// written them in, and so is a font embedded in it, as its glyphs drawn
