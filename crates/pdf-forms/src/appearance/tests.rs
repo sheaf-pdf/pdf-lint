@@ -2103,9 +2103,9 @@ fn each_border_style_is_drawn_as_pdfium_draws_it() {
 /// cells divided, at the cells' edges across the box less the border, with
 /// or without text: solid lines with square caps, or dashed ones under the
 /// border's dash array. No other border draws them, nor one with no color,
-/// nor a field of one cell. A field with more cells than
-/// `Limits::comb_cells` is past that cap, whatever its text, so an empty
-/// field's dividers are bounded.
+/// nor a field of one cell. A field with more cells than `COMB_CELLS` is
+/// past that cap, whatever its text, so an empty field's dividers are
+/// bounded.
 #[test]
 fn a_comb_fields_cells_are_divided_by_solid_and_dashed_borders() {
     use BoxBorderStyle::{Beveled, Dashed, Inset, Solid, Underline};

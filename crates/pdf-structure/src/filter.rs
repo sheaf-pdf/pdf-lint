@@ -519,6 +519,42 @@ mod tests {
         );
     }
 
+    /// A stream's own `/Crypt` filter, and the `/Name` its parameters give
+    /// it, are each found through a chain of fewer references than
+    /// [`REFERENCES`]; a chain of as many reads as none.
+    #[test]
+    fn a_crypt_filter_is_followed_through_fewer_references_than_references() {
+        // Object 1 refers to 2, and so on, `references` in all from a
+        // reference to object 1, the last ending at `end`.
+        let chain = |references: u32, end: Object| {
+            let mut objects = BTreeMap::new();
+            for n in 1..references {
+                objects.insert(ObjectId::new(n, 0), Object::reference(n + 1));
+            }
+            objects.insert(ObjectId::new(references, 0), end);
+            objects
+        };
+        let most = u32::try_from(REFERENCES).unwrap();
+        let named = |references: u32| {
+            let objects = chain(references, Object::name("Crypt"));
+            let resolve = |id| objects.get(&id);
+            crypt_filter(&dict! { "Filter" => Object::reference(1) }, Some(&resolve))
+        };
+        assert_eq!(named(most - 1), Some(b"Identity".to_vec()));
+        assert_eq!(named(most), None);
+        let parameters = |references: u32| {
+            let objects = chain(references, Object::name("Secret"));
+            let resolve = |id| objects.get(&id);
+            let dict = dict! {
+                "Filter" => Object::name("Crypt"),
+                "DecodeParms" => dict! { "Name" => Object::reference(1) },
+            };
+            crypt_filter(&dict, Some(&resolve))
+        };
+        assert_eq!(parameters(most - 1), Some(b"Secret".to_vec()));
+        assert_eq!(parameters(most), Some(b"Identity".to_vec()));
+    }
+
     #[test]
     fn references_are_followed_as_far_as_they_resolve() {
         let predicted = dict! { "Predictor" => Object::reference(9), "Columns" => 4 };

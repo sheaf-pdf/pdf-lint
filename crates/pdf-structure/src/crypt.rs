@@ -413,4 +413,47 @@ mod tests {
             assert_eq!(list.bares(None, own), bares, "{own:?}");
         }
     }
+
+    /// The catalog, and its metadata stream from it, are followed through a
+    /// chain of fewer references than [`REFERENCES`]; a chain of as many
+    /// reads as none.
+    #[test]
+    fn the_catalog_and_its_metadata_are_followed_through_fewer_references_than_references() {
+        use std::collections::BTreeMap;
+
+        use pdf_objects::{Stream, dict};
+
+        // Object 101 refers to 102, and so on, `references` in all from
+        // where the chain starts, the last ending at `end`.
+        let chain = |references: u32, end: Object| {
+            let mut objects = BTreeMap::new();
+            for n in 1..references {
+                objects.insert(ObjectId::new(100 + n, 0), Object::reference(100 + n + 1));
+            }
+            objects.insert(ObjectId::new(100 + references, 0), end);
+            objects
+        };
+        let stream = || Object::from(Stream::new(dict! {}, Vec::new()));
+        let found = |objects: &BTreeMap<ObjectId, Object>, root: Object| {
+            let trailer = dict! { "Root" => root };
+            let get = |id: ObjectId| Ok::<_, ()>(objects.get(&id));
+            metadata_stream(&trailer, &get).unwrap()
+        };
+        let most = u32::try_from(REFERENCES).unwrap();
+        // The catalog through the chain, its metadata stream object 2.
+        for (references, stream_found) in [(most - 1, Some(ObjectId::new(2, 0))), (most, None)] {
+            let catalog = Object::from(dict! { "Metadata" => Object::reference(2) });
+            let mut objects = chain(references, catalog);
+            objects.insert(ObjectId::new(2, 0), stream());
+            assert_eq!(found(&objects, Object::reference(101)), stream_found);
+        }
+        // The catalog object 1, its metadata stream through the chain.
+        let last = ObjectId::new(100 + most - 1, 0);
+        for (references, stream_found) in [(most - 1, Some(last)), (most, None)] {
+            let mut objects = chain(references, stream());
+            let catalog = Object::from(dict! { "Metadata" => Object::reference(101) });
+            objects.insert(ObjectId::new(1, 0), catalog);
+            assert_eq!(found(&objects, Object::reference(1)), stream_found);
+        }
+    }
 }

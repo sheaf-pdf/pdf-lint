@@ -1069,6 +1069,53 @@ mod tests {
         );
     }
 
+    /// An outline is read [`OUTLINE_DEPTH`](crate::OUTLINE_DEPTH) levels
+    /// deep: an item at the deepest is read, one below it isn't, and the
+    /// reader says so once.
+    #[test]
+    fn an_outline_is_read_as_deep_as_outline_depth_and_no_deeper() {
+        let read_deep = |levels: u32| {
+            let id = |n: u32| ObjectId::new(n, 0);
+            let mut objects = BTreeMap::new();
+            objects.insert(
+                id(1),
+                Object::from(dict! { "First" => id(2), "Last" => id(2) }),
+            );
+            for n in 2..levels + 2 {
+                let mut item = dict! { "Title" => Object::text("x"), "Parent" => id(n - 1) };
+                if n < levels + 1 {
+                    item.set("First", id(n + 1));
+                    item.set("Last", id(n + 1));
+                }
+                objects.insert(id(n), Object::from(item));
+            }
+            let catalog = dict! { "Outlines" => id(1) };
+            let mut faults = Vec::new();
+            let items = read(
+                &objects,
+                &catalog,
+                Rules::Iso,
+                &mut Budget::default(),
+                &mut faults,
+            )
+            .unwrap()
+            .unwrap();
+            let (mut deep, mut at) = (0, &items);
+            while let Some(first) = at.first() {
+                deep += 1;
+                at = &first.children;
+            }
+            let told = faults
+                .iter()
+                .filter(|(_, f)| *f == Fault::OutlineTooDeep)
+                .count();
+            (deep, told)
+        };
+        let most = u32::try_from(crate::OUTLINE_DEPTH).unwrap();
+        assert_eq!(read_deep(most), (most, 0));
+        assert_eq!(read_deep(most + 1), (most, 1));
+    }
+
     /// The writer writes every item, however many, and refuses a tree past
     /// its depth or an id given twice, which would make a loop.
     #[test]

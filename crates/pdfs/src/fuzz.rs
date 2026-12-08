@@ -317,13 +317,13 @@ fn answers<S: ByteSource>(pdf: &Pdf<S>, reached: &mut Reached) -> Answers {
 /// content joined within its bounds and its operations walked, its fonts and
 /// its text, which fails only as its content does, its linearization's
 /// verdict, which holds and is judged whole only where it's linearized, and
-/// its form's fields, counted. With faults kept, every answer the same as with none looked
-/// for, which finds none; and under small bounds, the same promises. Its file
-/// edited, a page added to its page tree's root and a `/FreeText` to a page
-/// whose font the form's default resources are to hold, and saved whole:
-/// the annotation added or refused, and where it's added, the font in the
-/// form's fonts under the name its `/DA` gives, every other font kept,
-/// wherever and however the file holds the form; written or refused, and
+/// its form's fields, counted. With faults kept, every answer the same as with
+/// none looked for, which finds none; and under small bounds, the same
+/// promises. Its file edited, a page added to its page tree's root and a
+/// `/FreeText` to a page whose font the form's default resources are to hold,
+/// and saved whole: the annotation added or refused, and where it's added, the
+/// font in the form's fonts under the name its `/DA` gives, every other font
+/// kept, wherever and however the file holds the form; written or refused, and
 /// what's written opens.
 ///
 /// Then, where it isn't encrypted, its document written whole in the clear

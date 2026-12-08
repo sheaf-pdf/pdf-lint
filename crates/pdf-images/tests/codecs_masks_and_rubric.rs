@@ -452,6 +452,24 @@ fn raw_and_flate_bit_depths_1_2_4_8_16_and_scrubbing() {
     assert_eq!(raw16.samples(), raw16_rt.samples());
 }
 
+/// A JPEG is decoded as wide as its frame can say, 65,535 pixels (ITU-T
+/// T.81, B.2.2), past where the decoder stops by default.
+#[test]
+fn a_jpeg_as_wide_as_its_frame_can_say_is_decoded() {
+    let objects = BTreeMap::new();
+    let provider = empty_provider(&objects);
+    let wide = encode_jpeg(&[128; 65_535], 65_535, 1, JpegColorSpace::Gray, 90).unwrap();
+    let rgba = decode_stream(
+        provider,
+        &wide,
+        None,
+        &DecodeOptions::ISO,
+        &mut Budget::default(),
+    )
+    .unwrap();
+    assert_eq!((rgba.width(), rgba.height()), (65_535, 1));
+}
+
 #[test]
 fn dct_gray_rgb_cmyk_color_transform_and_12bit_rejection() {
     let objects = BTreeMap::new();
@@ -1571,8 +1589,8 @@ fn lab_color_space_multi_component_decode_and_jpx_stencil_and_indexed_precision(
 #[test]
 fn flate_raw_sample_limit_scrub_safety_and_encode_raw_flate_preservation() {
     // 1. Flate-compressed raw `16x16` `DeviceRGB` image (`768` decoded sample bytes, `< 30` compressed bytes):
-    //    with `max_encoded_bytes = 64` and `max_sample_bytes = 4096`, BOTH `decode_stream` and `decode_xobject`
-    //    must succeed (enforcing `max_sample_bytes`, NOT `max_encoded_bytes`, on non-image-codec streams!).
+    //    within `stream_bytes = 1024`, BOTH `decode_stream` and `decode_xobject` must succeed (each buffer a
+    //    decode makes, the samples among them, is one item of at most `stream_bytes`).
     let solid_rgb = vec![42_u8; 16 * 16 * 3];
     let raw_in = decode_stream_raw(
         empty_provider(&BTreeMap::new()),

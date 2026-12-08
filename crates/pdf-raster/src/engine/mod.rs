@@ -547,7 +547,12 @@ impl<'a> Renderer<'a> {
 /// caches keep (at most half of it, given back as they let it go), and what
 /// `pdf-gfx`, `pdf-color`, `pdf-annots` and `pdf-forms` charge; an image's
 /// pixels are charged as a canvas or the caches keep them. A host that draws
-/// a page in tiles under one budget passes the same one to each.
+/// a page in tiles under one budget passes the same one to each. An offscreen
+/// buffer stays charged until the render returns, a bound on what a page
+/// composites in all, so what its layers and masks cost grows with the
+/// resolution it's drawn at: a page of many soft masks that needs a fraction
+/// of [`Bounds::DEFAULT`](pdf_objects::limits::Bounds::DEFAULT)'s memory at 72
+/// dpi can need more than all of it at 300 dpi.
 ///
 /// It draws at most [`MAX_PIXELS`](crate::MAX_PIXELS) (7680 × 4320) in one
 /// call, and the pure-Rust engine no more than 65,535 pixels a side; a larger

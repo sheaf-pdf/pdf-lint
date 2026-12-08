@@ -181,13 +181,18 @@ use super::{Finding, Made, Rule, Step, TOKEN, Trail, Visit, Walk, checksummed};
 use crate::bytes;
 use crate::object::{Dict, Object, ObjectId, Span, Value};
 
-/// What content is read within: the bounds' defaults. Each reading of a
-/// unit's content, and each resources dictionary's color spaces sized, is
-/// given a fresh budget of them: finding its inline images' ends and
-/// sizing the spaces they're drawn in spend its work. A space past what's
+/// What content is read within: the bounds' defaults, but for their work,
+/// 2^22 units, a number of ours, which ISO 32000-2 doesn't set: 256 MiB of
+/// inline images' data searched for their ends, at 64 bytes a unit. Each
+/// reading of a unit's content, and each resources dictionary's color
+/// spaces sized, is given a fresh budget of them: finding its inline
+/// images' ends and sizing the spaces they're drawn in spend its work. An
+/// honest unit spends far less, and a space made to be sized slowly, such
+/// as one whose functions each name the next twice, is given up in about a
+/// second, where the bounds' 2^30 would take minutes. A space past what's
 /// left is sized as one that doesn't load, and an unfiltered image drawn in
 /// it may end where PDFium's doesn't.
-const BOUNDS: Bounds = Bounds::DEFAULT;
+const BOUNDS: Bounds = Bounds::DEFAULT.with_work(1 << 22);
 
 /// How many kinds of what a rule finds a unit's findings tell apart: past
 /// them, one more finding says how many more there are, so that what
@@ -4170,6 +4175,47 @@ mod tests {
             assert_eq!(named(Rule::Balance, &file), open, "{report}");
             assert_eq!((report.content, not_made(&report, SPACES)), (1, vec![]));
         }
+    }
+
+    /// A space is sized within content's own work ([`BOUNDS`]), not the
+    /// bounds' default: one whose tint is a chain of stitching functions,
+    /// each naming the next twice, so that sizing it looks up twice as many
+    /// objects a level, is sized whole at four levels, and at 22 levels,
+    /// past the work, as a space that doesn't load, so that an unfiltered
+    /// image drawn in it doesn't end, as it did before content had a budget
+    /// (256 lookups a space). Its 2^23 lookups would be sized whole within
+    /// the bounds' default work.
+    #[test]
+    fn a_space_past_contents_work_is_sized_as_one_that_doesnt_load() {
+        let doubling = |levels: u32| {
+            let mut tint: Vec<(u32, String)> = (40..40 + levels)
+                .map(|n| {
+                    let next = n + 1;
+                    let functions = format!("/Functions [{next} 0 R {next} 0 R]");
+                    let rest = "/Bounds [0.5] /Encode [0 1 0 1]";
+                    (
+                        n,
+                        format!("<< /FunctionType 3 /Domain [0 1] {functions} {rest} >>"),
+                    )
+                })
+                .collect();
+            let last = "<< /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >>";
+            tint.push((40 + levels, last.to_string()));
+            let tint: Vec<(u32, &str)> =
+                (tint.iter()).map(|(n, body)| (*n, body.as_str())).collect();
+            let space = "[/DeviceN [/A] /DeviceGray 40 0 R]";
+            let resources = format!("/Resources << /ColorSpace << /CS0 {space} >> >>");
+            let image = "q BI /CS /CS0 /W 1 /H 1 /BPC 8 ID x EI Q";
+            resourced(&resources, stream("", image), &tint)
+        };
+        assert_eq!(found(&doubling(4)), []);
+        let image = "BI /CS /CS0 /W 1 /H 1 /BPC 8 ID x EI Q";
+        let unended = "an inline image that doesn't end: content is read no further";
+        let at = "Root/Pages/Kids[0]/Contents";
+        assert_eq!(
+            found(&doubling(22)),
+            [(Rule::Content, 10, at.into(), unended.into(), image.into())]
+        );
     }
 
     /// A category the resources don't have, or that's null, lacks every

@@ -66,8 +66,9 @@ pub struct Bounds {
     /// How many bytes one stream or one decoded item may come to (`256 MiB` by default). Past
     /// it, that one item is refused, as it would be alone, and the rest still reads.
     pub stream_bytes: usize,
-    /// How many bytes one call may decode or allocate for file data in all (`1 GiB` by
-    /// default). A reading's cache of decoded streams keeps at most as many.
+    /// How many bytes one call may decode or allocate for file data in all (`2 GiB` by
+    /// default, within a 32-bit `usize`). A reading's cache of decoded streams keeps at most as
+    /// many.
     pub memory: usize,
     /// How many steps one call may take over items the file drives (`2^30` by default): one
     /// unit an operator, a glyph, a charstring instruction, a tree node, an annotation, a field,
@@ -76,11 +77,11 @@ pub struct Bounds {
 }
 
 impl Bounds {
-    /// The bounds a call reads under unless it's given others: `256 MiB` a stream, `1 GiB` of
+    /// The bounds a call reads under unless it's given others: `256 MiB` a stream, `2 GiB` of
     /// memory, and `2^30` units of work.
     pub const DEFAULT: Bounds = Bounds {
         stream_bytes: 256 << 20,
-        memory: 1 << 30,
+        memory: 2 << 30,
         work: 1 << 30,
     };
 
@@ -342,7 +343,7 @@ mod tests {
     fn bounds_default_and_const_setters() {
         assert_eq!(Bounds::default(), Bounds::DEFAULT);
         assert_eq!(Bounds::DEFAULT.stream_bytes, 256 << 20);
-        assert_eq!(Bounds::DEFAULT.memory, 1 << 30);
+        assert_eq!(Bounds::DEFAULT.memory, 2 << 30);
         assert_eq!(Bounds::DEFAULT.work, 1 << 30);
         const SET: Bounds = Bounds::DEFAULT
             .with_stream_bytes(1)

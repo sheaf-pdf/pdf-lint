@@ -1206,6 +1206,29 @@ mod tests {
         assert!(flipped.is_intact());
     }
 
+    /// A `/Filter` is followed through a chain of fewer references than
+    /// [`REFERENCES`]; a chain of as many reads as no filter.
+    #[test]
+    fn a_filter_is_followed_through_fewer_references_than_references() {
+        let filters = |references: u32| {
+            let mut objects = BTreeMap::new();
+            for n in 1..references {
+                objects.insert(ObjectId::new(n, 0), Object::reference(n + 1));
+            }
+            objects.insert(ObjectId::new(references, 0), Object::name("FlateDecode"));
+            let dict = crate::dict! { "Filter" => Object::reference(1) };
+            let resolve = |id: ObjectId| Ok::<_, ()>(objects.get(&id));
+            parse_filter_chain_with(&dict, Some(&resolve))
+                .unwrap()
+                .0
+                .standard
+                .len()
+        };
+        let most = u32::try_from(REFERENCES).unwrap();
+        assert_eq!(filters(most - 1), 1);
+        assert_eq!(filters(most), 0);
+    }
+
     #[cfg(feature = "filters")]
     #[test]
     fn filters_feature_translates_vocabulary_and_rules_canonically() {

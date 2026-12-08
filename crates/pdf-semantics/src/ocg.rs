@@ -1229,4 +1229,79 @@ mod tests {
         assert!(pdfium_print.is_ocg_on(g_print_as));
         assert!(pdfium_print.is_ocg_on(g_print_no_as));
     }
+
+    /// Optional content is read as deep as [`OC_DEPTH`](crate::OC_DEPTH): a
+    /// visibility expression's group that many levels down less one is
+    /// evaluated, one at the depth isn't, the membership dictionary left
+    /// visible as one with nothing it can read; an `/Order` section that
+    /// many arrays down less one is read, the one at the depth told and left
+    /// empty.
+    #[test]
+    fn optional_content_is_read_as_deep_as_oc_depth_and_no_deeper() {
+        use super::OcOrderItem;
+        use crate::{Fault, OC_DEPTH};
+
+        let (on, off) = (ObjectId::new(10, 0), ObjectId::new(11, 0));
+        let group = || Object::from(dict! { "Type" => Object::name("OCG") });
+        let objects = BTreeMap::from([(on, group()), (off, group())]);
+        let catalog = |nested: usize| {
+            let mut order = Object::from(on);
+            for _ in 0..nested {
+                order = Object::from(vec![order]);
+            }
+            dict! {
+                "OCProperties" => dict! {
+                    "OCGs" => vec![Object::from(on), Object::from(off)],
+                    "D" => dict! { "OFF" => vec![Object::from(off)], "Order" => vec![order] },
+                },
+            }
+        };
+        let nots = |n: usize, group: ObjectId| {
+            let mut ve = Object::from(group);
+            for _ in 0..n {
+                ve = Object::from(vec![Object::name("Not"), ve]);
+            }
+            Object::from(dict! { "Type" => Object::name("OCMD"), "VE" => ve })
+        };
+
+        let state = read(&objects, &catalog(0), Rules::Iso, &mut ())
+            .unwrap()
+            .unwrap()
+            .default_state();
+        // Read where it's within the depth: an even count of `Not`s round
+        // the group that's off hides, an odd count round the one that's on.
+        assert!(
+            !state
+                .is_visible(&objects, &nots(OC_DEPTH - 2, off))
+                .unwrap()
+        );
+        assert!(!state.is_visible(&objects, &nots(OC_DEPTH - 1, on)).unwrap());
+        // At the depth, the group isn't read: visible, where read it'd hide.
+        assert!(state.is_visible(&objects, &nots(OC_DEPTH, off)).unwrap());
+
+        let order = |nested: usize| {
+            let mut faults = Vec::new();
+            let ocp = read(&objects, &catalog(nested), Rules::Iso, &mut faults)
+                .unwrap()
+                .unwrap();
+            let (mut sections, mut items) = (0, &ocp.default_config.order);
+            let found = loop {
+                match items.first() {
+                    Some(OcOrderItem::Section { items: inner, .. }) => {
+                        sections += 1;
+                        items = inner;
+                    }
+                    Some(OcOrderItem::Group(id)) => break Some(*id),
+                    None => break None,
+                }
+            };
+            let deep = faults
+                .iter()
+                .filter(|(_, f)| *f == Fault::OcTooDeep)
+                .count();
+            (sections, found, deep)
+        };
+        assert_eq!(order(OC_DEPTH - 1), (OC_DEPTH - 1, Some(on), 0));
+        assert_eq!(order(OC_DEPTH), (OC_DEPTH, None, 1));
+    }
 }

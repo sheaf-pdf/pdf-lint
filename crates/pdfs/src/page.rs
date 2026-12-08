@@ -2,8 +2,8 @@
 //!
 //! [`Page`](crate::Page) methods delegate to these functions using its parent
 //! [`Pdf`](crate::Pdf)'s options, each with a budget of its bounds of its own.
-//! Call them directly when working
-//! with a custom [`pdf_structure::Reading`], [`pdf_structure::WithReading`], or
+//! Call them directly when working with a custom
+//! [`pdf_structure::Reading`], [`pdf_structure::WithReading`], or
 //! [`pdf_objects::WithStreams`].
 
 use std::fmt;

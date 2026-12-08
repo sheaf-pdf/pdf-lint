@@ -49,12 +49,12 @@ pub(super) trait Reads {
     fn done(&self, revision: usize);
 
     /// The facts pdf-linearize judges a linearized file by, read from the
-    /// file's reading under its own caps (`Limits::DEFAULT`): the first
-    /// object, and where that says the file's linearized, its sections, its
-    /// hint stream's data, its page tree and the graph of its objects, of
-    /// the document read whole beside the reading. Read anew each time it's
-    /// asked; an error only where the source doesn't give the bytes asked of
-    /// it.
+    /// file's reading within a budget of the linearization check's bounds
+    /// (pdf-objects' `Bounds::DEFAULT`): the first object, and where that
+    /// says the file's linearized, its sections, its hint stream's data, its
+    /// page tree and the graph of its objects, of the document read whole
+    /// beside the reading. Read anew each time it's asked; an error only
+    /// where the source doesn't give the bytes asked of it.
     fn linearization(&self) -> Result<pdf_linearize::check::Facts, family::Error>;
 
     /// The file's first `len` bytes, read as a file of their own under the

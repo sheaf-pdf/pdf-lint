@@ -193,3 +193,88 @@ fn same_entries(read: &Dict, written: &Dict) -> bool {
                 })
         })
 }
+
+/// Under ISO's rules an image is decoded with the profile of an output intent
+/// among the catalog's first [`OUTPUT_INTENTS`](pdfs::pdf_color::OUTPUT_INTENTS)
+/// and none after them: a locked profile is an error where it's the last of
+/// them, and never asked for where it's past them.
+#[test]
+fn output_intents_are_looked_through_as_far_as_output_intents() {
+    use std::collections::BTreeMap;
+
+    use pdfs::pdf_objects::limits::Budget;
+    use pdfs::pdf_objects::{Unreadable, Why, WithStreams, dict};
+    use pdfs::pdf_semantics::pages::pages;
+
+    let image = ObjectId::new(4, 0);
+    let decode = |before: usize| {
+        let mut intents = vec![Object::from(dict! { "S" => Object::name("GTS_PDFA1") }); before];
+        intents.push(Object::from(dict! {
+            "S" => Object::name("GTS_PDFA1"),
+            "DestOutputProfile" => Object::reference(5),
+        }));
+        let catalog = dict! {
+            "Type" => Object::name("Catalog"),
+            "Pages" => Object::reference(2),
+            "OutputIntents" => intents,
+        };
+        let objects = BTreeMap::from([
+            (
+                ObjectId::new(2, 0),
+                Object::from(dict! {
+                    "Type" => Object::name("Pages"),
+                    "Kids" => vec![Object::reference(3)],
+                    "Count" => 1,
+                }),
+            ),
+            (
+                ObjectId::new(3, 0),
+                Object::from(
+                    dict! { "Type" => Object::name("Page"), "Parent" => Object::reference(2) },
+                ),
+            ),
+            (
+                image,
+                Object::from(Stream::new(
+                    dict! {
+                        "Type" => Object::name("XObject"),
+                        "Subtype" => Object::name("Image"),
+                        "Width" => 1,
+                        "Height" => 1,
+                        "ColorSpace" => Object::name("DeviceGray"),
+                        "BitsPerComponent" => 8,
+                    },
+                    vec![0x80],
+                )),
+            ),
+            (
+                ObjectId::new(5, 0),
+                Object::from(Stream::new(dict! { "N" => 1 }, vec![0; 8])),
+            ),
+        ]);
+        let provider = WithStreams::new(&objects, |id, _| {
+            if id == image {
+                Ok(vec![0x80])
+            } else {
+                Err(Unreadable::new(id, Why::Locked, "locked"))
+            }
+        });
+        let table = pages(provider, &catalog, Rules::Iso, &mut ()).unwrap();
+        let page = table.get(0).unwrap();
+        let decoded = pdfs::page::decode_image(
+            provider,
+            Some(&catalog),
+            page,
+            image,
+            Rules::Iso,
+            &mut Budget::default(),
+        );
+        decoded.map(|rgba| rgba.pixel(0, 0))
+    };
+    let last = pdfs::pdf_color::OUTPUT_INTENTS;
+    assert!(matches!(
+        decode(last - 1),
+        Err(Error::Unreadable(unreadable)) if unreadable.why == Why::Locked
+    ));
+    assert_eq!(decode(last).unwrap(), Some([128, 128, 128, 255]));
+}

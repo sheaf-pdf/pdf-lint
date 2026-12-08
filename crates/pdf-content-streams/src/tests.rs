@@ -3573,7 +3573,7 @@ fn a_filters_own_end_of_data_is_iso_s_data() {
 /// Decoded, with the `image-ends` feature and a collecting fault sink,
 /// finding ISO's end of inline fax data scans only `&s[start..end - 2]`
 /// once `EI` is found: repeating Group 3 1D inline images before a dense
-/// tail run in linear time under `image_ends: 0`, an end-of-block pattern
+/// tail run in linear time under no work, an end-of-block pattern
 /// after `EI` is never mistaken for the image's own, and unterminated or
 /// over-budget images fail before any ISO scan runs.
 #[cfg(feature = "image-ends")]

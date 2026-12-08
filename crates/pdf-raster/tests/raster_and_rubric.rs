@@ -2700,6 +2700,121 @@ fn a_content_stream_drawn_inside_another_is_a_unit_of_work() {
     ));
 }
 
+/// A page's `/Contents` array is drawn as far as its 4,096th element: a fill
+/// there is drawn, one after it isn't.
+#[test]
+fn a_contents_array_is_drawn_to_its_4096th_element() {
+    let black_at = |before: usize| {
+        let mut contents = vec![Object::reference(4); before];
+        contents.push(Object::reference(5));
+        let pdf = build_pdf_bytes(vec![
+            (
+                1,
+                Object::from(
+                    dict! { "Type" => Object::name("Catalog"), "Pages" => Object::reference(2) },
+                ),
+            ),
+            (
+                2,
+                Object::from(dict! {
+                    "Type" => Object::name("Pages"),
+                    "Kids" => vec![Object::reference(3)],
+                    "Count" => 1,
+                    "MediaBox" => vec![Object::from(0), Object::from(0), Object::from(8), Object::from(8)],
+                }),
+            ),
+            (
+                3,
+                Object::from(dict! {
+                    "Type" => Object::name("Page"),
+                    "Parent" => Object::reference(2),
+                    "Contents" => contents,
+                }),
+            ),
+            (4, Object::from(Stream::new(dict! {}, Vec::new()))),
+            (
+                5,
+                Object::from(Stream::new(dict! {}, b"0 g 0 0 8 8 re f\n".to_vec())),
+            ),
+        ]);
+        let (pix, _) = render_spending(&pdf, 8, &mut Budget::default()).unwrap();
+        pix.pixel_rgba8(4, 4).unwrap()
+    };
+    assert_eq!(black_at(4_095), [0, 0, 0, 255]);
+    assert_eq!(black_at(4_096), [255, 255, 255, 255]);
+}
+
+/// Under ISO's rules a render looks for an output intent's profile among the
+/// catalog's first [`OUTPUT_INTENTS`](pdf_raster::pdf_color::OUTPUT_INTENTS)
+/// output intents and no further: the last of them has its profile decoded
+/// and charged to the render's memory, the one after isn't read.
+#[test]
+fn output_intents_are_looked_through_as_far_as_output_intents() {
+    const PROFILE: usize = 1_000;
+    let used = |before: Option<usize>| {
+        let mut catalog =
+            dict! { "Type" => Object::name("Catalog"), "Pages" => Object::reference(2) };
+        if let Some(before) = before {
+            let mut intents =
+                vec![Object::from(dict! { "S" => Object::name("GTS_PDFA1") }); before];
+            intents.push(Object::from(dict! {
+                "S" => Object::name("GTS_PDFA1"),
+                "DestOutputProfile" => Object::reference(5),
+            }));
+            catalog.set("OutputIntents", intents);
+        }
+        let pdf = build_pdf_bytes(vec![
+            (1, Object::from(catalog)),
+            (
+                2,
+                Object::from(dict! {
+                    "Type" => Object::name("Pages"),
+                    "Kids" => vec![Object::reference(3)],
+                    "Count" => 1,
+                    "MediaBox" => vec![Object::from(0), Object::from(0), Object::from(8), Object::from(8)],
+                }),
+            ),
+            (
+                3,
+                Object::from(dict! {
+                    "Type" => Object::name("Page"),
+                    "Parent" => Object::reference(2),
+                    "Contents" => Object::reference(4),
+                }),
+            ),
+            (4, Object::from(Stream::new(dict! {}, Vec::new()))),
+            (
+                5,
+                Object::from(Stream::new(dict! { "N" => 4 }, vec![0; PROFILE])),
+            ),
+        ]);
+        let reading = Reading::open(&pdf, &OpenOptions::DEFAULT).unwrap();
+        let catalog = (&reading)
+            .resolve(ObjectId::new(1, 0))
+            .and_then(Object::as_dict)
+            .unwrap();
+        let tbl = pages(&reading, catalog, Rules::Iso, &mut ()).unwrap();
+        let mut opts = RenderOpts::page_width(8);
+        opts.rules = Rules::Iso;
+        let mut budget = Budget::default();
+        render_page(
+            &reading,
+            Some(catalog),
+            tbl.get(0).unwrap(),
+            &RenderCache::new(),
+            None,
+            &opts,
+            &mut budget,
+        )
+        .unwrap();
+        budget.bytes_used()
+    };
+    let last = pdf_raster::pdf_color::OUTPUT_INTENTS;
+    let none = used(None);
+    assert!(used(Some(last - 1)) >= none + PROFILE);
+    assert_eq!(used(Some(last)), none);
+}
+
 /// Forms that each draw the next twice, 30 deep, would draw 2^30 rectangles:
 /// the render stops on its budget's work.
 #[test]

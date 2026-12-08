@@ -7,13 +7,13 @@
 //! 2. Sink invariance: `&mut ()` and `Vec` fault sinks read the same form
 //!    under both `Rules::Iso` and `Rules::Pdfium`.
 //! 3. The tree is a tree: every field but a root has a parent before it that
-//!    lists it once, and fields and widgets together stay within
-//!    `Limits::fields`.
+//!    lists it once, and fields and widgets together stay within the
+//!    budget's work.
 //! 4. `Debug` formatting never panics on a `Form`, `Field`, `Widget`, or
 //!    `Fault`.
 //! 5. Buttons and choices: for each field, `Field::options`, `selected`,
 //!    `selection`, and `top_index`, and for each widget `Widget::states`,
-//!    each alike under `&mut ()` and a `Vec` sink, within `Limits::items`
+//!    each alike under `&mut ()` and a `Vec` sink, within the budget's work
 //!    or refused for it, a selection sorted, each once, and of an option,
 //!    `Field::option_count` the options' count, and each widget's index its
 //!    place; for each check box and radio button field, `Field::group` alike
@@ -39,10 +39,10 @@
 //!    `/Opt` told for it, and `toggle_for_widget` or `push_for_widget`, which
 //!    make what `make` makes in their font and tell what reading the widget
 //!    and its font tells; any other field's refused (`Unmade::NotButton`).
-//!    Each is made the same twice; a caption past `Limits::text` and no box
-//!    are refused as they say, a character a font lacks told at its offset
-//!    in a caption; a toggle's `Off` is its on state's frame without the
-//!    mark, none where that paints nothing, and its on state has at most
+//!    Each is made the same twice; a caption past the budget's memory and no
+//!    box are refused as they say, a character a font lacks told at its
+//!    offset in a caption; a toggle's `Off` is its on state's frame without
+//!    the mark, none where that paints nothing, and its on state has at most
 //!    the font it's given as its resource; each content's `q`/`Q` and
 //!    `BT`/`ET` balanced, no `/Tx`, its numbers finite, and in a standard 14
 //!    font it interprets with no error and no fault; and no `Debug` shows a
@@ -56,8 +56,8 @@
 //!    `choice_for_widget`, which makes what `make` makes in its font and
 //!    tells what reading the field, the widget and its font tells; any
 //!    other field's refused (`Unmade::NotChoice`). Each is made the same twice; a text past
-//!    `Limits::text`, a list's lines from its top past `Limits::items` or
-//!    their bytes past `Limits::text`, and no box are refused as they say,
+//!    the budget's memory, a list's lines from its top past its work or
+//!    their bytes past its memory, and no box are refused as they say,
 //!    a character a font lacks told at its offset in the text or in its
 //!    option's label; each content's `q`/`Q`, one `/Tx BMC`/`EMC`, and
 //!    `BT`/`ET` balanced, its numbers finite, and in a standard 14 font it
@@ -191,7 +191,7 @@ pub const SEEDS: &[&[u8]] = &[
     // NaN, infinity, and -1, in black over gray, in a box 200 by 30:
     // `/Helv 9 Tf`, `x`.
     b"\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x80\xd8\x05\n\x00\x00HC\x00\x00\xf0A\xca\xf2Iq\x00\x00\xc0\x7f\x00\x00\x80\x7f\x00\x00\x80\xbf\x00\x00\x00?\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00/Helv 9 Tf\xffx",
-    // Comb, `u32::MAX` cells under a `Limits::text` of 16, turned 450 degrees,
+    // Comb, `u32::MAX` cells under a cap of 16, turned 450 degrees,
     // underlined in black: `/Helv 12 Tf`, `abc`, refused.
     b"\x00\x00\x00\x01\xff\xff\xff\xff\xc2\x01\x00\x00!\x04\x04\x00\x00\xc8B\x00\x00\xa0A\x00\x00\x80?\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00/Helv 12 Tf\xffabc",
     // A character no standard 14 font's encoding holds after two the Latin
@@ -723,7 +723,8 @@ fn check_fallback(cut: &Cut<'_>) {
 /// - byte 13: bits 0 and 1, the background's color space, and bits 2 and 3
 ///   the border color's (none, gray, RGB, CMYK); bit 4, the `/DA`'s size
 ///   replaced by number 14.
-/// - byte 14: `Limits::text` is 2 to its power modulo 11 (1 to 1,024).
+/// - byte 14: the cap, 2 to its power modulo 11 (1 to 1,024): the memory an
+///   appearance's text is charged to, and the most comb cells.
 /// - bytes 15 to 74: 15 numbers, each an `f32` of any bits, little-endian:
 ///   the box's width and height, the border's width, three dash numbers,
 ///   four background components and four border color components (as many
@@ -2169,7 +2170,7 @@ fn widget_buttons<'o, R: Resolve<'o> + Streams + Copy>(
 /// box's, shown with a drop button where the flags' first bit is clear;
 /// its lines the list box's labels, those the flags' bits name selected
 /// (with one past them and one twice), from the maximum length's line;
-/// `Limits::items` the cut's cap, as `Limits::text` is; in the standard 14
+/// the cut's cap its work, as it's its memory; in the standard 14
 /// font the input's length picks; each made twice the same, and holding
 /// what the makers promise ([`choice_holds`]).
 #[cfg(feature = "text-layout")]
@@ -2664,7 +2665,7 @@ mod tests {
     #[cfg(feature = "text-layout")]
     impl Input {
         /// A single line in a box 100 by 20 with a solid border 1 wide and
-        /// no colors, under a `Limits::text` of 1,024.
+        /// no colors, under a cap of 1,024.
         fn new(da: &'static [u8], text: &'static str) -> Input {
             let mut numbers = [0.0; 15];
             numbers[..3].copy_from_slice(&[100.0, 20.0, 1.0]);
@@ -2905,7 +2906,7 @@ mod tests {
     /// up to past finite, comb and not; `/DA` sizes and boxes so large the
     /// text reaches past what can be placed, and two inputs the target
     /// stopped on there; and comb fields with more cells than a small
-    /// `Limits::text`. `check_choices` is driven by the same inputs.
+    /// cap. `check_choices` is driven by the same inputs.
     #[cfg(feature = "text-layout")]
     #[test]
     fn appearances_hold_at_every_edge() {
@@ -3105,8 +3106,8 @@ mod tests {
             b"<< /AcroForm << /Fields [1 0 R 2 0 R 3 0 R 4 0 R 5 0 R] /DA (/Helv 10 Tf 0 g) >> >>\xff<< /T (t) /FT /Tx /V <FEFF2603> /Subtype /Widget /Rect [0 0 80 20] >>\xff<< /T (p) /FT /Tx /Ff 8192 /V (*) /DA (/ZaDb 10 Tf 0 g) /Subtype /Widget /Rect [0 0 80 20] >>\xff<< /T (b) /FT /Btn /Ff 65536 /Subtype /Widget /Rect [0 0 80 20] /MK << /CA <FEFF2603> >> >>\xff<< /T (c) /FT /Ch /Ff 131072 /V <FEFF2603> /Subtype /Widget /Rect [0 0 80 20] >>\xff<< /T (l) /FT /Ch /Opt [<FEFF2603>] /V <FEFF2603> /Subtype /Widget /Rect [0 0 80 40] >>",
         );
 
-        // A comb field of more cells than `Limits::comb_cells` is refused,
-        // as is a text longer than `Limits::text`.
+        // A comb field of more cells than the cap's is refused, as is a
+        // text past its memory.
         let font = &super::faces()[0];
         for input in &inputs[inputs.len() - 24..] {
             let bytes = input.bytes();

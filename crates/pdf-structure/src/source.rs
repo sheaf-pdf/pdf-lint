@@ -3663,6 +3663,29 @@ pub(crate) mod tests {
         assert_eq!(doc.new_id(), ObjectId::new(3, 0));
     }
 
+    /// A chain of [`DEREFERENCES`] references is followed to the object it
+    /// ends at; one more reference, and it's taken for a loop.
+    #[test]
+    fn a_chain_of_dereferences_references_ends_and_one_more_is_none() {
+        let most = u32::try_from(DEREFERENCES).unwrap();
+        let mut bodies: Vec<(u32, Vec<u8>)> = (1..=most)
+            .map(|n| (n, format!("{} 0 R", n + 1).into_bytes()))
+            .collect();
+        bodies.push((most + 1, b"<< /Type /Catalog >>".to_vec()));
+        let bodies: Vec<(u32, &[u8])> = bodies.iter().map(|(n, b)| (*n, &b[..])).collect();
+        let trailer = format!("<< /Size {} /Root {} 0 R >>", most + 2, most + 1);
+        let file = pdf_fixtures::fixture::assembled("1.7", &bodies, &trailer);
+        let doc = crate::read::document(&file, &crate::read::Options::DEFAULT);
+        let end = doc.get(ObjectId::new(most + 1, 0)).unwrap();
+        // Object 1 refers to 2, and so on: from a reference to object 1,
+        // DEREFERENCES + 1 references; from one to object 2, DEREFERENCES.
+        assert_eq!(
+            doc.dereference(&Object::reference(2)),
+            Some((Some(ObjectId::new(most + 1, 0)), end))
+        );
+        assert_eq!(doc.dereference(&Object::reference(1)), None);
+    }
+
     /// A reference followed to the object its chain ends at, as many as
     /// 128 of them, and none where one names an object that isn't there or
     /// doesn't read, or the chain loops; a dictionary through references,
