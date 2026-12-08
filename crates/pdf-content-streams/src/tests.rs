@@ -6870,6 +6870,43 @@ fn marked_content_holds_no_more_than_its_cap() {
     );
 }
 
+/// What marked content holds is spent from the reading's memory, so an
+/// inline image whose end is found by decoding its data has less to decode
+/// it in: where what's left is less than its data decodes to, its end
+/// isn't found ([`ErrorKind::ImageEnds`]), though its operations read
+/// alone under the same bounds find it. The fuzz body's stepper spends one
+/// budget, as `marked` does.
+#[test]
+fn marked_content_held_leaves_an_image_less_memory() {
+    let props = Properties::default();
+    let s = [
+        b"/P <</MCID 0>> BDC EMC BI /F /Fl ID ".as_slice(),
+        &stored(&[0; 300], true),
+        b" EI",
+    ]
+    .concat();
+    let bi = s.windows(2).position(|w| w == b"BI").unwrap();
+    let page = Concat::new(&[&s]);
+    let none = ResCx::none();
+    // Room for five values, the range's four held and 112 bytes left.
+    let lim = Lim {
+        memory: Lim::marked(5),
+        ..*LIM
+    };
+    assert!(page.operations_under(&none, &lim).all(|op| op.is_ok()));
+    let past = Error {
+        at: bi,
+        kind: ErrorKind::ImageEnds,
+    };
+    assert_eq!(marked(&page, &props, &none, &lim), Err(past));
+    let room = Lim {
+        memory: Lim::marked(4) + 300,
+        ..*LIM
+    };
+    assert_eq!(marked(&page, &props, &none, &room).map(|m| m.len()), Ok(1));
+    crate::fuzz::passes(&s);
+}
+
 /// Where a list would pass what's left of the budget's memory, the error
 /// is at its `BDC`, every range before it kept with its list, none
 /// dropped; and the list is read no further than what was left, never

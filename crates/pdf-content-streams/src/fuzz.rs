@@ -715,16 +715,15 @@ pub fn passes(data: &[u8]) {
     assert_eq!(read, error.map_or(Ok(counted), Err), "balance");
     let read = names_used(&page, &res, limits, &[]);
     assert_eq!(read, error.map_or(Ok(names.clone()), Err), "names used");
-    let found = stepped_marked(&page, &ops, &props, limits);
+    let found = stepped_marked(&page, &res, &props, limits);
     assert_eq!(marked(&page, &props, &res, limits), found, "marked");
     let shallow = Lim {
         depth: 2,
         ..*limits
     };
-    let ops_shallow: Vec<_> = page.operations_under(&res, &shallow).collect();
     assert_eq!(
         marked(&page, &props, &res, &shallow),
-        stepped_marked(&page, &ops_shallow, &props, &shallow),
+        stepped_marked(&page, &res, &props, &shallow),
         "marked under a cap"
     );
     // What marked content holds under small caps, the values an operand
@@ -735,10 +734,9 @@ pub fn passes(data: &[u8]) {
             values,
             ..*limits
         };
-        let ops_small: Vec<_> = page.operations_under(&res, &small).collect();
         assert_eq!(
             marked(&page, &props, &res, &small),
-            stepped_marked(&page, &ops_small, &props, &small),
+            stepped_marked(&page, &res, &props, &small),
             "marked under a cap on what it holds"
         );
     }
@@ -798,31 +796,46 @@ fn kept_by_hand(
     assert_eq!(names_used(page, res, limits, drop), Ok(k.names));
 }
 
-/// `ops`, `page`'s operations under `limits`, stepped through marked
-/// content by hand ([`MarkedNest`]): each `BMC` or `BDC` opens the next
-/// range, as deep as those open, its tag and list its operands', spanning
-/// where it starts until the `EMC` that ends it, the last open, spans it
-/// through that; nothing else opens or ends one. An `EMC` with none open,
-/// a range opened past the cap on depth, or one that holds more than is
-/// left of the cap on what marked content holds ([`holds`]), is an error
-/// where its operator is; a range open at the end, where the first of
-/// those starts; and the operations' own error is theirs.
+/// `page`'s operations under `limits`, stepped through marked content by
+/// hand ([`MarkedNest`]), what it holds spent from the budget they're read
+/// with, as a call spends one: each `BMC` or `BDC` opens the next range,
+/// as deep as those open, its tag and list its operands', spanning where
+/// it starts until the `EMC` that ends it, the last open, spans it through
+/// that; nothing else opens or ends one. An `EMC` with none open, a range
+/// opened past the cap on depth, or one that holds more than is left of
+/// the cap on what marked content holds ([`holds`]), is an error where its
+/// operator is; a range open at the end, where the first of those starts;
+/// and the operations' own error is theirs. That error is the one they
+/// give read alone but where what's held left an image's end too little
+/// memory to be found ([`ErrorKind::ImageEnds`]), at or before that one.
 fn stepped_marked<'p>(
     page: &Concat,
-    ops: &[Result<Operation, Error>],
+    res: &ResCx,
     props: &'p Properties,
     limits: &Lim,
 ) -> Result<Vec<crate::Marked<'p>>, Error> {
     let mut nest = MarkedNest::new(props).under(limits.caps());
-    let mut budget = limits.budget();
+    let mut read = page.operations_under(res, limits);
     let mut open: Vec<usize> = Vec::new();
     let mut opened = 0;
-    let mut left = limits.memory / MARKED_VALUE;
-    for op in ops {
-        let op = op.as_ref().map_err(|e| *e)?;
+    let all = limits.memory / MARKED_VALUE;
+    let mut left = all;
+    while let Some(op) = read.next() {
+        let op = &match op {
+            Ok(op) => op,
+            Err(e) => {
+                let alone = page.operations_under(res, limits).find_map(Result::err);
+                if alone != Some(e) {
+                    assert_eq!(e.kind, ErrorKind::ImageEnds, "{e}, alone {alone:?}");
+                    assert!(left < all, "{e} with nothing held");
+                    assert!(alone.is_none_or(|a| a.at >= e.at), "alone {alone:?}");
+                }
+                return Err(e);
+            }
+        };
         let name = op.name();
         let opens = matches!(name, b"BMC" | b"BDC");
-        let event = match nest.step(page, op, &mut budget) {
+        let event = match nest.step(page, op, read.budget_mut()) {
             Ok(event) => event,
             Err(e) => {
                 assert_eq!(e.at, op.at().start, "{e} where its operator is");
