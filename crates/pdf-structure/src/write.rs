@@ -912,7 +912,7 @@ pub enum Error {
     /// A file read by scanning
     /// ([`Trailer::unwritten`](crate::Trailer::unwritten)), as its
     /// cross-reference sections didn't read or, under
-    /// [`Recovery::Pdfium`](crate::read::Recovery::Pdfium), weren't taken:
+    /// [`Rules::Pdfium`](crate::read::Rules::Pdfium), weren't taken:
     /// there's no section the reading read by for an update's `/Prev` to
     /// give ([`Base::of`]).
     #[error(

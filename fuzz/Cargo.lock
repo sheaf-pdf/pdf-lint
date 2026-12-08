@@ -672,6 +672,7 @@ name = "pdf-objects"
 version = "0.1.0-alpha.3"
 dependencies = [
  "memchr",
+ "pdf-filters",
  "pdf-tokenizer",
  "thiserror",
 ]

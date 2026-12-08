@@ -476,6 +476,31 @@ impl Seek for SourceReader {
 /// the page's close), not while it makes the pixel buffer or finishes it, so
 /// that much of each render runs beside the others.
 ///
+/// # What It Draws By
+///
+/// A page is drawn as PDFium draws it, under what [`RenderOpts`] says of the
+/// draw (its viewport, medium, background, format, `draw`, anti-aliasing,
+/// `stop`, and a pixmap's caps), as [`RenderedDoc::render_page`] lists. Three
+/// fields are PDFium's own to decide, and the adapter reads none of them and
+/// refuses none, so one set for the pure-Rust engine draws here too:
+///
+/// - `rules`: PDFium reads a file by its own rules, never ISO 32000-2's, so
+///   [`RenderOpts::default`]'s [`Rules::Iso`](pdf_objects::Rules::Iso) draws
+///   as [`Rules::Pdfium`](pdf_objects::Rules::Pdfium) does. The pure-Rust
+///   engine reads `opts.rules` no more than this one: a document there is
+///   drawn by the rules it was opened by
+///   ([`Options::rules`](crate::Options::rules)).
+/// - `appearances`: which appearance of an annotation or a widget is drawn,
+///   the one written or one made, is PDFium's: its rendering flags draw
+///   annotations or not (`FPDF_ANNOT`) and a form's widgets or not
+///   (`FPDF_FFLDraw`), with no switch for drawing the written ones alone
+///   ([`Appearances::WrittenOnly`](pdf_raster::Appearances::WrittenOnly)).
+/// - `hint_fonts`: glyphs are hinted as PDFium's own font rendering hints
+///   them; its rendering flags have no switch for it.
+///
+/// A host that must have one of these one way draws on the engine that
+/// reads it, the pure-Rust one.
+///
 /// # Sources
 ///
 /// The [`ByteSource`] an open was given is read inside PDFium's calls, under
@@ -695,7 +720,9 @@ impl PdfiumBackend {
 /// [`PdfiumBackend::open_doc`] gives one; [`RenderBackend::open`] gives the
 /// same, boxed. It's `Send + Sync`, and every call of the adapter's on it
 /// takes [`PdfiumBackend::lock`] itself. Dropped, it closes the PDFium
-/// document under the lock, from whichever thread drops it.
+/// document under the lock, from whichever thread drops it. Its pages are
+/// drawn by PDFium's own rules, appearances and hinting, whatever
+/// [`RenderOpts`] says of them ([`PdfiumBackend`]'s "What It Draws By").
 pub struct PdfiumDoc {
     /// The document, there until the drop, which closes it under the lock.
     doc: Option<PdfDocument<'static>>,

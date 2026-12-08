@@ -257,8 +257,8 @@ impl<'o> Form<'o> {
     }
 
     /// The font the default resources hold under `name`, with its object
-    /// number when it is indirect; `None` when there is none or it isn't a
-    /// dictionary.
+    /// number when it is indirect, its references followed as `rules` reads
+    /// them; `None` when there is none or it isn't a dictionary.
     ///
     /// # Errors
     ///
@@ -267,6 +267,7 @@ impl<'o> Form<'o> {
         &self,
         objects: R,
         name: &[u8],
+        rules: Rules,
         limits: &Limits,
     ) -> Result<Option<(&'o Dict, Option<ObjectId>)>, Error> {
         let Some((fonts, within)) = self.fonts else {
@@ -277,7 +278,7 @@ impl<'o> Form<'o> {
         };
         let mut reader = Reader {
             objects,
-            rules: Rules::Pdfium,
+            rules,
             limits,
             sink: &mut (),
         };
@@ -289,9 +290,10 @@ impl<'o> Form<'o> {
     }
 
     /// The font a `/DA` string's font name `name` draws a field's text in: the
-    /// default resources' font of that name, read, or the standard 14 font the
-    /// name falls back to where they have none ([`FieldFont::find`] over the
-    /// form's `/DR /Font`), departures told to `sink`.
+    /// default resources' font of that name, read under `rules`, or the
+    /// standard 14 font the name falls back to where they have none
+    /// ([`FieldFont::find`] over the form's `/DR /Font`), departures told to
+    /// `sink`.
     ///
     /// # Errors
     ///
@@ -303,6 +305,7 @@ impl<'o> Form<'o> {
         &self,
         objects: R,
         name: &[u8],
+        rules: Rules,
         limits: &Limits,
         sink: &mut S,
     ) -> Result<FieldFont, Error>
@@ -310,7 +313,7 @@ impl<'o> Form<'o> {
         R: Resolve<'o> + pdf_objects::Streams + Copy,
         S: Sink<Fault> + ?Sized,
     {
-        FieldFont::find(objects, self.fonts, name, limits, sink)
+        FieldFont::find(objects, self.fonts, name, rules, limits, sink)
     }
 }
 

@@ -318,17 +318,19 @@ pub fn placement_matrix(form_bbox: Rect, form_matrix: Matrix, annot_rect: Rect) 
 }
 
 /// Reads an appearance Form XObject stream's `/BBox` and `/Matrix` (`IDENTITY`
-/// when absent) and computes its [`placement_matrix`] onto `annot_rect`.
+/// when absent), each number as `rules` reads it, and computes its
+/// [`placement_matrix`] onto `annot_rect`.
 pub fn stream_placement_matrix<'o, R: Resolve<'o>>(
     objects: R,
     stream_id: ObjectId,
     annot_rect: Rect,
+    rules: Rules,
     limits: &crate::limits::Limits,
 ) -> Result<Option<(Rect, Matrix, Matrix)>, Error> {
     let mut dummy = ();
     let mut reader = Reader {
         objects,
-        rules: pdf_objects::pdf_tokenizer::Rules::Pdfium,
+        rules,
         limits,
         sink: &mut dummy,
     };

@@ -6,7 +6,7 @@ use std::path::Path;
 
 use pdf_annots::pdf_content_streams::Color;
 use pdf_annots::pdf_gfx::{Point, Rect};
-use pdf_annots::pdf_objects::{Dict, Object, Stream, Version, dict};
+use pdf_annots::pdf_objects::{Dict, Object, Rules, Stream, Version, dict};
 use pdf_annots::pdf_semantics::pages::{FANOUT, write};
 use pdf_annots::{
     AnnotColor, Border, BuiltAnnot, DefaultAppearance, Dest, FlattenOpts, LineEnding, PaintStyle,
@@ -156,6 +156,7 @@ fn qpdf_accepts_synthesized_annotations_and_flattened_pages() {
             p1_dict,
             Some(p1),
             p1_dict.get(b"Resources"),
+            Rules::Iso,
             FlattenOpts::DEFAULT,
             &pdf_annots::Limits::DEFAULT,
         )

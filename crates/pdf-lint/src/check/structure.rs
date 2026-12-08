@@ -10,9 +10,9 @@
 //! a name or number tree in the newest revision, once, in the order it
 //! reached them, a root with a number given by it, so that what's told of
 //! the root is in its object. Each reads the file's objects as the
-//! predicates resolve them
-//! ([`Objects`]), which says why one doesn't read as a document's own
-//! resolver does, so that an object that takes a password or is past a cap
+//! predicates resolve them (a `&dyn Source`, as pdf-structure resolves
+//! one), which says why one doesn't read as a document's own resolver
+//! does, so that an object that takes a password or is past a cap
 //! ends a walk, where one that doesn't parse is the file's fault. What each
 //! tells is kept ([`Kept`]), each walked to its end.
 //!
@@ -117,7 +117,7 @@ use pdf_tokenizer::Rules;
 
 use super::content::times;
 use super::kept::{Each, Kept};
-use super::{Finding, MODEL, Objects, REFERENCES, Rule, Trail, Visit, Walk, checksummed, entry_at};
+use super::{Finding, MODEL, REFERENCES, Rule, Trail, Visit, Walk, checksummed, entry_at};
 use crate::bytes;
 use crate::object::{Dict, Object, ObjectId, Span};
 use crate::source::Source;
@@ -370,7 +370,7 @@ pub(super) fn page_trees<'a>(
     trailer: &'a Dict,
 ) -> (PageTree<'a>, Option<Vec<&'a Dict>>) {
     let mut tree = PageTree::default();
-    let catalog = match pdf_semantics::catalog(Objects(source), trailer) {
+    let catalog = match pdf_semantics::catalog(source, trailer) {
         Ok(Some(catalog)) => catalog,
         Ok(None) => return (tree, None),
         Err(unreadable) => {
@@ -380,20 +380,14 @@ pub(super) fn page_trees<'a>(
     };
     tree.root = root(source, catalog).and_then(|(id, root)| id.is_none().then_some(root));
     let iso = pages(
-        Objects(source),
+        source,
         catalog,
         Rules::Iso,
         &LIMITS,
         &mut PageFaults(&mut tree.kept),
     );
     let mut damage = Damage::default();
-    let pdfium = pages(
-        Objects(source),
-        catalog,
-        Rules::Pdfium,
-        &LIMITS,
-        &mut damage,
-    );
+    let pdfium = pages(source, catalog, Rules::Pdfium, &LIMITS, &mut damage);
     let read = match iso {
         Ok(read) => read,
         Err(stopped) => {
@@ -421,7 +415,7 @@ pub(super) fn page_trees<'a>(
             parted: parted(source, catalog, &read, Some(&viewer), viewer.counted()),
             unread: None,
         },
-        Err(pages::Error::NoPages) => match pages::counted(Objects(source), catalog, &LIMITS) {
+        Err(pages::Error::NoPages) => match pages::counted(source, catalog, &LIMITS) {
             Ok(counted) => Viewer {
                 parted: parted(source, catalog, &read, None, counted),
                 unread: None,
@@ -814,17 +808,15 @@ fn packet_data<'s>(source: &'s dyn Source, trailer: &'s Dict) -> (Option<Cow<'s,
     if !gives_data(source) {
         let data = source.metadata();
         if data.is_some() {
-            let catalog = pdf_semantics::catalog(Objects(source), trailer)
-                .ok()
-                .flatten();
+            let catalog = pdf_semantics::catalog(source, trailer).ok().flatten();
             packet.stream = catalog
-                .and_then(|catalog| xmp::metadata_stream(Objects(source), catalog).ok())
+                .and_then(|catalog| xmp::metadata_stream(source, catalog).ok())
                 .flatten();
         }
         return (data, packet);
     }
-    let way = match pdf_semantics::catalog(Objects(source), trailer) {
-        Ok(Some(catalog)) => xmp::metadata_stream(Objects(source), catalog),
+    let way = match pdf_semantics::catalog(source, trailer) {
+        Ok(Some(catalog)) => xmp::metadata_stream(source, catalog),
         Ok(None) => Ok(None),
         Err(unreadable) => {
             packet.unread = way_unread(unreadable.why, true);
@@ -1118,7 +1110,7 @@ impl<'a> Walk<'a> {
             }
             None => root.object,
         };
-        let objects = Objects(self.source);
+        let objects = self.source;
         let mut kept = Kept::default();
         let (entries, ended): (&[u8], _) = match root.names {
             true => (b"Names", stopped(names(objects, given, &LIMITS, &mut kept))),

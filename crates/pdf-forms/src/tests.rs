@@ -966,7 +966,10 @@ fn default_resources_fonts_are_found_by_name() {
         form.font_names().collect::<Vec<_>>(),
         [&b"Helv"[..], b"Direct", b"Wrong"]
     );
-    let font = |name: &[u8]| form.font(&store.objects, name, &Limits::DEFAULT).unwrap();
+    let font = |name: &[u8]| {
+        form.font(&store.objects, name, Rules::Iso, &Limits::DEFAULT)
+            .unwrap()
+    };
     let (dict, id) = font(b"Helv").unwrap();
     assert_eq!(id, Some(helv));
     assert!(dict.has_type("Font"));

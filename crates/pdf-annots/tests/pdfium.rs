@@ -17,7 +17,6 @@ use pdf_annots::{
     Action, AnnotSubtype, Dest, DestFit, DestTable, FlattenOpts, FlattenTarget, Limits, PolyAnnot,
     TextMarkupAnnot, TypedAnnot, page_annots, plan_flatten,
 };
-use pdf_structure::read::Recovery;
 use pdf_structure::{Reading, read};
 
 fn set() -> PathBuf {
@@ -93,7 +92,7 @@ fn agree_words(a: &str, b: &str) -> bool {
 
 fn annots_answer(bytes: &[u8]) -> String {
     let mut opts = read::Options::DEFAULT;
-    opts.recovery = Recovery::Pdfium;
+    opts.rules = Rules::Pdfium;
     let Ok(reading) = Reading::open(bytes, &opts) else {
         return "no-page".to_string();
     };
@@ -319,7 +318,7 @@ fn fill_code(paint: Paint) -> u8 {
 
 fn flatten_answer(bytes: &[u8], target: FlattenTarget) -> String {
     let mut opts = read::Options::DEFAULT;
-    opts.recovery = Recovery::Pdfium;
+    opts.rules = Rules::Pdfium;
     let Ok(reading) = Reading::open(bytes, &opts) else {
         return "no-page".to_string();
     };
@@ -351,6 +350,7 @@ fn flatten_answer(bytes: &[u8], target: FlattenTarget) -> String {
         page_dict,
         page0.id,
         page_res,
+        Rules::Pdfium,
         FlattenOpts::for_target(target).with_redactions(true),
         &Limits::DEFAULT,
     )

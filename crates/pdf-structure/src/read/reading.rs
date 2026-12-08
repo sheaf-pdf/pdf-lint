@@ -15,8 +15,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use pdf_crypt::{Encoded, Handler, Refused};
 use pdf_objects::fault::Place;
 use pdf_objects::object::{Object, ObjectId, Span, Stream, Value};
+use pdf_objects::streams::filter_reading;
 use pdf_objects::version::Version;
-use pdf_objects::{DecodedStream, FilterTail, Resolve, Streams, Unreadable, Why};
+use pdf_objects::{
+    DecodedStream, FilterTail, Resolve, Rules, StreamStatus, Streams, Unreadable, Why,
+};
 
 use super::window::{ByPosition, Bytes, InMemory};
 use super::{
@@ -630,7 +633,7 @@ impl<S: ByteSource> Reading<S> {
     /// whose lines gave its scan objects are then said only of the objects
     /// that still stand, a member listed now standing over one, as an open
     /// by the password says them ([`Fault::InString`]). And under
-    /// [`Recovery::Pdfium`](super::Recovery::Pdfium), as PDFium opened by
+    /// [`Rules::Pdfium`], as PDFium opened by
     /// the password would, its catalog and page tree are read from the
     /// source, and where they give no page, the file is opened again and
     /// scanned under this reading's key: a reading of its own then, with
@@ -695,7 +698,7 @@ impl<S: ByteSource> Reading<S> {
         self.reader.opened = opened;
     }
 
-    /// Under [`Recovery::Pdfium`](super::Recovery::Pdfium), the reading
+    /// Under [`Rules::Pdfium`], the reading
     /// opened again and scanned after its sections are read, where a
     /// password has opened it since it was opened and now its trailer gives
     /// no page, as PDFium, opened by that password, scans it; opened by this
@@ -716,7 +719,7 @@ impl<S: ByteSource> Reading<S> {
                 true => Faults::Kept,
                 false => Faults::Off,
             },
-            recovery: reader.recovery,
+            rules: reader.rules,
         };
         let why = || Some(Unwritten::NoPages);
         let again = match self.source.whole() {
@@ -1058,7 +1061,7 @@ impl<S: ByteSource> Reading<S> {
                 true => Faults::Kept,
                 false => Faults::Off,
             },
-            recovery: self.reader.recovery,
+            rules: self.reader.rules,
         };
         let source = Prefix::new(&self.source, len);
         let part = source.len() < self.source.len();
@@ -1508,9 +1511,14 @@ impl<S: ByteSource> Reading<S> {
             return Err(error);
         }
         Ok(match filters {
-            Ok(filters) => {
-                pdf_filters::decode(&data, &filters, limit, reader.flate).map_err(Error::Decode)
-            }
+            Ok(filters) => pdf_filters::decode_as(
+                &data,
+                &filters,
+                limit,
+                reader.flate,
+                filter_reading(reader.rules),
+            )
+            .map_err(Error::Decode),
             Err(why) => Err(Error::Filters(why)),
         })
     }
@@ -1562,8 +1570,14 @@ impl<S: ByteSource> Reading<S> {
                         Ok(data.into_owned())
                     }
                 } else {
-                    pdf_filters::decode(&data, &chain.standard, limit, reader.flate)
-                        .map_err(Error::Decode)
+                    pdf_filters::decode_as(
+                        &data,
+                        &chain.standard,
+                        limit,
+                        reader.flate,
+                        filter_reading(reader.rules),
+                    )
+                    .map_err(Error::Decode)
                 };
                 (decoded, chain.tail)
             }
@@ -1577,6 +1591,12 @@ impl<S: ByteSource> Reading<S> {
     #[must_use]
     pub const fn id(&self) -> SourceId {
         self.reader.id
+    }
+
+    /// The rules it reads the file by ([`Options::rules`]).
+    #[must_use]
+    pub const fn rules(&self) -> Rules {
+        self.reader.rules
     }
 
     /// The source it reads: to ask it, say, whether its file has changed
@@ -2070,7 +2090,12 @@ pub fn viewed(
 }
 
 /// Viewer-mode conversion for [`Reading::decoded_standard_within`], preserving `tail` alongside
-/// partially decoded standard-filter output when not stopped by a size limit ([`Streams::decoded_standard`]).
+/// partially decoded standard-filter output when not stopped by a size limit
+/// ([`Streams::decoded_standard`]).
+///
+/// Marks the returned [`DecodedStream`] as [`StreamStatus::Intact`] when `decoded` is `Ok`, and as
+/// [`StreamStatus::Partial`] when `decoded` recovered partial output from a non-limit filter
+/// [`Error::Decode`].
 ///
 /// # Errors
 ///
@@ -2081,5 +2106,13 @@ pub fn viewed_standard(
     tail: Option<FilterTail>,
     capped: bool,
 ) -> Result<DecodedStream<'static>, Unreadable> {
-    viewed(id, decoded, capped).map(|data| DecodedStream::new(Cow::Owned(data), tail))
+    let partial = matches!(&decoded, Err(Error::Decode(_)));
+    viewed(id, decoded, capped).map(|data| {
+        let stream = DecodedStream::new(Cow::Owned(data), tail);
+        if partial {
+            stream.with_status(StreamStatus::Partial)
+        } else {
+            stream
+        }
+    })
 }

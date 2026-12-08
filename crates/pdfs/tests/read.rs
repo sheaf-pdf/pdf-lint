@@ -20,7 +20,7 @@ use pdfs::pdf_objects::{Dict, Object, ObjectId, Why, dict};
 use pdfs::pdf_semantics::info::{Dated, Trapped};
 use pdfs::pdf_semantics::pages::{Inheritable, Origin, PdfBox};
 use pdfs::pdf_semantics::xmp::{self, Claims};
-use pdfs::pdf_structure::read::{ByteSource, Faults, Identity, Recovery};
+use pdfs::pdf_structure::read::{ByteSource, Faults, Identity};
 use pdfs::pdf_structure::write::{self, Encryptor, Pack};
 use pdfs::pdf_structure::{Document, Encryption, Source as _, XrefKind};
 use pdfs::pdf_tokenizer::Rules;
@@ -69,13 +69,12 @@ fn one_page(content: &str) -> Vec<u8> {
     file_of("1.7", &[page], &[(10, content_stream(content))], catalog())
 }
 
-/// The defaults are a viewer's: PDFium's rules and recovery, zlib-rs, no
+/// The defaults are a viewer's: PDFium's rules, zlib-rs, no
 /// fault looked for, each crate's caps, no password.
 #[test]
 fn the_defaults_are_a_viewers() {
     let options = Options::DEFAULT;
     assert_eq!(options.rules, Rules::Pdfium);
-    assert_eq!(options.recovery, Recovery::Pdfium);
     assert_eq!(options.flate, Backend::ZlibRs);
     assert_eq!(options.faults, Faults::Off);
     assert_eq!(options.limits, Limits::DEFAULT);
@@ -231,7 +230,7 @@ fn faults_are_told_to_the_sink_given() {
 
 /// A file whose `startxref` is a few bytes off is read as PDFium reads it by
 /// default, scanned; and only where it proves it is, the section near the
-/// offset, under `Recovery::Verified`. Both read the page.
+/// offset, under `Rules::Iso`. Both read the page.
 #[test]
 fn a_damaged_file_reads_as_pdfium_reads_it_or_as_verified() {
     let file = one_page("0 0 m 9 9 l S");
@@ -245,7 +244,7 @@ fn a_damaged_file_reads_as_pdfium_reads_it_or_as_verified() {
     assert_eq!(content.bytes(), b"0 0 m 9 9 l S");
 
     let mut options = Options::DEFAULT;
-    options.recovery = Recovery::Verified;
+    options.rules = Rules::Iso;
     options.faults = Faults::Kept;
     let pdf = options.from_bytes(&damaged[..]).unwrap();
     assert!(pdf.reading().trailer().unwritten.is_none(), "found near");

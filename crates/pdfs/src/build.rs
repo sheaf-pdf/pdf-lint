@@ -662,7 +662,8 @@ fn held(doc: &Document, value: Option<&Object>) -> (Option<ObjectId>, Option<Dic
 /// `limits`, isolating any existing `/Contents` streams inside `q ... Q`
 /// without decompressing untouched base streams (so copy-on-write and
 /// incremental updates remain intact), binding new `/Resources/XObject` entries,
-/// and updating `/Annots`.
+/// and updating `/Annots`. Its annotations and their appearances are read by
+/// the document's rules ([`Document::rules`]).
 ///
 /// `/Redact` marks stay on the page, undrawn, unless `opts` sets
 /// [`include_redactions`](pdf_annots::FlattenOpts::include_redactions):
@@ -685,7 +686,16 @@ pub fn flatten_page(
     let plan = {
         let page_dict = doc.get_dict(page_id).ok_or(Error::NoPageTree)?;
         let res = inherited_resources(doc, page_dict);
-        pdf_annots::plan_flatten(&*doc, page_dict, Some(page_id), res, opts, &annots_limits)?
+        let rules = doc.rules();
+        pdf_annots::plan_flatten(
+            &*doc,
+            page_dict,
+            Some(page_id),
+            res,
+            rules,
+            opts,
+            &annots_limits,
+        )?
     };
     if !plan.changed() {
         return Ok(plan);

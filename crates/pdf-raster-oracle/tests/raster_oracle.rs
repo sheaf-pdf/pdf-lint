@@ -23,7 +23,7 @@ use pdf_raster_oracle::rubric::{
     score_images,
 };
 use pdf_raster_oracle::{RenderOptions, require_pdfium, require_pdfium_backend};
-use pdf_structure::read::{ByteSource, Recovery, Segments};
+use pdf_structure::read::{ByteSource, Segments};
 use pdf_structure::{Options as OpenOptions, Reading};
 use pdfs::pdfium::{Error as PdfiumError, LoadFailure};
 use pdfs::prelude::{Document, Paint, Password, Protection, RustBackend};
@@ -88,10 +88,7 @@ fn render_pdf_bytes_with_faults(
     opts: &RenderOpts,
 ) -> (Pixmap, pdf_raster::RenderSummary, Vec<pdf_raster::Fault>) {
     let mut open = OpenOptions::DEFAULT;
-    open.recovery = match opts.rules {
-        Rules::Iso => Recovery::Verified,
-        Rules::Pdfium | _ => Recovery::Pdfium,
-    };
+    open.rules = opts.rules;
     let reading = Reading::open(pdf_bytes, &open).expect("valid test PDF");
     let catalog_obj = reading.trailer().dict().get(b"Root").expect("Root ref");
     let catalog = (&reading)

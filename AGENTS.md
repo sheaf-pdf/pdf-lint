@@ -69,8 +69,9 @@ Only `pdf-structure` (and `pdfs` on top of it) reads or writes PDF files. Openin
 
 ### Strict ISO 32000-2 vs. Viewer (`PDFium`) Reading Modes
 Real-world PDFs often violate ISO 32000-2 while rendering fine in viewers. Several crates support both policies explicitly:
-- **Strict / ISO mode (`Rules::Iso`, `Recovery::Verified`, `ccitt::Reading::Strict`):** Follows ISO 32000-2 syntax and structure rules; used by checkers (`pdf-lint`). (`ccitt` also provides `Reading::Tiff` for TIFF 6.0 §10 Compression 2 framing.)
-- **PDFium mode (`Rules::Pdfium`, `Recovery::Pdfium`, `ccitt::Reading::Pdfium`):** Emulates PDFium's forgiving behavior (pinned to **`chromium/8152`** and verified against recorded outputs in `tests/pdfium/`); used by viewer-style callers (`pdfs` defaults).
+- **Strict / ISO mode (`Rules::Iso`, `ccitt::Reading::Strict`):** Follows ISO 32000-2 syntax and structure rules (in `pdf-structure`, the verified recovery and filters decoded by qpdf's reading); the default of every library crate, used by checkers (`pdf-lint`). (`ccitt` also provides `Reading::Tiff` for TIFF 6.0 §10 Compression 2 framing.)
+- **PDFium mode (`Rules::Pdfium`, `ccitt::Reading::Pdfium`):** Emulates PDFium's forgiving behavior (pinned to **`chromium/8152`** and verified against recorded outputs in `tests/pdfium/`); used by viewer-style callers (`pdfs`, the one crate that defaults to it).
+- **One policy per reading:** `pdf_structure::read::Options::rules` picks how a file's tokens are parsed, its filters decoded and its damage recovered, together; a library crate takes `Rules` as an argument after the objects and the target, and hard-codes `Rules::Pdfium` in a public call only where the call is named and documented as PDFium's own (such as `pdf_semantics::pages::counted`).
 
 ### Non-Fatal `Fault`s vs. Hard `Error`s (and Zero Panics)
 - **No panics on untrusted input:** Every parser, decoder, tree walker, and font/content reader enforces explicit resource caps (`Limits::DEFAULT`) and returns typed errors when caps or budgets are exceeded.

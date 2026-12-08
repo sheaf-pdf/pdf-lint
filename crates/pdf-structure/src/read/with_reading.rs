@@ -7,7 +7,7 @@ use std::fmt;
 use pdf_objects::fault::Place;
 use pdf_objects::object::{Object, ObjectId};
 use pdf_objects::version::Version;
-use pdf_objects::{DecodedStream, Resolve, Streams, Unreadable};
+use pdf_objects::{DecodedStream, Resolve, Rules, Streams, Unreadable};
 
 use super::reading::{missing, viewed, viewed_standard};
 use super::{ByteSource, Error, Options, Reading};
@@ -86,6 +86,12 @@ impl<S: ByteSource> WithReading<S> {
     #[must_use]
     pub const fn document(&self) -> &Document {
         &self.document
+    }
+
+    /// The rules its reading reads the file by ([`Options::rules`]).
+    #[must_use]
+    pub const fn rules(&self) -> Rules {
+        self.reading.rules()
     }
 
     /// The document, the reading dropped.

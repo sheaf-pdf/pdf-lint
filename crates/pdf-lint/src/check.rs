@@ -231,7 +231,7 @@ use std::fmt::{self, Write as _};
 use std::num::ParseIntError;
 use std::rc::Rc;
 
-use pdf_objects::{Resolve, Unreadable};
+use pdf_objects::Resolve;
 use pdf_semantics::date::Date;
 use pdf_structure::pdf_filters;
 use pdf_structure::write::KeptOut;
@@ -1595,7 +1595,7 @@ fn walking<R>(
     let mut font_budget = options.font_budget.unwrap_or(FONT_BUDGET);
     let (latin, fonts_read) = fonts::latin(source, &mut font_budget);
     // What every predicate of the file is evaluated in, once.
-    let file = FileCx::new(trailer, version, Objects(source))
+    let file = FileCx::new(trailer, version, source)
         .size(source.size())
         .extensions(&extensions)
         .latin(&latin)
@@ -1983,29 +1983,6 @@ pub(crate) const CHECKSUM: Fault = Fault::Decode {
     fault: pdf_filters::Fault::Checksum,
 };
 
-/// A file's objects, as the predicates resolve a reference: an object that
-/// doesn't read is none, as one the file hasn't is. Asked why, as the
-/// common structures' walks ask ([`structure`]) and the predicates do of a
-/// name tree (`fn:InNameTree`), it says it as a document's own resolver
-/// does ([`Unread::unreadable`]).
-///
-/// [`Unread::unreadable`]: crate::source::Unread::unreadable
-#[derive(Clone, Copy)]
-pub(crate) struct Objects<'a>(pub(crate) &'a dyn Source);
-
-impl<'a> Resolve<'a> for Objects<'a> {
-    fn resolve(&self, id: ObjectId) -> Option<&'a Object> {
-        self.0.get(id).ok()
-    }
-
-    fn try_resolve(&self, id: ObjectId) -> Result<Option<&'a Object>, Unreadable> {
-        match self.0.get(id) {
-            Ok(object) => Ok(Some(object)),
-            Err(why) => why.unreadable(id).map_or(Ok(None), Err),
-        }
-    }
-}
-
 /// A file's objects as an earlier revision had them, as the predicates of
 /// its trailer resolve a reference: the file's, where no later revision
 /// lists the number, as none wrote it over or freed it; else what the
@@ -2213,7 +2190,7 @@ struct Walk<'a> {
     /// What the predicates are evaluated in: the file's parts, and the name
     /// trees' keys, the structure tree's content items and the form's
     /// fields' names, as they read them.
-    file: FileCx<'a, Objects<'a>>,
+    file: FileCx<'a, &'a dyn Source>,
     /// The earlier revisions' trailers held, the newest first, visited
     /// after the object streams ([`Walk::revisions`]).
     earlier: Vec<Earlier<'a>>,
@@ -5461,7 +5438,7 @@ mod tests {
     //! bounded, on cycles and on deep nesting.
 
     use pdf_fixtures::fixture::{self, Body, Xref};
-    use pdf_objects::dict;
+    use pdf_objects::{Unreadable, dict};
     use pdf_structure::pdf_crypt;
 
     use super::*;
@@ -11521,7 +11498,7 @@ mod tests {
         let at = file.stream(11, &[0, 1, 2, 3, 4, 10], trailer);
         file.end(at);
         let doc = bytes::document(&file.out, &bytes::Options::DEFAULT);
-        let (own, objects) = (&doc, Objects(&doc));
+        let (own, objects): (_, &dyn Source) = (&doc, &doc);
         let whys = [
             (ObjectId::new(1, 0), None),
             (ObjectId::new(3, 0), Some(Why::Damaged)),

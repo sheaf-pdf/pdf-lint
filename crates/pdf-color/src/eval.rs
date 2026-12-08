@@ -68,9 +68,11 @@ impl fmt::Debug for EvalOptions<'_> {
     }
 }
 
+/// [`EvalOptions::ISO`], ISO 32000-2's rules, as every library crate of the family reads by
+/// default; a viewer asks for [`EvalOptions::PDFIUM`].
 impl Default for EvalOptions<'_> {
     fn default() -> Self {
-        EvalOptions::PDFIUM
+        EvalOptions::ISO
     }
 }
 

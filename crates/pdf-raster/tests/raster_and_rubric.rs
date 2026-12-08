@@ -16,7 +16,6 @@ use pdf_raster::{
     AntiAlias, Appearances, Draw, Error, LimitKind, PixelFormat, Pixmap, RenderCache, RenderMedium,
     RenderOpts, Viewport, render_content, render_page, render_page_with,
 };
-use pdf_structure::read::Recovery;
 use pdf_structure::{Options as OpenOptions, Reading};
 
 /// Helper: serializes an object map `(id >= 1, id 1 = Catalog)` into valid PDF
@@ -46,10 +45,7 @@ fn render_pdf_bytes(
     opts: &RenderOpts,
 ) -> (Pixmap, pdf_raster::RenderSummary, Vec<pdf_raster::Fault>) {
     let mut open = OpenOptions::DEFAULT;
-    open.recovery = match opts.rules {
-        Rules::Iso => Recovery::Verified,
-        Rules::Pdfium | _ => Recovery::Pdfium,
-    };
+    open.rules = opts.rules;
     let reading = Reading::open(pdf_bytes, &open).expect("valid test PDF");
     let catalog_obj = reading.trailer().dict().get(b"Root").expect("Root ref");
     let catalog = (&reading)
@@ -633,11 +629,17 @@ fn ocg_visibility_annotations_and_acroform_widgets_respect_draw_and_appearances(
     assert_eq!(sum_wo.forms_drawn, 0);
     assert_eq!(pix_wo.pixel_rgba8(25, 50), Some([255, 255, 255, 255]));
 
-    // 3. `RenderMedium::Print` + `Draw::CONTENT_ONLY`: OCG `/PrintState /ON`
-    //    turns the blue banner ON, while annotations/forms are suppressed!
+    // 3. `RenderMedium::Print` + `Draw::CONTENT_ONLY`: by ISO 32000-2's rules
+    //    `/Usage` applies only through the configuration's `/AS` (8.11.4.4),
+    //    which this file has none of, so the banner stays OFF; as PDFium reads
+    //    it, OCG `/PrintState /ON` turns the blue banner ON, while
+    //    annotations/forms are suppressed!
     let mut opts_print = opts_disp.clone();
     opts_print.medium = RenderMedium::Print;
     opts_print.draw = Draw::CONTENT_ONLY;
+    let (pix_iso, _, _) = render_pdf_bytes(&pdf, &opts_print);
+    assert_eq!(pix_iso.pixel_rgba8(50, 80), Some([255, 255, 255, 255]));
+    opts_print.rules = Rules::Pdfium;
     let (pix_pr, sum_pr, _) = render_pdf_bytes(&pdf, &opts_print);
     assert_eq!(pix_pr.pixel_rgba8(50, 80), Some([0, 0, 255, 255]));
     assert_eq!(pix_pr.pixel_rgba8(25, 50), Some([255, 255, 255, 255]));

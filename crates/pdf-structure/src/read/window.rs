@@ -9,6 +9,7 @@ use std::convert::Infallible;
 use std::io;
 use std::ops::Range;
 
+use pdf_objects::Rules;
 use pdf_objects::parse::{self, Parser};
 use pdf_tokenizer::{Token, Tokenizer};
 
@@ -252,10 +253,12 @@ impl<'w> Window<'w> {
         Tokenizer::at(self.bytes, offset - self.base)
     }
 
-    /// A parser of the window from byte `offset` of the file, its spans
-    /// and errors the file's.
-    pub(super) fn parser(&self, offset: usize) -> Parser<'w> {
-        Parser::at(self.bytes, offset - self.base).window(self.base, self.last)
+    /// A parser of the window from byte `offset` of the file under `rules`,
+    /// its spans and errors the file's.
+    pub(super) fn parser(&self, offset: usize, rules: Rules) -> Parser<'w> {
+        Parser::at(self.bytes, offset - self.base)
+            .window(self.base, self.last)
+            .rules(rules)
     }
 
     /// The next token of `t` that isn't white-space or a comment, the window

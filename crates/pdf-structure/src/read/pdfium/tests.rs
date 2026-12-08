@@ -1,13 +1,14 @@
-//! Files read as PDFium reads them ([`Recovery::Pdfium`]), the cases
+//! Files read as PDFium reads them ([`Rules::Pdfium`]), the cases
 //! `tests/pdfium` asks PDFium of among them: where the file is scanned and
 //! why, what the scan lists, and what of the sections it keeps, each read
 //! alike every way a reading reads; and where a file whose sections read
-//! and give a page reads as [`Recovery::Verified`] reads it.
+//! and give a page reads as [`Rules::Iso`] reads it.
 
 use pdf_crypt::Password;
+use pdf_objects::Rules;
 use pdf_objects::object::{ObjectId, Value};
 
-use super::super::{Fault, Faults, Options, Reading, Recovery, Unwritten, document};
+use super::super::{Fault, Faults, Options, Reading, Unwritten, document};
 use crate::fuzz::{Counted, open};
 use crate::source::{Document, Origin, Source};
 use crate::write::{self, Base};
@@ -19,10 +20,10 @@ macro_rules! case {
     };
 }
 
-/// The options a file is opened with under `recovery`, by `passwords`.
-fn under<'a>(recovery: Recovery, passwords: &'a [Password<'a>]) -> Options<'a> {
+/// The options a file is opened with under `rules`, by `passwords`.
+fn under<'a>(rules: Rules, passwords: &'a [Password<'a>]) -> Options<'a> {
     let mut options = Options::DEFAULT;
-    options.recovery = recovery;
+    options.rules = rules;
     options.passwords = passwords;
     options
 }
@@ -72,9 +73,9 @@ fn read(file: &[u8], options: &Options) -> Document {
     whole
 }
 
-/// `file` read under [`Recovery::Pdfium`] every way ([`read`]).
+/// `file` read under [`Rules::Pdfium`] every way ([`read`]).
 fn as_pdfium(file: &[u8]) -> Document {
-    read(file, &under(Recovery::Pdfium, &[]))
+    read(file, &under(Rules::Pdfium, &[]))
 }
 
 /// Where `file` has `text`, the first time.
@@ -130,7 +131,7 @@ fn kids(doc: &Document, root: u32) -> Vec<Option<u32>> {
 #[test]
 fn a_later_section_that_doesnt_read_has_the_file_scanned() {
     let file = case!("update-prev-past-the-end");
-    let verified = read(file, &under(Recovery::Verified, &[]));
+    let verified = read(file, &under(Rules::Iso, &[]));
     assert_eq!(verified.trailer.unwritten, None);
     assert!(verified.get(ObjectId::new(1, 0)).is_err());
     let doc = as_pdfium(file);
@@ -158,7 +159,7 @@ fn a_later_section_that_doesnt_read_has_the_file_scanned() {
 fn a_chain_that_comes_back_has_the_file_scanned() {
     let file = case!("update-first-prev-back-to-it");
     let update = table(file);
-    let verified = read(file, &under(Recovery::Verified, &[]));
+    let verified = read(file, &under(Rules::Iso, &[]));
     assert_eq!(verified.trailer.unwritten, None);
     let doc = as_pdfium(file);
     let loops: Vec<&Fault> = (doc.faults().iter())
@@ -222,7 +223,7 @@ fn a_first_object_not_at_its_row_is_found_before_a_later_xrefstm() {
     };
     assert!(doc.record(ObjectId::new(6, 0)).is_none());
     assert_eq!(kids(&doc, 2), [Some(3), None]);
-    let verified = read(file, &under(Recovery::Verified, &[]));
+    let verified = read(file, &under(Rules::Iso, &[]));
     assert_eq!(verified.trailer.unwritten, None);
     assert_eq!(kids(&verified, 2), [Some(3), Some(6)]);
     let one = verified.record(ObjectId::new(1, 0)).unwrap();
@@ -241,7 +242,7 @@ fn a_first_object_not_at_its_row_is_found_before_a_later_xrefstm() {
 #[test]
 fn a_prev_or_xrefstm_of_0_is_none_as_pdfium_reads_it() {
     for file in [case!("prev-zero"), case!("update-xrefstm-zero")] {
-        let doc = as_pdfium(file);
+        let mut doc = as_pdfium(file);
         assert_eq!(doc.trailer.unwritten, None);
         let six = doc.record(ObjectId::new(6, 0)).unwrap();
         assert_eq!(six.origin, Origin::File);
@@ -255,7 +256,8 @@ fn a_prev_or_xrefstm_of_0_is_none_as_pdfium_reads_it() {
             })
             .count();
         assert_eq!(said, 1, "{:?}", doc.faults());
-        let verified = read(file, &under(Recovery::Verified, &[]));
+        let verified = read(file, &under(Rules::Iso, &[]));
+        doc.set_rules(Rules::Iso);
         assert_eq!(doc, verified);
     }
 }
@@ -270,7 +272,7 @@ fn a_trailer_that_gives_no_page_has_the_file_scanned_after_its_sections() {
         (case!("catalog-elsewhere"), 1, vec![Some(2), Some(3)]),
         (case!("pages-elsewhere"), 2, vec![Some(4), Some(5)]),
     ] {
-        let verified = read(file, &under(Recovery::Verified, &[]));
+        let verified = read(file, &under(Rules::Iso, &[]));
         assert_eq!(verified.trailer.unwritten, None);
         assert!(!verified.facts.recovered);
         let doc = as_pdfium(file);
@@ -325,7 +327,7 @@ fn a_scans_members_are_listed_where_their_stream_is_in_the_file() {
         .filter_map(|(_, f)| matches!(f, Fault::Members { .. }).then_some(f))
         .collect();
     assert_eq!(members, [] as [&Fault; 0]);
-    let verified = read(file, &under(Recovery::Verified, &[]));
+    let verified = read(file, &under(Rules::Iso, &[]));
     let three = verified.record(ObjectId::new(3, 0)).unwrap();
     assert_eq!(three.origin, Origin::Recovered);
     let file = case!("object-after-a-member");
@@ -341,7 +343,7 @@ fn a_scans_members_are_listed_where_their_stream_is_in_the_file() {
 fn an_encrypted_files_object_streams_list_no_member_by_the_scan() {
     let file = crate::read::recovery::tests::scanned_encrypted_with_object_streams();
     let user = [Password("user")];
-    let opened = read(&file, &under(Recovery::Pdfium, &user));
+    let opened = read(&file, &under(Rules::Pdfium, &user));
     assert!(opened.trailer.unwritten.is_some());
     for n in 1..=3 {
         assert!(opened.record(ObjectId::new(n, 0)).is_none(), "{n}");
@@ -360,7 +362,7 @@ fn an_encrypted_files_object_streams_list_no_member_by_the_scan() {
         panic!("{members:?}");
     };
     let wrong = [Password("wrong")];
-    let reading = Reading::open(&file[..], &under(Recovery::Pdfium, &wrong)).unwrap();
+    let reading = Reading::open(&file[..], &under(Rules::Pdfium, &wrong)).unwrap();
     let unlocked = reading.unlock(&user[0].encodings()).ok().unwrap();
     assert_eq!(unlocked.into_document().unwrap(), opened);
 }
@@ -379,7 +381,7 @@ fn a_trailer_that_gives_no_page_once_a_password_opens_the_file_has_it_scanned_al
         .unwrap();
     // Its objects, every one: as PDFium's reading reads the case.
     let plain = case!("pages-elsewhere");
-    let reading = Reading::open(plain, &under(Recovery::Pdfium, &[])).unwrap();
+    let reading = Reading::open(plain, &under(Rules::Pdfium, &[])).unwrap();
     let doc = reading.to_document().unwrap();
     let bodies = write::bodies(&doc);
     let mut file = Vec::new();
@@ -399,15 +401,15 @@ fn a_trailer_that_gives_no_page_once_a_password_opens_the_file_has_it_scanned_al
     let three = file[rows + 60..rows + 70].to_vec();
     file[rows + 40..rows + 50].copy_from_slice(&three);
     let user = [Password("user")];
-    let opened = read(&file, &under(Recovery::Pdfium, &user));
+    let opened = read(&file, &under(Rules::Pdfium, &user));
     assert_eq!(opened.trailer.unwritten, Some(Unwritten::NoPages));
     assert_eq!(kids(&opened, 2), [Some(4), Some(5)]);
     let wrong = [Password("wrong")];
-    let locked = document(&file, &under(Recovery::Pdfium, &wrong));
+    let locked = document(&file, &under(Rules::Pdfium, &wrong));
     assert_eq!(locked.trailer.unwritten, None);
     for first in [None, Some(7)] {
         let unlocked = match first {
-            None => Reading::open(&file[..], &under(Recovery::Pdfium, &wrong))
+            None => Reading::open(&file[..], &under(Rules::Pdfium, &wrong))
                 .unwrap()
                 .unlock(&user[0].encodings())
                 .ok()
@@ -415,7 +417,7 @@ fn a_trailer_that_gives_no_page_once_a_password_opens_the_file_has_it_scanned_al
                 .into_document(),
             Some(first) => {
                 let source = Counted::new(&file, first);
-                let options = under(Recovery::Pdfium, &wrong);
+                let options = under(Rules::Pdfium, &wrong);
                 (open(&source, &wrong, &options, true).unwrap())
                     .unlock(&user[0].encodings())
                     .ok()
@@ -433,9 +435,9 @@ fn a_trailer_that_gives_no_page_once_a_password_opens_the_file_has_it_scanned_al
 #[test]
 fn a_reading_pdfium_would_scan_has_no_base() {
     let file = case!("catalog-elsewhere");
-    let reading = Reading::open(file, &under(Recovery::Pdfium, &[])).unwrap();
+    let reading = Reading::open(file, &under(Rules::Pdfium, &[])).unwrap();
     assert!(matches!(Base::of(&reading), Err(write::Error::Unsound)));
-    let reading = Reading::open(file, &under(Recovery::Verified, &[])).unwrap();
+    let reading = Reading::open(file, &under(Rules::Iso, &[])).unwrap();
     assert!(Base::of(&reading).is_ok());
 }
 
@@ -446,17 +448,18 @@ fn a_reading_pdfium_would_scan_has_no_base() {
 fn a_file_whose_sections_read_and_give_a_page_reads_as_verified() {
     let mut read_so = 0;
     for (name, file, passwords) in crate::read::lazy::files() {
-        let ours = document(&file, &under(Recovery::Pdfium, &passwords));
-        let verified = document(&file, &under(Recovery::Verified, &passwords));
+        let mut ours = document(&file, &under(Rules::Pdfium, &passwords));
+        let verified = document(&file, &under(Rules::Iso, &passwords));
         if ours.trailer.unwritten.is_some() || verified.facts.recovered {
             continue;
         }
+        ours.set_rules(Rules::Iso);
         assert_eq!(ours, verified, "{name}");
         read_so += 1;
     }
     assert!(read_so > 10, "{read_so}");
     let file = case!("update-prev-past-the-end");
-    let mut options = under(Recovery::Pdfium, &[]);
+    let mut options = under(Rules::Pdfium, &[]);
     options.section = Some(table(file));
     let doc = document(file, &options);
     assert_eq!(doc.trailer.unwritten, None);

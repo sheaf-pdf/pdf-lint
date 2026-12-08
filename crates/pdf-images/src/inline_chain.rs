@@ -8,12 +8,9 @@
 
 use std::borrow::Cow;
 
-use pdf_filters::{Backend, Filter, Layout, Predictor, Reading, decode_as};
+use pdf_filters::{Backend, Reading, decode_as};
 use pdf_objects::fault::{Place, Sink};
-use pdf_objects::streams::{
-    DecodedStream, FilterChainError, FilterPredictor, PredictorLayout, StandardFilter, Unfiltered,
-    parse_filter_chain,
-};
+use pdf_objects::streams::{DecodedStream, FilterChainError, Unfiltered, parse_filter_chain};
 use pdf_objects::{Dict, Resolve};
 
 use crate::error::Error;
@@ -30,37 +27,6 @@ pub(crate) const fn flate_backend() -> Backend {
     #[cfg(not(feature = "zlib-rs"))]
     {
         Backend::MinizOxide
-    }
-}
-
-fn to_pdf_predictor(pred: FilterPredictor) -> Predictor {
-    let to_layout = |l: PredictorLayout| Layout {
-        colors: l.colors,
-        bits_per_component: l.bits_per_component,
-        columns: l.columns,
-    };
-    match pred {
-        FilterPredictor::None => Predictor::None,
-        FilterPredictor::Tiff(l) => Predictor::Tiff(to_layout(l)),
-        FilterPredictor::Png(l) => Predictor::Png(to_layout(l)),
-    }
-}
-
-fn to_pdf_filter(step: StandardFilter) -> Filter {
-    match step {
-        StandardFilter::Flate { predictor } => Filter::Flate {
-            predictor: to_pdf_predictor(predictor),
-        },
-        StandardFilter::Lzw {
-            early_change,
-            predictor,
-        } => Filter::Lzw {
-            early_change,
-            predictor: to_pdf_predictor(predictor),
-        },
-        StandardFilter::AsciiHex => Filter::AsciiHex,
-        StandardFilter::Ascii85 => Filter::Ascii85,
-        StandardFilter::RunLength => Filter::RunLength,
     }
 }
 
@@ -86,6 +52,9 @@ fn map_unfiltered(why: Unfiltered) -> Error {
 
 /// Decodes `raw_bytes` through any leading standard filters declared in `dict`, stopping at the
 /// first non-standard filter (`DCTDecode`, `CCITTFaxDecode`, `JBIG2Decode`, `JPXDecode`, etc.).
+/// What a fault stopped short is [`StreamStatus::Partial`](pdf_objects::StreamStatus::Partial),
+/// each fault told to `sink`, as [`Streams::decoded_standard`](pdf_objects::Streams::decoded_standard)
+/// marks an indirect stream's.
 pub(crate) fn decode_inline_standard<'a, 'o, R, S>(
     objects: R,
     dict: &'o Dict,
@@ -116,10 +85,10 @@ where
         return Ok(DecodedStream::new(Cow::Borrowed(raw_bytes), parsed.tail));
     }
 
-    let standard: Vec<Filter> = parsed.standard.into_iter().map(to_pdf_filter).collect();
+    let standard = parsed.to_filters();
     let fault_place = place.unwrap_or_else(|| Place::new(None, None));
     let decoded = match decode_as(raw_bytes, &standard, limit, flate_backend(), reading) {
-        Ok(bytes) => bytes,
+        Ok(bytes) => DecodedStream::new(Cow::Owned(bytes), parsed.tail),
         Err(err) => {
             for &(_, f) in &err.faults {
                 if f == pdf_filters::Fault::Limit {
@@ -136,9 +105,8 @@ where
             for (_, f) in err.faults {
                 sink.fault(fault_place, Fault::Filter(f));
             }
-            err.data
+            DecodedStream::partial(Cow::Owned(err.data), parsed.tail)
         }
     };
-
-    Ok(DecodedStream::new(Cow::Owned(decoded), parsed.tail))
+    Ok(decoded)
 }

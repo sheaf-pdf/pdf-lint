@@ -43,7 +43,8 @@ pub struct FieldFont {
 impl FieldFont {
     /// The font `name`, a `/DA` string's font resource name, names in `fonts`,
     /// the default resources' font dictionary (`/DR /Font`) with its object
-    /// number when it is indirect; else the standard 14 font that name falls
+    /// number when it is indirect, its entry's references followed as `rules`
+    /// reads them; else the standard 14 font that name falls
     /// back to ([`standard`](Self::standard)), told as
     /// [`Fault::FontNotInResources`]. [`Form::field_font`](crate::Form::field_font)
     /// passes the form's own.
@@ -75,6 +76,7 @@ impl FieldFont {
         objects: R,
         fonts: Option<(&'o Dict, Option<ObjectId>)>,
         name: &[u8],
+        rules: Rules,
         limits: &Limits,
         sink: &mut S,
     ) -> Result<FieldFont, Error>
@@ -87,7 +89,7 @@ impl FieldFont {
         if let Some(raw) = fonts.and_then(|(fonts, _)| fonts.get(name)) {
             let mut reader = Reader {
                 objects,
-                rules: Rules::Pdfium,
+                rules,
                 limits,
                 sink: &mut *sink,
             };
@@ -159,6 +161,7 @@ impl FieldFont {
         objects: R,
         catalog: &'o Dict,
         name: &[u8],
+        rules: Rules,
         limits: &Limits,
         sink: &mut S,
     ) -> Result<FieldFont, Error>
@@ -168,12 +171,12 @@ impl FieldFont {
     {
         let mut reader = Reader {
             objects,
-            rules: Rules::Pdfium,
+            rules,
             limits,
             sink: &mut *sink,
         };
         let fonts = crate::form::catalog_fonts(&mut reader, catalog)?;
-        Self::find(objects, fonts, name, limits, sink)
+        Self::find(objects, fonts, name, rules, limits, sink)
     }
 
     /// The standard 14 font `font`, as a field whose `/DA` font the default

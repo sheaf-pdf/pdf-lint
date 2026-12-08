@@ -977,7 +977,8 @@ impl<'a, S: ByteSource> Page<'a, S> {
     }
 
     /// Plans flattening of eligible annotations on this page according to
-    /// `opts` ([`page::plan_flatten`](fn@page::plan_flatten)).
+    /// `opts` ([`page::plan_flatten`](fn@page::plan_flatten)), read by the
+    /// file's rules ([`Pdf::rules`]).
     ///
     /// `/Redact` marks stay on the page, undrawn, unless `opts` sets
     /// [`include_redactions`](pdf_annots::FlattenOpts::include_redactions):
@@ -991,7 +992,13 @@ impl<'a, S: ByteSource> Page<'a, S> {
         &self,
         opts: pdf_annots::FlattenOpts,
     ) -> Result<pdf_annots::FlattenPlan, Error> {
-        page::plan_flatten(&self.pdf.reading, self.page, opts, &self.pdf.limits)
+        page::plan_flatten(
+            &self.pdf.reading,
+            self.page,
+            self.pdf.rules,
+            opts,
+            &self.pdf.limits,
+        )
     }
 
     /// Its content: its streams decoded and joined under

@@ -13,8 +13,9 @@ use pdf_crypt::{Encoding, Method, Permissions, Protection, Refused};
 use pdf_objects::fault::{Place, Sink};
 use pdf_objects::object::{Data, Dict, Entry, Object, ObjectId, Span, Str, Value};
 use pdf_objects::parse;
+use pdf_objects::streams::filter_reading;
 use pdf_objects::version::Version;
-use pdf_objects::{DecodedStream, Resolve, Streams, Unreadable, Why};
+use pdf_objects::{DecodedStream, Resolve, Rules, Streams, Unreadable, Why};
 
 use crate::read::{Error, Fault, SourceId, Undecoded, Unfiltered, Unindexed, Unwritten};
 
@@ -339,6 +340,8 @@ pub struct Document {
     /// from them are in the clear (ISO 32000-2, 7.5.7, 7.6.6). The reader
     /// records each whose data it decoded, or a decoder did.
     pub(crate) in_the_clear: BTreeSet<ObjectId>,
+    /// The rules its streams decode by ([`Document::rules`]).
+    pub(crate) rules: Rules,
 }
 
 impl fmt::Debug for Document {
@@ -374,6 +377,7 @@ impl fmt::Debug for Document {
             .field("facts", &self.facts)
             .field("revisions", &self.revisions)
             .field("in_the_clear", &self.in_the_clear)
+            .field("rules", &self.rules)
             .finish()
     }
 }
@@ -598,7 +602,7 @@ pub enum Origin {
     File,
     /// At an offset found by scanning the file: as the file was read by
     /// scanning ([`Trailer::unwritten`]), its sections not read or, under
-    /// [`Recovery::Pdfium`](crate::read::Recovery::Pdfium), not taken, or as
+    /// [`Rules::Pdfium`], not taken, or as
     /// its entry is neither where its cross-reference section puts it nor at
     /// the shift the section's entries are read at ([`Fault::Moved`],
     /// [`Fault::Shifted`]), exactly at its own `n g obj`.
@@ -686,7 +690,7 @@ pub struct Facts {
     /// section's entries away from where it puts them, those a newer section
     /// lists anew among them ([`Fault::Moved`], [`Fault::Shifted`]), or found
     /// the objects by scanning ([`Trailer::unwritten`]): what its faults and
-    /// its trailer say ([`Options::recovery`](crate::Options::recovery)), told
+    /// its trailer say ([`Options::rules`](crate::Options::rules)), told
     /// with faults off too.
     pub recovered: bool,
 }
@@ -1015,6 +1019,16 @@ pub enum Unread {
         /// The object stream's number.
         stream: u32,
     },
+    /// It's in object stream `stream`, whose decoded data a cap the reader
+    /// decodes under cut off ([`Limits::stream`](crate::read::Limits::stream)
+    /// or [`Limits::budget`](crate::read::Limits::budget)) where the header
+    /// still runs, or before the object's place, or inside the object: what
+    /// it is lies past the cut, so it isn't known.
+    #[error("object stream {stream} 0 R's data is cut off at a cap before it")]
+    ContainerCapped {
+        /// The object stream's number.
+        stream: u32,
+    },
     /// The source of the file's bytes didn't give those the read asked for
     /// ([`Error::Io`]), in its words: a [`Reading`](crate::Reading)'s
     /// [`Source::get`] gives it where the reading's own `get` gives that
@@ -1037,10 +1051,12 @@ impl Unread {
     /// else as a [`Document`]'s and a [`Reading`](crate::Reading)'s say it,
     /// so that a resolver over any [`Source`] can. Its [`Why`] is
     /// [`Why::Damaged`], [`Why::Capped`] (past a cap the reader parses or
-    /// decodes under), [`Why::Locked`] (in an object stream that takes a
-    /// password, or doesn't decrypt), or [`Why::Source`] where the source of
-    /// the file's bytes didn't give them ([`Unread::Source`]), its message
-    /// then the one a reading's own resolver gives.
+    /// decodes under), [`Why::Filter`] (in an object stream whose `/Filter`
+    /// or `/DecodeParms` the reader does not decode), [`Why::Locked`] (in an
+    /// object stream that takes a password, or doesn't decrypt), or
+    /// [`Why::Source`] where the source of the file's bytes didn't give them
+    /// ([`Unread::Source`]), its message then the one a reading's own
+    /// resolver gives.
     #[must_use]
     pub fn unreadable(&self, id: ObjectId) -> Option<Unreadable> {
         if let Unread::Missing { .. } = self {
@@ -1064,9 +1080,11 @@ impl Unread {
             }
             Unread::Container { why, .. } => match why {
                 Undecoded::Filters(Unfiltered::Filters { .. }) => Why::Capped,
+                Undecoded::Filters(_) => Why::Filter,
                 Undecoded::Encrypted { .. } | Undecoded::Decrypt(_) => Why::Locked,
-                Undecoded::NotAStream | Undecoded::Filters(_) | Undecoded::Other(_) => Why::Damaged,
+                Undecoded::NotAStream | Undecoded::Other(_) => Why::Damaged,
             },
+            Unread::ContainerCapped { .. } => Why::Capped,
             Unread::Undecodable { .. } => Why::Locked,
             Unread::ContainerUnread { why, .. } => why.why(),
             Unread::Source { .. } => Why::Source,
@@ -1306,7 +1324,8 @@ impl Unread {
             | Unread::NoIndex { stream, .. }
             | Unread::Numbered { stream, .. }
             | Unread::NoData { stream }
-            | Unread::Cut { stream } => Some(stream),
+            | Unread::Cut { stream }
+            | Unread::ContainerCapped { stream } => Some(stream),
             Unread::Missing { .. }
             | Unread::Parse(_)
             | Unread::Elsewhere { .. }
@@ -1385,7 +1404,22 @@ impl Document {
             facts: Facts::default(),
             revisions: Vec::new(),
             in_the_clear: BTreeSet::new(),
+            rules: Rules::Iso,
         }
+    }
+
+    /// The rules its streams decode by ([`Streams`]):
+    /// those the file was read by ([`Options::rules`](crate::Options::rules)),
+    /// or, for a document made anew ([`Document::new`]), [`Rules::Iso`], until
+    /// it's given others ([`Document::set_rules`]).
+    #[must_use]
+    pub const fn rules(&self) -> Rules {
+        self.rules
+    }
+
+    /// Has its streams decode by `rules` from now on ([`Document::rules`]).
+    pub fn set_rules(&mut self, rules: Rules) {
+        self.rules = rules;
     }
 
     /// What a reader read: `objects`, each with the record of where it was
@@ -1416,6 +1450,7 @@ impl Document {
             facts: Facts::default(),
             revisions: Vec::new(),
             in_the_clear: BTreeSet::new(),
+            rules: Rules::Iso,
         }
     }
 
@@ -2173,7 +2208,13 @@ impl Document {
             Err(why) => Err(Error::Filters(why)),
             Ok(filters) => {
                 let flate = crate::read::Options::DEFAULT.flate;
-                match pdf_filters::decode(data, &filters, within, flate) {
+                match pdf_filters::decode_as(
+                    data,
+                    &filters,
+                    within,
+                    flate,
+                    filter_reading(self.rules),
+                ) {
                     // Only a stream with no filters comes back longer than
                     // its limit: cut there, as a reading cuts one.
                     Ok(mut data) if data.len() > within => {
@@ -2216,7 +2257,14 @@ impl Document {
                         Ok(data.to_vec())
                     }
                 } else {
-                    pdf_filters::decode(data, &chain.standard, within, flate).map_err(Error::Decode)
+                    pdf_filters::decode_as(
+                        data,
+                        &chain.standard,
+                        within,
+                        flate,
+                        filter_reading(self.rules),
+                    )
+                    .map_err(Error::Decode)
                 };
                 (decoded, chain.tail)
             }
@@ -2258,6 +2306,34 @@ impl<'o> Resolve<'o> for &'o Document {
         }
     }
 }
+
+/// A [`Source`] as a trait object resolves as the source does: what
+/// [`Source::get`] gives, and where that's none, why, as
+/// [`Unread::unreadable`] says it, so that a caller holding any of a
+/// [`Document`], a [`Reading`](crate::Reading) and a
+/// [`WithReading`](crate::WithReading) behind one resolves it as its own
+/// resolver does. So whether it's [`Send`], [`Sync`] or both.
+macro_rules! resolve_dyn_source {
+    ($($bounds:tt)*) => {
+        impl<'o> Resolve<'o> for &'o (dyn Source $($bounds)* + 'o) {
+            fn resolve(&self, id: ObjectId) -> Option<&'o Object> {
+                (**self).get(id).ok()
+            }
+
+            fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
+                match (**self).get(id) {
+                    Ok(object) => Ok(Some(object)),
+                    Err(why) => why.unreadable(id).map_or(Ok(None), Err),
+                }
+            }
+        }
+    };
+}
+
+resolve_dyn_source!();
+resolve_dyn_source!(+ Send);
+resolve_dyn_source!(+ Sync);
+resolve_dyn_source!(+ Send + Sync);
 
 #[cfg(test)]
 pub(crate) mod tests {
@@ -3084,7 +3160,13 @@ pub(crate) mod tests {
                 Why::Damaged,
             ),
             (container(Undecoded::NotAStream), Why::Damaged),
-            (filters(Unfiltered::Filter), Why::Damaged),
+            (filters(Unfiltered::Filter), Why::Filter),
+            (
+                filters(Unfiltered::Unsupported {
+                    filter: b"XXXXXDecode".to_vec(),
+                }),
+                Why::Filter,
+            ),
             (filters(Unfiltered::Filters { count: 26 }), Why::Capped),
             (
                 container(Undecoded::Encrypted {
@@ -3134,6 +3216,7 @@ pub(crate) mod tests {
             ),
             (Unread::NoData { stream }, Why::Damaged),
             (Unread::Cut { stream }, Why::Damaged),
+            (Unread::ContainerCapped { stream }, Why::Capped),
             (
                 Unread::Source {
                     message: "no byte 7".to_string(),
@@ -3192,6 +3275,7 @@ pub(crate) mod tests {
             },
             Unread::NoData { stream },
             Unread::Cut { stream },
+            Unread::ContainerCapped { stream },
         ];
         for why in &placed {
             assert_eq!(why.container(), Some(stream), "{why:?}");

@@ -4,7 +4,7 @@ Several crates emulate PDFium's forgiving behavior when reading real-world PDFsâ
 
 - `pdf-tokenizer` (`Rules::Pdfium`, `decode::pdfium`)
 - `pdf-objects` (`Parser::rules`, `text::decode_with`)
-- `pdf-structure` (`Recovery::Pdfium`)
+- `pdf-structure` (`Rules::Pdfium`: recovery, and each object's tokens and filters read by PDFium's rules)
 - `pdf-content-streams` (content stream lexing, inline images, `/Contents` joining)
 - `pdf-semantics` (`pages::pages`, `dest::DestTable`, `action`, `outlines`, `labels`, `files`, and `viewer` under `Rules::Pdfium`)
 - `pdf-color` (`components`, Â§7.10 `Function` & `PreparedSpace` evaluation, and the unprofiled CMYK LUT checked by `oracle/cmyk_lut.py`)

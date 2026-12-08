@@ -767,7 +767,9 @@ fn a_choice_is_made_from_its_widget_in_its_font() {
     assert!(told.is_empty() && faults.is_empty());
     assert!(!made.font.is_fallback());
     assert_eq!(made.font_name.as_deref(), Some(&b"Helv"[..]));
-    let font = form.field_font(source, b"Helv", &limits, &mut ()).unwrap();
+    let font = form
+        .field_font(source, b"Helv", Rules::Iso, &limits, &mut ())
+        .unwrap();
     let widget = &combo.widgets()[0];
     let expected = widget_choice(combo, widget, &read, source, Rules::Iso, &limits, &mut ())
         .unwrap()

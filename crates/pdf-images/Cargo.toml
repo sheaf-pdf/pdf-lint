@@ -20,7 +20,7 @@ ccitt.workspace = true
 pdf-color.workspace = true
 pdf-content-streams.workspace = true
 pdf-filters = { workspace = true, features = ["miniz_oxide"] }
-pdf-objects.workspace = true
+pdf-objects = { workspace = true, features = ["filters"] }
 hayro-jbig2 = { version = "0.4", default-features = false, features = ["std"] }
 hayro-jpeg2000 = { version = "0.5", default-features = false, features = ["std"] }
 jpeg-encoder = { version = "0.7.1", default-features = false, features = ["std"] }

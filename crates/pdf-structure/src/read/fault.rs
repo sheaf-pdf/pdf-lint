@@ -106,7 +106,7 @@ pub enum Fault {
     },
     /// The cross-reference section `startxref`, a `/Prev` or a `/XRefStm` puts
     /// at byte `at` doesn't read there, and is read at byte `found`
-    /// ([`Recovery::Verified`](super::Recovery::Verified)): where that offset
+    /// ([`Rules::Iso`](super::Rules::Iso)): where that offset
     /// puts it counted from the file's first byte rather than its header
     /// (`from_start`, against ISO 32000-2, 7.5.2), exactly there or past
     /// white-space alone, or the nearest `xref` or cross-reference stream
@@ -138,7 +138,7 @@ pub enum Fault {
     /// `moved` of the entries the cross-reference section at byte `at` lists
     /// in use aren't where it puts them, and are read `by` bytes from there,
     /// each at its own `n g obj`
-    /// ([`Recovery::Verified`](super::Recovery::Verified)): the header's
+    /// ([`Rules::Iso`](super::Rules::Iso)): the header's
     /// offset taken back (`from_start`, the offsets counting from the file's
     /// first byte, against ISO 32000-2, 7.5.2), each there or past white-space
     /// alone, or, each exactly there, as far as its first object in use, or
@@ -187,7 +187,7 @@ pub enum Fault {
     /// 7.5.4), and each of its rows in use is exactly at its own `n g obj`
     /// as the number one before its row's, where it's written or at the
     /// section's shift ([`Fault::Moved`], [`Fault::Shifted`])
-    /// ([`Recovery::Verified`](super::Recovery::Verified)): its `count` rows
+    /// ([`Rules::Iso`](super::Rules::Iso)): its `count` rows
     /// are read as numbered from 0, as pdf.js reads such a subsection, each
     /// object in use where its row puts it, or at that shift
     /// ([`Origin::Shifted`](crate::Origin::Shifted)). A file whose rows land
@@ -210,10 +210,10 @@ pub enum Fault {
     /// byte `end`, and read on from there; or, neither coming after it,
     /// found no end (`end` none) and read on through the data from where it
     /// starts. Either way, as PDFium's scan does, under either
-    /// [`Recovery`](super::Recovery), so that what's after the stream is
+    /// [`Rules`](super::Rules), so that what's after the stream is
     /// found. `id` is the stream's object, its `n g obj` as the scan found
     /// it before `stream`; none where it found none, which
-    /// [`Recovery::Pdfium`](super::Recovery::Pdfium)'s scan doesn't pass
+    /// [`Rules::Pdfium`](super::Rules::Pdfium)'s scan doesn't pass
     /// over, as PDFium's doesn't. Where its `/Length` doesn't end its data
     /// at `endstream` ([`Fault::Length`]), the object's own read takes its
     /// data to that `endobj`, as PDFium's read of the object does. It
@@ -223,7 +223,7 @@ pub enum Fault {
     /// Then an `endstream` on that line ends it, as this crate reads any
     /// stream's, where PDFium's read finds no data. Where no end was found,
     /// it's read as any stream's is. Under
-    /// [`Recovery::Verified`](super::Recovery::Verified), it isn't said
+    /// [`Rules::Iso`](super::Rules::Iso), it isn't said
     /// where the scan, reading on, meets that `endstream` on its own
     /// between objects. The data ran there, so what the scan found inside
     /// is taken back, and the object's read takes its data to there.
@@ -242,11 +242,11 @@ pub enum Fault {
     /// ([`Origin::Recovered`](crate::Origin::Recovered)), found no `)`
     /// closing a literal string whose `(` is at byte `start` (ISO 32000-2,
     /// 7.3.4.2), which would take every byte after it. Under
-    /// [`Recovery::Verified`](super::Recovery::Verified) it reads on from
+    /// [`Rules::Iso`](super::Rules::Iso) it reads on from
     /// just past that `(`, the bytes the string held read as tokens, so that
     /// what's after it is found. `past` is how many such strings it read
     /// past, the first at `start`, each from just past its `(`. Under
-    /// [`Recovery::Pdfium`](super::Recovery::Pdfium) it reads the rest of
+    /// [`Rules::Pdfium`](super::Rules::Pdfium) it reads the rest of
     /// the file as that string, as PDFium's scan does where it reads a
     /// string. It finds nothing after it, and `past` is 0. One a scan,
     /// however many such strings it meets. `id` is the object the scan was
@@ -284,8 +284,8 @@ pub enum Fault {
     /// later `n g obj` of a number stands over an earlier one, as an update
     /// appends. But one past such a string stands only where it reads, so
     /// what's read past one takes nothing out of the reading.
-    /// [`Recovery::Verified`](super::Recovery::Verified) alone: under
-    /// [`Recovery::Pdfium`](super::Recovery::Pdfium) the scan reads no
+    /// [`Rules::Iso`](super::Rules::Iso) alone: under
+    /// [`Rules::Pdfium`](super::Rules::Pdfium) the scan reads no
     /// further than such a string.
     #[error("{}", earlier_words(*.id, *.at, *.later))]
     Earlier {
@@ -316,7 +316,7 @@ pub enum Fault {
     /// stand, each in the string it's in. A string none of whose objects
     /// stands isn't said. A `trailer` there isn't taken. One a string. `id`
     /// is the object the scan was in, as [`Fault::Unclosed`] has it.
-    /// [`Recovery::Verified`](super::Recovery::Verified) alone, and only
+    /// [`Rules::Iso`](super::Rules::Iso) alone, and only
     /// its first scan, which passes over each stream's data as PDFium's
     /// does.
     #[error("{}", in_string_words(*.id, *.start, *.end, *.objects))]
@@ -761,7 +761,7 @@ pub enum Unwritten {
     #[error("its /Index numbers no object")]
     IndexNumber,
     /// The `/Prev` chain comes back to the section at byte `at`, read
-    /// before: under [`Recovery::Pdfium`](super::Recovery::Pdfium), which
+    /// before: under [`Rules::Pdfium`](super::Rules::Pdfium), which
     /// scans a file for that, as it does one whose sections don't read. The
     /// fault the other policy says is [`Fault::Loop`], and where
     /// [`Reading::sections`](super::Reading::sections) stops, the chain's
@@ -774,7 +774,7 @@ pub enum Unwritten {
     /// The first object in use, by number, that the table at byte `table`
     /// lists, `id`, isn't at byte `offset`, where the table puts it: the
     /// first word there isn't its number. Under
-    /// [`Recovery::Pdfium`](super::Recovery::Pdfium), which scans a file
+    /// [`Rules::Pdfium`](super::Rules::Pdfium), which scans a file
     /// for that, the table being its first-written section's.
     #[error("the table at byte {table} puts {id} R at byte {offset}, where its number isn't")]
     Misplaced {
@@ -787,7 +787,7 @@ pub enum Unwritten {
     },
     /// The trailer's `/Root` gives no page: it doesn't refer to a
     /// dictionary that reads, or that dictionary's `/Pages` counts none.
-    /// Under [`Recovery::Pdfium`](super::Recovery::Pdfium), which scans a
+    /// Under [`Rules::Pdfium`](super::Rules::Pdfium), which scans a
     /// file whose sections read for that.
     #[error("the trailer's /Root gives no page")]
     NoPages,
@@ -840,7 +840,7 @@ pub enum Unwritten {
     Other(String),
     /// The section at byte `at`, which the file is read as of
     /// ([`Options::section`](super::Options::section)), doesn't read, and
-    /// why: under [`Recovery::Verified`](super::Recovery::Verified)
+    /// why: under [`Rules::Iso`](super::Rules::Iso)
     /// nothing is read, no object and no trailer, as a scan of the file
     /// would find what later updates wrote.
     #[error(

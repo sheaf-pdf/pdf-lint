@@ -108,7 +108,7 @@ fn find_told(
     limits: &Limits,
 ) -> (Result<FieldFont, Error>, Vec<(Place, Fault)>) {
     let mut told = Vec::new();
-    let found = FieldFont::find(reading(objects), fonts, name, limits, &mut told);
+    let found = FieldFont::find(reading(objects), fonts, name, Rules::Iso, limits, &mut told);
     (found, told)
 }
 
@@ -387,6 +387,7 @@ fn res_names_what_can_be_written() {
             reading(&objects),
             Some((&fonts, None)),
             name,
+            Rules::Iso,
             &Limits::DEFAULT,
             &mut (),
         )
@@ -454,12 +455,19 @@ fn find_in_catalog_is_the_forms_font_without_its_tree() {
                 reading(&objects),
                 catalog,
                 name,
+                Rules::Iso,
                 &Limits::DEFAULT,
                 &mut told,
             )
             .unwrap();
             let forms = form
-                .field_font(reading(&objects), name, &Limits::DEFAULT, &mut form_told)
+                .field_font(
+                    reading(&objects),
+                    name,
+                    Rules::Iso,
+                    &Limits::DEFAULT,
+                    &mut form_told,
+                )
                 .unwrap();
             assert_eq!(format!("{found:?}"), format!("{forms:?}"));
             assert_eq!((found.res(), found.direct()), (forms.res(), forms.direct()));
@@ -488,6 +496,7 @@ fn find_in_catalog_is_the_forms_font_without_its_tree() {
             reading(&objects),
             catalog,
             b"Helv",
+            Rules::Iso,
             &Limits::DEFAULT,
             &mut told,
         )
@@ -505,6 +514,7 @@ fn find_in_catalog_is_the_forms_font_without_its_tree() {
             reading(&objects),
             catalog,
             b"Helv",
+            Rules::Iso,
             &Limits::DEFAULT,
             &mut (),
         )
@@ -552,6 +562,7 @@ fn a_font_past_font_budget_is_a_cap() {
         locked,
         Some((&fonts, None)),
         b"F",
+        Rules::Iso,
         &Limits::DEFAULT,
         &mut (),
     )
@@ -599,6 +610,7 @@ fn standard_fonts_take_the_heights_pdfium_draws_them_with() {
             reading(&Objects::new()),
             Some((&fonts, None)),
             b"F",
+            Rules::Iso,
             &Limits::DEFAULT,
             &mut (),
         )
@@ -635,6 +647,7 @@ fn standard_fonts_take_the_heights_pdfium_draws_them_with() {
             reading(&Objects::new()),
             Some((&fonts, None)),
             b"F",
+            Rules::Iso,
             &Limits::DEFAULT,
             &mut (),
         )
@@ -653,6 +666,7 @@ fn standard_fonts_take_the_heights_pdfium_draws_them_with() {
         reading(&objects),
         Some((&fonts, None)),
         b"F",
+        Rules::Iso,
         &Limits::DEFAULT,
         &mut (),
     )
@@ -684,6 +698,7 @@ fn standard_fonts_take_the_heights_pdfium_draws_them_with() {
         reading(&Objects::new()),
         Some((&fonts, None)),
         b"F",
+        Rules::Iso,
         &Limits::DEFAULT,
         &mut (),
     )
@@ -698,6 +713,7 @@ fn standard_fonts_take_the_heights_pdfium_draws_them_with() {
         reading(&Objects::new()),
         Some((&fonts, None)),
         b"F",
+        Rules::Iso,
         &Limits::DEFAULT,
         &mut (),
     )
@@ -724,13 +740,25 @@ fn a_forms_field_font_is_found_in_its_default_resources() {
         .unwrap();
     let mut told: Vec<(Place, Fault)> = Vec::new();
     let found = form
-        .field_font(reading(&objects), b"Cour", &Limits::DEFAULT, &mut told)
+        .field_font(
+            reading(&objects),
+            b"Cour",
+            Rules::Iso,
+            &Limits::DEFAULT,
+            &mut told,
+        )
         .unwrap();
     assert_eq!(found.res(), Some(Res::written(id(1))));
     assert_eq!(found.layout().char_advance('i'), Some(600.0));
     assert!(told.is_empty());
     let missing = form
-        .field_font(reading(&objects), b"TiRo", &Limits::DEFAULT, &mut told)
+        .field_font(
+            reading(&objects),
+            b"TiRo",
+            Rules::Iso,
+            &Limits::DEFAULT,
+            &mut told,
+        )
         .unwrap();
     assert_eq!(
         missing.res(),
@@ -777,6 +805,7 @@ fn the_same_font_whatever_the_sink() {
             reading(&objects),
             Some((&fonts, Some(id(9)))),
             name,
+            Rules::Iso,
             &Limits::DEFAULT,
             &mut (),
         )
@@ -785,6 +814,7 @@ fn the_same_font_whatever_the_sink() {
             reading(&objects),
             Some((&fonts, Some(id(9)))),
             name,
+            Rules::Iso,
             &Limits::DEFAULT,
             &mut Unwanted,
         )
@@ -1405,6 +1435,7 @@ fn a_standard_font_has_no_box_unless_it_embeds_a_program() {
             reading(objects),
             Some((fonts, None)),
             b"F",
+            Rules::Iso,
             &Limits::DEFAULT,
             &mut (),
         )
@@ -1688,7 +1719,7 @@ fn the_convenience_reads_its_widget_and_tells_once() {
 
     // What's read is what `text` makes from it.
     let font = form
-        .field_font(reading(&objects), b"F1", &limits, &mut ())
+        .field_font(reading(&objects), b"F1", Rules::Iso, &limits, &mut ())
         .unwrap();
     let field = &form.fields()[0];
     let by_hand = text(
@@ -1875,7 +1906,7 @@ fn a_thousand_widgets_read_their_font_once() {
         .unwrap();
     assert_eq!(reads.get(), 0);
     let font = form
-        .field_font(counting, b"F1", &Limits::DEFAULT, &mut ())
+        .field_font(counting, b"F1", Rules::Iso, &Limits::DEFAULT, &mut ())
         .unwrap();
     let layout = font.layout();
     let res = font.res().unwrap();

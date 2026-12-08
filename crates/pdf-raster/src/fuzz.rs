@@ -12,14 +12,11 @@ use std::collections::BTreeMap;
 use pdf_content_streams::Concat;
 use pdf_gfx::{PageGeom, Rect, Rotation};
 use pdf_images::pdf_filters::{
-    Backend as FilterBackend, Fault as FilterFault, Filter, Layout, Predictor,
-    Reading as FilterReading, decode_as,
+    Backend as FilterBackend, Fault as FilterFault, Reading as FilterReading, decode_as,
 };
 use pdf_objects::parse::Parser;
 use pdf_objects::pdf_tokenizer::Rules;
-use pdf_objects::streams::{
-    DecodedStream, FilterPredictor, PredictorLayout, StandardFilter, parse_filter_chain,
-};
+use pdf_objects::streams::{DecodedStream, parse_filter_chain};
 use pdf_objects::{Dict, Object, ObjectId, Resolve, Stream, Streams, Unreadable, Why, dict};
 use pdf_semantics::pages::pages;
 
@@ -66,7 +63,7 @@ impl Streams for &FuzzStore {
             }
             return Ok(DecodedStream::new(Cow::Borrowed(raw), chain.tail));
         }
-        let filters: Vec<Filter> = chain.standard.into_iter().map(to_fuzz_filter).collect();
+        let filters = chain.to_filters();
         match decode_as(
             raw,
             &filters,
@@ -87,37 +84,6 @@ impl Streams for &FuzzStore {
                 }
             }
         }
-    }
-}
-
-fn to_fuzz_predictor(pred: FilterPredictor) -> Predictor {
-    let to_layout = |l: PredictorLayout| Layout {
-        colors: l.colors,
-        bits_per_component: l.bits_per_component,
-        columns: l.columns,
-    };
-    match pred {
-        FilterPredictor::None => Predictor::None,
-        FilterPredictor::Tiff(l) => Predictor::Tiff(to_layout(l)),
-        FilterPredictor::Png(l) => Predictor::Png(to_layout(l)),
-    }
-}
-
-fn to_fuzz_filter(step: StandardFilter) -> Filter {
-    match step {
-        StandardFilter::Flate { predictor } => Filter::Flate {
-            predictor: to_fuzz_predictor(predictor),
-        },
-        StandardFilter::Lzw {
-            early_change,
-            predictor,
-        } => Filter::Lzw {
-            early_change,
-            predictor: to_fuzz_predictor(predictor),
-        },
-        StandardFilter::AsciiHex => Filter::AsciiHex,
-        StandardFilter::Ascii85 => Filter::Ascii85,
-        StandardFilter::RunLength => Filter::RunLength,
     }
 }
 

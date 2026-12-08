@@ -10,13 +10,14 @@
 //!   ignoring leading preamble bytes, while every returned [`Span`], [`Record`], and fault
 //!   offset is an exact byte index in the underlying [`ByteSource`] (see [`Facts::header_offset`]).
 //!   Position-based sources such as [`FileBytes`] read growing byte windows on demand.
-//! - **Recovery ([`Recovery`]):** [`Recovery::Verified`] locates slightly shifted cross-reference
-//!   sections or entries when verified against object headers and falls back to full-file scanning
-//!   (handling missing `endstream` markers via [`Fault::StreamEnd`], unclosed literal strings via
-//!   [`Fault::Unclosed`] / [`Fault::Earlier`], and line-start objects inside strings via
-//!   [`Fault::InString`]). [`Recovery::Pdfium`] follows PDFium's cross-reference and fallback scan
-//!   rules instead. Unreadable objects report structured reasons via [`Unread`] ([`Undecoded`],
-//!   [`Unfiltered`], [`Unindexed`]).
+//! - **Reading rules ([`Rules`]):** [`Rules::Iso`] (default) reads tokens by ISO 32000-2's
+//!   lexical rules, decodes filters by qpdf's reading, and locates slightly shifted
+//!   cross-reference sections or entries when verified against object headers, falling back to
+//!   full-file scanning (handling missing `endstream` markers via [`Fault::StreamEnd`], unclosed
+//!   literal strings via [`Fault::Unclosed`] / [`Fault::Earlier`], and line-start objects inside
+//!   strings via [`Fault::InString`]). [`Rules::Pdfium`] follows PDFium's lexical rules, filter
+//!   reading, and cross-reference / fallback scan rules instead. Unreadable objects report
+//!   structured reasons via [`Unread`] ([`Undecoded`], [`Unfiltered`], [`Unindexed`]).
 //! - **Streams, encryption, and revisions:** Cross-reference streams, object streams, and general
 //!   stream payloads ([`Reading::data`], [`Reading::decoded_within`]) are decrypted via
 //!   [`pdf_crypt`] ([`Options::passwords`], [`Reading::unlock`], [`Document::encryption`]) and
@@ -265,6 +266,7 @@ use pdf_objects::Resolve;
 use pdf_objects::fault::{Place, Sink};
 use pdf_objects::object::{Dict, Entry, Object, ObjectId, Span, Str, Value};
 use pdf_objects::parse::{self, Body, Parser};
+use pdf_objects::streams::filter_reading;
 use pdf_objects::version::Version;
 
 use crate::crypt::{self, Eff, Get, List, Stream, follow, is_xref};
@@ -291,7 +293,8 @@ pub use fault::{Fault, ParseKind, RowShape, Unwritten};
 #[cfg(any(unix, windows))]
 pub use file::FileBytes;
 pub use file::Identity;
-pub use limits::{Faults, Limits, Options, Recovery};
+pub use limits::{Faults, Limits, Options};
+pub use pdf_objects::Rules;
 use pdfium::{Loaded, Rebuild, Stop};
 pub(crate) use reading::missing;
 pub use reading::{
@@ -320,7 +323,7 @@ pub const STREAM: usize = 256 << 20;
 
 /// How far from where the file puts a cross-reference section, or the
 /// first object a section lists, the reader looks for it, in bytes either
-/// way ([`Recovery::Verified`]).
+/// way ([`Rules::Iso`]).
 pub(crate) const NEAR: usize = 64;
 
 /// How many bytes the streams the reader decodes in a reading of a file
@@ -814,6 +817,21 @@ struct Known {
     natively: bool,
     /// Whether the catalog's metadata stream is in plain view.
     plain_metadata: bool,
+    /// The rules the file is read by ([`Options::rules`]).
+    rules: Rules,
+}
+
+/// What befell an object stream's data as the reader decoded it
+/// ([`Reader::object_stream`]).
+#[derive(Debug, Clone, Copy, Default)]
+struct Marks {
+    /// Whether a fault cut it off.
+    cut: bool,
+    /// Whether that was a cap the reader decodes under
+    /// ([`Limits::stream`], [`Limits::budget`]).
+    capped: bool,
+    /// Whether it didn't decrypt cleanly, what decrypted decoded.
+    unclean: bool,
 }
 
 /// A document being made of a reader's reads, as the whole read makes it:
@@ -974,6 +992,7 @@ impl Assembly {
         document.facts = known.facts;
         document.revisions = known.revisions;
         document.in_the_clear = in_the_clear;
+        document.rules = known.rules;
         Ok(document)
     }
 }
@@ -1180,8 +1199,10 @@ struct Reader {
     part: bool,
     /// Whether its entries were found by scanning the file.
     scanned: bool,
-    /// How it reads a file whose sections or objects aren't where it says.
-    recovery: Recovery,
+    /// The rules it reads the file by ([`Options::rules`]): its objects'
+    /// tokens, its streams' filters, and where its sections or objects
+    /// aren't where it says.
+    rules: Rules,
     /// Where each section read away from where it's said was said to be
     /// and where it was read ([`Fault::Moved`]), by the first.
     found: Box<[(usize, usize)]>,
@@ -1193,7 +1214,7 @@ struct Reader {
     /// The object streams a scan found, by number, whose members it lists
     /// ([`Reader::members`]).
     object_streams: Box<[u32]>,
-    /// Under [`Recovery::Verified`], the literal strings a scan of the
+    /// Under [`Rules::Iso`], the literal strings a scan of the
     /// file read whose lines inside them start with an `n g obj` of a
     /// number it found nowhere else, each with those objects that stand
     /// ([`Fault::InString`]): a member of an object stream found as
@@ -1211,17 +1232,17 @@ struct Reader {
     /// ([`Reader::indirect`]). Set before the open reads an object, so that
     /// every read of one reads it so.
     ended: Box<[(usize, usize, usize)]>,
-    /// Under [`Recovery::Pdfium`], why its sections are to be read and the
+    /// Under [`Rules::Pdfium`], why its sections are to be read and the
     /// file scanned after, as PDFium scans a file whose trailer gives no
     /// page ([`Reader::open_as`]).
     force: Option<Unwritten>,
     /// Whether an encrypted file is opened by no password, not the empty
     /// one either: a reading opened again for another's key.
     untried: bool,
-    /// Under [`Recovery::Pdfium`], what the sections had given where the
+    /// Under [`Rules::Pdfium`], what the sections had given where the
     /// file is scanned after them, between their read and the scan's.
     loaded: Option<Box<Loaded>>,
-    /// Under [`Recovery::Pdfium`], what its scan found, which the object
+    /// Under [`Rules::Pdfium`], what its scan found, which the object
     /// streams' members are listed by, again where a password opens the
     /// file later.
     rebuild: Option<Box<Rebuild>>,
@@ -1326,6 +1347,10 @@ struct Container {
     data: Vec<u8>,
     /// Whether a fault cut its data off.
     cut: bool,
+    /// Whether a cap the reader decodes under cut its data off
+    /// ([`Limits::stream`], [`Limits::budget`]), so that an object of it
+    /// past the cut doesn't read for that ([`Unread::ContainerCapped`]).
+    capped: bool,
     /// Whether its data is the stream's whole, as a reading of the stream
     /// decodes it ([`Reading::decoded_within`]): decoded by the reader itself,
     /// decrypted cleanly where it's decrypted, and nothing cut off, by a
@@ -1707,7 +1732,7 @@ impl Reader {
     /// dictionary, its security handler opened with `options.passwords`,
     /// each in each of its encodings, which aren't kept. `decoder` decodes
     /// the cross-reference streams the reader is made not to. Under
-    /// [`Recovery::Pdfium`], a file opened whose trailer gives no page is
+    /// [`Rules::Pdfium`], a file opened whose trailer gives no page is
     /// opened again and scanned after its sections are read, as PDFium
     /// opens it ([`Reader::gives_pages`]).
     fn new<'f, F: Bytes<'f>>(
@@ -1727,7 +1752,7 @@ impl Reader {
     }
 
     /// [`Reader::new`]'s open, its sections read and then the file scanned
-    /// under [`Recovery::Pdfium`] for `force` where that's given; and, where
+    /// under [`Rules::Pdfium`] for `force` where that's given; and, where
     /// `untried`, an encrypted file opened by no password, not the empty
     /// one either, for another reading's key ([`Reader::key`]).
     fn open_as<'f, F: Bytes<'f>>(
@@ -1756,7 +1781,7 @@ impl Reader {
             as_of: options.section,
             part: false,
             scanned: false,
-            recovery: options.recovery,
+            rules: options.rules,
             found: Box::default(),
             shifts: Box::default(),
             object_streams: Box::default(),
@@ -1784,9 +1809,9 @@ impl Reader {
             Some(section) => reader.sections_from(file, &mut cx, section, false, decoder)?,
             None => reader.sections(file, &mut cx, decoder)?,
         };
-        let trailer = match (sections, reader.recovery, options.section) {
+        let trailer = match (sections, reader.rules, options.section) {
             (Ok(trailer), ..) => trailer,
-            (Err(why), Recovery::Pdfium, _) => reader.rebuild_in(file, &mut cx, why)?,
+            (Err(why), Rules::Pdfium, _) => reader.rebuild_in(file, &mut cx, why)?,
             // As of a section that doesn't read, nothing: a scan would find
             // what later updates wrote, which a reading as of a section
             // doesn't hold, and no revision's end is known to bound it by.
@@ -1824,7 +1849,7 @@ impl Reader {
             cx.tell(None, None, Fault::ObjectZero);
         }
         reader.facts.linearized = match reader.facts.header_offset {
-            Some(at) => holds_linearization(file, at, limits.parser)?,
+            Some(at) => holds_linearization(file, at, limits.parser, reader.rules)?,
             None => false,
         };
         reader.empty_slots();
@@ -2207,20 +2232,24 @@ impl Reader {
         phase!(TRACE, "object_stream", number = stream);
         let id = ObjectId::new(stream, 0);
         let mut cx = self.cx();
-        let (mut cut, mut unclean) = (false, false);
+        let mut marks = Marks::default();
         let native = self.native_containers();
         let header = match object {
             Some(Ok(object)) => {
                 let decoded = match native {
-                    true => {
-                        Some(self.object_stream(&mut cx, &mut cut, &mut unclean, id, object, data))
-                    }
+                    true => Some(self.object_stream(&mut cx, &mut marks, id, object, data)),
                     false => given,
                 };
                 let by_number = match decoded {
-                    Some(Ok(data)) => (object_stream_header(object, &data))
-                        .map(|h| (h, data))
-                        .map_err(|why| Unread::ContainerHeader { stream, why }),
+                    Some(Ok(data)) => match object_stream_header(object, &data) {
+                        Ok(header) => Ok((header, data)),
+                        Err(Unindexed::Pairs { .. })
+                            if marks.capped && header_cut(object, &data) =>
+                        {
+                            Err(Unread::ContainerCapped { stream })
+                        }
+                        Err(why) => Err(Unread::ContainerHeader { stream, why }),
+                    },
                     Some(Err(why)) => Err(Unread::Container { stream, why }),
                     None => Err(Unread::Undecodable { stream }),
                 };
@@ -2249,11 +2278,12 @@ impl Reader {
         // Whether its objects' strings are in the clear: what the file
         // holds, so the same whether it decoded the data or the decoder did.
         let clear = header.is_ok() && matches!(object, Some(Ok(o)) if self.bares_strings(o));
-        let whole = header.is_ok() && native && !cut && !unclean;
+        let whole = header.is_ok() && native && !marks.cut && !marks.unclean;
         Container {
             header,
             data,
-            cut,
+            cut: marks.cut,
+            capped: marks.capped,
             whole,
             clear,
             faults: cx.faults,
@@ -2453,6 +2483,7 @@ impl Reader {
             // doesn't encrypt, or by `/EncryptMetadata false`, which counts
             // from version 4, whether the handler opens or not.
             plain_metadata: self.list.plain_metadata(),
+            rules: self.rules,
         }
     }
 
@@ -2551,8 +2582,13 @@ impl Reader {
         if left < own {
             self.reached.store(true, Ordering::Relaxed);
         }
-        let (decoded, faults) = match pdf_filters::decode(data, filters, own.min(left), self.flate)
-        {
+        let (decoded, faults) = match pdf_filters::decode_as(
+            data,
+            filters,
+            own.min(left),
+            self.flate,
+            filter_reading(self.rules),
+        ) {
             Ok(decoded) => (decoded, Vec::new()),
             Err(error) => (error.data, error.faults),
         };
@@ -2610,13 +2646,11 @@ impl Reader {
 
     /// Object stream `id`'s data, decoded from its own, `data`, its
     /// filters' values followed where they're references to objects in
-    /// use; `cut` set when a fault cut it off, and `unclean` when it didn't
-    /// decrypt cleanly, what decrypted decoded.
+    /// use; `marks` saying what befell it on the way ([`Marks`]).
     fn object_stream(
         &self,
         cx: &mut Cx,
-        cut: &mut bool,
-        unclean: &mut bool,
+        marks: &mut Marks,
         id: ObjectId,
         object: &Object,
         data: &[u8],
@@ -2662,7 +2696,7 @@ impl Reader {
                     };
                     cx.tell(Some(id), stream.data.at(), told);
                 }
-                *unclean = true;
+                marks.unclean = true;
                 match error.data {
                     Some(plain) => (plain, false),
                     None => return Err(Undecoded::Decrypt(fault)),
@@ -2673,9 +2707,8 @@ impl Reader {
             return Ok(data);
         }
         let (decoded, faults) = self.decode_stream(&data, &filters, self.limits.stream);
-        if faults.iter().any(|(_, fault)| stops(fault)) {
-            *cut = true;
-        }
+        marks.capped |= (faults.iter()).any(|(_, fault)| *fault == pdf_filters::Fault::Limit);
+        marks.cut |= faults.iter().any(|(_, fault)| stops(fault));
         // A fault's place is in the data as written only when it wasn't
         // decrypted first.
         let at = stream.data.at().filter(|_| exact);
@@ -2885,7 +2918,7 @@ impl Reader {
         })?;
         match offset {
             Ok(offset) => {
-                let search = self.recovery == Recovery::Verified;
+                let search = self.rules == Rules::Iso;
                 self.sections_from(file, cx, self.in_bytes(offset), search, decoder)
             }
             Err(why) => Ok(Err(why)),
@@ -2905,13 +2938,13 @@ impl Reader {
     /// `%%EOF` does ([`eof_after`]). `offset` is a position in the file's
     /// bytes, taken as it is ([`Options::section`]'s among them) unless the
     /// reader is to `search` near it; each `/Prev` and `/XRefStm`, and each
-    /// row, counts from the header. Under [`Recovery::Verified`], a later
+    /// row, counts from the header. Under [`Rules::Iso`], a later
     /// section that doesn't read where it's said is looked for near it
     /// ([`Reader::section_found`]), and each section's entries read at a
     /// shift where the file proves one, or where a scan finds those
     /// neither there nor where they're written ([`Reader::shifted`]), each
     /// section's said once, after what's said of its rows. Under
-    /// [`Recovery::Pdfium`], a `/Prev` of 0 ends the chain, as PDFium reads
+    /// [`Rules::Pdfium`], a `/Prev` of 0 ends the chain, as PDFium reads
     /// one, and, read as of no section given, the sections are read where
     /// they're said, and where PDFium would scan the file for them
     /// ([`Stop`]), that's why they don't read, and what PDFium had read of
@@ -2938,7 +2971,7 @@ impl Reader {
         let mut search = search;
         // Where PDFium would scan the file rather than read it by them, and
         // why.
-        let pdfium = self.recovery == Recovery::Pdfium && self.as_of.is_none();
+        let pdfium = self.rules == Rules::Pdfium && self.as_of.is_none();
         let mut stop: Option<(Unwritten, Stop)> = None;
         let header = self.facts.header_offset.unwrap_or(0);
         while let Some(offset) = next {
@@ -2957,8 +2990,8 @@ impl Reader {
             // Under Pdfium a /Prev of 0, the header's place, ends the
             // chain, as PDFium reads one: what's there isn't taken for a
             // section, nor the file scanned for want of one; that none
-            // reads there is said, as under Verified.
-            if self.recovery == Recovery::Pdfium && !sections.is_empty() && offset == header {
+            // reads there is said, as under Iso.
+            if self.rules == Rules::Pdfium && !sections.is_empty() && offset == header {
                 let mut told = cx.apart();
                 if let Err(why) = self.section_found(file, &mut told, offset, false)? {
                     cx.faults.append(&mut told.faults);
@@ -2988,7 +3021,7 @@ impl Reader {
                 break;
             }
             // Every /Prev is looked for near, as startxref's is.
-            search = self.recovery == Recovery::Verified;
+            search = self.rules == Rules::Iso;
             next = section.prev;
             let encrypt = section.trailer.dict().get(b"Encrypt");
             if let Some(Value::Ref(id)) = encrypt.map(Object::value) {
@@ -3044,7 +3077,7 @@ impl Reader {
             // section's rows are written or at its move or the header's
             // offset taken back, which the shifts below read its entries at.
             if let Some(misnumbered) = section.misnumbered.take()
-                && self.recovery == Recovery::Verified
+                && self.rules == Rules::Iso
             {
                 let moved = said[i].as_ref().map(Found::by);
                 let back = i64::try_from(header)
@@ -3382,8 +3415,8 @@ impl Reader {
                     // none, as PDFium reads one: what's there isn't taken
                     // for its stream, nor the file scanned for want of it;
                     // that none reads there is said, as under Verified.
-                    let none = self.recovery == Recovery::Pdfium
-                        && at == self.facts.header_offset.unwrap_or(0);
+                    let none =
+                        self.rules == Rules::Pdfium && at == self.facts.header_offset.unwrap_or(0);
                     let mut told = cx.apart();
                     section.stream = match self.xref_stream(file, &mut told, at)? {
                         Ok(_) if none => None,
@@ -3564,7 +3597,9 @@ impl Reader {
             };
             cx.tell(None, Some(at), fault);
         }
-        let mut parser = w.parser(w.place(t.offset())).limits(self.limits.parser);
+        let mut parser = w
+            .parser(w.place(t.offset()), self.rules)
+            .limits(self.limits.parser);
         let trailer = parser.value(&mut cx.parsed(None));
         let trailer = w.parsed(trailer).map_err(Unwritten::Trailer)?;
         let Some(dict) = trailer.as_dict() else {
@@ -3930,7 +3965,7 @@ impl Reader {
             unclosed,
             past,
             late,
-        } = scan_of(file, self.limits.parser, self.recovery, None);
+        } = scan_of(file, self.limits.parser, self.rules, None);
         if cx.wants {
             for unended in &unended {
                 cx.tell(None, Some(unended.at()), unended.fault());
@@ -4001,6 +4036,7 @@ impl Reader {
             #[cfg(test)]
             scan_read(bytes.len() - at);
             let read = Parser::at(bytes, at)
+                .rules(self.rules)
                 .limits(self.limits.parser)
                 .value(&mut cx.parsed(None));
             let Ok(object) = read else {
@@ -4066,7 +4102,7 @@ impl Reader {
             }
             let bound = ends(k, offset).unwrap_or(file.len());
             if !matches!(
-                stream_type(file, offset, bound, self.limits.parser),
+                stream_type(file, offset, bound, self.limits.parser, self.rules),
                 Named::XRef
             ) {
                 continue;
@@ -4426,10 +4462,30 @@ impl Reader {
             });
         }
         let data = &container.data;
-        let object = (Parser::at(data, offset).in_stream(ObjectId::new(stream, 0)))
+        let object = match (Parser::at(data, offset).in_stream(ObjectId::new(stream, 0)))
+            .rules(self.rules)
             .limits(self.limits.parser)
             .value(&mut cx.parsed(Some(id)))
-            .map_err(Unread::Parse)?;
+        {
+            Ok(object) => object,
+            // Where a cap cut the data off, one placed past the cut, or
+            // whose read ran out of data, an array, dictionary or string
+            // left open, is the cap's: what's past the cut isn't known.
+            Err(error)
+                if container.capped
+                    && (offset >= data.len()
+                        || matches!(
+                            error.kind(),
+                            parse::ErrorKind::End
+                                | parse::ErrorKind::String { .. }
+                                | parse::ErrorKind::Array { .. }
+                                | parse::ErrorKind::Dict { .. }
+                        )) =>
+            {
+                return Err(Unread::ContainerCapped { stream });
+            }
+            Err(error) => return Err(Unread::Parse(error)),
+        };
         // One that runs to where a fault cut the data off may be cut short,
         // when it's a value nothing closes: a number, a name, a keyword.
         let open = |o: &Object| {
@@ -4441,7 +4497,11 @@ impl Reader {
         let cut =
             container.cut && open(&object) && object.at().is_some_and(|at| at.end() == data.len());
         if cut {
-            return Err(Unread::Cut { stream });
+            return Err(if container.capped {
+                Unread::ContainerCapped { stream }
+            } else {
+                Unread::Cut { stream }
+            });
         }
         // Every value the parser reads is placed, in the data it read.
         let at = (object.at()).unwrap_or(Span::new(Some(ObjectId::new(stream, 0)), offset, offset));
@@ -4503,7 +4563,7 @@ impl Reader {
         offset: usize,
         expected: Option<ObjectId>,
     ) -> Result<Indirect, F::Error> {
-        let mut parser = w.parser(offset).limits(self.limits.parser);
+        let mut parser = w.parser(offset, self.rules).limits(self.limits.parser);
         let mut head_cx = Cx::new(cx.wants);
         let id = match w.parsed(parser.header(&mut head_cx.parsed(None))) {
             Ok(id) => id,
@@ -4833,7 +4893,7 @@ struct Scan {
     trailers: Vec<(usize, usize)>,
     /// Where the `n` of each object whose dictionary names `/XRef` before
     /// `stream` starts, in the file's order: a cross-reference stream's,
-    /// whose dictionary [`Recovery::Pdfium`]'s scan takes as a trailer.
+    /// whose dictionary [`Rules::Pdfium`]'s scan takes as a trailer.
     xref_streams: Vec<usize>,
     /// Each stream whose data the scan ended at its `endobj`, or found no
     /// end to and read on through, in the file's order
@@ -5154,15 +5214,15 @@ fn endstream_before(w: &Window<'_>, start: usize, from: usize) -> bool {
 
 /// The `n g obj` headers, object streams and `trailer` keywords in `file`,
 /// read token by token, each stream's data passed over as PDFium's scan
-/// passes over it under `recovery` ([`pdfium::stream_end`]), its `/Length`
+/// passes over it under `rules` ([`pdfium::stream_end`]), its `/Length`
 /// read under `limits`, and read on through where no end is found: what
 /// [`Reader::scan`] reads a file whose sections don't read by, what
 /// [`Reader::shifted`] finds an entry neither where its section puts it nor
-/// at its shift by, and what [`Recovery::Pdfium`]'s rebuild lists. Under
-/// [`Recovery::Pdfium`] a stream no `n g obj` comes before isn't passed
+/// at its shift by, and what [`Rules::Pdfium`]'s rebuild lists. Under
+/// [`Rules::Pdfium`] a stream no `n g obj` comes before isn't passed
 /// over: PDFium's scan reads a stream's data as it reads the object it
 /// found, and reads on through one of no object as through any words.
-/// Under [`Recovery::Verified`], where the scan ended an object's stream's
+/// Under [`Rules::Iso`], where the scan ended an object's stream's
 /// data before the first `endstream` after it (at its `endobj`), and then
 /// meets that `endstream` on its own between objects, not where a pass
 /// over another stream's data put it nor inside an object whose `stream`
@@ -5186,19 +5246,19 @@ fn endstream_before(w: &Window<'_>, start: usize, from: usize) -> bool {
 /// there.
 ///
 /// A literal string the scan finds no `)` closing (ISO 32000-2, 7.3.4.2)
-/// would take every byte after it, so under [`Recovery::Verified`] each
+/// would take every byte after it, so under [`Rules::Iso`] each
 /// scan reads on from just past its `(`, the bytes it held read as tokens,
 /// and the first scan counts them, but only those before byte `within`
 /// where that's given, as a reading as of a section takes nothing later
 /// updates wrote ([`Fault::Unclosed`]); reading on so reads each byte as
 /// a token at most once more, however many such strings there are
-/// ([`Unclosing`], made once, for both scans). Under [`Recovery::Pdfium`]
+/// ([`Unclosing`], made once, for both scans). Under [`Rules::Pdfium`]
 /// the scan reads the first such string to the file's end, as PDFium's
 /// does where it reads a string, and says so.
 ///
 /// A literal string that lacks its own `)` closes late, at a later
 /// string's or one in a stream's data, and the scan reads what's written
-/// up to there as its bytes. So under [`Recovery::Verified`] the first
+/// up to there as its bytes. So under [`Rules::Iso`] the first
 /// scan looks at the lines inside each string it reads that closes, as
 /// qpdf's reconstruction reads a line's first tokens ([`lines_of`]): an
 /// object whose `n g obj` starts one, of a number neither scan found
@@ -5211,14 +5271,14 @@ fn endstream_before(w: &Window<'_>, start: usize, from: usize) -> bool {
 /// byte `within` where that's given ([`Fault::InString`]). The second scan
 /// looks at no string's lines: what it's for is what this crate's scan
 /// found before, which looked at none.
-fn scan_of(file: &[u8], limits: parse::Limits, recovery: Recovery, within: Option<usize>) -> Scan {
+fn scan_of(file: &[u8], limits: parse::Limits, rules: Rules, within: Option<usize>) -> Scan {
     let mut unclosing = None;
-    let first = Pass::As(recovery);
+    let first = Pass::As(rules);
     let (mut scan, diverged, over) = scan_from(file, limits, first, within, &mut unclosing);
     if diverged {
         scan_again(file, limits, &mut scan, &over, &mut unclosing);
     }
-    take_late(file, limits, &mut scan, within);
+    take_late(file, limits, rules, &mut scan, within);
     scan
 }
 
@@ -5287,7 +5347,13 @@ fn scan_again(
 /// of a number taken more than once, inside one string or two, the last,
 /// as a later `n g obj` of a number stands over an earlier. One left with
 /// none isn't.
-fn take_late(file: &[u8], limits: parse::Limits, scan: &mut Scan, within: Option<usize>) {
+fn take_late(
+    file: &[u8],
+    limits: parse::Limits,
+    rules: Rules,
+    scan: &mut Scan,
+    within: Option<usize>,
+) {
     if scan.late.is_empty() {
         return;
     }
@@ -5308,7 +5374,7 @@ fn take_late(file: &[u8], limits: parse::Limits, scan: &mut Scan, within: Option
                 continue;
             }
             let bound = objects.get(i + 1).map_or(late.end, |&(_, next)| next);
-            match stream_type(file, at, bound, limits) {
+            match stream_type(file, at, bound, limits, rules) {
                 Named::ObjStm => scan.object_streams.push((id.number, at)),
                 Named::XRef => scan.xref_streams.push(at),
                 Named::Neither => {}
@@ -5337,11 +5403,11 @@ fn take_late(file: &[u8], limits: parse::Limits, scan: &mut Scan, within: Option
 /// listed ([`Reader::scan`]). So each is read over bytes of its own,
 /// whatever its dictionary holds; one whose dictionary or `stream` keyword
 /// runs past them is named neither.
-fn stream_type(file: &[u8], at: usize, bound: usize, limits: parse::Limits) -> Named {
+fn stream_type(file: &[u8], at: usize, bound: usize, limits: parse::Limits, rules: Rules) -> Named {
     let bytes = &file[..bound];
     #[cfg(test)]
     scan_read(bound - at);
-    let mut parser = Parser::at(bytes, at).limits(limits);
+    let mut parser = Parser::at(bytes, at).rules(rules).limits(limits);
     let Ok(id) = parser.header(&mut ()) else {
         return Named::Neither;
     };
@@ -5358,8 +5424,8 @@ fn stream_type(file: &[u8], at: usize, bound: usize, limits: parse::Limits) -> N
 /// How a scan passes over a stream's data ([`scan_from`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Pass<'a> {
-    /// As the recovery's scan does ([`pdfium::stream_end`]).
-    As(Recovery),
+    /// As the policy's scan does ([`pdfium::stream_end`]).
+    As(Rules),
     /// Up to the first `endstream` after its `stream` keyword, found as its
     /// bytes are, else to the file's end: the scan this crate made before a
     /// `/Length` or an `endobj` ended a stream's data, which the verified
@@ -5379,7 +5445,7 @@ enum Pass<'a> {
 /// where that's made, else made the first time one is met, and, where
 /// `pass` is the verified recovery's, each string that closes whose lines
 /// start with an `n g obj` ([`Late`]), none of those objects yet taken;
-/// whether, under [`Recovery::Verified`], it ended a stream's data at its
+/// whether, under [`Rules::Iso`], it ended a stream's data at its
 /// `endobj`, or passed one by its `/Length` over an `endstream` inside it,
 /// where the scan before either ended it at the first `endstream`; and,
 /// for the second, where each such stream's data starts and its `/Length`
@@ -5404,14 +5470,14 @@ fn scan_from(
     let mut open_trailers = 0;
     // Whether the scan reads on past a string that doesn't close, and
     // those it met.
-    let resumes = pass != Pass::As(Recovery::Pdfium);
+    let resumes = pass != Pass::As(Rules::Pdfium);
     let mut unclosed = Unclosed::default();
     // Where the first string read past is, which a take-back leaves: what
     // the scan finds after it, a scan that read no further doesn't.
     let mut resumed = None;
     // Whether the scan looks at the lines inside each string that closes,
     // and those whose lines start with an `n g obj`.
-    let looks = pass == Pass::As(Recovery::Verified);
+    let looks = pass == Pass::As(Rules::Iso);
     let mut late = Vec::new();
     // The object whose `obj` was last seen, where its `n` starts, and
     // whether its dictionary names `/ObjStm`, an object stream's, whose
@@ -5580,8 +5646,8 @@ fn scan_from(
                     Some((_, at, Named::XRef)) => xref_streams.push(at),
                     _ => {}
                 }
-                let recovery = match pass {
-                    Pass::As(recovery) => recovery,
+                let rules = match pass {
+                    Pass::As(rules) => rules,
                     Pass::ToEndstream(_) => {
                         let end = pdfium::bytes_after(file, token.end(), b"endstream");
                         t = Tokenizer::at(file, end.unwrap_or(file.len()));
@@ -5589,16 +5655,16 @@ fn scan_from(
                         continue;
                     }
                 };
-                if start.is_some() || recovery != Recovery::Pdfium {
+                if start.is_some() || rules != Rules::Pdfium {
                     let at = start.map(|(_, at)| at);
                     let passed =
-                        pdfium::stream_end(file, token.end(), at, limits, recovery, &mut ends);
+                        pdfium::stream_end(file, token.end(), at, limits, rules, &mut ends);
                     let end = match passed.by {
                         Ended::Length | Ended::Endstream => None,
                         Ended::Endobj => Some(Some(passed.end)),
                         Ended::Neither => Some(None),
                     };
-                    if recovery == Recovery::Verified
+                    if rules == Rules::Iso
                         && start.is_some()
                         && let Some(endstream) = passed.endstream
                     {
@@ -5615,7 +5681,7 @@ fn scan_from(
                             diverged,
                         });
                     }
-                    if recovery == Recovery::Verified && passed.over {
+                    if rules == Rules::Iso && passed.over {
                         over.push((passed.start, passed.end));
                     }
                     if let Some(end) = end {
@@ -5626,8 +5692,7 @@ fn scan_from(
                             end,
                         });
                     }
-                    diverged |= recovery == Recovery::Verified
-                        && (passed.by == Ended::Endobj || passed.over);
+                    diverged |= rules == Rules::Iso && (passed.by == Ended::Endobj || passed.over);
                     after_data = passed.by != Ended::Endobj;
                     t = Tokenizer::at(file, passed.end);
                 }
@@ -5756,6 +5821,29 @@ fn object_stream_header(object: &Object, data: &[u8]) -> Result<Vec<(u32, usize)
         header.push((number, offset));
     }
     Ok(header)
+}
+
+/// Whether object stream `object`'s header, short of the pairs its `/N`
+/// says ([`Unindexed::Pairs`]), is so for its data `data` being cut off at
+/// a cap: its `/First` puts the header's end past the cut, and up to the
+/// cut it holds integers alone, so the pairs it lacks would be past it.
+/// Where its `/First` falls inside the data, or a word that isn't an
+/// integer comes before the cut, the header is short in the file itself.
+fn header_cut(object: &Object, data: &[u8]) -> bool {
+    let first = (object.as_dict())
+        .and_then(|dict| dict.get(b"First"))
+        .and_then(Object::as_integer)
+        .and_then(|n| usize::try_from(n).ok());
+    if first.is_none_or(|first| first <= data.len()) {
+        return false;
+    }
+    let mut t = Tokenizer::new(data);
+    while let Some(token) = t.next_significant() {
+        if token.kind != Kind::Integer {
+            return false;
+        }
+    }
+    true
 }
 
 /// Whether `o` is a cross-reference stream.
@@ -6044,13 +6132,16 @@ fn holds_linearization<'f, F: Bytes<'f>>(
     file: F,
     header: usize,
     limits: parse::Limits,
+    rules: Rules,
 ) -> Result<bool, F::Error> {
     let length = file.len() - header;
     let end = header.saturating_add(1025).min(file.len());
     let Some(head) = file.get(header..end)? else {
         return Ok(false);
     };
-    let mut parser = (Parser::at(&head, 0).window(header, end == file.len())).limits(limits);
+    let mut parser = (Parser::at(&head, 0).window(header, end == file.len()))
+        .rules(rules)
+        .limits(limits);
     if parser.header(&mut ()).is_err() {
         return Ok(false);
     };
@@ -6096,6 +6187,8 @@ pub(crate) mod lengths;
 mod once;
 #[cfg(test)]
 mod revisions;
+#[cfg(test)]
+mod rules;
 #[cfg(test)]
 pub(crate) mod streams;
 #[cfg(test)]
@@ -7623,6 +7716,11 @@ pub(crate) mod tests {
     /// `filter`'s entries, and its data `data`.
     pub(crate) fn filtered(encrypted: bool, filter: &str, data: &[u8]) -> Vec<u8> {
         let (_, first) = objects_2_and_3();
+        filtered_at(encrypted, filter, first, data)
+    }
+
+    /// [`filtered`]'s file, its object stream's header ending at `first`.
+    pub(crate) fn filtered_at(encrypted: bool, filter: &str, first: usize, data: &[u8]) -> Vec<u8> {
         let mut file = b"%PDF-1.7\n".to_vec();
         let one = file.len();
         file.extend_from_slice(b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R /Lang (en) >>\nendobj\n");

@@ -1,5 +1,5 @@
 //! A file read as PDFium reads it where its sections don't give it
-//! ([`Recovery::Pdfium`]), as `cpdf_parser.cpp` has it as of chromium/8152:
+//! ([`Rules::Pdfium`]), as `cpdf_parser.cpp` has it as of chromium/8152:
 //! what sends a file whose sections read to a scan of its every byte, what
 //! that scan lists, and what of the sections it keeps. Read for what it does
 //! and written here in this crate's terms: the scan is this crate's
@@ -15,8 +15,8 @@ use pdf_tokenizer::{Rules, Tokenizer, is_delimiter};
 
 use super::window::Bytes;
 use super::{
-    Cx, Ended, Fault, InMemory, Passed, Reader, Recovery, Rows, Scan, Section, Trailer, Unwritten,
-    XrefEntry, count, ended_of, is_xref_stream, scan_of,
+    Cx, Ended, Fault, InMemory, Passed, Reader, Rows, Scan, Section, Trailer, Unwritten, XrefEntry,
+    count, ended_of, is_xref_stream, scan_of,
 };
 use crate::phases::phase;
 use crate::source::{Encryption, Facts};
@@ -64,7 +64,7 @@ pub(super) struct Loaded {
     trailer: Option<Object>,
 }
 
-/// What [`Recovery::Pdfium`]'s scan found, which its listing is made of,
+/// What [`Rules::Pdfium`]'s scan found, which its listing is made of,
 /// again where a password opens the file later ([`Reader::members_as_pdfium`]).
 pub(super) struct Rebuild {
     /// Each `n g obj`, in the file's order, where its `n` starts.
@@ -252,7 +252,7 @@ fn integer_of(o: &Object) -> i64 {
 /// comments; else up to the first `endstream` or `endobj`, a word of its
 /// own, after it; else nowhere: where neither comes after it, PDFium's
 /// parse of the stream fails, and its scan reads on through the data from
-/// where it starts. Under [`Recovery::Verified`], `endstream` is found as
+/// where it starts. Under [`Rules::Iso`], `endstream` is found as
 /// its bytes are, run into what's before or after it or not, as this
 /// crate's scan always found it, so that a writer's keywords run together
 /// (`endstreamendobj`) still end the data there; and where it passes the
@@ -264,7 +264,7 @@ pub(super) fn stream_end(
     keyword: usize,
     object: Option<usize>,
     limits: parse::Limits,
-    recovery: Recovery,
+    rules: Rules,
     ends: &mut Ends,
 ) -> Passed {
     let line = (file.get(keyword..).unwrap_or_default().iter())
@@ -289,7 +289,7 @@ pub(super) fn stream_end(
         let head = &file[..keyword];
         #[cfg(test)]
         super::scan_read(head.len() - at);
-        let mut parser = Parser::at(head, at).limits(limits);
+        let mut parser = Parser::at(head, at).rules(rules).limits(limits);
         parser.header(&mut ()).ok()?;
         let value = parser.value(&mut ()).ok()?;
         let length = value.as_dict()?.get(b"Length")?;
@@ -312,8 +312,8 @@ pub(super) fn stream_end(
             _ => {}
         }
         if word_from(file, p).starts_with(b"endstream") {
-            let inside = match recovery {
-                Recovery::Pdfium => None,
+            let inside = match rules {
+                Rules::Pdfium => None,
                 _ => Ends::first(&mut ends.endstream, data, || {
                     bytes_after(file, data, b"endstream")
                 }),
@@ -324,8 +324,8 @@ pub(super) fn stream_end(
             };
         }
     }
-    let endstream = Ends::first(&mut ends.endstream, data, || match recovery {
-        Recovery::Pdfium => word_after(file, data, b"endstream"),
+    let endstream = Ends::first(&mut ends.endstream, data, || match rules {
+        Rules::Pdfium => word_after(file, data, b"endstream"),
         _ => bytes_after(file, data, b"endstream"),
     });
     let endobj = Ends::first(&mut ends.endobj, data, || word_after(file, data, b"endobj"));
@@ -591,7 +591,7 @@ impl Reader {
             // looks at no string's lines.
             past: _,
             late: _,
-        } = scan_of(file, self.limits.parser, Recovery::Pdfium, None);
+        } = scan_of(file, self.limits.parser, Rules::Pdfium, None);
         if cx.wants {
             for unended in &unended {
                 cx.tell(None, Some(unended.at()), unended.fault());
@@ -630,6 +630,7 @@ impl Reader {
             #[cfg(test)]
             super::scan_read(bytes.len() - at);
             let read = Parser::at(bytes, at)
+                .rules(self.rules)
                 .limits(self.limits.parser)
                 .value(&mut cx.parsed(None));
             if let Ok(object) = read
@@ -831,7 +832,7 @@ impl Reader {
     }
 
     /// Whether PDFium, having opened the file by its sections, would scan
-    /// it for want of a page: under [`Recovery::Pdfium`], where the
+    /// it for want of a page: under [`Rules::Pdfium`], where the
     /// sections read and the file is read as of none given, it isn't
     /// encrypted or a password opened it, as PDFium opens no other, and its
     /// trailer's `/Root` gives no page ([`Reader::gives_pages`]).
@@ -840,7 +841,7 @@ impl Reader {
             self.encryption,
             Encryption::None | Encryption::Opened { .. }
         );
-        if self.recovery != Recovery::Pdfium || self.scanned || self.as_of.is_some() || !opened {
+        if self.rules != Rules::Pdfium || self.scanned || self.as_of.is_some() || !opened {
             return Ok(false);
         }
         Ok(!self.gives_pages(file)?)

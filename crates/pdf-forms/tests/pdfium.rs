@@ -29,7 +29,6 @@ use pdf_forms::pdf_objects::pdf_tokenizer::Rules;
 use pdf_forms::pdf_objects::{Object, Resolve, Str, Value};
 use pdf_forms::pdf_semantics::pages;
 use pdf_forms::{Field, FieldKind, FieldValue, Form, FormKind, Limits};
-use pdf_structure::read::Recovery;
 use pdf_structure::{Reading, read};
 
 fn set() -> PathBuf {
@@ -89,7 +88,7 @@ fn type_number(field: &Field<'_>) -> u32 {
 
 fn forms_answer(bytes: &[u8]) -> String {
     let mut opts = read::Options::DEFAULT;
-    opts.recovery = Recovery::Pdfium;
+    opts.rules = Rules::Pdfium;
     let Ok(reading) = Reading::open(bytes, &opts) else {
         return "no-page".to_string();
     };
@@ -241,7 +240,7 @@ fn pdfium_recorded_cases_agree() {
 /// it: `FPDF_GetFormType`'s number for what `FormKind::read` reads by `rules`.
 fn kind_answer(bytes: &[u8], rules: Rules) -> String {
     let mut opts = read::Options::DEFAULT;
-    opts.recovery = Recovery::Pdfium;
+    opts.rules = Rules::Pdfium;
     let Ok(reading) = Reading::open(bytes, &opts) else {
         return "no-document".to_string();
     };
@@ -795,7 +794,7 @@ fn standard_faces_heights_are_the_recorded_ones() {
 
         let bytes = fs::read(set().join("cases").join(format!("{name}.pdf"))).unwrap();
         let mut opts = read::Options::DEFAULT;
-        opts.recovery = Recovery::Pdfium;
+        opts.rules = Rules::Pdfium;
         let reading = Reading::open(&bytes, &opts).unwrap();
         let catalog = pdf_forms::pdf_semantics::catalog(&reading, reading.trailer().dict())
             .unwrap()
@@ -808,7 +807,13 @@ fn standard_faces_heights_are_the_recorded_ones() {
         let font_name = da.and_then(|da| da.font_name).unwrap();
         let mut told: Vec<(pdf_forms::pdf_objects::fault::Place, pdf_forms::Fault)> = Vec::new();
         let font = form
-            .field_font(&reading, &font_name, &Limits::DEFAULT, &mut told)
+            .field_font(
+                &reading,
+                &font_name,
+                Rules::Pdfium,
+                &Limits::DEFAULT,
+                &mut told,
+            )
             .unwrap();
         assert!(!font.is_fallback() && told.is_empty(), "{name}: {told:?}");
         let metrics = font.layout().font_metrics();
@@ -1356,7 +1361,7 @@ fn pressed_here(name: &str) -> (Vec<String>, Vec<(String, String)>) {
         .map(|p| p.parse().unwrap())
         .collect();
     let mut opts = read::Options::DEFAULT;
-    opts.recovery = Recovery::Pdfium;
+    opts.rules = Rules::Pdfium;
     let reading = Reading::open(&bytes[..], &opts).unwrap();
     let objects = &reading;
     let catalog = pdf_forms::pdf_semantics::catalog(objects, reading.trailer().dict())
@@ -1548,7 +1553,6 @@ mod buttons_here {
     use pdf_forms::pdf_objects::{Dict, Object, Resolve};
     use pdf_forms::pdf_semantics::pages;
     use pdf_forms::{FieldKind, Form, Limits};
-    use pdf_structure::read::Recovery;
     use pdf_structure::{Reading, read};
 
     use super::made_here::{
@@ -1723,7 +1727,7 @@ mod buttons_here {
     fn made_for(name: &str) -> (Vec<Option<Annotation>>, HashSet<String>) {
         let bytes = fs::read(set().join("cases").join(format!("{name}.pdf"))).unwrap();
         let mut opts = read::Options::DEFAULT;
-        opts.recovery = Recovery::Pdfium;
+        opts.rules = Rules::Pdfium;
         let reading = Reading::open(&bytes[..], &opts).unwrap();
         let objects = &reading;
         let catalog = pdf_forms::pdf_semantics::catalog(objects, reading.trailer().dict())
@@ -2315,7 +2319,6 @@ mod choices_here {
     use pdf_forms::pdf_objects::{Object, Resolve};
     use pdf_forms::pdf_semantics::pages;
     use pdf_forms::{FieldKind, Form, Limits};
-    use pdf_structure::read::Recovery;
     use pdf_structure::{Reading, read};
 
     use super::buttons_here::drawn;
@@ -2358,7 +2361,7 @@ mod choices_here {
     fn made_for(name: &str) -> (Vec<Option<Annotation>>, HashSet<String>) {
         let bytes = fs::read(set().join("cases").join(format!("{name}.pdf"))).unwrap();
         let mut opts = read::Options::DEFAULT;
-        opts.recovery = Recovery::Pdfium;
+        opts.rules = Rules::Pdfium;
         let reading = Reading::open(&bytes[..], &opts).unwrap();
         let objects = &reading;
         let catalog = pdf_forms::pdf_semantics::catalog(objects, reading.trailer().dict())
@@ -2740,7 +2743,6 @@ mod made_here {
     use pdf_forms::pdf_objects::{Dict, Object, Resolve};
     use pdf_forms::pdf_semantics::pages;
     use pdf_forms::{Field, Form, Limits, Widget};
-    use pdf_structure::read::Recovery;
     use pdf_structure::{Reading, read};
 
     use super::{
@@ -3089,7 +3091,7 @@ mod made_here {
     fn made_for(name: &str) -> (Vec<Annotation>, HashSet<String>) {
         let bytes = fs::read(set().join("cases").join(format!("{name}.pdf"))).unwrap();
         let mut opts = read::Options::DEFAULT;
-        opts.recovery = Recovery::Pdfium;
+        opts.rules = Rules::Pdfium;
         let reading = Reading::open(&bytes[..], &opts).unwrap();
         let objects = &reading;
         let catalog = pdf_forms::pdf_semantics::catalog(objects, reading.trailer().dict())

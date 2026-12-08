@@ -2,7 +2,8 @@
 //! reached in the newest revision as one of the model's font tables, in the
 //! order it reached them, read again by [`Font::read_for_text`], as fonts
 //! made for text are, no program read, under pdf-fonts' caps. Its objects
-//! are the file's as the predicates resolve them ([`Objects`]), and its
+//! are the file's as the predicates resolve them (a `&dyn Source`, as
+//! pdf-structure resolves one), and its
 //! streams' data, a `/ToUnicode`, an embedded CMap and those it uses, a
 //! Type 3 font's glyphs, comes decoded from the source as a viewer takes
 //! it ([`Streams::decoded`]), as a font reads a reading's ([`decoded`]),
@@ -73,7 +74,7 @@ use unicode_script::{Script, UnicodeScript};
 use super::content::times;
 use super::kept::Kept;
 use super::told::{Keyed, Told, holding, written_at};
-use super::{Finding, Graphic, Made, NESTING, Objects, REFERENCES, Rule, Walk};
+use super::{Finding, Graphic, Made, NESTING, REFERENCES, Rule, Walk};
 use crate::object::{Dict, Object, ObjectId, Span, Value};
 use crate::source::Source;
 
@@ -190,7 +191,7 @@ fn subtype<'a>(source: &'a dyn Source, font: &'a Dict) -> Result<Option<&'a [u8]
         return Ok(None);
     };
     let named = match written.as_reference() {
-        Some(id) => match Objects(source).try_resolve(id) {
+        Some(id) => match source.try_resolve(id) {
             Err(unreadable) if unreadable.why != Why::Damaged => return Err(unreadable),
             resolved => resolved.ok().flatten(),
         },
@@ -230,7 +231,8 @@ struct Asked {
 /// part is what decoded, as PDFium takes it, unless what stopped it is the
 /// limit; and why it gives none, which a font reads as it reads a
 /// pdf-structure `Reading`'s, as the predicates' resolver says of an object
-/// that doesn't read ([`Objects`]). A stream through filters the reader
+/// that doesn't read (a `&dyn Source`, as pdf-structure resolves one). A
+/// stream through filters the reader
 /// doesn't take ([`Why::Filter`]) a font reads as none, which `asked`
 /// notes, so that what's read without it isn't taken for the file's; and a
 /// stream whose data the source doesn't hold, as a document read from a
@@ -270,9 +272,7 @@ pub(super) struct Taken {
 /// then isn't the file's font.
 fn read<'a>(source: &'a dyn Source, font: &'a Dict, budget: &mut usize) -> Option<Taken> {
     let asked = Asked::default();
-    let streams = WithStreams::new(Objects(source), |id, limit| {
-        decoded(source, id, limit, &asked)
-    });
+    let streams = WithStreams::new(source, |id, limit| decoded(source, id, limit, &asked));
     let mut kept = Kept::default();
     let read = Font::read_for_text(streams, font, &LIMITS, budget, &mut kept);
     (!asked.ungiven.get()).then(|| Taken {

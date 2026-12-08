@@ -46,13 +46,13 @@ use crate::source::{Document, RevisionEnd, Source, Update};
 use crate::version::Version;
 
 /// The limits the fuzz target reads under: a stream decodes to at most
-/// 1 MiB, and a reading's streams to 4 MiB; and the recovery the tool
-/// reads by, the verified one.
+/// 1 MiB, and a reading's streams to 4 MiB; and the rules the tool reads
+/// by, ISO 32000-2's, whose recovery is the verified one.
 pub fn options() -> bytes::Options<'static> {
     let mut options = bytes::Options::DEFAULT;
     options.limits.stream = 1 << 20;
     options.limits.budget = 4 << 20;
-    options.recovery = bytes::Recovery::Verified;
+    options.rules = bytes::Rules::Iso;
     options
 }
 
