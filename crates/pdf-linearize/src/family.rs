@@ -1,5 +1,5 @@
 //! A [`Document`](pdf_structure::Document) written as a linearized file: the
-//! graph [`plan()`] takes built from its objects, each body written through
+//! graph [`plan()`](crate::plan()) takes built from its objects, each body written through
 //! pdf-structure's writer in the plan's numbers, and [`assemble`] around them.
 //!
 //! [`linearize`] is for a caller that holds a document, and [`linearize_bytes`]
@@ -112,6 +112,7 @@
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use pdf_objects::limits::Bounds;
 use pdf_objects::object::{Object, ObjectId};
 use pdf_objects::serialize::{self, Encrypt as _};
 use pdf_objects::version::Version;
@@ -121,12 +122,12 @@ use pdf_structure::read::{self, ByteSource, Reading};
 use pdf_structure::write::{self, Deflate, Encrypting, Encryptor, Parts, ReadFrom, Unencryptable};
 use pdf_structure::{Encryption, XrefKind};
 
-use crate::Limits;
 use crate::check::Attribute;
 use crate::layout::{self, Encoded, Layout, Piece, Stream, StreamKind, assemble};
+use crate::limits::Caps;
 use crate::phases::phase;
 pub use crate::plan::FirstPage;
-use crate::plan::{self, Kind, Plan, What, plan};
+use crate::plan::{self, Kind, Plan, What};
 
 mod facts;
 pub(crate) mod graph;
@@ -158,13 +159,19 @@ pub struct Options<'a> {
     pub version: Option<Version>,
     /// Which page goes first.
     pub first_page: FirstPage,
-    /// The plan's caps, the most pages among them.
-    pub limits: Limits,
+    /// What a call spends, a budget of them each call: the work of the name
+    /// trees read for where the first page and the files go, a unit a node,
+    /// and of each plan's lists of shared objects, a unit each object and
+    /// reference they look at, and their entries' memory, four bytes each
+    /// ([`plan()`](crate::plan())). [`linearize_bytes`] reads the file under
+    /// [`read`](Options::read)'s own.
+    pub bounds: Bounds,
     /// How [`linearize_bytes`] opens the file it's given: the passwords it
-    /// tries ([`read::Options::passwords`], none for the empty one), the caps
-    /// it reads under and the backend it inflates with. A caller given a file
-    /// it doesn't trust lowers the caps here; [`linearize`] takes a document
-    /// already read.
+    /// tries ([`read::Options::passwords`], none for the empty one), the
+    /// bounds it reads under and the backend it inflates with. A caller given
+    /// a file it doesn't trust lowers the bounds here and in
+    /// [`bounds`](Options::bounds); [`linearize`] takes a document already
+    /// read.
     pub read: read::Options<'a>,
     /// What [`linearize_bytes`] does with a file encrypted with RC4, which
     /// it writes under the file's own encryption: refused, by default, where
@@ -177,13 +184,16 @@ pub struct Options<'a> {
     /// object and object stream, and nothing's written
     /// ([`write::Error::Stopped`]).
     pub stop: Option<&'a AtomicBool>,
+    /// The constants a plan stops at, [`OBJECTS`](crate::OBJECTS) and
+    /// [`PAGES`](crate::PAGES), as the crate's tests set them small.
+    pub(crate) caps: Caps,
 }
 
 impl Options<'static> {
     /// A file with tables, nothing in object streams, deflated as
     /// [`Deflate::DEFAULT`] deflates, on as many threads as the machine runs,
-    /// its header the document's, opening where `/OpenAction` says, under
-    /// [`Limits::DEFAULT`], read under [`read::Options::DEFAULT`], an RC4
+    /// its header the document's, opening where `/OpenAction` says, within
+    /// [`Bounds::DEFAULT`], read under [`read::Options::DEFAULT`], an RC4
     /// file refused, nothing to stop it.
     pub const DEFAULT: Options<'static> = Options {
         kind: XrefKind::Table,
@@ -192,10 +202,11 @@ impl Options<'static> {
         threads: 0,
         version: None,
         first_page: FirstPage::OpenAction,
-        limits: Limits::DEFAULT,
+        bounds: Bounds::DEFAULT,
         read: read::Options::DEFAULT,
         rc4: Rc4::Refused,
         stop: None,
+        caps: Caps::DEFAULT,
     };
 }
 
@@ -355,12 +366,11 @@ pub enum Error {
 ///
 /// Refused, with `out` as it was given, by an [`Error`]: what the module says,
 /// a page tree that gives a page no place of its own ([`Error::PageTree`]) or
-/// doesn't read, past [`Limits::pages`](crate::Limits::pages) or
-/// pdf-semantics' caps on its walk (`PAGE_DEPTH`, `PAGES`) among it
-/// ([`Error::Pages`]), and a document no password opened
+/// doesn't read, past pdf-semantics' caps on its walk (`PAGE_DEPTH`,
+/// `PAGES`) among it ([`Error::Pages`]), and a document no password opened
 /// ([`Error::Locked`]); a trailer with no catalog ([`Error::NoCatalog`]), or a
-/// catalog that's a page, or a document past [`Options::limits`]
-/// ([`Error::Plan`]); a file past the 4 GiB a hint table can describe
+/// catalog that's a page, or a document past [`OBJECTS`](crate::OBJECTS) or
+/// what's left of [`Options::bounds`] ([`Error::Plan`]); a file past the 4 GiB a hint table can describe
 /// ([`Error::Layout`]); and, as [`Error::Write`], a table asked to pack
 /// ([`write::Error::PackedTable`]), an object at the number the encryption
 /// dictionary has in the file an `encryptor` was read from
@@ -398,9 +408,9 @@ pub fn linearize(
 /// checked as it reads back:
 ///
 /// ```
-/// use pdf_linearize::Limits;
 /// use pdf_linearize::check::Finding;
 /// use pdf_linearize::family::{Options, check, linearize_bytes};
+/// use pdf_linearize::pdf_objects::limits::Bounds;
 /// use pdf_linearize::pdf_structure::{Reading, XrefKind, read};
 ///
 /// let mut file = b"%PDF-1.7\n".to_vec();
@@ -433,7 +443,8 @@ pub fn linearize(
 /// let opened = Reading::open(&linearized[..], &read::Options::DEFAULT);
 /// let reading = opened.unwrap();
 /// let mut findings: Vec<Finding> = Vec::new();
-/// let verdict = check(&reading, &Limits::DEFAULT, &mut findings).unwrap();
+/// let mut budget = Bounds::DEFAULT.budget();
+/// let verdict = check(&reading, &mut budget, &mut findings).unwrap();
 /// assert!(verdict.linearized && verdict.holds && verdict.hints_read);
 /// assert_eq!(findings, []);
 /// ```
@@ -500,9 +511,10 @@ fn file(
     // members, so nothing's numbered as if they were in it: each round takes
     // some out, and there's no cost to a file without one.
     let mut alone = HashSet::new();
+    let mut budget = options.bounds.budget();
     let (prepared, mut graph) = {
         phase!(DEBUG, "graph");
-        let prepared = Prepared::of(doc, encryptor, options)?;
+        let prepared = Prepared::of(doc, encryptor, options, &mut budget)?;
         let graph = prepared.graph(kind, pack, &alone);
         (prepared, graph)
     };
@@ -515,7 +527,7 @@ fn file(
     let (plan, containers, mut reused) = loop {
         let plan = {
             phase!(DEBUG, "plan");
-            plan(&graph, &options.limits).map_err(Error::Plan)?
+            plan::planned(&graph, &options.caps, &mut budget).map_err(Error::Plan)?
         };
         let (built, reused) = {
             phase!(DEBUG, "containers", containers = plan.containers().len());

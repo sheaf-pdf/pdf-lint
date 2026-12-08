@@ -10,7 +10,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use pdf_linearize::check::{Attribute, DictKey, Facts, Finding, Grade, HintData, Unread, Verdict};
 use pdf_linearize::family::{self, Options};
-use pdf_linearize::{Limits, hint, plan};
+use pdf_linearize::pdf_objects::limits::{Bounds, BudgetExhausted};
+use pdf_linearize::{hint, plan};
 use pdf_structure::XrefKind;
 use pdf_structure::pdf_crypt::Password;
 use pdf_structure::read::{self, ByteSource, Reading, WithReading, XrefEntry};
@@ -60,8 +61,8 @@ fn kinds() -> [(XrefKind, bool); 3] {
 fn checked(file: &[u8]) -> (Verdict, Vec<Finding>) {
     let reading = Reading::open(file, &read::Options::DEFAULT).unwrap();
     let mut findings = Vec::new();
-    let verdict = family::check(&reading, &Limits::DEFAULT, &mut findings).unwrap();
-    let quiet = family::check(&reading, &Limits::DEFAULT, &mut ()).unwrap();
+    let verdict = family::check(&reading, &mut Bounds::DEFAULT.budget(), &mut findings).unwrap();
+    let quiet = family::check(&reading, &mut Bounds::DEFAULT.budget(), &mut ()).unwrap();
     assert_eq!(verdict, quiet);
     (verdict, findings)
 }
@@ -104,7 +105,7 @@ fn what_the_writer_writes_holds_in_each_kind_with_nothing_to_say() {
 fn it_has_read_each_thing_it_held_the_file_to() {
     let file = laid_out(&plain(), XrefKind::Table, false);
     let reading = Reading::open(&file[..], &read::Options::DEFAULT).unwrap();
-    let facts: Facts = family::facts(&reading, &Limits::DEFAULT).unwrap();
+    let facts: Facts = family::facts(&reading, &mut Bounds::DEFAULT.budget()).unwrap();
     assert_eq!(facts.len, file.len() as u64);
     assert_eq!(facts.header, 0);
     assert!(facts.first_object.is_some());
@@ -122,7 +123,7 @@ fn it_has_read_each_thing_it_held_the_file_to() {
 fn a_file_that_doesnt_say_it_is_has_nothing_read_and_nothing_said() {
     let file = plain();
     let reading = Reading::open(&file[..], &read::Options::DEFAULT).unwrap();
-    let facts = family::facts(&reading, &Limits::DEFAULT).unwrap();
+    let facts = family::facts(&reading, &mut Bounds::DEFAULT.budget()).unwrap();
     assert!(facts.first.is_none() && facts.hint.is_none() && facts.graph.is_none());
     let (verdict, findings) = checked(&file);
     assert!(!verdict.linearized && !verdict.holds && !verdict.hints_read);
@@ -340,7 +341,7 @@ fn with_no_key_it_says_what_it_can_and_doesnt_say_it_read_the_tables() {
     // No password opens it this way, and there's no graph for what's locked.
     let reading = Reading::open(&file[..], &read::Options::DEFAULT).unwrap();
     assert!(
-        family::facts(&reading, &Limits::DEFAULT)
+        family::facts(&reading, &mut Bounds::DEFAULT.budget())
             .unwrap()
             .graph
             .is_none()
@@ -364,7 +365,7 @@ fn with_no_key_it_says_what_it_can_and_doesnt_say_it_read_the_tables() {
     options.passwords = &password;
     let reading = Reading::open(&file[..], &options).unwrap();
     let mut findings = Vec::new();
-    let verdict = family::check(&reading, &Limits::DEFAULT, &mut findings).unwrap();
+    let verdict = family::check(&reading, &mut Bounds::DEFAULT.budget(), &mut findings).unwrap();
     assert!(
         verdict.linearized && verdict.holds && verdict.hints_read,
         "{findings:?}"
@@ -375,8 +376,8 @@ fn with_no_key_it_says_what_it_can_and_doesnt_say_it_read_the_tables() {
 fn checked_as(file: &[u8], options: &read::Options<'_>) -> (Verdict, Vec<Finding>) {
     let reading = Reading::open(file, options).unwrap();
     let mut findings = Vec::new();
-    let verdict = family::check(&reading, &Limits::DEFAULT, &mut findings).unwrap();
-    let quiet = family::check(&reading, &Limits::DEFAULT, &mut ()).unwrap();
+    let verdict = family::check(&reading, &mut Bounds::DEFAULT.budget(), &mut findings).unwrap();
+    let quiet = family::check(&reading, &mut Bounds::DEFAULT.budget(), &mut ()).unwrap();
     assert_eq!(verdict, quiet);
     (verdict, findings)
 }
@@ -384,7 +385,7 @@ fn checked_as(file: &[u8], options: &read::Options<'_>) -> (Verdict, Vec<Finding
 /// The hint stream's decoded data, as the reader gives it by default.
 fn hint_data(file: &[u8]) -> Vec<u8> {
     let reading = Reading::open(file, &read::Options::DEFAULT).unwrap();
-    let facts = family::facts(&reading, &Limits::DEFAULT).unwrap();
+    let facts = family::facts(&reading, &mut Bounds::DEFAULT.budget()).unwrap();
     match facts.hint.unwrap().data {
         HintData::Decoded(data) => data,
         other => panic!("{other:?}"),
@@ -419,7 +420,7 @@ fn sections_cut_at_the_readers_cap_on_a_stream_arent_judged() {
     let mut options = read::Options::DEFAULT;
     options.bounds.stream_bytes = 16;
     let reading = Reading::open(&file[..], &options).unwrap();
-    let facts = family::facts(&reading, &Limits::DEFAULT).unwrap();
+    let facts = family::facts(&reading, &mut Bounds::DEFAULT.budget()).unwrap();
     assert_eq!(facts.unread.sections, Some(Unread::Capped));
     let (verdict, findings) = checked_as(&file, &options);
     assert!(verdict.linearized && verdict.holds, "{findings:?}");
@@ -470,7 +471,7 @@ fn the_main_section_past_the_readers_cap_on_a_stream_isnt_judged() {
     let mut options = read::Options::DEFAULT;
     options.bounds.stream_bytes = cap;
     let reading = Reading::open(&file[..], &options).unwrap();
-    let facts = family::facts(&reading, &Limits::DEFAULT).unwrap();
+    let facts = family::facts(&reading, &mut Bounds::DEFAULT.budget()).unwrap();
     assert_eq!(facts.unread.sections, Some(Unread::Capped));
     assert!(facts.first.is_some() && facts.main.is_none());
     let (verdict, findings) = checked_as(&file, &options);
@@ -539,7 +540,7 @@ fn a_page_tree_read_past_where_the_sections_stopped_isnt_counted() {
     let mut options = read::Options::DEFAULT;
     let pages = |options: &read::Options<'_>| {
         let reading = Reading::open(&file[..], options).unwrap();
-        let facts = family::facts(&reading, &Limits::DEFAULT).unwrap();
+        let facts = family::facts(&reading, &mut Bounds::DEFAULT.budget()).unwrap();
         (facts.unread.sections, facts.pages.len())
     };
     assert_eq!(pages(&options), (None, 2));
@@ -582,7 +583,7 @@ fn a_page_tree_read_past_where_the_sections_stopped_isnt_counted() {
 fn a_hint_stream_through_a_filter_the_reader_doesnt_take_isnt_judged() {
     let file = laid_out(&plain(), XrefKind::Table, false);
     let reading = Reading::open(&file[..], &read::Options::DEFAULT).unwrap();
-    let hint = family::facts(&reading, &Limits::DEFAULT)
+    let hint = family::facts(&reading, &mut Bounds::DEFAULT.budget())
         .unwrap()
         .hint
         .unwrap();
@@ -642,65 +643,57 @@ fn what_no_key_opens_isnt_judged() {
     }
 }
 
-/// What's past a cap the check reads under, the hint tables past its entries
-/// or pages and the file's graph past a plan's visits, is said, not judged,
-/// and the file holds by the rest; at the cap, it's judged. Past its pages,
-/// the page tree isn't walked whole either, so isn't judged.
+/// What's past the budget the check spends, the hint tables past what's left
+/// of it and the file's graph past what's left of it then, is said, not
+/// judged, and the file holds by the rest; within it, it's judged.
 #[test]
-fn what_s_past_the_checks_own_caps_isnt_judged() {
+fn what_s_past_the_checks_budget_isnt_judged() {
     let file = laid_out(&plain(), XrefKind::Table, false);
     let reading = Reading::open(&file[..], &read::Options::DEFAULT).unwrap();
-    let under = |limits: &Limits| {
+    let under = |work: u64| {
+        let bounds = Bounds::DEFAULT.with_work(work);
         let mut findings = Vec::new();
-        let verdict = family::check(&reading, limits, &mut findings).unwrap();
-        assert_eq!(family::check(&reading, limits, &mut ()).unwrap(), verdict);
+        let verdict = family::check(&reading, &mut bounds.budget(), &mut findings).unwrap();
+        let quiet = family::check(&reading, &mut bounds.budget(), &mut ()).unwrap();
+        assert_eq!(quiet, verdict);
         assert!(verdict.linearized && verdict.holds, "{findings:?}");
         (verdict, findings)
     };
-    let mut limits = Limits::DEFAULT;
-    limits.hint_entries = 2;
-    let (verdict, findings) = under(&limits);
-    assert!(!verdict.hints_read);
+    // What the facts and the hint tables spend, which a sink that wants no
+    // findings is charged alone, and what the plan of the graph adds.
+    let mut tables = Bounds::DEFAULT.budget();
+    family::check(&reading, &mut tables, &mut ()).unwrap();
+    let tables = tables.work_used();
+    let mut all = Bounds::DEFAULT.budget();
+    family::check(&reading, &mut all, &mut Vec::new()).unwrap();
+    let all = all.work_used();
+    assert!(tables > 0 && all > tables, "{tables} {all}");
+
+    let (verdict, findings) = under(tables - 1);
+    assert!(!verdict.hints_read && !verdict.judged_whole);
     let entries = |f: &Finding| {
         matches!(
             f,
             Finding::HintTablesCapped {
-                fault: hint::Error::TooManyEntries { limit: 2, .. }
+                fault: hint::Error::Budget(BudgetExhausted::Work { .. })
             }
         )
     };
     assert!(matches!(&findings[..], [f] if entries(f)), "{findings:?}");
-    let mut limits = Limits::DEFAULT;
-    limits.pages = 2;
-    let (verdict, findings) = under(&limits);
-    assert!(!verdict.hints_read);
-    let fault = hint::Error::TooManyPages { pages: 3, limit: 2 };
-    let why = Unread::Capped;
-    assert_eq!(
-        findings,
-        [
-            Finding::HintTablesCapped { fault },
-            Finding::PagesUnread { why }
-        ]
-    );
-    assert!(!verdict.judged_whole);
-    limits.pages = 3;
-    let (verdict, findings) = under(&limits);
+    let (verdict, findings) = under(all - 1);
     assert!(verdict.hints_read && verdict.judged_whole);
-    assert_eq!(findings, []);
-    let mut limits = Limits::DEFAULT;
-    limits.shared_visits = 1;
-    let (verdict, findings) = under(&limits);
-    assert!(verdict.hints_read);
     let visits = |f: &Finding| {
         matches!(
             f,
             Finding::GraphCapped {
-                why: plan::Error::TooManySharedVisits { .. }
+                why: plan::Error::Budget(BudgetExhausted::Work { .. })
             }
         )
     };
     assert!(matches!(&findings[..], [f] if visits(f)), "{findings:?}");
+    let (verdict, findings) = under(all);
+    assert!(verdict.hints_read && verdict.judged_whole);
+    assert_eq!(findings, []);
 }
 
 /// A file that says it's linearized, one section and no hint stream, its
@@ -869,12 +862,12 @@ fn a_file_read_whole_beside_its_reading_has_its_readings_facts() {
         let mut options = read::Options::DEFAULT;
         options.passwords = &passwords;
         let read = WithReading::new(&file[..], &options).unwrap();
-        let with = family::facts_with_reading(&read, &Limits::DEFAULT).unwrap();
+        let with = family::facts_with_reading(&read, &mut Bounds::DEFAULT.budget()).unwrap();
         let reading = Reading::open(&file[..], &options).unwrap();
-        let alone = family::facts(&reading, &Limits::DEFAULT).unwrap();
+        let alone = family::facts(&reading, &mut Bounds::DEFAULT.budget()).unwrap();
         assert_eq!(with, alone, "{name}");
         // And of the reading the document was read beside, asked after it.
-        let again = family::facts(read.reading(), &Limits::DEFAULT).unwrap();
+        let again = family::facts(read.reading(), &mut Bounds::DEFAULT.budget()).unwrap();
         assert_eq!(with, again, "{name}");
         graphs += usize::from(with.graph.is_some());
         let member =
@@ -911,7 +904,8 @@ fn by_position_it_says_the_same() {
         let file = laid_out(&plain(), kind, pack);
         let reading = Reading::open(ByPosition(&file), &read::Options::DEFAULT).unwrap();
         let mut findings = Vec::new();
-        let verdict = family::check(&reading, &Limits::DEFAULT, &mut findings).unwrap();
+        let verdict =
+            family::check(&reading, &mut Bounds::DEFAULT.budget(), &mut findings).unwrap();
         assert_eq!((verdict, findings), checked(&file));
     }
 }
@@ -939,11 +933,11 @@ fn a_source_that_fails_is_an_error_not_a_finding() {
     let reading = Reading::open(&source, &read::Options::DEFAULT).unwrap();
     source.1.store(true, Ordering::Relaxed);
     assert!(matches!(
-        family::facts(&reading, &Limits::DEFAULT),
+        family::facts(&reading, &mut Bounds::DEFAULT.budget()),
         Err(family::Error::Read(read::Error::Io(_)))
     ));
     assert!(matches!(
-        family::check(&reading, &Limits::DEFAULT, &mut ()),
+        family::check(&reading, &mut Bounds::DEFAULT.budget(), &mut ()),
         Err(family::Error::Read(read::Error::Io(_)))
     ));
 }
@@ -964,7 +958,8 @@ fn a_node_is_what_the_writer_calls_one() {
         let bytes = all(&linearized(length));
         let reading = Reading::open(&bytes[..], &read::Options::DEFAULT).unwrap();
         let mut findings = Vec::new();
-        let verdict = family::check(&reading, &Limits::DEFAULT, &mut findings).unwrap();
+        let verdict =
+            family::check(&reading, &mut Bounds::DEFAULT.budget(), &mut findings).unwrap();
         assert!(verdict.linearized);
         let held = findings.iter();
         let held = held.filter_map(|finding| match finding {

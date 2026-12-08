@@ -152,7 +152,7 @@ fn qpdf_accepts_synthesized_annotations_and_flattened_pages() {
             p1_dict.get(b"Resources"),
             Rules::Iso,
             FlattenOpts::DEFAULT,
-            &pdf_annots::Limits::DEFAULT,
+            &mut pdf_annots::pdf_objects::limits::Budget::default(),
         )
         .unwrap()
     };

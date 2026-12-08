@@ -43,6 +43,7 @@ use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, TryLockError};
 
 use pdf_color::Colorant;
+use pdf_objects::limits::{Bounds, HOPS};
 use pdf_objects::{Dict, Form, Object, ObjectId, Resolve, SmallBytes, Span, Str, Value, Version};
 use rustc_hash::FxBuildHasher;
 
@@ -127,77 +128,48 @@ pub const STANDARD_14: [&str; 14] = [
 /// deepest is 5 brackets deep (the census test prints it).
 pub(crate) const DEPTH: usize = 32;
 
-/// How many objects a value is read through to its own, itself the first:
-/// so it goes through 31 references at most, and past them it's null
-/// wherever a value is read, as one the file hasn't is, but in a name tree
-/// or on the way to one, which isn't then read whole (`fn:InNameTree`). So
-/// it isn't a caller's to lower, as a [`Limits`] is: a value read as null
-/// past it is a guess.
-const HOPS: usize = 32;
+/// How deep a name tree's `/Kids` are read below its root
+/// (`fn:InNameTree`): a number of ours (kind 4, as
+/// [`pdf_objects::limits`] has the kinds), deeper than pdf-semantics'
+/// own (32), as the predicates ask of keys a deeper tree may hold. The
+/// walk is iterative, and each node and each `/Kids` and `/Names` array is
+/// read once however many nodes hold it, so how deep it goes costs nothing
+/// its nodes and the file's arrays don't: those are the work of the
+/// file's [`Bounds`] ([`FileCx::bounds`]).
+pub const TREE_DEPTH: usize = 2048;
 
-/// The caps on the walks of a file's trees the predicates read: past one,
-/// what's left isn't read, and what a predicate asks of it is unknown,
-/// never guessed. Each walk is iterative, so no cap is the stack's, and
-/// reads each node once and each array once (the structure tree's once
-/// under each page it's reached from), so what it costs is what its caps
-/// let, beside the arrays the file holds. A caller sets them on a copy of
-/// [`Limits::DEFAULT`] (`limits.tree_depth = 16`, say), as more may come,
-/// and gives them to a file ([`FileCx::limits`]).
+/// How deep the form's fields are read below `/Fields`, an array and a
+/// field each a level (`fn:IsFullyQualifiedFieldName`): a number of ours
+/// (kind 4). Each node is read once, so how deep it goes costs nothing its
+/// nodes don't but the longer names it makes, which the memory of the
+/// file's [`Bounds`] bounds.
+pub const FIELD_DEPTH: usize = 2048;
+
+/// How deep the structure tree is read below its root, an array and an
+/// element each a level (`fn:ImageIsStructContentItem`,
+/// `fn:PageContainsStructContentItems`): a number of ours (kind 4).
+pub const STRUCTURE_DEPTH: usize = 8192;
+
+/// How deep a file's trees are read, as a value of the crate's own: a
+/// [`FileCx`] reads under [`Caps::DEFAULT`], and the crate's tests and
+/// fuzz body set them small to reach what's past them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct Limits {
-    /// How many levels below its root a name tree's `/Kids` are read
-    /// (`fn:InNameTree`): 2,048 by default. Each node, and each `/Kids`
-    /// and `/Names` array however many nodes hold it, is read once, so its
-    /// depth costs nothing its nodes and the file's arrays don't.
-    pub tree_depth: usize,
-    /// How many of a name tree's nodes are read: 100,000 by default.
-    pub tree_nodes: usize,
-    /// How many levels below `/Fields` the form's fields are read, an
-    /// array and a field each a level (`fn:IsFullyQualifiedFieldName`):
-    /// 2,048 by default. Each is read once, so its depth costs nothing its
-    /// nodes don't but the longer names it makes, which
-    /// [`field_bytes`](Limits::field_bytes) bounds.
-    pub field_depth: usize,
-    /// How many of the form's fields are read, its arrays among them, each
-    /// once: 100,000 by default.
-    pub field_nodes: usize,
-    /// How many bytes of the fields' fully qualified names are made, each
-    /// counted before it's made: 16 MiB by default. A field's name is its
-    /// parent's, a period and its own partial name, so a deep form of long
-    /// names makes far more than it holds, and this, not the depth, is
-    /// what bounds them.
-    pub field_bytes: usize,
-    /// How many levels below the structure tree's root are read, an array
-    /// and an element each a level (`fn:ImageIsStructContentItem`,
-    /// `fn:PageContainsStructContentItems`): 8,192 by default.
-    pub structure_depth: usize,
-    /// How many of the structure tree's dictionaries are read, each once,
-    /// and of the kids of an array read again, under a page other than
-    /// those it's been read under, each counted before it's read:
-    /// 1,000,000 by default. An array is read again so, as its
-    /// marked-content identifiers are on the page of the element it's
-    /// reached from, and under a page it's been read under, not at all.
-    pub structure_nodes: usize,
+pub(crate) struct Caps {
+    /// [`TREE_DEPTH`].
+    pub(crate) tree_depth: usize,
+    /// [`FIELD_DEPTH`].
+    pub(crate) field_depth: usize,
+    /// [`STRUCTURE_DEPTH`].
+    pub(crate) structure_depth: usize,
 }
 
-impl Limits {
-    /// The caps a file's trees are read under unless it's given others.
-    pub const DEFAULT: Limits = Limits {
-        tree_depth: 2048,
-        tree_nodes: 100_000,
-        field_depth: 2048,
-        field_nodes: 100_000,
-        field_bytes: 16 << 20,
-        structure_depth: 8192,
-        structure_nodes: 1_000_000,
+impl Caps {
+    /// The constants themselves.
+    pub(crate) const DEFAULT: Caps = Caps {
+        tree_depth: TREE_DEPTH,
+        field_depth: FIELD_DEPTH,
+        structure_depth: STRUCTURE_DEPTH,
     };
-}
-
-impl Default for Limits {
-    fn default() -> Limits {
-        Limits::DEFAULT
-    }
 }
 
 /// How near two numbers are equal: TestGrammar's `ArlNumberTolerance`,
@@ -345,7 +317,7 @@ pub enum Truth {
 /// it's given one ([`FileCx::grammar`]), which keeps their predicates
 /// parsed; and what the predicates read of the file as a whole (its name
 /// trees' keys, its structure tree's content items, its form's fields'
-/// names), read under the caps it's given ([`FileCx::limits`]) and kept
+/// names), read under the bounds it's given ([`FileCx::bounds`]) and kept
 /// inside it once read, the first kept where two threads read one at
 /// once. [`FileCx::at`] makes a row's [`Cx`] from it. It's shared
 /// across threads when its resolver is `Sync`, each thread making its
@@ -412,8 +384,12 @@ pub struct FileCx<'a, R: ?Sized = dyn Resolve<'a> + 'a> {
     /// The model whose rows' predicates it's asked, which parses each once,
     /// when given ([`FileCx::grammar`]).
     grammar: Option<&'a Grammar>,
-    /// The caps its trees are read under ([`FileCx::limits`]).
-    limits: Limits,
+    /// The bounds its trees are read under ([`FileCx::bounds`]), each
+    /// walk a budget of its own of them.
+    bounds: Bounds,
+    /// How deep its trees are read: the constants, but in the crate's own
+    /// tests and fuzz body.
+    caps: Caps,
     /// An indirect object; none for one the file hasn't, which is null
     /// (ISO 32000-2, 7.3.10). Last, so that a `FileCx` of any resolver is
     /// read through one of `dyn Resolve` ([`Cx`]'s).
@@ -427,7 +403,7 @@ static NO_EXTENSIONS: BTreeSet<String> = BTreeSet::new();
 impl<'a, R: Resolve<'a>> FileCx<'a, R> {
     /// A file of `trailer` at `version`, whose references `resolve` gives
     /// the objects of; of no known length, checked under no extension, its
-    /// trees read under [`Limits::DEFAULT`].
+    /// trees read under [`Bounds::DEFAULT`].
     #[must_use]
     pub fn new(trailer: &'a Dict, version: Version, resolve: R) -> FileCx<'a, R> {
         FileCx {
@@ -441,7 +417,8 @@ impl<'a, R: Resolve<'a>> FileCx<'a, R> {
             pages: None,
             latin: None,
             grammar: None,
-            limits: Limits::DEFAULT,
+            bounds: Bounds::DEFAULT,
+            caps: Caps::DEFAULT,
             resolve,
         }
     }
@@ -499,12 +476,30 @@ impl<'a, R: Resolve<'a>> FileCx<'a, R> {
         self
     }
 
-    /// The caps the file's trees are read under, which the predicates that
-    /// read a tree read: past one, a key, a name or an item the part read
-    /// doesn't hold is unknown. Unless given, [`Limits::DEFAULT`].
-    #[must_use = "it gives the FileCx back, with the caps"]
-    pub fn limits(mut self, limits: Limits) -> FileCx<'a, R> {
-        self.limits = limits;
+    /// The bounds the file's trees are read under, which the predicates
+    /// that read a tree read: each walk it keeps the result of, a name
+    /// tree's, the form's fields' or the structure tree's, is a call with a
+    /// budget of its own of them ([`Bounds::budget`]), spending a unit of
+    /// work a node it reads (and a kid of an array of the structure tree's
+    /// read again under another page), and of memory the bytes of each
+    /// field's fully qualified name before it's made and what reading an
+    /// array again holds (its entry under the page, its kids to be read).
+    /// Past them, what's left isn't read, and a key, a name or an item the
+    /// part read doesn't hold is unknown, never false; so it is past how
+    /// deep each tree is read ([`TREE_DEPTH`], [`FIELD_DEPTH`],
+    /// [`STRUCTURE_DEPTH`]). Unless given, [`Bounds::DEFAULT`].
+    #[must_use = "it gives the FileCx back, with the bounds"]
+    pub fn bounds(mut self, bounds: Bounds) -> FileCx<'a, R> {
+        self.bounds = bounds;
+        self
+    }
+
+    /// How deep its trees are read, set small by the crate's own tests and
+    /// fuzz body.
+    #[cfg(any(test, fuzzing))]
+    #[must_use]
+    pub(crate) fn caps(mut self, caps: Caps) -> FileCx<'a, R> {
+        self.caps = caps;
         self
     }
 
@@ -575,7 +570,7 @@ impl<R: ?Sized> fmt::Debug for FileCx<'_, R> {
             .field("pages", &self.pages.map(<[_]>::len))
             .field("latin", &self.latin.is_some())
             .field("grammar", &self.grammar.map(Grammar::digest))
-            .field("limits", &self.limits)
+            .field("bounds", &self.bounds)
             .finish_non_exhaustive()
     }
 }
@@ -2497,11 +2492,11 @@ fn entry_id(p: &Path, cx: &Cx) -> Option<ObjectId> {
 }
 
 /// The keys of the name tree at `root` (ISO 32000-2, 7.9.6): each node's
-/// `/Names` pairs' first, through its `/Kids`, each node once, as deep and
-/// as many as its file's [`Limits`] let (`tree_depth`, `tree_nodes`), a
-/// cap met counted before a node past it is read; and each `/Names` and
-/// `/Kids` array once, however many nodes hold it, so the walk costs what
-/// its nodes and the file's arrays do. Each reference in it is followed
+/// `/Names` pairs' first, through its `/Kids`, each node once, as deep as
+/// [`TREE_DEPTH`] and as many as the work of its file's [`Bounds`] lets, a
+/// unit a node charged before it's read; and each `/Names` and `/Kids`
+/// array once, however many nodes hold it, so the walk costs what its
+/// nodes and the file's arrays do. Each reference in it is followed
 /// through [`deref_tried`]: one that doesn't read leaves the tree not
 /// whole, and the walk goes on beside it. A `/Names` or `/Kids` that's
 /// null, or a reference to nothing, is none, and a kid or a key that is, a
@@ -2514,16 +2509,21 @@ fn name_tree<'c>(root: &'c Object, cx: &Cx<'c, '_>) -> Tree {
     let address = |o: &Object| std::ptr::from_ref(o) as usize;
     // The nodes read, and the arrays.
     let (mut seen, mut arrays) = (HashSet::new(), HashSet::new());
-    let limits = cx.file.limits;
+    let mut budget = cx.file.bounds.budget();
     let mut nodes = vec![(root, 0)];
     while let Some((node, depth)) = nodes.pop() {
-        if depth > limits.tree_depth || seen.len() >= limits.tree_nodes {
+        if depth > cx.file.caps.tree_depth {
             tree.whole = false;
             continue;
         }
-        if !seen.insert(address(node)) {
+        if seen.contains(&address(node)) {
             continue;
         }
+        if budget.charge_work(1).is_err() {
+            tree.whole = false;
+            continue;
+        }
+        seen.insert(address(node));
         let Value::Dict(node) = node.value() else {
             tree.whole = false;
             continue;
@@ -2607,10 +2607,10 @@ fn field_name(f: &str, p: &Path, cx: &Cx) -> Tri {
 /// `/Kids`, each one's partial name, `/T`, after its parent's and a
 /// period; one without `/T` has its parent's, as it's another way the same
 /// field is shown, not a field of its own, and one at the top without it,
-/// none. Each node once, as deep and as many as its file's [`Limits`] let
-/// (`field_depth`, `field_nodes`), and each name counted before it's made,
-/// its bytes no more than they let (`field_bytes`): a field past them, and
-/// those under it, not named.
+/// none. Each node once, as deep as [`FIELD_DEPTH`] and as many as the
+/// work of its file's [`Bounds`] lets, a unit a node charged before it's
+/// read, and each name's bytes charged to their memory before it's made: a
+/// field past them, and those under it, not named.
 fn field_names<'c>(cx: &Cx<'c, '_>) -> Names {
     let mut names = Names {
         names: HashSet::new(),
@@ -2623,18 +2623,24 @@ fn field_names<'c>(cx: &Cx<'c, '_>) -> Names {
         return names;
     };
     let mut seen = HashSet::new();
-    // Each node, its parent's name, and its depth; and how many bytes of
-    // names have been made.
-    let (limits, mut made) = (cx.file.limits, 0);
+    // Each node, its parent's name, and its depth; and what's been spent of
+    // the walk's budget, its nodes and the bytes of names made.
+    let mut budget = cx.file.bounds.budget();
     let mut nodes: Vec<(&'c Object, Option<Arc<str>>, usize)> = vec![(fields, None, 0)];
     while let Some((node, parent, depth)) = nodes.pop() {
-        if depth > limits.field_depth || seen.len() >= limits.field_nodes {
+        let address = std::ptr::from_ref(node) as usize;
+        if depth > cx.file.caps.field_depth {
             names.whole = false;
             continue;
         }
-        if !seen.insert(std::ptr::from_ref(node) as usize) {
+        if seen.contains(&address) {
             continue;
         }
+        if budget.charge_work(1).is_err() {
+            names.whole = false;
+            continue;
+        }
+        seen.insert(address);
         let field = match node.value() {
             Value::Array(kids) => {
                 for kid in kids {
@@ -2661,7 +2667,7 @@ fn field_names<'c>(cx: &Cx<'c, '_>) -> Names {
             Some(Value::String(t, _)) => match t.text() {
                 Some(t) => {
                     let size = parent.as_ref().map_or(0, |parent| parent.len() + 1) + t.len();
-                    if !count(&mut made, size, limits.field_bytes) {
+                    if budget.charge_bytes(size).is_err() {
                         names.whole = false;
                         continue;
                     }
@@ -2733,9 +2739,11 @@ fn items<'c>(cx: &Cx<'c, '_>) -> &'c Items {
 /// dictionary is read once, and an array once under each page it's
 /// reached from, as its marked-content identifiers are on the page of the
 /// element it's reached from, so an array that holds itself is read once;
-/// as deep as its file's [`Limits`] let (`structure_depth`), and no more
-/// dictionaries, and kids of an array read again under another page, than
-/// they let (`structure_nodes`), each counted before it's read.
+/// as deep as [`STRUCTURE_DEPTH`], and no more dictionaries, and kids of
+/// an array read again under another page, than the work of its file's
+/// [`Bounds`] lets, a unit each, charged before it's read; what reading an
+/// array again holds beyond the file's own objects is charged to their
+/// memory.
 fn structure<'c>(cx: &Cx<'c, '_>) -> Items {
     let mut items = Items {
         objects: Objects::new(),
@@ -2756,10 +2764,10 @@ fn structure<'c>(cx: &Cx<'c, '_>) -> Items {
     if let Some(kids) = value_at(root, At::Key(b"K"), cx) {
         nodes.push((kids, None, 0));
     }
-    let (limits, mut counted) = (cx.file.limits, 0);
+    let mut budget = cx.file.bounds.budget();
     let cut = 'walk: {
         while let Some((node, page, depth)) = nodes.pop() {
-            if depth > limits.structure_depth {
+            if depth > cx.file.caps.structure_depth {
                 items.objects.whole = false;
                 items.pages.whole = false;
                 continue;
@@ -2769,11 +2777,20 @@ fn structure<'c>(cx: &Cx<'c, '_>) -> Items {
                     if !read.insert((address(node), page)) {
                         continue;
                     }
-                    // Read again, under another page: its kids counted.
-                    if !arrays.insert(address(node))
-                        && !count(&mut counted, kids.len(), limits.structure_nodes)
-                    {
-                        break 'walk true;
+                    // Read again, under another page: its kids counted, and
+                    // what that holds beyond the file's own objects, the
+                    // array's entry under the page and its kids on the stack,
+                    // charged to memory.
+                    if !arrays.insert(address(node)) {
+                        let kids_read = u64::try_from(kids.len()).unwrap_or(u64::MAX);
+                        let held = (kids.len())
+                            .saturating_mul(size_of::<(&Object, Option<Known>, usize)>())
+                            .saturating_add(size_of::<(usize, Option<Known>)>());
+                        if budget.charge_work(kids_read).is_err()
+                            || budget.charge_bytes(held).is_err()
+                        {
+                            break 'walk true;
+                        }
                     }
                     for kid in kids {
                         if let Some(kid) = deref(kid, cx) {
@@ -2790,7 +2807,7 @@ fn structure<'c>(cx: &Cx<'c, '_>) -> Items {
                     if seen.contains(&address(node)) {
                         continue;
                     }
-                    if !count(&mut counted, 1, limits.structure_nodes) {
+                    if budget.charge_work(1).is_err() {
                         break 'walk true;
                     }
                     seen.insert(address(node));
@@ -2825,16 +2842,6 @@ fn structure<'c>(cx: &Cx<'c, '_>) -> Items {
         items.pages.whole = false;
     }
     items
-}
-
-/// Counts `n` more of what a walk is capped at, before they're read or
-/// made: false, counting none, where they'd pass `cap`.
-fn count(counted: &mut usize, n: usize, cap: usize) -> bool {
-    let room = n <= cap.saturating_sub(*counted);
-    if room {
-        *counted += n;
-    }
-    room
 }
 
 /// Whether the row's own value, a name, is a key of the dictionary at
@@ -5236,12 +5243,12 @@ mod tests {
         }
     }
 
-    /// Whether pages 2 to 5 have marked content, under `limits`, in a
+    /// Whether pages 2 to 5 have marked content, under `under`, in a
     /// structure tree whose root's `/K` is the elements `elements` gives,
     /// each an element of `/Pg` the page it names and `/K` the object it
     /// names, an array.
     fn on_pages(
-        limits: Limits,
+        under: (Caps, Bounds),
         elements: &[(u32, u32)],
         arrays: impl IntoIterator<Item = (u32, Object)>,
     ) -> Vec<Truth> {
@@ -5259,7 +5266,7 @@ mod tests {
         objects.extend(arrays);
         let file = File::new(dict! { "Root" => Object::reference(1) }, objects);
         let closure = resolve_fn(|id: ObjectId| file.objects.get(&id));
-        let cx = FileCx::new(&file.trailer, v("1.7"), closure).limits(limits);
+        let cx = read_under(FileCx::new(&file.trailer, v("1.7"), closure), under);
         (2..6)
             .map(|n| {
                 let id = ObjectId::new(n, 0);
@@ -5278,19 +5285,19 @@ mod tests {
         let mcids = || Object::from((0..30).map(Object::from).collect::<Vec<_>>());
         let arrays = || [(10, mcids()), (11, mcids()), (12, mcids())];
         let elements = [(2, 10), (2, 11), (2, 12)];
-        let limits = caps(2048, 100_000, 8192, 3);
-        let said = on_pages(limits, &elements, arrays());
+        let under = caps(TREE_DEPTH, STRUCTURE_DEPTH, 3);
+        let said = on_pages(under, &elements, arrays());
         assert_eq!(said, [t.clone(), f.clone(), f.clone(), f.clone()], "whole");
-        let limits = caps(2048, 100_000, 8192, 2);
+        let under = caps(TREE_DEPTH, STRUCTURE_DEPTH, 2);
         assert_eq!(
-            on_pages(limits, &elements, arrays())[1..],
+            on_pages(under, &elements, arrays())[1..],
             [u.clone(), u.clone(), u]
         );
         // 40,000 elements, each of 30: 1,200,000 kids, read whole under
-        // the default caps.
+        // the default bounds.
         let objects = (0..40_000u32).map(|n| (10 + n, mcids()));
         let elements: Vec<_> = (0..40_000u32).map(|n| (2, 10 + n)).collect();
-        let said = on_pages(Limits::DEFAULT, &elements, objects);
+        let said = on_pages((Caps::DEFAULT, Bounds::DEFAULT), &elements, objects);
         assert_eq!(said, [t, f.clone(), f.clone(), f]);
     }
 
@@ -5308,51 +5315,115 @@ mod tests {
             )]
         };
         let elements = [(2, 10), (3, 10), (4, 10)];
-        let said = on_pages(caps(2048, 100_000, 8192, 13), &elements, array());
+        let said = on_pages(caps(TREE_DEPTH, STRUCTURE_DEPTH, 13), &elements, array());
         assert_eq!(said, [t.clone(), t.clone(), t, f.clone()], "whole");
-        let said = on_pages(caps(2048, 100_000, 8192, 12), &elements, array());
+        let said = on_pages(caps(TREE_DEPTH, STRUCTURE_DEPTH, 12), &elements, array());
         assert_eq!(said[3], u, "past its nodes");
         // Two of them on one page: read once under it.
         let elements = [(2, 10), (3, 10), (3, 10)];
-        let said = on_pages(caps(2048, 100_000, 8192, 8), &elements, array());
+        let said = on_pages(caps(TREE_DEPTH, STRUCTURE_DEPTH, 8), &elements, array());
         assert_eq!(said, [Truth::True, Truth::True, f.clone(), f]);
     }
 
-    /// [`Limits::DEFAULT`] with the four caps given.
-    fn caps(tree_depth: usize, tree_nodes: usize, depth: usize, nodes: usize) -> Limits {
-        let mut limits = Limits::DEFAULT;
-        (limits.tree_depth, limits.tree_nodes) = (tree_depth, tree_nodes);
-        (limits.structure_depth, limits.structure_nodes) = (depth, nodes);
-        limits
+    #[test]
+    fn an_array_read_again_under_another_page_charges_what_it_holds_to_memory() {
+        let (t, f) = (Truth::True, Truth::False);
+        let u = unknown("fn:PageContainsStructContentItems");
+        // As above: three elements, on pages 2, 3 and 4, sharing one array
+        // of five marked-content identifiers, read again twice, each time
+        // its entry under the page and its five kids on the stack held.
+        let array = || {
+            [(
+                10,
+                Object::from((0..5).map(Object::from).collect::<Vec<_>>()),
+            )]
+        };
+        let elements = [(2, 10), (3, 10), (4, 10)];
+        let node = size_of::<(&Object, Option<Known>, usize)>();
+        let held = 5 * node + size_of::<(usize, Option<Known>)>();
+        let under = |memory| (Caps::DEFAULT, Bounds::DEFAULT.with_memory(memory));
+        let said = on_pages(under(2 * held), &elements, array());
+        assert_eq!(said, [t.clone(), t.clone(), t.clone(), f.clone()], "whole");
+        // The array read under page 4 first, then 3, then 2.
+        let said = on_pages(under(2 * held - 1), &elements, array());
+        assert_eq!(
+            said,
+            [u.clone(), t.clone(), t, u.clone()],
+            "past its memory"
+        );
+
+        // A fan-out of 300 elements, each on a page of its own, sharing an
+        // array of 300 empty arrays: 90,000 arrays read again, past 1 MiB
+        // of memory long before the work runs out; whole under the
+        // defaults, with no marked content on pages 2 to 5.
+        let pages =
+            (100..400u32).map(|n| (n, Object::from(dict! { "Type" => Object::name("Page") })));
+        let empty = Object::from(
+            (0..300)
+                .map(|_| Object::from(Vec::<Object>::new()))
+                .collect::<Vec<_>>(),
+        );
+        let objects = || pages.clone().chain([(10, empty.clone())]);
+        let elements: Vec<_> = (100..400u32).map(|n| (n, 10)).collect();
+        let said = on_pages((Caps::DEFAULT, Bounds::DEFAULT), &elements, objects());
+        assert_eq!(said, [f.clone(), f.clone(), f.clone(), f], "whole");
+        let said = on_pages(under(1 << 20), &elements, objects());
+        assert_eq!(
+            said,
+            [u.clone(), u.clone(), u.clone(), u],
+            "past its memory"
+        );
     }
 
-    /// [`Limits::DEFAULT`] with the form's fields' three caps given.
-    fn field_caps(depth: usize, nodes: usize, bytes: usize) -> Limits {
-        let mut limits = Limits::DEFAULT;
-        (limits.field_depth, limits.field_nodes) = (depth, nodes);
-        limits.field_bytes = bytes;
-        limits
+    /// A name tree read as deep as `tree_depth` and the structure tree as
+    /// deep as `depth`, each walk given `nodes` of work, a unit a node.
+    fn caps(tree_depth: usize, depth: usize, nodes: u64) -> (Caps, Bounds) {
+        let caps = Caps {
+            tree_depth,
+            structure_depth: depth,
+            ..Caps::DEFAULT
+        };
+        (caps, Bounds::DEFAULT.with_work(nodes))
+    }
+
+    /// The form's fields read as deep as `depth`, the walk given `nodes`
+    /// of work, a unit a node, and `bytes` of memory for their names.
+    fn field_caps(depth: usize, nodes: u64, bytes: usize) -> (Caps, Bounds) {
+        let caps = Caps {
+            field_depth: depth,
+            ..Caps::DEFAULT
+        };
+        (caps, Bounds::DEFAULT.with_work(nodes).with_memory(bytes))
+    }
+
+    /// `cx`, its trees read as deep as `under`'s caps say and under its
+    /// bounds.
+    fn read_under<'a, R: Resolve<'a>>(
+        cx: FileCx<'a, R>,
+        (caps, bounds): (Caps, Bounds),
+    ) -> FileCx<'a, R> {
+        cx.caps(caps).bounds(bounds)
     }
 
     #[test]
     fn a_files_trees_are_read_under_the_default_caps_unless_given_others() {
-        assert_eq!(Limits::default(), Limits::DEFAULT);
-        assert_eq!(Limits::DEFAULT, caps(2048, 100_000, 8192, 1_000_000));
-        let fields = Limits::DEFAULT;
-        let fields = (fields.field_depth, fields.field_nodes, fields.field_bytes);
-        assert_eq!(fields, (2048, 100_000, 16 << 20));
+        let depths = (TREE_DEPTH, FIELD_DEPTH, STRUCTURE_DEPTH);
+        assert_eq!(depths, (2048, 2048, 8192));
+        let caps = Caps::DEFAULT;
+        let read = (caps.tree_depth, caps.field_depth, caps.structure_depth);
+        assert_eq!(read, depths);
         let file = bare();
         let closure = resolve_fn(|id: ObjectId| file.objects.get(&id));
-        let shown = format!("{:?}", FileCx::new(&file.trailer, v("1.7"), closure));
+        let cx = FileCx::new(&file.trailer, v("1.7"), closure);
+        assert_eq!((cx.bounds, cx.caps), (Bounds::DEFAULT, Caps::DEFAULT));
+        let shown = format!("{cx:?}");
         assert!(
-            shown.contains(
-                "limits: Limits { tree_depth: 2048, tree_nodes: 100000, field_depth: 2048, \
-                 field_nodes: 100000, field_bytes: 16777216, "
-            ),
+            shown.contains(&format!("bounds: {:?}", Bounds::DEFAULT)),
             "{shown}"
         );
-        let lowered = FileCx::new(&file.trailer, v("1.7"), closure).limits(caps(1, 2, 3, 4));
-        assert!(format!("{lowered:?}").contains("structure_nodes: 4 }"));
+        let lowered = Bounds::DEFAULT.with_work(4).with_memory(5);
+        let lowered = FileCx::new(&file.trailer, v("1.7"), closure).bounds(lowered);
+        assert!(format!("{lowered:?}").contains("memory: 5, work: 4 }"));
     }
 
     #[test]
@@ -5361,28 +5432,18 @@ mod tests {
         // 1, and the node's leaf, 7, at depth 2: four nodes, read 3, 6, 5,
         // 7, as the walk takes the last kid first.
         let file = dests();
-        let names = |limits: Limits| {
+        let names = |under: (Caps, Bounds)| {
             let closure = resolve_fn(|id: ObjectId| file.objects.get(&id));
-            in_dests(&FileCx::new(&file.trailer, v("1.7"), closure).limits(limits))
+            in_dests(&read_under(
+                FileCx::new(&file.trailer, v("1.7"), closure),
+                under,
+            ))
         };
-        let structure = Limits::DEFAULT;
-        let (depth, nodes) = (structure.structure_depth, structure.structure_nodes);
-        assert_eq!(
-            names(caps(2, 4, depth, nodes)),
-            truths("TTTF"),
-            "at its size"
-        );
-        assert_eq!(
-            names(caps(1, 4, depth, nodes)),
-            truths("UUTU"),
-            "past its depth"
-        );
-        assert_eq!(
-            names(caps(2, 3, depth, nodes)),
-            truths("UUTU"),
-            "past its nodes"
-        );
-        assert_eq!(names(caps(2, 0, depth, nodes)), truths("UUUU"), "no nodes");
+        let depth = STRUCTURE_DEPTH;
+        assert_eq!(names(caps(2, depth, 4)), truths("TTTF"), "at its size");
+        assert_eq!(names(caps(1, depth, 4)), truths("UUTU"), "past its depth");
+        assert_eq!(names(caps(2, depth, 3)), truths("UUTU"), "past its nodes");
+        assert_eq!(names(caps(2, depth, 0)), truths("UUUU"), "no nodes");
 
         // The form's fields: /Fields, an array, at depth 0; `a` at 1; its
         // /Kids at 2; `a.b` at 3; its /Kids at 4; `a.b.c` at 5: six nodes.
@@ -5395,9 +5456,9 @@ mod tests {
             dict! { "Root" => Object::reference(1) },
             [(1, catalog.into())],
         );
-        let named = |limits: Limits| {
+        let named = |under: (Caps, Bounds)| {
             let closure = resolve_fn(|id: ObjectId| fields.objects.get(&id));
-            let file = FileCx::new(&fields.trailer, v("1.7"), closure).limits(limits);
+            let file = read_under(FileCx::new(&fields.trailer, v("1.7"), closure), under);
             (["a.b", "a.b.c", "z"].iter())
                 .map(|name| {
                     let row = Object::from(dict! { "X" => Object::text(name) });
@@ -5436,9 +5497,9 @@ mod tests {
             dict! { "Root" => Object::reference(1) },
             [(1, catalog.into()), (2, page()), (3, page())],
         );
-        let on = |limits: Limits| {
+        let on = |under: (Caps, Bounds)| {
             let closure = resolve_fn(|id: ObjectId| tagged.objects.get(&id));
-            let file = FileCx::new(&tagged.trailer, v("1.7"), closure).limits(limits);
+            let file = read_under(FileCx::new(&tagged.trailer, v("1.7"), closure), under);
             [2, 3].map(|n| {
                 let id = ObjectId::new(n, 0);
                 let cx = file.at(&tagged.objects[&id], At::Key(b"X")).id(id);
@@ -5447,7 +5508,7 @@ mod tests {
         };
         let (t, f) = (Truth::True, Truth::False);
         let u = unknown("fn:PageContainsStructContentItems");
-        let structure = |depth, nodes| caps(32, 100_000, depth, nodes);
+        let structure = |depth, nodes| caps(32, depth, nodes);
         assert_eq!(on(structure(3, 2)), [t.clone(), f], "at its size");
         assert_eq!(
             on(structure(2, 2)),
@@ -5459,12 +5520,90 @@ mod tests {
         assert_eq!(on(structure(3, 0)), [u.clone(), u], "no nodes");
     }
 
-    /// What `fn:IsFullyQualifiedFieldName` says, under `limits`, of each
+    #[test]
+    fn each_tree_is_read_as_deep_as_its_constant_and_no_deeper() {
+        // A name tree whose one key, `k`, is in a leaf `deep` levels below
+        // its root, each node above it of one kid.
+        let in_deep_tree = |deep: u32| {
+            let names = dict! { "Dests" => Object::reference(10) };
+            let catalog = dict! { "Type" => Object::name("Catalog"), "Names" => names };
+            let mut objects = vec![(1, Object::from(catalog))];
+            for k in 0..deep {
+                let node = dict! { "Kids" => vec![Object::reference(11 + k)] };
+                objects.push((10 + k, node.into()));
+            }
+            objects.push((10 + deep, leaf(&["k"])));
+            let file = File::new(dict! { "Root" => Object::reference(1) }, objects);
+            let closure = resolve_fn(|id: ObjectId| file.objects.get(&id));
+            let cx = FileCx::new(&file.trailer, v("1.7"), closure);
+            in_tree(&cx, "trailer::Catalog::Names::Dests", &["k", "z"])
+        };
+        let deepest = u32::try_from(TREE_DEPTH).unwrap();
+        assert_eq!(in_deep_tree(deepest), truths("TF"), "at the depth");
+        assert_eq!(in_deep_tree(deepest + 1), truths("UU"), "past it");
+
+        // The form's fields: a chain of fields of one-byte names, field `k`
+        // at `2k + 1` below /Fields and its /Kids at `2k + 2`, so the
+        // 1,024th field's /Kids are at FIELD_DEPTH and the 1,025th field
+        // past it.
+        let (t, f) = (Truth::True, Truth::False);
+        let u = unknown("fn:IsFullyQualifiedFieldName");
+        let under = (Caps::DEFAULT, Bounds::DEFAULT);
+        let last = u32::try_from(FIELD_DEPTH / 2).unwrap();
+        let named = chain_named(last, 1, under, &[last - 1]);
+        assert_eq!(named, [t.clone(), f], "at the depth");
+        let named = chain_named(last + 1, 1, under, &[last - 1, last]);
+        assert_eq!(named, [t, u.clone(), u], "past it");
+
+        // The structure tree: a chain of elements, each on page 2 and its
+        // /K the next, the root's /K the first at depth 0, and the last
+        // one's /K a marked-content identifier `deep` levels below.
+        let on_page = |deep: u32| {
+            let mut objects = vec![];
+            for k in 0..deep {
+                let next = match k + 1 < deep {
+                    true => Object::reference(11 + k),
+                    false => Object::from(0),
+                };
+                let element = dict! {
+                    "S" => Object::name("P"),
+                    "Pg" => Object::reference(2),
+                    "K" => next,
+                };
+                objects.push((10 + k, element.into()));
+            }
+            let root =
+                dict! { "Type" => Object::name("StructTreeRoot"), "K" => Object::reference(10) };
+            let catalog = dict! { "Type" => Object::name("Catalog"), "StructTreeRoot" => root };
+            objects.push((1, catalog.into()));
+            for n in [2, 3] {
+                objects.push((n, dict! { "Type" => Object::name("Page") }.into()));
+            }
+            let file = File::new(dict! { "Root" => Object::reference(1) }, objects);
+            let closure = resolve_fn(|id: ObjectId| file.objects.get(&id));
+            let cx = FileCx::new(&file.trailer, v("1.7"), closure);
+            [2, 3].map(|n| {
+                let id = ObjectId::new(n, 0);
+                let at = cx.at(&file.objects[&id], At::Key(b"X")).id(id);
+                holds("fn:PageContainsStructContentItems()", &at)
+            })
+        };
+        let u = unknown("fn:PageContainsStructContentItems");
+        let deepest = u32::try_from(STRUCTURE_DEPTH).unwrap();
+        assert_eq!(
+            on_page(deepest),
+            [Truth::True, Truth::False],
+            "at the depth"
+        );
+        assert_eq!(on_page(deepest + 1), [u.clone(), u], "past it");
+    }
+
+    /// What `fn:IsFullyQualifiedFieldName` says, under `under`, of each
     /// name of `asked` and of one of none, in a form whose fields are a
     /// chain `n` long, field `k` object `10 + k` and the one kid of the one
     /// before, each one's `/T` `len` bytes of one letter: field `k`'s name
     /// is `k + 1` of them, a period between each two.
-    fn chain_named(n: u32, len: usize, limits: Limits, asked: &[u32]) -> Vec<Truth> {
+    fn chain_named(n: u32, len: usize, under: (Caps, Bounds), asked: &[u32]) -> Vec<Truth> {
         let t = "A".repeat(len);
         let mut objects = Vec::new();
         for k in 0..n {
@@ -5481,7 +5620,7 @@ mod tests {
         ));
         let file = File::new(dict! { "Root" => Object::reference(1) }, objects);
         let closure = resolve_fn(|id: ObjectId| file.objects.get(&id));
-        let cx = FileCx::new(&file.trailer, v("1.7"), closure).limits(limits);
+        let cx = read_under(FileCx::new(&file.trailer, v("1.7"), closure), under);
         let name = |k: u32| vec![t.as_str(); k as usize + 1].join(".");
         (asked.iter().map(|&k| name(k)))
             .chain(["z".to_string()])
@@ -5501,7 +5640,8 @@ mod tests {
         let u = unknown("fn:IsFullyQualifiedFieldName");
         // Four fields of 100-byte partial names: their names 100, 201, 302
         // and 403 bytes, 1,006 in all.
-        let named = |bytes| chain_named(4, 100, field_caps(2048, 100_000, bytes), &[0, 2, 3]);
+        let named =
+            |bytes| chain_named(4, 100, field_caps(FIELD_DEPTH, 100_000, bytes), &[0, 2, 3]);
         assert_eq!(named(1006), [t.clone(), t.clone(), t.clone(), f], "all");
         let past = [t.clone(), t.clone(), u.clone(), u.clone()];
         assert_eq!(named(1005), past, "one byte fewer: the last not made");
@@ -5526,8 +5666,10 @@ mod tests {
             [(1, catalog.into())],
         );
         let closure = resolve_fn(|id: ObjectId| file.objects.get(&id));
-        let cx =
-            FileCx::new(&file.trailer, v("1.7"), closure).limits(field_caps(2048, 100_000, 202));
+        let cx = read_under(
+            FileCx::new(&file.trailer, v("1.7"), closure),
+            field_caps(FIELD_DEPTH, 100_000, 202),
+        );
         let asks = |name: &str| {
             let row = Object::from(dict! { "X" => Object::text(name) });
             holds(
@@ -5543,10 +5685,11 @@ mod tests {
     #[test]
     fn a_deep_form_of_long_names_costs_its_budget_not_the_square_of_its_depth() {
         // 1,000 fields deep, each of a 1,000-byte partial name: their names
-        // would be 500 MB, and the default caps make 16 MiB of them, the
-        // first 183 or so.
+        // would be 500 MB, and a walk given 16 MiB of memory makes 16 MiB
+        // of them, the first 183 or so.
         let u = unknown("fn:IsFullyQualifiedFieldName");
-        let named = chain_named(1000, 1000, Limits::DEFAULT, &[0, 100, 999]);
+        let under = field_caps(FIELD_DEPTH, 100_000, 16 << 20);
+        let named = chain_named(1000, 1000, under, &[0, 100, 999]);
         assert_eq!(named, [Truth::True, Truth::True, u.clone(), u]);
     }
 

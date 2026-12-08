@@ -12,6 +12,7 @@ use pdfs::pdf_crypt::writer::{Kind, Settings};
 use pdfs::pdf_crypt::{Password, Permissions, Protection};
 use pdfs::pdf_fonts::Std14;
 use pdfs::pdf_linearize::family::{self, Rc4};
+use pdfs::pdf_objects::limits::Bounds;
 use pdfs::pdf_objects::version::Version;
 use pdfs::pdf_objects::{Dict, Object, ObjectId, dict};
 use pdfs::pdf_semantics::pages::{Inheritable, Origin, PdfBox};
@@ -888,44 +889,59 @@ fn a_count_that_cant_count_another_page_is_refused() {
     );
 }
 
-/// An edited file's linearized save is laid out under the caps the file was
-/// read under: a page tree of more pages than they let is refused, though
-/// the file's pages read, and under the defaults it's written.
+/// An edited file's linearized save is laid out within the bounds the file
+/// was read under: a plan past their work is refused, and under the defaults
+/// it's written.
 #[test]
-fn a_linearized_save_walks_under_the_files_caps() {
-    // A page under five nodes, each the only kid of the one above it.
-    let mut objects = vec![(
-        1,
-        Body::from(dict! { "Type" => Object::name("Catalog"), "Pages" => r(2) }),
-    )];
-    for n in 2..=6u32 {
-        let node =
-            dict! { "Type" => Object::name("Pages"), "Kids" => vec![r(n + 1)], "Count" => 1 };
-        let mut node = node;
-        if n > 2 {
-            node.set("Parent", r(n - 1));
-        }
-        objects.push((n, Body::from(node)));
+fn a_linearized_save_plans_within_the_files_bounds() {
+    // Two pages that share their resources, which the plan lists as shared.
+    let mut objects = vec![
+        (
+            1,
+            Body::from(dict! { "Type" => Object::name("Catalog"), "Pages" => r(2) }),
+        ),
+        (
+            2,
+            Body::from(dict! {
+                "Type" => Object::name("Pages"),
+                "Kids" => vec![r(3), r(4)],
+                "Count" => 2,
+            }),
+        ),
+        (
+            5,
+            Body::from(dict! { "ProcSet" => vec![Object::name("PDF")] }),
+        ),
+    ];
+    for n in [3, 4] {
+        let page = dict! {
+            "Type" => Object::name("Page"),
+            "Parent" => r(2),
+            "MediaBox" => vec![Object::from(0), 0.into(), 9.into(), 9.into()],
+            "Resources" => r(5),
+        };
+        objects.push((n, Body::from(page)));
     }
-    let page = dict! {
-        "Type" => Object::name("Page"),
-        "Parent" => r(6),
-        "MediaBox" => vec![Object::from(0), 0.into(), 9.into(), 9.into()],
-    };
-    objects.push((7, Body::from(page)));
     let file = fixture::file("1.7", &objects, dict! { "Root" => r(1) }, Xref::Table);
 
     let mut options = pdfs::Options::DEFAULT;
-    options.limits.linearize.pages = 0;
+    options.bounds = Bounds::DEFAULT.with_memory(1 << 20);
     let few = options.from_bytes(&file[..]).unwrap();
-    assert_eq!(few.pages().unwrap().len(), 1);
+    assert_eq!(few.pages().unwrap().len(), 2);
     let mut doc = few.edit().unwrap();
-    let linearize = doc.linearize_options();
-    assert_eq!(linearize.limits.pages, 0);
+    let mut linearize = doc.linearize_options();
+    assert_eq!(linearize.bounds, options.bounds);
+    // A plan's shared lists spend a unit of work each object they look at.
+    linearize.bounds = linearize.bounds.with_work(0);
     let mut out = Vec::new();
     let refused = doc.save_linearized_to(&mut out, &linearize);
     assert!(
-        matches!(refused, Err(Error::Linearize(family::Error::Pages(_)))),
+        matches!(
+            refused,
+            Err(Error::Linearize(family::Error::Plan(
+                pdfs::pdf_linearize::plan::Error::Budget(_)
+            )))
+        ),
         "{refused:?}"
     );
     assert!(out.is_empty());
@@ -933,9 +949,9 @@ fn a_linearized_save_walks_under_the_files_caps() {
     let pdf = pdfs::from_bytes(&file[..]).unwrap();
     let mut doc = pdf.edit().unwrap();
     let linearize = doc.linearize_options();
-    assert_eq!(linearize.limits, pdfs::pdf_linearize::Limits::DEFAULT);
+    assert_eq!(linearize.bounds, Bounds::DEFAULT);
     doc.save_linearized_to(&mut out, &linearize).unwrap();
-    assert_eq!(read_texts(&out).len(), 1);
+    assert_eq!(read_texts(&out).len(), 2);
 }
 
 /// A page's box that isn't finite is written as the content writer writes

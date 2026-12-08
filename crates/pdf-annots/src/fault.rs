@@ -13,7 +13,7 @@ use pdf_objects::ObjectId;
 #[derive(Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Fault {
-    /// An indirect reference chain exceeded [`Limits::hops`](crate::Limits::hops)
+    /// An indirect reference chain exceeded pdf-objects' `HOPS`
     /// or formed a cycle.
     ReferenceLoop,
     /// An indirect object could not be parsed (`Why::Damaged`).

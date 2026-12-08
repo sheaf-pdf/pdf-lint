@@ -2,8 +2,8 @@
 //! edits to a document of lopdf's, what's written of it read back and checked.
 //! No fuzz target runs it. It's compiled only for tests.
 
-use pdf_linearize::Limits;
 use pdf_linearize::check::{self, Facts, Finding, Grade, Sink};
+use pdf_linearize::pdf_objects::limits::Bounds;
 
 /// Told none, and how often it's asked.
 #[derive(Default)]
@@ -25,15 +25,18 @@ impl Sink for Unwanted {
 
 /// The same verdict whatever the sink, none told what doesn't want any, and
 /// that verdict what the findings say. What's kept is given back.
-fn judged_alike(facts: &Facts, limits: &Limits) -> (check::Verdict, Vec<Finding>) {
+fn judged_alike(facts: &Facts, bounds: Bounds) -> (check::Verdict, Vec<Finding>) {
     let mut kept = Vec::new();
-    let verdict = check::check(facts, limits, &mut kept);
-    assert_eq!(check::check(facts, limits, &mut ()), verdict);
+    let verdict = check::check(facts, &mut bounds.budget(), &mut kept);
+    assert_eq!(check::check(facts, &mut bounds.budget(), &mut ()), verdict);
     let mut unwanted = Unwanted::default();
-    assert_eq!(check::check(facts, limits, &mut unwanted), verdict);
+    assert_eq!(
+        check::check(facts, &mut bounds.budget(), &mut unwanted),
+        verdict
+    );
     assert_eq!(unwanted.told, 0);
     let by = &mut kept.clone() as &mut dyn Sink;
-    assert_eq!(check::check(facts, limits, by), verdict);
+    assert_eq!(check::check(facts, &mut bounds.budget(), by), verdict);
     let error = kept.iter().any(|finding| finding.grade() == Grade::Error);
     assert_eq!(verdict.holds, verdict.linearized && !error, "{kept:?}");
     (verdict, kept)
@@ -208,12 +211,13 @@ pub fn lopdf_document(data: &[u8]) -> bool {
     let file = &out[6..];
     let reading = Reading::open(file, &read::Options::DEFAULT).expect("it reads");
     assert!(reading.facts().linearized);
-    let read = family::facts(&reading, &Limits::DEFAULT).expect("it's in memory");
+    let read = family::facts(&reading, &mut Bounds::DEFAULT.budget()).expect("it's in memory");
     // The same facts of it read whole beside its reading.
     let whole = WithReading::new(file, &read::Options::DEFAULT).expect("it reads");
-    let beside = family::facts_with_reading(&whole, &Limits::DEFAULT).expect("it's in memory");
+    let beside = family::facts_with_reading(&whole, &mut Bounds::DEFAULT.budget());
+    let beside = beside.expect("it's in memory");
     assert_eq!(beside, read);
-    let (verdict, findings) = judged_alike(&read, &Limits::DEFAULT);
+    let (verdict, findings) = judged_alike(&read, Bounds::DEFAULT);
     assert!(
         verdict.linearized && verdict.holds && verdict.hints_read,
         "{findings:?}"

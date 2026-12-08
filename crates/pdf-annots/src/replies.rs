@@ -8,7 +8,7 @@ use pdf_objects::fault::{Place, Sink};
 
 use crate::annot::Annot;
 use crate::fault::Fault;
-use crate::limits::Limits;
+use crate::limits::REPLY_DEPTH;
 use crate::subtypes::TypedAnnot;
 
 /// Relationship of an `/IRT` annotation to its target (`/RT`, ISO 32000-2
@@ -105,11 +105,11 @@ pub struct AnnotThread {
 /// Groups a page's parsed [`Annot`]s into reply threads by `/IRT` and computes
 /// each root annotation's effective [`MarkedState`] and [`ReviewState`].
 ///
-/// Cycles or dangling `/IRT` targets report [`Fault::InvalidReplyChain`] to
-/// `sink` and treat the affected annotation as a standalone root.
+/// Cycles, chains past [`REPLY_DEPTH`] hops, or dangling `/IRT` targets
+/// report [`Fault::InvalidReplyChain`] to `sink` and treat the affected
+/// annotation as a standalone root.
 pub fn resolve_threads<S: Sink<Fault> + ?Sized>(
     annots: &[Annot<'_>],
-    limits: &Limits,
     sink: &mut S,
 ) -> Vec<AnnotThread> {
     let mut by_id: HashMap<ObjectId, usize> = HashMap::with_capacity(annots.len());
@@ -134,7 +134,7 @@ pub fn resolve_threads<S: Sink<Fault> + ?Sized>(
         let mut hops = 0usize;
         let mut resolved;
         loop {
-            if hops >= limits.reply_depth || !visited.insert(cur_target) {
+            if hops >= REPLY_DEPTH || !visited.insert(cur_target) {
                 if sink.wants() {
                     sink.fault(Place::new(annots[idx].id(), None), Fault::InvalidReplyChain);
                 }

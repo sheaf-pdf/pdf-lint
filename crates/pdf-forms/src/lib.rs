@@ -30,7 +30,8 @@
 //!   choice field's, from plain data; `appearance::toggle_for_widget`,
 //!   `push_for_widget`, and `choice_for_widget` make a `Widget`'s from what
 //!   this crate reads.
-//! - The walk ends within [`Limits`] whatever the file says. Recoverable
+//! - The walk ends within the caller's `pdf_objects::limits::Budget` and
+//!   [`FIELD_DEPTH`] whatever the file says. Recoverable
 //!   departures go to a [`pdf_objects::fault::Sink`] as [`Fault`]s; `&mut ()`
 //!   collects none and reads the same form.
 //! - `Debug` output prints numbers and counts, never a field's name or value,
@@ -54,9 +55,10 @@
 //! ```
 //! use std::collections::BTreeMap;
 //!
+//! use pdf_forms::pdf_objects::limits::Budget;
 //! use pdf_forms::pdf_objects::pdf_tokenizer::Rules;
 //! use pdf_forms::pdf_objects::{Object, ObjectId, dict};
-//! use pdf_forms::{FieldFlags, FieldKind, FieldValue, Form, Limits, Quadding};
+//! use pdf_forms::{FieldFlags, FieldKind, FieldValue, Form, Quadding};
 //!
 //! let (address, city, agree) = (ObjectId::new(2, 0), ObjectId::new(3, 0), ObjectId::new(4, 0));
 //!
@@ -101,7 +103,9 @@
 //!     },
 //! };
 //!
-//! let form = Form::read(&objects, &catalog, Rules::Pdfium, &Limits::DEFAULT).unwrap().unwrap();
+//! // What reading the form may spend: the defaults of `pdf_objects::limits::Bounds`.
+//! let mut budget = Budget::default();
+//! let form = Form::read(&objects, &catalog, Rules::Pdfium, &mut budget).unwrap().unwrap();
 //! assert_eq!(form.fields().len(), 3);
 //!
 //! let city = &form.fields()[form.find("address.city").unwrap()];
@@ -114,7 +118,7 @@
 //! // The widget is the field's own dictionary, read as an annotation.
 //! let widget = city.widgets()[0];
 //! assert!(widget.is_merged());
-//! let annot = widget.annot(&objects, Rules::Pdfium, &Limits::DEFAULT).unwrap();
+//! let annot = widget.annot(&objects, Rules::Pdfium, &mut budget).unwrap();
 //! assert_eq!(annot.rect().x1, 200.0);
 //!
 //! let agree = &form.fields()[form.find("agree").unwrap()];
@@ -165,5 +169,5 @@ pub use field::{
 };
 pub use form::Form;
 pub use kind::FormKind;
-pub use limits::{Cap, Limits};
+pub use limits::{COMB_CELLS, Cap, FIELD_DEPTH};
 pub use pdf_annots::Quadding;

@@ -11,7 +11,7 @@ use pdf_gfx::{Canvas, DefaultAppearance, FontSet, LaidOutText, Point, Rect, Text
 
 use super::frame::{self, Appearance, Unmade, WidgetLook};
 use super::text::{self, NO_SIZE, REACH};
-use crate::limits::{Cap, Limits};
+use pdf_objects::limits::Budget;
 
 /// The mark a check box or radio button shows when it's on: a glyph of
 /// ZapfDingbats, by the code its normal caption (`/MK /CA`) gives (ISO
@@ -200,17 +200,17 @@ pub struct ToggleAppearances {
 /// use pdf_forms::pdf_annots::pdf_content_streams::Color;
 /// use pdf_forms::pdf_annots::pdf_gfx::DefaultAppearance;
 /// use pdf_forms::pdf_fonts::Std14;
-/// use pdf_forms::Limits;
+/// use pdf_forms::pdf_objects::limits::Budget;
 ///
 /// // A check box 12 by 12, its border black, its mark a cross.
 /// let mut button = ToggleButton::new();
 /// button.caption = Some("8");
 /// let mut look = WidgetLook::new(12.0, 12.0);
 /// look.border_color = Some(Color::Gray(0.0));
-/// let da = DefaultAppearance::parse(b"/ZaDb 0 Tf 0 g", &mut Limits::DEFAULT.annots.bounds.budget()).unwrap();
+/// let da = DefaultAppearance::parse(b"/ZaDb 0 Tf 0 g", &mut Budget::default()).unwrap();
 /// let font = FieldFont::standard(Std14::ZapfDingbats);
 ///
-/// let made = check_box(&button, &look, &da, font.res().unwrap(), &Limits::DEFAULT).unwrap();
+/// let made = check_box(&button, &look, &da, font.res().unwrap(), &mut Budget::default()).unwrap();
 /// let on = String::from_utf8(made.on.content.clone()).unwrap();
 /// assert!(on.ends_with("(8) Tj\nET\nQ\n"));
 /// // `Off` is the frame alone: the border, so it's made.
@@ -222,8 +222,8 @@ pub struct ToggleAppearances {
 ///
 /// # Errors
 ///
-/// [`Unmade::Limit`] with [`Cap::Text`] where the caption is longer than
-/// [`Limits::text`] bytes; [`Unmade::NoBox`] for a box with no width or no
+/// [`Unmade::Budget`] where the caption's bytes are past what's left of
+/// `budget`'s memory; [`Unmade::NoBox`] for a box with no width or no
 /// height; [`Unmade::NotFinite`] where a number of `look` or `da`'s size or
 /// color isn't finite, or the mark at that size reaches past `1e35` from the
 /// box's origin. Never [`Unmade::Unencodable`]: a caption ZapfDingbats has
@@ -233,9 +233,9 @@ pub fn check_box(
     look: &WidgetLook<'_>,
     da: &DefaultAppearance,
     font_res: Res,
-    limits: &Limits,
+    budget: &mut Budget,
 ) -> Result<ToggleAppearances, Unmade> {
-    toggle(button, look, da, font_res, limits, false)
+    toggle(button, look, da, font_res, budget, false)
 }
 
 /// Makes a radio button's appearances ([`ToggleAppearances`]), as
@@ -261,9 +261,9 @@ pub fn radio_button(
     look: &WidgetLook<'_>,
     da: &DefaultAppearance,
     font_res: Res,
-    limits: &Limits,
+    budget: &mut Budget,
 ) -> Result<ToggleAppearances, Unmade> {
-    toggle(button, look, da, font_res, limits, true)
+    toggle(button, look, da, font_res, budget, true)
 }
 
 /// A check box's or (`radio`) a radio button's appearances.
@@ -272,11 +272,11 @@ fn toggle(
     look: &WidgetLook<'_>,
     da: &DefaultAppearance,
     font_res: Res,
-    limits: &Limits,
+    budget: &mut Budget,
     radio: bool,
 ) -> Result<ToggleAppearances, Unmade> {
-    if button.caption.is_some_and(|c| c.len() > limits.text) {
-        return Err(Unmade::Limit(Cap::Text));
+    if let Some(caption) = button.caption {
+        budget.charge_bytes(caption.len())?;
     }
     let (bbox, matrix) = frame::placed(look)?;
     if da.font_size.is_some_and(|s| !s.is_finite()) || !frame::finite_color(da.color) {
@@ -493,7 +493,7 @@ pub struct PushAppearances {
 /// use pdf_forms::pdf_annots::pdf_content_streams::Color;
 /// use pdf_forms::pdf_annots::pdf_gfx::{BoxBorder, BoxBorderStyle, DefaultAppearance};
 /// use pdf_forms::pdf_fonts::Std14;
-/// use pdf_forms::Limits;
+/// use pdf_forms::pdf_objects::limits::Budget;
 ///
 /// // A push button 60 by 20, beveled on gray, that shows "Down" when pressed.
 /// let mut button = PushButton::new("Push");
@@ -503,10 +503,10 @@ pub struct PushAppearances {
 /// look.background = Some(Color::Gray(0.75));
 /// look.border_color = Some(Color::Gray(0.0));
 /// look.border = BoxBorder::new(1.0, BoxBorderStyle::Beveled);
-/// let da = DefaultAppearance::parse(b"/Helv 10 Tf 0 g", &mut Limits::DEFAULT.annots.bounds.budget()).unwrap();
+/// let da = DefaultAppearance::parse(b"/Helv 10 Tf 0 g", &mut Budget::default()).unwrap();
 /// let font = FieldFont::standard(Std14::Helvetica);
 ///
-/// let made = push_button(&button, &look, &da, font.res().unwrap(), &font.layout(), &Limits::DEFAULT)
+/// let made = push_button(&button, &look, &da, font.res().unwrap(), &font.layout(), &mut Budget::default())
 ///     .unwrap();
 /// let normal = String::from_utf8(made.normal.content).unwrap();
 /// assert!(normal.contains("q\n2 2 56 16 re\nW\nn\n0 g\nBT\n"));
@@ -519,8 +519,8 @@ pub struct PushAppearances {
 ///
 /// # Errors
 ///
-/// [`Unmade::Limit`] with [`Cap::Text`] where a caption is longer than
-/// [`Limits::text`] bytes; [`Unmade::NoBox`] for a box with no width or no
+/// [`Unmade::Budget`] where the captions' bytes together are past what's
+/// left of `budget`'s memory; [`Unmade::NoBox`] for a box with no width or no
 /// height; [`Unmade::NotFinite`] where a number of `look` or `da`'s size or
 /// color isn't finite, or a caption laid out isn't, or reaches past `1e35`
 /// from the box's origin; [`Unmade::Unencodable`] for a grapheme cluster no
@@ -536,18 +536,18 @@ pub fn push_button<F: FontSet + ?Sized>(
     da: &DefaultAppearance,
     font_res: Res,
     font: &F,
-    limits: &Limits,
+    budget: &mut Budget,
 ) -> Result<PushAppearances, Unmade> {
     let (rollover, down) = (
         or_normal(button.rollover_caption, button.caption),
         or_normal(button.down_caption, button.caption),
     );
-    if [button.caption, rollover, down]
-        .iter()
-        .any(|c| c.len() > limits.text)
-    {
-        return Err(Unmade::Limit(Cap::Text));
-    }
+    let captions = [button.caption, rollover, down];
+    budget.charge_bytes(
+        captions
+            .iter()
+            .fold(0, |n: usize, c| n.saturating_add(c.len())),
+    )?;
     let (bbox, matrix) = frame::placed(look)?;
     if da.font_size.is_some_and(|s| !s.is_finite()) || !frame::finite_color(da.color) {
         return Err(Unmade::NotFinite);

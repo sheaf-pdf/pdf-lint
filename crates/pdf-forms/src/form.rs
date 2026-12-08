@@ -6,15 +6,16 @@ use std::sync::Arc;
 
 use pdf_annots::Quadding;
 use pdf_objects::fault::Sink;
+use pdf_objects::limits::Budget;
 use pdf_objects::pdf_tokenizer::Rules;
-use pdf_objects::{Dict, Object, ObjectId, Resolve, Str, Value, text};
+use pdf_objects::{Dict, Object, ObjectId, Resolve, Str, Value};
 
 #[cfg(feature = "text-layout")]
 use crate::appearance::FieldFont;
 use crate::error::Error;
 use crate::fault::Fault;
 use crate::field::{Field, FieldFlags, FieldType, FieldValue, Found, Widget, kind_of};
-use crate::limits::{Cap, Limits};
+use crate::limits::Caps;
 use crate::phases::phase;
 use crate::read::{DictAt, EntryAt, Reader, locked_string};
 
@@ -48,15 +49,20 @@ impl<'o> Form<'o> {
     /// # Errors
     ///
     /// Returns [`Error::Unreadable`] on locked, I/O, or reader-cap failures, or
-    /// [`Error::Limit`] when the tree holds more than [`Limits::fields`] fields
-    /// and widgets or a value more than [`Limits::items`] items.
+    /// [`Error::Budget`] when the fields and widgets of the tree, the items of
+    /// its values, or what's kept of them are past what's left of `budget`: a
+    /// unit of work each field, widget and item, and of memory what's kept of
+    /// each, the text decoded for it with it (a string many fields or items
+    /// reach by reference is kept once for each, and charged so). A field
+    /// [`FIELD_DEPTH`](crate::FIELD_DEPTH) deep or deeper is left out, told
+    /// as [`Fault::TooDeep`].
     pub fn read<R: Resolve<'o>>(
         objects: R,
         catalog: &'o Dict,
         rules: Rules,
-        limits: &Limits,
+        budget: &mut Budget,
     ) -> Result<Option<Self>, Error> {
-        Self::read_with(objects, catalog, rules, limits, &mut ())
+        Self::read_with(objects, catalog, rules, budget, &mut ())
     }
 
     /// Reads the form a document's catalog names, reporting recoverable ISO
@@ -69,17 +75,29 @@ impl<'o> Form<'o> {
         objects: R,
         catalog: &'o Dict,
         rules: Rules,
-        limits: &Limits,
+        budget: &mut Budget,
+        sink: &mut S,
+    ) -> Result<Option<Self>, Error> {
+        Self::read_under(objects, catalog, rules, &Caps::DEFAULT, budget, sink)
+    }
+
+    /// [`read_with`](Self::read_with), held to `caps`.
+    pub(crate) fn read_under<R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
+        objects: R,
+        catalog: &'o Dict,
+        rules: Rules,
+        caps: &Caps,
+        budget: &mut Budget,
         sink: &mut S,
     ) -> Result<Option<Self>, Error> {
         let mut reader = Reader {
             objects,
             rules,
-            limits,
+            budget,
             sink,
         };
         match reader.dict_entry(catalog, None, "AcroForm")? {
-            Some((dict, id)) => read_form(&mut reader, dict, id).map(Some),
+            Some((dict, id)) => read_form(&mut reader, dict, id, caps).map(Some),
             None => Ok(None),
         }
     }
@@ -96,16 +114,16 @@ impl<'o> Form<'o> {
         dict: &'o Dict,
         id: Option<ObjectId>,
         rules: Rules,
-        limits: &Limits,
+        budget: &mut Budget,
         sink: &mut S,
     ) -> Result<Self, Error> {
         let mut reader = Reader {
             objects,
             rules,
-            limits,
+            budget,
             sink,
         };
-        read_form(&mut reader, dict, id)
+        read_form(&mut reader, dict, id, &Caps::DEFAULT)
     }
 
     /// The `/AcroForm` dictionary.
@@ -268,7 +286,6 @@ impl<'o> Form<'o> {
         objects: R,
         name: &[u8],
         rules: Rules,
-        limits: &Limits,
     ) -> Result<Option<(&'o Dict, Option<ObjectId>)>, Error> {
         let Some((fonts, within)) = self.fonts else {
             return Ok(None);
@@ -279,7 +296,7 @@ impl<'o> Form<'o> {
         let mut reader = Reader {
             objects,
             rules,
-            limits,
+            budget: &mut Budget::unlimited(),
             sink: &mut (),
         };
         let Some((object, id)) = reader.reached(raw, within)? else {
@@ -297,23 +314,23 @@ impl<'o> Form<'o> {
     ///
     /// # Errors
     ///
-    /// As [`FieldFont::find`]: [`Error::Limit`] past
-    /// [`Limits::font_budget`], [`Error::Unreadable`] on locked, I/O, or
-    /// reader-cap failures.
+    /// As [`FieldFont::find`]: [`Error::Budget`] where what the font's streams
+    /// decompress to is past what's left of `budget`, [`Error::Unreadable`] on
+    /// locked, I/O, or reader-cap failures.
     #[cfg(feature = "text-layout")]
     pub fn field_font<R, S>(
         &self,
         objects: R,
         name: &[u8],
         rules: Rules,
-        limits: &Limits,
+        budget: &mut Budget,
         sink: &mut S,
     ) -> Result<FieldFont, Error>
     where
         R: Resolve<'o> + pdf_objects::Streams + Copy,
         S: Sink<Fault> + ?Sized,
     {
-        FieldFont::find(objects, self.fonts, name, rules, limits, sink)
+        FieldFont::find(objects, self.fonts, name, rules, budget, sink)
     }
 }
 
@@ -365,6 +382,8 @@ struct Walk<'o> {
     values: HashMap<(ObjectId, &'static str), Option<Arc<FieldValue<'o>>>>,
     seen: HashSet<ObjectId>,
     count: usize,
+    /// How deep a field is read ([`FIELD_DEPTH`](crate::FIELD_DEPTH)).
+    depth: usize,
 }
 
 /// The default resources (`/DR`) of the form `dict`, object `id`, and their
@@ -400,6 +419,7 @@ fn read_form<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     reader: &mut Reader<'_, R, S>,
     dict: &'o Dict,
     id: Option<ObjectId>,
+    caps: &Caps,
 ) -> Result<Form<'o>, Error> {
     let da = reader.bytes_entry(dict, id, "DA")?;
     let quadding = reader.int_entry(dict, id, "Q")?.map(Quadding::from_pdf_int);
@@ -420,6 +440,7 @@ fn read_form<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
         values: HashMap::new(),
         seen: HashSet::new(),
         count: 0,
+        depth: caps.depth,
     };
     let mut roots = Vec::new();
     if let Some((entries, within)) = reader.array_entry(dict, id, "Fields")? {
@@ -475,7 +496,7 @@ fn has_parent_dict<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     let mut quiet = Reader {
         objects,
         rules: reader.rules,
-        limits: reader.limits,
+        budget: &mut Budget::unlimited(),
         sink: &mut (),
     };
     let Some((obj, reached_id)) = quiet.reached(raw, within)? else {
@@ -500,7 +521,7 @@ fn is_field_kid<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     let mut quiet = Reader {
         objects,
         rules: reader.rules,
-        limits: reader.limits,
+        budget: &mut Budget::unlimited(),
         sink: &mut (),
     };
     let Some((obj, reached_id)) = quiet.reached(raw, within)? else {
@@ -518,7 +539,7 @@ fn is_field_kid<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
 
 /// Pass 2 over `/Fields` entries whose `/Parent` resolves to a dictionary: skips
 /// entries already reached via Pass 1 `/Kids`, and otherwise climbs `/Parent`
-/// (up to `Limits::depth`, cycle-safe) so ancestors are loaded and inherited
+/// (up to the walk's depth, cycle-safe) so ancestors are loaded and inherited
 /// from before attaching unreferenced children or widgets.
 fn attach_deferred<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     reader: &mut Reader<'_, R, S>,
@@ -537,7 +558,7 @@ fn attach_deferred<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
         let mut quiet = Reader {
             objects,
             rules: reader.rules,
-            limits: reader.limits,
+            budget: &mut Budget::unlimited(),
             sink: &mut (),
         };
         for &raw in deferred {
@@ -564,7 +585,7 @@ fn attach_deferred<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
             let mut quiet = Reader {
                 objects,
                 rules: reader.rules,
-                limits: reader.limits,
+                budget: &mut Budget::unlimited(),
                 sink: &mut (),
             };
             quiet.reached(raw, within)?
@@ -580,7 +601,7 @@ fn attach_deferred<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
             continue;
         };
 
-        // Climb `/Parent` references up to `Limits::depth`.
+        // Climb `/Parent` references up to the walk's depth.
         let mut ancestors: Vec<(&'o Object, ObjectId, Option<ObjectId>)> = Vec::new();
         let mut anchor: Option<(usize, ObjectId)> = None;
         {
@@ -588,7 +609,7 @@ fn attach_deferred<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
             let mut quiet = Reader {
                 objects,
                 rules: reader.rules,
-                limits: reader.limits,
+                budget: &mut Budget::unlimited(),
                 sink: &mut (),
             };
             let mut climbed = HashSet::new();
@@ -597,7 +618,7 @@ fn attach_deferred<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
             }
             let mut cur_dict = entry_dict;
             let mut cur_within = entry_id.or(within);
-            while ancestors.len() + 1 < reader.limits.depth {
+            while ancestors.len() + 1 < walk.depth {
                 let Some(p_raw) = cur_dict.get("Parent") else {
                     break;
                 };
@@ -760,10 +781,11 @@ fn node<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
         reader.say(within, raw.at(), Fault::FieldLoop(id));
         return Ok(Node::Skipped);
     }
+    // A unit of work each field and widget reached, and of memory what's
+    // kept of it, a field's size the larger.
     walk.count += 1;
-    if walk.count > reader.limits.fields {
-        return Err(Error::Limit(Cap::Fields));
-    }
+    reader.budget.charge_work(1)?;
+    reader.budget.charge_bytes(size_of::<Field<'_>>())?;
     if let Some((_, Some(parent_id))) = parent
         && reader.sink.wants()
         && dict.get("Parent").and_then(Object::as_reference) != Some(parent_id)
@@ -783,7 +805,7 @@ fn node<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
             index: 0,
         }));
     }
-    if depth >= reader.limits.depth {
+    if depth >= walk.depth {
         reader.say(id.or(within), None, Fault::TooDeep);
         return Ok(Node::Skipped);
     }
@@ -876,7 +898,7 @@ fn node<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     match kids {
         Some((entries, kids_within)) => {
             let mut mixed = false;
-            if depth + 1 < reader.limits.depth {
+            if depth + 1 < walk.depth {
                 for raw in entries {
                     if is_field_kid(reader, &walk.seen, raw, kids_within)? {
                         mixed = true;
@@ -995,24 +1017,21 @@ fn field_value<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     key: &'static str,
 ) -> Result<Option<FieldValue<'o>>, Error> {
     Ok(Some(match object.value() {
-        Value::String(Str::Bytes(bytes), _) => {
-            FieldValue::Text(text::decode_str(bytes, reader.rules))
-        }
+        Value::String(Str::Bytes(bytes), _) => FieldValue::Text(reader.decoded(bytes)?),
         Value::String(Str::Encrypted(_), _) => return Err(locked_string(id, key)),
         Value::Name(_) => FieldValue::State(object.as_name().unwrap_or_default()),
         Value::Array(items) => {
-            if items.len() > reader.limits.items {
-                return Err(Error::Limit(Cap::Items));
-            }
+            reader.budget.charge_work(items.len() as u64)?;
+            reader
+                .budget
+                .charge_bytes(items.len().saturating_mul(size_of::<String>()))?;
             let mut texts = Vec::with_capacity(items.len());
             for item in items {
                 let Some((item, item_id)) = reader.reached(item, id)? else {
                     continue;
                 };
                 match item.value() {
-                    Value::String(Str::Bytes(bytes), _) => {
-                        texts.push(text::decode_str(bytes, reader.rules));
-                    }
+                    Value::String(Str::Bytes(bytes), _) => texts.push(reader.decoded(bytes)?),
                     Value::String(Str::Encrypted(_), _) => {
                         return Err(locked_string(item_id, key));
                     }
@@ -1062,7 +1081,7 @@ fn own_entry<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     let mut quiet = Reader {
         objects,
         rules: reader.rules,
-        limits: reader.limits,
+        budget: &mut Budget::unlimited(),
         sink: &mut (),
     };
     match quiet.reached(raw, within) {

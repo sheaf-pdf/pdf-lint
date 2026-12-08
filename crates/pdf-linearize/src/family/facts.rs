@@ -5,6 +5,7 @@
 use std::collections::HashSet;
 use std::io;
 
+use pdf_objects::limits::Budget;
 use pdf_objects::object::{Dict, Object, ObjectId, Value};
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{Unreadable, Why};
@@ -19,11 +20,11 @@ use pdf_structure::{Document, Encryption, XrefKind};
 
 use super::graph::Prepared;
 use super::{Error, FirstPage, Options};
-use crate::Limits;
 use crate::check::{
     self, Attribute, Extent, Facts, FirstObject, HintData, HintFacts, PageFacts, Raw, RowEntry,
     RowFacts, SectionFacts, Sink, Unread, Verdict,
 };
+use crate::limits::Caps;
 use crate::phases::phase;
 use crate::plan::Kind;
 
@@ -306,7 +307,7 @@ fn decoded<S: ByteSource>(reading: &Reading<S>, id: ObjectId) -> Result<HintData
 /// [`unread_of`] says of an object on the way).
 fn page_tree<S: ByteSource>(
     reading: &Reading<S>,
-    limits: &Limits,
+    caps: &Caps,
     facts: &mut Facts,
 ) -> Result<(), Error> {
     // A tree of more pages than the check takes isn't judged, as one past
@@ -321,7 +322,7 @@ fn page_tree<S: ByteSource>(
         }
     };
     let table = match pages(reading, root, Rules::Iso, &mut ()) {
-        Ok(table) if table.len() > limits.pages => {
+        Ok(table) if table.len() > caps.pages => {
             facts.unread.pages = Some(Unread::Capped);
             return Ok(());
         }
@@ -371,8 +372,9 @@ fn page_tree<S: ByteSource>(
     Ok(())
 }
 
-/// The facts of the file `reading` reads, for [`check`](crate::check()), under
-/// `limits`, kept for nobody and read by whoever asks: its first object, each
+/// The facts of the file `reading` reads, for [`check`](crate::check()), what
+/// it reads of the document's name trees spent of `budget`, a unit of work a
+/// node, kept for nobody and read by whoever asks: its first object, each
 /// section's rows, its hint stream's data, decrypted where it's encrypted and a
 /// password opened it, its page tree and the graph of its objects, by a whole
 /// read where the file says it's linearized. A file that doesn't, or whose `/L`
@@ -381,8 +383,8 @@ fn page_tree<S: ByteSource>(
 /// caps, no key, or filters it doesn't take, is said as that, the hint
 /// stream's in its data ([`HintData::Unread`]), the sections' and the page
 /// tree's in [`Facts::unread`]. The caps are the reading's (its `read::Bounds`)
-/// and, on the page tree, pdf-semantics' (`PAGE_DEPTH` and `PAGES`), and
-/// [`Limits::pages`] on the pages it lists. A page tree's
+/// and, on the page tree, pdf-semantics' (`PAGE_DEPTH` and `PAGES`). A page
+/// tree's
 /// node in an object stream the reader doesn't decode, through filters it
 /// doesn't take or cut at its cap, the reader reads as damaged, so the tree
 /// is read without it, as the file's. A caller that holds the file read
@@ -392,8 +394,8 @@ fn page_tree<S: ByteSource>(
 /// # Errors
 ///
 /// Only where the source doesn't give its bytes ([`Error::Read`]).
-pub fn facts<S: ByteSource>(reading: &Reading<S>, limits: &Limits) -> Result<Facts, Error> {
-    facts_of(reading, None, limits)
+pub fn facts<S: ByteSource>(reading: &Reading<S>, budget: &mut Budget) -> Result<Facts, Error> {
+    facts_of(reading, None, &Caps::DEFAULT, budget)
 }
 
 /// The facts of the file `read` holds, as [`facts`] reads them of its reading
@@ -407,19 +409,25 @@ pub fn facts<S: ByteSource>(reading: &Reading<S>, limits: &Limits) -> Result<Fac
 /// Only where the source doesn't give its bytes ([`Error::Read`]).
 pub fn facts_with_reading<S: ByteSource>(
     read: &WithReading<S>,
-    limits: &Limits,
+    budget: &mut Budget,
 ) -> Result<Facts, Error> {
-    facts_of(read.reading(), Some(read.document()), limits)
+    facts_of(
+        read.reading(),
+        Some(read.document()),
+        &Caps::DEFAULT,
+        budget,
+    )
 }
 
 /// [`facts`], the graph made of `whole` where it's given, `reading`'s whole
-/// read, else of a whole read made now. Each read is a span of its own, with
-/// the `tracing` feature: the sections, the hint stream, the page tree and the
-/// graph.
-fn facts_of<S: ByteSource>(
+/// read, else of a whole read made now, stopping at `caps`. Each read is a span
+/// of its own, with the `tracing` feature: the sections, the hint stream, the
+/// page tree and the graph.
+pub(crate) fn facts_of<S: ByteSource>(
     reading: &Reading<S>,
     whole: Option<&Document>,
-    limits: &Limits,
+    caps: &Caps,
+    budget: &mut Budget,
 ) -> Result<Facts, Error> {
     phase!(DEBUG, "facts", bytes = reading.size());
     let mut facts = Facts::new(reading.size() as u64);
@@ -429,7 +437,7 @@ fn facts_of<S: ByteSource>(
     if reading.update().is_some() {
         facts.update = reading.facts().newest.map(|(at, _)| at as u64);
     }
-    if !check::linearized(&facts, limits) {
+    if !check::linearized(&facts) {
         return Ok(facts);
     }
     let read = {
@@ -451,12 +459,12 @@ fn facts_of<S: ByteSource>(
     };
     {
         phase!(DEBUG, "pages");
-        page_tree(reading, limits, &mut facts)?;
+        page_tree(reading, caps, &mut facts)?;
     }
     facts.objects = first_group_end(reading, &facts)?;
     facts.graph = {
         phase!(DEBUG, "graph");
-        graph(reading, whole, &facts, limits)?
+        graph(reading, whole, &facts, caps, budget)?
     };
     Ok(facts)
 }
@@ -495,7 +503,8 @@ fn graph<S: ByteSource>(
     reading: &Reading<S>,
     whole: Option<&Document>,
     facts: &Facts,
-    limits: &Limits,
+    caps: &Caps,
+    budget: &mut Budget,
 ) -> Result<Option<crate::Graph>, Error> {
     match reading.encryption() {
         Encryption::None | Encryption::Opened { .. } => {}
@@ -510,7 +519,7 @@ fn graph<S: ByteSource>(
         }
     };
     let mut options = Options::DEFAULT;
-    options.limits = *limits;
+    options.caps = *caps;
     let first_page = facts
         .first_object
         .as_ref()
@@ -519,12 +528,13 @@ fn graph<S: ByteSource>(
             _ => 0,
         });
     options.first_page = FirstPage::Index(first_page);
-    Ok((Prepared::of(doc, None, &options).ok())
+    Ok((Prepared::of(doc, None, &options, budget).ok())
         .map(|prepared| prepared.graph(Kind::Table, false, &HashSet::new())))
 }
 
 /// What [`facts`] reads of `reading`, [`check`](crate::check()) judged: a whole
-/// read where the file says it's linearized, so paid only by who asks.
+/// read where the file says it's linearized, so paid only by who asks. Both
+/// spend `budget`.
 ///
 /// # Errors
 ///
@@ -532,11 +542,11 @@ fn graph<S: ByteSource>(
 /// ([`Error::Read`]).
 pub fn check<S: ByteSource, K: Sink + ?Sized>(
     reading: &Reading<S>,
-    limits: &Limits,
+    budget: &mut Budget,
     sink: &mut K,
 ) -> Result<Verdict, Error> {
-    let facts = facts(reading, limits)?;
-    Ok(check::check(&facts, limits, sink))
+    let facts = facts(reading, budget)?;
+    Ok(check::check(&facts, budget, sink))
 }
 
 /// What [`facts_with_reading`] reads of the file `read` holds,
@@ -550,11 +560,11 @@ pub fn check<S: ByteSource, K: Sink + ?Sized>(
 /// bytes ([`Error::Read`]).
 pub fn check_with_reading<S: ByteSource, K: Sink + ?Sized>(
     read: &WithReading<S>,
-    limits: &Limits,
+    budget: &mut Budget,
     sink: &mut K,
 ) -> Result<Verdict, Error> {
-    let facts = facts_with_reading(read, limits)?;
-    Ok(check::check(&facts, limits, sink))
+    let facts = facts_with_reading(read, budget)?;
+    Ok(check::check(&facts, budget, sink))
 }
 
 #[cfg(test)]
@@ -564,9 +574,11 @@ mod tests {
     use std::ops::Range;
     use std::sync::atomic::{AtomicBool, Ordering};
 
+    use pdf_objects::limits::Bounds;
     use pdf_structure::read::Options as Open;
 
     use super::*;
+    use crate::{OBJECTS, PAGES};
 
     /// A file of a table whose trailer gives an `/XRefStm`.
     fn hybrid() -> Vec<u8> {
@@ -878,7 +890,7 @@ mod tests {
     /// The facts of `file`'s page tree alone.
     fn tree_of<S: ByteSource>(reading: &Reading<S>) -> Result<Facts, Error> {
         let mut facts = Facts::new(reading.size() as u64);
-        page_tree(reading, &Limits::DEFAULT, &mut facts).map(|()| facts)
+        page_tree(reading, &Caps::DEFAULT, &mut facts).map(|()| facts)
     }
 
     /// A catalog past the reader's cap on a chain of references isn't read, nor
@@ -986,5 +998,98 @@ mod tests {
             decoded(&reading, ObjectId::new(9, 0)).unwrap(),
             HintData::Undecodable
         );
+    }
+
+    /// A file of `pages` pages under one node, each with a content stream of
+    /// its own, plain.
+    fn pages_of(pages: u32) -> Vec<u8> {
+        let mut objects = vec!["<< /Type /Catalog /Pages 2 0 R >>".to_string()];
+        let kids: Vec<String> = (0..pages).map(|at| format!("{} 0 R", 3 + 2 * at)).collect();
+        objects.push(format!(
+            "<< /Type /Pages /Kids [{}] /Count {pages} /MediaBox [0 0 100 100] >>",
+            kids.join(" ")
+        ));
+        for at in 0..pages {
+            let content = 4 + 2 * at;
+            objects.push(format!(
+                "<< /Type /Page /Parent 2 0 R /Contents {content} 0 R >>"
+            ));
+            objects.push("<< /Length 2 >>\nstream\nq\nendstream".to_string());
+        }
+        let mut file = b"%PDF-1.7\n".to_vec();
+        let mut rows = String::new();
+        for (number, object) in (1..).zip(&objects) {
+            rows.push_str(&format!("{:010} 00000 n \n", file.len()));
+            file.extend_from_slice(format!("{number} 0 obj\n{object}\nendobj\n").as_bytes());
+        }
+        let at = file.len();
+        let size = objects.len() + 1;
+        file.extend_from_slice(
+            format!(
+                "xref\n0 {size}\n0000000000 65535 f \n{rows}trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{at}\n%%EOF\n"
+            )
+            .as_bytes(),
+        );
+        file
+    }
+
+    /// More pages than a plan or a check takes, [`PAGES`](crate::PAGES), set
+    /// small here as no test makes a million, or more numbers than a plan
+    /// takes, [`OBJECTS`](crate::OBJECTS), likewise: a document's tree isn't
+    /// laid out, nor its objects numbered; and of a linearized file, the hint
+    /// tables and the page tree aren't judged. At the count, they are.
+    #[test]
+    fn a_file_past_the_pages_or_objects_taken_is_refused_and_not_judged() {
+        use crate::family::linearize_bytes;
+        use crate::plan;
+
+        let file = pages_of(3);
+        let caps = |pages, objects| Caps { pages, objects };
+        let laid_out = |caps: Caps| {
+            let mut options = Options::DEFAULT;
+            options.caps = caps;
+            linearize_bytes(&file, &options)
+        };
+        let refused = laid_out(caps(2, OBJECTS)).unwrap_err();
+        assert!(
+            matches!(refused, Error::Pages(pages::Error::TooManyPages)),
+            "{refused:?}"
+        );
+        let refused = laid_out(caps(PAGES, 3)).unwrap_err();
+        assert!(
+            matches!(
+                refused,
+                Error::Plan(plan::Error::TooManyObjects { limit: 3, .. })
+            ),
+            "{refused:?}"
+        );
+        let out = laid_out(caps(3, OBJECTS)).unwrap();
+        assert_eq!(out, linearize_bytes(&file, &Options::DEFAULT).unwrap());
+
+        let reading = Reading::open(&out[..], &Open::DEFAULT).unwrap();
+        let budget = || Bounds::DEFAULT.budget();
+        let read = |caps: Caps| facts_of(&reading, None, &caps, &mut budget()).unwrap();
+        let whole = read(Caps::DEFAULT);
+        assert_eq!(read(caps(3, OBJECTS)), whole);
+        let two = caps(2, OBJECTS);
+        let facts = read(two);
+        assert_eq!(facts.unread.pages, Some(Unread::Capped));
+        assert!(facts.pages.is_empty());
+        let mut findings = Vec::new();
+        let verdict = check::checked(&facts, &two, &mut budget(), &mut findings);
+        assert!(verdict.linearized && verdict.holds && !verdict.judged_whole);
+        let fault = crate::hint::Error::TooManyPages { pages: 3, limit: 2 };
+        assert_eq!(
+            findings,
+            [
+                check::Finding::HintTablesCapped { fault },
+                check::Finding::PagesUnread {
+                    why: Unread::Capped
+                }
+            ]
+        );
+        let mut findings = Vec::new();
+        let verdict = check::checked(&whole, &Caps::DEFAULT, &mut budget(), &mut findings);
+        assert!(verdict.holds && verdict.judged_whole, "{findings:?}");
     }
 }

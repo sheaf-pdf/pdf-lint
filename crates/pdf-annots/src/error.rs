@@ -1,6 +1,7 @@
 //! Hard errors returned when reading or flattening annotations.
 
 use pdf_objects::Unreadable;
+use pdf_objects::limits::BudgetExhausted;
 
 use crate::limits::Cap;
 
@@ -8,9 +9,14 @@ use crate::limits::Cap;
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
-    /// One of [`Limits`](crate::Limits)'s caps was exceeded.
+    /// One of pdf-semantics' constants was passed.
     #[error("exceeded cap on {0}")]
     Limit(Cap),
+    /// What the read keeps, or the entries it reads, past what's left of the
+    /// caller's budget: a unit of work each entry of a page's `/Annots`, and
+    /// what's kept of each annotation in bytes of memory.
+    #[error(transparent)]
+    Budget(#[from] BudgetExhausted),
     /// An object or stream could not be read for a caller-level reason (locked
     /// encryption, reader cap, detached handle, or I/O failure).
     #[error("{0}")]

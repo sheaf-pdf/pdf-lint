@@ -146,8 +146,8 @@ pub fn claims<S: ByteSource, K: Sink<Fault> + ?Sized>(
 }
 
 /// Whether the file `reading` reads is linearized and its linearization
-/// holds (pdf-linearize's [`check`](pdf_linearize::family::check())), under
-/// [`Limits::linearize`]: a whole read only where the file says
+/// holds (pdf-linearize's [`check`](pdf_linearize::family::check())), within
+/// a budget of the file's bounds: a whole read only where the file says
 /// it's linearized. What's wrong with it is told to `sink`, and what the
 /// reader didn't read, for a cap, a password or filters it doesn't take, is
 /// said as not judged ([`Verdict::judged_whole`]), never as the file's.
@@ -181,7 +181,7 @@ pub fn linearized<S: ByteSource, K: check::Sink + ?Sized>(
     sink: &mut K,
 ) -> Result<Verdict, pdf_linearize::family::Error> {
     phase!(DEBUG, "linearized", bytes = reading.size());
-    pdf_linearize::family::check(reading, &limits.linearize, sink)
+    pdf_linearize::family::check(reading, &mut limits.bounds().budget(), sink)
 }
 
 /// Builds a [`DestTable`] from `reading`'s catalog (`/Names/Dests` and `/Dests`)

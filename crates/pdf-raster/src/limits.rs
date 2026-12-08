@@ -71,10 +71,12 @@ pub struct Limits {
     /// Maximum annotations evaluated per page (`4,096` by default).
     pub max_annots: usize,
     /// The bounds each image's decoding (`pdf-images`), each fallback font
-    /// program opened, and each color space, §7.10 function and
-    /// optional-content read (`pdf-color`, `pdf-semantics`) is given a fresh
-    /// budget of, and an ICC profile or a shading's sample data is decoded
-    /// within (their `stream_bytes`); [`Bounds::DEFAULT`] by default. Its
+    /// program opened, each color space, §7.10 function and optional-content
+    /// read (`pdf-color`, `pdf-semantics`), each read of a page's annotations
+    /// (`pdf-annots`) and of its form, and each widget's appearance made
+    /// (`pdf-forms`), is given a fresh budget of, and an ICC profile or a
+    /// shading's sample data is decoded within (their `stream_bytes`);
+    /// [`Bounds::DEFAULT`] by default. Its
     /// `work` and `memory` bound, too, the render's own counts across its
     /// content streams: the operators and the glyphs it draws (2,000,000 each
     /// at the most), the content bytes interpreted (256 MiB, a unit of work
@@ -84,10 +86,6 @@ pub struct Limits {
     /// 2,000,000 path segments, and whose memory no more than what's left to
     /// decompress and those segments held.
     pub bounds: Bounds,
-    /// Annotation inspection & appearance limits (`pdf-annots`).
-    pub annots: pdf_annots::Limits,
-    /// Interactive form tree & widget appearance limits (`pdf-forms`).
-    pub forms: pdf_forms::Limits,
 }
 
 impl Default for Limits {
@@ -131,7 +129,5 @@ impl Limits {
         max_scene_bytes: 134_217_728,
         max_annots: 4_096,
         bounds: Bounds::DEFAULT,
-        annots: pdf_annots::Limits::DEFAULT,
-        forms: pdf_forms::Limits::DEFAULT,
     };
 }

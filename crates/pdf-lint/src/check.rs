@@ -296,6 +296,14 @@ pub const CONTENT_BUDGET: usize = 2 << 30;
 /// and it's counted as not checked.
 pub const FONT_BUDGET: usize = 256 << 20;
 
+/// What the predicates read the file's trees within, a budget of these each
+/// walk they keep the result of (a name tree's, the form's fields' or the
+/// structure tree's): 1,000,000 nodes of work, and 16 MiB of memory, of the
+/// fields' fully qualified names or of what reading the structure tree's
+/// arrays again under other pages holds, numbers of ours, which ISO 32000-2
+/// doesn't set. Past them, what wasn't read is unknown, never false.
+const PREDICATE_BOUNDS: Bounds = Bounds::DEFAULT.with_work(1_000_000).with_memory(16 << 20);
+
 /// How a writer made an object it wrote.
 ///
 /// Exhaustive on purpose: an object a writer wrote is built whole or
@@ -1601,6 +1609,7 @@ fn walking<R>(
         .size(source.size())
         .extensions(&extensions)
         .latin(&latin)
+        .bounds(PREDICATE_BOUNDS)
         .grammar(grammar());
     let file = match &pages {
         Some(pages) => file.pages(pages),
@@ -1657,6 +1666,7 @@ fn walking<R>(
             let file = FileCx::new(dict, version, as_of)
                 .size(end.or(source.size()))
                 .extensions(&extensions)
+                .bounds(PREDICATE_BOUNDS)
                 .grammar(grammar());
             Earlier {
                 revision,

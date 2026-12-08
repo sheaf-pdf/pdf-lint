@@ -333,13 +333,13 @@ pub fn geom<'o, O: Resolve<'o>>(objects: O, page: &pages::Page<'o>) -> pdf_gfx::
     }
 }
 
-/// Reads `page`'s `/Annots` array under `rules` and `limits.annots` without
-/// collecting non-fatal faults.
+/// Reads `page`'s `/Annots` array under `rules`, within a budget of the
+/// file's bounds, without collecting non-fatal faults.
 ///
 /// # Errors
 ///
-/// [`Error::Annots`] if an annotation or action chain exceeds a cap or hits a
-/// locked/unreadable object.
+/// [`Error::Annots`] if an annotation or action chain exceeds a cap or the
+/// budget, or hits a locked/unreadable object.
 pub fn annots<'o, O: Resolve<'o>>(
     objects: O,
     page: &pages::Page<'o>,
@@ -369,20 +369,20 @@ where
     let Some(dict) = page.dict else {
         return Ok(Vec::new());
     };
-    let annots_limits = limits.reading_annots();
     Ok(pdf_annots::page_annots_with(
         objects,
         dict,
         page.id,
         rules,
-        &annots_limits,
+        &mut limits.bounds().budget(),
         sink,
     )?)
 }
 
 /// Plans flattening of `page`'s annotations according to `opts`
 /// ([`pdf_annots::plan_flatten`]), its `/Annots` and each appearance's
-/// `/BBox` and `/Matrix` read under `rules`.
+/// `/BBox` and `/Matrix` read under `rules`, within a budget of the file's
+/// bounds.
 ///
 /// `/Redact` marks stay on the page, undrawn, unless `opts` sets
 /// [`include_redactions`](pdf_annots::FlattenOpts::include_redactions):
@@ -403,7 +403,6 @@ pub fn plan_flatten<'o, O: Resolve<'o> + Copy>(
         return Ok(pdf_annots::FlattenPlan::default());
     };
     let resources = page.attribute(Inheritable::Resources).map(|r| r.written);
-    let annots_limits = limits.reading_annots();
     Ok(pdf_annots::plan_flatten(
         objects,
         dict,
@@ -411,7 +410,7 @@ pub fn plan_flatten<'o, O: Resolve<'o> + Copy>(
         resources,
         rules,
         opts,
-        &annots_limits,
+        &mut limits.bounds().budget(),
     )?)
 }
 

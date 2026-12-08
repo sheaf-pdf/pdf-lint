@@ -4,6 +4,7 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
+use pdf_objects::limits::Budget;
 use pdf_objects::object::{Dict, Object, ObjectId, Value};
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_semantics::pages::{Attribute, Inheritable, Origin, Pages, pages};
@@ -12,8 +13,8 @@ use pdf_structure::write::{self, Body, Encryptor};
 use pdf_structure::{Document, Source as _};
 
 use super::{Error, FirstPage, Options, PageTree};
-use crate::Limits;
 use crate::check;
+use crate::limits::Caps;
 use crate::plan::{Graph, Group, Kind, Page};
 
 /// The keys that name a font file (9.9).
@@ -58,11 +59,13 @@ pub(crate) struct Prepared<'d> {
 
 impl<'d> Prepared<'d> {
     /// `doc` read and its page tree's attributes pushed down, as far as nothing
-    /// refuses it, to be written under `encryptor`.
+    /// refuses it, to be written under `encryptor`, the name trees read for
+    /// where the first page and the files go spending `budget`'s work.
     pub(crate) fn of(
         doc: &'d Document,
         encryptor: Option<&Encryptor>,
         options: &Options<'_>,
+        budget: &mut Budget,
     ) -> Result<Prepared<'d>, Error> {
         let trailer = doc.trailer().dict();
         // The object that's the catalog, through any references to it: a
@@ -74,9 +77,8 @@ impl<'d> Prepared<'d> {
         let catalog_id = found.and_then(|(id, _)| id).ok_or(Error::NoCatalog)?;
         let catalog = doc.get_dict(catalog_id).ok_or(Error::NoCatalog)?;
         // A tree of more pages than a plan takes is refused, and the name
-        // trees are each read within the work the caller gives them.
-        let limits = &options.limits;
-        let table = pages_agreed(doc, catalog, limits)?;
+        // trees are read within the call's work.
+        let table = pages_agreed(doc, catalog, &options.caps)?;
 
         let left = write::encryption_objects(doc, encryptor);
         let values: Vec<ObjectId> = encryptor.map_or_else(Vec::new, |encryptor| {
@@ -144,7 +146,7 @@ impl<'d> Prepared<'d> {
             bodies,
             pages: pages_said,
             page_ids,
-            first_page: first_page(doc, catalog, &table, options.first_page, limits),
+            first_page: first_page(doc, catalog, &table, options.first_page, budget),
             tree_nodes,
             open: Vec::new(),
             groups: Vec::new(),
@@ -156,7 +158,7 @@ impl<'d> Prepared<'d> {
             dictionary,
             info,
         };
-        prepared.document_level(doc, catalog, limits);
+        prepared.document_level(doc, catalog, budget);
         // The trailer's /Encrypt and all its values (F.3.5).
         let named = prepared.dictionary.iter().map(|(id, _)| *id);
         let written = values.iter().copied();
@@ -168,8 +170,8 @@ impl<'d> Prepared<'d> {
     }
 
     /// Part 4 and part 9's groups, and the document parts' nodes (F.3.5,
-    /// F.3.10).
-    fn document_level(&mut self, doc: &'d Document, catalog: &'d Dict, limits: &Limits) {
+    /// F.3.10), the name trees read as far as `budget`'s work goes.
+    fn document_level(&mut self, doc: &'d Document, catalog: &'d Dict, budget: &mut Budget) {
         for key in [
             &b"ViewerPreferences"[..],
             b"PageMode",
@@ -238,20 +240,23 @@ impl<'d> Prepared<'d> {
             self.groups.push((Group::Renditions, roots(renditions)));
         }
         if let Some(files) = of_names(b"EmbeddedFiles") {
-            let walk = tree::names(doc, files, limits.tree_budget(), ());
-            let files = walk
+            let mut walk = tree::names(doc, files, budget.take(), ());
+            let files = (walk.by_ref())
                 .filter_map(Result::ok)
-                .flat_map(|(_, file)| roots(file));
-            self.groups.push((Group::EmbeddedFile, files.collect()));
+                .flat_map(|(_, file)| roots(file))
+                .collect();
+            *budget = walk.into_budget();
+            self.groups.push((Group::EmbeddedFile, files));
         }
         // A page by another name is still a page object (7.5.7).
         for key in [&b"Pages"[..], b"Templates"] {
             if let Some(templates) = of_names(key) {
-                let walk = tree::names(doc, templates, limits.tree_budget(), ());
-                let named = walk
+                let mut walk = tree::names(doc, templates, budget.take(), ());
+                let named = (walk.by_ref())
                     .filter_map(Result::ok)
                     .flat_map(|(_, page)| roots(page));
                 self.kept_out.extend(named);
+                *budget = walk.into_budget();
             }
         }
     }
@@ -582,13 +587,9 @@ fn font_files(bodies: &[(ObjectId, Body<'_>)]) -> HashSet<ObjectId> {
 
 /// The tree's pages, by ISO's rules, where PDFium's read the same: each a page
 /// of its own, numbered, whose inheritable attributes both read alike.
-fn pages_agreed<'d>(
-    doc: &'d Document,
-    catalog: &'d Dict,
-    limits: &Limits,
-) -> Result<Pages<'d>, Error> {
+fn pages_agreed<'d>(doc: &'d Document, catalog: &'d Dict, caps: &Caps) -> Result<Pages<'d>, Error> {
     let iso = pages(doc, catalog, Rules::Iso, &mut ()).map_err(Error::Pages)?;
-    if iso.len() > limits.pages {
+    if iso.len() > caps.pages {
         return Err(Error::Pages(pdf_semantics::pages::Error::TooManyPages));
     }
     let pdfium = pages(doc, catalog, Rules::Pdfium, &mut ()).map_err(Error::Pages)?;
@@ -878,20 +879,20 @@ fn page_references(dict: &Dict, refs: &mut Vec<ObjectId>) {
 }
 
 /// The place of the page that opens first: `first`'s, or where `/OpenAction`
-/// opens, if that's a page of the tree, or 0. A name tree is read under
-/// `limits`.
+/// opens, if that's a page of the tree, or 0. A name tree is read as far as
+/// `budget`'s work goes.
 fn first_page(
     doc: &Document,
     catalog: &Dict,
     table: &Pages<'_>,
     first: FirstPage,
-    limits: &Limits,
+    budget: &mut Budget,
 ) -> u32 {
     let action = match first {
         FirstPage::Index(index) => return index,
         FirstPage::OpenAction => catalog.get(b"OpenAction"),
     };
-    let Some(page) = action.and_then(|action| opens_at(doc, catalog, action, limits)) else {
+    let Some(page) = action.and_then(|action| opens_at(doc, catalog, action, budget)) else {
         return 0;
     };
     let place = table.iter().position(|listed| listed.id == Some(page));
@@ -900,7 +901,12 @@ fn first_page(
 
 /// The page object an `/OpenAction` opens at: a destination, or a `/GoTo`
 /// action's.
-fn opens_at(doc: &Document, catalog: &Dict, action: &Object, limits: &Limits) -> Option<ObjectId> {
+fn opens_at(
+    doc: &Document,
+    catalog: &Dict,
+    action: &Object,
+    budget: &mut Budget,
+) -> Option<ObjectId> {
     let (_, action) = doc.dereference(action)?;
     let destination = match dict_of(action) {
         Some(dict) => {
@@ -909,17 +915,17 @@ fn opens_at(doc: &Document, catalog: &Dict, action: &Object, limits: &Limits) ->
         }
         None => action,
     };
-    destination_page(doc, catalog, destination, limits)
+    destination_page(doc, catalog, destination, budget)
 }
 
 /// The page object a destination names: an array's first element, by way of a
 /// name (the catalog's `/Dests`) or a string (the name dictionary's `/Dests`,
-/// read under `limits`) where it's named (12.3.2).
+/// read as far as `budget`'s work goes) where it's named (12.3.2).
 fn destination_page(
     doc: &Document,
     catalog: &Dict,
     destination: &Object,
-    limits: &Limits,
+    budget: &mut Budget,
 ) -> Option<ObjectId> {
     let (_, destination) = doc.dereference(destination)?;
     let target = match destination.value() {
@@ -933,11 +939,12 @@ fn destination_page(
             let wanted = text.as_bytes()?;
             let names = catalog.get(b"Names")?;
             let names = dict_of(doc.dereference(names)?.1)?;
-            let walk = tree::names(doc, names.get(b"Dests")?, limits.tree_budget(), ());
-            let found = walk
+            let mut walk = tree::names(doc, names.get(b"Dests")?, budget.take(), ());
+            let found = (walk.by_ref())
                 .filter_map(Result::ok)
-                .find(|(key, _)| *key == wanted)?;
-            found.1
+                .find(|(key, _)| *key == wanted);
+            *budget = walk.into_budget();
+            found?.1
         }
         _ => return None,
     };

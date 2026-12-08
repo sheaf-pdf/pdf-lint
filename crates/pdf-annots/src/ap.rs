@@ -5,12 +5,12 @@ use std::fmt;
 
 use pdf_gfx::{Matrix, Point, Rect};
 use pdf_objects::fault::Sink;
+use pdf_objects::limits::Budget;
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{Dict, ObjectId, Resolve, Value};
 
 use crate::error::Error;
 use crate::fault::Fault;
-use crate::limits::Limits;
 use crate::resolve::Reader;
 
 /// Which slot of `/AP` is selected (ISO 32000-2 §12.5.5 Table 170).
@@ -141,9 +141,8 @@ impl Appearances {
         dict: &'o Dict,
         id: Option<ObjectId>,
         rules: Rules,
-        limits: &Limits,
     ) -> Result<Option<Self>, Error> {
-        Self::read_with(objects, dict, id, rules, limits, &mut ())
+        Self::read_with(objects, dict, id, rules, &mut ())
     }
 
     /// As [`Self::read`], reporting recoverable ISO 32000-2 departures in
@@ -157,13 +156,14 @@ impl Appearances {
         dict: &'o Dict,
         id: Option<ObjectId>,
         rules: Rules,
-        limits: &Limits,
         sink: &mut S,
     ) -> Result<Option<Self>, Error> {
+        // Its streams' ids and states' names, of the file's own dictionaries:
+        // nothing a budget bounds.
         let mut reader = Reader {
             objects,
             rules,
-            limits,
+            budget: &mut Budget::unlimited(),
             sink,
         };
         read_appearances(&mut reader, dict, id)
@@ -325,13 +325,13 @@ pub fn stream_placement_matrix<'o, R: Resolve<'o>>(
     stream_id: ObjectId,
     annot_rect: Rect,
     rules: Rules,
-    limits: &crate::limits::Limits,
 ) -> Result<Option<(Rect, Matrix, Matrix)>, Error> {
     let mut dummy = ();
+    // Two arrays of numbers: nothing a budget bounds.
     let mut reader = Reader {
         objects,
         rules,
-        limits,
+        budget: &mut Budget::unlimited(),
         sink: &mut dummy,
     };
     let Some((obj, id)) = reader.resolve_id(stream_id)? else {

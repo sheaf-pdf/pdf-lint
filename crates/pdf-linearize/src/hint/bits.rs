@@ -1,11 +1,13 @@
 //! Bits, high-order first, through bitstream-io, with what a hint table wants
-//! around them: a position to say where a read went wrong, a cap, and nothing
-//! of that crate's in what the rest of the module sees.
+//! around them: a position to say where a read went wrong, the budget its
+//! entries are charged to, and nothing of that crate's in what the rest of the
+//! module sees.
 
 use bitstream_io::{BigEndian, BitRead, BitReader, BitWrite, BitWriter};
 
+use pdf_objects::limits::Budget;
+
 use super::Error;
-use crate::Limits;
 
 /// The most bits a field of a hint table has (F.4.2).
 const WIDEST: u32 = 32;
@@ -15,35 +17,23 @@ pub(super) const fn width_of(value: u64) -> u16 {
     (u64::BITS - value.leading_zeros()) as u16
 }
 
-/// A table's bits, being read.
-pub(super) struct Reader<'a> {
+/// A table's bits, being read, its entries charged to `budget`.
+pub(super) struct Reader<'a, 'b> {
     bits: BitReader<&'a [u8], BigEndian>,
     len: u64,
     at: u64,
-    charged: u64,
-    limit: u64,
+    budget: &'b mut Budget,
 }
 
-impl<'a> Reader<'a> {
-    /// The bits of `data`, from its first, nothing charged yet.
-    pub(super) fn new(data: &'a [u8], limits: &Limits) -> Reader<'a> {
+impl<'a, 'b> Reader<'a, 'b> {
+    /// The bits of `data`, from its first, its entries charged to `budget`.
+    pub(super) fn new(data: &'a [u8], budget: &'b mut Budget) -> Reader<'a, 'b> {
         Reader {
             bits: BitReader::new(data),
             len: data.len() as u64 * 8,
             at: 0,
-            charged: 0,
-            limit: limits.hint_entries,
+            budget,
         }
-    }
-
-    /// What's been charged to this count of entries, by this table and before.
-    pub(super) fn charged(&self) -> u64 {
-        self.charged
-    }
-
-    /// Goes on from a count of entries other tables have charged.
-    pub(super) fn charged_already(&mut self, charged: u64) {
-        self.charged = charged;
     }
 
     /// The next `width` bits, a field of what `what` says, `width` at most 32.
@@ -112,15 +102,16 @@ impl<'a> Reader<'a> {
         Ok(())
     }
 
-    /// `entries` more of what a width of 0 could otherwise have for nothing.
-    pub(super) fn charge(&mut self, entries: u64) -> Result<(), Error> {
-        self.charged = self.charged.saturating_add(entries);
-        if self.charged > self.limit {
-            return Err(Error::TooManyEntries {
-                entries: self.charged,
-                limit: self.limit,
-            });
-        }
+    /// `entries` more of what a width of 0 could otherwise have for nothing,
+    /// each `each` bytes kept: a unit of work each, and their bytes of memory,
+    /// before there's room made for them.
+    pub(super) fn charge(&mut self, entries: u64, each: usize) -> Result<(), Error> {
+        self.budget.charge_work(entries)?;
+        let bytes = usize::try_from(entries)
+            .ok()
+            .and_then(|entries| entries.checked_mul(each))
+            .unwrap_or(usize::MAX);
+        self.budget.charge_bytes(bytes)?;
         Ok(())
     }
 }
@@ -221,9 +212,9 @@ mod tests {
     /// behaves otherwise fails.
     #[test]
     fn its_widths_and_its_end_are_as_a_table_wants() {
-        let limits = Limits::DEFAULT;
+        let mut budget = Budget::unlimited();
         let data = [0xAB, 0xCD, 0xEF, 0x01, 0x80];
-        let mut bits = Reader::new(&data, &limits);
+        let mut bits = Reader::new(&data, &mut budget);
         // A width of 0 gives 0 and takes nothing.
         assert_eq!(bits.field(0, "none"), Ok(0));
         assert_eq!(bits.at, 0);

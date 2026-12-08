@@ -7,7 +7,7 @@ use pdf_content_streams::Color;
 use pdf_fonts::Std14;
 use pdf_gfx::{BoxBorder, BoxBorderStyle, DefaultAppearance, UnencodableChar};
 use pdf_objects::fault::Place;
-use pdf_objects::limits::Budget;
+use pdf_objects::limits::{Bounds, Budget, BudgetExhausted};
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{Dict, Object, ObjectId, Resolve, Streams, Unreadable, Why, WithStreams, dict};
 
@@ -15,7 +15,7 @@ use super::{
     Appearance, ComboBox, FieldChoice, FieldFont, ListBox, Unmade, WidgetChoice, WidgetLook,
     choice_for_widget, combo_box, field_choice, list_box, widget_choice,
 };
-use crate::{Cap, Fault, Form, Limits};
+use crate::{Fault, Form};
 
 type Objects = BTreeMap<ObjectId, Object>;
 
@@ -42,26 +42,40 @@ fn text(content: &[u8]) -> &str {
     std::str::from_utf8(content).unwrap()
 }
 
-/// A combo box's appearance in Helvetica under `limits`.
+/// A combo box's appearance in Helvetica under `bounds`.
 fn combo_in(
     combo: &ComboBox<'_>,
     look: &WidgetLook<'_>,
     da: &DefaultAppearance,
-    limits: &Limits,
+    bounds: &Bounds,
 ) -> Result<Appearance, Unmade> {
     let font = helvetica();
-    combo_box(combo, look, da, font.res().unwrap(), &font.layout(), limits)
+    combo_box(
+        combo,
+        look,
+        da,
+        font.res().unwrap(),
+        &font.layout(),
+        &mut bounds.budget(),
+    )
 }
 
-/// A list box's appearance in Helvetica under `limits`.
+/// A list box's appearance in Helvetica under `bounds`.
 fn list_in(
     list: &ListBox<'_>,
     look: &WidgetLook<'_>,
     da: &DefaultAppearance,
-    limits: &Limits,
+    bounds: &Bounds,
 ) -> Result<Appearance, Unmade> {
     let font = helvetica();
-    list_box(list, look, da, font.res().unwrap(), &font.layout(), limits)
+    list_box(
+        list,
+        look,
+        da,
+        font.res().unwrap(),
+        &font.layout(),
+        &mut bounds.budget(),
+    )
 }
 
 /// Each string's origin in `content`, from its `Tm`, and the string.
@@ -107,7 +121,7 @@ fn a_combo_shows_its_text_in_the_box_beside_its_drop_button() {
     let mut look = WidgetLook::new(100.0, 20.0);
     look.border_color = Some(Color::Gray(0.0));
     let ten = da("/Helv 10 Tf 0 0 1 rg");
-    let made = combo_in(&ComboBox::new("Label two"), &look, &ten, &Limits::DEFAULT).unwrap();
+    let made = combo_in(&ComboBox::new("Label two"), &look, &ten, &Bounds::DEFAULT).unwrap();
     let content = text(&made.content);
     // The text box is the box less its border and the button's 13 points:
     // the text at its left edge, at its middle.
@@ -128,7 +142,7 @@ fn a_combo_shows_its_text_in_the_box_beside_its_drop_button() {
         &ComboBox::new("Label two"),
         &look,
         &da("/Helv 0 Tf 0 g"),
-        &Limits::DEFAULT,
+        &Bounds::DEFAULT,
     )
     .unwrap();
     let [(_, y, _)] = shown(&auto.content).try_into().unwrap();
@@ -138,7 +152,7 @@ fn a_combo_shows_its_text_in_the_box_beside_its_drop_button() {
     // No drop button: the text has the whole box, and nothing follows it.
     let mut whole = ComboBox::new("Label two");
     whole.drop_button = false;
-    let made = combo_in(&whole, &look, &ten, &Limits::DEFAULT).unwrap();
+    let made = combo_in(&whole, &look, &ten, &Bounds::DEFAULT).unwrap();
     let content = text(&made.content);
     assert!(content.contains("/Tx BMC\nq\n1 1 98 18 re\nW\nn\n"));
     assert!(content.ends_with("EMC\n"));
@@ -149,14 +163,14 @@ fn a_combo_shows_its_text_in_the_box_beside_its_drop_button() {
         &ComboBox::new("A long label that passes the box"),
         &look,
         &ten,
-        &Limits::DEFAULT,
+        &Bounds::DEFAULT,
     )
     .unwrap();
     assert!(long.overflowed);
     assert!(text(&long.content).contains("1 1 85 18 re\nW\nn\n"));
 
     // No text: an empty `/Tx`, the button after it, and no font.
-    let empty = combo_in(&ComboBox::new(""), &look, &ten, &Limits::DEFAULT).unwrap();
+    let empty = combo_in(&ComboBox::new(""), &look, &ten, &Bounds::DEFAULT).unwrap();
     assert!(text(&empty.content).contains("Q\n/Tx BMC\nEMC\nq\n"));
     assert!(empty.needs.0.is_empty());
     assert_eq!((empty.font_size, empty.overflowed), (0.0, false));
@@ -172,7 +186,7 @@ fn a_narrow_or_low_combo_is_drawn_as_pdfium_draws_it() {
         &ComboBox::new("a"),
         &WidgetLook::new(12.0, 20.0),
         &small,
-        &Limits::DEFAULT,
+        &Bounds::DEFAULT,
     )
     .unwrap();
     assert!(text(&narrow.content).contains("-2 1 3 18 re\nW\nn\n"));
@@ -185,7 +199,7 @@ fn a_narrow_or_low_combo_is_drawn_as_pdfium_draws_it() {
         &ComboBox::new("a"),
         &WidgetLook::new(40.0, 7.0),
         &small,
-        &Limits::DEFAULT,
+        &Bounds::DEFAULT,
     )
     .unwrap();
     assert_eq!(filled(&low.content, BUTTON), [[26.0, 1.0, 13.0, 5.0]]);
@@ -203,7 +217,7 @@ fn a_list_highlights_its_selection_from_its_top_and_writes_no_line_below() {
     let mut list = ListBox::new(&labels);
     // In any order, given twice, and past the labels: bravo and delta.
     list.selected = &[3, 1, 1, 99];
-    let made = list_in(&list, &look, &ten, &Limits::DEFAULT).unwrap();
+    let made = list_in(&list, &look, &ten, &Bounds::DEFAULT).unwrap();
     let content = text(&made.content);
     assert!(content.starts_with("/Tx BMC\nq\n1 1 78 38 re\nW\nn\n"));
     assert!(content.ends_with("Q\nEMC\n"));
@@ -231,7 +245,7 @@ fn a_list_highlights_its_selection_from_its_top_and_writes_no_line_below() {
     // From the top index: what's above it isn't shown, nor its selection.
     list.top = 2;
     list.selected = &[1];
-    let made = list_in(&list, &look, &ten, &Limits::DEFAULT).unwrap();
+    let made = list_in(&list, &look, &ten, &Bounds::DEFAULT).unwrap();
     let words: Vec<String> = shown(&made.content)
         .into_iter()
         .map(|(_, _, s)| s)
@@ -245,7 +259,7 @@ fn a_list_highlights_its_selection_from_its_top_and_writes_no_line_below() {
         &ListBox::new(&labels),
         &look,
         &da("/Helv 0 Tf 0 g"),
-        &Limits::DEFAULT,
+        &Bounds::DEFAULT,
     )
     .unwrap();
     assert_eq!(twelve.font_size, 12.0);
@@ -258,7 +272,7 @@ fn a_list_highlights_its_selection_from_its_top_and_writes_no_line_below() {
     let gap = ["alpha", "", "charlie"];
     let mut list = ListBox::new(&gap);
     list.selected = &[1];
-    let made = list_in(&list, &look, &ten, &Limits::DEFAULT).unwrap();
+    let made = list_in(&list, &look, &ten, &Bounds::DEFAULT).unwrap();
     let lines = shown(&made.content);
     assert_eq!(lines.len(), 2);
     assert!(near(lines[1].1, 6.17));
@@ -266,47 +280,52 @@ fn a_list_highlights_its_selection_from_its_top_and_writes_no_line_below() {
 
     // A label wider than the box overflows it, though every line fits.
     let wide = ["A label much wider than its box"];
-    let made = list_in(&ListBox::new(&wide), &look, &ten, &Limits::DEFAULT).unwrap();
+    let made = list_in(&ListBox::new(&wide), &look, &ten, &Bounds::DEFAULT).unwrap();
     assert!(made.overflowed);
 
     // No line: an empty `/Tx`, as for no option or a top past them all.
     let mut past = ListBox::new(&labels);
     past.top = 5;
     for list in [ListBox::new(&[]), past] {
-        let made = list_in(&list, &look, &ten, &Limits::DEFAULT).unwrap();
+        let made = list_in(&list, &look, &ten, &Bounds::DEFAULT).unwrap();
         assert_eq!(text(&made.content), "/Tx BMC\nEMC\n");
         assert_eq!((made.font_size, made.overflowed), (0.0, false));
     }
 }
 
-/// A list box's lines from its top past `Limits::items`, or their bytes
-/// past `Limits::text`, are refused before anything is laid out: before a
-/// label the font lacks or a box with no width is found.
+/// A list box's lines from its top, a unit of work each, and their bytes,
+/// charged to the budget's memory, past what's left of it are refused before
+/// anything is laid out: before a label the font lacks or a box with no
+/// width is found.
 #[test]
-fn a_list_past_its_caps_is_refused_before_its_laid_out() {
+fn a_list_past_its_budget_is_refused_before_its_laid_out() {
     let labels = ["\u{2603}", "b", "c", "d", "e"];
     let look = WidgetLook::new(80.0, 40.0);
     let ten = da("/Helv 10 Tf 0 g");
-    let mut limits = Limits::DEFAULT;
-    limits.items = 3;
+    let bounds = Bounds::DEFAULT.with_work(3);
     let mut list = ListBox::new(&labels);
     for look in [look, WidgetLook::new(0.0, 0.0)] {
         assert_eq!(
-            list_in(&list, &look, &ten, &limits),
-            Err(Unmade::Limit(Cap::Items))
+            list_in(&list, &look, &ten, &bounds),
+            Err(Unmade::Budget(BudgetExhausted::Work {
+                used: 0,
+                requested: 5,
+                limit: 3,
+            }))
         );
     }
-    // From the third, three lines: within the cap.
+    // From the third, three lines: within the work.
     list.top = 2;
-    assert!(list_in(&list, &look, &ten, &limits).is_ok());
-    let mut limits = Limits::DEFAULT;
-    limits.text = 2;
+    assert!(list_in(&list, &look, &ten, &bounds).is_ok());
     assert_eq!(
-        list_in(&list, &look, &ten, &limits),
-        Err(Unmade::Limit(Cap::Text))
+        list_in(&list, &look, &ten, &Bounds::DEFAULT.with_memory(2)),
+        Err(Unmade::Budget(BudgetExhausted::Bytes {
+            used: 0,
+            requested: 3,
+            limit: 2,
+        }))
     );
-    limits.text = 3;
-    assert!(list_in(&list, &look, &ten, &limits).is_ok());
+    assert!(list_in(&list, &look, &ten, &Bounds::DEFAULT.with_memory(3)).is_ok());
 }
 
 #[test]
@@ -314,7 +333,7 @@ fn a_character_the_font_lacks_is_refused_with_its_option_and_offset() {
     let look = WidgetLook::new(80.0, 40.0);
     let ten = da("/Helv 10 Tf 0 g");
     assert_eq!(
-        combo_in(&ComboBox::new("ab\u{2603}"), &look, &ten, &Limits::DEFAULT),
+        combo_in(&ComboBox::new("ab\u{2603}"), &look, &ten, &Bounds::DEFAULT),
         Err(Unmade::Unencodable(UnencodableChar {
             at: 2,
             character: '\u{2603}'
@@ -323,7 +342,7 @@ fn a_character_the_font_lacks_is_refused_with_its_option_and_offset() {
     let labels = ["\u{2603}", "a", "x\u{2603}", "c"];
     let mut list = ListBox::new(&labels);
     list.top = 1;
-    let refused = list_in(&list, &look, &ten, &Limits::DEFAULT).unwrap_err();
+    let refused = list_in(&list, &look, &ten, &Bounds::DEFAULT).unwrap_err();
     assert_eq!(
         refused,
         Unmade::UnencodableOption {
@@ -340,7 +359,7 @@ fn a_character_the_font_lacks_is_refused_with_its_option_and_offset() {
     );
     // A label below the box isn't written, so isn't refused.
     let low = ["a", "b", "c", "d", "\u{2603}"];
-    assert!(list_in(&ListBox::new(&low), &look, &ten, &Limits::DEFAULT).is_ok());
+    assert!(list_in(&ListBox::new(&low), &look, &ten, &Bounds::DEFAULT).is_ok());
 }
 
 #[test]
@@ -351,11 +370,11 @@ fn choices_refuse_no_box_numbers_not_finite_and_text_past_its_cap() {
     let combo = ComboBox::new("a");
     let no_box = WidgetLook::new(0.0, 20.0);
     assert_eq!(
-        combo_in(&combo, &no_box, &ten, &Limits::DEFAULT),
+        combo_in(&combo, &no_box, &ten, &Bounds::DEFAULT),
         Err(Unmade::NoBox)
     );
     assert_eq!(
-        list_in(&list, &no_box, &ten, &Limits::DEFAULT),
+        list_in(&list, &no_box, &ten, &Bounds::DEFAULT),
         Err(Unmade::NoBox)
     );
     let look = WidgetLook::new(80.0, 40.0);
@@ -365,25 +384,28 @@ fn choices_refuse_no_box_numbers_not_finite_and_text_past_its_cap() {
     nan.color = Some(Color::Gray(f32::NAN));
     for da in [&huge, &nan] {
         assert_eq!(
-            combo_in(&combo, &look, da, &Limits::DEFAULT),
+            combo_in(&combo, &look, da, &Bounds::DEFAULT),
             Err(Unmade::NotFinite)
         );
         assert_eq!(
-            list_in(&list, &look, da, &Limits::DEFAULT),
+            list_in(&list, &look, da, &Bounds::DEFAULT),
             Err(Unmade::NotFinite)
         );
     }
     let mut border = look;
     border.border = BoxBorder::new(f32::INFINITY, BoxBorderStyle::Beveled);
     assert_eq!(
-        combo_in(&combo, &border, &ten, &Limits::DEFAULT),
+        combo_in(&combo, &border, &ten, &Bounds::DEFAULT),
         Err(Unmade::NotFinite)
     );
-    let mut limits = Limits::DEFAULT;
-    limits.text = 3;
+    let bounds = Bounds::DEFAULT.with_memory(3);
     assert_eq!(
-        combo_in(&ComboBox::new("four"), &look, &ten, &limits),
-        Err(Unmade::Limit(Cap::Text))
+        combo_in(&ComboBox::new("four"), &look, &ten, &bounds),
+        Err(Unmade::Budget(BudgetExhausted::Bytes {
+            used: 0,
+            requested: 4,
+            limit: 3,
+        }))
     );
 }
 
@@ -487,14 +509,13 @@ fn a_choice_widget_is_read_for_its_text_or_its_options() {
     });
     let (objects, catalog) = form_of(fields, vec![(30, Object::from(list))]);
     let source = reading(&objects);
-    let limits = Limits::DEFAULT;
     for rules in [Rules::Iso, Rules::Pdfium] {
-        let form = Form::read(source, &catalog, rules, &limits)
+        let form = Form::read(source, &catalog, rules, &mut Budget::default())
             .unwrap()
             .unwrap();
         let read = |name: &str| {
             let field = &form.fields()[form.find(name).unwrap()];
-            field_choice(field, source, rules, &limits, &mut ()).unwrap()
+            field_choice(field, source, rules, &mut Budget::default(), &mut ()).unwrap()
         };
         for (name, shown) in [
             ("label", "Label two"),
@@ -519,7 +540,15 @@ fn a_choice_widget_is_read_for_its_text_or_its_options() {
         assert_eq!((list.selected, list.top), (&[0, 2][..], 1));
         let field = &form.fields()[form.find("lists.multi").unwrap()];
         let widget = &field.widgets()[0];
-        let of_widget = widget_choice(field, widget, &multi, source, rules, &limits, &mut ());
+        let of_widget = widget_choice(
+            field,
+            widget,
+            &multi,
+            source,
+            rules,
+            &mut Budget::default(),
+            &mut (),
+        );
         let of_widget = of_widget.unwrap();
         assert!(std::ptr::eq(of_widget.choice(), &multi));
         assert_eq!(of_widget.font_name(), Some(&b"Helv"[..]));
@@ -527,14 +556,14 @@ fn a_choice_widget_is_read_for_its_text_or_its_options() {
         let font = helvetica();
         let res = font.res().unwrap();
         assert_eq!(
-            of_widget.make(res.clone(), &font.layout(), &limits),
+            of_widget.make(res.clone(), &font.layout(), &mut Budget::default()),
             list_box(
                 &list,
                 &of_widget.look(),
                 of_widget.default_appearance(),
                 res,
                 &font.layout(),
-                &limits
+                &mut Budget::default()
             )
         );
     }
@@ -586,18 +615,28 @@ fn no_value_selects_nothing_whatever_the_indices() {
     ];
     let (objects, catalog) = form_of(fields, Vec::new());
     let source = reading(&objects);
-    let limits = Limits::DEFAULT;
     for rules in [Rules::Iso, Rules::Pdfium] {
-        let form = Form::read(source, &catalog, rules, &limits)
+        let form = Form::read(source, &catalog, rules, &mut Budget::default())
             .unwrap()
             .unwrap();
         for field in form.fields() {
             let name = field.partial_name().unwrap();
-            assert_eq!(field.selection(source, rules, &limits), Ok(Vec::new()));
-            let read = field_choice(field, source, rules, &limits, &mut ()).unwrap();
+            assert_eq!(
+                field.selection(source, rules, &mut Budget::default()),
+                Ok(Vec::new())
+            );
+            let read = field_choice(field, source, rules, &mut Budget::default(), &mut ()).unwrap();
             assert!(read.selected().is_empty(), "{name}");
             let widget = &field.widgets()[0];
-            let made = choice_for_widget(&form, field, widget, source, rules, &limits, &mut ());
+            let made = choice_for_widget(
+                &form,
+                field,
+                widget,
+                source,
+                rules,
+                &mut Budget::default(),
+                &mut (),
+            );
             let content = made.unwrap().appearance.content;
             let content = String::from_utf8(content).unwrap();
             assert!(
@@ -638,15 +677,14 @@ fn a_fields_options_are_read_once_for_its_widgets() {
         .collect();
     let (objects, catalog) = form_of(fields, widgets);
     let source = reading(&objects);
-    let limits = Limits::DEFAULT;
-    let form = Form::read(source, &catalog, Rules::Iso, &limits)
+    let form = Form::read(source, &catalog, Rules::Iso, &mut Budget::default())
         .unwrap()
         .unwrap();
     let field = &form.fields()[0];
     assert_eq!(field.widgets().len(), 4);
 
     let mut told: Vec<(Place, Fault)> = Vec::new();
-    let read = field_choice(field, source, Rules::Iso, &limits, &mut told).unwrap();
+    let read = field_choice(field, source, Rules::Iso, &mut Budget::default(), &mut told).unwrap();
     let of = |key| {
         let wrong = Fault::WrongType { key };
         told.iter().filter(|(_, fault)| *fault == wrong).count()
@@ -662,7 +700,7 @@ fn a_fields_options_are_read_once_for_its_widgets() {
             &read,
             source,
             Rules::Iso,
-            &limits,
+            &mut Budget::default(),
             &mut of_widgets,
         )
         .unwrap();
@@ -714,17 +752,17 @@ fn a_choice_is_made_from_its_widget_in_its_font() {
     ];
     let (objects, catalog) = form_of(fields, Vec::new());
     let source = reading(&objects);
-    let limits = Limits::DEFAULT;
-    let form = Form::read(source, &catalog, Rules::Iso, &limits)
+    let form = Form::read(source, &catalog, Rules::Iso, &mut Budget::default())
         .unwrap()
         .unwrap();
     let [combo, list, unnamed, text_field, button] = form.fields() else {
         panic!("five fields")
     };
-    let of_combo = field_choice(combo, source, Rules::Iso, &limits, &mut ()).unwrap();
+    let of_combo =
+        field_choice(combo, source, Rules::Iso, &mut Budget::default(), &mut ()).unwrap();
     for field in [text_field, button] {
         let widget = &field.widgets()[0];
-        let read = field_choice(field, source, Rules::Iso, &limits, &mut ());
+        let read = field_choice(field, source, Rules::Iso, &mut Budget::default(), &mut ());
         assert_eq!(read.unwrap_err(), Unmade::NotChoice);
         let read = widget_choice(
             field,
@@ -732,11 +770,19 @@ fn a_choice_is_made_from_its_widget_in_its_font() {
             &of_combo,
             source,
             Rules::Iso,
-            &limits,
+            &mut Budget::default(),
             &mut (),
         );
         assert_eq!(read.unwrap_err(), Unmade::NotChoice);
-        let made = choice_for_widget(&form, field, widget, source, Rules::Iso, &limits, &mut ());
+        let made = choice_for_widget(
+            &form,
+            field,
+            widget,
+            source,
+            Rules::Iso,
+            &mut Budget::default(),
+            &mut (),
+        );
         assert_eq!(made.unwrap_err(), Unmade::NotChoice);
     }
 
@@ -744,11 +790,20 @@ fn a_choice_is_made_from_its_widget_in_its_font() {
         let field: &crate::Field<'_> = field;
         let widget = &field.widgets()[0];
         let mut told: Vec<(Place, Fault)> = Vec::new();
-        let read = field_choice(field, source, Rules::Iso, &limits, &mut told).unwrap();
-        let font_name = widget_choice(field, widget, &read, source, Rules::Iso, &limits, &mut told)
-            .unwrap()
-            .font_name()
-            .map(<[u8]>::to_vec);
+        let read =
+            field_choice(field, source, Rules::Iso, &mut Budget::default(), &mut told).unwrap();
+        let font_name = widget_choice(
+            field,
+            widget,
+            &read,
+            source,
+            Rules::Iso,
+            &mut Budget::default(),
+            &mut told,
+        )
+        .unwrap()
+        .font_name()
+        .map(<[u8]>::to_vec);
         let mut faults: Vec<(Place, Fault)> = Vec::new();
         let made = choice_for_widget(
             &form,
@@ -756,7 +811,7 @@ fn a_choice_is_made_from_its_widget_in_its_font() {
             widget,
             source,
             Rules::Iso,
-            &limits,
+            &mut Budget::default(),
             &mut faults,
         )
         .unwrap();
@@ -769,13 +824,21 @@ fn a_choice_is_made_from_its_widget_in_its_font() {
     assert!(!made.font.is_fallback());
     assert_eq!(made.font_name.as_deref(), Some(&b"Helv"[..]));
     let font = form
-        .field_font(source, b"Helv", Rules::Iso, &limits, &mut ())
+        .field_font(source, b"Helv", Rules::Iso, &mut Budget::default(), &mut ())
         .unwrap();
     let widget = &combo.widgets()[0];
-    let expected = widget_choice(combo, widget, &read, source, Rules::Iso, &limits, &mut ())
-        .unwrap()
-        .make(font.res().unwrap(), &font.layout(), &limits)
-        .unwrap();
+    let expected = widget_choice(
+        combo,
+        widget,
+        &read,
+        source,
+        Rules::Iso,
+        &mut Budget::default(),
+        &mut (),
+    )
+    .unwrap()
+    .make(font.res().unwrap(), &font.layout(), &mut Budget::default())
+    .unwrap();
     assert_eq!(made.appearance, expected);
     assert_eq!(made.appearance.font_size, 14.0);
 
@@ -829,25 +892,33 @@ fn debug_prints_no_text_or_label() {
     ];
     let (objects, catalog) = form_of(fields, Vec::new());
     let source = reading(&objects);
-    let limits = Limits::DEFAULT;
-    let form = Form::read(source, &catalog, Rules::Iso, &limits)
+    let form = Form::read(source, &catalog, Rules::Iso, &mut Budget::default())
         .unwrap()
         .unwrap();
     for field in form.fields() {
         let widget = &field.widgets()[0];
-        let of_field = field_choice(field, source, Rules::Iso, &limits, &mut ()).unwrap();
+        let of_field =
+            field_choice(field, source, Rules::Iso, &mut Budget::default(), &mut ()).unwrap();
         let read = widget_choice(
             field,
             widget,
             &of_field,
             source,
             Rules::Iso,
-            &limits,
+            &mut Budget::default(),
             &mut (),
         )
         .unwrap();
-        let made =
-            choice_for_widget(&form, field, widget, source, Rules::Iso, &limits, &mut ()).unwrap();
+        let made = choice_for_widget(
+            &form,
+            field,
+            widget,
+            source,
+            Rules::Iso,
+            &mut Budget::default(),
+            &mut (),
+        )
+        .unwrap();
         let shown = format!("{of_field:?} {read:?} {made:?}");
         for secret in ["Zq#7", "Wq#9", "Helv"] {
             assert!(!shown.contains(secret), "{secret} in {shown}");

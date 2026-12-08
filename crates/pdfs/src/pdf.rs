@@ -950,8 +950,8 @@ impl<'a, S: ByteSource> Page<'a, S> {
         page::geom(&self.pdf.reading, self.page)
     }
 
-    /// Reads the page's `/Annots` array under the file's rules and
-    /// [`Limits::annots`] without collecting non-fatal faults.
+    /// Reads the page's `/Annots` array under the file's rules, within a
+    /// budget of its bounds, without collecting non-fatal faults.
     ///
     /// # Errors
     ///

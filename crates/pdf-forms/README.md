@@ -33,15 +33,15 @@ PDF interactive forms (ISO 32000-2, §12.7): the field tree with what each field
   - The program draws in the appearance alone: it isn't the field's `/DA` font, and a viewer that makes an appearance anew draws the value in that font whatever the default resources hold, so nothing asks for it there.
 - **A font in the default resources (`default_resources::font_name`):**
   - `default_resources::font_name` gives the name a writer puts a font object under in the form's `/DR /Font`, for a `/DA` string to name it by (ISO 32000-2, §12.7.4.3): the name wanted where it's free, `null`, or that font's already, else the first number after it that is (`Helv1` beside another font's `Helv`), never another font's. It reads the dictionary and changes nothing: the caller sets the entry, and names it in the `/DA` it writes. [pdfs](https://crates.io/crates/pdfs)' `Document::add_annot` does both for an annotation built in a font of its own.
-- **Bounded, and quiet about content (`Limits`, `Fault`, `Error`):**
-  - The walk ends within `Limits` whatever the file says: a field reached twice (a cycle through `/Kids`) is left out, a tree deeper than `Limits::depth` is cut there, and more fields and widgets than `Limits::fields` is an error. A field's font is read within `Limits::font_budget` of memory, what its streams decompress to among it; an appearance's text is within `Limits::text`, a field's options and selection and a list box's lines within `Limits::items`, and a comb field's cells within `Limits::comb_cells`, so an empty field's dividers are bounded too.
+- **Bounded, and quiet about content (`pdf_objects::limits::Budget`, `FIELD_DEPTH`, `COMB_CELLS`, `Fault`, `Error`):**
+  - The walk ends within the caller's `Budget` and this crate's constants whatever the file says: a field reached twice (a cycle through `/Kids`) is left out, a tree deeper than `FIELD_DEPTH` (64) is cut there, and each field and widget costs a unit of work and what's kept of it memory, the text decoded for it with it (a string many fields or items reach by reference is kept, and charged, once for each), past what's left `Error::Budget`. A field's font is read within the same budget, what its streams decompress to charged to its memory; an appearance's text, a text stream's value and a list box's lines are charged to it too, each line a unit of work, a field's options and selection a unit of work each item, and a comb field's cells are within `COMB_CELLS` (1,024), so an empty field's dividers are bounded too.
   - Recoverable departures go to a `pdf_objects::fault::Sink` as `Fault`s; `&mut ()` collects none and reads the same form. `Debug` output prints numbers and counts, never a field's name or value, an option, a caption, or a state's name, but for the one character an appearance couldn't be drawn for (`appearance::Unmade::Unencodable`, `UnencodableOption`) and the one ZapfDingbats code a caption names for a mark (`appearance::Mark::Other`).
 
 ## Where it reads more, or less, than PDFium
 
 Under `Rules::Pdfium` text strings, names, and numbers are read as PDFium reads them as of chromium/8152, a button with both the push button and the radio flags is a radio button, and a field with no `/MaxLen` of its own or an ancestor's takes the first of its widgets' own (the first widget whose dictionary has the entry), where ISO 32000-2 gives the entry to fields alone. The tree itself is read as ISO 32000-2 gives it, which differs from PDFium in two ways, each held by a recorded case:
 
-- **More fields.** A field's type is inherited from any ancestor (PDFium makes a terminal field only where `/FT` is its own or its parent's), a terminal field with no type or no name is still read, with a `Fault`, a chain of bare indirect references (`60 0 R -> 61 0 R -> 62 0 R`) is followed up to `Limits::hops` where PDFium's `GetDirect` follows one hop, and a field is found by walking down from `/Fields` (or climbing `/Parent` from a child `/Fields` lists without its root) whether or not its widget's `/Parent` leads back up.
+- **More fields.** A field's type is inherited from any ancestor (PDFium makes a terminal field only where `/FT` is its own or its parent's), a terminal field with no type or no name is still read, with a `Fault`, a chain of bare indirect references (`60 0 R -> 61 0 R -> 62 0 R`) is followed up to `pdf-objects`' `HOPS` (32) where PDFium's `GetDirect` follows one hop, and a field is found by walking down from `/Fields` (or climbing `/Parent` from a child `/Fields` lists without its root) whether or not its widget's `/Parent` leads back up.
 - **No widgets from pages.** PDFium adds a page's widget that has a `/FT` to the form though `/Fields` doesn't reach it, and makes a form of such widgets where the catalog has no `/AcroForm`. `Form::read` reads the tree `/Fields` gives.
 
 A text field's appearance is laid out as PDFium lays it out as of chromium/8152: the sizes an automatic size is chosen from and how they're searched, the heights of the faces it draws the standard 14 in, each border style's inset and how it's drawn, where a line breaks, comb cells, and turns by `/MK /R`. Those rules were learnt from PDFium's sources (BSD-3-Clause), whose files are named where each rule is kept, and are held to the appearances PDFium makes for the same fields, recorded as cases; no PDFium code is copied or translated. Where an appearance differs from PDFium's, ISO 32000-2 or Acrobat's way is kept, each held by a recorded case:
@@ -64,9 +64,10 @@ Read a form whose text field inherits its type and default appearance from its p
 ```rust
 use std::collections::BTreeMap;
 
+use pdf_forms::pdf_objects::limits::Budget;
 use pdf_forms::pdf_objects::pdf_tokenizer::Rules;
 use pdf_forms::pdf_objects::{Object, ObjectId, dict};
-use pdf_forms::{FieldFlags, FieldKind, FieldValue, Form, Limits, Quadding};
+use pdf_forms::{FieldFlags, FieldKind, FieldValue, Form, Quadding};
 
 let (address, city, agree) = (ObjectId::new(2, 0), ObjectId::new(3, 0), ObjectId::new(4, 0));
 
@@ -111,7 +112,9 @@ let catalog = dict! {
     },
 };
 
-let form = Form::read(&objects, &catalog, Rules::Pdfium, &Limits::DEFAULT).unwrap().unwrap();
+// What reading the form may spend: the defaults of `pdf_objects::limits::Bounds`.
+let mut budget = Budget::default();
+let form = Form::read(&objects, &catalog, Rules::Pdfium, &mut budget).unwrap().unwrap();
 assert_eq!(form.fields().len(), 3);
 
 let city = &form.fields()[form.find("address.city").unwrap()];
@@ -124,7 +127,7 @@ assert!(!city.flags().contains(FieldFlags::MULTILINE));
 // The widget is the field's own dictionary, read as an annotation.
 let widget = city.widgets()[0];
 assert!(widget.is_merged());
-let annot = widget.annot(&objects, Rules::Pdfium, &Limits::DEFAULT).unwrap();
+let annot = widget.annot(&objects, Rules::Pdfium, &mut budget).unwrap();
 assert_eq!(annot.rect().x1, 200.0);
 
 let agree = &form.fields()[form.find("agree").unwrap()];
@@ -143,8 +146,9 @@ use pdf_forms::pdf_content_streams::ResBody;
 use pdf_forms::pdf_fonts::Std14;
 use pdf_forms::pdf_gfx::Matrix;
 use pdf_forms::pdf_objects::pdf_tokenizer::Rules;
+use pdf_forms::Form;
+use pdf_forms::pdf_objects::limits::Budget;
 use pdf_forms::pdf_objects::{Object, ObjectId, Unreadable, Why, WithStreams, dict};
-use pdf_forms::{Form, Limits};
 
 let (name, helv) = (ObjectId::new(2, 0), ObjectId::new(3, 0));
 let mut objects = BTreeMap::new();
@@ -172,11 +176,11 @@ let source = WithStreams::new(&objects, |id: ObjectId, _| -> Result<Vec<u8>, Unr
     Err(Unreadable::new(id, Why::Damaged, "no streams".to_string()))
 });
 
-let limits = Limits::DEFAULT;
-let form = Form::read(&source, &catalog, Rules::Iso, &limits).unwrap().unwrap();
+let mut budget = Budget::default();
+let form = Form::read(&source, &catalog, Rules::Iso, &mut budget).unwrap().unwrap();
 let field = &form.fields()[form.find("name").unwrap()];
 let widget = &field.widgets()[0];
-let made = text_for_widget(&form, field, widget, &source, Rules::Iso, None, &limits, &mut ()).unwrap();
+let made = text_for_widget(&form, field, widget, &source, Rules::Iso, None, &mut budget, &mut ()).unwrap();
 
 // The form XObject to write as the widget's `/AP /N`: its `/BBox`, its
 // `/Matrix`, its content, and in its `/Resources` each resource the content
@@ -203,7 +207,7 @@ assert_eq!(made.font_name.as_deref(), Some(&b"Helv"[..]));
 
 What follows PDFium as of chromium/8152 here, as for a text field's appearance, was learnt from PDFium's sources (BSD-3-Clause), whose files are named where each rule is kept, and is held to what PDFium makes and presses for the same fields, recorded as cases; no PDFium code is copied or translated.
 
-- **What the read layer gives of them.** `Field::options` decodes `/Opt`: a choice field's options (`FieldOption`, an export value and the label shown for it) or a button field's export values, one for each widget. `Field::option_count` is how many items `/Opt` has, none decoded, and tells a field with an `/Opt` array, even an empty one, from a field with none. `Field::top_index` is `/TI`, `Field::selected` is `/I`, and `Field::selection` the options the field's value selects, as `selected_options` finds them over plain data: `/I` where it agrees with `/V`, else the options whose export values `/V` gives, as PDFium as of chromium/8152 finds them, and none where the field has no value, whatever `/I` has. `/Opt`, `/TI`, and `/I` are each the field's own or the nearest ancestor's under either rules. `/Opt` and `/I` are found with the field and decoded only when they're asked for, within `Limits::items`, and one that can't be read fails the call that asks for it, not `Form::read`; `/TI`, a number, is read with the field, as `/Q` and `/MaxLen` are, and one that can't be read fails `Form::read` as theirs does. `Widget::index` is a widget's place among its field's widgets, which a button's export value and the group's rules go by. `Widget::states` reads a widget's on state, its `/AS`, and whether it has an `Off` appearance from `/AP` and `/AS` alone.
+- **What the read layer gives of them.** `Field::options` decodes `/Opt`: a choice field's options (`FieldOption`, an export value and the label shown for it) or a button field's export values, one for each widget. `Field::option_count` is how many items `/Opt` has, none decoded, and tells a field with an `/Opt` array, even an empty one, from a field with none. `Field::top_index` is `/TI`, `Field::selected` is `/I`, and `Field::selection` the options the field's value selects, as `selected_options` finds them over plain data: `/I` where it agrees with `/V`, else the options whose export values `/V` gives, as PDFium as of chromium/8152 finds them, and none where the field has no value, whatever `/I` has. `/Opt`, `/TI`, and `/I` are each the field's own or the nearest ancestor's under either rules. `/Opt` and `/I` are found with the field and decoded only when they're asked for, within the budget of the call that asks, and one that can't be read fails the call that asks for it, not `Form::read`; `/TI`, a number, is read with the field, as `/Q` and `/MaxLen` are, and one that can't be read fails `Form::read` as theirs does. `Widget::index` is a widget's place among its field's widgets, which a button's export value and the group's rules go by. `Widget::states` reads a widget's on state, its `/AS`, and whether it has an `Off` appearance from `/AP` and `/AS` alone.
 - **A group's rules (`group`).** `Group` and `GroupWidget` hold a check box or radio button field's widgets as plain data, filled by a caller from a model of its own or read by `Field::group` (none for a field that is neither). `Group::press`, `Group::states_for`, and `Group::states_for_export` say which widgets are on after a press, for a state's name, or for an export value; `Group::value` and `Group::state_name` what the field's `/V` and each widget's `/AS` become; `on_state_name` names the state a made appearance goes under. They follow PDFium as of chromium/8152 where ISO 32000-2 says less: a check box field's widgets are always in unison, and in unison a widget goes with those of its on state and export value; in a field with an `/Opt` array (`Group::has_opt`), a widget with no name for its on state is named by its index, and one whose entry is empty, or that a short `/Opt` ends before, exports `Yes`. `Group::state_name` answers `Off` for a widget that is off, for the caller to write as a name (`pdf_annots::AnnotMut::set_appearance_state`), where PDFium sets the string `(Off)` on a widget with no `/AS`. Where PDFium departs from ISO 32000-2, the standard's rules are kept, each held by a recorded case:
   - **A radio button pressed while on turns off** where the field hasn't NoToggleToOff (ISO 32000-2, §12.7.5.2.4); PDFium never turns a radio button off by a press, reading the flag nowhere.
   - **The value is the name of the on widget's state, `Off` with none,** as `/V` and `/AS` are the same (ISO 32000-2, §12.7.5.2.3); with `/Opt`, PDFium writes the pressed widget's index whatever its state's name, and leaves `/V` as it was when a widget is turned off. A two-string `[export label]` item in a button's `/Opt` gives its first string as the export value (as `Field::options` decodes `/Opt`), whereas PDFium's `GetByteStringAt` reads an array item as empty so every such widget exports `Yes`. Where a toggle's `/AP /N` is a single stream rather than a state subdictionary, no state is read from the stream's own dictionary (defaulting to `Yes`), whereas PDFium takes the stream dictionary's first key (`/BBox`).
@@ -213,7 +217,7 @@ What follows PDFium as of chromium/8152 here, as for a text field's appearance, 
   - **A widget's own name for its on state is kept,** in a field with `/Opt` too, so its appearance is found under the name its `/AS` gives; PDFium, making a widget's appearances anew for `/NeedAppearances` in a field with `/Opt`, names the on state by the widget's index and leaves the widget's own beside it.
   - **A push button that shows an icon is refused** (`appearance::Unmade::Icon`): no icon is drawn, and `/MK /IF` (such as `/FB true` with no icon stream) never widens the caption's clip over the border.
   - **A `/DA` size below 0 is none,** as 0 is, so a push button's caption and a combo box's text are sized to their boxes and a list box's lines set at 12; PDFium sets no font and a size of 0 for it, which shows nothing.
-- **A choice field's appearance (`text-layout`).** `appearance::combo_box` makes a combo box's from a `ComboBox` (the text it shows, and whether its drop button is drawn), and `appearance::list_box` a list box's from a `ListBox` (its options' labels, a slice of any text, those selected, and the one at its top), each with a `WidgetLook`, the `/DA` parsed, and a font or `pdf_gfx::FontSet`, as PDFium as of chromium/8152 makes them: a combo box's text on one line at the left of its box less the drop button's 13 points, at `/DA`'s size or automatic, the button after it; a list box's lines from its top, each a line height below the one before, at `/DA`'s size or 12, a selected one over PDFium's blue highlight in white; `/Q` applied to neither, as PDFium applies it. `appearance::field_choice` reads what a field shows into that data, once for all its widgets (`FieldChoice`: a combo box shows the label of the option its value selects, else its value as it is), `appearance::widget_choice` reads a widget's box beside it, and `appearance::choice_for_widget` makes one widget's, with its font as a text field's (`MadeText`). A list box's lines from its top past `Limits::items`, or their bytes past `Limits::text`, are refused before anything is laid out, and a character no font draws is told with its option's index and its offset in that label (`appearance::Unmade::UnencodableOption`). Where it differs from PDFium:
+- **A choice field's appearance (`text-layout`).** `appearance::combo_box` makes a combo box's from a `ComboBox` (the text it shows, and whether its drop button is drawn), and `appearance::list_box` a list box's from a `ListBox` (its options' labels, a slice of any text, those selected, and the one at its top), each with a `WidgetLook`, the `/DA` parsed, and a font or `pdf_gfx::FontSet`, as PDFium as of chromium/8152 makes them: a combo box's text on one line at the left of its box less the drop button's 13 points, at `/DA`'s size or automatic, the button after it; a list box's lines from its top, each a line height below the one before, at `/DA`'s size or 12, a selected one over PDFium's blue highlight in white; `/Q` applied to neither, as PDFium applies it. `appearance::field_choice` reads what a field shows into that data, once for all its widgets (`FieldChoice`: a combo box shows the label of the option its value selects, else its value as it is), `appearance::widget_choice` reads a widget's box beside it, and `appearance::choice_for_widget` makes one widget's, with its font as a text field's (`MadeText`). A list box's lines from its top, or their bytes, past what's left of the budget are refused before anything is laid out, and a character no font draws is told with its option's index and its offset in that label (`appearance::Unmade::UnencodableOption`). Where it differs from PDFium:
   - **The text is always clipped, and an empty combo box or a list box of no option has an empty `/Tx BMC EMC`,** as a text field's (above); PDFium writes a combo box's clip only where its text passes its box, and no `/Tx` with nothing to show.
   - **A list box's lines below its box less its border aren't written,** so what's written is bounded by that box: PDFium writes every option to the last, clipped away, and nothing visible differs.
   - **The drop button can be left out** (`ComboBox::drop_button`), giving the text the whole box; PDFium always draws it. A drop button too low for its bands is drawn without them, as a beveled border's are (`pdf_gfx::Canvas::box_bands_in`).
@@ -227,7 +231,8 @@ use std::collections::BTreeMap;
 
 use pdf_forms::pdf_objects::pdf_tokenizer::Rules;
 use pdf_forms::pdf_objects::{Object, ObjectId, Stream, dict};
-use pdf_forms::{Form, Limits};
+use pdf_forms::Form;
+use pdf_forms::pdf_objects::limits::Budget;
 
 let (answer, on) = (ObjectId::new(2, 0), ObjectId::new(3, 0));
 let (yes, no) = (ObjectId::new(4, 0), ObjectId::new(5, 0));
@@ -258,10 +263,10 @@ for (id, name, state) in [(yes, "yes", "yes"), (no, "no", "Off")] {
 }
 let catalog = dict! { "AcroForm" => dict! { "Fields" => vec![Object::from(answer)] } };
 
-let limits = Limits::DEFAULT;
-let form = Form::read(&objects, &catalog, Rules::Iso, &limits).unwrap().unwrap();
+let mut budget = Budget::default();
+let form = Form::read(&objects, &catalog, Rules::Iso, &mut budget).unwrap().unwrap();
 let field = &form.fields()[form.find("answer").unwrap()];
-let read = field.group(&objects, Rules::Iso, &limits).unwrap().expect("a radio button field");
+let read = field.group(&objects, Rules::Iso, &mut budget).unwrap().expect("a radio button field");
 assert_eq!(read.states(), [true, false]);
 
 // The second pressed: the first's `/AS` becomes `Off`, the second's and the

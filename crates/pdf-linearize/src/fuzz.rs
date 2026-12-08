@@ -21,9 +21,11 @@ use crate::hint::{SharedObjects, Thumbnails};
 use crate::layout::{self, Encoded, Layout, Options, Piece, Stream, StreamKind, assemble};
 use crate::plan::{Error, Group, Kind, MEMBERS, Page, Part, Plan, Use, What, Write, plan};
 use pdf_objects::ObjectId;
+use pdf_objects::limits::{Bounds, BudgetExhausted};
 use pdf_objects::version::Version;
 
-use crate::{Graph, Limits};
+use crate::Graph;
+use crate::limits::Caps;
 
 /// The most objects an input describes, past what two object streams hold.
 const OBJECTS: usize = 600;
@@ -660,38 +662,45 @@ fn holds(described: &Described, graph: &Graph, plan: &Plan) {
         assert_eq!(plan.group_writes(group).is_some(), given);
     }
 
-    // Each cap holds at its edge, and is no more than a cap: a plan under it is
-    // the same plan. Each is another plan, so only of a small graph.
+    // Each constant and the budget hold at their edge, and are no more than
+    // that: a plan under them is the same plan. Each is another plan, so only
+    // of a small graph.
     if plain.objects.len() > SMALL {
         return;
     }
-    let at_edge = |edit: &dyn Fn(&mut Limits)| {
-        let mut limits = Limits::DEFAULT;
-        edit(&mut limits);
-        crate::plan(graph, &limits)
+    let at_edge = |edit: &dyn Fn(&mut Caps, &mut Bounds)| {
+        let (mut caps, mut bounds) = (Caps::DEFAULT, Bounds::DEFAULT);
+        edit(&mut caps, &mut bounds);
+        crate::plan::planned(graph, &caps, &mut bounds.budget())
     };
     let same = Ok(plan);
-    assert_eq!(
-        at_edge(&|l| l.objects = plan.size() as usize - 1).as_ref(),
-        same
-    );
-    assert_eq!(at_edge(&|l| l.pages = page_ids.len()).as_ref(), same);
-    assert_eq!(
-        at_edge(&|l| l.shared_visits = plan.shared_visits()).as_ref(),
-        same
-    );
-    assert_eq!(at_edge(&|l| l.shared_entries = count).as_ref(), same);
-    let refused = at_edge(&|l| l.objects = plan.size() as usize - 2);
+    assert_eq!(plan.shared_entries(), count);
+    let visits = plan.shared_visits();
+    let bytes = count * size_of::<u32>();
+    let objects = plan.size() as usize - 1;
+    assert_eq!(at_edge(&|c, _| c.objects = objects).as_ref(), same);
+    assert_eq!(at_edge(&|c, _| c.pages = page_ids.len()).as_ref(), same);
+    let work = |b: &mut Bounds| *b = b.with_work(visits);
+    assert_eq!(at_edge(&|_, b| work(b)).as_ref(), same);
+    let memory = |b: &mut Bounds| *b = b.with_memory(bytes);
+    assert_eq!(at_edge(&|_, b| memory(b)).as_ref(), same);
+    let refused = at_edge(&|c, _| c.objects = objects - 1);
     assert!(matches!(refused, Err(Error::TooManyObjects { .. })));
-    let refused = at_edge(&|l| l.pages = page_ids.len() - 1);
+    let refused = at_edge(&|c, _| c.pages = page_ids.len() - 1);
     assert!(matches!(refused, Err(Error::TooManyPages { .. })));
-    if plan.shared_visits() > 0 {
-        let refused = at_edge(&|l| l.shared_visits = plan.shared_visits() - 1);
-        assert!(matches!(refused, Err(Error::TooManySharedVisits { .. })));
+    if visits > 0 {
+        let refused = at_edge(&|_, b| *b = b.with_work(visits - 1));
+        assert!(
+            matches!(refused, Err(Error::Budget(BudgetExhausted::Work { .. }))),
+            "{refused:?}"
+        );
     }
     if count > 0 {
-        let refused = at_edge(&|l| l.shared_entries = count - 1);
-        assert!(matches!(refused, Err(Error::TooManySharedEntries { .. })));
+        let refused = at_edge(&|_, b| *b = b.with_memory(bytes - 1));
+        assert!(
+            matches!(refused, Err(Error::Budget(BudgetExhausted::Bytes { .. }))),
+            "{refused:?}"
+        );
     }
 }
 
@@ -775,7 +784,7 @@ fn assembled(plan: &Plan, lengths: &[u64], layout: &Layout) {
         layout.hint_data(),
         layout.hint_keys(),
         plan.page_count(),
-        &Limits::DEFAULT,
+        &mut Bounds::DEFAULT.budget(),
     );
     let tables = tables.expect("what's assembled reads back");
     let header = &tables.pages.header;
@@ -957,12 +966,15 @@ fn assembles(plan: &Plan, data: &[u8]) {
 }
 
 /// Any bytes as a hint stream of a file of any number of pages, its tables at
-/// any positions, under small caps: an error, or tables that write and read the
-/// same.
+/// any positions, at a small count of pages and within a small budget: an
+/// error, or tables that write and read the same.
 pub fn tables(data: &[u8]) {
-    let (mut limits, mut small) = (Limits::DEFAULT, Bytes(data));
-    limits.pages = 256;
-    limits.hint_entries = 1 << 12;
+    let mut small = Bytes(data);
+    let caps = Caps {
+        pages: 256,
+        ..Caps::DEFAULT
+    };
+    let bounds = Bounds::DEFAULT.with_work(1 << 12).with_memory(1 << 20);
     let pages = match small.byte() % 4 {
         0 => small.below(8) as u32,
         1 => small.below(300) as u32,
@@ -984,10 +996,10 @@ pub fn tables(data: &[u8]) {
     keys.renditions = optional(&mut small);
     keys.files = optional(&mut small);
 
-    let read = hint::tables(body, &keys, pages, &limits);
-    // Caps that are larger don't take back what they let through.
+    let read = hint::tables_under(body, &keys, pages, &caps, &mut bounds.budget());
+    // Larger ones don't take back what they let through.
     if let Ok(read) = &read {
-        let default = hint::tables(body, &keys, pages, &Limits::DEFAULT);
+        let default = hint::tables(body, &keys, pages, &mut Bounds::DEFAULT.budget());
         assert_eq!(default.as_ref(), Ok(read));
     }
     let Ok(read) = read else {
@@ -998,7 +1010,7 @@ pub fn tables(data: &[u8]) {
     // their keys where they're now, the same to `tables`.
     let mut all = Vec::new();
     let mut again = HintKeys::new(0);
-    let limits = &limits;
+    let budget = || bounds.budget();
     let id_bits = read.pages.header.id_bits;
     let mut each = |write: &dyn Fn(&mut Vec<u8>) -> Result<(), hint::Error>| {
         let at = all.len() as u64;
@@ -1010,12 +1022,12 @@ pub fn tables(data: &[u8]) {
     let generic = |table: Generic| {
         let mut out = Vec::new();
         table.write(&mut out).unwrap();
-        assert_eq!(Generic::read(&out, limits), Ok(table));
+        assert_eq!(Generic::read(&out, &mut budget()), Ok(table));
     };
     let extended = |table: &Extended| {
         let mut out = Vec::new();
         table.write(&mut out).unwrap();
-        assert_eq!(Extended::read(&out, limits).as_ref(), Ok(table));
+        assert_eq!(Extended::read(&out, &mut budget()).as_ref(), Ok(table));
     };
     if let Some(table) = &read.thumbnails {
         again.thumbnails = Some(each(&|out| table.write(out)));
@@ -1046,26 +1058,29 @@ pub fn tables(data: &[u8]) {
         let mut out = Vec::new();
         table.write(&mut out, id_bits).unwrap();
         assert_eq!(
-            EmbeddedFiles::read(&out, id_bits, limits).as_ref(),
+            EmbeddedFiles::read(&out, id_bits, &mut budget()).as_ref(),
             Ok(table)
         );
     }
     if let Some(table) = &read.thumbnails {
         let mut out = Vec::new();
         table.write(&mut out).unwrap();
-        assert_eq!(Thumbnails::read(&out, limits).as_ref(), Ok(table));
+        assert_eq!(Thumbnails::read(&out, &mut budget()).as_ref(), Ok(table));
     }
     let mut out = Vec::new();
     read.pages.write(&mut out).unwrap();
     assert_eq!(
-        PageOffsets::read(&out, pages, limits).as_ref(),
+        PageOffsets::read(&out, pages, &mut budget()).as_ref(),
         Ok(&read.pages)
     );
     let mut out = Vec::new();
     read.shared.write(&mut out).unwrap();
-    assert_eq!(SharedObjects::read(&out, limits).as_ref(), Ok(&read.shared));
     assert_eq!(
-        hint::tables(&all, &keys_again, pages, limits).as_ref(),
+        SharedObjects::read(&out, &mut budget()).as_ref(),
+        Ok(&read.shared)
+    );
+    assert_eq!(
+        hint::tables_under(&all, &keys_again, pages, &caps, &mut budget()).as_ref(),
         Ok(&read)
     );
 }
@@ -1091,11 +1106,12 @@ fn later(used: Use) -> bool {
 pub fn graphs(data: &[u8]) {
     let described = described(data);
     let graph = described.graph();
-    match plan(&graph, &Limits::DEFAULT) {
+    match plan(&graph, &mut Bounds::DEFAULT.budget()) {
         Ok(planned) => {
             assert_eq!(described.refusal(), None, "{described:?}");
             holds(&described, &graph, &planned);
-            assert_eq!(plan(&graph, &Limits::DEFAULT).as_ref(), Ok(&planned));
+            let again = plan(&graph, &mut Bounds::DEFAULT.budget());
+            assert_eq!(again.as_ref(), Ok(&planned));
             assembles(&planned, data);
         }
         Err(refused) => assert_eq!(described.refusal(), Some(refused), "{described:?}"),
@@ -1229,16 +1245,18 @@ impl Sink for Unwanted {
 }
 
 /// The same verdict whatever the sink, none told what doesn't want any, and
-/// that verdict what the findings say. What's kept is given back.
-fn judged_alike(facts: &Facts, limits: &Limits) -> (check::Verdict, Vec<Finding>) {
+/// that verdict what the findings say, each check stopping at `caps` and
+/// spending a budget of `bounds`. What's kept is given back.
+fn judged_alike(facts: &Facts, caps: &Caps, bounds: Bounds) -> (check::Verdict, Vec<Finding>) {
+    let check = |sink: &mut dyn Sink| check::checked(facts, caps, &mut bounds.budget(), sink);
     let mut kept = Vec::new();
-    let verdict = check::check(facts, limits, &mut kept);
-    assert_eq!(check::check(facts, limits, &mut ()), verdict);
+    let verdict = check(&mut kept);
+    assert_eq!(check(&mut ()), verdict);
     let mut unwanted = Unwanted::default();
-    assert_eq!(check::check(facts, limits, &mut unwanted), verdict);
+    assert_eq!(check(&mut unwanted), verdict);
     assert_eq!(unwanted.told, 0);
     let by = &mut kept.clone() as &mut dyn Sink;
-    assert_eq!(check::check(facts, limits, by), verdict);
+    assert_eq!(check(by), verdict);
     let error = kept.iter().any(|finding| finding.grade() == Grade::Error);
     assert_eq!(verdict.holds, verdict.linearized && !error, "{kept:?}");
     unjudged_alone(facts, verdict, &kept);
@@ -1389,25 +1407,26 @@ fn unjudged_alone(facts: &Facts, verdict: check::Verdict, kept: &[Finding]) {
 /// What's assembled holds: the check of it finds nothing but what a plan can't
 /// help.
 fn clean(plan: &Plan, layout: &Layout) {
-    let (verdict, findings) = judged_alike(&facts_of(plan, layout), &Limits::DEFAULT);
+    let (verdict, findings) =
+        judged_alike(&facts_of(plan, layout), &Caps::DEFAULT, Bounds::DEFAULT);
     assert!(verdict.linearized && verdict.holds && verdict.hints_read);
     assert_eq!(findings, [], "{plan:?}");
 }
 
-/// Any facts: judged under small caps, never panicking, the same whatever the
-/// sink. Half are what's assembled from a plan of the input, each field given a
-/// value of the input's; half are all from the input.
+/// Any facts: judged at small counts of pages and objects and within a small
+/// budget, never panicking, the same whatever the sink. Half are what's
+/// assembled from a plan of the input, each field given a value of the
+/// input's; half are all from the input.
 pub fn facts(data: &[u8]) {
-    let mut limits = Limits::DEFAULT;
-    limits.pages = 256;
-    limits.hint_entries = 1 << 12;
-    limits.objects = 1 << 12;
-    limits.shared_entries = 1 << 12;
-    limits.shared_visits = 1 << 16;
+    let caps = Caps {
+        pages: 256,
+        objects: 1 << 12,
+    };
+    let bounds = Bounds::DEFAULT.with_work(1 << 16).with_memory(1 << 20);
     let described = described(data);
     let mut bytes = Bytes(data);
     let choice = bytes.byte();
-    let mut facts = match plan(&described.graph(), &Limits::DEFAULT) {
+    let mut facts = match plan(&described.graph(), &mut Bounds::DEFAULT.budget()) {
         Ok(planned) if choice & 1 == 0 && planned.size() < 2000 => {
             let lengths = vec![16 + u64::from(choice); planned.writes().len()];
             let options = Options::new(Version::new(1, 7));
@@ -1421,7 +1440,7 @@ pub fn facts(data: &[u8]) {
     if choice & 2 != 0 {
         facts.graph = Some(described.graph());
     }
-    judged_alike(&facts, &limits);
+    judged_alike(&facts, &caps, bounds);
 }
 
 /// A number of the input's, near where numbers are and far.
@@ -1739,16 +1758,17 @@ pub fn over(data: &[u8]) -> Vec<Vec<u8>> {
     written
 }
 
-/// What [`over`] holds of `doc`, read from `reading`, with its name trees each
-/// read within work that the input picks (`Limits::tree_nodes`, a unit a node,
-/// as pdf-semantics' walk spends it). Laid out so, it's refused for an
-/// encryption the writer can't write as it is under the defaults, as that's
-/// refused before its page tree is walked; otherwise it's refused for its page
-/// tree's depth where a walk of it stops there, as deep as pdf-semantics walks
-/// one, and is otherwise held as [`written_back`] holds a write. And `out`,
-/// what [`over`] wrote of it in the clear under the defaults, has its facts
-/// read so: its page tree, which was laid out, so walked whole, has its pages
-/// and nodes, and what wasn't read, as they are under the defaults.
+/// What [`over`] holds of `doc`, read from `reading`, within work that the
+/// input picks, which its name trees spend a unit a node, as pdf-semantics'
+/// walk spends it, and its plan a unit each object and reference its lists
+/// look at. Laid out so, it's refused for an encryption the writer can't write
+/// as it is under the defaults, as that's refused before its page tree is
+/// walked; otherwise it's refused for its page tree's depth where a walk of it
+/// stops there, as deep as pdf-semantics walks one, and is otherwise held as
+/// [`written_back`] holds a write. And `out`, what [`over`] wrote of it in the
+/// clear under the defaults, has its facts read so: its page tree, which was
+/// laid out, so walked whole, has its pages and nodes, and what wasn't read,
+/// as they are under the defaults.
 #[cfg(feature = "family")]
 fn under_lowered_caps<S: pdf_structure::ByteSource>(
     data: &[u8],
@@ -1767,8 +1787,8 @@ fn under_lowered_caps<S: pdf_structure::ByteSource>(
     // By the input's length, which a fuzzer's mutations move most.
     let mut options = family::Options::DEFAULT;
     options.threads = 1;
-    options.limits.tree_nodes = data.len() % 9;
-    let lowered = options.limits;
+    options.bounds = Bounds::DEFAULT.with_work((data.len() % 512) as u64);
+    let lowered = options.bounds;
     // Whether ISO's walk of `doc`'s page tree stops at its depth.
     let too_deep = |doc: &pdf_structure::Document| {
         let Ok(Some(root)) = catalog(doc, doc.trailer().dict()) else {
@@ -1802,9 +1822,9 @@ fn under_lowered_caps<S: pdf_structure::ByteSource>(
     };
     let again = Reading::open(file, &read::Options::DEFAULT).expect("it reads");
     let back = again.to_document().expect("it reads whole");
-    let full = family::facts(&again, &Limits::DEFAULT).expect("it's in memory");
-    let capped = family::facts(&again, &lowered).expect("it's in memory");
-    let _ = judged_alike(&capped, &lowered);
+    let full = family::facts(&again, &mut Bounds::DEFAULT.budget()).expect("it's in memory");
+    let capped = family::facts(&again, &mut lowered.budget()).expect("it's in memory");
+    let _ = judged_alike(&capped, &Caps::DEFAULT, lowered);
     assert!(!too_deep(&back), "a tree laid out is walked whole");
     let parts = |facts: &Facts| (facts.pages.clone(), facts.nodes.clone(), facts.unread);
     assert_eq!(parts(&capped), parts(&full));
@@ -1967,10 +1987,12 @@ fn written_back<S: pdf_structure::ByteSource>(
     let back = again.to_document().expect("it reads whole");
 
     let pack = options.pack && encryptor.is_none_or(Encryptor::packs);
-    let prepared = Prepared::of(doc, encryptor, options).expect("it was written");
-    let planned = plan(
+    let mut budget = options.bounds.budget();
+    let prepared = Prepared::of(doc, encryptor, options, &mut budget).expect("it was written");
+    let planned = crate::plan::planned(
         &prepared.graph(kind, pack, &Default::default()),
-        &options.limits,
+        &options.caps,
+        &mut budget,
     );
     let planned = planned.expect("it was planned");
     let root = back
@@ -1984,12 +2006,12 @@ fn written_back<S: pdf_structure::ByteSource>(
     let listed = pages(&back, catalog, Rules::Iso, &mut ()).expect("it has pages");
     assert_eq!(listed.len(), planned.page_count() as usize);
     // What's written holds, nothing that says otherwise of what a page reaches.
-    let read = family::facts(&again, &Limits::DEFAULT).expect("it's in memory");
+    let read = family::facts(&again, &mut Bounds::DEFAULT.budget()).expect("it's in memory");
     // The same facts of it read whole beside its reading.
     let whole = WithReading::new(file, &opened).expect("it reads");
-    let beside = family::facts_with_reading(&whole, &Limits::DEFAULT).expect("it's in memory");
-    assert_eq!(beside, read);
-    let (verdict, findings) = judged_alike(&read, &Limits::DEFAULT);
+    let beside = family::facts_with_reading(&whole, &mut Bounds::DEFAULT.budget());
+    assert_eq!(beside.expect("it's in memory"), read);
+    let (verdict, findings) = judged_alike(&read, &Caps::DEFAULT, Bounds::DEFAULT);
     assert!(verdict.linearized && verdict.holds && verdict.hints_read);
     // Nothing of it is past a cap or unread, so nothing isn't judged.
     assert_eq!(read.unread, check::UnreadParts::default());
@@ -2137,7 +2159,7 @@ mod tests {
         let mut seeds_of = Vec::new();
         for seed in seeds() {
             let described = described(&seed);
-            let Ok(planned) = plan(&described.graph(), &Limits::DEFAULT) else {
+            let Ok(planned) = plan(&described.graph(), &mut Bounds::DEFAULT.budget()) else {
                 continue;
             };
             let lengths = vec![40; planned.writes().len()];

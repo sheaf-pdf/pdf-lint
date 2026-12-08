@@ -307,9 +307,9 @@ fn answers<S: ByteSource>(pdf: &Pdf<S>, reached: &mut Reached) -> Answers {
 /// Caps small enough that an input of a few hundred bytes meets them.
 fn small() -> Limits {
     let mut limits = Limits::DEFAULT;
-    // A page's interpretation, its fonts, its text and its images spend a
-    // budget of the file's bounds, which the capped read sets small.
-    limits.linearize.pages = 4;
+    // A page's interpretation, its fonts, its text and its images, its
+    // annotations and a linearization checked spend a budget of the file's
+    // bounds, which the capped read sets small.
     #[cfg(feature = "raster")]
     {
         limits.raster.max_width = 64;

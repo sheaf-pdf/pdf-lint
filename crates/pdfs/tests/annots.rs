@@ -20,6 +20,7 @@ use pdf_fixtures::qpdf::Qpdf;
 use pdfs::forms::appearance::FieldFont;
 use pdfs::pdf_content_streams::ResBody;
 use pdfs::pdf_fonts::FontKind;
+use pdfs::pdf_objects::limits::Budget;
 use pdfs::pdf_objects::version::Version;
 use pdfs::pdf_objects::{Resolve as _, dict};
 use pdfs::pdf_structure::write::Deflate;
@@ -157,13 +158,12 @@ fn form<'a>(pdf: &'a Pdf<&[u8]>) -> (&'a Dict, &'a Dict, &'a Dict) {
 /// The font pdf-forms finds by `name` in `pdf`'s form, found there.
 fn found(pdf: &Pdf<&[u8]>, name: &str) -> FieldFont {
     let catalog = pdf.catalog().unwrap();
-    let limits = pdfs::forms::Limits::DEFAULT;
     let font = FieldFont::find_in_catalog(
         pdf.reading(),
         catalog,
         name.as_bytes(),
         pdf.rules(),
-        &limits,
+        &mut Budget::default(),
         &mut (),
     );
     let font = font.unwrap();
@@ -384,7 +384,7 @@ fn a_font_an_annotation_is_built_in_is_the_forms_by_its_da_name() {
                     pdf.reading(),
                     catalog.0,
                     Rules::Pdfium,
-                    &pdfs::forms::Limits::DEFAULT,
+                    &mut Budget::default(),
                 );
                 assert_eq!(fields.unwrap().unwrap().fields().len(), 1);
                 old_fonts

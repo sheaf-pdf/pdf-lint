@@ -4,13 +4,13 @@ use std::fmt;
 
 use pdf_content_streams::{Res, ResBody, ResKind, Reserved};
 use pdf_gfx::Canvas;
+use pdf_objects::limits::Budget;
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{Dict, Object, ObjectId, Resolve};
 
 use crate::annot::{Annot, page_annots};
 use crate::ap::{AppearanceMode, stream_placement_matrix};
 use crate::error::Error;
-use crate::limits::Limits;
 use crate::phases::phase;
 use crate::subtypes::{AnnotSubtype, TypedAnnot};
 
@@ -204,7 +204,7 @@ pub fn plan_flatten<'o, R: Resolve<'o> + Copy>(
     page_resources: Option<&'o Object>,
     rules: Rules,
     opts: FlattenOpts,
-    limits: &Limits,
+    budget: &mut Budget,
 ) -> Result<FlattenPlan, Error> {
     plan_flatten_filtered(
         objects,
@@ -213,7 +213,7 @@ pub fn plan_flatten<'o, R: Resolve<'o> + Copy>(
         page_resources,
         rules,
         opts,
-        limits,
+        budget,
         |_| true,
     )
 }
@@ -237,14 +237,14 @@ pub fn plan_flatten_filtered<'o, R, F>(
     page_resources: Option<&'o Object>,
     rules: Rules,
     opts: FlattenOpts,
-    limits: &Limits,
+    budget: &mut Budget,
     mut select: F,
 ) -> Result<FlattenPlan, Error>
 where
     R: Resolve<'o> + Copy,
     F: FnMut(&Annot<'o>) -> bool,
 {
-    let annots = page_annots(objects, page_dict, page_id, rules, limits)?;
+    let annots = page_annots(objects, page_dict, page_id, rules, budget)?;
     phase!(DEBUG, "plan_flatten", annots = annots.len());
     if annots.is_empty() {
         return Ok(FlattenPlan::default());
@@ -328,7 +328,7 @@ where
             continue;
         };
         let Some((_, _, place_mat)) =
-            stream_placement_matrix(objects, form_id, annot.rect(), rules, limits)?
+            stream_placement_matrix(objects, form_id, annot.rect(), rules)?
         else {
             continue;
         };

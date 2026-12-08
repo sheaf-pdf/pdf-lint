@@ -7,9 +7,10 @@ use crate::hint::{EmbeddedFiles, FileEntry, Generic, ThumbEntry, Thumbnails};
 use crate::layout::{Encoded, Options, assemble};
 use crate::plan::{Graph, Group, Kind, Page, plan};
 use pdf_objects::ObjectId;
+use pdf_objects::limits::{Bounds, BudgetExhausted};
 use pdf_objects::version::Version;
 
-use crate::Limits;
+use crate::limits::Caps;
 
 fn id(number: u32) -> ObjectId {
     ObjectId::new(number, 0)
@@ -46,7 +47,7 @@ fn graph(kind: Kind) -> Graph {
 /// The facts of [`graph`] laid out as `kind` lists it.
 fn laid_out(kind: Kind) -> Facts {
     let graph = graph(kind);
-    let planned = plan(&graph, &Limits::DEFAULT).unwrap();
+    let planned = plan(&graph, &mut Bounds::DEFAULT.budget()).unwrap();
     let lengths: Vec<u64> = (0..planned.writes().len() as u64)
         .map(|at| 40 + at)
         .collect();
@@ -66,7 +67,7 @@ fn table() -> Facts {
 
 fn findings(facts: &Facts) -> Vec<Finding> {
     let mut findings = Vec::new();
-    check(facts, &Limits::DEFAULT, &mut findings);
+    check(facts, &mut Bounds::DEFAULT.budget(), &mut findings);
     findings
 }
 
@@ -80,7 +81,7 @@ fn fires(mut facts: Facts, change: impl FnOnce(&mut Facts), told: impl Fn(&Findi
     let Some(finding) = finding else {
         panic!("not among {found:?}");
     };
-    let verdict = check(&facts, &Limits::DEFAULT, &mut ());
+    let verdict = check(&facts, &mut Bounds::DEFAULT.budget(), &mut ());
     let error = found.iter().any(|f| f.grade() == Grade::Error);
     assert_eq!(verdict.holds, verdict.linearized && !error);
     assert!(!finding.to_string().is_empty());
@@ -130,7 +131,8 @@ fn with_tables(facts: &mut Facts, change: impl FnOnce(&mut crate::hint::Tables))
     let HintData::Decoded(data) = &hint_of(facts).data else {
         panic!("decoded");
     };
-    let mut tables = crate::hint::tables(data, &keys, pages, &Limits::DEFAULT).unwrap();
+    let mut tables =
+        crate::hint::tables(data, &keys, pages, &mut Bounds::DEFAULT.budget()).unwrap();
     change(&mut tables);
     let mut written = Vec::new();
     tables.pages.write(&mut written).unwrap();
@@ -169,7 +171,7 @@ fn what_a_plan_lays_out_holds_in_each_kind() {
     for kind in [Kind::Table, Kind::Stream] {
         let facts = laid_out(kind);
         assert_eq!(findings(&facts), []);
-        let verdict = check(&facts, &Limits::DEFAULT, &mut ());
+        let verdict = check(&facts, &mut Bounds::DEFAULT.budget(), &mut ());
         assert!(verdict.linearized && verdict.holds && verdict.hints_read);
     }
 }
@@ -220,7 +222,7 @@ fn bytes_before_the_header_move_nothing_the_check_holds() {
         for by in [1, 7, 300] {
             let moved = past(&facts, by);
             assert_eq!(findings(&moved), [], "{kind:?} {by}");
-            let verdict = check(&moved, &Limits::DEFAULT, &mut ());
+            let verdict = check(&moved, &mut Bounds::DEFAULT.budget(), &mut ());
             assert!(verdict.linearized && verdict.holds && verdict.hints_read);
             assert_eq!(moved.hint_extent().0, facts.hint_extent().0 + by);
         }
@@ -260,10 +262,10 @@ fn bytes_before_the_header_move_nothing_the_check_holds() {
 fn a_file_that_doesnt_say_it_is_has_no_findings() {
     let mut none = Facts::new(100);
     assert_eq!(findings(&none), []);
-    assert!(!check(&none, &Limits::DEFAULT, &mut ()).linearized);
+    assert!(!check(&none, &mut Bounds::DEFAULT.budget(), &mut ()).linearized);
     none.first_object = Some(FirstObject::new(9, 20, ObjectId::new(1, 0)));
     assert_eq!(findings(&none), []);
-    assert!(!check(&none, &Limits::DEFAULT, &mut ()).linearized);
+    assert!(!check(&none, &mut Bounds::DEFAULT.budget(), &mut ()).linearized);
 }
 
 #[test]
@@ -271,16 +273,16 @@ fn a_stream_or_a_dictionary_past_the_first_bytes_is_no_linearization() {
     let mut facts = table();
     dict(&mut facts).stream = true;
     assert_eq!(findings(&facts), []);
-    assert!(!check(&facts, &Limits::DEFAULT, &mut ()).linearized);
+    assert!(!check(&facts, &mut Bounds::DEFAULT.budget(), &mut ()).linearized);
     let mut facts = table();
     dict(&mut facts).at = 1024;
     assert_eq!(findings(&facts), []);
-    assert!(!check(&facts, &Limits::DEFAULT, &mut ()).linearized);
+    assert!(!check(&facts, &mut Bounds::DEFAULT.budget(), &mut ()).linearized);
     let mut facts = table();
     facts.header = 1;
     dict(&mut facts).at = 1024;
     dict(&mut facts).l = Raw::Integer(facts.len as i64 - 1);
-    assert!(check(&facts, &Limits::DEFAULT, &mut ()).linearized);
+    assert!(check(&facts, &mut Bounds::DEFAULT.budget(), &mut ()).linearized);
 }
 
 #[test]
@@ -289,7 +291,7 @@ fn a_version_of_another_integer_part_is_told() {
         let mut facts = table();
         dict(&mut facts).linearized = raw;
         assert_eq!(findings(&facts), [Finding::Version]);
-        assert!(!check(&facts, &Limits::DEFAULT, &mut ()).linearized);
+        assert!(!check(&facts, &mut Bounds::DEFAULT.budget(), &mut ()).linearized);
     }
     let mut facts = table();
     dict(&mut facts).linearized = Raw::Real(1.9);
@@ -313,7 +315,7 @@ fn a_length_that_isnt_the_files_says_it_isnt_and_an_update_is_said() {
             Finding::Updated { at }
         ]
     );
-    let verdict = check(&facts, &Limits::DEFAULT, &mut ());
+    let verdict = check(&facts, &mut Bounds::DEFAULT.budget(), &mut ());
     assert!(!verdict.linearized && !verdict.holds && !verdict.hints_read);
 }
 
@@ -331,10 +333,10 @@ fn a_length_of_another_type_is_told_and_one_by_reference_too() {
 fn a_length_from_the_header() {
     let mut facts = table();
     facts.header = 3;
-    assert!(!check(&facts, &Limits::DEFAULT, &mut ()).linearized);
+    assert!(!check(&facts, &mut Bounds::DEFAULT.budget(), &mut ()).linearized);
     let l = facts.len as i64 - 3;
     dict(&mut facts).l = Raw::Integer(l);
-    assert!(check(&facts, &Limits::DEFAULT, &mut ()).linearized);
+    assert!(check(&facts, &mut Bounds::DEFAULT.budget(), &mut ()).linearized);
 }
 
 #[test]
@@ -443,7 +445,7 @@ fn a_page_count_off_is_told() {
         n: pages as i64 + 1,
         pages
     }));
-    let verdict = check(&facts, &Limits::DEFAULT, &mut ());
+    let verdict = check(&facts, &mut Bounds::DEFAULT.budget(), &mut ());
     assert!(!verdict.holds);
 }
 
@@ -617,7 +619,7 @@ fn an_overflow_streams_length_is_held_too() {
 fn a_claim_is_the_one_the_check_takes() {
     let told = |facts: &Facts| {
         let mut found = Vec::new();
-        check(facts, &Limits::DEFAULT, &mut found);
+        check(facts, &mut Bounds::DEFAULT.budget(), &mut found);
         !found.is_empty()
     };
     let claimed = |facts: &Facts| facts.claim().is_some();
@@ -633,7 +635,7 @@ fn a_claim_is_the_one_the_check_takes() {
             assert_eq!(claimed(&facts), taken, "{header} {at}");
             assert_eq!(told(&facts), taken, "{header} {at}");
             assert_eq!(
-                check(&facts, &Limits::DEFAULT, &mut ()).linearized,
+                check(&facts, &mut Bounds::DEFAULT.budget(), &mut ()).linearized,
                 taken,
                 "{header} {at}"
             );
@@ -1067,7 +1069,7 @@ fn a_hint_stream_the_reader_didnt_read_is_said_and_nothing_of_its_data() {
         let mut facts = table();
         hint_of(&mut facts).data = HintData::Unread(why);
         assert_eq!(findings(&facts), [Finding::HintUnread { why }]);
-        let verdict = check(&facts, &Limits::DEFAULT, &mut ());
+        let verdict = check(&facts, &mut Bounds::DEFAULT.budget(), &mut ());
         assert!(verdict.linearized && verdict.holds && !verdict.hints_read);
         assert_eq!(Finding::HintUnread { why }.grade(), Grade::Unjudged);
         // Of its dictionary, what's there is judged.
@@ -1114,7 +1116,7 @@ fn sections_the_reader_didnt_read_are_said_and_nothing_they_place() {
         facts.main = None;
         facts.unread.sections = Some(why);
         assert_eq!(findings(&facts), [Finding::SectionsUnread { why }]);
-        let verdict = check(&facts, &Limits::DEFAULT, &mut ());
+        let verdict = check(&facts, &mut Bounds::DEFAULT.budget(), &mut ());
         assert!(verdict.linearized && verdict.holds && verdict.hints_read);
         facts.pages.clear();
         assert_eq!(findings(&facts), [Finding::SectionsUnread { why }]);
@@ -1195,7 +1197,7 @@ fn a_page_tree_read_past_where_the_sections_stopped_is_judged_by_its_nodes() {
             facts.unread.sections = Some(why);
             let told = [&[Finding::SectionsUnread { why }][..], nodes].concat();
             assert_eq!(findings(facts), told);
-            let verdict = check(facts, &Limits::DEFAULT, &mut ());
+            let verdict = check(facts, &mut Bounds::DEFAULT.budget(), &mut ());
             assert!(verdict.linearized && verdict.holds && verdict.hints_read);
         }
     }
@@ -1211,7 +1213,7 @@ fn a_page_tree_the_reader_didnt_read_is_said_and_nothing_of_its_pages() {
         facts.nodes.push((2, Attribute::Rotate));
         facts.unread.pages = Some(why);
         assert_eq!(findings(&facts), [Finding::PagesUnread { why }]);
-        let verdict = check(&facts, &Limits::DEFAULT, &mut ());
+        let verdict = check(&facts, &mut Bounds::DEFAULT.budget(), &mut ());
         assert!(verdict.linearized && verdict.holds && verdict.hints_read);
     }
 }
@@ -1225,7 +1227,7 @@ fn hint_tables_that_dont_read_are_told_never_a_panic() {
     );
     let mut facts = table();
     hint_of(&mut facts).data = HintData::Decoded(vec![0; 8]);
-    assert!(!check(&facts, &Limits::DEFAULT, &mut ()).hints_read);
+    assert!(!check(&facts, &mut Bounds::DEFAULT.budget(), &mut ()).hints_read);
     // A width past 32.
     let mut facts = table();
     let HintData::Decoded(data) = &mut hint_of(&mut facts).data else {
@@ -1244,100 +1246,137 @@ fn hint_tables_that_dont_read_are_told_never_a_panic() {
     );
 }
 
-/// Hint tables past a cap the check reads them under, its pages or entries,
-/// aren't read, and aren't judged: that's said, and the file holds by the
-/// rest. At the cap, they're read.
+/// Hint tables past what the check reads them within, the pages it takes or
+/// what's left of its budget, aren't read, and aren't judged: that's said, and
+/// the file holds by the rest. At the edge, they're read.
 #[test]
-fn hint_tables_past_the_checks_caps_arent_judged() {
+fn hint_tables_past_the_checks_pages_or_budget_arent_judged() {
     use crate::hint::Error as Fault;
     let facts = table();
-    let mut limits = Limits::DEFAULT;
-    limits.pages = 3;
+    let pages = |pages| Caps {
+        pages,
+        ..Caps::DEFAULT
+    };
+    let budget = || Bounds::DEFAULT.budget();
     let mut told = Vec::new();
-    let verdict = check(&facts, &limits, &mut told);
+    let verdict = checked(&facts, &pages(3), &mut budget(), &mut told);
     assert!(verdict.linearized && verdict.holds && !verdict.hints_read);
     let fault = Fault::TooManyPages { pages: 4, limit: 3 };
     assert_eq!(told, [Finding::HintTablesCapped { fault }]);
     assert_eq!(Finding::HintTablesCapped { fault }.grade(), Grade::Unjudged);
-    limits.pages = 4;
-    let verdict = check(&facts, &limits, &mut Vec::new());
+    let verdict = checked(&facts, &pages(4), &mut budget(), &mut Vec::new());
     assert!(verdict.holds && verdict.hints_read);
-    let mut limits = Limits::DEFAULT;
-    limits.hint_entries = 4;
+
+    // The tables' entries: what reading them whole spends, and one unit less.
+    let mut spent = budget();
+    assert!(check(&facts, &mut spent, &mut ()).hints_read);
+    let work = spent.work_used();
+    assert!(work >= 4, "{work}");
     let mut told = Vec::new();
-    let verdict = check(&facts, &limits, &mut told);
+    let mut short = Bounds::DEFAULT.with_work(work - 1).budget();
+    let verdict = check(&facts, &mut short, &mut told);
     assert!(verdict.linearized && verdict.holds && !verdict.hints_read);
     let capped = |f: &Finding| {
         matches!(
             f,
             Finding::HintTablesCapped {
-                fault: Fault::TooManyEntries { limit: 4, .. }
+                fault: Fault::Budget(BudgetExhausted::Work { .. })
             }
         )
     };
     assert!(matches!(&told[..], [f] if capped(f)), "{told:?}");
+    let mut exact = Bounds::DEFAULT.with_work(work).budget();
+    assert!(check(&facts, &mut exact, &mut ()).hints_read);
+    // And what's kept of them, in bytes.
+    let bytes = spent.bytes_used();
+    assert!(bytes > 0);
+    let mut told = Vec::new();
+    let mut short = Bounds::DEFAULT.with_memory(bytes - 1).budget();
+    assert!(!check(&facts, &mut short, &mut told).hints_read);
+    let kept = |f: &Finding| {
+        matches!(
+            f,
+            Finding::HintTablesCapped {
+                fault: Fault::Budget(BudgetExhausted::Bytes { .. })
+            }
+        )
+    };
+    assert!(matches!(&told[..], [f] if kept(f)), "{told:?}");
 }
 
 /// Whether every part was judged is the verdict's, whatever the sink: not
 /// where the hint stream, the sections or the page tree weren't read for the
-/// reader's reason, or the hint tables are past the check's caps; so of a file
-/// judged whole, and of one whose faults are its own.
+/// reader's reason, or the hint tables are past what the check reads them
+/// within; so of a file judged whole, and of one whose faults are its own.
 #[test]
 fn a_verdict_says_whether_every_part_was_judged_whatever_the_sink() {
-    let whole = |facts: &Facts, limits: &Limits| {
-        let quiet = check(facts, limits, &mut ()).judged_whole;
-        assert_eq!(check(facts, limits, &mut Vec::new()).judged_whole, quiet);
+    let whole = |facts: &Facts, caps: &Caps| {
+        let budget = || Bounds::DEFAULT.budget();
+        let quiet = checked(facts, caps, &mut budget(), &mut ()).judged_whole;
+        let told = checked(facts, caps, &mut budget(), &mut Vec::new());
+        assert_eq!(told.judged_whole, quiet);
         quiet
     };
     let facts = table();
-    assert!(whole(&facts, &Limits::DEFAULT));
+    assert!(whole(&facts, &Caps::DEFAULT));
     for why in WHYS {
         let mut hint = table();
         hint_of(&mut hint).data = HintData::Unread(why);
-        assert!(!whole(&hint, &Limits::DEFAULT));
+        assert!(!whole(&hint, &Caps::DEFAULT));
         let mut sections = table();
         sections.unread.sections = Some(why);
-        assert!(!whole(&sections, &Limits::DEFAULT));
+        assert!(!whole(&sections, &Caps::DEFAULT));
         let mut pages = table();
         pages.unread.pages = Some(why);
         pages.pages.clear();
-        assert!(!whole(&pages, &Limits::DEFAULT));
+        assert!(!whole(&pages, &Caps::DEFAULT));
     }
-    let mut limits = Limits::DEFAULT;
-    limits.pages = 3;
-    assert!(!whole(&facts, &limits));
+    let three = Caps {
+        pages: 3,
+        ..Caps::DEFAULT
+    };
+    assert!(!whole(&facts, &three));
     let mut damaged = table();
     hint_of(&mut damaged).data = HintData::Undecodable;
-    let verdict = check(&damaged, &Limits::DEFAULT, &mut ());
+    let verdict = check(&damaged, &mut Bounds::DEFAULT.budget(), &mut ());
     assert!(!verdict.holds && verdict.judged_whole);
-    assert!(!whole(&Facts::new(0), &Limits::DEFAULT));
+    assert!(!whole(&Facts::new(0), &Caps::DEFAULT));
 }
 
-/// A graph past a cap a plan is made under, its visits or its objects, isn't
-/// judged: that's said, and nothing of what a page reaches.
+/// A graph past what a plan is made within, the objects it takes or what's
+/// left of the check's budget, isn't judged: that's said, and nothing of what
+/// a page reaches.
 #[test]
-fn a_graph_past_the_checks_caps_isnt_judged() {
+fn a_graph_past_the_checks_objects_or_budget_isnt_judged() {
     use crate::plan::Error;
     let (mut facts, graph) = numbered(Kind::Table);
     facts.graph = Some(graph);
-    let mut limits = Limits::DEFAULT;
-    limits.shared_visits = 1;
+    // What the hint tables spend, then what the plan does besides.
+    let mut tables = Bounds::DEFAULT.budget();
+    check(&facts, &mut tables, &mut ());
+    let mut all = Bounds::DEFAULT.budget();
     let mut told = Vec::new();
-    let verdict = check(&facts, &limits, &mut told);
+    assert!(check(&facts, &mut all, &mut told).holds, "{told:?}");
+    assert!(all.work_used() > tables.work_used());
+    let mut told = Vec::new();
+    let mut short = Bounds::DEFAULT.with_work(all.work_used() - 1).budget();
+    let verdict = check(&facts, &mut short, &mut told);
     assert!(verdict.linearized && verdict.holds && verdict.hints_read);
     let visits = |f: &Finding| {
         matches!(
             f,
             Finding::GraphCapped {
-                why: Error::TooManySharedVisits { .. }
+                why: Error::Budget(BudgetExhausted::Work { .. })
             }
         )
     };
     assert!(matches!(&told[..], [f] if visits(f)), "{told:?}");
-    let mut limits = Limits::DEFAULT;
-    limits.objects = 4;
+    let objects = Caps {
+        objects: 4,
+        ..Caps::DEFAULT
+    };
     let mut told = Vec::new();
-    check(&facts, &limits, &mut told);
+    checked(&facts, &objects, &mut Bounds::DEFAULT.budget(), &mut told);
     let objects = |f: &Finding| {
         matches!(
             f,
@@ -1545,10 +1584,11 @@ fn a_finding_says_where_and_by_what_clause_apart_from_its_message() {
         ),
         (
             Finding::HintTablesCapped {
-                fault: Fault::TooManyEntries {
-                    entries: 77,
-                    limit: 2,
-                },
+                fault: Fault::Budget(BudgetExhausted::Work {
+                    used: 77,
+                    requested: 2,
+                    limit: 3,
+                }),
             },
             None,
         ),
@@ -1760,7 +1800,7 @@ fn a_first_page_past_the_pages_is_told() {
         first.p = Raw::Integer(p);
         let found = findings(&facts);
         assert!(found.iter().any(bad), "{found:?}");
-        let verdict = check(&facts, &Limits::DEFAULT, &mut ());
+        let verdict = check(&facts, &mut Bounds::DEFAULT.budget(), &mut ());
         assert!(verdict.linearized && !verdict.holds);
     }
     let mut facts = table();
@@ -1791,7 +1831,7 @@ fn the_first_pages_object_not_listed_first_is_told() {
         found.contains(&Finding::FirstPageNotFirst { number }),
         "{found:?}"
     );
-    assert!(!check(&facts, &Limits::DEFAULT, &mut ()).holds);
+    assert!(!check(&facts, &mut Bounds::DEFAULT.budget(), &mut ()).holds);
 }
 
 #[test]
@@ -1886,7 +1926,7 @@ fn a_shared_entry_past_the_table_is_told() {
             .any(|f| matches!(f, Finding::SharedIdPast { page: 1, .. })),
         "{found:?}"
     );
-    let verdict = check(&facts, &Limits::DEFAULT, &mut ());
+    let verdict = check(&facts, &mut Bounds::DEFAULT.budget(), &mut ());
     assert!(!verdict.holds);
     // Under the width the table says: wide enough to be read.
     let mut facts = table();
@@ -1925,7 +1965,7 @@ fn the_first_page_with_shared_entries_is_said() {
         Finding::FirstPageShared { entries: 1 }.grade(),
         Grade::Departure
     );
-    assert!(check(&facts, &Limits::DEFAULT, &mut ()).holds);
+    assert!(check(&facts, &mut Bounds::DEFAULT.budget(), &mut ()).holds);
 }
 
 #[test]
@@ -1944,7 +1984,7 @@ fn content_past_a_page_is_said() {
         "{found:?}"
     );
     // A position and a length, which a reader taking the content goes by.
-    assert!(!check(&facts, &Limits::DEFAULT, &mut ()).holds);
+    assert!(!check(&facts, &mut Bounds::DEFAULT.budget(), &mut ()).holds);
 }
 
 #[test]
@@ -2015,7 +2055,7 @@ fn the_shared_table_is_held_to_where_its_objects_are() {
         found.contains(&Finding::Signature { entry: 0 }),
         "{found:?}"
     );
-    assert!(check(&facts, &Limits::DEFAULT, &mut ()).holds);
+    assert!(check(&facts, &mut Bounds::DEFAULT.budget(), &mut ()).holds);
 }
 
 #[test]
@@ -2256,7 +2296,7 @@ fn a_table_overrun_is_said() {
 /// plan laid out, what each page reaches then being what it's held to.
 fn numbered(kind: Kind) -> (Facts, Graph) {
     let graph = graph(kind);
-    let planned = plan(&graph, &Limits::DEFAULT).unwrap();
+    let planned = plan(&graph, &mut Bounds::DEFAULT.budget()).unwrap();
     let written = graph_by(kind, |number| planned.number(id(number)).unwrap());
     (laid_out(kind), written)
 }
@@ -2284,7 +2324,7 @@ fn a_list_missing_what_a_page_reaches_or_naming_what_it_doesnt_is_said() {
             .any(|f| matches!(f, Finding::SharedNotListed { page: 1, .. })),
         "{found:?}"
     );
-    assert!(check(&facts, &Limits::DEFAULT, &mut ()).holds);
+    assert!(check(&facts, &mut Bounds::DEFAULT.budget(), &mut ()).holds);
     let (mut facts, graph) = numbered(Kind::Table);
     facts.graph = Some(graph);
     with_tables(&mut facts, |tables| {
@@ -2318,7 +2358,7 @@ fn a_wrong_first_shared_place_is_said_once_and_not_of_what_a_page_reaches() {
 #[test]
 fn an_object_out_of_its_pages_section_is_said() {
     let (mut facts, _) = numbered(Kind::Table);
-    let planned = plan(&graph(Kind::Table), &Limits::DEFAULT).unwrap();
+    let planned = plan(&graph(Kind::Table), &mut Bounds::DEFAULT.budget()).unwrap();
     let to = |number: u32| planned.number(id(number)).unwrap();
     // The first page reaches what no row of the first section lists, and a
     // later page what's elsewhere.
@@ -2392,7 +2432,7 @@ fn a_member_of_a_shared_object_stream_is_in_its_entry() {
         packed.page(Page::new(id(page)));
     }
     packed.tree_node(id(2));
-    let planned = plan(&packed, &Limits::DEFAULT).unwrap();
+    let planned = plan(&packed, &mut Bounds::DEFAULT.budget()).unwrap();
     let container = &planned.containers()[0];
     assert_eq!(
         container.members.len(),
@@ -2437,7 +2477,7 @@ fn a_graph_that_cant_be_planned_is_said() {
             .any(|f| matches!(f, Finding::GraphRefused { .. })),
         "{found:?}"
     );
-    assert!(check(&facts, &Limits::DEFAULT, &mut ()).holds);
+    assert!(check(&facts, &mut Bounds::DEFAULT.budget(), &mut ()).holds);
 }
 
 /// Told none, as `()` is; counted how often it's asked, which is how far a
@@ -2485,15 +2525,24 @@ fn faulty() -> Facts {
 fn a_sink_never_changes_a_verdict() {
     for facts in [table(), laid_out(Kind::Stream), faulty()] {
         let mut kept = Vec::new();
-        let verdict = check(&facts, &Limits::DEFAULT, &mut kept);
-        assert_eq!(check(&facts, &Limits::DEFAULT, &mut ()), verdict);
+        let verdict = check(&facts, &mut Bounds::DEFAULT.budget(), &mut kept);
+        assert_eq!(
+            check(&facts, &mut Bounds::DEFAULT.budget(), &mut ()),
+            verdict
+        );
         let mut unwanted = Unwanted::default();
-        assert_eq!(check(&facts, &Limits::DEFAULT, &mut unwanted), verdict);
+        assert_eq!(
+            check(&facts, &mut Bounds::DEFAULT.budget(), &mut unwanted),
+            verdict
+        );
         assert_eq!(unwanted.told, 0);
         let borrowed: &mut dyn Sink = &mut kept;
-        assert_eq!(check(&facts, &Limits::DEFAULT, borrowed), verdict);
+        assert_eq!(
+            check(&facts, &mut Bounds::DEFAULT.budget(), borrowed),
+            verdict
+        );
         let mut again = Vec::new();
-        check(&facts, &Limits::DEFAULT, &mut &mut again);
+        check(&facts, &mut Bounds::DEFAULT.budget(), &mut &mut again);
         assert_eq!(again.len(), kept.len() / 2);
     }
 }
@@ -2502,12 +2551,15 @@ fn a_sink_never_changes_a_verdict() {
 fn a_sink_that_wants_nothing_stops_looking_at_what_settles_it() {
     let facts = faulty();
     let mut kept = Vec::new();
-    let verdict = check(&facts, &Limits::DEFAULT, &mut kept);
+    let verdict = check(&facts, &mut Bounds::DEFAULT.budget(), &mut kept);
     assert!(!verdict.holds);
     let errors_first = kept.iter().position(|f| f.grade() == Grade::Error).unwrap();
     assert!(kept.len() > errors_first + 10, "{kept:?}");
     let mut unwanted = Unwanted::default();
-    assert_eq!(check(&facts, &Limits::DEFAULT, &mut unwanted), verdict);
+    assert_eq!(
+        check(&facts, &mut Bounds::DEFAULT.budget(), &mut unwanted),
+        verdict
+    );
     // Asked of each finding up to the first error, and of what it takes to be
     // sure of the rest of the verdict: no more.
     assert_eq!(unwanted.told, 0);
@@ -2518,7 +2570,7 @@ fn a_sink_that_wants_nothing_stops_looking_at_what_settles_it() {
 fn a_sink_that_wants_nothing_still_has_hints_read_said() {
     let mut facts = table();
     dict(&mut facts).o = Raw::Other;
-    let verdict = check(&facts, &Limits::DEFAULT, &mut ());
+    let verdict = check(&facts, &mut Bounds::DEFAULT.budget(), &mut ());
     assert!(verdict.hints_read && !verdict.holds);
 }
 
@@ -2530,7 +2582,7 @@ fn hint_tables_that_dont_read_settle_it_for_a_sink_that_wants_nothing() {
     dict(&mut facts).end = 2000;
     facts.nodes.push((1, Attribute::Rotate));
     let mut unwanted = Unwanted::default();
-    let verdict = check(&facts, &Limits::DEFAULT, &mut unwanted);
+    let verdict = check(&facts, &mut Bounds::DEFAULT.budget(), &mut unwanted);
     assert!(!verdict.holds && !verdict.hints_read);
     assert_eq!(
         unwanted.asked.get(),
@@ -2609,7 +2661,7 @@ fn an_n_of_0_reads_as_a_table_of_no_pages_and_is_said() {
         let found = findings(&facts);
         let told = |f: &Finding| matches!(f, Finding::PageCount { n: 0, pages: 4 });
         assert!(found.iter().any(told), "{found:?}");
-        let verdict = check(&facts, &Limits::DEFAULT, &mut ());
+        let verdict = check(&facts, &mut Bounds::DEFAULT.budget(), &mut ());
         assert!(verdict.linearized && verdict.hints_read && !verdict.holds);
         // And with no pages to say it of: it's that that's told.
         facts.pages.clear();

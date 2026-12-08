@@ -8,7 +8,7 @@ use pdf_content_streams::{Color, ResBody};
 use pdf_fonts::Std14;
 use pdf_gfx::{BoxBorder, BoxBorderStyle, DefaultAppearance, UnencodableChar};
 use pdf_objects::fault::Place;
-use pdf_objects::limits::Budget;
+use pdf_objects::limits::{Bounds, Budget, BudgetExhausted};
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{
     Data, Dict, Object, ObjectId, Resolve, Stream, Streams, Unreadable, Value, Why, WithStreams,
@@ -21,7 +21,7 @@ use super::{
     push_button, push_for_widget, radio_button, toggle_for_widget, widget_push, widget_text,
     widget_toggle,
 };
-use crate::{Cap, Fault, Form, Limits};
+use crate::{Fault, Form};
 
 type Objects = BTreeMap<ObjectId, Object>;
 
@@ -64,7 +64,7 @@ fn toggled(radio: bool, caption: Option<&str>, look: &WidgetLook<'_>) -> ToggleA
         look,
         &da("/ZaDb 0 Tf 0 g"),
         zapf().res().unwrap(),
-        &Limits::DEFAULT,
+        &mut Budget::default(),
     )
     .unwrap()
 }
@@ -180,7 +180,7 @@ fn a_mark_is_sized_and_centred_by_its_glyph() {
             &look,
             &da(&format!("/ZaDb {size} Tf 0 g")),
             zapf().res().unwrap(),
-            &Limits::DEFAULT,
+            &mut Budget::default(),
         )
         .unwrap();
         assert_eq!(last_operands(&made.on.content, "Tf")[0], size);
@@ -311,17 +311,17 @@ fn a_radio_with_the_circle_has_a_round_frame() {
 #[test]
 fn toggles_refuse_no_box_numbers_not_finite_and_a_caption_past_its_cap() {
     let refused =
-        |look: &WidgetLook<'_>, da: &DefaultAppearance, caption: Option<&str>, limits: &Limits| {
+        |look: &WidgetLook<'_>, da: &DefaultAppearance, caption: Option<&str>, bounds: &Bounds| {
             let mut button = ToggleButton::new();
             button.caption = caption;
             let res = zapf().res().unwrap();
-            let a = check_box(&button, look, da, res.clone(), limits).unwrap_err();
-            let b = radio_button(&button, look, da, res, limits).unwrap_err();
+            let a = check_box(&button, look, da, res.clone(), &mut bounds.budget()).unwrap_err();
+            let b = radio_button(&button, look, da, res, &mut bounds.budget()).unwrap_err();
             assert_eq!(a, b);
             a
         };
     let plain = da("/ZaDb 0 Tf 0 g");
-    let limits = Limits::DEFAULT;
+    let bounds = Bounds::DEFAULT;
     for (w, h) in [
         (0.0, 10.0),
         (10.0, -1.0),
@@ -329,29 +329,33 @@ fn toggles_refuse_no_box_numbers_not_finite_and_a_caption_past_its_cap() {
         (10.0, f32::INFINITY),
     ] {
         assert_eq!(
-            refused(&WidgetLook::new(w, h), &plain, None, &limits),
+            refused(&WidgetLook::new(w, h), &plain, None, &bounds),
             Unmade::NoBox
         );
     }
     let mut look = WidgetLook::new(10.0, 10.0);
     look.background = Some(Color::Rgb([0.0, f32::NAN, 0.0]));
-    assert_eq!(refused(&look, &plain, None, &limits), Unmade::NotFinite);
+    assert_eq!(refused(&look, &plain, None, &bounds), Unmade::NotFinite);
     let mut sized = plain.clone();
     sized.font_size = Some(f32::INFINITY);
     assert_eq!(
-        refused(&WidgetLook::new(10.0, 10.0), &sized, None, &limits),
+        refused(&WidgetLook::new(10.0, 10.0), &sized, None, &bounds),
         Unmade::NotFinite
     );
     sized.font_size = Some(1e36);
     assert_eq!(
-        refused(&WidgetLook::new(10.0, 10.0), &sized, None, &limits),
+        refused(&WidgetLook::new(10.0, 10.0), &sized, None, &bounds),
         Unmade::NotFinite
     );
-    let mut small = Limits::DEFAULT;
-    small.text = 2;
+    // The caption's bytes are charged to the budget's memory.
+    let small = Bounds::DEFAULT.with_memory(2);
     assert_eq!(
         refused(&WidgetLook::new(10.0, 10.0), &plain, Some("4ab"), &small),
-        Unmade::Limit(Cap::Text)
+        Unmade::Budget(BudgetExhausted::Bytes {
+            used: 0,
+            requested: 3,
+            limit: 2,
+        })
     );
 }
 
@@ -371,7 +375,7 @@ fn pushed(
         da,
         font.res().unwrap(),
         &font.layout(),
-        &Limits::DEFAULT,
+        &mut Budget::default(),
     )
 }
 
@@ -467,18 +471,28 @@ fn a_push_button_refuses_what_its_font_cant_draw_at_its_offset() {
     // Not asked for, not refused.
     button.pressed_states = false;
     assert!(pushed(&button, &look, &plain).is_ok());
-    let mut small = Limits::DEFAULT;
-    small.text = 3;
+    // Each caption made, the normal one standing for the rollover and the
+    // down ones, is charged to the budget's memory.
     let font = helvetica();
-    let made = push_button(
-        &PushButton::new("Push"),
-        &look,
-        &plain,
-        font.res().unwrap(),
-        &font.layout(),
-        &small,
+    let push = |memory: usize| {
+        push_button(
+            &PushButton::new("Push"),
+            &look,
+            &plain,
+            font.res().unwrap(),
+            &font.layout(),
+            &mut Bounds::DEFAULT.with_memory(memory).budget(),
+        )
+    };
+    assert_eq!(
+        push(11).unwrap_err(),
+        Unmade::Budget(BudgetExhausted::Bytes {
+            used: 0,
+            requested: 12,
+            limit: 11,
+        })
     );
-    assert_eq!(made.unwrap_err(), Unmade::Limit(Cap::Text));
+    assert!(push(12).is_ok());
     assert_eq!(
         pushed(&PushButton::new("Go"), &WidgetLook::new(0.0, 20.0), &plain).unwrap_err(),
         Unmade::NoBox
@@ -585,8 +599,7 @@ fn a_toggle_reads_nothing_of_opt_but_whether_it_is_there() {
         .collect();
     let (objects, catalog) = form_of(fields, more);
     let source = reading(&objects);
-    let limits = Limits::DEFAULT;
-    let form = Form::read(source, &catalog, Rules::Iso, &limits)
+    let form = Form::read(source, &catalog, Rules::Iso, &mut Budget::default())
         .unwrap()
         .unwrap();
     let wrong_opt = |told: &[(Place, Fault)]| {
@@ -599,20 +612,34 @@ fn a_toggle_reads_nothing_of_opt_but_whether_it_is_there() {
         // An `/Opt` that is no array is none, told by the group.
         (&form.fields()[2], None, ["Yes", "Yes", "Yes"], 1),
     ] {
-        assert_eq!(field.option_count(source, Rules::Iso, &limits), Ok(count));
+        assert_eq!(field.option_count(source, Rules::Iso), Ok(count));
         let mut told: Vec<(Place, Fault)> = Vec::new();
         for (index, widget) in field.widgets().iter().enumerate() {
             assert_eq!(widget.index(), index);
-            let read = widget_toggle(field, widget, source, Rules::Iso, &limits, &mut told);
+            let read = widget_toggle(
+                field,
+                widget,
+                source,
+                Rules::Iso,
+                &mut Budget::default(),
+                &mut told,
+            );
             assert_eq!(read.unwrap().on_state(), names[index].as_bytes());
             // A copy of the widget is read as the field's own is.
             let copy = *widget;
-            let read = widget_toggle(field, &copy, source, Rules::Iso, &limits, &mut ());
+            let read = widget_toggle(
+                field,
+                &copy,
+                source,
+                Rules::Iso,
+                &mut Budget::default(),
+                &mut (),
+            );
             assert_eq!(read.unwrap().on_state(), names[index].as_bytes());
         }
         assert_eq!(wrong_opt(&told), 0, "{told:?}");
         let mut told: Vec<(Place, Fault)> = Vec::new();
-        let group = field.group_with(source, Rules::Iso, &limits, &mut told);
+        let group = field.group_with(source, Rules::Iso, &mut Budget::default(), &mut told);
         let group = group.unwrap().unwrap();
         assert_eq!(wrong_opt(&told), faults, "{told:?}");
         assert_eq!(group.group().has_opt, count.is_some());
@@ -658,18 +685,36 @@ fn on_states_are_the_widgets_own_else_its_index_else_yes() {
     ];
     let (objects, catalog) = form_of(fields, more);
     let source = reading(&objects);
-    let limits = Limits::DEFAULT;
     for rules in [Rules::Iso, Rules::Pdfium] {
-        let form = Form::read(source, &catalog, rules, &limits)
+        let form = Form::read(source, &catalog, rules, &mut Budget::default())
             .unwrap()
             .unwrap();
         let mut seen = Vec::new();
         for field in form.fields() {
-            let group = field.group(source, rules, &limits).unwrap().unwrap();
+            let group = field
+                .group(source, rules, &mut Budget::default())
+                .unwrap()
+                .unwrap();
             for (index, widget) in field.widgets().iter().enumerate() {
-                let read = widget_toggle(field, widget, source, rules, &limits, &mut ()).unwrap();
-                let made = toggle_for_widget(&form, field, widget, source, rules, &limits, &mut ())
-                    .unwrap();
+                let read = widget_toggle(
+                    field,
+                    widget,
+                    source,
+                    rules,
+                    &mut Budget::default(),
+                    &mut (),
+                )
+                .unwrap();
+                let made = toggle_for_widget(
+                    &form,
+                    field,
+                    widget,
+                    source,
+                    rules,
+                    &mut Budget::default(),
+                    &mut (),
+                )
+                .unwrap();
                 assert_eq!(made.on_state, read.on_state());
                 assert_eq!(
                     group.group().on_state(index).as_deref(),
@@ -708,15 +753,22 @@ fn the_mark_is_drawn_in_zapfdingbats_as_its_written_by_name() {
     ];
     let (objects, catalog) = form_of(das.iter().map(|d| toggle(d)).collect(), Vec::new());
     let source = reading(&objects);
-    let limits = Limits::DEFAULT;
-    let form = Form::read(source, &catalog, Rules::Iso, &limits)
+    let form = Form::read(source, &catalog, Rules::Iso, &mut Budget::default())
         .unwrap()
         .unwrap();
     for (field, da) in form.fields().iter().zip(das) {
         let widget = &field.widgets()[0];
         let mut told: Vec<(Place, Fault)> = Vec::new();
-        let made = toggle_for_widget(&form, field, widget, source, Rules::Iso, &limits, &mut told)
-            .unwrap();
+        let made = toggle_for_widget(
+            &form,
+            field,
+            widget,
+            source,
+            Rules::Iso,
+            &mut Budget::default(),
+            &mut told,
+        )
+        .unwrap();
         let res = made.appearances.on.needs.0[0].res.clone();
         match da {
             "/ZaDb 0 Tf 0 g" => {
@@ -795,8 +847,7 @@ fn a_push_buttons_widget_is_read_and_an_icon_refused() {
     ];
     let (objects, catalog) = form_of(fields, vec![(50, form_stream())]);
     let source = reading(&objects);
-    let limits = Limits::DEFAULT;
-    let form = Form::read(source, &catalog, Rules::Iso, &limits)
+    let form = Form::read(source, &catalog, Rules::Iso, &mut Budget::default())
         .unwrap()
         .unwrap();
     let read = |index: usize, told: &mut Vec<(Place, Fault)>| {
@@ -806,7 +857,7 @@ fn a_push_buttons_widget_is_read_and_an_icon_refused() {
             &field.widgets()[0],
             source,
             Rules::Iso,
-            &limits,
+            &mut Budget::default(),
             told,
         )
     };
@@ -849,7 +900,7 @@ fn a_push_buttons_widget_is_read_and_an_icon_refused() {
             &field.widgets()[0],
             source,
             Rules::Iso,
-            &limits,
+            &mut Budget::default(),
             &mut (),
         );
         assert_eq!(toggle.unwrap_err(), Unmade::NotButton);
@@ -858,18 +909,40 @@ fn a_push_buttons_widget_is_read_and_an_icon_refused() {
     // The convenience: the field's font, its name, and what `make` makes.
     let field = &form.fields()[0];
     let widget = &field.widgets()[0];
-    let made = push_for_widget(&form, field, widget, source, Rules::Iso, &limits, &mut ()).unwrap();
+    let made = push_for_widget(
+        &form,
+        field,
+        widget,
+        source,
+        Rules::Iso,
+        &mut Budget::default(),
+        &mut (),
+    )
+    .unwrap();
     assert!(!made.font.is_fallback());
     assert_eq!(made.font_name.as_deref(), Some(&b"Helv"[..]));
     let again = states
-        .make(made.font.res().unwrap(), &made.font.layout(), &limits)
+        .make(
+            made.font.res().unwrap(),
+            &made.font.layout(),
+            &mut Budget::default(),
+        )
         .unwrap();
     assert_eq!(made.appearances, again);
     let need = &made.appearances.normal.needs.0[0];
     assert_eq!(need.res.body(), &ResBody::Written(id(2)));
     let field = &form.fields()[1];
     let widget = &field.widgets()[0];
-    let made = push_for_widget(&form, field, widget, source, Rules::Iso, &limits, &mut ()).unwrap();
+    let made = push_for_widget(
+        &form,
+        field,
+        widget,
+        source,
+        Rules::Iso,
+        &mut Budget::default(),
+        &mut (),
+    )
+    .unwrap();
     assert!(made.font.is_fallback());
     assert_eq!(made.appearances.normal.font_size, 12.0);
 }
@@ -904,8 +977,7 @@ fn a_buttons_look_is_read_as_a_text_widgets() {
     ];
     let (objects, catalog) = form_of(fields, Vec::new());
     let source = reading(&objects);
-    let limits = Limits::DEFAULT;
-    let form = Form::read(source, &catalog, Rules::Pdfium, &limits)
+    let form = Form::read(source, &catalog, Rules::Pdfium, &mut Budget::default())
         .unwrap()
         .unwrap();
     let [text_field, check, push] = form.fields() else {
@@ -913,11 +985,20 @@ fn a_buttons_look_is_read_as_a_text_widgets() {
     };
     let rules = Rules::Pdfium;
     let tw = &text_field.widgets()[0];
-    let text = widget_text(text_field, tw, source, rules, None, &limits, &mut ()).unwrap();
+    let text = widget_text(
+        text_field,
+        tw,
+        source,
+        rules,
+        None,
+        &mut Budget::default(),
+        &mut (),
+    )
+    .unwrap();
     let cw = &check.widgets()[0];
-    let toggle = widget_toggle(check, cw, source, rules, &limits, &mut ()).unwrap();
+    let toggle = widget_toggle(check, cw, source, rules, &mut Budget::default(), &mut ()).unwrap();
     let pw = &push.widgets()[0];
-    let pushed = widget_push(push, pw, source, rules, &limits, &mut ()).unwrap();
+    let pushed = widget_push(push, pw, source, rules, &mut Budget::default(), &mut ()).unwrap();
     assert_eq!(toggle.look(), text.look());
     assert_eq!(pushed.look(), text.look());
     assert_eq!(toggle.default_appearance(), text.default_appearance());
@@ -954,11 +1035,11 @@ fn a_widget_bound_from_a_made_toggle_has_no_off_where_none_was_made() {
     objects.insert(id(10), Object::from(dict));
     let catalog = dict! { "AcroForm" => dict! { "Fields" => vec![Object::from(id(10))] } };
     let source = reading(&objects);
-    let form = Form::read(source, &catalog, Rules::Iso, &Limits::DEFAULT)
+    let form = Form::read(source, &catalog, Rules::Iso, &mut Budget::default())
         .unwrap()
         .unwrap();
     let states = form.fields()[0].widgets()[0]
-        .states(source, Rules::Iso, &Limits::DEFAULT)
+        .states(source, Rules::Iso)
         .unwrap();
     assert_eq!(states.on_state.as_deref(), Some(&b"Yes"[..]));
     assert!(!states.has_off);
@@ -1004,19 +1085,52 @@ fn debug_prints_no_caption_or_state() {
     ];
     let (objects, catalog) = form_of(fields, vec![(50, form_stream())]);
     let source = reading(&objects);
-    let limits = Limits::DEFAULT;
-    let form = Form::read(source, &catalog, Rules::Iso, &limits)
+    let form = Form::read(source, &catalog, Rules::Iso, &mut Budget::default())
         .unwrap()
         .unwrap();
     let [check, push] = form.fields() else {
         panic!("two fields")
     };
     let (cw, pw) = (&check.widgets()[0], &push.widgets()[0]);
-    let read = widget_toggle(check, cw, source, Rules::Iso, &limits, &mut ()).unwrap();
+    let read = widget_toggle(
+        check,
+        cw,
+        source,
+        Rules::Iso,
+        &mut Budget::default(),
+        &mut (),
+    )
+    .unwrap();
     assert_eq!(read.on_state(), b"Wq#9");
-    let made = toggle_for_widget(&form, check, cw, source, Rules::Iso, &limits, &mut ()).unwrap();
-    let read_push = widget_push(push, pw, source, Rules::Iso, &limits, &mut ()).unwrap();
-    let made_push = push_for_widget(&form, push, pw, source, Rules::Iso, &limits, &mut ()).unwrap();
+    let made = toggle_for_widget(
+        &form,
+        check,
+        cw,
+        source,
+        Rules::Iso,
+        &mut Budget::default(),
+        &mut (),
+    )
+    .unwrap();
+    let read_push = widget_push(
+        push,
+        pw,
+        source,
+        Rules::Iso,
+        &mut Budget::default(),
+        &mut (),
+    )
+    .unwrap();
+    let made_push = push_for_widget(
+        &form,
+        push,
+        pw,
+        source,
+        Rules::Iso,
+        &mut Budget::default(),
+        &mut (),
+    )
+    .unwrap();
     let shown = format!(
         "{read:?} {made:?} {read_push:?} {made_push:?} {:?}",
         made.appearances

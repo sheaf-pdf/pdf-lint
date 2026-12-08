@@ -17,9 +17,9 @@ pub enum Grade {
     /// do it.
     Departure,
     /// Not judged: a part of the file the reader didn't read, for a reason of
-    /// its own ([`Unread`]), or past a cap the check reads under
-    /// ([`Limits`](crate::Limits)). It says nothing of the file, and never
-    /// makes it not hold.
+    /// its own ([`Unread`]), or past what the check reads within, its constants
+    /// or the caller's budget. It says nothing of the file, and never makes it
+    /// not hold.
     Unjudged,
 }
 
@@ -530,10 +530,9 @@ pub enum Finding {
         /// Why.
         fault: hint::Error,
     },
-    /// The hint tables are past a cap the check reads them under,
-    /// [`Limits::pages`](crate::Limits::pages) or
-    /// [`Limits::hint_entries`](crate::Limits::hint_entries), so nothing's
-    /// said of them (F.4).
+    /// The hint tables are past what the check reads them within,
+    /// [`PAGES`](crate::PAGES) or what's left of the caller's budget, so
+    /// nothing's said of them (F.4).
     #[error("the hint tables aren't judged: {fault} (ISO 32000-2, F.4)")]
     HintTablesCapped {
         /// Which, and how far past it.
@@ -820,8 +819,9 @@ pub enum Finding {
         /// Why.
         why: plan::Error,
     },
-    /// The objects given as the file's graph are past a cap a plan is made
-    /// under ([`Limits`](crate::Limits)), so what a page reaches isn't judged
+    /// The objects given as the file's graph are past what a plan is made
+    /// within, [`PAGES`](crate::PAGES), [`OBJECTS`](crate::OBJECTS) or what's
+    /// left of the caller's budget, so what a page reaches isn't judged
     /// (F.3.7).
     #[error("what the file's objects reach isn't judged: {why} (ISO 32000-2, F.3.7)")]
     GraphCapped {

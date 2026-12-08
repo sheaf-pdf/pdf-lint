@@ -9,6 +9,7 @@ use pdf_content_streams::{Color, Res};
 use pdf_fonts::Std14;
 use pdf_gfx::{BoxBorder, BoxBorderStyle, DefaultAppearance, FontSet};
 use pdf_objects::fault::{Place, Sink};
+use pdf_objects::limits::{Budget, BudgetExhausted};
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{ObjectId, Resolve, Streams, Why, text};
 
@@ -20,7 +21,6 @@ use super::text::{Fallback, MadeWithFallback};
 use crate::fault::Fault;
 use crate::field::{Field, FieldFlags, FieldKind, FieldValue, Widget};
 use crate::form::Form;
-use crate::limits::{Cap, Limits};
 use crate::read::Reader;
 
 /// One widget of a text field, read for its appearance: the text, the
@@ -100,7 +100,7 @@ impl WidgetText<'_> {
         &self,
         font_res: Res,
         font: &F,
-        limits: &Limits,
+        budget: &mut Budget,
     ) -> Result<Appearance, Unmade> {
         super::text(
             &self.field(),
@@ -108,7 +108,7 @@ impl WidgetText<'_> {
             &self.da,
             font_res,
             font,
-            limits,
+            budget,
         )
     }
 
@@ -126,7 +126,7 @@ impl WidgetText<'_> {
         font_res: Res,
         font: &F,
         fallback: &Fallback<'_>,
-        limits: &Limits,
+        budget: &mut Budget,
     ) -> Result<MadeWithFallback, Unmade> {
         super::text_with_fallback(
             &self.field(),
@@ -135,7 +135,7 @@ impl WidgetText<'_> {
             font_res,
             font,
             fallback,
-            limits,
+            budget,
         )
     }
 }
@@ -159,8 +159,7 @@ impl fmt::Debug for WidgetText<'_> {
 ///   and `/MK`'s background, border color, and rotation.
 /// - **The default appearance string** is the widget's own `/DA`, else the
 ///   field's effective one (its own, an ancestor's, or the form's), parsed
-///   once under the cap `pdf-annots` parses one under
-///   ([`Limits::annots`]'s `content`), what it passes over told as
+///   once within `budget`, as `pdf-annots` parses one, what it passes over told as
 ///   [`Fault::DefaultAppearance`] in the object it was read from.
 ///   `pdf-annots`' own coarser fault for a widget's `/DA` isn't passed on.
 ///   Where there is none, or it names no font, the text is drawn in
@@ -168,24 +167,26 @@ impl fmt::Debug for WidgetText<'_> {
 ///   [`Fault::MissingDefaultAppearance`] is told.
 /// - **The quadding** is the widget's own `/Q`, else the field's.
 /// - **The value:** a text string as it is; a text stream's data (ISO
-///   32000-2, §12.7.5.3) decoded within [`Limits::text`] and read as a text
-///   string under `rules`; any other value is no text, told as
+///   32000-2, §12.7.5.3) decoded within what's left of `budget`, its bytes
+///   charged to it, and read as a text string under `rules`; any other value is no text, told as
 ///   [`Fault::WrongType`] for `V` (a damaged stream as
 ///   [`Fault::DamagedObject`]).
 ///
 /// # Errors
 ///
 /// [`Unmade::NotText`] for a field that isn't a text field;
-/// [`Unmade::Limit`] for a cap of [`Limits::annots`] passed, or a value's
-/// stream past [`Limits::text`] ([`Cap::Text`]); [`Unmade::Unreadable`] on
-/// locked, I/O, or reader-cap failures.
+/// [`Unmade::Limit`] for one of `pdf-annots`' constants passed;
+/// [`Unmade::Budget`] where what the widget keeps as an annotation, or a
+/// value's stream, is past what's left of `budget`; [`Unmade::Unreadable`]
+/// on locked, I/O, or reader-cap failures, or for a value's stream that
+/// decodes past `budget`'s `stream_bytes` on its own ([`Why::Limit`]).
 pub fn widget_text<'a, 'o: 'a, R, S>(
     field: &'a Field<'o>,
     widget: &Widget<'o>,
     objects: R,
     rules: Rules,
     display: Option<&'a str>,
-    limits: &Limits,
+    budget: &mut Budget,
     sink: &mut S,
 ) -> Result<WidgetText<'a>, Unmade>
 where
@@ -195,7 +196,7 @@ where
     if field.kind() != Some(FieldKind::Text) {
         return Err(Unmade::NotText);
     }
-    let annot = widget.annot_with(objects, rules, limits, &mut WithoutDa(&mut *sink))?;
+    let annot = widget.annot_with(objects, rules, budget, &mut WithoutDa(&mut *sink))?;
     let (mk, own_quadding) = match annot.typed() {
         TypedAnnot::Widget(typed) => (typed.appearance_chars.as_ref(), typed.quadding),
         _ => (None, None),
@@ -218,7 +219,7 @@ where
             let mut reader = Reader {
                 objects,
                 rules,
-                limits,
+                budget,
                 sink: &mut (),
             };
             match reader.bytes_entry(widget.dict(), widget.id(), "DA")? {
@@ -230,7 +231,7 @@ where
     let parsed = da.and_then(|da| {
         DefaultAppearance::parse_with(
             da,
-            &mut limits.annots.bounds.budget(),
+            budget,
             &mut DaFaults {
                 sink: &mut *sink,
                 at,
@@ -244,7 +245,7 @@ where
 
     let text = match display {
         Some(display) => Cow::Borrowed(display),
-        None => value_text(field, objects, rules, limits, sink)?,
+        None => value_text(field, objects, rules, budget, sink)?,
     };
     let rect = annot.rect();
     Ok(WidgetText {
@@ -328,20 +329,20 @@ pub fn text_for_widget<'o, R, S>(
     objects: R,
     rules: Rules,
     display: Option<&str>,
-    limits: &Limits,
+    budget: &mut Budget,
     sink: &mut S,
 ) -> Result<MadeText, Unmade>
 where
     R: Resolve<'o> + Streams + Copy,
     S: Sink<Fault> + ?Sized,
 {
-    let read = widget_text(field, widget, objects, rules, display, limits, sink)?;
+    let read = widget_text(field, widget, objects, rules, display, budget, sink)?;
     let font = match read.font_name() {
-        Some(name) => form.field_font(objects, name, rules, limits, sink)?,
+        Some(name) => form.field_font(objects, name, rules, budget, sink)?,
         None => FieldFont::standard(Std14::Helvetica),
     };
     let res = font.res().ok_or(Unmade::FontNotBindable)?;
-    let appearance = read.make(res, &font.layout(), limits)?;
+    let appearance = read.make(res, &font.layout(), budget)?;
     Ok(MadeText {
         appearance,
         font,
@@ -355,7 +356,7 @@ fn value_text<'a, 'o: 'a, R, S>(
     field: &'a Field<'o>,
     objects: R,
     rules: Rules,
-    limits: &Limits,
+    budget: &mut Budget,
     sink: &mut S,
 ) -> Result<Cow<'a, str>, Unmade>
 where
@@ -365,10 +366,15 @@ where
     let fault = match field.value() {
         None => return Ok(Cow::Borrowed("")),
         Some(FieldValue::Text(text)) => return Ok(Cow::Borrowed(text)),
-        Some(FieldValue::Stream(Some(id))) => match objects.decoded(*id, limits.text) {
-            Ok(data) => return Ok(Cow::Owned(text::decode_str(&data, rules))),
+        Some(FieldValue::Stream(Some(id))) => match objects.decoded(*id, budget.stream_limit()) {
+            // What gave it is distrusted: past the limit is past it.
+            Ok(data) if data.len() > budget.stream_limit() => return Err(past(budget, *id, None)),
+            Ok(data) => {
+                budget.charge_bytes(data.len())?;
+                return Ok(Cow::Owned(text::decode_str(&data, rules)));
+            }
             Err(unreadable) if unreadable.why == Why::Limit => {
-                return Err(Unmade::Limit(Cap::Text));
+                return Err(past(budget, *id, Some(unreadable)));
             }
             Err(unreadable) if unreadable.why == Why::Damaged => Fault::DamagedObject(*id),
             Err(unreadable) => return Err(Unmade::Unreadable(unreadable)),
@@ -379,6 +385,24 @@ where
         sink.fault(Place::new(field.id(), None), fault);
     }
     Ok(Cow::Borrowed(""))
+}
+
+/// Why a stream that decoded past `budget`'s limit isn't read: the budget run
+/// out where what's left of its memory was the limit, else the one stream
+/// past `stream_bytes`, as the reader told it or told here.
+fn past(budget: &Budget, id: ObjectId, unreadable: Option<pdf_objects::Unreadable>) -> Unmade {
+    if budget.bytes_remaining() <= budget.stream_bytes() {
+        return Unmade::Budget(BudgetExhausted::Bytes {
+            used: budget.bytes_used(),
+            requested: budget.bytes_remaining().saturating_add(1),
+            limit: budget.bytes_limit(),
+        });
+    }
+    let past = || {
+        let cap = budget.stream_bytes();
+        pdf_objects::Unreadable::new(id, Why::Limit, format!("{id} R decodes past {cap} bytes"))
+    };
+    Unmade::Unreadable(unreadable.unwrap_or_else(past))
 }
 
 /// Passes a widget's faults on but `pdf-annots`' for its `/DA`, which the

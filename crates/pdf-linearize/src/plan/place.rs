@@ -9,7 +9,8 @@ use super::uses;
 use super::{Container, Error, FileGroup, Graph, Group, Kind, Node, Part, Plan, What, Write};
 use pdf_objects::ObjectId;
 
-use crate::Limits;
+use crate::limits::Caps;
+use pdf_objects::limits::Budget;
 
 /// A `u32` that stands for none in a list of indices.
 pub(super) const NONE: u32 = u32::MAX;
@@ -159,28 +160,29 @@ fn roots_of<'a>(flat: &'a Flat<'_>, group: Group) -> impl Iterator<Item = u32> +
         .filter_map(|id| flat.index(*id))
 }
 
-/// The most numbers `limits` lets a file use: one short of `u32`'s last at
-/// most, so that counting them can't overflow, what's written adding only four
+/// The most numbers `caps` lets a file use: one short of `u32`'s last at most,
+/// so that counting them can't overflow, what's written adding only four
 /// numbers to the objects and object streams.
-fn cap(limits: &Limits) -> usize {
-    limits.objects.min(u32::MAX as usize - 1)
+fn cap(caps: &Caps) -> usize {
+    caps.objects.min(u32::MAX as usize - 1)
 }
 
-/// `graph` planned, as [`plan`](super::plan()) says.
-pub(super) fn plan(graph: &Graph, limits: &Limits) -> Result<Plan, Error> {
+/// `graph` planned, as [`plan`](super::plan()) says, stopping at `caps`, the
+/// lists of shared objects made within `budget`.
+pub(super) fn plan(graph: &Graph, caps: &Caps, budget: &mut Budget) -> Result<Plan, Error> {
     if graph.pages.is_empty() {
         return Err(Error::NoPages);
     }
-    if graph.pages.len() > limits.pages {
+    if graph.pages.len() > caps.pages {
         return Err(Error::TooManyPages {
             pages: graph.pages.len(),
-            limit: limits.pages,
+            limit: caps.pages,
         });
     }
-    if graph.nodes.len() > cap(limits) {
+    if graph.nodes.len() > cap(caps) {
         return Err(Error::TooManyObjects {
             numbers: graph.nodes.len(),
-            limit: limits.objects,
+            limit: caps.objects,
         });
     }
     let flat = Flat::of(graph)?;
@@ -378,21 +380,23 @@ pub(super) fn plan(graph: &Graph, limits: &Limits) -> Result<Plan, Error> {
     debug_assert_eq!(placing.list.len(), objects);
 
     let mut written = Writing::of(&flat, &placing, seal, uses, graph);
-    written.number(graph.kind, limits)?;
-    let lists = shared::lists(shared::Walks {
-        flat: &flat,
-        stop: &stop,
-        entry: &written.entry_of(objects),
-        pages: &pages,
-        first,
-        groups: &Group::ALL.map(|group| match group.lists_shared() {
-            true => roots_of(&flat, group).collect(),
-            false => Vec::new(),
-        }),
-        files: &files,
-        entries: written.entries.len(),
-        limits,
-    })?;
+    written.number(graph.kind, caps)?;
+    let lists = shared::lists(
+        shared::Walks {
+            flat: &flat,
+            stop: &stop,
+            entry: &written.entry_of(objects),
+            pages: &pages,
+            first,
+            groups: &Group::ALL.map(|group| match group.lists_shared() {
+                true => roots_of(&flat, group).collect(),
+                false => Vec::new(),
+            }),
+            files: &files,
+            entries: written.entries.len(),
+        },
+        budget,
+    )?;
 
     Ok(written.into_plan(flat, walked.uses, pages[first], lists))
 }
@@ -594,17 +598,17 @@ impl Writing {
     /// streams' members in order. After it, the first group: the dictionary,
     /// the first-page cross-reference stream, parts 4 and 6's writes in file
     /// order, their members, and the hint stream last.
-    fn number(&mut self, kind: Kind, limits: &Limits) -> Result<(), Error> {
+    fn number(&mut self, kind: Kind, caps: &Caps) -> Result<(), Error> {
         let members: usize = self.sealed.iter().map(Vec::len).sum();
         let own = match kind {
             Kind::Table => 2,
             Kind::Stream => 4,
         };
         let numbers = self.writes.len() + members + own;
-        if numbers > cap(limits) {
+        if numbers > cap(caps) {
             return Err(Error::TooManyObjects {
                 numbers,
-                limit: limits.objects,
+                limit: caps.objects,
             });
         }
         let streams = kind == Kind::Stream;

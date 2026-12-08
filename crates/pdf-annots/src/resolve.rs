@@ -2,6 +2,7 @@
 
 use pdf_gfx::{Point, Quad, Rect};
 use pdf_objects::fault::{Place, Sink};
+use pdf_objects::limits::{Budget, HOPS};
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{Dict, Object, ObjectId, Resolve, Span, Str, Unreadable, Value, Why, text};
 use pdf_semantics::date::Date;
@@ -9,7 +10,6 @@ use pdf_semantics::info::Dated;
 
 use crate::error::Error;
 use crate::fault::Fault;
-use crate::limits::{Cap, Limits};
 
 /// Raw 8-float quadrilateral `[x1, y1, x2, y2, x3, y3, x4, y4]` from a
 /// `/QuadPoints` array (ISO 32000-2 §12.5.6.10).
@@ -109,7 +109,8 @@ type TextAt = (String, Option<ObjectId>, Option<Span>);
 pub(crate) struct Reader<'s, R, S: ?Sized> {
     pub(crate) objects: R,
     pub(crate) rules: Rules,
-    pub(crate) limits: &'s Limits,
+    /// What what's read and kept spends.
+    pub(crate) budget: &'s mut Budget,
     pub(crate) sink: &'s mut S,
 }
 
@@ -121,12 +122,25 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'_, R, S> {
         }
     }
 
+    /// `count` of what's kept, `each` bytes each, charged to the budget's
+    /// memory before room is made for them.
+    pub(crate) fn charge(&mut self, count: usize, each: usize) -> Result<(), Error> {
+        let bytes = count.saturating_mul(each);
+        Ok(self.budget.charge_bytes(bytes)?)
+    }
+
+    /// `text`, decoded to be kept, its bytes charged to the budget's memory.
+    fn kept(&mut self, text: String) -> Result<String, Error> {
+        self.budget.charge_bytes(text.len())?;
+        Ok(text)
+    }
+
     pub(crate) fn resolve_id(
         &mut self,
         id: ObjectId,
     ) -> Result<Option<(&'o Object, Option<ObjectId>)>, Error> {
         let mut cur_id = id;
-        for _ in 0..self.limits.hops {
+        for _ in 0..HOPS {
             match self.objects.try_resolve(cur_id) {
                 Ok(Some(object)) => match object.value() {
                     Value::Ref(next) => cur_id = *next,
@@ -151,7 +165,7 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'_, R, S> {
         within: Option<ObjectId>,
     ) -> Result<Option<(&'o Object, Option<ObjectId>)>, Error> {
         let (mut at, mut last) = (value, None);
-        for _ in 0..self.limits.hops {
+        for _ in 0..HOPS {
             match at.value() {
                 Value::Ref(id) => {
                     last = Some(*id);
@@ -273,11 +287,15 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'_, R, S> {
             return Ok(None);
         };
         match obj.value() {
-            Value::String(Str::Bytes(bytes), _) => Ok(Some(text::decode_str(bytes, self.rules))),
+            Value::String(Str::Bytes(bytes), _) => {
+                Ok(Some(self.kept(text::decode_str(bytes, self.rules))?))
+            }
             Value::String(Str::Encrypted(_), _) => Err(locked_string(id, key)),
             Value::Name(bytes) if self.rules == Rules::Pdfium => {
                 self.say(id, obj.at(), Fault::WrongType { key });
-                Ok(Some(String::from_utf8_lossy(bytes).into_owned()))
+                Ok(Some(
+                    self.kept(String::from_utf8_lossy(bytes).into_owned())?,
+                ))
             }
             _ => {
                 self.say(id, obj.at(), Fault::WrongType { key });
@@ -319,7 +337,8 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'_, R, S> {
         };
         match obj.value() {
             Value::String(Str::Bytes(bytes), _) => {
-                Ok(Some((text::decode_str(bytes, self.rules), id, obj.at())))
+                let text = self.kept(text::decode_str(bytes, self.rules))?;
+                Ok(Some((text, id, obj.at())))
             }
             Value::String(Str::Encrypted(_), _) => Err(locked_string(id, key)),
             _ => {
@@ -523,9 +542,7 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'_, R, S> {
             return Ok(None);
         };
         let quad_count = arr.len() / 8;
-        if quad_count > self.limits.quads {
-            return Err(Error::Limit(Cap::Quads));
-        }
+        self.charge(quad_count, size_of::<QuadPoints>())?;
         if arr.is_empty() || !arr.len().is_multiple_of(8) {
             self.say(id, obj.at(), Fault::InvalidQuadPoints);
             if self.rules == Rules::Iso || quad_count == 0 {
@@ -559,12 +576,9 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'_, R, S> {
         within: Option<ObjectId>,
         span: Option<Span>,
         key: &'static str,
-        budget: &mut usize,
     ) -> Result<Option<Vec<Point>>, Error> {
         let pair_count = arr.len() / 2;
-        *budget = budget
-            .checked_sub(pair_count)
-            .ok_or(Error::Limit(Cap::Points))?;
+        self.charge(pair_count, size_of::<Point>())?;
         if !arr.len().is_multiple_of(2) {
             self.say(within, span, Fault::InvalidPoints { key });
             if self.rules == Rules::Iso {
@@ -620,9 +634,9 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'_, R, S> {
     ) -> Result<Vec<pdf_semantics::action::Action>, Error> {
         let mut fwd = SemanticsSink(self.sink);
         let r: &dyn Resolve<'o> = &self.objects;
-        Ok(pdf_semantics::action::read_chain(
-            r, raw, within, self.rules, &mut fwd,
-        )?)
+        let chain = pdf_semantics::action::read_chain(r, raw, within, self.rules, &mut fwd)?;
+        self.charge(chain.len(), size_of::<pdf_semantics::action::Action>())?;
+        Ok(chain)
     }
 
     pub(crate) fn additional_actions(
@@ -632,9 +646,12 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'_, R, S> {
     ) -> Result<Option<pdf_semantics::action::AdditionalActions>, Error> {
         let mut fwd = SemanticsSink(self.sink);
         let r: &dyn Resolve<'o> = &self.objects;
-        Ok(pdf_semantics::action::read_additional(
-            r, dict, within, self.rules, &mut fwd,
-        )?)
+        let actions =
+            pdf_semantics::action::read_additional(r, dict, within, self.rules, &mut fwd)?;
+        if actions.is_some() {
+            self.charge(1, size_of::<pdf_semantics::action::AdditionalActions>())?;
+        }
+        Ok(actions)
     }
 
     pub(crate) fn file_spec(
@@ -645,9 +662,9 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'_, R, S> {
     ) -> Result<Option<String>, Error> {
         let mut fwd = SemanticsSink(self.sink);
         let r: &dyn Resolve<'o> = &self.objects;
-        Ok(pdf_semantics::action::read_file_spec(
-            r, raw, within, key, self.rules, &mut fwd,
-        )?)
+        let name =
+            pdf_semantics::action::read_file_spec(r, raw, within, key, self.rules, &mut fwd)?;
+        name.map(|name| self.kept(name)).transpose()
     }
 }
 

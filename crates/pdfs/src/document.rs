@@ -680,11 +680,10 @@ impl<'p> Document<'p> {
     /// How [`Document::save_linearized`] lays it out, for a caller to change:
     /// as [`Document::save_options`] writes it, cross-reference streams,
     /// object streams and zlib-rs, its header the document's version, at
-    /// least 1.5; the first page where `/OpenAction` says; and under the
-    /// caps an edited document's file was read under
-    /// ([`Pdf::limits`](crate::Pdf::limits)), its page tree and name trees
-    /// walked as [`Limits::linearize`] says, or each crate's defaults for a
-    /// new one. The rest as pdf-linearize's [`family::Options::DEFAULT`].
+    /// least 1.5; the first page where `/OpenAction` says; and within the
+    /// bounds an edited document's file was read under
+    /// ([`Pdf::limits`](crate::Pdf::limits)), its page tree, name trees and
+    /// plan spending a budget of them, or the defaults for a new one. The rest as pdf-linearize's [`family::Options::DEFAULT`].
     /// Its `rc4` isn't read: [`Document::reuse_rc4_keystreams`] says it.
     #[must_use]
     pub fn linearize_options(&self) -> family::Options<'static> {
@@ -692,7 +691,7 @@ impl<'p> Document<'p> {
         options.kind = XrefKind::Stream;
         options.pack = true;
         options.deflate = deflate();
-        options.limits = self.limits.linearize;
+        options.bounds = *self.limits.bounds();
         options
     }
 

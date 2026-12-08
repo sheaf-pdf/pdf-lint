@@ -3,12 +3,14 @@
 use std::collections::BTreeMap;
 
 use pdf_objects::fault::Place;
+use pdf_objects::limits::{Bounds, Budget, BudgetExhausted, HOPS};
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{Dict, Object, ObjectId, Str, Stream, Value, Why, dict};
 
+use crate::limits::Caps;
 use crate::{
-    Cap, Error, Fault, Field, FieldFlags, FieldKind, FieldType, FieldValue, Form, Limits, Quadding,
-    Widget, fuzz,
+    Cap, Error, FIELD_DEPTH, Fault, Field, FieldFlags, FieldKind, FieldType, FieldValue, Form,
+    Quadding, Widget, fuzz,
 };
 
 #[derive(Default)]
@@ -47,23 +49,33 @@ fn catalog_of(fields: Vec<Object>) -> Dict {
 }
 
 fn read<'o>(store: &'o Store, catalog: &'o Dict) -> Form<'o> {
-    Form::read(&store.objects, catalog, Rules::Pdfium, &Limits::DEFAULT)
-        .unwrap()
-        .unwrap()
+    Form::read(
+        &store.objects,
+        catalog,
+        Rules::Pdfium,
+        &mut Budget::default(),
+    )
+    .unwrap()
+    .unwrap()
 }
 
-fn read_told<'o>(store: &'o Store, catalog: &'o Dict, limits: &Limits) -> (Form<'o>, Vec<Fault>) {
+fn read_told<'o>(store: &'o Store, catalog: &'o Dict, bounds: &Bounds) -> (Form<'o>, Vec<Fault>) {
     let mut sink: Vec<(Place, Fault)> = Vec::new();
-    let form = Form::read_with(&store.objects, catalog, Rules::Pdfium, limits, &mut sink)
-        .unwrap()
-        .unwrap();
+    let form = Form::read_with(
+        &store.objects,
+        catalog,
+        Rules::Pdfium,
+        &mut bounds.budget(),
+        &mut sink,
+    )
+    .unwrap()
+    .unwrap();
     (form, sink.into_iter().map(|(_, fault)| fault).collect())
 }
 
 #[test]
 fn public_types_are_send_and_sync() {
     fn check<T: Send + Sync>() {}
-    check::<Limits>();
     check::<Cap>();
     check::<Error>();
     check::<Fault>();
@@ -135,7 +147,7 @@ fn a_catalog_without_a_form_reads_as_none() {
     let store = Store::default();
     let none = dict! { "Type" => Object::name("Catalog") };
     assert!(
-        Form::read(&store.objects, &none, Rules::Iso, &Limits::DEFAULT)
+        Form::read(&store.objects, &none, Rules::Iso, &mut Budget::default())
             .unwrap()
             .is_none()
     );
@@ -146,7 +158,7 @@ fn a_catalog_without_a_form_reads_as_none() {
         &store.objects,
         &wrong,
         Rules::Iso,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
         &mut sink,
     );
     assert!(form.unwrap().is_none());
@@ -199,7 +211,7 @@ fn a_field_inherits_what_it_doesnt_hold() {
         },
     );
     let catalog = catalog_of(refs(&[top]));
-    let (form, faults) = read_told(&store, &catalog, &Limits::DEFAULT);
+    let (form, faults) = read_told(&store, &catalog, &Bounds::DEFAULT);
     assert_eq!(faults, []);
     assert_eq!(form.roots(), [0]);
 
@@ -270,7 +282,7 @@ fn a_value_that_reaches_nothing_is_inherited() {
     );
     let catalog = catalog_of(refs(&[top]));
     for rules in [Rules::Iso, Rules::Pdfium] {
-        let form = Form::read(&store.objects, &catalog, rules, &Limits::DEFAULT)
+        let form = Form::read(&store.objects, &catalog, rules, &mut Budget::default())
             .unwrap()
             .unwrap();
         let values = |name: &str| {
@@ -418,7 +430,7 @@ fn kids_without_names_are_widgets_and_a_field_can_be_its_own() {
     assert_eq!(widgets[1].id(), Some(b));
     assert!(!widgets[0].is_merged());
     let annot = widgets[1]
-        .annot(&store.objects, Rules::Pdfium, &Limits::DEFAULT)
+        .annot(&store.objects, Rules::Pdfium, &mut Budget::default())
         .unwrap();
     assert_eq!(annot.rect().x1, 110.0);
     assert_eq!(
@@ -477,7 +489,7 @@ fn kinds_follow_the_type_and_flags() {
         read(&store, &catalog).fields()[0].kind(),
         Some(FieldKind::Radio)
     );
-    let iso = Form::read(&store.objects, &catalog, Rules::Iso, &Limits::DEFAULT)
+    let iso = Form::read(&store.objects, &catalog, Rules::Iso, &mut Budget::default())
         .unwrap()
         .unwrap();
     assert_eq!(iso.fields()[0].kind(), Some(FieldKind::PushButton));
@@ -515,7 +527,7 @@ fn values_are_typed_as_written() {
         "V" => Object::text("Ölçer"),
     });
     let catalog = catalog_of(refs(&[list, sig, long, odd, utf16]));
-    let (form, faults) = read_told(&store, &catalog, &Limits::DEFAULT);
+    let (form, faults) = read_told(&store, &catalog, &Bounds::DEFAULT);
     let value = |name: &str| form.fields()[form.find(name).unwrap()].value().cloned();
     assert_eq!(
         value("list"),
@@ -544,7 +556,7 @@ fn a_cycle_and_a_field_listed_twice_are_each_read_once() {
         dict! { "T" => Object::text("b"), "Parent" => a, "Kids" => refs(&[a, b]) },
     );
     let catalog = catalog_of(refs(&[a, a]));
-    let (form, faults) = read_told(&store, &catalog, &Limits::DEFAULT);
+    let (form, faults) = read_told(&store, &catalog, &Bounds::DEFAULT);
     assert_eq!(form.fields().len(), 2);
     assert_eq!(form.roots(), [0]);
     assert_eq!(form.full_name(1).as_deref(), Some("a.b"));
@@ -579,7 +591,7 @@ fn departures_are_faults_and_the_form_still_reads() {
         Object::from(dict! { "T" => Object::text("direct"), "FT" => Object::name("Zz") }),
     ];
     let catalog = catalog_of(fields);
-    let (form, faults) = read_told(&store, &catalog, &Limits::DEFAULT);
+    let (form, faults) = read_told(&store, &catalog, &Bounds::DEFAULT);
     assert_eq!(
         faults,
         [
@@ -618,7 +630,7 @@ fn a_real_for_an_integer_is_taken_only_under_pdfiums_rules() {
     let pdfium = read(&store, &catalog);
     assert!(pdfium.fields()[0].flags().contains(FieldFlags::MULTILINE));
     assert_eq!(pdfium.fields()[0].max_len(), None);
-    let iso = Form::read(&store.objects, &catalog, Rules::Iso, &Limits::DEFAULT)
+    let iso = Form::read(&store.objects, &catalog, Rules::Iso, &mut Budget::default())
         .unwrap()
         .unwrap();
     assert_eq!(iso.fields()[0].flags(), FieldFlags::default());
@@ -719,9 +731,15 @@ fn a_widgets_own_max_len_is_read_under_pdfiums_rules_alone() {
 
     let read = |rules| {
         let mut sink: Vec<(Place, Fault)> = Vec::new();
-        let form = Form::read_with(&store.objects, &catalog, rules, &Limits::DEFAULT, &mut sink)
-            .unwrap()
-            .unwrap();
+        let form = Form::read_with(
+            &store.objects,
+            &catalog,
+            rules,
+            &mut Budget::default(),
+            &mut sink,
+        )
+        .unwrap()
+        .unwrap();
         let max_lens: Vec<_> = [
             "merged",
             "held",
@@ -737,7 +755,7 @@ fn a_widgets_own_max_len_is_read_under_pdfiums_rules_alone() {
         .collect();
         let faults: Vec<_> = sink.into_iter().map(|(_, fault)| fault).collect();
         // The same form read without a sink.
-        let quiet = Form::read(&store.objects, &catalog, rules, &Limits::DEFAULT)
+        let quiet = Form::read(&store.objects, &catalog, rules, &mut Budget::default())
             .unwrap()
             .unwrap();
         let quiet: Vec<_> = quiet.fields().iter().map(Field::max_len).collect();
@@ -840,7 +858,7 @@ fn a_merged_widgets_max_len_is_read_once() {
             Damaged(&store.objects, damaged),
             &catalog,
             rules,
-            &Limits::DEFAULT,
+            &mut Budget::default(),
             &mut sink,
         )
         .unwrap()
@@ -859,7 +877,7 @@ fn a_merged_widgets_max_len_is_read_once() {
 }
 
 #[test]
-fn the_caps_hold() {
+fn the_caps_and_the_budget_hold() {
     let mut store = Store::default();
     // A chain six deep, each field with one widget kid beside its field kid.
     let ids: Vec<_> = (0..6).map(|_| store.reserve()).collect();
@@ -878,26 +896,55 @@ fn the_caps_hold() {
     }
     let catalog = catalog_of(refs(&ids[..1]));
 
-    let mut limits = Limits::DEFAULT;
-    limits.depth = 3;
-    let (form, faults) = read_told(&store, &catalog, &limits);
+    // The depth, set small.
+    let mut caps = Caps::DEFAULT;
+    caps.depth = 3;
+    let mut sink: Vec<(Place, Fault)> = Vec::new();
+    let form = Form::read_under(
+        &store.objects,
+        &catalog,
+        Rules::Pdfium,
+        &caps,
+        &mut Budget::default(),
+        &mut sink,
+    )
+    .unwrap()
+    .unwrap();
     assert_eq!(form.fields().len(), 5);
+    let faults: Vec<_> = sink.into_iter().map(|(_, fault)| fault).collect();
     assert_eq!(faults, [Fault::TooDeep]);
 
-    let mut limits = Limits::DEFAULT;
-    limits.fields = 12;
+    // Eleven fields and a widget, a unit of work each and a field's size of
+    // memory, and the six that are named their name's byte: within that and
+    // no less.
+    let nodes = 12;
     assert_eq!(read(&store, &catalog).fields().len(), 11);
-    assert!(Form::read(&store.objects, &catalog, Rules::Pdfium, &limits).is_ok());
-    limits.fields = 11;
+    let within = |bounds: Bounds| {
+        Form::read(
+            &store.objects,
+            &catalog,
+            Rules::Pdfium,
+            &mut bounds.budget(),
+        )
+        .map(|_| ())
+    };
+    assert_eq!(within(Bounds::DEFAULT.with_work(nodes)), Ok(()));
     assert_eq!(
-        Form::read(&store.objects, &catalog, Rules::Pdfium, &limits).unwrap_err(),
-        Error::Limit(Cap::Fields)
+        within(Bounds::DEFAULT.with_work(nodes - 1)),
+        Err(Error::Budget(BudgetExhausted::Work {
+            used: nodes - 1,
+            requested: 1,
+            limit: nodes - 1,
+        }))
     );
-    assert_eq!(
-        Error::Limit(Cap::Fields).to_string(),
-        "exceeded cap on fields and widgets in a form"
-    );
+    let kept = 12 * size_of::<crate::Field<'_>>() + 6;
+    assert_eq!(within(Bounds::DEFAULT.with_memory(kept)), Ok(()));
+    assert!(matches!(
+        within(Bounds::DEFAULT.with_memory(kept - 1)),
+        Err(Error::Budget(BudgetExhausted::Bytes { .. }))
+    ));
 
+    // A value's items, a unit of work each beside the field's own.
     let mut store = Store::default();
     let list = store.put(dict! {
         "T" => Object::text("list"),
@@ -905,30 +952,147 @@ fn the_caps_hold() {
         "V" => vec![Object::text("a"), Object::text("b"), Object::text("c")],
     });
     let catalog = catalog_of(refs(&[list]));
-    let mut limits = Limits::DEFAULT;
-    limits.items = 2;
+    let within = |bounds: Bounds| {
+        Form::read(
+            &store.objects,
+            &catalog,
+            Rules::Pdfium,
+            &mut bounds.budget(),
+        )
+        .map(|_| ())
+    };
+    assert_eq!(within(Bounds::DEFAULT.with_work(4)), Ok(()));
     assert_eq!(
-        Form::read(&store.objects, &catalog, Rules::Pdfium, &limits).unwrap_err(),
-        Error::Limit(Cap::Items)
+        within(Bounds::DEFAULT.with_work(3)),
+        Err(Error::Budget(BudgetExhausted::Work {
+            used: 1,
+            requested: 3,
+            limit: 3,
+        }))
+    );
+}
+
+/// A string many fields or items reach by reference is decoded and kept
+/// once for each, and charged to memory as each is: a few bytes of
+/// references to one long string stop the read on memory, though they cost
+/// a unit of work each.
+#[test]
+fn text_many_reach_by_reference_is_charged_once_for_each() {
+    const LONG: usize = 1_024;
+    let size = size_of::<crate::Field<'_>>();
+    let fields = |store: &Store, catalog: &Dict, bounds: Bounds| {
+        Form::read(&store.objects, catalog, Rules::Pdfium, &mut bounds.budget())
+            .map(|form| form.map(|form| form.fields().len()))
+    };
+    let mut store = Store::default();
+    let long = store.put(Object::bytes(vec![b'a'; LONG]));
+
+    // Sixty-four fields, each named by it: a unit of work each.
+    let named: Vec<_> = (0..64).map(|_| store.put(dict! { "T" => long })).collect();
+    let catalog = catalog_of(refs(&named));
+    let kept = 64 * (size + LONG);
+    let bounds = Bounds::DEFAULT.with_work(64);
+    assert_eq!(
+        fields(&store, &catalog, bounds.with_memory(kept)),
+        Ok(Some(64))
+    );
+    assert_eq!(
+        fields(&store, &catalog, bounds.with_memory(kept - 1)),
+        Err(Error::Budget(BudgetExhausted::Bytes {
+            used: kept - LONG,
+            requested: LONG,
+            limit: kept - 1,
+        }))
     );
 
-    // A chain of references longer than the hop cap reads as nothing.
-    let mut store = Store::default();
-    let ids: Vec<_> = (0..5).map(|_| store.reserve()).collect();
-    for pair in ids.windows(2) {
-        store.set(pair[0], Object::from(pair[1]));
-    }
-    store.set(
-        ids[4],
-        dict! { "T" => Object::text("far"), "FT" => Object::name("Tx") },
+    // A field whose value is sixty-four references to it, and whose default
+    // value is it: each item kept and charged, past what the items'
+    // strings cost.
+    let valued = store.put(dict! {
+        "T" => Object::text("v"),
+        "FT" => Object::name("Ch"),
+        "V" => vec![Object::from(long); 64],
+        "DV" => long,
+    });
+    let catalog = catalog_of(refs(&[valued]));
+    let kept = size + 1 + 64 * size_of::<String>() + 65 * LONG;
+    let bounds = Bounds::DEFAULT.with_work(65);
+    assert_eq!(
+        fields(&store, &catalog, bounds.with_memory(kept)),
+        Ok(Some(1))
     );
-    let catalog = catalog_of(refs(&ids[..1]));
-    let mut limits = Limits::DEFAULT;
-    limits.hops = 4;
-    let (form, faults) = read_told(&store, &catalog, &limits);
-    assert_eq!(form.fields().len(), 0);
-    assert_eq!(faults, [Fault::ReferenceLoop]);
-    assert_eq!(read(&store, &catalog).fields().len(), 1);
+    assert_eq!(
+        fields(&store, &catalog, bounds.with_memory(kept - 1)),
+        Err(Error::Budget(BudgetExhausted::Bytes {
+            used: kept - LONG,
+            requested: LONG,
+            limit: kept - 1,
+        }))
+    );
+
+    // A value many fields hold by one reference is decoded once for them
+    // all, and charged once.
+    let sharing: Vec<_> = (0..64)
+        .map(|_| store.put(dict! { "T" => Object::text("s"), "V" => long }))
+        .collect();
+    let catalog = catalog_of(refs(&sharing));
+    let kept = 64 * (size + 1) + LONG;
+    assert_eq!(
+        fields(&store, &catalog, Bounds::DEFAULT.with_memory(kept)),
+        Ok(Some(64))
+    );
+    assert!(matches!(
+        fields(&store, &catalog, Bounds::DEFAULT.with_memory(kept - 1)),
+        Err(Error::Budget(BudgetExhausted::Bytes { .. }))
+    ));
+}
+
+/// The field tree is read `FIELD_DEPTH` deep: a field under it is left out
+/// and told, and the tree under it with it.
+#[test]
+fn the_tree_is_read_field_depth_deep() {
+    let chain = |length: usize| {
+        let mut store = Store::default();
+        let ids: Vec<_> = (0..length).map(|_| store.reserve()).collect();
+        for (i, &id) in ids.iter().enumerate() {
+            let mut field = dict! { "T" => Object::text("n"), "FT" => Object::name("Tx") };
+            if let Some(&next) = ids.get(i + 1) {
+                field.push("Kids", vec![Object::from(next)]);
+            }
+            if i > 0 {
+                field.push("Parent", ids[i - 1]);
+            }
+            store.set(id, field);
+        }
+        let catalog = catalog_of(refs(&ids[..1]));
+        let (form, faults) = read_told(&store, &catalog, &Bounds::DEFAULT);
+        (form.fields().len(), faults)
+    };
+    assert_eq!(chain(FIELD_DEPTH), (FIELD_DEPTH, vec![]));
+    assert_eq!(chain(FIELD_DEPTH + 1), (FIELD_DEPTH, vec![Fault::TooDeep]));
+    assert_eq!(FIELD_DEPTH, 64);
+}
+
+/// A chain of references is followed `HOPS` hops: one longer reads as
+/// nothing, told.
+#[test]
+fn a_chain_of_references_is_followed_as_far_as_hops() {
+    let far = |length: usize| {
+        let mut store = Store::default();
+        let ids: Vec<_> = (0..length).map(|_| store.reserve()).collect();
+        for pair in ids.windows(2) {
+            store.set(pair[0], Object::from(pair[1]));
+        }
+        store.set(
+            ids[length - 1],
+            dict! { "T" => Object::text("far"), "FT" => Object::name("Tx") },
+        );
+        let catalog = catalog_of(refs(&ids[..1]));
+        let (form, faults) = read_told(&store, &catalog, &Bounds::DEFAULT);
+        (form.fields().len(), faults)
+    };
+    assert_eq!(far(HOPS - 1), (1, vec![]));
+    assert_eq!(far(HOPS), (0, vec![Fault::ReferenceLoop]));
 }
 
 #[test]
@@ -941,7 +1105,13 @@ fn a_value_still_encrypted_is_unreadable() {
     let field =
         store.put(dict! { "T" => Object::text("f"), "FT" => Object::name("Tx"), "V" => locked });
     let catalog = catalog_of(refs(&[field]));
-    let err = Form::read(&store.objects, &catalog, Rules::Pdfium, &Limits::DEFAULT).unwrap_err();
+    let err = Form::read(
+        &store.objects,
+        &catalog,
+        Rules::Pdfium,
+        &mut Budget::default(),
+    )
+    .unwrap_err();
     assert!(matches!(err, Error::Unreadable(u) if u.why == Why::Locked));
 }
 
@@ -966,10 +1136,7 @@ fn default_resources_fonts_are_found_by_name() {
         form.font_names().collect::<Vec<_>>(),
         [&b"Helv"[..], b"Direct", b"Wrong"]
     );
-    let font = |name: &[u8]| {
-        form.font(&store.objects, name, Rules::Iso, &Limits::DEFAULT)
-            .unwrap()
-    };
+    let font = |name: &[u8]| form.font(&store.objects, name, Rules::Iso).unwrap();
     let (dict, id) = font(b"Helv").unwrap();
     assert_eq!(id, Some(helv));
     assert!(dict.has_type("Font"));
@@ -1064,7 +1231,7 @@ fn debug_never_prints_a_name_or_a_value() {
     );
     let state = store.put(dict! { "T" => Object::text("b"), "FT" => Object::name("Btn"), "V" => Object::name("SECRETSTATE") });
     let catalog = catalog_of(refs(&[field, state]));
-    let (form, faults) = read_told(&store, &catalog, &Limits::DEFAULT);
+    let (form, faults) = read_told(&store, &catalog, &Bounds::DEFAULT);
     let shown = format!(
         "{form:?} {:?} {:?} {faults:?} {:?}",
         form.fields(),
@@ -1228,7 +1395,7 @@ fn shared_indirect_value_array_decodes_and_reports_faults_once() {
         })
         .collect();
     let catalog = catalog_of(refs(&fields));
-    let (form, faults) = read_told(&store, &catalog, &Limits::DEFAULT);
+    let (form, faults) = read_told(&store, &catalog, &Bounds::DEFAULT);
     assert_eq!(form.fields().len(), 256);
     for f in form.fields() {
         let Some(FieldValue::Items(items)) = f.value() else {

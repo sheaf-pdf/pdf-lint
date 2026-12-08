@@ -6,9 +6,10 @@
 
 use std::sync::atomic::AtomicBool;
 
-use pdf_linearize::check::{self, Attribute};
+use pdf_linearize::check::Attribute;
 use pdf_linearize::family::{self, Error, FirstPage, Linearized, Options, PageTree};
-use pdf_linearize::{Limits, hint, plan};
+use pdf_linearize::pdf_objects::limits::Bounds;
+use pdf_linearize::{hint, plan};
 use pdf_objects::object::{Object, ObjectId, Value};
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::version::Version;
@@ -103,7 +104,8 @@ fn a_node_above_the_root_only_a_parent_names_loses_what_it_held_too() {
         let out = written(&bytes, &options);
         let reading = Reading::open(&out[..], &read::Options::DEFAULT).unwrap();
         let mut findings = Vec::new();
-        let verdict = family::check(&reading, &Limits::DEFAULT, &mut findings).unwrap();
+        let verdict =
+            family::check(&reading, &mut Bounds::DEFAULT.budget(), &mut findings).unwrap();
         assert!(verdict.holds);
         assert_eq!(findings, []);
         let (_, doc) = read(&out);
@@ -200,7 +202,7 @@ fn what_going_down_kids_reads_otherwise_than_up_parent_is_refused() {
 fn holds_clean(out: &[u8]) {
     let reading = Reading::open(out, &read::Options::DEFAULT).unwrap();
     let mut findings = Vec::new();
-    let verdict = family::check(&reading, &Limits::DEFAULT, &mut findings).unwrap();
+    let verdict = family::check(&reading, &mut Bounds::DEFAULT.budget(), &mut findings).unwrap();
     assert!(verdict.linearized && verdict.holds, "{findings:?}");
     assert_eq!(findings, []);
 }
@@ -497,7 +499,13 @@ fn each_thing_a_table_names_has_its_table() {
     ] {
         assert!(key.is_some(), "{name}");
     }
-    let tables = hint::tables(done.layout.hint_data(), keys, 2, &Limits::DEFAULT).unwrap();
+    let tables = hint::tables(
+        done.layout.hint_data(),
+        keys,
+        2,
+        &mut Bounds::DEFAULT.budget(),
+    )
+    .unwrap();
     let (_, doc) = read(&out);
     let number = |mark: &str| marked(&doc, mark).number;
     assert_eq!(tables.outlines.unwrap().first_object, number("outlines"));
@@ -1014,15 +1022,15 @@ fn out_is_as_it_was_given_on_any_error_and_positions_count_from_where_it_starts(
     );
     assert_eq!(out, b"before");
 
-    // A cap.
+    // Past the call's work.
     let mut options = table();
-    options.limits.objects = 3;
+    options.bounds = Bounds::DEFAULT.with_work(3);
     let mut out = b"before".to_vec();
     let refused = family::linearize(&mut out, &doc, None, Some(&reading), &options).unwrap_err();
-    assert!(matches!(
-        refused,
-        Error::Plan(plan::Error::TooManyObjects { .. })
-    ));
+    assert!(
+        matches!(refused, Error::Plan(plan::Error::Budget(_))),
+        "{refused:?}"
+    );
     assert_eq!(out, b"before");
 }
 
@@ -1226,10 +1234,9 @@ fn deep_pages(levels: u32) -> Vec<String> {
 }
 
 /// A page tree is walked as deep as pdf-semantics walks one, `PAGE_DEPTH`
-/// levels of nodes: one past it isn't laid out. And one of more pages than the
-/// caller's `Limits::pages` isn't judged in a linearized file.
+/// levels of nodes: one past it isn't laid out. Laid out, it's checked whole.
 #[test]
-fn a_page_tree_past_its_depth_or_the_callers_pages_is_refused_and_not_judged() {
+fn a_page_tree_past_its_depth_is_refused() {
     let depth = pdf_semantics::PAGE_DEPTH as u32;
     let options = table();
     let at = linearized(&built(&deep_pages(depth)), &options);
@@ -1241,83 +1248,81 @@ fn a_page_tree_past_its_depth_or_the_callers_pages_is_refused_and_not_judged() {
     );
     assert_eq!(refused.to_string(), "the page tree is too deep");
 
-    // Pages 3 and 4 under a node of their own, 9, under the root; more pages
-    // than the caller takes are refused when laid out.
-    let bytes = built(&deep_pages(2));
-    let out = written(&bytes, &options);
-    let mut fewer = table();
-    fewer.limits.pages = 1;
-    let refused = linearized(&bytes, &fewer).unwrap_err();
-    assert!(
-        matches!(refused, Error::Pages(pages::Error::TooManyPages)),
-        "{refused:?}"
-    );
-
-    // Checked under the default caps, and under a count of pages it's past.
+    // Pages 3 and 4 under a node of their own, 9, under the root.
+    let out = written(&built(&deep_pages(2)), &options);
     let reading = Reading::open(&out[..], &read::Options::DEFAULT).unwrap();
     let mut findings = Vec::new();
-    let verdict = family::check(&reading, &Limits::DEFAULT, &mut findings).unwrap();
+    let verdict = family::check(&reading, &mut Bounds::DEFAULT.budget(), &mut findings).unwrap();
     assert!(verdict.holds && verdict.judged_whole, "{findings:?}");
-    let mut limits = Limits::DEFAULT;
-    limits.pages = 1;
-    let facts = family::facts(&reading, &limits).unwrap();
-    assert_eq!(facts.unread.pages, Some(check::Unread::Capped));
-    assert!(facts.pages.is_empty());
-    let mut findings = Vec::new();
-    let verdict = family::check(&reading, &limits, &mut findings).unwrap();
-    assert!(verdict.linearized && !verdict.judged_whole, "{verdict:?}");
-    let why = check::Unread::Capped;
-    assert!(
-        findings.contains(&check::Finding::PagesUnread { why }),
-        "{findings:?}"
-    );
-    limits.pages = 2;
-    assert_eq!(
-        family::facts(&reading, &limits).unwrap(),
-        family::facts(&reading, &Limits::DEFAULT).unwrap()
-    );
+}
+
+/// A file whose `/OpenAction` names a destination its `/Dests` tree holds
+/// `levels` below its root, object 9: the second page.
+fn named_destination(levels: u32) -> Vec<u8> {
+    let mut objects = two_pages("/OpenAction (there) /Names << /Dests 9 0 R >>");
+    objects.push(format!("<< /Kids [{} 0 R] >>", 10));
+    for level in 1..levels {
+        let next = 10 + level;
+        objects.push(format!(
+            "<< /Limits [(there) (there)] /Kids [{next} 0 R] >>"
+        ));
+    }
+    objects.push("<< /Limits [(there) (there)] /Names [(there) [4 0 R /Fit]] >>".into());
+    built(&objects)
 }
 
 /// The name dictionary's `/Dests` is read as deep as pdf-semantics reads a
-/// name tree, `TREE_DEPTH` levels below its root, and within the work the
-/// caller gives its walk, `Limits::tree_nodes`, a unit a node: a destination
-/// past either opens no page, so the first page is the first.
+/// name tree, `TREE_DEPTH` levels below its root: a destination past it opens
+/// no page, so the first page is the first.
 #[test]
-fn a_named_destination_past_the_trees_depth_or_its_work_opens_no_page() {
-    // A /Dests tree whose destination is `levels` below its root, object 9.
-    let tree = |levels: u32| {
-        let mut objects = two_pages("/OpenAction (there) /Names << /Dests 9 0 R >>");
-        objects.push(format!("<< /Kids [{} 0 R] >>", 10));
-        for level in 1..levels {
-            let next = 10 + level;
-            objects.push(format!(
-                "<< /Limits [(there) (there)] /Kids [{next} 0 R] >>"
-            ));
-        }
-        objects.push("<< /Limits [(there) (there)] /Names [(there) [4 0 R /Fit]] >>".into());
-        built(&objects)
-    };
+fn a_named_destination_past_the_trees_depth_opens_no_page() {
+    let tree = named_destination;
     let depth = pdf_semantics::TREE_DEPTH as u32;
-    for (levels, nodes, second) in [
-        (2, 100_000, true),
-        (2, 3, true),
-        (2, 2, false),
-        (depth, 100_000, true),
-        (depth + 1, 100_000, false),
-    ] {
-        let mut options = table();
-        options.limits.tree_nodes = nodes;
-        let (out, done) = linearized(&tree(levels), &options).unwrap();
+    for (levels, second) in [(2, true), (depth, true), (depth + 1, false)] {
+        let (out, done) = linearized(&tree(levels), &table()).unwrap();
         let e = done.layout.first_page_end();
         match second {
             true => {
-                assert_eq!(p_of(&out).as_deref(), Some("1"), "{levels} {nodes}");
+                assert_eq!(p_of(&out).as_deref(), Some("1"), "{levels}");
                 assert!(at(&out, "/Mark (second content)") < e);
             }
             false => {
-                assert_eq!(p_of(&out), None, "{levels} {nodes}");
+                assert_eq!(p_of(&out), None, "{levels}");
                 assert!(at(&out, "/Mark (first content)") < e);
             }
         }
     }
+}
+
+/// The `/Dests` tree's walk spends the call's work, a unit a node, and the
+/// plan what's left: a level more costs a unit more, and a unit less than
+/// the least a call takes leaves the plan short.
+#[test]
+fn a_named_destinations_walk_spends_the_calls_work() {
+    let within = |levels: u32, work: u64| {
+        let mut options = table();
+        options.bounds = Bounds::DEFAULT.with_work(work);
+        linearized(&named_destination(levels), &options)
+    };
+    // The least work a call of `levels` takes.
+    let least = |levels: u32| {
+        let (mut short, mut enough) = (0, 1 << 20);
+        while enough - short > 1 {
+            let work = short + (enough - short) / 2;
+            match within(levels, work).is_ok() {
+                true => enough = work,
+                false => short = work,
+            }
+        }
+        enough
+    };
+    let two = least(2);
+    assert_eq!(least(3), two + 1);
+    let (out, _) = within(2, two).unwrap();
+    assert_eq!(p_of(&out).as_deref(), Some("1"));
+    let refused = within(2, two - 1).unwrap_err();
+    assert!(
+        matches!(refused, Error::Plan(plan::Error::Budget(_))),
+        "{refused:?}"
+    );
 }

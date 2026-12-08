@@ -15,7 +15,7 @@ use pdf_annots::pdf_objects::pdf_tokenizer::Rules;
 use pdf_annots::pdf_objects::{Dict, Object, Streams, dict};
 use pdf_annots::pdf_semantics::pages::{self, Inheritable};
 use pdf_annots::{
-    Action, AnnotSubtype, Dest, DestFit, DestTable, FlattenOpts, FlattenTarget, Limits, PolyAnnot,
+    Action, AnnotSubtype, Dest, DestFit, DestTable, FlattenOpts, FlattenTarget, PolyAnnot,
     TextMarkupAnnot, TypedAnnot, page_annots, plan_flatten,
 };
 use pdf_structure::{Reading, read};
@@ -126,7 +126,7 @@ fn annots_answer(bytes: &[u8]) -> String {
         page_dict,
         page0.id,
         Rules::Pdfium,
-        &Limits::DEFAULT,
+        &mut Budget::default(),
     )
     .unwrap();
     if annots.is_empty() {
@@ -341,7 +341,7 @@ fn flatten_answer(bytes: &[u8], target: FlattenTarget) -> String {
         page_res,
         Rules::Pdfium,
         FlattenOpts::for_target(target).with_redactions(true),
-        &Limits::DEFAULT,
+        &mut Budget::default(),
     )
     .unwrap();
 

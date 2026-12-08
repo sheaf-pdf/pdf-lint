@@ -329,12 +329,12 @@ mod tests {
             id::<crate::annots::BuiltAnnot>,
             id::<crate::pdf_annots::BuiltAnnot>,
         );
-        same(id::<crate::forms::Limits>, id::<crate::pdf_forms::Limits>);
+        same(id::<crate::forms::Cap>, id::<crate::pdf_forms::Cap>);
         #[cfg(feature = "raster")]
         same(id::<crate::raster::Pixmap>, id::<crate::pdf_raster::Pixmap>);
         same(
-            id::<crate::linearize::Limits>,
-            id::<crate::pdf_linearize::Limits>,
+            id::<crate::linearize::family::Options<'static>>,
+            id::<crate::pdf_linearize::family::Options<'static>>,
         );
     }
 
@@ -443,11 +443,11 @@ mod tests {
         shared::<pdf_annots::Annot<'static>>();
         shared::<pdf_annots::BuiltAnnot>();
         shared::<pdf_annots::FlattenPlan>();
-        shared::<pdf_annots::Limits>();
+        shared::<pdf_annots::Cap>();
         shared::<pdf_annots::Error>();
         shared::<pdf_forms::Form<'static>>();
         shared::<pdf_forms::Field<'static>>();
-        shared::<pdf_forms::Limits>();
+        shared::<pdf_forms::Cap>();
         shared::<pdf_forms::Error>();
         #[cfg(feature = "text-layout")]
         {

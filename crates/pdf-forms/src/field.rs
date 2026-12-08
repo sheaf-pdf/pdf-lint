@@ -6,13 +6,13 @@ use std::sync::Arc;
 
 use pdf_annots::{Annot, AppearanceEntry, Appearances, Quadding};
 use pdf_objects::fault::{Place, Sink};
+use pdf_objects::limits::Budget;
 use pdf_objects::pdf_tokenizer::Rules;
-use pdf_objects::{Dict, Object, ObjectId, Resolve, Str, Value, text};
+use pdf_objects::{Dict, Object, ObjectId, Resolve, Str, Value};
 
 use crate::error::Error;
 use crate::fault::Fault;
 use crate::group::{FieldGroup, Group, GroupKind, GroupWidget};
-use crate::limits::{Cap, Limits};
 use crate::read::{EntryAt, Reader, locked_string};
 
 /// What a field of `field_type` with `flags` is, under `rules`.
@@ -383,16 +383,16 @@ impl<'o> Field<'o> {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Limit`] ([`Cap::Items`]) when `/Opt` has more items
-    /// than [`Limits::items`], or [`Error::Unreadable`] on locked, I/O, or
-    /// reader-cap failures.
+    /// Returns [`Error::Budget`] when `/Opt`'s items, a unit of work each, or
+    /// what's kept of them are past what's left of `budget`, or
+    /// [`Error::Unreadable`] on locked, I/O, or reader-cap failures.
     pub fn options<R: Resolve<'o>>(
         &self,
         objects: R,
         rules: Rules,
-        limits: &Limits,
+        budget: &mut Budget,
     ) -> Result<Vec<FieldOption>, Error> {
-        self.options_with(objects, rules, limits, &mut ())
+        self.options_with(objects, rules, budget, &mut ())
     }
 
     /// The field's options, as [`options`](Self::options) reads them,
@@ -405,13 +405,13 @@ impl<'o> Field<'o> {
         &self,
         objects: R,
         rules: Rules,
-        limits: &Limits,
+        budget: &mut Budget,
         sink: &mut S,
     ) -> Result<Vec<FieldOption>, Error> {
         let mut reader = Reader {
             objects,
             rules,
-            limits,
+            budget,
             sink,
         };
         let entry = reach(&mut reader, self.options)?;
@@ -420,7 +420,7 @@ impl<'o> Field<'o> {
 
     /// How many items the field's `/Opt` array has, each decoded or not;
     /// none where there's no `/Opt`, or it's no array. Nothing is decoded,
-    /// counted against [`Limits::items`], or told: what's wrong in `/Opt` is
+    /// spent, or told: what's wrong in `/Opt` is
     /// [`options_with`](Self::options_with)'s to tell. A check box or radio
     /// button field with an `/Opt` array, even an empty one, names the on
     /// states it has no name for by its widgets' indexes
@@ -435,12 +435,11 @@ impl<'o> Field<'o> {
         &self,
         objects: R,
         rules: Rules,
-        limits: &Limits,
     ) -> Result<Option<usize>, Error> {
         let mut reader = Reader {
             objects,
             rules,
-            limits,
+            budget: &mut Budget::unlimited(),
             sink: &mut (),
         };
         let entry = reach(&mut reader, self.options)?;
@@ -466,16 +465,16 @@ impl<'o> Field<'o> {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Limit`] ([`Cap::Items`]) when `/I` has more items
-    /// than [`Limits::items`], or [`Error::Unreadable`] on locked, I/O, or
-    /// reader-cap failures.
+    /// Returns [`Error::Budget`] when `/I`'s items, a unit of work each, or
+    /// what's kept of them are past what's left of `budget`, or
+    /// [`Error::Unreadable`] on locked, I/O, or reader-cap failures.
     pub fn selected<R: Resolve<'o>>(
         &self,
         objects: R,
         rules: Rules,
-        limits: &Limits,
+        budget: &mut Budget,
     ) -> Result<Vec<usize>, Error> {
-        self.selected_with(objects, rules, limits, &mut ())
+        self.selected_with(objects, rules, budget, &mut ())
     }
 
     /// The selected indexes, as [`selected`](Self::selected) reads them,
@@ -488,13 +487,13 @@ impl<'o> Field<'o> {
         &self,
         objects: R,
         rules: Rules,
-        limits: &Limits,
+        budget: &mut Budget,
         sink: &mut S,
     ) -> Result<Vec<usize>, Error> {
         let mut reader = Reader {
             objects,
             rules,
-            limits,
+            budget,
             sink,
         };
         let entry = reach(&mut reader, self.selected)?;
@@ -513,9 +512,9 @@ impl<'o> Field<'o> {
         &self,
         objects: R,
         rules: Rules,
-        limits: &Limits,
+        budget: &mut Budget,
     ) -> Result<Vec<usize>, Error> {
-        self.selection_with(objects, rules, limits, &mut ())
+        self.selection_with(objects, rules, budget, &mut ())
     }
 
     /// The options the field's value selects, as
@@ -529,13 +528,13 @@ impl<'o> Field<'o> {
         &self,
         objects: R,
         rules: Rules,
-        limits: &Limits,
+        budget: &mut Budget,
         sink: &mut S,
     ) -> Result<Vec<usize>, Error> {
         let mut reader = Reader {
             objects,
             rules,
-            limits,
+            budget,
             sink,
         };
         let entry = reach(&mut reader, self.options)?;
@@ -560,14 +559,16 @@ impl<'o> Field<'o> {
     ///
     /// # Errors
     ///
-    /// Same error conditions as [`Self::options`] and [`Widget::states`].
+    /// Same error conditions as [`Self::options`] and [`Widget::states`],
+    /// and [`Error::Budget`] where what's kept of each widget's states and
+    /// export value is past what's left of `budget`.
     pub fn group<R: Resolve<'o>>(
         &self,
         objects: R,
         rules: Rules,
-        limits: &Limits,
+        budget: &mut Budget,
     ) -> Result<Option<FieldGroup>, Error> {
-        self.group_with(objects, rules, limits, &mut ())
+        self.group_with(objects, rules, budget, &mut ())
     }
 
     /// The field's widgets as a group, as [`group`](Self::group) reads them,
@@ -580,7 +581,7 @@ impl<'o> Field<'o> {
         &self,
         objects: R,
         rules: Rules,
-        limits: &Limits,
+        budget: &mut Budget,
         sink: &mut S,
     ) -> Result<Option<FieldGroup>, Error> {
         let kind = match self.kind {
@@ -593,7 +594,7 @@ impl<'o> Field<'o> {
             let mut reader = Reader {
                 objects,
                 rules,
-                limits,
+                budget,
                 sink: &mut *sink,
             };
             let entry = reach(&mut reader, self.options)?;
@@ -603,10 +604,18 @@ impl<'o> Field<'o> {
         let mut widgets = Vec::with_capacity(self.widgets.len());
         let mut shown = Vec::with_capacity(self.widgets.len());
         for (index, widget) in self.widgets.iter().enumerate() {
-            let states = widget.states_with(objects, rules, limits, &mut *sink)?;
+            let states = widget.states_with(objects, rules, &mut *sink)?;
+            let export = options.get(index).map(|option| option.export.clone());
+            // What's kept for each widget is charged to memory: an
+            // appearance dictionary many widgets share names its states
+            // once for all of them, and they're kept once a widget.
+            let len = |name: &Option<Box<[u8]>>| name.as_ref().map_or(0, |name| name.len());
+            budget.charge_bytes(
+                len(&states.on_state) + len(&states.state) + export.as_ref().map_or(0, String::len),
+            )?;
             let mut member = GroupWidget::new(None);
             member.on_state = states.on_state.map(|name| Cow::Owned(name.into_vec()));
-            member.export = (options.get(index)).map(|option| Cow::Owned(option.export.clone()));
+            member.export = export.map(Cow::Owned);
             widgets.push(member);
             shown.push(states.state);
         }
@@ -690,15 +699,17 @@ impl<'o> Widget<'o> {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Unreadable`] on locked, I/O, or reader-cap failures, or
-    /// [`Error::Limit`] when a cap of [`Limits::annots`] is exceeded.
+    /// Returns [`Error::Unreadable`] on locked, I/O, or reader-cap failures,
+    /// [`Error::Budget`] where what the annotation keeps is past what's left
+    /// of `budget` ([`pdf_annots::Annot::from_dict`]), or [`Error::Limit`]
+    /// when one of `pdf-annots`' constants is passed.
     pub fn annot<R: Resolve<'o>>(
         &self,
         objects: R,
         rules: Rules,
-        limits: &Limits,
+        budget: &mut Budget,
     ) -> Result<Annot<'o>, Error> {
-        self.annot_with(objects, rules, limits, &mut ())
+        self.annot_with(objects, rules, budget, &mut ())
     }
 
     /// Reads the widget as an annotation, reporting recoverable departures to
@@ -711,7 +722,7 @@ impl<'o> Widget<'o> {
         &self,
         objects: R,
         rules: Rules,
-        limits: &Limits,
+        budget: &mut Budget,
         sink: &mut S,
     ) -> Result<Annot<'o>, Error> {
         let mut lifted = Lift(sink);
@@ -720,7 +731,7 @@ impl<'o> Widget<'o> {
             self.dict,
             self.id,
             rules,
-            &limits.annots,
+            budget,
             &mut lifted,
         )?)
     }
@@ -734,13 +745,8 @@ impl<'o> Widget<'o> {
     /// # Errors
     ///
     /// Returns [`Error::Unreadable`] on locked, I/O, or reader-cap failures.
-    pub fn states<R: Resolve<'o>>(
-        &self,
-        objects: R,
-        rules: Rules,
-        limits: &Limits,
-    ) -> Result<WidgetStates, Error> {
-        self.states_with(objects, rules, limits, &mut ())
+    pub fn states<R: Resolve<'o>>(&self, objects: R, rules: Rules) -> Result<WidgetStates, Error> {
+        self.states_with(objects, rules, &mut ())
     }
 
     /// Reads the widget's appearance states, reporting recoverable
@@ -753,18 +759,10 @@ impl<'o> Widget<'o> {
         &self,
         objects: R,
         rules: Rules,
-        limits: &Limits,
         sink: &mut S,
     ) -> Result<WidgetStates, Error> {
         let mut lifted = Lift(sink);
-        let appearances = Appearances::read_with(
-            objects,
-            self.dict,
-            self.id,
-            rules,
-            &limits.annots,
-            &mut lifted,
-        )?;
+        let appearances = Appearances::read_with(objects, self.dict, self.id, rules, &mut lifted)?;
         Ok(WidgetStates::of(appearances, rules))
     }
 }
@@ -992,16 +990,17 @@ fn read_options<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
         reader.say(within, object.at(), Fault::WrongType { key: "Opt" });
         return Ok(Vec::new());
     };
-    if items.len() > reader.limits.items {
-        return Err(Error::Limit(Cap::Items));
-    }
+    reader.budget.charge_work(items.len() as u64)?;
+    (reader.budget).charge_bytes(items.len().saturating_mul(size_of::<FieldOption>()))?;
     let mut options = Vec::with_capacity(items.len());
     for raw in items {
         let (option, at) = match reader.reached(raw, within)? {
             Some((item, id)) => {
                 let option = match item.value() {
-                    Value::String(..) => (opt_text(item, id)?)
-                        .map(|bytes| FieldOption::new(text::decode_str(bytes, reader.rules))),
+                    Value::String(..) => match opt_text(item, id)? {
+                        Some(bytes) => Some(FieldOption::new(reader.decoded(bytes)?)),
+                        None => None,
+                    },
                     Value::Array(pair) => opt_pair(reader, pair, id)?,
                     _ => None,
                 };
@@ -1035,8 +1034,8 @@ fn opt_pair<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
         return Ok(None);
     };
     Ok(Some(FieldOption {
-        export: text::decode_str(export, reader.rules),
-        label: Some(text::decode_str(label, reader.rules)),
+        export: reader.decoded(export)?,
+        label: Some(reader.decoded(label)?),
     }))
 }
 
@@ -1062,9 +1061,8 @@ fn read_selected<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
         reader.say(within, object.at(), Fault::WrongType { key: "I" });
         return Ok(index_of(reader, object).into_iter().collect());
     };
-    if items.len() > reader.limits.items {
-        return Err(Error::Limit(Cap::Items));
-    }
+    reader.budget.charge_work(items.len() as u64)?;
+    (reader.budget).charge_bytes(items.len().saturating_mul(size_of::<usize>()))?;
     let mut indices = Vec::with_capacity(items.len());
     for raw in items {
         let index = match reader.reached(raw, within)? {

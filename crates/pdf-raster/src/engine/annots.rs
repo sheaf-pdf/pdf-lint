@@ -54,7 +54,7 @@ where
             page_dict,
             page_id,
             opts.rules,
-            &opts.limits.annots,
+            &mut opts.limits.bounds.budget(),
             &mut asink,
         )?
     };
@@ -100,7 +100,6 @@ where
             annot.dict(),
             annot.id(),
             opts.rules,
-            &opts.limits.annots,
             &mut AnnotSinkAdapter(sink),
         )?
         .and_then(|ap| ap.stream(AppearanceMode::Normal, strict_state, false));
@@ -143,7 +142,7 @@ where
                                 objects,
                                 cat,
                                 opts.rules,
-                                &opts.limits.forms,
+                                &mut opts.limits.bounds.budget(),
                                 &mut fsink,
                             )?
                         }
@@ -204,13 +203,8 @@ where
     if state.active_streams.contains(&stream_id) {
         return Ok(false);
     }
-    let Some((bbox, form_matrix, place)) = stream_placement_matrix(
-        objects,
-        stream_id,
-        annot_rect,
-        opts.rules,
-        &opts.limits.annots,
-    )?
+    let Some((bbox, form_matrix, place)) =
+        stream_placement_matrix(objects, stream_id, annot_rect, opts.rules)?
     else {
         return Ok(false);
     };
@@ -340,7 +334,7 @@ where
                 objects,
                 opts.rules,
                 None,
-                &opts.limits.forms,
+                &mut opts.limits.bounds.budget(),
                 &mut fsink,
             ) {
                 Ok(made) => Some(made.appearance),
@@ -358,12 +352,11 @@ where
                 widget,
                 objects,
                 opts.rules,
-                &opts.limits.forms,
+                &mut opts.limits.bounds.budget(),
                 &mut fsink,
             ) {
                 Ok(made) => {
-                    let states =
-                        widget.states_with(objects, opts.rules, &opts.limits.forms, &mut fsink)?;
+                    let states = widget.states_with(objects, opts.rules, &mut fsink)?;
                     let active: Option<&[u8]> =
                         states.state.as_deref().or_else(|| match field.value() {
                             Some(pdf_forms::FieldValue::State(s)) => Some(*s),
@@ -389,7 +382,7 @@ where
                 widget,
                 objects,
                 opts.rules,
-                &opts.limits.forms,
+                &mut opts.limits.bounds.budget(),
                 &mut fsink,
             ) {
                 Ok(made) => Some(made.appearances.normal),
@@ -407,7 +400,7 @@ where
                 widget,
                 objects,
                 opts.rules,
-                &opts.limits.forms,
+                &mut opts.limits.bounds.budget(),
                 &mut fsink,
             ) {
                 Ok(made) => Some(made.appearance),

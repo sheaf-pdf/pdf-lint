@@ -6,12 +6,12 @@ use std::fmt;
 use pdf_content_streams::Color;
 use pdf_gfx::{BoxBorder, BoxBorderStyle};
 use pdf_objects::fault::Sink;
+use pdf_objects::limits::Budget;
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{Dict, Object, ObjectId, Resolve};
 
 use crate::error::Error;
 use crate::fault::Fault;
-use crate::limits::Limits;
 use crate::resolve::Reader;
 
 /// Parsed `/DA` (Default Appearance) string used by `/FreeText`, `/Redact`, and
@@ -270,9 +270,9 @@ impl Border {
     /// dictionary. It's for a caller that reads a widget or another
     /// annotation itself and draws its border by the same rules: the
     /// annotation's actions, destination, `/DA`, and the rest aren't read,
-    /// so a cap on one of those ([`Cap`](crate::Cap)) can't cost the caller
-    /// a border that is there. Only [`Limits::hops`] applies, to the
-    /// references followed.
+    /// so a cap on one of those ([`Cap`](crate::Cap)) or the budget can't cost
+    /// the caller a border that is there. Only pdf-objects' `HOPS` applies, to
+    /// the references followed.
     ///
     /// With neither `/BS` nor `/Border`, a solid border 1 point wide
     /// ([`Border::default`], ISO 32000-2 §12.5.4).
@@ -285,9 +285,8 @@ impl Border {
         dict: &'o Dict,
         id: Option<ObjectId>,
         rules: Rules,
-        limits: &Limits,
     ) -> Result<Self, Error> {
-        Self::read_with(objects, dict, id, rules, limits, &mut ())
+        Self::read_with(objects, dict, id, rules, &mut ())
     }
 
     /// As [`Self::read`], reporting recoverable ISO 32000-2 departures in
@@ -307,13 +306,14 @@ impl Border {
         dict: &'o Dict,
         id: Option<ObjectId>,
         rules: Rules,
-        limits: &Limits,
         sink: &mut S,
     ) -> Result<Self, Error> {
+        // A border's few numbers, of the file's own arrays: nothing a budget
+        // bounds.
         let mut reader = Reader {
             objects,
             rules,
-            limits,
+            budget: &mut Budget::unlimited(),
             sink,
         };
         read_border(&mut reader, dict, id)

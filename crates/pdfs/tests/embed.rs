@@ -469,7 +469,6 @@ fn an_appearances_fallback_glyphs_are_recorded_in_the_documents_font() {
     use pdfs::pdf_objects::limits::Budget;
 
     let latin = || pdf_fixtures::font::latin(1000).build();
-    let limits = pdfs::forms::Limits::DEFAULT;
     let field = TextField::new("\u{141}ukasz Nguy\u{1EC5}n");
     let look = WidgetLook::new(200.0, 20.0);
     let da = DefaultAppearance::parse(b"/Helv 12 Tf 0 g", &mut Budget::default()).unwrap();
@@ -486,7 +485,7 @@ fn an_appearances_fallback_glyphs_are_recorded_in_the_documents_font() {
         res(),
         &helvetica.layout(),
         &fallback,
-        &limits,
+        &mut Budget::default(),
     );
     let made = made.unwrap();
     assert_eq!(made.glyphs.len(), 2);
@@ -511,7 +510,7 @@ fn an_appearances_fallback_glyphs_are_recorded_in_the_documents_font() {
     let font = doc.embed_font(latin()).unwrap();
     let field_font = helvetica.layout();
     let set = WithFallback::new(&field_font, &font, font.res());
-    let drawn = text(&field, &look, &da, res(), &set, &limits).unwrap();
+    let drawn = text(&field, &look, &da, res(), &set, &mut Budget::default()).unwrap();
     assert_eq!(drawn, made.appearance);
     assert!(format!("{font:?}").contains("glyphs: 2"), "{font:?}");
     add(&mut doc, Canvas::new());

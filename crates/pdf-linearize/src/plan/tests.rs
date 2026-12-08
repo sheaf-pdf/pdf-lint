@@ -1,5 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
+use pdf_objects::limits::Bounds;
+
 use super::*;
 
 /// `numbers` as ids at generation 0.
@@ -32,7 +34,7 @@ fn three_pages(kind: Kind) -> Graph {
 }
 
 fn planned(graph: &Graph) -> Plan {
-    plan(graph, &Limits::DEFAULT).unwrap()
+    plan(graph, &mut Bounds::DEFAULT.budget()).unwrap()
 }
 
 /// What's written, in order, an object by its number in the graph.
@@ -807,7 +809,7 @@ fn one_page_is_all_part_six() {
 /// Each refusal, its cause alone.
 #[test]
 fn a_graph_that_cant_be_laid_out_is_refused() {
-    let refused = |graph: &Graph| plan(graph, &Limits::DEFAULT).unwrap_err();
+    let refused = |graph: &Graph| plan(graph, &mut Bounds::DEFAULT.budget()).unwrap_err();
     let base = || {
         let mut graph = Graph::new(ObjectId::new(1, 0), Kind::Table);
         graph.object(ObjectId::new(1, 0), []);
@@ -854,7 +856,7 @@ fn a_graph_that_cant_be_laid_out_is_refused() {
     graph.object(ObjectId::new(3, 0), []);
     graph.object(ObjectId::new(4, 0), []).packable(true);
     graph.page(Page::new(ObjectId::new(3, 0)));
-    assert!(plan(&graph, &Limits::DEFAULT).is_ok());
+    assert!(plan(&graph, &mut Bounds::DEFAULT.budget()).is_ok());
 }
 
 /// Each message is whole, saying what it's about.
@@ -871,63 +873,69 @@ fn an_error_says_what_it_is_about() {
     );
 }
 
-/// The caps at their edges: every number counts, a stream's and the layout's
-/// own among them; the lists' entries and visits count what they cost.
+/// The constants and the budget at their edges: every number counts, a
+/// stream's and the layout's own among them; the lists' entries and visits
+/// spend what they cost, four bytes of memory and a unit of work each.
 #[test]
-fn each_cap_holds_at_its_edge() {
-    let mut limits = Limits::DEFAULT;
+fn each_constant_and_the_budget_hold_at_their_edge() {
     let graph = three_pages(Kind::Table);
-    let plan_of = |limits: &Limits| plan(&graph, limits);
-    let whole = plan_of(&limits).unwrap();
-    assert_eq!(limits, Limits::default());
+    let plan_of = |caps: Caps, bounds: Bounds| super::planned(&graph, &caps, &mut bounds.budget());
+    let mut budget = Bounds::DEFAULT.budget();
+    let whole = plan(&graph, &mut budget).unwrap();
+    assert_eq!(budget.work_used(), whole.shared_visits());
+    assert_eq!(budget.bytes_used(), whole.shared_entries() * 4);
+    let under = |caps: Caps| plan_of(caps, Bounds::DEFAULT);
 
-    limits.pages = 3;
-    assert_eq!(plan_of(&limits).as_ref(), Ok(&whole));
-    limits.pages = 2;
+    let pages = |pages| Caps {
+        pages,
+        ..Caps::DEFAULT
+    };
+    assert_eq!(under(pages(3)).as_ref(), Ok(&whole));
     let refused = Error::TooManyPages { pages: 3, limit: 2 };
-    assert_eq!(plan_of(&limits).unwrap_err(), refused);
+    assert_eq!(under(pages(2)).unwrap_err(), refused);
 
-    let mut limits = Limits::DEFAULT;
-    limits.objects = whole.size() as usize - 1;
-    assert_eq!(plan_of(&limits).as_ref(), Ok(&whole));
-    limits.objects -= 1;
+    let objects = |objects| Caps {
+        objects,
+        ..Caps::DEFAULT
+    };
+    let last = whole.size() as usize - 1;
+    assert_eq!(under(objects(last)).as_ref(), Ok(&whole));
     let refused = Error::TooManyObjects {
         numbers: 15,
         limit: 14,
     };
-    assert_eq!(plan_of(&limits).unwrap_err(), refused);
-    limits.objects = 3;
+    assert_eq!(under(objects(last - 1)).unwrap_err(), refused);
     let refused = Error::TooManyObjects {
         numbers: 13,
         limit: 3,
     };
-    assert_eq!(plan_of(&limits).unwrap_err(), refused);
+    assert_eq!(under(objects(3)).unwrap_err(), refused);
 
-    let mut limits = Limits::DEFAULT;
-    limits.shared_entries = whole.shared_entries();
-    assert_eq!(plan_of(&limits).as_ref(), Ok(&whole));
-    limits.shared_entries -= 1;
-    assert!(matches!(
-        plan_of(&limits),
-        Err(Error::TooManySharedEntries {
-            entries: 6,
-            limit: 5
-        })
-    ));
+    let bytes = whole.shared_entries() * 4;
+    let memory = |memory| plan_of(Caps::DEFAULT, Bounds::DEFAULT.with_memory(memory));
+    assert_eq!(memory(bytes).as_ref(), Ok(&whole));
+    assert_eq!(
+        memory(bytes - 1),
+        Err(Error::Budget(BudgetExhausted::Bytes {
+            used: 20,
+            requested: 4,
+            limit: 23,
+        }))
+    );
 
-    let mut limits = Limits::DEFAULT;
-    limits.shared_visits = whole.shared_visits();
-    assert_eq!(plan_of(&limits).as_ref(), Ok(&whole));
-    limits.shared_visits -= 1;
+    let visits = whole.shared_visits();
+    let work = |work| plan_of(Caps::DEFAULT, Bounds::DEFAULT.with_work(work));
+    assert_eq!(work(visits).as_ref(), Ok(&whole));
     assert!(matches!(
-        plan_of(&limits),
-        Err(Error::TooManySharedVisits { .. })
+        work(visits - 1),
+        Err(Error::Budget(BudgetExhausted::Work { limit, .. })) if limit == visits - 1
     ));
 }
 
 /// A graph where every page reaches every object costs the product of them, so
-/// it's refused at the cap rather than run: here a lower one than the default,
-/// 2^28, as a test binary in debug takes seconds to get there.
+/// it's refused where the budget runs out rather than run: here a lower one
+/// than the default, 2^30, as a test binary in debug takes seconds to get
+/// there.
 #[test]
 fn a_graph_that_would_take_hours_is_refused() {
     let mut graph = Graph::new(ObjectId::new(1, 0), Kind::Table);
@@ -943,16 +951,50 @@ fn a_graph_that_would_take_hours_is_refused() {
     for &id in &objects[1..] {
         graph.object(id, []);
     }
-    let mut limits = Limits::DEFAULT;
-    limits.shared_visits = 1 << 20;
-    let Err(refused) = plan(&graph, &limits) else {
+    let mut budget = Bounds::DEFAULT.with_work(1 << 20).budget();
+    let Err(refused) = plan(&graph, &mut budget) else {
         panic!("the lists' cost is about 10^10 visits");
     };
-    // No further past the cap than the object that passed it.
+    // No further past the budget than the object that passed it.
     assert!(matches!(
         refused,
-        Error::TooManySharedVisits { visits, limit: 0x10_0000 } if visits <= (1 << 20) + 100_000
+        Error::Budget(BudgetExhausted::Work { used, requested, limit: 0x10_0000 })
+            if used <= 1 << 20 && requested <= 100_001
     ));
+    assert!(budget.work_used() <= 1 << 20);
+}
+
+/// A graph with cycles, as a document read from a file can have, plans as one
+/// without: each list's walk marks what it's met, so it goes into each object
+/// once, and what a cycle adds is its references alone.
+#[test]
+fn a_graph_with_cycles_is_walked_once_round_each() {
+    let graph = |cycles: bool| {
+        let mut graph = Graph::new(ObjectId::new(1, 0), Kind::Table);
+        graph.object(ObjectId::new(1, 0), ids([2]));
+        graph.object(ObjectId::new(2, 0), ids([3, 4, 5]));
+        for n in [3, 4, 5] {
+            graph.object(ObjectId::new(n, 0), ids([2, 11]));
+            graph.page(Page::new(ObjectId::new(n, 0)));
+        }
+        // 11 reaches 12, which reaches 11 back and itself.
+        graph.object(ObjectId::new(11, 0), ids([12]));
+        let back = if cycles { &ids([11, 12])[..] } else { &[] };
+        graph.object(ObjectId::new(12, 0), back.iter().copied());
+        graph.tree_node(ObjectId::new(2, 0));
+        graph
+    };
+    let mut budget = Budget::unlimited();
+    let round = plan(&graph(true), &mut budget).unwrap();
+    let straight = plan(&graph(false), &mut Budget::unlimited()).unwrap();
+    for page in 1..3 {
+        assert_eq!(round.shared(page), straight.shared(page));
+        assert!(!round.shared(page).is_empty());
+    }
+    // Two later pages' lists, each going into 12 once, its two references
+    // more.
+    assert_eq!(round.shared_visits(), straight.shared_visits() + 2 * 2);
+    assert_eq!(budget.work_used(), round.shared_visits());
 }
 
 /// A plan is plain data, read from any thread.
@@ -1000,7 +1042,7 @@ fn page_uses_by_id_is_what_a_plan_says() {
     graph.page(Page::new(ObjectId::new(3, 0)));
     graph.page(Page::new(ObjectId::new(4, 0)));
     graph.tree_node(ObjectId::new(2, 0));
-    let planned = plan(&graph, &Limits::DEFAULT).unwrap();
+    let planned = plan(&graph, &mut Bounds::DEFAULT.budget()).unwrap();
 
     let objects: HashMap<ObjectId, Vec<ObjectId>> = [
         (

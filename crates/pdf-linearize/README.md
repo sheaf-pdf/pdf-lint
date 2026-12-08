@@ -14,7 +14,7 @@ Plan, assemble, and validate linearized ("Fast Web View") PDF files (ISO 32000-2
   - **Assemble (`assemble` -> `Layout`):** Serialize your planned object bodies however your model stores them, pass their byte lengths to `assemble`, and iterate `Layout::pieces` to interleave padded linearization dictionaries, cross-reference sections, hint streams, and object bodies.
   - **Hint tables (`hint`):** Encode and decode Annex F.4 bit-packed hint tables (`hint::tables`).
   - **Validate (`check`):** Validate `check::Facts` from any PDF reader into a `check::Verdict` and emit `check::Finding` diagnostics graded as `Error`, `Departure`, or `Unjudged` (when a reader cap, missing password, or unsupported filter prevented inspection). Passing `()` as the sink skips graph-planning checks that do not affect the verdict.
-- **Resource bounds & conformance:** `Limits` bounds object counts, pages, shared-object references, and hint-table sizes without panicking on hostile input. Output is tested against `qpdf --check-linearization`, and validation is tested against PDFium's availability API as of chromium/8152.
+- **Resource bounds & conformance:** Planning, hint-table reading and validation spend the caller's `pdf_objects::limits::Budget` (work for each shared-object reference visited and hint-table entry read, memory for what's kept), and stop at the `OBJECTS` and `PAGES` constants, without panicking on hostile input. Output is tested against `qpdf --check-linearization`, and validation is tested against PDFium's availability API as of chromium/8152.
 
 ## Quickstart
 
@@ -25,9 +25,10 @@ use std::convert::Infallible;
 
 use pdf_linearize::layout::{Encoded, Options, Piece, Stream};
 use pdf_linearize::pdf_objects::ObjectId;
+use pdf_linearize::pdf_objects::limits::Bounds;
 use pdf_linearize::pdf_objects::version::Version;
 use pdf_linearize::plan::{Kind, Page, Part, What};
-use pdf_linearize::{Graph, Limits, assemble, hint, plan};
+use pdf_linearize::{Graph, assemble, hint, plan};
 
 // A catalog (1), a page tree node (2), two pages (3, 4), a content stream
 // each (5, 6), and a font both pages use (7).
@@ -43,7 +44,7 @@ for leaf in [id(5), id(6), id(7)] {
 graph.page(Page::new(id(3)));
 graph.page(Page::new(id(4)));
 graph.tree_node(id(2));
-let plan = plan(&graph, &Limits::DEFAULT).unwrap();
+let plan = plan(&graph, &mut Bounds::DEFAULT.budget()).unwrap();
 
 // The font goes with the first page, though the second uses it too. The
 // second page is numbered from 1, and lists the font's shared entry.
@@ -73,7 +74,7 @@ assert_eq!(written, layout.len());
 
 // Its hint tables read back: the second page lists the font's entry.
 let (data, keys) = (layout.hint_data(), layout.hint_keys());
-let tables = hint::tables(data, keys, 2, &Limits::DEFAULT).unwrap();
+let tables = hint::tables(data, keys, 2, &mut Bounds::DEFAULT.budget()).unwrap();
 assert_eq!(tables.pages.pages[1].shared, [(1, 0)]);
 ```
 

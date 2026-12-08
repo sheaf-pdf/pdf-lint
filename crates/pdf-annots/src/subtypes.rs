@@ -1086,7 +1086,7 @@ fn read_da<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     let Some(da_bytes) = reader.byte_string_entry(dict, within, "DA")? else {
         return Ok(None);
     };
-    match DefaultAppearance::parse(da_bytes, &mut reader.limits.bounds.budget()) {
+    match DefaultAppearance::parse(da_bytes, reader.budget) {
         Some(da) => {
             if da.font_name.is_none() {
                 reader.say(within, None, Fault::InvalidDefaultAppearance);
@@ -1158,14 +1158,13 @@ pub(crate) fn read_typed<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
                 Some(b"FreeTextTypeWriter" | b"FreeTextTypewriter") => FreeTextIntent::TypeWriter,
                 Some(other) => FreeTextIntent::Other(Box::from(other)),
             };
-            let mut budget = reader.limits.points;
             let callout_line = match reader.array_entry(dict, within, "CL")? {
                 Some((arr, cl_id)) => {
                     if arr.len() != 4 && arr.len() != 6 {
                         reader.say(cl_id, None, Fault::InvalidPoints { key: "CL" });
                     }
                     reader
-                        .point_pairs(arr, cl_id, None, "CL", &mut budget)?
+                        .point_pairs(arr, cl_id, None, "CL")?
                         .unwrap_or_default()
                 }
                 None => Vec::new(),
@@ -1250,10 +1249,9 @@ pub(crate) fn read_typed<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
             } else {
                 PolyKind::PolyLine
             };
-            let mut budget = reader.limits.points;
             let vertices = match reader.array_entry(dict, within, "Vertices")? {
                 Some((arr, v_id)) => reader
-                    .point_pairs(arr, v_id, None, "Vertices", &mut budget)?
+                    .point_pairs(arr, v_id, None, "Vertices")?
                     .unwrap_or_default(),
                 None => Vec::new(),
             };
@@ -1271,7 +1269,6 @@ pub(crate) fn read_typed<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
             }))
         }
         AnnotSubtype::Ink => {
-            let mut budget = reader.limits.points;
             let mut strokes = Vec::new();
             match reader.array_entry(dict, within, "InkList")? {
                 Some((outer, outer_id)) => {
@@ -1288,8 +1285,9 @@ pub(crate) fn read_typed<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
                             continue;
                         };
                         if let Some(pts) =
-                            reader.point_pairs(arr, sub_id, sub_obj.at(), "InkList", &mut budget)?
+                            reader.point_pairs(arr, sub_id, sub_obj.at(), "InkList")?
                         {
+                            reader.charge(1, size_of::<Vec<Point>>())?;
                             strokes.push(pts);
                         }
                     }

@@ -40,7 +40,14 @@
 //! of shared objects ([`Plan::shared`]) can't come from that walk, which enters
 //! an object twice at most however many pages reach it: it's a walk of its own
 //! for each later page, the sum of what each page reaches, which is what the
-//! hint tables write, under [`Limits`].
+//! hint tables write. Each marks what it's met, so a graph with a cycle is
+//! walked once a list; but the sum is as much as the pages times what they
+//! share, so a graph a file of a few megabytes makes can ask for billions of
+//! entries. Making them spends the caller's [`Budget`], a unit of work each
+//! object and reference looked at and four bytes of memory each entry listed,
+//! and stops where it runs out ([`Error::Budget`]). Past [`OBJECTS`](crate::OBJECTS)
+//! numbers or [`PAGES`](crate::PAGES) pages, a plan is refused, as a file laid
+//! out past them couldn't be read back.
 
 use std::ops::Range;
 
@@ -55,8 +62,9 @@ pub use group::{MEMBERS, Use, group};
 pub use uses::page_uses;
 
 use pdf_objects::ObjectId;
+use pdf_objects::limits::{Budget, BudgetExhausted};
 
-use crate::Limits;
+use crate::limits::Caps;
 use crate::phases::phase;
 
 /// What lists a file's objects, which decides the layout's own numbers and
@@ -374,7 +382,7 @@ pub enum Error {
     /// A packable object under [`Kind::Table`]: only a stream lists a member.
     #[error("object {0} may be packed, which cross-reference tables can't list")]
     PackedTable(ObjectId),
-    /// More pages than [`Limits::pages`].
+    /// More pages than [`PAGES`](crate::PAGES), the most PDFium counts.
     #[error("{pages} pages, past the cap of {limit}")]
     TooManyPages {
         /// How many were given.
@@ -382,8 +390,8 @@ pub enum Error {
         /// The cap.
         limit: usize,
     },
-    /// More numbers than [`Limits::objects`], what's packed and the layout's
-    /// own among them.
+    /// More numbers than [`OBJECTS`](crate::OBJECTS), what's packed and the
+    /// layout's own among them.
     #[error("{numbers} object numbers, past the cap of {limit}")]
     TooManyObjects {
         /// How many are wanted, or at least how many.
@@ -391,24 +399,11 @@ pub enum Error {
         /// The cap.
         limit: usize,
     },
-    /// The lists of shared objects past [`Limits::shared_entries`].
-    #[error("{entries} entries in the lists of shared objects, past the cap of {limit}")]
-    TooManySharedEntries {
-        /// The entries they'd listed when they stopped.
-        entries: usize,
-        /// The cap.
-        limit: usize,
-    },
-    /// Making the lists of shared objects past [`Limits::shared_visits`].
-    #[error(
-        "{visits} objects and references looked at for the lists of shared objects, past the cap of {limit}"
-    )]
-    TooManySharedVisits {
-        /// The objects and references they'd looked at when they stopped.
-        visits: u64,
-        /// The cap.
-        limit: u64,
-    },
+    /// Making the lists of shared objects past what's left of the budget
+    /// they're made within: a unit of work each object and reference looked
+    /// at, and four bytes of memory each entry listed.
+    #[error(transparent)]
+    Budget(#[from] BudgetExhausted),
 }
 
 /// The order, the numbers and the object streams of a linearized file: what
@@ -646,15 +641,15 @@ impl Plan {
         self.hint + 1
     }
 
-    /// How many entries the lists of shared objects hold, against
-    /// [`Limits::shared_entries`].
+    /// How many entries the lists of shared objects hold: four bytes each of
+    /// the budget's memory.
     #[must_use]
     pub const fn shared_entries(&self) -> usize {
         self.listed.len()
     }
 
-    /// How many objects and references making those lists looked at, against
-    /// [`Limits::shared_visits`].
+    /// How many objects and references making those lists looked at: a unit
+    /// each of the budget's work.
     #[must_use]
     pub const fn shared_visits(&self) -> u64 {
         self.visits
@@ -672,15 +667,28 @@ impl Plan {
 /// [`Error::PageRepeated`]); the catalog given as a page
 /// ([`Error::CatalogIsPage`]); a [`first_page`](Graph::first_page) past the
 /// pages ([`Error::FirstPagePast`]); under [`Kind::Table`], an object said to
-/// be packable ([`Error::PackedTable`]); past a cap of `limits`
-/// ([`Error::TooManyPages`], [`Error::TooManyObjects`],
-/// [`Error::TooManySharedEntries`], [`Error::TooManySharedVisits`]).
-pub fn plan(graph: &Graph, limits: &Limits) -> Result<Plan, Error> {
+/// be packable ([`Error::PackedTable`]); past [`PAGES`](crate::PAGES) pages
+/// or [`OBJECTS`](crate::OBJECTS) numbers ([`Error::TooManyPages`],
+/// [`Error::TooManyObjects`]); and lists of shared objects past what's left
+/// of `budget` ([`Error::Budget`]).
+///
+/// Each page's list of shared objects is a walk of what it reaches that marks
+/// what it's met, so a graph with a cycle plans as one without, and costs the
+/// sum of what each page reaches: a unit of `budget`'s work each object and
+/// reference looked at ([`Plan::shared_visits`]), and four bytes of its memory
+/// each entry listed ([`Plan::shared_entries`]). A caller planning a graph it
+/// made of what it trusts gives [`Budget::unlimited`].
+pub fn plan(graph: &Graph, budget: &mut Budget) -> Result<Plan, Error> {
+    planned(graph, &Caps::DEFAULT, budget)
+}
+
+/// [`plan()`], stopping at `caps`.
+pub(crate) fn planned(graph: &Graph, caps: &Caps, budget: &mut Budget) -> Result<Plan, Error> {
     phase!(
         DEBUG,
         "plan",
         objects = graph.nodes.len(),
         pages = graph.pages.len()
     );
-    place::plan(graph, limits)
+    place::plan(graph, caps, budget)
 }

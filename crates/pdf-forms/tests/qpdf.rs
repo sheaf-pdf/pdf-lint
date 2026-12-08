@@ -29,9 +29,10 @@ use pdf_forms::pdf_annots::{
 use pdf_forms::pdf_content_streams::{Concat, ResBody, ResId};
 use pdf_forms::pdf_fonts::{Fonts, Std14};
 use pdf_forms::pdf_gfx::{Rect, TextPage, TextPageOpts};
+use pdf_forms::pdf_objects::limits::Budget;
 use pdf_forms::pdf_objects::pdf_tokenizer::Rules;
 use pdf_forms::pdf_objects::{Dict, Object, ObjectId, Resolve, Stream, Version, dict};
-use pdf_forms::{FieldFlags, FieldKind, Form, Limits};
+use pdf_forms::{FieldFlags, FieldKind, Form};
 use pdf_structure::read::{self, Reading};
 use pdf_structure::source::Document;
 
@@ -190,18 +191,25 @@ fn document() -> (Vec<u8>, Vec<Placed>) {
 
     // Each widget made, with the name its `/DA` gives a font the default
     // resources lack, which the caller adds to them.
-    let limits = Limits::DEFAULT;
     let mut appearances: Vec<(Appearance, Option<Vec<u8>>, Placed)> = Vec::new();
     {
         let catalog = doc.get_dict(catalog).unwrap();
-        let form = Form::read(&doc, catalog, Rules::Iso, &limits)
+        let form = Form::read(&doc, catalog, Rules::Iso, &mut Budget::default())
             .unwrap()
             .unwrap();
         for field in form.fields() {
             assert_eq!(field.kind(), Some(FieldKind::Text));
             for widget in field.widgets() {
-                let read =
-                    widget_text(field, widget, &doc, Rules::Iso, None, &limits, &mut ()).unwrap();
+                let read = widget_text(
+                    field,
+                    widget,
+                    &doc,
+                    Rules::Iso,
+                    None,
+                    &mut Budget::default(),
+                    &mut (),
+                )
+                .unwrap();
                 let shown = match field.flags().contains(FieldFlags::PASSWORD) {
                     true => "*".repeat(read.field().text.chars().count()),
                     false => read.field().text.to_string(),
@@ -214,7 +222,7 @@ fn document() -> (Vec<u8>, Vec<Placed>) {
                     &doc,
                     Rules::Iso,
                     None,
-                    &limits,
+                    &mut Budget::default(),
                     &mut faults,
                 )
                 .unwrap();
@@ -224,7 +232,10 @@ fn document() -> (Vec<u8>, Vec<Placed>) {
                     true => Some(made.font_name.expect("every /DA here names its font")),
                     false => None,
                 };
-                let rect = widget.annot(&doc, Rules::Iso, &limits).unwrap().rect();
+                let rect = widget
+                    .annot(&doc, Rules::Iso, &mut Budget::default())
+                    .unwrap()
+                    .rect();
                 let rotation = read.look().rotation;
                 let id = widget.id().unwrap();
                 let place = Placed {
@@ -534,17 +545,18 @@ fn button_document() -> (Vec<u8>, Vec<Bound>) {
 
     // Each widget made; the toggles' states and the field's value as a
     // caller saving them sets them, from the group's rules.
-    let limits = Limits::DEFAULT;
     let mut toggles = Vec::new();
     let mut pushes = Vec::new();
     {
         let catalog = doc.get_dict(catalog).unwrap();
-        let form = Form::read(&doc, catalog, Rules::Iso, &limits)
+        let form = Form::read(&doc, catalog, Rules::Iso, &mut Budget::default())
             .unwrap()
             .unwrap();
         for field in form.fields() {
             // None for the push button field.
-            let group = field.group(&doc, Rules::Iso, &limits).unwrap();
+            let group = field
+                .group(&doc, Rules::Iso, &mut Budget::default())
+                .unwrap();
             for (index, widget) in field.widgets().iter().enumerate() {
                 let id = widget.id().unwrap();
                 match field.kind() {
@@ -555,7 +567,7 @@ fn button_document() -> (Vec<u8>, Vec<Bound>) {
                             widget,
                             &doc,
                             Rules::Iso,
-                            &limits,
+                            &mut Budget::default(),
                             &mut (),
                         )
                         .unwrap();
@@ -569,7 +581,7 @@ fn button_document() -> (Vec<u8>, Vec<Bound>) {
                             widget,
                             &doc,
                             Rules::Iso,
-                            &limits,
+                            &mut Budget::default(),
                             &mut (),
                         )
                         .unwrap();
@@ -664,11 +676,10 @@ fn button_document() -> (Vec<u8>, Vec<Bound>) {
 fn made_buttons_read_back_bound_in_their_states() {
     let (bytes, bound) = button_document();
     let reading = Reading::open(&bytes[..], &read::Options::DEFAULT).unwrap();
-    let limits = Limits::DEFAULT;
     let catalog = pdf_forms::pdf_semantics::catalog(&reading, reading.trailer().dict())
         .unwrap()
         .unwrap();
-    let form = Form::read(&reading, catalog, Rules::Iso, &limits)
+    let form = Form::read(&reading, catalog, Rules::Iso, &mut Budget::default())
         .unwrap()
         .unwrap();
     let mut seen = Vec::new();
@@ -677,7 +688,7 @@ fn made_buttons_read_back_bound_in_their_states() {
             .resolve(place.id)
             .and_then(Object::as_dict)
             .unwrap();
-        let ap = Appearances::read(&reading, dict, Some(place.id), Rules::Iso, &limits.annots)
+        let ap = Appearances::read(&reading, dict, Some(place.id), Rules::Iso)
             .unwrap()
             .expect("each widget has its appearances");
         let names = |entry: &Option<AppearanceEntry>| match entry {
@@ -726,7 +737,7 @@ fn made_buttons_read_back_bound_in_their_states() {
             let Some(place) = bound.iter().find(|b| Some(b.id) == widget.id()) else {
                 continue;
             };
-            let states = widget.states(&reading, Rules::Iso, &limits).unwrap();
+            let states = widget.states(&reading, Rules::Iso).unwrap();
             assert_eq!(states.on_state.as_deref(), place.on_state.as_deref());
             assert_eq!(states.has_off, place.has_off);
         }
@@ -864,29 +875,46 @@ fn choice_document() -> (Vec<u8>, Vec<Placed>) {
 
     // Each widget made, with the text it shows: a combo box's, or the
     // labels of a list box's lines written.
-    let limits = Limits::DEFAULT;
     let mut made = Vec::new();
     {
         let catalog = doc.get_dict(catalog).unwrap();
-        let form = Form::read(&doc, catalog, Rules::Iso, &limits)
+        let form = Form::read(&doc, catalog, Rules::Iso, &mut Budget::default())
             .unwrap()
             .unwrap();
         for field in form.fields() {
-            let read = field_choice(field, &doc, Rules::Iso, &limits, &mut ()).unwrap();
+            let read =
+                field_choice(field, &doc, Rules::Iso, &mut Budget::default(), &mut ()).unwrap();
             for widget in field.widgets() {
-                let of_widget =
-                    widget_choice(field, widget, &read, &doc, Rules::Iso, &limits, &mut ())
-                        .unwrap();
+                let of_widget = widget_choice(
+                    field,
+                    widget,
+                    &read,
+                    &doc,
+                    Rules::Iso,
+                    &mut Budget::default(),
+                    &mut (),
+                )
+                .unwrap();
                 let shown = match read.combo() {
                     Some(combo) => combo.text.to_string(),
                     None => read.labels()[read.top()..read.top() + 4].join(" "),
                 };
                 let mut faults = Vec::new();
-                let choice =
-                    choice_for_widget(&form, field, widget, &doc, Rules::Iso, &limits, &mut faults)
-                        .unwrap();
+                let choice = choice_for_widget(
+                    &form,
+                    field,
+                    widget,
+                    &doc,
+                    Rules::Iso,
+                    &mut Budget::default(),
+                    &mut faults,
+                )
+                .unwrap();
                 assert!(faults.is_empty() && !choice.font.is_fallback());
-                let rect = widget.annot(&doc, Rules::Iso, &limits).unwrap().rect();
+                let rect = widget
+                    .annot(&doc, Rules::Iso, &mut Budget::default())
+                    .unwrap()
+                    .rect();
                 let place = Placed {
                     id: widget.id().unwrap(),
                     rect,
@@ -1104,20 +1132,27 @@ fn fallback_document() -> (Vec<u8>, Vec<Placed>) {
     });
     doc.trailer_mut().dict_mut().set("Root", catalog);
 
-    let limits = Limits::DEFAULT;
     let helv = FieldFont::standard(Std14::Helvetica);
     let mut glyphs = Glyphs::new();
     let mut placed = Vec::new();
     let mut made_all = Vec::new();
     {
         let catalog = doc.get_dict(catalog).unwrap();
-        let form = Form::read(&doc, catalog, Rules::Iso, &limits)
+        let form = Form::read(&doc, catalog, Rules::Iso, &mut Budget::default())
             .unwrap()
             .unwrap();
         for (field, (_, value, ..)) in form.fields().iter().zip(&fields) {
             let widget = &field.widgets()[0];
-            let read =
-                widget_text(field, widget, &doc, Rules::Iso, None, &limits, &mut ()).unwrap();
+            let read = widget_text(
+                field,
+                widget,
+                &doc,
+                Rules::Iso,
+                None,
+                &mut Budget::default(),
+                &mut (),
+            )
+            .unwrap();
             let made = text_with_fallback(
                 &read.field(),
                 &read.look(),
@@ -1125,11 +1160,14 @@ fn fallback_document() -> (Vec<u8>, Vec<Placed>) {
                 helv.res().unwrap(),
                 &helv.layout(),
                 &fallback,
-                &limits,
+                &mut Budget::default(),
             )
             .unwrap();
             glyphs.merge(&made.glyphs);
-            let rect = widget.annot(&doc, Rules::Iso, &limits).unwrap().rect();
+            let rect = widget
+                .annot(&doc, Rules::Iso, &mut Budget::default())
+                .unwrap()
+                .rect();
             let id = widget.id().unwrap();
             let shown = unicode_normalization::UnicodeNormalization::nfc(*value).collect();
             placed.push(Placed {

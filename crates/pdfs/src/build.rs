@@ -686,7 +686,6 @@ pub fn flatten_page(
     limits: &Limits,
     deflate: Deflate,
 ) -> Result<pdf_annots::FlattenPlan, Error> {
-    let annots_limits = limits.reading_annots();
     let plan = {
         let page_dict = doc.get_dict(page_id).ok_or(Error::NoPageTree)?;
         let res = inherited_resources(doc, page_dict);
@@ -698,7 +697,7 @@ pub fn flatten_page(
             res,
             rules,
             opts,
-            &annots_limits,
+            &mut limits.bounds().budget(),
         )?
     };
     if !plan.changed() {

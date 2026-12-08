@@ -37,12 +37,12 @@ mod tests {
     use std::thread::{self, ThreadId};
 
     use pdf_objects::ObjectId;
+    use pdf_objects::limits::Budget;
     use pdf_objects::version::Version;
     use tracing::field::{Field, Visit};
     use tracing::span::{Attributes, Id, Record};
     use tracing::{Event, Level, Metadata, Subscriber};
 
-    use crate::Limits;
     use crate::check::{self, Facts, PageFacts};
     use crate::layout::{self, Encoded, Piece, StreamKind, assemble};
     use crate::plan::{Graph, Kind, Page, plan};
@@ -201,11 +201,11 @@ mod tests {
     #[test]
     fn a_plan_is_a_span() {
         let graph = small(Kind::Table);
-        let made = spans(|| assert!(plan(&graph, &Limits::DEFAULT).is_ok()));
+        let made = spans(|| assert!(plan(&graph, &mut Budget::default()).is_ok()));
         let fields = [("objects", 3), ("pages", 1)];
         assert_eq!(named(&made), [debug("plan", "plan", &fields)]);
         let no_pages = Graph::new(ObjectId::new(1, 0), Kind::Table);
-        let made = spans(|| assert!(plan(&no_pages, &Limits::DEFAULT).is_err()));
+        let made = spans(|| assert!(plan(&no_pages, &mut Budget::default()).is_err()));
         let fields = [("objects", 0), ("pages", 0)];
         assert_eq!(named(&made), [debug("plan", "plan", &fields)]);
     }
@@ -219,7 +219,7 @@ mod tests {
     fn an_assembly_is_a_span_and_each_round_of_its_first_section_one() {
         let options = layout::Options::new(Version::new(1, 7));
         for (kind, longer) in [(Kind::Table, 0), (Kind::Stream, 0), (Kind::Stream, 3)] {
-            let plan = plan(&small(kind), &Limits::DEFAULT).unwrap();
+            let plan = plan(&small(kind), &mut Budget::default()).unwrap();
             let lengths = vec![40; plan.writes().len()];
             let mut asked = 0;
             let mut layout = None;
@@ -267,7 +267,7 @@ mod tests {
         let mut facts = Facts::new(1000);
         facts.pages = vec![PageFacts::new(None); 3];
         let made = spans(|| {
-            let verdict = check::check(&facts, &Limits::DEFAULT, &mut Vec::new());
+            let verdict = check::check(&facts, &mut Budget::default(), &mut Vec::new());
             assert!(!verdict.linearized);
         });
         assert_eq!(named(&made), [debug("check", "check", &[("pages", 3)])]);
@@ -344,9 +344,10 @@ mod tests {
                     XrefKind::Stream => (Kind::Stream, options.pack),
                     _ => (Kind::Table, false),
                 };
-                let prepared = Prepared::of(&doc, None, &options).unwrap();
+                let mut budget = options.bounds.budget();
+                let prepared = Prepared::of(&doc, None, &options, &mut budget).unwrap();
                 let graph = prepared.graph(kind, pack, &HashSet::new());
-                let planned = plan(&graph, &options.limits).unwrap();
+                let planned = plan(&graph, &mut budget).unwrap();
                 let members: usize = (planned.containers().iter())
                     .map(|container| container.members.len())
                     .sum();
@@ -424,13 +425,13 @@ mod tests {
                 debug("family::facts", "graph", &[]),
             ];
             let made = spans(|| {
-                let facts = family::facts(&written, &Limits::DEFAULT).unwrap();
+                let facts = family::facts(&written, &mut Budget::default()).unwrap();
                 assert_eq!(facts.pages.len(), 2);
             });
             assert_eq!(named(&made), reads);
 
             let made = spans(|| {
-                let verdict = family::check(&written, &Limits::DEFAULT, &mut ()).unwrap();
+                let verdict = family::check(&written, &mut Budget::default(), &mut ()).unwrap();
                 assert!(verdict.linearized && verdict.holds && verdict.hints_read);
             });
             // A sink that wants no findings isn't charged for the graph.
@@ -439,7 +440,8 @@ mod tests {
             assert_eq!(named(&made), checked);
             let made = spans(|| {
                 let mut findings = Vec::new();
-                let verdict = family::check(&written, &Limits::DEFAULT, &mut findings).unwrap();
+                let verdict =
+                    family::check(&written, &mut Budget::default(), &mut findings).unwrap();
                 assert!(verdict.linearized && verdict.holds && verdict.hints_read);
             });
             // One that does has the file's graph planned, to hold what each
@@ -448,7 +450,7 @@ mod tests {
             assert_eq!(named(&made), checked);
 
             let made = spans(|| {
-                let facts = family::facts(&reading, &Limits::DEFAULT).unwrap();
+                let facts = family::facts(&reading, &mut Budget::default()).unwrap();
                 assert!(facts.pages.is_empty());
             });
             let bytes = [("bytes", file.len() as u64)];

@@ -5,10 +5,10 @@
 //! it.
 
 use lopdf::{Document, Object as LopdfObject, dictionary};
-use pdf_linearize::Limits;
 use pdf_linearize::check::{Attribute, Verdict};
 use pdf_linearize::family::{self, Options};
 use pdf_linearize::pdf_objects;
+use pdf_linearize::pdf_objects::limits::Bounds;
 use pdf_linearize::plan::{self, plan};
 use pdf_linearize_lopdf::{self as adapter, Error, PageTree};
 use pdf_objects::object::{Object, ObjectId, Value};
@@ -38,8 +38,8 @@ fn laid_out(bytes: &[u8]) -> Result<Vec<u8>, Error> {
 fn checked(written: &[u8]) -> (Verdict, Vec<String>) {
     let reading = Reading::open(written, &read::Options::DEFAULT).unwrap();
     let mut findings = Vec::new();
-    let verdict = family::check(&reading, &Limits::DEFAULT, &mut findings).unwrap();
-    let quiet = family::check(&reading, &Limits::DEFAULT, &mut ()).unwrap();
+    let verdict = family::check(&reading, &mut Bounds::DEFAULT.budget(), &mut findings).unwrap();
+    let quiet = family::check(&reading, &mut Bounds::DEFAULT.budget(), &mut ()).unwrap();
     assert_eq!(verdict, quiet);
     let said = findings.iter().map(|finding| finding.to_string()).collect();
     (verdict, said)
@@ -286,7 +286,7 @@ fn its_graph_is_what_it_plans_by() {
     let doc = loaded(&bytes);
     let plan = plan(
         &adapter::graph(&doc, &adapter::Options::DEFAULT).unwrap(),
-        &Limits::DEFAULT,
+        &mut Bounds::DEFAULT.budget(),
     )
     .unwrap();
     let mut out = Vec::new();
@@ -1086,14 +1086,14 @@ fn what_the_options_say_is_gone_by() {
         past,
         Err(Error::Plan(plan::Error::FirstPagePast { .. }))
     ));
-    // Caps the options lower.
+    // Past the work the options give the plan.
     let mut options = adapter::Options::DEFAULT;
-    options.limits.pages = 1;
+    options.bounds = Bounds::DEFAULT.with_work(0);
     let over = adapter::linearize(&mut Vec::new(), &loaded(&bytes), &options);
-    assert!(matches!(
-        over,
-        Err(Error::Plan(plan::Error::TooManyPages { .. }))
-    ));
+    assert!(
+        matches!(over, Err(Error::Plan(plan::Error::Budget(_)))),
+        "{over:?}"
+    );
 }
 
 #[test]

@@ -9,9 +9,10 @@ use std::convert::Infallible;
 
 use pdf_linearize::layout::{Encoded, Options, Piece, Stream};
 use pdf_linearize::pdf_objects::ObjectId;
+use pdf_linearize::pdf_objects::limits::Bounds;
 use pdf_linearize::pdf_objects::version::Version;
 use pdf_linearize::plan::{Group, Kind, Page, What};
-use pdf_linearize::{Graph, Layout, Limits, Plan, assemble, plan};
+use pdf_linearize::{Graph, Layout, Plan, assemble, plan};
 
 /// One object as it's written by hand. In `text`, `{5}` is a reference to
 /// object 5 that a walk goes into, and `{!5}` one that it doesn't: a `/Parent`,
@@ -261,7 +262,7 @@ impl Doc {
         &self,
         encode: impl FnMut(Stream<'_>) -> Result<Encoded, E>,
     ) -> Result<Written, pdf_linearize::layout::Error<E>> {
-        let plan = plan(&self.graph(), &Limits::DEFAULT).expect("planned");
+        let plan = plan(&self.graph(), &mut Bounds::DEFAULT.budget()).expect("planned");
         let bodies: Vec<Vec<u8>> = (plan.writes().iter())
             .map(|write| self.body(&plan, write.what, write.number))
             .collect();

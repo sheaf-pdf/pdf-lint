@@ -8,28 +8,20 @@ use pdf_objects::limits::{Bounds, Budget};
 /// `limits.font_budget = 1 << 20;`).
 ///
 /// What each call is given to spend, its stream bytes, memory and work, is the
-/// file's [`Options::bounds`](crate::Options::bounds): `pdfs` hands them down
-/// to each crate's limits at each call, whatever those hold, and a budget of
-/// them to each call that spends one (a page's interpretation, its fonts and
-/// text, an image's decoding). How deep a tree or content nests, and the page
-/// tree's size, are each crate's constants.
+/// file's [`Options::bounds`](crate::Options::bounds): `pdfs` hands a budget
+/// of them to each call that spends one (a page's interpretation, its fonts
+/// and text, an image's decoding, its annotations, a file's linearization
+/// checked or made), and them to the rasterizer's limits, whatever those
+/// hold. How deep a tree or content nests, and the page tree's size, are each
+/// crate's constants.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Limits {
-    /// What page annotations, reply threads, and flattening run under
-    /// (`pdf-annots`'s). Its `bounds` are the file's at each call.
-    pub annots: pdf_annots::Limits,
     /// What 2D page, tile, annotation, and form rasterization runs under
-    /// (`pdf-raster`'s, `raster` feature). Its `bounds`, `annots`, and `forms`
-    /// limits are synced from this struct's fields and the file's bounds at
+    /// (`pdf-raster`'s, `raster` feature). Its `bounds` are the file's at
     /// each call.
     #[cfg(feature = "raster")]
     pub raster: pdf_raster::Limits,
-    /// What a file's linearization is checked under, and a document is
-    /// linearized under (pdf-linearize's): the graph a plan is made of, its
-    /// hint tables, the pages its page tree lists and the work each name
-    /// tree's walk is given.
-    pub linearize: pdf_linearize::Limits,
     /// What one call's fonts, and a page's text's forms, may spend of memory,
     /// in bytes, in all: 256 MiB by default, the memory of the budget of the
     /// file's bounds such a call is given. A font's cost is charged each time
@@ -43,13 +35,11 @@ pub struct Limits {
 }
 
 impl Limits {
-    /// The caps a file is read under unless it's given others: each crate's
-    /// own defaults, and a font budget of 256 MiB.
+    /// The caps a file is read under unless it's given others: the
+    /// rasterizer's own defaults, and a font budget of 256 MiB.
     pub const DEFAULT: Limits = Limits {
-        annots: pdf_annots::Limits::DEFAULT,
         #[cfg(feature = "raster")]
         raster: pdf_raster::Limits::DEFAULT,
-        linearize: pdf_linearize::Limits::DEFAULT,
         font_budget: 256 << 20,
         bounds: Bounds::DEFAULT,
     };
@@ -79,21 +69,11 @@ impl Limits {
         done
     }
 
-    /// [`annots`](Limits::annots), its `bounds` the file's.
-    pub(crate) const fn reading_annots(&self) -> pdf_annots::Limits {
-        let mut annots = self.annots;
-        annots.bounds = self.bounds;
-        annots
-    }
-
-    /// `raster`, its bounds the file's and its subsystem limits synced from
-    /// this struct's fields.
+    /// `raster`, its bounds the file's.
     #[cfg(feature = "raster")]
     pub(crate) const fn reading_raster(&self) -> pdf_raster::Limits {
         let mut raster = self.raster;
         raster.bounds = self.bounds;
-        raster.annots = self.reading_annots();
-        raster.forms.annots = raster.annots;
         raster
     }
 
@@ -114,17 +94,6 @@ impl Limits {
         r.max_scene_bytes = r.max_scene_bytes.min(other.max_scene_bytes);
         r.max_annots = r.max_annots.min(other.max_annots);
         r.bounds = min_bounds(&r.bounds, &other.bounds);
-
-        r.annots = min_annots(r.annots, other.annots);
-
-        r.forms.hops = r.forms.hops.min(other.forms.hops);
-        r.forms.fields = r.forms.fields.min(other.forms.fields);
-        r.forms.depth = r.forms.depth.min(other.forms.depth);
-        r.forms.items = r.forms.items.min(other.forms.items);
-        r.forms.annots = min_annots(r.forms.annots, other.forms.annots);
-        r.forms.text = r.forms.text.min(other.forms.text);
-        r.forms.comb_cells = r.forms.comb_cells.min(other.forms.comb_cells);
-        r.forms.font_budget = r.forms.font_budget.min(other.forms.font_budget);
         r
     }
 }
@@ -138,17 +107,6 @@ fn min_bounds(a: &Bounds, b: &Bounds) -> Bounds {
         .with_work(a.work.min(b.work))
 }
 
-#[cfg(feature = "raster")]
-fn min_annots(mut a: pdf_annots::Limits, b: pdf_annots::Limits) -> pdf_annots::Limits {
-    a.hops = a.hops.min(b.hops);
-    a.annots_per_page = a.annots_per_page.min(b.annots_per_page);
-    a.reply_depth = a.reply_depth.min(b.reply_depth);
-    a.quads = a.quads.min(b.quads);
-    a.points = a.points.min(b.points);
-    a.bounds = min_bounds(&a.bounds, &b.bounds);
-    a
-}
-
 impl Default for Limits {
     fn default() -> Limits {
         Limits::DEFAULT
@@ -159,24 +117,21 @@ impl Default for Limits {
 mod tests {
     use super::*;
 
-    /// The defaults are each crate's own; and each crate's bounds are the
-    /// file's at each call, whatever they're set to; and a font budget spent
-    /// is the memory of a budget of them.
+    /// The defaults are the rasterizer's own; and its bounds are the file's
+    /// at each call, whatever they're set to; and a font budget spent is the
+    /// memory of a budget of them.
     #[test]
     fn each_crates_defaults_and_the_files_bounds_handed_down() {
         let limits = Limits::DEFAULT;
         assert_eq!(limits.bounds, Bounds::DEFAULT);
-        assert_eq!(limits.annots, pdf_annots::Limits::DEFAULT);
-        assert_eq!(limits.reading_annots(), pdf_annots::Limits::DEFAULT);
         #[cfg(feature = "raster")]
         {
             assert_eq!(limits.raster, pdf_raster::Limits::DEFAULT);
             assert_eq!(limits.reading_raster(), pdf_raster::Limits::DEFAULT);
         }
-        assert_eq!(limits.linearize, pdf_linearize::Limits::DEFAULT);
         assert_eq!(limits.font_budget, 256 << 20);
         let bounds = Bounds::DEFAULT.with_stream_bytes(9).with_work(7);
-        let mut limits = Limits::DEFAULT.bounded(&bounds);
+        let limits = Limits::DEFAULT.bounded(&bounds);
         let mut font_budget = 100;
         let given = limits.spending(&mut font_budget, |budget| {
             budget.charge_bytes(60).unwrap();
@@ -184,17 +139,10 @@ mod tests {
         });
         assert_eq!((given.stream_bytes(), given.work_limit()), (9, 7));
         assert_eq!((given.bytes_limit(), font_budget), (100, 40));
-        limits.annots.bounds = Bounds::DEFAULT.with_memory(5);
-        assert_eq!(limits.reading_annots().bounds, bounds);
         #[cfg(feature = "raster")]
         {
             let raster = limits.reading_raster();
-            let all = [
-                raster.bounds,
-                raster.annots.bounds,
-                raster.forms.annots.bounds,
-            ];
-            assert_eq!(all, [bounds; 3]);
+            assert_eq!(raster.bounds, bounds);
             let mut other = pdf_raster::Limits::DEFAULT;
             other.bounds = Bounds::DEFAULT.with_memory(5);
             let narrower = limits.narrower_raster(&other);

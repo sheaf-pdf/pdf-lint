@@ -7,10 +7,11 @@ use super::{
     SectionFacts, Sink, Verdict,
 };
 use pdf_objects::ObjectId;
+use pdf_objects::limits::Budget;
 
-use crate::Limits;
 use crate::check::{Grade, KeyName};
 use crate::hint::{self, HintKeys, Table, Tables, position};
+use crate::limits::Caps;
 use crate::plan::{self, Kind, Part, What};
 
 /// Looking has stopped, as nothing can change the verdict.
@@ -27,7 +28,7 @@ pub(super) fn claim(facts: &Facts) -> Option<&FirstObject> {
 
 /// The test of [`Verdict::linearized`], what's told of it, and whether it
 /// passed.
-fn linearized<S: Sink + ?Sized>(facts: &Facts, sink: &mut S) -> bool {
+pub(super) fn linearized<S: Sink + ?Sized>(facts: &Facts, sink: &mut S) -> bool {
     let Some(first) = claim(facts) else {
         return false;
     };
@@ -271,7 +272,8 @@ pub(super) fn hint_extent(facts: &Facts) -> (u64, u64) {
 struct Judge<'a, S: ?Sized> {
     facts: &'a Facts,
     first_object: &'a FirstObject,
-    limits: &'a Limits,
+    caps: &'a Caps,
+    budget: &'a mut Budget,
     sink: &'a mut S,
     holds: bool,
     index: Index,
@@ -1053,13 +1055,12 @@ impl<S: Sink + ?Sized> Judge<'_, S> {
         let Some(graph) = self.facts.graph.as_ref().filter(|_| self.placed) else {
             return Ok(());
         };
-        let plan = match plan::plan(graph, self.limits) {
+        let plan = match plan::planned(graph, self.caps, self.budget) {
             Ok(plan) => plan,
             Err(
                 why @ (plan::Error::TooManyPages { .. }
                 | plan::Error::TooManyObjects { .. }
-                | plan::Error::TooManySharedEntries { .. }
-                | plan::Error::TooManySharedVisits { .. }),
+                | plan::Error::Budget(_)),
             ) => return self.say(Finding::GraphCapped { why }),
             Err(why) => return self.say(Finding::GraphRefused { why }),
         };
@@ -1222,12 +1223,13 @@ fn hint_keys(facts: &Facts) -> Option<HintKeys> {
 }
 
 /// The hint tables, if they read, told of if they don't: as the file's fault,
-/// or past a cap the check reads them under, which isn't, and so they're not
-/// `judged`.
+/// or past [`PAGES`](crate::PAGES) or what's left of `budget`, which isn't,
+/// and so they're not `judged`.
 fn read_tables<S: Sink + ?Sized>(
     facts: &Facts,
     first: &FirstObject,
-    limits: &Limits,
+    caps: &Caps,
+    budget: &mut Budget,
     sink: &mut S,
     holds: &mut bool,
     judged: &mut bool,
@@ -1238,9 +1240,9 @@ fn read_tables<S: Sink + ?Sized>(
     };
     let keys = hint_keys(facts)?;
     let pages = number(first.n).and_then(|n| u32::try_from(n).ok())?;
-    match hint::tables(data, &keys, pages, limits) {
+    match hint::tables_under(data, &keys, pages, caps, budget) {
         Ok(tables) => Some((tables, keys)),
-        Err(fault @ (hint::Error::TooManyPages { .. } | hint::Error::TooManyEntries { .. })) => {
+        Err(fault @ (hint::Error::TooManyPages { .. } | hint::Error::Budget(_))) => {
             *judged = false;
             if sink.wants() {
                 sink.finding(Finding::HintTablesCapped { fault });
@@ -1258,7 +1260,12 @@ fn read_tables<S: Sink + ?Sized>(
 }
 
 /// [`check`](super::check).
-pub(super) fn check<S: Sink + ?Sized>(facts: &Facts, limits: &Limits, sink: &mut S) -> Verdict {
+pub(super) fn check<S: Sink + ?Sized>(
+    facts: &Facts,
+    caps: &Caps,
+    budget: &mut Budget,
+    sink: &mut S,
+) -> Verdict {
     if !linearized(facts, sink) {
         return Verdict {
             linearized: false,
@@ -1279,7 +1286,15 @@ pub(super) fn check<S: Sink + ?Sized>(facts: &Facts, limits: &Limits, sink: &mut
         !unread && facts.unread.sections.is_none() && facts.unread.pages.is_none();
     // Past what any reader needs of it, the verdict is the same: it comes
     // first.
-    let tables = read_tables(facts, first, limits, sink, &mut holds, &mut judged_whole);
+    let tables = read_tables(
+        facts,
+        first,
+        caps,
+        budget,
+        sink,
+        &mut holds,
+        &mut judged_whole,
+    );
     let hints_read = tables.is_some();
     let verdict = |holds| Verdict {
         linearized: true,
@@ -1303,7 +1318,8 @@ pub(super) fn check<S: Sink + ?Sized>(facts: &Facts, limits: &Limits, sink: &mut
     let mut judge = Judge {
         facts,
         first_object: first,
-        limits,
+        caps,
+        budget,
         sink,
         holds,
         index,

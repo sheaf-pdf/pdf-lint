@@ -234,15 +234,15 @@ impl<S: ByteSource> Reads for Readings<'_, S> {
     }
 
     fn linearization(&self) -> Result<pdf_linearize::check::Facts, family::Error> {
-        let limits = pdf_linearize::Limits::DEFAULT;
-        let facts = family::facts_with_reading(self.file, &limits);
+        let bounds = super::linearization::BOUNDS;
+        let facts = family::facts_with_reading(self.file, &mut bounds.budget());
         // The facts of a whole read made again, as the document beside the
         // reading is its whole read: the same, in every test and fuzz input,
         // field by field, or the same refusal, by its `Debug`, which holds
         // no byte of the file.
         #[cfg(any(test, fuzzing))]
         {
-            let again = family::facts(self.reading, &limits);
+            let again = family::facts(self.reading, &mut bounds.budget());
             match (&facts, &again) {
                 (Ok(facts), Ok(again)) => assert_eq!(facts, again),
                 _ => assert_eq!(format!("{facts:?}"), format!("{again:?}")),
@@ -263,7 +263,8 @@ impl<S: ByteSource> Reads for Readings<'_, S> {
                 self.first.get_or_init(|| opened)
             }
         };
-        let facts = family::facts(first, &pdf_linearize::Limits::DEFAULT)?;
+        let bounds = super::linearization::BOUNDS;
+        let facts = family::facts(first, &mut bounds.budget())?;
         Ok((facts, first))
     }
 }
