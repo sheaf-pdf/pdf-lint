@@ -681,7 +681,7 @@ where
     let Some(arr) = oi_arr else {
         return Ok(None);
     };
-    for item in arr.iter().take(16) {
+    for item in arr.iter().take(pdf_color::OUTPUT_INTENTS) {
         let d_opt = match item.as_reference() {
             Some(id) => objects.try_resolve(id)?.and_then(Object::as_dict),
             None => item.as_dict(),
@@ -884,16 +884,17 @@ where
 /// Rasterizes `page` into a [`pdf_raster::Pixmap`] (`raster` feature) under
 /// `opts` without collecting non-fatal faults.
 ///
-/// **Policy & limits override:** `rules` always overrides `opts.rules`, and
-/// resource limits are clamped to the element-wise narrower of `limits` and
-/// `opts.limits` so customizing a single field on `opts.limits` never widens
-/// `limits`. Use [`pdf_raster::Pixmap::to_png`] to encode the resulting bitmap
-/// as PNG.
+/// **Policy & budget:** `rules` always overrides `opts.rules`, and the render
+/// spends a budget of the file's bounds (`limits`), its own for the call. It
+/// draws at most [`pdf_raster::MAX_PIXELS`] (7680 × 4320) and, in this
+/// pure-Rust engine, 65,535 pixels a side. Use [`pdf_raster::Pixmap::to_png`]
+/// to encode the resulting bitmap as PNG.
 ///
 /// # Errors
 ///
-/// [`Error::Raster`] on invalid viewports, cooperative cancellation, exceeded
-/// resource caps, or unreadable objects/streams.
+/// [`Error::Raster`] on invalid viewports, an area past
+/// [`pdf_raster::MAX_PIXELS`], cooperative cancellation, the budget run out,
+/// or unreadable objects/streams.
 #[cfg(feature = "raster")]
 #[allow(clippy::too_many_arguments)]
 pub fn render<'o, O>(
@@ -925,8 +926,8 @@ where
 /// [`render`](fn@render), reporting recoverable ISO 32000-2 departures to
 /// `sink` ([`pdf_raster::Fault`], `raster` feature).
 ///
-/// As with [`render`](fn@render), `rules` overrides `opts.rules` and resource
-/// caps use the element-wise narrower of `limits` and `opts.limits`.
+/// As with [`render`](fn@render), `rules` overrides `opts.rules` and the render
+/// spends a budget of the file's bounds.
 ///
 /// # Errors
 ///
@@ -951,9 +952,15 @@ where
     phase!(DEBUG, "render");
     let mut effective = opts.clone();
     effective.rules = rules;
-    effective.limits = limits.narrower_raster(&opts.limits);
     Ok(pdf_raster::render_page_with(
-        objects, catalog, page, cache, fallback, &effective, sink,
+        objects,
+        catalog,
+        page,
+        cache,
+        fallback,
+        &effective,
+        &mut limits.bounds().budget(),
+        sink,
     )?)
 }
 

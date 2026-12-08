@@ -1,6 +1,7 @@
 //! Hard errors returned when rasterization cannot proceed.
 
 use pdf_objects::Unreadable;
+use pdf_objects::limits::BudgetExhausted;
 
 use crate::limits::LimitKind;
 
@@ -26,9 +27,17 @@ pub enum Error {
         /// Expected `width * height * 4` byte length.
         expected: usize,
     },
-    /// A configured [`crate::Limits`] resource cap was exceeded.
+    /// A constant the render stops at ([`crate::MAX_PIXELS`],
+    /// [`crate::LAYER_DEPTH`], or a side past what the engine draws).
     #[error("rasterization exceeded resource limit: {0}")]
     Limit(LimitKind),
+    /// The render's budget ran out on what the rasterizer spends itself: the
+    /// streams it decodes, its offscreen layers, pattern cells and shadings,
+    /// the outlines of the text it draws, and each nested content stream.
+    /// What the crates it calls spend of the same budget runs out as their
+    /// errors say (such as [`Error::Gfx`] with [`pdf_gfx::Error::Budget`]).
+    #[error(transparent)]
+    Budget(#[from] BudgetExhausted),
     /// Rasterization was cooperatively aborted via [`crate::RenderOpts::stop`].
     #[error("rasterization cancelled")]
     Cancelled,

@@ -12,7 +12,7 @@ use vello_cpu::Mask;
 
 use crate::canvas2d::{Canvas2d, segs_to_bez_path};
 use crate::engine::stream::render_stream_into;
-use crate::engine::{RenderCtx, RenderState, check_cancelled, rect_to_segs};
+use crate::engine::{Decoded, RenderCtx, RenderState, check_cancelled, rect_to_segs};
 use crate::error::Error;
 use crate::fault::Fault;
 use crate::paint::{dict_float4, dict_matrix};
@@ -149,7 +149,7 @@ where
             },
             SoftMaskKey::Mask(cache_key),
         ) => {
-            if layer_depth + 1 > ctx.opts.limits.max_layer_depth {
+            if layer_depth + 1 > state.caps.layer_depth {
                 sink.fault(Place::new(Some(group_id), None), Fault::LayerDepthExceeded);
                 state.approximated = true;
                 *current_mask = None;
@@ -174,7 +174,7 @@ where
                 sink,
             )?;
             let mask_bytes = (vp_size.0 as usize) * (vp_size.1 as usize);
-            if state.note_cached_bytes(mask_bytes, ctx.opts.limits.max_scene_bytes) {
+            if state.keep_in_caches(mask_bytes) {
                 state.smask_cache.insert(cache_key, built.clone());
             }
             *current_mask = built;
@@ -226,20 +226,14 @@ where
         return Ok(None);
     };
     let dict = &stream.dict;
-    let data = match objects.decoded(group_id, state.decompressed_left) {
-        Ok(b) => {
-            state.decompressed_left = state.decompressed_left.saturating_sub(b.len());
-            b
-        }
-        Err(e) if e.why == Why::Limit => {
-            return Err(state.decompressed_out());
-        }
-        Err(e) if matches!(e.why, Why::Damaged | Why::Filter) => {
+    let data = match state.decoded_content(&objects, group_id, 0) {
+        Ok(b) => b,
+        Err(Decoded::Unreadable(e)) if matches!(e.why, Why::Damaged | Why::Filter) => {
             sink.fault(Place::new(Some(group_id), None), Fault::InvalidSoftMask);
             state.approximated = true;
             return Ok(None);
         }
-        Err(e) => return Err(Error::Unreadable(e)),
+        Err(e) => return Err(e.into()),
     };
 
     let form_matrix = dict_matrix(objects, dict, b"Matrix")?.unwrap_or(Matrix::IDENTITY);
@@ -269,14 +263,14 @@ where
                     let spaces = pdf_color::Spaces::read(objects, form_res)?;
                     let mut eval_opts = pdf_color::EvalOptions::from_spaces(opts.rules, spaces);
                     eval_opts.output_intent_profile = ctx.output_intent_icc;
-                    let mut budget = opts.limits.bounds.budget();
-                    let rgb = pdf_color::Space::read(objects, cs, &mut budget, &mut ())?
+                    let budget = &mut state.budget;
+                    let rgb = pdf_color::Space::read(objects, cs, budget, &mut ())?
                         .and_then(|sp| {
                             pdf_color::PreparedSpace::from_space(
                                 objects,
                                 &sp,
                                 &eval_opts,
-                                &mut budget,
+                                budget,
                                 &mut (),
                             )
                             .ok()
@@ -310,12 +304,12 @@ where
         _ => None,
     };
 
-    state.charge_offscreen_pixels(vp_w, vp_h, opts.limits.max_scene_bytes)?;
+    state.charge_offscreen(vp_w, vp_h)?;
     let mut mask_canvas = Canvas2d::new(vp_w, vp_h)?;
     if let Some(bbox) = form_bbox {
         let segs = rect_to_segs(bbox);
         let (bez, _) = segs_to_bez_path(&segs);
-        mask_canvas.push_clip(&bez, FillRule::NonZero, mask_transform);
+        mask_canvas.push_clip(&bez, FillRule::NonZero, mask_transform, state)?;
     }
 
     let slice: &[u8] = &data;
@@ -335,16 +329,15 @@ where
     state.active_streams.pop();
 
     if form_bbox.is_some() {
-        mask_canvas.pop_clip();
+        mask_canvas.pop_clip(state);
     }
     let _ = mask_res?;
 
-    let vello_pix = mask_canvas.render_to_vello_pixmap(bg)?;
+    let vello_pix = mask_canvas.render_to_vello_pixmap(bg, state)?;
     let (w16, h16) = (vello_pix.width(), vello_pix.height());
 
     let tr_fn = if let Some(tr) = transfer_obj {
-        let mut budget = opts.limits.bounds.budget();
-        pdf_color::Function::read(objects, tr, opts.rules, &mut budget, &mut ())?
+        pdf_color::Function::read(objects, tr, opts.rules, &mut state.budget, &mut ())?
     } else {
         None
     };

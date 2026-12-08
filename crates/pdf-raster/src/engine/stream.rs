@@ -84,26 +84,39 @@ impl StreamState {
 
     /// Unwinds any unbalanced `q` frames above `q_floor` and any clips pushed
     /// above `clips_floor` in the current frame.
-    fn unwind_clips_in_frame(&mut self, canvas: &mut Canvas2d, q_floor: usize, clips_floor: usize) {
+    fn unwind_clips_in_frame(
+        &mut self,
+        canvas: &mut Canvas2d,
+        state: &mut RenderState,
+        q_floor: usize,
+        clips_floor: usize,
+    ) {
         while self.q_stack.len() > q_floor {
             if let Some(saved) = self.q_stack.pop() {
                 for _ in 0..self.current_clips {
-                    canvas.pop_clip();
+                    canvas.pop_clip(state);
                 }
                 self.current_clips = saved.clips_pushed;
             }
         }
         while self.current_clips > clips_floor {
-            canvas.pop_clip();
+            canvas.pop_clip(state);
             self.current_clips -= 1;
         }
     }
 
-    fn cleanup_all(&mut self, canvas: &mut Canvas2d) {
+    /// Empties the text clip's path, its outlines no longer held.
+    fn let_go_clip(&mut self, state: &mut RenderState) {
+        let held = self.bt_clip_bez.elements().len();
+        state.let_go_outlines(held.saturating_mul(size_of::<vello_cpu::kurbo::PathEl>()));
+        self.bt_clip_bez.truncate(0);
+    }
+
+    fn cleanup_all(&mut self, canvas: &mut Canvas2d, state: &mut RenderState) {
         while let Some(form) = self.form_stack.pop() {
-            self.unwind_clips_in_frame(canvas, form.q_floor, form.clips_at_entry);
+            self.unwind_clips_in_frame(canvas, state, form.q_floor, form.clips_at_entry);
             if form.pushed_bbox_clip {
-                canvas.pop_clip();
+                canvas.pop_clip(state);
             }
             if form.pushed_layer {
                 canvas.pop_layer();
@@ -111,7 +124,7 @@ impl StreamState {
             self.current_mask = form.prev_mask;
             canvas.set_mask(self.current_mask.clone());
         }
-        self.unwind_clips_in_frame(canvas, 0, 0);
+        self.unwind_clips_in_frame(canvas, state, 0, 0);
         canvas.set_mask(None);
     }
 
@@ -132,13 +145,7 @@ impl StreamState {
 
         match &event.kind {
             Kind::Op => {
-                if state.ops_left == 0 {
-                    return Err(state.ops_out(0));
-                }
-                state.ops_left -= 1;
-                if state.ops_left & 63 == 0 {
-                    check_cancelled(ctx.opts)?;
-                }
+                state.poll(ctx.opts)?;
                 match event.at.operator() {
                     Operator::Save => {
                         self.q_stack.push(SavedStateEntry {
@@ -153,7 +160,7 @@ impl StreamState {
                             && let Some(saved) = self.q_stack.pop()
                         {
                             for _ in 0..self.current_clips {
-                                canvas.pop_clip();
+                                canvas.pop_clip(state);
                             }
                             self.current_clips = saved.clips_pushed;
                             self.current_mask = saved.mask;
@@ -163,7 +170,7 @@ impl StreamState {
                     }
                     Operator::BeginText => {
                         self.in_bt = true;
-                        self.bt_clip_bez.truncate(0);
+                        self.let_go_clip(state);
                     }
                     Operator::EndText => {
                         // ISO 32000-2 §8.11.3.1: clipping operations inside hidden optional
@@ -174,10 +181,11 @@ impl StreamState {
                                 &self.bt_clip_bez,
                                 FillRule::NonZero,
                                 self.page_to_device,
-                            );
+                                state,
+                            )?;
                             self.current_clips += 1;
                         }
-                        self.bt_clip_bez.truncate(0);
+                        self.let_go_clip(state);
                         self.in_bt = false;
                     }
                     _ => {}
@@ -255,7 +263,8 @@ impl StreamState {
                         &bez,
                         FillRule::NonZero,
                         form_use.matrix.then(self.page_to_device),
-                    );
+                        state,
+                    )?;
                     pushed_bbox_clip = true;
                 }
 
@@ -274,18 +283,24 @@ impl StreamState {
                     state.approximated = true;
                 }
                 let pushed_layer = if is_group {
-                    if self.form_stack.len() + self.layer_depth >= ctx.opts.limits.max_layer_depth {
+                    if self.form_stack.len() + self.layer_depth >= state.caps.layer_depth {
                         if pushed_bbox_clip {
-                            canvas.pop_clip();
+                            canvas.pop_clip(state);
                         }
                         return Err(Error::Limit(LimitKind::LayerDepth));
                     }
-                    canvas.push_group_layer(
+                    if let Err(err) = canvas.push_group_layer(
                         None,
                         &event.state.blend_mode,
                         event.state.fill_alpha,
                         self.current_mask.clone(),
-                    );
+                        state,
+                    ) {
+                        if pushed_bbox_clip {
+                            canvas.pop_clip(state);
+                        }
+                        return Err(err);
+                    }
                     canvas.set_mask(None);
                     true
                 } else {
@@ -320,7 +335,7 @@ impl StreamState {
 
             Kind::FormEnd(_) => {
                 if let Some(entry) = self.form_stack.pop() {
-                    self.unwind_clips_in_frame(canvas, entry.q_floor, entry.clips_at_entry);
+                    self.unwind_clips_in_frame(canvas, state, entry.q_floor, entry.clips_at_entry);
                     if entry.suppressed_oc {
                         self.oc_suppress_count = self.oc_suppress_count.saturating_sub(1);
                         self.current_mask = entry.prev_mask;
@@ -330,7 +345,7 @@ impl StreamState {
                         return Ok(());
                     }
                     if entry.pushed_bbox_clip {
-                        canvas.pop_clip();
+                        canvas.pop_clip(state);
                     }
                     if entry.pushed_layer {
                         canvas.pop_layer();
@@ -355,7 +370,7 @@ impl StreamState {
                     if let Some(rule) = drawn.clip {
                         let (clip_bez, _) = segs_to_bez_path(drawn.segments);
                         canvas.set_anti_alias(ctx.opts.anti_alias.paths);
-                        canvas.push_clip(&clip_bez, rule, self.page_to_device);
+                        canvas.push_clip(&clip_bez, rule, self.page_to_device, state)?;
                         self.current_clips += 1;
                     }
                 }
@@ -403,7 +418,7 @@ impl StreamState {
                 if let Some(rule) = drawn.clip {
                     let (clip_bez, _) = segs_to_bez_path(drawn.segments);
                     canvas.set_anti_alias(ctx.opts.anti_alias.paths);
-                    canvas.push_clip(&clip_bez, rule, self.page_to_device);
+                    canvas.push_clip(&clip_bez, rule, self.page_to_device, state)?;
                     self.current_clips += 1;
                 }
             }
@@ -472,28 +487,15 @@ where
     S: Sink<Fault> + ?Sized,
 {
     check_cancelled(ctx.opts)?;
-    if layer_depth > ctx.opts.limits.max_layer_depth {
+    if layer_depth > state.caps.layer_depth {
         return Err(Error::Limit(LimitKind::LayerDepth));
     }
+    // A content stream drawn inside another (a pattern's cell, a soft mask's
+    // group, a Type 3 glyph, an annotation's appearance) is a unit of the
+    // render's work beside what interpreting it spends.
     if layer_depth > 0 {
-        if state.subrenders_left == 0 {
-            return Err(state.ops_out(state.subrenders_left));
-        }
-        state.subrenders_left -= 1;
+        state.work(1)?;
     }
-    // What's left of the render's own counts of content bytes and bytes
-    // decompressed holds this stream's; its interpretation, its forms' and its
-    // fonts', spends a budget of its own, no more than what's left of them,
-    // and what it came to is taken off them after.
-    let length = content.bytes().len();
-    if length > state.interpreted_left {
-        return Err(state.interpreted_out(length));
-    }
-    if length > state.decompressed_left {
-        return Err(state.decompressed_out());
-    }
-    let mut budget = state.interpretation(&ctx.opts.limits.bounds);
-
     let mut erased = EraseSink(sink);
     let shared_sink = SharedSink::new(&mut erased);
     let mut gfx_sink = GfxSinkAdapter(&shared_sink);
@@ -501,6 +503,11 @@ where
     let mut stream_state = StreamState::new(page_to_device, layer_depth, uncolored_override);
     let mut hard_error: Option<Error> = None;
 
+    // The render's budget is the interpreter's while it reads the stream, and
+    // the rasterizer's again for each event it's handed (`Event::budget`), so
+    // what both spend, here and in every stream drawn inside this one, is the
+    // render's one budget.
+    let mut budget = state.budget.take();
     let gfx_res = interpret_with(
         ctx.objects,
         content,
@@ -516,29 +523,24 @@ where
             if hard_error.is_some() {
                 return ControlFlow::Break(());
             }
+            std::mem::swap(&mut state.budget, &mut *event.budget);
             let mut local_sink = LocalFaultSink(&shared_sink);
-            if let Err(err) = stream_state.handle_event(ctx, &event, canvas, state, &mut local_sink)
-            {
+            let handled = stream_state.handle_event(ctx, &event, canvas, state, &mut local_sink);
+            std::mem::swap(&mut state.budget, &mut *event.budget);
+            if let Err(err) = handled {
                 hard_error = Some(err);
                 return ControlFlow::Break(());
             }
             ControlFlow::Continue(())
         },
     );
+    state.budget = budget;
 
-    stream_state.cleanup_all(canvas);
+    stream_state.cleanup_all(canvas, state);
+    stream_state.let_go_clip(state);
 
     if let Some(err) = hard_error {
         return Err(err);
     }
-    let sub_summary = gfx_res?;
-    if sub_summary.interpreted > state.interpreted_left {
-        return Err(state.interpreted_out(sub_summary.interpreted));
-    }
-    state.interpreted_left -= sub_summary.interpreted;
-    if sub_summary.decompressed > state.decompressed_left {
-        return Err(state.decompressed_out());
-    }
-    state.decompressed_left -= sub_summary.decompressed;
-    Ok(sub_summary)
+    Ok(gfx_res?)
 }

@@ -1333,9 +1333,8 @@ impl<'a, S: ByteSource> Page<'a, S> {
     /// feature), discarding [`RenderSummary`](pdf_raster::RenderSummary) for
     /// concise call sites (e.g. `page.render_pixmap(&RenderOpts::dpi(150.0))?.to_png()`).
     ///
-    /// As with [`Page::render`], [`Pdf::rules`] overrides `opts.rules` and
-    /// resource caps take the element-wise narrower of [`Pdf::limits`] and
-    /// `opts.limits`.
+    /// As with [`Page::render`], [`Pdf::rules`] overrides `opts.rules` and the
+    /// render spends a budget of the file's bounds.
     ///
     /// # Errors
     ///
@@ -1352,10 +1351,11 @@ impl<'a, S: ByteSource> Page<'a, S> {
     /// under `opts`, reusing [`Pdf::render_cache`] and [`Pdf::font_fallback`]
     /// without collecting non-fatal faults.
     ///
-    /// **Policy & limits override:** [`Pdf::rules`] always overrides
-    /// `opts.rules`, and resource limits take the element-wise narrower of
-    /// [`Pdf::limits`] and `opts.limits` so customizing a single cap on `opts`
-    /// never widens the caps the [`Pdf`] was opened with. Call
+    /// **Policy & budget:** [`Pdf::rules`] always overrides `opts.rules`, and
+    /// the render spends a budget of the bounds the [`Pdf`] was opened with
+    /// ([`Options::bounds`](crate::Options::bounds)), its own for the call. It
+    /// draws at most [`pdf_raster::MAX_PIXELS`] (7680 × 4320) and, in this
+    /// pure-Rust engine, 65,535 pixels a side. Call
     /// [`Pixmap::to_png`](pdf_raster::Pixmap::to_png) to encode PNG bytes, or
     /// [`Page::render_pixmap`] when [`RenderSummary`](pdf_raster::RenderSummary)
     /// is not needed.

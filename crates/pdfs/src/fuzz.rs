@@ -308,21 +308,8 @@ fn answers<S: ByteSource>(pdf: &Pdf<S>, reached: &mut Reached) -> Answers {
 fn small() -> Limits {
     let mut limits = Limits::DEFAULT;
     // A page's interpretation, its fonts, its text and its images, its
-    // annotations and a linearization checked spend a budget of the file's
-    // bounds, which the capped read sets small.
-    #[cfg(feature = "raster")]
-    {
-        limits.raster.max_width = 64;
-        limits.raster.max_height = 64;
-        limits.raster.max_pixels = 2048;
-        limits.raster.max_pixmap_bytes = 8192;
-        limits.raster.max_layer_depth = 4;
-        limits.raster.max_tile_side = 32;
-        limits.raster.max_tile_pixels = 1024;
-        limits.raster.max_shading_samples = 4096;
-        limits.raster.max_scene_bytes = 32768;
-        limits.raster.max_annots = 16;
-    }
+    // annotations, its render and a linearization checked spend a budget of
+    // the file's bounds, which the capped read sets small.
     limits.font_budget = 1 << 12;
     limits
 }
@@ -387,9 +374,11 @@ pub fn read(data: &[u8]) -> Reached {
 
         use crate::RenderBackend;
         // Drawn within work for a few dozen operators, glyphs and segments, as
-        // the caps gave a page's drawing, where the walks above keep their four.
+        // the caps gave a page's drawing, where the walks above keep their four,
+        // and memory for a few small layers and pattern cells, where a cell
+        // drawn at the rasterizer's 2,048 pixels a side would be 16 MiB.
         let mut drawing = capped;
-        drawing.bounds = capped.bounds.with_work(64);
+        drawing.bounds = capped.bounds.with_work(64).with_memory(1 << 20);
         let backend = crate::RustBackend::new().with_options(drawing);
         let opts = RenderOpts::page_width(16);
         let whole = backend.open(Arc::new(data.to_vec()), &[]);

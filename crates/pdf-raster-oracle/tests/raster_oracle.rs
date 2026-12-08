@@ -106,6 +106,7 @@ fn render_pdf_bytes_with_faults(
         &cache,
         None,
         opts,
+        &mut pdf_raster::pdf_objects::limits::Budget::default(),
         &mut raw_faults,
     )
     .expect("render_page_with succeeds");
@@ -1708,7 +1709,7 @@ fn pdfium_backend_trait_covers_dpi_premul_transparent_bg_crop_rotate_tile_overha
         (4, Object::from(Stream::new(dict! {}, content.to_vec()))),
     ]);
 
-    let doc: Arc<dyn RenderedDoc> = Arc::from(backend.open(Arc::new(pdf), &[]).unwrap());
+    let doc: Arc<dyn RenderedDoc> = Arc::from(backend.open(Arc::new(pdf.clone()), &[]).unwrap());
     assert_eq!(doc.page_count(), 1);
     assert!(matches!(
         doc.render_page(3, &RenderOpts::default()),
@@ -1745,11 +1746,38 @@ fn pdfium_backend_trait_covers_dpi_premul_transparent_bg_crop_rotate_tile_overha
         "expected straight [~204, 0, 0, 128] (no double unpremul!), got {straight_from_bgra:?}"
     );
 
-    // 2. Limit errors (`LimitKind::Pixels`) enforced upfront before PDFium allocation!
-    let mut capped = dpi_bgra.clone();
-    capped.limits.max_pixels = 1_000;
+    // 2. A render draws at most `MAX_PIXELS` (7680 × 4320) by area, whatever the engine:
+    //    a tile one pixel past it is refused before PDFium allocates anything, and a strip
+    //    70,000 × 4, within the area, is drawn by PDFium, which draws past 65,535 a side,
+    //    and refused by the pure-Rust engine, whose rasterizer doesn't.
+    let tile = |w, h| {
+        RenderOpts::with_viewport(Viewport::Tile {
+            page_width: w,
+            page_height: h,
+            x: 0,
+            y: 0,
+            w,
+            h,
+            rotation: Rotation::R0,
+        })
+    };
+    for (w, h) in [(7681, 4320), (4320, 7681)] {
+        assert!(matches!(
+            doc.render_page(0, &tile(w, h)),
+            Err(BackendError::Raster(Error::Limit(LimitKind::Pixels)))
+        ));
+    }
+    let (strip, _) = doc.render_page(0, &tile(70_000, 4)).unwrap();
+    assert_eq!((strip.width(), strip.height()), (70_000, 4));
+    let [r, g, b, a] = strip.pixel_rgba8(35_000, 2).unwrap();
+    assert!(r > g + 64 && (i16::from(g) - i16::from(b)).abs() <= 3 && a == 255);
+    let rust_doc = RustBackend::new().open(Arc::new(pdf.clone()), &[]).unwrap();
     assert!(matches!(
-        doc.render_page(0, &capped),
+        rust_doc.render_page(0, &tile(70_000, 4)),
+        Err(BackendError::Raster(Error::Limit(LimitKind::Dimensions)))
+    ));
+    assert!(matches!(
+        rust_doc.render_page(0, &tile(7681, 4320)),
         Err(BackendError::Raster(Error::Limit(LimitKind::Pixels)))
     ));
 
@@ -1959,7 +1987,7 @@ fn pdfium_places_a_page_drawn_without_widgets_where_it_places_one_drawn_with_the
         ];
         for width in [413, 1224] {
             let full = Viewport::Page { width, rotation }
-                .resolve_with_rules(&geom, Rules::Pdfium, &pdf_raster::Limits::DEFAULT)
+                .resolve_with_rules(&geom, Rules::Pdfium)
                 .unwrap();
             let (page_width, page_height) = (full.width, full.height);
             for y in (0..page_height).step_by(96) {

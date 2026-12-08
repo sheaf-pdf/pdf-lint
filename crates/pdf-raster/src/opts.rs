@@ -9,8 +9,8 @@ use pdf_gfx::{Matrix, PageGeom, Rotation};
 use pdf_objects::pdf_tokenizer::Rules;
 
 use crate::error::Error;
-use crate::limits::Limits;
-use crate::pixmap::{PixelFormat, check_pixmap_budget};
+use crate::limits::{Caps, LimitKind, MAX_PIXELS, check_area};
+use crate::pixmap::PixelFormat;
 
 /// Resolved integer pixel dimensions and `PageSpace -> DeviceSpace` matrix
 /// returned by [`Viewport::resolve`].
@@ -27,6 +27,12 @@ pub struct ResolvedViewport {
 
 /// Target region and scale to rasterize — shaped directly around viewer full-page
 /// and tile rendering as well as DPI and custom affine views.
+///
+/// A render draws at most [`MAX_PIXELS`] (7680 × 4320, an 8K screen's area) in
+/// one call, whatever the engine: a viewport whose pixels (the tile's, for
+/// [`Viewport::Tile`]) come to more is refused as it's resolved, and a larger
+/// picture is drawn in tiles. The pure-Rust engine also draws no more than
+/// 65,535 pixels a side.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub enum Viewport {
@@ -89,7 +95,8 @@ impl Default for Viewport {
 impl Viewport {
     /// Resolves pixel dimensions and the closed-form `PageSpace -> DeviceSpace`
     /// [`Matrix`] from `geom` under [`Rules::Iso`] (honoring `geom.user_unit`
-    /// on [`Viewport::Dpi`]), checking [`Limits`] before any buffer allocation.
+    /// on [`Viewport::Dpi`]), refusing an area past [`MAX_PIXELS`] before any
+    /// buffer is allocated.
     ///
     /// Use [`Viewport::resolve_with_rules`] when matching a specific [`Rules`]
     /// policy (`Rules::Pdfium` ignores `/UserUnit`, matching PDFium).
@@ -97,15 +104,16 @@ impl Viewport {
     /// # Errors
     ///
     /// Returns [`Error::InvalidViewport`] on zero/non-finite dimensions or
-    /// singular transforms, or [`Error::Limit`] when dimensions or byte budgets
-    /// exceed `limits`.
-    pub fn resolve(&self, geom: &PageGeom, limits: &Limits) -> Result<ResolvedViewport, Error> {
-        self.resolve_with_rules(geom, Rules::Iso, limits)
+    /// singular transforms, [`Error::Limit`] with [`LimitKind::Pixels`] where
+    /// the pixels drawn would pass [`MAX_PIXELS`], or with
+    /// [`LimitKind::Dimensions`] where a side passes `u32::MAX`.
+    pub fn resolve(&self, geom: &PageGeom) -> Result<ResolvedViewport, Error> {
+        self.resolve_with_rules(geom, Rules::Iso)
     }
 
     /// Resolves pixel dimensions and the closed-form `PageSpace -> DeviceSpace`
-    /// [`Matrix`] from `geom` under `rules`, checking [`Limits`] before any
-    /// buffer allocation.
+    /// [`Matrix`] from `geom` under `rules`, refusing an area past
+    /// [`MAX_PIXELS`] before any buffer is allocated.
     ///
     /// On [`Viewport::Dpi`], [`Rules::Iso`] scales by `geom.user_unit`
     /// (ISO 32000-2, §7.7.3.3, Table 31), whereas [`Rules::Pdfium`] uses a unit
@@ -119,7 +127,16 @@ impl Viewport {
         &self,
         geom: &PageGeom,
         rules: Rules,
-        limits: &Limits,
+    ) -> Result<ResolvedViewport, Error> {
+        self.resolve_within(geom, rules, MAX_PIXELS)
+    }
+
+    /// [`Viewport::resolve_with_rules`], the area refused past `pixels`.
+    pub(crate) fn resolve_within(
+        &self,
+        geom: &PageGeom,
+        rules: Rules,
+        pixels: u64,
     ) -> Result<ResolvedViewport, Error> {
         match *self {
             Viewport::Page { width, rotation } => {
@@ -140,10 +157,10 @@ impl Viewport {
                     .round()
                     .max(1.0);
                 if raw_h > f64::from(u32::MAX) {
-                    return Err(Error::Limit(crate::limits::LimitKind::Dimensions));
+                    return Err(Error::Limit(LimitKind::Dimensions));
                 }
                 let height = raw_h as u32;
-                let _ = check_pixmap_budget(width, height, limits)?;
+                check_area(width, height, pixels)?;
                 let sx = (width as f32) / shown.width;
                 let sy = (height as f32) / shown.height;
                 let page_to_device = rotated.to_view().then(Matrix::scale(sx, sy));
@@ -170,7 +187,7 @@ impl Viewport {
                         "tile and page dimensions must be >= 1",
                     ));
                 }
-                let _ = check_pixmap_budget(w, h, limits)?;
+                check_area(w, h, pixels)?;
                 let mut rotated = *geom;
                 rotated.rotation = geom.rotation.plus(rotation);
                 let shown = rotated.view_size();
@@ -210,10 +227,10 @@ impl Viewport {
                 let raw_w = (f64::from(shown.width) * unit_scale).round().max(1.0);
                 let raw_h = (f64::from(shown.height) * unit_scale).round().max(1.0);
                 if raw_w > f64::from(u32::MAX) || raw_h > f64::from(u32::MAX) {
-                    return Err(Error::Limit(crate::limits::LimitKind::Dimensions));
+                    return Err(Error::Limit(LimitKind::Dimensions));
                 }
                 let (width, height) = (raw_w as u32, raw_h as u32);
-                let _ = check_pixmap_budget(width, height, limits)?;
+                check_area(width, height, pixels)?;
                 let sx = (width as f32) / shown.width;
                 let sy = (height as f32) / shown.height;
                 let page_to_device = rotated.to_view().then(Matrix::scale(sx, sy));
@@ -231,7 +248,7 @@ impl Viewport {
                 height,
                 page_to_device,
             } => {
-                let _ = check_pixmap_budget(width, height, limits)?;
+                check_area(width, height, pixels)?;
                 if !page_to_device.is_finite() || page_to_device.determinant() == 0.0 {
                     return Err(Error::InvalidViewport(
                         "custom page_to_device matrix must be finite and non-singular",
@@ -391,10 +408,15 @@ impl AntiAlias {
 }
 
 /// Complete configuration for rasterizing a PDF page or content stream.
+///
+/// It carries no limits: what a render spends of a file's bytes is the
+/// [`Budget`](pdf_objects::limits::Budget) it's given beside these, and the
+/// most it draws is [`MAX_PIXELS`].
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct RenderOpts {
-    /// Target viewport and resolution.
+    /// Target viewport and resolution: at most [`MAX_PIXELS`] drawn in one
+    /// call, whatever the engine.
     pub viewport: Viewport,
     /// Display vs. print medium.
     pub medium: RenderMedium,
@@ -415,9 +437,9 @@ pub struct RenderOpts {
     /// Strict ISO 32000-2 (`Rules::Iso`, the default, as every library crate of the family
     /// reads) or viewer (`Rules::Pdfium`) semantics.
     pub rules: Rules,
-    /// Resource limits enforced across interpretation, image decoding, color
-    /// evaluation, and layer allocation.
-    pub limits: Limits,
+    /// The constants the render's checks read: themselves, but in the crate's
+    /// own tests and fuzz body.
+    pub(crate) caps: Caps,
     /// Optional cooperative cancellation flag: when set to `true` from another
     /// thread (e.g. when a viewer user scrolls past a queued tile), rendering
     /// aborts promptly with [`Error::Cancelled`].
@@ -436,7 +458,7 @@ impl Default for RenderOpts {
             anti_alias: AntiAlias::ALL,
             hint_fonts: true,
             rules: Rules::Iso,
-            limits: Limits::DEFAULT,
+            caps: Caps::DEFAULT,
             stop: None,
         }
     }

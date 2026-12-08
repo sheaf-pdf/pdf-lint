@@ -3,7 +3,7 @@
 use std::fmt;
 
 use crate::error::Error;
-use crate::limits::{LimitKind, Limits};
+use crate::limits::LimitKind;
 
 /// Channel ordering and alpha representation of a [`Pixmap`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -48,20 +48,19 @@ impl fmt::Debug for Pixmap {
 }
 
 impl Pixmap {
-    /// Allocates a zero-initialized [`Pixmap`] after checking `limits`.
+    /// Allocates a zero-initialized [`Pixmap`] of `width × height` pixels.
+    ///
+    /// A pixmap has no cap of its own beyond what allocating needs, so a host
+    /// can assemble tiles into one larger than a render draws in one call
+    /// ([`MAX_PIXELS`](crate::MAX_PIXELS)).
     ///
     /// # Errors
     ///
     /// Returns [`Error::InvalidViewport`] if `width == 0` or `height == 0`, or
-    /// [`Error::Limit`] if dimensions, pixel count, or byte size exceed
-    /// `limits`.
-    pub fn new(
-        width: u32,
-        height: u32,
-        format: PixelFormat,
-        limits: &Limits,
-    ) -> Result<Self, Error> {
-        let byte_len = check_pixmap_budget(width, height, limits)?;
+    /// [`Error::Limit`] with [`LimitKind::Dimensions`] if `width * height * 4`
+    /// bytes overflow `usize`.
+    pub fn new(width: u32, height: u32, format: PixelFormat) -> Result<Self, Error> {
+        let byte_len = byte_len(width, height)?;
         Ok(Self {
             width,
             height,
@@ -70,22 +69,21 @@ impl Pixmap {
         })
     }
 
-    /// Wraps an existing `width * height * 4` byte buffer in a [`Pixmap`] after
-    /// checking `limits`.
+    /// Wraps an existing `width * height * 4` byte buffer in a [`Pixmap`].
     ///
     /// # Errors
     ///
     /// Returns [`Error::InvalidViewport`] if dimensions are zero,
-    /// [`Error::Limit`] if `limits` is exceeded, or [`Error::BufferLength`] if
+    /// [`Error::Limit`] with [`LimitKind::Dimensions`] if `width * height * 4`
+    /// overflows `usize`, or [`Error::BufferLength`] if
     /// `data.len() != width * height * 4`.
     pub fn from_bytes(
         width: u32,
         height: u32,
         format: PixelFormat,
         data: Vec<u8>,
-        limits: &Limits,
     ) -> Result<Self, Error> {
-        let byte_len = check_pixmap_budget(width, height, limits)?;
+        let byte_len = byte_len(width, height)?;
         if data.len() != byte_len {
             return Err(Error::BufferLength {
                 actual: data.len(),
@@ -239,31 +237,16 @@ pub(crate) fn unpremul_rgba([r, g, b, a]: [u8; 4]) -> [u8; 4] {
     }
 }
 
-pub(crate) fn check_pixmap_budget(
-    width: u32,
-    height: u32,
-    limits: &Limits,
-) -> Result<usize, Error> {
+/// The bytes a `width × height` pixmap holds: refused with a side of zero, or
+/// past what `usize` counts.
+pub(crate) fn byte_len(width: u32, height: u32) -> Result<usize, Error> {
     if width == 0 || height == 0 {
         return Err(Error::InvalidViewport(
             "viewport width and height must be >= 1",
         ));
     }
-    let max_w = limits.max_width.min(u32::from(u16::MAX));
-    let max_h = limits.max_height.min(u32::from(u16::MAX));
-    if width > max_w || height > max_h {
-        return Err(Error::Limit(LimitKind::Dimensions));
-    }
-    let pixels = u64::from(width) * u64::from(height);
-    if pixels > limits.max_pixels {
-        return Err(Error::Limit(LimitKind::Pixels));
-    }
-    let bytes_u64 = pixels
+    (u64::from(width) * u64::from(height))
         .checked_mul(4)
-        .ok_or(Error::Limit(LimitKind::PixmapBytes))?;
-    let bytes = usize::try_from(bytes_u64).map_err(|_| Error::Limit(LimitKind::PixmapBytes))?;
-    if bytes > limits.max_pixmap_bytes {
-        return Err(Error::Limit(LimitKind::PixmapBytes));
-    }
-    Ok(bytes)
+        .and_then(|bytes| usize::try_from(bytes).ok())
+        .ok_or(Error::Limit(LimitKind::Dimensions))
 }

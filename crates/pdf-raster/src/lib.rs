@@ -16,8 +16,9 @@
 //!   zoomed sub-rectangles (`Viewport::Tile`), physical DPI (`Viewport::Dpi` /
 //!   [`RenderOpts::dpi`], honoring `/UserUnit` under `Rules::Iso`), and explicit
 //!   affine transforms (`Viewport::Custom`), outputting straight `RGBA8`,
-//!   straight `BGRA8`, or premultiplied `RGBA8` under upfront [`Limits`] budgets
-//!   with zero-dependency PNG export ([`Pixmap::to_png`]).
+//!   straight `BGRA8`, or premultiplied `RGBA8`, at most [`MAX_PIXELS`]
+//!   (7680 × 4320) in one call and checked before anything is allocated, with
+//!   zero-dependency PNG export ([`Pixmap::to_png`]).
 //! - **2D PDF imaging pipeline ([`Renderer`], [`render_page`], [`render_page_with`], [`render_content`]):**
 //!   - Vector paths (`NonZero` & `EvenOdd` fills, anisotropic user-space strokes,
 //!     caps, joins, miter limits, dash patterns, and `0 w` device hairlines).
@@ -53,9 +54,13 @@
 //!   transfer curves (`/TR2`), and halftone screens (`/HT`) are not modeled.
 //!   Every approximation sets [`RenderSummary::approximated`] to `true`.
 //! - **Resource Budgets, Cancellation & Unwind Note:**
-//!   Coordinates, dash expansions, layer nesting, and offscreen buffers are
-//!   clamped and budgeted upfront before invoking the software 2D rasterizer,
-//!   and in-flight renders can be cancelled cooperatively via
+//!   A render spends the [`Budget`](pdf_objects::limits::Budget) it's given
+//!   across everything it draws (the content interpreted, the streams and
+//!   images decoded, the offscreen layers, pattern cells and shadings, the
+//!   annotations and form), and stops at the constants in its own terms
+//!   ([`MAX_PIXELS`], [`LAYER_DEPTH`], [`TILE_SIDE`], [`SHADING_SAMPLES`]).
+//!   Coordinates and dash expansions are clamped before invoking the software
+//!   2D rasterizer, and in-flight renders can be cancelled cooperatively via
 //!   [`RenderOpts::with_stop`] ([`Error::Cancelled`]). As defense-in-depth
 //!   against bugs in third-party rasterizer or image-codec dependencies,
 //!   internal rasterizer calls are guarded with `std::panic::catch_unwind`
@@ -73,6 +78,7 @@
 //!
 //! use pdf_raster::pdf_content_streams::{Color, Reserved};
 //! use pdf_raster::pdf_gfx::{Canvas, Rect, Rotation};
+//! use pdf_raster::pdf_objects::limits::Budget;
 //! use pdf_raster::pdf_objects::pdf_tokenizer::Rules;
 //! use pdf_raster::pdf_objects::{Object, ObjectId, Stream, Unreadable, Why, WithStreams, dict};
 //! use pdf_raster::pdf_semantics::pages::pages;
@@ -130,6 +136,7 @@
 //!     &RenderCache::default(),
 //!     None,
 //!     &opts,
+//!     &mut Budget::default(),
 //! )
 //! .unwrap();
 //!
@@ -167,7 +174,7 @@ pub use engine::{Renderer, render_content, render_content_with, render_page, ren
 pub use error::Error;
 pub use fallback::{FontFallback, FontQuery, RenderCache};
 pub use fault::Fault;
-pub use limits::{LimitKind, Limits};
+pub use limits::{LAYER_DEPTH, LimitKind, MAX_PIXELS, SHADING_SAMPLES, TILE_SIDE};
 pub use opts::{
     AntiAlias, Appearances, Draw, RenderMedium, RenderOpts, RenderSummary, ResolvedViewport,
     Viewport,
@@ -181,7 +188,6 @@ mod doc_tests {
     #[test]
     fn public_types_are_send_and_sync() {
         fn check<T: Send + Sync>() {}
-        check::<Limits>();
         check::<LimitKind>();
         check::<Error>();
         check::<Fault>();
@@ -264,7 +270,7 @@ mod doc_tests {
         for _ in 0..4 {
             bytes.extend_from_slice(&sentinel);
         }
-        let pix = Pixmap::from_bytes(2, 2, PixelFormat::Rgba8, bytes, &Limits::DEFAULT).unwrap();
+        let pix = Pixmap::from_bytes(2, 2, PixelFormat::Rgba8, bytes).unwrap();
         let dbg = format!("{pix:?}");
         assert!(dbg.contains("width: 2"));
         assert!(dbg.contains("byte_len: 16"));

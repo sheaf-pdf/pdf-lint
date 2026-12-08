@@ -1,7 +1,7 @@
 //! Fuzzing harness and seed generator for `pdf-raster`.
 //!
 //! Exercises [`crate::render_page_with`] and [`crate::render_content_with`]
-//! under tight resource caps across `Rules::Iso` and `Rules::Pdfium`, asserting
+//! under small constants and a small budget for each render across `Rules::Iso` and `Rules::Pdfium`, asserting
 //! zero panics and exact `Sink<Fault>` parity (`&mut ()` vs. active sink) across
 //! raw content streams, multi-object/multi-stream `FuzzStore` graphs, and full
 //! parsed PDFs (`over`).
@@ -21,8 +21,9 @@ use pdf_objects::streams::{DecodedStream, parse_filter_chain};
 use pdf_objects::{Dict, Object, ObjectId, Resolve, Stream, Streams, Unreadable, Why, dict};
 use pdf_semantics::pages::pages;
 
+use crate::limits::Caps;
 use crate::{
-    AntiAlias, Appearances, Draw, Fault, Limits, PixelFormat, RenderCache, RenderOpts, Viewport,
+    AntiAlias, Appearances, Draw, Fault, PixelFormat, RenderCache, RenderOpts, Viewport,
     render_content_with, render_page_with,
 };
 
@@ -88,28 +89,25 @@ impl Streams for &FuzzStore {
     }
 }
 
-fn tight_limits() -> Limits {
-    let mut lim = Limits::DEFAULT;
-    lim.max_width = 256;
-    lim.max_height = 256;
-    lim.max_pixels = 16_384;
-    lim.max_pixmap_bytes = 65_536;
-    lim.max_layer_depth = 6;
-    lim.max_tile_side = 64;
-    lim.max_tile_pixels = 4_096;
-    lim.max_shading_samples = 16_384;
-    lim.max_scene_bytes = 2 * 1024 * 1024;
-    lim.max_annots = 32;
-    // A stream or an image's buffer of 16 KiB at most, 128 KiB of memory for
-    // each content stream's interpretation, image, color space and function
-    // (8,192 samples' 4 bytes each among it), and 2,048 units of work: the
-    // render's operators and glyphs, and each interpretation's.
-    lim.bounds = Bounds::DEFAULT
-        .with_stream_bytes(16_384)
-        .with_memory(128 << 10)
-        .with_work(2_048);
-    lim
-}
+/// The render's constants, small so an input reaches each: 16,384 pixels, 6
+/// nested layers, a pattern's cell 64 a side, and 16,384 samples a shading
+/// (65,536 steps a mesh).
+const TIGHT_CAPS: Caps = Caps {
+    pixels: 16_384,
+    layer_depth: 6,
+    tile_side: 64,
+    shading_samples: 16_384,
+};
+
+/// Each render's budget: a stream or an image's buffer of 16 KiB at most, 512
+/// KiB of memory across everything the render decodes, draws offscreen and
+/// keeps, and 2^17 units of work, so that one shading's grid at
+/// [`TIGHT_CAPS`] and a mesh's steps past it are drawn and a fan-out stops
+/// soon.
+const TIGHT_BOUNDS: Bounds = Bounds::DEFAULT
+    .with_stream_bytes(16_384)
+    .with_memory(512 << 10)
+    .with_work(1 << 17);
 
 /// Fuzz entry point exercising multi-stream content/Form/pattern/shading/mask/
 /// Type 3/image rasterization and sink parity on arbitrary `data`.
@@ -119,7 +117,6 @@ pub fn check(data: &[u8]) {
     }
     let selector = data[0];
     let payload = &data[1..];
-    let lim = tight_limits();
     let cache = RenderCache::new();
 
     let n = payload.len();
@@ -236,7 +233,7 @@ pub fn check(data: &[u8]) {
         width: 32,
         rotation: Rotation::R0,
     });
-    opts.limits = lim;
+    opts.caps = TIGHT_CAPS;
     opts.rules = if selector & 1 == 0 {
         Rules::Pdfium
     } else {
@@ -292,6 +289,7 @@ pub fn check(data: &[u8]) {
         &cache,
         None,
         &opts,
+        &mut TIGHT_BOUNDS.budget(),
         &mut faults,
     );
     let r_unit = render_content_with(
@@ -302,6 +300,7 @@ pub fn check(data: &[u8]) {
         &cache,
         None,
         &opts,
+        &mut TIGHT_BOUNDS.budget(),
         &mut (),
     );
     match (r_sink, r_unit) {
@@ -356,8 +355,26 @@ pub fn check(data: &[u8]) {
             && let Some(page) = tbl.get(0)
         {
             let mut pf = Vec::new();
-            let a = render_page_with(&store, Some(&catalog), page, &cache, None, &opts, &mut pf);
-            let b = render_page_with(&store, Some(&catalog), page, &cache, None, &opts, &mut ());
+            let a = render_page_with(
+                &store,
+                Some(&catalog),
+                page,
+                &cache,
+                None,
+                &opts,
+                &mut TIGHT_BOUNDS.budget(),
+                &mut pf,
+            );
+            let b = render_page_with(
+                &store,
+                Some(&catalog),
+                page,
+                &cache,
+                None,
+                &opts,
+                &mut TIGHT_BOUNDS.budget(),
+                &mut (),
+            );
             assert_eq!(a.is_ok(), b.is_ok());
             if let (Ok((pa, sa)), Ok((pb, sb))) = (a, b) {
                 assert_eq!(pa, pb);
@@ -379,7 +396,6 @@ pub fn over<'o, O>(objects: O, trailer: &'o Dict)
 where
     O: Resolve<'o> + Streams + Copy,
 {
-    let lim = tight_limits();
     let Ok(Some(catalog)) = pdf_semantics::catalog(objects, trailer) else {
         return;
     };
@@ -390,7 +406,7 @@ where
         };
         let mut opts = RenderOpts::page_width(32);
         opts.rules = rules;
-        opts.limits = lim;
+        opts.caps = TIGHT_CAPS;
         for page in tbl.iter().take(4) {
             let mut faults = Vec::new();
             let loud = render_page_with(
@@ -400,10 +416,19 @@ where
                 &cache,
                 None,
                 &opts,
+                &mut TIGHT_BOUNDS.budget(),
                 &mut faults,
             );
-            let silent =
-                render_page_with(objects, Some(catalog), page, &cache, None, &opts, &mut ());
+            let silent = render_page_with(
+                objects,
+                Some(catalog),
+                page,
+                &cache,
+                None,
+                &opts,
+                &mut TIGHT_BOUNDS.budget(),
+                &mut (),
+            );
             assert_eq!(loud.is_ok(), silent.is_ok());
             if let (Ok((pa, sa)), Ok((pb, sb))) = (loud, silent) {
                 assert_eq!(pa, pb);

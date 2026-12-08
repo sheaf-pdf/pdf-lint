@@ -149,17 +149,19 @@ pub trait RenderedDoc: Send + Sync {
     ///
     /// - **Pure-Rust ([`Pdf`](crate::Pdf) / [`RustBackend`]):** Honors every field
     ///   of [`RenderOpts`] (`viewport`, `medium`, `background`, `format`, `draw`,
-    ///   `appearances`, `anti_alias`, `hint_fonts`, `stop`) but `rules`, using
-    ///   the element-wise narrower of `opts.limits` and the `Pdf`'s `limits`,
-    ///   and returns a populated [`RenderSummary`] with `reported == true`. A
+    ///   `appearances`, `anti_alias`, `hint_fonts`, `stop`) but `rules`,
+    ///   spending a budget of the bounds the `Pdf` was opened with, its own
+    ///   for the call, and drawing no more than 65,535 pixels a side
+    ///   ([`LimitKind::Dimensions`](pdf_raster::LimitKind::Dimensions) past
+    ///   it), and returns a populated [`RenderSummary`] with `reported == true`. A
     ///   page is drawn by the rules its document was opened by
     ///   ([`Options::rules`](crate::Options::rules), [`Pdf::rules`](crate::Pdf::rules)),
     ///   whatever `opts.rules` says: the rules a file is read by are chosen
     ///   when it's opened, for every read of it, not for one draw.
     /// - **`PdfiumBackend` (`pdfium` feature):** Honors `viewport`, `medium`
     ///   (`FPDF_PRINTING`), `background`, `format`, `draw`, `anti_alias`, `stop`
-    ///   (checked before entering FFI), and the pixmap dimensions/byte caps in
-    ///   `limits`; returns [`BackendError::Unsupported`] for `Viewport::Custom`
+    ///   (checked before entering FFI), drawing a side past 65,535 pixels;
+    ///   returns [`BackendError::Unsupported`] for `Viewport::Custom`
     ///   when `draw.forms == true` (PDFium's matrix path cannot render
     ///   form-fill widgets), and returns [`RenderSummary::unreported`]
     ///   (`reported == false`). It reads, and refuses, none of three fields,
@@ -170,14 +172,16 @@ pub trait RenderedDoc: Send + Sync {
     ///   a widget, written or made, is PDFium's, its rendering flags having no
     ///   switch for it; and `hint_fonts`, as PDFium's glyphs are hinted as its
     ///   own font rendering hints them, its rendering flags having no switch
-    ///   for that either. Nor interpreter/codec sub-limits of `limits`.
+    ///   for that either. What PDFium spends reading and drawing is its own,
+    ///   bounded by none of the `Pdf`'s bounds.
     ///
     /// # Errors
     ///
     /// Returns [`BackendError`] on invalid viewports, cooperative cancellation
     /// (`BackendError::Raster(Error::Cancelled)`), unsupported backend options,
-    /// out-of-bounds `page_index`, exceeded [`pdf_raster::Limits`], or
-    /// unreadable content.
+    /// out-of-bounds `page_index`, a viewport whose area is past
+    /// [`pdf_raster::MAX_PIXELS`] (7680 × 4320, refused by every engine before
+    /// anything is allocated), the budget run out, or unreadable content.
     fn render_page(
         &self,
         page_index: usize,
