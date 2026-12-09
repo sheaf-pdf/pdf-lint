@@ -1,12 +1,15 @@
 //! What the fuzz bodies check, which the unit tests check too: a budget's
 //! promises under any series of charges and releases, the format's fixed
-//! tables' answers for any number, and a font set's reading of any bytes. It's
-//! compiled only for tests and under cargo-fuzz's `--cfg fuzzing`.
+//! tables' answers for any number, a real's decimal for any sign, significand
+//! and exponent, and a font set's reading of any bytes. It's compiled only for
+//! tests and under cargo-fuzz's `--cfg fuzzing`.
 
+use alloc::string::ToString;
 use alloc::vec;
 use alloc::vec::Vec;
+use core::hash::{Hash, Hasher};
 
-use crate::dict::{Operands, Operator};
+use crate::dict::{Decimal, Operands, Operator};
 use crate::fixture::{self, Font, Set};
 use crate::{
     Budget, Error, Exhausted, Fault, FontSet, Index, Limits, Place, PredefinedCharset,
@@ -558,6 +561,179 @@ fn encodings(code: u8) {
     }
 }
 
+/// A real's decimal keeps its promises for any sign, significand and
+/// exponent: [`Decimal::new`] makes one, normalized and of the value it was
+/// given; two of one value are equal and hash alike, and two of values apart
+/// aren't equal; its `Display` writes at most 43 bytes, which read back as the
+/// same decimal and which `core` parses to [`Decimal::to_f64`], bit for bit;
+/// and where the significand is below 2^53 and the exponent within ±22,
+/// `to_f64` is IEEE's one rounding of a product or quotient of two exact
+/// `f64`s.
+///
+/// Each 13 bytes are a decimal: a byte of flags, the significand's 8 bytes
+/// and the exponent's 4, big-endian; a shorter last chunk is left. The flags'
+/// low bit is the sign; their next bit holds the exponent within ±400, so
+/// that half the decimals are near an `f64`'s range and not mostly past it;
+/// and their high bits are how many powers of ten the significand is
+/// multiplied by, and the exponent less, to make the same value again.
+pub fn decimal(data: &[u8]) {
+    let (chunks, _) = data.as_chunks::<13>();
+    for &[flags, s0, s1, s2, s3, s4, s5, s6, s7, e0, e1, e2, e3] in chunks {
+        let negative = flags & 1 == 1;
+        let significand = u64::from_be_bytes([s0, s1, s2, s3, s4, s5, s6, s7]);
+        let mut exponent = i32::from_be_bytes([e0, e1, e2, e3]);
+        if flags & 2 == 2 {
+            exponent %= 401;
+        }
+        one_decimal(negative, significand, exponent, u32::from(flags >> 2) % 20);
+    }
+}
+
+/// What [`decimal`] holds of the decimal ±`significand` × 10^`exponent`, made
+/// again with its significand multiplied by 10^`scale`.
+fn one_decimal(negative: bool, significand: u64, exponent: i32, scale: u32) {
+    let decimal = Decimal::new(negative, significand, exponent);
+
+    // Normalized, and of the value given: the significand's trailing zeros
+    // in the exponent, as far as i32::MAX, and zero unsigned.
+    match significand {
+        0 => assert_eq!(
+            (
+                decimal.is_negative(),
+                decimal.significand(),
+                decimal.exponent()
+            ),
+            (false, 0, 0)
+        ),
+        _ => {
+            assert_eq!(decimal.is_negative(), negative);
+            assert!(
+                !decimal.significand().is_multiple_of(10) || decimal.exponent() == i32::MAX,
+                "{decimal:?}"
+            );
+            let moved = i64::from(decimal.exponent()) - i64::from(exponent);
+            assert!((0..=19).contains(&moved), "{decimal:?}");
+            assert_eq!(
+                u128::from(decimal.significand()) * 10_u128.pow(moved as u32),
+                u128::from(significand),
+                "{decimal:?}"
+            );
+        }
+    }
+
+    // The same value made again is the same decimal, hashed alike.
+    let again = 10_u64
+        .checked_pow(scale)
+        .and_then(|power| significand.checked_mul(power))
+        .zip(exponent.checked_sub(scale as i32));
+    if let Some((significand, exponent)) = again {
+        let again = Decimal::new(negative, significand, exponent);
+        assert_eq!(again, decimal);
+        assert_eq!(hash(again), hash(decimal));
+    }
+    // Another value, by a sign or a unit of the significand, isn't.
+    if significand != 0 {
+        assert_ne!(Decimal::new(!negative, significand, exponent), decimal);
+        let next = significand.wrapping_add(1).max(1);
+        assert_ne!(Decimal::new(negative, next, exponent), decimal);
+    }
+
+    // Display: bounded, exact, and parsed by core as to_f64 is.
+    let text = decimal.to_string();
+    assert!(text.len() <= 43, "{decimal:?}: {text}");
+    assert_eq!(read_back(&text), Some(decimal), "{text}");
+    let value = decimal.to_f64();
+    assert!(!value.is_nan(), "{decimal:?}");
+    assert_eq!(
+        value.is_sign_negative(),
+        decimal.is_negative(),
+        "{decimal:?}"
+    );
+    assert_eq!(
+        text.parse::<f64>().map(f64::to_bits),
+        Ok(value.to_bits()),
+        "{text}"
+    );
+
+    // Within the exact fast path, IEEE's one rounding, which to_f64 doesn't
+    // use: a significand below 2^53 and a power of ten up to 10^22 are each an
+    // f64 exactly.
+    if significand < 1 << 53 && (-22..=22).contains(&exponent) {
+        // Below 2^53: exact.
+        let exact = significand as f64;
+        let power = (0..exponent.unsigned_abs()).fold(1.0_f64, |power, _| power * 10.0);
+        let magnitude = match exponent < 0 {
+            true => exact / power,
+            false => exact * power,
+        };
+        let rounded = if decimal.is_negative() {
+            -magnitude
+        } else {
+            magnitude
+        };
+        assert_eq!(value.to_bits(), rounded.to_bits(), "{decimal:?}");
+    }
+}
+
+/// The decimal `Display` wrote as `text`: its sign, its digits with a point
+/// among them or not, and an `E` form's exponent, read as written, with no
+/// rounding; `None` where it isn't one.
+fn read_back(text: &str) -> Option<Decimal> {
+    let (negative, text) = match text.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, text),
+    };
+    let (mantissa, mut exponent) = match text.split_once('E') {
+        Some((mantissa, exponent)) => (mantissa, exponent.parse::<i64>().ok()?),
+        None => (text, 0),
+    };
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    exponent = exponent.checked_sub(i64::try_from(fraction.len()).ok()?)?;
+    let mut digits: Vec<u8> = whole.bytes().chain(fraction.bytes()).collect();
+    if digits.is_empty() || !digits.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    while digits.len() > 1 && digits.last() == Some(&b'0') {
+        digits.pop();
+        exponent = exponent.checked_add(1)?;
+    }
+    let mut significand = 0_u64;
+    for digit in digits {
+        significand = significand
+            .checked_mul(10)?
+            .checked_add(u64::from(digit - b'0'))?;
+    }
+    // The zeros an exponent past i32::MAX holds go back on the significand.
+    while exponent > i64::from(i32::MAX) && significand != 0 {
+        significand = significand.checked_mul(10)?;
+        exponent -= 1;
+    }
+    let exponent = match significand {
+        0 => 0,
+        _ => i32::try_from(exponent).ok()?,
+    };
+    Some(Decimal::new(negative, significand, exponent))
+}
+
+/// A decimal's hash, by FNV-1a: any hasher will do, as two values that hash
+/// apart under one aren't equal.
+fn hash(decimal: Decimal) -> u64 {
+    struct Fnv(u64);
+    impl Hasher for Fnv {
+        fn finish(&self) -> u64 {
+            self.0
+        }
+        fn write(&mut self, bytes: &[u8]) {
+            for &byte in bytes {
+                self.0 = (self.0 ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+            }
+        }
+    }
+    let mut hasher = Fnv(0xcbf2_9ce4_8422_2325);
+    decimal.hash(&mut hasher);
+    hasher.finish()
+}
+
 #[cfg(test)]
 mod tests {
     use std::vec::Vec;
@@ -677,6 +853,74 @@ mod tests {
                 false => std::format!("{}.cff", seed.name),
             };
             std::fs::write(dir.join(name), &seed.data).unwrap();
+        }
+    }
+
+    /// 4,096 seeded inputs, and the ends: every sign, a significand of 0, 1,
+    /// 9, 10, 2^53 − 1, 2^53, 10^19 and `u64::MAX`, and an exponent of
+    /// `i32::MIN`, ±400, ±22, ±1, 0 and `i32::MAX`, each scaled 0 to 19 times.
+    #[test]
+    fn the_decimal_body_keeps_its_promises_on_seeded_inputs_and_the_ends() {
+        decimal(&[]);
+        decimal(&[0; 12]);
+        let mut state = 0x0cff_dec1_5eed_0005_u64;
+        for _ in 0..4096 {
+            let len = (xorshift(&mut state) % 140) as usize;
+            let data: Vec<u8> = (0..len).map(|_| xorshift(&mut state) as u8).collect();
+            decimal(&data);
+        }
+        let significands = [
+            0,
+            1,
+            9,
+            10,
+            (1 << 53) - 1,
+            1 << 53,
+            10_u64.pow(19),
+            u64::MAX,
+        ];
+        let exponents = [i32::MIN, -400, -22, -1, 0, 1, 22, 400, i32::MAX];
+        let mut ends = Vec::new();
+        for scale in 0..20_u8 {
+            for sign in 0..2 {
+                for significand in significands {
+                    for exponent in exponents {
+                        ends.push(scale << 2 | sign);
+                        ends.extend(significand.to_be_bytes());
+                        ends.extend(exponent.to_be_bytes());
+                    }
+                }
+            }
+        }
+        decimal(&ends);
+    }
+
+    #[test]
+    fn the_decimal_bodys_read_back_reads_what_display_writes_and_no_more() {
+        let decimal = Decimal::new(true, 225, -2);
+        assert_eq!(read_back("-2.25"), Some(decimal));
+        assert_eq!(read_back("-2.250"), Some(decimal));
+        assert_eq!(read_back("-225E-2"), Some(decimal));
+        assert_eq!(read_back("0"), Some(Decimal::new(false, 0, 0)));
+        assert_eq!(
+            read_back("1E2147483648"),
+            Some(Decimal::new(false, 10, i32::MAX))
+        );
+        // 10^19 the most a significand holds past i32::MAX, so 10^20 is none.
+        assert_eq!(
+            read_back("1E2147483666"),
+            Some(Decimal::new(false, 10_u64.pow(19), i32::MAX))
+        );
+        for text in [
+            "",
+            "-",
+            ".",
+            "E1",
+            "2.x",
+            "18446744073709551616",
+            "1E2147483667",
+        ] {
+            assert_eq!(read_back(text), None, "{text}");
         }
     }
 

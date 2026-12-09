@@ -8,10 +8,11 @@
 //! 52 operators is given in one of three tables ([`Table`]): the Top DICT's
 //! (Table 9), those a CIDFont adds to them (Table 10), and the Private DICT's
 //! (Table 23). Each takes operands of one kind ([`Operands`]), and 24 of them
-//! have a default, which a DICT without the operator implies ([`Number`]s).
+//! have a default, which a DICT without the operator implies ([`Number`]s: an
+//! integer, or a real as the exact [`Decimal`] it's written as).
 //!
 //! ```
-//! use cff_font::dict::{Number, Operands, Operator, Table};
+//! use cff_font::dict::{Decimal, Number, Operands, Operator, Table};
 //!
 //! // 12 7, the Top DICT's FontMatrix: an array, 0.001 0 0 0.001 0 0 by default.
 //! let matrix = Operator::from_code(0x0C07).unwrap();
@@ -20,7 +21,8 @@
 //! assert_eq!(matrix.operands(), Operands::Array);
 //! let default = matrix.default_operands().unwrap();
 //! assert_eq!(default.len(), 6);
-//! assert_eq!(default[0], Number::Real(0.001));
+//! assert_eq!(default[0], Number::Real(Decimal::new(false, 1, -3)));
+//! assert_eq!(default[0].to_string(), "0.001");
 //! assert_eq!(default[1], Number::Integer(0));
 //!
 //! // 12 alone is the escape to a two-byte operator, 28 begins a number, and
@@ -33,6 +35,10 @@
 use core::fmt;
 
 use Number::{Integer, Real};
+
+mod decimal;
+
+pub use decimal::Decimal;
 
 /// Defines `Operator` as written, and `VARIANTS`, every variant in their
 /// order, so that the build holds every variant to a row: a variant added
@@ -268,32 +274,61 @@ pub enum Table {
 
 /// A DICT operand's value (§4): an integer, which Table 3's five encodings
 /// write in one, two, three or five bytes, or a real number, which Table 5's
-/// nibbles write.
+/// nibbles write, kept as the exact decimal they give.
 ///
-/// `Display` writes an integer as such, and a real as `f64` writes it: the
-/// fewest digits that read back as the same `f64`, with no exponent, so the
-/// Tables' `0.001`, `0.039625` and `0.06` are written as printed, and a real
-/// with no fraction as an integer would be.
+/// Two numbers are equal where they're of one kind and one value: an
+/// integer is never equal to a real, even an integral one, as a DICT that
+/// writes one hasn't written the other. `Display` writes an integer as such,
+/// and a real exactly, as [`Decimal`]'s `Display` does: so the Tables'
+/// `0.001`, `0.039625` and `0.06` are written as printed, and a real with no
+/// fraction as an integer would be.
 ///
 /// ```
-/// use cff_font::dict::Number;
+/// use cff_font::dict::{Decimal, Number};
 ///
 /// assert_eq!(Number::Integer(-100).to_string(), "-100");
-/// assert_eq!(Number::Real(0.039625).to_string(), "0.039625");
+/// let blue_scale = Number::Real(Decimal::new(false, 39625, -6));
+/// assert_eq!(blue_scale.to_string(), "0.039625");
+/// assert_eq!(blue_scale.to_f64(), 0.039625);
+/// assert_eq!(blue_scale.integer(), None);
+/// assert_eq!(Number::Integer(-100).integer(), Some(-100));
 /// ```
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Number {
     /// An integer, from −2^31 to 2^31 − 1 (Table 3).
     Integer(i32),
-    /// A real number (Table 5).
-    Real(f64),
+    /// A real number (Table 5), as the exact decimal it's written as.
+    Real(Decimal),
+}
+
+impl Number {
+    /// The number as an `f64`: an integer exactly, and a real as the `f64`
+    /// nearest it ([`Decimal::to_f64`]).
+    #[must_use]
+    pub fn to_f64(self) -> f64 {
+        match self {
+            Integer(n) => f64::from(n),
+            Real(decimal) => decimal.to_f64(),
+        }
+    }
+
+    /// The integer, where the number is one; `None` for a real, even one
+    /// with no fraction, as where the format asks for an integer (an
+    /// offset, a SID, a count) a real isn't one.
+    #[must_use]
+    pub const fn integer(self) -> Option<i32> {
+        match self {
+            Integer(n) => Some(n),
+            Real(_) => None,
+        }
+    }
 }
 
 impl fmt::Display for Number {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Integer(n) => fmt::Display::fmt(n, f),
-            Real(x) => fmt::Display::fmt(x, f),
+            Real(decimal) => fmt::Display::fmt(decimal, f),
         }
     }
 }
@@ -520,7 +555,7 @@ const TOP_DICT: [Row; 25] = [
     row(Operator::UnderlineThickness, &[12, 4],  "UnderlineThickness", Operands::Number,       Some(&[Integer(50)])),
     row(Operator::PaintType,          &[12, 5],  "PaintType",          Operands::Number,       Some(&[Integer(0)])),
     row(Operator::CharstringType,     &[12, 6],  "CharstringType",     Operands::Number,       Some(&[Integer(2)])),
-    row(Operator::FontMatrix,         &[12, 7],  "FontMatrix",         Operands::Array,        Some(&[Real(0.001), Integer(0), Integer(0), Real(0.001), Integer(0), Integer(0)])),
+    row(Operator::FontMatrix,         &[12, 7],  "FontMatrix",         Operands::Array,        Some(&[Real(Decimal::new(false, 1, -3)), Integer(0), Integer(0), Real(Decimal::new(false, 1, -3)), Integer(0), Integer(0)])),
     row(Operator::UniqueId,           &[13],     "UniqueID",           Operands::Number,       None),
     row(Operator::FontBBox,           &[5],      "FontBBox",           Operands::Array,        Some(&[Integer(0), Integer(0), Integer(0), Integer(0)])),
     row(Operator::StrokeWidth,        &[12, 8],  "StrokeWidth",        Operands::Number,       Some(&[Integer(0)])),
@@ -557,7 +592,7 @@ const PRIVATE_DICT: [Row; 18] = [
     row(Operator::OtherBlues,         &[7],      "OtherBlues",         Operands::Delta,        None),
     row(Operator::FamilyBlues,        &[8],      "FamilyBlues",        Operands::Delta,        None),
     row(Operator::FamilyOtherBlues,   &[9],      "FamilyOtherBlues",   Operands::Delta,        None),
-    row(Operator::BlueScale,          &[12, 9],  "BlueScale",          Operands::Number,       Some(&[Real(0.039625)])),
+    row(Operator::BlueScale,          &[12, 9],  "BlueScale",          Operands::Number,       Some(&[Real(Decimal::new(false, 39625, -6))])),
     row(Operator::BlueShift,          &[12, 10], "BlueShift",          Operands::Number,       Some(&[Integer(7)])),
     row(Operator::BlueFuzz,           &[12, 11], "BlueFuzz",           Operands::Number,       Some(&[Integer(1)])),
     row(Operator::StdHw,              &[10],     "StdHW",              Operands::Number,       None),
@@ -566,7 +601,7 @@ const PRIVATE_DICT: [Row; 18] = [
     row(Operator::StemSnapV,          &[12, 13], "StemSnapV",          Operands::Delta,        None),
     row(Operator::ForceBold,          &[12, 14], "ForceBold",          Operands::Boolean,      Some(&[Integer(0)])),
     row(Operator::LanguageGroup,      &[12, 17], "LanguageGroup",      Operands::Number,       Some(&[Integer(0)])),
-    row(Operator::ExpansionFactor,    &[12, 18], "ExpansionFactor",    Operands::Number,       Some(&[Real(0.06)])),
+    row(Operator::ExpansionFactor,    &[12, 18], "ExpansionFactor",    Operands::Number,       Some(&[Real(Decimal::new(false, 6, -2))])),
     row(Operator::InitialRandomSeed,  &[12, 19], "initialRandomSeed",  Operands::Number,       Some(&[Integer(0)])),
     row(Operator::Subrs,              &[19],     "Subrs",              Operands::Number,       None),
     row(Operator::DefaultWidthX,      &[20],     "defaultWidthX",      Operands::Number,       Some(&[Integer(0)])),
@@ -979,17 +1014,66 @@ mod tests {
             (Integer(8720), "8720"),
             (Integer(i32::MIN), "-2147483648"),
             (Integer(i32::MAX), "2147483647"),
-            (Real(0.001), "0.001"),
-            (Real(0.039625), "0.039625"),
-            (Real(0.06), "0.06"),
+            (Real(Decimal::new(false, 1, -3)), "0.001"),
+            (Real(Decimal::new(false, 39625, -6)), "0.039625"),
+            (Real(Decimal::new(false, 6, -2)), "0.06"),
             // §4's examples of a real, -2.25 and 0.140541E-3.
-            (Real(-2.25), "-2.25"),
-            (Real(0.140541E-3), "0.000140541"),
-            (Real(2.0), "2"),
+            (Real(Decimal::new(true, 225, -2)), "-2.25"),
+            (Real(Decimal::new(false, 140_541, -9)), "0.000140541"),
+            (Real(Decimal::new(false, 2, 0)), "2"),
         ];
         for (number, text) in written {
             assert_eq!(number.to_string(), text, "{number:?}");
         }
+    }
+
+    /// The Tables' three reals are their decimals, not the `f64`s nearest
+    /// them, and give those `f64`s.
+    #[test]
+    fn the_real_defaults_are_the_tables_decimals() {
+        let real = |operator: Operator, i: usize| operator.default_operands().unwrap()[i];
+        let reals = [
+            (real(Operator::FontMatrix, 0), (1, -3), 0.001),
+            (real(Operator::FontMatrix, 3), (1, -3), 0.001),
+            (real(Operator::BlueScale, 0), (39625, -6), 0.039625),
+            (real(Operator::ExpansionFactor, 0), (6, -2), 0.06),
+        ];
+        for (number, (significand, exponent), value) in reals {
+            let Real(decimal) = number else {
+                panic!("{number:?} isn't a real");
+            };
+            assert!(!decimal.is_negative());
+            assert_eq!(
+                (decimal.significand(), decimal.exponent()),
+                (significand, exponent)
+            );
+            assert_eq!(number.to_f64(), value);
+            assert_eq!(number.integer(), None);
+        }
+        let reals = (every().into_iter())
+            .filter_map(Operator::default_operands)
+            .flatten()
+            .filter(|number| number.integer().is_none())
+            .count();
+        assert_eq!(reals, 4);
+    }
+
+    #[test]
+    fn a_number_is_an_f64_and_an_integer_is_an_integer() {
+        for n in [i32::MIN, -100, 0, 1, 8720, i32::MAX] {
+            assert_eq!(Integer(n).to_f64(), f64::from(n));
+            assert_eq!(Integer(n).integer(), Some(n));
+        }
+        let two = Real(Decimal::new(false, 2, 0));
+        assert_eq!(two.to_f64(), 2.0);
+        assert_eq!(two.integer(), None);
+        assert_ne!(two, Integer(2));
+        assert_eq!(Real(Decimal::new(true, 225, -2)).to_f64(), -2.25);
+        // Of one value, one number: 2.50 is 2.5.
+        assert_eq!(
+            Real(Decimal::new(false, 250, -2)),
+            Real(Decimal::new(false, 25, -1))
+        );
     }
 
     #[test]

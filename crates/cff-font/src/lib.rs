@@ -21,7 +21,7 @@
 //! its charstrings are for the versions that follow.
 //!
 //! ```
-//! use cff_font::dict::{Number, Operator, Table};
+//! use cff_font::dict::{Decimal, Number, Operator, Table};
 //! use cff_font::{Budget, Error, Exhausted, Limits, Place, Sink, Structure};
 //! use cff_font::{PredefinedCharset, PredefinedEncoding, Sid};
 //!
@@ -61,13 +61,15 @@
 //! assert_eq!(PredefinedCharset::IsoAdobe.sid(34), Some(a));
 //!
 //! // A DICT names its entries by operator, a code of one byte or two: 12 9 is
-//! // the Private DICT's BlueScale, a number, 0.039625 where a DICT lacks it.
+//! // the Private DICT's BlueScale, a number, 0.039625 where a DICT lacks it, a
+//! // real kept as the decimal it's written as, 39625 × 10^-6.
 //! let blue_scale = Operator::from_code(0x0C09).unwrap();
 //! assert_eq!(blue_scale.name(), "BlueScale");
 //! assert_eq!(blue_scale.table(), Table::PrivateDict);
 //! let default = blue_scale.default_operands().unwrap();
-//! assert_eq!(default, [Number::Real(0.039625)]);
+//! assert_eq!(default, [Number::Real(Decimal::new(false, 39625, -6))]);
 //! assert_eq!(default[0].to_string(), "0.039625");
+//! assert_eq!(default[0].to_f64(), 0.039625);
 //! ```
 //!
 //! # Bounds
