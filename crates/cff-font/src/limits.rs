@@ -428,7 +428,7 @@ impl Caps {
     }
 
     /// The caps with `output_bytes` set to `bytes`.
-    #[cfg(test)]
+    #[cfg(any(test, fuzzing))]
     pub(crate) const fn with_output_bytes(mut self, bytes: usize) -> Caps {
         self.output_bytes = bytes;
         self

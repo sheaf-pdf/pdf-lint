@@ -2,9 +2,10 @@
 //! promises under any series of charges and releases, the format's fixed
 //! tables' answers for any number, a real's decimal for any sign, significand
 //! and exponent, a font set's and its fonts' reading of any bytes, a font of
-//! any shape read back as it was built, and a glyph's analysis of any
-//! charstrings ([`charstrings`], [`programs`]). It's compiled only for tests
-//! and under cargo-fuzz's `--cfg fuzzing`.
+//! any shape read back as it was built, a glyph's analysis of any
+//! charstrings ([`charstrings`], [`programs`]), and a subset of any font, of
+//! any glyphs, keyed any way ([`subset`]). It's compiled only for tests and
+//! under cargo-fuzz's `--cfg fuzzing`.
 
 use alloc::string::ToString;
 use alloc::vec;
@@ -23,8 +24,10 @@ use crate::{
 };
 
 pub(crate) mod charstring;
+pub(crate) mod subset;
 
 pub use charstring::{CHARSTRINGS_WORK, Reached, charstrings, program_seeds, programs};
+pub use subset::{SUBSET_OUTPUT, SUBSET_WORK, SubsetSeed, Wrote, subset, subset_seeds};
 
 /// A font set's reading of any bytes keeps its promises: it doesn't panic; it
 /// reads the same set, or fails the same way, with the same work, whatever its
@@ -2878,6 +2881,10 @@ mod tests {
                 seed.data.len()
             );
         }
+        for seed in subset_seeds() {
+            let len = seed.data.len();
+            assert!(len <= 4096, "{}: {len}", seed.stem());
+        }
     }
 
     /// Both charstring bodies over their seeds, each byte of three of the
@@ -3012,6 +3019,100 @@ mod tests {
             let at = xorshift(&mut state) as usize % set.len();
             set[at] = xorshift(&mut state) as u8;
             let _ = charstrings(&set);
+        }
+    }
+
+    /// The subset body over its seeds, and 4,096 seeded inputs (a seed but
+    /// a bound one, its head's bytes each drawn anew now and then and a
+    /// byte of its font changed, or random bytes): it keeps its promises,
+    /// and what it reaches among them is what the seeds are for: subsets
+    /// written under each keying, of a frozen numbering among them, glyphs
+    /// held to their source's recordings, subsets held to the source's
+    /// keying's, subset again and held to the limits they took; each of a
+    /// subset's own refusals, the map's three, a glyph without a name, one
+    /// past the last, a subset too large and past its output, a `seac`
+    /// keyed by CIDs and a program its calls' new numbers make too long;
+    /// and the work run out. Each bound seed is written, a computing one
+    /// taking all the work but a sixteenth at the most.
+    #[test]
+    fn the_subset_body_keeps_its_promises_on_seeded_inputs() {
+        use crate::Refusal as R;
+        let mut wrote = Wrote::default();
+        let all = subset_seeds();
+        let mut stems: Vec<std::string::String> = all.iter().map(SubsetSeed::stem).collect();
+        stems.sort_unstable();
+        stems.dedup();
+        assert_eq!(stems.len(), all.len(), "a file a seed");
+        for seed in &all {
+            let reached = subset(&seed.data);
+            if seed.bound {
+                assert_eq!(reached.written.iter().sum::<u64>(), 1, "{}", seed.stem());
+            }
+            if seed.bound && seed.name == "bound-computing" {
+                let most = SUBSET_WORK - SUBSET_WORK / 16;
+                assert!(reached.work >= most, "{}: {}", seed.stem(), reached.work);
+            }
+            wrote.merge(&reached);
+        }
+        let mut state = 0x0cff_5b5e_75ee_d009_u64;
+        let unbound: Vec<&SubsetSeed> = all.iter().filter(|seed| !seed.bound).collect();
+        for _ in 0..4096 {
+            let data = match xorshift(&mut state) % 4 {
+                0 => {
+                    let len = (xorshift(&mut state) % 256) as usize;
+                    (0..len).map(|_| xorshift(&mut state) as u8).collect()
+                }
+                _ => {
+                    let seed = unbound[xorshift(&mut state) as usize % unbound.len()];
+                    let mut data = seed.data.clone();
+                    let head = subset::HEAD;
+                    for byte in &mut data[..head] {
+                        if xorshift(&mut state).is_multiple_of(8) {
+                            *byte = xorshift(&mut state) as u8;
+                        }
+                    }
+                    if data.len() > head && xorshift(&mut state).is_multiple_of(2) {
+                        let at = head + xorshift(&mut state) as usize % (data.len() - head);
+                        data[at] = xorshift(&mut state) as u8;
+                    }
+                    data
+                }
+            };
+            wrote.merge(&subset(&data));
+        }
+        assert!(wrote.written.iter().all(|&n| n > 0), "{wrote:?}");
+        assert!(wrote.frozen > 0, "{wrote:?}");
+        assert!(wrote.recorded > 0 && wrote.partners > 0, "{wrote:?}");
+        assert!(wrote.again > 0 && wrote.held > 0, "{wrote:?}");
+        assert!(wrote.rewritten > 0, "{wrote:?}");
+        let errors = [
+            Error::CidMap { cids: 0, glyphs: 0 },
+            Error::NotdefCid { cid: 0 },
+            Error::CidTwice {
+                cid: 0,
+                glyphs: [0, 0],
+            },
+            Error::Unkeyed { glyph: 0 },
+            Error::NoSuchGlyph {
+                glyph: 0,
+                glyphs: 0,
+            },
+            Error::TooLarge { bytes: 0 },
+        ];
+        for error in &errors {
+            assert!(wrote.met(error), "{error:?}");
+        }
+        let output = Exhausted::Output { bytes: 0, limit: 0 };
+        let work = Exhausted::Work {
+            used: 0,
+            requested: 0,
+            limit: 0,
+        };
+        for exhausted in [output, work] {
+            assert!(wrote.ran_out(&exhausted), "{exhausted:?}");
+        }
+        for why in [R::SeacInCidFont, R::TooLong { bytes: 0 }] {
+            assert!(wrote.refused(&why), "{why:?}");
         }
     }
 
@@ -3191,8 +3292,9 @@ mod tests {
 
     /// `CFF_FONT_FUZZ_SEEDS` names a folder: writes each seed there as
     /// `<name>.cff`, a clean one as `clean-<name>.cff`, for the fuzzer to begin
-    /// from and another reader to judge; and each of the programs body's as
-    /// `programs-<name>.bin`.
+    /// from and another reader to judge; each of the programs body's as
+    /// `programs-<name>.bin`; and each of the subset body's as
+    /// `subset-<keying>-<reading>-<name>.bin`.
     #[test]
     #[ignore = "needs CFF_FONT_FUZZ_SEEDS, a folder to write the seeds to"]
     fn the_seeds_are_written() {
@@ -3209,6 +3311,10 @@ mod tests {
         }
         for seed in program_seeds() {
             let name = std::format!("programs-{}.bin", seed.name);
+            std::fs::write(dir.join(name), &seed.data).unwrap();
+        }
+        for seed in subset_seeds() {
+            let name = std::format!("{}.bin", seed.stem());
             std::fs::write(dir.join(name), &seed.data).unwrap();
         }
     }

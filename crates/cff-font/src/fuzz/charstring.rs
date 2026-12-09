@@ -149,7 +149,7 @@ fn add<K: PartialEq>(kinds: &mut Vec<K>, kind: K) {
 /// The caps the input chooses, each byte taken to the constant's range: the
 /// argument stack's, the stem hints', the call depth's, a charstring's bytes
 /// (0 to 255) and the transient array's.
-fn chosen([stack, stems, depth, bytes, transient]: [u8; 5]) -> Caps {
+pub(super) fn chosen([stack, stems, depth, bytes, transient]: [u8; 5]) -> Caps {
     Caps::DEFAULT
         .with_argument_stack(usize::from(stack) % (ARGUMENT_STACK + 1))
         .with_stem_hints(usize::from(stems) % (STEM_HINTS + 1))

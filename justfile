@@ -1056,7 +1056,11 @@ msrv: tokenizer-msrv filters-msrv crypt-msrv cff-font-msrv objects-msrv structur
 # a glyph's Type 2 charstring and of a set of glyphs' closure, of a font set
 # read from any bytes and of programs cut from any bytes and built as a
 # font, under any caps and whatever hears its faults, with its subroutines'
-# summaries and without them; `objects`, pdf-objects' parser, by
+# summaries and without them; `subset`, cff-font's subset of a font read
+# from any bytes, as a font set, a font's shape built or programs cut and
+# built, to any glyphs, keyed by its source's keys, its GIDs or CIDs drawn,
+# under any caps and limits, read back and held to its source, and its own
+# subset itself; `objects`, pdf-objects' parser, by
 # ISO 32000-2's rules and PDFium's, its writer on what it read, and text
 # strings; `structure`, pdf-structure's reader; `write`, pdf-structure's writer, on
 # what its reader read; `content`, pdf-content-streams' tokens, operations,
@@ -1093,7 +1097,7 @@ msrv: tokenizer-msrv filters-msrv crypt-msrv cff-font-msrv objects-msrv structur
 # checker.
 # `structure`, `write` and `check` begin from the seeds pdf-lint's fuzz module
 # makes, `write`'s with the third byte its input has; `cff`, `charstrings`,
-# `content`, `semantics`, `color`, `images`, `fonts`, `embed`, `gfx`, `annots`, `forms`, `raster`, `linearize`, `pdfs` and `arlington` from those their own crates' fuzz modules make,
+# `subset`, `content`, `semantics`, `color`, `images`, `fonts`, `embed`, `gfx`, `annots`, `forms`, `raster`, `linearize`, `pdfs` and `arlington` from those their own crates' fuzz modules make,
 # `embed`'s by pdf-fonts with its `embed` feature, without which it has none,
 # and `forms`'s by pdf-forms with its `embed` feature, without which none
 # carries a fallback's program. The nightly is `fuzz_toolchain`. A third
@@ -1130,6 +1134,11 @@ fuzz target="tokenize" seconds="60" features="":
         CFF_FONT_FUZZ_SEEDS="$PWD/fuzz/seeds/charstrings" cargo test --locked -q -p cff-font --lib fuzz::tests::the_seeds_are_written -- --ignored --exact
         mkdir -p fuzz/corpus/charstrings
         cargo +{{ fuzz_toolchain }} fuzz run --target "$host" "${built[@]}" charstrings fuzz/corpus/charstrings fuzz/seeds/charstrings -- -dict=fuzz/charstrings.dict -max_total_time={{ seconds }} -timeout=10
+        ;;
+    subset)
+        CFF_FONT_FUZZ_SEEDS="$PWD/fuzz/seeds/subset" cargo test --locked -q -p cff-font --lib fuzz::tests::the_seeds_are_written -- --ignored --exact
+        mkdir -p fuzz/corpus/subset
+        cargo +{{ fuzz_toolchain }} fuzz run --target "$host" "${built[@]}" subset fuzz/corpus/subset fuzz/seeds/subset -- -dict=fuzz/charstrings.dict -max_total_time={{ seconds }} -timeout=10
         ;;
     objects)
         cargo +{{ fuzz_toolchain }} fuzz run --target "$host" "${built[@]}" objects -- -dict=fuzz/pdf.dict -max_total_time={{ seconds }} -timeout=10
@@ -1215,7 +1224,7 @@ fuzz target="tokenize" seconds="60" features="":
         cargo +{{ fuzz_toolchain }} fuzz run --target "$host" "${built[@]}" check fuzz/corpus/check fuzz/seeds/check -- -dict=fuzz/check.dict -max_total_time={{ seconds }} -timeout=10
         ;;
     *)
-        echo "just fuzz: tokenize, filters, crypt, cff, charstrings, objects, structure, write, content, semantics, color, images, fonts, embed, gfx, annots, forms, raster, linearize, pdfs, arlington or check" >&2
+        echo "just fuzz: tokenize, filters, crypt, cff, charstrings, subset, objects, structure, write, content, semantics, color, images, fonts, embed, gfx, annots, forms, raster, linearize, pdfs, arlington or check" >&2
         exit 2
         ;;
     esac
