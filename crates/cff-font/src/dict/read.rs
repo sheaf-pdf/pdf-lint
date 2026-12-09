@@ -958,6 +958,58 @@ mod tests {
         assert_eq!(faults, [(top(0), Fault::Operands(Operator::Ros))]);
     }
 
+    /// Of the operators that take a number, the nine that are an offset, a
+    /// size, a count, an index or a charstring type (Table 6), typed here,
+    /// are held to an integer of 0 or more: -1 and 1.5 set their entry
+    /// aside. Every other takes either. A CIDFont's operator is read after
+    /// an ROS.
+    #[test]
+    fn an_offset_count_index_or_charstring_type_alone_is_held_to_a_whole_number() {
+        use crate::dict::{Table, VARIANTS};
+        const WHOLE: [Operator; 9] = [
+            Operator::CharstringType,
+            Operator::Charset,
+            Operator::Encoding,
+            Operator::CharStrings,
+            Operator::SyntheticBase,
+            Operator::CidCount,
+            Operator::FdArray,
+            Operator::FdSelect,
+            Operator::Subrs,
+        ];
+        let ros = entry(&[391, 392, 0], Operator::Ros);
+        let mut held = Vec::new();
+        for &operator in VARIANTS {
+            if operator.operands() != Operands::Number {
+                continue;
+            }
+            let (kind, before, structure) = match operator.table() {
+                Table::TopDict => (Kind::Top, &[][..], Structure::TopDictIndex),
+                Table::CidFont => (Kind::Top, &ros[..], Structure::TopDictIndex),
+                Table::PrivateDict => (Kind::Private, &[][..], Structure::PrivateDict),
+            };
+            let at = Place::new(structure, AT + before.len());
+            let whole = WHOLE.contains(&operator);
+            for operand in [int(-1), real("1.5")] {
+                let bytes = [before, &operand, &op(operator)].concat();
+                let (dict, faults) = read(&bytes, kind);
+                let name = operator.name();
+                if whole {
+                    assert_eq!(faults, [(at, Fault::Operands(operator))], "{name}");
+                    assert_eq!(dict.get(operator), None, "{name}");
+                    assert_eq!(dict.written(operator), Some(at), "{name}");
+                } else {
+                    assert_eq!(faults, [], "{name}");
+                    assert_eq!(dict.get(operator).map(<[Number]>::len), Some(1), "{name}");
+                }
+            }
+            if whole {
+                held.push(operator);
+            }
+        }
+        assert_eq!(held, WHOLE, "each takes a number, in the tables' order");
+    }
+
     /// Of an operator given twice, the later good entry is kept; one set
     /// aside for a fault of its own displaces none.
     #[test]
@@ -1268,6 +1320,10 @@ mod tests {
         assert_eq!(dict.sid(Operator::Notice), Some(Sid::new(394)));
         let (_, faults) = read(&entry(&[390], Operator::Notice), Kind::Top);
         assert_eq!(faults, [], "a standard string");
+        // 64,999, the last SID of a string (Table 2), names none here, and
+        // isn't past the last.
+        let (_, faults) = read(&entry(&[64_999], Operator::Notice), Kind::Top);
+        assert_eq!(faults, [(top(0), Fault::NoString(Sid::MAX))]);
         let dict_bytes = entry(&[65_535], Operator::Notice);
         let (dict, faults) = read(&dict_bytes, Kind::Top);
         let sid = Sid::new(65_535);

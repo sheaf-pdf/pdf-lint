@@ -533,6 +533,31 @@ mod tests {
         assert_eq!(gids(font.encoding().unwrap()), expected(&[(1, 1), (2, 2)]));
     }
 
+    /// 64,999, the last SID of a string (Table 2), is no SID past it, in a
+    /// supplement as in the charset: it names no string here, and its code
+    /// shows the glyph the charset names by it.
+    #[test]
+    fn a_supplements_sid_of_64_999_is_no_sid_past_the_last() {
+        let mut font = Built {
+            charstrings: vec![vec![14]; 2],
+            charset: Some(charset_0(&[64_999])),
+            ..Built::default()
+        };
+        font.encoding = Some(supplemented(&encoding_0(&[]), &[(1, 64_999)]));
+        let built = font.build();
+        let (font, faults) = faulty(&built.data);
+        let supplement = in_encoding(&built, 2 + 1);
+        let charset = Place::new(Structure::Charset, built.charset.unwrap() + 1);
+        assert_eq!(
+            faults,
+            [
+                (charset, Fault::NoString(Sid::MAX)),
+                (supplement, Fault::NoString(Sid::MAX)),
+            ]
+        );
+        assert_eq!(gids(font.encoding().unwrap()), expected(&[(1, 1)]));
+    }
+
     /// The Standard Encoding over a charset of the font's own: each code
     /// shows the glyph the charset names by the code's SID (Note 4), and a
     /// code whose SID the charset doesn't name shows none.
@@ -690,7 +715,8 @@ mod tests {
     #[test]
     fn an_encodings_errors_are_at_their_places() {
         let mut cases: Vec<(Vec<u8>, Error)> = Vec::new();
-        for byte in [2, 0x7F, 0x82] {
+        // 0x40, 0x41 and 0xC0: the format is the low seven bits, not six.
+        for byte in [2, 0x7F, 0x82, 0x40, 0x41, 0xC0] {
             let built = named(4, Some(vec![byte, 0]), Vec::new());
             let why = Malformed::Format(byte);
             let at = in_encoding(&built, 0);

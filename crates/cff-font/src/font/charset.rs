@@ -902,6 +902,18 @@ mod tests {
         assert_eq!(charset.sid_to_gid(Sid::new(395)), Some(2));
         assert_eq!((font.glyph_name(1), font.glyph_name(2)), (None, None));
         assert_eq!(font.glyph_name(3), Some(&b"Fixture.alt"[..]));
+        // 64,999, the last SID of a string (Table 2), is no SID past it.
+        let built = named(4, Some(charset_0(&[64_999, 395, 394])), Vec::new());
+        let (font, faults) = faulty(&built.data);
+        let (first, second) = (in_charset(&built, 1), in_charset(&built, 3));
+        assert_eq!(
+            faults,
+            [
+                (first, Fault::NoString(Sid::MAX)),
+                (second, Fault::NoString(Sid::new(395))),
+            ]
+        );
+        assert_eq!(font.charset().sid_to_gid(Sid::MAX), Some(1));
     }
 
     /// A charset of the font's own charges a unit for its format, one for

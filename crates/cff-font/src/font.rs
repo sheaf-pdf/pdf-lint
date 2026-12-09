@@ -837,6 +837,19 @@ mod tests {
         assert_eq!(font.global_subrs().bias(), 0);
         assert_eq!(font.private(0).unwrap().local_subrs().unwrap().bias(), 0);
         assert_eq!(font.global_subrs().get(0), Some(&[11][..]));
+
+        // A CIDFont's Font DICTs' local subrs take its Top DICT's type: the
+        // fixture's second Font DICT has two, a bias of 107 under Type 2's
+        // and of 0 under Type 1's.
+        let local = |built: &FontAt| {
+            let font = clean(&built.data);
+            let local = font.private(1).unwrap().local_subrs().unwrap();
+            (font.charstring_type(), local.index().len(), local.bias())
+        };
+        assert_eq!(local(&Built::cid().build()), (2, 2, 107));
+        let mut type_1 = Built::cid();
+        type_1.top.push(entry(&[1], Operator::CharstringType));
+        assert_eq!(local(&type_1.build()), (1, 2, 0));
     }
 
     /// A name-keyed font without `Private` reads one of no bytes, with the
