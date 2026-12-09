@@ -4845,10 +4845,6 @@ mod tests {
     }
 
     impl<'o> Resolve<'o> for Failing<'o> {
-        fn resolve(&self, id: ObjectId) -> Option<&'o Object> {
-            self.try_resolve(id).ok().flatten()
-        }
-
         fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
             let named = (self.fails.iter()).find(|(n, _)| *n == id.number);
             let why = named.map(|&(_, why)| why).or_else(|| match self.once {

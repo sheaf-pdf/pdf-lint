@@ -3479,10 +3479,6 @@ fn unreadable_or_damaged_group_bc_and_tr_do_not_disturb_non_rasterizing_callers(
     }
 
     impl<'a> pdf_objects::Resolve<'a> for &'a SelectiveResolver {
-        fn resolve(&self, id: ObjectId) -> Option<&'a Object> {
-            self.good.get(&id)
-        }
-
         fn try_resolve(&self, id: ObjectId) -> Result<Option<&'a Object>, Unreadable> {
             if id == self.damaged_id {
                 Err(Unreadable::new(id, Why::Damaged, "damaged object"))

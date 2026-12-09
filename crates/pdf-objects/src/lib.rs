@@ -99,47 +99,43 @@ pub use version::Version;
 
 /// Resolves indirect [`ObjectId`] references to borrowed [`Object`]s.
 ///
-/// Missing objects return `None`, which PDF treats as `null` (ISO 32000-2 §7.3.10). The `'o`
+/// An absent object is `Ok(None)`, which PDF treats as `null` (ISO 32000-2 §7.3.10), and one the
+/// source holds but can't read is `Err(Unreadable)`, saying why: every implementation writes
+/// [`Resolve::try_resolve`], so none can say an object it couldn't read isn't there. The `'o`
 /// lifetime belongs to the trait rather than `&self`, allowing borrowed maps (`&'o BTreeMap`,
 /// `&'o HashMap`), reader references, smart pointers, and [`resolve_fn`] closures to implement
 /// `Resolve<'o>`.
 ///
-/// Use [`Resolve::try_resolve`] when distinguishing an absent object (`Ok(None)`) from an
-/// unreadable one (`Err(Unreadable)`).
-///
 /// ```
 /// use std::collections::BTreeMap;
 ///
-/// use pdf_objects::{Object, ObjectId, Resolve, resolve_fn};
+/// use pdf_objects::{Object, ObjectId, Resolve, Unreadable, resolve_fn};
 ///
 /// // Borrowed map directly implements `Resolve`.
 /// let objects = BTreeMap::from([(ObjectId::new(1, 0), Object::from(7))]);
-/// assert_eq!((&objects).resolve(ObjectId::new(1, 0)).and_then(Object::as_integer), Some(7));
-/// assert!((&objects).resolve(ObjectId::new(2, 0)).is_none());
+/// let seven = (&objects).try_resolve(ObjectId::new(1, 0));
+/// assert_eq!(seven.unwrap().and_then(Object::as_integer), Some(7));
+/// assert_eq!((&objects).try_resolve(ObjectId::new(2, 0)), Ok(None));
 ///
 /// // Wrap a closure with `resolve_fn`.
 /// let custom = resolve_fn(|id: ObjectId| objects.get(&id));
-/// assert_eq!(custom.resolve(ObjectId::new(1, 0)).and_then(Object::as_integer), Some(7));
+/// let seven = custom.try_resolve(ObjectId::new(1, 0));
+/// assert_eq!(seven.unwrap().and_then(Object::as_integer), Some(7));
 ///
 /// // Implement `Resolve` on a custom container reference.
 /// struct Store(BTreeMap<ObjectId, Object>);
 /// impl<'o> Resolve<'o> for &'o Store {
-///     fn resolve(&self, id: ObjectId) -> Option<&'o Object> {
-///         self.0.get(&id)
+///     fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
+///         Ok(self.0.get(&id))
 ///     }
 /// }
 /// let store = Store(objects);
-/// assert_eq!((&store).resolve(ObjectId::new(1, 0)).and_then(Object::as_integer), Some(7));
+/// let seven = (&store).try_resolve(ObjectId::new(1, 0));
+/// assert_eq!(seven.unwrap().and_then(Object::as_integer), Some(7));
 /// ```
 pub trait Resolve<'o> {
-    /// Looks up `id`, returning `None` if the object is absent or unreadable.
-    #[must_use]
-    fn resolve(&self, id: ObjectId) -> Option<&'o Object>;
-
     /// Looks up `id`, returning `Ok(None)` if absent or `Err(Unreadable)` if present in the
     /// source but unreadable.
-    ///
-    /// Defaults to `Ok(self.resolve(id))` for in-memory maps and [`ResolveFn`] closures.
     ///
     /// # Errors
     ///
@@ -147,8 +143,18 @@ pub trait Resolve<'o> {
     /// `id` resides in an object stream whose `/Filter` or `/DecodeParms` is unsupported or
     /// malformed (never [`Why::Detached`], which applies only to [`Streams::decoded`] and
     /// [`Streams::decoded_standard`]).
-    fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
-        Ok(self.resolve(id))
+    fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable>;
+
+    /// Looks up `id`, reading an object that doesn't read as one that isn't there: the lossy
+    /// reading of [`Resolve::try_resolve`], `self.try_resolve(id).ok().flatten()`, and no
+    /// implementation's to write.
+    ///
+    /// It's kept while callers move to [`Resolve::try_resolve`], and goes in a later release,
+    /// which names `try_resolve` `resolve`. A read that means to take an object that doesn't
+    /// read for none spells it out where it's meant.
+    #[must_use]
+    fn resolve(&self, id: ObjectId) -> Option<&'o Object> {
+        self.try_resolve(id).ok().flatten()
     }
 }
 
@@ -166,63 +172,44 @@ pub const fn resolve_fn<F>(f: F) -> ResolveFn<F> {
     ResolveFn(f)
 }
 
+/// A closure gives an object or none, so it never says why one doesn't read.
 impl<'o, F: Fn(ObjectId) -> Option<&'o Object> + ?Sized> Resolve<'o> for ResolveFn<F> {
-    fn resolve(&self, id: ObjectId) -> Option<&'o Object> {
-        (self.0)(id)
+    fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
+        Ok((self.0)(id))
     }
 }
 
 impl<'o, F: Fn(ObjectId) -> Option<&'o Object> + ?Sized> Resolve<'o> for &ResolveFn<F> {
-    fn resolve(&self, id: ObjectId) -> Option<&'o Object> {
-        (self.0)(id)
+    fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
+        Ok((self.0)(id))
     }
 }
 
 impl<'o> Resolve<'o> for &(dyn Resolve<'o> + '_) {
-    fn resolve(&self, id: ObjectId) -> Option<&'o Object> {
-        (**self).resolve(id)
-    }
-
     fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
         (**self).try_resolve(id)
     }
 }
 
 impl<'o> Resolve<'o> for &(dyn Resolve<'o> + Send + '_) {
-    fn resolve(&self, id: ObjectId) -> Option<&'o Object> {
-        (**self).resolve(id)
-    }
-
     fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
         (**self).try_resolve(id)
     }
 }
 
 impl<'o> Resolve<'o> for &(dyn Resolve<'o> + Send + Sync + '_) {
-    fn resolve(&self, id: ObjectId) -> Option<&'o Object> {
-        (**self).resolve(id)
-    }
-
     fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
         (**self).try_resolve(id)
     }
 }
 
 impl<'o, R: Resolve<'o> + ?Sized> Resolve<'o> for Box<R> {
-    fn resolve(&self, id: ObjectId) -> Option<&'o Object> {
-        (**self).resolve(id)
-    }
-
     fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
         (**self).try_resolve(id)
     }
 }
 
 impl<'o, R: Resolve<'o> + ?Sized> Resolve<'o> for &Box<R> {
-    fn resolve(&self, id: ObjectId) -> Option<&'o Object> {
-        (***self).resolve(id)
-    }
-
     fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
         (***self).try_resolve(id)
     }
@@ -230,10 +217,6 @@ impl<'o, R: Resolve<'o> + ?Sized> Resolve<'o> for &Box<R> {
 
 #[cfg(target_has_atomic = "ptr")]
 impl<'o, R: Resolve<'o> + ?Sized> Resolve<'o> for Arc<R> {
-    fn resolve(&self, id: ObjectId) -> Option<&'o Object> {
-        (**self).resolve(id)
-    }
-
     fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
         (**self).try_resolve(id)
     }
@@ -241,24 +224,21 @@ impl<'o, R: Resolve<'o> + ?Sized> Resolve<'o> for Arc<R> {
 
 #[cfg(target_has_atomic = "ptr")]
 impl<'o, R: Resolve<'o> + ?Sized> Resolve<'o> for &Arc<R> {
-    fn resolve(&self, id: ObjectId) -> Option<&'o Object> {
-        (***self).resolve(id)
-    }
-
     fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
         (***self).try_resolve(id)
     }
 }
 
+/// A map holds an object or doesn't, so it never says why one doesn't read.
 impl<'o> Resolve<'o> for &'o BTreeMap<ObjectId, Object> {
-    fn resolve(&self, id: ObjectId) -> Option<&'o Object> {
-        self.get(&id)
+    fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
+        Ok(self.get(&id))
     }
 }
 
 impl<'o, S: BuildHasher> Resolve<'o> for &'o HashMap<ObjectId, Object, S> {
-    fn resolve(&self, id: ObjectId) -> Option<&'o Object> {
-        self.get(&id)
+    fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
+        Ok(self.get(&id))
     }
 }
 
@@ -503,10 +483,6 @@ mod tests {
     fn unreadable_preserves_reason_and_hashes() {
         struct Locked;
         impl<'o> Resolve<'o> for Locked {
-            fn resolve(&self, _: ObjectId) -> Option<&'o Object> {
-                None
-            }
-
             fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
                 Err(Unreadable::new(id, Why::Locked, "password required"))
             }

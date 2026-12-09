@@ -3,8 +3,9 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use pdf_fixtures::fixture;
+use pdf_objects::limits::Bounds;
 use pdf_objects::parse::Parser;
-use pdf_objects::resolve_fn;
+use pdf_objects::{Why, resolve_fn};
 use pdf_structure::read::{self, Options, Reading};
 
 use super::*;
@@ -1719,15 +1720,11 @@ fn failing<'o>(
         why: Why,
     }
     impl<'o> Resolve<'o> for Failing<'o> {
-        fn resolve(&self, id: ObjectId) -> Option<&'o Object> {
-            self.objects.get(&id)
-        }
-
         fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
             if id == self.failing {
                 return Err(Unreadable::new(id, self.why, "said"));
             }
-            Ok(self.resolve(id))
+            Ok(self.objects.get(&id))
         }
     }
     Failing {
@@ -1797,6 +1794,111 @@ fn an_object_that_doesn_t_read_is_said_or_fails_the_walk_by_why() {
     assert_eq!(by(Rules::Pdfium).get(0).unwrap().dict, None);
     assert_eq!(by(Rules::Iso).len(), 1);
     assert_eq!(by(Rules::Iso).get(0).unwrap().id, Some(ObjectId::new(4, 0)));
+}
+
+/// A file of catalog 1 and page tree node 2, whose kids are page 3, in
+/// object stream 10, and page 5, written in the file. The stream is
+/// written with `dict` among its entries, its data as `encode` makes it,
+/// and with object 4, `before`, ahead of page 3 in it; the cross-reference
+/// stream says page 3 is its `index`th object.
+fn contained(dict: &str, encode: fn(&[u8]) -> Vec<u8>, before: &str, index: u16) -> Vec<u8> {
+    let mut file = b"%PDF-1.7\n%\xE2\xE3\xCF\xD3\n".to_vec();
+    let mut entries = BTreeMap::new();
+    for (n, body) in [
+        (1, "<< /Type /Catalog /Pages 2 0 R >>"),
+        (2, "<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>"),
+        (5, "<< /Type /Page /Parent 2 0 R >>"),
+    ] {
+        entries.insert(n, (1u8, file.len(), 0u16));
+        file.extend_from_slice(format!("{n} 0 obj\n{body}\nendobj\n").as_bytes());
+    }
+    let page = "<< /Type /Page /Parent 2 0 R >>";
+    let header = format!("4 0 3 {} ", before.len() + 1);
+    let data = format!("{before}\n{page}\n");
+    entries.insert(4, (2, 10, 0));
+    entries.insert(3, (2, 10, index));
+    entries.insert(10, (1, file.len(), 0));
+    let first = header.len();
+    let encoded = encode(format!("{header}{data}").as_bytes());
+    let length = encoded.len();
+    let head = format!("10 0 obj\n<< /Type /ObjStm {dict} /N 2 /First {first} /Length {length} >>");
+    file.extend_from_slice(format!("{head}\nstream\n").as_bytes());
+    file.extend_from_slice(&encoded);
+    file.extend_from_slice(b"\nendstream\nendobj\n");
+    let xref = file.len();
+    entries.insert(11, (1, xref, 0));
+    let rows: Vec<u8> = (0..12)
+        .flat_map(|n| {
+            let (kind, field, index) = entries.get(&n).copied().unwrap_or((0, 0, 0));
+            let field = u32::try_from(field).unwrap().to_be_bytes();
+            [&[kind][..], &field, &index.to_be_bytes()].concat()
+        })
+        .collect();
+    let head = format!(
+        "11 0 obj\n<< /Type /XRef /Size 12 /W [1 4 2] /Root 1 0 R /Length {} >>\nstream\n",
+        rows.len()
+    );
+    file.extend_from_slice(head.as_bytes());
+    file.extend_from_slice(&rows);
+    file.extend_from_slice(format!("\nendstream\nendobj\nstartxref\n{xref}\n%%EOF\n").as_bytes());
+    file
+}
+
+#[test]
+fn a_node_that_doesn_t_read_for_the_readers_reason_fails_the_walk() {
+    let filler = format!("({})", "x".repeat(200));
+    // Each read as a file is: its object stream's filter not one the
+    // reader takes; its data cut by the reading's bounds ahead of the
+    // page; and a page the stream doesn't have, the file's damage.
+    let filtered = contained("/Filter /XXXXXDecode", <[u8]>::to_vec, "null", 1);
+    let cut = contained("/Filter /FlateDecode", fixture::zlib, &filler, 1);
+    let damaged = contained("", <[u8]>::to_vec, "null", 7);
+    let mut bounded = Options::DEFAULT;
+    bounded.bounds = Bounds::DEFAULT.with_stream_bytes(64);
+    let page = ObjectId::new(3, 0);
+    for rules in [Rules::Pdfium, Rules::Iso] {
+        for (file, options, why) in [
+            (&filtered, &Options::DEFAULT, Why::Filter),
+            (&cut, &bounded, Why::Bounds),
+        ] {
+            let reading = Reading::open(&file[..], options).unwrap();
+            let catalog = catalog(&reading, reading.trailer().dict())
+                .unwrap()
+                .unwrap();
+            let mut kept = Kept::default();
+            let walked = pages(&reading, catalog, rules, &Lim::DEFAULT, &mut kept);
+            match walked {
+                Err(Error::Unreadable(unreadable)) => {
+                    assert_eq!((unreadable.id, unreadable.why), (page, why), "{rules:?}");
+                }
+                other => panic!("{why:?}, {rules:?}: {other:?}"),
+            }
+            assert_eq!(kept.faults(), [], "{why:?}, {rules:?}: never as none");
+        }
+        // Damaged, it's a page that isn't there, said.
+        let reading = Reading::open(&damaged[..], &Options::DEFAULT).unwrap();
+        let catalog = catalog(&reading, reading.trailer().dict())
+            .unwrap()
+            .unwrap();
+        let mut kept = Kept::default();
+        let walked = pages(&reading, catalog, rules, &Lim::DEFAULT, &mut kept).unwrap();
+        let said = Fault::Damaged { id: page };
+        assert_eq!(kept.faults().first(), Some(&said), "{rules:?}");
+        let ids: Vec<_> = walked.iter().map(|p| p.id).collect();
+        let five = Some(ObjectId::new(5, 0));
+        match rules {
+            Rules::Pdfium => assert_eq!(ids, [Some(page), five]),
+            _ => assert_eq!(ids, [five]),
+        }
+    }
+    // Unbounded, the stream that was cut reads, and so does its page.
+    let reading = Reading::open(&cut[..], &Options::DEFAULT).unwrap();
+    let catalog = catalog(&reading, reading.trailer().dict())
+        .unwrap()
+        .unwrap();
+    let walked = pages(&reading, catalog, Rules::Iso, &Lim::DEFAULT, &mut ()).unwrap();
+    assert_eq!(walked.get(0).and_then(|p| p.id), Some(page));
+    assert!(walked.get(0).and_then(|p| p.dict).is_some());
 }
 
 #[test]

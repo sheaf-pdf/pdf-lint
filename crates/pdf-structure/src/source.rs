@@ -2310,11 +2310,6 @@ fn lent(id: ObjectId, data: &[u8], limit: usize) -> Result<Cow<'_, [u8]>, Unread
 /// one that doesn't read, without why, which [`Resolve::try_resolve`] and
 /// [`Source::get`] say.
 impl<'o> Resolve<'o> for &'o Document {
-    fn resolve(&self, id: ObjectId) -> Option<&'o Object> {
-        let doc: &'o Document = self;
-        doc.object(id)
-    }
-
     fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
         let doc: &'o Document = self;
         match doc.objects.get(&id) {
@@ -2334,10 +2329,6 @@ impl<'o> Resolve<'o> for &'o Document {
 macro_rules! resolve_dyn_source {
     ($($bounds:tt)*) => {
         impl<'o> Resolve<'o> for &'o (dyn Source $($bounds)* + 'o) {
-            fn resolve(&self, id: ObjectId) -> Option<&'o Object> {
-                (**self).get(id).ok()
-            }
-
             fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
                 match (**self).get(id) {
                     Ok(object) => Ok(Some(object)),

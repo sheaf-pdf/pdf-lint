@@ -283,8 +283,9 @@ pub enum Error {
     #[error("an action chain exceeds ACTION_CHAIN")]
     TooLong,
     /// An object or string could not be read due to reader caps, a missing
-    /// password, or an I/O failure.
-    #[error("{0}")]
+    /// password, or an I/O failure. Its words and its `source()` are the
+    /// resolver's.
+    #[error(transparent)]
     Unreadable(#[from] Unreadable),
 }
 

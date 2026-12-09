@@ -36,10 +36,6 @@ impl<'o, O> Narrow<'o, O> {
 }
 
 impl<'a, 'o: 'a, O: Resolve<'o>> Resolve<'a> for Narrow<'o, O> {
-    fn resolve(&self, id: ObjectId) -> Option<&'a Object> {
-        self.inner.resolve(id)
-    }
-
     fn try_resolve(&self, id: ObjectId) -> Result<Option<&'a Object>, Unreadable> {
         self.inner.try_resolve(id)
     }
@@ -102,15 +98,6 @@ pub(crate) fn alloc_ephemeral_block<'o, O: Resolve<'o>>(
 }
 
 impl<'o, 'a: 'o, O: Resolve<'o>> Resolve<'o> for EphemeralOverlay<'a, O> {
-    fn resolve(&self, id: ObjectId) -> Option<&'o Object> {
-        if id.generation == EPHEMERAL_GEN
-            && let Some(obj) = self.extra.get(&id)
-        {
-            return Some(obj);
-        }
-        self.base.resolve(id)
-    }
-
     fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
         if id.generation == EPHEMERAL_GEN
             && let Some(obj) = self.extra.get(&id)

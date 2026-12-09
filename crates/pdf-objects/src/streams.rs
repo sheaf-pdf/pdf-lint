@@ -876,7 +876,7 @@ impl<S: Streams + ?Sized> Streams for Arc<S> {
 ///     _ => Err(Unreadable::new(id, Why::Damaged, format!("{id} R is missing"))),
 /// });
 ///
-/// assert_eq!(reader.resolve(ObjectId::new(1, 0)), Some(&font));
+/// assert_eq!(reader.try_resolve(ObjectId::new(1, 0)), Ok(Some(&font)));
 /// let cmap = reader.decoded(ObjectId::new(2, 0), 100).unwrap();
 /// assert!(cmap.starts_with(b"1 beginbfchar"));
 /// assert_eq!(reader.decoded(ObjectId::new(2, 0), 5).unwrap_err().why, Why::Limit);
@@ -912,20 +912,12 @@ impl<R: fmt::Debug, F> fmt::Debug for WithStreams<R, F> {
 }
 
 impl<'o, R: Resolve<'o>, F> Resolve<'o> for WithStreams<R, F> {
-    fn resolve(&self, id: ObjectId) -> Option<&'o Object> {
-        self.objects.resolve(id)
-    }
-
     fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
         self.objects.try_resolve(id)
     }
 }
 
 impl<'o, R: Resolve<'o>, F> Resolve<'o> for &WithStreams<R, F> {
-    fn resolve(&self, id: ObjectId) -> Option<&'o Object> {
-        self.objects.resolve(id)
-    }
-
     fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
         self.objects.try_resolve(id)
     }
@@ -1085,10 +1077,6 @@ mod tests {
         // Underlying `try_resolve` and stream errors propagate unchanged.
         struct Locked;
         impl<'o> Resolve<'o> for Locked {
-            fn resolve(&self, _: ObjectId) -> Option<&'o Object> {
-                None
-            }
-
             fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
                 Err(Unreadable::new(id, Why::Locked, "it wants a password"))
             }

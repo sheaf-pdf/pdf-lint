@@ -1534,10 +1534,6 @@ mod tests {
     }
 
     impl<'o> Resolve<'o> for &'o MixedStore {
-        fn resolve(&self, id: ObjectId) -> Option<&'o Object> {
-            self.objects.get(&id)
-        }
-
         fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
             if let Some(&why) = self.errors.get(&id) {
                 return Err(Unreadable::new(id, why, "unreadable test object"));

@@ -1169,10 +1169,6 @@ struct Within<'o, R>(R, std::marker::PhantomData<&'o ()>);
 
 #[cfg(feature = "text-layout")]
 impl<'a, 'o: 'a, R: Resolve<'o>> Resolve<'a> for Within<'o, R> {
-    fn resolve(&self, id: ObjectId) -> Option<&'a Object> {
-        self.0.resolve(id)
-    }
-
     fn try_resolve(&self, id: ObjectId) -> Result<Option<&'a Object>, Unreadable> {
         self.0.try_resolve(id)
     }

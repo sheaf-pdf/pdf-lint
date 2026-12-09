@@ -33,7 +33,7 @@
 //!   and `/AF` associated files, evaluate `/OCProperties` (`/OCG` and `/OCMD`) layer visibility,
 //!   and read or write `/ViewerPreferences` and catalog display properties.
 //!
-//! Spec departures are reported as [`Fault`]s to a [`Sink`](pdf_objects::fault::Sink) (skipped
+//! Spec departures are reported as [`Fault`]s to a [`Sink`] (skipped
 //! when `()` is passed). All walks stop at the crate's constants ([`TREE_DEPTH`], [`PAGE_DEPTH`],
 //! [`PAGES`] and the rest), and those that read what a file can make as large as it likes spend
 //! the call's [`Budget`](pdf_objects::limits::Budget): a unit of work for each name or number
@@ -117,8 +117,9 @@ pub use limits::{
     ACTION_CHAIN, OC_DEPTH, OUTLINE_DEPTH, PAGE_DEPTH, PAGES, TREE_DEPTH, XMP_BINDINGS, XMP_DEPTH,
 };
 
+use pdf_objects::fault::{Place, Sink};
 use pdf_objects::limits::HOPS;
-use pdf_objects::{Dict, Object, ObjectId, Resolve, Unreadable, Value, Why};
+use pdf_objects::{Dict, Object, ObjectId, Resolve, Triage, Unreadable, Value, Why};
 
 pub mod action;
 pub mod date;
@@ -141,15 +142,25 @@ pub mod tree;
 pub mod viewer;
 pub mod xmp;
 
+/// The error of one of the crate's reads that a caller keeps as the crate's:
+/// each arm is its module's error, its words and its `source()`, so a
+/// caller that matches on one finds it, by its kind, where it was.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum Error {
+    /// A destination, or the table of them, didn't read ([`dest::Error`]).
+    #[error(transparent)]
+    Dest(#[from] dest::Error),
+    /// An action chain didn't read ([`action::Error`]).
+    #[error(transparent)]
+    Action(#[from] action::Error),
+}
+
 /// Reborrows a [`Resolve`] value by shared reference (`Resolve` cannot have a
 /// blanket `&R` impl because closure resolvers implement `Resolve` directly).
 pub(crate) struct ByRef<'a, R>(pub(crate) &'a R);
 
 impl<'o, R: Resolve<'o>> Resolve<'o> for ByRef<'_, R> {
-    fn resolve(&self, id: ObjectId) -> Option<&'o Object> {
-        self.0.resolve(id)
-    }
-
     fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
         self.0.try_resolve(id)
     }
@@ -192,6 +203,50 @@ fn followed<'o, R: Resolve<'o>>(
         }
     }
     Err(too_long(last))
+}
+
+/// `value`, written in object `within`, followed: what it comes to, and the
+/// numbered object that is, `within` where it's written in place; none for
+/// null, a reference to nothing, or an object that doesn't read for the
+/// file's damage ([`Triage::Damaged`]), which is told to `sink` as
+/// [`Fault::Damaged`], at `value` in `within`.
+///
+/// # Errors
+///
+/// The resolver's [`Unreadable`] for an object that doesn't read for
+/// another reason, never read as none, and one of [`Why::Capped`] for a
+/// chain of [`HOPS`] references or more, as [`follow`] has them.
+pub(crate) fn reached<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
+    objects: &R,
+    value: &'o Object,
+    within: Option<ObjectId>,
+    sink: &mut S,
+) -> Result<Option<(&'o Object, Option<ObjectId>)>, Unreadable> {
+    let (mut at, mut last) = (value, None);
+    for _ in 0..HOPS {
+        match at.value() {
+            Value::Ref(id) => {
+                last = Some(*id);
+                match objects.try_resolve(*id).map_err(Unreadable::triage) {
+                    Ok(Some(object)) => at = object,
+                    Ok(None) => return Ok(None),
+                    Err(Triage::Damaged(_)) => {
+                        if sink.wants() {
+                            let place = Place::new(within, value.at());
+                            sink.fault(place, Fault::Damaged { id: *id });
+                        }
+                        return Ok(None);
+                    }
+                    Err(Triage::Limit(unreadable) | Triage::Propagate(unreadable)) => {
+                        return Err(unreadable);
+                    }
+                }
+            }
+            Value::Null => return Ok(None),
+            _ => return Ok(Some((at, last.or(within)))),
+        }
+    }
+    Err(too_long(last.unwrap_or(ObjectId::new(0, 0))))
 }
 
 /// The error of a chain of references that ends at `last` after too many.
@@ -248,6 +303,36 @@ pub fn catalog<'o, R: Resolve<'o>>(
 
 #[cfg(test)]
 mod tests {
+    use pdf_objects::{ObjectId, Unreadable, Why, chain};
+
+    use super::{Error, action, dest, outlines, pages, xmp};
+
+    /// An error that holds a failed read is that read, its words and its
+    /// `source()`, so the chain of them says it once; and the crate's error
+    /// is the module's, found where it was.
+    #[test]
+    fn an_error_that_holds_a_failed_read_says_it_once() {
+        let unread = Unreadable::new(ObjectId::new(4, 0), Why::Locked, "it takes a password");
+        let words = unread.to_string();
+        let each = [
+            chain(&action::Error::from(unread.clone())).to_string(),
+            chain(&dest::Error::from(unread.clone())).to_string(),
+            chain(&outlines::Error::from(unread.clone())).to_string(),
+            chain(&pages::Error::from(unread.clone())).to_string(),
+            chain(&xmp::XmpWhy::from(unread.clone())).to_string(),
+        ];
+        assert_eq!(each, [(); 5].map(|()| words.clone()));
+        let dest = Error::from(dest::Error::from(unread.clone()));
+        assert!(matches!(dest, Error::Dest(dest::Error::Unreadable(_))));
+        assert_eq!(chain(&dest).to_string(), words);
+        let action = Error::from(action::Error::from(unread));
+        assert!(matches!(
+            action,
+            Error::Action(action::Error::Unreadable(_))
+        ));
+        assert_eq!(chain(&action).to_string(), words);
+    }
+
     /// The README is shown on crates.io and docs.rs, where a path beside
     /// the crate reaches nothing: its licence links are the repository's
     /// URLs, the manifest's `repository` and the file, and no link of it

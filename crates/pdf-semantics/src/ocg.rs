@@ -16,11 +16,12 @@ use pdf_objects::{Dict, Object, ObjectId, Resolve, Span, Str, Unreadable, Value,
 
 use crate::info::{Len, len};
 use crate::phases::phase;
-use crate::{Fault, HOPS, OC_DEPTH, too_long};
+use crate::{Fault, OC_DEPTH, reached};
 
 /// Base visibility state of optional content groups in a configuration
 /// (`/BaseState`, ISO 32000-2 §8.11.4.3 Table 99).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum BaseState {
     /// `/ON` (default): initialize all groups to visible before applying `/OFF`.
     #[default]
@@ -47,6 +48,7 @@ impl BaseState {
 /// Membership visibility policy on an `/OCMD` dictionary (`/P`, ISO 32000-2
 /// §8.11.2.2 Table 97).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum VisibilityPolicy {
     /// `/AllOn`: visible iff every listed `/OCG` is ON.
     AllOn,
@@ -74,6 +76,9 @@ impl VisibilityPolicy {
 }
 
 /// Boolean visibility expression (`/VE` on `/OCMD`, ISO 32000-2 §8.11.2.2.2).
+///
+/// Exhaustive on purpose: an expression is a group or the three operators
+/// the clause defines, and one evaluating it must meet each kind of node.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VisibilityExpr {
     /// Leaf reference to an `/OCG` dictionary.
@@ -212,6 +217,9 @@ impl fmt::Debug for Ocg {
 
 /// Node in a configuration's `/Order` layer-panel presentation tree
 /// (ISO 32000-2 §8.11.4.3 Table 99).
+///
+/// Exhaustive on purpose: an `/Order` array holds groups and arrays of
+/// them, nothing else.
 #[derive(Clone, PartialEq, Eq)]
 pub enum OcOrderItem {
     /// Indirect reference to an `/OCG`.
@@ -1050,34 +1058,6 @@ fn say<S: Sink<Fault> + ?Sized>(
     if sink.wants() {
         sink.fault(Place::new(id, at), fault);
     }
-}
-
-fn reached<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
-    objects: &R,
-    value: &'o Object,
-    within: Option<ObjectId>,
-    sink: &mut S,
-) -> Result<Option<(&'o Object, Option<ObjectId>)>, Unreadable> {
-    let (mut at, mut last) = (value, None);
-    for _ in 0..HOPS {
-        match at.value() {
-            Value::Ref(id) => {
-                last = Some(*id);
-                match objects.try_resolve(*id) {
-                    Ok(Some(obj)) => at = obj,
-                    Ok(None) => return Ok(None),
-                    Err(u) if u.why == Why::Damaged => {
-                        say(sink, within, value.at(), Fault::Damaged { id: *id });
-                        return Ok(None);
-                    }
-                    Err(u) => return Err(u),
-                }
-            }
-            Value::Null => return Ok(None),
-            _ => return Ok(Some((at, last.or(within)))),
-        }
-    }
-    Err(too_long(last.unwrap_or(ObjectId::new(0, 0))))
 }
 
 #[cfg(test)]

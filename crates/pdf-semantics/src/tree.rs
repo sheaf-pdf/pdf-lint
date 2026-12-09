@@ -53,7 +53,7 @@ use std::fmt;
 use std::iter::FusedIterator;
 
 use pdf_objects::fault::{Place, Sink};
-use pdf_objects::{Dict, Object, ObjectId, Resolve, Span, Unreadable, Value, Why};
+use pdf_objects::{Dict, Object, ObjectId, Resolve, Span, Triage, Unreadable, Value};
 
 use pdf_objects::limits::{Budget, HOPS};
 
@@ -494,10 +494,10 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault>, K: Key<'o>> Walk<'o, R, S, K> {
     /// error where an object on the way is past a cap or takes a password,
     /// said as not checked.
     fn for_check(&mut self, written: &'o Object) -> Result<Option<&'o Object>, ()> {
-        match followed(&self.objects, written) {
+        match followed(&self.objects, written).map_err(Unreadable::triage) {
             Ok(object) => Ok(object),
-            Err(unreadable) if unreadable.why == Why::Damaged => Ok(None),
-            Err(unreadable) => {
+            Err(Triage::Damaged(_)) => Ok(None),
+            Err(Triage::Limit(unreadable) | Triage::Propagate(unreadable)) => {
                 let (id, why) = (unreadable.id, unreadable.why);
                 self.say(written.at(), Fault::Unchecked { id, why });
                 Err(())
@@ -539,14 +539,16 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault>, K: Key<'o>> Walk<'o, R, S, K> {
                         self.say(at.at(), Fault::TreeRepeated { id: *id });
                         return Ok(Reached::Repeated);
                     }
-                    match self.objects.try_resolve(*id) {
+                    match self.objects.try_resolve(*id).map_err(Unreadable::triage) {
                         Ok(Some(object)) => at = object,
                         Ok(None) => return Ok(Reached::Nothing),
-                        Err(unreadable) if unreadable.why == Why::Damaged => {
+                        Err(Triage::Damaged(_)) => {
                             self.lost(at.at(), Fault::Damaged { id: *id });
                             return Ok(Reached::Damaged);
                         }
-                        Err(unreadable) => return Err(unreadable),
+                        Err(Triage::Limit(unreadable) | Triage::Propagate(unreadable)) => {
+                            return Err(unreadable);
+                        }
                     }
                 }
                 Value::Null => return Ok(Reached::Nothing),
@@ -559,14 +561,16 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault>, K: Key<'o>> Walk<'o, R, S, K> {
     /// The key written as `written`, its references followed; none when it
     /// isn't one, and said.
     fn key(&mut self, written: &'o Object) -> Result<Option<K>, Unreadable> {
-        let key = match followed(&self.objects, written) {
+        let key = match followed(&self.objects, written).map_err(Unreadable::triage) {
             Ok(key) => key,
-            Err(unreadable) if unreadable.why == Why::Damaged => {
+            Err(Triage::Damaged(unreadable)) => {
                 let id = unreadable.id;
                 self.lost(written.at(), Fault::Damaged { id });
                 return Ok(None);
             }
-            Err(unreadable) => return Err(unreadable),
+            Err(Triage::Limit(unreadable) | Triage::Propagate(unreadable)) => {
+                return Err(unreadable);
+            }
         };
         let fault = match key.map(K::read) {
             Some(Ok(key)) => return Ok(Some(key)),

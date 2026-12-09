@@ -525,10 +525,6 @@ struct Failing<'o> {
 }
 
 impl<'o> Resolve<'o> for Failing<'o> {
-    fn resolve(&self, id: ObjectId) -> Option<&'o Object> {
-        self.try_resolve(id).ok().flatten()
-    }
-
     fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
         match self.why {
             Some(why) if (self.fails >> (id.number % 8)) & 1 == 1 => {

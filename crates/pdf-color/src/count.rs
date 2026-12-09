@@ -13,7 +13,7 @@
 //! accessors read them ([`integer`], [`float`]).
 
 use pdf_objects::limits::Budget;
-use pdf_objects::{Object, ObjectId, Resolve, Unreadable, Value, Why};
+use pdf_objects::{Object, ObjectId, Resolve, Triage, Unreadable, Value};
 
 use crate::function::{self, Shape};
 use crate::limits::Caps;
@@ -71,9 +71,9 @@ const MOST_UNDERLYING: u32 = 16;
 /// # Errors
 ///
 /// [`Unreadable`], whole, for any failure to read an object but one that's
-/// [`Why::Damaged`]: an object past a reader's cap, locked, or a source that
-/// didn't give its bytes. An object that's damaged isn't there, as it isn't
-/// for PDFium.
+/// [`Why::Damaged`](pdf_objects::Why::Damaged): an object past a reader's
+/// cap, locked, or a source that didn't give its bytes. An object that's
+/// damaged isn't there, as it isn't for PDFium.
 pub fn components<'o, R: Resolve<'o>>(
     objects: R,
     value: &'o Object,
@@ -149,15 +149,17 @@ pub(crate) fn counted_under<'o, R: Resolve<'o>>(
     })
 }
 
-/// Object `id`, or none where it isn't there: one that's [`Why::Damaged`] is
-/// read as one that isn't, and any other failure is the `Err`.
+/// Object `id`, or none where it isn't there: one that's
+/// [`Why::Damaged`](pdf_objects::Why::Damaged) is read as one that isn't
+/// ([`Triage::Damaged`]), and any other failure is the `Err`.
 pub(crate) fn look<'o, R: Resolve<'o>>(
     objects: &R,
     id: ObjectId,
 ) -> Result<Option<&'o Object>, Unreadable> {
-    match objects.try_resolve(id) {
-        Err(unreadable) if unreadable.why == Why::Damaged => Ok(None),
-        read => read,
+    match objects.try_resolve(id).map_err(Unreadable::triage) {
+        Ok(read) => Ok(read),
+        Err(Triage::Damaged(_)) => Ok(None),
+        Err(Triage::Limit(unreadable) | Triage::Propagate(unreadable)) => Err(unreadable),
     }
 }
 
@@ -603,7 +605,7 @@ mod tests {
 
     use pdf_objects::limits::Bounds;
     use pdf_objects::parse::Parser;
-    use pdf_objects::resolve_fn;
+    use pdf_objects::{Why, resolve_fn};
 
     use super::*;
 
@@ -1307,11 +1309,11 @@ mod tests {
     }
 
     impl<'a> Resolve<'a> for &Counting<'a> {
-        fn resolve(&self, id: ObjectId) -> Option<&'a Object> {
+        fn try_resolve(&self, id: ObjectId) -> Result<Option<&'a Object>, Unreadable> {
             self.asked.set(self.asked.get() + 1);
             // What the budget's there to stop, stopped here if it doesn't.
             assert!(self.asked.get() <= 1 << 16, "asked without end");
-            self.objects.get(&id)
+            Ok(self.objects.get(&id))
         }
     }
 
@@ -1416,10 +1418,6 @@ mod tests {
     }
 
     impl<'a> Resolve<'a> for Failing {
-        fn resolve(&self, _: ObjectId) -> Option<&'a Object> {
-            None
-        }
-
         fn try_resolve(&self, id: ObjectId) -> Result<Option<&'a Object>, Unreadable> {
             Err(Unreadable::new(id, self.why, "it fails"))
         }

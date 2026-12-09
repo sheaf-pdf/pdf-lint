@@ -61,10 +61,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use pdf_crypt::KeyCheck;
 use pdf_filters::{Backend, Encoder, Level, Prediction, Unencodable};
-use pdf_objects::Resolve;
 use pdf_objects::object::{Dict, Object, ObjectId, Span, Value};
 use pdf_objects::serialize::{self, Refused, Renumber};
 use pdf_objects::version::Version;
+use pdf_objects::{Resolve, Unreadable};
 use sha2::{Digest, Sha256};
 
 use crate::crypt::Get;
@@ -1460,12 +1460,14 @@ impl<'b> Given<'b> {
     }
 }
 
+/// It never says why an object doesn't read: one the reading doesn't is none,
+/// as the reading keeps it ([`sealed::Reads::object`]).
 impl<'b> Resolve<'b> for Given<'b> {
-    fn resolve(&self, id: ObjectId) -> Option<&'b Object> {
-        match self.index.get(&id) {
+    fn try_resolve(&self, id: ObjectId) -> Result<Option<&'b Object>, Unreadable> {
+        Ok(match self.index.get(&id) {
             Some(&i) => Some(self.bodies[i].1.object()),
-            None => self.from?.object(id),
-        }
+            None => self.from.and_then(|from| from.object(id)),
+        })
     }
 }
 

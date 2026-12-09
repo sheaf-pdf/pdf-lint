@@ -102,8 +102,9 @@ pub enum Error {
     /// The metadata stream's packet wasn't read (pdf-semantics'). Boxed, as
     /// it holds what was read, which would make every result of the facade's
     /// as large. Its `Debug` gives the claims read and the XML reader's words
-    /// by their length, not the packet's text.
-    #[error("{0}")]
+    /// by their length, not the packet's text. Its words and its `source()`
+    /// are pdf-semantics' error's: where the packet stopped, and why.
+    #[error(transparent)]
     Xmp(Box<xmp::Error>),
     /// The file's linearization wasn't checked, or a document wasn't written
     /// linearized (pdf-linearize's). Its words and its `source()` are

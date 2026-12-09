@@ -777,10 +777,6 @@ where
     struct Shorten<'o, 'b, O>(O, std::marker::PhantomData<(&'o (), &'b ())>);
 
     impl<'o: 'b, 'b, O: Resolve<'o>> Resolve<'b> for Shorten<'o, 'b, O> {
-        fn resolve(&self, id: pdf_objects::ObjectId) -> Option<&'b Object> {
-            self.0.resolve(id)
-        }
-
         fn try_resolve(&self, id: pdf_objects::ObjectId) -> Result<Option<&'b Object>, Unreadable> {
             self.0.try_resolve(id)
         }

@@ -1895,11 +1895,11 @@ struct Counting<'a> {
 }
 
 impl<'a> Resolve<'a> for Counting<'a> {
-    fn resolve(&self, at: ObjectId) -> Option<&'a Object> {
+    fn try_resolve(&self, at: ObjectId) -> Result<Option<&'a Object>, pdf_objects::Unreadable> {
         if at == id(1) {
             self.reads.set(self.reads.get() + 1);
         }
-        self.objects.get(&at)
+        Ok(self.objects.get(&at))
     }
 }
 

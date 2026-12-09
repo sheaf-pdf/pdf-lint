@@ -1866,23 +1866,6 @@ fn first_id(doc: &Document) -> Vec<u8> {
 /// say. A read the source stops keeps nothing, so asked again it reads, and
 /// it's counted ([`Reading::failed_resolves`]).
 impl<'o, S: ByteSource> Resolve<'o> for &'o Reading<S> {
-    fn resolve(&self, id: ObjectId) -> Option<&'o Object> {
-        let reading: &'o Reading<S> = self;
-        match reading.source.whole() {
-            Some(file) => {
-                let Ok(object) = reading.reader.resolve(InMemory(file), id);
-                object
-            }
-            None => match reading.reader.resolve(reading.by_position(), id) {
-                Ok(object) => object,
-                Err(_) => {
-                    reading.failed_resolves.fetch_add(1, Ordering::Relaxed);
-                    None
-                }
-            },
-        }
-    }
-
     fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
         let reading: &'o Reading<S> = self;
         let got = match reading.source.whole() {

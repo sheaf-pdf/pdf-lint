@@ -231,8 +231,8 @@ use std::fmt::{self, Write as _};
 use std::num::ParseIntError;
 use std::rc::Rc;
 
-use pdf_objects::Resolve;
 use pdf_objects::limits::{Bounds, Budget};
+use pdf_objects::{Resolve, Unreadable};
 use pdf_semantics::PAGE_DEPTH;
 use pdf_semantics::date::Date;
 use pdf_structure::pdf_filters;
@@ -2016,15 +2016,22 @@ struct AsOf<'a> {
 }
 
 impl<'a> Resolve<'a> for AsOf<'a> {
-    fn resolve(&self, id: ObjectId) -> Option<&'a Object> {
+    /// The file's object, or why it doesn't read, as the reading says of the
+    /// last revision (`Unread::unreadable`): so a predicate that asks why,
+    /// such as `fn:InNameTree`, can't tell of an earlier revision what it
+    /// can't of the last.
+    fn try_resolve(&self, id: ObjectId) -> Result<Option<&'a Object>, Unreadable> {
         if written_since(self.written, self.revision, id) {
             let earlier = (self.reads).and_then(|reads| reads.earlier(self.revision, id));
             if earlier.is_none() {
                 self.marked.set(true);
             }
-            return earlier;
+            return Ok(earlier);
         }
-        self.source.get(id).ok()
+        match self.source.get(id) {
+            Ok(object) => Ok(Some(object)),
+            Err(unread) => unread.unreadable(id).map_or(Ok(None), Err),
+        }
     }
 }
 
@@ -11361,10 +11368,6 @@ mod tests {
     }
 
     impl<'a> Resolve<'a> for Failing<'a> {
-        fn resolve(&self, id: ObjectId) -> Option<&'a Object> {
-            self.try_resolve(id).ok().flatten()
-        }
-
         fn try_resolve(&self, id: ObjectId) -> Result<Option<&'a Object>, Unreadable> {
             match self.fails.iter().find(|(n, _)| *n == id.number) {
                 Some(&(_, why)) => Err(Unreadable::new(id, why, "made to fail")),
@@ -11474,6 +11477,57 @@ mod tests {
             in_name_tree(&file, &root, b"k"),
             Truth::Unknown("fn:InNameTree".to_string())
         );
+    }
+
+    /// An earlier revision's trailer reads the file's objects as the last
+    /// one's does, saying why one doesn't read: so `fn:InNameTree` of a tree
+    /// with a node that doesn't read can't say a key is missing from it, of
+    /// the first trailer as of the last, where the first's resolver read the
+    /// node as none and the key as missing.
+    #[test]
+    fn an_earlier_trailers_name_tree_with_a_node_that_doesnt_read_cant_say_a_key_is_missing() {
+        let mut file = Sections::new("1.7");
+        file.object(
+            1,
+            "<< /Type /Catalog /Pages 2 0 R /Names << /Dests 3 0 R >> >>",
+        )
+        .object(2, PAGES)
+        .object(3, "<< /Kids [4 0 R 5 0 R] >>")
+        .object(4, "<< /Limits [(a) (a)] /Names [(a) 0] >>")
+        .object(5, "<< /Limits [(k) (k)] /Names [(k) 0 >>");
+        let first = file.table(&[0, 1, 2, 3, 4, 5], "/Size 6 /Root 1 0 R");
+        file.end(first).object(6, "<< /Title (New) >>");
+        let second = file.table(
+            &[6],
+            &format!("/Size 7 /Root 1 0 R /Info 6 0 R /Prev {first}"),
+        );
+        file.end(second);
+        let doc = bytes::document(&file.out, &bytes::Options::DEFAULT);
+        let revisions = doc.revisions();
+        assert_eq!(revisions.len(), 2);
+        let (root, unknown) = (r(3), Truth::Unknown("fn:InNameTree".to_string()));
+        let (keys, whole) = name_tree_keys(&doc, &root);
+        assert_eq!((keys.as_slice(), whole), (&[&b"a"[..]][..], false));
+        // The last trailer, through the document.
+        let last = FileCx::new(doc.trailer().dict(), Version::new(1, 7), &doc);
+        assert_eq!(in_name_tree(&last, &root, b"a"), Truth::True);
+        assert_eq!(in_name_tree(&last, &root, b"k"), unknown);
+        // The first, through the objects its revision had.
+        let (written, marked) = (listed_last(revisions), Cell::new(false));
+        let as_of = AsOf {
+            source: &doc,
+            reads: None,
+            written: &written,
+            revision: 1,
+            marked: &marked,
+        };
+        let damaged = as_of.try_resolve(ObjectId::new(5, 0)).unwrap_err();
+        assert_eq!(damaged.why, pdf_objects::Why::Damaged);
+        let trailer = revisions[0].trailer.dict();
+        let first = FileCx::new(trailer, Version::new(1, 7), as_of);
+        assert_eq!(in_name_tree(&first, &root, b"a"), Truth::True);
+        assert_eq!(in_name_tree(&first, &root, b"k"), unknown);
+        assert!(!marked.get(), "nothing it read was written over since");
     }
 
     /// The name trees of pdf-lint's fixtures, the fuzzer's seeds, over a

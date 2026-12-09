@@ -66,10 +66,6 @@ struct Asked<'c> {
 }
 
 impl Resolve<'static> for Asked<'_> {
-    fn resolve(&self, id: ObjectId) -> Option<&'static Object> {
-        self.try_resolve(id).ok().flatten()
-    }
-
     fn try_resolve(&self, id: ObjectId) -> Result<Option<&'static Object>, Unreadable> {
         self.asked.borrow_mut().push(id.number);
         if let Some((_, why)) = self.failing.iter().find(|(n, _)| *n == id.number) {

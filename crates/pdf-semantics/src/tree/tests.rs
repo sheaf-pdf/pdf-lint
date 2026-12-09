@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use pdf_fixtures::fixture::{self, Body, Xref};
 use pdf_objects::limits::Bounds;
 use pdf_objects::parse::Parser;
-use pdf_objects::{Str, dict, resolve_fn, serialize};
+use pdf_objects::{Str, Why, dict, resolve_fn, serialize};
 use pdf_structure::read::{self, ByteSource, Options, Reading};
 use pdf_structure::source::Document;
 
@@ -77,15 +77,11 @@ impl<'o> Saying<'o> {
 }
 
 impl<'o> Resolve<'o> for &Saying<'o> {
-    fn resolve(&self, id: ObjectId) -> Option<&'o Object> {
-        self.objects.get(&id)
-    }
-
     fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
         self.asked.set(self.asked.get() + 1);
         match self.says.get(&id) {
             Some(why) => Err(Unreadable::new(id, *why, "said")),
-            None => Ok(self.resolve(id)),
+            None => Ok(self.objects.get(&id)),
         }
     }
 }

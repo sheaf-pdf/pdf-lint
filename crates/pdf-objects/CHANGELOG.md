@@ -26,6 +26,7 @@
 ### Changed
 
 - **Breaking:** `Why::Capped` is now a constant cap alone (the parser's nesting and values, a filter chain past `FILTERS`, a chain through `HOPS`); a reading's own `Bounds` are `Why::Bounds`. `Why` is not exhaustive, so this compiles as it did, but a match that names `Capped` meets the bounds as `Bounds`, and should name both where it treats them alike.
+- **Breaking:** `Resolve` has one required method, `try_resolve`, which says why an object doesn't read. `resolve` is provided, the lossy reading of it (`try_resolve(id).ok().flatten()`), kept while callers move to `try_resolve`, and goes in a later alpha. An implementation that wrote only `resolve` writes `try_resolve`, so none can claim to never fail by leaving it out; one that wraps another (`Box`, `Arc`, `&dyn Resolve`, `WithStreams`) forwards `try_resolve` alone. A closure's (`ResolveFn`) and a map's never fail.
 - **Breaking:** `StandardFilter` is `#[non_exhaustive]`, as a later edition or an extension may add a filter the generic pipeline decodes. `Value`, `Str`, `Form`, `parse::Body`, `FilterPredictor` and `FilterChainError` are documented as exhaustive on purpose.
 - **Breaking:** Removed `Object::as_written_mut` in favor of `Object::decrypt` (`Decrypt`) and `Object::mark_strings_plain`, ensuring every structural mutation unconditionally clears spans.
 - **Breaking:** Encapsulated `Place::at` behind `Place::at()` / `Place::decoded()` (mutually exclusive compact storage keeping `Place <= 48` bytes on 64-bit targets).

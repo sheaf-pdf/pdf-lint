@@ -75,11 +75,6 @@ struct Counting<'c, R> {
 }
 
 impl<'o, R: Resolve<'o>> Resolve<'o> for Counting<'_, R> {
-    fn resolve(&self, id: ObjectId) -> Option<&'o Object> {
-        self.asked.set(self.asked.get() + 1);
-        self.objects.resolve(id)
-    }
-
     fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
         self.asked.set(self.asked.get() + 1);
         self.objects.try_resolve(id)
@@ -93,10 +88,6 @@ struct Failing {
 }
 
 impl<'o> Resolve<'o> for Failing {
-    fn resolve(&self, _: ObjectId) -> Option<&'o Object> {
-        None
-    }
-
     fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
         match self.why {
             Some(why) => Err(Unreadable::new(id, why, "made to fail")),
@@ -211,10 +202,6 @@ struct FailingSome<R> {
 }
 
 impl<'o, R: Resolve<'o>> Resolve<'o> for FailingSome<R> {
-    fn resolve(&self, id: ObjectId) -> Option<&'o Object> {
-        self.try_resolve(id).ok().flatten()
-    }
-
     fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
         if id.number.is_multiple_of(self.every) {
             return Err(Unreadable::new(id, self.why, "made to fail"));

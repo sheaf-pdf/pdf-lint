@@ -43,9 +43,9 @@ impl Pdf {
 }
 
 impl<'o> Resolve<'o> for &'o Pdf {
-    fn resolve(&self, id: ObjectId) -> Option<&'o Object> {
+    fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
         let pdf: &'o Pdf = self;
-        pdf.objects.get(&id)
+        Ok(pdf.objects.get(&id))
     }
 }
 
@@ -1676,10 +1676,6 @@ struct Failing<'o> {
 }
 
 impl<'o> Resolve<'o> for Failing<'o> {
-    fn resolve(&self, id: ObjectId) -> Option<&'o Object> {
-        self.try_resolve(id).ok().flatten()
-    }
-
     fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
         if id == self.failing {
             return Err(Unreadable::new(id, self.why, "it doesn't read"));
@@ -3240,9 +3236,9 @@ struct Counting<'c, 'o> {
 }
 
 impl<'o> Resolve<'o> for Counting<'_, 'o> {
-    fn resolve(&self, id: ObjectId) -> Option<&'o Object> {
+    fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
         self.asked.set(self.asked.get() + 1);
-        self.pdf.objects.get(&id)
+        Ok(self.pdf.objects.get(&id))
     }
 }
 
@@ -5022,9 +5018,9 @@ fn streams_go_on_the_type_and_a_font_is_read_over_a_reference() {
         objects: HashMap<ObjectId, Object>,
     }
     impl<'o> Resolve<'o> for &'o Source {
-        fn resolve(&self, id: ObjectId) -> Option<&'o Object> {
+        fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
             let source: &'o Source = self;
-            source.objects.get(&id)
+            Ok(source.objects.get(&id))
         }
     }
     impl Streams for Source {

@@ -15,10 +15,11 @@ use pdf_objects::{Dict, Object, ObjectId, Resolve, Span, Str, Unreadable, Value,
 
 use crate::info::len;
 use crate::phases::phase;
-use crate::{Fault, HOPS, too_long};
+use crate::{Fault, reached};
 
 /// Catalog `/PageLayout` page arrangement (ISO 32000-2 §7.7.2 Table 29).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum PageLayout {
     /// `/SinglePage` (default): display one page at a time.
     #[default]
@@ -66,6 +67,7 @@ impl PageLayout {
 
 /// Catalog `/PageMode` initial panel state (ISO 32000-2 §7.7.2 Table 29).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum PageMode {
     /// `/UseNone` (default): neither document outline nor thumbnail images visible.
     #[default]
@@ -113,6 +115,7 @@ impl PageMode {
 
 /// `/NonFullScreenPageMode` in `/ViewerPreferences` (ISO 32000-2 §12.2 Table 147).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum NonFullScreenPageMode {
     /// `/UseNone` (default).
     #[default]
@@ -152,6 +155,7 @@ impl NonFullScreenPageMode {
 
 /// Predominant reading order (`/Direction`, ISO 32000-2 §12.2 Table 147).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Direction {
     /// `/L2R` (default): left-to-right.
     #[default]
@@ -184,6 +188,7 @@ impl Direction {
 /// Page boundary box name (`/ViewArea`, `/ViewClip`, `/PrintArea`, `/PrintClip`,
 /// ISO 32000-2 §12.2 Table 147).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum PageBoundary {
     /// `/MediaBox`.
     MediaBox,
@@ -227,6 +232,7 @@ impl PageBoundary {
 
 /// Print scaling preference (`/PrintScaling`, ISO 32000-2 §12.2 Table 147).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum PrintScaling {
     /// `/AppDefault` (default; `FPDF_VIEWERREF_GetPrintScaling` returns `true`).
     #[default]
@@ -258,6 +264,7 @@ impl PrintScaling {
 
 /// Duplex paper handling (`/Duplex`, ISO 32000-2 §12.2 Table 147).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Duplex {
     /// `/Simplex` (`FPDF_DUPLEXTYPE::Simplex = 1`): print single-sided.
     Simplex,
@@ -693,34 +700,6 @@ fn say<S: Sink<Fault> + ?Sized>(
     if sink.wants() {
         sink.fault(Place::new(id, at), fault);
     }
-}
-
-fn reached<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
-    objects: &R,
-    value: &'o Object,
-    within: Option<ObjectId>,
-    sink: &mut S,
-) -> Result<Option<(&'o Object, Option<ObjectId>)>, Unreadable> {
-    let (mut at, mut last) = (value, None);
-    for _ in 0..HOPS {
-        match at.value() {
-            Value::Ref(id) => {
-                last = Some(*id);
-                match objects.try_resolve(*id) {
-                    Ok(Some(obj)) => at = obj,
-                    Ok(None) => return Ok(None),
-                    Err(u) if u.why == Why::Damaged => {
-                        say(sink, within, value.at(), Fault::Damaged { id: *id });
-                        return Ok(None);
-                    }
-                    Err(u) => return Err(u),
-                }
-            }
-            Value::Null => return Ok(None),
-            _ => return Ok(Some((at, last.or(within)))),
-        }
-    }
-    Err(too_long(last.unwrap_or(ObjectId::new(0, 0))))
 }
 
 /// Serializes `prefs` into a `/ViewerPreferences` dictionary (omitting default

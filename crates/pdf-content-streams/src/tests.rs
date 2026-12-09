@@ -1055,10 +1055,6 @@ fn resources_are_reached_as_pdfium_reaches_them() {
 struct Failing(Why);
 
 impl<'o> Resolve<'o> for Failing {
-    fn resolve(&self, _: ObjectId) -> Option<&'o Object> {
-        None
-    }
-
     fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
         Err(Unreadable::new(id, self.0, "it fails"))
     }
@@ -4231,6 +4227,44 @@ fn a_page_s_stream_that_does_not_decode_is_joined_as_none_and_said() {
     let refused = join.push_contents(&pages.0, &contents);
     assert_eq!(refused, Err(Pushed::TooLarge(TooLarge { cap: 1 })));
     assert!(join.finish().undecoded().is_empty());
+}
+
+/// Each of the crate's errors that holds another is that error, its words
+/// and its `source()`, so the chain of it ([`pdf_objects::chain`]) writes the
+/// words it wrote, and each cause the error it holds has, once.
+#[test]
+fn an_error_that_holds_another_is_that_error() {
+    use std::error::Error as _;
+
+    use pdf_objects::chain;
+
+    #[derive(Debug, thiserror::Error)]
+    #[error("the decoder stopped")]
+    struct Stopped(#[source] Unreadable);
+
+    let unreadable = Unreadable::new(ObjectId::new(4, 0), Why::Locked, "4 0 R takes a password");
+    let decode = Pushed::Decode(Stopped(unreadable.clone()));
+    assert_eq!(decode.to_string(), "the decoder stopped");
+    assert_eq!(
+        decode.source().unwrap().to_string(),
+        "4 0 R takes a password"
+    );
+    let words = "the decoder stopped: 4 0 R takes a password";
+    assert_eq!(chain(&decode).to_string(), words);
+    let decode = Pushed::Decode(unreadable);
+    assert_eq!(chain(&decode).to_string(), "4 0 R takes a password");
+    assert!(decode.source().is_none());
+    let too_large: Pushed<Unreadable> = TooLarge { cap: 20 }.into();
+    let words = "its streams decode to more than 20 bytes";
+    assert_eq!(
+        (too_large.to_string(), chain(&too_large).to_string()),
+        (words.into(), words.into())
+    );
+    assert!(too_large.source().is_none());
+    let unheld = crate::ResError::from(crate::res::Unheld { object: 2 });
+    let words = "object 2 of the resource holds a stream whose data isn't in memory";
+    assert_eq!(chain(&unheld).to_string(), words);
+    assert!(unheld.source().is_none());
 }
 
 #[test]

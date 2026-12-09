@@ -46,8 +46,8 @@ pub struct Fonts {
 pub(crate) struct NoObjects;
 
 impl<'o> Resolve<'o> for NoObjects {
-    fn resolve(&self, _: ObjectId) -> Option<&'o Object> {
-        None
+    fn try_resolve(&self, _: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
+        Ok(None)
     }
 }
 

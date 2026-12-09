@@ -565,10 +565,6 @@ struct NarrowResolve<'o, O> {
 }
 
 impl<'d, 'o: 'd, O: Resolve<'o>> Resolve<'d> for NarrowResolve<'o, O> {
-    fn resolve(&self, id: ObjectId) -> Option<&'d Object> {
-        self.inner.resolve(id)
-    }
-
     fn try_resolve(&self, id: ObjectId) -> Result<Option<&'d Object>, pdf_objects::Unreadable> {
         self.inner.try_resolve(id)
     }

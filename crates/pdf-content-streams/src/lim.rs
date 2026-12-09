@@ -126,7 +126,7 @@ pub(crate) fn names_used(
     lim: &Lim,
     except: &[SpanAcross],
 ) -> Result<NameSet, Error> {
-    crate::names::names_used_as(content, res, lim.how(), &mut lim.budget(), except)
+    crate::names::names_used_as(content, res, lim.how(), except, &mut lim.budget())
 }
 
 /// [`kept`](crate::kept) under `lim`.
@@ -136,7 +136,7 @@ pub(crate) fn kept(
     lim: &Lim,
     drop: &[SpanAcross],
 ) -> Result<Kept, Error> {
-    crate::names::kept_as(content, res, lim.how(), &mut lim.budget(), drop)
+    crate::names::kept_as(content, res, lim.how(), drop, &mut lim.budget())
 }
 
 /// [`splice`](fn@crate::splice) under `lim`.
@@ -146,7 +146,7 @@ pub(crate) fn splice<'a>(
     lim: &Lim,
     drop: &[SpanAcross],
 ) -> Result<Vec<Cow<'a, [u8]>>, SpliceError> {
-    crate::splice::splice_as(content, res, lim.how(), &mut lim.budget(), drop)
+    crate::splice::splice_as(content, res, lim.how(), drop, &mut lim.budget())
 }
 
 /// [`splice_each`](crate::splice_each) under `lim`.
@@ -212,5 +212,5 @@ pub(crate) fn streams<'a>(
     lim: &Lim,
     rewrites: &[Rewrite],
 ) -> Result<Option<Vec<Cow<'a, [u8]>>>, SpliceError> {
-    spliced.streams_as(content, res, lim.how(), &mut lim.budget(), rewrites)
+    spliced.streams_as(content, res, lim.how(), rewrites, &mut lim.budget())
 }

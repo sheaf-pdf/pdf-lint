@@ -152,9 +152,10 @@ pub enum ResError {
     /// named where content draws with it.
     #[error("the resource has no objects")]
     Empty,
-    /// One of its objects holds a stream whose data isn't in memory.
-    #[error("{0}")]
-    Unheld(Unheld),
+    /// One of its objects holds a stream whose data isn't in memory: its
+    /// words, and its `source()`.
+    #[error(transparent)]
+    Unheld(#[from] Unheld),
 }
 
 /// A resource one of whose objects holds a stream whose data isn't in

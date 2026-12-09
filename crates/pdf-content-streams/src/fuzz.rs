@@ -282,10 +282,6 @@ pub(crate) struct File {
 }
 
 impl<'o> Resolve<'o> for &'o File {
-    fn resolve(&self, id: ObjectId) -> Option<&'o Object> {
-        self.try_resolve(id).ok().flatten()
-    }
-
     fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
         match self.objects.get(&id) {
             None => Ok(None),

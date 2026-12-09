@@ -968,7 +968,7 @@ fn no_debug_holds_a_files_text_or_a_password() {
         panic!("{xmp}");
     };
     assert_eq!(stopped.read.pdfa_part.as_deref(), Some(MARKER));
-    assert!(xmp.to_string().contains(MARKER));
+    assert!(pdfs::objects::chain(&xmp).to_string().contains(MARKER));
     let error = Error::Content(Pushed::TooLarge(TooLarge { cap: 1 }));
     let debugs = [
         format!("{options:?}"),

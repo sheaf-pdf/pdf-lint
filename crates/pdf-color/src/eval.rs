@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use pdf_objects::fault::{Place, Sink};
 use pdf_objects::limits::Budget;
-use pdf_objects::{Object, ObjectId, Resolve, Rules, Span, Streams, Unreadable, Why};
+use pdf_objects::{Object, ObjectId, Resolve, Rules, Span, Streams, Unreadable};
 
 use crate::cmyk_lut::pdfium_cmyk_to_srgb;
 use crate::fault::Fault;
@@ -1223,7 +1223,7 @@ where
                 self.say(lookup_id, None, Fault::LookupLength);
                 return Ok(None);
             }
-            Err(LookupError::Unreadable(e)) if matches!(e.why, Why::Damaged | Why::Filter) => {
+            Err(LookupError::Unreadable(e)) if e.goes_without() => {
                 let lookup_id = match &idx.lookup {
                     Some(crate::space::Lookup::Stream { id, .. }) => *id,
                     _ => None,
@@ -1560,7 +1560,7 @@ mod tests {
     use super::*;
     use crate::RenderingIntent;
     use pdf_objects::limits::Bounds;
-    use pdf_objects::{Dict, Stream, Value, WithStreams};
+    use pdf_objects::{Dict, Stream, Value, Why, WithStreams};
 
     #[test]
     fn debug_output_is_bounded_for_large_profiles_and_spaces() {
@@ -1720,6 +1720,68 @@ mod tests {
         dict.set("Size", Object::from(vec![Object::from(size)]));
         dict.set("BitsPerSample", 8_i64);
         stream(dict, data)
+    }
+
+    /// A function's or an Indexed space's lookup's stream data that doesn't
+    /// read for the file's damage, or through a filter the reader doesn't
+    /// take, is gone without; for the reader's own reason, past its bounds
+    /// or a cap, behind a password or not given, it's the error, never gone
+    /// without.
+    #[test]
+    fn stream_data_is_gone_without_only_where_the_file_broke_it() {
+        let objects = BTreeMap::from([
+            (ObjectId::new(9, 0), sampled(2, &[0, 255])),
+            (ObjectId::new(8, 0), stream(Dict::new(), &[0; 6])),
+        ]);
+        let indexed = Object::from(vec![
+            Object::name("Indexed"),
+            Object::name("DeviceRGB"),
+            Object::from(1),
+            Object::reference(8),
+        ]);
+        let all = [
+            Why::Damaged,
+            Why::Filter,
+            Why::Bounds,
+            Why::Capped,
+            Why::Locked,
+            Why::Source,
+        ];
+        for why in all {
+            let file = WithStreams::new(&objects, move |id: ObjectId, _: usize| {
+                Err::<Vec<u8>, _>(Unreadable::new(id, why, "it fails"))
+            });
+            let mut faults: Vec<(Place, Fault)> = Vec::new();
+            let mut budget = Budget::default();
+            let function = Object::reference(9);
+            let read = Function::read(file, &function, Rules::Iso, &mut budget, &mut faults);
+            let options = EvalOptions::ISO;
+            let mut told: Vec<(Place, Fault)> = Vec::new();
+            let mut budget = Budget::default();
+            let space = PreparedSpace::prepare(file, &indexed, &options, &mut budget, &mut told);
+            let faults: Vec<Fault> = faults.into_iter().map(|(_, fault)| fault).collect();
+            let told: Vec<Fault> = told.into_iter().map(|(_, fault)| fault).collect();
+            if matches!(why, Why::Damaged | Why::Filter) {
+                let read = read.unwrap();
+                assert_eq!(
+                    (read, faults),
+                    (None, vec![Fault::SampleDataLength]),
+                    "{why:?}"
+                );
+                assert!(space.is_ok(), "{why:?}");
+                // A lookup that's damaged is none, as an object that isn't
+                // there; one through a filter not taken is told.
+                let lookup = if why == Why::Filter {
+                    vec![Fault::LookupLength]
+                } else {
+                    vec![]
+                };
+                assert_eq!(told, lookup, "{why:?}");
+            } else {
+                assert_eq!(read.map(|_| ()).unwrap_err().why, why);
+                assert_eq!(space.map(|_| ()).unwrap_err().why, why);
+            }
+        }
     }
 
     /// A sampled function's stream decoded is charged to the call's memory

@@ -21,7 +21,7 @@ use std::fmt;
 use std::ops::Range;
 
 use pdf_objects::limits::{Bounds, Budget};
-use pdf_objects::{Object, ObjectId, Resolve, Streams, Unreadable, Value, Why};
+use pdf_objects::{Object, ObjectId, Resolve, Streams, Triage, Unreadable, Value, access};
 
 use crate::inline::ResCx;
 use crate::limits::ReadAs;
@@ -443,6 +443,8 @@ impl Join {
     /// is past the room ([`Why::Limit`]), or gives more than it was asked
     /// for, whatever it says. [`Pushed::Decode`] with any other
     /// [`Unreadable`] it gives.
+    ///
+    /// [`Why::Limit`]: pdf_objects::Why::Limit
     pub fn push_from<S: Streams + ?Sized>(
         &mut self,
         streams: &S,
@@ -455,8 +457,10 @@ impl Join {
             // Data longer than the room is past the cap, which `push`
             // refuses, whatever gave it.
             Ok(data) => self.push(&data).map_err(Pushed::TooLarge),
-            Err(e) if e.why == Why::Limit => Err(Pushed::TooLarge(self.too_large())),
-            Err(e) => Err(Pushed::Decode(e)),
+            Err(e) => match e.triage() {
+                Triage::Limit(_) => Err(Pushed::TooLarge(self.too_large())),
+                Triage::Damaged(e) | Triage::Propagate(e) => Err(Pushed::Decode(e)),
+            },
         }
     }
 
@@ -501,13 +505,16 @@ impl Join {
     /// for the file's own reason: [`Pushed::TooLarge`] past the cap, the
     /// space before a stream of no data among it, and [`Pushed::Decode`]
     /// where its data doesn't read for the reader's own reason.
+    ///
+    /// [`Why::Damaged`]: pdf_objects::Why::Damaged
+    /// [`Why::Filter`]: pdf_objects::Why::Filter
     pub fn push_or_empty<S: Streams + ?Sized>(
         &mut self,
         streams: &S,
         id: ObjectId,
     ) -> Result<(), Pushed<Unreadable>> {
         match self.push_from(streams, id) {
-            Err(Pushed::Decode(e)) if matches!(e.why, Why::Damaged | Why::Filter) => {
+            Err(Pushed::Decode(e)) if e.goes_without() => {
                 self.push(&[]).map_err(Pushed::TooLarge)?;
                 self.undecoded.push(e);
                 Ok(())
@@ -575,6 +582,12 @@ impl Join {
     /// never read as no stream. And for each stream, what
     /// [`Join::push_or_empty`] refuses. The streams added before it stay
     /// joined.
+    ///
+    /// [`Why::Damaged`]: pdf_objects::Why::Damaged
+    /// [`Why::Bounds`]: pdf_objects::Why::Bounds
+    /// [`Why::Capped`]: pdf_objects::Why::Capped
+    /// [`Why::Locked`]: pdf_objects::Why::Locked
+    /// [`Why::Source`]: pdf_objects::Why::Source
     pub fn push_contents<'o, O: Resolve<'o> + Streams>(
         &mut self,
         objects: O,
@@ -627,22 +640,18 @@ impl Join {
 }
 
 /// What `value`, as written where a stream or an array of them is, names, as
-/// PDFium takes it: a reference followed once, to its object and that number,
-/// else the value itself, written in place; none for a reference to nothing,
-/// or to an object that doesn't read for the file's own damage.
+/// PDFium takes it ([`access::direct`]): a reference followed once, to its
+/// object and that number, else the value itself, written in place; none for
+/// a reference to nothing, to another reference, or to an object that doesn't
+/// read for the file's own damage. What names none is no stream, as what
+/// names something else is.
 fn named<'o, O: Resolve<'o>>(
     objects: &O,
     value: &'o Object,
 ) -> Result<Option<(&'o Object, Option<ObjectId>)>, Pushed<Unreadable>> {
-    let Value::Ref(id) = value.value() else {
-        return Ok(Some((value, None)));
-    };
-    match objects.try_resolve(*id) {
-        Ok(Some(object)) => Ok(Some((object, Some(*id)))),
-        Ok(None) => Ok(None),
-        Err(unreadable) if unreadable.why == Why::Damaged => Ok(None),
-        Err(unreadable) => Err(Pushed::Decode(unreadable)),
-    }
+    let objects: &dyn Resolve<'o> = objects;
+    let reached = access::direct(objects, value).map_err(Pushed::Decode)?;
+    Ok(reached.map(|reached| (reached.object, reached.owner)))
 }
 
 /// Streams joined past the call's [`stream_bytes`](Bounds::stream_bytes),
@@ -657,14 +666,16 @@ pub struct TooLarge {
     pub cap: usize,
 }
 
-/// Why [`Join::push_with`] or [`Join::push_from`] added no stream.
+/// Why [`Join::push_with`] or [`Join::push_from`] added no stream. Each arm is
+/// its error's alone, its words and its `source()`.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum Pushed<E> {
     /// The stream, or the space before it, past the cap.
-    #[error("{0}")]
-    TooLarge(TooLarge),
-    /// The decoder's error.
-    #[error("{0}")]
+    #[error(transparent)]
+    TooLarge(#[from] TooLarge),
+    /// The decoder's error. It has no `From`, which would overlap
+    /// [`TooLarge`]'s where `E` is that.
+    #[error(transparent)]
     Decode(E),
 }

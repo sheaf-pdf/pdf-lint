@@ -105,11 +105,6 @@ impl<S: ByteSource> WithReading<S> {
 /// `&Document`), so that what reads a file through a resolver and its
 /// streams, as a font does, reads it through a `&WithReading` alone.
 impl<'o, S: ByteSource> Resolve<'o> for &'o WithReading<S> {
-    fn resolve(&self, id: ObjectId) -> Option<&'o Object> {
-        let with: &'o WithReading<S> = self;
-        (&with.document).resolve(id)
-    }
-
     fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
         let with: &'o WithReading<S> = self;
         (&with.document).try_resolve(id)

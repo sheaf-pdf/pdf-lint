@@ -1000,15 +1000,11 @@ mod tests {
     struct Objects(BTreeMap<ObjectId, Object>);
 
     impl<'o> Resolve<'o> for &'o Objects {
-        fn resolve(&self, id: ObjectId) -> Option<&'o Object> {
-            self.0.get(&id)
-        }
-
         fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
             if id == ObjectId::new(3, 0) {
                 return Err(Unreadable::new(id, Why::Damaged, "a damaged object"));
             }
-            Ok(self.resolve(id))
+            Ok(self.0.get(&id))
         }
     }
 

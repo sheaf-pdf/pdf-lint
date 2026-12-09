@@ -214,13 +214,13 @@ impl<'a> Operation<'a> {
 /// let first: &[u8] = b"/GS0 gs /F1 9 Tf";
 /// let page = Concat::new(&[first, b"/Artifact BMC /F2 9 Tf EMC"]);
 /// let (res, ends, mut budget) = (ResCx::none(), CodedEnds::StandIn, Budget::default());
-/// let names = names_used(&page, &res, ends, &mut budget, &[]).unwrap();
+/// let names = names_used(&page, &res, ends, &[], &mut budget).unwrap();
 /// let fonts: Vec<_> = names.of(ResKind::Font).collect();
 /// assert_eq!(fonts, [b"F1", b"F2"]);
 ///
 /// // The second stream to be taken out.
 /// let second = page.span(page.range(1));
-/// let names = names_used(&page, &res, ends, &mut budget, &[second]).unwrap();
+/// let names = names_used(&page, &res, ends, &[second], &mut budget).unwrap();
 /// let fonts: Vec<_> = names.of(ResKind::Font).collect();
 /// assert_eq!(fonts, [b"F1"]);
 /// assert!(names.contains(ResKind::ExtGState, b"GS0"));
@@ -233,10 +233,10 @@ pub fn names_used(
     content: &Concat,
     res: &ResCx,
     ends: CodedEnds,
-    budget: &mut Budget,
     except: &[SpanAcross],
+    budget: &mut Budget,
 ) -> Result<NameSet, Error> {
-    names_used_as(content, res, ReadAs::new(ends), budget, except)
+    names_used_as(content, res, ReadAs::new(ends), except, budget)
 }
 
 /// [`names_used`], its operations read as `how` says.
@@ -244,8 +244,8 @@ pub(crate) fn names_used_as(
     content: &Concat,
     res: &ResCx,
     how: ReadAs,
-    budget: &mut Budget,
     except: &[SpanAcross],
+    budget: &mut Budget,
 ) -> Result<NameSet, Error> {
     phase!(
         DEBUG,
@@ -254,7 +254,7 @@ pub(crate) fn names_used_as(
         streams = content.stream_count(),
         ranges = except.len(),
     );
-    Ok(kept_as(content, res, how, budget, except)?.names)
+    Ok(kept_as(content, res, how, except, budget)?.names)
 }
 
 /// What's left of content once ranges are taken out, read in one pass
@@ -284,10 +284,10 @@ pub fn kept(
     content: &Concat,
     res: &ResCx,
     ends: CodedEnds,
-    budget: &mut Budget,
     drop: &[SpanAcross],
+    budget: &mut Budget,
 ) -> Result<Kept, Error> {
-    kept_as(content, res, ReadAs::new(ends), budget, drop)
+    kept_as(content, res, ReadAs::new(ends), drop, budget)
 }
 
 /// [`kept`], its operations read as `how` says.
@@ -295,8 +295,8 @@ pub(crate) fn kept_as(
     content: &Concat,
     res: &ResCx,
     how: ReadAs,
-    budget: &mut Budget,
     drop: &[SpanAcross],
+    budget: &mut Budget,
 ) -> Result<Kept, Error> {
     phase!(
         DEBUG,

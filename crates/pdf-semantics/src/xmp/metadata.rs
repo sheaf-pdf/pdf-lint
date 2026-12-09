@@ -253,6 +253,7 @@ pub fn xmp_to_date(s: &str) -> Option<Date> {
 
 /// Which `/Info` <-> XMP field pair disagreed in [`check_info_sync`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum InfoField {
     /// `/Title` vs `dc:title`.
     Title,

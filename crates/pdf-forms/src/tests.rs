@@ -821,9 +821,6 @@ fn a_merged_widgets_max_len_is_read_once() {
     /// A store one of whose objects is damaged.
     struct Damaged<'o>(&'o BTreeMap<ObjectId, Object>, ObjectId);
     impl<'o> pdf_objects::Resolve<'o> for Damaged<'o> {
-        fn resolve(&self, id: ObjectId) -> Option<&'o Object> {
-            self.0.get(&id)
-        }
         fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, pdf_objects::Unreadable> {
             if id == self.1 {
                 return Err(pdf_objects::Unreadable::new(id, Why::Damaged, "damaged"));

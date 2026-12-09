@@ -353,9 +353,11 @@ pub mod extension {
                     assert_eq!(*fault, Fault::XmpAttribute);
                     assert_eq!(*count, 1);
                     assert_eq!(place.object, Some(ObjectId::new(5, 0)));
-                    let at = place.at().unwrap();
+                    // A place in the packet, the stream's data decoded.
+                    assert_eq!(place.at(), None);
+                    let at = place.decoded().unwrap();
                     assert_eq!(at.stream(), Some(ObjectId::new(5, 0)));
-                    assert!(data[at.start()..at.end()].starts_with(b"<rdf:Description"));
+                    assert!(data[at.range()].starts_with(b"<rdf:Description"));
                 }
             }
             // With no catalog to name its stream, a fault's in no object.
@@ -367,6 +369,8 @@ pub mod extension {
             assert_eq!(got.kept.told().len(), 1);
             let place = got.kept.told()[0].0;
             assert_eq!((place.object, place.at()), (None, None));
+            let stream = place.decoded().map(|at| at.stream());
+            assert_eq!(stream, Some(None), "in the packet, of no stream");
             // What stops the read, with what's claimed before it.
             let stops = [packet(r#"pdfaid:part="3""#, ""), b"</e>".to_vec()].concat();
             alone.set_metadata(Some(stops));

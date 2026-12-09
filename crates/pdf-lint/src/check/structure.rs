@@ -769,6 +769,17 @@ fn gives_data(source: &dyn Source) -> bool {
     source.decoded_within(ObjectId::new(0, 0), 0).is_some()
 }
 
+/// Where a finding of what the XMP packet told is, of `place`, which
+/// pdf-semantics gives in the packet's decoded data ([`Place::decoded`]): its
+/// bytes there, in the packet's stream, where that's known, as a finding's
+/// `at` holds offsets in a stream's decoded data; none where the stream
+/// isn't known.
+fn in_packet(place: &Place) -> Option<Span> {
+    let at = place.decoded()?;
+    at.stream()
+        .map(|id| Span::new(Some(id), at.start(), at.end()))
+}
+
 /// What the catalog's XMP packet claims and tells, read once from
 /// `source`, whose trailer is `trailer`, as [`packet_data`] gives it: what
 /// it claims, before anything that stops the read; and the packet as read,
@@ -1223,7 +1234,7 @@ impl<'a> Walk<'a> {
                     Fault::XmpNotUtf8 | Fault::XmpAttribute | Fault::XmpValue | Fault::XmpMixed
                 )
             })
-            .map(|(place, fault, n)| (place.at(), times(&fault.to_string(), *n)))
+            .map(|(place, fault, n)| (in_packet(place), times(&fault.to_string(), *n)))
             .collect();
         let mut unread = unread;
         if let Some(stopped) = stopped {
