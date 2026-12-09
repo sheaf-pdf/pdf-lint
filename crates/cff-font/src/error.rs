@@ -143,6 +143,29 @@ pub enum Error {
         /// How many glyphs the font has.
         glyphs: usize,
     },
+    /// A subset ([`Font::subset`](crate::Font::subset)) would be more bytes
+    /// than the format can place, [`OUTPUT_BYTES`](crate::OUTPUT_BYTES), the
+    /// largest offset a DICT writes, or than the caller's buffer can grow
+    /// by. Found from its size before a byte of it is written, so nothing
+    /// was.
+    #[error("a subset of {bytes} bytes, more than can be written")]
+    TooLarge {
+        /// The subset's size, saturating at `usize::MAX`.
+        bytes: usize,
+    },
+    /// A subset under its source's keying ([`Keying::Source`](crate::Keying::Source))
+    /// keeps a glyph it has no name to write for: a name-keyed font's glyph
+    /// its charset names by no SID ([`Fault::CharsetShort`](crate::Fault::CharsetShort),
+    /// [`Fault::CharsetRange`](crate::Fault::CharsetRange)) or by a SID past
+    /// 64,999 or naming no string ([`Fault::SidPastMax`](crate::Fault::SidPastMax),
+    /// [`Fault::NoString`](crate::Fault::NoString)), or a CIDFont's glyph it
+    /// gives no CID. Written `.notdef`, it would be a second glyph of that
+    /// name.
+    #[error("glyph {glyph} has no name a subset can write")]
+    Unkeyed {
+        /// The glyph, by its GID in the source.
+        glyph: u16,
+    },
 }
 
 /// The subroutine an error is in, for [`Error::Charstring`]'s message: `, in
@@ -458,11 +481,13 @@ mod tests {
             Error::Charstring { .. } => 10,
             Error::CharstringType { .. } => 11,
             Error::NoSuchGlyph { .. } => 12,
+            Error::TooLarge { .. } => 13,
+            Error::Unkeyed { .. } => 14,
         }
     }
 
     /// How many [`variant`] numbers.
-    const ERRORS: usize = 13;
+    const ERRORS: usize = 15;
 
     /// Each malformation's number, as [`variant`] is each error's.
     fn malformation(why: &Malformed) -> usize {
@@ -652,6 +677,35 @@ mod tests {
             let set = crate::FontSet::read(&data, &mut budget, ()).unwrap();
             let read = set.font(0, &mut budget, ()).unwrap();
             assert_eq!(read.glyph(gid, &mut budget, ()), Err(made.clone()));
+            made_each[variant(&made)] = true;
+        }
+
+        // A subset: one past what can be written, and a glyph kept that has
+        // no name a subset can write.
+        let nameless = Font {
+            charset: Some(fixture::charset_0(&[999])),
+            ..Font::default()
+        }
+        .build();
+        let subset = [
+            (
+                font.data.clone(),
+                crate::limits::Caps::DEFAULT.with_output_bytes(1),
+                Error::TooLarge { bytes: 113 },
+            ),
+            (
+                nameless.data,
+                crate::limits::Caps::DEFAULT,
+                Error::Unkeyed { glyph: 1 },
+            ),
+        ];
+        for (data, caps, made) in subset {
+            let mut budget = crate::Budget::default();
+            let set = crate::FontSet::read_with(&data, caps, &mut budget, ()).unwrap();
+            let read = set.font(0, &mut budget, ()).unwrap();
+            let mut out = Vec::new();
+            let subset = read.subset(&[1], crate::Keying::Source, &mut budget, (), &mut out);
+            assert_eq!(subset.map(|_| ()), Err(made.clone()));
             made_each[variant(&made)] = true;
         }
         assert_eq!(made_each, [true; ERRORS]);

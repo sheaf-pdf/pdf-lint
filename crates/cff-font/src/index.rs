@@ -207,6 +207,12 @@ impl<'a> Index<'a> {
         self.off_size
     }
 
+    /// Its bytes, whole, its count's first to its last object's last: what a
+    /// writer copies, its offsets counting from within it.
+    pub(crate) fn bytes(&self) -> &'a [u8] {
+        self.data.get(self.start..self.end).unwrap_or_default()
+    }
+
     /// Its objects' bytes, in order.
     pub fn iter(
         &self,

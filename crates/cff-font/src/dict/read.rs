@@ -70,14 +70,17 @@ pub struct Dict<'a> {
     held: usize,
 }
 
-/// One operator's kept entry: where it begins in the DICT, and its operands'
-/// place in the kept operands. No operator takes no operand, so a count of 0
-/// is an entry not kept; and whether the DICT writes the operator at all.
+/// One operator's kept entry: where it begins and ends in the DICT, and its
+/// operands' place in the kept operands. No operator takes no operand, so a
+/// count of 0 is an entry not kept; and whether the DICT writes the operator
+/// at all.
 #[derive(Clone, Copy, Default)]
 struct Slot {
     /// The entry's first byte, its first operand's, from the DICT's first;
     /// where none is kept, that of the last entry of the operator set aside.
     at: usize,
+    /// One past its operator's last byte, where one is kept.
+    end: usize,
     /// Its first operand's index in the kept operands.
     first: u16,
     /// How many operands it has.
@@ -110,11 +113,14 @@ pub(crate) struct Context {
     pub(crate) strings: usize,
 }
 
-/// An entry pass 1 kept: where it begins, and how many operands it has.
+/// An entry pass 1 kept: where it begins and ends, and how many operands it
+/// has.
 #[derive(Clone, Copy)]
 struct Kept {
     /// The entry's first byte, from the DICT's first.
     at: usize,
+    /// One past its operator's last byte.
+    end: usize,
     /// How many operands it has.
     count: usize,
 }
@@ -185,6 +191,7 @@ impl<'a> Dict<'a> {
             // Within the asserted bounds: 2,496 operands and 48 an entry.
             slots[operator as usize] = Slot {
                 at: kept.at,
+                end: kept.end,
                 first: first as u16,
                 count: (numbers.len() - first) as u8,
                 written: true,
@@ -238,6 +245,47 @@ impl<'a> Dict<'a> {
     pub(crate) fn written(&self, operator: Operator) -> Option<Place> {
         let slot = self.slots[operator as usize];
         slot.written.then(|| self.at(slot.at))
+    }
+
+    /// The kept entries, in the DICT's own order, each its operator and its
+    /// bytes, its operands' and its operator's, as the data holds them: what
+    /// a writer copies.
+    pub(crate) fn spans(&self) -> impl Iterator<Item = (Operator, &'a [u8])> + use<'a> {
+        let mut kept = [(0, Operator::Version, 0); OPERATORS];
+        let mut count = 0;
+        for (&operator, slot) in VARIANTS.iter().zip(&self.slots) {
+            if slot.count > 0 {
+                kept[count] = (slot.at, operator, slot.end);
+                count += 1;
+            }
+        }
+        // At most 52, the DICT's own operators: a sort of a fixed array.
+        kept[..count].sort_unstable_by_key(|&(at, _, _)| at);
+        let bytes = self.bytes;
+        (0..count).filter_map(move |i| {
+            let (at, operator, end) = kept[i];
+            Some((operator, bytes.get(at..end)?))
+        })
+    }
+
+    /// How many entries it keeps.
+    pub(crate) fn kept(&self) -> usize {
+        self.slots.iter().filter(|slot| slot.count > 0).count()
+    }
+
+    /// The bytes of `operator`'s kept entry's operands, a token each, as the
+    /// data holds them; none where it keeps no entry of it.
+    pub(crate) fn tokens(&self, operator: Operator) -> impl Iterator<Item = &'a [u8]> + use<'a> {
+        let slot = self.slots[operator as usize];
+        let bytes = self.bytes;
+        let mut next = slot.at;
+        (0..slot.count).map_while(move |_| {
+            // The read kept these as operands, each a token.
+            let (_, after) = token(bytes, next)?;
+            let operand = bytes.get(next..after)?;
+            next = after;
+            Some(operand)
+        })
     }
 
     /// The place `offset` bytes into the DICT.
@@ -441,6 +489,7 @@ fn entries<S: Sink<Fault>>(
                     let entry = Entry {
                         code,
                         at: start,
+                        end: after,
                         operands,
                         count,
                         first: !ended,
@@ -469,6 +518,8 @@ struct Entry<'s> {
     code: u16,
     /// The entry's first byte.
     at: usize,
+    /// One past its operator's last byte.
+    end: usize,
     /// Its operands, `None` where they're more than the cap.
     operands: Option<&'s [Number]>,
     /// How many there are.
@@ -513,6 +564,7 @@ impl Entry<'_> {
         }
         *slot = Some(Kept {
             at: self.at,
+            end: self.end,
             count: self.count,
         });
     }

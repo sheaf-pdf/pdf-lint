@@ -8,7 +8,8 @@
 //! advance width, its `seac`'s components, and whether every subroutine it
 //! calls is called by a number a subsetter can rewrite; and gives the
 //! closure of a set of glyphs, the glyphs and subroutines a subset that
-//! keeps them keeps. [`FontSet::read`] reads the [`Header`] and the
+//! keeps them keeps; and writes a subset of a font that keeps a set of
+//! glyphs, its subroutines whole. [`FontSet::read`] reads the [`Header`] and the
 //! Name, Top DICT, String and Global Subr INDEXes (§§6-10), each an
 //! [`Index`], a view of the data whose offsets are checked once, at the read.
 //! [`FontSet::font`] reads one [`Font`] of the set whole: its Top DICT, a
@@ -48,7 +49,12 @@
 //! the glyphs and the subroutines their programs call, and the global
 //! subroutines glyphs of two Font DICTs call, whose own local calls are of
 //! two numberings. The numbers and operators a charstring is written in
-//! are [`charstring::Fixed`] and [`charstring::Operator`].
+//! are [`charstring::Fixed`] and [`charstring::Operator`]. [`Font::subset`]
+//! writes a subset of a font that keeps a set of glyphs, their components
+//! and `.notdef`: a font set of the one font, its glyphs' charstrings,
+//! names and codes, its DICTs' entries and its Global and Local Subr
+//! INDEXes as the font has them, and each structure it writes itself in its
+//! smallest form, giving a [`Subset`], each of its glyphs' GID in the font.
 //!
 //! ```
 //! use cff_font::charstring::Width;
@@ -121,7 +127,8 @@
 //! caller's to set:
 //!
 //! 1. **What hostile input may cost**, [`Limits`]: the bytes one output may come
-//!    to ([`Limits::output`]), the working memory a call may hold at once
+//!    to ([`Limits::output`]), which a subset's size is held to before a byte
+//!    of it is written, the working memory a call may hold at once
 //!    ([`Limits::working`]), and the units of work a call may do
 //!    ([`Limits::work`]). A call spends them through one [`Budget`], handed
 //!    down as `&mut Budget` through its parts, which a caller may share
@@ -130,6 +137,7 @@
 //!    ([`Limits::DEFAULT`]) read a CJK font of 65,535 glyphs, 24.5 MB of CFF
 //!    data, in some 1.3 million units of work and 630 KB of working memory,
 //!    and make the closure of all its glyphs in some 27 million more and
+//!    9 MB, or write a subset of all its glyphs in some 30 million more and
 //!    9 MB, under half the default work.
 //! 2. **A rule of the API**, a constant: how many glyphs an output may name,
 //!    say.
@@ -147,7 +155,10 @@
 //!    ([`Refusal::TooDeep`]); a charstring of 65,535 bytes, a glyph's or a
 //!    subroutine's, [`CHARSTRING_BYTES`] ([`Refusal::TooLong`]); and a
 //!    transient array of 32 elements, [`TRANSIENT_ARRAY`]
-//!    ([`Refusal::TransientIndex`]).
+//!    ([`Refusal::TransientIndex`]). And a DICT gives a structure's offset
+//!    as an integer, whose largest is Table 3's five-byte form's, 2^31 − 1
+//!    (§4), [`OUTPUT_BYTES`]: a subset of more is refused
+//!    ([`Error::TooLarge`]).
 //! 4. **What the code can't do**, a constant: [`DECIMAL_DIGITS`], the 19
 //!    significant digits of a real number a `u64` always holds; a real of
 //!    more keeps 19, with a fault where one dropped isn't 0
@@ -169,8 +180,12 @@
 //! each glyph's row of its table; [`Font::glyph`] one for the glyph, one for
 //! each byte its programs read, one for each call and one for each fault,
 //! and one for each number a summary leaves (below); and [`Font::closure`]
-//! one for each eight bytes of its sets, and each glyph's analysis once. A
-//! font set holds no working memory, as its INDEXes are views of the data,
+//! one for each eight bytes of its sets, and each glyph's analysis once; and
+//! [`Font::subset`] what [`Font::closure`] does, then one for each glyph
+//! kept for each pass over them, one for each of the set's strings, two for
+//! each of the 256 codes of an encoding it writes, one for each DICT entry
+//! for each pass of its layout, and one for each eight bytes written,
+//! before `out` grows. A font set holds no working memory, as its INDEXes are views of the data,
 //! and an encoding none, as its table of 256 codes is inline. A font holds
 //! its DICTs' kept operands, a charset of its own's tables, eight bytes a
 //! glyph, and a CIDFont its Font DICTs and its FDSelect's table, a byte a
@@ -178,7 +193,8 @@
 //! ([`Font::held`]), and [`Font::release`] gives them back; a call that
 //! fails gives back what it charged. A [`charstring::Closure`] holds its
 //! sets, charged before they're made, until
-//! [`charstring::Closure::release`] gives them back.
+//! [`charstring::Closure::release`] gives them back; a [`Subset`] its table
+//! of glyphs, two bytes a glyph, until [`Subset::release`] does.
 //!
 //! **A glyph's analysis is linear in what it reads,** not in the paths
 //! through its subroutines: subroutines that each call the next eight times,
@@ -219,7 +235,11 @@
 //! CIDFont without its Font DICTs or, of more than one, its FDSelect, or a
 //! synthetic font, which this reader doesn't read; and in a glyph's
 //! analysis, a charstring the analyzer refuses ([`Refusal`]), charstrings
-//! other than Type 2's, or a glyph the font hasn't. Damage is an error where
+//! other than Type 2's, or a glyph the font hasn't; and in a subset, a glyph
+//! kept that the font's charset gives no name a subset can write
+//! ([`Error::Unkeyed`]), or a subset of more than [`OUTPUT_BYTES`]
+//! ([`Error::TooLarge`]) or [`Limits::output`] ([`Exhausted::Output`]). A
+//! subset gives no fault of its own, only its closure's. Damage is an error where
 //! it leaves a structure the font is read by unreadable, and a fault where the
 //! reader can read past it without a guess; in a charstring, an error where
 //! its bytes have no reading the note gives, or the note's limits stop it. A
@@ -254,8 +274,10 @@ mod index;
 mod limits;
 mod set;
 mod strings;
+mod subset;
 #[cfg(test)]
 mod witnesses;
+mod write;
 
 pub use charsets::PredefinedCharset;
 pub use encodings::PredefinedEncoding;
@@ -265,10 +287,11 @@ pub use font::{Charset, CharsetFormat, Encoding, EncodingFormat, Font, Private, 
 pub use index::Index;
 pub use limits::{
     ARGUMENT_STACK, Budget, CHARSTRING_BYTES, DECIMAL_DIGITS, DICT_OPERANDS, Exhausted, FONT_DICTS,
-    Limits, STEM_HINTS, SUBR_DEPTH, TRANSIENT_ARRAY,
+    Limits, OUTPUT_BYTES, STEM_HINTS, SUBR_DEPTH, TRANSIENT_ARRAY,
 };
 pub use set::{FontSet, Header};
 pub use strings::Sid;
+pub use subset::{Keying, Subset};
 
 // The format's offsets are 32-bit (Technical Note #5176, Table 2) and the
 // crate holds them as a `usize`: a target whose `usize` is narrower doesn't

@@ -356,11 +356,23 @@ pub(crate) fn summarised(font: &Font<'_>) -> Agreed {
     let [with, without] = &mut budgets;
     let [with_faults, without_faults] = &mut faults;
     let mut summaries = Summaries::new();
-    let made = Closure::with::<NoOutline, _>(font, &gids, &mut summaries, with, with_faults);
+    let made = Closure::with::<NoOutline, _, _>(
+        font,
+        gids.iter().copied(),
+        &mut summaries,
+        with,
+        with_faults,
+    );
     let reused = summaries.reused();
     summaries.release(with);
     let mut none = Summaries::new();
-    let drawn = Closure::with::<Recording, _>(font, &gids, &mut none, without, without_faults);
+    let drawn = Closure::with::<Recording, _, _>(
+        font,
+        gids.iter().copied(),
+        &mut none,
+        without,
+        without_faults,
+    );
     assert_eq!(none.reused(), 0, "no summary for a drawing");
     none.release(without);
     for (budget, closure) in budgets.iter_mut().zip([&made, &drawn]) {

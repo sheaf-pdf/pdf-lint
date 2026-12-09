@@ -199,17 +199,17 @@ fn local_count(font: &Font<'_>, fd: usize) -> usize {
 }
 
 impl Closure {
-    /// [`Font::closure`]'s closure of `asked` in `font`: its glyphs'
-    /// summaries shared among them, and given back when it's made or
-    /// refused.
-    pub(crate) fn of<S: Sink<Fault>>(
+    /// [`Font::closure`]'s closure of `asked` in `font`, glyphs in the order
+    /// they're asked: its glyphs' summaries shared among them, and given back
+    /// when it's made or refused.
+    pub(crate) fn of<A: Iterator<Item = u16> + Clone, S: Sink<Fault>>(
         font: &Font<'_>,
-        asked: &[u16],
+        asked: A,
         budget: &mut Budget,
         faults: &mut S,
     ) -> Result<Closure, Error> {
         let mut summaries = Summaries::new();
-        let closure = Closure::with::<NoOutline, S>(font, asked, &mut summaries, budget, faults);
+        let closure = Closure::with::<NoOutline, _, S>(font, asked, &mut summaries, budget, faults);
         summaries.release(budget);
         closure
     }
@@ -217,9 +217,9 @@ impl Closure {
     /// The closure of `asked` in `font`, each glyph run telling a listener
     /// `O` of its own what it runs, with `summaries`, which the caller gives
     /// back.
-    pub(crate) fn with<O: Outline + Default, S: Sink<Fault>>(
+    pub(crate) fn with<O: Outline + Default, A: Iterator<Item = u16> + Clone, S: Sink<Fault>>(
         font: &Font<'_>,
-        asked: &[u16],
+        asked: A,
         summaries: &mut Summaries,
         budget: &mut Budget,
         faults: &mut S,
@@ -229,7 +229,7 @@ impl Closure {
             return Err(Error::CharstringType { found });
         }
         let glyphs = font.glyph_count();
-        if let Some(&glyph) = asked.iter().find(|&&gid| usize::from(gid) >= glyphs) {
+        if let Some(glyph) = asked.clone().find(|&gid| usize::from(gid) >= glyphs) {
             return Err(Error::NoSuchGlyph { glyph, glyphs });
         }
         let layout = Layout::of(font);
@@ -377,12 +377,12 @@ impl Marks {
     fn visit<O: Outline + Default, S: Sink<Fault>>(
         &mut self,
         font: &Font<'_>,
-        asked: &[u16],
+        asked: impl Iterator<Item = u16>,
         summaries: &mut Summaries,
         budget: &mut Budget,
         faults: &mut S,
     ) -> Result<(), Error> {
-        for &gid in asked {
+        for gid in asked {
             if test(&self.kept.glyphs, usize::from(gid)) {
                 continue;
             }

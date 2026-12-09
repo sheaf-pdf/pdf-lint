@@ -23,9 +23,11 @@
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct Limits {
-    /// The most bytes one output the crate writes may come to: a cap on each
-    /// output alone, not a charge on the budget. Nothing in this version writes
-    /// an output, so nothing reads it yet.
+    /// The most bytes one output the crate writes may come to, a subset
+    /// ([`Font::subset`](crate::Font::subset)): a cap on each output alone,
+    /// not a charge on the budget. The output's size is known before a byte
+    /// of it is written, and one past the cap is refused
+    /// ([`Exhausted::Output`]), so no more than it is ever allocated.
     pub output: usize,
     /// The most bytes of working memory a call may hold at once: the tables,
     /// maps and sets a reader builds beside the data, charged as they're made
@@ -249,6 +251,15 @@ pub enum Exhausted {
         /// The call's working memory ([`Limits::working`]).
         limit: usize,
     },
+    /// The output would pass its cap ([`Limits::output`]): found from its
+    /// size before a byte of it is written, so nothing was.
+    #[error("output budget exceeded ({bytes} > {limit} bytes)")]
+    Output {
+        /// The output's size.
+        bytes: usize,
+        /// The cap ([`Limits::output`]).
+        limit: usize,
+    },
 }
 
 /// The most operands a DICT operator may take (Technical Note #5176, §4: "An
@@ -327,6 +338,16 @@ pub const CHARSTRING_BYTES: usize = 65_535;
 /// [`Refusal::TransientIndex`](crate::Refusal::TransientIndex).
 pub const TRANSIENT_ARRAY: usize = 32;
 
+/// The most bytes a subset the crate writes may be
+/// ([`Font::subset`](crate::Font::subset)), 2^31 − 1, a limit of the third
+/// kind, where Technical Note #5176 stops: a DICT gives a structure's offset
+/// as an integer, and its largest is Table 3's five-byte form's, 2^31 − 1, so
+/// a structure can begin no further on.
+///
+/// A subset of more is refused, whatever [`Limits::output`] allows:
+/// [`Error::TooLarge`](crate::Error::TooLarge).
+pub const OUTPUT_BYTES: usize = i32::MAX as usize;
+
 /// The Technical Notes' limits as a value of the crate's own: the public paths
 /// read under [`Caps::DEFAULT`], and the tests and fuzz bodies set them small
 /// to reach what's past them. A font set keeps the caps it was read with, for
@@ -348,6 +369,8 @@ pub(crate) struct Caps {
     pub(crate) charstring_bytes: usize,
     /// [`TRANSIENT_ARRAY`], at most.
     pub(crate) transient_array: usize,
+    /// [`OUTPUT_BYTES`], at most.
+    pub(crate) output_bytes: usize,
 }
 
 impl Caps {
@@ -359,6 +382,7 @@ impl Caps {
         subr_depth: SUBR_DEPTH,
         charstring_bytes: CHARSTRING_BYTES,
         transient_array: TRANSIENT_ARRAY,
+        output_bytes: OUTPUT_BYTES,
     };
 
     /// The caps with `dict_operands` set to `operands`.
@@ -400,6 +424,13 @@ impl Caps {
     #[cfg(any(test, fuzzing))]
     pub(crate) const fn with_transient_array(mut self, elements: usize) -> Caps {
         self.transient_array = elements;
+        self
+    }
+
+    /// The caps with `output_bytes` set to `bytes`.
+    #[cfg(test)]
+    pub(crate) const fn with_output_bytes(mut self, bytes: usize) -> Caps {
+        self.output_bytes = bytes;
         self
     }
 }
@@ -586,6 +617,7 @@ mod tests {
         assert_eq!(SUBR_DEPTH, 10);
         assert_eq!(CHARSTRING_BYTES, 65_535);
         assert_eq!(TRANSIENT_ARRAY, 32);
+        assert_eq!(OUTPUT_BYTES, (1 << 31) - 1, "Table 3's largest integer");
         let caps = Caps::DEFAULT;
         assert_eq!(caps.dict_operands, 48);
         assert_eq!(caps.argument_stack, 48);
@@ -593,6 +625,7 @@ mod tests {
         assert_eq!(caps.subr_depth, 10);
         assert_eq!(caps.charstring_bytes, 65_535);
         assert_eq!(caps.transient_array, 32);
+        assert_eq!(caps.output_bytes, OUTPUT_BYTES);
     }
 
     #[test]
@@ -612,5 +645,10 @@ mod tests {
             working.to_string(),
             "working memory budget exceeded (11 + 13 > 17 bytes)"
         );
+        let output = Exhausted::Output {
+            bytes: 19,
+            limit: 18,
+        };
+        assert_eq!(output.to_string(), "output budget exceeded (19 > 18 bytes)");
     }
 }

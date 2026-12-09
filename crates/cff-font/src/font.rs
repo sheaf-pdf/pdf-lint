@@ -62,7 +62,7 @@ pub struct Font<'a> {
     /// The set's String INDEX.
     strings: Index<'a>,
     /// A name-keyed font's Private DICT, or a CIDFont's Font DICTs.
-    keying: Keying<'a>,
+    privates: Privates<'a>,
     /// Its charset.
     charset: Charset,
     /// A name-keyed font's encoding; `None` for a CIDFont's.
@@ -74,12 +74,12 @@ pub struct Font<'a> {
     caps: Caps,
 }
 
-/// What a font's glyphs are keyed by (§18), and so where their Private
-/// DICTs are.
+/// Where a font's Private DICTs are, by what its glyphs are keyed by (§18):
+/// its own, or its Font DICTs'.
 // One a font, held in it: a name-keyed font's Private DICT inline, its size
 // a `Dict`'s slot for each operator, is no more than the font held before.
 #[allow(clippy::large_enum_variant)]
-enum Keying<'a> {
+enum Privates<'a> {
     /// A name-keyed font's: its own Private DICT, which every glyph takes.
     Name(Private<'a>),
     /// A CIDFont's: its Font DICTs, and which each glyph takes.
@@ -215,9 +215,9 @@ impl<'a> Font<'a> {
     /// it.
     #[must_use]
     pub fn fd_count(&self) -> usize {
-        match &self.keying {
-            Keying::Name(_) => 1,
-            Keying::Cid(cid) => cid.fd_count(),
+        match &self.privates {
+            Privates::Name(_) => 1,
+            Privates::Cid(cid) => cid.fd_count(),
         }
     }
 
@@ -231,9 +231,9 @@ impl<'a> Font<'a> {
         if usize::from(gid) >= self.glyph_count() {
             return None;
         }
-        match &self.keying {
-            Keying::Name(_) => Some(0),
-            Keying::Cid(cid) => Some(cid.fd_index(gid)),
+        match &self.privates {
+            Privates::Name(_) => Some(0),
+            Privates::Cid(cid) => Some(cid.fd_index(gid)),
         }
     }
 
@@ -243,9 +243,9 @@ impl<'a> Font<'a> {
     /// name-keyed font, which has none.
     #[must_use]
     pub fn font_dict(&self, fd: usize) -> Option<&Dict<'a>> {
-        match &self.keying {
-            Keying::Name(_) => None,
-            Keying::Cid(cid) => cid.font_dict(fd),
+        match &self.privates {
+            Privates::Name(_) => None,
+            Privates::Cid(cid) => cid.font_dict(fd),
         }
     }
 
@@ -254,10 +254,10 @@ impl<'a> Font<'a> {
     /// [`Font::fd_count`].
     #[must_use]
     pub fn private(&self, fd: usize) -> Option<&Private<'a>> {
-        match (&self.keying, fd) {
-            (Keying::Name(private), 0) => Some(private),
-            (Keying::Name(_), _) => None,
-            (Keying::Cid(cid), fd) => cid.private(fd),
+        match (&self.privates, fd) {
+            (Privates::Name(private), 0) => Some(private),
+            (Privates::Name(_), _) => None,
+            (Privates::Cid(cid), fd) => cid.private(fd),
         }
     }
 
@@ -417,7 +417,7 @@ impl<'a> Font<'a> {
         budget: &mut Budget,
         mut faults: impl Sink<Fault>,
     ) -> Result<Closure, Error> {
-        Closure::of(self, glyphs, budget, &mut faults)
+        Closure::of(self, glyphs.iter().copied(), budget, &mut faults)
     }
 
     /// [`Font::glyph`]'s analysis, telling `outline` what it runs, and giving
@@ -473,6 +473,11 @@ impl<'a> Font<'a> {
     pub(crate) const fn caps(&self) -> Caps {
         self.caps
     }
+
+    /// The set's String INDEX, the strings past the standard ones.
+    pub(crate) const fn strings(&self) -> &Index<'a> {
+        &self.strings
+    }
 }
 
 /// Its place in its set, its name's length, its kind and counts, and the
@@ -486,7 +491,7 @@ impl fmt::Debug for Font<'_> {
             .field("top", &self.top)
             .field("charstrings", &self.charstrings)
             .field("global_subrs", &self.global_subrs)
-            .field("keying", &self.keying)
+            .field("privates", &self.privates)
             .field("charset", &self.charset)
             .field("encoding", &self.encoding.as_ref().map(Encoding::format))
             .field("held", &self.held)
@@ -496,11 +501,11 @@ impl fmt::Debug for Font<'_> {
 
 /// A name-keyed font's Private DICT, or a CIDFont's Font DICTs: never a
 /// byte of the data, as theirs don't give one.
-impl fmt::Debug for Keying<'_> {
+impl fmt::Debug for Privates<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Keying::Name(private) => f.debug_tuple("Name").field(private).finish(),
-            Keying::Cid(cid) => f.debug_tuple("Cid").field(cid).finish(),
+            Privates::Name(private) => f.debug_tuple("Name").field(private).finish(),
+            Privates::Cid(cid) => f.debug_tuple("Cid").field(cid).finish(),
         }
     }
 }
@@ -692,15 +697,15 @@ fn read_font<'a, S: Sink<Fault>>(
 
     // A name-keyed font's Private DICT is its Top DICT's; a CIDFont's are
     // its Font DICTs' (§18).
-    let keying = match cid {
+    let privates = match cid {
         false => {
             let private = private(data, &top, charstring_type, context, budget, faults)?;
-            Keying::Name(private)
+            Privates::Name(private)
         }
         true => {
             let glyphs = charstrings.len();
             let cid = Cid::read(data, &top, glyphs, charstring_type, context, budget, faults)?;
-            Keying::Cid(cid)
+            Privates::Cid(cid)
         }
     };
     let glyphs = charstrings.len();
@@ -716,9 +721,9 @@ fn read_font<'a, S: Sink<Fault>>(
     };
     let held = top.held()
         + charset.held()
-        + match &keying {
-            Keying::Name(private) => private.held(),
-            Keying::Cid(cid) => cid.held(),
+        + match &privates {
+            Privates::Name(private) => private.held(),
+            Privates::Cid(cid) => cid.held(),
         };
     Ok(Font {
         index,
@@ -728,7 +733,7 @@ fn read_font<'a, S: Sink<Fault>>(
         charstrings,
         global_subrs,
         strings: *set.strings(),
-        keying,
+        privates,
         charset,
         encoding,
         held,

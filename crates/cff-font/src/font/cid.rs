@@ -345,7 +345,7 @@ mod tests {
     use crate::fixture::{
         self, Font as Built, FontAt, FontDict as BuiltDict, entry, fd_select_0, fd_select_3, int5,
     };
-    use crate::font::{CHARSET_ROW_BYTES, Keying};
+    use crate::font::{CHARSET_ROW_BYTES, Privates};
     use crate::limits::{Exhausted, Limits};
     use crate::strings::Sid;
     use crate::{Font, FontSet, Ros};
@@ -398,9 +398,9 @@ mod tests {
     /// A CIDFont's FDSelect table as read, which holds a row a glyph, no
     /// more, as it was charged for.
     fn table<'f>(font: &'f Font<'_>) -> &'f [u8] {
-        match &font.keying {
-            Keying::Cid(cid) => &cid.fds,
-            Keying::Name(_) => panic!("a name-keyed font"),
+        match &font.privates {
+            Privates::Cid(cid) => &cid.fds,
+            Privates::Name(_) => panic!("a name-keyed font"),
         }
     }
 
