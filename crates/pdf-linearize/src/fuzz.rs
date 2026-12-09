@@ -1864,7 +1864,11 @@ fn own_alike(
         // Refused at a keystream used, and then for another reason past it.
         (Err(Error::Write(write::Error::Encrypt { why: refused, .. })), Err(_))
             if *refused == why => {}
-        (Err(refused), Err(again)) => assert_eq!(refused.to_string(), again.to_string()),
+        // The same refusal, each cause with it.
+        (Err(refused), Err(again)) => assert_eq!(
+            pdf_objects::chain(refused).to_string(),
+            pdf_objects::chain(again).to_string()
+        ),
         (refused, written) => panic!("{refused:?} then {written:?}"),
     }
 }

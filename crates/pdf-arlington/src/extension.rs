@@ -85,7 +85,9 @@ impl fmt::Debug for Len<'_> {
 /// [`FileCx`](crate::predicate::FileCx): what's declared is read once,
 /// before a check, from a few objects, which a reader on demand then
 /// needn't keep, where a check reads every object, many more than once. A
-/// `Resolve` gives one by a clone: `&|id| resolver.resolve(id).cloned()`.
+/// `Resolve` gives one by a clone, none for one that doesn't read, as the
+/// predicates read one:
+/// `&|id| resolver.try_resolve(id).ok().flatten().cloned()`.
 #[must_use]
 pub fn declared(
     root: Option<&Object>,

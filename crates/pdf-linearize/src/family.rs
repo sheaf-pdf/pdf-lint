@@ -331,15 +331,17 @@ pub enum Error {
     /// an attachment's may be where they aren't ([`Encryption::Plain`]).
     #[error("it's encrypted, and no password opened it")]
     Locked,
-    /// A page tree that gives a page no place of its own.
-    #[error("{0}")]
-    PageTree(PageTree),
-    /// The page tree didn't read.
-    #[error("{0}")]
-    Pages(pages::Error),
-    /// The graph can't be planned.
-    #[error("{0}")]
-    Plan(plan::Error),
+    /// A page tree that gives a page no place of its own. Its words are the
+    /// tree's error's.
+    #[error(transparent)]
+    PageTree(#[from] PageTree),
+    /// The page tree didn't read. Its words and its `source()` are
+    /// pdf-semantics' error's.
+    #[error(transparent)]
+    Pages(#[from] pages::Error),
+    /// The graph can't be planned. Its words are the plan's error's.
+    #[error(transparent)]
+    Plan(#[from] plan::Error),
     /// The bytes around the bodies can't be made. Its words and its
     /// `source()` are the layout's error's.
     #[error(transparent)]

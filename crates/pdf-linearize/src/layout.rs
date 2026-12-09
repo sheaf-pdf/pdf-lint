@@ -230,9 +230,9 @@ pub enum Error<E> {
     #[error("the first-page cross-reference stream wanted more room each of {ROUNDS} rounds")]
     Unsettled,
     /// A hint table that couldn't be written, which what a plan gives can't
-    /// cause.
-    #[error("{0}")]
-    Hint(hint::Error),
+    /// cause. Its words are the hint table's error's.
+    #[error(transparent)]
+    Hint(#[from] hint::Error),
 }
 
 /// What's written around a caller's bodies, and where everything is. Its

@@ -337,7 +337,11 @@ pub enum Truth {
 /// null in that row, and missing from the form's fields and the structure
 /// tree read then, which are kept so. pdf-structure's
 /// `Reading::failed_resolves` counts those, for a caller to learn that some
-/// were. `fn:InNameTree` alone asks why (`Resolve::try_resolve`), of each
+/// were. They're read so on purpose: a predicate judges one row's value as
+/// the file gives it, and a reference that doesn't read is told once, where
+/// the walk that reads the file meets it (pdf-lint's `unresolved`), not
+/// again, or left unjudged, by each row whose predicate passes through it.
+/// `fn:InNameTree` alone asks why (`Resolve::try_resolve`), of each
 /// reference on the way to its name tree and in it, the row's own value
 /// aside: where one doesn't read, by a cap, a password, damage or the
 /// source, or a chain of references runs past those a value is followed
@@ -1735,7 +1739,7 @@ fn no_cycle(f: &str, cx: &Cx) -> Tri {
         if !met.insert(id) {
             return Tri::Is(false);
         }
-        let Some(next) = cx.file.resolve.resolve(id) else {
+        let Some(next) = quiet(id, cx) else {
             return Tri::Is(true);
         };
         if written.is_some() && next.at() == written {
@@ -1926,13 +1930,20 @@ fn entry<'c>(o: &'c Object, at: At, cx: &Cx<'c, '_>) -> Option<&'c Object> {
     }
 }
 
+/// The object `id` names, as the predicates read one: none where the file
+/// hasn't it, or where it doesn't read, whatever the reason, as
+/// [`FileCx`] says, and why. [`deref_tried`] asks why.
+fn quiet<'c>(id: ObjectId, cx: &Cx<'c, '_>) -> Option<&'c Object> {
+    cx.file.resolve.try_resolve(id).ok().flatten()
+}
+
 /// `o` with its references followed, fewer than [`HOPS`]: none for null, or
 /// for a reference to an object the file hasn't, which is null (ISO
-/// 32000-2, 7.3.10).
+/// 32000-2, 7.3.10), or that doesn't read ([`quiet`]).
 fn deref<'c>(mut o: &'c Object, cx: &Cx<'c, '_>) -> Option<&'c Object> {
     for _ in 0..HOPS {
         match o.value() {
-            Value::Ref(id) => o = cx.file.resolve.resolve(*id)?,
+            Value::Ref(id) => o = quiet(*id, cx)?,
             Value::Null => return None,
             _ => return Some(o),
         }
@@ -2027,7 +2038,7 @@ fn deref_known<'c>(mut o: &'c Object, cx: &Cx<'c, '_>) -> Option<Known> {
         match o.value() {
             Value::Ref(to) => {
                 id = Some(*to);
-                o = cx.file.resolve.resolve(*to)?;
+                o = quiet(*to, cx)?;
             }
             Value::Null => return None,
             _ => return Some(Known { at: o.at(), id }),
