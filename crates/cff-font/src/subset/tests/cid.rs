@@ -575,3 +575,136 @@ fn a_keyings_debug_gives_a_maps_length() {
         (b"Adobe".as_slice(), b"Identity".as_slice(), 0)
     );
 }
+
+/// A font's metrics, its matrices and its hints are kept under every
+/// keying: a name-keyed font whose Top DICT has every entry that sizes or
+/// slants its glyphs (a `FontMatrix` of reals, `ItalicAngle`, a real, the
+/// underline's, `PaintType`, `StrokeWidth`, `IsFixedPitch`, `FontBBox`)
+/// and whose Private DICT has every entry Table 23 gives, two of them
+/// reals; and a CIDFont whose Top DICT has a `FontMatrix` and whose Font
+/// DICTs have each one of its own, of reals, and a `PaintType`. Each
+/// subset to one glyph, a few, half and all, under its own keying and by
+/// CIDs, has each entry where it was, its bytes the source's: the Top
+/// DICT's in the Top DICT (a name-keyed font's one Font DICT keyed by CIDs
+/// holds its Private alone), each Font DICT's in the Font DICT of the
+/// glyphs that take it, and each Private DICT entry in its Private DICT.
+#[test]
+fn a_fonts_metrics_matrices_and_hints_are_kept_under_every_keying() {
+    use crate::fixture::{op, real};
+    let reals = |numbers: &[&str], operator: D| -> Vec<u8> {
+        let operands: Vec<Vec<u8>> = numbers.iter().map(|number| real(number)).collect();
+        [operands.concat(), op(operator)].concat()
+    };
+    let mut named = Built::default();
+    named.top.extend([
+        entry(&[1], D::IsFixedPitch),
+        reals(&["-12.5"], D::ItalicAngle),
+        entry(&[-100], D::UnderlinePosition),
+        entry(&[50], D::UnderlineThickness),
+        entry(&[0], D::PaintType),
+        entry(&[2], D::CharstringType),
+        reals(
+            &["0.001", "0", "0.000165", "0.001", "0", "0"],
+            D::FontMatrix,
+        ),
+        entry(&[1, 2, 3], D::Xuid),
+        entry(&[3], D::StrokeWidth),
+    ]);
+    named.private = vec![
+        entry(&[-15, 15, 500, 15], D::BlueValues),
+        entry(&[-250, 10], D::OtherBlues),
+        entry(&[-15, 15, 500, 15], D::FamilyBlues),
+        entry(&[-250, 10], D::FamilyOtherBlues),
+        reals(&["0.0375"], D::BlueScale),
+        entry(&[7], D::BlueShift),
+        entry(&[1], D::BlueFuzz),
+        entry(&[40], D::StdHw),
+        entry(&[90], D::StdVw),
+        entry(&[40, 5], D::StemSnapH),
+        entry(&[90, -5], D::StemSnapV),
+        entry(&[1], D::ForceBold),
+        entry(&[1], D::LanguageGroup),
+        reals(&["0.06"], D::ExpansionFactor),
+        entry(&[0], D::InitialRandomSeed),
+        entry(&[300], D::DefaultWidthX),
+        entry(&[200], D::NominalWidthX),
+    ];
+    let stem = program(&[
+        N(10),
+        N(20),
+        O(C::Hstem),
+        N(0),
+        N(0),
+        O(C::Rmoveto),
+        O(C::Endchar),
+    ]);
+    named.charstrings = vec![vec![14], stem.clone(), vec![14], stem.clone()];
+    let mut cid = Built::cid();
+    cid.top.extend([
+        entry(&[1, 0, 0, 1, 0, 0], D::FontMatrix),
+        reals(&["-9.5"], D::ItalicAngle),
+        entry(&[-120], D::UnderlinePosition),
+    ]);
+    let matrices = [
+        ["0.001", "0", "0", "0.001", "0", "0"],
+        ["0.0005", "0", "0.0001", "0.0005", "0", "0"],
+    ];
+    let font_dicts = &mut cid.cid.as_mut().unwrap().font_dicts;
+    for (fd, matrix) in font_dicts.iter_mut().zip(matrices) {
+        fd.entries
+            .extend([reals(&matrix, D::FontMatrix), entry(&[0], D::PaintType)]);
+    }
+    cid.charstrings = vec![vec![14], stem.clone(), stem, vec![14]];
+    let top = [
+        D::FontMatrix,
+        D::ItalicAngle,
+        D::UnderlinePosition,
+        D::UnderlineThickness,
+        D::PaintType,
+        D::StrokeWidth,
+        D::IsFixedPitch,
+        D::FontBBox,
+    ];
+    // Glyph `gid`'s Private DICT's entries but `Subrs`, an offset, and the
+    // subset's to write where it keeps a subroutine.
+    fn private<'a>(font: &Font<'a>, gid: u16) -> BTreeMap<u16, &'a [u8]> {
+        let fd = usize::from(font.fd_index(gid).unwrap());
+        let mut entries = spans(font.private(fd).unwrap().dict());
+        entries.remove(&D::Subrs.code());
+        entries
+    }
+    // The `FontMatrix` of the Font DICT glyph `gid` takes.
+    fn matrix<'a>(font: &Font<'a>, gid: u16) -> Option<&'a [u8]> {
+        spans(font_dict(font, gid))
+            .get(&D::FontMatrix.code())
+            .copied()
+    }
+    let map = [0, 7, 3, 12];
+    for built in [named.build(), cid.build()] {
+        let (font, faults) = read(&built.data);
+        assert_eq!(faults, []);
+        let sources = spans(font.top_dict());
+        let held = top
+            .iter()
+            .filter(|operator| sources.contains_key(&operator.code()));
+        assert!(held.count() >= 3, "a fixture of matrices and metrics");
+        for keying in [Keying::Source, keyed(Cids::Gid), keyed(Cids::Map(&map))] {
+            for set in sets(4) {
+                let (out, glyphs) = held_keyed(&built.data, &set, keying);
+                let (subset, _) = read(&out);
+                let written = spans(subset.top_dict());
+                for operator in top {
+                    let code = operator.code();
+                    assert_eq!(written.get(&code), sources.get(&code), "{operator:?}");
+                }
+                for (new, &gid) in (0..).zip(&glyphs) {
+                    assert_eq!(private(&subset, new), private(&font, gid), "{gid}");
+                    if font.is_cid() {
+                        assert!(matrix(&font, gid).is_some());
+                        assert_eq!(matrix(&subset, new), matrix(&font, gid), "{gid}");
+                    }
+                }
+            }
+        }
+    }
+}

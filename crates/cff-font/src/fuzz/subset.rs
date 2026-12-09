@@ -11,6 +11,7 @@ use core::mem::{Discriminant, discriminant};
 use super::charstring::{Programs, chosen};
 use super::{Choices, FONTS_WORK, HELD, Shape, program_seeds, seeds};
 use crate::charstring::{Glyph, Heard, Operator as O, Recording, SubrRef};
+use crate::dict::{Dict, Operands, Operator as D};
 use crate::fixture::charstring::{self as cs, T, program};
 use crate::limits::Caps;
 use crate::{
@@ -425,7 +426,10 @@ type Made = (Result<Subset, Error>, Budget, Variants);
 /// makes, which gives the faults the subset gave; read back as one font,
 /// every fault of its read of a kind the source's read gave, its glyph
 /// count the subset's, and each glyph's name or CID the source glyph's or
-/// the caller's, a CID keying's collection its `ROS`; each of the first
+/// the caller's, a CID keying's collection its `ROS`; its Top DICT, each
+/// Font DICT and each Private DICT its glyphs take holding the source's
+/// entries, their bytes, but those the subset writes for itself
+/// ([`dict_kept`]); each of the first
 /// [`GLYPHS`] glyphs' analysis and recording the source glyph's, under
 /// what's left of [`SUBSET_WORK`]; its subroutines exactly the closure's,
 /// but a frozen Font DICT's `return`s, and its own closure of all its
@@ -711,6 +715,14 @@ fn written(
             (None, false) => assert_eq!(back.glyph_name(new), font.glyph_name(gid)),
         }
     }
+    // Its Top DICT's entries the source's, where they were, but those a
+    // subset writes for itself, and keyed by CIDs, the keys a cache keys
+    // glyphs by.
+    let uids: &[D] = match by_cid {
+        Some(_) => &[D::UniqueId, D::Xuid, D::UidBase],
+        None => &[],
+    };
+    dict_kept(font.top_dict(), back.top_dict(), uids, "Top DICT");
     if let Some(collection) = by_cid {
         let ros = back.ros().expect("a CIDFont's ROS");
         assert_eq!(back.string(ros.registry), Some(collection.registry));
@@ -751,6 +763,19 @@ fn written(
     }
     for (of, was) in fds.into_iter().enumerate() {
         let was = usize::from(was.expect("a Font DICT a glyph takes"));
+        // Its Private DICT's entries the source's, and a CIDFont's Font
+        // DICT's; a name-keyed font's one Font DICT keyed by CIDs holds its
+        // Private alone.
+        if let (Some(source), Some(written)) = (font.private(was), back.private(of)) {
+            dict_kept(source.dict(), written.dict(), &[], "Private DICT");
+        }
+        match (font.font_dict(was), back.font_dict(of)) {
+            (Some(source), Some(written)) => dict_kept(source, written, uids, "Font DICT"),
+            (None, Some(written)) => {
+                assert!(written.spans().all(|(operator, _)| operator == D::Private));
+            }
+            (_, None) => assert!(!back.is_cid(), "a CIDFont's Font DICT"),
+        }
         let written = locals(&back, of);
         let source = locals(font, was).map_or(0, |index| index.len());
         let kept: Vec<u16> = closure.local_subrs(was).collect();
@@ -859,6 +884,50 @@ fn written(
     made.release(&mut budget);
     assert_eq!(budget.working_used(), HELD, "release gives it all back");
     wrote.written[place(keying)] += 1;
+}
+
+/// The entries a subset writes for itself: its structures' offsets, its
+/// `ROS` and its `CIDCount`.
+const OWN: [D; 9] = [
+    D::Charset,
+    D::Encoding,
+    D::CharStrings,
+    D::Private,
+    D::FdArray,
+    D::FdSelect,
+    D::Subrs,
+    D::Ros,
+    D::CidCount,
+];
+
+/// Holds `written`, a subset's DICT, to `source`'s: each entry of the
+/// source's but those `left`, a SID's (which a subset writes for its own
+/// strings, or leaves out where it names none) and the subset's [`OWN`],
+/// the same bytes, so a `FontMatrix`, a font's metrics and a Private DICT's
+/// hints where they were; none of those `left`; and no entry the source
+/// hasn't but the subset's own. At most 52 entries a DICT, its operators'.
+fn dict_kept(source: &Dict<'_>, written: &Dict<'_>, left: &[D], what: &str) {
+    for (operator, span) in source.spans() {
+        let sid = matches!(operator.operands(), Operands::Sid | Operands::SidSidNumber);
+        if left.contains(&operator) {
+            assert!(
+                find(written, operator).is_none(),
+                "{what}: {operator:?} left"
+            );
+        } else if !sid && !OWN.contains(&operator) {
+            let kept = find(written, operator);
+            assert_eq!(kept, Some(span), "{what}: {operator:?}");
+        }
+    }
+    for (operator, _) in written.spans() {
+        let own = OWN.contains(&operator) || find(source, operator).is_some();
+        assert!(own, "{what}: {operator:?} added");
+    }
+}
+
+/// `dict`'s entry of `operator`, its bytes.
+fn find<'a>(dict: &Dict<'a>, operator: D) -> Option<&'a [u8]> {
+    (dict.spans()).find_map(|(o, span)| (o == operator).then_some(span))
 }
 
 /// The keying's place in [`Wrote::written`].
