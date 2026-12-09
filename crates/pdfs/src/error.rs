@@ -28,8 +28,8 @@ pub enum Error {
     #[error("{0}")]
     Io(io::Error),
     /// The reading's (pdf-structure's): its source didn't give the bytes
-    /// asked of it.
-    #[error("{0}")]
+    /// asked of it. Its words and its `source()` are the reading's error's.
+    #[error(transparent)]
     Read(pdf_structure::read::Error),
     /// The trailer's `/Root` names no dictionary: the file has no catalog,
     /// so no page tree and no metadata stream.
@@ -106,15 +106,17 @@ pub enum Error {
     #[error("{0}")]
     Xmp(Box<xmp::Error>),
     /// The file's linearization wasn't checked, or a document wasn't written
-    /// linearized (pdf-linearize's).
-    #[error("{0}")]
+    /// linearized (pdf-linearize's). Its words and its `source()` are
+    /// pdf-linearize's error's.
+    #[error(transparent)]
     Linearize(pdf_linearize::family::Error),
     /// A document wasn't written, whole or as an update, by pdf-structure's
     /// writer, which refused it with nothing written; or a file wasn't edited
     /// ([`Pdf::edit`](crate::Pdf::edit)), as no password opened it or its
     /// security handler is one the reader can't open, so there's nothing to
-    /// write its strings and streams from.
-    #[error("{0}")]
+    /// write its strings and streams from. Its words and its `source()` are
+    /// the writer's error's.
+    #[error(transparent)]
     Write(write::Error),
     /// A new document's page tree wasn't written (pdf-semantics'): it has no
     /// page, or more than the tree's caps take.

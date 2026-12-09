@@ -476,6 +476,7 @@ fn said_as_got<S: ByteSource>(reading: &Reading<S>) {
             (Ok(None), Err(Error::Unread(Unread::Missing { .. }))) => {}
             (Err(why), Err(Error::Unread(unread))) => {
                 assert_eq!(why.id, id);
+                let unread = pdf_objects::chain(&unread);
                 assert_eq!(&*why.message, format!("{id} R doesn't read: {unread}"));
             }
             (said, got) => panic!("{id:?} resolves to {said:?}, and reads as {got:?}"),
@@ -495,6 +496,7 @@ fn said_of_document(doc: &Document) {
             (Ok(None), Err(Unread::Missing { .. })) => {}
             (Err(why), Err(unread)) => {
                 assert_eq!(why.id, id);
+                let unread = pdf_objects::chain(&unread);
                 assert_eq!(&*why.message, format!("{id} R doesn't read: {unread}"));
             }
             (said, got) => panic!("{id:?} resolves to {said:?}, and reads as {got:?}"),

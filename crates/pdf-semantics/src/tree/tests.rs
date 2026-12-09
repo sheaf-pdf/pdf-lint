@@ -1074,7 +1074,13 @@ fn limits_are_read_only_for_a_sink_that_wants_them() {
     assert_eq!(told.asked.get(), 3, "and /Limits");
 
     // What doesn't read is bad /Limits; past a cap or a password, unchecked.
-    for why in [Why::Damaged, Why::Capped, Why::Locked, Why::Source] {
+    for why in [
+        Why::Damaged,
+        Why::Bounds,
+        Why::Capped,
+        Why::Locked,
+        Why::Source,
+    ] {
         let saying = Saying::new(&objects, &[(3, why)]);
         let mut walk = names(&saying, &root, &Lim::DEFAULT, Kept::default());
         assert_eq!(walk.by_ref().map(Result::unwrap).count(), 1, "{why:?}");
@@ -1147,7 +1153,7 @@ fn a_node_s_kids_or_entries_that_don_t_read_are_there() {
         };
         let faults = [shape, &[damaged]].concat();
         assert_eq!(walk.into_sink().faults(), faults, "{what}");
-        for why in [Why::Capped, Why::Locked, Why::Source] {
+        for why in [Why::Bounds, Why::Capped, Why::Locked, Why::Source] {
             let saying = Saying::new(&objects, &[(2, why)]);
             let mut walk = names(&saying, &root, &Lim::DEFAULT, Kept::default());
             assert_eq!(walk.next().unwrap().unwrap_err().why, why, "{what}");
@@ -1230,7 +1236,7 @@ fn what_doesn_t_read_is_said_or_ends_the_walk() {
             "{what}: {faults:?}"
         );
 
-        for why in [Why::Capped, Why::Locked, Why::Source] {
+        for why in [Why::Bounds, Why::Capped, Why::Locked, Why::Source] {
             let saying = Saying::new(&objects, &[(broken, why)]);
             let mut walk = names(&saying, &root, &Lim::DEFAULT, Kept::default());
             assert_eq!(walk.next().unwrap().unwrap().0, b"a", "{what}, {why:?}");
@@ -1292,7 +1298,7 @@ fn limits_that_don_t_read_past_a_cap_or_a_password_aren_t_checked() {
     let root = Object::reference(1);
     for objects in shapes {
         let objects = file(objects);
-        for why in [Why::Capped, Why::Locked, Why::Source] {
+        for why in [Why::Bounds, Why::Capped, Why::Locked, Why::Source] {
             let saying = Saying::new(&objects, &[(3, why)]);
             let mut walk = names(&saying, &root, &Lim::DEFAULT, Kept::default());
             let keys: Vec<&[u8]> = (walk.by_ref()).map(|entry| entry.unwrap().0).collect();
@@ -1322,6 +1328,17 @@ fn limits_that_don_t_read_past_a_cap_or_a_password_aren_t_checked() {
         said.to_string(),
         "3 0 R takes a password, so what it holds isn't checked"
     );
+    // Past the reading's bounds or a constant cap, said alike.
+    for why in [Why::Bounds, Why::Capped] {
+        let said = Fault::Unchecked {
+            id: ObjectId::new(3, 0),
+            why,
+        };
+        assert_eq!(
+            said.to_string(),
+            "3 0 R is past a cap it's read under, so what it holds isn't checked"
+        );
+    }
 }
 
 #[test]

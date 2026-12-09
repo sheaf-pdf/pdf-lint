@@ -1456,7 +1456,7 @@ mod tests {
             let read = components(damaged, &parsed, &mut Budget::default());
             assert_eq!(read, Ok(want), "{text}");
             // `Why::Filter` only a stream's data is, never a resolver's answer.
-            for why in [Why::Capped, Why::Locked, Why::Source] {
+            for why in [Why::Bounds, Why::Capped, Why::Locked, Why::Source] {
                 let read = components(Failing { why }, &parsed, &mut Budget::default());
                 let error = read.expect_err(text);
                 assert_eq!((error.id, error.why), (ObjectId::new(5, 0), why), "{text}");

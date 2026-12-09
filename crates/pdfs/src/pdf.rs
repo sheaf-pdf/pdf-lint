@@ -697,7 +697,9 @@ impl<S: ByteSource> Pdf<S> {
     /// # Errors
     ///
     /// [`Error::Unreadable`], its [`Why`](pdf_objects::Why) saying why: past
-    /// the cap ([`Why::Capped`](pdf_objects::Why::Capped)), behind a
+    /// the reading's bounds ([`Why::Bounds`](pdf_objects::Why::Bounds)), through
+    /// more filters than the reader takes
+    /// ([`Why::Capped`](pdf_objects::Why::Capped)), behind a
     /// password, through a filter the reader doesn't decode, not given by
     /// the source, and damaged, or not a stream.
     pub fn stream(&self, id: ObjectId) -> Result<Cow<'_, [u8]>, Error> {

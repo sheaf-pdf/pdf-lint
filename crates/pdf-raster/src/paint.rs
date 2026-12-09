@@ -77,7 +77,7 @@ pub(crate) fn resolve_opt<'o, R: Resolve<'o>>(
 /// Resolves an entry inside `/Resources/<category>/<name>`, falling back to
 /// `page_resources` when `resources` omits `<category>`, matching PDFium's
 /// resource inheritance while propagating hard `Unreadable` errors (`Locked`,
-/// `Capped`, `Source`).
+/// `Bounds`, `Capped`, `Source`).
 pub(crate) fn lookup_resource_entry<'o, R: Resolve<'o> + Copy>(
     objects: R,
     resources: Option<&'o Object>,

@@ -643,7 +643,8 @@ impl Font {
     /// memory, or drawing its glyphs costs past it. [`Error::Unreadable`] where an
     /// object or a stream it reads doesn't read for a reason that's the caller's, the
     /// first that didn't: any [`Why`](pdf_objects::Why) but `Damaged` and `Filter`,
-    /// which read as none; so past a cap of what gives it
+    /// which read as none; so past a cap of what gives it, its reading's bounds
+    /// ([`Why::Bounds`](pdf_objects::Why::Bounds)) or a constant
     /// ([`Why::Capped`](pdf_objects::Why::Capped)), a stream past `budget`'s
     /// [`stream_bytes`](pdf_objects::limits::Bounds::stream_bytes)
     /// ([`Why::Limit`](pdf_objects::Why::Limit)), in a locked file

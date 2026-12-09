@@ -1218,6 +1218,7 @@ where
             if matches!(
                 u.why,
                 pdf_objects::Why::Locked
+                    | pdf_objects::Why::Bounds
                     | pdf_objects::Why::Capped
                     | pdf_objects::Why::Source
                     | pdf_objects::Why::Detached
@@ -1298,6 +1299,7 @@ where
             if matches!(
                 u.why,
                 pdf_objects::Why::Locked
+                    | pdf_objects::Why::Bounds
                     | pdf_objects::Why::Capped
                     | pdf_objects::Why::Source
                     | pdf_objects::Why::Detached

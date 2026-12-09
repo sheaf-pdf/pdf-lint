@@ -144,14 +144,17 @@ pub enum SectionFault {
         limit: usize,
     },
     /// The section at byte `at`, which `startxref`, a `/Prev` or a
-    /// `/XRefStm` gives, doesn't read, and why: as the trailer a reading
-    /// makes instead says it ([`Trailer::unwritten`](crate::Trailer::unwritten)),
-    /// and a fault on a later section ([`Fault::Section`](super::Fault::Section)).
-    #[error("the section at byte {at} doesn't read: {why}")]
+    /// `/XRefStm` gives, doesn't read, and why, its `source()`: as the
+    /// trailer a reading makes instead says it
+    /// ([`Trailer::unwritten`](crate::Trailer::unwritten)), and a fault on a
+    /// later section ([`Fault::Section`](super::Fault::Section)), which says
+    /// it in its own words.
+    #[error("the section at byte {at} doesn't read")]
     Section {
         /// Where it is.
         at: usize,
         /// Why it doesn't read.
+        #[source]
         why: Box<Unwritten>,
     },
 }
@@ -760,9 +763,10 @@ mod tests {
     }
 
     /// That the sections of `file` stop at the section at `at`, which
-    /// doesn't read for `why`, in `words`, as a fault on a section says it;
-    /// and, where the reading reads it `alike`, that the trailer it made
-    /// instead gives the same reason.
+    /// doesn't read for `why`, in `words`, its source, as a fault on a
+    /// section says it, the two with its source as the one said before
+    /// the reason was its source; and, where the reading reads it `alike`,
+    /// that the trailer it made instead gives the same reason.
     fn section_stops(file: &[u8], at: usize, why: Unwritten, words: &str, alike: bool) {
         let fault = stopped(file);
         let want = SectionFault::Section {
@@ -771,7 +775,11 @@ mod tests {
         };
         assert_eq!(fault, want);
         let said = format!("the section at byte {at} doesn't read: {words}");
-        assert_eq!(fault.to_string(), said);
+        let alone = format!("the section at byte {at} doesn't read");
+        assert_eq!(fault.to_string(), alone);
+        let source = std::error::Error::source(&fault).map(ToString::to_string);
+        assert_eq!(source.as_deref(), Some(words));
+        assert_eq!(pdf_objects::chain(&fault).to_string(), said);
         let on_a_section = super::super::Fault::Section {
             at,
             why: Box::new(why.clone()),

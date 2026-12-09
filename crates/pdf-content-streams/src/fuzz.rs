@@ -418,7 +418,16 @@ pub(crate) fn page_contents(data: &[u8]) -> [Contents; 2] {
         let object = match input.below(10) {
             0..=2 => {
                 let data = match input.below(5) {
-                    0 => Err([Why::Damaged, Why::Locked, Why::Capped, Why::Filter][input.below(4)]),
+                    0 => {
+                        let whys = [
+                            Why::Damaged,
+                            Why::Locked,
+                            Why::Bounds,
+                            Why::Capped,
+                            Why::Filter,
+                        ];
+                        Err(whys[input.below(whys.len())])
+                    }
                     _ => Ok(input.bytes(8).to_vec()),
                 };
                 file.data.insert(id, data);
@@ -429,7 +438,16 @@ pub(crate) fn page_contents(data: &[u8]) -> [Contents; 2] {
             5 => Ok(reference(&mut input)),
             6 => Ok(Object::null()),
             7 => Ok(Object::from(1)),
-            _ => Err([Why::Damaged, Why::Capped, Why::Locked, Why::Source][input.below(4)]),
+            _ => {
+                let whys = [
+                    Why::Damaged,
+                    Why::Bounds,
+                    Why::Capped,
+                    Why::Locked,
+                    Why::Source,
+                ];
+                Err(whys[input.below(whys.len())])
+            }
         };
         file.objects.insert(id, object);
     }
@@ -3318,7 +3336,7 @@ mod tests {
             "{joined} joined, {empty} with an empty one"
         );
         assert!(capped > 500, "{capped} past a small cap");
-        let whys = ["Capped", "Locked", "Source"];
+        let whys = ["Bounds", "Capped", "Locked", "Source"];
         assert_eq!(unread, whys.map(String::from).into(), "each reason");
         let whys = ["Damaged", "Filter"];
         assert_eq!(said, whys.map(String::from).into(), "each reason said");

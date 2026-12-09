@@ -1576,7 +1576,7 @@ fn walking<R>(
             table: "FileTrailer".to_string(),
             key: "-".to_string(),
             rule: Rule::Unresolved,
-            value: why.to_string(),
+            value: pdf_objects::chain(why).to_string(),
             at: None,
             revision: None,
         });
@@ -4500,7 +4500,7 @@ impl<'a> Walk<'a> {
                     table: "-".to_string(),
                     key: "-".to_string(),
                     rule: Rule::Unresolved,
-                    value: why.to_string(),
+                    value: pdf_objects::chain(&why).to_string(),
                     at: None,
                     revision: None,
                 }),
@@ -7620,7 +7620,7 @@ mod tests {
             )],
         );
         let doc = bytes::document(&file, &bytes::Options::DEFAULT);
-        let why = doc.get(ObjectId::new(2, 0)).unwrap_err().to_string();
+        let why = pdf_objects::chain(&doc.get(ObjectId::new(2, 0)).unwrap_err()).to_string();
         let report = check(&doc, &Hold::All(Made::Merged), &Options::default());
         assert_eq!(report.checked.get("ObjectStream"), None, "{report}");
         let unread = "stream << /First 9 /N 2 /Type (ObjStm) >>";
@@ -7638,6 +7638,36 @@ mod tests {
                 (Some(2), "-", "-", "-", Rule::Unresolved, why.as_str()),
                 (Some(3), "-", "-", "-", Rule::Unresolved, why.as_str()),
                 (Some(10), "-", "-", "-", Rule::Unreached, unread),
+            ],
+            "{report}"
+        );
+    }
+
+    /// An object in an object stream through a filter the reader doesn't
+    /// take is unresolved, said in the reader's words with why its object
+    /// stream doesn't decode, the reason it holds as its source.
+    #[test]
+    fn an_object_in_an_object_stream_the_reader_doesnt_decode_says_why() {
+        let page = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << >> >>";
+        let file = with_object_streams(
+            &[(1, "<< /Type /Catalog /Pages 2 0 R >>")],
+            &[(
+                10,
+                "/Type /ObjStm /Filter /XXXXXDecode",
+                &[(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>"), (3, page)],
+            )],
+        );
+        let doc = bytes::document(&file, &bytes::Options::DEFAULT);
+        let report = check(&doc, &Hold::All(Made::Merged), &Options::default());
+        let why = "its object stream 10 0 R doesn't decode: its filter /XXXXXDecode isn't one the reader decodes";
+        let unresolved: Vec<_> = (walked(&report).into_iter())
+            .filter(|w| w.4 == Rule::Unresolved && w.1 == "-")
+            .collect();
+        assert_eq!(
+            unresolved,
+            [
+                (Some(2), "-", "-", "-", Rule::Unresolved, why),
+                (Some(3), "-", "-", "-", Rule::Unresolved, why),
             ],
             "{report}"
         );

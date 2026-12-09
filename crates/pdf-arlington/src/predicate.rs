@@ -4936,7 +4936,13 @@ mod tests {
             (9, "a key", "TUTU"),
             (6, "a kid", "TTUU"),
         ];
-        for why in [Why::Damaged, Why::Capped, Why::Locked, Why::Source] {
+        for why in [
+            Why::Damaged,
+            Why::Bounds,
+            Why::Capped,
+            Why::Locked,
+            Why::Source,
+        ] {
             for (n, what, said) in places {
                 assert_eq!(asks(&[(n, why)]), truths(said), "{what}, {why:?}");
             }

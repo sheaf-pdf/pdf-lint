@@ -272,8 +272,8 @@ impl PreparedSpace {
     ///
     /// # Errors
     ///
-    /// Propagates [`Unreadable`] for non-recoverable reader failures (`Why::Capped`,
-    /// `Why::Locked`, `Why::Source`, `Why::Detached`).
+    /// Propagates [`Unreadable`] for non-recoverable reader failures (`Why::Bounds`,
+    /// `Why::Capped`, `Why::Locked`, `Why::Source`, `Why::Detached`).
     pub fn prepare<'o, O, S>(
         objects: O,
         value: &'o Object,

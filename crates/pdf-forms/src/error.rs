@@ -40,12 +40,13 @@ impl From<pdf_annots::Error> for Error {
 impl Error {
     /// An error of a crate below this one of a kind added after this crate was
     /// written, which it can't name: told as a read that a cap stopped
-    /// ([`Why::Capped`]), with what the error says.
+    /// ([`Why::Capped`]), with what the error says, and each of its sources
+    /// ([`chain`](pdf_objects::chain)).
     pub(crate) fn unnamed(error: &dyn std::error::Error) -> Error {
         Error::Unreadable(Unreadable::new(
             ObjectId::new(0, 0),
             Why::Capped,
-            error.to_string(),
+            pdf_objects::chain(error).to_string(),
         ))
     }
 }

@@ -131,7 +131,8 @@ impl fmt::Debug for Content {
 /// [`Error::Content`] where its streams joined are past `bounds`' `stream_bytes`, or
 /// a stream's data, or `/Contents` or an element of it, doesn't read for the
 /// reader's own reason, past a cap, behind a password or not given by the
-/// source ([`Why::Capped`](pdf_objects::Why::Capped),
+/// source ([`Why::Bounds`](pdf_objects::Why::Bounds),
+/// [`Why::Capped`](pdf_objects::Why::Capped),
 /// [`Why::Locked`](pdf_objects::Why::Locked),
 /// [`Why::Source`](pdf_objects::Why::Source), as the reader says it), its
 /// `Why` kept (pdf-content-streams' [`Pushed`](pdf_content_streams::Pushed));

@@ -367,7 +367,8 @@ pub enum XrefEntry {
 }
 
 /// Why an object stream's data doesn't decode, for each object in it
-/// ([`Unread::Container`]).
+/// ([`Unread::Container`]), its source. One that holds another crate's
+/// error gives it as its own `source()`.
 /// Not exhaustive, as reasons are found as the reader learns.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]
@@ -376,8 +377,8 @@ pub enum Undecoded {
     #[error("it isn't a stream")]
     NotAStream,
     /// Its `/Filter` or `/DecodeParms` are ones the reader doesn't take.
-    #[error("{0}")]
-    Filters(Unfiltered),
+    #[error(transparent)]
+    Filters(#[from] Unfiltered),
     /// Its own `/Crypt` filter, named `filter`, encrypts it, in an
     /// encrypted file that no password the reader was given opens: its
     /// password is needed.
@@ -389,9 +390,10 @@ pub enum Undecoded {
         /// The crypt filter's name.
         filter: Vec<u8>,
     },
-    /// Its data doesn't decrypt, and nothing of it did.
-    #[error("its data doesn't decrypt: {0}")]
-    Decrypt(pdf_crypt::Fault),
+    /// Its data doesn't decrypt, and nothing of it did: pdf-crypt's fault,
+    /// its `source()`.
+    #[error("its data doesn't decrypt")]
+    Decrypt(#[source] pdf_crypt::Fault),
     /// Another decoder's words, where one decodes for the reader: only the
     /// crate's own tests give one, qpdf, to set beside the reader's
     /// decoding. A reading never gives it.
@@ -8826,7 +8828,7 @@ pub(crate) mod tests {
         let file = [&file[..at], encrypt.as_bytes(), &file[at + 11..]].concat();
         let doc = document(&file, &Options::DEFAULT);
         assert_eq!(doc.encryption, Encryption::Plain);
-        let why = doc.get(ObjectId::new(2, 0)).unwrap_err().to_string();
+        let why = pdf_objects::chain(&doc.get(ObjectId::new(2, 0)).unwrap_err()).to_string();
         assert!(
             why.contains("its own /Crypt filter, /StdCF, encrypts it"),
             "{why}"
@@ -10155,7 +10157,7 @@ pub(crate) mod tests {
             &image(&file, find(&file, b"4 0 obj").unwrap()),
             &Options::DEFAULT,
         );
-        let why = doc.get(ObjectId::new(2, 0)).unwrap_err().to_string();
+        let why = pdf_objects::chain(&doc.get(ObjectId::new(2, 0)).unwrap_err()).to_string();
         assert!(
             why.contains("its object stream 4 0 R doesn't decode: its filter /JBIG2Decode isn't one the reader decodes"),
             "{why}"
@@ -10185,7 +10187,7 @@ pub(crate) mod tests {
         let (file, mut decoded) = junk(false);
         decoded.remove(&ObjectId::new(4, 0));
         let doc = read_through(&file, &decoded);
-        let why = doc.get(ObjectId::new(2, 0)).unwrap_err().to_string();
+        let why = pdf_objects::chain(&doc.get(ObjectId::new(2, 0)).unwrap_err()).to_string();
         assert!(
             why.contains("its object stream 4 0 R doesn't decode: no data for 4 0 R"),
             "{why}"
@@ -10196,7 +10198,7 @@ pub(crate) mod tests {
         let objects = decoded.get_mut(&ObjectId::new(4, 0)).unwrap();
         objects[0] = b'7';
         let doc = read_through(&file, &decoded);
-        let why = doc.get(ObjectId::new(2, 0)).unwrap_err().to_string();
+        let why = pdf_objects::chain(&doc.get(ObjectId::new(2, 0)).unwrap_err()).to_string();
         assert!(
             why.contains("object 0 of object stream 4 0 R is 7, not 2"),
             "{why}"
@@ -10402,7 +10404,7 @@ pub(crate) mod tests {
         let (file, decoded) = junk(true);
         let doc = read_through(&file, &Refused(decoded));
         assert_eq!(doc.trailer.unwritten, None, "the rows, from their bytes");
-        let why = doc.get(ObjectId::new(3, 0)).unwrap_err().to_string();
+        let why = pdf_objects::chain(&doc.get(ObjectId::new(3, 0)).unwrap_err()).to_string();
         assert!(
             why.contains("doesn't decode: qpdf refuses the file"),
             "{why}"

@@ -11,8 +11,8 @@ use crate::limits::LimitKind;
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
-    /// Underlying object/stream provider failed (`Locked`, `Capped`, `Source`,
-    /// or `Detached`).
+    /// Underlying object/stream provider failed (`Locked`, `Bounds`, `Capped`,
+    /// `Source`, or `Detached`).
     #[error("unreadable PDF object or stream: {0}")]
     Unreadable(#[from] Unreadable),
     /// Requested viewport dimensions, DPI, or tile bounds were invalid (e.g.

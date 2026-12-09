@@ -743,7 +743,7 @@ impl<S: ByteSource> sealed::Reads for Reading<S> {
         }
         Reading::data(self, id).map_err(|why| Error::Data {
             id,
-            why: why.to_string(),
+            why: pdf_objects::chain(&why).to_string(),
         })
     }
 
@@ -826,7 +826,10 @@ impl<S: ByteSource> sealed::Reads for Reading<S> {
     }
 }
 
-/// Why the writer wrote nothing.
+/// Why the writer wrote nothing. One that holds another error with words
+/// of its own gives that error as its `source()`, not in its own words, and
+/// one that adds no words is that error ([`Error::Serialize`]):
+/// [`chain`](pdf_objects::chain) writes it with its sources.
 /// Not exhaustive, as more of what the writer refuses may be told apart.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
@@ -849,19 +852,21 @@ pub enum Error {
     },
     /// A value that pdf-objects' writer refuses: its error, which says
     /// why and in which object.
-    #[error("{0}")]
-    Serialize(serialize::Error),
-    /// Data that pdf-filters doesn't encode as it was asked to: its error.
-    #[error("data that doesn't encode: {0}")]
-    Unencodable(Unencodable),
+    #[error(transparent)]
+    Serialize(#[from] serialize::Error),
+    /// Data that pdf-filters doesn't encode as it was asked to: its error,
+    /// its `source()`.
+    #[error("data that doesn't encode")]
+    Unencodable(#[source] Unencodable),
     /// A string or a stream's data of object `id`, in a file written
-    /// encrypted, that isn't encrypted, and why: nothing is written in the
-    /// clear in its place.
-    #[error("object {} {} can't be encrypted: {why}", id.number, id.generation)]
+    /// encrypted, that isn't encrypted, and why, its `source()`: nothing is
+    /// written in the clear in its place.
+    #[error("object {} {} can't be encrypted", id.number, id.generation)]
     Encrypt {
         /// The object.
         id: ObjectId,
         /// Why.
+        #[source]
         why: Unencryptable,
     },
     /// An encrypted file that no password opened, whether its strings and
@@ -871,9 +876,10 @@ pub enum Error {
     Locked,
     /// An encrypted file whose security handler the reader can't open, and
     /// why ([`Encryptor::of`]), as its reading says it
-    /// ([`Encryption::Unsupported`](crate::Encryption::Unsupported)).
-    #[error("it's encrypted by a security handler the reader can't open: {0}")]
-    Unsupported(Unsupported),
+    /// ([`Encryption::Unsupported`](crate::Encryption::Unsupported)), its
+    /// `source()`.
+    #[error("it's encrypted by a security handler the reader can't open")]
+    Unsupported(#[source] Unsupported),
     /// An object number a written file may not use: 0, which heads the
     /// free list (ISO 32000-2, 7.5.4), or one at or past [`NUMBERS`], which
     /// a whole file's section would list every number up to.
@@ -968,7 +974,8 @@ pub enum Error {
     Data {
         /// The stream.
         id: ObjectId,
-        /// Why, the reading's error's words.
+        /// Why, the reading's error's words with each of its sources'
+        /// ([`chain`](pdf_objects::chain)).
         why: String,
     },
     /// A catalog that isn't among what's written, nor in the reading
@@ -1016,12 +1023,14 @@ pub enum Error {
     },
     /// The object stream object `id` was read from, decoded again to copy
     /// its bytes ([`Body::Read`]), doesn't read or decode as it did when
-    /// the object was read, and why: so the file isn't as it was then.
-    #[error("object {} {}'s object stream doesn't read: {why}", id.number, id.generation)]
+    /// the object was read, and why, its `source()`: so the file isn't as
+    /// it was then.
+    #[error("object {} {}'s object stream doesn't read", id.number, id.generation)]
     Uncontained {
         /// The object.
         id: ObjectId,
         /// Why its object stream doesn't read.
+        #[source]
         why: Unread,
     },
     /// An object as read ([`Body::Read`]) given with a record of another

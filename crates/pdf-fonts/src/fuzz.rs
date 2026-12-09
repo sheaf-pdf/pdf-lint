@@ -639,11 +639,18 @@ where
     // through a filter the reader doesn't decode too, and one a reader holds no data of
     // and has nothing to read from, which only a stream's data is, as a resolver never
     // says `Why::Filter` or `Why::Detached`.
-    let objects_fail =
-        [Why::Damaged, Why::Capped, Why::Locked, Why::Source].map(|why| (why, false));
+    let objects_fail = [
+        Why::Damaged,
+        Why::Bounds,
+        Why::Capped,
+        Why::Locked,
+        Why::Source,
+    ]
+    .map(|why| (why, false));
     let streams_fail = [
         Why::Damaged,
         Why::Limit,
+        Why::Bounds,
         Why::Capped,
         Why::Locked,
         Why::Source,
@@ -689,11 +696,12 @@ where
                 Ok(_) => assert!(!failed.get() || matches!(why, Why::Damaged | Why::Filter)),
             }
             // A stream past the budget runs it out, and one past a cap of what gives
-            // it is the caller's to know, as an object past one is.
+            // it, the reading's bounds or a constant, is the caller's to know, as an
+            // object past one is.
             if streams && failed.get() {
                 match why {
                     Why::Limit => assert!(matches!(&read, Err(Error::Budget(_))), "{read:?}"),
-                    Why::Capped => assert!(
+                    Why::Bounds | Why::Capped => assert!(
                         matches!(&read, Err(Error::Unreadable(u)) if u.why == why),
                         "{read:?}"
                     ),

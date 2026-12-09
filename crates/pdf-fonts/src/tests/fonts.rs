@@ -1801,7 +1801,7 @@ fn each_why_over_a_failing_resolver() {
     let (pdf, fonts) = fonts_that_reach();
     for (font, reached) in &fonts {
         for &failing in reached {
-            for why in [Why::Capped, Why::Locked, Why::Source] {
+            for why in [Why::Bounds, Why::Capped, Why::Locked, Why::Source] {
                 let objects = Failing {
                     pdf: &pdf,
                     failing,
@@ -1846,7 +1846,7 @@ fn fonts_and_their_scope_say_why_a_font_doesn_t_read() {
     let held = pdf.add_object(dict! { "Font" => named });
     let resources = Object::from(held);
     let by_ref = Object::from(font);
-    for why in [Why::Capped, Why::Locked, Why::Source] {
+    for why in [Why::Bounds, Why::Capped, Why::Locked, Why::Source] {
         for failing in [font, named, held] {
             let objects = Failing {
                 pdf: &pdf,
@@ -1936,10 +1936,10 @@ fn a_scope_reads_a_font_that_doesn_t_read_once() {
 
 /// A font trusts no `Streams`: what's given past what was asked is too large, the
 /// budget as it was, and what's given within it is charged; what's past a cap of what
-/// gives it (`Why::Capped`), takes a password or is of a source that failed is the
-/// `Err`, the caller's to know, as an object past a cap is; and a stream that's
-/// damaged, or through a filter the reader doesn't decode, is none, what the font makes
-/// of none told and nothing of the stream's own.
+/// gives it (`Why::Bounds`, `Why::Capped`), takes a password or is of a source that
+/// failed is the `Err`, the caller's to know, as an object past a cap is; and a stream
+/// that's damaged, or through a filter the reader doesn't decode, is none, what the font
+/// makes of none told and nothing of the stream's own.
 #[test]
 fn a_font_holds_a_streams_to_what_it_asked() {
     let mut pdf = Pdf::default();
@@ -1973,7 +1973,7 @@ fn a_font_holds_a_streams_to_what_it_asked() {
     let (font, _) = read(&given(Why::Limit), &mut budget, &mut Vec::new());
     assert!(out(font.err()));
     assert_eq!(budget.bytes_remaining(), 100);
-    for why in [Why::Capped, Why::Locked, Why::Source] {
+    for why in [Why::Bounds, Why::Capped, Why::Locked, Why::Source] {
         let mut budget = bytes(100);
         let (font, _) = read(&given(why), &mut budget, &mut Vec::new());
         let unreadable = Unreadable::new(to_unicode, why, "no");
@@ -1990,11 +1990,11 @@ fn a_font_holds_a_streams_to_what_it_asked() {
     }
 }
 
-/// A stream past a cap of what gives it (`Why::Capped`) is what the reading comes to, as
-/// a locked one is: the `Err`, naming it, and the budget as it was. The reading goes on
-/// past it as if it weren't there, but decodes no stream after it and tells nothing
-/// after it: here a `/ToUnicode`, then the CMap, never asked for, and a `/W` cut short,
-/// none of them told, as what it would tell is of no font of the file's.
+/// A stream past a cap of what gives it (`Why::Bounds`, `Why::Capped`) is what the reading
+/// comes to, as a locked one is: the `Err`, naming it, and the budget as it was. The
+/// reading goes on past it as if it weren't there, but decodes no stream after it and
+/// tells nothing after it: here a `/ToUnicode`, then the CMap, never asked for, and a
+/// `/W` cut short, none of them told, as what it would tell is of no font of the file's.
 #[test]
 fn a_font_reads_on_past_a_capped_stream() {
     let mut pdf = Pdf::default();
@@ -2012,7 +2012,7 @@ fn a_font_reads_on_past_a_capped_stream() {
         "Subtype" => Object::name("Type0"), "BaseFont" => Object::name("Foo"), "Encoding" => cmap,
         "DescendantFonts" => vec![Object::from(cid_font)], "ToUnicode" => to_unicode,
     };
-    for why in [Why::Capped, Why::Locked] {
+    for why in [Why::Bounds, Why::Capped, Why::Locked] {
         let asked = RefCell::new(Vec::new());
         let objects = WithStreams::new(&pdf, |id, limit| {
             asked.borrow_mut().push(id);
@@ -2066,7 +2066,13 @@ fn a_failed_reading_tells_what_it_found_before_it() {
     assert_eq!(read(None), (None, whole));
     let damaged = vec![Fault::Encoding, Fault::ToUnicode, Fault::NoWidths];
     assert_eq!(read(Some(Why::Damaged)), (None, damaged));
-    for why in [Why::Capped, Why::Locked, Why::Source, Why::Detached] {
+    for why in [
+        Why::Bounds,
+        Why::Capped,
+        Why::Locked,
+        Why::Source,
+        Why::Detached,
+    ] {
         let (error, told) = read(Some(why));
         let failed = Unreadable::new(to_unicode, why, "no");
         assert_eq!(error, Some(Error::Unreadable(failed)));
@@ -2134,7 +2140,7 @@ fn a_program_that_doesn_t_read_is_told_where_it_s_the_file_s() {
                 "{why:?}"
             );
         }
-        for why in [Why::Capped, Why::Locked, Why::Source] {
+        for why in [Why::Bounds, Why::Capped, Why::Locked, Why::Source] {
             let failed = Error::Unreadable(Unreadable::new(file, why, "no"));
             // Its data past a cap, and its object: alike, nothing told.
             let (program, budget, told) = read(fine, Some(why));

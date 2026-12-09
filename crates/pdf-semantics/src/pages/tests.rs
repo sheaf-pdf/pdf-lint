@@ -1764,7 +1764,7 @@ fn an_object_that_doesn_t_read_is_said_or_fails_the_walk_by_why() {
             ObjectId::new(5, 0),
             ObjectId::new(2, 0),
         ] {
-            for why in [Why::Capped, Why::Locked, Why::Source] {
+            for why in [Why::Bounds, Why::Capped, Why::Locked, Why::Source] {
                 let resolver = failing(&objects, failed, why);
                 let walked = pages(resolver, &catalog, rules, &Lim::DEFAULT, &mut ());
                 match walked {

@@ -367,13 +367,15 @@ mod tests {
             let BackendError::Refused { reason, error } = &err else {
                 panic!("not refused: {err}");
             };
-            // The message is whole: the reason, then the reader's words.
+            // The message is whole: the reason, then the reader's words, each
+            // of its sources' with them.
+            let words = pdf_objects::chain(&**error);
             assert_eq!(
                 err.to_string(),
-                format!("the document was refused: {reason}: {error}")
+                format!("the document was refused: {reason}: {words}")
             );
             assert!(std::error::Error::source(&err).is_none());
-            (*reason, error.to_string())
+            (*reason, words.to_string())
         };
 
         // Not a PDF, and a PDF with a catalog and no pages: its format.

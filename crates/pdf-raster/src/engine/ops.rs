@@ -759,7 +759,7 @@ where
                     Err(pdf_images::Error::Unreadable(u))
                         if matches!(
                             u.why,
-                            Why::Locked | Why::Capped | Why::Source | Why::Detached
+                            Why::Locked | Why::Bounds | Why::Capped | Why::Source | Why::Detached
                         ) =>
                     {
                         return Err(Error::Unreadable(u));
@@ -792,7 +792,7 @@ where
                 Err(pdf_images::Error::Unreadable(u))
                     if matches!(
                         u.why,
-                        Why::Locked | Why::Capped | Why::Source | Why::Detached
+                        Why::Locked | Why::Bounds | Why::Capped | Why::Source | Why::Detached
                     ) =>
                 {
                     return Err(Error::Unreadable(u));

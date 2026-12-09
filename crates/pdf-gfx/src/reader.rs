@@ -13,7 +13,7 @@ use crate::fault::Fault;
 /// hopping (`GetDirect`, `GetDict`, `GetArray`, `GetNumber`, `GetInteger`)
 /// while distinguishing damaged file objects (`Why::Damaged` -> reported to
 /// `Sink<Fault>` and treated as absent) from caller/reader failures
-/// (`Why::Locked`, `Why::Capped`, `Why::Source`, `Why::Detached`).
+/// (`Why::Locked`, `Why::Bounds`, `Why::Capped`, `Why::Source`, `Why::Detached`).
 pub(crate) struct ObjReader<'c, O, S: ?Sized> {
     pub(crate) objects: O,
     sink: RefCell<&'c mut S>,

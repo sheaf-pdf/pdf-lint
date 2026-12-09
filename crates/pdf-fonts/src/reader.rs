@@ -294,8 +294,8 @@ impl<'o, O: Resolve<'o> + Streams, S: Sink<Fault> + ?Sized> Reader<'_, O, S> {
     /// whatever gave it, the budget's running out where what's left of its memory
     /// was the lesser, else the stream past its `stream_bytes` alone
     /// ([`limits::past`](crate::limits::past)). None too where it doesn't read for a
-    /// reason that's the caller's, past a cap of what gives it ([`Why::Capped`])
-    /// among them, which is the reading's failure, as an object's is
+    /// reason that's the caller's, past a cap of what gives it ([`Why::Bounds`],
+    /// [`Why::Capped`]) among them, which is the reading's failure, as an object's is
     /// ([`Reader::failure`]).
     pub(crate) fn charged(
         &self,

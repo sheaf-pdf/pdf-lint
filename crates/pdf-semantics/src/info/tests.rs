@@ -308,7 +308,13 @@ fn what_does_not_read_for_the_reader_fails_the_read() {
         }
     }
     let info = dict! { "Title" => Object::reference(5), "Author" => Object::text("kept") };
-    for why in [Why::Damaged, Why::Capped, Why::Locked, Why::Source] {
+    for why in [
+        Why::Damaged,
+        Why::Bounds,
+        Why::Capped,
+        Why::Locked,
+        Why::Source,
+    ] {
         let resolver = Failing(info.clone().into(), why);
         let mut kept = Kept::default();
         let read = read(&resolver, &Object::reference(4), Rules::Iso, &mut kept);

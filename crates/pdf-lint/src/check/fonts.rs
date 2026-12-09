@@ -154,7 +154,7 @@ fn unread(error: &Error) -> &'static str {
         Error::Budget(_) => BUDGET,
         Error::Unreadable(unreadable) => match unreadable.why {
             Why::Locked => LOCKED,
-            Why::Limit | Why::Capped => CAPPED,
+            Why::Limit | Why::Capped | Why::Bounds => CAPPED,
             Why::Source | Why::Detached => UNGIVEN,
             _ => UNREAD,
         },
@@ -688,6 +688,16 @@ mod tests {
 
     /// A `/ToUnicode`'s data, as each stream here holds it.
     const PLAIN: &[u8] = b"1 beginbfchar <41> <0041> endbfchar";
+
+    /// A font past the reading's bounds is told in the words of one past a
+    /// constant cap, or past the caller's limit.
+    #[test]
+    fn past_the_readings_bounds_is_said_as_past_a_cap() {
+        for why in [Why::Limit, Why::Bounds, Why::Capped] {
+            let error = Error::Unreadable(Unreadable::new(ObjectId::new(4, 0), why, "past"));
+            assert_eq!(unread(&error), CAPPED, "{why:?}");
+        }
+    }
 
     /// What [`decoded`] gives of stream `id` of `source`, within `limit`,
     /// its data or why there's none, and whether it noted that the source

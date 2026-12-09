@@ -571,9 +571,10 @@ impl Join {
     /// [`Pushed::Decode`] with the [`Unreadable`] `objects` give where
     /// `/Contents` or an element doesn't read for the reader's own reason,
     /// past a cap it reads under, behind a password or not given
-    /// ([`Why::Capped`], [`Why::Locked`], [`Why::Source`]): never read as no
-    /// stream. And for each stream, what [`Join::push_or_empty`] refuses. The
-    /// streams added before it stay joined.
+    /// ([`Why::Bounds`], [`Why::Capped`], [`Why::Locked`], [`Why::Source`]):
+    /// never read as no stream. And for each stream, what
+    /// [`Join::push_or_empty`] refuses. The streams added before it stay
+    /// joined.
     pub fn push_contents<'o, O: Resolve<'o> + Streams>(
         &mut self,
         objects: O,

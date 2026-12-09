@@ -503,9 +503,9 @@ mod tests {
                 }
             }
         }
-        // What each reading gives: the stream whole but past the reader's cap, the
-        // budget not its, what decoded of the corrupt one, and none of what
-        // didn't decrypt cleanly.
+        // What each reading gives: the stream whole but past the reader's cap, its
+        // bounds', the budget not its, what decoded of the corrupt one, and none
+        // of what didn't decrypt cleanly.
         let given = |file: &[u8], passwords: &[Password], options: &Options| {
             let opened = WithReading::new(
                 file,
@@ -520,7 +520,7 @@ mod tests {
         assert_eq!(given(&plain, &[], &Options::DEFAULT), Ok(200));
         assert_eq!(
             given(&plain, &[], &limited(64, budget)),
-            Err((stream, Why::Capped))
+            Err((stream, Why::Bounds))
         );
         assert_eq!(given(&plain, &[], &limited(default, 150)), Ok(200));
         assert!(given(&corrupt, &[], &Options::DEFAULT).is_ok_and(|n| n > 0 && n < 200));

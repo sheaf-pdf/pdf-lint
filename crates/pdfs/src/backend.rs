@@ -70,9 +70,10 @@ pub enum BackendError {
     /// [`Unsupported`](pdf_structure::source::Unsupported) where the reason
     /// is [`Refusal::Security`]; from PDFium, `pdfs::pdfium::Error`.
     ///
-    /// The message is whole, the engine's words after the reason, so the
+    /// The message is whole, the engine's words after the reason, each of
+    /// its sources' with them ([`chain`](pdf_objects::chain)), so the
     /// engine's error isn't this error's `source()` too.
-    #[error("the document was refused: {reason}: {error}")]
+    #[error("the document was refused: {reason}: {}", refused_words(.error))]
     Refused {
         /// Why, in the terms every engine shares.
         reason: Refusal,
@@ -96,6 +97,14 @@ pub enum BackendError {
     /// engine reads under.
     #[error(transparent)]
     Backend(Box<dyn std::error::Error + Send + Sync>),
+}
+
+/// What [`BackendError::Refused`] says of the engine's error: its words, and
+/// each of its sources'.
+// thiserror lends the field as it's held, a box.
+#[allow(clippy::borrowed_box)]
+fn refused_words(error: &Box<dyn std::error::Error + Send + Sync>) -> pdf_objects::Chain<'_> {
+    pdf_objects::chain(&**error)
 }
 
 impl BackendError {

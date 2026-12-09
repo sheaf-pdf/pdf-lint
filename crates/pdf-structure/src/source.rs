@@ -15,7 +15,7 @@ use pdf_objects::object::{Data, Dict, Entry, Object, ObjectId, Span, Str, Value}
 use pdf_objects::parse;
 use pdf_objects::streams::filter_reading;
 use pdf_objects::version::Version;
-use pdf_objects::{DecodedStream, Resolve, Rules, Streams, Unreadable, Why};
+use pdf_objects::{DecodedStream, Resolve, Rules, Streams, Unreadable, Why, chain};
 
 use crate::read::{Error, Fault, SourceId, Undecoded, Unfiltered, Unindexed, Unwritten};
 
@@ -869,16 +869,16 @@ pub enum Encryption {
 #[non_exhaustive]
 pub enum Unsupported {
     /// The trailer's `/Encrypt` is no dictionary the reader reads.
-    #[error("{0}")]
-    Encrypt(Uncrypt),
+    #[error(transparent)]
+    Encrypt(#[from] Uncrypt),
     /// pdf-crypt's standard security handler refuses the dictionary:
     /// another handler's ([`Refused::OtherHandler`]), a `/V` and `/R` it
     /// isn't ([`Refused::Version`]), or a dictionary that's wrong
     /// ([`Refused::Malformed`]). Never a password that doesn't open it
     /// ([`Refused::Password`]): that file is
     /// [`Encryption::Locked`].
-    #[error("{0}")]
-    Refused(Refused),
+    #[error(transparent)]
+    Refused(#[from] Refused),
 }
 
 /// Why a trailer's `/Encrypt` isn't an encryption dictionary the reader
@@ -914,7 +914,10 @@ pub struct Update {
 
 /// Why an object doesn't read: what [`Source::get`] gives in its place,
 /// and [`Document::unread`] gives. Each is one of the bytes reader's
-/// reasons ([`crate::read`]), or another reader's words.
+/// reasons ([`crate::read`]), or another reader's words. One that holds
+/// why its object stream doesn't read gives that as its `source()`, not in
+/// its own words: [`chain`] writes the two, as
+/// [`Unread::unreadable`]'s message does.
 /// Not exhaustive, as reasons are found as the reader learns.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
@@ -926,8 +929,8 @@ pub enum Unread {
         id: ObjectId,
     },
     /// It doesn't parse at the offset its cross-references give.
-    #[error("{0}")]
-    Parse(parse::Error),
+    #[error(transparent)]
+    Parse(#[from] parse::Error),
     /// The offset its cross-references give holds another object.
     #[error("byte {offset} holds {found} obj, where the cross-references put {expected} R")]
     Elsewhere {
@@ -939,12 +942,13 @@ pub enum Unread {
         expected: ObjectId,
     },
     /// It's in object stream `stream` (ISO 32000-2, 7.5.7), whose data
-    /// doesn't decode, and why.
-    #[error("its object stream {stream} 0 R doesn't decode: {why}")]
+    /// doesn't decode, and why, its `source()`.
+    #[error("its object stream {stream} 0 R doesn't decode")]
     Container {
         /// The object stream's number.
         stream: u32,
         /// Why its data doesn't decode.
+        #[source]
         why: Undecoded,
     },
     /// It's in object stream `stream`, in an encrypted file that no
@@ -955,12 +959,14 @@ pub enum Unread {
         /// The object stream's number.
         stream: u32,
     },
-    /// It's in object stream `stream`, which doesn't read itself, and why.
-    #[error("its object stream {stream} 0 R doesn't read: {why}")]
+    /// It's in object stream `stream`, which doesn't read itself, and why,
+    /// its `source()`.
+    #[error("its object stream {stream} 0 R doesn't read")]
     ContainerUnread {
         /// The object stream's number.
         stream: u32,
         /// Why the object stream doesn't read.
+        #[source]
         why: Box<Unread>,
     },
     /// It's in object stream `stream`, which isn't in the file.
@@ -970,7 +976,10 @@ pub enum Unread {
         stream: u32,
     },
     /// It's in object stream `stream`, whose header doesn't say where its
-    /// objects are, and why: said as the object's own.
+    /// objects are, and why: said as the object's own. It adds no words to
+    /// the header's, and holds the stream beside them, so it says them as
+    /// its own and gives no `source()`, where the others that hold why
+    /// their object stream doesn't read give that as their source.
     #[error("{why}")]
     ContainerHeader {
         /// The object stream's number.
@@ -1023,7 +1032,8 @@ pub enum Unread {
     /// decodes under cut off ([`Bounds::stream_bytes`](crate::read::Bounds::stream_bytes)
     /// or [`Bounds::memory`](crate::read::Bounds::memory)) where the header
     /// still runs, or before the object's place, or inside the object: what
-    /// it is lies past the cut, so it isn't known.
+    /// it is lies past the cut, so it isn't known. Opened again with larger
+    /// bounds, it reads ([`Why::Bounds`]).
     #[error("object stream {stream} 0 R's data is cut off at a cap before it")]
     ContainerCapped {
         /// The object stream's number.
@@ -1050,19 +1060,23 @@ impl Unread {
     /// ([`Unread::Missing`]), which `try_resolve` gives as no object, and
     /// else as a [`Document`]'s and a [`Reading`](crate::Reading)'s say it,
     /// so that a resolver over any [`Source`] can. Its [`Why`] is
-    /// [`Why::Damaged`], [`Why::Capped`] (past a cap the reader parses or
-    /// decodes under), [`Why::Filter`] (in an object stream whose `/Filter`
-    /// or `/DecodeParms` the reader does not decode), [`Why::Locked`] (in an
-    /// object stream that takes a password, or doesn't decrypt), or
-    /// [`Why::Source`] where the source of the file's bytes didn't give them
-    /// ([`Unread::Source`]), its message then the one a reading's own
-    /// resolver gives.
+    /// [`Why::Damaged`], [`Why::Bounds`] (in an object stream whose data
+    /// the reading's bounds cut off before it), [`Why::Capped`] (past a
+    /// constant cap the reader parses or decodes under: the parser's
+    /// nesting or values, or more filters than it takes), [`Why::Filter`]
+    /// (in an object stream whose `/Filter` or `/DecodeParms` the reader
+    /// does not decode), [`Why::Locked`] (in an object stream that takes a
+    /// password, or doesn't decrypt), or [`Why::Source`] where the source of
+    /// the file's bytes didn't give them ([`Unread::Source`]), its message
+    /// then the one a reading's own resolver gives. Its message is
+    /// `"{id} R doesn't read: "` and this one's words with each of its
+    /// sources' ([`chain`]).
     #[must_use]
     pub fn unreadable(&self, id: ObjectId) -> Option<Unreadable> {
         if let Unread::Missing { .. } = self {
             return None;
         }
-        let message = format!("{id} R doesn't read: {self}");
+        let message = format!("{id} R doesn't read: {}", chain(self));
         Some(Unreadable::new(id, self.why(), message))
     }
 
@@ -1084,7 +1098,7 @@ impl Unread {
                 Undecoded::Encrypted { .. } | Undecoded::Decrypt(_) => Why::Locked,
                 Undecoded::NotAStream | Undecoded::Other(_) => Why::Damaged,
             },
-            Unread::ContainerCapped { .. } => Why::Capped,
+            Unread::ContainerCapped { .. } => Why::Bounds,
             Unread::Undecodable { .. } => Why::Locked,
             Unread::ContainerUnread { why, .. } => why.why(),
             Unread::Source { .. } => Why::Source,
@@ -2117,10 +2131,12 @@ impl Source for Document {
 /// ([`read::filters`](crate::read::filters)), their references followed
 /// through the document, Flate on the default backend, up to the less of
 /// the limit and the reader's own cap,
-/// [`read::STREAM`](crate::read::STREAM), and given as a reading's
-/// [`Streams`] gives it ([`read::viewed`](crate::read::viewed)): past the
-/// limit [`Why::Limit`], past the cap [`Why::Capped`], through filters it
-/// doesn't take [`Why::Filter`]. Its `/Crypt` filter, whatever it names,
+/// [`read::STREAM`](crate::read::STREAM), the default bounds' item cap
+/// ([`Bounds::stream_bytes`](crate::read::Bounds::stream_bytes)), and given
+/// as a reading's [`Streams`] gives it ([`read::viewed`](crate::read::viewed)):
+/// past the limit [`Why::Limit`], past the cap [`Why::Bounds`], through more
+/// filters than it takes [`Why::Capped`], through filters it doesn't take
+/// [`Why::Filter`]. Its `/Crypt` filter, whatever it names,
 /// is no filter, as `read::filters` reads one: bytes held in memory are
 /// plaintext, which a writer encrypts as it writes them, by the filter
 /// named ([`write`](crate::write)), so a document decrypts nothing. Any
@@ -3117,8 +3133,10 @@ pub(crate) mod tests {
                 "qpdf's words".to_string(),
             ),
         ];
+        // Each says it with its source, where it holds one, in the words
+        // it said before it held its source as one.
         for (unread, said) in cases {
-            assert_eq!(unread.to_string(), said, "{unread:?}");
+            assert_eq!(chain(&unread).to_string(), said, "{unread:?}");
         }
     }
 
@@ -3218,7 +3236,9 @@ pub(crate) mod tests {
             ),
             (Unread::NoData { stream }, Why::Damaged),
             (Unread::Cut { stream }, Why::Damaged),
-            (Unread::ContainerCapped { stream }, Why::Capped),
+            // Cut off by the reading's bounds, which reopened larger read it;
+            // the parser's and the filters' constants, above, capped.
+            (Unread::ContainerCapped { stream }, Why::Bounds),
             (
                 Unread::Source {
                     message: "no byte 7".to_string(),
@@ -3235,7 +3255,8 @@ pub(crate) mod tests {
             assert_eq!(resolve.resolve(id), None, "{unread:?}");
             let said = resolve.try_resolve(id).unwrap_err();
             assert_eq!((said.id, said.why), (id, why), "{unread:?}");
-            assert_eq!(&*said.message, format!("9 1 R doesn't read: {unread}"));
+            let words = chain(&unread);
+            assert_eq!(&*said.message, format!("9 1 R doesn't read: {words}"));
             assert_eq!(said.to_string(), &*said.message);
         }
         let resolve = &doc;

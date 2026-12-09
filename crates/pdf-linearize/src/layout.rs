@@ -222,8 +222,9 @@ pub enum Error<E> {
         /// How long it would be, as far as that's known.
         len: u64,
     },
-    /// The closure refused a stream.
-    #[error("{0}")]
+    /// The closure refused a stream. Its words and its `source()` are the
+    /// closure's error's.
+    #[error(transparent)]
     Encode(E),
     /// A first-page stream that wouldn't fit, however much room it was given.
     #[error("the first-page cross-reference stream wanted more room each of {ROUNDS} rounds")]

@@ -19,7 +19,8 @@ pub enum Error {
     /// an object that isn't there or a stream whose decode fails before it gives a
     /// byte, and [`Why::Filter`](pdf_objects::Why::Filter), a stream whose filters the
     /// reader doesn't decode, each read as none. A locked file, a source that failed or
-    /// a cap met, an object or a stream past a cap of what gives it
+    /// a cap met, an object or a stream past a cap of what gives it, its reading's
+    /// bounds ([`Why::Bounds`](pdf_objects::Why::Bounds)) or a constant
     /// ([`Why::Capped`](pdf_objects::Why::Capped)), or a stream past the budget's
     /// [`stream_bytes`](pdf_objects::limits::Bounds::stream_bytes) on its own
     /// ([`Why::Limit`](pdf_objects::Why::Limit)), is the caller's to know, not a font

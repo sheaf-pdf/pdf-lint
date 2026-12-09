@@ -170,7 +170,8 @@ fn unfiltered_by(why: &Unfiltered) -> Option<Unread> {
 }
 
 /// Why an object didn't read, by what kind of failure the reader says
-/// `unreadable` is: its own reason ([`unread_by`]) where it's past a cap or
+/// `unreadable` is: its own reason ([`unread_by`]) where it's past a cap, the
+/// reading's bounds ([`Why::Bounds`]) or a constant ([`Why::Capped`]), or
 /// takes a password, none where it's the file's, and [`Error::Read`] where
 /// the source didn't give the bytes, in the reader's words. A resolver never
 /// says [`Why::Filter`], which is of a stream's data alone, and of the file's
@@ -178,7 +179,7 @@ fn unfiltered_by(why: &Unfiltered) -> Option<Unread> {
 /// reader doesn't take reads as damaged, and is the file's here.
 fn unread_of(unreadable: Unreadable) -> Result<Option<Unread>, Error> {
     Ok(match unreadable.why {
-        Why::Capped => Some(Unread::Capped),
+        Why::Bounds | Why::Capped => Some(Unread::Capped),
         Why::Locked => Some(Unread::Locked),
         Why::Source => {
             let why = io::Error::other(unreadable);
@@ -207,7 +208,7 @@ fn stopped_by(stopped: &SectionFault) -> Option<Unread> {
             // number given only words the message, which isn't read.
             Unwritten::Unread(unread) => {
                 let kind = unread.unreadable(ObjectId::new(0, 0)).map(|u| u.why);
-                (kind == Some(Why::Capped)).then_some(Unread::Capped)
+                matches!(kind, Some(Why::Bounds | Why::Capped)).then_some(Unread::Capped)
             }
             _ => None,
         },
@@ -579,6 +580,26 @@ mod tests {
 
     use super::*;
     use crate::{OBJECTS, PAGES};
+
+    /// An object past the reading's bounds is the reader's, unjudged, as one
+    /// past a constant cap is; a damaged one is the file's. So is a section
+    /// whose stream is in an object stream the bounds cut off.
+    #[test]
+    fn an_object_past_the_readings_bounds_is_the_readers() {
+        let id = ObjectId::new(4, 0);
+        for why in [Why::Bounds, Why::Capped] {
+            let unread = unread_of(Unreadable::new(id, why, "past")).ok();
+            assert_eq!(unread, Some(Some(Unread::Capped)), "{why:?}");
+        }
+        let damaged = unread_of(Unreadable::new(id, Why::Damaged, "gone")).ok();
+        assert_eq!(damaged, Some(None));
+        let cut = pdf_structure::Unread::ContainerCapped { stream: 7 };
+        let stopped = SectionFault::Section {
+            at: 9,
+            why: Box::new(Unwritten::Unread(cut)),
+        };
+        assert_eq!(stopped_by(&stopped), Some(Unread::Capped));
+    }
 
     /// A file of a table whose trailer gives an `/XRefStm`.
     fn hybrid() -> Vec<u8> {

@@ -305,16 +305,16 @@ fn a_stream_past_a_cap_says_so() {
     options.bounds.stream_bytes = 4;
     let pdf = options.from_bytes(&file[..]).unwrap();
     too_large(&pdf.pages().unwrap().get(0).unwrap().content().unwrap_err());
-    // Joined within more, the stream is past the reader's cap alone.
+    // Joined within more, the stream is past the reading's bounds alone.
     match content(&pdf, &Bounds::DEFAULT).unwrap_err() {
         Error::Content(Pushed::Decode(unreadable)) => {
-            assert_eq!(unreadable.why, Why::Capped);
+            assert_eq!(unreadable.why, Why::Bounds);
             assert_eq!(unreadable.id, ObjectId::new(10, 0));
         }
         other => panic!("{other:?}"),
     }
     match pdf.stream(ObjectId::new(10, 0)).unwrap_err() {
-        Error::Unreadable(unreadable) => assert_eq!(unreadable.why, Why::Capped),
+        Error::Unreadable(unreadable) => assert_eq!(unreadable.why, Why::Bounds),
         other => panic!("{other:?}"),
     }
     let whole = pdfs::from_bytes(&file[..]).unwrap();
@@ -853,15 +853,15 @@ impl ByteSource for Failing {
     }
 }
 
-/// A source that doesn't give its bytes is an error, never a panic.
+/// A source that doesn't give its bytes is an error, never a panic, the
+/// source's own error its `source()`, said with it.
 #[test]
 fn a_source_that_fails_is_an_error() {
     let refused = pdfs::from_bytes(Failing(4096)).unwrap_err();
     assert!(matches!(refused, Error::Read(_)), "{refused:?}");
-    assert!(
-        refused.to_string().contains("the disk is gone"),
-        "{refused}"
-    );
+    assert_eq!(refused.to_string(), "the file doesn't read");
+    let said = pdfs::pdf_objects::chain(&refused).to_string();
+    assert_eq!(said, "the file doesn't read: the disk is gone");
 }
 
 /// A file opened by its path is read by position, held open, and known by

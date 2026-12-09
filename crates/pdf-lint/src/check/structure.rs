@@ -207,7 +207,7 @@ const KEY: &str = "a tree with a key whose bytes aren't known";
 fn unread(why: Why) -> &'static str {
     match why {
         Why::Locked => LOCKED,
-        Why::Limit | Why::Capped => CAPPED,
+        Why::Limit | Why::Capped | Why::Bounds => CAPPED,
         Why::Source | Why::Detached => UNGIVEN,
         _ => UNREAD,
     }
@@ -301,7 +301,7 @@ impl Viewer {
         match stopped {
             pages::Error::Unreadable(unreadable) => Viewer::unread(match unreadable.why {
                 Why::Locked => VIEWER_LOCKED,
-                Why::Limit | Why::Capped => VIEWER_CAPPED,
+                Why::Limit | Why::Capped | Why::Bounds => VIEWER_CAPPED,
                 _ => VIEWER_UNREAD,
             }),
             pages::Error::TooDeep | pages::Error::TooManyPages => Viewer::unread(VIEWER_CAPPED),
@@ -368,7 +368,7 @@ fn pages_unread(why: Why) -> Option<&'static str> {
     match why {
         Why::Damaged => None,
         Why::Locked => Some(PAGES_LOCKED),
-        Why::Limit | Why::Capped => Some(PAGES_CAPPED),
+        Why::Limit | Why::Capped | Why::Bounds => Some(PAGES_CAPPED),
         Why::Source | Why::Detached => Some(PAGES_UNGIVEN),
         _ => Some(PAGES_UNREAD),
     }
@@ -739,7 +739,7 @@ fn way_unread(why: Why, catalog: bool) -> Option<&'static str> {
     match why {
         Why::Damaged => None,
         Why::Locked => Some(words[0]),
-        Why::Limit | Why::Capped => Some(words[1]),
+        Why::Limit | Why::Capped | Why::Bounds => Some(words[1]),
         Why::Source | Why::Detached => Some(words[2]),
         _ => Some(words[3]),
     }
@@ -1299,6 +1299,22 @@ mod tests {
     /// A fault's place in `object`, at no bytes in particular.
     fn at(object: Option<ObjectId>) -> Place {
         Place::new(object, None)
+    }
+
+    /// An object past the reading's bounds is told in the words of one past
+    /// a constant cap, or past the caller's limit, in each of a tree's, a
+    /// page tree's, a viewer's and a metadata stream's.
+    #[test]
+    fn past_the_readings_bounds_is_said_as_past_a_cap() {
+        let id = ObjectId::new(4, 0);
+        for why in [Why::Limit, Why::Bounds, Why::Capped] {
+            assert_eq!(unread(why), CAPPED, "{why:?}");
+            assert_eq!(pages_unread(why), Some(PAGES_CAPPED), "{why:?}");
+            assert_eq!(way_unread(why, true), Some(CATALOG_CAPPED), "{why:?}");
+            assert_eq!(way_unread(why, false), Some(WAY_CAPPED), "{why:?}");
+            let stopped = pages::Error::Unreadable(Unreadable::new(id, why, "past"));
+            assert_eq!(Viewer::stopped(&stopped).unread, Some(VIEWER_CAPPED));
+        }
     }
 
     /// A destination, the value of each name tree's key here.

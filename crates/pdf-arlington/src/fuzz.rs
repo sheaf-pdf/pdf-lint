@@ -654,6 +654,7 @@ fn asking(data: &[u8], asked: &mut dyn FnMut(&str)) {
     let why = [
         None,
         Some(Why::Damaged),
+        Some(Why::Bounds),
         Some(Why::Capped),
         Some(Why::Locked),
         Some(Why::Source),

@@ -7,9 +7,10 @@ use pdf_fixtures::fixture;
 use super::*;
 use crate::source::Source;
 
-/// Why object `id` of `doc` doesn't read, as it says.
+/// Why object `id` of `doc` doesn't read, as it says with each of its
+/// sources ([`pdf_objects::chain`]).
 fn why(doc: &Document, id: ObjectId) -> String {
-    doc.get(id).unwrap_err().to_string()
+    pdf_objects::chain(&doc.get(id).unwrap_err()).to_string()
 }
 
 /// Each fault's words.
@@ -461,7 +462,8 @@ fn each_reason_an_object_stream_doesnt_read_is_said_as_it_was() {
         ),
     ];
     for (undecoded, said) in undecoded {
-        assert_eq!(undecoded.to_string(), said, "{undecoded:?}");
+        let chained = pdf_objects::chain(&undecoded).to_string();
+        assert_eq!(chained, said, "{undecoded:?}");
     }
     let unlisted = [
         (Unindexed::NotAStream, "it isn't a stream".to_string()),
