@@ -65,8 +65,9 @@ pub struct Header {
 /// assert_eq!(set.string(Sid::new(388)), Some(b"Regular".as_slice()));
 /// assert_eq!(set.string(Sid::new(392)), None);
 /// assert!(set.global_subrs().is_empty());
-/// // The header, and each INDEX's count and one: its offsets.
-/// assert_eq!(budget.work_used(), 1 + 2 + 2 + 2 + 1);
+/// // The header, each INDEX's count and one, its offsets, and the name's
+/// // four bytes.
+/// assert_eq!(budget.work_used(), 1 + 2 + 4 + 2 + 2 + 1);
 /// ```
 #[derive(Clone)]
 pub struct FontSet<'a> {
@@ -87,10 +88,12 @@ impl<'a> FontSet<'a> {
     /// reads past goes to `faults`, at its place.
     ///
     /// It charges `budget` a unit of work for the header and one for each
-    /// offset of each INDEX, its count and one, before it's read, and holds
-    /// no working memory: the set is a view of `data`. It does the same work
-    /// and gives the same set whatever `faults` is; where `faults` wants none,
-    /// it skips what's done only to find one (the names' order).
+    /// offset of each INDEX, its count and one, before it's read, and one for
+    /// each byte of the Name INDEX's names, which it walks for their order;
+    /// and holds no working memory: the set is a view of `data`. It does the
+    /// same work and gives the same set whatever `faults` is; where `faults`
+    /// wants none, it skips what's done only to find one (the names' order),
+    /// charged all the same.
     ///
     /// # Errors
     ///
@@ -162,6 +165,10 @@ impl<'a> FontSet<'a> {
         if names.is_empty() {
             return Err(Error::NoFont);
         }
+        // The names' bytes, which the order check walks where the sink wants
+        // faults: charged whatever the sink, so the work is the same.
+        let first = names.offset(0).unwrap_or(names.end());
+        budget.charge_work(names.end().saturating_sub(first) as u64)?;
         if faults.wants() {
             sorted(&names, &mut faults);
         }
@@ -376,9 +383,10 @@ impl fmt::Debug for FontSet<'_> {
 
 /// Gives [`Fault::NamesUnsorted`] for each name that sorts before the one
 /// before it, a deleted font's name, NUL first, left out (§7), while `faults`
-/// wants them. It charges nothing: it walks the names the Name INDEX's read
-/// charged, each byte twice at the most, and only where the sink wants
-/// faults, so that the work is the same whatever the sink.
+/// wants them. It charges nothing itself: it walks the names' bytes, each
+/// twice at the most, which [`FontSet::read`] charged a unit each whatever
+/// the sink, and only where the sink wants faults, so that the work is the
+/// same whatever the sink.
 fn sorted(names: &Index<'_>, faults: &mut impl Sink<Fault>) {
     let mut before: Option<&[u8]> = None;
     for (i, name) in names.iter().enumerate() {
@@ -443,7 +451,7 @@ mod tests {
         let (set, faults, work) = read(&font.data);
         let set = set.unwrap();
         assert_eq!(faults, []);
-        assert_eq!(work, 1 + 2 + 2 + 4 + 1);
+        assert_eq!(work, 1 + 2 + Font::NAME.len() as u64 + 2 + 4 + 1);
         assert!(core::ptr::eq(set.data(), font.data.as_slice()));
         assert_eq!(
             set.header(),
@@ -680,6 +688,34 @@ mod tests {
         let mut quiet = Budget::default();
         FontSet::read(&set.data, &mut quiet, ()).unwrap();
         assert_eq!(quiet, budget);
+    }
+
+    /// The names' bytes are charged a unit each, whatever the sink, before
+    /// their order is checked: two names of 4 KiB, alike but for the last
+    /// byte, are 8 KiB of work, and one unit short is refused with `()` as
+    /// with a `Vec`.
+    #[test]
+    fn the_names_bytes_are_charged_whatever_the_sink() {
+        let long = |last: u8| [vec![b'A'; 4095], vec![last]].concat();
+        let set = names(&[&long(b'B'), &long(b'A')]).build();
+        let (read_set, faults, work) = read(&set.data);
+        read_set.unwrap();
+        let at = Place::new(Structure::NameIndex, set.names.objects[1]);
+        assert_eq!(faults, [(at, Fault::NamesUnsorted)]);
+        // The header, the Name INDEX's three offsets and 8 KiB of names, then
+        // the Top DICT INDEX's three, and the two empty INDEXes' one each.
+        assert_eq!(work, 1 + 3 + 8192 + 3 + 1 + 1);
+        let mut quiet = Budget::default();
+        FontSet::read(&set.data, &mut quiet, ()).unwrap();
+        assert_eq!(quiet.work_used(), work);
+        let short = Limits::DEFAULT.with_work(1 + 3 + 8191);
+        let (refused, _, _) = read_with(&set.data, short);
+        let exhausted = |read: &Result<FontSet<'_>, Error>| {
+            matches!(read, Err(Error::Exhausted(Exhausted::Work { .. })))
+        };
+        assert!(exhausted(&refused), "{refused:?}");
+        let mut quiet = Budget::new(short);
+        assert!(exhausted(&FontSet::read(&set.data, &mut quiet, ())));
     }
 
     #[test]

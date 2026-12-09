@@ -123,7 +123,8 @@
 //! A constant comes with the reader that stops at it, whose docs say what
 //! happens past it. A unit of work is a step a reader takes over the data,
 //! each reader saying what it charges: [`FontSet::read`] charges one for the
-//! header and one for each of an INDEX's offsets, before it reads them;
+//! header, one for each of an INDEX's offsets, before it reads them, and one
+//! for each byte of the names, whose order it checks;
 //! [`FontSet::font`] one for each byte of a DICT, before it reads it, one
 //! for each operand a DICT keeps; for a charset of the font's own one for its
 //! format, one for each entry or range, one for each glyph's rows of its
