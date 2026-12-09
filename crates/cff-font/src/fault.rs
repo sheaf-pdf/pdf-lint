@@ -4,6 +4,7 @@
 use alloc::vec::Vec;
 use core::fmt;
 
+use crate::charstring;
 use crate::dict::Operator;
 use crate::strings::Sid;
 
@@ -282,6 +283,52 @@ pub enum Fault {
     /// value §4.5 leaves undefined: read as 0. Placed at the operator.
     #[error("a transient array element got before it was put, read as 0")]
     TransientUnset,
+    /// A stack-clearing operator given a count of arguments its pattern
+    /// doesn't take (§§4.1-4.3), the width aside where the operator gives it
+    /// (§4.1, Note 4): `rmoveto` 2; `hmoveto` and `vmoveto` 1; `rlineto` 2k;
+    /// `hlineto` and `vlineto` k; `rrcurveto` 6k; `hhcurveto` and
+    /// `vvcurveto` 4k or 4k+1; `hvcurveto` and `vhcurveto` 4+8k or 5+8k, k
+    /// from 0, or 8k or 8k+1; `rcurveline` 6k+2; `rlinecurve` 2k+6; `hflex`
+    /// 7, `flex` 13, `hflex1` 9 and `flex1` 11; `hstem`, `vstem`, `hstemhm`
+    /// and `vstemhm` 2k; a mask's implicit `vstem`s 2k, k from 0; and
+    /// `endchar` 0 or 4 (Appendix C); k from 1 where it isn't said. The
+    /// operator clears the stack all the same, and a hint operator or a mask
+    /// declares half its arguments' stems, rounded down, as every other
+    /// does, so that the masks after it are read as another reader reads
+    /// them. Placed at the operator; for an `endchar` a glyph's program ends
+    /// without, one past its last byte.
+    #[error("{operator} given {count} arguments, a count it doesn't take")]
+    Arguments {
+        /// The operator.
+        operator: charstring::Operator,
+        /// The count it was given, the width aside.
+        count: u8,
+    },
+    /// A path operator before the glyph's first moveto (§3.1): its path,
+    /// and the glyph's, must begin with `rmoveto`, `hmoveto` or `vmoveto`,
+    /// which is also where a hintless glyph's width is found. The operator
+    /// is run all the same, and it decides no width. Placed at the
+    /// operator.
+    #[error("a path operator before the glyph's first moveto")]
+    NoMoveto,
+    /// A hint operator out of §3.1's order: a stem hint operator, or a mask
+    /// with arguments, its implicit `vstem`s, after a mask or a path
+    /// operator; or `hstem` or `hstemhm` after `vstem` or `vstemhm`. Its stems
+    /// are declared all the same. Placed at the operator.
+    #[error("{operator} out of the hints' order")]
+    HintOrder {
+        /// The operator.
+        operator: charstring::Operator,
+    },
+    /// A mask, `hintmask` or `cntrmask`, in a glyph that has declared no
+    /// stem hints (§3.1): it's read as a mask of no bytes. Placed at the
+    /// operator.
+    #[error("a mask before any stem hint is declared")]
+    MaskWithoutStems,
+    /// A mask whose bits past its stems, the last byte's low bits, aren't
+    /// zero (§4.3). Placed at the mask's last byte.
+    #[error("a mask's bits past its stems that aren't zero")]
+    MaskBits,
 }
 
 /// One of the structures CFF data is laid out in, as Technical Note #5176's
@@ -558,11 +605,16 @@ mod tests {
             Fault::DivideByZero => 35,
             Fault::NegativeSqrt => 36,
             Fault::TransientUnset => 37,
+            Fault::Arguments { .. } => 38,
+            Fault::NoMoveto => 39,
+            Fault::HintOrder { .. } => 40,
+            Fault::MaskWithoutStems => 41,
+            Fault::MaskBits => 42,
         }
     }
 
     /// How many [`variant`] numbers.
-    const FAULTS: usize = 38;
+    const FAULTS: usize = 43;
 
     /// Each fault, made by a fixture of its own, at the place the builder
     /// says: the set's read, then its first font's where the fixture is a
@@ -974,30 +1026,88 @@ mod tests {
             let at = font.charstrings.objects[1];
             (font.data, at)
         };
-        let n = T::N;
+        let (n, op) = (T::N, T::Op);
+        // Each program, with the faults it makes at their offsets in it: a
+        // program without `endchar` ends with `NoEnd` too.
         let analysed = [
-            (glyph(&[T::Op(O::Endchar), n(0)]), 1, Fault::AfterEnd),
-            (glyph(&[n(0)]), 1, Fault::NoEnd),
-            (glyph(&[n(1), n(0), T::Op(O::Div)]), 2, Fault::DivideByZero),
-            (glyph(&[n(-1), T::Op(O::Sqrt)]), 1, Fault::NegativeSqrt),
-            (glyph(&[n(0), T::Op(O::Get)]), 1, Fault::TransientUnset),
+            (vec![op(O::Endchar), n(0)], vec![(1, Fault::AfterEnd)]),
+            (vec![n(0)], vec![(1, Fault::NoEnd)]),
+            (
+                vec![n(1), n(0), op(O::Div)],
+                vec![(2, Fault::DivideByZero), (4, Fault::NoEnd)],
+            ),
+            (
+                vec![n(-1), op(O::Sqrt)],
+                vec![(1, Fault::NegativeSqrt), (3, Fault::NoEnd)],
+            ),
+            (
+                vec![n(0), op(O::Get)],
+                vec![(1, Fault::TransientUnset), (3, Fault::NoEnd)],
+            ),
+            (
+                vec![
+                    n(0),
+                    n(0),
+                    op(O::Rmoveto),
+                    n(1),
+                    n(2),
+                    n(3),
+                    op(O::Rlineto),
+                    op(O::Endchar),
+                ],
+                vec![(
+                    6,
+                    Fault::Arguments {
+                        operator: O::Rlineto,
+                        count: 3,
+                    },
+                )],
+            ),
+            (
+                vec![n(1), n(2), op(O::Rlineto), op(O::Endchar)],
+                vec![(2, Fault::NoMoveto)],
+            ),
+            (
+                vec![
+                    n(0),
+                    n(0),
+                    op(O::Rmoveto),
+                    n(1),
+                    n(2),
+                    op(O::Hstem),
+                    op(O::Endchar),
+                ],
+                vec![(5, Fault::HintOrder { operator: O::Hstem })],
+            ),
+            (
+                vec![op(O::Hintmask), op(O::Endchar)],
+                vec![(0, Fault::MaskWithoutStems)],
+            ),
+            (
+                vec![
+                    n(1),
+                    n(2),
+                    op(O::Hstem),
+                    op(O::Hintmask),
+                    T::Raw(vec![0x81]),
+                    op(O::Endchar),
+                ],
+                vec![(4, Fault::MaskBits)],
+            ),
         ];
-        for ((data, at), offset, fault) in analysed {
+        for (tokens, made) in analysed {
+            let (data, at) = glyph(&tokens);
             let mut faults = Vec::new();
             let mut budget = crate::Budget::default();
             let set = crate::FontSet::read(&data, &mut budget, &mut faults).unwrap();
             let font = set.font(0, &mut budget, &mut faults).unwrap();
             font.glyph(1, &mut budget, &mut faults).unwrap();
-            let place = Place::new(Structure::CharStringsIndex, at + offset).with_glyph(1);
-            // A program without `endchar` ends with `NoEnd` too.
-            let mut expected = vec![(place, fault)];
-            if !matches!(fault, Fault::AfterEnd | Fault::NoEnd) {
-                let end = at + offset + 2;
-                let place = Place::new(Structure::CharStringsIndex, end).with_glyph(1);
-                expected.push((place, Fault::NoEnd));
-            }
+            let place = |offset| Place::new(Structure::CharStringsIndex, at + offset).with_glyph(1);
+            let expected: Vec<(Place, Fault)> = (made.iter())
+                .map(|&(offset, fault)| (place(offset), fault))
+                .collect();
             assert_eq!(faults, expected);
-            made_each[variant(&fault)] = true;
+            made_each[variant(&made[0].1)] = true;
         }
         assert_eq!(made_each, [true; FAULTS]);
     }

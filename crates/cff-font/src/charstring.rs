@@ -11,7 +11,7 @@
 //! before the call, biased by the INDEX's count (§4.7): a [`SubrRef`] names
 //! one. [`Font::glyph`](crate::Font::glyph) runs a glyph's program and every
 //! subroutine it calls, on the note's machine, and gives what it tells, a
-//! [`Glyph`].
+//! [`Glyph`]: its stem hints and its advance width, a [`Width`].
 //!
 //! ```
 //! use cff_font::charstring::{Fixed, Operator};
@@ -33,13 +33,19 @@
 
 use core::fmt;
 
+use crate::dict::Number;
+
 mod machine;
+mod outline;
 mod token;
 
 #[cfg(test)]
 mod tests;
 
 pub(crate) use machine::{Machine, Run};
+#[cfg(test)]
+pub(crate) use outline::{Heard, Recording};
+pub(crate) use outline::{NoOutline, Outline};
 
 /// A Type 2 number (Technical Note #5177, §3.2): 16.16 fixed point, a signed
 /// number with 16 bits of fraction, as the 255 form writes one. Each of the
@@ -582,14 +588,56 @@ impl fmt::Display for SubrRef {
     }
 }
 
+/// A glyph's advance width (Technical Note #5177, §4.1 Note 4; Technical
+/// Note #5176, §15), in the font's units, exactly as the font writes it: its
+/// Private DICT's `defaultWidthX`, or `nominalWidthX` and the number its
+/// charstring gives, kept apart.
+///
+/// A charstring gives its width as one more argument, the first, of the
+/// first of the operators Note 4 lists that it runs (`hstem`, `hstemhm`,
+/// `vstem`, `vstemhm`, `cntrmask`, `hintmask`, `hmoveto`, `vmoveto`,
+/// `rmoveto` and `endchar`): where that operator is given a count one more
+/// than its pattern's, by parity, an odd count where the pattern's is even,
+/// an even one for `hmoveto` and `vmoveto`, which take one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Width {
+    /// The charstring gives none: the advance is its Private DICT's
+    /// `defaultWidthX`.
+    Default(Number),
+    /// The charstring gives `delta`: the advance is its Private DICT's
+    /// `nominalWidthX` plus it.
+    Stated {
+        /// The Private DICT's `nominalWidthX`.
+        nominal: Number,
+        /// The number the charstring gives.
+        delta: Fixed,
+    },
+}
+
+impl Width {
+    /// The advance as an `f64`: `defaultWidthX`, or `nominalWidthX` plus
+    /// the charstring's number, each as an `f64` ([`Number::to_f64`],
+    /// [`Fixed::to_f64`]), summed. Exact where `nominalWidthX` is an
+    /// integer, as the sum of an `i32` and a 16.16 number is.
+    #[must_use]
+    pub fn to_f64(self) -> f64 {
+        match self {
+            Width::Default(width) => width.to_f64(),
+            Width::Stated { nominal, delta } => nominal.to_f64() + delta.to_f64(),
+        }
+    }
+}
+
 /// What a glyph's charstring tells, as [`Font::glyph`](crate::Font::glyph)
-/// analyses it: the glyph, and its stem hints.
+/// analyses it: the glyph, its stem hints and its advance width.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Glyph {
     /// The glyph's GID.
     gid: u16,
     /// Its stem hints, horizontal and vertical.
     stems: usize,
+    /// Its advance width.
+    width: Width,
 }
 
 impl Glyph {
@@ -602,11 +650,19 @@ impl Glyph {
     /// The stem hints its charstring declares, horizontal and vertical
     /// together (§4.3): half the arguments of each `hstem`, `vstem`,
     /// `hstemhm` and `vstemhm`, rounded down, and of each `hintmask` and
-    /// `cntrmask` that has arguments before it, its implicit `vstem`s. A
-    /// mask is as many bytes as the stems declared before it need, a bit
-    /// each, so this is what a glyph's masks are read by.
+    /// `cntrmask` that has arguments before it, its implicit `vstem`s, the
+    /// width aside. A mask is as many bytes as the stems declared before it
+    /// need, a bit each, so this is what a glyph's masks are read by.
     #[must_use]
     pub const fn stems(&self) -> usize {
         self.stems
+    }
+
+    /// Its advance width: its Private DICT's `defaultWidthX`, or the number
+    /// its charstring gives first, by Note 4's rule (§4.1), with
+    /// `nominalWidthX` ([`Width`]).
+    #[must_use]
+    pub const fn width(&self) -> Width {
+        self.width
     }
 }

@@ -2873,10 +2873,10 @@ mod tests {
     /// bytes cut as programs, and a charstring seed's set with a byte
     /// changed): they keep
     /// their promises, and what they reach among them is what the seeds are
-    /// for: calls of both kinds; each refusal the default caps leave to a
-    /// seed (all but `TooLong`, of 65,536 bytes), the call numbers a
-    /// subsetter can't rewrite among them; each cap's refusal under caps
-    /// the input set small; and each fault.
+    /// for: calls of both kinds; glyphs that state their width; each
+    /// refusal the default caps leave to a seed (all but `TooLong`, of
+    /// 65,536 bytes), the call numbers a subsetter can't rewrite among them;
+    /// each cap's refusal under caps the input set small; and each fault.
     #[test]
     fn the_charstring_bodies_keep_their_promises_on_seeded_inputs() {
         use crate::Refusal as R;
@@ -2919,9 +2919,18 @@ mod tests {
             Fault::DivideByZero,
             Fault::NegativeSqrt,
             Fault::TransientUnset,
+            Fault::Arguments {
+                operator: O::Rlineto,
+                count: 0,
+            },
+            Fault::NoMoveto,
+            Fault::HintOrder { operator: O::Hstem },
+            Fault::MaskWithoutStems,
+            Fault::MaskBits,
         ];
         for (body, reached) in ["charstrings", "programs"].iter().zip(&reached) {
             assert!(reached.glyphs > 0, "{body}");
+            assert!(reached.widths > 0, "{body}");
             assert!(reached.calls[0] > 0 && reached.calls[1] > 0, "{body}");
             for why in &refusals {
                 assert!(reached.refused(why, false), "{body}: {why:?}");

@@ -8,11 +8,16 @@
 //! bias (§4.7), each call's number the number written just before it, as a
 //! subsetter that renumbers subroutines rewrites it there; `endchar` and
 //! `return` (§§4.2, 4.7); §4.4-4.6's arithmetic, storage and conditional
-//! operators; and the path operators, which clear the stack. One unit of work
-//! a byte read and one a call; the glyph's is charged by its caller.
+//! operators; and the path operators, each held to its pattern of arguments
+//! (§4.1) and to §3.1's organisation, the width taken from the first of Note
+//! 4's operators. Each operator that clears the stack and each mask is told
+//! to the run's [`Outline`], with its arguments or its bytes. One unit of
+//! work a byte read and one a call; the glyph's is charged by its caller.
 
+use super::outline::Outline;
 use super::token::{Halt, Last, Program, Token};
-use super::{Fixed, Glyph, Operator, SubrRef};
+use super::{Fixed, Glyph, Operator, SubrRef, Width};
+use crate::dict::Number;
 use crate::error::{Error, Refusal};
 use crate::fault::{Fault, Place, Sink, Structure};
 use crate::font::{Font, Subrs};
@@ -40,15 +45,36 @@ pub(crate) struct Run {
     pub(crate) calls: [u64; 2],
 }
 
-/// The machine, running one glyph's charstring and its subroutines. It has
-/// no `Debug`: its frames hold the data's bytes, and nothing prints it.
-pub(crate) struct Machine<'f> {
+/// What a run has read of §3.1's organisation: which classes of operator
+/// it has run, as the faults of their order ask.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Seen {
+    /// A vertical stem operator, `vstem` or `vstemhm`.
+    vertical: bool,
+    /// A mask, `hintmask` or `cntrmask`.
+    mask: bool,
+    /// A moveto, `rmoveto`, `hmoveto` or `vmoveto`.
+    moveto: bool,
+    /// A path operator, a moveto among them.
+    path: bool,
+}
+
+/// The machine, running one glyph's charstring and its subroutines, telling
+/// `O` what it runs. It has no `Debug`: its frames hold the data's bytes,
+/// and nothing prints it.
+pub(crate) struct Machine<'f, O: Outline> {
     /// The glyph.
     gid: u16,
     /// Its Private DICT's index, whose Local Subrs its `callsubr`s call.
     fd: u8,
     /// Its Private DICT's Local Subrs, where it has them.
     local: Option<Subrs<'f>>,
+    /// Its Private DICT's `defaultWidthX`, the width where the charstring
+    /// gives none.
+    default_width: Number,
+    /// Its Private DICT's `nominalWidthX`, what a width the charstring gives
+    /// is added to.
+    nominal_width: Number,
     /// The set's Global Subrs, with the font's bias.
     global: Subrs<'f>,
     /// The caps, each the lesser of the font's and the constant.
@@ -63,6 +89,13 @@ pub(crate) struct Machine<'f> {
     stored: u32,
     /// The stem hints declared (§4.3).
     stems: usize,
+    /// The width, once the first of Note 4's operators decided it (§4.1):
+    /// the number it gave, or `None` where it gave none.
+    width: Option<Option<Fixed>>,
+    /// What the run has read of §3.1's organisation.
+    seen: Seen,
+    /// The listener.
+    outline: O,
     /// `random`'s state (§4.4).
     random: u32,
     /// The programs running, the glyph's at 0, each call's above its caller.
@@ -77,6 +110,38 @@ pub(crate) struct Machine<'f> {
 /// `random`'s first state, the same for every glyph, so that an analysis is
 /// the same every time (§4.4 leaves the sequence the interpreter's).
 const RANDOM_SEED: u32 = 0x2545_F491;
+
+/// Whether `count` arguments, the width aside, are a count the stack-clearing
+/// `operator`'s pattern takes (§§4.1-4.3): `rmoveto` 2; `hmoveto` and
+/// `vmoveto` 1; `rlineto` 2k; `hlineto` and `vlineto` k; `rrcurveto` 6k;
+/// `hhcurveto` and `vvcurveto` 4k or 4k+1; `hvcurveto` and `vhcurveto` 4+8k or
+/// 5+8k, k from 0, or 8k or 8k+1; `rcurveline` 6k+2; `rlinecurve` 2k+6;
+/// `hflex` 7, `flex` 13, `hflex1` 9 and `flex1` 11; a stem hint operator 2k;
+/// a mask's implicit `vstem`s 2k, k from 0; and `endchar` 0, or 4, the
+/// deprecated `seac`'s (Appendix C); k from 1 where it isn't said.
+const fn takes(operator: Operator, count: usize) -> bool {
+    use Operator::*;
+    let even = count.is_multiple_of(2);
+    match operator {
+        Rmoveto => count == 2,
+        Hmoveto | Vmoveto => count == 1,
+        Rlineto | Hstem | Vstem | Hstemhm | Vstemhm => count >= 2 && even,
+        Hlineto | Vlineto => count >= 1,
+        Rrcurveto => count >= 6 && count.is_multiple_of(6),
+        Hhcurveto | Vvcurveto => count >= 4 && count % 4 <= 1,
+        Hvcurveto | Vhcurveto => matches!(count % 8, 4 | 5) || (count >= 8 && count % 8 <= 1),
+        Rcurveline => count >= 8 && count % 6 == 2,
+        Rlinecurve => count >= 8 && even,
+        Hflex => count == 7,
+        Flex => count == 13,
+        Hflex1 => count == 9,
+        Flex1 => count == 11,
+        Hintmask | Cntrmask => even,
+        Endchar => count == 0 || count == 4,
+        // No other operator clears the stack.
+        _ => true,
+    }
+}
 
 /// The operators a path is drawn by (§4.1): they take their arguments and
 /// clear the stack.
@@ -104,12 +169,18 @@ const fn is_path(operator: Operator) -> bool {
     )
 }
 
-impl<'f> Machine<'f> {
+impl<'f, O: Outline> Machine<'f, O> {
     /// The machine for glyph `gid` of `font`, which the caller has held to
-    /// the font's glyph count, before its first token.
-    pub(crate) fn new(font: &Font<'f>, gid: u16) -> Machine<'f> {
+    /// the font's glyph count, before its first token, telling `outline`
+    /// what it runs.
+    pub(crate) fn new(font: &Font<'f>, gid: u16, outline: O) -> Machine<'f, O> {
         let fd = font.fd_index(gid).unwrap_or(0);
-        let local = (font.private(usize::from(fd))).and_then(|private| private.local_subrs());
+        let private = font.private(usize::from(fd));
+        let local = private.and_then(|private| private.local_subrs());
+        let (default_width, nominal_width) = match private {
+            Some(private) => (private.default_width_x(), private.nominal_width_x()),
+            None => (Number::Integer(0), Number::Integer(0)),
+        };
         let charstrings = font.charstrings();
         let bytes = charstrings.get(usize::from(gid)).unwrap_or(&[]);
         let start = (charstrings.offset(usize::from(gid))).unwrap_or(charstrings.end());
@@ -123,6 +194,8 @@ impl<'f> Machine<'f> {
             gid,
             fd,
             local,
+            default_width,
+            nominal_width,
             global: font.global_subrs(),
             caps: Caps {
                 argument_stack: caps.argument_stack.min(ARGUMENT_STACK),
@@ -137,6 +210,9 @@ impl<'f> Machine<'f> {
             transient: [Fixed::ZERO; TRANSIENT_ARRAY],
             stored: 0,
             stems: 0,
+            width: None,
+            seen: Seen::default(),
+            outline,
             random: RANDOM_SEED,
             frames: [glyph; SUBR_DEPTH + 1],
             depth: 0,
@@ -147,23 +223,28 @@ impl<'f> Machine<'f> {
 
     /// Runs the glyph's program to its end, giving its faults to `faults`:
     /// to `endchar`, at any depth, or to the end of its bytes, as if
-    /// `endchar` were there ([`Fault::NoEnd`]).
+    /// `endchar` were there ([`Fault::NoEnd`]), the stack its arguments.
     pub(crate) fn run<S: Sink<Fault>>(
         mut self,
         budget: &mut Budget,
         faults: &mut S,
     ) -> Result<Run, Error> {
-        self.execute(budget, faults)?;
+        if let Some(end) = self.execute(budget, faults)? {
+            // The glyph's program ends as at `endchar`, the stack its
+            // arguments.
+            self.endchar(end, faults);
+        }
         Ok(self.finish())
     }
 
     /// [`Machine::run`]'s running, which leaves the machine as the glyph's
-    /// end left it.
+    /// end left it: at its `endchar`, or where the glyph's program ends
+    /// without one ([`Fault::NoEnd`]), whose offset it gives.
     fn execute<S: Sink<Fault>>(
         &mut self,
         budget: &mut Budget,
         faults: &mut S,
-    ) -> Result<(), Error> {
+    ) -> Result<Option<usize>, Error> {
         self.too_long(0)?;
         loop {
             let program = &self.frames[self.depth].program;
@@ -174,7 +255,7 @@ impl<'f> Machine<'f> {
                 let structure = program.structure();
                 faults.fault(self.place(structure, end), Fault::NoEnd);
                 if self.depth == 0 {
-                    return Ok(());
+                    return Ok(Some(end));
                 }
                 self.depth -= 1;
                 continue;
@@ -186,7 +267,7 @@ impl<'f> Machine<'f> {
                 Token::Number(n) => self.push(n, at)?,
                 Token::Operator(operator) => {
                     if self.operator(operator, at, before, budget, faults)? {
-                        return Ok(());
+                        return Ok(None);
                     }
                 }
             }
@@ -195,10 +276,18 @@ impl<'f> Machine<'f> {
 
     /// What the run gives at its end.
     fn finish(&self) -> Run {
+        let width = match self.width {
+            Some(Some(delta)) => Width::Stated {
+                nominal: self.nominal_width,
+                delta,
+            },
+            _ => Width::Default(self.default_width),
+        };
         Run {
             glyph: Glyph {
                 gid: self.gid,
                 stems: self.stems,
+                width,
             },
             #[cfg(any(test, fuzzing))]
             calls: self.calls,
@@ -218,19 +307,22 @@ impl<'f> Machine<'f> {
         use Operator::*;
         match operator {
             Hstem | Vstem | Hstemhm | Vstemhm => {
-                self.declare(at)?;
+                // §3.1's order: the stems before any mask or path, the
+                // horizontal ones before the vertical.
+                let horizontal = matches!(operator, Hstem | Hstemhm);
+                let vertical_first = horizontal && self.seen.vertical;
+                if self.seen.mask || self.seen.path || vertical_first {
+                    faults.fault(self.place_here(at), Fault::HintOrder { operator });
+                }
+                let first = self.width_of(operator);
+                self.pattern(operator, first, at, faults);
+                self.declare(first, at)?;
+                self.outline
+                    .operator(operator, &self.stack[first..self.len]);
+                self.seen.vertical |= !horizontal;
                 self.len = 0;
             }
-            Hintmask | Cntrmask => {
-                // The arguments before a mask are its implicit `vstem`s
-                // (§4.3), at every mask; and it's a bit a stem, none for none.
-                self.declare(at)?;
-                self.len = 0;
-                let count = self.stems.div_ceil(8);
-                let program = &mut self.frames[self.depth].program;
-                let mask = program.mask(count, at, budget);
-                mask.map_err(|halt| self.halted(halt))?;
-            }
+            Hintmask | Cntrmask => self.mask(operator, at, budget, faults)?,
             Callsubr | Callgsubr => self.call(operator, at, before, budget)?,
             Return => {
                 if self.depth == 0 {
@@ -242,18 +334,117 @@ impl<'f> Machine<'f> {
             Endchar => {
                 // It ends the glyph from any depth (§4.7, Note 6): the bytes
                 // after it, and after each call that led to it, never run.
+                self.endchar(at, faults);
                 for depth in (0..=self.depth).rev() {
                     self.after_end(depth, faults);
                 }
-                self.len = 0;
                 return Ok(true);
             }
             // A no-op that leaves the stack as it is (Appendix C).
             Dotsection => {}
-            _ if is_path(operator) => self.len = 0,
+            _ if is_path(operator) => self.path(operator, at, faults),
             _ => self.arithmetic(operator, at, faults)?,
         }
         Ok(false)
+    }
+
+    /// Runs the mask operator at `at` (§4.3): the arguments before it are
+    /// its implicit `vstem`s, at every mask, out of §3.1's order after a mask
+    /// or a path; then its bytes, a bit a stem, none where there are no
+    /// stems, and the bits past the stems zero.
+    fn mask<S: Sink<Fault>>(
+        &mut self,
+        operator: Operator,
+        at: usize,
+        budget: &mut Budget,
+        faults: &mut S,
+    ) -> Result<(), Error> {
+        let first = self.width_of(operator);
+        if self.len > first && (self.seen.mask || self.seen.path) {
+            faults.fault(self.place_here(at), Fault::HintOrder { operator });
+        }
+        self.pattern(operator, first, at, faults);
+        self.declare(first, at)?;
+        self.outline
+            .operator(operator, &self.stack[first..self.len]);
+        self.len = 0;
+        self.seen.mask = true;
+        let count = self.stems.div_ceil(8);
+        let program = &mut self.frames[self.depth].program;
+        let mask = (program.mask(count, at, budget)).map_err(|halt| self.halted(halt))?;
+        match mask.last() {
+            None => faults.fault(self.place_here(at), Fault::MaskWithoutStems),
+            Some(&last) => {
+                // The bits past the stems, the last byte's low ones.
+                let unused = count * 8 - self.stems;
+                if u32::from(last) & ((1 << unused) - 1) != 0 {
+                    let byte = self.frames[self.depth].program.offset() - 1;
+                    faults.fault(self.place_here(byte), Fault::MaskBits);
+                }
+            }
+        }
+        self.outline.mask(operator, mask);
+        Ok(())
+    }
+
+    /// Runs the path operator at `at` (§4.1): a moveto may give the width,
+    /// and any other is out of §3.1's order before the first moveto.
+    fn path<S: Sink<Fault>>(&mut self, operator: Operator, at: usize, faults: &mut S) {
+        use Operator::*;
+        let moveto = matches!(operator, Rmoveto | Hmoveto | Vmoveto);
+        let first = match moveto {
+            true => self.width_of(operator),
+            false => 0,
+        };
+        if !moveto && !self.seen.moveto {
+            faults.fault(self.place_here(at), Fault::NoMoveto);
+        }
+        self.pattern(operator, first, at, faults);
+        self.outline
+            .operator(operator, &self.stack[first..self.len]);
+        self.seen.path = true;
+        self.seen.moveto |= moveto;
+        self.len = 0;
+    }
+
+    /// Runs `endchar`, at `at`, or as if at the end of a glyph's program
+    /// that ends without it (§3.1): its arguments, 0, or 4 of the
+    /// deprecated `seac`'s (Appendix C), the width aside.
+    fn endchar<S: Sink<Fault>>(&mut self, at: usize, faults: &mut S) {
+        let first = self.width_of(Operator::Endchar);
+        self.pattern(Operator::Endchar, first, at, faults);
+        let arguments = &self.stack[first..self.len];
+        self.outline.operator(Operator::Endchar, arguments);
+        self.len = 0;
+    }
+
+    /// Where the stack-clearing `operator`, one of Note 4's (§4.1), finds
+    /// its first argument: 1 where it's the first of them the run meets and
+    /// is given the width, one more argument than its pattern takes, by
+    /// parity (an even count for `hmoveto` and `vmoveto`, which take one,
+    /// and an odd one for every other); 0 otherwise. The first decides the
+    /// width, given or not, once.
+    fn width_of(&mut self, operator: Operator) -> usize {
+        if self.width.is_some() {
+            return 0;
+        }
+        let given = match operator {
+            Operator::Hmoveto | Operator::Vmoveto => self.len >= 2 && self.len.is_multiple_of(2),
+            _ => !self.len.is_multiple_of(2),
+        };
+        self.width = Some(given.then(|| self.stack[0]));
+        usize::from(given)
+    }
+
+    /// [`Fault::Arguments`] at `at` where the stack-clearing `operator`'s
+    /// arguments, from `first`, are a count its pattern doesn't take.
+    fn pattern<S: Sink<Fault>>(&self, operator: Operator, first: usize, at: usize, faults: &mut S) {
+        let count = self.len - first;
+        if !takes(operator, count) {
+            // The stack holds 48 at the most.
+            let count = u8::try_from(count).unwrap_or(u8::MAX);
+            faults.fault(self.place_here(at), Fault::Arguments { operator, count });
+        }
     }
 
     /// Runs one of §4.4-4.6's operators, read at `at`.
@@ -481,11 +672,12 @@ impl<'f> Machine<'f> {
         }
     }
 
-    /// The stems the stack's arguments declare, half of them rounded down
-    /// (§4.3): [`Refusal::TooManyStems`] at `at` where they bring the count
-    /// past the cap.
-    fn declare(&mut self, at: usize) -> Result<(), Error> {
-        let stems = self.stems + self.len / 2;
+    /// The stems the stack's arguments from `first` declare, the width
+    /// before it, half of them rounded down (§4.3):
+    /// [`Refusal::TooManyStems`] at `at` where they bring the count past the
+    /// cap.
+    fn declare(&mut self, first: usize, at: usize) -> Result<(), Error> {
+        let stems = self.stems + (self.len - first) / 2;
         if stems > self.caps.stem_hints {
             return Err(self.refuse(at, Refusal::TooManyStems { stems }));
         }

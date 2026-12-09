@@ -4,9 +4,10 @@
 //!
 //! This version reads a font set and its fonts' DICTs, charstrings,
 //! subroutines, charsets and encodings, a CIDFont's Font DICTs and FDSelect
-//! among them, and analyses a glyph's Type 2 charstring: its stem hints, and
-//! whether every subroutine it calls is called by a number a subsetter can
-//! rewrite. [`FontSet::read`] reads the [`Header`] and the
+//! among them, and analyses a glyph's Type 2 charstring: its stem hints, its
+//! advance width, and whether every subroutine it calls is called by a
+//! number a subsetter can rewrite. [`FontSet::read`] reads the [`Header`] and
+//! the
 //! Name, Top DICT, String and Global Subr INDEXes (§§6-10), each an
 //! [`Index`], a view of the data whose offsets are checked once, at the read.
 //! [`FontSet::font`] reads one [`Font`] of the set whole: its Top DICT, a
@@ -33,13 +34,17 @@
 //! B); and the operators a DICT names its entries by, with their operands and
 //! defaults, [`dict::Operator`] (Tables 9, 10 and 23). [`Font::glyph`] runs
 //! a glyph's charstring and the subroutines it calls on Technical Note
-//! #5177's machine, giving a [`charstring::Glyph`]: each call's subroutine
-//! number must be the number written just before the call, which a subsetter
+//! #5177's machine, giving a [`charstring::Glyph`], its stem hints and its
+//! width, a [`charstring::Width`]: each path operator is held to its pattern
+//! of arguments and to the note's order ([`Fault::Arguments`],
+//! [`Fault::NoMoveto`], [`Fault::HintOrder`]); each call's subroutine number
+//! must be the number written just before the call, which a subsetter
 //! renumbering the subroutines rewrites there, and one computed at run time
 //! is refused ([`Refusal::ComputedSubr`]); the numbers and operators it's
 //! written in are [`charstring::Fixed`] and [`charstring::Operator`].
 //!
 //! ```
+//! use cff_font::charstring::Width;
 //! use cff_font::dict::Number;
 //! use cff_font::{Budget, EncodingFormat, Fault, FontSet, Limits, Place};
 //! use cff_font::{PredefinedEncoding, Sid};
@@ -88,9 +93,11 @@
 //! let private = font.private_for(1).unwrap();
 //! assert_eq!(private.default_width_x(), Number::Integer(500));
 //!
-//! // Its charstring analysed: `endchar` alone, so no stem hints.
+//! // Its charstring analysed: `endchar` alone, so no stem hints, and no
+//! // width of its own, so the Private DICT's default.
 //! let glyph = font.glyph(1, &mut budget, &mut fault).unwrap();
 //! assert_eq!((glyph.gid(), glyph.stems()), (1, 0));
+//! assert_eq!(glyph.width(), Width::Default(Number::Integer(500)));
 //! assert_eq!(fault, None);
 //!
 //! // What the reading spent: work, and the memory the font holds, which

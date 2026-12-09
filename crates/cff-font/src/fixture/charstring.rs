@@ -7,7 +7,7 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
-use super::{Cid, Font, FontDict, Set, charset_0, entry, fd_select_0};
+use super::{Cid, Font, FontDict, Set, charset_0, entry, fd_select_0, real};
 use crate::charstring::Operator;
 use crate::dict;
 
@@ -132,9 +132,12 @@ pub(crate) fn places(tokens: &[T]) -> Vec<usize> {
 }
 
 /// A name-keyed font, the default's shape, of the charstrings `glyphs`, the
-/// local subroutines `local` and the global subroutines `global`.
+/// local subroutines `local` and the global subroutines `global`; its
+/// Private DICT the default's, `defaultWidthX` 300, with `nominalWidthX`
+/// 120.
 pub(crate) fn font(glyphs: Vec<Vec<u8>>, local: Vec<Vec<u8>>, global: Vec<Vec<u8>>) -> Font {
     let default = Font::default();
+    let nominal = entry(&[120], dict::Operator::NominalWidthX);
     Font {
         charstrings: glyphs,
         subrs: local,
@@ -142,23 +145,30 @@ pub(crate) fn font(glyphs: Vec<Vec<u8>>, local: Vec<Vec<u8>>, global: Vec<Vec<u8
             global_subrs: global,
             ..default.set.clone()
         },
+        private: [default.private.clone(), vec![nominal]].concat(),
         ..default
     }
 }
 
 /// A CIDFont of the charstrings `glyphs`, CIDs 0 to their count less one,
 /// and two Font DICTs, each with the local subroutines `local`, glyph `i`
-/// taking Font DICT `i % 2`; and the global subroutines `global`.
+/// taking Font DICT `i % 2`; and the global subroutines `global`. The first
+/// Font DICT's Private DICT gives `defaultWidthX` 500, and the second's
+/// `defaultWidthX` 250.5 and `nominalWidthX` -20.25, reals.
 pub(crate) fn cid_font(glyphs: Vec<Vec<u8>>, local: Vec<Vec<u8>>, global: Vec<Vec<u8>>) -> Font {
     let count = u16::try_from(glyphs.len()).expect("a font of 65,535 glyphs at the most");
     let cids: Vec<u16> = (1..count).collect();
     let fds: Vec<u8> = (0..count).map(|gid| (gid % 2) as u8).collect();
+    let widths = [
+        vec![entry(&[500], dict::Operator::DefaultWidthX)],
+        vec![
+            [real("250.5"), super::op(dict::Operator::DefaultWidthX)].concat(),
+            [real("-20.25"), super::op(dict::Operator::NominalWidthX)].concat(),
+        ],
+    ];
     let font_dict = |name: i32| FontDict {
         entries: vec![entry(&[name], dict::Operator::FontName)],
-        ..FontDict::of(
-            vec![entry(&[500], dict::Operator::DefaultWidthX)],
-            local.clone(),
-        )
+        ..FontDict::of(widths[usize::from(name == 394)].clone(), local.clone())
     };
     let cid = Font::cid();
     Font {

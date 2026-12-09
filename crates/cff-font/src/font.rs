@@ -6,7 +6,7 @@
 
 use core::fmt;
 
-use crate::charstring::{Glyph, Machine, Run};
+use crate::charstring::{Glyph, Machine, NoOutline, Outline, Run};
 use crate::dict::{self, Context, Dict, Kind, Number, Operator};
 use crate::error::{Error, Malformed};
 use crate::fault::{Fault, Place, Sink, Structure};
@@ -311,7 +311,10 @@ impl<'a> Font<'a> {
 
     /// Glyph `gid`'s charstring analysed (Technical Note #5177): its program
     /// run on the note's machine, with every subroutine it calls, to its
-    /// `endchar`, giving what it tells, a [`Glyph`].
+    /// `endchar`, giving what it tells, a [`Glyph`]: its stem hints and its
+    /// advance width ([`Glyph::width`]), the number its charstring gives
+    /// first by Note 4's rule (§4.1) with its Private DICT's
+    /// `nominalWidthX`, or that DICT's `defaultWidthX`.
     ///
     /// Each call's subroutine number must be the number written just before
     /// the call, in the same program, a whole number: then a subsetter that
@@ -325,7 +328,10 @@ impl<'a> Font<'a> {
     /// call, and holds no working memory: the machine's stack, transient
     /// array and call frames are fixed arrays of Appendix B's sizes. What
     /// departs from the note and is read past is a fault, given to `faults`
-    /// placed with the glyph ([`Place::glyph`]).
+    /// placed with the glyph ([`Place::glyph`]): among them an operator
+    /// given a count of arguments its pattern doesn't take
+    /// ([`Fault::Arguments`]) and operators out of §3.1's order
+    /// ([`Fault::NoMoveto`], [`Fault::HintOrder`], [`Fault::MaskWithoutStems`]).
     ///
     /// # Errors
     ///
@@ -340,13 +346,16 @@ impl<'a> Font<'a> {
         budget: &mut Budget,
         mut faults: impl Sink<Fault>,
     ) -> Result<Glyph, Error> {
-        self.analyse(gid, budget, &mut faults).map(|run| run.glyph)
+        let run = self.analyse(gid, NoOutline, budget, &mut faults);
+        run.map(|run| run.glyph)
     }
 
-    /// [`Font::glyph`]'s analysis, giving what it reached too.
-    pub(crate) fn analyse<S: Sink<Fault>>(
+    /// [`Font::glyph`]'s analysis, telling `outline` what it runs, and giving
+    /// what it reached too.
+    pub(crate) fn analyse<O: Outline, S: Sink<Fault>>(
         &self,
         gid: u16,
+        outline: O,
         budget: &mut Budget,
         faults: &mut S,
     ) -> Result<Run, Error> {
@@ -361,7 +370,7 @@ impl<'a> Font<'a> {
         // The glyph's own unit, so that even a charstring of no bytes is
         // work before its fault.
         budget.charge_work(1)?;
-        Machine::new(self, gid).run(budget, faults)
+        Machine::new(self, gid, outline).run(budget, faults)
     }
 
     /// The caps its set was read under.

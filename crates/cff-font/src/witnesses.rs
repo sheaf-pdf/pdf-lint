@@ -1,19 +1,25 @@
 //! Outside witnesses for the format's fixed tables, for the fonts the tests
 //! build, and for real fonts' CFF data a folder of the caller's holds:
 //! read-fonts' own (MIT OR Apache-2.0), typed and read apart from the
-//! crate's, held to them entry by entry.
+//! crate's, held to them entry by entry; and its charstring evaluator, held
+//! to the analysis glyph by glyph: each glyph's width, its stem hints and
+//! its masks.
 
 use std::format;
+use std::string::String;
 use std::vec::Vec;
 
 use read_fonts::ps;
 use read_fonts::ps::cff::charset::Charset;
-use read_fonts::types::GlyphId;
+use read_fonts::ps::charstring::CommandSink;
+use read_fonts::types::{Fixed, GlyphId};
 use read_fonts::{FontData, FontRead};
 
+use crate::charstring::{self, Heard, Recording, Width};
 use crate::dict::Operator;
 use crate::{
-    Budget, EncodingFormat, Fault, FontSet, Place, PredefinedCharset, PredefinedEncoding, Sid,
+    Budget, EncodingFormat, Error, Fault, Font, FontSet, Place, PredefinedCharset,
+    PredefinedEncoding, Sid,
 };
 
 /// read-fonts' `Sid::resolve_standard` gives a standard string's bytes, or the
@@ -104,6 +110,151 @@ struct Compared {
     /// Each name-keyed font's encoding's format, and whether it has
     /// supplements.
     encodings: Vec<(EncodingFormat, bool)>,
+    /// The glyphs both read whose widths were compared.
+    widths: usize,
+    /// Those whose charstrings state their widths.
+    stated: usize,
+    /// The glyphs whose stems and masks were compared: both read, no
+    /// `seac`.
+    glyphs: usize,
+    /// The masks compared.
+    masks: usize,
+    /// The glyphs read-fonts refuses that the crate reads, each `NAME glyph
+    /// GID: ERROR`.
+    refused: Vec<String>,
+}
+
+/// What read-fonts' evaluator tells of a glyph: each `hstem` and `vstem`
+/// call, a stem each, and each mask's bytes, a hint mask's `true`.
+#[derive(Default)]
+struct Told {
+    /// The stem calls.
+    stems: usize,
+    /// The masks, in order.
+    masks: Vec<(bool, Vec<u8>)>,
+}
+
+impl CommandSink for Told {
+    fn move_to(&mut self, _: Fixed, _: Fixed) {}
+    fn line_to(&mut self, _: Fixed, _: Fixed) {}
+    fn curve_to(&mut self, _: Fixed, _: Fixed, _: Fixed, _: Fixed, _: Fixed, _: Fixed) {}
+    fn close(&mut self) {}
+    fn hstem(&mut self, _: Fixed, _: Fixed) {
+        self.stems += 1;
+    }
+    fn vstem(&mut self, _: Fixed, _: Fixed) {
+        self.stems += 1;
+    }
+    fn hint_mask(&mut self, mask: &[u8]) {
+        self.masks.push((true, mask.to_vec()));
+    }
+    fn counter_mask(&mut self, mask: &[u8]) {
+        self.masks.push((false, mask.to_vec()));
+    }
+}
+
+/// Holds read-fonts' evaluation of each glyph of `ours`, font `index` of
+/// `data`, to the crate's analysis, where both read it (a glyph read-fonts
+/// refuses that the crate reads is listed in `compared.refused`; one the
+/// crate refuses is left out): its stem hints and its masks' bytes, in
+/// order, but for a glyph whose `endchar` is a `seac`, whose components
+/// read-fonts runs into the same sink; and, with `widths`, its width.
+///
+/// What read-fonts means by them, as its `ps/charstring.rs` reads: it calls
+/// `hstem` or `vstem` once for each pair of a hint operator's arguments
+/// after the width, and once more for an odd one left, padded with 0, where
+/// the analysis counts the pairs alone, as read-fonts' own count of stems
+/// for a mask's bytes does: so its calls are the glyph's stems and one more
+/// for each hint operator and mask the recording heard given an odd count;
+/// its `endchar` runs a `seac` where it's given 2 arguments or more after
+/// the width; and its width is `nominalWidthX` with the number the
+/// charstring gives, or `defaultWidthX`, `None` where the Private DICT
+/// writes none (read as 0), each Private width floored to an integer first,
+/// so compared as `floor(nominal) + delta` and `floor(default)`.
+fn glyphs_held_to_read_fonts(
+    name: &str,
+    data: &[u8],
+    index: usize,
+    ours: &Font<'_>,
+    widths: bool,
+    compared: &mut Compared,
+) {
+    use read_fonts::ps::cff::CffFontRef;
+    let Ok(theirs) = CffFontRef::new_cff(data, u32::try_from(index).unwrap(), None) else {
+        return;
+    };
+    for gid in 0..u16::try_from(ours.glyph_count()).unwrap() {
+        let mut recording = Recording::default();
+        let mut budget = Budget::default();
+        let Ok(run) = ours.analyse(gid, &mut recording, &mut budget, &mut ()) else {
+            continue;
+        };
+        let glyph = GlyphId::new(u32::from(gid));
+        let subfont = theirs
+            .subfont_index(glyph)
+            .map(|fd| theirs.subfont(fd, &[]));
+        let Some(Ok(subfont)) = subfont else {
+            compared
+                .refused
+                .push(format!("{name} glyph {gid}: no subfont"));
+            continue;
+        };
+        let mut told = Told::default();
+        let width = match theirs.evaluate_charstring(&subfont, glyph, &[], &mut told) {
+            Ok(width) => width,
+            Err(error) => {
+                compared
+                    .refused
+                    .push(format!("{name} glyph {gid}: {error:?}"));
+                continue;
+            }
+        };
+        let name = format!("{name} glyph {gid}");
+        if widths {
+            let floored = |number: crate::dict::Number| number.to_f64().floor();
+            let ours = match run.glyph.width() {
+                Width::Default(width) => floored(width),
+                Width::Stated { nominal, delta } => {
+                    compared.stated += 1;
+                    floored(nominal) + delta.to_f64()
+                }
+            };
+            let theirs = width.map_or(0.0, Fixed::to_f64);
+            assert_eq!(theirs, ours, "{name}: width");
+            compared.widths += 1;
+        }
+        let hint = |operator| {
+            use charstring::Operator::*;
+            matches!(
+                operator,
+                Hstem | Vstem | Hstemhm | Vstemhm | Hintmask | Cntrmask
+            )
+        };
+        let mut odd = 0;
+        let mut masks = Vec::new();
+        let mut seac = false;
+        for heard in &recording.heard {
+            match heard {
+                Heard::Operator(charstring::Operator::Endchar, arguments) => {
+                    seac |= arguments.len() >= 2;
+                }
+                Heard::Operator(operator, arguments) if hint(*operator) => {
+                    odd += arguments.len() % 2;
+                }
+                Heard::Operator(..) => {}
+                Heard::Mask(operator, bytes) => {
+                    masks.push((*operator == charstring::Operator::Hintmask, bytes.clone()));
+                }
+            }
+        }
+        if seac {
+            continue;
+        }
+        assert_eq!(told.stems, run.glyph.stems() + odd, "{name}: stems");
+        assert_eq!(told.masks, masks, "{name}: masks");
+        compared.glyphs += 1;
+        compared.masks += masks.len();
+    }
 }
 
 /// Holds read-fonts' reading of a font set to the crate's, which reads it with
@@ -112,8 +263,10 @@ struct Compared {
 /// DICTs' count and each glyph's, its charset's name of each GID and glyph of
 /// each SID or CID a `u16` holds, a name-keyed font's encoding's glyph of each
 /// code, and each Private DICT's local subrs and widths (`CffFontRef`, its
-/// `num_subfonts`, `subfont_index`, `charset`, `encoding` and `subfont`).
-/// Gives the work the reading took and the most working memory a font held.
+/// `num_subfonts`, `subfont_index`, `charset`, `encoding` and `subfont`);
+/// and each glyph's analysis, with no fault, its width, its stems and its
+/// masks ([`glyphs_held_to_read_fonts`]). Gives the work the reading took and
+/// the most working memory a font held.
 ///
 /// What read-fonts means by them, as its `ps/cff/font.rs` reads: a font is
 /// CID-keyed there by its FDArray, not its ROS, and every CIDFont read here has
@@ -248,6 +401,12 @@ fn held_to_read_fonts(name: &str, data: &[u8], compared: &mut Compared) -> (u64,
             assert_eq!(subfont.nominal_width().to_f64(), nominal, "{name}");
             compared.subfonts += 1;
         }
+        for gid in 0..u16::try_from(ours.glyph_count()).unwrap() {
+            let mut glyph_budget = Budget::default();
+            let glyph = ours.glyph(gid, &mut glyph_budget, &mut faults);
+            glyph.unwrap_or_else(|error| panic!("{name} glyph {gid}: {error}"));
+        }
+        glyphs_held_to_read_fonts(name, data, index, &ours, true, compared);
         compared.cid_fonts += usize::from(ours.is_cid());
         most_held = most_held.max(ours.held());
         ours.release(&mut budget);
@@ -278,6 +437,11 @@ fn read_fonts_reads_each_clean_seed_as_the_crate_does() {
         subfonts,
         charsets,
         encodings,
+        widths,
+        stated,
+        glyphs,
+        masks,
+        refused,
     } = compared;
     assert!(sets >= 34, "{sets} sets compared");
     assert!(fonts >= 37, "{fonts} fonts compared");
@@ -285,6 +449,16 @@ fn read_fonts_reads_each_clean_seed_as_the_crate_does() {
     assert!(subfonts >= 31 + 265, "{subfonts} Private DICTs compared");
     assert_eq!(charsets, fonts);
     assert_eq!(encodings.len(), fonts - cid_fonts);
+    // Every glyph of each clean seed read by both, its width, stems and
+    // masks compared, the widths each Note 4 operator gives and the values
+    // of §4.4-4.6's operators among them.
+    std::println!(
+        "{widths} widths ({stated} stated), {glyphs} glyphs, {masks} masks; refused {refused:?}"
+    );
+    assert_eq!(refused, Vec::<String>::new());
+    assert_eq!(widths, glyphs);
+    assert!(stated >= 34, "{stated} stated widths compared");
+    assert!(masks >= 6, "{masks} masks compared");
     let predefined = |predefined| (EncodingFormat::Predefined(predefined), false);
     for kind in [
         predefined(PredefinedEncoding::Standard),
@@ -339,11 +513,96 @@ fn read_fonts_reads_the_real_tables_as_the_crate_does() {
     assert_eq!(compared.sets, tables.len());
     assert_eq!(compared.charsets, compared.fonts);
     std::println!(
-        "{} tables, {} fonts, {} CIDFonts, {} Private DICTs, {} encodings",
+        "{} tables, {} fonts, {} CIDFonts, {} Private DICTs, {} encodings; \
+         {} widths ({} stated), {} glyphs' stems, {} masks",
         compared.sets,
         compared.fonts,
         compared.cid_fonts,
         compared.subfonts,
-        compared.encodings.len()
+        compared.encodings.len(),
+        compared.widths,
+        compared.stated,
+        compared.glyphs,
+        compared.masks,
     );
+    assert_eq!(compared.refused, Vec::<String>::new());
+    assert_eq!(compared.widths, compared.glyphs);
+}
+
+/// read-fonts reads each seed's glyphs' stem hints and masks as the crate
+/// does ([`glyphs_held_to_read_fonts`]), every seed's, clean or not, where
+/// both read the glyph without an error: the tokens' witness, a mask's
+/// bytes read by the stems before it.
+#[test]
+fn read_fonts_reads_each_seeds_stems_and_masks_as_the_crate_does() {
+    let mut compared = Compared::default();
+    let mut sets = 0;
+    for seed in crate::fuzz::seeds() {
+        let mut budget = Budget::default();
+        let Ok(set) = FontSet::read(&seed.data, &mut budget, ()) else {
+            continue;
+        };
+        for index in 0..set.font_count() {
+            let Ok(font) = set.font(index, &mut budget, ()) else {
+                continue;
+            };
+            glyphs_held_to_read_fonts(seed.name, &seed.data, index, &font, false, &mut compared);
+            font.release(&mut budget);
+        }
+        sets += 1;
+    }
+    let Compared {
+        glyphs,
+        masks,
+        refused,
+        ..
+    } = compared;
+    std::println!("{sets} sets, {glyphs} glyphs, {masks} masks; refused {refused:?}");
+    assert!(glyphs >= 1200, "{glyphs} glyphs compared");
+    assert!(masks >= 8, "{masks} masks compared");
+    // What read-fonts refuses that the crate reads: a CIDFont whose second
+    // Font DICT has no Private DICT, which read-fonts' `subfont` requires
+    // (the crate reads its glyphs with no local subroutines and the default
+    // widths, a fault where the font is read); and a `get` of an element a
+    // `get` gave, which read-fonts' stack keeps as a 16.16 number and its
+    // `get` refuses to take as an index, where §4.5 takes any number's
+    // integer part.
+    let expected = [
+        "cid-font-dict-no-private glyph 2: no subfont",
+        "cid-font-dict-no-private glyph 3: no subfont",
+        "charstring-fault-a-get glyph 1: InvalidOperation",
+    ];
+    assert_eq!(refused, expected);
+}
+
+/// read-fonts nests calls as deep as the crate does: a glyph 10 calls deep
+/// read by both, and one 11 deep refused by both, the crate's `TooDeep`,
+/// read-fonts' `LimitExceeded`.
+#[test]
+fn read_fonts_nests_calls_as_deep_as_the_crate_does() {
+    use read_fonts::model::Error as Theirs;
+    use read_fonts::ps::cff::CffFontRef;
+    let seeds = crate::fuzz::seeds();
+    for (name, deep) in [("charstring-ten-deep", 10), ("charstring-too-deep", 11)] {
+        let seed = seeds.iter().find(|seed| seed.name == name).unwrap();
+        let mut budget = Budget::default();
+        let set = FontSet::read(&seed.data, &mut budget, ()).unwrap();
+        let font = set.font(0, &mut budget, ()).unwrap();
+        let ours = font.glyph(1, &mut Budget::default(), ());
+        let theirs = CffFontRef::new_cff(&seed.data, 0, None).unwrap();
+        let subfont = theirs.subfont(0, &[]).unwrap();
+        let theirs =
+            theirs.evaluate_charstring(&subfont, GlyphId::new(1), &[], &mut Told::default());
+        match deep {
+            10 => assert!(ours.is_ok() && theirs.is_ok(), "{ours:?} {theirs:?}"),
+            _ => {
+                let why = match ours {
+                    Err(Error::Charstring { why, .. }) => why,
+                    other => panic!("{other:?}"),
+                };
+                assert_eq!(why, crate::Refusal::TooDeep);
+                assert!(matches!(theirs, Err(Theirs::LimitExceeded)), "{theirs:?}");
+            }
+        }
+    }
 }

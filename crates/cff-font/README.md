@@ -2,11 +2,12 @@
 
 Adobe's Compact Font Format (CFF, Technical Note #5176) and its Type 2 charstrings (Technical Note #5177), for untrusted input, in safe `no_std` Rust: every call bounded by limits its caller sets, no input able to make it panic, and each departure from the format said at its place in the data.
 
-**This version reads a font set and its fonts' DICTs, charstrings, subroutines, charsets and encodings, a CIDFont's Font DICTs and FDSelect among them, and analyses a glyph's Type 2 charstring: its stem hints, and whether every subroutine it calls is called by a number a subsetter can rewrite.** `FontSet::read` reads the `Header` and the Name, Top DICT, String and Global Subr INDEXes, each an `Index`, a view of the data whose offsets are checked once, at the read. `FontSet::font` reads one `Font` of the set whole: its Top DICT, a `dict::Dict` whose entries are held to what their operators take and decoded once; its CharStrings INDEX; its `Charset`, which names each glyph by a SID, or a CIDFont's by a CID; a name-keyed font's `Encoding`, which gives each code its glyph, and its `Private` DICT and Local Subrs, a `Subrs` with the bias its charstrings call them by; and a CIDFont's `Ros`, its Font DICTs, each with its Private DICT and Local Subrs, and its FDSelect, which gives each glyph its Font DICT. So a font's name, a SID's string, a DICT's operands, a glyph's charstring, its name, the glyph of a SID, a CID or a code, its Private DICT and a subroutine are lookups that can't fail. What it reads past is a `Fault`, given to a `Sink` at its `Place` in the data's `Structure`; what it can't read is an `Error`. The crate holds what a call is bounded by, `Limits` spent through a `Budget`; and the format's fixed tables, which every font shares and none stores: its 391 standard strings, by `Sid`; the charsets and encodings it predefines, `PredefinedCharset` and `PredefinedEncoding`; and the operators a DICT names its entries by, with their operands and defaults, in `dict`. `Font::glyph` runs a glyph's charstring and the subroutines it calls on Technical Note #5177's machine, giving a `charstring::Glyph`; the numbers and operators a charstring is written in are `charstring::Fixed` and `charstring::Operator`.
+**This version reads a font set and its fonts' DICTs, charstrings, subroutines, charsets and encodings, a CIDFont's Font DICTs and FDSelect among them, and analyses a glyph's Type 2 charstring: its stem hints, its advance width, and whether every subroutine it calls is called by a number a subsetter can rewrite.** `FontSet::read` reads the `Header` and the Name, Top DICT, String and Global Subr INDEXes, each an `Index`, a view of the data whose offsets are checked once, at the read. `FontSet::font` reads one `Font` of the set whole: its Top DICT, a `dict::Dict` whose entries are held to what their operators take and decoded once; its CharStrings INDEX; its `Charset`, which names each glyph by a SID, or a CIDFont's by a CID; a name-keyed font's `Encoding`, which gives each code its glyph, and its `Private` DICT and Local Subrs, a `Subrs` with the bias its charstrings call them by; and a CIDFont's `Ros`, its Font DICTs, each with its Private DICT and Local Subrs, and its FDSelect, which gives each glyph its Font DICT. So a font's name, a SID's string, a DICT's operands, a glyph's charstring, its name, the glyph of a SID, a CID or a code, its Private DICT and a subroutine are lookups that can't fail. What it reads past is a `Fault`, given to a `Sink` at its `Place` in the data's `Structure`; what it can't read is an `Error`. The crate holds what a call is bounded by, `Limits` spent through a `Budget`; and the format's fixed tables, which every font shares and none stores: its 391 standard strings, by `Sid`; the charsets and encodings it predefines, `PredefinedCharset` and `PredefinedEncoding`; and the operators a DICT names its entries by, with their operands and defaults, in `dict`. `Font::glyph` runs a glyph's charstring and the subroutines it calls on Technical Note #5177's machine, giving a `charstring::Glyph`, its stem hints and its width, a `charstring::Width`; the numbers and operators a charstring is written in are `charstring::Fixed` and `charstring::Operator`.
 
 ## Quickstart
 
 ```rust
+use cff_font::charstring::Width;
 use cff_font::dict::Number;
 use cff_font::{Budget, EncodingFormat, Fault, FontSet, Limits, Place};
 use cff_font::{PredefinedEncoding, Sid};
@@ -55,9 +56,11 @@ assert_eq!(font.charstring(1), Some([14].as_slice()));
 let private = font.private_for(1).unwrap();
 assert_eq!(private.default_width_x(), Number::Integer(500));
 
-// Its charstring analysed: `endchar` alone, so no stem hints.
+// Its charstring analysed: `endchar` alone, so no stem hints, and no
+// width of its own, so the Private DICT's default.
 let glyph = font.glyph(1, &mut budget, &mut fault).unwrap();
 assert_eq!((glyph.gid(), glyph.stems()), (1, 0));
+assert_eq!(glyph.width(), Width::Default(Number::Integer(500)));
 assert_eq!(fault, None);
 
 // What the reading spent: work, and the memory the font holds, which
@@ -97,7 +100,9 @@ A font holds the working memory its DICTs' kept operands take, a charset of its 
 
 A glyph's charstring is a program of Technical Note #5177's stack machine: each number it writes, in one of §3.2's five forms, a `charstring::Fixed` (16.16 fixed point), is pushed onto an argument stack, and each operator, one of Appendix A's 48 `charstring::Operator`s, takes its arguments from it (§3). `Font::glyph` runs a glyph's program and every subroutine it calls, giving a `charstring::Glyph`:
 
-- **Its stem hints** (§4.3, `Glyph::stems`): half the arguments of each `hstem`, `vstem`, `hstemhm` and `vstemhm`, rounded down, and of each `hintmask` and `cntrmask` that has arguments before it, its implicit `vstem`s. A mask is a bit a stem, as many bytes as the stems declared before it need, so the count is what the glyph's masks are read by.
+- **Its stem hints** (§4.3, `Glyph::stems`): half the arguments of each `hstem`, `vstem`, `hstemhm` and `vstemhm`, rounded down, and of each `hintmask` and `cntrmask` that has arguments before it, its implicit `vstem`s, the width aside. A mask is a bit a stem, as many bytes as the stems declared before it need, so the count is what the glyph's masks are read by. A mask's bits past its stems are zero (`Fault::MaskBits`), and a mask before any stem is declared is read as no bytes (`Fault::MaskWithoutStems`).
+- **Its width** (§4.1 Note 4, `Glyph::width`, a `charstring::Width`): the first of the operators Note 4 lists that the glyph runs (`hstem`, `hstemhm`, `vstem`, `vstemhm`, `cntrmask`, `hintmask`, `hmoveto`, `vmoveto`, `rmoveto` and `endchar`) is given the width where it's given one more argument than its pattern takes, by parity: an odd count, but an even one for `hmoveto` and `vmoveto`. Then the width is `Width::Stated`, the glyph's Private DICT's `nominalWidthX` with that number, kept apart and exact; otherwise `Width::Default`, its `defaultWidthX`. `Width::to_f64` is the advance as one number.
+- **Its paths and their order** (§§3.1, 4.1): each operator that clears the stack is held to its pattern of arguments (`rmoveto` 2, `hlineto` k, `rrcurveto` 6k, `hvcurveto` 4+8k, 5+8k, 8k or 8k+1, `flex` 13, a stem operator 2k, `endchar` 0 or 4, and so on, the width aside), another count a fault (`Fault::Arguments`), the stack cleared and a hint operator's stems counted all the same. A path operator before the glyph's first moveto (`Fault::NoMoveto`) decides no width; a stem hint after a mask or a path operator, `hstem` after `vstem`, or a mask's implicit `vstem`s after a mask or a path operator are out of the hints' order (`Fault::HintOrder`).
 - **Its calls** (§4.7), through the Local Subrs of the glyph's Private DICT and the Global Subrs, each number with its INDEX's bias. **Each call's subroutine number must be the number written just before the call, in the same program, a whole number in any form:** then a subsetter that renumbers the font's subroutines rewrites that token. A number computed at run time (by an arithmetic, storage or conditional operator, or left by a subroutine), one written for another operator (before `dotsection`, which leaves the stack), or one carried in from the program's caller can't be rewritten in place, and is refused (`Refusal::ComputedSubr`, naming what came before the call), as is one with a fraction (`Refusal::FractionalSubr`). A subroutine is named by a `charstring::SubrRef`, its INDEX and its place.
 - **Its end:** `endchar`, from any depth, ends the glyph, and `return` a subroutine (§§4.2, 4.7). A program that ends without its last operator is read as ending there, with a fault (`Fault::NoEnd`): a subroutine returns, and a glyph's program ends as if `endchar` were last, so a charstring of no bytes reads. Bytes after a program's end never run (`Fault::AfterEnd`).
 - **§4.4-4.6's operators**, the arithmetic, storage and conditional ones, are run on their numbers: a sum, a difference, a negation and an absolute value wrap; a product and a quotient round to the nearest unit, a half away from zero; a square root is the floor of the exact one; `random` is the same sequence every run. A division by zero, the root of a negative number and a `get` before its `put` are 0, with a fault (`Fault::DivideByZero`, `Fault::NegativeSqrt`, `Fault::TransientUnset`). `dotsection` (Appendix C) leaves the stack as it is; the path operators take their arguments and clear it.
@@ -105,7 +110,8 @@ A glyph's charstring is a program of Technical Note #5177's stack machine: each 
 A program whose bytes have no reading the note gives is refused, `Error::Charstring`, which names the glyph, the subroutine where it's in one, its `Place` (the byte, in its INDEX, with the glyph) and what's refused, a `Refusal`: a token past the program's end, an operator Appendix A reserves, an operator of more arguments than the stack holds, a call of a subroutine the INDEX hasn't, a `return` in a glyph's own program, an `index` or `roll` of elements the stack hasn't, and each of Appendix B's limits (Bounds, below). A font whose charstrings aren't Type 2's is refused (`Error::CharstringType`), as is a glyph past the font's (`Error::NoSuchGlyph`). The analysis charges a unit of work for the glyph, one for each byte its programs read and one for each call, and holds no working memory: the machine's stack, transient array and call frames are arrays of Appendix B's sizes.
 
 ```rust
-use cff_font::charstring::{Fixed, Operator};
+use cff_font::charstring::{Fixed, Operator, Width};
+use cff_font::dict::Number;
 
 // 10 is a subroutine call, 12 26 a square root; 12 0 is `dotsection`,
 // and 0 and 12 1 are reserved.
@@ -120,6 +126,11 @@ let half = Fixed::from_bits(0x0001_8000);
 assert_eq!(half.to_string(), "1.5");
 assert_eq!(half.integer(), None);
 assert_eq!(Fixed::from_i16(-3).integer(), Some(-3));
+
+// A width a charstring gives is its number with `nominalWidthX`.
+let nominal = Number::Integer(120);
+let width = Width::Stated { nominal, delta: half };
+assert_eq!(width.to_f64(), 121.5);
 ```
 
 ## The format's tables

@@ -9,6 +9,7 @@ use std::vec::Vec;
 
 use super::*;
 use crate::charstring::Operator as O;
+use crate::dict::Number;
 use crate::fixture::FontAt;
 use crate::fixture::charstring::{self as cs, Form, T, program};
 use crate::limits::Caps;
@@ -73,9 +74,33 @@ fn in_global(built: &FontAt, index: usize, offset: usize, gid: u16) -> Place {
     Place::new(Structure::GlobalSubrIndex, at).with_glyph(gid)
 }
 
-/// The glyph `gid`, of `stems` stems.
+/// The width of a glyph of [`font`]'s that states none: its Private DICT's
+/// `defaultWidthX`.
+const DEFAULT: Width = Width::Default(Number::Integer(300));
+
+/// The glyph `gid`, of `stems` stems, stating no width.
 fn glyph(gid: u16, stems: usize) -> Result<Glyph, Error> {
-    Ok(Glyph { gid, stems })
+    Ok(Glyph {
+        gid,
+        stems,
+        width: DEFAULT,
+    })
+}
+
+/// The glyph `gid`, of `stems` stems, stating the width `delta` with
+/// [`font`]'s `nominalWidthX`, 120.
+fn stated(gid: u16, stems: usize, delta: Fixed) -> Result<Glyph, Error> {
+    let nominal = Number::Integer(120);
+    Ok(Glyph {
+        gid,
+        stems,
+        width: Width::Stated { nominal, delta },
+    })
+}
+
+/// The integer `n` as a [`Fixed`].
+const fn int(n: i16) -> Fixed {
+    Fixed::from_i16(n)
 }
 
 /// The refusal of `why` in glyph `gid`'s analysis, at `place`, in `subr`.
@@ -492,12 +517,25 @@ fn a_local_call_is_of_the_glyphs_private_dict() {
         computes,
     ];
     let built = cs::cid_font(glyphs, local, global).build();
+    let mut budget = Budget::default();
+    let set = FontSet::read(&built.data, &mut budget, ()).unwrap();
+    let font = set.font(0, &mut budget, ()).unwrap();
     for gid in [0, 1] {
         // `return` ends a subroutine: the byte after it never runs.
         let fd = usize::from(gid);
         let local = built.font_dicts[fd].subrs.as_ref().unwrap().objects[0];
         let after = Place::new(Structure::LocalSubrIndex, local + 2).with_glyph(gid);
-        let expected = (glyph(gid, 0), vec![(after, Fault::AfterEnd)], 11);
+        // The 0 the subroutine leaves is `endchar`'s width, stated with the
+        // glyph's Font DICT's `nominalWidthX`: none, 0, and -20.25.
+        let nominal = font.private(fd).unwrap().nominal_width_x();
+        assert_eq!(nominal.to_f64(), [0.0, -20.25][fd]);
+        let width = Width::Stated {
+            nominal,
+            delta: Fixed::ZERO,
+        };
+        let stems = 0;
+        let glyph = Ok(Glyph { gid, stems, width });
+        let expected = (glyph, vec![(after, Fault::AfterEnd)], 11);
         assert_eq!(analyse(&built, gid), expected);
     }
     // A refusal in a local subroutine names the glyph's Font DICT.
@@ -532,9 +570,10 @@ fn a_program_ends_at_its_last_operator_or_its_last_byte() {
     let tokens = [N(1), N(2), N(3), Op(O::Hstem)];
     let no_endchar = font(&tokens, &[], &[]);
     let end = in_glyph(&no_endchar, 1, 4);
+    // Its stack is `endchar`'s arguments: the width.
     assert_eq!(
         analyse(&no_endchar, 1),
-        (glyph(1, 1), vec![(end, Fault::NoEnd)], 5)
+        (stated(1, 1, int(1)), vec![(end, Fault::NoEnd)], 5)
     );
 
     let tokens = [
@@ -577,7 +616,7 @@ fn hints_count_stems_and_masks_are_a_bit_each() {
     let end = Op(O::Endchar);
     assert_eq!(
         stems(&[N(1), N(2), N(3), Op(O::Hstem), end.clone()]),
-        glyph(1, 1)
+        stated(1, 1, int(1))
     );
     let tokens = [
         N(1),
@@ -725,7 +764,8 @@ fn argument_stack_cap_is_reached() {
     let (refusal, place) = stack(49, Caps::DEFAULT);
     assert_eq!(refusal, refused(1, None, place, Refusal::StackOverflow));
     let small = Caps::DEFAULT.with_argument_stack(5);
-    assert_eq!(stack(5, small).0, glyph(1, 2));
+    // The fifth number is the width (Note 4).
+    assert_eq!(stack(5, small).0, stated(1, 2, int(0)));
     let (refusal, place) = stack(6, small);
     assert_eq!(refusal, refused(1, None, place, Refusal::StackOverflow));
 }
@@ -830,7 +870,8 @@ fn charstring_bytes_cap_is_reached() {
 
     let small = Caps::DEFAULT.with_charstring_bytes(10);
     let ten = font(&program(10, O::Endchar), &[], &[]);
-    assert_eq!(analyse_under(&ten, 1, small).0, glyph(1, 0));
+    // Its number, 0, is `endchar`'s width.
+    assert_eq!(analyse_under(&ten, 1, small).0, stated(1, 0, int(0)));
     let eleven = font(&program(11, O::Endchar), &[], &[]);
     let why = Refusal::TooLong { bytes: 11 };
     let place = in_glyph(&eleven, 1, 0);
@@ -868,4 +909,607 @@ fn transient_array_cap_is_reached() {
     let (refusal, place) = put(4, small);
     let why = Refusal::TransientIndex { index: 4 };
     assert_eq!(refusal, refused(1, None, place, why));
+}
+
+/// What a glyph's analysis gave, with what a [`Recording`] heard of it: the
+/// glyph or the error, what it heard, and the faults.
+type Listened = (Result<Glyph, Error>, Vec<Heard>, Vec<(Place, Fault)>);
+
+/// Glyph `gid` of `built`'s font analysed, with what a [`Recording`] heard
+/// of it and the faults.
+fn analyse_heard(built: &FontAt, gid: u16) -> Listened {
+    let mut budget = Budget::default();
+    let set = FontSet::read(&built.data, &mut budget, ()).unwrap();
+    let font = set.font(0, &mut budget, ()).unwrap();
+    let mut recording = Recording::default();
+    let mut faults = Vec::new();
+    let run = font.analyse(gid, &mut recording, &mut budget, &mut faults);
+    (run.map(|run| run.glyph), recording.heard, faults)
+}
+
+/// What a [`Recording`] hears of a stack-clearing `operator` given the
+/// integers `arguments`.
+fn told(operator: Operator, arguments: &[i16]) -> Heard {
+    Heard::Operator(operator, arguments.iter().map(|&n| int(n)).collect())
+}
+
+/// The fault of `operator` given `count` arguments its pattern doesn't take.
+const fn arguments(operator: Operator, count: u8) -> Fault {
+    Fault::Arguments { operator, count }
+}
+
+/// Each stack-clearing operator's counts of arguments (§§4.1-4.3), each
+/// read with no fault, and the counts beside them each faulted at the
+/// operator, the stack cleared all the same (the `endchar` after it given
+/// none), a hint operator's stems counted all the same: after a moveto for
+/// a path operator and `endchar`, and after a `hstemhm` for a hint operator
+/// and a mask, so that the width is decided, given none, before it.
+#[test]
+fn each_operator_takes_its_patterns_counts_and_faults_another() {
+    use O::*;
+    let lines: &[(Operator, &[u8], &[u8])] = &[
+        (Rmoveto, &[2], &[0, 1, 3, 4]),
+        (Hmoveto, &[1], &[0, 2]),
+        (Vmoveto, &[1], &[0, 2]),
+        (Rlineto, &[2, 4, 6], &[0, 1, 3, 5]),
+        (Hlineto, &[1, 2, 3, 4], &[0]),
+        (Vlineto, &[1, 2, 3, 4], &[0]),
+        (Rrcurveto, &[6, 12, 18], &[0, 5, 7, 11, 13]),
+        (Hhcurveto, &[4, 5, 8, 9, 12, 13], &[0, 1, 2, 3, 6, 7, 10]),
+        (Vvcurveto, &[4, 5, 8, 9, 12, 13], &[0, 1, 2, 3, 6, 7, 10]),
+        (
+            Hvcurveto,
+            &[4, 5, 8, 9, 12, 13, 16, 17, 20, 21],
+            &[0, 1, 2, 3, 6, 7, 10, 11, 14, 15, 18, 19],
+        ),
+        (
+            Vhcurveto,
+            &[4, 5, 8, 9, 12, 13, 16, 17, 20, 21],
+            &[0, 1, 2, 3, 6, 7, 10, 11, 14, 15, 18, 19],
+        ),
+        (Rcurveline, &[8, 14, 20], &[0, 2, 6, 7, 9, 13, 15]),
+        (Rlinecurve, &[8, 10, 12], &[0, 2, 4, 6, 7, 9, 11]),
+        (Hflex, &[7], &[6, 8]),
+        (Flex, &[13], &[12, 14]),
+        (Hflex1, &[9], &[8, 10]),
+        (Flex1, &[11], &[10, 12]),
+        (Endchar, &[0, 4], &[1, 2, 3, 5, 6]),
+        (Hstem, &[2, 4, 6], &[0, 1, 3, 5]),
+        (Vstem, &[2, 4, 6], &[0, 1, 3, 5]),
+        (Hstemhm, &[2, 4, 6], &[0, 1, 3, 5]),
+        (Vstemhm, &[2, 4, 6], &[0, 1, 3, 5]),
+        (Hintmask, &[0, 2, 4], &[1, 3, 5]),
+        (Cntrmask, &[0, 2, 4], &[1, 3, 5]),
+    ];
+    for &(operator, read, faulted) in lines {
+        let hint = matches!(
+            operator,
+            Hstem | Vstem | Hstemhm | Vstemhm | Hintmask | Cntrmask
+        );
+        let first = match hint {
+            true => [N(1), N(2), Op(Hstemhm)],
+            false => [N(0), N(0), Op(Rmoveto)],
+        };
+        for (&count, faults) in read
+            .iter()
+            .map(|c| (c, false))
+            .chain(faulted.iter().map(|c| (c, true)))
+        {
+            let mut tokens = [&first[..], &numbers(i32::from(count)), &[Op(operator)]].concat();
+            let stems = 1 + usize::from(count / 2) * usize::from(hint);
+            if matches!(operator, Hintmask | Cntrmask) {
+                tokens.push(Raw(vec![0; stems.div_ceil(8)]));
+            }
+            if operator != Endchar {
+                tokens.push(Op(Endchar));
+            }
+            let built = font(&tokens, &[], &[]);
+            let place = in_glyph(&built, 1, 3 + usize::from(count));
+            let expected: Vec<(Place, Fault)> = match faults {
+                true => vec![(place, arguments(operator, count))],
+                false => vec![],
+            };
+            let (glyph_read, heard, made) = analyse_heard(&built, 1);
+            assert_eq!(made, expected, "{operator} given {count}");
+            let stems = stems * usize::from(hint);
+            assert_eq!(glyph_read, glyph(1, stems), "{operator} given {count}");
+            // Told with each argument, the pattern's or not.
+            let told = told(operator, &(0..i16::from(count)).collect::<Vec<_>>());
+            assert_eq!(heard[1], told, "{operator} given {count}");
+            // The stack cleared: the `endchar` after it given none.
+            if operator != Endchar {
+                assert_eq!(heard.last(), Some(&Heard::Operator(Endchar, vec![])));
+            }
+        }
+    }
+}
+
+/// Each of Note 4's operators (§4.1), first in a glyph, gives the width
+/// where it's given one more argument than its pattern takes, by parity,
+/// and decides that there's none where it isn't: the width never among the
+/// arguments it's told with. A mask's implicit `vstem`s with a width and
+/// without.
+#[test]
+fn each_of_note_4s_operators_first_gives_a_width_or_none() {
+    use O::*;
+    let firsts: &[(Operator, &[i16], usize)] = &[
+        (Hstem, &[10, 20], 1),
+        (Vstem, &[10, 20], 1),
+        (Hstemhm, &[10, 20, 30, 40], 2),
+        (Vstemhm, &[10, 20], 1),
+        (Hintmask, &[10, 20], 1),
+        (Cntrmask, &[10, 20, 30, 40], 2),
+        (Rmoveto, &[5, 6], 0),
+        (Hmoveto, &[5], 0),
+        (Vmoveto, &[5], 0),
+        (Endchar, &[], 0),
+    ];
+    for &(operator, pattern, stems) in firsts {
+        for width in [None, Some(-77), Some(0)] {
+            let mut tokens: Vec<T> = width.iter().map(|&w| N(i32::from(w))).collect();
+            tokens.extend(pattern.iter().map(|&n| N(i32::from(n))));
+            tokens.push(Op(operator));
+            if matches!(operator, Hintmask | Cntrmask) {
+                tokens.push(Raw(vec![[0x80, 0xC0][stems - 1]]));
+            }
+            if operator != Endchar {
+                tokens.push(Op(Endchar));
+            }
+            let built = font(&tokens, &[], &[]);
+            let (read, heard, faults) = analyse_heard(&built, 1);
+            let expected = match width {
+                Some(w) => stated(1, stems, int(w)),
+                None => glyph(1, stems),
+            };
+            assert_eq!((read, faults), (expected, vec![]), "{operator} {width:?}");
+            assert_eq!(heard[0], told(operator, pattern), "{operator} {width:?}");
+        }
+    }
+}
+
+/// An operator not of Note 4's list first (a path operator, `NoMoveto`)
+/// decides no width, given an odd count or an even one: the next of the
+/// list's does. One of the list's after the first decides none.
+#[test]
+fn only_the_first_of_note_4s_operators_decides_the_width() {
+    use O::*;
+    for count in [2, 3] {
+        let tokens = [
+            &numbers(count)[..],
+            &[Op(Rlineto), N(9), N(5), Op(Hmoveto), N(4), Op(Endchar)],
+        ]
+        .concat();
+        let built = font(&tokens, &[], &[]);
+        let rlineto = in_glyph(&built, 1, at(&tokens, usize::try_from(count).unwrap()));
+        let endchar = in_glyph(&built, 1, at(&tokens, tokens.len() - 1));
+        let mut faults = vec![(rlineto, Fault::NoMoveto)];
+        if count == 3 {
+            faults.push((rlineto, arguments(Rlineto, 3)));
+        }
+        faults.push((endchar, arguments(Endchar, 1)));
+        let (read, heard, made) = analyse_heard(&built, 1);
+        assert_eq!((read, made), (stated(1, 0, int(9)), faults), "{count}");
+        let all: Vec<i16> = (0..i16::try_from(count).unwrap()).collect();
+        let expected = [
+            told(Rlineto, &all),
+            told(Hmoveto, &[5]),
+            told(Endchar, &[4]),
+        ];
+        assert_eq!(heard, expected);
+    }
+}
+
+/// The width given in a subroutine, the glyph's first stack-clearing
+/// operator in its first call; and given in the glyph to an operator in
+/// a subroutine.
+#[test]
+fn a_width_is_given_across_a_call() {
+    use O::*;
+    let rmoveto: &[T] = &[N(55), N(0), N(0), Op(Rmoveto), Op(Return)];
+    let tokens = [N(-107), Op(Callsubr), N(10), Op(Hlineto), Op(Endchar)];
+    let built = font(&tokens, &[rmoveto], &[]);
+    let (read, heard, faults) = analyse_heard(&built, 1);
+    assert_eq!((read, faults), (stated(1, 0, int(55)), vec![]));
+    assert_eq!(heard[0], told(Rmoveto, &[0, 0]));
+
+    let bare: &[T] = &[Op(Rmoveto), Op(Return)];
+    let tokens = [N(56), N(1), N(2), N(-107), Op(Callgsubr), Op(Endchar)];
+    let built = font(&tokens, &[], &[bare]);
+    let (read, heard, faults) = analyse_heard(&built, 1);
+    assert_eq!((read, faults), (stated(1, 0, int(56)), vec![]));
+    assert_eq!(heard[0], told(Rmoveto, &[1, 2]));
+}
+
+/// `endchar` given 1 argument, a width, and 5, a width and the 4 of
+/// Appendix C's `seac`, each read; given either after the width is decided,
+/// faulted. A glyph that ends without `endchar` ends as at one, the stack
+/// its arguments: a width, or a count faulted one past its last byte.
+#[test]
+fn endchar_is_given_a_width_and_four_or_none() {
+    use O::*;
+    let one = font(&[N(7), Op(Endchar)], &[], &[]);
+    let (read, heard, faults) = analyse_heard(&one, 1);
+    assert_eq!(
+        (read, heard, faults),
+        (stated(1, 0, int(7)), vec![told(Endchar, &[])], vec![])
+    );
+    let five = font(&[N(7), N(1), N(2), N(3), N(4), Op(Endchar)], &[], &[]);
+    let (read, heard, faults) = analyse_heard(&five, 1);
+    let told_seac = told(Endchar, &[1, 2, 3, 4]);
+    assert_eq!(
+        (read, heard, faults),
+        (stated(1, 0, int(7)), vec![told_seac], vec![])
+    );
+    for count in [1, 5] {
+        let tokens = [
+            &[N(0), N(0), Op(Rmoveto)][..],
+            &numbers(count),
+            &[Op(Endchar)],
+        ]
+        .concat();
+        let built = font(&tokens, &[], &[]);
+        let place = in_glyph(&built, 1, at(&tokens, tokens.len() - 1));
+        let count = u8::try_from(count).unwrap();
+        let faults = vec![(place, arguments(Endchar, count))];
+        assert_eq!(analyse_heard(&built, 1).2, faults);
+    }
+
+    // No `endchar`: its stack a width, and a count faulted.
+    let width = font(&[N(44)], &[], &[]);
+    let end = in_glyph(&width, 1, 1);
+    let (read, heard, faults) = analyse_heard(&width, 1);
+    assert_eq!(
+        (read, faults),
+        (stated(1, 0, int(44)), vec![(end, Fault::NoEnd)])
+    );
+    assert_eq!(heard, [told(Endchar, &[])]);
+    let tokens = [N(0), N(0), Op(Rmoveto), N(44)];
+    let past = font(&tokens, &[], &[]);
+    let end = in_glyph(&past, 1, 4);
+    let faults = vec![(end, Fault::NoEnd), (end, arguments(Endchar, 1))];
+    assert_eq!(analyse_heard(&past, 1).2, faults);
+    assert_eq!(analyse_heard(&past, 1).0, glyph(1, 0));
+}
+
+/// A width before `dotsection`, which leaves the stack, is the width of the
+/// operator after it.
+#[test]
+fn a_width_before_dotsection_is_the_next_operators() {
+    use O::*;
+    let tokens = [N(33), Op(Dotsection), N(5), Op(Hmoveto), Op(Endchar)];
+    let built = font(&tokens, &[], &[]);
+    let (read, heard, faults) = analyse_heard(&built, 1);
+    assert_eq!((read, faults), (stated(1, 0, int(33)), vec![]));
+    assert_eq!(heard, [told(Hmoveto, &[5]), told(Endchar, &[])]);
+}
+
+/// A glyph's width is its own Private DICT's: in a CIDFont, its Font
+/// DICT's, `defaultWidthX` or `nominalWidthX` with the number it gives, an
+/// integer or a real; and [`Width::to_f64`] their sum.
+#[test]
+fn a_width_is_of_the_glyphs_private_dict() {
+    let glyphs = [
+        program(&[Op(O::Endchar)]),
+        program(&[Op(O::Endchar)]),
+        program(&[N(10), Op(O::Endchar)]),
+        program(&[Bits(0x0064_8000), Op(O::Endchar)]),
+    ];
+    let built = cs::cid_font(glyphs.to_vec(), Vec::new(), Vec::new()).build();
+    let mut budget = Budget::default();
+    let set = FontSet::read(&built.data, &mut budget, ()).unwrap();
+    let font = set.font(0, &mut budget, ()).unwrap();
+    let width = |gid| font.glyph(gid, &mut Budget::default(), ()).unwrap().width();
+    let private = |fd: usize| font.private(fd).unwrap();
+    assert_eq!(width(0), Width::Default(Number::Integer(500)));
+    assert_eq!(width(1), Width::Default(private(1).default_width_x()));
+    let delta = Fixed::from_i16(10);
+    let nominal = Number::Integer(0);
+    assert_eq!(width(2), Width::Stated { nominal, delta });
+    let delta = Fixed::from_bits(0x0064_8000);
+    let nominal = private(1).nominal_width_x();
+    assert_eq!(width(3), Width::Stated { nominal, delta });
+    let advances = [0, 1, 2, 3].map(|gid| width(gid).to_f64());
+    assert_eq!(advances, [500.0, 250.5, 10.0, 100.5 - 20.25]);
+}
+
+/// §3.1's order: the stem hints before any mask or path operator, the
+/// horizontal before the vertical, and a mask's implicit `vstem`s at the
+/// first mask before any path; each out of it faulted at its operator, its
+/// stems declared all the same. A mask without arguments after a path, or
+/// after another mask, is in order.
+#[test]
+fn hints_out_of_order_are_faulted() {
+    use O::*;
+    let mask = |bits: u8| Raw(vec![bits]);
+    let cases: Vec<(Vec<T>, Option<Operator>, usize)> = vec![
+        // A stem after a mask, and after a path operator.
+        (
+            vec![
+                N(1),
+                N(2),
+                Op(Hstemhm),
+                Op(Hintmask),
+                mask(0x80),
+                N(3),
+                N(4),
+                Op(Vstem),
+            ],
+            Some(Vstem),
+            2,
+        ),
+        (
+            vec![N(0), N(0), Op(Rmoveto), N(1), N(2), Op(Hstem)],
+            Some(Hstem),
+            1,
+        ),
+        // The horizontal after the vertical.
+        (
+            vec![N(1), N(2), Op(Vstem), N(3), N(4), Op(Hstem)],
+            Some(Hstem),
+            2,
+        ),
+        (
+            vec![N(1), N(2), Op(Vstemhm), N(3), N(4), Op(Hstemhm)],
+            Some(Hstemhm),
+            2,
+        ),
+        // A later mask's arguments, after a mask and after a path.
+        (
+            vec![
+                N(1),
+                N(2),
+                Op(Hstemhm),
+                Op(Hintmask),
+                mask(0x80),
+                N(3),
+                N(4),
+                Op(Cntrmask),
+                mask(0xC0),
+            ],
+            Some(Cntrmask),
+            2,
+        ),
+        (
+            vec![
+                N(1),
+                N(2),
+                Op(Hstemhm),
+                N(0),
+                N(0),
+                Op(Rmoveto),
+                N(3),
+                N(4),
+                Op(Hintmask),
+                mask(0xC0),
+            ],
+            Some(Hintmask),
+            2,
+        ),
+        // In order: masks without arguments after a path and after a mask,
+        // the vertical after the horizontal, and a mask's first arguments.
+        (
+            vec![
+                N(1),
+                N(2),
+                Op(Hstem),
+                N(3),
+                N(4),
+                Op(Vstemhm),
+                N(5),
+                N(6),
+                Op(Hintmask),
+                mask(0xE0),
+                N(0),
+                N(0),
+                Op(Rmoveto),
+                Op(Cntrmask),
+                mask(0xE0),
+                Op(Hintmask),
+                mask(0x20),
+            ],
+            None,
+            3,
+        ),
+    ];
+    for (tokens, out_of_order, stems) in cases {
+        let tokens = [&tokens[..], &[Op(Endchar)]].concat();
+        let built = font(&tokens, &[], &[]);
+        let last = tokens.iter().rposition(|token| matches!(token, Op(operator) if *operator != Endchar && Some(*operator) == out_of_order));
+        let expected: Vec<(Place, Fault)> = match (out_of_order, last) {
+            (Some(operator), Some(i)) => {
+                vec![(
+                    in_glyph(&built, 1, at(&tokens, i)),
+                    Fault::HintOrder { operator },
+                )]
+            }
+            _ => vec![],
+        };
+        let (read, _, faults) = analyse_heard(&built, 1);
+        assert_eq!(
+            (read, faults),
+            (glyph(1, stems), expected),
+            "{out_of_order:?}"
+        );
+    }
+}
+
+/// A path operator before the glyph's first moveto is faulted at it, in a
+/// subroutine too: each of §4.1's but the movetos, given a count it takes,
+/// and given one more, which isn't a width: none of them decides it, so the
+/// `endchar` after it, given one, does.
+#[test]
+fn a_path_before_the_first_moveto_is_faulted() {
+    use O::*;
+    // Each operator, a count it takes, and whether it takes one more.
+    for (operator, count, more) in [
+        (Rlineto, 2, false),
+        (Hlineto, 1, true),
+        (Vlineto, 1, true),
+        (Rrcurveto, 6, false),
+        (Hhcurveto, 4, true),
+        (Vvcurveto, 4, true),
+        (Hvcurveto, 4, true),
+        (Vhcurveto, 4, true),
+        (Rcurveline, 8, false),
+        (Rlinecurve, 8, false),
+        (Hflex, 7, false),
+        (Flex, 13, false),
+        (Hflex1, 9, false),
+        (Flex1, 11, false),
+    ] {
+        for (count, faulted) in [(count, false), (count + 1, !more)] {
+            let tokens = [&numbers(count)[..], &[Op(operator), N(9), Op(Endchar)]].concat();
+            let built = font(&tokens, &[], &[]);
+            let place = in_glyph(&built, 1, at(&tokens, usize::try_from(count).unwrap()));
+            let mut faults = vec![(place, Fault::NoMoveto)];
+            if faulted {
+                faults.push((place, arguments(operator, u8::try_from(count).unwrap())));
+            }
+            let (read, _, made) = analyse_heard(&built, 1);
+            assert_eq!(
+                (read, made),
+                (stated(1, 0, int(9)), faults),
+                "{operator} {count}"
+            );
+        }
+    }
+    let subr: &[T] = &[N(1), N(2), Op(Rlineto), Op(Return)];
+    let tokens = [N(-107), Op(Callsubr), N(0), N(0), Op(Rmoveto), Op(Endchar)];
+    let built = font(&tokens, &[subr], &[]);
+    let place = in_local(&built, 0, 2, 1);
+    assert_eq!(analyse_heard(&built, 1).2, [(place, Fault::NoMoveto)]);
+}
+
+/// A mask's bits past its stems are zero, or faulted at its last byte; a
+/// mask where no stem is declared reads no byte, faulted at its operator.
+#[test]
+fn a_masks_bits_past_its_stems_are_zero_and_a_mask_needs_stems() {
+    use O::*;
+    for (stems, bytes, faulted) in [
+        (1, vec![0x80], false),
+        (1, vec![0x40], true),
+        (1, vec![0x01], true),
+        (7, vec![0xFE], false),
+        (7, vec![0x01], true),
+        (8, vec![0xFF], false),
+        (9, vec![0xFF, 0x80], false),
+        (9, vec![0x00, 0x40], true),
+    ] {
+        let tokens = [
+            &numbers(i32::try_from(stems * 2).unwrap())[..],
+            &[Op(Hstemhm), Op(Hintmask), Raw(bytes.clone()), Op(Endchar)],
+        ]
+        .concat();
+        let built = font(&tokens, &[], &[]);
+        let last = at(&tokens, tokens.len() - 1) - 1;
+        let expected = match faulted {
+            true => vec![(in_glyph(&built, 1, last), Fault::MaskBits)],
+            false => vec![],
+        };
+        let (read, heard, faults) = analyse_heard(&built, 1);
+        assert_eq!((read, faults), (glyph(1, stems), expected), "{bytes:?}");
+        assert_eq!(heard[2], Heard::Mask(Hintmask, bytes));
+    }
+    for operator in [Hintmask, Cntrmask] {
+        let tokens = [Op(operator), N(0), N(0), Op(Rmoveto), Op(Endchar)];
+        let built = font(&tokens, &[], &[]);
+        let place = in_glyph(&built, 1, 0);
+        let (read, heard, faults) = analyse_heard(&built, 1);
+        assert_eq!(
+            (read, faults),
+            (glyph(1, 0), vec![(place, Fault::MaskWithoutStems)])
+        );
+        let expected = [
+            told(operator, &[]),
+            Heard::Mask(operator, vec![]),
+            told(Rmoveto, &[0, 0]),
+            told(Endchar, &[]),
+        ];
+        assert_eq!(heard, expected);
+    }
+}
+
+/// What each operator tells the run's listener, in order, through a call:
+/// each stack-clearing operator its arguments, the width never among them,
+/// each mask its bytes after its implicit `vstem`s; `dotsection`, the calls
+/// and §4.4-4.6's operators nothing.
+#[test]
+fn each_operator_tells_the_listener_its_arguments() {
+    use O::*;
+    let n = |values: &[i32]| values.iter().map(|&v| N(v)).collect::<Vec<T>>();
+    let tokens: Vec<T> = [
+        n(&[77, 1, 2]),
+        vec![Op(Hstemhm)],
+        n(&[3, 4]),
+        vec![Op(Hintmask), Raw(vec![0xC0])],
+        n(&[5, 6]),
+        vec![Op(Rmoveto), Op(Dotsection)],
+        n(&[7]),
+        vec![Op(Hlineto)],
+        n(&[8]),
+        vec![Op(Vlineto)],
+        n(&[9, 10]),
+        vec![Op(Rlineto)],
+        n(&[1, 2, 3, 4, 5, 6]),
+        vec![Op(Rrcurveto)],
+        n(&[1, 2, 3, 4, 5]),
+        vec![Op(Hhcurveto)],
+        n(&[1, 2, 3, 4]),
+        vec![Op(Vvcurveto)],
+        n(&[1, 2, 3, 4, 5, 6, 7, 8, 9]),
+        vec![Op(Hvcurveto)],
+        n(&[1, 2, 3, 4]),
+        vec![Op(Vhcurveto)],
+        n(&[1, 2, 3, 4, 5, 6, 7, 8]),
+        vec![Op(Rcurveline)],
+        n(&[1, 2, 3, 4, 5, 6, 7, 8]),
+        vec![Op(Rlinecurve)],
+        n(&[1, 2, 3, 4, 5, 6, 7]),
+        vec![Op(Hflex)],
+        n(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]),
+        vec![Op(Flex)],
+        n(&[1, 2, 3, 4, 5, 6, 7, 8, 9]),
+        vec![Op(Hflex1)],
+        n(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]),
+        vec![Op(Flex1)],
+        vec![Op(Cntrmask), Raw(vec![0x40])],
+        n(&[2, 3]),
+        vec![Op(Add)],
+        vec![Op(Hmoveto)],
+        n(&[-107]),
+        vec![Op(Callsubr)],
+        n(&[1, 2, 3, 4]),
+        vec![Op(Endchar)],
+    ]
+    .concat();
+    let subr: &[T] = &[N(12), Op(Vmoveto), Op(Return)];
+    let built = font(&tokens, &[subr], &[]);
+    let (read, heard, faults) = analyse_heard(&built, 1);
+    assert_eq!((read, faults), (stated(1, 2, int(77)), vec![]));
+    let expected = [
+        told(Hstemhm, &[1, 2]),
+        told(Hintmask, &[3, 4]),
+        Heard::Mask(Hintmask, vec![0xC0]),
+        told(Rmoveto, &[5, 6]),
+        told(Hlineto, &[7]),
+        told(Vlineto, &[8]),
+        told(Rlineto, &[9, 10]),
+        told(Rrcurveto, &[1, 2, 3, 4, 5, 6]),
+        told(Hhcurveto, &[1, 2, 3, 4, 5]),
+        told(Vvcurveto, &[1, 2, 3, 4]),
+        told(Hvcurveto, &[1, 2, 3, 4, 5, 6, 7, 8, 9]),
+        told(Vhcurveto, &[1, 2, 3, 4]),
+        told(Rcurveline, &[1, 2, 3, 4, 5, 6, 7, 8]),
+        told(Rlinecurve, &[1, 2, 3, 4, 5, 6, 7, 8]),
+        told(Hflex, &[1, 2, 3, 4, 5, 6, 7]),
+        told(Flex, &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]),
+        told(Hflex1, &[1, 2, 3, 4, 5, 6, 7, 8, 9]),
+        told(Flex1, &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]),
+        told(Cntrmask, &[]),
+        Heard::Mask(Cntrmask, vec![0x40]),
+        told(Hmoveto, &[5]),
+        told(Vmoveto, &[12]),
+        told(Endchar, &[1, 2, 3, 4]),
+    ];
+    assert_eq!(heard, expected);
 }

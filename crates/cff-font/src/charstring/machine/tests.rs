@@ -22,10 +22,10 @@ fn run(tokens: &[T]) -> Result<(Vec<i32>, Vec<Fault>), Refusal> {
     let mut budget = Budget::default();
     let set = FontSet::read(&data, &mut budget, ()).unwrap();
     let font = set.font(0, &mut budget, ()).unwrap();
-    let mut machine = Machine::new(&font, 1);
+    let mut machine = Machine::new(&font, 1, crate::charstring::NoOutline);
     let mut faults: Vec<(Place, Fault)> = Vec::new();
     match machine.execute(&mut budget, &mut faults) {
-        Ok(()) => {
+        Ok(_) => {
             let stack = machine.stack[..machine.len].iter().map(|n| n.to_bits());
             let faults = faults.into_iter().map(|(_, fault)| fault);
             let faults = faults.filter(|fault| *fault != Fault::NoEnd);

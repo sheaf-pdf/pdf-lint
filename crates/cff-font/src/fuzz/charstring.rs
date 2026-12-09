@@ -7,7 +7,8 @@ use alloc::vec::Vec;
 use core::mem::{Discriminant, discriminant};
 
 use super::{FONTS_WORK, HELD, Seed};
-use crate::charstring::{Operator as O, Run, SubrRef};
+use crate::charstring::{Glyph, NoOutline, Operator as O, Run, SubrRef, Width};
+use crate::dict::Number;
 use crate::fixture::charstring::{self as cs, T, program};
 use crate::limits::Caps;
 use crate::{
@@ -31,13 +32,16 @@ const GLYPHS: usize = 64;
 /// `Vec` sink: a fault a unit is 40 bytes, so 10.5 MB of entries at the most.
 const VEC_WORK: u64 = 1 << 18;
 
-/// What a charstring body reached: how many glyphs it analysed whole and
-/// the calls they ran, local and global; and each kind of refusal it met,
-/// under the default caps and under the caps the input chose, and of fault.
+/// What a charstring body reached: how many glyphs it analysed whole, how
+/// many of them state their width, and the calls they ran, local and
+/// global; and each kind of refusal it met, under the default caps and
+/// under the caps the input chose, and of fault.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Reached {
     /// Glyphs analysed without an error.
     pub glyphs: u64,
+    /// Those whose charstring states its width ([`Width::Stated`]).
+    pub widths: u64,
     /// The calls those glyphs ran: local, then global.
     pub calls: [u64; 2],
     /// Each kind of refusal met under the default caps.
@@ -52,6 +56,7 @@ impl Reached {
     /// What `self` and `other` reached, together.
     pub fn merge(&mut self, other: &Reached) {
         self.glyphs += other.glyphs;
+        self.widths += other.widths;
         self.calls[0] += other.calls[0];
         self.calls[1] += other.calls[1];
         for (all, more) in [
@@ -110,7 +115,10 @@ fn chosen([stack, stems, depth, bytes, transient]: [u8; 5]) -> Caps {
 /// answer and the same work through each sink, faults no more than the work
 /// and each placed with its glyph inside the data, a refusal placed with its
 /// glyph in the INDEX of the program it names, no working memory held, the
-/// work it took met exactly and one unit short refused. Gives what it
+/// work it took met exactly and one unit short refused; a glyph's width its
+/// Private DICT's `defaultWidthX`, or a number with its `nominalWidthX`; and
+/// a glyph read whole under the caps the input chose the one the default
+/// caps read, where they read it whole, as a cap only refuses. Gives what it
 /// reached.
 #[must_use]
 pub fn charstrings(data: &[u8]) -> Reached {
@@ -124,6 +132,7 @@ pub fn charstrings(data: &[u8]) -> Reached {
     };
     let caps = chosen([back(1), back(2), back(3), back(4), back(5)]);
     let first = u16::from_be_bytes([back(7), back(6)]);
+    let mut read = Vec::new();
     for (caps, capped) in [(Caps::DEFAULT, false), (caps, true)] {
         let set = FontSet::read_with(data, caps, &mut Budget::default(), ());
         let set = set.expect("the set read once");
@@ -134,7 +143,12 @@ pub fn charstrings(data: &[u8]) -> Reached {
         let count = font.glyph_count();
         let gids = (0..GLYPHS.min(count)).map(|k| (usize::from(first) + k) % count);
         let gids = gids.map(|gid| u16::try_from(gid).expect("a GID"));
-        glyphs(&font, gids, caps, data.len(), capped, &mut reached);
+        let pass = Pass {
+            caps,
+            len: data.len(),
+            capped,
+        };
+        glyphs(&font, gids, pass, &mut read, &mut reached);
     }
     reached
 }
@@ -151,6 +165,7 @@ pub fn programs(data: &[u8]) -> Reached {
     let mut reached = Reached::default();
     let programs = Programs::uncut(data);
     let built = programs.font().build();
+    let mut read = Vec::new();
     for (caps, capped) in [(Caps::DEFAULT, false), (chosen(programs.caps), true)] {
         let mut budget = Budget::default();
         let set = FontSet::read_with(&built.data, caps, &mut budget, ());
@@ -158,26 +173,42 @@ pub fn programs(data: &[u8]) -> Reached {
         let font = set.font(0, &mut budget, ()).expect("a built font reads");
         let count = font.glyph_count();
         let gids = (0..count).map(|gid| u16::try_from(gid).expect("a GID"));
-        glyphs(&font, gids, caps, built.data.len(), capped, &mut reached);
+        let pass = Pass {
+            caps,
+            len: built.data.len(),
+            capped,
+        };
+        glyphs(&font, gids, pass, &mut read, &mut reached);
     }
     reached
 }
 
-/// [`charstrings`]' and [`programs`]' analysis of `gids` of `font`, read under
-/// `caps` (`capped`: chosen by the input) from data of `len` bytes, each
-/// under what's left of [`CHARSTRINGS_WORK`], up to and with the first its
-/// work refuses.
+/// One of a body's two passes over a font's glyphs: the caps the font was
+/// read under, the data's length, and whether the input chose the caps.
+#[derive(Clone, Copy)]
+struct Pass {
+    /// The caps.
+    caps: Caps,
+    /// The data's length in bytes.
+    len: usize,
+    /// Whether the input chose them; the default caps' pass is first.
+    capped: bool,
+}
+
+/// [`charstrings`]' and [`programs`]' analysis of `gids` of `font` in `pass`,
+/// each under what's left of [`CHARSTRINGS_WORK`], up to and with the first
+/// its work refuses; `read`, each glyph the default caps' pass read, which
+/// that pass gives and the other is held to.
 fn glyphs(
     font: &Font<'_>,
     gids: impl Iterator<Item = u16>,
-    caps: Caps,
-    len: usize,
-    capped: bool,
+    pass: Pass,
+    read: &mut Vec<Glyph>,
     reached: &mut Reached,
 ) {
     let mut left = CHARSTRINGS_WORK;
     for gid in gids {
-        match glyph(font, gid, caps, len, left, capped, reached) {
+        match glyph(font, gid, pass, left, read, reached) {
             // Within what was left, as the budget holds it.
             Some(work) => left -= work,
             None => break,
@@ -195,21 +226,21 @@ fn analyse<S: Sink<Fault>>(
 ) -> (Result<Run, Error>, Budget) {
     let mut budget = Budget::new(limits);
     budget.charge_working(HELD).expect("the limits hold it");
-    let run = font.analyse(gid, &mut budget, &mut faults);
+    let run = font.analyse(gid, NoOutline, &mut budget, &mut faults);
     (run, budget)
 }
 
-/// What the bodies hold of glyph `gid`'s analysis, under `work`: giving the
-/// work it took, or `None` where `work` refused it.
+/// What the bodies hold of glyph `gid`'s analysis in `pass`, under `work`:
+/// giving the work it took, or `None` where `work` refused it.
 fn glyph(
     font: &Font<'_>,
     gid: u16,
-    caps: Caps,
-    len: usize,
+    pass: Pass,
     work: u64,
-    capped: bool,
+    read: &mut Vec<Glyph>,
     reached: &mut Reached,
 ) -> Option<u64> {
+    let Pass { caps, len, capped } = pass;
     let limits = Limits::DEFAULT.with_work(work);
     let (quiet, budget) = analyse(font, gid, limits, ());
     let mut first: Option<(Place, Fault)> = None;
@@ -243,6 +274,30 @@ fn glyph(
         Ok(run) => {
             assert_eq!(run.glyph.gid(), gid);
             assert!(run.glyph.stems() <= caps.stem_hints.min(STEM_HINTS));
+            // The width is the glyph's Private DICT's, or a number with it.
+            let zero = Number::Integer(0);
+            let (default, nominal) = match font.private_for(gid) {
+                Some(private) => (private.default_width_x(), private.nominal_width_x()),
+                None => (zero, zero),
+            };
+            match run.glyph.width() {
+                Width::Default(width) => assert_eq!(width, default),
+                Width::Stated { nominal: of, .. } => {
+                    assert_eq!(of, nominal);
+                    reached.widths += 1;
+                }
+            }
+            // A cap only refuses: a glyph read under the input's caps is the
+            // one the default caps read, where they read it (the work left
+            // for it may differ, the glyphs before it refused sooner).
+            match capped {
+                false => read.push(run.glyph),
+                true => {
+                    if let Some(before) = read.iter().find(|glyph| glyph.gid() == gid) {
+                        assert_eq!(before, &run.glyph, "glyph {gid} under {caps:?}");
+                    }
+                }
+            }
             reached.glyphs += 1;
             reached.calls[0] += run.calls[0];
             reached.calls[1] += run.calls[1];
@@ -442,7 +497,9 @@ impl Programs {
 /// The fixtures of charstrings both bodies begin from, each at most 4,096
 /// bytes in either form: a font for the hints and the masks, the calls of
 /// each kind, each number form, `dotsection`, a CIDFont, §4.4-4.6's
-/// operators, and a glyph of each cap's under caps set small, each clean;
+/// operators, a width given at each of Note 4's operators, each of
+/// §4.4-4.6's operators' value a width, calls nested 10 deep, and a glyph of
+/// each cap's under caps set small, each clean;
 /// each fault; each refusal, a call's number given each way a subsetter
 /// can't rewrite among them; a subroutine DAG whose leaf computes, eight
 /// levels of eight calls, made to spend a body's whole work; and a
@@ -623,6 +680,178 @@ pub(super) fn fixtures() -> Vec<Programs> {
     ];
     out.push(one("charstring-arithmetic", arithmetic).clean());
 
+    // Clean: a width at each of Note 4's hint operators (a fraction at one),
+    // a mask's implicit `vstem`s among them; at each moveto and `endchar`,
+    // in a subroutine, and before `dotsection`.
+    let hints_widths: [&[T]; 8] = [
+        notdef,
+        &[
+            N(100),
+            N(10),
+            N(20),
+            Op(O::Hstem),
+            N(0),
+            N(0),
+            Op(O::Rmoveto),
+            end.clone(),
+        ],
+        &[
+            N(-50),
+            N(10),
+            N(20),
+            Op(O::Vstem),
+            N(0),
+            N(0),
+            Op(O::Rmoveto),
+            end.clone(),
+        ],
+        &[
+            N(7),
+            N(10),
+            N(20),
+            Op(O::Hstemhm),
+            N(5),
+            N(5),
+            Op(O::Hintmask),
+            Raw(vec![0xC0]),
+            N(0),
+            N(0),
+            Op(O::Rmoveto),
+            end.clone(),
+        ],
+        &[
+            N(8),
+            N(10),
+            N(20),
+            Op(O::Vstemhm),
+            N(0),
+            N(0),
+            Op(O::Rmoveto),
+            end.clone(),
+        ],
+        &[
+            N(9),
+            N(10),
+            N(20),
+            Op(O::Hintmask),
+            Raw(vec![0x80]),
+            N(0),
+            N(0),
+            Op(O::Rmoveto),
+            end.clone(),
+        ],
+        &[
+            N(12),
+            N(10),
+            N(20),
+            N(30),
+            N(40),
+            Op(O::Cntrmask),
+            Raw(vec![0xC0]),
+            N(0),
+            N(0),
+            Op(O::Rmoveto),
+            end.clone(),
+        ],
+        &[Bits(0x0064_8000), N(10), N(20), Op(O::Hstem), end.clone()],
+    ];
+    out.push(Programs::new("charstring-widths-hints", &hints_widths, &[], &[]).clean());
+    let in_a_subr: [&[T]; 1] = [&[N(190), N(0), N(0), Op(O::Rmoveto), ret.clone()]];
+    let paths_widths: [&[T]; 7] = [
+        notdef,
+        &[N(150), N(0), N(0), Op(O::Rmoveto), end.clone()],
+        &[N(160), N(5), Op(O::Hmoveto), end.clone()],
+        &[N(170), N(5), Op(O::Vmoveto), end.clone()],
+        &[N(180), end.clone()],
+        &[
+            N(-107),
+            Op(O::Callsubr),
+            N(10),
+            N(0),
+            Op(O::Rlineto),
+            end.clone(),
+        ],
+        &[N(200), Op(O::Dotsection), N(5), Op(O::Hmoveto), end.clone()],
+    ];
+    out.push(Programs::new("charstring-widths-paths", &paths_widths, &in_a_subr, &[]).clean());
+    // Clean: each of §4.4-4.6's operators' value a glyph's width, `random`
+    // aside: products and quotients exact and rounded, each sign, and
+    // `sqrt` of perfect squares (an outside reader's square root iterates
+    // and may differ by a unit in the last place elsewhere).
+    let width = |computed: &[T]| [computed, &[N(10), Op(O::Hmoveto), end.clone()]].concat();
+    let valued: [[Vec<T>; 7]; 3] = [
+        [
+            width(&[N(3), N(4), Op(O::Add)]),
+            width(&[N(3), N(10), Op(O::Sub)]),
+            width(&[N(6), N(-7), Op(O::Mul)]),
+            width(&[N(84), N(-2), Op(O::Div)]),
+            width(&[N(10_000), Op(O::Sqrt)]),
+            width(&[N(49), Op(O::Sqrt)]),
+            width(&[N(7), Op(O::Neg)]),
+        ],
+        [
+            width(&[Bits(3), Bits(0x8000), Op(O::Mul)]),
+            width(&[Bits(-3), Bits(0x8000), Op(O::Mul)]),
+            width(&[N(1), N(3), Op(O::Div)]),
+            width(&[Bits(1), N(2), Op(O::Div)]),
+            width(&[Bits(-1), N(2), Op(O::Div)]),
+            width(&[N(-7), Op(O::Abs)]),
+            width(&[N(10), N(20), N(2), N(1), Op(O::Ifelse)]),
+        ],
+        [
+            width(&[
+                N(1),
+                N(2),
+                Op(O::And),
+                N(0),
+                Op(O::Or),
+                Op(O::Not),
+                N(0),
+                Op(O::Eq),
+            ]),
+            width(&[N(5), N(6), Op(O::Drop)]),
+            width(&[N(5), Op(O::Dup), Op(O::Mul)]),
+            width(&[N(3), N(10), Op(O::Exch), Op(O::Sub)]),
+            width(&[N(3), N(4), N(1), Op(O::Index), Op(O::Mul), Op(O::Sub)]),
+            width(&[
+                N(1),
+                N(2),
+                N(3),
+                N(3),
+                N(1),
+                Op(O::Roll),
+                Op(O::Sub),
+                Op(O::Sub),
+            ]),
+            width(&[N(42), N(3), Op(O::Put), N(3), Op(O::Get)]),
+        ],
+    ];
+    for (name, glyphs) in [
+        "charstring-widths-arithmetic",
+        "charstring-widths-rounding",
+        "charstring-widths-stack",
+    ]
+    .into_iter()
+    .zip(&valued)
+    {
+        let glyphs: Vec<&[T]> = [notdef]
+            .into_iter()
+            .chain(glyphs.iter().map(Vec::as_slice))
+            .collect();
+        out.push(Programs::new(name, &glyphs, &[], &[]).clean());
+    }
+
+    // Clean: calls nested 10 deep, as deep as calls may nest.
+    let chain: Vec<Vec<T>> = (0..10)
+        .map(|i| match i {
+            9 => vec![N(0), N(0), Op(O::Rmoveto), ret.clone()],
+            _ => vec![N(i + 1 - 107), Op(O::Callsubr), ret.clone()],
+        })
+        .collect();
+    let chain: Vec<&[T]> = chain.iter().map(Vec::as_slice).collect();
+    let glyph: &[T] = &[N(-107), Op(O::Callsubr), end.clone()];
+    out.push(Programs::new("charstring-ten-deep", &[notdef, glyph], &chain, &[]).clean());
+
     // Clean under the default caps, each refused under a cap the bodies set
     // small: an argument stack of 5, 2 stems, calls 1 deep, 10 bytes and a
     // transient array of 4.
@@ -715,6 +944,39 @@ pub(super) fn fixtures() -> Vec<Programs> {
     ));
     out.push(fault("charstring-negative-sqrt", &[N(-1), Op(O::Sqrt)]));
     out.push(fault("charstring-transient-unset", &[N(0), Op(O::Get)]));
+    let moved: &[T] = &[N(0), N(0), Op(O::Rmoveto)];
+    let after_moveto =
+        |name, tokens: &[T]| one(name, &[moved, tokens, core::slice::from_ref(&end)].concat());
+    out.push(after_moveto(
+        "charstring-arguments",
+        &[N(1), N(2), N(3), Op(O::Rlineto)],
+    ));
+    out.push(one(
+        "charstring-no-moveto",
+        &[N(1), N(2), Op(O::Rlineto), end.clone()],
+    ));
+    out.push(after_moveto(
+        "charstring-hint-order",
+        &[N(10), N(20), Op(O::Hstem)],
+    ));
+    out.push(one(
+        "charstring-mask-without-stems",
+        &[Op(O::Hintmask), N(0), N(0), Op(O::Rmoveto), end.clone()],
+    ));
+    out.push(one(
+        "charstring-mask-bits",
+        &[
+            N(10),
+            N(20),
+            Op(O::Hstemhm),
+            Op(O::Hintmask),
+            Raw(vec![0x81]),
+            N(0),
+            N(0),
+            Op(O::Rmoveto),
+            end.clone(),
+        ],
+    ));
     // A fault a `get`, two bytes each.
     let gets: Vec<T> = [N(0)]
         .into_iter()
