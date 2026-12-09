@@ -144,6 +144,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "cff-font"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "thiserror",
+]
+
+[[package]]
 name = "cfg-if"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -733,6 +740,7 @@ dependencies = [
 name = "pdf-tokenizer-fuzz"
 version = "0.0.0"
 dependencies = [
+ "cff-font",
  "libfuzzer-sys",
  "pdf-annots",
  "pdf-arlington",

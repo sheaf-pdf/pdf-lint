@@ -1,8 +1,9 @@
 # The fuzz targets, in cargo-fuzz's layout, outside the workspace: they
 # build on nightly with libFuzzer. Locally, `just fuzz tokenize`,
-# `just fuzz filters`, `just fuzz crypt`, `just fuzz objects`, `just fuzz structure`,
-# `just fuzz write`, `just fuzz content`, `just fuzz semantics`,
-# `just fuzz color`, `just fuzz images`, `just fuzz fonts`, `just fuzz embed`,
+# `just fuzz filters`, `just fuzz crypt`, `just fuzz cff`, `just fuzz objects`,
+# `just fuzz structure`, `just fuzz write`, `just fuzz content`,
+# `just fuzz semantics`, `just fuzz color`, `just fuzz images`,
+# `just fuzz fonts`, `just fuzz embed`,
 # `just fuzz gfx`, `just fuzz annots`, `just fuzz forms`, `just fuzz raster`,
 # `just fuzz linearize`, `just fuzz pdfs`, `just fuzz arlington` or
 # `just fuzz check`, or:
@@ -31,7 +32,26 @@
 # `pdf_filters::fuzz::encoders`, which a third runs; `crypt` calls
 # `pdf_crypt::fuzz::handler`, on any dictionary and on new files'
 # dictionaries, and `pdf_crypt::fuzz::password`, which three stable unit
-# tests run, one on new files'; `objects`
+# tests run, one on new files'; `cff` calls `cff_font::fuzz::container`, a
+# font set read from any bytes and each of its fonts read, under the default
+# caps and a cap on a DICT's operands the input chooses, the same through
+# any sink with the same work, its faults no more than its work, its
+# working memory given back by a release or a failure, its work and memory
+# limits the reading's exactly and one unit short refused, and every lookup
+# inside the data, each DICT's entries what their operators take, each
+# glyph's Font DICT one the font has, the charset's lookups each other's
+# inverse and each code's glyph one the font has; `cff_font::fuzz::built`,
+# a font of the shape the input chooses (name-keyed or a CIDFont, each
+# charset and encoding, Font DICTs and FDSelect, and each DICT operator a
+# font may give in each of its operands' forms) built, read back as it was
+# built with no fault, and read again with bytes the input chooses changed;
+# and `cff_font::fuzz::decimal`, the input as reals' exact decimals, each
+# normalized, written and read back, and its `f64` the nearest; which
+# stable unit tests (`the_container_body_keeps_its_promises_on_seeded_inputs`,
+# `the_container_body_keeps_its_promises_on_every_seed_and_each_byte_changed`,
+# `the_built_body_keeps_its_promises_on_seeded_inputs` and
+# `the_decimal_body_keeps_its_promises_on_seeded_inputs_and_the_ends`) run
+# on seeded inputs, on cff-font's seeds and on their bytes changed; `objects`
 # calls `pdf_objects::fuzz::parse`, the parser by ISO 32000-2's rules and
 # PDFium's and the two side by side, the walk of what it read's references
 # and the writer on what it read,
@@ -234,6 +254,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
+cff-font = { path = "../crates/cff-font" }
 pdf-arlington = { path = "../crates/pdf-arlington" }
 # With `image-ends`, so the content target can read with DCT and CCITTFax
 # data decoded to find where an inline image's ends, as it asks to.
@@ -300,6 +321,13 @@ bench = false
 [[bin]]
 name = "crypt"
 path = "fuzz_targets/crypt.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "cff"
+path = "fuzz_targets/cff.rs"
 test = false
 doc = false
 bench = false

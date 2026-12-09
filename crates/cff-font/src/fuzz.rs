@@ -1523,9 +1523,26 @@ pub struct Seed {
     pub clean: bool,
 }
 
+/// The font the README's first example reads, typed there byte by byte: a set
+/// of one font, `Tiny`, of three glyphs, `.notdef`, `A` and `B`, named by a
+/// charset of format 0 and coded by the Standard Encoding, each charstring an
+/// `endchar`, its Private DICT `defaultWidthX` alone. A test holds the
+/// README's bytes to these, so the fuzzer begins from it and the witnesses
+/// read it with the other clean seeds.
+const EXAMPLE: [u8; 47] = [
+    1, 0, 4, 1, // the header
+    0, 1, 1, 1, 5, b'T', b'i', b'n', b'y', // the Name INDEX
+    0, 1, 1, 1, 8, 168, 15, 173, 17, 142, 183, 18, // the Top DICT INDEX
+    0, 0, // the String INDEX
+    0, 0, // the Global Subr INDEX
+    0, 0, 34, 0, 35, // the charset, at 29
+    0, 3, 1, 1, 2, 3, 4, 14, 14, 14, // the CharStrings INDEX, at 34
+    248, 136, 20, // the Private DICT, at 44
+];
+
 /// Every fixture the tests read, by name: fonts that depart from the format
-/// nowhere, and data with one departure each, for each fault and each error
-/// the reader gives.
+/// nowhere, the README's first example's among them, and data with one
+/// departure each, for each fault and each error the reader gives.
 pub fn seeds() -> Vec<Seed> {
     let mut out = Vec::new();
     let mut seed = |name, data, clean| out.push(Seed { name, data, clean });
@@ -1568,6 +1585,7 @@ pub fn seeds() -> Vec<Seed> {
     );
     let deleted: [&[u8]; 3] = [b"Fixture-Bold", b"\0ixture-Light", b"Fixture-Regular"];
     seed("deleted-font", names(&deleted).build().data, true);
+    seed("example", EXAMPLE.to_vec(), true);
 
     // A fault each.
     for (name, offset_size) in [("header-offset-size-0", 0), ("header-offset-size-5", 5)] {

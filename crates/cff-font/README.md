@@ -7,55 +7,60 @@ Adobe's Compact Font Format (CFF, Technical Note #5176) and its Type 2 charstrin
 ## Quickstart
 
 ```rust
-use cff_font::dict::{Decimal, Number, Operator, Table};
-use cff_font::{Budget, Error, Exhausted, Limits, Place, Sink, Structure};
-use cff_font::{PredefinedCharset, PredefinedEncoding, Sid};
+use cff_font::dict::Number;
+use cff_font::{Budget, EncodingFormat, Fault, FontSet, Limits, Place};
+use cff_font::{PredefinedEncoding, Sid};
 
-// A call's budget, here of 100 units of work, spent through its parts.
-let mut budget = Budget::new(Limits::DEFAULT.with_work(100));
-budget.charge_work(60).unwrap();
-budget.charge_work(40).unwrap();
-assert_eq!(budget.work_remaining(), 0);
+// A font set of one font, `Tiny`, of three glyphs, `.notdef`, `A` and `B`,
+// typed byte by byte. An integer from -107 to 107 is one byte, 139 more.
+let data: &[u8] = &[
+    1, 0, 4, 1, // the header: version 1.0, of 4 bytes, offsets of 1 byte
+    0, 1, 1, 1, 5, b'T', b'i', b'n', b'y', // the Name INDEX: one name
+    0, 1, 1, 1, 8, // the Top DICT INDEX: one DICT, of 7 bytes:
+    168, 15, // the charset at 29,
+    173, 17, // the CharStrings INDEX at 34,
+    142, 183, 18, // and the Private DICT, of 3 bytes, at 44
+    0, 0, // the String INDEX, empty: the glyphs are named by standard strings
+    0, 0, // the Global Subr INDEX, empty
+    0, 0, 34, 0, 35, // the charset, format 0: glyphs 1 and 2 are SIDs 34 and 35
+    0, 3, 1, 1, 2, 3, 4, 14, 14, 14, // the CharStrings INDEX: each `endchar`
+    248, 136, 20, // the Private DICT: defaultWidthX, 500
+];
 
-// A charge past the limit is refused, and what's spent stays as it was.
-let refused = budget.charge_work(1).unwrap_err();
-assert_eq!(refused, Exhausted::Work { used: 100, requested: 1, limit: 100 });
-assert_eq!(budget.work_used(), 100);
-let error = Error::from(refused);
-assert_eq!(error.to_string(), "work budget exceeded (100 + 1 > 100 units)");
+// Read under the default limits, the first fault kept, were there one.
+let mut budget = Budget::new(Limits::DEFAULT);
+let mut fault: Option<(Place, Fault)> = None;
+let set = FontSet::read(data, &mut budget, &mut fault).unwrap();
+assert_eq!(set.name(0), Some(b"Tiny".as_slice()));
+let font = set.font(0, &mut budget, &mut fault).unwrap();
+assert_eq!(fault, None);
+assert_eq!(font.glyph_count(), 3);
 
-// A reader's faults go to a sink of the caller's choosing, each at its place.
-#[derive(Debug, PartialEq)]
-enum Odd {
-    Unsorted,
-}
-let mut faults: Vec<(Place, Odd)> = Vec::new();
-faults.fault(Place::new(Structure::Charset, 120), Odd::Unsorted);
-assert_eq!(faults, [(Place::new(Structure::Charset, 120), Odd::Unsorted)]);
+// A glyph by its name: SID 35 is the standard string `B`, which the charset
+// gives glyph 2.
+assert_eq!(Sid::new(35).standard(), Some(b"B".as_slice()));
+assert_eq!(font.charset().sid_to_gid(Sid::new(35)), Some(2));
+assert_eq!(font.glyph_name(2), Some(b"B".as_slice()));
 
-// The standard strings, which every font shares, by SID: 34 is `A`. A SID
-// past the 391 of them names a string of the font's own, in its String INDEX.
-assert_eq!(Sid::new(34).standard(), Some(b"A".as_slice()));
-assert_eq!(Sid::new(400).string_index(), Some(9));
+// A glyph by its code: a font without an Encoding takes the Standard
+// Encoding, whose code 65 is `A`; its code 97, `a`, shows no glyph here.
+let encoding = font.encoding().unwrap();
+let standard = EncodingFormat::Predefined(PredefinedEncoding::Standard);
+assert_eq!(encoding.format(), standard);
+assert_eq!(encoding.gid(65), Some(1));
+assert_eq!(encoding.gid(97), None);
 
-// A predefined encoding gives a code its glyph's SID, and a charset gives
-// the SID its glyph: the Standard Encoding's code 65 is `A`, which is
-// glyph 34 of the ISOAdobe charset.
-let a = PredefinedEncoding::Standard.sid(65);
-assert_eq!(a, Sid::new(34));
-assert_eq!(PredefinedCharset::IsoAdobe.gid(a), Some(34));
-assert_eq!(PredefinedCharset::IsoAdobe.sid(34), Some(a));
+// Its charstring, as bytes, and its Private DICT's default width.
+assert_eq!(font.charstring(1), Some([14].as_slice()));
+let private = font.private_for(1).unwrap();
+assert_eq!(private.default_width_x(), Number::Integer(500));
 
-// A DICT names its entries by operator, a code of one byte or two: 12 9 is
-// the Private DICT's BlueScale, a number, 0.039625 where a DICT lacks it, a
-// real kept as the decimal it's written as, 39625 × 10^-6.
-let blue_scale = Operator::from_code(0x0C09).unwrap();
-assert_eq!(blue_scale.name(), "BlueScale");
-assert_eq!(blue_scale.table(), Table::PrivateDict);
-let default = blue_scale.default_operands().unwrap();
-assert_eq!(default, [Number::Real(Decimal::new(false, 39625, -6))]);
-assert_eq!(default[0].to_string(), "0.039625");
-assert_eq!(default[0].to_f64(), 0.039625);
+// What the reading spent: work, and the memory the font holds, which
+// `release` gives back.
+assert!(budget.work_used() > 0);
+assert_eq!(budget.working_used(), font.held());
+font.release(&mut budget);
+assert_eq!(budget.working_used(), 0);
 ```
 
 ## Reading a font set
@@ -92,11 +97,40 @@ What every CFF font shares and none stores, as Technical Note #5176 gives it. Ea
 - **The predefined encodings** (§12, Table 16, Appendix B). `PredefinedEncoding::Standard` and `Expert`, IDs 0 and 1, give each of the 256 codes a SID, `.notdef`'s where a code isn't encoded: 149 codes are encoded in the Standard Encoding, 165 in the Expert. The glyph a code names is the one the font's charset names by that SID. The Standard Encoding is also how a Type 2 charstring's `seac` names the glyphs it's built of (#5177, Appendix C).
 - **The DICT operators** (§4; Tables 9, 10 and 23; Appendix H). A DICT is a font's key-value pairs, each written as its value's operands, numbers, followed by its key, an operator. `dict::Operator` is one of the 52 operators the note gives: the Top DICT's 25 (Table 9), the 9 a CIDFont's Top DICT adds (Table 10) and the Private DICT's 18 (Table 23). `Operator::from_code` takes a one-byte operator's byte, 0 to 21 but 12, or `0x0C00` and a two-byte operator's second byte, for the bytes `12 b1`, and gives `None` for a code Appendix H reserves, for the escape (12) alone and for a byte that begins a number; `Operator::code` gives the code back. Each operator has its name as the Tables print it (`Operator::name`, such as `isFixedPitch` or `BlueScale`), the kind of operands it takes (`Operator::operands`, a `dict::Operands`: Table 6's number, boolean, SID, array and delta, and the lists `ROS` and `Private` take), the table that gives it (`Operator::table`, a `dict::Table`), and, for 24 of the 52, the default a DICT without it implies (`Operator::default_operands`, `dict::Number`s, which `Display` writes as the Tables print them). A `dict::Number` is an integer or a real, and a real is the exact decimal Table 5's nibbles write, a `dict::Decimal`, ±significand × 10^exponent, not the `f64` nearest it: so a writer can write a real back as it was written, and a reader that rounds it its own way rounds the digits. `Decimal::to_f64` gives the nearest `f64`, and `Display` writes the decimal exactly, as the Tables print a real (`0.039625`), or in Table 5's E form (`1.5E25`) where that would add more than 20 zeros to its digits.
 
+```rust
+use cff_font::dict::{Decimal, Number, Operator, Table};
+use cff_font::{PredefinedCharset, PredefinedEncoding, Sid};
+
+// The standard strings, which every font shares, by SID: 34 is `A`. A SID
+// past the 391 of them names a string of the font's own, in its String INDEX.
+assert_eq!(Sid::new(34).standard(), Some(b"A".as_slice()));
+assert_eq!(Sid::new(400).string_index(), Some(9));
+
+// A predefined encoding gives a code its glyph's SID, and a charset gives
+// the SID its glyph: the Standard Encoding's code 65 is `A`, which is
+// glyph 34 of the ISOAdobe charset.
+let a = PredefinedEncoding::Standard.sid(65);
+assert_eq!(a, Sid::new(34));
+assert_eq!(PredefinedCharset::IsoAdobe.gid(a), Some(34));
+assert_eq!(PredefinedCharset::IsoAdobe.sid(34), Some(a));
+
+// A DICT names its entries by operator, a code of one byte or two: 12 9 is
+// the Private DICT's BlueScale, a number, 0.039625 where a DICT lacks it, a
+// real kept as the decimal it's written as, 39625 × 10^-6.
+let blue_scale = Operator::from_code(0x0C09).unwrap();
+assert_eq!(blue_scale.name(), "BlueScale");
+assert_eq!(blue_scale.table(), Table::PrivateDict);
+let default = blue_scale.default_operands().unwrap();
+assert_eq!(default, [Number::Real(Decimal::new(false, 39625, -6))]);
+assert_eq!(default[0].to_string(), "0.039625");
+assert_eq!(default[0].to_f64(), 0.039625);
+```
+
 ## Bounds
 
 Every limit is one of four kinds, and only the first is the caller's to set:
 
-1. **What hostile input may cost (`Limits`):** `output`, the bytes one output may come to (64 MiB by default); `working`, the working memory a call may hold at once (128 MiB); and `work`, the units of work a call may do (2^26). A call spends them through one `Budget`, handed down as `&mut Budget` through its parts, which a caller may share between calls too. A charge past a limit is refused (`Exhausted`, `Error::Exhausted`) and leaves what's spent as it was.
+1. **What hostile input may cost (`Limits`):** `output`, the bytes one output may come to (64 MiB by default); `working`, the working memory a call may hold at once (128 MiB); and `work`, the units of work a call may do (2^26). A call spends them through one `Budget`, handed down as `&mut Budget` through its parts, which a caller may share between calls too. A charge past a limit is refused (`Exhausted`, `Error::Exhausted`) and leaves what's spent as it was. The defaults read a CJK font of 65,535 glyphs, 24.5 MB of CFF data, in some 1.3 million units of work and 630 KB of working memory.
 2. **A rule of the API**, a constant: how many glyphs an output may name, say.
 3. **Where the Technical Notes stop**, a constant: a DICT operator takes 48 operands at most (#5176, §4), `DICT_OPERANDS`, and an entry of more is set aside with a fault (`Fault::TooManyOperands`); a CIDFont's glyphs take 256 Font DICTs at most, an FDSelect's Card8 (#5176, §19), `FONT_DICTS`, and a Font DICT INDEX of more has its first 256 read, with a fault (`Fault::FontDicts`); and a Type 2 charstring's interpreter has an argument stack of 48, 96 stem hints, subroutines nested 10 deep, a charstring of 65,535 bytes and a transient array of 32 elements (#5177, Appendix B), for the version that reads charstrings.
 4. **What the code can't do**, a constant: `DECIMAL_DIGITS`, the 19 significant digits of a real number a `u64` always holds; a real of more keeps 19, with a fault where one dropped isn't 0 (`Fault::DecimalDigits`), and one whose power of ten is past an `i32` is set aside (`Fault::Real`).

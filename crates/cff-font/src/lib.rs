@@ -33,55 +33,60 @@
 //! says is for the versions that follow.
 //!
 //! ```
-//! use cff_font::dict::{Decimal, Number, Operator, Table};
-//! use cff_font::{Budget, Error, Exhausted, Limits, Place, Sink, Structure};
-//! use cff_font::{PredefinedCharset, PredefinedEncoding, Sid};
+//! use cff_font::dict::Number;
+//! use cff_font::{Budget, EncodingFormat, Fault, FontSet, Limits, Place};
+//! use cff_font::{PredefinedEncoding, Sid};
 //!
-//! // A call's budget, here of 100 units of work, spent through its parts.
-//! let mut budget = Budget::new(Limits::DEFAULT.with_work(100));
-//! budget.charge_work(60).unwrap();
-//! budget.charge_work(40).unwrap();
-//! assert_eq!(budget.work_remaining(), 0);
+//! // A font set of one font, `Tiny`, of three glyphs, `.notdef`, `A` and `B`,
+//! // typed byte by byte. An integer from -107 to 107 is one byte, 139 more.
+//! let data: &[u8] = &[
+//!     1, 0, 4, 1, // the header: version 1.0, of 4 bytes, offsets of 1 byte
+//!     0, 1, 1, 1, 5, b'T', b'i', b'n', b'y', // the Name INDEX: one name
+//!     0, 1, 1, 1, 8, // the Top DICT INDEX: one DICT, of 7 bytes:
+//!     168, 15, // the charset at 29,
+//!     173, 17, // the CharStrings INDEX at 34,
+//!     142, 183, 18, // and the Private DICT, of 3 bytes, at 44
+//!     0, 0, // the String INDEX, empty: the glyphs are named by standard strings
+//!     0, 0, // the Global Subr INDEX, empty
+//!     0, 0, 34, 0, 35, // the charset, format 0: glyphs 1 and 2 are SIDs 34 and 35
+//!     0, 3, 1, 1, 2, 3, 4, 14, 14, 14, // the CharStrings INDEX: each `endchar`
+//!     248, 136, 20, // the Private DICT: defaultWidthX, 500
+//! ];
 //!
-//! // A charge past the limit is refused, and what's spent stays as it was.
-//! let refused = budget.charge_work(1).unwrap_err();
-//! assert_eq!(refused, Exhausted::Work { used: 100, requested: 1, limit: 100 });
-//! assert_eq!(budget.work_used(), 100);
-//! let error = Error::from(refused);
-//! assert_eq!(error.to_string(), "work budget exceeded (100 + 1 > 100 units)");
+//! // Read under the default limits, the first fault kept, were there one.
+//! let mut budget = Budget::new(Limits::DEFAULT);
+//! let mut fault: Option<(Place, Fault)> = None;
+//! let set = FontSet::read(data, &mut budget, &mut fault).unwrap();
+//! assert_eq!(set.name(0), Some(b"Tiny".as_slice()));
+//! let font = set.font(0, &mut budget, &mut fault).unwrap();
+//! assert_eq!(fault, None);
+//! assert_eq!(font.glyph_count(), 3);
 //!
-//! // A reader's faults go to a sink of the caller's choosing, each at its place.
-//! #[derive(Debug, PartialEq)]
-//! enum Odd {
-//!     Unsorted,
-//! }
-//! let mut faults: Vec<(Place, Odd)> = Vec::new();
-//! faults.fault(Place::new(Structure::Charset, 120), Odd::Unsorted);
-//! assert_eq!(faults, [(Place::new(Structure::Charset, 120), Odd::Unsorted)]);
+//! // A glyph by its name: SID 35 is the standard string `B`, which the charset
+//! // gives glyph 2.
+//! assert_eq!(Sid::new(35).standard(), Some(b"B".as_slice()));
+//! assert_eq!(font.charset().sid_to_gid(Sid::new(35)), Some(2));
+//! assert_eq!(font.glyph_name(2), Some(b"B".as_slice()));
 //!
-//! // The standard strings, which every font shares, by SID: 34 is `A`. A SID
-//! // past the 391 of them names a string of the font's own, in its String INDEX.
-//! assert_eq!(Sid::new(34).standard(), Some(b"A".as_slice()));
-//! assert_eq!(Sid::new(400).string_index(), Some(9));
+//! // A glyph by its code: a font without an Encoding takes the Standard
+//! // Encoding, whose code 65 is `A`; its code 97, `a`, shows no glyph here.
+//! let encoding = font.encoding().unwrap();
+//! let standard = EncodingFormat::Predefined(PredefinedEncoding::Standard);
+//! assert_eq!(encoding.format(), standard);
+//! assert_eq!(encoding.gid(65), Some(1));
+//! assert_eq!(encoding.gid(97), None);
 //!
-//! // A predefined encoding gives a code its glyph's SID, and a charset gives
-//! // the SID its glyph: the Standard Encoding's code 65 is `A`, which is
-//! // glyph 34 of the ISOAdobe charset.
-//! let a = PredefinedEncoding::Standard.sid(65);
-//! assert_eq!(a, Sid::new(34));
-//! assert_eq!(PredefinedCharset::IsoAdobe.gid(a), Some(34));
-//! assert_eq!(PredefinedCharset::IsoAdobe.sid(34), Some(a));
+//! // Its charstring, as bytes, and its Private DICT's default width.
+//! assert_eq!(font.charstring(1), Some([14].as_slice()));
+//! let private = font.private_for(1).unwrap();
+//! assert_eq!(private.default_width_x(), Number::Integer(500));
 //!
-//! // A DICT names its entries by operator, a code of one byte or two: 12 9 is
-//! // the Private DICT's BlueScale, a number, 0.039625 where a DICT lacks it, a
-//! // real kept as the decimal it's written as, 39625 × 10^-6.
-//! let blue_scale = Operator::from_code(0x0C09).unwrap();
-//! assert_eq!(blue_scale.name(), "BlueScale");
-//! assert_eq!(blue_scale.table(), Table::PrivateDict);
-//! let default = blue_scale.default_operands().unwrap();
-//! assert_eq!(default, [Number::Real(Decimal::new(false, 39625, -6))]);
-//! assert_eq!(default[0].to_string(), "0.039625");
-//! assert_eq!(default[0].to_f64(), 0.039625);
+//! // What the reading spent: work, and the memory the font holds, which
+//! // `release` gives back.
+//! assert!(budget.work_used() > 0);
+//! assert_eq!(budget.working_used(), font.held());
+//! font.release(&mut budget);
+//! assert_eq!(budget.working_used(), 0);
 //! ```
 //!
 //! # Bounds
@@ -95,7 +100,9 @@
 //!    ([`Limits::work`]). A call spends them through one [`Budget`], handed
 //!    down as `&mut Budget` through its parts, which a caller may share
 //!    between calls too. A charge past a limit is refused ([`Exhausted`],
-//!    [`Error::Exhausted`]) and leaves what's spent as it was.
+//!    [`Error::Exhausted`]) and leaves what's spent as it was. The defaults
+//!    ([`Limits::DEFAULT`]) read a CJK font of 65,535 glyphs, 24.5 MB of CFF
+//!    data, in some 1.3 million units of work and 630 KB of working memory.
 //! 2. **A rule of the API**, a constant: how many glyphs an output may name,
 //!    say.
 //! 3. **Where the Technical Notes stop**, a constant. Technical Note #5176 lets
@@ -103,10 +110,11 @@
 //!    entry of more is set aside with a fault ([`Fault::TooManyOperands`]);
 //!    and a CIDFont's glyphs take 256 Font DICTs at most, an FDSelect's
 //!    Card8 (§19), [`FONT_DICTS`]: a Font DICT INDEX of more has its first
-//!    256 read, with a fault ([`Fault::FontDicts`]). Technical Note #5177 gives a Type 2 charstring's interpreter its limits
-//!    (Appendix B): an argument stack of 48, 96 stem hints, subroutines nested
-//!    10 deep, a charstring of 65,535 bytes and a transient array of 32
-//!    elements, for the version that reads charstrings.
+//!    256 read, with a fault ([`Fault::FontDicts`]). Technical Note #5177
+//!    gives a Type 2 charstring's interpreter its limits (Appendix B): an
+//!    argument stack of 48, 96 stem hints, subroutines nested 10 deep, a
+//!    charstring of 65,535 bytes and a transient array of 32 elements, for
+//!    the version that reads charstrings.
 //! 4. **What the code can't do**, a constant: [`DECIMAL_DIGITS`], the 19
 //!    significant digits of a real number a `u64` always holds; a real of
 //!    more keeps 19, with a fault where one dropped isn't 0
@@ -244,5 +252,33 @@ mod tests {
             .collect();
         assert!(readme.len() > 10, "the README's first example: {readme:?}");
         assert_eq!(doc, readme);
+    }
+
+    /// The README's first example reads a font it types byte by byte: the
+    /// bytes of the seed of that name, so the fuzzer begins from it and the
+    /// witnesses read it with the other clean seeds.
+    #[test]
+    fn the_readmes_font_is_the_example_seed() {
+        let readme = include_str!("../README.md");
+        let literal = "let data: &[u8] = &[\n";
+        let start = readme.find(literal).expect("the example's bytes") + literal.len();
+        let end = start + readme[start..].find("];").unwrap();
+        let bytes: Vec<u8> = (readme[start..end].lines())
+            .map(|line| line.split("//").next().unwrap())
+            .flat_map(|line| line.split(','))
+            .map(str::trim)
+            .filter(|token| !token.is_empty())
+            .map(|token| {
+                let quoted = token.strip_prefix("b'").and_then(|c| c.strip_suffix('\''));
+                match quoted {
+                    Some(character) => <[u8; 1]>::try_from(character.as_bytes()).unwrap()[0],
+                    None => token.parse().unwrap(),
+                }
+            })
+            .collect();
+        let seeds = crate::fuzz::seeds();
+        let seed = seeds.iter().find(|seed| seed.name == "example").unwrap();
+        assert!(seed.clean);
+        assert_eq!(bytes, seed.data);
     }
 }
