@@ -13,7 +13,8 @@ use crate::fault::Fault;
 
 /// Reserved generation number (`65535`, ISO 32000-2 §7.5.4 free-head generation)
 /// used for ephemeral synthesized appearance resources, paired with an explicit
-/// `base.resolve` collision check so caller objects can never be shadowed.
+/// collision check against `base` ([`alloc_ephemeral_block`]) so caller objects
+/// can never be shadowed.
 pub(crate) const EPHEMERAL_GEN: u16 = u16::MAX;
 
 /// Covariant lifetime-narrowing adapter over `O: Resolve<'o> + Streams + Copy`
@@ -70,7 +71,10 @@ impl<'a, O> EphemeralOverlay<'a, O> {
 }
 
 /// Finds a contiguous block of `len` unallocated `(num, EPHEMERAL_GEN)` IDs
-/// disjoint from both `base` and `extra`.
+/// disjoint from both `base` and `extra`. An ID `base` has, or that doesn't
+/// read in it, for any reason ([`Resolve::try_resolve`]), is taken: what the
+/// file may hold there isn't shadowed, whether or not it reads, so it needn't
+/// know why.
 pub(crate) fn alloc_ephemeral_block<'o, O: Resolve<'o>>(
     base: O,
     extra: &BTreeMap<ObjectId, Object>,
@@ -85,7 +89,7 @@ pub(crate) fn alloc_ephemeral_block<'o, O: Resolve<'o>>(
         let end = start.checked_add(len)?;
         let conflict = (start..end).find(|&n| {
             let candidate = ObjectId::new(n, EPHEMERAL_GEN);
-            extra.contains_key(&candidate) || base.resolve(candidate).is_some()
+            extra.contains_key(&candidate) || !matches!(base.try_resolve(candidate), Ok(None))
         });
         match conflict {
             Some(bad) => *cursor = bad.checked_add(1)?,
@@ -259,5 +263,47 @@ impl<S: Sink<Fault> + ?Sized> Sink<pdf_forms::Fault> for FormSinkAdapter<'_, S> 
 
     fn fault(&mut self, at: Place, fault: pdf_forms::Fault) {
         self.0.fault(at, Fault::Form(fault));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Objects 1 and 3 in the free head's generation, 1 doesn't read.
+    struct Held;
+
+    impl<'o> Resolve<'o> for &'o Held {
+        fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
+            static NULL: Object = Object::null();
+            match id.number {
+                1 => Err(Unreadable::new(id, Why::Locked, "behind a password")),
+                3 => Ok(Some(&NULL)),
+                _ => Ok(None),
+            }
+        }
+    }
+
+    /// An ID the file holds is taken, as is one that doesn't read, whatever
+    /// the reason: neither is shadowed by what an appearance is made of.
+    #[test]
+    fn an_id_that_doesnt_read_is_taken_and_never_shadowed() {
+        let mut extra = BTreeMap::new();
+        let mut cursor = 1;
+        assert_eq!(
+            alloc_ephemeral_block(&Held, &extra, &mut cursor, 1),
+            Some(2)
+        );
+        assert_eq!(cursor, 3);
+        extra.insert(ObjectId::new(4, EPHEMERAL_GEN), Object::null());
+        assert_eq!(
+            alloc_ephemeral_block(&Held, &extra, &mut cursor, 2),
+            Some(5)
+        );
+        let mut cursor = 1;
+        assert_eq!(
+            alloc_ephemeral_block(&Held, &extra, &mut cursor, 2),
+            Some(5)
+        );
     }
 }

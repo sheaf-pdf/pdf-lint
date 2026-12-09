@@ -11,7 +11,6 @@ use pdf_annots::{
 };
 use pdf_content_streams::{Concat, FillRule, ResBody, ResourceNeeds};
 use pdf_gfx::{BlendState, Matrix, Rect, TransparencyGroup};
-use pdf_objects::Why;
 use pdf_objects::fault::{Place, Sink};
 use pdf_objects::{Dict, Object, ObjectId, Resolve, Streams};
 
@@ -23,7 +22,7 @@ use crate::engine::sinks::{
 };
 use crate::engine::stream::render_stream_into;
 use crate::engine::{
-    Decoded, RenderCtx, RenderState, check_cancelled, is_srgb_group_cs, rect_to_segs,
+    Decoded, RenderCtx, RenderState, approximates_group, check_cancelled, rect_to_segs,
 };
 use crate::error::Error;
 use crate::fault::Fault;
@@ -214,7 +213,7 @@ where
     };
     let data = match state.decoded_content(&objects, stream_id, 0) {
         Ok(b) => b,
-        Err(Decoded::Unreadable(e)) if matches!(e.why, Why::Damaged | Why::Filter) => {
+        Err(Decoded::Unreadable(e)) if e.goes_without() => {
             sink.fault(Place::new(Some(stream_id), None), Fault::SkippedStream);
             state.approximated = true;
             return Ok(false);
@@ -230,10 +229,7 @@ where
 
     let group = TransparencyGroup::from_dict(objects, &stream.dict)?;
     if let Some(ref g) = group
-        && (!g.isolated
-            || g.knockout
-            || g.color_space
-                .is_some_and(|cs| !is_srgb_group_cs(objects, cs)))
+        && approximates_group(objects, g)?
     {
         sink.fault(Place::new(Some(stream_id), None), Fault::ApproximatedGroup);
         state.approximated = true;

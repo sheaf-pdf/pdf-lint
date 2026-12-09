@@ -8,12 +8,24 @@ use crate::limits::LimitKind;
 /// Hard failure returned by [`crate::Renderer`], [`crate::render_page`],
 /// [`crate::render_page_with`], [`crate::render_content`], [`crate::Pixmap`], or
 /// [`crate::Viewport::resolve`].
+///
+/// An error of a crate below is that error: its words and its `source()`
+/// are the error's it holds, so pdf-objects' `chain` writes each cause once.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
-    /// Underlying object/stream provider failed (`Locked`, `Bounds`, `Capped`,
-    /// `Source`, or `Detached`).
-    #[error("unreadable PDF object or stream: {0}")]
+    /// An object or stream the render can't go without didn't read, as the
+    /// resolver says why ([`Why`](pdf_objects::Why)): for a reason that's the
+    /// caller's or the reader's own (past the reading's bounds or a constant
+    /// cap, behind a password, bytes the source didn't give, a detached
+    /// handle), an object in an object stream through a filter the reader
+    /// doesn't take, or a content stream, pattern, soft mask or appearance
+    /// whose data is past the budget's `stream_bytes` (a Type 3 glyph's is
+    /// pdf-gfx's, [`Error::Gfx`]). Stream data the file broke, or through a
+    /// filter the reader doesn't take, is gone without, told as a fault, as
+    /// is an image, a mesh or an output intent's profile past
+    /// `stream_bytes`. Its words and its `source()` are the resolver's.
+    #[error(transparent)]
     Unreadable(#[from] Unreadable),
     /// Requested viewport dimensions, DPI, or tile bounds were invalid (e.g.
     /// zero width/height, non-finite DPI, or singular matrix).
@@ -41,19 +53,70 @@ pub enum Error {
     /// Rasterization was cooperatively aborted via [`crate::RenderOpts::stop`].
     #[error("rasterization cancelled")]
     Cancelled,
-    /// Page-tree inspection failed.
-    #[error("PDF page-tree error: {0}")]
+    /// Page-tree inspection failed (pdf-semantics').
+    #[error(transparent)]
     Pages(#[from] pdf_semantics::pages::Error),
-    /// Content-stream or Form XObject interpretation failed.
-    #[error("PDF graphics interpretation error: {0}")]
+    /// Content-stream or Form XObject interpretation failed (pdf-gfx's).
+    #[error(transparent)]
     Gfx(#[from] pdf_gfx::Error),
-    /// Annotation reading failed due to an unreadable object or hard cap.
-    #[error("PDF annotation error: {0}")]
+    /// Annotation reading failed due to an unreadable object or hard cap
+    /// (pdf-annots').
+    #[error(transparent)]
     Annot(#[from] pdf_annots::Error),
-    /// Form tree reading failed due to an unreadable object or hard cap.
-    #[error("PDF form error: {0}")]
+    /// Form tree reading failed due to an unreadable object or hard cap
+    /// (pdf-forms').
+    #[error(transparent)]
     Form(#[from] pdf_forms::Error),
     /// Internal software rasterizer panicked inside a `catch_unwind` guard.
     #[error("internal 2D rasterizer error")]
     RasterizerPanic,
+}
+
+#[cfg(test)]
+mod tests {
+    use std::error::Error as _;
+
+    use pdf_objects::{ObjectId, Why, chain};
+
+    use super::*;
+
+    /// An error of a crate below is that error: its words, once, and its
+    /// `source()`, so its chain is the one it holds.
+    #[test]
+    fn an_error_of_a_crate_below_is_that_error() {
+        let id = ObjectId::new(7, 0);
+        let unreadable = Unreadable::new(id, Why::Locked, "7 0 R takes a password");
+        let form = pdf_gfx::Error::FormStream {
+            form: id,
+            source: unreadable.clone(),
+        };
+        let held: [(Error, &dyn std::error::Error); 5] = [
+            (Error::from(unreadable.clone()), &unreadable),
+            (Error::from(form.clone()), &form),
+            (
+                Error::from(pdf_semantics::pages::Error::Unreadable(unreadable.clone())),
+                &unreadable,
+            ),
+            (
+                Error::from(pdf_annots::Error::Unreadable(unreadable.clone())),
+                &unreadable,
+            ),
+            (
+                Error::from(pdf_forms::Error::Unreadable(unreadable.clone())),
+                &unreadable,
+            ),
+        ];
+        for (error, inner) in &held {
+            assert_eq!(error.to_string(), inner.to_string());
+            assert_eq!(chain(error).to_string(), chain(*inner).to_string());
+            assert_eq!(
+                error.source().map(ToString::to_string),
+                inner.source().map(ToString::to_string)
+            );
+        }
+        assert_eq!(
+            chain(&held[1].0).to_string(),
+            "form XObject 7 0 stream failed to decode: 7 0 R takes a password"
+        );
+    }
 }

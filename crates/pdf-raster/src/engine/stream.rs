@@ -19,7 +19,7 @@ use crate::engine::ops::{
 };
 use crate::engine::sinks::{EraseSink, GfxSinkAdapter, LocalFaultSink, SharedSink};
 use crate::engine::{
-    RenderCtx, RenderState, check_cancelled, is_mark_hidden_by_oc, is_srgb_group_cs, rect_to_segs,
+    RenderCtx, RenderState, approximates_group, check_cancelled, is_mark_hidden_by_oc, rect_to_segs,
 };
 use crate::error::Error;
 use crate::fault::Fault;
@@ -270,11 +270,7 @@ impl StreamState {
 
                 let is_group = form_use.group.is_some();
                 if let Some(ref grp) = form_use.group
-                    && (!grp.isolated
-                        || grp.knockout
-                        || grp
-                            .color_space
-                            .is_some_and(|cs| !is_srgb_group_cs(objects, cs)))
+                    && approximates_group(objects, grp)?
                 {
                     sink.fault(
                         Place::new(Some(form_use.form), None),

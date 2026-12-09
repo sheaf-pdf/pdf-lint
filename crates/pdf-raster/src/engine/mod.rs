@@ -51,20 +51,45 @@ pub(crate) fn check_cancelled(opts: &RenderOpts) -> Result<(), Error> {
     Ok(())
 }
 
-pub(crate) fn is_srgb_group_cs<'o, R: Resolve<'o> + Copy>(objects: R, cs_obj: &'o Object) -> bool {
-    let Ok(Some(resolved)) = resolve_opt(objects, cs_obj) else {
-        return true;
+/// Whether the render approximates transparency group `group`
+/// ([`Fault::ApproximatedGroup`]): one that isn't isolated, or is a knockout
+/// group, or blends in a space other than the render's ([`is_srgb_group_cs`],
+/// read only where the rest doesn't say).
+pub(crate) fn approximates_group<'o, R: Resolve<'o> + Copy>(
+    objects: R,
+    group: &TransparencyGroup<'o>,
+) -> Result<bool, Unreadable> {
+    Ok(!group.isolated
+        || group.knockout
+        || match group.color_space {
+            Some(cs) => !is_srgb_group_cs(objects, cs)?,
+            None => false,
+        })
+}
+
+/// Whether a transparency group's `/CS`, `cs_obj`, is `/DeviceRGB`, the space
+/// the render blends in, so the group isn't said to be approximated: so too
+/// where it names nothing, or is damaged ([`resolve_opt`]), as a group with
+/// no `/CS` blends in the page's. Any other reason it doesn't read is the
+/// `Err`, as the group's own does ([`TransparencyGroup::from_dict`]): what
+/// the render says it approximated never rests on a read that couldn't happen.
+fn is_srgb_group_cs<'o, R: Resolve<'o> + Copy>(
+    objects: R,
+    cs_obj: &'o Object,
+) -> Result<bool, Unreadable> {
+    let Some(resolved) = resolve_opt(objects, cs_obj)? else {
+        return Ok(true);
     };
     if let Some(name) = resolved.as_name() {
-        return matches!(name, b"DeviceRGB");
+        return Ok(matches!(name, b"DeviceRGB"));
     }
     if let Some(arr) = resolved.as_array()
         && let Some(first) = arr.first()
-        && let Ok(Some(head)) = resolve_opt(objects, first)
     {
-        return head.as_name() == Some(b"DeviceRGB");
+        let head = resolve_opt(objects, first)?;
+        return Ok(head.is_some_and(|head| head.as_name() == Some(b"DeviceRGB")));
     }
-    false
+    Ok(false)
 }
 
 /// Immutable shared context threaded through stream, soft-mask, pattern, text,
@@ -372,6 +397,17 @@ impl RenderState {
 pub(crate) struct Since {
     used: usize,
     let_go: usize,
+}
+
+/// Whether the render goes without an item whose data doesn't read, as
+/// `unreadable` says, where it may go without one past what it may decode:
+/// where the file broke it ([`Unreadable::goes_without`]), or it's past the
+/// budget's `stream_bytes` ([`Why::Limit`]), refused alone, the rest of the
+/// page drawn. An image, a mesh's data and an output intent's profile are
+/// gone without so; any other reason is the caller's or the reader's own,
+/// and the render's [`Error::Unreadable`].
+pub(crate) fn goes_without_or_past(unreadable: &Unreadable) -> bool {
+    unreadable.goes_without() || unreadable.why == Why::Limit
 }
 
 /// Why a stream the rasterizer decodes itself didn't decode: the budget's
@@ -742,10 +778,7 @@ where
         .transpose()?
         .flatten();
     if let Some(ref g) = page_group
-        && (!g.isolated
-            || g.knockout
-            || g.color_space
-                .is_some_and(|cs| !is_srgb_group_cs(ctx.objects, cs)))
+        && approximates_group(ctx.objects, g)?
     {
         sink.fault(Place::new(page.id, None), Fault::ApproximatedGroup);
         state.approximated = true;
@@ -997,7 +1030,7 @@ where
                 held = held.saturating_add(owned.len());
                 slices.push(owned);
             }
-            Err(Decoded::Unreadable(u)) if matches!(u.why, Why::Damaged | Why::Filter) => {
+            Err(Decoded::Unreadable(u)) if u.goes_without() => {
                 sink.fault(Place::new(Some(sid), None), Fault::SkippedStream);
                 state.approximated = true;
             }
@@ -1081,14 +1114,10 @@ fn load_output_intent_icc<'o, O: Resolve<'o> + Streams + Copy>(
             continue;
         };
         // A profile that doesn't decode, or not within the budget, is passed
-        // over as one past its limit was.
+        // over as one past its limit was, unsaid: the loader has no sink.
         match state.decoded_data(&objects, prof_id) {
             Ok(bytes) => return Ok(Some(bytes.into_owned())),
-            Err(Decoded::Unreadable(e))
-                if matches!(e.why, Why::Damaged | Why::Filter | Why::Limit) =>
-            {
-                continue;
-            }
+            Err(Decoded::Unreadable(e)) if goes_without_or_past(&e) => continue,
             Err(Decoded::Budget(_)) => continue,
             Err(Decoded::Unreadable(e)) => return Err(Error::Unreadable(e)),
         }
