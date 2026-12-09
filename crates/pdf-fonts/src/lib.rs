@@ -13,7 +13,9 @@
 //!   Unicode text across Type 1, MMType1, TrueType, Type 3, and Type 0 fonts, tracking estimated
 //!   values in [`FontApprox`].
 //! - **Caching ([`Fonts`], [`FontScope`]):** Shares parsed fonts across pages while charging
-//!   what each cost to each page's budget, and keeps none its budget cut short.
+//!   what each cost to each page's budget, and keeps none its budget cut short. A font's
+//!   faults are kept for a caller whose sink wants them, and told again at each use
+//!   ([`Fonts::get_with`]).
 //! - **Page text extraction ([`shown`]):** Walks page content streams and nested Form XObjects
 //!   (up to [`FORM_DEPTH`](pdf_content_streams::FORM_DEPTH) deep, a unit of the budget's work
 //!   each draw) in content order, reporting skipped or undecodable streams in [`Unread`].
@@ -99,13 +101,13 @@
 //! assert_eq!(read.text(b"\x01A\x80").as_deref(), Some("\u{FB01}A€"));
 //! assert!(read.approx().heights);
 //!
-//! // A stream past a cap of what gives it is the caller's to know, the budget kept.
+//! // A stream past the reading's bounds is the caller's to know, the budget kept.
 //! let capped = WithStreams::new(&objects, |id, _| {
-//!     Err(Unreadable::new(id, Why::Capped, "past the reader's cap"))
+//!     Err(Unreadable::new(id, Why::Bounds, "past the reading's bounds"))
 //! });
 //! let mut budget = Bounds::DEFAULT.with_memory(1 << 20).budget();
 //! let error = Font::read(capped, &font, &mut budget, &mut ()).unwrap_err();
-//! assert!(matches!(error, Error::Unreadable(u) if u.why == Why::Capped));
+//! assert!(matches!(error, Error::Unreadable(u) if u.why == Why::Bounds));
 //! assert_eq!(budget.bytes_used(), 0);
 //! ```
 //!

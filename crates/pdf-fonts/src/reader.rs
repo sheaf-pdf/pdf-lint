@@ -5,10 +5,11 @@
 use std::cell::{Cell, RefCell};
 
 use pdf_content_streams::{ErrorKind, Operation, ResCx, operations};
-use pdf_objects::fault::{Place, Sink};
+use pdf_objects::access;
+use pdf_objects::fault::{Place, Sink, map_sink};
 use pdf_objects::limits::Budget;
 use pdf_objects::object::{Stream, Value};
-use pdf_objects::{Dict, Object, ObjectId, Resolve, Streams, Unreadable, Why};
+use pdf_objects::{Dict, Object, ObjectId, Resolve, Streams, Triage, Unreadable, Why};
 
 use crate::limits::{Caps, past};
 use crate::{Error, Fault};
@@ -75,15 +76,18 @@ impl<'c, O, S: Sink<Fault> + ?Sized> Reader<'c, O, S> {
 }
 
 impl<'o, O: Resolve<'o> + Streams, S: Sink<Fault> + ?Sized> Reader<'_, O, S> {
-    /// Object `id`; None where it isn't there, or doesn't read.
+    /// Object `id`, the reader's own read of it, as the read triage has it
+    /// ([`Unreadable::triage`]): None where it isn't there; None too where it doesn't
+    /// read, told as [`Fault::Damaged`] where that's the file's damage, and otherwise
+    /// the reading's failure ([`Reader::failure`]).
     fn resolve(&self, id: ObjectId) -> Option<&'o Object> {
-        match self.objects.try_resolve(id) {
+        match self.objects.try_resolve(id).map_err(Unreadable::triage) {
             Ok(found) => found,
-            Err(unreadable) if unreadable.why == Why::Damaged => {
+            Err(Triage::Damaged(_)) => {
                 self.tell(Some(id), None, Fault::Damaged { id });
                 None
             }
-            Err(unreadable) => {
+            Err(Triage::Limit(unreadable) | Triage::Propagate(unreadable)) => {
                 self.fail(unreadable);
                 None
             }
@@ -92,7 +96,8 @@ impl<'o, O: Resolve<'o> + Streams, S: Sink<Fault> + ?Sized> Reader<'_, O, S> {
 
     /// `value` after one reference: PDFium's `GetDirect`, which is none for a
     /// reference to nothing, and which a reference to a reference leaves at a
-    /// reference.
+    /// reference. It's the reader's own: [`access::direct`] reads a reference to a
+    /// reference as none.
     pub(crate) fn hop(&self, value: &'o Object) -> Option<&'o Object> {
         match value.as_reference() {
             Some(id) => self.resolve(id),
@@ -102,16 +107,33 @@ impl<'o, O: Resolve<'o> + Streams, S: Sink<Fault> + ?Sized> Reader<'_, O, S> {
 
     /// `value` as a number's or a string's accessor sees it (`GetInteger`,
     /// `GetNumber`, `GetString`): a reference followed once, and no further, one to
-    /// a reference being none.
+    /// a reference being none and told ([`Fault::Chained`]), as [`access::direct`]
+    /// reads it. What it tells is told as the reader tells its own, in the object
+    /// that doesn't read, or that holds the second reference, and nothing once the
+    /// reading has failed.
     fn seen(&self, value: &'o Object) -> Option<&'o Object> {
-        self.hop(value)
-            .filter(|object| match object.as_reference() {
-                Some(id) => {
-                    self.tell(Some(id), None, Fault::Chained);
-                    false
+        let objects: &dyn Resolve<'o> = &self.objects;
+        let failed = &self.failed;
+        let mut sink = self.sink.borrow_mut();
+        let mut told = map_sink(&mut **sink, |_, fault| {
+            if failed.borrow().is_some() {
+                return None;
+            }
+            match fault {
+                access::Fault::Damaged { id } => {
+                    Some((Place::new(Some(id), None), Fault::Damaged { id }))
                 }
-                None => true,
-            })
+                access::Fault::Chained { id } => Some((Place::new(Some(id), None), Fault::Chained)),
+                _ => None,
+            }
+        });
+        match access::direct_with(objects, value, None, &mut told) {
+            Ok(reached) => reached.map(|reached| reached.object),
+            Err(unreadable) => {
+                self.fail(unreadable);
+                None
+            }
+        }
     }
 
     /// What PDFium's integer accessor reads of `value` ([`integer_of`]), told where
@@ -168,16 +190,18 @@ impl<'o, O: Resolve<'o> + Streams, S: Sink<Fault> + ?Sized> Reader<'_, O, S> {
     }
 
     /// Reads `dict`'s `key` as an integer without reporting any faults or reader
-    /// failures, for auxiliary style hints that PDFium's font loader does not inspect.
+    /// failures, for auxiliary style hints that PDFium's font loader does not inspect:
+    /// what's no number, a reference to a reference, and an object that doesn't read,
+    /// for any reason, are `absent` unsaid. Quiet on purpose: what a font reads as,
+    /// tells and fails with never rests on a hint PDFium's loader doesn't read.
     pub(crate) fn quiet_integer_for(&self, dict: &'o Dict, key: &[u8], absent: i32) -> i32 {
         let Some(raw) = dict.get(key) else {
             return absent;
         };
         let seen = match raw.as_reference() {
-            Some(id) => self
-                .objects
-                .resolve(id)
-                .filter(|o| o.as_reference().is_none()),
+            // Quiet on purpose, as the doc says. A reference to a reference is no
+            // number, so it's `absent` too.
+            Some(id) => self.objects.try_resolve(id).ok().flatten(),
             None => Some(raw),
         };
         seen.filter(|o| o.as_number().is_some())
@@ -287,16 +311,16 @@ impl<'o, O: Resolve<'o> + Streams, S: Sink<Fault> + ?Sized> Reader<'_, O, S> {
 
     /// The content of stream `id`, its own number, decompressed within `budget`'s
     /// stream limit ([`Budget::stream_limit`]) and charged to its memory: every
-    /// stream a font reads goes through here. None where it doesn't decode: its
-    /// decode fails before it gives a byte, or it isn't there ([`Why::Damaged`]), or
-    /// its filters are ones the reader doesn't decode ([`Why::Filter`]), what the
-    /// font makes of having none being what's told. Past the limit ([`Why::Limit`]),
-    /// whatever gave it, the budget's running out where what's left of its memory
-    /// was the lesser, else the stream past its `stream_bytes` alone
-    /// ([`limits::past`](crate::limits::past)). None too where it doesn't read for a
-    /// reason that's the caller's, past a cap of what gives it ([`Why::Bounds`],
-    /// [`Why::Capped`]) among them, which is the reading's failure, as an object's is
-    /// ([`Reader::failure`]).
+    /// stream a font reads goes through here. None where the file broke it, as the use
+    /// rule for stream data has it ([`Unreadable::goes_without`]): its decode fails
+    /// before it gives a byte, or it isn't there ([`Why::Damaged`]), or its filters are
+    /// ones the reader doesn't decode ([`Why::Filter`]), what the font makes of having
+    /// none being what's told. Past the limit ([`Why::Limit`]), whatever gave it, the
+    /// budget's running out where what's left of its memory was the lesser, else the
+    /// stream past its `stream_bytes` alone ([`limits::past`](crate::limits::past)).
+    /// None too where it doesn't read for a reason that's the caller's, past a cap of
+    /// what gives it ([`Why::Bounds`], [`Why::Capped`]) among them, which is the
+    /// reading's failure, as an object's is ([`Reader::failure`]).
     pub(crate) fn charged(
         &self,
         id: ObjectId,
@@ -314,14 +338,14 @@ impl<'o, O: Resolve<'o> + Streams, S: Sink<Fault> + ?Sized> Reader<'_, O, S> {
                 budget.charge_bytes(data.len())?;
                 Ok(Some(data.into_owned()))
             }
-            Err(unreadable) => match unreadable.why {
-                Why::Limit => Err(past(budget, id, Some(unreadable))),
-                Why::Damaged | Why::Filter => Ok(None),
-                _ => {
-                    self.fail(unreadable);
-                    Ok(None)
-                }
-            },
+            Err(unreadable) if unreadable.why == Why::Limit => {
+                Err(past(budget, id, Some(unreadable)))
+            }
+            Err(unreadable) if unreadable.goes_without() => Ok(None),
+            Err(unreadable) => {
+                self.fail(unreadable);
+                Ok(None)
+            }
         }
     }
 }

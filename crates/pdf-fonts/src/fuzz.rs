@@ -581,6 +581,30 @@ where
             assert!(Arc::ptr_eq(once, twice));
         }
         assert_eq!(digests(&once).is_ok(), digests(&twice).is_ok());
+
+        // Kept by `get`, without its faults, it's read once more for a sink that wants
+        // them, which is told what a reading tells; and after, without a read.
+        let fonts = Fonts::default();
+        asked.set(0);
+        let first = fonts.get(counting, by_number, &mut BUDGET.budget());
+        let once = asked.get();
+        let (mut one, mut two) = (BUDGET.budget(), BUDGET.budget());
+        let (mut told_once, mut told_twice) = (Vec::new(), Vec::new());
+        let wanted = fonts.get_with(counting, by_number, &mut one, &mut told_once);
+        let again = asked.get();
+        let kept = fonts.get_with(counting, by_number, &mut two, &mut told_twice);
+        if let (Ok(Some(first)), Ok(Some(wanted)), Ok(Some(kept))) = (&first, &wanted, &kept)
+            && !first.cut()
+        {
+            assert_eq!(told_once, told);
+            assert_eq!(told_twice, told);
+            assert_eq!(again, 2 * once, "read once more");
+            assert_eq!(asked.get(), again, "and no more");
+            assert!(Arc::ptr_eq(first, wanted) && Arc::ptr_eq(first, kept));
+            assert_eq!(spent(&one), spent(&two));
+            let held = told.len() * size_of::<(Place, Fault)>();
+            assert_eq!(one.bytes_used(), first.cost() + held);
+        }
     }
 
     // Smaller caps and a smaller budget: no more work, and a font or the budget run

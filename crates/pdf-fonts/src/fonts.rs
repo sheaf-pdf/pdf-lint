@@ -2,8 +2,10 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
+use pdf_objects::fault::{Place, Sink};
 use pdf_objects::limits::{Bounds, Budget};
 use pdf_objects::object::Value;
 use pdf_objects::{Dict, Object, ObjectId, Resolve, Streams, Unreadable, Why};
@@ -11,17 +13,22 @@ use pdf_objects::{Dict, Object, ObjectId, Resolve, Streams, Unreadable, Why};
 use crate::font::Font;
 use crate::limits::Caps;
 use crate::reader::{Reader, dict_of};
-use crate::{Error, Std14};
+use crate::{Error, Fault, Std14};
 
 /// A source's fonts, each read once: those that are objects by number, kept for
-/// every page that draws in them. Nothing is told to a
-/// [`Sink`](pdf_objects::fault::Sink) here: a font kept would be told to no one
-/// twice, so who wants faults calls [`Font::read`]. A font that doesn't read isn't
-/// kept: asked again, it's read again, and a source that reads it then gives it. Nor
-/// is one the budget it was read within ran out on before it was read whole, a Type 1
-/// program refused past its work, or a CMap or a CharProc lexed no further: it's
-/// what that budget allowed, so it's given to the call that read it, and read again
-/// for the next. A [`FontScope`] keeps it for its picks.
+/// every page that draws in them. A font that doesn't read isn't kept: asked again,
+/// it's read again, and a source that reads it then gives it. Nor is one the budget it
+/// was read within ran out on before it was read whole, a Type 1 program refused past
+/// its work, or a CMap or a CharProc lexed no further: it's what that budget allowed,
+/// so it's given to the call that read it, and read again for the next. A
+/// [`FontScope`] keeps it for its picks.
+///
+/// A font's faults are kept only for a caller that wants them ([`Fonts::get_with`],
+/// its sink's [`Sink::wants`]), and told to it, and to each that wants them after,
+/// as [`Font::read`] tells them: the same faults, at the same places, in the same
+/// order. [`Fonts::get`] wants none, so a font it reads is kept without them, and a
+/// caller that wants them after has it read once more, to keep them. What they hold
+/// counts in what the font costs at each use.
 ///
 /// [`Fonts::default`] reads each font's program with it, for its glyphs' boxes, its
 /// heights and what its encoding leaves to it of its text, charged to the budget it's
@@ -32,13 +39,41 @@ use crate::{Error, Std14};
 /// ([`FONT_FUEL`](crate::FONT_FUEL)), and a font cut by its budget isn't held.
 #[derive(Debug, Default)]
 pub struct Fonts {
-    read: Mutex<HashMap<ObjectId, Arc<Font>>>,
+    read: Mutex<HashMap<ObjectId, Kept>>,
     stock: OnceLock<Arc<Font>>,
     /// Whether it reads no font's program.
     for_text: bool,
     /// Whether embedded simple fonts retain their parsed `Face` after computing boxes so
     /// `Font::outline` / `Font::outline_status` can extract glyph contours.
     keep_simple_faces: bool,
+}
+
+/// A font kept, and its faults where it was read for a caller that wanted them.
+#[derive(Clone)]
+struct Kept {
+    font: Arc<Font>,
+    /// What its reading told, each fault with its place, in the order it was told;
+    /// none where it was read for a caller that wanted none.
+    faults: Option<Arc<[(Place, Fault)]>>,
+}
+
+impl Kept {
+    /// What a use of it charges to a budget's memory: what reading it cost, and what
+    /// its faults hold.
+    fn bytes(&self) -> usize {
+        let faults = self.faults.as_deref().map_or(0, size_of_val);
+        self.font.cost().saturating_add(faults)
+    }
+}
+
+/// Says how many faults it keeps, not what they are.
+impl fmt::Debug for Kept {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Kept")
+            .field("font", &self.font)
+            .field("faults", &self.faults.as_ref().map(|faults| faults.len()))
+            .finish()
+    }
 }
 
 /// Nothing: what a font written in code is read over.
@@ -90,9 +125,10 @@ impl Fonts {
     /// The font `font`, a font resource as written, is: read once where it's an
     /// object, kept; read anew where it's a dictionary. None for anything else. What
     /// reading it spends ([`Font::read`]) is charged to `budget` whether it's read now
-    /// or was before ([`Font::cost`], and its work), so what it costs is the same
-    /// whichever page read it first; and one `budget` ran out on before it was read
-    /// whole isn't kept, so what it is doesn't rest on what an earlier page spent.
+    /// or was before ([`Font::cost`], and its work, and what its faults hold where
+    /// they're kept), so what it costs is the same whichever page read it first; and one
+    /// `budget` ran out on before it was read whole isn't kept, so what it is doesn't
+    /// rest on what an earlier page spent. It tells no fault: [`Fonts::get_with`] does.
     ///
     /// # Errors
     ///
@@ -108,50 +144,123 @@ impl Fonts {
     where
         O: Resolve<'o> + Streams + Copy,
     {
-        self.get_under(objects, font, &Caps::DEFAULT, budget)
+        self.get_under(objects, font, &Caps::DEFAULT, budget, &mut ())
     }
 
-    /// [`Fonts::get`] under `caps`.
-    pub(crate) fn get_under<'o, O>(
+    /// [`Fonts::get`], telling `sink` where the font departs from ISO 32000-2, as
+    /// [`Font::read`] tells it, whether it's read now or was before: the same faults,
+    /// at the same places and in the same order, and nothing after a failure. Where
+    /// `sink` wants them ([`Sink::wants`]), the font is kept with its faults, so each
+    /// later caller that wants them is told them, and what they hold is charged to
+    /// `budget` beside what reading the font cost, now and at each use after. A font
+    /// kept without them, read by [`Fonts::get`] or for a sink that wanted none, is
+    /// read again, once, charged as a read is, which is what a use charges, and kept
+    /// with them from then on. Where `font` is a reference to an object that's damaged,
+    /// that's told too ([`Fault::Damaged`]), and it's none. A sink that wants none,
+    /// `()`, makes this [`Fonts::get`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Fonts::get`]'s. `budget` is then as it was, and what was told before the
+    /// failure stays told, as [`Font::read`] leaves it.
+    pub fn get_with<'o, O, S>(
+        &self,
+        objects: O,
+        font: &'o Object,
+        budget: &mut Budget,
+        sink: &mut S,
+    ) -> Result<Option<Arc<Font>>, Error>
+    where
+        O: Resolve<'o> + Streams + Copy,
+        S: Sink<Fault> + ?Sized,
+    {
+        self.get_under(objects, font, &Caps::DEFAULT, budget, sink)
+    }
+
+    /// [`Fonts::get_with`] under `caps`.
+    pub(crate) fn get_under<'o, O, S>(
         &self,
         objects: O,
         font: &'o Object,
         caps: &Caps,
         budget: &mut Budget,
+        sink: &mut S,
     ) -> Result<Option<Arc<Font>>, Error>
     where
         O: Resolve<'o> + Streams + Copy,
+        S: Sink<Fault> + ?Sized,
     {
         let Value::Ref(id) = *font.value() else {
             let Some(dict) = dict_of(font) else {
                 return Ok(None);
             };
-            return Ok(Some(Arc::new(self.read(objects, dict, caps, budget)?)));
+            return Ok(Some(Arc::new(
+                self.read(objects, dict, None, caps, budget, sink)?,
+            )));
         };
+        let wants = sink.wants();
         let known = self.lock().get(&id).cloned();
-        if let Some(known) = known {
+        // A font kept without its faults is read again for a sink that wants them.
+        if let Some(known) = known.filter(|known| !wants || known.faults.is_some()) {
             let mut left = budget.clone();
-            left.charge_bytes(known.cost())?;
-            left.charge_work(known.work())?;
+            left.charge_bytes(known.bytes())?;
+            left.charge_work(known.font.work())?;
             *budget = left;
-            return Ok(Some(known));
+            if wants {
+                for &(place, fault) in known.faults.as_deref().unwrap_or_default() {
+                    sink.fault(place, fault);
+                }
+            }
+            return Ok(Some(known.font));
         }
-        let mut none = ();
-        let reader = Reader::new(objects, caps, &mut none);
-        let dict = reader.hop(font).and_then(dict_of);
-        if let Some(unreadable) = reader.failure() {
-            return Err(unreadable.into());
-        }
+        let dict = {
+            let reader = Reader::new(objects, caps, &mut *sink);
+            let dict = reader.hop(font).and_then(dict_of);
+            if let Some(unreadable) = reader.failure() {
+                return Err(unreadable.into());
+            }
+            dict
+        };
         let Some(dict) = dict else {
             return Ok(None);
         };
-        let read = self.read_with_id(objects, dict, Some(id), caps, budget)?;
+        if !wants {
+            let read = self.read(objects, dict, Some(id), caps, budget, &mut ())?;
+            if read.cut() {
+                return Ok(Some(Arc::new(read)));
+            }
+            return Ok(Some(self.keep(id, read, None)));
+        }
+        // Kept as they're read, then told, all of them, as a reading tells them.
+        let mut told: Vec<(Place, Fault)> = Vec::new();
+        let mut left = budget.clone();
+        let read = self.read(objects, dict, Some(id), caps, &mut left, &mut told);
+        for &(place, fault) in &told {
+            sink.fault(place, fault);
+        }
+        let read = read?;
         if read.cut() {
+            *budget = left;
             return Ok(Some(Arc::new(read)));
         }
-        Ok(Some(
-            self.lock().entry(id).or_insert(Arc::new(read)).clone(),
-        ))
+        let faults: Arc<[(Place, Fault)]> = told.into();
+        left.charge_bytes(size_of_val(&*faults))?;
+        *budget = left;
+        Ok(Some(self.keep(id, read, Some(faults))))
+    }
+
+    /// `read`, font `id`, kept with `faults` where they're known: the font kept before
+    /// where there's one, which is the same, with them where it was kept without.
+    fn keep(&self, id: ObjectId, read: Font, faults: Option<Arc<[(Place, Fault)]>>) -> Arc<Font> {
+        let mut kept = self.lock();
+        let kept = kept.entry(id).or_insert_with(|| Kept {
+            font: Arc::new(read),
+            faults: None,
+        });
+        if kept.faults.is_none() {
+            kept.faults = faults;
+        }
+        kept.font.clone()
     }
 
     /// What PDFium draws text in where the resources have no font by the name `Tf`,
@@ -168,30 +277,20 @@ impl Fonts {
         self.stock.get_or_init(read).clone()
     }
 
-    /// `font` read, its program read but for text.
-    fn read<'o, O>(
-        &self,
-        objects: O,
-        font: &'o Dict,
-        caps: &Caps,
-        budget: &mut Budget,
-    ) -> Result<Font, Error>
-    where
-        O: Resolve<'o> + Streams + Copy,
-    {
-        self.read_with_id(objects, font, None, caps, budget)
-    }
-
-    fn read_with_id<'o, O>(
+    /// `font`, object `id` where it's one, read, its program read but for text, its
+    /// faults told to `sink`.
+    fn read<'o, O, S>(
         &self,
         objects: O,
         font: &'o Dict,
         id: Option<ObjectId>,
         caps: &Caps,
         budget: &mut Budget,
+        sink: &mut S,
     ) -> Result<Font, Error>
     where
         O: Resolve<'o> + Streams + Copy,
+        S: Sink<Fault> + ?Sized,
     {
         Font::read_full(
             objects,
@@ -199,7 +298,7 @@ impl Fonts {
             id,
             caps,
             budget,
-            &mut (),
+            sink,
             !self.for_text,
             self.keep_simple_faces,
         )
@@ -218,7 +317,7 @@ impl Fonts {
         }
     }
 
-    fn lock(&self) -> MutexGuard<'_, HashMap<ObjectId, Arc<Font>>> {
+    fn lock(&self) -> MutexGuard<'_, HashMap<ObjectId, Kept>> {
         self.read.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
@@ -228,7 +327,8 @@ impl Fonts {
 /// one written in the resources as a dictionary read once. So is one that doesn't read
 /// for a reason that's the caller's, whose `Err` is kept. Each is known by its place
 /// among them ([`FontId`]), which a graphics state can keep, so saving the state
-/// counts no reference to it.
+/// counts no reference to it. It tells no font's faults, as [`Fonts::get`] doesn't:
+/// who wants them reads a font through [`Fonts::get_with`].
 #[derive(Debug)]
 pub struct FontScope<'f> {
     fonts: &'f Fonts,
@@ -340,7 +440,10 @@ impl FontScope<'_> {
                 return Err(Error::Unreadable(unreadable.clone()));
             }
         }
-        let read = match self.fonts.get_under(objects, written, caps, budget) {
+        let read = match self
+            .fonts
+            .get_under(objects, written, caps, budget, &mut ())
+        {
             Err(Error::Unreadable(unreadable)) => {
                 if let Some(id) = object {
                     self.unread.insert(id, unreadable.clone());

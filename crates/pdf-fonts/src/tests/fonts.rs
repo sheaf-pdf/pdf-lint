@@ -1292,6 +1292,171 @@ fn fonts_are_read_once() {
     assert!(std::ptr::eq(&*by_ref, again.get(f2)));
     assert!(get(&Object::from(1), budget).is_none());
 }
+/// A font read through `Fonts` for a sink that wants its faults tells it what a reading
+/// of it tells, the same faults at the same places and in the same order, the first
+/// time and each time after; each use charges alike, what the faults hold among it; and
+/// a sink that wants none is told none.
+#[test]
+fn a_kept_font_tells_its_faults_to_each_sink_that_wants_them() {
+    let (mut pdf, fonts) = fonts_that_reach();
+    let fonts: Vec<(Dict, ObjectId)> = fonts
+        .into_iter()
+        .map(|(font, _)| (font.clone(), pdf.add_object(font)))
+        .collect();
+    let mut told_any = false;
+    for (font, id) in &fonts {
+        let mut direct = Vec::new();
+        let read = Font::read(&pdf, font, &mut bytes(BUDGET), &mut direct).unwrap();
+        told_any |= !direct.is_empty();
+        let held = direct.len() * size_of::<(Place, Fault)>();
+        let cached = Fonts::default();
+        let by_ref = Object::from(*id);
+        let mut first: Option<Arc<Font>> = None;
+        for _ in 0..2 {
+            let mut told = Vec::new();
+            let mut budget = bytes(BUDGET);
+            let got = cached.get_with(&pdf, &by_ref, &mut budget, &mut told);
+            let got = got.unwrap().unwrap();
+            assert_eq!(told, direct, "{id:?}");
+            assert_eq!(budget.bytes_used(), read.cost() + held, "{id:?}");
+            let first = first.get_or_insert_with(|| got.clone());
+            assert!(Arc::ptr_eq(first, &got));
+        }
+        let mut budget = bytes(BUDGET);
+        let unwanted = cached.get_with(&pdf, &by_ref, &mut budget, &mut Unwanting);
+        assert!(Arc::ptr_eq(&unwanted.unwrap().unwrap(), &first.unwrap()));
+        assert_eq!(budget.bytes_used(), read.cost() + held, "{id:?}");
+        // Read for `()` first, its faults aren't kept, and it costs what it cost.
+        let mut budget = bytes(BUDGET);
+        Fonts::default().get(&pdf, &by_ref, &mut budget).unwrap();
+        assert_eq!(budget.bytes_used(), read.cost(), "{id:?}");
+    }
+    assert!(told_any, "some font of them tells a fault");
+}
+
+/// A font `Fonts::get` kept, so without its faults, is read once more for the first
+/// sink that wants them, and kept as it was, with them: neither a sink that wants them
+/// after nor `Fonts::get` reads it again.
+#[test]
+fn a_font_kept_without_its_faults_is_read_once_more_for_them() {
+    let (mut pdf, fonts) = fonts_that_reach();
+    let (font, _) = &fonts[0];
+    let id = pdf.add_object(font.clone());
+    let mut direct = Vec::new();
+    Font::read(&pdf, font, &mut bytes(BUDGET), &mut direct).unwrap();
+    assert!(!direct.is_empty());
+    let asked = Cell::new(0);
+    let counting = Counting {
+        pdf: &pdf,
+        asked: &asked,
+    };
+    let (cached, by_ref) = (Fonts::default(), Object::from(id));
+    let kept = cached.get(counting, &by_ref, &mut bytes(BUDGET)).unwrap();
+    let once = asked.get();
+    assert!(once > 0);
+    let mut told = Vec::new();
+    let again = cached.get_with(counting, &by_ref, &mut bytes(BUDGET), &mut told);
+    assert_eq!(told, direct);
+    assert_eq!(asked.get(), 2 * once, "read once more");
+    assert!(Arc::ptr_eq(&kept.unwrap(), &again.unwrap().unwrap()));
+    let mut told = Vec::new();
+    cached
+        .get_with(counting, &by_ref, &mut bytes(BUDGET), &mut told)
+        .unwrap();
+    cached.get(counting, &by_ref, &mut bytes(BUDGET)).unwrap();
+    assert_eq!(told, direct);
+    assert_eq!(asked.get(), 2 * once, "and no more");
+}
+
+/// A font by number whose object is damaged is none, and a sink that wants faults is
+/// told so; one that doesn't read for another reason is the `Err`, telling nothing.
+#[test]
+fn a_font_whose_object_doesn_t_read_is_said_through_the_cache() {
+    let mut pdf = Pdf::default();
+    let id = pdf.add_object(
+        dict! { "Subtype" => Object::name("Type1"), "BaseFont" => Object::name("Helvetica") },
+    );
+    let by_ref = Object::from(id);
+    let failing = |why| Failing {
+        pdf: &pdf,
+        failing: id,
+        why,
+    };
+    let mut told = Vec::new();
+    let got = Fonts::default().get_with(failing(Why::Damaged), &by_ref, &mut bytes(0), &mut told);
+    assert!(got.unwrap().is_none());
+    assert_eq!(told, [(Place::new(Some(id), None), Fault::Damaged { id })]);
+    let got = Fonts::default().get(failing(Why::Damaged), &by_ref, &mut bytes(0));
+    assert!(got.unwrap().is_none());
+    let mut told = Vec::new();
+    let got = Fonts::default().get_with(failing(Why::Locked), &by_ref, &mut bytes(0), &mut told);
+    assert!(matches!(got, Err(Error::Unreadable(u)) if u.why == Why::Locked));
+    assert!(told.is_empty());
+}
+
+/// A style hint PDFium's font loader doesn't read, whose object doesn't read, is no hint,
+/// whatever the reason, and tells nothing: the font reads as it would without it.
+#[test]
+fn a_style_hint_that_doesn_t_read_is_no_hint_unsaid() {
+    let mut pdf = Pdf::default();
+    let weight = pdf.add_object(Object::from(700));
+    let descriptor = pdf.add_object(dict! { "FontWeight" => weight });
+    let font = dict! {
+        "Subtype" => Object::name("TrueType"), "BaseFont" => Object::name("Foo"),
+        "FontDescriptor" => descriptor,
+    };
+    let unhinted = dict! {
+        "Subtype" => Object::name("TrueType"), "BaseFont" => Object::name("Foo"),
+        "FontDescriptor" => pdf.add_object(dict! {}),
+    };
+    let mut alike = Vec::new();
+    let without = Font::read(&pdf, &unhinted, &mut bytes(BUDGET), &mut alike).unwrap();
+    for why in [Why::Damaged, Why::Source, Why::Locked, Why::Bounds] {
+        let objects = Failing {
+            pdf: &pdf,
+            failing: weight,
+            why,
+        };
+        let mut told = Vec::new();
+        let read = Font::read(objects, &font, &mut bytes(BUDGET), &mut told).unwrap();
+        assert_eq!(read.style(), without.style(), "{why:?}");
+        assert_eq!(told.len(), alike.len(), "{why:?}: {told:?}");
+    }
+    // Read whole, the weight says it's bold, which the one that doesn't read can't.
+    let whole = Font::read(&pdf, &font, &mut bytes(BUDGET), &mut ()).unwrap();
+    assert_ne!(whole.style(), without.style());
+}
+
+/// A Type 3 font's resources, where they're an object of their own: none where that's
+/// damaged, as PDFium reads it, and where it doesn't read for the caller's reason,
+/// that.
+#[test]
+fn a_type3_fonts_resources_say_why_they_dont_read() {
+    let mut pdf = Pdf::default();
+    let resources = pdf.add_object(dict! {});
+    let font = dict! {
+        "Subtype" => Object::name("Type3"), "Resources" => resources,
+        "FontMatrix" => vec![
+            Object::from(0.001), Object::from(0), Object::from(0),
+            Object::from(0.001), Object::from(0), Object::from(0),
+        ],
+    };
+    let read = font_of(&pdf, font);
+    assert!(read.type3_resources_in(&pdf).unwrap().is_some());
+    let said = |why| {
+        let objects = Failing {
+            pdf: &pdf,
+            failing: resources,
+            why,
+        };
+        read.type3_resources_in(objects)
+            .map(|r| r.is_some())
+            .map_err(|u| u.why)
+    };
+    assert_eq!(said(Why::Damaged), Ok(false));
+    assert_eq!(said(Why::Bounds), Err(Why::Bounds));
+}
+
 /// A font a spent budget cut short isn't kept: its Type 1 program, refused past what's
 /// left of the work, is read again by the next call with room, and that reading kept.
 #[cfg(feature = "programs")]

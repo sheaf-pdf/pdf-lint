@@ -48,7 +48,7 @@ use std::ops::Range;
 use pdf_objects::fault::Sink;
 use pdf_objects::limits::Budget;
 use pdf_objects::object::Value;
-use pdf_objects::{Dict, Object, ObjectId, Resolve, Streams};
+use pdf_objects::{Dict, Object, ObjectId, Resolve, Streams, Triage, Unreadable};
 
 use crate::cmap::{CMap, CidMap, Ranges, Scheme, number, two_bytes};
 use crate::limits::Caps;
@@ -61,6 +61,10 @@ use crate::{Encoding, Error, Fault, Std14, glyph_text};
 
 /// One contour segment of a glyph outline in glyph units (`1/1000` of text
 /// space at font size `1.0`).
+///
+/// Exhaustive on purpose: an outline is moves, lines, quadratic and cubic curves
+/// and closes, which is all TrueType's, CFF's and Type 1's outlines are made of, so a
+/// caller that draws one matches every verb.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum OutlineVerb {
     /// Begins a new contour at `(x, y)`.
@@ -1054,17 +1058,36 @@ impl Font {
     }
 
     /// Resolves or borrows the Type 3 font's `/Resources` entry without copying
-    /// direct dictionaries on indirect font objects.
-    #[must_use]
-    pub fn type3_resources_in<'o, R: Resolve<'o>>(&'o self, objects: R) -> Option<&'o Object> {
-        let t3 = self.type3.as_ref()?;
+    /// direct dictionaries on indirect font objects: none where the font has none, or
+    /// isn't a Type 3 font, and where the object it's in, or the font's own, is damaged
+    /// ([`Why::Damaged`](pdf_objects::Why::Damaged)), as PDFium reads a font's
+    /// resources that don't load as none.
+    ///
+    /// # Errors
+    ///
+    /// Where that object doesn't read for a reason that's the caller's, as the read
+    /// triage has it ([`Unreadable::triage`]): resources that couldn't be read aren't
+    /// read as none.
+    pub fn type3_resources_in<'o, R: Resolve<'o>>(
+        &'o self,
+        objects: R,
+    ) -> Result<Option<&'o Object>, Unreadable> {
+        let Some(t3) = self.type3.as_ref() else {
+            return Ok(None);
+        };
+        let read = |id: ObjectId| match objects.try_resolve(id).map_err(Unreadable::triage) {
+            Ok(found) => Ok(found),
+            Err(Triage::Damaged(_)) => Ok(None),
+            Err(Triage::Limit(unreadable) | Triage::Propagate(unreadable)) => Err(unreadable),
+        };
         if let Some(res_id) = t3.resources_ref {
-            return objects.resolve(res_id);
+            return read(res_id);
         }
         if let Some(font_id) = self.id {
-            return objects.resolve(font_id)?.as_dict()?.get(b"Resources");
+            let font = read(font_id)?.and_then(Object::as_dict);
+            return Ok(font.and_then(|font| font.get(b"Resources")));
         }
-        t3.direct_resources.as_deref()
+        Ok(t3.direct_resources.as_deref())
     }
 
     /// Type 3 `/CharProcs` stream and coloring mode (`d0` vs `d1`) for `code`.

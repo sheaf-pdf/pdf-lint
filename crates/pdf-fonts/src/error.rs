@@ -26,12 +26,6 @@ pub enum Error {
     /// ([`Why::Limit`](pdf_objects::Why::Limit)), is the caller's to know, not a font
     /// with no widths. It's the first that didn't read, and the whole answer: nothing
     /// is told to the sink after it, and no stream after it is decoded.
-    #[error("{0}")]
-    Unreadable(Unreadable),
-}
-
-impl From<Unreadable> for Error {
-    fn from(unreadable: Unreadable) -> Error {
-        Error::Unreadable(unreadable)
-    }
+    #[error(transparent)]
+    Unreadable(#[from] Unreadable),
 }

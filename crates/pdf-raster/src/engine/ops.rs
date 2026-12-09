@@ -573,7 +573,7 @@ where
     };
     let font_matrix = Matrix::from_array(fm_arr);
     let type3_res = font
-        .type3_resources_in(objects)
+        .type3_resources_in(objects)?
         .or_else(|| event.at.resources());
     let text_scale = event.state.text.scale;
     let rise = event.state.text.rise;

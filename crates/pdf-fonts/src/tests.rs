@@ -1378,5 +1378,5 @@ fn outline_bounds_match_char_box_with_shifted_matrices_and_fallback_advances_are
     );
     // Indirect Type 3 font did not clone its direct `/Resources` at load, and borrows it on demand:
     assert!(cached_t3.type3_resources().is_none());
-    assert!(cached_t3.type3_resources_in(&t3_objs).is_some());
+    assert!(cached_t3.type3_resources_in(&t3_objs).unwrap().is_some());
 }

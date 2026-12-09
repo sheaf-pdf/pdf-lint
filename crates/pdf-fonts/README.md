@@ -9,7 +9,7 @@ PDF font reader, page text extractor, Standard 14 font metrics, CMap interpreter
 - **Font parsing & character decoding (`Font`, `Fonts`, `FontScope`):**
   - `Font::read` parses Type 1, MMType1, TrueType, Type 3, and Type 0 (CIDFont) dictionaries—including widths, encodings, `/Differences`, CMaps, `/ToUnicode` maps, and embedded font programs—using PDFium's rules.
   - `Font::codes` splits byte strings into character codes (`Codes`), exposing each code's CID (`cid`), advance width (`width`), vertical metrics (`vertical`), glyph bounding box (`glyph_box`, `char_box`), and Unicode text (`code_text`, `Font::text`). `Font::approx` (`FontApprox`) records whenever widths, heights, codes, or boxes had to be estimated. `Font::metrics` gives its ascent and descent held within its box, and `Font::descriptor_heights` its descriptor's `/Ascent` and `/Descent` as given, past the box, as PDFium as of chromium/8152 sets a form field's lines by them.
-  - `Fonts` caches parsed fonts across pages while charging stream/outline costs fairly against each page's budget, keeping none a budget cut short; `FontScope` resolves named font resources within a content stream.
+  - `Fonts` caches parsed fonts across pages while charging stream/outline costs fairly against each page's budget, keeping none a budget cut short, and keeps a font's faults for a caller whose sink wants them (`Fonts::get_with`), telling them again at each use; `FontScope` resolves named font resources within a content stream.
 - **Page text extraction (`shown`, `Shown`):** Walks joined page content streams (`Tf`, `gs` `/Font`, `q`/`Q`, text-showing operators, and nested Form XObjects up to pdf-content-streams' `FORM_DEPTH` deep, a unit of the budget's work each draw), yielding `ShownString` runs in content order (`Shown::text`) and reporting skipped or undecodable regions via `Unread`.
 - **Standard 14 fonts & encodings (`Std14`, `Encoding`):**
   - `Std14::named` matches the 14 standard PDF fonts and PDFium's 75 alias names (such as `Arial,Bold`), providing Adobe AFM widths/boxes and building Standard 14 font dictionaries (`Std14::dict`) and encoded byte strings (`Std14::codes`, rejecting unencodable characters via `Unencodable`).
@@ -61,13 +61,13 @@ assert_eq!(read.codes(b"\x01A\x80").count(), 3);
 assert_eq!(read.text(b"\x01A\x80").as_deref(), Some("\u{FB01}A€"));
 assert!(read.approx().heights);
 
-// A stream past a cap of what gives it is the caller's to know, the budget kept.
+// A stream past the reading's bounds is the caller's to know, the budget kept.
 let capped = WithStreams::new(&objects, |id, _| {
-    Err(Unreadable::new(id, Why::Capped, "past the reader's cap"))
+    Err(Unreadable::new(id, Why::Bounds, "past the reading's bounds"))
 });
 let mut budget = Bounds::DEFAULT.with_memory(1 << 20).budget();
 let error = Font::read(capped, &font, &mut budget, &mut ()).unwrap_err();
-assert!(matches!(error, Error::Unreadable(u) if u.why == Why::Capped));
+assert!(matches!(error, Error::Unreadable(u) if u.why == Why::Bounds));
 assert_eq!(budget.bytes_used(), 0);
 ```
 
