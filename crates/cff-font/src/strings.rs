@@ -59,7 +59,7 @@ impl Sid {
     #[must_use]
     pub const fn standard(self) -> Option<&'static [u8]> {
         if self.0 < Sid::STANDARD_STRINGS {
-            Some(STANDARD[self.0 as usize].1)
+            Some(STANDARD[self.0 as usize])
         } else {
             None
         }
@@ -89,9 +89,24 @@ impl From<Sid> for u16 {
     }
 }
 
+/// The standard strings by SID, the rows' strings: the SIDs are the rows'
+/// places, held at compile time, so only the strings are kept at run time.
+static STANDARD: [&[u8]; Sid::STANDARD_STRINGS as usize] = strings(&STANDARD_ROWS);
+
+/// A table's strings, its rows' second column.
+const fn strings<const N: usize>(rows: &[(u16, &'static [u8]); N]) -> [&'static [u8]; N] {
+    let mut strings: [&[u8]; N] = [&[]; N];
+    let mut i = 0;
+    while i < N {
+        strings[i] = rows[i].1;
+        i += 1;
+    }
+    strings
+}
+
 /// The standard strings, Technical Note #5176's Appendix A, typed as it prints
 /// them: each SID with its string, in SID order.
-static STANDARD: [(u16, &[u8]); Sid::STANDARD_STRINGS as usize] = [
+const STANDARD_ROWS: [(u16, &[u8]); Sid::STANDARD_STRINGS as usize] = [
     (0, b".notdef"),
     (1, b"space"),
     (2, b"exclam"),
@@ -509,9 +524,9 @@ pub(crate) const fn is_standard(sid: u16, name: &[u8]) -> bool {
 // out, fails the build: `Sid::standard` looks a string up by its index.
 const _: () = {
     let mut i = 0;
-    while i < STANDARD.len() {
+    while i < STANDARD_ROWS.len() {
         assert!(
-            STANDARD[i].0 as usize == i,
+            STANDARD_ROWS[i].0 as usize == i,
             "a standard string's SID isn't its index"
         );
         i += 1;
@@ -526,7 +541,7 @@ mod tests {
 
     #[test]
     fn every_standard_string_is_printable_ascii_without_a_space() {
-        for (sid, string) in STANDARD {
+        for (sid, string) in STANDARD_ROWS {
             assert!(!string.is_empty(), "SID {sid} is empty");
             assert!(
                 string.iter().all(|byte| (0x21..=0x7e).contains(byte)),
@@ -537,7 +552,7 @@ mod tests {
 
     #[test]
     fn the_standard_strings_are_distinct() {
-        let distinct: BTreeSet<&[u8]> = STANDARD.iter().map(|(_, string)| *string).collect();
+        let distinct: BTreeSet<&[u8]> = STANDARD.iter().copied().collect();
         assert_eq!(distinct.len(), 391);
     }
 
@@ -546,7 +561,7 @@ mod tests {
         for n in 0..=u16::MAX {
             let sid = Sid::new(n);
             if n < 391 {
-                assert_eq!(sid.standard(), Some(STANDARD[usize::from(n)].1));
+                assert_eq!(sid.standard(), Some(STANDARD_ROWS[usize::from(n)].1));
                 assert_eq!(sid.string_index(), None, "SID {n}");
             } else {
                 assert_eq!(sid.standard(), None, "SID {n}");
