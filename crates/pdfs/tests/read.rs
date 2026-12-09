@@ -983,3 +983,81 @@ fn no_debug_holds_a_files_text_or_a_password() {
         assert!(!debug.contains(MARKER), "{debug}");
     }
 }
+
+/// The document's destinations and its open action that don't read are
+/// pdf-semantics' errors, as that crate gives them: a name tree's walk past
+/// the call's budget, which `Error::budget` finds, and an action chain past
+/// its length. Their words are pdf-semantics'.
+#[test]
+fn destinations_and_actions_that_dont_read_are_pdf_semantics_errors() {
+    use pdfs::pdf_semantics::{action, dest};
+
+    let leaves = (0..8u32).map(|i| {
+        let name = Object::text(&format!("d{i}"));
+        let dest = vec![r(3), Object::name("Fit")];
+        (
+            20 + i,
+            Body::from(dict! { "Names" => vec![name, Object::from(dest)] }),
+        )
+    });
+    let mut more: Vec<(u32, Body)> = leaves.collect();
+    more.push((
+        10,
+        Body::from(dict! { "Kids" => (20..28).map(r).collect::<Vec<_>>() }),
+    ));
+    // An open action, the first of a chain one past `ACTION_CHAIN` long.
+    let chain = pdfs::pdf_semantics::ACTION_CHAIN as u32 + 1;
+    for n in 0..chain {
+        let mut action = dict! { "S" => Object::name("Named"), "N" => Object::name("NextPage") };
+        if n + 1 < chain {
+            action.set("Next", r(100 + n + 1));
+        }
+        more.push((100 + n, Body::from(action)));
+    }
+    let mut root = catalog();
+    root.set("Names", dict! { "Dests" => r(10) });
+    root.set("OpenAction", r(100));
+    let file = file_of("1.7", &[dict! {}], &more, root);
+
+    let pdf = pdfs::from_bytes(&file[..]).unwrap();
+    assert_eq!(pdf.pages().unwrap().dests().unwrap().named_len(), 8);
+    let refused = pdf.open_action().unwrap_err();
+    assert!(
+        matches!(
+            refused,
+            Error::Semantics(pdfs::pdf_semantics::Error::Action(action::Error::TooLong))
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(refused.to_string(), action::Error::TooLong.to_string());
+    assert_eq!(refused.budget(), None);
+
+    // The walk a unit of work a node: within too little, refused, the
+    // budget's running out found.
+    let mut refusals = 0;
+    for work in 0.. {
+        let mut options = Options::DEFAULT;
+        options.bounds = Bounds::DEFAULT.with_work(work);
+        let pdf = options.from_bytes(&file[..]).unwrap();
+        let Ok(pages) = pdf.pages() else {
+            continue;
+        };
+        match pages.dests() {
+            Ok(table) => {
+                assert_eq!(table.named_len(), 8);
+                break;
+            }
+            Err(refused) => {
+                let Error::Semantics(pdfs::pdf_semantics::Error::Dest(dest::Error::Budget(spent))) =
+                    &refused
+                else {
+                    panic!("{refused:?}");
+                };
+                assert_eq!(refused.budget(), Some(spent));
+                assert_eq!(refused.to_string(), spent.to_string());
+                refusals += 1;
+            }
+        }
+    }
+    assert!(refusals > 0);
+}

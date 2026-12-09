@@ -10,7 +10,7 @@ use pdf_objects::fault::Sink;
 use pdf_objects::limits::Budget;
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::version::Version;
-use pdf_objects::{Unreadable, Why};
+use pdf_objects::{Triage, Unreadable};
 use pdf_semantics::action::{self, OpenAction};
 use pdf_semantics::dest::DestTable;
 use pdf_semantics::files::{self, FileSpec};
@@ -54,10 +54,10 @@ use crate::phases::phase;
 /// source didn't give: never read as no `/Version`.
 pub fn version<S: ByteSource>(reading: &Reading<S>) -> Result<Option<Version>, Unreadable> {
     let header = reading.header_version();
-    let root = match catalog(reading, reading.trailer().dict()) {
+    let root = match catalog(reading, reading.trailer().dict()).map_err(Unreadable::triage) {
         Ok(root) => root,
-        Err(unreadable) if unreadable.why == Why::Damaged => None,
-        Err(unreadable) => return Err(unreadable),
+        Err(Triage::Damaged(_)) => None,
+        Err(Triage::Limit(unreadable) | Triage::Propagate(unreadable)) => return Err(unreadable),
     };
     let named = (root.and_then(|root| root.get(b"Version")))
         .and_then(|version| version.as_name())
@@ -93,8 +93,8 @@ pub fn version<S: ByteSource>(reading: &Reading<S>) -> Result<Option<Version>, U
 ///
 /// As [`info::read`] fails: the [`Unreadable`] of an object on the way that
 /// doesn't read for the reader's own reason, and one of
-/// [`Why::Locked`] for a string a file no password opened holds as
-/// ciphertext.
+/// [`Why::Locked`](pdf_objects::Why::Locked) for a string a file no password
+/// opened holds as ciphertext.
 pub fn info<S: ByteSource, K: Sink<Fault> + ?Sized>(
     reading: &Reading<S>,
     rules: Rules,
@@ -190,9 +190,10 @@ pub fn linearized<S: ByteSource, K: check::Sink + ?Sized>(
 ///
 /// # Errors
 ///
-/// [`Error::NoCatalog`] if `/Root` names no catalog, or [`Error::Annots`] /
-/// [`Error::Unreadable`] if `/Names/Dests` is past pdf-semantics' depth or
-/// `budget`'s work, or hits a locked / unreadable object.
+/// [`Error::NoCatalog`] if `/Root` names no catalog, [`Error::Unreadable`] if
+/// the catalog doesn't read for the reader's own reason, or
+/// [`Error::Semantics`] if `/Names/Dests` is past pdf-semantics' depth or
+/// `budget`'s work, or an object of it doesn't read for such a reason.
 pub fn dests<S: ByteSource, K: Sink<Fault> + ?Sized>(
     reading: &Reading<S>,
     pages: &Pages<'_>,
@@ -216,9 +217,10 @@ pub fn dests<S: ByteSource, K: Sink<Fault> + ?Sized>(
 ///
 /// # Errors
 ///
-/// [`Error::NoCatalog`] if `/Root` names no catalog, or [`Error::Annots`] /
-/// [`Error::Unreadable`] if `/OpenAction` exceeds pdf-semantics'
-/// `ACTION_CHAIN` or hits a locked/unreadable object.
+/// [`Error::NoCatalog`] if `/Root` names no catalog, [`Error::Unreadable`] if
+/// the catalog doesn't read for the reader's own reason, or
+/// [`Error::Semantics`] if `/OpenAction` exceeds pdf-semantics'
+/// `ACTION_CHAIN` or an object of it doesn't read for such a reason.
 pub fn open_action<S: ByteSource, K: Sink<Fault> + ?Sized>(
     reading: &Reading<S>,
     rules: Rules,

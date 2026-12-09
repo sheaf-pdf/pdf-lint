@@ -149,7 +149,11 @@ impl RenderBackend for RustBackend {
 /// A failed open, as a host matches on it: the file locked, the file refused
 /// and why, or the reader's own failure (a cap among them).
 fn open_err(err: Error) -> BackendError {
-    // A cap or a limit is the reader's, not the file's refusal.
+    // A cap or a limit is the reader's, not the file's refusal. The reason is
+    // matched, not triaged (`Unreadable::triage`): a host is told a source
+    // that didn't give its bytes apart from a locked file, which triage puts
+    // together, as it does a filter the reader doesn't take, which is the
+    // reader's own.
     let why = |why: Why| match why {
         Why::Source => Some(Refusal::Source),
         Why::Damaged => Some(Refusal::Format),

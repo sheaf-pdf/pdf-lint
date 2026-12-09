@@ -475,8 +475,8 @@ impl<'p> Document<'p> {
             &mut self.written,
             page_id,
             built,
-            &mut self.bounds.budget(),
             deflate(),
+            &mut self.bounds.budget(),
         )
     }
 
@@ -506,8 +506,8 @@ impl<'p> Document<'p> {
             &mut self.doc,
             page_id,
             opts,
-            &mut self.bounds.budget(),
             deflate(),
+            &mut self.bounds.budget(),
         )
     }
 
@@ -612,8 +612,8 @@ impl<'p> Document<'p> {
             &mut self.doc,
             spec,
             data,
-            &mut self.bounds.budget(),
             deflate(),
+            &mut self.bounds.budget(),
         )
     }
 

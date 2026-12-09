@@ -881,7 +881,9 @@ fn program<S: ByteSource>(pdf: &Pdf<S>) -> Option<Vec<u8>> {
 }
 
 /// What `value` is, a reference followed through `objects` twice at most,
-/// as PDFium reaches a font's dictionaries.
+/// as PDFium reaches a font's dictionaries: none where one doesn't read,
+/// whatever the reason, as [`program`] looks for the program a font of the
+/// file embeds, and one it can't reach is none it compares.
 #[cfg(feature = "embed")]
 fn followed<'o>(objects: impl Resolve<'o>, value: &'o Object) -> Option<&'o Object> {
     let mut value = value;
@@ -889,7 +891,7 @@ fn followed<'o>(objects: impl Resolve<'o>, value: &'o Object) -> Option<&'o Obje
         let Some(id) = value.as_reference() else {
             break;
         };
-        value = objects.resolve(id)?;
+        value = objects.try_resolve(id).ok().flatten()?;
     }
     Some(value)
 }

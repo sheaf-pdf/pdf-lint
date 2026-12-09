@@ -458,7 +458,7 @@ fn of_objects() -> (Vec<u8>, pdfs::pdf_structure::Document, [ObjectId; 2]) {
     let add = |doc: &mut Document<'_>| {
         let built = in_helvetica_of_objects(&da);
         let budget = &mut Budget::default();
-        pdfs::build::add_annot(doc.structure_mut(), page, built, budget, Deflate::DEFAULT).unwrap()
+        pdfs::build::add_annot(doc.structure_mut(), page, built, Deflate::DEFAULT, budget).unwrap()
     };
     let annots = [add(&mut doc), add(&mut doc)];
     let file = doc.to_bytes().unwrap();
@@ -539,7 +539,7 @@ fn a_font_of_objects_is_written_with_its_references_its_own() {
     let page = plain.add(dict! { "Type" => Object::name("Page") });
     let built = in_helvetica_of_objects(&bare);
     let budget = &mut Budget::default();
-    let annot = pdfs::build::add_annot(&mut plain, page, built, budget, Deflate::DEFAULT).unwrap();
+    let annot = pdfs::build::add_annot(&mut plain, page, built, Deflate::DEFAULT, budget).unwrap();
     assert_eq!(da_of(&plain, annot), b"0 g");
     assert!(!plain.catalog().unwrap().has("AcroForm"));
 
@@ -553,15 +553,15 @@ fn a_font_of_objects_is_written_with_its_references_its_own() {
         &mut rootless,
         page,
         in_helvetica_of_objects(&da),
-        budget,
         Deflate::DEFAULT,
+        budget,
     );
     assert!(matches!(refused, Err(pdfs::Error::NoCatalog)));
     assert_eq!(rootless.objects().count(), objects);
     assert!(!rootless.get_dict(page).unwrap().has("Annots"));
     let mut fontless = in_helvetica_of_objects(&da);
     fontless.da_font = None;
-    let added = pdfs::build::add_annot(&mut rootless, page, fontless, budget, Deflate::DEFAULT);
+    let added = pdfs::build::add_annot(&mut rootless, page, fontless, Deflate::DEFAULT, budget);
     assert!(added.is_ok());
 }
 
