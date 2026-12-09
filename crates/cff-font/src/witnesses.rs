@@ -122,6 +122,8 @@ struct Compared {
     seac: usize,
     /// The masks compared.
     masks: usize,
+    /// The closures of every glyph of a font made and released.
+    closures: usize,
     /// The glyphs read-fonts refuses that the crate reads, each `NAME glyph
     /// GID: ERROR`.
     refused: Vec<String>,
@@ -269,8 +271,11 @@ fn glyphs_held_to_read_fonts(
 /// code, and each Private DICT's local subrs and widths (`CffFontRef`, its
 /// `num_subfonts`, `subfont_index`, `charset`, `encoding` and `subfont`);
 /// and each glyph's analysis, with no fault, its width, its stems and its
-/// masks ([`glyphs_held_to_read_fonts`]). Gives the work the reading took and
-/// the most working memory a font held.
+/// masks ([`glyphs_held_to_read_fonts`]); and the closure of every glyph of
+/// each font, made with no error and no fault, every glyph in it, holding
+/// its sets alone until its release gives them back. Gives the work the
+/// reading took, the most working memory a font held, and the most work a
+/// font's closure took.
 ///
 /// What read-fonts means by them, as its `ps/cff/font.rs` reads: a font is
 /// CID-keyed there by its FDArray, not its ROS, and every CIDFont read here has
@@ -289,7 +294,7 @@ fn glyphs_held_to_read_fonts(
 /// default, so a name-keyed font's alone is compared, and its `map` gives
 /// `.notdef`, GID 0, for a code a predefined encoding doesn't encode, where
 /// the crate gives `None`, as no code shows `.notdef`.
-fn held_to_read_fonts(name: &str, data: &[u8], compared: &mut Compared) -> (u64, usize) {
+fn held_to_read_fonts(name: &str, data: &[u8], compared: &mut Compared) -> (u64, usize, u64) {
     use read_fonts::ps::cff::CffFontRef;
     use read_fonts::ps::cff::index::Index;
     use read_fonts::ps::cff::v1::Cff;
@@ -311,6 +316,7 @@ fn held_to_read_fonts(name: &str, data: &[u8], compared: &mut Compared) -> (u64,
         );
     }
     let mut most_held = 0;
+    let mut most_closed = 0;
     for index in 0..set.font_count() {
         let ours = (set.font(index, &mut budget, &mut faults))
             .unwrap_or_else(|error| panic!("{name} font {index}: {error}"));
@@ -411,6 +417,16 @@ fn held_to_read_fonts(name: &str, data: &[u8], compared: &mut Compared) -> (u64,
             glyph.unwrap_or_else(|error| panic!("{name} glyph {gid}: {error}"));
         }
         glyphs_held_to_read_fonts(name, data, index, &ours, true, compared);
+        let gids: Vec<u16> = (0..u16::try_from(ours.glyph_count()).unwrap()).collect();
+        let mut closure_budget = Budget::default();
+        let closure = (ours.closure(&gids, &mut closure_budget, &mut faults))
+            .unwrap_or_else(|error| panic!("{name} font {index}'s closure: {error}"));
+        assert!(closure.glyphs().eq(gids.iter().copied()), "{name}");
+        assert_eq!(closure_budget.working_used(), closure.held(), "{name}");
+        closure.release(&mut closure_budget);
+        assert_eq!(closure_budget.working_used(), 0, "{name}");
+        most_closed = most_closed.max(closure_budget.work_used());
+        compared.closures += 1;
         compared.cid_fonts += usize::from(ours.is_cid());
         most_held = most_held.max(ours.held());
         ours.release(&mut budget);
@@ -419,7 +435,7 @@ fn held_to_read_fonts(name: &str, data: &[u8], compared: &mut Compared) -> (u64,
     assert_eq!(faults, [], "{name}");
     assert_eq!(budget.working_used(), 0, "{name}");
     compared.sets += 1;
-    (budget.work_used(), most_held)
+    (budget.work_used(), most_held, most_closed)
 }
 
 /// read-fonts reads each clean seed as the crate does ([`held_to_read_fonts`]).
@@ -446,6 +462,7 @@ fn read_fonts_reads_each_clean_seed_as_the_crate_does() {
         glyphs,
         seac,
         masks,
+        closures,
         refused,
     } = compared;
     assert!(sets >= 34, "{sets} sets compared");
@@ -453,6 +470,7 @@ fn read_fonts_reads_each_clean_seed_as_the_crate_does() {
     assert!(cid_fonts >= 6, "{cid_fonts} CIDFonts compared");
     assert!(subfonts >= 31 + 265, "{subfonts} Private DICTs compared");
     assert_eq!(charsets, fonts);
+    assert_eq!(closures, fonts);
     assert_eq!(encodings.len(), fonts - cid_fonts);
     // Every glyph of each clean seed read by both, its width, stems and
     // masks compared, the widths each Note 4 operator gives and the values
@@ -484,11 +502,13 @@ fn read_fonts_reads_each_clean_seed_as_the_crate_does() {
 /// ([`held_to_read_fonts`]): every file ending `.cff` in the folder
 /// `CFF_FONT_TABLES` names, by an absolute path (a test runs in its crate's
 /// folder), each the bytes of an OpenType font's `CFF ` table or of a PDF's
-/// `/FontFile3` stream, read with no error and no fault. The fonts aren't the
+/// `/FontFile3` stream, read with no error and no fault, every glyph
+/// analysed so, its width, its stems and its masks read-fonts', and the
+/// closure of all its glyphs made so and released. The fonts aren't the
 /// crate's, so none is named or kept here: the caller gives the folder. It
 /// fails where the variable is unset or the folder holds no table, so a run
 /// that read nothing can't pass; with `--no-capture`, it says what each
-/// table's reading took.
+/// table's reading and closure took.
 #[test]
 #[ignore = "reads every bare CFF table in the folder CFF_FONT_TABLES names"]
 fn read_fonts_reads_the_real_tables_as_the_crate_does() {
@@ -515,14 +535,17 @@ fn read_fonts_reads_the_real_tables_as_the_crate_does() {
     for path in &tables {
         let data = std::fs::read(path).unwrap();
         let name = path.file_name().unwrap().to_string_lossy();
-        let (work, held) = held_to_read_fonts(&name, &data, &mut compared);
-        std::println!("{name}: {} bytes, work {work}, held {held}", data.len());
+        let (work, held, closed) = held_to_read_fonts(&name, &data, &mut compared);
+        std::println!(
+            "{name}: {} bytes, work {work}, held {held}, the closure's work {closed}",
+            data.len()
+        );
     }
     assert_eq!(compared.sets, tables.len());
     assert_eq!(compared.charsets, compared.fonts);
     std::println!(
         "{} tables, {} fonts, {} CIDFonts, {} Private DICTs, {} encodings; \
-         {} widths ({} stated), {} glyphs' stems, {} masks",
+         {} widths ({} stated), {} glyphs' stems, {} masks; {} closures",
         compared.sets,
         compared.fonts,
         compared.cid_fonts,
@@ -532,9 +555,11 @@ fn read_fonts_reads_the_real_tables_as_the_crate_does() {
         compared.stated,
         compared.glyphs,
         compared.masks,
+        compared.closures,
     );
     assert_eq!(compared.refused, Vec::<String>::new());
     assert_eq!(compared.widths, compared.glyphs + compared.seac);
+    assert_eq!(compared.closures, compared.fonts);
 }
 
 /// read-fonts reads each seed's glyphs' stem hints and masks as the crate

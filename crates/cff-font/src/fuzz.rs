@@ -2989,8 +2989,9 @@ mod tests {
             }
         }
         let mut state = 0x0cff_c4a5_5eed_0008_u64;
-        // The DAG's seed spends the bodies' whole work, a second and more in
-        // a test's build, so it isn't changed and run again.
+        // The DAG's seed spends the bodies' whole work in every pass, the
+        // slowest seed by far in a test's build, so it isn't changed and run
+        // again.
         let sets: Vec<Seed> = seeds()
             .into_iter()
             .filter(|seed| seed.name.starts_with("charstring-"))

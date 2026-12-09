@@ -141,10 +141,13 @@
 //!    256 read, with a fault ([`Fault::FontDicts`]). Technical Note #5177
 //!    gives a Type 2 charstring's interpreter its limits (Appendix B), which
 //!    [`Font::glyph`] refuses a program past ([`Error::Charstring`]): an
-//!    argument stack of 48, [`ARGUMENT_STACK`]; 96 stem hints,
-//!    [`STEM_HINTS`]; calls nested 10 deep, [`SUBR_DEPTH`]; a charstring of
-//!    65,535 bytes, [`CHARSTRING_BYTES`]; and a transient array of 32
-//!    elements, [`TRANSIENT_ARRAY`].
+//!    argument stack of 48, [`ARGUMENT_STACK`] ([`Refusal::StackOverflow`]);
+//!    96 stem hints, [`STEM_HINTS`] ([`Refusal::TooManyStems`]); calls
+//!    nested 10 deep, the glyph's own program at 0, [`SUBR_DEPTH`]
+//!    ([`Refusal::TooDeep`]); a charstring of 65,535 bytes, a glyph's or a
+//!    subroutine's, [`CHARSTRING_BYTES`] ([`Refusal::TooLong`]); and a
+//!    transient array of 32 elements, [`TRANSIENT_ARRAY`]
+//!    ([`Refusal::TransientIndex`]).
 //! 4. **What the code can't do**, a constant: [`DECIMAL_DIGITS`], the 19
 //!    significant digits of a real number a `u64` always holds; a real of
 //!    more keeps 19, with a fault where one dropped isn't 0

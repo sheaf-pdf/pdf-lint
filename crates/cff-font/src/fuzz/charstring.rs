@@ -28,22 +28,37 @@ use crate::{
 /// the work it took and one unit short), so its work is at most ten times
 /// this, past the font set's and its fonts' reads; and [`programs`] makes
 /// the closure of every glyph under each caps three times, each under this
-/// work too, so its work is at most sixteen times this.
-pub const CHARSTRINGS_WORK: u64 = 1 << 22;
+/// work too, and holds the analysis with summaries to the one without under
+/// each caps ([`summarised`]), so its work is at most sixteen times this and
+/// four times [`SUMMARISED_WORK`].
+///
+/// It's set by the time an input made to spend it all takes in the
+/// fuzzer's build, which checks every access and traces every comparison:
+/// some 370 ns a unit of work where every other byte is a call. A
+/// subroutine DAG whose leaf computes, a glyph calling it refused at this
+/// work in every pass, runs in 0.6 s read as a font set and 1.3 s cut as
+/// [`programs`] reads it, and a glyph that takes all but a little of it,
+/// read whole in every pass, in 1.7 s: under a fifth of libFuzzer's 10 s
+/// timeout, the margin for a machine several times slower. At 2^22 units,
+/// the DAG cut as programs took 17 s.
+pub const CHARSTRINGS_WORK: u64 = 1 << 18;
 
 /// How many glyphs [`charstrings`] analyses, from a GID the input chooses.
 const GLYPHS: usize = 64;
 
 /// The most work an analysis may take for a body to repeat it through a
 /// `Vec` sink: a fault a unit is 40 bytes, so 10.5 MB of entries at the most.
+/// It's [`CHARSTRINGS_WORK`], so every analysis is repeated so, and the
+/// bound holds should that grow.
 const VEC_WORK: u64 = 1 << 18;
 
 /// The work [`summarised`] gives each way it runs a font's glyphs, all of
 /// them and their closure together: with summaries, and without, by a
 /// listener that draws, which keeps every operator it hears, so that the
 /// run without them, a unit of work a byte of every call, is bounded
-/// however its subroutines call each other.
-pub(crate) const SUMMARISED_WORK: u64 = 1 << 20;
+/// however its subroutines call each other. A quarter of
+/// [`CHARSTRINGS_WORK`], each way under each caps.
+pub(crate) const SUMMARISED_WORK: u64 = 1 << 16;
 
 /// What a charstring body reached: how many glyphs it analysed whole, how
 /// many of them state their width or are `seac`s, and the calls they ran,
@@ -565,8 +580,8 @@ fn close<S: Sink<Fault>>(
 /// refused; a glyph's own analysis that's refused refusing the closure,
 /// and a refusal of the closure's but its own two ([`Refusal::SeacNested`],
 /// [`Refusal::MaskWidths`]) the glyph's own analysis', each placed as
-/// [`glyph`] holds a glyph's; and the work it took met exactly and one unit
-/// short refused.
+/// [`glyph`] holds a glyph's; and the work it took met exactly, a closure
+/// the work refused refused at the same charge, and one unit short refused.
 #[allow(clippy::too_many_lines)]
 fn closure(
     font: &Font<'_>,
@@ -718,10 +733,27 @@ fn closure(
         assert!(made.is_err(), "a glyph refused, the closure whole");
     }
 
-    // At the work it took it makes the same closure; one unit short, it's
+    // At the work it took it makes the same closure, or is refused the same
+    // way: where the work refused it, at the same charge, the limit now the
+    // work it took (a charge is taken or refused whole, so a closure may be
+    // refused a unit or so short of its limit); one unit short, it's
     // refused, holding nothing.
     let (exact, exact_budget) = close(font, &gids, limits.with_work(used), ());
-    assert_eq!(exact, made);
+    match (&made, &exact) {
+        (
+            Err(Error::Exhausted(Exhausted::Work {
+                used: at,
+                requested,
+                ..
+            })),
+            Err(Error::Exhausted(Exhausted::Work {
+                used: again,
+                requested: then,
+                limit,
+            })),
+        ) => assert_eq!((again, then, *limit), (at, requested, used)),
+        _ => assert_eq!(exact, made),
+    }
     assert_eq!(exact_budget.work_used(), used);
     if used > 0 {
         let (short, short_budget) = close(font, &gids, limits.with_work(used - 1), ());

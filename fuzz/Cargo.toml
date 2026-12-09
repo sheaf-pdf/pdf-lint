@@ -1,6 +1,7 @@
 # The fuzz targets, in cargo-fuzz's layout, outside the workspace: they
 # build on nightly with libFuzzer. Locally, `just fuzz tokenize`,
-# `just fuzz filters`, `just fuzz crypt`, `just fuzz cff`, `just fuzz objects`,
+# `just fuzz filters`, `just fuzz crypt`, `just fuzz cff`,
+# `just fuzz charstrings`, `just fuzz objects`,
 # `just fuzz structure`, `just fuzz write`, `just fuzz content`,
 # `just fuzz semantics`, `just fuzz color`, `just fuzz images`,
 # `just fuzz fonts`, `just fuzz embed`,
@@ -51,7 +52,28 @@
 # `the_container_body_keeps_its_promises_on_every_seed_and_each_byte_changed`,
 # `the_built_body_keeps_its_promises_on_seeded_inputs` and
 # `the_decimal_body_keeps_its_promises_on_seeded_inputs_and_the_ends`) run
-# on seeded inputs, on cff-font's seeds and on their bytes changed; `objects`
+# on seeded inputs, on cff-font's seeds and on their bytes changed;
+# `charstrings` calls `cff_font::fuzz::charstrings`, a font set read from
+# any bytes and 64 of its first font's glyphs analysed, from a GID the
+# input chooses, under the default caps and under caps the input chooses on
+# the argument stack, the stem hints, the calls' depth, a charstring's
+# bytes and the transient array, the same through any sink with the same
+# work, its faults no more than its work and each placed with its glyph, a
+# refusal placed in the INDEX of the program it names, its working memory
+# given back, its work met exactly and one unit short refused, and each
+# glyph's width its Private DICT's; and `cff_font::fuzz::programs`, the
+# input cut into a glyph's charstrings and local and global subroutines,
+# built as a name-keyed font or a CIDFont of two Font DICTs, every glyph
+# analysed with the same promises, the closure of every glyph made through
+# any sink, its sets within the font's INDEXes and given back by its
+# release, and each glyph's analysis and the closure the same with the
+# subroutines' summaries as without them; each body bounded by
+# `cff_font::fuzz::CHARSTRINGS_WORK`, so an input built to spend it all
+# runs well inside the timeout; which a stable unit test
+# (`the_charstring_bodies_keep_their_promises_on_seeded_inputs`) runs on
+# cff-font's seeds, on their bytes changed and on seeded inputs, and
+# another (`summaries_give_what_the_run_without_them_gives_on_generated_programs`)
+# the last of on generated programs; `objects`
 # calls `pdf_objects::fuzz::parse`, the parser by ISO 32000-2's rules and
 # PDFium's and the two side by side, the walk of what it read's references
 # and the writer on what it read,
@@ -328,6 +350,13 @@ bench = false
 [[bin]]
 name = "cff"
 path = "fuzz_targets/cff.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "charstrings"
+path = "fuzz_targets/charstrings.rs"
 test = false
 doc = false
 bench = false
