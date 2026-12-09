@@ -214,6 +214,7 @@ dependencies = [
 name = "cff-font"
 version = "0.1.0-alpha.1"
 dependencies = [
+ "read-fonts 0.47.0",
  "thiserror",
 ]
 

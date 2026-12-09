@@ -2,12 +2,12 @@
 
 Adobe's Compact Font Format (CFF, Technical Note #5176) and its Type 2 charstrings (Technical Note #5177), for untrusted input, in safe `no_std` Rust: every call bounded by limits its caller sets, no input able to make it panic, and each departure from the format said at its place in the data.
 
-**This version reads no font yet.** It holds what a call is bounded by, `Limits` spent through a `Budget`, and the types a reader's faults are given in, a `Place` in the data's `Structure` and a `Sink`.
+**This version reads no font yet.** It holds what a call is bounded by, `Limits` spent through a `Budget`; the types a reader's faults are given in, a `Place` in the data's `Structure` and a `Sink`; and the strings a font names things by, a `Sid`, with the format's 391 standard strings (Technical Note #5176, Appendix A).
 
 ## Quickstart
 
 ```rust
-use cff_font::{Budget, Error, Exhausted, Limits, Place, Sink, Structure};
+use cff_font::{Budget, Error, Exhausted, Limits, Place, Sid, Sink, Structure};
 
 // A call's budget, here of 100 units of work, spent through its parts.
 let mut budget = Budget::new(Limits::DEFAULT.with_work(100));
@@ -30,6 +30,11 @@ enum Odd {
 let mut faults: Vec<(Place, Odd)> = Vec::new();
 faults.fault(Place::new(Structure::Charset, 120), Odd::Unsorted);
 assert_eq!(faults, [(Place::new(Structure::Charset, 120), Odd::Unsorted)]);
+
+// The standard strings, which every font shares, by SID: 34 is `A`. A SID
+// past the 391 of them names a string of the font's own, in its String INDEX.
+assert_eq!(Sid::new(34).standard(), Some(b"A".as_slice()));
+assert_eq!(Sid::new(400).string_index(), Some(9));
 ```
 
 ## Bounds

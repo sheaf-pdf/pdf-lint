@@ -1,8 +1,9 @@
 //! What the fuzz bodies check, which the unit tests check too: a budget's
-//! promises under any series of charges and releases. It's compiled only for
-//! tests and under cargo-fuzz's `--cfg fuzzing`.
+//! promises under any series of charges and releases, and the format's fixed
+//! tables' answers for any number. It's compiled only for tests and under
+//! cargo-fuzz's `--cfg fuzzing`.
 
-use crate::{Budget, Exhausted, Limits};
+use crate::{Budget, Exhausted, Limits, Sid};
 
 /// A budget's promises under any series of charges and releases: none panics,
 /// what's used never passes its limit, a charge within the limit is taken
@@ -133,6 +134,41 @@ fn working(budget: &mut Budget, before: &Budget, bytes: usize) -> bool {
     }
 }
 
+/// The format's fixed tables answer for any number, and their answers agree:
+/// a SID names a standard string or a string of the font's own, never both
+/// and never neither, and the String INDEX's index of one is the SID less the
+/// standard strings.
+///
+/// Each two bytes are a number, big-endian; an odd last byte is left.
+pub fn tables(data: &[u8]) {
+    let (numbers, _) = data.as_chunks::<2>();
+    for &number in numbers {
+        sid(u16::from_be_bytes(number));
+    }
+}
+
+/// What [`tables`] holds of SID `n`.
+fn sid(n: u16) {
+    let sid = Sid::new(n);
+    assert_eq!(sid.get(), n);
+    assert_eq!(Sid::from(n), sid);
+    assert_eq!(u16::from(sid), n);
+    match (sid.standard(), sid.string_index()) {
+        (Some(string), None) => {
+            assert!(
+                n < Sid::STANDARD_STRINGS,
+                "SID {n} is past the standard strings"
+            );
+            assert!(!string.is_empty(), "SID {n}'s standard string is empty");
+        }
+        (None, Some(index)) => {
+            assert!(n >= Sid::STANDARD_STRINGS, "SID {n} is a standard string's");
+            assert_eq!(index.checked_add(Sid::STANDARD_STRINGS), Some(n));
+        }
+        both => panic!("SID {n} is {both:?}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::vec::Vec;
@@ -165,6 +201,20 @@ mod tests {
             met, [true; 4],
             "the seeded inputs take and refuse charges of both kinds"
         );
+    }
+
+    #[test]
+    fn the_tables_body_keeps_its_promises_on_seeded_inputs_and_every_number() {
+        tables(&[]);
+        tables(&[0xff]);
+        let mut state = 0x0cff_7ab1_e5ee_d002_u64;
+        for _ in 0..4096 {
+            let len = (xorshift(&mut state) % 64) as usize;
+            let data: Vec<u8> = (0..len).map(|_| xorshift(&mut state) as u8).collect();
+            tables(&data);
+        }
+        let every: Vec<u8> = (0..=u16::MAX).flat_map(u16::to_be_bytes).collect();
+        tables(&every);
     }
 
     #[test]

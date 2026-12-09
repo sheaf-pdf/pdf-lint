@@ -3,11 +3,13 @@
 //! Rust.
 //!
 //! This version reads no font yet. It holds what a call is bounded by,
-//! [`Limits`] spent through a [`Budget`], and the types a reader's faults are
-//! given in, a [`Place`] in the data's [`Structure`] and a [`Sink`].
+//! [`Limits`] spent through a [`Budget`]; the types a reader's faults are given
+//! in, a [`Place`] in the data's [`Structure`] and a [`Sink`]; and the strings
+//! a font names things by, a [`Sid`], with the format's 391 standard strings
+//! (Technical Note #5176, Appendix A).
 //!
 //! ```
-//! use cff_font::{Budget, Error, Exhausted, Limits, Place, Sink, Structure};
+//! use cff_font::{Budget, Error, Exhausted, Limits, Place, Sid, Sink, Structure};
 //!
 //! // A call's budget, here of 100 units of work, spent through its parts.
 //! let mut budget = Budget::new(Limits::DEFAULT.with_work(100));
@@ -30,6 +32,11 @@
 //! let mut faults: Vec<(Place, Odd)> = Vec::new();
 //! faults.fault(Place::new(Structure::Charset, 120), Odd::Unsorted);
 //! assert_eq!(faults, [(Place::new(Structure::Charset, 120), Odd::Unsorted)]);
+//!
+//! // The standard strings, which every font shares, by SID: 34 is `A`. A SID
+//! // past the 391 of them names a string of the font's own, in its String INDEX.
+//! assert_eq!(Sid::new(34).standard(), Some(b"A".as_slice()));
+//! assert_eq!(Sid::new(400).string_index(), Some(9));
 //! ```
 //!
 //! # Bounds
@@ -85,10 +92,14 @@ mod fault;
 #[doc(hidden)]
 pub mod fuzz;
 mod limits;
+mod strings;
+#[cfg(test)]
+mod witnesses;
 
 pub use error::Error;
 pub use fault::{Place, Sink, Structure};
 pub use limits::{Budget, Exhausted, Limits};
+pub use strings::Sid;
 
 // The format's offsets are 32-bit (Technical Note #5176, Table 2) and the
 // crate holds them as a `usize`: a target whose `usize` is narrower doesn't
