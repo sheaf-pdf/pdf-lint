@@ -3573,7 +3573,7 @@ fn unreadable_or_damaged_group_bc_and_tr_do_not_disturb_non_rasterizing_callers(
     let concat = Concat::new(&[&content[..]]);
     let fonts = Fonts::default();
     let mut faults = Vec::new();
-    let mut forms_entered = 0_usize;
+    let mut groups = Vec::new();
     let summary = crate::interpret_with(
         streams,
         &concat,
@@ -3583,14 +3583,20 @@ fn unreadable_or_damaged_group_bc_and_tr_do_not_disturb_non_rasterizing_callers(
         &mut Budget::default(),
         &mut faults,
         |ev| {
-            if matches!(ev.kind, crate::Kind::FormBegin(_)) {
-                forms_entered += 1;
+            if let crate::Kind::FormBegin(form) = &ev.kind {
+                let group = form.group.as_ref().map(|g| (g.isolated, g.knockout));
+                groups.push((form.form, group));
             }
             ControlFlow::Continue(())
         },
     )
     .expect("auxiliary /Group, /BC, and /TR failures must not fail non-rasterizing callers");
-    assert_eq!(forms_entered, 2);
+    // A group that doesn't read is none; one whose `/I` and `/K` don't read is
+    // kept, each flag false, as one without them is.
+    assert_eq!(
+        groups,
+        [(form_id, None), (smask_form_id, Some((false, false)))]
+    );
     assert!(
         faults.is_empty(),
         "auxiliary /Group, /BC, and /TR must not add Fault::Damaged: {faults:?}"

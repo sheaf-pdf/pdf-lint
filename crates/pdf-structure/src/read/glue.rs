@@ -333,11 +333,14 @@ fn a_documents_stream_held_as_bytes_is_decoded_as_a_reading_decodes_it() {
         };
         assert_eq!(read, want, "{what}, written and read");
     }
-    // Past the reader's own cap, the default bounds', which no limit asked
-    // for passes.
+    // Past the reader's own cap, the default bounds' item cap, which no
+    // limit asked for passes: a constant, as a document has no bounds to be
+    // opened again with.
     let past = vec![b' '; STREAM + 1];
     let doc = held(Dict::new(), &past);
-    assert_eq!(given(&doc, usize::MAX), Err(Why::Bounds));
+    assert_eq!(given(&doc, usize::MAX), Err(Why::Capped));
+    let standard = doc.decoded_standard(ObjectId::new(2, 0), usize::MAX);
+    assert_eq!(standard.map(|_| ()).map_err(|u| u.why), Err(Why::Capped));
     assert_eq!(given(&doc, STREAM).map(|d| d.len()), Err(Why::Limit));
     // A stream it holds as a span of a file it hasn't is detached, as one
     // with no data held at all.

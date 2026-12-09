@@ -2132,10 +2132,11 @@ impl Source for Document {
 /// through the document, Flate on the default backend, up to the less of
 /// the limit and the reader's own cap,
 /// [`read::STREAM`](crate::read::STREAM), the default bounds' item cap
-/// ([`Bounds::stream_bytes`](crate::read::Bounds::stream_bytes)), and given
+/// ([`Bounds::stream_bytes`](crate::read::Bounds::stream_bytes)), a
+/// constant, as a document has no bounds to open it again with, and given
 /// as a reading's [`Streams`] gives it ([`read::viewed`](crate::read::viewed)):
-/// past the limit [`Why::Limit`], past the cap [`Why::Bounds`], through more
-/// filters than it takes [`Why::Capped`], through filters it doesn't take
+/// past the limit [`Why::Limit`], past the cap or through more filters
+/// than it takes [`Why::Capped`], through filters it doesn't take
 /// [`Why::Filter`]. Its `/Crypt` filter, whatever it names,
 /// is no filter, as `read::filters` reads one: bytes held in memory are
 /// plaintext, which a writer encrypts as it writes them, by the filter
@@ -2246,7 +2247,7 @@ impl Document {
                 }
             }
         };
-        crate::read::viewed(id, decoded, capped)
+        crate::read::viewed(id, decoded, capped).map_err(constant_cap)
     }
 
     /// Stream `id`'s in-memory `data` decoded through all leading standard filters up to the
@@ -2287,8 +2288,21 @@ impl Document {
                 (decoded, chain.tail)
             }
         };
-        crate::read::viewed_standard(id, decoded, tail, capped)
+        crate::read::viewed_standard(id, decoded, tail, capped).map_err(constant_cap)
     }
+}
+
+/// `unreadable`, past a document's cap on a stream's data where
+/// [`read::viewed`](crate::read::viewed) says it's past a reading's own
+/// bounds: a document has no bounds, and its cap,
+/// [`read::STREAM`](crate::read::STREAM), is a constant nothing a caller
+/// sets moves ([`Why::Capped`]), where a reading opened again with larger
+/// bounds reads past its own ([`Why::Bounds`]).
+fn constant_cap(mut unreadable: Unreadable) -> Unreadable {
+    if unreadable.why == Why::Bounds {
+        unreadable.why = Why::Capped;
+    }
+    unreadable
 }
 
 /// `data`, stream `id`'s decoded data as a reader holds it, lent where it's

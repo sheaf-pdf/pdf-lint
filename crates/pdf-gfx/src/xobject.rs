@@ -11,7 +11,9 @@ use std::sync::Arc;
 use pdf_content_streams::InlineImage;
 use pdf_objects::fault::Sink;
 use pdf_objects::limits::{Budget, BudgetExhausted};
-use pdf_objects::{Dict, Object, ObjectId, Resolve, Streams, Triage, Unreadable, Why, access};
+use pdf_objects::{
+    Dict, Object, ObjectId, Resolve, Streams, Triage, Unreadable, Why, access, resolve_fn,
+};
 
 use crate::error::Error;
 use crate::fault::Fault;
@@ -418,10 +420,12 @@ impl<'o> XObject<'o> {
         }
         // Quiet on purpose, as the reader's `quiet_hop` is for `/BC` and `/TR`:
         // only drawing reads the group, and what the interpretation returns,
-        // tells and fails with never rests on what only drawing reads.
-        let group = TransparencyGroup::from_dict(&reader.objects as &dyn Resolve<'o>, dict)
-            .ok()
-            .flatten();
+        // tells and fails with never rests on what only drawing reads. Each
+        // object that doesn't read is none where it's read, so a group whose
+        // `/I` or `/K` doesn't read is kept, that flag false, as one without
+        // it is; through this resolver `from_dict` never fails.
+        let quiet = resolve_fn(|id| reader.objects.resolve(id).ok().flatten());
+        let group = TransparencyGroup::from_dict(quiet, dict).ok().flatten();
         Ok(XObject::Form(Form {
             data: decoded,
             matrix,

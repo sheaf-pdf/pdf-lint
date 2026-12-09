@@ -378,8 +378,10 @@ pub enum Why {
     Limit,
     /// Reading reached a constant cap, which nothing a caller sets moves: the parser's nesting
     /// and values in one object ([`parse::ErrorKind::Nested`], [`parse::ErrorKind::Values`]), a
-    /// filter chain longer than [`streams::FILTERS`], or a chain of references through
-    /// [`limits::HOPS`]. Not the reading's [`Bounds`], which are [`Why::Bounds`].
+    /// filter chain longer than [`streams::FILTERS`], a chain of references through
+    /// [`limits::HOPS`], or the cap on a stream's data of a reader with no [`Bounds`] to be
+    /// opened again with, such as a document held in memory. Not the reading's [`Bounds`],
+    /// which are [`Why::Bounds`].
     Capped,
     /// Reading ran past the reading's own [`Bounds`]: a stream whose data decodes past its
     /// [`Bounds::stream_bytes`] where that's less than the caller's `limit`, or an object in an
