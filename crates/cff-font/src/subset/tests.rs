@@ -1474,6 +1474,18 @@ fn a_predefined_charset_is_written_where_the_names_are_its_first() {
     }
 }
 
+/// A sort of n is charged n·⌈log2 n⌉, as the docs give it: nothing for
+/// one or none, and at a power of two its logarithm, not one more.
+#[test]
+fn a_sort_is_charged_n_times_the_ceiling_of_its_logarithm() {
+    let charged = [0, 1, 2, 3, 4, 5, 8, 9, 1024, 1025, 65_535, 65_536].map(sort_work);
+    let ceilings = [0, 0, 1, 2, 2, 3, 3, 4, 10, 11, 16, 16];
+    let n = [0, 1, 2, 3, 4, 5, 8, 9, 1024, 1025, 65_535, 65_536];
+    for ((n, charged), ceiling) in n.into_iter().zip(charged).zip(ceilings) {
+        assert_eq!(charged, n * ceiling, "{n}");
+    }
+}
+
 /// A subset's `Debug` gives its counts, never its table.
 #[test]
 fn a_subsets_debug_gives_its_counts() {

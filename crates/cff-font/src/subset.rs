@@ -439,9 +439,7 @@ fn kept<'a, S: Sink<Fault>>(
 /// CID, by the two GIDs, ascending. Under [`Cids::Gid`] the GID order is
 /// the CIDs', and no two share one.
 fn in_cid_order(glyphs: &mut [u16], map: &[u16], budget: &mut Budget) -> Result<(), Error> {
-    let n = glyphs.len();
-    let log = usize::BITS - n.leading_zeros();
-    budget.charge_work(n as u64 * u64::from(log))?;
+    budget.charge_work(sort_work(glyphs.len()))?;
     let cids = Cids::Map(map);
     // Ties by GID, so the two of one CID are in GID order.
     glyphs.sort_unstable_by_key(|&gid| (cids.cid(gid), gid));
@@ -457,6 +455,12 @@ fn in_cid_order(glyphs: &mut [u16], map: &[u16], budget: &mut Budget) -> Result<
         }
     }
     Ok(())
+}
+
+/// The work a sort of `n` is charged: n·⌈log2 n⌉ units, as a charset's
+/// read charges its inverse's sort.
+fn sort_work(n: usize) -> u64 {
+    n as u64 * u64::from(n.next_power_of_two().trailing_zeros())
 }
 
 /// The predefined charsets, by ID, which a subset's names may match.

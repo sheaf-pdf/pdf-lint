@@ -135,8 +135,7 @@ impl<'a> Numbering<'a> {
         let order = if frozen { 0 } else { kept.len() };
         let bytes = size_of::<u16>() * (source + places + order) + size_of::<u32>() * places;
         budget.charge_working(bytes)?;
-        let log = usize::BITS - kept.len().leading_zeros();
-        budget.charge_work((source + places) as u64 + kept.len() as u64 * u64::from(log))?;
+        budget.charge_work((source + places) as u64 + super::sort_work(kept.len()))?;
         let mut new = Vec::with_capacity(source);
         new.resize(source, LEFT);
         let mut old = Vec::with_capacity(places);
