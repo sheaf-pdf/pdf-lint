@@ -609,8 +609,9 @@ mod tests {
         assert_eq!(faults, [(at, Fault::CidFontEncoding)]);
         assert!(font.encoding().is_none());
         assert_eq!(font.top_dict().get(Operator::Encoding), None);
-        // The Technical Note's default, which the font doesn't apply.
-        assert_eq!(font.top_dict().integer(Operator::Encoding), Some(0));
+        // Nor does its Top DICT give the operator's default: a CIDFont's
+        // isn't given `Encoding`.
+        assert_eq!(font.top_dict().integer(Operator::Encoding), None);
 
         // By offset, to bytes no reader could read: never read.
         let mut by_offset = Built::cid();

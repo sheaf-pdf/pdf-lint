@@ -44,9 +44,12 @@ const _: () = assert!(DICT_OPERANDS <= u8::MAX as usize);
 /// didn't give.
 ///
 /// The getters that take a default ([`Dict::number`] and those after it)
-/// give the Technical Note's, where the DICT lacks the operator; what a font
-/// makes of an operator its DICT lacks (a CIDFont's `Encoding`, §18) is the
-/// font's to say.
+/// give the Technical Note's, where the DICT lacks the operator, for an
+/// operator of its own: a Top DICT's are Table 9's, and Table 10's where it
+/// writes `ROS`, but for `Encoding`, as a CIDFont has no encoding (§18); a
+/// Font DICT's Tables 9 and 10; a Private DICT's Table 23. Of another DICT's
+/// operator they give `None`, as [`Dict::get`] does: a Top DICT has no
+/// `defaultWidthX` of its own to give, whatever Table 23's default.
 ///
 /// It isn't `Clone`: its operands are working memory the read charged to
 /// its budget. Its `Debug` gives where it is, its length and the operators
@@ -57,6 +60,8 @@ pub struct Dict<'a> {
     /// Where they are: the structure they're in, and their offset from the
     /// data's first byte.
     place: Place,
+    /// The DICT it is, which says the operators it's given.
+    kind: Kind,
     /// Each operator's kept entry, by its discriminant.
     slots: [Slot; OPERATORS],
     /// The kept entries' operands, in the operators' order.
@@ -188,18 +193,20 @@ impl<'a> Dict<'a> {
         Ok(Dict {
             bytes,
             place,
+            kind,
             slots,
             numbers,
             held,
         })
     }
 
-    /// A DICT of no bytes at `place`, which holds nothing: every operator
-    /// takes its default.
+    /// A Private DICT of no bytes at `place`, which holds nothing: every
+    /// operator of Table 23 takes its default.
     pub(crate) fn empty(place: Place) -> Dict<'a> {
         Dict {
             bytes: &[],
             place,
+            kind: Kind::Private,
             slots: [Slot::default(); OPERATORS],
             numbers: Vec::new(),
             held: 0,
@@ -272,14 +279,15 @@ impl<'a> Dict<'a> {
     }
 
     /// `operator`'s number, where the DICT gives it one, or else its default,
-    /// where that's one number; `None` where neither is (an operator with no
-    /// default, or one of more than one number).
+    /// where that's one number and the operator is the DICT's own; `None`
+    /// where neither is (an operator with no default, one of more than one
+    /// number, or another DICT's).
     #[must_use]
     pub fn number(&self, operator: Operator) -> Option<Number> {
         match self.get(operator) {
             Some(&[number]) => Some(number),
             Some(_) => None,
-            None => match operator.default_operands() {
+            None => match self.default(operator) {
                 Some(&[number]) => Some(number),
                 _ => None,
             },
@@ -312,13 +320,38 @@ impl<'a> Dict<'a> {
     }
 
     /// `operator`'s `N` operands, where the DICT gives it `N`, or else its
-    /// default, where that's `N` numbers: so `array::<6>(FontMatrix)` is the
-    /// font's matrix, given or not.
+    /// default, where that's `N` numbers and the operator is the DICT's own:
+    /// so a Top DICT's `array::<6>(FontMatrix)` is the font's matrix, given
+    /// or not.
     #[must_use]
     pub fn array<const N: usize>(&self, operator: Operator) -> Option<[Number; N]> {
         match self.get(operator) {
             Some(given) => given.try_into().ok(),
-            None => operator.default_operands()?.try_into().ok(),
+            None => self.default(operator)?.try_into().ok(),
+        }
+    }
+
+    /// `operator`'s default, where it has one and the DICT is given it.
+    fn default(&self, operator: Operator) -> Option<&'static [Number]> {
+        if self.gives(operator) {
+            operator.default_operands()
+        } else {
+            None
+        }
+    }
+
+    /// Whether the DICT is given `operator`, whose default is then its own:
+    /// a Top DICT Table 9's, and Table 10's where it writes `ROS`, but not
+    /// `Encoding` then, a CIDFont having no encoding (§18); a Font DICT
+    /// Tables 9 and 10; a Private DICT Table 23. As its read keeps them.
+    fn gives(&self, operator: Operator) -> bool {
+        let cid = self.slots[Operator::Ros as usize].written;
+        match (self.kind, operator.table()) {
+            (Kind::Private, table) => table == Table::PrivateDict,
+            (Kind::Font, table) => table != Table::PrivateDict,
+            (Kind::Top, Table::PrivateDict) => false,
+            (Kind::Top, Table::CidFont) => cid,
+            (Kind::Top, Table::TopDict) => !(cid && operator == Operator::Encoding),
         }
     }
 }
@@ -713,8 +746,9 @@ mod tests {
         assert_eq!(dict.held(), 12 * size_of::<Number>());
     }
 
-    /// Where a DICT lacks an operator, the getters give its default: Table
-    /// 9's and Table 23's, as `default_operands` has them.
+    /// Where a DICT lacks an operator of its own, the getters give its
+    /// default, as `default_operands` has it: a Private DICT Table 23's, a
+    /// Top DICT Table 9's.
     #[test]
     fn a_getter_gives_the_default_where_the_dict_lacks_the_operator() {
         let dict_bytes = [];
@@ -727,8 +761,12 @@ mod tests {
         assert_eq!(dict.integer(Operator::BlueScale), None, "a real");
         assert_eq!(dict.integer(Operator::BlueShift), Some(7));
         assert_eq!(dict.boolean(Operator::ForceBold), Some(false));
-        assert_eq!(dict.integer(Operator::CharstringType), Some(2));
         assert_eq!(dict.number(Operator::StdHw), None, "no default");
+        assert_eq!(dict.held(), 0);
+
+        let (dict, faults) = read(&dict_bytes, Kind::Top);
+        assert_eq!(faults, []);
+        assert_eq!(dict.integer(Operator::CharstringType), Some(2));
         assert_eq!(dict.number(Operator::FontMatrix), None, "six numbers");
         let matrix = dict.array::<6>(Operator::FontMatrix).unwrap();
         assert_eq!(matrix[0], Number::Real(Decimal::new(false, 1, -3)));
@@ -737,8 +775,44 @@ mod tests {
             dict.array::<4>(Operator::FontBBox),
             Some([Number::Integer(0); 4])
         );
+        assert_eq!(dict.integer(Operator::Encoding), Some(0));
         assert_eq!(dict.sid(Operator::Version), None);
-        assert_eq!(dict.held(), 0);
+    }
+
+    /// A DICT gives no default for another DICT's operator, as it gives no
+    /// operands for one: a Private DICT none of Table 9's or 10's; a Top
+    /// DICT none of Table 23's, nor of Table 10's without `ROS`, nor, a
+    /// CIDFont's, `Encoding`'s; a Font DICT none of Table 23's.
+    #[test]
+    fn a_getter_gives_no_default_for_another_dicts_operator() {
+        let (private, _) = read(&[], Kind::Private);
+        assert_eq!(private.integer(Operator::CharstringType), None);
+        assert_eq!(private.integer(Operator::CidCount), None);
+        assert_eq!(private.array::<6>(Operator::FontMatrix), None);
+        assert_eq!(private.integer(Operator::Charset), None);
+
+        let (name_keyed, _) = read(&[], Kind::Top);
+        assert_eq!(name_keyed.number(Operator::DefaultWidthX), None);
+        assert_eq!(name_keyed.number(Operator::BlueScale), None);
+        assert_eq!(name_keyed.integer(Operator::CidCount), None);
+
+        let ros = entry(&[391, 392, 0], Operator::Ros);
+        let (cid, faults) = read(&ros, Kind::Top);
+        assert_eq!(faults, []);
+        assert_eq!(cid.integer(Operator::CidCount), Some(8720));
+        assert_eq!(cid.integer(Operator::Encoding), None, "a CIDFont's");
+        assert_eq!(cid.integer(Operator::Charset), Some(0));
+        assert_eq!(cid.number(Operator::DefaultWidthX), None);
+        // `ROS` set aside still makes it a CIDFont's.
+        let two = entry(&[391, 392], Operator::Ros);
+        let (aside, _) = read(&two, Kind::Top);
+        assert_eq!(aside.integer(Operator::CidCount), Some(8720));
+        assert_eq!(aside.integer(Operator::Encoding), None);
+
+        let (font, _) = read(&[], Kind::Font);
+        assert_eq!(font.integer(Operator::CidCount), Some(8720));
+        assert_eq!(font.integer(Operator::CharstringType), Some(2));
+        assert_eq!(font.number(Operator::DefaultWidthX), None);
     }
 
     /// A given operand is the getters' over the default; a boolean is 0 or 1;

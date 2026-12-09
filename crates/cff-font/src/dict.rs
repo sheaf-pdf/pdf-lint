@@ -446,7 +446,8 @@ impl Operator {
     /// gives no default. A boolean's default is an integer, 0 for false.
     ///
     /// A default is the Technical Note's: what a reader makes of an
-    /// operator a DICT lacks, such as a CIDFont's `Encoding`, is the reader's.
+    /// operator a DICT lacks, such as a CIDFont's `Encoding`, is the reader's,
+    /// and a [`Dict`]'s getters give it for the DICT's own operators alone.
     #[must_use]
     pub const fn default_operands(self) -> Option<&'static [Number]> {
         ROWS[self as usize].default
