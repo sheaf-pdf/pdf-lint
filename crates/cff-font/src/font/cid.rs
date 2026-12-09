@@ -6,7 +6,7 @@ use alloc::vec::Vec;
 use core::fmt;
 use core::mem::size_of;
 
-use super::{Private, offset_in, private};
+use super::{Private, offset_in, offset_operand, private};
 use crate::dict::{Context, Dict, Kind, Operator};
 use crate::error::{Error, Malformed};
 use crate::fault::{Fault, Place, Sink, Structure};
@@ -124,7 +124,7 @@ fn font_dicts<'a, S: Sink<Fault>>(
     budget: &mut Budget,
     faults: &mut S,
 ) -> Result<(Vec<FontDict<'a>>, usize), Error> {
-    let Some(offset) = top.integer(Operator::FdArray) else {
+    let Some(offset) = offset_operand(top, Operator::FdArray)? else {
         let operator = Operator::FdArray;
         return Err(Error::Missing { operator });
     };
@@ -168,7 +168,7 @@ fn fd_select<S: Sink<Fault>>(
     budget: &mut Budget,
     faults: &mut S,
 ) -> Result<Vec<u8>, Error> {
-    let Some(offset) = top.integer(Operator::FdSelect) else {
+    let Some(offset) = offset_operand(top, Operator::FdSelect)? else {
         if fd_count == 1 {
             faults.fault(top.place(), Fault::NoFdSelect);
             return Ok(Vec::new());

@@ -437,6 +437,26 @@ fn font_views(
         assert_eq!(font.string(Sid::new(n)), set.string(Sid::new(n)));
     }
 
+    // An offset the font's read reads is kept, or not written at all: one
+    // set aside is refused.
+    let offsets = match font.is_cid() {
+        true => [
+            Operator::Charset,
+            Operator::CharStrings,
+            Operator::FdArray,
+            Operator::FdSelect,
+        ],
+        false => [
+            Operator::Charset,
+            Operator::Encoding,
+            Operator::CharStrings,
+            Operator::Private,
+        ],
+    };
+    for operator in offsets {
+        let kept = top.get(operator).is_some();
+        assert_eq!(kept, top.written(operator).is_some(), "{operator:?}");
+    }
     let charstrings = font.charstrings();
     let at = top.integer(Operator::CharStrings).map(usize::try_from);
     assert_eq!(at, Some(Ok(charstrings.start())));
@@ -729,9 +749,12 @@ fn private_views(
         }
         other => {
             assert_eq!(other, None);
+            assert_eq!(dict.written(Operator::Private), None, "set aside, and read");
             assert_eq!((own.offset(), own.bytes()), (0, &[][..]));
         }
     }
+    let subrs = own.get(Operator::Subrs).is_some();
+    assert_eq!(subrs, own.written(Operator::Subrs).is_some());
     let kept = dict_views(own, cap, data);
     for (operator, _) in own.iter() {
         assert_eq!(operator.table(), Table::PrivateDict, "{operator:?}");
@@ -1836,6 +1859,10 @@ pub fn seeds() -> Vec<Seed> {
         (
             "synthetic-set-aside",
             with_top(vec![entry(&[-1], Operator::SyntheticBase)]),
+        ),
+        (
+            "offset-set-aside",
+            with_top(vec![entry(&[-1], Operator::Charset)]),
         ),
         (
             "no-charstrings",

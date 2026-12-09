@@ -506,12 +506,9 @@ fn read_font<'a, S: Sink<Fault>>(
     }
     let cid = top.written(Operator::Ros).is_some();
 
-    let charstrings = match top.integer(Operator::CharStrings) {
-        Some(at) => at,
-        None => {
-            let operator = Operator::CharStrings;
-            return Err(Error::Missing { operator });
-        }
+    let Some(charstrings) = offset_operand(&top, Operator::CharStrings)? else {
+        let operator = Operator::CharStrings;
+        return Err(Error::Missing { operator });
     };
     let at = offset_in(data, charstrings, &top, Operator::CharStrings)?;
     let charstrings = Index::read(data, at, Structure::CharStringsIndex, budget)?;
@@ -570,7 +567,9 @@ fn read_font<'a, S: Sink<Fault>>(
 /// Reads the Private DICT `dict`'s `Private` gives (§15), a name-keyed
 /// font's Top DICT or a CIDFont's Font DICT, and the Local Subrs its `Subrs`
 /// gives (§16), with the bias for the font's `charstring_type`; one of no
-/// bytes where `dict` has no `Private`, with [`Fault::NoPrivate`].
+/// bytes where `dict` writes no `Private`, with [`Fault::NoPrivate`]; and
+/// [`Malformed::Offset`] at the entry where it wrote one and set it aside
+/// ([`offset_operand`]).
 fn private<'a, S: Sink<Fault>>(
     data: &'a [u8],
     dict: &Dict<'a>,
@@ -579,9 +578,13 @@ fn private<'a, S: Sink<Fault>>(
     budget: &mut Budget,
     faults: &mut S,
 ) -> Result<Private<'a>, Error> {
-    let given = match dict.get(Operator::Private) {
-        Some(&[Number::Integer(size), Number::Integer(offset)]) => Some((size, offset)),
-        _ => None,
+    let given = match (dict.get(Operator::Private), dict.written(Operator::Private)) {
+        (Some(&[Number::Integer(size), Number::Integer(offset)]), _) => Some((size, offset)),
+        (_, None) => None,
+        (_, Some(place)) => {
+            let why = Malformed::Offset;
+            return Err(Error::Malformed { place, why });
+        }
     };
     let Some((size, offset)) = given else {
         faults.fault(dict.place(), Fault::NoPrivate);
@@ -599,7 +602,7 @@ fn private<'a, S: Sink<Fault>>(
     let bytes = data.get(start..end).ok_or(truncated)?;
     let place = Place::new(Structure::PrivateDict, start);
     let private = Dict::read(bytes, place, Kind::Private, context, budget, faults)?;
-    let local_subrs = match private.integer(Operator::Subrs) {
+    let local_subrs = match offset_operand(&private, Operator::Subrs)? {
         None => None,
         Some(subrs) => {
             // An offset from the Private DICT's first byte (§15).
@@ -620,6 +623,23 @@ fn private<'a, S: Sink<Fault>>(
         dict: private,
         local_subrs,
     })
+}
+
+/// `dict`'s `operator`, an offset or a size its read held to an integer of
+/// 0 or more: `None` where `dict` writes no entry of it; and
+/// [`Malformed::Offset`] at its entry where it wrote one and set it aside for
+/// a fault of its own (a real or negative operand, a reserved byte), as the
+/// operator's default, or its lacking, would read a structure the font
+/// didn't give, as one past the data's end would ([`offset_in`]).
+pub(super) fn offset_operand(dict: &Dict<'_>, operator: Operator) -> Result<Option<i32>, Error> {
+    match (dict.get(operator), dict.written(operator)) {
+        (Some(&[Number::Integer(offset)]), _) => Ok(Some(offset)),
+        (_, None) => Ok(None),
+        (_, Some(place)) => {
+            let why = Malformed::Offset;
+            Err(Error::Malformed { place, why })
+        }
+    }
 }
 
 /// `offset`, `dict`'s `operator`'s, from the data's first byte, where it's
@@ -1077,9 +1097,10 @@ mod tests {
         }
     }
 
-    /// `CharStrings` set aside for a fault is lacking, as an absent one is.
+    /// `CharStrings` set aside for a fault is refused as an offset, where a
+    /// later good entry doesn't take its place.
     #[test]
-    fn charstrings_set_aside_is_missing() {
+    fn charstrings_set_aside_is_an_offset_refused() {
         let built = Built {
             top: vec![entry(&[-1], Operator::CharStrings)],
             ..Built::default()
@@ -1103,9 +1124,128 @@ mod tests {
         data[private_op] = 17;
         let (font, faults, _) = read_font(&data, 0, Limits::DEFAULT);
         let operator = Operator::CharStrings;
-        assert_eq!(font.unwrap_err(), Error::Missing { operator });
         let place = Place::new(Structure::TopDictIndex, built.top);
+        let why = Malformed::Offset;
+        assert_eq!(font.unwrap_err(), Error::Malformed { place, why });
         assert_eq!(faults, [(place, Fault::Operands(operator))]);
+    }
+
+    /// An offset to a structure the font is read by, set aside for a fault
+    /// of its own, is refused at its entry, as one past the data's end is:
+    /// its default would read a structure the font didn't give (ISOAdobe's
+    /// names, the Standard Encoding's codes, a Private DICT of no bytes), and
+    /// its lacking would be an error of another kind or no local subrs.
+    #[test]
+    fn an_offset_set_aside_is_refused_as_one_past_the_end_is() {
+        use crate::fixture::{int, op, real};
+        /// Where a case's entry is: the Top DICT's entry `i`, the Private
+        /// DICT's first, or the first Font DICT's second.
+        enum At {
+            Top(usize),
+            Private,
+            FontDict,
+        }
+        let top = |entry: Vec<u8>| Built {
+            top: vec![entry],
+            ..Built::default()
+        };
+        let no_private = |entry: Vec<u8>| Built {
+            private_entry: false,
+            ..top(entry)
+        };
+        let mut cases = vec![
+            (
+                top(entry(&[-1], Operator::Charset)),
+                At::Top(0),
+                Operator::Charset,
+            ),
+            (
+                top([real("1.5"), op(Operator::Charset)].concat()),
+                At::Top(0),
+                Operator::Charset,
+            ),
+            (
+                top(entry(&[-7], Operator::Encoding)),
+                At::Top(0),
+                Operator::Encoding,
+            ),
+            (
+                no_private(entry(&[5], Operator::Private)),
+                At::Top(0),
+                Operator::Private,
+            ),
+            (
+                no_private(entry(&[-1, 10], Operator::Private)),
+                At::Top(0),
+                Operator::Private,
+            ),
+            (
+                Built {
+                    private: vec![entry(&[-5], Operator::Subrs)],
+                    ..Built::default()
+                },
+                At::Private,
+                Operator::Subrs,
+            ),
+        ];
+        // A CIDFont's FDArray and FDSelect, after its three entries, and its
+        // first Font DICT's Private, after its FontName.
+        let mut fd_array = Built::cid();
+        fd_array.cid.as_mut().unwrap().fd_array_entry = false;
+        fd_array.top.push(entry(&[-1], Operator::FdArray));
+        cases.push((fd_array, At::Top(3), Operator::FdArray));
+        let mut fd_select = Built::cid();
+        fd_select.cid.as_mut().unwrap().fd_select = None;
+        let real_select = [real("1.5"), op(Operator::FdSelect)].concat();
+        fd_select.top.push(real_select);
+        cases.push((fd_select, At::Top(3), Operator::FdSelect));
+        let mut font_private = Built::cid();
+        let one = &mut font_private.cid.as_mut().unwrap().font_dicts[0];
+        one.private_entry = false;
+        one.entries.push(entry(&[1], Operator::Private));
+        cases.push((font_private, At::FontDict, Operator::Private));
+
+        let refused = |font: Built, at: At| {
+            let built = font.build();
+            let place = match at {
+                At::Top(i) => Place::new(Structure::TopDictIndex, built.top_entries[i]),
+                At::Private => Place::new(Structure::PrivateDict, built.private),
+                At::FontDict => {
+                    Place::new(Structure::FontDictIndex, built.font_dicts[0].entries[1])
+                }
+            };
+            let (font, faults, budget) = read_font(&built.data, 0, Limits::DEFAULT);
+            let why = Malformed::Offset;
+            assert_eq!(font.unwrap_err(), Error::Malformed { place, why });
+            assert_eq!(budget.working_used(), 0);
+            (place, faults)
+        };
+        for (font, at, operator) in cases {
+            let (place, faults) = refused(font, at);
+            let fault = (place, Fault::Operands(operator));
+            assert!(faults.contains(&fault), "{operator:?}: {faults:?}");
+        }
+        // An entry set aside for a reserved byte among its operands.
+        let reserved = top([int(0), vec![22], op(Operator::Charset)].concat());
+        let (place, faults) = refused(reserved, At::Top(0));
+        let at = Place::new(place.structure, place.offset + int(0).len());
+        assert_eq!(faults, [(at, Fault::Reserved(22))]);
+
+        // A later good entry is kept, and the font reads.
+        let later = Built {
+            top: vec![
+                entry(&[-1], Operator::Charset),
+                entry(&[0], Operator::Charset),
+            ],
+            ..Built::default()
+        }
+        .build();
+        let (font, faults, _) = read_font(&later.data, 0, Limits::DEFAULT);
+        let place = Place::new(Structure::TopDictIndex, later.top);
+        assert_eq!(faults, [(place, Fault::Operands(Operator::Charset))]);
+        let format = font.unwrap().charset().format();
+        let iso_adobe = CharsetFormat::Predefined(crate::PredefinedCharset::IsoAdobe);
+        assert_eq!(format, iso_adobe);
     }
 
     /// The CharStrings INDEX at the data's end exactly is cut at its count.

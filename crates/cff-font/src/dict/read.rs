@@ -35,9 +35,13 @@ const _: () = assert!(DICT_OPERANDS <= u8::MAX as usize);
 /// decoded, whatever the bytes were, and can't fail.
 ///
 /// An entry set aside is read as though the DICT lacked it, but by the
-/// font's read in one thing: a Top DICT that writes `ROS` or `SyntheticBase`
-/// is a CIDFont's or a synthetic font's, its entry kept or set aside, as the
-/// operator's being there says the kind of font (§§17, 18).
+/// font's read in two things: a Top DICT that writes `ROS` or
+/// `SyntheticBase` is a CIDFont's or a synthetic font's, its entry kept or
+/// set aside, as the operator's being there says the kind of font (§§17,
+/// 18); and an offset to a structure the font's read reads, set aside, is an
+/// error ([`Malformed::Offset`](crate::Malformed::Offset)), as the
+/// operator's default, or its lacking, would read a structure the font
+/// didn't give.
 ///
 /// The getters that take a default ([`Dict::number`] and those after it)
 /// give the Technical Note's, where the DICT lacks the operator; what a font

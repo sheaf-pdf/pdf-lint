@@ -4,7 +4,7 @@
 
 use core::num::NonZeroU16;
 
-use super::{Charset, offset_in};
+use super::{Charset, offset_in, offset_operand};
 use crate::dict::{Dict, Operator};
 use crate::encodings::PredefinedEncoding;
 use crate::error::{Error, Malformed};
@@ -105,8 +105,9 @@ impl Encoding {
         faults: &mut S,
     ) -> Result<Encoding, Error> {
         // The read held the operand to an integer of 0 or more; without it,
-        // its default is 0, the Standard Encoding.
-        let operand = top.integer(Operator::Encoding).unwrap_or(0);
+        // its default is 0, the Standard Encoding, and one set aside is an
+        // error.
+        let operand = offset_operand(top, Operator::Encoding)?.unwrap_or(0);
         let predefined = usize::try_from(operand)
             .ok()
             .and_then(PredefinedEncoding::from_id);

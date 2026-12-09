@@ -83,7 +83,11 @@ pub enum Fault {
     /// applies where it has one; but a Top DICT's `ROS` or `SyntheticBase`
     /// set aside still says the kind of font (§§17, 18):
     /// [`Font::is_cid`](crate::Font::is_cid), and
-    /// [`Error::Synthetic`](crate::Error::Synthetic). Placed at the entry.
+    /// [`Error::Synthetic`](crate::Error::Synthetic); and an offset to a
+    /// structure the font's read reads (`charset`, `Encoding`, `CharStrings`,
+    /// `Private`, `FDArray`, `FDSelect`, `Subrs`) set aside is an error,
+    /// [`Malformed::Offset`](crate::Malformed::Offset), as a default there
+    /// would read a structure the font didn't give. Placed at the entry.
     #[error("operands {} doesn't take", .0.name())]
     Operands(Operator),
     /// An operator given twice in one DICT: the later entry is kept, as the

@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 use core::fmt;
 use core::mem::size_of;
 
-use super::offset_in;
+use super::{offset_in, offset_operand};
 use crate::charsets::PredefinedCharset;
 use crate::dict::{Dict, Operator};
 use crate::error::{Error, Malformed};
@@ -217,8 +217,8 @@ impl Charset {
         faults: &mut S,
     ) -> Result<Charset, Error> {
         // The read held the operand to an integer of 0 or more; without it,
-        // its default is 0, ISOAdobe.
-        let operand = top.integer(Operator::Charset).unwrap_or(0);
+        // its default is 0, ISOAdobe, and one set aside is an error.
+        let operand = offset_operand(top, Operator::Charset)?.unwrap_or(0);
         let names = Names {
             cid,
             cid_count: top.integer(Operator::CidCount).unwrap_or(0),

@@ -74,11 +74,12 @@ pub enum Error {
         /// The CharStrings INDEX.
         place: Place,
     },
-    /// A DICT lacks an operator the font can't be read without: a Top DICT's
-    /// `CharStrings` (§14), where the font's glyphs are; a CIDFont's
-    /// `FDArray` (§18), where its Font DICTs are; or the `FDSelect` (§19) of
-    /// a CIDFont of more than one Font DICT, which says which each glyph
-    /// takes. An entry set aside for a fault is lacking too.
+    /// A DICT writes no entry of an operator the font can't be read without:
+    /// a Top DICT's `CharStrings` (§14), where the font's glyphs are; a
+    /// CIDFont's `FDArray` (§18), where its Font DICTs are; or the `FDSelect`
+    /// (§19) of a CIDFont of more than one Font DICT, which says which each
+    /// glyph takes. One it writes and set aside for a fault is
+    /// [`Malformed::Offset`].
     #[error("the font has no {}, which it can't be read without", operator.name())]
     Missing {
         /// The operator lacking.
@@ -141,9 +142,14 @@ pub enum Malformed {
     Offsets,
     /// A DICT's offset to a structure (a Top DICT's `CharStrings`,
     /// `charset`, `Encoding`, `Private`, `FDArray` or `FDSelect`, a Font DICT's
-    /// `Private`, a Private DICT's `Subrs`) reaches past the data's end.
-    /// Placed at the DICT entry that gives it.
-    #[error("an offset past the data's end")]
+    /// `Private`, a Private DICT's `Subrs`) reaches past the data's end; or
+    /// its entry, `Private`'s size with its offset, was set aside for a fault
+    /// of its own ([`Fault::Operands`](crate::Fault::Operands): a real, a
+    /// negative number, a count the operator doesn't take; a reserved byte,
+    /// an unreadable real, too many operands), where the operator's default,
+    /// or its lacking, would read a structure the font didn't give. Placed
+    /// at the DICT entry that gives it, or of an entry set aside, the last.
+    #[error("an offset past the data's end, or one set aside for a fault")]
     Offset,
     /// A structure's format byte is one Technical Note #5176 doesn't give
     /// it: a charset's past 2 (§13); an encoding's past 1, its high bit,

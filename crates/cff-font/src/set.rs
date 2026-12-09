@@ -303,11 +303,12 @@ impl<'a> FontSet<'a> {
     ///   [`FontSet::font_count`];
     /// - [`Error::Synthetic`] where the font is a synthetic font (§17), whose
     ///   Top DICT has `SyntheticBase`;
-    /// - [`Error::Missing`] where its Top DICT has no `CharStrings`, or one
-    ///   set aside; or a CIDFont's no `FDArray`, or, of more than one Font
-    ///   DICT, no `FDSelect`;
+    /// - [`Error::Missing`] where its Top DICT has no `CharStrings`; or a
+    ///   CIDFont's no `FDArray`, or, of more than one Font DICT, no
+    ///   `FDSelect`;
     /// - [`Error::Malformed`] where an offset a DICT gives reaches past the
-    ///   data's end ([`Malformed::Offset`]), placed at the DICT entry; where
+    ///   data's end, or its entry was set aside for a fault
+    ///   ([`Malformed::Offset`]), placed at the DICT entry; where
     ///   the CharStrings, a Local Subr or the Font DICT INDEX can't be read;
     ///   where a charset is of a format past 2, or an encoding past 1, its
     ///   high bit aside ([`Malformed::Format`]); or
