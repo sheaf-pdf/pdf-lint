@@ -34,6 +34,34 @@ use core::fmt;
 
 use Number::{Integer, Real};
 
+/// Defines `Operator` as written, and `VARIANTS`, every variant in their
+/// order, so that the build holds every variant to a row: a variant added
+/// without one makes `VARIANTS` longer than `ROWS`, and a lookup by its
+/// discriminant can't be made past the rows.
+macro_rules! operators {
+    (
+        $(#[$meta:meta])*
+        pub enum Operator {
+            $(
+                $(#[$variant_meta:meta])*
+                $variant:ident,
+            )*
+        }
+    ) => {
+        $(#[$meta])*
+        pub enum Operator {
+            $(
+                $(#[$variant_meta])*
+                $variant,
+            )*
+        }
+
+        /// Every operator, in the variants' order.
+        const VARIANTS: &[Operator] = &[$(Operator::$variant),*];
+    };
+}
+
+operators! {
 /// An operator of a CFF DICT: one of the 52 Technical Note #5176 gives in its
 /// Tables 9, 10 and 23, with its code ([`Operator::code`]), its name
 /// ([`Operator::name`]), the kind of operands it takes
@@ -197,6 +225,7 @@ pub enum Operator {
     /// `nominalWidthX`, 21: what a charstring's width is added to (§15). A
     /// number, 0 by default.
     NominalWidthX,
+}
 }
 
 /// The kind of operands an operator takes: Table 6's five, and the two lists
@@ -413,19 +442,25 @@ const fn by_code<const N: usize>(first: u8) -> [Option<Operator>; N] {
     operators
 }
 
-// Each row's operator is the variant at its place, so a lookup is by the
-// discriminant; each code is a one-byte operator's (0 to 21, but the escape)
-// or the escape and a second byte, and no two rows have one (`by_code`), so
-// that the one-byte operators are Appendix H's 21 and the two-byte ones its
-// 31; and a default is one its operands' kind allows: one number, a
-// boolean's 0 or 1, an array's one or more, and none of another kind.
+// Each row's operator is the variant at its place, and every variant has a
+// row (`VARIANTS`), so a lookup is by the discriminant and never past the
+// rows; each code is a one-byte operator's (0 to 21, but the escape) or the
+// escape and a second byte, and no two rows have one (`by_code`), so that the
+// one-byte operators are Appendix H's 21 and the two-byte ones its 31; and a
+// default is one its operands' kind allows: one number, a boolean's 0 or 1,
+// an array's one or more, and none of another kind.
 const _: () = {
+    assert!(VARIANTS.len() == ROWS.len(), "an operator has no row");
     let mut i = 0;
     while i < ROWS.len() {
         let row = &ROWS[i];
         assert!(
             row.operator as usize == i,
             "an operator's row isn't its place"
+        );
+        assert!(
+            VARIANTS[i] as usize == i,
+            "an operator isn't at its place among the variants"
         );
         let [first, second] = row.code.to_be_bytes();
         assert!(
@@ -550,6 +585,16 @@ mod tests {
     /// Every operator, by its code, in code order.
     fn every() -> Vec<Operator> {
         (0..=u16::MAX).filter_map(Operator::from_code).collect()
+    }
+
+    /// Every variant has a row, so each is a code's operator: the operators
+    /// the codes give, in the variants' order, are the variants.
+    #[test]
+    fn every_variant_is_a_codes_operator() {
+        let mut operators = every();
+        operators.sort_by_key(|&operator| operator as usize);
+        assert_eq!(operators, VARIANTS);
+        assert_eq!(VARIANTS.len(), 52);
     }
 
     /// Every operator by its name, no name twice.
