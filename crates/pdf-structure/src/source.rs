@@ -3146,6 +3146,31 @@ pub(crate) mod tests {
         }
     }
 
+    /// Why a section doesn't read prints whole, as the faults that hold it
+    /// do: an object that doesn't read, with each of its causes, and no
+    /// `source()`, so a chain says each once.
+    #[test]
+    fn a_section_that_doesnt_read_for_an_object_says_its_causes_whole() {
+        use std::error::Error as _;
+
+        let why = Undecoded::NotAStream;
+        let unread = Unread::Container { stream: 4, why };
+        let unwritten = crate::read::Unwritten::Unread(unread.clone());
+        let whole = chain(&unread).to_string();
+        assert_eq!(unwritten.to_string(), whole);
+        assert_ne!(unwritten.to_string(), unread.to_string());
+        assert!(unwritten.source().is_none());
+        assert_eq!(chain(&unwritten).to_string(), whole);
+        let fault = Fault::Section {
+            at: 9,
+            why: Box::new(unwritten),
+        };
+        assert_eq!(
+            fault.to_string(),
+            format!("the section at byte 9 doesn't read: {whole}")
+        );
+    }
+
     /// Each reason an object doesn't read, as a document's resolver says it:
     /// by the kind a caller decides by, the reason's words after the object's
     /// number; and none, with no reason, where the file hasn't it.

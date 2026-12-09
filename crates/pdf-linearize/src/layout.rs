@@ -223,7 +223,8 @@ pub enum Error<E> {
         len: u64,
     },
     /// The closure refused a stream. Its words and its `source()` are the
-    /// closure's error's.
+    /// closure's error's, so this error is a [`std::error::Error`] where
+    /// `E` is one.
     #[error(transparent)]
     Encode(E),
     /// A first-page stream that wouldn't fit, however much room it was given.

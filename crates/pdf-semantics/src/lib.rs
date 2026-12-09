@@ -145,6 +145,13 @@ pub mod xmp;
 /// The error of one of the crate's reads that a caller keeps as the crate's:
 /// each arm is its module's error, its words and its `source()`, so a
 /// caller that matches on one finds it, by its kind, where it was.
+///
+/// It holds a destination's and an action's, the two reads another crate
+/// makes as part of its own (pdf-annots' links, and a document's
+/// destinations and open action), so that crate keeps them as this crate's
+/// and names none of them as its own. The crate's other reads and writes
+/// (the page tree, outlines, page labels, name and number trees, XMP) keep
+/// their own module's error, which a caller holds as it is.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {

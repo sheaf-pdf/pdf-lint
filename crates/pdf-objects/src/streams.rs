@@ -308,12 +308,15 @@ pub const fn filter_reading(rules: Rules) -> pdf_filters::Reading {
 ///
 /// Exhaustive on purpose: the caller's resolver failed, or the filters' grammar did, the two
 /// things a parse of a filter chain meets; each variant leaves room in its inner type
-/// ([`Unfiltered`] is not exhaustive).
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// ([`Unfiltered`] is not exhaustive). Each is the error it holds, its words and its
+/// `source()`; it's a [`std::error::Error`] where the resolver's error is.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum FilterChainError<E> {
     /// Indirect object lookup failed in the caller's resolver.
+    #[error(transparent)]
     Resolve(E),
     /// `/Filter` or `/DecodeParms` violated standard filter grammar.
+    #[error(transparent)]
     Unfiltered(Unfiltered),
 }
 
@@ -1006,6 +1009,21 @@ mod tests {
             Err(Why::Damaged),
             Err(Why::Damaged),
         ]
+    }
+
+    /// A filter chain that doesn't parse is the error it holds, its words and its
+    /// `source()`, so [`chain`](crate::chain) writes it as that error.
+    #[test]
+    fn a_filter_chain_error_is_the_error_it_holds() {
+        use std::error::Error as _;
+
+        let unreadable = Unreadable::new(ObjectId::new(5, 0), Why::Locked, "5 0 R is locked");
+        let resolve = FilterChainError::<Unreadable>::Resolve(unreadable.clone());
+        assert_eq!(resolve.to_string(), unreadable.to_string());
+        assert!(resolve.source().is_none());
+        assert_eq!(crate::chain(&resolve).to_string(), "5 0 R is locked");
+        let unfiltered = FilterChainError::<Unreadable>::Unfiltered(Unfiltered::Reference);
+        assert_eq!(unfiltered.to_string(), Unfiltered::Reference.to_string());
     }
 
     #[test]

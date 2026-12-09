@@ -81,12 +81,6 @@ pub enum Fault {
     Semantics(pdf_semantics::Fault),
 }
 
-impl From<pdf_gfx::Fault> for Fault {
-    fn from(value: pdf_gfx::Fault) -> Self {
-        Self::DefaultAppearance(value)
-    }
-}
-
 impl From<pdf_semantics::Fault> for Fault {
     fn from(value: pdf_semantics::Fault) -> Self {
         Self::Semantics(value)

@@ -304,10 +304,12 @@ impl<E: Encrypt + ?Sized> Encrypt for Arc<E> {
 /// Exhaustive on purpose: each variant delegates extensibility to its inner error type.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Refused<E> {
-    /// Serialization error ([`Error`]).
-    #[error("{0}")]
+    /// Serialization error ([`Error`]): its words and its `source()`.
+    #[error(transparent)]
     Write(Error),
-    /// Encryption error returned by [`Encrypt`].
+    /// Encryption error returned by [`Encrypt`]. Its words hold the encryptor's, and it gives
+    /// no `source()`: [`Encrypt::Error`] needs only to be printed, so an encryptor's error
+    /// need not be a [`std::error::Error`].
     #[error("object {id} can't be encrypted: {why}")]
     Encrypt {
         /// Indirect object ID whose string or stream failed encryption.

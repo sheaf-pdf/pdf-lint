@@ -521,15 +521,16 @@ pub fn document(file: &[u8], options: &Options<'_>) -> Document {
 
 /// The filters a stream's dictionary `dict` names by its `/Filter` and
 /// `/DecodeParms`, in order, as the reader reads them to decode a stream
-/// ([`Reading::decoded_within`]), so that a reader of its own decodes one
-/// through [`pdf_filters`] as a reading does: by qpdf's reading (this
-/// module's [`Unfiltered`] says each way it departs from what ISO 32000-2,
-/// 7.4, leaves open), `/Crypt` no filter, as the streams it decodes are
-/// decrypted first. None for no `/Filter`, a null or an empty array. A
-/// reference among them is followed by `resolve`, which gives the object
-/// it refers to, none for no object, which is null (7.3.10), and none too
-/// for one that doesn't read, as a reading reads its own stream's (qpdf
-/// reads such an object as null); with no `resolve`, a reference is
+/// ([`Reading::decoded_within`]), a reference among them that doesn't read
+/// taken for none, as the reading takes it; so that a reader of its own
+/// decodes one through [`pdf_filters`] as a reading does: by qpdf's reading
+/// (this module's [`Unfiltered`] says each way it departs from what
+/// ISO 32000-2, 7.4, leaves open), `/Crypt` no filter, as the streams it
+/// decodes are decrypted first. None for no `/Filter`, a null or an empty
+/// array. A reference among them is followed by `resolve`, which gives the
+/// object it refers to, none for no object, which is null (7.3.10), and
+/// none too for one that doesn't read, as a reading reads its own stream's
+/// (qpdf reads such an object as null); with no `resolve`, a reference is
 /// refused, as a cross-reference stream's dictionary, whose values are
 /// direct (7.5.8.2), is read.
 ///
@@ -577,8 +578,9 @@ pub(crate) fn quiet<'o, R: Resolve<'o> + ?Sized>(resolve: &R, id: ObjectId) -> O
     resolve.resolve(id).ok().flatten()
 }
 
-/// Reads `dict`'s `/Filter` and `/DecodeParms` pipeline by the same rules as [`filters`], stopping
-/// at the first non-standard filter instead of refusing it ([`Reading::decoded_standard_within`]).
+/// Reads `dict`'s `/Filter` and `/DecodeParms` pipeline by the same rules as [`filters`], a
+/// reference that doesn't read taken for none as it takes one, stopping at the first
+/// non-standard filter instead of refusing it ([`Reading::decoded_standard_within`]).
 ///
 /// Leading standard filters (`FlateDecode`/`Fl`, `LZWDecode`/`LZW`, `ASCIIHexDecode`/`AHx`,
 /// `ASCII85Decode`/`A85`, `RunLengthDecode`/`RL`, and `/Crypt`) are validated and returned in

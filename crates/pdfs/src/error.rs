@@ -206,13 +206,20 @@ impl From<Pushed<Unreadable>> for Error {
 }
 
 impl Error {
-    /// The budget's running out, where that's why the call failed: this
-    /// crate's own ([`Error::Budget`]) or that of a crate below it that the
-    /// call reached, its error kept as that crate gives it (pdf-gfx's,
+    /// The call's budget running out, where that's why the call failed:
+    /// this crate's own ([`Error::Budget`]) or that of a crate below it that
+    /// the call reached, its error kept as that crate gives it (pdf-gfx's,
     /// pdf-annots', pdf-semantics' destinations', pdf-forms', pdf-images',
-    /// pdf-raster's, and pdf-linearize's plan's). So a caller can tell its
-    /// bounds running out from a constant the file was past, whichever crate
-    /// ran them out.
+    /// pdf-raster's, and pdf-linearize's plan's). So a caller can tell the
+    /// budget it gave running out, which a larger one may not, from a
+    /// constant the file was past, whichever crate ran it out. An object
+    /// past the reading's own bounds ([`Options::bounds`](crate::Options::bounds))
+    /// is no budget's: it's an [`Unreadable`] whose `why` is
+    /// [`Why::Bounds`](pdf_objects::Why::Bounds), which the crate that read
+    /// it gives in its own `Unreadable` arm, kept here whole (such as
+    /// [`Error::Gfx`] with pdf-gfx's `Error::Unreadable`). Each such arm is
+    /// the `Unreadable`, its words and its `source()`, so it's found by
+    /// matching those arms, not by walking `source()`.
     ///
     /// ```
     /// use pdfs::Error;

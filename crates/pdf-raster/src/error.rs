@@ -11,6 +11,12 @@ use crate::limits::LimitKind;
 ///
 /// An error of a crate below is that error: its words and its `source()`
 /// are the error's it holds, so pdf-objects' `chain` writes each cause once.
+/// It's kept whole, under an arm named for its crate, as pdfs' error keeps
+/// each crate's: what pdf-gfx, pdf-annots or pdf-forms say of the budget,
+/// or of an object that doesn't read, is in that crate's error
+/// ([`Error::Gfx`] with [`pdf_gfx::Error::Budget`] or
+/// [`pdf_gfx::Error::Unreadable`]), and this crate's own [`Error::Budget`]
+/// and [`Error::Unreadable`] are what the render reads and spends itself.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
