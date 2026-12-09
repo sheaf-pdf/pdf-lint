@@ -2,11 +2,12 @@
 
 Adobe's Compact Font Format (CFF, Technical Note #5176) and its Type 2 charstrings (Technical Note #5177), for untrusted input, in safe `no_std` Rust: every call bounded by limits its caller sets, no input able to make it panic, and each departure from the format said at its place in the data.
 
-**This version reads no font yet.** It holds what a call is bounded by, `Limits` spent through a `Budget`; the types a reader's faults are given in, a `Place` in the data's `Structure` and a `Sink`; and the format's fixed tables, which every font shares and none stores: its 391 standard strings, by `Sid`, and the charsets and encodings it predefines, `PredefinedCharset` and `PredefinedEncoding`.
+**This version reads no font yet.** It holds what a call is bounded by, `Limits` spent through a `Budget`; the types a reader's faults are given in, a `Place` in the data's `Structure` and a `Sink`; and the format's fixed tables, which every font shares and none stores: its 391 standard strings, by `Sid`; the charsets and encodings it predefines, `PredefinedCharset` and `PredefinedEncoding`; and the operators a DICT names its entries by, with their operands and defaults, in `dict`. A font's own data, its header, INDEXes and DICTs, its charset and encoding, and its charstrings, are for the versions that follow.
 
 ## Quickstart
 
 ```rust
+use cff_font::dict::{Number, Operator, Table};
 use cff_font::{Budget, Error, Exhausted, Limits, Place, Sink, Structure};
 use cff_font::{PredefinedCharset, PredefinedEncoding, Sid};
 
@@ -44,15 +45,25 @@ let a = PredefinedEncoding::Standard.sid(65);
 assert_eq!(a, Sid::new(34));
 assert_eq!(PredefinedCharset::IsoAdobe.gid(a), Some(34));
 assert_eq!(PredefinedCharset::IsoAdobe.sid(34), Some(a));
+
+// A DICT names its entries by operator, a code of one byte or two: 12 9 is
+// the Private DICT's BlueScale, a number, 0.039625 where a DICT lacks it.
+let blue_scale = Operator::from_code(0x0C09).unwrap();
+assert_eq!(blue_scale.name(), "BlueScale");
+assert_eq!(blue_scale.table(), Table::PrivateDict);
+let default = blue_scale.default_operands().unwrap();
+assert_eq!(default, [Number::Real(0.039625)]);
+assert_eq!(default[0].to_string(), "0.039625");
 ```
 
 ## The format's tables
 
-What every CFF font shares and none stores, as Technical Note #5176 gives it. Each table is typed from its appendix as printed, and the build checks every row: a standard string's SID and an encoding's code are its place, a charset's or encoding's name is its SID's standard string, and each table's count is the appendix's.
+What every CFF font shares and none stores, as Technical Note #5176 gives it. Each table is typed from the note as printed, and the build checks every row: a standard string's SID, an encoding's code and an operator's row are its place; a charset's or encoding's name is its SID's standard string; no two operators have one code, and each operator's default is one its operands' kind allows; and each table's count is the note's.
 
 - **The standard strings** (§10, Appendix A). `Sid` is the number a font names a string by. `Sid::standard` gives SIDs 0 to 390 their strings, `.notdef` to `Semibold`, as bytes; `Sid::string_index` gives a SID past them its place in the font's String INDEX, the SID less 391.
 - **The predefined charsets** (§13, Table 22, Appendix C). `PredefinedCharset::IsoAdobe`, `Expert` and `ExpertSubset`, IDs 0 to 2, name a font's glyphs by SID: GID 0 is `.notdef`, and 228, 165 and 86 glyphs follow it. `sid` gives a glyph's SID and `gid` a SID's glyph, each by a table. Both answer for the charset whole: a font may have fewer glyphs than its charset names, or more, and a reader holds the answers to the font's own glyph count.
 - **The predefined encodings** (§12, Table 16, Appendix B). `PredefinedEncoding::Standard` and `Expert`, IDs 0 and 1, give each of the 256 codes a SID, `.notdef`'s where a code isn't encoded: 149 codes are encoded in the Standard Encoding, 165 in the Expert. The glyph a code names is the one the font's charset names by that SID. The Standard Encoding is also how a Type 2 charstring's `seac` names the glyphs it's built of (#5177, Appendix C).
+- **The DICT operators** (§4; Tables 9, 10 and 23; Appendix H). A DICT is a font's key-value pairs, each written as its value's operands, numbers, followed by its key, an operator. `dict::Operator` is one of the 52 operators the note gives: the Top DICT's 25 (Table 9), the 9 a CIDFont's Top DICT adds (Table 10) and the Private DICT's 18 (Table 23). `Operator::from_code` takes a one-byte operator's byte, 0 to 21 but 12, or `0x0C00` and a two-byte operator's second byte, for the bytes `12 b1`, and gives `None` for a code Appendix H reserves, for the escape (12) alone and for a byte that begins a number; `Operator::code` gives the code back. Each operator has its name as the Tables print it (`Operator::name`, such as `isFixedPitch` or `BlueScale`), the kind of operands it takes (`Operator::operands`, a `dict::Operands`: Table 6's number, boolean, SID, array and delta, and the lists `ROS` and `Private` take), the table that gives it (`Operator::table`, a `dict::Table`), and, for 24 of the 52, the default a DICT without it implies (`Operator::default_operands`, `dict::Number`s, which `Display` writes as the Tables print them).
 
 ## Bounds
 

@@ -3,6 +3,7 @@
 //! tables' answers for any number. It's compiled only for tests and under
 //! cargo-fuzz's `--cfg fuzzing`.
 
+use crate::dict::{Operands, Operator};
 use crate::{Budget, Exhausted, Limits, PredefinedCharset, PredefinedEncoding, Sid};
 
 /// A budget's promises under any series of charges and releases: none panics,
@@ -139,17 +140,21 @@ fn working(budget: &mut Budget, before: &Budget, bytes: usize) -> bool {
 /// and never neither, and the String INDEX's index of one is the SID less the
 /// standard strings; a predefined charset's glyph and SID lead to each other,
 /// both ways; a predefined encoding gives a code a standard string's SID,
-/// one the charset of its name names; and an ID names its charset or
-/// encoding, and no other number names one.
+/// one the charset of its name names; an ID names its charset or encoding,
+/// and no other number names one; and a DICT operator's code leads back to
+/// it, every one-byte code from 0 to 21 but the escape is one, and an
+/// operator's default is one its operands' kind allows.
 ///
-/// Each two bytes are a number, big-endian, taken as a SID, a GID and an ID,
-/// and each of its bytes as a code; an odd last byte is left.
+/// Each two bytes are a number, big-endian, taken as a SID, a GID, an ID and
+/// an operator's code, and each of its bytes as a code of an encoding; an odd
+/// last byte is left.
 pub fn tables(data: &[u8]) {
     let (numbers, _) = data.as_chunks::<2>();
     for &number in numbers {
         let n = u16::from_be_bytes(number);
         sid(n);
         charsets(n);
+        operator(n);
         for code in number {
             encodings(code);
         }
@@ -207,6 +212,30 @@ fn charsets(n: u16) {
     match PredefinedEncoding::from_id(usize::from(n)) {
         Some(encoding) => assert_eq!(u16::from(encoding.id()), n),
         None => assert!(n > 1, "encoding ID {n}"),
+    }
+}
+
+/// What [`tables`] holds of DICT operator code `n`.
+fn operator(n: u16) {
+    let [first, second] = n.to_be_bytes();
+    let one_byte = first == 0 && second <= 21 && second != 12;
+    let Some(operator) = Operator::from_code(n) else {
+        assert!(!one_byte, "one-byte code {second} is no operator's");
+        return;
+    };
+    assert_eq!(operator.code(), n, "{operator:?}");
+    assert!(one_byte || first == 12, "{operator:?}'s code {n:#06x}");
+    let name = operator.name();
+    assert!(
+        !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphabetic()),
+        "{operator:?}'s name {name:?}"
+    );
+    if let Some(default) = operator.default_operands() {
+        match operator.operands() {
+            Operands::Number | Operands::Boolean => assert_eq!(default.len(), 1, "{operator:?}"),
+            Operands::Array => assert!(!default.is_empty(), "{operator:?}"),
+            kind => panic!("{operator:?}, of kind {kind:?}, has a default"),
+        }
     }
 }
 

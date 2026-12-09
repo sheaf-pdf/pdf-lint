@@ -7,10 +7,15 @@
 //! in, a [`Place`] in the data's [`Structure`] and a [`Sink`]; and what every
 //! font shares and none stores, as Technical Note #5176 gives it: the strings
 //! a font names things by, a [`Sid`], with the format's 391 standard strings
-//! (Appendix A), and the charsets and encodings the format predefines,
-//! [`PredefinedCharset`] (Appendix C) and [`PredefinedEncoding`] (Appendix B).
+//! (Appendix A); the charsets and encodings the format predefines,
+//! [`PredefinedCharset`] (Appendix C) and [`PredefinedEncoding`] (Appendix B);
+//! and the operators a DICT names its entries by, with their operands and
+//! defaults, [`dict::Operator`] (Tables 9, 10 and 23). A font's own data, its
+//! header, INDEXes and DICTs, its charset and encoding, and its charstrings,
+//! are for the versions that follow.
 //!
 //! ```
+//! use cff_font::dict::{Number, Operator, Table};
 //! use cff_font::{Budget, Error, Exhausted, Limits, Place, Sink, Structure};
 //! use cff_font::{PredefinedCharset, PredefinedEncoding, Sid};
 //!
@@ -48,6 +53,15 @@
 //! assert_eq!(a, Sid::new(34));
 //! assert_eq!(PredefinedCharset::IsoAdobe.gid(a), Some(34));
 //! assert_eq!(PredefinedCharset::IsoAdobe.sid(34), Some(a));
+//!
+//! // A DICT names its entries by operator, a code of one byte or two: 12 9 is
+//! // the Private DICT's BlueScale, a number, 0.039625 where a DICT lacks it.
+//! let blue_scale = Operator::from_code(0x0C09).unwrap();
+//! assert_eq!(blue_scale.name(), "BlueScale");
+//! assert_eq!(blue_scale.table(), Table::PrivateDict);
+//! let default = blue_scale.default_operands().unwrap();
+//! assert_eq!(default, [Number::Real(0.039625)]);
+//! assert_eq!(default[0].to_string(), "0.039625");
 //! ```
 //!
 //! # Bounds
@@ -98,6 +112,7 @@ extern crate alloc;
 extern crate std;
 
 mod charsets;
+pub mod dict;
 mod encodings;
 mod error;
 mod fault;
