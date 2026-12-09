@@ -75,6 +75,9 @@ struct Slot {
 pub(crate) enum Kind {
     /// A Top DICT: Table 9's operators, and Table 10's where it has `ROS`.
     Top,
+    /// A CIDFont's Font DICT (§18): Table 9's and Table 10's operators, as
+    /// a Top DICT's, whatever it has, as its `FontName` is Table 10's.
+    Font,
     /// A Private DICT: Table 23's.
     Private,
 }
@@ -423,7 +426,8 @@ impl Entry<'_> {
         if slot.is_some() {
             faults.fault(place, Fault::Repeated(operator));
         }
-        if matches!(operator, Operator::Ros | Operator::SyntheticBase) && !self.first {
+        let first_operator = matches!(operator, Operator::Ros | Operator::SyntheticBase);
+        if first_operator && kind == Kind::Top && !self.first {
             faults.fault(place, Fault::NotFirst(operator));
         }
         *slot = Some(Kept {
@@ -453,7 +457,7 @@ fn finish<S: Sink<Fault>>(
                 }
             }
         }
-        Kind::Top => {}
+        Kind::Top | Kind::Font => {}
         // A fault-only check, skipped where the sink wants none.
         Kind::Private if !faults.wants() => {}
         Kind::Private => {
@@ -478,7 +482,7 @@ fn finish<S: Sink<Fault>>(
 /// say: Table 10's in a Top DICT are held to `ROS` at the DICT's end.
 fn given(kind: Kind, operator: Operator) -> bool {
     match kind {
-        Kind::Top => operator.table() != Table::PrivateDict,
+        Kind::Top | Kind::Font => operator.table() != Table::PrivateDict,
         Kind::Private => operator.table() == Table::PrivateDict,
     }
 }
@@ -568,6 +572,7 @@ mod tests {
     fn read_under(bytes: &[u8], kind: Kind, caps: Caps) -> (Dict<'_>, Vec<(Place, Fault)>) {
         let structure = match kind {
             Kind::Top => Structure::TopDictIndex,
+            Kind::Font => Structure::FontDictIndex,
             Kind::Private => Structure::PrivateDict,
         };
         let place = Place::new(structure, AT);
@@ -802,6 +807,7 @@ mod tests {
             let (dict, faults) = read(&bytes, kind);
             let at = match kind {
                 Kind::Top => top(0),
+                Kind::Font => unreachable!("no case is a Font DICT's"),
                 Kind::Private => private(0),
             };
             assert_eq!(
@@ -982,6 +988,40 @@ mod tests {
         assert_eq!(faults, [(top(count.len()), Fault::NotFirst(Operator::Ros))]);
         assert_eq!(dict.integer(Operator::CidCount), Some(8720));
         assert!(dict.get(Operator::Ros).is_some());
+    }
+
+    /// A Font DICT takes Table 9's and Table 10's operators, its own
+    /// `FontName` and `Private` among them, with no `ROS`; a Private DICT's
+    /// is misplaced in it; and no operator there need be its first.
+    #[test]
+    fn a_font_dict_takes_the_top_dicts_operators_and_table_10s() {
+        let font_name = entry(&[391], Operator::FontName);
+        let before = [
+            font_name.clone(),
+            entry(&[1, 0, 0, 1, 0, 0], Operator::FontMatrix),
+            entry(&[8720], Operator::CidCount),
+        ]
+        .concat();
+        let bytes = [
+            before.clone(),
+            entry(&[40], Operator::StdHw),
+            entry(&[0, 0], Operator::Private),
+            entry(&[391, 392, 0], Operator::Ros),
+        ]
+        .concat();
+        let (dict, faults) = read(&bytes, Kind::Font);
+        let place = |offset| Place::new(Structure::FontDictIndex, AT + offset);
+        let std_hw = before.len();
+        assert_eq!(faults, [(place(std_hw), Fault::Misplaced(Operator::StdHw))]);
+        assert_eq!(dict.sid(Operator::FontName), Some(Sid::new(391)));
+        assert_eq!(dict.get(Operator::FontMatrix).map(<[Number]>::len), Some(6));
+        assert_eq!(dict.integer(Operator::CidCount), Some(8720));
+        assert_eq!(dict.get(Operator::Private), Some(&integers(&[0, 0])[..]));
+        assert!(dict.get(Operator::Ros).is_some(), "kept, and not first");
+        assert_eq!(dict.get(Operator::StdHw), None);
+        // In a Top DICT without `ROS`, Table 10's are set aside.
+        let (_, faults) = read(&font_name, Kind::Top);
+        assert_eq!(faults, [(top(0), Fault::Misplaced(Operator::FontName))]);
     }
 
     /// `SyntheticBase` not first is kept with a fault, as `ROS` is.

@@ -250,6 +250,15 @@ pub const DICT_OPERANDS: usize = 48;
 /// drops isn't 0; zeros past them only move the decimal point.
 pub const DECIMAL_DIGITS: usize = 19;
 
+/// The most Font DICTs a CIDFont's glyphs can take (Technical Note #5176,
+/// §19), 256, a limit of the third kind, where the note stops: FDSelect
+/// gives a glyph its Font DICT by an index of one byte, a Card8 (Tables 27
+/// and 29), so a Font DICT past the 256th is one no glyph can take.
+///
+/// A CIDFont whose Font DICT INDEX holds more has its first 256 read and the
+/// rest left, with [`Fault::FontDicts`](crate::Fault::FontDicts).
+pub const FONT_DICTS: usize = 256;
+
 // The rest of the third kind's constants are the charstring analyzer's, the
 // crate's own until it makes them public. Until then the readers read them
 // only through `Caps::DEFAULT`, and its fields for them nothing but the tests.
@@ -482,6 +491,8 @@ mod tests {
     fn the_caps_are_the_technical_notes_numbers() {
         assert_eq!(DICT_OPERANDS, 48);
         assert_eq!(DECIMAL_DIGITS, 19);
+        assert_eq!(FONT_DICTS, 256);
+        assert_eq!(FONT_DICTS, usize::from(u8::MAX) + 1, "a Card8's values");
         assert_eq!(ARGUMENT_STACK, 48);
         assert_eq!(STEM_HINTS, 96);
         assert_eq!(SUBR_DEPTH, 10);

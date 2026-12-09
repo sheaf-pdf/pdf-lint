@@ -1,6 +1,6 @@
-//! A font of a set (Technical Note #5176, §§9-16, 18): its Top DICT, its
-//! CharStrings INDEX, and its Private DICT and Local Subrs, each read whole,
-//! once, at the read.
+//! A font of a set (Technical Note #5176, §§9-19): its Top DICT, its
+//! CharStrings INDEX, and its Private DICT and Local Subrs, or a CIDFont's
+//! Font DICTs, theirs and its FDSelect, each read whole, once, at the read.
 
 use core::fmt;
 
@@ -12,11 +12,18 @@ use crate::limits::Budget;
 use crate::set::FontSet;
 use crate::strings::Sid;
 
+mod cid;
+
+use cid::Cid;
+#[cfg(any(test, fuzzing))]
+pub(crate) use cid::FONT_DICT_BYTES;
+
 /// One font of a [`FontSet`], read whole by [`FontSet::font`]: its Top DICT
 /// (§9), its CharStrings INDEX (§14), and a name-keyed font's Private DICT
-/// and Local Subrs (§§15-16). A CIDFont (§18) is read as far as its Top DICT
-/// and its charstrings: its Font DICTs, its charset and a name-keyed font's
-/// encoding are for the versions that follow.
+/// and Local Subrs (§§15-16), or a CIDFont's (§18) Font DICTs, each with its
+/// Private DICT and Local Subrs, and its FDSelect, which gives each glyph
+/// its Font DICT (§19). Its charset and a name-keyed font's encoding are for
+/// the versions that follow.
 ///
 /// Every structure was read and held to the format once, at the read, so its
 /// lookups are `&self`, can't fail, and cost a step a lookup whatever the
@@ -42,10 +49,37 @@ pub struct Font<'a> {
     global_subrs: Subrs<'a>,
     /// The set's String INDEX.
     strings: Index<'a>,
-    /// A name-keyed font's Private DICT.
-    private: Option<Private<'a>>,
+    /// A name-keyed font's Private DICT, or a CIDFont's Font DICTs.
+    keying: Keying<'a>,
     /// The working memory its tables hold.
     held: usize,
+}
+
+/// What a font's glyphs are keyed by (§18), and so where their Private
+/// DICTs are.
+// One a font, held in it: a name-keyed font's Private DICT inline, its size
+// a `Dict`'s slot for each operator, is no more than the font held before.
+#[allow(clippy::large_enum_variant)]
+enum Keying<'a> {
+    /// A name-keyed font's: its own Private DICT, which every glyph takes.
+    Name(Private<'a>),
+    /// A CIDFont's: its Font DICTs, and which each glyph takes.
+    Cid(Cid<'a>),
+}
+
+/// A CIDFont's registry, ordering and supplement (§18, Table 10's `ROS`),
+/// which name the character collection its CIDs are of: `Adobe`, `Japan1`
+/// and 6 for Adobe-Japan1-6, say.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct Ros {
+    /// The registry's SID, whose string ([`Font::string`]) is its name.
+    pub registry: Sid,
+    /// The ordering's SID.
+    pub ordering: Sid,
+    /// The supplement: a number, an integer in every font that keeps to the
+    /// CIDFont specifications, read as the DICT gives it.
+    pub supplement: Number,
 }
 
 impl<'a> Font<'a> {
@@ -72,6 +106,25 @@ impl<'a> Font<'a> {
     #[must_use]
     pub const fn is_cid(&self) -> bool {
         self.cid
+    }
+
+    /// A CIDFont's registry, ordering and supplement, its Top DICT's `ROS`
+    /// (§18); `None` for a name-keyed font, which has none.
+    #[must_use]
+    pub fn ros(&self) -> Option<Ros> {
+        match *self.top.get(Operator::Ros)? {
+            // The read held its two SIDs to 0 to 65,535.
+            [
+                Number::Integer(registry),
+                Number::Integer(ordering),
+                supplement,
+            ] => Some(Ros {
+                registry: Sid::new(u16::try_from(registry).ok()?),
+                ordering: Sid::new(u16::try_from(ordering).ok()?),
+                supplement,
+            }),
+            _ => None,
+        }
     }
 
     /// The font's matrix, its Top DICT's `FontMatrix`, or Table 9's default,
@@ -132,38 +185,61 @@ impl<'a> Font<'a> {
         }
     }
 
-    /// How many Private DICTs the font has: one for a name-keyed font. This
-    /// version reads no CIDFont's Font DICTs, whose Private DICTs a CIDFont's
-    /// are (§18), so it gives 0 for one.
+    /// How many Font DICTs a CIDFont has (§18), each with its Private DICT,
+    /// as many as its Font DICT INDEX holds up to
+    /// [`FONT_DICTS`](crate::FONT_DICTS); and 1 for a name-keyed font, its
+    /// one Private DICT. So [`Font::private`] gives one for each `fd` below
+    /// it.
     #[must_use]
-    pub const fn fd_count(&self) -> usize {
-        match self.private {
-            Some(_) => 1,
-            None => 0,
+    pub fn fd_count(&self) -> usize {
+        match &self.keying {
+            Keying::Name(_) => 1,
+            Keying::Cid(cid) => cid.fd_count(),
         }
     }
 
-    /// The index of the Font DICT glyph `gid` takes (§19): 0 for each glyph of
-    /// a name-keyed font, whose one Private DICT serves them all; `None` for
-    /// a GID past the last, and for a CIDFont's glyph, as this version reads
-    /// no FDSelect.
+    /// The index of the Font DICT glyph `gid` takes (§19), below
+    /// [`Font::fd_count`]: a CIDFont's FDSelect's, or 0 for a CIDFont of one
+    /// Font DICT without one ([`Fault::NoFdSelect`]); 0 for each glyph of a
+    /// name-keyed font, whose one Private DICT serves them all. `None` for a
+    /// GID past the last.
     #[must_use]
     pub fn fd_index(&self, gid: u16) -> Option<u8> {
-        (self.private.is_some() && usize::from(gid) < self.glyph_count()).then_some(0)
-    }
-
-    /// The Private DICT `fd` (§15): a name-keyed font's own at 0. `None` for
-    /// another `fd`, and for a CIDFont, whose Font DICTs this version doesn't
-    /// read.
-    #[must_use]
-    pub fn private(&self, fd: usize) -> Option<&Private<'a>> {
-        match fd {
-            0 => self.private.as_ref(),
-            _ => None,
+        if usize::from(gid) >= self.glyph_count() {
+            return None;
+        }
+        match &self.keying {
+            Keying::Name(_) => Some(0),
+            Keying::Cid(cid) => Some(cid.fd_index(gid)),
         }
     }
 
-    /// The Private DICT glyph `gid` takes ([`Font::fd_index`]).
+    /// A CIDFont's Font DICT `fd` (§18), Table 9's and Table 10's operators
+    /// for the glyphs that take it (its `FontName`, its `FontMatrix`, its
+    /// `Private`); `None` for an `fd` past [`Font::fd_count`], and for a
+    /// name-keyed font, which has none.
+    #[must_use]
+    pub fn font_dict(&self, fd: usize) -> Option<&Dict<'a>> {
+        match &self.keying {
+            Keying::Name(_) => None,
+            Keying::Cid(cid) => cid.font_dict(fd),
+        }
+    }
+
+    /// The Private DICT `fd` (§15): a CIDFont's Font DICT `fd`'s, or a
+    /// name-keyed font's own at 0. `None` for an `fd` past
+    /// [`Font::fd_count`].
+    #[must_use]
+    pub fn private(&self, fd: usize) -> Option<&Private<'a>> {
+        match (&self.keying, fd) {
+            (Keying::Name(private), 0) => Some(private),
+            (Keying::Name(_), _) => None,
+            (Keying::Cid(cid), fd) => cid.private(fd),
+        }
+    }
+
+    /// The Private DICT glyph `gid` takes, its Font DICT's
+    /// ([`Font::fd_index`]); `None` for a GID past the last.
     #[must_use]
     pub fn private_for(&self, gid: u16) -> Option<&Private<'a>> {
         self.private(usize::from(self.fd_index(gid)?))
@@ -197,9 +273,20 @@ impl fmt::Debug for Font<'_> {
             .field("top", &self.top)
             .field("charstrings", &self.charstrings)
             .field("global_subrs", &self.global_subrs)
-            .field("private", &self.private)
+            .field("keying", &self.keying)
             .field("held", &self.held)
             .finish()
+    }
+}
+
+/// A name-keyed font's Private DICT, or a CIDFont's Font DICTs: never a
+/// byte of the data, as theirs don't give one.
+impl fmt::Debug for Keying<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Keying::Name(private) => f.debug_tuple("Name").field(private).finish(),
+            Keying::Cid(cid) => f.debug_tuple("Cid").field(cid).finish(),
+        }
     }
 }
 
@@ -385,13 +472,24 @@ fn read_font<'a, S: Sink<Fault>>(
     let charstring_type = charstring_type(&top);
     let global_subrs = Subrs::new(*set.global_subrs(), charstring_type);
 
-    // A CIDFont's Private DICTs are its Font DICTs', which this version
-    // doesn't read.
-    let private = match cid {
-        true => None,
-        false => Some(private(data, &top, context, budget, faults)?),
+    // A name-keyed font's Private DICT is its Top DICT's; a CIDFont's are
+    // its Font DICTs' (§18).
+    let keying = match cid {
+        false => {
+            let private = private(data, &top, charstring_type, context, budget, faults)?;
+            Keying::Name(private)
+        }
+        true => {
+            let glyphs = charstrings.len();
+            let cid = Cid::read(data, &top, glyphs, charstring_type, context, budget, faults)?;
+            Keying::Cid(cid)
+        }
     };
-    let held = top.held() + private.as_ref().map_or(0, Private::held);
+    let held = top.held()
+        + match &keying {
+            Keying::Name(private) => private.held(),
+            Keying::Cid(cid) => cid.held(),
+        };
     Ok(Font {
         index,
         name,
@@ -400,17 +498,19 @@ fn read_font<'a, S: Sink<Fault>>(
         charstrings,
         global_subrs,
         strings: *set.strings(),
-        private,
+        keying,
         held,
     })
 }
 
-/// Reads the Private DICT `dict`'s `Private` gives (§15), and the Local
-/// Subrs its `Subrs` gives (§16); one of no bytes where `dict` has no
-/// `Private`, with [`Fault::NoPrivate`].
+/// Reads the Private DICT `dict`'s `Private` gives (§15), a name-keyed
+/// font's Top DICT or a CIDFont's Font DICT, and the Local Subrs its `Subrs`
+/// gives (§16), with the bias for the font's `charstring_type`; one of no
+/// bytes where `dict` has no `Private`, with [`Fault::NoPrivate`].
 fn private<'a, S: Sink<Fault>>(
     data: &'a [u8],
     dict: &Dict<'a>,
+    charstring_type: i32,
     context: Context,
     budget: &mut Budget,
     faults: &mut S,
@@ -449,7 +549,7 @@ fn private<'a, S: Sink<Fault>>(
                 return Err(Error::Malformed { place, why });
             };
             let index = Index::read(data, at, Structure::LocalSubrIndex, budget)?;
-            Some(Subrs::new(index, charstring_type(dict)))
+            Some(Subrs::new(index, charstring_type))
         }
     };
     Ok(Private {
@@ -653,33 +753,6 @@ mod tests {
         assert_eq!(font.global_subrs().bias(), 0);
         assert_eq!(font.private(0).unwrap().local_subrs().unwrap().bias(), 0);
         assert_eq!(font.global_subrs().get(0), Some(&[11][..]));
-    }
-
-    /// A CIDFont is read as far as its Top DICT and its charstrings: no
-    /// Private DICT, and no `NoPrivate` for its lack.
-    #[test]
-    fn a_cid_font_reads_its_top_dict_and_charstrings_alone() {
-        let built = Built {
-            top: vec![
-                entry(&[392, 393, 0], Operator::Ros),
-                entry(&[8720], Operator::CidCount),
-                entry(&[388], Operator::Weight),
-            ],
-            private_entry: false,
-            ..Built::default()
-        }
-        .build();
-        let font = clean(&built.data);
-        assert!(font.is_cid());
-        assert_eq!(font.top_dict().integer(Operator::CidCount), Some(8720));
-        assert_eq!(font.glyph_count(), 2);
-        assert_eq!(font.fd_count(), 0);
-        assert_eq!(font.fd_index(0), None);
-        assert!(font.private(0).is_none());
-        assert!(font.private_for(0).is_none());
-        // Only the Top DICT's kept operands are held: ROS 3, CIDCount, Weight
-        // and CharStrings.
-        assert_eq!(font.held(), 6 * size_of::<Number>());
     }
 
     /// A name-keyed font without `Private` reads one of no bytes, with the

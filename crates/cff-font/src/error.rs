@@ -70,12 +70,21 @@ pub enum Error {
         place: Place,
     },
     /// A DICT lacks an operator the font can't be read without: a Top DICT's
-    /// `CharStrings` (§14), where the font's glyphs are. An entry set aside
-    /// for a fault is lacking too.
+    /// `CharStrings` (§14), where the font's glyphs are; a CIDFont's
+    /// `FDArray` (§18), where its Font DICTs are; or the `FDSelect` (§19) of
+    /// a CIDFont of more than one Font DICT, which says which each glyph
+    /// takes. An entry set aside for a fault is lacking too.
     #[error("the font has no {}, which it can't be read without", operator.name())]
     Missing {
         /// The operator lacking.
         operator: Operator,
+    },
+    /// A CIDFont's Font DICT INDEX is empty, where each of its glyphs takes
+    /// a Font DICT (§§18, 19). Placed at the INDEX.
+    #[error("the CIDFont has no Font DICT: its {place} is empty")]
+    NoFontDicts {
+        /// The Font DICT INDEX.
+        place: Place,
     },
     /// The font is a synthetic font (§17), a base font of the set seen
     /// through another matrix or encoding, which this reader doesn't read: its
@@ -110,11 +119,33 @@ pub enum Malformed {
     /// would end before it begins (§5). Placed at the offset.
     #[error("an offset less than the one before it")]
     Offsets,
-    /// A DICT's offset to a structure (a Top DICT's `CharStrings` or
-    /// `Private`, a Private DICT's `Subrs`) reaches past the data's end.
-    /// Placed at the DICT entry that gives it.
+    /// A DICT's offset to a structure (a Top DICT's `CharStrings`,
+    /// `Private`, `FDArray` or `FDSelect`, a Font DICT's `Private`, a Private
+    /// DICT's `Subrs`) reaches past the data's end. Placed at the DICT entry
+    /// that gives it.
     #[error("an offset past the data's end")]
     Offset,
+    /// A structure's format byte is one Technical Note #5176 doesn't give
+    /// it: an FDSelect's other than 0 and 3 (§19; format 4 is CFF2's).
+    /// Placed at the byte.
+    #[error("format {0}, which the format doesn't give the structure")]
+    Format(u8),
+    /// An FDSelect of format 3's first range doesn't begin at GID 0, so the
+    /// glyphs before it take no Font DICT (§19). Placed at the range.
+    #[error("a first range at GID {0}, where it's at GID 0")]
+    FirstRange(u16),
+    /// An FDSelect of format 3's ranges don't cover the font's glyphs (§19):
+    /// it has none; a range's first GID is less than the one before it; or
+    /// the sentinel, one past the last glyph the ranges cover, is less than
+    /// the font's glyph count. Placed at the range count where there's no
+    /// range, and else at the range or the sentinel that's less.
+    #[error("FDSelect ranges that don't cover the font's glyphs")]
+    Ranges,
+    /// A glyph's Font DICT, as FDSelect gives it (§19), is past the Font
+    /// DICTs the font has, or past the [`FONT_DICTS`](crate::FONT_DICTS)
+    /// read. Placed at the byte that gives it.
+    #[error("a glyph's Font DICT {0}, past those the font has")]
+    FontDict(u8),
 }
 
 #[cfg(test)]
@@ -140,11 +171,12 @@ mod tests {
             Error::NoGlyphs { .. } => 6,
             Error::Missing { .. } => 7,
             Error::Synthetic { .. } => 8,
+            Error::NoFontDicts { .. } => 9,
         }
     }
 
     /// How many [`variant`] numbers.
-    const ERRORS: usize = 9;
+    const ERRORS: usize = 10;
 
     /// Each malformation's number, as [`variant`] is each error's.
     fn malformation(why: &Malformed) -> usize {
@@ -154,11 +186,15 @@ mod tests {
             Malformed::FirstOffset(_) => 2,
             Malformed::Offsets => 3,
             Malformed::Offset => 4,
+            Malformed::Format(_) => 5,
+            Malformed::FirstRange(_) => 6,
+            Malformed::Ranges => 7,
+            Malformed::FontDict(_) => 8,
         }
     }
 
     /// How many [`malformation`] numbers.
-    const MALFORMATIONS: usize = 5;
+    const MALFORMATIONS: usize = 9;
 
     /// Reads `data`'s set under `limits`, and then its font `font` where
     /// there's one to read, for the error.
@@ -204,6 +240,9 @@ mod tests {
             ..Font::default()
         }
         .build();
+        let mut no_font_dicts = Font::cid();
+        no_font_dicts.cid.as_mut().unwrap().font_dicts.clear();
+        let no_font_dicts = no_font_dicts.build();
         let made = [
             (
                 font.data.clone(),
@@ -267,6 +306,17 @@ mod tests {
                 Some(0),
                 Error::Synthetic { base: 0 },
             ),
+            (
+                no_font_dicts.data.clone(),
+                Limits::DEFAULT,
+                Some(0),
+                Error::NoFontDicts {
+                    place: Place::new(
+                        Structure::FontDictIndex,
+                        no_font_dicts.fd_array.as_ref().unwrap().start,
+                    ),
+                },
+            ),
         ];
         let mut made_each = [false; ERRORS];
         for (data, limits, font, made) in made {
@@ -321,6 +371,34 @@ mod tests {
                 Malformed::Offset,
             ),
         ];
+        // A CIDFont of four glyphs and two Font DICTs, its FDSelect's bytes
+        // `fd_select`, and the place `offset` bytes into it.
+        let cid = |fd_select: Vec<u8>, offset: usize| {
+            let mut font = Font::cid();
+            font.cid.as_mut().unwrap().fd_select = Some(fd_select);
+            let font = font.build();
+            let at = font.fd_select.unwrap() + offset;
+            (font.data, Place::new(Structure::FdSelect, at), ())
+        };
+        let cids = [
+            (cid(vec![4, 0, 1, 0, 0, 0, 0, 4], 0), Malformed::Format(4)),
+            (
+                cid(fixture::fd_select_3(&[(1, 0)], 4), 3),
+                Malformed::FirstRange(1),
+            ),
+            (
+                cid(fixture::fd_select_3(&[(0, 0), (2, 1)], 3), 3 + 6),
+                Malformed::Ranges,
+            ),
+            (
+                cid(fixture::fd_select_0(&[0, 0, 1, 2]), 1 + 3),
+                Malformed::FontDict(2),
+            ),
+        ];
+        let made = made.into_iter().chain(
+            cids.into_iter()
+                .map(|((data, place, ()), why)| (data, place, why)),
+        );
         let mut made_each = [false; MALFORMATIONS];
         for (data, place, why) in made {
             assert_eq!(

@@ -89,10 +89,10 @@ pub enum Fault {
     #[error("{} given twice in a DICT", .0.name())]
     Repeated(Operator),
     /// An operator of another DICT: a Private DICT's (Table 23) in a Top
-    /// DICT, a Top DICT's or a CIDFont's (Tables 9 and 10) in a Private DICT
-    /// (`PostScript` among them, Appendix F), or a CIDFont's (Table 10) in a
-    /// font whose Top DICT has no `ROS` (§18). The entry is set aside. Placed
-    /// at the entry.
+    /// DICT or a CIDFont's Font DICT, a Top DICT's or a CIDFont's (Tables 9
+    /// and 10) in a Private DICT (`PostScript` among them, Appendix F), or a
+    /// CIDFont's (Table 10) in a font whose Top DICT has no `ROS` (§18). The
+    /// entry is set aside. Placed at the entry.
     #[error("{} in a DICT it isn't given for", .0.name())]
     Misplaced(Operator),
     /// `OtherBlues` before `BlueValues`, or `FamilyOtherBlues` before
@@ -130,12 +130,40 @@ pub enum Fault {
     NotFirst(Operator),
 
     // A font's faults.
-    /// A name-keyed font's Top DICT has no `Private`, where a font has a
-    /// Private DICT, of a length of 0 at the least (§15): it's read as one of
-    /// a length of 0, whose operators take their defaults. Placed at the Top
-    /// DICT.
+    /// A name-keyed font's Top DICT, or a CIDFont's Font DICT, has no
+    /// `Private`, where each has a Private DICT, of a length of 0 at the
+    /// least (§§15, 18): it's read as one of a length of 0, whose operators
+    /// take their defaults. Placed at the Top DICT or the Font DICT.
     #[error("a font without a Private DICT")]
     NoPrivate,
+
+    // A CIDFont's faults (§§18, 19).
+    /// A CIDFont's Font DICT INDEX holds more Font DICTs than
+    /// [`FONT_DICTS`](crate::FONT_DICTS), 256, the most FDSelect's one-byte
+    /// index can give a glyph (§19): the first 256 are read, and the rest,
+    /// which no glyph can take, are left. Placed at the INDEX.
+    #[error("{count} Font DICTs, where a glyph can take one of the first 256")]
+    FontDicts {
+        /// How many Font DICTs the INDEX holds.
+        count: usize,
+    },
+    /// A range of an FDSelect of format 3 covers no glyph: its first GID is
+    /// the next range's, or the sentinel's (§19). It's read as covering none,
+    /// and its Font DICT isn't held to the font's. Placed at the range.
+    #[error("an FDSelect range of no glyph")]
+    EmptyRange,
+    /// An FDSelect of format 3's sentinel is past the font's glyph count,
+    /// where it's the count (§19): the ranges, or the parts of them, past the
+    /// last glyph are left, and their Font DICTs aren't held to the font's.
+    /// Placed at the sentinel.
+    #[error("an FDSelect sentinel past the font's glyphs")]
+    SentinelPastGlyphs,
+    /// A CIDFont's Top DICT has no `FDSelect`, which it includes (§18), and
+    /// one Font DICT: every glyph takes it, the one there is. (Of more than
+    /// one, which each glyph takes can't be read, and that's
+    /// [`Error::Missing`](crate::Error::Missing).) Placed at the Top DICT.
+    #[error("a CIDFont without FDSelect")]
+    NoFdSelect,
 }
 
 /// One of the structures CFF data is laid out in, as Technical Note #5176's
@@ -364,11 +392,15 @@ mod tests {
             Fault::NoString(_) => 15,
             Fault::NotFirst(_) => 16,
             Fault::NoPrivate => 17,
+            Fault::FontDicts { .. } => 18,
+            Fault::EmptyRange => 19,
+            Fault::SentinelPastGlyphs => 20,
+            Fault::NoFdSelect => 21,
         }
     }
 
     /// How many [`variant`] numbers.
-    const FAULTS: usize = 18;
+    const FAULTS: usize = 22;
 
     /// Each fault, made by a fixture of its own, at the place the builder
     /// says: the set's read, then its first font's where the fixture is a
@@ -430,12 +462,39 @@ mod tests {
         let lossy = private(&[[real("12345678901234567891"), op(Operator::BlueScale)].concat()]);
         let past_max = top(&[entry(&[65_000], Operator::Notice)]);
         let no_string = top(&[entry(&[400], Operator::Copyright)]);
-        let not_first = top(&[entry(&[392, 393, 0], Operator::Ros)]);
+        let not_first = {
+            let mut font = Font::cid();
+            font.top.swap(0, 1);
+            font.build()
+        };
         let no_private = Font {
             private_entry: false,
             ..Font::default()
         }
         .build();
+        // A CIDFont of the default's, its Font DICTs and FDSelect changed.
+        let cid = |change: &dyn Fn(&mut fixture::Cid)| {
+            let mut font = Font::cid();
+            change(font.cid.as_mut().unwrap());
+            font.build()
+        };
+        let font_dicts = cid(&|cid| {
+            cid.font_dicts = vec![fixture::FontDict::of(Vec::new(), Vec::new()); 257];
+            cid.fd_select = Some(fixture::fd_select_0(&[0, 1, 255, 2]));
+        });
+        let empty_range = cid(&|cid| {
+            cid.fd_select = Some(fixture::fd_select_3(&[(0, 0), (2, 0), (2, 1)], 4));
+        });
+        let sentinel = cid(&|cid| {
+            cid.fd_select = Some(fixture::fd_select_3(&[(0, 0), (2, 1), (4, 9)], 9));
+        });
+        let no_fd_select = cid(&|cid| {
+            cid.font_dicts.truncate(1);
+            cid.fd_select = None;
+        });
+        let fd_select = |font: &fixture::FontAt, offset: usize| {
+            Place::new(Structure::FdSelect, font.fd_select.unwrap() + offset)
+        };
 
         let last = |entries: &[usize]| *entries.last().unwrap();
         // Each fixture's data, whether it's a font's, and the faults it gives.
@@ -579,7 +638,7 @@ mod tests {
                 not_first.data.clone(),
                 true,
                 vec![(
-                    top_dict(not_first.top_entries[5]),
+                    top_dict(not_first.top_entries[1]),
                     Fault::NotFirst(Operator::Ros),
                 )],
             ),
@@ -587,6 +646,32 @@ mod tests {
                 no_private.data.clone(),
                 true,
                 vec![(top_dict(no_private.top), Fault::NoPrivate)],
+            ),
+            (
+                font_dicts.data.clone(),
+                true,
+                vec![(
+                    Place::new(
+                        Structure::FontDictIndex,
+                        font_dicts.fd_array.as_ref().unwrap().start,
+                    ),
+                    Fault::FontDicts { count: 257 },
+                )],
+            ),
+            (
+                empty_range.data.clone(),
+                true,
+                vec![(fd_select(&empty_range, 3 + 3), Fault::EmptyRange)],
+            ),
+            (
+                sentinel.data.clone(),
+                true,
+                vec![(fd_select(&sentinel, 3 + 9), Fault::SentinelPastGlyphs)],
+            ),
+            (
+                no_fd_select.data.clone(),
+                true,
+                vec![(top_dict(no_fd_select.top), Fault::NoFdSelect)],
             ),
         ];
         let mut made_each = [false; FAULTS];
