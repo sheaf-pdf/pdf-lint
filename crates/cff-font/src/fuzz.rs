@@ -2971,13 +2971,16 @@ mod tests {
             for fault in &faults {
                 assert!(reached.faulted(fault), "{body}: {fault:?}");
             }
+            // Closures made, of a shared global subroutine among them, and
+            // refused as a glyph's analysis isn't; and analyses and closures
+            // held to the memory they took.
+            assert!(reached.closures > 0 && reached.shared > 0, "{body}");
+            for why in &closures {
+                assert!(reached.refused(why, false), "{body}: {why:?}");
+            }
+            assert!(reached.held > 0, "{body}");
         }
-        let closed = &reached[1];
-        assert!(closed.closures > 0 && closed.shared > 0, "{closed:?}");
-        assert!(closed.summarised > 0, "{closed:?}");
-        for why in &closures {
-            assert!(closed.refused(why, false), "programs: {why:?}");
-        }
+        assert!(reached[1].summarised > 0, "{:?}", reached[1]);
 
         for name in ["charstring-calls", "charstring-cid", "charstring-hints"] {
             let seed = program_seeds().into_iter().find(|seed| seed.name == name);

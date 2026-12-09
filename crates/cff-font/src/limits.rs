@@ -108,6 +108,10 @@ pub struct Budget {
     limits: Limits,
     working: usize,
     work: u64,
+    /// The most working memory held at once, for the tests and the fuzz
+    /// bodies, which hold a call to it and to a byte less.
+    #[cfg(any(test, fuzzing))]
+    peak: usize,
 }
 
 impl Budget {
@@ -118,6 +122,8 @@ impl Budget {
             limits,
             working: 0,
             work: 0,
+            #[cfg(any(test, fuzzing))]
+            peak: 0,
         }
     }
 
@@ -159,6 +165,10 @@ impl Budget {
         match self.working.checked_add(bytes) {
             Some(next) if next <= self.limits.working => {
                 self.working = next;
+                #[cfg(any(test, fuzzing))]
+                {
+                    self.peak = self.peak.max(next);
+                }
                 Ok(())
             }
             _ => Err(Exhausted::Working {
@@ -174,6 +184,13 @@ impl Budget {
     /// what is.
     pub fn release_working(&mut self, bytes: usize) {
         self.working = self.working.saturating_sub(bytes);
+    }
+
+    /// The most working memory held at once so far, for the tests and the
+    /// fuzz bodies.
+    #[cfg(any(test, fuzzing))]
+    pub(crate) const fn working_peak(&self) -> usize {
+        self.peak
     }
 
     /// The units of work charged so far.
@@ -435,6 +452,21 @@ mod tests {
         let mut fresh = Budget::new(Limits::DEFAULT.with_working(100));
         assert!(fresh.charge_working(101).is_err());
         assert_eq!(fresh.working_used(), 0);
+    }
+
+    /// The peak is the most held at once: a release lowers what's held and
+    /// not the peak, and a refused charge moves neither.
+    #[test]
+    fn the_peak_is_the_most_working_memory_held_at_once() {
+        let mut budget = Budget::new(Limits::DEFAULT.with_working(100));
+        budget.charge_working(60).unwrap();
+        budget.release_working(50);
+        budget.charge_working(30).unwrap();
+        assert_eq!((budget.working_used(), budget.working_peak()), (40, 60));
+        assert!(budget.charge_working(61).is_err());
+        assert_eq!((budget.working_used(), budget.working_peak()), (40, 60));
+        budget.charge_working(60).unwrap();
+        assert_eq!(budget.working_peak(), 100);
     }
 
     #[test]

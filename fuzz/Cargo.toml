@@ -60,8 +60,9 @@
 # bytes and the transient array, the same through any sink with the same
 # work, its faults no more than its work and each placed with its glyph, a
 # refusal placed in the INDEX of the program it names, its working memory
-# given back, its work met exactly and one unit short refused, and each
-# glyph's width its Private DICT's; and `cff_font::fuzz::programs`, the
+# given back, its work and memory met exactly, one unit short and a byte
+# short refused, and each glyph's width its Private DICT's, and the closure
+# of the glyphs analysed made so; and `cff_font::fuzz::programs`, the
 # input cut into a glyph's charstrings and local and global subroutines,
 # built as a name-keyed font or a CIDFont of two Font DICTs, every glyph
 # analysed with the same promises, the closure of every glyph made through

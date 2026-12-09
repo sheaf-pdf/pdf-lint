@@ -1,7 +1,8 @@
 //! What the charstring fuzz bodies check: a glyph's analysis of any bytes,
-//! read as a font set's or cut into programs and built as a font, keeps its
-//! promises, with its summaries and without them ([`summarised`]); and the
-//! fixtures they begin from, given in both forms.
+//! read as a font set's or cut into programs and built as a font, and the
+//! closure of the glyphs analysed, keep their promises, with the summaries
+//! and without them ([`summarised`]); and the fixtures they begin from,
+//! given in both forms.
 
 use alloc::collections::BTreeMap;
 use alloc::vec;
@@ -24,40 +25,44 @@ use crate::{
 /// all of them together: each is analysed under what's left, and those after
 /// the first it refuses are left, so that an input's time is bounded however
 /// many glyphs it has and however much each costs. A body analyses under
-/// two caps, and each glyph at most five times over (through three sinks, at
-/// the work it took and one unit short), so its work is at most ten times
-/// this, past the font set's and its fonts' reads; and [`programs`] makes
-/// the closure of every glyph under each caps three times, each under this
-/// work too, and holds the analysis with summaries to the one without under
-/// each caps ([`summarised`]), so its work is at most sixteen times this and
-/// four times [`SUMMARISED_WORK`].
+/// two caps, and each glyph at most six times over (through three sinks, at
+/// the work and memory it took, one unit short, and a byte of memory
+/// short), and makes the closure of the glyphs it analysed under each caps
+/// four times (through two sinks, at the work and memory it took, one unit
+/// short, and a byte short), each under this work too, so its work is at
+/// most twenty times this, past the font set's and its fonts' reads; and
+/// [`programs`] holds the analysis with summaries to the one without under
+/// each caps ([`summarised`]), four times [`SUMMARISED_WORK`] more.
 ///
 /// It's set by the time an input made to spend it all takes in the
 /// fuzzer's build, which checks every access and traces every comparison:
-/// some 370 ns a unit of work where every other byte is a call. A
-/// subroutine DAG whose leaf computes, a glyph calling it refused at this
-/// work in every pass, runs in 0.6 s read as a font set and 1.3 s cut as
-/// [`programs`] reads it, and a glyph that takes all but a little of it,
-/// read whole in every pass, in 1.7 s: under a fifth of libFuzzer's 10 s
-/// timeout, the margin for a machine several times slower. At 2^22 units,
-/// the DAG cut as programs took 17 s.
-pub const CHARSTRINGS_WORK: u64 = 1 << 18;
+/// some 370 ns a unit of work where every other byte is a call. The worst
+/// is a glyph that takes all but a little of it, read whole in every pass,
+/// whose last call keeps a summary, so that the passes a byte short of the
+/// memory it and its closure took run almost whole too: at 2^18 units it
+/// took 2.0 s read as a font set and 2.1 s cut as [`programs`] reads it,
+/// past a fifth of libFuzzer's 10 s timeout, the margin for a machine
+/// several times slower; at this work, 1.0 s and 1.1 s. A subroutine DAG
+/// whose leaf computes, a glyph calling it refused at this work in every
+/// pass, takes 0.6 s and 0.7 s. At 2^22 units, the DAG cut as programs
+/// took 17 s.
+pub const CHARSTRINGS_WORK: u64 = 1 << 17;
 
 /// How many glyphs [`charstrings`] analyses, from a GID the input chooses.
 const GLYPHS: usize = 64;
 
 /// The most work an analysis may take for a body to repeat it through a
 /// `Vec` sink: a fault a unit is 40 bytes, so 10.5 MB of entries at the most.
-/// It's [`CHARSTRINGS_WORK`], so every analysis is repeated so, and the
-/// bound holds should that grow.
+/// It's at least [`CHARSTRINGS_WORK`], so every analysis is repeated so, and
+/// the bound holds should that grow.
 const VEC_WORK: u64 = 1 << 18;
 
 /// The work [`summarised`] gives each way it runs a font's glyphs, all of
 /// them and their closure together: with summaries, and without, by a
 /// listener that draws, which keeps every operator it hears, so that the
 /// run without them, a unit of work a byte of every call, is bounded
-/// however its subroutines call each other. A quarter of
-/// [`CHARSTRINGS_WORK`], each way under each caps.
+/// however its subroutines call each other. Half of [`CHARSTRINGS_WORK`],
+/// each way under each caps.
 pub(crate) const SUMMARISED_WORK: u64 = 1 << 16;
 
 /// What a charstring body reached: how many glyphs it analysed whole, how
@@ -83,6 +88,9 @@ pub struct Reached {
     /// The fonts whose analysis took a summary and finished with summaries
     /// and without them, the same ([`summarised`]).
     pub summarised: u64,
+    /// The analyses and closures that took working memory, held to it and
+    /// refused for it a byte short.
+    pub held: u64,
     /// Each kind of refusal met under the default caps.
     pub refusals: Vec<Discriminant<Refusal>>,
     /// Each kind of refusal met under the caps the input chose.
@@ -102,6 +110,7 @@ impl Reached {
         self.closures += other.closures;
         self.shared += other.shared;
         self.summarised += other.summarised;
+        self.held += other.held;
         for (all, more) in [
             (&mut self.refusals, &other.refusals),
             (&mut self.capped, &other.capped),
@@ -158,11 +167,13 @@ fn chosen([stack, stems, depth, bytes, transient]: [u8; 5]) -> Caps {
 /// answer and the same work through each sink, faults no more than the work
 /// and each placed with its glyph inside the data, a refusal placed with its
 /// glyph in the INDEX of the program it names, no working memory held once
-/// it ends, the work it took met exactly and one unit short refused; a
-/// glyph's width its Private DICT's `defaultWidthX`, or a number with its
-/// `nominalWidthX`; and a glyph read whole under the caps the input chose
-/// the one the default caps read, where they read it whole, as a cap only
-/// refuses. Gives what it reached.
+/// it ends, the work and the memory it took met exactly, one unit short
+/// refused and a byte of memory short refused; a glyph's width its Private
+/// DICT's `defaultWidthX`, or a number with its `nominalWidthX`; and a
+/// glyph read whole under the caps the input chose the one the default caps
+/// read, where they read it whole, as a cap only refuses. And the closure
+/// of the glyphs it analysed, under each caps, keeps its promises
+/// ([`closure`]). Gives what it reached.
 #[must_use]
 pub fn charstrings(data: &[u8]) -> Reached {
     let mut reached = Reached::default();
@@ -185,13 +196,14 @@ pub fn charstrings(data: &[u8]) -> Reached {
         };
         let count = font.glyph_count();
         let gids = (0..GLYPHS.min(count)).map(|k| (usize::from(first) + k) % count);
-        let gids = gids.map(|gid| u16::try_from(gid).expect("a GID"));
+        let gids: Vec<u16> = gids.map(|gid| u16::try_from(gid).expect("a GID")).collect();
         let pass = Pass {
             caps,
             len: data.len(),
             capped,
         };
-        glyphs(&font, gids, pass, &mut read, &mut reached);
+        let met = glyphs(&font, gids.iter().copied(), pass, &mut read, &mut reached);
+        closure(&font, &gids, pass, &met, &mut reached);
     }
     reached
 }
@@ -224,8 +236,9 @@ pub fn programs(data: &[u8]) -> Reached {
             len: built.data.len(),
             capped,
         };
-        let met = glyphs(&font, gids, pass, &mut read, &mut reached);
-        closure(&font, pass, &met, &mut reached);
+        let gids: Vec<u16> = gids.collect();
+        let met = glyphs(&font, gids.iter().copied(), pass, &mut read, &mut reached);
+        closure(&font, &gids, pass, &met, &mut reached);
         let agreed = summarised(&font);
         reached.summarised += u64::from(agreed.reused && agreed.finished);
     }
@@ -542,16 +555,33 @@ fn glyph(
         Err(error) => panic!("{error:?}"),
     }
 
-    // At the work it took it reads the same; one unit short, it's refused.
-    let (exact, exact_budget) = analyse(font, gid, limits.with_work(used), ());
-    assert_eq!(exact, quiet);
+    // At the work and the memory it took it reads the same; one unit short,
+    // it's refused; and where it took memory past what the budget held, a
+    // byte short of it, it's refused for its memory, holding nothing after.
+    let peak = budget.working_peak();
+    let exact = limits.with_work(used).with_working(peak);
+    let (exact_run, exact_budget) = analyse(font, gid, exact, ());
+    assert_eq!(exact_run, quiet);
     assert_eq!(exact_budget.work_used(), used);
     if used > 0 {
-        let (short, _) = analyse(font, gid, limits.with_work(used - 1), ());
+        let (short, _) = analyse(font, gid, exact.with_work(used - 1), ());
         assert!(
             matches!(short, Err(Error::Exhausted(Exhausted::Work { .. }))),
             "{short:?}"
         );
+    }
+    if peak > HELD {
+        let (short, short_budget) = analyse(font, gid, limits.with_working(peak - 1), ());
+        assert!(
+            matches!(short, Err(Error::Exhausted(Exhausted::Working { .. }))),
+            "{short:?}"
+        );
+        assert_eq!(
+            short_budget.working_used(),
+            HELD,
+            "a refused analysis holds nothing"
+        );
+        reached.held += 1;
     }
     (Some(used), quiet.map(|run| run.glyph))
 }
@@ -570,34 +600,36 @@ fn close<S: Sink<Fault>>(
     (closure, budget)
 }
 
-/// What [`programs`] holds of the closure of every glyph of `font` in
-/// `pass`, under [`CHARSTRINGS_WORK`], `met` each glyph's analysis in the
-/// pass: the same closure through each sink, its first fault placed with a
-/// glyph of the font inside the data; the glyphs, every one, ascending, and
-/// each subroutine within its INDEX, the shared global ones among the
-/// global ones, none of a Private DICT past the font's; what it holds
-/// charged and given back by `release`, and nothing held where it's
+/// What the bodies hold of the closure of `asked`, glyphs of `font`, in
+/// `pass`, under [`CHARSTRINGS_WORK`], `met` the analysis in the pass of
+/// each glyph asked, up to the last its work reached: the same closure
+/// through each sink, its first fault placed with a glyph of the font
+/// inside the data; the glyphs ascending, every one asked and each
+/// component of a `seac` among them, and where every glyph asked was read
+/// whole, no other; each subroutine within its INDEX, the shared global ones
+/// among the global ones, none of a Private DICT past the font's; what it
+/// holds charged and given back by `release`, and nothing held where it's
 /// refused; a glyph's own analysis that's refused refusing the closure,
 /// and a refusal of the closure's but its own two ([`Refusal::SeacNested`],
 /// [`Refusal::MaskWidths`]) the glyph's own analysis', each placed as
-/// [`glyph`] holds a glyph's; and the work it took met exactly, a closure
-/// the work refused refused at the same charge, and one unit short refused.
+/// [`glyph`] holds a glyph's; the work and the memory it took met exactly,
+/// a closure the work refused refused at the same charge, one unit short
+/// refused, and a byte short of its memory refused, holding nothing.
 #[allow(clippy::too_many_lines)]
 fn closure(
     font: &Font<'_>,
+    asked: &[u16],
     pass: Pass,
     met: &[(u16, Result<Glyph, Error>)],
     reached: &mut Reached,
 ) {
     let Pass { len, capped, .. } = pass;
     let count = font.glyph_count();
-    let gids: Vec<u16> = (0..count)
-        .map(|gid| u16::try_from(gid).expect("a GID"))
-        .collect();
     let limits = Limits::DEFAULT.with_work(CHARSTRINGS_WORK);
     let mut first: Option<(Place, Fault)> = None;
-    let (made, mut budget) = close(font, &gids, limits, &mut first);
+    let (made, mut budget) = close(font, asked, limits, &mut first);
     let used = budget.work_used();
+    let peak = budget.working_peak();
     if let Some((place, _)) = first {
         let glyph = place.glyph.expect("a fault of a glyph's analysis");
         assert!(usize::from(glyph) < count, "{place:?}");
@@ -611,7 +643,23 @@ fn closure(
         Ok(closure) => {
             assert_eq!(budget.working_used(), HELD + closure.held());
             let glyphs: Vec<u16> = closure.glyphs().collect();
-            assert_eq!(glyphs, gids, "every glyph asked, and no other");
+            assert!(glyphs.windows(2).all(|pair| pair[0] < pair[1]));
+            assert!(asked.iter().all(|&gid| closure.contains(gid)));
+            // Where every glyph asked was read whole, they and their
+            // components, and no other.
+            let whole: Option<Vec<&Glyph>> = asked
+                .iter()
+                .map(|gid| refused(*gid).and_then(|analysis| analysis.as_ref().ok()))
+                .collect();
+            if let Some(whole) = whole {
+                let mut expected = asked.to_vec();
+                for components in whole.iter().filter_map(|glyph| glyph.components()) {
+                    expected.extend([components.base, components.accent]);
+                }
+                expected.sort_unstable();
+                expected.dedup();
+                assert_eq!(glyphs, expected, "every glyph asked, and no other");
+            }
             for (gid, analysis) in met {
                 assert!(closure.contains(*gid));
                 match analysis {
@@ -738,7 +786,8 @@ fn closure(
     // work it took (a charge is taken or refused whole, so a closure may be
     // refused a unit or so short of its limit); one unit short, it's
     // refused, holding nothing.
-    let (exact, exact_budget) = close(font, &gids, limits.with_work(used), ());
+    let exact_limits = limits.with_work(used).with_working(peak);
+    let (exact, exact_budget) = close(font, asked, exact_limits, ());
     match (&made, &exact) {
         (
             Err(Error::Exhausted(Exhausted::Work {
@@ -756,12 +805,25 @@ fn closure(
     }
     assert_eq!(exact_budget.work_used(), used);
     if used > 0 {
-        let (short, short_budget) = close(font, &gids, limits.with_work(used - 1), ());
+        let (short, short_budget) = close(font, asked, exact_limits.with_work(used - 1), ());
         assert!(
             matches!(short, Err(Error::Exhausted(Exhausted::Work { .. }))),
             "{short:?}"
         );
         assert_eq!(short_budget.working_used(), HELD);
+    }
+    if peak > HELD {
+        let (short, short_budget) = close(font, asked, limits.with_working(peak - 1), ());
+        assert!(
+            matches!(short, Err(Error::Exhausted(Exhausted::Working { .. }))),
+            "{short:?}"
+        );
+        assert_eq!(
+            short_budget.working_used(),
+            HELD,
+            "a refused closure holds nothing"
+        );
+        reached.held += 1;
     }
     if let Ok(closure) = made {
         closure.release(&mut budget);
