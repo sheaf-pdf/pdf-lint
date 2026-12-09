@@ -405,17 +405,19 @@ impl<F> Sink<F> for Option<(Place, F)> {
 }
 
 /// Keeps every fault, in the order they're found. It grows an entry a fault,
-/// a [`Place`] (two `usize`s, 16 bytes on a 64-bit target) and the fault:
-/// each fault a reader finds follows work it charged to the call's budget, so
+/// a [`Place`] (two `usize`s, 16 bytes on a 64-bit target) and the fault,
+/// 40 bytes in all for this crate's [`Fault`] on a 64-bit target: each fault
+/// a reader finds follows work it charged to the call's budget, so
 /// [`Limits::work`](crate::Limits::work) bounds how many there may be.
 ///
 /// **Hazard:** the sink's memory is the caller's, and isn't counted in
 /// [`Limits::working`](crate::Limits::working). At
-/// [`Limits::DEFAULT`](crate::Limits::DEFAULT)'s 2^26 units of work, a font
-/// that faults at every unit fills it with a gibibyte of places alone on a
-/// 64-bit target, with the fault's own bytes on top. On untrusted data, give
-/// a reader `()`, an `Option<(Place, F)>`, or a sink of the caller's own that
-/// keeps no more faults than it chooses.
+/// [`Limits::DEFAULT`](crate::Limits::DEFAULT)'s 2^26 units of work, a read
+/// that faults at every unit fills it with 2.5 GiB of entries on a 64-bit
+/// target, and more while it grows: a DICT of a reserved byte repeated gives
+/// a fault a byte, so a font's data of 60 MiB may come to forty times as
+/// much. On untrusted data, give a reader `()`, an `Option<(Place, F)>`, or a
+/// sink of the caller's own that keeps no more faults than it chooses.
 impl<F> Sink<F> for Vec<(Place, F)> {
     #[inline]
     fn fault(&mut self, at: Place, fault: F) {
@@ -926,17 +928,19 @@ mod tests {
         assert_ne!(place, Place::new(Structure::PrivateDict, 1235));
     }
 
-    /// The `Vec` sink's docs give an entry's place and what the default work
-    /// limit lets one come to.
+    /// The `Vec` sink's docs give an entry's size and what the default work
+    /// limit lets them come to: a place two words, and a place and a fault
+    /// 40 bytes, 2.5 GiB of them, on a 64-bit target.
     #[test]
-    fn a_kept_place_is_two_words_and_the_default_work_a_gibibyte_of_them() {
+    fn a_kept_fault_is_40_bytes_and_the_default_work_two_and_a_half_gibibytes_of_them() {
         use core::mem::size_of;
         assert_eq!(size_of::<Place>(), 2 * size_of::<usize>());
         #[cfg(target_pointer_width = "64")]
-        assert_eq!(
-            crate::Limits::DEFAULT.work * size_of::<Place>() as u64,
-            1 << 30
-        );
+        {
+            let entry = size_of::<(Place, Fault)>() as u64;
+            assert_eq!(entry, 40);
+            assert_eq!(crate::Limits::DEFAULT.work * entry, 5 << 29);
+        }
     }
 
     #[test]
