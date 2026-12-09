@@ -1747,6 +1747,9 @@ fn integer(token: &Token<'_>, rules: Rules) -> Option<i64> {
 
 /// Result of [`Parser::body`]: either a finished non-stream [`Object`] or a [`StreamHead`] ready
 /// for [`Parser::stream`].
+///
+/// Exhaustive on purpose: an indirect object's body is a stream or it isn't, and a reader
+/// matches both.
 #[derive(Debug, Clone)]
 pub enum Body<'a> {
     /// Non-stream indirect object.

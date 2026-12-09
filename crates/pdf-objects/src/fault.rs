@@ -62,8 +62,9 @@ impl<F> Sink<F> for Vec<(Place, F)> {
     }
 }
 
-/// Zero-allocation [`Sink`] adapter that maps incoming faults of type `A` into `B` (or drops them
-/// when `map` returns `None`) while preserving the inner sink's [`Sink::wants`] short-circuit.
+/// Zero-allocation [`Sink`] adapter that maps each incoming fault of type `A`, with its [`Place`],
+/// into a `B` at a place of its own (or drops it when `map` returns `None`) while preserving the
+/// inner sink's [`Sink::wants`] short-circuit.
 pub struct MapSink<'a, S: ?Sized, F> {
     inner: &'a mut S,
     map: F,
@@ -78,8 +79,31 @@ impl<S: fmt::Debug + ?Sized, F> fmt::Debug for MapSink<'_, S, F> {
     }
 }
 
-/// Wraps `sink` with a mapping function `map`, skipping `map` entirely when `sink.wants()` is
-/// `false`.
+/// Wraps `sink` with a mapping function `map`, which takes each fault with the place it's told
+/// at and gives the fault `sink` is told and where, or none to drop it: so a reader that hands
+/// its reads to another's (such as [`access`](crate::access)'s) tells its own faults, at its
+/// own places. `map` is skipped entirely when `sink.wants()` is `false`.
+///
+/// ```
+/// use pdf_objects::ObjectId;
+/// use pdf_objects::access::Fault;
+/// use pdf_objects::fault::{Place, Sink, map_sink};
+///
+/// #[derive(Debug, PartialEq)]
+/// enum Mine {
+///     Damaged(ObjectId),
+/// }
+///
+/// let mut told: Vec<(Place, Mine)> = Vec::new();
+/// let font = ObjectId::new(4, 0);
+/// let mut mapped = map_sink(&mut told, |_at: Place, fault: Fault| match fault {
+///     Fault::Damaged { id } => Some((Place::new(Some(font), None), Mine::Damaged(id))),
+///     _ => None,
+/// });
+/// let damaged = ObjectId::new(9, 0);
+/// mapped.fault(Place::new(Some(damaged), None), Fault::Damaged { id: damaged });
+/// assert_eq!(told, [(Place::new(Some(font), None), Mine::Damaged(damaged))]);
+/// ```
 #[must_use]
 pub fn map_sink<S: ?Sized, F>(sink: &mut S, map: F) -> MapSink<'_, S, F> {
     MapSink { inner: sink, map }
@@ -88,12 +112,12 @@ pub fn map_sink<S: ?Sized, F>(sink: &mut S, map: F) -> MapSink<'_, S, F> {
 impl<A, B, S, F> Sink<A> for MapSink<'_, S, F>
 where
     S: Sink<B> + ?Sized,
-    F: FnMut(A) -> Option<B>,
+    F: FnMut(Place, A) -> Option<(Place, B)>,
 {
     #[inline]
     fn fault(&mut self, at: Place, fault: A) {
         if self.inner.wants()
-            && let Some(mapped) = (self.map)(fault)
+            && let Some((at, mapped)) = (self.map)(at, fault)
         {
             self.inner.fault(at, mapped);
         }
@@ -631,12 +655,13 @@ mod tests {
     fn map_sink_short_circuits_when_unwanted_and_forwards_mapped_faults() {
         let mut called = 0usize;
         let mut noop = ();
-        let mut dropped = map_sink(&mut noop, |m: Mark| {
+        let mut dropped = map_sink(&mut noop, |at: Place, m: Mark| {
             called += 1;
-            Some(Word(match m {
+            let word = match m {
                 Mark::One => "one",
                 Mark::Two => "two",
-            }))
+            };
+            Some((at, Word(word)))
         });
         assert!(!dropped.wants());
         dropped.fault(at(1, 0), Mark::One);
@@ -644,8 +669,8 @@ mod tests {
 
         let mut kept: Vec<(Place, Word)> = Vec::new();
         {
-            let mut mapped = map_sink(&mut kept, |m: Mark| match m {
-                Mark::One => Some(Word("one")),
+            let mut mapped = map_sink(&mut kept, |at: Place, m: Mark| match m {
+                Mark::One => Some((at, Word("one"))),
                 Mark::Two => None,
             });
             assert!(mapped.wants());
@@ -653,6 +678,41 @@ mod tests {
             mapped.fault(at(2, 0), Mark::Two);
         }
         assert_eq!(kept, vec![(at(1, 0), Word("one"))]);
+    }
+
+    /// The map takes each fault with the place it's told at, and gives the place
+    /// the sink is told it at: kept, moved to another object or span, or put in
+    /// decoded data; each in the order told.
+    #[test]
+    fn map_sink_tells_each_fault_at_the_place_its_map_gives() {
+        let mut kept: Vec<(Place, Word)> = Vec::new();
+        let mut seen = Vec::new();
+        {
+            let mut mapped = map_sink(&mut kept, |place: Place, m: Mark| {
+                seen.push(place);
+                match m {
+                    Mark::One => Some((place, Word("kept"))),
+                    Mark::Two => Some((place.in_object(ObjectId::new(8, 0)), Word("moved"))),
+                }
+            });
+            mapped.fault(at(1, 0), Mark::One);
+            mapped.fault(at(2, 5), Mark::Two);
+            mapped.fault(
+                Place::in_decoded(Some(ObjectId::new(3, 0)), 4, 9),
+                Mark::One,
+            );
+        }
+        let decoded = Place::in_decoded(Some(ObjectId::new(3, 0)), 4, 9);
+        assert_eq!(seen, [at(1, 0), at(2, 5), decoded]);
+        let moved = Place::new(Some(ObjectId::new(8, 0)), Some(Span::new(None, 5, 6)));
+        assert_eq!(
+            kept,
+            [
+                (at(1, 0), Word("kept")),
+                (moved, Word("moved")),
+                (decoded, Word("kept")),
+            ]
+        );
     }
 
     #[test]

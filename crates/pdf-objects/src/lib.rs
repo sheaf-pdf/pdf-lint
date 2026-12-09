@@ -56,12 +56,13 @@
 //!   [`serialize::Encrypt`] hooks.
 //! - **Resolver, dual-mode access, bounds, and diagnostic traits ([`Resolve`], [`Streams`],
 //!   [`access`], [`limits`], [`fault`]):** Borrowed indirect object lookup ([`Resolve`],
-//!   [`ResolveFn`], [`Triage`]), ISO vs. PDFium object accessors ([`access`]), bounded decoded
-//!   stream access ([`Streams`], [`DecodedStream`], [`StreamStatus`], [`WithStreams`]), the
+//!   [`ResolveFn`]) and why an object doesn't read ([`Why`], sorted by [`Unreadable::triage`]
+//!   and [`Unreadable::goes_without`]), ISO vs. PDFium object accessors ([`access`]), bounded
+//!   decoded stream access ([`Streams`], [`DecodedStream`], [`StreamStatus`], [`WithStreams`]), the
 //!   caller's bounds on hostile input and the budget each call spends of them ([`Bounds`],
 //!   [`Budget`]) beside the family-wide constants ([`limits::HOPS`], [`limits::WORK_BYTES`]),
-//!   and zero-cost-when-disabled fault sinks ([`fault::Sink`], [`fault::Place`],
-//!   [`fault::quote`]).
+//!   zero-cost-when-disabled fault sinks ([`fault::Sink`], [`fault::Place`],
+//!   [`fault::quote`]), and an error written with each of its sources ([`chain`]).
 
 use std::collections::{BTreeMap, HashMap};
 use std::hash::BuildHasher;
@@ -290,17 +291,77 @@ impl Unreadable {
     ///
     /// - [`Why::Damaged`] → [`Triage::Damaged`] (treat target as absent and emit a fault);
     /// - [`Why::Limit`] → [`Triage::Limit`] (map to the caller's byte-limit / too-large error);
-    /// - [`Why::Capped`], [`Why::Locked`], [`Why::Source`], [`Why::Filter`], [`Why::Detached`],
-    ///   and any future [`Why`] variant → [`Triage::Propagate`].
+    /// - [`Why::Bounds`], [`Why::Capped`], [`Why::Locked`], [`Why::Source`], [`Why::Filter`],
+    ///   [`Why::Detached`], and any future [`Why`] variant → [`Triage::Propagate`].
     #[must_use]
     pub fn triage(self) -> Triage {
         match self.why {
             Why::Damaged => Triage::Damaged(self),
             Why::Limit => Triage::Limit(self),
-            Why::Capped | Why::Locked | Why::Source | Why::Filter | Why::Detached => {
+            Why::Bounds | Why::Capped | Why::Locked | Why::Source | Why::Filter | Why::Detached => {
                 Triage::Propagate(self)
             }
         }
+    }
+
+    /// Whether a reader that uses a stream's data goes without it where it doesn't read, telling
+    /// a fault, as PDFium draws a page without it (or a font with a substitute): where the file
+    /// is what broke it, damaged ([`Why::Damaged`]) or through a filter the reader doesn't take
+    /// ([`Why::Filter`]). Every other reason is the reader's own, or the caller's, and is never
+    /// read as no data.
+    ///
+    /// This is the use rule for stream data (an image, a soft mask, a font program, a color
+    /// lookup), apart from the read triage ([`Unreadable::triage`]), which takes only
+    /// [`Why::Damaged`] for absent. A site may also go without one item past what it may decode
+    /// ([`Why::Limit`]), as the reading's [`Bounds`] refuse such an item alone, and the rest of
+    /// a page still draws; and where the call's [`Budget`] runs out, which no [`Why`] says, each
+    /// site keeps its own outcome.
+    #[must_use]
+    pub const fn goes_without(&self) -> bool {
+        matches!(self.why, Why::Damaged | Why::Filter)
+    }
+}
+
+/// An error and each of its sources ([`core::error::Error::source`]), each after the one it
+/// caused, joined by `": "`, written as one line ([`chain`]).
+///
+/// An error that keeps its cause as its `source()` doesn't repeat the cause's words in its own
+/// `Display`, so text made of an error is made through this, to keep every cause's words: as
+/// anyhow's alternate `{:#}` writes an error.
+///
+/// ```
+/// use pdf_objects::{ObjectId, Unreadable, Why, chain};
+///
+/// #[derive(Debug, thiserror::Error)]
+/// #[error("the catalog doesn't read")]
+/// struct Catalog(#[source] Unreadable);
+///
+/// let cause = Unreadable::new(ObjectId::new(1, 0), Why::Locked, "1 0 R takes a password");
+/// let error = Catalog(cause);
+/// assert_eq!(error.to_string(), "the catalog doesn't read");
+/// assert_eq!(
+///     chain(&error).to_string(),
+///     "the catalog doesn't read: 1 0 R takes a password"
+/// );
+/// ```
+#[derive(Debug, Clone, Copy)]
+pub struct Chain<'a>(&'a (dyn core::error::Error + 'a));
+
+/// Writes `error` and each of its sources, joined by `": "` ([`Chain`]).
+#[must_use]
+pub fn chain<'a>(error: &'a (dyn core::error::Error + 'a)) -> Chain<'a> {
+    Chain(error)
+}
+
+impl core::fmt::Display for Chain<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "{}", self.0)?;
+        let mut source = self.0.source();
+        while let Some(cause) = source {
+            write!(f, ": {cause}")?;
+            source = cause.source();
+        }
+        Ok(())
     }
 }
 
@@ -317,9 +378,11 @@ pub enum Triage {
     /// Caller-supplied byte limit exceeded ([`Why::Limit`]): map to the crate's limit / too-large
     /// error.
     Limit(Unreadable),
-    /// Non-recoverable failure ([`Why::Capped`], [`Why::Locked`], [`Why::Source`],
-    /// [`Why::Filter`], [`Why::Detached`], or any future [`Why`] variant): propagate as an error
-    /// rather than pretending the target is absent.
+    /// Non-recoverable failure ([`Why::Bounds`], [`Why::Capped`], [`Why::Locked`],
+    /// [`Why::Source`], [`Why::Filter`], [`Why::Detached`], or any future [`Why`] variant):
+    /// propagate as an error rather than pretending the target is absent. A reading's bounds
+    /// ([`Why::Bounds`]) propagate as a constant does ([`Why::Capped`]): what's past either isn't
+    /// known, so isn't read as none.
     Propagate(Unreadable),
 }
 
@@ -343,9 +406,18 @@ pub enum Why {
     /// Decoded stream output exceeded the caller's `limit` in [`Streams::decoded`] or
     /// [`Streams::decoded_standard`].
     Limit,
-    /// Reading exceeded one of the reader's configured resource caps (nesting depth, value count,
-    /// filter chain length, stream budget, or reference hop limit).
+    /// Reading reached a constant cap, which nothing a caller sets moves: the parser's nesting
+    /// and values in one object ([`parse::ErrorKind::Nested`], [`parse::ErrorKind::Values`]), a
+    /// filter chain longer than [`streams::FILTERS`], or a chain of references through
+    /// [`limits::HOPS`]. Not the reading's [`Bounds`], which are [`Why::Bounds`].
     Capped,
+    /// Reading ran past the reading's own [`Bounds`]: a stream whose data decodes past its
+    /// [`Bounds::stream_bytes`] where that's less than the caller's `limit`, or an object in an
+    /// object stream whose data those bounds cut off before it (its `stream_bytes`, or its
+    /// [`Bounds::memory`] for the streams it decodes in all). A reading opened again with larger
+    /// bounds reads it; a larger call [`Budget`] doesn't, which is
+    /// [`BudgetExhausted`] and no [`Why`].
+    Bounds,
     /// A required password was not supplied or decryption failed.
     Locked,
     /// Underlying byte-source I/O failed; retrying may succeed.
@@ -466,6 +538,7 @@ mod tests {
             Triage::Limit(_)
         ));
         for why in [
+            Why::Bounds,
             Why::Capped,
             Why::Locked,
             Why::Source,
@@ -476,6 +549,66 @@ mod tests {
             assert!(matches!(triaged, Triage::Propagate(_)), "{why:?}");
             assert_eq!(triaged.into_inner().why, why);
         }
+    }
+
+    /// A reader goes without a stream's data where the file broke it, damaged or
+    /// through a filter not taken, and for no other reason: not the caller's
+    /// limit, which a site names beside it where it goes without one item past
+    /// it, nor any reason of the reader's own.
+    #[test]
+    fn a_reader_goes_without_data_only_where_the_file_broke_it() {
+        let id = ObjectId::new(4, 0);
+        let without = |why| Unreadable::new(id, why, "w").goes_without();
+        assert!(without(Why::Damaged));
+        assert!(without(Why::Filter));
+        for why in [
+            Why::Limit,
+            Why::Bounds,
+            Why::Capped,
+            Why::Locked,
+            Why::Source,
+            Why::Detached,
+        ] {
+            assert!(!without(why), "{why:?}");
+        }
+        // The use rule takes from the read triage's absent only what the file
+        // broke: a filter not taken is propagated by the one, gone without by
+        // the other.
+        let filter = Unreadable::new(id, Why::Filter, "f");
+        assert!(filter.goes_without());
+        assert!(matches!(filter.triage(), Triage::Propagate(_)));
+    }
+
+    #[derive(Debug, thiserror::Error)]
+    enum Wrapped {
+        #[error("the outline doesn't read")]
+        Outline(#[source] Box<Wrapped>),
+        #[error("its first item doesn't")]
+        Item(#[source] Unreadable),
+        #[error(transparent)]
+        Plain(Unreadable),
+    }
+
+    /// An error is written with each of its sources after it, joined by `": "`;
+    /// one without a source as its `Display` alone; a transparent one as what it
+    /// wraps, once.
+    #[test]
+    fn a_chain_writes_an_error_and_each_source_once() {
+        let unreadable = || Unreadable::new(ObjectId::new(7, 0), Why::Locked, "7 0 R is locked");
+        let alone = unreadable();
+        assert_eq!(chain(&alone).to_string(), "7 0 R is locked");
+        let error = Wrapped::Outline(Box::new(Wrapped::Item(unreadable())));
+        assert_eq!(error.to_string(), "the outline doesn't read");
+        assert_eq!(
+            chain(&error).to_string(),
+            "the outline doesn't read: its first item doesn't: 7 0 R is locked"
+        );
+        let plain = Wrapped::Outline(Box::new(Wrapped::Plain(unreadable())));
+        assert_eq!(
+            chain(&plain).to_string(),
+            "the outline doesn't read: 7 0 R is locked"
+        );
+        assert!(format!("{:?}", chain(&error)).contains("Outline"));
     }
 
     #[test]

@@ -131,6 +131,8 @@ pub struct PredictorLayout {
 }
 
 /// Predictor mode parsed from `/DecodeParms` (ISO 32000-2, §7.4.4.4).
+///
+/// Exhaustive on purpose: no prediction, TIFF's or PNG's, the predictors `/Predictor` names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum FilterPredictor {
     /// No prediction (`/Predictor 1` or omitted).
@@ -144,7 +146,11 @@ pub enum FilterPredictor {
 
 /// Parsed standard PDF stream filter step (`/FlateDecode`, `/LZWDecode`, `/ASCIIHexDecode`,
 /// `/ASCII85Decode`, or `/RunLengthDecode`).
+///
+/// Not exhaustive, as a later edition of the standard, or an extension, may add a filter the
+/// generic pipeline decodes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum StandardFilter {
     /// `FlateDecode` (`/Fl`).
     Flate {
@@ -299,6 +305,10 @@ pub const fn filter_reading(rules: Rules) -> pdf_filters::Reading {
 }
 
 /// Error returned by [`parse_filter_chain`] and [`parse_filter_chain_with`].
+///
+/// Exhaustive on purpose: the caller's resolver failed, or the filters' grammar did, the two
+/// things a parse of a filter chain meets; each variant leaves room in its inner type
+/// ([`Unfiltered`] is not exhaustive).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FilterChainError<E> {
     /// Indirect object lookup failed in the caller's resolver.
@@ -761,7 +771,10 @@ pub trait Streams {
     /// Returns [`Unreadable`] with:
     /// - [`Why::Damaged`] if `id` is absent, is not a stream, or fails to decode any bytes;
     /// - [`Why::Limit`] if the decoded output exceeds `limit` bytes;
-    /// - [`Why::Capped`] if decoding exceeds a reader-configured resource cap;
+    /// - [`Why::Bounds`] if decoding exceeds the reading's own [`Bounds`](crate::Bounds), where
+    ///   those are less than `limit`;
+    /// - [`Why::Capped`] if decoding reaches a constant cap of the reader's, such as a filter
+    ///   chain longer than [`FILTERS`];
     /// - [`Why::Locked`] if decryption requires a missing password or fails;
     /// - [`Why::Filter`] if `/Filter` or `/DecodeParms` is unsupported or malformed;
     /// - [`Why::Source`] if reading from the underlying byte source fails;

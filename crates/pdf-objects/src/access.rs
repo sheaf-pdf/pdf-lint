@@ -7,8 +7,8 @@
 //!
 //! - **Canonical [`Why`] triage:** every indirect lookup uses [`Resolve::try_resolve`] and
 //!   [`Unreadable::triage`], treating [`Why::Damaged`] as recoverable (absent + [`Fault::Damaged`])
-//!   while propagating [`Why::Limit`], [`Why::Capped`], [`Why::Locked`], [`Why::Source`],
-//!   [`Why::Filter`], and [`Why::Detached`].
+//!   while propagating [`Why::Limit`], [`Why::Bounds`], [`Why::Capped`], [`Why::Locked`],
+//!   [`Why::Source`], [`Why::Filter`], and [`Why::Detached`].
 //! - **Bounded reference following:** [`follow`]/[`follow_with`], [`follow_non_null`],
 //!   [`follow_id`], and 1-hop [`direct`] (`CPDF_Object::GetDirect`).
 //! - **Dual-mode typed extraction:** [`integer_for`] (`GetIntegerFor`), [`i64_for`],
@@ -210,8 +210,8 @@ where
 ///
 /// # Errors
 ///
-/// Propagates non-recoverable [`Unreadable`] failures ([`Why::Limit`], [`Why::Capped`],
-/// [`Why::Locked`], [`Why::Source`], [`Why::Filter`], [`Why::Detached`]).
+/// Propagates non-recoverable [`Unreadable`] failures ([`Why::Limit`], [`Why::Bounds`],
+/// [`Why::Capped`], [`Why::Locked`], [`Why::Source`], [`Why::Filter`], [`Why::Detached`]).
 pub fn follow<'o, R: Resolve<'o>>(
     objects: R,
     value: &'o Object,
