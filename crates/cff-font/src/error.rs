@@ -266,6 +266,17 @@ pub enum Refusal {
     /// is the note's. Placed at the operator.
     #[error("return in a glyph's own program")]
     ReturnInGlyph,
+    /// Bytes after a call whose subroutine's `endchar` ended the glyph
+    /// (§4.2, Note 6), in the program that made the call or in one that
+    /// called it, other than that program's own last operator alone:
+    /// `endchar`, or in a subroutine `return`, as §§2.3 and 3.1 ask a
+    /// program to end, which is read with no fault. The note never runs
+    /// them, and a reader that ends only the subroutine at its `endchar`
+    /// returns to the caller and runs them, so that a subset cut by one
+    /// reading would lack what the other calls. Placed at the first, in the
+    /// program it's in.
+    #[error("bytes after a call whose subroutine ended the glyph")]
+    AfterEndingCall,
     /// Stem hints declared past [`STEM_HINTS`](crate::STEM_HINTS), 96
     /// (Appendix B), by a hint operator or a mask's implicit `vstem`s.
     /// Placed at the operator.

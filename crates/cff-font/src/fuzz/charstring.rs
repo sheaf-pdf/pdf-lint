@@ -1556,6 +1556,23 @@ pub(super) fn fixtures() -> Vec<Programs> {
         "charstring-random",
         &[N(1), Op(O::Random), Op(O::Add), end.clone()],
     ));
+    // A call after the one whose subroutine ended the glyph, which a reader
+    // back from that subroutine would run.
+    let ending: &[T] = &[N(0), N(0), Op(O::Rmoveto), end.clone()];
+    let line: &[T] = &[N(5), N(5), Op(O::Rlineto), ret.clone()];
+    let glyph: &[T] = &[
+        N(-107),
+        Op(O::Callsubr),
+        N(-106),
+        Op(O::Callsubr),
+        end.clone(),
+    ];
+    out.push(Programs::new(
+        "charstring-after-ending-call",
+        &[notdef, glyph],
+        &[ending, line],
+        &[],
+    ));
     let mut stems: Vec<T> = Vec::new();
     for _ in 0..4 {
         stems.extend((0..48).map(|_| N(1)));

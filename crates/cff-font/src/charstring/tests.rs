@@ -296,11 +296,12 @@ fn refusal(why: &Refusal) -> usize {
         Refusal::SeacNested { .. } => 16,
         Refusal::MaskWidths { .. } => 17,
         Refusal::Random => 18,
+        Refusal::AfterEndingCall => 19,
     }
 }
 
 /// How many [`refusal`] numbers.
-const REFUSALS: usize = 19;
+const REFUSALS: usize = 20;
 
 /// `count` numbers, 0 up, each one byte.
 fn numbers(count: i32) -> Vec<T> {
@@ -436,6 +437,13 @@ fn every_refusal_is_made_at_its_place() {
     let random = glyph_only(&tokens);
     let place = in_glyph(&random, 1, 2);
     made(&random, default, refused(1, None, place, Refusal::Random));
+
+    let tokens = [N(-107), Op(O::Callsubr), N(5), Op(O::Endchar)];
+    let ending: &[T] = &[N(0), N(0), Op(O::Rmoveto), Op(O::Endchar)];
+    let after = font(&tokens, &[ending], &[]);
+    let place = in_glyph(&after, 1, 2);
+    let why = Refusal::AfterEndingCall;
+    made(&after, default, refused(1, None, place, why));
 
     let in_glyph_return = glyph_only(&[N(1), Op(O::Return)]);
     let place = in_glyph(&in_glyph_return, 1, 1);
@@ -669,7 +677,10 @@ fn a_local_call_is_of_the_glyphs_private_dict() {
 /// A program ends at its last operator, `endchar` or `return`, or where its
 /// bytes do, with `NoEnd`: a subroutine returns there, and a glyph's ends as
 /// at `endchar`, a charstring of no bytes too. `endchar` in a subroutine
-/// ends the glyph, the bytes after it and after the call never run.
+/// ends the glyph, the bytes after it never run; after the call, and after
+/// each call that led to it, a program may have its own last operator
+/// alone, `endchar` or a subroutine's `return`, with no fault, and any
+/// other byte is refused.
 #[test]
 fn a_program_ends_at_its_last_operator_or_its_last_byte() {
     let empty = font(&[], &[], &[]);
@@ -701,17 +712,40 @@ fn a_program_ends_at_its_last_operator_or_its_last_byte() {
     let expected = (glyph(1, 2), vec![(end, Fault::NoEnd)], 12);
     assert_eq!(analyse(&no_return, 1), expected);
 
+    let ends: &[T] = &[N(1), N(2), Op(O::Hstem), Op(O::Endchar), N(7)];
+    let tokens = [N(-107), Op(O::Callgsubr), Op(O::Endchar)];
+    let in_subr = font(&tokens, &[], &[ends]);
+    let faults = vec![(in_global(&in_subr, 0, 4, 1), Fault::AfterEnd)];
+    assert_eq!(analyse(&in_subr, 1), (glyph(1, 1), faults.clone(), 9));
+    // A number and `endchar` after the call: another reader, back from the
+    // subroutine, would run them.
     let tokens = [N(-107), Op(O::Callgsubr), N(5), Op(O::Endchar)];
-    let in_subr = font(
-        &tokens,
-        &[],
-        &[&[N(1), N(2), Op(O::Hstem), Op(O::Endchar), N(7)]],
-    );
-    let faults = vec![
-        (in_global(&in_subr, 0, 4, 1), Fault::AfterEnd),
-        (in_glyph(&in_subr, 1, 2), Fault::AfterEnd),
-    ];
-    assert_eq!(analyse(&in_subr, 1), (glyph(1, 1), faults, 10));
+    let more = font(&tokens, &[], &[ends]);
+    let why = Refusal::AfterEndingCall;
+    let refusal = refused(1, None, in_glyph(&more, 1, 2), why);
+    assert_eq!(analyse(&more, 1), (refusal, faults, 9));
+
+    // The glyph's charstring ends with a call (Note 6), whose subroutine
+    // calls the one that ends the glyph and then has its own `return`, or
+    // `endchar`, the form §2.3 asks of it: no fault.
+    let leaf: &[T] = &[N(2), N(2), Op(O::Rlineto), Op(O::Endchar)];
+    let tokens = [N(0), N(0), Op(O::Rmoveto), N(-107), Op(O::Callsubr)];
+    for last in [O::Return, O::Endchar] {
+        let calls: &[T] = &[N(1), N(1), Op(O::Rlineto), N(-106), Op(O::Callsubr), Op(last)];
+        let nested = font(&tokens, &[calls, leaf], &[]);
+        assert_eq!(analyse(&nested, 1), (glyph(1, 0), vec![], 17), "{last}");
+    }
+    // But a number before that `return`, or a `return` in the glyph's own
+    // program, is refused, in the program it's in.
+    let calls: &[T] = &[N(-106), Op(O::Callsubr), N(5), Op(O::Return)];
+    let nested = font(&tokens, &[calls, leaf], &[]);
+    let subr = Some(SubrRef::Local { fd: 0, index: 0 });
+    let refusal = refused(1, subr, in_local(&nested, 0, 2, 1), why);
+    assert_eq!(analyse(&nested, 1).0, refusal);
+    let tokens = [N(-106), Op(O::Callsubr), Op(O::Return)];
+    let returns = font(&tokens, &[calls, leaf], &[]);
+    let refusal = refused(1, None, in_glyph(&returns, 1, 2), why);
+    assert_eq!(analyse(&returns, 1).0, refusal);
 
     let tokens = [Op(O::Endchar), N(5), Op(O::Endchar)];
     let after = font(&tokens, &[], &[]);

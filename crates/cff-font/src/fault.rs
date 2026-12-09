@@ -258,9 +258,11 @@ pub enum Fault {
     // A charstring's faults (Technical Note #5177), each in a glyph's
     // analysis (`Font::glyph`), placed with the glyph.
     /// Bytes after a program's `endchar` or `return`, which end it (§§2.3,
-    /// 4.2): never run. A subroutine's after its `return`; and where
-    /// `endchar` ends the glyph, the bytes after it in its program, and after
-    /// the call in each program that called it. Placed at the first.
+    /// 4.2): never run. A subroutine's after its `return`, and the bytes
+    /// after an `endchar` in its program. Placed at the first. (After a call
+    /// whose subroutine's `endchar` ended the glyph, a calling program's own
+    /// last operator alone is read with no fault, and other bytes are
+    /// refused: [`Refusal::AfterEndingCall`](crate::Refusal::AfterEndingCall).)
     #[error("bytes after a program's endchar or return")]
     AfterEnd,
     /// A program that ends without its last operator, where a subroutine

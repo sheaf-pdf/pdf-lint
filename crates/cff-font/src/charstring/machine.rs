@@ -466,11 +466,13 @@ impl<'f, 's, O: Outline, M: Marker> Machine<'f, 's, O, M> {
                 self.returned(budget)?;
             }
             Endchar => {
-                // It ends the glyph from any depth (§4.7, Note 6): the bytes
-                // after it, and after each call that led to it, never run.
+                // It ends the glyph from any depth (§4.2, Note 6): the bytes
+                // after it never run; and after each call that led to it,
+                // only the calling program's own last operator may be left.
                 self.endchar(at, budget, faults)?;
-                for depth in (0..=self.depth).rev() {
-                    self.after_end(depth, budget, faults)?;
+                self.after_end(self.depth, budget, faults)?;
+                for depth in (0..self.depth).rev() {
+                    self.after_call(depth)?;
                 }
                 return Ok(true);
             }
@@ -996,6 +998,33 @@ impl<'f, 's, O: Outline, M: Marker> Machine<'f, 's, O, M> {
         }
     }
 
+    /// [`Refusal::AfterEndingCall`] where the program at `depth`, whose
+    /// call led to the `endchar` that ended the glyph, has bytes left after
+    /// it but its own last operator alone: `endchar`, or in a subroutine
+    /// `return`, as §§2.3 and 3.1 ask a program to end. The note never runs
+    /// what's left; a reader that ends only the subroutine at its `endchar`
+    /// returns and runs it, alike where it's that operator alone, and
+    /// otherwise not.
+    fn after_call(&self, depth: usize) -> Result<(), Error> {
+        let frame = &self.frames[depth];
+        let last = match frame.program.rest() {
+            [] => true,
+            &[byte] => match Operator::from_byte(byte) {
+                Some(Operator::Endchar) => true,
+                Some(Operator::Return) => frame.subr.is_some(),
+                _ => false,
+            },
+            _ => false,
+        };
+        match last {
+            true => Ok(()),
+            false => {
+                let at = frame.program.offset();
+                Err(self.refuse_in(depth, at, Refusal::AfterEndingCall))
+            }
+        }
+    }
+
     /// `fault`, at `place`, given to `faults` after its unit of work, which
     /// is charged whether or not the sink wants it: so a run's faults are
     /// no more than its work, and its work the same through any sink.
@@ -1066,7 +1095,13 @@ impl<'f, 's, O: Outline, M: Marker> Machine<'f, 's, O, M> {
     /// closure's of a `seac`'s components by [`Seac::refuse`], with the
     /// same).
     fn refuse(&self, at: usize, why: Refusal) -> Error {
-        let frame = &self.frames[self.depth];
+        self.refuse_in(self.depth, at, why)
+    }
+
+    /// `why`, refused at `at` in the program at `depth`, which called the
+    /// running one where it's below it.
+    fn refuse_in(&self, depth: usize, at: usize, why: Refusal) -> Error {
+        let frame = &self.frames[depth];
         Error::Charstring {
             glyph: self.gid,
             subr: frame.subr,

@@ -102,6 +102,11 @@ impl<'a> Program<'a> {
         self.start + self.at
     }
 
+    /// The bytes it has left, from its next token's first.
+    pub(super) fn rest(&self) -> &'a [u8] {
+        self.bytes.get(self.at..).unwrap_or(&[])
+    }
+
     /// Whether it's read whole.
     pub(super) const fn is_done(&self) -> bool {
         self.at >= self.bytes.len()

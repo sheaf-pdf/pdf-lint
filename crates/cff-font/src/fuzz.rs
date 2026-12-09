@@ -2920,6 +2920,7 @@ mod tests {
             R::OutOfRange { operator: O::Index },
             R::Random,
             R::ReturnInGlyph,
+            R::AfterEndingCall,
             R::TooManyStems { stems: 0 },
             R::SeacInCidFont,
             R::SeacCode {
