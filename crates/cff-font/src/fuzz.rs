@@ -1,9 +1,10 @@
 //! What the fuzz bodies check, which the unit tests check too: a budget's
 //! promises under any series of charges and releases, the format's fixed
 //! tables' answers for any number, a real's decimal for any sign, significand
-//! and exponent, a font set's and its fonts' reading of any bytes, and a font
-//! of any shape read back as it was built. It's compiled only for tests and
-//! under cargo-fuzz's `--cfg fuzzing`.
+//! and exponent, a font set's and its fonts' reading of any bytes, a font of
+//! any shape read back as it was built, and a glyph's analysis of any
+//! charstrings ([`charstrings`], [`programs`]). It's compiled only for tests
+//! and under cargo-fuzz's `--cfg fuzzing`.
 
 use alloc::string::ToString;
 use alloc::vec;
@@ -20,6 +21,10 @@ use crate::{
     FontSet, Index, Limits, Place, PredefinedCharset, PredefinedEncoding, Private, Ros, Sid, Sink,
     Structure, Subrs,
 };
+
+mod charstring;
+
+pub use charstring::{CHARSTRINGS_WORK, Reached, charstrings, program_seeds, programs};
 
 /// A font set's reading of any bytes keeps its promises: it doesn't panic; it
 /// reads the same set, or fails the same way, with the same work, whatever its
@@ -1603,7 +1608,10 @@ const EXAMPLE: [u8; 47] = [
 
 /// Every fixture the tests read, by name: fonts that depart from the format
 /// nowhere, the README's first example's among them, and data with one
-/// departure each, for each fault and each error the reader gives.
+/// departure each, for each fault and each error the reader gives, and each
+/// the analysis of a glyph's charstring gives: the charstring fixtures as
+/// font sets, each with the caps the charstring body chooses after it
+/// ([`program_seeds`] gives them in the programs body's form).
 pub fn seeds() -> Vec<Seed> {
     let mut out = Vec::new();
     let mut seed = |name, data, clean| out.push(Seed { name, data, clean });
@@ -2268,6 +2276,11 @@ pub fn seeds() -> Vec<Seed> {
     let past = i32::try_from(data.len() + 1).unwrap();
     data[at - 4..at].copy_from_slice(&past.to_be_bytes());
     seed("encoding-past-data", data, false);
+    for programs in charstring::fixtures() {
+        if programs.set_seed {
+            seed(programs.name, programs.set(), programs.clean);
+        }
+    }
     out
 }
 
@@ -2774,9 +2787,22 @@ mod tests {
         }
     }
 
+    /// Whether `font`'s glyphs' analysis departs from the format: any
+    /// error, or a fault into `faults`; each glyph under 2^22 units of work.
+    fn analysis_departs(font: &crate::Font<'_>, faults: &mut Vec<(Place, Fault)>) -> bool {
+        let mut departs = false;
+        for gid in 0..font.glyph_count() {
+            let gid = u16::try_from(gid).unwrap();
+            let mut budget = Budget::new(Limits::DEFAULT.with_work(1 << 22));
+            departs |= font.glyph(gid, &mut budget, &mut *faults).is_err();
+        }
+        departs || !faults.is_empty()
+    }
+
     /// A clean seed's set and every font of it read with no fault and no
-    /// error; every other seed draws one or the other; and the seeds' names
-    /// are distinct.
+    /// error, and every glyph of each analysed so; every other seed draws
+    /// one or the other; the programs body's seeds built and analysed the
+    /// same; and the seeds' names are distinct.
     #[test]
     fn a_clean_seed_reads_whole_and_every_other_departs() {
         let seeds = seeds();
@@ -2789,6 +2815,9 @@ mod tests {
                 for font in 0..set.font_count() {
                     let font = set.font(font, &mut budget, &mut faults);
                     departs |= font.is_err() || !faults.is_empty();
+                    if let Ok(font) = &font {
+                        departs |= analysis_departs(font, &mut faults);
+                    }
                 }
             }
             assert_eq!(departs, !seed.clean, "{}: {read:?} {faults:?}", seed.name);
@@ -2798,6 +2827,144 @@ mod tests {
         names.dedup();
         assert_eq!(names.len(), seeds.len());
         assert!(seeds.iter().any(|seed| seed.name == "font" && seed.clean));
+
+        let fixtures = charstring::fixtures();
+        for programs in &fixtures {
+            let data = programs.font().build().data;
+            let mut budget = Budget::default();
+            let set = FontSet::read(&data, &mut budget, ()).unwrap();
+            let font = set.font(0, &mut budget, ()).unwrap();
+            let mut faults: Vec<(Place, Fault)> = Vec::new();
+            let departs = analysis_departs(&font, &mut faults);
+            assert_eq!(departs, !programs.clean, "{}: {faults:?}", programs.name);
+            // Its cut form is read back as it was written.
+            assert_eq!(
+                charstring::Programs {
+                    name: programs.name,
+                    clean: programs.clean,
+                    set_seed: programs.set_seed,
+                    ..charstring::Programs::uncut(&programs.cut())
+                },
+                *programs
+            );
+        }
+        let mut names: Vec<&str> = program_seeds().iter().map(|seed| seed.name).collect();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), fixtures.len());
+    }
+
+    /// No seed of either form is longer than libFuzzer's default longest
+    /// input, 4,096 bytes, which every seed would raise the fuzzer's to.
+    #[test]
+    fn every_seed_is_at_most_4096_bytes() {
+        for seed in seeds().iter().chain(&program_seeds()) {
+            assert!(
+                seed.data.len() <= 4096,
+                "{}: {}",
+                seed.name,
+                seed.data.len()
+            );
+        }
+    }
+
+    /// Both charstring bodies over their seeds, each byte of three of the
+    /// programs body's changed, and 1,024 seeded inputs to each (random
+    /// bytes cut as programs, and a charstring seed's set with a byte
+    /// changed): they keep
+    /// their promises, and what they reach among them is what the seeds are
+    /// for: calls of both kinds; each refusal the default caps leave to a
+    /// seed (all but `TooLong`, of 65,536 bytes), the call numbers a
+    /// subsetter can't rewrite among them; each cap's refusal under caps
+    /// the input set small; and each fault.
+    #[test]
+    fn the_charstring_bodies_keep_their_promises_on_seeded_inputs() {
+        use crate::Refusal as R;
+        use crate::charstring::Operator as O;
+        let mut reached = [Reached::default(), Reached::default()];
+        for seed in seeds() {
+            reached[0].merge(&charstrings(&seed.data));
+        }
+        for seed in program_seeds() {
+            reached[1].merge(&programs(&seed.data));
+        }
+        let underflow = R::StackUnderflow { operator: O::Sub };
+        let refusals = [
+            R::Truncated,
+            R::Reserved {
+                escaped: false,
+                code: 0,
+            },
+            R::StackOverflow,
+            underflow,
+            R::TooDeep,
+            R::ComputedSubr { by: None },
+            R::FractionalSubr,
+            R::NoSuchSubr { number: 0 },
+            R::TransientIndex { index: 0 },
+            R::OutOfRange { operator: O::Index },
+            R::ReturnInGlyph,
+            R::TooManyStems { stems: 0 },
+        ];
+        let capped = [
+            R::StackOverflow,
+            R::TooManyStems { stems: 0 },
+            R::TooDeep,
+            R::TooLong { bytes: 0 },
+            R::TransientIndex { index: 0 },
+        ];
+        let faults = [
+            Fault::AfterEnd,
+            Fault::NoEnd,
+            Fault::DivideByZero,
+            Fault::NegativeSqrt,
+            Fault::TransientUnset,
+        ];
+        for (body, reached) in ["charstrings", "programs"].iter().zip(&reached) {
+            assert!(reached.glyphs > 0, "{body}");
+            assert!(reached.calls[0] > 0 && reached.calls[1] > 0, "{body}");
+            for why in &refusals {
+                assert!(reached.refused(why, false), "{body}: {why:?}");
+            }
+            assert!(!reached.refused(&R::TooLong { bytes: 0 }, false), "{body}");
+            for why in &capped {
+                assert!(reached.refused(why, true), "{body}: {why:?} capped");
+            }
+            for fault in &faults {
+                assert!(reached.faulted(fault), "{body}: {fault:?}");
+            }
+        }
+
+        for name in ["charstring-calls", "charstring-cid", "charstring-hints"] {
+            let seed = program_seeds().into_iter().find(|seed| seed.name == name);
+            let seed = seed.unwrap().data;
+            for i in 0..seed.len() {
+                for byte in [0, 0xFF, seed[i].wrapping_add(1)] {
+                    let mut data = seed.clone();
+                    data[i] = byte;
+                    let _ = programs(&data);
+                }
+            }
+        }
+        let mut state = 0x0cff_c4a5_5eed_0008_u64;
+        // The DAG's seed spends the bodies' whole work, a second and more in
+        // a test's build, so it isn't changed and run again.
+        let sets: Vec<Seed> = seeds()
+            .into_iter()
+            .filter(|seed| seed.name.starts_with("charstring-"))
+            .filter(|seed| seed.name != "charstring-computing-dag")
+            .collect();
+        for _ in 0..1024 {
+            let len = (xorshift(&mut state) % 160) as usize;
+            let data: Vec<u8> = (0..len).map(|_| xorshift(&mut state) as u8).collect();
+            let _ = programs(&data);
+            let mut set = sets[xorshift(&mut state) as usize % sets.len()]
+                .data
+                .clone();
+            let at = xorshift(&mut state) as usize % set.len();
+            set[at] = xorshift(&mut state) as u8;
+            let _ = charstrings(&set);
+        }
     }
 
     /// 1,024 seeded inputs, and the ends: no input, and an input of every
@@ -2976,7 +3143,8 @@ mod tests {
 
     /// `CFF_FONT_FUZZ_SEEDS` names a folder: writes each seed there as
     /// `<name>.cff`, a clean one as `clean-<name>.cff`, for the fuzzer to begin
-    /// from and another reader to judge.
+    /// from and another reader to judge; and each of the programs body's as
+    /// `programs-<name>.bin`.
     #[test]
     #[ignore = "needs CFF_FONT_FUZZ_SEEDS, a folder to write the seeds to"]
     fn the_seeds_are_written() {
@@ -2989,6 +3157,10 @@ mod tests {
                 true => std::format!("clean-{}.cff", seed.name),
                 false => std::format!("{}.cff", seed.name),
             };
+            std::fs::write(dir.join(name), &seed.data).unwrap();
+        }
+        for seed in program_seeds() {
+            let name = std::format!("programs-{}.bin", seed.name);
             std::fs::write(dir.join(name), &seed.data).unwrap();
         }
     }

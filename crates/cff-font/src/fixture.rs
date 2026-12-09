@@ -13,6 +13,8 @@ use alloc::vec::Vec;
 
 use crate::dict::{Decimal, Operator};
 
+pub(crate) mod charstring;
+
 /// Where the header's hdrSize is (§6, Table 8).
 pub(crate) const HEADER_SIZE: usize = 2;
 

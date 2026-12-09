@@ -1,15 +1,17 @@
 //! A font of a set (Technical Note #5176, §§9-19): its Top DICT, its
 //! CharStrings INDEX, its charset, and its encoding, Private DICT and Local
 //! Subrs, or a CIDFont's Font DICTs, theirs and its FDSelect, each read
-//! whole, once, at the read.
+//! whole, once, at the read; and its glyphs' charstrings analysed
+//! (Technical Note #5177), one at a call.
 
 use core::fmt;
 
+use crate::charstring::{Glyph, Machine, Run};
 use crate::dict::{self, Context, Dict, Kind, Number, Operator};
 use crate::error::{Error, Malformed};
 use crate::fault::{Fault, Place, Sink, Structure};
 use crate::index::Index;
-use crate::limits::Budget;
+use crate::limits::{Budget, Caps};
 use crate::set::FontSet;
 use crate::strings::Sid;
 
@@ -34,7 +36,8 @@ pub use encoding::{Encoding, EncodingFormat};
 ///
 /// Every structure was read and held to the format once, at the read, so its
 /// lookups are `&self`, can't fail, and cost a step a lookup whatever the
-/// font says: an index, or a slice of what the read decoded.
+/// font says: an index, or a slice of what the read decoded. A glyph's
+/// charstring is analysed at a call of its own, [`Font::glyph`].
 ///
 /// It holds working memory the read charged to its budget, [`Font::held`]:
 /// [`Font::release`] gives it back to a budget that's used again, and a font
@@ -64,6 +67,9 @@ pub struct Font<'a> {
     encoding: Option<Encoding>,
     /// The working memory its tables hold.
     held: usize,
+    /// The caps its set was read under, which its charstrings are analysed
+    /// under.
+    caps: Caps,
 }
 
 /// What a font's glyphs are keyed by (§18), and so where their Private
@@ -177,8 +183,8 @@ impl<'a> Font<'a> {
         &self.charstrings
     }
 
-    /// Glyph `gid`'s charstring, its bytes: what they say is a later
-    /// version's to read. `None` for a GID past the last.
+    /// Glyph `gid`'s charstring, its bytes, which [`Font::glyph`] analyses.
+    /// `None` for a GID past the last.
     #[must_use]
     pub fn charstring(&self, gid: u16) -> Option<&'a [u8]> {
         self.charstrings.get(usize::from(gid))
@@ -301,6 +307,66 @@ impl<'a> Font<'a> {
     /// and not while it's held.
     pub fn release(self, budget: &mut Budget) {
         budget.release_working(self.held);
+    }
+
+    /// Glyph `gid`'s charstring analysed (Technical Note #5177): its program
+    /// run on the note's machine, with every subroutine it calls, to its
+    /// `endchar`, giving what it tells, a [`Glyph`].
+    ///
+    /// Each call's subroutine number must be the number written just before
+    /// the call, in the same program, a whole number: then a subsetter that
+    /// renumbers the font's subroutines rewrites it there. A number computed
+    /// at run time, or carried in from the program's caller, is refused
+    /// ([`Refusal::ComputedSubr`](crate::Refusal::ComputedSubr)), as is one
+    /// with a fraction ([`Refusal::FractionalSubr`](crate::Refusal::FractionalSubr)).
+    ///
+    /// It charges a unit of work for the glyph, one for each byte its
+    /// programs read (a number's, an operator's, a mask's) and one for each
+    /// call, and holds no working memory: the machine's stack, transient
+    /// array and call frames are fixed arrays of Appendix B's sizes. What
+    /// departs from the note and is read past is a fault, given to `faults`
+    /// placed with the glyph ([`Place::glyph`]).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::CharstringType`] where the font's charstrings aren't Type
+    /// 2's; [`Error::NoSuchGlyph`] for a GID past the last;
+    /// [`Error::Charstring`] for a program the analyzer refuses, naming the
+    /// glyph, the subroutine and the byte; and [`Error::Exhausted`] where the
+    /// work runs out.
+    pub fn glyph(
+        &self,
+        gid: u16,
+        budget: &mut Budget,
+        mut faults: impl Sink<Fault>,
+    ) -> Result<Glyph, Error> {
+        self.analyse(gid, budget, &mut faults).map(|run| run.glyph)
+    }
+
+    /// [`Font::glyph`]'s analysis, giving what it reached too.
+    pub(crate) fn analyse<S: Sink<Fault>>(
+        &self,
+        gid: u16,
+        budget: &mut Budget,
+        faults: &mut S,
+    ) -> Result<Run, Error> {
+        let found = self.charstring_type();
+        if found != 2 {
+            return Err(Error::CharstringType { found });
+        }
+        let glyphs = self.glyph_count();
+        if usize::from(gid) >= glyphs {
+            return Err(Error::NoSuchGlyph { glyph: gid, glyphs });
+        }
+        // The glyph's own unit, so that even a charstring of no bytes is
+        // work before its fault.
+        budget.charge_work(1)?;
+        Machine::new(self, gid).run(budget, faults)
+    }
+
+    /// The caps its set was read under.
+    pub(crate) const fn caps(&self) -> Caps {
+        self.caps
     }
 }
 
@@ -561,6 +627,7 @@ fn read_font<'a, S: Sink<Fault>>(
         charset,
         encoding,
         held,
+        caps: context.caps,
     })
 }
 

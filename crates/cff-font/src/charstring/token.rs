@@ -1,0 +1,358 @@
+//! A Type 2 charstring cut into tokens (Technical Note #5177, §§3.2, 3.3):
+//! numbers in §3.2's five forms, operators of one byte or of the escape and
+//! a second, and a mask's bytes, which the machine asks for by the stem
+//! count only a run knows (§4.3). Each byte read is a unit of work, charged
+//! before it's read.
+
+use super::{Fixed, Operator};
+use crate::error::Refusal;
+use crate::fault::Structure;
+use crate::limits::{Budget, Exhausted};
+
+/// A token of a program: a number, pushed onto the stack, or an operator.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Token {
+    /// A number, in any of §3.2's forms.
+    Number(Fixed),
+    /// An operator, of one byte or of the escape and a second (§3.3).
+    Operator(Operator),
+}
+
+/// The token a program read last: what a call's subroutine number is
+/// written as, or isn't (ruling the number rewritable or not).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Last {
+    /// None: the program's first token is next.
+    Start,
+    /// A number.
+    Number(Fixed),
+    /// An operator; a mask's bytes after it aren't a token.
+    Operator(Operator),
+}
+
+/// Why the tokenizer stopped: the budget ran out, or the bytes are refused
+/// at `at`, an offset from the data's first byte.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Halt {
+    /// The work ran out.
+    Exhausted(Exhausted),
+    /// What's refused, and where.
+    Refused {
+        /// The byte it's at, from the data's first.
+        at: usize,
+        /// What's refused.
+        why: Refusal,
+    },
+}
+
+impl From<Exhausted> for Halt {
+    fn from(exhausted: Exhausted) -> Halt {
+        Halt::Exhausted(exhausted)
+    }
+}
+
+/// A program read token by token: a glyph's charstring or a subroutine, the
+/// bytes of one object of its INDEX. It has no `Debug`, as it holds them.
+#[derive(Clone, Copy)]
+pub(super) struct Program<'a> {
+    /// Its bytes.
+    bytes: &'a [u8],
+    /// Where its first byte is, from the data's first byte.
+    start: usize,
+    /// The INDEX it's an object of.
+    structure: Structure,
+    /// Where the next token begins, in `bytes`.
+    at: usize,
+    /// The token read last.
+    last: Last,
+}
+
+impl<'a> Program<'a> {
+    /// `bytes`, an object of `structure` at `start` from the data's first
+    /// byte, from its first token.
+    pub(super) const fn new(bytes: &'a [u8], start: usize, structure: Structure) -> Program<'a> {
+        Program {
+            bytes,
+            start,
+            structure,
+            at: 0,
+            last: Last::Start,
+        }
+    }
+
+    /// How many bytes it is.
+    pub(super) const fn len(&self) -> usize {
+        self.bytes.len()
+    }
+
+    /// The INDEX it's an object of.
+    pub(super) const fn structure(&self) -> Structure {
+        self.structure
+    }
+
+    /// Where its first byte is, from the data's first byte.
+    pub(super) const fn start(&self) -> usize {
+        self.start
+    }
+
+    /// Where its next token begins, from the data's first byte: one past its
+    /// last byte where it's read whole. An object of an INDEX the read held
+    /// to the data, so the sum is no more than the data's length.
+    pub(super) const fn offset(&self) -> usize {
+        self.start + self.at
+    }
+
+    /// Whether it's read whole.
+    pub(super) const fn is_done(&self) -> bool {
+        self.at >= self.bytes.len()
+    }
+
+    /// The token read last.
+    pub(super) const fn last(&self) -> Last {
+        self.last
+    }
+
+    /// Reads its next token, charging a unit a byte before it's read: the
+    /// bytes it has where the token runs past its end, then [`Refusal::Truncated`]
+    /// at the token's first byte; and [`Refusal::Reserved`] at an operator
+    /// Appendix A reserves. A program read whole has no token: the caller
+    /// asks [`Program::is_done`] first.
+    pub(super) fn next(&mut self, budget: &mut Budget) -> Result<Token, Halt> {
+        let at = self.at;
+        let Some(&first) = self.bytes.get(at) else {
+            return Err(self.refused(at, Refusal::Truncated));
+        };
+        // §3.2's forms and §3.3's escape, by their first byte.
+        let need = match first {
+            28 => 3,
+            12 | 247..=254 => 2,
+            255 => 5,
+            _ => 1,
+        };
+        let left = self.bytes.len() - at;
+        budget.charge_work(need.min(left) as u64)?;
+        let Some(bytes) = self.bytes.get(at..at + need) else {
+            return Err(self.refused(at, Refusal::Truncated));
+        };
+        self.at += need;
+        let token = match *bytes {
+            [28, high, low] => Token::Number(Fixed::from_i16(i16::from_be_bytes([high, low]))),
+            [b0 @ 32..=246] => Token::Number(Fixed::from_i16(i16::from(b0) - 139)),
+            [b0 @ 247..=250, b1] => {
+                let n = (i16::from(b0) - 247) * 256 + i16::from(b1) + 108;
+                Token::Number(Fixed::from_i16(n))
+            }
+            [b0 @ 251..=254, b1] => {
+                let n = -(i16::from(b0) - 251) * 256 - i16::from(b1) - 108;
+                Token::Number(Fixed::from_i16(n))
+            }
+            [255, b1, b2, b3, b4] => {
+                Token::Number(Fixed::from_bits(i32::from_be_bytes([b1, b2, b3, b4])))
+            }
+            [12, code] => match Operator::from_escaped(code) {
+                Some(operator) => Token::Operator(operator),
+                None => {
+                    let why = Refusal::Reserved {
+                        escaped: true,
+                        code,
+                    };
+                    return Err(self.refused(at, why));
+                }
+            },
+            [code, ..] => match Operator::from_byte(code) {
+                Some(operator) => Token::Operator(operator),
+                None => {
+                    let why = Refusal::Reserved {
+                        escaped: false,
+                        code,
+                    };
+                    return Err(self.refused(at, why));
+                }
+            },
+            [] => return Err(self.refused(at, Refusal::Truncated)),
+        };
+        self.last = match token {
+            Token::Number(n) => Last::Number(n),
+            Token::Operator(operator) => Last::Operator(operator),
+        };
+        Ok(token)
+    }
+
+    /// Reads a mask of `count` bytes, after its operator at `operator` from
+    /// the data's first byte (§4.3), charging a unit a byte: the bytes it has
+    /// where the mask runs past its end, then [`Refusal::Truncated`] at the
+    /// operator.
+    pub(super) fn mask(
+        &mut self,
+        count: usize,
+        operator: usize,
+        budget: &mut Budget,
+    ) -> Result<&'a [u8], Halt> {
+        let left = self.bytes.len() - self.at;
+        budget.charge_work(count.min(left) as u64)?;
+        let Some(mask) = self.bytes.get(self.at..self.at + count) else {
+            let why = Refusal::Truncated;
+            return Err(Halt::Refused { at: operator, why });
+        };
+        self.at += count;
+        Ok(mask)
+    }
+
+    /// `why`, refused at `at` in its bytes.
+    const fn refused(&self, at: usize, why: Refusal) -> Halt {
+        Halt::Refused {
+            at: self.start + at,
+            why,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::vec::Vec;
+
+    use super::*;
+    use crate::Limits;
+
+    /// `bytes`' tokens, from 100 bytes into the data, and the work they took;
+    /// or where they stopped.
+    fn tokens(bytes: &[u8]) -> (Vec<Token>, Result<(), Halt>, u64) {
+        let mut budget = Budget::default();
+        let mut program = Program::new(bytes, 100, Structure::CharStringsIndex);
+        let mut out = Vec::new();
+        while !program.is_done() {
+            match program.next(&mut budget) {
+                Ok(token) => out.push(token),
+                Err(halt) => return (out, Err(halt), budget.work_used()),
+            }
+        }
+        (out, Ok(()), budget.work_used())
+    }
+
+    fn number(bytes: &[u8]) -> i32 {
+        match tokens(bytes) {
+            (tokens, Ok(()), _) => match tokens[..] {
+                [Token::Number(n)] => n.to_bits(),
+                _ => panic!("{tokens:?}"),
+            },
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// §3.2's five forms, each at its ends: 32 and 246 (-107 and 107), 247
+    /// 0 and 250 255 (108 and 1131), 251 0 and 254 255 (-108 and -1131), 28
+    /// at -32,768 and 32,767, and 255 at `i32`'s ends and a fraction.
+    #[test]
+    fn each_number_form_is_read_at_its_ends() {
+        let int = |n: i32| n << 16;
+        assert_eq!(number(&[32]), int(-107));
+        assert_eq!(number(&[139]), int(0));
+        assert_eq!(number(&[246]), int(107));
+        assert_eq!(number(&[247, 0]), int(108));
+        assert_eq!(number(&[250, 255]), int(1131));
+        assert_eq!(number(&[251, 0]), int(-108));
+        assert_eq!(number(&[254, 255]), int(-1131));
+        assert_eq!(number(&[28, 0x80, 0x00]), int(-32_768));
+        assert_eq!(number(&[28, 0x7F, 0xFF]), int(32_767));
+        assert_eq!(number(&[28, 0xFF, 0xFF]), int(-1));
+        assert_eq!(number(&[255, 0x80, 0, 0, 0]), i32::MIN);
+        assert_eq!(number(&[255, 0x7F, 0xFF, 0xFF, 0xFF]), i32::MAX);
+        assert_eq!(number(&[255, 0, 1, 0x80, 0]), 0x0001_8000);
+        // Each byte is a unit of work.
+        assert_eq!(tokens(&[255, 0, 0, 0, 0, 28, 0, 0, 139]).2, 9);
+    }
+
+    /// Every one-byte code and every escaped one is a number's first byte, an
+    /// operator, or reserved, refused at its first byte.
+    #[test]
+    fn every_code_is_a_number_an_operator_or_reserved() {
+        let one = [0, 2, 9, 13, 15, 16, 17];
+        for code in 0..=u8::MAX {
+            let operator = Operator::from_byte(code);
+            let (out, end, _) = tokens(&[code, 0, 0, 0, 0]);
+            match code {
+                12 => assert_eq!(out[0], Token::Operator(Operator::Dotsection)),
+                28 | 32..=255 => assert!(matches!(out[0], Token::Number(_)), "{code}"),
+                _ if one.contains(&code) => {
+                    assert_eq!(operator, None);
+                    let why = Refusal::Reserved {
+                        escaped: false,
+                        code,
+                    };
+                    assert_eq!(end, Err(Halt::Refused { at: 100, why }));
+                }
+                _ => assert_eq!(out[0], Token::Operator(operator.unwrap()), "{code}"),
+            }
+        }
+        let escaped = [1, 2, 6, 7, 8, 13, 16, 17, 19, 25, 31, 32, 33];
+        for code in 0..=u8::MAX {
+            let (out, end, work) = tokens(&[139, 12, code]);
+            assert_eq!(work, 3);
+            match Operator::from_escaped(code) {
+                Some(operator) => {
+                    assert_eq!(out[1], Token::Operator(operator));
+                    assert!(!escaped.contains(&code));
+                }
+                None => {
+                    assert!(escaped.contains(&code) || code >= 38, "{code}");
+                    let why = Refusal::Reserved {
+                        escaped: true,
+                        code,
+                    };
+                    assert_eq!(end, Err(Halt::Refused { at: 101, why }));
+                }
+            }
+        }
+    }
+
+    /// A number or an escape that runs past the program's end is refused at
+    /// its first byte, after the bytes it has were charged.
+    #[test]
+    fn a_token_past_the_end_is_truncated_at_its_first_byte() {
+        let truncated = |at| {
+            Err(Halt::Refused {
+                at,
+                why: Refusal::Truncated,
+            })
+        };
+        for (bytes, work) in [
+            (&[139, 28, 0][..], 3),
+            (&[139, 255, 0, 0, 0], 5),
+            (&[139, 247], 2),
+            (&[139, 254], 2),
+            (&[139, 12], 2),
+        ] {
+            let (out, end, used) = tokens(bytes);
+            assert_eq!(out, [Token::Number(Fixed::ZERO)]);
+            assert_eq!(end, truncated(101));
+            assert_eq!(used, work);
+        }
+    }
+
+    /// A mask is as many bytes as asked, charged; one past the end is
+    /// refused at its operator.
+    #[test]
+    fn a_mask_is_read_by_its_count_and_truncated_at_its_operator() {
+        let bytes = [19, 0xF0, 0x0F, 14];
+        let mut budget = Budget::default();
+        let mut program = Program::new(&bytes, 10, Structure::LocalSubrIndex);
+        let hintmask = Token::Operator(Operator::Hintmask);
+        assert_eq!(program.next(&mut budget), Ok(hintmask));
+        assert_eq!(program.mask(2, 10, &mut budget), Ok(&bytes[1..3]));
+        assert_eq!(program.last(), Last::Operator(Operator::Hintmask));
+        assert_eq!(program.offset(), 13);
+        let why = Refusal::Truncated;
+        assert_eq!(
+            program.mask(2, 10, &mut budget),
+            Err(Halt::Refused { at: 10, why })
+        );
+        assert_eq!(budget.work_used(), 4);
+        let mut short = Budget::new(Limits::DEFAULT.with_work(2));
+        let mut program = Program::new(&bytes, 10, Structure::LocalSubrIndex);
+        assert_eq!(program.next(&mut short), Ok(hintmask));
+        assert!(matches!(
+            program.mask(2, 10, &mut short),
+            Err(Halt::Exhausted(_))
+        ));
+    }
+}

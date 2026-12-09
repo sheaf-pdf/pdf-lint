@@ -4,7 +4,7 @@
 //! The crate's docs say the four kinds of limit the crate keeps, in its
 //! "Bounds" section: this module is private, so rustdoc shows its docs nowhere.
 //! The first kind is the caller's, here. The third kind's constants are here
-//! too, each public once a reader stops at it, and the crate-private `Caps`
+//! too, each with what its reader does past it, and the crate-private `Caps`
 //! seam that the tests and the fuzz bodies set small; and the fourth kind's,
 //! [`DECIMAL_DIGITS`]. The second comes with its reader.
 
@@ -261,56 +261,72 @@ pub const DECIMAL_DIGITS: usize = 19;
 /// rest left, with [`Fault::FontDicts`](crate::Fault::FontDicts).
 pub const FONT_DICTS: usize = 256;
 
-// The rest of the third kind's constants are the charstring analyzer's, the
-// crate's own until it makes them public. Until then the readers read them
-// only through `Caps::DEFAULT`, and its fields for them nothing but the tests.
+/// The most arguments a Type 2 charstring's argument stack holds (Technical
+/// Note #5177, §3 and Appendix B), 48, a limit of the third kind, where the
+/// note stops.
+///
+/// A number pushed onto a full stack, or a result an operator pushes there,
+/// is refused: [`Error::Charstring`](crate::Error::Charstring) with
+/// [`Refusal::StackOverflow`](crate::Refusal::StackOverflow).
+pub const ARGUMENT_STACK: usize = 48;
 
-/// The most arguments a Type 2 charstring's stack may hold (Technical Note
-/// #5177, Appendix B).
-pub(crate) const ARGUMENT_STACK: usize = 48;
+/// The most stem hints a Type 2 charstring declares, horizontal and vertical
+/// together (Technical Note #5177, Appendix B), 96, a limit of the third
+/// kind: a mask is a bit a stem, so 12 bytes at the most.
+///
+/// A hint operator, or a mask's implicit `vstem`s, that brings the count past
+/// it is refused: [`Error::Charstring`](crate::Error::Charstring) with
+/// [`Refusal::TooManyStems`](crate::Refusal::TooManyStems).
+pub const STEM_HINTS: usize = 96;
 
-/// The most stem hints a Type 2 charstring may declare, horizontal and
-/// vertical together (Technical Note #5177, Appendix B).
-pub(crate) const STEM_HINTS: usize = 96;
+/// How deep a Type 2 charstring's subroutine calls nest (Technical Note
+/// #5177, §4.7 and Appendix B), 10, a limit of the third kind: ten calls
+/// nested are read, the glyph's own program at depth 0 and the tenth call's
+/// subroutine at 10.
+///
+/// A call that would nest an eleventh is refused:
+/// [`Error::Charstring`](crate::Error::Charstring) with
+/// [`Refusal::TooDeep`](crate::Refusal::TooDeep).
+pub const SUBR_DEPTH: usize = 10;
 
-/// How deep a Type 2 charstring's subroutine calls may nest (Technical Note
-/// #5177, Appendix B).
-pub(crate) const SUBR_DEPTH: usize = 10;
+/// The most bytes a Type 2 charstring is (Technical Note #5177, Appendix B),
+/// 65,535, a limit of the third kind, a glyph's program's and a
+/// subroutine's.
+///
+/// A font's read reads a CharStrings or Subr INDEX of objects of any length;
+/// the analyzer refuses a program longer when it's first read:
+/// [`Error::Charstring`](crate::Error::Charstring) with
+/// [`Refusal::TooLong`](crate::Refusal::TooLong).
+pub const CHARSTRING_BYTES: usize = 65_535;
 
-/// The most bytes a Type 2 charstring may be (Technical Note #5177, Appendix
-/// B).
-pub(crate) const CHARSTRING_BYTES: usize = 65_535;
-
-/// The most elements a Type 2 charstring's transient array may hold (Technical
-/// Note #5177, Appendix B).
-pub(crate) const TRANSIENT_ARRAY: usize = 32;
+/// The elements of a Type 2 charstring's transient array (Technical Note
+/// #5177, §4.5 and Appendix B), 32, a limit of the third kind.
+///
+/// A `put` or a `get` of an element outside 0 to 31 is refused:
+/// [`Error::Charstring`](crate::Error::Charstring) with
+/// [`Refusal::TransientIndex`](crate::Refusal::TransientIndex).
+pub const TRANSIENT_ARRAY: usize = 32;
 
 /// The Technical Notes' limits as a value of the crate's own: the public paths
 /// read under [`Caps::DEFAULT`], and the tests and fuzz bodies set them small
 /// to reach what's past them. A font set keeps the caps it was read with, for
-/// its fonts.
-///
-/// The charstring analyzer reads the last five, so until it comes they're
-/// allowed to be dead outside the tests, each field on its own.
+/// its fonts, and a font for its charstrings' analysis. Each is the lesser of
+/// its constant and what's set, as a reader's fixed arrays are the
+/// constant's size.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Caps {
     /// [`DICT_OPERANDS`], at most: a DICT's reader takes the lesser of the
     /// two.
     pub(crate) dict_operands: usize,
-    /// [`ARGUMENT_STACK`].
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// [`ARGUMENT_STACK`], at most.
     pub(crate) argument_stack: usize,
-    /// [`STEM_HINTS`].
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// [`STEM_HINTS`], at most.
     pub(crate) stem_hints: usize,
-    /// [`SUBR_DEPTH`].
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// [`SUBR_DEPTH`], at most.
     pub(crate) subr_depth: usize,
-    /// [`CHARSTRING_BYTES`].
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// [`CHARSTRING_BYTES`], at most.
     pub(crate) charstring_bytes: usize,
-    /// [`TRANSIENT_ARRAY`].
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// [`TRANSIENT_ARRAY`], at most.
     pub(crate) transient_array: usize,
 }
 
@@ -329,6 +345,41 @@ impl Caps {
     #[cfg(any(test, fuzzing))]
     pub(crate) const fn with_dict_operands(mut self, operands: usize) -> Caps {
         self.dict_operands = operands;
+        self
+    }
+
+    /// The caps with `argument_stack` set to `arguments`.
+    #[cfg(any(test, fuzzing))]
+    pub(crate) const fn with_argument_stack(mut self, arguments: usize) -> Caps {
+        self.argument_stack = arguments;
+        self
+    }
+
+    /// The caps with `stem_hints` set to `stems`.
+    #[cfg(any(test, fuzzing))]
+    pub(crate) const fn with_stem_hints(mut self, stems: usize) -> Caps {
+        self.stem_hints = stems;
+        self
+    }
+
+    /// The caps with `subr_depth` set to `depth`.
+    #[cfg(any(test, fuzzing))]
+    pub(crate) const fn with_subr_depth(mut self, depth: usize) -> Caps {
+        self.subr_depth = depth;
+        self
+    }
+
+    /// The caps with `charstring_bytes` set to `bytes`.
+    #[cfg(any(test, fuzzing))]
+    pub(crate) const fn with_charstring_bytes(mut self, bytes: usize) -> Caps {
+        self.charstring_bytes = bytes;
+        self
+    }
+
+    /// The caps with `transient_array` set to `elements`.
+    #[cfg(any(test, fuzzing))]
+    pub(crate) const fn with_transient_array(mut self, elements: usize) -> Caps {
+        self.transient_array = elements;
         self
     }
 }

@@ -7,9 +7,10 @@ use core::fmt;
 use crate::dict::Operator;
 use crate::strings::Sid;
 
-/// A departure from Technical Note #5176 that the reader reads past, given to
-/// the call's [`Sink`] with its [`Place`]. Each variant's docs say what the
-/// reader makes of it; none is a guess at what the font meant.
+/// A departure from Technical Note #5176, or from #5177 in a charstring,
+/// that the reader reads past, given to the call's [`Sink`] with its
+/// [`Place`]. Each variant's docs say what the reader makes of it; none is a
+/// guess at what the font meant.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]
 pub enum Fault {
@@ -252,6 +253,35 @@ pub enum Fault {
     /// supplement is set aside. Placed at the supplement.
     #[error("a supplement of SID {}, which names no glyph a code may show", .0.get())]
     UnknownGlyph(Sid),
+
+    // A charstring's faults (Technical Note #5177), each in a glyph's
+    // analysis (`Font::glyph`), placed with the glyph.
+    /// Bytes after a program's `endchar` or `return`, which end it (§§2.3,
+    /// 4.2): never run. A subroutine's after its `return`; and where
+    /// `endchar` ends the glyph, the bytes after it in its program, and after
+    /// the call in each program that called it. Placed at the first.
+    #[error("bytes after a program's endchar or return")]
+    AfterEnd,
+    /// A program that ends without its last operator, where a subroutine
+    /// ends with `return` or `endchar` (§2.3) and a glyph's charstring with
+    /// `endchar` (§3.1): a subroutine returns where its bytes end, and a
+    /// glyph's program ends as if `endchar` were its last operator, the
+    /// stack's arguments `endchar`'s. So a charstring of no bytes is read, as
+    /// `endchar` alone. Placed one past the program's last byte.
+    #[error("a program that ends without its endchar or return")]
+    NoEnd,
+    /// `div` by 0, whose quotient §4.4 leaves undefined: read as 0. Placed
+    /// at the operator.
+    #[error("a division by zero, read as 0")]
+    DivideByZero,
+    /// `sqrt` of a negative number, whose root §4.4 leaves undefined: read
+    /// as 0. Placed at the operator.
+    #[error("the square root of a negative number, read as 0")]
+    NegativeSqrt,
+    /// `get` of an element of the transient array no `put` stored, whose
+    /// value §4.5 leaves undefined: read as 0. Placed at the operator.
+    #[error("a transient array element got before it was put, read as 0")]
+    TransientUnset,
 }
 
 /// One of the structures CFF data is laid out in, as Technical Note #5176's
@@ -291,12 +321,15 @@ pub enum Structure {
     LocalSubrIndex,
 }
 
-/// Where in CFF data a fault was found: the structure it's in, and its offset.
+/// Where in CFF data a fault was found: the structure it's in, its offset,
+/// and, in a charstring, the glyph whose analysis met it.
 ///
 /// One number places a fault anywhere in the data, a charstring or a
 /// subroutine included: its offset from the data's first byte, whatever the
 /// format's own offset to the structure counts from (an INDEX's offsets count
-/// from the byte before its data, a Private DICT's Subrs from the DICT).
+/// from the byte before its data, a Private DICT's Subrs from the DICT). A
+/// subroutine's bytes are the same whichever glyph calls it, so a fault in
+/// one names the glyph too.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct Place {
@@ -305,13 +338,31 @@ pub struct Place {
     /// Its offset in bytes from the CFF data's first byte, the byte its header
     /// opens with.
     pub offset: usize,
+    /// The glyph, by GID, whose charstring's analysis
+    /// ([`Font::glyph`](crate::Font::glyph)) met it; `None` where a font's
+    /// read met it.
+    pub glyph: Option<u16>,
 }
 
 impl Place {
-    /// The place `offset` bytes from the data's first byte, in `structure`.
+    /// The place `offset` bytes from the data's first byte, in `structure`,
+    /// of no glyph.
     #[must_use]
     pub const fn new(structure: Structure, offset: usize) -> Place {
-        Place { structure, offset }
+        Place {
+            structure,
+            offset,
+            glyph: None,
+        }
+    }
+
+    /// The same place, met in the analysis of glyph `gid`.
+    #[must_use]
+    pub const fn with_glyph(self, gid: u16) -> Place {
+        Place {
+            glyph: Some(gid),
+            ..self
+        }
     }
 }
 
@@ -336,10 +387,15 @@ impl fmt::Display for Structure {
     }
 }
 
-/// The structure and the offset: `Name INDEX at offset 4`.
+/// The structure and the offset, and the glyph where it has one: `Name INDEX
+/// at offset 4`, `Local Subr INDEX at offset 210, glyph 3`.
 impl fmt::Display for Place {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} at offset {}", self.structure, self.offset)
+        write!(f, "{} at offset {}", self.structure, self.offset)?;
+        match self.glyph {
+            Some(gid) => write!(f, ", glyph {gid}"),
+            None => Ok(()),
+        }
     }
 }
 
@@ -405,8 +461,8 @@ impl<F> Sink<F> for Option<(Place, F)> {
 }
 
 /// Keeps every fault, in the order they're found. It grows an entry a fault,
-/// a [`Place`] (two `usize`s, 16 bytes on a 64-bit target) and the fault,
-/// 40 bytes in all for this crate's [`Fault`] on a 64-bit target: each fault
+/// a [`Place`] (16 bytes on a 64-bit target) and the fault, 40 bytes in all
+/// for this crate's [`Fault`] on a 64-bit target: each fault
 /// a reader finds follows work it charged to the call's budget, so
 /// [`Limits::work`](crate::Limits::work) bounds how many there may be.
 ///
@@ -497,11 +553,16 @@ mod tests {
             Fault::RepeatedCode(_) => 30,
             Fault::CodeRange => 31,
             Fault::UnknownGlyph(_) => 32,
+            Fault::AfterEnd => 33,
+            Fault::NoEnd => 34,
+            Fault::DivideByZero => 35,
+            Fault::NegativeSqrt => 36,
+            Fault::TransientUnset => 37,
         }
     }
 
     /// How many [`variant`] numbers.
-    const FAULTS: usize = 33;
+    const FAULTS: usize = 38;
 
     /// Each fault, made by a fixture of its own, at the place the builder
     /// says: the set's read, then its first font's where the fixture is a
@@ -903,6 +964,41 @@ mod tests {
                 made_each[variant(fault)] = true;
             }
         }
+
+        // A charstring's, each in glyph 1's analysis, at its byte.
+        use crate::charstring::Operator as O;
+        use crate::fixture::charstring::{T, program};
+        let glyph = |tokens: &[T]| {
+            let glyphs = vec![vec![14], program(tokens)];
+            let font = fixture::charstring::font(glyphs, Vec::new(), Vec::new()).build();
+            let at = font.charstrings.objects[1];
+            (font.data, at)
+        };
+        let n = T::N;
+        let analysed = [
+            (glyph(&[T::Op(O::Endchar), n(0)]), 1, Fault::AfterEnd),
+            (glyph(&[n(0)]), 1, Fault::NoEnd),
+            (glyph(&[n(1), n(0), T::Op(O::Div)]), 2, Fault::DivideByZero),
+            (glyph(&[n(-1), T::Op(O::Sqrt)]), 1, Fault::NegativeSqrt),
+            (glyph(&[n(0), T::Op(O::Get)]), 1, Fault::TransientUnset),
+        ];
+        for ((data, at), offset, fault) in analysed {
+            let mut faults = Vec::new();
+            let mut budget = crate::Budget::default();
+            let set = crate::FontSet::read(&data, &mut budget, &mut faults).unwrap();
+            let font = set.font(0, &mut budget, &mut faults).unwrap();
+            font.glyph(1, &mut budget, &mut faults).unwrap();
+            let place = Place::new(Structure::CharStringsIndex, at + offset).with_glyph(1);
+            // A program without `endchar` ends with `NoEnd` too.
+            let mut expected = vec![(place, fault)];
+            if !matches!(fault, Fault::AfterEnd | Fault::NoEnd) {
+                let end = at + offset + 2;
+                let place = Place::new(Structure::CharStringsIndex, end).with_glyph(1);
+                expected.push((place, Fault::NoEnd));
+            }
+            assert_eq!(faults, expected);
+            made_each[variant(&fault)] = true;
+        }
         assert_eq!(made_each, [true; FAULTS]);
     }
 
@@ -924,19 +1020,35 @@ mod tests {
         let place = Place::new(Structure::PrivateDict, 1234);
         assert_eq!(place.structure, Structure::PrivateDict);
         assert_eq!(place.offset, 1234);
+        assert_eq!(place.glyph, None);
         assert_ne!(place, Place::new(Structure::LocalSubrIndex, 1234));
         assert_ne!(place, Place::new(Structure::PrivateDict, 1235));
     }
 
+    /// A place met in a glyph's analysis names the glyph, and says it.
+    #[test]
+    fn a_place_in_a_glyphs_analysis_names_the_glyph() {
+        use std::string::ToString;
+        let place = Place::new(Structure::LocalSubrIndex, 210).with_glyph(3);
+        assert_eq!(place.glyph, Some(3));
+        assert_eq!(
+            (place.structure, place.offset),
+            (Structure::LocalSubrIndex, 210)
+        );
+        assert_ne!(place, Place::new(Structure::LocalSubrIndex, 210));
+        assert_ne!(place, place.with_glyph(4));
+        assert_eq!(place.to_string(), "Local Subr INDEX at offset 210, glyph 3");
+    }
+
     /// The `Vec` sink's docs give an entry's size and what the default work
-    /// limit lets them come to: a place two words, and a place and a fault
+    /// limit lets them come to: a place 16 bytes, and a place and a fault
     /// 40 bytes, 2.5 GiB of them, on a 64-bit target.
     #[test]
     fn a_kept_fault_is_40_bytes_and_the_default_work_two_and_a_half_gibibytes_of_them() {
         use core::mem::size_of;
-        assert_eq!(size_of::<Place>(), 2 * size_of::<usize>());
         #[cfg(target_pointer_width = "64")]
         {
+            assert_eq!(size_of::<Place>(), 16);
             let entry = size_of::<(Place, Fault)>() as u64;
             assert_eq!(entry, 40);
             assert_eq!(crate::Limits::DEFAULT.work * entry, 5 << 29);

@@ -1,5 +1,6 @@
 //! Why a call fails.
 
+use crate::charstring::{self, SubrRef};
 use crate::dict::Operator;
 use crate::fault::Place;
 use crate::limits::Exhausted;
@@ -103,6 +104,181 @@ pub enum Error {
         /// ([`Fault::Operands`](crate::Fault::Operands), say).
         base: Option<i32>,
     },
+    /// A glyph's charstring the analyzer refuses ([`Font::glyph`](crate::Font::glyph)):
+    /// a program whose bytes have no reading Technical Note #5177 gives, or
+    /// one past where the note stops; `why` says which. It names the glyph
+    /// whose analysis met it, the subroutine where it's in one, and the byte
+    /// it's at in its structure, the CharStrings INDEX or a Subr INDEX: the
+    /// operator, or the token that runs out.
+    #[error("glyph {glyph}'s charstring{}: {why}, at the {place}", In(*.subr))]
+    Charstring {
+        /// The glyph whose analysis met it, by GID; `place.glyph` too.
+        glyph: u16,
+        /// The subroutine it's in; `None` where it's in the glyph's own
+        /// program.
+        subr: Option<SubrRef>,
+        /// The structure and the byte it's at, and the glyph.
+        place: Place,
+        /// What's refused.
+        why: Refusal,
+    },
+    /// The font's charstrings aren't Type 2's, its Top DICT's
+    /// `CharstringType` (Technical Note #5176, §14) other than 2: Type 1
+    /// charstrings are another language (Adobe's Type 1 book), which this
+    /// analyzer doesn't read. The font itself reads; its charstrings are
+    /// bytes ([`Font::charstring`](crate::Font::charstring)).
+    #[error("charstrings of type {found}, where this analyzer reads Type 2's")]
+    CharstringType {
+        /// The font's `CharstringType`.
+        found: i32,
+    },
+    /// The glyph asked for isn't one of the font's
+    /// ([`Font::glyph_count`](crate::Font::glyph_count)).
+    #[error("glyph {glyph} of a font of {glyphs}")]
+    NoSuchGlyph {
+        /// The glyph asked for, by GID.
+        glyph: u16,
+        /// How many glyphs the font has.
+        glyphs: usize,
+    },
+}
+
+/// The subroutine an error is in, for [`Error::Charstring`]'s message: `, in
+/// global subroutine 3`, or nothing in a glyph's own program.
+struct In(Option<SubrRef>);
+
+impl core::fmt::Display for In {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self.0 {
+            Some(subr) => write!(f, ", in {subr}"),
+            None => Ok(()),
+        }
+    }
+}
+
+/// What the charstring analyzer refuses in a glyph's program
+/// ([`Error::Charstring`]): bytes that have no reading Technical Note #5177
+/// gives, so that reading on would be a guess, or a program past where the
+/// note stops (Appendix B). Each is refused at the byte it's at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
+#[non_exhaustive]
+pub enum Refusal {
+    /// A number, the escape and its second byte, or a mask runs past its
+    /// program's end (§§3.2, 3.3, 4.3). Placed at the token's first byte, a
+    /// mask's at its operator.
+    #[error("a number, an escape or a mask runs past the program's end")]
+    Truncated,
+    /// An operator Appendix A reserves, whose behaviour "is unspecified"
+    /// (§3.3): a one-byte code of 0, 2, 9, 13, 15, 16 or 17 (CFF2's `blend`
+    /// and `vsindex` among them), or after the escape 1, 2, 6, 7, 8, 13, 16,
+    /// 17, 19, 25, 31 to 33 or 38 to 255. Placed at the operator's first
+    /// byte, the escape's for an escaped one.
+    #[error("a reserved operator, {}{code}", if *.escaped { "12 " } else { "" })]
+    Reserved {
+        /// Whether it's written after the escape, 12.
+        escaped: bool,
+        /// Its byte, after the escape for an escaped one.
+        code: u8,
+    },
+    /// A glyph's program or a subroutine longer than
+    /// [`CHARSTRING_BYTES`](crate::CHARSTRING_BYTES), 65,535 (Appendix B),
+    /// refused when it's first read. Placed at its first byte.
+    #[error("a program of {bytes} bytes, past the 65,535 a charstring may be")]
+    TooLong {
+        /// How long it is.
+        bytes: usize,
+    },
+    /// A number pushed onto a full stack, or a result an operator pushes
+    /// there: the stack holds [`ARGUMENT_STACK`](crate::ARGUMENT_STACK), 48
+    /// (§3, Appendix B). Placed at the number or the operator.
+    #[error("an argument past the 48 the stack holds")]
+    StackOverflow,
+    /// An operator that takes more arguments than the stack holds: an
+    /// arithmetic, storage or conditional operator (§§4.4-4.6), or a call
+    /// on an empty stack, which has no subroutine number. Placed at the
+    /// operator.
+    #[error("{operator} takes more arguments than the stack holds")]
+    StackUnderflow {
+        /// The operator.
+        operator: charstring::Operator,
+    },
+    /// A call that would nest calls past
+    /// [`SUBR_DEPTH`](crate::SUBR_DEPTH), 10 deep, the glyph's own program
+    /// at 0 (§4.7, Appendix B). Placed at the call.
+    #[error("calls nested past the 10 deep a charstring may nest them")]
+    TooDeep,
+    /// A `callsubr` or `callgsubr` whose subroutine number isn't the number
+    /// written just before it in the same program: computed at run time,
+    /// after the operator `by` (an arithmetic, storage or conditional one; a
+    /// call, whose subroutine left it; or `dotsection`, which leaves the
+    /// stack, so the number before it was written for another operator), or
+    /// carried in from the program's caller, where the call is its
+    /// program's first token (`by` is `None`). A subsetter renumbers a font's
+    /// subroutines by rewriting the number before each call it keeps, so a
+    /// number the bytes don't write there can't be renumbered. (After an
+    /// operator that clears the stack, a call has no number at all:
+    /// [`Refusal::StackUnderflow`].) Placed at the call.
+    #[error("a subroutine number computed at run time, {}", By(*.by))]
+    ComputedSubr {
+        /// The token before the call: an operator, or `None` where the call
+        /// is its program's first.
+        by: Option<charstring::Operator>,
+    },
+    /// A `callsubr` or `callgsubr` after a number of the 255 form that has
+    /// a fraction, where a subroutine's number is an integer (§4.7). Placed
+    /// at the call.
+    #[error("a subroutine number with a fraction")]
+    FractionalSubr,
+    /// A call of a subroutine its INDEX hasn't: `number` with the bias past
+    /// either of its ends, or a `callsubr` of a glyph whose Private DICT has
+    /// no Local Subrs ("undefined results", §4.7). Placed at the call.
+    #[error("subroutine number {number}, which names no subroutine")]
+    NoSuchSubr {
+        /// The number the charstring calls it by, before the bias.
+        number: i32,
+    },
+    /// A `put` or `get` of an element outside the transient array, which
+    /// holds [`TRANSIENT_ARRAY`](crate::TRANSIENT_ARRAY), 32 (§4.5,
+    /// Appendix B). Placed at the operator.
+    #[error("element {index}, outside the transient array")]
+    TransientIndex {
+        /// The element, its operand's integer part.
+        index: i32,
+    },
+    /// An `index` of an element past the stack's, or a `roll` of a negative
+    /// count or of more elements than the stack holds (§4.4: "undefined").
+    /// Placed at the operator.
+    #[error("{operator} of elements the stack hasn't")]
+    OutOfRange {
+        /// The operator, `index` or `roll`.
+        operator: charstring::Operator,
+    },
+    /// `return` in a glyph's own program, which no call made (§4.7): one
+    /// reader ends the glyph there and another reads on, so neither reading
+    /// is the note's. Placed at the operator.
+    #[error("return in a glyph's own program")]
+    ReturnInGlyph,
+    /// Stem hints declared past [`STEM_HINTS`](crate::STEM_HINTS), 96
+    /// (Appendix B), by a hint operator or a mask's implicit `vstem`s.
+    /// Placed at the operator.
+    #[error("{stems} stem hints, past the 96 a charstring may declare")]
+    TooManyStems {
+        /// How many the operator brings the count to.
+        stems: usize,
+    },
+}
+
+/// What a computed subroutine number came from, for
+/// [`Refusal::ComputedSubr`]'s message.
+struct By(Option<charstring::Operator>);
+
+impl core::fmt::Display for By {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self.0 {
+            Some(operator) => write!(f, "by {operator}"),
+            None => f.write_str("carried in from the caller"),
+        }
+    }
 }
 
 /// A synthetic font's base, for [`Error::Synthetic`]'s message: `, of base
@@ -200,11 +376,14 @@ mod tests {
             Error::Missing { .. } => 7,
             Error::Synthetic { .. } => 8,
             Error::NoFontDicts { .. } => 9,
+            Error::Charstring { .. } => 10,
+            Error::CharstringType { .. } => 11,
+            Error::NoSuchGlyph { .. } => 12,
         }
     }
 
     /// How many [`variant`] numbers.
-    const ERRORS: usize = 10;
+    const ERRORS: usize = 13;
 
     /// Each malformation's number, as [`variant`] is each error's.
     fn malformation(why: &Malformed) -> usize {
@@ -351,7 +530,93 @@ mod tests {
             assert_eq!(error(&data, limits, font), made);
             made_each[variant(&made)] = true;
         }
+
+        // A glyph's analysis: a charstring refused, a Type 1 font's, and a
+        // glyph past the font's.
+        use crate::charstring::Operator as O;
+        use crate::fixture::charstring::{T, program};
+        let refused = fixture::charstring::font(
+            vec![vec![14], program(&[T::Op(O::Return)])],
+            Vec::new(),
+            Vec::new(),
+        )
+        .build();
+        let type_1 = Font {
+            top: vec![fixture::entry(&[1], crate::dict::Operator::CharstringType)],
+            ..Font::default()
+        }
+        .build();
+        let analysed = [
+            (
+                refused.data.clone(),
+                1,
+                Error::Charstring {
+                    glyph: 1,
+                    subr: None,
+                    place: Place::new(Structure::CharStringsIndex, refused.charstrings.objects[1])
+                        .with_glyph(1),
+                    why: Refusal::ReturnInGlyph,
+                },
+            ),
+            (type_1.data, 0, Error::CharstringType { found: 1 }),
+            (
+                font.data.clone(),
+                2,
+                Error::NoSuchGlyph {
+                    glyph: 2,
+                    glyphs: 2,
+                },
+            ),
+        ];
+        for (data, gid, made) in analysed {
+            let mut budget = crate::Budget::default();
+            let set = crate::FontSet::read(&data, &mut budget, ()).unwrap();
+            let read = set.font(0, &mut budget, ()).unwrap();
+            assert_eq!(read.glyph(gid, &mut budget, ()), Err(made.clone()));
+            made_each[variant(&made)] = true;
+        }
         assert_eq!(made_each, [true; ERRORS]);
+    }
+
+    /// A charstring's error says the glyph, the subroutine where it's in
+    /// one, what's refused and where.
+    #[test]
+    fn a_charstring_error_says_its_glyph_subroutine_and_place() {
+        use crate::Structure;
+        use crate::charstring::Operator as O;
+        let error = Error::Charstring {
+            glyph: 3,
+            subr: Some(SubrRef::Global { index: 7 }),
+            place: Place::new(Structure::GlobalSubrIndex, 210).with_glyph(3),
+            why: Refusal::ComputedSubr { by: Some(O::Add) },
+        };
+        assert_eq!(
+            error.to_string(),
+            "glyph 3's charstring, in global subroutine 7: a subroutine number computed at \
+             run time, by add, at the Global Subr INDEX at offset 210, glyph 3"
+        );
+        let error = Error::Charstring {
+            glyph: 0,
+            subr: None,
+            place: Place::new(Structure::CharStringsIndex, 40).with_glyph(0),
+            why: Refusal::ComputedSubr { by: None },
+        };
+        assert_eq!(
+            error.to_string(),
+            "glyph 0's charstring: a subroutine number computed at run time, carried in from \
+             the caller, at the CharStrings INDEX at offset 40, glyph 0"
+        );
+        let local = SubrRef::Local { fd: 1, index: 4 };
+        assert_eq!(local.to_string(), "local subroutine 4 of Private DICT 1");
+        let reserved = Refusal::Reserved {
+            escaped: true,
+            code: 13,
+        };
+        assert_eq!(reserved.to_string(), "a reserved operator, 12 13");
+        assert_eq!(
+            Error::CharstringType { found: 1 }.to_string(),
+            "charstrings of type 1, where this analyzer reads Type 2's"
+        );
     }
 
     /// Each malformation, made by a fixture of its own, at the place the

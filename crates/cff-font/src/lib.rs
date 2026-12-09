@@ -4,7 +4,9 @@
 //!
 //! This version reads a font set and its fonts' DICTs, charstrings,
 //! subroutines, charsets and encodings, a CIDFont's Font DICTs and FDSelect
-//! among them. [`FontSet::read`] reads the [`Header`] and the
+//! among them, and analyses a glyph's Type 2 charstring: its stem hints, and
+//! whether every subroutine it calls is called by a number a subsetter can
+//! rewrite. [`FontSet::read`] reads the [`Header`] and the
 //! Name, Top DICT, String and Global Subr INDEXes (§§6-10), each an
 //! [`Index`], a view of the data whose offsets are checked once, at the read.
 //! [`FontSet::font`] reads one [`Font`] of the set whole: its Top DICT, a
@@ -29,8 +31,13 @@
 //! (Appendix A); the charsets and encodings the format predefines,
 //! [`PredefinedCharset`] (Appendix C) and [`PredefinedEncoding`] (Appendix
 //! B); and the operators a DICT names its entries by, with their operands and
-//! defaults, [`dict::Operator`] (Tables 9, 10 and 23). What a charstring
-//! says is for the versions that follow.
+//! defaults, [`dict::Operator`] (Tables 9, 10 and 23). [`Font::glyph`] runs
+//! a glyph's charstring and the subroutines it calls on Technical Note
+//! #5177's machine, giving a [`charstring::Glyph`]: each call's subroutine
+//! number must be the number written just before the call, which a subsetter
+//! renumbering the subroutines rewrites there, and one computed at run time
+//! is refused ([`Refusal::ComputedSubr`]); the numbers and operators it's
+//! written in are [`charstring::Fixed`] and [`charstring::Operator`].
 //!
 //! ```
 //! use cff_font::dict::Number;
@@ -81,6 +88,11 @@
 //! let private = font.private_for(1).unwrap();
 //! assert_eq!(private.default_width_x(), Number::Integer(500));
 //!
+//! // Its charstring analysed: `endchar` alone, so no stem hints.
+//! let glyph = font.glyph(1, &mut budget, &mut fault).unwrap();
+//! assert_eq!((glyph.gid(), glyph.stems()), (1, 0));
+//! assert_eq!(fault, None);
+//!
 //! // What the reading spent: work, and the memory the font holds, which
 //! // `release` gives back.
 //! assert!(budget.work_used() > 0);
@@ -111,10 +123,12 @@
 //!    and a CIDFont's glyphs take 256 Font DICTs at most, an FDSelect's
 //!    Card8 (§19), [`FONT_DICTS`]: a Font DICT INDEX of more has its first
 //!    256 read, with a fault ([`Fault::FontDicts`]). Technical Note #5177
-//!    gives a Type 2 charstring's interpreter its limits (Appendix B): an
-//!    argument stack of 48, 96 stem hints, subroutines nested 10 deep, a
-//!    charstring of 65,535 bytes and a transient array of 32 elements, for
-//!    the version that reads charstrings.
+//!    gives a Type 2 charstring's interpreter its limits (Appendix B), which
+//!    [`Font::glyph`] refuses a program past ([`Error::Charstring`]): an
+//!    argument stack of 48, [`ARGUMENT_STACK`]; 96 stem hints,
+//!    [`STEM_HINTS`]; calls nested 10 deep, [`SUBR_DEPTH`]; a charstring of
+//!    65,535 bytes, [`CHARSTRING_BYTES`]; and a transient array of 32
+//!    elements, [`TRANSIENT_ARRAY`].
 //! 4. **What the code can't do**, a constant: [`DECIMAL_DIGITS`], the 19
 //!    significant digits of a real number a `u64` always holds; a real of
 //!    more keeps 19, with a fault where one dropped isn't 0
@@ -133,14 +147,16 @@
 //! for each code it gives a glyph and three for each supplement, and for a
 //! predefined one, one for each of its 256 codes; and for a CIDFont's
 //! FDSelect one for its format, one for each entry or range, and one for
-//! each glyph's row of its table. A font set holds no working memory,
+//! each glyph's row of its table; [`Font::glyph`] one for the glyph, one for
+//! each byte its programs read and one for each call. A font set holds no
+//! working memory,
 //! as its INDEXes are views of the data, and an encoding none, as its table
 //! of 256 codes is inline. A font holds its DICTs' kept
 //! operands, a charset of its own's tables, eight bytes a glyph, and a
 //! CIDFont its Font DICTs and its FDSelect's table, a byte a glyph, each
 //! charged before it's allocated, as long as it's held ([`Font::held`]), and
 //! [`Font::release`] gives them back; a call that fails gives back what it
-//! charged.
+//! charged. A glyph's analysis holds none: its machine's arrays are fixed.
 //!
 //! # Faults and errors
 //!
@@ -156,11 +172,15 @@
 //! can't read ([`Malformed`]), a set with no font, a font asked for past the
 //! set's, a font with no glyph or without the `CharStrings` it's read by, a
 //! CIDFont without its Font DICTs or, of more than one, its FDSelect, or a
-//! synthetic font, which this reader doesn't read. Damage is an error where
+//! synthetic font, which this reader doesn't read; and in a glyph's
+//! analysis, a charstring the analyzer refuses ([`Refusal`]), charstrings
+//! other than Type 2's, or a glyph the font hasn't. Damage is an error where
 //! it leaves a structure the font is read by unreadable, and a fault where the
-//! reader can read past it without a guess. A fault comes with its place, and
-//! an error about a structure names its place too: the structure, and the
-//! offset of the field that's wrong.
+//! reader can read past it without a guess; in a charstring, an error where
+//! its bytes have no reading the note gives, or the note's limits stop it. A
+//! fault comes with its place, and an error about a structure names its place
+//! too: the structure, and the offset of the field that's wrong; in a
+//! charstring's analysis, the glyph as well.
 //!
 //! # `no_std`
 //!
@@ -174,6 +194,7 @@ extern crate alloc;
 extern crate std;
 
 mod charsets;
+pub mod charstring;
 pub mod dict;
 mod encodings;
 mod error;
@@ -193,11 +214,14 @@ mod witnesses;
 
 pub use charsets::PredefinedCharset;
 pub use encodings::PredefinedEncoding;
-pub use error::{Error, Malformed};
+pub use error::{Error, Malformed, Refusal};
 pub use fault::{Fault, Place, Sink, Structure};
 pub use font::{Charset, CharsetFormat, Encoding, EncodingFormat, Font, Private, Ros, Subrs};
 pub use index::Index;
-pub use limits::{Budget, DECIMAL_DIGITS, DICT_OPERANDS, Exhausted, FONT_DICTS, Limits};
+pub use limits::{
+    ARGUMENT_STACK, Budget, CHARSTRING_BYTES, DECIMAL_DIGITS, DICT_OPERANDS, Exhausted, FONT_DICTS,
+    Limits, STEM_HINTS, SUBR_DEPTH, TRANSIENT_ARRAY,
+};
 pub use set::{FontSet, Header};
 pub use strings::Sid;
 
