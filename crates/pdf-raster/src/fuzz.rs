@@ -32,7 +32,7 @@ struct FuzzStore {
 }
 
 impl<'o> Resolve<'o> for &'o FuzzStore {
-    fn resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, pdf_objects::Unreadable> {
+    fn resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
         Ok(self.objects.get(&id))
     }
 }
@@ -455,9 +455,10 @@ mod tests {
         ]
     }
 
-    /// A file whose page draws in a font that tells faults, and whose text field has no
-    /// appearance and a `/DA` naming the same font object: so [`over`] makes the field's
-    /// appearance in the font the page's text read, through one cache.
+    /// A file whose page draws in a font that tells faults, and whose text
+    /// field has no appearance and a `/DA` naming the same font object: so
+    /// [`over`] makes the field's appearance in the font the page's text
+    /// read, through one cache.
     fn a_field_in_the_page_s_font() -> Vec<u8> {
         use pdf_fixtures::fixture::Body;
 

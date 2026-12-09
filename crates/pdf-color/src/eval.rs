@@ -272,8 +272,12 @@ impl PreparedSpace {
     ///
     /// # Errors
     ///
-    /// Propagates [`Unreadable`] for non-recoverable reader failures (`Why::Bounds`,
-    /// `Why::Capped`, `Why::Locked`, `Why::Source`, `Why::Detached`).
+    /// Propagates [`Unreadable`] for non-recoverable reader failures: an object that doesn't
+    /// read for any reason but `Why::Damaged` (`Why::Filter`, an object in an object stream
+    /// through a filter the reader doesn't take, `Why::Bounds`, `Why::Capped`, `Why::Locked`,
+    /// `Why::Source`), and a stream's data that doesn't for any but `Why::Damaged`,
+    /// `Why::Filter` and `Why::Limit`, which it goes without (`Why::Bounds`, `Why::Capped`,
+    /// `Why::Locked`, `Why::Source`, `Why::Detached`).
     pub fn prepare<'o, O, S>(
         objects: O,
         value: &'o Object,

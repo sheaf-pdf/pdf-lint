@@ -372,6 +372,9 @@ fn asked<'a>(
     source: &'a dyn Source,
     font: &'a Dict,
 ) -> Option<(&'a Object, Option<ObjectId>, bool)> {
+    // A `/Subtype` that doesn't read for what isn't the file's fault is no
+    // kind here, so nothing is asked of the descriptor: the font is read,
+    // which stops there, and is counted (`of_a_kind`).
     let (holder, composite) = match subtype(source, font).ok().flatten()? {
         b"TrueType" => (font, false),
         b"Type0" => {

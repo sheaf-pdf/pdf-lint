@@ -584,8 +584,9 @@ impl<'o> Space<'o> {
     ///
     /// # Errors
     ///
-    /// Propagates [`Unreadable`] (other than [`Why::Damaged`](pdf_objects::Why::Damaged)) when resolving
-    /// indirect `/Range` arrays on `Lab` or `ICCBased` spaces. Each object looked up is a unit of `budget`'s work.
+    /// Propagates [`Unreadable`] (other than [`Why::Damaged`](pdf_objects::Why::Damaged)) when
+    /// resolving indirect `/Range` arrays on `Lab` or `ICCBased` spaces. Each object looked up is
+    /// a unit of `budget`'s work.
     pub fn default_decode<R: Resolve<'o>>(
         &self,
         objects: R,
@@ -721,9 +722,8 @@ impl<'o> Cie<'o> {
     ///
     /// # Errors
     ///
-    /// Propagates [`Unreadable`] (other than [`Why::Damaged`](pdf_objects::Why::Damaged)) when resolving
-    /// indirect references.
-    /// Each object looked up is a unit of `budget`'s work.
+    /// Propagates [`Unreadable`] (other than [`Why::Damaged`](pdf_objects::Why::Damaged)) when
+    /// resolving indirect references. Each object looked up is a unit of `budget`'s work.
     pub fn lab_range<R: Resolve<'o>>(
         &self,
         objects: R,
@@ -754,9 +754,8 @@ impl<'o> Icc<'o> {
     ///
     /// # Errors
     ///
-    /// Propagates [`Unreadable`] (other than [`Why::Damaged`](pdf_objects::Why::Damaged)) when resolving
-    /// indirect references.
-    /// Each object looked up is a unit of `budget`'s work.
+    /// Propagates [`Unreadable`] (other than [`Why::Damaged`](pdf_objects::Why::Damaged)) when
+    /// resolving indirect references. Each object looked up is a unit of `budget`'s work.
     pub fn range<R: Resolve<'o>>(
         &self,
         objects: R,

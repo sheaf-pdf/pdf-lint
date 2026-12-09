@@ -885,14 +885,14 @@ impl<S: ByteSource> Reading<S> {
     /// How many times a resolve ([`Resolve::resolve`]) has found that the
     /// source didn't give the bytes asked of it, which it says
     /// ([`Why::Source`]). A read that takes an object that doesn't read for
-    /// none, as a stream's filters' parameters are read, reads such an
-    /// object as null: the count is how a caller learns that something may
-    /// have read so, where nothing after it would say, and it may ask again. A read by [`Reading::get`]
-    /// says so to its caller, and isn't counted. A stream's data as a viewer
-    /// takes it ([`Streams::decoded`]) reads the stream's object as
-    /// `resolve` does, counted so, and its data as [`Reading::data`]
-    /// does, not counted, both said to its caller ([`Why::Source`]). In
-    /// memory, always 0.
+    /// none, as a stream's filters' parameters are read, reads such an object
+    /// as null: the count is how a caller learns that something may have read
+    /// so, where nothing after it would say, and it may ask again. A read by
+    /// [`Reading::get`] says so to its caller, and isn't counted. A stream's
+    /// data as a viewer takes it ([`Streams::decoded`]) reads the stream's
+    /// object as `resolve` does, counted so, and its data as [`Reading::data`]
+    /// does, not counted, both said to its caller ([`Why::Source`]). In memory,
+    /// always 0.
     #[must_use]
     pub fn failed_resolves(&self) -> u64 {
         self.failed_resolves.load(Ordering::Relaxed)

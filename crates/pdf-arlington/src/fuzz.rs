@@ -590,15 +590,16 @@ fn said(text: &str, cx: &Cx) -> [Said; 6] {
 /// three bytes; then a series of values ([`values`]), object 1 the
 /// container and object 2 the trailer. The first byte marks the objects a
 /// resolver fails to read, object `n` by bit `n % 8`; the second's low
-/// three bits say why (none, damaged, capped, locked, or the source), its
-/// next four the file's version, its top bit that the file's length is
-/// known; the third's low two bits how many of objects 3, 4 and 5 are the
-/// container's parents, nearest first, and its next bits, in turn, that
-/// the model's defaults stand in, that the container is object 1, that the
-/// file's pages are its page dictionaries, that its font descriptors' fonts
-/// are said to have Latin characters by their numbers' oddness, that the
-/// model's memo is full before the text's asked, and that the file's
-/// checked under a few extensions.
+/// three bits say why (none, damaged, past the reading's bounds, capped,
+/// locked, the source, or in an object stream through a filter the reader
+/// doesn't take), its next four the file's version, its top bit that the
+/// file's length is known; the third's low two bits how many of objects 3,
+/// 4 and 5 are the container's parents, nearest first, and its next bits,
+/// in turn, that the model's defaults stand in, that the container is
+/// object 1, that the file's pages are its page dictionaries, that its font
+/// descriptors' fonts are said to have Latin characters by their numbers'
+/// oddness, that the model's memo is full before the text's asked, and that
+/// the file's checked under a few extensions.
 ///
 /// The promises: it never panics or overflows the stack, a text nested past
 /// the parser's cap being an error; the text parses as [`tables`] holds a
@@ -657,6 +658,7 @@ fn asking(data: &[u8], asked: &mut dyn FnMut(&str)) {
         Some(Why::Capped),
         Some(Why::Locked),
         Some(Why::Source),
+        Some(Why::Filter),
     ];
     let resolve = Failing {
         objects: &objects,
@@ -1034,7 +1036,8 @@ pub fn fixtures() -> Vec<(String, Vec<u8>)> {
     let failing = seed(goto, [1 << 6, how | 1, picks], NAMES);
     seeds.push(("predicate-InNameTree-damaged".to_string(), failing));
     // Each reference on the way to a tree, and in it, failing, one at a
-    // time, for each reason (1 to 4: damaged, capped, locked, the source).
+    // time, for a reason each (1 to 4: damaged, past the reading's bounds,
+    // capped, locked).
     let parts = [
         ("catalog", 3, 1),
         ("names", 4, 3),

@@ -174,9 +174,16 @@ fn a_value<'o, R: Resolve<'o> + Copy>(objects: R, value: &'o Object, most: u32) 
         nothing,
         "{value:?}"
     );
-    // Each other kind a resolver gives: `Why::Filter` and `Why::Detached` only a
-    // stream's data is.
-    for why in [Why::Bounds, Why::Capped, Why::Locked, Why::Source] {
+    // Each other kind a resolver gives, `Why::Filter` for an object in an object
+    // stream through a filter the reader doesn't take among them: `Why::Detached`
+    // only a stream's data is.
+    for why in [
+        Why::Bounds,
+        Why::Capped,
+        Why::Locked,
+        Why::Source,
+        Why::Filter,
+    ] {
         let failing = Failing { why: Some(why) };
         let asked = Cell::new(0);
         let counting = Counting {
@@ -309,14 +316,16 @@ fn a_space<'o, R: Resolve<'o> + Copy>(objects: R, value: &'o Object) {
         );
     }
 
-    // Each kind a resolver gives: `Why::Filter` and `Why::Detached` only a stream's
-    // data is.
+    // Each kind a resolver gives, `Why::Filter` for an object in an object stream
+    // through a filter the reader doesn't take among them: `Why::Detached` only a
+    // stream's data is.
     for why in [
         Why::Damaged,
         Why::Bounds,
         Why::Capped,
         Why::Locked,
         Why::Source,
+        Why::Filter,
     ] {
         for every in [1, 2, 3] {
             let failing = FailingSome {

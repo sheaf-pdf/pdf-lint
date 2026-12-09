@@ -18,7 +18,8 @@ pub enum Error {
     /// the font's: anything but [`Why::Damaged`](pdf_objects::Why::Damaged), which is
     /// an object that isn't there or a stream whose decode fails before it gives a
     /// byte, and [`Why::Filter`](pdf_objects::Why::Filter), a stream whose filters the
-    /// reader doesn't decode, each read as none. A locked file, a source that failed or
+    /// reader doesn't decode, each read as none. An object in an object stream through
+    /// such filters, which is `Why::Filter` too, a locked file, a source that failed or
     /// a cap met, an object or a stream past a cap of what gives it, its reading's
     /// bounds ([`Why::Bounds`](pdf_objects::Why::Bounds)) or a constant
     /// ([`Why::Capped`](pdf_objects::Why::Capped)), or a stream past the budget's

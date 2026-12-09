@@ -73,20 +73,21 @@
 //!    sink), `WidgetText::make`, and `appearance::text_for_widget`, each under
 //!    `&mut ()` and a `Vec` sink. Each appearance is made the same twice and
 //!    whatever the sink, and `text_for_widget` makes what the three make and
-//!    tells what they tell. What's made holds what `text` promises: a cap
-//!    passed (the text's bytes, a comb field's cells), no box, or a number
-//!    that isn't finite is refused as it says, as is a size or a box that
-//!    sets a string past the reach `text` keeps to (`1e35` from the box's
-//!    origin), and every string of made content is within that reach;
-//!    a character the font lacks is told at its offset in the text, and for
-//!    a password only as `*` at `0`; an appearance is of finite numbers, its
-//!    box placed on the widget's rectangle by its matrix, with at most one
-//!    resource, the font, and content whose `q`/`Q`, one `/Tx BMC`/`EMC`,
-//!    and `BT`/`ET` are balanced, whose every number is finite, whose
-//!    strings for a password are the font's `*` alone, and which, in a font
-//!    of the standard 14 the caller writes, interprets with no error and no
-//!    fault; no `Debug` of what's read or made, or of another error or a
-//!    fault, shows the text.
+//!    tells what they tell, and through one `Fonts` the form's fields share
+//!    makes and tells what it does through a `Fonts` of its own, or fails
+//!    alike. What's made holds what `text` promises: a cap passed (the text's
+//!    bytes, a comb field's cells), no box, or a number that isn't finite is
+//!    refused as it says, as is a size or a box that sets a string past the
+//!    reach `text` keeps to (`1e35` from the box's origin), and every string
+//!    of made content is within that reach; a character the font lacks is told
+//!    at its offset in the text, and for a password only as `*` at `0`; an
+//!    appearance is of finite numbers, its box placed on the widget's
+//!    rectangle by its matrix, with at most one resource, the font, and
+//!    content whose `q`/`Q`, one `/Tx BMC`/`EMC`, and `BT`/`ET` are balanced,
+//!    whose every number is finite, whose strings for a password are the
+//!    font's `*` alone, and which, in a font of the standard 14 the caller
+//!    writes, interprets with no error and no fault; no `Debug` of what's read
+//!    or made, or of another error or a fault, shows the text.
 //! 7. A fallback (`text-layout` and `embed`): where the input carries a
 //!    TrueType program after its text that `pdf_fonts::embed::Program::open`
 //!    opens, `appearance::text_with_fallback` draws the same text in each

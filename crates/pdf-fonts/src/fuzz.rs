@@ -492,10 +492,13 @@ fn said(read: &Result<Font, Error>) -> Result<String, Error> {
 /// `font` read over `objects`, every promise of a reading held: it never panics; the
 /// budget never falls, and what's charged to its memory is the font's cost, or nothing
 /// where it fails; a sink changes nothing; `Fonts` read it the same, twice, charged
-/// alike; smaller caps and a smaller budget do no more work; a `Streams` that gives more
-/// than it's asked runs the budget out; and it fails only for what was made to fail, as
-/// it was made to, telling nothing after it. `by_number` is what refers to it, where the
-/// file has one. Whether it read.
+/// alike; a font `Fonts::get` kept is read once more for a sink that wants its faults
+/// (`Fonts::get_with`), and never again, and tells what a reading tells at each use,
+/// each use charged what reading it cost whatever the sink, and a budget short of a use
+/// fails alike, reading and telling nothing; smaller caps and a smaller budget do no
+/// more work; a `Streams` that gives more than it's asked runs the budget out; and it
+/// fails only for what was made to fail, as it was made to, telling nothing after it.
+/// `by_number` is what refers to it, where the file has one. Whether it read.
 fn a_font<'o, O>(
     objects: O,
     font: &'o Object,
@@ -671,15 +674,17 @@ where
     }
 
     // Made to fail, each way: the first object asked, and the first stream; a stream
-    // through a filter the reader doesn't decode too, and one a reader holds no data of
-    // and has nothing to read from, which only a stream's data is, as a resolver never
-    // says `Why::Filter` or `Why::Detached`.
+    // through a filter the reader doesn't decode, and an object in an object stream
+    // through one, which a resolver says is `Why::Filter` too; and a stream a reader
+    // holds no data of and has nothing to read from, which only a stream's data is, as
+    // a resolver never says `Why::Detached`.
     let objects_fail = [
         Why::Damaged,
         Why::Bounds,
         Why::Capped,
         Why::Locked,
         Why::Source,
+        Why::Filter,
     ]
     .map(|why| (why, false));
     let streams_fail = [
@@ -709,9 +714,12 @@ where
         if read.is_err() {
             assert_eq!(spent(&budget), (0, 0));
         }
+        // A damaged object or stream reads as none, and so does a stream through a
+        // filter the reader doesn't decode; an object through one is the reader's.
+        let as_none = why == Why::Damaged || (streams && why == Why::Filter);
         // What fails is the whole answer: up to it the reading is the one that didn't
         // fail, and it tells nothing after it. Not so where it's read as none.
-        if !matches!(why, Why::Damaged | Why::Filter) {
+        if !as_none {
             assert!(
                 told.starts_with(&failing_told),
                 "{why:?}: {failing_told:?} against {told:?}"
@@ -722,13 +730,13 @@ where
                 // What fails first is the first thing that's met.
                 Err(Error::Unreadable(unreadable)) => {
                     assert_eq!(unreadable.why, why);
-                    assert!(!matches!(why, Why::Damaged | Why::Filter), "{why:?}");
+                    assert!(!as_none, "{why:?}, streams {streams}");
                     assert!(failed.get());
                 }
                 Err(_) => {}
                 // A stream that's damaged, or through a filter the reader doesn't
                 // decode, is read as none, and so is an object that's damaged.
-                Ok(_) => assert!(!failed.get() || matches!(why, Why::Damaged | Why::Filter)),
+                Ok(_) => assert!(!failed.get() || as_none, "{why:?}, streams {streams}"),
             }
             // A stream past the budget runs it out, and one past a cap of what gives
             // it, the reading's bounds or a constant, is the caller's to know, as an
