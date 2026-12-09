@@ -49,7 +49,9 @@ impl Limits {
     /// and 630 KB of working memory; and the closure of all its glyphs
     /// ([`Font::closure`](crate::Font::closure)) some 27 million more and
     /// 9 MB, its sets and its summaries: the two under half the default
-    /// work.
+    /// work. A subset of all its glyphs
+    /// ([`Font::subset`](crate::Font::subset)) takes some 34 million and
+    /// 24 MB, the closure's among them: with the read, just over half.
     pub const DEFAULT: Limits = Limits {
         output: 64 << 20,
         working: 128 << 20,

@@ -198,9 +198,10 @@ impl Font<'_> {
     /// The glyphs are the closure of those asked and `.notdef`, as
     /// [`Font::closure`] finds it, so a glyph's charstring the analyzer
     /// refuses, or that a subset can't keep, refuses the subset; and kept in
-    /// the font's order, so a glyph's GID in the subset is its place among
-    /// them. Each is written as the font has it: its charstring, its name or
-    /// CID, and a name-keyed font's codes.
+    /// the font's order (keyed by CIDs, in theirs, below), so a glyph's GID
+    /// in the subset is its place among them. Each is written as the font
+    /// has it: its charstring, its name or CID, and a name-keyed font's
+    /// codes.
     ///
     /// Keyed by CIDs ([`Keying::Cid`]), each glyph is named by the CID the
     /// caller's [`Cids`] give it, the glyphs in the order of their CIDs, in a
@@ -212,8 +213,9 @@ impl Font<'_> {
     /// CIDFont's entry, or none, whose default is 8,720; a name-keyed font's
     /// none), and else the largest CID and one, written. A CIDFont keeps its
     /// Font DICTs and FDSelect as under its own keying; a name-keyed font is
-    /// written with one Font DICT, which holds its Private DICT alone, an
-    /// FDSelect of the smaller of formats 0 and 3, and no encoding, its
+    /// written with one Font DICT, which holds its Private DICT alone (one
+    /// of no bytes where the font has none), an FDSelect of the smaller of
+    /// formats 0 and 3, and no encoding, its
     /// Top DICT's other entries, a `FontMatrix` among them, where they were.
     /// The entries that identify a font's glyphs to a cache, `UniqueID`,
     /// `XUID` and `UIDBase`, are left out, as its glyphs' keys are new. A
@@ -241,14 +243,14 @@ impl Font<'_> {
     /// after its own `endchar` or `return`, which no run reads, are left
     /// out.
     ///
-    /// The rest is the font's own, but for
-    /// what a subset leaves out: the strings no structure it writes names;
-    /// the Font DICTs no glyph it keeps takes; the DICT entries the font's
-    /// read set aside; and an offset in a DICT to a structure the subset
-    /// doesn't write, a CIDFont's Top DICT's own `Private`, or a Font DICT's
-    /// `charset`, say. Each DICT entry is copied as the font has it but an
-    /// offset, written for the subset's structure, and a SID, written for the
-    /// subset's string: so no real number is written anew. A CIDFont whose
+    /// The rest is the font's own, but for what a subset leaves out: the
+    /// strings no structure it writes names; the Font DICTs no glyph it keeps
+    /// takes; the DICT entries the font's read set aside; and an offset in a
+    /// DICT to a structure the subset doesn't write, a CIDFont's Top DICT's
+    /// own `Private`, or a Font DICT's `charset`, say. Each DICT entry is
+    /// copied as the font has it but an offset, written for the subset's
+    /// structure, and a SID, written for the subset's string: so no real
+    /// number is written anew. A CIDFont whose
     /// `ROS` didn't read is written `Adobe`, `Identity` and 0, so that it's a
     /// CIDFont still. Each structure the subset writes itself is in its
     /// smallest form: a charset of the smallest of formats 0, 1 and 2, or a
@@ -277,26 +279,23 @@ impl Font<'_> {
     /// n·⌈log2 n⌉ for the order of the n it keeps; and four bytes and a unit
     /// for each glyph kept, and a unit for each subroutine kept and for each
     /// call in a kept program, for its length written anew. Then a unit of
-    /// work for each glyph kept for each pass over them (its table,
-    /// its name's check, and the charset's and the FDSelect's formats), a
-    /// unit for each of the set's strings, two
-    /// for each of the 256 codes of a custom encoding, a unit for each DICT
-    /// entry for each pass of the layout, and a unit for each eight bytes
-    /// written, charged before `out` grows; and the working memory of the
-    /// table of glyphs, two bytes a glyph, which the subset holds until
-    /// [`Subset::release`] gives it back, and of the strings' table, two
-    /// bytes a string, and the Font DICTs' and Private DICTs' plans, given
-    /// back with the rest when it returns. Keyed by a map of CIDs
-    /// ([`Cids::Map`]), n·⌈log2 n⌉ units for the order of the n glyphs kept,
-    /// in place; and by CIDs, a unit for each of the standard strings and
-    /// the set's, for each of the collection's two strings looked for among
-    /// them. A name-keyed font keyed by CIDs that has no Private DICT is
-    /// given one of no bytes, which its Font DICT names. The subset's size
-    /// is found before a byte of it is written, held to
-    /// [`Limits::output`](crate::Limits::output) and to
-    /// [`OUTPUT_BYTES`], and `out` is grown once, to it. Faults are given to
-    /// `faults` as [`Font::closure`] gives them; the subset gives none of its
-    /// own.
+    /// work for each glyph kept for each pass over them (its table, its
+    /// name's check, and the charset's and the FDSelect's formats), a unit
+    /// for each of the set's strings, two for each of the 256 codes of a
+    /// custom encoding, a unit for each DICT entry for each pass of the
+    /// layout, and a unit for each eight bytes written, charged before `out`
+    /// grows; and the working memory of the table of glyphs, two bytes a
+    /// glyph, which the subset holds until [`Subset::release`] gives it
+    /// back, and of the strings' table, two bytes a string, and the Font
+    /// DICTs' and Private DICTs' plans, given back with the rest when it
+    /// returns. Keyed by a map of CIDs ([`Cids::Map`]), n·⌈log2 n⌉ units for
+    /// the order of the n glyphs kept, in place; and by CIDs, a unit for each
+    /// of the standard strings and the set's, for each of the collection's
+    /// two strings looked for among them. The subset's size is found before a
+    /// byte of it is written, held to
+    /// [`Limits::output`](crate::Limits::output) and to [`OUTPUT_BYTES`], and
+    /// `out` is grown once, to it. Faults are given to `faults` as
+    /// [`Font::closure`] gives them; the subset gives none of its own.
     ///
     /// # Errors
     ///
