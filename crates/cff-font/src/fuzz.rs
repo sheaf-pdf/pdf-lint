@@ -31,10 +31,11 @@ use crate::{
 /// inside its INDEX: each object where the one before it ends, the last where
 /// its INDEX does, and each INDEX where the one before it ends.
 ///
-/// And each font of a set it reads, under the default caps and under a cap
-/// on a DICT's operands from the input's last byte, keeps the same promises
-/// ([`font`]): the same font, or the same error, and the same work and
-/// memory, whatever the sink; faults no more than its work; its memory held
+/// And each of the first [`FONTS`] fonts of a set it reads, under the
+/// default caps and under a cap on a DICT's operands from the input's last
+/// byte, each under what's left of [`FONTS_WORK`] ([`fonts`]), keeps the same
+/// promises ([`font`]): the same font, or the same error, and the same work
+/// and memory, whatever the sink; faults no more than its work; its memory held
 /// as long as the font is, and given back by `release`, or by the call
 /// itself where it fails; its work and memory limits exactly the read's, and
 /// one unit short of either refused, as is a budget from the input where the
@@ -72,9 +73,7 @@ pub fn container(data: &[u8]) {
         for caps in [Caps::DEFAULT, Caps::DEFAULT.with_dict_operands(operands)] {
             let set = FontSet::read_with(data, caps, &mut Budget::default(), ());
             let set = set.expect("the set read once");
-            for index in 0..set.font_count() {
-                font(&set, index, caps, data);
-            }
+            fonts(&set, caps, data, FONTS_WORK);
         }
     }
 
@@ -226,6 +225,40 @@ fn views(set: &FontSet<'_>, data: &[u8]) {
 /// read gives back is seen to be its own.
 const HELD: usize = 7;
 
+/// How many fonts of a set [`container`] reads, the first: a set's fonts are
+/// read alike, so more add time and no code reached. Each is read some ten
+/// times over (through three sinks, at the limits it took and one short of
+/// each, under a budget from the input), and the fonts of a set may share
+/// their structures, so without it a set of 4,096 bytes, of a hundred
+/// CIDFonts that share one Font DICT INDEX of 256 Font DICTs, half a
+/// megabyte of working memory a read, takes the fuzz build past libFuzzer's
+/// ten seconds, though each font reads well inside the default limits.
+const FONTS: usize = 8;
+
+/// The work [`container`] gives the fonts it reads under one caps, all of
+/// them together: each is read under what's left, and those after the first
+/// it refuses are left unread, so that an input's time is bounded however
+/// large it is.
+const FONTS_WORK: u64 = 1 << 21;
+
+/// [`container`]'s reading of `set`'s fonts under `caps`: the first
+/// [`FONTS`], each under what's left of `work` ([`FONTS_WORK`]), up to and
+/// with the first its limits refuse. Giving how many it read, and the work
+/// those it didn't refuse took.
+fn fonts(set: &FontSet<'_>, caps: Caps, data: &[u8], work: u64) -> (usize, u64) {
+    let mut left = work;
+    let mut read = 0;
+    for index in 0..set.font_count().min(FONTS) {
+        read += 1;
+        match font(set, index, caps, data, Limits::DEFAULT.with_work(left)) {
+            // Within what was left, as the budget holds it.
+            Some(work) => left -= work,
+            None => break,
+        }
+    }
+    (read, work - left)
+}
+
 /// Reads `set`'s font `index` with `faults`, on a budget of `limits` that
 /// holds [`HELD`] bytes already, giving the budget back.
 fn read_font<'a, S: Sink<Fault>>(
@@ -316,13 +349,15 @@ fn reading<'a>(read: &Result<crate::Font<'a>, Error>) -> Result<Reading<'a>, Err
     })
 }
 
-/// What [`container`] holds of `set`'s font `index`, read under `caps`.
-fn font(set: &FontSet<'_>, index: usize, caps: Caps, data: &[u8]) {
-    let (quiet, budget) = read_font(set, index, Limits::DEFAULT, ());
+/// What [`container`] holds of `set`'s font `index`, read under `caps` and
+/// `limits`: giving the work its read took, or `None` where `limits` refused
+/// it.
+fn font(set: &FontSet<'_>, index: usize, caps: Caps, data: &[u8], limits: Limits) -> Option<u64> {
+    let (quiet, budget) = read_font(set, index, limits, ());
     let mut first: Option<(Place, Fault)> = None;
-    let (one, one_budget) = read_font(set, index, Limits::DEFAULT, &mut first);
+    let (one, one_budget) = read_font(set, index, limits, &mut first);
     let mut every: Vec<(Place, Fault)> = Vec::new();
-    let (all, all_budget) = read_font(set, index, Limits::DEFAULT, &mut every);
+    let (all, all_budget) = read_font(set, index, limits, &mut every);
     let read = reading(&quiet);
     assert_eq!(reading(&one), read);
     assert_eq!(reading(&all), read);
@@ -354,8 +389,8 @@ fn font(set: &FontSet<'_>, index: usize, caps: Caps, data: &[u8]) {
                 "release gives back what it held"
             );
         }
-        // The default limits refused it: there's no limit it reads at.
-        Err(Error::Exhausted(_)) => return,
+        // The limits refused it: there's no limit it reads at.
+        Err(Error::Exhausted(_)) => return None,
         Err(_) => {}
     }
 
@@ -365,9 +400,9 @@ fn font(set: &FontSet<'_>, index: usize, caps: Caps, data: &[u8]) {
     // so its memory is left at the default's.
     let working = match &read {
         Ok(_) => HELD + held,
-        Err(_) => Limits::DEFAULT.working,
+        Err(_) => limits.working,
     };
-    let exact = Limits::DEFAULT.with_work(work).with_working(working);
+    let exact = limits.with_work(work).with_working(working);
     let (at_limit, exact_budget) = read_font(set, index, exact, ());
     assert_eq!(reading(&at_limit), read);
     assert_eq!(exact_budget.work_used(), work);
@@ -391,7 +426,7 @@ fn font(set: &FontSet<'_>, index: usize, caps: Caps, data: &[u8]) {
     // read where it didn't.
     let byte = |i: usize| data.get(i % data.len()).copied().unwrap_or(0);
     let small = u64::from(u16::from_be_bytes([byte(index), byte(index + 1)]));
-    let (small_read, small_budget) = read_font(set, index, Limits::DEFAULT.with_work(small), ());
+    let (small_read, small_budget) = read_font(set, index, limits.with_work(small), ());
     match small_read {
         Err(Error::Exhausted(Exhausted::Work { .. })) => {
             assert!(work > small);
@@ -402,6 +437,7 @@ fn font(set: &FontSet<'_>, index: usize, caps: Caps, data: &[u8]) {
             assert_eq!(reading(&other), read);
         }
     }
+    Some(work)
 }
 
 /// What [`container`] holds of a font it read with the faults `every`: every
@@ -2890,6 +2926,31 @@ mod tests {
         let expected: Vec<(bool, u8)> = every.chain([(true, 0)]).collect();
         assert_eq!(encodings, expected);
         assert!(no_code && code_ranges && supplemented);
+    }
+
+    /// The container body reads a set's first [`FONTS`] fonts, each under
+    /// what's left of the work it gives them, and none after the first
+    /// refused for it.
+    #[test]
+    fn the_container_body_reads_the_first_fonts_within_their_work() {
+        let names: Vec<Vec<u8>> = (0..12).map(|i| vec![b'A' + i]).collect();
+        let built = Font {
+            names,
+            ..Font::default()
+        }
+        .build();
+        let data = &built.data;
+        let set = FontSet::read(data, &mut Budget::default(), ()).unwrap();
+        assert_eq!(set.font_count(), 12);
+        let mut budget = Budget::default();
+        set.font(0, &mut budget, ()).unwrap();
+        let one = budget.work_used();
+        let all = fonts(&set, Caps::DEFAULT, data, FONTS_WORK);
+        assert_eq!(all, (FONTS, FONTS as u64 * one));
+        // Two fonts' work and half another's: two read whole, the third
+        // refused, and no more read.
+        let some = fonts(&set, Caps::DEFAULT, data, 2 * one + one / 2);
+        assert_eq!(some, (3, 2 * one));
     }
 
     /// Every seed's font damaged in each byte keeps the promises, for the
