@@ -5,6 +5,7 @@
 
 use std::collections::BTreeMap;
 use std::format;
+use std::string::ToString;
 use std::vec;
 use std::vec::Vec;
 
@@ -370,6 +371,11 @@ fn each_refusal_of_a_keying_by_cids_is_reached() {
     for cids in [Cids::Gid, Cids::Map(&map)] {
         assert_eq!(refused(&named.data, &[1, 6], keyed(cids)), seac);
     }
+    // Its message holds for a name-keyed font keyed by CIDs as for a
+    // CIDFont: the glyphs are named by CID.
+    let message = seac.to_string();
+    assert!(message.contains("named by CID"), "{message}");
+    assert!(!message.contains("CIDFont"), "{message}");
     held_to_source(&named.data, &[1, 6], true);
 }
 

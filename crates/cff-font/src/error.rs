@@ -342,11 +342,13 @@ pub enum Refusal {
         /// How many the operator brings the count to.
         stems: usize,
     },
-    /// An `endchar` of `seac`'s four arguments (Appendix C) in a CIDFont,
-    /// whose glyphs are named by CID: the Standard Encoding's names, by
-    /// which its codes find its components, name none of them. Placed at
-    /// the `endchar`.
-    #[error("a seac-style endchar in a CIDFont, whose glyphs have no names")]
+    /// An `endchar` of `seac`'s four arguments (Appendix C) whose glyphs
+    /// are named by CID: in a CIDFont, or, by
+    /// [`Font::subset`](crate::Font::subset), in a name-keyed font a subset
+    /// keys by CIDs ([`Keying::Cid`](crate::Keying::Cid)). The Standard
+    /// Encoding's names, by which its codes find its components, name none
+    /// of them. Placed at the `endchar`.
+    #[error("a seac-style endchar where glyphs are named by CID, not by name")]
     SeacInCidFont,
     /// A `seac`'s `bchar` or `achar` (Appendix C) that isn't an integer of 0
     /// to 255 the Standard Encoding encodes (Technical Note #5176, Appendix
