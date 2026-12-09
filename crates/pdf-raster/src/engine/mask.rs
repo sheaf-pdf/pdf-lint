@@ -248,7 +248,7 @@ where
 
     let form_bbox = dict_float4(objects, dict, b"BBox")?.map(|[a, b, c, d]| Rect::new(a, b, c, d));
     let form_res = dict.get(b"Resources");
-    let group_meta = TransparencyGroup::from_dict(objects, dict);
+    let group_meta = TransparencyGroup::from_dict(objects, dict)?;
     let backdrop = params
         .and_then(|p| p.backdrop.as_ref())
         .map(|c| c.as_slice());

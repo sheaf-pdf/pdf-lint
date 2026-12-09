@@ -38,8 +38,9 @@ pub enum Unwritable {
 #[non_exhaustive]
 pub enum Error {
     /// A content stream failed to lex or hit a `pdf-content-streams` cap in
-    /// the page (`form: None`) or in a Form XObject (`form: Some(id)`).
-    #[error("content stream {} failed to lex: {error}", fmt_form(*.form))]
+    /// the page (`form: None`) or in a Form XObject (`form: Some(id)`). Its
+    /// words say where; why is its `source()`.
+    #[error("content stream {} failed to lex", fmt_form(*.form))]
     Content {
         /// The Form XObject stream being read, or `None` for the page's own
         /// content.
@@ -51,8 +52,9 @@ pub enum Error {
     /// A Form XObject's stream could not be decoded (e.g., damaged filter data
     /// or an unsupported stream filter), or decodes past the budget's
     /// [`stream_bytes`](pdf_objects::limits::Bounds::stream_bytes)
-    /// ([`Why::Limit`](pdf_objects::Why::Limit)).
-    #[error("form XObject {form} stream failed to decode: {source}")]
+    /// ([`Why::Limit`](pdf_objects::Why::Limit)). Its words say which form;
+    /// why is its `source()`.
+    #[error("form XObject {form} stream failed to decode")]
     FormStream {
         /// Object ID of the Form XObject.
         form: ObjectId,
@@ -62,8 +64,9 @@ pub enum Error {
     },
     /// Re-encoding refused a page whose
     /// [`Concat::undecoded`](pdf_content_streams::Concat::undecoded) list is
-    /// non-empty, preventing silent loss of undecoded page streams.
-    #[error("page content has an undecoded stream: {0}")]
+    /// non-empty, preventing silent loss of undecoded page streams. Why the
+    /// stream wasn't decoded is its `source()`.
+    #[error("page content has an undecoded stream")]
     PageStream(#[source] Unreadable),
     /// Re-encoding refused content containing an inline image whose byte length
     /// was sized under a color-space cap
@@ -102,9 +105,16 @@ pub enum Error {
     #[error("placed geometry exceeded finite f32 range")]
     NotFinite,
     /// An object or stream could not be read for a caller-level reason (locked
-    /// encryption, reader cap, detached handle, or I/O failure).
-    #[error("{0}")]
+    /// encryption, reader cap, detached handle, or I/O failure): the
+    /// `Unreadable`, its words and its `source()`.
+    #[error(transparent)]
     Unreadable(#[from] Unreadable),
+    /// pdf-fonts stopped reading a font, or drawing its glyphs, for a reason
+    /// it names beside its budget running out ([`Error::Budget`]) and what
+    /// doesn't read ([`Error::Unreadable`]), which are given as those: its
+    /// error, its words and its `source()`. pdf-fonts names no other today.
+    #[error(transparent)]
+    Font(pdf_fonts::Error),
 }
 
 fn fmt_form(form: Option<ObjectId>) -> String {

@@ -228,7 +228,7 @@ where
         return Ok(false);
     }
 
-    let group = TransparencyGroup::from_dict(objects, &stream.dict);
+    let group = TransparencyGroup::from_dict(objects, &stream.dict)?;
     if let Some(ref g) = group
         && (!g.isolated
             || g.knockout

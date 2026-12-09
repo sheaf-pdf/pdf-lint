@@ -738,7 +738,9 @@ where
 
     let page_group = page
         .dict
-        .and_then(|d| TransparencyGroup::from_dict(objects, d));
+        .map(|d| TransparencyGroup::from_dict(objects, d))
+        .transpose()?
+        .flatten();
     if let Some(ref g) = page_group
         && (!g.isolated
             || g.knockout

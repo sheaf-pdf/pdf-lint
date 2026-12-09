@@ -11,7 +11,7 @@ use std::sync::Arc;
 use pdf_content_streams::InlineImage;
 use pdf_objects::fault::Sink;
 use pdf_objects::limits::{Budget, BudgetExhausted};
-use pdf_objects::{Dict, Object, ObjectId, Resolve, Streams, Unreadable, Why};
+use pdf_objects::{Dict, Object, ObjectId, Resolve, Streams, Triage, Unreadable, Why, access};
 
 use crate::error::Error;
 use crate::fault::Fault;
@@ -47,40 +47,59 @@ impl fmt::Debug for TransparencyGroup<'_> {
 
 impl<'o> TransparencyGroup<'o> {
     /// Parses `/Group` on a page or Form XObject dictionary `dict` when its
-    /// `/S` entry is `/Transparency`.
-    #[must_use]
-    pub fn from_dict<R: Resolve<'o>>(objects: R, dict: &'o Dict) -> Option<TransparencyGroup<'o>> {
-        let hop = |v: &'o Object| -> Option<&'o Object> {
-            match v.as_reference() {
-                Some(id) => objects.resolve(id),
-                None => Some(v),
+    /// `/S` entry is `/Transparency`: none where it has none, or another. What
+    /// it follows a reference to is read as PDFium's `GetDict` and scalar
+    /// accessors read it ([`access::direct`]): an object that's damaged, or a
+    /// reference to a reference where a value is read, is none.
+    ///
+    /// # Errors
+    ///
+    /// Where an object it reads doesn't read for a reason that's the caller's,
+    /// as the read triage has it ([`Unreadable::triage`]): a group that
+    /// couldn't be read isn't read as none.
+    pub fn from_dict<R: Resolve<'o>>(
+        objects: R,
+        dict: &'o Dict,
+    ) -> Result<Option<TransparencyGroup<'o>>, Unreadable> {
+        let objects: &dyn Resolve<'o> = &objects;
+        let hop = |v: &'o Object| -> Result<Option<&'o Object>, Unreadable> {
+            let Some(id) = v.as_reference() else {
+                return Ok(Some(v));
+            };
+            match objects.try_resolve(id).map_err(Unreadable::triage) {
+                Ok(found) => Ok(found),
+                Err(Triage::Damaged(_)) => Ok(None),
+                Err(Triage::Limit(unreadable) | Triage::Propagate(unreadable)) => Err(unreadable),
             }
         };
-        let seen = |v: &'o Object| -> Option<&'o Object> {
-            hop(v).filter(|obj| obj.as_reference().is_none())
+        let seen = |v: &'o Object| -> Result<Option<&'o Object>, Unreadable> {
+            Ok(access::direct(objects, v)?.map(|reached| reached.object))
         };
-        let group_step = hop(dict.get(b"Group")?)?;
-        let group_obj = seen(group_step)?;
-        let group = group_obj
-            .as_dict()
-            .or_else(|| group_obj.as_stream().map(|s| &s.dict))?;
-        let s_obj = seen(group.get(b"S")?)?;
+        let Some(group_step) = dict.get(b"Group").map(hop).transpose()?.flatten() else {
+            return Ok(None);
+        };
+        let Some(group_obj) = seen(group_step)? else {
+            return Ok(None);
+        };
+        let Some(group) = access::own_dict(group_obj) else {
+            return Ok(None);
+        };
+        let Some(s_obj) = group.get(b"S").map(seen).transpose()?.flatten() else {
+            return Ok(None);
+        };
         let s_name = s_obj.as_name().or_else(|| s_obj.as_bytes());
         if s_name != Some(b"Transparency") {
-            return None;
+            return Ok(None);
         }
-        let bool_at = |key: &[u8]| -> bool {
-            group
-                .get(key)
-                .and_then(seen)
-                .and_then(Object::as_bool)
-                .unwrap_or(false)
+        let bool_at = |key: &[u8]| -> Result<bool, Unreadable> {
+            let seen = group.get(key).map(seen).transpose()?.flatten();
+            Ok(seen.and_then(Object::as_bool).unwrap_or(false))
         };
-        Some(TransparencyGroup {
-            isolated: bool_at(b"I"),
-            knockout: bool_at(b"K"),
+        Ok(Some(TransparencyGroup {
+            isolated: bool_at(b"I")?,
+            knockout: bool_at(b"K")?,
             color_space: group.get(b"CS"),
-        })
+        }))
     }
 }
 
@@ -377,7 +396,9 @@ impl<'o> XObject<'o> {
             Err(unreadable) if unreadable.why == Why::Limit => {
                 return Err(past(budget, Some(unreadable)));
             }
-            Err(unreadable) if matches!(unreadable.why, Why::Damaged | Why::Filter) => {
+            // What the file broke, the form goes without (the use rule for
+            // stream data).
+            Err(unreadable) if unreadable.goes_without() => {
                 return Err(Error::FormStream {
                     form: id,
                     source: unreadable,
@@ -392,10 +413,15 @@ impl<'o> XObject<'o> {
             .get(b"Resources")
             .filter(|r| reader.plain_dict_of(r).is_some());
         let oc = dict.get(b"OC").and_then(Object::as_reference);
-        let group = TransparencyGroup::from_dict(&reader.objects as &dyn Resolve<'o>, dict);
         if let Some(unreadable) = reader.take_failure() {
             return Err(Error::Unreadable(unreadable));
         }
+        // Quiet on purpose, as the reader's `quiet_hop` is for `/BC` and `/TR`:
+        // only drawing reads the group, and what the interpretation returns,
+        // tells and fails with never rests on what only drawing reads.
+        let group = TransparencyGroup::from_dict(&reader.objects as &dyn Resolve<'o>, dict)
+            .ok()
+            .flatten();
         Ok(XObject::Form(Form {
             data: decoded,
             matrix,

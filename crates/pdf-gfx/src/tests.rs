@@ -1727,10 +1727,7 @@ fn a_text_page_s_glyphs_are_charged_as_they_re_kept() {
         )
     };
     // Each draw's glyphs at the same places: none passed over as a duplicate.
-    let opts = TextPageOpts {
-        dedup_overlaps: false,
-        ..TextPageOpts::default()
-    };
+    let opts = TextPageOpts::DEFAULT.with_dedup_overlaps(false);
     let laid_out = |top: ObjectId, budget: &mut Budget| {
         let resources = resources(top);
         TextPage::extract(
@@ -2566,6 +2563,17 @@ fn text_page_dehyphenation_hit_testing_bounded_text_and_options() {
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].quads.len(), 2);
     assert!(tp.search("international", SearchOpts::PDFIUM).is_empty());
+    // The defaults are PDFium's but for the soft hyphens, and are what a setter builds.
+    assert_eq!(
+        SearchOpts::PDFIUM.with_ignore_soft_hyphens(true),
+        SearchOpts::DEFAULT
+    );
+    let strict = SearchOpts::DEFAULT
+        .with_match_case(true)
+        .with_whole_word(true)
+        .with_consecutive(true);
+    assert!((strict.match_case, strict.whole_word, strict.consecutive) == (true, true, true));
+    assert_eq!(tp.search("International", strict).len(), 0);
 
     // Hit-testing finds `'i'` near `(73, 704)` and returns `None` far away.
     let idx = tp
@@ -2586,11 +2594,9 @@ fn text_page_dehyphenation_hit_testing_bounded_text_and_options() {
         &concat,
         Some(&resources),
         &fonts,
-        TextPageOpts {
-            forms: Forms::Skip,
-            include_invisible: false,
-            ..TextPageOpts::default()
-        },
+        TextPageOpts::DEFAULT
+            .with_forms(Forms::Skip)
+            .with_include_invisible(false),
         &mut Budget::default(),
     )
     .unwrap();
@@ -3592,6 +3598,96 @@ fn unreadable_or_damaged_group_bc_and_tr_do_not_disturb_non_rasterizing_callers(
     assert!(summary.segments >= 2);
 }
 
+/// An error with a cause says where, and gives the cause as its `source()`, so that what
+/// writes an error with its sources says each once; one that's only what it holds is that,
+/// its words and its `source()`.
+#[test]
+fn an_error_says_where_and_its_cause_is_its_source() {
+    use std::error::Error as _;
+
+    let form = ObjectId::new(5, 0);
+    let unreadable = Unreadable::new(form, Why::Damaged, "its flate data ends early");
+    let cause = unreadable.to_string();
+    for (error, words) in [
+        (
+            Error::FormStream {
+                form,
+                source: unreadable.clone(),
+            },
+            "form XObject 5 0 stream failed to decode",
+        ),
+        (
+            Error::PageStream(unreadable.clone()),
+            "page content has an undecoded stream",
+        ),
+    ] {
+        assert_eq!(error.to_string(), words);
+        assert_eq!(error.source().unwrap().to_string(), cause);
+        assert_eq!(
+            pdf_objects::chain(&error).to_string(),
+            format!("{words}: {cause}")
+        );
+    }
+    let held = Error::Unreadable(unreadable.clone());
+    assert_eq!(held.to_string(), cause);
+    assert_eq!(
+        pdf_objects::chain(&held).to_string(),
+        pdf_objects::chain(&unreadable).to_string()
+    );
+}
+
+/// A transparency group read for drawing: an object that's damaged is none, as PDFium's
+/// `GetDict` reads it, and one that doesn't read for the caller's reason is that, not a
+/// group of none.
+#[test]
+fn a_transparency_group_says_why_it_doesnt_read() {
+    struct Failing<'a> {
+        objects: &'a BTreeMap<ObjectId, Object>,
+        failing: ObjectId,
+        why: Why,
+    }
+    impl<'a> pdf_objects::Resolve<'a> for &'a Failing<'a> {
+        fn try_resolve(&self, id: ObjectId) -> Result<Option<&'a Object>, Unreadable> {
+            if id == self.failing {
+                return Err(Unreadable::new(id, self.why, "the group"));
+            }
+            Ok(self.objects.get(&id))
+        }
+    }
+
+    let group_id = ObjectId::new(1, 0);
+    let isolated_id = ObjectId::new(2, 0);
+    let mut objects = BTreeMap::new();
+    objects.insert(
+        group_id,
+        Object::from(dict! {
+            "S" => Object::name("Transparency"),
+            "I" => Object::from(isolated_id),
+            "K" => true,
+        }),
+    );
+    objects.insert(isolated_id, Object::from(true));
+    let form = dict! { "Group" => Object::from(group_id) };
+    let read = |failing, why| {
+        let objects = Failing {
+            objects: &objects,
+            failing,
+            why,
+        };
+        TransparencyGroup::from_dict(&objects, &form)
+            .map(|group| group.map(|group| (group.isolated, group.knockout)))
+            .map_err(|unreadable| (unreadable.id, unreadable.why))
+    };
+    let none = ObjectId::new(9, 0);
+    assert_eq!(read(none, Why::Damaged), Ok(Some((true, true))));
+    assert_eq!(read(group_id, Why::Damaged), Ok(None));
+    assert_eq!(read(isolated_id, Why::Damaged), Ok(Some((false, true))));
+    for why in [Why::Bounds, Why::Capped, Why::Locked, Why::Source] {
+        assert_eq!(read(group_id, why), Err((group_id, why)));
+        assert_eq!(read(isolated_id, why), Err((isolated_id, why)));
+    }
+}
+
 const BOX_BORDER_STYLES: [BoxBorderStyle; 5] = [
     BoxBorderStyle::Solid,
     BoxBorderStyle::Dashed,
@@ -4264,7 +4360,9 @@ fn user_segments_transparency_groups_and_soft_mask_params_track_state() {
 
     // Direct `TransparencyGroup::from_dict` parsing (indirect `/Group`, non-transparency `/S`, Debug hygiene)
     let form_obj = store.objects.get(&form_id).unwrap().as_stream().unwrap();
-    let parsed_group = TransparencyGroup::from_dict(&store.objects, &form_obj.dict).unwrap();
+    let parsed_group = TransparencyGroup::from_dict(&store.objects, &form_obj.dict)
+        .unwrap()
+        .unwrap();
     assert!(parsed_group.isolated);
     assert!(parsed_group.knockout);
     assert_eq!(
@@ -4277,7 +4375,11 @@ fn user_segments_transparency_groups_and_soft_mask_params_track_state() {
         "Debug leaked /CS name: {dbg_group}"
     );
     let non_trans = dict! { "Group" => dict! { "S" => Object::name("Luminosity") } };
-    assert!(TransparencyGroup::from_dict(&store.objects, &non_trans).is_none());
+    assert!(
+        TransparencyGroup::from_dict(&store.objects, &non_trans)
+            .unwrap()
+            .is_none()
+    );
 
     let resources = Object::from(dict! {
         "ExtGState" => dict! {

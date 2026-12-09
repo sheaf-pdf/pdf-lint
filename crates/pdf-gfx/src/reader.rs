@@ -3,9 +3,10 @@
 
 use std::cell::RefCell;
 
-use pdf_objects::fault::{Place, Sink};
+use pdf_objects::access;
+use pdf_objects::fault::{Place, Sink, map_sink};
 use pdf_objects::object::{Stream, Value};
-use pdf_objects::{Dict, Object, ObjectId, Resolve, Streams, Unreadable, Why};
+use pdf_objects::{Dict, Object, ObjectId, Resolve, Streams, Triage, Unreadable};
 
 use crate::fault::Fault;
 
@@ -13,7 +14,8 @@ use crate::fault::Fault;
 /// hopping (`GetDirect`, `GetDict`, `GetArray`, `GetNumber`, `GetInteger`)
 /// while distinguishing damaged file objects (`Why::Damaged` -> reported to
 /// `Sink<Fault>` and treated as absent) from caller/reader failures
-/// (`Why::Locked`, `Why::Bounds`, `Why::Capped`, `Why::Source`, `Why::Detached`).
+/// (`Why::Locked`, `Why::Bounds`, `Why::Capped`, `Why::Source`, `Why::Detached`),
+/// as the read triage has it ([`Unreadable::triage`]).
 pub(crate) struct ObjReader<'c, O, S: ?Sized> {
     pub(crate) objects: O,
     sink: RefCell<&'c mut S>,
@@ -54,21 +56,27 @@ impl<'c, O, S: Sink<Fault> + ?Sized> ObjReader<'c, O, S> {
 }
 
 impl<'o, O: Resolve<'o> + Streams, S: Sink<Fault> + ?Sized> ObjReader<'_, O, S> {
+    /// Object `id`, the reader's own read of it: none where it isn't there;
+    /// none too where it doesn't read, told as [`Fault::Damaged`] where that's
+    /// the file's damage, and otherwise the reading's failure
+    /// ([`ObjReader::take_failure`]).
     pub(crate) fn resolve(&self, id: ObjectId) -> Option<&'o Object> {
-        match self.objects.try_resolve(id) {
+        match self.objects.try_resolve(id).map_err(Unreadable::triage) {
             Ok(found) => found,
-            Err(unreadable) if unreadable.why == Why::Damaged => {
+            Err(Triage::Damaged(_)) => {
                 self.tell(Some(id), Fault::Damaged { id });
                 None
             }
-            Err(unreadable) => {
+            Err(Triage::Limit(unreadable) | Triage::Propagate(unreadable)) => {
                 self.fail(unreadable);
                 None
             }
         }
     }
 
-    /// Follows at most one indirect reference (`CPDF_Object::GetDirect`).
+    /// Follows at most one indirect reference (`CPDF_Object::GetDirect`),
+    /// leaving a reference to a reference at the second reference, which
+    /// [`access::direct`] reads as none: the reader's own.
     pub(crate) fn hop(&self, value: &'o Object) -> Option<&'o Object> {
         match value.as_reference() {
             Some(id) => self.resolve(id),
@@ -77,9 +85,26 @@ impl<'o, O: Resolve<'o> + Streams, S: Sink<Fault> + ?Sized> ObjReader<'_, O, S> 
     }
 
     /// Follows one reference and rejects chained references (`Ref -> Ref`),
-    /// matching PDFium's scalar accessors.
+    /// matching PDFium's scalar accessors: [`access::direct`], its damaged
+    /// object told as the reader tells one, and a chain told nothing, as
+    /// PDFium reads it.
     pub(crate) fn seen(&self, value: &'o Object) -> Option<&'o Object> {
-        self.hop(value).filter(|obj| obj.as_reference().is_none())
+        let objects: &dyn Resolve<'o> = &self.objects;
+        let failed = &self.failed;
+        let mut sink = self.sink.borrow_mut();
+        let mut told = map_sink(&mut **sink, |_, fault| match fault {
+            access::Fault::Damaged { id } if failed.borrow().is_none() => {
+                Some((Place::new(Some(id), None), Fault::Damaged { id }))
+            }
+            _ => None,
+        });
+        match access::direct_with(objects, value, None, &mut told) {
+            Ok(reached) => reached.map(|reached| reached.object),
+            Err(unreadable) => {
+                self.fail(unreadable);
+                None
+            }
+        }
     }
 
     /// Dictionary of `value`, including a stream's dictionary, following up to
@@ -165,12 +190,15 @@ impl<'o, O: Resolve<'o> + Streams, S: Sink<Fault> + ?Sized> ObjReader<'_, O, S> 
         self.resolve(id)?.as_stream()
     }
 
-    /// Resolves `value` via `Resolve::resolve` without recording `Fault::Damaged`
-    /// or `Unreadable` on auxiliary rasterizer-only keys (`/Group`, `/BC`, `/TR`),
-    /// preserving exact error and fault parity for non-rasterizing callers.
+    /// Follows at most one reference of an auxiliary rasterizer-only key
+    /// (`/BC`, `/TR`), quiet on purpose: an object that doesn't read, for any
+    /// reason, is none, and nothing is told or failed. What an interpretation
+    /// returns, tells and fails with never rests on a key only drawing reads,
+    /// so a caller that draws nothing reads a page alike whatever these are.
     pub(crate) fn quiet_hop(&self, value: &'o Object) -> Option<&'o Object> {
         match value.as_reference() {
-            Some(id) => self.objects.resolve(id),
+            // Quiet on purpose, as the doc says.
+            Some(id) => self.objects.try_resolve(id).ok().flatten(),
             None => Some(value),
         }
     }

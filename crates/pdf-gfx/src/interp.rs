@@ -19,7 +19,7 @@ use pdf_fonts::{Error as FontError, FontId, FontKind, FontScope, Fonts};
 use pdf_objects::fault::{Place, Sink};
 use pdf_objects::limits::{Budget, BudgetExhausted, WORK_BYTES};
 use pdf_objects::object::{Span, Value};
-use pdf_objects::{Dict, Object, ObjectId, Resolve, Streams, Unreadable, Why};
+use pdf_objects::{Dict, Object, ObjectId, Resolve, Streams};
 
 use crate::clip;
 use crate::error::Error;
@@ -545,18 +545,15 @@ impl From<BudgetExhausted> for Stop {
     }
 }
 
-/// What stops the interpreter where pdf-fonts stops reading a font of
-/// `owner`'s or drawing its glyphs: its budget running out, or an object that
-/// doesn't read.
-fn font_stop(err: FontError, owner: ObjectId) -> Stop {
+/// What stops the interpreter where pdf-fonts stops reading a font or
+/// drawing its glyphs: its budget running out, or an object that doesn't
+/// read, each as this crate's own; and anything else pdf-fonts may name, as
+/// it named it.
+fn font_stop(err: FontError) -> Stop {
     match err {
         FontError::Budget(e) => Stop::from(e),
         FontError::Unreadable(u) => Stop::from(Error::Unreadable(u)),
-        other => Stop::from(Error::Unreadable(Unreadable::new(
-            owner,
-            Why::Limit,
-            other.to_string(),
-        ))),
+        other => Stop::from(Error::Font(other)),
     }
 }
 
@@ -854,7 +851,7 @@ impl<'o, O: Resolve<'o> + Streams + Copy, S: Sink<Fault> + ?Sized> Run<'_, '_, '
                         name,
                         self.budget,
                     )
-                    .map_err(|err| font_stop(err, owner))?;
+                    .map_err(font_stop)?;
                 self.summary.decompressed += self.budget.bytes_used() - used;
                 picked
             }
@@ -1165,7 +1162,7 @@ impl<'o, O: Resolve<'o> + Streams + Copy, S: Sink<Fault> + ?Sized> Run<'_, '_, '
             let first_seen = |glyph| id.is_some_and(|fid| outlines.insert((fid, glyph)));
             let used = self.budget.bytes_used();
             font.charge_outlines(string, first_seen, self.budget)
-                .map_err(|err| font_stop(err, PAGE_OWNER))?;
+                .map_err(font_stop)?;
             self.summary.decompressed += self.budget.bytes_used() - used;
             // What's kept to know a glyph's outline charged is the interpreter's
             // own, charged beside the outline.

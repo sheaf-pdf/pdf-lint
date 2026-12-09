@@ -61,7 +61,11 @@ const INTER_OP_SPACE_FACTOR: f32 = 0.6;
 const FALLBACK_SPACE_EM: f32 = 0.30;
 
 /// Options controlling [`TextPage::extract`] and [`TextPage::extract_with`].
+///
+/// Built from [`TextPageOpts::DEFAULT`] (its [`Default`]) with its `with_`
+/// methods, as a release may add an option.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct TextPageOpts {
     /// Whether to descend into Form XObjects (`Forms::Descend` by default).
     pub forms: Forms,
@@ -80,15 +84,57 @@ pub struct TextPageOpts {
     pub bidi: bool,
 }
 
+impl TextPageOpts {
+    /// PDFium's: forms descended into, invisible text kept, overlapping
+    /// duplicates suppressed, `/ActualText` taken and right-to-left runs
+    /// reordered.
+    pub const DEFAULT: Self = Self {
+        forms: Forms::Descend,
+        include_invisible: true,
+        dedup_overlaps: true,
+        actual_text: true,
+        bidi: true,
+    };
+
+    /// These options, with [`forms`](Self::forms) set.
+    #[must_use]
+    pub const fn with_forms(mut self, forms: Forms) -> Self {
+        self.forms = forms;
+        self
+    }
+
+    /// These options, with [`include_invisible`](Self::include_invisible) set.
+    #[must_use]
+    pub const fn with_include_invisible(mut self, include_invisible: bool) -> Self {
+        self.include_invisible = include_invisible;
+        self
+    }
+
+    /// These options, with [`dedup_overlaps`](Self::dedup_overlaps) set.
+    #[must_use]
+    pub const fn with_dedup_overlaps(mut self, dedup_overlaps: bool) -> Self {
+        self.dedup_overlaps = dedup_overlaps;
+        self
+    }
+
+    /// These options, with [`actual_text`](Self::actual_text) set.
+    #[must_use]
+    pub const fn with_actual_text(mut self, actual_text: bool) -> Self {
+        self.actual_text = actual_text;
+        self
+    }
+
+    /// These options, with [`bidi`](Self::bidi) set.
+    #[must_use]
+    pub const fn with_bidi(mut self, bidi: bool) -> Self {
+        self.bidi = bidi;
+        self
+    }
+}
+
 impl Default for TextPageOpts {
     fn default() -> Self {
-        Self {
-            forms: Forms::Descend,
-            include_invisible: true,
-            dedup_overlaps: true,
-            actual_text: true,
-            bidi: true,
-        }
+        Self::DEFAULT
     }
 }
 
@@ -186,7 +232,12 @@ pub struct TextLine {
 }
 
 /// Options controlling [`TextPage::search`].
+///
+/// Built from [`SearchOpts::DEFAULT`] (its [`Default`]) or
+/// [`SearchOpts::PDFIUM`] with its `with_` methods, as a release may add an
+/// option.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SearchOpts {
     /// Require exact case matching (`false` by default; mirrors
     /// `FPDF_MATCHCASE`).
@@ -204,6 +255,15 @@ pub struct SearchOpts {
 }
 
 impl SearchOpts {
+    /// The defaults: [`SearchOpts::PDFIUM`]'s, but that a match is found across
+    /// a soft-wrapped line-end hyphen (`ignore_soft_hyphens: true`).
+    pub const DEFAULT: Self = Self {
+        match_case: false,
+        whole_word: false,
+        consecutive: false,
+        ignore_soft_hyphens: true,
+    };
+
     /// Strict PDFium `FPDFText_FindStart` defaults (`match_case: false`,
     /// `whole_word: false`, `consecutive: false`, `ignore_soft_hyphens: false`).
     pub const PDFIUM: Self = Self {
@@ -212,16 +272,40 @@ impl SearchOpts {
         consecutive: false,
         ignore_soft_hyphens: false,
     };
+
+    /// These options, with [`match_case`](Self::match_case) set.
+    #[must_use]
+    pub const fn with_match_case(mut self, match_case: bool) -> Self {
+        self.match_case = match_case;
+        self
+    }
+
+    /// These options, with [`whole_word`](Self::whole_word) set.
+    #[must_use]
+    pub const fn with_whole_word(mut self, whole_word: bool) -> Self {
+        self.whole_word = whole_word;
+        self
+    }
+
+    /// These options, with [`consecutive`](Self::consecutive) set.
+    #[must_use]
+    pub const fn with_consecutive(mut self, consecutive: bool) -> Self {
+        self.consecutive = consecutive;
+        self
+    }
+
+    /// These options, with [`ignore_soft_hyphens`](Self::ignore_soft_hyphens)
+    /// set.
+    #[must_use]
+    pub const fn with_ignore_soft_hyphens(mut self, ignore_soft_hyphens: bool) -> Self {
+        self.ignore_soft_hyphens = ignore_soft_hyphens;
+        self
+    }
 }
 
 impl Default for SearchOpts {
     fn default() -> Self {
-        Self {
-            match_case: false,
-            whole_word: false,
-            consecutive: false,
-            ignore_soft_hyphens: true,
-        }
+        Self::DEFAULT
     }
 }
 

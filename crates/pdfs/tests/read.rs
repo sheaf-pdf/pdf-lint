@@ -400,10 +400,7 @@ fn what_a_page_call_keeps_is_within_the_files_bounds() {
     #[cfg(feature = "text-layout")]
     {
         // Each draw's letter at the same place: none passed over as a duplicate.
-        let opts = pdfs::gfx::TextPageOpts {
-            dedup_overlaps: false,
-            ..pdfs::gfx::TextPageOpts::default()
-        };
+        let opts = pdfs::gfx::TextPageOpts::DEFAULT.with_dedup_overlaps(false);
         past(page.text_page(opts).unwrap_err());
     }
 }

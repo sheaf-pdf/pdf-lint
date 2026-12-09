@@ -59,8 +59,8 @@ pub enum Error {
     #[error("{0}")]
     Budget(BudgetExhausted),
     /// A page's content stream or Form XObject failed graphics interpretation
-    /// or re-encoding (`pdf-gfx`'s).
-    #[error("{0}")]
+    /// or re-encoding (`pdf-gfx`'s): its error, its words and its `source()`.
+    #[error(transparent)]
     Gfx(pdf_gfx::Error),
     /// Reading or flattening annotations, destinations, or actions failed
     /// (`pdf-annots`'s / `pdf-semantics`'s).
