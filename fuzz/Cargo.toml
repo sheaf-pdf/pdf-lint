@@ -76,7 +76,8 @@
 # another (`summaries_give_what_the_run_without_them_gives_on_generated_programs`)
 # the last of on generated programs; `subset` calls
 # `cff_font::fuzz::subset`, a font read from the input, as a font set, as a
-# font's shape built or as programs cut and built, under caps the input
+# font's shape built, as programs cut and built or as those with a Subr INDEX
+# grown past a thousand subroutines, under caps the input
 # chooses, subset to glyphs the input chooses, keyed by its source's keys,
 # by its GIDs or by CIDs and a collection the input draws, under work and
 # output limits it chooses: refused with `out` as it was and nothing held,

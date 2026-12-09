@@ -3085,6 +3085,8 @@ mod tests {
         assert!(wrote.recorded > 0 && wrote.partners > 0, "{wrote:?}");
         assert!(wrote.again > 0 && wrote.held > 0, "{wrote:?}");
         assert!(wrote.rewritten > 0, "{wrote:?}");
+        // A subset whose numbers take three bytes under the bias 1,131.
+        assert!(wrote.subrs >= 2_263, "{wrote:?}");
         let errors = [
             Error::CidMap { cids: 0, glyphs: 0 },
             Error::NotdefCid { cid: 0 },

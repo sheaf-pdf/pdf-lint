@@ -13,6 +13,7 @@ use super::{Choices, FONTS_WORK, HELD, Shape, program_seeds, seeds};
 use crate::charstring::{Glyph, Heard, Operator as O, Recording, SubrRef};
 use crate::dict::{Dict, Operands, Operator as D};
 use crate::fixture::charstring::{self as cs, T, program};
+use crate::fixture::{self, Font as Built};
 use crate::limits::Caps;
 use crate::{
     Budget, CHARSTRING_BYTES, Cids, Collection, Error, Exhausted, Fault, Font, FontSet, Index,
@@ -95,6 +96,8 @@ pub struct Wrote {
     pub rewritten: u64,
     /// The most work a subset it wrote took.
     pub work: u64,
+    /// The most subroutines a Subr INDEX of a subset it wrote kept.
+    pub subrs: usize,
 }
 
 impl Wrote {
@@ -110,6 +113,7 @@ impl Wrote {
         self.held += other.held;
         self.rewritten += other.rewritten;
         self.work = self.work.max(other.work);
+        self.subrs = self.subrs.max(other.subrs);
         for kind in &other.errors {
             add(&mut self.errors, *kind);
         }
@@ -174,6 +178,9 @@ enum Reading {
     Built,
     /// Cut into programs and built as a font ([`super::programs`]').
     Programs,
+    /// Cut into programs past two bytes, one Subr INDEX grown past 1,239
+    /// subroutines and a glyph added that calls them ([`multiplied`]).
+    Multiplied,
 }
 
 /// What an input's head chooses: how the rest is read, the bytes `out`
@@ -207,7 +214,7 @@ struct Head {
 
 impl Head {
     /// The head `data` chooses, its missing bytes 0: byte 0, how the rest is
-    /// read (its low two bits, taken to 3) and how many bytes `out` holds
+    /// read (its low two bits) and how many bytes `out` holds
     /// (the next two); byte 1, the keying (the low two bits, taken to 3)
     /// and the map's kind (the next three); 2 and 3, the map's seed; 4, the
     /// collection's kind (the low two bits) and a drawn registry's and
@@ -235,9 +242,10 @@ impl Head {
         let glyphs = (input.byte(), input.byte(), input.u16());
 
         let reading = match how % 4 {
-            0 | 3 => Reading::Set,
+            0 => Reading::Set,
             1 => Reading::Built,
-            _ => Reading::Programs,
+            2 => Reading::Programs,
+            _ => Reading::Multiplied,
         };
         let mut caps = Caps::DEFAULT;
         if flags & 1 == 1 {
@@ -293,9 +301,11 @@ impl Head {
     /// A map of CIDs for a font of `count` glyphs, of the head's kind, from
     /// its seed: 0 to 4, a CID for each glyph, `.notdef`'s 0 and no two
     /// alike, the others 1 to `count` less one, each times a stride a CID
-    /// can hold (1 to 4), shuffled, and of kind 4 one more past the glyphs;
-    /// 5, the others drawn below half the count, so that two glyphs share
-    /// one now and then, `.notdef`'s among them; 6, one short of the
+    /// can hold (1 to 4), shuffled, of kind 3 each 8,712 more where they
+    /// fit (so that the largest passes 8,719, which a CIDFont without
+    /// `CIDCount` counts to, now and then), and of kind 4 one more past the
+    /// glyphs; 5, the others drawn below half the count, so that two glyphs
+    /// share one now and then, `.notdef`'s among them; 6, one short of the
     /// glyphs; 7, `.notdef`'s CID not 0.
     fn map(&self, count: usize) -> Vec<u16> {
         let (kind, seed) = self.map;
@@ -308,11 +318,13 @@ impl Head {
             map.extend((1..count).map(|_| (next(&mut state) % below) as u16));
             return map;
         }
+        let past = count - 1 + 8_712 <= usize::from(u16::MAX);
+        let base = if kind == 3 && past { 8_712 } else { 0 };
         let stride = (1..=1 + usize::from(seed) % 4)
             .rev()
-            .find(|stride| (count - 1) * stride <= usize::from(u16::MAX))
+            .find(|stride| base + (count - 1) * stride <= usize::from(u16::MAX))
             .unwrap_or(1);
-        map.extend((1..count).map(|n| cid(n * stride)));
+        map.extend((1..count).map(|n| cid(base + n * stride)));
         for i in (2..map.len()).rev() {
             let j = 1 + (next(&mut state) % i as u64) as usize;
             map.swap(i, j);
@@ -407,12 +419,47 @@ impl Call<'_, '_> {
     }
 }
 
+/// The programs past `rest`'s first two bytes, cut ([`Programs::uncut`]),
+/// with lone `return`s added to one Subr INDEX, the local where the first
+/// byte's top bit is clear and else the global, so that it holds 1,239 to
+/// 3,286 subroutines as the two bytes' other 15 bits choose; and a glyph
+/// after the others that calls each one added, then ends. A subset of all
+/// its glyphs so keeps some 1,220 to 3,286 of that INDEX: across 1,240,
+/// where the bias becomes 1,131 (Technical Note #5176, §16), and past
+/// 2,262, where a number's token takes three bytes (#5177, §3.2), which an
+/// input of 4,096 bytes can't hold calls for. Built as [`Reading::Programs`]
+/// builds its programs.
+fn multiplied(rest: &[u8]) -> Vec<u8> {
+    use T::{N, Op};
+    let byte = |i: usize| rest.get(i).copied().unwrap_or(0);
+    let chosen = u16::from_be_bytes([byte(0), byte(1)]);
+    let count = 1_239 + usize::from(chosen & 0x7FFF) % 2_048;
+    let mut programs = Programs::uncut(rest.get(2..).unwrap_or_default());
+    let (index, call) = match chosen & 0x8000 {
+        0 => (&mut programs.local, O::Callsubr),
+        _ => (&mut programs.global, O::Callgsubr),
+    };
+    // A cut form's INDEX holds 15 at the most.
+    let own = index.len();
+    index.resize(count, program(&[Op(O::Return)]));
+    let bias: i32 = if count < 1_240 { 107 } else { 1_131 };
+    let mut tokens = Vec::with_capacity(2 * (count - own) + 1);
+    for i in own..count {
+        let i = i32::try_from(i).expect("3,286 at the most");
+        tokens.extend([N(i - bias), Op(call)]);
+    }
+    tokens.push(Op(O::Endchar));
+    programs.glyphs.push(program(&tokens));
+    programs.font().build().data
+}
+
 /// A subset made, its budget and the kinds of fault it gave.
 type Made = (Result<Subset, Error>, Budget, Variants);
 
 /// A subset of any font keeps its promises: the input's head
 /// ([`Head::read`]) choosing how the rest is read (as a font set, as a
-/// font's shape built, or as programs cut and built), the caps it's read
+/// font's shape built, as programs cut and built, or as those with a Subr
+/// INDEX grown, [`multiplied`]), the caps it's read
 /// under, the call's limits, within [`SUBSET_WORK`] and
 /// [`SUBSET_OUTPUT`], the bytes `out` holds before it, the keying (the
 /// source's, by GIDs, or by a map and a collection drawn from it) and the
@@ -455,6 +502,10 @@ pub fn subset(data: &[u8]) -> Wrote {
         }
         Reading::Programs => {
             built = Programs::uncut(rest).font().build().data;
+            &built
+        }
+        Reading::Multiplied => {
+            built = multiplied(rest);
             &built
         }
     };
@@ -752,6 +803,7 @@ fn written(
     let global: Vec<u16> = closure.global_subrs().collect();
     let globals = *back.global_subrs().index();
     subrs_held(Some(globals), &global, 0, false);
+    wrote.subrs = wrote.subrs.max(globals.len());
     let mut fds: Vec<Option<u8>> = vec![None; back.fd_count()];
     for (new, &gid) in (0..=u16::MAX).zip(glyphs) {
         let (Some(of), Some(was)) = (back.fd_index(new), font.fd_index(gid)) else {
@@ -780,6 +832,7 @@ fn written(
         let source = locals(font, was).map_or(0, |index| index.len());
         let kept: Vec<u16> = closure.local_subrs(was).collect();
         subrs_held(written, &kept, source, frozen);
+        wrote.subrs = wrote.subrs.max(written.map_or(0, |index| index.len()));
     }
     wrote.frozen += u64::from(frozen);
     closure.release(&mut closure_budget);
@@ -1069,6 +1122,7 @@ fn head(reading: Reading, (_, keying, collection): (&str, u8, u8)) -> Vec<u8> {
         Reading::Set => 0,
         Reading::Built => 1,
         Reading::Programs => 2,
+        Reading::Multiplied => 3,
     };
     head[1] = keying;
     head[4] = collection;
@@ -1078,11 +1132,15 @@ fn head(reading: Reading, (_, keying, collection): (&str, u8, u8)) -> Vec<u8> {
 /// The seeds the subset body begins from, each at most 4,096 bytes: each
 /// of the container's and the charstrings' seeds, as a font set, and each
 /// of the programs body's, cut, behind a head of each keying; a built font
-/// of each keying; refusals: a map's three, a glyph's program its call's
-/// new number makes too long, too little output and work, a cap on the
+/// of each keying; refusals: a map's three, a glyph's program and a
+/// subroutine its call's new number makes too long, too little output and
+/// work, a cap on the
 /// output; glyphs one, a run and drawn; collections drawn and of a string
-/// the font has; bytes in `out` already; and inputs made to spend all the
-/// body's work ([`SubsetSeed::bound`]).
+/// the font has; bytes in `out` already; Subr INDEXes grown across each
+/// edge of the bias and of a number's token; a font of 300 glyphs under
+/// each keying; a name two glyphs share, under the Standard Encoding and
+/// under one of the font's own; every code a glyph's; and inputs made to
+/// spend all the body's work ([`SubsetSeed::bound`]).
 #[must_use]
 pub fn subset_seeds() -> Vec<SubsetSeed> {
     let mut out = Vec::new();
@@ -1091,6 +1149,7 @@ pub fn subset_seeds() -> Vec<SubsetSeed> {
             Reading::Set => "set",
             Reading::Built => "built",
             Reading::Programs => "programs",
+            Reading::Multiplied => "multiplied",
         };
         out.push(SubsetSeed {
             keying,
@@ -1137,8 +1196,10 @@ pub fn subset_seeds() -> Vec<SubsetSeed> {
     // A program whose call's number, written anew, is a byte longer, past
     // a charstring's cap.
     let caps: &[(usize, u8)] = &[(15, 1), (16, 48), (17, 96), (18, 10), (19, 8), (20, 32)];
-    let longer = with(Reading::Set, source, caps, &longer());
-    seed("source", Reading::Set, "too-long", longer, false);
+    let longer_glyph = with(Reading::Set, source, caps, &longer(false));
+    seed("source", Reading::Set, "too-long", longer_glyph, false);
+    let longer_subr = with(Reading::Set, source, caps, &longer(true));
+    seed("source", Reading::Set, "too-long-subr", longer_subr, false);
     // Too little output, a cap on it, and too little work.
     let font = of("charstring-hints");
     let short = with(Reading::Programs, source, &[(25, 0xFF), (26, 0xFF)], &font);
@@ -1171,6 +1232,98 @@ pub fn subset_seeds() -> Vec<SubsetSeed> {
     let data = with(Reading::Programs, source, &[(0, 2 | 3 << 2)], &calls);
     seed("source", Reading::Programs, "before", data, false);
 
+    // Subr INDEXes grown: local, of 1,239 subroutines (the bias 107's
+    // last), 1,240 (1,131's first) and 3,286, whose last numbers take three
+    // bytes; global, of 2,263, the first so; and a CIDFont's local.
+    let one = |cid: bool| {
+        let notdef = program(&[T::Op(O::Endchar)]);
+        let mut programs = Programs::uncut(&[]);
+        programs.cid = cid;
+        programs.glyphs = vec![notdef];
+        programs.cut()
+    };
+    let grown = [
+        ("local-1239", 0_u16, false),
+        ("local-1240", 1, false),
+        ("local-3286", 2_047, false),
+        ("global-2263", 0x8000 | 1_024, false),
+        ("cid-local-2263", 1_024, true),
+    ];
+    for (name, chosen, cid) in grown {
+        let font = [&chosen.to_be_bytes()[..], &one(cid)].concat();
+        let data = [head(Reading::Multiplied, source), font].concat();
+        seed("source", Reading::Multiplied, name, data, false);
+    }
+    // 300 glyphs, named by SIDs 1 to 299 in turn: a charset of format 2
+    // under each keying, and mapped to CIDs from 8,713, a `CIDCount`
+    // written where the font has none.
+    let sids: Vec<u16> = (1..300).collect();
+    let many = Built {
+        charset: Some(fixture::charset_0(&sids)),
+        charstrings: vec![vec![14]; 300],
+        ..Built::default()
+    };
+    let many = many.build().data;
+    for keying in KEYINGS {
+        let changes: &[(usize, u8)] = match keying.0 {
+            "map" => &[(1, 2 | 3 << 2)],
+            _ => &[],
+        };
+        let data = with(Reading::Set, keying, changes, &many);
+        seed(keying.0, Reading::Set, "glyphs-300", data, false);
+    }
+    // A name two glyphs share under the Standard Encoding, the second kept
+    // alone, whose code would find the first: an encoding of its own; and
+    // under an encoding of its own, the second's code a supplement, which
+    // would find the first, left out.
+    let shared = Built {
+        charset: Some(fixture::charset_0(&[34, 34])),
+        charstrings: vec![vec![14]; 3],
+        ..Built::default()
+    };
+    let changes = [(27, 1), (29, 0), (30, 2)];
+    let data = with(Reading::Set, source, &changes, &shared.build().data);
+    seed("source", Reading::Set, "encoding-moved", data, false);
+    let supplement = Built {
+        charset: Some(fixture::charset_0(&[34, 1, 34])),
+        encoding: Some(fixture::encoding_0(&[65, 65, 66])),
+        charstrings: vec![vec![14]; 4],
+        ..Built::default()
+    };
+    let supplement = supplement.build().data;
+    let data = with(Reading::Set, source, &[], &supplement);
+    seed("source", Reading::Set, "encoding-shared", data, false);
+    // The same, glyphs 2 and 3 kept: the second's supplement written, its
+    // name looked for among the glyphs before it.
+    let changes = [(27, 2), (28, 1), (29, 0), (30, 2)];
+    let data = with(Reading::Set, source, &changes, &supplement);
+    seed("source", Reading::Set, "encoding-shared-later", data, false);
+    // Every code, each a glyph's: 255 in a main table of format 0, codes
+    // 255 to 1, and 0 a supplement for glyph 256, which format 1 can't hold
+    // in 255 ranges; and in 200 ranges of format 1, descending, which the
+    // subset writes as 255 in format 0 and a supplement, the smaller.
+    let sids: Vec<u16> = (1..=257).collect();
+    let every = |encoding: Vec<u8>| {
+        let font = Built {
+            charset: Some(fixture::charset_0(&sids)),
+            encoding: Some(encoding),
+            charstrings: vec![vec![14]; 258],
+            ..Built::default()
+        };
+        with(Reading::Set, source, &[], &font.build().data)
+    };
+    let descending: Vec<u8> = (1..=255).rev().collect();
+    let main = fixture::encoding_0(&descending);
+    let each = every(fixture::supplemented(&main, &[(0, 256)]));
+    seed("source", Reading::Set, "encoding-256-each", each, false);
+    // One range of 57 codes, from 199, then 199 of one, 198 down to 0.
+    let ranges: Vec<(u8, u8)> = [(199, 56)]
+        .into_iter()
+        .chain((0..199).rev().map(|c| (c, 0)))
+        .collect();
+    let ranged = every(fixture::encoding_1(&ranges));
+    seed("source", Reading::Set, "encoding-256-ranges", ranged, false);
+
     // The bound: a DAG whose leaf computes, sized so that each glyph's run
     // takes nearly all of the work, under each keying; and one whose leaf
     // draws, which its summaries make cheap but a recording spends.
@@ -1187,8 +1340,12 @@ pub fn subset_seeds() -> Vec<SubsetSeed> {
 /// last glyph, of 8 bytes, calls local subroutine 0 once, and each glyph
 /// from 1 to 216 the subroutine of its GID twice: so that 0, the least
 /// called of 217, is renumbered last, 109, whose token is a byte longer
-/// than its own, -107's, and the glyph 9 bytes, past a cap of 8.
-fn longer() -> Vec<u8> {
+/// than its own, -107's, and the glyph 9 bytes, past a cap of 8. Where
+/// `in_subr`, the last glyph calls subroutine 217 instead, which holds
+/// those 8 bytes but for a `return` for the `endchar`, and is called once,
+/// after 0 by its source's order: so 0 is renumbered 216th and the
+/// subroutine is the 9 bytes.
+fn longer(in_subr: bool) -> Vec<u8> {
     use T::{N, Op};
     let notdef = program(&[Op(O::Endchar)]);
     let mut glyphs = vec![notdef];
@@ -1198,17 +1355,25 @@ fn longer() -> Vec<u8> {
         let tokens = [&call[..], &call[..], &[Op(O::Endchar)]].concat();
         glyphs.push(program(&tokens));
     }
-    glyphs.push(program(&[
-        N(-107),
-        Op(O::Callsubr),
-        N(0),
-        N(0),
-        Op(O::Rmoveto),
-        N(0),
-        Op(O::Hmoveto),
-        Op(O::Endchar),
-    ]));
-    let local = vec![program(&[Op(O::Return)]); 217];
+    let last = |end: O| {
+        program(&[
+            N(-107),
+            Op(O::Callsubr),
+            N(0),
+            N(0),
+            Op(O::Rmoveto),
+            N(0),
+            Op(O::Hmoveto),
+            Op(end),
+        ])
+    };
+    let mut local = vec![program(&[Op(O::Return)]); 217];
+    if in_subr {
+        glyphs.push(program(&[N(217 - 107), Op(O::Callsubr), Op(O::Endchar)]));
+        local.push(last(O::Return));
+    } else {
+        glyphs.push(last(O::Endchar));
+    }
     cs::font(glyphs, local, Vec::new()).build().data
 }
 
