@@ -731,7 +731,14 @@ fn a_program_ends_at_its_last_operator_or_its_last_byte() {
     let leaf: &[T] = &[N(2), N(2), Op(O::Rlineto), Op(O::Endchar)];
     let tokens = [N(0), N(0), Op(O::Rmoveto), N(-107), Op(O::Callsubr)];
     for last in [O::Return, O::Endchar] {
-        let calls: &[T] = &[N(1), N(1), Op(O::Rlineto), N(-106), Op(O::Callsubr), Op(last)];
+        let calls: &[T] = &[
+            N(1),
+            N(1),
+            Op(O::Rlineto),
+            N(-106),
+            Op(O::Callsubr),
+            Op(last),
+        ];
         let nested = font(&tokens, &[calls, leaf], &[]);
         assert_eq!(analyse(&nested, 1), (glyph(1, 0), vec![], 17), "{last}");
     }

@@ -313,6 +313,28 @@ fn a_growing_tables_old_and_new_blocks_are_charged_while_it_moves() {
     });
 }
 
+/// A run that computes is run at each call, and gives its faults at each:
+/// here a subroutine that `get`s an unset element, called eight times by a
+/// subroutine the glyph calls eight times, gives the same fault at the same
+/// place 64 times, from a font of a few bytes. The faults are bounded by
+/// the work, never by the data.
+#[test]
+fn a_computing_runs_faults_are_given_at_each_call() {
+    let leaf: &[T] = &[N(0), Op(O::Get), Op(O::Drop), Op(O::Return)];
+    let middle = [eight(1), vec![Op(O::Return)]].concat();
+    let glyph = [eight(0), vec![N(0), N(0), Op(O::Rmoveto), Op(O::Endchar)]].concat();
+    let built = name_keyed(&[&[Op(O::Endchar)][..], &glyph], &[&middle, leaf], &[]);
+    with_font(&built, |font| {
+        let mut budget = Budget::default();
+        let mut faults = Vec::new();
+        assert!(font.glyph(1, &mut budget, &mut faults).is_ok());
+        assert_eq!(faults.len(), 64);
+        assert!(faults.iter().all(|fault| *fault == faults[0]));
+        assert_eq!(faults[0].1, Fault::TransientUnset);
+        assert!((faults.len() as u64) < budget.work_used());
+    });
+}
+
 /// A deterministic generator of programs: xorshift64's numbers.
 struct Draw(u64);
 

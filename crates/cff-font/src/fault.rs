@@ -520,12 +520,19 @@ impl<F> Sink<F> for Option<(Place, F)> {
 ///
 /// **Hazard:** the sink's memory is the caller's, and isn't counted in
 /// [`Limits::working`](crate::Limits::working). At
-/// [`Limits::DEFAULT`](crate::Limits::DEFAULT)'s 2^26 units of work, a read
+/// [`Limits::DEFAULT`](crate::Limits::DEFAULT)'s 2^26 units of work, a call
 /// that faults at every unit fills it with 2.5 GiB of entries on a 64-bit
-/// target, and more while it grows: a DICT of a reserved byte repeated gives
-/// a fault a byte, so a font's data of 60 MiB may come to forty times as
-/// much. On untrusted data, give a reader `()`, an `Option<(Place, F)>`, or a
-/// sink of the caller's own that keeps no more faults than it chooses.
+/// target, and more while it grows. How many there are is bounded by the
+/// work, not by the data. A font's read faults a byte at a time at the
+/// most: a DICT of a reserved byte repeated gives a fault a byte, so data
+/// of 60 MiB may come to forty times as much. But a charstring's analysis
+/// runs a subroutine that computes each time it's called, and gives its
+/// faults each time, so a font of a few hundred bytes, of subroutines that
+/// call each other, gives the same fault at the same place as many times as
+/// the work allows: one of 302 bytes gave 20 million, 800 MB of entries,
+/// before the default work stopped it. On untrusted data, give a reader
+/// `()`, an `Option<(Place, F)>`, or a sink of the caller's own that keeps
+/// no more faults than it chooses.
 impl<F> Sink<F> for Vec<(Place, F)> {
     #[inline]
     fn fault(&mut self, at: Place, fault: F) {
