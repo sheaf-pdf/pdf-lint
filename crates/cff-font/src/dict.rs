@@ -237,8 +237,9 @@ pub enum Table {
     PrivateDict,
 }
 
-/// A DICT operand's value (§4): an integer, which Table 3's four encodings
-/// write, or a real number, which Table 5's nibbles write.
+/// A DICT operand's value (§4): an integer, which Table 3's five encodings
+/// write in one, two, three or five bytes, or a real number, which Table 5's
+/// nibbles write.
 ///
 /// `Display` writes an integer as such, and a real as `f64` writes it: the
 /// fewest digits that read back as the same `f64`, with no exponent, so the
@@ -561,8 +562,8 @@ mod tests {
 
     /// Appendix H's one-byte operators, typed from the PDF page (p. 59) as
     /// printed, Dec, Hex and Operator, with no footnote mark: the page marks
-    /// 12, 28 and 247–254, and the text copy fuses the marks into the codes
-    /// (`121`, `282`).
+    /// 12, 28 and 247–254, and a text extraction of the PDF runs the marks
+    /// into the codes (`121`, `282`).
     const ONE_BYTE_H: [(&str, &str, &str); 35] = [
         ("0", "00", "version"),
         ("1", "01", "Notice"),
@@ -757,7 +758,7 @@ mod tests {
     /// the rows, as the Tables print them but for three: isFixedPitch's
     /// `0 (false)` and ForceBold's `false` are a boolean's 0 (Table 6), and
     /// UnderlinePosition's `–100` has a hyphen-minus. FontBBox's is
-    /// `0 0 0 0`, which the text copy prints as `0000`.
+    /// `0 0 0 0`, which a text extraction of the PDF runs together as `0000`.
     const DEFAULTS: [(&str, &str); 24] = [
         ("isFixedPitch", "0"),
         ("ItalicAngle", "0"),
