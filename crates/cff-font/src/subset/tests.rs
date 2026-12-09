@@ -1176,6 +1176,109 @@ fn work_and_working_memory_are_held_to_a_unit() {
     }
 }
 
+/// What a subset of `glyphs` of `data`'s font keyed as `keying` spends, on
+/// a budget of its own: its work, its peak of working memory, the working
+/// memory it charged in all (each charge once, released or not), and the
+/// bytes it wrote.
+fn spent(data: &[u8], glyphs: &[u16], keying: Keying<'_>) -> [u64; 4] {
+    let (font, _) = read(data);
+    let mut budget = Budget::default();
+    let mut out = Vec::new();
+    let made = font.subset(glyphs, keying, &mut budget, (), &mut out);
+    made.unwrap_or_else(|error| panic!("{error}"))
+        .release(&mut budget);
+    assert_eq!(budget.working_used(), 0);
+    let peak = budget.working_peak() as u64;
+    let charged = budget.working_charged() as u64;
+    [budget.work_used(), peak, charged, out.len() as u64]
+}
+
+/// A subset's work, its peak of working memory and the working memory it
+/// charged in all, pinned on [`named`] and [`cid`], each subset to one
+/// glyph, a few, half and all (all but `Aacute`, a `seac`, by CIDs) under
+/// its own keying, by GIDs and by a map of CIDs, and on a font whose
+/// glyphs 1 and 3 share a name, subset to 2 and 3, and one of the
+/// Standard Encoding whose glyphs 1 and 2 share one, subset to both (the
+/// encoding kept) and to 2 (one of its own written): so a charge the docs
+/// state, left out or changed, moves a number here. Its bytes' count is
+/// pinned beside them.
+#[test]
+fn a_subsets_charges_are_as_they_were() {
+    let shared = Built {
+        charset: Some(charset_0(&[A, SPACE, A])),
+        encoding: Some(encoding_0(&[65, 65, 66])),
+        charstrings: vec![vec![14]; 4],
+        ..Built::default()
+    }
+    .build();
+    let mut got = Vec::new();
+    for built in [named(), cid()] {
+        let count = read(&built.data).0.glyph_count();
+        let map = cid::seeded_map(count, 40, 7);
+        let keyings = [
+            Keying::Source,
+            Keying::Cid {
+                cids: Cids::Gid,
+                collection: Collection::ADOBE_IDENTITY,
+            },
+            Keying::Cid {
+                cids: Cids::Map(&map),
+                collection: Collection::new(b"Adobe", b"Japan1", 7),
+            },
+        ];
+        for keying in keyings {
+            for mut set in sets(count as u16) {
+                if keying != Keying::Source && !read(&built.data).0.is_cid() {
+                    set.retain(|&gid| gid != 6);
+                }
+                got.push(spent(&built.data, &set, keying));
+            }
+        }
+    }
+    got.push(spent(&shared.data, &[2, 3], Keying::Source));
+    let standard = Built {
+        charset: Some(charset_0(&[A, A])),
+        charstrings: vec![vec![14]; 3],
+        ..Built::default()
+    }
+    .build();
+    got.push(spent(&standard.data, &[1, 2], Keying::Source));
+    got.push(spent(&standard.data, &[2], Keying::Source));
+    // Work, peak, charged in all and bytes: `named`'s by its keys, by GIDs
+    // and by a map, each of its four sets; `cid`'s the same; the shared
+    // name's; and the Standard Encoding's, kept and replaced.
+    let pinned: [[u64; 4]; 27] = [
+        [638, 730, 1050, 151],
+        [672, 730, 1062, 169],
+        [730, 882, 1284, 209],
+        [821, 958, 1404, 259],
+        [928, 730, 1090, 182],
+        [955, 730, 1102, 199],
+        [1009, 882, 1324, 227],
+        [1072, 958, 1438, 257],
+        [930, 730, 1090, 180],
+        [963, 730, 1102, 197],
+        [1024, 882, 1324, 225],
+        [1096, 958, 1438, 263],
+        [143, 829, 1435, 160],
+        [218, 989, 1863, 271],
+        [224, 989, 1869, 271],
+        [306, 1141, 2071, 312],
+        [949, 829, 1435, 160],
+        [1018, 989, 1863, 271],
+        [1023, 989, 1869, 271],
+        [1101, 1141, 2071, 303],
+        [936, 829, 1435, 157],
+        [1026, 989, 1863, 269],
+        [1038, 989, 1869, 269],
+        [1126, 1141, 2071, 312],
+        [615, 256, 320, 132],
+        [90, 248, 312, 123],
+        [589, 242, 306, 123],
+    ];
+    assert_eq!(got, pinned);
+}
+
 /// The fixtures every subset test and witness reads, by name: the README's
 /// `Tiny`, [`named`], [`cid`], the default font of each kind, and two whose
 /// subroutines a subset renumbers: [`subrs::renumbered`]'s, called by
