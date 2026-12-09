@@ -101,9 +101,9 @@ pub enum EncodeError {
     Flate(#[from] pdf_filters::Unencodable),
     /// A JPEG file's bytes can't be an Image XObject as they are
     /// ([`wrap_jpeg`](crate::wrap_jpeg),
-    /// [`wrap_jpeg_with`](crate::wrap_jpeg_with)).
-    #[error("the JPEG can't be an image XObject as it is: {0}")]
-    Jpeg(JpegRefused),
+    /// [`wrap_jpeg_with`](crate::wrap_jpeg_with)): why is its `source()`.
+    #[error("the JPEG can't be an image XObject as it is")]
+    Jpeg(#[from] JpegRefused),
     /// The Group 4 coder refused the rows ([`ccitt::Unencodable`]).
     /// [`encode_ccitt_g4`](crate::encode_ccitt_g4) checks the size and the
     /// samples' length itself first, and past those checks Group 4 refuses
@@ -112,13 +112,6 @@ pub enum EncodeError {
     /// write.
     #[error(transparent)]
     Fax(#[from] ccitt::Unencodable),
-}
-
-/// The message says why, so the reason isn't the error's `source()` too.
-impl From<JpegRefused> for EncodeError {
-    fn from(why: JpegRefused) -> Self {
-        Self::Jpeg(why)
-    }
 }
 
 /// Why [`wrap_jpeg`](crate::wrap_jpeg) refused a file's bytes: they aren't a
