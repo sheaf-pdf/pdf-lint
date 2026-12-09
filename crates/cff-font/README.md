@@ -2,12 +2,13 @@
 
 Adobe's Compact Font Format (CFF, Technical Note #5176) and its Type 2 charstrings (Technical Note #5177), for untrusted input, in safe `no_std` Rust: every call bounded by limits its caller sets, no input able to make it panic, and each departure from the format said at its place in the data.
 
-**This version reads no font yet.** It holds what a call is bounded by, `Limits` spent through a `Budget`; the types a reader's faults are given in, a `Place` in the data's `Structure` and a `Sink`; and the strings a font names things by, a `Sid`, with the format's 391 standard strings (Technical Note #5176, Appendix A).
+**This version reads no font yet.** It holds what a call is bounded by, `Limits` spent through a `Budget`; the types a reader's faults are given in, a `Place` in the data's `Structure` and a `Sink`; and the format's fixed tables, which every font shares and none stores: its 391 standard strings, by `Sid`, and the charsets and encodings it predefines, `PredefinedCharset` and `PredefinedEncoding`.
 
 ## Quickstart
 
 ```rust
-use cff_font::{Budget, Error, Exhausted, Limits, Place, Sid, Sink, Structure};
+use cff_font::{Budget, Error, Exhausted, Limits, Place, Sink, Structure};
+use cff_font::{PredefinedCharset, PredefinedEncoding, Sid};
 
 // A call's budget, here of 100 units of work, spent through its parts.
 let mut budget = Budget::new(Limits::DEFAULT.with_work(100));
@@ -35,7 +36,23 @@ assert_eq!(faults, [(Place::new(Structure::Charset, 120), Odd::Unsorted)]);
 // past the 391 of them names a string of the font's own, in its String INDEX.
 assert_eq!(Sid::new(34).standard(), Some(b"A".as_slice()));
 assert_eq!(Sid::new(400).string_index(), Some(9));
+
+// A predefined encoding gives a code its glyph's SID, and a charset gives
+// the SID its glyph: the Standard Encoding's code 65 is `A`, which is
+// glyph 34 of the ISOAdobe charset.
+let a = PredefinedEncoding::Standard.sid(65);
+assert_eq!(a, Sid::new(34));
+assert_eq!(PredefinedCharset::IsoAdobe.gid(a), Some(34));
+assert_eq!(PredefinedCharset::IsoAdobe.sid(34), Some(a));
 ```
+
+## The format's tables
+
+What every CFF font shares and none stores, as Technical Note #5176 gives it. Each table is typed from its appendix as printed, and the build checks every row: a standard string's SID and an encoding's code are its place, a charset's or encoding's name is its SID's standard string, and each table's count is the appendix's.
+
+- **The standard strings** (§10, Appendix A). `Sid` is the number a font names a string by. `Sid::standard` gives SIDs 0 to 390 their strings, `.notdef` to `Semibold`, as bytes; `Sid::string_index` gives a SID past them its place in the font's String INDEX, the SID less 391.
+- **The predefined charsets** (§13, Table 22, Appendix C). `PredefinedCharset::IsoAdobe`, `Expert` and `ExpertSubset`, IDs 0 to 2, name a font's glyphs by SID: GID 0 is `.notdef`, and 228, 165 and 86 glyphs follow it. `sid` gives a glyph's SID and `gid` a SID's glyph, each by a table. Both answer for the charset whole: a font may have fewer glyphs than its charset names, or more, and a reader holds the answers to the font's own glyph count.
+- **The predefined encodings** (§12, Table 16, Appendix B). `PredefinedEncoding::Standard` and `Expert`, IDs 0 and 1, give each of the 256 codes a SID, `.notdef`'s where a code isn't encoded: 149 codes are encoded in the Standard Encoding, 165 in the Expert. The glyph a code names is the one the font's charset names by that SID. The Standard Encoding is also how a Type 2 charstring's `seac` names the glyphs it's built of (#5177, Appendix C).
 
 ## Bounds
 

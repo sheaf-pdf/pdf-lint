@@ -3,7 +3,7 @@
 //! tables' answers for any number. It's compiled only for tests and under
 //! cargo-fuzz's `--cfg fuzzing`.
 
-use crate::{Budget, Exhausted, Limits, Sid};
+use crate::{Budget, Exhausted, Limits, PredefinedCharset, PredefinedEncoding, Sid};
 
 /// A budget's promises under any series of charges and releases: none panics,
 /// what's used never passes its limit, a charge within the limit is taken
@@ -137,13 +137,22 @@ fn working(budget: &mut Budget, before: &Budget, bytes: usize) -> bool {
 /// The format's fixed tables answer for any number, and their answers agree:
 /// a SID names a standard string or a string of the font's own, never both
 /// and never neither, and the String INDEX's index of one is the SID less the
-/// standard strings.
+/// standard strings; a predefined charset's glyph and SID lead to each other,
+/// both ways; a predefined encoding gives a code a standard string's SID,
+/// one the charset of its name names; and an ID names its charset or
+/// encoding, and no other number names one.
 ///
-/// Each two bytes are a number, big-endian; an odd last byte is left.
+/// Each two bytes are a number, big-endian, taken as a SID, a GID and an ID,
+/// and each of its bytes as a code; an odd last byte is left.
 pub fn tables(data: &[u8]) {
     let (numbers, _) = data.as_chunks::<2>();
     for &number in numbers {
-        sid(u16::from_be_bytes(number));
+        let n = u16::from_be_bytes(number);
+        sid(n);
+        charsets(n);
+        for code in number {
+            encodings(code);
+        }
     }
 }
 
@@ -166,6 +175,50 @@ fn sid(n: u16) {
             assert_eq!(index.checked_add(Sid::STANDARD_STRINGS), Some(n));
         }
         both => panic!("SID {n} is {both:?}"),
+    }
+}
+
+/// What [`tables`] holds of the predefined charsets for number `n`, a GID, a
+/// SID and an ID.
+fn charsets(n: u16) {
+    for charset in [
+        PredefinedCharset::IsoAdobe,
+        PredefinedCharset::Expert,
+        PredefinedCharset::ExpertSubset,
+    ] {
+        match charset.sid(n) {
+            Some(sid) => {
+                assert!(n < charset.glyph_count(), "{charset:?} GID {n}");
+                assert!(sid.standard().is_some(), "{charset:?} GID {n}");
+                assert_eq!(charset.gid(sid), Some(n), "{charset:?} GID {n}");
+            }
+            None => assert!(n >= charset.glyph_count(), "{charset:?} GID {n}"),
+        }
+        if let Some(gid) = charset.gid(Sid::new(n)) {
+            assert_eq!(charset.sid(gid), Some(Sid::new(n)), "{charset:?} SID {n}");
+        }
+        assert_eq!(charset.sid(0), Some(Sid::NOTDEF));
+        assert_eq!(charset.gid(Sid::NOTDEF), Some(0));
+    }
+    match PredefinedCharset::from_id(usize::from(n)) {
+        Some(charset) => assert_eq!(u16::from(charset.id()), n),
+        None => assert!(n > 2, "charset ID {n}"),
+    }
+    match PredefinedEncoding::from_id(usize::from(n)) {
+        Some(encoding) => assert_eq!(u16::from(encoding.id()), n),
+        None => assert!(n > 1, "encoding ID {n}"),
+    }
+}
+
+/// What [`tables`] holds of the predefined encodings for `code`.
+fn encodings(code: u8) {
+    for (encoding, charset) in [
+        (PredefinedEncoding::Standard, PredefinedCharset::IsoAdobe),
+        (PredefinedEncoding::Expert, PredefinedCharset::Expert),
+    ] {
+        let sid = encoding.sid(code);
+        assert!(sid.standard().is_some(), "{encoding:?} code {code}");
+        assert!(charset.gid(sid).is_some(), "{encoding:?} code {code}");
     }
 }
 

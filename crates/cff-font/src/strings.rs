@@ -485,6 +485,26 @@ static STANDARD: [(u16, &[u8]); Sid::STANDARD_STRINGS as usize] = [
     (390, b"Semibold"),
 ];
 
+/// Whether `name` is SID `sid`'s standard string, byte for byte: what a table
+/// typed with its names, a predefined charset's or encoding's, holds each of
+/// its rows to at compile time.
+pub(crate) const fn is_standard(sid: u16, name: &[u8]) -> bool {
+    let Some(standard) = Sid::new(sid).standard() else {
+        return false;
+    };
+    if standard.len() != name.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < name.len() {
+        if standard[i] != name[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
 // Each row's SID is its index, so that a row typed out of place, or one left
 // out, fails the build: `Sid::standard` looks a string up by its index.
 const _: () = {
@@ -571,6 +591,19 @@ mod tests {
         assert_eq!(Sid::MAX.string_index(), Some(64_608));
         assert_eq!(Sid::STANDARD_STRINGS, 391);
         assert_eq!(usize::from(Sid::STANDARD_STRINGS), STANDARD.len());
+    }
+
+    #[test]
+    fn a_name_is_its_sids_standard_string_and_no_others() {
+        assert!(is_standard(0, b".notdef"));
+        assert!(is_standard(34, b"A"));
+        assert!(is_standard(390, b"Semibold"));
+        assert!(!is_standard(34, b"B"));
+        assert!(!is_standard(34, b"AA"));
+        assert!(!is_standard(34, b""));
+        assert!(!is_standard(390, b"Semibol"));
+        assert!(!is_standard(391, b"Semibold"));
+        assert!(!is_standard(u16::MAX, b""));
     }
 
     #[test]
