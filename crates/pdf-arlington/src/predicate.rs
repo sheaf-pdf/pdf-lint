@@ -1381,7 +1381,9 @@ fn parsed<'g>(text: &str, grammar: Option<&'g Grammar>) -> Cow<'g, Result<Expr, 
 
 /// Why a predicate doesn't parse ([`parse`]): each says the predicate as
 /// written, then what stopped the parser, and where when the parser knows:
-/// a byte offset in it, or the text it stopped at.
+/// a byte offset in it, or the text it stopped at. Std's error under one
+/// is its source, which its words don't repeat: pdf-objects' `chain`, or
+/// anyhow's `{:#}`, writes both.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
@@ -1455,13 +1457,14 @@ pub enum Error {
         at: usize,
     },
     /// An integer outside 64 bits.
-    #[error("{predicate:?}: {word} is out of range: {error}")]
+    #[error("{predicate:?}: {word} is out of range")]
     Range {
         /// The predicate.
         predicate: String,
         /// The integer, as written.
         word: String,
         /// Why, as std says.
+        #[source]
         error: ParseIntError,
     },
     /// A path that names no object: `trailer` alone.
@@ -6986,7 +6989,16 @@ mod tests {
             let Err(e) = parse(text) else {
                 panic!("{text:?} parsed");
             };
-            assert_eq!(format!("{e:#}"), said);
+            // std's error, where there's one, is its source, after it.
+            assert_eq!(pdf_objects::chain(&e).to_string(), said);
+            let source = std::error::Error::source(&e).map(ToString::to_string);
+            match &e {
+                Error::Range { error, .. } => {
+                    assert_eq!(source, Some(error.to_string()));
+                    assert_eq!(format!("{e}: {error}"), said);
+                }
+                _ => assert_eq!((source, e.to_string()), (None, said)),
+            }
         }
     }
 

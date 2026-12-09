@@ -344,21 +344,23 @@ pub enum WrapFn {
 
 /// Why a model doesn't read ([`Grammar::load`]): its folder, or a table
 /// in it, can't be read, or a table breaks a rule of the model's files,
-/// said after the table's file and line. The std error under one is a
-/// field, said after `: `, not a source.
+/// said after the table's file and line. The error under one is its
+/// source, which its words don't repeat: pdf-objects' `chain`, or
+/// anyhow's `{:#}`, writes both.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
     /// The folder, or a table in it, can't be read.
-    #[error("reading {path}: {error}")]
+    #[error("reading {path}")]
     Read {
         /// The folder's path, or the table's.
         path: PathBuf,
         /// Why, as std says.
+        #[source]
         error: io::Error,
     },
-    /// The folder reads, but an entry of it doesn't.
-    #[error("{0}")]
+    /// The folder reads, but an entry of it doesn't: std's error, as it is.
+    #[error(transparent)]
     Entry(io::Error),
     /// A table's file name isn't UTF-8, so it names no table.
     #[error("{path}: not a UTF-8 name")]
@@ -386,7 +388,7 @@ pub enum Error {
         dir: PathBuf,
     },
     /// A table breaks a rule of the model's files.
-    #[error("{file}: {}{error}", on_line(.line))]
+    #[error("{file}{}", on_line(.line))]
     Table {
         /// The table's file: its path, or for the embedded model its name
         /// (`Catalog.tsv`).
@@ -395,13 +397,14 @@ pub enum Error {
         /// line's rule.
         line: Option<usize>,
         /// The rule.
+        #[source]
         error: TableError,
     },
 }
 
-/// "line N: ", when `line` is known, for [`Error::Table`]'s text.
+/// ": line N", when `line` is known, for [`Error::Table`]'s text.
 fn on_line(line: &Option<usize>) -> String {
-    line.map(|n| format!("line {n}: ")).unwrap_or_default()
+    line.map(|n| format!(": line {n}")).unwrap_or_default()
 }
 
 /// A rule of the model's files a table breaks (INTERNAL_GRAMMAR.md, "TSV
@@ -539,7 +542,12 @@ impl Grammar {
                 label: format!("{name}.tsv").into(),
                 text: text.into(),
             }))
-            .unwrap_or_else(|e| panic!("the Arlington model doesn't read: {e}"))
+            .unwrap_or_else(|e| {
+                panic!(
+                    "the Arlington model doesn't read: {}",
+                    pdf_objects::chain(&e)
+                )
+            })
         })
     }
 
@@ -1715,7 +1723,7 @@ mod tests {
             let Err(e) = Grammar::from_files(files) else {
                 panic!("{what}: the model still read");
             };
-            let e = format!("{e:#}");
+            let e = pdf_objects::chain(&e).to_string();
             assert!(
                 e.contains("Catalog.tsv")
                     && e.contains(&format!("line {line}:"))
@@ -1738,14 +1746,23 @@ mod tests {
     }
 
     /// What a model of one table, `T`, whose file `T.tsv` is `text`, says
-    /// when it doesn't read; none when it does.
+    /// when it doesn't read, through the chain: the table and its line in
+    /// its own words, the rule its source's; none when it reads.
     fn one_table(text: &str) -> Option<String> {
         let file = File {
             name: "T".to_string(),
             label: "T.tsv".into(),
             text: text.into(),
         };
-        Grammar::from_files([file]).err().map(|e| format!("{e:#}"))
+        let e = Grammar::from_files([file]).err()?;
+        let Error::Table { line, error, .. } = &e else {
+            panic!("a table in memory read as a folder: {e}");
+        };
+        let at = line.map(|n| format!(": line {n}")).unwrap_or_default();
+        assert_eq!(e.to_string(), format!("T.tsv{at}"));
+        let source = std::error::Error::source(&e).map(ToString::to_string);
+        assert_eq!(source, Some(error.to_string()));
+        Some(pdf_objects::chain(&e).to_string())
     }
 
     /// Each rule a table breaks is said word for word, after its file and,
@@ -1828,8 +1845,8 @@ mod tests {
     }
 
     /// A folder that doesn't load says why, word for word: what std said
-    /// reading it or a table, after the path; or the rule, after a table's
-    /// path.
+    /// reading it or a table, after the path, its source; or the rule,
+    /// after a table's path. The chain writes each after what it's of.
     #[test]
     fn a_folder_that_doesnt_load_says_why() {
         let dir = tempfile::Builder::new()
@@ -1843,7 +1860,7 @@ mod tests {
         };
         let said = |dir: &Path| match Grammar::load(dir) {
             Ok(_) => panic!("{} loaded", dir.display()),
-            Err(e) => format!("{e:#}"),
+            Err(e) => pdf_objects::chain(&e).to_string(),
         };
         let missing = dir.path().join("missing");
         let why = std::fs::read_dir(&missing).unwrap_err();
@@ -1851,6 +1868,10 @@ mod tests {
             said(&missing),
             format!("reading {}: {why}", missing.display())
         );
+        let e = Grammar::load(&missing).unwrap_err();
+        assert_eq!(e.to_string(), format!("reading {}", missing.display()));
+        let source = std::error::Error::source(&e).map(ToString::to_string);
+        assert_eq!(source, Some(why.to_string()));
         let empty = folder("empty");
         std::fs::write(empty.join("README.md"), "no tables\n").unwrap();
         assert_eq!(said(&empty), format!("{} has no tables", empty.display()));

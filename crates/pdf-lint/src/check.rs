@@ -389,8 +389,9 @@ impl Hold {
 }
 
 /// Why a hold file's text doesn't read ([`Hold::parse`]): the rule a line
-/// breaks, after the line. The std error under one is a field, said after
-/// `: `, not a source.
+/// breaks, after the line. The std error under one is its source, which
+/// its words don't repeat: [`chain`](pdf_objects::chain), or anyhow's
+/// `{:#}`, writes both.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum HoldError {
@@ -401,23 +402,25 @@ pub enum HoldError {
         line: usize,
     },
     /// An object number that isn't one: not digits, or over 32 bits.
-    #[error("line {line}: {number:?} isn't an object number: {error}")]
+    #[error("line {line}: {number:?} isn't an object number")]
     Number {
         /// Its line.
         line: usize,
         /// The number, as written.
         number: String,
         /// Why, as std says.
+        #[source]
         error: ParseIntError,
     },
     /// A generation that isn't one: not digits, or over 16 bits.
-    #[error("line {line}: {generation:?} isn't a generation: {error}")]
+    #[error("line {line}: {generation:?} isn't a generation")]
     Generation {
         /// Its line.
         line: usize,
         /// The generation, as written.
         generation: String,
         /// Why, as std says.
+        #[source]
         error: ParseIntError,
     },
     /// A third word that's neither `built` nor `merged`.
@@ -10780,7 +10783,8 @@ mod tests {
 
     /// A hold file's line that doesn't read is said word for word: its
     /// number and why, a number's or a generation's after what std said
-    /// parsing it.
+    /// parsing it, which is its source, written after it by the chain
+    /// (`pdf_objects::chain`, as anyhow's `{:#}` writes it).
     #[test]
     fn a_hold_files_line_that_doesnt_read_says_why() {
         let number = |text: &str| text.parse::<u32>().unwrap_err();
@@ -10823,7 +10827,15 @@ mod tests {
         ];
         for (text, said) in cases {
             let e = Hold::parse(text).unwrap_err();
-            assert_eq!(format!("{e:#}"), said, "{text:?}");
+            assert_eq!(pdf_objects::chain(&e).to_string(), said, "{text:?}");
+            let source = std::error::Error::source(&e).map(ToString::to_string);
+            match &e {
+                HoldError::Number { error, .. } | HoldError::Generation { error, .. } => {
+                    assert_eq!(source, Some(error.to_string()), "{text:?}");
+                    assert_eq!(format!("{e}: {error}"), said, "{text:?}");
+                }
+                _ => assert_eq!((source, e.to_string()), (None, said), "{text:?}"),
+            }
         }
     }
 

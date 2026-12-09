@@ -152,7 +152,10 @@ fn loaded(data: &[u8], asked: &mut dyn FnMut(&str)) -> Option<Digest> {
     let backwards = Grammar::from_files(files(&pieces).rev());
     match (&read, &backwards) {
         (Ok(model), Ok(other)) => alike(model, other),
-        (Err(error), Err(other)) => assert_eq!(error.to_string(), other.to_string()),
+        (Err(error), Err(other)) => {
+            let (error, other) = (pdf_objects::chain(error), pdf_objects::chain(other));
+            assert_eq!(error.to_string(), other.to_string());
+        }
         (Ok(_), Err(error)) | (Err(error), Ok(_)) => {
             panic!("the files' order decides whether they load: {error}")
         }
@@ -236,7 +239,7 @@ fn says_where(error: &Error, pieces: &[(String, String)]) {
         );
         said.push_str(&format!("line {line}: "));
     }
-    let words = error.to_string();
+    let words = pdf_objects::chain(error).to_string();
     assert!(words.starts_with(&said), "{words:?} isn't after {said:?}");
 }
 

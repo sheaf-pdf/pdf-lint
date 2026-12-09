@@ -149,25 +149,28 @@ fn or_any<T: fmt::Display>(value: &Option<T>) -> String {
 }
 
 /// Why an allowances file doesn't read ([`Allowances::read`]): it can't be
-/// read, or a line of it doesn't, said after its path. The std error under
-/// one is a field, said after `: `, not a source.
+/// read, or a line of it doesn't, said after its path. Why is its source,
+/// which its words don't repeat: [`chain`](pdf_objects::chain), or
+/// anyhow's `{:#}`, writes both.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum ReadError {
     /// The file can't be read.
-    #[error("reading {path}: {error}")]
+    #[error("reading {path}")]
     Read {
         /// Its path.
         path: PathBuf,
         /// Why, as std says.
+        #[source]
         error: io::Error,
     },
     /// A line of it doesn't read.
-    #[error("{path}: {error}")]
+    #[error("{path}")]
     Parse {
         /// Its path.
         path: PathBuf,
         /// The line, and why.
+        #[source]
         error: AllowanceError,
     },
 }
@@ -602,14 +605,25 @@ mod tests {
     }
 
     /// A file that doesn't read is said after its path: what std said
-    /// reading it, or the line that doesn't read.
+    /// reading it, or the line that doesn't read, each its source, written
+    /// after it by the chain (`pdf_objects::chain`, as anyhow's `{:#}`
+    /// writes it).
     #[test]
     fn a_file_that_doesnt_read_says_its_path() {
         let dir = tempfile::Builder::new()
             .prefix("pdf-lint-allowance-")
             .tempdir()
             .unwrap();
-        let said = |path: &Path| format!("{:#}", Allowances::read(path).unwrap_err());
+        let said = |path: &Path| {
+            let e = Allowances::read(path).unwrap_err();
+            let words = match &e {
+                ReadError::Read { .. } => format!("reading {}", path.display()),
+                _ => path.display().to_string(),
+            };
+            assert_eq!(e.to_string(), words, "its words don't repeat its source");
+            assert!(std::error::Error::source(&e).is_some(), "{e:?}");
+            pdf_objects::chain(&e).to_string()
+        };
         let missing = dir.path().join("missing.tsv");
         let why = std::fs::read_to_string(&missing).unwrap_err();
         assert_eq!(

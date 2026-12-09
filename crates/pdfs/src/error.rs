@@ -210,8 +210,9 @@ impl Error {
     /// crate's own ([`Error::Budget`]) or that of a crate below it that the
     /// call reached, its error kept as that crate gives it (pdf-gfx's,
     /// pdf-annots', pdf-semantics' destinations', pdf-forms', pdf-images',
-    /// pdf-raster's, and pdf-linearize's plan's). So a caller can tell its bounds running out from a constant
-    /// the file was past, whichever crate ran them out.
+    /// pdf-raster's, and pdf-linearize's plan's). So a caller can tell its
+    /// bounds running out from a constant the file was past, whichever crate
+    /// ran them out.
     ///
     /// ```
     /// use pdfs::Error;
