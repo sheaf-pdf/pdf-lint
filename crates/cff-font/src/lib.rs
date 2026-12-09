@@ -98,7 +98,8 @@
 //! A departure from the format that a reader can read past is a fault, given
 //! to the call's [`Sink`] with its [`Place`]: `()` wants none, and a reader
 //! skips the work done only for one; an `Option<(Place, F)>` keeps the first;
-//! a `Vec<(Place, F)>` keeps every one. What stops a call is an [`Error`].
+//! a `Vec<(Place, F)>` keeps every one, in memory of the caller's that
+//! [`Limits::working`] doesn't count. What stops a call is an [`Error`].
 //!
 //! # `no_std`
 //!

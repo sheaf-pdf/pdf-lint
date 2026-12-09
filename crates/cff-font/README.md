@@ -82,7 +82,7 @@ A departure from the format that a reader can read past is a fault, given to the
 
 - `()` wants no fault, and a reader skips the work done only for one.
 - `Option<(Place, F)>` keeps the first fault and wants none after it.
-- `Vec<(Place, F)>` keeps every one, in order: one entry a fault, each after work charged to the budget, so `Limits::work` bounds how many.
+- `Vec<(Place, F)>` keeps every one, in order: one entry a fault, each after work charged to the budget, so `Limits::work` bounds how many. Its memory is the caller's, not counted in `Limits::working`: at the default 2^26 units of work, a font that faults at every unit fills it with a gibibyte of `Place`s alone on a 64-bit target. On untrusted data, take `()`, an `Option` or a sink of your own that keeps no more faults than you choose.
 - `&mut S` lends a sink of the caller's own, `dyn` or not.
 
 What stops a call is an `Error`; in this version, a budget run out.
