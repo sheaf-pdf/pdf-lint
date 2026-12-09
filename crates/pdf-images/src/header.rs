@@ -3,7 +3,7 @@
 pub use pdf_color::RenderingIntent;
 use pdf_color::{Family, PreparedSpace, Spaces};
 use pdf_objects::fault::{Place, Sink};
-use pdf_objects::{Dict, Object, ObjectId, Resolve, Span};
+use pdf_objects::{Dict, Object, ObjectId, Resolve};
 
 use crate::error::Error;
 use crate::fault::Fault;
@@ -154,7 +154,7 @@ pub(crate) fn resolve_obj<'o, R: Resolve<'o>>(
     let mut cur = obj;
     for _ in 0..16 {
         match cur.as_reference() {
-            Some(id) => match objects.try_resolve(id)? {
+            Some(id) => match objects.resolve(id)? {
                 Some(target) => cur = target,
                 None => return Ok(None),
             },
@@ -173,7 +173,7 @@ pub(crate) fn read_int<'o, R: Resolve<'o>>(
         return Ok(None);
     };
     if let Some(id) = raw.as_reference() {
-        let Some(target) = objects.try_resolve(id)? else {
+        let Some(target) = objects.resolve(id)? else {
             return Ok(None);
         };
         let Some(obj) = resolve_obj(objects, target)? else {
@@ -207,7 +207,7 @@ pub(crate) fn read_bool<'o, R: Resolve<'o>>(
         return Ok(None);
     };
     if let Some(id) = raw.as_reference() {
-        let Some(target) = objects.try_resolve(id)? else {
+        let Some(target) = objects.resolve(id)? else {
             return Ok(None);
         };
         let Some(obj) = resolve_obj(objects, target)? else {
@@ -251,6 +251,17 @@ pub(crate) fn lookup_color_space_object<'o, R: Resolve<'o> + Copy>(
     Ok(Some(cs_obj))
 }
 
+/// Where a fault in the image's `value` is told: at the value where it has a span of its own,
+/// in the image's object; otherwise at the image's `place`, whether that's in the file or in
+/// decoded content (an inline image's), or nowhere where none is given.
+fn value_place(place: Option<Place>, value: &Object) -> Place {
+    let place = place.unwrap_or(Place::new(None, None));
+    match value.at() {
+        Some(at) => place.with_at(at),
+        None => place,
+    }
+}
+
 /// Parses `/Decode` into `components` `(d_min, d_max)` pairs, falling back to `default_decode` and
 /// reporting [`Fault::InvalidDecode`] if `/Decode` is present and malformed.
 pub(crate) fn parse_decode<'o, R, S>(
@@ -268,8 +279,7 @@ where
     let Some(raw) = dict.get(b"Decode") else {
         return Ok(default_decode);
     };
-    let at: Option<Span> = raw.at().or_else(|| place.and_then(|p| p.at()));
-    let fault_place = Place::new(place.and_then(|p| p.object), at);
+    let fault_place = value_place(place, raw);
     let emit_fault = |sink: &mut S| {
         sink.fault(fault_place, Fault::InvalidDecode);
     };
@@ -318,16 +328,13 @@ where
     let Some(raw) = dict.get(b"Mask") else {
         return Ok(MaskSpec::None);
     };
-    let fault_place = Place::new(
-        place.and_then(|p| p.object),
-        raw.at().or_else(|| place.and_then(|p| p.at())),
-    );
+    let fault_place = value_place(place, raw);
     if stencil {
         sink.fault(fault_place, Fault::InvalidMask);
         return Ok(MaskSpec::None);
     }
     if let Some(id) = raw.as_reference() {
-        let Some(target) = objects.try_resolve(id)? else {
+        let Some(target) = objects.resolve(id)? else {
             sink.fault(fault_place, Fault::InvalidMask);
             return Ok(MaskSpec::None);
         };

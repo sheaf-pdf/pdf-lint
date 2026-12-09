@@ -757,6 +757,95 @@ fn each_object_names_bind_is_read_once() {
     assert_eq!(again.0[0].name, needs.0[0].name);
 }
 
+/// A chain that ends at no object, a loop or one past
+/// [`HOPS`](pdf_objects::limits::HOPS) or one to an object that isn't there,
+/// is followed once from where it starts, however many of the writer's
+/// names bind into it there: each name after the first reads nothing.
+#[test]
+fn a_chain_that_ends_at_no_object_is_followed_once() {
+    use std::cell::Cell;
+
+    use pdf_objects::limits::HOPS;
+    let hops = u32::try_from(HOPS).unwrap();
+    let sh = |i: u32| {
+        let mut name = b"Sh".to_vec();
+        name.extend((0..6).rev().map(|k| BASE32[(i >> (5 * k)) as usize & 31]));
+        name
+    };
+    // A loop of two (1 and 2), a chain past `HOPS` (from 100), and a chain
+    // to an object that isn't there (from 10, to 12).
+    let mut objects = BTreeMap::from([
+        (ObjectId::new(1, 0), Object::reference(2)),
+        (ObjectId::new(2, 0), Object::reference(1)),
+        (ObjectId::new(10, 0), Object::reference(11)),
+        (ObjectId::new(11, 0), Object::reference(12)),
+    ]);
+    for n in 100..100 + hops + 1 {
+        objects.insert(ObjectId::new(n, 0), Object::reference(n + 1));
+    }
+    objects.insert(ObjectId::new(101 + hops, 0), Object::from(list("Header")));
+    for (start, walk) in [(1, hops), (100, hops), (10, 3)] {
+        let mut names = Dict::new();
+        for i in 0..100u32 {
+            names.push(sh(i), Object::reference(start));
+        }
+        let resources = Object::from(dict! { "Properties" => names });
+        let asked = Cell::new(0);
+        let resolve = resolve_fn(|id: ObjectId| {
+            asked.set(asked.get() + 1);
+            objects.get(&id)
+        });
+        let kept = Reserved::read(resolve, Some(&resources));
+        assert_eq!(asked.get(), walk as usize, "from {start}");
+        assert_eq!(kept.names().count(), 100, "from {start}");
+        // Each bound by its reference alone.
+        let bound = kept.names.values().flatten();
+        assert!(
+            bound
+                .clone()
+                .all(|res| *res == Res::written(ObjectId::new(start, 0)))
+        );
+        assert_eq!(bound.count(), 100, "from {start}");
+    }
+}
+
+/// A name of the writer's bound through an object that doesn't read, for
+/// any reason, is reserved by its reference alone, as one that isn't there
+/// is; a category that doesn't read reserves none of its names.
+#[test]
+fn what_doesnt_read_is_kept_clear_of() {
+    use pdf_objects::{Resolve, Unreadable, Why};
+    struct Failing<'o>(&'o BTreeMap<ObjectId, Object>, Why);
+    impl<'o> Resolve<'o> for Failing<'o> {
+        fn resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
+            match id.number {
+                7 => Err(Unreadable::new(id, self.1, "it doesn't read")),
+                _ => Ok(self.0.get(&id)),
+            }
+        }
+    }
+    let objects = BTreeMap::from([(ObjectId::new(8, 0), Object::from(list("Header")))]);
+    let name = b"ShAAAAAA".to_vec();
+    for why in [Why::Damaged, Why::Locked, Why::Bounds, Why::Source] {
+        let resources = Object::from(dict! {
+            "Properties" => dict! { name.clone() => Object::reference(7) },
+        });
+        let kept = Reserved::read(Failing(&objects, why), Some(&resources));
+        let bound = &kept.names[&(ResKind::Properties, name.clone())];
+        assert_eq!(bound, &[Res::written(ObjectId::new(7, 0))], "{why:?}");
+        // The category itself, through 7: nothing known of it.
+        let resources = Object::from(dict! { "Properties" => Object::reference(7) });
+        let kept = Reserved::read(Failing(&objects, why), Some(&resources));
+        assert_eq!(kept.names().count(), 0, "{why:?}");
+    }
+    // What reads is read: the same name through 8, told by what it is.
+    let resources = Object::from(dict! {
+        "Properties" => dict! { name.clone() => Object::reference(8) },
+    });
+    let kept = Reserved::read(Failing(&objects, Why::Locked), Some(&resources));
+    assert_eq!(kept.names[&(ResKind::Properties, name)].len(), 2);
+}
+
 /// References in a row are followed as far as
 /// [`HOPS`](pdf_objects::limits::HOPS) and no further, to a category and
 /// to what a name binds: a chain of `HOPS` read, and one of `HOPS + 1`

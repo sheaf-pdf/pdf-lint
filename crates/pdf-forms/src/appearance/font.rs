@@ -4,14 +4,15 @@
 
 use std::borrow::Cow;
 use std::fmt;
+use std::sync::Arc;
 
 use pdf_content_streams::Res;
-use pdf_fonts::{Font, FontKind, FontMetrics, Std14};
+use pdf_fonts::{Font, FontKind, FontMetrics, Fonts, Std14};
 use pdf_gfx::{FontEncoder, LayoutFont};
 use pdf_objects::fault::{Place, Sink};
 use pdf_objects::limits::Budget;
 use pdf_objects::pdf_tokenizer::Rules;
-use pdf_objects::{Dict, Object, ObjectId, Resolve, Streams, Unreadable, Value, Why};
+use pdf_objects::{Dict, Object, ObjectId, Resolve, Streams, Unreadable, Value, Why, access};
 
 use crate::error::Error;
 use crate::fault::Fault;
@@ -29,7 +30,7 @@ use crate::read::Reader;
 /// `Debug` prints what kind of font it is and numbers, never its name or the
 /// name a `/DA` string gave.
 pub struct FieldFont {
-    font: Font,
+    font: Arc<Font>,
     res: Option<Res>,
     /// The font's dictionary, kept where no resource can name it (`res` is
     /// `None`).
@@ -41,21 +42,28 @@ pub struct FieldFont {
 }
 
 impl FieldFont {
-    /// The font `name`, a `/DA` string's font resource name, names in `fonts`,
-    /// the default resources' font dictionary (`/DR /Font`) with its object
-    /// number when it is indirect, its entry's references followed as `rules`
-    /// reads them; else the standard 14 font that name falls
+    /// The font `name`, a `/DA` string's font resource name, names in
+    /// `resources`, the default resources' font dictionary (`/DR /Font`) with
+    /// its object number when it is indirect, its entry's references followed
+    /// as `rules` reads them; else the standard 14 font that name falls
     /// back to ([`standard`](Self::standard)), told as
     /// [`Fault::FontNotInResources`]. [`Form::field_font`](crate::Form::field_font)
     /// passes the form's own.
     ///
-    /// A font found is read with `pdf_fonts::Font::read` within `budget`, the
-    /// call's, what its streams decompress to charged to its memory, and its
-    /// departures told to `sink` as
-    /// [`Fault::Font`]; what's read is the same whatever the sink. Its codes
-    /// are its encoding's (WinAnsiEncoding, MacRomanEncoding, a built-in
-    /// encoding with `/Differences`, each by glyph name), its widths its
-    /// `/Widths`, or Adobe's metrics for a standard 14 font without them.
+    /// A font found is read through `fonts`, the caller's
+    /// (`pdf_fonts::Fonts::get_with`), within `budget`, the call's: an object
+    /// is read once for every field and page that draws in it, and what its
+    /// streams decompress to is charged to `budget`'s memory at each use, as
+    /// `Fonts` charges it. Its departures are told to `sink` as
+    /// [`Fault::Font`], each time it's found, in the font's object where
+    /// `pdf-fonts` places one nowhere; what's read, and what's charged, is
+    /// the same whatever the sink. A font held directly, or at the end of
+    /// a reference to a reference, is read anew. What's read of it is what
+    /// `fonts` reads: its program too, where `fonts` reads programs, for its
+    /// heights. Its codes are its encoding's (WinAnsiEncoding,
+    /// MacRomanEncoding, a built-in encoding with `/Differences`, each by
+    /// glyph name), its widths its `/Widths`, or Adobe's metrics for a
+    /// standard 14 font without them.
     ///
     /// A name the resources lack, or whose entry isn't a dictionary, falls
     /// back by name: one `pdf_fonts::Std14::named` knows (`Helvetica`, `Arial`,
@@ -69,14 +77,16 @@ impl FieldFont {
     ///
     /// # Errors
     ///
-    /// [`Error::Budget`] where what the font's streams decompress to is past
-    /// what's left of `budget`'s memory; [`Error::Unreadable`] on locked, I/O,
-    /// or reader-cap failures, or for a stream past `budget`'s
-    /// `stream_bytes` on its own.
+    /// [`Error::Budget`] where what the font costs, what its streams
+    /// decompress to among it, is past what's left of `budget`'s memory;
+    /// [`Error::Unreadable`] on locked, I/O, or reader-cap failures, or for a
+    /// stream past `budget`'s `stream_bytes` on its own; [`Error::Fonts`] for
+    /// an error of `pdf-fonts` of another kind.
     pub fn find<'o, R, S>(
         objects: R,
-        fonts: Option<(&'o Dict, Option<ObjectId>)>,
+        resources: Option<(&'o Dict, Option<ObjectId>)>,
         name: &[u8],
+        fonts: &Fonts,
         rules: Rules,
         budget: &mut Budget,
         sink: &mut S,
@@ -85,21 +95,34 @@ impl FieldFont {
         R: Resolve<'o> + Streams + Copy,
         S: Sink<Fault> + ?Sized,
     {
-        let within = fonts.and_then(|(_, id)| id);
+        let within = resources.and_then(|(_, id)| id);
         let mut found = None;
-        if let Some(raw) = fonts.and_then(|(fonts, _)| fonts.get(name)) {
+        if let Some(raw) = resources.and_then(|(dict, _)| dict.get(name)) {
             let mut reader = Reader {
                 objects,
                 rules,
                 budget,
                 sink: &mut *sink,
             };
-            if let Some((object, id)) = reader.reached(raw, within)? {
-                let own = raw.as_reference().is_some().then_some(id).flatten();
-                found = object.as_dict().map(|dict| (dict, own));
+            if let Some(reached) = reader.reached_at(raw, within)? {
+                let object = reached.object;
+                let own = raw
+                    .as_reference()
+                    .is_some()
+                    .then_some(reached.owner)
+                    .flatten();
+                // What the cache is given: the entry where it's the dictionary
+                // or one reference to it, which the cache keeps by its object;
+                // else the dictionary a chain of references comes to, read
+                // anew.
+                let written = match reached.hops {
+                    0 | 1 => raw,
+                    _ => object,
+                };
+                found = object.as_dict().map(|dict| (dict, own, written));
             }
         }
-        let Some((dict, own)) = found else {
+        let Some((dict, own, written)) = found else {
             if sink.wants() {
                 sink.fault(Place::new(within, None), Fault::FontNotInResources);
             }
@@ -110,7 +133,11 @@ impl FieldFont {
             sink,
             within: own.or(within),
         };
-        let font = Font::read(objects, dict, budget, &mut lifted).map_err(font_error)?;
+        // The entry is a dictionary, held or by reference, so the cache reads
+        // one.
+        let Some(font) = fonts.get_with(objects, written, budget, &mut lifted)? else {
+            return Ok(FieldFont::standard(fallback(name)));
+        };
         let res = match own {
             Some(id) => Some(Res::written(id)),
             // A reference held in a resource's objects names one of them
@@ -120,11 +147,11 @@ impl FieldFont {
             None => Res::dict(dict.clone()).ok(),
         };
         let direct = res.is_none().then(|| dict.clone());
+        // Read again as the font read it, one reference followed, so it
+        // reads; a damaged one, or a reference to a reference, is none, as
+        // PDFium's `GetDirect` reads it.
         let face = match dict.get("BaseFont") {
-            Some(raw) => match raw.as_reference() {
-                Some(id) => objects.resolve(id),
-                None => Some(raw),
-            },
+            Some(raw) => access::direct(objects, raw)?.map(|reached| reached.object),
             None => None,
         }
         .and_then(Object::as_name)
@@ -132,7 +159,7 @@ impl FieldFont {
         let mut metrics = measured(&font, face);
         if face.is_some()
             && matches!(font.kind(), FontKind::Type1 | FontKind::MMType1)
-            && !embeds_program(dict, objects)
+            && !embeds_program(dict, objects)?
         {
             metrics.bbox = None;
         }
@@ -146,12 +173,12 @@ impl FieldFont {
     }
 
     /// The font `name` names in the default resources of the form `catalog`
-    /// names (`/AcroForm /DR /Font`), as [`find`](Self::find) gives it, with
-    /// nothing else of the form read: for a caller that reads the field tree
-    /// itself, or draws one widget. Where the catalog has no form, or the form
-    /// no default resources or no fonts in them, the font is the fallback for
-    /// the name. A wrong type on the way is told to `sink` as
-    /// [`Form::read_with`](crate::Form::read_with) tells it.
+    /// names (`/AcroForm /DR /Font`), as [`find`](Self::find) gives it, read
+    /// through `fonts`, with nothing else of the form read: for a caller that
+    /// reads the field tree itself, or draws one widget. Where the catalog has
+    /// no form, or the form no default resources or no fonts in them, the font
+    /// is the fallback for the name. A wrong type on the way is told to `sink`
+    /// as [`Form::read_with`](crate::Form::read_with) tells it.
     ///
     /// # Errors
     ///
@@ -160,6 +187,7 @@ impl FieldFont {
         objects: R,
         catalog: &'o Dict,
         name: &[u8],
+        fonts: &Fonts,
         rules: Rules,
         budget: &mut Budget,
         sink: &mut S,
@@ -174,8 +202,8 @@ impl FieldFont {
             budget,
             sink: &mut *sink,
         };
-        let fonts = crate::form::catalog_fonts(&mut reader, catalog)?;
-        Self::find(objects, fonts, name, rules, budget, sink)
+        let resources = crate::form::catalog_fonts(&mut reader, catalog)?;
+        Self::find(objects, resources, name, fonts, rules, budget, sink)
     }
 
     /// The standard 14 font `font`, as a field whose `/DA` font the default
@@ -192,7 +220,7 @@ impl FieldFont {
         let mut metrics = measured(&read, Some(font));
         metrics.bbox = None;
         FieldFont {
-            font: read,
+            font: Arc::new(read),
             res: Res::dict(dict).ok(),
             direct: None,
             fallback: true,
@@ -237,7 +265,7 @@ impl FieldFont {
 
     /// The font, as `pdf-fonts` read it.
     #[must_use]
-    pub const fn font(&self) -> &Font {
+    pub fn font(&self) -> &Font {
         &self.font
     }
 
@@ -418,20 +446,18 @@ fn fallback(name: &[u8]) -> Std14 {
 
 /// Whether the font `dict`'s descriptor holds a program (`/FontFile`,
 /// `/FontFile2`, or `/FontFile3`), the descriptor followed once if it's a
-/// reference.
-fn embeds_program<'o, R: Resolve<'o>>(dict: &'o Dict, objects: R) -> bool {
+/// reference, as the font read it: a damaged one, or a reference to a
+/// reference, holds none, as PDFium's `GetDirect` reads it.
+fn embeds_program<'o, R: Resolve<'o>>(dict: &'o Dict, objects: R) -> Result<bool, Error> {
     let descriptor = match dict.get("FontDescriptor") {
-        Some(raw) => match raw.as_reference() {
-            Some(id) => objects.resolve(id),
-            None => Some(raw),
-        },
+        Some(raw) => access::direct(objects, raw)?.map(|reached| reached.object),
         None => None,
     };
-    descriptor.and_then(Object::as_dict).is_some_and(|d| {
+    Ok(descriptor.and_then(Object::as_dict).is_some_and(|d| {
         ["FontFile", "FontFile2", "FontFile3"]
             .iter()
             .any(|key| d.get(key.as_bytes()).is_some())
-    })
+    }))
 }
 
 /// Whether a value of `dict`, at any depth, is an indirect reference.
@@ -447,17 +473,6 @@ fn holds_reference(dict: &Dict) -> bool {
         }
     }
     false
-}
-
-/// What reading a field's font failed by, as this crate's error.
-fn font_error(err: pdf_fonts::Error) -> Error {
-    match err {
-        pdf_fonts::Error::Budget(spent) => Error::Budget(spent),
-        pdf_fonts::Error::Unreadable(unreadable) => Error::Unreadable(unreadable),
-        // `pdf_fonts::Error` is non-exhaustive: a kind added later is a cap
-        // or a read failure this crate can't name yet.
-        other => Error::unnamed(&other),
-    }
 }
 
 /// Passes `pdf-fonts`' faults on as this crate's, a fault in the font
@@ -487,8 +502,8 @@ impl<S: Sink<Fault> + ?Sized> Sink<pdf_fonts::Fault> for Lift<'_, S> {
 struct NoObjects;
 
 impl<'o> Resolve<'o> for NoObjects {
-    fn resolve(&self, _: ObjectId) -> Option<&'o Object> {
-        None
+    fn resolve(&self, _: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
+        Ok(None)
     }
 }
 

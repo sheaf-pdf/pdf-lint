@@ -307,21 +307,23 @@ impl<'o> Form<'o> {
     }
 
     /// The font a `/DA` string's font name `name` draws a field's text in: the
-    /// default resources' font of that name, read under `rules`, or the
-    /// standard 14 font the name falls back to where they have none
-    /// ([`FieldFont::find`] over the form's `/DR /Font`), departures told to
-    /// `sink`.
+    /// default resources' font of that name, read through `fonts` under
+    /// `rules`, or the standard 14 font the name falls back to where they have
+    /// none ([`FieldFont::find`] over the form's `/DR /Font`), departures told
+    /// to `sink`. The fields that draw in one font read it once, as `fonts`
+    /// keeps it.
     ///
     /// # Errors
     ///
-    /// As [`FieldFont::find`]: [`Error::Budget`] where what the font's streams
-    /// decompress to is past what's left of `budget`, [`Error::Unreadable`] on
-    /// locked, I/O, or reader-cap failures.
+    /// As [`FieldFont::find`]: [`Error::Budget`] where what the font costs is
+    /// past what's left of `budget`, [`Error::Unreadable`] on locked, I/O, or
+    /// reader-cap failures.
     #[cfg(feature = "text-layout")]
     pub fn field_font<R, S>(
         &self,
         objects: R,
         name: &[u8],
+        fonts: &pdf_fonts::Fonts,
         rules: Rules,
         budget: &mut Budget,
         sink: &mut S,
@@ -330,7 +332,7 @@ impl<'o> Form<'o> {
         R: Resolve<'o> + pdf_objects::Streams + Copy,
         S: Sink<Fault> + ?Sized,
     {
-        FieldFont::find(objects, self.fonts, name, rules, budget, sink)
+        FieldFont::find(objects, self.fonts, name, fonts, rules, budget, sink)
     }
 }
 

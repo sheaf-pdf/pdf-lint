@@ -6,15 +6,16 @@ use std::sync::Arc;
 use pdf_color::{EvalOptions, Function, PreparedSpace, Space};
 use pdf_content_streams::{Concat, FillRule};
 use pdf_gfx::{ActiveColorSpace, Event, Matrix, Point, Rect};
-use pdf_objects::Why;
 use pdf_objects::fault::{Place, Sink};
 use pdf_objects::limits::Budget;
-use pdf_objects::{Dict, Object, ObjectId, Resolve, Streams, Unreadable};
+use pdf_objects::{Dict, Object, ObjectId, Resolve, Streams, Triage, Unreadable};
 use vello_cpu::Pixmap as VelloPixmap;
 
 use crate::canvas2d::{Canvas2d, build_vello_pixmap_straight, segs_to_bez_path};
 use crate::engine::stream::render_stream_into;
-use crate::engine::{Decoded, RenderCtx, RenderState, check_cancelled, rect_to_segs};
+use crate::engine::{
+    Decoded, RenderCtx, RenderState, check_cancelled, goes_without_or_past, rect_to_segs,
+};
 use crate::error::Error;
 use crate::fault::Fault;
 use crate::limits::MESH_TRIANGLES;
@@ -59,6 +60,9 @@ impl<S: Sink<Fault> + ?Sized> Sink<pdf_color::Fault> for ColorSink<'_, S> {
     }
 }
 
+/// `obj`, or the object its reference names: none where that isn't there,
+/// or is damaged ([`Triage::Damaged`]), as PDFium reads one; any other
+/// reason it doesn't read is the `Err` ([`Unreadable::triage`]).
 #[inline]
 pub(crate) fn resolve_opt<'o, R: Resolve<'o>>(
     objects: R,
@@ -66,18 +70,18 @@ pub(crate) fn resolve_opt<'o, R: Resolve<'o>>(
 ) -> Result<Option<&'o Object>, Unreadable> {
     match obj.as_reference() {
         None => Ok(Some(obj)),
-        Some(id) => match objects.try_resolve(id) {
+        Some(id) => match objects.resolve(id).map_err(Unreadable::triage) {
             Ok(v) => Ok(v),
-            Err(u) if u.why == Why::Damaged => Ok(None),
-            Err(u) => Err(u),
+            Err(Triage::Damaged(_)) => Ok(None),
+            Err(Triage::Limit(u) | Triage::Propagate(u)) => Err(u),
         },
     }
 }
 
 /// Resolves an entry inside `/Resources/<category>/<name>`, falling back to
 /// `page_resources` when `resources` omits `<category>`, matching PDFium's
-/// resource inheritance while propagating hard `Unreadable` errors (`Locked`,
-/// `Capped`, `Source`).
+/// resource inheritance while propagating what doesn't read for a reason
+/// that isn't the file's damage ([`resolve_opt`]).
 pub(crate) fn lookup_resource_entry<'o, R: Resolve<'o> + Copy>(
     objects: R,
     resources: Option<&'o Object>,
@@ -330,7 +334,7 @@ where
     };
     let pat_id = pat_entry.as_reference();
     let pat_resolved = match pat_id {
-        Some(id) => objects.try_resolve(id)?,
+        Some(id) => objects.resolve(id)?,
         None => Some(pat_entry),
     };
     let Some(pat_obj) = pat_resolved else {
@@ -443,7 +447,7 @@ where
 
             let data = match state.decoded_content(&objects, sid, 0) {
                 Ok(b) => b,
-                Err(Decoded::Unreadable(e)) if matches!(e.why, Why::Damaged | Why::Filter) => {
+                Err(Decoded::Unreadable(e)) if e.goes_without() => {
                     sink.fault(Place::new(Some(sid), None), Fault::InvalidPattern);
                     state.approximated = true;
                     return Ok(ResolvedPaint::None);
@@ -660,7 +664,7 @@ where
     };
 
     let resolved = match shading_obj.as_reference() {
-        Some(id) => objects.try_resolve(id)?,
+        Some(id) => objects.resolve(id)?,
         None => Some(shading_obj),
     };
     let (dict, stream_id, sh_span) = match resolved {
@@ -1239,9 +1243,7 @@ where
     // its memory, isn't drawn, as one past its limit wasn't.
     let data = match state.decoded_data(&objects, stream_id) {
         Ok(b) => b,
-        Err(Decoded::Unreadable(e))
-            if !matches!(e.why, Why::Damaged | Why::Filter | Why::Limit) =>
-        {
+        Err(Decoded::Unreadable(e)) if !goes_without_or_past(&e) => {
             return Err(Error::Unreadable(e));
         }
         Err(_) => {

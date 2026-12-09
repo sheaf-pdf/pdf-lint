@@ -296,11 +296,7 @@ fn what_does_not_read_for_the_reader_fails_the_read() {
     /// Object 4 its `/Info`, and any other that doesn't read, for `why`.
     struct Failing(Object, Why);
     impl<'o> Resolve<'o> for &'o Failing {
-        fn resolve(&self, id: ObjectId) -> Option<&'o Object> {
-            self.try_resolve(id).ok().flatten()
-        }
-
-        fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
+        fn resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
             match id.number {
                 4 => Ok(Some(&self.0)),
                 _ => Err(Unreadable::new(id, self.1, "it doesn't read")),
@@ -308,7 +304,13 @@ fn what_does_not_read_for_the_reader_fails_the_read() {
         }
     }
     let info = dict! { "Title" => Object::reference(5), "Author" => Object::text("kept") };
-    for why in [Why::Damaged, Why::Capped, Why::Locked, Why::Source] {
+    for why in [
+        Why::Damaged,
+        Why::Bounds,
+        Why::Capped,
+        Why::Locked,
+        Why::Source,
+    ] {
         let resolver = Failing(info.clone().into(), why);
         let mut kept = Kept::default();
         let read = read(&resolver, &Object::reference(4), Rules::Iso, &mut kept);

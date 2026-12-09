@@ -679,33 +679,31 @@ mod tests {
         let resolve = &in_memory;
         assert_eq!(
             resolve.resolve(ObjectId::new(2, 0)),
-            doc.get(ObjectId::new(2, 0)).ok()
+            Ok(doc.get(ObjectId::new(2, 0)).ok())
         );
         assert!(in_memory.record(ObjectId::new(2, 0)).is_some());
-        assert_eq!(
-            (
-                resolve.resolve(ObjectId::new(3, 0)),
-                resolve.resolve(ObjectId::new(4, 0))
-            ),
-            (None, None)
-        );
+        let three = resolve.resolve(ObjectId::new(3, 0)).map_err(|e| e.why);
+        assert_eq!(three, Err(Why::Damaged));
+        assert_eq!(resolve.resolve(ObjectId::new(4, 0)), Ok(None));
         let at = find(&file, b"2 0 obj").unwrap();
         for bound in [true, false] {
             let source = Failing::new(&file, 1);
             let reading = open(&source, &[], &Options::DEFAULT, bound).unwrap();
             let resolve = &reading;
             source.fail_at(at);
-            assert_eq!(resolve.resolve(ObjectId::new(2, 0)), None, "{bound}");
+            let failed = resolve.resolve(ObjectId::new(2, 0)).map_err(|e| e.why);
+            assert_eq!(failed, Err(Why::Source), "{bound}");
             assert!(source.failed(), "{bound}: no read at {at}");
             assert!(reading.record(ObjectId::new(2, 0)).is_none(), "{bound}");
             assert_eq!(
                 resolve.resolve(ObjectId::new(2, 0)),
-                doc.get(ObjectId::new(2, 0)).ok(),
+                Ok(doc.get(ObjectId::new(2, 0)).ok()),
                 "{bound}"
             );
             assert!(reading.record(ObjectId::new(2, 0)).is_some(), "{bound}");
-            assert_eq!(resolve.resolve(ObjectId::new(3, 0)), None, "{bound}");
-            assert_eq!(resolve.resolve(ObjectId::new(4, 0)), None, "{bound}");
+            let three = resolve.resolve(ObjectId::new(3, 0)).map_err(|e| e.why);
+            assert_eq!(three, Err(Why::Damaged), "{bound}");
+            assert_eq!(resolve.resolve(ObjectId::new(4, 0)), Ok(None), "{bound}");
             assert_eq!(reading.into_document().unwrap(), doc, "{bound}");
         }
     }
@@ -713,11 +711,11 @@ mod tests {
     /// A reading says why it gives no object, in memory and by position: of
     /// one the file hasn't, nothing; of one that doesn't read, the kind and
     /// its reason, which `get` gives too; and of one whose read the source
-    /// fails, that, and counts it, by either way of asking, while a read by
+    /// fails, that, and counts it, each time it's asked, while a read by
     /// `get` tells its caller, uncounted. As a [`Source`], it says why as
     /// `get` does, the source's failure as [`Unread::Source`], which a
     /// resolver over any source says as the reading's own does; uncounted
-    /// too. Asked again it's the object, the one `resolve` gives, and a
+    /// too. Asked again it's the object, which `resolve` gives, and a
     /// failure kept nothing.
     #[test]
     fn a_reading_says_why_and_counts_what_the_source_failed() {
@@ -733,14 +731,14 @@ mod tests {
         let doc = document(&file, &Options::DEFAULT);
         let in_memory = Reading::open(&file[..], &Options::DEFAULT).unwrap();
         let resolve = &in_memory;
-        let two = resolve.try_resolve(ObjectId::new(2, 0)).unwrap();
+        let two = resolve.resolve(ObjectId::new(2, 0)).unwrap();
         assert_eq!(two, doc.get(ObjectId::new(2, 0)).ok());
         assert!(std::ptr::eq(
             two.unwrap(),
-            resolve.resolve(ObjectId::new(2, 0)).unwrap()
+            resolve.resolve(ObjectId::new(2, 0)).unwrap().unwrap()
         ));
-        assert_eq!(resolve.try_resolve(ObjectId::new(4, 0)), Ok(None));
-        let three = resolve.try_resolve(ObjectId::new(3, 0)).unwrap_err();
+        assert_eq!(resolve.resolve(ObjectId::new(4, 0)), Ok(None));
+        let three = resolve.resolve(ObjectId::new(3, 0)).unwrap_err();
         assert_eq!((three.id, three.why), (ObjectId::new(3, 0), Why::Damaged));
         let unread = in_memory.get(ObjectId::new(3, 0)).unwrap_err().to_string();
         assert_eq!(&*three.message, format!("3 0 R doesn't read: {unread}"));
@@ -761,7 +759,7 @@ mod tests {
             let resolve = &reading;
             assert_eq!(reading.failed_resolves(), 0, "{bound}");
             source.fail_at(at);
-            let failed = resolve.try_resolve(ObjectId::new(2, 0)).unwrap_err();
+            let failed = resolve.resolve(ObjectId::new(2, 0)).unwrap_err();
             assert!(source.failed(), "{bound}: no read at {at}");
             assert_eq!(
                 (failed.id, failed.why),
@@ -775,7 +773,8 @@ mod tests {
             assert_eq!(reading.failed_resolves(), 1, "{bound}");
             assert!(reading.record(ObjectId::new(2, 0)).is_none(), "{bound}");
             source.fail_at(at);
-            assert_eq!(resolve.resolve(ObjectId::new(2, 0)), None, "{bound}");
+            let again = resolve.resolve(ObjectId::new(2, 0)).map_err(|e| e.why);
+            assert_eq!(again, Err(Why::Source), "{bound}");
             assert!(source.failed(), "{bound}: no read at {at}");
             assert_eq!(reading.failed_resolves(), 2, "{bound}");
             source.fail_at(at);
@@ -798,17 +797,12 @@ mod tests {
             assert!(reading.record(ObjectId::new(2, 0)).is_none(), "{bound}");
             assert_eq!(reading.failed_resolves(), 2, "{bound}");
             // What doesn't read and what isn't there aren't the source's.
-            assert_eq!(
-                resolve.try_resolve(ObjectId::new(4, 0)),
-                Ok(None),
-                "{bound}"
-            );
-            let three = resolve.try_resolve(ObjectId::new(3, 0)).unwrap_err();
+            assert_eq!(resolve.resolve(ObjectId::new(4, 0)), Ok(None), "{bound}");
+            let three = resolve.resolve(ObjectId::new(3, 0)).unwrap_err();
             assert_eq!(three.why, Why::Damaged, "{bound}");
-            assert_eq!(resolve.resolve(ObjectId::new(3, 0)), None, "{bound}");
             assert_eq!(reading.failed_resolves(), 2, "{bound}");
             // And it reads, whichever asks first.
-            let two = resolve.try_resolve(ObjectId::new(2, 0)).unwrap();
+            let two = resolve.resolve(ObjectId::new(2, 0)).unwrap();
             assert_eq!(two, doc.get(ObjectId::new(2, 0)).ok(), "{bound}");
             assert_eq!(Source::get(&reading, ObjectId::new(2, 0)).ok(), two);
             assert_eq!(reading.failed_resolves(), 2, "{bound}");

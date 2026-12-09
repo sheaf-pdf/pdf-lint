@@ -337,7 +337,11 @@ pub enum Truth {
 /// null in that row, and missing from the form's fields and the structure
 /// tree read then, which are kept so. pdf-structure's
 /// `Reading::failed_resolves` counts those, for a caller to learn that some
-/// were. `fn:InNameTree` alone asks why (`Resolve::try_resolve`), of each
+/// were. They're read so on purpose: a predicate judges one row's value as
+/// the file gives it, and a reference that doesn't read is told once, where
+/// the walk that reads the file meets it (pdf-lint's `unresolved`), not
+/// again, or left unjudged, by each row whose predicate passes through it.
+/// `fn:InNameTree` alone asks why (`Resolve::resolve`), of each
 /// reference on the way to its name tree and in it, the row's own value
 /// aside: where one doesn't read, by a cap, a password, damage or the
 /// source, or a chain of references runs past those a value is followed
@@ -1377,7 +1381,9 @@ fn parsed<'g>(text: &str, grammar: Option<&'g Grammar>) -> Cow<'g, Result<Expr, 
 
 /// Why a predicate doesn't parse ([`parse`]): each says the predicate as
 /// written, then what stopped the parser, and where when the parser knows:
-/// a byte offset in it, or the text it stopped at.
+/// a byte offset in it, or the text it stopped at. Std's error under one
+/// is its source, which its words don't repeat: pdf-objects' `chain`, or
+/// anyhow's `{:#}`, writes both.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
@@ -1451,13 +1457,14 @@ pub enum Error {
         at: usize,
     },
     /// An integer outside 64 bits.
-    #[error("{predicate:?}: {word} is out of range: {error}")]
+    #[error("{predicate:?}: {word} is out of range")]
     Range {
         /// The predicate.
         predicate: String,
         /// The integer, as written.
         word: String,
         /// Why, as std says.
+        #[source]
         error: ParseIntError,
     },
     /// A path that names no object: `trailer` alone.
@@ -1735,7 +1742,7 @@ fn no_cycle(f: &str, cx: &Cx) -> Tri {
         if !met.insert(id) {
             return Tri::Is(false);
         }
-        let Some(next) = cx.file.resolve.resolve(id) else {
+        let Some(next) = quiet(id, cx) else {
             return Tri::Is(true);
         };
         if written.is_some() && next.at() == written {
@@ -1926,13 +1933,20 @@ fn entry<'c>(o: &'c Object, at: At, cx: &Cx<'c, '_>) -> Option<&'c Object> {
     }
 }
 
+/// The object `id` names, as the predicates read one: none where the file
+/// hasn't it, or where it doesn't read, whatever the reason, as
+/// [`FileCx`] says, and why. [`deref_tried`] asks why.
+fn quiet<'c>(id: ObjectId, cx: &Cx<'c, '_>) -> Option<&'c Object> {
+    cx.file.resolve.resolve(id).ok().flatten()
+}
+
 /// `o` with its references followed, fewer than [`HOPS`]: none for null, or
 /// for a reference to an object the file hasn't, which is null (ISO
-/// 32000-2, 7.3.10).
+/// 32000-2, 7.3.10), or that doesn't read ([`quiet`]).
 fn deref<'c>(mut o: &'c Object, cx: &Cx<'c, '_>) -> Option<&'c Object> {
     for _ in 0..HOPS {
         match o.value() {
-            Value::Ref(id) => o = cx.file.resolve.resolve(*id)?,
+            Value::Ref(id) => o = quiet(*id, cx)?,
             Value::Null => return None,
             _ => return Some(o),
         }
@@ -1945,14 +1959,14 @@ fn deref<'c>(mut o: &'c Object, cx: &Cx<'c, '_>) -> Option<&'c Object> {
 struct Unread;
 
 /// `o` with its references followed as [`deref()`] follows them, but each
-/// through [`Resolve::try_resolve`], which says why one doesn't read: none
+/// through [`Resolve::resolve`], which says why one doesn't read: none
 /// for null, or for a reference to an object the file hasn't; [`Unread`]
 /// for one that doesn't read, by a cap, a password, damage or the source,
 /// and for a chain of them past [`HOPS`], which [`deref()`] ends as null.
 fn deref_tried<'c>(mut o: &'c Object, cx: &Cx<'c, '_>) -> Result<Option<&'c Object>, Unread> {
     for _ in 0..HOPS {
         match o.value() {
-            Value::Ref(id) => match cx.file.resolve.try_resolve(*id) {
+            Value::Ref(id) => match cx.file.resolve.resolve(*id) {
                 Ok(Some(to)) => o = to,
                 Ok(None) => return Ok(None),
                 Err(_) => return Err(Unread),
@@ -2027,7 +2041,7 @@ fn deref_known<'c>(mut o: &'c Object, cx: &Cx<'c, '_>) -> Option<Known> {
         match o.value() {
             Value::Ref(to) => {
                 id = Some(*to);
-                o = cx.file.resolve.resolve(*to)?;
+                o = quiet(*to, cx)?;
             }
             Value::Null => return None,
             _ => return Some(Known { at: o.at(), id }),
@@ -4845,11 +4859,7 @@ mod tests {
     }
 
     impl<'o> Resolve<'o> for Failing<'o> {
-        fn resolve(&self, id: ObjectId) -> Option<&'o Object> {
-            self.try_resolve(id).ok().flatten()
-        }
-
-        fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
+        fn resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
             let named = (self.fails.iter()).find(|(n, _)| *n == id.number);
             let why = named.map(|&(_, why)| why).or_else(|| match self.once {
                 Some((n, failed)) if n == id.number && !failed.replace(true) => Some(Why::Source),
@@ -4936,7 +4946,13 @@ mod tests {
             (9, "a key", "TUTU"),
             (6, "a kid", "TTUU"),
         ];
-        for why in [Why::Damaged, Why::Capped, Why::Locked, Why::Source] {
+        for why in [
+            Why::Damaged,
+            Why::Bounds,
+            Why::Capped,
+            Why::Locked,
+            Why::Source,
+        ] {
             for (n, what, said) in places {
                 assert_eq!(asks(&[(n, why)]), truths(said), "{what}, {why:?}");
             }
@@ -6973,7 +6989,16 @@ mod tests {
             let Err(e) = parse(text) else {
                 panic!("{text:?} parsed");
             };
-            assert_eq!(format!("{e:#}"), said);
+            // std's error, where there's one, is its source, after it.
+            assert_eq!(pdf_objects::chain(&e).to_string(), said);
+            let source = std::error::Error::source(&e).map(ToString::to_string);
+            match &e {
+                Error::Range { error, .. } => {
+                    assert_eq!(source, Some(error.to_string()));
+                    assert_eq!(format!("{e}: {error}"), said);
+                }
+                _ => assert_eq!((source, e.to_string()), (None, said)),
+            }
         }
     }
 

@@ -181,7 +181,7 @@ mod tests {
         });
         assert_eq!(named(&made), [("marked", Level::DEBUG)]);
         let made = spans(|| {
-            names_used(&page, &none, ends, budget, &[]).unwrap();
+            names_used(&page, &none, ends, &[], budget).unwrap();
         });
         let used = [("names_used", Level::DEBUG), ("kept", Level::DEBUG)];
         assert_eq!(named(&made), used);
@@ -203,14 +203,14 @@ mod tests {
         let found = marked(&page, &props, &none, ends, budget).unwrap();
         let (a, b) = (found[0].span, found[1].span);
         let made = spans(|| {
-            splice(&page, &none, ends, budget, &[a]).unwrap();
+            splice(&page, &none, ends, &[a], budget).unwrap();
         });
         assert_eq!(named(&made), [("splice", Level::DEBUG)]);
         // The second sets a color outside a `q`...`Q` of its own: refused
         // together, so each is checked, and the one taken again.
         let groups = [vec![a], vec![b]];
         let made = spans(|| {
-            let taken = splice_each(&page, &none, ends, budget, &groups).unwrap();
+            let taken = splice_each(&page, &none, ends, &groups, budget).unwrap();
             assert_eq!(taken.taken, [true, false]);
         });
         let check = ("check", Level::TRACE);
@@ -218,12 +218,12 @@ mod tests {
         assert_eq!(named(&made), each);
         let keys: [&[u8]; 1] = [b"K"];
         let made = spans(|| {
-            let rewrite = without_keys(&page, &none, ends, budget, b, &keys)
+            let rewrite = without_keys(&page, &none, ends, b, &keys, budget)
                 .unwrap()
                 .unwrap();
             let nothing = Spliced::default();
             nothing
-                .streams(&page, &none, ends, budget, &[rewrite])
+                .streams(&page, &none, ends, &[rewrite], budget)
                 .unwrap();
         });
         let written = [("without_keys", Level::DEBUG), ("streams", Level::DEBUG)];

@@ -119,8 +119,10 @@ impl fmt::Debug for Appearance {
 /// [`Unreadable`](Self::Unreadable) come from reading a widget for it
 /// ([`widget_text`](super::widget_text),
 /// [`text_for_widget`](super::text_for_widget)). An [`Error`] of the read
-/// layer converts into it, a cap to [`Limit`](Self::Limit) and the budget
-/// run out to [`Budget`](Self::Budget).
+/// layer converts into it, each kind to its own: a cap to
+/// [`Limit`](Self::Limit), the budget run out to [`Budget`](Self::Budget),
+/// and an error of a crate below of a kind not named to
+/// [`Annots`](Self::Annots) or [`Fonts`](Self::Fonts).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum Unmade {
@@ -165,8 +167,9 @@ pub enum Unmade {
     FontNotBindable,
     /// Reading the widget, its value, or its font failed for a caller-level
     /// reason (locked encryption, a reader cap, a detached handle, or I/O),
-    /// as [`Error::Unreadable`] has it.
-    #[error("{0}")]
+    /// as [`Error::Unreadable`] has it. Its words and its `source()` are the
+    /// resolver's.
+    #[error(transparent)]
     Unreadable(Unreadable),
     /// The field isn't the kind of button a button's reader makes: a check
     /// box or a radio button for [`widget_toggle`](super::widget_toggle)
@@ -203,6 +206,16 @@ pub enum Unmade {
         /// The character, and its byte offset in the option's label.
         character: UnencodableChar,
     },
+    /// Reading the widget failed by an error of `pdf-annots` of a kind this
+    /// crate doesn't name, as [`Error::Annots`] has it: its words and its
+    /// `source()` are that error's.
+    #[error(transparent)]
+    Annots(pdf_annots::Error),
+    /// Reading the field's font failed by an error of `pdf-fonts` of a kind
+    /// this crate doesn't name, as [`Error::Fonts`] has it: its words and its
+    /// `source()` are that error's.
+    #[error(transparent)]
+    Fonts(pdf_fonts::Error),
 }
 
 impl From<Error> for Unmade {
@@ -211,6 +224,8 @@ impl From<Error> for Unmade {
             Error::Limit(cap) => Self::Limit(cap),
             Error::Budget(spent) => Self::Budget(spent),
             Error::Unreadable(unreadable) => Self::Unreadable(unreadable),
+            Error::Annots(err) => Self::Annots(err),
+            Error::Fonts(err) => Self::Fonts(err),
         }
     }
 }

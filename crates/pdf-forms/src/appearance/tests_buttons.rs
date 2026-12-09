@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use pdf_annots::{AnnotMut, AppearanceMode};
 use pdf_content_streams::{Color, ResBody};
-use pdf_fonts::Std14;
+use pdf_fonts::{Fonts, Std14};
 use pdf_gfx::{BoxBorder, BoxBorderStyle, DefaultAppearance, UnencodableChar};
 use pdf_objects::fault::Place;
 use pdf_objects::limits::{Bounds, Budget, BudgetExhausted};
@@ -617,9 +617,9 @@ fn a_toggle_reads_nothing_of_opt_but_whether_it_is_there() {
         for (index, widget) in field.widgets().iter().enumerate() {
             assert_eq!(widget.index(), index);
             let read = widget_toggle(
+                source,
                 field,
                 widget,
-                source,
                 Rules::Iso,
                 &mut Budget::default(),
                 &mut told,
@@ -628,9 +628,9 @@ fn a_toggle_reads_nothing_of_opt_but_whether_it_is_there() {
             // A copy of the widget is read as the field's own is.
             let copy = *widget;
             let read = widget_toggle(
+                source,
                 field,
                 &copy,
-                source,
                 Rules::Iso,
                 &mut Budget::default(),
                 &mut (),
@@ -697,19 +697,20 @@ fn on_states_are_the_widgets_own_else_its_index_else_yes() {
                 .unwrap();
             for (index, widget) in field.widgets().iter().enumerate() {
                 let read = widget_toggle(
+                    source,
                     field,
                     widget,
-                    source,
                     rules,
                     &mut Budget::default(),
                     &mut (),
                 )
                 .unwrap();
                 let made = toggle_for_widget(
+                    source,
                     &form,
                     field,
                     widget,
-                    source,
+                    &Fonts::default(),
                     rules,
                     &mut Budget::default(),
                     &mut (),
@@ -760,10 +761,11 @@ fn the_mark_is_drawn_in_zapfdingbats_as_its_written_by_name() {
         let widget = &field.widgets()[0];
         let mut told: Vec<(Place, Fault)> = Vec::new();
         let made = toggle_for_widget(
+            source,
             &form,
             field,
             widget,
-            source,
+            &Fonts::default(),
             Rules::Iso,
             &mut Budget::default(),
             &mut told,
@@ -853,9 +855,9 @@ fn a_push_buttons_widget_is_read_and_an_icon_refused() {
     let read = |index: usize, told: &mut Vec<(Place, Fault)>| {
         let field = &form.fields()[index];
         widget_push(
+            source,
             field,
             &field.widgets()[0],
-            source,
             Rules::Iso,
             &mut Budget::default(),
             told,
@@ -896,9 +898,9 @@ fn a_push_buttons_widget_is_read_and_an_icon_refused() {
     for index in [0, 6] {
         let field = &form.fields()[index];
         let toggle = widget_toggle(
+            source,
             field,
             &field.widgets()[0],
-            source,
             Rules::Iso,
             &mut Budget::default(),
             &mut (),
@@ -910,10 +912,11 @@ fn a_push_buttons_widget_is_read_and_an_icon_refused() {
     let field = &form.fields()[0];
     let widget = &field.widgets()[0];
     let made = push_for_widget(
+        source,
         &form,
         field,
         widget,
-        source,
+        &Fonts::default(),
         Rules::Iso,
         &mut Budget::default(),
         &mut (),
@@ -934,10 +937,11 @@ fn a_push_buttons_widget_is_read_and_an_icon_refused() {
     let field = &form.fields()[1];
     let widget = &field.widgets()[0];
     let made = push_for_widget(
+        source,
         &form,
         field,
         widget,
-        source,
+        &Fonts::default(),
         Rules::Iso,
         &mut Budget::default(),
         &mut (),
@@ -986,9 +990,9 @@ fn a_buttons_look_is_read_as_a_text_widgets() {
     let rules = Rules::Pdfium;
     let tw = &text_field.widgets()[0];
     let text = widget_text(
+        source,
         text_field,
         tw,
-        source,
         rules,
         None,
         &mut Budget::default(),
@@ -996,9 +1000,9 @@ fn a_buttons_look_is_read_as_a_text_widgets() {
     )
     .unwrap();
     let cw = &check.widgets()[0];
-    let toggle = widget_toggle(check, cw, source, rules, &mut Budget::default(), &mut ()).unwrap();
+    let toggle = widget_toggle(source, check, cw, rules, &mut Budget::default(), &mut ()).unwrap();
     let pw = &push.widgets()[0];
-    let pushed = widget_push(push, pw, source, rules, &mut Budget::default(), &mut ()).unwrap();
+    let pushed = widget_push(source, push, pw, rules, &mut Budget::default(), &mut ()).unwrap();
     assert_eq!(toggle.look(), text.look());
     assert_eq!(pushed.look(), text.look());
     assert_eq!(toggle.default_appearance(), text.default_appearance());
@@ -1093,9 +1097,9 @@ fn debug_prints_no_caption_or_state() {
     };
     let (cw, pw) = (&check.widgets()[0], &push.widgets()[0]);
     let read = widget_toggle(
+        source,
         check,
         cw,
-        source,
         Rules::Iso,
         &mut Budget::default(),
         &mut (),
@@ -1103,29 +1107,31 @@ fn debug_prints_no_caption_or_state() {
     .unwrap();
     assert_eq!(read.on_state(), b"Wq#9");
     let made = toggle_for_widget(
+        source,
         &form,
         check,
         cw,
-        source,
+        &Fonts::default(),
         Rules::Iso,
         &mut Budget::default(),
         &mut (),
     )
     .unwrap();
     let read_push = widget_push(
+        source,
         push,
         pw,
-        source,
         Rules::Iso,
         &mut Budget::default(),
         &mut (),
     )
     .unwrap();
     let made_push = push_for_widget(
+        source,
         &form,
         push,
         pw,
-        source,
+        &Fonts::default(),
         Rules::Iso,
         &mut Budget::default(),
         &mut (),
@@ -1152,4 +1158,83 @@ fn button_types_are_send_and_sync() {
     both::<WidgetPush>();
     both::<MadeToggle>();
     both::<MadePush>();
+}
+
+/// `objects` read as [`reading`] reads them, but for `failing`, whose object
+/// doesn't read, for the reason given.
+#[derive(Clone, Copy)]
+struct Failing<'a> {
+    objects: &'a Objects,
+    failing: Option<(ObjectId, Why)>,
+}
+
+impl<'a> Resolve<'a> for Failing<'a> {
+    fn resolve(&self, at: ObjectId) -> Result<Option<&'a Object>, Unreadable> {
+        match self.failing {
+            Some((id, why)) if id == at => Err(Unreadable::new(id, why, "doesn't read")),
+            _ => Ok(self.objects.get(&at)),
+        }
+    }
+}
+
+impl Streams for Failing<'_> {
+    fn decoded(
+        &self,
+        at: ObjectId,
+        limit: usize,
+    ) -> Result<std::borrow::Cow<'_, [u8]>, Unreadable> {
+        reading(self.objects)
+            .decoded(at, limit)
+            .map(|d| std::borrow::Cow::Owned(d.into_owned()))
+    }
+}
+
+/// Whether the default resources' ZapfDingbats is written by name is read
+/// of its entries through one reference: one whose object is damaged is
+/// none, so the font isn't, and the mark is drawn in ZapfDingbats by name,
+/// as PDFium's `GetDirect` reads it; one that doesn't read for a reason
+/// that's the caller's fails the appearance, where it was none.
+#[test]
+fn a_zapfdingbats_entry_that_doesn_t_read_says_why() {
+    let toggle = widget(dict! {
+        "T" => Object::text("check"),
+        "FT" => Object::name("Btn"),
+        "DA" => Object::text("/ZaDb 0 Tf 0 g"),
+        "MK" => dict! { "CA" => Object::text("4") },
+    });
+    let (mut objects, catalog) = form_of(vec![toggle], vec![(6, Object::name("Type1"))]);
+    let Value::Dict(zadb) = objects.get_mut(&id(1)).unwrap().value_mut() else {
+        panic!("a font")
+    };
+    zadb.set("Subtype", id(6));
+    for (failing, expected) in [
+        (None, Ok(false)),
+        (Some((id(6), Why::Damaged)), Ok(true)),
+        (Some((id(6), Why::Locked)), Err(Why::Locked)),
+    ] {
+        let source = Failing {
+            objects: &objects,
+            failing,
+        };
+        let form = Form::read(source, &catalog, Rules::Iso, &mut Budget::default())
+            .unwrap()
+            .unwrap();
+        let field = &form.fields()[0];
+        let made = toggle_for_widget(
+            source,
+            &form,
+            field,
+            &field.widgets()[0],
+            &Fonts::default(),
+            Rules::Iso,
+            &mut Budget::default(),
+            &mut (),
+        );
+        let made = match made {
+            Ok(made) => Ok(made.font.is_fallback()),
+            Err(Unmade::Unreadable(unreadable)) => Err(unreadable.why),
+            Err(other) => panic!("{other:?}"),
+        };
+        assert_eq!(made, expected, "{failing:?}");
+    }
 }

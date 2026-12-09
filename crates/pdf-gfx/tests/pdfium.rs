@@ -562,12 +562,10 @@ fn text_layout_answer(bytes: &[u8], queries: Option<&str>) -> String {
             }
             let (q_str, fl_str) = line.split_once('\t').expect("query tab flags");
             let fl: u32 = fl_str.parse().expect("flags int");
-            let opts = SearchOpts {
-                match_case: (fl & 1) != 0,
-                whole_word: (fl & 2) != 0,
-                consecutive: (fl & 4) != 0,
-                ignore_soft_hyphens: false,
-            };
+            let opts = SearchOpts::PDFIUM
+                .with_match_case((fl & 1) != 0)
+                .with_whole_word((fl & 2) != 0)
+                .with_consecutive((fl & 4) != 0);
             let hits: Vec<String> = tp
                 .search(q_str, opts)
                 .into_iter()

@@ -794,6 +794,9 @@ pub struct Object {
 }
 
 /// PDF object variants (ISO 32000-2 §7.3).
+///
+/// Exhaustive on purpose: the standard's basic object types and an indirect reference, a closed
+/// set that a reader of the model matches whole, so that no kind is passed over by a wildcard.
 #[derive(Debug)]
 pub enum Value {
     /// The `null` object.
@@ -819,6 +822,9 @@ pub enum Value {
 }
 
 /// Decoded or still-encrypted PDF string payload.
+///
+/// Exhaustive on purpose: a string's bytes are either plaintext or ciphertext not yet decrypted,
+/// and a reader matches both, so that ciphertext is never taken for text.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub enum Str {
     /// Decoded (and, in encrypted files, decrypted) string bytes.
@@ -842,6 +848,9 @@ impl fmt::Debug for Str {
 }
 
 /// Lexical form of a PDF string token (ISO 32000-2 §7.3.4.2–7.3.4.3).
+///
+/// Exhaustive on purpose: a string is written literal or hexadecimal, the only two forms the
+/// syntax has.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Form {
     /// Parenthesized literal string `(...)`.

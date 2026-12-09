@@ -17,11 +17,12 @@ use pdf_objects::{Dict, Object, ObjectId, Resolve, Span, Str, Unreadable, Value,
 use crate::info::Len;
 use crate::phases::phase;
 use crate::tree::{self, numbers, write_numbers};
-use crate::{ByRef, Fault, HOPS, too_long};
+use crate::{ByRef, Fault, reached};
 
 /// Numbering style for the numeric portion of a page label (`/S`, ISO 32000-2
 /// §12.4.2 Table 161).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum LabelStyle {
     /// `/D`: decimal Arabic numerals (`1`, `2`, `3`, …).
     Decimal,
@@ -69,6 +70,7 @@ impl LabelStyle {
 /// Its `Debug` implementation reports `prefix`'s byte length rather than raw
 /// prefix text.
 #[derive(Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct LabelRange {
     /// 0-based page index where this range begins (`>= 0` in ISO 32000-2).
     pub start_page: i64,
@@ -458,34 +460,6 @@ fn say<S: Sink<Fault> + ?Sized>(
     if sink.wants() {
         sink.fault(Place::new(id, at), fault);
     }
-}
-
-fn reached<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
-    objects: &R,
-    value: &'o Object,
-    within: Option<ObjectId>,
-    sink: &mut S,
-) -> Result<Option<(&'o Object, Option<ObjectId>)>, Unreadable> {
-    let (mut at, mut last) = (value, None);
-    for _ in 0..HOPS {
-        match at.value() {
-            Value::Ref(id) => {
-                last = Some(*id);
-                match objects.try_resolve(*id) {
-                    Ok(Some(obj)) => at = obj,
-                    Ok(None) => return Ok(None),
-                    Err(u) if u.why == Why::Damaged => {
-                        say(sink, within, value.at(), Fault::Damaged { id: *id });
-                        return Ok(None);
-                    }
-                    Err(u) => return Err(u),
-                }
-            }
-            Value::Null => return Ok(None),
-            _ => return Ok(Some((at, last.or(within)))),
-        }
-    }
-    Err(too_long(last.unwrap_or(ObjectId::new(0, 0))))
 }
 
 /// Reason [`write()`] refused a page-label table.

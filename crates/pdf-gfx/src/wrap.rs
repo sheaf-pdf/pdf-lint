@@ -535,8 +535,10 @@ where
     Ok(())
 }
 
-/// Horizontal text alignment within a layout box.
+/// Horizontal text alignment within a layout box. A release may add a way
+/// to align, so a match on it outside this crate takes a wildcard.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum TextAlign {
     /// Flush with the left edge (`x0`).
     #[default]
@@ -550,8 +552,10 @@ pub enum TextAlign {
     Justify,
 }
 
-/// Vertical block alignment within a layout box.
+/// Vertical block alignment within a layout box. A release may add a way to
+/// align, so a match on it outside this crate takes a wildcard.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum VerticalAlign {
     /// Anchored below the top edge (`y1`).
     #[default]
@@ -562,8 +566,10 @@ pub enum VerticalAlign {
     Bottom,
 }
 
-/// Line-wrapping policy for [`layout_text`].
+/// Line-wrapping policy for [`layout_text`]. A release may add a policy, so a
+/// match on it outside this crate takes a wildcard.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum WrapMode {
     /// Wraps at whitespace and after ASCII hyphens, breaking an individual
     /// overlong word across characters only if the word alone exceeds the box
@@ -583,6 +589,9 @@ pub enum WrapMode {
 /// Its fields are public and it's built from its default, the fields that
 /// matter named (`TextBoxStyle { size: None, ..TextBoxStyle::default() }`):
 /// a release may add a field, which a value built so takes at its default.
+/// It's exhaustive on purpose, so that a value can be built so outside this
+/// crate; one written with every field, or matched by every field, is the
+/// caller's to update when a field is added.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TextBoxStyle {
     /// Fixed font size in points, or `None` (or `Some(0.0)`) to auto-size
@@ -716,9 +725,9 @@ pub struct UnencodableChar {
 #[non_exhaustive]
 pub enum TextBoxError {
     /// A unit of the text no face of the set draws whole, as
-    /// [`layout_text`] refuses it.
-    #[error("{0}")]
-    Unencodable(UnencodableChar),
+    /// [`layout_text`] refuses it: its error, its words and its `source()`.
+    #[error(transparent)]
+    Unencodable(#[from] UnencodableChar),
     /// A face past the first that some of the text is drawn in has no
     /// resource of the set's ([`FontSet::face_resource`]).
     #[error("face {face} of the fonts has no resource to draw text under")]
@@ -726,12 +735,6 @@ pub enum TextBoxError {
         /// The face, counted from `0`.
         face: usize,
     },
-}
-
-impl From<UnencodableChar> for TextBoxError {
-    fn from(err: UnencodableChar) -> Self {
-        TextBoxError::Unencodable(err)
-    }
 }
 
 /// One positioned line (or comb cell row) produced by [`layout_text`].

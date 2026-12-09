@@ -222,16 +222,18 @@ pub enum Error<E> {
         /// How long it would be, as far as that's known.
         len: u64,
     },
-    /// The closure refused a stream.
-    #[error("{0}")]
+    /// The closure refused a stream. Its words and its `source()` are the
+    /// closure's error's, so this error is a [`std::error::Error`] where
+    /// `E` is one.
+    #[error(transparent)]
     Encode(E),
     /// A first-page stream that wouldn't fit, however much room it was given.
     #[error("the first-page cross-reference stream wanted more room each of {ROUNDS} rounds")]
     Unsettled,
     /// A hint table that couldn't be written, which what a plan gives can't
-    /// cause.
-    #[error("{0}")]
-    Hint(hint::Error),
+    /// cause. Its words are the hint table's error's.
+    #[error(transparent)]
+    Hint(#[from] hint::Error),
 }
 
 /// What's written around a caller's bodies, and where everything is. Its

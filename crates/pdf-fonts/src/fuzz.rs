@@ -274,8 +274,8 @@ fn objects_of(data: &[u8]) -> BTreeMap<ObjectId, Object> {
 struct Map<'m>(&'m BTreeMap<ObjectId, Object>);
 
 impl<'m> Resolve<'m> for Map<'m> {
-    fn resolve(&self, id: ObjectId) -> Option<&'m Object> {
-        self.0.get(&id)
+    fn resolve(&self, id: ObjectId) -> Result<Option<&'m Object>, Unreadable> {
+        Ok(self.0.get(&id))
     }
 }
 
@@ -301,14 +301,9 @@ struct Counting<'c, O> {
 }
 
 impl<'o, O: Resolve<'o>> Resolve<'o> for Counting<'_, O> {
-    fn resolve(&self, id: ObjectId) -> Option<&'o Object> {
+    fn resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
         self.asked.set(self.asked.get() + 1);
         self.objects.resolve(id)
-    }
-
-    fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
-        self.asked.set(self.asked.get() + 1);
-        self.objects.try_resolve(id)
     }
 }
 
@@ -336,17 +331,13 @@ impl<O> FailingFirst<'_, O> {
 }
 
 impl<'o, O: Resolve<'o>> Resolve<'o> for FailingFirst<'_, O> {
-    fn resolve(&self, id: ObjectId) -> Option<&'o Object> {
-        self.try_resolve(id).ok().flatten()
-    }
-
-    fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
+    fn resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
         if !self.streams
             && let Some(unreadable) = self.fails(id)
         {
             return Err(unreadable);
         }
-        self.objects.try_resolve(id)
+        self.objects.resolve(id)
     }
 }
 
@@ -369,12 +360,8 @@ struct Overgiving<'c, O> {
 }
 
 impl<'o, O: Resolve<'o>> Resolve<'o> for Overgiving<'_, O> {
-    fn resolve(&self, id: ObjectId) -> Option<&'o Object> {
+    fn resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
         self.objects.resolve(id)
-    }
-
-    fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
-        self.objects.try_resolve(id)
     }
 }
 
@@ -505,10 +492,13 @@ fn said(read: &Result<Font, Error>) -> Result<String, Error> {
 /// `font` read over `objects`, every promise of a reading held: it never panics; the
 /// budget never falls, and what's charged to its memory is the font's cost, or nothing
 /// where it fails; a sink changes nothing; `Fonts` read it the same, twice, charged
-/// alike; smaller caps and a smaller budget do no more work; a `Streams` that gives more
-/// than it's asked runs the budget out; and it fails only for what was made to fail, as
-/// it was made to, telling nothing after it. `by_number` is what refers to it, where the
-/// file has one. Whether it read.
+/// alike; a font `Fonts::get` kept is read once more for a sink that wants its faults
+/// (`Fonts::get_with`), and never again, and tells what a reading tells at each use,
+/// each use charged what reading it cost whatever the sink, and a budget short of a use
+/// fails alike, reading and telling nothing; smaller caps and a smaller budget do no
+/// more work; a `Streams` that gives more than it's asked runs the budget out; and it
+/// fails only for what was made to fail, as it was made to, telling nothing after it.
+/// `by_number` is what refers to it, where the file has one. Whether it read.
 fn a_font<'o, O>(
     objects: O,
     font: &'o Object,
@@ -594,6 +584,54 @@ where
             assert!(Arc::ptr_eq(once, twice));
         }
         assert_eq!(digests(&once).is_ok(), digests(&twice).is_ok());
+
+        // Kept by `get`, without its faults, it's read once more for a sink that wants
+        // them, which is told what a reading tells; and after, without a read. Each use
+        // is charged what reading it cost, whatever the sink, as one for `()` is.
+        let fonts = Fonts::default();
+        asked.set(0);
+        let first = fonts.get(counting, by_number, &mut BUDGET.budget());
+        let once = asked.get();
+        // Short of what a use costs, of memory or of work, a sink that wants faults runs
+        // out where `()` does, the same, reading and telling nothing.
+        if let Ok(Some(first)) = &first
+            && !first.cut()
+        {
+            let shorts = [
+                first.cost().checked_sub(1).map(|n| BUDGET.with_memory(n)),
+                first.work().checked_sub(1).map(|n| BUDGET.with_work(n)),
+            ];
+            for short in shorts.into_iter().flatten() {
+                let (mut quiet, mut loud) = (short.budget(), short.budget());
+                let mut told_short = Vec::new();
+                let used = fonts.get(counting, by_number, &mut quiet);
+                let wanted = fonts.get_with(counting, by_number, &mut loud, &mut told_short);
+                assert!(matches!(&used, Err(Error::Budget(_))), "{used:?}");
+                assert_eq!(used.as_ref().err(), wanted.as_ref().err());
+                assert!(told_short.is_empty());
+                assert_eq!(spent(&loud), (0, 0));
+            }
+            assert_eq!(asked.get(), once, "nothing read short of a use");
+        }
+        let (mut one, mut two, mut three) = (BUDGET.budget(), BUDGET.budget(), BUDGET.budget());
+        let (mut told_once, mut told_twice) = (Vec::new(), Vec::new());
+        let wanted = fonts.get_with(counting, by_number, &mut one, &mut told_once);
+        let again = asked.get();
+        let kept = fonts.get_with(counting, by_number, &mut two, &mut told_twice);
+        let used = fonts.get(counting, by_number, &mut three);
+        if let (Ok(Some(first)), Ok(Some(wanted)), Ok(Some(kept))) = (&first, &wanted, &kept)
+            && !first.cut()
+        {
+            assert_eq!(told_once, told);
+            assert_eq!(told_twice, told);
+            assert_eq!(again, 2 * once, "read once more");
+            assert_eq!(asked.get(), again, "and no more");
+            assert!(Arc::ptr_eq(first, wanted) && Arc::ptr_eq(first, kept));
+            assert!(matches!(&used, Ok(Some(used)) if Arc::ptr_eq(first, used)));
+            assert_eq!(spent(&one), spent(&two));
+            assert_eq!(spent(&one), spent(&three));
+            assert_eq!(spent(&one), (first.cost(), first.work()));
+        }
     }
 
     // Smaller caps and a smaller budget: no more work, and a font or the budget run
@@ -636,14 +674,23 @@ where
     }
 
     // Made to fail, each way: the first object asked, and the first stream; a stream
-    // through a filter the reader doesn't decode too, and one a reader holds no data of
-    // and has nothing to read from, which only a stream's data is, as a resolver never
-    // says `Why::Filter` or `Why::Detached`.
-    let objects_fail =
-        [Why::Damaged, Why::Capped, Why::Locked, Why::Source].map(|why| (why, false));
+    // through a filter the reader doesn't decode, and an object in an object stream
+    // through one, which a resolver says is `Why::Filter` too; and a stream a reader
+    // holds no data of and has nothing to read from, which only a stream's data is, as
+    // a resolver never says `Why::Detached`.
+    let objects_fail = [
+        Why::Damaged,
+        Why::Bounds,
+        Why::Capped,
+        Why::Locked,
+        Why::Source,
+        Why::Filter,
+    ]
+    .map(|why| (why, false));
     let streams_fail = [
         Why::Damaged,
         Why::Limit,
+        Why::Bounds,
         Why::Capped,
         Why::Locked,
         Why::Source,
@@ -667,9 +714,12 @@ where
         if read.is_err() {
             assert_eq!(spent(&budget), (0, 0));
         }
+        // A damaged object or stream reads as none, and so does a stream through a
+        // filter the reader doesn't decode; an object through one is the reader's.
+        let as_none = why == Why::Damaged || (streams && why == Why::Filter);
         // What fails is the whole answer: up to it the reading is the one that didn't
         // fail, and it tells nothing after it. Not so where it's read as none.
-        if !matches!(why, Why::Damaged | Why::Filter) {
+        if !as_none {
             assert!(
                 told.starts_with(&failing_told),
                 "{why:?}: {failing_told:?} against {told:?}"
@@ -680,20 +730,21 @@ where
                 // What fails first is the first thing that's met.
                 Err(Error::Unreadable(unreadable)) => {
                     assert_eq!(unreadable.why, why);
-                    assert!(!matches!(why, Why::Damaged | Why::Filter), "{why:?}");
+                    assert!(!as_none, "{why:?}, streams {streams}");
                     assert!(failed.get());
                 }
                 Err(_) => {}
                 // A stream that's damaged, or through a filter the reader doesn't
                 // decode, is read as none, and so is an object that's damaged.
-                Ok(_) => assert!(!failed.get() || matches!(why, Why::Damaged | Why::Filter)),
+                Ok(_) => assert!(!failed.get() || as_none, "{why:?}, streams {streams}"),
             }
             // A stream past the budget runs it out, and one past a cap of what gives
-            // it is the caller's to know, as an object past one is.
+            // it, the reading's bounds or a constant, is the caller's to know, as an
+            // object past one is.
             if streams && failed.get() {
                 match why {
                     Why::Limit => assert!(matches!(&read, Err(Error::Budget(_))), "{read:?}"),
-                    Why::Capped => assert!(
+                    Why::Bounds | Why::Capped => assert!(
                         matches!(&read, Err(Error::Unreadable(u)) if u.why == why),
                         "{read:?}"
                     ),
@@ -725,7 +776,7 @@ where
     let mut fonts = 0;
     let mut tried = 0;
     for id in ids {
-        let Ok(Some(object)) = objects.try_resolve(id) else {
+        let Ok(Some(object)) = objects.resolve(id) else {
             continue;
         };
         if !object.as_dict().is_some_and(|dict| dict.has(b"Subtype")) {

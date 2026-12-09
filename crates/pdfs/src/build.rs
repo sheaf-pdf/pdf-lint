@@ -390,8 +390,8 @@ pub fn add_embedded_file(
     doc: &mut Document,
     spec: &NewEmbeddedFile,
     data: Vec<u8>,
-    budget: &mut Budget,
     deflate: Deflate,
+    budget: &mut Budget,
 ) -> Result<ObjectId, Error> {
     let mut existing_entries: Vec<(Vec<u8>, Object)> = Vec::new();
     let (mut names_dict, mut existing_af) = {
@@ -484,10 +484,10 @@ pub fn add_annot(
     doc: &mut Document,
     page_id: ObjectId,
     built: pdf_annots::BuiltAnnot,
-    budget: &mut Budget,
     deflate: Deflate,
+    budget: &mut Budget,
 ) -> Result<ObjectId, Error> {
-    add_annot_in(doc, &mut HashMap::new(), page_id, built, budget, deflate)
+    add_annot_in(doc, &mut HashMap::new(), page_id, built, deflate, budget)
 }
 
 /// [`add_annot`], a resource of objects the font is written once through
@@ -497,14 +497,14 @@ pub(crate) fn add_annot_in(
     written: &mut HashMap<Res, ObjectId>,
     page_id: ObjectId,
     mut built: pdf_annots::BuiltAnnot,
-    budget: &mut Budget,
     deflate: Deflate,
+    budget: &mut Budget,
 ) -> Result<ObjectId, Error> {
     if doc.get_dict(page_id).is_none() {
         return Err(Error::NoPageTree);
     }
     if let Some(font) = built.da_font.take() {
-        register(doc, written, &mut built.dict, &font, budget, deflate)?;
+        register(doc, written, &mut built.dict, &font, deflate, budget)?;
     }
     let mut ro_id = None;
     if let Some(ro) = built.redact_overlay.take() {
@@ -560,8 +560,8 @@ fn register(
     written: &mut HashMap<Res, ObjectId>,
     dict: &mut Dict,
     font: &Res,
-    budget: &mut Budget,
     deflate: Deflate,
+    budget: &mut Budget,
 ) -> Result<(), Error> {
     let da = dict.get(b"DA").and_then(Object::as_bytes);
     let da = da.and_then(|da| DefaultAppearance::parse(da, budget));
@@ -698,8 +698,8 @@ pub fn flatten_page(
     doc: &mut Document,
     page_id: ObjectId,
     opts: pdf_annots::FlattenOpts,
-    budget: &mut Budget,
     deflate: Deflate,
+    budget: &mut Budget,
 ) -> Result<pdf_annots::FlattenPlan, Error> {
     let plan = {
         let page_dict = doc.get_dict(page_id).ok_or(Error::NoPageTree)?;

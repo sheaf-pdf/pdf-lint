@@ -152,7 +152,10 @@ fn loaded(data: &[u8], asked: &mut dyn FnMut(&str)) -> Option<Digest> {
     let backwards = Grammar::from_files(files(&pieces).rev());
     match (&read, &backwards) {
         (Ok(model), Ok(other)) => alike(model, other),
-        (Err(error), Err(other)) => assert_eq!(error.to_string(), other.to_string()),
+        (Err(error), Err(other)) => {
+            let (error, other) = (pdf_objects::chain(error), pdf_objects::chain(other));
+            assert_eq!(error.to_string(), other.to_string());
+        }
         (Ok(_), Err(error)) | (Err(error), Ok(_)) => {
             panic!("the files' order decides whether they load: {error}")
         }
@@ -236,7 +239,7 @@ fn says_where(error: &Error, pieces: &[(String, String)]) {
         );
         said.push_str(&format!("line {line}: "));
     }
-    let words = error.to_string();
+    let words = pdf_objects::chain(error).to_string();
     assert!(words.starts_with(&said), "{words:?} isn't after {said:?}");
 }
 
@@ -525,11 +528,7 @@ struct Failing<'o> {
 }
 
 impl<'o> Resolve<'o> for Failing<'o> {
-    fn resolve(&self, id: ObjectId) -> Option<&'o Object> {
-        self.try_resolve(id).ok().flatten()
-    }
-
-    fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
+    fn resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
         match self.why {
             Some(why) if (self.fails >> (id.number % 8)) & 1 == 1 => {
                 Err(Unreadable::new(id, why, "made to fail"))
@@ -591,15 +590,16 @@ fn said(text: &str, cx: &Cx) -> [Said; 6] {
 /// three bytes; then a series of values ([`values`]), object 1 the
 /// container and object 2 the trailer. The first byte marks the objects a
 /// resolver fails to read, object `n` by bit `n % 8`; the second's low
-/// three bits say why (none, damaged, capped, locked, or the source), its
-/// next four the file's version, its top bit that the file's length is
-/// known; the third's low two bits how many of objects 3, 4 and 5 are the
-/// container's parents, nearest first, and its next bits, in turn, that
-/// the model's defaults stand in, that the container is object 1, that the
-/// file's pages are its page dictionaries, that its font descriptors' fonts
-/// are said to have Latin characters by their numbers' oddness, that the
-/// model's memo is full before the text's asked, and that the file's
-/// checked under a few extensions.
+/// three bits say why (none, damaged, past the reading's bounds, capped,
+/// locked, the source, or in an object stream through a filter the reader
+/// doesn't take), its next four the file's version, its top bit that the
+/// file's length is known; the third's low two bits how many of objects 3,
+/// 4 and 5 are the container's parents, nearest first, and its next bits,
+/// in turn, that the model's defaults stand in, that the container is
+/// object 1, that the file's pages are its page dictionaries, that its font
+/// descriptors' fonts are said to have Latin characters by their numbers'
+/// oddness, that the model's memo is full before the text's asked, and that
+/// the file's checked under a few extensions.
 ///
 /// The promises: it never panics or overflows the stack, a text nested past
 /// the parser's cap being an error; the text parses as [`tables`] holds a
@@ -654,9 +654,11 @@ fn asking(data: &[u8], asked: &mut dyn FnMut(&str)) {
     let why = [
         None,
         Some(Why::Damaged),
+        Some(Why::Bounds),
         Some(Why::Capped),
         Some(Why::Locked),
         Some(Why::Source),
+        Some(Why::Filter),
     ];
     let resolve = Failing {
         objects: &objects,
@@ -1034,7 +1036,8 @@ pub fn fixtures() -> Vec<(String, Vec<u8>)> {
     let failing = seed(goto, [1 << 6, how | 1, picks], NAMES);
     seeds.push(("predicate-InNameTree-damaged".to_string(), failing));
     // Each reference on the way to a tree, and in it, failing, one at a
-    // time, for each reason (1 to 4: damaged, capped, locked, the source).
+    // time, for a reason each (1 to 4: damaged, past the reading's bounds,
+    // capped, locked).
     let parts = [
         ("catalog", 3, 1),
         ("names", 4, 3),

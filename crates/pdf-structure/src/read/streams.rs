@@ -5,7 +5,7 @@
 use pdf_crypt::writer::Kind;
 use pdf_filters::Fault;
 use pdf_fixtures::fixture::{self, Body};
-use pdf_objects::{Streams, Why, dict};
+use pdf_objects::{Streams, Why, chain, dict};
 
 use super::lazy::{attachments_only, encrypted_objects, hex, only_attachments_encrypted, open};
 use super::tests::{
@@ -290,8 +290,9 @@ fn a_streams_own_crypt_filter_says_how_its_data_is_handed_out() {
     let file = encrypted_objects(undefined, None);
     let reading = open(&file, &[Password("user")], &Options::DEFAULT);
     let error = reading.data(ObjectId::new(4, 0)).unwrap_err();
+    assert_eq!(error.to_string(), "its data doesn't decrypt cleanly");
     assert_eq!(
-        error.to_string(),
+        chain(&error).to_string(),
         "its data doesn't decrypt cleanly: its crypt filter's method or name, /Undefined, isn't one"
     );
     assert!(matches!(error, Error::Decrypt(e) if e.data.is_none()));
@@ -844,7 +845,7 @@ fn a_streams_data_that_doesnt_decrypt_cleanly_is_an_error_holding_what_did() {
         let reading = open(&file, &[Password("user")], &Options::DEFAULT);
         let error = reading.data(ObjectId::new(4, 0)).unwrap_err();
         let said = format!("its data doesn't decrypt cleanly: {fault}");
-        assert_eq!(error.to_string(), said);
+        assert_eq!(chain(&error).to_string(), said);
         let Error::Decrypt(error) = error else {
             panic!("{error:?}")
         };
@@ -927,7 +928,7 @@ fn a_streams_data_that_doesnt_decode_cleanly_is_an_error_holding_what_did() {
         .decoded_within(ObjectId::new(2, 0), usize::MAX)
         .unwrap_err();
     assert_eq!(
-        error.to_string(),
+        chain(&error).to_string(),
         "its data doesn't decode cleanly: filter 0: byte 0x5a at 14 isn't one it takes"
     );
     let Error::Decode(error) = error else {
@@ -1072,7 +1073,7 @@ fn decoded_within_holds_its_limit_for_a_stream_with_or_without_filters() {
 
     // The reading's own limit is the most any caller's can be, a stream
     // without filters held to it as one with them is, whatever the caller
-    // asks; and a viewer is told the reader's cap stopped it.
+    // asks; and a viewer is told the reading's bounds stopped it.
     let mut options = Options::DEFAULT;
     options.bounds.stream_bytes = 4;
     let small = open(&file, &[], &options);
@@ -1088,8 +1089,8 @@ fn decoded_within_holds_its_limit_for_a_stream_with_or_without_filters() {
             "(2, 0)",
         );
         for id in [ObjectId::new(1, 0), ObjectId::new(2, 0)] {
-            let capped = Streams::decoded(&small, id, limit).unwrap_err();
-            assert_eq!(capped.why, Why::Capped, "{id:?} within {limit}");
+            let bounded = Streams::decoded(&small, id, limit).unwrap_err();
+            assert_eq!(bounded.why, Why::Bounds, "{id:?} within {limit}");
         }
     }
 }
@@ -1148,7 +1149,7 @@ mod through_streams {
 
     /// A stream within its limit is its data, owned; past it, past the limit, each
     /// by a byte, with filters and without; and past the reading's own cap, whatever's
-    /// asked, capped.
+    /// asked, past its bounds.
     #[test]
     fn data_within_and_past_the_limit() {
         let file = fixture::file("1.7", &objects(), dict! {}, Xref::Table);
@@ -1164,8 +1165,8 @@ mod through_streams {
         let mut options = Options::DEFAULT;
         options.bounds.stream_bytes = 4;
         let small = Reading::open(&file[..], &options).unwrap();
-        assert_eq!(asked(&small, ObjectId::new(2, 0), 1000), Err(Why::Capped));
-        assert_eq!(asked(&small, ObjectId::new(3, 0), 1000), Err(Why::Capped));
+        assert_eq!(asked(&small, ObjectId::new(2, 0), 1000), Err(Why::Bounds));
+        assert_eq!(asked(&small, ObjectId::new(3, 0), 1000), Err(Why::Bounds));
     }
 
     /// A stream that decodes in part is what decoded, as PDFium takes it, and one
@@ -1238,7 +1239,7 @@ mod through_streams {
         let objects: [(u32, &[u8]); 2] = [(1, b"<< /Unended ("), (2, deep.as_bytes())];
         let file = fixture::assembled("1.7", &objects, "<< /Size 3 >>");
         let reading = Reading::open(&file[..], &Options::DEFAULT).unwrap();
-        let resolved = Resolve::try_resolve(&&reading, ObjectId::new(1, 0)).unwrap_err();
+        let resolved = Resolve::resolve(&&reading, ObjectId::new(1, 0)).unwrap_err();
         assert_eq!(resolved.why, Why::Damaged);
         let given = Streams::decoded(&reading, ObjectId::new(1, 0), 100);
         assert_eq!(given, Err(resolved));
@@ -1248,8 +1249,9 @@ mod through_streams {
     /// A member of an object stream that doesn't decode says why, as the
     /// resolver over any [`Source`] behind a trait object says it, the reading's
     /// own: through a filter the reader doesn't take, [`Why::Filter`]; with its data
-    /// cut off at the reader's cap where its header still runs, or before or inside
-    /// the object, [`Why::Capped`], each read whole without the cap; and with a
+    /// cut off at the reading's bounds, its cap on a stream's data or on what its
+    /// streams decode to in all, where its header still runs, or before or inside
+    /// the object, [`Why::Bounds`], each read whole without the cut; and with a
     /// header short in the file itself, a word not an integer in it before the cut,
     /// [`Why::Damaged`], cut off or not.
     #[test]
@@ -1267,16 +1269,26 @@ mod through_streams {
                 [header.as_bytes(), &objects[first..]].concat(),
             )
         };
-        let why = |file: &[u8], cap: usize, id: ObjectId| {
-            let mut options = Options::DEFAULT;
-            options.bounds.stream_bytes = cap;
+        let why_within = |file: &[u8], bounds: Bounds, id: ObjectId| {
+            let options = Options {
+                bounds,
+                ..Options::DEFAULT
+            };
             let reading = Reading::open(file, &options).unwrap();
             let source: &dyn Source = &reading;
-            let resolved = Resolve::try_resolve(&source, id);
-            assert_eq!(resolved, Resolve::try_resolve(&&reading, id), "{id:?}");
+            let resolved = Resolve::resolve(&source, id);
+            assert_eq!(resolved, Resolve::resolve(&&reading, id), "{id:?}");
             resolved
                 .map(|o| o.is_some())
                 .map_err(|unreadable| unreadable.why)
+        };
+        let why = |file: &[u8], cap: usize, id: ObjectId| {
+            why_within(file, Bounds::DEFAULT.with_stream_bytes(cap), id)
+        };
+        // Cut off by what a reading's streams decode to in all, its memory, as
+        // by what one stream decodes to.
+        let spent = |file: &[u8], memory: usize, id: ObjectId| {
+            why_within(file, Bounds::DEFAULT.with_memory(memory), id)
         };
         let flate = " /Filter /FlateDecode";
         let unknown = filtered(false, " /Filter /XXXXXDecode", &objects);
@@ -1287,10 +1299,12 @@ mod through_streams {
         let stringed = filtered_at(false, flate, at, &fixture::zlib(&stringed));
         for id in [ObjectId::new(2, 0), ObjectId::new(3, 0)] {
             assert_eq!(why(&unknown, STREAM, id), Err(Why::Filter), "{id:?}");
-            assert_eq!(why(&cut_header, 40, id), Err(Why::Capped), "{id:?}");
+            assert_eq!(why(&cut_header, 40, id), Err(Why::Bounds), "{id:?}");
+            assert_eq!(spent(&cut_header, 40, id), Err(Why::Bounds), "{id:?}");
             assert_eq!(why(&cut_header, STREAM, id), Ok(true), "{id:?}");
             // Cut inside object 2, before object 3.
-            assert_eq!(why(&whole, first + 20, id), Err(Why::Capped), "{id:?}");
+            assert_eq!(why(&whole, first + 20, id), Err(Why::Bounds), "{id:?}");
+            assert_eq!(spent(&whole, first + 20, id), Err(Why::Bounds), "{id:?}");
             assert_eq!(why(&whole, STREAM, id), Ok(true), "{id:?}");
             for cap in [40, STREAM] {
                 assert_eq!(why(&stringed, cap, id), Err(Why::Damaged), "{id:?}, {cap}");
@@ -1416,7 +1430,7 @@ mod through_streams {
 
         fail(true);
         assert_eq!(asked(&reading, ObjectId::new(2, 0), 100), Err(Why::Source));
-        let got = Resolve::try_resolve(&&reading, ObjectId::new(3, 0));
+        let got = Resolve::resolve(&&reading, ObjectId::new(3, 0));
         assert!(matches!(
             got,
             Err(Unreadable {
@@ -1562,7 +1576,7 @@ mod through_streams {
         assert_eq!(cut.data, &ccitt[..3]);
         assert_eq!(cut.faults, [(0, Fault::Limit)]);
 
-        // `Bounds::stream_bytes` reports `Why::Capped` when smaller than caller's `limit`.
+        // `Bounds::stream_bytes` reports `Why::Bounds` when smaller than caller's `limit`.
         let mut small_opts = Options::DEFAULT;
         small_opts.bounds.stream_bytes = 512;
         let small = Reading::open(&file[..], &small_opts).unwrap();
@@ -1570,7 +1584,7 @@ mod through_streams {
             Streams::decoded_standard(&small, ObjectId::new(5, 0), usize::MAX)
                 .unwrap_err()
                 .why,
-            Why::Capped
+            Why::Bounds
         );
 
         // Encrypted file with `JBIG2Decode` and indirect `/JBIG2Globals` stream.

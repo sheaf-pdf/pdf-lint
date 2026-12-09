@@ -23,6 +23,9 @@ const KAPPA: f32 = 0.552_284_8;
 
 /// One element of a `TJ` positioned text run passed to
 /// [`Canvas::text_kerned`].
+///
+/// Exhaustive on purpose: a `TJ` array holds strings and numbers, and
+/// nothing else (ISO 32000-2, §9.4.3).
 #[derive(Clone, Copy, PartialEq)]
 pub enum TextPiece<'a> {
     /// Encoded character-code bytes in the active font.

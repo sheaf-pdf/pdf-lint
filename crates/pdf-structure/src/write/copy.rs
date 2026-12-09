@@ -242,7 +242,9 @@ impl<'w> Copying<'w> {
             Offsets::Same { read, metadata } => {
                 (at == id || !read.per_object())
                     && encrypting.is_some_and(|e| {
-                        let there = |id| -> Option<&Object> { self.from.object(id) };
+                        // Its crypt filter read as the reading read it to
+                        // decrypt (`read::quiet`).
+                        let there = |id| -> Option<&Object> { self.from.object(id).ok().flatten() };
                         e.keeps(read, &there, *metadata, (id, at), object)
                     })
             }

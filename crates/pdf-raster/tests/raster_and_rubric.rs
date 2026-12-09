@@ -1,5 +1,7 @@
 //! Integration tests for `pdf-raster`.
 
+use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use pdf_fixtures::fixture::{Body as FixtureBody, Xref, file as write_fixture_file};
@@ -8,9 +10,12 @@ use pdf_raster::pdf_annots::{AnnotColor, AnnotFlags, BuiltAnnot, ShapeKind};
 use pdf_raster::pdf_content_streams::{Color, Concat, Reserved};
 use pdf_raster::pdf_fonts::Std14;
 use pdf_raster::pdf_gfx::{Canvas, PageGeom, Rect, Rotation};
+use pdf_raster::pdf_objects::fault::Place;
 use pdf_raster::pdf_objects::limits::{Bounds, Budget, BudgetExhausted};
 use pdf_raster::pdf_objects::pdf_tokenizer::Rules;
-use pdf_raster::pdf_objects::{Object, ObjectId, Resolve, Stream, Value, dict};
+use pdf_raster::pdf_objects::{
+    Dict, Object, ObjectId, Resolve, Stream, Streams, Unreadable, Value, Why, dict,
+};
 use pdf_raster::pdf_semantics::pages::pages;
 use pdf_raster::{
     AntiAlias, Appearances, Draw, Error, LimitKind, PixelFormat, Pixmap, RenderCache, RenderMedium,
@@ -50,6 +55,7 @@ fn render_pdf_bytes(
     let catalog_obj = reading.trailer().dict().get(b"Root").expect("Root ref");
     let catalog = (&reading)
         .resolve(catalog_obj.as_reference().unwrap())
+        .unwrap()
         .unwrap()
         .as_dict()
         .unwrap();
@@ -374,6 +380,7 @@ fn caller_font_fallback_and_builtin_glyphs_render_unembedded_text() {
                 .unwrap(),
         )
         .unwrap()
+        .unwrap()
         .as_dict()
         .unwrap();
     let tbl = pages(&reading, cat, Rules::Pdfium, &mut ()).unwrap();
@@ -609,6 +616,7 @@ fn a_viewport_past_the_area_of_8k_is_refused_before_allocating() {
                 .unwrap(),
         )
         .unwrap()
+        .unwrap()
         .as_dict()
         .unwrap();
     let tbl = pages(&reading, catalog, Rules::Pdfium, &mut ()).unwrap();
@@ -782,6 +790,162 @@ fn ocg_visibility_annotations_and_acroform_widgets_respect_draw_and_appearances(
     assert_eq!(pix_pr.pixel_rgba8(50, 80), Some([0, 0, 255, 255]));
     assert_eq!(pix_pr.pixel_rgba8(25, 50), Some([255, 255, 255, 255]));
     assert_eq!(sum_pr.annots_drawn, 0);
+}
+
+/// A page drawn in a font that tells faults, and a text field with no appearance whose
+/// `/DA` names the same font object, are drawn alike with `&mut ()` and with a sink that
+/// wants faults: the same pixels and summary, the same spent, over one cache in either
+/// order or each over a cache of its own, and drawn within the same least memory. So a
+/// render's outcome rests neither on its sink nor on an earlier render's.
+#[cfg(feature = "text-layout")]
+#[test]
+fn a_page_and_a_made_field_in_one_font_render_alike_whatever_the_sink() {
+    let content = b"BT /F1 12 Tf 4 4 Td (Hi) Tj ET";
+    let font = dict! { "F1" => Object::reference(5) };
+    let pdf = build_pdf_bytes(vec![
+        (
+            1,
+            Object::from(dict! {
+                "Type" => Object::name("Catalog"),
+                "Pages" => Object::reference(2),
+                "AcroForm" => dict! {
+                    "Fields" => vec![Object::reference(6)],
+                    "DR" => dict! { "Font" => font.clone() },
+                    "DA" => Object::text("/F1 12 Tf 0 g"),
+                },
+            }),
+        ),
+        (
+            2,
+            Object::from(dict! {
+                "Type" => Object::name("Pages"),
+                "Kids" => vec![Object::reference(3)],
+                "Count" => 1,
+                "MediaBox" => vec![Object::from(0), Object::from(0), Object::from(200), Object::from(100)],
+            }),
+        ),
+        (
+            3,
+            Object::from(dict! {
+                "Type" => Object::name("Page"),
+                "Parent" => Object::reference(2),
+                "Contents" => Object::reference(4),
+                "Resources" => dict! { "Font" => font },
+                "Annots" => vec![Object::reference(6)],
+            }),
+        ),
+        (4, Object::from(Stream::new(dict! {}, content.to_vec()))),
+        // Its `/Widths` short of `/LastChar`, which is told.
+        (
+            5,
+            Object::from(dict! {
+                "Type" => Object::name("Font"),
+                "Subtype" => Object::name("Type1"),
+                "BaseFont" => Object::name("Helvetica"),
+                "FirstChar" => 32,
+                "LastChar" => 126,
+                "Widths" => vec![Object::from(600), Object::from(600)],
+            }),
+        ),
+        (
+            6,
+            Object::from(dict! {
+                "Type" => Object::name("Annot"),
+                "Subtype" => Object::name("Widget"),
+                "FT" => Object::name("Tx"),
+                "T" => Object::text("t"),
+                "V" => Object::text("Hello"),
+                "Rect" => vec![Object::from(10), Object::from(30), Object::from(150), Object::from(60)],
+                "DA" => Object::text("/F1 12 Tf 0 g"),
+                "P" => Object::reference(3),
+            }),
+        ),
+    ]);
+    let reading = Reading::open(&pdf, &OpenOptions::DEFAULT).expect("valid test PDF");
+    let root = reading.trailer().dict().get(b"Root").expect("Root ref");
+    let catalog = (&reading)
+        .resolve(root.as_reference().unwrap())
+        .unwrap()
+        .unwrap()
+        .as_dict()
+        .unwrap();
+    let tbl = pages(&reading, catalog, Rules::Iso, &mut ()).unwrap();
+    let page = tbl.get(0).expect("page 0");
+    let opts = RenderOpts::page_width(32);
+    // A render, with a sink that wants faults or `()`, within `memory`: what's drawn or
+    // why not, what it spent, and how many faults it told.
+    let render = |cache: &RenderCache, loud: bool, memory: usize| {
+        let mut budget = Bounds::DEFAULT.with_memory(memory).budget();
+        let mut faults = Vec::new();
+        let drawn = if loud {
+            render_page_with(
+                &reading,
+                Some(catalog),
+                page,
+                cache,
+                None,
+                &opts,
+                &mut budget,
+                &mut faults,
+            )
+        } else {
+            render_page(
+                &reading,
+                Some(catalog),
+                page,
+                cache,
+                None,
+                &opts,
+                &mut budget,
+            )
+        };
+        (
+            drawn.map_err(|error| error.to_string()),
+            budget.bytes_used(),
+            faults.len(),
+        )
+    };
+    // Each arrangement of a loud and a quiet render: each over a cache of its own, and over
+    // one cache in either order; the two of each alike.
+    let alike = |memory: usize| {
+        let own = (
+            render(&RenderCache::new(), true, memory),
+            render(&RenderCache::new(), false, memory),
+        );
+        let cache = RenderCache::new();
+        let loud = render(&cache, true, memory);
+        let loud_first = (loud, render(&cache, false, memory));
+        let cache = RenderCache::new();
+        let quiet = render(&cache, false, memory);
+        let quiet_first = (render(&cache, true, memory), quiet);
+        for (loud, quiet) in [&own, &loud_first, &quiet_first] {
+            assert!(loud.0 == quiet.0, "{memory}: {:?} {:?}", loud.0, quiet.0);
+            assert_eq!(loud.1, quiet.1, "{memory}");
+        }
+        assert!(
+            own.0.0 == loud_first.0.0 && own.0.1 == loud_first.0.1,
+            "{memory}"
+        );
+        own.1.0.is_ok()
+    };
+
+    let room = 1 << 30;
+    let (drawn, _, told) = render(&RenderCache::new(), true, room);
+    let (_, summary) = drawn.expect("drawn");
+    assert_eq!(summary.forms_drawn, 1);
+    assert!(told > 0, "the font's faults told");
+    assert!(alike(room));
+    // The least memory it's drawn within, whatever the sink.
+    let (mut short, mut enough) = (0, room);
+    while enough - short > 1 {
+        let mid = short + (enough - short) / 2;
+        if alike(mid) {
+            enough = mid;
+        } else {
+            short = mid;
+        }
+    }
+    assert!(!alike(enough - 1) && alike(enough));
 }
 
 #[test]
@@ -1098,7 +1262,12 @@ fn nested_pattern_and_type3_cycles_and_exponential_dags_are_bounded_and_cached()
             .unwrap()
             .as_reference()
             .unwrap();
-        let catalog = (&reading).resolve(catalog_id).unwrap().as_dict().unwrap();
+        let catalog = (&reading)
+            .resolve(catalog_id)
+            .unwrap()
+            .unwrap()
+            .as_dict()
+            .unwrap();
         let tbl = pages(&reading, catalog, Rules::Pdfium, &mut ()).unwrap();
         let page = tbl.get(0).unwrap();
 
@@ -1999,6 +2168,7 @@ fn renderer_builder_cancellation_png_and_buffer_length_behave_deterministically(
                 .unwrap(),
         )
         .unwrap()
+        .unwrap()
         .as_dict()
         .unwrap();
     let tbl = pages(&reading, catalog, Rules::Pdfium, &mut ()).unwrap();
@@ -2324,6 +2494,7 @@ fn approximated_summary_faults_font_query_dedup_and_scene_limits() {
                 .unwrap(),
         )
         .unwrap()
+        .unwrap()
         .as_dict()
         .unwrap();
     let tbl = pages(&reading, catalog, Rules::Pdfium, &mut ()).unwrap();
@@ -2427,6 +2598,7 @@ fn approximated_summary_faults_font_query_dedup_and_scene_limits() {
                 .unwrap(),
         )
         .unwrap()
+        .unwrap()
         .as_dict()
         .unwrap();
     let tile_tbl = pages(&tile_reading, tile_cat, Rules::Pdfium, &mut ()).unwrap();
@@ -2525,6 +2697,7 @@ fn render_spending(
                 .as_reference()
                 .unwrap(),
         )
+        .unwrap()
         .unwrap()
         .as_dict()
         .unwrap();
@@ -2877,6 +3050,8 @@ fn output_intents_are_looked_through_as_far_as_output_intents() {
         let reading = Reading::open(&pdf, &OpenOptions::DEFAULT).unwrap();
         let catalog = (&reading)
             .resolve(ObjectId::new(1, 0))
+            .ok()
+            .flatten()
             .and_then(Object::as_dict)
             .unwrap();
         let tbl = pages(&reading, catalog, Rules::Iso, &mut ()).unwrap();
@@ -2899,6 +3074,524 @@ fn output_intents_are_looked_through_as_far_as_output_intents() {
     let none = used(None);
     assert!(used(Some(last - 1)) >= none + PROFILE);
     assert_eq!(used(Some(last)), none);
+}
+
+// ---------------------------------------------------------------------------
+// What doesn't read: gone without where the file broke it, else the render's
+// ---------------------------------------------------------------------------
+
+/// Every reason a resolver or a stream's data gives that it doesn't read.
+const EVERY_WHY: [Why; 8] = [
+    Why::Damaged,
+    Why::Limit,
+    Why::Bounds,
+    Why::Capped,
+    Why::Locked,
+    Why::Source,
+    Why::Filter,
+    Why::Detached,
+];
+
+/// Objects held in memory, all but one read as they are: `object`, which
+/// doesn't read for `why` ([`Resolve::resolve`]), or `data`, whose
+/// stream's data doesn't ([`Streams::decoded`]).
+#[derive(Clone, Copy)]
+struct Failing<'s> {
+    objects: &'s BTreeMap<ObjectId, Object>,
+    object: Option<(ObjectId, Why)>,
+    data: Option<(ObjectId, Why)>,
+}
+
+impl<'s> Resolve<'s> for Failing<'s> {
+    fn resolve(&self, id: ObjectId) -> Result<Option<&'s Object>, Unreadable> {
+        match self.object {
+            Some((bad, why)) if bad == id => Err(Unreadable::new(id, why, "probe")),
+            _ => Ok(self.objects.get(&id)),
+        }
+    }
+}
+
+impl Streams for Failing<'_> {
+    fn decoded(&self, id: ObjectId, limit: usize) -> Result<Cow<'_, [u8]>, Unreadable> {
+        if let Some((bad, why)) = self.data
+            && bad == id
+        {
+            return Err(Unreadable::new(id, why, "probe"));
+        }
+        let data = (self.objects.get(&id))
+            .and_then(Object::as_stream)
+            .and_then(|stream| stream.data.bytes())
+            .ok_or_else(|| Unreadable::new(id, Why::Damaged, "no stream"))?;
+        if data.len() > limit {
+            return Err(Unreadable::new(id, Why::Limit, "past the limit"));
+        }
+        Ok(Cow::Borrowed(data))
+    }
+}
+
+/// Renders the one page of `objects`, its catalog 1 0 R, by ISO's rules,
+/// over `failing`'s reasons: what's drawn, or why not, and what's told.
+fn render_failing(
+    objects: &BTreeMap<ObjectId, Object>,
+    object: Option<(ObjectId, Why)>,
+    data: Option<(ObjectId, Why)>,
+) -> (
+    Result<pdf_raster::RenderSummary, Error>,
+    Vec<(Place, pdf_raster::Fault)>,
+) {
+    let store = Failing {
+        objects,
+        object,
+        data,
+    };
+    let catalog = objects[&ObjectId::new(1, 0)].as_dict().unwrap();
+    let tbl = pages(store, catalog, Rules::Iso, &mut ()).unwrap();
+    let mut opts = RenderOpts::page_width(16);
+    opts.rules = Rules::Iso;
+    let mut faults = Vec::new();
+    let drawn = render_page_with(
+        store,
+        Some(catalog),
+        tbl.get(0).unwrap(),
+        &RenderCache::new(),
+        None,
+        &opts,
+        &mut Budget::default(),
+        &mut faults,
+    );
+    (drawn.map(|(_, summary)| summary), faults)
+}
+
+/// A page, its catalog 1 0 R, its tree 2 0 R, itself 3 0 R and its content
+/// 4 0 R, with `page` and `catalog`'s entries more, and `more` objects.
+fn page_of(
+    content: &[u8],
+    page: Dict,
+    catalog: Dict,
+    more: Vec<(u32, Object)>,
+) -> BTreeMap<ObjectId, Object> {
+    let mut root = dict! { "Type" => Object::name("Catalog"), "Pages" => Object::reference(2) };
+    for (key, value) in catalog.iter() {
+        root.set(key, value.clone());
+    }
+    let mut leaf = dict! {
+        "Type" => Object::name("Page"),
+        "Parent" => Object::reference(2),
+        "Contents" => Object::reference(4),
+    };
+    for (key, value) in page.iter() {
+        leaf.set(key, value.clone());
+    }
+    let mut objects = vec![
+        (1, Object::from(root)),
+        (
+            2,
+            Object::from(dict! {
+                "Type" => Object::name("Pages"),
+                "Kids" => vec![Object::reference(3)],
+                "Count" => 1,
+                "MediaBox" => vec![Object::from(0), Object::from(0), Object::from(8), Object::from(8)],
+            }),
+        ),
+        (3, Object::from(leaf)),
+        (4, Object::from(Stream::new(dict! {}, content.to_vec()))),
+    ];
+    objects.extend(more);
+    (objects.into_iter())
+        .map(|(number, object)| (ObjectId::new(number, 0), object))
+        .collect()
+}
+
+/// A stream whose data doesn't read is gone without, told, where the file
+/// broke it, damaged or through a filter the reader doesn't take, as PDFium
+/// draws the page without it: a page's content stream, a pattern's cell, a
+/// Type 3 glyph, a soft mask and an annotation's appearance. An image, a
+/// mesh's data and an output intent's profile are gone without too where
+/// they're past the budget's `stream_bytes`, refused alone. Any other reason
+/// is the render's error, the resolver's words and why.
+#[test]
+fn stream_data_that_doesnt_read_is_gone_without_only_where_the_file_broke_it() {
+    let bad = ObjectId::new(6, 0);
+    let file = [Why::Damaged, Why::Filter];
+    let alone = [Why::Damaged, Why::Filter, Why::Limit];
+    // A form, a transparency group where it's a soft mask's.
+    let form = |data: &[u8], group: bool| {
+        let mut dict = dict! {
+            "Type" => Object::name("XObject"),
+            "Subtype" => Object::name("Form"),
+            "BBox" => vec![Object::from(0), Object::from(0), Object::from(8), Object::from(8)],
+        };
+        if group {
+            let group =
+                dict! { "S" => Object::name("Transparency"), "CS" => Object::name("DeviceRGB") };
+            dict.set("Group", group);
+        }
+        Object::from(Stream::new(dict, data.to_vec()))
+    };
+    let fill = b"0 0 8 8 re f".to_vec();
+    // A triangle, each vertex a flag, x, y and three components, a byte each.
+    let triangle = vec![0, 0, 0, 255, 0, 0, 0, 8, 0, 0, 255, 0, 0, 0, 8, 0, 0, 255];
+    // Each site: what it is, its page, the fault it tells where it goes without its data,
+    // and the reasons it goes without it for.
+    type Site<'a> = (
+        &'a str,
+        BTreeMap<ObjectId, Object>,
+        Option<pdf_raster::Fault>,
+        &'a [Why],
+    );
+    let sites: Vec<Site> = vec![
+        (
+            "a page's second content stream",
+            page_of(
+                b"",
+                dict! { "Contents" => vec![Object::reference(4), Object::reference(6)] },
+                dict! {},
+                vec![(6, Object::from(Stream::new(dict! {}, fill.clone())))],
+            ),
+            Some(pdf_raster::Fault::SkippedStream),
+            &file,
+        ),
+        (
+            "a tiling pattern's cell",
+            page_of(
+                b"/Pattern cs /P0 scn 0 0 8 8 re f",
+                dict! { "Resources" => dict! { "Pattern" => dict! { "P0" => Object::reference(6) } } },
+                dict! {},
+                vec![(
+                    6,
+                    Object::from(Stream::new(
+                        dict! {
+                            "Type" => Object::name("Pattern"),
+                            "PatternType" => 1,
+                            "PaintType" => 1,
+                            "TilingType" => 1,
+                            "BBox" => vec![Object::from(0), Object::from(0), Object::from(4), Object::from(4)],
+                            "XStep" => 4,
+                            "YStep" => 4,
+                            "Resources" => dict! {},
+                        },
+                        b"0 0 2 2 re f".to_vec(),
+                    )),
+                )],
+            ),
+            Some(pdf_raster::Fault::InvalidPattern),
+            &file,
+        ),
+        (
+            "a Type 3 glyph",
+            page_of(
+                b"BT /F0 8 Tf 0 0 Td (a) Tj ET",
+                dict! { "Resources" => dict! { "Font" => dict! { "F0" => Object::reference(7) } } },
+                dict! {},
+                vec![
+                    (
+                        6,
+                        Object::from(Stream::new(
+                            dict! {},
+                            b"1000 0 0 0 1000 1000 d1 0 0 1000 1000 re f".to_vec(),
+                        )),
+                    ),
+                    (
+                        7,
+                        Object::from(dict! {
+                            "Type" => Object::name("Font"),
+                            "Subtype" => Object::name("Type3"),
+                            "FontBBox" => vec![Object::from(0), Object::from(0), Object::from(1000), Object::from(1000)],
+                            "FontMatrix" => vec![
+                                Object::from(0.001), Object::from(0), Object::from(0),
+                                Object::from(0.001), Object::from(0), Object::from(0),
+                            ],
+                            "CharProcs" => dict! { "a" => Object::reference(6) },
+                            "Encoding" => dict! {
+                                "Type" => Object::name("Encoding"),
+                                "Differences" => vec![Object::from(97), Object::name("a")],
+                            },
+                            "FirstChar" => 97,
+                            "LastChar" => 97,
+                            "Widths" => vec![Object::from(1000)],
+                        }),
+                    ),
+                ],
+            ),
+            Some(pdf_raster::Fault::SkippedStream),
+            &file,
+        ),
+        (
+            "a soft mask",
+            page_of(
+                b"/GS0 gs 0 0 8 8 re f",
+                dict! { "Resources" => dict! { "ExtGState" => dict! { "GS0" => dict! {
+                    "SMask" => dict! {
+                        "Type" => Object::name("Mask"),
+                        "S" => Object::name("Luminosity"),
+                        "G" => Object::reference(6),
+                    },
+                } } } },
+                dict! {},
+                vec![(6, form(b"1 g 0 0 8 8 re f", true))],
+            ),
+            Some(pdf_raster::Fault::InvalidSoftMask),
+            &file,
+        ),
+        (
+            "an annotation's appearance",
+            page_of(
+                b"",
+                dict! { "Annots" => vec![Object::reference(7)] },
+                dict! {},
+                vec![
+                    (6, form(&fill, false)),
+                    (
+                        7,
+                        Object::from(dict! {
+                            "Type" => Object::name("Annot"),
+                            "Subtype" => Object::name("Square"),
+                            "Rect" => vec![Object::from(0), Object::from(0), Object::from(8), Object::from(8)],
+                            "AP" => dict! { "N" => Object::reference(6) },
+                        }),
+                    ),
+                ],
+            ),
+            Some(pdf_raster::Fault::SkippedStream),
+            &file,
+        ),
+        (
+            "an image",
+            page_of(
+                b"q 8 0 0 8 0 0 cm /Im0 Do Q",
+                dict! { "Resources" => dict! { "XObject" => dict! { "Im0" => Object::reference(6) } } },
+                dict! {},
+                vec![(
+                    6,
+                    Object::from(Stream::new(
+                        dict! {
+                            "Type" => Object::name("XObject"),
+                            "Subtype" => Object::name("Image"),
+                            "Width" => 1,
+                            "Height" => 1,
+                            "ColorSpace" => Object::name("DeviceGray"),
+                            "BitsPerComponent" => 8,
+                        },
+                        vec![0],
+                    )),
+                )],
+            ),
+            Some(pdf_raster::Fault::SkippedImage),
+            &alone,
+        ),
+        (
+            "a mesh's data",
+            page_of(
+                b"/Sh0 sh",
+                dict! { "Resources" => dict! { "Shading" => dict! { "Sh0" => Object::reference(6) } } },
+                dict! {},
+                vec![(
+                    6,
+                    Object::from(Stream::new(
+                        dict! {
+                            "ShadingType" => 4,
+                            "ColorSpace" => Object::name("DeviceRGB"),
+                            "BitsPerCoordinate" => 8,
+                            "BitsPerComponent" => 8,
+                            "BitsPerFlag" => 8,
+                            "Decode" => [0, 8, 0, 8, 0, 1, 0, 1, 0, 1].map(Object::from).to_vec(),
+                        },
+                        triangle,
+                    )),
+                )],
+            ),
+            Some(pdf_raster::Fault::InvalidShading),
+            &alone,
+        ),
+        (
+            "an output intent's profile",
+            page_of(
+                &fill,
+                dict! {},
+                dict! { "OutputIntents" => vec![Object::from(dict! {
+                    "S" => Object::name("GTS_PDFA1"),
+                    "DestOutputProfile" => Object::reference(6),
+                })] },
+                vec![(
+                    6,
+                    Object::from(Stream::new(dict! { "N" => 3 }, vec![0; 16])),
+                )],
+            ),
+            None,
+            &alone,
+        ),
+    ];
+    for (site, objects, fault, gone) in &sites {
+        let (drawn, told) = render_failing(objects, None, None);
+        assert!(drawn.is_ok(), "{site}: {drawn:?}");
+        assert!(
+            told.iter().all(|(at, _)| at.object != Some(bad)),
+            "{site}: {told:?}"
+        );
+        for why in EVERY_WHY {
+            let (drawn, told) = render_failing(objects, None, Some((bad, why)));
+            if gone.contains(&why) {
+                assert!(drawn.is_ok(), "{site}, {why:?}: {drawn:?}");
+                let at = Place::new(Some(bad), None);
+                let said = told.iter().filter(|(place, _)| place.object == Some(bad));
+                let said: Vec<_> = said.collect();
+                match fault {
+                    Some(fault) => assert_eq!(said, [&(at, fault.clone())], "{site}, {why:?}"),
+                    None => assert!(said.is_empty(), "{site}, {why:?}: {said:?}"),
+                }
+            } else {
+                // The render's, or the interpretation's where it reads the data first (a
+                // Type 3 glyph's).
+                let (Err(Error::Unreadable(error))
+                | Err(Error::Gfx(pdf_raster::pdf_gfx::Error::Unreadable(error)))) = &drawn
+                else {
+                    panic!("{site}, {why:?}: {drawn:?}");
+                };
+                assert_eq!((error.id, error.why), (bad, why), "{site}");
+                let error = drawn.unwrap_err();
+                assert_eq!(error.to_string(), "probe", "{site}, {why:?}");
+            }
+        }
+    }
+    // An inline image has no stream of its own: what doesn't read of it is in its color
+    // space, here an `/Indexed` one's lookup, which pdf-color goes without where the file
+    // broke it or it's past the limit, and the image with it, skipped where it's drawn.
+    let inline = page_of(
+        b"q 8 0 0 8 0 0 cm BI /W 1 /H 1 /CS /CS0 /BPC 8 ID \x00 EI Q",
+        dict! { "Resources" => dict! { "ColorSpace" => dict! { "CS0" => Object::reference(7) } } },
+        dict! {},
+        vec![
+            (6, Object::from(Stream::new(dict! {}, vec![0]))),
+            (
+                7,
+                Object::from(vec![
+                    Object::name("Indexed"),
+                    Object::name("DeviceGray"),
+                    Object::from(0),
+                    Object::reference(6),
+                ]),
+            ),
+        ],
+    );
+    for why in EVERY_WHY {
+        let (drawn, told) = render_failing(&inline, None, Some((bad, why)));
+        if alone.contains(&why) {
+            assert!(drawn.is_ok(), "{why:?}: {drawn:?}");
+            let skipped = (Place::new(None, None), pdf_raster::Fault::SkippedImage);
+            assert!(told.contains(&skipped), "{why:?}: {told:?}");
+        } else {
+            let Err(Error::Unreadable(error)) = &drawn else {
+                panic!("{why:?}: {drawn:?}");
+            };
+            assert_eq!((error.id, error.why), (bad, why));
+        }
+    }
+}
+
+/// A transparency group's `/CS` that doesn't read for a reason that isn't the
+/// file's damage fails the render, as the group's own entries do: whether the
+/// render approximated the group never rests on a read that couldn't happen.
+/// A damaged one is none, the group blending in the page's space, unsaid; so
+/// is one the group's other entries make it needless to read.
+#[test]
+fn a_groups_color_space_that_doesnt_read_for_the_callers_reason_fails_the_render() {
+    let bad = ObjectId::new(6, 0);
+    let group = |isolated: bool| {
+        page_of(
+            b"0 0 8 8 re f",
+            dict! { "Group" => dict! {
+                "S" => Object::name("Transparency"),
+                "I" => isolated,
+                "CS" => Object::reference(6),
+            } },
+            dict! {},
+            vec![(6, Object::name("DeviceRGB"))],
+        )
+    };
+    let approximated = |told: &[(Place, pdf_raster::Fault)]| {
+        let at = (
+            Place::new(Some(ObjectId::new(3, 0)), None),
+            pdf_raster::Fault::ApproximatedGroup,
+        );
+        told.contains(&at)
+    };
+    let (drawn, told) = render_failing(&group(true), None, None);
+    assert!(drawn.is_ok() && !approximated(&told), "{drawn:?} {told:?}");
+    for why in EVERY_WHY {
+        let (drawn, told) = render_failing(&group(true), Some((bad, why)), None);
+        if why == Why::Damaged {
+            assert!(drawn.is_ok() && !approximated(&told), "{drawn:?} {told:?}");
+        } else {
+            let Err(Error::Unreadable(error)) = &drawn else {
+                panic!("{why:?}: {drawn:?}");
+            };
+            assert_eq!((error.id, error.why), (bad, why));
+        }
+        // A group that isn't isolated is approximated whatever its space.
+        let (drawn, told) = render_failing(&group(false), Some((bad, why)), None);
+        assert!(
+            drawn.is_ok() && approximated(&told),
+            "{why:?}: {drawn:?} {told:?}"
+        );
+    }
+}
+
+/// A check box made where it has no appearance draws its mark in the
+/// ZapfDingbats font its `/DA` names in the form's `/DR`: where that font's
+/// `/BaseFont` doesn't read for a reason that isn't the file's damage, the
+/// render fails, the field's maker saying why; a damaged one draws the mark
+/// still, as PDFium reads it, by name.
+#[cfg(feature = "text-layout")]
+#[test]
+fn a_check_boxs_font_that_doesnt_read_for_the_callers_reason_fails_the_render() {
+    let bad = ObjectId::new(9, 0);
+    let objects = page_of(
+        b"",
+        dict! { "Annots" => vec![Object::reference(5)] },
+        dict! { "AcroForm" => dict! {
+            "Fields" => vec![Object::reference(5)],
+            "DR" => dict! { "Font" => dict! { "ZaDb" => Object::reference(8) } },
+        } },
+        vec![
+            (
+                5,
+                Object::from(dict! {
+                    "Type" => Object::name("Annot"),
+                    "Subtype" => Object::name("Widget"),
+                    "FT" => Object::name("Btn"),
+                    "T" => Object::text("cb"),
+                    "Rect" => vec![Object::from(0), Object::from(0), Object::from(8), Object::from(8)],
+                    "V" => Object::name("Yes"),
+                    "AS" => Object::name("Yes"),
+                    "DA" => Object::text("/ZaDb 0 Tf 0 g"),
+                    "P" => Object::reference(3),
+                    "MK" => dict! { "CA" => Object::text("4") },
+                }),
+            ),
+            (
+                8,
+                Object::from(dict! {
+                    "Type" => Object::name("Font"),
+                    "Subtype" => Object::name("Type1"),
+                    "BaseFont" => Object::reference(9),
+                }),
+            ),
+            (9, Object::name("ZapfDingbats")),
+        ],
+    );
+    let (drawn, _) = render_failing(&objects, None, None);
+    assert_eq!(drawn.expect("drawn").forms_drawn, 1);
+    for why in EVERY_WHY {
+        let (drawn, _) = render_failing(&objects, Some((bad, why)), None);
+        if why == Why::Damaged {
+            assert_eq!(drawn.expect("drawn").forms_drawn, 1);
+        } else {
+            let Err(Error::Unreadable(error)) = &drawn else {
+                panic!("{why:?}: {drawn:?}");
+            };
+            assert_eq!((error.id, error.why), (bad, why));
+        }
+    }
 }
 
 /// Forms that each draw the next twice, 30 deep, would draw 2^30 rectangles:

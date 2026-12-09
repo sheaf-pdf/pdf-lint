@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use std::fmt;
 
 use pdf_objects::fault::{Place, Sink};
-use pdf_objects::limits::{Budget, HOPS};
+use pdf_objects::limits::Budget;
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{Dict, Object, ObjectId, Resolve, Span, Str, Unreadable, Value, Why, dict, text};
 
@@ -21,7 +21,7 @@ use crate::dest::{self, Dest};
 use crate::info::Len;
 use crate::limits::Caps;
 use crate::phases::phase;
-use crate::{ByRef, Fault, too_long};
+use crate::{ByRef, Fault};
 
 /// Visual style flags on an outline item (`/F`, ISO 32000-2 §12.3.3 Table 152).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -133,8 +133,9 @@ impl OutlineItem {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
-    /// An indirect object or encrypted string could not be read.
-    #[error("{0}")]
+    /// An indirect object or encrypted string could not be read. Its words
+    /// and its `source()` are the resolver's.
+    #[error(transparent)]
     Unreadable(#[from] Unreadable),
     /// An action chain on an outline item exceeded
     /// [`ACTION_CHAIN`](crate::ACTION_CHAIN).
@@ -264,26 +265,7 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Walk<'_, '_, R, S> {
         value: &'o Object,
         within: Option<ObjectId>,
     ) -> Result<Option<(&'o Object, Option<ObjectId>)>, Unreadable> {
-        let (mut at, mut last) = (value, None);
-        for _ in 0..HOPS {
-            match at.value() {
-                Value::Ref(id) => {
-                    last = Some(*id);
-                    match self.objects.try_resolve(*id) {
-                        Ok(Some(obj)) => at = obj,
-                        Ok(None) => return Ok(None),
-                        Err(u) if u.why == Why::Damaged => {
-                            self.say(within, value.at(), Fault::Damaged { id: *id });
-                            return Ok(None);
-                        }
-                        Err(u) => return Err(u),
-                    }
-                }
-                Value::Null => return Ok(None),
-                _ => return Ok(Some((at, last.or(within)))),
-            }
-        }
-        Err(too_long(last.unwrap_or(ObjectId::new(0, 0))))
+        crate::reached(self.objects, value, within, &mut *self.sink)
     }
 
     fn read_siblings(
@@ -524,6 +506,9 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Walk<'_, '_, R, S> {
 }
 
 /// Target navigation entry for an [`OutlineNode`] builder.
+///
+/// Exhaustive on purpose: an outline item goes where its `/Dest` or its
+/// `/A` says, the two ways ISO 32000-2 §12.3.3 gives it.
 #[derive(Clone, PartialEq)]
 pub enum OutlineTarget {
     /// `/Dest`: jump to an explicit or named destination.
@@ -545,6 +530,7 @@ impl fmt::Debug for OutlineTarget {
 ///
 /// Its `Debug` implementation reports `title`'s byte length rather than raw text.
 #[derive(Clone, PartialEq)]
+#[non_exhaustive]
 pub struct OutlineNode {
     /// Bookmark `/Title`.
     pub title: String,
@@ -641,6 +627,7 @@ impl OutlineNode {
 /// Output of [`write()`]: the `/Outlines` root ID and every dictionary to insert
 /// into a document.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct WrittenOutlines {
     /// Indirect object ID of the `/Type /Outlines` root dictionary (wire to
     /// catalog `/Outlines`).

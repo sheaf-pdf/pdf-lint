@@ -1,11 +1,17 @@
 //! Hard errors returned when reading an interactive form.
 
+use pdf_objects::Unreadable;
 use pdf_objects::limits::BudgetExhausted;
-use pdf_objects::{ObjectId, Unreadable, Why};
 
 use crate::limits::Cap;
 
 /// Why reading a form, a field, or a widget failed.
+///
+/// An error of a crate below keeps its name where this crate names its kind:
+/// a constant of `pdf-annots` passed is [`Limit`](Self::Limit), the budget
+/// run out [`Budget`](Self::Budget), and an object that doesn't read
+/// [`Unreadable`](Self::Unreadable). Any other is kept as it is
+/// ([`Annots`](Self::Annots), [`Fonts`](Self::Fonts)).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
@@ -19,9 +25,18 @@ pub enum Error {
     #[error(transparent)]
     Budget(#[from] BudgetExhausted),
     /// An object or stream could not be read for a caller-level reason (locked
-    /// encryption, reader cap, detached handle, or I/O failure).
-    #[error("{0}")]
+    /// encryption, reader cap, detached handle, or I/O failure). Its words and
+    /// its `source()` are the resolver's.
+    #[error(transparent)]
     Unreadable(#[from] Unreadable),
+    /// An error of `pdf-annots`, reading a widget, of a kind this crate
+    /// doesn't name: its words and its `source()` are that error's.
+    #[error(transparent)]
+    Annots(pdf_annots::Error),
+    /// An error of `pdf-fonts`, reading a field's font, of a kind this crate
+    /// doesn't name: its words and its `source()` are that error's.
+    #[error(transparent)]
+    Fonts(pdf_fonts::Error),
 }
 
 impl From<pdf_annots::Error> for Error {
@@ -30,22 +45,17 @@ impl From<pdf_annots::Error> for Error {
             pdf_annots::Error::Limit(cap) => Self::Limit(Cap::Annots(cap)),
             pdf_annots::Error::Budget(spent) => Self::Budget(spent),
             pdf_annots::Error::Unreadable(u) => Self::Unreadable(u),
-            // `pdf_annots::Error` is non-exhaustive: a kind added later is a cap
-            // or a read failure this crate can't name yet.
-            other => Self::unnamed(&other),
+            other => Self::Annots(other),
         }
     }
 }
 
-impl Error {
-    /// An error of a crate below this one of a kind added after this crate was
-    /// written, which it can't name: told as a read that a cap stopped
-    /// ([`Why::Capped`]), with what the error says.
-    pub(crate) fn unnamed(error: &dyn std::error::Error) -> Error {
-        Error::Unreadable(Unreadable::new(
-            ObjectId::new(0, 0),
-            Why::Capped,
-            error.to_string(),
-        ))
+impl From<pdf_fonts::Error> for Error {
+    fn from(err: pdf_fonts::Error) -> Self {
+        match err {
+            pdf_fonts::Error::Budget(spent) => Self::Budget(spent),
+            pdf_fonts::Error::Unreadable(u) => Self::Unreadable(u),
+            other => Self::Fonts(other),
+        }
     }
 }

@@ -18,7 +18,7 @@ use pdf_objects::object::{Object, ObjectId, Span, Stream, Value};
 use pdf_objects::streams::filter_reading;
 use pdf_objects::version::Version;
 use pdf_objects::{
-    DecodedStream, FilterTail, Resolve, Rules, StreamStatus, Streams, Unreadable, Why,
+    DecodedStream, FilterTail, Resolve, Rules, StreamStatus, Streams, Unreadable, Why, chain,
 };
 
 use super::window::{ByPosition, Bytes, InMemory};
@@ -248,22 +248,27 @@ impl SourceId {
     }
 }
 
-/// Why a [`Reading`]'s call gives nothing.
+/// Why a [`Reading`]'s call gives nothing. One that holds another crate's
+/// error with words of its own gives that error as its `source()`, not in
+/// its own words, and one that adds no words is that error
+/// ([`Error::Unread`], [`Error::Filters`]): [`chain`] writes it with its
+/// sources, as [`viewed`]'s message does.
 /// Not exhaustive, as more reasons a call gives nothing may be told apart.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
     /// The object doesn't read, and why, which the reading keeps with it.
-    #[error("{0}")]
-    Unread(Unread),
+    #[error(transparent)]
+    Unread(#[from] Unread),
     /// The source didn't give the bytes asked of it: nothing of what the
     /// call was reading is kept, so it reads again when it's asked again.
     /// An object it read whole on the way is kept, as [`Reading::get`]
     /// keeps it: the object stream an object is in, and the objects its
     /// filters refer to; and so is an object stream it decoded whole on the
-    /// way to a document ([`Reading::to_document`]).
-    #[error("the file doesn't read: {0}")]
-    Io(io::Error),
+    /// way to a document ([`Reading::to_document`]). The source's error is
+    /// its `source()`.
+    #[error("the file doesn't read")]
+    Io(#[source] io::Error),
     /// The file is encrypted, and its bytes aren't handed out as written,
     /// where they could be ciphertext: at a span in the file
     /// ([`Reading::bytes`]), or a stream's data that the reader doesn't
@@ -303,12 +308,12 @@ pub enum Error {
     Unsupported,
     /// The stream's `/Filter` or `/DecodeParms` are ones the reader doesn't
     /// take.
-    #[error("{0}")]
-    Filters(Unfiltered),
-    /// The stream's data doesn't decrypt cleanly: pdf-crypt's error, which
-    /// holds what decrypted, if anything did.
-    #[error("its data doesn't decrypt cleanly: {0}")]
-    Decrypt(pdf_crypt::Error),
+    #[error(transparent)]
+    Filters(#[from] Unfiltered),
+    /// The stream's data doesn't decrypt cleanly: pdf-crypt's error, its
+    /// `source()`, which holds what decrypted, if anything did.
+    #[error("its data doesn't decrypt cleanly")]
+    Decrypt(#[source] pdf_crypt::Error),
     /// The stream's data doesn't decode cleanly through its filters:
     /// pdf-filters' error, which holds what decoded, however far that went,
     /// and each fault. A stream that decodes past
@@ -318,9 +323,10 @@ pub enum Error {
     /// ([`Reading::decoded_within`]), its fault the first filter's, the one
     /// fault of pdf-filters' the reader makes itself, so that past a limit
     /// is one answer, filtered or not. Its `Debug` gives the data's length,
-    /// not its bytes, as pdf-filters' does.
-    #[error("its data doesn't decode cleanly: {0}")]
-    Decode(pdf_filters::Error),
+    /// not its bytes, as pdf-filters' does. pdf-filters' error is its
+    /// `source()`.
+    #[error("its data doesn't decode cleanly")]
+    Decode(#[source] pdf_filters::Error),
     /// A document isn't taken as the reading's ([`Reading::adopt`]), and
     /// is left as it was: its object `id` isn't read here as it was read
     /// (another file's, or the file changed since, or a revision of it with
@@ -876,18 +882,17 @@ impl<S: ByteSource> Reading<S> {
         read.object.as_ref().ok().map(|(_, record)| record)
     }
 
-    /// How many times a resolve has found that the source didn't give the
-    /// bytes asked of it: through [`Resolve::resolve`], which gives none, as
-    /// a reference to an object the file hasn't, and through
-    /// [`Resolve::try_resolve`], which says so ([`Why::Source`]). What follows
-    /// references through `resolve` reads such an object as null: the count
-    /// is how a caller learns that something may have read so, where nothing
-    /// after it would say, and it may ask again. A read by [`Reading::get`]
-    /// says so to its caller, and isn't counted. A stream's data as a viewer
-    /// takes it ([`Streams::decoded`]) reads the stream's object as
-    /// `try_resolve` does, counted so, and its data as [`Reading::data`]
-    /// does, not counted, both said to its caller ([`Why::Source`]). In
-    /// memory, always 0.
+    /// How many times a resolve ([`Resolve::resolve`]) has found that the
+    /// source didn't give the bytes asked of it, which it says
+    /// ([`Why::Source`]). A read that takes an object that doesn't read for
+    /// none, as a stream's filters' parameters are read, reads such an object
+    /// as null: the count is how a caller learns that something may have read
+    /// so, where nothing after it would say, and it may ask again. A read by
+    /// [`Reading::get`] says so to its caller, and isn't counted. A stream's
+    /// data as a viewer takes it ([`Streams::decoded`]) reads the stream's
+    /// object as `resolve` does, counted so, and its data as [`Reading::data`]
+    /// does, not counted, both said to its caller ([`Why::Source`]). In memory,
+    /// always 0.
     #[must_use]
     pub fn failed_resolves(&self) -> u64 {
         self.failed_resolves.load(Ordering::Relaxed)
@@ -1361,7 +1366,7 @@ impl<S: ByteSource> Reading<S> {
     /// Whether a decode asked for within `limit` is held to the reader's own
     /// cap on a stream's data instead
     /// ([`Bounds::stream_bytes`]), that being the less:
-    /// past it is then [`Why::Capped`], not the caller's [`Why::Limit`]. At
+    /// past it is then [`Why::Bounds`], not the caller's [`Why::Limit`]. At
     /// equal it's the caller's, the data being past what was asked for
     /// either way.
     pub(super) fn capped_at(&self, limit: usize) -> bool {
@@ -1823,8 +1828,12 @@ impl<S: ByteSource> Reading<S> {
             (Some(encrypt), Some(stored)) => (encrypt, stored),
             (Some(_), None) => return false,
         };
+        // An `/Encrypt` that doesn't read in `doc` is none: not the
+        // reading's, so `doc` isn't taken to encrypt as it.
         let dict = match encrypt.value() {
-            Value::Ref(id) if stored.at == Some(*id) => doc.resolve(*id).and_then(Object::as_dict),
+            Value::Ref(id) if stored.at == Some(*id) => {
+                (doc.resolve(*id).ok().flatten()).and_then(Object::as_dict)
+            }
             Value::Dict(dict) if stored.at.is_none() => Some(dict),
             _ => None,
         };
@@ -1836,11 +1845,11 @@ impl<S: ByteSource> Reading<S> {
 
 /// `doc`'s first `/ID` element, as the reader takes a file's: its trailer's
 /// `/ID`, followed where it's a reference, its first string; empty where
-/// it hasn't one.
+/// it hasn't one, a reference to an object that doesn't read among them.
 fn first_id(doc: &Document) -> Vec<u8> {
     let id = doc.trailer.dict().get(b"ID");
     let id = match id.map(Object::value) {
-        Some(Value::Ref(at)) => doc.resolve(*at),
+        Some(Value::Ref(at)) => doc.resolve(*at).ok().flatten(),
         _ => id,
     };
     let first = match id.map(Object::value) {
@@ -1855,29 +1864,12 @@ fn first_id(doc: &Document) -> Vec<u8> {
 
 /// Its objects, as a reference resolves them: each read and kept the first
 /// time it's asked for, as [`Reading::get`] keeps it; none for one the file
-/// hasn't, one that doesn't read, or one whose bytes the source doesn't
-/// give, without why, which [`Resolve::try_resolve`] and [`Reading::get`]
-/// say. A read the source stops keeps nothing, so asked again it reads, and
-/// it's counted ([`Reading::failed_resolves`]).
+/// hasn't, and why for one that doesn't read ([`Unread::unreadable`]), or
+/// whose bytes the source doesn't give ([`Why::Source`]). A read the source
+/// stops keeps nothing, so asked again it reads, and it's counted
+/// ([`Reading::failed_resolves`]).
 impl<'o, S: ByteSource> Resolve<'o> for &'o Reading<S> {
-    fn resolve(&self, id: ObjectId) -> Option<&'o Object> {
-        let reading: &'o Reading<S> = self;
-        match reading.source.whole() {
-            Some(file) => {
-                let Ok(object) = reading.reader.resolve(InMemory(file), id);
-                object
-            }
-            None => match reading.reader.resolve(reading.by_position(), id) {
-                Ok(object) => object,
-                Err(_) => {
-                    reading.failed_resolves.fetch_add(1, Ordering::Relaxed);
-                    None
-                }
-            },
-        }
-    }
-
-    fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
+    fn resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
         let reading: &'o Reading<S> = self;
         let got = match reading.source.whole() {
             Some(file) => {
@@ -1905,26 +1897,27 @@ impl<'o, S: ByteSource> Resolve<'o> for &'o Reading<S> {
 /// in part, as PDFium takes it, unless what stopped it is the limit, at most
 /// `limit` bytes or [`Bounds::stream_bytes`], whichever is
 /// less. Where it gives none, it says why in a resolver's words ([`Why`]):
-/// first what its resolver says of the object ([`Resolve::try_resolve`]), so
+/// first what its resolver says of the object ([`Resolve::resolve`]), so
 /// that an object that doesn't read is said as a reference to it is; then,
 /// past the limit, [`Why::Limit`]; past the reader's own cap on a stream's
-/// data, where that's less than the limit, or through more filters than it
-/// takes ([`Unfiltered::Filters`]), [`Why::Capped`]; in a file no password
-/// the reader was given opens, one whose security handler it can't open, a
-/// stream the encryption dictionary refers to or one that doesn't decrypt
-/// cleanly, [`Why::Locked`]; a source that didn't give the bytes,
-/// [`Why::Source`]; through a filter the reader doesn't decode, or with a
-/// `/Filter` or `/DecodeParms` it doesn't take as written ([`Unfiltered`]'s
-/// other kinds), [`Why::Filter`]; and what isn't a stream, isn't there, or
-/// whose decode fails before it gives a byte, [`Why::Damaged`]. A stream
-/// that decodes cleanly to nothing is given, empty.
+/// data, where that's less than the limit, [`Why::Bounds`]; through more
+/// filters than it takes ([`Unfiltered::Filters`]), [`Why::Capped`]; in a
+/// file no password the reader was given opens, one whose security handler
+/// it can't open, a stream the encryption dictionary refers to or one that
+/// doesn't decrypt cleanly, [`Why::Locked`]; a source that didn't give the
+/// bytes, [`Why::Source`]; through a filter the reader doesn't decode, or
+/// with a `/Filter` or `/DecodeParms` it doesn't take as written
+/// ([`Unfiltered`]'s other kinds), [`Why::Filter`]; and what isn't a stream,
+/// isn't there, or whose decode fails before it gives a byte,
+/// [`Why::Damaged`]. A stream that decodes cleanly to nothing is given,
+/// empty.
 ///
 /// A reading has no method of its own of this name: `reading.decoded(id,
 /// limit)` is this one, where the trait is in scope, and so is
 /// `Streams::decoded(&reading, id, limit)`.
 impl<S: ByteSource> Streams for Reading<S> {
     fn decoded(&self, id: ObjectId, limit: usize) -> Result<Cow<'_, [u8]>, Unreadable> {
-        match Resolve::try_resolve(&self, id) {
+        match Resolve::resolve(&self, id) {
             Ok(Some(_)) => {}
             Ok(None) => return Err(missing(id)),
             Err(unreadable) => return Err(unreadable),
@@ -1937,7 +1930,7 @@ impl<S: ByteSource> Streams for Reading<S> {
         id: ObjectId,
         limit: usize,
     ) -> Result<DecodedStream<'_>, Unreadable> {
-        match Resolve::try_resolve(&self, id) {
+        match Resolve::resolve(&self, id) {
             Ok(Some(_)) => {}
             Ok(None) => return Err(missing(id)),
             Err(unreadable) => return Err(unreadable),
@@ -1969,7 +1962,7 @@ impl<S: ByteSource> Source for Reading<S> {
                 message: error.to_string(),
             },
             // None that `get` gives; said as it is, if one ever is.
-            error => Unread::Other(error.to_string()),
+            error => Unread::Other(chain(&error).to_string()),
         })
     }
 
@@ -2050,10 +2043,11 @@ pub(crate) fn missing(id: ObjectId) -> Unreadable {
 /// decodes in part, unless what stopped it is the limit; or why there's
 /// none, as `Streams` for a [`Reading`] says, an object that doesn't read
 /// as [`Unread::unreadable`] says. A decode the limit stopped is past the
-/// caller's limit ([`Why::Limit`]), or past the reader's own cap
-/// ([`Why::Capped`]) where `capped` says that was the bound: where the
-/// limit asked for is past [`Bounds::stream_bytes`], as a
-/// reading's `capped` is. So a [`Source`] of one's own whose
+/// caller's limit ([`Why::Limit`]), or past the reader's own cap, its
+/// bounds' ([`Why::Bounds`]), where `capped` says that was the bound: where
+/// the limit asked for is past [`Bounds::stream_bytes`], as a
+/// reading's `capped` is. Its message is `"{id} R doesn't read: "` and the
+/// error's words with each of its sources' ([`chain`]). So a [`Source`] of one's own whose
 /// `decoded_within` is a reading's, or reads as one does, gives a viewer
 /// what a reading's [`Streams`] gives, through this.
 ///
@@ -2069,7 +2063,7 @@ pub(crate) fn missing(id: ObjectId) -> Unreadable {
 ///
 /// # Errors
 ///
-/// [`Unreadable`], by kind: [`Why::Limit`] or [`Why::Capped`] past a
+/// [`Unreadable`], by kind: [`Why::Limit`] or [`Why::Bounds`] past a
 /// limit, [`Why::Damaged`] where nothing decoded or the object isn't a
 /// stream, [`Why::Filter`] for filters the reader doesn't take,
 /// [`Why::Capped`] for more of them than it takes, [`Why::Locked`] for
@@ -2080,8 +2074,9 @@ pub fn viewed(
     decoded: Result<Vec<u8>, Error>,
     capped: bool,
 ) -> Result<Vec<u8>, Unreadable> {
-    let unreadable =
-        |why: Why, error: &Error| Unreadable::new(id, why, format!("{id} R doesn't read: {error}"));
+    let unreadable = |why: Why, error: &Error| {
+        Unreadable::new(id, why, format!("{id} R doesn't read: {}", chain(error)))
+    };
     match decoded {
         Ok(data) => Ok(data),
         Err(Error::Decode(error)) => {
@@ -2089,7 +2084,7 @@ pub fn viewed(
             match (limited, error.data.is_empty()) {
                 (false, false) => Ok(error.data),
                 (true, _) => {
-                    let why = if capped { Why::Capped } else { Why::Limit };
+                    let why = if capped { Why::Bounds } else { Why::Limit };
                     Err(unreadable(why, &Error::Decode(error)))
                 }
                 (false, true) => Err(unreadable(Why::Damaged, &Error::Decode(error))),

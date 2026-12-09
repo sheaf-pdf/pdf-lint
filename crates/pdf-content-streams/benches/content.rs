@@ -355,7 +355,7 @@ fn passes_group(c: &mut Criterion) {
         .filter(|m| m.props.as_ref().and_then(Props::dict).is_some())
         .count();
     assert_eq!(listed, 2 * TAGGED, "passes/marked: each range's list");
-    let names = names_used(&page, &none, ENDS, &mut Budget::default(), &[])
+    let names = names_used(&page, &none, ENDS, &[], &mut Budget::default())
         .unwrap_or_else(|e| panic!("passes/names: {e}"));
     let counted =
         [ResKind::Font, ResKind::ExtGState, ResKind::Properties].map(|kind| names.of(kind).count());
@@ -381,7 +381,7 @@ fn passes_group(c: &mut Criterion) {
         })
     });
     group.bench_function("names-used", |b| {
-        b.iter(|| names_used(black_box(&page), &none, ENDS, &mut Budget::default(), &[]))
+        b.iter(|| names_used(black_box(&page), &none, ENDS, &[], &mut Budget::default()))
     });
     group.finish();
 }
@@ -686,15 +686,15 @@ fn splice_group(c: &mut Criterion) {
     let (bytes, kept) = spliced(None);
     let page = Concat::new(&[&bytes]);
     let drop = spans(&page, "splice/splice-20");
-    let made = splice(&page, &none, ENDS, &mut Budget::default(), &drop)
+    let made = splice(&page, &none, ENDS, &drop, &mut Budget::default())
         .unwrap_or_else(|e| panic!("splice/splice-20: {e}"));
     assert_eq!(made.len(), 1, "splice/splice-20: one stream");
     assert!(*made[0] == kept[..], "splice/splice-20: every artifact out");
     let groups: Vec<Vec<SpanAcross>> = drop.iter().map(|&span| vec![span]).collect();
-    let each = splice_each(&page, &none, ENDS, &mut Budget::default(), &groups);
+    let each = splice_each(&page, &none, ENDS, &groups, &mut Budget::default());
     let each = each.unwrap_or_else(|e| panic!("splice/each-20: {e}"));
     assert_eq!(each.taken, [true; SPLICED], "splice/each-20: every group");
-    let made = each.streams(&page, &none, ENDS, &mut Budget::default(), &[]);
+    let made = each.streams(&page, &none, ENDS, &[], &mut Budget::default());
     let made = made.unwrap_or_else(|e| panic!("splice/each-20: {e}"));
     let made = made.unwrap_or_else(|| panic!("splice/each-20: a stream changed"));
     assert!(*made[0] == kept[..], "splice/each-20: every artifact out");
@@ -708,8 +708,8 @@ fn splice_group(c: &mut Criterion) {
         &unsafe_page,
         &none,
         ENDS,
-        &mut Budget::default(),
         &unsafe_groups,
+        &mut Budget::default(),
     );
     let each = each.unwrap_or_else(|e| panic!("splice/each-20-one-refused: {e}"));
     let mut expected = [true; SPLICED];
@@ -722,7 +722,7 @@ fn splice_group(c: &mut Criterion) {
     let mut group = c.benchmark_group("splice");
     group.throughput(Throughput::Bytes(bytes.len() as u64));
     group.bench_function("splice-20", |b| {
-        b.iter(|| splice(black_box(&page), &none, ENDS, &mut Budget::default(), &drop))
+        b.iter(|| splice(black_box(&page), &none, ENDS, &drop, &mut Budget::default()))
     });
     group.bench_function("each-20", |b| {
         b.iter(|| {
@@ -730,8 +730,8 @@ fn splice_group(c: &mut Criterion) {
                 black_box(&page),
                 &none,
                 ENDS,
-                &mut Budget::default(),
                 &groups,
+                &mut Budget::default(),
             )
         })
     });
@@ -742,8 +742,8 @@ fn splice_group(c: &mut Criterion) {
                 black_box(&unsafe_page),
                 &none,
                 ENDS,
-                &mut Budget::default(),
                 &unsafe_groups,
+                &mut Budget::default(),
             )
         })
     });

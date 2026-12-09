@@ -2,7 +2,7 @@ use std::cell::Cell;
 
 use pdf_fixtures::fixture::{self, Body, Xref};
 use pdf_objects::limits::{Bounds, Budget};
-use pdf_objects::{Object, Stream, Version, Why, WithStreams, dict, resolve_fn};
+use pdf_objects::{Object, Stream, Version, Why, WithStreams, chain, dict, resolve_fn};
 use pdf_structure::pdf_crypt::Password;
 use pdf_structure::pdf_crypt::writer::{Kind, Settings};
 use pdf_structure::read::{Options, Reading, WithReading};
@@ -388,7 +388,7 @@ fn a_claim_s_element_holding_an_element_isn_t_its_value() {
             &mut kept,
         )
         .unwrap();
-        let at = kept.0[0].0.at().unwrap();
+        let at = kept.0[0].0.decoded().unwrap();
         assert_eq!(&xml[at.range()], claim, "{inside}");
         // Alone, it's no value.
         let xml = format!("<d {A}>{claim}</d>");
@@ -547,13 +547,14 @@ fn an_attribute_that_doesn_t_read_is_passed_and_said() {
     .unwrap();
     let (place, _) = kept.0[0];
     assert_eq!(place.object, Some(ObjectId::new(4, 0)));
-    let at = place.at().unwrap();
+    assert_eq!(place.at(), None, "no place in the file");
+    let at = place.decoded().unwrap();
     assert_eq!(at.stream(), Some(ObjectId::new(4, 0)));
     assert_eq!(&xml[at.range()], "<d a=1/>");
-    // With none given, nothing says what its offsets would be of.
+    // With none given, its offsets are in the data given, of no stream.
     let mut kept = Kept::default();
     read(xml.as_bytes(), None, &Lim::DEFAULT, &mut kept).unwrap();
-    assert_eq!(kept.0[0].0, Place::new(None, None));
+    assert_eq!(kept.0[0].0, Place::in_decoded(None, at.start(), at.end()));
 }
 
 /// No DOCTYPE is read, so what it declares stands for nothing: not billions of
@@ -644,7 +645,7 @@ fn what_isn_t_utf_8_doesn_t_read() {
         let answer = read(&xml, stream, &Lim::DEFAULT, &mut kept);
         assert_eq!(answer, Ok(Claims::default()), "{mark:x?}");
         assert_eq!(kept.faults(), [Fault::XmpNotUtf8], "{mark:x?}");
-        let at = kept.0[0].0.at().unwrap();
+        let at = kept.0[0].0.decoded().unwrap();
         assert_eq!((at.start(), at.end()), (0, end), "{mark:x?}");
         // And a mark alone is enough.
         if !mark.is_empty() {
@@ -670,7 +671,7 @@ fn what_isn_t_utf_8_doesn_t_read() {
             Ok(Claims::default())
         );
         assert_eq!(kept.faults(), [Fault::XmpNotUtf8]);
-        let at = kept.0[0].0.at().unwrap();
+        let at = kept.0[0].0.decoded().unwrap();
         assert_eq!((at.start(), at.end()), (0, end), "{xml:x?}");
     }
     let late = format!("<d {A} pdfaid:part=\"3\"/>\0");
@@ -720,7 +721,10 @@ fn an_error_keeps_what_was_read() {
     assert_eq!(error.at, xml.find("</e>").unwrap());
     let message = error.to_string();
     assert!(message.contains(&format!("byte {}", error.at)), "{message}");
-    assert!(std::error::Error::source(&error).is_none());
+    // Why it stopped is its source, said once, not again in its words.
+    let why = std::error::Error::source(&error).map(ToString::to_string);
+    assert_eq!(why, Some(error.why.to_string()));
+    assert!(!message.contains(&error.why.to_string()), "{message}");
     // Binding a prefix XML keeps for itself is such an error too.
     let xml = format!("<d {A} pdfaid:part=\"3\"/><e xmlns:xml=\"u\"/>");
     let error = read(xml.as_bytes(), None, &Lim::DEFAULT, &mut ()).unwrap_err();
@@ -1110,11 +1114,7 @@ fn catalog_of<'o, R: Resolve<'o> + Copy>(objects: R, trailer: &'o Dict) -> Optio
 struct Failing<F>(F);
 
 impl<'o, F: Fn(ObjectId) -> Result<Option<&'o Object>, Unreadable>> Resolve<'o> for &Failing<F> {
-    fn resolve(&self, id: ObjectId) -> Option<&'o Object> {
-        (self.0)(id).ok().flatten()
-    }
-
-    fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
+    fn resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
         (self.0)(id)
     }
 }
@@ -1538,7 +1538,7 @@ fn a_file_s_packet_is_read_through_its_streams() {
     assert_eq!(told.len(), 1);
     let (place, fault) = told[0];
     assert_eq!((place.object, fault), (Some(stream), Fault::XmpAttribute));
-    assert_eq!(place.at().and_then(|at| at.stream()), Some(stream));
+    assert_eq!(place.decoded().and_then(|at| at.stream()), Some(stream));
     for deflate in [false, true] {
         let objects = with_packet(xml.as_bytes(), deflate);
         let (read, faults) = read_each(&file_of(&objects), &[], &Lim::DEFAULT);
@@ -1618,9 +1618,10 @@ fn the_way_to_a_file_s_packet_is_metadata_stream_s() {
         (error.at, &error.read, faults),
         (0, &Claims::default(), vec![])
     );
+    let words = pdf_objects::chain(&error).to_string();
     assert!(
-        (error.to_string()).starts_with("XMP metadata reads no further than byte 0: 4 0 R is past"),
-        "{error}"
+        words.starts_with("XMP metadata reads no further than byte 0: 4 0 R is past"),
+        "{words}"
     );
 }
 
@@ -1699,8 +1700,16 @@ fn a_packet_past_the_cap_has_nothing_read_through_its_streams() {
         (cut.at, cut.why, cut.read.pdfa_part),
         (len - 1, XmpWhy::TooLong, some("2"))
     );
+    // Its words say where, and its source why: the chain of them is what
+    // its words were when they held why.
     assert_eq!(
         too_long.to_string(),
+        "XMP metadata reads no further than byte 0"
+    );
+    let why = std::error::Error::source(&too_long).map(ToString::to_string);
+    assert_eq!(why.as_deref(), Some("it's longer than is read"));
+    assert_eq!(
+        chain(&too_long).to_string(),
         "XMP metadata reads no further than byte 0: it's longer than is read"
     );
 }
@@ -1772,7 +1781,7 @@ fn a_packet_is_read_through_any_resolver_and_its_streams() {
             (0, &Claims::default(), vec![])
         );
         assert_eq!(
-            error.to_string(),
+            chain(&error).to_string(),
             "XMP metadata reads no further than byte 0: it doesn't read"
         );
     }

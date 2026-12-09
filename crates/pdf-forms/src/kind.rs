@@ -382,10 +382,7 @@ mod tests {
     fn an_object_that_doesnt_read_is_an_error_not_no_form() {
         struct Locked<'o>(std::marker::PhantomData<&'o ()>);
         impl<'o> Resolve<'o> for Locked<'o> {
-            fn resolve(&self, _: ObjectId) -> Option<&'o Object> {
-                None
-            }
-            fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
+            fn resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
                 Err(Unreadable::new(id, Why::Locked, "it takes a password"))
             }
         }

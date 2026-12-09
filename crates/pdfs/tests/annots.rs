@@ -19,7 +19,7 @@ use std::path::Path;
 use pdf_fixtures::qpdf::Qpdf;
 use pdfs::forms::appearance::FieldFont;
 use pdfs::pdf_content_streams::ResBody;
-use pdfs::pdf_fonts::FontKind;
+use pdfs::pdf_fonts::{FontKind, Fonts};
 use pdfs::pdf_objects::limits::Budget;
 use pdfs::pdf_objects::version::Version;
 use pdfs::pdf_objects::{Resolve as _, dict};
@@ -137,7 +137,7 @@ fn file(held: Held) -> Vec<u8> {
 /// `value`, through the one reference it may be.
 fn direct<'a>(pdf: &'a Pdf<&[u8]>, value: &'a Object) -> &'a Object {
     match value.as_reference() {
-        Some(id) => pdf.reading().resolve(id).unwrap(),
+        Some(id) => pdf.reading().resolve(id).unwrap().unwrap(),
         None => value,
     }
 }
@@ -162,6 +162,7 @@ fn found(pdf: &Pdf<&[u8]>, name: &str) -> FieldFont {
         pdf.reading(),
         catalog,
         name.as_bytes(),
+        &Fonts::default(),
         pdf.rules(),
         &mut Budget::default(),
         &mut (),
@@ -283,7 +284,13 @@ fn a_das_font_is_renamed_where_it_is() {
     let (_, _, fonts) = form(&pdf);
     let base = |name: &str| {
         let font = fonts.get(name).and_then(Object::as_reference).unwrap();
-        let font = pdf.reading().resolve(font).unwrap().as_dict().unwrap();
+        let font = pdf
+            .reading()
+            .resolve(font)
+            .unwrap()
+            .unwrap()
+            .as_dict()
+            .unwrap();
         font.get("BaseFont").and_then(Object::as_name).unwrap()
     };
     assert_eq!(base("Helv1"), b"Times-Roman");
@@ -331,7 +338,13 @@ fn a_font_an_annotation_is_built_in_is_the_forms_by_its_da_name() {
             "{held:?}"
         );
         let times = fonts.get("TiRo").and_then(Object::as_reference).unwrap();
-        let times = pdf.reading().resolve(times).unwrap().as_dict().unwrap();
+        let times = pdf
+            .reading()
+            .resolve(times)
+            .unwrap()
+            .unwrap()
+            .as_dict()
+            .unwrap();
         assert_eq!(
             times.get("BaseFont").and_then(Object::as_name),
             Some(&b"Times-Roman"[..])
@@ -457,7 +470,7 @@ fn of_objects() -> (Vec<u8>, pdfs::pdf_structure::Document, [ObjectId; 2]) {
     let add = |doc: &mut Document<'_>| {
         let built = in_helvetica_of_objects(&da);
         let budget = &mut Budget::default();
-        pdfs::build::add_annot(doc.structure_mut(), page, built, budget, Deflate::DEFAULT).unwrap()
+        pdfs::build::add_annot(doc.structure_mut(), page, built, Deflate::DEFAULT, budget).unwrap()
     };
     let annots = [add(&mut doc), add(&mut doc)];
     let file = doc.to_bytes().unwrap();
@@ -503,6 +516,7 @@ fn a_font_of_objects_is_written_with_its_references_its_own() {
         let ap_fonts = (&doc)
             .resolve(ap_id)
             .unwrap()
+            .unwrap()
             .as_stream()
             .unwrap()
             .dict
@@ -538,7 +552,7 @@ fn a_font_of_objects_is_written_with_its_references_its_own() {
     let page = plain.add(dict! { "Type" => Object::name("Page") });
     let built = in_helvetica_of_objects(&bare);
     let budget = &mut Budget::default();
-    let annot = pdfs::build::add_annot(&mut plain, page, built, budget, Deflate::DEFAULT).unwrap();
+    let annot = pdfs::build::add_annot(&mut plain, page, built, Deflate::DEFAULT, budget).unwrap();
     assert_eq!(da_of(&plain, annot), b"0 g");
     assert!(!plain.catalog().unwrap().has("AcroForm"));
 
@@ -552,15 +566,15 @@ fn a_font_of_objects_is_written_with_its_references_its_own() {
         &mut rootless,
         page,
         in_helvetica_of_objects(&da),
-        budget,
         Deflate::DEFAULT,
+        budget,
     );
     assert!(matches!(refused, Err(pdfs::Error::NoCatalog)));
     assert_eq!(rootless.objects().count(), objects);
     assert!(!rootless.get_dict(page).unwrap().has("Annots"));
     let mut fontless = in_helvetica_of_objects(&da);
     fontless.da_font = None;
-    let added = pdfs::build::add_annot(&mut rootless, page, fontless, budget, Deflate::DEFAULT);
+    let added = pdfs::build::add_annot(&mut rootless, page, fontless, Deflate::DEFAULT, budget);
     assert!(added.is_ok());
 }
 

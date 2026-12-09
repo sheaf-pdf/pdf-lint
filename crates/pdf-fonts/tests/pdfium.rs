@@ -195,6 +195,8 @@ fn ours(bytes: &[u8], kind: &str) -> String {
     let reading = Reading::open(bytes, &Options::DEFAULT).expect("a case opens");
     let dict = (&reading)
         .resolve(ObjectId::new(10, 0))
+        .ok()
+        .flatten()
         .and_then(|o| o.as_dict());
     let Some(dict) = dict else {
         return "no font".to_string();

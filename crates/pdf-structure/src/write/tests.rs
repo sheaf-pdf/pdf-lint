@@ -16,10 +16,10 @@ use pdf_crypt::writer::{self, Kind, Settings};
 use pdf_crypt::{Fault, Password, Protection};
 use pdf_filters::{Backend, Filter, Level, Predictor};
 use pdf_fixtures::fixture::{self, Body, Xref};
-use pdf_objects::dict;
 use pdf_objects::fault::Place;
 use pdf_objects::object::{Data, Dict, Form, Object, ObjectId, Span, Str, Stream, Value};
 use pdf_objects::serialize::{self, Encrypt, Refused};
+use pdf_objects::{chain, dict};
 use sha2::{Digest, Sha256};
 
 use super::{Deflate, Encryptor, Entry, Error, Section, Unencryptable};
@@ -2341,7 +2341,7 @@ fn an_encryptor_isnt_had_of_a_locked_plain_or_unsupported_reading() {
         "it's encrypted, and no password opened it, so there's no key to encrypt by"
     );
     assert_eq!(
-        Error::Unsupported(why.clone()).to_string(),
+        chain(&Error::Unsupported(why.clone())).to_string(),
         format!("it's encrypted by a security handler the reader can't open: {why}")
     );
 }
@@ -2422,7 +2422,7 @@ fn what_cant_be_encrypted_is_refused_and_nothing_written() {
         }
     );
     assert_eq!(
-        error.to_string(),
+        chain(&error).to_string(),
         "object 3 0 can't be encrypted: its crypt filter's method or name, /Nonesuch, isn't one"
     );
     // /EFF that isn't a name.
@@ -2445,10 +2445,10 @@ fn what_cant_be_encrypted_is_refused_and_nothing_written() {
     );
     assert_eq!(out, b"%PDF-1.7\n", "nothing written");
     assert_eq!(
-        Error::Encrypt {
+        chain(&Error::Encrypt {
             id: ObjectId::new(3, 0),
             why
-        }
+        })
         .to_string(),
         "object 3 0 can't be encrypted: it's an embedded file's data, and the encryption \
          dictionary's /EFF, which says how that's encrypted, isn't a name"
@@ -4356,7 +4356,7 @@ fn an_rc4_update_changing_a_string_is_refused_and_told_to_reuse_leaks_its_xor() 
                 let why = write::Unencryptable::Keystream;
                 let refused = written.unwrap_err();
                 assert_eq!(refused, Error::Encrypt { id: info, why }, "{name}");
-                let said = refused.to_string();
+                let said = chain(&refused).to_string();
                 assert!(
                     said.starts_with("object 13 0 can't be encrypted: RC4"),
                     "{said}"
@@ -4904,7 +4904,7 @@ fn a_caller_laying_out_writes_the_metadata_s_own_identity_crypt_through_parts_al
                     why: why.clone(),
                 };
                 assert_eq!(direct.err(), Some(refused), "{name}");
-                let said = Error::Encrypt { id: metadata, why }.to_string();
+                let said = chain(&Error::Encrypt { id: metadata, why }).to_string();
                 assert_eq!(
                     said,
                     "object 2 0 can't be encrypted: it's the document's metadata stream, whose own \
@@ -7377,7 +7377,7 @@ fn a_copys_bytes_not_there_to_read_are_refused_each_in_its_words() {
         id: ObjectId::new(4, 0),
     };
     assert_eq!(
-        Error::Uncontained { id, why }.to_string(),
+        chain(&Error::Uncontained { id, why }).to_string(),
         "object 3 0's object stream doesn't read: 4 0 R isn't in the file"
     );
     // Through a whole write: the page given with a record past the end.

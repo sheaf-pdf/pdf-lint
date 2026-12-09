@@ -305,16 +305,16 @@ fn a_stream_past_a_cap_says_so() {
     options.bounds.stream_bytes = 4;
     let pdf = options.from_bytes(&file[..]).unwrap();
     too_large(&pdf.pages().unwrap().get(0).unwrap().content().unwrap_err());
-    // Joined within more, the stream is past the reader's cap alone.
+    // Joined within more, the stream is past the reading's bounds alone.
     match content(&pdf, &Bounds::DEFAULT).unwrap_err() {
         Error::Content(Pushed::Decode(unreadable)) => {
-            assert_eq!(unreadable.why, Why::Capped);
+            assert_eq!(unreadable.why, Why::Bounds);
             assert_eq!(unreadable.id, ObjectId::new(10, 0));
         }
         other => panic!("{other:?}"),
     }
     match pdf.stream(ObjectId::new(10, 0)).unwrap_err() {
-        Error::Unreadable(unreadable) => assert_eq!(unreadable.why, Why::Capped),
+        Error::Unreadable(unreadable) => assert_eq!(unreadable.why, Why::Bounds),
         other => panic!("{other:?}"),
     }
     let whole = pdfs::from_bytes(&file[..]).unwrap();
@@ -400,10 +400,7 @@ fn what_a_page_call_keeps_is_within_the_files_bounds() {
     #[cfg(feature = "text-layout")]
     {
         // Each draw's letter at the same place: none passed over as a duplicate.
-        let opts = pdfs::gfx::TextPageOpts {
-            dedup_overlaps: false,
-            ..pdfs::gfx::TextPageOpts::default()
-        };
+        let opts = pdfs::gfx::TextPageOpts::DEFAULT.with_dedup_overlaps(false);
         past(page.text_page(opts).unwrap_err());
     }
 }
@@ -853,15 +850,15 @@ impl ByteSource for Failing {
     }
 }
 
-/// A source that doesn't give its bytes is an error, never a panic.
+/// A source that doesn't give its bytes is an error, never a panic, the
+/// source's own error its `source()`, said with it.
 #[test]
 fn a_source_that_fails_is_an_error() {
     let refused = pdfs::from_bytes(Failing(4096)).unwrap_err();
     assert!(matches!(refused, Error::Read(_)), "{refused:?}");
-    assert!(
-        refused.to_string().contains("the disk is gone"),
-        "{refused}"
-    );
+    assert_eq!(refused.to_string(), "the file doesn't read");
+    let said = pdfs::pdf_objects::chain(&refused).to_string();
+    assert_eq!(said, "the file doesn't read: the disk is gone");
 }
 
 /// A file opened by its path is read by position, held open, and known by
@@ -968,7 +965,7 @@ fn no_debug_holds_a_files_text_or_a_password() {
         panic!("{xmp}");
     };
     assert_eq!(stopped.read.pdfa_part.as_deref(), Some(MARKER));
-    assert!(xmp.to_string().contains(MARKER));
+    assert!(pdfs::objects::chain(&xmp).to_string().contains(MARKER));
     let error = Error::Content(Pushed::TooLarge(TooLarge { cap: 1 }));
     let debugs = [
         format!("{options:?}"),
@@ -985,4 +982,82 @@ fn no_debug_holds_a_files_text_or_a_password() {
     for debug in debugs {
         assert!(!debug.contains(MARKER), "{debug}");
     }
+}
+
+/// The document's destinations and its open action that don't read are
+/// pdf-semantics' errors, as that crate gives them: a name tree's walk past
+/// the call's budget, which `Error::budget` finds, and an action chain past
+/// its length. Their words are pdf-semantics'.
+#[test]
+fn destinations_and_actions_that_dont_read_are_pdf_semantics_errors() {
+    use pdfs::pdf_semantics::{action, dest};
+
+    let leaves = (0..8u32).map(|i| {
+        let name = Object::text(&format!("d{i}"));
+        let dest = vec![r(3), Object::name("Fit")];
+        (
+            20 + i,
+            Body::from(dict! { "Names" => vec![name, Object::from(dest)] }),
+        )
+    });
+    let mut more: Vec<(u32, Body)> = leaves.collect();
+    more.push((
+        10,
+        Body::from(dict! { "Kids" => (20..28).map(r).collect::<Vec<_>>() }),
+    ));
+    // An open action, the first of a chain one past `ACTION_CHAIN` long.
+    let chain = pdfs::pdf_semantics::ACTION_CHAIN as u32 + 1;
+    for n in 0..chain {
+        let mut action = dict! { "S" => Object::name("Named"), "N" => Object::name("NextPage") };
+        if n + 1 < chain {
+            action.set("Next", r(100 + n + 1));
+        }
+        more.push((100 + n, Body::from(action)));
+    }
+    let mut root = catalog();
+    root.set("Names", dict! { "Dests" => r(10) });
+    root.set("OpenAction", r(100));
+    let file = file_of("1.7", &[dict! {}], &more, root);
+
+    let pdf = pdfs::from_bytes(&file[..]).unwrap();
+    assert_eq!(pdf.pages().unwrap().dests().unwrap().named_len(), 8);
+    let refused = pdf.open_action().unwrap_err();
+    assert!(
+        matches!(
+            refused,
+            Error::Semantics(pdfs::pdf_semantics::Error::Action(action::Error::TooLong))
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(refused.to_string(), action::Error::TooLong.to_string());
+    assert_eq!(refused.budget(), None);
+
+    // The walk a unit of work a node: within too little, refused, the
+    // budget's running out found.
+    let mut refusals = 0;
+    for work in 0.. {
+        let mut options = Options::DEFAULT;
+        options.bounds = Bounds::DEFAULT.with_work(work);
+        let pdf = options.from_bytes(&file[..]).unwrap();
+        let Ok(pages) = pdf.pages() else {
+            continue;
+        };
+        match pages.dests() {
+            Ok(table) => {
+                assert_eq!(table.named_len(), 8);
+                break;
+            }
+            Err(refused) => {
+                let Error::Semantics(pdfs::pdf_semantics::Error::Dest(dest::Error::Budget(spent))) =
+                    &refused
+                else {
+                    panic!("{refused:?}");
+                };
+                assert_eq!(refused.budget(), Some(spent));
+                assert_eq!(refused.to_string(), spent.to_string());
+                refusals += 1;
+            }
+        }
+    }
+    assert!(refusals > 0);
 }

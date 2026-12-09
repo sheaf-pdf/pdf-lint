@@ -9,16 +9,16 @@ use std::collections::BTreeMap;
 use pdf_images::pdf_color::Family;
 use pdf_images::pdf_content_streams::{ResCx, operations};
 use pdf_images::pdf_filters::Level;
-use pdf_images::pdf_objects::fault::Place;
+use pdf_images::pdf_objects::fault::{DecodedSpan, Place};
 use pdf_images::pdf_objects::limits::{Bounds, Budget, BudgetExhausted};
 use pdf_images::pdf_objects::{
     Dict, Object, ObjectId, Resolve, Stream, Unreadable, Why, WithStreams, dict,
 };
 use pdf_images::{
     DecodeOptions, EncodeError, Error, Fault, ImageCodec, JpegColorSpace, MaskSpec, SMaskInData,
-    SampleData, ScrubError, decode_inline, decode_inline_raw, decode_stream, decode_stream_raw,
-    decode_stream_with, decode_xobject, encode_jpeg, encode_jpeg_bytes, encode_raw_flate,
-    encode_rgba_flate,
+    SampleData, ScrubError, decode_inline, decode_inline_raw, decode_inline_raw_with,
+    decode_stream, decode_stream_raw, decode_stream_with, decode_xobject, encode_jpeg,
+    encode_jpeg_bytes, encode_raw_flate, encode_rgba_flate,
 };
 
 fn empty_provider(
@@ -948,6 +948,143 @@ fn stencil_explicit_mask_colorkey_and_smask_matte_compositing() {
     .unwrap();
     let encoded = encode_rgba_flate(&rgba_with_alpha, Level::DEFAULT).unwrap();
     assert!(encoded.smask.is_some());
+}
+
+/// A mask or soft mask that doesn't read, its data or a value of its dictionary, is gone
+/// without, and told, where the file broke it or it's one item past what an item may decode to;
+/// for any other reason it's the image's error, as the caller's to know.
+#[test]
+fn a_mask_that_doesnt_read_goes_without_only_where_the_file_broke_it() {
+    /// Objects whose `failing` doesn't read, for `why`.
+    struct Failing<'a> {
+        objects: &'a BTreeMap<ObjectId, Object>,
+        failing: ObjectId,
+        why: Why,
+    }
+    impl<'a> Resolve<'a> for &'a Failing<'a> {
+        fn resolve(&self, id: ObjectId) -> Result<Option<&'a Object>, Unreadable> {
+            if id == self.failing {
+                return Err(Unreadable::new(id, self.why, "the mask"));
+            }
+            Ok(self.objects.get(&id))
+        }
+    }
+
+    let (mask_id, width_id) = (ObjectId::new(5, 0), ObjectId::new(6, 0));
+    for (key, stencil, fault) in [
+        ("SMask", false, Fault::InvalidSMask),
+        ("Mask", true, Fault::InvalidMask),
+    ] {
+        let mut mask = dict! {
+            "Subtype" => Object::name("Image"), "Width" => Object::reference(6), "Height" => 1,
+        };
+        if stencil {
+            mask.set("ImageMask", true);
+        } else {
+            mask.set("ColorSpace", Object::name("DeviceGray"));
+            mask.set("BitsPerComponent", 8);
+        }
+        let mut objects = BTreeMap::new();
+        objects.insert(mask_id, Object::from(Stream::new(mask, vec![0])));
+        objects.insert(width_id, Object::from(1));
+        let image = Stream::new(
+            dict! {
+                "Subtype" => Object::name("Image"), "Width" => 1, "Height" => 1,
+                "ColorSpace" => Object::name("DeviceGray"), "BitsPerComponent" => 8,
+                key => Object::reference(5),
+            },
+            vec![0x80],
+        );
+        for why in [
+            Why::Damaged,
+            Why::Filter,
+            Why::Limit,
+            Why::Locked,
+            Why::Bounds,
+            Why::Capped,
+            Why::Source,
+            Why::Detached,
+        ] {
+            // Its data doesn't read, then its width.
+            for (data, failing) in [(false, ObjectId::new(9, 0)), (true, width_id)] {
+                let failing = Failing {
+                    objects: &objects,
+                    failing,
+                    why,
+                };
+                let provider = WithStreams::new(&failing, move |id, _| {
+                    if data {
+                        return Ok(vec![0]);
+                    }
+                    Err(Unreadable::new(id, why, "the mask's data"))
+                });
+                let mut faults: Vec<(Place, Fault)> = Vec::new();
+                let read = decode_stream_with(
+                    provider,
+                    &image,
+                    None,
+                    &DecodeOptions::PDFIUM,
+                    &mut Budget::default(),
+                    &mut faults,
+                );
+                let by = if data { "data" } else { "width" };
+                if matches!(why, Why::Damaged | Why::Filter | Why::Limit) {
+                    let read = read.unwrap();
+                    assert_eq!(
+                        read.pixel(0, 0),
+                        Some([128, 128, 128, 255]),
+                        "{key} {by} {why:?}"
+                    );
+                    let told = [(Place::new(Some(mask_id), None), fault)];
+                    assert_eq!(faults, told, "{key} {by} {why:?}");
+                } else {
+                    let err = read.unwrap_err();
+                    assert!(
+                        matches!(&err, Error::Unreadable(u) if u.why == why),
+                        "{key}: {err:?}"
+                    );
+                    assert!(faults.is_empty(), "{key} {by} {why:?}: {faults:?}");
+                }
+            }
+        }
+    }
+}
+
+/// What an inline image tells is placed where the image is in the content it's read from,
+/// which is decoded data and not the file's: `Place::decoded` has the image's range there, no
+/// stream being given, and `Place::at` is none.
+#[test]
+fn an_inline_image_s_faults_are_placed_in_its_decoded_content() {
+    let objects = BTreeMap::new();
+    let provider = empty_provider(&objects);
+    // Its data a sample short, and its `/Decode` one number short.
+    let content = b"q BI /W 2 /H 1 /BPC 8 /CS /G /D [0] /F /AHx ID 80> EI Q";
+    let res = ResCx::none();
+    let mut ops = operations(content, &res, Budget::default());
+    let _ = ops.next(); // `q`
+    let inline = ops.next().unwrap().unwrap().inline_image().unwrap();
+    let at = inline.at();
+    let mut faults: Vec<(Place, Fault)> = Vec::new();
+    decode_inline_raw_with(
+        provider,
+        &inline,
+        content,
+        None,
+        &DecodeOptions::PDFIUM,
+        &mut Budget::default(),
+        &mut faults,
+    )
+    .unwrap();
+    let decoded = Some(DecodedSpan::new(None, at.start, at.end));
+    let told: Vec<Fault> = faults.iter().map(|&(_, fault)| fault).collect();
+    assert!(told.contains(&Fault::InvalidDecode), "{faults:?}");
+    assert!(told.contains(&Fault::ShortStream), "{faults:?}");
+    for (place, _) in &faults {
+        assert_eq!(
+            (place.at(), place.decoded(), place.object),
+            (None, decoded, None)
+        );
+    }
 }
 
 #[test]

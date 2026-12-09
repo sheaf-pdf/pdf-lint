@@ -18,19 +18,15 @@ pub enum Error {
     /// the font's: anything but [`Why::Damaged`](pdf_objects::Why::Damaged), which is
     /// an object that isn't there or a stream whose decode fails before it gives a
     /// byte, and [`Why::Filter`](pdf_objects::Why::Filter), a stream whose filters the
-    /// reader doesn't decode, each read as none. A locked file, a source that failed or
-    /// a cap met, an object or a stream past a cap of what gives it
+    /// reader doesn't decode, each read as none. An object in an object stream through
+    /// such filters, which is `Why::Filter` too, a locked file, a source that failed or
+    /// a cap met, an object or a stream past a cap of what gives it, its reading's
+    /// bounds ([`Why::Bounds`](pdf_objects::Why::Bounds)) or a constant
     /// ([`Why::Capped`](pdf_objects::Why::Capped)), or a stream past the budget's
     /// [`stream_bytes`](pdf_objects::limits::Bounds::stream_bytes) on its own
     /// ([`Why::Limit`](pdf_objects::Why::Limit)), is the caller's to know, not a font
     /// with no widths. It's the first that didn't read, and the whole answer: nothing
     /// is told to the sink after it, and no stream after it is decoded.
-    #[error("{0}")]
-    Unreadable(Unreadable),
-}
-
-impl From<Unreadable> for Error {
-    fn from(unreadable: Unreadable) -> Error {
-        Error::Unreadable(unreadable)
-    }
+    #[error(transparent)]
+    Unreadable(#[from] Unreadable),
 }

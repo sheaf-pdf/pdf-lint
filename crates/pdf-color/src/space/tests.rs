@@ -66,11 +66,7 @@ struct Asked<'c> {
 }
 
 impl Resolve<'static> for Asked<'_> {
-    fn resolve(&self, id: ObjectId) -> Option<&'static Object> {
-        self.try_resolve(id).ok().flatten()
-    }
-
-    fn try_resolve(&self, id: ObjectId) -> Result<Option<&'static Object>, Unreadable> {
+    fn resolve(&self, id: ObjectId) -> Result<Option<&'static Object>, Unreadable> {
         self.asked.borrow_mut().push(id.number);
         if let Some((_, why)) = self.failing.iter().find(|(n, _)| *n == id.number) {
             return Err(Unreadable::new(id, *why, "made to fail"));
@@ -1170,7 +1166,13 @@ fn a_failing_read_in_a_check_reads_alike_under_every_sink() {
             !plain.contains(failing),
             "{text}: {failing} isn't a check's"
         );
-        for why in [Why::Capped, Why::Locked, Why::Source, Why::Damaged] {
+        for why in [
+            Why::Bounds,
+            Why::Capped,
+            Why::Locked,
+            Why::Source,
+            Why::Damaged,
+        ] {
             let asked = RefCell::new(Vec::new());
             let fails = [(*failing, why)];
             let resolver = Asked {
@@ -1199,7 +1201,13 @@ fn a_failing_read_in_a_check_reads_alike_under_every_sink() {
     // What a space holds fails the same under every sink.
     let file = file("[/CalGray 5 0 R]", &["<< /WhitePoint 6 0 R >>", "[1 1 1]"]);
     for failing in [5, 6] {
-        for why in [Why::Capped, Why::Locked, Why::Source] {
+        for why in [
+            Why::Bounds,
+            Why::Capped,
+            Why::Locked,
+            Why::Source,
+            Why::Filter,
+        ] {
             let asked = RefCell::new(Vec::new());
             let fails = [(failing, why)];
             let resolver = Asked {

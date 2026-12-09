@@ -21,7 +21,7 @@ use crate::date::Date;
 use crate::info::{Dated, Len, len};
 use crate::phases::phase;
 use crate::tree::{self, names, write_names};
-use crate::{ByRef, Fault, HOPS, too_long};
+use crate::{ByRef, Fault, reached};
 
 /// Associated-file relationship (`/AFRelationship`, ISO 32000-2 §14.13
 /// Table 43).
@@ -683,38 +683,11 @@ fn say<S: Sink<Fault> + ?Sized>(
     }
 }
 
-fn reached<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
-    objects: &R,
-    value: &'o Object,
-    within: Option<ObjectId>,
-    sink: &mut S,
-) -> Result<Option<(&'o Object, Option<ObjectId>)>, Unreadable> {
-    let (mut at, mut last) = (value, None);
-    for _ in 0..HOPS {
-        match at.value() {
-            Value::Ref(id) => {
-                last = Some(*id);
-                match objects.try_resolve(*id) {
-                    Ok(Some(obj)) => at = obj,
-                    Ok(None) => return Ok(None),
-                    Err(u) if u.why == Why::Damaged => {
-                        say(sink, within, value.at(), Fault::Damaged { id: *id });
-                        return Ok(None);
-                    }
-                    Err(u) => return Err(u),
-                }
-            }
-            Value::Null => return Ok(None),
-            _ => return Ok(Some((at, last.or(within)))),
-        }
-    }
-    Err(too_long(last.unwrap_or(ObjectId::new(0, 0))))
-}
-
 /// Builder describing an embedded file to construct with [`write_embedded`].
 ///
 /// Its `Debug` implementation reports lengths rather than filenames or descriptions.
 #[derive(Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct NewEmbeddedFile {
     /// Filename (`/UF` and ASCII-fallback `/F`).
     pub name: String,
@@ -792,6 +765,7 @@ impl NewEmbeddedFile {
 
 /// Constructed `/EmbeddedFile` stream dictionary and `/Filespec` dictionary.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct WrittenEmbeddedFile {
     /// `/Type /EmbeddedFile` stream dictionary (pair with caller's payload bytes).
     pub stream_dict: Dict,

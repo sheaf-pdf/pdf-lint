@@ -41,7 +41,7 @@ fn a_streams_filters_are_the_readers() {
             let Ok(data) = reading.data(id) else {
                 continue;
             };
-            let resolve = pdf_objects::resolve_fn(|id| (&doc).resolve(id));
+            let resolve = pdf_objects::resolve_fn(|id| crate::read::quiet(&&doc, id));
             let given = match crate::crypt::is_xref(&stream.dict) {
                 true => filters(&stream.dict, None),
                 false => filters(&stream.dict, Some(&resolve)),
@@ -136,7 +136,7 @@ fn an_encryption_dictionarys_values_are_the_readers() {
         assert_eq!(values, stored.values, "{name}");
         let doc = reading.to_document().unwrap();
         let values = encryption(&stored.dict, &mut |id| {
-            (&doc).resolve(id).map(Cow::Borrowed)
+            crate::read::quiet(&&doc, id).map(Cow::Borrowed)
         });
         assert_eq!(values, stored.values, "{name}, through its document");
         if name.ends_with("by reference") {
@@ -177,9 +177,23 @@ fn what_a_viewer_takes_of_a_decode_is_by_its_kind() {
     assert_eq!(why(decode(b"", checksum), false), Err(Why::Damaged));
     let limit = pdf_filters::Fault::Limit;
     assert_eq!(why(decode(b"BT", limit), false), Err(Why::Limit));
-    assert_eq!(why(decode(b"BT", limit), true), Err(Why::Capped));
+    // Past the reading's own cap on a stream's data, its bounds', where the
+    // limit asked for is past it; past a constant of the reader's, more
+    // filters than it takes, capped.
+    assert_eq!(why(decode(b"BT", limit), true), Err(Why::Bounds));
     let io = std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "short");
     assert_eq!(why(Err(Error::Io(io)), false), Err(Why::Source));
+    // Each says why in the words of the error and of each of its sources.
+    let io = std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "short");
+    let said = viewed(id, Err(Error::Io(io)), false).unwrap_err();
+    assert_eq!(
+        &*said.message,
+        "4 0 R doesn't read: the file doesn't read: short"
+    );
+    let said = viewed(id, decode(b"", checksum), false).unwrap_err();
+    let checksummed =
+        format!("4 0 R doesn't read: its data doesn't decode cleanly: filter 0: {checksum}");
+    assert_eq!(&*said.message, checksummed);
     for error in [Error::Locked, Error::Encrypted, Error::Unsupported] {
         assert_eq!(why(Err(error), false), Err(Why::Locked));
     }
@@ -319,10 +333,14 @@ fn a_documents_stream_held_as_bytes_is_decoded_as_a_reading_decodes_it() {
         };
         assert_eq!(read, want, "{what}, written and read");
     }
-    // Past the reader's own cap, which no limit asked for passes.
+    // Past the reader's own cap, the default bounds' item cap, which no
+    // limit asked for passes: a constant, as a document has no bounds to be
+    // opened again with.
     let past = vec![b' '; STREAM + 1];
     let doc = held(Dict::new(), &past);
     assert_eq!(given(&doc, usize::MAX), Err(Why::Capped));
+    let standard = doc.decoded_standard(ObjectId::new(2, 0), usize::MAX);
+    assert_eq!(standard.map(|_| ()).map_err(|u| u.why), Err(Why::Capped));
     assert_eq!(given(&doc, STREAM).map(|d| d.len()), Err(Why::Limit));
     // A stream it holds as a span of a file it hasn't is detached, as one
     // with no data held at all.

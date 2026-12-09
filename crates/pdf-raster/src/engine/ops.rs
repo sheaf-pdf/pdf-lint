@@ -11,7 +11,6 @@ use pdf_gfx::{
     BlendState, Event, ImageDrawn, ImageOf, Matrix, PathDrawn, Point, Rect, Seg, TextShow,
 };
 use pdf_images::DecodeOptions;
-use pdf_objects::Why;
 use pdf_objects::fault::{Place, Sink};
 use pdf_objects::{Object, Resolve, Streams};
 use vello_cpu::Mask;
@@ -22,7 +21,8 @@ use crate::canvas2d::{Canvas2d, outline_verbs_to_bez_path, segs_to_bez_path};
 use crate::engine::sinks::ImageSinkAdapter;
 use crate::engine::stream::render_stream_into;
 use crate::engine::{
-    Decoded, RenderCtx, RenderState, check_cancelled, clamp_device_rect, rect_to_segs,
+    Decoded, RenderCtx, RenderState, check_cancelled, clamp_device_rect, goes_without_or_past,
+    rect_to_segs,
 };
 use crate::error::Error;
 use crate::fallback::FontQuery;
@@ -573,7 +573,7 @@ where
     };
     let font_matrix = Matrix::from_array(fm_arr);
     let type3_res = font
-        .type3_resources_in(objects)
+        .type3_resources_in(objects)?
         .or_else(|| event.at.resources());
     let text_scale = event.state.text.scale;
     let rise = event.state.text.rise;
@@ -611,7 +611,7 @@ where
                     }
                     arc
                 }
-                Err(Decoded::Unreadable(e)) if matches!(e.why, Why::Damaged | Why::Filter) => {
+                Err(Decoded::Unreadable(e)) if e.goes_without() => {
                     sink.fault(Place::new(Some(t3.stream), None), Fault::SkippedStream);
                     state.approximated = true;
                     continue;
@@ -756,12 +756,7 @@ where
                         }
                         arc
                     }
-                    Err(pdf_images::Error::Unreadable(u))
-                        if matches!(
-                            u.why,
-                            Why::Locked | Why::Capped | Why::Source | Why::Detached
-                        ) =>
-                    {
+                    Err(pdf_images::Error::Unreadable(u)) if !goes_without_or_past(&u) => {
                         return Err(Error::Unreadable(u));
                     }
                     Err(_) => {
@@ -789,12 +784,7 @@ where
                 )
             }) {
                 Ok(im) => Arc::new(im),
-                Err(pdf_images::Error::Unreadable(u))
-                    if matches!(
-                        u.why,
-                        Why::Locked | Why::Capped | Why::Source | Why::Detached
-                    ) =>
-                {
+                Err(pdf_images::Error::Unreadable(u)) if !goes_without_or_past(&u) => {
                     return Err(Error::Unreadable(u));
                 }
                 Err(_) => {

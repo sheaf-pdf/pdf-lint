@@ -75,14 +75,9 @@ struct Counting<'c, R> {
 }
 
 impl<'o, R: Resolve<'o>> Resolve<'o> for Counting<'_, R> {
-    fn resolve(&self, id: ObjectId) -> Option<&'o Object> {
+    fn resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
         self.asked.set(self.asked.get() + 1);
         self.objects.resolve(id)
-    }
-
-    fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
-        self.asked.set(self.asked.get() + 1);
-        self.objects.try_resolve(id)
     }
 }
 
@@ -93,11 +88,7 @@ struct Failing {
 }
 
 impl<'o> Resolve<'o> for Failing {
-    fn resolve(&self, _: ObjectId) -> Option<&'o Object> {
-        None
-    }
-
-    fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
+    fn resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
         match self.why {
             Some(why) => Err(Unreadable::new(id, why, "made to fail")),
             None => Ok(None),
@@ -144,7 +135,7 @@ fn a_value<'o, R: Resolve<'o> + Copy>(objects: R, value: &'o Object, most: u32) 
             let id = value
                 .as_reference()
                 .expect("only a reference leads to nothing");
-            assert_eq!(objects.resolve(id), None, "{value:?}");
+            assert_eq!(objects.resolve(id).ok().flatten(), None, "{value:?}");
         }
     }
     assert_eq!(components(objects, value, &mut budget()), Ok(count));
@@ -183,9 +174,16 @@ fn a_value<'o, R: Resolve<'o> + Copy>(objects: R, value: &'o Object, most: u32) 
         nothing,
         "{value:?}"
     );
-    // Each other kind a resolver gives: `Why::Filter` and `Why::Detached` only a
-    // stream's data is.
-    for why in [Why::Capped, Why::Locked, Why::Source] {
+    // Each other kind a resolver gives, `Why::Filter` for an object in an object
+    // stream through a filter the reader doesn't take among them: `Why::Detached`
+    // only a stream's data is.
+    for why in [
+        Why::Bounds,
+        Why::Capped,
+        Why::Locked,
+        Why::Source,
+        Why::Filter,
+    ] {
         let failing = Failing { why: Some(why) };
         let asked = Cell::new(0);
         let counting = Counting {
@@ -211,15 +209,11 @@ struct FailingSome<R> {
 }
 
 impl<'o, R: Resolve<'o>> Resolve<'o> for FailingSome<R> {
-    fn resolve(&self, id: ObjectId) -> Option<&'o Object> {
-        self.try_resolve(id).ok().flatten()
-    }
-
-    fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
+    fn resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
         if id.number.is_multiple_of(self.every) {
             return Err(Unreadable::new(id, self.why, "made to fail"));
         }
-        self.objects.try_resolve(id)
+        self.objects.resolve(id)
     }
 }
 
@@ -322,9 +316,17 @@ fn a_space<'o, R: Resolve<'o> + Copy>(objects: R, value: &'o Object) {
         );
     }
 
-    // Each kind a resolver gives: `Why::Filter` and `Why::Detached` only a stream's
-    // data is.
-    for why in [Why::Damaged, Why::Capped, Why::Locked, Why::Source] {
+    // Each kind a resolver gives, `Why::Filter` for an object in an object stream
+    // through a filter the reader doesn't take among them: `Why::Detached` only a
+    // stream's data is.
+    for why in [
+        Why::Damaged,
+        Why::Bounds,
+        Why::Capped,
+        Why::Locked,
+        Why::Source,
+        Why::Filter,
+    ] {
         for every in [1, 2, 3] {
             let failing = FailingSome {
                 objects,
@@ -595,7 +597,7 @@ pub fn over<'o, R: Resolve<'o> + Copy>(objects: R, trailer: &'o Dict) -> Vec<Cou
     let top = u32::try_from(size).unwrap_or(0).min(NUMBERS);
     let mut counted = Vec::new();
     for number in 1..top {
-        match objects.try_resolve(ObjectId::new(number, 0)) {
+        match objects.resolve(ObjectId::new(number, 0)) {
             Ok(Some(object)) => {
                 let holds = object.as_dict().and_then(|dict| dict.get(b"Resources"));
                 counted.push(Counted {

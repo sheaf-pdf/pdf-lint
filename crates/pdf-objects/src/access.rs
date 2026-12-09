@@ -5,10 +5,10 @@
 //! duplicates, and raw bytes). This module owns the canonical interpretation rules when reading
 //! values through indirect references under [`Rules::Iso`] versus [`Rules::Pdfium`]:
 //!
-//! - **Canonical [`Why`] triage:** every indirect lookup uses [`Resolve::try_resolve`] and
+//! - **Canonical [`Why`] triage:** every indirect lookup uses [`Resolve::resolve`] and
 //!   [`Unreadable::triage`], treating [`Why::Damaged`] as recoverable (absent + [`Fault::Damaged`])
-//!   while propagating [`Why::Limit`], [`Why::Capped`], [`Why::Locked`], [`Why::Source`],
-//!   [`Why::Filter`], and [`Why::Detached`].
+//!   while propagating [`Why::Limit`], [`Why::Bounds`], [`Why::Capped`], [`Why::Locked`],
+//!   [`Why::Source`], [`Why::Filter`], and [`Why::Detached`].
 //! - **Bounded reference following:** [`follow`]/[`follow_with`], [`follow_non_null`],
 //!   [`follow_id`], and 1-hop [`direct`] (`CPDF_Object::GetDirect`).
 //! - **Dual-mode typed extraction:** [`integer_for`] (`GetIntegerFor`), [`i64_for`],
@@ -179,7 +179,7 @@ pub fn pdfium_real_text(value: f32) -> String {
     }
 }
 
-/// Resolves `id` via `objects.try_resolve` and triages [`Unreadable`] canonically:
+/// Resolves `id` via `objects.resolve` and triages [`Unreadable`] canonically:
 /// `Damaged` emits [`Fault::Damaged`] and yields `Ok(None)`, while all other [`Why`] categories
 /// propagate as `Err`.
 fn resolve_triaged<'o, R, S>(
@@ -193,7 +193,7 @@ where
     R: Resolve<'o> + ?Sized,
     S: Sink<Fault> + ?Sized,
 {
-    match objects.try_resolve(id) {
+    match objects.resolve(id) {
         Ok(found) => Ok(found),
         Err(unreadable) => match unreadable.triage() {
             Triage::Damaged(u) => {
@@ -210,8 +210,8 @@ where
 ///
 /// # Errors
 ///
-/// Propagates non-recoverable [`Unreadable`] failures ([`Why::Limit`], [`Why::Capped`],
-/// [`Why::Locked`], [`Why::Source`], [`Why::Filter`], [`Why::Detached`]).
+/// Propagates non-recoverable [`Unreadable`] failures ([`Why::Limit`], [`Why::Bounds`],
+/// [`Why::Capped`], [`Why::Locked`], [`Why::Source`], [`Why::Filter`], [`Why::Detached`]).
 pub fn follow<'o, R: Resolve<'o>>(
     objects: R,
     value: &'o Object,
@@ -1534,11 +1534,7 @@ mod tests {
     }
 
     impl<'o> Resolve<'o> for &'o MixedStore {
-        fn resolve(&self, id: ObjectId) -> Option<&'o Object> {
-            self.objects.get(&id)
-        }
-
-        fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
+        fn resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
             if let Some(&why) = self.errors.get(&id) {
                 return Err(Unreadable::new(id, why, "unreadable test object"));
             }

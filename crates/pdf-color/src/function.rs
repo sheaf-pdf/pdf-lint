@@ -327,9 +327,13 @@ impl Function {
     ///
     /// # Errors
     ///
-    /// Returns [`Unreadable`] for non-recoverable reader failures (`Why::Capped`, `Why::Locked`,
-    /// `Why::Source`, `Why::Detached`). Damaged objects/streams (`Why::Damaged`, `Why::Filter`)
-    /// and a stream past its limit (`Why::Limit`) report a [`Fault`] and return `Ok(None)`.
+    /// Returns [`Unreadable`] for non-recoverable reader failures: an object that doesn't read
+    /// for any reason but `Why::Damaged` (`Why::Filter`, an object in an object stream through
+    /// a filter the reader doesn't take, `Why::Bounds`, `Why::Capped`, `Why::Locked`,
+    /// `Why::Source`), and a stream's data that doesn't for `Why::Bounds`, `Why::Capped`,
+    /// `Why::Locked`, `Why::Source` or `Why::Detached`. A damaged object or stream, a stream's
+    /// data through a filter the reader doesn't take (`Why::Filter`), and a stream past its
+    /// limit (`Why::Limit`) report a [`Fault`] and return `Ok(None)`.
     pub fn read<'o, O, S>(
         objects: O,
         value: &'o Object,

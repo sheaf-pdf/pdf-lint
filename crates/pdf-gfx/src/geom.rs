@@ -547,6 +547,9 @@ impl Matrix {
 
 /// Clockwise quarter-turn page rotation, matching PDF's `/Rotate` entry
 /// (ISO 32000-2, §7.7.3.3).
+///
+/// Exhaustive on purpose: a page turns by a multiple of 90°, so there are
+/// four, and a caller that maps them matches each.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Rotation {
     /// `0°` (upright).
@@ -752,12 +755,17 @@ impl PageGeom {
     /// Populates optional `/BleedBox`, `/TrimBox`, and `/ArtBox` (ISO 32000-2,
     /// §14.11.2) from the page dictionary `page_dict`, resolving indirect
     /// array references via `objects`.
+    ///
+    /// A box whose object doesn't read, for any reason, is none, as PDFium's
+    /// `GetBox` reads one that doesn't load: none of the three is drawn by,
+    /// and a page's geometry is had whatever they are.
     #[must_use]
     pub fn with_page_boxes<'o>(mut self, objects: impl Resolve<'o>, page_dict: &'o Dict) -> Self {
         let box_for = |key: &[u8]| -> Option<Rect> {
             let val = page_dict.get(key)?;
             let resolved = match val.as_reference() {
-                Some(id) => objects.resolve(id)?,
+                // Quiet on purpose, as the doc says: none of these is drawn by.
+                Some(id) => objects.resolve(id).ok().flatten()?,
                 None => val,
             };
             Rect::from_pdf_array(resolved.as_array()?)

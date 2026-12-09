@@ -188,7 +188,7 @@ impl Walked {
     /// for the file's bytes.
     fn of_reading<S: pdfs::pdf_structure::read::ByteSource>(pdf: &Pdf<S>) -> Walked {
         let reading = pdf.reading();
-        let object = |id: ObjectId| reading.resolve(id).unwrap();
+        let object = |id: ObjectId| reading.resolve(id).unwrap().unwrap();
         let named = |dict: &Dict, key: &str| dict.get(key).and_then(Object::as_reference).unwrap();
         let pages = pdf.pages().unwrap();
         let page = pages.get(0).unwrap().attributes();
@@ -305,7 +305,7 @@ fn an_update_writes_the_font() {
     let updated = [&base[..], &update].concat();
     assert_eq!(texts(&updated), ["Before".to_owned(), TEXTS.concat()]);
     let id = number(&font);
-    assert!(pdf.reading().resolve(id).is_none(), "not in the file read");
+    assert_eq!(pdf.reading().resolve(id), Ok(None), "not in the file read");
     let read = pdfs::from_bytes(&updated[..]).unwrap();
     assert_eq!(page_font(&read, 1).id(), Some(id));
     widths_are_the_programs(&page_font(&read, 1), font.program(), &TEXTS);
@@ -345,7 +345,7 @@ fn a_font_never_drawn_in_is_written() {
     add(&mut doc, Canvas::new());
     let file = doc.to_bytes().unwrap();
     let pdf = pdfs::from_bytes(&file[..]).unwrap();
-    let written = pdf.reading().resolve(number(&font)).unwrap();
+    let written = pdf.reading().resolve(number(&font)).unwrap().unwrap();
     let written = written.as_dict().unwrap();
     assert_eq!(
         written.get("Subtype").unwrap().as_name(),
@@ -362,8 +362,9 @@ fn page_ids_place_the_pages_but_not_the_font() {
     let font = doc.embed_font(program(1000)).unwrap();
     add(&mut doc, drawn_at(&font, &TEXTS[..1]));
     assert_eq!(doc.page_ids().unwrap().len(), 1);
-    assert!(
-        doc.structure().resolve(number(&font)).is_none(),
+    assert_eq!(
+        doc.structure().resolve(number(&font)),
+        Ok(None),
         "not written"
     );
     add(&mut doc, drawn_at(&font, &TEXTS[1..]));
@@ -375,10 +376,15 @@ fn page_ids_place_the_pages_but_not_the_font() {
 fn widths(file: &[u8], font: &EmbeddedFont) -> Vec<Object> {
     let pdf = pdfs::from_bytes(file).unwrap();
     let reading = pdf.reading();
-    let type0 = reading.resolve(number(font)).unwrap().as_dict().unwrap();
+    let type0 = reading
+        .resolve(number(font))
+        .unwrap()
+        .unwrap()
+        .as_dict()
+        .unwrap();
     let descendants = type0.get("DescendantFonts").unwrap().as_array().unwrap();
     let cid = reading.resolve(descendants[0].as_reference().unwrap());
-    let cid = cid.unwrap().as_dict().unwrap();
+    let cid = cid.unwrap().unwrap().as_dict().unwrap();
     cid.get("W").unwrap().as_array().unwrap().to_vec()
 }
 
@@ -596,7 +602,7 @@ fn form_text(pdf: &Pdf<&[u8]>, id: ObjectId) -> (String, Vec<ObjectId>) {
     use pdfs::objects::limits::Budget;
 
     let reading = pdf.reading();
-    let form = reading.resolve(id).unwrap().as_stream().unwrap();
+    let form = reading.resolve(id).unwrap().unwrap().as_stream().unwrap();
     assert_eq!(
         form.dict.get("Subtype").unwrap().as_name(),
         Some(&b"Form"[..])
@@ -760,7 +766,7 @@ fn annotations_text_in_an_embedded_font_reads_back() {
     // to `.notdef` and the glyphs the three drew.
     let reading = pdf.reading();
     let type0s = reading.ids().filter(|&id| {
-        let dict = reading.resolve(id).and_then(Object::as_dict);
+        let dict = reading.resolve(id).ok().flatten().and_then(Object::as_dict);
         dict.is_some_and(|dict| {
             dict.get("Type").and_then(Object::as_name) == Some(&b"Font"[..])
                 && dict.get("Subtype").and_then(Object::as_name) == Some(&b"Type0"[..])
@@ -768,7 +774,7 @@ fn annotations_text_in_an_embedded_font_reads_back() {
     });
     assert_eq!(type0s.collect::<Vec<_>>(), [embedded]);
     let programs = reading.ids().filter(|&id| {
-        let dict = reading.resolve(id).and_then(Object::as_dict);
+        let dict = reading.resolve(id).ok().flatten().and_then(Object::as_dict);
         dict.is_some_and(|dict| dict.get("FontFile2").is_some())
     });
     assert_eq!(programs.count(), 1);

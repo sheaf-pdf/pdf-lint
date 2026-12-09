@@ -32,8 +32,8 @@ struct FuzzStore {
 }
 
 impl<'o> Resolve<'o> for &'o FuzzStore {
-    fn resolve(&self, id: ObjectId) -> Option<&'o Object> {
-        self.objects.get(&id)
+    fn resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
+        Ok(self.objects.get(&id))
     }
 }
 
@@ -451,7 +451,85 @@ mod tests {
             b"\x03q 10 10 40 40 re W n 0 0 1 rg 0 0 64 64 re f Q\x00".to_vec(),
             b"\x04/Pattern cs /P1 scn 0 0 32 32 re f /Sh1 sh1 0 0 rg 0 0 4 4 re f".to_vec(),
             b"\x05q /GS1 gs 16 0 0 16 4 4 cm /Im1 Do /Fm1 Do Q1 1 1 rg 0 0 32 32 re f".to_vec(),
+            a_field_in_the_page_s_font(),
         ]
+    }
+
+    /// A file whose page draws in a font that tells faults, and whose text
+    /// field has no appearance and a `/DA` naming the same font object: so
+    /// [`over`] makes the field's appearance in the font the page's text
+    /// read, through one cache.
+    fn a_field_in_the_page_s_font() -> Vec<u8> {
+        use pdf_fixtures::fixture::Body;
+
+        let font = dict! { "F1" => Object::reference(5) };
+        let rect = [10, 30, 150, 60].map(Object::from).to_vec();
+        pdf_fixtures::fixture::file(
+            "1.7",
+            &[
+                (
+                    1,
+                    Body::Object(Object::from(dict! {
+                        "Type" => Object::name("Catalog"),
+                        "Pages" => Object::reference(2),
+                        "AcroForm" => dict! {
+                            "Fields" => vec![Object::reference(6)],
+                            "DR" => dict! { "Font" => font.clone() },
+                        },
+                    })),
+                ),
+                (
+                    2,
+                    Body::Object(Object::from(dict! {
+                        "Type" => Object::name("Pages"),
+                        "Kids" => vec![Object::reference(3)],
+                        "Count" => 1,
+                        "MediaBox" => [0, 0, 200, 100].map(Object::from).to_vec(),
+                    })),
+                ),
+                (
+                    3,
+                    Body::Object(Object::from(dict! {
+                        "Type" => Object::name("Page"),
+                        "Parent" => Object::reference(2),
+                        "Contents" => Object::reference(4),
+                        "Resources" => dict! { "Font" => font },
+                        "Annots" => vec![Object::reference(6)],
+                    })),
+                ),
+                (
+                    4,
+                    Body::Stream(dict! {}, b"BT /F1 12 Tf 4 4 Td (Hi) Tj ET".to_vec()),
+                ),
+                // Its `/Widths` short of `/LastChar`, which is told.
+                (
+                    5,
+                    Body::Object(Object::from(dict! {
+                        "Type" => Object::name("Font"),
+                        "Subtype" => Object::name("Type1"),
+                        "BaseFont" => Object::name("Helvetica"),
+                        "FirstChar" => 32,
+                        "LastChar" => 126,
+                        "Widths" => vec![Object::from(600); 2],
+                    })),
+                ),
+                (
+                    6,
+                    Body::Object(Object::from(dict! {
+                        "Type" => Object::name("Annot"),
+                        "Subtype" => Object::name("Widget"),
+                        "FT" => Object::name("Tx"),
+                        "T" => Object::text("t"),
+                        "V" => Object::text("Hello"),
+                        "Rect" => rect,
+                        "DA" => Object::text("/F1 12 Tf 0 g"),
+                        "P" => Object::reference(3),
+                    })),
+                ),
+            ],
+            dict! { "Root" => Object::reference(1) },
+            pdf_fixtures::fixture::Xref::Table,
+        )
     }
 
     #[test]
@@ -515,6 +593,10 @@ mod tests {
             dict! { "Root" => Object::reference(1) },
             pdf_fixtures::fixture::Xref::Table,
         );
+        let reading =
+            pdf_structure::Reading::open(&pdf_bytes, &pdf_structure::Options::default()).unwrap();
+        over(&reading, reading.trailer().dict());
+        let pdf_bytes = a_field_in_the_page_s_font();
         let reading =
             pdf_structure::Reading::open(&pdf_bytes, &pdf_structure::Options::default()).unwrap();
         over(&reading, reading.trailer().dict());

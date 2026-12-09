@@ -63,9 +63,13 @@ pub enum Fault {
         /// Dictionary key name (`"L"`, `"CL"`, `"Vertices"`, or `"InkList"`).
         key: &'static str,
     },
-    /// A `/DA` default appearance string failed to lex or lacked a valid `Tf`
-    /// font operator.
-    InvalidDefaultAppearance,
+    /// What departs from ISO 32000-2, §12.7.4.3, in a `/DA` default appearance
+    /// string, as `pdf_gfx::DefaultAppearance::parse_with` tells it: a string
+    /// that doesn't lex or passes a cap of the lexer's, an operator ignored or a
+    /// `Tf` read in part for an operand it needs, a `Tr` outside `0..=7`, or no
+    /// `Tf` naming a font, each with its byte offset in the string where it has
+    /// one.
+    DefaultAppearance(pdf_gfx::Fault),
     /// Both `/Dest` and `/A` are present on a `/Link` annotation (forbidden by
     /// ISO 32000-2 §12.5.6.5 Table 176).
     LinkHasBothDestAndAction,
@@ -104,7 +108,9 @@ impl fmt::Debug for Fault {
             Self::InvalidPoints { key } => {
                 f.debug_struct("InvalidPoints").field("key", key).finish()
             }
-            Self::InvalidDefaultAppearance => f.write_str("InvalidDefaultAppearance"),
+            Self::DefaultAppearance(inner) => {
+                f.debug_tuple("DefaultAppearance").field(inner).finish()
+            }
             Self::LinkHasBothDestAndAction => f.write_str("LinkHasBothDestAndAction"),
             Self::InvalidReplyChain => f.write_str("InvalidReplyChain"),
             Self::Semantics(inner) => f.debug_tuple("Semantics").field(inner).finish(),
@@ -133,9 +139,26 @@ impl fmt::Display for Fault {
             Self::InvalidPoints { key } => {
                 write!(f, "annotation /{key} point array is invalid")
             }
-            Self::InvalidDefaultAppearance => {
-                f.write_str("annotation /DA default appearance string is invalid")
-            }
+            // `pdf_gfx::Fault` has no `Display`: its `/DA` departures are
+            // worded here.
+            Self::DefaultAppearance(inner) => match inner {
+                pdf_gfx::Fault::DefaultAppearanceUnreadable(error) => {
+                    write!(f, "a default appearance string can't be read: {error}")
+                }
+                pdf_gfx::Fault::DefaultAppearanceOperand { at, operator } => write!(
+                    f,
+                    "a default appearance string's {} at byte {at} lacks an operand it needs",
+                    operator.name().unwrap_or("operator")
+                ),
+                pdf_gfx::Fault::DefaultAppearanceTextMode { at } => write!(
+                    f,
+                    "a default appearance string's Tr at byte {at} gives no text rendering mode"
+                ),
+                pdf_gfx::Fault::DefaultAppearanceNoFont => {
+                    f.write_str("a default appearance string names no font")
+                }
+                _ => f.write_str("a default appearance string departs from its form"),
+            },
             Self::LinkHasBothDestAndAction => {
                 f.write_str("Link annotation specifies both /Dest and /A")
             }

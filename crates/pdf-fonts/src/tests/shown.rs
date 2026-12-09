@@ -52,11 +52,7 @@ impl File {
 }
 
 impl<'o> Resolve<'o> for &'o File {
-    fn resolve(&self, id: ObjectId) -> Option<&'o Object> {
-        self.try_resolve(id).ok().flatten()
-    }
-
-    fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
+    fn resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
         let file: &'o File = self;
         if let Some((unresolved, why)) = file.unresolved
             && unresolved == id

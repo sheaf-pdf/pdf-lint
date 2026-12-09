@@ -69,7 +69,7 @@ use std::ptr;
 use pdf_arlington::Latin;
 use pdf_fonts::{Error, Fault, Font};
 use pdf_objects::limits::Budget;
-use pdf_objects::{Resolve, Streams, Unreadable, Why, WithStreams};
+use pdf_objects::{Resolve, Streams, Triage, Unreadable, Why, WithStreams};
 use unicode_script::{Script, UnicodeScript};
 
 use super::content::times;
@@ -154,7 +154,7 @@ fn unread(error: &Error) -> &'static str {
         Error::Budget(_) => BUDGET,
         Error::Unreadable(unreadable) => match unreadable.why {
             Why::Locked => LOCKED,
-            Why::Limit | Why::Capped => CAPPED,
+            Why::Limit | Why::Capped | Why::Bounds => CAPPED,
             Why::Source | Why::Detached => UNGIVEN,
             _ => UNREAD,
         },
@@ -184,15 +184,20 @@ fn kind_key(fault: &Fault) -> Option<&'static str> {
 /// spells, as PDFium does, or a name through a reference to a reference,
 /// which ISO 32000-2 follows to its end (7.3.10) and pdf-fonts no further
 /// than the first; `Err` where the reference leads to an object that
-/// doesn't read for what isn't the file's fault.
+/// doesn't read for what isn't the file's fault, as the read triage has it
+/// ([`Unreadable::triage`]): a damaged object is none, as pdf-fonts reads
+/// it.
 fn subtype<'a>(source: &'a dyn Source, font: &'a Dict) -> Result<Option<&'a [u8]>, Unreadable> {
     let Some(written) = font.get(b"Subtype") else {
         return Ok(None);
     };
     let named = match written.as_reference() {
-        Some(id) => match source.try_resolve(id) {
-            Err(unreadable) if unreadable.why != Why::Damaged => return Err(unreadable),
-            resolved => resolved.ok().flatten(),
+        Some(id) => match source.resolve(id).map_err(Unreadable::triage) {
+            Ok(named) => named,
+            Err(Triage::Damaged(_)) => None,
+            Err(Triage::Limit(unreadable) | Triage::Propagate(unreadable)) => {
+                return Err(unreadable);
+            }
         },
         None => Some(written),
     };
@@ -367,6 +372,9 @@ fn asked<'a>(
     source: &'a dyn Source,
     font: &'a Dict,
 ) -> Option<(&'a Object, Option<ObjectId>, bool)> {
+    // A `/Subtype` that doesn't read for what isn't the file's fault is no
+    // kind here, so nothing is asked of the descriptor: the font is read,
+    // which stops there, and is counted (`of_a_kind`).
     let (holder, composite) = match subtype(source, font).ok().flatten()? {
         b"TrueType" => (font, false),
         b"Type0" => {
@@ -688,6 +696,16 @@ mod tests {
 
     /// A `/ToUnicode`'s data, as each stream here holds it.
     const PLAIN: &[u8] = b"1 beginbfchar <41> <0041> endbfchar";
+
+    /// A font past the reading's bounds is told in the words of one past a
+    /// constant cap, or past the caller's limit.
+    #[test]
+    fn past_the_readings_bounds_is_said_as_past_a_cap() {
+        for why in [Why::Limit, Why::Bounds, Why::Capped] {
+            let error = Error::Unreadable(Unreadable::new(ObjectId::new(4, 0), why, "past"));
+            assert_eq!(unread(&error), CAPPED, "{why:?}");
+        }
+    }
 
     /// What [`decoded`] gives of stream `id` of `source`, within `limit`,
     /// its data or why there's none, and whether it noted that the source
@@ -2042,8 +2060,10 @@ mod tests {
     /// `/Subtype`. Nor one through a reference to a reference, which ISO
     /// 32000-2 follows to a TrueType font's and pdf-fonts doesn't, so what
     /// would be found of that is missed, and its descriptor's `/CapHeight`
-    /// can't be told. Through one reference it's read; and where that leads
-    /// to an object that takes a password, it's read and counted.
+    /// can't be told. Through one reference it's read; where that leads to
+    /// a damaged object, it names no kind, as pdf-fonts reads it (the read
+    /// triage); and where it leads to an object that takes a password, it's
+    /// read and counted.
     #[test]
     fn a_font_whose_subtype_names_no_kind_of_font_isn_t_read() {
         // A Type 0 font, its /Subtype as `subtype` writes it, its CIDFont's
@@ -2114,6 +2134,18 @@ mod tests {
         let chained = truetype("/Subtype 8 0 R", &[(8, "9 0 R"), (9, "/TrueType")]);
         let checked = report(&chained, &ALL);
         assert_eq!(found_in(&chained, &checked), [], "{checked}");
+        assert_eq!(unread_fonts(&checked), [], "{checked}");
+        // Through one reference to an object that doesn't parse: damaged,
+        // which pdf-fonts reads as no /Subtype, so it names no kind of font
+        // and isn't read, nor counted, though as a Type 1 font, as the walk
+        // and pdf-fonts would both take it, its /FirstChar is past a byte's
+        // codes.
+        let past = calibri("TrueType", "/FirstChar 300 /LastChar 300 /Widths [500]")
+            .replace("/Subtype /TrueType", "/Subtype 8 0 R");
+        let objects = [(4, past.as_str()), DESCRIPTOR, (8, "<< /X ) >>")];
+        let damaged = fonts("1.7", "/F1 4 0 R", &objects);
+        let checked = report(&damaged, &ALL);
+        assert_eq!(found_in(&damaged, &checked), [], "{checked}");
         assert_eq!(unread_fonts(&checked), [], "{checked}");
 
         // Its descriptor without /CapHeight, the font drawing A in

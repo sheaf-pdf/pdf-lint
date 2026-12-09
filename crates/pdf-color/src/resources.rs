@@ -553,11 +553,7 @@ mod tests {
     struct LockedFive<'m>(&'m BTreeMap<ObjectId, Object>);
 
     impl<'m> Resolve<'m> for LockedFive<'m> {
-        fn resolve(&self, id: ObjectId) -> Option<&'m Object> {
-            self.0.get(&id)
-        }
-
-        fn try_resolve(&self, id: ObjectId) -> Result<Option<&'m Object>, Unreadable> {
+        fn resolve(&self, id: ObjectId) -> Result<Option<&'m Object>, Unreadable> {
             match id.number {
                 5 => Err(Unreadable::new(id, Why::Locked, "it's locked")),
                 _ => Ok(self.0.get(&id)),
@@ -642,11 +638,7 @@ mod tests {
     }
 
     impl<'a> Resolve<'a> for &Failing<'_> {
-        fn resolve(&self, _: ObjectId) -> Option<&'a Object> {
-            None
-        }
-
-        fn try_resolve(&self, id: ObjectId) -> Result<Option<&'a Object>, Unreadable> {
+        fn resolve(&self, id: ObjectId) -> Result<Option<&'a Object>, Unreadable> {
             self.asked.set(self.asked.get() + 1);
             Err(Unreadable::new(id, self.why, "it fails"))
         }
@@ -663,7 +655,13 @@ mod tests {
             };
             assert_eq!(Spaces::read(&damaged, Some(&resources)), Ok(None), "{text}");
             assert_eq!(asked.get(), 1);
-            for why in [Why::Capped, Why::Locked, Why::Source] {
+            for why in [
+                Why::Bounds,
+                Why::Capped,
+                Why::Locked,
+                Why::Source,
+                Why::Filter,
+            ] {
                 let failing = Failing { why, asked: &asked };
                 let error = Spaces::read(&failing, Some(&resources)).expect_err(text);
                 assert_eq!((error.id, error.why), (ObjectId::new(5, 0), why), "{text}");

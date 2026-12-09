@@ -298,9 +298,17 @@ impl Reserved {
     /// in memory ([`Res::of`]), so a page's image is never taken for
     /// another file's at the same place. What the references a name
     /// follows end at is read and copied once, however many names bind it,
-    /// and the copy shared. So it costs what the dictionary and what it
-    /// binds hold, in time and in memory: an image's data in memory that a
-    /// writer's name binds is copied.
+    /// and the copy shared, and a chain that ends at none, through a loop or
+    /// past [`HOPS`], is followed once from where it starts. So it costs what
+    /// the dictionary and what it binds hold, in time and in memory: an
+    /// image's data in memory that a writer's name binds is copied.
+    ///
+    /// It never fails. An object on the way that doesn't read, for any
+    /// reason ([`Resolve::resolve`]), is read as none, which keeps clear
+    /// of more, not less: a name bound through it is reserved by its
+    /// reference alone, which no resource but that reference may take, and a
+    /// dictionary that doesn't read reserves none of its names, where the
+    /// caller, which adds the writer's names to it, can't read it either.
     #[must_use]
     pub fn read<'r, 'o: 'r, R: Resolve<'o>>(objects: R, resources: Option<&'r Object>) -> Reserved {
         phase!(DEBUG, "reserved");
@@ -373,28 +381,34 @@ fn writers(name: &[u8]) -> bool {
 
 /// A resource of a copy of what `bound` binds, followed as [`direct`]
 /// follows it, where it's told by what it is ([`told_by_content`]); each
-/// object the references end at read and copied once, kept in `told`.
+/// object the references end at read and copied once, kept in `told` by
+/// the last reference, and a chain that ends at none, in a loop, past
+/// `hops` or at an object that isn't there, kept by its first, so it's
+/// followed once from there.
 fn by_content<'r, 'o: 'r, R: Resolve<'o>>(
     objects: &R,
     bound: &'r Object,
     told: &mut BTreeMap<ObjectId, Option<Res>>,
     hops: usize,
 ) -> Option<Res> {
-    let mut object = bound;
-    let mut last = None;
+    let mut object = Some(bound);
+    let (mut first, mut last) = (None, None);
     for _ in 0..hops {
-        let Value::Ref(id) = object.value() else {
+        let Some(Value::Ref(id)) = object.map(Object::value) else {
             break;
         };
         if let Some(known) = told.get(id) {
             return known.clone();
         }
-        object = objects.resolve(*id)?;
-        last = Some(*id);
+        (first, last) = (first.or(Some(*id)), Some(*id));
+        object = read(objects, *id);
     }
-    if matches!(object.value(), Value::Ref(_)) {
+    let Some(object) = object.filter(|object| !matches!(object.value(), Value::Ref(_))) else {
+        if let Some(first) = first {
+            told.insert(first, None);
+        }
         return None;
-    }
+    };
     let res = told_by_content(object).then(|| Res::held([object.clone()]));
     if let Some(last) = last {
         told.insert(last, res.clone());
@@ -412,11 +426,18 @@ fn direct<'r, 'o: 'r, R: Resolve<'o>>(
 ) -> Option<&'r Object> {
     for _ in 0..hops {
         match object.value() {
-            Value::Ref(id) => object = objects.resolve(*id)?,
+            Value::Ref(id) => object = read(objects, *id)?,
             _ => return Some(object),
         }
     }
     (!matches!(object.value(), Value::Ref(_))).then_some(object)
+}
+
+/// Object `id`, or none where it isn't there or doesn't read, for any
+/// reason: [`Reserved::read`] keeps clear of what it can't read
+/// ([`Reserved::read`]'s doc says how), so it needn't know why.
+fn read<'o, R: Resolve<'o>>(objects: &R, id: ObjectId) -> Option<&'o Object> {
+    objects.resolve(id).ok().flatten()
 }
 
 /// Whether `object` is told by what it is: it refers to no other object,

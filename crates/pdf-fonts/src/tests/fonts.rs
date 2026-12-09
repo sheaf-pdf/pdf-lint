@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use pdf_objects::fault::{Place, Sink};
-use pdf_objects::limits::{Budget, BudgetExhausted};
+use pdf_objects::limits::{Bounds, Budget, BudgetExhausted};
 use pdf_objects::object::Stream;
 use pdf_objects::{Dict, Object, ObjectId, Resolve, Streams, Unreadable, Why, WithStreams, dict};
 
@@ -43,9 +43,9 @@ impl Pdf {
 }
 
 impl<'o> Resolve<'o> for &'o Pdf {
-    fn resolve(&self, id: ObjectId) -> Option<&'o Object> {
+    fn resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
         let pdf: &'o Pdf = self;
-        pdf.objects.get(&id)
+        Ok(pdf.objects.get(&id))
     }
 }
 
@@ -1292,6 +1292,252 @@ fn fonts_are_read_once() {
     assert!(std::ptr::eq(&*by_ref, again.get(f2)));
     assert!(get(&Object::from(1), budget).is_none());
 }
+/// A font read through `Fonts` for a sink that wants its faults tells it what a reading
+/// of it tells, the same faults at the same places and in the same order, the first
+/// time and each time after; each use charges what reading it cost, as one read for `()`
+/// does, what the faults hold not among it; and a sink that wants none is told none.
+#[test]
+fn a_kept_font_tells_its_faults_to_each_sink_that_wants_them() {
+    let (mut pdf, fonts) = fonts_that_reach();
+    let fonts: Vec<(Dict, ObjectId)> = fonts
+        .into_iter()
+        .map(|(font, _)| (font.clone(), pdf.add_object(font)))
+        .collect();
+    let mut told_any = false;
+    for (font, id) in &fonts {
+        let mut direct = Vec::new();
+        let read = Font::read(&pdf, font, &mut bytes(BUDGET), &mut direct).unwrap();
+        told_any |= !direct.is_empty();
+        let cached = Fonts::default();
+        let by_ref = Object::from(*id);
+        let mut first: Option<Arc<Font>> = None;
+        for _ in 0..2 {
+            let mut told = Vec::new();
+            let mut budget = bytes(BUDGET);
+            let got = cached.get_with(&pdf, &by_ref, &mut budget, &mut told);
+            let got = got.unwrap().unwrap();
+            assert_eq!(told, direct, "{id:?}");
+            assert_eq!(budget.bytes_used(), read.cost(), "{id:?}");
+            let first = first.get_or_insert_with(|| got.clone());
+            assert!(Arc::ptr_eq(first, &got));
+        }
+        let mut budget = bytes(BUDGET);
+        let unwanted = cached.get_with(&pdf, &by_ref, &mut budget, &mut Unwanting);
+        assert!(Arc::ptr_eq(&unwanted.unwrap().unwrap(), &first.unwrap()));
+        assert_eq!(budget.bytes_used(), read.cost(), "{id:?}");
+        // Kept with its faults, a use for `()` costs what any use costs.
+        let mut budget = bytes(BUDGET);
+        cached.get(&pdf, &by_ref, &mut budget).unwrap();
+        assert_eq!(budget.bytes_used(), read.cost(), "{id:?}");
+        // Read for `()` first, its faults aren't kept, and it costs what it cost.
+        let mut budget = bytes(BUDGET);
+        Fonts::default().get(&pdf, &by_ref, &mut budget).unwrap();
+        assert_eq!(budget.bytes_used(), read.cost(), "{id:?}");
+    }
+    assert!(told_any, "some font of them tells a fault");
+}
+
+/// A font `Fonts::get` kept, so without its faults, is read once more for the first
+/// sink that wants them, and kept as it was, with them: neither a sink that wants them
+/// after nor `Fonts::get` reads it again.
+#[test]
+fn a_font_kept_without_its_faults_is_read_once_more_for_them() {
+    let (mut pdf, fonts) = fonts_that_reach();
+    let (font, _) = &fonts[0];
+    let id = pdf.add_object(font.clone());
+    let mut direct = Vec::new();
+    Font::read(&pdf, font, &mut bytes(BUDGET), &mut direct).unwrap();
+    assert!(!direct.is_empty());
+    let asked = Cell::new(0);
+    let counting = Counting {
+        pdf: &pdf,
+        asked: &asked,
+    };
+    let (cached, by_ref) = (Fonts::default(), Object::from(id));
+    let kept = cached.get(counting, &by_ref, &mut bytes(BUDGET)).unwrap();
+    let once = asked.get();
+    assert!(once > 0);
+    let mut told = Vec::new();
+    let again = cached.get_with(counting, &by_ref, &mut bytes(BUDGET), &mut told);
+    assert_eq!(told, direct);
+    assert_eq!(asked.get(), 2 * once, "read once more");
+    assert!(Arc::ptr_eq(&kept.unwrap(), &again.unwrap().unwrap()));
+    let mut told = Vec::new();
+    cached
+        .get_with(counting, &by_ref, &mut bytes(BUDGET), &mut told)
+        .unwrap();
+    cached.get(counting, &by_ref, &mut bytes(BUDGET)).unwrap();
+    assert_eq!(told, direct);
+    assert_eq!(asked.get(), 2 * once, "and no more");
+}
+
+/// A font kept without its faults, read once more for a sink that wants them, is charged
+/// what a use for `()` is charged, and runs out where that use does, of memory or of
+/// work, the same error, telling nothing and reading nothing: so what a call spends, and
+/// whether it runs out, doesn't rest on its sink.
+#[test]
+fn a_font_read_once_more_for_its_faults_is_charged_as_a_use() {
+    let (mut pdf, fonts) = fonts_that_reach();
+    // A Type 1 program is charged work, and its `/Widths` short of `/LastChar` is told.
+    #[cfg(feature = "programs")]
+    let worked = {
+        let program = crate::fixture::type1_lookups_program(100);
+        let mut font = over_program(&mut pdf, "Type1", "FontFile", program, 32, None);
+        font.set("LastChar", 126);
+        font.set("Widths", vec![Object::from(500); 2]);
+        Some(font)
+    };
+    #[cfg(not(feature = "programs"))]
+    let worked = None;
+    let fonts = fonts.into_iter().map(|(font, _)| font).chain(worked);
+    let (mut short_of_memory, mut short_of_work, mut told_any) = (false, false, false);
+    for font in fonts {
+        let id = pdf.add_object(font.clone());
+        let mut direct = Vec::new();
+        Font::read(&pdf, &font, &mut bytes(BUDGET), &mut direct).unwrap();
+        told_any |= !direct.is_empty();
+        let asked = Cell::new(0);
+        let counting = Counting {
+            pdf: &pdf,
+            asked: &asked,
+        };
+        let (cached, by_ref) = (Fonts::default(), Object::from(id));
+        let kept = cached
+            .get(counting, &by_ref, &mut bytes(BUDGET))
+            .unwrap()
+            .unwrap();
+        let (cost, work) = (kept.cost(), kept.work());
+        let once = asked.get();
+        let mut budgets = Vec::new();
+        if let Some(less) = cost.checked_sub(1) {
+            budgets.push(bytes(less));
+            short_of_memory = true;
+        }
+        if let Some(less) = work.checked_sub(1) {
+            budgets.push(Bounds::DEFAULT.with_work(less).budget());
+            short_of_work = true;
+        }
+        for short in budgets {
+            let (mut quiet, mut loud) = (short.clone(), short.clone());
+            let used = cached.get(counting, &by_ref, &mut quiet);
+            let mut told = Vec::new();
+            let wanted = cached.get_with(counting, &by_ref, &mut loud, &mut told);
+            assert!(matches!(used, Err(Error::Budget(_))), "{used:?}");
+            assert_eq!(wanted.unwrap_err(), used.unwrap_err());
+            assert!(told.is_empty());
+            assert_eq!(asked.get(), once, "nothing read");
+            assert_eq!(
+                (loud.bytes_used(), loud.work_used()),
+                (short.bytes_used(), short.work_used())
+            );
+        }
+        let room = Bounds::DEFAULT.with_memory(cost).with_work(work).budget();
+        let (mut quiet, mut loud) = (room.clone(), room);
+        let mut told = Vec::new();
+        let wanted = cached.get_with(counting, &by_ref, &mut loud, &mut told);
+        assert!(Arc::ptr_eq(&wanted.unwrap().unwrap(), &kept));
+        assert_eq!(told, direct);
+        assert_eq!(asked.get(), 2 * once, "read once more, for its faults");
+        cached.get(counting, &by_ref, &mut quiet).unwrap();
+        assert_eq!((loud.bytes_used(), loud.work_used()), (cost, work));
+        assert_eq!(
+            (quiet.bytes_used(), quiet.work_used()),
+            (loud.bytes_used(), loud.work_used())
+        );
+    }
+    assert!(short_of_memory && told_any);
+    assert!(short_of_work || !cfg!(feature = "programs"));
+}
+
+/// A font by number whose object is damaged is none, and a sink that wants faults is
+/// told so; one that doesn't read for another reason is the `Err`, telling nothing.
+#[test]
+fn a_font_whose_object_doesn_t_read_is_said_through_the_cache() {
+    let mut pdf = Pdf::default();
+    let id = pdf.add_object(
+        dict! { "Subtype" => Object::name("Type1"), "BaseFont" => Object::name("Helvetica") },
+    );
+    let by_ref = Object::from(id);
+    let failing = |why| Failing {
+        pdf: &pdf,
+        failing: id,
+        why,
+    };
+    let mut told = Vec::new();
+    let got = Fonts::default().get_with(failing(Why::Damaged), &by_ref, &mut bytes(0), &mut told);
+    assert!(got.unwrap().is_none());
+    assert_eq!(told, [(Place::new(Some(id), None), Fault::Damaged { id })]);
+    let got = Fonts::default().get(failing(Why::Damaged), &by_ref, &mut bytes(0));
+    assert!(got.unwrap().is_none());
+    let mut told = Vec::new();
+    let got = Fonts::default().get_with(failing(Why::Locked), &by_ref, &mut bytes(0), &mut told);
+    assert!(matches!(got, Err(Error::Unreadable(u)) if u.why == Why::Locked));
+    assert!(told.is_empty());
+}
+
+/// A style hint PDFium's font loader doesn't read, whose object doesn't read, is no hint,
+/// whatever the reason, and tells nothing: the font reads as it would without it.
+#[test]
+fn a_style_hint_that_doesn_t_read_is_no_hint_unsaid() {
+    let mut pdf = Pdf::default();
+    let weight = pdf.add_object(Object::from(700));
+    let descriptor = pdf.add_object(dict! { "FontWeight" => weight });
+    let font = dict! {
+        "Subtype" => Object::name("TrueType"), "BaseFont" => Object::name("Foo"),
+        "FontDescriptor" => descriptor,
+    };
+    let unhinted = dict! {
+        "Subtype" => Object::name("TrueType"), "BaseFont" => Object::name("Foo"),
+        "FontDescriptor" => pdf.add_object(dict! {}),
+    };
+    let mut alike = Vec::new();
+    let without = Font::read(&pdf, &unhinted, &mut bytes(BUDGET), &mut alike).unwrap();
+    for why in [Why::Damaged, Why::Source, Why::Locked, Why::Bounds] {
+        let objects = Failing {
+            pdf: &pdf,
+            failing: weight,
+            why,
+        };
+        let mut told = Vec::new();
+        let read = Font::read(objects, &font, &mut bytes(BUDGET), &mut told).unwrap();
+        assert_eq!(read.style(), without.style(), "{why:?}");
+        assert_eq!(told.len(), alike.len(), "{why:?}: {told:?}");
+    }
+    // Read whole, the weight says it's bold, which the one that doesn't read can't.
+    let whole = Font::read(&pdf, &font, &mut bytes(BUDGET), &mut ()).unwrap();
+    assert_ne!(whole.style(), without.style());
+}
+
+/// A Type 3 font's resources, where they're an object of their own: none where that's
+/// damaged, as PDFium reads it, and where it doesn't read for the caller's reason,
+/// that.
+#[test]
+fn a_type3_fonts_resources_say_why_they_dont_read() {
+    let mut pdf = Pdf::default();
+    let resources = pdf.add_object(dict! {});
+    let font = dict! {
+        "Subtype" => Object::name("Type3"), "Resources" => resources,
+        "FontMatrix" => vec![
+            Object::from(0.001), Object::from(0), Object::from(0),
+            Object::from(0.001), Object::from(0), Object::from(0),
+        ],
+    };
+    let read = font_of(&pdf, font);
+    assert!(read.type3_resources_in(&pdf).unwrap().is_some());
+    let said = |why| {
+        let objects = Failing {
+            pdf: &pdf,
+            failing: resources,
+            why,
+        };
+        read.type3_resources_in(objects)
+            .map(|r| r.is_some())
+            .map_err(|u| u.why)
+    };
+    assert_eq!(said(Why::Damaged), Ok(false));
+    assert_eq!(said(Why::Bounds), Err(Why::Bounds));
+}
+
 /// A font a spent budget cut short isn't kept: its Type 1 program, refused past what's
 /// left of the work, is read again by the next call with room, and that reading kept.
 #[cfg(feature = "programs")]
@@ -1312,7 +1558,7 @@ fn a_font_a_spent_budget_cut_is_not_kept() {
         })
         .into();
     let fonts = Fonts::default();
-    let mut no_work = pdf_objects::limits::Bounds::DEFAULT.with_work(0).budget();
+    let mut no_work = Bounds::DEFAULT.with_work(0).budget();
     let cut = fonts.get(&pdf, &font, &mut no_work).unwrap().unwrap();
     assert_eq!(cut.program(), FontProgram::Capped);
     let read = fonts
@@ -1676,11 +1922,7 @@ struct Failing<'o> {
 }
 
 impl<'o> Resolve<'o> for Failing<'o> {
-    fn resolve(&self, id: ObjectId) -> Option<&'o Object> {
-        self.try_resolve(id).ok().flatten()
-    }
-
-    fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
+    fn resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
         if id == self.failing {
             return Err(Unreadable::new(id, self.why, "it doesn't read"));
         }
@@ -1801,7 +2043,7 @@ fn each_why_over_a_failing_resolver() {
     let (pdf, fonts) = fonts_that_reach();
     for (font, reached) in &fonts {
         for &failing in reached {
-            for why in [Why::Capped, Why::Locked, Why::Source] {
+            for why in [Why::Bounds, Why::Capped, Why::Locked, Why::Source] {
                 let objects = Failing {
                     pdf: &pdf,
                     failing,
@@ -1846,7 +2088,7 @@ fn fonts_and_their_scope_say_why_a_font_doesn_t_read() {
     let held = pdf.add_object(dict! { "Font" => named });
     let resources = Object::from(held);
     let by_ref = Object::from(font);
-    for why in [Why::Capped, Why::Locked, Why::Source] {
+    for why in [Why::Bounds, Why::Capped, Why::Locked, Why::Source] {
         for failing in [font, named, held] {
             let objects = Failing {
                 pdf: &pdf,
@@ -1936,10 +2178,10 @@ fn a_scope_reads_a_font_that_doesn_t_read_once() {
 
 /// A font trusts no `Streams`: what's given past what was asked is too large, the
 /// budget as it was, and what's given within it is charged; what's past a cap of what
-/// gives it (`Why::Capped`), takes a password or is of a source that failed is the
-/// `Err`, the caller's to know, as an object past a cap is; and a stream that's
-/// damaged, or through a filter the reader doesn't decode, is none, what the font makes
-/// of none told and nothing of the stream's own.
+/// gives it (`Why::Bounds`, `Why::Capped`), takes a password or is of a source that
+/// failed is the `Err`, the caller's to know, as an object past a cap is; and a stream
+/// that's damaged, or through a filter the reader doesn't decode, is none, what the font
+/// makes of none told and nothing of the stream's own.
 #[test]
 fn a_font_holds_a_streams_to_what_it_asked() {
     let mut pdf = Pdf::default();
@@ -1973,7 +2215,7 @@ fn a_font_holds_a_streams_to_what_it_asked() {
     let (font, _) = read(&given(Why::Limit), &mut budget, &mut Vec::new());
     assert!(out(font.err()));
     assert_eq!(budget.bytes_remaining(), 100);
-    for why in [Why::Capped, Why::Locked, Why::Source] {
+    for why in [Why::Bounds, Why::Capped, Why::Locked, Why::Source] {
         let mut budget = bytes(100);
         let (font, _) = read(&given(why), &mut budget, &mut Vec::new());
         let unreadable = Unreadable::new(to_unicode, why, "no");
@@ -1990,11 +2232,11 @@ fn a_font_holds_a_streams_to_what_it_asked() {
     }
 }
 
-/// A stream past a cap of what gives it (`Why::Capped`) is what the reading comes to, as
-/// a locked one is: the `Err`, naming it, and the budget as it was. The reading goes on
-/// past it as if it weren't there, but decodes no stream after it and tells nothing
-/// after it: here a `/ToUnicode`, then the CMap, never asked for, and a `/W` cut short,
-/// none of them told, as what it would tell is of no font of the file's.
+/// A stream past a cap of what gives it (`Why::Bounds`, `Why::Capped`) is what the reading
+/// comes to, as a locked one is: the `Err`, naming it, and the budget as it was. The
+/// reading goes on past it as if it weren't there, but decodes no stream after it and
+/// tells nothing after it: here a `/ToUnicode`, then the CMap, never asked for, and a
+/// `/W` cut short, none of them told, as what it would tell is of no font of the file's.
 #[test]
 fn a_font_reads_on_past_a_capped_stream() {
     let mut pdf = Pdf::default();
@@ -2012,7 +2254,7 @@ fn a_font_reads_on_past_a_capped_stream() {
         "Subtype" => Object::name("Type0"), "BaseFont" => Object::name("Foo"), "Encoding" => cmap,
         "DescendantFonts" => vec![Object::from(cid_font)], "ToUnicode" => to_unicode,
     };
-    for why in [Why::Capped, Why::Locked] {
+    for why in [Why::Bounds, Why::Capped, Why::Locked] {
         let asked = RefCell::new(Vec::new());
         let objects = WithStreams::new(&pdf, |id, limit| {
             asked.borrow_mut().push(id);
@@ -2066,7 +2308,13 @@ fn a_failed_reading_tells_what_it_found_before_it() {
     assert_eq!(read(None), (None, whole));
     let damaged = vec![Fault::Encoding, Fault::ToUnicode, Fault::NoWidths];
     assert_eq!(read(Some(Why::Damaged)), (None, damaged));
-    for why in [Why::Capped, Why::Locked, Why::Source, Why::Detached] {
+    for why in [
+        Why::Bounds,
+        Why::Capped,
+        Why::Locked,
+        Why::Source,
+        Why::Detached,
+    ] {
         let (error, told) = read(Some(why));
         let failed = Unreadable::new(to_unicode, why, "no");
         assert_eq!(error, Some(Error::Unreadable(failed)));
@@ -2134,7 +2382,7 @@ fn a_program_that_doesn_t_read_is_told_where_it_s_the_file_s() {
                 "{why:?}"
             );
         }
-        for why in [Why::Capped, Why::Locked, Why::Source] {
+        for why in [Why::Bounds, Why::Capped, Why::Locked, Why::Source] {
             let failed = Error::Unreadable(Unreadable::new(file, why, "no"));
             // Its data past a cap, and its object: alike, nothing told.
             let (program, budget, told) = read(fine, Some(why));
@@ -3234,9 +3482,9 @@ struct Counting<'c, 'o> {
 }
 
 impl<'o> Resolve<'o> for Counting<'_, 'o> {
-    fn resolve(&self, id: ObjectId) -> Option<&'o Object> {
+    fn resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
         self.asked.set(self.asked.get() + 1);
-        self.pdf.objects.get(&id)
+        Ok(self.pdf.objects.get(&id))
     }
 }
 
@@ -5016,9 +5264,9 @@ fn streams_go_on_the_type_and_a_font_is_read_over_a_reference() {
         objects: HashMap<ObjectId, Object>,
     }
     impl<'o> Resolve<'o> for &'o Source {
-        fn resolve(&self, id: ObjectId) -> Option<&'o Object> {
+        fn resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
             let source: &'o Source = self;
-            source.objects.get(&id)
+            Ok(source.objects.get(&id))
         }
     }
     impl Streams for Source {
@@ -5303,7 +5551,7 @@ mod reading {
         assert_eq!(budget.bytes_remaining(), PLAIN.len() - 1);
 
         let with = WithReading::new(&file[..], &Options::DEFAULT).unwrap();
-        let dict = (&with).resolve(ObjectId::new(1, 0)).unwrap();
+        let dict = (&with).resolve(ObjectId::new(1, 0)).unwrap().unwrap();
         let dict = dict.as_dict().unwrap();
         let read = |budget: &mut Budget| Font::read(&with, dict, budget, &mut Vec::new());
         let mut budget = bytes(PLAIN.len());

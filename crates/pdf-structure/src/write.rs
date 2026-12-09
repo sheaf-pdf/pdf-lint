@@ -61,10 +61,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use pdf_crypt::KeyCheck;
 use pdf_filters::{Backend, Encoder, Level, Prediction, Unencodable};
-use pdf_objects::Resolve;
 use pdf_objects::object::{Dict, Object, ObjectId, Span, Value};
 use pdf_objects::serialize::{self, Refused, Renumber};
 use pdf_objects::version::Version;
+use pdf_objects::{Resolve, Unreadable};
 use sha2::{Digest, Sha256};
 
 use crate::crypt::Get;
@@ -675,6 +675,7 @@ mod sealed {
     use std::collections::HashMap;
 
     use pdf_crypt::KeyCheck;
+    use pdf_objects::Unreadable;
     use pdf_objects::object::{Object, ObjectId, Span};
 
     use super::Error;
@@ -687,8 +688,9 @@ mod sealed {
         /// otherwise ([`Error::Placed`]).
         fn data(&self, id: ObjectId, span: Span) -> Result<Cow<'_, [u8]>, Error>;
 
-        /// Object `id`, as the reading reads and keeps it.
-        fn object(&self, id: ObjectId) -> Option<&Object>;
+        /// Object `id`, as the reading reads and keeps it, or why it
+        /// doesn't read ([`Resolve::resolve`](pdf_objects::Resolve::resolve)).
+        fn object(&self, id: ObjectId) -> Result<Option<&Object>, Unreadable>;
 
         /// Which reading it is, which its records name.
         fn id(&self) -> SourceId;
@@ -743,11 +745,11 @@ impl<S: ByteSource> sealed::Reads for Reading<S> {
         }
         Reading::data(self, id).map_err(|why| Error::Data {
             id,
-            why: why.to_string(),
+            why: pdf_objects::chain(&why).to_string(),
         })
     }
 
-    fn object(&self, id: ObjectId) -> Option<&Object> {
+    fn object(&self, id: ObjectId) -> Result<Option<&Object>, Unreadable> {
         let reading: &Reading<S> = self;
         reading.resolve(id)
     }
@@ -784,7 +786,8 @@ impl<S: ByteSource> sealed::Reads for Reading<S> {
 
     fn metadata(&self) -> Option<ObjectId> {
         let reading: &Reading<S> = self;
-        let get: Get<'_, '_, std::convert::Infallible> = &|id| Ok(reading.resolve(id));
+        // Found as the reading finds it to decrypt (`read::quiet`).
+        let get: Get<'_, '_, std::convert::Infallible> = &|id| Ok(crate::read::quiet(&reading, id));
         let Ok(metadata) = crate::crypt::metadata_stream(self.trailer().dict(), get);
         metadata
     }
@@ -826,7 +829,10 @@ impl<S: ByteSource> sealed::Reads for Reading<S> {
     }
 }
 
-/// Why the writer wrote nothing.
+/// Why the writer wrote nothing. One that holds another error with words
+/// of its own gives that error as its `source()`, not in its own words, and
+/// one that adds no words is that error ([`Error::Serialize`]):
+/// [`chain`](pdf_objects::chain) writes it with its sources.
 /// Not exhaustive, as more of what the writer refuses may be told apart.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
@@ -849,19 +855,21 @@ pub enum Error {
     },
     /// A value that pdf-objects' writer refuses: its error, which says
     /// why and in which object.
-    #[error("{0}")]
-    Serialize(serialize::Error),
-    /// Data that pdf-filters doesn't encode as it was asked to: its error.
-    #[error("data that doesn't encode: {0}")]
-    Unencodable(Unencodable),
+    #[error(transparent)]
+    Serialize(#[from] serialize::Error),
+    /// Data that pdf-filters doesn't encode as it was asked to: its error,
+    /// its `source()`.
+    #[error("data that doesn't encode")]
+    Unencodable(#[source] Unencodable),
     /// A string or a stream's data of object `id`, in a file written
-    /// encrypted, that isn't encrypted, and why: nothing is written in the
-    /// clear in its place.
-    #[error("object {} {} can't be encrypted: {why}", id.number, id.generation)]
+    /// encrypted, that isn't encrypted, and why, its `source()`: nothing is
+    /// written in the clear in its place.
+    #[error("object {} {} can't be encrypted", id.number, id.generation)]
     Encrypt {
         /// The object.
         id: ObjectId,
         /// Why.
+        #[source]
         why: Unencryptable,
     },
     /// An encrypted file that no password opened, whether its strings and
@@ -871,9 +879,10 @@ pub enum Error {
     Locked,
     /// An encrypted file whose security handler the reader can't open, and
     /// why ([`Encryptor::of`]), as its reading says it
-    /// ([`Encryption::Unsupported`](crate::Encryption::Unsupported)).
-    #[error("it's encrypted by a security handler the reader can't open: {0}")]
-    Unsupported(Unsupported),
+    /// ([`Encryption::Unsupported`](crate::Encryption::Unsupported)), its
+    /// `source()`.
+    #[error("it's encrypted by a security handler the reader can't open")]
+    Unsupported(#[source] Unsupported),
     /// An object number a written file may not use: 0, which heads the
     /// free list (ISO 32000-2, 7.5.4), or one at or past [`NUMBERS`], which
     /// a whole file's section would list every number up to.
@@ -968,7 +977,8 @@ pub enum Error {
     Data {
         /// The stream.
         id: ObjectId,
-        /// Why, the reading's error's words.
+        /// Why, the reading's error's words with each of its sources'
+        /// ([`chain`](pdf_objects::chain)).
         why: String,
     },
     /// A catalog that isn't among what's written, nor in the reading
@@ -1016,12 +1026,14 @@ pub enum Error {
     },
     /// The object stream object `id` was read from, decoded again to copy
     /// its bytes ([`Body::Read`]), doesn't read or decode as it did when
-    /// the object was read, and why: so the file isn't as it was then.
-    #[error("object {} {}'s object stream doesn't read: {why}", id.number, id.generation)]
+    /// the object was read, and why, its `source()`: so the file isn't as
+    /// it was then.
+    #[error("object {} {}'s object stream doesn't read", id.number, id.generation)]
     Uncontained {
         /// The object.
         id: ObjectId,
         /// Why its object stream doesn't read.
+        #[source]
         why: Unread,
     },
     /// An object as read ([`Body::Read`]) given with a record of another
@@ -1451,11 +1463,14 @@ impl<'b> Given<'b> {
     }
 }
 
+/// An object it's given, else the reading's, or why that doesn't read, as
+/// the reading says ([`sealed::Reads::object`]).
 impl<'b> Resolve<'b> for Given<'b> {
-    fn resolve(&self, id: ObjectId) -> Option<&'b Object> {
-        match self.index.get(&id) {
-            Some(&i) => Some(self.bodies[i].1.object()),
-            None => self.from?.object(id),
+    fn resolve(&self, id: ObjectId) -> Result<Option<&'b Object>, Unreadable> {
+        match (self.index.get(&id), self.from) {
+            (Some(&i), _) => Ok(Some(self.bodies[i].1.object())),
+            (None, Some(from)) => from.object(id),
+            (None, None) => Ok(None),
         }
     }
 }

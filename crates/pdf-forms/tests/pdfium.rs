@@ -107,7 +107,7 @@ fn forms_answer(bytes: &[u8]) -> String {
     let form = Form::read(objects, catalog, Rules::Pdfium, &mut Budget::default()).unwrap();
 
     let follow = |object: &Object| match object.as_reference() {
-        Some(id) => objects.resolve(id).cloned(),
+        Some(id) => objects.resolve(id).ok().flatten().cloned(),
         None => Some(object.clone()),
     };
     let annots = page.get("Annots").and_then(follow);
@@ -761,7 +761,7 @@ fn esc_writes_long_strings_by_their_hash() {
 #[cfg(feature = "text-layout")]
 #[test]
 fn standard_faces_heights_are_the_recorded_ones() {
-    use pdf_forms::pdf_fonts::Std14;
+    use pdf_forms::pdf_fonts::{Fonts, Std14};
     use pdf_forms::pdf_gfx::{DefaultAppearance, LayoutFont};
 
     let recorded: HashMap<String, String> = read_tsv::<2>("chromium-8152.txt")
@@ -805,6 +805,7 @@ fn standard_faces_heights_are_the_recorded_ones() {
             .field_font(
                 &reading,
                 &font_name,
+                &Fonts::default(),
                 Rules::Pdfium,
                 &mut Budget::default(),
                 &mut told,
@@ -1325,7 +1326,7 @@ const PRESS_PARTS: [&str; 2] = ["as", "v"];
 /// a string in parentheses, `none`, or `other`.
 fn value_word<'o>(objects: impl Resolve<'o>, object: Option<&'o Object>) -> String {
     let object = match object.map(|o| (o, o.as_reference())) {
-        Some((_, Some(id))) => objects.resolve(id),
+        Some((_, Some(id))) => objects.resolve(id).ok().flatten(),
         Some((object, None)) => Some(object),
         None => None,
     };
@@ -1367,7 +1368,7 @@ fn pressed_here(name: &str) -> (Vec<String>, Vec<(String, String)>) {
     let annots = page
         .get("Annots")
         .and_then(|object| match object.as_reference() {
-            Some(id) => objects.resolve(id),
+            Some(id) => objects.resolve(id).ok().flatten(),
             None => Some(object),
         })
         .and_then(Object::as_array)
@@ -1401,7 +1402,7 @@ fn pressed_here(name: &str) -> (Vec<String>, Vec<(String, String)>) {
     let mut states = Vec::new();
     for entry in annots {
         let annot = match entry.as_reference() {
-            Some(id) => objects.resolve(id),
+            Some(id) => objects.resolve(id).ok().flatten(),
             None => Some(entry),
         };
         let mut word = value_word(
@@ -1734,7 +1735,7 @@ mod buttons_here {
         let annots = page
             .get("Annots")
             .and_then(|object| match object.as_reference() {
-                Some(id) => objects.resolve(id),
+                Some(id) => objects.resolve(id).ok().flatten(),
                 None => Some(object),
             });
         let bounds = Bounds::DEFAULT;
@@ -1787,10 +1788,11 @@ mod buttons_here {
                     (true, None) => b"Yes".to_vec(),
                 };
                 let made = appearance::toggle_for_widget(
+                    objects,
                     &form,
                     field,
                     widget,
-                    objects,
+                    &Fonts::default(),
                     Rules::Pdfium,
                     &mut bounds.budget(),
                     &mut (),
@@ -1815,18 +1817,19 @@ mod buttons_here {
                 });
             } else {
                 let read = appearance::widget_push(
+                    objects,
                     field,
                     widget,
-                    objects,
                     Rules::Pdfium,
                     &mut bounds.budget(),
                     &mut (),
                 );
                 let made = appearance::push_for_widget(
+                    objects,
                     &form,
                     field,
                     widget,
-                    objects,
+                    &Fonts::default(),
                     Rules::Pdfium,
                     &mut bounds.budget(),
                     &mut (),
@@ -2300,6 +2303,7 @@ mod choices_here {
     use std::fs;
 
     use pdf_forms::appearance;
+    use pdf_forms::pdf_fonts::Fonts;
     use pdf_forms::pdf_gfx::LayoutFont;
     use pdf_forms::pdf_objects::limits::{Bounds, Budget};
     use pdf_forms::pdf_objects::pdf_tokenizer::Rules;
@@ -2366,7 +2370,7 @@ mod choices_here {
         let annots = page
             .get("Annots")
             .and_then(|object| match object.as_reference() {
-                Some(id) => objects.resolve(id),
+                Some(id) => objects.resolve(id).ok().flatten(),
                 None => Some(object),
             });
         let bounds = Bounds::DEFAULT;
@@ -2402,10 +2406,11 @@ mod choices_here {
                 ascent: 0.0,
             };
             let made_here = appearance::choice_for_widget(
+                objects,
                 &form,
                 field,
                 &widget,
-                objects,
+                &Fonts::default(),
                 Rules::Pdfium,
                 &mut bounds.budget(),
                 &mut (),
@@ -2956,9 +2961,9 @@ mod made_here {
     ) -> Result<Made, String> {
         let bounds = Bounds::DEFAULT;
         let read = appearance::widget_text(
+            objects,
             field,
             widget,
-            objects,
             Rules::Pdfium,
             None,
             &mut bounds.budget(),
@@ -2966,10 +2971,11 @@ mod made_here {
         )
         .map_err(|e| e.to_string())?;
         let made = appearance::text_for_widget(
+            objects,
             form,
             field,
             widget,
-            objects,
+            &Fonts::default(),
             Rules::Pdfium,
             None,
             &mut bounds.budget(),
@@ -3092,7 +3098,7 @@ mod made_here {
         let annots = page
             .get("Annots")
             .and_then(|object| match object.as_reference() {
-                Some(id) => objects.resolve(id),
+                Some(id) => objects.resolve(id).ok().flatten(),
                 None => Some(object),
             });
         let mut made = Vec::new();
@@ -3889,6 +3895,8 @@ mod written {
             let reading = Reading::open(&bytes[..], &read::Options::DEFAULT).unwrap();
             let page = (&reading)
                 .resolve(ObjectId::new(3, 0))
+                .ok()
+                .flatten()
                 .and_then(Object::as_dict)
                 .unwrap();
             let content = page

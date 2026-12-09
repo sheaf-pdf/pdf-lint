@@ -209,6 +209,8 @@ fn pdfium_oracle_rubric_conforming_wild_and_iso_normative_suites() {
     let reading = Reading::open(&core_pdf, &Options::DEFAULT).unwrap();
     let page_res = (&reading)
         .resolve(ObjectId::new(3, 0))
+        .ok()
+        .flatten()
         .and_then(Object::as_dict)
         .and_then(|d| d.get(b"Resources"));
     let spaces = Spaces::read(&reading, page_res).unwrap().unwrap();
@@ -295,6 +297,8 @@ fn pdfium_oracle_rubric_conforming_wild_and_iso_normative_suites() {
     let wild_reading = Reading::open(&wild_pdf, &Options::DEFAULT).unwrap();
     let wild_res = (&wild_reading)
         .resolve(ObjectId::new(3, 0))
+        .ok()
+        .flatten()
         .and_then(Object::as_dict)
         .and_then(|d| d.get(b"Resources"));
     let wild_spaces = Spaces::read(&wild_reading, wild_res).unwrap().unwrap();
@@ -436,6 +440,8 @@ fn pdfium_oracle_icc_swatch_strip_matches_chromium_8152() {
     let reading = Reading::open(&pdf, &Options::DEFAULT).unwrap();
     let page_res = (&reading)
         .resolve(ObjectId::new(3, 0))
+        .ok()
+        .flatten()
         .and_then(Object::as_dict)
         .and_then(|d| d.get(b"Resources"));
     let spaces = Spaces::read(&reading, page_res).unwrap().unwrap();
@@ -575,6 +581,8 @@ fn pdfium_oracle_verifies_off_grid_cmyk_lab_whitepoint_short_c1_and_indirect_n()
     let reading = Reading::open(&pdf, &Options::DEFAULT).unwrap();
     let page_res = (&reading)
         .resolve(ObjectId::new(3, 0))
+        .ok()
+        .flatten()
         .and_then(Object::as_dict)
         .and_then(|d| d.get(b"Resources"));
     let spaces = Spaces::read(&reading, page_res).unwrap().unwrap();
@@ -583,7 +591,7 @@ fn pdfium_oracle_verifies_off_grid_cmyk_lab_whitepoint_short_c1_and_indirect_n()
     // `PreparedSpace::prepare` under `Rules::Pdfium` (matching `shape` and live PDFium), while
     // loading under `Rules::Iso`!
     let si_val = spaces.get(b"SI").unwrap().value;
-    let fn7 = (&reading).resolve(ObjectId::new(7, 0)).unwrap();
+    let fn7 = (&reading).resolve(ObjectId::new(7, 0)).unwrap().unwrap();
     assert!(
         Function::read(
             &reading,

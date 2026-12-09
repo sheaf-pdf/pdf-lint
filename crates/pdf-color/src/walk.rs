@@ -5,7 +5,7 @@ use std::borrow::Cow;
 
 use pdf_objects::fault::{Place, Sink};
 use pdf_objects::limits::{Budget, WORK_BYTES};
-use pdf_objects::{Object, ObjectId, Resolve, Span, Stream, Streams, Unreadable, Why};
+use pdf_objects::{Object, ObjectId, Resolve, Span, Stream, Streams, Triage, Unreadable, Why};
 
 use crate::fault::Fault;
 
@@ -93,17 +93,17 @@ where
             }
             return Ok(Reached::Stopped);
         }
-        match objects.try_resolve(id) {
+        match objects.resolve(id).map_err(Unreadable::triage) {
             Ok(Some(next)) => {
                 path.push(id);
                 object = next;
             }
             Ok(None) => return Ok(Reached::Nothing),
-            Err(e) if e.why == Why::Damaged => {
+            Err(Triage::Damaged(_)) => {
                 say(sink, path, object.at(), Fault::Damaged { id });
                 return Ok(Reached::Stopped);
             }
-            Err(e) => return Err(e),
+            Err(Triage::Limit(e) | Triage::Propagate(e)) => return Err(e),
         }
     }
     Ok(Reached::At(object))
@@ -113,9 +113,12 @@ where
 pub(crate) enum StreamDecodeErr {
     /// Decoded data exceeded `limit` bytes.
     Limit,
-    /// Stream was damaged, unfilterable without an `ObjectId`, or detached.
+    /// Stream was damaged, through a filter the reader doesn't take
+    /// ([`Unreadable::goes_without`]), unfilterable without an `ObjectId`, or
+    /// detached.
     Corrupt,
-    /// Non-recoverable reader failure (`Locked`, `Capped`, `Source`, `Detached`).
+    /// Non-recoverable reader failure (`Bounds`, `Capped`, `Locked`, `Source`,
+    /// `Detached`).
     Unreadable(Unreadable),
 }
 
@@ -131,7 +134,7 @@ pub(crate) fn decode_stream_or_inline<'a, S: Streams + ?Sized>(
         match streams.decoded(id, limit) {
             Ok(bytes) => Ok(bytes),
             Err(e) if e.why == Why::Limit => Err(StreamDecodeErr::Limit),
-            Err(e) if matches!(e.why, Why::Damaged | Why::Filter) => Err(StreamDecodeErr::Corrupt),
+            Err(e) if e.goes_without() => Err(StreamDecodeErr::Corrupt),
             Err(e) => Err(StreamDecodeErr::Unreadable(e)),
         }
     } else {

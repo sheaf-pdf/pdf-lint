@@ -93,6 +93,7 @@ fn render_pdf_bytes_with_faults(
     let catalog = (&reading)
         .resolve(catalog_obj.as_reference().unwrap())
         .unwrap()
+        .unwrap()
         .as_dict()
         .unwrap();
     let tbl = pages(&reading, catalog, opts.rules, &mut ()).unwrap();

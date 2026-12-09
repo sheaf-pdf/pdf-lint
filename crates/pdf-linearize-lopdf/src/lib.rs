@@ -184,14 +184,17 @@ pub enum Error {
     /// A trailer whose `/Root` names no dictionary.
     #[error("the trailer's /Root names no catalog")]
     NoCatalog,
-    /// A page tree that gives a page no place of its own.
-    #[error("{0}")]
+    /// A page tree that gives a page no place of its own: its words and its
+    /// `source()`.
+    #[error(transparent)]
     PageTree(PageTree),
-    /// The graph can't be planned.
-    #[error("{0}")]
+    /// The graph can't be planned: pdf-linearize's error, its words and its
+    /// `source()`.
+    #[error(transparent)]
     Plan(plan::Error),
-    /// The bytes around the bodies can't be made.
-    #[error("{0}")]
+    /// The bytes around the bodies can't be made: pdf-linearize's error, its
+    /// words and its `source()`.
+    #[error(transparent)]
     Layout(layout::Error<Infallible>),
     /// A real that's infinite or not a number, which a file can't hold.
     #[error("object {} {} holds a real that isn't finite", .id.number, .id.generation)]

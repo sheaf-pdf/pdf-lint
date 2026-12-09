@@ -26,7 +26,7 @@ use crate::fault::Fault;
 use crate::info::Len;
 use crate::pages::Pages;
 use crate::phases::phase;
-use crate::{HOPS, too_long, tree};
+use crate::tree;
 
 /// Target page of an explicit destination array (ISO 32000-2, 12.3.2.2, Table
 /// 149).
@@ -272,8 +272,9 @@ pub enum Error {
     #[error(transparent)]
     Budget(#[from] BudgetExhausted),
     /// An object on the way could not be read due to reader caps, a missing
-    /// password, or an I/O failure.
-    #[error("{0}")]
+    /// password, or an I/O failure. Its words and its `source()` are the
+    /// resolver's.
+    #[error(transparent)]
     Unreadable(#[from] Unreadable),
 }
 
@@ -552,26 +553,7 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Walk<'_, R, S> {
         value: &'o Object,
         within: Option<ObjectId>,
     ) -> Result<Option<(&'o Object, Option<ObjectId>)>, Unreadable> {
-        let (mut at, mut last) = (value, None);
-        for _ in 0..HOPS {
-            match at.value() {
-                Value::Ref(id) => {
-                    last = Some(*id);
-                    match self.objects.try_resolve(*id) {
-                        Ok(Some(object)) => at = object,
-                        Ok(None) => return Ok(None),
-                        Err(unreadable) if unreadable.why == Why::Damaged => {
-                            self.say(within, value.at(), Fault::Damaged { id: *id });
-                            return Ok(None);
-                        }
-                        Err(unreadable) => return Err(unreadable),
-                    }
-                }
-                Value::Null => return Ok(None),
-                _ => return Ok(Some((at, last.or(within)))),
-            }
-        }
-        Err(too_long(last.unwrap_or(ObjectId::new(0, 0))))
+        crate::reached(&self.objects, value, within, &mut *self.sink)
     }
 
     pub(crate) fn dict_entry(

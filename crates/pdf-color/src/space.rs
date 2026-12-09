@@ -15,7 +15,7 @@ use std::iter::FusedIterator;
 
 use pdf_objects::fault::Sink;
 use pdf_objects::limits::Budget;
-use pdf_objects::{Dict, Object, ObjectId, Resolve, Str, Stream, Streams, Unreadable, Why};
+use pdf_objects::{Dict, Object, ObjectId, Resolve, Str, Stream, Streams, Triage, Unreadable};
 
 use crate::fault::Fault;
 use crate::limits::Caps;
@@ -584,8 +584,9 @@ impl<'o> Space<'o> {
     ///
     /// # Errors
     ///
-    /// Propagates [`Unreadable`] (other than [`Why::Damaged`]) when resolving indirect `/Range`
-    /// arrays on `Lab` or `ICCBased` spaces. Each object looked up is a unit of `budget`'s work.
+    /// Propagates [`Unreadable`] (other than [`Why::Damaged`](pdf_objects::Why::Damaged)) when
+    /// resolving indirect `/Range` arrays on `Lab` or `ICCBased` spaces. Each object looked up is
+    /// a unit of `budget`'s work.
     pub fn default_decode<R: Resolve<'o>>(
         &self,
         objects: R,
@@ -721,8 +722,8 @@ impl<'o> Cie<'o> {
     ///
     /// # Errors
     ///
-    /// Propagates [`Unreadable`] (other than [`Why::Damaged`]) when resolving indirect references.
-    /// Each object looked up is a unit of `budget`'s work.
+    /// Propagates [`Unreadable`] (other than [`Why::Damaged`](pdf_objects::Why::Damaged)) when
+    /// resolving indirect references. Each object looked up is a unit of `budget`'s work.
     pub fn lab_range<R: Resolve<'o>>(
         &self,
         objects: R,
@@ -753,8 +754,8 @@ impl<'o> Icc<'o> {
     ///
     /// # Errors
     ///
-    /// Propagates [`Unreadable`] (other than [`Why::Damaged`]) when resolving indirect references.
-    /// Each object looked up is a unit of `budget`'s work.
+    /// Propagates [`Unreadable`] (other than [`Why::Damaged`](pdf_objects::Why::Damaged)) when
+    /// resolving indirect references. Each object looked up is a unit of `budget`'s work.
     pub fn range<R: Resolve<'o>>(
         &self,
         objects: R,
@@ -804,7 +805,7 @@ impl<'o> Indexed<'o> {
     ///
     /// Returns [`LookupError::Locked`] when the string is still encrypted, [`LookupError::Limit`]
     /// when the table exceeds `limit`, or [`LookupError::Unreadable`] when indirect stream
-    /// decoding fails for a reason other than [`Why::Damaged`].
+    /// decoding fails for a reason other than [`Why::Damaged`](pdf_objects::Why::Damaged).
     pub fn lookup_bytes<'a, S: Streams + ?Sized>(
         &'a self,
         streams: &'a S,
@@ -826,8 +827,9 @@ impl<'o> Lookup<'o> {
     /// # Errors
     ///
     /// Returns [`LookupError::Locked`] for an un-decrypted string, [`LookupError::Limit`] if the
-    /// byte length exceeds `limit`, or [`LookupError::Unreadable`] for any non-[`Why::Damaged`]
-    /// error from `streams.decoded`.
+    /// byte length exceeds `limit`, or [`LookupError::Unreadable`] for any error from
+    /// `streams.decoded` but [`Why::Damaged`](pdf_objects::Why::Damaged) and
+    /// [`Why::Limit`](pdf_objects::Why::Limit).
     pub fn bytes<'a, S: Streams + ?Sized>(
         &'a self,
         streams: &'a S,
@@ -844,12 +846,14 @@ impl<'o> Lookup<'o> {
                 Ok(Some(Cow::Borrowed(bytes)))
             }
             Lookup::String(Str::Encrypted(_)) => Err(LookupError::Locked),
-            Lookup::Stream { id: Some(id), .. } => match streams.decoded(*id, limit) {
-                Ok(data) => Ok(Some(data)),
-                Err(e) if e.why == Why::Damaged => Ok(None),
-                Err(e) if e.why == Why::Limit => Err(LookupError::Limit),
-                Err(e) => Err(LookupError::Unreadable(e)),
-            },
+            Lookup::Stream { id: Some(id), .. } => {
+                match streams.decoded(*id, limit).map_err(Unreadable::triage) {
+                    Ok(data) => Ok(Some(data)),
+                    Err(Triage::Damaged(_)) => Ok(None),
+                    Err(Triage::Limit(_)) => Err(LookupError::Limit),
+                    Err(Triage::Propagate(e)) => Err(LookupError::Unreadable(e)),
+                }
+            }
             Lookup::Stream { stream, id: None } => {
                 if stream.dict.has(b"Filter") {
                     return Ok(None);

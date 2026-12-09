@@ -52,7 +52,6 @@ use pdf_objects::{Dict, Object, ObjectId, Resolve, Str, Unreadable, Value, Why, 
 
 use crate::date::Date;
 use crate::fault::Fault;
-use crate::{HOPS, too_long};
 
 #[cfg(test)]
 mod tests;
@@ -214,27 +213,7 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Read<'_, R, S> {
         value: &'o Object,
         within: Option<ObjectId>,
     ) -> Result<Option<(&'o Object, Option<ObjectId>)>, Unreadable> {
-        let (mut at, mut last) = (value, None);
-        for _ in 0..HOPS {
-            match at.value() {
-                Value::Ref(id) => {
-                    last = Some(*id);
-                    match self.objects.try_resolve(*id) {
-                        Ok(Some(object)) => at = object,
-                        Ok(None) => return Ok(None),
-                        Err(unreadable) if unreadable.why == Why::Damaged => {
-                            let place = Place::new(within, value.at());
-                            self.say(place, Fault::Damaged { id: *id });
-                            return Ok(None);
-                        }
-                        Err(unreadable) => return Err(unreadable),
-                    }
-                }
-                Value::Null => return Ok(None),
-                _ => return Ok(Some((at, last.or(within)))),
-            }
-        }
-        Err(too_long(last.unwrap_or(ObjectId::new(0, 0))))
+        crate::reached(&self.objects, value, within, &mut *self.sink)
     }
 
     /// The text string `value` is, under `key` of a dictionary in object

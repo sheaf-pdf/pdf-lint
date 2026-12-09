@@ -13,8 +13,8 @@ use pdf_semantics::catalog;
 use pdf_semantics::pages::{self, pages};
 use pdf_structure::pdf_filters::Fault;
 use pdf_structure::read::{
-    self, ByteSource, Reading, SectionFault, SectionRow, SectionRows, Unfiltered, Unwritten,
-    WithReading, XrefEntry,
+    self, ByteSource, Reading, SectionFault, SectionRow, SectionRows, Undecoded, Unfiltered,
+    Unwritten, WithReading, XrefEntry,
 };
 use pdf_structure::{Document, Encryption, XrefKind};
 
@@ -133,7 +133,11 @@ fn end_of<S: ByteSource>(reading: &Reading<S>, id: ObjectId) -> Result<Option<u6
 /// ([`unfiltered_by`]); none where it's the file's, damage, a `/Filter` or
 /// `/DecodeParms` that isn't one, or data that doesn't decrypt cleanly among
 /// it. A source that didn't give the bytes is [`Error::Read`].
-fn unread_by(error: read::Error, id: ObjectId) -> Result<Option<Unread>, Error> {
+fn unread_by<S: ByteSource>(
+    reading: &Reading<S>,
+    error: read::Error,
+    id: ObjectId,
+) -> Result<Option<Unread>, Error> {
     Ok(match error {
         read::Error::Io(why) => return Err(Error::Read(read::Error::Io(why))),
         read::Error::Decode(decode) => {
@@ -144,8 +148,11 @@ fn unread_by(error: read::Error, id: ObjectId) -> Result<Option<Unread>, Error> 
         read::Error::Locked | read::Error::Encrypted | read::Error::Unsupported => {
             Some(Unread::Locked)
         }
+        // An object in an object stream through a filter: by the reader's
+        // own words of it, here already.
         read::Error::Unread(why) => match why.unreadable(id) {
-            Some(unreadable) => unread_of(unreadable)?,
+            Some(unreadable) if unreadable.why == Why::Filter => filtered(&why),
+            Some(unreadable) => unread_of(reading, unreadable)?,
             None => None,
         },
         _ => None,
@@ -170,22 +177,47 @@ fn unfiltered_by(why: &Unfiltered) -> Option<Unread> {
 }
 
 /// Why an object didn't read, by what kind of failure the reader says
-/// `unreadable` is: its own reason ([`unread_by`]) where it's past a cap or
-/// takes a password, none where it's the file's, and [`Error::Read`] where
-/// the source didn't give the bytes, in the reader's words. A resolver never
-/// says [`Why::Filter`], which is of a stream's data alone, and of the file's
-/// damage too, so it's none: a member of an object stream through filters the
-/// reader doesn't take reads as damaged, and is the file's here.
-fn unread_of(unreadable: Unreadable) -> Result<Option<Unread>, Error> {
+/// `unreadable` is: its own reason ([`unread_by`]) where it's past a cap, the
+/// reading's bounds ([`Why::Bounds`]) or a constant ([`Why::Capped`]), or
+/// takes a password; none where it's the file's; and [`Error::Read`] where
+/// the source didn't give the bytes, in the reader's words. One in an object
+/// stream through a filter ([`Why::Filter`]) is the reader's or the file's
+/// by what `reading` says of it, asked again by its number ([`filtered`]):
+/// the reader's where it doesn't take the filter, and the file's where the
+/// `/Filter` or `/DecodeParms` aren't what ISO 32000-2 has them be.
+fn unread_of<S: ByteSource>(
+    reading: &Reading<S>,
+    unreadable: Unreadable,
+) -> Result<Option<Unread>, Error> {
     Ok(match unreadable.why {
-        Why::Capped => Some(Unread::Capped),
+        Why::Bounds | Why::Capped => Some(Unread::Capped),
         Why::Locked => Some(Unread::Locked),
         Why::Source => {
             let why = io::Error::other(unreadable);
             return Err(Error::Read(read::Error::Io(why)));
         }
+        Why::Filter => match reading.get(unreadable.id) {
+            Err(read::Error::Unread(why)) => filtered(&why),
+            Err(read::Error::Io(why)) => return Err(Error::Read(read::Error::Io(why))),
+            _ => None,
+        },
         _ => None,
     })
+}
+
+/// Whose it is that an object in an object stream didn't read, by what `why`
+/// says of the object stream: the reader's where its `/Filter` or
+/// `/DecodeParms` are ones the reader doesn't take ([`unfiltered_by`]); none
+/// where they're the file's, or it's another reason.
+fn filtered(why: &pdf_structure::Unread) -> Option<Unread> {
+    match why {
+        pdf_structure::Unread::Container {
+            why: Undecoded::Filters(unfiltered),
+            ..
+        } => unfiltered_by(unfiltered),
+        pdf_structure::Unread::ContainerUnread { why, .. } => filtered(why),
+        _ => None,
+    }
 }
 
 /// Why the reader's sections stopped where `stopped` says, where it's its own
@@ -207,7 +239,7 @@ fn stopped_by(stopped: &SectionFault) -> Option<Unread> {
             // number given only words the message, which isn't read.
             Unwritten::Unread(unread) => {
                 let kind = unread.unreadable(ObjectId::new(0, 0)).map(|u| u.why);
-                (kind == Some(Why::Capped)).then_some(Unread::Capped)
+                matches!(kind, Some(Why::Bounds | Why::Capped)).then_some(Unread::Capped)
             }
             _ => None,
         },
@@ -239,7 +271,8 @@ fn hint<S: ByteSource>(
     let primary = match reading.get(id) {
         Ok(primary) => primary,
         Err(error) => {
-            let data = unread_by(error, id)?.map_or(HintData::NotAStream, HintData::Unread);
+            let data = unread_by(reading, error, id)?;
+            let data = data.map_or(HintData::NotAStream, HintData::Unread);
             return Ok(Some(HintFacts::new(at, at, id.number, data)));
         }
     };
@@ -296,7 +329,9 @@ fn decoded<S: ByteSource>(reading: &Reading<S>, id: ObjectId) -> Result<HintData
             Err(read::Error::Decode(error)) if !error.data.is_empty() && !limited(&error) => {
                 HintData::Decoded(error.data)
             }
-            Err(error) => unread_by(error, id)?.map_or(HintData::Undecodable, HintData::Unread),
+            Err(error) => {
+                unread_by(reading, error, id)?.map_or(HintData::Undecodable, HintData::Unread)
+            }
         },
     )
 }
@@ -317,7 +352,7 @@ fn page_tree<S: ByteSource>(
         Ok(Some(root)) => root,
         Ok(None) => return Ok(()),
         Err(unreadable) => {
-            facts.unread.pages = unread_of(unreadable)?;
+            facts.unread.pages = unread_of(reading, unreadable)?;
             return Ok(());
         }
     };
@@ -332,7 +367,7 @@ fn page_tree<S: ByteSource>(
             return Ok(());
         }
         Err(pages::Error::Unreadable(unreadable)) => {
-            facts.unread.pages = unread_of(unreadable)?;
+            facts.unread.pages = unread_of(reading, unreadable)?;
             return Ok(());
         }
         Err(_) => return Ok(()),
@@ -353,7 +388,13 @@ fn page_tree<S: ByteSource>(
             if !seen.insert(parent) {
                 break;
             }
-            let dict = reading.get(parent).ok().and_then(Object::as_dict);
+            // The walk read it: what doesn't read again is the source's,
+            // which didn't give its bytes this time, as `end_of` has it.
+            let dict = match reading.get(parent) {
+                Ok(node) => node.as_dict(),
+                Err(read::Error::Io(why)) => return Err(Error::Read(read::Error::Io(why))),
+                Err(_) => None,
+            };
             // What a page's /Parent names is a node only if it isn't a page,
             // and holds kids or says so, as the writer has it: a page rightly
             // holds these, and a broken file's /Parent can name its /Resources.
@@ -384,12 +425,13 @@ fn page_tree<S: ByteSource>(
 /// stream's in its data ([`HintData::Unread`]), the sections' and the page
 /// tree's in [`Facts::unread`]. The caps are the reading's (its `read::Bounds`)
 /// and, on the page tree, pdf-semantics' (`PAGE_DEPTH` and `PAGES`). A page
-/// tree's
-/// node in an object stream the reader doesn't decode, through filters it
-/// doesn't take or cut at its cap, the reader reads as damaged, so the tree
-/// is read without it, as the file's. A caller that holds the file read
-/// whole beside its reading gives that ([`facts_with_reading`]), so it isn't
-/// read whole again.
+/// tree's node in an object stream the reader doesn't decode is the reader's
+/// where it's through filters the reader doesn't take, or cut at its bounds,
+/// and the tree isn't judged, as a hint stream through them isn't; and the
+/// file's where the object stream's `/Filter` or `/DecodeParms` aren't what
+/// ISO 32000-2 has them be, or its data is damaged. A caller that holds the
+/// file read whole beside its reading gives that ([`facts_with_reading`]),
+/// so it isn't read whole again.
 ///
 /// # Errors
 ///
@@ -579,6 +621,67 @@ mod tests {
 
     use super::*;
     use crate::{OBJECTS, PAGES};
+
+    /// An object past the reading's bounds is the reader's, unjudged, as one
+    /// past a constant cap is; a damaged one is the file's. So is a section
+    /// whose stream is in an object stream the bounds cut off.
+    #[test]
+    fn an_object_past_the_readings_bounds_is_the_readers() {
+        let id = ObjectId::new(4, 0);
+        let file = hybrid();
+        let reading = Reading::open(&file[..], &Open::DEFAULT).unwrap();
+        for why in [Why::Bounds, Why::Capped] {
+            let unread = unread_of(&reading, Unreadable::new(id, why, "past")).ok();
+            assert_eq!(unread, Some(Some(Unread::Capped)), "{why:?}");
+        }
+        let damaged = unread_of(&reading, Unreadable::new(id, Why::Damaged, "gone")).ok();
+        assert_eq!(damaged, Some(None));
+        let cut = pdf_structure::Unread::ContainerCapped { stream: 7 };
+        let stopped = SectionFault::Section {
+            at: 9,
+            why: Box::new(Unwritten::Unread(cut)),
+        };
+        assert_eq!(stopped_by(&stopped), Some(Unread::Capped));
+    }
+
+    /// An error of a crate or module below is that error: its words, once,
+    /// and its `source()`, so its chain is the one it holds.
+    #[test]
+    fn an_error_from_below_is_that_error() {
+        use std::error::Error as _;
+
+        let id = ObjectId::new(4, 0);
+        let unreadable = Unreadable::new(id, Why::Locked, "4 0 R takes a password");
+        let held: [(Error, &dyn std::error::Error); 3] = [
+            (
+                Error::from(pages::Error::Unreadable(unreadable.clone())),
+                &unreadable,
+            ),
+            (
+                Error::from(crate::plan::Error::NoPages),
+                &crate::plan::Error::NoPages,
+            ),
+            (
+                Error::from(super::super::PageTree::DirectNode {
+                    attribute: Attribute::Resources,
+                }),
+                &super::super::PageTree::DirectNode {
+                    attribute: Attribute::Resources,
+                },
+            ),
+        ];
+        for (error, inner) in &held {
+            assert_eq!(error.to_string(), inner.to_string());
+            assert_eq!(
+                pdf_objects::chain(error).to_string(),
+                pdf_objects::chain(*inner).to_string()
+            );
+            assert_eq!(
+                error.source().map(ToString::to_string),
+                inner.source().map(ToString::to_string)
+            );
+        }
+    }
 
     /// A file of a table whose trailer gives an `/XRefStm`.
     fn hybrid() -> Vec<u8> {
@@ -956,22 +1059,42 @@ mod tests {
     }
 
     /// A page tree's node in an object stream through a filter the reader
-    /// doesn't take reads as the reader's resolver gives it, damaged, so the
-    /// tree is read without it, as the file's, and nothing's said unread:
-    /// where the hint stream through the same filter isn't judged, a page
-    /// tree there is.
+    /// doesn't take is the reader's, unread, so the tree isn't judged, as a
+    /// hint stream through the same filter isn't; through a `/Filter` that
+    /// isn't one, or one whose parameters aren't, it's the file's, and the
+    /// tree is read without it.
     #[test]
-    fn a_page_tree_node_packed_through_a_filter_not_taken_reads_as_damaged() {
+    fn a_page_tree_node_packed_through_a_filter_not_taken_is_the_readers() {
         let taken = packed_tree("");
         let reading = Reading::open(&taken[..], &Open::DEFAULT).unwrap();
         let facts = tree_of(&reading).unwrap();
         let page = Some(ObjectId::new(5, 0));
         assert_eq!(facts.pages.iter().map(|p| p.id).collect::<Vec<_>>(), [page]);
-        let unknown = packed_tree("/Filter /XXXDecode");
-        let reading = Reading::open(&unknown[..], &Open::DEFAULT).unwrap();
-        let facts = tree_of(&reading).unwrap();
-        assert!(facts.pages.is_empty());
         assert_eq!(facts.unread.pages, None);
+        let cases = [
+            ("/Filter /XXXDecode", Some(Unread::Unfiltered)),
+            (
+                "/Filter [/ASCIIHexDecode /XXXDecode]",
+                Some(Unread::Unfiltered),
+            ),
+            ("/Filter 7", None),
+            (
+                "/Filter /FlateDecode /DecodeParms << /Predictor 17 >>",
+                None,
+            ),
+        ];
+        for (filter, unread) in cases {
+            let file = packed_tree(filter);
+            let reading = Reading::open(&file[..], &Open::DEFAULT).unwrap();
+            let facts = tree_of(&reading).unwrap();
+            assert!(facts.pages.is_empty(), "{filter}");
+            assert_eq!(facts.unread.pages, unread, "{filter}");
+            // Its data asked for, as a hint stream's is, by the reader's own
+            // words of why it didn't read.
+            let data = decoded(&reading, ObjectId::new(3, 0)).unwrap();
+            let said = unread.map_or(HintData::Undecodable, HintData::Unread);
+            assert_eq!(data, said, "{filter}");
+        }
     }
 
     #[test]

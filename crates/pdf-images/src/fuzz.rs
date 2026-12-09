@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use pdf_content_streams::{ResCx, operations};
 use pdf_filters::{Level, Reading as FilterReading};
-use pdf_objects::fault::Place;
+use pdf_objects::fault::{DecodedSpan, Place};
 use pdf_objects::limits::Bounds;
 use pdf_objects::streams::DecodedStream;
 use pdf_objects::{
@@ -24,8 +24,8 @@ struct FuzzStore {
 }
 
 impl<'o> Resolve<'o> for &'o FuzzStore {
-    fn resolve(&self, id: ObjectId) -> Option<&'o Object> {
-        self.objects.get(&id)
+    fn resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, pdf_objects::Unreadable> {
+        Ok(self.objects.get(&id))
     }
 }
 
@@ -230,6 +230,17 @@ pub fn images(data: &[u8]) {
                     );
                     assert_eq!(r1, r2);
                     assert_eq!(spent1, spent2);
+                    // What's told is placed in the content it's read from, where the image
+                    // is, never as the file's bytes; a color space's faults, where pdf-color
+                    // places them.
+                    let at = inline.at();
+                    let image = Some(DecodedSpan::new(None, at.start, at.end));
+                    for (place, fault) in &faults {
+                        assert_eq!(place.at(), None, "{fault:?}");
+                        if !matches!(fault, Fault::Color(_)) {
+                            assert_eq!((place.object, place.decoded()), (None, image), "{fault:?}");
+                        }
+                    }
                 }
             }
             return;
@@ -683,7 +694,7 @@ where
         if visited.len() >= 128 || !visited.insert(id) {
             continue;
         }
-        let Ok(Some(obj)) = objects.try_resolve(id) else {
+        let Ok(Some(obj)) = objects.resolve(id) else {
             continue;
         };
         if let Value::Stream(stream) = obj.value()
@@ -804,6 +815,12 @@ pub fn seeds() -> Vec<Vec<u8>> {
     )
     .unwrap();
     out.push(s9);
+
+    // 12. An inline image that tells faults, each placed where it is in the content: its
+    // data a sample short of its size, and its `/Decode` a number short.
+    let mut s10 = vec![6, 2, 2, 3, 0];
+    s10.extend_from_slice(b"q BI /W 2 /H 2 /BPC 8 /CS /G /D [0] /F /AHx ID 0040> EI Q");
+    out.push(s10);
 
     out
 }

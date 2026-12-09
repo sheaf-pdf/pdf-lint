@@ -3,7 +3,7 @@
 use std::fmt;
 
 use pdf_gfx::Point;
-use pdf_objects::fault::Sink;
+use pdf_objects::fault::{Place, Sink, map_sink};
 use pdf_objects::{Dict, ObjectId, Resolve};
 use pdf_semantics::action::Action;
 use pdf_semantics::dest::Dest;
@@ -1078,6 +1078,11 @@ fn read_line_endings<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     Ok((pick(0)?, pick(1)?))
 }
 
+/// The annotation's `/DA` parsed (`pdf_gfx::DefaultAppearance::parse_with`)
+/// within the reader's budget, what departs from ISO 32000-2, §12.7.4.3, in
+/// it told as [`Fault::DefaultAppearance`] in the annotation's object: none
+/// where there's no string, or it doesn't lex; one with no `Tf` naming a font
+/// is kept, its font none.
 fn read_da<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     reader: &mut Reader<'_, R, S>,
     dict: &'o Dict,
@@ -1086,18 +1091,14 @@ fn read_da<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     let Some(da_bytes) = reader.byte_string_entry(dict, within, "DA")? else {
         return Ok(None);
     };
-    match DefaultAppearance::parse(da_bytes, reader.budget) {
-        Some(da) => {
-            if da.font_name.is_none() {
-                reader.say(within, None, Fault::InvalidDefaultAppearance);
-            }
-            Ok(Some(da))
-        }
-        None => {
-            reader.say(within, None, Fault::InvalidDefaultAppearance);
-            Ok(None)
-        }
-    }
+    let mut told = map_sink(&mut *reader.sink, |_, fault| {
+        Some((Place::new(within, None), Fault::DefaultAppearance(fault)))
+    });
+    Ok(DefaultAppearance::parse_with(
+        da_bytes,
+        reader.budget,
+        &mut told,
+    ))
 }
 
 pub(crate) fn read_typed<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(

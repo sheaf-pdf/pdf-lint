@@ -165,13 +165,13 @@ pub enum SpliceError {
 /// let mut budget = Budget::default();
 /// let page = Concat::new(&[b"0 g /Artifact BMC q 1 0 0 rg 0 0 9 9 re f Q EMC 9 9 m 20 20 l S"]);
 /// let found = marked(&page, &props, &res, ends, &mut budget).unwrap();
-/// let kept = splice(&page, &res, ends, &mut budget, &[found[0].span]).unwrap();
+/// let kept = splice(&page, &res, ends, &[found[0].span], &mut budget).unwrap();
 /// assert_eq!(&*kept[0], b"0 g  9 9 m 20 20 l S");
 ///
 /// // A color set outside a `q`...`Q` of its own would color what's after it.
 /// let page = Concat::new(&[b"/Artifact BMC 1 0 0 rg EMC 0 0 9 9 re f"]);
 /// let found = marked(&page, &props, &res, ends, &mut budget).unwrap();
-/// let refused = splice(&page, &res, ends, &mut budget, &[found[0].span]);
+/// let refused = splice(&page, &res, ends, &[found[0].span], &mut budget);
 /// assert!(matches!(refused, Err(SpliceError::Unsafe(_))));
 /// ```
 ///
@@ -187,10 +187,10 @@ pub fn splice<'a>(
     content: &'a Concat,
     res: &ResCx,
     ends: CodedEnds,
-    budget: &mut Budget,
     drop: &[SpanAcross],
+    budget: &mut Budget,
 ) -> Result<Vec<Cow<'a, [u8]>>, SpliceError> {
-    splice_as(content, res, ReadAs::new(ends), budget, drop)
+    splice_as(content, res, ReadAs::new(ends), drop, budget)
 }
 
 /// [`splice`], its content read as `how` says.
@@ -198,8 +198,8 @@ pub(crate) fn splice_as<'a>(
     content: &'a Concat,
     res: &ResCx,
     how: ReadAs,
-    budget: &mut Budget,
     drop: &[SpanAcross],
+    budget: &mut Budget,
 ) -> Result<Vec<Cow<'a, [u8]>>, SpliceError> {
     phase!(
         DEBUG,
@@ -269,10 +269,10 @@ impl Spliced {
         content: &'a Concat,
         res: &ResCx,
         ends: CodedEnds,
-        budget: &mut Budget,
         rewrites: &[Rewrite],
+        budget: &mut Budget,
     ) -> Result<Option<Vec<Cow<'a, [u8]>>>, SpliceError> {
-        self.streams_as(content, res, ReadAs::new(ends), budget, rewrites)
+        self.streams_as(content, res, ReadAs::new(ends), rewrites, budget)
     }
 
     /// [`Spliced::streams`], its content read as `how` says.
@@ -281,8 +281,8 @@ impl Spliced {
         content: &'a Concat,
         res: &ResCx,
         how: ReadAs,
-        budget: &mut Budget,
         rewrites: &[Rewrite],
+        budget: &mut Budget,
     ) -> Result<Option<Vec<Cow<'a, [u8]>>>, SpliceError> {
         phase!(
             DEBUG,
@@ -341,8 +341,8 @@ pub fn splice_each(
     content: &Concat,
     res: &ResCx,
     ends: CodedEnds,
-    budget: &mut Budget,
     groups: &[Vec<SpanAcross>],
+    budget: &mut Budget,
 ) -> Result<Spliced, SpliceError> {
     phase!(
         DEBUG,
@@ -495,10 +495,10 @@ impl fmt::Debug for Rewrite {
 /// let page = Concat::new(&[b"/Artifact <</Subtype /Watermark /Tool_Gen 1>> BDC q 0 g Q EMC"]);
 /// let span = marked(&page, &props, &res, ends, &mut budget).unwrap()[0].span;
 /// let keys: [&[u8]; 1] = [b"Tool_Gen"];
-/// let rewrite = without_keys(&page, &res, ends, &mut budget, span, &keys).unwrap().unwrap();
+/// let rewrite = without_keys(&page, &res, ends, span, &keys, &mut budget).unwrap().unwrap();
 /// // Made with nothing taken out.
 /// let nothing = Spliced::default();
-/// let made = nothing.streams(&page, &res, ends, &mut budget, &[rewrite]).unwrap().unwrap();
+/// let made = nothing.streams(&page, &res, ends, &[rewrite], &mut budget).unwrap().unwrap();
 /// assert_eq!(&*made[0], b"/Artifact <</Subtype /Watermark>> BDC q 0 g Q EMC");
 /// ```
 ///
@@ -513,9 +513,9 @@ pub fn without_keys(
     content: &Concat,
     res: &ResCx,
     ends: CodedEnds,
-    budget: &mut Budget,
     span: SpanAcross,
     keys: &[&[u8]],
+    budget: &mut Budget,
 ) -> Result<Option<Rewrite>, SpliceError> {
     without_keys_as(content, res, ReadAs::new(ends), budget, span, keys)
 }

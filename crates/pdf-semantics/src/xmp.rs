@@ -33,7 +33,7 @@ use std::fmt::Write as _;
 
 use pdf_objects::fault::{Place, Sink};
 use pdf_objects::limits::{Budget, HOPS};
-use pdf_objects::{Dict, ObjectId, Resolve, Span, Streams, Unreadable, Value, Why};
+use pdf_objects::{Dict, ObjectId, Resolve, Streams, Unreadable, Value, Why};
 use quick_xml::NsReader;
 use quick_xml::encoding::EncodingError;
 use quick_xml::errors::Error as XmlError;
@@ -313,9 +313,11 @@ pub enum ClaimError {
 
 /// Why a packet was read no further. What it read up to there is the error's
 /// [`read`](Error::read), for a caller to take or leave. Its `Debug` holds
-/// none of the packet's text: [`Claims`]' and [`XmpWhy`]'s give lengths.
+/// none of the packet's text: [`Claims`]' and [`XmpWhy`]'s give lengths. Its
+/// words say where it stopped, and its `source()` is why
+/// ([`pdf_objects::chain`] writes both).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("XMP metadata reads no further than byte {at}: {why}")]
+#[error("XMP metadata reads no further than byte {at}")]
 #[non_exhaustive]
 pub struct Error {
     /// What it claimed before there.
@@ -323,6 +325,7 @@ pub struct Error {
     /// The offset in the packet where it stopped.
     pub at: usize,
     /// Why it stopped.
+    #[source]
     pub why: XmpWhy,
 }
 
@@ -349,9 +352,10 @@ pub enum XmpWhy {
     Xml(String),
     /// The way to the packet's stream, or the stream's data, doesn't read
     /// ([`read_from`]): an object on the way as the resolver says, or the
-    /// data as what gives it says, in their words. Nothing is read.
-    #[error("{0}")]
-    Unreadable(Unreadable),
+    /// data as what gives it says, their words and their `source()`.
+    /// Nothing is read.
+    #[error(transparent)]
+    Unreadable(#[from] Unreadable),
 }
 
 impl fmt::Debug for Claims {
@@ -432,9 +436,10 @@ struct Open {
 ///
 /// `stream` is the stream `xml` is the decoded data of, as [`metadata_stream`]
 /// gives it and [`read_from`] reads it. `sink` hears what's read past, each
-/// [`Place`] naming that stream, as its object and as its `at`'s stream, the
-/// offsets being of its decoded data. Given none, a place has neither, as
-/// nothing says what they'd be of:
+/// [`Place`] in decoded data ([`Place::decoded`]): its offsets in `xml`, and
+/// that stream, as its object and as the data's stream. Given none, a place
+/// has the offsets in `xml` alone, and never one in the file
+/// ([`Place::at`]):
 ///
 /// - [`Fault::XmpNotUtf8`]: a packet whose first bytes say it isn't UTF-8,
 ///   as XML tells an encoding from them: a mark of UTF-16 or UTF-32, at the
@@ -733,7 +738,8 @@ fn character(reference: &BytesRef) -> Option<String> {
 }
 
 /// Tells `sink`, if it wants faults, of `fault` at bytes `start..end` of the
-/// packet, which is the decoded data of `stream`.
+/// packet, which is the decoded data of `stream`, where that's known: a place
+/// in decoded data ([`Place::in_decoded`]), never one in the file.
 fn tell<S: Sink<Fault> + ?Sized>(
     sink: &mut S,
     stream: Option<ObjectId>,
@@ -742,8 +748,7 @@ fn tell<S: Sink<Fault> + ?Sized>(
     fault: Fault,
 ) {
     if sink.wants() {
-        let at = stream.map(|id| Span::new(Some(id), start, end));
-        sink.fault(Place::new(stream, at), fault);
+        sink.fault(Place::in_decoded(stream, start, end), fault);
     }
 }
 
@@ -776,7 +781,7 @@ fn stream_of<'o, R: Resolve<'o>>(
         match at.value() {
             Value::Ref(id) => {
                 last = Some(*id);
-                match objects.try_resolve(*id)? {
+                match objects.resolve(*id)? {
                     Some(object) => at = object,
                     None => return Ok(None),
                 }

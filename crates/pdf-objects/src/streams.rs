@@ -131,6 +131,8 @@ pub struct PredictorLayout {
 }
 
 /// Predictor mode parsed from `/DecodeParms` (ISO 32000-2, §7.4.4.4).
+///
+/// Exhaustive on purpose: no prediction, TIFF's or PNG's, the predictors `/Predictor` names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum FilterPredictor {
     /// No prediction (`/Predictor 1` or omitted).
@@ -144,7 +146,11 @@ pub enum FilterPredictor {
 
 /// Parsed standard PDF stream filter step (`/FlateDecode`, `/LZWDecode`, `/ASCIIHexDecode`,
 /// `/ASCII85Decode`, or `/RunLengthDecode`).
+///
+/// Not exhaustive, as a later edition of the standard, or an extension, may add a filter the
+/// generic pipeline decodes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum StandardFilter {
     /// `FlateDecode` (`/Fl`).
     Flate {
@@ -299,11 +305,18 @@ pub const fn filter_reading(rules: Rules) -> pdf_filters::Reading {
 }
 
 /// Error returned by [`parse_filter_chain`] and [`parse_filter_chain_with`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// Exhaustive on purpose: the caller's resolver failed, or the filters' grammar did, the two
+/// things a parse of a filter chain meets; each variant leaves room in its inner type
+/// ([`Unfiltered`] is not exhaustive). Each is the error it holds, its words and its
+/// `source()`; it's a [`std::error::Error`] where the resolver's error is.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum FilterChainError<E> {
     /// Indirect object lookup failed in the caller's resolver.
+    #[error(transparent)]
     Resolve(E),
     /// `/Filter` or `/DecodeParms` violated standard filter grammar.
+    #[error(transparent)]
     Unfiltered(Unfiltered),
 }
 
@@ -328,18 +341,18 @@ pub fn expand_filter_name(name: &[u8]) -> &[u8] {
     }
 }
 
-/// Parses `dict`'s `/Filter` and `/DecodeParms` entries through [`Resolve::try_resolve`], stopping
+/// Parses `dict`'s `/Filter` and `/DecodeParms` entries through [`Resolve::resolve`], stopping
 /// at the first non-standard filter.
 ///
 /// # Errors
 ///
-/// Returns [`FilterChainError::Resolve`] if [`Resolve::try_resolve`] fails, or
+/// Returns [`FilterChainError::Resolve`] if [`Resolve::resolve`] fails, or
 /// [`FilterChainError::Unfiltered`] if `/Filter` or `/DecodeParms` is malformed.
 pub fn parse_filter_chain<'o, R: Resolve<'o> + Copy>(
     objects: R,
     dict: &'o Dict,
 ) -> Result<(ParsedFilterChain, Option<&'o [u8]>), FilterChainError<Unreadable>> {
-    let resolver = |id: ObjectId| objects.try_resolve(id);
+    let resolver = |id: ObjectId| objects.resolve(id);
     parse_filter_chain_with(dict, Some(&resolver))
 }
 
@@ -761,7 +774,10 @@ pub trait Streams {
     /// Returns [`Unreadable`] with:
     /// - [`Why::Damaged`] if `id` is absent, is not a stream, or fails to decode any bytes;
     /// - [`Why::Limit`] if the decoded output exceeds `limit` bytes;
-    /// - [`Why::Capped`] if decoding exceeds a reader-configured resource cap;
+    /// - [`Why::Bounds`] if decoding exceeds the reading's own [`Bounds`](crate::Bounds), where
+    ///   those are less than `limit`;
+    /// - [`Why::Capped`] if decoding reaches a constant cap of the reader's, such as a filter
+    ///   chain longer than [`FILTERS`];
     /// - [`Why::Locked`] if decryption requires a missing password or fails;
     /// - [`Why::Filter`] if `/Filter` or `/DecodeParms` is unsupported or malformed;
     /// - [`Why::Source`] if reading from the underlying byte source fails;
@@ -863,7 +879,7 @@ impl<S: Streams + ?Sized> Streams for Arc<S> {
 ///     _ => Err(Unreadable::new(id, Why::Damaged, format!("{id} R is missing"))),
 /// });
 ///
-/// assert_eq!(reader.resolve(ObjectId::new(1, 0)), Some(&font));
+/// assert_eq!(reader.resolve(ObjectId::new(1, 0)), Ok(Some(&font)));
 /// let cmap = reader.decoded(ObjectId::new(2, 0), 100).unwrap();
 /// assert!(cmap.starts_with(b"1 beginbfchar"));
 /// assert_eq!(reader.decoded(ObjectId::new(2, 0), 5).unwrap_err().why, Why::Limit);
@@ -899,22 +915,14 @@ impl<R: fmt::Debug, F> fmt::Debug for WithStreams<R, F> {
 }
 
 impl<'o, R: Resolve<'o>, F> Resolve<'o> for WithStreams<R, F> {
-    fn resolve(&self, id: ObjectId) -> Option<&'o Object> {
+    fn resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
         self.objects.resolve(id)
-    }
-
-    fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
-        self.objects.try_resolve(id)
     }
 }
 
 impl<'o, R: Resolve<'o>, F> Resolve<'o> for &WithStreams<R, F> {
-    fn resolve(&self, id: ObjectId) -> Option<&'o Object> {
+    fn resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
         self.objects.resolve(id)
-    }
-
-    fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
-        self.objects.try_resolve(id)
     }
 }
 
@@ -978,7 +986,7 @@ mod tests {
     }
 
     fn by_resolve<'o>(r: impl Resolve<'o>, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
-        r.try_resolve(id)
+        r.resolve(id)
     }
 
     fn gives<S: Streams + ?Sized>(streams: &S) -> Vec<Result<Vec<u8>, Why>> {
@@ -1001,6 +1009,21 @@ mod tests {
             Err(Why::Damaged),
             Err(Why::Damaged),
         ]
+    }
+
+    /// A filter chain that doesn't parse is the error it holds, its words and its
+    /// `source()`, so [`chain`](crate::chain) writes it as that error.
+    #[test]
+    fn a_filter_chain_error_is_the_error_it_holds() {
+        use std::error::Error as _;
+
+        let unreadable = Unreadable::new(ObjectId::new(5, 0), Why::Locked, "5 0 R is locked");
+        let resolve = FilterChainError::<Unreadable>::Resolve(unreadable.clone());
+        assert_eq!(resolve.to_string(), unreadable.to_string());
+        assert!(resolve.source().is_none());
+        assert_eq!(crate::chain(&resolve).to_string(), "5 0 R is locked");
+        let unfiltered = FilterChainError::<Unreadable>::Unfiltered(Unfiltered::Reference);
+        assert_eq!(unfiltered.to_string(), Unfiltered::Reference.to_string());
     }
 
     #[test]
@@ -1040,8 +1063,7 @@ mod tests {
         assert_eq!(with.objects().len(), 2);
 
         assert_eq!(
-            with.resolve(ObjectId::new(2, 0))
-                .and_then(Object::as_integer),
+            (with.resolve(ObjectId::new(2, 0)).unwrap()).and_then(Object::as_integer),
             Some(7)
         );
         let with_ref = &with;
@@ -1069,14 +1091,10 @@ mod tests {
             Why::Limit
         );
 
-        // Underlying `try_resolve` and stream errors propagate unchanged.
+        // Underlying `resolve` and stream errors propagate unchanged.
         struct Locked;
         impl<'o> Resolve<'o> for Locked {
-            fn resolve(&self, _: ObjectId) -> Option<&'o Object> {
-                None
-            }
-
-            fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
+            fn resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
                 Err(Unreadable::new(id, Why::Locked, "it wants a password"))
             }
         }
@@ -1103,7 +1121,7 @@ mod tests {
             Ok(Vec::new())
         }
         const WITH: WithStreams<Objects, Streamed> = WithStreams::new(resolve_fn(none), empty);
-        assert!(WITH.resolve(ObjectId::new(1, 0)).is_none());
+        assert_eq!(WITH.resolve(ObjectId::new(1, 0)), Ok(None));
         assert_eq!(WITH.decoded(ObjectId::new(1, 0), 0).unwrap().as_ref(), b"");
     }
 

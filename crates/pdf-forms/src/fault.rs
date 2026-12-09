@@ -45,13 +45,17 @@ pub enum Fault {
     MissingName,
     /// Underlying departure reported by `pdf-annots` while a widget was read.
     Annot(pdf_annots::Fault),
-    /// Underlying departure reported by `pdf-gfx` while a default appearance
-    /// string (`/DA`) was parsed, with its byte offset in the string where it
-    /// has one.
+    /// Underlying departure reported by `pdf-gfx` while a field's default
+    /// appearance string (`/DA`), its own, inherited, or the form's, was
+    /// parsed for a widget's appearance, with its byte offset in the string
+    /// where it has one. A widget's own is parsed by `pdf-annots`, which tells
+    /// what departs in it ([`Fault::Annot`]).
     DefaultAppearance(pdf_gfx::Fault),
     /// A text field has no `/DA`, its own, inherited, or the form's, or one
     /// with no `Tf`: its text is drawn in Helvetica at an automatic size, as
-    /// PDFium draws it (ISO 32000-2 §12.7.4.3 requires one with a `Tf`).
+    /// PDFium draws it (ISO 32000-2 §12.7.4.3 requires one with a `Tf`). A
+    /// widget's own `/DA` with no `Tf` is told by `pdf-annots` instead, once
+    /// ([`Fault::Annot`], `pdf_annots::Fault::DefaultAppearance`).
     MissingDefaultAppearance,
     /// The default resources (`/DR /Font`) have no font dictionary by the name
     /// a `/DA` string gives; a standard 14 font chosen by that name draws the
@@ -119,25 +123,10 @@ impl fmt::Display for Fault {
             Self::MissingName => f.write_str("a top-level field has no partial name"),
             Self::Annot(inner) => write!(f, "{inner}"),
             // `pdf_gfx::Fault` has no `Display`: its `/DA` departures are
-            // worded here.
-            Self::DefaultAppearance(inner) => match inner {
-                pdf_gfx::Fault::DefaultAppearanceUnreadable(error) => {
-                    write!(f, "a default appearance string can't be read: {error}")
-                }
-                pdf_gfx::Fault::DefaultAppearanceOperand { at, operator } => write!(
-                    f,
-                    "a default appearance string's {} at byte {at} lacks an operand it needs",
-                    operator.name().unwrap_or("operator")
-                ),
-                pdf_gfx::Fault::DefaultAppearanceTextMode { at } => write!(
-                    f,
-                    "a default appearance string's Tr at byte {at} gives no text rendering mode"
-                ),
-                pdf_gfx::Fault::DefaultAppearanceNoFont => {
-                    f.write_str("a default appearance string names no font")
-                }
-                _ => f.write_str("a default appearance string departs from its form"),
-            },
+            // worded as `pdf-annots` words them in a widget's own.
+            Self::DefaultAppearance(inner) => {
+                write!(f, "{}", pdf_annots::Fault::DefaultAppearance(inner.clone()))
+            }
             Self::MissingDefaultAppearance => {
                 f.write_str("a text field has no default appearance with a font")
             }

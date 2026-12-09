@@ -640,11 +640,7 @@ struct Unreadables<'a> {
 }
 
 impl<'a> Resolve<'a> for &Unreadables<'a> {
-    fn resolve(&self, id: ObjectId) -> Option<&'a Object> {
-        self.try_resolve(id).ok().flatten()
-    }
-
-    fn try_resolve(&self, id: ObjectId) -> Result<Option<&'a Object>, Unreadable> {
+    fn resolve(&self, id: ObjectId) -> Result<Option<&'a Object>, Unreadable> {
         match self.unreadable.iter().find(|(at, _)| *at == id) {
             Some(&(_, why)) => Err(Unreadable::new(id, why, "unreadable")),
             None => Ok(self.objects.get(&id)),

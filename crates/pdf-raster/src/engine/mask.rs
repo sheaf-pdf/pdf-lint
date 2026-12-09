@@ -5,7 +5,6 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use pdf_content_streams::{Concat, FillRule};
 use pdf_gfx::{Matrix, Rect, SoftMask, SoftMaskKind, SoftMaskParams, State, TransparencyGroup};
-use pdf_objects::Why;
 use pdf_objects::fault::{Place, Sink};
 use pdf_objects::{Object, ObjectId, Resolve, Streams};
 use vello_cpu::Mask;
@@ -212,7 +211,7 @@ where
         state.approximated = true;
         return Ok(None);
     }
-    let Some(group_obj) = objects.try_resolve(group_id)? else {
+    let Some(group_obj) = objects.resolve(group_id)? else {
         sink.fault(Place::new(Some(group_id), None), Fault::InvalidSoftMask);
         state.approximated = true;
         return Ok(None);
@@ -228,7 +227,7 @@ where
     let dict = &stream.dict;
     let data = match state.decoded_content(&objects, group_id, 0) {
         Ok(b) => b,
-        Err(Decoded::Unreadable(e)) if matches!(e.why, Why::Damaged | Why::Filter) => {
+        Err(Decoded::Unreadable(e)) if e.goes_without() => {
             sink.fault(Place::new(Some(group_id), None), Fault::InvalidSoftMask);
             state.approximated = true;
             return Ok(None);
@@ -248,7 +247,7 @@ where
 
     let form_bbox = dict_float4(objects, dict, b"BBox")?.map(|[a, b, c, d]| Rect::new(a, b, c, d));
     let form_res = dict.get(b"Resources");
-    let group_meta = TransparencyGroup::from_dict(objects, dict);
+    let group_meta = TransparencyGroup::from_dict(objects, dict)?;
     let backdrop = params
         .and_then(|p| p.backdrop.as_ref())
         .map(|c| c.as_slice());

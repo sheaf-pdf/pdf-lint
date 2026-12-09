@@ -107,7 +107,7 @@ pub struct Reached {
 /// `pdf`'s answers, each page's content held within its bounds'
 /// `stream_bytes` and its operations walked to their end.
 fn answers<S: ByteSource>(pdf: &Pdf<S>, reached: &mut Reached) -> Answers {
-    let words = |error: Error| error.to_string();
+    let words = |error: Error| pdf_objects::chain(&error).to_string();
     let oa1 = pdf.open_action().map_err(words);
     let mut oa_faults = Vec::new();
     let oa2 = pdf.open_action_with(&mut oa_faults).map_err(words);
@@ -553,7 +553,8 @@ fn encrypted(data: &[u8], pdf: &Pdf<&[u8]>, reached: &mut Reached) {
                     let clear = clear
                         .as_ref()
                         .expect_err("refused locked, read in the clear");
-                    assert_eq!(&error.to_string(), clear, "refused otherwise locked");
+                    let words = pdf_objects::chain(&error).to_string();
+                    assert_eq!(&words, clear, "refused otherwise locked");
                 }
             }
         }
@@ -765,7 +766,9 @@ fn read_back<S: ByteSource>(pdf: &Pdf<S>, written: &[Written]) -> Vec<Back> {
     let read = |(page, written): (crate::Page<'_, S>, &Written)| {
         let content = page.content().expect("content written reads");
         assert_eq!(content.bytes(), &written.content[..], "the content written");
-        let text = page.text().map_err(|error| error.to_string());
+        let text = page
+            .text()
+            .map_err(|error| pdf_objects::chain(&error).to_string());
         if let Some((codes, drawn)) = &written.embedded {
             let shown = text.as_ref().expect("text drawn reads");
             let first = shown.strings.first().expect("the text drawn is shown");
@@ -878,7 +881,9 @@ fn program<S: ByteSource>(pdf: &Pdf<S>) -> Option<Vec<u8>> {
 }
 
 /// What `value` is, a reference followed through `objects` twice at most,
-/// as PDFium reaches a font's dictionaries.
+/// as PDFium reaches a font's dictionaries: none where one doesn't read,
+/// whatever the reason, as [`program`] looks for the program a font of the
+/// file embeds, and one it can't reach is none it compares.
 #[cfg(feature = "embed")]
 fn followed<'o>(objects: impl Resolve<'o>, value: &'o Object) -> Option<&'o Object> {
     let mut value = value;
@@ -886,7 +891,7 @@ fn followed<'o>(objects: impl Resolve<'o>, value: &'o Object) -> Option<&'o Obje
         let Some(id) = value.as_reference() else {
             break;
         };
-        value = objects.resolve(id)?;
+        value = objects.resolve(id).ok().flatten()?;
     }
     Some(value)
 }

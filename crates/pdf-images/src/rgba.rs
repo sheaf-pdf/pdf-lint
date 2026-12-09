@@ -8,7 +8,7 @@ use pdf_content_streams::{ImageStream, InlineImage};
 use pdf_objects::fault::{Place, Sink};
 use pdf_objects::limits::Budget;
 use pdf_objects::streams::filter_reading;
-use pdf_objects::{Dict, Object, ObjectId, Resolve, Rules, Span, Streams};
+use pdf_objects::{Dict, Object, ObjectId, Resolve, Rules, Streams, Unreadable, Why};
 
 use crate::codecs::ccitt::decode_ccitt;
 use crate::codecs::dct::decode_dct;
@@ -298,7 +298,7 @@ where
         object = id.number,
         generation = id.generation
     );
-    let Some(obj) = objects.try_resolve(id)? else {
+    let Some(obj) = objects.resolve(id)? else {
         return Err(Error::NotAnImage);
     };
     let Some(stream) = obj.as_stream() else {
@@ -496,6 +496,11 @@ where
 /// white-space to PDFium; read to there, a conforming image would be said to lack its pattern
 /// ([`Fault::Fax`]).
 ///
+/// What's told is placed where the image is in `content`, which is decoded data, not the
+/// file's bytes ([`Place::in_decoded`], read by [`Place::decoded`]; [`Place::at`] is none).
+/// Which stream `content` is isn't given, so the place names none: a caller that knows it
+/// places it.
+///
 /// # Errors
 ///
 /// Returns [`Error`] on hard failures, a buffer past the budget's `stream_bytes`
@@ -534,7 +539,9 @@ where
         inner: objects,
         _marker: core::marker::PhantomData,
     };
-    let place = Place::from(Span::new(None, at.start, at.end));
+    // Where the image is in the content it's read from, its decoded data, which
+    // isn't the file's, nor any one stream's this is told of.
+    let place = Place::in_decoded(None, at.start, at.end);
     let decoded_stream = decode_inline_standard(
         narrowed,
         &dict,
@@ -565,12 +572,8 @@ struct NarrowResolve<'o, O> {
 }
 
 impl<'d, 'o: 'd, O: Resolve<'o>> Resolve<'d> for NarrowResolve<'o, O> {
-    fn resolve(&self, id: ObjectId) -> Option<&'d Object> {
+    fn resolve(&self, id: ObjectId) -> Result<Option<&'d Object>, pdf_objects::Unreadable> {
         self.inner.resolve(id)
-    }
-
-    fn try_resolve(&self, id: ObjectId) -> Result<Option<&'d Object>, pdf_objects::Unreadable> {
-        self.inner.try_resolve(id)
     }
 }
 
@@ -1177,6 +1180,15 @@ struct LoadedSMask {
     matte: Option<Vec<f32>>,
 }
 
+/// Whether an image's mask or soft mask that doesn't read is gone without,
+/// told as a fault, as PDFium draws the image without it: where the file broke
+/// its data ([`Unreadable::goes_without`]), or it's one item past what an item
+/// may decode to (`Why::Limit`), refused alone. Every other reason is the
+/// caller's, and the image's error.
+fn goes_without(unreadable: &Unreadable) -> bool {
+    unreadable.goes_without() || unreadable.why == Why::Limit
+}
+
 fn load_smask<'o, O, S>(
     objects: O,
     smask_id: ObjectId,
@@ -1190,7 +1202,7 @@ where
     S: Sink<Fault> + ?Sized,
 {
     let place = Place::new(Some(smask_id), None);
-    let Some(smask_obj) = objects.try_resolve(smask_id)? else {
+    let Some(smask_obj) = objects.resolve(smask_id)? else {
         sink.fault(place, Fault::InvalidSMask);
         return Ok(None);
     };
@@ -1214,17 +1226,7 @@ where
             sink.fault(place, Fault::InvalidSMask);
             Ok(None)
         }
-        Err(Error::Unreadable(u))
-            if matches!(
-                u.why,
-                pdf_objects::Why::Locked
-                    | pdf_objects::Why::Capped
-                    | pdf_objects::Why::Source
-                    | pdf_objects::Why::Detached
-            ) =>
-        {
-            Err(Error::Unreadable(u))
-        }
+        Err(Error::Unreadable(u)) if !goes_without(&u) => Err(Error::Unreadable(u)),
         Err(_) => {
             sink.fault(place, Fault::InvalidSMask);
             Ok(None)
@@ -1294,17 +1296,7 @@ where
             sink.fault(place, Fault::InvalidMask);
             Ok(None)
         }
-        Err(Error::Unreadable(u))
-            if matches!(
-                u.why,
-                pdf_objects::Why::Locked
-                    | pdf_objects::Why::Capped
-                    | pdf_objects::Why::Source
-                    | pdf_objects::Why::Detached
-            ) =>
-        {
-            Err(Error::Unreadable(u))
-        }
+        Err(Error::Unreadable(u)) if !goes_without(&u) => Err(Error::Unreadable(u)),
         Err(_) => {
             sink.fault(place, Fault::InvalidMask);
             Ok(None)

@@ -125,7 +125,7 @@ const VISITS: &str = "a color space with more looked up than is read";
 fn unread(error: &Unreadable) -> &'static str {
     match error.why {
         Why::Locked => LOCKED,
-        Why::Limit | Why::Capped => CAPPED,
+        Why::Limit | Why::Capped | Why::Bounds => CAPPED,
         Why::Source | Why::Detached => UNGIVEN,
         _ => UNREAD,
     }
@@ -363,6 +363,16 @@ pub(super) mod tests {
     use crate::bytes::{Options, WithReading};
     use crate::check::{Hold, Made, Report, Rule, check};
     use crate::object::Dict;
+
+    /// A space past the reading's bounds is told in the words of one past a
+    /// constant cap, or past the caller's limit.
+    #[test]
+    fn past_the_readings_bounds_is_said_as_past_a_cap() {
+        for why in [Why::Limit, Why::Bounds, Why::Capped] {
+            let error = Unreadable::new(ObjectId::new(4, 0), why, "past");
+            assert_eq!(unread(&error), CAPPED, "{why:?}");
+        }
+    }
 
     /// Every table the walk names a color space by is the model's, so a
     /// space reached as one is read.

@@ -367,7 +367,8 @@ pub enum XrefEntry {
 }
 
 /// Why an object stream's data doesn't decode, for each object in it
-/// ([`Unread::Container`]).
+/// ([`Unread::Container`]), its source. One that holds another crate's
+/// error gives it as its own `source()`.
 /// Not exhaustive, as reasons are found as the reader learns.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]
@@ -376,8 +377,8 @@ pub enum Undecoded {
     #[error("it isn't a stream")]
     NotAStream,
     /// Its `/Filter` or `/DecodeParms` are ones the reader doesn't take.
-    #[error("{0}")]
-    Filters(Unfiltered),
+    #[error(transparent)]
+    Filters(#[from] Unfiltered),
     /// Its own `/Crypt` filter, named `filter`, encrypts it, in an
     /// encrypted file that no password the reader was given opens: its
     /// password is needed.
@@ -389,9 +390,10 @@ pub enum Undecoded {
         /// The crypt filter's name.
         filter: Vec<u8>,
     },
-    /// Its data doesn't decrypt, and nothing of it did.
-    #[error("its data doesn't decrypt: {0}")]
-    Decrypt(pdf_crypt::Fault),
+    /// Its data doesn't decrypt, and nothing of it did: pdf-crypt's fault,
+    /// its `source()`.
+    #[error("its data doesn't decrypt")]
+    Decrypt(#[source] pdf_crypt::Fault),
     /// Another decoder's words, where one decodes for the reader: only the
     /// crate's own tests give one, qpdf, to set beside the reader's
     /// decoding. A reading never gives it.
@@ -519,15 +521,18 @@ pub fn document(file: &[u8], options: &Options<'_>) -> Document {
 
 /// The filters a stream's dictionary `dict` names by its `/Filter` and
 /// `/DecodeParms`, in order, as the reader reads them to decode a stream
-/// ([`Reading::decoded_within`]), so that a reader of its own decodes one
-/// through [`pdf_filters`] as a reading does: by qpdf's reading (this
-/// module's [`Unfiltered`] says each way it departs from what ISO 32000-2,
-/// 7.4, leaves open), `/Crypt` no filter, as the streams it decodes are
-/// decrypted first. None for no `/Filter`, a null or an empty array. A
-/// reference among them is followed by `resolve`, which gives the object
-/// it refers to, none for no object, which is null (7.3.10); with no
-/// `resolve`, a reference is refused, as a cross-reference stream's
-/// dictionary, whose values are direct (7.5.8.2), is read.
+/// ([`Reading::decoded_within`]), a reference among them that doesn't read
+/// taken for none, as the reading takes it; so that a reader of its own
+/// decodes one through [`pdf_filters`] as a reading does: by qpdf's reading
+/// (this module's [`Unfiltered`] says each way it departs from what
+/// ISO 32000-2, 7.4, leaves open), `/Crypt` no filter, as the streams it
+/// decodes are decrypted first. None for no `/Filter`, a null or an empty
+/// array. A reference among them is followed by `resolve`, which gives the
+/// object it refers to, none for no object, which is null (7.3.10), and
+/// none too for one that doesn't read, as a reading reads its own stream's
+/// (qpdf reads such an object as null); with no `resolve`, a reference is
+/// refused, as a cross-reference stream's dictionary, whose values are
+/// direct (7.5.8.2), is read.
 ///
 /// ```
 /// use pdf_structure::pdf_filters::Filter;
@@ -557,12 +562,25 @@ pub fn filters<'o>(
 ) -> Result<Vec<Filter>, Unfiltered> {
     match resolve {
         None => filter::filters(dict, None),
-        Some(resolve) => filter::filters(dict, Some(&|id| resolve.resolve(id))),
+        Some(resolve) => filter::filters(dict, Some(&|id| quiet(resolve, id))),
     }
 }
 
-/// Reads `dict`'s `/Filter` and `/DecodeParms` pipeline by the same rules as [`filters`], stopping
-/// at the first non-standard filter instead of refusing it ([`Reading::decoded_standard_within`]).
+/// Object `id` as a reading reads what a stream's filters and its
+/// decryption rest on (a reference in `/Filter` or `/DecodeParms`, in a
+/// crypt filter's, or on the way to the catalog's `/Metadata`): none where
+/// `resolve` has none, and none too where it doesn't read, which a reading
+/// reads as null, as qpdf's reading does, so that a stream is decoded or
+/// decrypted by what does read. It's how [`filters`] and [`filter_chain`]
+/// follow a reference, and how the writer finds what it encrypts by, so
+/// that what it writes reads back as the reading read it.
+pub(crate) fn quiet<'o, R: Resolve<'o> + ?Sized>(resolve: &R, id: ObjectId) -> Option<&'o Object> {
+    resolve.resolve(id).ok().flatten()
+}
+
+/// Reads `dict`'s `/Filter` and `/DecodeParms` pipeline by the same rules as [`filters`], a
+/// reference that doesn't read taken for none as it takes one, stopping at the first
+/// non-standard filter instead of refusing it ([`Reading::decoded_standard_within`]).
 ///
 /// Leading standard filters (`FlateDecode`/`Fl`, `LZWDecode`/`LZW`, `ASCIIHexDecode`/`AHx`,
 /// `ASCII85Decode`/`A85`, `RunLengthDecode`/`RL`, and `/Crypt`) are validated and returned in
@@ -573,7 +591,8 @@ pub fn filters<'o>(
 /// [`FilterChain::tail`].
 ///
 /// Pass `None` for `resolve` when indirect references are forbidden (such as cross-reference
-/// streams or direct inline image dictionaries), or `Some(&resolve)` to follow indirect references.
+/// streams or direct inline image dictionaries), or `Some(&resolve)` to follow indirect references;
+/// a reference to an object that doesn't read is none, as [`filters`] reads one.
 ///
 /// ```
 /// use pdf_structure::pdf_filters::Filter;
@@ -610,7 +629,7 @@ pub fn filter_chain<'o>(
 ) -> Result<FilterChain, Unfiltered> {
     match resolve {
         None => filter::filter_chain(dict, None),
-        Some(resolve) => filter::filter_chain(dict, Some(&|id| resolve.resolve(id))),
+        Some(resolve) => filter::filter_chain(dict, Some(&|id| quiet(resolve, id))),
     }
 }
 
@@ -2132,19 +2151,6 @@ impl Reader {
             }
             _ => None,
         }
-    }
-
-    /// Object `id`, read the first time it's asked for, as [`Reader::get`]
-    /// reads it; none when it doesn't read, without why.
-    fn resolve<'f, F: Bytes<'f>>(
-        &self,
-        file: F,
-        id: ObjectId,
-    ) -> Result<Option<&Object>, F::Error> {
-        let Some(i) = self.listed(id) else {
-            return Ok(None);
-        };
-        Ok((self.slot(file, i)?.object.as_ref().ok()).map(|(object, _)| object))
     }
 
     /// Object `id`, read the first time it's asked for; or why it doesn't
@@ -8826,7 +8832,7 @@ pub(crate) mod tests {
         let file = [&file[..at], encrypt.as_bytes(), &file[at + 11..]].concat();
         let doc = document(&file, &Options::DEFAULT);
         assert_eq!(doc.encryption, Encryption::Plain);
-        let why = doc.get(ObjectId::new(2, 0)).unwrap_err().to_string();
+        let why = pdf_objects::chain(&doc.get(ObjectId::new(2, 0)).unwrap_err()).to_string();
         assert!(
             why.contains("its own /Crypt filter, /StdCF, encrypts it"),
             "{why}"
@@ -10155,7 +10161,7 @@ pub(crate) mod tests {
             &image(&file, find(&file, b"4 0 obj").unwrap()),
             &Options::DEFAULT,
         );
-        let why = doc.get(ObjectId::new(2, 0)).unwrap_err().to_string();
+        let why = pdf_objects::chain(&doc.get(ObjectId::new(2, 0)).unwrap_err()).to_string();
         assert!(
             why.contains("its object stream 4 0 R doesn't decode: its filter /JBIG2Decode isn't one the reader decodes"),
             "{why}"
@@ -10185,7 +10191,7 @@ pub(crate) mod tests {
         let (file, mut decoded) = junk(false);
         decoded.remove(&ObjectId::new(4, 0));
         let doc = read_through(&file, &decoded);
-        let why = doc.get(ObjectId::new(2, 0)).unwrap_err().to_string();
+        let why = pdf_objects::chain(&doc.get(ObjectId::new(2, 0)).unwrap_err()).to_string();
         assert!(
             why.contains("its object stream 4 0 R doesn't decode: no data for 4 0 R"),
             "{why}"
@@ -10196,7 +10202,7 @@ pub(crate) mod tests {
         let objects = decoded.get_mut(&ObjectId::new(4, 0)).unwrap();
         objects[0] = b'7';
         let doc = read_through(&file, &decoded);
-        let why = doc.get(ObjectId::new(2, 0)).unwrap_err().to_string();
+        let why = pdf_objects::chain(&doc.get(ObjectId::new(2, 0)).unwrap_err()).to_string();
         assert!(
             why.contains("object 0 of object stream 4 0 R is 7, not 2"),
             "{why}"
@@ -10402,7 +10408,7 @@ pub(crate) mod tests {
         let (file, decoded) = junk(true);
         let doc = read_through(&file, &Refused(decoded));
         assert_eq!(doc.trailer.unwritten, None, "the rows, from their bytes");
-        let why = doc.get(ObjectId::new(3, 0)).unwrap_err().to_string();
+        let why = pdf_objects::chain(&doc.get(ObjectId::new(3, 0)).unwrap_err()).to_string();
         assert!(
             why.contains("doesn't decode: qpdf refuses the file"),
             "{why}"

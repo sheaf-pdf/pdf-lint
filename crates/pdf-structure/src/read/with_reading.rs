@@ -105,14 +105,9 @@ impl<S: ByteSource> WithReading<S> {
 /// `&Document`), so that what reads a file through a resolver and its
 /// streams, as a font does, reads it through a `&WithReading` alone.
 impl<'o, S: ByteSource> Resolve<'o> for &'o WithReading<S> {
-    fn resolve(&self, id: ObjectId) -> Option<&'o Object> {
+    fn resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
         let with: &'o WithReading<S> = self;
         (&with.document).resolve(id)
-    }
-
-    fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
-        let with: &'o WithReading<S> = self;
-        (&with.document).try_resolve(id)
     }
 }
 
@@ -128,7 +123,7 @@ impl<'o, S: ByteSource> Resolve<'o> for &'o WithReading<S> {
 /// what isn't there or doesn't read as its document says.
 impl<S: ByteSource> Streams for WithReading<S> {
     fn decoded(&self, id: ObjectId, limit: usize) -> Result<Cow<'_, [u8]>, Unreadable> {
-        match Resolve::try_resolve(&&self.document, id) {
+        match Resolve::resolve(&&self.document, id) {
             Ok(Some(_)) => {}
             Ok(None) => return Err(missing(id)),
             Err(unreadable) => return Err(unreadable),
@@ -144,7 +139,7 @@ impl<S: ByteSource> Streams for WithReading<S> {
         id: ObjectId,
         limit: usize,
     ) -> Result<DecodedStream<'_>, Unreadable> {
-        match Resolve::try_resolve(&&self.document, id) {
+        match Resolve::resolve(&&self.document, id) {
             Ok(Some(_)) => {}
             Ok(None) => return Err(missing(id)),
             Err(unreadable) => return Err(unreadable),
@@ -503,9 +498,9 @@ mod tests {
                 }
             }
         }
-        // What each reading gives: the stream whole but past the reader's cap, the
-        // budget not its, what decoded of the corrupt one, and none of what
-        // didn't decrypt cleanly.
+        // What each reading gives: the stream whole but past the reader's cap, its
+        // bounds', the budget not its, what decoded of the corrupt one, and none
+        // of what didn't decrypt cleanly.
         let given = |file: &[u8], passwords: &[Password], options: &Options| {
             let opened = WithReading::new(
                 file,
@@ -520,7 +515,7 @@ mod tests {
         assert_eq!(given(&plain, &[], &Options::DEFAULT), Ok(200));
         assert_eq!(
             given(&plain, &[], &limited(64, budget)),
-            Err((stream, Why::Capped))
+            Err((stream, Why::Bounds))
         );
         assert_eq!(given(&plain, &[], &limited(default, 150)), Ok(200));
         assert!(given(&corrupt, &[], &Options::DEFAULT).is_ok_and(|n| n > 0 && n < 200));

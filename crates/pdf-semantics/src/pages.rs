@@ -36,11 +36,14 @@
 //! each with its [`Origin`]. A page object listed twice is two pages, and what
 //! a page holds is borrowed from what the resolver keeps.
 //!
-//! An object that doesn't read ([`Why::Damaged`]) is one
-//! that isn't there, told as [`Fault::Damaged`]. One past a cap the reader
-//! reads under, one that takes a password, or bytes the source didn't give fail
-//! the walk ([`Error::Unreadable`]), as does a chain of references too long to
-//! follow.
+//! An object that doesn't read for the file's damage ([`Why::Damaged`]) is
+//! one that isn't there, told as [`Fault::Damaged`]. One that doesn't read
+//! for the reader's own reason fails the walk ([`Error::Unreadable`]), never
+//! read as none: past the reading's bounds ([`Why::Bounds`]) or a cap it
+//! reads under ([`Why::Capped`]), in an object stream through a filter the
+//! reader doesn't take ([`Why::Filter`]), one that takes a password
+//! ([`Why::Locked`]), or bytes the source didn't give ([`Why::Source`]); as
+//! does a chain of references too long to follow.
 //!
 //! [`write()`] writes a tree's nodes over pages a caller has, balanced, each
 //! numbered by the caller, as [`pages`] reads them back by either rules.
@@ -75,6 +78,13 @@
 //! assert_eq!(media.origin, Origin::Ancestor(Some(ObjectId::new(2, 0))));
 //! assert_eq!(page.rotate().origin, Origin::Default);
 //! ```
+//!
+//! [`Why::Damaged`]: pdf_objects::Why::Damaged
+//! [`Why::Bounds`]: pdf_objects::Why::Bounds
+//! [`Why::Capped`]: pdf_objects::Why::Capped
+//! [`Why::Filter`]: pdf_objects::Why::Filter
+//! [`Why::Locked`]: pdf_objects::Why::Locked
+//! [`Why::Source`]: pdf_objects::Why::Source
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -84,7 +94,7 @@ use std::sync::Arc;
 
 use pdf_objects::fault::{Place, Sink};
 use pdf_objects::pdf_tokenizer::Rules;
-use pdf_objects::{Dict, Object, ObjectId, Resolve, Span, Unreadable, Value, Why};
+use pdf_objects::{Dict, Object, ObjectId, Resolve, Span, Triage, Unreadable, Value};
 
 use crate::fault::Fault;
 use crate::limits::Caps;
@@ -262,6 +272,13 @@ impl<'a, 'o> IntoIterator for &'a Pages<'o> {
 /// can cache the walked page tree once (`Send + Sync`, `#![forbid(unsafe_code)]`)
 /// and re-bind [`Page`] or [`Pages`] views in `O(1)` / `O(N)` without
 /// re-walking `/Kids` or `/Parent` chains.
+///
+/// It's bound to the objects it was taken from, which give again what the
+/// walk read: pdf-structure's reading and document each keep an object once
+/// it's read. Taken, an object stored by number that doesn't read again is
+/// kept as a copy of what was read; bound, one that doesn't read is read as
+/// none, for whatever reason, as an object that isn't there, so a table bound
+/// to other objects is only as whole as they are.
 #[derive(Debug, Clone)]
 pub struct PageTable {
     pages: Vec<CachedPage>,
@@ -301,10 +318,17 @@ struct CachedPage {
     user_unit: Sourced<f64>,
 }
 
+/// Object `id` read again, as [`PageTable`] reads one, or none where it
+/// isn't there or doesn't read, for any reason: what the walk read reads
+/// again, and the table's doc says what's made of one that doesn't.
+fn again<'o, R: Resolve<'o>>(objects: &R, id: ObjectId) -> Option<&'o Object> {
+    objects.resolve(id).ok().flatten()
+}
+
 impl StoredDict {
     fn from_page<'o, R: Resolve<'o>>(objects: R, id: Option<ObjectId>, dict: &'o Dict) -> Self {
         if let Some(oid) = id
-            && let Some(rd) = objects.resolve(oid).and_then(Object::as_dict)
+            && let Some(rd) = again(&objects, oid).and_then(Object::as_dict)
             && std::ptr::eq(rd, dict)
         {
             return Self::Indirect(oid);
@@ -314,7 +338,7 @@ impl StoredDict {
 
     fn bind<'o, R: Resolve<'o>>(&'o self, objects: R) -> Option<&'o Dict> {
         match self {
-            Self::Indirect(oid) => objects.resolve(*oid).and_then(Object::as_dict),
+            Self::Indirect(oid) => again(&objects, *oid).and_then(Object::as_dict),
             Self::Inline(dict) => Some(dict.as_ref()),
         }
     }
@@ -340,7 +364,7 @@ impl StoredObject {
             let Value::Ref(oid) = *cur.value() else {
                 break;
             };
-            let Some(next) = objects.resolve(oid) else {
+            let Some(next) = again(&objects, oid) else {
                 break;
             };
             if std::ptr::eq(next, value) {
@@ -353,7 +377,7 @@ impl StoredObject {
 
     fn bind<'o, R: Resolve<'o>>(&'o self, objects: R) -> Option<&'o Object> {
         match self {
-            Self::Indirect(oid) => objects.resolve(*oid),
+            Self::Indirect(oid) => again(&objects, *oid),
             Self::Scalar(obj) => Some(obj),
             Self::Inline(obj) => Some(obj.as_ref()),
         }
@@ -749,16 +773,12 @@ pub enum Error {
     /// no pages under it, though PDFium may count some ([`counted`](fn@counted)).
     #[error("the file has no pages")]
     NoPages,
-    /// An object on the way past a cap, that takes a password, or whose bytes
-    /// the source didn't give.
-    #[error("{0}")]
-    Unreadable(Unreadable),
-}
-
-impl From<Unreadable> for Error {
-    fn from(unreadable: Unreadable) -> Error {
-        Error::Unreadable(unreadable)
-    }
+    /// An object on the way that doesn't read for the reader's own reason:
+    /// past the reading's bounds or a cap, through a filter the reader
+    /// doesn't take, behind a password, or whose bytes the source didn't
+    /// give. Its words and its `source()` are the resolver's.
+    #[error(transparent)]
+    Unreadable(#[from] Unreadable),
 }
 
 /// A node on a page's `/Parent` chain, and the chain above it: pages under
@@ -905,14 +925,16 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Walk<'o, '_, R, S> {
             }
             followed += 1;
             last = Some(*id);
-            match self.objects.try_resolve(*id) {
+            match self.objects.resolve(*id).map_err(Unreadable::triage) {
                 Ok(Some(object)) => at = object,
                 Ok(None) => return Ok(Reached::Nothing),
-                Err(unreadable) if unreadable.why == Why::Damaged => {
+                Err(Triage::Damaged(_)) => {
                     self.say(at.at(), Fault::Damaged { id: *id });
                     return Ok(Reached::Damaged);
                 }
-                Err(unreadable) => return Err(unreadable.into()),
+                Err(Triage::Limit(unreadable) | Triage::Propagate(unreadable)) => {
+                    return Err(unreadable.into());
+                }
             }
         }
         if followed > 1 && !self.pdfium {

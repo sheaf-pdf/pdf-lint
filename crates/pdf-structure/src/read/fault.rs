@@ -639,8 +639,11 @@ pub enum RowShape {
 /// stops the sections read one by one at a section that doesn't read
 /// ([`SectionFault::Section`](super::SectionFault::Section)). Each in the
 /// reader's words, its fields the whole of what they say; or another
-/// reader's words ([`Unwritten::Other`]). Not exhaustive, as reasons are
-/// found as the reader learns.
+/// reader's words ([`Unwritten::Other`]). It prints whole, as the faults
+/// that hold it do, and gives no `source()`: what it holds is in its
+/// words, an object that doesn't read with each of its causes
+/// ([`Unwritten::Unread`]). Not exhaustive, as reasons are found as the
+/// reader learns.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum Unwritten {
@@ -700,8 +703,8 @@ pub enum Unwritten {
     #[error("the trailer isn't a dictionary")]
     TrailerNotADictionary,
     /// The object where a cross-reference stream is said to be doesn't
-    /// read, and why.
-    #[error("{0}")]
+    /// read, and why, with each of its causes ([`chain`](pdf_objects::chain)).
+    #[error("{}", pdf_objects::chain(.0))]
     Unread(Unread),
     /// Object `id`, at byte `at`, where a cross-reference stream is said to
     /// be, isn't a stream.
