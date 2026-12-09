@@ -265,8 +265,9 @@ impl<'a> FontSet<'a> {
     }
 
     /// Reads font `font` of the set whole: its Top DICT (§9), its CharStrings
-    /// INDEX (§14), its charset (§13), and a name-keyed font's Private DICT
-    /// (§15) and Local Subrs (§16); or a CIDFont's (§18), whose Top DICT has
+    /// INDEX (§14), its charset (§13), and a name-keyed font's encoding
+    /// (§12), Private DICT (§15) and Local Subrs (§16); or a CIDFont's (§18),
+    /// which has no encoding, and whose Top DICT has
     /// `ROS`: its Font DICT INDEX, the first [`FONT_DICTS`] of its Font DICTs,
     /// each with its Private DICT and Local Subrs, and its FDSelect (§19).
     /// Each departure it reads past goes to `faults`, at its place.
@@ -276,7 +277,11 @@ impl<'a> FontSet<'a> {
     /// of an INDEX, its count and one; for a charset of the font's own a unit
     /// for its format, one for each entry of format 0 or range of formats 1
     /// and 2, one for each glyph's rows of its tables, and ⌈log2 n⌉ for each
-    /// of the n rows of its inverse, which it sorts in place; and for an
+    /// of the n rows of its inverse, which it sorts in place; for an encoding
+    /// of the font's own a unit for its format, one for each entry of format
+    /// 0 or range of format 1, one for each code it gives one of the font's
+    /// glyphs and three for each supplement, and for a predefined encoding
+    /// one for each of its 256 codes; and for an
     /// FDSelect a unit for its format, one for each entry of format 0 or each
     /// range of format 3 and its sentinel, and one for each glyph's row of
     /// its table; and the working memory a DICT's kept operands take
@@ -304,7 +309,8 @@ impl<'a> FontSet<'a> {
     /// - [`Error::Malformed`] where an offset a DICT gives reaches past the
     ///   data's end ([`Malformed::Offset`]), placed at the DICT entry; where
     ///   the CharStrings, a Local Subr or the Font DICT INDEX can't be read;
-    ///   where a charset is of a format past 2 ([`Malformed::Format`]); or
+    ///   where a charset is of a format past 2, or an encoding past 1, its
+    ///   high bit aside ([`Malformed::Format`]); or
     ///   where an FDSelect is of a format but 0 and 3
     ///   ([`Malformed::Format`]), its ranges don't begin at glyph 0
     ///   ([`Malformed::FirstRange`]), they're none, out of order or short of
@@ -312,7 +318,8 @@ impl<'a> FontSet<'a> {
     ///   the font's ([`Malformed::FontDict`]);
     /// - [`Error::Truncated`] where the data ends inside the CharStrings
     ///   INDEX, a Private DICT, a Local Subr INDEX, the Font DICT INDEX, the
-    ///   charset, before it names each glyph, or the FDSelect;
+    ///   charset, before it names each glyph, the encoding, its supplements
+    ///   among it, or the FDSelect;
     /// - [`Error::NoGlyphs`] where the CharStrings INDEX is empty;
     /// - [`Error::NoFontDicts`] where a CIDFont's Font DICT INDEX is empty;
     /// - [`Error::Exhausted`] where `budget` refuses the work or the memory.
@@ -332,7 +339,11 @@ impl<'a> FontSet<'a> {
     /// [`Fault::CharsetShort`], [`Fault::CharsetLong`],
     /// [`Fault::CharsetRange`], [`Fault::RepeatedGlyph`], a CIDFont's
     /// [`Fault::CidPastCount`], and a name-keyed font's [`Fault::SidPastMax`]
-    /// and [`Fault::NoString`].
+    /// and [`Fault::NoString`]; and an encoding's: a CIDFont's
+    /// [`Fault::CidFontEncoding`], and a name-keyed font's
+    /// [`Fault::CodePastGlyphs`], [`Fault::RepeatedCode`],
+    /// [`Fault::CodeRange`], [`Fault::UnknownGlyph`], and a supplement's
+    /// [`Fault::SidPastMax`] and [`Fault::NoString`].
     pub fn font(
         &self,
         font: usize,

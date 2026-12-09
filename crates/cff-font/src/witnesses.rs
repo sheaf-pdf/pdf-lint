@@ -3,6 +3,7 @@
 //! from the crate's, held to them entry by entry.
 
 use std::format;
+use std::vec::Vec;
 
 use read_fonts::ps;
 use read_fonts::ps::cff::charset::Charset;
@@ -10,7 +11,7 @@ use read_fonts::types::GlyphId;
 use read_fonts::{FontData, FontRead};
 
 use crate::dict::Operator;
-use crate::{Budget, FontSet, PredefinedCharset, PredefinedEncoding, Sid};
+use crate::{Budget, EncodingFormat, FontSet, PredefinedCharset, PredefinedEncoding, Sid};
 
 /// read-fonts' `Sid::resolve_standard` gives a standard string's bytes, or the
 /// String INDEX's index past them: the same as [`Sid::standard`] and
@@ -86,9 +87,10 @@ fn read_fonts_predefined_charsets_are_the_crates() {
 /// read-fonts reads each clean seed as the crate does: the set's names and
 /// every SID's string (`v1::Cff`), and each font's glyph count, kind,
 /// charstrings and global subrs, its Font DICTs' count and each glyph's, its
-/// charset's name of each GID and glyph of each SID or CID a `u16` holds, and
-/// each Private DICT's local subrs and widths (`CffFontRef`, its
-/// `num_subfonts`, `subfont_index`, `charset` and `subfont`).
+/// charset's name of each GID and glyph of each SID or CID a `u16` holds, a
+/// name-keyed font's encoding's glyph of each code, and each Private DICT's
+/// local subrs and widths (`CffFontRef`, its `num_subfonts`, `subfont_index`,
+/// `charset`, `encoding` and `subfont`).
 ///
 /// What read-fonts means by them, as its `ps/cff/font.rs` reads: a font is
 /// CID-keyed there by its FDArray, not its ROS, and every CIDFont seed has
@@ -101,8 +103,12 @@ fn read_fonts_predefined_charsets_are_the_crates() {
 /// a `Subrs`; `default_width` is `None` without `defaultWidthX`, and both
 /// widths are floored to integers, as FreeType does; a subr INDEX's bias
 /// (`subr_bias`) is §16's for Type 2 charstrings, which every seed's are;
-/// and a charset's `string_id` is a name-keyed font's SID or a CIDFont's
-/// CID, `glyph_id` a glyph's below the glyph count, the first of its name.
+/// a charset's `string_id` is a name-keyed font's SID or a CIDFont's
+/// CID, `glyph_id` a glyph's below the glyph count, the first of its name;
+/// and `encoding` is `Some` for a CIDFont too, the Standard Encoding by
+/// default, so a name-keyed font's alone is compared, and its `map` gives
+/// `.notdef`, GID 0, for a code a predefined encoding doesn't encode, where
+/// the crate gives `None`, as no code shows `.notdef`.
 #[test]
 fn read_fonts_reads_each_clean_seed_as_the_crate_does() {
     use read_fonts::ps::cff::CffFontRef;
@@ -110,6 +116,7 @@ fn read_fonts_reads_each_clean_seed_as_the_crate_does() {
     use read_fonts::ps::cff::v1::Cff;
 
     let (mut fonts, mut cid_fonts, mut subfonts, mut charsets) = (0, 0, 0, 0);
+    let mut encodings = Vec::new();
     for seed in crate::fuzz::seeds().into_iter().filter(|seed| seed.clean) {
         let data = &seed.data[..];
         let name = seed.name;
@@ -162,6 +169,18 @@ fn read_fonts_reads_each_clean_seed_as_the_crate_does() {
                 );
             }
             charsets += 1;
+            if let Some(encoding) = ours.encoding() {
+                let their_encoding = theirs.encoding().unwrap();
+                for code in 0..=u8::MAX {
+                    let their_gid = their_encoding.map(code).map(GlyphId::to_u32);
+                    assert_eq!(
+                        their_gid.filter(|&gid| gid != 0),
+                        encoding.gid(code).map(u32::from),
+                        "{name} code {code}"
+                    );
+                }
+                encodings.push((encoding.format(), encoding.has_supplements()));
+            }
             let (global, their_global) = (ours.global_subrs(), theirs.global_subrs());
             assert_eq!(
                 their_global.count() as usize,
@@ -213,11 +232,25 @@ fn read_fonts_reads_each_clean_seed_as_the_crate_does() {
             fonts += 1;
         }
     }
-    // The 26 clean seeds hold 29 fonts: two of two, and one of three; six
+    // The 33 clean seeds hold 36 fonts: two of two, and one of three; six
     // CIDFonts among them, of 2, 2, 1, 256, 2 and 2 Font DICTs. Each font's
-    // charset is compared.
-    assert!(fonts >= 29, "{fonts} fonts compared");
+    // charset is compared, and each name-keyed font's encoding: of both
+    // predefined ones, and of the font's own of each format, with
+    // supplements and without.
+    assert!(fonts >= 36, "{fonts} fonts compared");
     assert!(cid_fonts >= 6, "{cid_fonts} CIDFonts compared");
-    assert!(subfonts >= 23 + 265, "{subfonts} Private DICTs compared");
+    assert!(subfonts >= 30 + 265, "{subfonts} Private DICTs compared");
     assert_eq!(charsets, fonts);
+    assert_eq!(encodings.len(), fonts - cid_fonts);
+    let predefined = |predefined| (EncodingFormat::Predefined(predefined), false);
+    for kind in [
+        predefined(PredefinedEncoding::Standard),
+        predefined(PredefinedEncoding::Expert),
+        (EncodingFormat::Format0, false),
+        (EncodingFormat::Format0, true),
+        (EncodingFormat::Format1, false),
+        (EncodingFormat::Format1, true),
+    ] {
+        assert!(encodings.contains(&kind), "no {kind:?} compared");
+    }
 }

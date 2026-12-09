@@ -3,23 +3,24 @@
 //! Rust.
 //!
 //! This version reads a font set and its fonts' DICTs, charstrings,
-//! subroutines and charsets, a CIDFont's Font DICTs and FDSelect among them,
-//! not yet a font's encoding. [`FontSet::read`] reads the [`Header`] and the
+//! subroutines, charsets and encodings, a CIDFont's Font DICTs and FDSelect
+//! among them. [`FontSet::read`] reads the [`Header`] and the
 //! Name, Top DICT, String and Global Subr INDEXes (§§6-10), each an
 //! [`Index`], a view of the data whose offsets are checked once, at the read.
 //! [`FontSet::font`] reads one [`Font`] of the set whole: its Top DICT, a
 //! [`dict::Dict`] whose entries are held to what their operators take and
 //! decoded once (§§4, 9); its CharStrings INDEX (§14); its [`Charset`], which
 //! names each glyph by a SID or a CIDFont's by a CID (§13); a name-keyed
-//! font's [`Private`] DICT and Local Subrs, a [`Subrs`] with the bias its
+//! font's [`Encoding`], which gives each code its glyph (§12), and its
+//! [`Private`] DICT and Local Subrs, a [`Subrs`] with the bias its
 //! charstrings call them by (§§15, 16); and a CIDFont's [`Ros`], its Font
 //! DICTs, each with its Private DICT and Local Subrs, and its FDSelect, which
 //! gives each glyph its Font DICT (§§18, 19). So a font's name
 //! ([`FontSet::name`]), a SID's string ([`FontSet::string`]), a DICT's
 //! operands, a glyph's charstring, its name ([`Font::glyph_name`]), the glyph
-//! of a SID or a CID ([`Charset::sid_to_gid`], [`Charset::cid_to_gid`]), its
-//! Private DICT ([`Font::private_for`]) and a subroutine are lookups that
-//! can't fail. What it reads past is a
+//! of a SID or a CID ([`Charset::sid_to_gid`], [`Charset::cid_to_gid`]), a
+//! code's ([`Encoding::gid`]), its Private DICT ([`Font::private_for`]) and a
+//! subroutine are lookups that can't fail. What it reads past is a
 //! [`Fault`], given to a [`Sink`] at its [`Place`] in the data's
 //! [`Structure`]; what it can't read is an [`Error`]. The crate holds what a
 //! call is bounded by, [`Limits`] spent through a [`Budget`]; and what every
@@ -28,8 +29,8 @@
 //! (Appendix A); the charsets and encodings the format predefines,
 //! [`PredefinedCharset`] (Appendix C) and [`PredefinedEncoding`] (Appendix
 //! B); and the operators a DICT names its entries by, with their operands and
-//! defaults, [`dict::Operator`] (Tables 9, 10 and 23). A font's encoding, and
-//! what a charstring says, are for the versions that follow.
+//! defaults, [`dict::Operator`] (Tables 9, 10 and 23). What a charstring
+//! says is for the versions that follow.
 //!
 //! ```
 //! use cff_font::dict::{Decimal, Number, Operator, Table};
@@ -118,10 +119,14 @@
 //! [`FontSet::font`] one for each byte of a DICT, before it reads it, one
 //! for each operand a DICT keeps; for a charset of the font's own one for its
 //! format, one for each entry or range, one for each glyph's rows of its
-//! tables, and ⌈log2 n⌉ for each of the n rows its inverse sorts; and for a
-//! CIDFont's FDSelect one for its format, one for each entry or range, and
-//! one for each glyph's row of its table. A font set holds no working memory,
-//! as its INDEXes are views of the data. A font holds its DICTs' kept
+//! tables, and ⌈log2 n⌉ for each of the n rows its inverse sorts; for an
+//! encoding of its own one for its format, one for each entry or range, one
+//! for each code it gives a glyph and three for each supplement, and for a
+//! predefined one, one for each of its 256 codes; and for a CIDFont's
+//! FDSelect one for its format, one for each entry or range, and one for
+//! each glyph's row of its table. A font set holds no working memory,
+//! as its INDEXes are views of the data, and an encoding none, as its table
+//! of 256 codes is inline. A font holds its DICTs' kept
 //! operands, a charset of its own's tables, eight bytes a glyph, and a
 //! CIDFont its Font DICTs and its FDSelect's table, a byte a glyph, each
 //! charged before it's allocated, as long as it's held ([`Font::held`]), and
@@ -181,7 +186,7 @@ pub use charsets::PredefinedCharset;
 pub use encodings::PredefinedEncoding;
 pub use error::{Error, Malformed};
 pub use fault::{Fault, Place, Sink, Structure};
-pub use font::{Charset, CharsetFormat, Font, Private, Ros, Subrs};
+pub use font::{Charset, CharsetFormat, Encoding, EncodingFormat, Font, Private, Ros, Subrs};
 pub use index::Index;
 pub use limits::{Budget, DECIMAL_DIGITS, DICT_OPERANDS, Exhausted, FONT_DICTS, Limits};
 pub use set::{FontSet, Header};

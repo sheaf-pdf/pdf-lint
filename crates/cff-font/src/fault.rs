@@ -114,15 +114,17 @@ pub enum Fault {
     #[error("a real number of more than 19 significant digits")]
     DecimalDigits,
     /// A SID past 64,999, the largest Table 2 gives a string, the rest being
-    /// an implementation's own (§10), in a DICT or a name-keyed font's
-    /// charset (never a CIDFont's, whose names are CIDs). It's kept, and its
-    /// string is looked up as any SID's. Placed at the operand, or at the
-    /// charset's entry or range that names the glyph.
+    /// an implementation's own (§10), in a DICT, a name-keyed font's charset
+    /// (never a CIDFont's, whose names are CIDs) or an encoding's supplement.
+    /// It's kept, and its string is looked up as any SID's, and a
+    /// supplement's glyph by it as any SID's. Placed at the operand, at the
+    /// charset's entry or range that names the glyph, or at the supplement.
     #[error("SID {}, past the 64,999 the format gives strings", .0.get())]
     SidPastMax(Sid),
     /// A SID that names no string: past the standard strings and the String
-    /// INDEX's (§10), in a DICT or a name-keyed font's charset. It's kept,
-    /// and its string is `None`. Placed as [`Fault::SidPastMax`] is.
+    /// INDEX's (§10), in a DICT, a name-keyed font's charset or an
+    /// encoding's supplement. It's kept, and its string is `None`. Placed as
+    /// [`Fault::SidPastMax`] is.
     #[error("SID {}, which names no string", .0.get())]
     NoString(Sid),
     /// `ROS` or `SyntheticBase` isn't the Top DICT's first operator, which
@@ -210,6 +212,38 @@ pub enum Fault {
     /// or range that gives it.
     #[error("CID {0}, at or past the CIDFont's CIDCount")]
     CidPastCount(u16),
+
+    // An encoding's faults (§§11, 12, 18).
+    /// A CIDFont's Top DICT has `Encoding`, where a CIDFont has none, and
+    /// the Standard Encoding, the operator's default, isn't applied to one
+    /// (§18): the entry is set aside, and the font has no encoding. Placed at
+    /// the entry.
+    #[error("a CIDFont with an Encoding operator")]
+    CidFontEncoding,
+    /// An encoding of the font's own codes glyphs past the font's last, where
+    /// its entries or ranges code the font's glyphs in order from GID 1
+    /// (§12): the codes it gives glyphs the font hasn't are set aside.
+    /// Placed at the first entry or range that does.
+    #[error("an encoding of glyphs past the font's")]
+    CodePastGlyphs,
+    /// A code an encoding gives a glyph that it gave a glyph before, where
+    /// a code shows one glyph (§12): in format 0's entries or format 1's
+    /// ranges, or a supplement's code the main table or a supplement before
+    /// it gave. The first is kept. Placed at the later entry, range or
+    /// supplement.
+    #[error("code {0} given to a glyph before")]
+    RepeatedCode(u8),
+    /// A range of an encoding of format 1 would give glyphs of the font codes
+    /// past 255, the last its Card8 holds (Table 13): those glyphs are
+    /// unencoded, and the range still counts them, so the glyphs of the
+    /// ranges after it are the format's. Placed at the range.
+    #[error("an encoding range past code 255")]
+    CodeRange,
+    /// A supplement names its glyph by a SID the font's charset names no
+    /// glyph by, or by `.notdef`'s, which no code shows (§§11, 12): the
+    /// supplement is set aside. Placed at the supplement.
+    #[error("a supplement of SID {}, which names no glyph a code may show", .0.get())]
+    UnknownGlyph(Sid),
 }
 
 /// One of the structures CFF data is laid out in, as Technical Note #5176's
@@ -448,11 +482,16 @@ mod tests {
             Fault::CharsetRange => 25,
             Fault::RepeatedGlyph(_) => 26,
             Fault::CidPastCount(_) => 27,
+            Fault::CidFontEncoding => 28,
+            Fault::CodePastGlyphs => 29,
+            Fault::RepeatedCode(_) => 30,
+            Fault::CodeRange => 31,
+            Fault::UnknownGlyph(_) => 32,
         }
     }
 
     /// How many [`variant`] numbers.
-    const FAULTS: usize = 28;
+    const FAULTS: usize = 33;
 
     /// Each fault, made by a fixture of its own, at the place the builder
     /// says: the set's read, then its first font's where the fixture is a
@@ -571,6 +610,26 @@ mod tests {
         });
         let charset = |font: &fixture::FontAt, offset: usize| {
             Place::new(Structure::Charset, font.charset.unwrap() + offset)
+        };
+        let cid_encoding = changed(Font::cid(), &|font| {
+            font.top.push(entry(&[0], Operator::Encoding));
+        });
+        // A font of the default's of `glyphs` glyphs, with `encoding`.
+        let encoded = |glyphs: usize, encoding: Vec<u8>| {
+            changed(Font::default(), &|font| {
+                font.charstrings = vec![vec![14]; glyphs];
+                font.encoding = Some(encoding.clone());
+            })
+        };
+        let code_past = encoded(2, fixture::encoding_0(&[65, 66]));
+        let repeated_code = encoded(3, fixture::encoding_0(&[65, 65]));
+        let code_range = encoded(3, fixture::encoding_1(&[(255, 1)]));
+        let unknown_glyph = encoded(
+            2,
+            fixture::supplemented(&fixture::encoding_0(&[65]), &[(66, 2)]),
+        );
+        let encoding = |font: &fixture::FontAt, offset: usize| {
+            Place::new(Structure::Encoding, font.encoding.unwrap() + offset)
         };
 
         let last = |entries: &[usize]| *entries.last().unwrap();
@@ -788,6 +847,37 @@ mod tests {
                 past_count.data.clone(),
                 true,
                 vec![(charset(&past_count, 1 + 4), Fault::CidPastCount(4))],
+            ),
+            (
+                cid_encoding.data.clone(),
+                true,
+                vec![(
+                    top_dict(cid_encoding.top_entries[3]),
+                    Fault::CidFontEncoding,
+                )],
+            ),
+            (
+                code_past.data.clone(),
+                true,
+                vec![(encoding(&code_past, 2 + 1), Fault::CodePastGlyphs)],
+            ),
+            (
+                repeated_code.data.clone(),
+                true,
+                vec![(encoding(&repeated_code, 2 + 1), Fault::RepeatedCode(65))],
+            ),
+            (
+                code_range.data.clone(),
+                true,
+                vec![(encoding(&code_range, 2), Fault::CodeRange)],
+            ),
+            (
+                unknown_glyph.data.clone(),
+                true,
+                vec![(
+                    encoding(&unknown_glyph, 2 + 1 + 1),
+                    Fault::UnknownGlyph(Sid::new(2)),
+                )],
             ),
         ];
         let mut made_each = [false; FAULTS];

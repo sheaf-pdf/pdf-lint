@@ -1,7 +1,7 @@
 //! A font of a set (Technical Note #5176, §§9-19): its Top DICT, its
-//! CharStrings INDEX, its charset, and its Private DICT and Local Subrs, or a
-//! CIDFont's Font DICTs, theirs and its FDSelect, each read whole, once, at
-//! the read.
+//! CharStrings INDEX, its charset, and its encoding, Private DICT and Local
+//! Subrs, or a CIDFont's Font DICTs, theirs and its FDSelect, each read
+//! whole, once, at the read.
 
 use core::fmt;
 
@@ -15,6 +15,7 @@ use crate::strings::Sid;
 
 mod charset;
 mod cid;
+mod encoding;
 
 #[cfg(any(test, fuzzing))]
 pub(crate) use charset::ROW_BYTES as CHARSET_ROW_BYTES;
@@ -22,13 +23,14 @@ pub use charset::{Charset, CharsetFormat};
 use cid::Cid;
 #[cfg(any(test, fuzzing))]
 pub(crate) use cid::FONT_DICT_BYTES;
+pub use encoding::{Encoding, EncodingFormat};
 
 /// One font of a [`FontSet`], read whole by [`FontSet::font`]: its Top DICT
 /// (§9), its CharStrings INDEX (§14), its [`Charset`], which names each glyph
-/// (§13), and a name-keyed font's Private DICT and Local Subrs (§§15-16), or
-/// a CIDFont's (§18) Font DICTs, each with its Private DICT and Local Subrs,
-/// and its FDSelect, which gives each glyph its Font DICT (§19). A
-/// name-keyed font's encoding is for the version that follows.
+/// (§13), and a name-keyed font's [`Encoding`], which gives each code its
+/// glyph (§12), and its Private DICT and Local Subrs (§§15-16), or a
+/// CIDFont's (§18) Font DICTs, each with its Private DICT and Local Subrs,
+/// and its FDSelect, which gives each glyph its Font DICT (§19).
 ///
 /// Every structure was read and held to the format once, at the read, so its
 /// lookups are `&self`, can't fail, and cost a step a lookup whatever the
@@ -58,6 +60,8 @@ pub struct Font<'a> {
     keying: Keying<'a>,
     /// Its charset.
     charset: Charset,
+    /// A name-keyed font's encoding; `None` for a CIDFont's.
+    encoding: Option<Encoding>,
     /// The working memory its tables hold.
     held: usize,
 }
@@ -269,6 +273,16 @@ impl<'a> Font<'a> {
         self.string(self.charset.sid(gid)?)
     }
 
+    /// A name-keyed font's encoding (§12): the glyph each code shows
+    /// ([`Encoding::gid`]). `None` for a CIDFont, which has no encoding, and
+    /// isn't given the Standard Encoding, the `Encoding` operator's default
+    /// (§18), whether its Top DICT has the operator
+    /// ([`Fault::CidFontEncoding`]) or not.
+    #[must_use]
+    pub const fn encoding(&self) -> Option<&Encoding> {
+        self.encoding.as_ref()
+    }
+
     /// The bytes of working memory the font's tables hold, which its read
     /// charged to the budget and holds charged until [`Font::release`] gives
     /// them back.
@@ -299,6 +313,7 @@ impl fmt::Debug for Font<'_> {
             .field("global_subrs", &self.global_subrs)
             .field("keying", &self.keying)
             .field("charset", &self.charset)
+            .field("encoding", &self.encoding.as_ref().map(Encoding::format))
             .field("held", &self.held)
             .finish()
     }
@@ -513,6 +528,14 @@ fn read_font<'a, S: Sink<Fault>>(
     let glyphs = charstrings.len();
     let strings = context.strings;
     let charset = Charset::read(data, &top, glyphs, cid, strings, budget, faults)?;
+    // A CIDFont has no encoding (§18): its Top DICT's read set aside any
+    // `Encoding` it has.
+    let encoding = match cid {
+        true => None,
+        false => Some(Encoding::read(
+            data, &top, &charset, strings, budget, faults,
+        )?),
+    };
     let held = top.held()
         + charset.held()
         + match &keying {
@@ -529,6 +552,7 @@ fn read_font<'a, S: Sink<Fault>>(
         strings: *set.strings(),
         keying,
         charset,
+        encoding,
         held,
     })
 }

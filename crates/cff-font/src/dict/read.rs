@@ -439,8 +439,9 @@ impl Entry<'_> {
 
 /// Pass 1's end: what can be said only of the DICT whole. A Top DICT without
 /// `ROS` isn't a CIDFont's, so Table 10's operators it has are set aside
-/// (§18); and a Private DICT's `OtherBlues` and `FamilyOtherBlues` must come
-/// after `BlueValues` and `FamilyBlues` (§15).
+/// (§18); one with `ROS` is, and a CIDFont has no encoding, so its
+/// `Encoding` is set aside (§18); and a Private DICT's `OtherBlues` and
+/// `FamilyOtherBlues` must come after `BlueValues` and `FamilyBlues` (§15).
 fn finish<S: Sink<Fault>>(
     mut kept: [Option<Kept>; OPERATORS],
     kind: Kind,
@@ -457,7 +458,12 @@ fn finish<S: Sink<Fault>>(
                 }
             }
         }
-        Kind::Top | Kind::Font => {}
+        Kind::Top => {
+            if let Some(entry) = kept[Operator::Encoding as usize].take() {
+                faults.fault(at(entry.at), Fault::CidFontEncoding);
+            }
+        }
+        Kind::Font => {}
         // A fault-only check, skipped where the sink wants none.
         Kind::Private if !faults.wants() => {}
         Kind::Private => {

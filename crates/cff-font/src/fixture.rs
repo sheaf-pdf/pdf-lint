@@ -338,16 +338,16 @@ impl Set {
 
 /// A whole font in Appendix D's layout, with names of the tests' own: a set
 /// of it (one font, or several of one Top DICT), then its CharStrings INDEX,
-/// its Private DICT and its Local Subr INDEX; its charset, where it gives one
-/// by offset; and a CIDFont's FDSelect, Font DICT INDEX, and each Font DICT's
-/// Private DICT and Local Subr INDEX after them. Its Top DICT is its
-/// entries, then its charset, CharStrings, FDSelect, FDArray and Private,
-/// where it gives them, each with offsets in Table 3's five-byte form; and a
-/// Private DICT its entries, then its Subrs where it has local subrs. The default is a name-keyed font that
-/// names its version, full name, family name and weight by SID, gives its
-/// FontBBox, and has no charset or Encoding operator, so takes the ISOAdobe
-/// charset and the Standard Encoding by default (Table 9); [`Font::cid`] is
-/// a CIDFont's.
+/// its Private DICT and its Local Subr INDEX; its charset and its encoding,
+/// where it gives them by offset; and a CIDFont's FDSelect, Font DICT INDEX,
+/// and each Font DICT's Private DICT and Local Subr INDEX after them. Its Top
+/// DICT is its entries, then its charset, Encoding, CharStrings, FDSelect,
+/// FDArray and Private, where it gives them, each with offsets in Table 3's
+/// five-byte form; and a Private DICT its entries, then its Subrs where it
+/// has local subrs. The default is a name-keyed font that names its version,
+/// full name, family name and weight by SID, gives its FontBBox, and has no
+/// charset or Encoding operator, so takes the ISOAdobe charset and the
+/// Standard Encoding by default (Table 9); [`Font::cid`] is a CIDFont's.
 #[derive(Clone, Debug)]
 pub(crate) struct Font {
     /// Its names, the set's Name INDEX: one font a name, each of the one Top
@@ -373,6 +373,9 @@ pub(crate) struct Font {
     /// Its charset's bytes, the format byte first, where its Top DICT gives
     /// one by offset.
     pub(crate) charset: Option<Vec<u8>>,
+    /// Its encoding's bytes, the format byte first, where its Top DICT gives
+    /// one by offset ([`encoding_0`], [`encoding_1`], [`supplemented`]).
+    pub(crate) encoding: Option<Vec<u8>>,
     /// A CIDFont's Font DICTs and FDSelect.
     pub(crate) cid: Option<Cid>,
 }
@@ -482,6 +485,51 @@ pub(crate) fn charset_2(ranges: &[(u16, u16)]) -> Vec<u8> {
     out
 }
 
+/// An encoding of format 0 (§12, Table 11): each glyph's code from GID 1,
+/// `.notdef` left out.
+///
+/// # Panics
+///
+/// Where `codes` are more than a Card8 counts.
+pub(crate) fn encoding_0(codes: &[u8]) -> Vec<u8> {
+    let count = u8::try_from(codes.len()).expect("a Card8's codes");
+    [&[0, count][..], codes].concat()
+}
+
+/// An encoding of format 1 (§12, Tables 12 and 13): its ranges, each its
+/// first code and how many follow it, coding the glyphs in order from GID 1.
+///
+/// # Panics
+///
+/// Where `ranges` are more than a Card8 counts.
+pub(crate) fn encoding_1(ranges: &[(u8, u8)]) -> Vec<u8> {
+    let count = u8::try_from(ranges.len()).expect("a Card8's ranges");
+    let mut out = vec![1, count];
+    for &(first, left) in ranges {
+        out.extend([first, left]);
+    }
+    out
+}
+
+/// `encoding`, of format 0 or 1, with supplements (§12, Tables 14 and 15):
+/// its format byte's high bit set, and after its main table their count and
+/// each its code and the SID of the glyph it gives.
+///
+/// # Panics
+///
+/// Where `supplements` are more than a Card8 counts.
+pub(crate) fn supplemented(encoding: &[u8], supplements: &[(u8, u16)]) -> Vec<u8> {
+    let count = u8::try_from(supplements.len()).expect("a Card8's supplements");
+    let mut out = encoding.to_vec();
+    out[0] |= 0x80;
+    out.push(count);
+    for &(code, sid) in supplements {
+        out.push(code);
+        out.extend(sid.to_be_bytes());
+    }
+    out
+}
+
 /// A `Private` entry: its size and offset in Table 3's five-byte form.
 fn private_entry(len: usize, at: usize) -> Vec<u8> {
     let offset = |n: usize| int5(i32::try_from(n).unwrap());
@@ -510,6 +558,7 @@ fn private_dict(entries: &[Vec<u8>], subrs: &[Vec<u8>]) -> (Vec<u8>, Vec<usize>)
 #[derive(Clone, Copy, Default)]
 struct Offsets {
     charset: usize,
+    encoding: usize,
     charstrings: usize,
     fd_select: usize,
     fd_array: usize,
@@ -552,6 +601,9 @@ pub(crate) struct FontAt {
     /// Where its charset begins, where its Top DICT gives one by offset.
     #[cfg(test)]
     pub(crate) charset: Option<usize>,
+    /// Where its encoding begins, where its Top DICT gives one by offset.
+    #[cfg(test)]
+    pub(crate) encoding: Option<usize>,
     /// Where a CIDFont's FDSelect begins.
     #[cfg(test)]
     pub(crate) fd_select: Option<usize>,
@@ -666,6 +718,9 @@ impl Font {
         if self.charset.is_some() {
             put([offset(offsets.charset), op(Operator::Charset)].concat());
         }
+        if self.encoding.is_some() {
+            put([offset(offsets.encoding), op(Operator::Encoding)].concat());
+        }
         if self.charstrings_entry {
             put([offset(offsets.charstrings), op(Operator::CharStrings)].concat());
         }
@@ -714,6 +769,10 @@ impl Font {
         if let Some(charset) = &self.charset {
             offsets.charset = base + tail.len();
             tail.extend_from_slice(charset);
+        }
+        if let Some(encoding) = &self.encoding {
+            offsets.encoding = base + tail.len();
+            tail.extend_from_slice(encoding);
         }
         let mut fd_array = None;
         let mut font_dicts = Vec::new();
@@ -791,6 +850,8 @@ impl Font {
             #[cfg(test)]
             charset: self.charset.as_ref().map(|_| offsets.charset),
             #[cfg(test)]
+            encoding: self.encoding.as_ref().map(|_| offsets.encoding),
+            #[cfg(test)]
             fd_select: (self.cid.as_ref())
                 .and_then(|cid| cid.fd_select.as_ref())
                 .map(|_| offsets.fd_select),
@@ -831,6 +892,7 @@ impl Default for Font {
             ],
             subrs: Vec::new(),
             charset: None,
+            encoding: None,
             cid: None,
         }
     }
