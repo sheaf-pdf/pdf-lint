@@ -4,6 +4,7 @@ use crate::charstring::{self, SubrRef};
 use crate::dict::Operator;
 use crate::fault::Place;
 use crate::limits::Exhausted;
+use crate::strings::Sid;
 
 /// Why a call failed: what stopped it before it could give what it was asked
 /// for. Damage a reader reads past isn't an error but a fault, given to the
@@ -265,6 +266,52 @@ pub enum Refusal {
     TooManyStems {
         /// How many the operator brings the count to.
         stems: usize,
+    },
+    /// An `endchar` of `seac`'s four arguments (Appendix C) in a CIDFont,
+    /// whose glyphs are named by CID: the Standard Encoding's names, by
+    /// which its codes find its components, name none of them. Placed at
+    /// the `endchar`.
+    #[error("a seac-style endchar in a CIDFont, whose glyphs have no names")]
+    SeacInCidFont,
+    /// A `seac`'s `bchar` or `achar` (Appendix C) that isn't an integer of 0
+    /// to 255 the Standard Encoding encodes (Technical Note #5176, Appendix
+    /// B), so that it names no glyph. Placed at the `endchar`.
+    #[error("a seac code, {code}, that the Standard Encoding doesn't encode")]
+    SeacCode {
+        /// The code, as the charstring gives it.
+        code: charstring::Fixed,
+    },
+    /// A `seac`'s component whose name, the Standard Encoding's for its
+    /// code, is a SID the font's charset gives no glyph (Technical Note
+    /// #5176, §13): the font hasn't the glyph. Placed at the `endchar`.
+    #[error("a seac component, SID {}, that names no glyph of the font", .sid.get())]
+    SeacGlyph {
+        /// The component's name, by SID.
+        sid: Sid,
+    },
+    /// A `seac`'s component that is itself a `seac`, which Appendix C says
+    /// "may not be nested": [`Font::closure`](crate::Font::closure)'s
+    /// alone, which analyses the components, where
+    /// [`Font::glyph`](crate::Font::glyph) names them. Placed at the
+    /// `endchar` of the glyph whose component it is.
+    #[error("a seac component, glyph {component}, that is itself a seac")]
+    SeacNested {
+        /// The component, by GID.
+        component: u16,
+    },
+    /// A subroutine whose own bytes hold a mask (§4.3) read at two widths
+    /// in bytes, by the stems of two calls: its bytes are two programs, and
+    /// a subsetter that rewrites the subroutine numbers in it can't serve
+    /// both. [`Font::closure`](crate::Font::closure)'s alone, which keeps
+    /// the width each subroutine's masks are read at;
+    /// [`Font::glyph`](crate::Font::glyph) reads a mask at the width each
+    /// call gives it. Placed at the mask read at the second width.
+    #[error("a subroutine's mask read at {first} bytes and then at {then}")]
+    MaskWidths {
+        /// The width it was read at first, in bytes.
+        first: u8,
+        /// The width it's read at now.
+        then: u8,
     },
 }
 

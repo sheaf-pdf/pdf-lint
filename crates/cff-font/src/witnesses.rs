@@ -117,6 +117,9 @@ struct Compared {
     /// The glyphs whose stems and masks were compared: both read, no
     /// `seac`.
     glyphs: usize,
+    /// The glyphs both read whose `endchar` is a `seac`'s, whose stems and
+    /// masks weren't compared.
+    seac: usize,
     /// The masks compared.
     masks: usize,
     /// The glyphs read-fonts refuses that the crate reads, each `NAME glyph
@@ -248,6 +251,7 @@ fn glyphs_held_to_read_fonts(
             }
         }
         if seac {
+            compared.seac += 1;
             continue;
         }
         assert_eq!(told.stems, run.glyph.stems() + odd, "{name}: stems");
@@ -440,6 +444,7 @@ fn read_fonts_reads_each_clean_seed_as_the_crate_does() {
         widths,
         stated,
         glyphs,
+        seac,
         masks,
         refused,
     } = compared;
@@ -451,12 +456,15 @@ fn read_fonts_reads_each_clean_seed_as_the_crate_does() {
     assert_eq!(encodings.len(), fonts - cid_fonts);
     // Every glyph of each clean seed read by both, its width, stems and
     // masks compared, the widths each Note 4 operator gives and the values
-    // of §4.4-4.6's operators among them.
+    // of §4.4-4.6's operators among them; a `seac`'s width alone, two
+    // `seac`s among them.
     std::println!(
-        "{widths} widths ({stated} stated), {glyphs} glyphs, {masks} masks; refused {refused:?}"
+        "{widths} widths ({stated} stated), {glyphs} glyphs and {seac} seacs, {masks} masks; \
+         refused {refused:?}"
     );
     assert_eq!(refused, Vec::<String>::new());
-    assert_eq!(widths, glyphs);
+    assert_eq!(widths, glyphs + seac);
+    assert!(seac >= 2, "{seac} seacs compared");
     assert!(stated >= 34, "{stated} stated widths compared");
     assert!(masks >= 6, "{masks} masks compared");
     let predefined = |predefined| (EncodingFormat::Predefined(predefined), false);
@@ -526,7 +534,7 @@ fn read_fonts_reads_the_real_tables_as_the_crate_does() {
         compared.masks,
     );
     assert_eq!(compared.refused, Vec::<String>::new());
-    assert_eq!(compared.widths, compared.glyphs);
+    assert_eq!(compared.widths, compared.glyphs + compared.seac);
 }
 
 /// read-fonts reads each seed's glyphs' stem hints and masks as the crate
@@ -563,14 +571,17 @@ fn read_fonts_reads_each_seeds_stems_and_masks_as_the_crate_does() {
     // What read-fonts refuses that the crate reads: a CIDFont whose second
     // Font DICT has no Private DICT, which read-fonts' `subfont` requires
     // (the crate reads its glyphs with no local subroutines and the default
-    // widths, a fault where the font is read); and a `get` of an element a
+    // widths, a fault where the font is read); a `get` of an element a
     // `get` gave, which read-fonts' stack keeps as a 16.16 number and its
     // `get` refuses to take as an index, where §4.5 takes any number's
-    // integer part.
+    // integer part; and a `seac` whose component is a `seac` itself,
+    // which read-fonts runs and refuses, nested, where the crate's analysis
+    // of the glyph names its components and its closure refuses them.
     let expected = [
         "cid-font-dict-no-private glyph 2: no subfont",
         "cid-font-dict-no-private glyph 3: no subfont",
         "charstring-fault-a-get glyph 1: InvalidOperation",
+        "charstring-seac-nested glyph 4: LimitExceeded",
     ];
     assert_eq!(refused, expected);
 }

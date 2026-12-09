@@ -2788,21 +2788,33 @@ mod tests {
     }
 
     /// Whether `font`'s glyphs' analysis departs from the format: any
-    /// error, or a fault into `faults`; each glyph under 2^22 units of work.
+    /// error, or a fault into `faults`; each glyph under 2^22 units of work;
+    /// and where none does, the closure of every glyph, under 2^24, any
+    /// error, or a fault.
     fn analysis_departs(font: &crate::Font<'_>, faults: &mut Vec<(Place, Fault)>) -> bool {
         let mut departs = false;
-        for gid in 0..font.glyph_count() {
-            let gid = u16::try_from(gid).unwrap();
+        let gids = 0..u16::try_from(font.glyph_count()).unwrap();
+        for gid in gids.clone() {
             let mut budget = Budget::new(Limits::DEFAULT.with_work(1 << 22));
             departs |= font.glyph(gid, &mut budget, &mut *faults).is_err();
         }
-        departs || !faults.is_empty()
+        if departs || !faults.is_empty() {
+            return true;
+        }
+        let mut budget = Budget::new(Limits::DEFAULT.with_work(1 << 24));
+        let glyphs: Vec<u16> = gids.collect();
+        match font.closure(&glyphs, &mut budget, &mut *faults) {
+            Ok(closure) => closure.release(&mut budget),
+            Err(_) => return true,
+        }
+        !faults.is_empty()
     }
 
     /// A clean seed's set and every font of it read with no fault and no
-    /// error, and every glyph of each analysed so; every other seed draws
-    /// one or the other; the programs body's seeds built and analysed the
-    /// same; and the seeds' names are distinct.
+    /// error, and every glyph of each analysed so, and the closure of all
+    /// of them made so; every other seed draws one or the other; the
+    /// programs body's seeds built and analysed the same; and the seeds'
+    /// names are distinct.
     #[test]
     fn a_clean_seed_reads_whole_and_every_other_departs() {
         let seeds = seeds();
@@ -2873,10 +2885,13 @@ mod tests {
     /// bytes cut as programs, and a charstring seed's set with a byte
     /// changed): they keep
     /// their promises, and what they reach among them is what the seeds are
-    /// for: calls of both kinds; glyphs that state their width; each
-    /// refusal the default caps leave to a seed (all but `TooLong`, of
-    /// 65,536 bytes), the call numbers a subsetter can't rewrite among them;
-    /// each cap's refusal under caps the input set small; and each fault.
+    /// for: calls of both kinds; glyphs that state their width, and `seac`s;
+    /// each refusal the default caps leave to a seed (all but `TooLong`, of
+    /// 65,536 bytes), the call numbers a subsetter can't rewrite and the
+    /// `seac`s that name no glyph among them, and the programs body's
+    /// closures' own two; each cap's refusal under caps the input set
+    /// small; each fault; and the programs body's closures made whole, one
+    /// holding a shared global subroutine among them.
     #[test]
     fn the_charstring_bodies_keep_their_promises_on_seeded_inputs() {
         use crate::Refusal as R;
@@ -2905,6 +2920,17 @@ mod tests {
             R::OutOfRange { operator: O::Index },
             R::ReturnInGlyph,
             R::TooManyStems { stems: 0 },
+            R::SeacInCidFont,
+            R::SeacCode {
+                code: crate::charstring::Fixed::ZERO,
+            },
+            R::SeacGlyph {
+                sid: crate::Sid::NOTDEF,
+            },
+        ];
+        let closures = [
+            R::SeacNested { component: 0 },
+            R::MaskWidths { first: 0, then: 0 },
         ];
         let capped = [
             R::StackOverflow,
@@ -2931,6 +2957,7 @@ mod tests {
         for (body, reached) in ["charstrings", "programs"].iter().zip(&reached) {
             assert!(reached.glyphs > 0, "{body}");
             assert!(reached.widths > 0, "{body}");
+            assert!(reached.components > 0, "{body}");
             assert!(reached.calls[0] > 0 && reached.calls[1] > 0, "{body}");
             for why in &refusals {
                 assert!(reached.refused(why, false), "{body}: {why:?}");
@@ -2942,6 +2969,11 @@ mod tests {
             for fault in &faults {
                 assert!(reached.faulted(fault), "{body}: {fault:?}");
             }
+        }
+        let closed = &reached[1];
+        assert!(closed.closures > 0 && closed.shared > 0, "{closed:?}");
+        for why in &closures {
+            assert!(closed.refused(why, false), "programs: {why:?}");
         }
 
         for name in ["charstring-calls", "charstring-cid", "charstring-hints"] {

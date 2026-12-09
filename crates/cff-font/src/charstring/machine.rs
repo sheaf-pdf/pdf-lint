@@ -10,20 +10,26 @@
 //! `return` (§§4.2, 4.7); §4.4-4.6's arithmetic, storage and conditional
 //! operators; and the path operators, each held to its pattern of arguments
 //! (§4.1) and to §3.1's organisation, the width taken from the first of Note
-//! 4's operators. Each operator that clears the stack and each mask is told
-//! to the run's [`Outline`], with its arguments or its bytes. One unit of
-//! work a byte read and one a call; the glyph's is charged by its caller.
+//! 4's operators; and `seac`'s `endchar` (Appendix C), its components found
+//! by name. Each operator that clears the stack and each mask is told to
+//! the run's [`Outline`], with its arguments or its bytes; and each call it
+//! runs and each mask's width to its [`Marker`]. One unit of work a byte
+//! read, one a call and one a fault, given or not, so that a run's faults
+//! are no more than its work; the glyph's is charged by its caller.
 
+use super::closure::Marker;
 use super::outline::Outline;
 use super::token::{Halt, Last, Program, Token};
-use super::{Fixed, Glyph, Operator, SubrRef, Width};
+use super::{Components, Fixed, Glyph, Operator, SubrRef, Width};
+use crate::PredefinedEncoding;
 use crate::dict::Number;
 use crate::error::{Error, Refusal};
 use crate::fault::{Fault, Place, Sink, Structure};
-use crate::font::{Font, Subrs};
+use crate::font::{Charset, Font, Subrs};
 use crate::limits::{
     ARGUMENT_STACK, Budget, CHARSTRING_BYTES, Caps, STEM_HINTS, SUBR_DEPTH, TRANSIENT_ARRAY,
 };
+use crate::strings::Sid;
 
 /// A program running, and the subroutine it is, where it's one.
 #[derive(Clone, Copy)]
@@ -34,15 +40,45 @@ struct Frame<'f> {
     subr: Option<SubrRef>,
 }
 
-/// What a glyph's analysis gives: the [`Glyph`], and, for the tests and the
-/// fuzz bodies, what it reached.
+/// What a glyph's analysis gives: the [`Glyph`], where its `seac` is, and,
+/// for the tests and the fuzz bodies, what it reached.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Run {
     /// The glyph.
     pub(crate) glyph: Glyph,
+    /// Its `seac`, where its `endchar` is one.
+    pub(crate) seac: Option<Seac>,
     /// The calls it ran, local and global.
     #[cfg(any(test, fuzzing))]
     pub(crate) calls: [u64; 2],
+}
+
+/// A glyph's `seac`: its components, and where its `endchar` is, for a
+/// refusal a closure makes of them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Seac {
+    /// The glyph.
+    glyph: u16,
+    /// Its components.
+    pub(crate) components: Components,
+    /// The subroutine its `endchar` is in, where it's in one.
+    subr: Option<SubrRef>,
+    /// Its `endchar`'s place.
+    place: Place,
+}
+
+impl Seac {
+    /// `why`, refused at the `endchar`: a closure's refusal of the
+    /// components ([`Refusal::SeacNested`]), made with the glyph, the place
+    /// and the subroutine, as [`Machine::refuse`] makes the run's.
+    pub(crate) const fn refuse(&self, why: Refusal) -> Error {
+        Error::Charstring {
+            glyph: self.glyph,
+            subr: self.subr,
+            place: self.place,
+            why,
+        }
+    }
 }
 
 /// What a run has read of §3.1's organisation: which classes of operator
@@ -60,11 +96,15 @@ struct Seen {
 }
 
 /// The machine, running one glyph's charstring and its subroutines, telling
-/// `O` what it runs. It has no `Debug`: its frames hold the data's bytes,
-/// and nothing prints it.
-pub(crate) struct Machine<'f, O: Outline> {
+/// `O` what it runs and `M` its calls and masks. It has no `Debug`: its
+/// frames hold the data's bytes, and nothing prints it.
+pub(crate) struct Machine<'f, O: Outline, M: Marker> {
     /// The glyph.
     gid: u16,
+    /// Whether the font is a CIDFont, whose glyphs have no names.
+    cid: bool,
+    /// The font's charset, which a `seac`'s components are found in.
+    charset: &'f Charset,
     /// Its Private DICT's index, whose Local Subrs its `callsubr`s call.
     fd: u8,
     /// Its Private DICT's Local Subrs, where it has them.
@@ -96,6 +136,10 @@ pub(crate) struct Machine<'f, O: Outline> {
     seen: Seen,
     /// The listener.
     outline: O,
+    /// The marker of the calls and masks.
+    marker: M,
+    /// The `seac` the glyph's `endchar` is, once it's run.
+    seac: Option<Seac>,
     /// `random`'s state (§4.4).
     random: u32,
     /// The programs running, the glyph's at 0, each call's above its caller.
@@ -169,11 +213,11 @@ const fn is_path(operator: Operator) -> bool {
     )
 }
 
-impl<'f, O: Outline> Machine<'f, O> {
+impl<'f, O: Outline, M: Marker> Machine<'f, O, M> {
     /// The machine for glyph `gid` of `font`, which the caller has held to
     /// the font's glyph count, before its first token, telling `outline`
-    /// what it runs.
-    pub(crate) fn new(font: &Font<'f>, gid: u16, outline: O) -> Machine<'f, O> {
+    /// what it runs and `marker` its calls and masks.
+    pub(crate) fn new(font: &'f Font<'_>, gid: u16, outline: O, marker: M) -> Machine<'f, O, M> {
         let fd = font.fd_index(gid).unwrap_or(0);
         let private = font.private(usize::from(fd));
         let local = private.and_then(|private| private.local_subrs());
@@ -192,6 +236,8 @@ impl<'f, O: Outline> Machine<'f, O> {
         };
         Machine {
             gid,
+            cid: font.is_cid(),
+            charset: font.charset(),
             fd,
             local,
             default_width,
@@ -213,6 +259,8 @@ impl<'f, O: Outline> Machine<'f, O> {
             width: None,
             seen: Seen::default(),
             outline,
+            marker,
+            seac: None,
             random: RANDOM_SEED,
             frames: [glyph; SUBR_DEPTH + 1],
             depth: 0,
@@ -232,7 +280,7 @@ impl<'f, O: Outline> Machine<'f, O> {
         if let Some(end) = self.execute(budget, faults)? {
             // The glyph's program ends as at `endchar`, the stack its
             // arguments.
-            self.endchar(end, faults);
+            self.endchar(end, budget, faults)?;
         }
         Ok(self.finish())
     }
@@ -253,7 +301,7 @@ impl<'f, O: Outline> Machine<'f, O> {
                 // subroutine returns, and the glyph's ends as at `endchar`.
                 let end = program.offset();
                 let structure = program.structure();
-                faults.fault(self.place(structure, end), Fault::NoEnd);
+                self.fault(self.place(structure, end), Fault::NoEnd, budget, faults)?;
                 if self.depth == 0 {
                     return Ok(Some(end));
                 }
@@ -288,7 +336,9 @@ impl<'f, O: Outline> Machine<'f, O> {
                 gid: self.gid,
                 stems: self.stems,
                 width,
+                components: self.seac.map(|seac| seac.components),
             },
+            seac: self.seac,
             #[cfg(any(test, fuzzing))]
             calls: self.calls,
         }
@@ -312,10 +362,11 @@ impl<'f, O: Outline> Machine<'f, O> {
                 let horizontal = matches!(operator, Hstem | Hstemhm);
                 let vertical_first = horizontal && self.seen.vertical;
                 if self.seen.mask || self.seen.path || vertical_first {
-                    faults.fault(self.place_here(at), Fault::HintOrder { operator });
+                    let fault = Fault::HintOrder { operator };
+                    self.fault(self.place_here(at), fault, budget, faults)?;
                 }
                 let first = self.width_of(operator);
-                self.pattern(operator, first, at, faults);
+                self.pattern(operator, first, at, budget, faults)?;
                 self.declare(first, at)?;
                 self.outline
                     .operator(operator, &self.stack[first..self.len]);
@@ -328,22 +379,22 @@ impl<'f, O: Outline> Machine<'f, O> {
                 if self.depth == 0 {
                     return Err(self.refuse(at, Refusal::ReturnInGlyph));
                 }
-                self.after_end(self.depth, faults);
+                self.after_end(self.depth, budget, faults)?;
                 self.depth -= 1;
             }
             Endchar => {
                 // It ends the glyph from any depth (§4.7, Note 6): the bytes
                 // after it, and after each call that led to it, never run.
-                self.endchar(at, faults);
+                self.endchar(at, budget, faults)?;
                 for depth in (0..=self.depth).rev() {
-                    self.after_end(depth, faults);
+                    self.after_end(depth, budget, faults)?;
                 }
                 return Ok(true);
             }
             // A no-op that leaves the stack as it is (Appendix C).
             Dotsection => {}
-            _ if is_path(operator) => self.path(operator, at, faults),
-            _ => self.arithmetic(operator, at, faults)?,
+            _ if is_path(operator) => self.path(operator, at, budget, faults)?,
+            _ => self.arithmetic(operator, at, budget, faults)?,
         }
         Ok(false)
     }
@@ -361,35 +412,47 @@ impl<'f, O: Outline> Machine<'f, O> {
     ) -> Result<(), Error> {
         let first = self.width_of(operator);
         if self.len > first && (self.seen.mask || self.seen.path) {
-            faults.fault(self.place_here(at), Fault::HintOrder { operator });
+            let fault = Fault::HintOrder { operator };
+            self.fault(self.place_here(at), fault, budget, faults)?;
         }
-        self.pattern(operator, first, at, faults);
+        self.pattern(operator, first, at, budget, faults)?;
         self.declare(first, at)?;
         self.outline
             .operator(operator, &self.stack[first..self.len]);
         self.len = 0;
         self.seen.mask = true;
         let count = self.stems.div_ceil(8);
+        // The width its program's masks are read at, told before its bytes
+        // are read.
+        let subr = self.frames[self.depth].subr;
+        (self.marker.mask(subr, count)).map_err(|why| self.refuse(at, why))?;
         let program = &mut self.frames[self.depth].program;
         let mask = (program.mask(count, at, budget)).map_err(|halt| self.halted(halt))?;
-        match mask.last() {
-            None => faults.fault(self.place_here(at), Fault::MaskWithoutStems),
+        let fault = match mask.last() {
+            None => Some((at, Fault::MaskWithoutStems)),
             Some(&last) => {
                 // The bits past the stems, the last byte's low ones.
                 let unused = count * 8 - self.stems;
-                if u32::from(last) & ((1 << unused) - 1) != 0 {
-                    let byte = self.frames[self.depth].program.offset() - 1;
-                    faults.fault(self.place_here(byte), Fault::MaskBits);
-                }
+                let byte = self.frames[self.depth].program.offset() - 1;
+                (u32::from(last) & ((1 << unused) - 1) != 0).then_some((byte, Fault::MaskBits))
             }
-        }
+        };
         self.outline.mask(operator, mask);
+        if let Some((at, fault)) = fault {
+            self.fault(self.place_here(at), fault, budget, faults)?;
+        }
         Ok(())
     }
 
     /// Runs the path operator at `at` (§4.1): a moveto may give the width,
     /// and any other is out of §3.1's order before the first moveto.
-    fn path<S: Sink<Fault>>(&mut self, operator: Operator, at: usize, faults: &mut S) {
+    fn path<S: Sink<Fault>>(
+        &mut self,
+        operator: Operator,
+        at: usize,
+        budget: &mut Budget,
+        faults: &mut S,
+    ) -> Result<(), Error> {
         use Operator::*;
         let moveto = matches!(operator, Rmoveto | Hmoveto | Vmoveto);
         let first = match moveto {
@@ -397,25 +460,68 @@ impl<'f, O: Outline> Machine<'f, O> {
             false => 0,
         };
         if !moveto && !self.seen.moveto {
-            faults.fault(self.place_here(at), Fault::NoMoveto);
+            self.fault(self.place_here(at), Fault::NoMoveto, budget, faults)?;
         }
-        self.pattern(operator, first, at, faults);
+        self.pattern(operator, first, at, budget, faults)?;
         self.outline
             .operator(operator, &self.stack[first..self.len]);
         self.seen.path = true;
         self.seen.moveto |= moveto;
         self.len = 0;
+        Ok(())
     }
 
     /// Runs `endchar`, at `at`, or as if at the end of a glyph's program
     /// that ends without it (§3.1): its arguments, 0, or 4 of the
-    /// deprecated `seac`'s (Appendix C), the width aside.
-    fn endchar<S: Sink<Fault>>(&mut self, at: usize, faults: &mut S) {
+    /// deprecated `seac`'s (Appendix C), the width aside, whose components
+    /// it finds.
+    fn endchar<S: Sink<Fault>>(
+        &mut self,
+        at: usize,
+        budget: &mut Budget,
+        faults: &mut S,
+    ) -> Result<(), Error> {
         let first = self.width_of(Operator::Endchar);
-        self.pattern(Operator::Endchar, first, at, faults);
+        self.pattern(Operator::Endchar, first, at, budget, faults)?;
         let arguments = &self.stack[first..self.len];
         self.outline.operator(Operator::Endchar, arguments);
+        if let &[adx, ady, bchar, achar] = arguments {
+            let components = Components {
+                base: self.component(bchar, at)?,
+                accent: self.component(achar, at)?,
+                adx,
+                ady,
+            };
+            let frame = &self.frames[self.depth];
+            self.seac = Some(Seac {
+                glyph: self.gid,
+                components,
+                subr: frame.subr,
+                place: self.place(frame.program.structure(), at),
+            });
+        }
         self.len = 0;
+        Ok(())
+    }
+
+    /// The glyph a `seac`'s `code`, at `at`, names (Appendix C): the
+    /// Standard Encoding gives the code's name, a SID, and the font's
+    /// charset its glyph. Refused in a CIDFont, whose glyphs have no names;
+    /// for a code that isn't an integer the Standard Encoding encodes; and
+    /// for a name the charset gives no glyph.
+    fn component(&self, code: Fixed, at: usize) -> Result<u16, Error> {
+        if self.cid {
+            return Err(self.refuse(at, Refusal::SeacInCidFont));
+        }
+        let byte = code.integer().and_then(|code| u8::try_from(code).ok());
+        let sid = byte.map(|byte| PredefinedEncoding::Standard.sid(byte));
+        let Some(sid) = sid.filter(|&sid| sid != Sid::NOTDEF) else {
+            return Err(self.refuse(at, Refusal::SeacCode { code }));
+        };
+        match self.charset.sid_to_gid(sid) {
+            Some(gid) => Ok(gid),
+            None => Err(self.refuse(at, Refusal::SeacGlyph { sid })),
+        }
     }
 
     /// Where the stack-clearing `operator`, one of Note 4's (§4.1), finds
@@ -438,13 +544,22 @@ impl<'f, O: Outline> Machine<'f, O> {
 
     /// [`Fault::Arguments`] at `at` where the stack-clearing `operator`'s
     /// arguments, from `first`, are a count its pattern doesn't take.
-    fn pattern<S: Sink<Fault>>(&self, operator: Operator, first: usize, at: usize, faults: &mut S) {
+    fn pattern<S: Sink<Fault>>(
+        &self,
+        operator: Operator,
+        first: usize,
+        at: usize,
+        budget: &mut Budget,
+        faults: &mut S,
+    ) -> Result<(), Error> {
         let count = self.len - first;
-        if !takes(operator, count) {
-            // The stack holds 48 at the most.
-            let count = u8::try_from(count).unwrap_or(u8::MAX);
-            faults.fault(self.place_here(at), Fault::Arguments { operator, count });
+        if takes(operator, count) {
+            return Ok(());
         }
+        // The stack holds 48 at the most.
+        let count = u8::try_from(count).unwrap_or(u8::MAX);
+        let fault = Fault::Arguments { operator, count };
+        self.fault(self.place_here(at), fault, budget, faults)
     }
 
     /// Runs one of §4.4-4.6's operators, read at `at`.
@@ -452,6 +567,7 @@ impl<'f, O: Outline> Machine<'f, O> {
         &mut self,
         operator: Operator,
         at: usize,
+        budget: &mut Budget,
         faults: &mut S,
     ) -> Result<(), Error> {
         use Operator::*;
@@ -479,10 +595,13 @@ impl<'f, O: Outline> Machine<'f, O> {
             }
             Sqrt => {
                 let a = self.pop();
-                let root = a.checked_sqrt().unwrap_or_else(|| {
-                    faults.fault(self.place_here(at), Fault::NegativeSqrt);
-                    Fixed::ZERO
-                });
+                let root = match a.checked_sqrt() {
+                    Some(root) => root,
+                    None => {
+                        self.fault(self.place_here(at), Fault::NegativeSqrt, budget, faults)?;
+                        Fixed::ZERO
+                    }
+                };
                 self.push(root, at)?;
             }
             Drop => {
@@ -499,10 +618,14 @@ impl<'f, O: Outline> Machine<'f, O> {
                     Add => a.wrapping_add(b),
                     Sub => a.wrapping_sub(b),
                     Mul => a.wrapping_mul(b),
-                    Div => a.checked_div(b).unwrap_or_else(|| {
-                        faults.fault(self.place_here(at), Fault::DivideByZero);
-                        Fixed::ZERO
-                    }),
+                    Div => match a.checked_div(b) {
+                        Some(quotient) => quotient,
+                        None => {
+                            let place = self.place_here(at);
+                            self.fault(place, Fault::DivideByZero, budget, faults)?;
+                            Fixed::ZERO
+                        }
+                    },
                     And => flag(a.is_nonzero() && b.is_nonzero()),
                     Or => flag(a.is_nonzero() || b.is_nonzero()),
                     _ => flag(a == b),
@@ -566,7 +689,8 @@ impl<'f, O: Outline> Machine<'f, O> {
                 let element = self.element(i, at)?;
                 let value = match self.stored & (1 << element) {
                     0 => {
-                        faults.fault(self.place_here(at), Fault::TransientUnset);
+                        let place = self.place_here(at);
+                        self.fault(place, Fault::TransientUnset, budget, faults)?;
                         Fixed::ZERO
                     }
                     _ => self.transient[element],
@@ -649,6 +773,9 @@ impl<'f, O: Outline> Machine<'f, O> {
             true => SubrRef::Local { fd: self.fd, index },
             false => SubrRef::Global { index },
         };
+        // The one place a call the machine runs is told, by the program
+        // that makes it.
+        self.marker.call(self.frames[self.depth].subr, subr);
         self.depth += 1;
         self.frames[self.depth] = Frame {
             program: Program::new(bytes, start, structure),
@@ -687,12 +814,35 @@ impl<'f, O: Outline> Machine<'f, O> {
 
     /// [`Fault::AfterEnd`] where the program at `depth`, ended, has bytes
     /// left, at the first.
-    fn after_end<S: Sink<Fault>>(&self, depth: usize, faults: &mut S) {
+    fn after_end<S: Sink<Fault>>(
+        &self,
+        depth: usize,
+        budget: &mut Budget,
+        faults: &mut S,
+    ) -> Result<(), Error> {
         let program = &self.frames[depth].program;
-        if !program.is_done() {
-            let place = self.place(program.structure(), program.offset());
-            faults.fault(place, Fault::AfterEnd);
+        match program.is_done() {
+            true => Ok(()),
+            false => {
+                let place = self.place(program.structure(), program.offset());
+                self.fault(place, Fault::AfterEnd, budget, faults)
+            }
         }
+    }
+
+    /// `fault`, at `place`, given to `faults` after its unit of work, which
+    /// is charged whether or not the sink wants it: so a run's faults are
+    /// no more than its work, and its work the same through any sink.
+    fn fault<S: Sink<Fault>>(
+        &self,
+        place: Place,
+        fault: Fault,
+        budget: &mut Budget,
+        faults: &mut S,
+    ) -> Result<(), Error> {
+        budget.charge_work(1)?;
+        faults.fault(place, fault);
+        Ok(())
     }
 
     /// [`Refusal::StackUnderflow`] at `at` where the stack holds fewer than
@@ -745,8 +895,10 @@ impl<'f, O: Outline> Machine<'f, O> {
         }
     }
 
-    /// `why`, refused at `at` in the running program: every refusal is made
-    /// here, with its glyph, its place and its subroutine.
+    /// `why`, refused at `at` in the running program: every refusal of a
+    /// run is made here, with its glyph, its place and its subroutine (and a
+    /// closure's of a `seac`'s components by [`Seac::refuse`], with the
+    /// same).
     fn refuse(&self, at: usize, why: Refusal) -> Error {
         let frame = &self.frames[self.depth];
         Error::Charstring {

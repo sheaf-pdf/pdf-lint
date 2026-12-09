@@ -6,7 +6,7 @@
 
 use core::fmt;
 
-use crate::charstring::{Glyph, Machine, NoOutline, Outline, Run};
+use crate::charstring::{Closure, Glyph, Machine, Marker, NoMarker, NoOutline, Outline, Run};
 use crate::dict::{self, Context, Dict, Kind, Number, Operator};
 use crate::error::{Error, Malformed};
 use crate::fault::{Fault, Place, Sink, Structure};
@@ -311,10 +311,14 @@ impl<'a> Font<'a> {
 
     /// Glyph `gid`'s charstring analysed (Technical Note #5177): its program
     /// run on the note's machine, with every subroutine it calls, to its
-    /// `endchar`, giving what it tells, a [`Glyph`]: its stem hints and its
+    /// `endchar`, giving what it tells, a [`Glyph`]: its stem hints; its
     /// advance width ([`Glyph::width`]), the number its charstring gives
     /// first by Note 4's rule (§4.1) with its Private DICT's
-    /// `nominalWidthX`, or that DICT's `defaultWidthX`.
+    /// `nominalWidthX`, or that DICT's `defaultWidthX`; and, where its
+    /// `endchar` is a `seac`'s, of four arguments past the width (Appendix
+    /// C), the glyphs it's drawn of ([`Glyph::components`]), each found by
+    /// its code's name in the Standard Encoding and the charset, and not
+    /// analysed here.
     ///
     /// Each call's subroutine number must be the number written just before
     /// the call, in the same program, a whole number: then a subsetter that
@@ -324,9 +328,10 @@ impl<'a> Font<'a> {
     /// with a fraction ([`Refusal::FractionalSubr`](crate::Refusal::FractionalSubr)).
     ///
     /// It charges a unit of work for the glyph, one for each byte its
-    /// programs read (a number's, an operator's, a mask's) and one for each
-    /// call, and holds no working memory: the machine's stack, transient
-    /// array and call frames are fixed arrays of Appendix B's sizes. What
+    /// programs read (a number's, an operator's, a mask's), one for each
+    /// call and one for each fault, whatever the sink wants, and holds no
+    /// working memory: the machine's stack, transient array and call frames
+    /// are fixed arrays of Appendix B's sizes. What
     /// departs from the note and is read past is a fault, given to `faults`
     /// placed with the glyph ([`Place::glyph`]): among them an operator
     /// given a count of arguments its pattern doesn't take
@@ -338,8 +343,12 @@ impl<'a> Font<'a> {
     /// [`Error::CharstringType`] where the font's charstrings aren't Type
     /// 2's; [`Error::NoSuchGlyph`] for a GID past the last;
     /// [`Error::Charstring`] for a program the analyzer refuses, naming the
-    /// glyph, the subroutine and the byte; and [`Error::Exhausted`] where the
-    /// work runs out.
+    /// glyph, the subroutine and the byte (a `seac` among them: in a
+    /// CIDFont, [`Refusal::SeacInCidFont`](crate::Refusal::SeacInCidFont); of
+    /// a code the Standard Encoding doesn't encode,
+    /// [`Refusal::SeacCode`](crate::Refusal::SeacCode); of a name the
+    /// charset gives no glyph, [`Refusal::SeacGlyph`](crate::Refusal::SeacGlyph));
+    /// and [`Error::Exhausted`] where the work runs out.
     pub fn glyph(
         &self,
         gid: u16,
@@ -348,6 +357,53 @@ impl<'a> Font<'a> {
     ) -> Result<Glyph, Error> {
         let run = self.analyse(gid, NoOutline, budget, &mut faults);
         run.map(|run| run.glyph)
+    }
+
+    /// The closure of `glyphs` (Technical Note #5177): what a subset of the
+    /// font that keeps them keeps of its charstrings. Each glyph is
+    /// analysed as [`Font::glyph`] analyses it, once however often it's
+    /// asked, and each of a `seac`'s components ([`Glyph::components`]) is
+    /// added and analysed once too; the [`Closure`] gives the glyphs, and
+    /// the global subroutines and each Private DICT's local subroutines
+    /// their programs call, by their places in their INDEXes. A global
+    /// subroutine whose own program makes local calls is shared where
+    /// glyphs of two Font DICTs run it, as its calls are of two numberings
+    /// ([`Closure::shared_global_subrs`]). It doesn't add `.notdef`.
+    ///
+    /// It charges the working memory of its sets before it makes them, a
+    /// bit a glyph and a bit a subroutine (three a global one, a set of
+    /// those called, of those shared and of those whose local calls are
+    /// recorded, in `u64` words), a byte a subroutine (the width its masks
+    /// are read at) and a byte a global one (the Font DICT its local calls
+    /// were first made for), the table of the Private DICTs' sets, and a
+    /// bit a glyph more for the glyphs that are `seac`s; and a unit of work
+    /// for each eight bytes of them, a word's. The `Closure` holds its sets
+    /// and its subroutines' widths ([`Closure::held`]) until
+    /// [`Closure::release`] gives them back, and the rest is given back
+    /// when it's made. Each glyph's analysis charges what [`Font::glyph`]'s
+    /// does. Faults are given to `faults` as [`Font::glyph`] gives them,
+    /// each glyph's once.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::CharstringType`] where the font's charstrings aren't Type
+    /// 2's; [`Error::NoSuchGlyph`] for a GID past the last, the first such
+    /// asked; [`Error::Charstring`] for a glyph's program the analyzer
+    /// refuses, as [`Font::glyph`] refuses it, and for what a subset can't
+    /// keep: a `seac` whose component is a `seac` itself, which Appendix C
+    /// says "may not be nested"
+    /// ([`Refusal::SeacNested`](crate::Refusal::SeacNested)), and a
+    /// subroutine whose masks are read at two widths in bytes, by the stems
+    /// two calls give it ([`Refusal::MaskWidths`](crate::Refusal::MaskWidths)),
+    /// which [`Font::glyph`] reads; and [`Error::Exhausted`] where the work
+    /// or the working memory runs out. On an error it holds nothing.
+    pub fn closure(
+        &self,
+        glyphs: &[u16],
+        budget: &mut Budget,
+        mut faults: impl Sink<Fault>,
+    ) -> Result<Closure, Error> {
+        Closure::of(self, glyphs, budget, &mut faults)
     }
 
     /// [`Font::glyph`]'s analysis, telling `outline` what it runs, and giving
@@ -359,6 +415,14 @@ impl<'a> Font<'a> {
         budget: &mut Budget,
         faults: &mut S,
     ) -> Result<Run, Error> {
+        self.analysable(gid)?;
+        self.run(gid, outline, NoMarker, budget, faults)
+    }
+
+    /// Whether glyph `gid` may be analysed: [`Error::CharstringType`] where
+    /// the font's charstrings aren't Type 2's, and [`Error::NoSuchGlyph`]
+    /// for a GID past the last.
+    pub(crate) fn analysable(&self, gid: u16) -> Result<(), Error> {
         let found = self.charstring_type();
         if found != 2 {
             return Err(Error::CharstringType { found });
@@ -367,10 +431,23 @@ impl<'a> Font<'a> {
         if usize::from(gid) >= glyphs {
             return Err(Error::NoSuchGlyph { glyph: gid, glyphs });
         }
-        // The glyph's own unit, so that even a charstring of no bytes is
-        // work before its fault.
+        Ok(())
+    }
+
+    /// Glyph `gid`'s run, which the caller has found analysable
+    /// ([`Font::analysable`]), telling `outline` what it runs and `marker`
+    /// its calls and masks: its own unit of work, so that even a
+    /// charstring of no bytes is work before its fault, then its program.
+    pub(crate) fn run<O: Outline, M: Marker, S: Sink<Fault>>(
+        &self,
+        gid: u16,
+        outline: O,
+        marker: M,
+        budget: &mut Budget,
+        faults: &mut S,
+    ) -> Result<Run, Error> {
         budget.charge_work(1)?;
-        Machine::new(self, gid, outline).run(budget, faults)
+        Machine::new(self, gid, outline, marker).run(budget, faults)
     }
 
     /// The caps its set was read under.

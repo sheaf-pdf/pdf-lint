@@ -5,9 +5,10 @@
 //! This version reads a font set and its fonts' DICTs, charstrings,
 //! subroutines, charsets and encodings, a CIDFont's Font DICTs and FDSelect
 //! among them, and analyses a glyph's Type 2 charstring: its stem hints, its
-//! advance width, and whether every subroutine it calls is called by a
-//! number a subsetter can rewrite. [`FontSet::read`] reads the [`Header`] and
-//! the
+//! advance width, its `seac`'s components, and whether every subroutine it
+//! calls is called by a number a subsetter can rewrite; and gives the
+//! closure of a set of glyphs, the glyphs and subroutines a subset that
+//! keeps them keeps. [`FontSet::read`] reads the [`Header`] and the
 //! Name, Top DICT, String and Global Subr INDEXes (§§6-10), each an
 //! [`Index`], a view of the data whose offsets are checked once, at the read.
 //! [`FontSet::font`] reads one [`Font`] of the set whole: its Top DICT, a
@@ -40,8 +41,14 @@
 //! [`Fault::NoMoveto`], [`Fault::HintOrder`]); each call's subroutine number
 //! must be the number written just before the call, which a subsetter
 //! renumbering the subroutines rewrites there, and one computed at run time
-//! is refused ([`Refusal::ComputedSubr`]); the numbers and operators it's
-//! written in are [`charstring::Fixed`] and [`charstring::Operator`].
+//! is refused ([`Refusal::ComputedSubr`]); and a `seac`'s `endchar`
+//! (Appendix C) names the glyphs it's drawn of,
+//! [`charstring::Components`]. [`Font::closure`] analyses a set of glyphs
+//! and their components so, each once, giving a [`charstring::Closure`]:
+//! the glyphs and the subroutines their programs call, and the global
+//! subroutines glyphs of two Font DICTs call, whose own local calls are of
+//! two numberings. The numbers and operators a charstring is written in
+//! are [`charstring::Fixed`] and [`charstring::Operator`].
 //!
 //! ```
 //! use cff_font::charstring::Width;
@@ -155,7 +162,9 @@
 //! predefined one, one for each of its 256 codes; and for a CIDFont's
 //! FDSelect one for its format, one for each entry or range, and one for
 //! each glyph's row of its table; [`Font::glyph`] one for the glyph, one for
-//! each byte its programs read and one for each call. A font set holds no
+//! each byte its programs read, one for each call and one for each fault;
+//! and [`Font::closure`] one for each eight bytes of its sets, and each
+//! glyph's analysis once. A font set holds no
 //! working memory,
 //! as its INDEXes are views of the data, and an encoding none, as its table
 //! of 256 codes is inline. A font holds its DICTs' kept
@@ -164,6 +173,8 @@
 //! charged before it's allocated, as long as it's held ([`Font::held`]), and
 //! [`Font::release`] gives them back; a call that fails gives back what it
 //! charged. A glyph's analysis holds none: its machine's arrays are fixed.
+//! A [`charstring::Closure`] holds its sets, charged before they're made,
+//! until [`charstring::Closure::release`] gives them back.
 //!
 //! # Faults and errors
 //!

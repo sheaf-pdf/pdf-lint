@@ -15,7 +15,7 @@ use crate::fixture::charstring::{self as cs, Form, T, program};
 use crate::limits::Caps;
 use crate::{
     ARGUMENT_STACK, Budget, CHARSTRING_BYTES, Error, Fault, FontSet, Place, Refusal, STEM_HINTS,
-    SUBR_DEPTH, Structure, TRANSIENT_ARRAY,
+    SUBR_DEPTH, Sid, Structure, TRANSIENT_ARRAY,
 };
 
 use T::{Bits, In, N, Op, Raw};
@@ -84,6 +84,7 @@ fn glyph(gid: u16, stems: usize) -> Result<Glyph, Error> {
         gid,
         stems,
         width: DEFAULT,
+        components: None,
     })
 }
 
@@ -95,6 +96,26 @@ fn stated(gid: u16, stems: usize, delta: Fixed) -> Result<Glyph, Error> {
         gid,
         stems,
         width: Width::Stated { nominal, delta },
+        components: None,
+    })
+}
+
+/// `glyph`, a `seac` of `base` and `accent`, the accent offset by (`adx`,
+/// `ady`).
+fn seac(
+    glyph: Result<Glyph, Error>,
+    [base, accent]: [u16; 2],
+    [adx, ady]: [i16; 2],
+) -> Result<Glyph, Error> {
+    let components = Components {
+        base,
+        accent,
+        adx: int(adx),
+        ady: int(ady),
+    };
+    glyph.map(|glyph| Glyph {
+        components: Some(components),
+        ..glyph
     })
 }
 
@@ -265,11 +286,16 @@ fn refusal(why: &Refusal) -> usize {
         Refusal::OutOfRange { .. } => 10,
         Refusal::ReturnInGlyph => 11,
         Refusal::TooManyStems { .. } => 12,
+        Refusal::SeacInCidFont => 13,
+        Refusal::SeacCode { .. } => 14,
+        Refusal::SeacGlyph { .. } => 15,
+        Refusal::SeacNested { .. } => 16,
+        Refusal::MaskWidths { .. } => 17,
     }
 }
 
 /// How many [`refusal`] numbers.
-const REFUSALS: usize = 13;
+const REFUSALS: usize = 18;
 
 /// `count` numbers, 0 up, each one byte.
 fn numbers(count: i32) -> Vec<T> {
@@ -422,6 +448,77 @@ fn every_refusal_is_made_at_its_place() {
         refused(1, None, place, why),
     );
 
+    // A `seac`'s, at its `endchar`: in a CIDFont; of code 1, which the
+    // Standard Encoding doesn't encode; and of `A`, code 65, SID 34, which
+    // a font of two glyphs, `.notdef` and `space`, hasn't.
+    let tokens = [N(0), N(0), N(32), N(32), Op(O::Endchar)];
+    let built = cs::cid_font(vec![vec![14], program(&tokens)], vec![], vec![]).build();
+    let place = in_glyph(&built, 1, 4);
+    made(
+        &built,
+        default,
+        refused(1, None, place, Refusal::SeacInCidFont),
+    );
+    let tokens = [N(0), N(0), N(1), N(32), Op(O::Endchar)];
+    let code = glyph_only(&tokens);
+    let why = Refusal::SeacCode { code: int(1) };
+    made(&code, default, refused(1, None, in_glyph(&code, 1, 4), why));
+    let tokens = [N(0), N(0), N(65), N(32), Op(O::Endchar)];
+    let named = glyph_only(&tokens);
+    let why = Refusal::SeacGlyph { sid: Sid::new(34) };
+    made(
+        &named,
+        default,
+        refused(1, None, in_glyph(&named, 1, 4), why),
+    );
+
+    // The closure's: a component, glyph 2, `exclam`, code 33, a `seac`
+    // itself, refused at glyph 1's `endchar`; and a subroutine whose mask
+    // glyph 1 reads at 1 byte, 1 stem, and glyph 2 at 2, 9 stems.
+    let made_by_closure = |built: &FontAt, asked: &[u16], expected: Error| {
+        let mut budget = Budget::default();
+        let set = FontSet::read(&built.data, &mut budget, ()).unwrap();
+        let font = set.font(0, &mut budget, ()).unwrap();
+        let mut budget = Budget::default();
+        let closure = font.closure(asked, &mut budget, ());
+        assert_eq!(closure.err(), Some(expected.clone()));
+        assert_eq!(budget.working_used(), 0, "a refused closure holds nothing");
+        let Error::Charstring {
+            glyph, place, why, ..
+        } = expected
+        else {
+            panic!("{expected:?}");
+        };
+        assert_eq!(place.glyph, Some(glyph));
+        refusal(&why)
+    };
+    let tokens = [N(0), N(0), N(33), N(33), Op(O::Endchar)];
+    let glyphs = vec![vec![14], program(&tokens), program(&tokens)];
+    let nested = cs::font(glyphs, vec![], vec![]).build();
+    let why = Refusal::SeacNested { component: 2 };
+    let expected = refused(1, None, in_glyph(&nested, 1, 4), why).unwrap_err();
+    made_each[made_by_closure(&nested, &[1], expected)] = true;
+    let one = [
+        N(1),
+        N(2),
+        Op(O::Hstem),
+        N(-107),
+        Op(O::Callsubr),
+        Op(O::Endchar),
+    ];
+    let nine = [&numbers(18)[..], &one[2..]].concat();
+    let glyphs = vec![vec![14], program(&one), program(&nine)];
+    let mask = vec![program(&[
+        Op(O::Hintmask),
+        Raw(vec![0x80, 139]),
+        Op(O::Return),
+    ])];
+    let widths = cs::font(glyphs, mask, vec![]).build();
+    let subr = Some(SubrRef::Local { fd: 0, index: 0 });
+    let why = Refusal::MaskWidths { first: 1, then: 2 };
+    let expected = refused(2, subr, in_local(&widths, 0, 0, 2), why).unwrap_err();
+    made_each[made_by_closure(&widths, &[1, 2], expected)] = true;
+
     assert_eq!(made_each, [true; REFUSALS]);
 }
 
@@ -534,8 +631,14 @@ fn a_local_call_is_of_the_glyphs_private_dict() {
             delta: Fixed::ZERO,
         };
         let stems = 0;
-        let glyph = Ok(Glyph { gid, stems, width });
-        let expected = (glyph, vec![(after, Fault::AfterEnd)], 11);
+        let components = None;
+        let glyph = Ok(Glyph {
+            gid,
+            stems,
+            width,
+            components,
+        });
+        let expected = (glyph, vec![(after, Fault::AfterEnd)], 12);
         assert_eq!(analyse(&built, gid), expected);
     }
     // A refusal in a local subroutine names the glyph's Font DICT.
@@ -564,7 +667,7 @@ fn a_program_ends_at_its_last_operator_or_its_last_byte() {
     let end = in_glyph(&empty, 1, 0);
     assert_eq!(
         analyse(&empty, 1),
-        (glyph(1, 0), vec![(end, Fault::NoEnd)], 1)
+        (glyph(1, 0), vec![(end, Fault::NoEnd)], 2)
     );
 
     let tokens = [N(1), N(2), N(3), Op(O::Hstem)];
@@ -573,7 +676,7 @@ fn a_program_ends_at_its_last_operator_or_its_last_byte() {
     // Its stack is `endchar`'s arguments: the width.
     assert_eq!(
         analyse(&no_endchar, 1),
-        (stated(1, 1, int(1)), vec![(end, Fault::NoEnd)], 5)
+        (stated(1, 1, int(1)), vec![(end, Fault::NoEnd)], 6)
     );
 
     let tokens = [
@@ -586,7 +689,7 @@ fn a_program_ends_at_its_last_operator_or_its_last_byte() {
     ];
     let no_return = font(&tokens, &[&[N(1), N(2), Op(O::Hstem)]], &[]);
     let end = in_local(&no_return, 0, 3, 1);
-    let expected = (glyph(1, 2), vec![(end, Fault::NoEnd)], 11);
+    let expected = (glyph(1, 2), vec![(end, Fault::NoEnd)], 12);
     assert_eq!(analyse(&no_return, 1), expected);
 
     let tokens = [N(-107), Op(O::Callgsubr), N(5), Op(O::Endchar)];
@@ -599,12 +702,12 @@ fn a_program_ends_at_its_last_operator_or_its_last_byte() {
         (in_global(&in_subr, 0, 4, 1), Fault::AfterEnd),
         (in_glyph(&in_subr, 1, 2), Fault::AfterEnd),
     ];
-    assert_eq!(analyse(&in_subr, 1), (glyph(1, 1), faults, 8));
+    assert_eq!(analyse(&in_subr, 1), (glyph(1, 1), faults, 10));
 
     let tokens = [Op(O::Endchar), N(5), Op(O::Endchar)];
     let after = font(&tokens, &[], &[]);
     let faults = vec![(in_glyph(&after, 1, 1), Fault::AfterEnd)];
-    assert_eq!(analyse(&after, 1), (glyph(1, 0), faults, 2));
+    assert_eq!(analyse(&after, 1), (glyph(1, 0), faults, 3));
 }
 
 /// Each hint operator declares half its arguments' stems, rounded down; a
@@ -703,8 +806,10 @@ fn a_call_takes_the_bias_at_each_of_section_16s_counts() {
     );
 }
 
-/// A unit of work a glyph, a byte read and a call; a budget one short of
-/// it is refused.
+/// A unit of work a glyph, a byte read, a call and a fault; a budget one
+/// short of it is refused. An operator of three faults on one byte, and a
+/// program's end of two on none, are a unit a fault, given or not: the
+/// faults are no more than the work, which no sink moves.
 #[test]
 fn the_work_is_a_unit_a_glyph_a_byte_and_a_call() {
     let tokens = [
@@ -719,12 +824,39 @@ fn the_work_is_a_unit_a_glyph_a_byte_and_a_call() {
     assert_eq!(analyse(&built, 1), (glyph(1, 0), vec![], 1 + 5 + 2 + 2));
     let mut budget = Budget::default();
     let set = FontSet::read(&built.data, &mut budget, ()).unwrap();
-    let font = set.font(0, &mut budget, ()).unwrap();
+    let read = set.font(0, &mut budget, ()).unwrap();
     let mut short = Budget::new(crate::Limits::DEFAULT.with_work(9));
-    let error = font.glyph(1, &mut short, ());
+    let error = read.glyph(1, &mut short, ());
     assert!(matches!(error, Err(Error::Exhausted(_))), "{error:?}");
     let mut exact = Budget::new(crate::Limits::DEFAULT.with_work(10));
-    assert_eq!(font.glyph(1, &mut exact, ()), glyph(1, 0));
+    assert_eq!(read.glyph(1, &mut exact, ()), glyph(1, 0));
+
+    // `rlineto` alone: no moveto before it, no arguments, and no `endchar`
+    // after it, three faults on its one byte; and a number alone, `endchar`'s
+    // as at the end, after the width is decided: its count and the end.
+    let tokens = [Op(O::Rlineto)];
+    let path = font(&tokens, &[], &[]);
+    let (_, faults, work) = analyse(&path, 1);
+    let kinds: Vec<Fault> = faults.iter().map(|(_, fault)| *fault).collect();
+    let arguments = Fault::Arguments {
+        operator: O::Rlineto,
+        count: 0,
+    };
+    assert_eq!(kinds, [Fault::NoMoveto, arguments, Fault::NoEnd]);
+    assert_eq!(work, 1 + 1 + 3);
+    let tokens = [N(0), N(0), Op(O::Rmoveto), N(9)];
+    let ended = font(&tokens, &[], &[]);
+    let (_, faults, work) = analyse(&ended, 1);
+    assert_eq!(faults.len(), 2);
+    assert_eq!(work, 1 + 4 + 2);
+    let set = FontSet::read(&path.data, &mut budget, ()).unwrap();
+    let read = set.font(0, &mut budget, ()).unwrap();
+    for limit in [4, 5] {
+        let mut quiet = Budget::new(crate::Limits::DEFAULT.with_work(limit));
+        let glyph = read.glyph(1, &mut quiet, ());
+        assert_eq!(glyph.is_ok(), limit == 5, "{glyph:?}");
+        assert_eq!(quiet.work_used(), limit);
+    }
 }
 
 /// A font whose charstrings aren't Type 2's is refused, as is a glyph past
@@ -995,7 +1127,14 @@ fn each_operator_takes_its_patterns_counts_and_faults_another() {
             .map(|c| (c, false))
             .chain(faulted.iter().map(|c| (c, true)))
         {
-            let mut tokens = [&first[..], &numbers(i32::from(count)), &[Op(operator)]].concat();
+            // `endchar`'s 4 are a `seac`'s, of `space`, code 32, glyph 1.
+            let seac_of = operator == Endchar && count == 4;
+            let values: Vec<i16> = match seac_of {
+                true => vec![0, 1, 32, 32],
+                false => (0..i16::from(count)).collect(),
+            };
+            let numbers: Vec<T> = values.iter().map(|&v| N(i32::from(v))).collect();
+            let mut tokens = [&first[..], &numbers, &[Op(operator)]].concat();
             let stems = 1 + usize::from(count / 2) * usize::from(hint);
             if matches!(operator, Hintmask | Cntrmask) {
                 tokens.push(Raw(vec![0; stems.div_ceil(8)]));
@@ -1012,9 +1151,13 @@ fn each_operator_takes_its_patterns_counts_and_faults_another() {
             let (glyph_read, heard, made) = analyse_heard(&built, 1);
             assert_eq!(made, expected, "{operator} given {count}");
             let stems = stems * usize::from(hint);
-            assert_eq!(glyph_read, glyph(1, stems), "{operator} given {count}");
+            let expected = match seac_of {
+                true => seac(glyph(1, stems), [1, 1], [0, 1]),
+                false => glyph(1, stems),
+            };
+            assert_eq!(glyph_read, expected, "{operator} given {count}");
             // Told with each argument, the pattern's or not.
-            let told = told(operator, &(0..i16::from(count)).collect::<Vec<_>>());
+            let told = told(operator, &values);
             assert_eq!(heard[1], told, "{operator} given {count}");
             // The stack cleared: the `endchar` after it given none.
             if operator != Endchar {
@@ -1121,8 +1264,8 @@ fn a_width_is_given_across_a_call() {
 }
 
 /// `endchar` given 1 argument, a width, and 5, a width and the 4 of
-/// Appendix C's `seac`, each read; given either after the width is decided,
-/// faulted. A glyph that ends without `endchar` ends as at one, the stack
+/// Appendix C's `seac`, each read, the second naming its components; given
+/// either after the width is decided, faulted. A glyph that ends without `endchar` ends as at one, the stack
 /// its arguments: a width, or a count faulted one past its last byte.
 #[test]
 fn endchar_is_given_a_width_and_four_or_none() {
@@ -1133,13 +1276,12 @@ fn endchar_is_given_a_width_and_four_or_none() {
         (read, heard, faults),
         (stated(1, 0, int(7)), vec![told(Endchar, &[])], vec![])
     );
-    let five = font(&[N(7), N(1), N(2), N(3), N(4), Op(Endchar)], &[], &[]);
+    // Code 32 is the Standard Encoding's `space`, SID 1, glyph 1 here.
+    let five = font(&[N(7), N(1), N(2), N(32), N(32), Op(Endchar)], &[], &[]);
     let (read, heard, faults) = analyse_heard(&five, 1);
-    let told_seac = told(Endchar, &[1, 2, 3, 4]);
-    assert_eq!(
-        (read, heard, faults),
-        (stated(1, 0, int(7)), vec![told_seac], vec![])
-    );
+    let told_seac = told(Endchar, &[1, 2, 32, 32]);
+    let expected = seac(stated(1, 0, int(7)), [1, 1], [1, 2]);
+    assert_eq!((read, heard, faults), (expected, vec![told_seac], vec![]));
     for count in [1, 5] {
         let tokens = [
             &[N(0), N(0), Op(Rmoveto)][..],
@@ -1478,14 +1620,15 @@ fn each_operator_tells_the_listener_its_arguments() {
         vec![Op(Hmoveto)],
         n(&[-107]),
         vec![Op(Callsubr)],
-        n(&[1, 2, 3, 4]),
+        n(&[1, 2, 32, 32]),
         vec![Op(Endchar)],
     ]
     .concat();
     let subr: &[T] = &[N(12), Op(Vmoveto), Op(Return)];
     let built = font(&tokens, &[subr], &[]);
     let (read, heard, faults) = analyse_heard(&built, 1);
-    assert_eq!((read, faults), (stated(1, 2, int(77)), vec![]));
+    let expected = seac(stated(1, 2, int(77)), [1, 1], [1, 2]);
+    assert_eq!((read, faults), (expected, vec![]));
     let expected = [
         told(Hstemhm, &[1, 2]),
         told(Hintmask, &[3, 4]),
@@ -1509,7 +1652,7 @@ fn each_operator_tells_the_listener_its_arguments() {
         Heard::Mask(Cntrmask, vec![0x40]),
         told(Hmoveto, &[5]),
         told(Vmoveto, &[12]),
-        told(Endchar, &[1, 2, 3, 4]),
+        told(Endchar, &[1, 2, 32, 32]),
     ];
     assert_eq!(heard, expected);
 }

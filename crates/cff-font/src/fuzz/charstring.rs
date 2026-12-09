@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 use core::mem::{Discriminant, discriminant};
 
 use super::{FONTS_WORK, HELD, Seed};
-use crate::charstring::{Glyph, NoOutline, Operator as O, Run, SubrRef, Width};
+use crate::charstring::{Closure, Glyph, NoOutline, Operator as O, Run, SubrRef, Width};
 use crate::dict::Number;
 use crate::fixture::charstring::{self as cs, T, program};
 use crate::limits::Caps;
@@ -22,7 +22,9 @@ use crate::{
 /// many glyphs it has and however much each costs. A body analyses under
 /// two caps, and each glyph at most five times over (through three sinks, at
 /// the work it took and one unit short), so its work is at most ten times
-/// this, past the font set's and its fonts' reads.
+/// this, past the font set's and its fonts' reads; and [`programs`] makes
+/// the closure of every glyph under each caps three times, each under this
+/// work too, so its work is at most sixteen times this.
 pub const CHARSTRINGS_WORK: u64 = 1 << 22;
 
 /// How many glyphs [`charstrings`] analyses, from a GID the input chooses.
@@ -33,17 +35,25 @@ const GLYPHS: usize = 64;
 const VEC_WORK: u64 = 1 << 18;
 
 /// What a charstring body reached: how many glyphs it analysed whole, how
-/// many of them state their width, and the calls they ran, local and
-/// global; and each kind of refusal it met, under the default caps and
-/// under the caps the input chose, and of fault.
+/// many of them state their width or are `seac`s, and the calls they ran,
+/// local and global; how many closures it made whole, and how many of them
+/// hold a shared global subroutine; and each kind of refusal it met, under
+/// the default caps and under the caps the input chose, and of fault.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Reached {
     /// Glyphs analysed without an error.
     pub glyphs: u64,
     /// Those whose charstring states its width ([`Width::Stated`]).
     pub widths: u64,
+    /// Those whose `endchar` is a `seac`'s ([`Glyph::components`]).
+    pub components: u64,
     /// The calls those glyphs ran: local, then global.
     pub calls: [u64; 2],
+    /// Closures made without an error.
+    pub closures: u64,
+    /// Those that hold a shared global subroutine
+    /// ([`Closure::shared_global_subrs`]).
+    pub shared: u64,
     /// Each kind of refusal met under the default caps.
     pub refusals: Vec<Discriminant<Refusal>>,
     /// Each kind of refusal met under the caps the input chose.
@@ -57,8 +67,11 @@ impl Reached {
     pub fn merge(&mut self, other: &Reached) {
         self.glyphs += other.glyphs;
         self.widths += other.widths;
+        self.components += other.components;
         self.calls[0] += other.calls[0];
         self.calls[1] += other.calls[1];
+        self.closures += other.closures;
+        self.shared += other.shared;
         for (all, more) in [
             (&mut self.refusals, &other.refusals),
             (&mut self.capped, &other.capped),
@@ -159,7 +172,9 @@ pub fn charstrings(data: &[u8]) -> Reached {
 /// name-keyed font or a CIDFont of two Font DICTs, each taking the local
 /// subroutines, its glyphs taking them in turn, and every glyph analysed
 /// under the default caps and under the caps the input chose, each under
-/// what's left of [`CHARSTRINGS_WORK`]. Gives what it reached.
+/// what's left of [`CHARSTRINGS_WORK`]. And the closure of every glyph
+/// under each caps keeps its promises ([`closure`]). Gives what it
+/// reached.
 #[must_use]
 pub fn programs(data: &[u8]) -> Reached {
     let mut reached = Reached::default();
@@ -178,7 +193,8 @@ pub fn programs(data: &[u8]) -> Reached {
             len: built.data.len(),
             capped,
         };
-        glyphs(&font, gids, pass, &mut read, &mut reached);
+        let met = glyphs(&font, gids, pass, &mut read, &mut reached);
+        closure(&font, pass, &met, &mut reached);
     }
     reached
 }
@@ -198,22 +214,27 @@ struct Pass {
 /// [`charstrings`]' and [`programs`]' analysis of `gids` of `font` in `pass`,
 /// each under what's left of [`CHARSTRINGS_WORK`], up to and with the first
 /// its work refuses; `read`, each glyph the default caps' pass read, which
-/// that pass gives and the other is held to.
+/// that pass gives and the other is held to. Gives each glyph's analysis,
+/// up to the last its work reached.
 fn glyphs(
     font: &Font<'_>,
     gids: impl Iterator<Item = u16>,
     pass: Pass,
     read: &mut Vec<Glyph>,
     reached: &mut Reached,
-) {
+) -> Vec<(u16, Result<Glyph, Error>)> {
     let mut left = CHARSTRINGS_WORK;
+    let mut met = Vec::new();
     for gid in gids {
-        match glyph(font, gid, pass, left, read, reached) {
+        let (work, analysis) = glyph(font, gid, pass, left, read, reached);
+        met.push((gid, analysis));
+        match work {
             // Within what was left, as the budget holds it.
             Some(work) => left -= work,
             None => break,
         }
     }
+    met
 }
 
 /// Analyses glyph `gid` of `font` with `faults`, on a budget of `limits`
@@ -231,7 +252,8 @@ fn analyse<S: Sink<Fault>>(
 }
 
 /// What the bodies hold of glyph `gid`'s analysis in `pass`, under `work`:
-/// giving the work it took, or `None` where `work` refused it.
+/// giving the work it took, or `None` where `work` refused it, and the
+/// analysis.
 fn glyph(
     font: &Font<'_>,
     gid: u16,
@@ -239,7 +261,7 @@ fn glyph(
     work: u64,
     read: &mut Vec<Glyph>,
     reached: &mut Reached,
-) -> Option<u64> {
+) -> (Option<u64>, Result<Glyph, Error>) {
     let Pass { caps, len, capped } = pass;
     let limits = Limits::DEFAULT.with_work(work);
     let (quiet, budget) = analyse(font, gid, limits, ());
@@ -298,11 +320,20 @@ fn glyph(
                     }
                 }
             }
+            // Its components are glyphs of the font, by the charset.
+            if let Some(components) = run.glyph.components() {
+                assert!(!font.is_cid());
+                for component in [components.base, components.accent] {
+                    assert!(usize::from(component) < font.glyph_count());
+                    assert!(font.charset().sid(component).is_some());
+                }
+                reached.components += 1;
+            }
             reached.glyphs += 1;
             reached.calls[0] += run.calls[0];
             reached.calls[1] += run.calls[1];
         }
-        Err(Error::Exhausted(_)) => return None,
+        Err(Error::Exhausted(_)) => return (None, quiet.map(|run| run.glyph)),
         Err(Error::Charstring {
             glyph,
             subr,
@@ -343,7 +374,203 @@ fn glyph(
             "{short:?}"
         );
     }
-    Some(used)
+    (Some(used), quiet.map(|run| run.glyph))
+}
+
+/// The closure of `glyphs` of `font` with `faults`, on a budget of
+/// `limits` that holds [`HELD`] bytes already, giving the budget back.
+fn close<S: Sink<Fault>>(
+    font: &Font<'_>,
+    glyphs: &[u16],
+    limits: Limits,
+    faults: S,
+) -> (Result<Closure, Error>, Budget) {
+    let mut budget = Budget::new(limits);
+    budget.charge_working(HELD).expect("the limits hold it");
+    let closure = font.closure(glyphs, &mut budget, faults);
+    (closure, budget)
+}
+
+/// What [`programs`] holds of the closure of every glyph of `font` in
+/// `pass`, under [`CHARSTRINGS_WORK`], `met` each glyph's analysis in the
+/// pass: the same closure through each sink, its first fault placed with a
+/// glyph of the font inside the data; the glyphs, every one, ascending, and
+/// each subroutine within its INDEX, the shared global ones among the
+/// global ones, none of a Private DICT past the font's; what it holds
+/// charged and given back by `release`, and nothing held where it's
+/// refused; a glyph's own analysis that's refused refusing the closure,
+/// and a refusal of the closure's but its own two ([`Refusal::SeacNested`],
+/// [`Refusal::MaskWidths`]) the glyph's own analysis', each placed as
+/// [`glyph`] holds a glyph's; and the work it took met exactly and one unit
+/// short refused.
+#[allow(clippy::too_many_lines)]
+fn closure(
+    font: &Font<'_>,
+    pass: Pass,
+    met: &[(u16, Result<Glyph, Error>)],
+    reached: &mut Reached,
+) {
+    let Pass { len, capped, .. } = pass;
+    let count = font.glyph_count();
+    let gids: Vec<u16> = (0..count)
+        .map(|gid| u16::try_from(gid).expect("a GID"))
+        .collect();
+    let limits = Limits::DEFAULT.with_work(CHARSTRINGS_WORK);
+    let mut first: Option<(Place, Fault)> = None;
+    let (made, mut budget) = close(font, &gids, limits, &mut first);
+    let used = budget.work_used();
+    if let Some((place, _)) = first {
+        let glyph = place.glyph.expect("a fault of a glyph's analysis");
+        assert!(usize::from(glyph) < count, "{place:?}");
+        assert!(place.offset <= len, "{place:?}");
+    }
+    let refused = |gid: u16| {
+        let analysis = met.iter().find(|(of, _)| *of == gid);
+        analysis.map(|(_, analysis)| analysis)
+    };
+    match &made {
+        Ok(closure) => {
+            assert_eq!(budget.working_used(), HELD + closure.held());
+            let glyphs: Vec<u16> = closure.glyphs().collect();
+            assert_eq!(glyphs, gids, "every glyph asked, and no other");
+            for (gid, analysis) in met {
+                assert!(closure.contains(*gid));
+                match analysis {
+                    Ok(glyph) => {
+                        if let Some(components) = glyph.components() {
+                            assert!(closure.contains(components.base));
+                            assert!(closure.contains(components.accent));
+                        }
+                    }
+                    Err(error) => assert!(
+                        matches!(error, Error::Exhausted(_)),
+                        "glyph {gid}: {error:?}, the closure whole"
+                    ),
+                }
+            }
+            // A subroutine's masks' width, kept where it's run and has a
+            // mask, is a mask of Appendix B's stems at the most.
+            let widest = STEM_HINTS.div_ceil(8);
+            let width = |subr: SubrRef, marked: bool| {
+                if let Some(bytes) = closure.mask_bytes(subr) {
+                    assert!(marked && usize::from(bytes) <= widest, "{subr:?}");
+                }
+            };
+            let globals = font.global_subrs().index().len();
+            let global: Vec<u16> = closure.global_subrs().collect();
+            assert!(global.windows(2).all(|pair| pair[0] < pair[1]));
+            assert!(global.iter().all(|&index| usize::from(index) < globals));
+            for index in 0..u16::try_from(globals).expect("a Subr INDEX's count") {
+                width(
+                    SubrRef::Global { index },
+                    global.binary_search(&index).is_ok(),
+                );
+            }
+            let shared: Vec<u16> = closure.shared_global_subrs().collect();
+            assert!(shared.iter().all(|index| global.contains(index)));
+            for fd in 0..=font.fd_count() {
+                let local: Vec<u16> = closure.local_subrs(fd).collect();
+                assert!(local.windows(2).all(|pair| pair[0] < pair[1]));
+                let subrs = font.private(fd).and_then(|private| private.local_subrs());
+                let locals = subrs.map_or(0, |subrs| subrs.index().len());
+                assert!(local.iter().all(|&index| usize::from(index) < locals));
+                let Ok(fd) = u8::try_from(fd) else { continue };
+                for index in 0..u16::try_from(locals).expect("a Subr INDEX's count") {
+                    width(
+                        SubrRef::Local { fd, index },
+                        local.binary_search(&index).is_ok(),
+                    );
+                }
+            }
+            // A name-keyed font has one Private DICT.
+            assert!(shared.is_empty() || font.is_cid(), "{shared:?}");
+            reached.closures += 1;
+            reached.shared += u64::from(!shared.is_empty());
+        }
+        Err(Error::Exhausted(_)) => assert_eq!(budget.working_used(), HELD),
+        Err(
+            error @ Error::Charstring {
+                glyph,
+                subr,
+                place,
+                why,
+            },
+        ) => {
+            assert_eq!(
+                budget.working_used(),
+                HELD,
+                "a refused closure holds nothing"
+            );
+            assert!(usize::from(*glyph) < count);
+            assert_eq!(place.glyph, Some(*glyph));
+            assert!(place.offset <= len, "{place:?}");
+            let structure = match subr {
+                None => Structure::CharStringsIndex,
+                Some(SubrRef::Local { fd, .. }) => {
+                    assert_eq!(Some(*fd), font.fd_index(*glyph));
+                    Structure::LocalSubrIndex
+                }
+                Some(SubrRef::Global { .. }) => Structure::GlobalSubrIndex,
+            };
+            assert_eq!(place.structure, structure, "{subr:?}");
+            match why {
+                Refusal::SeacNested { component } => {
+                    assert!(usize::from(*component) < count);
+                    // Its glyph's own analysis reads it, naming the
+                    // component.
+                    if let Some(Ok(seac)) = refused(*glyph) {
+                        let components = seac.components().expect("a seac");
+                        assert!([components.base, components.accent].contains(component));
+                    }
+                }
+                Refusal::MaskWidths { first, then } => {
+                    assert_ne!(first, then);
+                    assert!(subr.is_some(), "a subroutine's masks");
+                    let widest = u8::try_from(STEM_HINTS.div_ceil(8)).expect("12");
+                    assert!(*first <= widest && *then <= widest);
+                }
+                // The glyph's own analysis refuses it so, where the pass
+                // reached it and its work didn't run out first.
+                _ => match refused(*glyph) {
+                    Some(Err(Error::Exhausted(_))) | None => {}
+                    Some(analysis) => assert_eq!(analysis, &Err(error.clone())),
+                },
+            }
+            let kinds = if capped {
+                &mut reached.capped
+            } else {
+                &mut reached.refusals
+            };
+            add(kinds, discriminant(why));
+        }
+        Err(Error::CharstringType { found }) => assert_eq!(*found, font.charstring_type()),
+        Err(error) => panic!("{error:?}"),
+    }
+    // A glyph's own analysis refused refuses the closure.
+    if met
+        .iter()
+        .any(|(_, analysis)| matches!(analysis, Err(Error::Charstring { .. })))
+    {
+        assert!(made.is_err(), "a glyph refused, the closure whole");
+    }
+
+    // At the work it took it makes the same closure; one unit short, it's
+    // refused, holding nothing.
+    let (exact, exact_budget) = close(font, &gids, limits.with_work(used), ());
+    assert_eq!(exact, made);
+    assert_eq!(exact_budget.work_used(), used);
+    if used > 0 {
+        let (short, short_budget) = close(font, &gids, limits.with_work(used - 1), ());
+        assert!(
+            matches!(short, Err(Error::Exhausted(Exhausted::Work { .. }))),
+            "{short:?}"
+        );
+        assert_eq!(short_budget.working_used(), HELD);
+    }
+    if let Ok(closure) = made {
+        closure.release(&mut budget);
+        assert_eq!(budget.working_used(), HELD, "release gives it all back");
+    }
 }
 
 /// A font of programs, the fixture both charstring bodies begin from:
@@ -600,6 +827,49 @@ pub(super) fn fixtures() -> Vec<Programs> {
             .cid()
             .clean(),
     );
+    // And with glyphs of both Font DICTs running the global subroutine
+    // that makes a local call: a closure's shared global subroutine.
+    let glyphs = [notdef, calls, calls];
+    out.push(
+        Programs::new("charstring-cid-shared", &glyphs, &local, &global)
+            .cid()
+            .clean(),
+    );
+
+    // Clean: `seac`s, by the default charset's names, ISOAdobe's, GID and
+    // SID alike: `exclam`, code 33, glyph 2, drawn through a global call,
+    // and `quotedbl`, code 34, glyph 3, hinted in a local one, each the
+    // other's base and accent; one with a width and offsets, one with its
+    // `endchar` in a subroutine.
+    let base: &[T] = &[
+        N(0),
+        N(0),
+        Op(O::Rmoveto),
+        N(-107),
+        Op(O::Callgsubr),
+        end.clone(),
+    ];
+    let accent: &[T] = &[
+        N(-106),
+        Op(O::Callsubr),
+        N(0),
+        N(600),
+        Op(O::Rmoveto),
+        N(50),
+        N(50),
+        Op(O::Rlineto),
+        end.clone(),
+    ];
+    let offset: &[T] = &[N(400), N(150), N(300), N(33), N(34), end.clone()];
+    let in_a_subr: &[T] = &[N(-107), Op(O::Callsubr)];
+    let space: &[T] = &[N(250), end.clone()];
+    let local: [&[T]; 2] = [
+        &[N(0), N(0), N(34), N(33), end.clone()],
+        &[N(10), N(20), Op(O::Hstem), ret.clone()],
+    ];
+    let global: [&[T]; 1] = [&[N(0), N(100), Op(O::Rlineto), ret.clone()]];
+    let glyphs = [notdef, space, base, accent, offset, in_a_subr];
+    out.push(Programs::new("charstring-seac", &glyphs, &local, &global).clean());
 
     // Clean: each number form at its ends.
     let numbers: &[T] = &[
@@ -1096,6 +1366,65 @@ pub(super) fn fixtures() -> Vec<Programs> {
     }
     stems.extend([N(1), N(1), Op(O::Hintmask)]);
     out.push(one("charstring-too-many-stems", &stems));
+    // A `seac`'s: in a CIDFont; of code 1, which the Standard Encoding
+    // doesn't encode; and of `A`, code 65, which the default charset gives
+    // a font of two glyphs no glyph of.
+    let seac = |base: i32, accent: i32| [N(0), N(0), N(base), N(accent), end.clone()];
+    out.push(
+        Programs::new(
+            "charstring-seac-in-cid-font",
+            &[notdef, &seac(32, 32)],
+            &[],
+            &[],
+        )
+        .cid(),
+    );
+    out.push(one("charstring-seac-code", &seac(1, 32)));
+    out.push(one("charstring-seac-glyph", &seac(65, 32)));
+    // The closure's: a `seac`, glyph 4, whose base, glyph 3, is a `seac`
+    // itself, each glyph read alone; and a subroutine whose mask glyph 1
+    // reads at 1 byte, of its 1 stem, and glyph 2 at 2, of its 16, each
+    // glyph read alone, the byte after the first width's mask a number.
+    let drawn: &[T] = &[
+        N(0),
+        N(0),
+        Op(O::Rmoveto),
+        N(10),
+        N(10),
+        Op(O::Rlineto),
+        end.clone(),
+    ];
+    let glyphs = [notdef, notdef, drawn, &seac(33, 33), &seac(34, 33)];
+    out.push(Programs::new("charstring-seac-nested", &glyphs, &[], &[]));
+    let one_stem: &[T] = &[
+        N(1),
+        N(2),
+        Op(O::Hstem),
+        N(-107),
+        Op(O::Callsubr),
+        N(0),
+        Op(O::Rmoveto),
+        end.clone(),
+    ];
+    let sixteen: Vec<T> = (0..32)
+        .map(N)
+        .chain([
+            Op(O::Hstem),
+            N(-107),
+            Op(O::Callsubr),
+            N(0),
+            N(0),
+            Op(O::Rmoveto),
+            end.clone(),
+        ])
+        .collect();
+    let mask: &[T] = &[Op(O::Hintmask), Raw(vec![0x80, 139]), ret.clone()];
+    out.push(Programs::new(
+        "charstring-mask-widths",
+        &[notdef, one_stem, &sixteen[..]],
+        &[mask],
+        &[],
+    ));
 
     // Eight levels of subroutines, each calling the next eight times, the
     // leaf computing: 8^8 runs of it, past the default work.

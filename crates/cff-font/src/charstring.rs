@@ -11,7 +11,11 @@
 //! before the call, biased by the INDEX's count (§4.7): a [`SubrRef`] names
 //! one. [`Font::glyph`](crate::Font::glyph) runs a glyph's program and every
 //! subroutine it calls, on the note's machine, and gives what it tells, a
-//! [`Glyph`]: its stem hints and its advance width, a [`Width`].
+//! [`Glyph`]: its stem hints, its advance width, a [`Width`], and where its
+//! `endchar` is a `seac`'s (Appendix C), the glyphs it's drawn of,
+//! [`Components`]. [`Font::closure`](crate::Font::closure) runs a set of
+//! glyphs and their components so, each once, and gives a [`Closure`]: what
+//! a subset that keeps them keeps of the font's charstrings.
 //!
 //! ```
 //! use cff_font::charstring::{Fixed, Operator};
@@ -35,6 +39,7 @@ use core::fmt;
 
 use crate::dict::Number;
 
+mod closure;
 mod machine;
 mod outline;
 mod token;
@@ -42,6 +47,8 @@ mod token;
 #[cfg(test)]
 mod tests;
 
+pub use closure::Closure;
+pub(crate) use closure::{Marker, NoMarker};
 pub(crate) use machine::{Machine, Run};
 #[cfg(test)]
 pub(crate) use outline::{Heard, Recording};
@@ -628,8 +635,27 @@ impl Width {
     }
 }
 
+/// The components a `seac`-style `endchar` names (Technical Note #5177,
+/// Appendix C): the glyph drawn as a base and an accent, two glyphs of the
+/// font, the accent offset by (`adx`, `ady`). Its codes, `bchar` and
+/// `achar`, are Standard Encoding codes, whose names the font's charset
+/// gives the glyphs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct Components {
+    /// The base glyph, by GID: `bchar`'s.
+    pub base: u16,
+    /// The accent glyph, by GID: `achar`'s.
+    pub accent: u16,
+    /// The accent's horizontal offset.
+    pub adx: Fixed,
+    /// The accent's vertical offset.
+    pub ady: Fixed,
+}
+
 /// What a glyph's charstring tells, as [`Font::glyph`](crate::Font::glyph)
-/// analyses it: the glyph, its stem hints and its advance width.
+/// analyses it: the glyph, its stem hints, its advance width and the
+/// components it's drawn of where it's a `seac`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Glyph {
     /// The glyph's GID.
@@ -638,6 +664,8 @@ pub struct Glyph {
     stems: usize,
     /// Its advance width.
     width: Width,
+    /// Its `seac`'s components.
+    components: Option<Components>,
 }
 
 impl Glyph {
@@ -664,5 +692,16 @@ impl Glyph {
     #[must_use]
     pub const fn width(&self) -> Width {
         self.width
+    }
+
+    /// The glyphs it's drawn of where its `endchar` is a `seac`'s, of four
+    /// arguments past the width (Appendix C): a base and an accent, found
+    /// by their codes' names in the Standard Encoding and the font's
+    /// charset. `None` for a glyph that draws its own outline. They're
+    /// glyphs of their own, which [`Font::glyph`](crate::Font::glyph)
+    /// doesn't analyse here; [`Font::closure`](crate::Font::closure) does.
+    #[must_use]
+    pub const fn components(&self) -> Option<Components> {
+        self.components
     }
 }
