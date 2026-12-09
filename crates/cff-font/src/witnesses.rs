@@ -122,6 +122,9 @@ struct Compared {
     seac: usize,
     /// The masks compared.
     masks: usize,
+    /// The lines and curves compared, of the glyphs whose stems and masks
+    /// were compared and whose analysis met no fault.
+    segments: [usize; 2],
     /// The closures of every glyph of a font made and released.
     closures: usize,
     /// The glyphs read-fonts refuses that the crate reads, each `NAME glyph
@@ -130,19 +133,26 @@ struct Compared {
 }
 
 /// What read-fonts' evaluator tells of a glyph: each `hstem` and `vstem`
-/// call, a stem each, and each mask's bytes, a hint mask's `true`.
+/// call, a stem each, each mask's bytes, a hint mask's `true`, and its lines
+/// and curves.
 #[derive(Default)]
 struct Told {
     /// The stem calls.
     stems: usize,
     /// The masks, in order.
     masks: Vec<(bool, Vec<u8>)>,
+    /// The lines and the curves.
+    segments: [usize; 2],
 }
 
 impl CommandSink for Told {
     fn move_to(&mut self, _: Fixed, _: Fixed) {}
-    fn line_to(&mut self, _: Fixed, _: Fixed) {}
-    fn curve_to(&mut self, _: Fixed, _: Fixed, _: Fixed, _: Fixed, _: Fixed, _: Fixed) {}
+    fn line_to(&mut self, _: Fixed, _: Fixed) {
+        self.segments[0] += 1;
+    }
+    fn curve_to(&mut self, _: Fixed, _: Fixed, _: Fixed, _: Fixed, _: Fixed, _: Fixed) {
+        self.segments[1] += 1;
+    }
     fn close(&mut self) {}
     fn hstem(&mut self, _: Fixed, _: Fixed) {
         self.stems += 1;
@@ -155,6 +165,26 @@ impl CommandSink for Told {
     }
     fn counter_mask(&mut self, mask: &[u8]) {
         self.masks.push((false, mask.to_vec()));
+    }
+}
+
+/// The lines and curves a path operator given `count` arguments draws, as
+/// its pattern in Technical Note #5177's §4.1 reads them, for a count the
+/// pattern takes: a line a pair of `rlineto`'s and a number of `hlineto`'s
+/// and `vlineto`'s; a curve six numbers of `rrcurveto`'s, four of the
+/// aligned and turning curves' (the odd one an end's); `rcurveline`'s
+/// curves and a line, `rlinecurve`'s lines and a curve; two curves a flex.
+fn segments(operator: charstring::Operator, count: usize) -> [usize; 2] {
+    use charstring::Operator::*;
+    match operator {
+        Rlineto => [count / 2, 0],
+        Hlineto | Vlineto => [count, 0],
+        Rrcurveto => [0, count / 6],
+        Hhcurveto | Vvcurveto | Hvcurveto | Vhcurveto => [0, count / 4],
+        Rcurveline => [1, (count - 2) / 6],
+        Rlinecurve => [(count - 6) / 2, 1],
+        Flex | Hflex | Hflex1 | Flex1 => [0, 2],
+        _ => [0, 0],
     }
 }
 
@@ -191,7 +221,8 @@ fn glyphs_held_to_read_fonts(
     for gid in 0..u16::try_from(ours.glyph_count()).unwrap() {
         let mut recording = Recording::default();
         let mut budget = Budget::default();
-        let Ok(run) = ours.analyse(gid, &mut recording, &mut budget, &mut ()) else {
+        let mut fault: Option<(Place, Fault)> = None;
+        let Ok(run) = ours.analyse(gid, &mut recording, &mut budget, &mut fault) else {
             continue;
         };
         let glyph = GlyphId::new(u32::from(gid));
@@ -238,6 +269,7 @@ fn glyphs_held_to_read_fonts(
         let mut odd = 0;
         let mut masks = Vec::new();
         let mut seac = false;
+        let mut drawn = [0, 0];
         for heard in &recording.heard {
             match heard {
                 Heard::Operator(charstring::Operator::Endchar, arguments) => {
@@ -246,7 +278,10 @@ fn glyphs_held_to_read_fonts(
                 Heard::Operator(operator, arguments) if hint(*operator) => {
                     odd += arguments.len() % 2;
                 }
-                Heard::Operator(..) => {}
+                Heard::Operator(operator, arguments) => {
+                    let [lines, curves] = segments(*operator, arguments.len());
+                    drawn = [drawn[0] + lines, drawn[1] + curves];
+                }
                 Heard::Mask(operator, bytes) => {
                     masks.push((*operator == charstring::Operator::Hintmask, bytes.clone()));
                 }
@@ -260,6 +295,13 @@ fn glyphs_held_to_read_fonts(
         assert_eq!(told.masks, masks, "{name}: masks");
         compared.glyphs += 1;
         compared.masks += masks.len();
+        // The lines and curves of a glyph read with no fault, each path
+        // operator's arguments cut by its pattern as read-fonts cuts them.
+        if fault.is_none() {
+            assert_eq!(told.segments, drawn, "{name}: lines and curves");
+            compared.segments[0] += drawn[0];
+            compared.segments[1] += drawn[1];
+        }
     }
 }
 
@@ -462,6 +504,7 @@ fn read_fonts_reads_each_clean_seed_as_the_crate_does() {
         glyphs,
         seac,
         masks,
+        segments,
         closures,
         refused,
     } = compared;
@@ -477,14 +520,20 @@ fn read_fonts_reads_each_clean_seed_as_the_crate_does() {
     // of §4.4-4.6's operators among them; a `seac`'s width alone, two
     // `seac`s among them.
     std::println!(
-        "{widths} widths ({stated} stated), {glyphs} glyphs and {seac} seacs, {masks} masks; \
-         refused {refused:?}"
+        "{widths} widths ({stated} stated), {glyphs} glyphs and {seac} seacs, {masks} masks, \
+         {segments:?} lines and curves; refused {refused:?}"
     );
     assert_eq!(refused, Vec::<String>::new());
     assert_eq!(widths, glyphs + seac);
     assert!(seac >= 2, "{seac} seacs compared");
     assert!(stated >= 34, "{stated} stated widths compared");
     assert!(masks >= 6, "{masks} masks compared");
+    // Each line, curve and flex operator's segments at each count its
+    // pattern takes, the paths seed's 29 lines and 52 curves among them.
+    assert!(
+        segments[0] >= 29 && segments[1] >= 52,
+        "{segments:?} compared"
+    );
     let predefined = |predefined| (EncodingFormat::Predefined(predefined), false);
     for kind in [
         predefined(PredefinedEncoding::Standard),
@@ -545,7 +594,7 @@ fn read_fonts_reads_the_real_tables_as_the_crate_does() {
     assert_eq!(compared.charsets, compared.fonts);
     std::println!(
         "{} tables, {} fonts, {} CIDFonts, {} Private DICTs, {} encodings; \
-         {} widths ({} stated), {} glyphs' stems, {} masks; {} closures",
+         {} widths ({} stated), {} glyphs' stems, {} masks, {:?} lines and curves; {} closures",
         compared.sets,
         compared.fonts,
         compared.cid_fonts,
@@ -555,6 +604,7 @@ fn read_fonts_reads_the_real_tables_as_the_crate_does() {
         compared.stated,
         compared.glyphs,
         compared.masks,
+        compared.segments,
         compared.closures,
     );
     assert_eq!(compared.refused, Vec::<String>::new());

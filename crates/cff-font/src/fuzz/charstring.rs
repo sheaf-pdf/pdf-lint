@@ -919,7 +919,8 @@ impl Programs {
 
 /// The fixtures of charstrings both bodies begin from, each at most 4,096
 /// bytes in either form: a font for the hints and the masks, the calls of
-/// each kind, each number form, `dotsection`, a CIDFont, §4.4-4.6's
+/// each kind, each number form, `dotsection`, each line, curve and flex
+/// operator at the counts its pattern takes, a CIDFont, §4.4-4.6's
 /// operators, a width given at each of Note 4's operators, each of
 /// §4.4-4.6's operators' value a width, calls nested 10 deep, and a glyph of
 /// each cap's under caps set small, each clean;
@@ -1098,6 +1099,65 @@ pub(super) fn fixtures() -> Vec<Programs> {
         end.clone(),
     ];
     out.push(one("charstring-dotsection", dotsection).clean());
+
+    // Clean: each line, curve and flex operator (§4.1) at each count its
+    // pattern takes, or the first few of an unbounded one: the lines'
+    // first segments horizontal and vertical, the curves with their
+    // optional first or last argument and without.
+    let moved = |segments: &[(O, i32)]| {
+        let mut tokens = vec![N(0), N(0), Op(O::Rmoveto)];
+        for &(operator, count) in segments {
+            tokens.extend((1..=count).map(N));
+            tokens.push(Op(operator));
+        }
+        tokens.push(end.clone());
+        tokens
+    };
+    let lines = moved(&[
+        (O::Hlineto, 1),
+        (O::Hlineto, 2),
+        (O::Hlineto, 3),
+        (O::Hlineto, 4),
+        (O::Vlineto, 1),
+        (O::Vlineto, 2),
+        (O::Vlineto, 3),
+        (O::Vlineto, 4),
+    ]);
+    let curves = moved(&[
+        (O::Rrcurveto, 6),
+        (O::Rrcurveto, 12),
+        (O::Rcurveline, 8),
+        (O::Rcurveline, 14),
+        (O::Rlinecurve, 8),
+        (O::Rlinecurve, 10),
+    ]);
+    let aligned = moved(&[
+        (O::Hhcurveto, 4),
+        (O::Hhcurveto, 5),
+        (O::Hhcurveto, 8),
+        (O::Hhcurveto, 9),
+        (O::Vvcurveto, 4),
+        (O::Vvcurveto, 5),
+        (O::Vvcurveto, 8),
+        (O::Vvcurveto, 9),
+    ]);
+    let turning = moved(&[
+        (O::Hvcurveto, 4),
+        (O::Hvcurveto, 5),
+        (O::Hvcurveto, 8),
+        (O::Hvcurveto, 9),
+        (O::Hvcurveto, 12),
+        (O::Hvcurveto, 13),
+        (O::Vhcurveto, 4),
+        (O::Vhcurveto, 5),
+        (O::Vhcurveto, 8),
+        (O::Vhcurveto, 9),
+        (O::Vhcurveto, 12),
+        (O::Vhcurveto, 13),
+    ]);
+    let flexes = moved(&[(O::Flex, 13), (O::Hflex, 7), (O::Hflex1, 9), (O::Flex1, 11)]);
+    let paths = [notdef, &lines, &curves, &aligned, &turning, &flexes];
+    out.push(Programs::new("charstring-paths", &paths, &[], &[]).clean());
 
     // Clean: each of §4.4-4.6's operators, the stack empty again before
     // the path.
