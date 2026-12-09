@@ -1170,10 +1170,11 @@ fn each_operator_takes_its_patterns_counts_and_faults_another() {
             .map(|c| (c, false))
             .chain(faulted.iter().map(|c| (c, true)))
         {
-            // `endchar`'s 4 are a `seac`'s, of `space`, code 32, glyph 1.
-            let seac_of = operator == Endchar && count == 4;
+            // `endchar`'s last 4 are a `seac`'s, of `space`, code 32, glyph
+            // 1: its 4, and the last of more, faulted.
+            let seac_of = operator == Endchar && count >= 4;
             let values: Vec<i16> = match seac_of {
-                true => vec![0, 1, 32, 32],
+                true => (0..i16::from(count) - 2).chain([32, 32]).collect(),
                 false => (0..i16::from(count)).collect(),
             };
             let numbers: Vec<T> = values.iter().map(|&v| N(i32::from(v))).collect();
@@ -1195,7 +1196,10 @@ fn each_operator_takes_its_patterns_counts_and_faults_another() {
             assert_eq!(made, expected, "{operator} given {count}");
             let stems = stems * usize::from(hint);
             let expected = match seac_of {
-                true => seac(glyph(1, stems), [1, 1], [0, 1]),
+                true => {
+                    let offsets = [values[values.len() - 4], values[values.len() - 3]];
+                    seac(glyph(1, stems), [1, 1], offsets)
+                }
                 false => glyph(1, stems),
             };
             assert_eq!(glyph_read, expected, "{operator} given {count}");
@@ -1308,8 +1312,11 @@ fn a_width_is_given_across_a_call() {
 
 /// `endchar` given 1 argument, a width, and 5, a width and the 4 of
 /// Appendix C's `seac`, each read, the second naming its components; given
-/// either after the width is decided, faulted. A glyph that ends without `endchar` ends as at one, the stack
-/// its arguments: a width, or a count faulted one past its last byte.
+/// either after the width is decided, faulted, and given more than four, a
+/// width aside or none, faulted with its last four read as a `seac`'s, as
+/// other readers read them. A glyph that ends without `endchar` ends as at
+/// one, the stack its arguments: a width, or a count faulted one past its
+/// last byte.
 #[test]
 fn endchar_is_given_a_width_and_four_or_none() {
     use O::*;
@@ -1325,18 +1332,24 @@ fn endchar_is_given_a_width_and_four_or_none() {
     let told_seac = told(Endchar, &[1, 2, 32, 32]);
     let expected = seac(stated(1, 0, int(7)), [1, 1], [1, 2]);
     assert_eq!((read, heard, faults), (expected, vec![told_seac], vec![]));
-    for count in [1, 5] {
-        let tokens = [
-            &[N(0), N(0), Op(Rmoveto)][..],
-            &numbers(count),
-            &[Op(Endchar)],
-        ]
-        .concat();
+    let moved = [N(0), N(0), Op(Rmoveto)];
+    for (before, given, components) in [
+        (&moved[..], &[N(1)][..], false),
+        (&moved[..], &[N(5), N(32), N(32)][..], false),
+        (&moved[..], &[N(9), N(1), N(2), N(32), N(32)][..], true),
+        (&[][..], &[N(9), N(8), N(1), N(2), N(32), N(32)][..], true),
+    ] {
+        let tokens = [before, given, &[Op(Endchar)]].concat();
         let built = font(&tokens, &[], &[]);
         let place = in_glyph(&built, 1, at(&tokens, tokens.len() - 1));
-        let count = u8::try_from(count).unwrap();
+        let count = u8::try_from(given.len()).unwrap();
         let faults = vec![(place, arguments(Endchar, count))];
-        assert_eq!(analyse_heard(&built, 1).2, faults);
+        let expected = match components {
+            true => seac(glyph(1, 0), [1, 1], [1, 2]),
+            false => glyph(1, 0),
+        };
+        let (read, _, analysed) = analyse_heard(&built, 1);
+        assert_eq!((read, analysed), (expected, faults), "{given:?}");
     }
 
     // No `endchar`: its stack a width, and a count faulted.

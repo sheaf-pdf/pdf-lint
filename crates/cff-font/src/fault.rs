@@ -297,8 +297,11 @@ pub enum Fault {
     /// operator clears the stack all the same, and a hint operator or a mask
     /// declares half its arguments' stems, rounded down, as every other
     /// does, so that the masks after it are read as another reader reads
-    /// them. Placed at the operator; for an `endchar` a glyph's program ends
-    /// without, one past its last byte.
+    /// them; and an `endchar` of more than four reads its last four as a
+    /// `seac`'s, as other readers do
+    /// ([`Glyph::components`](crate::charstring::Glyph::components)). Placed
+    /// at the operator; for an `endchar` a glyph's program ends without,
+    /// one past its last byte.
     #[error("{operator} given {count} arguments, a count it doesn't take")]
     Arguments {
         /// The operator.

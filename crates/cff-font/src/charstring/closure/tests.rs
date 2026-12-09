@@ -174,6 +174,35 @@ fn a_seacs_components_are_found_by_their_names_sids() {
     assert_eq!(why, Refusal::SeacGlyph { sid });
 }
 
+/// An `endchar` of five arguments past the width reads its last four as a
+/// `seac`'s, as other readers do, with the count's fault: the closure keeps
+/// the components they draw.
+#[test]
+fn a_closure_keeps_the_components_of_a_seac_given_more_than_four() {
+    let drawn = program(&[N(0), N(0), Op(O::Rmoveto), Op(O::Endchar)]);
+    let five = [
+        N(0),
+        N(0),
+        Op(O::Rmoveto),
+        N(9),
+        N(0),
+        N(0),
+        N(33),
+        N(34),
+        Op(O::Endchar),
+    ];
+    let glyphs = vec![vec![14], vec![14], drawn.clone(), drawn, program(&five)];
+    let built = cs::font(glyphs, vec![], vec![]).build();
+    with_font(&built, |font| {
+        let (closure, faults, _, _) = close(font, &[4], Limits::DEFAULT);
+        let place = in_glyph(&built, 4, cs::places(&five)[five.len() - 1]);
+        let operator = O::Endchar;
+        assert_eq!(faults, [(place, Fault::Arguments { operator, count: 5 })]);
+        let glyphs: Vec<u16> = closure.unwrap().glyphs().collect();
+        assert_eq!(glyphs, [2, 3, 4]);
+    });
+}
+
 /// A font of seven glyphs, the default charset's names, ISOAdobe's (GID
 /// and SID alike: 2 `exclam`, code 33; 3 `quotedbl`, code 34), whose
 /// glyphs call three local and three global subroutines: 1 locals 0 and 1;

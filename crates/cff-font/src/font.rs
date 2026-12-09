@@ -318,9 +318,9 @@ impl<'a> Font<'a> {
     /// first by Note 4's rule (§4.1) with its Private DICT's
     /// `nominalWidthX`, or that DICT's `defaultWidthX`; and, where its
     /// `endchar` is a `seac`'s, of four arguments past the width (Appendix
-    /// C), the glyphs it's drawn of ([`Glyph::components`]), each found by
-    /// its code's name in the Standard Encoding and the charset, and not
-    /// analysed here.
+    /// C), or the last four of more, with a fault, the glyphs it's drawn of
+    /// ([`Glyph::components`]), each found by its code's name in the
+    /// Standard Encoding and the charset, and not analysed here.
     ///
     /// Each call's subroutine number must be the number written just before
     /// the call, in the same program, a whole number: then a subsetter that

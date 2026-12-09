@@ -698,8 +698,10 @@ impl Glyph {
     }
 
     /// The glyphs it's drawn of where its `endchar` is a `seac`'s, of four
-    /// arguments past the width (Appendix C): a base and an accent, found
-    /// by their codes' names in the Standard Encoding and the font's
+    /// arguments past the width (Appendix C), or of more, whose last four
+    /// are read so, as other readers read them, with
+    /// [`Fault::Arguments`](crate::Fault::Arguments): a base and an accent,
+    /// found by their codes' names in the Standard Encoding and the font's
     /// charset. `None` for a glyph that draws its own outline. They're
     /// glyphs of their own, which [`Font::glyph`](crate::Font::glyph)
     /// doesn't analyse here; [`Font::closure`](crate::Font::closure) does.

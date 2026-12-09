@@ -236,7 +236,8 @@ pub(crate) struct Machine<'f, 's, O: Outline, M: Marker> {
 /// 5+8k, k from 0, or 8k or 8k+1; `rcurveline` 6k+2; `rlinecurve` 2k+6;
 /// `hflex` 7, `flex` 13, `hflex1` 9 and `flex1` 11; a stem hint operator 2k;
 /// a mask's implicit `vstem`s 2k, k from 0; and `endchar` 0, or 4, the
-/// deprecated `seac`'s (Appendix C); k from 1 where it isn't said.
+/// deprecated `seac`'s (Appendix C; of more, the last four are read as
+/// its, with this count's fault); k from 1 where it isn't said.
 const fn takes(operator: Operator, count: usize) -> bool {
     use Operator::*;
     let even = count.is_multiple_of(2);
@@ -564,7 +565,9 @@ impl<'f, 's, O: Outline, M: Marker> Machine<'f, 's, O, M> {
     /// Runs `endchar`, at `at`, or as if at the end of a glyph's program
     /// that ends without it (§3.1): its arguments, 0, or 4 of the
     /// deprecated `seac`'s (Appendix C), the width aside, whose components
-    /// it finds.
+    /// it finds; or more, a count [`Machine::pattern`] faults, whose last
+    /// four are taken for a `seac`'s, as other readers take them, so that a
+    /// closure keeps the components they draw.
     fn endchar<S: Sink<Fault>>(
         &mut self,
         at: usize,
@@ -575,7 +578,7 @@ impl<'f, 's, O: Outline, M: Marker> Machine<'f, 's, O, M> {
         self.pattern(Operator::Endchar, first, at, budget, faults)?;
         let arguments = &self.stack[first..self.len];
         self.outline.operator(Operator::Endchar, arguments);
-        if let &[adx, ady, bchar, achar] = arguments {
+        if let &[.., adx, ady, bchar, achar] = arguments {
             let components = Components {
                 base: self.component(bchar, at)?,
                 accent: self.component(achar, at)?,
