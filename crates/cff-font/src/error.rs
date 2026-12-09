@@ -110,8 +110,9 @@ pub enum Error {
     /// one past where the note stops; `why` says which. It names the glyph
     /// whose analysis met it, the subroutine where it's in one, and the byte
     /// it's at in its structure, the CharStrings INDEX or a Subr INDEX: the
-    /// operator, or the token that runs out.
-    #[error("glyph {glyph}'s charstring{}: {why}, at the {place}", In(*.subr))]
+    /// operator, or the token that runs out. Its message names the glyph
+    /// once, first, and the place by its structure and offset.
+    #[error("glyph {glyph}'s charstring{}: {why}, at the {}", In(*.subr), At(*.place))]
     Charstring {
         /// The glyph whose analysis met it, by GID; `place.glyph` too.
         glyph: u16,
@@ -331,6 +332,19 @@ pub enum Refusal {
         /// The width it's read at now.
         then: u8,
     },
+}
+
+/// A place without its glyph, for [`Error::Charstring`]'s message, which
+/// names the glyph first: `Local Subr INDEX at offset 210`.
+struct At(Place);
+
+impl core::fmt::Display for At {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let Place {
+            structure, offset, ..
+        } = self.0;
+        write!(f, "{structure} at offset {offset}")
+    }
 }
 
 /// What a computed subroutine number came from, for
@@ -658,7 +672,7 @@ mod tests {
         assert_eq!(
             error.to_string(),
             "glyph 3's charstring, in global subroutine 7: a subroutine number computed at \
-             run time, by add, at the Global Subr INDEX at offset 210, glyph 3"
+             run time, by add, at the Global Subr INDEX at offset 210"
         );
         let error = Error::Charstring {
             glyph: 0,
@@ -669,7 +683,7 @@ mod tests {
         assert_eq!(
             error.to_string(),
             "glyph 0's charstring: a subroutine number computed at run time, carried in from \
-             the caller, at the CharStrings INDEX at offset 40, glyph 0"
+             the caller, at the CharStrings INDEX at offset 40"
         );
         let local = SubrRef::Local { fd: 1, index: 4 };
         assert_eq!(local.to_string(), "local subroutine 4 of Private DICT 1");
