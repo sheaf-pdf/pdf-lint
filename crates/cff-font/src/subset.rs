@@ -254,7 +254,9 @@ impl Font<'_> {
     /// `ROS` didn't read is written `Adobe`, `Identity` and 0, so that it's a
     /// CIDFont still. Each structure the subset writes itself is in its
     /// smallest form: a charset of the smallest of formats 0, 1 and 2, or a
-    /// predefined one where it names the glyphs; an encoding of the smaller
+    /// predefined one where it names the glyphs, by its ID (ISOAdobe's too,
+    /// whose entry a Top DICT may leave out but some readers want); an
+    /// encoding of the smaller
     /// of formats 0 and 1, with supplements for a glyph's other codes, or the
     /// font's predefined one; an FDSelect of the smaller of formats 0 and 3;
     /// each INDEX's offsets and each DICT's offsets the fewest bytes that
@@ -1333,11 +1335,12 @@ impl<'p, 'a> Plan<'p, 'a> {
         }
     }
 
-    /// Writes the `charset` entry: a predefined charset's ID, but ISOAdobe's,
-    /// 0, the default, which is no entry; or the subset's charset's offset.
+    /// Writes the `charset` entry: a predefined charset's ID, ISOAdobe's 0
+    /// too, though a Top DICT without the entry implies it (Table 9), as a
+    /// reader that wants the entry (fontTools 4.69.1's) reads the font only
+    /// with it, for two bytes; or the subset's charset's offset.
     fn charset_entry(&self, out: &mut impl Out, places: &Places) {
         match self.charset {
-            Ok(PredefinedCharset::IsoAdobe) => {}
             Ok(predefined) => {
                 let id = Operand::Int(i32::from(predefined.id()));
                 write::entry(out, [id], Operator::Charset);

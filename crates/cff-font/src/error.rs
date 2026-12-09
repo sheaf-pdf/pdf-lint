@@ -729,7 +729,7 @@ mod tests {
             (
                 font.data.clone(),
                 crate::limits::Caps::DEFAULT.with_output_bytes(1),
-                Error::TooLarge { bytes: 113 },
+                Error::TooLarge { bytes: 115 },
             ),
             (
                 nameless.data,

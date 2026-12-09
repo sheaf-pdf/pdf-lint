@@ -1432,8 +1432,8 @@ fn a_predefined_encoding_stays_where_its_codes_find_their_glyphs() {
 }
 
 /// A name-keyed subset's charset is a predefined one where its names are
-/// that charset's first, in order: ISOAdobe's by no entry, Expert's by its
-/// ID; else its own, of the smallest format.
+/// that charset's first, in order, each by its ID, ISOAdobe's 0 too, which
+/// a reader would imply without it; else its own, of the smallest format.
 #[test]
 fn a_predefined_charset_is_written_where_the_names_are_its_first() {
     let expert_second = PredefinedCharset::Expert.sid(2).unwrap().get();
@@ -1458,6 +1458,10 @@ fn a_predefined_charset_is_written_where_the_names_are_its_first() {
         ),
         (vec![2], CharsetFormat::Format0),
         (vec![1, 2, 3, 4], CharsetFormat::Format0),
+        (
+            Vec::new(),
+            CharsetFormat::Predefined(PredefinedCharset::IsoAdobe),
+        ),
     ];
     for (set, format) in cases {
         let (out, _) = held_to_source(&font.data, &set, true);
@@ -1465,11 +1469,15 @@ fn a_predefined_charset_is_written_where_the_names_are_its_first() {
         assert_eq!(subset.charset().format(), format, "{set:?}");
         let entry = subset.top_dict().get(D::Charset);
         match format {
-            CharsetFormat::Predefined(PredefinedCharset::IsoAdobe) => assert_eq!(entry, None),
             CharsetFormat::Predefined(p) => {
                 assert_eq!(entry, Some([Number::Integer(i32::from(p.id()))].as_slice()));
             }
             _ => assert!(entry.is_some()),
+        }
+        // ISOAdobe's entry is two bytes, 0 and the operator.
+        if format == CharsetFormat::Predefined(PredefinedCharset::IsoAdobe) {
+            let spans = spans(subset.top_dict());
+            assert_eq!(spans.get(&D::Charset.code()), Some(&[0x8b, 15].as_slice()));
         }
     }
 }
