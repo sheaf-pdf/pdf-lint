@@ -20,7 +20,8 @@ use crate::index::Index;
 use crate::limits::{Budget, Exhausted, OUTPUT_BYTES};
 use crate::strings::Sid;
 use crate::write::{
-    self, CharsetForm, EncodingForm, EncodingTable, FdSelectForm, Operand, Out, count,
+    self, CharsetForm, ENCODING_CODES, EncodingForm, EncodingTable, FdSelectForm, Operand, Out,
+    count,
 };
 
 mod sites;
@@ -265,9 +266,8 @@ impl Font<'_> {
     /// gave each glyph ([`Encoding::gid`](crate::Encoding::gid)), so each
     /// code the subset gives a glyph, the font gives it, and each code the
     /// font gives a glyph kept, the subset gives it, but where the font's
-    /// read gave a fault for its encoding or its charset: a glyph of a name
-    /// an earlier glyph kept shares has no supplement, which would name the
-    /// earlier, and the subset's supplements are 255 at the most.
+    /// read gave a fault for its charset: a glyph of a name an earlier glyph
+    /// kept shares has no supplement, which would name the earlier.
     ///
     /// It charges what [`Font::closure`] charges for the closure, and
     /// beside it: four bytes of working memory for each of the font's
@@ -1110,13 +1110,13 @@ impl<'p, 'a> Plan<'p, 'a> {
             }
         }
         // Each code's glyph in the subset, and the lowest code of each of
-        // glyphs 1 to 255.
+        // glyphs 1 to 256.
         budget.charge_work(2 * 256)?;
         let glyph = |code: u8| -> Option<usize> {
             let gid = encoding.gid(code)?;
             self.glyphs.binary_search(&gid).ok().filter(|&new| new > 0)
         };
-        let mut lowest = [None; 256];
+        let mut lowest = [None; ENCODING_CODES + 1];
         for code in 0..=u8::MAX {
             if let Some(new) = glyph(code)
                 && let Some(slot) = lowest.get_mut(new)
@@ -1125,7 +1125,8 @@ impl<'p, 'a> Plan<'p, 'a> {
                 *slot = Some(code);
             }
         }
-        // The main table: glyphs from 1 while each has a code, its lowest.
+        // The main table: glyphs from 1 while each has a code, its lowest,
+        // while a form holds them.
         let mut table = EncodingTable::default();
         let mut coded = 0;
         while coded + 1 < self.glyphs.len()
@@ -1133,6 +1134,20 @@ impl<'p, 'a> Plan<'p, 'a> {
             && table.code(*code)
         {
             coded += 1;
+        }
+        // 256 are every code, each glyph's one, which format 1 alone holds
+        // (format 0's nCodes is a Card8): where the first 255 and a
+        // supplement for the last glyph's code are smaller, and its name
+        // finds it, that code is a supplement instead.
+        if coded == ENCODING_CODES
+            && let Some(last) = table.pop()
+        {
+            let split = table.form().1 + 4;
+            table.code(last);
+            if split < table.form().1 && self.supplement_sid(coded, budget)?.is_some() {
+                table.pop();
+                coded -= 1;
+            }
         }
         // Every other code, a supplement for its glyph by its name, where the
         // name finds it.
@@ -1143,21 +1158,38 @@ impl<'p, 'a> Plan<'p, 'a> {
             if new <= coded && lowest[new] == Some(code) {
                 continue;
             }
-            let gid = self.glyphs[new];
-            let Some(sid) = self.font.charset().sid(gid) else {
+            let Some(sid) = self.supplement_sid(new, budget)? else {
                 continue;
             };
-            if !self.first_of_name(new, sid, budget)? {
-                continue;
-            }
-            let sid = self.strings.sid(sid).unwrap_or(0);
-            if !table.supplement(code, sid) {
-                break;
-            }
+            // Never refused: 255 supplements, nSups' Card8, are as many as
+            // the codes a font's read leaves for them. Its main table's
+            // first code it gives glyph 1, so where glyph 1 is kept, that's
+            // its code here, in the main table, and else a code of no glyph
+            // kept: so 255 codes at the most are left; a font of no main
+            // code gives no more than its 255 supplements, and a
+            // predefined encoding codes fewer glyphs.
+            let added = table.supplement(code, sid);
+            debug_assert!(added, "a 256th supplement, code {code}");
         }
         let (form, size) = table.form();
         self.codes = table;
         Ok(Err((form, size)))
+    }
+
+    /// The subset's SID of glyph `new`'s name, by which a supplement finds
+    /// it: `None` where an earlier glyph of the subset shares the name, as
+    /// a supplement would find that one ([`Plan::first_of_name`]).
+    fn supplement_sid(&self, new: usize, budget: &mut Budget) -> Result<Option<u16>, Error> {
+        let Some(&gid) = self.glyphs.get(new) else {
+            return Ok(None);
+        };
+        let Some(sid) = self.font.charset().sid(gid) else {
+            return Ok(None);
+        };
+        if !self.first_of_name(new, sid, budget)? {
+            return Ok(None);
+        }
+        Ok(Some(self.strings.sid(sid).unwrap_or(0)))
     }
 
     /// Whether glyph `gid`, kept, shares its name with an earlier glyph that

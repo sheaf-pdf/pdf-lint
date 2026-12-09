@@ -390,21 +390,30 @@ pub(crate) fn fd_select(
     }
 }
 
-/// The most codes an encoding's main table gives (nCodes, a Card8), and the
-/// most supplements it has (nSups, a Card8): 255 each (§12).
-pub(crate) const ENCODING_CODES: usize = 255;
+/// The most codes an encoding's main table gives (§12): format 1's, every
+/// code, in at most 255 ranges (Tables 12, 13: nRanges, `first` and nLeft
+/// are Card8s), as format 0 gives 255 (Table 11: nCodes is a Card8).
+pub(crate) const ENCODING_CODES: usize = 256;
+
+/// The most codes format 0's main table gives, nCodes' Card8's, and the
+/// most ranges format 1's has, nRanges': 255 each (Tables 11, 12).
+const FORMAT_ITEMS: usize = 255;
+
+/// The most supplements an encoding has (Table 14: nSups is a Card8).
+pub(crate) const ENCODING_SUPPLEMENTS: usize = 255;
 
 /// An encoding of a font's own, laid out (§12): the codes of its glyphs from
 /// GID 1, one each, and its supplements, more codes, each for a glyph by its
-/// SID, in ascending code. Held inline, 255 of each at most.
+/// SID, in ascending code. Held inline: 256 codes at the most, in a form
+/// that holds them, and 255 supplements.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct EncodingTable {
     /// The codes of glyphs 1 to `codes_len`, in GID order.
     codes: [u8; ENCODING_CODES],
     /// How many there are.
-    codes_len: u8,
+    codes_len: u16,
     /// The supplements: each a code and its glyph's SID.
-    supplements: [(u8, u16); ENCODING_CODES],
+    supplements: [(u8, u16); ENCODING_SUPPLEMENTS],
     /// How many there are.
     supplements_len: u8,
 }
@@ -424,22 +433,35 @@ impl Default for EncodingTable {
         EncodingTable {
             codes: [0; ENCODING_CODES],
             codes_len: 0,
-            supplements: [(0, 0); ENCODING_CODES],
+            supplements: [(0, 0); ENCODING_SUPPLEMENTS],
             supplements_len: 0,
         }
     }
 }
 
 impl EncodingTable {
-    /// Gives the next glyph its code; `false`, giving none, where 255 have
-    /// theirs.
+    /// Gives the next glyph its code; `false`, giving none, where a form
+    /// can't hold it: a 257th, or a 256th of a 256th range, as 256 codes
+    /// only format 1 holds, in 255 ranges at the most.
     pub(crate) fn code(&mut self, code: u8) -> bool {
-        let Some(slot) = self.codes.get_mut(usize::from(self.codes_len)) else {
+        let len = usize::from(self.codes_len);
+        let Some(slot) = self.codes.get_mut(len) else {
             return false;
         };
         *slot = code;
         self.codes_len += 1;
+        if len == FORMAT_ITEMS && self.ranges() > FORMAT_ITEMS {
+            self.codes_len -= 1;
+            return false;
+        }
         true
+    }
+
+    /// Takes the last glyph's code back, and gives it.
+    pub(crate) fn pop(&mut self) -> Option<u8> {
+        let last = self.codes().last().copied()?;
+        self.codes_len -= 1;
+        Some(last)
     }
 
     /// Adds a supplement, `code` for the glyph of `sid`, after those added,
@@ -475,18 +497,20 @@ impl EncodingTable {
         usize::from(!codes.is_empty()) + breaks
     }
 
-    /// The smaller form, format 0 where the two are the same size, and the
-    /// encoding's size in bytes: its format byte and count, format 0's byte a
-    /// code or format 1's two a range, and where it has supplements, their
-    /// count and three bytes each.
+    /// The smaller form that holds the codes, format 0 where the two are
+    /// the same size (256 codes only format 1 holds), and the encoding's
+    /// size in bytes: its format byte and count, format 0's byte a code or
+    /// format 1's two a range, and where it has supplements, their count
+    /// and three bytes each.
     pub(crate) fn form(&self) -> (EncodingForm, u64) {
-        let format0 = 2 + self.codes().len() as u64;
+        let codes = self.codes().len();
+        let format0 = 2 + codes as u64;
         let format1 = 2 + 2 * self.ranges() as u64;
         let supplements = match self.supplements().len() {
             0 => 0,
             n => 1 + 3 * n as u64,
         };
-        match format0 <= format1 {
+        match codes <= FORMAT_ITEMS && format0 <= format1 {
             true => (EncodingForm::Format0, format0 + supplements),
             false => (EncodingForm::Format1, format1 + supplements),
         }
@@ -502,7 +526,9 @@ impl EncodingTable {
         };
         match form {
             EncodingForm::Format0 => {
-                out.put(&[supplemented, self.codes_len]);
+                // 255 at the most: [`EncodingTable::form`] gives 256 codes
+                // format 1.
+                out.put(&[supplemented, self.codes_len as u8]);
                 out.put(self.codes());
             }
             EncodingForm::Format1 => {
@@ -913,22 +939,49 @@ mod tests {
         (font, faults.len())
     }
 
-    /// An encoding's table holds 255 codes and 255 supplements, a Card8's
-    /// count each, and refuses the next.
+    /// An encoding's table holds 255 supplements, a Card8's count, and 256
+    /// codes where format 1 holds them: in one range, `first` 0 and nLeft
+    /// 255, but not in 256 ranges, so the 256th of those is refused, as is
+    /// a 257th; 255 codes are format 0's where that's smaller.
     #[test]
-    fn an_encodings_table_holds_255_of_each() {
+    fn an_encodings_table_holds_255_supplements_and_256_codes_in_format_1() {
         let mut table = EncodingTable::default();
         for code in 0..255 {
-            assert!(table.code(code));
             assert!(table.supplement(code, 1));
         }
-        assert!(!table.code(255));
         assert!(!table.supplement(255, 1));
-        assert_eq!((table.codes().len(), table.supplements().len()), (255, 255));
-        // Format 1: one range of 255 codes, its nLeft 254.
+        assert_eq!(table.supplements().len(), 255);
+        let mut table = EncodingTable::default();
+        for code in 0..=255 {
+            assert!(table.code(code));
+        }
+        assert!(!table.code(0), "a 257th");
+        assert_eq!(table.codes().len(), 256);
+        assert_eq!(table.form(), (EncodingForm::Format1, 4));
         let written = bytes(|out| table.write(out, EncodingForm::Format1));
-        assert_eq!(written[..4], [0x81, 1, 0, 254]);
-        assert_eq!(written[4], 255, "nSups");
-        assert_eq!(table.form(), (EncodingForm::Format1, 4 + 1 + 3 * 255));
+        assert_eq!(written, [1, 1, 0, 255]);
+        // Each code its glyph, read back.
+        let sids: Vec<u16> = (1..=256).collect();
+        let font = Built {
+            charset: Some(fixture::charset_0(&sids)),
+            encoding: Some(written),
+            charstrings: vec![vec![14]; 257],
+            ..Built::default()
+        }
+        .build();
+        let (read, faults) = read_font(&font.data);
+        assert_eq!(faults, 0);
+        let encoding = read.encoding().unwrap();
+        assert!((0..=255).all(|code| encoding.gid(code) == Some(u16::from(code) + 1)));
+        // Descending, each code a range: 255 are held, in format 0.
+        let mut table = EncodingTable::default();
+        for code in (1..=255).rev() {
+            assert!(table.code(code));
+        }
+        assert!(!table.code(0), "a 256th range");
+        assert_eq!(table.codes().len(), 255);
+        assert_eq!(table.form(), (EncodingForm::Format0, 2 + 255));
+        assert_eq!(table.pop(), Some(1));
+        assert_eq!(table.codes().len(), 254);
     }
 }

@@ -1396,6 +1396,80 @@ fn the_encodings_promise_holds_on_damaged_sources() {
     );
 }
 
+/// 256 codes, a glyph's each, are every code, which format 1 alone holds
+/// in one main table: written so where that's the smallest form, in one
+/// range (the source's own four bytes) or 129 (260 bytes); and where 255
+/// of them in format 0 and a supplement for the last are smaller (261
+/// bytes), in 130 ranges or 200, or where format 1 can't hold them, in 256,
+/// written so. Each code finds its glyph, and a subset of the subset is the
+/// same bytes.
+#[test]
+fn an_encoding_of_256_codes_is_written_in_its_smallest_form() {
+    let sids: Vec<u16> = (1..=257).collect();
+    let font = |encoding: Vec<u8>| {
+        Built {
+            charset: Some(charset_0(&sids)),
+            encoding: Some(encoding),
+            charstrings: vec![vec![14]; 258],
+            ..Built::default()
+        }
+        .build()
+    };
+    // The 256 codes in `r` ranges, descending so that none joins the
+    // next: one of 257 - r codes, then r - 1 of one.
+    let ranged = |r: usize| {
+        let mut ranges = Vec::new();
+        let mut next = 256;
+        for i in 0..r {
+            let len = if i == 0 { 257 - r } else { 1 };
+            next -= len;
+            ranges.push((next as u8, (len - 1) as u8));
+        }
+        assert_eq!(next, 0);
+        encoding_1(&ranges)
+    };
+    let descending: Vec<u8> = (1..=255).rev().collect();
+    let each = supplemented(&encoding_0(&descending), &[(0, 256)]);
+    let cases = [
+        (1, ranged(1)),
+        (129, ranged(129)),
+        (130, ranged(130)),
+        (200, ranged(200)),
+        (256, each),
+    ];
+    let all: Vec<u16> = (1..258).collect();
+    for (ranges, encoding) in cases {
+        let source = font(encoding.clone());
+        let (font, faults) = read(&source.data);
+        assert_eq!(faults, [], "{ranges} ranges, a clean source");
+        let codes = font.encoding().unwrap();
+        let (out, map) = held_to_source(&source.data, &all, true);
+        assert_eq!(map, (0..258).collect::<Vec<_>>());
+        let (subset, faults) = read(&out);
+        assert_eq!(faults, [], "{ranges} ranges");
+        let written = subset.encoding().unwrap();
+        assert!((0..=255).all(|code| written.gid(code) == codes.gid(code)));
+        assert!((0..=255).all(|code| written.gid(code).is_some()));
+        let at = subset.top_dict().integer(D::Encoding).unwrap() as usize;
+        match ranges <= 129 {
+            true => {
+                assert_eq!(written.format(), EncodingFormat::Format1, "{ranges}");
+                assert!(!written.has_supplements());
+                assert_eq!(out[at..at + 2 + 2 * ranges], encoding[..]);
+            }
+            false => {
+                assert_eq!(written.format(), EncodingFormat::Format0, "{ranges}");
+                assert_eq!(out[at..at + 2], [0x80, 255]);
+                // One supplement: glyph 256's code, by its SID, 256.
+                let last = (0..=255).find(|&c| written.gid(c) == Some(256)).unwrap();
+                assert_eq!(out[at + 257..at + 261], [1, last, 1, 0]);
+            }
+        }
+        let (again, _) = subset_of(&subset, &(0..258).collect::<Vec<_>>());
+        assert_eq!(again, out, "{ranges}: the subset of a subset");
+    }
+}
+
 /// A predefined encoding stays, by its ID, where each of its codes finds
 /// the glyph it found in the source; where a glyph kept shares its name
 /// with an earlier one left out, which the code would now find, the subset
