@@ -20,7 +20,7 @@ use crate::fixture::{
     encoding_1, entry, entry_of, fd_select_3, supplemented,
 };
 use crate::limits::{Caps, Limits};
-use crate::{CharsetFormat, Error, FontSet, Private};
+use crate::{CharsetFormat, Error, FontSet, Index, Private};
 
 use T::{N, Op as O, Raw};
 
@@ -41,7 +41,7 @@ const TINY: &[u8] = &[
 
 /// Reads `data`'s first font under the default limits, with its set's and
 /// its own faults.
-fn read(data: &[u8]) -> (Font<'_>, Vec<(Place, Fault)>) {
+pub(crate) fn read(data: &[u8]) -> (Font<'_>, Vec<(Place, Fault)>) {
     read_with(data, Caps::DEFAULT, &mut Budget::default())
 }
 
@@ -177,9 +177,32 @@ fn font_dict<'f, 'a>(font: &'f Font<'a>, gid: u16) -> &'f Dict<'a> {
         .unwrap()
 }
 
-/// A Private DICT's Local Subr INDEX's bytes, whole.
-fn local<'a>(private: &Private<'a>) -> Option<&'a [u8]> {
-    private.local_subrs().map(|subrs| subrs.index().bytes())
+/// A Private DICT's Local Subr INDEX's count, 0 where it has none.
+fn local_count(private: &Private<'_>) -> usize {
+    private.local_subrs().map_or(0, |subrs| subrs.index().len())
+}
+
+/// Holds a subset's Subr INDEX of `written` subroutines to the closure's
+/// `kept` of its source's `source`: exactly the closure's, or, where the
+/// closure has a shared global subroutine (`frozen`), the source's own
+/// count, each subroutine the closure doesn't keep a lone `return`.
+fn subrs_held(written: Option<Index<'_>>, kept: &[u16], source: usize, frozen: bool, what: &str) {
+    let count = written.map_or(0, |index| index.len());
+    if count == kept.len() {
+        return;
+    }
+    assert!(
+        frozen,
+        "{what}: {count} subroutines, the closure's {}",
+        kept.len()
+    );
+    assert_eq!(count, source, "{what}: frozen, the source's count");
+    let index = written.unwrap();
+    for i in 0..count {
+        if !kept.contains(&(i as u16)) {
+            assert_eq!(index.get(i), Some(&[11][..]), "{what}: {i} a lone return");
+        }
+    }
 }
 
 /// What a glyph's analysis tells, its GID aside, its components as GIDs
@@ -229,7 +252,9 @@ pub(super) fn held_to(
         map.iter().copied().eq(closure.glyphs()),
         "the closure, in order"
     );
-    closure.release(&mut budget);
+    let frozen = closure.shared_global_subrs().next().is_some();
+    let kept_global: Vec<u16> = closure.global_subrs().collect();
+    let kept_local = |fd: usize| -> Vec<u16> { closure.local_subrs(fd).collect() };
 
     let (subset, out_faults) = read(out);
     let known = variants(source_faults);
@@ -292,7 +317,10 @@ pub(super) fn held_to(
             subset.private_for(new).unwrap(),
         );
         dict_held((font, sp.dict()), (&subset, op.dict()), &[], "Private DICT");
-        assert_eq!(local(op), local(sp), "glyph {gid}'s Local Subrs");
+        let fd = usize::from(font.fd_index(gid).unwrap_or(0));
+        let written = op.local_subrs().map(|subrs| *subrs.index());
+        let what = format!("glyph {gid}'s Local Subrs");
+        subrs_held(written, &kept_local(fd), local_count(sp), frozen, &what);
         // Its analysis, its components mapped, and its recording.
         let source = font.glyph(gid, &mut budget, ()).unwrap();
         let written = subset.glyph(new, &mut budget, ()).unwrap();
@@ -307,8 +335,31 @@ pub(super) fn held_to(
             _ => panic!("glyph {gid} recorded in one alone"),
         }
     }
-    let global = (subset.global_subrs(), font.global_subrs());
-    assert_eq!(global.0.index().bytes(), global.1.index().bytes());
+    let written = Some(*subset.global_subrs().index());
+    let source = font.global_subrs().index().len();
+    subrs_held(written, &kept_global, source, false, "the Global Subrs");
+    closure.release(&mut budget);
+    // The subset's own closure of all its glyphs keeps every subroutine it
+    // has, but a frozen INDEX's lone `return`s.
+    let all: Vec<u16> = (0..map.len() as u16).collect();
+    let own = subset.closure(&all, &mut budget, ()).unwrap();
+    let count = subset.global_subrs().index().len();
+    assert_eq!(
+        own.global_subrs().count(),
+        count,
+        "the subset's globals all called"
+    );
+    if !frozen {
+        for fd in 0..subset.fd_count() {
+            let count = subset.private(fd).map_or(0, local_count);
+            assert_eq!(
+                own.local_subrs(fd).count(),
+                count,
+                "the subset's locals all called"
+            );
+        }
+    }
+    own.release(&mut budget);
 
     if let (Some(source), Some(written)) = (font.encoding(), subset.encoding()) {
         for code in 0..=u8::MAX {
@@ -341,7 +392,7 @@ const AACUTE: u16 = 171;
 /// of format 0, names standard and its own (SIDs 394 and 395, with 396 a
 /// string no glyph names); and an encoding of format 0 of five codes, with
 /// two supplements, one a second code of `A`'s and one `C`'s only.
-fn named() -> FontAt {
+pub(crate) fn named() -> FontAt {
     named_font().build()
 }
 
@@ -440,7 +491,7 @@ fn named_font() -> Built {
 }
 
 /// The glyph sets each fixture is subset to: one, a few, half and all.
-fn sets(glyphs: u16) -> [Vec<u16>; 4] {
+pub(crate) fn sets(glyphs: u16) -> [Vec<u16>; 4] {
     let few = [1, glyphs / 2, glyphs - 1];
     [
         vec![1],
@@ -455,7 +506,7 @@ fn sets(glyphs: u16) -> [Vec<u16>; 4] {
 /// glyphs 0-2 the first, 3-5 the third and 6-7 the second; CIDs with gaps,
 /// by a charset of format 2; its Top DICT `ROS`, a `Notice` (a string of its
 /// own, with one no DICT names), CIDCount and FontBBox.
-fn cid() -> FontAt {
+pub(crate) fn cid() -> FontAt {
     cid_font().build()
 }
 
@@ -695,10 +746,15 @@ fn the_strings_are_those_the_subset_names() {
     );
 }
 
-/// `font` with a global subroutine more, of `pad` bytes no glyph calls,
+/// `font` with a global subroutine more, `.notdef` calling it, of `pad`
+/// `dotsection`s (2 bytes each, operators that do nothing) and a `return`,
 /// which moves every structure after the Global Subr INDEX on.
 fn padded(mut font: Built, pad: usize) -> FontAt {
-    font.set.global_subrs.push(vec![11; pad]);
+    let index = font.set.global_subrs.len();
+    let number = index as i32 - i32::from(crate::font::bias(index + 1));
+    let filler = [12, 0].repeat(pad);
+    font.set.global_subrs.push([filler, vec![11]].concat());
+    font.charstrings[0] = program(&[N(number), O(C::Callgsubr), O(C::Endchar)]);
     font.build()
 }
 
@@ -709,8 +765,8 @@ fn padded(mut font: Built, pad: usize) -> FontAt {
 /// put at.
 fn brute(font: &Font<'_>, glyphs: &[u16]) -> (bool, u64) {
     let mut budget = Budget::default();
-    let kept = kept(font, glyphs, &mut budget, &mut ()).unwrap();
-    let mut plan = Plan::new(font, &kept.glyphs, &mut budget).unwrap();
+    let (kept, programs) = kept(font, glyphs, &mut budget, &mut ()).unwrap();
+    let mut plan = Plan::new(font, &kept.glyphs, &programs, &mut budget).unwrap();
     let laid = plan.lay_out(&mut budget).unwrap();
     let laid_fds: Vec<u8> = plan.font_dicts.iter().map(|fd| fd.width).collect();
     let cid = font.is_cid();
@@ -804,8 +860,8 @@ fn brute(font: &Font<'_>, glyphs: &[u16]) -> (bool, u64) {
 /// Where the layout of `font`'s subset of `glyphs` puts its first offset.
 fn first_offset(font: &Font<'_>, glyphs: &[u16]) -> u64 {
     let mut budget = Budget::default();
-    let kept = kept(font, glyphs, &mut budget, &mut ()).unwrap();
-    let mut plan = Plan::new(font, &kept.glyphs, &mut budget).unwrap();
+    let (kept, programs) = kept(font, glyphs, &mut budget, &mut ()).unwrap();
+    let mut plan = Plan::new(font, &kept.glyphs, &programs, &mut budget).unwrap();
     let laid = plan.lay_out(&mut budget).unwrap();
     let offsets = [
         laid.encoding,
@@ -897,15 +953,18 @@ fn filler(len: usize) -> Vec<u8> {
 /// A Private DICT's `Subrs` offset is its own length, its Local Subr INDEX
 /// right after it: at each edge of a width, the DICT before it 105 to 107
 /// and 1,127 to 1,130 bytes, the offset in the least form that holds the
-/// length it makes, as a search finds it, and the Local Subrs read back.
+/// length it makes, as a search finds it, and the Local Subrs, which
+/// glyph 1 calls, read back.
 #[test]
 fn a_privates_subrs_offset_is_its_own_length_at_each_width() {
     for before in (104..=108).chain(1126..=1131) {
         let entry = [filler(before - 2), crate::fixture::op(D::BlueScale)].concat();
         assert_eq!(entry.len(), before);
+        let calls = [-107, -106, -105].map(|n| [N(n), O(C::Callsubr)]).concat();
         let font = Built {
             private: vec![entry],
             subrs: vec![program(&[O(C::Return)]); 3],
+            charstrings: vec![vec![14], program(&[calls, vec![O(C::Endchar)]].concat())],
             ..Built::default()
         }
         .build();
@@ -926,7 +985,9 @@ fn a_privates_subrs_offset_is_its_own_length_at_each_width() {
         let token = private.dict().tokens(D::Subrs).next().unwrap();
         assert_eq!(token.len(), usize::from(width));
         let (source, _) = read(&font.data);
-        assert_eq!(local(private), local(source.private(0).unwrap()));
+        let written = private.local_subrs().unwrap();
+        let local = source.private(0).unwrap().local_subrs().unwrap();
+        assert_eq!(written.index().bytes(), local.index().bytes());
     }
 }
 
@@ -1037,19 +1098,29 @@ fn work_and_working_memory_are_held_to_a_unit() {
     }
 }
 
+/// The fixtures every subset test and witness reads, by name: the README's
+/// `Tiny`, [`named`], [`cid`], the default font of each kind, and two whose
+/// subroutines a subset renumbers: [`subrs::renumbered`]'s, called by
+/// seeded glyphs, and [`subrs::shared`]'s, whose global subroutine calls
+/// the Local Subrs of two Font DICTs.
+pub(crate) fn fixtures() -> [(&'static str, Vec<u8>); 7] {
+    [
+        ("tiny", TINY.to_vec()),
+        ("named", named().data),
+        ("cid", cid().data),
+        ("default", Built::default().build().data),
+        ("default-cid", Built::cid().build().data),
+        ("renumbered", subrs::renumbered().data),
+        ("shared", subrs::shared().data),
+    ]
+}
+
 /// A subset of all a subset's glyphs is the same bytes: the strings in the
 /// same order, an entry the source lacked where the subset put it, each
-/// form the same.
+/// form the same, each subroutine at its place.
 #[test]
 fn a_subset_of_a_subsets_every_glyph_is_the_same_bytes() {
-    let fonts = [
-        TINY.to_vec(),
-        named().data,
-        cid().data,
-        Built::default().build().data,
-        Built::cid().build().data,
-    ];
-    for data in fonts {
+    for (_, data) in fixtures() {
         let (source, _) = read(&data);
         let count = source.glyph_count() as u16;
         for set in sets(count) {
@@ -1355,16 +1426,9 @@ fn the_subsets_are_written() {
     let folder = std::path::Path::new(&folder);
     assert!(folder.is_absolute(), "CFF_FONT_SUBSETS is an absolute path");
     std::fs::create_dir_all(folder).unwrap();
-    let fixtures = [
-        ("tiny", TINY.to_vec()),
-        ("named", named().data),
-        ("cid", cid().data),
-        ("default", Built::default().build().data),
-        ("default-cid", Built::cid().build().data),
-    ];
     let mut manifest = std::fs::File::create(folder.join("manifest.tsv")).unwrap();
     let mut written = 0;
-    for (name, data) in fixtures {
+    for (name, data) in fixtures() {
         let source = folder.join(format!("{name}.source.cff"));
         std::fs::write(&source, &data).unwrap();
         let (font, _) = read(&data);
@@ -1385,3 +1449,5 @@ fn the_subsets_are_written() {
     }
     std::println!("{written} subsets written to {}", folder.display());
 }
+
+mod subrs;

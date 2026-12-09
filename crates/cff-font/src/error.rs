@@ -206,8 +206,11 @@ pub enum Refusal {
         code: u8,
     },
     /// A glyph's program or a subroutine longer than
-    /// [`CHARSTRING_BYTES`](crate::CHARSTRING_BYTES), 65,535 (Appendix B),
-    /// refused when it's first read. Placed at its first byte.
+    /// [`CHARSTRING_BYTES`](crate::CHARSTRING_BYTES), 65,535 (Appendix B):
+    /// refused when it's first read, or, by [`Font::subset`](crate::Font::subset),
+    /// where its calls' numbers, written anew, would take it past them, its
+    /// `bytes` then its length written so, the glyph the first whose run
+    /// reached it. Placed at its first byte in the font.
     #[error("a program of {bytes} bytes, past the 65,535 a charstring may be")]
     TooLong {
         /// How long it is.

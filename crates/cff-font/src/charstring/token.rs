@@ -24,8 +24,9 @@ pub(super) enum Token {
 pub(super) enum Last {
     /// None: the program's first token is next.
     Start,
-    /// A number.
-    Number(Fixed),
+    /// A number, and its token's length in bytes, its form's (§3.2: 1, 2,
+    /// 3 or 5), which a call's number is rewritten from.
+    Number(Fixed, u8),
     /// An operator; a mask's bytes after it aren't a token.
     Operator(Operator),
 }
@@ -177,7 +178,8 @@ impl<'a> Program<'a> {
             [] => return Err(self.refused(at, Refusal::Truncated)),
         };
         self.last = match token {
-            Token::Number(n) => Last::Number(n),
+            // A token is 5 bytes at the most.
+            Token::Number(n) => Last::Number(n, need as u8),
             Token::Operator(operator) => Last::Operator(operator),
         };
         Ok(token)
@@ -265,6 +267,38 @@ mod tests {
         assert_eq!(number(&[255, 0, 1, 0x80, 0]), 0x0001_8000);
         // Each byte is a unit of work.
         assert_eq!(tokens(&[255, 0, 0, 0, 0, 28, 0, 0, 139]).2, 9);
+    }
+
+    /// The writer of a subset's call numbers writes each integer in its
+    /// least form, §3.2's bytes typed by hand at each form's ends, and the
+    /// tokenizer reads each back, its token's length the form's.
+    #[test]
+    fn the_number_writer_is_section_3_2s_least_form_at_each_end() {
+        let typed: [(i16, &[u8]); 13] = [
+            (-107, &[32]),
+            (0, &[139]),
+            (107, &[246]),
+            (108, &[247, 0]),
+            (-108, &[251, 0]),
+            (1131, &[250, 255]),
+            (-1131, &[254, 255]),
+            (1132, &[28, 0x04, 0x6C]),
+            (-1132, &[28, 0xFB, 0x94]),
+            (-32_768, &[28, 0x80, 0x00]),
+            (32_767, &[28, 0x7F, 0xFF]),
+            (365, &[248, 1]),
+            (-620, &[253, 0]),
+        ];
+        for (value, bytes) in typed {
+            let mut written = Vec::new();
+            crate::write::charstring_int(&mut written, value);
+            assert_eq!(written, bytes, "{value}");
+            assert_eq!(number(&written), i32::from(value) << 16, "{value}");
+            let mut program = Program::new(&written, 0, Structure::CharStringsIndex);
+            program.next(&mut Budget::default()).unwrap();
+            let read = Last::Number(Fixed::from_i16(value), written.len() as u8);
+            assert_eq!(program.last(), read, "{value}");
+        }
     }
 
     /// Every one-byte code and every escaped one is a number's first byte, an

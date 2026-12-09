@@ -178,6 +178,15 @@ pub(crate) fn int_at<O: Out + ?Sized>(out: &mut O, value: i32, width: u8) {
     }
 }
 
+/// Writes `value` as a Type 2 charstring integer in the smallest of §3.2's
+/// forms (Technical Note #5177): its bytes are those of the DICT forms of
+/// the same widths ([`int_at`]), as the two notes give the one, two and
+/// three byte forms alike (#5176's Table 3, #5177's Table 1).
+pub(crate) fn charstring_int<O: Out + ?Sized>(out: &mut O, value: i16) {
+    let value = i32::from(value);
+    int_at(out, value, int_width(value));
+}
+
 /// Writes `operator`'s bytes (§4): its byte, or the escape, 12, and its
 /// second.
 pub(crate) fn operator(out: &mut impl Out, operator: Operator) {

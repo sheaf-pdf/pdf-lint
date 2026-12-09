@@ -9,7 +9,8 @@
 //! calls is called by a number a subsetter can rewrite; and gives the
 //! closure of a set of glyphs, the glyphs and subroutines a subset that
 //! keeps them keeps; and writes a subset of a font that keeps a set of
-//! glyphs, its subroutines whole. [`FontSet::read`] reads the [`Header`] and the
+//! glyphs and the subroutines they call, renumbered. [`FontSet::read`] reads
+//! the [`Header`] and the
 //! Name, Top DICT, String and Global Subr INDEXes (§§6-10), each an
 //! [`Index`], a view of the data whose offsets are checked once, at the read.
 //! [`FontSet::font`] reads one [`Font`] of the set whole: its Top DICT, a
@@ -52,9 +53,10 @@
 //! are [`charstring::Fixed`] and [`charstring::Operator`]. [`Font::subset`]
 //! writes a subset of a font that keeps a set of glyphs, their components
 //! and `.notdef`: a font set of the one font, its glyphs' charstrings,
-//! names and codes, its DICTs' entries and its Global and Local Subr
-//! INDEXes as the font has them, and each structure it writes itself in its
-//! smallest form, giving a [`Subset`], each of its glyphs' GID in the font.
+//! names and codes and its DICTs' entries as the font has them, the
+//! subroutines its glyphs call renumbered most called first, each call's
+//! number written anew, and each structure it writes itself in its smallest
+//! form, giving a [`Subset`], each of its glyphs' GID in the font.
 //!
 //! ```
 //! use cff_font::charstring::Width;

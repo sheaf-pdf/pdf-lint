@@ -16,21 +16,54 @@ use super::{NoOutline, Outline, SubrRef, Summaries};
 use crate::error::{Error, Refusal};
 use crate::fault::{Fault, Sink};
 use crate::font::Font;
-use crate::limits::Budget;
+use crate::limits::{Budget, Exhausted};
 
 #[cfg(test)]
 mod tests;
 
-/// What a run tells of the subroutines it calls, for a closure: each call
-/// the machine runs, by the program that makes it, and the width in bytes
-/// of each mask, in the program it's in. Each hook does nothing unless its
-/// implementor says otherwise.
+/// Where a call's number is written in the program that makes it: the
+/// number token right before the call operator (ruling the number
+/// rewritable), by its first byte's offset from the program's first byte,
+/// and its length, its form's (§3.2: 1, 2, 3 or 5 bytes).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Site {
+    /// The token's first byte, from the program's.
+    pub(crate) at: usize,
+    /// Its length in bytes.
+    pub(crate) len: u8,
+}
+
+/// What a run tells of the subroutines it calls, for a closure: which
+/// glyph's run begins, each call the machine runs, by the program that makes
+/// it and where its number is written, the width in bytes of each mask, in
+/// the program it's in, and where a program that ended with bytes left
+/// ends. Each hook does nothing unless its implementor says otherwise; the
+/// two that take the budget may charge it, and fail where it runs out,
+/// which ends the run with the error.
 pub(crate) trait Marker {
+    /// Glyph `gid`'s run begins: an asked glyph's, or a `seac`'s
+    /// component's, whose program is the `None` the other hooks name.
+    fn glyph(&mut self, gid: u16) {
+        let _ = gid;
+    }
+
     /// A call run: of `callee`, by the program `caller`, a subroutine, or
-    /// the glyph's own program where `None`. The one place a call is told,
-    /// so that what a subsetter needs of it is added here.
-    fn call(&mut self, caller: Option<SubrRef>, callee: SubrRef) {
-        let _ = (caller, callee);
+    /// the glyph's own program where `None`, its number written at `site`
+    /// in it. The one place a call is told, before a summary of the
+    /// callee's run is taken or the callee is run.
+    ///
+    /// # Errors
+    ///
+    /// [`Exhausted`] where what it keeps of the call can't be charged.
+    fn call(
+        &mut self,
+        caller: Option<SubrRef>,
+        callee: SubrRef,
+        site: Site,
+        budget: &mut Budget,
+    ) -> Result<(), Exhausted> {
+        let _ = (caller, callee, site, budget);
+        Ok(())
     }
 
     /// A mask of `bytes` bytes, as the stems declared before it need
@@ -41,16 +74,52 @@ pub(crate) trait Marker {
         let _ = (program, bytes);
         Ok(())
     }
+
+    /// The program `program`, a subroutine, or the glyph's own where `None`,
+    /// ended at its own `endchar` or `return` with bytes left after it, the
+    /// first at offset `at` from its first byte: bytes no run reads.
+    ///
+    /// # Errors
+    ///
+    /// [`Exhausted`] where what it keeps of the end can't be charged.
+    fn ended(
+        &mut self,
+        program: Option<SubrRef>,
+        at: usize,
+        budget: &mut Budget,
+    ) -> Result<(), Exhausted> {
+        let _ = (program, at, budget);
+        Ok(())
+    }
 }
 
 /// Lends a marker to a run, which gives it back with all it marked.
 impl<T: Marker + ?Sized> Marker for &mut T {
-    fn call(&mut self, caller: Option<SubrRef>, callee: SubrRef) {
-        (**self).call(caller, callee);
+    fn glyph(&mut self, gid: u16) {
+        (**self).glyph(gid);
+    }
+
+    fn call(
+        &mut self,
+        caller: Option<SubrRef>,
+        callee: SubrRef,
+        site: Site,
+        budget: &mut Budget,
+    ) -> Result<(), Exhausted> {
+        (**self).call(caller, callee, site, budget)
     }
 
     fn mask(&mut self, program: Option<SubrRef>, bytes: usize) -> Result<(), Refusal> {
         (**self).mask(program, bytes)
+    }
+
+    fn ended(
+        &mut self,
+        program: Option<SubrRef>,
+        at: usize,
+        budget: &mut Budget,
+    ) -> Result<(), Exhausted> {
+        (**self).ended(program, at, budget)
     }
 }
 
@@ -98,8 +167,9 @@ struct Locals {
 }
 
 /// The sets a closure is made of while its glyphs run: the [`Closure`]'s,
-/// and the tables it needs only then.
-struct Marks {
+/// and the tables it needs only then; and a marker `M` of the caller's,
+/// told each hook after the closure's own marking.
+struct Marks<M> {
     /// The [`Closure`]'s sets.
     kept: Closure,
     /// The glyphs whose `endchar` is a `seac`, a bit each.
@@ -109,6 +179,8 @@ struct Marks {
     /// The Private DICT each global subroutine's own local calls were first
     /// made for, where they were.
     firsts: Vec<u8>,
+    /// The caller's marker, told each hook after the closure's.
+    then: M,
 }
 
 /// The words `bits` bits take.
@@ -224,6 +296,26 @@ impl Closure {
         budget: &mut Budget,
         faults: &mut S,
     ) -> Result<Closure, Error> {
+        Closure::marked::<O, A, S, _>(font, asked, NoMarker, summaries, budget, faults)
+    }
+
+    /// [`Closure::with`]'s closure, its runs telling `marker` each hook
+    /// after the closure's own marking: which glyph's run begins, each call
+    /// with its site, each mask and each program's end. `marker`'s charges
+    /// are its own: the closure's are as [`Closure::with`]'s, unit for unit.
+    pub(crate) fn marked<
+        O: Outline + Default,
+        A: Iterator<Item = u16> + Clone,
+        S: Sink<Fault>,
+        M: Marker,
+    >(
+        font: &Font<'_>,
+        asked: A,
+        marker: M,
+        summaries: &mut Summaries,
+        budget: &mut Budget,
+        faults: &mut S,
+    ) -> Result<Closure, Error> {
         let found = font.charstring_type();
         if found != 2 {
             return Err(Error::CharstringType { found });
@@ -238,7 +330,7 @@ impl Closure {
             budget.release_working(layout.bytes());
             return Err(exhausted.into());
         }
-        let mut marks = Marks::new(font, layout);
+        let mut marks = Marks::new(font, layout, marker);
         match marks.visit::<O, S>(font, asked, summaries, budget, faults) {
             Ok(()) => {
                 budget.release_working(layout.running);
@@ -340,10 +432,10 @@ impl fmt::Debug for Closure {
     }
 }
 
-impl Marks {
+impl<M: Marker> Marks<M> {
     /// The sets of a closure of `font`, empty, of `layout`, which the caller
-    /// has charged.
-    fn new(font: &Font<'_>, layout: Layout) -> Marks {
+    /// has charged, telling `then` each hook after its own.
+    fn new(font: &Font<'_>, layout: Layout, then: M) -> Marks<M> {
         let glyphs = words(font.glyph_count());
         let globals = font.global_subrs().index().len();
         let fds = font.fd_count();
@@ -367,6 +459,7 @@ impl Marks {
             composites: vec![0; glyphs],
             recorded: vec![0; words(globals)],
             firsts: vec![0; globals],
+            then,
         }
     }
 
@@ -387,6 +480,7 @@ impl Marks {
                 continue;
             }
             set(&mut self.kept.glyphs, usize::from(gid));
+            self.glyph(gid);
             let run = font.run(gid, O::default(), &mut *self, summaries, budget, faults)?;
             let Some(seac) = run.seac else {
                 continue;
@@ -401,6 +495,7 @@ impl Marks {
                     continue;
                 }
                 set(&mut self.kept.glyphs, usize::from(component));
+                self.glyph(component);
                 let outline = O::default();
                 let run = font.run(component, outline, &mut *self, summaries, budget, faults)?;
                 if run.seac.is_some() {
@@ -412,11 +507,23 @@ impl Marks {
     }
 }
 
-impl Marker for Marks {
+impl<M: Marker> Marker for Marks<M> {
+    /// Tells the caller's marker.
+    fn glyph(&mut self, gid: u16) {
+        self.then.glyph(gid);
+    }
+
     /// Marks the subroutine called; and, where a global subroutine's own
     /// program makes a local call, records the Private DICT it's made for,
-    /// a second one marking the global subroutine shared.
-    fn call(&mut self, caller: Option<SubrRef>, callee: SubrRef) {
+    /// a second one marking the global subroutine shared. Then tells the
+    /// caller's marker, which may fail.
+    fn call(
+        &mut self,
+        caller: Option<SubrRef>,
+        callee: SubrRef,
+        site: Site,
+        budget: &mut Budget,
+    ) -> Result<(), Exhausted> {
         match callee {
             SubrRef::Global { index } => set(&mut self.kept.global, usize::from(index)),
             SubrRef::Local { fd, index } => {
@@ -436,12 +543,31 @@ impl Marker for Marks {
                 }
             }
         }
+        self.then.call(caller, callee, site, budget)
     }
 
     /// Keeps the width of a subroutine's own masks, the first read, and
     /// refuses another ([`Refusal::MaskWidths`]); a glyph's own masks are
-    /// read once, its program run once.
+    /// read once, its program run once. Then tells the caller's marker.
     fn mask(&mut self, program: Option<SubrRef>, bytes: usize) -> Result<(), Refusal> {
+        self.width(program, bytes)?;
+        self.then.mask(program, bytes)
+    }
+
+    /// Tells the caller's marker.
+    fn ended(
+        &mut self,
+        program: Option<SubrRef>,
+        at: usize,
+        budget: &mut Budget,
+    ) -> Result<(), Exhausted> {
+        self.then.ended(program, at, budget)
+    }
+}
+
+impl<M> Marks<M> {
+    /// [`Marker::mask`]'s keeping of a subroutine's masks' width.
+    fn width(&mut self, program: Option<SubrRef>, bytes: usize) -> Result<(), Refusal> {
         let width = match program {
             None => return Ok(()),
             Some(SubrRef::Global { index }) => self.kept.global_widths.get_mut(usize::from(index)),

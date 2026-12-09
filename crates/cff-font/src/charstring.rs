@@ -49,7 +49,7 @@ mod token;
 mod tests;
 
 pub use closure::Closure;
-pub(crate) use closure::{Marker, NoMarker};
+pub(crate) use closure::{Marker, NoMarker, Site};
 pub(crate) use machine::{Machine, Run};
 #[cfg(any(test, fuzzing))]
 pub(crate) use outline::{Heard, Recording};

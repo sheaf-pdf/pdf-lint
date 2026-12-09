@@ -10,7 +10,7 @@ use core::iter;
 use core::mem::size_of;
 
 use crate::charsets::PredefinedCharset;
-use crate::charstring::Closure;
+use crate::charstring::{Closure, NoOutline, Summaries};
 use crate::dict::{Dict, Operands, Operator};
 use crate::encodings::PredefinedEncoding;
 use crate::error::Error;
@@ -23,8 +23,13 @@ use crate::write::{
     self, CharsetForm, EncodingForm, EncodingTable, FdSelectForm, Operand, Out, count,
 };
 
+mod sites;
+mod subrs;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
+
+use sites::Sites;
+use subrs::Renumbered;
 
 /// How a subset names its glyphs ([`Font::subset`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -100,10 +105,29 @@ impl Font<'_> {
     /// [`Font::closure`] finds it, so a glyph's charstring the analyzer
     /// refuses, or that a subset can't keep, refuses the subset; and kept in
     /// the font's order, so a glyph's GID in the subset is its place among
-    /// them. Each is written as the font has it: its charstring as it is,
-    /// its name or CID, and a name-keyed font's codes. The font's Global and
-    /// Local Subr INDEXes are written whole, so every subroutine keeps its
-    /// number, and every call its bytes. The rest is the font's own, but for
+    /// them. Each is written as the font has it: its charstring, its name or
+    /// CID, and a name-keyed font's codes.
+    ///
+    /// Its subroutines are those the closure keeps, renumbered, never
+    /// written into the glyphs that call them (Technical Note #5176, §16).
+    /// Each is counted by the calls of it the kept programs make; most
+    /// called first, each takes the number whose token is shortest under
+    /// the bias of the kept count, §16's order of them, a tie kept in the
+    /// order the font's own numbers rank them under its count, so a subset of
+    /// a subset moves none. Each kept call's number, the token written just
+    /// before its `callsubr` or `callgsubr` (which the analyzer holds every
+    /// call to), is written anew in its least form (#5177, §3.2), and every
+    /// other byte of a kept program is copied; a Private DICT that keeps no
+    /// local subroutine has no `Subrs`. Where a global subroutine calls the
+    /// Local Subrs of two Font DICTs
+    /// ([`Closure::shared_global_subrs`](crate::charstring::Closure::shared_global_subrs)),
+    /// one token can't hold two numberings: then each Font DICT whose Local
+    /// Subrs a global subroutine calls keeps the font's numbering, each
+    /// subroutine the subset leaves out a lone `return`. A program's bytes
+    /// after its own `endchar` or `return`, which no run reads, are left
+    /// out.
+    ///
+    /// The rest is the font's own, but for
     /// what a subset leaves out: the strings no structure it writes names;
     /// the Font DICTs no glyph it keeps takes; the DICT entries the font's
     /// read set aside; and an offset in a DICT to a structure the subset
@@ -127,17 +151,28 @@ impl Font<'_> {
     /// an earlier glyph kept shares has no supplement, which would name the
     /// earlier, and the subset's supplements are 255 at the most.
     ///
-    /// It charges what [`Font::closure`] charges for the closure; then a
-    /// unit of work for each glyph kept for each pass over them (its table,
-    /// its name's check, the charset's and the FDSelect's formats and the
-    /// CharStrings INDEX's size), a unit for each of the set's strings, two
+    /// It charges what [`Font::closure`] charges for the closure, and
+    /// beside it: four bytes of working memory for each of the font's
+    /// glyphs and subroutines, and a unit of work for each eight bytes of
+    /// them; twelve bytes and a unit for each place a kept program calls a
+    /// subroutine or ends with bytes after it, their table charged by its
+    /// capacity as it grows; to group those by program, four bytes a
+    /// program and a subroutine and twelve a place, the first table then
+    /// given back, and a unit for each program and each place; to renumber
+    /// each Subr INDEX, up to twelve bytes a subroutine, a unit for each and
+    /// n·⌈log2 n⌉ for the order of the n it keeps; and four bytes and a unit
+    /// for each glyph kept, and a unit for each subroutine kept and for each
+    /// call in a kept program, for its length written anew. Then a unit of
+    /// work for each glyph kept for each pass over them (its table,
+    /// its name's check, and the charset's and the FDSelect's formats), a
+    /// unit for each of the set's strings, two
     /// for each of the 256 codes of a custom encoding, a unit for each DICT
     /// entry for each pass of the layout, and a unit for each eight bytes
     /// written, charged before `out` grows; and the working memory of the
     /// table of glyphs, two bytes a glyph, which the subset holds until
     /// [`Subset::release`] gives it back, and of the strings' table, two
     /// bytes a string, and the Font DICTs' and Private DICTs' plans, given
-    /// back when it returns. The subset's size is found before a byte of it
+    /// back with the rest when it returns. The subset's size is found before a byte of it
     /// is written, held to [`Limits::output`](crate::Limits::output) and to
     /// [`OUTPUT_BYTES`], and `out` is grown once, to it. Faults are given to
     /// `faults` as [`Font::closure`] gives them; the subset gives none of its
@@ -147,6 +182,10 @@ impl Font<'_> {
     ///
     /// Each of [`Font::closure`]'s; [`Error::Unkeyed`] for a glyph kept that
     /// the font's charset gives no name a subset can write;
+    /// [`Error::Charstring`] with [`Refusal::TooLong`](crate::Refusal::TooLong)
+    /// for a kept program whose calls' numbers, written anew, would take it
+    /// past [`CHARSTRING_BYTES`](crate::CHARSTRING_BYTES), naming the glyph,
+    /// or the subroutine and the first glyph whose run reached it;
     /// [`Error::TooLarge`] for a subset past [`OUTPUT_BYTES`], or more than
     /// `out` can grow by; and [`Error::Exhausted`] where the work or the
     /// working memory runs out, or the subset would pass
@@ -182,8 +221,8 @@ fn subset<S: Sink<Fault>>(
     out: &mut Vec<u8>,
 ) -> Result<Subset, Error> {
     let Keying::Source = keying;
-    let glyphs = kept(font, asked, budget, faults)?;
-    let mut plan = Plan::new(font, &glyphs.glyphs, budget)?;
+    let (glyphs, programs) = kept(font, asked, budget, faults)?;
+    let mut plan = Plan::new(font, &glyphs.glyphs, &programs, budget)?;
     let places = plan.lay_out(budget)?;
     let size = places.total;
     let bytes = usize::try_from(size).unwrap_or(usize::MAX);
@@ -213,24 +252,38 @@ fn subset<S: Sink<Fault>>(
 }
 
 /// The glyphs a subset keeps, the closure of `asked` and `.notdef`, in GID
-/// order, as a [`Subset`]'s table: charged before it's made, and the
-/// closure given back.
-fn kept<S: Sink<Fault>>(
-    font: &Font<'_>,
+/// order, as a [`Subset`]'s table: charged before it's made; and its
+/// programs, renumbered from the sites the closure's runs told; the closure
+/// and its summaries given back.
+fn kept<'a, S: Sink<Fault>>(
+    font: &Font<'a>,
     asked: &[u16],
     budget: &mut Budget,
     faults: &mut S,
-) -> Result<Subset, Error> {
+) -> Result<(Subset, Renumbered<'a>), Error> {
+    let mut sites = Sites::new(font, budget)?;
     let asked = iter::once(0).chain(asked.iter().copied());
-    let closure = Closure::of(font, asked, budget, faults)?;
+    let mut summaries = Summaries::new();
+    let closure = Closure::marked::<NoOutline, _, _, _>(
+        font,
+        asked,
+        &mut sites,
+        &mut summaries,
+        budget,
+        faults,
+    );
+    summaries.release(budget);
+    let closure = closure?;
     let count = closure.glyphs().count();
     let held = count * size_of::<u16>();
     budget.charge_work(count as u64)?;
     budget.charge_working(held)?;
     let mut glyphs = Vec::with_capacity(count);
     glyphs.extend(closure.glyphs());
+    let grouped = sites.group(budget)?;
+    let programs = Renumbered::new(font, &closure, grouped, &glyphs, budget)?;
     closure.release(budget);
-    Ok(Subset { glyphs, held })
+    Ok((Subset { glyphs, held }, programs))
 }
 
 /// The predefined charsets, by ID, which a subset's names may match.
@@ -480,8 +533,11 @@ struct Ros<'a> {
 struct PrivatePlan<'p, 'a> {
     /// The source's DICT.
     dict: &'p Dict<'a>,
-    /// Its Local Subr INDEX's bytes, copied whole; `None` where it has none.
-    local: Option<&'a [u8]>,
+    /// Its index in the source, whose Local Subrs it keeps.
+    fd: usize,
+    /// Its Local Subr INDEX's size in the subset; `None` where it keeps no
+    /// local subroutine.
+    local: Option<u64>,
     /// Its length in the subset, its `Subrs` offset's own width solved.
     len: u64,
     /// Its `Subrs` offset, its own length, where it has a Local Subr INDEX.
@@ -492,9 +548,10 @@ impl<'p, 'a> PrivatePlan<'p, 'a> {
     /// The Private DICT `dict` and its Local Subrs, its `Subrs` offset, its
     /// own length (its Local Subr INDEX follows it), solved by widening from
     /// one byte: at most three passes, as its length grows with it.
-    fn new(dict: &'p Dict<'a>, local: Option<&'a [u8]>) -> PrivatePlan<'p, 'a> {
+    fn new(dict: &'p Dict<'a>, fd: usize, local: Option<u64>) -> PrivatePlan<'p, 'a> {
         let mut plan = PrivatePlan {
             dict,
+            fd,
             local,
             len: 0,
             subrs: Offset::NARROW,
@@ -511,7 +568,7 @@ impl<'p, 'a> PrivatePlan<'p, 'a> {
     }
 
     /// Writes the DICT: its source's entries as they are, but `Subrs`,
-    /// written for its Local Subr INDEX.
+    /// written for its Local Subr INDEX, and left out where it keeps none.
     fn write(&self, out: &mut impl Out) {
         for (operator, span) in self.dict.spans() {
             match operator {
@@ -527,7 +584,7 @@ impl<'p, 'a> PrivatePlan<'p, 'a> {
 
     /// Its bytes and its Local Subr INDEX's.
     fn size(&self) -> u64 {
-        self.len + self.local.map_or(0, |local| local.len() as u64)
+        self.len + self.local.unwrap_or(0)
     }
 }
 
@@ -551,6 +608,8 @@ struct Plan<'p, 'a> {
     font: &'p Font<'a>,
     /// The glyphs kept: each one's source GID, by its GID in the subset.
     glyphs: &'p [u16],
+    /// The programs, renumbered.
+    programs: &'p Renumbered<'a>,
     /// The strings.
     strings: Strings<'a>,
     /// A CIDFont's `ROS`.
@@ -571,8 +630,6 @@ struct Plan<'p, 'a> {
     /// The Private DICTs, in order: a name-keyed font's, or each kept Font
     /// DICT's.
     privates: Vec<PrivatePlan<'p, 'a>>,
-    /// The CharStrings INDEX's size.
-    charstrings: u64,
     /// The DICT entries a layout's pass counts, a unit each.
     entries: u64,
 }
@@ -582,6 +639,7 @@ impl<'p, 'a> Plan<'p, 'a> {
     fn new(
         font: &'p Font<'a>,
         glyphs: &'p [u16],
+        programs: &'p Renumbered<'a>,
         budget: &mut Budget,
     ) -> Result<Plan<'p, 'a>, Error> {
         let cid = font.is_cid();
@@ -681,20 +739,20 @@ impl<'p, 'a> Plan<'p, 'a> {
                 }
                 if let Some(private) = font.private(font_dict.source) {
                     font_dict.private = Some(privates.len());
-                    let local = private.local_subrs().map(|local| local.index().bytes());
-                    privates.push(PrivatePlan::new(private.dict(), local));
+                    let (fd, local) = (font_dict.source, programs.local_size(font_dict.source));
+                    privates.push(PrivatePlan::new(private.dict(), fd, local));
                 }
             }
         } else if font.top_dict().get(Operator::Private).is_some()
             && let Some(private) = font.private(0)
         {
-            let local = private.local_subrs().map(|local| local.index().bytes());
-            privates.push(PrivatePlan::new(private.dict(), local));
+            privates.push(PrivatePlan::new(private.dict(), 0, programs.local_size(0)));
         }
 
         let mut plan = Plan {
             font,
             glyphs,
+            programs,
             strings,
             ros,
             charset: Ok(PredefinedCharset::IsoAdobe),
@@ -704,7 +762,6 @@ impl<'p, 'a> Plan<'p, 'a> {
             fds,
             fd_select: (FdSelectForm::Format0, 0),
             privates,
-            charstrings: 0,
             entries: 0,
         };
         plan.charset = plan.charset(budget)?;
@@ -715,14 +772,6 @@ impl<'p, 'a> Plan<'p, 'a> {
             budget.charge_work(n)?;
             plan.fd_select = write::fd_select_form(plan.fd_iter());
         }
-        budget.charge_work(n)?;
-        let data: u64 = (glyphs.iter())
-            .map(|&gid| {
-                font.charstring(gid)
-                    .map_or(0, |program| program.len() as u64)
-            })
-            .sum();
-        plan.charstrings = write::index_size(glyphs.len(), data);
         let dicts = plan.font_dicts.iter().map(|fd| fd.dict.kept() as u64);
         plan.entries = 1 + font.top_dict().kept() as u64 + dicts.sum::<u64>();
         Ok(plan)
@@ -920,7 +969,7 @@ impl<'p, 'a> Plan<'p, 'a> {
             + write::index_size(1, font.name().len() as u64)
             + write::index_size(1, top)
             + write::index_size(self.strings.count(), self.strings.data())
-            + font.global_subrs().index().bytes().len() as u64;
+            + self.programs.global_size();
         let mut placed = *places;
         if let Some(Err((_, size))) = self.encoding {
             placed.encoding.value = at;
@@ -935,7 +984,7 @@ impl<'p, 'a> Plan<'p, 'a> {
             at += self.fd_select.1;
         }
         placed.charstrings.value = at;
-        at += self.charstrings;
+        at += self.programs.charstrings_size();
         if self.cid() {
             placed.fd_array.value = at;
             let data: u64 = (self.font_dicts.iter())
@@ -1090,7 +1139,7 @@ impl<'p, 'a> Plan<'p, 'a> {
         write::index_head(out, 1, top, iter::once(top as usize));
         self.top(out, places);
         index(out, self.strings.iter());
-        out.extend_from_slice(font.global_subrs().index().bytes());
+        self.programs.write_global(out);
         if let Some(Err((form, _))) = self.encoding {
             self.codes.write(out, form);
         }
@@ -1100,8 +1149,7 @@ impl<'p, 'a> Plan<'p, 'a> {
         if self.cid() {
             write::fd_select(out, self.fd_select.0, self.fd_iter());
         }
-        let programs = (self.glyphs.iter()).map(|&gid| font.charstring(gid).unwrap_or_default());
-        index(out, programs);
+        self.programs.write_glyphs(out, font, self.glyphs);
         if self.cid() {
             let lengths =
                 (self.font_dicts.iter()).map(|fd| count(|out| self.font_dict(out, fd, 0)));
@@ -1118,7 +1166,7 @@ impl<'p, 'a> Plan<'p, 'a> {
         }
         for private in &self.privates {
             private.write(out);
-            out.extend_from_slice(private.local.unwrap_or_default());
+            self.programs.write_local(out, private.fd);
         }
     }
 }

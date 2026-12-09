@@ -580,15 +580,10 @@ impl<'a> Subrs<'a> {
     /// `charstring_type`: 0 for Type 1's, and otherwise 107 for fewer than
     /// 1,240 subroutines, 1,131 for fewer than 33,900, and 32,768 for more.
     pub(crate) const fn new(index: Index<'a>, charstring_type: i32) -> Subrs<'a> {
-        let count = index.len();
         let bias = if charstring_type == 1 {
             0
-        } else if count < 1240 {
-            107
-        } else if count < 33_900 {
-            1131
         } else {
-            32_768
+            bias(index.len())
         };
         Subrs { index, bias }
     }
@@ -612,6 +607,19 @@ impl<'a> Subrs<'a> {
     pub fn get(&self, number: i32) -> Option<&'a [u8]> {
         let i = i64::from(number) + i64::from(self.bias);
         self.index.get(usize::try_from(i).ok()?)
+    }
+}
+
+/// The bias of a Subr INDEX of `count` subroutines called from Type 2
+/// charstrings (§16): 107 for fewer than 1,240, 1,131 for fewer than 33,900,
+/// and 32,768 for more.
+pub(crate) const fn bias(count: usize) -> u16 {
+    if count < 1240 {
+        107
+    } else if count < 33_900 {
+        1131
+    } else {
+        32_768
     }
 }
 

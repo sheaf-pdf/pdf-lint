@@ -22,7 +22,7 @@
 //! for a unit of work and one a number it left, without running it again,
 //! where the listener doesn't draw ([`Outline::GEOMETRY`]).
 
-use super::closure::Marker;
+use super::closure::{Marker, Site};
 use super::outline::Outline;
 use super::summary::{Key, Summaries, Summary};
 use super::token::{Halt, Last, Program, Token};
@@ -815,9 +815,9 @@ impl<'f, 's, O: Outline, M: Marker> Machine<'f, 's, O, M> {
         if self.len == 0 {
             return Err(self.refuse(at, Refusal::StackUnderflow { operator }));
         }
-        let number = match before {
-            Last::Number(n) => match n.integer() {
-                Some(number) => number,
+        let (number, len) = match before {
+            Last::Number(n, len) => match n.integer() {
+                Some(number) => (number, len),
                 None => return Err(self.refuse(at, Refusal::FractionalSubr)),
             },
             Last::Operator(by) => {
@@ -862,8 +862,15 @@ impl<'f, 's, O: Outline, M: Marker> Machine<'f, 's, O, M> {
             false => SubrRef::Global { index },
         };
         // The one place a call the machine runs is told, by the program
-        // that makes it.
-        self.marker.call(self.frames[self.depth].subr, subr);
+        // that makes it, with where its number is: the token that ends where
+        // the operator begins, in the same program.
+        let frame = &self.frames[self.depth];
+        let token = at.saturating_sub(frame.program.start());
+        let site = Site {
+            at: token.saturating_sub(usize::from(len)),
+            len,
+        };
+        self.marker.call(frame.subr, subr, site, budget)?;
         if !O::GEOMETRY && self.reuse(subr, at, budget)? {
             return Ok(());
         }
@@ -984,21 +991,23 @@ impl<'f, 's, O: Outline, M: Marker> Machine<'f, 's, O, M> {
     }
 
     /// [`Fault::AfterEnd`] where the program at `depth`, ended, has bytes
-    /// left, at the first.
+    /// left, at the first; and the marker told where it ends.
     fn after_end<S: Sink<Fault>>(
-        &self,
+        &mut self,
         depth: usize,
         budget: &mut Budget,
         faults: &mut S,
     ) -> Result<(), Error> {
-        let program = &self.frames[depth].program;
-        match program.is_done() {
-            true => Ok(()),
-            false => {
-                let place = self.place(program.structure(), program.offset());
-                self.fault(place, Fault::AfterEnd, budget, faults)
-            }
+        let frame = &self.frames[depth];
+        let program = &frame.program;
+        if program.is_done() {
+            return Ok(());
         }
+        let place = self.place(program.structure(), program.offset());
+        let (subr, end) = (frame.subr, program.offset() - program.start());
+        self.fault(place, Fault::AfterEnd, budget, faults)?;
+        self.marker.ended(subr, end, budget)?;
+        Ok(())
     }
 
     /// [`Refusal::AfterEndingCall`] where the program at `depth`, whose
