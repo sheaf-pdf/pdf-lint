@@ -265,6 +265,54 @@ fn a_summarys_charge_one_byte_short_is_refused_with_everything_given_back() {
     assert!(NODE >= 11 * entry + 12 * size_of::<usize>());
 }
 
+/// Where the table of numbers grows, its new block is charged whole before
+/// it's made, and the old one given back once the numbers are moved, as
+/// both are held while they move: here two subroutines each leave 16
+/// numbers, so the second summary moves the table from 16 numbers to 32. A
+/// limit one byte short of both blocks with the first summary's node
+/// refuses the second summary; at that limit the glyph reads.
+#[test]
+fn a_growing_tables_old_and_new_blocks_are_charged_while_it_moves() {
+    let sixteen: Vec<T> = (1..=16).map(N).chain([Op(O::Return)]).collect();
+    let glyph = [
+        &[N(0), N(0), Op(O::Rmoveto)][..],
+        &local(0),
+        &[Op(O::Rlineto)],
+        &local(1),
+        &[Op(O::Rlineto), Op(O::Endchar)],
+    ]
+    .concat();
+    let glyphs = [&[Op(O::Endchar)][..], &glyph];
+    let built = name_keyed(&glyphs, &[&sixteen, &sixteen], &[]);
+    let number = size_of::<Fixed>();
+    let kept = ROOT + 16 * number;
+    let moving = ENTRY + 32 * number;
+    with_font(&built, |font| {
+        let limits = Limits::DEFAULT.with_working(kept + moving);
+        let mut summaries = Summaries::new();
+        let (made, _, mut budget) = run(font, 1, &mut summaries, limits);
+        assert!(made.is_ok(), "{made:?}");
+        let held = ROOT + ENTRY + 32 * number;
+        assert_eq!((summaries.held(), budget.working_used()), (held, held));
+        summaries.release(&mut budget);
+        assert_eq!(budget.working_used(), 0);
+
+        let limits = Limits::DEFAULT.with_working(kept + moving - 1);
+        let mut summaries = Summaries::new();
+        let (refused, _, mut budget) = run(font, 1, &mut summaries, limits);
+        let exhausted = Exhausted::Working {
+            used: kept,
+            requested: moving,
+            limit: kept + moving - 1,
+        };
+        let refused = refused.map(|run| run.glyph);
+        assert_eq!(refused, Err(Error::Exhausted(exhausted)));
+        assert_eq!((summaries.len(), summaries.held()), (1, kept));
+        summaries.release(&mut budget);
+        assert_eq!(budget.working_used(), 0);
+    });
+}
+
 /// A deterministic generator of programs: xorshift64's numbers.
 struct Draw(u64);
 

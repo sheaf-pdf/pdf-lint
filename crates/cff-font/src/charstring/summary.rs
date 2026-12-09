@@ -186,9 +186,10 @@ impl Summaries {
 
     /// Keeps `summary`, which left `values`, under `key`, with `stems` stem
     /// hints declared where the run met a hint (`None` where it met none);
-    /// the map's share charged first, and the table's growth, 4 bytes a
-    /// number of its capacity, which doubles. A key kept already is kept as
-    /// it is.
+    /// the map's share charged first, and where the table grows, 4 bytes a
+    /// number of its new capacity, which doubles, whole: while it moves, its
+    /// old block and its new one are both held, and the old one is given
+    /// back once it's moved. A key kept already is kept as it is.
     ///
     /// # Errors
     ///
@@ -214,14 +215,17 @@ impl Summaries {
         };
         let share = if self.map.is_empty() { ROOT } else { ENTRY };
         let (len, capacity) = (self.values.len(), self.values.capacity());
-        let grown = match len + values.len() > capacity {
-            true => (len + values.len()).max(2 * capacity).max(16),
-            false => capacity,
-        };
-        let table = (grown - capacity) * size_of::<Fixed>();
-        budget.charge_working(share + table)?;
-        self.held += share + table;
-        self.values.reserve_exact(grown - len);
+        if len + values.len() > capacity {
+            let grown = (len + values.len()).max(2 * capacity).max(16);
+            let [old, new] = [capacity, grown].map(|count| count * size_of::<Fixed>());
+            budget.charge_working(share + new)?;
+            self.values.reserve_exact(grown - len);
+            budget.release_working(old);
+            self.held += share + new - old;
+        } else {
+            budget.charge_working(share)?;
+            self.held += share;
+        }
         self.values.extend_from_slice(values);
         let summary = Summary {
             start: len,
