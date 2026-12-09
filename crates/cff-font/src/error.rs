@@ -93,13 +93,28 @@ pub enum Error {
     },
     /// The font is a synthetic font (§17), a base font of the set seen
     /// through another matrix or encoding, which this reader doesn't read: its
-    /// Top DICT has a `SyntheticBase` operator.
-    #[error("a synthetic font, of base font {base}, which this reader doesn't read")]
+    /// Top DICT writes a `SyntheticBase` operator, whose being there says the
+    /// kind of font, its entry kept or set aside for a fault.
+    #[error("a synthetic font{}, which this reader doesn't read", Base(*.base))]
     Synthetic {
         /// The base font's index among the set's, as its `SyntheticBase`
-        /// gives it.
-        base: i32,
+        /// gives it; `None` where the entry was set aside for a fault
+        /// ([`Fault::Operands`](crate::Fault::Operands), say).
+        base: Option<i32>,
     },
+}
+
+/// A synthetic font's base, for [`Error::Synthetic`]'s message: `, of base
+/// font 0`, or nothing where the base can't be read.
+struct Base(Option<i32>);
+
+impl core::fmt::Display for Base {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self.0 {
+            Some(base) => write!(f, ", of base font {base}"),
+            None => Ok(()),
+        }
+    }
 }
 
 /// What's wrong with a structure the format can't read
@@ -311,7 +326,7 @@ mod tests {
                 synthetic.data,
                 Limits::DEFAULT,
                 Some(0),
-                Error::Synthetic { base: 0 },
+                Error::Synthetic { base: Some(0) },
             ),
             (
                 no_font_dicts.data.clone(),
@@ -415,6 +430,17 @@ mod tests {
             made_each[malformation(&why)] = true;
         }
         assert_eq!(made_each, [true; MALFORMATIONS]);
+    }
+
+    /// A synthetic font's error says its base where it was read.
+    #[test]
+    fn a_synthetic_fonts_error_says_its_base_where_it_has_one() {
+        let error = Error::Synthetic { base: Some(3) };
+        let text = "a synthetic font, of base font 3, which this reader doesn't read";
+        assert_eq!(error.to_string(), text);
+        let error = Error::Synthetic { base: None };
+        let text = "a synthetic font, which this reader doesn't read";
+        assert_eq!(error.to_string(), text);
     }
 
     #[test]

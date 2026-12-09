@@ -79,7 +79,11 @@ pub enum Fault {
     /// takes an integer (a SID, an offset, a size, a count, an index or a
     /// charstring type), a boolean other than 0 or 1, a SID outside 0 to
     /// 65,535, or a negative offset, size, count, index or charstring type.
-    /// The entry is set aside, and its default applies. Placed at the entry.
+    /// The entry is set aside, as though the DICT lacked it, so its default
+    /// applies where it has one; but a Top DICT's `ROS` or `SyntheticBase`
+    /// set aside still says the kind of font (§§17, 18):
+    /// [`Font::is_cid`](crate::Font::is_cid), and
+    /// [`Error::Synthetic`](crate::Error::Synthetic). Placed at the entry.
     #[error("operands {} doesn't take", .0.name())]
     Operands(Operator),
     /// An operator given twice in one DICT: the later entry is kept, as the

@@ -34,6 +34,11 @@ const _: () = assert!(DICT_OPERANDS <= u8::MAX as usize);
 /// lookup ([`Dict::get`] and the getters after it) is a slice of what's
 /// decoded, whatever the bytes were, and can't fail.
 ///
+/// An entry set aside is read as though the DICT lacked it, but by the
+/// font's read in one thing: a Top DICT that writes `ROS` or `SyntheticBase`
+/// is a CIDFont's or a synthetic font's, its entry kept or set aside, as the
+/// operator's being there says the kind of font (§§17, 18).
+///
 /// The getters that take a default ([`Dict::number`] and those after it)
 /// give the Technical Note's, where the DICT lacks the operator; what a font
 /// makes of an operator its DICT lacks (a CIDFont's `Encoding`, §18) is the
@@ -58,15 +63,19 @@ pub struct Dict<'a> {
 
 /// One operator's kept entry: where it begins in the DICT, and its operands'
 /// place in the kept operands. No operator takes no operand, so a count of 0
-/// is an entry not kept.
+/// is an entry not kept; and whether the DICT writes the operator at all.
 #[derive(Clone, Copy, Default)]
 struct Slot {
-    /// The entry's first byte, its first operand's, from the DICT's first.
+    /// The entry's first byte, its first operand's, from the DICT's first;
+    /// where none is kept, that of the last entry of the operator set aside.
     at: usize,
     /// Its first operand's index in the kept operands.
     first: u16,
     /// How many operands it has.
     count: u8,
+    /// Whether the DICT writes the operator: an entry of it read to its
+    /// operator, kept or set aside.
+    written: bool,
 }
 
 /// The DICT a read is of, which says the operators it's given for (§§9, 15,
@@ -123,7 +132,7 @@ impl<'a> Dict<'a> {
     ) -> Result<Dict<'a>, Error> {
         budget.charge_work(bytes.len() as u64)?;
         let at = |offset: usize| Place::new(place.structure, place.offset.saturating_add(offset));
-        let kept = entries(bytes, kind, context.caps, &at, faults);
+        let (kept, written) = entries(bytes, kind, context.caps, &at, faults);
 
         // Pass 2: the kept entries' operands, charged before they're decoded
         // into memory of exactly their count, in the operators' order.
@@ -133,8 +142,20 @@ impl<'a> Dict<'a> {
         budget.charge_working(held)?;
         let mut numbers = Vec::with_capacity(total);
         let mut slots = [Slot::default(); OPERATORS];
-        for (&operator, kept) in VARIANTS.iter().zip(kept) {
-            let Some(kept) = kept else { continue };
+        for ((&operator, kept), written) in VARIANTS.iter().zip(kept).zip(written) {
+            let Some(kept) = kept else {
+                // An operator whose every entry was set aside: where the
+                // last was.
+                if let Some(at) = written {
+                    let written = true;
+                    slots[operator as usize] = Slot {
+                        at,
+                        written,
+                        ..Slot::default()
+                    };
+                }
+                continue;
+            };
             let first = numbers.len();
             let mut next = kept.at;
             for i in 0..kept.count {
@@ -157,6 +178,7 @@ impl<'a> Dict<'a> {
                 at: kept.at,
                 first: first as u16,
                 count: (numbers.len() - first) as u8,
+                written: true,
             };
         }
         Ok(Dict {
@@ -194,10 +216,23 @@ impl<'a> Dict<'a> {
     /// where none is kept.
     pub(crate) fn entry(&self, operator: Operator) -> Option<Place> {
         let slot = self.slots[operator as usize];
-        (slot.count > 0).then(|| {
-            let offset = self.place.offset.saturating_add(slot.at);
-            Place::new(self.place.structure, offset)
-        })
+        (slot.count > 0).then(|| self.at(slot.at))
+    }
+
+    /// Where the DICT writes `operator`, in the data: its kept entry's first
+    /// byte, or where it keeps none, that of the last entry of it set aside
+    /// for a fault; `None` where it writes none. What the font's read takes
+    /// its kind by (`ROS`, `SyntheticBase`) and refuses an offset set aside
+    /// by.
+    pub(crate) fn written(&self, operator: Operator) -> Option<Place> {
+        let slot = self.slots[operator as usize];
+        slot.written.then(|| self.at(slot.at))
+    }
+
+    /// The place `offset` bytes into the DICT.
+    fn at(&self, offset: usize) -> Place {
+        let offset = self.place.offset.saturating_add(offset);
+        Place::new(self.place.structure, offset)
     }
 
     /// Its bytes, as the data holds them.
@@ -308,16 +343,22 @@ impl fmt::Debug for Operators<'_, '_> {
     }
 }
 
+/// Each operator's entry pass 1 kept, and where the last entry of each
+/// operator was, kept or set aside.
+type Entries = ([Option<Kept>; OPERATORS], [Option<usize>; OPERATORS]);
+
 /// Pass 1: reads `bytes`' entries, gives each departure to `faults` at its
-/// place (`at`), and says the entry kept for each operator.
+/// place (`at`), and says the entry kept for each operator, and where each
+/// operator was last written.
 fn entries<S: Sink<Fault>>(
     bytes: &[u8],
     kind: Kind,
     caps: Caps,
     at: &impl Fn(usize) -> Place,
     faults: &mut S,
-) -> [Option<Kept>; OPERATORS] {
+) -> Entries {
     let mut kept: [Option<Kept>; OPERATORS] = [None; OPERATORS];
+    let mut written: [Option<usize>; OPERATORS] = [None; OPERATORS];
     // The entry being read: its first byte, its first operand's, its
     // operands (as many as the stack holds) and their count, and whether
     // it's set aside. The stack holds `DICT_OPERANDS`, so an entry of more
@@ -334,7 +375,7 @@ fn entries<S: Sink<Fault>>(
         let Some((token, after)) = token(bytes, next) else {
             // The rest is set aside, the entry being read with it.
             faults.fault(at(next), Fault::DictTruncated);
-            return finish(kept, kind, at, faults);
+            return (finish(kept, &written, kind, at, faults), written);
         };
         match token {
             Token::Reserved(byte) => {
@@ -355,6 +396,9 @@ fn entries<S: Sink<Fault>>(
                 count += 1;
             }
             Token::Operator(code) => {
+                if let Some(operator) = Operator::from_code(code) {
+                    written[operator as usize] = Some(start);
+                }
                 if !aside {
                     let operands = stack.get(..count).filter(|_| count <= caps.dict_operands);
                     let entry = Entry {
@@ -378,7 +422,7 @@ fn entries<S: Sink<Fault>>(
     if let Some(first) = first {
         faults.fault(at(first), Fault::TrailingOperands);
     }
-    finish(kept, kind, at, faults)
+    (finish(kept, &written, kind, at, faults), written)
 }
 
 /// One entry pass 1 has read to its operator, not set aside for a reserved
@@ -437,19 +481,22 @@ impl Entry<'_> {
     }
 }
 
-/// Pass 1's end: what can be said only of the DICT whole. A Top DICT without
-/// `ROS` isn't a CIDFont's, so Table 10's operators it has are set aside
-/// (§18); one with `ROS` is, and a CIDFont has no encoding, so its
-/// `Encoding` is set aside (§18); and a Private DICT's `OtherBlues` and
-/// `FamilyOtherBlues` must come after `BlueValues` and `FamilyBlues` (§15).
+/// Pass 1's end: what can be said only of the DICT whole, given where each
+/// operator was `written`. A Top DICT that doesn't write `ROS` isn't a
+/// CIDFont's, so Table 10's operators it has are set aside (§18); one that
+/// does is, its entry kept or set aside, as the operator's being there says
+/// the kind of font (§18), and a CIDFont has no encoding, so its `Encoding` is
+/// set aside (§18); and a Private DICT's `OtherBlues` and `FamilyOtherBlues`
+/// must come after `BlueValues` and `FamilyBlues` (§15).
 fn finish<S: Sink<Fault>>(
     mut kept: [Option<Kept>; OPERATORS],
+    written: &[Option<usize>; OPERATORS],
     kind: Kind,
     at: &impl Fn(usize) -> Place,
     faults: &mut S,
 ) -> [Option<Kept>; OPERATORS] {
     match kind {
-        Kind::Top if kept[Operator::Ros as usize].is_none() => {
+        Kind::Top if written[Operator::Ros as usize].is_none() => {
             for (&operator, slot) in VARIANTS.iter().zip(&mut kept) {
                 if operator.table() == Table::CidFont
                     && let Some(entry) = slot.take()
@@ -843,6 +890,10 @@ mod tests {
         let (dict, faults) = read(&bytes, Kind::Private);
         assert_eq!(faults, [(private(first.len()), Fault::Real)]);
         assert_eq!(dict.integer(Operator::StdHw), Some(40));
+        assert_eq!(dict.written(Operator::StdHw), Some(private(0)), "the kept");
+        let (dict, _) = read(&aside, Kind::Private);
+        assert_eq!(dict.get(Operator::StdHw), None);
+        assert_eq!(dict.written(Operator::StdHw), Some(private(0)), "set aside");
 
         let later = entry(&[41], Operator::StdHw);
         let bytes = [first.clone(), aside.clone(), later].concat();
@@ -994,6 +1045,52 @@ mod tests {
         assert_eq!(faults, [(top(count.len()), Fault::NotFirst(Operator::Ros))]);
         assert_eq!(dict.integer(Operator::CidCount), Some(8720));
         assert!(dict.get(Operator::Ros).is_some());
+    }
+
+    /// `ROS` set aside for a fault of its own still says the Top DICT is a
+    /// CIDFont's, as the operator's being there does (§18): it's written,
+    /// though `get` gives nothing, Table 10's operators are kept and its
+    /// `Encoding` is set aside, whatever set the entry aside.
+    #[test]
+    fn an_ros_set_aside_still_makes_a_cidfonts_top_dict() {
+        let count = entry(&[8720], Operator::CidCount);
+        let encoding = entry(&[0], Operator::Encoding);
+        let reserved = [int(391), vec![22], int(392), int(0), op(Operator::Ros)].concat();
+        let cases = [
+            (
+                entry(&[391, 392], Operator::Ros),
+                Fault::Operands(Operator::Ros),
+            ),
+            (
+                [real("391.5"), int(392), int(0), op(Operator::Ros)].concat(),
+                Fault::Operands(Operator::Ros),
+            ),
+            (reserved.clone(), Fault::Reserved(22)),
+        ];
+        for (ros, fault) in cases {
+            let bytes = [ros.clone(), count.clone(), encoding.clone()].concat();
+            let (dict, faults) = read(&bytes, Kind::Top);
+            let fault_at = match fault {
+                Fault::Reserved(_) => top(int(391).len()),
+                _ => top(0),
+            };
+            let encoding_at = top(ros.len() + count.len());
+            assert_eq!(
+                faults,
+                [(fault_at, fault), (encoding_at, Fault::CidFontEncoding)]
+            );
+            assert_eq!(dict.get(Operator::Ros), None);
+            assert_eq!(dict.written(Operator::Ros), Some(top(0)));
+            assert_eq!(dict.integer(Operator::CidCount), Some(8720));
+            assert_eq!(dict.get(Operator::Encoding), None);
+            assert_eq!(dict.written(Operator::Encoding), Some(encoding_at));
+        }
+        // Without `ROS` written, Table 10's are set aside, and written all
+        // the same.
+        let (dict, faults) = read(&count, Kind::Top);
+        assert_eq!(faults, [(top(0), Fault::Misplaced(Operator::CidCount))]);
+        assert_eq!(dict.written(Operator::Ros), None);
+        assert_eq!(dict.written(Operator::CidCount), Some(top(0)));
     }
 
     /// A Font DICT takes Table 9's and Table 10's operators, its own

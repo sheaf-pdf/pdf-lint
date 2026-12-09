@@ -423,8 +423,9 @@ fn font_views(
     assert_eq!(Some(top.offset()), set.top_dicts().offset(index));
     let cap = caps.dict_operands.min(DICT_OPERANDS);
     let mut kept = dict_views(top, cap, data);
-    assert_eq!(font.is_cid(), top.get(Operator::Ros).is_some());
-    assert!(top.get(Operator::SyntheticBase).is_none());
+    // The kind of font is its operator's being there, kept or set aside.
+    assert_eq!(font.is_cid(), top.written(Operator::Ros).is_some());
+    assert!(top.written(Operator::SyntheticBase).is_none());
     for (operator, _) in top.iter() {
         assert_ne!(operator.table(), Table::PrivateDict, "{operator:?}");
         if operator.table() == Table::CidFont {
@@ -477,7 +478,8 @@ fn font_views(
     }
     let mut held = 0;
     if font.is_cid() {
-        let ros = match *top.get(Operator::Ros).expect("a CIDFont's ROS") {
+        // Its ROS where the entry was kept; none where it was set aside.
+        let ros = top.get(Operator::Ros).map(|ros| match *ros {
             [
                 Number::Integer(registry),
                 Number::Integer(ordering),
@@ -488,8 +490,8 @@ fn font_views(
                 supplement,
             },
             ref other => panic!("{other:?}"),
-        };
-        assert_eq!(font.ros(), Some(ros));
+        });
+        assert_eq!(font.ros(), ros);
         assert!(top.integer(Operator::FdArray).is_some());
         // The Font DICTs, each a DICT of the data, of no Private DICT's
         // operator, and its Private DICT where it says.
@@ -1804,6 +1806,11 @@ pub fn seeds() -> Vec<Seed> {
             font.top.swap(0, 1);
             font
         }),
+        ("cid-ros-set-aside", {
+            let mut font = Font::cid();
+            font.top[0] = entry(&[391, 392], Operator::Ros);
+            font
+        }),
         (
             "no-private",
             Font {
@@ -1825,6 +1832,10 @@ pub fn seeds() -> Vec<Seed> {
         (
             "synthetic",
             with_top(vec![entry(&[0], Operator::SyntheticBase)]),
+        ),
+        (
+            "synthetic-set-aside",
+            with_top(vec![entry(&[-1], Operator::SyntheticBase)]),
         ),
         (
             "no-charstrings",

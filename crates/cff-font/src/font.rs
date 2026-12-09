@@ -48,7 +48,7 @@ pub struct Font<'a> {
     name: &'a [u8],
     /// Its Top DICT.
     top: Dict<'a>,
-    /// Whether its Top DICT has `ROS` (§18).
+    /// Whether its Top DICT writes `ROS` (§18).
     cid: bool,
     /// Its CharStrings INDEX.
     charstrings: Index<'a>,
@@ -113,14 +113,18 @@ impl<'a> Font<'a> {
         &self.top
     }
 
-    /// Whether it's a CIDFont: its Top DICT has `ROS` (§18).
+    /// Whether it's a CIDFont: its Top DICT writes `ROS` (§18), whether its
+    /// entry was kept or set aside for a fault, as the operator's being there
+    /// says the kind of font.
     #[must_use]
     pub const fn is_cid(&self) -> bool {
         self.cid
     }
 
     /// A CIDFont's registry, ordering and supplement, its Top DICT's `ROS`
-    /// (§18); `None` for a name-keyed font, which has none.
+    /// (§18); `None` for a name-keyed font, which has none, and for a CIDFont
+    /// whose `ROS` entry was set aside for a fault ([`Fault::Operands`], say),
+    /// whose registry and ordering can't be read.
     #[must_use]
     pub fn ros(&self) -> Option<Ros> {
         match *self.top.get(Operator::Ros)? {
@@ -491,10 +495,16 @@ fn read_font<'a, S: Sink<Fault>>(
     };
     let place = Place::new(Structure::TopDictIndex, offset);
     let top = Dict::read(top, place, Kind::Top, context, budget, faults)?;
-    if let Some(base) = top.integer(Operator::SyntheticBase) {
+    // The kind of font is its operator's being there (§§17, 18), its entry
+    // kept or set aside for a fault.
+    if top.written(Operator::SyntheticBase).is_some() {
+        let base = match top.get(Operator::SyntheticBase) {
+            Some(&[Number::Integer(base)]) => Some(base),
+            _ => None,
+        };
         return Err(Error::Synthetic { base });
     }
-    let cid = top.get(Operator::Ros).is_some();
+    let cid = top.written(Operator::Ros).is_some();
 
     let charstrings = match top.integer(Operator::CharStrings) {
         Some(at) => at,
@@ -998,7 +1008,9 @@ mod tests {
     }
 
     /// A synthetic font is refused wherever its `SyntheticBase` is, and its
-    /// Top DICT's memory given back.
+    /// Top DICT's memory given back; and so is one whose `SyntheticBase` is
+    /// set aside for a fault, its base unread, as the operator's being there
+    /// says the kind of font (§17).
     #[test]
     fn a_synthetic_font_is_refused() {
         let built = Built {
@@ -1010,10 +1022,59 @@ mod tests {
         }
         .build();
         let (font, faults, budget) = read_font(&built.data, 0, Limits::DEFAULT);
-        assert_eq!(font.unwrap_err(), Error::Synthetic { base: 0 });
+        assert_eq!(font.unwrap_err(), Error::Synthetic { base: Some(0) });
         let place = Place::new(Structure::TopDictIndex, built.top_entries[1]);
         assert_eq!(faults, [(place, Fault::NotFirst(Operator::SyntheticBase))]);
         assert_eq!(budget.working_used(), 0);
+
+        for base in [
+            entry(&[-1], Operator::SyntheticBase),
+            entry(&[0, 1], Operator::SyntheticBase),
+        ] {
+            let built = Built {
+                top: vec![base],
+                ..Built::default()
+            }
+            .build();
+            let (font, faults, budget) = read_font(&built.data, 0, Limits::DEFAULT);
+            assert_eq!(font.unwrap_err(), Error::Synthetic { base: None });
+            let place = Place::new(Structure::TopDictIndex, built.top);
+            let fault = Fault::Operands(Operator::SyntheticBase);
+            assert_eq!(faults, [(place, fault)]);
+            assert_eq!(budget.working_used(), 0);
+        }
+    }
+
+    /// A CIDFont whose `ROS` is set aside for a fault (two operands, or a
+    /// real registry) is read as a CIDFont all the same, as the operator's
+    /// being there says it is (§18): its charset's names CIDs, its Font
+    /// DICTs read, no encoding; and `ros` none, its registry unread.
+    #[test]
+    fn a_cidfont_whose_ros_is_set_aside_is_read_as_a_cidfont() {
+        use crate::fixture::{int, op, real};
+        let cases = [
+            entry(&[391, 392], Operator::Ros),
+            [real("391.5"), int(392), int(0), op(Operator::Ros)].concat(),
+        ];
+        for ros in cases {
+            let mut font = Built::cid();
+            font.top[0] = ros;
+            let built = font.build();
+            let (read, faults, _) = read_font(&built.data, 0, Limits::DEFAULT);
+            let read = read.unwrap();
+            let place = Place::new(Structure::TopDictIndex, built.top);
+            assert_eq!(faults, [(place, Fault::Operands(Operator::Ros))]);
+            assert!(read.is_cid());
+            assert_eq!(read.ros(), None);
+            let charset = read.charset();
+            assert_eq!((charset.cid(3), charset.sid(3)), (Some(3), None));
+            assert_eq!(read.glyph_name(3), None);
+            assert!(read.encoding().is_none());
+            assert_eq!(read.fd_count(), 2);
+            assert_eq!(read.fd_index(3), Some(1));
+            let std_vw = read.private(1).unwrap().dict().integer(Operator::StdVw);
+            assert_eq!(std_vw, Some(90));
+        }
     }
 
     /// `CharStrings` set aside for a fault is lacking, as an absent one is.
