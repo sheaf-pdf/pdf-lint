@@ -7,10 +7,11 @@
 //! reader is held to read, and fontTools reads its fonts too, by the seeds
 //! they're written as.
 
+use alloc::string::ToString;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::dict::Operator;
+use crate::dict::{Decimal, Operator};
 
 /// Where the header's hdrSize is (§6, Table 8).
 pub(crate) const HEADER_SIZE: usize = 2;
@@ -176,6 +177,75 @@ pub(crate) fn entry(operands: &[i32], operator: Operator) -> Vec<u8> {
     out
 }
 
+/// An operand as the builder writes it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Operand {
+    /// An integer in the shortest of Table 3's forms.
+    Int(i32),
+    /// An integer in Table 3's five-byte form.
+    Long(i32),
+    /// A real, in Table 5's nibbles of its text as `Display` writes it.
+    Real(Decimal),
+}
+
+impl Operand {
+    /// The operand's bytes.
+    pub(crate) fn bytes(self) -> Vec<u8> {
+        match self {
+            Operand::Int(value) => int(value),
+            Operand::Long(value) => int5(value),
+            Operand::Real(decimal) => real(&decimal.to_string()),
+        }
+    }
+}
+
+/// A DICT entry: `operands`, then `operator`.
+pub(crate) fn entry_of(operands: &[Operand], operator: Operator) -> Vec<u8> {
+    let mut out: Vec<u8> = operands.iter().flat_map(|&n| n.bytes()).collect();
+    out.extend(op(operator));
+    out
+}
+
+/// A real operand (§4, Table 5): 30, then `text`'s nibbles, each digit its
+/// own, `.` a point, `E-` and `E` an exponent, negative or not, `-` a minus
+/// and `d` the reserved nibble; then the end, `f`, and a pad of `f` where
+/// the nibbles are odd.
+///
+/// # Panics
+///
+/// Where `text` holds another character.
+pub(crate) fn real(text: &str) -> Vec<u8> {
+    let mut nibbles = Vec::new();
+    let mut chars = text.bytes().peekable();
+    while let Some(c) = chars.next() {
+        nibbles.push(match c {
+            b'0'..=b'9' => c - b'0',
+            b'.' => 0xA,
+            b'E' if chars.peek() == Some(&b'-') => {
+                chars.next();
+                0xC
+            }
+            b'E' => 0xB,
+            b'd' => 0xD,
+            b'-' => 0xE,
+            _ => panic!("{c} isn't a real's"),
+        });
+    }
+    nibbles.push(0xF);
+    if nibbles.len() % 2 == 1 {
+        nibbles.push(0xF);
+    }
+    let mut out = vec![30];
+    out.extend(
+        nibbles
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&[high, low]| high << 4 | low),
+    );
+    out
+}
+
 /// A font set's parts (§§6-10), for [`Set::build`]: its header's fields, its
 /// four fixed INDEXes' objects, and the bytes after them.
 #[derive(Clone, Debug)]
@@ -269,10 +339,13 @@ impl Set {
 
 /// A whole name-keyed font in Appendix D's layout, with names of the tests'
 /// own: a set of it (one font, or several of one Top DICT), then its
-/// CharStrings INDEX and its Private DICT. Its Top DICT names its version,
-/// full name, family name and weight by SID, gives its FontBBox, and has no
-/// charset or Encoding operator, so takes the ISOAdobe charset and the
-/// Standard Encoding by default (Table 9).
+/// CharStrings INDEX, its Private DICT and its Local Subr INDEX. Its Top DICT
+/// is its entries, then its CharStrings and Private, each with offsets in
+/// Table 3's five-byte form, and its Private DICT its entries, then its
+/// Subrs where it has local subrs. The default names its version, full name,
+/// family name and weight by SID, gives its FontBBox, and has no charset or
+/// Encoding operator, so takes the ISOAdobe charset and the Standard
+/// Encoding by default (Table 9).
 #[derive(Clone, Debug)]
 pub(crate) struct Font {
     /// Its names, the set's Name INDEX: one font a name, each of the one Top
@@ -281,14 +354,24 @@ pub(crate) struct Font {
     /// The set around it: its strings and global subrs, header, offSizes. Its
     /// names, Top DICTs and tail are the font's.
     pub(crate) set: Set,
+    /// Its Top DICT's entries, each an entry's bytes, before CharStrings and
+    /// Private.
+    pub(crate) top: Vec<Vec<u8>>,
+    /// Whether its Top DICT gives its CharStrings.
+    pub(crate) charstrings_entry: bool,
+    /// Whether its Top DICT gives its Private.
+    pub(crate) private_entry: bool,
     /// Its glyphs' charstrings, `.notdef` first (§14).
     pub(crate) charstrings: Vec<Vec<u8>>,
-    /// Its Private DICT's bytes.
-    pub(crate) private: Vec<u8>,
+    /// Its Private DICT's entries, each an entry's bytes, before Subrs.
+    pub(crate) private: Vec<Vec<u8>>,
+    /// Its local subrs: where there are any, the Private DICT ends with a
+    /// Subrs entry, and the Local Subr INDEX follows it.
+    pub(crate) subrs: Vec<Vec<u8>>,
 }
 
-/// A whole font laid down: its data, its set's parts, its Top DICT, and where
-/// its CharStrings INDEX and its Private DICT are.
+/// A whole font laid down: its data, its set's parts, and where its Top
+/// DICT, CharStrings INDEX, Private DICT and Local Subr INDEX are.
 #[derive(Clone, Debug)]
 pub(crate) struct FontAt {
     /// The data, whole.
@@ -298,12 +381,26 @@ pub(crate) struct FontAt {
     /// The Top DICT's bytes.
     #[cfg(test)]
     pub(crate) top_dict: Vec<u8>,
+    /// Where the first font's Top DICT begins.
+    #[cfg(test)]
+    pub(crate) top: usize,
+    /// Where each of its entries begins: the font's, then CharStrings and
+    /// Private where it gives them.
+    #[cfg(test)]
+    pub(crate) top_entries: Vec<usize>,
     /// The CharStrings INDEX.
     #[cfg(test)]
     pub(crate) charstrings: IndexAt,
     /// Where the Private DICT begins.
     #[cfg(test)]
     pub(crate) private: usize,
+    /// Where each of its entries begins: the font's, then Subrs where it has
+    /// local subrs.
+    #[cfg(test)]
+    pub(crate) private_entries: Vec<usize>,
+    /// The Local Subr INDEX, where it has local subrs.
+    #[cfg(test)]
+    pub(crate) subrs: Option<IndexAt>,
 }
 
 impl Font {
@@ -315,54 +412,99 @@ impl Font {
     pub(crate) const STRINGS: [&[u8]; 3] = [b"001.000", b"Fixture Regular", b"Fixture"];
 
     /// The Top DICT, its CharStrings at `charstrings` and its Private DICT of
-    /// `private_len` bytes at `private`: each offset in Table 3's five-byte
-    /// form, so that its length is the same before they're known.
-    fn top_dict(charstrings: usize, private_len: usize, private: usize) -> Vec<u8> {
+    /// `private_len` bytes at `private`, each offset in Table 3's five-byte
+    /// form, so that its length is the same before they're known; and where
+    /// each entry begins in it.
+    fn top_dict(
+        &self,
+        charstrings: usize,
+        private_len: usize,
+        private: usize,
+    ) -> (Vec<u8>, Vec<usize>) {
         let offset = |n: usize| int5(i32::try_from(n).unwrap());
-        [
-            entry(&[391], Operator::Version),
-            entry(&[392], Operator::FullName),
-            entry(&[393], Operator::FamilyName),
-            entry(&[388], Operator::Weight),
-            entry(&[-50, -200, 650, 800], Operator::FontBBox),
-            offset(charstrings),
-            op(Operator::CharStrings),
-            offset(private_len),
-            offset(private),
-            op(Operator::Private),
-        ]
-        .concat()
+        let mut dict = Vec::new();
+        let mut entries = Vec::new();
+        for entry in &self.top {
+            entries.push(dict.len());
+            dict.extend_from_slice(entry);
+        }
+        if self.charstrings_entry {
+            entries.push(dict.len());
+            dict.extend([offset(charstrings), op(Operator::CharStrings)].concat());
+        }
+        if self.private_entry {
+            entries.push(dict.len());
+            let entry = [offset(private_len), offset(private), op(Operator::Private)];
+            dict.extend(entry.concat());
+        }
+        (dict, entries)
+    }
+
+    /// The Private DICT, and where each entry begins in it: its Subrs, where
+    /// it has local subrs, an offset from its own first byte to the INDEX
+    /// right after it.
+    fn private_dict(&self) -> (Vec<u8>, Vec<usize>) {
+        let mut dict = Vec::new();
+        let mut entries = Vec::new();
+        for entry in &self.private {
+            entries.push(dict.len());
+            dict.extend_from_slice(entry);
+        }
+        if !self.subrs.is_empty() {
+            entries.push(dict.len());
+            let subrs = i32::try_from(dict.len() + 6).unwrap();
+            dict.extend([int5(subrs), op(Operator::Subrs)].concat());
+        }
+        (dict, entries)
     }
 
     /// Lays the font down.
     pub(crate) fn build(&self) -> FontAt {
+        let (private_dict, private_entries) = self.private_dict();
+        let (blank, _) = self.top_dict(0, 0, 0);
         let mut set = Set {
             names: self.names.clone(),
-            top_dicts: vec![Font::top_dict(0, 0, 0); self.names.len()],
+            top_dicts: vec![blank; self.names.len()],
             ..self.set.clone()
         };
         let charstrings_at = set.build().tail;
+        let lay = |tail: &mut Vec<u8>, items: &[Vec<u8>]| {
+            let items: Vec<&[u8]> = items.iter().map(Vec::as_slice).collect();
+            let largest = 1 + items.iter().map(|item| item.len()).sum::<usize>();
+            let off_size = set.off_size.unwrap_or_else(|| least_size(largest));
+            index(tail, &items, off_size)
+        };
         let mut tail = Vec::new();
-        let items: Vec<&[u8]> = self.charstrings.iter().map(Vec::as_slice).collect();
-        let largest = 1 + items.iter().map(|item| item.len()).sum::<usize>();
-        let off_size = set.off_size.unwrap_or_else(|| least_size(largest));
-        let charstrings = index(&mut tail, &items, off_size);
+        let charstrings = lay(&mut tail, &self.charstrings);
         let private = charstrings_at + charstrings.end;
-        tail.extend_from_slice(&self.private);
-        let top_dict = Font::top_dict(charstrings_at, self.private.len(), private);
+        tail.extend_from_slice(&private_dict);
+        let subrs = (!self.subrs.is_empty()).then(|| lay(&mut tail, &self.subrs));
+        let (top_dict, top_entries) = self.top_dict(charstrings_at, private_dict.len(), private);
         set.top_dicts = vec![top_dict.clone(); self.names.len()];
         set.tail = tail;
         let built = set.build();
         assert_eq!(built.tail, charstrings_at, "the Top DICT's length moved");
+        #[cfg(test)]
+        let top = built.top_dicts.objects.first().copied().unwrap_or(0);
+        #[cfg(not(test))]
+        let _ = (top_entries, private_entries, subrs, top_dict);
         FontAt {
             data: built.data.clone(),
             set: built,
+            #[cfg(test)]
+            top_entries: top_entries.iter().map(|at| top + at).collect(),
+            #[cfg(test)]
+            top,
             #[cfg(test)]
             top_dict,
             #[cfg(test)]
             charstrings: charstrings.moved(charstrings_at),
             #[cfg(test)]
             private,
+            #[cfg(test)]
+            private_entries: private_entries.iter().map(|at| private + at).collect(),
+            #[cfg(test)]
+            subrs: subrs.map(|subrs| subrs.moved(charstrings_at)),
         }
     }
 }
@@ -370,7 +512,7 @@ impl Font {
 impl Default for Font {
     /// A font of two glyphs, `.notdef` and `space` by the ISOAdobe charset,
     /// each an `endchar`, its Private DICT giving BlueValues, StdHW, StdVW and
-    /// defaultWidthX, as Appendix D's does.
+    /// defaultWidthX, as Appendix D's does, and no local subrs.
     fn default() -> Font {
         Font {
             names: vec![Font::NAME.to_vec()],
@@ -378,14 +520,23 @@ impl Default for Font {
                 strings: Font::STRINGS.iter().map(|s| s.to_vec()).collect(),
                 ..Set::default()
             },
+            top: vec![
+                entry(&[391], Operator::Version),
+                entry(&[392], Operator::FullName),
+                entry(&[393], Operator::FamilyName),
+                entry(&[388], Operator::Weight),
+                entry(&[-50, -200, 650, 800], Operator::FontBBox),
+            ],
+            charstrings_entry: true,
+            private_entry: true,
             charstrings: vec![vec![14], vec![14]],
-            private: [
+            private: vec![
                 entry(&[-15, 15, 500, 15], Operator::BlueValues),
                 entry(&[40], Operator::StdHw),
                 entry(&[90], Operator::StdVw),
                 entry(&[300], Operator::DefaultWidthX),
-            ]
-            .concat(),
+            ],
+            subrs: Vec::new(),
         }
     }
 }
@@ -420,6 +571,41 @@ mod tests {
         assert_eq!(int(100000), [0x1d, 0x00, 0x01, 0x86, 0xa0]);
         assert_eq!(int(-100000), [0x1d, 0xff, 0xfe, 0x79, 0x60]);
         assert_eq!(int5(94), [29, 0, 0, 0, 94]);
+    }
+
+    /// Table 5's two examples, as the builder writes them.
+    #[test]
+    fn reals_are_written_in_table_5s_nibbles() {
+        assert_eq!(real("-2.25"), [0x1e, 0xe2, 0xa2, 0x5f]);
+        assert_eq!(
+            real("0.140541E-3"),
+            [0x1e, 0x0a, 0x14, 0x05, 0x41, 0xc3, 0xff]
+        );
+        assert_eq!(real("1E5"), [0x1e, 0x1b, 0x5f]);
+        let decimal = Decimal::new(false, 39625, -6);
+        assert_eq!(Operand::Real(decimal).bytes(), real("0.039625"));
+        assert_eq!(Operand::Long(1).bytes(), [29, 0, 0, 0, 1]);
+        assert_eq!(Operand::Int(1).bytes(), [140]);
+    }
+
+    /// A font with local subrs: its Private DICT ends with Subrs, whose
+    /// offset, from the DICT's first byte, is the INDEX right after it.
+    #[test]
+    fn local_subrs_follow_the_private_dict() {
+        let font = Font {
+            subrs: vec![vec![11], vec![139, 11]],
+            ..Font::default()
+        }
+        .build();
+        let subrs = font.subrs.clone().unwrap();
+        let subrs_entry = *font.private_entries.last().unwrap();
+        assert_eq!(font.data[subrs_entry + 5], 19);
+        assert_eq!(subrs.start, subrs_entry + 6);
+        assert_eq!(
+            font.data[subrs_entry..subrs_entry + 5],
+            int5((subrs.start - font.private) as i32)
+        );
+        assert_eq!(subrs.end, font.data.len());
     }
 
     #[test]
@@ -459,10 +645,12 @@ mod tests {
         assert_eq!(set.global_subrs.start, set.strings.end);
         assert_eq!(font.charstrings.start, set.global_subrs.end);
         assert_eq!(font.private, font.charstrings.end);
-        assert_eq!(
-            font.data.len(),
-            font.private + Font::default().private.len()
-        );
+        let private_len: usize = Font::default().private.iter().map(Vec::len).sum();
+        assert_eq!(font.data.len(), font.private + private_len);
+        assert_eq!(font.top, set.top_dicts.objects[0]);
+        assert_eq!(font.top_entries.len(), 7);
+        assert_eq!(font.private_entries.len(), 4);
+        assert_eq!(font.subrs, None);
         let charstrings = int5(font.charstrings.start as i32);
         let at = font
             .top_dict

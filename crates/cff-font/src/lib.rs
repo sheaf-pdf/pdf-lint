@@ -2,23 +2,30 @@
 //! charstrings (Technical Note #5177), for untrusted input, in safe `no_std`
 //! Rust.
 //!
-//! This version reads a font set's header and the four INDEXes that follow
-//! it, not yet a font's own DICTs. [`FontSet::read`] reads the [`Header`] and
-//! the Name, Top DICT, String and Global Subr INDEXes (§§6-10), each an
-//! [`Index`], a view of the data whose offsets are checked once, at the read,
-//! so that a font's name ([`FontSet::name`]), a SID's string
-//! ([`FontSet::string`]) and each INDEX's objects are lookups that can't fail.
-//! What it reads past is a [`Fault`], given to a [`Sink`] at its [`Place`] in
-//! the data's [`Structure`]; what it can't read is an [`Error`]. The crate
-//! holds what a call is bounded by, [`Limits`] spent through a [`Budget`]; and
-//! what every font shares and none stores, as Technical Note #5176 gives it:
-//! the strings a font names things by, a [`Sid`], with the format's 391
-//! standard strings (Appendix A); the charsets and encodings the format
-//! predefines, [`PredefinedCharset`] (Appendix C) and [`PredefinedEncoding`]
-//! (Appendix B); and the operators a DICT names its entries by, with their
-//! operands and defaults, [`dict::Operator`] (Tables 9, 10 and 23). A font's
-//! own DICTs, its charset and encoding, its Private DICTs and subroutines, and
-//! its charstrings are for the versions that follow.
+//! This version reads a font set and its name-keyed fonts' DICTs,
+//! charstrings and subroutines, not yet a font's charset or encoding nor a
+//! CIDFont's Font DICTs. [`FontSet::read`] reads the [`Header`] and the Name,
+//! Top DICT, String and Global Subr INDEXes (§§6-10), each an [`Index`], a
+//! view of the data whose offsets are checked once, at the read.
+//! [`FontSet::font`] reads one [`Font`] of the set whole: its Top DICT, a
+//! [`dict::Dict`] whose entries are held to what their operators take and
+//! decoded once (§§4, 9); its CharStrings INDEX (§14); and a name-keyed
+//! font's [`Private`] DICT and Local Subrs, a [`Subrs`] with the bias its
+//! charstrings call them by (§§15, 16). A CIDFont is read as far as its Top
+//! DICT and its charstrings. So a font's name ([`FontSet::name`]), a SID's
+//! string ([`FontSet::string`]), a DICT's operands, a glyph's charstring and
+//! a subroutine are lookups that can't fail. What it reads past is a
+//! [`Fault`], given to a [`Sink`] at its [`Place`] in the data's
+//! [`Structure`]; what it can't read is an [`Error`]. The crate holds what a
+//! call is bounded by, [`Limits`] spent through a [`Budget`]; and what every
+//! font shares and none stores, as Technical Note #5176 gives it: the strings
+//! a font names things by, a [`Sid`], with the format's 391 standard strings
+//! (Appendix A); the charsets and encodings the format predefines,
+//! [`PredefinedCharset`] (Appendix C) and [`PredefinedEncoding`] (Appendix
+//! B); and the operators a DICT names its entries by, with their operands and
+//! defaults, [`dict::Operator`] (Tables 9, 10 and 23). A font's charset and
+//! encoding, a CIDFont's Font DICTs and FDSelect, and what a charstring says
+//! are for the versions that follow.
 //!
 //! ```
 //! use cff_font::dict::{Decimal, Number, Operator, Table};
@@ -87,19 +94,27 @@
 //! 2. **A rule of the API**, a constant: how many glyphs an output may name,
 //!    say.
 //! 3. **Where the Technical Notes stop**, a constant. Technical Note #5176 lets
-//!    a DICT operator take 48 operands at most (§4), and Technical Note #5177
-//!    gives a Type 2 charstring's interpreter its limits (Appendix B): an
-//!    argument stack of 48, 96 stem hints, subroutines nested 10 deep, a
-//!    charstring of 65,535 bytes and a transient array of 32 elements.
-//! 4. **What the code can't do**, a constant: how many digits of a real number
-//!    it reads, say.
+//!    a DICT operator take 48 operands at most (§4), [`DICT_OPERANDS`]: an
+//!    entry of more is set aside with a fault ([`Fault::TooManyOperands`]).
+//!    Technical Note #5177 gives a Type 2 charstring's interpreter its limits
+//!    (Appendix B): an argument stack of 48, 96 stem hints, subroutines nested
+//!    10 deep, a charstring of 65,535 bytes and a transient array of 32
+//!    elements, for the version that reads charstrings.
+//! 4. **What the code can't do**, a constant: [`DECIMAL_DIGITS`], the 19
+//!    significant digits of a real number a `u64` always holds; a real of
+//!    more keeps 19, with a fault where one dropped isn't 0
+//!    ([`Fault::DecimalDigits`]).
 //!
 //! A constant comes with the reader that stops at it, whose docs say what
-//! happens past it; this version's reader, of a font set, stops at none, so
-//! none is in its API yet. A unit of work is a step a reader takes over the
-//! data, each reader saying what it charges: [`FontSet::read`] charges one for
-//! the header and one for each of an INDEX's offsets, before it reads them. A
-//! font set holds no working memory, as its INDEXes are views of the data.
+//! happens past it. A unit of work is a step a reader takes over the data,
+//! each reader saying what it charges: [`FontSet::read`] charges one for the
+//! header and one for each of an INDEX's offsets, before it reads them;
+//! [`FontSet::font`] one for each byte of a DICT, before it reads it, and one
+//! for each operand a DICT keeps. A font set holds no working memory, as its
+//! INDEXes are views of the data. A font holds its DICTs' kept operands,
+//! charged before they're allocated, as long as it's held ([`Font::held`]),
+//! and [`Font::release`] gives them back; a call that fails gives back what it
+//! charged.
 //!
 //! # Faults and errors
 //!
@@ -112,7 +127,9 @@
 //!
 //! What stops a call is an [`Error`]: a budget run out, a version this reader
 //! doesn't read, data that ends inside a structure, a structure the format
-//! can't read ([`Malformed`]), or a set with no font. Damage is an error where
+//! can't read ([`Malformed`]), a set with no font, a font asked for past the
+//! set's, a font with no glyph or without the `CharStrings` it's read by, or
+//! a synthetic font, which this reader doesn't read. Damage is an error where
 //! it leaves a structure the font is read by unreadable, and a fault where the
 //! reader can read past it without a guess. A fault comes with its place, and
 //! an error about a structure names its place too: the structure, and the
@@ -136,6 +153,7 @@ mod error;
 mod fault;
 #[cfg(any(test, fuzzing))]
 mod fixture;
+mod font;
 #[cfg(any(test, fuzzing))]
 #[doc(hidden)]
 pub mod fuzz;
@@ -150,8 +168,9 @@ pub use charsets::PredefinedCharset;
 pub use encodings::PredefinedEncoding;
 pub use error::{Error, Malformed};
 pub use fault::{Fault, Place, Sink, Structure};
+pub use font::{Font, Private, Subrs};
 pub use index::Index;
-pub use limits::{Budget, Exhausted, Limits};
+pub use limits::{Budget, DECIMAL_DIGITS, DICT_OPERANDS, Exhausted, Limits};
 pub use set::{FontSet, Header};
 pub use strings::Sid;
 

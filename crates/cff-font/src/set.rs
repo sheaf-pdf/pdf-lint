@@ -6,8 +6,9 @@ use core::fmt;
 
 use crate::error::{Error, Malformed};
 use crate::fault::{Fault, Place, Sink, Structure};
+use crate::font::{self, Font};
 use crate::index::Index;
-use crate::limits::Budget;
+use crate::limits::{Budget, Caps};
 use crate::strings::Sid;
 
 /// The header CFF data begins with (§6, Table 8).
@@ -75,6 +76,8 @@ pub struct FontSet<'a> {
     top_dicts: Index<'a>,
     strings: Index<'a>,
     global_subrs: Index<'a>,
+    /// The caps it was read under, which its fonts are read under too.
+    caps: Caps,
 }
 
 impl<'a> FontSet<'a> {
@@ -109,6 +112,17 @@ impl<'a> FontSet<'a> {
     /// [`Fault::FontCount`], each read past as its docs say.
     pub fn read(
         data: &'a [u8],
+        budget: &mut Budget,
+        faults: impl Sink<Fault>,
+    ) -> Result<FontSet<'a>, Error> {
+        FontSet::read_with(data, Caps::DEFAULT, budget, faults)
+    }
+
+    /// [`FontSet::read`] under `caps`, which the set's fonts are read under
+    /// too: the tests and the fuzz bodies set them small.
+    pub(crate) fn read_with(
+        data: &'a [u8],
+        caps: Caps,
         budget: &mut Budget,
         mut faults: impl Sink<Fault>,
     ) -> Result<FontSet<'a>, Error> {
@@ -174,6 +188,7 @@ impl<'a> FontSet<'a> {
             top_dicts,
             strings,
             global_subrs,
+            caps,
         })
     }
 
@@ -247,6 +262,63 @@ impl<'a> FontSet<'a> {
             Some(string) => Some(string),
             None => self.strings.get(usize::from(sid.string_index()?)),
         }
+    }
+
+    /// Reads font `font` of the set whole: its Top DICT (§9), its CharStrings
+    /// INDEX (§14), and a name-keyed font's Private DICT (§15) and Local
+    /// Subrs (§16). A CIDFont (§18), whose Top DICT has `ROS`, is read as far
+    /// as its Top DICT and its CharStrings INDEX: its Font DICTs, its
+    /// Private DICTs and its FDSelect are a later version's to read. Each
+    /// departure it reads past goes to `faults`, at its place.
+    ///
+    /// It charges `budget` a unit of work for each byte of a DICT before it
+    /// reads it, a unit for each operand a DICT keeps, and a unit for each
+    /// offset of an INDEX, its count and one; and the working memory a DICT's
+    /// kept operands take, before it's allocated ([`Number`]'s size each),
+    /// which the font holds ([`Font::held`]) until [`Font::release`] gives it
+    /// back. A call that fails gives back what it charged before it returns
+    /// its error. It does the same work and gives the same font whatever
+    /// `faults` is.
+    ///
+    /// [`Number`]: crate::dict::Number
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::NoSuchFont`] where `font` isn't less than
+    ///   [`FontSet::font_count`];
+    /// - [`Error::Synthetic`] where the font is a synthetic font (§17), whose
+    ///   Top DICT has `SyntheticBase`;
+    /// - [`Error::Missing`] where its Top DICT has no `CharStrings`, or one
+    ///   set aside;
+    /// - [`Error::Malformed`] where an offset a DICT gives reaches past the
+    ///   data's end ([`Malformed::Offset`]), placed at the DICT entry, or the
+    ///   CharStrings or a Local Subr INDEX can't be read;
+    /// - [`Error::Truncated`] where the data ends inside the CharStrings
+    ///   INDEX, the Private DICT or the Local Subr INDEX;
+    /// - [`Error::NoGlyphs`] where the CharStrings INDEX is empty;
+    /// - [`Error::Exhausted`] where `budget` refuses the work or the memory.
+    ///
+    /// # Faults
+    ///
+    /// A DICT's, each read past as its docs say: [`Fault::Reserved`],
+    /// [`Fault::DictTruncated`], [`Fault::TrailingOperands`],
+    /// [`Fault::UnknownOperator`], [`Fault::TooManyOperands`],
+    /// [`Fault::Operands`], [`Fault::Repeated`], [`Fault::Misplaced`],
+    /// [`Fault::Order`], [`Fault::Real`], [`Fault::DecimalDigits`],
+    /// [`Fault::SidPastMax`], [`Fault::NoString`] and [`Fault::NotFirst`];
+    /// and a name-keyed font's [`Fault::NoPrivate`].
+    pub fn font(
+        &self,
+        font: usize,
+        budget: &mut Budget,
+        mut faults: impl Sink<Fault>,
+    ) -> Result<Font<'a>, Error> {
+        font::read(self, font, budget, &mut faults)
+    }
+
+    /// The caps it was read under.
+    pub(crate) const fn caps(&self) -> Caps {
+        self.caps
     }
 }
 

@@ -4,8 +4,9 @@
 //! The crate's docs say the four kinds of limit the crate keeps, in its
 //! "Bounds" section: this module is private, so rustdoc shows its docs nowhere.
 //! The first kind is the caller's, here. The third kind's constants are here
-//! too, crate-private with the `Caps` seam until the readers that stop at them
-//! make them public. The second and fourth come with their readers.
+//! too, each public once a reader stops at it, and the crate-private `Caps`
+//! seam that the tests and the fuzz bodies set small; and the fourth kind's,
+//! [`DECIMAL_DIGITS`]. The second comes with its reader.
 
 /// What one call may spend: the caller's bounds on what hostile input may cost.
 ///
@@ -228,63 +229,80 @@ pub enum Exhausted {
     },
 }
 
-// Where the Technical Notes stop (the third kind). Each is the crate's own
-// until the reader that stops at it makes it public, its docs saying what
-// happens past it: the DICT reader takes `DICT_OPERANDS`, the charstring
-// analyzer the rest. Until then nothing in a plain or a fuzzing build reads
-// them, the tests alone, so they're allowed to be dead outside the tests, and
-// each reader removes the allowance from what it takes.
+/// The most operands a DICT operator may take (Technical Note #5176, §4: "An
+/// operator may be preceded by up to a maximum of 48 operands"), a limit of
+/// the third kind, where the note stops.
+///
+/// An entry of more is set aside whole, with
+/// [`Fault::TooManyOperands`](crate::Fault::TooManyOperands): its operator
+/// takes its default, if it has one, as if the DICT lacked it. No operator
+/// takes more than six numbers but an array or a delta, whose length is its
+/// operands' count (§4).
+pub const DICT_OPERANDS: usize = 48;
 
-/// The most operands a DICT operator may take (Technical Note #5176, §4).
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) const DICT_OPERANDS: usize = 48;
+/// The most significant digits of a real a DICT writes (§4, Table 5) that the
+/// reader keeps, 19, a limit of the fourth kind, what the code can't do: the
+/// digits a `u64` always holds, as a [`Decimal`](crate::dict::Decimal)'s
+/// significand is one.
+///
+/// A real of more keeps its first 19 and drops the rest, toward zero, with
+/// [`Fault::DecimalDigits`](crate::Fault::DecimalDigits) where a digit it
+/// drops isn't 0; zeros past them only move the decimal point.
+pub const DECIMAL_DIGITS: usize = 19;
+
+// The rest of the third kind's constants are the charstring analyzer's, the
+// crate's own until it makes them public. Until then the readers read them
+// only through `Caps::DEFAULT`, and its fields for them nothing but the tests.
 
 /// The most arguments a Type 2 charstring's stack may hold (Technical Note
 /// #5177, Appendix B).
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const ARGUMENT_STACK: usize = 48;
 
 /// The most stem hints a Type 2 charstring may declare, horizontal and
 /// vertical together (Technical Note #5177, Appendix B).
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const STEM_HINTS: usize = 96;
 
 /// How deep a Type 2 charstring's subroutine calls may nest (Technical Note
 /// #5177, Appendix B).
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const SUBR_DEPTH: usize = 10;
 
 /// The most bytes a Type 2 charstring may be (Technical Note #5177, Appendix
 /// B).
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const CHARSTRING_BYTES: usize = 65_535;
 
 /// The most elements a Type 2 charstring's transient array may hold (Technical
 /// Note #5177, Appendix B).
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const TRANSIENT_ARRAY: usize = 32;
 
 /// The Technical Notes' limits as a value of the crate's own: the public paths
 /// read under [`Caps::DEFAULT`], and the tests and fuzz bodies set them small
-/// to reach what's past them.
-#[cfg_attr(not(test), allow(dead_code))]
+/// to reach what's past them. A font set keeps the caps it was read with, for
+/// its fonts.
+///
+/// The charstring analyzer reads the last five, so until it comes they're
+/// allowed to be dead outside the tests, each field on its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Caps {
-    /// [`DICT_OPERANDS`].
+    /// [`DICT_OPERANDS`], at most: a DICT's reader takes the lesser of the
+    /// two.
     pub(crate) dict_operands: usize,
     /// [`ARGUMENT_STACK`].
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) argument_stack: usize,
     /// [`STEM_HINTS`].
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) stem_hints: usize,
     /// [`SUBR_DEPTH`].
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) subr_depth: usize,
     /// [`CHARSTRING_BYTES`].
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) charstring_bytes: usize,
     /// [`TRANSIENT_ARRAY`].
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) transient_array: usize,
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 impl Caps {
     /// The constants themselves.
     pub(crate) const DEFAULT: Caps = Caps {
@@ -295,6 +313,13 @@ impl Caps {
         charstring_bytes: CHARSTRING_BYTES,
         transient_array: TRANSIENT_ARRAY,
     };
+
+    /// The caps with `dict_operands` set to `operands`.
+    #[cfg(any(test, fuzzing))]
+    pub(crate) const fn with_dict_operands(mut self, operands: usize) -> Caps {
+        self.dict_operands = operands;
+        self
+    }
 }
 
 #[cfg(test)]
@@ -456,6 +481,7 @@ mod tests {
     #[test]
     fn the_caps_are_the_technical_notes_numbers() {
         assert_eq!(DICT_OPERANDS, 48);
+        assert_eq!(DECIMAL_DIGITS, 19);
         assert_eq!(ARGUMENT_STACK, 48);
         assert_eq!(STEM_HINTS, 96);
         assert_eq!(SUBR_DEPTH, 10);

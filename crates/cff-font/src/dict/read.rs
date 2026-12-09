@@ -1,0 +1,1156 @@
+//! A DICT read (Technical Note #5176, §4): each entry held to what its
+//! operator takes, the last good one of each operator kept, and the kept
+//! entries' operands decoded once, at the read.
+
+use alloc::vec::Vec;
+use core::fmt;
+use core::mem::size_of;
+
+use super::token::{Token, token};
+use super::{Number, Operands, Operator, Table, VARIANTS};
+use crate::error::Error;
+use crate::fault::{Fault, Place, Sink};
+use crate::limits::{Budget, Caps, DICT_OPERANDS};
+use crate::strings::Sid;
+
+/// How many operators there are, each a slot of a [`Dict`].
+const OPERATORS: usize = VARIANTS.len();
+
+// A slot's place in the kept operands and its count fit its fields: 52
+// operators of 48 operands at the most.
+const _: () = assert!(OPERATORS * DICT_OPERANDS <= u16::MAX as usize);
+const _: () = assert!(DICT_OPERANDS <= u8::MAX as usize);
+
+/// A DICT read (§4): for each of the 52 operators, the operands of its entry,
+/// where the DICT gives it one that's what the operator takes, decoded once,
+/// at the read.
+///
+/// A DICT is a run of entries, each its operands, numbers, then its
+/// operator. The read holds each entry to what its operator takes
+/// ([`Operator::takes`] and Table 6's kinds), to [`DICT_OPERANDS`] operands,
+/// and to the DICT it's in, and sets aside what isn't, with a
+/// [`Fault`](crate::Fault) at its place; of an operator given twice, the later
+/// good entry is kept. What's kept is decoded into the `Dict`, so that a
+/// lookup ([`Dict::get`] and the getters after it) is a slice of what's
+/// decoded, whatever the bytes were, and can't fail.
+///
+/// The getters that take a default ([`Dict::number`] and those after it)
+/// give the Technical Note's, where the DICT lacks the operator; what a font
+/// makes of an operator its DICT lacks (a CIDFont's `Encoding`, §18) is the
+/// font's to say.
+///
+/// It isn't `Clone`: its operands are working memory the read charged to
+/// its budget. Its `Debug` gives where it is, its length and the operators
+/// it has, never its bytes or operands.
+pub struct Dict<'a> {
+    /// The DICT's bytes.
+    bytes: &'a [u8],
+    /// Where they are: the structure they're in, and their offset from the
+    /// data's first byte.
+    place: Place,
+    /// Each operator's kept entry, by its discriminant.
+    slots: [Slot; OPERATORS],
+    /// The kept entries' operands, in the operators' order.
+    numbers: Vec<Number>,
+    /// The working memory charged for `numbers`.
+    held: usize,
+}
+
+/// One operator's kept entry: where it begins in the DICT, and its operands'
+/// place in the kept operands. No operator takes no operand, so a count of 0
+/// is an entry not kept.
+#[derive(Clone, Copy, Default)]
+struct Slot {
+    /// The entry's first byte, its first operand's, from the DICT's first.
+    at: usize,
+    /// Its first operand's index in the kept operands.
+    first: u16,
+    /// How many operands it has.
+    count: u8,
+}
+
+/// The DICT a read is of, which says the operators it's given for (§§9, 15,
+/// 18).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Kind {
+    /// A Top DICT: Table 9's operators, and Table 10's where it has `ROS`.
+    Top,
+    /// A Private DICT: Table 23's.
+    Private,
+}
+
+/// What a DICT's read takes from the set it's in.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Context {
+    /// The caps the set was read under.
+    pub(crate) caps: Caps,
+    /// How many strings the set's String INDEX holds, which a SID past them
+    /// names none of.
+    pub(crate) strings: usize,
+}
+
+/// An entry pass 1 kept: where it begins, and how many operands it has.
+#[derive(Clone, Copy)]
+struct Kept {
+    /// The entry's first byte, from the DICT's first.
+    at: usize,
+    /// How many operands it has.
+    count: usize,
+}
+
+impl<'a> Dict<'a> {
+    /// Reads the DICT of `bytes`, at `place` in the data, a DICT of `kind`.
+    ///
+    /// It charges `budget` a unit of work for each of its bytes before it
+    /// reads them, and then a unit for each operand it keeps, and the
+    /// working memory they take, before it decodes them. Each departure goes
+    /// to `faults` at its place in the data, `place.offset` and the byte's
+    /// in the DICT.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Exhausted`] where `budget` refuses the work or the memory.
+    pub(crate) fn read<S: Sink<Fault>>(
+        bytes: &'a [u8],
+        place: Place,
+        kind: Kind,
+        context: Context,
+        budget: &mut Budget,
+        faults: &mut S,
+    ) -> Result<Dict<'a>, Error> {
+        budget.charge_work(bytes.len() as u64)?;
+        let at = |offset: usize| Place::new(place.structure, place.offset.saturating_add(offset));
+        let kept = entries(bytes, kind, context.caps, &at, faults);
+
+        // Pass 2: the kept entries' operands, charged before they're decoded
+        // into memory of exactly their count, in the operators' order.
+        let total: usize = kept.iter().flatten().map(|kept| kept.count).sum();
+        budget.charge_work(total as u64)?;
+        let held = total * size_of::<Number>();
+        budget.charge_working(held)?;
+        let mut numbers = Vec::with_capacity(total);
+        let mut slots = [Slot::default(); OPERATORS];
+        for (&operator, kept) in VARIANTS.iter().zip(kept) {
+            let Some(kept) = kept else { continue };
+            let first = numbers.len();
+            let mut next = kept.at;
+            for i in 0..kept.count {
+                // Pass 1 read these as operands, so none is else.
+                let Some((Token::Operand(number, lossy), after)) = token(bytes, next) else {
+                    break;
+                };
+                if lossy {
+                    faults.fault(at(next), Fault::DecimalDigits);
+                }
+                // A fault-only check, skipped where the sink wants none.
+                if is_sid(operator, i) && faults.wants() {
+                    sid(number, at(next), context.strings, faults);
+                }
+                numbers.push(number);
+                next = after;
+            }
+            // Within the asserted bounds: 2,496 operands and 48 an entry.
+            slots[operator as usize] = Slot {
+                at: kept.at,
+                first: first as u16,
+                count: (numbers.len() - first) as u8,
+            };
+        }
+        Ok(Dict {
+            bytes,
+            place,
+            slots,
+            numbers,
+            held,
+        })
+    }
+
+    /// A DICT of no bytes at `place`, which holds nothing: every operator
+    /// takes its default.
+    pub(crate) fn empty(place: Place) -> Dict<'a> {
+        Dict {
+            bytes: &[],
+            place,
+            slots: [Slot::default(); OPERATORS],
+            numbers: Vec::new(),
+            held: 0,
+        }
+    }
+
+    /// The working memory it holds, charged at its read.
+    pub(crate) const fn held(&self) -> usize {
+        self.held
+    }
+
+    /// Where it is in the data.
+    pub(crate) const fn place(&self) -> Place {
+        self.place
+    }
+
+    /// Where `operator`'s kept entry is in the data, its first byte; `None`
+    /// where none is kept.
+    pub(crate) fn entry(&self, operator: Operator) -> Option<Place> {
+        let slot = self.slots[operator as usize];
+        (slot.count > 0).then(|| {
+            let offset = self.place.offset.saturating_add(slot.at);
+            Place::new(self.place.structure, offset)
+        })
+    }
+
+    /// Its bytes, as the data holds them.
+    #[must_use]
+    pub const fn bytes(&self) -> &'a [u8] {
+        self.bytes
+    }
+
+    /// Where its first byte is, from the data's first.
+    #[must_use]
+    pub const fn offset(&self) -> usize {
+        self.place.offset
+    }
+
+    /// `operator`'s operands, as the DICT gives them: `None` where it lacks
+    /// the operator, or its entry was set aside for a fault. They're what the
+    /// operator takes, as [`Operator::takes`] counts them, and of the kinds
+    /// it takes (Table 6). A delta's are as written, each after the first a
+    /// difference from the one before it.
+    #[must_use]
+    pub fn get(&self, operator: Operator) -> Option<&[Number]> {
+        let slot = self.slots[operator as usize];
+        let first = usize::from(slot.first);
+        match slot.count {
+            0 => None,
+            count => self.numbers.get(first..first + usize::from(count)),
+        }
+    }
+
+    /// Each operator it gives operands, with them, in [`Operator`]'s order.
+    pub fn iter(&self) -> impl Iterator<Item = (Operator, &[Number])> + '_ {
+        (VARIANTS.iter()).filter_map(|&operator| Some((operator, self.get(operator)?)))
+    }
+
+    /// `operator`'s number, where the DICT gives it one, or else its default,
+    /// where that's one number; `None` where neither is (an operator with no
+    /// default, or one of more than one number).
+    #[must_use]
+    pub fn number(&self, operator: Operator) -> Option<Number> {
+        match self.get(operator) {
+            Some(&[number]) => Some(number),
+            Some(_) => None,
+            None => match operator.default_operands() {
+                Some(&[number]) => Some(number),
+                _ => None,
+            },
+        }
+    }
+
+    /// `operator`'s [`Dict::number`], where it's an integer.
+    #[must_use]
+    pub fn integer(&self, operator: Operator) -> Option<i32> {
+        self.number(operator)?.integer()
+    }
+
+    /// `operator`'s [`Dict::number`] as a boolean, where it's 0 (false) or 1
+    /// (true), Table 6's booleans.
+    #[must_use]
+    pub fn boolean(&self, operator: Operator) -> Option<bool> {
+        match self.integer(operator)? {
+            0 => Some(false),
+            1 => Some(true),
+            _ => None,
+        }
+    }
+
+    /// `operator`'s [`Dict::number`] as a SID (§10), where it's an integer
+    /// from 0 to 65,535.
+    #[must_use]
+    pub fn sid(&self, operator: Operator) -> Option<Sid> {
+        let n = self.integer(operator)?;
+        u16::try_from(n).ok().map(Sid::new)
+    }
+
+    /// `operator`'s `N` operands, where the DICT gives it `N`, or else its
+    /// default, where that's `N` numbers: so `array::<6>(FontMatrix)` is the
+    /// font's matrix, given or not.
+    #[must_use]
+    pub fn array<const N: usize>(&self, operator: Operator) -> Option<[Number; N]> {
+        match self.get(operator) {
+            Some(given) => given.try_into().ok(),
+            None => operator.default_operands()?.try_into().ok(),
+        }
+    }
+}
+
+/// Where it is, its length, and the operators it has: never its bytes, nor
+/// its operands.
+impl fmt::Debug for Dict<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Dict")
+            .field("structure", &self.place.structure)
+            .field("offset", &self.place.offset)
+            .field("len", &self.bytes.len())
+            .field("operators", &Operators(self))
+            .finish()
+    }
+}
+
+/// A DICT's operators, for its `Debug`.
+struct Operators<'d, 'a>(&'d Dict<'a>);
+
+impl fmt::Debug for Operators<'_, '_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_list()
+            .entries(self.0.iter().map(|(operator, _)| operator))
+            .finish()
+    }
+}
+
+/// Pass 1: reads `bytes`' entries, gives each departure to `faults` at its
+/// place (`at`), and says the entry kept for each operator.
+fn entries<S: Sink<Fault>>(
+    bytes: &[u8],
+    kind: Kind,
+    caps: Caps,
+    at: &impl Fn(usize) -> Place,
+    faults: &mut S,
+) -> [Option<Kept>; OPERATORS] {
+    let mut kept: [Option<Kept>; OPERATORS] = [None; OPERATORS];
+    // The entry being read: its first byte, its first operand's, its
+    // operands (as many as the stack holds) and their count, and whether
+    // it's set aside. The stack holds `DICT_OPERANDS`, so an entry of more
+    // has no slice of it whatever the caps say: a cap past it is its.
+    let mut start = 0;
+    let mut first = None;
+    let mut stack = [Number::Integer(0); DICT_OPERANDS];
+    let mut count = 0_usize;
+    let mut aside = false;
+    // Whether an entry has ended before the one being read.
+    let mut ended = false;
+    let mut next = 0;
+    while next < bytes.len() {
+        let Some((token, after)) = token(bytes, next) else {
+            // The rest is set aside, the entry being read with it.
+            faults.fault(at(next), Fault::DictTruncated);
+            return finish(kept, kind, at, faults);
+        };
+        match token {
+            Token::Reserved(byte) => {
+                faults.fault(at(next), Fault::Reserved(byte));
+                aside = true;
+            }
+            Token::Unreadable => {
+                faults.fault(at(next), Fault::Real);
+                aside = true;
+                first.get_or_insert(next);
+                count += 1;
+            }
+            Token::Operand(number, _) => {
+                if let Some(slot) = stack.get_mut(count) {
+                    *slot = number;
+                }
+                first.get_or_insert(next);
+                count += 1;
+            }
+            Token::Operator(code) => {
+                if !aside {
+                    let operands = stack.get(..count).filter(|_| count <= caps.dict_operands);
+                    let entry = Entry {
+                        code,
+                        at: start,
+                        operands,
+                        count,
+                        first: !ended,
+                    };
+                    entry.keep(kind, &mut kept, at, faults);
+                }
+                ended = true;
+                start = after;
+                first = None;
+                count = 0;
+                aside = false;
+            }
+        }
+        next = after;
+    }
+    if let Some(first) = first {
+        faults.fault(at(first), Fault::TrailingOperands);
+    }
+    finish(kept, kind, at, faults)
+}
+
+/// One entry pass 1 has read to its operator, not set aside for a reserved
+/// byte or an unreadable real.
+struct Entry<'s> {
+    /// The operator's code.
+    code: u16,
+    /// The entry's first byte.
+    at: usize,
+    /// Its operands, `None` where they're more than the cap.
+    operands: Option<&'s [Number]>,
+    /// How many there are.
+    count: usize,
+    /// Whether it's the DICT's first entry.
+    first: bool,
+}
+
+impl Entry<'_> {
+    /// Holds the entry to what its operator takes, and keeps it in `kept`
+    /// where it is.
+    fn keep<S: Sink<Fault>>(
+        &self,
+        kind: Kind,
+        kept: &mut [Option<Kept>; OPERATORS],
+        at: &impl Fn(usize) -> Place,
+        faults: &mut S,
+    ) {
+        let place = at(self.at);
+        let operator = Operator::from_code(self.code);
+        let set_aside = match (self.operands, operator) {
+            (None, _) => Some(Fault::TooManyOperands { count: self.count }),
+            (Some(_), None) => Some(Fault::UnknownOperator(self.code)),
+            (Some(_), Some(operator)) if !given(kind, operator) => Some(Fault::Misplaced(operator)),
+            (Some(operands), Some(operator)) if !fits(operator, operands) => {
+                Some(Fault::Operands(operator))
+            }
+            (Some(_), Some(_)) => None,
+        };
+        if let Some(fault) = set_aside {
+            faults.fault(place, fault);
+            return;
+        }
+        let Some(operator) = operator else { return };
+        let slot = &mut kept[operator as usize];
+        if slot.is_some() {
+            faults.fault(place, Fault::Repeated(operator));
+        }
+        if matches!(operator, Operator::Ros | Operator::SyntheticBase) && !self.first {
+            faults.fault(place, Fault::NotFirst(operator));
+        }
+        *slot = Some(Kept {
+            at: self.at,
+            count: self.count,
+        });
+    }
+}
+
+/// Pass 1's end: what can be said only of the DICT whole. A Top DICT without
+/// `ROS` isn't a CIDFont's, so Table 10's operators it has are set aside
+/// (§18); and a Private DICT's `OtherBlues` and `FamilyOtherBlues` must come
+/// after `BlueValues` and `FamilyBlues` (§15).
+fn finish<S: Sink<Fault>>(
+    mut kept: [Option<Kept>; OPERATORS],
+    kind: Kind,
+    at: &impl Fn(usize) -> Place,
+    faults: &mut S,
+) -> [Option<Kept>; OPERATORS] {
+    match kind {
+        Kind::Top if kept[Operator::Ros as usize].is_none() => {
+            for (&operator, slot) in VARIANTS.iter().zip(&mut kept) {
+                if operator.table() == Table::CidFont
+                    && let Some(entry) = slot.take()
+                {
+                    faults.fault(at(entry.at), Fault::Misplaced(operator));
+                }
+            }
+        }
+        Kind::Top => {}
+        // A fault-only check, skipped where the sink wants none.
+        Kind::Private if !faults.wants() => {}
+        Kind::Private => {
+            let order = [
+                (Operator::OtherBlues, Operator::BlueValues),
+                (Operator::FamilyOtherBlues, Operator::FamilyBlues),
+            ];
+            for (later, earlier) in order {
+                if let (Some(later_entry), Some(earlier_entry)) =
+                    (kept[later as usize], kept[earlier as usize])
+                    && later_entry.at < earlier_entry.at
+                {
+                    faults.fault(at(later_entry.at), Fault::Order(later));
+                }
+            }
+        }
+    }
+    kept
+}
+
+/// Whether a DICT of `kind` is given `operator`, as far as its own operators
+/// say: Table 10's in a Top DICT are held to `ROS` at the DICT's end.
+fn given(kind: Kind, operator: Operator) -> bool {
+    match kind {
+        Kind::Top => operator.table() != Table::PrivateDict,
+        Kind::Private => operator.table() == Table::PrivateDict,
+    }
+}
+
+/// Whether `operands` are what `operator` takes: a count it takes, and each
+/// of the kind it takes (Table 6). A SID is an integer of 0 to 65,535; a
+/// boolean 0 or 1; and an offset, a size, a count, an index or a charstring
+/// type ([`whole`]) an integer of 0 or more.
+fn fits(operator: Operator, operands: &[Number]) -> bool {
+    let sid = |n: &Number| matches!(n, Number::Integer(0..=0xFFFF));
+    let whole_number = |n: &Number| matches!(n, Number::Integer(0..));
+    operator.takes(operands.len())
+        && match operator.operands() {
+            Operands::Number if whole(operator) => operands.iter().all(whole_number),
+            Operands::Number | Operands::Array | Operands::Delta => true,
+            Operands::Boolean => operands.iter().all(|n| matches!(n, Number::Integer(0 | 1))),
+            Operands::Sid => operands.iter().all(sid),
+            Operands::SidSidNumber => operands.iter().take(2).all(sid),
+            Operands::NumberNumber => operands.iter().all(whole_number),
+        }
+}
+
+/// Whether `operator`, a number, is an offset, a count, an index or a
+/// charstring type, which is an integer of 0 or more.
+const fn whole(operator: Operator) -> bool {
+    matches!(
+        operator,
+        Operator::Charset
+            | Operator::Encoding
+            | Operator::CharStrings
+            | Operator::CharstringType
+            | Operator::SyntheticBase
+            | Operator::CidCount
+            | Operator::FdArray
+            | Operator::FdSelect
+            | Operator::Subrs
+    )
+}
+
+/// Whether `operator`'s operand `i` is a SID.
+fn is_sid(operator: Operator, i: usize) -> bool {
+    match operator.operands() {
+        Operands::Sid => true,
+        Operands::SidSidNumber => i < 2,
+        _ => false,
+    }
+}
+
+/// Gives a kept SID's faults: one past [`Sid::MAX`], and one that names no
+/// string, past the standard strings and the set's `strings`.
+fn sid<S: Sink<Fault>>(number: Number, place: Place, strings: usize, faults: &mut S) {
+    let Some(sid) = number.integer().and_then(|n| u16::try_from(n).ok()) else {
+        return;
+    };
+    let sid = Sid::new(sid);
+    if sid > Sid::MAX {
+        faults.fault(place, Fault::SidPastMax(sid));
+    }
+    if sid
+        .string_index()
+        .is_some_and(|i| usize::from(i) >= strings)
+    {
+        faults.fault(place, Fault::NoString(sid));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::format;
+    use std::vec;
+    use std::vec::Vec;
+
+    use super::*;
+    use crate::dict::Decimal;
+    use crate::fault::Structure;
+    use crate::fixture::{entry, int, op, real};
+    use crate::limits::Limits;
+
+    /// Where the tests' DICTs are: a Private DICT's at offset 1,000.
+    const AT: usize = 1000;
+
+    /// The strings the tests' set holds: SIDs 391 to 393.
+    const STRINGS: usize = 3;
+
+    /// Reads `bytes` as a DICT of `kind` at [`AT`] under `caps`, with its
+    /// faults.
+    fn read_under(bytes: &[u8], kind: Kind, caps: Caps) -> (Dict<'_>, Vec<(Place, Fault)>) {
+        let structure = match kind {
+            Kind::Top => Structure::TopDictIndex,
+            Kind::Private => Structure::PrivateDict,
+        };
+        let place = Place::new(structure, AT);
+        let context = Context {
+            caps,
+            strings: STRINGS,
+        };
+        let mut faults = Vec::new();
+        let mut budget = Budget::default();
+        let dict = Dict::read(bytes, place, kind, context, &mut budget, &mut faults).unwrap();
+        (dict, faults)
+    }
+
+    /// Reads `bytes` as a DICT of `kind` under the default caps.
+    fn read(bytes: &[u8], kind: Kind) -> (Dict<'_>, Vec<(Place, Fault)>) {
+        read_under(bytes, kind, Caps::DEFAULT)
+    }
+
+    /// A Private DICT's place `offset` bytes into it.
+    fn private(offset: usize) -> Place {
+        Place::new(Structure::PrivateDict, AT + offset)
+    }
+
+    /// A Top DICT's place `offset` bytes into it.
+    fn top(offset: usize) -> Place {
+        Place::new(Structure::TopDictIndex, AT + offset)
+    }
+
+    fn integers(numbers: &[i32]) -> Vec<Number> {
+        numbers.iter().map(|&n| Number::Integer(n)).collect()
+    }
+
+    /// A Top DICT of Appendix D's layout with values of the tests' own, its
+    /// bytes typed by hand from Table 3: what it gives, through each getter.
+    #[test]
+    fn a_top_dict_reads_through_each_getter() {
+        let bytes = [
+            &[0xf8, 0x1b, 0x00][..],                           // 391 version
+            &[0xf8, 0x1c, 0x02],                               // 392 FullName
+            &[0xf8, 0x1d, 0x03],                               // 393 FamilyName
+            &[0xf8, 0x18, 0x04],                               // 388 Weight
+            &[0x1d, 0x00, 0x3d, 0x09, 0x00, 0x0d],             // 4000000 UniqueID
+            &[0x59, 0xfb, 0x5c, 0xf9, 0x1e, 0xf9, 0xb4, 0x05], // FontBBox
+            &[0xe9, 0x11],                                     // 94 CharStrings
+            &[0xb8, 0xf1, 0x12],                               // 45 102 Private
+        ]
+        .concat();
+        assert_eq!(bytes.len(), 31);
+        let (dict, faults) = read(&bytes, Kind::Top);
+        assert_eq!(faults, []);
+        assert_eq!(dict.sid(Operator::Version), Some(Sid::new(391)));
+        assert_eq!(dict.get(Operator::FullName), Some(&integers(&[392])[..]));
+        assert_eq!(dict.sid(Operator::Weight), Some(Sid::new(388)));
+        assert_eq!(dict.integer(Operator::UniqueId), Some(4_000_000));
+        let bbox = [-50, -200, 650, 800];
+        assert_eq!(dict.get(Operator::FontBBox), Some(&integers(&bbox)[..]));
+        assert_eq!(
+            dict.array::<4>(Operator::FontBBox),
+            Some(bbox.map(Number::Integer))
+        );
+        assert_eq!(dict.integer(Operator::CharStrings), Some(94));
+        assert_eq!(dict.get(Operator::Private), Some(&integers(&[45, 102])[..]));
+        assert_eq!(dict.entry(Operator::Private), Some(top(28)));
+        assert_eq!(dict.get(Operator::Notice), None);
+        assert_eq!(dict.bytes(), &bytes[..]);
+        assert_eq!(dict.offset(), AT);
+        let operators: Vec<Operator> = dict.iter().map(|(operator, _)| operator).collect();
+        assert_eq!(
+            operators,
+            [
+                Operator::Version,
+                Operator::FullName,
+                Operator::FamilyName,
+                Operator::Weight,
+                Operator::UniqueId,
+                Operator::FontBBox,
+                Operator::CharStrings,
+                Operator::Private,
+            ]
+        );
+        assert_eq!(dict.held(), 12 * size_of::<Number>());
+    }
+
+    /// Where a DICT lacks an operator, the getters give its default: Table
+    /// 9's and Table 23's, as `default_operands` has them.
+    #[test]
+    fn a_getter_gives_the_default_where_the_dict_lacks_the_operator() {
+        let dict_bytes = [];
+        let (dict, faults) = read(&dict_bytes, Kind::Private);
+        assert_eq!(faults, []);
+        assert_eq!(dict.iter().count(), 0);
+        assert_eq!(dict.get(Operator::BlueScale), None);
+        let blue_scale = Number::Real(Decimal::new(false, 39625, -6));
+        assert_eq!(dict.number(Operator::BlueScale), Some(blue_scale));
+        assert_eq!(dict.integer(Operator::BlueScale), None, "a real");
+        assert_eq!(dict.integer(Operator::BlueShift), Some(7));
+        assert_eq!(dict.boolean(Operator::ForceBold), Some(false));
+        assert_eq!(dict.integer(Operator::CharstringType), Some(2));
+        assert_eq!(dict.number(Operator::StdHw), None, "no default");
+        assert_eq!(dict.number(Operator::FontMatrix), None, "six numbers");
+        let matrix = dict.array::<6>(Operator::FontMatrix).unwrap();
+        assert_eq!(matrix[0], Number::Real(Decimal::new(false, 1, -3)));
+        assert_eq!(dict.array::<4>(Operator::FontMatrix), None);
+        assert_eq!(
+            dict.array::<4>(Operator::FontBBox),
+            Some([Number::Integer(0); 4])
+        );
+        assert_eq!(dict.sid(Operator::Version), None);
+        assert_eq!(dict.held(), 0);
+    }
+
+    /// A given operand is the getters' over the default; a boolean is 0 or 1;
+    /// a SID is an integer of 0 to 65,535.
+    #[test]
+    fn a_getter_gives_what_the_dict_gives() {
+        let bytes = [
+            entry(&[1], Operator::ForceBold),
+            entry(&[3], Operator::BlueShift),
+            [real("0.05"), op(Operator::BlueScale)].concat(),
+        ]
+        .concat();
+        let (dict, faults) = read(&bytes, Kind::Private);
+        assert_eq!(faults, []);
+        assert_eq!(dict.boolean(Operator::ForceBold), Some(true));
+        assert_eq!(dict.integer(Operator::BlueShift), Some(3));
+        let scale = Number::Real(Decimal::new(false, 5, -2));
+        assert_eq!(dict.number(Operator::BlueScale), Some(scale));
+        assert_eq!(dict.boolean(Operator::BlueShift), None, "3 isn't a boolean");
+        assert_eq!(dict.sid(Operator::BlueShift), Some(Sid::new(3)));
+        assert_eq!(
+            dict.array::<1>(Operator::BlueShift),
+            Some([Number::Integer(3)])
+        );
+        assert_eq!(dict.array::<2>(Operator::BlueShift), None);
+    }
+
+    /// A reserved byte among an entry's operands sets it aside whole, those
+    /// after the byte with it, and the next entry reads.
+    #[test]
+    fn a_reserved_byte_sets_its_entry_aside_whole_and_the_next_reads() {
+        for reserved in [22, 23, 24, 25, 26, 27, 31, 255] {
+            let bytes = [
+                int(10),
+                vec![reserved],
+                int(40),
+                op(Operator::StdHw),
+                entry(&[90], Operator::StdVw),
+            ]
+            .concat();
+            let (dict, faults) = read(&bytes, Kind::Private);
+            assert_eq!(faults, [(private(1), Fault::Reserved(reserved))]);
+            assert_eq!(dict.get(Operator::StdHw), None);
+            assert_eq!(dict.integer(Operator::StdVw), Some(90));
+        }
+        // Where the operator itself is reserved, its entry is set aside too.
+        let bytes = [int(10), vec![12, 15], entry(&[90], Operator::StdVw)].concat();
+        let (dict, faults) = read(&bytes, Kind::Private);
+        assert_eq!(faults, [(private(0), Fault::UnknownOperator(0x0c0f))]);
+        assert_eq!(dict.integer(Operator::StdVw), Some(90));
+    }
+
+    /// A matrix of five numbers and a box of three aren't what the operators
+    /// take: set aside, so the getters give the defaults.
+    #[test]
+    fn a_font_matrix_of_five_and_a_font_bbox_of_three_are_operands_faults() {
+        let matrix = entry(&[1, 0, 0, 1, 0], Operator::FontMatrix);
+        let bytes = [matrix.clone(), entry(&[0, 0, 500], Operator::FontBBox)].concat();
+        let (dict, faults) = read(&bytes, Kind::Top);
+        assert_eq!(
+            faults,
+            [
+                (top(0), Fault::Operands(Operator::FontMatrix)),
+                (top(matrix.len()), Fault::Operands(Operator::FontBBox)),
+            ]
+        );
+        assert_eq!(dict.get(Operator::FontMatrix), None);
+        assert_eq!(
+            dict.array::<4>(Operator::FontBBox),
+            Some([Number::Integer(0); 4])
+        );
+    }
+
+    /// Operands of a kind the operator doesn't take: a real for an integer,
+    /// a boolean past 1, a SID past 65,535 or below 0, a negative offset or
+    /// size. Each entry is set aside alone.
+    #[test]
+    fn operands_of_another_kind_set_their_entry_aside() {
+        let cases: [(Vec<u8>, Kind, Operator); 9] = [
+            (
+                [real("1.5"), op(Operator::CharStrings)].concat(),
+                Kind::Top,
+                Operator::CharStrings,
+            ),
+            (
+                entry(&[-1], Operator::CharStrings),
+                Kind::Top,
+                Operator::CharStrings,
+            ),
+            (
+                entry(&[10, -1], Operator::Private),
+                Kind::Top,
+                Operator::Private,
+            ),
+            (
+                entry(&[-1, 10], Operator::Private),
+                Kind::Top,
+                Operator::Private,
+            ),
+            (
+                entry(&[2], Operator::IsFixedPitch),
+                Kind::Top,
+                Operator::IsFixedPitch,
+            ),
+            (
+                entry(&[65_536], Operator::Notice),
+                Kind::Top,
+                Operator::Notice,
+            ),
+            (entry(&[-1], Operator::Notice), Kind::Top, Operator::Notice),
+            (
+                [real("1"), op(Operator::Weight)].concat(),
+                Kind::Top,
+                Operator::Weight,
+            ),
+            (
+                entry(&[-5], Operator::Subrs),
+                Kind::Private,
+                Operator::Subrs,
+            ),
+        ];
+        for (bytes, kind, operator) in cases {
+            let (dict, faults) = read(&bytes, kind);
+            let at = match kind {
+                Kind::Top => top(0),
+                Kind::Private => private(0),
+            };
+            assert_eq!(
+                faults,
+                [(at, Fault::Operands(operator))],
+                "{}",
+                operator.name()
+            );
+            assert_eq!(dict.get(operator), None);
+        }
+        // ROS's supplement is a number of any kind; its two SIDs aren't.
+        let ros = [int(391), int(392), real("1.5"), op(Operator::Ros)].concat();
+        let (dict, faults) = read(&ros, Kind::Top);
+        assert_eq!(faults, []);
+        assert_eq!(dict.get(Operator::Ros).map(<[Number]>::len), Some(3));
+        let (_, faults) = read(&entry(&[391, -2, 0], Operator::Ros), Kind::Top);
+        assert_eq!(faults, [(top(0), Fault::Operands(Operator::Ros))]);
+    }
+
+    /// Of an operator given twice, the later good entry is kept; one set
+    /// aside for a fault of its own displaces none.
+    #[test]
+    fn a_good_entry_is_displaced_by_a_later_good_one_alone() {
+        let first = entry(&[40], Operator::StdHw);
+        let aside = [real("4.0.0"), op(Operator::StdHw)].concat();
+        let bytes = [first.clone(), aside.clone()].concat();
+        let (dict, faults) = read(&bytes, Kind::Private);
+        assert_eq!(faults, [(private(first.len()), Fault::Real)]);
+        assert_eq!(dict.integer(Operator::StdHw), Some(40));
+
+        let later = entry(&[41], Operator::StdHw);
+        let bytes = [first.clone(), aside.clone(), later].concat();
+        let (dict, faults) = read(&bytes, Kind::Private);
+        let second = first.len() + aside.len();
+        assert_eq!(
+            faults,
+            [
+                (private(first.len()), Fault::Real),
+                (private(second), Fault::Repeated(Operator::StdHw)),
+            ]
+        );
+        assert_eq!(dict.integer(Operator::StdHw), Some(41));
+        assert_eq!(dict.entry(Operator::StdHw), Some(private(second)));
+    }
+
+    /// §4's 48 operands an operator takes at the most: 48 read, 49 set
+    /// aside; and under a cap of 2, the tests' and the fuzz bodies', 3 set
+    /// aside and 2 read.
+    #[test]
+    fn forty_eight_operands_are_read_and_forty_nine_refused() {
+        let ones = |count: usize| vec![1; count];
+        let dict_bytes = entry(&ones(48), Operator::StemSnapH);
+        let (dict, faults) = read(&dict_bytes, Kind::Private);
+        assert_eq!(faults, []);
+        assert_eq!(dict.get(Operator::StemSnapH).map(<[Number]>::len), Some(48));
+        assert_eq!(dict.held(), 48 * size_of::<Number>());
+
+        let bytes = [
+            entry(&ones(49), Operator::StemSnapH),
+            entry(&[90], Operator::StdVw),
+        ]
+        .concat();
+        let (dict, faults) = read(&bytes, Kind::Private);
+        assert_eq!(faults, [(private(0), Fault::TooManyOperands { count: 49 })]);
+        assert_eq!(dict.get(Operator::StemSnapH), None);
+        assert_eq!(dict.integer(Operator::StdVw), Some(90));
+
+        // Far past the cap, the count is still the entry's.
+        let (_, faults) = read(&entry(&ones(1000), Operator::StemSnapH), Kind::Private);
+        assert_eq!(
+            faults,
+            [(private(0), Fault::TooManyOperands { count: 1000 })]
+        );
+
+        let small = Caps::DEFAULT.with_dict_operands(2);
+        let dict_bytes = entry(&[1, 2, 3], Operator::StemSnapV);
+        let (dict, faults) = read_under(&dict_bytes, Kind::Private, small);
+        assert_eq!(faults, [(private(0), Fault::TooManyOperands { count: 3 })]);
+        assert_eq!(dict.get(Operator::StemSnapV), None);
+        let dict_bytes = entry(&[1, 2], Operator::StemSnapV);
+        let (dict, faults) = read_under(&dict_bytes, Kind::Private, small);
+        assert_eq!(faults, []);
+        assert_eq!(dict.get(Operator::StemSnapV), Some(&integers(&[1, 2])[..]));
+        // A cap past 48 is 48's.
+        let large = Caps::DEFAULT.with_dict_operands(1000);
+        let (_, faults) = read_under(&entry(&ones(49), Operator::StemSnapH), Kind::Private, large);
+        assert_eq!(faults, [(private(0), Fault::TooManyOperands { count: 49 })]);
+    }
+
+    /// A 20-digit real keeps 19, with a fault where the digit dropped isn't
+    /// 0; an exponent of 2^31 is past an `i32`, a `Real` fault, and the entry
+    /// set aside.
+    #[test]
+    fn a_twenty_digit_real_keeps_nineteen_and_an_exponent_of_two_to_the_31_is_refused() {
+        let lossy = [real("12345678901234567891"), op(Operator::BlueScale)].concat();
+        let (dict, faults) = read(&lossy, Kind::Private);
+        assert_eq!(faults, [(private(0), Fault::DecimalDigits)]);
+        let kept = Number::Real(Decimal::new(false, 1_234_567_890_123_456_789, 1));
+        assert_eq!(dict.number(Operator::BlueScale), Some(kept));
+
+        let exact = [real("12345678901234567890"), op(Operator::BlueScale)].concat();
+        let (dict, faults) = read(&exact, Kind::Private);
+        assert_eq!(faults, []);
+        assert_eq!(dict.number(Operator::BlueScale), Some(kept));
+
+        let past = [
+            real("1E2147483648"),
+            op(Operator::BlueScale),
+            entry(&[3], Operator::BlueShift),
+        ];
+        let dict_bytes = past.concat();
+        let (dict, faults) = read(&dict_bytes, Kind::Private);
+        assert_eq!(faults, [(private(0), Fault::Real)]);
+        assert_eq!(dict.get(Operator::BlueScale), None);
+        assert_eq!(dict.integer(Operator::BlueShift), Some(3));
+        let within = [real("1E2147483647"), op(Operator::BlueScale)].concat();
+        let (dict, faults) = read(&within, Kind::Private);
+        assert_eq!(faults, []);
+        let value = Number::Real(Decimal::new(false, 1, i32::MAX));
+        assert_eq!(dict.number(Operator::BlueScale), Some(value));
+    }
+
+    /// A DICT's end inside a token sets the rest aside; operands with no
+    /// operator after them are set aside at the end.
+    #[test]
+    fn a_cut_token_and_trailing_operands_are_set_aside() {
+        let good = entry(&[90], Operator::StdVw);
+        for cut in [
+            vec![28, 1],
+            vec![29, 0, 0],
+            vec![247],
+            vec![30, 0x12],
+            vec![12],
+        ] {
+            let bytes = [good.clone(), int(5), cut].concat();
+            let (dict, faults) = read(&bytes, Kind::Private);
+            let at = good.len() + int(5).len();
+            assert_eq!(faults, [(private(at), Fault::DictTruncated)], "{bytes:?}");
+            assert_eq!(dict.integer(Operator::StdVw), Some(90));
+        }
+        let bytes = [good.clone(), int(5), int(6)].concat();
+        let (dict, faults) = read(&bytes, Kind::Private);
+        assert_eq!(faults, [(private(good.len()), Fault::TrailingOperands)]);
+        assert_eq!(dict.iter().count(), 1);
+    }
+
+    /// An operator of another DICT is set aside: a Private's in a Top DICT, a
+    /// Top DICT's (and `PostScript`) in a Private, and Table 10's in a Top
+    /// DICT without `ROS`, wherever `ROS` would be.
+    #[test]
+    fn an_operator_of_another_dict_is_misplaced() {
+        let dict_bytes = entry(&[40], Operator::StdHw);
+        let (dict, faults) = read(&dict_bytes, Kind::Top);
+        assert_eq!(faults, [(top(0), Fault::Misplaced(Operator::StdHw))]);
+        assert_eq!(dict.get(Operator::StdHw), None);
+        for operator in [
+            Operator::PostScript,
+            Operator::CharStrings,
+            Operator::CidCount,
+        ] {
+            let dict_bytes = entry(&[391], operator);
+            let (dict, faults) = read(&dict_bytes, Kind::Private);
+            assert_eq!(faults, [(private(0), Fault::Misplaced(operator))]);
+            assert_eq!(dict.get(operator), None);
+        }
+        let count = entry(&[8720], Operator::CidCount);
+        let (dict, faults) = read(&count, Kind::Top);
+        assert_eq!(faults, [(top(0), Fault::Misplaced(Operator::CidCount))]);
+        assert_eq!(dict.get(Operator::CidCount), None);
+        let ros = entry(&[391, 392, 0], Operator::Ros);
+        let dict_bytes = [ros.clone(), count.clone()].concat();
+        let (dict, faults) = read(&dict_bytes, Kind::Top);
+        assert_eq!(faults, []);
+        assert_eq!(dict.integer(Operator::CidCount), Some(8720));
+        // ROS after it: kept both, ROS with a fault of its own.
+        let dict_bytes = [count.clone(), ros].concat();
+        let (dict, faults) = read(&dict_bytes, Kind::Top);
+        assert_eq!(faults, [(top(count.len()), Fault::NotFirst(Operator::Ros))]);
+        assert_eq!(dict.integer(Operator::CidCount), Some(8720));
+        assert!(dict.get(Operator::Ros).is_some());
+    }
+
+    /// `SyntheticBase` not first is kept with a fault, as `ROS` is.
+    #[test]
+    fn synthetic_base_not_first_is_kept() {
+        let version = entry(&[391], Operator::Version);
+        let bytes = [version.clone(), entry(&[0], Operator::SyntheticBase)].concat();
+        let (dict, faults) = read(&bytes, Kind::Top);
+        assert_eq!(
+            faults,
+            [(top(version.len()), Fault::NotFirst(Operator::SyntheticBase))]
+        );
+        assert_eq!(dict.integer(Operator::SyntheticBase), Some(0));
+        let (_, faults) = read(&entry(&[0], Operator::SyntheticBase), Kind::Top);
+        assert_eq!(faults, []);
+    }
+
+    /// `OtherBlues` before `BlueValues`, and `FamilyOtherBlues` before
+    /// `FamilyBlues`: both kept, with a fault at the first.
+    #[test]
+    fn the_other_blues_before_the_blues_are_kept_with_a_fault() {
+        let other = entry(&[-250, -240], Operator::OtherBlues);
+        let family_other = entry(&[-250, -240], Operator::FamilyOtherBlues);
+        let blues = entry(&[-15, 0, 500, 515], Operator::BlueValues);
+        let family = entry(&[-15, 0, 500, 515], Operator::FamilyBlues);
+        let bytes = [
+            other.clone(),
+            blues.clone(),
+            family_other.clone(),
+            family.clone(),
+        ]
+        .concat();
+        let (dict, faults) = read(&bytes, Kind::Private);
+        let second = other.len() + blues.len();
+        assert_eq!(
+            faults,
+            [
+                (private(0), Fault::Order(Operator::OtherBlues)),
+                (private(second), Fault::Order(Operator::FamilyOtherBlues)),
+            ]
+        );
+        assert_eq!(dict.iter().count(), 4);
+        let (_, faults) = read(
+            &[blues, other, family, family_other].concat(),
+            Kind::Private,
+        );
+        assert_eq!(faults, []);
+    }
+
+    /// A kept SID past 64,999 or naming no string is kept with its faults;
+    /// one in an entry set aside draws none.
+    #[test]
+    fn a_kept_sids_faults_are_given_at_it() {
+        let dict_bytes = entry(&[393], Operator::Notice);
+        let (dict, faults) = read(&dict_bytes, Kind::Top);
+        assert_eq!(
+            (faults, dict.sid(Operator::Notice)),
+            (vec![], Some(Sid::new(393)))
+        );
+        let dict_bytes = entry(&[394], Operator::Notice);
+        let (dict, faults) = read(&dict_bytes, Kind::Top);
+        assert_eq!(faults, [(top(0), Fault::NoString(Sid::new(394)))]);
+        assert_eq!(dict.sid(Operator::Notice), Some(Sid::new(394)));
+        let (_, faults) = read(&entry(&[390], Operator::Notice), Kind::Top);
+        assert_eq!(faults, [], "a standard string");
+        let dict_bytes = entry(&[65_535], Operator::Notice);
+        let (dict, faults) = read(&dict_bytes, Kind::Top);
+        let sid = Sid::new(65_535);
+        assert_eq!(
+            faults,
+            [
+                (top(0), Fault::SidPastMax(sid)),
+                (top(0), Fault::NoString(sid))
+            ]
+        );
+        assert_eq!(dict.sid(Operator::Notice), Some(sid));
+        // ROS's two SIDs each at its own operand; its supplement no SID.
+        let bytes = entry(&[400, 401, 70_000], Operator::Ros);
+        let (_, faults) = read(&bytes, Kind::Top);
+        let second = int(400).len();
+        assert_eq!(
+            faults,
+            [
+                (top(0), Fault::NoString(Sid::new(400))),
+                (top(second), Fault::NoString(Sid::new(401))),
+            ]
+        );
+        let (_, faults) = read(
+            &[int(400), vec![22], op(Operator::Notice)].concat(),
+            Kind::Top,
+        );
+        assert_eq!(faults, [(top(int(400).len()), Fault::Reserved(22))]);
+    }
+
+    /// The read charges a unit of work a byte, then a unit an operand kept
+    /// and its memory, and holds that memory: so it reads at those limits
+    /// exactly, and one short of either refuses.
+    #[test]
+    fn the_read_charges_its_bytes_then_its_kept_operands_and_their_memory() {
+        let bytes = [
+            entry(&[-15, 0, 500, 515], Operator::BlueValues),
+            entry(&[40], Operator::StdHw),
+            entry(&[41], Operator::StdHw),
+            [int(1), vec![22], op(Operator::StdVw)].concat(),
+        ]
+        .concat();
+        let kept = 5;
+        let work = bytes.len() as u64 + kept;
+        let working = kept as usize * size_of::<Number>();
+        let read = |limits: Limits| {
+            let mut budget = Budget::new(limits);
+            let place = Place::new(Structure::PrivateDict, AT);
+            let context = Context {
+                caps: Caps::DEFAULT,
+                strings: STRINGS,
+            };
+            let dict = Dict::read(&bytes, place, Kind::Private, context, &mut budget, &mut ());
+            dict.map(|dict| (dict.held(), budget.work_used(), budget.working_used()))
+        };
+        let exact = Limits::DEFAULT.with_work(work).with_working(working);
+        assert_eq!(read(exact), Ok((working, work, working)));
+        let short = exact.with_work(work - 1);
+        assert!(matches!(read(short), Err(Error::Exhausted(_))));
+        let short = exact.with_working(working - 1);
+        assert!(matches!(read(short), Err(Error::Exhausted(_))));
+        // The bytes are charged before they're read.
+        let short = exact.with_work(bytes.len() as u64 - 1);
+        assert!(matches!(read(short), Err(Error::Exhausted(_))));
+    }
+
+    /// It reads the same and does the same work whatever the sink.
+    #[test]
+    fn a_sink_changes_nothing_but_what_it_keeps() {
+        let bytes = [
+            entry(&[394], Operator::Notice),
+            entry(&[40], Operator::StdHw),
+            [int(1), vec![22], op(Operator::Weight)].concat(),
+        ]
+        .concat();
+        let place = Place::new(Structure::TopDictIndex, AT);
+        let context = Context {
+            caps: Caps::DEFAULT,
+            strings: STRINGS,
+        };
+        let mut none = Budget::default();
+        let a = Dict::read(&bytes, place, Kind::Top, context, &mut none, &mut ()).unwrap();
+        let mut kept = Budget::default();
+        let mut faults = Vec::new();
+        let b = Dict::read(&bytes, place, Kind::Top, context, &mut kept, &mut faults).unwrap();
+        assert_eq!(faults.len(), 3);
+        assert_eq!(none.work_used(), kept.work_used());
+        assert_eq!(a.iter().collect::<Vec<_>>(), b.iter().collect::<Vec<_>>());
+    }
+
+    /// Its `Debug` says where it is, its length and its operators: never an
+    /// operand or a byte.
+    #[test]
+    fn debug_gives_its_place_length_and_operators() {
+        let bytes = [
+            entry(&[12_345], Operator::StdHw),
+            entry(&[6_789], Operator::StdVw),
+        ]
+        .concat();
+        let (dict, _) = read(&bytes, Kind::Private);
+        assert_eq!(
+            format!("{dict:?}"),
+            "Dict { structure: PrivateDict, offset: 1000, len: 8, operators: [StdHw, StdVw] }"
+        );
+        let text = format!("{dict:#?}");
+        assert!(!text.contains("12345") && !text.contains("6789"), "{text}");
+    }
+}

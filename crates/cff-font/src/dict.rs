@@ -1,5 +1,6 @@
 //! The operators a CFF DICT names its entries by, as Technical Note #5176
-//! gives them (§4; Tables 9, 10 and 23; Appendix H).
+//! gives them (§4; Tables 9, 10 and 23; Appendix H), and a DICT a font's read
+//! gives, a [`Dict`].
 //!
 //! A DICT is a font's key-value pairs, each written as its value's operands,
 //! numbers, followed by its key, an operator (§4). An operator is one byte,
@@ -10,6 +11,11 @@
 //! (Table 23). Each takes operands of one kind ([`Operands`]), and 24 of them
 //! have a default, which a DICT without the operator implies ([`Number`]s: an
 //! integer, or a real as the exact [`Decimal`] it's written as).
+//!
+//! A [`Dict`] is a DICT read ([`Font::top_dict`](crate::Font::top_dict),
+//! [`Private::dict`](crate::Private::dict)): each operator's operands, where
+//! the DICT gives them and they're what the operator takes
+//! ([`Operator::takes`]), decoded once, at the read.
 //!
 //! ```
 //! use cff_font::dict::{Decimal, Number, Operands, Operator, Table};
@@ -37,8 +43,12 @@ use core::fmt;
 use Number::{Integer, Real};
 
 mod decimal;
+mod read;
+mod token;
 
 pub use decimal::Decimal;
+pub use read::Dict;
+pub(crate) use read::{Context, Kind};
 
 /// Defines `Operator` as written, and `VARIANTS`, every variant in their
 /// order, so that the build holds every variant to a row: a variant added
@@ -63,7 +73,7 @@ macro_rules! operators {
         }
 
         /// Every operator, in the variants' order.
-        const VARIANTS: &[Operator] = &[$(Operator::$variant),*];
+        pub(crate) const VARIANTS: &[Operator] = &[$(Operator::$variant),*];
     };
 }
 
@@ -258,6 +268,26 @@ pub enum Operands {
     NumberNumber,
 }
 
+impl Operands {
+    /// Whether an entry of `count` operands has as many as the kind takes:
+    /// one for a number, a boolean or a SID; one or more for an array or a
+    /// delta, whose length is their count (§4); three for `ROS`'s
+    /// `SidSidNumber` and two for `Private`'s `NumberNumber`. None takes none.
+    ///
+    /// The count alone: [`DICT_OPERANDS`](crate::DICT_OPERANDS) caps every
+    /// entry's apart, and an operator may take fewer than its kind does
+    /// ([`Operator::takes`]).
+    #[must_use]
+    pub const fn takes(self, count: usize) -> bool {
+        match self {
+            Operands::Number | Operands::Boolean | Operands::Sid => count == 1,
+            Operands::Array | Operands::Delta => count >= 1,
+            Operands::SidSidNumber => count == 3,
+            Operands::NumberNumber => count == 2,
+        }
+    }
+}
+
 /// The table of Technical Note #5176 that gives an operator.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -372,6 +402,30 @@ impl Operator {
     #[must_use]
     pub const fn operands(self) -> Operands {
         ROWS[self as usize].operands
+    }
+
+    /// Whether the operator takes an entry of `count` operands: its kind's
+    /// count ([`Operands::takes`]), but six for `FontMatrix` and four for
+    /// `FontBBox`, a matrix and a box as PostScript has them, which their
+    /// defaults are (Table 9), where Table 6 says only "one or more" of an
+    /// array.
+    ///
+    /// ```
+    /// use cff_font::dict::Operator;
+    ///
+    /// assert!(Operator::FontMatrix.takes(6));
+    /// assert!(!Operator::FontMatrix.takes(5));
+    /// assert!(Operator::Xuid.takes(5));
+    /// assert!(Operator::BlueValues.takes(1) && !Operator::BlueValues.takes(0));
+    /// assert!(Operator::Private.takes(2) && !Operator::Private.takes(1));
+    /// ```
+    #[must_use]
+    pub const fn takes(self, count: usize) -> bool {
+        match self {
+            Operator::FontMatrix => count == 6,
+            Operator::FontBBox => count == 4,
+            _ => self.operands().takes(count),
+        }
     }
 
     /// The table that gives the operator.
@@ -522,6 +576,20 @@ const _: () = {
     }
     assert!(count(&ONE_BYTE) == 21, "Appendix H's one-byte operators");
     assert!(count(&TWO_BYTE) == 31, "Appendix H's two-byte operators");
+};
+
+// No operator takes no operand, so a DICT's slot of no operands is one it
+// lacks; and each operator takes its default's count.
+const _: () = {
+    let mut i = 0;
+    while i < VARIANTS.len() {
+        let operator = VARIANTS[i];
+        assert!(!operator.takes(0), "an operator takes no operand");
+        if let Some(default) = operator.default_operands() {
+            assert!(operator.takes(default.len()), "an operator's default");
+        }
+        i += 1;
+    }
 };
 
 /// How many places of a code table hold an operator.
@@ -1087,5 +1155,69 @@ mod tests {
         for code in [0x0100, 0x0B00, 0x0D00, 0x0D09, 0xFF00, u16::MAX] {
             assert_eq!(Operator::from_code(code), None, "{code:#06x}");
         }
+    }
+
+    /// Each kind takes the counts Table 6 and §4 give it, typed here as
+    /// lists apart from `takes`' match: one number, boolean or SID; one or
+    /// more of an array or a delta; three for `ROS` and two for `Private`.
+    #[test]
+    fn each_kind_takes_its_counts() {
+        let kinds: [(Operands, &[usize]); 7] = [
+            (Operands::Number, &[1]),
+            (Operands::Boolean, &[1]),
+            (Operands::Sid, &[1]),
+            (Operands::SidSidNumber, &[3]),
+            (Operands::NumberNumber, &[2]),
+            (
+                Operands::Array,
+                &[1, 2, 3, 4, 5, 6, 7, 47, 48, 49, usize::MAX],
+            ),
+            (
+                Operands::Delta,
+                &[1, 2, 3, 4, 5, 6, 7, 47, 48, 49, usize::MAX],
+            ),
+        ];
+        for (kind, takes) in kinds {
+            for count in [0, 1, 2, 3, 4, 5, 6, 7, 47, 48, 49, usize::MAX] {
+                assert_eq!(
+                    kind.takes(count),
+                    takes.contains(&count),
+                    "{kind:?} of {count}"
+                );
+            }
+        }
+    }
+
+    /// Each operator takes its kind's counts, but `FontMatrix` six and
+    /// `FontBBox` four; and each default is a count its operator takes.
+    #[test]
+    fn each_operator_takes_its_kinds_counts_but_the_matrix_and_the_box() {
+        for operator in every() {
+            for count in 0..=49 {
+                let takes = match operator {
+                    Operator::FontMatrix => count == 6,
+                    Operator::FontBBox => count == 4,
+                    _ => operator.operands().takes(count),
+                };
+                assert_eq!(
+                    operator.takes(count),
+                    takes,
+                    "{} of {count}",
+                    operator.name()
+                );
+            }
+            if let Some(default) = operator.default_operands() {
+                assert!(
+                    operator.takes(default.len()),
+                    "{}'s default",
+                    operator.name()
+                );
+            }
+        }
+        assert!(Operator::Xuid.takes(1) && Operator::Xuid.takes(48));
+        assert!(Operator::StemSnapH.takes(12));
+        assert!(Operator::Ros.takes(3) && !Operator::Ros.takes(2));
+        assert!(!Operator::FontBBox.takes(3) && !Operator::FontBBox.takes(5));
+        assert!(!Operator::FontMatrix.takes(5) && !Operator::FontMatrix.takes(7));
     }
 }

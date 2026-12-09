@@ -1,5 +1,6 @@
 //! Why a call fails.
 
+use crate::dict::Operator;
 use crate::fault::Place;
 use crate::limits::Exhausted;
 
@@ -52,6 +53,39 @@ pub enum Error {
     /// empty, where a set holds at least one font (§7).
     #[error("the font set has no font: its Name INDEX or Top DICT INDEX is empty")]
     NoFont,
+    /// The font asked for ([`FontSet::font`](crate::FontSet::font)) isn't
+    /// one of the set's ([`FontSet::font_count`](crate::FontSet::font_count)).
+    #[error("font {font} of a set of {fonts}")]
+    NoSuchFont {
+        /// The font asked for, from 0.
+        font: usize,
+        /// How many fonts the set holds.
+        fonts: usize,
+    },
+    /// The font's CharStrings INDEX is empty, where a font has a glyph at
+    /// least, `.notdef` (§14). Placed at the INDEX.
+    #[error("the font has no glyph: its {place} is empty")]
+    NoGlyphs {
+        /// The CharStrings INDEX.
+        place: Place,
+    },
+    /// A DICT lacks an operator the font can't be read without: a Top DICT's
+    /// `CharStrings` (§14), where the font's glyphs are. An entry set aside
+    /// for a fault is lacking too.
+    #[error("the font has no {}, which it can't be read without", operator.name())]
+    Missing {
+        /// The operator lacking.
+        operator: Operator,
+    },
+    /// The font is a synthetic font (§17), a base font of the set seen
+    /// through another matrix or encoding, which this reader doesn't read: its
+    /// Top DICT has a `SyntheticBase` operator.
+    #[error("a synthetic font, of base font {base}, which this reader doesn't read")]
+    Synthetic {
+        /// The base font's index among the set's, as its `SyntheticBase`
+        /// gives it.
+        base: i32,
+    },
 }
 
 /// What's wrong with a structure the format can't read
@@ -76,6 +110,11 @@ pub enum Malformed {
     /// would end before it begins (§5). Placed at the offset.
     #[error("an offset less than the one before it")]
     Offsets,
+    /// A DICT's offset to a structure (a Top DICT's `CharStrings` or
+    /// `Private`, a Private DICT's `Subrs`) reaches past the data's end.
+    /// Placed at the DICT entry that gives it.
+    #[error("an offset past the data's end")]
+    Offset,
 }
 
 #[cfg(test)]
@@ -97,11 +136,15 @@ mod tests {
             Error::Truncated { .. } => 2,
             Error::Malformed { .. } => 3,
             Error::NoFont => 4,
+            Error::NoSuchFont { .. } => 5,
+            Error::NoGlyphs { .. } => 6,
+            Error::Missing { .. } => 7,
+            Error::Synthetic { .. } => 8,
         }
     }
 
     /// How many [`variant`] numbers.
-    const ERRORS: usize = 5;
+    const ERRORS: usize = 9;
 
     /// Each malformation's number, as [`variant`] is each error's.
     fn malformation(why: &Malformed) -> usize {
@@ -110,16 +153,23 @@ mod tests {
             Malformed::OffsetSize(_) => 1,
             Malformed::FirstOffset(_) => 2,
             Malformed::Offsets => 3,
+            Malformed::Offset => 4,
         }
     }
 
     /// How many [`malformation`] numbers.
-    const MALFORMATIONS: usize = 4;
+    const MALFORMATIONS: usize = 5;
 
-    /// Reads `data`'s set under `limits`, for its error.
-    fn error(data: &[u8], limits: crate::Limits) -> Error {
+    /// Reads `data`'s set under `limits`, and then its font `font` where
+    /// there's one to read, for the error.
+    fn error(data: &[u8], limits: crate::Limits, font: Option<usize>) -> Error {
         let mut budget = crate::Budget::new(limits);
-        crate::FontSet::read(data, &mut budget, ()).unwrap_err()
+        let set = crate::FontSet::read(data, &mut budget, ());
+        match (set, font) {
+            (Err(error), _) => error,
+            (Ok(set), Some(font)) => set.font(font, &mut budget, ()).unwrap_err(),
+            (Ok(_), None) => panic!("the set reads, and no font is asked for"),
+        }
     }
 
     /// Each error, made by a fixture of its own, at the place the builder says.
@@ -139,10 +189,26 @@ mod tests {
             names: vec![b"A".to_vec()],
             ..Set::default()
         };
+        let no_glyphs = Font {
+            charstrings: Vec::new(),
+            ..Font::default()
+        }
+        .build();
+        let missing = Font {
+            charstrings_entry: false,
+            ..Font::default()
+        }
+        .build();
+        let synthetic = Font {
+            top: vec![fixture::entry(&[0], crate::dict::Operator::SyntheticBase)],
+            ..Font::default()
+        }
+        .build();
         let made = [
             (
                 font.data.clone(),
                 Limits::DEFAULT.with_work(1),
+                None,
                 Error::Exhausted(Exhausted::Work {
                     used: 1,
                     requested: 2,
@@ -152,11 +218,13 @@ mod tests {
             (
                 version.build().data,
                 Limits::DEFAULT,
+                None,
                 Error::Version { major: 2, minor: 1 },
             ),
             (
                 font.data[..3].to_vec(),
                 Limits::DEFAULT,
+                None,
                 Error::Truncated {
                     place: Place::new(Structure::Header, 3),
                 },
@@ -164,16 +232,45 @@ mod tests {
             (
                 short_header,
                 Limits::DEFAULT,
+                None,
                 Error::Malformed {
                     place: Place::new(Structure::Header, fixture::HEADER_SIZE),
                     why: Malformed::HeaderSize(3),
                 },
             ),
-            (no_font.build().data, Limits::DEFAULT, Error::NoFont),
+            (no_font.build().data, Limits::DEFAULT, None, Error::NoFont),
+            (
+                font.data.clone(),
+                Limits::DEFAULT,
+                Some(1),
+                Error::NoSuchFont { font: 1, fonts: 1 },
+            ),
+            (
+                no_glyphs.data.clone(),
+                Limits::DEFAULT,
+                Some(0),
+                Error::NoGlyphs {
+                    place: Place::new(Structure::CharStringsIndex, no_glyphs.charstrings.start),
+                },
+            ),
+            (
+                missing.data,
+                Limits::DEFAULT,
+                Some(0),
+                Error::Missing {
+                    operator: crate::dict::Operator::CharStrings,
+                },
+            ),
+            (
+                synthetic.data,
+                Limits::DEFAULT,
+                Some(0),
+                Error::Synthetic { base: 0 },
+            ),
         ];
         let mut made_each = [false; ERRORS];
-        for (data, limits, made) in made {
-            assert_eq!(error(&data, limits), made);
+        for (data, limits, font, made) in made {
+            assert_eq!(error(&data, limits, font), made);
             made_each[variant(&made)] = true;
         }
         assert_eq!(made_each, [true; ERRORS]);
@@ -213,11 +310,21 @@ mod tests {
                 Place::new(Structure::StringIndex, set.strings.offsets[2]),
                 Malformed::Offsets,
             ),
+            (
+                // The CharStrings entry's five-byte offset, one past the end.
+                changed(&|data| {
+                    let at = font.top_entries[5];
+                    let past = i32::try_from(data.len() + 1).unwrap();
+                    data[at..at + 5].copy_from_slice(&fixture::int5(past));
+                }),
+                Place::new(Structure::TopDictIndex, font.top_entries[5]),
+                Malformed::Offset,
+            ),
         ];
         let mut made_each = [false; MALFORMATIONS];
         for (data, place, why) in made {
             assert_eq!(
-                error(&data, Limits::DEFAULT),
+                error(&data, Limits::DEFAULT, Some(0)),
                 Error::Malformed { place, why }
             );
             made_each[malformation(&why)] = true;

@@ -1,0 +1,968 @@
+//! A font of a set (Technical Note #5176, §§9-16, 18): its Top DICT, its
+//! CharStrings INDEX, and its Private DICT and Local Subrs, each read whole,
+//! once, at the read.
+
+use core::fmt;
+
+use crate::dict::{self, Context, Dict, Kind, Number, Operator};
+use crate::error::{Error, Malformed};
+use crate::fault::{Fault, Place, Sink, Structure};
+use crate::index::Index;
+use crate::limits::Budget;
+use crate::set::FontSet;
+use crate::strings::Sid;
+
+/// One font of a [`FontSet`], read whole by [`FontSet::font`]: its Top DICT
+/// (§9), its CharStrings INDEX (§14), and a name-keyed font's Private DICT
+/// and Local Subrs (§§15-16). A CIDFont (§18) is read as far as its Top DICT
+/// and its charstrings: its Font DICTs, its charset and a name-keyed font's
+/// encoding are for the versions that follow.
+///
+/// Every structure was read and held to the format once, at the read, so its
+/// lookups are `&self`, can't fail, and cost a step a lookup whatever the
+/// font says: an index, or a slice of what the read decoded.
+///
+/// It holds working memory the read charged to its budget, [`Font::held`]:
+/// [`Font::release`] gives it back to a budget that's used again, and a font
+/// dropped without it leaves it charged. So it isn't `Clone`. Its `Debug`
+/// gives its counts and where things are, never a byte of the data: its name
+/// by its length.
+pub struct Font<'a> {
+    /// The font's index in its set.
+    index: usize,
+    /// Its name, as the Name INDEX stores it.
+    name: &'a [u8],
+    /// Its Top DICT.
+    top: Dict<'a>,
+    /// Whether its Top DICT has `ROS` (§18).
+    cid: bool,
+    /// Its CharStrings INDEX.
+    charstrings: Index<'a>,
+    /// The set's Global Subr INDEX, with the font's bias.
+    global_subrs: Subrs<'a>,
+    /// The set's String INDEX.
+    strings: Index<'a>,
+    /// A name-keyed font's Private DICT.
+    private: Option<Private<'a>>,
+    /// The working memory its tables hold.
+    held: usize,
+}
+
+impl<'a> Font<'a> {
+    /// The font's index in its set, from 0.
+    #[must_use]
+    pub const fn index(&self) -> usize {
+        self.index
+    }
+
+    /// The font's name, its PostScript FontName or CIDFontName, as the Name
+    /// INDEX stores it ([`FontSet::name`]).
+    #[must_use]
+    pub const fn name(&self) -> &'a [u8] {
+        self.name
+    }
+
+    /// The font's Top DICT (§9).
+    #[must_use]
+    pub const fn top_dict(&self) -> &Dict<'a> {
+        &self.top
+    }
+
+    /// Whether it's a CIDFont: its Top DICT has `ROS` (§18).
+    #[must_use]
+    pub const fn is_cid(&self) -> bool {
+        self.cid
+    }
+
+    /// The font's matrix, its Top DICT's `FontMatrix`, or Table 9's default,
+    /// `0.001 0 0 0.001 0 0`.
+    #[must_use]
+    pub fn font_matrix(&self) -> [Number; 6] {
+        self.top.array(Operator::FontMatrix).unwrap_or(FONT_MATRIX)
+    }
+
+    /// The font's bounding box, its Top DICT's `FontBBox`, or Table 9's
+    /// default, `0 0 0 0`.
+    #[must_use]
+    pub fn font_bbox(&self) -> [Number; 4] {
+        self.top.array(Operator::FontBBox).unwrap_or(FONT_BBOX)
+    }
+
+    /// The format of the font's charstrings, its Top DICT's
+    /// `CharstringType`, 2 by default (§14): 2 for Type 2's, the one this
+    /// crate's charstrings are, and 1 for Type 1's.
+    #[must_use]
+    pub fn charstring_type(&self) -> i32 {
+        charstring_type(&self.top)
+    }
+
+    /// How many glyphs the font has, its CharStrings INDEX's count (§14): one
+    /// at the least, `.notdef`.
+    #[must_use]
+    pub const fn glyph_count(&self) -> usize {
+        self.charstrings.len()
+    }
+
+    /// The font's CharStrings INDEX (§14): its glyphs' charstrings, by GID.
+    #[must_use]
+    pub const fn charstrings(&self) -> &Index<'a> {
+        &self.charstrings
+    }
+
+    /// Glyph `gid`'s charstring, its bytes: what they say is a later
+    /// version's to read. `None` for a GID past the last.
+    #[must_use]
+    pub fn charstring(&self, gid: u16) -> Option<&'a [u8]> {
+        self.charstrings.get(usize::from(gid))
+    }
+
+    /// The set's Global Subr INDEX, with the bias this font's charstrings
+    /// call it with (§16).
+    #[must_use]
+    pub const fn global_subrs(&self) -> Subrs<'a> {
+        self.global_subrs
+    }
+
+    /// The string `sid` names (§10), as [`FontSet::string`] gives it.
+    #[must_use]
+    pub fn string(&self, sid: Sid) -> Option<&'a [u8]> {
+        match sid.standard() {
+            Some(string) => Some(string),
+            None => self.strings.get(usize::from(sid.string_index()?)),
+        }
+    }
+
+    /// How many Private DICTs the font has: one for a name-keyed font. This
+    /// version reads no CIDFont's Font DICTs, whose Private DICTs a CIDFont's
+    /// are (§18), so it gives 0 for one.
+    #[must_use]
+    pub const fn fd_count(&self) -> usize {
+        match self.private {
+            Some(_) => 1,
+            None => 0,
+        }
+    }
+
+    /// The index of the Font DICT glyph `gid` takes (§19): 0 for each glyph of
+    /// a name-keyed font, whose one Private DICT serves them all; `None` for
+    /// a GID past the last, and for a CIDFont's glyph, as this version reads
+    /// no FDSelect.
+    #[must_use]
+    pub fn fd_index(&self, gid: u16) -> Option<u8> {
+        (self.private.is_some() && usize::from(gid) < self.glyph_count()).then_some(0)
+    }
+
+    /// The Private DICT `fd` (§15): a name-keyed font's own at 0. `None` for
+    /// another `fd`, and for a CIDFont, whose Font DICTs this version doesn't
+    /// read.
+    #[must_use]
+    pub fn private(&self, fd: usize) -> Option<&Private<'a>> {
+        match fd {
+            0 => self.private.as_ref(),
+            _ => None,
+        }
+    }
+
+    /// The Private DICT glyph `gid` takes ([`Font::fd_index`]).
+    #[must_use]
+    pub fn private_for(&self, gid: u16) -> Option<&Private<'a>> {
+        self.private(usize::from(self.fd_index(gid)?))
+    }
+
+    /// The bytes of working memory the font's tables hold, which its read
+    /// charged to the budget and holds charged until [`Font::release`] gives
+    /// them back.
+    #[must_use]
+    pub const fn held(&self) -> usize {
+        self.held
+    }
+
+    /// Drops the font and gives `budget` back the working memory it holds,
+    /// [`Font::held`]: `budget` is the one its read charged, or one that
+    /// stands for it. It takes the font, so its memory is given back once,
+    /// and not while it's held.
+    pub fn release(self, budget: &mut Budget) {
+        budget.release_working(self.held);
+    }
+}
+
+/// Its place in its set, its name's length, its kind and counts, and the
+/// memory it holds: never a byte of the data.
+impl fmt::Debug for Font<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Font")
+            .field("index", &self.index)
+            .field("name_len", &self.name.len())
+            .field("cid", &self.cid)
+            .field("top", &self.top)
+            .field("charstrings", &self.charstrings)
+            .field("global_subrs", &self.global_subrs)
+            .field("private", &self.private)
+            .field("held", &self.held)
+            .finish()
+    }
+}
+
+/// A Private DICT (§15), and the Local Subr INDEX its `Subrs` gives (§16).
+///
+/// It isn't `Clone`: its DICT holds working memory its font's read charged.
+/// Its `Debug` holds no byte of the data, as its DICT's and INDEX's don't.
+#[derive(Debug)]
+pub struct Private<'a> {
+    /// The DICT.
+    dict: Dict<'a>,
+    /// Its Local Subrs, where it has `Subrs`.
+    local_subrs: Option<Subrs<'a>>,
+}
+
+impl<'a> Private<'a> {
+    /// The DICT (§15): of no bytes, at offset 0, for a font without one
+    /// ([`Fault::NoPrivate`]).
+    #[must_use]
+    pub const fn dict(&self) -> &Dict<'a> {
+        &self.dict
+    }
+
+    /// The Local Subr INDEX its `Subrs` gives, with the bias its glyphs'
+    /// charstrings call it with (§16); `None` where it has no `Subrs`, as a
+    /// font without local subrs has none.
+    #[must_use]
+    pub const fn local_subrs(&self) -> Option<Subrs<'a>> {
+        self.local_subrs
+    }
+
+    /// The width a glyph of it has where its charstring gives none, its
+    /// `defaultWidthX`, 0 by default (§15).
+    #[must_use]
+    pub fn default_width_x(&self) -> Number {
+        self.dict
+            .number(Operator::DefaultWidthX)
+            .unwrap_or(Number::Integer(0))
+    }
+
+    /// What a glyph's charstring's width is added to, its `nominalWidthX`, 0
+    /// by default (§15).
+    #[must_use]
+    pub fn nominal_width_x(&self) -> Number {
+        self.dict
+            .number(Operator::NominalWidthX)
+            .unwrap_or(Number::Integer(0))
+    }
+
+    /// The working memory its DICT holds.
+    const fn held(&self) -> usize {
+        self.dict.held()
+    }
+}
+
+/// A Subr INDEX (§16), local or global, with the bias a charstring's
+/// `callsubr` or `callgsubr` operand is added to, to number its subroutine.
+///
+/// Its `Debug` gives its INDEX's place and counts, and its bias, never a byte
+/// of the data.
+#[derive(Clone, Copy, Debug)]
+pub struct Subrs<'a> {
+    /// The INDEX.
+    index: Index<'a>,
+    /// Its bias.
+    bias: u16,
+}
+
+impl<'a> Subrs<'a> {
+    /// `index`, with the bias §16 gives its count for charstrings of
+    /// `charstring_type`: 0 for Type 1's, and otherwise 107 for fewer than
+    /// 1,240 subroutines, 1,131 for fewer than 33,900, and 32,768 for more.
+    pub(crate) const fn new(index: Index<'a>, charstring_type: i32) -> Subrs<'a> {
+        let count = index.len();
+        let bias = if charstring_type == 1 {
+            0
+        } else if count < 1240 {
+            107
+        } else if count < 33_900 {
+            1131
+        } else {
+            32_768
+        };
+        Subrs { index, bias }
+    }
+
+    /// The INDEX, by the subroutines' own indexes.
+    #[must_use]
+    pub const fn index(&self) -> &Index<'a> {
+        &self.index
+    }
+
+    /// The bias (§16).
+    #[must_use]
+    pub const fn bias(&self) -> u16 {
+        self.bias
+    }
+
+    /// The subroutine a charstring calls by `number`, its `callsubr` or
+    /// `callgsubr` operand: the INDEX's object at `number` and the bias.
+    /// `None` where that's past either end.
+    #[must_use]
+    pub fn get(&self, number: i32) -> Option<&'a [u8]> {
+        let i = i64::from(number) + i64::from(self.bias);
+        self.index.get(usize::try_from(i).ok()?)
+    }
+}
+
+/// Table 9's `FontMatrix`, `0.001 0 0 0.001 0 0`.
+const FONT_MATRIX: [Number; 6] = {
+    let thousandth = Number::Real(dict::Decimal::new(false, 1, -3));
+    let zero = Number::Integer(0);
+    [thousandth, zero, zero, thousandth, zero, zero]
+};
+
+/// Table 9's `FontBBox`, `0 0 0 0`.
+const FONT_BBOX: [Number; 4] = [Number::Integer(0); 4];
+
+/// `top`'s `CharstringType`, or its default, 2: an integer, as the read holds
+/// it to one.
+fn charstring_type(top: &Dict<'_>) -> i32 {
+    top.integer(Operator::CharstringType).unwrap_or(2)
+}
+
+/// Reads `set`'s font `index`, giving back the working memory it charged
+/// where it fails.
+pub(crate) fn read<'a, S: Sink<Fault>>(
+    set: &FontSet<'a>,
+    index: usize,
+    budget: &mut Budget,
+    faults: &mut S,
+) -> Result<Font<'a>, Error> {
+    let before = budget.working_used();
+    let font = read_font(set, index, budget, faults);
+    if font.is_err() {
+        // What the call charged and holds no more, as what it made is dropped.
+        let charged = budget.working_used().saturating_sub(before);
+        budget.release_working(charged);
+    }
+    font
+}
+
+/// [`read`]'s reading, which may fail with working memory still charged.
+fn read_font<'a, S: Sink<Fault>>(
+    set: &FontSet<'a>,
+    index: usize,
+    budget: &mut Budget,
+    faults: &mut S,
+) -> Result<Font<'a>, Error> {
+    let data = set.data();
+    let fonts = set.font_count();
+    let (Some(name), Some(top), Some(offset)) = (
+        set.name(index),
+        set.top_dicts().get(index),
+        set.top_dicts().offset(index),
+    ) else {
+        return Err(Error::NoSuchFont { font: index, fonts });
+    };
+    let context = Context {
+        caps: set.caps(),
+        strings: set.strings().len(),
+    };
+    let place = Place::new(Structure::TopDictIndex, offset);
+    let top = Dict::read(top, place, Kind::Top, context, budget, faults)?;
+    if let Some(base) = top.integer(Operator::SyntheticBase) {
+        return Err(Error::Synthetic { base });
+    }
+    let cid = top.get(Operator::Ros).is_some();
+
+    let charstrings = match top.integer(Operator::CharStrings) {
+        Some(at) => at,
+        None => {
+            let operator = Operator::CharStrings;
+            return Err(Error::Missing { operator });
+        }
+    };
+    let at = offset_in(data, charstrings, &top, Operator::CharStrings)?;
+    let charstrings = Index::read(data, at, Structure::CharStringsIndex, budget)?;
+    if charstrings.is_empty() {
+        let place = Place::new(Structure::CharStringsIndex, charstrings.start());
+        return Err(Error::NoGlyphs { place });
+    }
+    let charstring_type = charstring_type(&top);
+    let global_subrs = Subrs::new(*set.global_subrs(), charstring_type);
+
+    // A CIDFont's Private DICTs are its Font DICTs', which this version
+    // doesn't read.
+    let private = match cid {
+        true => None,
+        false => Some(private(data, &top, context, budget, faults)?),
+    };
+    let held = top.held() + private.as_ref().map_or(0, Private::held);
+    Ok(Font {
+        index,
+        name,
+        top,
+        cid,
+        charstrings,
+        global_subrs,
+        strings: *set.strings(),
+        private,
+        held,
+    })
+}
+
+/// Reads the Private DICT `dict`'s `Private` gives (§15), and the Local
+/// Subrs its `Subrs` gives (§16); one of no bytes where `dict` has no
+/// `Private`, with [`Fault::NoPrivate`].
+fn private<'a, S: Sink<Fault>>(
+    data: &'a [u8],
+    dict: &Dict<'a>,
+    context: Context,
+    budget: &mut Budget,
+    faults: &mut S,
+) -> Result<Private<'a>, Error> {
+    let given = match dict.get(Operator::Private) {
+        Some(&[Number::Integer(size), Number::Integer(offset)]) => Some((size, offset)),
+        _ => None,
+    };
+    let Some((size, offset)) = given else {
+        faults.fault(dict.place(), Fault::NoPrivate);
+        let dict = Dict::empty(Place::new(Structure::PrivateDict, 0));
+        let local_subrs = None;
+        return Ok(Private { dict, local_subrs });
+    };
+    let start = offset_in(data, offset, dict, Operator::Private)?;
+    let truncated = Error::Truncated {
+        place: Place::new(Structure::PrivateDict, start),
+    };
+    // The size is a whole number, as the offset is: the read holds both.
+    let size = usize::try_from(size).map_err(|_| truncated.clone())?;
+    let end = start.checked_add(size).ok_or(truncated.clone())?;
+    let bytes = data.get(start..end).ok_or(truncated)?;
+    let place = Place::new(Structure::PrivateDict, start);
+    let private = Dict::read(bytes, place, Kind::Private, context, budget, faults)?;
+    let local_subrs = match private.integer(Operator::Subrs) {
+        None => None,
+        Some(subrs) => {
+            // An offset from the Private DICT's first byte (§15).
+            let at = usize::try_from(subrs)
+                .ok()
+                .and_then(|subrs| start.checked_add(subrs))
+                .filter(|&at| at <= data.len());
+            let Some(at) = at else {
+                let place = private.entry(Operator::Subrs).unwrap_or(place);
+                let why = Malformed::Offset;
+                return Err(Error::Malformed { place, why });
+            };
+            let index = Index::read(data, at, Structure::LocalSubrIndex, budget)?;
+            Some(Subrs::new(index, charstring_type(dict)))
+        }
+    };
+    Ok(Private {
+        dict: private,
+        local_subrs,
+    })
+}
+
+/// `offset`, `dict`'s `operator`'s, from the data's first byte, where it's
+/// no further than the data's end; or [`Malformed::Offset`] at the entry.
+fn offset_in(
+    data: &[u8],
+    offset: i32,
+    dict: &Dict<'_>,
+    operator: Operator,
+) -> Result<usize, Error> {
+    match usize::try_from(offset) {
+        Ok(at) if at <= data.len() => Ok(at),
+        _ => {
+            let place = dict.entry(operator).unwrap_or(dict.place());
+            let why = Malformed::Offset;
+            Err(Error::Malformed { place, why })
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::mem::size_of;
+    use std::format;
+    use std::vec;
+    use std::vec::Vec;
+
+    use super::*;
+    use crate::dict::Decimal;
+    use crate::fixture::{self, Font as Built, FontAt, entry, int5};
+    use crate::limits::{Caps, Exhausted, Limits};
+
+    /// Reads `data`'s set, then its font `font`, on one budget of `limits`:
+    /// the font or its error, the faults of both, and the budget after.
+    fn read_font(
+        data: &[u8],
+        font: usize,
+        limits: Limits,
+    ) -> (Result<Font<'_>, Error>, Vec<(Place, Fault)>, Budget) {
+        let mut budget = Budget::new(limits);
+        let mut faults = Vec::new();
+        let set = FontSet::read(data, &mut budget, &mut faults).unwrap();
+        let font = set.font(font, &mut budget, &mut faults);
+        (font, faults, budget)
+    }
+
+    /// Reads `data`'s first font under the default limits, with no fault.
+    fn clean(data: &[u8]) -> Font<'_> {
+        let (font, faults, _) = read_font(data, 0, Limits::DEFAULT);
+        assert_eq!(faults, []);
+        font.unwrap()
+    }
+
+    /// The default fixture with `subrs` local subrs.
+    fn with_subrs(subrs: Vec<Vec<u8>>) -> FontAt {
+        Built {
+            subrs,
+            ..Built::default()
+        }
+        .build()
+    }
+
+    /// The bytes of the five-byte offset at `at`, the second operand of the
+    /// Private entry or the first of another, set to `value`.
+    fn set_int5(data: &mut [u8], at: usize, value: usize) {
+        let value = i32::try_from(value).unwrap();
+        data[at..at + 5].copy_from_slice(&int5(value));
+    }
+
+    #[test]
+    fn the_default_font_reads_whole() {
+        let built = Built::default().build();
+        let font = clean(&built.data);
+        assert_eq!((font.index(), font.name()), (0, Built::NAME));
+        assert!(!font.is_cid());
+        assert_eq!(font.top_dict().offset(), built.top);
+        assert_eq!(font.top_dict().bytes(), &built.top_dict[..]);
+        assert_eq!(font.glyph_count(), 2);
+        assert_eq!(font.charstrings().start(), built.charstrings.start);
+        assert_eq!(font.charstring(0), Some(&[14][..]));
+        assert_eq!(font.charstring(1), Some(&[14][..]));
+        assert_eq!(font.charstring(2), None);
+        assert_eq!(font.charstring_type(), 2);
+        let thousandth = Number::Real(Decimal::new(false, 1, -3));
+        let zero = Number::Integer(0);
+        assert_eq!(
+            font.font_matrix(),
+            [thousandth, zero, zero, thousandth, zero, zero]
+        );
+        assert_eq!(font.font_bbox(), [-50, -200, 650, 800].map(Number::Integer));
+        assert_eq!(font.string(Sid::new(391)), Some(Built::STRINGS[0]));
+        assert_eq!(font.string(Sid::new(0)), Some(&b".notdef"[..]));
+        assert_eq!(font.string(Sid::new(394)), None);
+        let global = font.global_subrs();
+        assert_eq!((global.index().len(), global.bias()), (0, 107));
+
+        assert_eq!(font.fd_count(), 1);
+        assert_eq!(font.fd_index(0), Some(0));
+        assert_eq!(font.fd_index(1), Some(0));
+        assert_eq!(font.fd_index(2), None);
+        assert!(font.private(1).is_none());
+        assert!(font.private_for(2).is_none());
+        let private = font.private_for(1).unwrap();
+        assert_eq!(private.dict().offset(), built.private);
+        assert_eq!(private.dict().integer(Operator::StdHw), Some(40));
+        assert_eq!(private.default_width_x(), Number::Integer(300));
+        assert_eq!(private.nominal_width_x(), Number::Integer(0));
+        assert!(private.local_subrs().is_none());
+        // The Top DICT keeps 11 operands, the Private 7.
+        assert_eq!(font.held(), 18 * size_of::<Number>());
+    }
+
+    /// The Private DICT's Subrs is an offset from its own first byte (§15).
+    #[test]
+    fn local_subrs_are_read_from_the_private_dicts_offset() {
+        let subrs = vec![vec![11], vec![139, 11], vec![140, 140, 11]];
+        let built = with_subrs(subrs.clone());
+        let font = clean(&built.data);
+        let local = font.private(0).unwrap().local_subrs().unwrap();
+        assert_eq!(local.index().start(), built.subrs.as_ref().unwrap().start);
+        assert_eq!((local.index().len(), local.bias()), (3, 107));
+        // Both ends of the biased range, and past each.
+        assert_eq!(local.get(-107), Some(&subrs[0][..]));
+        assert_eq!(local.get(-105), Some(&subrs[2][..]));
+        assert_eq!(local.get(-108), None);
+        assert_eq!(local.get(-104), None);
+        assert_eq!(local.get(i32::MIN), None);
+        assert_eq!(local.get(i32::MAX), None);
+    }
+
+    /// An INDEX of `count` subrs, each of no bytes.
+    fn subrs_of(count: usize) -> Vec<u8> {
+        let mut data = Vec::new();
+        fixture::index(&mut data, &vec![&[][..]; count], 1);
+        data
+    }
+
+    /// §16's bias, at each edge of its counts, and 0 for Type 1
+    /// charstrings.
+    #[test]
+    fn the_bias_is_section_16s_at_each_edge() {
+        let edges = [
+            (0, 107),
+            (1, 107),
+            (1239, 107),
+            (1240, 1131),
+            (33_899, 1131),
+            (33_900, 32_768),
+            (65_535, 32_768),
+        ];
+        for (count, bias) in edges {
+            let data = subrs_of(count);
+            let index = Index::read(&data, 0, Structure::LocalSubrIndex, &mut Budget::default());
+            let index = index.unwrap();
+            assert_eq!(Subrs::new(index, 2).bias(), bias, "{count} subrs");
+            assert_eq!(Subrs::new(index, 1).bias(), 0, "{count} Type 1 subrs");
+            // The first subr is the bias's negative, and the last the count
+            // less the bias and 1.
+            let subrs = Subrs::new(index, 2);
+            let bias = i32::from(bias);
+            let count = i32::try_from(count).unwrap();
+            assert_eq!(subrs.get(-bias).is_some(), count > 0);
+            assert_eq!(subrs.get(-bias - 1), None);
+            assert_eq!(subrs.get(count - bias - 1).is_some(), count > 0);
+            assert_eq!(subrs.get(count - bias), None);
+        }
+    }
+
+    /// The bias through a font: its local subrs' count, and its global
+    /// subrs' count with its `CharstringType`.
+    #[test]
+    fn a_fonts_bias_is_its_subrs_counts_and_its_charstring_type() {
+        let font = with_subrs(vec![vec![11]; 1240]);
+        let local = clean(&font.data).private(0).unwrap().local_subrs().unwrap();
+        assert_eq!((local.index().len(), local.bias()), (1240, 1131));
+        assert_eq!(local.get(-1131), Some(&[11][..]));
+        assert_eq!(local.get(108), Some(&[11][..]));
+        assert_eq!(local.get(109), None);
+        let font = with_subrs(vec![vec![11]; 1239]);
+        let local = clean(&font.data).private(0).unwrap().local_subrs().unwrap();
+        assert_eq!(local.bias(), 107);
+
+        let type_1 = Built {
+            top: vec![entry(&[1], Operator::CharstringType)],
+            subrs: vec![vec![11]],
+            set: fixture::Set {
+                global_subrs: vec![vec![11]; 1240],
+                ..Built::default().set
+            },
+            ..Built::default()
+        }
+        .build();
+        let font = clean(&type_1.data);
+        assert_eq!(font.charstring_type(), 1);
+        assert_eq!(font.global_subrs().bias(), 0);
+        assert_eq!(font.private(0).unwrap().local_subrs().unwrap().bias(), 0);
+        assert_eq!(font.global_subrs().get(0), Some(&[11][..]));
+    }
+
+    /// A CIDFont is read as far as its Top DICT and its charstrings: no
+    /// Private DICT, and no `NoPrivate` for its lack.
+    #[test]
+    fn a_cid_font_reads_its_top_dict_and_charstrings_alone() {
+        let built = Built {
+            top: vec![
+                entry(&[392, 393, 0], Operator::Ros),
+                entry(&[8720], Operator::CidCount),
+                entry(&[388], Operator::Weight),
+            ],
+            private_entry: false,
+            ..Built::default()
+        }
+        .build();
+        let font = clean(&built.data);
+        assert!(font.is_cid());
+        assert_eq!(font.top_dict().integer(Operator::CidCount), Some(8720));
+        assert_eq!(font.glyph_count(), 2);
+        assert_eq!(font.fd_count(), 0);
+        assert_eq!(font.fd_index(0), None);
+        assert!(font.private(0).is_none());
+        assert!(font.private_for(0).is_none());
+        // Only the Top DICT's kept operands are held: ROS 3, CIDCount, Weight
+        // and CharStrings.
+        assert_eq!(font.held(), 6 * size_of::<Number>());
+    }
+
+    /// A name-keyed font without `Private` reads one of no bytes, with the
+    /// defaults; one of a length of 0 is no fault.
+    #[test]
+    fn a_missing_or_empty_private_dict_gives_the_defaults() {
+        let none = Built {
+            private_entry: false,
+            ..Built::default()
+        }
+        .build();
+        let (font, faults, _) = read_font(&none.data, 0, Limits::DEFAULT);
+        let font = font.unwrap();
+        assert_eq!(
+            faults,
+            [(
+                Place::new(Structure::TopDictIndex, none.top),
+                Fault::NoPrivate
+            )]
+        );
+        let private = font.private(0).unwrap();
+        assert_eq!(
+            (private.dict().offset(), private.dict().bytes()),
+            (0, &[][..])
+        );
+        assert_eq!(private.default_width_x(), Number::Integer(0));
+        assert!(private.local_subrs().is_none());
+
+        let empty = Built {
+            private: Vec::new(),
+            ..Built::default()
+        }
+        .build();
+        let font = clean(&empty.data);
+        let private = font.private(0).unwrap();
+        assert_eq!(
+            (private.dict().offset(), private.dict().bytes().len()),
+            (empty.private, 0)
+        );
+        assert_eq!(private.default_width_x(), Number::Integer(0));
+    }
+
+    /// Each font of a set reads apart, its own index its own.
+    #[test]
+    fn each_font_of_a_set_reads() {
+        let built = Built {
+            names: vec![b"Fixture-A".to_vec(), b"Fixture-B".to_vec()],
+            ..Built::default()
+        }
+        .build();
+        let (second, faults, _) = read_font(&built.data, 1, Limits::DEFAULT);
+        assert_eq!(faults, []);
+        let second = second.unwrap();
+        assert_eq!((second.index(), second.name()), (1, &b"Fixture-B"[..]));
+        assert_eq!(second.top_dict().offset(), built.set.top_dicts.objects[1]);
+    }
+
+    /// The work a font's read used under an ample budget is a limit it reads
+    /// at, and one unit less refuses; so too the working memory it holds.
+    #[test]
+    fn work_and_working_at_their_limits_exactly_and_one_short() {
+        let built = with_subrs(vec![vec![11], vec![11]]);
+        let (font, _, budget) = read_font(&built.data, 0, Limits::DEFAULT);
+        let held = font.unwrap().held();
+        let work = budget.work_used();
+        assert_eq!(budget.working_used(), held);
+
+        let exact = Limits::DEFAULT.with_work(work).with_working(held);
+        let (font, _, budget) = read_font(&built.data, 0, exact);
+        assert_eq!(font.map(|font| font.held()), Ok(held));
+        assert_eq!((budget.work_used(), budget.working_used()), (work, held));
+
+        let (font, _, budget) = read_font(&built.data, 0, exact.with_work(work - 1));
+        assert!(matches!(
+            font,
+            Err(Error::Exhausted(Exhausted::Work { .. }))
+        ));
+        assert_eq!(budget.working_used(), 0, "what it charged is given back");
+
+        let (font, _, budget) = read_font(&built.data, 0, exact.with_working(held - 1));
+        assert!(matches!(
+            font,
+            Err(Error::Exhausted(Exhausted::Working { .. }))
+        ));
+        assert_eq!(budget.working_used(), 0);
+    }
+
+    /// `release` gives back what the font holds, as the budget had it before
+    /// the read, whatever else the budget holds.
+    #[test]
+    fn release_gives_back_what_the_font_holds() {
+        let built = with_subrs(vec![vec![11]]);
+        let mut budget = Budget::default();
+        let set = FontSet::read(&built.data, &mut budget, ()).unwrap();
+        let first = set.font(0, &mut budget, ()).unwrap();
+        let held = first.held();
+        assert_eq!(budget.working_used(), held);
+        let second = set.font(0, &mut budget, ()).unwrap();
+        assert_eq!(budget.working_used(), 2 * held);
+        first.release(&mut budget);
+        assert_eq!(budget.working_used(), held);
+        second.release(&mut budget);
+        assert_eq!(budget.working_used(), 0);
+    }
+
+    /// A call that fails part-way, with DICTs read and charged, gives back
+    /// what it charged before it returns its error, and nothing else.
+    #[test]
+    fn a_call_that_fails_part_way_gives_back_what_it_charged() {
+        let built = with_subrs(vec![vec![11]]);
+        let private_entry = built.top_entries[6];
+        let subrs_entry = *built.private_entries.last().unwrap();
+        let len = built.data.len();
+        let mut private_past = built.data.clone();
+        set_int5(&mut private_past, private_entry + 5, len + 1);
+        let mut private_cut = built.data.clone();
+        set_int5(&mut private_cut, private_entry, len - built.private + 1);
+        let mut subrs_past = built.data.clone();
+        let past = len - built.private + 1;
+        set_int5(&mut subrs_past, subrs_entry, past);
+        let subrs_cut = built.data[..len - 1].to_vec();
+        let cases = [
+            (
+                private_past,
+                Error::Malformed {
+                    place: Place::new(Structure::TopDictIndex, private_entry),
+                    why: Malformed::Offset,
+                },
+            ),
+            (
+                private_cut,
+                Error::Truncated {
+                    place: Place::new(Structure::PrivateDict, built.private),
+                },
+            ),
+            (
+                subrs_past,
+                Error::Malformed {
+                    place: Place::new(Structure::PrivateDict, subrs_entry),
+                    why: Malformed::Offset,
+                },
+            ),
+            (
+                subrs_cut,
+                Error::Truncated {
+                    place: Place::new(Structure::LocalSubrIndex, built.subrs.unwrap().objects[0]),
+                },
+            ),
+        ];
+        let good = Built::default().build();
+        for (data, error) in cases {
+            let mut budget = Budget::default();
+            let kept = FontSet::read(&good.data, &mut budget, ()).unwrap();
+            let kept = kept.font(0, &mut budget, ()).unwrap();
+            let before = budget.working_used();
+            assert_eq!(before, kept.held());
+            let set = FontSet::read(&data, &mut budget, ()).unwrap();
+            assert_eq!(set.font(0, &mut budget, ()).unwrap_err(), error);
+            assert_eq!(budget.working_used(), before, "{error}");
+            kept.release(&mut budget);
+            assert_eq!(budget.working_used(), 0);
+        }
+    }
+
+    /// A set's fonts read under its caps: a Private DICT entry of three
+    /// operands is set aside under a cap of 2.
+    #[test]
+    fn a_font_is_read_under_its_sets_caps() {
+        let built = Built {
+            top: Vec::new(),
+            private: vec![entry(&[1, 2, 3], Operator::StemSnapH)],
+            ..Built::default()
+        }
+        .build();
+        let caps = Caps::DEFAULT.with_dict_operands(2);
+        let mut budget = Budget::default();
+        let mut faults = Vec::new();
+        let set = FontSet::read_with(&built.data, caps, &mut budget, &mut faults).unwrap();
+        let font = set.font(0, &mut budget, &mut faults).unwrap();
+        let place = Place::new(Structure::PrivateDict, built.private_entries[0]);
+        assert_eq!(faults, [(place, Fault::TooManyOperands { count: 3 })]);
+        assert_eq!(
+            font.private(0).unwrap().dict().get(Operator::StemSnapH),
+            None
+        );
+        let font = clean(&built.data);
+        let snap = font.private(0).unwrap().dict().get(Operator::StemSnapH);
+        assert_eq!(snap.map(<[Number]>::len), Some(3));
+    }
+
+    /// A synthetic font is refused wherever its `SyntheticBase` is, and its
+    /// Top DICT's memory given back.
+    #[test]
+    fn a_synthetic_font_is_refused() {
+        let built = Built {
+            top: vec![
+                entry(&[391], Operator::Version),
+                entry(&[0], Operator::SyntheticBase),
+            ],
+            ..Built::default()
+        }
+        .build();
+        let (font, faults, budget) = read_font(&built.data, 0, Limits::DEFAULT);
+        assert_eq!(font.unwrap_err(), Error::Synthetic { base: 0 });
+        let place = Place::new(Structure::TopDictIndex, built.top_entries[1]);
+        assert_eq!(faults, [(place, Fault::NotFirst(Operator::SyntheticBase))]);
+        assert_eq!(budget.working_used(), 0);
+    }
+
+    /// `CharStrings` set aside for a fault is lacking, as an absent one is.
+    #[test]
+    fn charstrings_set_aside_is_missing() {
+        let built = Built {
+            top: vec![entry(&[-1], Operator::CharStrings)],
+            ..Built::default()
+        }
+        .build();
+        let (font, faults, _) = read_font(&built.data, 0, Limits::DEFAULT);
+        let place = Place::new(Structure::TopDictIndex, built.top);
+        assert_eq!(faults, [(place, Fault::Operands(Operator::CharStrings))]);
+        // The fixture's own CharStrings is kept: a later good entry.
+        assert!(font.is_ok());
+        let built = Built {
+            top: Vec::new(),
+            charstrings_entry: false,
+            ..Built::default()
+        }
+        .build();
+        let mut data = built.data.clone();
+        // The Private entry's operator made Table 9's CharStrings: two
+        // operands where it takes one.
+        let private_op = built.top_entries[0] + 10;
+        data[private_op] = 17;
+        let (font, faults, _) = read_font(&data, 0, Limits::DEFAULT);
+        let operator = Operator::CharStrings;
+        assert_eq!(font.unwrap_err(), Error::Missing { operator });
+        let place = Place::new(Structure::TopDictIndex, built.top);
+        assert_eq!(faults, [(place, Fault::Operands(operator))]);
+    }
+
+    /// The CharStrings INDEX at the data's end exactly is cut at its count.
+    #[test]
+    fn charstrings_at_the_datas_end_are_truncated() {
+        let built = Built::default().build();
+        let mut data = built.data.clone();
+        let len = data.len();
+        set_int5(&mut data, built.top_entries[5], len);
+        let (font, _, _) = read_font(&data, 0, Limits::DEFAULT);
+        let place = Place::new(Structure::CharStringsIndex, len);
+        assert_eq!(font.unwrap_err(), Error::Truncated { place });
+    }
+
+    #[test]
+    fn its_debug_says_where_things_are_and_never_a_byte_of_the_data() {
+        let marker = b"Qz7Marker";
+        let built = Built {
+            names: vec![marker.to_vec()],
+            set: fixture::Set {
+                strings: vec![marker.to_vec(), marker.to_vec(), marker.to_vec()],
+                global_subrs: vec![marker.to_vec()],
+                ..Built::default().set
+            },
+            charstrings: vec![marker.to_vec(), marker.to_vec()],
+            subrs: vec![marker.to_vec()],
+            ..Built::default()
+        }
+        .build();
+        let font = clean(&built.data);
+        let private = font.private(0).unwrap();
+        let subrs = private.local_subrs().unwrap();
+        let texts = [
+            format!("{font:?}"),
+            format!("{font:#?}"),
+            format!("{private:?}"),
+            format!("{subrs:#?}"),
+        ];
+        for text in texts {
+            fixture::assert_holds_no(&text, marker);
+        }
+        let text = format!("{font:?}");
+        assert!(
+            text.contains("name_len: 9") && text.contains("held"),
+            "{text}"
+        );
+    }
+}

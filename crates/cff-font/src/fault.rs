@@ -4,6 +4,9 @@
 use alloc::vec::Vec;
 use core::fmt;
 
+use crate::dict::Operator;
+use crate::strings::Sid;
+
 /// A departure from Technical Note #5176 that the reader reads past, given to
 /// the call's [`Sink`] with its [`Place`]. Each variant's docs say what the
 /// reader makes of it; none is a guess at what the font meant.
@@ -35,6 +38,104 @@ pub enum Fault {
         /// The Top DICT INDEX's count.
         top_dicts: usize,
     },
+
+    // A DICT's faults (§4), each at a byte of the DICT: an entry's first,
+    // where it's about the entry, and an operand's first, where it's about
+    // the operand.
+    /// A byte the DICT format reserves (22 to 27, 31 or 255, §4), where an
+    /// operand or an operator begins. The entry it's in is set aside whole,
+    /// the operands before it and after it up to and with the next operator,
+    /// as reading on with the operands left would give the operator a value
+    /// the font never wrote. Placed at the byte.
+    #[error("a reserved byte, {0}, in a DICT")]
+    Reserved(u8),
+    /// A DICT's last operand or operator runs past the DICT's end (§4): the
+    /// rest of the DICT, its last entry included, is set aside. Placed at
+    /// the operand or operator.
+    #[error("a DICT ends inside an operand or an operator")]
+    DictTruncated,
+    /// A DICT ends with operands no operator follows (§4): they're set aside.
+    /// Placed at the first.
+    #[error("operands with no operator at a DICT's end")]
+    TrailingOperands,
+    /// An operator Appendix H reserves, by its code (as
+    /// [`Operator::code`](crate::dict::Operator::code) gives one): among them
+    /// `lenIV` (12 16) and `ForceBoldThreshold` (12 15), which the note's
+    /// revision of 16 March 2000 removed, and the multiple master operators.
+    /// The entry is set aside. Placed at the entry.
+    #[error("a reserved operator, {0:#06x}")]
+    UnknownOperator(u16),
+    /// An operator follows more operands than
+    /// [`DICT_OPERANDS`](crate::DICT_OPERANDS), 48 (§4): the entry is set
+    /// aside. Placed at the entry.
+    #[error("{count} operands, where an operator takes 48 at most")]
+    TooManyOperands {
+        /// How many operands the operator follows.
+        count: usize,
+    },
+    /// An operator's operands aren't what it takes (Table 6; Tables 9, 10
+    /// and 23): a count it doesn't take
+    /// ([`Operator::takes`](crate::dict::Operator::takes)), a real where it
+    /// takes an integer (a SID, an offset, a size, a count, an index or a
+    /// charstring type), a boolean other than 0 or 1, a SID outside 0 to
+    /// 65,535, or a negative offset, size, count, index or charstring type.
+    /// The entry is set aside, and its default applies. Placed at the entry.
+    #[error("operands {} doesn't take", .0.name())]
+    Operands(Operator),
+    /// An operator given twice in one DICT: the later entry is kept, as the
+    /// later of two keys is read in a Type 1 font's dictionary; an entry set
+    /// aside for a fault of its own displaces none. Placed at the later
+    /// entry.
+    #[error("{} given twice in a DICT", .0.name())]
+    Repeated(Operator),
+    /// An operator of another DICT: a Private DICT's (Table 23) in a Top
+    /// DICT, a Top DICT's or a CIDFont's (Tables 9 and 10) in a Private DICT
+    /// (`PostScript` among them, Appendix F), or a CIDFont's (Table 10) in a
+    /// font whose Top DICT has no `ROS` (§18). The entry is set aside. Placed
+    /// at the entry.
+    #[error("{} in a DICT it isn't given for", .0.name())]
+    Misplaced(Operator),
+    /// `OtherBlues` before `BlueValues`, or `FamilyOtherBlues` before
+    /// `FamilyBlues`, in a Private DICT, where each must come after the other
+    /// (§15). Both are kept. Placed at the first.
+    #[error("{} before the operator it must come after", .0.name())]
+    Order(Operator),
+    /// A real number's nibbles (§4, Table 5) that don't write a number: a
+    /// reserved nibble, a minus that isn't the first, a second point or
+    /// exponent, a point after the exponent, no digit before the exponent or
+    /// the end, an exponent with no digit, or a power of ten past an `i32`.
+    /// The entry is set aside. Placed at the real.
+    #[error("a real number that Table 5's nibbles don't write")]
+    Real,
+    /// A real number with more significant digits than
+    /// [`DECIMAL_DIGITS`](crate::DECIMAL_DIGITS), 19, one of those past it
+    /// not 0: the first 19 are kept, and the rest dropped, toward zero.
+    /// Placed at the real.
+    #[error("a real number of more than 19 significant digits")]
+    DecimalDigits,
+    /// A SID past 64,999, the largest Table 2 gives a string, the rest being
+    /// an implementation's own (§10). It's kept, and its string is looked
+    /// up as any SID's. Placed at the operand.
+    #[error("SID {}, past the 64,999 the format gives strings", .0.get())]
+    SidPastMax(Sid),
+    /// A SID that names no string: past the standard strings and the String
+    /// INDEX's (§10). It's kept, and its string is `None`. Placed at the
+    /// operand.
+    #[error("SID {}, which names no string", .0.get())]
+    NoString(Sid),
+    /// `ROS` or `SyntheticBase` isn't the Top DICT's first operator, which
+    /// it is in a CIDFont's or a synthetic font's (§9). It's kept: the kind
+    /// of font is read from the operator's being there. Placed at the entry.
+    #[error("{} isn't the Top DICT's first operator", .0.name())]
+    NotFirst(Operator),
+
+    // A font's faults.
+    /// A name-keyed font's Top DICT has no `Private`, where a font has a
+    /// Private DICT, of a length of 0 at the least (§15): it's read as one of
+    /// a length of 0, whose operators take their defaults. Placed at the Top
+    /// DICT.
+    #[error("a font without a Private DICT")]
+    NoPrivate,
 }
 
 /// One of the structures CFF data is laid out in, as Technical Note #5176's
@@ -248,16 +349,35 @@ mod tests {
             Fault::HeaderOffsetSize(_) => 0,
             Fault::NamesUnsorted => 1,
             Fault::FontCount { .. } => 2,
+            Fault::Reserved(_) => 3,
+            Fault::DictTruncated => 4,
+            Fault::TrailingOperands => 5,
+            Fault::UnknownOperator(_) => 6,
+            Fault::TooManyOperands { .. } => 7,
+            Fault::Operands(_) => 8,
+            Fault::Repeated(_) => 9,
+            Fault::Misplaced(_) => 10,
+            Fault::Order(_) => 11,
+            Fault::Real => 12,
+            Fault::DecimalDigits => 13,
+            Fault::SidPastMax(_) => 14,
+            Fault::NoString(_) => 15,
+            Fault::NotFirst(_) => 16,
+            Fault::NoPrivate => 17,
         }
     }
 
     /// How many [`variant`] numbers.
-    const FAULTS: usize = 3;
+    const FAULTS: usize = 18;
 
-    /// Each fault, made by a fixture of its own, at the place the builder says.
+    /// Each fault, made by a fixture of its own, at the place the builder
+    /// says: the set's read, then its first font's where the fixture is a
+    /// font's, and each fault the two give.
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn every_fault_is_made_at_its_place() {
-        use crate::fixture::{self, Font, Set};
+        use crate::dict::Operator;
+        use crate::fixture::{self, Font, Set, entry, int, op, real};
         let header = Font {
             set: Set {
                 offset_size: Some(9),
@@ -277,32 +397,210 @@ mod tests {
             ..Set::default()
         }
         .build();
-        let made = [
+        // A font of the default's, with `entries` after its Top DICT's or its
+        // Private DICT's own.
+        let top = |entries: &[Vec<u8>]| {
+            let mut font = Font::default();
+            font.top.extend_from_slice(entries);
+            font.build()
+        };
+        let private = |entries: &[Vec<u8>]| {
+            let mut font = Font::default();
+            font.private.extend_from_slice(entries);
+            font.build()
+        };
+        let private_dict = |offset: usize| Place::new(Structure::PrivateDict, offset);
+        let top_dict = |offset: usize| Place::new(Structure::TopDictIndex, offset);
+
+        let reserved = private(&[[int(40), vec![22], op(Operator::StdHw)].concat()]);
+        let truncated = private(&[vec![28, 1]]);
+        let trailing = private(&[int(7)]);
+        let unknown = private(&[[int(4), vec![12, 16]].concat()]);
+        let too_many = private(&[entry(&[1; 49], Operator::StemSnapH)]);
+        let operands = top(&[entry(&[1, 0, 0, 1, 0], Operator::FontMatrix)]);
+        let repeated = private(&[entry(&[41], Operator::StdHw)]);
+        let misplaced = top(&[entry(&[40], Operator::StdHw)]);
+        let order = {
+            let mut font = Font::default();
+            font.private
+                .insert(0, entry(&[-250, -240], Operator::OtherBlues));
+            font.build()
+        };
+        let unreadable = private(&[[real("1.2.3"), op(Operator::StdHw)].concat()]);
+        let lossy = private(&[[real("12345678901234567891"), op(Operator::BlueScale)].concat()]);
+        let past_max = top(&[entry(&[65_000], Operator::Notice)]);
+        let no_string = top(&[entry(&[400], Operator::Copyright)]);
+        let not_first = top(&[entry(&[392, 393, 0], Operator::Ros)]);
+        let no_private = Font {
+            private_entry: false,
+            ..Font::default()
+        }
+        .build();
+
+        let last = |entries: &[usize]| *entries.last().unwrap();
+        // Each fixture's data, whether it's a font's, and the faults it gives.
+        type Made = (Vec<u8>, bool, Vec<(Place, Fault)>);
+        let made: Vec<Made> = vec![
             (
                 header.data,
-                Place::new(Structure::Header, fixture::OFFSET_SIZE),
-                Fault::HeaderOffsetSize(9),
+                true,
+                vec![(
+                    Place::new(Structure::Header, fixture::OFFSET_SIZE),
+                    Fault::HeaderOffsetSize(9),
+                )],
             ),
             (
                 unsorted.data,
-                Place::new(Structure::NameIndex, unsorted.set.names.objects[1]),
-                Fault::NamesUnsorted,
+                true,
+                vec![(
+                    Place::new(Structure::NameIndex, unsorted.set.names.objects[1]),
+                    Fault::NamesUnsorted,
+                )],
             ),
             (
                 counts.data,
-                Place::new(Structure::TopDictIndex, counts.top_dicts.start),
-                Fault::FontCount {
-                    names: 2,
-                    top_dicts: 1,
-                },
+                false,
+                vec![(
+                    top_dict(counts.top_dicts.start),
+                    Fault::FontCount {
+                        names: 2,
+                        top_dicts: 1,
+                    },
+                )],
+            ),
+            (
+                reserved.data.clone(),
+                true,
+                vec![(
+                    private_dict(last(&reserved.private_entries) + 1),
+                    Fault::Reserved(22),
+                )],
+            ),
+            (
+                truncated.data.clone(),
+                true,
+                vec![(
+                    private_dict(last(&truncated.private_entries)),
+                    Fault::DictTruncated,
+                )],
+            ),
+            (
+                trailing.data.clone(),
+                true,
+                vec![(
+                    private_dict(last(&trailing.private_entries)),
+                    Fault::TrailingOperands,
+                )],
+            ),
+            (
+                unknown.data.clone(),
+                true,
+                vec![(
+                    private_dict(last(&unknown.private_entries)),
+                    Fault::UnknownOperator(0x0c10),
+                )],
+            ),
+            (
+                too_many.data.clone(),
+                true,
+                vec![(
+                    private_dict(last(&too_many.private_entries)),
+                    Fault::TooManyOperands { count: 49 },
+                )],
+            ),
+            (
+                operands.data.clone(),
+                true,
+                vec![(
+                    top_dict(operands.top_entries[5]),
+                    Fault::Operands(Operator::FontMatrix),
+                )],
+            ),
+            (
+                repeated.data.clone(),
+                true,
+                vec![(
+                    private_dict(last(&repeated.private_entries)),
+                    Fault::Repeated(Operator::StdHw),
+                )],
+            ),
+            (
+                misplaced.data.clone(),
+                true,
+                vec![(
+                    top_dict(misplaced.top_entries[5]),
+                    Fault::Misplaced(Operator::StdHw),
+                )],
+            ),
+            (
+                order.data.clone(),
+                true,
+                vec![(
+                    private_dict(order.private_entries[0]),
+                    Fault::Order(Operator::OtherBlues),
+                )],
+            ),
+            (
+                unreadable.data.clone(),
+                true,
+                vec![(private_dict(last(&unreadable.private_entries)), Fault::Real)],
+            ),
+            (
+                lossy.data.clone(),
+                true,
+                vec![(
+                    private_dict(last(&lossy.private_entries)),
+                    Fault::DecimalDigits,
+                )],
+            ),
+            (
+                past_max.data.clone(),
+                true,
+                vec![
+                    (
+                        top_dict(past_max.top_entries[5]),
+                        Fault::SidPastMax(Sid::new(65_000)),
+                    ),
+                    (
+                        top_dict(past_max.top_entries[5]),
+                        Fault::NoString(Sid::new(65_000)),
+                    ),
+                ],
+            ),
+            (
+                no_string.data.clone(),
+                true,
+                vec![(
+                    top_dict(no_string.top_entries[5]),
+                    Fault::NoString(Sid::new(400)),
+                )],
+            ),
+            (
+                not_first.data.clone(),
+                true,
+                vec![(
+                    top_dict(not_first.top_entries[5]),
+                    Fault::NotFirst(Operator::Ros),
+                )],
+            ),
+            (
+                no_private.data.clone(),
+                true,
+                vec![(top_dict(no_private.top), Fault::NoPrivate)],
             ),
         ];
         let mut made_each = [false; FAULTS];
-        for (data, place, fault) in made {
+        for (data, font, expected) in made {
             let mut faults = Vec::new();
-            crate::FontSet::read(&data, &mut crate::Budget::default(), &mut faults).unwrap();
-            assert_eq!(faults, [(place, fault)]);
-            made_each[variant(&fault)] = true;
+            let mut budget = crate::Budget::default();
+            let set = crate::FontSet::read(&data, &mut budget, &mut faults).unwrap();
+            if font {
+                set.font(0, &mut budget, &mut faults).unwrap();
+            }
+            assert_eq!(faults, expected);
+            for (_, fault) in &expected {
+                made_each[variant(fault)] = true;
+            }
         }
         assert_eq!(made_each, [true; FAULTS]);
     }
