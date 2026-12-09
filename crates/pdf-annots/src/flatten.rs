@@ -12,6 +12,7 @@ use crate::annot::{Annot, page_annots};
 use crate::ap::{AppearanceMode, stream_placement_matrix};
 use crate::error::Error;
 use crate::phases::phase;
+use crate::resolve::Reader;
 use crate::subtypes::{AnnotSubtype, TypedAnnot};
 
 /// Target medium when flattening annotations onto page content (matching
@@ -213,8 +214,8 @@ pub fn plan_flatten<'o, R: Resolve<'o> + Copy>(
         page_resources,
         rules,
         opts,
-        budget,
         |_| true,
+        budget,
     )
 }
 
@@ -237,8 +238,8 @@ pub fn plan_flatten_filtered<'o, R, F>(
     page_resources: Option<&'o Object>,
     rules: Rules,
     opts: FlattenOpts,
-    budget: &mut Budget,
     mut select: F,
+    budget: &mut Budget,
 ) -> Result<FlattenPlan, Error>
 where
     R: Resolve<'o> + Copy,
@@ -250,13 +251,22 @@ where
         return Ok(FlattenPlan::default());
     }
 
-    let raw_items: Option<&[Object]> = page_dict.get(b"Annots").and_then(|raw| {
-        let obj = match raw.as_reference() {
-            Some(id) => objects.resolve(id)?,
-            None => raw,
-        };
-        obj.as_array()
-    });
+    // The array `page_annots` read, followed as it was, so each annotation's
+    // index is a slot of it.
+    let raw_items: Option<&[Object]> = match page_dict.get(b"Annots") {
+        Some(raw) => {
+            let mut reader = Reader {
+                objects,
+                rules,
+                budget: &mut *budget,
+                sink: &mut (),
+            };
+            reader
+                .reached(raw, page_id)?
+                .and_then(|(obj, _)| obj.as_array())
+        }
+        None => None,
+    };
 
     let mut canvas = Canvas::new();
     let mut kept_slots = vec![true; raw_items.map_or(0, <[Object]>::len)];

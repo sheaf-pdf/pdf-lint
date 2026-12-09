@@ -1419,3 +1419,63 @@ fn fuzz_seeds_pass_the_checks() {
         }
     }
 }
+
+/// An error of `pdf-annots` of a kind this crate doesn't name is kept as it
+/// is, through `Error` and the appearance makers' `Unmade`: printed once, in
+/// its own words, which its chain gives too, as the error below gives them.
+/// A kind this crate names keeps its name.
+#[test]
+fn a_lower_error_of_a_kind_not_named_is_kept_and_printed_once() {
+    use pdf_objects::chain;
+    use pdf_semantics::dest;
+
+    let lower = pdf_semantics::Error::Dest(dest::Error::TooManyDests);
+    let annots = pdf_annots::Error::Semantics(lower.clone());
+    let error = Error::from(annots.clone());
+    assert_eq!(error, Error::Annots(annots.clone()));
+    let words = lower.to_string();
+    assert_eq!(error.to_string(), words);
+    assert_eq!(chain(&error).to_string(), words);
+    assert_eq!(chain(&annots).to_string(), words);
+    #[cfg(feature = "text-layout")]
+    {
+        use crate::appearance::Unmade;
+
+        let unmade = Unmade::from(error.clone());
+        assert_eq!(unmade, Unmade::Annots(annots));
+        assert_eq!(unmade.to_string(), words);
+        assert_eq!(chain(&unmade).to_string(), words);
+        let fonts = Error::Fonts(pdf_fonts::Error::Budget(BudgetExhausted::Work {
+            used: 1,
+            requested: 2,
+            limit: 2,
+        }));
+        let Error::Fonts(lower) = &fonts else {
+            unreachable!()
+        };
+        let unmade = Unmade::from(fonts.clone());
+        assert_eq!(unmade, Unmade::Fonts(lower.clone()));
+        assert_eq!(chain(&unmade).to_string(), lower.to_string());
+    }
+
+    // Named kinds keep their names, from either crate below.
+    let spent = BudgetExhausted::Work {
+        used: 1,
+        requested: 2,
+        limit: 2,
+    };
+    assert_eq!(
+        Error::from(pdf_annots::Error::Budget(spent)),
+        Error::Budget(spent)
+    );
+    assert_eq!(
+        Error::from(pdf_fonts::Error::Budget(spent)),
+        Error::Budget(spent)
+    );
+    let unreadable = pdf_objects::Unreadable::new(ObjectId::new(3, 0), Why::Locked, "locked");
+    let error = Error::from(pdf_annots::Error::Unreadable(unreadable.clone()));
+    assert_eq!(error, Error::Unreadable(unreadable.clone()));
+    // Transparent: its words are the resolver's, and its source theirs.
+    assert_eq!(error.to_string(), unreadable.to_string());
+    assert_eq!(chain(&error).to_string(), chain(&unreadable).to_string());
+}

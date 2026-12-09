@@ -23,7 +23,13 @@
 //!    and `/AS` are as they were; an `/AP` that isn't a direct dictionary is
 //!    left as it is for `/R` and `/D`; a widget's `/MK` reads back as set,
 //!    and a direct `/MK`'s other entries are kept.
-//! 8. Under `text-layout`, a `/FreeText`'s text and a `/Redact`'s overlay
+//! 8. A widget's, a free text annotation's, or a redaction's own `/DA`, a
+//!    string, is parsed once as the annotation is read: what's kept is what
+//!    `pdf_gfx::DefaultAppearance::parse_with` gives of it, and what's told
+//!    of it is what that tells, in its order, in the annotation's object
+//!    (`Fault::DefaultAppearance`), or that same parse cut short by the
+//!    read's budget; nothing of a `/DA` is told of any other annotation.
+//! 9. Under `text-layout`, a `/FreeText`'s text and a `/Redact`'s overlay
 //!    text drawn in a font given (the `*_with_font` synthesizers and
 //!    builders) never panic; in Helvetica they give what the defaults give
 //!    wherever the font can draw the text, a builder builds exactly where its
@@ -196,6 +202,7 @@ pub fn check(data: &[u8]) {
                     );
                 }
                 border_read_alone(&map, a, rules, bounds);
+                da_told_once(&map, a, rules, bounds);
                 setters_read_back(&map, a, rules, bounds);
             }
             for target in [FlattenTarget::Display, FlattenTarget::Print] {
@@ -476,6 +483,64 @@ fn border_read_alone(
     assert!(
         (0..=rest.len()).any(|at| whole == [&rest[..at], &of_border[..], &rest[at..]].concat())
     );
+}
+
+/// `annot` read alone parses its own `/DA` once, by
+/// `pdf_gfx::DefaultAppearance::parse_with`, and tells what that tells, in its
+/// order, each in the annotation's object
+/// (`Fault::DefaultAppearance`): a widget's, a free text annotation's, or a
+/// redaction's, a direct string; and keeps what it parses. Nothing is told of
+/// a `/DA` for any other. Where the read's budget, spent on the dictionary's
+/// other entries first, runs out in the string where the string's alone
+/// doesn't, the read tells that last and keeps none.
+fn da_told_once(map: &BTreeMap<ObjectId, Object>, annot: &Annot<'_>, rules: Rules, bounds: Bounds) {
+    use pdf_objects::fault::Place;
+
+    let (dict, id) = (annot.dict(), annot.id());
+    let mut told = Vec::new();
+    let Ok(read) = Annot::from_dict_with(map, dict, id, rules, &mut bounds.budget(), &mut told)
+    else {
+        return;
+    };
+    let of_da: Vec<pdf_gfx::Fault> = told
+        .into_iter()
+        .filter_map(|(place, fault)| match fault {
+            crate::Fault::DefaultAppearance(fault) => {
+                assert_eq!(place, Place::new(id, None), "a /DA told in its annotation");
+                Some(fault)
+            }
+            _ => None,
+        })
+        .collect();
+    let kept = match read.typed() {
+        TypedAnnot::Widget(widget) => &widget.da,
+        TypedAnnot::FreeText(free_text) => &free_text.da,
+        TypedAnnot::Redact(redact) => &redact.da,
+        _ => {
+            assert!(
+                of_da.is_empty(),
+                "a /DA told of an annotation that has none"
+            );
+            return;
+        }
+    };
+    let Some(string) = dict.get(b"DA").and_then(Object::as_bytes) else {
+        return;
+    };
+    let mut alone = Vec::new();
+    let parsed = DefaultAppearance::parse_with(string, &mut bounds.budget(), &mut alone);
+    let alone: Vec<pdf_gfx::Fault> = alone.into_iter().map(|(_, fault)| fault).collect();
+    if of_da == alone {
+        assert_eq!(*kept, parsed, "a /DA kept as it parses");
+    } else {
+        assert!(
+            matches!(
+                of_da.last(),
+                Some(pdf_gfx::Fault::DefaultAppearanceUnreadable(_))
+            ) && kept.is_none(),
+            "a /DA told as it parses"
+        );
+    }
 }
 
 /// The keys of `/MK` that `AnnotMut::set_appearance_chars` writes.

@@ -1195,23 +1195,42 @@ fn widget_appearances<'o, R: Resolve<'o> + Streams + Copy>(
     rules: Rules,
     within: &Room,
 ) {
+    use pdf_fonts::Fonts;
+
     use crate::FieldKind;
     use crate::appearance::{Unmade, text_for_widget, widget_text};
 
     for name in form.font_names() {
-        let quiet = form.field_font(objects, name, rules, &mut within.budget(), &mut ());
+        let quiet = form.field_font(
+            objects,
+            name,
+            &Fonts::default(),
+            rules,
+            &mut within.budget(),
+            &mut (),
+        );
         let mut faults: Vec<(Place, Fault)> = Vec::new();
-        let told = form.field_font(objects, name, rules, &mut within.budget(), &mut faults);
+        let told = form.field_font(
+            objects,
+            name,
+            &Fonts::default(),
+            rules,
+            &mut within.budget(),
+            &mut faults,
+        );
         same_font(&quiet, &told);
         let _ = format!("{faults:?}");
     }
 
+    // One cache for the form's fields, as a document keeps one: each widget
+    // made through it is made, and told, as through a cache of its own.
+    let shared = Fonts::default();
     for field in form.fields() {
         for widget in field.widgets() {
             let quiet = widget_text(
+                objects,
                 field,
                 widget,
-                objects,
                 rules,
                 None,
                 &mut within.budget(),
@@ -1223,9 +1242,9 @@ fn widget_appearances<'o, R: Resolve<'o> + Streams + Copy>(
             }
             let mut told: Vec<(Place, Fault)> = Vec::new();
             let read = widget_text(
+                objects,
                 field,
                 widget,
-                objects,
                 rules,
                 None,
                 &mut within.budget(),
@@ -1240,20 +1259,22 @@ fn widget_appearances<'o, R: Resolve<'o> + Streams + Copy>(
             let mut faults: Vec<(Place, Fault)> = Vec::new();
             let made = [
                 text_for_widget(
+                    objects,
                     form,
                     field,
                     widget,
-                    objects,
+                    &Fonts::default(),
                     rules,
                     None,
                     &mut within.budget(),
                     &mut (),
                 ),
                 text_for_widget(
+                    objects,
                     form,
                     field,
                     widget,
-                    objects,
+                    &Fonts::default(),
                     rules,
                     None,
                     &mut within.budget(),
@@ -1264,6 +1285,29 @@ fn widget_appearances<'o, R: Resolve<'o> + Streams + Copy>(
                 faults == told,
                 "text_for_widget tells what reading the widget and its font tell"
             );
+            let mut again: Vec<(Place, Fault)> = Vec::new();
+            let kept = text_for_widget(
+                objects,
+                form,
+                field,
+                widget,
+                &shared,
+                rules,
+                None,
+                &mut within.budget(),
+                &mut again,
+            );
+            assert!(again == faults, "a font kept tells what a font read tells");
+            match (&kept, &made[1]) {
+                (Ok(kept), Ok(read)) => assert!(
+                    kept.appearance == read.appearance
+                        && kept.font_name == read.font_name
+                        && format!("{:?}", kept.font) == format!("{:?}", read.font),
+                    "a font kept makes what a font read makes"
+                ),
+                (Err(kept), Err(read)) => assert!(kept == read, "a font kept fails as one read"),
+                _ => panic!("a font kept makes what a font read makes"),
+            }
             if let Ok(read) = &read {
                 let mut shown = format!("{read:?} {faults:?}");
                 for m in &made {
@@ -1298,14 +1342,28 @@ fn made_in_its_font<'o, R: Resolve<'o> + Streams + Copy>(
     within: &Room,
     told: &mut Vec<(Place, Fault)>,
 ) -> Result<crate::appearance::Appearance, crate::appearance::Unmade> {
-    use pdf_fonts::Std14;
+    use pdf_fonts::{Fonts, Std14};
 
     use crate::appearance::{FieldFont, Unmade};
 
     let (quiet, font) = match read.font_name() {
         Some(name) => (
-            form.field_font(objects, name, rules, &mut within.budget(), &mut ()),
-            form.field_font(objects, name, rules, &mut within.budget(), told),
+            form.field_font(
+                objects,
+                name,
+                &Fonts::default(),
+                rules,
+                &mut within.budget(),
+                &mut (),
+            ),
+            form.field_font(
+                objects,
+                name,
+                &Fonts::default(),
+                rules,
+                &mut within.budget(),
+                told,
+            ),
         ),
         None => (
             Ok(FieldFont::standard(Std14::Helvetica)),
@@ -1995,7 +2053,7 @@ fn widget_buttons<'o, R: Resolve<'o> + Streams + Copy>(
     rules: Rules,
     within: &Room,
 ) {
-    use pdf_fonts::Std14;
+    use pdf_fonts::{Fonts, Std14};
 
     use crate::FieldKind;
     use crate::appearance::{
@@ -2009,12 +2067,12 @@ fn widget_buttons<'o, R: Resolve<'o> + Streams + Copy>(
         // Read once for the field: each widget's on state is held to it.
         let group = field.group(objects, rules, &mut within.budget());
         for widget in field.widgets() {
-            let quiet = widget_toggle(field, widget, objects, rules, &mut within.budget(), &mut ());
+            let quiet = widget_toggle(objects, field, widget, rules, &mut within.budget(), &mut ());
             let mut told: Vec<(Place, Fault)> = Vec::new();
             let read = widget_toggle(
+                objects,
                 field,
                 widget,
-                objects,
                 rules,
                 &mut within.budget(),
                 &mut told,
@@ -2046,19 +2104,21 @@ fn widget_buttons<'o, R: Resolve<'o> + Streams + Copy>(
                 assert!(!shows(&format!("{read:?}"), caption), "a caption shown");
                 let mut faults = Vec::new();
                 let made = toggle_for_widget(
+                    objects,
                     form,
                     field,
                     widget,
-                    objects,
+                    &Fonts::default(),
                     rules,
                     &mut within.budget(),
                     &mut faults,
                 );
                 let made_quiet = toggle_for_widget(
+                    objects,
                     form,
                     field,
                     widget,
-                    objects,
+                    &Fonts::default(),
                     rules,
                     &mut within.budget(),
                     &mut (),
@@ -2079,12 +2139,12 @@ fn widget_buttons<'o, R: Resolve<'o> + Streams + Copy>(
                 }
             }
 
-            let quiet = widget_push(field, widget, objects, rules, &mut within.budget(), &mut ());
+            let quiet = widget_push(objects, field, widget, rules, &mut within.budget(), &mut ());
             let mut told: Vec<(Place, Fault)> = Vec::new();
             let read = widget_push(
+                objects,
                 field,
                 widget,
-                objects,
                 rules,
                 &mut within.budget(),
                 &mut told,
@@ -2100,29 +2160,26 @@ fn widget_buttons<'o, R: Resolve<'o> + Streams + Copy>(
             let Ok(read) = &read else { continue };
             let mut faults = Vec::new();
             let made = push_for_widget(
+                objects,
                 form,
                 field,
                 widget,
-                objects,
+                &Fonts::default(),
                 rules,
                 &mut within.budget(),
                 &mut faults,
             );
-            assert_eq!(
-                format!("{made:?}"),
-                format!(
-                    "{:?}",
-                    push_for_widget(
-                        form,
-                        field,
-                        widget,
-                        objects,
-                        rules,
-                        &mut within.budget(),
-                        &mut ()
-                    )
-                )
+            let quiet = push_for_widget(
+                objects,
+                form,
+                field,
+                widget,
+                &Fonts::default(),
+                rules,
+                &mut within.budget(),
+                &mut (),
             );
+            assert_eq!(format!("{made:?}"), format!("{quiet:?}"));
             let button = read.button();
             let mut shown = format!("{read:?} {faults:?}");
             if !matches!(&made, Err(Unmade::Unencodable(_))) {
@@ -2139,9 +2196,14 @@ fn widget_buttons<'o, R: Resolve<'o> + Streams + Copy>(
                 assert!(!shows(&shown, caption), "a caption shown");
             }
             let font = match read.font_name() {
-                Some(name) => {
-                    form.field_font(objects, name, rules, &mut within.budget(), &mut told)
-                }
+                Some(name) => form.field_font(
+                    objects,
+                    name,
+                    &Fonts::default(),
+                    rules,
+                    &mut within.budget(),
+                    &mut told,
+                ),
                 None => Ok(FieldFont::standard(Std14::Helvetica)),
             };
             assert!(faults == told, "push_for_widget tells what reading tells");
@@ -2372,16 +2434,16 @@ fn widget_choices<'o, R: Resolve<'o> + Streams + Copy>(
     rules: Rules,
     within: &Room,
 ) {
-    use pdf_fonts::Std14;
+    use pdf_fonts::{Fonts, Std14};
 
     use crate::FieldKind;
     use crate::appearance::{FieldFont, Unmade, choice_for_widget, field_choice, widget_choice};
 
     for field in form.fields() {
         let choice = matches!(field.kind(), Some(FieldKind::Combo | FieldKind::List));
-        let quiet = field_choice(field, objects, rules, &mut within.budget(), &mut ());
+        let quiet = field_choice(objects, field, rules, &mut within.budget(), &mut ());
         let mut of_field: Vec<(Place, Fault)> = Vec::new();
-        let shows_what = field_choice(field, objects, rules, &mut within.budget(), &mut of_field);
+        let shows_what = field_choice(objects, field, rules, &mut within.budget(), &mut of_field);
         assert_eq!(
             format!("{quiet:?}"),
             format!("{shows_what:?}"),
@@ -2423,21 +2485,21 @@ fn widget_choices<'o, R: Resolve<'o> + Streams + Copy>(
         );
         for widget in field.widgets() {
             let quiet = widget_choice(
+                objects,
                 field,
                 widget,
-                shows_what,
-                objects,
                 rules,
+                shows_what,
                 &mut within.budget(),
                 &mut (),
             );
             let mut told: Vec<(Place, Fault)> = of_field.clone();
             let read = widget_choice(
+                objects,
                 field,
                 widget,
-                shows_what,
-                objects,
                 rules,
+                shows_what,
                 &mut within.budget(),
                 &mut told,
             );
@@ -2450,29 +2512,26 @@ fn widget_choices<'o, R: Resolve<'o> + Streams + Copy>(
             assert!(std::ptr::eq(read.choice(), shows_what));
             let mut faults = Vec::new();
             let made = choice_for_widget(
+                objects,
                 form,
                 field,
                 widget,
-                objects,
+                &Fonts::default(),
                 rules,
                 &mut within.budget(),
                 &mut faults,
             );
-            assert_eq!(
-                format!("{made:?}"),
-                format!(
-                    "{:?}",
-                    choice_for_widget(
-                        form,
-                        field,
-                        widget,
-                        objects,
-                        rules,
-                        &mut within.budget(),
-                        &mut ()
-                    )
-                )
+            let quiet = choice_for_widget(
+                objects,
+                form,
+                field,
+                widget,
+                &Fonts::default(),
+                rules,
+                &mut within.budget(),
+                &mut (),
             );
+            assert_eq!(format!("{made:?}"), format!("{quiet:?}"));
             let mut debug = format!("{read:?} {faults:?}");
             if !matches!(
                 &made,
@@ -2487,9 +2546,14 @@ fn widget_choices<'o, R: Resolve<'o> + Streams + Copy>(
                 assert!(!shows(&debug, label), "a label shown");
             }
             let font = match read.font_name() {
-                Some(name) => {
-                    form.field_font(objects, name, rules, &mut within.budget(), &mut told)
-                }
+                Some(name) => form.field_font(
+                    objects,
+                    name,
+                    &Fonts::default(),
+                    rules,
+                    &mut within.budget(),
+                    &mut told,
+                ),
                 None => Ok(FieldFont::standard(Std14::Helvetica)),
             };
             assert!(faults == told, "choice_for_widget tells what reading tells");
@@ -2841,6 +2905,7 @@ mod tests {
     #[cfg(feature = "text-layout")]
     #[test]
     fn the_form_seeds_reach_their_widgets_appearances() {
+        use pdf_fonts::Fonts;
         use pdf_objects::pdf_tokenizer::Rules;
 
         use crate::appearance::{Unmade, text_for_widget};
@@ -2864,10 +2929,11 @@ mod tests {
                 for widget in field.widgets() {
                     let mut faults = Vec::new();
                     let widget = text_for_widget(
+                        objects,
                         &form,
                         field,
                         widget,
-                        objects,
+                        &Fonts::default(),
                         Rules::Pdfium,
                         None,
                         &mut within.budget(),

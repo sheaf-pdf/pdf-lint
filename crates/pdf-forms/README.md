@@ -21,12 +21,12 @@ PDF interactive forms (ISO 32000-2, §12.7): the field tree with what each field
 - **A field's font (`appearance::FieldFont`, with `text-layout`):**
   - `FieldFont::find` (or `Form::field_font`, over the form's own `/DR /Font`, or `FieldFont::find_in_catalog`, over a catalog's, with no field read) reads the default resources' font a `/DA` string names with `pdf-fonts`: its codes by its encoding (WinAnsiEncoding, MacRomanEncoding, a built-in encoding with `/Differences`), its widths by `/Widths` or, for the standard 14, Adobe's metrics. A name the resources lack falls back to a standard 14 font by that name (`Arial` and `Helv` to Helvetica, `TiRo` to Times-Roman, `HelveticaLTStd-Bold` to Helvetica-Bold), read from the dictionary it will be written as, and is told as `Fault::FontNotInResources`.
   - `FieldFont::layout` gives `pdf-gfx`'s text layout its codes, widths, and heights, as PDFium as of chromium/8152 measures a field's lines: a descriptor's `/Ascent` and `/Descent` as given where it has a `/FontBBox`, past the box or not, and for a standard 14 font with no program and no heights of its own, those of the face PDFium draws it in. `FieldFont::res` is the resource an appearance names it by: the font's object, or its dictionary where that holds no reference; where it holds one, `FieldFont::direct` lends the dictionary for the caller to write as an object and name.
-  - A font is read once and shared across widgets and threads.
+  - A font is read through the caller's `pdf_fonts::Fonts`, once for every field and page that draws in it, its faults told to each caller that wants them, and shared across widgets and threads.
 - **A text field's appearance (`appearance::text`, with `text-layout`):**
   - `appearance::text` makes the appearance a text widget with no `/AP` shows, as PDFium as of chromium/8152 makes it, from plain data: a `TextField` (the text, flags, `/MaxLen`, `/Q`), a `WidgetLook` (the box, `/MK`'s background, border color and rotation, the border), a parsed `/DA`, and a font. It gives an `Appearance` (`/BBox`, `/Matrix`, the content uncompressed, and the font it needs, named by what it is), or why none could be made (`Unmade`: a character the font can't draw, at its offset in the text; no box; a number that isn't finite, or a size or box that sets the text too far out to be placed; a cap), never a `?` drawn. The font may be a `pdf_gfx::FontSet` of several, each part of the text drawn in the first that has it.
   - The text is cut into extended grapheme clusters (a character and the marks that go with it, by [unicode-segmentation](https://crates.io/crates/unicode-segmentation)), each drawn in one font and composed where the font has it so ([unicode-normalization](https://crates.io/crates/unicode-normalization)'s Normalization Form C), else as given: `e` and a combining acute accent draw as `é`, and text already composed draws as it is. A comb cell holds a cluster; a password's stars are one a character as given.
   - The background and border, then `/Tx BMC`, the clip, the color, and the text: a single line set at the box's middle by the font's heights; wrapped lines from the top, words found as PDFium finds them; comb cells from `/MaxLen` in each quadding, divided by a solid or dashed border's color; a password as `*`; an automatic size (`0 Tf`) from PDFium's sizes by its search. The five border styles as PDFium draws them (a beveled or inset border's bands with no border color too, a dashed one from its bottom left corner round); `/MK /R` at each quarter turn, through the box and the matrix.
-  - `appearance::widget_text` reads a `Widget` of a text field into that data (the widget's own `/DA` and `/Q`, else the field's; a text stream's value), and `WidgetText::make` draws it in a font the caller keeps; `appearance::text_for_widget` reads the font too, for one widget.
+  - `appearance::widget_text` reads a `Widget` of a text field into that data (the widget's own `/DA` and `/Q`, else the field's; a text stream's value), and `WidgetText::make` draws it in a font the caller keeps; `appearance::text_for_widget` reads the font too, for one widget, through the caller's `Fonts`. A widget's own `/DA` is parsed once, by `pdf-annots` as it reads the widget, which tells what departs in it. The functions that read a widget take the objects first, then the form, the field and the widget, the caller's fonts where a font is read, `Rules`, what to show, the budget, and the sink last.
 - **A fallback font (`appearance::text_with_fallback`, with `embed` and `text-layout`):**
   - `appearance::text_with_fallback` draws a value in the field's font and a TrueType program the caller opens once (`appearance::Fallback`, over `pdf_fonts::embed::Program`), each cluster in the first that has it: "Łukasz Nguyễn Ölçer" in a WinAnsi Helvetica draws `Ł` and `ễ` in the program. A cluster neither has, a CJK ideograph or an emoji against a Latin program, is refused as `appearance::text` refuses it; nothing is drawn as `.notdef`.
   - The program's codes are each two bytes, its glyph's number in the whole program, so what's drawn doesn't depend on what else the caller draws. The glyphs drawn in it are returned with their text (`appearance::MadeWithFallback::glyphs`), gathered from what's drawn alone: the caller joins every appearance's (`Glyphs::merge`) and writes one font of them (`pdf_fonts::embed::write`, or its own subset behind a `/CIDToGIDMap` stream). A value the field's font draws whole draws as `appearance::text` draws it, byte for byte, with no glyph and no second font named. `WidgetText::make_with_fallback` does the same for a widget read. The program records nothing itself, so the glyphs returned are the only record of what the font must have; a fallback that records what it draws (`pdf_gfx::ProgramFont`, or a font a `pdfs` document embeds) is drawn in by `appearance::text`, `push_button`, `combo_box`, or `list_box` (and `WidgetText::make`, `WidgetPush::make`, or `WidgetChoice::make`) directly, after the field's font in a `pdf_gfx::WithFallback`, the same content.
@@ -143,7 +143,7 @@ use std::collections::BTreeMap;
 
 use pdf_forms::appearance::text_for_widget;
 use pdf_forms::pdf_content_streams::ResBody;
-use pdf_forms::pdf_fonts::Std14;
+use pdf_forms::pdf_fonts::{Fonts, Std14};
 use pdf_forms::pdf_gfx::Matrix;
 use pdf_forms::pdf_objects::pdf_tokenizer::Rules;
 use pdf_forms::Form;
@@ -180,7 +180,12 @@ let mut budget = Budget::default();
 let form = Form::read(&source, &catalog, Rules::Iso, &mut budget).unwrap().unwrap();
 let field = &form.fields()[form.find("name").unwrap()];
 let widget = &field.widgets()[0];
-let made = text_for_widget(&form, field, widget, &source, Rules::Iso, None, &mut budget, &mut ()).unwrap();
+// The document's fonts, each read once for every field and page drawn in it.
+let fonts = Fonts::default();
+let made = text_for_widget(
+    &source, &form, field, widget, &fonts, Rules::Iso, None, &mut budget, &mut (),
+)
+.unwrap();
 
 // The form XObject to write as the widget's `/AP /N`: its `/BBox`, its
 // `/Matrix`, its content, and in its `/Resources` each resource the content
@@ -188,15 +193,15 @@ let made = text_for_widget(&form, field, widget, &source, Rules::Iso, None, &mut
 let appearance = &made.appearance;
 assert_eq!((appearance.bbox.width(), appearance.bbox.height()), (100.0, 20.0));
 assert_eq!(appearance.matrix, Matrix::IDENTITY);
-let mut fonts = dict! {};
+let mut resources = dict! {};
 for need in &appearance.needs.0 {
     match need.res.body() {
-        ResBody::Written(id) => fonts.set(need.name.clone(), *id),
+        ResBody::Written(id) => resources.set(need.name.clone(), *id),
         // A fallback font's dictionary, which the caller writes as an object.
         other => panic!("not an object of the file: {other:?}"),
     }
 }
-assert_eq!(fonts.len(), 1);
+assert_eq!(resources.len(), 1);
 assert!(appearance.content.ends_with(b"(Ada) Tj\nET\nQ\nEMC\n"));
 // The font was found in `/DR` under the name `/DA` gives, so `/DR` is whole.
 assert!(!made.font.is_fallback());

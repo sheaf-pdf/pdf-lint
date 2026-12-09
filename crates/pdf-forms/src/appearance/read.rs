@@ -6,12 +6,12 @@ use std::fmt;
 
 use pdf_annots::{Annot, AppearanceChars, BorderStyle, HighlightMode, TypedAnnot};
 use pdf_content_streams::{Color, Res};
-use pdf_fonts::Std14;
+use pdf_fonts::{Fonts, Std14};
 use pdf_gfx::{BoxBorder, BoxBorderStyle, DefaultAppearance};
 use pdf_objects::fault::{Place, Sink};
 use pdf_objects::limits::Budget;
 use pdf_objects::pdf_tokenizer::Rules;
-use pdf_objects::{Dict, Object, ObjectId, Resolve, Streams, Value};
+use pdf_objects::{Dict, Object, ObjectId, Resolve, Streams, Value, access};
 
 use super::button::{
     PushAppearances, PushButton, ToggleAppearances, ToggleButton, check_box, push_button,
@@ -20,7 +20,7 @@ use super::button::{
 use super::choice::{ComboBox, ListBox, combo_box, list_box};
 use super::font::FieldFont;
 use super::frame::{Appearance, Unmade, WidgetLook};
-use super::widget::{DaFaults, MadeText, WithoutDa};
+use super::widget::{MadeText, widget_da};
 use crate::fault::Fault;
 use crate::field::{Field, FieldKind, FieldOption, FieldValue, Widget, WidgetStates};
 use crate::form::Form;
@@ -44,6 +44,9 @@ struct Look {
     /// Whether there's a default appearance string at all: the widget's,
     /// its field's, an ancestor's, or the form's.
     has_da: bool,
+    /// Whether it names no font, and that's told already: it's the widget's
+    /// own, which `pdf-annots` parsed and told of.
+    no_font_told: bool,
 }
 
 impl Look {
@@ -70,14 +73,15 @@ impl fmt::Debug for Look {
 
 /// Reads `widget` of `field` as an annotation, and its default appearance
 /// string, by `widget_text`'s rules: the annotation (its rectangle, border,
-/// and `/MK`), and the widget's own `/DA`, else the field's effective one,
-/// parsed under the cap `pdf-annots` parses one under, what it passes over
-/// told as [`Fault::DefaultAppearance`] in the object it was read from. The
-/// annotation is given beside what's read of it.
+/// and `/MK`), and the widget's own `/DA`, as `pdf-annots` parses it reading
+/// the widget, else the field's effective one, parsed under the cap
+/// `pdf-annots` parses one under, what it passes over told as
+/// [`Fault::DefaultAppearance`] in the object it was read from
+/// ([`widget_da`]). The annotation is given beside what's read of it.
 fn read_look<'o, R, S>(
+    objects: R,
     field: &Field<'o>,
     widget: &Widget<'o>,
-    objects: R,
     rules: Rules,
     budget: &mut Budget,
     sink: &mut S,
@@ -86,7 +90,7 @@ where
     R: Resolve<'o> + Copy,
     S: Sink<Fault> + ?Sized,
 {
-    let annot = widget.annot_with(objects, rules, budget, &mut WithoutDa(&mut *sink))?;
+    let annot = widget.annot_with(objects, rules, budget, &mut *sink)?;
     let mk = mk_of(&annot);
     let border = annot.border();
     let border_style = match border.style {
@@ -96,31 +100,7 @@ where
         BorderStyle::Underline => BoxBorderStyle::Underline,
         _ => BoxBorderStyle::Solid,
     };
-    let (da, at) = match widget.is_merged() {
-        true => (field.default_appearance(), field.id()),
-        false => {
-            let mut reader = Reader {
-                objects,
-                rules,
-                budget,
-                sink: &mut (),
-            };
-            match reader.bytes_entry(widget.dict(), widget.id(), "DA")? {
-                Some(own) => (Some(own), widget.id().or(field.id())),
-                None => (field.default_appearance(), field.id()),
-            }
-        }
-    };
-    let parsed = da.and_then(|da| {
-        DefaultAppearance::parse_with(
-            da,
-            budget,
-            &mut DaFaults {
-                sink: &mut *sink,
-                at,
-            },
-        )
-    });
+    let da = widget_da(objects, field, widget, &annot, rules, budget, sink)?;
     let rect = annot.rect();
     let look = Look {
         width: rect.width(),
@@ -135,10 +115,11 @@ where
         border_width: border.width,
         border_style,
         dash: border.dash.clone(),
-        da: parsed.unwrap_or_default(),
-        has_da: da.is_some(),
+        no_font_told: da.no_font_told(),
+        da: da.parsed.unwrap_or_default(),
+        has_da: da.given,
     };
-    Ok((annot, look, at))
+    Ok((annot, look, da.at))
 }
 
 /// `annot`'s `/MK`, where it's a widget that has one.
@@ -245,9 +226,11 @@ impl fmt::Debug for WidgetToggle {
 ///   [`widget_text`](super::widget_text) reads a text widget's: the
 ///   rectangle, the border, `/MK`'s colors, rotation, and caption, and the
 ///   widget's own `/DA`, else the field's effective one. A default
-///   appearance that names no font isn't told: a button's mark isn't drawn
-///   in it, and needs no `/DA` (ISO 32000-2, §12.7.4.3 asks it of variable
-///   text).
+///   appearance that names no font isn't told as missing
+///   ([`Fault::MissingDefaultAppearance`]): a button's mark isn't drawn in
+///   it, and needs no `/DA` (ISO 32000-2, §12.7.4.3 asks it of variable
+///   text). A widget's own `/DA` is `pdf-annots`' to read, which tells what
+///   departs in any annotation's, a `Tf` missing among it.
 /// - **The on state's name** is the one its normal appearance's state
 ///   dictionary has, read with the annotation (of its names, the first that
 ///   isn't `Off`, or under `Rules::Pdfium` the least, as
@@ -269,11 +252,12 @@ impl fmt::Debug for WidgetToggle {
 /// [`Unmade::NotButton`] for a field that isn't a check box or radio button
 /// field; [`Unmade::Limit`] for one of `pdf-annots`' constants passed;
 /// [`Unmade::Budget`] where what's read is past what's left of `budget`;
-/// [`Unmade::Unreadable`] on locked, I/O, or reader-cap failures.
+/// [`Unmade::Unreadable`] on locked, I/O, or reader-cap failures;
+/// [`Unmade::Annots`] for an error of `pdf-annots` of another kind.
 pub fn widget_toggle<'o, R, S>(
+    objects: R,
     field: &Field<'o>,
     widget: &Widget<'o>,
-    objects: R,
     rules: Rules,
     budget: &mut Budget,
     sink: &mut S,
@@ -287,7 +271,7 @@ where
         Some(FieldKind::Radio) => true,
         _ => return Err(Unmade::NotButton),
     };
-    let (annot, look, _) = read_look(field, widget, objects, rules, budget, sink)?;
+    let (annot, look, _) = read_look(objects, field, widget, rules, budget, sink)?;
     let caption = mk_of(&annot).and_then(|mk| mk.normal_caption.clone());
     let states = WidgetStates::of(annot.appearances().cloned(), rules);
     let has_opt = field.option_count(objects, rules)?.is_some();
@@ -346,17 +330,24 @@ impl fmt::Debug for MadeToggle {
 /// font the default resources hold isn't read. A name they lack is told as
 /// [`Fault::FontNotInResources`], as for a text field's.
 ///
+/// The font is read through `fonts`, once for all the widgets drawn in it,
+/// as `fonts` keeps it.
+///
 /// # Errors
 ///
 /// As [`widget_toggle`] and [`WidgetToggle::make`]; and as
 /// [`Form::field_font`] where the default resources' font is ZapfDingbats
 /// written by name, which is read, or [`Form::font`] where they hold
-/// another.
+/// another, its `/Subtype`, `/BaseFont`, `/Encoding` and descriptor read
+/// ([`Unmade::Unreadable`] where one doesn't read for a reason that's the
+/// caller's).
+#[allow(clippy::too_many_arguments)]
 pub fn toggle_for_widget<'o, R, S>(
+    objects: R,
     form: &Form<'o>,
     field: &Field<'o>,
     widget: &Widget<'o>,
-    objects: R,
+    fonts: &Fonts,
     rules: Rules,
     budget: &mut Budget,
     sink: &mut S,
@@ -365,12 +356,12 @@ where
     R: Resolve<'o> + Streams + Copy,
     S: Sink<Fault> + ?Sized,
 {
-    let read = widget_toggle(field, widget, objects, rules, budget, sink)?;
+    let read = widget_toggle(objects, field, widget, rules, budget, sink)?;
     let mut font = None;
     if let Some(name) = read.default_appearance().font_name.as_deref() {
         match form.font(objects, name, rules)? {
-            Some((dict, _)) if plain_zapf_dingbats(dict, objects) => {
-                let found = form.field_font(objects, name, rules, budget, sink)?;
+            Some((dict, _)) if plain_zapf_dingbats(dict, objects)? => {
+                let found = form.field_font(objects, name, fonts, rules, budget, sink)?;
                 if !found.is_fallback() && found.res().is_some() {
                     font = Some(found);
                 }
@@ -378,7 +369,7 @@ where
             Some(_) => {}
             // Read for what it tells: the default resources lack it.
             None => {
-                form.field_font(objects, name, rules, budget, sink)?;
+                form.field_font(objects, name, fonts, rules, budget, sink)?;
             }
         }
     }
@@ -395,26 +386,37 @@ where
 /// Whether the font dictionary `dict` is ZapfDingbats as the standard 14
 /// font is written by name: `/Subtype /Type1`, a `/BaseFont` of
 /// ZapfDingbats, no `/Encoding`, and no program in its descriptor, each
-/// entry followed once where it's a reference.
-fn plain_zapf_dingbats<'o, R: Resolve<'o>>(dict: &'o Dict, objects: R) -> bool {
-    let entry = |key: &[u8]| {
-        dict.get(key).and_then(|raw| match raw.as_reference() {
-            Some(id) => objects.resolve(id),
-            None => Some(raw),
-        })
+/// entry followed once where it's a reference: one that's damaged, or a
+/// reference to a reference, is none, as PDFium's `GetDirect` reads it.
+///
+/// # Errors
+///
+/// [`Unmade::Unreadable`] where an entry's object doesn't read for a reason
+/// that's the caller's.
+fn plain_zapf_dingbats<'o, R: Resolve<'o> + Copy>(
+    dict: &'o Dict,
+    objects: R,
+) -> Result<bool, Unmade> {
+    let entry = |key: &[u8]| -> Result<Option<&'o Object>, Unmade> {
+        match dict.get(key) {
+            Some(raw) => Ok(access::direct(objects, raw)
+                .map_err(Unmade::Unreadable)?
+                .map(|reached| reached.object)),
+            None => Ok(None),
+        }
     };
-    let named = |key: &[u8]| entry(key).and_then(Object::as_name);
-    let programs = entry(b"FontDescriptor")
+    let named = |key: &[u8]| Ok::<_, Unmade>(entry(key)?.and_then(Object::as_name));
+    let programs = entry(b"FontDescriptor")?
         .and_then(Object::as_dict)
         .is_some_and(|d| {
             [&b"FontFile"[..], b"FontFile2", b"FontFile3"]
                 .iter()
                 .any(|key| d.get(key).is_some())
         });
-    named(b"Subtype") == Some(&b"Type1"[..])
-        && named(b"BaseFont").and_then(Std14::named) == Some(Std14::ZapfDingbats)
+    Ok(named(b"Subtype")? == Some(&b"Type1"[..])
+        && named(b"BaseFont")?.and_then(Std14::named) == Some(Std14::ZapfDingbats)
         && dict.get(b"Encoding").is_none()
-        && !programs
+        && !programs)
 }
 
 /// One widget of a push button field, read for its appearances: its
@@ -509,7 +511,8 @@ impl fmt::Debug for WidgetPush {
 ///   the captions are drawn at 12 points, as PDFium as of chromium/8152
 ///   draws them; one that names no font draws them in Helvetica at an
 ///   automatic size, told as [`Fault::MissingDefaultAppearance`] where
-///   there is a caption to draw.
+///   there is a caption to draw, but where it's the widget's own, which
+///   `pdf-annots` tells names no font.
 /// - **The captions** are `/MK`'s `/CA`, `/RC`, and `/AC`; with `/MK /TP 1`
 ///   (the icon alone) and no icon, none is shown.
 /// - **The rollover and down appearances** are made where the highlighting
@@ -522,11 +525,12 @@ impl fmt::Debug for WidgetPush {
 /// and whose caption isn't shown alone (`/TP` other than `0`), as no icon is
 /// drawn; [`Unmade::Limit`] for one of `pdf-annots`' constants passed;
 /// [`Unmade::Budget`] where what's read is past what's left of `budget`;
-/// [`Unmade::Unreadable`] on locked, I/O, or reader-cap failures.
+/// [`Unmade::Unreadable`] on locked, I/O, or reader-cap failures;
+/// [`Unmade::Annots`] for an error of `pdf-annots` of another kind.
 pub fn widget_push<'o, R, S>(
+    objects: R,
     field: &Field<'o>,
     widget: &Widget<'o>,
-    objects: R,
     rules: Rules,
     budget: &mut Budget,
     sink: &mut S,
@@ -538,7 +542,7 @@ where
     if field.kind() != Some(FieldKind::PushButton) {
         return Err(Unmade::NotButton);
     }
-    let (annot, mut look, at) = read_look(field, widget, objects, rules, budget, sink)?;
+    let (annot, mut look, at) = read_look(objects, field, widget, rules, budget, sink)?;
     let (mk, highlight) = match annot.typed() {
         TypedAnnot::Widget(typed) => (typed.appearance_chars.as_ref(), typed.highlight),
         _ => (None, HighlightMode::default()),
@@ -568,7 +572,7 @@ where
         button.down_caption,
     ];
     let drawn = shown.iter().flatten().any(|caption| !caption.is_empty());
-    if drawn && made.look.da.font_name.is_none() && sink.wants() {
+    if drawn && made.look.da.font_name.is_none() && !made.look.no_font_told && sink.wants() {
         sink.fault(Place::new(at, None), Fault::MissingDefaultAppearance);
     }
     Ok(made)
@@ -630,20 +634,22 @@ impl fmt::Debug for MadePush {
 
 /// Makes the appearances of `widget` of `field`, a push button field of
 /// `form`: [`widget_push`], then the font its default appearance names from
-/// the form's default resources ([`Form::field_font`], or Helvetica where it
-/// names none), then [`WidgetPush::make`] in it. Departures are told to
-/// `sink`.
+/// the form's default resources ([`Form::field_font`], read through `fonts`,
+/// or Helvetica where it names none), then [`WidgetPush::make`] in it.
+/// Departures are told to `sink`.
 ///
 /// # Errors
 ///
 /// As [`widget_push`], [`Form::field_font`], and [`WidgetPush::make`];
 /// [`Unmade::FontNotBindable`] for a font the appearance's resources can't
 /// name ([`FieldFont::res`]).
+#[allow(clippy::too_many_arguments)]
 pub fn push_for_widget<'o, R, S>(
+    objects: R,
     form: &Form<'o>,
     field: &Field<'o>,
     widget: &Widget<'o>,
-    objects: R,
+    fonts: &Fonts,
     rules: Rules,
     budget: &mut Budget,
     sink: &mut S,
@@ -652,9 +658,9 @@ where
     R: Resolve<'o> + Streams + Copy,
     S: Sink<Fault> + ?Sized,
 {
-    let read = widget_push(field, widget, objects, rules, budget, sink)?;
+    let read = widget_push(objects, field, widget, rules, budget, sink)?;
     let font = match read.font_name() {
-        Some(name) => form.field_font(objects, name, rules, budget, sink)?,
+        Some(name) => form.field_font(objects, name, fonts, rules, budget, sink)?,
         None => FieldFont::standard(Std14::Helvetica),
     };
     let res = font.res().ok_or(Unmade::FontNotBindable)?;
@@ -803,8 +809,8 @@ impl fmt::Debug for FieldChoice {
 /// of them, are past what's left of `budget`; [`Unmade::Unreadable`] on
 /// locked, I/O, or reader-cap failures.
 pub fn field_choice<'o, R, S>(
-    field: &Field<'o>,
     objects: R,
+    field: &Field<'o>,
     rules: Rules,
     budget: &mut Budget,
     sink: &mut S,
@@ -946,7 +952,8 @@ impl fmt::Debug for WidgetChoice<'_> {
 /// rectangle, the border, `/MK`'s colors and rotation, and the widget's
 /// own `/DA`, else the field's effective one. Where there is none, or it
 /// names no font, the text is drawn in Helvetica, and
-/// [`Fault::MissingDefaultAppearance`] is told. Nothing of the field's
+/// [`Fault::MissingDefaultAppearance`] is told, but where it's the widget's
+/// own, which `pdf-annots` tells names no font. Nothing of the field's
 /// options is read here, so a field's widgets are each read in the time
 /// one takes.
 ///
@@ -955,13 +962,14 @@ impl fmt::Debug for WidgetChoice<'_> {
 /// [`Unmade::NotChoice`] for a field that isn't a combo box or list box
 /// field; [`Unmade::Limit`] for one of `pdf-annots`' constants passed;
 /// [`Unmade::Budget`] where what's read is past what's left of `budget`;
-/// [`Unmade::Unreadable`] on locked, I/O, or reader-cap failures.
+/// [`Unmade::Unreadable`] on locked, I/O, or reader-cap failures;
+/// [`Unmade::Annots`] for an error of `pdf-annots` of another kind.
 pub fn widget_choice<'o, 'c, R, S>(
+    objects: R,
     field: &Field<'o>,
     widget: &Widget<'o>,
-    choice: &'c FieldChoice,
-    objects: R,
     rules: Rules,
+    choice: &'c FieldChoice,
     budget: &mut Budget,
     sink: &mut S,
 ) -> Result<WidgetChoice<'c>, Unmade>
@@ -972,8 +980,8 @@ where
     if !matches!(field.kind(), Some(FieldKind::Combo | FieldKind::List)) {
         return Err(Unmade::NotChoice);
     }
-    let (_, look, at) = read_look(field, widget, objects, rules, budget, sink)?;
-    if look.da.font_name.is_none() && sink.wants() {
+    let (_, look, at) = read_look(objects, field, widget, rules, budget, sink)?;
+    if look.da.font_name.is_none() && !look.no_font_told && sink.wants() {
         sink.fault(Place::new(at, None), Fault::MissingDefaultAppearance);
     }
     Ok(WidgetChoice { choice, look })
@@ -994,13 +1002,13 @@ fn shown_option(options: &[FieldOption], indices: &[usize], value: &str) -> Opti
 /// Makes the appearance of `widget` of `field`, a combo box or list box
 /// field of `form`: [`field_choice`] and [`widget_choice`], then the font
 /// its default appearance names from the form's default resources
-/// ([`Form::field_font`], or Helvetica where it names none), then
-/// [`WidgetChoice::make`] in it. Departures are told to `sink`.
+/// ([`Form::field_font`], read through `fonts`, or Helvetica where it names
+/// none), then [`WidgetChoice::make`] in it. Departures are told to `sink`.
 ///
-/// It reads the field's options and the font for each widget: a caller
-/// making many widgets calls [`field_choice`] once for a field and
-/// [`widget_choice`] for each of its widgets, and keeps a [`FieldFont`] for
-/// each font name.
+/// It reads the field's options for each widget, and its font once for all
+/// the widgets drawn in it, as `fonts` keeps it: a caller making many
+/// widgets may call [`field_choice`] once for a field and [`widget_choice`]
+/// for each of its widgets, and keep a [`FieldFont`] for each font name.
 /// What's made is a text field's ([`MadeText`]): the appearance, its font,
 /// and the name `/DA` gives it, under which a fallback is added to the
 /// default resources.
@@ -1011,11 +1019,13 @@ fn shown_option(options: &[FieldOption], indices: &[usize], value: &str) -> Opti
 /// [`WidgetChoice::make`];
 /// [`Unmade::FontNotBindable`] for a font the appearance's resources can't
 /// name ([`FieldFont::res`]).
+#[allow(clippy::too_many_arguments)]
 pub fn choice_for_widget<'o, R, S>(
+    objects: R,
     form: &Form<'o>,
     field: &Field<'o>,
     widget: &Widget<'o>,
-    objects: R,
+    fonts: &Fonts,
     rules: Rules,
     budget: &mut Budget,
     sink: &mut S,
@@ -1024,10 +1034,10 @@ where
     R: Resolve<'o> + Streams + Copy,
     S: Sink<Fault> + ?Sized,
 {
-    let choice = field_choice(field, objects, rules, budget, sink)?;
-    let read = widget_choice(field, widget, &choice, objects, rules, budget, sink)?;
+    let choice = field_choice(objects, field, rules, budget, sink)?;
+    let read = widget_choice(objects, field, widget, rules, &choice, budget, sink)?;
     let font = match read.font_name() {
-        Some(name) => form.field_font(objects, name, rules, budget, sink)?,
+        Some(name) => form.field_font(objects, name, fonts, rules, budget, sink)?,
         None => FieldFont::standard(Std14::Helvetica),
     };
     let res = font.res().ok_or(Unmade::FontNotBindable)?;

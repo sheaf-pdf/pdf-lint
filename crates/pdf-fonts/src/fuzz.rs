@@ -583,16 +583,39 @@ where
         assert_eq!(digests(&once).is_ok(), digests(&twice).is_ok());
 
         // Kept by `get`, without its faults, it's read once more for a sink that wants
-        // them, which is told what a reading tells; and after, without a read.
+        // them, which is told what a reading tells; and after, without a read. Each use
+        // is charged what reading it cost, whatever the sink, as one for `()` is.
         let fonts = Fonts::default();
         asked.set(0);
         let first = fonts.get(counting, by_number, &mut BUDGET.budget());
         let once = asked.get();
-        let (mut one, mut two) = (BUDGET.budget(), BUDGET.budget());
+        // Short of what a use costs, of memory or of work, a sink that wants faults runs
+        // out where `()` does, the same, reading and telling nothing.
+        if let Ok(Some(first)) = &first
+            && !first.cut()
+        {
+            let shorts = [
+                first.cost().checked_sub(1).map(|n| BUDGET.with_memory(n)),
+                first.work().checked_sub(1).map(|n| BUDGET.with_work(n)),
+            ];
+            for short in shorts.into_iter().flatten() {
+                let (mut quiet, mut loud) = (short.budget(), short.budget());
+                let mut told_short = Vec::new();
+                let used = fonts.get(counting, by_number, &mut quiet);
+                let wanted = fonts.get_with(counting, by_number, &mut loud, &mut told_short);
+                assert!(matches!(&used, Err(Error::Budget(_))), "{used:?}");
+                assert_eq!(used.as_ref().err(), wanted.as_ref().err());
+                assert!(told_short.is_empty());
+                assert_eq!(spent(&loud), (0, 0));
+            }
+            assert_eq!(asked.get(), once, "nothing read short of a use");
+        }
+        let (mut one, mut two, mut three) = (BUDGET.budget(), BUDGET.budget(), BUDGET.budget());
         let (mut told_once, mut told_twice) = (Vec::new(), Vec::new());
         let wanted = fonts.get_with(counting, by_number, &mut one, &mut told_once);
         let again = asked.get();
         let kept = fonts.get_with(counting, by_number, &mut two, &mut told_twice);
+        let used = fonts.get(counting, by_number, &mut three);
         if let (Ok(Some(first)), Ok(Some(wanted)), Ok(Some(kept))) = (&first, &wanted, &kept)
             && !first.cut()
         {
@@ -601,9 +624,10 @@ where
             assert_eq!(again, 2 * once, "read once more");
             assert_eq!(asked.get(), again, "and no more");
             assert!(Arc::ptr_eq(first, wanted) && Arc::ptr_eq(first, kept));
+            assert!(matches!(&used, Ok(Some(used)) if Arc::ptr_eq(first, used)));
             assert_eq!(spent(&one), spent(&two));
-            let held = told.len() * size_of::<(Place, Fault)>();
-            assert_eq!(one.bytes_used(), first.cost() + held);
+            assert_eq!(spent(&one), spent(&three));
+            assert_eq!(spent(&one), (first.cost(), first.work()));
         }
     }
 

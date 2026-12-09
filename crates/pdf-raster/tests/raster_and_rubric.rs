@@ -784,6 +784,162 @@ fn ocg_visibility_annotations_and_acroform_widgets_respect_draw_and_appearances(
     assert_eq!(sum_pr.annots_drawn, 0);
 }
 
+/// A page drawn in a font that tells faults, and a text field with no appearance whose
+/// `/DA` names the same font object, are drawn alike with `&mut ()` and with a sink that
+/// wants faults: the same pixels and summary, the same spent, over one cache in either
+/// order or each over a cache of its own, and drawn within the same least memory. So a
+/// render's outcome rests neither on its sink nor on an earlier render's.
+#[cfg(feature = "text-layout")]
+#[test]
+fn a_page_and_a_made_field_in_one_font_render_alike_whatever_the_sink() {
+    let content = b"BT /F1 12 Tf 4 4 Td (Hi) Tj ET";
+    let font = dict! { "F1" => Object::reference(5) };
+    let pdf = build_pdf_bytes(vec![
+        (
+            1,
+            Object::from(dict! {
+                "Type" => Object::name("Catalog"),
+                "Pages" => Object::reference(2),
+                "AcroForm" => dict! {
+                    "Fields" => vec![Object::reference(6)],
+                    "DR" => dict! { "Font" => font.clone() },
+                    "DA" => Object::text("/F1 12 Tf 0 g"),
+                },
+            }),
+        ),
+        (
+            2,
+            Object::from(dict! {
+                "Type" => Object::name("Pages"),
+                "Kids" => vec![Object::reference(3)],
+                "Count" => 1,
+                "MediaBox" => vec![Object::from(0), Object::from(0), Object::from(200), Object::from(100)],
+            }),
+        ),
+        (
+            3,
+            Object::from(dict! {
+                "Type" => Object::name("Page"),
+                "Parent" => Object::reference(2),
+                "Contents" => Object::reference(4),
+                "Resources" => dict! { "Font" => font },
+                "Annots" => vec![Object::reference(6)],
+            }),
+        ),
+        (4, Object::from(Stream::new(dict! {}, content.to_vec()))),
+        // Its `/Widths` short of `/LastChar`, which is told.
+        (
+            5,
+            Object::from(dict! {
+                "Type" => Object::name("Font"),
+                "Subtype" => Object::name("Type1"),
+                "BaseFont" => Object::name("Helvetica"),
+                "FirstChar" => 32,
+                "LastChar" => 126,
+                "Widths" => vec![Object::from(600), Object::from(600)],
+            }),
+        ),
+        (
+            6,
+            Object::from(dict! {
+                "Type" => Object::name("Annot"),
+                "Subtype" => Object::name("Widget"),
+                "FT" => Object::name("Tx"),
+                "T" => Object::text("t"),
+                "V" => Object::text("Hello"),
+                "Rect" => vec![Object::from(10), Object::from(30), Object::from(150), Object::from(60)],
+                "DA" => Object::text("/F1 12 Tf 0 g"),
+                "P" => Object::reference(3),
+            }),
+        ),
+    ]);
+    let reading = Reading::open(&pdf, &OpenOptions::DEFAULT).expect("valid test PDF");
+    let root = reading.trailer().dict().get(b"Root").expect("Root ref");
+    let catalog = (&reading)
+        .try_resolve(root.as_reference().unwrap())
+        .unwrap()
+        .unwrap()
+        .as_dict()
+        .unwrap();
+    let tbl = pages(&reading, catalog, Rules::Iso, &mut ()).unwrap();
+    let page = tbl.get(0).expect("page 0");
+    let opts = RenderOpts::page_width(32);
+    // A render, with a sink that wants faults or `()`, within `memory`: what's drawn or
+    // why not, what it spent, and how many faults it told.
+    let render = |cache: &RenderCache, loud: bool, memory: usize| {
+        let mut budget = Bounds::DEFAULT.with_memory(memory).budget();
+        let mut faults = Vec::new();
+        let drawn = if loud {
+            render_page_with(
+                &reading,
+                Some(catalog),
+                page,
+                cache,
+                None,
+                &opts,
+                &mut budget,
+                &mut faults,
+            )
+        } else {
+            render_page(
+                &reading,
+                Some(catalog),
+                page,
+                cache,
+                None,
+                &opts,
+                &mut budget,
+            )
+        };
+        (
+            drawn.map_err(|error| error.to_string()),
+            budget.bytes_used(),
+            faults.len(),
+        )
+    };
+    // Each arrangement of a loud and a quiet render: each over a cache of its own, and over
+    // one cache in either order; the two of each alike.
+    let alike = |memory: usize| {
+        let own = (
+            render(&RenderCache::new(), true, memory),
+            render(&RenderCache::new(), false, memory),
+        );
+        let cache = RenderCache::new();
+        let loud = render(&cache, true, memory);
+        let loud_first = (loud, render(&cache, false, memory));
+        let cache = RenderCache::new();
+        let quiet = render(&cache, false, memory);
+        let quiet_first = (render(&cache, true, memory), quiet);
+        for (loud, quiet) in [&own, &loud_first, &quiet_first] {
+            assert!(loud.0 == quiet.0, "{memory}: {:?} {:?}", loud.0, quiet.0);
+            assert_eq!(loud.1, quiet.1, "{memory}");
+        }
+        assert!(
+            own.0.0 == loud_first.0.0 && own.0.1 == loud_first.0.1,
+            "{memory}"
+        );
+        own.1.0.is_ok()
+    };
+
+    let room = 1 << 30;
+    let (drawn, _, told) = render(&RenderCache::new(), true, room);
+    let (_, summary) = drawn.expect("drawn");
+    assert_eq!(summary.forms_drawn, 1);
+    assert!(told > 0, "the font's faults told");
+    assert!(alike(room));
+    // The least memory it's drawn within, whatever the sink.
+    let (mut short, mut enough) = (0, room);
+    while enough - short > 1 {
+        let mid = short + (enough - short) / 2;
+        if alike(mid) {
+            enough = mid;
+        } else {
+            short = mid;
+        }
+    }
+    assert!(!alike(enough - 1) && alike(enough));
+}
+
 #[test]
 fn nested_pattern_and_type3_cycles_and_exponential_dags_are_bounded_and_cached() {
     // 1. Self-recursive tiling pattern (`P1` paints a rect using `/P1` itself)

@@ -4,9 +4,9 @@
 use std::borrow::Cow;
 use std::fmt;
 
-use pdf_annots::{BorderStyle, Quadding, TypedAnnot};
+use pdf_annots::{Annot, BorderStyle, Quadding, TypedAnnot};
 use pdf_content_streams::{Color, Res};
-use pdf_fonts::Std14;
+use pdf_fonts::{Fonts, Std14};
 use pdf_gfx::{BoxBorder, BoxBorderStyle, DefaultAppearance, FontSet};
 use pdf_objects::fault::{Place, Sink};
 use pdf_objects::limits::{Budget, BudgetExhausted};
@@ -157,14 +157,19 @@ impl fmt::Debug for WidgetText<'_> {
 /// - **The widget** is read as an annotation (`Widget::annot_with`): its
 ///   rectangle, border (its border style dictionary's, else `/Border`'s),
 ///   and `/MK`'s background, border color, and rotation.
-/// - **The default appearance string** is the widget's own `/DA`, else the
-///   field's effective one (its own, an ancestor's, or the form's), parsed
-///   once within `budget`, as `pdf-annots` parses one, what it passes over told as
-///   [`Fault::DefaultAppearance`] in the object it was read from.
-///   `pdf-annots`' own coarser fault for a widget's `/DA` isn't passed on.
-///   Where there is none, or it names no font, the text is drawn in
-///   Helvetica at an automatic size, as PDFium draws it, and
-///   [`Fault::MissingDefaultAppearance`] is told.
+/// - **The default appearance string** is the widget's own `/DA`, as
+///   `pdf-annots` parses it reading the widget, what departs in it told by
+///   `pdf-annots` ([`Fault::Annot`]); else the field's effective one (its
+///   own, an ancestor's, or the form's), parsed once within `budget`, as
+///   `pdf-annots` parses one, what it passes over told as
+///   [`Fault::DefaultAppearance`] in the object it was read from. A widget's
+///   own of a dictionary that isn't a widget annotation's (no `/Subtype
+///   /Widget`), which `pdf-annots` doesn't parse, is parsed here as the
+///   field's is. Where there is none, or it names no font, the text is drawn
+///   in Helvetica at an automatic size, as PDFium draws it, and
+///   [`Fault::MissingDefaultAppearance`] is told, once: where the string is
+///   the widget's own that `pdf-annots` parsed, it's told by `pdf-annots`,
+///   as a string that names no font.
 /// - **The quadding** is the widget's own `/Q`, else the field's.
 /// - **The value:** a text string as it is; a text stream's data (ISO
 ///   32000-2, §12.7.5.3) decoded within what's left of `budget`, its bytes
@@ -179,11 +184,12 @@ impl fmt::Debug for WidgetText<'_> {
 /// [`Unmade::Budget`] where what the widget keeps as an annotation, or a
 /// value's stream, is past what's left of `budget`; [`Unmade::Unreadable`]
 /// on locked, I/O, or reader-cap failures, or for a value's stream that
-/// decodes past `budget`'s `stream_bytes` on its own ([`Why::Limit`]).
+/// decodes past `budget`'s `stream_bytes` on its own ([`Why::Limit`]);
+/// [`Unmade::Annots`] for an error of `pdf-annots` of another kind.
 pub fn widget_text<'a, 'o: 'a, R, S>(
+    objects: R,
     field: &'a Field<'o>,
     widget: &Widget<'o>,
-    objects: R,
     rules: Rules,
     display: Option<&'a str>,
     budget: &mut Budget,
@@ -196,7 +202,7 @@ where
     if field.kind() != Some(FieldKind::Text) {
         return Err(Unmade::NotText);
     }
-    let annot = widget.annot_with(objects, rules, budget, &mut WithoutDa(&mut *sink))?;
+    let annot = widget.annot_with(objects, rules, budget, &mut *sink)?;
     let (mk, own_quadding) = match annot.typed() {
         TypedAnnot::Widget(typed) => (typed.appearance_chars.as_ref(), typed.quadding),
         _ => (None, None),
@@ -210,36 +216,10 @@ where
         _ => BoxBorderStyle::Solid,
     };
 
-    // The widget's own `/DA`, where it's a dictionary of its own, else the
-    // field's: each with the object it's read from. The entry's own
-    // departures were told as the widget was read.
-    let (da, at) = match widget.is_merged() {
-        true => (field.default_appearance(), field.id()),
-        false => {
-            let mut reader = Reader {
-                objects,
-                rules,
-                budget,
-                sink: &mut (),
-            };
-            match reader.bytes_entry(widget.dict(), widget.id(), "DA")? {
-                Some(own) => (Some(own), widget.id().or(field.id())),
-                None => (field.default_appearance(), field.id()),
-            }
-        }
-    };
-    let parsed = da.and_then(|da| {
-        DefaultAppearance::parse_with(
-            da,
-            budget,
-            &mut DaFaults {
-                sink: &mut *sink,
-                at,
-            },
-        )
-    });
-    let da = parsed.unwrap_or_default();
-    if da.font_name.is_none() && sink.wants() {
+    let da = widget_da(objects, field, widget, &annot, rules, budget, sink)?;
+    let (at, no_font_told) = (da.at, da.no_font_told());
+    let da = da.parsed.unwrap_or_default();
+    if da.font_name.is_none() && !no_font_told && sink.wants() {
         sink.fault(Place::new(at, None), Fault::MissingDefaultAppearance);
     }
 
@@ -266,6 +246,100 @@ where
         border_style,
         dash: border.dash.clone(),
         da,
+    })
+}
+
+/// A widget's default appearance string, as [`widget_da`] reads it.
+pub(super) struct WidgetDa {
+    /// The string parsed: none where there is none, or it doesn't lex.
+    pub(super) parsed: Option<DefaultAppearance>,
+    /// Whether there's a string at all: the widget's, its field's, an
+    /// ancestor's, or the form's.
+    pub(super) given: bool,
+    /// The object it's read from.
+    pub(super) at: Option<ObjectId>,
+    /// Whether it's the widget's own, which `pdf-annots` parsed, and told
+    /// what departs in it.
+    by_annots: bool,
+}
+
+impl WidgetDa {
+    /// Whether the string names no font and `pdf-annots` told so already
+    /// (`pdf_gfx::Fault::DefaultAppearanceNoFont`): it's the widget's own,
+    /// and parsed.
+    pub(super) fn no_font_told(&self) -> bool {
+        self.by_annots
+            && self
+                .parsed
+                .as_ref()
+                .is_some_and(|parsed| parsed.font_name.is_none())
+    }
+}
+
+/// The default appearance string of `widget` of `field`, `annot` the widget
+/// read as an annotation: the widget's own `/DA`, else the field's effective
+/// one (its own, an ancestor's, or the form's), each with the object it's
+/// read from.
+///
+/// The widget's own is the one `pdf-annots` parsed reading `annot`, which
+/// told what departs in it, so it's told once; where `annot` isn't a
+/// widget annotation (no `/Subtype /Widget`), `pdf-annots` parsed none, and
+/// it's parsed here, as the field's is: within `budget`, what departs in it
+/// told as [`Fault::DefaultAppearance`] in the object it's read from, but a
+/// string with no font, which its caller says as it says it
+/// ([`Fault::MissingDefaultAppearance`]).
+pub(super) fn widget_da<'o, R, S>(
+    objects: R,
+    field: &Field<'o>,
+    widget: &Widget<'o>,
+    annot: &Annot<'o>,
+    rules: Rules,
+    budget: &mut Budget,
+    sink: &mut S,
+) -> Result<WidgetDa, Unmade>
+where
+    R: Resolve<'o> + Copy,
+    S: Sink<Fault> + ?Sized,
+{
+    // Whether the widget's own is a string, its faults told as the widget
+    // was read.
+    let own = Reader {
+        objects,
+        rules,
+        budget: &mut *budget,
+        sink: &mut (),
+    }
+    .bytes_entry(widget.dict(), widget.id(), "DA")?;
+    let (da, at) = match own {
+        Some(own) => {
+            let at = widget.id().or(field.id());
+            if let TypedAnnot::Widget(typed) = annot.typed() {
+                return Ok(WidgetDa {
+                    parsed: typed.da.clone(),
+                    given: true,
+                    at,
+                    by_annots: true,
+                });
+            }
+            (Some(own), at)
+        }
+        None => (field.default_appearance(), field.id()),
+    };
+    let parsed = da.and_then(|da| {
+        DefaultAppearance::parse_with(
+            da,
+            budget,
+            &mut DaFaults {
+                sink: &mut *sink,
+                at,
+            },
+        )
+    });
+    Ok(WidgetDa {
+        parsed,
+        given: da.is_some(),
+        at,
+        by_annots: false,
     })
 }
 
@@ -306,12 +380,14 @@ impl fmt::Debug for MadeText {
 
 /// Makes the appearance of `widget` of `field`, a text field of `form`:
 /// [`widget_text`], then the font its default appearance names from the
-/// form's default resources ([`Form::field_font`], or Helvetica where it
-/// names none), then [`WidgetText::make`] in it. Departures are told to
-/// `sink`; `display` is the text to show, or `None` for the field's value.
+/// form's default resources ([`Form::field_font`], read through `fonts`, or
+/// Helvetica where it names none), then [`WidgetText::make`] in it.
+/// Departures are told to `sink`; `display` is the text to show, or `None`
+/// for the field's value.
 ///
-/// It reads the font for each widget: a caller making many widgets calls
-/// [`widget_text`] for each and keeps a [`FieldFont`] for each font name.
+/// Its font is read once for all the widgets drawn in it, as `fonts` keeps
+/// it; a caller making many widgets may call [`widget_text`] for each and keep
+/// a [`FieldFont`] for each font name.
 ///
 /// Text fields alone are made, as the name says: a button's or a choice
 /// field's widget is [`Unmade::NotText`].
@@ -323,10 +399,11 @@ impl fmt::Debug for MadeText {
 /// name ([`FieldFont::res`]).
 #[allow(clippy::too_many_arguments)]
 pub fn text_for_widget<'o, R, S>(
+    objects: R,
     form: &Form<'o>,
     field: &Field<'o>,
     widget: &Widget<'o>,
-    objects: R,
+    fonts: &Fonts,
     rules: Rules,
     display: Option<&str>,
     budget: &mut Budget,
@@ -336,9 +413,9 @@ where
     R: Resolve<'o> + Streams + Copy,
     S: Sink<Fault> + ?Sized,
 {
-    let read = widget_text(field, widget, objects, rules, display, budget, sink)?;
+    let read = widget_text(objects, field, widget, rules, display, budget, sink)?;
     let font = match read.font_name() {
-        Some(name) => form.field_font(objects, name, rules, budget, sink)?,
+        Some(name) => form.field_font(objects, name, fonts, rules, budget, sink)?,
         None => FieldFont::standard(Std14::Helvetica),
     };
     let res = font.res().ok_or(Unmade::FontNotBindable)?;
@@ -403,22 +480,6 @@ fn past(budget: &Budget, id: ObjectId, unreadable: Option<pdf_objects::Unreadabl
         pdf_objects::Unreadable::new(id, Why::Limit, format!("{id} R decodes past {cap} bytes"))
     };
     Unmade::Unreadable(unreadable.unwrap_or_else(past))
-}
-
-/// Passes a widget's faults on but `pdf-annots`' for its `/DA`, which the
-/// default appearance string's own parse tells more finely.
-pub(super) struct WithoutDa<'s, S: ?Sized>(pub(super) &'s mut S);
-
-impl<S: Sink<Fault> + ?Sized> Sink<Fault> for WithoutDa<'_, S> {
-    fn fault(&mut self, at: Place, fault: Fault) {
-        if fault != Fault::Annot(pdf_annots::Fault::InvalidDefaultAppearance) {
-            self.0.fault(at, fault);
-        }
-    }
-
-    fn wants(&self) -> bool {
-        self.0.wants()
-    }
 }
 
 /// Passes a default appearance string's faults on as this crate's, placed

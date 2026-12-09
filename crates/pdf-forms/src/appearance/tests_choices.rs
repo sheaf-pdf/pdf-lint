@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use pdf_content_streams::Color;
-use pdf_fonts::Std14;
+use pdf_fonts::{Fonts, Std14};
 use pdf_gfx::{BoxBorder, BoxBorderStyle, DefaultAppearance, UnencodableChar};
 use pdf_objects::fault::Place;
 use pdf_objects::limits::{Bounds, Budget, BudgetExhausted};
@@ -515,7 +515,7 @@ fn a_choice_widget_is_read_for_its_text_or_its_options() {
             .unwrap();
         let read = |name: &str| {
             let field = &form.fields()[form.find(name).unwrap()];
-            field_choice(field, source, rules, &mut Budget::default(), &mut ()).unwrap()
+            field_choice(source, field, rules, &mut Budget::default(), &mut ()).unwrap()
         };
         for (name, shown) in [
             ("label", "Label two"),
@@ -541,11 +541,11 @@ fn a_choice_widget_is_read_for_its_text_or_its_options() {
         let field = &form.fields()[form.find("lists.multi").unwrap()];
         let widget = &field.widgets()[0];
         let of_widget = widget_choice(
+            source,
             field,
             widget,
-            &multi,
-            source,
             rules,
+            &multi,
             &mut Budget::default(),
             &mut (),
         );
@@ -625,14 +625,15 @@ fn no_value_selects_nothing_whatever_the_indices() {
                 field.selection(source, rules, &mut Budget::default()),
                 Ok(Vec::new())
             );
-            let read = field_choice(field, source, rules, &mut Budget::default(), &mut ()).unwrap();
+            let read = field_choice(source, field, rules, &mut Budget::default(), &mut ()).unwrap();
             assert!(read.selected().is_empty(), "{name}");
             let widget = &field.widgets()[0];
             let made = choice_for_widget(
+                source,
                 &form,
                 field,
                 widget,
-                source,
+                &Fonts::default(),
                 rules,
                 &mut Budget::default(),
                 &mut (),
@@ -684,7 +685,7 @@ fn a_fields_options_are_read_once_for_its_widgets() {
     assert_eq!(field.widgets().len(), 4);
 
     let mut told: Vec<(Place, Fault)> = Vec::new();
-    let read = field_choice(field, source, Rules::Iso, &mut Budget::default(), &mut told).unwrap();
+    let read = field_choice(source, field, Rules::Iso, &mut Budget::default(), &mut told).unwrap();
     let of = |key| {
         let wrong = Fault::WrongType { key };
         told.iter().filter(|(_, fault)| *fault == wrong).count()
@@ -695,11 +696,11 @@ fn a_fields_options_are_read_once_for_its_widgets() {
     let mut of_widgets: Vec<(Place, Fault)> = Vec::new();
     for widget in field.widgets() {
         let one = widget_choice(
+            source,
             field,
             widget,
-            &read,
-            source,
             Rules::Iso,
+            &read,
             &mut Budget::default(),
             &mut of_widgets,
         )
@@ -759,26 +760,27 @@ fn a_choice_is_made_from_its_widget_in_its_font() {
         panic!("five fields")
     };
     let of_combo =
-        field_choice(combo, source, Rules::Iso, &mut Budget::default(), &mut ()).unwrap();
+        field_choice(source, combo, Rules::Iso, &mut Budget::default(), &mut ()).unwrap();
     for field in [text_field, button] {
         let widget = &field.widgets()[0];
-        let read = field_choice(field, source, Rules::Iso, &mut Budget::default(), &mut ());
+        let read = field_choice(source, field, Rules::Iso, &mut Budget::default(), &mut ());
         assert_eq!(read.unwrap_err(), Unmade::NotChoice);
         let read = widget_choice(
+            source,
             field,
             widget,
-            &of_combo,
-            source,
             Rules::Iso,
+            &of_combo,
             &mut Budget::default(),
             &mut (),
         );
         assert_eq!(read.unwrap_err(), Unmade::NotChoice);
         let made = choice_for_widget(
+            source,
             &form,
             field,
             widget,
-            source,
+            &Fonts::default(),
             Rules::Iso,
             &mut Budget::default(),
             &mut (),
@@ -791,13 +793,13 @@ fn a_choice_is_made_from_its_widget_in_its_font() {
         let widget = &field.widgets()[0];
         let mut told: Vec<(Place, Fault)> = Vec::new();
         let read =
-            field_choice(field, source, Rules::Iso, &mut Budget::default(), &mut told).unwrap();
+            field_choice(source, field, Rules::Iso, &mut Budget::default(), &mut told).unwrap();
         let font_name = widget_choice(
+            source,
             field,
             widget,
-            &read,
-            source,
             Rules::Iso,
+            &read,
             &mut Budget::default(),
             &mut told,
         )
@@ -806,10 +808,11 @@ fn a_choice_is_made_from_its_widget_in_its_font() {
         .map(<[u8]>::to_vec);
         let mut faults: Vec<(Place, Fault)> = Vec::new();
         let made = choice_for_widget(
+            source,
             &form,
             field,
             widget,
-            source,
+            &Fonts::default(),
             Rules::Iso,
             &mut Budget::default(),
             &mut faults,
@@ -824,15 +827,22 @@ fn a_choice_is_made_from_its_widget_in_its_font() {
     assert!(!made.font.is_fallback());
     assert_eq!(made.font_name.as_deref(), Some(&b"Helv"[..]));
     let font = form
-        .field_font(source, b"Helv", Rules::Iso, &mut Budget::default(), &mut ())
+        .field_font(
+            source,
+            b"Helv",
+            &Fonts::default(),
+            Rules::Iso,
+            &mut Budget::default(),
+            &mut (),
+        )
         .unwrap();
     let widget = &combo.widgets()[0];
     let expected = widget_choice(
+        source,
         combo,
         widget,
-        &read,
-        source,
         Rules::Iso,
+        &read,
         &mut Budget::default(),
         &mut (),
     )
@@ -853,10 +863,15 @@ fn a_choice_is_made_from_its_widget_in_its_font() {
     assert_eq!(read.selected(), [0]);
     assert_eq!(shown(&made.appearance.content).len(), 3);
 
-    // No font named: Helvetica, told; a value that is a name is none, told.
+    // No font named: Helvetica, told once, by `pdf-annots`, which reads the
+    // widget's own `/DA`; a value that is a name is none, told.
     let (read, font_name, told, made, faults) = made_of(unnamed);
     let at = Place::new(unnamed.id(), None);
-    assert!(told.contains(&(at, Fault::MissingDefaultAppearance)));
+    let no_font = Fault::Annot(pdf_annots::Fault::DefaultAppearance(
+        pdf_gfx::Fault::DefaultAppearanceNoFont,
+    ));
+    assert!(told.contains(&(at, no_font)));
+    assert!(!told.contains(&(at, Fault::MissingDefaultAppearance)));
     assert!(told.contains(&(at, Fault::WrongType { key: "V" })));
     assert_eq!(faults, told);
     assert!(read.selected().is_empty() && font_name.is_none());
@@ -898,22 +913,23 @@ fn debug_prints_no_text_or_label() {
     for field in form.fields() {
         let widget = &field.widgets()[0];
         let of_field =
-            field_choice(field, source, Rules::Iso, &mut Budget::default(), &mut ()).unwrap();
+            field_choice(source, field, Rules::Iso, &mut Budget::default(), &mut ()).unwrap();
         let read = widget_choice(
+            source,
             field,
             widget,
-            &of_field,
-            source,
             Rules::Iso,
+            &of_field,
             &mut Budget::default(),
             &mut (),
         )
         .unwrap();
         let made = choice_for_widget(
+            source,
             &form,
             field,
             widget,
-            source,
+            &Fonts::default(),
             Rules::Iso,
             &mut Budget::default(),
             &mut (),

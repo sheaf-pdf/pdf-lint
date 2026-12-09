@@ -201,9 +201,9 @@ fn document() -> (Vec<u8>, Vec<Placed>) {
             assert_eq!(field.kind(), Some(FieldKind::Text));
             for widget in field.widgets() {
                 let read = widget_text(
+                    &doc,
                     field,
                     widget,
-                    &doc,
                     Rules::Iso,
                     None,
                     &mut Budget::default(),
@@ -216,10 +216,11 @@ fn document() -> (Vec<u8>, Vec<Placed>) {
                 };
                 let mut faults = Vec::new();
                 let made = text_for_widget(
+                    &doc,
                     &form,
                     field,
                     widget,
-                    &doc,
+                    &Fonts::default(),
                     Rules::Iso,
                     None,
                     &mut Budget::default(),
@@ -562,10 +563,11 @@ fn button_document() -> (Vec<u8>, Vec<Bound>) {
                 match field.kind() {
                     Some(FieldKind::PushButton) => {
                         let made = push_for_widget(
+                            &doc,
                             &form,
                             field,
                             widget,
-                            &doc,
+                            &Fonts::default(),
                             Rules::Iso,
                             &mut Budget::default(),
                             &mut (),
@@ -576,10 +578,11 @@ fn button_document() -> (Vec<u8>, Vec<Bound>) {
                     }
                     Some(FieldKind::CheckBox | FieldKind::Radio) => {
                         let made = toggle_for_widget(
+                            &doc,
                             &form,
                             field,
                             widget,
-                            &doc,
+                            &Fonts::default(),
                             Rules::Iso,
                             &mut Budget::default(),
                             &mut (),
@@ -883,14 +886,14 @@ fn choice_document() -> (Vec<u8>, Vec<Placed>) {
             .unwrap();
         for field in form.fields() {
             let read =
-                field_choice(field, &doc, Rules::Iso, &mut Budget::default(), &mut ()).unwrap();
+                field_choice(&doc, field, Rules::Iso, &mut Budget::default(), &mut ()).unwrap();
             for widget in field.widgets() {
                 let of_widget = widget_choice(
+                    &doc,
                     field,
                     widget,
-                    &read,
-                    &doc,
                     Rules::Iso,
+                    &read,
                     &mut Budget::default(),
                     &mut (),
                 )
@@ -901,10 +904,11 @@ fn choice_document() -> (Vec<u8>, Vec<Placed>) {
                 };
                 let mut faults = Vec::new();
                 let choice = choice_for_widget(
+                    &doc,
                     &form,
                     field,
                     widget,
-                    &doc,
+                    &Fonts::default(),
                     Rules::Iso,
                     &mut Budget::default(),
                     &mut faults,
@@ -1144,9 +1148,9 @@ fn fallback_document() -> (Vec<u8>, Vec<Placed>) {
         for (field, (_, value, ..)) in form.fields().iter().zip(&fields) {
             let widget = &field.widgets()[0];
             let read = widget_text(
+                &doc,
                 field,
                 widget,
-                &doc,
                 Rules::Iso,
                 None,
                 &mut Budget::default(),

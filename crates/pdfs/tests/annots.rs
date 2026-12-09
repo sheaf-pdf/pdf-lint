@@ -19,7 +19,7 @@ use std::path::Path;
 use pdf_fixtures::qpdf::Qpdf;
 use pdfs::forms::appearance::FieldFont;
 use pdfs::pdf_content_streams::ResBody;
-use pdfs::pdf_fonts::FontKind;
+use pdfs::pdf_fonts::{FontKind, Fonts};
 use pdfs::pdf_objects::limits::Budget;
 use pdfs::pdf_objects::version::Version;
 use pdfs::pdf_objects::{Resolve as _, dict};
@@ -162,6 +162,7 @@ fn found(pdf: &Pdf<&[u8]>, name: &str) -> FieldFont {
         pdf.reading(),
         catalog,
         name.as_bytes(),
+        &Fonts::default(),
         pdf.rules(),
         &mut Budget::default(),
         &mut (),

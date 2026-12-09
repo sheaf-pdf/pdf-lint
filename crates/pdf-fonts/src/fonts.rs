@@ -27,8 +27,10 @@ use crate::{Error, Fault, Std14};
 /// its sink's [`Sink::wants`]), and told to it, and to each that wants them after,
 /// as [`Font::read`] tells them: the same faults, at the same places, in the same
 /// order. [`Fonts::get`] wants none, so a font it reads is kept without them, and a
-/// caller that wants them after has it read once more, to keep them. What they hold
-/// counts in what the font costs at each use.
+/// caller that wants them after has it read once more, to keep them. Neither what they
+/// hold nor that read is charged to a budget: each use is charged what reading the
+/// font cost, whatever its sink, so what a call spends, and whether it runs out, never
+/// rests on whether it, or a caller before it, wanted faults.
 ///
 /// [`Fonts::default`] reads each font's program with it, for its glyphs' boxes, its
 /// heights and what its encoding leaves to it of its text, charged to the budget it's
@@ -55,15 +57,6 @@ struct Kept {
     /// What its reading told, each fault with its place, in the order it was told;
     /// none where it was read for a caller that wanted none.
     faults: Option<Arc<[(Place, Fault)]>>,
-}
-
-impl Kept {
-    /// What a use of it charges to a budget's memory: what reading it cost, and what
-    /// its faults hold.
-    fn bytes(&self) -> usize {
-        let faults = self.faults.as_deref().map_or(0, size_of_val);
-        self.font.cost().saturating_add(faults)
-    }
 }
 
 /// Says how many faults it keeps, not what they are.
@@ -125,8 +118,8 @@ impl Fonts {
     /// The font `font`, a font resource as written, is: read once where it's an
     /// object, kept; read anew where it's a dictionary. None for anything else. What
     /// reading it spends ([`Font::read`]) is charged to `budget` whether it's read now
-    /// or was before ([`Font::cost`], and its work, and what its faults hold where
-    /// they're kept), so what it costs is the same whichever page read it first; and one
+    /// or was before ([`Font::cost`], and its work), so what it costs is the same
+    /// whichever page read it first, and whatever sink a caller before it had; and one
     /// `budget` ran out on before it was read whole isn't kept, so what it is doesn't
     /// rest on what an earlier page spent. It tells no fault: [`Fonts::get_with`] does.
     ///
@@ -151,13 +144,14 @@ impl Fonts {
     /// [`Font::read`] tells it, whether it's read now or was before: the same faults,
     /// at the same places and in the same order, and nothing after a failure. Where
     /// `sink` wants them ([`Sink::wants`]), the font is kept with its faults, so each
-    /// later caller that wants them is told them, and what they hold is charged to
-    /// `budget` beside what reading the font cost, now and at each use after. A font
-    /// kept without them, read by [`Fonts::get`] or for a sink that wanted none, is
-    /// read again, once, charged as a read is, which is what a use charges, and kept
-    /// with them from then on. Where `font` is a reference to an object that's damaged,
-    /// that's told too ([`Fault::Damaged`]), and it's none. A sink that wants none,
-    /// `()`, makes this [`Fonts::get`].
+    /// later caller that wants them is told them. A font kept without them, read by
+    /// [`Fonts::get`] or for a sink that wanted none, is read again, once, for them, and
+    /// kept with them from then on. What's charged to `budget`, and whether it runs
+    /// out, is what [`Fonts::get`] charges, whatever the sink: neither what the faults
+    /// hold nor that read is charged, so a call spends with `()` what it spends with
+    /// any sink. Where `font` is a reference to an object that's damaged, that's told
+    /// too ([`Fault::Damaged`]), and it's none. A sink that wants none, `()`, makes this
+    /// [`Fonts::get`].
     ///
     /// # Errors
     ///
@@ -200,17 +194,22 @@ impl Fonts {
         };
         let wants = sink.wants();
         let known = self.lock().get(&id).cloned();
-        // A font kept without its faults is read again for a sink that wants them.
-        if let Some(known) = known.filter(|known| !wants || known.faults.is_some()) {
+        if let Some(known) = known {
+            // A use is charged what reading the font cost, whatever the sink.
             let mut left = budget.clone();
-            left.charge_bytes(known.bytes())?;
+            left.charge_bytes(known.font.cost())?;
             left.charge_work(known.font.work())?;
-            *budget = left;
             if wants {
-                for &(place, fault) in known.faults.as_deref().unwrap_or_default() {
-                    sink.fault(place, fault);
+                match known.faults.as_deref() {
+                    Some(faults) => {
+                        for &(place, fault) in faults {
+                            sink.fault(place, fault);
+                        }
+                    }
+                    None => self.read_for_faults(objects, font, id, caps, budget.clone(), sink),
                 }
             }
+            *budget = left;
             return Ok(Some(known.font));
         }
         let dict = {
@@ -243,10 +242,47 @@ impl Fonts {
             *budget = left;
             return Ok(Some(Arc::new(read)));
         }
-        let faults: Arc<[(Place, Fault)]> = told.into();
-        left.charge_bytes(size_of_val(&*faults))?;
         *budget = left;
-        Ok(Some(self.keep(id, read, Some(faults))))
+        Ok(Some(self.keep(id, read, Some(told.into()))))
+    }
+
+    /// Font `id`, `font` as written, kept without its faults, read once more for
+    /// `sink`, which wants them, within `budget`, what was left before its use was
+    /// charged, which the read isn't charged to: its use is, as for any sink, so what's
+    /// spent doesn't rest on the sink. What was left had room for what reading it cost,
+    /// so it reads as it read, and its faults are told as a reading tells them and kept
+    /// with it. Where it doesn't read whole, from a source that reads otherwise now,
+    /// what it told is told, and none kept.
+    fn read_for_faults<'o, O, S>(
+        &self,
+        objects: O,
+        font: &'o Object,
+        id: ObjectId,
+        caps: &Caps,
+        mut budget: Budget,
+        sink: &mut S,
+    ) where
+        O: Resolve<'o> + Streams + Copy,
+        S: Sink<Fault> + ?Sized,
+    {
+        let dict = {
+            let reader = Reader::new(objects, caps, &mut *sink);
+            let dict = reader.hop(font).and_then(dict_of);
+            reader.failure().is_none().then_some(dict).flatten()
+        };
+        let Some(dict) = dict else {
+            return;
+        };
+        let mut told: Vec<(Place, Fault)> = Vec::new();
+        let read = self.read(objects, dict, Some(id), caps, &mut budget, &mut told);
+        for &(place, fault) in &told {
+            sink.fault(place, fault);
+        }
+        if let Ok(read) = read
+            && !read.cut()
+        {
+            self.keep(id, read, Some(told.into()));
+        }
     }
 
     /// `read`, font `id`, kept with `faults` where they're known: the font kept before

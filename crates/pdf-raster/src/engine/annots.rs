@@ -323,10 +323,11 @@ where
         Some(FieldKind::Text) => {
             let mut fsink = FormSinkAdapter(sink);
             match text_for_widget(
+                objects,
                 form,
                 field,
                 widget,
-                objects,
+                ctx.cache.fonts(),
                 opts.rules,
                 None,
                 &mut state.budget,
@@ -342,10 +343,11 @@ where
         Some(FieldKind::CheckBox | FieldKind::Radio) => {
             let mut fsink = FormSinkAdapter(sink);
             match toggle_for_widget(
+                objects,
                 form,
                 field,
                 widget,
-                objects,
+                ctx.cache.fonts(),
                 opts.rules,
                 &mut state.budget,
                 &mut fsink,
@@ -372,10 +374,11 @@ where
         Some(FieldKind::PushButton) => {
             let mut fsink = FormSinkAdapter(sink);
             match push_for_widget(
+                objects,
                 form,
                 field,
                 widget,
-                objects,
+                ctx.cache.fonts(),
                 opts.rules,
                 &mut state.budget,
                 &mut fsink,
@@ -390,10 +393,11 @@ where
         Some(FieldKind::Combo | FieldKind::List) => {
             let mut fsink = FormSinkAdapter(sink);
             match choice_for_widget(
+                objects,
                 form,
                 field,
                 widget,
-                objects,
+                ctx.cache.fonts(),
                 opts.rules,
                 &mut state.budget,
                 &mut fsink,

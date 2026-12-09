@@ -1130,8 +1130,8 @@ fn builders_appearance_synthesis_and_page_flattening_roundtrip() {
         page_dict.get(b"Resources"),
         Rules::Iso,
         FlattenOpts::default(),
-        &mut Budget::default(),
         |a| *a.subtype() == AnnotSubtype::Stamp,
+        &mut Budget::default(),
     )
     .unwrap();
     assert_eq!(filtered.drawn_count, 1);
@@ -1858,11 +1858,11 @@ fn flattening_keeps_redaction_marks_unless_asked() {
             None,
             Rules::Iso,
             opts,
-            &mut Budget::default(),
             |a| {
                 asked.push(a.subtype().clone());
                 *a.subtype() == AnnotSubtype::Redact
             },
+            &mut Budget::default(),
         )
         .unwrap();
         assert_eq!(asked.contains(&AnnotSubtype::Redact), asked_redact);
@@ -1886,8 +1886,8 @@ fn flattening_keeps_redaction_marks_unless_asked() {
         None,
         Rules::Iso,
         on,
-        &mut Budget::default(),
         |a| *a.subtype() != AnnotSubtype::Redact,
+        &mut Budget::default(),
     )
     .unwrap();
     assert_eq!((p.drawn_count, p.removed_count), (2, 2));
@@ -1982,11 +1982,11 @@ fn flattening_keeps_a_kept_redaction_marks_popup() {
         None,
         Rules::Iso,
         FlattenOpts::DEFAULT,
-        &mut Budget::default(),
         |_| {
             asked += 1;
             true
         },
+        &mut Budget::default(),
     )
     .unwrap();
     assert_eq!(asked, 0);
@@ -4154,4 +4154,219 @@ fn a_reply_chain_is_followed_as_far_as_reply_depth() {
     let faults: Vec<_> = told.iter().map(|(_, fault)| fault.clone()).collect();
     assert_eq!(faults, [Fault::InvalidReplyChain]);
     assert_eq!(REPLY_DEPTH, 256);
+}
+
+/// An annotation's own `/DA` is parsed once, as it's read, and what departs
+/// in it is told once, in the annotation's object, with the operator and its
+/// offset in the string where it has one; what parses is kept. One that
+/// names no font is told so, whatever the subtype that has one (ISO 32000-2,
+/// §12.7.4.3), and kept, its font none.
+#[test]
+fn a_default_appearance_string_s_departures_are_told_once_where_they_are() {
+    use pdf_content_streams::Operator;
+    use pdf_objects::fault::Place;
+
+    let mut store = Store::default();
+    let rect = || {
+        vec![
+            Object::from(0),
+            Object::from(0),
+            Object::from(10),
+            Object::from(10),
+        ]
+    };
+    // `rg` with two operands, a `Tr` of no mode, and a font after them.
+    let widget = store.put(dict! {
+        "Subtype" => Object::name("Widget"),
+        "Rect" => rect(),
+        "DA" => Object::text("1 0 rg 9 Tr /Helv 12 Tf"),
+    });
+    let free_text = store.put(dict! {
+        "Subtype" => Object::name("FreeText"),
+        "Rect" => rect(),
+        "DA" => Object::text("0 0 1 rg"),
+    });
+    let unlexed = store.put(dict! {
+        "Subtype" => Object::name("Redact"),
+        "Rect" => rect(),
+        "DA" => Object::text("/Helv 12 Tf (open"),
+    });
+    // A square has no `/DA` to read: none is told of it.
+    let square = store.put(dict! {
+        "Subtype" => Object::name("Square"),
+        "Rect" => rect(),
+        "DA" => Object::text("9 Tr"),
+    });
+    let page = dict! {
+        "Annots" => vec![
+            Object::from(widget),
+            Object::from(free_text),
+            Object::from(unlexed),
+            Object::from(square),
+        ],
+    };
+    for rules in [Rules::Iso, Rules::Pdfium] {
+        let mut told = Vec::new();
+        let annots = page_annots_with(
+            &store.objects,
+            &page,
+            None,
+            rules,
+            &mut Budget::default(),
+            &mut told,
+        )
+        .unwrap();
+        let da = |fault| Fault::DefaultAppearance(fault);
+        assert_eq!(
+            told,
+            [
+                (
+                    Place::new(Some(widget), None),
+                    da(pdf_gfx::Fault::DefaultAppearanceOperand {
+                        at: 4,
+                        operator: Operator::FillRgb,
+                    })
+                ),
+                (
+                    Place::new(Some(widget), None),
+                    da(pdf_gfx::Fault::DefaultAppearanceTextMode { at: 9 })
+                ),
+                (
+                    Place::new(Some(free_text), None),
+                    da(pdf_gfx::Fault::DefaultAppearanceNoFont)
+                ),
+                (
+                    Place::new(Some(unlexed), None),
+                    da(pdf_gfx::Fault::DefaultAppearanceUnreadable(
+                        match &told[3].1 {
+                            Fault::DefaultAppearance(
+                                pdf_gfx::Fault::DefaultAppearanceUnreadable(error),
+                            ) => *error,
+                            other => panic!("{other:?}"),
+                        }
+                    ))
+                ),
+            ],
+            "{rules:?}"
+        );
+        // Its words name the operator and the offset.
+        assert_eq!(
+            told[0].1.to_string(),
+            "a default appearance string's rg at byte 4 lacks an operand it needs"
+        );
+        assert_eq!(
+            told[1].1.to_string(),
+            "a default appearance string's Tr at byte 9 gives no text rendering mode"
+        );
+        assert_eq!(
+            told[2].1.to_string(),
+            "a default appearance string names no font"
+        );
+        let TypedAnnot::Widget(typed) = annots[0].typed() else {
+            panic!("a widget")
+        };
+        let kept = typed.da.as_ref().unwrap();
+        assert_eq!(kept.font_name.as_deref(), Some(&b"Helv"[..]));
+        assert_eq!(kept.font_size, Some(12.0));
+        let TypedAnnot::FreeText(typed) = annots[1].typed() else {
+            panic!("a free text annotation")
+        };
+        let kept = typed.da.as_ref().unwrap();
+        assert_eq!(kept.font_name, None);
+        assert_eq!(kept.color, Some(Color::Rgb([0.0, 0.0, 1.0])));
+        let TypedAnnot::Redact(typed) = annots[2].typed() else {
+            panic!("a redaction")
+        };
+        assert_eq!(typed.da, None);
+        // The same read, told nothing, reads the same.
+        let quiet = page_annots(&store.objects, &page, None, rules, &mut Budget::default());
+        assert_eq!(quiet.unwrap(), annots);
+    }
+}
+
+/// An error of `pdf-semantics` of a kind this crate doesn't name is kept as it
+/// is: its words, once, which its chain gives too. A kind this crate names
+/// keeps its name.
+#[test]
+fn a_semantics_error_of_a_kind_not_named_is_kept_and_printed_once() {
+    use pdf_objects::chain;
+    use pdf_semantics::dest;
+
+    let lower = pdf_semantics::Error::Dest(dest::Error::TooManyDests);
+    let error = Error::Semantics(lower.clone());
+    assert_eq!(error.to_string(), lower.to_string());
+    assert_eq!(chain(&error).to_string(), lower.to_string());
+    assert_eq!(
+        Error::from(dest::Error::TooManyDests),
+        Error::Limit(Cap::DestTree)
+    );
+    let unreadable = pdf_objects::Unreadable::new(ObjectId::new(3, 0), Why::Locked, "locked");
+    let error = Error::from(dest::Error::Unreadable(unreadable.clone()));
+    assert_eq!(error, Error::Unreadable(unreadable.clone()));
+    assert_eq!(error.to_string(), unreadable.to_string());
+}
+
+/// A page's `/Annots` reached through a reference to a reference is flattened
+/// as `page_annots` reads it: the annotations not flattened are kept, each in
+/// its slot.
+#[test]
+fn flattening_keeps_what_it_passes_over_of_annots_reached_through_references() {
+    let mut store = Store::default();
+    let stamp = flat_annot(&mut store, "Stamp", 0);
+    let square = flat_annot(&mut store, "Square", 20);
+    let array = store.put(vec![Object::from(stamp), Object::from(square)]);
+    let between = store.put(Object::from(array));
+    for annots in [Object::from(array), Object::from(between)] {
+        let page = dict! { "Type" => Object::name("Page"), "Annots" => annots };
+        let plan = plan_flatten_filtered(
+            &store.objects,
+            &page,
+            None,
+            None,
+            Rules::Iso,
+            FlattenOpts::DEFAULT,
+            |a| *a.subtype() == AnnotSubtype::Stamp,
+            &mut Budget::default(),
+        )
+        .unwrap();
+        assert_eq!((plan.drawn_count, plan.removed_count), (1, 1));
+        assert_eq!(plan.kept_annots, [Object::from(square)]);
+    }
+}
+
+/// A value is followed through `HOPS - 1` references at most, as every reader
+/// of the family follows one: a page's `/Annots` one reference further is
+/// none, told as a loop.
+#[test]
+fn a_chain_of_references_is_followed_as_far_as_hops() {
+    use pdf_objects::limits::HOPS;
+
+    let far = |length: usize| {
+        let mut store = Store::default();
+        let annot = flat_annot(&mut store, "Square", 0);
+        let ids: Vec<ObjectId> = (0..length)
+            .map(|_| store.put(Object::from(Value::Null)))
+            .collect();
+        for pair in ids.windows(2) {
+            store.objects.insert(pair[0], Object::from(pair[1]));
+        }
+        store
+            .objects
+            .insert(ids[length - 1], Object::from(vec![Object::from(annot)]));
+        let page = dict! { "Annots" => ids[0] };
+        let mut told = Vec::new();
+        let annots = page_annots_with(
+            &store.objects,
+            &page,
+            None,
+            Rules::Iso,
+            &mut Budget::default(),
+            &mut told,
+        )
+        .unwrap();
+        let told: Vec<Fault> = told.into_iter().map(|(_, fault)| fault).collect();
+        (annots.len(), told)
+    };
+    assert_eq!(far(HOPS - 1), (1, vec![]));
+    assert_eq!(far(HOPS), (0, vec![Fault::ReferenceLoop]));
 }

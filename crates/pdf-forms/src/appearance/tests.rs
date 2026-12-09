@@ -6,7 +6,7 @@ use std::cell::Cell;
 use std::collections::BTreeMap;
 
 use pdf_content_streams::{Color, Res};
-use pdf_fonts::{Font, GlyphBox, Std14};
+use pdf_fonts::{Font, Fonts, GlyphBox, Std14};
 use pdf_gfx::{BoxBorder, BoxBorderStyle, DefaultAppearance, LayoutFont, Matrix, UnencodableChar};
 use pdf_objects::fault::Place;
 use pdf_objects::limits::{Bounds, Budget, BudgetExhausted};
@@ -114,6 +114,7 @@ fn find_told(
         reading(objects),
         fonts,
         name,
+        &Fonts::default(),
         Rules::Iso,
         &mut bounds.budget(),
         &mut told,
@@ -396,6 +397,7 @@ fn res_names_what_can_be_written() {
             reading(&objects),
             Some((&fonts, None)),
             name,
+            &Fonts::default(),
             Rules::Iso,
             &mut Budget::default(),
             &mut (),
@@ -464,6 +466,7 @@ fn find_in_catalog_is_the_forms_font_without_its_tree() {
                 reading(&objects),
                 catalog,
                 name,
+                &Fonts::default(),
                 Rules::Iso,
                 &mut Budget::default(),
                 &mut told,
@@ -473,6 +476,7 @@ fn find_in_catalog_is_the_forms_font_without_its_tree() {
                 .field_font(
                     reading(&objects),
                     name,
+                    &Fonts::default(),
                     Rules::Iso,
                     &mut Budget::default(),
                     &mut form_told,
@@ -505,6 +509,7 @@ fn find_in_catalog_is_the_forms_font_without_its_tree() {
             reading(&objects),
             catalog,
             b"Helv",
+            &Fonts::default(),
             Rules::Iso,
             &mut Budget::default(),
             &mut told,
@@ -523,6 +528,7 @@ fn find_in_catalog_is_the_forms_font_without_its_tree() {
             reading(&objects),
             catalog,
             b"Helv",
+            &Fonts::default(),
             Rules::Iso,
             &mut Budget::default(),
             &mut (),
@@ -570,6 +576,7 @@ fn a_font_past_the_budget_is_refused() {
         locked,
         Some((&fonts, None)),
         b"F",
+        &Fonts::default(),
         Rules::Iso,
         &mut Budget::default(),
         &mut (),
@@ -618,6 +625,7 @@ fn standard_fonts_take_the_heights_pdfium_draws_them_with() {
             reading(&Objects::new()),
             Some((&fonts, None)),
             b"F",
+            &Fonts::default(),
             Rules::Iso,
             &mut Budget::default(),
             &mut (),
@@ -655,6 +663,7 @@ fn standard_fonts_take_the_heights_pdfium_draws_them_with() {
             reading(&Objects::new()),
             Some((&fonts, None)),
             b"F",
+            &Fonts::default(),
             Rules::Iso,
             &mut Budget::default(),
             &mut (),
@@ -674,6 +683,7 @@ fn standard_fonts_take_the_heights_pdfium_draws_them_with() {
         reading(&objects),
         Some((&fonts, None)),
         b"F",
+        &Fonts::default(),
         Rules::Iso,
         &mut Budget::default(),
         &mut (),
@@ -706,6 +716,7 @@ fn standard_fonts_take_the_heights_pdfium_draws_them_with() {
         reading(&Objects::new()),
         Some((&fonts, None)),
         b"F",
+        &Fonts::default(),
         Rules::Iso,
         &mut Budget::default(),
         &mut (),
@@ -721,6 +732,7 @@ fn standard_fonts_take_the_heights_pdfium_draws_them_with() {
         reading(&Objects::new()),
         Some((&fonts, None)),
         b"F",
+        &Fonts::default(),
         Rules::Iso,
         &mut Budget::default(),
         &mut (),
@@ -751,6 +763,7 @@ fn a_forms_field_font_is_found_in_its_default_resources() {
         .field_font(
             reading(&objects),
             b"Cour",
+            &Fonts::default(),
             Rules::Iso,
             &mut Budget::default(),
             &mut told,
@@ -763,6 +776,7 @@ fn a_forms_field_font_is_found_in_its_default_resources() {
         .field_font(
             reading(&objects),
             b"TiRo",
+            &Fonts::default(),
             Rules::Iso,
             &mut Budget::default(),
             &mut told,
@@ -813,6 +827,7 @@ fn the_same_font_whatever_the_sink() {
             reading(&objects),
             Some((&fonts, Some(id(9)))),
             name,
+            &Fonts::default(),
             Rules::Iso,
             &mut Budget::default(),
             &mut (),
@@ -822,6 +837,7 @@ fn the_same_font_whatever_the_sink() {
             reading(&objects),
             Some((&fonts, Some(id(9)))),
             name,
+            &Fonts::default(),
             Rules::Iso,
             &mut Budget::default(),
             &mut Unwanted,
@@ -1141,9 +1157,9 @@ fn a_passwords_value_reaches_nothing() {
         .unwrap();
     let field = &form.fields()[0];
     let read = widget_text(
+        reading(&objects),
         field,
         &field.widgets()[0],
-        reading(&objects),
         Rules::Pdfium,
         None,
         &mut Budget::default(),
@@ -1151,10 +1167,11 @@ fn a_passwords_value_reaches_nothing() {
     )
     .unwrap();
     let made = text_for_widget(
+        reading(&objects),
         &form,
         field,
         &field.widgets()[0],
-        reading(&objects),
+        &Fonts::default(),
         Rules::Pdfium,
         None,
         &mut Budget::default(),
@@ -1452,6 +1469,7 @@ fn a_standard_font_has_no_box_unless_it_embeds_a_program() {
             reading(objects),
             Some((fonts, None)),
             b"F",
+            &Fonts::default(),
             Rules::Iso,
             &mut Budget::default(),
             &mut (),
@@ -1534,6 +1552,166 @@ fn text_fields(entries: Vec<Dict>, f1: Dict) -> (Objects, Dict) {
         },
     };
     (objects, catalog)
+}
+
+/// A default resources' font held by one reference is read once through the
+/// caller's `Fonts`, kept by its object; one at the end of a reference to a
+/// reference is read anew each time, and found all the same, named by the
+/// object that holds it.
+#[test]
+fn a_field_font_is_kept_by_its_object_and_one_through_a_chain_is_read_anew() {
+    let (mut objects, catalog) = text_fields(
+        vec![dict! { "V" => Object::text("x"), "DA" => Object::text("/F1 12 Tf") }],
+        std_font("Times-Roman", Object::name("WinAnsiEncoding")),
+    );
+    // `/F2` reaches the same font through 2 0 R.
+    objects.insert(id(2), Object::from(id(1)));
+    let mut catalog = catalog;
+    let Value::Dict(form) = catalog.get_mut(b"AcroForm").unwrap().value_mut() else {
+        panic!("a form")
+    };
+    let Value::Dict(dr) = form.get_mut(b"DR").unwrap().value_mut() else {
+        panic!("resources")
+    };
+    let Value::Dict(fonts_dict) = dr.get_mut(b"Font").unwrap().value_mut() else {
+        panic!("fonts")
+    };
+    fonts_dict.set("F2", id(2));
+    let form = Form::read(
+        reading(&objects),
+        &catalog,
+        Rules::Pdfium,
+        &mut Budget::default(),
+    )
+    .unwrap()
+    .unwrap();
+    let fonts = Fonts::default();
+    let find = |name: &[u8]| {
+        let mut told = Vec::new();
+        let found = form
+            .field_font(
+                reading(&objects),
+                name,
+                &fonts,
+                Rules::Iso,
+                &mut Budget::default(),
+                &mut told,
+            )
+            .unwrap();
+        assert!(told.is_empty(), "{told:?}");
+        assert!(!found.is_fallback());
+        found
+    };
+    let (once, twice) = (find(b"F1"), find(b"F1"));
+    assert!(
+        std::ptr::eq(once.font(), twice.font()),
+        "kept by its object"
+    );
+    assert_eq!(once.res(), Some(Res::written(id(1))));
+    let (once, twice) = (find(b"F2"), find(b"F2"));
+    assert!(!std::ptr::eq(once.font(), twice.font()), "read anew");
+    assert_eq!(once.res(), Some(Res::written(id(1))));
+    // The same font, but that one read by reference knows its object.
+    assert_eq!(once.font().id(), None);
+    let kept = find(b"F1");
+    assert_eq!(kept.font().id(), Some(id(1)));
+    assert_eq!(
+        format!("{once:?}"),
+        format!("{kept:?}").replace("Some(ObjectId { number: 1, generation: 0 })", "None")
+    );
+}
+
+/// A widget's own `/DA` that departs from its form is told once, with the
+/// operator and its offset in the string: by `pdf-annots`, which parses it as
+/// it reads the widget, where the widget is a widget annotation; else here,
+/// where it's parsed, for a field that is its own widget by its `/Rect`
+/// alone.
+#[test]
+fn a_widget_s_bad_default_appearance_is_told_once_with_its_operator_and_offset() {
+    use pdf_content_streams::Operator;
+
+    let da = || dict! { "V" => Object::text("x"), "DA" => Object::text("/F1 12 Tf 1 0 rg") };
+    let (mut objects, catalog) = text_fields(
+        vec![da(), da()],
+        std_font("Helvetica", Object::name("WinAnsiEncoding")),
+    );
+    // The second is its own widget by its `/Rect`, not a widget annotation.
+    let Value::Dict(second) = objects.get_mut(&id(11)).unwrap().value_mut() else {
+        panic!("a field")
+    };
+    second.remove(b"Subtype");
+    let form = Form::read(
+        reading(&objects),
+        &catalog,
+        Rules::Pdfium,
+        &mut Budget::default(),
+    )
+    .unwrap()
+    .unwrap();
+    let operand = pdf_gfx::Fault::DefaultAppearanceOperand {
+        at: 14,
+        operator: Operator::FillRgb,
+    };
+    let expected = [
+        Fault::Annot(pdf_annots::Fault::DefaultAppearance(operand.clone())),
+        Fault::DefaultAppearance(operand),
+    ];
+    for (field, expected) in form.fields().iter().zip(expected) {
+        let widget = &field.widgets()[0];
+        let mut read = Vec::new();
+        let text = widget_text(
+            reading(&objects),
+            field,
+            widget,
+            Rules::Pdfium,
+            None,
+            &mut Budget::default(),
+            &mut read,
+        )
+        .unwrap();
+        assert_eq!(text.font_name(), Some(&b"F1"[..]));
+        // What's told of the `/DA` (a dictionary with no `/Subtype` is told
+        // as that too).
+        let of_da: Vec<_> = read
+            .iter()
+            .filter(|(_, fault)| {
+                matches!(
+                    fault,
+                    Fault::DefaultAppearance(_)
+                        | Fault::Annot(pdf_annots::Fault::DefaultAppearance(_))
+                )
+            })
+            .cloned()
+            .collect();
+        assert_eq!(of_da, [(Place::new(widget.id(), None), expected.clone())]);
+        let mut made = Vec::new();
+        let made_text = text_for_widget(
+            reading(&objects),
+            &form,
+            field,
+            widget,
+            &Fonts::default(),
+            Rules::Pdfium,
+            None,
+            &mut Budget::default(),
+            &mut made,
+        )
+        .unwrap();
+        assert!(!made_text.font.is_fallback());
+        assert_eq!(made, read, "the font read tells nothing more");
+    }
+    assert_eq!(
+        Fault::DefaultAppearance(pdf_gfx::Fault::DefaultAppearanceOperand {
+            at: 14,
+            operator: Operator::FillRgb,
+        })
+        .to_string(),
+        pdf_annots::Fault::DefaultAppearance(pdf_gfx::Fault::DefaultAppearanceOperand {
+            at: 14,
+            operator: Operator::FillRgb,
+        })
+        .to_string(),
+    );
 }
 
 /// The convenience reads the widget's own `/DA` else the field's, parses it
@@ -1647,9 +1825,9 @@ fn the_convenience_reads_its_widget_and_tells_once() {
     let read = |at: usize, widget: usize, told: &mut Vec<(Place, Fault)>| {
         let field = &form.fields()[at];
         widget_text(
+            reading(&objects),
             field,
             &field.widgets()[widget],
-            reading(&objects),
             Rules::Pdfium,
             None,
             &mut bounds.budget(),
@@ -1665,7 +1843,8 @@ fn the_convenience_reads_its_widget_and_tells_once() {
     assert_eq!(plain.default_appearance().font_size, Some(10.0));
     assert_eq!(plain.field().quadding, pdf_annots::Quadding::Left);
     assert_eq!(plain.field().text, "Hello");
-    // The other its own, its departure told once, in the widget's object.
+    // The other its own, its departure told once, by `pdf-annots`, in the
+    // widget's object.
     let own = read(0, 1, &mut told).unwrap();
     assert_eq!(own.default_appearance().font_size, Some(12.0));
     assert_eq!(
@@ -1677,28 +1856,35 @@ fn the_convenience_reads_its_widget_and_tells_once() {
         told,
         [(
             Place::new(Some(id(12)), None),
-            Fault::DefaultAppearance(pdf_gfx::Fault::DefaultAppearanceTextMode { at: 12 })
+            Fault::Annot(pdf_annots::Fault::DefaultAppearance(
+                pdf_gfx::Fault::DefaultAppearanceTextMode { at: 12 }
+            ))
         )]
     );
 
-    // No `/DA`, or one with no `Tf`: Helvetica, told once, at the field.
-    for (at, color) in [(1, None), (2, Some(Color::Rgb([0.0, 0.0, 1.0])))] {
+    // No `/DA`, or one with no `Tf`: Helvetica, told once, at the field; a
+    // widget's own with none told by `pdf-annots`, as it reads the widget.
+    let no_font = Fault::Annot(pdf_annots::Fault::DefaultAppearance(
+        pdf_gfx::Fault::DefaultAppearanceNoFont,
+    ));
+    for (at, color, fault) in [
+        (1, None, Fault::MissingDefaultAppearance),
+        (2, Some(Color::Rgb([0.0, 0.0, 1.0])), no_font),
+    ] {
         let mut told = Vec::new();
         let read = read(at, 0, &mut told).unwrap();
         assert_eq!(read.font_name(), None);
         assert_eq!(read.default_appearance().color, color);
         let id = form.fields()[at].id();
-        assert_eq!(
-            told,
-            [(Place::new(id, None), Fault::MissingDefaultAppearance)]
-        );
+        assert_eq!(told, [(Place::new(id, None), fault.clone())]);
         let mut told = Vec::new();
         let field = &form.fields()[at];
         let made = text_for_widget(
+            reading(&objects),
             &form,
             field,
             &field.widgets()[0],
-            reading(&objects),
+            &Fonts::default(),
             Rules::Pdfium,
             None,
             &mut Budget::default(),
@@ -1710,10 +1896,7 @@ fn the_convenience_reads_its_widget_and_tells_once() {
         // No name to add the fallback under: the caller writes a `/DA` too.
         assert_eq!(made.font_name, None);
         assert_eq!(made.appearance.font_size, 14.0);
-        assert_eq!(
-            told,
-            [(Place::new(id, None), Fault::MissingDefaultAppearance)]
-        );
+        assert_eq!(told, [(Place::new(id, None), fault)]);
     }
 
     // A text stream's value; one past the budget's `stream_bytes`, refused
@@ -1742,6 +1925,7 @@ fn the_convenience_reads_its_widget_and_tells_once() {
         .field_font(
             reading(&objects),
             b"F1",
+            &Fonts::default(),
             Rules::Iso,
             &mut Budget::default(),
             &mut (),
@@ -1758,10 +1942,11 @@ fn the_convenience_reads_its_widget_and_tells_once() {
     )
     .unwrap();
     let made = text_for_widget(
+        reading(&objects),
         &form,
         field,
         &field.widgets()[1],
-        reading(&objects),
+        &Fonts::default(),
         Rules::Pdfium,
         None,
         &mut Budget::default(),
@@ -1778,9 +1963,9 @@ fn the_convenience_reads_its_widget_and_tells_once() {
     );
     // Shown otherwise than the value.
     let shown = widget_text(
+        reading(&objects),
         field,
         &field.widgets()[0],
-        reading(&objects),
         Rules::Pdfium,
         Some("$1.00"),
         &mut Budget::default(),
@@ -1820,10 +2005,11 @@ fn the_convenience_reads_its_widget_and_tells_once() {
         .unwrap();
     let field = &form.fields()[0];
     let unmade = text_for_widget(
+        reading(&objects),
         &form,
         field,
         &field.widgets()[0],
-        reading(&objects),
+        &Fonts::default(),
         Rules::Pdfium,
         None,
         &mut Budget::default(),
@@ -1858,9 +2044,9 @@ fn debug_prints_no_text() {
     let form_field = &form.fields()[0];
     let widget = &form_field.widgets()[0];
     let read = widget_text(
+        reading(&objects),
         form_field,
         widget,
-        reading(&objects),
         Rules::Pdfium,
         None,
         &mut Budget::default(),
@@ -1868,10 +2054,11 @@ fn debug_prints_no_text() {
     )
     .unwrap();
     let made = text_for_widget(
+        reading(&objects),
         &form,
         form_field,
         widget,
-        reading(&objects),
+        &Fonts::default(),
         Rules::Pdfium,
         None,
         &mut Budget::default(),
@@ -1912,7 +2099,8 @@ impl Streams for Counting<'_> {
 }
 
 /// A thousand widgets read with `widget_text` and made with `make` in one
-/// `FieldFont`, read once, where `text_for_widget` reads the font for each.
+/// `FieldFont`, read once; and made with `text_for_widget` through one
+/// `Fonts`, which reads the font once for them all.
 #[test]
 fn a_thousand_widgets_read_their_font_once() {
     let fields = (0..1000)
@@ -1932,16 +2120,26 @@ fn a_thousand_widgets_read_their_font_once() {
         .unwrap();
     assert_eq!(reads.get(), 0);
     let font = form
-        .field_font(counting, b"F1", Rules::Iso, &mut Budget::default(), &mut ())
+        .field_font(
+            counting,
+            b"F1",
+            &Fonts::default(),
+            Rules::Iso,
+            &mut Budget::default(),
+            &mut (),
+        )
         .unwrap();
+    // Its entry followed, and the font read.
+    let once = reads.get();
+    assert_eq!(once, 2);
     let layout = font.layout();
     let res = font.res().unwrap();
     let mut made = 0;
     for field in form.terminals().map(|(_, field)| field) {
         let read = widget_text(
+            counting,
             field,
             &field.widgets()[0],
-            counting,
             Rules::Pdfium,
             None,
             &mut Budget::default(),
@@ -1955,21 +2153,31 @@ fn a_thousand_widgets_read_their_font_once() {
         assert_eq!(ap.needs.0.len(), 1);
         made += 1;
     }
-    assert_eq!((made, reads.get()), (1000, 1));
+    assert_eq!((made, reads.get()), (1000, once));
 
-    let field = &form.fields()[0];
-    text_for_widget(
-        &form,
-        field,
-        &field.widgets()[0],
-        counting,
-        Rules::Pdfium,
-        None,
-        &mut Budget::default(),
-        &mut (),
-    )
-    .unwrap();
-    assert_eq!(reads.get(), 2);
+    // Through one cache, the font is read for the first widget alone: each
+    // after finds it by its object, which its entry is followed to.
+    let fonts = Fonts::default();
+    let mut kept = None;
+    for field in form.terminals().map(|(_, field)| field) {
+        let made = text_for_widget(
+            counting,
+            &form,
+            field,
+            &field.widgets()[0],
+            &fonts,
+            Rules::Pdfium,
+            None,
+            &mut Budget::default(),
+            &mut (),
+        )
+        .unwrap();
+        let kept = kept.get_or_insert_with(|| made.font.font() as *const _);
+        assert!(std::ptr::eq(*kept, made.font.font()), "one font for all");
+    }
+    // Each widget followed the entry; the cache read the font's object for
+    // the first alone, and found it kept by its number after.
+    assert_eq!(reads.get(), once + 1000 + 1);
 }
 
 #[test]
@@ -3071,9 +3279,9 @@ mod fallback {
             .unwrap();
         let field = &form.fields()[0];
         let read = widget_text(
+            reading(&objects),
             field,
             &field.widgets()[0],
-            reading(&objects),
             Rules::Pdfium,
             None,
             &mut Budget::default(),

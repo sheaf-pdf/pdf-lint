@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use pdf_objects::fault::{Place, Sink};
-use pdf_objects::limits::{Budget, BudgetExhausted};
+use pdf_objects::limits::{Bounds, Budget, BudgetExhausted};
 use pdf_objects::object::Stream;
 use pdf_objects::{Dict, Object, ObjectId, Resolve, Streams, Unreadable, Why, WithStreams, dict};
 
@@ -1294,8 +1294,8 @@ fn fonts_are_read_once() {
 }
 /// A font read through `Fonts` for a sink that wants its faults tells it what a reading
 /// of it tells, the same faults at the same places and in the same order, the first
-/// time and each time after; each use charges alike, what the faults hold among it; and
-/// a sink that wants none is told none.
+/// time and each time after; each use charges what reading it cost, as one read for `()`
+/// does, what the faults hold not among it; and a sink that wants none is told none.
 #[test]
 fn a_kept_font_tells_its_faults_to_each_sink_that_wants_them() {
     let (mut pdf, fonts) = fonts_that_reach();
@@ -1308,7 +1308,6 @@ fn a_kept_font_tells_its_faults_to_each_sink_that_wants_them() {
         let mut direct = Vec::new();
         let read = Font::read(&pdf, font, &mut bytes(BUDGET), &mut direct).unwrap();
         told_any |= !direct.is_empty();
-        let held = direct.len() * size_of::<(Place, Fault)>();
         let cached = Fonts::default();
         let by_ref = Object::from(*id);
         let mut first: Option<Arc<Font>> = None;
@@ -1318,14 +1317,18 @@ fn a_kept_font_tells_its_faults_to_each_sink_that_wants_them() {
             let got = cached.get_with(&pdf, &by_ref, &mut budget, &mut told);
             let got = got.unwrap().unwrap();
             assert_eq!(told, direct, "{id:?}");
-            assert_eq!(budget.bytes_used(), read.cost() + held, "{id:?}");
+            assert_eq!(budget.bytes_used(), read.cost(), "{id:?}");
             let first = first.get_or_insert_with(|| got.clone());
             assert!(Arc::ptr_eq(first, &got));
         }
         let mut budget = bytes(BUDGET);
         let unwanted = cached.get_with(&pdf, &by_ref, &mut budget, &mut Unwanting);
         assert!(Arc::ptr_eq(&unwanted.unwrap().unwrap(), &first.unwrap()));
-        assert_eq!(budget.bytes_used(), read.cost() + held, "{id:?}");
+        assert_eq!(budget.bytes_used(), read.cost(), "{id:?}");
+        // Kept with its faults, a use for `()` costs what any use costs.
+        let mut budget = bytes(BUDGET);
+        cached.get(&pdf, &by_ref, &mut budget).unwrap();
+        assert_eq!(budget.bytes_used(), read.cost(), "{id:?}");
         // Read for `()` first, its faults aren't kept, and it costs what it cost.
         let mut budget = bytes(BUDGET);
         Fonts::default().get(&pdf, &by_ref, &mut budget).unwrap();
@@ -1366,6 +1369,84 @@ fn a_font_kept_without_its_faults_is_read_once_more_for_them() {
     cached.get(counting, &by_ref, &mut bytes(BUDGET)).unwrap();
     assert_eq!(told, direct);
     assert_eq!(asked.get(), 2 * once, "and no more");
+}
+
+/// A font kept without its faults, read once more for a sink that wants them, is charged
+/// what a use for `()` is charged, and runs out where that use does, of memory or of
+/// work, the same error, telling nothing and reading nothing: so what a call spends, and
+/// whether it runs out, doesn't rest on its sink.
+#[test]
+fn a_font_read_once_more_for_its_faults_is_charged_as_a_use() {
+    let (mut pdf, fonts) = fonts_that_reach();
+    // A Type 1 program is charged work, and its `/Widths` short of `/LastChar` is told.
+    #[cfg(feature = "programs")]
+    let worked = {
+        let program = crate::fixture::type1_lookups_program(100);
+        let mut font = over_program(&mut pdf, "Type1", "FontFile", program, 32, None);
+        font.set("LastChar", 126);
+        font.set("Widths", vec![Object::from(500); 2]);
+        Some(font)
+    };
+    #[cfg(not(feature = "programs"))]
+    let worked = None;
+    let fonts = fonts.into_iter().map(|(font, _)| font).chain(worked);
+    let (mut short_of_memory, mut short_of_work, mut told_any) = (false, false, false);
+    for font in fonts {
+        let id = pdf.add_object(font.clone());
+        let mut direct = Vec::new();
+        Font::read(&pdf, &font, &mut bytes(BUDGET), &mut direct).unwrap();
+        told_any |= !direct.is_empty();
+        let asked = Cell::new(0);
+        let counting = Counting {
+            pdf: &pdf,
+            asked: &asked,
+        };
+        let (cached, by_ref) = (Fonts::default(), Object::from(id));
+        let kept = cached
+            .get(counting, &by_ref, &mut bytes(BUDGET))
+            .unwrap()
+            .unwrap();
+        let (cost, work) = (kept.cost(), kept.work());
+        let once = asked.get();
+        let mut budgets = Vec::new();
+        if let Some(less) = cost.checked_sub(1) {
+            budgets.push(bytes(less));
+            short_of_memory = true;
+        }
+        if let Some(less) = work.checked_sub(1) {
+            budgets.push(Bounds::DEFAULT.with_work(less).budget());
+            short_of_work = true;
+        }
+        for short in budgets {
+            let (mut quiet, mut loud) = (short.clone(), short.clone());
+            let used = cached.get(counting, &by_ref, &mut quiet);
+            let mut told = Vec::new();
+            let wanted = cached.get_with(counting, &by_ref, &mut loud, &mut told);
+            assert!(matches!(used, Err(Error::Budget(_))), "{used:?}");
+            assert_eq!(wanted.unwrap_err(), used.unwrap_err());
+            assert!(told.is_empty());
+            assert_eq!(asked.get(), once, "nothing read");
+            assert_eq!(
+                (loud.bytes_used(), loud.work_used()),
+                (short.bytes_used(), short.work_used())
+            );
+        }
+        let room = Bounds::DEFAULT.with_memory(cost).with_work(work).budget();
+        let (mut quiet, mut loud) = (room.clone(), room);
+        let mut told = Vec::new();
+        let wanted = cached.get_with(counting, &by_ref, &mut loud, &mut told);
+        assert!(Arc::ptr_eq(&wanted.unwrap().unwrap(), &kept));
+        assert_eq!(told, direct);
+        assert_eq!(asked.get(), 2 * once, "read once more, for its faults");
+        cached.get(counting, &by_ref, &mut quiet).unwrap();
+        assert_eq!((loud.bytes_used(), loud.work_used()), (cost, work));
+        assert_eq!(
+            (quiet.bytes_used(), quiet.work_used()),
+            (loud.bytes_used(), loud.work_used())
+        );
+    }
+    assert!(short_of_memory && told_any);
+    assert!(short_of_work || !cfg!(feature = "programs"));
 }
 
 /// A font by number whose object is damaged is none, and a sink that wants faults is
@@ -1477,7 +1558,7 @@ fn a_font_a_spent_budget_cut_is_not_kept() {
         })
         .into();
     let fonts = Fonts::default();
-    let mut no_work = pdf_objects::limits::Bounds::DEFAULT.with_work(0).budget();
+    let mut no_work = Bounds::DEFAULT.with_work(0).budget();
     let cut = fonts.get(&pdf, &font, &mut no_work).unwrap().unwrap();
     assert_eq!(cut.program(), FontProgram::Capped);
     let read = fonts

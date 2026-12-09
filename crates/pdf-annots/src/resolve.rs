@@ -1,7 +1,8 @@
 //! Internal object-following and typed dictionary-entry helpers.
 
 use pdf_gfx::{Point, Quad, Rect};
-use pdf_objects::fault::{Place, Sink};
+use pdf_objects::access;
+use pdf_objects::fault::{Place, Sink, map_sink};
 use pdf_objects::limits::{Budget, HOPS};
 use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{Dict, Object, ObjectId, Resolve, Span, Str, Unreadable, Value, Why, text};
@@ -135,56 +136,58 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'_, R, S> {
         Ok(text)
     }
 
+    /// Object `id` followed through its references to what it names, with
+    /// the number of the object it's read from: `None` for `null`, an object
+    /// that isn't there, a damaged one (told as [`Fault::DamagedObject`]), or
+    /// a chain of more than `pdf_objects::limits::HOPS` objects (told as
+    /// [`Fault::ReferenceLoop`], in the last object read).
+    ///
+    /// It's `pdf_objects::access::follow_id_with`, which says what doesn't
+    /// read for a reason that's the caller's ([`Error::Unreadable`]), its
+    /// faults told as this crate's.
     pub(crate) fn resolve_id(
         &mut self,
         id: ObjectId,
     ) -> Result<Option<(&'o Object, Option<ObjectId>)>, Error> {
-        let mut cur_id = id;
-        for _ in 0..HOPS {
-            match self.objects.try_resolve(cur_id) {
-                Ok(Some(object)) => match object.value() {
-                    Value::Ref(next) => cur_id = *next,
-                    Value::Null => return Ok(None),
-                    _ => return Ok(Some((object, Some(cur_id)))),
-                },
-                Ok(None) => return Ok(None),
-                Err(unreadable) if unreadable.why == Why::Damaged => {
-                    self.say(Some(cur_id), None, Fault::DamagedObject(cur_id));
-                    return Ok(None);
-                }
-                Err(unreadable) => return Err(Error::Unreadable(unreadable)),
+        let objects: &dyn Resolve<'o> = &self.objects;
+        let mut told = map_sink(&mut *self.sink, |at: Place, fault| match fault {
+            access::Fault::Damaged { id } => {
+                Some((Place::new(Some(id), None), Fault::DamagedObject(id)))
             }
-        }
-        self.say(Some(cur_id), None, Fault::ReferenceLoop);
-        Ok(None)
+            access::Fault::HopLimit => Some((Place::new(at.object, None), Fault::ReferenceLoop)),
+            _ => None,
+        });
+        let reached = access::follow_id_with(objects, id, HOPS, &mut told)?;
+        Ok(reached
+            .filter(|reached| !reached.object.is_null())
+            .map(|reached| (reached.object, reached.owner)))
     }
 
+    /// `value`, in the object `within`, followed through its references to
+    /// what it names, with the object it was read within: its own number
+    /// where it was reached by reference, else `within`. `None` for `null`,
+    /// a reference to an object that isn't there, a damaged one (told as
+    /// [`Fault::DamagedObject`]), or a chain of `HOPS` references or more
+    /// (told as [`Fault::ReferenceLoop`]), each told where `value` is.
+    ///
+    /// It's `pdf_objects::access::follow_non_null_with`, which says what
+    /// doesn't read for a reason that's the caller's
+    /// ([`Error::Unreadable`]), its faults told as this crate's.
     pub(crate) fn reached(
         &mut self,
         value: &'o Object,
         within: Option<ObjectId>,
     ) -> Result<Option<(&'o Object, Option<ObjectId>)>, Error> {
-        let (mut at, mut last) = (value, None);
-        for _ in 0..HOPS {
-            match at.value() {
-                Value::Ref(id) => {
-                    last = Some(*id);
-                    match self.objects.try_resolve(*id) {
-                        Ok(Some(object)) => at = object,
-                        Ok(None) => return Ok(None),
-                        Err(unreadable) if unreadable.why == Why::Damaged => {
-                            self.say(within, value.at(), Fault::DamagedObject(*id));
-                            return Ok(None);
-                        }
-                        Err(unreadable) => return Err(Error::Unreadable(unreadable)),
-                    }
-                }
-                Value::Null => return Ok(None),
-                _ => return Ok(Some((at, last.or(within)))),
-            }
-        }
-        self.say(within, value.at(), Fault::ReferenceLoop);
-        Ok(None)
+        let objects: &dyn Resolve<'o> = &self.objects;
+        let here = Place::new(within, value.at());
+        let mut told = map_sink(&mut *self.sink, |_, fault| match fault {
+            access::Fault::Damaged { id } => Some((here, Fault::DamagedObject(id))),
+            access::Fault::HopLimit => Some((here, Fault::ReferenceLoop)),
+            _ => None,
+        });
+        // A value goes through `HOPS - 1` references at most to its object.
+        let reached = access::follow_non_null_with(objects, value, within, HOPS - 1, &mut told)?;
+        Ok(reached.map(|reached| (reached.object, reached.owner)))
     }
 
     pub(crate) fn dict_entry(

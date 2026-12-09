@@ -320,6 +320,16 @@ pub fn placement_matrix(form_bbox: Rect, form_matrix: Matrix, annot_rect: Rect) 
 /// Reads an appearance Form XObject stream's `/BBox` and `/Matrix` (`IDENTITY`
 /// when absent), each number as `rules` reads it, and computes its
 /// [`placement_matrix`] onto `annot_rect`.
+///
+/// It tells no fault: a stream, or a value of its dictionary, whose object is
+/// damaged is read as none, as one that isn't there is, and the stream is
+/// placed by what's left, or not at all where its `/BBox` is gone.
+///
+/// # Errors
+///
+/// [`Error::Unreadable`] where an object it reads doesn't read for a reason
+/// that's the caller's (a locked file, a source that failed, the reading's
+/// bounds or a constant passed).
 pub fn stream_placement_matrix<'o, R: Resolve<'o>>(
     objects: R,
     stream_id: ObjectId,

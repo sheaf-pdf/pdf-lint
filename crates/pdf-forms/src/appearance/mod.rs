@@ -33,14 +33,20 @@
 //!   box beside it, and [`choice_for_widget`] makes one widget's.
 //! - [`FieldFont`] is the font a field's text is drawn in: the default
 //!   resources' font (`/DR /Font`) its default appearance string names, read
-//!   with `pdf-fonts`, or a standard 14 font chosen by that name where the
-//!   resources have none. It's read once and shared across widgets and
-//!   threads; [`FieldFont::layout`] gives what `pdf-gfx`'s text layout
-//!   measures and encodes with.
+//!   through the caller's `pdf_fonts::Fonts`, so the fields and pages that
+//!   draw in one font read it once, or a standard 14 font chosen by that name
+//!   where the resources have none. It's shared across widgets and threads;
+//!   [`FieldFont::layout`] gives what `pdf-gfx`'s text layout measures and
+//!   encodes with.
 //! - [`widget_text`] reads a widget of a [`Form`](crate::Form)'s text field
 //!   into that plain data, and [`WidgetText::make`] draws it in a font the
 //!   caller keeps; [`text_for_widget`] does both and reads the font, for one
 //!   widget.
+//!
+//! The functions that read a widget take the objects first, then the form,
+//! the field and the widget, the caller's fonts where a font is read,
+//! `Rules`, what to show, the budget, and the sink last, each leaving out
+//! what it doesn't take.
 //! - With `embed`, `text_with_fallback` draws the text in the field's font
 //!   and a TrueType program the caller gives (`Fallback`), for what that font
 //!   can't draw, and returns the program's glyphs it drew
@@ -54,7 +60,7 @@
 //!
 //! use pdf_forms::appearance::text_for_widget;
 //! use pdf_forms::pdf_content_streams::ResBody;
-//! use pdf_forms::pdf_fonts::Std14;
+//! use pdf_forms::pdf_fonts::{Fonts, Std14};
 //! use pdf_forms::pdf_gfx::Matrix;
 //! use pdf_forms::pdf_objects::pdf_tokenizer::Rules;
 //! use pdf_forms::Form;
@@ -91,7 +97,12 @@
 //! let form = Form::read(&source, &catalog, Rules::Iso, &mut budget).unwrap().unwrap();
 //! let field = &form.fields()[form.find("name").unwrap()];
 //! let widget = &field.widgets()[0];
-//! let made = text_for_widget(&form, field, widget, &source, Rules::Iso, None, &mut budget, &mut ()).unwrap();
+//! // The document's fonts, each read once for every field and page drawn in it.
+//! let fonts = Fonts::default();
+//! let made = text_for_widget(
+//!     &source, &form, field, widget, &fonts, Rules::Iso, None, &mut budget, &mut (),
+//! )
+//! .unwrap();
 //!
 //! // The form XObject to write as the widget's `/AP /N`: its `/BBox`, its
 //! // `/Matrix`, its content, and in its `/Resources` each resource the content
@@ -99,15 +110,15 @@
 //! let appearance = &made.appearance;
 //! assert_eq!((appearance.bbox.width(), appearance.bbox.height()), (100.0, 20.0));
 //! assert_eq!(appearance.matrix, Matrix::IDENTITY);
-//! let mut fonts = dict! {};
+//! let mut resources = dict! {};
 //! for need in &appearance.needs.0 {
 //!     match need.res.body() {
-//!         ResBody::Written(id) => fonts.set(need.name.clone(), *id),
+//!         ResBody::Written(id) => resources.set(need.name.clone(), *id),
 //!         // A fallback font's dictionary, which the caller writes as an object.
 //!         other => panic!("not an object of the file: {other:?}"),
 //!     }
 //! }
-//! assert_eq!(fonts.len(), 1);
+//! assert_eq!(resources.len(), 1);
 //! assert!(appearance.content.ends_with(b"(Ada) Tj\nET\nQ\nEMC\n"));
 //! // The font was found in `/DR` under the name `/DA` gives, so `/DR` is whole.
 //! assert!(!made.font.is_fallback());
