@@ -190,10 +190,12 @@
 //! and one for each number a summary leaves (below); and [`Font::closure`]
 //! one for each eight bytes of its sets, and each glyph's analysis once; and
 //! [`Font::subset`] what [`Font::closure`] does, and beside it one for each
-//! eight bytes of its table of the font's glyphs and subroutines, one for
-//! each place a kept program calls a subroutine or ends with bytes after
-//! it, one for each program and each such place to group them, one for each
-//! subroutine of a Subr INDEX and n·⌈log2 n⌉ for the order of the n it
+//! glyph asked, for the Font DICTs they take, one for each eight bytes of
+//! its table of the font's glyphs and global subroutines and the local
+//! subroutines of the Private DICTs those take, one for each place a kept
+//! program calls a subroutine or ends with bytes after it, one for each
+//! program and each such place to group them, one for each subroutine of a
+//! Subr INDEX it keeps one of and n·⌈log2 n⌉ for the order of the n it
 //! keeps, and one for each glyph and subroutine kept and each call they
 //! make, for their lengths written anew; then one for each glyph kept for
 //! each pass over them, one for each of the set's strings, two for each of

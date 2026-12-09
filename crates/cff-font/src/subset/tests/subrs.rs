@@ -652,13 +652,14 @@ fn a_sites_memory_a_byte_short_is_refused() {
     for (built, asked) in [(named(), vec![1, 2, 5]), (cid(), vec![1, 2])] {
         let mut budget = Budget::default();
         let (font, _) = read_with(&built.data, Caps::DEFAULT, &mut budget);
-        let mut sites = Sites::new(&font, false, &mut budget).unwrap();
+        let asked_all = core::iter::once(0).chain(asked.iter().copied());
+        let taken = taken(&font, asked_all.clone(), &mut budget).unwrap();
+        let mut sites = Sites::new(&font, false, taken, &mut budget).unwrap();
         let mut probe = Probe {
             sites: &mut sites,
             first: None,
         };
         let mut summaries = Summaries::new();
-        let asked_all = core::iter::once(0).chain(asked.iter().copied());
         let closure = Closure::marked::<NoOutline, _, _, _>(
             &font,
             asked_all,
@@ -784,4 +785,70 @@ fn a_renumbered_fonts_subsets_read_back_as_its_source() {
         }
     }
     assert!(moved > 40, "{moved} glyphs' calls written anew");
+}
+
+/// A CIDFont of `fds` Font DICTs, each with a Private DICT and Local Subrs
+/// of 2,000 lone `return`s, whose glyph 1, of the first Font DICT with
+/// `.notdef`, calls the first's subroutine 0; glyphs 2 and 3 take the
+/// second, and no glyph the rest.
+fn untaken(fds: usize) -> FontAt {
+    let subrs = vec![vec![11]; 2000];
+    let private = vec![entry(&[500], D::DefaultWidthX)];
+    let font_dicts = (0..fds)
+        .map(|_| crate::fixture::FontDict::of(private.clone(), subrs.clone()))
+        .collect();
+    // Under 2,000 subroutines' bias, 1,131, subroutine 0 is -1,131.
+    let glyph = program(&[
+        N(0),
+        N(0),
+        O(C::Rmoveto),
+        N(-1131),
+        O(C::Callsubr),
+        O(C::Endchar),
+    ]);
+    Built {
+        charstrings: vec![vec![14], glyph, vec![14], vec![14]],
+        cid: Some(crate::fixture::Cid {
+            fd_array_entry: true,
+            font_dicts,
+            fd_select: Some(crate::fixture::fd_select_3(&[(0, 0), (2, 1)], 4)),
+        }),
+        ..Built::cid()
+    }
+    .build()
+}
+
+/// A subset's tables are made for the Font DICTs its glyphs take, not for
+/// every one its font has: a CIDFont of 64 Font DICTs subset to one glyph
+/// of the first spends, beside its closure, what one of 2 does, but for a
+/// unit of work and a slot of its numberings' table (some 140 bytes) a
+/// Font DICT more, where every program's row, the grouping and the
+/// numberings, made for each, took some 32 KB and 5,000 units a Font DICT;
+/// and writes the same bytes.
+#[test]
+fn a_subsets_tables_are_of_the_font_dicts_its_glyphs_take() {
+    let spends = |fds: usize| -> (u64, i64, Vec<u8>) {
+        let built = untaken(fds);
+        let (font, faults) = read(&built.data);
+        assert_eq!(faults, []);
+        let mut budget = Budget::default();
+        let closure = font.closure(&[0, 1], &mut budget, ()).unwrap();
+        assert_eq!(closure.local_subrs(0).collect::<Vec<_>>(), [0]);
+        let closure_spent = (budget.work_used(), budget.working_peak());
+        closure.release(&mut budget);
+        let mut budget = Budget::default();
+        let mut out = Vec::new();
+        let made = font.subset(&[1], Keying::Source, &mut budget, (), &mut out);
+        let spent = (budget.work_used(), budget.working_peak());
+        made.unwrap().release(&mut budget);
+        assert_eq!(budget.working_used(), 0);
+        let work = spent.0 - closure_spent.0;
+        let peak = spent.1 as i64 - closure_spent.1 as i64;
+        (work, peak, out)
+    };
+    let (work, peak, out) = spends(2);
+    let (more_work, more_peak, more_out) = spends(64);
+    assert!(more_work <= work + 62, "{more_work} units, of {work}");
+    assert!(more_peak <= peak + 62 * 256, "{more_peak} bytes, of {peak}");
+    assert_eq!(more_out, out, "the same subset");
 }

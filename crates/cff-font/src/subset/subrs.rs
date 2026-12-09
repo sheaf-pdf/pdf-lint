@@ -135,6 +135,8 @@ impl<'a> Numbering<'a> {
         let order = if frozen { 0 } else { kept.len() };
         let bytes = size_of::<u16>() * (source + places + order) + size_of::<u32>() * places;
         budget.charge_working(bytes)?;
+        // The order's table is given back once it's placed the subroutines.
+        let order_bytes = size_of::<u16>() * order;
         budget.charge_work((source + places) as u64 + super::sort_work(kept.len()))?;
         let mut new = Vec::with_capacity(source);
         new.resize(source, LEFT);
@@ -171,6 +173,7 @@ impl<'a> Numbering<'a> {
                 }
             }
         }
+        budget.release_working(order_bytes);
         Ok(Numbering {
             index,
             fd,
@@ -303,9 +306,12 @@ impl<'a> Renumbered<'a> {
         for fd in 0..fds {
             let index = font.private(fd).and_then(|private| private.local_subrs());
             let frozen = frozen && grouped.called_into(fd);
-            let kept = closure.local_subrs(fd);
+            let mut kept = closure.local_subrs(fd).peekable();
+            // A Private DICT no glyph kept takes, and one whose Local Subrs
+            // the subset keeps none of, has no numbering, and no table.
+            let numbered = grouped.programs.locals(fd) > 0 && (frozen || kept.peek().is_some());
             let local = match (index, u8::try_from(fd)) {
-                (Some(index), Ok(n)) => {
+                (Some(index), Ok(n)) if numbered => {
                     let numbering =
                         numbering(*index.index(), Some(n), kept, frozen, &grouped, budget)?;
                     Some(numbering).filter(|numbering| numbering.count() > 0)
@@ -498,7 +504,8 @@ impl<'a> Renumbered<'a> {
 }
 
 /// `index`'s numbering in a subset that keeps `kept` of its subroutines, a
-/// table of them charged first, 2 bytes a subroutine.
+/// table of them charged first, 2 bytes a subroutine, and given back once
+/// the numbering is made.
 fn numbering<'a>(
     index: Index<'a>,
     fd: Option<u8>,
@@ -508,8 +515,12 @@ fn numbering<'a>(
     budget: &mut Budget,
 ) -> Result<Numbering<'a>, Error> {
     let count = index.len();
-    budget.charge_working(size_of::<u16>() * count)?;
+    let bytes = size_of::<u16>() * count;
+    budget.charge_working(bytes)?;
     let mut list = Vec::with_capacity(count);
     list.extend(kept.take(count));
-    Numbering::new(index, fd, &list, frozen, grouped, budget)
+    let numbering = Numbering::new(index, fd, &list, frozen, grouped, budget);
+    drop(list);
+    budget.release_working(bytes);
+    numbering
 }

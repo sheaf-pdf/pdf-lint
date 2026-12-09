@@ -29,7 +29,7 @@ mod subrs;
 #[cfg(test)]
 pub(crate) mod tests;
 
-use sites::Sites;
+use sites::{Sites, Taken};
 use subrs::Renumbered;
 
 /// How a subset names its glyphs ([`Font::subset`]).
@@ -270,15 +270,19 @@ impl Font<'_> {
     /// kept shares has no supplement, which would name the earlier.
     ///
     /// It charges what [`Font::closure`] charges for the closure, and
-    /// beside it: four bytes of working memory for each of the font's
-    /// glyphs and subroutines, and a unit of work for each eight bytes of
+    /// beside it: a unit of work for each glyph asked and `.notdef`, for the
+    /// Font DICTs they take; four bytes of working memory for each of the
+    /// font's glyphs and global subroutines and each local subroutine of a
+    /// Private DICT those take, and a unit of work for each eight bytes of
     /// them; twelve bytes and a unit for each place a kept program calls a
     /// subroutine or ends with bytes after it, their table charged by its
     /// capacity as it grows; to group those by program, four bytes a
     /// program and a subroutine and twelve a place, the first table then
     /// given back, and a unit for each program and each place; to renumber
-    /// each Subr INDEX, up to twelve bytes a subroutine, a unit for each and
-    /// n·⌈log2 n⌉ for the order of the n it keeps; and four bytes and a unit
+    /// each Subr INDEX it keeps a subroutine of, up to twelve bytes a
+    /// subroutine, a unit for each and n·⌈log2 n⌉ for the order of the n it
+    /// keeps, the order's and the list's tables given back once it's
+    /// renumbered; and four bytes and a unit
     /// for each glyph kept, and a unit for each subroutine kept and for each
     /// call in a kept program, for its length written anew. Then a unit of
     /// work for each glyph kept for each pass over them (its table, its
@@ -408,8 +412,9 @@ fn kept<'a, S: Sink<Fault>>(
     budget: &mut Budget,
     faults: &mut S,
 ) -> Result<(Subset, Renumbered<'a>), Error> {
-    let mut sites = Sites::new(font, cids.is_some(), budget)?;
     let asked = iter::once(0).chain(asked.iter().copied());
+    let taken = taken(font, asked.clone(), budget)?;
+    let mut sites = Sites::new(font, cids.is_some(), taken, budget)?;
     let mut summaries = Summaries::new();
     let closure = Closure::marked::<NoOutline, _, _, _>(
         font,
@@ -434,6 +439,23 @@ fn kept<'a, S: Sink<Fault>>(
     let programs = Renumbered::new(font, &closure, grouped, &glyphs, budget)?;
     closure.release(budget);
     Ok((Subset { glyphs, held }, programs))
+}
+
+/// The Font DICTs the glyphs kept take, whose Local Subrs alone their runs
+/// call, of `asked`, the glyphs asked and `.notdef`: a CIDFont's glyphs'
+/// (a `seac`, whose components would be more, is refused in a CIDFont), and
+/// a name-keyed font's one, its Private DICT's. A unit of work a glyph.
+fn taken(
+    font: &Font<'_>,
+    asked: impl Iterator<Item = u16> + Clone,
+    budget: &mut Budget,
+) -> Result<Taken, Error> {
+    budget.charge_work(asked.clone().count() as u64)?;
+    let mut taken = Taken::default();
+    for fd in asked.filter_map(|gid| font.fd_index(gid)) {
+        taken.insert(fd);
+    }
+    Ok(taken)
 }
 
 /// Puts `glyphs`, in GID order, in the order of the CIDs `map` gives them,

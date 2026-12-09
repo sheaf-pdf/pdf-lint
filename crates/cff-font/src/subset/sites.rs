@@ -91,30 +91,62 @@ struct Row {
     first: u16,
 }
 
-/// The programs of a font, numbered: its glyphs' from 0, by GID, then its
-/// global subroutines', then each Private DICT's local subroutines', in
-/// turn.
+/// The Font DICTs a subset's glyphs take, a bit each: those whose Local
+/// Subrs alone the glyphs' runs may call.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Taken([u64; 4]);
+
+impl Taken {
+    /// Takes Font DICT `fd`.
+    pub(super) fn insert(&mut self, fd: u8) {
+        if let Some(word) = self.0.get_mut(usize::from(fd) / 64) {
+            *word |= 1 << (fd % 64);
+        }
+    }
+
+    /// Whether Font DICT `fd` is taken.
+    pub(super) fn contains(&self, fd: usize) -> bool {
+        (self.0.get(fd / 64)).is_some_and(|word| word >> (fd % 64) & 1 == 1)
+    }
+}
+
+/// The programs of a font a subset's runs may reach, numbered: its glyphs'
+/// from 0, by GID, then its global subroutines', then the local
+/// subroutines of each Private DICT a glyph kept takes, in turn: none of
+/// another's, whose Local Subrs no run calls.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Programs {
     /// Where the global subroutines' numbers begin: the glyph count.
     globals: u32,
     /// Where each Private DICT's local subroutines' numbers begin, and one
-    /// more: where they end.
+    /// more: where they end. A Private DICT no glyph kept takes has none.
     locals: Vec<u32>,
 }
 
 impl Programs {
     /// The number of `program`, a subroutine, or glyph `gid`'s own where
-    /// `None`.
+    /// `None`; `None` for a local subroutine of a Private DICT not taken,
+    /// or past its INDEX.
     fn of(&self, program: Option<SubrRef>, gid: u16) -> Option<usize> {
         let number = match program {
             None => u32::from(gid),
             Some(SubrRef::Global { index }) => self.globals + u32::from(index),
             Some(SubrRef::Local { fd, index }) => {
-                self.locals.get(usize::from(fd))? + u32::from(index)
+                let fd = usize::from(fd);
+                let (start, end) = (*self.locals.get(fd)?, *self.locals.get(fd + 1)?);
+                Some(start + u32::from(index)).filter(|&number| number < end)?
             }
         };
         Some(number as usize)
+    }
+
+    /// How many local subroutines of Private DICT `fd` are numbered: its
+    /// INDEX's count where a glyph kept takes it, and else none.
+    pub(super) fn locals(&self, fd: usize) -> usize {
+        match (self.locals.get(fd), self.locals.get(fd + 1)) {
+            (Some(&start), Some(&end)) => (end - start) as usize,
+            _ => 0,
+        }
     }
 
     /// How many programs there are.
@@ -174,20 +206,28 @@ pub(super) const ROW: usize = size_of::<Row>();
 pub(super) const FIRST: usize = 16;
 
 impl Sites {
-    /// The sites of `font`'s programs, none yet: its rows charged, 4 bytes
-    /// a program and 4 a Private DICT's numbering, and a unit of work for
-    /// each 8 bytes of them, their zeroing. For a subset keyed by CIDs where
-    /// `by_cid`, whose glyphs have no names a `seac`'s components could be
-    /// found by.
-    pub(super) fn new(font: &Font<'_>, by_cid: bool, budget: &mut Budget) -> Result<Sites, Error> {
+    /// The sites of `font`'s programs, none yet: the rows of its glyphs,
+    /// its global subroutines and the local subroutines of each Private
+    /// DICT `taken`, charged, 4 bytes a program and 4 a Private DICT's
+    /// numbering, and a unit of work for each 8 bytes of them, their
+    /// zeroing. For a subset keyed by CIDs where `by_cid`, whose glyphs have
+    /// no names a `seac`'s components could be found by.
+    pub(super) fn new(
+        font: &Font<'_>,
+        by_cid: bool,
+        taken: Taken,
+        budget: &mut Budget,
+    ) -> Result<Sites, Error> {
         let glyphs = font.glyph_count() as u32;
         let globals = font.global_subrs().index().len() as u32;
         let fds = font.fd_count();
+        let local = |fd: usize| match taken.contains(fd) {
+            true => local_count(font, fd),
+            false => 0,
+        };
         let bytes = ROW * (font.glyph_count() + globals as usize)
             + size_of::<u32>() * (fds + 1)
-            + (0..fds)
-                .map(|fd| ROW * local_count(font, fd))
-                .sum::<usize>();
+            + (0..fds).map(|fd| ROW * local(fd)).sum::<usize>();
         budget.charge_working(bytes)?;
         budget.charge_work(bytes.div_ceil(8) as u64)?;
         // A glyph count, a global count and 256 local counts, each a Card16:
@@ -196,7 +236,7 @@ impl Sites {
         let mut next = glyphs + globals;
         for fd in 0..fds {
             locals.push(next);
-            next += local_count(font, fd) as u32;
+            next += local(fd) as u32;
         }
         locals.push(next);
         let mut rows = Vec::with_capacity(next as usize);
@@ -350,11 +390,17 @@ impl Marker for Sites {
             }
         };
         let first = self.glyph.saturating_add(1);
-        let reached = (self.programs.subr(callee)).and_then(|callee| self.rows.get_mut(callee));
+        // Every program a run reaches is numbered: a run calls the Local
+        // Subrs of its glyph's Private DICT alone, which the subset takes.
+        let callee_number = self.programs.subr(callee);
+        debug_assert!(callee_number.is_some(), "{callee:?}, of no glyph kept");
+        let reached = callee_number.and_then(|callee| self.rows.get_mut(callee));
         if let Some(row) = reached.filter(|row| row.first == 0) {
             row.first = first;
         }
-        let Some(number) = self.programs.of(caller, self.glyph) else {
+        let number = self.programs.of(caller, self.glyph);
+        debug_assert!(number.is_some(), "{caller:?}, of no glyph kept");
+        let Some(number) = number else {
             return Ok(());
         };
         let end = site.at + usize::from(site.len);
@@ -381,7 +427,9 @@ impl Marker for Sites {
         at: usize,
         budget: &mut Budget,
     ) -> Result<(), Exhausted> {
-        let Some(number) = self.programs.of(program, self.glyph) else {
+        let number = self.programs.of(program, self.glyph);
+        debug_assert!(number.is_some(), "{program:?}, of no glyph kept");
+        let Some(number) = number else {
             return Ok(());
         };
         if !self.new_at(number, at, at + 1) {
