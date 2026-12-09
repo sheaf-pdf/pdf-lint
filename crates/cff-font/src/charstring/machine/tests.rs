@@ -23,7 +23,9 @@ fn run(tokens: &[T]) -> Result<(Vec<i32>, Vec<Fault>), Refusal> {
     let set = FontSet::read(&data, &mut budget, ()).unwrap();
     let font = set.font(0, &mut budget, ()).unwrap();
     let outline = crate::charstring::NoOutline;
-    let mut machine = Machine::new(&font, 1, outline, crate::charstring::NoMarker);
+    let mut summaries = Summaries::new();
+    let marker = crate::charstring::NoMarker;
+    let mut machine = Machine::new(&font, 1, outline, marker, &mut summaries);
     let mut faults: Vec<(Place, Fault)> = Vec::new();
     match machine.execute(&mut budget, &mut faults) {
         Ok(_) => {

@@ -42,9 +42,12 @@ pub struct Limits {
 impl Limits {
     /// The default limits: 64 MiB an output, 128 MiB of working memory, and
     /// 2^26 units of work. An output has room for a large CJK font's CFF data,
-    /// 24.5 MB for one of 65,535 glyphs, twice over and more; and reading such
-    /// a font takes some 1.3 million units of work, a fiftieth of the default,
-    /// and 630 KB of working memory.
+    /// 24.5 MB for one of 65,535 glyphs, twice over and more; reading such a
+    /// font takes some 1.3 million units of work, a fiftieth of the default,
+    /// and 630 KB of working memory; and the closure of all its glyphs
+    /// ([`Font::closure`](crate::Font::closure)) some 27 million more and
+    /// 9 MB, its sets and its summaries: the two under half the default
+    /// work.
     pub const DEFAULT: Limits = Limits {
         output: 64 << 20,
         working: 128 << 20,

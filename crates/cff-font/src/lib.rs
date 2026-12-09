@@ -128,7 +128,9 @@
 //!    between calls too. A charge past a limit is refused ([`Exhausted`],
 //!    [`Error::Exhausted`]) and leaves what's spent as it was. The defaults
 //!    ([`Limits::DEFAULT`]) read a CJK font of 65,535 glyphs, 24.5 MB of CFF
-//!    data, in some 1.3 million units of work and 630 KB of working memory.
+//!    data, in some 1.3 million units of work and 630 KB of working memory,
+//!    and make the closure of all its glyphs in some 27 million more and
+//!    9 MB, under half the default work.
 //! 2. **A rule of the API**, a constant: how many glyphs an output may name,
 //!    say.
 //! 3. **Where the Technical Notes stop**, a constant. Technical Note #5176 lets
@@ -162,19 +164,41 @@
 //! predefined one, one for each of its 256 codes; and for a CIDFont's
 //! FDSelect one for its format, one for each entry or range, and one for
 //! each glyph's row of its table; [`Font::glyph`] one for the glyph, one for
-//! each byte its programs read, one for each call and one for each fault;
-//! and [`Font::closure`] one for each eight bytes of its sets, and each
-//! glyph's analysis once. A font set holds no
-//! working memory,
-//! as its INDEXes are views of the data, and an encoding none, as its table
-//! of 256 codes is inline. A font holds its DICTs' kept
-//! operands, a charset of its own's tables, eight bytes a glyph, and a
-//! CIDFont its Font DICTs and its FDSelect's table, a byte a glyph, each
-//! charged before it's allocated, as long as it's held ([`Font::held`]), and
-//! [`Font::release`] gives them back; a call that fails gives back what it
-//! charged. A glyph's analysis holds none: its machine's arrays are fixed.
-//! A [`charstring::Closure`] holds its sets, charged before they're made,
-//! until [`charstring::Closure::release`] gives them back.
+//! each byte its programs read, one for each call and one for each fault,
+//! and one for each number a summary leaves (below); and [`Font::closure`]
+//! one for each eight bytes of its sets, and each glyph's analysis once. A
+//! font set holds no working memory, as its INDEXes are views of the data,
+//! and an encoding none, as its table of 256 codes is inline. A font holds
+//! its DICTs' kept operands, a charset of its own's tables, eight bytes a
+//! glyph, and a CIDFont its Font DICTs and its FDSelect's table, a byte a
+//! glyph, each charged before it's allocated, as long as it's held
+//! ([`Font::held`]), and [`Font::release`] gives them back; a call that
+//! fails gives back what it charged. A [`charstring::Closure`] holds its
+//! sets, charged before they're made, until
+//! [`charstring::Closure::release`] gives them back.
+//!
+//! **A glyph's analysis is linear in what it reads,** not in the paths
+//! through its subroutines: subroutines that each call the next eight times,
+//! ten deep, are 8^10 calls for a reading that runs every one. Its machine's
+//! stack, transient array and call frames are fixed arrays of Appendix B's
+//! sizes, and a subroutine's run that computes nothing is summarised: one
+//! that runs no arithmetic, storage or conditional operator (§§4.4-4.6), no
+//! `endchar`, and decides no width reads how many arguments the stack holds
+//! and never their values, so what it leaves is the same each time it's
+//! entered in the same state (the subroutine, the glyph's Private DICT, the
+//! stack's depth, what of §3.1's order the glyph has read, and the stem
+//! hints where the run reads them). It's run the first time, its faults
+//! given then, and each later call from the same state takes its summary
+//! for a unit of work and one a number it left, unless the run's own calls
+//! would then nest past [`SUBR_DEPTH`], where it's run again to the refusal.
+//! A run that computes is run each time it's called, a unit a byte, as what
+//! it leaves is a value of the glyph's, not of the bytes', so a font built of
+//! them spends the work limit and is refused there. The summaries are kept
+//! for one call, [`Font::glyph`]'s or [`Font::closure`]'s, which shares them
+//! across its glyphs, each charged to the working memory before it's kept (a
+//! bound on its share of the table: a fifth of a node of eleven entries,
+//! some 76 bytes on a 64-bit target), and all given back when the call
+//! ends.
 //!
 //! # Faults and errors
 //!

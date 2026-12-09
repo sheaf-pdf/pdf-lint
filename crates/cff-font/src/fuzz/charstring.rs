@@ -1,13 +1,17 @@
 //! What the charstring fuzz bodies check: a glyph's analysis of any bytes,
 //! read as a font set's or cut into programs and built as a font, keeps its
-//! promises; and the fixtures they begin from, given in both forms.
+//! promises, with its summaries and without them ([`summarised`]); and the
+//! fixtures they begin from, given in both forms.
 
+use alloc::collections::BTreeMap;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::mem::{Discriminant, discriminant};
 
 use super::{FONTS_WORK, HELD, Seed};
-use crate::charstring::{Closure, Glyph, NoOutline, Operator as O, Run, SubrRef, Width};
+use crate::charstring::{
+    Closure, Glyph, Heard, NoOutline, Operator as O, Recording, Run, SubrRef, Summaries, Width,
+};
 use crate::dict::Number;
 use crate::fixture::charstring::{self as cs, T, program};
 use crate::limits::Caps;
@@ -34,6 +38,13 @@ const GLYPHS: usize = 64;
 /// `Vec` sink: a fault a unit is 40 bytes, so 10.5 MB of entries at the most.
 const VEC_WORK: u64 = 1 << 18;
 
+/// The work [`summarised`] gives each way it runs a font's glyphs, all of
+/// them and their closure together: with summaries, and without, by a
+/// listener that draws, which keeps every operator it hears, so that the
+/// run without them, a unit of work a byte of every call, is bounded
+/// however its subroutines call each other.
+pub(crate) const SUMMARISED_WORK: u64 = 1 << 20;
+
 /// What a charstring body reached: how many glyphs it analysed whole, how
 /// many of them state their width or are `seac`s, and the calls they ran,
 /// local and global; how many closures it made whole, and how many of them
@@ -54,6 +65,9 @@ pub struct Reached {
     /// Those that hold a shared global subroutine
     /// ([`Closure::shared_global_subrs`]).
     pub shared: u64,
+    /// The fonts whose analysis took a summary and finished with summaries
+    /// and without them, the same ([`summarised`]).
+    pub summarised: u64,
     /// Each kind of refusal met under the default caps.
     pub refusals: Vec<Discriminant<Refusal>>,
     /// Each kind of refusal met under the caps the input chose.
@@ -72,6 +86,7 @@ impl Reached {
         self.calls[1] += other.calls[1];
         self.closures += other.closures;
         self.shared += other.shared;
+        self.summarised += other.summarised;
         for (all, more) in [
             (&mut self.refusals, &other.refusals),
             (&mut self.capped, &other.capped),
@@ -127,12 +142,12 @@ fn chosen([stack, stems, depth, bytes, transient]: [u8; 5]) -> Caps {
 /// each under what's left of [`CHARSTRINGS_WORK`] ([`glyph`]): the same
 /// answer and the same work through each sink, faults no more than the work
 /// and each placed with its glyph inside the data, a refusal placed with its
-/// glyph in the INDEX of the program it names, no working memory held, the
-/// work it took met exactly and one unit short refused; a glyph's width its
-/// Private DICT's `defaultWidthX`, or a number with its `nominalWidthX`; and
-/// a glyph read whole under the caps the input chose the one the default
-/// caps read, where they read it whole, as a cap only refuses. Gives what it
-/// reached.
+/// glyph in the INDEX of the program it names, no working memory held once
+/// it ends, the work it took met exactly and one unit short refused; a
+/// glyph's width its Private DICT's `defaultWidthX`, or a number with its
+/// `nominalWidthX`; and a glyph read whole under the caps the input chose
+/// the one the default caps read, where they read it whole, as a cap only
+/// refuses. Gives what it reached.
 #[must_use]
 pub fn charstrings(data: &[u8]) -> Reached {
     let mut reached = Reached::default();
@@ -173,8 +188,9 @@ pub fn charstrings(data: &[u8]) -> Reached {
 /// subroutines, its glyphs taking them in turn, and every glyph analysed
 /// under the default caps and under the caps the input chose, each under
 /// what's left of [`CHARSTRINGS_WORK`]. And the closure of every glyph
-/// under each caps keeps its promises ([`closure`]). Gives what it
-/// reached.
+/// under each caps keeps its promises ([`closure`]), and the analysis
+/// gives the same with its summaries as without them ([`summarised`]).
+/// Gives what it reached.
 #[must_use]
 pub fn programs(data: &[u8]) -> Reached {
     let mut reached = Reached::default();
@@ -195,8 +211,152 @@ pub fn programs(data: &[u8]) -> Reached {
         };
         let met = glyphs(&font, gids, pass, &mut read, &mut reached);
         closure(&font, pass, &met, &mut reached);
+        let agreed = summarised(&font);
+        reached.summarised += u64::from(agreed.reused && agreed.finished);
     }
     reached
+}
+
+/// What [`summarised`] found of a font: whether its analysis took a
+/// summary, and whether it finished every way.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Agreed {
+    /// Whether the analysis with summaries took one, a glyph's own or the
+    /// closure's.
+    pub(crate) reused: bool,
+    /// Whether every glyph's analysis and the closure finished, with
+    /// summaries and without them, within their work.
+    pub(crate) finished: bool,
+}
+
+/// A sink that keeps each fault once, by its place's structure and offset,
+/// the glyph left out: a set of (structure, offset, fault).
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Distinct(BTreeMap<(u8, usize), Vec<Fault>>);
+
+impl Sink<Fault> for Distinct {
+    fn fault(&mut self, at: Place, fault: Fault) {
+        let kinds = self.0.entry((at.structure as u8, at.offset)).or_default();
+        if !kinds.contains(&fault) {
+            kinds.push(fault);
+        }
+    }
+}
+
+/// What a listener that draws heard of glyph `gid`'s run, `whole` where it
+/// ended without an error: each operator given no more arguments than the
+/// stack holds, each mask a mask operator's of no more bytes than Appendix
+/// B's stems need, and a run that ended, ended by `endchar`, written or
+/// read as if written.
+fn heard(recording: &Recording, whole: bool, gid: u16) {
+    for heard in &recording.heard {
+        match heard {
+            Heard::Operator(_, arguments) => assert!(arguments.len() <= ARGUMENT_STACK),
+            Heard::Mask(operator, bytes) => {
+                assert!(matches!(operator, O::Hintmask | O::Cntrmask));
+                assert!(bytes.len() <= STEM_HINTS.div_ceil(8));
+            }
+        }
+    }
+    if whole {
+        let last = recording.heard.last();
+        let ended = matches!(last, Some(Heard::Operator(O::Endchar, _)));
+        assert!(ended, "glyph {gid}: {last:?}");
+    }
+}
+
+/// Whether `result` failed for its work or its memory.
+const fn exhausted<T>(result: &Result<T, Error>) -> bool {
+    matches!(result, Err(Error::Exhausted(_)))
+}
+
+/// The analysis of `font` gives the same with its summaries as without
+/// them: each glyph analysed with them ([`NoOutline`]) and without, by a
+/// listener that draws ([`Recording`]), each way under what's left of its
+/// own [`SUMMARISED_WORK`], and then the closure of every glyph both ways,
+/// under what's left. Where both finish: the same glyph, or the same error
+/// where either fails for a reason other than its work; the same faults as
+/// a set of (structure, offset, fault), the glyph left out, as a summarised
+/// run's faults are given once, with the first glyph that ran it; no more
+/// work with summaries than without, and none taken without; no memory
+/// held after a glyph, nor after a closure's release; and no more
+/// operators heard than the work without. Gives what it found.
+pub(crate) fn summarised(font: &Font<'_>) -> Agreed {
+    let count = font.glyph_count();
+    let gids: Vec<u16> = (0..count)
+        .map(|gid| u16::try_from(gid).expect("a GID"))
+        .collect();
+    let mut agreed = Agreed {
+        reused: false,
+        finished: true,
+    };
+    let mut left = [SUMMARISED_WORK; 2];
+    for &gid in &gids {
+        let mut budgets = left.map(|left| Budget::new(Limits::DEFAULT.with_work(left)));
+        let mut faults = [Distinct::default(), Distinct::default()];
+        let [with, without] = &mut budgets;
+        let [with_faults, without_faults] = &mut faults;
+        let summaries = font.analyse(gid, NoOutline, with, with_faults);
+        let mut recording = Recording::default();
+        let run = font.analyse(gid, &mut recording, without, without_faults);
+        for (left, budget) in left.iter_mut().zip(&budgets) {
+            assert_eq!(budget.working_used(), 0, "glyph {gid} holds nothing");
+            *left -= budget.work_used();
+        }
+        let [with, without] = budgets.map(|budget| budget.work_used());
+        assert!(recording.heard.len() as u64 <= without, "glyph {gid}");
+        heard(&recording, run.is_ok(), gid);
+        let taken = |run: &Result<Run, Error>| run.as_ref().map_or(0, |run| run.reused);
+        assert_eq!(taken(&run), 0, "glyph {gid}: no summary for a drawing");
+        if exhausted(&summaries) || exhausted(&run) {
+            agreed.finished = false;
+            continue;
+        }
+        agreed.reused |= taken(&summaries) > 0;
+        let [with_faults, without_faults] = faults;
+        let glyph = |run: Result<Run, Error>| run.map(|run| run.glyph);
+        assert_eq!(glyph(summaries), glyph(run), "glyph {gid}");
+        assert_eq!(with_faults, without_faults, "glyph {gid}'s faults");
+        assert!(
+            with <= without,
+            "glyph {gid}: {with} units, {without} without"
+        );
+    }
+
+    let mut budgets = left.map(|left| Budget::new(Limits::DEFAULT.with_work(left)));
+    let mut faults = [Distinct::default(), Distinct::default()];
+    let [with, without] = &mut budgets;
+    let [with_faults, without_faults] = &mut faults;
+    let mut summaries = Summaries::new();
+    let made = Closure::with::<NoOutline, _>(font, &gids, &mut summaries, with, with_faults);
+    let reused = summaries.reused();
+    summaries.release(with);
+    let mut none = Summaries::new();
+    let drawn = Closure::with::<Recording, _>(font, &gids, &mut none, without, without_faults);
+    assert_eq!(none.reused(), 0, "no summary for a drawing");
+    none.release(without);
+    for (budget, closure) in budgets.iter_mut().zip([&made, &drawn]) {
+        let held = closure.as_ref().map_or(0, Closure::held);
+        assert_eq!(
+            budget.working_used(),
+            held,
+            "a closure holds its sets alone"
+        );
+    }
+    if exhausted(&made) || exhausted(&drawn) {
+        agreed.finished = false;
+        return agreed;
+    }
+    agreed.reused |= reused > 0;
+    let [with, without] = budgets.each_ref().map(Budget::work_used);
+    assert_eq!(made, drawn, "the closure");
+    let [with_faults, without_faults] = faults;
+    assert_eq!(with_faults, without_faults, "the closure's faults");
+    assert!(
+        with <= without,
+        "the closure: {with} units, {without} without"
+    );
+    agreed
 }
 
 /// One of a body's two passes over a font's glyphs: the caps the font was
@@ -269,7 +429,11 @@ fn glyph(
     let (one, one_budget) = analyse(font, gid, limits, &mut first);
     assert_eq!(one, quiet);
     assert_eq!(one_budget, budget, "the work moved with the sink");
-    assert_eq!(budget.working_used(), HELD, "an analysis holds no memory");
+    assert_eq!(
+        budget.working_used(),
+        HELD,
+        "an analysis holds no memory once it ends"
+    );
     let used = budget.work_used();
     if let Some((place, _)) = first {
         assert_eq!(place.glyph, Some(gid));

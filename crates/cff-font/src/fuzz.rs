@@ -22,7 +22,7 @@ use crate::{
     Structure, Subrs,
 };
 
-mod charstring;
+pub(crate) mod charstring;
 
 pub use charstring::{CHARSTRINGS_WORK, Reached, charstrings, program_seeds, programs};
 
@@ -2972,6 +2972,7 @@ mod tests {
         }
         let closed = &reached[1];
         assert!(closed.closures > 0 && closed.shared > 0, "{closed:?}");
+        assert!(closed.summarised > 0, "{closed:?}");
         for why in &closures {
             assert!(closed.refused(why, false), "programs: {why:?}");
         }

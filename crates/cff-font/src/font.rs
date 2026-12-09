@@ -6,7 +6,9 @@
 
 use core::fmt;
 
-use crate::charstring::{Closure, Glyph, Machine, Marker, NoMarker, NoOutline, Outline, Run};
+use crate::charstring::{
+    Closure, Glyph, Machine, Marker, NoMarker, NoOutline, Outline, Run, Summaries,
+};
 use crate::dict::{self, Context, Dict, Kind, Number, Operator};
 use crate::error::{Error, Malformed};
 use crate::fault::{Fault, Place, Sink, Structure};
@@ -329,9 +331,17 @@ impl<'a> Font<'a> {
     ///
     /// It charges a unit of work for the glyph, one for each byte its
     /// programs read (a number's, an operator's, a mask's), one for each
-    /// call and one for each fault, whatever the sink wants, and holds no
-    /// working memory: the machine's stack, transient array and call frames
-    /// are fixed arrays of Appendix B's sizes. What
+    /// call and one for each fault, whatever the sink wants. A subroutine's
+    /// run that computes nothing (no §4.4-4.6 operator, no `endchar`, no
+    /// width) is summarised, and a later call from the same state (the
+    /// subroutine, the stack's depth, what of §3.1's order is read, and the
+    /// stems where the run reads them) takes the summary for its unit and
+    /// one for each number it left, so the work is linear in what the
+    /// programs read, not in the paths through their calls; the run's
+    /// faults are given once. The machine's stack, transient array and call
+    /// frames are fixed arrays of Appendix B's sizes; the summaries are
+    /// charged to the working memory before each is kept, and given back
+    /// when the analysis ends, so it holds none after. What
     /// departs from the note and is read past is a fault, given to `faults`
     /// placed with the glyph ([`Place::glyph`]): among them an operator
     /// given a count of arguments its pattern doesn't take
@@ -348,7 +358,8 @@ impl<'a> Font<'a> {
     /// a code the Standard Encoding doesn't encode,
     /// [`Refusal::SeacCode`](crate::Refusal::SeacCode); of a name the
     /// charset gives no glyph, [`Refusal::SeacGlyph`](crate::Refusal::SeacGlyph));
-    /// and [`Error::Exhausted`] where the work runs out.
+    /// and [`Error::Exhausted`] where the work or the working memory runs
+    /// out.
     pub fn glyph(
         &self,
         gid: u16,
@@ -381,8 +392,11 @@ impl<'a> Font<'a> {
     /// and its subroutines' widths ([`Closure::held`]) until
     /// [`Closure::release`] gives them back, and the rest is given back
     /// when it's made. Each glyph's analysis charges what [`Font::glyph`]'s
-    /// does. Faults are given to `faults` as [`Font::glyph`] gives them,
-    /// each glyph's once.
+    /// does, its summaries shared across the glyphs, so a subroutine run
+    /// from the same state by many glyphs is run once; they're given back
+    /// when the closure is made or refused. Faults are given to `faults` as
+    /// [`Font::glyph`] gives them, each glyph's once, and a summarised
+    /// run's with the first glyph that ran it.
     ///
     /// # Errors
     ///
@@ -407,7 +421,7 @@ impl<'a> Font<'a> {
     }
 
     /// [`Font::glyph`]'s analysis, telling `outline` what it runs, and giving
-    /// what it reached too.
+    /// what it reached too: its summaries its own, given back when it ends.
     pub(crate) fn analyse<O: Outline, S: Sink<Fault>>(
         &self,
         gid: u16,
@@ -416,7 +430,10 @@ impl<'a> Font<'a> {
         faults: &mut S,
     ) -> Result<Run, Error> {
         self.analysable(gid)?;
-        self.run(gid, outline, NoMarker, budget, faults)
+        let mut summaries = Summaries::new();
+        let run = self.run(gid, outline, NoMarker, &mut summaries, budget, faults);
+        summaries.release(budget);
+        run
     }
 
     /// Whether glyph `gid` may be analysed: [`Error::CharstringType`] where
@@ -436,18 +453,20 @@ impl<'a> Font<'a> {
 
     /// Glyph `gid`'s run, which the caller has found analysable
     /// ([`Font::analysable`]), telling `outline` what it runs and `marker`
-    /// its calls and masks: its own unit of work, so that even a
-    /// charstring of no bytes is work before its fault, then its program.
+    /// its calls and masks, keeping and taking `summaries`, which the caller
+    /// gives back: its own unit of work, so that even a charstring of no
+    /// bytes is work before its fault, then its program.
     pub(crate) fn run<O: Outline, M: Marker, S: Sink<Fault>>(
         &self,
         gid: u16,
         outline: O,
         marker: M,
+        summaries: &mut Summaries,
         budget: &mut Budget,
         faults: &mut S,
     ) -> Result<Run, Error> {
         budget.charge_work(1)?;
-        Machine::new(self, gid, outline, marker).run(budget, faults)
+        Machine::new(self, gid, outline, marker, summaries).run(budget, faults)
     }
 
     /// The caps its set was read under.

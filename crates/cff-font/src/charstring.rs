@@ -42,6 +42,7 @@ use crate::dict::Number;
 mod closure;
 mod machine;
 mod outline;
+mod summary;
 mod token;
 
 #[cfg(test)]
@@ -50,9 +51,10 @@ mod tests;
 pub use closure::Closure;
 pub(crate) use closure::{Marker, NoMarker};
 pub(crate) use machine::{Machine, Run};
-#[cfg(test)]
+#[cfg(any(test, fuzzing))]
 pub(crate) use outline::{Heard, Recording};
 pub(crate) use outline::{NoOutline, Outline};
+pub(crate) use summary::Summaries;
 
 /// A Type 2 number (Technical Note #5177, §3.2): 16.16 fixed point, a signed
 /// number with 16 bits of fraction, as the 255 form writes one. Each of the

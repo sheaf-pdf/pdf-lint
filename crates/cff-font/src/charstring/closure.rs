@@ -12,7 +12,7 @@ use alloc::vec::Vec;
 use core::fmt;
 use core::mem::size_of;
 
-use super::{NoOutline, SubrRef};
+use super::{NoOutline, Outline, SubrRef, Summaries};
 use crate::error::{Error, Refusal};
 use crate::fault::{Fault, Sink};
 use crate::font::Font;
@@ -199,10 +199,28 @@ fn local_count(font: &Font<'_>, fd: usize) -> usize {
 }
 
 impl Closure {
-    /// [`Font::closure`]'s closure of `asked` in `font`.
+    /// [`Font::closure`]'s closure of `asked` in `font`: its glyphs'
+    /// summaries shared among them, and given back when it's made or
+    /// refused.
     pub(crate) fn of<S: Sink<Fault>>(
         font: &Font<'_>,
         asked: &[u16],
+        budget: &mut Budget,
+        faults: &mut S,
+    ) -> Result<Closure, Error> {
+        let mut summaries = Summaries::new();
+        let closure = Closure::with::<NoOutline, S>(font, asked, &mut summaries, budget, faults);
+        summaries.release(budget);
+        closure
+    }
+
+    /// The closure of `asked` in `font`, each glyph run telling a listener
+    /// `O` of its own what it runs, with `summaries`, which the caller gives
+    /// back.
+    pub(crate) fn with<O: Outline + Default, S: Sink<Fault>>(
+        font: &Font<'_>,
+        asked: &[u16],
+        summaries: &mut Summaries,
         budget: &mut Budget,
         faults: &mut S,
     ) -> Result<Closure, Error> {
@@ -221,7 +239,7 @@ impl Closure {
             return Err(exhausted.into());
         }
         let mut marks = Marks::new(font, layout);
-        match marks.visit(font, asked, budget, faults) {
+        match marks.visit::<O, S>(font, asked, summaries, budget, faults) {
             Ok(()) => {
                 budget.release_working(layout.running);
                 Ok(marks.kept)
@@ -353,12 +371,14 @@ impl Marks {
     }
 
     /// Runs each glyph of `asked` not yet run, and each of its `seac`'s
-    /// components not yet run: a component that's a `seac` itself is
+    /// components not yet run, each telling a listener `O` of its own what
+    /// it runs, with `summaries`: a component that's a `seac` itself is
     /// refused, at its glyph's `endchar`.
-    fn visit<S: Sink<Fault>>(
+    fn visit<O: Outline + Default, S: Sink<Fault>>(
         &mut self,
         font: &Font<'_>,
         asked: &[u16],
+        summaries: &mut Summaries,
         budget: &mut Budget,
         faults: &mut S,
     ) -> Result<(), Error> {
@@ -367,7 +387,7 @@ impl Marks {
                 continue;
             }
             set(&mut self.kept.glyphs, usize::from(gid));
-            let run = font.run(gid, NoOutline, &mut *self, budget, faults)?;
+            let run = font.run(gid, O::default(), &mut *self, summaries, budget, faults)?;
             let Some(seac) = run.seac else {
                 continue;
             };
@@ -381,7 +401,8 @@ impl Marks {
                     continue;
                 }
                 set(&mut self.kept.glyphs, usize::from(component));
-                let run = font.run(component, NoOutline, &mut *self, budget, faults)?;
+                let outline = O::default();
+                let run = font.run(component, outline, &mut *self, summaries, budget, faults)?;
                 if run.seac.is_some() {
                     return Err(seac.refuse(nested));
                 }

@@ -2,7 +2,12 @@
 //! that clears the stack, with its arguments, and each mask, with its
 //! bytes. The analysis hears none of it ([`NoOutline`]); an outline drawn
 //! from a glyph's program is a listener of its own on the same machine, so
-//! there is one interpreter of a charstring, whatever is asked of it.
+//! there is one interpreter of a charstring, whatever is asked of it. A
+//! listener that draws ([`Outline::GEOMETRY`]) hears every run of every
+//! subroutine, so the machine summarises none of them for it.
+
+#[cfg(any(test, fuzzing))]
+use alloc::vec::Vec;
 
 use super::{Fixed, Operator};
 
@@ -10,6 +15,14 @@ use super::{Fixed, Operator};
 /// the operator it names, in the program's order, through every call.
 /// Each does nothing unless its implementor says otherwise.
 pub(crate) trait Outline {
+    /// Whether it draws: hears each operator's arguments, every run of
+    /// every subroutine, as an outline needs them. The machine summarises a
+    /// pure subroutine's run (`summary`) only for a listener that doesn't,
+    /// as a summary keeps what a run leaves on the stack and not what it
+    /// drew, so a listener that draws has every call run, a unit of work a
+    /// byte. Each implementor says which it is.
+    const GEOMETRY: bool;
+
     /// A stack-clearing operator (§4: `|-`) run: a hint operator, a mask
     /// (before [`Outline::mask`]), a path operator or `endchar` (an
     /// `endchar` a glyph's program ends without, too: §3.1), with its
@@ -29,6 +42,8 @@ pub(crate) trait Outline {
 
 /// Lends a listener to a run, which gives it back with all it heard.
 impl<T: Outline + ?Sized> Outline for &mut T {
+    const GEOMETRY: bool = T::GEOMETRY;
+
     fn operator(&mut self, operator: Operator, arguments: &[Fixed]) {
         (**self).operator(operator, arguments);
     }
@@ -38,33 +53,39 @@ impl<T: Outline + ?Sized> Outline for &mut T {
     }
 }
 
-/// Hears nothing: the analysis's.
+/// Hears nothing: the analysis's, whose pure subroutine runs are
+/// summarised.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct NoOutline;
 
-impl Outline for NoOutline {}
+impl Outline for NoOutline {
+    const GEOMETRY: bool = false;
+}
 
 /// What a [`Recording`] heard, one hook's call.
-#[cfg(test)]
+#[cfg(any(test, fuzzing))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Heard {
     /// A stack-clearing operator, with its arguments.
-    Operator(Operator, std::vec::Vec<Fixed>),
+    Operator(Operator, Vec<Fixed>),
     /// A mask operator, with its bytes.
-    Mask(Operator, std::vec::Vec<u8>),
+    Mask(Operator, Vec<u8>),
 }
 
 /// Keeps every call of each hook, in order: the tests' listener, held to
-/// what each operator is given and to another reader's masks.
-#[cfg(test)]
+/// what each operator is given and to another reader's masks; and, as it
+/// draws, the run with no summary that the summaries are held to.
+#[cfg(any(test, fuzzing))]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Recording {
     /// The calls, in the order the machine made them.
-    pub(crate) heard: std::vec::Vec<Heard>,
+    pub(crate) heard: Vec<Heard>,
 }
 
-#[cfg(test)]
+#[cfg(any(test, fuzzing))]
 impl Outline for Recording {
+    const GEOMETRY: bool = true;
+
     fn operator(&mut self, operator: Operator, arguments: &[Fixed]) {
         self.heard
             .push(Heard::Operator(operator, arguments.to_vec()));

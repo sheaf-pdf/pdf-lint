@@ -32,7 +32,11 @@ fn analyse_under(built: &FontAt, gid: u16, caps: Caps) -> Analysis {
     let mut budget = Budget::default();
     let mut faults = Vec::new();
     let glyph = font.glyph(gid, &mut budget, &mut faults);
-    assert_eq!(budget.working_used(), 0, "an analysis holds no memory");
+    assert_eq!(
+        budget.working_used(),
+        0,
+        "an analysis holds no memory once it ends"
+    );
     assert!(faults.len() as u64 <= budget.work_used());
     (glyph, faults, budget.work_used())
 }

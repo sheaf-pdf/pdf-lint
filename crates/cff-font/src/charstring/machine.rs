@@ -16,9 +16,15 @@
 //! runs and each mask's width to its [`Marker`]. One unit of work a byte
 //! read, one a call and one a fault, given or not, so that a run's faults
 //! are no more than its work; the glyph's is charged by its caller.
+//!
+//! A pure subroutine run (`summary`'s rule) is summarised when it returns,
+//! and a call of the same subroutine from the same state takes its summary
+//! for a unit of work and one a number it left, without running it again,
+//! where the listener doesn't draw ([`Outline::GEOMETRY`]).
 
 use super::closure::Marker;
 use super::outline::Outline;
+use super::summary::{Key, Summaries, Summary};
 use super::token::{Halt, Last, Program, Token};
 use super::{Components, Fixed, Glyph, Operator, SubrRef, Width};
 use crate::PredefinedEncoding;
@@ -31,13 +37,55 @@ use crate::limits::{
 };
 use crate::strings::Sid;
 
-/// A program running, and the subroutine it is, where it's one.
+/// A program running, the subroutine it is, where it's one, and what its
+/// run has done that its summary needs.
 #[derive(Clone, Copy)]
 struct Frame<'f> {
     /// The program, read up to its next token.
     program: Program<'f>,
     /// The subroutine it is; `None` for the glyph's own.
     subr: Option<SubrRef>,
+    /// What its run is summarised under, without the stems: a
+    /// subroutine's.
+    key: Key,
+    /// The stack's length when it was entered.
+    entry: usize,
+    /// The stem hints declared when it was entered.
+    stems: usize,
+    /// Whether its run is pure so far: no arithmetic, storage or
+    /// conditional operator, no width decided, and every run it made pure.
+    pure: bool,
+    /// Whether it met a hint or mask operator, itself or in a run it made.
+    hinted: bool,
+    /// Whether it cleared the stack, itself or in a run it made.
+    cleared: bool,
+    /// How deep its own calls nested, 0 where it made none.
+    height: usize,
+}
+
+impl<'f> Frame<'f> {
+    /// `program`, the subroutine `subr` or the glyph's own, entered with
+    /// `entry` arguments on the stack and `stems` stem hints declared, its
+    /// run summarised under `key`.
+    const fn new(
+        program: Program<'f>,
+        subr: Option<SubrRef>,
+        key: Key,
+        entry: usize,
+        stems: usize,
+    ) -> Frame<'f> {
+        Frame {
+            program,
+            subr,
+            key,
+            entry,
+            stems,
+            pure: true,
+            hinted: false,
+            cleared: false,
+            height: 0,
+        }
+    }
 }
 
 /// What a glyph's analysis gives: the [`Glyph`], where its `seac` is, and,
@@ -48,9 +96,13 @@ pub(crate) struct Run {
     pub(crate) glyph: Glyph,
     /// Its `seac`, where its `endchar` is one.
     pub(crate) seac: Option<Seac>,
-    /// The calls it ran, local and global.
+    /// The calls it made, local and global, a summary taken for one among
+    /// them.
     #[cfg(any(test, fuzzing))]
     pub(crate) calls: [u64; 2],
+    /// The calls a summary was taken for.
+    #[cfg(any(test, fuzzing))]
+    pub(crate) reused: u64,
 }
 
 /// A glyph's `seac`: its components, and where its `endchar` is, for a
@@ -95,10 +147,32 @@ struct Seen {
     path: bool,
 }
 
+impl Seen {
+    /// Its four flags as bits, from the lowest: `vertical`, `mask`,
+    /// `moveto`, `path`.
+    const fn bits(self) -> u8 {
+        (self.vertical as u8)
+            | ((self.mask as u8) << 1)
+            | ((self.moveto as u8) << 2)
+            | ((self.path as u8) << 3)
+    }
+
+    /// The flags `bits` gives ([`Seen::bits`]), its higher bits aside.
+    const fn from_bits(bits: u8) -> Seen {
+        Seen {
+            vertical: bits & 1 != 0,
+            mask: bits & 2 != 0,
+            moveto: bits & 4 != 0,
+            path: bits & 8 != 0,
+        }
+    }
+}
+
 /// The machine, running one glyph's charstring and its subroutines, telling
-/// `O` what it runs and `M` its calls and masks. It has no `Debug`: its
+/// `O` what it runs and `M` its calls and masks, and keeping the summaries
+/// of its pure runs, or taking them, in `'s`'s. It has no `Debug`: its
 /// frames hold the data's bytes, and nothing prints it.
-pub(crate) struct Machine<'f, O: Outline, M: Marker> {
+pub(crate) struct Machine<'f, 's, O: Outline, M: Marker> {
     /// The glyph.
     gid: u16,
     /// Whether the font is a CIDFont, whose glyphs have no names.
@@ -138,6 +212,9 @@ pub(crate) struct Machine<'f, O: Outline, M: Marker> {
     outline: O,
     /// The marker of the calls and masks.
     marker: M,
+    /// The summaries of pure runs, this glyph's and those before it in the
+    /// same call: read and kept only where `O` doesn't draw.
+    summaries: &'s mut Summaries,
     /// The `seac` the glyph's `endchar` is, once it's run.
     seac: Option<Seac>,
     /// `random`'s state (§4.4).
@@ -146,9 +223,12 @@ pub(crate) struct Machine<'f, O: Outline, M: Marker> {
     frames: [Frame<'f>; SUBR_DEPTH + 1],
     /// The running program's frame.
     depth: usize,
-    /// The calls run, local and global.
+    /// The calls made, local and global.
     #[cfg(any(test, fuzzing))]
     calls: [u64; 2],
+    /// The calls a summary was taken for.
+    #[cfg(any(test, fuzzing))]
+    reused: u64,
 }
 
 /// `random`'s first state, the same for every glyph, so that an analysis is
@@ -213,11 +293,18 @@ const fn is_path(operator: Operator) -> bool {
     )
 }
 
-impl<'f, O: Outline, M: Marker> Machine<'f, O, M> {
+impl<'f, 's, O: Outline, M: Marker> Machine<'f, 's, O, M> {
     /// The machine for glyph `gid` of `font`, which the caller has held to
     /// the font's glyph count, before its first token, telling `outline`
-    /// what it runs and `marker` its calls and masks.
-    pub(crate) fn new(font: &'f Font<'_>, gid: u16, outline: O, marker: M) -> Machine<'f, O, M> {
+    /// what it runs and `marker` its calls and masks, with `summaries`,
+    /// which the caller gives back.
+    pub(crate) fn new(
+        font: &'f Font<'_>,
+        gid: u16,
+        outline: O,
+        marker: M,
+        summaries: &'s mut Summaries,
+    ) -> Machine<'f, 's, O, M> {
         let fd = font.fd_index(gid).unwrap_or(0);
         let private = font.private(usize::from(fd));
         let local = private.and_then(|private| private.local_subrs());
@@ -230,10 +317,7 @@ impl<'f, O: Outline, M: Marker> Machine<'f, O, M> {
         let start = (charstrings.offset(usize::from(gid))).unwrap_or(charstrings.end());
         let caps = font.caps();
         let program = Program::new(bytes, start, Structure::CharStringsIndex);
-        let glyph = Frame {
-            program,
-            subr: None,
-        };
+        let glyph = Frame::new(program, None, Key::default(), 0, 0);
         Machine {
             gid,
             cid: font.is_cid(),
@@ -260,12 +344,15 @@ impl<'f, O: Outline, M: Marker> Machine<'f, O, M> {
             seen: Seen::default(),
             outline,
             marker,
+            summaries,
             seac: None,
             random: RANDOM_SEED,
             frames: [glyph; SUBR_DEPTH + 1],
             depth: 0,
             #[cfg(any(test, fuzzing))]
             calls: [0; 2],
+            #[cfg(any(test, fuzzing))]
+            reused: 0,
         }
     }
 
@@ -305,7 +392,7 @@ impl<'f, O: Outline, M: Marker> Machine<'f, O, M> {
                 if self.depth == 0 {
                     return Ok(Some(end));
                 }
-                self.depth -= 1;
+                self.returned(budget)?;
                 continue;
             }
             let at = program.offset();
@@ -341,6 +428,8 @@ impl<'f, O: Outline, M: Marker> Machine<'f, O, M> {
             seac: self.seac,
             #[cfg(any(test, fuzzing))]
             calls: self.calls,
+            #[cfg(any(test, fuzzing))]
+            reused: self.reused,
         }
     }
 
@@ -359,6 +448,7 @@ impl<'f, O: Outline, M: Marker> Machine<'f, O, M> {
             Hstem | Vstem | Hstemhm | Vstemhm => {
                 // §3.1's order: the stems before any mask or path, the
                 // horizontal ones before the vertical.
+                self.frames[self.depth].hinted = true;
                 let horizontal = matches!(operator, Hstem | Hstemhm);
                 let vertical_first = horizontal && self.seen.vertical;
                 if self.seen.mask || self.seen.path || vertical_first {
@@ -371,7 +461,7 @@ impl<'f, O: Outline, M: Marker> Machine<'f, O, M> {
                 self.outline
                     .operator(operator, &self.stack[first..self.len]);
                 self.seen.vertical |= !horizontal;
-                self.len = 0;
+                self.clear();
             }
             Hintmask | Cntrmask => self.mask(operator, at, budget, faults)?,
             Callsubr | Callgsubr => self.call(operator, at, before, budget)?,
@@ -380,7 +470,7 @@ impl<'f, O: Outline, M: Marker> Machine<'f, O, M> {
                     return Err(self.refuse(at, Refusal::ReturnInGlyph));
                 }
                 self.after_end(self.depth, budget, faults)?;
-                self.depth -= 1;
+                self.returned(budget)?;
             }
             Endchar => {
                 // It ends the glyph from any depth (§4.7, Note 6): the bytes
@@ -394,7 +484,11 @@ impl<'f, O: Outline, M: Marker> Machine<'f, O, M> {
             // A no-op that leaves the stack as it is (Appendix C).
             Dotsection => {}
             _ if is_path(operator) => self.path(operator, at, budget, faults)?,
-            _ => self.arithmetic(operator, at, budget, faults)?,
+            _ => {
+                // A value of the run, not of the bytes: no summary.
+                self.frames[self.depth].pure = false;
+                self.arithmetic(operator, at, budget, faults)?;
+            }
         }
         Ok(false)
     }
@@ -410,6 +504,7 @@ impl<'f, O: Outline, M: Marker> Machine<'f, O, M> {
         budget: &mut Budget,
         faults: &mut S,
     ) -> Result<(), Error> {
+        self.frames[self.depth].hinted = true;
         let first = self.width_of(operator);
         if self.len > first && (self.seen.mask || self.seen.path) {
             let fault = Fault::HintOrder { operator };
@@ -419,7 +514,7 @@ impl<'f, O: Outline, M: Marker> Machine<'f, O, M> {
         self.declare(first, at)?;
         self.outline
             .operator(operator, &self.stack[first..self.len]);
-        self.len = 0;
+        self.clear();
         self.seen.mask = true;
         let count = self.stems.div_ceil(8);
         // The width its program's masks are read at, told before its bytes
@@ -467,7 +562,7 @@ impl<'f, O: Outline, M: Marker> Machine<'f, O, M> {
             .operator(operator, &self.stack[first..self.len]);
         self.seen.path = true;
         self.seen.moveto |= moveto;
-        self.len = 0;
+        self.clear();
         Ok(())
     }
 
@@ -500,7 +595,7 @@ impl<'f, O: Outline, M: Marker> Machine<'f, O, M> {
                 place: self.place(frame.program.structure(), at),
             });
         }
-        self.len = 0;
+        self.clear();
         Ok(())
     }
 
@@ -539,6 +634,9 @@ impl<'f, O: Outline, M: Marker> Machine<'f, O, M> {
             _ => !self.len.is_multiple_of(2),
         };
         self.width = Some(given.then(|| self.stack[0]));
+        // A run that decides the width reads a number it may not have
+        // written: no summary.
+        self.frames[self.depth].pure = false;
         usize::from(given)
     }
 
@@ -715,7 +813,8 @@ impl<'f, O: Outline, M: Marker> Machine<'f, O, M> {
     /// A call at `at` after `before`: its number the number written just
     /// before it, refused otherwise; the subroutine its number and the
     /// bias name, refused where none; no deeper than the cap; a unit of
-    /// work; and the subroutine no longer than the cap, refused at its first
+    /// work; its summary taken where one is kept ([`Machine::reuse`]), or
+    /// else the subroutine run, no longer than the cap, refused at its first
     /// byte where it's longer.
     fn call(
         &mut self,
@@ -776,12 +875,95 @@ impl<'f, O: Outline, M: Marker> Machine<'f, O, M> {
         // The one place a call the machine runs is told, by the program
         // that makes it.
         self.marker.call(self.frames[self.depth].subr, subr);
+        if !O::GEOMETRY && self.reuse(subr, at, budget)? {
+            return Ok(());
+        }
+        let key = Key::new(subr, self.fd, self.len, self.phase());
+        let program = Program::new(bytes, start, structure);
         self.depth += 1;
-        self.frames[self.depth] = Frame {
-            program: Program::new(bytes, start, structure),
-            subr: Some(subr),
-        };
+        self.frames[self.depth] = Frame::new(program, Some(subr), key, self.len, self.stems);
         self.too_long(self.depth)
+    }
+
+    /// Takes the summary of a run of `subr`, called at `at`, from the
+    /// state here, where one is kept and the run's own calls would nest no
+    /// deeper than the cap from here (else it's run, to the refusal there):
+    /// a unit of work a number it left; the stack, the stem hints and the
+    /// organisation read become what it left. Whether it was taken.
+    fn reuse(&mut self, subr: SubrRef, at: usize, budget: &mut Budget) -> Result<bool, Error> {
+        let key = Key::new(subr, self.fd, self.len, self.phase());
+        let Some((summary, values)) = self.summaries.find(key, self.stems) else {
+            return Ok(false);
+        };
+        if self.depth + 1 + usize::from(summary.height) > self.caps.subr_depth {
+            return Ok(false);
+        }
+        budget.charge_work(values.len() as u64)?;
+        let base = if summary.cleared { 0 } else { self.len };
+        let end = base + values.len();
+        // The run left them from a stack as long as this one, so they fit.
+        let stack = self.stack.get_mut(base..end);
+        let Some(stack) = stack.filter(|_| end <= self.caps.argument_stack) else {
+            return Err(self.refuse(at, Refusal::StackOverflow));
+        };
+        stack.copy_from_slice(values);
+        self.len = end;
+        if let Some(stems) = summary.stems {
+            self.stems = usize::from(stems);
+        }
+        self.seen = Seen::from_bits(summary.phase);
+        let frame = &mut self.frames[self.depth];
+        frame.hinted |= summary.stems.is_some();
+        frame.cleared |= summary.cleared;
+        frame.height = frame.height.max(usize::from(summary.height) + 1);
+        #[cfg(any(test, fuzzing))]
+        {
+            self.reused += 1;
+            self.summaries.taken();
+        }
+        Ok(true)
+    }
+
+    /// The running subroutine's return, at its `return` or at its end:
+    /// where its run was pure, its summary kept, charged first
+    /// ([`Summaries::keep`]); and what it did that its caller's summary
+    /// needs given to its caller's run.
+    fn returned(&mut self, budget: &mut Budget) -> Result<(), Error> {
+        let frame = self.frames[self.depth];
+        if !O::GEOMETRY && frame.pure {
+            let base = if frame.cleared { 0 } else { frame.entry };
+            // A pure run pops nothing it didn't push but where it clears.
+            if let Some(values) = self.stack.get(base..self.len) {
+                // 96 stems and 10 calls deep at the most.
+                let stems = (u8::try_from(self.stems).ok()).filter(|_| frame.hinted);
+                let height = u8::try_from(frame.height).unwrap_or(u8::MAX);
+                let summary = Summary::new(frame.cleared, stems, self.phase(), height);
+                let entered = frame.hinted.then_some(frame.stems);
+                self.summaries
+                    .keep(frame.key, entered, summary, values, budget)?;
+            }
+        }
+        self.depth -= 1;
+        let caller = &mut self.frames[self.depth];
+        caller.pure &= frame.pure;
+        caller.hinted |= frame.hinted;
+        caller.cleared |= frame.cleared;
+        caller.height = caller.height.max(frame.height + 1);
+        Ok(())
+    }
+
+    /// What of §3.1's organisation the glyph has read, as a summary's key
+    /// and its summary keep it: [`Seen::bits`], and whether the width is
+    /// decided, the fifth bit.
+    fn phase(&self) -> u8 {
+        self.seen.bits() | (u8::from(self.width.is_some()) << 4)
+    }
+
+    /// Clears the stack (§4: `|-`), which the running program's run and
+    /// every run that made it clear.
+    fn clear(&mut self) {
+        self.len = 0;
+        self.frames[self.depth].cleared = true;
     }
 
     /// [`Refusal::TooLong`] at the first byte of the program at `depth`,

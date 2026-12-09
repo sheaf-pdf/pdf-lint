@@ -8,6 +8,7 @@ use std::vec;
 use std::vec::Vec;
 
 use super::*;
+use crate::charstring::summary::ROOT;
 use crate::charstring::{Components, Fixed, Glyph, Operator as O, Width};
 use crate::dict::Number;
 use crate::fixture::charstring::{self as cs, T, program};
@@ -340,9 +341,10 @@ fn a_global_subroutines_local_calls_for_two_font_dicts_are_shared() {
 /// The closure charges the working memory of its sets, then a unit of work
 /// for each eight bytes of them, before it makes them: a limit one byte
 /// short of them is refused with nothing held and no work charged, and the
-/// exact limit reads; the closure holds its sets and gives back the rest
-/// when it's made, and `release` gives back what it holds. Its work is its
-/// sets' and each glyph's analysis, once.
+/// exact limit reads, the sets and the summary its glyph's run keeps; the
+/// closure holds its sets and gives back the rest when it's made, and the
+/// summary, and `release` gives back what it holds. Its work is its sets'
+/// and each glyph's analysis, once.
 #[test]
 fn a_closure_charges_its_sets_and_holds_them_until_its_release() {
     let built = seven();
@@ -364,7 +366,10 @@ fn a_closure_charges_its_sets_and_holds_them_until_its_release() {
         };
         assert_eq!(short, Err(Error::Exhausted(exhausted)));
         assert_eq!((work, held), (0, 0));
-        let mut budget = Budget::new(Limits::DEFAULT.with_working(bytes));
+        // Glyph 1's second call, of local subroutine 1, is pure, its first
+        // deciding the width: the map's first summary, a node.
+        let limits = Limits::DEFAULT.with_working(bytes + ROOT);
+        let mut budget = Budget::new(limits);
         let closure = font.closure(&[1], &mut budget, ()).unwrap();
         assert_eq!((closure.held(), budget.working_used()), (kept, kept));
         // The sets, the glyph and its 5 bytes, and its two calls and their
