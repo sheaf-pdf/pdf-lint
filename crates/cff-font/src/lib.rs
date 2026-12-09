@@ -2,17 +2,23 @@
 //! charstrings (Technical Note #5177), for untrusted input, in safe `no_std`
 //! Rust.
 //!
-//! This version reads no font yet. It holds what a call is bounded by,
-//! [`Limits`] spent through a [`Budget`]; the types a reader's faults are given
-//! in, a [`Place`] in the data's [`Structure`] and a [`Sink`]; and what every
-//! font shares and none stores, as Technical Note #5176 gives it: the strings
-//! a font names things by, a [`Sid`], with the format's 391 standard strings
-//! (Appendix A); the charsets and encodings the format predefines,
-//! [`PredefinedCharset`] (Appendix C) and [`PredefinedEncoding`] (Appendix B);
-//! and the operators a DICT names its entries by, with their operands and
-//! defaults, [`dict::Operator`] (Tables 9, 10 and 23). A font's own data, its
-//! header, INDEXes and DICTs, its charset and encoding, and its charstrings,
-//! are for the versions that follow.
+//! This version reads a font set's header and the four INDEXes that follow
+//! it, not yet a font's own DICTs. [`FontSet::read`] reads the [`Header`] and
+//! the Name, Top DICT, String and Global Subr INDEXes (§§6-10), each an
+//! [`Index`], a view of the data whose offsets are checked once, at the read,
+//! so that a font's name ([`FontSet::name`]), a SID's string
+//! ([`FontSet::string`]) and each INDEX's objects are lookups that can't fail.
+//! What it reads past is a [`Fault`], given to a [`Sink`] at its [`Place`] in
+//! the data's [`Structure`]; what it can't read is an [`Error`]. The crate
+//! holds what a call is bounded by, [`Limits`] spent through a [`Budget`]; and
+//! what every font shares and none stores, as Technical Note #5176 gives it:
+//! the strings a font names things by, a [`Sid`], with the format's 391
+//! standard strings (Appendix A); the charsets and encodings the format
+//! predefines, [`PredefinedCharset`] (Appendix C) and [`PredefinedEncoding`]
+//! (Appendix B); and the operators a DICT names its entries by, with their
+//! operands and defaults, [`dict::Operator`] (Tables 9, 10 and 23). A font's
+//! own DICTs, its charset and encoding, its Private DICTs and subroutines, and
+//! its charstrings are for the versions that follow.
 //!
 //! ```
 //! use cff_font::dict::{Number, Operator, Table};
@@ -87,11 +93,11 @@
 //!    it reads, say.
 //!
 //! A constant comes with the reader that stops at it, whose docs say what
-//! happens past it, so this version, which has no reader, has none in its API
-//! yet. A unit of work is a step a reader takes over the data, such as an
-//! INDEX's offset, a DICT's entry or a charstring's operator, each reader
-//! saying what it charges; nothing in this version charges the budget but its
-//! caller.
+//! happens past it; this version's reader, of a font set, stops at none, so
+//! none is in its API yet. A unit of work is a step a reader takes over the
+//! data, each reader saying what it charges: [`FontSet::read`] charges one for
+//! the header and one for each of an INDEX's offsets, before it reads them. A
+//! font set holds no working memory, as its INDEXes are views of the data.
 //!
 //! # Faults and errors
 //!
@@ -99,7 +105,16 @@
 //! to the call's [`Sink`] with its [`Place`]: `()` wants none, and a reader
 //! skips the work done only for one; an `Option<(Place, F)>` keeps the first;
 //! a `Vec<(Place, F)>` keeps every one, in memory of the caller's that
-//! [`Limits::working`] doesn't count. What stops a call is an [`Error`].
+//! [`Limits::working`] doesn't count. Each fault follows work the reader
+//! charged, so a call's faults are no more than its units of work.
+//!
+//! What stops a call is an [`Error`]: a budget run out, a version this reader
+//! doesn't read, data that ends inside a structure, a structure the format
+//! can't read ([`Malformed`]), or a set with no font. Damage is an error where
+//! it leaves a structure the font is read by unreadable, and a fault where the
+//! reader can read past it without a guess. A fault comes with its place, and
+//! an error about a structure names its place too: the structure, and the
+//! offset of the field that's wrong.
 //!
 //! # `no_std`
 //!
@@ -118,18 +133,24 @@ mod encodings;
 mod error;
 mod fault;
 #[cfg(any(test, fuzzing))]
+mod fixture;
+#[cfg(any(test, fuzzing))]
 #[doc(hidden)]
 pub mod fuzz;
+mod index;
 mod limits;
+mod set;
 mod strings;
 #[cfg(test)]
 mod witnesses;
 
 pub use charsets::PredefinedCharset;
 pub use encodings::PredefinedEncoding;
-pub use error::Error;
-pub use fault::{Place, Sink, Structure};
+pub use error::{Error, Malformed};
+pub use fault::{Fault, Place, Sink, Structure};
+pub use index::Index;
 pub use limits::{Budget, Exhausted, Limits};
+pub use set::{FontSet, Header};
 pub use strings::Sid;
 
 // The format's offsets are 32-bit (Technical Note #5176, Table 2) and the

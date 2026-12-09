@@ -1,0 +1,738 @@
+//! A font set (Technical Note #5176, §§6-10): the header, and the four
+//! INDEXes that follow it, the Name INDEX, the Top DICT INDEX, the String
+//! INDEX and the Global Subr INDEX, which "occupy fixed locations" (§2).
+
+use core::fmt;
+
+use crate::error::{Error, Malformed};
+use crate::fault::{Fault, Place, Sink, Structure};
+use crate::index::Index;
+use crate::limits::Budget;
+use crate::strings::Sid;
+
+/// The header CFF data begins with (§6, Table 8).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct Header {
+    /// The format's major version, 1 for the data this reader reads.
+    pub major: u8,
+    /// The format's minor version: a later one adds only what a reader of an
+    /// earlier one needn't see (§6).
+    pub minor: u8,
+    /// The header's size in bytes, 4 at the least: where the Name INDEX
+    /// begins, a later version's header perhaps longer (§6).
+    pub header_size: u8,
+    /// The size of offsets counted from the data's first byte (Table 8),
+    /// which no field of the format is sized by: a DICT gives its offsets as
+    /// DICT numbers. Outside 1 to 4 it's a fault
+    /// ([`Fault::HeaderOffsetSize`]) and read on.
+    pub offset_size: u8,
+}
+
+/// One CFF data's font set: its header and its four fixed INDEXes (§2), read
+/// as views of the data.
+///
+/// A set holds one font or more (§7), each a name in the Name INDEX and a Top
+/// DICT in the Top DICT INDEX. The String INDEX holds the strings the fonts
+/// name things by past the 391 standard ones ([`FontSet::string`]), and the
+/// Global Subr INDEX the subroutines every font's charstrings may call.
+///
+/// Its `Debug` gives the data's length, the header and where each INDEX is,
+/// never the data's bytes.
+///
+/// ```
+/// use cff_font::{Budget, Fault, FontSet, Place, Sid, Structure};
+///
+/// let data = [
+///     1, 0, 4, 1, // the header: version 1.0, 4 bytes, offsets of 1 byte
+///     0, 1, 1, 1, 5, b'F', b'o', b'n', b't', // Name INDEX: "Font"
+///     0, 1, 1, 1, 1, // Top DICT INDEX: one Top DICT, empty
+///     0, 1, 1, 1, 6, b'M', b'e', b'd', b'i', b'a', // String INDEX: "Media"
+///     0, 0, // Global Subr INDEX: empty
+/// ];
+/// let mut budget = Budget::default();
+/// let mut faults: Vec<(Place, Fault)> = Vec::new();
+/// let set = FontSet::read(&data, &mut budget, &mut faults).unwrap();
+/// assert!(faults.is_empty());
+///
+/// assert_eq!(set.header().major, 1);
+/// assert_eq!(set.font_count(), 1);
+/// assert_eq!(set.name(0), Some(b"Font".as_slice()));
+/// assert_eq!(set.top_dicts().get(0), Some(b"".as_slice()));
+/// // SID 391 is the String INDEX's first string; SID 388 a standard one.
+/// assert_eq!(set.string(Sid::new(391)), Some(b"Media".as_slice()));
+/// assert_eq!(set.string(Sid::new(388)), Some(b"Regular".as_slice()));
+/// assert_eq!(set.string(Sid::new(392)), None);
+/// assert!(set.global_subrs().is_empty());
+/// // The header, and each INDEX's count and one: its offsets.
+/// assert_eq!(budget.work_used(), 1 + 2 + 2 + 2 + 1);
+/// ```
+#[derive(Clone)]
+pub struct FontSet<'a> {
+    data: &'a [u8],
+    header: Header,
+    names: Index<'a>,
+    top_dicts: Index<'a>,
+    strings: Index<'a>,
+    global_subrs: Index<'a>,
+}
+
+impl<'a> FontSet<'a> {
+    /// Reads the font set `data` holds: its header, then its Name INDEX at
+    /// the header's size, its Top DICT INDEX, its String INDEX and its Global
+    /// Subr INDEX, each where the one before it ends (§2). Each departure it
+    /// reads past goes to `faults`, at its place.
+    ///
+    /// It charges `budget` a unit of work for the header and one for each
+    /// offset of each INDEX, its count and one, before it's read, and holds
+    /// no working memory: the set is a view of `data`. It does the same work
+    /// and gives the same set whatever `faults` is; where `faults` wants none,
+    /// it skips what's done only to find one (the names' order).
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Version`] where the major version isn't 1;
+    /// - [`Error::Truncated`] where the data ends inside the header or an
+    ///   INDEX, at the field or object it ends inside;
+    /// - [`Error::Malformed`] where the header's size is less than 4
+    ///   ([`Malformed::HeaderSize`]), or an INDEX's offsets can't be read:
+    ///   their size outside 1 to 4 ([`Malformed::OffsetSize`]), the first not
+    ///   1 ([`Malformed::FirstOffset`]), or one less than the one before it
+    ///   ([`Malformed::Offsets`]);
+    /// - [`Error::NoFont`] where the Name INDEX or the Top DICT INDEX is
+    ///   empty;
+    /// - [`Error::Exhausted`] where `budget` refuses the work.
+    ///
+    /// # Faults
+    ///
+    /// [`Fault::HeaderOffsetSize`], [`Fault::NamesUnsorted`] and
+    /// [`Fault::FontCount`], each read past as its docs say.
+    pub fn read(
+        data: &'a [u8],
+        budget: &mut Budget,
+        mut faults: impl Sink<Fault>,
+    ) -> Result<FontSet<'a>, Error> {
+        // The header, a unit of work, charged before a fault can be found in
+        // it.
+        budget.charge_work(1)?;
+        let Some(&[major, minor, header_size, offset_size]) = data.get(..4) else {
+            return Err(Error::Truncated {
+                place: Place::new(Structure::Header, data.len()),
+            });
+        };
+        if major != 1 {
+            return Err(Error::Version { major, minor });
+        }
+        if header_size < 4 {
+            return Err(Error::Malformed {
+                place: Place::new(Structure::Header, 2),
+                why: Malformed::HeaderSize(header_size),
+            });
+        }
+        if !(1..=4).contains(&offset_size) {
+            faults.fault(
+                Place::new(Structure::Header, 3),
+                Fault::HeaderOffsetSize(offset_size),
+            );
+        }
+        let header = Header {
+            major,
+            minor,
+            header_size,
+            offset_size,
+        };
+
+        // The hdrSize field must be used when locating the Name INDEX (§6).
+        let at = usize::from(header_size);
+        let names = Index::read(data, at, Structure::NameIndex, budget)?;
+        if names.is_empty() {
+            return Err(Error::NoFont);
+        }
+        if faults.wants() {
+            sorted(&names, &mut faults);
+        }
+        let top_dicts = Index::read(data, names.end(), Structure::TopDictIndex, budget)?;
+        if top_dicts.is_empty() {
+            return Err(Error::NoFont);
+        }
+        if names.len() != top_dicts.len() {
+            faults.fault(
+                Place::new(Structure::TopDictIndex, top_dicts.start()),
+                Fault::FontCount {
+                    names: names.len(),
+                    top_dicts: top_dicts.len(),
+                },
+            );
+        }
+        let strings = Index::read(data, top_dicts.end(), Structure::StringIndex, budget)?;
+        let at = strings.end();
+        let global_subrs = Index::read(data, at, Structure::GlobalSubrIndex, budget)?;
+        Ok(FontSet {
+            data,
+            header,
+            names,
+            top_dicts,
+            strings,
+            global_subrs,
+        })
+    }
+
+    /// The data the set was read from, whole.
+    #[must_use]
+    pub const fn data(&self) -> &'a [u8] {
+        self.data
+    }
+
+    /// The header (§6).
+    #[must_use]
+    pub const fn header(&self) -> Header {
+        self.header
+    }
+
+    /// The Name INDEX (§7): each font's name, sorted, as stored, a deleted
+    /// font's included ([`FontSet::name`]).
+    #[must_use]
+    pub const fn names(&self) -> &Index<'a> {
+        &self.names
+    }
+
+    /// The Top DICT INDEX (§8): each font's Top DICT, in the Name INDEX's
+    /// order.
+    #[must_use]
+    pub const fn top_dicts(&self) -> &Index<'a> {
+        &self.top_dicts
+    }
+
+    /// The String INDEX (§10): the strings the set's fonts name things by
+    /// past the standard ones, SID 391 the first ([`FontSet::string`]).
+    #[must_use]
+    pub const fn strings(&self) -> &Index<'a> {
+        &self.strings
+    }
+
+    /// The Global Subr INDEX (§16): the subroutines every font's charstrings
+    /// may call, by a number a font's bias is added to.
+    #[must_use]
+    pub const fn global_subrs(&self) -> &Index<'a> {
+        &self.global_subrs
+    }
+
+    /// How many fonts the set holds: one for each name with a Top DICT, the
+    /// lesser of the two INDEXes' counts where they differ
+    /// ([`Fault::FontCount`]), and one at the least.
+    #[must_use]
+    pub fn font_count(&self) -> usize {
+        self.names.len().min(self.top_dicts.len())
+    }
+
+    /// Font `font`'s name, its PostScript FontName or CIDFontName, as the
+    /// Name INDEX stores it: bytes, which the format asks to be printable
+    /// ASCII but needn't be (§7). A font deleted from the set without its data
+    /// being taken out has a name whose first byte is 0, NUL (§7); it's given
+    /// as stored. `None` for a `font` past [`FontSet::font_count`].
+    #[must_use]
+    pub fn name(&self, font: usize) -> Option<&'a [u8]> {
+        match font < self.font_count() {
+            true => self.names.get(font),
+            false => None,
+        }
+    }
+
+    /// The string `sid` names (§10): a standard string ([`Sid::standard`]),
+    /// or the String INDEX's string at the SID less 391
+    /// ([`Sid::string_index`]); `None` for a SID past the String INDEX.
+    #[must_use]
+    pub fn string(&self, sid: Sid) -> Option<&'a [u8]> {
+        match sid.standard() {
+            Some(string) => Some(string),
+            None => self.strings.get(usize::from(sid.string_index()?)),
+        }
+    }
+}
+
+/// Where the data and each INDEX are, never the data's bytes.
+impl fmt::Debug for FontSet<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FontSet")
+            .field("data_len", &self.data.len())
+            .field("header", &self.header)
+            .field("names", &self.names)
+            .field("top_dicts", &self.top_dicts)
+            .field("strings", &self.strings)
+            .field("global_subrs", &self.global_subrs)
+            .finish()
+    }
+}
+
+/// Gives [`Fault::NamesUnsorted`] for each name that sorts before the one
+/// before it, a deleted font's name, NUL first, left out (§7), while `faults`
+/// wants them. It charges nothing: it walks the names the Name INDEX's read
+/// charged, each byte twice at the most, and only where the sink wants
+/// faults, so that the work is the same whatever the sink.
+fn sorted(names: &Index<'_>, faults: &mut impl Sink<Fault>) {
+    let mut before: Option<&[u8]> = None;
+    for (i, name) in names.iter().enumerate() {
+        if !faults.wants() {
+            return;
+        }
+        if name.first() == Some(&0) {
+            continue;
+        }
+        if let Some(before) = before
+            && name < before
+            && let Some(offset) = names.offset(i)
+        {
+            faults.fault(
+                Place::new(Structure::NameIndex, offset),
+                Fault::NamesUnsorted,
+            );
+        }
+        before = Some(name);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::format;
+    use std::string::ToString;
+    use std::vec;
+    use std::vec::Vec;
+
+    use super::*;
+    use crate::fixture::{self, Font, Set};
+    use crate::{Exhausted, Limits};
+
+    /// Reads `data` under `limits`, keeping every fault, and says the work it
+    /// took.
+    fn read_with(
+        data: &[u8],
+        limits: Limits,
+    ) -> (Result<FontSet<'_>, Error>, Vec<(Place, Fault)>, u64) {
+        let mut budget = Budget::new(limits);
+        let mut faults = Vec::new();
+        let read = FontSet::read(data, &mut budget, &mut faults);
+        assert_eq!(budget.working_used(), 0, "a set holds no memory");
+        (read, faults, budget.work_used())
+    }
+
+    fn read(data: &[u8]) -> (Result<FontSet<'_>, Error>, Vec<(Place, Fault)>, u64) {
+        read_with(data, Limits::DEFAULT)
+    }
+
+    fn names(names: &[&[u8]]) -> Set {
+        Set {
+            names: names.iter().map(|name| name.to_vec()).collect(),
+            top_dicts: vec![Vec::new(); names.len()],
+            ..Set::default()
+        }
+    }
+
+    #[test]
+    fn a_whole_font_reads_as_a_set_of_one() {
+        let font = Font::default().build();
+        let (set, faults, work) = read(&font.data);
+        let set = set.unwrap();
+        assert_eq!(faults, []);
+        assert_eq!(work, 1 + 2 + 2 + 4 + 1);
+        assert!(core::ptr::eq(set.data(), font.data.as_slice()));
+        assert_eq!(
+            set.header(),
+            Header {
+                major: 1,
+                minor: 0,
+                header_size: 4,
+                offset_size: 1
+            }
+        );
+        assert_eq!(set.font_count(), 1);
+        assert_eq!(set.name(0), Some(Font::NAME));
+        assert_eq!(set.name(1), None);
+        assert_eq!(set.top_dicts().get(0), Some(font.top_dict.as_slice()));
+        let at = &font.set;
+        for (index, laid) in [
+            (set.names(), &at.names),
+            (set.top_dicts(), &at.top_dicts),
+            (set.strings(), &at.strings),
+            (set.global_subrs(), &at.global_subrs),
+        ] {
+            assert_eq!((index.start(), index.end()), (laid.start, laid.end));
+        }
+        assert_eq!(set.names().start(), 4);
+        assert_eq!(set.global_subrs().end(), font.charstrings.start);
+        // The font's own strings, then a standard one.
+        for (i, string) in Font::STRINGS.iter().enumerate() {
+            assert_eq!(set.string(Sid::new(391 + i as u16)), Some(*string));
+        }
+        assert_eq!(set.string(Sid::new(391 + 3)), None);
+        assert_eq!(set.string(Sid::new(u16::MAX)), None);
+        assert_eq!(set.string(Sid::new(1)), Some(&b"space"[..]));
+        assert!(set.global_subrs().is_empty());
+    }
+
+    #[test]
+    fn each_offset_size_reads_the_same_set() {
+        for off_size in 1..=4 {
+            let font = Font {
+                set: Set {
+                    off_size: Some(off_size),
+                    global_subrs: vec![b"gsubr".to_vec(), vec![11]],
+                    ..Font::default().set
+                },
+                ..Font::default()
+            }
+            .build();
+            let (set, faults, _) = read(&font.data);
+            let set = set.unwrap();
+            assert_eq!(faults, []);
+            for index in [
+                set.names(),
+                set.top_dicts(),
+                set.strings(),
+                set.global_subrs(),
+            ] {
+                assert_eq!(index.offset_size(), off_size);
+            }
+            assert_eq!(set.name(0), Some(Font::NAME));
+            assert_eq!(set.global_subrs().get(0), Some(&b"gsubr"[..]));
+            assert_eq!(set.global_subrs().get(1), Some(&[11][..]));
+        }
+    }
+
+    /// hdrSize says where the Name INDEX begins, past bytes a later version
+    /// may put after the four this one knows (§6).
+    #[test]
+    fn a_header_longer_than_4_bytes_is_stepped_over() {
+        let font = Font {
+            set: Set {
+                header_size: 7,
+                ..Font::default().set
+            },
+            ..Font::default()
+        }
+        .build();
+        assert_eq!(font.data[4..7], [fixture::FILL; 3]);
+        let (set, faults, _) = read(&font.data);
+        let set = set.unwrap();
+        assert_eq!(faults, []);
+        assert_eq!(set.header().header_size, 7);
+        assert_eq!(set.names().start(), font.set.names.start);
+        assert_eq!(set.names().start(), 7);
+        assert_eq!(set.name(0), Some(Font::NAME));
+    }
+
+    #[test]
+    fn a_version_but_1_is_refused_and_any_minor_read() {
+        for (major, minor) in [(0, 0), (2, 0), (2, 5), (255, 255)] {
+            let data = Set {
+                major,
+                minor,
+                ..names(&[b"A"])
+            }
+            .build()
+            .data;
+            assert_eq!(read(&data).0.unwrap_err(), Error::Version { major, minor });
+        }
+        let data = Set {
+            minor: 9,
+            ..names(&[b"A"])
+        }
+        .build()
+        .data;
+        assert_eq!(read(&data).0.unwrap().header().minor, 9);
+    }
+
+    #[test]
+    fn a_header_the_data_ends_inside_is_placed_at_its_first_missing_byte() {
+        let data = names(&[b"A"]).build().data;
+        for len in 0..4 {
+            let (set, faults, work) = read(&data[..len]);
+            assert_eq!(
+                set.unwrap_err(),
+                Error::Truncated {
+                    place: Place::new(Structure::Header, len)
+                }
+            );
+            assert_eq!((faults, work), (vec![], 1));
+        }
+    }
+
+    #[test]
+    fn a_header_size_below_4_is_malformed() {
+        for header_size in [0, 3] {
+            let mut data = names(&[b"A"]).build().data;
+            data[fixture::HEADER_SIZE] = header_size;
+            assert_eq!(
+                read(&data).0.unwrap_err(),
+                Error::Malformed {
+                    place: Place::new(Structure::Header, fixture::HEADER_SIZE),
+                    why: Malformed::HeaderSize(header_size)
+                }
+            );
+        }
+        // A header size past the data's end: the Name INDEX's count is past it.
+        let mut data = names(&[b"A"]).build().data;
+        data[fixture::HEADER_SIZE] = 200;
+        assert_eq!(
+            read(&data).0.unwrap_err(),
+            Error::Truncated {
+                place: Place::new(Structure::NameIndex, 200)
+            }
+        );
+    }
+
+    #[test]
+    fn a_header_offset_size_outside_1_to_4_is_a_fault_read_past() {
+        for offset_size in [0, 5, 255] {
+            let font = Font {
+                set: Set {
+                    offset_size: Some(offset_size),
+                    ..Font::default().set
+                },
+                ..Font::default()
+            }
+            .build();
+            let (set, faults, _) = read(&font.data);
+            assert_eq!(set.unwrap().header().offset_size, offset_size);
+            assert_eq!(
+                faults,
+                [(
+                    Place::new(Structure::Header, fixture::OFFSET_SIZE),
+                    Fault::HeaderOffsetSize(offset_size)
+                )]
+            );
+        }
+    }
+
+    #[test]
+    fn names_in_order_draw_no_fault() {
+        let data = names(&[b"", b"A", b"AB", b"Ab", b"B", b"B", b"\xff"])
+            .build()
+            .data;
+        let (set, faults, _) = read(&data);
+        assert_eq!(set.unwrap().font_count(), 7);
+        assert_eq!(faults, []);
+    }
+
+    #[test]
+    fn a_name_before_the_one_before_it_is_a_fault_at_its_place() {
+        let set = names(&[b"Bravo", b"Alpha", b"Charlie", b"AB", b"A"]).build();
+        let (font_set, faults, _) = read(&set.data);
+        assert_eq!(font_set.unwrap().name(1), Some(&b"Alpha"[..]));
+        let at = |i: usize| Place::new(Structure::NameIndex, set.names.objects[i]);
+        assert_eq!(
+            faults,
+            [
+                (at(1), Fault::NamesUnsorted),
+                (at(3), Fault::NamesUnsorted),
+                (at(4), Fault::NamesUnsorted)
+            ]
+        );
+    }
+
+    /// A deleted font's name, NUL first, is left out of the order (§7): the
+    /// names either side of it are compared.
+    #[test]
+    fn a_deleted_name_out_of_order_is_no_fault() {
+        let set = names(&[b"Alpha", b"\0eleted", b"Bravo"]).build();
+        let (font_set, faults, _) = read(&set.data);
+        let font_set = font_set.unwrap();
+        assert_eq!(faults, []);
+        assert_eq!(font_set.font_count(), 3);
+        assert_eq!(font_set.name(1), Some(&b"\0eleted"[..]), "as stored");
+        // And it's no name to compare with: Bravo after it is compared with
+        // Alpha, and Alpha after it with Bravo.
+        let set = names(&[b"Bravo", b"\0", b"Alpha"]).build();
+        let (_, faults, _) = read(&set.data);
+        assert_eq!(
+            faults,
+            [(
+                Place::new(Structure::NameIndex, set.names.objects[2]),
+                Fault::NamesUnsorted
+            )]
+        );
+    }
+
+    /// The order is checked only where the sink wants faults: an `Option`
+    /// stops it at the first, and `()` skips it, with the same work.
+    #[test]
+    fn the_names_are_compared_only_for_a_sink_that_wants_faults() {
+        let set = names(&[b"C", b"B", b"A"]).build();
+        let mut budget = Budget::default();
+        let mut first = None;
+        FontSet::read(&set.data, &mut budget, &mut first).unwrap();
+        assert_eq!(
+            first,
+            Some((
+                Place::new(Structure::NameIndex, set.names.objects[1]),
+                Fault::NamesUnsorted
+            ))
+        );
+        let mut quiet = Budget::default();
+        FontSet::read(&set.data, &mut quiet, ()).unwrap();
+        assert_eq!(quiet, budget);
+    }
+
+    #[test]
+    fn counts_that_differ_are_a_fault_and_the_lesser_the_fonts() {
+        for (names, top_dicts) in [(3, 2), (1, 4)] {
+            let built = Set {
+                names: (0..names).map(|i| vec![b'A' + i]).collect(),
+                top_dicts: vec![Vec::new(); usize::from(top_dicts)],
+                ..Set::default()
+            }
+            .build();
+            let (set, faults, _) = read(&built.data);
+            let set = set.unwrap();
+            let fonts = usize::from(names.min(top_dicts));
+            assert_eq!(set.font_count(), fonts);
+            assert_eq!(set.name(fonts - 1), Some(&[b'A' + fonts as u8 - 1][..]));
+            assert_eq!(set.name(fonts), None);
+            assert_eq!(
+                faults,
+                [(
+                    Place::new(Structure::TopDictIndex, built.top_dicts.start),
+                    Fault::FontCount {
+                        names: usize::from(names),
+                        top_dicts: usize::from(top_dicts)
+                    }
+                )]
+            );
+        }
+    }
+
+    #[test]
+    fn a_set_without_a_name_or_a_top_dict_has_no_font() {
+        let no_name = Set {
+            top_dicts: vec![Vec::new()],
+            ..Set::default()
+        };
+        let no_top_dict = Set {
+            names: vec![b"A".to_vec()],
+            ..Set::default()
+        };
+        for set in [no_name, no_top_dict, Set::default()] {
+            assert_eq!(read(&set.build().data).0.unwrap_err(), Error::NoFont);
+        }
+    }
+
+    #[test]
+    fn an_index_that_cant_be_read_is_an_error_placed_in_its_structure() {
+        let font = Font::default().build();
+        let at = &font.set;
+        for (structure, laid) in [
+            (Structure::NameIndex, &at.names),
+            (Structure::TopDictIndex, &at.top_dicts),
+            (Structure::StringIndex, &at.strings),
+        ] {
+            let mut data = font.data.clone();
+            data[laid.offset_size] = 5;
+            assert_eq!(
+                read(&data).0.unwrap_err(),
+                Error::Malformed {
+                    place: Place::new(structure, laid.offset_size),
+                    why: Malformed::OffsetSize(5)
+                }
+            );
+        }
+        // The empty Global Subr INDEX cut short.
+        let data = &font.data[..at.global_subrs.start + 1];
+        assert_eq!(
+            read(data).0.unwrap_err(),
+            Error::Truncated {
+                place: Place::new(Structure::GlobalSubrIndex, at.global_subrs.start)
+            }
+        );
+    }
+
+    /// The work a reading takes is its limit: it reads at the limit exactly,
+    /// and one unit short is refused, with what's used left as it was.
+    #[test]
+    fn the_work_reads_at_its_limit_exactly_and_not_one_short() {
+        let font = Font::default().build();
+        let (_, _, work) = read(&font.data);
+        let (set, _, used) = read_with(&font.data, Limits::DEFAULT.with_work(work));
+        assert!(set.is_ok());
+        assert_eq!(used, work);
+        let (set, faults, used) = read_with(&font.data, Limits::DEFAULT.with_work(work - 1));
+        assert_eq!(
+            set.unwrap_err(),
+            Error::Exhausted(Exhausted::Work {
+                used: work - 1,
+                requested: 1,
+                limit: work - 1
+            })
+        );
+        assert_eq!((faults, used), (vec![], work - 1));
+        // And the set holds no working memory: none is needed.
+        let (set, _, _) = read_with(&font.data, Limits::DEFAULT.with_working(0));
+        assert!(set.is_ok());
+    }
+
+    #[test]
+    fn its_debug_says_where_things_are_and_never_a_byte_of_the_data() {
+        let marker = b"Qz7Marker";
+        let font = Font {
+            names: vec![marker.to_vec()],
+            set: Set {
+                strings: vec![marker.to_vec(), marker.to_vec(), marker.to_vec()],
+                global_subrs: vec![marker.to_vec()],
+                ..Font::default().set
+            },
+            charstrings: vec![marker.to_vec(), marker.to_vec()],
+            ..Font::default()
+        }
+        .build();
+        let set = read(&font.data).0.unwrap();
+        assert_eq!(set.name(0), Some(&marker[..]));
+        for text in [format!("{set:?}"), format!("{set:#?}")] {
+            fixture::assert_holds_no(&text, marker);
+            assert!(text.contains("data_len"), "{text}");
+        }
+        let header = set.header();
+        for text in [format!("{header:?}"), format!("{header:#?}")] {
+            fixture::assert_holds_no(&text, marker);
+        }
+        // An error and a fault say no byte either.
+        let errors = [
+            Error::NoFont,
+            Error::Version { major: 2, minor: 0 },
+            Error::Truncated {
+                place: Place::new(Structure::NameIndex, 4),
+            },
+        ];
+        for error in errors {
+            fixture::assert_holds_no(&format!("{error:?} {error}"), marker);
+        }
+    }
+
+    #[test]
+    fn errors_and_faults_say_what_and_where() {
+        let truncated = Error::Truncated {
+            place: Place::new(Structure::NameIndex, 9),
+        };
+        assert_eq!(
+            truncated.to_string(),
+            "the data ends inside the Name INDEX at offset 9"
+        );
+        let malformed = Error::Malformed {
+            place: Place::new(Structure::TopDictIndex, 30),
+            why: Malformed::FirstOffset(0),
+        };
+        assert_eq!(
+            malformed.to_string(),
+            "malformed Top DICT INDEX at offset 30: a first offset of 0, where it's always 1"
+        );
+        assert_eq!(
+            Error::Version { major: 2, minor: 0 }.to_string(),
+            "CFF version 2.0, where this reader reads major version 1"
+        );
+        assert_eq!(
+            Fault::FontCount {
+                names: 2,
+                top_dicts: 1
+            }
+            .to_string(),
+            "2 names and 1 Top DICTs, where each font has one of each"
+        );
+    }
+}

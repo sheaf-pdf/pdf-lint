@@ -2,7 +2,7 @@
 
 Adobe's Compact Font Format (CFF, Technical Note #5176) and its Type 2 charstrings (Technical Note #5177), for untrusted input, in safe `no_std` Rust: every call bounded by limits its caller sets, no input able to make it panic, and each departure from the format said at its place in the data.
 
-**This version reads no font yet.** It holds what a call is bounded by, `Limits` spent through a `Budget`; the types a reader's faults are given in, a `Place` in the data's `Structure` and a `Sink`; and the format's fixed tables, which every font shares and none stores: its 391 standard strings, by `Sid`; the charsets and encodings it predefines, `PredefinedCharset` and `PredefinedEncoding`; and the operators a DICT names its entries by, with their operands and defaults, in `dict`. A font's own data, its header, INDEXes and DICTs, its charset and encoding, and its charstrings, are for the versions that follow.
+**This version reads a font set's header and the four INDEXes that follow it, not yet a font's own DICTs.** `FontSet::read` reads the `Header` and the Name, Top DICT, String and Global Subr INDEXes, each an `Index`, a view of the data whose offsets are checked once, at the read, so that a font's name, a SID's string and each INDEX's objects are lookups that can't fail. What it reads past is a `Fault`, given to a `Sink` at its `Place` in the data's `Structure`; what it can't read is an `Error`. The crate holds what a call is bounded by, `Limits` spent through a `Budget`; and the format's fixed tables, which every font shares and none stores: its 391 standard strings, by `Sid`; the charsets and encodings it predefines, `PredefinedCharset` and `PredefinedEncoding`; and the operators a DICT names its entries by, with their operands and defaults, in `dict`. A font's own DICTs, its charset and encoding, its Private DICTs and subroutines, and its charstrings are for the versions that follow.
 
 ## Quickstart
 
@@ -56,6 +56,17 @@ assert_eq!(default, [Number::Real(0.039625)]);
 assert_eq!(default[0].to_string(), "0.039625");
 ```
 
+## Reading a font set
+
+CFF data is a font set (Technical Note #5176, §2): a header, then four INDEXes in fixed places, then each font's own structures, which its Top DICT gives the offsets of. `FontSet::read` reads the first five:
+
+- **The header** (§6, Table 8), a `Header`: the format's version, of which a major version other than 1 is refused (`Error::Version`) and any minor one read; the header's size, which says where the Name INDEX begins, past any bytes a later version puts after the four this one knows; and the size of offsets counted from the data's first byte, which no field of the format is sized by, so that one outside 1 to 4 is a fault read past (`Fault::HeaderOffsetSize`).
+- **The INDEXes** (§5, Table 7), each an `Index`: a count, an offset size of 1 to 4 bytes, the count's offsets and one, and the objects' bytes they divide. Each offset is read once, at the read, and held to the format: the first is 1, none is less than the one before it, and the last reaches no further than the data. So `Index::get` gives an object's bytes, `Index::offset` where it begins in the data, and `Index::iter` each in turn, with nothing left to fail. An empty INDEX is its count alone, two bytes.
+- **The Name INDEX** (§7): each font's name, which `FontSet::name` gives as stored. The names are sorted by their bytes, and one that sorts before the one before it is a fault (`Fault::NamesUnsorted`), checked only where the sink wants faults; a font deleted from the set without its data being taken out has a name whose first byte is NUL, which is left out of the order.
+- **The Top DICT INDEX** (§8): each font's Top DICT, one for each name. Where the two counts differ, that's a fault (`Fault::FontCount`), and the set's fonts are the lesser count (`FontSet::font_count`). A set with no name or no Top DICT has no font (`Error::NoFont`).
+- **The String INDEX** (§10): the strings past the 391 standard ones, SID 391 its first. `FontSet::string` gives any SID's string, a standard one or the font set's own, and `None` for a SID past them.
+- **The Global Subr INDEX** (§16): the subroutines every font's charstrings may call.
+
 ## The format's tables
 
 What every CFF font shares and none stores, as Technical Note #5176 gives it. Each table is typed from the note as printed, and the build checks every row: a standard string's SID, an encoding's code and an operator's row are its place; a charset's or encoding's name is its SID's standard string; no two operators have one code, and each operator's default is one its operands' kind allows; and each table's count is the note's.
@@ -74,7 +85,7 @@ Every limit is one of four kinds, and only the first is the caller's to set:
 3. **Where the Technical Notes stop**, a constant: a DICT operator takes 48 operands at most (#5176, §4), and a Type 2 charstring's interpreter has an argument stack of 48, 96 stem hints, subroutines nested 10 deep, a charstring of 65,535 bytes and a transient array of 32 elements (#5177, Appendix B).
 4. **What the code can't do**, a constant: how many digits of a real number it reads, say.
 
-A constant comes with the reader that stops at it, so this version, which has no reader, has none in its API yet; nothing in it charges the budget but its caller.
+A constant comes with the reader that stops at it; this version's reader, of a font set, stops at none, so none is in its API yet. `FontSet::read` charges a unit of work for the header and one for each of an INDEX's offsets, its count and one, before it reads them, and holds no working memory, as its INDEXes are views of the data.
 
 ## Faults and errors
 
@@ -85,7 +96,9 @@ A departure from the format that a reader can read past is a fault, given to the
 - `Vec<(Place, F)>` keeps every one, in order: one entry a fault, each after work charged to the budget, so `Limits::work` bounds how many. Its memory is the caller's, not counted in `Limits::working`: at the default 2^26 units of work, a font that faults at every unit fills it with a gibibyte of `Place`s alone on a 64-bit target. On untrusted data, take `()`, an `Option` or a sink of your own that keeps no more faults than you choose.
 - `&mut S` lends a sink of the caller's own, `dyn` or not.
 
-What stops a call is an `Error`; in this version, a budget run out.
+A reader's faults are a `Fault`, each variant's docs saying what the reader makes of it, and each follows work the reader charged, so a call's faults are no more than its units of work.
+
+What stops a call is an `Error`: a budget run out (`Error::Exhausted`), a version this reader doesn't read (`Error::Version`), data that ends inside a structure (`Error::Truncated`), a structure the format can't read (`Error::Malformed`, with a `Malformed` saying what), or a set with no font (`Error::NoFont`). Damage is an error where it leaves a structure the font is read by unreadable, and a fault where the reader can read past it without a guess. A fault comes with its place, and an error about a structure names its place too: the structure, and the offset of the field that's wrong.
 
 ## Requirements & License
 

@@ -1,6 +1,41 @@
-//! Where a fault is found in CFF data, and the sink a reader's faults go to.
+//! What a reader reads past, where in CFF data it's found, and the sink a
+//! reader's faults go to.
 
 use alloc::vec::Vec;
+use core::fmt;
+
+/// A departure from Technical Note #5176 that the reader reads past, given to
+/// the call's [`Sink`] with its [`Place`]. Each variant's docs say what the
+/// reader makes of it; none is a guess at what the font meant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
+#[non_exhaustive]
+pub enum Fault {
+    /// The header's offSize, the size of offsets counted from the data's first
+    /// byte (§6, Table 8), is outside 1 to 4, the sizes an offset may be
+    /// (Table 2). No field of the format is sized by it (a DICT's offsets are
+    /// DICT numbers), so nothing reads it, and the reader reads on. Placed at
+    /// the field.
+    #[error("the header's offset size is {0}, outside 1 to 4")]
+    HeaderOffsetSize(u8),
+    /// A name in the Name INDEX sorts before the one before it, where the names
+    /// are sorted by their bytes, a name before any it's a prefix of (§7). A
+    /// deleted font's name, whose first byte is NUL, is left out, as §7 has a
+    /// search skip it. The reader reads on; it checks only where the sink
+    /// wants faults. Placed at the name's first byte.
+    #[error("a font's name sorts before the one before it")]
+    NamesUnsorted,
+    /// The Name INDEX and the Top DICT INDEX hold different counts, where they
+    /// match "in both order and number" (§8). The set's fonts are the lesser
+    /// count's ([`FontSet::font_count`](crate::FontSet::font_count)). Placed
+    /// at the Top DICT INDEX.
+    #[error("{names} names and {top_dicts} Top DICTs, where each font has one of each")]
+    FontCount {
+        /// The Name INDEX's count.
+        names: usize,
+        /// The Top DICT INDEX's count.
+        top_dicts: usize,
+    },
+}
 
 /// One of the structures CFF data is laid out in, as Technical Note #5176's
 /// Table 1 lists them.
@@ -60,6 +95,34 @@ impl Place {
     #[must_use]
     pub const fn new(structure: Structure, offset: usize) -> Place {
         Place { structure, offset }
+    }
+}
+
+/// The structure as Technical Note #5176 names it: `Name INDEX`, `Private
+/// DICT`, `charset`.
+impl fmt::Display for Structure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Structure::Header => "header",
+            Structure::NameIndex => "Name INDEX",
+            Structure::TopDictIndex => "Top DICT INDEX",
+            Structure::StringIndex => "String INDEX",
+            Structure::GlobalSubrIndex => "Global Subr INDEX",
+            Structure::Encoding => "encoding",
+            Structure::Charset => "charset",
+            Structure::FdSelect => "FDSelect",
+            Structure::CharStringsIndex => "CharStrings INDEX",
+            Structure::FontDictIndex => "Font DICT INDEX",
+            Structure::PrivateDict => "Private DICT",
+            Structure::LocalSubrIndex => "Local Subr INDEX",
+        })
+    }
+}
+
+/// The structure and the offset: `Name INDEX at offset 4`.
+impl fmt::Display for Place {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} at offset {}", self.structure, self.offset)
     }
 }
 
@@ -175,6 +238,86 @@ mod tests {
     /// Whether a sink wants faults, taken by value as a reader takes it.
     fn wants<S: Sink<Odd>>(sink: S) -> bool {
         sink.wants()
+    }
+
+    /// Each fault's number, by a match with no wildcard arm: a variant added
+    /// without one doesn't build, and the test below holds each number to a
+    /// fixture that makes its fault.
+    fn variant(fault: &Fault) -> usize {
+        match fault {
+            Fault::HeaderOffsetSize(_) => 0,
+            Fault::NamesUnsorted => 1,
+            Fault::FontCount { .. } => 2,
+        }
+    }
+
+    /// How many [`variant`] numbers.
+    const FAULTS: usize = 3;
+
+    /// Each fault, made by a fixture of its own, at the place the builder says.
+    #[test]
+    fn every_fault_is_made_at_its_place() {
+        use crate::fixture::{self, Font, Set};
+        let header = Font {
+            set: Set {
+                offset_size: Some(9),
+                ..Font::default().set
+            },
+            ..Font::default()
+        }
+        .build();
+        let unsorted = Font {
+            names: vec![b"Fixture-B".to_vec(), b"Fixture-A".to_vec()],
+            ..Font::default()
+        }
+        .build();
+        let counts = Set {
+            names: vec![b"A".to_vec(), b"B".to_vec()],
+            top_dicts: vec![Vec::new()],
+            ..Set::default()
+        }
+        .build();
+        let made = [
+            (
+                header.data,
+                Place::new(Structure::Header, fixture::OFFSET_SIZE),
+                Fault::HeaderOffsetSize(9),
+            ),
+            (
+                unsorted.data,
+                Place::new(Structure::NameIndex, unsorted.set.names.objects[1]),
+                Fault::NamesUnsorted,
+            ),
+            (
+                counts.data,
+                Place::new(Structure::TopDictIndex, counts.top_dicts.start),
+                Fault::FontCount {
+                    names: 2,
+                    top_dicts: 1,
+                },
+            ),
+        ];
+        let mut made_each = [false; FAULTS];
+        for (data, place, fault) in made {
+            let mut faults = Vec::new();
+            crate::FontSet::read(&data, &mut crate::Budget::default(), &mut faults).unwrap();
+            assert_eq!(faults, [(place, fault)]);
+            made_each[variant(&fault)] = true;
+        }
+        assert_eq!(made_each, [true; FAULTS]);
+    }
+
+    #[test]
+    fn a_place_and_a_structure_say_themselves_as_the_note_names_them() {
+        use std::string::ToString;
+        let place = Place::new(Structure::GlobalSubrIndex, 77);
+        assert_eq!(place.to_string(), "Global Subr INDEX at offset 77");
+        assert_eq!(Structure::FdSelect.to_string(), "FDSelect");
+        assert_eq!(Structure::Header.to_string(), "header");
+        assert_eq!(
+            Fault::HeaderOffsetSize(7).to_string(),
+            "the header's offset size is 7, outside 1 to 4"
+        );
     }
 
     #[test]
