@@ -61,7 +61,7 @@ impl<'o, O: Resolve<'o> + Streams, S: Sink<Fault> + ?Sized> ObjReader<'_, O, S> 
     /// the file's damage, and otherwise the reading's failure
     /// ([`ObjReader::take_failure`]).
     pub(crate) fn resolve(&self, id: ObjectId) -> Option<&'o Object> {
-        match self.objects.try_resolve(id).map_err(Unreadable::triage) {
+        match self.objects.resolve(id).map_err(Unreadable::triage) {
             Ok(found) => found,
             Err(Triage::Damaged(_)) => {
                 self.tell(Some(id), Fault::Damaged { id });
@@ -198,7 +198,7 @@ impl<'o, O: Resolve<'o> + Streams, S: Sink<Fault> + ?Sized> ObjReader<'_, O, S> 
     pub(crate) fn quiet_hop(&self, value: &'o Object) -> Option<&'o Object> {
         match value.as_reference() {
             // Quiet on purpose, as the doc says.
-            Some(id) => self.objects.try_resolve(id).ok().flatten(),
+            Some(id) => self.objects.resolve(id).ok().flatten(),
             None => Some(value),
         }
     }

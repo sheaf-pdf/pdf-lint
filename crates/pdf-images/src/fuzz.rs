@@ -24,7 +24,7 @@ struct FuzzStore {
 }
 
 impl<'o> Resolve<'o> for &'o FuzzStore {
-    fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, pdf_objects::Unreadable> {
+    fn resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, pdf_objects::Unreadable> {
         Ok(self.objects.get(&id))
     }
 }
@@ -694,7 +694,7 @@ where
         if visited.len() >= 128 || !visited.insert(id) {
             continue;
         }
-        let Ok(Some(obj)) = objects.try_resolve(id) else {
+        let Ok(Some(obj)) = objects.resolve(id) else {
             continue;
         };
         if let Value::Stream(stream) = obj.value()

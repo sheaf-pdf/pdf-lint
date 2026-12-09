@@ -553,7 +553,7 @@ mod tests {
     struct LockedFive<'m>(&'m BTreeMap<ObjectId, Object>);
 
     impl<'m> Resolve<'m> for LockedFive<'m> {
-        fn try_resolve(&self, id: ObjectId) -> Result<Option<&'m Object>, Unreadable> {
+        fn resolve(&self, id: ObjectId) -> Result<Option<&'m Object>, Unreadable> {
             match id.number {
                 5 => Err(Unreadable::new(id, Why::Locked, "it's locked")),
                 _ => Ok(self.0.get(&id)),
@@ -638,7 +638,7 @@ mod tests {
     }
 
     impl<'a> Resolve<'a> for &Failing<'_> {
-        fn try_resolve(&self, id: ObjectId) -> Result<Option<&'a Object>, Unreadable> {
+        fn resolve(&self, id: ObjectId) -> Result<Option<&'a Object>, Unreadable> {
             self.asked.set(self.asked.get() + 1);
             Err(Unreadable::new(id, self.why, "it fails"))
         }

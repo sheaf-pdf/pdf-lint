@@ -1169,7 +1169,7 @@ struct Failing<'a> {
 }
 
 impl<'a> Resolve<'a> for Failing<'a> {
-    fn try_resolve(&self, at: ObjectId) -> Result<Option<&'a Object>, Unreadable> {
+    fn resolve(&self, at: ObjectId) -> Result<Option<&'a Object>, Unreadable> {
         match self.failing {
             Some((id, why)) if id == at => Err(Unreadable::new(id, why, "doesn't read")),
             _ => Ok(self.objects.get(&at)),

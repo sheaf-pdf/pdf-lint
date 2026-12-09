@@ -20,6 +20,7 @@ First release. Until `0.1.0` stabilizes, alpha releases may include breaking API
 - Encrypted writing (`write::Encryptor`, `write::Encrypting`, `write::encryption`): preserves an open reading's encryption (`Encryptor::of`, `Encryptor::per_object`, keeping `/Metadata` stream `/Crypt` filters intact even when renumbered to a new `/Encrypt` object number), creates new revision-6 AES-256 encryption (`Encryptor::create`), promotes direct `/Info` dictionaries to encrypted indirect objects, draws OS-random AES IVs, and prevents RC4 keystream reuse.
 - Layout building blocks (`write::Parts`, `Parts::copies`, `write::Section`, `write::container`, `Encryptor::laid_out`, `write::Deflate`) for custom writers such as `pdf-linearize`.
 - Optional `zlib-rs` (alternate Flate backend alongside default `miniz_oxide`) and `tracing` (numeric phase spans) Cargo features.
+- Its resolvers (`&Reading`, `&Document`, `&WithReading`, `&dyn Source`) give pdf-objects' `Resolve::resolve`, its one method, which says why an object doesn't read (`Unread::unreadable`), where the lossy `resolve` read one as absent; `try_resolve` is now named `resolve`. `read::filters` and `read::filter_chain` read a reference in `/Filter` or `/DecodeParms` to an object that doesn't read as none, as a reading reads its own stream's, and the writer encrypts what it writes by the same reads, so that it reads back as the reading read it.
 
 ### Notes
 

@@ -205,7 +205,7 @@ where
     else {
         return Ok(false);
     };
-    let Some(stream_obj) = objects.try_resolve(stream_id)? else {
+    let Some(stream_obj) = objects.resolve(stream_id)? else {
         return Ok(false);
     };
     let Some(stream) = stream_obj.as_stream() else {

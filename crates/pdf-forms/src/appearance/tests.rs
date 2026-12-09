@@ -2082,7 +2082,7 @@ struct Counting<'a> {
 }
 
 impl<'a> Resolve<'a> for Counting<'a> {
-    fn try_resolve(&self, at: ObjectId) -> Result<Option<&'a Object>, pdf_objects::Unreadable> {
+    fn resolve(&self, at: ObjectId) -> Result<Option<&'a Object>, pdf_objects::Unreadable> {
         if at == id(1) {
             self.reads.set(self.reads.get() + 1);
         }

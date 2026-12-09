@@ -304,7 +304,7 @@ impl Reserved {
     /// image's data in memory that a writer's name binds is copied.
     ///
     /// It never fails. An object on the way that doesn't read, for any
-    /// reason ([`Resolve::try_resolve`]), is read as none, which keeps clear
+    /// reason ([`Resolve::resolve`]), is read as none, which keeps clear
     /// of more, not less: a name bound through it is reserved by its
     /// reference alone, which no resource but that reference may take, and a
     /// dictionary that doesn't read reserves none of its names, where the
@@ -437,7 +437,7 @@ fn direct<'r, 'o: 'r, R: Resolve<'o>>(
 /// reason: [`Reserved::read`] keeps clear of what it can't read
 /// ([`Reserved::read`]'s doc says how), so it needn't know why.
 fn read<'o, R: Resolve<'o>>(objects: &R, id: ObjectId) -> Option<&'o Object> {
-    objects.try_resolve(id).ok().flatten()
+    objects.resolve(id).ok().flatten()
 }
 
 /// Whether `object` is told by what it is: it refers to no other object,

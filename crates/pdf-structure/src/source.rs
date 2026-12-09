@@ -1056,8 +1056,8 @@ pub enum Unread {
 
 impl Unread {
     /// Why object `id`, which doesn't read for this, doesn't, as
-    /// [`Resolve::try_resolve`] gives it: none where the file hasn't it
-    /// ([`Unread::Missing`]), which `try_resolve` gives as no object, and
+    /// [`Resolve::resolve`] gives it: none where the file hasn't it
+    /// ([`Unread::Missing`]), which `resolve` gives as no object, and
     /// else as a [`Document`]'s and a [`Reading`](crate::Reading)'s say it,
     /// so that a resolver over any [`Source`] can. Its [`Why`] is
     /// [`Why::Damaged`], [`Why::Bounds`] (in an object stream whose data
@@ -2146,11 +2146,11 @@ impl Source for Document {
 /// stream's that the reader cut off as it decoded it, at a fault, the
 /// stream's limit or the budget, or that didn't decrypt cleanly, as what it
 /// holds of that isn't the stream's data. What isn't a stream, isn't there
-/// or doesn't read is as its resolver says ([`Resolve::try_resolve`]),
+/// or doesn't read is as its resolver says ([`Resolve::resolve`]),
 /// [`Why::Damaged`] where that's none.
 impl Streams for Document {
     fn decoded(&self, id: ObjectId, limit: usize) -> Result<Cow<'_, [u8]>, Unreadable> {
-        let object = match Resolve::try_resolve(&self, id) {
+        let object = match Resolve::resolve(&self, id) {
             Ok(Some(object)) => object,
             Ok(None) => return Err(crate::read::missing(id)),
             Err(unreadable) => return Err(unreadable),
@@ -2182,7 +2182,7 @@ impl Streams for Document {
         id: ObjectId,
         limit: usize,
     ) -> Result<DecodedStream<'_>, Unreadable> {
-        let object = match Resolve::try_resolve(&self, id) {
+        let object = match Resolve::resolve(&self, id) {
             Ok(Some(object)) => object,
             Ok(None) => return Err(crate::read::missing(id)),
             Err(unreadable) => return Err(unreadable),
@@ -2306,11 +2306,11 @@ fn lent(id: ObjectId, data: &[u8], limit: usize) -> Result<Cow<'_, [u8]>, Unread
     }
 }
 
-/// Its objects, as a reference resolves them: none for one it hasn't, or
-/// one that doesn't read, without why, which [`Resolve::try_resolve`] and
-/// [`Source::get`] say.
+/// Its objects, as a reference resolves them: none for one it hasn't, and
+/// why for one that doesn't read, as [`Source::get`] says it
+/// ([`Unread::unreadable`]).
 impl<'o> Resolve<'o> for &'o Document {
-    fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
+    fn resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
         let doc: &'o Document = self;
         match doc.objects.get(&id) {
             Some(Ok((object, _))) => Ok(Some(object)),
@@ -2329,7 +2329,7 @@ impl<'o> Resolve<'o> for &'o Document {
 macro_rules! resolve_dyn_source {
     ($($bounds:tt)*) => {
         impl<'o> Resolve<'o> for &'o (dyn Source $($bounds)* + 'o) {
-            fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
+            fn resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
                 match (**self).get(id) {
                     Ok(object) => Ok(Some(object)),
                     Err(why) => why.unreadable(id).map_or(Ok(None), Err),
@@ -2763,7 +2763,7 @@ pub(crate) mod tests {
     }
 
     /// A reference resolves to an object that reads; to none where the
-    /// document has none, or one that doesn't read, as either is null.
+    /// document has none; and to why, where it has one that doesn't read.
     #[test]
     fn a_document_resolves_the_objects_that_read() {
         let mut doc = Document::new(Version::new(1, 7), dict! { "Root" => Object::reference(1) });
@@ -2771,10 +2771,11 @@ pub(crate) mod tests {
         let why = Unread::Other("it doesn't parse".to_string());
         doc.set_unread(ObjectId::new(2, 0), why);
         let resolve = &doc;
-        let catalog = resolve.resolve(ObjectId::new(1, 0)).unwrap();
+        let catalog = resolve.resolve(ObjectId::new(1, 0)).unwrap().unwrap();
         assert!(std::ptr::eq(catalog, doc.get(ObjectId::new(1, 0)).unwrap()));
-        assert_eq!(resolve.resolve(ObjectId::new(2, 0)), None);
-        assert_eq!(resolve.resolve(ObjectId::new(3, 0)), None);
+        let unread = resolve.resolve(ObjectId::new(2, 0)).unwrap_err();
+        assert_eq!(unread.why, Why::Damaged);
+        assert_eq!(resolve.resolve(ObjectId::new(3, 0)), Ok(None));
     }
 
     /// A document's objects by number, in order and in a range of ids,
@@ -3243,19 +3244,18 @@ pub(crate) mod tests {
         for (unread, why) in cases {
             doc.set_unread(id, unread.clone());
             let resolve = &doc;
-            assert_eq!(resolve.resolve(id), None, "{unread:?}");
-            let said = resolve.try_resolve(id).unwrap_err();
+            let said = resolve.resolve(id).unwrap_err();
             assert_eq!((said.id, said.why), (id, why), "{unread:?}");
             let words = chain(&unread);
             assert_eq!(&*said.message, format!("9 1 R doesn't read: {words}"));
             assert_eq!(said.to_string(), &*said.message);
         }
         let resolve = &doc;
-        assert_eq!(resolve.try_resolve(object), Ok(resolve.resolve(object)));
-        assert!(resolve.try_resolve(object).unwrap().is_some());
-        assert_eq!(resolve.try_resolve(ObjectId::new(77, 0)), Ok(None));
+        assert_eq!(resolve.resolve(object), Ok(doc.get(object).ok()));
+        assert!(resolve.resolve(object).unwrap().is_some());
+        assert_eq!(resolve.resolve(ObjectId::new(77, 0)), Ok(None));
         doc.set_unread(id, Unread::Missing { id });
-        assert_eq!((&doc).try_resolve(id), Ok(None));
+        assert_eq!((&doc).resolve(id), Ok(None));
     }
 
     /// The object stream an object that doesn't read is in, for each reason

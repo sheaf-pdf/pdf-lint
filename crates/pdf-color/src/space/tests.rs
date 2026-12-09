@@ -66,7 +66,7 @@ struct Asked<'c> {
 }
 
 impl Resolve<'static> for Asked<'_> {
-    fn try_resolve(&self, id: ObjectId) -> Result<Option<&'static Object>, Unreadable> {
+    fn resolve(&self, id: ObjectId) -> Result<Option<&'static Object>, Unreadable> {
         self.asked.borrow_mut().push(id.number);
         if let Some((_, why)) = self.failing.iter().find(|(n, _)| *n == id.number) {
             return Err(Unreadable::new(id, *why, "made to fail"));

@@ -1075,7 +1075,7 @@ impl Font {
         let Some(t3) = self.type3.as_ref() else {
             return Ok(None);
         };
-        let read = |id: ObjectId| match objects.try_resolve(id).map_err(Unreadable::triage) {
+        let read = |id: ObjectId| match objects.resolve(id).map_err(Unreadable::triage) {
             Ok(found) => Ok(found),
             Err(Triage::Damaged(_)) => Ok(None),
             Err(Triage::Limit(unreadable) | Triage::Propagate(unreadable)) => Err(unreadable),

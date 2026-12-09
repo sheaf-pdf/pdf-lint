@@ -465,12 +465,12 @@ fn by_position(
 }
 
 /// What a reading's resolver says of each object is what [`Reading::get`]
-/// says: the object it gives, and the one `resolve` gives; none, where the
-/// file hasn't it; or why it doesn't read, in the same words. No resolve
+/// says: the object it gives; none, where the file hasn't it; or why it
+/// doesn't read, in the same words; and the same, asked again. No resolve
 /// found the source failing, and none was counted.
 fn said_as_got<S: ByteSource>(reading: &Reading<S>) {
     for id in reading.ids().chain([ObjectId::new(u32::MAX, 0)]) {
-        let said = reading.try_resolve(id);
+        let said = reading.resolve(id);
         match (&said, reading.get(id)) {
             (Ok(Some(object)), Ok(got)) => assert!(std::ptr::eq(*object, got), "{id:?}"),
             (Ok(None), Err(Error::Unread(Unread::Missing { .. }))) => {}
@@ -481,7 +481,7 @@ fn said_as_got<S: ByteSource>(reading: &Reading<S>) {
             }
             (said, got) => panic!("{id:?} resolves to {said:?}, and reads as {got:?}"),
         }
-        assert_eq!(said.ok().flatten(), reading.resolve(id), "{id:?}");
+        assert_eq!(said, reading.resolve(id), "{id:?}: asked again");
     }
     assert_eq!(reading.failed_resolves(), 0, "a source that didn't fail");
 }
@@ -490,7 +490,7 @@ fn said_as_got<S: ByteSource>(reading: &Reading<S>) {
 fn said_of_document(doc: &Document) {
     let resolve = doc;
     for id in doc.ids().into_iter().chain([ObjectId::new(u32::MAX, 0)]) {
-        let said = resolve.try_resolve(id);
+        let said = resolve.resolve(id);
         match (&said, doc.get(id)) {
             (Ok(Some(object)), Ok(got)) => assert!(std::ptr::eq(*object, got), "{id:?}"),
             (Ok(None), Err(Unread::Missing { .. })) => {}
@@ -501,7 +501,7 @@ fn said_of_document(doc: &Document) {
             }
             (said, got) => panic!("{id:?} resolves to {said:?}, and reads as {got:?}"),
         }
-        assert_eq!(said.ok().flatten(), resolve.resolve(id), "{id:?}");
+        assert_eq!(said, resolve.resolve(id), "{id:?}: asked again");
     }
 }
 

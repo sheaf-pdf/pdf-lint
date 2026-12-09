@@ -1114,7 +1114,7 @@ fn catalog_of<'o, R: Resolve<'o> + Copy>(objects: R, trailer: &'o Dict) -> Optio
 struct Failing<F>(F);
 
 impl<'o, F: Fn(ObjectId) -> Result<Option<&'o Object>, Unreadable>> Resolve<'o> for &Failing<F> {
-    fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
+    fn resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
         (self.0)(id)
     }
 }

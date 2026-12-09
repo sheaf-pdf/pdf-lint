@@ -56,6 +56,7 @@ fn render_pdf_bytes(
     let catalog = (&reading)
         .resolve(catalog_obj.as_reference().unwrap())
         .unwrap()
+        .unwrap()
         .as_dict()
         .unwrap();
     let tbl = pages(&reading, catalog, opts.rules, &mut ()).unwrap();
@@ -379,6 +380,7 @@ fn caller_font_fallback_and_builtin_glyphs_render_unembedded_text() {
                 .unwrap(),
         )
         .unwrap()
+        .unwrap()
         .as_dict()
         .unwrap();
     let tbl = pages(&reading, cat, Rules::Pdfium, &mut ()).unwrap();
@@ -613,6 +615,7 @@ fn a_viewport_past_the_area_of_8k_is_refused_before_allocating() {
                 .as_reference()
                 .unwrap(),
         )
+        .unwrap()
         .unwrap()
         .as_dict()
         .unwrap();
@@ -861,7 +864,7 @@ fn a_page_and_a_made_field_in_one_font_render_alike_whatever_the_sink() {
     let reading = Reading::open(&pdf, &OpenOptions::DEFAULT).expect("valid test PDF");
     let root = reading.trailer().dict().get(b"Root").expect("Root ref");
     let catalog = (&reading)
-        .try_resolve(root.as_reference().unwrap())
+        .resolve(root.as_reference().unwrap())
         .unwrap()
         .unwrap()
         .as_dict()
@@ -1259,7 +1262,12 @@ fn nested_pattern_and_type3_cycles_and_exponential_dags_are_bounded_and_cached()
             .unwrap()
             .as_reference()
             .unwrap();
-        let catalog = (&reading).resolve(catalog_id).unwrap().as_dict().unwrap();
+        let catalog = (&reading)
+            .resolve(catalog_id)
+            .unwrap()
+            .unwrap()
+            .as_dict()
+            .unwrap();
         let tbl = pages(&reading, catalog, Rules::Pdfium, &mut ()).unwrap();
         let page = tbl.get(0).unwrap();
 
@@ -2160,6 +2168,7 @@ fn renderer_builder_cancellation_png_and_buffer_length_behave_deterministically(
                 .unwrap(),
         )
         .unwrap()
+        .unwrap()
         .as_dict()
         .unwrap();
     let tbl = pages(&reading, catalog, Rules::Pdfium, &mut ()).unwrap();
@@ -2485,6 +2494,7 @@ fn approximated_summary_faults_font_query_dedup_and_scene_limits() {
                 .unwrap(),
         )
         .unwrap()
+        .unwrap()
         .as_dict()
         .unwrap();
     let tbl = pages(&reading, catalog, Rules::Pdfium, &mut ()).unwrap();
@@ -2588,6 +2598,7 @@ fn approximated_summary_faults_font_query_dedup_and_scene_limits() {
                 .unwrap(),
         )
         .unwrap()
+        .unwrap()
         .as_dict()
         .unwrap();
     let tile_tbl = pages(&tile_reading, tile_cat, Rules::Pdfium, &mut ()).unwrap();
@@ -2686,6 +2697,7 @@ fn render_spending(
                 .as_reference()
                 .unwrap(),
         )
+        .unwrap()
         .unwrap()
         .as_dict()
         .unwrap();
@@ -3038,6 +3050,8 @@ fn output_intents_are_looked_through_as_far_as_output_intents() {
         let reading = Reading::open(&pdf, &OpenOptions::DEFAULT).unwrap();
         let catalog = (&reading)
             .resolve(ObjectId::new(1, 0))
+            .ok()
+            .flatten()
             .and_then(Object::as_dict)
             .unwrap();
         let tbl = pages(&reading, catalog, Rules::Iso, &mut ()).unwrap();
@@ -3079,7 +3093,7 @@ const EVERY_WHY: [Why; 8] = [
 ];
 
 /// Objects held in memory, all but one read as they are: `object`, which
-/// doesn't read for `why` ([`Resolve::try_resolve`]), or `data`, whose
+/// doesn't read for `why` ([`Resolve::resolve`]), or `data`, whose
 /// stream's data doesn't ([`Streams::decoded`]).
 #[derive(Clone, Copy)]
 struct Failing<'s> {
@@ -3089,7 +3103,7 @@ struct Failing<'s> {
 }
 
 impl<'s> Resolve<'s> for Failing<'s> {
-    fn try_resolve(&self, id: ObjectId) -> Result<Option<&'s Object>, Unreadable> {
+    fn resolve(&self, id: ObjectId) -> Result<Option<&'s Object>, Unreadable> {
         match self.object {
             Some((bad, why)) if bad == id => Err(Unreadable::new(id, why, "probe")),
             _ => Ok(self.objects.get(&id)),

@@ -100,11 +100,13 @@ pub use version::Version;
 /// Resolves indirect [`ObjectId`] references to borrowed [`Object`]s.
 ///
 /// An absent object is `Ok(None)`, which PDF treats as `null` (ISO 32000-2 §7.3.10), and one the
-/// source holds but can't read is `Err(Unreadable)`, saying why: every implementation writes
-/// [`Resolve::try_resolve`], so none can say an object it couldn't read isn't there. The `'o`
-/// lifetime belongs to the trait rather than `&self`, allowing borrowed maps (`&'o BTreeMap`,
-/// `&'o HashMap`), reader references, smart pointers, and [`resolve_fn`] closures to implement
-/// `Resolve<'o>`.
+/// source holds but can't read is `Err(Unreadable)`, saying why, which [`Unreadable::triage`]
+/// sorts for a read: one method, so no reader can take an object that doesn't read for one that
+/// isn't there by asking another way. A read that means to take it so says so where it's meant,
+/// and why: `.resolve(id).ok().flatten()`, or one of [`access`]' accessors, which read as PDFium's
+/// do. The `'o` lifetime belongs to the trait rather than `&self`, allowing borrowed maps
+/// (`&'o BTreeMap`, `&'o HashMap`), reader references, smart pointers, and [`resolve_fn`]
+/// closures to implement `Resolve<'o>`.
 ///
 /// ```
 /// use std::collections::BTreeMap;
@@ -113,24 +115,24 @@ pub use version::Version;
 ///
 /// // Borrowed map directly implements `Resolve`.
 /// let objects = BTreeMap::from([(ObjectId::new(1, 0), Object::from(7))]);
-/// let seven = (&objects).try_resolve(ObjectId::new(1, 0));
+/// let seven = (&objects).resolve(ObjectId::new(1, 0));
 /// assert_eq!(seven.unwrap().and_then(Object::as_integer), Some(7));
-/// assert_eq!((&objects).try_resolve(ObjectId::new(2, 0)), Ok(None));
+/// assert_eq!((&objects).resolve(ObjectId::new(2, 0)), Ok(None));
 ///
 /// // Wrap a closure with `resolve_fn`.
 /// let custom = resolve_fn(|id: ObjectId| objects.get(&id));
-/// let seven = custom.try_resolve(ObjectId::new(1, 0));
+/// let seven = custom.resolve(ObjectId::new(1, 0));
 /// assert_eq!(seven.unwrap().and_then(Object::as_integer), Some(7));
 ///
 /// // Implement `Resolve` on a custom container reference.
 /// struct Store(BTreeMap<ObjectId, Object>);
 /// impl<'o> Resolve<'o> for &'o Store {
-///     fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
+///     fn resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
 ///         Ok(self.0.get(&id))
 ///     }
 /// }
 /// let store = Store(objects);
-/// let seven = (&store).try_resolve(ObjectId::new(1, 0));
+/// let seven = (&store).resolve(ObjectId::new(1, 0));
 /// assert_eq!(seven.unwrap().and_then(Object::as_integer), Some(7));
 /// ```
 pub trait Resolve<'o> {
@@ -143,19 +145,7 @@ pub trait Resolve<'o> {
     /// `id` resides in an object stream whose `/Filter` or `/DecodeParms` is unsupported or
     /// malformed (never [`Why::Detached`], which applies only to [`Streams::decoded`] and
     /// [`Streams::decoded_standard`]).
-    fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable>;
-
-    /// Looks up `id`, reading an object that doesn't read as one that isn't there: the lossy
-    /// reading of [`Resolve::try_resolve`], `self.try_resolve(id).ok().flatten()`, and no
-    /// implementation's to write.
-    ///
-    /// It's kept while callers move to [`Resolve::try_resolve`], and goes in a later release,
-    /// which names `try_resolve` `resolve`. A read that means to take an object that doesn't
-    /// read for none spells it out where it's meant.
-    #[must_use]
-    fn resolve(&self, id: ObjectId) -> Option<&'o Object> {
-        self.try_resolve(id).ok().flatten()
-    }
+    fn resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable>;
 }
 
 /// Adapts a `Fn(ObjectId) -> Option<&'o Object>` closure or function pointer to [`Resolve`].
@@ -174,76 +164,76 @@ pub const fn resolve_fn<F>(f: F) -> ResolveFn<F> {
 
 /// A closure gives an object or none, so it never says why one doesn't read.
 impl<'o, F: Fn(ObjectId) -> Option<&'o Object> + ?Sized> Resolve<'o> for ResolveFn<F> {
-    fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
+    fn resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
         Ok((self.0)(id))
     }
 }
 
 impl<'o, F: Fn(ObjectId) -> Option<&'o Object> + ?Sized> Resolve<'o> for &ResolveFn<F> {
-    fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
+    fn resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
         Ok((self.0)(id))
     }
 }
 
 impl<'o> Resolve<'o> for &(dyn Resolve<'o> + '_) {
-    fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
-        (**self).try_resolve(id)
+    fn resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
+        (**self).resolve(id)
     }
 }
 
 impl<'o> Resolve<'o> for &(dyn Resolve<'o> + Send + '_) {
-    fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
-        (**self).try_resolve(id)
+    fn resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
+        (**self).resolve(id)
     }
 }
 
 impl<'o> Resolve<'o> for &(dyn Resolve<'o> + Send + Sync + '_) {
-    fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
-        (**self).try_resolve(id)
+    fn resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
+        (**self).resolve(id)
     }
 }
 
 impl<'o, R: Resolve<'o> + ?Sized> Resolve<'o> for Box<R> {
-    fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
-        (**self).try_resolve(id)
+    fn resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
+        (**self).resolve(id)
     }
 }
 
 impl<'o, R: Resolve<'o> + ?Sized> Resolve<'o> for &Box<R> {
-    fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
-        (***self).try_resolve(id)
+    fn resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
+        (***self).resolve(id)
     }
 }
 
 #[cfg(target_has_atomic = "ptr")]
 impl<'o, R: Resolve<'o> + ?Sized> Resolve<'o> for Arc<R> {
-    fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
-        (**self).try_resolve(id)
+    fn resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
+        (**self).resolve(id)
     }
 }
 
 #[cfg(target_has_atomic = "ptr")]
 impl<'o, R: Resolve<'o> + ?Sized> Resolve<'o> for &Arc<R> {
-    fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
-        (***self).try_resolve(id)
+    fn resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
+        (***self).resolve(id)
     }
 }
 
 /// A map holds an object or doesn't, so it never says why one doesn't read.
 impl<'o> Resolve<'o> for &'o BTreeMap<ObjectId, Object> {
-    fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
+    fn resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
         Ok(self.get(&id))
     }
 }
 
 impl<'o, S: BuildHasher> Resolve<'o> for &'o HashMap<ObjectId, Object, S> {
-    fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
+    fn resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
         Ok(self.get(&id))
     }
 }
 
 /// Error returned when an indirect object or stream exists in the source but cannot be read
-/// ([`Resolve::try_resolve`], [`Streams::decoded`]).
+/// ([`Resolve::resolve`], [`Streams::decoded`]).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]
 #[error("{message}")]
@@ -403,7 +393,7 @@ pub enum Why {
     /// Underlying byte-source I/O failed; retrying may succeed.
     Source,
     /// Unsupported filter or malformed `/Filter` / `/DecodeParms`. Returned by
-    /// [`Streams::decoded`], [`Streams::decoded_standard`], and [`Resolve::try_resolve`] (when
+    /// [`Streams::decoded`], [`Streams::decoded_standard`], and [`Resolve::resolve`] (when
     /// an indirect object resides inside an object stream whose filters cannot be decoded).
     Filter,
     /// Stream bytes are detached from any backing byte source. Returned only by
@@ -423,10 +413,9 @@ mod tests {
     use super::*;
 
     fn resolves<'o, R: Resolve<'o> + ?Sized>(resolve: &R) -> (Option<i64>, bool) {
-        let one = resolve
-            .resolve(ObjectId::new(1, 0))
-            .and_then(Object::as_integer);
-        (one, resolve.resolve(ObjectId::new(2, 0)).is_none())
+        let one = resolve.resolve(ObjectId::new(1, 0)).unwrap();
+        let two = resolve.resolve(ObjectId::new(2, 0)).unwrap();
+        (one.and_then(Object::as_integer), two.is_none())
     }
 
     fn by_value<'o>(resolve: impl Resolve<'o>) -> (Option<i64>, bool) {
@@ -476,26 +465,26 @@ mod tests {
     fn resolve_hashmap() {
         let objects = HashMap::from([(ObjectId::new(1, 0), Object::from(7))]);
         assert_eq!(by_value(&objects), (Some(7), true));
-        assert_eq!((&objects).try_resolve(ObjectId::new(2, 0)), Ok(None));
+        assert_eq!((&objects).resolve(ObjectId::new(2, 0)), Ok(None));
     }
 
     #[test]
     fn unreadable_preserves_reason_and_hashes() {
         struct Locked;
         impl<'o> Resolve<'o> for Locked {
-            fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
+            fn resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
                 Err(Unreadable::new(id, Why::Locked, "password required"))
             }
         }
 
-        let err = Locked.try_resolve(ObjectId::new(3, 1)).unwrap_err();
+        let err = Locked.resolve(ObjectId::new(3, 1)).unwrap_err();
         assert_eq!((err.id, err.why), (ObjectId::new(3, 1), Why::Locked));
         assert_eq!(&*err.message, "password required");
         assert_eq!(err.to_string(), "password required");
         assert!(core::error::Error::source(&err).is_none());
 
         let boxed: Box<dyn Resolve<'_>> = Box::new(Locked);
-        assert_eq!(boxed.try_resolve(ObjectId::new(3, 1)).unwrap_err(), err);
+        assert_eq!(boxed.resolve(ObjectId::new(3, 1)).unwrap_err(), err);
 
         let mut h1 = std::collections::hash_map::DefaultHasher::new();
         let mut h2 = std::collections::hash_map::DefaultHasher::new();

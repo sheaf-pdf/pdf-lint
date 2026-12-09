@@ -37,8 +37,8 @@ struct Noting<'a, R> {
 }
 
 impl<'o, R: Resolve<'o>> Resolve<'o> for Noting<'_, R> {
-    fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
-        let read = self.objects.try_resolve(id);
+    fn resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
+        let read = self.objects.resolve(id);
         if read.as_ref().is_err_and(|e| e.why == Why::Damaged) && self.damaged.get().is_none() {
             self.damaged.set(Some(id));
         }

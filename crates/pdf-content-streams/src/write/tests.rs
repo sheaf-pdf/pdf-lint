@@ -817,7 +817,7 @@ fn what_doesnt_read_is_kept_clear_of() {
     use pdf_objects::{Resolve, Unreadable, Why};
     struct Failing<'o>(&'o BTreeMap<ObjectId, Object>, Why);
     impl<'o> Resolve<'o> for Failing<'o> {
-        fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
+        fn resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
             match id.number {
                 7 => Err(Unreadable::new(id, self.1, "it doesn't read")),
                 _ => Ok(self.0.get(&id)),

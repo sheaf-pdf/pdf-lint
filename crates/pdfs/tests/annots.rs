@@ -137,7 +137,7 @@ fn file(held: Held) -> Vec<u8> {
 /// `value`, through the one reference it may be.
 fn direct<'a>(pdf: &'a Pdf<&[u8]>, value: &'a Object) -> &'a Object {
     match value.as_reference() {
-        Some(id) => pdf.reading().resolve(id).unwrap(),
+        Some(id) => pdf.reading().resolve(id).unwrap().unwrap(),
         None => value,
     }
 }
@@ -284,7 +284,13 @@ fn a_das_font_is_renamed_where_it_is() {
     let (_, _, fonts) = form(&pdf);
     let base = |name: &str| {
         let font = fonts.get(name).and_then(Object::as_reference).unwrap();
-        let font = pdf.reading().resolve(font).unwrap().as_dict().unwrap();
+        let font = pdf
+            .reading()
+            .resolve(font)
+            .unwrap()
+            .unwrap()
+            .as_dict()
+            .unwrap();
         font.get("BaseFont").and_then(Object::as_name).unwrap()
     };
     assert_eq!(base("Helv1"), b"Times-Roman");
@@ -332,7 +338,13 @@ fn a_font_an_annotation_is_built_in_is_the_forms_by_its_da_name() {
             "{held:?}"
         );
         let times = fonts.get("TiRo").and_then(Object::as_reference).unwrap();
-        let times = pdf.reading().resolve(times).unwrap().as_dict().unwrap();
+        let times = pdf
+            .reading()
+            .resolve(times)
+            .unwrap()
+            .unwrap()
+            .as_dict()
+            .unwrap();
         assert_eq!(
             times.get("BaseFont").and_then(Object::as_name),
             Some(&b"Times-Roman"[..])
@@ -503,6 +515,7 @@ fn a_font_of_objects_is_written_with_its_references_its_own() {
             .unwrap();
         let ap_fonts = (&doc)
             .resolve(ap_id)
+            .unwrap()
             .unwrap()
             .as_stream()
             .unwrap()

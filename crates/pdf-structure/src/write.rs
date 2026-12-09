@@ -675,6 +675,7 @@ mod sealed {
     use std::collections::HashMap;
 
     use pdf_crypt::KeyCheck;
+    use pdf_objects::Unreadable;
     use pdf_objects::object::{Object, ObjectId, Span};
 
     use super::Error;
@@ -687,8 +688,9 @@ mod sealed {
         /// otherwise ([`Error::Placed`]).
         fn data(&self, id: ObjectId, span: Span) -> Result<Cow<'_, [u8]>, Error>;
 
-        /// Object `id`, as the reading reads and keeps it.
-        fn object(&self, id: ObjectId) -> Option<&Object>;
+        /// Object `id`, as the reading reads and keeps it, or why it
+        /// doesn't read ([`Resolve::resolve`](pdf_objects::Resolve::resolve)).
+        fn object(&self, id: ObjectId) -> Result<Option<&Object>, Unreadable>;
 
         /// Which reading it is, which its records name.
         fn id(&self) -> SourceId;
@@ -747,7 +749,7 @@ impl<S: ByteSource> sealed::Reads for Reading<S> {
         })
     }
 
-    fn object(&self, id: ObjectId) -> Option<&Object> {
+    fn object(&self, id: ObjectId) -> Result<Option<&Object>, Unreadable> {
         let reading: &Reading<S> = self;
         reading.resolve(id)
     }
@@ -784,7 +786,8 @@ impl<S: ByteSource> sealed::Reads for Reading<S> {
 
     fn metadata(&self) -> Option<ObjectId> {
         let reading: &Reading<S> = self;
-        let get: Get<'_, '_, std::convert::Infallible> = &|id| Ok(reading.resolve(id));
+        // Found as the reading finds it to decrypt (`read::quiet`).
+        let get: Get<'_, '_, std::convert::Infallible> = &|id| Ok(crate::read::quiet(&reading, id));
         let Ok(metadata) = crate::crypt::metadata_stream(self.trailer().dict(), get);
         metadata
     }
@@ -1460,14 +1463,15 @@ impl<'b> Given<'b> {
     }
 }
 
-/// It never says why an object doesn't read: one the reading doesn't is none,
-/// as the reading keeps it ([`sealed::Reads::object`]).
+/// An object it's given, else the reading's, or why that doesn't read, as
+/// the reading says ([`sealed::Reads::object`]).
 impl<'b> Resolve<'b> for Given<'b> {
-    fn try_resolve(&self, id: ObjectId) -> Result<Option<&'b Object>, Unreadable> {
-        Ok(match self.index.get(&id) {
-            Some(&i) => Some(self.bodies[i].1.object()),
-            None => self.from.and_then(|from| from.object(id)),
-        })
+    fn resolve(&self, id: ObjectId) -> Result<Option<&'b Object>, Unreadable> {
+        match (self.index.get(&id), self.from) {
+            (Some(&i), _) => Ok(Some(self.bodies[i].1.object())),
+            (None, Some(from)) => from.object(id),
+            (None, None) => Ok(None),
+        }
     }
 }
 

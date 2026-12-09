@@ -156,7 +156,7 @@ pub(crate) fn look<'o, R: Resolve<'o>>(
     objects: &R,
     id: ObjectId,
 ) -> Result<Option<&'o Object>, Unreadable> {
-    match objects.try_resolve(id).map_err(Unreadable::triage) {
+    match objects.resolve(id).map_err(Unreadable::triage) {
         Ok(read) => Ok(read),
         Err(Triage::Damaged(_)) => Ok(None),
         Err(Triage::Limit(unreadable) | Triage::Propagate(unreadable)) => Err(unreadable),
@@ -1309,7 +1309,7 @@ mod tests {
     }
 
     impl<'a> Resolve<'a> for &Counting<'a> {
-        fn try_resolve(&self, id: ObjectId) -> Result<Option<&'a Object>, Unreadable> {
+        fn resolve(&self, id: ObjectId) -> Result<Option<&'a Object>, Unreadable> {
             self.asked.set(self.asked.get() + 1);
             // What the budget's there to stop, stopped here if it doesn't.
             assert!(self.asked.get() <= 1 << 16, "asked without end");
@@ -1418,7 +1418,7 @@ mod tests {
     }
 
     impl<'a> Resolve<'a> for Failing {
-        fn try_resolve(&self, id: ObjectId) -> Result<Option<&'a Object>, Unreadable> {
+        fn resolve(&self, id: ObjectId) -> Result<Option<&'a Object>, Unreadable> {
             Err(Unreadable::new(id, self.why, "it fails"))
         }
     }

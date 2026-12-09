@@ -32,7 +32,7 @@ struct FuzzStore {
 }
 
 impl<'o> Resolve<'o> for &'o FuzzStore {
-    fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, pdf_objects::Unreadable> {
+    fn resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, pdf_objects::Unreadable> {
         Ok(self.objects.get(&id))
     }
 }

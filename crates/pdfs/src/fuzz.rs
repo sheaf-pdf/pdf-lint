@@ -891,7 +891,7 @@ fn followed<'o>(objects: impl Resolve<'o>, value: &'o Object) -> Option<&'o Obje
         let Some(id) = value.as_reference() else {
             break;
         };
-        value = objects.try_resolve(id).ok().flatten()?;
+        value = objects.resolve(id).ok().flatten()?;
     }
     Some(value)
 }

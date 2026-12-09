@@ -322,7 +322,7 @@ struct CachedPage {
 /// isn't there or doesn't read, for any reason: what the walk read reads
 /// again, and the table's doc says what's made of one that doesn't.
 fn again<'o, R: Resolve<'o>>(objects: &R, id: ObjectId) -> Option<&'o Object> {
-    objects.try_resolve(id).ok().flatten()
+    objects.resolve(id).ok().flatten()
 }
 
 impl StoredDict {
@@ -925,7 +925,7 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Walk<'o, '_, R, S> {
             }
             followed += 1;
             last = Some(*id);
-            match self.objects.try_resolve(*id).map_err(Unreadable::triage) {
+            match self.objects.resolve(*id).map_err(Unreadable::triage) {
                 Ok(Some(object)) => at = object,
                 Ok(None) => return Ok(Reached::Nothing),
                 Err(Triage::Damaged(_)) => {

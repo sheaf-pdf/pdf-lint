@@ -174,7 +174,7 @@ use pdf_content_streams::{
     ResKind, State, Type,
 };
 use pdf_objects::limits::Bounds;
-use pdf_objects::{Resolve, Why};
+use pdf_objects::{Resolve, Triage, Unreadable};
 use pdf_structure::pdf_filters;
 
 use super::{Finding, Made, Rule, Step, TOKEN, Trail, Visit, Walk, checksummed};
@@ -1761,7 +1761,7 @@ impl<'a> Walk<'a> {
         let raw = dict.get(b"Resources")?;
         match self.resolve(raw) {
             Ok((id, object)) => (!object.is_null()).then_some(Ok(Resources { id, object })),
-            Err(id) => match self.source.try_resolve(id) {
+            Err(id) => match self.source.resolve(id) {
                 Ok(None) => None,
                 Ok(Some(_)) | Err(_) => Some(Err(id)),
             },
@@ -1773,10 +1773,11 @@ impl<'a> Walk<'a> {
     /// as `ResCx::read` and PDFium have a damaged object. Not where it
     /// doesn't read for the reader's own reason (a password, a cap, the
     /// source), or reads, as it does at the end of more references than
-    /// are followed: what spaces they name can't be told.
+    /// are followed: what spaces they name can't be told. As the read
+    /// triage has it ([`Unreadable::triage`]).
     fn damaged(&self, id: ObjectId) -> bool {
-        let why = self.source.try_resolve(id).err().map(|e| e.why);
-        why == Some(Why::Damaged)
+        let triage = self.source.resolve(id).map_err(Unreadable::triage);
+        matches!(triage, Err(Triage::Damaged(_)))
     }
 
     /// Whether an object `unit`'s resources are written in, as `lookup` has
@@ -3987,7 +3988,7 @@ mod tests {
             let file = resourced("/Resources 40 0 R", tf(), &[(40, body), (50, FONT)]);
             let opened = WithReading::new(&file[..], &bytes::Options::DEFAULT).unwrap();
             let id = ObjectId::new(40, 0);
-            let why = match (&opened as &dyn Source).try_resolve(id) {
+            let why = match (&opened as &dyn Source).resolve(id) {
                 Err(unreadable) => unreadable.why,
                 Ok(read) => panic!("40 0 R reads: {read:?}"),
             };
@@ -4092,7 +4093,7 @@ mod tests {
         let file = resourced(resources, stream("", image), &[(40, &capped)]);
         let opened = WithReading::new(&file[..], &bytes::Options::DEFAULT).unwrap();
         let why = (&opened as &dyn Source)
-            .try_resolve(ObjectId::new(40, 0))
+            .resolve(ObjectId::new(40, 0))
             .map(|_| ());
         assert!(
             matches!(

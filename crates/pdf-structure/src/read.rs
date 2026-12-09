@@ -527,9 +527,11 @@ pub fn document(file: &[u8], options: &Options<'_>) -> Document {
 /// 7.4, leaves open), `/Crypt` no filter, as the streams it decodes are
 /// decrypted first. None for no `/Filter`, a null or an empty array. A
 /// reference among them is followed by `resolve`, which gives the object
-/// it refers to, none for no object, which is null (7.3.10); with no
-/// `resolve`, a reference is refused, as a cross-reference stream's
-/// dictionary, whose values are direct (7.5.8.2), is read.
+/// it refers to, none for no object, which is null (7.3.10), and none too
+/// for one that doesn't read, as a reading reads its own stream's (qpdf
+/// reads such an object as null); with no `resolve`, a reference is
+/// refused, as a cross-reference stream's dictionary, whose values are
+/// direct (7.5.8.2), is read.
 ///
 /// ```
 /// use pdf_structure::pdf_filters::Filter;
@@ -559,8 +561,20 @@ pub fn filters<'o>(
 ) -> Result<Vec<Filter>, Unfiltered> {
     match resolve {
         None => filter::filters(dict, None),
-        Some(resolve) => filter::filters(dict, Some(&|id| resolve.resolve(id))),
+        Some(resolve) => filter::filters(dict, Some(&|id| quiet(resolve, id))),
     }
+}
+
+/// Object `id` as a reading reads what a stream's filters and its
+/// decryption rest on (a reference in `/Filter` or `/DecodeParms`, in a
+/// crypt filter's, or on the way to the catalog's `/Metadata`): none where
+/// `resolve` has none, and none too where it doesn't read, which a reading
+/// reads as null, as qpdf's reading does, so that a stream is decoded or
+/// decrypted by what does read. It's how [`filters`] and [`filter_chain`]
+/// follow a reference, and how the writer finds what it encrypts by, so
+/// that what it writes reads back as the reading read it.
+pub(crate) fn quiet<'o, R: Resolve<'o> + ?Sized>(resolve: &R, id: ObjectId) -> Option<&'o Object> {
+    resolve.resolve(id).ok().flatten()
 }
 
 /// Reads `dict`'s `/Filter` and `/DecodeParms` pipeline by the same rules as [`filters`], stopping
@@ -575,7 +589,8 @@ pub fn filters<'o>(
 /// [`FilterChain::tail`].
 ///
 /// Pass `None` for `resolve` when indirect references are forbidden (such as cross-reference
-/// streams or direct inline image dictionaries), or `Some(&resolve)` to follow indirect references.
+/// streams or direct inline image dictionaries), or `Some(&resolve)` to follow indirect references;
+/// a reference to an object that doesn't read is none, as [`filters`] reads one.
 ///
 /// ```
 /// use pdf_structure::pdf_filters::Filter;
@@ -612,7 +627,7 @@ pub fn filter_chain<'o>(
 ) -> Result<FilterChain, Unfiltered> {
     match resolve {
         None => filter::filter_chain(dict, None),
-        Some(resolve) => filter::filter_chain(dict, Some(&|id| resolve.resolve(id))),
+        Some(resolve) => filter::filter_chain(dict, Some(&|id| quiet(resolve, id))),
     }
 }
 

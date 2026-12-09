@@ -765,7 +765,7 @@ impl PageGeom {
             let val = page_dict.get(key)?;
             let resolved = match val.as_reference() {
                 // Quiet on purpose, as the doc says: none of these is drawn by.
-                Some(id) => objects.try_resolve(id).ok().flatten()?,
+                Some(id) => objects.resolve(id).ok().flatten()?,
                 None => val,
             };
             Rect::from_pdf_array(resolved.as_array()?)

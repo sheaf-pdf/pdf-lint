@@ -11,6 +11,7 @@
 - **ISO's rules by default.** `EvalOptions::default()` is `EvalOptions::ISO`, as every library crate of the family reads by ISO 32000-2's rules unless asked for PDFium's; a viewer asks for `EvalOptions::PDFIUM`.
 - **pdf-objects 0.1.0-alpha.3.** Updated to `pdf-objects` `=0.1.0-alpha.3`, re-exported as `pdf_color::pdf_objects`.
 - **Rust 1.92.** Raised MSRV from Rust 1.89 to 1.92 to match the workspace.
+- **One `Resolve` method.** Reads through pdf-objects' `Resolve` by its one method, `resolve`, which says why an object doesn't read (`Result<Option<&Object>, Unreadable>`): a resolver of one's own writes it so, where it wrote the lossy `resolve`, now gone, or `try_resolve`, now named `resolve`.
 
 ## 0.1.0-alpha.1 (2026-11-07)
 

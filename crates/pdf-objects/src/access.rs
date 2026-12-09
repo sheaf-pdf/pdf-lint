@@ -5,7 +5,7 @@
 //! duplicates, and raw bytes). This module owns the canonical interpretation rules when reading
 //! values through indirect references under [`Rules::Iso`] versus [`Rules::Pdfium`]:
 //!
-//! - **Canonical [`Why`] triage:** every indirect lookup uses [`Resolve::try_resolve`] and
+//! - **Canonical [`Why`] triage:** every indirect lookup uses [`Resolve::resolve`] and
 //!   [`Unreadable::triage`], treating [`Why::Damaged`] as recoverable (absent + [`Fault::Damaged`])
 //!   while propagating [`Why::Limit`], [`Why::Bounds`], [`Why::Capped`], [`Why::Locked`],
 //!   [`Why::Source`], [`Why::Filter`], and [`Why::Detached`].
@@ -179,7 +179,7 @@ pub fn pdfium_real_text(value: f32) -> String {
     }
 }
 
-/// Resolves `id` via `objects.try_resolve` and triages [`Unreadable`] canonically:
+/// Resolves `id` via `objects.resolve` and triages [`Unreadable`] canonically:
 /// `Damaged` emits [`Fault::Damaged`] and yields `Ok(None)`, while all other [`Why`] categories
 /// propagate as `Err`.
 fn resolve_triaged<'o, R, S>(
@@ -193,7 +193,7 @@ where
     R: Resolve<'o> + ?Sized,
     S: Sink<Fault> + ?Sized,
 {
-    match objects.try_resolve(id) {
+    match objects.resolve(id) {
         Ok(found) => Ok(found),
         Err(unreadable) => match unreadable.triage() {
             Triage::Damaged(u) => {
@@ -1534,7 +1534,7 @@ mod tests {
     }
 
     impl<'o> Resolve<'o> for &'o MixedStore {
-        fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
+        fn resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
             if let Some(&why) = self.errors.get(&id) {
                 return Err(Unreadable::new(id, why, "unreadable test object"));
             }

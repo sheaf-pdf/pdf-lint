@@ -539,7 +539,7 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault>, K: Key<'o>> Walk<'o, R, S, K> {
                         self.say(at.at(), Fault::TreeRepeated { id: *id });
                         return Ok(Reached::Repeated);
                     }
-                    match self.objects.try_resolve(*id).map_err(Unreadable::triage) {
+                    match self.objects.resolve(*id).map_err(Unreadable::triage) {
                         Ok(Some(object)) => at = object,
                         Ok(None) => return Ok(Reached::Nothing),
                         Err(Triage::Damaged(_)) => {

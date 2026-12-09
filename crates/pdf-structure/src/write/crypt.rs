@@ -19,7 +19,7 @@ use pdf_objects::serialize::{self, Encrypt, Renumber};
 use super::{Error, Numbering, ReadFrom};
 use crate::crypt::{self, List, Stream};
 use crate::filter;
-use crate::read::{ByteSource, Faults, Options, Reading, SourceId, XrefEntry};
+use crate::read::{self, ByteSource, Faults, Options, Reading, SourceId, XrefEntry};
 use crate::source::Encryption;
 
 /// How a written file is encrypted: a security handler and its key, a
@@ -1205,8 +1205,11 @@ impl<'a> Encrypting<'a> {
         to: Numbering<'a>,
         at: Option<ObjectId>,
     ) -> Result<Encrypting<'a>, Error> {
+        // The metadata stream found, and each crypt filter read, as the
+        // reading finds and reads them to decrypt (`read::quiet`), so that
+        // what's written reads back as the reading read it.
         let found = || {
-            let get: crypt::Get<'_, '_, Infallible> = &|id| Ok(resolve.resolve(id));
+            let get: crypt::Get<'_, '_, Infallible> = &|id| Ok(read::quiet(resolve, id));
             let Ok(metadata) = crypt::metadata_stream(trailer, get);
             metadata.and_then(|id| to.at(id))
         };
@@ -1214,7 +1217,10 @@ impl<'a> Encrypting<'a> {
         let metadata = match unencrypted {
             true => {
                 let root = trailer.get(b"Root").and_then(Object::as_reference);
-                if let Some(root) = root.filter(|&root| resolve.resolve(root).is_none()) {
+                // A catalog that doesn't read is refused as one that isn't
+                // there: neither says what's left in the clear.
+                let unread = |root| !matches!(resolve.resolve(root), Ok(Some(_)));
+                if let Some(root) = root.filter(|&root| unread(root)) {
                     return Err(Error::Catalog(root));
                 }
                 found()
@@ -1320,7 +1326,7 @@ impl<'a> Encrypting<'a> {
         let Value::Stream(stream) = obj.value() else {
             return None;
         };
-        let resolve = |id| self.resolve.resolve(id);
+        let resolve = |id| read::quiet(self.resolve, id);
         let dict = filter::without_identity_crypt(&stream.dict, Some(&resolve))?;
         let mut stream = stream.clone();
         stream.dict = dict;
@@ -1365,7 +1371,7 @@ impl<'a> Encrypting<'a> {
             return true;
         };
         let dict = &stream.dict;
-        let here = |id| -> Option<&'o Object> { self.resolve.resolve(id) };
+        let here = |id| -> Option<&'o Object> { read::quiet(self.resolve, id) };
         let own_here = || Ok::<_, Infallible>(filter::crypt_filter(dict, Some(&here)));
         let own_there = || Ok::<_, Infallible>(filter::crypt_filter(dict, Some(there)));
         let Ok(here) = now.stream(at, dict, own_here, || Ok(self.metadata));
@@ -1419,7 +1425,7 @@ impl Encrypt for Encrypting<'_> {
         dict: &Dict,
         data: &'d [u8],
     ) -> Result<Cow<'d, [u8]>, Unencryptable> {
-        let resolve = |id| self.resolve.resolve(id);
+        let resolve = |id| read::quiet(self.resolve, id);
         // The metadata a new encryption encrypts, its own /Identity still
         // there, as only a caller writing it past `Parts` gives it: in the
         // clear as it says, which its /EncryptMetadata says it isn't.
@@ -1503,9 +1509,10 @@ pub(super) fn rc4_plaintexts<S: ByteSource>(reading: &Reading<S>, id: ObjectId) 
     let Ok(object) = reading.get(id) else {
         return Vec::new();
     };
-    let get: crypt::Get<'_, '_, Infallible> = &|id| Ok(reading.resolve(id));
+    // As the reading finds and reads them to decrypt (`read::quiet`).
+    let get: crypt::Get<'_, '_, Infallible> = &|id| Ok(read::quiet(&reading, id));
     let Ok(metadata) = crypt::metadata_stream(reading.trailer().dict(), get);
-    let resolve = |id| reading.resolve(id);
+    let resolve = |id| read::quiet(&reading, id);
     let plaintexts = Plaintexts {
         list: reading.list(),
         handler,

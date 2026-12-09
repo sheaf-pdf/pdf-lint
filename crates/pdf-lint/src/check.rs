@@ -2020,7 +2020,7 @@ impl<'a> Resolve<'a> for AsOf<'a> {
     /// last revision (`Unread::unreadable`): so a predicate that asks why,
     /// such as `fn:InNameTree`, can't tell of an earlier revision what it
     /// can't of the last.
-    fn try_resolve(&self, id: ObjectId) -> Result<Option<&'a Object>, Unreadable> {
+    fn resolve(&self, id: ObjectId) -> Result<Option<&'a Object>, Unreadable> {
         if written_since(self.written, self.revision, id) {
             let earlier = (self.reads).and_then(|reads| reads.earlier(self.revision, id));
             if earlier.is_none() {
@@ -11368,7 +11368,7 @@ mod tests {
     }
 
     impl<'a> Resolve<'a> for Failing<'a> {
-        fn try_resolve(&self, id: ObjectId) -> Result<Option<&'a Object>, Unreadable> {
+        fn resolve(&self, id: ObjectId) -> Result<Option<&'a Object>, Unreadable> {
             match self.fails.iter().find(|(n, _)| *n == id.number) {
                 Some(&(_, why)) => Err(Unreadable::new(id, why, "made to fail")),
                 None => Ok(self.objects.get(&id)),
@@ -11521,7 +11521,7 @@ mod tests {
             revision: 1,
             marked: &marked,
         };
-        let damaged = as_of.try_resolve(ObjectId::new(5, 0)).unwrap_err();
+        let damaged = as_of.resolve(ObjectId::new(5, 0)).unwrap_err();
         assert_eq!(damaged.why, pdf_objects::Why::Damaged);
         let trailer = revisions[0].trailer.dict();
         let first = FileCx::new(trailer, Version::new(1, 7), as_of);
@@ -11601,13 +11601,12 @@ mod tests {
             (ObjectId::new(9, 0), None),
         ];
         for (id, why) in whys {
-            let said = own.try_resolve(id);
+            let said = own.resolve(id);
             assert_eq!(said.as_ref().err().map(|e| e.why), why, "{id:?}: {said:?}");
-            assert_eq!(objects.try_resolve(id), said, "{id:?}");
-            assert_eq!(objects.resolve(id), said.ok().flatten(), "{id:?}");
+            assert_eq!(objects.resolve(id), said, "{id:?}");
         }
-        assert!(objects.try_resolve(ObjectId::new(1, 0)).unwrap().is_some());
-        assert_eq!(objects.try_resolve(ObjectId::new(9, 0)), Ok(None));
+        assert!(objects.resolve(ObjectId::new(1, 0)).unwrap().is_some());
+        assert_eq!(objects.resolve(ObjectId::new(9, 0)), Ok(None));
     }
 
     /// A tree one of whose nodes takes a password the reader wasn't given,

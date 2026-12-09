@@ -93,7 +93,7 @@ where
             }
             return Ok(Reached::Stopped);
         }
-        match objects.try_resolve(id).map_err(Unreadable::triage) {
+        match objects.resolve(id).map_err(Unreadable::triage) {
             Ok(Some(next)) => {
                 path.push(id);
                 object = next;

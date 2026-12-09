@@ -77,7 +77,7 @@ impl<'o> Saying<'o> {
 }
 
 impl<'o> Resolve<'o> for &Saying<'o> {
-    fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
+    fn resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
         self.asked.set(self.asked.get() + 1);
         match self.says.get(&id) {
             Some(why) => Err(Unreadable::new(id, *why, "said")),

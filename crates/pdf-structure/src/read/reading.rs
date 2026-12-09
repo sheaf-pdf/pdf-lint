@@ -882,16 +882,15 @@ impl<S: ByteSource> Reading<S> {
         read.object.as_ref().ok().map(|(_, record)| record)
     }
 
-    /// How many times a resolve has found that the source didn't give the
-    /// bytes asked of it: through [`Resolve::resolve`], which gives none, as
-    /// a reference to an object the file hasn't, and through
-    /// [`Resolve::try_resolve`], which says so ([`Why::Source`]). What follows
-    /// references through `resolve` reads such an object as null: the count
-    /// is how a caller learns that something may have read so, where nothing
-    /// after it would say, and it may ask again. A read by [`Reading::get`]
+    /// How many times a resolve ([`Resolve::resolve`]) has found that the
+    /// source didn't give the bytes asked of it, which it says
+    /// ([`Why::Source`]). A read that takes an object that doesn't read for
+    /// none, as a stream's filters' parameters are read, reads such an
+    /// object as null: the count is how a caller learns that something may
+    /// have read so, where nothing after it would say, and it may ask again. A read by [`Reading::get`]
     /// says so to its caller, and isn't counted. A stream's data as a viewer
     /// takes it ([`Streams::decoded`]) reads the stream's object as
-    /// `try_resolve` does, counted so, and its data as [`Reading::data`]
+    /// `resolve` does, counted so, and its data as [`Reading::data`]
     /// does, not counted, both said to its caller ([`Why::Source`]). In
     /// memory, always 0.
     #[must_use]
@@ -1829,8 +1828,12 @@ impl<S: ByteSource> Reading<S> {
             (Some(encrypt), Some(stored)) => (encrypt, stored),
             (Some(_), None) => return false,
         };
+        // An `/Encrypt` that doesn't read in `doc` is none: not the
+        // reading's, so `doc` isn't taken to encrypt as it.
         let dict = match encrypt.value() {
-            Value::Ref(id) if stored.at == Some(*id) => doc.resolve(*id).and_then(Object::as_dict),
+            Value::Ref(id) if stored.at == Some(*id) => {
+                (doc.resolve(*id).ok().flatten()).and_then(Object::as_dict)
+            }
             Value::Dict(dict) if stored.at.is_none() => Some(dict),
             _ => None,
         };
@@ -1842,11 +1845,11 @@ impl<S: ByteSource> Reading<S> {
 
 /// `doc`'s first `/ID` element, as the reader takes a file's: its trailer's
 /// `/ID`, followed where it's a reference, its first string; empty where
-/// it hasn't one.
+/// it hasn't one, a reference to an object that doesn't read among them.
 fn first_id(doc: &Document) -> Vec<u8> {
     let id = doc.trailer.dict().get(b"ID");
     let id = match id.map(Object::value) {
-        Some(Value::Ref(at)) => doc.resolve(*at),
+        Some(Value::Ref(at)) => doc.resolve(*at).ok().flatten(),
         _ => id,
     };
     let first = match id.map(Object::value) {
@@ -1861,12 +1864,12 @@ fn first_id(doc: &Document) -> Vec<u8> {
 
 /// Its objects, as a reference resolves them: each read and kept the first
 /// time it's asked for, as [`Reading::get`] keeps it; none for one the file
-/// hasn't, one that doesn't read, or one whose bytes the source doesn't
-/// give, without why, which [`Resolve::try_resolve`] and [`Reading::get`]
-/// say. A read the source stops keeps nothing, so asked again it reads, and
-/// it's counted ([`Reading::failed_resolves`]).
+/// hasn't, and why for one that doesn't read ([`Unread::unreadable`]), or
+/// whose bytes the source doesn't give ([`Why::Source`]). A read the source
+/// stops keeps nothing, so asked again it reads, and it's counted
+/// ([`Reading::failed_resolves`]).
 impl<'o, S: ByteSource> Resolve<'o> for &'o Reading<S> {
-    fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
+    fn resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
         let reading: &'o Reading<S> = self;
         let got = match reading.source.whole() {
             Some(file) => {
@@ -1894,7 +1897,7 @@ impl<'o, S: ByteSource> Resolve<'o> for &'o Reading<S> {
 /// in part, as PDFium takes it, unless what stopped it is the limit, at most
 /// `limit` bytes or [`Bounds::stream_bytes`], whichever is
 /// less. Where it gives none, it says why in a resolver's words ([`Why`]):
-/// first what its resolver says of the object ([`Resolve::try_resolve`]), so
+/// first what its resolver says of the object ([`Resolve::resolve`]), so
 /// that an object that doesn't read is said as a reference to it is; then,
 /// past the limit, [`Why::Limit`]; past the reader's own cap on a stream's
 /// data, where that's less than the limit, [`Why::Bounds`]; through more
@@ -1914,7 +1917,7 @@ impl<'o, S: ByteSource> Resolve<'o> for &'o Reading<S> {
 /// `Streams::decoded(&reading, id, limit)`.
 impl<S: ByteSource> Streams for Reading<S> {
     fn decoded(&self, id: ObjectId, limit: usize) -> Result<Cow<'_, [u8]>, Unreadable> {
-        match Resolve::try_resolve(&self, id) {
+        match Resolve::resolve(&self, id) {
             Ok(Some(_)) => {}
             Ok(None) => return Err(missing(id)),
             Err(unreadable) => return Err(unreadable),
@@ -1927,7 +1930,7 @@ impl<S: ByteSource> Streams for Reading<S> {
         id: ObjectId,
         limit: usize,
     ) -> Result<DecodedStream<'_>, Unreadable> {
-        match Resolve::try_resolve(&self, id) {
+        match Resolve::resolve(&self, id) {
             Ok(Some(_)) => {}
             Ok(None) => return Err(missing(id)),
             Err(unreadable) => return Err(unreadable),

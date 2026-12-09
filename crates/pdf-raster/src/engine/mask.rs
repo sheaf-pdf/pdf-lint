@@ -211,7 +211,7 @@ where
         state.approximated = true;
         return Ok(None);
     }
-    let Some(group_obj) = objects.try_resolve(group_id)? else {
+    let Some(group_obj) = objects.resolve(group_id)? else {
         sink.fault(Place::new(Some(group_id), None), Fault::InvalidSoftMask);
         state.approximated = true;
         return Ok(None);

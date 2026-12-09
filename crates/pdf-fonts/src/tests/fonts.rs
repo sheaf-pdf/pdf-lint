@@ -43,7 +43,7 @@ impl Pdf {
 }
 
 impl<'o> Resolve<'o> for &'o Pdf {
-    fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
+    fn resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
         let pdf: &'o Pdf = self;
         Ok(pdf.objects.get(&id))
     }
@@ -1922,7 +1922,7 @@ struct Failing<'o> {
 }
 
 impl<'o> Resolve<'o> for Failing<'o> {
-    fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
+    fn resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
         if id == self.failing {
             return Err(Unreadable::new(id, self.why, "it doesn't read"));
         }
@@ -3482,7 +3482,7 @@ struct Counting<'c, 'o> {
 }
 
 impl<'o> Resolve<'o> for Counting<'_, 'o> {
-    fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
+    fn resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
         self.asked.set(self.asked.get() + 1);
         Ok(self.pdf.objects.get(&id))
     }
@@ -5264,7 +5264,7 @@ fn streams_go_on_the_type_and_a_font_is_read_over_a_reference() {
         objects: HashMap<ObjectId, Object>,
     }
     impl<'o> Resolve<'o> for &'o Source {
-        fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
+        fn resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
             let source: &'o Source = self;
             Ok(source.objects.get(&id))
         }
@@ -5551,7 +5551,7 @@ mod reading {
         assert_eq!(budget.bytes_remaining(), PLAIN.len() - 1);
 
         let with = WithReading::new(&file[..], &Options::DEFAULT).unwrap();
-        let dict = (&with).resolve(ObjectId::new(1, 0)).unwrap();
+        let dict = (&with).resolve(ObjectId::new(1, 0)).unwrap().unwrap();
         let dict = dict.as_dict().unwrap();
         let read = |budget: &mut Budget| Font::read(&with, dict, budget, &mut Vec::new());
         let mut budget = bytes(PLAIN.len());

@@ -781,7 +781,7 @@ fn stream_of<'o, R: Resolve<'o>>(
         match at.value() {
             Value::Ref(id) => {
                 last = Some(*id);
-                match objects.try_resolve(*id)? {
+                match objects.resolve(*id)? {
                     Some(object) => at = object,
                     None => return Ok(None),
                 }

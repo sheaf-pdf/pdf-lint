@@ -104,7 +104,7 @@ impl Pdf {
 }
 
 impl<'o> Resolve<'o> for &'o Pdf {
-    fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, pdf_objects::Unreadable> {
+    fn resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, pdf_objects::Unreadable> {
         let pdf: &'o Pdf = self;
         Ok(pdf.objects.get(&id))
     }

@@ -298,7 +298,7 @@ where
         object = id.number,
         generation = id.generation
     );
-    let Some(obj) = objects.try_resolve(id)? else {
+    let Some(obj) = objects.resolve(id)? else {
         return Err(Error::NotAnImage);
     };
     let Some(stream) = obj.as_stream() else {
@@ -572,8 +572,8 @@ struct NarrowResolve<'o, O> {
 }
 
 impl<'d, 'o: 'd, O: Resolve<'o>> Resolve<'d> for NarrowResolve<'o, O> {
-    fn try_resolve(&self, id: ObjectId) -> Result<Option<&'d Object>, pdf_objects::Unreadable> {
-        self.inner.try_resolve(id)
+    fn resolve(&self, id: ObjectId) -> Result<Option<&'d Object>, pdf_objects::Unreadable> {
+        self.inner.resolve(id)
     }
 }
 
@@ -1202,7 +1202,7 @@ where
     S: Sink<Fault> + ?Sized,
 {
     let place = Place::new(Some(smask_id), None);
-    let Some(smask_obj) = objects.try_resolve(smask_id)? else {
+    let Some(smask_obj) = objects.resolve(smask_id)? else {
         sink.fault(place, Fault::InvalidSMask);
         return Ok(None);
     };

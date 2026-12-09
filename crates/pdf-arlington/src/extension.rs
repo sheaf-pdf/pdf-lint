@@ -87,7 +87,7 @@ impl fmt::Debug for Len<'_> {
 /// needn't keep, where a check reads every object, many more than once. A
 /// `Resolve` gives one by a clone, none for one that doesn't read, as the
 /// predicates read one:
-/// `&|id| resolver.try_resolve(id).ok().flatten().cloned()`.
+/// `&|id| resolver.resolve(id).ok().flatten().cloned()`.
 #[must_use]
 pub fn declared(
     root: Option<&Object>,

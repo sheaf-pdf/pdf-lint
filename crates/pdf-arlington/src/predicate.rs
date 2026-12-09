@@ -341,7 +341,7 @@ pub enum Truth {
 /// the file gives it, and a reference that doesn't read is told once, where
 /// the walk that reads the file meets it (pdf-lint's `unresolved`), not
 /// again, or left unjudged, by each row whose predicate passes through it.
-/// `fn:InNameTree` alone asks why (`Resolve::try_resolve`), of each
+/// `fn:InNameTree` alone asks why (`Resolve::resolve`), of each
 /// reference on the way to its name tree and in it, the row's own value
 /// aside: where one doesn't read, by a cap, a password, damage or the
 /// source, or a chain of references runs past those a value is followed
@@ -1934,7 +1934,7 @@ fn entry<'c>(o: &'c Object, at: At, cx: &Cx<'c, '_>) -> Option<&'c Object> {
 /// hasn't it, or where it doesn't read, whatever the reason, as
 /// [`FileCx`] says, and why. [`deref_tried`] asks why.
 fn quiet<'c>(id: ObjectId, cx: &Cx<'c, '_>) -> Option<&'c Object> {
-    cx.file.resolve.try_resolve(id).ok().flatten()
+    cx.file.resolve.resolve(id).ok().flatten()
 }
 
 /// `o` with its references followed, fewer than [`HOPS`]: none for null, or
@@ -1956,14 +1956,14 @@ fn deref<'c>(mut o: &'c Object, cx: &Cx<'c, '_>) -> Option<&'c Object> {
 struct Unread;
 
 /// `o` with its references followed as [`deref()`] follows them, but each
-/// through [`Resolve::try_resolve`], which says why one doesn't read: none
+/// through [`Resolve::resolve`], which says why one doesn't read: none
 /// for null, or for a reference to an object the file hasn't; [`Unread`]
 /// for one that doesn't read, by a cap, a password, damage or the source,
 /// and for a chain of them past [`HOPS`], which [`deref()`] ends as null.
 fn deref_tried<'c>(mut o: &'c Object, cx: &Cx<'c, '_>) -> Result<Option<&'c Object>, Unread> {
     for _ in 0..HOPS {
         match o.value() {
-            Value::Ref(id) => match cx.file.resolve.try_resolve(*id) {
+            Value::Ref(id) => match cx.file.resolve.resolve(*id) {
                 Ok(Some(to)) => o = to,
                 Ok(None) => return Ok(None),
                 Err(_) => return Err(Unread),
@@ -4856,7 +4856,7 @@ mod tests {
     }
 
     impl<'o> Resolve<'o> for Failing<'o> {
-        fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
+        fn resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
             let named = (self.fails.iter()).find(|(n, _)| *n == id.number);
             let why = named.map(|&(_, why)| why).or_else(|| match self.once {
                 Some((n, failed)) if n == id.number && !failed.replace(true) => Some(Why::Source),

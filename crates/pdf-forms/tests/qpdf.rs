@@ -314,6 +314,8 @@ fn made_appearances_read_back_as_their_text_on_their_widgets() {
     for place in &placed {
         let widget = (&reading)
             .resolve(place.id)
+            .ok()
+            .flatten()
             .and_then(Object::as_dict)
             .unwrap();
         let ap = widget
@@ -689,6 +691,8 @@ fn made_buttons_read_back_bound_in_their_states() {
     for place in &bound {
         let dict = (&reading)
             .resolve(place.id)
+            .ok()
+            .flatten()
             .and_then(Object::as_dict)
             .unwrap();
         let ap = Appearances::read(&reading, dict, Some(place.id), Rules::Iso)
@@ -961,6 +965,8 @@ fn made_choices_read_back_as_their_text_on_their_widgets() {
     for place in &placed {
         let widget = (&reading)
             .resolve(place.id)
+            .ok()
+            .flatten()
             .and_then(Object::as_dict)
             .unwrap();
         let ap = widget
@@ -1242,6 +1248,8 @@ fn fallback_appearances_read_back_as_their_values() {
     for place in &placed {
         let widget = (&reading)
             .resolve(place.id)
+            .ok()
+            .flatten()
             .and_then(Object::as_dict)
             .unwrap();
         let ap = widget

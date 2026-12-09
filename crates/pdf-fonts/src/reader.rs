@@ -81,7 +81,7 @@ impl<'o, O: Resolve<'o> + Streams, S: Sink<Fault> + ?Sized> Reader<'_, O, S> {
     /// read, told as [`Fault::Damaged`] where that's the file's damage, and otherwise
     /// the reading's failure ([`Reader::failure`]).
     fn resolve(&self, id: ObjectId) -> Option<&'o Object> {
-        match self.objects.try_resolve(id).map_err(Unreadable::triage) {
+        match self.objects.resolve(id).map_err(Unreadable::triage) {
             Ok(found) => found,
             Err(Triage::Damaged(_)) => {
                 self.tell(Some(id), None, Fault::Damaged { id });
@@ -201,7 +201,7 @@ impl<'o, O: Resolve<'o> + Streams, S: Sink<Fault> + ?Sized> Reader<'_, O, S> {
         let seen = match raw.as_reference() {
             // Quiet on purpose, as the doc says. A reference to a reference is no
             // number, so it's `absent` too.
-            Some(id) => self.objects.try_resolve(id).ok().flatten(),
+            Some(id) => self.objects.resolve(id).ok().flatten(),
             None => Some(raw),
         };
         seen.filter(|o| o.as_number().is_some())

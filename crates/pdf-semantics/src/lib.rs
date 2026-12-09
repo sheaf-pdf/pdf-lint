@@ -161,8 +161,8 @@ pub enum Error {
 pub(crate) struct ByRef<'a, R>(pub(crate) &'a R);
 
 impl<'o, R: Resolve<'o>> Resolve<'o> for ByRef<'_, R> {
-    fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
-        self.0.try_resolve(id)
+    fn resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
+        self.0.resolve(id)
     }
 }
 
@@ -193,7 +193,7 @@ fn followed<'o, R: Resolve<'o>>(
         match at.value() {
             Value::Ref(id) => {
                 last = *id;
-                match objects.try_resolve(*id)? {
+                match objects.resolve(*id)? {
                     Some(object) => at = object,
                     None => return Ok(None),
                 }
@@ -227,7 +227,7 @@ pub(crate) fn reached<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
         match at.value() {
             Value::Ref(id) => {
                 last = Some(*id);
-                match objects.try_resolve(*id).map_err(Unreadable::triage) {
+                match objects.resolve(*id).map_err(Unreadable::triage) {
                     Ok(Some(object)) => at = object,
                     Ok(None) => return Ok(None),
                     Err(Triage::Damaged(_)) => {

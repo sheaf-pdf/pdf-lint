@@ -962,7 +962,7 @@ fn a_mask_that_doesnt_read_goes_without_only_where_the_file_broke_it() {
         why: Why,
     }
     impl<'a> Resolve<'a> for &'a Failing<'a> {
-        fn try_resolve(&self, id: ObjectId) -> Result<Option<&'a Object>, Unreadable> {
+        fn resolve(&self, id: ObjectId) -> Result<Option<&'a Object>, Unreadable> {
             if id == self.failing {
                 return Err(Unreadable::new(id, self.why, "the mask"));
             }

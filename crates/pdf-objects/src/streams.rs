@@ -338,18 +338,18 @@ pub fn expand_filter_name(name: &[u8]) -> &[u8] {
     }
 }
 
-/// Parses `dict`'s `/Filter` and `/DecodeParms` entries through [`Resolve::try_resolve`], stopping
+/// Parses `dict`'s `/Filter` and `/DecodeParms` entries through [`Resolve::resolve`], stopping
 /// at the first non-standard filter.
 ///
 /// # Errors
 ///
-/// Returns [`FilterChainError::Resolve`] if [`Resolve::try_resolve`] fails, or
+/// Returns [`FilterChainError::Resolve`] if [`Resolve::resolve`] fails, or
 /// [`FilterChainError::Unfiltered`] if `/Filter` or `/DecodeParms` is malformed.
 pub fn parse_filter_chain<'o, R: Resolve<'o> + Copy>(
     objects: R,
     dict: &'o Dict,
 ) -> Result<(ParsedFilterChain, Option<&'o [u8]>), FilterChainError<Unreadable>> {
-    let resolver = |id: ObjectId| objects.try_resolve(id);
+    let resolver = |id: ObjectId| objects.resolve(id);
     parse_filter_chain_with(dict, Some(&resolver))
 }
 
@@ -876,7 +876,7 @@ impl<S: Streams + ?Sized> Streams for Arc<S> {
 ///     _ => Err(Unreadable::new(id, Why::Damaged, format!("{id} R is missing"))),
 /// });
 ///
-/// assert_eq!(reader.try_resolve(ObjectId::new(1, 0)), Ok(Some(&font)));
+/// assert_eq!(reader.resolve(ObjectId::new(1, 0)), Ok(Some(&font)));
 /// let cmap = reader.decoded(ObjectId::new(2, 0), 100).unwrap();
 /// assert!(cmap.starts_with(b"1 beginbfchar"));
 /// assert_eq!(reader.decoded(ObjectId::new(2, 0), 5).unwrap_err().why, Why::Limit);
@@ -912,14 +912,14 @@ impl<R: fmt::Debug, F> fmt::Debug for WithStreams<R, F> {
 }
 
 impl<'o, R: Resolve<'o>, F> Resolve<'o> for WithStreams<R, F> {
-    fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
-        self.objects.try_resolve(id)
+    fn resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
+        self.objects.resolve(id)
     }
 }
 
 impl<'o, R: Resolve<'o>, F> Resolve<'o> for &WithStreams<R, F> {
-    fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
-        self.objects.try_resolve(id)
+    fn resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
+        self.objects.resolve(id)
     }
 }
 
@@ -983,7 +983,7 @@ mod tests {
     }
 
     fn by_resolve<'o>(r: impl Resolve<'o>, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
-        r.try_resolve(id)
+        r.resolve(id)
     }
 
     fn gives<S: Streams + ?Sized>(streams: &S) -> Vec<Result<Vec<u8>, Why>> {
@@ -1045,8 +1045,7 @@ mod tests {
         assert_eq!(with.objects().len(), 2);
 
         assert_eq!(
-            with.resolve(ObjectId::new(2, 0))
-                .and_then(Object::as_integer),
+            (with.resolve(ObjectId::new(2, 0)).unwrap()).and_then(Object::as_integer),
             Some(7)
         );
         let with_ref = &with;
@@ -1074,10 +1073,10 @@ mod tests {
             Why::Limit
         );
 
-        // Underlying `try_resolve` and stream errors propagate unchanged.
+        // Underlying `resolve` and stream errors propagate unchanged.
         struct Locked;
         impl<'o> Resolve<'o> for Locked {
-            fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
+            fn resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
                 Err(Unreadable::new(id, Why::Locked, "it wants a password"))
             }
         }
@@ -1104,7 +1103,7 @@ mod tests {
             Ok(Vec::new())
         }
         const WITH: WithStreams<Objects, Streamed> = WithStreams::new(resolve_fn(none), empty);
-        assert!(WITH.resolve(ObjectId::new(1, 0)).is_none());
+        assert_eq!(WITH.resolve(ObjectId::new(1, 0)), Ok(None));
         assert_eq!(WITH.decoded(ObjectId::new(1, 0), 0).unwrap().as_ref(), b"");
     }
 

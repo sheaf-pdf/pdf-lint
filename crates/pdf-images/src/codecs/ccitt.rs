@@ -140,7 +140,7 @@ fn integer_for<'o, R: Resolve<'o>>(
         return Ok(absent);
     };
     let value = match value.as_reference() {
-        Some(id) => match objects.try_resolve(id)? {
+        Some(id) => match objects.resolve(id)? {
             Some(target) if target.as_reference().is_none() => target,
             _ => return Ok(0),
         },
@@ -1000,7 +1000,7 @@ mod tests {
     struct Objects(BTreeMap<ObjectId, Object>);
 
     impl<'o> Resolve<'o> for &'o Objects {
-        fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
+        fn resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
             if id == ObjectId::new(3, 0) {
                 return Err(Unreadable::new(id, Why::Damaged, "a damaged object"));
             }

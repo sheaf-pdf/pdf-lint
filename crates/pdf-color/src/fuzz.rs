@@ -75,9 +75,9 @@ struct Counting<'c, R> {
 }
 
 impl<'o, R: Resolve<'o>> Resolve<'o> for Counting<'_, R> {
-    fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
+    fn resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
         self.asked.set(self.asked.get() + 1);
-        self.objects.try_resolve(id)
+        self.objects.resolve(id)
     }
 }
 
@@ -88,7 +88,7 @@ struct Failing {
 }
 
 impl<'o> Resolve<'o> for Failing {
-    fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
+    fn resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
         match self.why {
             Some(why) => Err(Unreadable::new(id, why, "made to fail")),
             None => Ok(None),
@@ -135,7 +135,7 @@ fn a_value<'o, R: Resolve<'o> + Copy>(objects: R, value: &'o Object, most: u32) 
             let id = value
                 .as_reference()
                 .expect("only a reference leads to nothing");
-            assert_eq!(objects.resolve(id), None, "{value:?}");
+            assert_eq!(objects.resolve(id).ok().flatten(), None, "{value:?}");
         }
     }
     assert_eq!(components(objects, value, &mut budget()), Ok(count));
@@ -202,11 +202,11 @@ struct FailingSome<R> {
 }
 
 impl<'o, R: Resolve<'o>> Resolve<'o> for FailingSome<R> {
-    fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
+    fn resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
         if id.number.is_multiple_of(self.every) {
             return Err(Unreadable::new(id, self.why, "made to fail"));
         }
-        self.objects.try_resolve(id)
+        self.objects.resolve(id)
     }
 }
 
@@ -588,7 +588,7 @@ pub fn over<'o, R: Resolve<'o> + Copy>(objects: R, trailer: &'o Dict) -> Vec<Cou
     let top = u32::try_from(size).unwrap_or(0).min(NUMBERS);
     let mut counted = Vec::new();
     for number in 1..top {
-        match objects.try_resolve(ObjectId::new(number, 0)) {
+        match objects.resolve(ObjectId::new(number, 0)) {
             Ok(Some(object)) => {
                 let holds = object.as_dict().and_then(|dict| dict.get(b"Resources"));
                 counted.push(Counted {

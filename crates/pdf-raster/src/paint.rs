@@ -70,7 +70,7 @@ pub(crate) fn resolve_opt<'o, R: Resolve<'o>>(
 ) -> Result<Option<&'o Object>, Unreadable> {
     match obj.as_reference() {
         None => Ok(Some(obj)),
-        Some(id) => match objects.try_resolve(id).map_err(Unreadable::triage) {
+        Some(id) => match objects.resolve(id).map_err(Unreadable::triage) {
             Ok(v) => Ok(v),
             Err(Triage::Damaged(_)) => Ok(None),
             Err(Triage::Limit(u) | Triage::Propagate(u)) => Err(u),
@@ -334,7 +334,7 @@ where
     };
     let pat_id = pat_entry.as_reference();
     let pat_resolved = match pat_id {
-        Some(id) => objects.try_resolve(id)?,
+        Some(id) => objects.resolve(id)?,
         None => Some(pat_entry),
     };
     let Some(pat_obj) = pat_resolved else {
@@ -664,7 +664,7 @@ where
     };
 
     let resolved = match shading_obj.as_reference() {
-        Some(id) => objects.try_resolve(id)?,
+        Some(id) => objects.resolve(id)?,
         None => Some(shading_obj),
     };
     let (dict, stream_id, sh_span) = match resolved {

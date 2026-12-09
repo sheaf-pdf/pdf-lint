@@ -1239,7 +1239,7 @@ mod through_streams {
         let objects: [(u32, &[u8]); 2] = [(1, b"<< /Unended ("), (2, deep.as_bytes())];
         let file = fixture::assembled("1.7", &objects, "<< /Size 3 >>");
         let reading = Reading::open(&file[..], &Options::DEFAULT).unwrap();
-        let resolved = Resolve::try_resolve(&&reading, ObjectId::new(1, 0)).unwrap_err();
+        let resolved = Resolve::resolve(&&reading, ObjectId::new(1, 0)).unwrap_err();
         assert_eq!(resolved.why, Why::Damaged);
         let given = Streams::decoded(&reading, ObjectId::new(1, 0), 100);
         assert_eq!(given, Err(resolved));
@@ -1276,8 +1276,8 @@ mod through_streams {
             };
             let reading = Reading::open(file, &options).unwrap();
             let source: &dyn Source = &reading;
-            let resolved = Resolve::try_resolve(&source, id);
-            assert_eq!(resolved, Resolve::try_resolve(&&reading, id), "{id:?}");
+            let resolved = Resolve::resolve(&source, id);
+            assert_eq!(resolved, Resolve::resolve(&&reading, id), "{id:?}");
             resolved
                 .map(|o| o.is_some())
                 .map_err(|unreadable| unreadable.why)
@@ -1430,7 +1430,7 @@ mod through_streams {
 
         fail(true);
         assert_eq!(asked(&reading, ObjectId::new(2, 0), 100), Err(Why::Source));
-        let got = Resolve::try_resolve(&&reading, ObjectId::new(3, 0));
+        let got = Resolve::resolve(&&reading, ObjectId::new(3, 0));
         assert!(matches!(
             got,
             Err(Unreadable {

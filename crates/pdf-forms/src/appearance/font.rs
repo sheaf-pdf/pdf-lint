@@ -502,7 +502,7 @@ impl<S: Sink<Fault> + ?Sized> Sink<pdf_fonts::Fault> for Lift<'_, S> {
 struct NoObjects;
 
 impl<'o> Resolve<'o> for NoObjects {
-    fn try_resolve(&self, _: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
+    fn resolve(&self, _: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
         Ok(None)
     }
 }

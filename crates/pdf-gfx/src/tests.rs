@@ -3485,7 +3485,7 @@ fn unreadable_or_damaged_group_bc_and_tr_do_not_disturb_non_rasterizing_callers(
     }
 
     impl<'a> pdf_objects::Resolve<'a> for &'a SelectiveResolver {
-        fn try_resolve(&self, id: ObjectId) -> Result<Option<&'a Object>, Unreadable> {
+        fn resolve(&self, id: ObjectId) -> Result<Option<&'a Object>, Unreadable> {
             if id == self.damaged_id {
                 Err(Unreadable::new(id, Why::Damaged, "damaged object"))
             } else if id == self.capped_id {
@@ -3647,7 +3647,7 @@ fn a_transparency_group_says_why_it_doesnt_read() {
         why: Why,
     }
     impl<'a> pdf_objects::Resolve<'a> for &'a Failing<'a> {
-        fn try_resolve(&self, id: ObjectId) -> Result<Option<&'a Object>, Unreadable> {
+        fn resolve(&self, id: ObjectId) -> Result<Option<&'a Object>, Unreadable> {
             if id == self.failing {
                 return Err(Unreadable::new(id, self.why, "the group"));
             }

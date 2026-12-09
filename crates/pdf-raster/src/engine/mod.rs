@@ -996,7 +996,7 @@ where
 
     let mut stream_ids = Vec::new();
     if let Some(id) = raw_contents.as_reference() {
-        let Some(resolved) = objects.try_resolve(id)? else {
+        let Some(resolved) = objects.resolve(id)? else {
             return Ok(Vec::new());
         };
         if resolved.as_stream().is_some() {

@@ -1055,7 +1055,7 @@ fn resources_are_reached_as_pdfium_reaches_them() {
 struct Failing(Why);
 
 impl<'o> Resolve<'o> for Failing {
-    fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
+    fn resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
         Err(Unreadable::new(id, self.0, "it fails"))
     }
 }

@@ -180,7 +180,7 @@ impl<'o, R: Resolve<'o> + Copy> Plain<'o, R> {
             if !self.seen.insert(*id) {
                 return Plainly::Stop;
             }
-            match self.objects.try_resolve(*id) {
+            match self.objects.resolve(*id) {
                 Ok(Some(object)) => at = object,
                 Ok(None) => return Plainly::Nothing,
                 Err(unreadable) if unreadable.why == Why::Damaged => {

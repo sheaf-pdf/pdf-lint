@@ -880,7 +880,7 @@ fn a_broken_object_every_page_names_is_read_once() {
         }));
     // And it fails as it failed the first time.
     for _ in 0..2 {
-        let unreadable = (&reading).try_resolve(ObjectId::new(3, 0)).unwrap_err();
+        let unreadable = (&reading).resolve(ObjectId::new(3, 0)).unwrap_err();
         assert_eq!(unreadable.why, Why::Damaged);
     }
 }
@@ -1720,7 +1720,7 @@ fn failing<'o>(
         why: Why,
     }
     impl<'o> Resolve<'o> for Failing<'o> {
-        fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
+        fn resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
             if id == self.failing {
                 return Err(Unreadable::new(id, self.why, "said"));
             }

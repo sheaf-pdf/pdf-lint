@@ -274,7 +274,7 @@ fn objects_of(data: &[u8]) -> BTreeMap<ObjectId, Object> {
 struct Map<'m>(&'m BTreeMap<ObjectId, Object>);
 
 impl<'m> Resolve<'m> for Map<'m> {
-    fn try_resolve(&self, id: ObjectId) -> Result<Option<&'m Object>, Unreadable> {
+    fn resolve(&self, id: ObjectId) -> Result<Option<&'m Object>, Unreadable> {
         Ok(self.0.get(&id))
     }
 }
@@ -301,9 +301,9 @@ struct Counting<'c, O> {
 }
 
 impl<'o, O: Resolve<'o>> Resolve<'o> for Counting<'_, O> {
-    fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
+    fn resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
         self.asked.set(self.asked.get() + 1);
-        self.objects.try_resolve(id)
+        self.objects.resolve(id)
     }
 }
 
@@ -331,13 +331,13 @@ impl<O> FailingFirst<'_, O> {
 }
 
 impl<'o, O: Resolve<'o>> Resolve<'o> for FailingFirst<'_, O> {
-    fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
+    fn resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
         if !self.streams
             && let Some(unreadable) = self.fails(id)
         {
             return Err(unreadable);
         }
-        self.objects.try_resolve(id)
+        self.objects.resolve(id)
     }
 }
 
@@ -360,8 +360,8 @@ struct Overgiving<'c, O> {
 }
 
 impl<'o, O: Resolve<'o>> Resolve<'o> for Overgiving<'_, O> {
-    fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
-        self.objects.try_resolve(id)
+    fn resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
+        self.objects.resolve(id)
     }
 }
 
@@ -768,7 +768,7 @@ where
     let mut fonts = 0;
     let mut tried = 0;
     for id in ids {
-        let Ok(Some(object)) = objects.try_resolve(id) else {
+        let Ok(Some(object)) = objects.resolve(id) else {
             continue;
         };
         if !object.as_dict().is_some_and(|dict| dict.has(b"Subtype")) {

@@ -66,7 +66,7 @@ impl<'o> TransparencyGroup<'o> {
             let Some(id) = v.as_reference() else {
                 return Ok(Some(v));
             };
-            match objects.try_resolve(id).map_err(Unreadable::triage) {
+            match objects.resolve(id).map_err(Unreadable::triage) {
                 Ok(found) => Ok(found),
                 Err(Triage::Damaged(_)) => Ok(None),
                 Err(Triage::Limit(unreadable) | Triage::Propagate(unreadable)) => Err(unreadable),

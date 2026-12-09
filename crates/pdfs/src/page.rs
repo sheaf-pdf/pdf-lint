@@ -699,7 +699,7 @@ fn present<'o, O: Resolve<'o>>(
     let Some(id) = value.as_reference() else {
         return Ok(Some(value));
     };
-    match objects.try_resolve(id).map_err(Unreadable::triage) {
+    match objects.resolve(id).map_err(Unreadable::triage) {
         Ok(object) => Ok(object),
         Err(Triage::Damaged(_)) => Ok(None),
         Err(Triage::Limit(unreadable) | Triage::Propagate(unreadable)) => Err(unreadable),
@@ -787,8 +787,8 @@ where
     struct Shorten<'o, 'b, O>(O, std::marker::PhantomData<(&'o (), &'b ())>);
 
     impl<'o: 'b, 'b, O: Resolve<'o>> Resolve<'b> for Shorten<'o, 'b, O> {
-        fn try_resolve(&self, id: pdf_objects::ObjectId) -> Result<Option<&'b Object>, Unreadable> {
-            self.0.try_resolve(id)
+        fn resolve(&self, id: pdf_objects::ObjectId) -> Result<Option<&'b Object>, Unreadable> {
+            self.0.resolve(id)
         }
     }
 
@@ -957,7 +957,7 @@ fn dictionary<'o, O: Resolve<'o>>(
         let Value::Ref(id) = *value.value() else {
             break;
         };
-        value = match objects.try_resolve(id).map_err(Unreadable::triage) {
+        value = match objects.resolve(id).map_err(Unreadable::triage) {
             Ok(Some(object)) => object,
             Ok(None) | Err(Triage::Damaged(_)) => return Ok(None),
             Err(Triage::Limit(unreadable) | Triage::Propagate(unreadable)) => {
@@ -991,7 +991,7 @@ mod tests {
     }
 
     impl<'s> Resolve<'s> for Failing<'s> {
-        fn try_resolve(&self, id: ObjectId) -> Result<Option<&'s Object>, Unreadable> {
+        fn resolve(&self, id: ObjectId) -> Result<Option<&'s Object>, Unreadable> {
             match self.object {
                 Some((bad, why)) if bad == id => Err(Unreadable::new(id, why, "probe")),
                 _ => Ok(self.objects.get(&id)),

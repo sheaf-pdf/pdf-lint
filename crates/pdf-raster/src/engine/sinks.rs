@@ -37,8 +37,8 @@ impl<'o, O> Narrow<'o, O> {
 }
 
 impl<'a, 'o: 'a, O: Resolve<'o>> Resolve<'a> for Narrow<'o, O> {
-    fn try_resolve(&self, id: ObjectId) -> Result<Option<&'a Object>, Unreadable> {
-        self.inner.try_resolve(id)
+    fn resolve(&self, id: ObjectId) -> Result<Option<&'a Object>, Unreadable> {
+        self.inner.resolve(id)
     }
 }
 
@@ -72,7 +72,7 @@ impl<'a, O> EphemeralOverlay<'a, O> {
 
 /// Finds a contiguous block of `len` unallocated `(num, EPHEMERAL_GEN)` IDs
 /// disjoint from both `base` and `extra`. An ID `base` has, or that doesn't
-/// read in it, for any reason ([`Resolve::try_resolve`]), is taken: what the
+/// read in it, for any reason ([`Resolve::resolve`]), is taken: what the
 /// file may hold there isn't shadowed, whether or not it reads, so it needn't
 /// know why.
 pub(crate) fn alloc_ephemeral_block<'o, O: Resolve<'o>>(
@@ -89,7 +89,7 @@ pub(crate) fn alloc_ephemeral_block<'o, O: Resolve<'o>>(
         let end = start.checked_add(len)?;
         let conflict = (start..end).find(|&n| {
             let candidate = ObjectId::new(n, EPHEMERAL_GEN);
-            extra.contains_key(&candidate) || !matches!(base.try_resolve(candidate), Ok(None))
+            extra.contains_key(&candidate) || !matches!(base.resolve(candidate), Ok(None))
         });
         match conflict {
             Some(bad) => *cursor = bad.checked_add(1)?,
@@ -102,13 +102,13 @@ pub(crate) fn alloc_ephemeral_block<'o, O: Resolve<'o>>(
 }
 
 impl<'o, 'a: 'o, O: Resolve<'o>> Resolve<'o> for EphemeralOverlay<'a, O> {
-    fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
+    fn resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
         if id.generation == EPHEMERAL_GEN
             && let Some(obj) = self.extra.get(&id)
         {
             return Ok(Some(obj));
         }
-        self.base.try_resolve(id)
+        self.base.resolve(id)
     }
 }
 
@@ -274,7 +274,7 @@ mod tests {
     struct Held;
 
     impl<'o> Resolve<'o> for &'o Held {
-        fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
+        fn resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
             static NULL: Object = Object::null();
             match id.number {
                 1 => Err(Unreadable::new(id, Why::Locked, "behind a password")),

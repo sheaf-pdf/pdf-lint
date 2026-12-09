@@ -154,7 +154,7 @@ pub(crate) fn resolve_obj<'o, R: Resolve<'o>>(
     let mut cur = obj;
     for _ in 0..16 {
         match cur.as_reference() {
-            Some(id) => match objects.try_resolve(id)? {
+            Some(id) => match objects.resolve(id)? {
                 Some(target) => cur = target,
                 None => return Ok(None),
             },
@@ -173,7 +173,7 @@ pub(crate) fn read_int<'o, R: Resolve<'o>>(
         return Ok(None);
     };
     if let Some(id) = raw.as_reference() {
-        let Some(target) = objects.try_resolve(id)? else {
+        let Some(target) = objects.resolve(id)? else {
             return Ok(None);
         };
         let Some(obj) = resolve_obj(objects, target)? else {
@@ -207,7 +207,7 @@ pub(crate) fn read_bool<'o, R: Resolve<'o>>(
         return Ok(None);
     };
     if let Some(id) = raw.as_reference() {
-        let Some(target) = objects.try_resolve(id)? else {
+        let Some(target) = objects.resolve(id)? else {
             return Ok(None);
         };
         let Some(obj) = resolve_obj(objects, target)? else {
@@ -334,7 +334,7 @@ where
         return Ok(MaskSpec::None);
     }
     if let Some(id) = raw.as_reference() {
-        let Some(target) = objects.try_resolve(id)? else {
+        let Some(target) = objects.resolve(id)? else {
             sink.fault(fault_place, Fault::InvalidMask);
             return Ok(MaskSpec::None);
         };

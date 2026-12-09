@@ -41,7 +41,7 @@ fn a_streams_filters_are_the_readers() {
             let Ok(data) = reading.data(id) else {
                 continue;
             };
-            let resolve = pdf_objects::resolve_fn(|id| (&doc).resolve(id));
+            let resolve = pdf_objects::resolve_fn(|id| crate::read::quiet(&&doc, id));
             let given = match crate::crypt::is_xref(&stream.dict) {
                 true => filters(&stream.dict, None),
                 false => filters(&stream.dict, Some(&resolve)),
@@ -136,7 +136,7 @@ fn an_encryption_dictionarys_values_are_the_readers() {
         assert_eq!(values, stored.values, "{name}");
         let doc = reading.to_document().unwrap();
         let values = encryption(&stored.dict, &mut |id| {
-            (&doc).resolve(id).map(Cow::Borrowed)
+            crate::read::quiet(&&doc, id).map(Cow::Borrowed)
         });
         assert_eq!(values, stored.values, "{name}, through its document");
         if name.ends_with("by reference") {

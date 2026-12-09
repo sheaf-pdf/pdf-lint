@@ -105,9 +105,9 @@ impl<S: ByteSource> WithReading<S> {
 /// `&Document`), so that what reads a file through a resolver and its
 /// streams, as a font does, reads it through a `&WithReading` alone.
 impl<'o, S: ByteSource> Resolve<'o> for &'o WithReading<S> {
-    fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
+    fn resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
         let with: &'o WithReading<S> = self;
-        (&with.document).try_resolve(id)
+        (&with.document).resolve(id)
     }
 }
 
@@ -123,7 +123,7 @@ impl<'o, S: ByteSource> Resolve<'o> for &'o WithReading<S> {
 /// what isn't there or doesn't read as its document says.
 impl<S: ByteSource> Streams for WithReading<S> {
     fn decoded(&self, id: ObjectId, limit: usize) -> Result<Cow<'_, [u8]>, Unreadable> {
-        match Resolve::try_resolve(&&self.document, id) {
+        match Resolve::resolve(&&self.document, id) {
             Ok(Some(_)) => {}
             Ok(None) => return Err(missing(id)),
             Err(unreadable) => return Err(unreadable),
@@ -139,7 +139,7 @@ impl<S: ByteSource> Streams for WithReading<S> {
         id: ObjectId,
         limit: usize,
     ) -> Result<DecodedStream<'_>, Unreadable> {
-        match Resolve::try_resolve(&&self.document, id) {
+        match Resolve::resolve(&&self.document, id) {
             Ok(Some(_)) => {}
             Ok(None) => return Err(missing(id)),
             Err(unreadable) => return Err(unreadable),

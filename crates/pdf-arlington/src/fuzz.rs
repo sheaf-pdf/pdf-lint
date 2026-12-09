@@ -525,7 +525,7 @@ struct Failing<'o> {
 }
 
 impl<'o> Resolve<'o> for Failing<'o> {
-    fn try_resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
+    fn resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
         match self.why {
             Some(why) if (self.fails >> (id.number % 8)) & 1 == 1 => {
                 Err(Unreadable::new(id, why, "made to fail"))
