@@ -13,12 +13,14 @@ use crate::strings::is_standard;
 /// `.notdef`, which no charset lists, and a predefined charset names the
 /// glyphs from GID 1 on: ISOAdobe 228 of them, Expert 165 and ExpertSubset 86.
 ///
-/// A font may use a predefined charset if the charset names its first glyphs,
-/// however many the font has (§13), so a font may have fewer glyphs than the
-/// charset names, or more. [`sid`](PredefinedCharset::sid) and
-/// [`gid`](PredefinedCharset::gid) answer for the charset whole: a reader of
-/// a font holds their answers to the font's own glyph count. A CIDFont may not
-/// use a predefined charset.
+/// A font may use a predefined charset if the charset's first glyphs, as many
+/// as the font has, are exactly the font's (§13): a font may have fewer glyphs
+/// than the charset names, but not more, as no SID names a glyph past the
+/// charset's last. [`sid`](PredefinedCharset::sid) and
+/// [`gid`](PredefinedCharset::gid) answer for the charset whole: a reader of a
+/// font holds their answers to the font's own glyph count, and says what it
+/// makes of a font with more glyphs than its charset names, which departs from
+/// the format. A CIDFont may not use a predefined charset.
 ///
 /// ```
 /// use cff_font::{PredefinedCharset, Sid};
@@ -78,7 +80,7 @@ impl PredefinedCharset {
 
     /// How many glyphs the charset names, `.notdef` included: 229 for
     /// ISOAdobe, 166 for Expert, 87 for ExpertSubset. A font that uses it may
-    /// have fewer or more.
+    /// have fewer, but not more (§13).
     #[must_use]
     pub const fn glyph_count(self) -> u16 {
         self.sids().len() as u16 + 1
