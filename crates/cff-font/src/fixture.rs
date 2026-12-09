@@ -338,12 +338,12 @@ impl Set {
 
 /// A whole font in Appendix D's layout, with names of the tests' own: a set
 /// of it (one font, or several of one Top DICT), then its CharStrings INDEX,
-/// its Private DICT and its Local Subr INDEX; and a CIDFont's charset,
-/// FDSelect, Font DICT INDEX, and each Font DICT's Private DICT and Local Subr
-/// INDEX after them. Its Top DICT is its entries, then its charset,
-/// CharStrings, FDSelect, FDArray and Private, where it gives them, each with
-/// offsets in Table 3's five-byte form; and a Private DICT its entries, then
-/// its Subrs where it has local subrs. The default is a name-keyed font that
+/// its Private DICT and its Local Subr INDEX; its charset, where it gives one
+/// by offset; and a CIDFont's FDSelect, Font DICT INDEX, and each Font DICT's
+/// Private DICT and Local Subr INDEX after them. Its Top DICT is its
+/// entries, then its charset, CharStrings, FDSelect, FDArray and Private,
+/// where it gives them, each with offsets in Table 3's five-byte form; and a
+/// Private DICT its entries, then its Subrs where it has local subrs. The default is a name-keyed font that
 /// names its version, full name, family name and weight by SID, gives its
 /// FontBBox, and has no charset or Encoding operator, so takes the ISOAdobe
 /// charset and the Standard Encoding by default (Table 9); [`Font::cid`] is
@@ -452,11 +452,33 @@ pub(crate) fn fd_select_3(ranges: &[(u16, u8)], sentinel: u16) -> Vec<u8> {
     out
 }
 
-/// A charset of format 0 (§13, Table 18): each glyph's SID or CID from GID
+/// A charset of format 0 (§13, Table 17): each glyph's SID or CID from GID
 /// 1, `.notdef` left out.
 pub(crate) fn charset_0(keys: &[u16]) -> Vec<u8> {
     let mut out = vec![0];
     out.extend(keys.iter().flat_map(|key| key.to_be_bytes()));
+    out
+}
+
+/// A charset of format 1 (§13, Tables 18 and 19): its ranges, each its first
+/// SID or CID and how many follow it.
+pub(crate) fn charset_1(ranges: &[(u16, u8)]) -> Vec<u8> {
+    let mut out = vec![1];
+    for &(first, left) in ranges {
+        out.extend(first.to_be_bytes());
+        out.push(left);
+    }
+    out
+}
+
+/// A charset of format 2 (§13, Tables 20 and 21): format 1's ranges, each
+/// with a Card16 of how many follow it.
+pub(crate) fn charset_2(ranges: &[(u16, u16)]) -> Vec<u8> {
+    let mut out = vec![2];
+    for &(first, left) in ranges {
+        out.extend(first.to_be_bytes());
+        out.extend(left.to_be_bytes());
+    }
     out
 }
 
@@ -527,6 +549,9 @@ pub(crate) struct FontAt {
     /// The Local Subr INDEX, where it has local subrs.
     #[cfg(test)]
     pub(crate) subrs: Option<IndexAt>,
+    /// Where its charset begins, where its Top DICT gives one by offset.
+    #[cfg(test)]
+    pub(crate) charset: Option<usize>,
     /// Where a CIDFont's FDSelect begins.
     #[cfg(test)]
     pub(crate) fd_select: Option<usize>,
@@ -763,6 +788,8 @@ impl Font {
                 .collect(),
             #[cfg(test)]
             subrs,
+            #[cfg(test)]
+            charset: self.charset.as_ref().map(|_| offsets.charset),
             #[cfg(test)]
             fd_select: (self.cid.as_ref())
                 .and_then(|cid| cid.fd_select.as_ref())

@@ -33,7 +33,9 @@ pub enum Error {
     /// the field or object begins that the data ends before the end of: the
     /// header's first missing byte, an INDEX's count, offSize or first offset
     /// past the end, or the first of its objects its offsets reach past the
-    /// end with.
+    /// end with; a Private DICT that runs past the end, at its first byte;
+    /// or a charset's or an FDSelect's format byte, count, first entry or
+    /// range, or sentinel that the data ends inside.
     #[error("the data ends inside the {place}")]
     Truncated {
         /// The structure, and where the field or object begins that the data
@@ -120,14 +122,14 @@ pub enum Malformed {
     #[error("an offset less than the one before it")]
     Offsets,
     /// A DICT's offset to a structure (a Top DICT's `CharStrings`,
-    /// `Private`, `FDArray` or `FDSelect`, a Font DICT's `Private`, a Private
-    /// DICT's `Subrs`) reaches past the data's end. Placed at the DICT entry
-    /// that gives it.
+    /// `charset`, `Private`, `FDArray` or `FDSelect`, a Font DICT's
+    /// `Private`, a Private DICT's `Subrs`) reaches past the data's end.
+    /// Placed at the DICT entry that gives it.
     #[error("an offset past the data's end")]
     Offset,
     /// A structure's format byte is one Technical Note #5176 doesn't give
-    /// it: an FDSelect's other than 0 and 3 (§19; format 4 is CFF2's).
-    /// Placed at the byte.
+    /// it: a charset's past 2 (§13), or an FDSelect's other than 0 and 3
+    /// (§19; format 4 is CFF2's). Placed at the byte.
     #[error("format {0}, which the format doesn't give the structure")]
     Format(u8),
     /// An FDSelect of format 3's first range doesn't begin at GID 0, so the

@@ -345,7 +345,7 @@ mod tests {
     use crate::fixture::{
         self, Font as Built, FontAt, FontDict as BuiltDict, entry, fd_select_0, fd_select_3, int5,
     };
-    use crate::font::Keying;
+    use crate::font::{CHARSET_ROW_BYTES, Keying};
     use crate::limits::{Exhausted, Limits};
     use crate::strings::Sid;
     use crate::{Font, FontSet, Ros};
@@ -456,8 +456,10 @@ mod tests {
         assert!(font.private_for(4).is_none());
         // The Top DICT keeps 12 operands (ROS 3, CIDCount, FontBBox 4,
         // charset, CharStrings, FDSelect, FDArray); the Font DICTs 3 each;
-        // their Private DICTs 6 and 4. And two Font DICTs, and a byte a glyph.
-        let held = 28 * size_of::<Number>() + 2 * size_of::<FontDict<'_>>() + 4;
+        // their Private DICTs 6 and 4. And two Font DICTs, a byte a glyph,
+        // and the charset's rows.
+        let held =
+            28 * size_of::<Number>() + 2 * size_of::<FontDict<'_>>() + 4 + 4 * CHARSET_ROW_BYTES;
         assert_eq!(font.held(), held);
         assert_eq!(budget.working_used(), held);
     }
@@ -471,6 +473,7 @@ mod tests {
         for fd_select in [fd_select_0(&fds), ranges] {
             let mut font = Built::cid();
             font.charstrings = vec![vec![14]; 6];
+            font.top[1] = entry(&[6], Operator::CidCount);
             font.charset = Some(fixture::charset_0(&[1, 2, 3, 4, 5]));
             font.cid.as_mut().unwrap().fd_select = Some(fd_select);
             let built = font.build();
@@ -492,12 +495,20 @@ mod tests {
     #[test]
     fn fdselect_charges_its_format_its_entries_or_ranges_and_its_rows() {
         let glyphs = 6;
-        let read = |fd_select: Vec<u8>| {
+        // Six glyphs named by CIDs 0 to 5, so nothing but FDSelect differs.
+        let six = || {
             let mut font = Built::cid();
             font.charstrings = vec![vec![14]; glyphs];
+            font.top[1] = entry(&[6], Operator::CidCount);
+            font.charset = Some(fixture::charset_0(&[1, 2, 3, 4, 5]));
+            font
+        };
+        let read = |fd_select: Vec<u8>| {
+            let mut font = six();
             font.cid.as_mut().unwrap().fd_select = Some(fd_select);
             let built = font.build();
-            let (font, _, budget) = read_font(&built.data, Limits::DEFAULT);
+            let (font, faults, budget) = read_font(&built.data, Limits::DEFAULT);
+            assert_eq!(faults, []);
             let held = font.unwrap().held();
             (budget.work_used(), held)
         };
@@ -510,8 +521,7 @@ mod tests {
         // One Font DICT without FDSelect has no table: no format, no
         // entries, no rows, and no byte a glyph.
         let one = |fd_select: Option<Vec<u8>>| {
-            let mut font = Built::cid();
-            font.charstrings = vec![vec![14]; glyphs];
+            let mut font = six();
             let cid = font.cid.as_mut().unwrap();
             cid.font_dicts.truncate(1);
             cid.fd_select = fd_select;

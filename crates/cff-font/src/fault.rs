@@ -114,13 +114,15 @@ pub enum Fault {
     #[error("a real number of more than 19 significant digits")]
     DecimalDigits,
     /// A SID past 64,999, the largest Table 2 gives a string, the rest being
-    /// an implementation's own (§10). It's kept, and its string is looked
-    /// up as any SID's. Placed at the operand.
+    /// an implementation's own (§10), in a DICT or a name-keyed font's
+    /// charset (never a CIDFont's, whose names are CIDs). It's kept, and its
+    /// string is looked up as any SID's. Placed at the operand, or at the
+    /// charset's entry or range that names the glyph.
     #[error("SID {}, past the 64,999 the format gives strings", .0.get())]
     SidPastMax(Sid),
     /// A SID that names no string: past the standard strings and the String
-    /// INDEX's (§10). It's kept, and its string is `None`. Placed at the
-    /// operand.
+    /// INDEX's (§10), in a DICT or a name-keyed font's charset. It's kept,
+    /// and its string is `None`. Placed as [`Fault::SidPastMax`] is.
     #[error("SID {}, which names no string", .0.get())]
     NoString(Sid),
     /// `ROS` or `SyntheticBase` isn't the Top DICT's first operator, which
@@ -164,6 +166,50 @@ pub enum Fault {
     /// [`Error::Missing`](crate::Error::Missing).) Placed at the Top DICT.
     #[error("a CIDFont without FDSelect")]
     NoFdSelect,
+
+    // A charset's faults (§§11, 13).
+    /// A CIDFont's charset is a predefined one, by its ID or by the default,
+    /// ISOAdobe, of a Top DICT without `charset`, where a CIDFont's is its
+    /// own (§13): it's read as given, its SIDs taken as CIDs. Placed at the
+    /// Top DICT's `charset` entry, or at the Top DICT where it has none.
+    #[error("a CIDFont of a predefined charset")]
+    CidFontPredefinedCharset,
+    /// A predefined charset names fewer glyphs than the font has, where a
+    /// font may use one only where it names each of the font's glyphs
+    /// (§13): the glyphs past those it names are unnamed. Placed as
+    /// [`Fault::CidFontPredefinedCharset`] is.
+    #[error("a charset of {named} glyphs for a font of {glyphs}")]
+    CharsetShort {
+        /// How many glyphs the charset names, `.notdef` among them.
+        named: usize,
+        /// How many the font has.
+        glyphs: usize,
+    },
+    /// A charset of format 1 or 2's last range names glyphs past the
+    /// font's last, where its ranges cover the font's glyphs (§13): what it
+    /// names past them is set aside. Placed at the range.
+    #[error("a charset range past the font's glyphs")]
+    CharsetLong,
+    /// A charset of format 1 or 2's range would name glyphs of the font
+    /// past SID or CID 65,535, the last its Card16 holds (Tables 19, 21):
+    /// those glyphs are unnamed, and the range still counts them, so the
+    /// glyphs of the ranges after it are the format's. Placed at the range.
+    #[error("a charset range past SID or CID 65,535")]
+    CharsetRange,
+    /// A SID or a CID the charset gives a glyph that it gave a glyph before
+    /// it, where each glyph's is its own (§11), `.notdef`'s 0 among them.
+    /// Both are named by it, and the glyph it names is the first, the lower
+    /// GID ([`Charset::sid_to_gid`](crate::Charset::sid_to_gid),
+    /// [`Charset::cid_to_gid`](crate::Charset::cid_to_gid)). Placed at the
+    /// later glyph's entry or range.
+    #[error("SID or CID {0} given to a glyph before")]
+    RepeatedGlyph(u16),
+    /// A CIDFont's charset gives a glyph a CID at or past its Top DICT's
+    /// `CIDCount` (Table 10; 8,720 by default), the number of CIDs its
+    /// character collection has. It's kept. Placed at the charset's entry
+    /// or range that gives it.
+    #[error("CID {0}, at or past the CIDFont's CIDCount")]
+    CidPastCount(u16),
 }
 
 /// One of the structures CFF data is laid out in, as Technical Note #5176's
@@ -396,11 +442,17 @@ mod tests {
             Fault::EmptyRange => 19,
             Fault::SentinelPastGlyphs => 20,
             Fault::NoFdSelect => 21,
+            Fault::CidFontPredefinedCharset => 22,
+            Fault::CharsetShort { .. } => 23,
+            Fault::CharsetLong => 24,
+            Fault::CharsetRange => 25,
+            Fault::RepeatedGlyph(_) => 26,
+            Fault::CidPastCount(_) => 27,
         }
     }
 
     /// How many [`variant`] numbers.
-    const FAULTS: usize = 22;
+    const FAULTS: usize = 28;
 
     /// Each fault, made by a fixture of its own, at the place the builder
     /// says: the set's read, then its first font's where the fixture is a
@@ -494,6 +546,31 @@ mod tests {
         });
         let fd_select = |font: &fixture::FontAt, offset: usize| {
             Place::new(Structure::FdSelect, font.fd_select.unwrap() + offset)
+        };
+        // A font of `font`'s, changed.
+        let changed = |mut font: Font, change: &dyn Fn(&mut Font)| {
+            change(&mut font);
+            font.build()
+        };
+        let cid_predefined = changed(Font::cid(), &|font| font.charset = None);
+        let short = changed(Font::default(), &|font| {
+            font.charstrings = vec![vec![14]; 230];
+        });
+        let long = changed(Font::default(), &|font| {
+            font.charset = Some(fixture::charset_1(&[(1, 5)]));
+        });
+        let range = changed(Font::cid(), &|font| {
+            font.top[1] = entry(&[65_536], Operator::CidCount);
+            font.charset = Some(fixture::charset_2(&[(65_534, 2)]));
+        });
+        let repeated_glyph = changed(Font::cid(), &|font| {
+            font.charset = Some(fixture::charset_0(&[1, 1, 3]));
+        });
+        let past_count = changed(Font::cid(), &|font| {
+            font.charset = Some(fixture::charset_0(&[1, 2, 4]));
+        });
+        let charset = |font: &fixture::FontAt, offset: usize| {
+            Place::new(Structure::Charset, font.charset.unwrap() + offset)
         };
 
         let last = |entries: &[usize]| *entries.last().unwrap();
@@ -672,6 +749,45 @@ mod tests {
                 no_fd_select.data.clone(),
                 true,
                 vec![(top_dict(no_fd_select.top), Fault::NoFdSelect)],
+            ),
+            (
+                cid_predefined.data.clone(),
+                true,
+                vec![(
+                    top_dict(cid_predefined.top),
+                    Fault::CidFontPredefinedCharset,
+                )],
+            ),
+            (
+                short.data.clone(),
+                true,
+                vec![(
+                    top_dict(short.top),
+                    Fault::CharsetShort {
+                        named: 229,
+                        glyphs: 230,
+                    },
+                )],
+            ),
+            (
+                long.data.clone(),
+                true,
+                vec![(charset(&long, 1), Fault::CharsetLong)],
+            ),
+            (
+                range.data.clone(),
+                true,
+                vec![(charset(&range, 1), Fault::CharsetRange)],
+            ),
+            (
+                repeated_glyph.data.clone(),
+                true,
+                vec![(charset(&repeated_glyph, 1 + 2), Fault::RepeatedGlyph(1))],
+            ),
+            (
+                past_count.data.clone(),
+                true,
+                vec![(charset(&past_count, 1 + 4), Fault::CidPastCount(4))],
             ),
         ];
         let mut made_each = [false; FAULTS];

@@ -13,11 +13,12 @@ use core::mem::size_of;
 
 use crate::dict::{Decimal, Dict, Number, Operands, Operator, Table, VARIANTS};
 use crate::fixture::{self, Font, Operand, Set, entry, entry_of, int, op, real};
-use crate::font::FONT_DICT_BYTES;
+use crate::font::{CHARSET_ROW_BYTES, FONT_DICT_BYTES};
 use crate::limits::Caps;
 use crate::{
-    Budget, DICT_OPERANDS, Error, Exhausted, FONT_DICTS, Fault, FontSet, Index, Limits, Place,
-    PredefinedCharset, PredefinedEncoding, Private, Ros, Sid, Sink, Subrs,
+    Budget, CharsetFormat, DICT_OPERANDS, Error, Exhausted, FONT_DICTS, Fault, FontSet, Index,
+    Limits, Place, PredefinedCharset, PredefinedEncoding, Private, Ros, Sid, Sink, Structure,
+    Subrs,
 };
 
 /// A font set's reading of any bytes keeps its promises: it doesn't panic; it
@@ -39,7 +40,8 @@ use crate::{
 /// one unit short of either refused, as is a budget from the input where the
 /// read took more; and every lookup of the font inside the data, each DICT's
 /// entries what their operators take and of their DICT's own, each glyph's
-/// Font DICT one the font has and its Private DICT that Font DICT's.
+/// Font DICT one the font has and its Private DICT that Font DICT's, and its
+/// charset's lookups each other's inverse ([`charset_views`]).
 pub fn container(data: &[u8]) {
     let (quiet, budget) = read(data, Limits::DEFAULT, ());
     let mut first: Option<(Place, Fault)> = None;
@@ -250,6 +252,7 @@ struct Reading<'a> {
     font_dicts: Vec<Entries>,
     privates: Vec<(Entries, Option<SubrsAt>)>,
     fds: Vec<Option<u8>>,
+    charset: (CharsetFormat, Vec<Option<u16>>),
     held: usize,
 }
 
@@ -281,8 +284,10 @@ fn reading<'a>(read: &Result<crate::Font<'a>, Error>) -> Result<Reading<'a>, Err
         let local = private.local_subrs().map(subrs_at);
         (entries(private.dict()), local)
     };
-    // Each glyph's Font DICT, and one past the last glyph's.
+    // Each glyph's Font DICT and name, and one past the last glyph's.
     let gids = (0..=font.glyph_count()).filter_map(|gid| u16::try_from(gid).ok());
+    let charset = font.charset();
+    let name = |gid| charset.sid(gid).map(Sid::get).or(charset.cid(gid));
     Ok(Reading {
         index: font.index(),
         name: font.name(),
@@ -297,7 +302,8 @@ fn reading<'a>(read: &Result<crate::Font<'a>, Error>) -> Result<Reading<'a>, Err
             .map(entries)
             .collect(),
         privates: fds.filter_map(|fd| font.private(fd)).map(private).collect(),
-        fds: gids.map(|gid| font.fd_index(gid)).collect(),
+        fds: gids.clone().map(|gid| font.fd_index(gid)).collect(),
+        charset: (charset.format(), gids.map(name).collect()),
         held: font.held(),
     })
 }
@@ -331,7 +337,7 @@ fn font(set: &FontSet<'_>, index: usize, caps: Caps, data: &[u8]) {
     }
     match quiet {
         Ok(font) => {
-            font_views(set, &font, index, caps, data);
+            font_views(set, &font, index, caps, data, &every);
             let mut budget = budget;
             font.release(&mut budget);
             assert_eq!(
@@ -390,10 +396,18 @@ fn font(set: &FontSet<'_>, index: usize, caps: Caps, data: &[u8]) {
     }
 }
 
-/// What [`container`] holds of a font it read: every part where the DICTs
-/// say and inside the data, each DICT's entries what their operators take,
-/// and the memory it holds its kept operands'.
-fn font_views(set: &FontSet<'_>, font: &crate::Font<'_>, index: usize, caps: Caps, data: &[u8]) {
+/// What [`container`] holds of a font it read with the faults `every`: every
+/// part where the DICTs say and inside the data, each DICT's entries what
+/// their operators take, and the memory it holds its kept operands' and its
+/// tables'.
+fn font_views(
+    set: &FontSet<'_>,
+    font: &crate::Font<'_>,
+    index: usize,
+    caps: Caps,
+    data: &[u8],
+    every: &[(Place, Fault)],
+) {
     assert_eq!(font.index(), index);
     assert_eq!(Some(font.name()), set.name(index));
     let top = font.top_dict();
@@ -496,7 +510,120 @@ fn font_views(set: &FontSet<'_>, font: &crate::Font<'_>, index: usize, caps: Cap
         let private = font.private(0).expect("a name-keyed font's Private");
         kept += private_views(top, private, cap, data, charstring_type);
     }
+    held += charset_views(font, every, data);
     assert_eq!(font.held(), kept * size_of::<Number>() + held);
+}
+
+/// What [`container`] holds of a font's charset, read with the faults
+/// `every`: the format its Top DICT's `charset` says; each glyph named by a
+/// SID, or a CIDFont's by a CID, alone, GID 0 by 0, a predefined charset's
+/// glyph by its SID, and a name-keyed glyph's name its SID's string; each
+/// glyph's name naming it, or a glyph before it of the same name with a
+/// fault; a glyph unnamed only with a fault that says why, and none past the
+/// last; a name the data or the ends give naming a glyph of that name, or
+/// none; and a SID's faults a name-keyed font's alone, a CID's a CIDFont's.
+/// Giving the working memory the charset holds.
+fn charset_views(font: &crate::Font<'_>, every: &[(Place, Fault)], data: &[u8]) -> usize {
+    let charset = font.charset();
+    let glyphs = font.glyph_count();
+    assert_eq!(charset.glyph_count(), glyphs);
+    let cid = font.is_cid();
+    let operand = font.top_dict().integer(Operator::Charset);
+    let operand = operand.and_then(|operand| usize::try_from(operand).ok());
+    let operand = operand.expect("the read holds charset to a whole number");
+    let predefined = PredefinedCharset::from_id(operand);
+    let held = match predefined {
+        Some(predefined) => {
+            assert_eq!(charset.format(), CharsetFormat::Predefined(predefined));
+            0
+        }
+        None => {
+            let formats = [
+                CharsetFormat::Format0,
+                CharsetFormat::Format1,
+                CharsetFormat::Format2,
+            ];
+            assert_eq!(
+                Some(charset.format()),
+                formats.get(usize::from(data[operand])).copied()
+            );
+            glyphs * CHARSET_ROW_BYTES
+        }
+    };
+    let name = |gid: u16| match cid {
+        true => charset.cid(gid),
+        false => charset.sid(gid).map(Sid::get),
+    };
+    let glyph = |name: u16| match cid {
+        true => charset.cid_to_gid(name),
+        false => charset.sid_to_gid(Sid::new(name)),
+    };
+    let mut repeated: Vec<u16> = (every.iter())
+        .filter_map(|&(_, fault)| match fault {
+            Fault::RepeatedGlyph(name) => Some(name),
+            _ => None,
+        })
+        .collect();
+    repeated.sort_unstable();
+    let unnamed = every.iter().any(|&(_, fault)| match predefined {
+        Some(_) => matches!(fault, Fault::CharsetShort { .. }),
+        None => fault == Fault::CharsetRange,
+    });
+    for gid in (0..glyphs).filter_map(|gid| u16::try_from(gid).ok()) {
+        match cid {
+            true => assert_eq!((charset.sid(gid), font.glyph_name(gid)), (None, None)),
+            false => assert_eq!(charset.cid(gid), None),
+        }
+        let Some(named) = name(gid) else {
+            assert!(gid > 0 && unnamed, "glyph {gid} unnamed with no fault");
+            continue;
+        };
+        if let Some(predefined) = predefined {
+            assert_eq!(predefined.sid(gid), Some(Sid::new(named)));
+        }
+        assert!(gid > 0 || named == 0, "GID 0 is {named}");
+        let first = glyph(named).expect("a glyph's name names a glyph");
+        assert!(first <= gid, "{named} names {first}, not {gid} before it");
+        assert_eq!(name(first), Some(named));
+        if first < gid {
+            assert!(repeated.binary_search(&named).is_ok(), "{named} twice");
+        }
+        if !cid {
+            assert_eq!(font.glyph_name(gid), font.string(Sid::new(named)));
+        }
+    }
+    if let Ok(past) = u16::try_from(glyphs) {
+        assert_eq!((charset.sid(past), charset.cid(past)), (None, None));
+        assert_eq!(font.glyph_name(past), None);
+    }
+    let ends = [
+        0, 1, 228, 229, 390, 391, 8_719, 8_720, 64_999, 65_000, 65_535,
+    ];
+    let from_data = data
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&n| u16::from_be_bytes(n));
+    for n in ends.into_iter().chain(from_data.take(64)) {
+        if let Some(gid) = glyph(n) {
+            assert!(usize::from(gid) < glyphs);
+            assert_eq!(name(gid), Some(n));
+        }
+        match cid {
+            true => assert_eq!(charset.sid_to_gid(Sid::new(n)), None),
+            false => assert_eq!(charset.cid_to_gid(n), None),
+        }
+    }
+    for &(place, fault) in every {
+        match fault {
+            Fault::SidPastMax(_) | Fault::NoString(_) if place.structure == Structure::Charset => {
+                assert!(!cid, "{fault:?} in a CIDFont's charset");
+            }
+            Fault::CidPastCount(_) => assert!(cid, "{fault:?} in a name-keyed font"),
+            _ => {}
+        }
+    }
+    held
 }
 
 /// What [`container`] holds of a Private DICT, `dict`'s, a Top DICT's or a
@@ -588,13 +715,20 @@ fn subrs_views(subrs: Subrs<'_>, charstring_type: i32) {
 ///
 /// The input is read as a run of choices, a byte each and 0 past its end: the
 /// header's size and the INDEXes' offset size; the set's strings and global
-/// subrs; the glyphs' charstrings; whether it's a CIDFont, and a CIDFont's
-/// `ROS`, its Font DICTs (1 to 4, now and then 256), its FDSelect's format, 0
-/// or 3, and each glyph's Font DICT; for each operator of the Top DICT a
+/// subrs; the glyphs' charstrings; whether it's a CIDFont; its charset: a
+/// name-keyed font's the default, a predefined one or one of its own, a
+/// CIDFont's its own, each of the font's own of format 0, 1 or 2 and of
+/// distinct names, SIDs the set names or CIDs to 65,535, in runs of one to
+/// four in order with gaps of up to three between them, the runs now and
+/// then in reverse; a CIDFont's `ROS`, its Font DICTs (1 to 4, now and then
+/// 256), its FDSelect's format, 0 or 3, and each glyph's Font DICT; for each
+/// operator of the Top DICT a
 /// builder may give, whether it's given (a CIDFont's of Table 10 too), and its
 /// operands: each an integer in the shortest form or the five-byte one, or a
-/// real; a SID one the set names, a boolean 0 or 1, a count an integer, a
-/// matrix six, a box four, an array or a delta 1 to 48; and for each Font
+/// real; a SID one the set names, a boolean 0 or 1, a count an integer (a
+/// CIDFont's CIDCount past its charset's CIDs, and given where they pass the
+/// default's), a matrix six, a box four, an array or a delta 1 to 48; and for
+/// each Font
 /// DICT, a name-keyed font's one Private DICT, its local subrs (now and then
 /// 1,239 or 1,240 of them, either side of §16's first step), the same of its
 /// own operators (a CIDFont's of Tables 9 and 10), and of its Private DICT's;
@@ -676,10 +810,49 @@ impl Choices<'_> {
     /// An integer from 0 below `bound`, in either form.
     fn integer_below(&mut self, bound: u16) -> Operand {
         let n = i32::from(self.u16() % bound);
+        self.integer(n)
+    }
+
+    /// An integer from `least` to `most`, in either form.
+    fn integer_in(&mut self, least: u32, most: u32) -> Operand {
+        let n = least + self.i32().cast_unsigned() % (most - least + 1);
+        self.integer(i32::try_from(n).expect("an integer of the choices"))
+    }
+
+    /// `n` in either form.
+    fn integer(&mut self, n: i32) -> Operand {
         match self.byte() % 2 {
             0 => Operand::Int(n),
             _ => Operand::Long(n),
         }
+    }
+
+    /// The names of `glyphs` glyphs past `.notdef`, distinct, from 1 to
+    /// `last`: in runs of one to four names in order, with gaps of up to three
+    /// before each, from the first `last` leaves room for, from anywhere, or
+    /// from up to 256; and the runs now and then in reverse.
+    fn names(&mut self, glyphs: usize, last: u16) -> Vec<u16> {
+        // Each name takes up to four: itself and the gap before its run.
+        let room = u32::from(last) + 1 - 4 * u32::try_from(glyphs).unwrap();
+        let mut next = match self.byte() % 4 {
+            0 => room,
+            1 => 1 + u32::from(self.u16()) % room,
+            _ => 1 + u32::from(self.byte()) % room,
+        };
+        let mut runs = Vec::new();
+        let mut left = glyphs;
+        while left > 0 {
+            next += u32::from(self.byte() % 4);
+            let count = (1 + usize::from(self.byte() % 4)).min(left);
+            runs.push((next..).take(count));
+            next += u32::try_from(count).unwrap();
+            left -= count;
+        }
+        if self.byte() % 2 == 1 {
+            runs.reverse();
+        }
+        let names = runs.into_iter().flatten();
+        names.map(|name| u16::try_from(name).unwrap()).collect()
     }
 }
 
@@ -697,6 +870,83 @@ struct Shape {
     font_dicts: Vec<FontDictShape>,
     /// A CIDFont's FDSelect: its format, 0 or 3, and each glyph's Font DICT.
     fd_select: Option<(u8, Vec<u8>)>,
+    /// Its charset.
+    charset: CharsetShape,
+}
+
+/// A charset's shape.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum CharsetShape {
+    /// No `charset` operator: ISOAdobe.
+    Default,
+    /// A predefined charset's ID.
+    Predefined(PredefinedCharset),
+    /// One of the font's own, by offset: its format, and each glyph's name
+    /// from GID 1.
+    Own(u8, Vec<u16>),
+}
+
+impl CharsetShape {
+    /// Its format as the font's read gives it.
+    fn format(&self) -> CharsetFormat {
+        match *self {
+            CharsetShape::Default => CharsetFormat::Predefined(PredefinedCharset::IsoAdobe),
+            CharsetShape::Predefined(predefined) => CharsetFormat::Predefined(predefined),
+            CharsetShape::Own(0, _) => CharsetFormat::Format0,
+            CharsetShape::Own(1, _) => CharsetFormat::Format1,
+            CharsetShape::Own(..) => CharsetFormat::Format2,
+        }
+    }
+
+    /// Glyph `gid`'s name, of a font that has it.
+    fn name(&self, gid: u16) -> u16 {
+        let predefined = match *self {
+            _ if gid == 0 => return 0,
+            CharsetShape::Own(_, ref names) => return names[usize::from(gid) - 1],
+            CharsetShape::Default => PredefinedCharset::IsoAdobe,
+            CharsetShape::Predefined(predefined) => predefined,
+        };
+        predefined
+            .sid(gid)
+            .expect("a glyph the charset names")
+            .get()
+    }
+
+    /// Its bytes where it's the font's own: format 0's names, or formats 1's
+    /// and 2's ranges, each the longest run of names in order its nLeft holds.
+    fn bytes(&self) -> Option<Vec<u8>> {
+        let CharsetShape::Own(format, names) = self else {
+            return None;
+        };
+        if *format == 0 {
+            return Some(fixture::charset_0(names));
+        }
+        let most = match format {
+            1 => u16::from(u8::MAX),
+            _ => u16::MAX,
+        };
+        let mut ranges: Vec<(u16, u16)> = Vec::new();
+        for &name in names {
+            match ranges.last_mut() {
+                Some((first, left))
+                    if *left < most
+                        && u32::from(*first) + u32::from(*left) + 1 == u32::from(name) =>
+                {
+                    *left += 1;
+                }
+                _ => ranges.push((name, 0)),
+            }
+        }
+        Some(match format {
+            1 => {
+                let ranges = ranges
+                    .iter()
+                    .map(|&(first, left)| (first, u8::try_from(left).unwrap()));
+                fixture::charset_1(&ranges.collect::<Vec<_>>())
+            }
+            _ => fixture::charset_2(&ranges),
+        })
+    }
 }
 
 /// A Font DICT's shape: its entries, its Private DICT's, and its local
@@ -736,7 +986,28 @@ impl Shape {
         let charstrings = input.objects(1, 8);
         let sids = u16::try_from(391 + strings.len()).unwrap();
         let cid = input.byte() % 2 == 1;
-        let dict = |tables: &[Table], input: &mut Choices<'_>| {
+        let named = charstrings.len() - 1;
+        let charset = match (cid, input.byte() % 4) {
+            (false, 0) => CharsetShape::Default,
+            (false, 1) => {
+                let id = usize::from(input.byte() % 3);
+                CharsetShape::Predefined(PredefinedCharset::from_id(id).unwrap())
+            }
+            // A name-keyed font's SIDs the set names, a CIDFont's CIDs any.
+            _ => {
+                let format = input.byte() % 3;
+                let last = if cid { u16::MAX } else { sids - 1 };
+                CharsetShape::Own(format, input.names(named, last))
+            }
+        };
+        // A CIDFont's CIDCount takes its CIDs, and none of a Font DICT's.
+        let cids = match &charset {
+            CharsetShape::Own(_, names) if cid => {
+                names.iter().max().map_or(1, |&most| u32::from(most) + 1)
+            }
+            _ => 0,
+        };
+        let dict = |tables: &[Table], cids: u32, input: &mut Choices<'_>| {
             let mut entries = Vec::new();
             for &operator in VARIANTS {
                 let chosen = tables.contains(&operator.table())
@@ -750,7 +1021,7 @@ impl Shape {
                 let operands = match (operator, operator.operands()) {
                     (_, Operands::Boolean) => vec![Operand::Int(i32::from(input.byte() % 2))],
                     (_, Operands::Sid) => vec![input.integer_below(sids)],
-                    (Operator::CidCount, _) => vec![input.integer_below(u16::MAX)],
+                    (Operator::CidCount, _) => vec![input.integer_in(cids, 65_536)],
                     (Operator::FontMatrix, _) => (0..6).map(|_| input.number()).collect(),
                     (Operator::FontBBox, _) => (0..4).map(|_| input.number()).collect(),
                     (_, Operands::Array | Operands::Delta) => {
@@ -775,8 +1046,8 @@ impl Shape {
         let (top, font_dicts, fd_select) = match cid {
             false => {
                 let subrs = subrs(input);
-                let top = dict(&[Table::TopDict], input);
-                let private = dict(&[Table::PrivateDict], input);
+                let top = dict(&[Table::TopDict], 0, input);
+                let private = dict(&[Table::PrivateDict], 0, input);
                 let font_dicts = vec![FontDictShape {
                     entries: Vec::new(),
                     private,
@@ -799,12 +1070,20 @@ impl Shape {
                 let fds = charstrings.iter().map(|_| fd(input)).collect();
                 let tables = [Table::TopDict, Table::CidFont];
                 let mut top = vec![(Operator::Ros, ros)];
-                top.extend(dict(&tables, input));
+                top.extend(dict(&tables, cids, input));
+                // CIDs past the default CIDCount's take one of the font's.
+                let given = top
+                    .iter()
+                    .any(|&(operator, _)| operator == Operator::CidCount);
+                if cids > 8_720 && !given {
+                    let count = input.integer_in(cids, 65_536);
+                    top.push((Operator::CidCount, vec![count]));
+                }
                 let font_dicts = (0..count)
                     .map(|_| FontDictShape {
                         subrs: subrs(input),
-                        entries: dict(&tables, input),
-                        private: dict(&[Table::PrivateDict], input),
+                        entries: dict(&tables, 0, input),
+                        private: dict(&[Table::PrivateDict], 0, input),
                     })
                     .collect();
                 (top, font_dicts, Some((format, fds)))
@@ -819,6 +1098,7 @@ impl Shape {
             top,
             font_dicts,
             fd_select,
+            charset,
         }
     }
 
@@ -836,8 +1116,12 @@ impl Shape {
             global_subrs: self.global_subrs.clone(),
             ..Font::default().set
         };
-        let top = entries(&self.top);
+        let mut top: Vec<Vec<u8>> = entries(&self.top);
+        if let CharsetShape::Predefined(predefined) = self.charset {
+            top.push(entry(&[i32::from(predefined.id())], Operator::Charset));
+        }
         let charstrings = self.charstrings.clone();
+        let charset = self.charset.bytes();
         let font = match (&self.fd_select, &self.font_dicts[..]) {
             (None, [one]) => Font {
                 set,
@@ -845,6 +1129,7 @@ impl Shape {
                 charstrings,
                 private: entries(&one.private),
                 subrs: one.subrs.clone(),
+                charset,
                 ..Font::default()
             },
             (Some((format, fds)), font_dicts) => {
@@ -866,12 +1151,11 @@ impl Shape {
                         fixture::fd_select_3(&ranges, sentinel)
                     }
                 };
-                let cids: Vec<u16> = (1..).take(charstrings.len() - 1).collect();
                 Font {
                     set,
                     top,
                     charstrings,
-                    charset: Some(fixture::charset_0(&cids)),
+                    charset,
                     private_entry: false,
                     private: Vec::new(),
                     cid: Some(fixture::Cid {
@@ -921,11 +1205,12 @@ impl Shape {
         let global = font.global_subrs().index().iter();
         assert!(global.eq(self.global_subrs.iter().map(Vec::as_slice)));
         let mut held = 0;
-        // CharStrings, and Private's two or a CIDFont's charset, FDSelect
-        // and FDArray.
+        // charset where it's given, CharStrings, and Private's two or a
+        // CIDFont's FDSelect and FDArray.
+        let charset = usize::from(self.charset != CharsetShape::Default);
         let (more, operands) = match self.fd_select {
-            None => (2, 3),
-            Some(_) => (4, 4),
+            None => (2 + charset, 3 + charset),
+            Some(_) => (3 + charset, 3 + charset),
         };
         let mut kept = holds(font.top_dict(), &self.top, more) + operands;
         assert_eq!(font.fd_count(), self.font_dicts.len());
@@ -960,6 +1245,32 @@ impl Shape {
                 assert_eq!(font.fd_index(gid), Some(fd));
             }
             held += self.font_dicts.len() * FONT_DICT_BYTES + fds.len();
+        }
+        // Each glyph named as the shape names it, by its SID or its CID
+        // alone, and its name naming it; none past the last.
+        let charset = font.charset();
+        assert_eq!(charset.format(), self.charset.format());
+        let glyphs = u16::try_from(self.charstrings.len()).unwrap();
+        for gid in 0..glyphs {
+            let name = self.charset.name(gid);
+            match font.is_cid() {
+                true => {
+                    assert_eq!((charset.cid(gid), charset.sid(gid)), (Some(name), None));
+                    assert_eq!(charset.cid_to_gid(name), Some(gid));
+                    assert_eq!(font.glyph_name(gid), None);
+                }
+                false => {
+                    let sid = Sid::new(name);
+                    assert_eq!((charset.sid(gid), charset.cid(gid)), (Some(sid), None));
+                    assert_eq!(charset.sid_to_gid(sid), Some(gid));
+                    let string = font.glyph_name(gid).expect("a string the set names");
+                    assert_eq!(Some(string), set.string(sid));
+                }
+            }
+        }
+        assert_eq!((charset.sid(glyphs), charset.cid(glyphs)), (None, None));
+        if let CharsetShape::Own(..) = self.charset {
+            held += self.charstrings.len() * CHARSET_ROW_BYTES;
         }
         assert_eq!(font.held(), kept * size_of::<Number>() + held);
     }
@@ -1425,6 +1736,108 @@ pub fn seeds() -> Vec<Seed> {
     );
     let cut = point(Operator::FdSelect, 0, built.len(), &[3, 0, 2, 0, 0, 0]);
     seed("cid-fdselect-cut", cut, false);
+
+    // Clean charsets: a name-keyed font's of each format, naming a standard
+    // string's glyphs and one of the set's own; each predefined one, of as
+    // many glyphs as it names; and a CIDFont's of formats 1 and 2, to CID
+    // 65,535.
+    let named = |glyphs: usize, charset: Option<Vec<u8>>, top: Vec<Vec<u8>>| {
+        let mut font = font();
+        font.set.strings.push(b"Fixture.alt".to_vec());
+        font.charstrings = vec![vec![14]; glyphs];
+        font.charset = charset;
+        font.top.extend(top);
+        font
+    };
+    let ranges = [(34, 2), (394, 0), (66, 0)];
+    let own = [
+        ("charset-0", fixture::charset_0(&[34, 35, 36, 394, 66])),
+        ("charset-1", fixture::charset_1(&ranges)),
+        (
+            "charset-2",
+            fixture::charset_2(&ranges.map(|(first, left)| (first, left.into()))),
+        ),
+    ];
+    for (name, charset) in own {
+        seed(name, named(6, Some(charset), Vec::new()).build().data, true);
+    }
+    for (name, predefined) in [
+        ("charset-iso-adobe", PredefinedCharset::IsoAdobe),
+        ("charset-expert", PredefinedCharset::Expert),
+        ("charset-expert-subset", PredefinedCharset::ExpertSubset),
+    ] {
+        let glyphs = usize::from(predefined.glyph_count());
+        let id = entry(&[i32::from(predefined.id())], Operator::Charset);
+        seed(name, named(glyphs, None, vec![id]).build().data, true);
+    }
+    let cid_charset = |cid_count: i32, charset: Vec<u8>| {
+        let mut font = Font::cid();
+        font.top[1] = entry(&[cid_count], Operator::CidCount);
+        font.charset = Some(charset);
+        font
+    };
+    let cid_1 = cid_charset(8_720, fixture::charset_1(&[(1_000, 2)]));
+    seed("cid-charset-1", cid_1.build().data, true);
+    let cid_2 = cid_charset(65_536, fixture::charset_2(&[(7, 0), (65_534, 1)]));
+    seed("cid-charset-2", cid_2.build().data, true);
+
+    // A charset's fault each.
+    let faulty = [
+        ("charset-cid-predefined", {
+            let mut font = Font::cid();
+            font.charset = None;
+            font
+        }),
+        ("charset-short", named(230, None, Vec::new())),
+        (
+            "charset-long",
+            named(2, Some(fixture::charset_1(&[(34, 5)])), Vec::new()),
+        ),
+        (
+            "charset-range",
+            cid_charset(65_536, fixture::charset_2(&[(65_534, 2)])),
+        ),
+        (
+            "charset-repeated",
+            cid_charset(4, fixture::charset_0(&[1, 1, 3])),
+        ),
+        (
+            "charset-cid-past-count",
+            cid_charset(4, fixture::charset_0(&[1, 2, 4])),
+        ),
+        (
+            "charset-sid-past-max",
+            named(2, Some(fixture::charset_0(&[65_000])), Vec::new()),
+        ),
+        (
+            "charset-no-string",
+            named(2, Some(fixture::charset_0(&[395])), Vec::new()),
+        ),
+    ];
+    // A charset's error each: a format past 2; the data cut in format 0's
+    // last entry, a name-keyed font's charset being its last structure; and
+    // its offset past the data's end, five bytes before its operator.
+    let errors = [(
+        "charset-format-3",
+        named(2, Some(vec![3, 0, 34]), Vec::new()),
+    )];
+    for (name, font) in faulty.into_iter().chain(errors) {
+        seed(name, font.build().data, false);
+    }
+    let whole = named(3, Some(fixture::charset_0(&[34, 35])), Vec::new()).build();
+    seed(
+        "charset-cut",
+        whole.data[..whole.data.len() - 1].to_vec(),
+        false,
+    );
+    let mut data = whole.data.clone();
+    let code = op(Operator::Charset);
+    let at = (5..data.len())
+        .find(|&at| data[at..].starts_with(&code) && data[at - 5] == 29)
+        .expect("the charset entry");
+    let past = i32::try_from(data.len() + 1).unwrap();
+    data[at - 4..at].copy_from_slice(&past.to_be_bytes());
+    seed("charset-past-data", data, false);
     out
 }
 
@@ -1973,8 +2386,12 @@ mod tests {
 
     /// The built body's choices reach what it promises to choose: every
     /// operator it may give, each operand's form, the subrs either side of
-    /// §16's first step, and a CIDFont's FDSelect in both formats, a range
-    /// of the last glyph alone among them, of 1, 4 and 256 Font DICTs.
+    /// §16's first step, a CIDFont's FDSelect in both formats, a range of the
+    /// last glyph alone among them, of 1, 4 and 256 Font DICTs; and a
+    /// name-keyed font's charset of every kind, the default, each predefined
+    /// one and each format of its own, a CIDFont's of each format, CIDs past
+    /// 65,500 and past the default CIDCount's, ranges of more than one name,
+    /// and runs in reverse.
     #[test]
     fn the_built_bodys_choices_reach_every_entry_and_form() {
         let mut state = 0x0cff_c401_ce5e_ed07_u64;
@@ -1984,10 +2401,30 @@ mod tests {
         let mut formats = [false; 2];
         let mut font_dict_counts = Vec::new();
         let mut one_glyph_last = false;
+        let mut charsets = Vec::new();
+        let mut cids = Vec::new();
+        let (mut ranges, mut reversed) = (false, false);
         for _ in 0..1024 {
             let len = (xorshift(&mut state) % 512) as usize;
             let data: Vec<u8> = (0..len).map(|_| xorshift(&mut state) as u8).collect();
             let shape = Shape::choose(&mut Choices { data: &data, at: 0 });
+            let cid = shape.fd_select.is_some();
+            let kind = match &shape.charset {
+                CharsetShape::Default => 0,
+                CharsetShape::Predefined(predefined) => 1 + predefined.id(),
+                CharsetShape::Own(format, names) => {
+                    if cid {
+                        cids.extend(names.iter().copied());
+                    }
+                    let pairs = names.windows(2);
+                    ranges |= pairs
+                        .clone()
+                        .any(|pair| pair[0].checked_add(1) == Some(pair[1]));
+                    reversed |= pairs.clone().any(|pair| pair[1] < pair[0]);
+                    4 + format
+                }
+            };
+            charsets.push((cid, kind));
             let font_dicts = shape.font_dicts.iter();
             let dicts = font_dicts.flat_map(|shape| shape.entries.iter().chain(&shape.private));
             for (operator, operands) in shape.top.iter().chain(dicts) {
@@ -2028,6 +2465,14 @@ mod tests {
         for count in [1, 4, FONT_DICTS] {
             assert!(font_dict_counts.contains(&count), "{count} Font DICTs");
         }
+        charsets.sort_unstable();
+        charsets.dedup();
+        let every = (0..7).map(|kind| (false, kind));
+        let expected: Vec<(bool, u8)> = every.chain((4..7).map(|kind| (true, kind))).collect();
+        assert_eq!(charsets, expected);
+        assert!(cids.iter().any(|&cid| cid > 65_500));
+        assert!(cids.iter().any(|&cid| (8_720..=65_500).contains(&cid)));
+        assert!(ranges && reversed);
     }
 
     /// Every seed's font damaged in each byte keeps the promises, for the

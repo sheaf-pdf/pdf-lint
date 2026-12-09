@@ -85,9 +85,10 @@ fn read_fonts_predefined_charsets_are_the_crates() {
 
 /// read-fonts reads each clean seed as the crate does: the set's names and
 /// every SID's string (`v1::Cff`), and each font's glyph count, kind,
-/// charstrings and global subrs, its Font DICTs' count and each glyph's, and
+/// charstrings and global subrs, its Font DICTs' count and each glyph's, its
+/// charset's name of each GID and glyph of each SID or CID a `u16` holds, and
 /// each Private DICT's local subrs and widths (`CffFontRef`, its
-/// `num_subfonts`, `subfont_index` and `subfont`).
+/// `num_subfonts`, `subfont_index`, `charset` and `subfont`).
 ///
 /// What read-fonts means by them, as its `ps/cff/font.rs` reads: a font is
 /// CID-keyed there by its FDArray, not its ROS, and every CIDFont seed has
@@ -98,15 +99,17 @@ fn read_fonts_predefined_charsets_are_the_crates() {
 /// are compared below the glyph count; `Subfont::subrs_offset` counts from
 /// the data's first byte, the Private DICT's offset added, and is 0 without
 /// a `Subrs`; `default_width` is `None` without `defaultWidthX`, and both
-/// widths are floored to integers, as FreeType does; and a subr INDEX's bias
-/// (`subr_bias`) is §16's for Type 2 charstrings, which every seed's are.
+/// widths are floored to integers, as FreeType does; a subr INDEX's bias
+/// (`subr_bias`) is §16's for Type 2 charstrings, which every seed's are;
+/// and a charset's `string_id` is a name-keyed font's SID or a CIDFont's
+/// CID, `glyph_id` a glyph's below the glyph count, the first of its name.
 #[test]
 fn read_fonts_reads_each_clean_seed_as_the_crate_does() {
     use read_fonts::ps::cff::CffFontRef;
     use read_fonts::ps::cff::index::Index;
     use read_fonts::ps::cff::v1::Cff;
 
-    let (mut fonts, mut cid_fonts, mut subfonts) = (0, 0, 0);
+    let (mut fonts, mut cid_fonts, mut subfonts, mut charsets) = (0, 0, 0, 0);
     for seed in crate::fuzz::seeds().into_iter().filter(|seed| seed.clean) {
         let data = &seed.data[..];
         let name = seed.name;
@@ -140,6 +143,25 @@ fn read_fonts_reads_each_clean_seed_as_the_crate_does() {
                 let ours = u16::try_from(gid).ok().and_then(|gid| ours.charstring(gid));
                 assert_eq!(theirs.charstrings().get(gid), ours, "{name} glyph {gid}");
             }
+            let (charset, their_charset) = (ours.charset(), theirs.charset().unwrap());
+            for n in 0..=u16::MAX {
+                let (named, glyph) = match ours.is_cid() {
+                    true => (charset.cid(n), charset.cid_to_gid(n)),
+                    false => (
+                        charset.sid(n).map(Sid::get),
+                        charset.sid_to_gid(Sid::new(n)),
+                    ),
+                };
+                let their_name = their_charset.string_id(GlyphId::new(u32::from(n)));
+                assert_eq!(their_name.map(ps::Sid::to_u16), named, "{name} GID {n}");
+                let their_glyph = their_charset.glyph_id(ps::Sid::new(n));
+                assert_eq!(
+                    their_glyph.map(GlyphId::to_u32),
+                    glyph.map(u32::from),
+                    "{name} name {n}"
+                );
+            }
+            charsets += 1;
             let (global, their_global) = (ours.global_subrs(), theirs.global_subrs());
             assert_eq!(
                 their_global.count() as usize,
@@ -191,9 +213,11 @@ fn read_fonts_reads_each_clean_seed_as_the_crate_does() {
             fonts += 1;
         }
     }
-    // The 18 clean seeds hold 21 fonts: two of two, and one of three; four
-    // CIDFonts among them, of 2, 2, 1 and 256 Font DICTs.
-    assert!(fonts >= 21, "{fonts} fonts compared");
-    assert!(cid_fonts >= 4, "{cid_fonts} CIDFonts compared");
-    assert!(subfonts >= 17 + 261, "{subfonts} Private DICTs compared");
+    // The 26 clean seeds hold 29 fonts: two of two, and one of three; six
+    // CIDFonts among them, of 2, 2, 1, 256, 2 and 2 Font DICTs. Each font's
+    // charset is compared.
+    assert!(fonts >= 29, "{fonts} fonts compared");
+    assert!(cid_fonts >= 6, "{cid_fonts} CIDFonts compared");
+    assert!(subfonts >= 23 + 265, "{subfonts} Private DICTs compared");
+    assert_eq!(charsets, fonts);
 }
