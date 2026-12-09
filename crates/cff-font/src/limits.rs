@@ -1,0 +1,491 @@
+//! What a call may spend, [`Limits`] through a [`Budget`], and the numbers
+//! reading stops at whatever it's given, the Technical Notes' own.
+//!
+//! The crate's docs say the four kinds of limit the crate keeps, in its
+//! "Bounds" section: this module is private, so rustdoc shows its docs nowhere.
+//! The first kind is the caller's, here. The third kind's constants are here
+//! too, crate-private with the `Caps` seam until the readers that stop at them
+//! make them public. The second and fourth come with their readers.
+
+/// What one call may spend: the caller's bounds on what hostile input may cost.
+///
+/// Made from [`Limits::DEFAULT`] and the `with_*` builders, and spent through a
+/// [`Budget`] ([`Budget::new`]).
+///
+/// ```
+/// use cff_font::Limits;
+///
+/// let limits = Limits::DEFAULT.with_work(1 << 20).with_working(16 << 20);
+/// assert_eq!(limits.work, 1 << 20);
+/// assert_eq!(limits.output, Limits::DEFAULT.output);
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct Limits {
+    /// The most bytes one output the crate writes may come to: a cap on each
+    /// output alone, not a charge on the budget. Nothing in this version writes
+    /// an output, so nothing reads it yet.
+    pub output: usize,
+    /// The most bytes of working memory a call may hold at once: the tables,
+    /// maps and sets a reader builds beside the data, charged as they're made
+    /// ([`Budget::charge_working`]) and given back as they're let go
+    /// ([`Budget::release_working`]). The data itself, which the caller holds,
+    /// isn't charged.
+    pub working: usize,
+    /// The most units of work a call may do in all ([`Budget::charge_work`]): a
+    /// bound on its time, which a font's loops and subroutine calls could
+    /// otherwise make as long as they liked.
+    pub work: u64,
+}
+
+impl Limits {
+    /// The default limits: 64 MiB an output, 128 MiB of working memory, and
+    /// 2^26 units of work. An output has room for a CJK font's CFF data, some
+    /// 16 MB, four times over.
+    pub const DEFAULT: Limits = Limits {
+        output: 64 << 20,
+        working: 128 << 20,
+        work: 1 << 26,
+    };
+
+    /// Sets [`Limits::output`] to `bytes`.
+    #[must_use]
+    pub const fn with_output(mut self, bytes: usize) -> Limits {
+        self.output = bytes;
+        self
+    }
+
+    /// Sets [`Limits::working`] to `bytes`.
+    #[must_use]
+    pub const fn with_working(mut self, bytes: usize) -> Limits {
+        self.working = bytes;
+        self
+    }
+
+    /// Sets [`Limits::work`] to `units`.
+    #[must_use]
+    pub const fn with_work(mut self, units: u64) -> Limits {
+        self.work = units;
+        self
+    }
+}
+
+impl Default for Limits {
+    fn default() -> Limits {
+        Limits::DEFAULT
+    }
+}
+
+/// What one call has spent of its [`Limits`]: the working memory it holds now,
+/// and the units of work it has done.
+///
+/// One is made a call and handed down as `&mut Budget` through its parts, so
+/// that what they spend together stays under one ceiling; a caller that wants
+/// one ceiling across calls passes the same one to each. It's `Clone` and not
+/// `Copy`, so that a budget is never charged as a copy by mistake, the
+/// caller's left unspent.
+///
+/// ```
+/// use cff_font::{Budget, Exhausted, Limits};
+///
+/// let mut budget = Budget::new(Limits::DEFAULT.with_working(1024));
+/// budget.charge_working(1000).unwrap();
+/// assert_eq!(
+///     budget.charge_working(25),
+///     Err(Exhausted::Working { used: 1000, requested: 25, limit: 1024 }),
+/// );
+/// budget.release_working(1000);
+/// assert_eq!(budget.working_remaining(), 1024);
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Budget {
+    limits: Limits,
+    working: usize,
+    work: u64,
+}
+
+impl Budget {
+    /// A budget with nothing spent of `limits`.
+    #[must_use]
+    pub const fn new(limits: Limits) -> Budget {
+        Budget {
+            limits,
+            working: 0,
+            work: 0,
+        }
+    }
+
+    /// The limits it's spent against.
+    #[must_use]
+    pub const fn limits(&self) -> Limits {
+        self.limits
+    }
+
+    /// Charges `units` of work.
+    ///
+    /// # Errors
+    ///
+    /// [`Exhausted::Work`] where the work used and `units` would pass
+    /// [`Limits::work`], or overflow a `u64`; what's used is left as it was.
+    pub fn charge_work(&mut self, units: u64) -> Result<(), Exhausted> {
+        match self.work.checked_add(units) {
+            Some(next) if next <= self.limits.work => {
+                self.work = next;
+                Ok(())
+            }
+            _ => Err(Exhausted::Work {
+                used: self.work,
+                requested: units,
+                limit: self.limits.work,
+            }),
+        }
+    }
+
+    /// Charges `bytes` of working memory, held until they're released
+    /// ([`Budget::release_working`]).
+    ///
+    /// # Errors
+    ///
+    /// [`Exhausted::Working`] where the bytes held and `bytes` would pass
+    /// [`Limits::working`], or overflow a `usize`; what's held is left as it
+    /// was.
+    pub fn charge_working(&mut self, bytes: usize) -> Result<(), Exhausted> {
+        match self.working.checked_add(bytes) {
+            Some(next) if next <= self.limits.working => {
+                self.working = next;
+                Ok(())
+            }
+            _ => Err(Exhausted::Working {
+                used: self.working,
+                requested: bytes,
+                limit: self.limits.working,
+            }),
+        }
+    }
+
+    /// Gives back `bytes` of working memory charged for something let go, down
+    /// to none held at the least: a release of more than is held gives back
+    /// what is.
+    pub fn release_working(&mut self, bytes: usize) {
+        self.working = self.working.saturating_sub(bytes);
+    }
+
+    /// The units of work charged so far.
+    #[must_use]
+    pub const fn work_used(&self) -> u64 {
+        self.work
+    }
+
+    /// The units of work left before [`Budget::charge_work`] refuses.
+    #[must_use]
+    pub const fn work_remaining(&self) -> u64 {
+        self.limits.work.saturating_sub(self.work)
+    }
+
+    /// The bytes of working memory held now.
+    #[must_use]
+    pub const fn working_used(&self) -> usize {
+        self.working
+    }
+
+    /// The bytes of working memory left before [`Budget::charge_working`]
+    /// refuses.
+    #[must_use]
+    pub const fn working_remaining(&self) -> usize {
+        self.limits.working.saturating_sub(self.working)
+    }
+}
+
+impl Default for Budget {
+    fn default() -> Budget {
+        Budget::new(Limits::DEFAULT)
+    }
+}
+
+/// A charge a [`Budget`] refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
+#[non_exhaustive]
+pub enum Exhausted {
+    /// The call's work ran out ([`Budget::charge_work`]).
+    #[error("work budget exceeded ({used} + {requested} > {limit} units)")]
+    Work {
+        /// The units already charged.
+        used: u64,
+        /// The units asked for.
+        requested: u64,
+        /// The call's work ([`Limits::work`]).
+        limit: u64,
+    },
+    /// The call's working memory ran out ([`Budget::charge_working`]).
+    #[error("working memory budget exceeded ({used} + {requested} > {limit} bytes)")]
+    Working {
+        /// The bytes already held.
+        used: usize,
+        /// The bytes asked for.
+        requested: usize,
+        /// The call's working memory ([`Limits::working`]).
+        limit: usize,
+    },
+}
+
+// Where the Technical Notes stop (the third kind). Each is the crate's own
+// until the reader that stops at it makes it public, its docs saying what
+// happens past it: the DICT reader takes `DICT_OPERANDS`, the charstring
+// analyzer the rest. Until then nothing in a plain or a fuzzing build reads
+// them, the tests alone, so they're allowed to be dead outside the tests, and
+// each reader removes the allowance from what it takes.
+
+/// The most operands a DICT operator may take (Technical Note #5176, §4).
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) const DICT_OPERANDS: usize = 48;
+
+/// The most arguments a Type 2 charstring's stack may hold (Technical Note
+/// #5177, Appendix B).
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) const ARGUMENT_STACK: usize = 48;
+
+/// The most stem hints a Type 2 charstring may declare, horizontal and
+/// vertical together (Technical Note #5177, Appendix B).
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) const STEM_HINTS: usize = 96;
+
+/// How deep a Type 2 charstring's subroutine calls may nest (Technical Note
+/// #5177, Appendix B).
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) const SUBR_DEPTH: usize = 10;
+
+/// The most bytes a Type 2 charstring may be (Technical Note #5177, Appendix
+/// B).
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) const CHARSTRING_BYTES: usize = 65_535;
+
+/// The most elements a Type 2 charstring's transient array may hold (Technical
+/// Note #5177, Appendix B).
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) const TRANSIENT_ARRAY: usize = 32;
+
+/// The Technical Notes' limits as a value of the crate's own: the public paths
+/// read under [`Caps::DEFAULT`], and the tests and fuzz bodies set them small
+/// to reach what's past them.
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Caps {
+    /// [`DICT_OPERANDS`].
+    pub(crate) dict_operands: usize,
+    /// [`ARGUMENT_STACK`].
+    pub(crate) argument_stack: usize,
+    /// [`STEM_HINTS`].
+    pub(crate) stem_hints: usize,
+    /// [`SUBR_DEPTH`].
+    pub(crate) subr_depth: usize,
+    /// [`CHARSTRING_BYTES`].
+    pub(crate) charstring_bytes: usize,
+    /// [`TRANSIENT_ARRAY`].
+    pub(crate) transient_array: usize,
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+impl Caps {
+    /// The constants themselves.
+    pub(crate) const DEFAULT: Caps = Caps {
+        dict_operands: DICT_OPERANDS,
+        argument_stack: ARGUMENT_STACK,
+        stem_hints: STEM_HINTS,
+        subr_depth: SUBR_DEPTH,
+        charstring_bytes: CHARSTRING_BYTES,
+        transient_array: TRANSIENT_ARRAY,
+    };
+}
+
+#[cfg(test)]
+mod tests {
+    use std::string::ToString;
+
+    use super::*;
+
+    #[test]
+    fn work_is_charged_to_its_limit_and_refused_past_it() {
+        let mut budget = Budget::new(Limits::DEFAULT.with_work(10));
+        budget.charge_work(4).unwrap();
+        budget.charge_work(6).unwrap();
+        assert_eq!(budget.work_used(), 10);
+        assert_eq!(budget.work_remaining(), 0);
+        let before = budget.clone();
+        assert_eq!(
+            budget.charge_work(1),
+            Err(Exhausted::Work {
+                used: 10,
+                requested: 1,
+                limit: 10
+            })
+        );
+        assert_eq!(budget, before, "a refused charge changes nothing");
+        budget.charge_work(0).unwrap();
+        assert_eq!(budget, before, "a charge of nothing is taken at the limit");
+    }
+
+    #[test]
+    fn working_memory_is_charged_to_its_limit_and_refused_past_it() {
+        let mut budget = Budget::new(Limits::DEFAULT.with_working(100));
+        budget.charge_working(100).unwrap();
+        assert_eq!(budget.working_used(), 100);
+        assert_eq!(budget.working_remaining(), 0);
+        let before = budget.clone();
+        assert_eq!(
+            budget.charge_working(1),
+            Err(Exhausted::Working {
+                used: 100,
+                requested: 1,
+                limit: 100
+            })
+        );
+        assert_eq!(budget, before, "a refused charge changes nothing");
+
+        // One past the limit from nothing held is refused too.
+        let mut fresh = Budget::new(Limits::DEFAULT.with_working(100));
+        assert!(fresh.charge_working(101).is_err());
+        assert_eq!(fresh.working_used(), 0);
+    }
+
+    #[test]
+    fn the_largest_charges_are_refused_without_overflow() {
+        // Past the limit with nothing used.
+        let mut budget = Budget::default();
+        let before = budget.clone();
+        assert_eq!(
+            budget.charge_work(u64::MAX),
+            Err(Exhausted::Work {
+                used: 0,
+                requested: u64::MAX,
+                limit: Limits::DEFAULT.work
+            })
+        );
+        assert_eq!(
+            budget.charge_working(usize::MAX),
+            Err(Exhausted::Working {
+                used: 0,
+                requested: usize::MAX,
+                limit: Limits::DEFAULT.working
+            })
+        );
+        assert_eq!(budget, before);
+
+        // Where the limits are the largest, a sum that overflows is refused.
+        let mut open = Budget::new(Limits::DEFAULT.with_work(u64::MAX).with_working(usize::MAX));
+        open.charge_work(1).unwrap();
+        open.charge_working(1).unwrap();
+        let before = open.clone();
+        assert_eq!(
+            open.charge_work(u64::MAX),
+            Err(Exhausted::Work {
+                used: 1,
+                requested: u64::MAX,
+                limit: u64::MAX
+            })
+        );
+        assert_eq!(
+            open.charge_working(usize::MAX),
+            Err(Exhausted::Working {
+                used: 1,
+                requested: usize::MAX,
+                limit: usize::MAX
+            })
+        );
+        assert_eq!(open, before);
+        open.charge_work(u64::MAX - 1).unwrap();
+        open.charge_working(usize::MAX - 1).unwrap();
+        assert_eq!(open.work_remaining(), 0);
+        assert_eq!(open.working_remaining(), 0);
+    }
+
+    #[test]
+    fn a_release_past_what_is_held_leaves_none_held() {
+        let mut budget = Budget::new(Limits::DEFAULT.with_working(64));
+        budget.charge_working(40).unwrap();
+        budget.release_working(15);
+        assert_eq!(budget.working_used(), 25);
+        assert_eq!(budget.working_remaining(), 39);
+        budget.release_working(usize::MAX);
+        assert_eq!(budget.working_used(), 0);
+        assert_eq!(budget.working_remaining(), 64);
+        budget.release_working(1);
+        assert_eq!(budget.working_used(), 0);
+        // What's given back may be charged again.
+        budget.charge_working(64).unwrap();
+        assert_eq!(budget.working_remaining(), 0);
+    }
+
+    #[test]
+    fn the_defaults_are_the_constants() {
+        assert_eq!(Limits::default(), Limits::DEFAULT);
+        assert_eq!(Limits::DEFAULT.output, 64 << 20);
+        assert_eq!(Limits::DEFAULT.working, 128 << 20);
+        assert_eq!(Limits::DEFAULT.work, 1 << 26);
+        assert_eq!(Budget::default(), Budget::new(Limits::DEFAULT));
+        let budget = Budget::default();
+        assert_eq!(budget.limits(), Limits::DEFAULT);
+        assert_eq!(budget.work_used(), 0);
+        assert_eq!(budget.working_used(), 0);
+        assert_eq!(budget.work_remaining(), Limits::DEFAULT.work);
+        assert_eq!(budget.working_remaining(), Limits::DEFAULT.working);
+    }
+
+    #[test]
+    fn each_builder_sets_its_own_field_alone() {
+        let d = Limits::DEFAULT;
+        let output = d.with_output(7);
+        assert_eq!(
+            (output.output, output.working, output.work),
+            (7, d.working, d.work)
+        );
+        let working = d.with_working(8);
+        assert_eq!(
+            (working.output, working.working, working.work),
+            (d.output, 8, d.work)
+        );
+        let work = d.with_work(9);
+        assert_eq!(
+            (work.output, work.working, work.work),
+            (d.output, d.working, 9)
+        );
+        let all = d.with_output(1).with_working(2).with_work(3);
+        assert_eq!((all.output, all.working, all.work), (1, 2, 3));
+        assert_eq!(Budget::new(all).limits(), all);
+    }
+
+    #[test]
+    fn the_caps_are_the_technical_notes_numbers() {
+        assert_eq!(DICT_OPERANDS, 48);
+        assert_eq!(ARGUMENT_STACK, 48);
+        assert_eq!(STEM_HINTS, 96);
+        assert_eq!(SUBR_DEPTH, 10);
+        assert_eq!(CHARSTRING_BYTES, 65_535);
+        assert_eq!(TRANSIENT_ARRAY, 32);
+        let caps = Caps::DEFAULT;
+        assert_eq!(caps.dict_operands, 48);
+        assert_eq!(caps.argument_stack, 48);
+        assert_eq!(caps.stem_hints, 96);
+        assert_eq!(caps.subr_depth, 10);
+        assert_eq!(caps.charstring_bytes, 65_535);
+        assert_eq!(caps.transient_array, 32);
+    }
+
+    #[test]
+    fn a_refusal_says_its_numbers() {
+        let work = Exhausted::Work {
+            used: 3,
+            requested: 5,
+            limit: 7,
+        };
+        assert_eq!(work.to_string(), "work budget exceeded (3 + 5 > 7 units)");
+        let working = Exhausted::Working {
+            used: 11,
+            requested: 13,
+            limit: 17,
+        };
+        assert_eq!(
+            working.to_string(),
+            "working memory budget exceeded (11 + 13 > 17 bytes)"
+        );
+    }
+}

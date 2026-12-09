@@ -2,7 +2,7 @@
 # what CI checks, but pdf-structure's tests on Windows (CI's
 # `structure-windows` job), which no recipe runs.
 
-# The oldest Rust pdf-tokenizer, pdf-filters, pdf-crypt,
+# The oldest Rust pdf-tokenizer, pdf-filters, pdf-crypt, cff-font,
 # pdf-objects, pdf-structure, pdf-content-streams, pdf-semantics, pdf-color,
 # pdf-images, pdf-fonts, pdf-gfx, pdf-annots, pdf-forms, pdf-raster,
 # pdf-linearize, pdfs, pdf-arlington and pdf-lint support, from their
@@ -11,6 +11,7 @@
 tokenizer_msrv := `grep -m1 '^rust-version' crates/pdf-tokenizer/Cargo.toml | cut -d'"' -f2`
 filters_msrv := `grep -m1 '^rust-version' crates/pdf-filters/Cargo.toml | cut -d'"' -f2`
 crypt_msrv := `grep -m1 '^rust-version' crates/pdf-crypt/Cargo.toml | cut -d'"' -f2`
+cff_font_msrv := `grep -m1 '^rust-version' crates/cff-font/Cargo.toml | cut -d'"' -f2`
 objects_msrv := `grep -m1 '^rust-version' crates/pdf-objects/Cargo.toml | cut -d'"' -f2`
 structure_msrv := `grep -m1 '^rust-version' crates/pdf-structure/Cargo.toml | cut -d'"' -f2`
 content_msrv := `grep -m1 '^rust-version' crates/pdf-content-streams/Cargo.toml | cut -d'"' -f2`
@@ -46,7 +47,7 @@ pdfium_build := "8152"
 # The crates that read no file (AGENTS.md's zero-io class, which the
 # layering test, crates/pdf-fixtures/tests/layers.rs, holds this list to),
 # whose libraries `zero-io` lints.
-zero_io := "pdf-tokenizer pdf-filters pdf-crypt pdf-objects pdf-semantics pdf-content-streams pdf-color pdf-images pdf-fonts pdf-gfx pdf-annots pdf-forms pdf-raster pdf-linearize pdf-arlington"
+zero_io := "pdf-tokenizer pdf-filters pdf-crypt cff-font pdf-objects pdf-semantics pdf-content-streams pdf-color pdf-images pdf-fonts pdf-gfx pdf-annots pdf-forms pdf-raster pdf-linearize pdf-arlington"
 
 # The crates' PDFium cases, each a crate's tests/pdfium.
 pdfium_sets := "crates/pdf-tokenizer/tests/pdfium crates/pdf-objects/tests/pdfium crates/pdf-structure/tests/pdfium crates/pdf-content-streams/tests/pdfium crates/pdf-semantics/tests/pdfium crates/pdf-color/tests/pdfium crates/pdf-fonts/tests/pdfium crates/pdf-gfx/tests/pdfium crates/pdf-annots/tests/pdfium crates/pdf-forms/tests/pdfium crates/pdf-linearize/tests/pdfium"
@@ -510,8 +511,15 @@ tokenizer-no-std:
 tokenizer-core-only:
     cargo +nightly build --locked -p pdf-tokenizer --target thumbv6m-none-eabi -Z build-std=core
 
+# Build cff-font for a target without std, which must be installed
+# (`rustup target add thumbv6m-none-eabi`): the crate alone, as the
+# workspace's other members turn on thiserror's std, which would hide a use
+# of std from it.
+cff-font-no-std:
+    cargo build --locked -p cff-font --target thumbv6m-none-eabi
+
 # Cross-platform, no_std, core-only and release-archive builds.
-targets: dist structure-cross lint-cross tokenizer-no-std tokenizer-core-only
+targets: dist structure-cross lint-cross tokenizer-no-std tokenizer-core-only cff-font-no-std
 
 # Package a crate as a publish would, in a target directory of its own,
 # target/<the crate's name without `pdf-`>-package, made fresh each time (a
@@ -632,6 +640,9 @@ filters-package: (_package "pdf-filters")
 # Package pdf-crypt as a publish would; `_package` says what's checked.
 crypt-package: (_package "pdf-crypt")
 
+# Package cff-font as a publish would; `_package` says what's checked.
+cff-font-package: (_package "cff-font")
+
 # Package pdf-color as a publish would, pdf-objects and pdf-filters beside it
 # while the versions they name aren't published; `_package` says what's checked.
 color-package: (_package "pdf-color" "pdf-objects" "pdf-filters")
@@ -716,7 +727,7 @@ arlington-package: (_package "pdf-arlington" "pdf-objects" "pdf-color" "pdf-filt
 lint-package: (_package "pdf-lint" "pdf-objects" "pdf-filters" "pdf-crypt" "pdf-color" "pdf-structure" "pdf-content-streams" "pdf-semantics" "pdf-fonts" "pdf-linearize" "pdf-arlington")
 
 # Package every published crate as a publish would; `_package` says what's checked.
-package: tokenizer-package objects-package filters-package crypt-package color-package images-package structure-package content-streams-package semantics-package fonts-package gfx-package annots-package forms-package raster-package linearize-package pdfs-package arlington-package lint-package
+package: tokenizer-package objects-package filters-package crypt-package cff-font-package color-package images-package structure-package content-streams-package semantics-package fonts-package gfx-package annots-package forms-package raster-package linearize-package pdfs-package arlington-package lint-package
 
 # Check the tokenizer's public API against the version published on
 # crates.io, with cargo-semver-checks, which must be installed (CI installs
@@ -839,6 +850,11 @@ filters-msrv:
 crypt-msrv:
     cargo +{{ crypt_msrv }} nextest run --locked -p pdf-crypt
     cargo +{{ crypt_msrv }} test --locked -p pdf-crypt --doc
+
+# Test cff-font on its oldest supported Rust, which must be installed.
+cff-font-msrv:
+    cargo +{{ cff_font_msrv }} nextest run --locked -p cff-font
+    cargo +{{ cff_font_msrv }} test --locked -p cff-font --doc
 
 # Test pdf-objects on its oldest supported Rust, which must be installed,
 # with default features and with `filters`.
@@ -1028,7 +1044,7 @@ lint-msrv:
     cargo +{{ lint_msrv }} test --locked -p pdf-lint --no-default-features --doc
 
 # Test every crate on its oldest supported Rust.
-msrv: tokenizer-msrv filters-msrv crypt-msrv objects-msrv structure-msrv content-msrv semantics-msrv color-msrv images-msrv fonts-msrv fonts-cmaps-msrv gfx-msrv gfx-cmaps-msrv annots-msrv annots-cmaps-msrv forms-msrv forms-cmaps-msrv raster-msrv raster-cmaps-msrv linearize-msrv pdfs-msrv arlington-msrv lint-msrv
+msrv: tokenizer-msrv filters-msrv crypt-msrv cff-font-msrv objects-msrv structure-msrv content-msrv semantics-msrv color-msrv images-msrv fonts-msrv fonts-cmaps-msrv gfx-msrv gfx-cmaps-msrv annots-msrv annots-cmaps-msrv forms-msrv forms-cmaps-msrv raster-msrv raster-cmaps-msrv linearize-msrv pdfs-msrv arlington-msrv lint-msrv
 
 # Fuzz a target for a while, on nightly with cargo-fuzz: `tokenize`, the
 # tokenizer, by ISO 32000-2's rules and PDFium's; `filters`, the filters,

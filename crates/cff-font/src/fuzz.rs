@@ -1,0 +1,184 @@
+//! What the fuzz bodies check, which the unit tests check too: a budget's
+//! promises under any series of charges and releases. It's compiled only for
+//! tests and under cargo-fuzz's `--cfg fuzzing`.
+
+use crate::{Budget, Exhausted, Limits};
+
+/// A budget's promises under any series of charges and releases: none panics,
+/// what's used never passes its limit, a charge within the limit is taken
+/// whole, and a refused one changes nothing.
+///
+/// The first three bytes are the limits, small so that charges reach them:
+/// the work, the working memory and the output. Each two bytes after them are
+/// a step, what it does and how much: a charge of work or of working memory, a
+/// release of working memory, or a charge of either within `u8::MAX` of the
+/// largest a `u64` or a `usize` holds.
+pub fn limits(data: &[u8]) {
+    spend(data);
+}
+
+/// Which outcomes a run of [`limits`] met: a charge of work taken, one
+/// refused, a charge of working memory taken, one refused.
+type Met = [bool; 4];
+
+/// [`limits`]' body, saying which outcomes it met, so that its test can hold
+/// the seeded inputs to reaching each.
+fn spend(data: &[u8]) -> Met {
+    let (head, steps) = data.split_at(data.len().min(3));
+    let limit = |i: usize| head.get(i).copied().unwrap_or(0);
+    let limits = Limits::DEFAULT
+        .with_work(u64::from(limit(0)))
+        .with_working(usize::from(limit(1)))
+        .with_output(usize::from(limit(2)));
+    let mut budget = Budget::new(limits);
+    let mut met = [false; 4];
+    let (steps, _) = steps.as_chunks::<2>();
+    for &[kind, amount] in steps {
+        let before = budget.clone();
+        match kind % 5 {
+            0 => {
+                let taken = work(&mut budget, &before, u64::from(amount));
+                met[usize::from(!taken)] = true;
+            }
+            1 => {
+                let taken = working(&mut budget, &before, usize::from(amount));
+                met[2 + usize::from(!taken)] = true;
+            }
+            2 => {
+                budget.release_working(usize::from(amount));
+                assert_eq!(
+                    budget.working_used(),
+                    before.working_used().saturating_sub(usize::from(amount))
+                );
+                assert_eq!(budget.work_used(), before.work_used());
+            }
+            3 => {
+                let taken = work(&mut budget, &before, u64::MAX - u64::from(amount));
+                met[usize::from(!taken)] = true;
+            }
+            _ => {
+                let taken = working(&mut budget, &before, usize::MAX - usize::from(amount));
+                met[2 + usize::from(!taken)] = true;
+            }
+        }
+        assert_eq!(budget.limits(), limits);
+        assert!(budget.work_used() <= limits.work);
+        assert!(budget.working_used() <= limits.working);
+        assert_eq!(budget.work_remaining(), limits.work - budget.work_used());
+        assert_eq!(
+            budget.working_remaining(),
+            limits.working - budget.working_used()
+        );
+    }
+    met
+}
+
+/// Charges `units` of work, holds the budget to what it promises of it, and
+/// says whether the charge was taken.
+fn work(budget: &mut Budget, before: &Budget, units: u64) -> bool {
+    let fits = before
+        .work_used()
+        .checked_add(units)
+        .is_some_and(|next| next <= before.limits().work);
+    match budget.charge_work(units) {
+        Ok(()) => {
+            assert!(fits, "a charge past the limit was taken");
+            assert_eq!(budget.work_used(), before.work_used() + units);
+            assert_eq!(budget.working_used(), before.working_used());
+            true
+        }
+        Err(refused) => {
+            assert!(!fits, "a charge within the limit was refused");
+            assert_eq!(
+                refused,
+                Exhausted::Work {
+                    used: before.work_used(),
+                    requested: units,
+                    limit: before.limits().work,
+                }
+            );
+            assert_eq!(*budget, *before, "a refused charge changed the budget");
+            false
+        }
+    }
+}
+
+/// Charges `bytes` of working memory, holds the budget to what it promises of
+/// it, and says whether the charge was taken.
+fn working(budget: &mut Budget, before: &Budget, bytes: usize) -> bool {
+    let fits = before
+        .working_used()
+        .checked_add(bytes)
+        .is_some_and(|next| next <= before.limits().working);
+    match budget.charge_working(bytes) {
+        Ok(()) => {
+            assert!(fits, "a charge past the limit was taken");
+            assert_eq!(budget.working_used(), before.working_used() + bytes);
+            assert_eq!(budget.work_used(), before.work_used());
+            true
+        }
+        Err(refused) => {
+            assert!(!fits, "a charge within the limit was refused");
+            assert_eq!(
+                refused,
+                Exhausted::Working {
+                    used: before.working_used(),
+                    requested: bytes,
+                    limit: before.limits().working,
+                }
+            );
+            assert_eq!(*budget, *before, "a refused charge changed the budget");
+            false
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::vec::Vec;
+
+    use super::*;
+
+    /// A plain generator: what's fuzzed only has to vary, and a seed gives the
+    /// same inputs each run.
+    fn xorshift(state: &mut u64) -> u64 {
+        *state ^= *state << 13;
+        *state ^= *state >> 7;
+        *state ^= *state << 17;
+        *state
+    }
+
+    #[test]
+    fn the_limits_body_keeps_its_promises_on_seeded_inputs() {
+        assert_eq!(spend(&[]), [false; 4]);
+        limits(&[0, 0, 0]);
+        let mut state = 0x0cff_f0e7_5eed_0001_u64;
+        let mut met = [false; 4];
+        for _ in 0..4096 {
+            let len = (xorshift(&mut state) % 64) as usize;
+            let data: Vec<u8> = (0..len).map(|_| xorshift(&mut state) as u8).collect();
+            for (all, one) in met.iter_mut().zip(spend(&data)) {
+                *all |= one;
+            }
+        }
+        assert_eq!(
+            met, [true; 4],
+            "the seeded inputs take and refuse charges of both kinds"
+        );
+    }
+
+    #[test]
+    fn the_largest_charges_are_refused_by_the_body_too() {
+        // A step of kind 3 and one of kind 4, amount 0: `u64::MAX` and
+        // `usize::MAX` against limits of 255.
+        assert_eq!(
+            spend(&[255, 255, 255, 3, 0, 4, 0]),
+            [false, true, false, true]
+        );
+        // Kinds 0 and 1 at the limits exactly, then one past each.
+        assert_eq!(
+            spend(&[7, 9, 0, 0, 7, 1, 9, 0, 1, 1, 1]),
+            [true, true, true, true]
+        );
+    }
+}

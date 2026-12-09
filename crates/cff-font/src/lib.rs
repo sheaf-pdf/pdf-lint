@@ -1,0 +1,146 @@
+//! Adobe's Compact Font Format (CFF, Technical Note #5176) and its Type 2
+//! charstrings (Technical Note #5177), for untrusted input, in safe `no_std`
+//! Rust.
+//!
+//! This version reads no font yet. It holds what a call is bounded by,
+//! [`Limits`] spent through a [`Budget`], and the types a reader's faults are
+//! given in, a [`Place`] in the data's [`Structure`] and a [`Sink`].
+//!
+//! ```
+//! use cff_font::{Budget, Error, Exhausted, Limits, Place, Sink, Structure};
+//!
+//! // A call's budget, here of 100 units of work, spent through its parts.
+//! let mut budget = Budget::new(Limits::DEFAULT.with_work(100));
+//! budget.charge_work(60).unwrap();
+//! budget.charge_work(40).unwrap();
+//! assert_eq!(budget.work_remaining(), 0);
+//!
+//! // A charge past the limit is refused, and what's spent stays as it was.
+//! let refused = budget.charge_work(1).unwrap_err();
+//! assert_eq!(refused, Exhausted::Work { used: 100, requested: 1, limit: 100 });
+//! assert_eq!(budget.work_used(), 100);
+//! let error = Error::from(refused);
+//! assert_eq!(error.to_string(), "work budget exceeded (100 + 1 > 100 units)");
+//!
+//! // A reader's faults go to a sink of the caller's choosing, each at its place.
+//! #[derive(Debug, PartialEq)]
+//! enum Odd {
+//!     Unsorted,
+//! }
+//! let mut faults: Vec<(Place, Odd)> = Vec::new();
+//! faults.fault(Place::new(Structure::Charset, 120), Odd::Unsorted);
+//! assert_eq!(faults, [(Place::new(Structure::Charset, 120), Odd::Unsorted)]);
+//! ```
+//!
+//! # Bounds
+//!
+//! Every limit the crate keeps is one of four kinds, and only the first is the
+//! caller's to set:
+//!
+//! 1. **What hostile input may cost**, [`Limits`]: the bytes one output may come
+//!    to ([`Limits::output`]), the working memory a call may hold at once
+//!    ([`Limits::working`]), and the units of work a call may do
+//!    ([`Limits::work`]). A call spends them through one [`Budget`], handed
+//!    down as `&mut Budget` through its parts, which a caller may share
+//!    between calls too. A charge past a limit is refused ([`Exhausted`],
+//!    [`Error::Exhausted`]) and leaves what's spent as it was.
+//! 2. **A rule of the API**, a constant: how many glyphs an output may name,
+//!    say.
+//! 3. **Where the Technical Notes stop**, a constant. Technical Note #5176 lets
+//!    a DICT operator take 48 operands at most (§4), and Technical Note #5177
+//!    gives a Type 2 charstring's interpreter its limits (Appendix B): an
+//!    argument stack of 48, 96 stem hints, subroutines nested 10 deep, a
+//!    charstring of 65,535 bytes and a transient array of 32 elements.
+//! 4. **What the code can't do**, a constant: how many digits of a real number
+//!    it reads, say.
+//!
+//! A constant comes with the reader that stops at it, whose docs say what
+//! happens past it, so this version, which has no reader, has none in its API
+//! yet. A unit of work is a step a reader takes over the data, such as an
+//! INDEX's offset, a DICT's entry or a charstring's operator, each reader
+//! saying what it charges; nothing in this version charges the budget but its
+//! caller.
+//!
+//! # Faults and errors
+//!
+//! A departure from the format that a reader can read past is a fault, given
+//! to the call's [`Sink`] with its [`Place`]: `()` wants none, and a reader
+//! skips the work done only for one; an `Option<(Place, F)>` keeps the first;
+//! a `Vec<(Place, F)>` keeps every one. What stops a call is an [`Error`].
+//!
+//! # `no_std`
+//!
+//! This crate is `#![no_std]` with `alloc` and forbids `unsafe` code. Targets
+//! without `std` only need a global allocator.
+
+#![no_std]
+
+extern crate alloc;
+#[cfg(test)]
+extern crate std;
+
+mod error;
+mod fault;
+#[cfg(any(test, fuzzing))]
+#[doc(hidden)]
+pub mod fuzz;
+mod limits;
+
+pub use error::Error;
+pub use fault::{Place, Sink, Structure};
+pub use limits::{Budget, Exhausted, Limits};
+
+// The format's offsets are 32-bit (Technical Note #5176, Table 2) and the
+// crate holds them as a `usize`: a target whose `usize` is narrower doesn't
+// build, rather than cut them.
+const _: () = assert!(usize::BITS >= 32);
+
+/// The README's examples, run as doctests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+pub struct ReadmeDoctests;
+
+#[cfg(test)]
+mod tests {
+    use std::format;
+    use std::vec::Vec;
+
+    /// The README is shown on crates.io and docs.rs, where a path beside
+    /// the crate reaches nothing: its licence links are the repository's
+    /// URLs, the manifest's `repository` and the file, and no link of it
+    /// climbs out of the crate.
+    #[test]
+    fn the_readmes_licence_links_reach_the_files() {
+        let readme = include_str!("../README.md");
+        let repository = env!("CARGO_PKG_REPOSITORY");
+        for file in ["LICENSE-APACHE", "LICENSE-MIT"] {
+            let link = format!("[{file}]({repository}/blob/main/{file})");
+            assert!(
+                readme.contains(&link),
+                "{file}'s link isn't the repository's URL"
+            );
+        }
+        assert!(!readme.contains("](../"), "a link climbs out of the crate");
+    }
+
+    /// The crate doc's example is the README's first, line for line, so that
+    /// what docs.rs shows and what crates.io shows are one example, and each
+    /// runs as a doctest, on Rust 1.92 too.
+    #[test]
+    fn the_crate_docs_example_is_the_readmes_first() {
+        let readme: Vec<&str> = (include_str!("../README.md").lines())
+            .skip_while(|line| *line != "```rust")
+            .skip(1)
+            .take_while(|line| *line != "```")
+            .collect();
+        let doc: Vec<&str> = (include_str!("lib.rs").lines())
+            .map_while(|line| line.strip_prefix("//!"))
+            .map(|line| line.strip_prefix(' ').unwrap_or(line))
+            .skip_while(|line| *line != "```")
+            .skip(1)
+            .take_while(|line| *line != "```")
+            .collect();
+        assert!(readme.len() > 10, "the README's first example: {readme:?}");
+        assert_eq!(doc, readme);
+    }
+}
