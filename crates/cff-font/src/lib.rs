@@ -9,7 +9,8 @@
 //! calls is called by a number a subsetter can rewrite; and gives the
 //! closure of a set of glyphs, the glyphs and subroutines a subset that
 //! keeps them keeps; and writes a subset of a font that keeps a set of
-//! glyphs and the subroutines they call, renumbered. [`FontSet::read`] reads
+//! glyphs and the subroutines they call, renumbered, keyed as the font is or
+//! as a CIDFont of the caller's CIDs. [`FontSet::read`] reads
 //! the [`Header`] and the
 //! Name, Top DICT, String and Global Subr INDEXes (§§6-10), each an
 //! [`Index`], a view of the data whose offsets are checked once, at the read.
@@ -56,7 +57,11 @@
 //! names and codes and its DICTs' entries as the font has them, the
 //! subroutines its glyphs call renumbered most called first, each call's
 //! number written anew, and each structure it writes itself in its smallest
-//! form, giving a [`Subset`], each of its glyphs' GID in the font.
+//! form, giving a [`Subset`], each of its glyphs' GID in the font; or, keyed
+//! by CIDs ([`Keying::Cid`]), a CIDFont of the caller's [`Collection`] whose
+//! glyphs are named by the CIDs the caller gives ([`Cids`]), in their
+//! order, a name-keyed font's Private DICT in a Font DICT of its own, and
+//! its programs the same bytes as under the font's own keying.
 //!
 //! ```
 //! use cff_font::charstring::Width;
@@ -187,7 +192,10 @@
 //! kept for each pass over them, one for each of the set's strings, two for
 //! each of the 256 codes of an encoding it writes, one for each DICT entry
 //! for each pass of its layout, and one for each eight bytes written,
-//! before `out` grows. A font set holds no working memory, as its INDEXes are views of the data,
+//! before `out` grows; keyed by a map of CIDs, ⌈log2 n⌉ for each of the n
+//! glyphs kept, their sort into the order of their CIDs, and keyed by CIDs,
+//! one for each standard string and each of the set's for each of the
+//! collection's two strings it looks for among them. A font set holds no working memory, as its INDEXes are views of the data,
 //! and an encoding none, as its table of 256 codes is inline. A font holds
 //! its DICTs' kept operands, a charset of its own's tables, eight bytes a
 //! glyph, and a CIDFont its Font DICTs and its FDSelect's table, a byte a
@@ -239,7 +247,11 @@
 //! analysis, a charstring the analyzer refuses ([`Refusal`]), charstrings
 //! other than Type 2's, or a glyph the font hasn't; and in a subset, a glyph
 //! kept that the font's charset gives no name a subset can write
-//! ([`Error::Unkeyed`]), or a subset of more than [`OUTPUT_BYTES`]
+//! ([`Error::Unkeyed`]), a map of CIDs shorter than the font
+//! ([`Error::CidMap`]), that gives `.notdef` a CID but 0
+//! ([`Error::NotdefCid`]) or two glyphs kept one CID
+//! ([`Error::CidTwice`]), a `seac` kept in a subset keyed by CIDs
+//! ([`Refusal::SeacInCidFont`]), or a subset of more than [`OUTPUT_BYTES`]
 //! ([`Error::TooLarge`]) or [`Limits::output`] ([`Exhausted::Output`]). A
 //! subset gives no fault of its own, only its closure's. Damage is an error where
 //! it leaves a structure the font is read by unreadable, and a fault where the
@@ -293,7 +305,7 @@ pub use limits::{
 };
 pub use set::{FontSet, Header};
 pub use strings::Sid;
-pub use subset::{Keying, Subset};
+pub use subset::{Cids, Collection, Keying, Subset};
 
 // The format's offsets are 32-bit (Technical Note #5176, Table 2) and the
 // crate holds them as a `usize`: a target whose `usize` is narrower doesn't

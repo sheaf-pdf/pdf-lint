@@ -781,9 +781,12 @@ struct Drawings {
     /// The glyphs read-fonts can't draw in the source, nor so in the
     /// subset, each `NAME glyph GID: ERROR`.
     errors: Vec<String>,
+    /// The subsets keyed by CIDs held to the programs' bytes of the subset
+    /// of the same glyphs under the font's own keying, drawn already.
+    alike: usize,
 }
 
-/// Subsets `font` to `asked` under its source's keying, on a work budget of
+/// Subsets `font` to `asked`, keyed as `keying` says, on a work budget of
 /// 2^24 units (a seed that spends the default's in its closure is refused
 /// at once), and holds read-fonts' drawing of each kept glyph in the subset
 /// to its drawing of the source glyph, `known`'s, from `source`: the same
@@ -793,6 +796,7 @@ fn subset_drawn_as_source(
     name: &str,
     font: &Font<'_>,
     asked: &[u16],
+    keying: crate::Keying<'_>,
     source: &read_fonts::ps::cff::CffFontRef<'_>,
     known: &mut dyn FnMut(u16) -> Drawing,
     drawings: &mut Drawings,
@@ -800,7 +804,7 @@ fn subset_drawn_as_source(
     use read_fonts::ps::cff::CffFontRef;
     let mut out = Vec::new();
     let mut budget = Budget::new(crate::Limits::DEFAULT.with_work(1 << 24));
-    let subset = match font.subset(asked, crate::Keying::Source, &mut budget, (), &mut out) {
+    let subset = match font.subset(asked, keying, &mut budget, (), &mut out) {
         Ok(subset) => subset,
         Err(_) => {
             drawings.refused += 1;
@@ -840,12 +844,15 @@ fn subset_drawn_as_source(
 
 /// read-fonts draws each glyph of every subset of the fixtures and the fuzz
 /// seeds as it draws the source glyph ([`subset_drawn_as_source`]), each
-/// font subset to one glyph, a few, half and all: the subroutines a subset
+/// font subset to one glyph, a few, half and all, under its own keying and
+/// keyed by CIDs, its GIDs and a seeded map: the subroutines a subset
 /// keeps are the closure's, renumbered and their calls written anew, so a
 /// call that reached another subroutine, or a program cut short, would
-/// draw another outline, or another width.
+/// draw another outline, or another width; and a glyph of a name-keyed
+/// font keyed by CIDs is drawn by its one Font DICT's Private DICT.
 #[test]
 fn read_fonts_draws_each_subset_glyph_as_its_source() {
+    use crate::{Cids, Collection, Keying};
     use read_fonts::ps::cff::CffFontRef;
     let mut drawings = Drawings::default();
     let fixtures = crate::subset::tests::fixtures();
@@ -869,24 +876,46 @@ fn read_fonts_draws_each_subset_glyph_as_its_source() {
                 continue;
             };
             let count = font.glyph_count() as u16;
+            let map = crate::subset::tests::seeded_map(usize::from(count), u16::MAX, 7);
+            let keyings = [
+                Keying::Source,
+                Keying::Cid {
+                    cids: Cids::Gid,
+                    collection: Collection::ADOBE_IDENTITY,
+                },
+                Keying::Cid {
+                    cids: Cids::Map(&map),
+                    collection: Collection::new(b"Adobe", b"Japan1", 7),
+                },
+            ];
             for set in crate::subset::tests::sets(count) {
                 let asked: Vec<u16> = set.into_iter().filter(|&gid| gid < count).collect();
-                let mut known = |gid| draw(&source, gid);
-                subset_drawn_as_source(name, &font, &asked, &source, &mut known, &mut drawings);
+                for keying in keyings {
+                    let mut known = |gid| draw(&source, gid);
+                    let drawings = &mut drawings;
+                    subset_drawn_as_source(
+                        name, &font, &asked, keying, &source, &mut known, drawings,
+                    );
+                }
             }
         }
     }
     std::println!("{drawings:?}");
     let Drawings {
         subsets,
+        refused,
         glyphs,
         commands,
         errors,
         ..
     } = drawings;
-    assert!(subsets >= 470, "{subsets} subsets drawn");
-    assert!(glyphs >= 2300, "{glyphs} glyphs drawn");
-    assert!(commands >= 2500, "{commands} commands drawn");
+    assert!(subsets >= 1300, "{subsets} subsets drawn");
+    // The seeds the closure refuses, about 120 a keying, a `seac` among
+    // them keyed by CIDs and a glyph without a name under a name-keyed
+    // font's own keying.
+    assert!(refused <= 400, "{refused} subsets refused");
+    assert!(glyphs >= 6500, "{glyphs} glyphs drawn");
+    assert!(commands >= 7000, "{commands} commands drawn");
     // The glyphs read-fonts can't draw in their sources, as the stems'
     // witness lists them, drawn alike in each subset.
     for error in &errors {
@@ -921,11 +950,16 @@ fn seeded_sets(count: u16, seed: u64) -> [Vec<u16>; 4] {
 /// source glyph ([`subset_drawn_as_source`]): every file ending `.cff` in
 /// the folder `CFF_FONT_TABLES` names, by an absolute path, each font
 /// subset to one glyph, a word's twelve, half and all, chosen by a fixed
-/// seed; each source glyph drawn once, kept by its drawing's hash. With
+/// seed; each source glyph drawn once, kept by its drawing's hash. Keyed by
+/// CIDs too, its GIDs and a seeded map: the one-glyph and the word's
+/// subsets drawn so, and the half and the whole held to the subsets of the
+/// same glyphs under the font's own keying, drawn already, by their
+/// programs' bytes, which are the same under every keying. With
 /// `--no-capture`, it says what each table's subsets drew.
 #[test]
 #[ignore = "subsets every bare CFF table in the folder CFF_FONT_TABLES names"]
 fn read_fonts_draws_the_real_tables_subsets_as_their_sources() {
+    use crate::{Cids, Collection, Keying};
     use core::hash::{Hash, Hasher};
     use read_fonts::ps::cff::CffFontRef;
     use std::collections::HashMap;
@@ -964,32 +998,67 @@ fn read_fonts_draws_the_real_tables_subsets_as_their_sources() {
                 hasher.finish()
             };
             let count = font.glyph_count() as u16;
-            for asked in seeded_sets(count, 0xC0DE_CAFE ^ u64::from(count)) {
-                let mut out = Vec::new();
-                let mut budget = Budget::default();
-                let subset = font
-                    .subset(&asked, crate::Keying::Source, &mut budget, (), &mut out)
-                    .unwrap_or_else(|error| panic!("{name}: {error}"));
-                let written = CffFontRef::new_cff(&out, 0, None).unwrap();
-                for (new, &gid) in subset.glyphs().iter().enumerate() {
-                    let new = new as u16;
-                    let theirs = *hashes
-                        .entry(gid)
-                        .or_insert_with(|| hash(&draw(&source, gid)));
-                    let ours = draw(&written, new);
-                    if hash(&ours) != theirs {
-                        assert_eq!(ours, draw(&source, gid), "{name} glyph {gid}");
-                    }
-                    match &ours {
-                        Ok((_, drawn)) => drawings.commands += drawn.0.len(),
-                        Err((error, _)) => {
-                            drawings.errors.push(format!("{name} glyph {gid}: {error}"))
+            let map = crate::subset::tests::seeded_map(usize::from(count), u16::MAX, 0x5EED);
+            let keyings = [
+                Keying::Cid {
+                    cids: Cids::Gid,
+                    collection: Collection::ADOBE_IDENTITY,
+                },
+                Keying::Cid {
+                    cids: Cids::Map(&map),
+                    collection: Collection::new(b"Adobe", b"Japan1", 7),
+                },
+            ];
+            let sets = seeded_sets(count, 0xC0DE_CAFE ^ u64::from(count));
+            for (i, asked) in sets.into_iter().enumerate() {
+                let subset_of = |keying| {
+                    let mut out = Vec::new();
+                    let mut budget = Budget::default();
+                    let subset = font
+                        .subset(&asked, keying, &mut budget, (), &mut out)
+                        .unwrap_or_else(|error| panic!("{name}: {error}"));
+                    let glyphs = subset.glyphs().to_vec();
+                    subset.release(&mut budget);
+                    (out, glyphs)
+                };
+                let (out, glyphs) = subset_of(Keying::Source);
+                // Under the font's keying each set is drawn; keyed by CIDs,
+                // the one-glyph and the word's.
+                let mut drawn = std::vec![(out.clone(), glyphs.clone())];
+                for keying in keyings {
+                    let (keyed, keyed_glyphs) = subset_of(keying);
+                    match i {
+                        0 | 1 => drawn.push((keyed, keyed_glyphs)),
+                        _ => {
+                            let what = std::format!("{name} set {i}, {keying:?}");
+                            let source = (out.as_slice(), glyphs.as_slice());
+                            let keyed = (keyed.as_slice(), keyed_glyphs.as_slice());
+                            crate::subset::tests::programs_alike(source, keyed, &what);
+                            drawings.alike += 1;
                         }
                     }
-                    drawings.glyphs += 1;
                 }
-                drawings.subsets += 1;
-                subset.release(&mut budget);
+                for (out, glyphs) in drawn {
+                    let written = CffFontRef::new_cff(&out, 0, None).unwrap();
+                    for (new, &gid) in glyphs.iter().enumerate() {
+                        let new = new as u16;
+                        let theirs = *hashes
+                            .entry(gid)
+                            .or_insert_with(|| hash(&draw(&source, gid)));
+                        let ours = draw(&written, new);
+                        if hash(&ours) != theirs {
+                            assert_eq!(ours, draw(&source, gid), "{name} glyph {gid}");
+                        }
+                        match &ours {
+                            Ok((_, drawn)) => drawings.commands += drawn.0.len(),
+                            Err((error, _)) => {
+                                drawings.errors.push(format!("{name} glyph {gid}: {error}"))
+                            }
+                        }
+                        drawings.glyphs += 1;
+                    }
+                    drawings.subsets += 1;
+                }
             }
             font.release(&mut budget);
         }
@@ -1001,13 +1070,15 @@ fn read_fonts_draws_the_real_tables_subsets_as_their_sources() {
         );
     }
     std::println!(
-        "{} tables: {} subsets, {} glyphs, {} commands drawn alike; errors {:?}",
+        "{} tables: {} subsets, {} glyphs, {} commands drawn alike, {} subsets keyed by CIDs held to their programs' bytes; errors {:?}",
         tables.len(),
         drawings.subsets,
         drawings.glyphs,
         drawings.commands,
+        drawings.alike,
         drawings.errors
     );
     assert_eq!(drawings.errors, Vec::<String>::new());
-    assert!(drawings.subsets >= 4 * tables.len());
+    assert!(drawings.subsets >= 8 * tables.len());
+    assert!(drawings.alike >= 4 * tables.len());
 }

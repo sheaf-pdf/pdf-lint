@@ -652,7 +652,7 @@ fn a_sites_memory_a_byte_short_is_refused() {
     for (built, asked) in [(named(), vec![1, 2, 5]), (cid(), vec![1, 2])] {
         let mut budget = Budget::default();
         let (font, _) = read_with(&built.data, Caps::DEFAULT, &mut budget);
-        let mut sites = Sites::new(&font, &mut budget).unwrap();
+        let mut sites = Sites::new(&font, false, &mut budget).unwrap();
         let mut probe = Probe {
             sites: &mut sites,
             first: None,

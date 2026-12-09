@@ -34,11 +34,104 @@ use subrs::Renumbered;
 /// How a subset names its glyphs ([`Font::subset`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
-pub enum Keying {
+pub enum Keying<'a> {
     /// As its source names them: a name-keyed font's glyphs by their names'
     /// SIDs, with its encoding; a CIDFont's by their CIDs, with its `ROS`,
     /// its Font DICTs and its FDSelect. The glyphs are in their source order.
     Source,
+    /// By CIDs (Technical Note #5176, §18): each glyph's CID the one `cids`
+    /// gives, of the character collection `collection` names, the subset's
+    /// `ROS`. The CIDs are the caller's, and so is the collection they're
+    /// of: [`Collection::ADOBE_IDENTITY`] for CIDs of no registered
+    /// collection, such as a font's GIDs kept as CIDs ([`Cids::Gid`]). A
+    /// CIDFont keeps its Font DICTs and its Private DICTs; a name-keyed
+    /// font is written as a CIDFont of one Font DICT, which holds its
+    /// Private DICT, and without its encoding. The glyphs are in the order
+    /// of their CIDs.
+    Cid {
+        /// Each glyph's CID.
+        cids: Cids<'a>,
+        /// The character collection the CIDs are of.
+        collection: Collection<'a>,
+    },
+}
+
+/// Each glyph's CID in a subset keyed by CIDs ([`Keying::Cid`]).
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Cids<'a> {
+    /// Its GID in the font: so the glyphs keep their order, and a caller
+    /// that shows them by their GIDs, such as a PDF CIDFont whose codes
+    /// are a font's GIDs, shows them by their CIDs.
+    Gid,
+    /// `map[gid]`, a CID for each of the font's glyphs, by its GID in the
+    /// font: at least as many as the font's glyphs, the first 0,
+    /// `.notdef`'s (§18), and no two glyphs kept of one CID.
+    Map(&'a [u16]),
+}
+
+impl Cids<'_> {
+    /// Glyph `gid`'s CID: 0 past a map, which the subset holds to the
+    /// font's glyphs.
+    fn cid(self, gid: u16) -> u16 {
+        match self {
+            Cids::Gid => gid,
+            Cids::Map(map) => map.get(usize::from(gid)).copied().unwrap_or(0),
+        }
+    }
+}
+
+/// Its kind, and a map's length: never the map.
+impl fmt::Debug for Cids<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Cids::Gid => f.write_str("Gid"),
+            Cids::Map(map) => f.debug_struct("Map").field("len", &map.len()).finish(),
+        }
+    }
+}
+
+/// A character collection, which a CIDFont's CIDs are of, as its Top
+/// DICT's `ROS` names it (Technical Note #5176, §18, Table 10): its
+/// registry and its ordering, each a string, and its supplement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct Collection<'a> {
+    /// Its registry, such as `Adobe`.
+    pub registry: &'a [u8],
+    /// Its ordering, such as `Identity` or `Japan1`.
+    pub ordering: &'a [u8],
+    /// Its supplement.
+    pub supplement: i32,
+}
+
+impl Collection<'static> {
+    /// `Adobe`, `Identity`, 0: CIDs of no registered character collection,
+    /// each glyph's CID its own, as a font's GIDs kept as CIDs are.
+    pub const ADOBE_IDENTITY: Collection<'static> = Collection::new(ADOBE, IDENTITY, 0);
+}
+
+impl<'a> Collection<'a> {
+    /// The collection of `registry`, `ordering` and `supplement`. A subset
+    /// that keeps a CIDFont's own makes it of what [`Font::ros`] gives:
+    /// `Collection::new(font.string(ros.registry)?, font.string(ros.ordering)?, ros.supplement.integer()?)`.
+    #[must_use]
+    pub const fn new(registry: &'a [u8], ordering: &'a [u8], supplement: i32) -> Collection<'a> {
+        Collection {
+            registry,
+            ordering,
+            supplement,
+        }
+    }
+}
+
+/// A subset keyed by CIDs: each glyph's CID, and the collection.
+#[derive(Clone, Copy, Debug)]
+struct ByCid<'k> {
+    /// Each glyph's CID.
+    cids: Cids<'k>,
+    /// The collection, its `ROS`.
+    collection: Collection<'k>,
 }
 
 /// What a subset wrote ([`Font::subset`]): each of its glyphs' GID in the
@@ -55,8 +148,9 @@ pub struct Subset {
 }
 
 impl Subset {
-    /// Each glyph's GID in the source, by its GID in the subset, ascending:
-    /// the first is 0, `.notdef`.
+    /// Each glyph's GID in the source, by its GID in the subset: the first
+    /// is 0, `.notdef`; ascending under [`Keying::Source`], and in the order
+    /// of their CIDs under [`Keying::Cid`].
     #[must_use]
     pub fn glyphs(&self) -> &[u16] {
         &self.glyphs
@@ -107,6 +201,26 @@ impl Font<'_> {
     /// the font's order, so a glyph's GID in the subset is its place among
     /// them. Each is written as the font has it: its charstring, its name or
     /// CID, and a name-keyed font's codes.
+    ///
+    /// Keyed by CIDs ([`Keying::Cid`]), each glyph is named by the CID the
+    /// caller's [`Cids`] give it, the glyphs in the order of their CIDs, in a
+    /// charset of its own (never a predefined one, §18), and the subset is a
+    /// CIDFont whose `ROS`, written first, is the caller's [`Collection`]:
+    /// its registry and ordering found among the strings the subset keeps,
+    /// or the standard strings, by their bytes, or added after them. Its
+    /// `CIDCount` is the font's where that counts every CID written (a
+    /// CIDFont's entry, or none, whose default is 8,720; a name-keyed font's
+    /// none), and else the largest CID and one, written. A CIDFont keeps its
+    /// Font DICTs and FDSelect as under its own keying; a name-keyed font is
+    /// written with one Font DICT, which holds its Private DICT alone, an
+    /// FDSelect of the smaller of formats 0 and 3, and no encoding, its
+    /// Top DICT's other entries, a `FontMatrix` among them, where they were.
+    /// The entries that identify a font's glyphs to a cache, `UniqueID`,
+    /// `XUID` and `UIDBase`, are left out, as its glyphs' keys are new. A
+    /// glyph whose `endchar` is a `seac`'s (Appendix C), whose components a
+    /// CIDFont has no names for, is refused. Its programs, and so its
+    /// subroutines, are the same bytes under every keying: the numbering
+    /// reads the calls alone.
     ///
     /// Its subroutines are those the closure keeps, renumbered, never
     /// written into the glyphs that call them (Technical Note #5176, §16).
@@ -172,8 +286,14 @@ impl Font<'_> {
     /// table of glyphs, two bytes a glyph, which the subset holds until
     /// [`Subset::release`] gives it back, and of the strings' table, two
     /// bytes a string, and the Font DICTs' and Private DICTs' plans, given
-    /// back with the rest when it returns. The subset's size is found before a byte of it
-    /// is written, held to [`Limits::output`](crate::Limits::output) and to
+    /// back with the rest when it returns. Keyed by a map of CIDs
+    /// ([`Cids::Map`]), n·⌈log2 n⌉ units for the order of the n glyphs kept,
+    /// in place; and by CIDs, a unit for each of the standard strings and
+    /// the set's, for each of the collection's two strings looked for among
+    /// them. A name-keyed font keyed by CIDs that has no Private DICT is
+    /// given one of no bytes, which its Font DICT names. The subset's size
+    /// is found before a byte of it is written, held to
+    /// [`Limits::output`](crate::Limits::output) and to
     /// [`OUTPUT_BYTES`], and `out` is grown once, to it. Faults are given to
     /// `faults` as [`Font::closure`] gives them; the subset gives none of its
     /// own.
@@ -181,7 +301,13 @@ impl Font<'_> {
     /// # Errors
     ///
     /// Each of [`Font::closure`]'s; [`Error::Unkeyed`] for a glyph kept that
-    /// the font's charset gives no name a subset can write;
+    /// the font's charset gives no name a subset can write, under its own
+    /// keying; under a map of CIDs, [`Error::CidMap`] for one shorter than
+    /// the font's glyphs and [`Error::NotdefCid`] for one that gives
+    /// `.notdef` a CID but 0, each before the closure is made, and
+    /// [`Error::CidTwice`] for two glyphs kept of one CID;
+    /// [`Error::Charstring`] with [`Refusal::SeacInCidFont`](crate::Refusal::SeacInCidFont)
+    /// for a `seac` kept under a keying by CIDs, at its `endchar`;
     /// [`Error::Charstring`] with [`Refusal::TooLong`](crate::Refusal::TooLong)
     /// for a kept program whose calls' numbers, written anew, would take it
     /// past [`CHARSTRING_BYTES`](crate::CHARSTRING_BYTES), naming the glyph,
@@ -194,7 +320,7 @@ impl Font<'_> {
     pub fn subset(
         &self,
         glyphs: &[u16],
-        keying: Keying,
+        keying: Keying<'_>,
         budget: &mut Budget,
         mut faults: impl Sink<Fault>,
         out: &mut Vec<u8>,
@@ -215,14 +341,31 @@ impl Font<'_> {
 fn subset<S: Sink<Fault>>(
     font: &Font<'_>,
     asked: &[u16],
-    keying: Keying,
+    keying: Keying<'_>,
     budget: &mut Budget,
     faults: &mut S,
     out: &mut Vec<u8>,
 ) -> Result<Subset, Error> {
-    let Keying::Source = keying;
-    let (glyphs, programs) = kept(font, asked, budget, faults)?;
-    let mut plan = Plan::new(font, &glyphs.glyphs, &programs, budget)?;
+    let by_cid = match keying {
+        Keying::Source => None,
+        Keying::Cid { cids, collection } => {
+            if let Cids::Map(map) = cids {
+                let glyphs = font.glyph_count();
+                if map.len() < glyphs {
+                    let cids = map.len();
+                    return Err(Error::CidMap { cids, glyphs });
+                }
+                // A font has a glyph at least, `.notdef`.
+                if let Some(&cid) = map.first().filter(|&&cid| cid != 0) {
+                    return Err(Error::NotdefCid { cid });
+                }
+            }
+            Some(ByCid { cids, collection })
+        }
+    };
+    let cids = by_cid.map(|by_cid| by_cid.cids);
+    let (glyphs, programs) = kept(font, asked, cids, budget, faults)?;
+    let mut plan = Plan::new(font, &glyphs.glyphs, &programs, by_cid, budget)?;
     let places = plan.lay_out(budget)?;
     let size = places.total;
     let bytes = usize::try_from(size).unwrap_or(usize::MAX);
@@ -252,16 +395,19 @@ fn subset<S: Sink<Fault>>(
 }
 
 /// The glyphs a subset keeps, the closure of `asked` and `.notdef`, in GID
-/// order, as a [`Subset`]'s table: charged before it's made; and its
-/// programs, renumbered from the sites the closure's runs told; the closure
-/// and its summaries given back.
+/// order, or keyed by `cids`, in the order of their CIDs, as a [`Subset`]'s
+/// table: charged before it's made; and its programs, renumbered from the
+/// sites the closure's runs told; the closure and its summaries given back.
+/// Keyed by CIDs, a `seac` is refused, as its components would have no
+/// names.
 fn kept<'a, S: Sink<Fault>>(
     font: &Font<'a>,
     asked: &[u16],
+    cids: Option<Cids<'_>>,
     budget: &mut Budget,
     faults: &mut S,
 ) -> Result<(Subset, Renumbered<'a>), Error> {
-    let mut sites = Sites::new(font, budget)?;
+    let mut sites = Sites::new(font, cids.is_some(), budget)?;
     let asked = iter::once(0).chain(asked.iter().copied());
     let mut summaries = Summaries::new();
     let closure = Closure::marked::<NoOutline, _, _, _>(
@@ -280,10 +426,38 @@ fn kept<'a, S: Sink<Fault>>(
     budget.charge_working(held)?;
     let mut glyphs = Vec::with_capacity(count);
     glyphs.extend(closure.glyphs());
+    if let Some(Cids::Map(map)) = cids {
+        in_cid_order(&mut glyphs, map, budget)?;
+    }
     let grouped = sites.group(budget)?;
     let programs = Renumbered::new(font, &closure, grouped, &glyphs, budget)?;
     closure.release(budget);
     Ok((Subset { glyphs, held }, programs))
+}
+
+/// Puts `glyphs`, in GID order, in the order of the CIDs `map` gives them,
+/// in place, n·⌈log2 n⌉ units of work for the n; and refuses two of one
+/// CID, by the two GIDs, ascending. Under [`Cids::Gid`] the GID order is
+/// the CIDs', and no two share one.
+fn in_cid_order(glyphs: &mut [u16], map: &[u16], budget: &mut Budget) -> Result<(), Error> {
+    let n = glyphs.len();
+    let log = usize::BITS - n.leading_zeros();
+    budget.charge_work(n as u64 * u64::from(log))?;
+    let cids = Cids::Map(map);
+    // Ties by GID, so the two of one CID are in GID order.
+    glyphs.sort_unstable_by_key(|&gid| (cids.cid(gid), gid));
+    for pair in glyphs.windows(2) {
+        if let &[first, second] = pair
+            && cids.cid(first) == cids.cid(second)
+        {
+            let cid = cids.cid(first);
+            return Err(Error::CidTwice {
+                cid,
+                glyphs: [first, second],
+            });
+        }
+    }
+    Ok(())
 }
 
 /// The predefined charsets, by ID, which a subset's names may match.
@@ -292,6 +466,9 @@ const CHARSETS: [PredefinedCharset; 3] = [
     PredefinedCharset::Expert,
     PredefinedCharset::ExpertSubset,
 ];
+
+/// `CIDCount`'s default (Table 10).
+const CID_COUNT: i32 = 8720;
 
 /// The strings a subset's ROS names where its source's didn't read.
 const ADOBE: &[u8] = b"Adobe";
@@ -387,7 +564,7 @@ impl Places {
 /// The strings a subset writes: those of its source's String INDEX a
 /// structure it writes names, renumbered from 391 in the source's order, and
 /// any it adds after them.
-struct Strings<'a> {
+struct Strings<'a, 'k> {
     /// The source's String INDEX.
     index: Index<'a>,
     /// Each of its strings' place among the kept, or [`Strings::LEFT`].
@@ -397,18 +574,19 @@ struct Strings<'a> {
     /// The kept strings' bytes, in all.
     bytes: u64,
     /// The strings it adds, after the kept: `ROS`'s, where its source's
-    /// didn't read and the kept hold none of them.
-    added: [&'static [u8]; 2],
+    /// didn't read or the caller's collection names it, and neither the
+    /// kept nor the standard strings hold them.
+    added: [&'k [u8]; 2],
     /// How many it adds.
     added_len: usize,
 }
 
-impl<'a> Strings<'a> {
+impl<'a, 'k> Strings<'a, 'k> {
     /// A string the subset leaves out.
     const LEFT: u16 = u16::MAX;
 
     /// The source's strings, none yet kept, its table charged.
-    fn new(font: &Font<'a>, budget: &mut Budget) -> Result<Strings<'a>, Error> {
+    fn new(font: &Font<'a>, budget: &mut Budget) -> Result<Strings<'a, 'k>, Error> {
         let index = *font.strings();
         let count = index.len();
         budget.charge_work(count as u64)?;
@@ -459,11 +637,16 @@ impl<'a> Strings<'a> {
         self.kept = usize::from(next);
     }
 
-    /// The SID of `string` in the subset: a kept one's of the same bytes,
-    /// found by a scan of the kept, a unit of work a string, or else one
-    /// added after them.
-    fn find_or_add(&mut self, string: &'static [u8], budget: &mut Budget) -> Result<Sid, Error> {
-        budget.charge_work(self.kept as u64)?;
+    /// The SID of `string` in the subset: a standard string's, or a kept
+    /// one's, of the same bytes, found by a scan of the standard strings and
+    /// the source's, a unit of work a string; or else one added after the
+    /// kept.
+    fn find_or_add(&mut self, string: &'k [u8], budget: &mut Budget) -> Result<Sid, Error> {
+        budget.charge_work(u64::from(Sid::STANDARD_STRINGS) + self.places.len() as u64)?;
+        let mut standard = (0..Sid::STANDARD_STRINGS).map(Sid::new);
+        if let Some(sid) = standard.find(|sid| sid.standard() == Some(string)) {
+            return Ok(sid);
+        }
         for (i, &place) in self.places.iter().enumerate() {
             if place != Strings::LEFT && self.index.get(i) == Some(string) {
                 return Ok(Sid::new(Sid::STANDARD_STRINGS + place));
@@ -507,7 +690,7 @@ impl<'a> Strings<'a> {
     }
 
     /// The strings, in the subset's order.
-    fn iter(&self) -> impl Iterator<Item = &'a [u8]> + Clone + '_ {
+    fn iter(&self) -> impl Iterator<Item = &[u8]> + Clone + '_ {
         let kept = (self.places.iter().enumerate())
             .filter(|&(_, &place)| place != Strings::LEFT)
             .map(|(i, _)| self.index.get(i).unwrap_or_default());
@@ -517,15 +700,16 @@ impl<'a> Strings<'a> {
 
 /// How a subset writes a CIDFont's `ROS`: its source's registry and ordering,
 /// as the subset's SIDs, and its supplement's token; or, where the source's
-/// didn't read, `Adobe`, `Identity` and 0.
+/// didn't read, `Adobe`, `Identity` and 0; or, keyed by CIDs, the caller's
+/// collection.
 #[derive(Clone, Copy, Debug)]
 struct Ros<'a> {
     /// The registry's SID in the subset.
     registry: u16,
     /// The ordering's.
     ordering: u16,
-    /// The supplement's token as the source writes it; `None` for 0.
-    supplement: Option<&'a [u8]>,
+    /// The supplement: its token as the source writes it, or an integer.
+    supplement: Operand<'a>,
 }
 
 /// A Private DICT a subset writes, and the Local Subr INDEX after it.
@@ -593,12 +777,21 @@ impl<'p, 'a> PrivatePlan<'p, 'a> {
 struct FontDictPlan<'p, 'a> {
     /// Its index in the source.
     source: usize,
-    /// The source's DICT.
-    dict: &'p Dict<'a>,
+    /// The source's DICT; `None` for the one a name-keyed font keyed by CIDs
+    /// is written with, which holds its Private DICT alone.
+    dict: Option<&'p Dict<'a>>,
     /// Its Private DICT's place among the subset's, where it has one.
     private: Option<usize>,
     /// Its `Private` offset's width.
     width: u8,
+}
+
+impl FontDictPlan<'_, '_> {
+    /// How many entries it holds in the source: the one Font DICT of a
+    /// name-keyed font keyed by CIDs, its `Private`.
+    fn entries(&self) -> u64 {
+        self.dict.map_or(1, |dict| dict.kept() as u64)
+    }
 }
 
 /// What a subset of a font writes, and where: the plan its layout and its
@@ -610,10 +803,16 @@ struct Plan<'p, 'a> {
     glyphs: &'p [u16],
     /// The programs, renumbered.
     programs: &'p Renumbered<'a>,
+    /// The CIDs, where the subset is keyed by them.
+    by_cid: Option<ByCid<'p>>,
     /// The strings.
-    strings: Strings<'a>,
+    strings: Strings<'a, 'p>,
     /// A CIDFont's `ROS`.
     ros: Option<Ros<'a>>,
+    /// Keyed by CIDs, the `CIDCount` written anew, where the source's
+    /// doesn't count every CID; `None` where the source's entry, or its
+    /// having none, stands.
+    cid_count: Option<i32>,
     /// The charset: a predefined one, or the form of its own.
     charset: Result<PredefinedCharset, (CharsetForm, u64)>,
     /// A name-keyed font's encoding: a predefined one, or the form of its
@@ -621,7 +820,8 @@ struct Plan<'p, 'a> {
     encoding: Option<Result<PredefinedEncoding, (EncodingForm, u64)>>,
     /// A custom encoding's codes and supplements.
     codes: EncodingTable,
-    /// A CIDFont's Font DICTs, those its kept glyphs take, in source order.
+    /// A CIDFont's Font DICTs, those its kept glyphs take, in source order;
+    /// or the one a name-keyed font keyed by CIDs is written with.
     font_dicts: Vec<FontDictPlan<'p, 'a>>,
     /// Each source Font DICT's index in the subset.
     fds: [u8; 256],
@@ -635,33 +835,39 @@ struct Plan<'p, 'a> {
 }
 
 impl<'p, 'a> Plan<'p, 'a> {
-    /// What a subset of `font` keeping `glyphs` writes.
+    /// What a subset of `font` keeping `glyphs` writes, keyed as its source
+    /// or `by_cid`.
     fn new(
         font: &'p Font<'a>,
         glyphs: &'p [u16],
         programs: &'p Renumbered<'a>,
+        by_cid: Option<ByCid<'p>>,
         budget: &mut Budget,
     ) -> Result<Plan<'p, 'a>, Error> {
         let cid = font.is_cid();
         let n = glyphs.len() as u64;
         let mut strings = Strings::new(font, budget)?;
 
-        // Each glyph's name: a SID a subset can write, or a CID.
-        budget.charge_work(n)?;
-        for &gid in glyphs {
-            let named = match cid {
-                true => font.charset().cid(gid).is_some(),
-                false => {
-                    let sid = font.charset().sid(gid).filter(|&sid| strings.names(sid));
-                    sid.map(|sid| strings.keep(sid)).is_some()
+        // Each glyph's name: a SID a subset can write, or a CID. Keyed by
+        // CIDs, the caller's, which need no name.
+        if by_cid.is_none() {
+            budget.charge_work(n)?;
+            for &gid in glyphs {
+                let named = match cid {
+                    true => font.charset().cid(gid).is_some(),
+                    false => {
+                        let sid = font.charset().sid(gid).filter(|&sid| strings.names(sid));
+                        sid.map(|sid| strings.keep(sid)).is_some()
+                    }
+                };
+                if !named {
+                    return Err(Error::Unkeyed { glyph: gid });
                 }
-            };
-            if !named {
-                return Err(Error::Unkeyed { glyph: gid });
             }
         }
 
-        // The Font DICTs the glyphs take, in source order.
+        // The Font DICTs the glyphs take, in source order; or the one a
+        // name-keyed font keyed by CIDs is written with.
         let mut fds = [0_u8; 256];
         let mut font_dicts = Vec::new();
         if cid {
@@ -681,16 +887,24 @@ impl<'p, 'a> Plan<'p, 'a> {
                 fds[fd] = font_dicts.len() as u8;
                 font_dicts.push(FontDictPlan {
                     source: fd,
-                    dict,
+                    dict: Some(dict),
                     private: None,
                     width: 1,
                 });
             }
+        } else if by_cid.is_some() {
+            budget.charge_working(size_of::<FontDictPlan<'p, 'a>>())?;
+            font_dicts.push(FontDictPlan {
+                source: 0,
+                dict: None,
+                private: None,
+                width: 1,
+            });
         }
 
         // The strings the DICTs name: each SID entry's, kept where it names
-        // one, and `ROS`'s.
-        let mut dicts = font_dicts.iter().map(|fd| fd.dict);
+        // one, and `ROS`'s, the source's under its own keying.
+        let mut dicts = font_dicts.iter().filter_map(|fd| fd.dict);
         for dict in iter::once(font.top_dict()).chain(&mut dicts) {
             for (operator, _) in dict.spans() {
                 if operator.operands() == Operands::Sid
@@ -703,23 +917,32 @@ impl<'p, 'a> Plan<'p, 'a> {
         }
         let ros = font
             .ros()
-            .filter(|ros| strings.names(ros.registry) && strings.names(ros.ordering));
+            .filter(|ros| by_cid.is_none() && strings.names(ros.registry))
+            .filter(|ros| strings.names(ros.ordering));
         if let Some(ros) = ros {
             strings.keep(ros.registry);
             strings.keep(ros.ordering);
         }
         strings.number();
-        let ros = match (cid, ros) {
-            (false, _) => None,
-            (true, Some(ros)) => Some(Ros {
+        let ros = match (cid, ros, by_cid) {
+            (_, _, Some(ByCid { collection, .. })) => Some(Ros {
+                registry: strings.find_or_add(collection.registry, budget)?.get(),
+                ordering: strings.find_or_add(collection.ordering, budget)?.get(),
+                supplement: Operand::Int(collection.supplement),
+            }),
+            (false, _, None) => None,
+            (true, Some(ros), None) => Some(Ros {
                 registry: strings.sid(ros.registry).unwrap_or(0),
                 ordering: strings.sid(ros.ordering).unwrap_or(0),
-                supplement: font.top_dict().tokens(Operator::Ros).nth(2),
+                supplement: match font.top_dict().tokens(Operator::Ros).nth(2) {
+                    Some(token) => Operand::Token(token),
+                    None => Operand::Int(0),
+                },
             }),
-            (true, None) => Some(Ros {
+            (true, None, None) => Some(Ros {
                 registry: strings.find_or_add(ADOBE, budget)?.get(),
                 ordering: strings.find_or_add(IDENTITY, budget)?.get(),
-                supplement: None,
+                supplement: Operand::Int(0),
             }),
         };
 
@@ -734,7 +957,7 @@ impl<'p, 'a> Plan<'p, 'a> {
         if cid {
             for font_dict in &mut font_dicts {
                 // A Font DICT without a Private DICT is written without one.
-                if font_dict.dict.get(Operator::Private).is_none() {
+                if (font_dict.dict).is_none_or(|dict| dict.get(Operator::Private).is_none()) {
                     continue;
                 }
                 if let Some(private) = font.private(font_dict.source) {
@@ -743,18 +966,26 @@ impl<'p, 'a> Plan<'p, 'a> {
                     privates.push(PrivatePlan::new(private.dict(), fd, local));
                 }
             }
-        } else if font.top_dict().get(Operator::Private).is_some()
+        } else if (by_cid.is_some() || font.top_dict().get(Operator::Private).is_some())
             && let Some(private) = font.private(0)
         {
+            // Keyed by CIDs, its one Font DICT holds it, and a font without
+            // one gives one of no bytes, a CIDFont's Font DICT naming the
+            // Private DICT §18 requires.
             privates.push(PrivatePlan::new(private.dict(), 0, programs.local_size(0)));
+            if let Some(font_dict) = font_dicts.first_mut() {
+                font_dict.private = Some(0);
+            }
         }
 
         let mut plan = Plan {
             font,
             glyphs,
             programs,
+            by_cid,
             strings,
             ros,
+            cid_count: None,
             charset: Ok(PredefinedCharset::IsoAdobe),
             encoding: None,
             codes: EncodingTable::default(),
@@ -764,37 +995,65 @@ impl<'p, 'a> Plan<'p, 'a> {
             privates,
             entries: 0,
         };
+        plan.cid_count = plan.cid_count();
         plan.charset = plan.charset(budget)?;
-        if !cid {
+        if !plan.cid() {
             plan.encoding = Some(plan.encoding(budget)?);
         }
-        if cid {
+        if plan.cid() {
             budget.charge_work(n)?;
             plan.fd_select = write::fd_select_form(plan.fd_iter());
         }
-        let dicts = plan.font_dicts.iter().map(|fd| fd.dict.kept() as u64);
-        plan.entries = 1 + font.top_dict().kept() as u64 + dicts.sum::<u64>();
+        // The Top DICT's entries and those the subset adds (one under its
+        // source's keying, `ROS` or `charset`; and keyed by CIDs, `ROS`,
+        // `charset`, `CIDCount`, `FDArray` and `FDSelect` at most), and the
+        // Font DICTs'.
+        let dicts = plan.font_dicts.iter().map(FontDictPlan::entries);
+        let added = match by_cid {
+            Some(_) => 5,
+            None => 1,
+        };
+        plan.entries = added + font.top_dict().kept() as u64 + dicts.sum::<u64>();
         Ok(plan)
     }
 
     /// Whether the subset is a CIDFont's.
     fn cid(&self) -> bool {
-        self.font.is_cid()
+        self.font.is_cid() || self.by_cid.is_some()
     }
 
     /// Each glyph's name in the subset from GID 1: its SID, as the subset
-    /// numbers its strings, or its CID.
+    /// numbers its strings, or its CID, the source's or the caller's.
     fn keys(&self) -> impl Iterator<Item = u16> + Clone + '_ {
         let charset = self.font.charset();
+        let (cid, by_cid) = (self.font.is_cid(), self.by_cid);
         self.glyphs
             .iter()
             .skip(1)
-            .map(move |&gid| match self.cid() {
-                true => charset.cid(gid).unwrap_or(0),
-                false => (charset.sid(gid))
+            .map(move |&gid| match (by_cid, cid) {
+                (Some(by_cid), _) => by_cid.cids.cid(gid),
+                (None, true) => charset.cid(gid).unwrap_or(0),
+                (None, false) => (charset.sid(gid))
                     .and_then(|sid| self.strings.sid(sid))
                     .unwrap_or(0),
             })
+    }
+
+    /// Keyed by CIDs, the `CIDCount` the subset writes anew: none where the
+    /// source's counts every CID written, its entry, or the default, 8,720,
+    /// where it has none (a name-keyed font has none); else the largest CID
+    /// and one. A CIDFont's entry that isn't an integer counts none.
+    fn cid_count(&self) -> Option<i32> {
+        let by_cid = self.by_cid?;
+        // In the order of their CIDs: the last is the largest.
+        let largest = by_cid.cids.cid(*self.glyphs.last()?);
+        let top = self.font.top_dict();
+        let count = match top.get(Operator::CidCount) {
+            Some(_) if self.font.is_cid() => top.integer(Operator::CidCount),
+            _ => Some(CID_COUNT),
+        };
+        let counts = count.is_some_and(|count| i32::from(largest) < count);
+        (!counts).then_some(i32::from(largest) + 1)
     }
 
     /// Each glyph's Font DICT in the subset, from GID 0.
@@ -1004,20 +1263,20 @@ impl<'p, 'a> Plan<'p, 'a> {
     /// Writes the Top DICT: `ROS` first, a CIDFont's; then the source's
     /// entries in its order, each copied but an offset and a SID, written for
     /// the subset, and an offset to a structure the subset doesn't write,
-    /// left out; then the offsets the subset needs and the source hadn't, in
-    /// [`Operator`]'s order.
+    /// left out; keyed by CIDs, a name-keyed font's `Encoding` and
+    /// `Private` left out (its one Font DICT holds the Private), the
+    /// entries a cache keys a font's glyphs by left out, and `CIDCount`
+    /// written anew where the source's doesn't count every CID; then the
+    /// entries the subset needs and the source hadn't, in [`Operator`]'s
+    /// order.
     fn top(&self, out: &mut impl Out, places: &Places) {
         let top = self.font.top_dict();
         let cid = self.cid();
         if let Some(ros) = self.ros {
-            let supplement = match ros.supplement {
-                Some(token) => Operand::Token(token),
-                None => Operand::Int(0),
-            };
             let operands = [
                 Operand::Int(i32::from(ros.registry)),
                 Operand::Int(i32::from(ros.ordering)),
-                supplement,
+                ros.supplement,
             ];
             write::entry(out, operands, Operator::Ros);
         }
@@ -1042,6 +1301,12 @@ impl<'p, 'a> Plan<'p, 'a> {
                     write::entry(out, [places.fd_select.operand()], operator);
                 }
                 Operator::FdArray | Operator::FdSelect => {}
+                Operator::UniqueId | Operator::Xuid | Operator::UidBase
+                    if self.by_cid.is_some() => {}
+                Operator::CidCount => match self.cid_count {
+                    Some(count) => write::entry(out, [Operand::Int(count)], operator),
+                    None => out.put(span),
+                },
                 _ if operator.operands() == Operands::Sid => self.sid_entry(out, top, operator),
                 _ => out.put(span),
             }
@@ -1051,6 +1316,14 @@ impl<'p, 'a> Plan<'p, 'a> {
         }
         if top.get(Operator::Encoding).is_none() {
             self.encoding_entry(out, places);
+        }
+        if top.get(Operator::CidCount).is_none()
+            && let Some(count) = self.cid_count
+        {
+            write::entry(out, [Operand::Int(count)], Operator::CidCount);
+        }
+        if cid && top.get(Operator::FdArray).is_none() {
+            write::entry(out, [places.fd_array.operand()], Operator::FdArray);
         }
         if cid && top.get(Operator::FdSelect).is_none() {
             write::entry(out, [places.fd_select.operand()], Operator::FdSelect);
@@ -1097,21 +1370,28 @@ impl<'p, 'a> Plan<'p, 'a> {
 
     /// Writes Font DICT `fd`: the source's entries in its order, each copied
     /// but a SID, written for the subset, and `Private`, written for the
-    /// subset's Private DICT at `private`; and an offset to a structure a
-    /// Font DICT names none of, left out.
-    fn font_dict(&self, out: &mut impl Out, fd: &FontDictPlan<'_, '_>, private: u64) {
-        for (operator, span) in fd.dict.spans() {
+    /// subset's Private DICT at `at`; an offset to a structure a Font
+    /// DICT names none of, left out, and keyed by CIDs, the entries a cache
+    /// keys a font's glyphs by. The one a name-keyed font keyed by CIDs is
+    /// written with holds its `Private` alone.
+    fn font_dict(&self, out: &mut impl Out, fd: &FontDictPlan<'_, '_>, at: u64) {
+        let private = |out: &mut _| {
+            if let Some(plan) = fd.private.and_then(|i| self.privates.get(i)) {
+                let size = Operand::Int(int(plan.len));
+                let at = Offset {
+                    value: at,
+                    width: fd.width,
+                };
+                write::entry(out, [size, at.operand()], Operator::Private);
+            }
+        };
+        let Some(dict) = fd.dict else {
+            private(out);
+            return;
+        };
+        for (operator, span) in dict.spans() {
             match operator {
-                Operator::Private => {
-                    if let Some(plan) = fd.private.and_then(|i| self.privates.get(i)) {
-                        let size = Operand::Int(int(plan.len));
-                        let at = Offset {
-                            value: private,
-                            width: fd.width,
-                        };
-                        write::entry(out, [size, at.operand()], operator);
-                    }
-                }
+                Operator::Private => private(out),
                 Operator::Charset
                 | Operator::Encoding
                 | Operator::CharStrings
@@ -1119,8 +1399,10 @@ impl<'p, 'a> Plan<'p, 'a> {
                 | Operator::FdSelect
                 | Operator::Ros
                 | Operator::Subrs => {}
+                Operator::UniqueId | Operator::Xuid | Operator::UidBase
+                    if self.by_cid.is_some() => {}
                 _ if operator.operands() == Operands::Sid => {
-                    self.sid_entry(out, fd.dict, operator);
+                    self.sid_entry(out, dict, operator);
                 }
                 _ => out.put(span),
             }

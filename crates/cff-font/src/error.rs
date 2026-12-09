@@ -166,6 +166,36 @@ pub enum Error {
         /// The glyph, by its GID in the source.
         glyph: u16,
     },
+    /// A subset keyed by a map of CIDs ([`Cids::Map`](crate::Cids::Map))
+    /// whose map gives fewer CIDs than the font has glyphs, where it gives
+    /// one for each, by GID. Refused before the subset's closure is made.
+    #[error("a map of {cids} CIDs for a font of {glyphs} glyphs")]
+    CidMap {
+        /// How many CIDs the map gives.
+        cids: usize,
+        /// How many glyphs the font has.
+        glyphs: usize,
+    },
+    /// A subset keyed by a map of CIDs ([`Cids::Map`](crate::Cids::Map))
+    /// whose map gives `.notdef`, glyph 0, a CID other than 0, a CIDFont's
+    /// `.notdef`'s (Technical Note #5176, §18). Refused before the subset's
+    /// closure is made.
+    #[error("a map of CIDs that gives .notdef CID {cid}, where its CID is 0")]
+    NotdefCid {
+        /// The CID it gives.
+        cid: u16,
+    },
+    /// A subset keyed by a map of CIDs ([`Cids::Map`](crate::Cids::Map))
+    /// whose map gives two of the glyphs it keeps one CID, which names one
+    /// glyph of a CIDFont: `.notdef`'s 0 among them. Found as the glyphs
+    /// are put in the order of their CIDs.
+    #[error("glyphs {} and {} kept of one CID, {cid}", .glyphs[0], .glyphs[1])]
+    CidTwice {
+        /// The CID.
+        cid: u16,
+        /// The two glyphs, by their GIDs in the font, ascending.
+        glyphs: [u16; 2],
+    },
 }
 
 /// The subroutine an error is in, for [`Error::Charstring`]'s message: `, in
@@ -486,11 +516,14 @@ mod tests {
             Error::NoSuchGlyph { .. } => 12,
             Error::TooLarge { .. } => 13,
             Error::Unkeyed { .. } => 14,
+            Error::CidMap { .. } => 15,
+            Error::NotdefCid { .. } => 16,
+            Error::CidTwice { .. } => 17,
         }
     }
 
     /// How many [`variant`] numbers.
-    const ERRORS: usize = 15;
+    const ERRORS: usize = 18;
 
     /// Each malformation's number, as [`variant`] is each error's.
     fn malformation(why: &Malformed) -> usize {
@@ -708,6 +741,34 @@ mod tests {
             let read = set.font(0, &mut budget, ()).unwrap();
             let mut out = Vec::new();
             let subset = read.subset(&[1], crate::Keying::Source, &mut budget, (), &mut out);
+            assert_eq!(subset.map(|_| ()), Err(made.clone()));
+            made_each[variant(&made)] = true;
+        }
+
+        // A subset keyed by a map of CIDs: one short of the font's glyphs,
+        // one that gives `.notdef` another CID, and one that gives two
+        // glyphs kept one.
+        let maps: [(&[u16], Error); 3] = [
+            (&[0], Error::CidMap { cids: 1, glyphs: 2 }),
+            (&[7, 1], Error::NotdefCid { cid: 7 }),
+            (
+                &[0, 0],
+                Error::CidTwice {
+                    cid: 0,
+                    glyphs: [0, 1],
+                },
+            ),
+        ];
+        for (map, made) in maps {
+            let mut budget = crate::Budget::default();
+            let set = crate::FontSet::read(&font.data, &mut budget, ()).unwrap();
+            let read = set.font(0, &mut budget, ()).unwrap();
+            let mut out = Vec::new();
+            let keying = crate::Keying::Cid {
+                cids: crate::Cids::Map(map),
+                collection: crate::Collection::ADOBE_IDENTITY,
+            };
+            let subset = read.subset(&[1], keying, &mut budget, (), &mut out);
             assert_eq!(subset.map(|_| ()), Err(made.clone()));
             made_each[variant(&made)] = true;
         }

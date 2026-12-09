@@ -91,6 +91,13 @@ pub(crate) trait Marker {
         let _ = (program, at, budget);
         Ok(())
     }
+
+    /// The glyph running ended at a `seac`'s `endchar` (Appendix C), whose
+    /// components the closure runs next: a refusal where what the marker is
+    /// for can't keep one, which the closure makes at the `endchar`.
+    fn seac(&mut self) -> Result<(), Refusal> {
+        Ok(())
+    }
 }
 
 /// Lends a marker to a run, which gives it back with all it marked.
@@ -120,6 +127,10 @@ impl<T: Marker + ?Sized> Marker for &mut T {
         budget: &mut Budget,
     ) -> Result<(), Exhausted> {
         (**self).ended(program, at, budget)
+    }
+
+    fn seac(&mut self) -> Result<(), Refusal> {
+        (**self).seac()
     }
 }
 
@@ -466,7 +477,8 @@ impl<M: Marker> Marks<M> {
     /// Runs each glyph of `asked` not yet run, and each of its `seac`'s
     /// components not yet run, each telling a listener `O` of its own what
     /// it runs, with `summaries`: a component that's a `seac` itself is
-    /// refused, at its glyph's `endchar`.
+    /// refused, at its glyph's `endchar`, as is a `seac` the caller's
+    /// marker refuses ([`Marker::seac`]).
     fn visit<O: Outline + Default, S: Sink<Fault>>(
         &mut self,
         font: &Font<'_>,
@@ -485,6 +497,7 @@ impl<M: Marker> Marks<M> {
             let Some(seac) = run.seac else {
                 continue;
             };
+            self.then.seac().map_err(|why| seac.refuse(why))?;
             set(&mut self.composites, usize::from(gid));
             for component in [seac.components.base, seac.components.accent] {
                 let nested = Refusal::SeacNested { component };
@@ -562,6 +575,11 @@ impl<M: Marker> Marker for Marks<M> {
         budget: &mut Budget,
     ) -> Result<(), Exhausted> {
         self.then.ended(program, at, budget)
+    }
+
+    /// Tells the caller's marker.
+    fn seac(&mut self) -> Result<(), Refusal> {
+        self.then.seac()
     }
 }
 

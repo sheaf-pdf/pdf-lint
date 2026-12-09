@@ -61,9 +61,18 @@ fn read_with<'a>(
 /// glyphs' source GIDs. The call holds no memory after but the subset's
 /// table, which is released.
 fn subset_of(font: &Font<'_>, glyphs: &[u16]) -> (Vec<u8>, Vec<u16>) {
+    subset_keyed(font, glyphs, Keying::Source)
+}
+
+/// [`subset_of`], keyed as `keying` says.
+pub(super) fn subset_keyed(
+    font: &Font<'_>,
+    glyphs: &[u16],
+    keying: Keying<'_>,
+) -> (Vec<u8>, Vec<u16>) {
     let mut budget = Budget::default();
     let mut out = Vec::new();
-    let subset = font.subset(glyphs, Keying::Source, &mut budget, (), &mut out);
+    let subset = font.subset(glyphs, keying, &mut budget, (), &mut out);
     let subset = subset.unwrap_or_else(|error| panic!("{error}"));
     assert_eq!(budget.working_used(), subset.held());
     assert_eq!(subset.held(), 2 * subset.glyph_count());
@@ -112,9 +121,24 @@ fn string<'a>(font: &Font<'a>, number: Number) -> Option<&'a [u8]> {
 /// source hasn't, but its offsets. `ROS` is the source's, its strings and
 /// its supplement's token.
 fn dict_held(source: (&Font<'_>, &Dict<'_>), out: (&Font<'_>, &Dict<'_>), left: &[D], what: &str) {
+    dict_held_but(source, out, left, &[], what);
+}
+
+/// [`dict_held`], but for the entries `skip`, which the caller holds and
+/// the output may write where the source doesn't.
+pub(super) fn dict_held_but(
+    source: (&Font<'_>, &Dict<'_>),
+    out: (&Font<'_>, &Dict<'_>),
+    left: &[D],
+    skip: &[D],
+    what: &str,
+) {
     let ((sfont, sdict), (ofont, odict)) = (source, out);
     let (sspans, ospans) = (spans(sdict), spans(odict));
     for (operator, operands) in sdict.iter() {
+        if skip.contains(&operator) {
+            continue;
+        }
         if left.contains(&operator) {
             assert!(
                 odict.get(operator).is_none(),
@@ -150,7 +174,7 @@ fn dict_held(source: (&Font<'_>, &Dict<'_>), out: (&Font<'_>, &Dict<'_>), left: 
         }
     }
     for (operator, _) in odict.iter() {
-        let own = OFFSETS.contains(&operator) || operator == D::Ros;
+        let own = OFFSETS.contains(&operator) || operator == D::Ros || skip.contains(&operator);
         assert!(
             own || sdict.get(operator).is_some(),
             "{what}: {operator:?} added"
@@ -208,7 +232,7 @@ fn subrs_held(written: Option<Index<'_>>, kept: &[u16], source: usize, frozen: b
 /// What a glyph's analysis tells, its GID aside, its components as GIDs
 /// of the subset of `map`.
 fn told(glyph: &Glyph, map: &[u16]) -> impl PartialEq + core::fmt::Debug {
-    let new = |gid: u16| map.binary_search(&gid).ok();
+    let new = |gid: u16| map.iter().position(|&g| g == gid);
     let components = glyph
         .components()
         .map(|c| (new(c.base), new(c.accent), c.adx, c.ady));
@@ -245,13 +269,38 @@ pub(super) fn held_to(
     asked: &[u16],
     clean: bool,
 ) -> usize {
+    held_to_keyed(font, source_faults, out, map, asked, clean, Keying::Source)
+}
+
+/// [`held_to`], of a subset keyed as `keying` says: keyed by CIDs
+/// ([`Keying::Cid`]), the subset is a CIDFont of the glyphs in the order of
+/// their CIDs, each glyph's CID the caller's, found by its charset's
+/// `cid_to_gid`, its `ROS` the caller's collection and its `CIDCount` by
+/// its rule; its Top DICT the source's but for those, a name-keyed font's
+/// `Encoding` and `Private`, and `UniqueID`, `XUID` and `UIDBase`; a
+/// CIDFont's Font DICTs the source's but for those three, and a name-keyed
+/// font's one Font DICT its `Private` alone; and no encoding.
+pub(super) fn held_to_keyed(
+    font: &Font<'_>,
+    source_faults: &[(Place, Fault)],
+    out: &[u8],
+    map: &[u16],
+    asked: &[u16],
+    clean: bool,
+    keying: Keying<'_>,
+) -> usize {
     let mut budget = Budget::default();
     let closure = font.closure(&[&[0], asked].concat(), &mut budget, ());
     let closure = closure.unwrap();
-    assert!(
-        map.iter().copied().eq(closure.glyphs()),
-        "the closure, in order"
-    );
+    let by_cid = match keying {
+        Keying::Source => None,
+        Keying::Cid { cids, collection } => Some((cids, collection)),
+    };
+    let mut order: Vec<u16> = closure.glyphs().collect();
+    if let Some((cids, _)) = by_cid {
+        order.sort_by_key(|&gid| cids.cid(gid));
+    }
+    assert_eq!(map, order, "the closure, in order");
     let frozen = closure.shared_global_subrs().next().is_some();
     let kept_global: Vec<u16> = closure.global_subrs().collect();
     let kept_local = |fd: usize| -> Vec<u16> { closure.local_subrs(fd).collect() };
@@ -264,16 +313,23 @@ pub(super) fn held_to(
     }
     assert_eq!(subset.glyph_count(), map.len());
     assert_eq!(subset.name(), font.name());
-    assert_eq!(subset.is_cid(), font.is_cid());
+    assert_eq!(subset.is_cid(), font.is_cid() || by_cid.is_some());
     assert_eq!(subset.charstring_type(), 2);
     let cid = font.is_cid();
-    let top_left: &[D] = match cid {
-        true => &[D::Private],
-        false => &[],
+    let top_left: &[D] = match (cid, by_cid) {
+        (true, None) => &[D::Private],
+        (false, None) => &[],
+        (_, Some(_)) => &[D::Private, D::Encoding, D::UniqueId, D::Xuid, D::UidBase],
     };
     let tops = ((font, font.top_dict()), (&subset, subset.top_dict()));
-    dict_held(tops.0, tops.1, top_left, "Top DICT");
-    if cid {
+    let skip: &[D] = match by_cid {
+        Some(_) => &[D::Ros, D::CidCount],
+        None => &[],
+    };
+    dict_held_but(tops.0, tops.1, top_left, skip, "Top DICT");
+    if let Some((cids, collection)) = by_cid {
+        cid::cids_held(font, &subset, map, cids, collection);
+    } else if cid {
         let ros = subset.ros().unwrap();
         let source = font.ros().map(|ros| (ros.registry, ros.ordering));
         let (registry, ordering) = match source {
@@ -288,13 +344,14 @@ pub(super) fn held_to(
 
     let mut unrecorded = 0;
     for (new, &gid) in (0..).zip(map) {
-        // Its name.
-        match cid {
-            true => {
+        // Its name: under a keying by CIDs, [`cid::cids_held`]'s.
+        match (cid, by_cid) {
+            (_, Some(_)) => {}
+            (true, None) => {
                 let cids = (font.charset().cid(gid), subset.charset().cid(new));
                 assert_eq!(cids.1, cids.0, "glyph {gid}'s CID");
             }
-            false => {
+            (false, None) => {
                 let names = (font.glyph_name(gid), subset.glyph_name(new));
                 assert_eq!(names.1, names.0, "glyph {gid}'s name");
             }
@@ -302,7 +359,7 @@ pub(super) fn held_to(
         // Its Font DICT and Private DICT, and its Local Subrs, whole.
         if cid {
             let (sfd, ofd) = (font_dict(font, gid), font_dict(&subset, new));
-            let left = [
+            let left: &[D] = &[
                 D::Charset,
                 D::Encoding,
                 D::CharStrings,
@@ -310,7 +367,25 @@ pub(super) fn held_to(
                 D::FdSelect,
                 D::Ros,
             ];
+            let uids: &[D] = match by_cid {
+                Some(_) => &[D::UniqueId, D::Xuid, D::UidBase],
+                None => &[],
+            };
+            let left = [left, uids].concat();
             dict_held((font, sfd), (&subset, ofd), &left, "Font DICT");
+        } else if by_cid.is_some() {
+            // The one Font DICT a name-keyed font is written with: its
+            // Private DICT, one of no bytes where the font has none.
+            let ofd = font_dict(&subset, new);
+            let operators: Vec<D> = ofd.iter().map(|(operator, _)| operator).collect();
+            assert_eq!(operators, [D::Private], "its Font DICT");
+            assert_eq!(subset.fd_count(), 1);
+            if font.top_dict().get(D::Private).is_none() {
+                assert_eq!(
+                    ofd.get(D::Private).map(|operands| operands[0]),
+                    Some(Number::Integer(0))
+                );
+            }
         }
         let (sp, op) = (
             font.private_for(gid).unwrap(),
@@ -361,6 +436,9 @@ pub(super) fn held_to(
     }
     own.release(&mut budget);
 
+    if by_cid.is_some() {
+        assert!(subset.encoding().is_none(), "a CIDFont's, with no encoding");
+    }
     if let (Some(source), Some(written)) = (font.encoding(), subset.encoding()) {
         for code in 0..=u8::MAX {
             if let Some(new) = written.gid(code) {
@@ -765,8 +843,8 @@ fn padded(mut font: Built, pad: usize) -> FontAt {
 /// put at.
 fn brute(font: &Font<'_>, glyphs: &[u16]) -> (bool, u64) {
     let mut budget = Budget::default();
-    let (kept, programs) = kept(font, glyphs, &mut budget, &mut ()).unwrap();
-    let mut plan = Plan::new(font, &kept.glyphs, &programs, &mut budget).unwrap();
+    let (kept, programs) = kept(font, glyphs, None, &mut budget, &mut ()).unwrap();
+    let mut plan = Plan::new(font, &kept.glyphs, &programs, None, &mut budget).unwrap();
     let laid = plan.lay_out(&mut budget).unwrap();
     let laid_fds: Vec<u8> = plan.font_dicts.iter().map(|fd| fd.width).collect();
     let cid = font.is_cid();
@@ -860,8 +938,8 @@ fn brute(font: &Font<'_>, glyphs: &[u16]) -> (bool, u64) {
 /// Where the layout of `font`'s subset of `glyphs` puts its first offset.
 fn first_offset(font: &Font<'_>, glyphs: &[u16]) -> u64 {
     let mut budget = Budget::default();
-    let (kept, programs) = kept(font, glyphs, &mut budget, &mut ()).unwrap();
-    let mut plan = Plan::new(font, &kept.glyphs, &programs, &mut budget).unwrap();
+    let (kept, programs) = kept(font, glyphs, None, &mut budget, &mut ()).unwrap();
+    let mut plan = Plan::new(font, &kept.glyphs, &programs, None, &mut budget).unwrap();
     let laid = plan.lay_out(&mut budget).unwrap();
     let offsets = [
         laid.encoding,
@@ -1416,10 +1494,15 @@ fn a_subsets_debug_gives_its_counts() {
 /// with their sources and their glyph tables, to the folder
 /// `CFF_FONT_SUBSETS` names, and a manifest of them, a line each: the
 /// source, the subset, its table and its keying, for a judge outside the
-/// crate to read back.
+/// crate to read back. Keyed by CIDs too, `gid` (its GIDs, `Adobe`,
+/// `Identity`, 0) and `map` (a seeded map, its own file, `Adobe`, `Japan1`,
+/// 7), each glyph table giving each glyph's CID and the collection, and the
+/// line naming the subset of the same glyphs under the source's keying and
+/// its table; a `seac` refused under them is left out.
 #[test]
 #[ignore = "writes the fixtures' subsets to the folder CFF_FONT_SUBSETS names"]
 fn the_subsets_are_written() {
+    use crate::{Cids, Collection};
     use std::io::Write;
     let folder = std::env::var_os("CFF_FONT_SUBSETS")
         .expect("CFF_FONT_SUBSETS names a folder to write the subsets to");
@@ -1428,26 +1511,85 @@ fn the_subsets_are_written() {
     std::fs::create_dir_all(folder).unwrap();
     let mut manifest = std::fs::File::create(folder.join("manifest.tsv")).unwrap();
     let mut written = 0;
+    let numbers = |list: &[u16]| -> String {
+        let list: Vec<String> = list.iter().map(|n| format!("{n}")).collect();
+        list.join(", ")
+    };
+    let latin = |bytes: &[u8]| -> String { bytes.iter().map(|&b| char::from(b)).collect() };
     for (name, data) in fixtures() {
         let source = folder.join(format!("{name}.source.cff"));
         std::fs::write(&source, &data).unwrap();
         let (font, _) = read(&data);
+        let count = font.glyph_count();
+        let cid_map = seeded_map(count, u16::MAX, count as u64 ^ 0x5EED);
+        let json = format!("{{\"map\": [{}]}}\n", numbers(&cid_map));
+        std::fs::write(folder.join(format!("{name}.map.json")), json).unwrap();
+        let keyings = [
+            ("gid", Cids::Gid, Collection::ADOBE_IDENTITY),
+            (
+                "map",
+                Cids::Map(&cid_map),
+                Collection::new(b"Adobe", b"Japan1", 7),
+            ),
+        ];
         let labels = ["one", "few", "half", "all"];
-        for (set, label) in sets(font.glyph_count() as u16).iter().zip(labels) {
+        for (set, label) in sets(count as u16).iter().zip(labels) {
             let (out, map) = subset_of(&font, set);
             let output = folder.join(format!("{name}.{label}.source.cff"));
             let table = folder.join(format!("{name}.{label}.source.json"));
             std::fs::write(&output, &out).unwrap();
-            let glyphs: Vec<String> = map.iter().map(|gid| format!("{gid}")).collect();
-            let json = format!("{{\"glyphs\": [{}]}}\n", glyphs.join(", "));
+            let json = format!("{{\"glyphs\": [{}]}}\n", numbers(&map));
             std::fs::write(&table, json).unwrap();
             let line = [&source, &output, &table].map(|path| format!("{}", path.display()));
             let line = format!("{}\tsource\t{name}.{label}\n", line.join("\t"));
             manifest.write_all(line.as_bytes()).unwrap();
             written += 1;
+            for (keyed, cids, collection) in keyings {
+                let keying = Keying::Cid { cids, collection };
+                let mut budget = Budget::default();
+                let mut bytes = Vec::new();
+                let subset = match font.subset(set, keying, &mut budget, (), &mut bytes) {
+                    Ok(subset) => subset,
+                    Err(Error::Charstring {
+                        why: crate::Refusal::SeacInCidFont,
+                        ..
+                    }) => continue,
+                    Err(error) => panic!("{name} {label} {keyed}: {error}"),
+                };
+                let glyphs = subset.glyphs().to_vec();
+                subset.release(&mut budget);
+                let stem = format!("{name}.{label}.{keyed}");
+                let at = (
+                    folder.join(format!("{stem}.cff")),
+                    folder.join(format!("{stem}.json")),
+                );
+                std::fs::write(&at.0, &bytes).unwrap();
+                let cid_list: Vec<u16> = glyphs.iter().map(|&gid| cids.cid(gid)).collect();
+                let json = format!(
+                    "{{\"glyphs\": [{}], \"cids\": [{}], \"collection\": [\"{}\", \"{}\", {}], \"keying\": \"{keyed}\"}}\n",
+                    numbers(&glyphs),
+                    numbers(&cid_list),
+                    latin(collection.registry),
+                    latin(collection.ordering),
+                    collection.supplement
+                );
+                std::fs::write(&at.1, json).unwrap();
+                let paths = [&source, &at.0, &at.1].map(|path| format!("{}", path.display()));
+                let partner = [&output, &table].map(|path| format!("{}", path.display()));
+                let line = format!(
+                    "{}\t{keyed}\t{stem}\t{}\n",
+                    paths.join("\t"),
+                    partner.join("\t")
+                );
+                manifest.write_all(line.as_bytes()).unwrap();
+                written += 1;
+            }
         }
     }
     std::println!("{written} subsets written to {}", folder.display());
 }
 
+mod cid;
 mod subrs;
+
+pub(crate) use cid::{programs_alike, seeded_map};

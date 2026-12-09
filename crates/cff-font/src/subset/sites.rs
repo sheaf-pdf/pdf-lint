@@ -22,7 +22,7 @@ use alloc::vec::Vec;
 use core::mem::size_of;
 
 use crate::charstring::{Marker, Site, SubrRef};
-use crate::error::Error;
+use crate::error::{Error, Refusal};
 use crate::font::Font;
 use crate::limits::{Budget, Exhausted};
 
@@ -148,6 +148,8 @@ pub(super) struct Sites {
     into: [u64; 4],
     /// The glyph running.
     glyph: u16,
+    /// Whether the subset is keyed by CIDs, which refuses a `seac`.
+    by_cid: bool,
     /// The bytes of working memory charged for it.
     held: usize,
 }
@@ -174,8 +176,10 @@ pub(super) const FIRST: usize = 16;
 impl Sites {
     /// The sites of `font`'s programs, none yet: its rows charged, 4 bytes
     /// a program and 4 a Private DICT's numbering, and a unit of work for
-    /// each 8 bytes of them, their zeroing.
-    pub(super) fn new(font: &Font<'_>, budget: &mut Budget) -> Result<Sites, Error> {
+    /// each 8 bytes of them, their zeroing. For a subset keyed by CIDs where
+    /// `by_cid`, whose glyphs have no names a `seac`'s components could be
+    /// found by.
+    pub(super) fn new(font: &Font<'_>, by_cid: bool, budget: &mut Budget) -> Result<Sites, Error> {
         let glyphs = font.glyph_count() as u32;
         let globals = font.global_subrs().index().len() as u32;
         let fds = font.fd_count();
@@ -206,6 +210,7 @@ impl Sites {
             table: Vec::new(),
             into: [0; 4],
             glyph: 0,
+            by_cid,
             held: bytes,
         })
     }
@@ -388,6 +393,15 @@ impl Marker for Sites {
             ..Recorded::NONE
         };
         self.keep(recorded, budget)
+    }
+
+    /// Refuses a `seac` where the subset is keyed by CIDs: its components
+    /// are found by the names a CIDFont's glyphs haven't.
+    fn seac(&mut self) -> Result<(), Refusal> {
+        match self.by_cid {
+            true => Err(Refusal::SeacInCidFont),
+            false => Ok(()),
+        }
     }
 }
 
