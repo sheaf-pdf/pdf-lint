@@ -254,6 +254,13 @@ pub enum Refusal {
         /// The operator, `index` or `roll`.
         operator: charstring::Operator,
     },
+    /// `random` (§4.4), whose number the note leaves to the interpreter, so
+    /// that what's computed from it is a guess; and a reader that doesn't
+    /// run it clears the stack there, so that the stems a later hint
+    /// operator declares, and with them the bytes a mask is read as, would
+    /// be that reader's and not this one's. Placed at the operator.
+    #[error("random, whose number is the interpreter's own")]
+    Random,
     /// `return` in a glyph's own program, which no call made (§4.7): one
     /// reader ends the glyph there and another reads on, so neither reading
     /// is the note's. Placed at the operator.

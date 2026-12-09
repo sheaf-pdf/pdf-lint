@@ -371,7 +371,7 @@ fn computed(draw: &mut Draw) -> Vec<T> {
         11 => op(draw.numbers(1), O::Not),
         12 => vec![draw.number(), draw.small(4), Op(O::Put)],
         13 => vec![draw.small(4), Op(O::Get)],
-        14 => vec![Op(O::Random)],
+        14 => op(draw.numbers(2), O::Or),
         15 => op(draw.numbers(4), O::Ifelse),
         // On what the stack holds already.
         16 => vec![Op(O::Add)],

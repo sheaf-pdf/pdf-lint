@@ -1136,8 +1136,6 @@ pub(super) fn fixtures() -> Vec<Programs> {
         N(1),
         Op(O::Roll),
         Op(O::Ifelse),
-        Op(O::Random),
-        Op(O::Drop),
         Op(O::Drop),
         N(0),
         N(0),
@@ -1504,7 +1502,6 @@ pub(super) fn fixtures() -> Vec<Programs> {
             "charstring-computed-ifelse",
             vec![N(-107), N(-107), N(0), N(1), Op(O::Ifelse)],
         ),
-        ("charstring-computed-random", vec![Op(O::Random)]),
         ("charstring-computed-call", vec![N(-106), Op(O::Callsubr)]),
         (
             "charstring-computed-dotsection",
@@ -1554,6 +1551,10 @@ pub(super) fn fixtures() -> Vec<Programs> {
     out.push(one(
         "charstring-return-in-glyph",
         core::slice::from_ref(&ret),
+    ));
+    out.push(one(
+        "charstring-random",
+        &[N(1), Op(O::Random), Op(O::Add), end.clone()],
     ));
     let mut stems: Vec<T> = Vec::new();
     for _ in 0..4 {

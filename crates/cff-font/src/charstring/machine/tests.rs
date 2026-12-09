@@ -219,18 +219,15 @@ fn put_and_get_keep_the_transient_array() {
     }
 }
 
-/// `random` gives numbers in (0, 1], the same ones each run.
+/// `random` is refused, whose number is the interpreter's own: on an empty
+/// stack, after numbers, and on a full stack, before it could overflow.
 #[test]
-fn random_is_in_zero_to_one_and_the_same_each_run() {
-    let tokens = vec![Op(O::Random); 40];
-    let first = stack(&tokens);
-    assert_eq!(first.len(), 40);
-    assert!(first.iter().all(|&n| n > 0 && n <= int(1)), "{first:?}");
-    let mut distinct = first.clone();
-    distinct.sort_unstable();
-    distinct.dedup();
-    assert!(distinct.len() > 30, "{first:?}");
-    assert_eq!(stack(&tokens), first);
+fn random_is_refused() {
+    let full: Vec<T> = (0..48).map(|_| In(1, Form::Byte)).collect();
+    for numbers in [&[][..], &[N(1), N(2)][..], &full[..]] {
+        let tokens = [numbers, &[Op(O::Random)]].concat();
+        assert_eq!(run(&tokens), Err(Refusal::Random));
+    }
 }
 
 /// An operator of more arguments than the stack holds is refused; a result
@@ -263,9 +260,7 @@ fn the_stack_underflows_and_overflows_at_the_operator() {
         assert_eq!(run(&tokens), Err(why), "{operator}");
     }
     let full: Vec<T> = (0..48).map(|_| In(1, Form::Byte)).collect();
-    for operator in [O::Dup, O::Random] {
-        let tokens = [&full[..], &[Op(operator)]].concat();
-        assert_eq!(run(&tokens), Err(Refusal::StackOverflow), "{operator}");
-    }
+    let tokens = [&full[..], &[Op(O::Dup)]].concat();
+    assert_eq!(run(&tokens), Err(Refusal::StackOverflow));
     assert_eq!(stack(&[&full[..], &[Op(O::Exch)]].concat()).len(), 48);
 }

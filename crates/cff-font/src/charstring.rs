@@ -302,7 +302,8 @@ pub enum Operator {
     /// `ifelse` (12 22): one of two numbers, by a comparison of two more
     /// (§4.6).
     Ifelse,
-    /// `random` (12 23): a number in (0, 1] (§4.4).
+    /// `random` (12 23): a number in (0, 1] (§4.4), which the analysis
+    /// refuses ([`Refusal::Random`](crate::Refusal::Random)).
     Random,
     /// `mul` (12 24): the product (§4.4).
     Mul,

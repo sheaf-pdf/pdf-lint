@@ -217,8 +217,6 @@ pub(crate) struct Machine<'f, 's, O: Outline, M: Marker> {
     summaries: &'s mut Summaries,
     /// The `seac` the glyph's `endchar` is, once it's run.
     seac: Option<Seac>,
-    /// `random`'s state (§4.4).
-    random: u32,
     /// The programs running, the glyph's at 0, each call's above its caller.
     frames: [Frame<'f>; SUBR_DEPTH + 1],
     /// The running program's frame.
@@ -230,10 +228,6 @@ pub(crate) struct Machine<'f, 's, O: Outline, M: Marker> {
     #[cfg(any(test, fuzzing))]
     reused: u64,
 }
-
-/// `random`'s first state, the same for every glyph, so that an analysis is
-/// the same every time (§4.4 leaves the sequence the interpreter's).
-const RANDOM_SEED: u32 = 0x2545_F491;
 
 /// Whether `count` arguments, the width aside, are a count the stack-clearing
 /// `operator`'s pattern takes (§§4.1-4.3): `rmoveto` 2; `hmoveto` and
@@ -346,7 +340,6 @@ impl<'f, 's, O: Outline, M: Marker> Machine<'f, 's, O, M> {
             marker,
             summaries,
             seac: None,
-            random: RANDOM_SEED,
             frames: [glyph; SUBR_DEPTH + 1],
             depth: 0,
             #[cfg(any(test, fuzzing))]
@@ -742,16 +735,7 @@ impl<'f, 's, O: Outline, M: Marker> Machine<'f, 's, O, M> {
                 let s1 = self.pop();
                 self.push(if v1 <= v2 { s1 } else { s2 }, at)?;
             }
-            Random => {
-                // An xorshift, its 16 low bits plus one: in (0, 1].
-                let mut x = self.random;
-                x ^= x << 13;
-                x ^= x >> 17;
-                x ^= x << 5;
-                self.random = x;
-                let bits = i32::from(x as u16) + 1;
-                self.push(Fixed::from_bits(bits), at)?;
-            }
+            Random => return Err(self.refuse(at, Refusal::Random)),
             Index => {
                 // A negative element is the top (§4.4).
                 let i = self.pop().trunc();

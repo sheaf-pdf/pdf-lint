@@ -295,11 +295,12 @@ fn refusal(why: &Refusal) -> usize {
         Refusal::SeacGlyph { .. } => 15,
         Refusal::SeacNested { .. } => 16,
         Refusal::MaskWidths { .. } => 17,
+        Refusal::Random => 18,
     }
 }
 
 /// How many [`refusal`] numbers.
-const REFUSALS: usize = 18;
+const REFUSALS: usize = 19;
 
 /// `count` numbers, 0 up, each one byte.
 fn numbers(count: i32) -> Vec<T> {
@@ -431,6 +432,11 @@ fn every_refusal_is_made_at_its_place() {
         refused(1, None, in_glyph(&range, 1, 2), why),
     );
 
+    let tokens = [N(1), N(2), Op(O::Random)];
+    let random = glyph_only(&tokens);
+    let place = in_glyph(&random, 1, 2);
+    made(&random, default, refused(1, None, place, Refusal::Random));
+
     let in_glyph_return = glyph_only(&[N(1), Op(O::Return)]);
     let place = in_glyph(&in_glyph_return, 1, 1);
     let why = Refusal::ReturnInGlyph;
@@ -555,7 +561,6 @@ fn a_subroutine_number_is_the_number_written_before_its_call() {
         (vec![N(-107), N(0), N(2), N(1), Op(O::Roll)], O::Roll),
         (vec![N(-107), N(0), Op(O::Put), N(0), Op(O::Get)], O::Get),
         (vec![N(-107), N(-107), N(0), N(1), Op(O::Ifelse)], O::Ifelse),
-        (vec![Op(O::Random)], O::Random),
         (vec![N(-106), Op(O::Callsubr)], O::Callsubr),
         (vec![N(-107), Op(O::Dotsection)], O::Dotsection),
     ];

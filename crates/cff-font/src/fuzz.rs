@@ -2918,6 +2918,7 @@ mod tests {
             R::NoSuchSubr { number: 0 },
             R::TransientIndex { index: 0 },
             R::OutOfRange { operator: O::Index },
+            R::Random,
             R::ReturnInGlyph,
             R::TooManyStems { stems: 0 },
             R::SeacInCidFont,
