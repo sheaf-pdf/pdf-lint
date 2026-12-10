@@ -1191,7 +1191,7 @@ fn written_as_cff(
         objects[i].as_stream().unwrap().data.bytes()
     }
     assert_eq!(objects.len(), 5 + usize::from(options.cid_set), "{name}");
-    let base_font = dict(objects, 0).get("BaseFont").unwrap().clone();
+    let base_font = dict(objects, 1).get("BaseFont").unwrap().clone();
     let base_name = base_font.as_name().unwrap();
     let twins_name = dict(twins, 0)
         .get("BaseFont")
@@ -1207,8 +1207,11 @@ fn written_as_cff(
             assert_ne!(base_name[..6], twins_name[..6], "{name}");
         }
     }
+    // A Type 0 font over a CIDFontType0 named its CIDFont's, a hyphen and its CMap's
+    // (ISO 32000-2, 9.7.6.1, Table 119).
     let mut type0 = dict(twins, 0);
-    type0.set("BaseFont", base_font.clone());
+    let type0_name = [base_name, b"-Identity-H"].concat();
+    type0.set("BaseFont", Object::name(type0_name));
     assert_eq!(dict(objects, 0), type0, "{name}");
     let cid_font = dict! {
         "Type" => Object::name("Font"),
@@ -1360,8 +1363,9 @@ fn cff_programs_are_written_cut_and_whole() {
     }
 }
 
-/// A font written of `program`, `text` drawn in it, under `options`: its `/BaseFont`,
-/// which its descriptor's `/FontName` is too.
+/// A font written of `program`, a CFF one, `text` drawn in it, under `options`: its
+/// CIDFont's `/BaseFont`, which its descriptor's `/FontName` is too, and its Type 0
+/// font's with `-Identity-H` after it.
 fn written_name(program: &[u8], text: &str, options: &Options) -> String {
     let program = Program::open(program.to_vec(), 0).unwrap();
     let mut glyphs = Glyphs::new();
@@ -1371,8 +1375,9 @@ fn written_name(program: &[u8], text: &str, options: &Options) -> String {
         let dict = objects[i].as_dict().unwrap();
         String::from_utf8(dict.get(key).unwrap().as_name().unwrap().to_vec()).unwrap()
     };
-    assert_eq!(name(0, "BaseFont"), name(2, "FontName"));
-    name(0, "BaseFont")
+    assert_eq!(name(1, "BaseFont"), name(2, "FontName"));
+    assert_eq!(name(0, "BaseFont"), name(1, "BaseFont") + "-Identity-H");
+    name(1, "BaseFont")
 }
 
 /// A CFF program is named by its CFF's own name, its CIDFont program's (ISO 32000-2,
@@ -1412,6 +1417,13 @@ fn a_cff_program_is_named_by_its_cff() {
         &named(&tables, &Options::default())[6..],
         "+Face-PostScript"
     );
+    // A name past what a name holds: 109 bytes of it, so that the Type 0 font's, its
+    // tag's, its `+` and its `-Identity-H` among it, is 127.
+    let long = "P".repeat(200);
+    font::set(&mut tables, *b"name", font::names_table(&[(6, &long)]));
+    assert_eq!(named(&tables, &whole), long[..109]);
+    let cut = named(&tables, &Options::default());
+    assert_eq!((cut.len(), &cut[7..]), (116, &long[..109]));
     font::set(
         &mut tables,
         *b"name",

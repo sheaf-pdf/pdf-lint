@@ -19,6 +19,11 @@ use crate::phases::phase;
 /// Annex C.2).
 const NAME: usize = 120;
 
+/// What the name of a Type 0 font over a CIDFontType0 adds to its CIDFont's: a hyphen
+/// and its CMap's name (ISO 32000-2, 9.7.6.1, Table 119). So a CFF program's name is
+/// given as many bytes fewer, that the Type 0 font's be within 127 too.
+const TYPE0_SUFFIX: &[u8] = b"-Identity-H";
+
 /// How many entries a `/ToUnicode` CMap's block holds at most: the bound Adobe's CMap
 /// format sets, which readers keep.
 const BLOCK: usize = 100;
@@ -113,6 +118,8 @@ pub struct Options {
 ///
 /// For a CFF program, the same objects at the same places but for these:
 ///
+/// 0. The Type 0 font's `/BaseFont` is its CIDFont's, a hyphen and `Identity-H`, as
+///    9.7.6.1 (Table 119) asks of a Type 0 font whose descendant is a CIDFontType0.
 /// 1. Its CIDFont is a CIDFontType0, with no `/CIDToGIDMap`: its program is a CIDFont
 ///    whose charset gives each glyph its number in `program` as its CID, so a CID's
 ///    glyph is the one the code names (9.7.4.2).
@@ -136,8 +143,9 @@ pub struct Options {
 /// The program's name is a TrueType program's PostScript name, and a CFF program's
 /// CFF's own (9.7.4.1: the CIDFont program's), which its `/FontFile3` keeps. A name's
 /// bytes are what a PDF name holds unescaped, `#` and the delimiters left out, at most
-/// 120; where none is left of a CFF program's own, its PostScript name's; where none
-/// of that, its full name's; where none of either, `Unnamed`.
+/// 120, or a CFF program's 109, so its Type 0 font's name, 11 bytes longer, is at most
+/// 127 too; where none is left of a CFF program's own, its PostScript name's; where
+/// none of that, its full name's; where none of either, `Unnamed`.
 ///
 /// Every value of the descriptor is the program's, in thousandths of an em but its
 /// angle: `/Flags` symbolic, as a CIDFont's glyphs are addressed by CID, fixed pitch as
@@ -252,13 +260,16 @@ pub fn write_within(
     let whole = whole || written_whole;
     let font = face(&program.data, program.index)?;
     let tag = (!whole).then(|| subset_tag(program, &cut.glyphs));
-    let name = Object::name(font_name(&font, Some(own), tag));
+    let most = NAME - TYPE0_SUFFIX.len();
+    let named = font_name(&font, Some(own), tag, most);
+    let type0_name = Object::name([&named[..], TYPE0_SUFFIX].concat());
+    let name = Object::name(named);
 
     let cid_set = options.cid_set.then_some(5);
     let type0 = dict! {
         "Type" => Object::name("Font"),
         "Subtype" => Object::name("Type0"),
-        "BaseFont" => name.clone(),
+        "BaseFont" => type0_name,
         "Encoding" => Object::name("Identity-H"),
         "DescendantFonts" => vec![Object::reference(1)],
         "ToUnicode" => Object::reference(4),
@@ -312,7 +323,7 @@ fn truetype(
     };
     let font = face(&program.data, program.index)?;
     let tag = (!whole).then(|| subset_tag(program, &cut.glyphs));
-    let name = Object::name(font_name(&font, None, tag));
+    let name = Object::name(font_name(&font, None, tag, NAME));
 
     // Each object's place, the streams after the dictionaries.
     let map = (!whole).then_some(5);
@@ -388,16 +399,16 @@ fn subset_tag(program: &Program, kept: &[u16]) -> [u8; 6] {
 }
 
 /// The name `font` is written under: `tag` and `+`, where it's a subset, before the
-/// bytes of its name that a name holds unescaped: `own`, a CFF program's own name,
-/// where it's given and some are left of it, else its PostScript name's, its full
-/// name's where those are none, or `Unnamed`.
-fn font_name(font: &FontRef<'_>, own: Option<&[u8]>, tag: Option<[u8; 6]>) -> Vec<u8> {
+/// bytes of its name that a name holds unescaped, at most `most` of them: `own`, a CFF
+/// program's own name, where it's given and some are left of it, else its PostScript
+/// name's, its full name's where those are none, or `Unnamed`.
+fn font_name(font: &FontRef<'_>, own: Option<&[u8]>, tag: Option<[u8; 6]>, most: usize) -> Vec<u8> {
     let named = |id| {
         let string = font.localized_strings(id).english_or_first()?;
-        unescaped(string.chars().filter_map(|c| u8::try_from(c).ok()))
+        unescaped(string.chars().filter_map(|c| u8::try_from(c).ok()), most)
     };
     let base = own
-        .and_then(|own| unescaped(own.iter().copied()))
+        .and_then(|own| unescaped(own.iter().copied(), most))
         .or_else(|| named(StringId::POSTSCRIPT_NAME))
         .or_else(|| named(StringId::FULL_NAME))
         .unwrap_or_else(|| b"Unnamed".to_vec());
@@ -408,11 +419,11 @@ fn font_name(font: &FontRef<'_>, own: Option<&[u8]>, tag: Option<[u8; 6]>) -> Ve
 }
 
 /// The bytes of `name` a PDF name holds unescaped, `#` and the delimiters left out, at
-/// most [`NAME`] of them: none where none is left.
-fn unescaped(name: impl Iterator<Item = u8>) -> Option<Vec<u8>> {
+/// most `most` of them: none where none is left.
+fn unescaped(name: impl Iterator<Item = u8>, most: usize) -> Option<Vec<u8>> {
     let kept: Vec<u8> = name
         .filter(|b| (b'!'..=b'~').contains(b) && !b"()<>[]{}/%#".contains(b))
-        .take(NAME)
+        .take(most)
         .collect();
     (!kept.is_empty()).then_some(kept)
 }
