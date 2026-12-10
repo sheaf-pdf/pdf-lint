@@ -1,8 +1,11 @@
 //! A CFF program's keys: its glyphs' names, by its charset (Adobe's Technical Note
-//! #5176, §§11, 13, 18), and the glyph each code shows, by its encoding (§12), read
-//! once by cff-font as the program is opened, as PDFium reads them as of chromium/8152
-//! ([`Reading::Pdfium`]), and kept for the face's life, charged to the budget it was
-//! opened within.
+//! #5176, §§11, 13, 18), the glyph each code shows, by its encoding (§12), a bare
+//! CIDFont's glyph by CID (§18), and the glyph each Standard Encoding code names, which
+//! an accented character's components are found by (`seac`, Technical Note #5177,
+//! Appendix C); read once by cff-font as the program is opened, as PDFium reads them as
+//! of chromium/8152 ([`Reading::Pdfium`]), and kept for the face's life, charged to the
+//! budget it was opened within. Drawing a glyph looks its CID or its components up in
+//! them, never walking the charset.
 //!
 //! A program cff-font refuses is no program, as PDFium reads one its FreeType doesn't
 //! load: so the probes of `tests/pdfium` measured for a charset or an encoding that
@@ -11,15 +14,17 @@
 
 use std::mem::size_of;
 
-use cff_font::{EncodingFormat, Error, Exhausted, Fault, Font, FontSet, Place, Reading, Sid};
+use cff_font::{
+    EncodingFormat, Error, Exhausted, Fault, Font, FontSet, Place, PredefinedEncoding, Reading, Sid,
+};
 use pdf_objects::limits::Budget;
 
 use crate::cff::{charge_back, exhausted, limits, memory};
 use crate::type1::Refusal;
 
 /// What a CFF program's charset and encoding give, read once by cff-font as the
-/// program is opened (Technical Note #5176, §§12, 13, 18), held for the face's life and
-/// charged to the budget it was opened within.
+/// program is opened (Technical Note #5176, §§12, 13, 18; Technical Note #5177,
+/// Appendix C), held for the face's life and charged to the budget it was opened within.
 pub(crate) struct Keys {
     /// Whether it's a CIDFont: its Top DICT has `ROS` (§18).
     keyed: bool,
@@ -38,6 +43,18 @@ pub(crate) struct Keys {
     /// (`program-cff-keys-no-codes-padded`). None for a CIDFont, which has no encoding
     /// (§18).
     encoding: Option<(u16, Box<[u32; 256]>)>,
+    /// A bare CIDFont's glyph by CID, to the largest CID its charset gives: the first
+    /// glyph it gives the CID (§18; the recorded `program-cid-keyed`), None where it
+    /// gives none. None for a name-keyed font, whose glyphs are drawn by their numbers,
+    /// and in an OpenType font, whose CIDs are its glyphs.
+    cids: Option<Box<[Cid]>>,
+    /// The glyph each Standard Encoding code names, an accented character's base or
+    /// accent (`seac`, Technical Note #5177, Appendix C): the code's SID (#5176, Appendix B),
+    /// then the first glyph the charset names by it; in a CIDFont the first it gives
+    /// that number as a CID (`program-cff-keys-seac-cid`). A code the encoding leaves
+    /// out is SID 0, `.notdef`'s, so glyph 0 (`program-cff-keys-seac-unencoded`). None
+    /// where no glyph has the name.
+    seac: Box<Seac>,
     /// Whether cff-font told a fault reading it: a departure from the note, read past.
     departs: bool,
 }
@@ -66,18 +83,33 @@ type ByName = (Vec<u8>, u32);
 /// A table of each code's glyph.
 type Codes = [u32; 256];
 
+/// An entry of [`Keys::cids`]: a CID's glyph.
+type Cid = Option<u16>;
+
+/// The bytes an entry of [`Keys::cids`] is charged, for the tests.
+#[cfg(test)]
+pub(crate) const CID_BYTES: usize = size_of::<Cid>();
+
+/// The table of each Standard Encoding code's glyph, [`Keys::seac`].
+type Seac = [Option<u16>; 256];
+
+/// The bytes [`Keys::seac`]'s table is charged, for the tests.
+#[cfg(test)]
+pub(crate) const SEAC_BYTES: usize = size_of::<Seac>();
+
 impl Keys {
     /// `cff`, a CFF program, bare where `bare` says, else an OpenType font's `CFF `
     /// table, read by cff-font as PDFium reads it ([`Reading::Pdfium`]), its font 0 as
     /// FreeType opens it, within what's left of `budget`.
     ///
     /// It charges `budget`'s work what cff-font's reading does, and beside it a unit
-    /// for each glyph where its glyphs are named and for each of the 256 codes of an
-    /// encoding. It charges its
-    /// memory what the keys keep, each table by its rows' size, and the copies a
-    /// face's charmaps make of its names and its codes, each name's bytes twice, held
-    /// for the face's life; while cff-font's font is held, its tables and those are
-    /// held beside it within what's left of the memory.
+    /// for each glyph, for its name or, in a bare CIDFont, its CID, a unit for each of
+    /// the 256 codes of an encoding, and a unit for each of the 256 Standard Encoding
+    /// codes an accented character's components are found by. It charges its memory
+    /// what the keys keep, each table by its rows' size, and the copies a face's
+    /// charmaps make of its names and its codes, each name's bytes twice, held for the
+    /// face's life; while cff-font's font is held, its tables and those are held beside
+    /// it within what's left of the memory.
     ///
     /// Refused as [`Refusal::Malformed`] where cff-font refuses the program, as
     /// [`Refusal::Capped`] where the work runs out, all that's left then charged, as a
@@ -139,15 +171,23 @@ impl Keys {
     ) -> Result<(Keys, usize), Error> {
         let keyed = font.is_cid();
         let glyphs = u16::try_from(font.glyph_count()).unwrap_or(u16::MAX);
-        // A bare CIDFont's glyphs aren't named by any charmap.
-        let naming = !(bare && keyed);
-        let named = |gid: u16| match naming {
-            true => name(cff, font, gid),
-            false => None,
+        let charset = font.charset();
+        // A bare CIDFont's glyphs are drawn by CID, and aren't named by any charmap; any
+        // other font's are named.
+        let by_cid = bare && keyed;
+        let named = |gid: u16| match by_cid {
+            true => None,
+            false => name(cff, font, gid),
         };
-        if naming {
-            within.charge_work(u64::from(glyphs))?;
-        }
+        within.charge_work(u64::from(glyphs))?;
+        // A table to the largest CID, so a CID's glyph is an index.
+        let entries = match by_cid {
+            true => (0..glyphs)
+                .filter_map(|gid| charset.cid(gid))
+                .max()
+                .map_or(0, |cid| usize::from(cid) + 1),
+            false => 0,
+        };
         let (rows, bytes) = (0..glyphs)
             .filter_map(named)
             .fold((0usize, 0usize), |(rows, bytes), name| {
@@ -166,10 +206,21 @@ impl Keys {
             }
             None => None,
         };
+        // Each Standard Encoding code's SID, then its glyph.
+        within.charge_work(256)?;
+        let seac: Seac = std::array::from_fn(|code| {
+            let sid = PredefinedEncoding::Standard.sid(code as u8);
+            match keyed {
+                true => charset.cid_to_gid(sid.get()),
+                false => charset.sid_to_gid(sid),
+            }
+        });
         let codes = encoding.map_or(0, |_| size_of::<Codes>());
         // What's kept, and the copies the charmaps make: a row and an entry each name,
-        // its bytes in each, and the codes.
+        // its bytes in each, and the codes; a CID's entry; the components' table.
         let kept = rows.saturating_mul(size_of::<Row>()).saturating_add(codes);
+        let kept = (kept.saturating_add(entries.saturating_mul(size_of::<Cid>())))
+            .saturating_add(size_of::<Seac>());
         let copies = (rows.saturating_mul(size_of::<Named>() + size_of::<ByName>()))
             .saturating_add(bytes.saturating_mul(2))
             .saturating_add(codes);
@@ -177,10 +228,25 @@ impl Keys {
         within.charge_working(held)?;
         let mut names = Vec::with_capacity(rows);
         names.extend((0..glyphs).filter_map(|gid| Some((u32::from(gid), named(gid)?))));
+        let cids = by_cid.then(|| {
+            let mut table = vec![None; entries];
+            for gid in 0..glyphs {
+                let entry = charset
+                    .cid(gid)
+                    .and_then(|cid| table.get_mut(usize::from(cid)));
+                // The first glyph of a CID given more than one.
+                if let Some(entry) = entry {
+                    entry.get_or_insert(gid);
+                }
+            }
+            table.into_boxed_slice()
+        });
         let keys = Keys {
             keyed,
             names: names.into_boxed_slice(),
             encoding: encoding.map(|(id, codes)| (id, Box::new(codes))),
+            cids,
+            seac: Box::new(seac),
             departs: false,
         };
         Ok((keys, held))
@@ -211,6 +277,21 @@ impl Keys {
     /// a copy: none for a CIDFont.
     pub(crate) fn encoding(&self) -> Option<(u16, Box<[u32; 256]>)> {
         self.encoding.clone()
+    }
+
+    /// A bare CIDFont's glyph by CID ([`Keys::cids`]): each CID's first glyph, None
+    /// for one its charset gives none, the table ending at the largest it gives. None
+    /// where a glyph isn't found by CID: in a name-keyed font, and in an OpenType font.
+    pub(crate) fn cids(&self) -> Option<&[Option<u16>]> {
+        self.cids.as_deref()
+    }
+
+    /// The glyph an accented character's component of Standard Encoding code `code`
+    /// is ([`Keys::seac`]): None where no glyph has the code's name, and for a code
+    /// past 255.
+    pub(crate) fn seac(&self, code: i32) -> Option<u16> {
+        let code = u8::try_from(code).ok()?;
+        self.seac[usize::from(code)]
     }
 
     /// Whether cff-font read it past a departure from the note.

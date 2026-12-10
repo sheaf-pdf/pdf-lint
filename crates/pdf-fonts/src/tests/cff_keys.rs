@@ -3,8 +3,9 @@
 //! (`tests/pdfium/cases.py`, `cff_keys`), held to their builders, and each read by
 //! cff-font's strict reading of Technical Note #5176, so a probe is what it says it
 //! is; and the CFF programs the oracle had before them, read the same way. With
-//! `programs`, each probe read by this crate as PDFium reads it, and a program's keys
-//! read within the budget.
+//! `programs`, each probe read by this crate as PDFium reads it, a CIDFont's glyphs
+//! found by CID and an accented character's components by a table read at open, and
+//! a program's keys read within the budget.
 
 use std::path::PathBuf;
 
@@ -444,9 +445,10 @@ mod strict {
 }
 
 /// Each probe read by this crate as a font's program, as PDFium reads it (the recorded
-/// cases `program-cff-keys-*`), and a CFF program's keys read within the budget: its
-/// work one unit short capping the program, its memory a byte short failing the read,
-/// what it keeps charged by its rows' sizes, and a departure told once.
+/// cases `program-cff-keys-*`), a glyph found by its CID or as an accented character's
+/// component in a table read at open, and a CFF program's keys read within the budget:
+/// its work one unit short capping the program, its memory a byte short failing the
+/// read, what it keeps charged by its rows' sizes, and a departure told once.
 #[cfg(feature = "programs")]
 mod read {
     use std::collections::BTreeMap;
@@ -459,13 +461,14 @@ mod read {
 
     use super::*;
     use crate::fixture::{
-        KeyedCff, OpenType, cff_program, cid_cff_program, keyed_cff, opentype_cid_program,
-        opentype_program,
+        KeyedCff, OpenType, cff_program, cid_cff_program, keyed_cff, opentype,
+        opentype_cid_program, opentype_program, seac_cff_program,
     };
+    use crate::font::DRAWN as DRAWN_ENTRY;
     use crate::fuzz::digest;
-    use crate::program::keys::{Keys, ROW_BYTES};
+    use crate::program::keys::{CID_BYTES, Keys, ROW_BYTES, SEAC_BYTES};
     use crate::type1::Refusal;
-    use crate::{Error, Fault, Font, FontProgram};
+    use crate::{Error, Fault, Font, FontProgram, GlyphBox};
 
     /// How a program is drawn, as the oracle's cases draw a probe.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -647,7 +650,48 @@ mod read {
             &[(0x41, Some(3)), (0x42, Some(0))],
         ),
         ("cid-otto-names", WinAnsi, &[(0x41, Some(3))]),
+        // A CIDFont's CID draws the first glyph its charset gives it, its predefined
+        // charset's SIDs its CIDs, a range past the glyphs cut; none past the last.
         ("cid-encoding", Cid, &[(1, Some(1)), (3, Some(3))]),
+        (
+            "cid-isoadobe",
+            Cid,
+            &[(1, Some(1)), (3, Some(3)), (4, None)],
+        ),
+        (
+            "cid-no-charset",
+            Cid,
+            &[(1, Some(1)), (3, Some(3)), (4, None)],
+        ),
+        (
+            "charset-long",
+            Cid,
+            &[
+                (10, Some(1)),
+                (11, Some(2)),
+                (12, Some(3)),
+                (13, None),
+                (19, None),
+            ],
+        ),
+        ("fdselect-empty", Cid, &[(1, Some(1)), (3, Some(3))]),
+        // An FDArray with no ROS is a name-keyed font's, drawn by its glyphs' numbers.
+        (
+            "fdarray-only",
+            Symbolic,
+            &[
+                (0x01, Some(0)),
+                (0x41, Some(1)),
+                (0x43, Some(3)),
+                (0x44, Some(0)),
+            ],
+        ),
+        ("fdarray-only", WinAnsi, &[(0x41, Some(1)), (0x43, Some(3))]),
+        (
+            "fdarray-only",
+            Cid,
+            &[(1, Some(1)), (3, Some(3)), (4, None)],
+        ),
         // A departure read past.
         ("two-fonts", Symbolic, &[(0x41, Some(1))]),
         ("no-private", Symbolic, &[(0x41, Some(1))]),
@@ -671,6 +715,125 @@ mod read {
             }
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// Each accented character (`seac`) of a probe as PDFium draws it, by the box of its
+    /// code: its base's right edge and its accent's top (each glyph's box its own, the
+    /// accent at (-400, 600), a CIDFont's top raised by a 64th).
+    const ACCENTED: &[(&str, Kind, u32, [f32; 4])] = &[
+        // Its components by their Standard Encoding codes' SIDs, the first glyph of a
+        // name given twice.
+        ("seac", Symbolic, 0xC0, [-399.0, 0.0, 120.0, 1120.0]),
+        ("seac", WinAnsi, 0xC0, [-399.0, 0.0, 120.0, 1120.0]),
+        ("seac-twice", Symbolic, 0xC0, [-399.0, 0.0, 120.0, 1120.0]),
+        ("seac-twice", WinAnsi, 0xC0, [-399.0, 0.0, 120.0, 1120.0]),
+        // In a CIDFont, the glyph of the SID's number as a CID.
+        ("seac-cid", Cid, 500, [-399.0, 0.0, 120.0, 1147.0]),
+        // A code the Standard Encoding leaves out is `.notdef`.
+        (
+            "seac-unencoded",
+            Symbolic,
+            0xC0,
+            [-399.0, 0.0, 100.0, 1120.0],
+        ),
+        (
+            "seac-unencoded",
+            WinAnsi,
+            0xC0,
+            [-399.0, 0.0, 100.0, 1120.0],
+        ),
+    ];
+
+    /// An accented character's components are found as PDFium finds them; one named by
+    /// a string alone, no standard string's SID, isn't, and the glyph isn't drawn (its
+    /// box unknown here, where PDFium's every side is -1: a recorded difference).
+    #[test]
+    fn an_accented_character_draws_as_pdfium_does() {
+        let mut wrong = Vec::new();
+        for &(name, kind, code, [x0, y0, x1, y1]) in ACCENTED {
+            let font = read_as(&probe(name), kind, &mut Budget::default(), &mut ()).unwrap();
+            let drawn = font.char_box(code);
+            if drawn != Some(GlyphBox::new(x0, y0, x1, y1)) {
+                wrong.push(format!("{name} {kind:?} {code:#x}: {drawn:?}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+        for kind in [Symbolic, WinAnsi] {
+            let font = read_as(&probe("seac-string"), kind, &mut Budget::default(), &mut ());
+            assert_eq!(font.unwrap().char_box(0xC0), None, "{kind:?}");
+        }
+    }
+
+    /// A bare CIDFont's glyph is found by its CID: the first its charset gives a CID
+    /// given more than one, none for one it gives none, nor past the last it gives. An
+    /// OpenType font's CIDs are its glyphs.
+    #[test]
+    fn a_cid_font_s_glyph_is_found_by_its_cid() {
+        // Glyphs 1 to 3 given CIDs 5, 5 and 7.
+        let bare = keyed_cff(&KeyedCff::keyed(&[5, 5, 7]));
+        let keys = Keys::read(&bare, true, &mut Budget::default())
+            .ok()
+            .unwrap();
+        let cids = [Some(0), None, None, None, None, Some(1), None, Some(3)];
+        assert_eq!(keys.cids(), Some(&cids[..]));
+        let font = read_as(&bare, Cid, &mut Budget::default(), &mut ()).unwrap();
+        for (cid, drawn) in [
+            (0, Some(0)),
+            (1, None),
+            (5, Some(1)),
+            (6, None),
+            (7, Some(3)),
+            (8, None),
+        ] {
+            assert_eq!(glyph(&font, cid), drawn, "CID {cid}");
+        }
+        let of = OpenType {
+            post_names: false,
+            cmap: false,
+        };
+        let otto = opentype(bare, of);
+        let keys = Keys::read(cff_of(&otto), false, &mut Budget::default());
+        assert_eq!(keys.ok().unwrap().cids(), None);
+        let font = read_as(&otto, Cid, &mut Budget::default(), &mut ()).unwrap();
+        for (cid, drawn) in [(1, Some(1)), (3, Some(3)), (5, None), (7, None)] {
+            assert_eq!(glyph(&font, cid), drawn, "CID {cid}");
+        }
+    }
+
+    /// An accented character's components are found in a table read at open, not by a
+    /// walk of the charset: in a font of 10 glyphs and in one of 65,535, its components
+    /// the last two, it's drawn the same, base and accent, for the same fuel, each
+    /// component's charstring; and the keys' work at open is cff-font's reading's, a
+    /// unit a glyph, and 256 units for the encoding and 256 for the components' table.
+    #[test]
+    fn an_accented_character_s_components_are_found_by_a_table() {
+        let mut drawn = Vec::new();
+        for glyphs in [10, 65_535] {
+            let program = seac_cff_program(glyphs);
+            let mut read = cff_font::Budget::new(cff_font::Limits::DEFAULT);
+            let set = cff_font::FontSet::read(&program, &mut read, &mut ()).unwrap();
+            let font = (set.font_as(0, cff_font::Reading::Pdfium, &mut read, &mut ())).unwrap();
+            assert_eq!(font.glyph_count(), usize::from(glyphs));
+            font.release(&mut read);
+            let mut budget = Budget::default();
+            assert!(Keys::read(&program, true, &mut budget).is_ok());
+            let keys = u64::from(glyphs) + 256 + 256;
+            assert_eq!(budget.work_used(), read.work_used() + keys, "{glyphs}");
+            // Drawn by its name, `Agrave`, and as a CIDFont's CID 1.
+            let font = read_as(&program, WinAnsi, &mut Budget::default(), &mut ()).unwrap();
+            let named = font.char_box(0xC0);
+            let font = read_as(&program, Cid, &mut Budget::default(), &mut ()).unwrap();
+            let mut charged = Budget::default();
+            font.charge_outlines(&[0, 1], |_| true, &mut charged)
+                .unwrap();
+            drawn.push((named, font.char_box(1), charged.memory_used()));
+        }
+        assert_eq!(drawn[0], drawn[1]);
+        let (named, as_cid, fuel) = drawn[0];
+        assert_eq!(named, Some(GlyphBox::new(-399.0, 0.0, 120.0, 1120.0)));
+        assert_eq!(as_cid, Some(GlyphBox::new(-399.0, 0.0, 120.0, 1137.0)));
+        // Its own charstring, of 8 bytes, and its components', 14 each.
+        assert_eq!(fuel, 8 + 14 + 14 + DRAWN_ENTRY);
     }
 
     /// The text of a code a symbolic font's own encoding maps is its glyph's name's, as
@@ -769,25 +932,33 @@ mod read {
 
     /// What a CFF program's keys keep is charged to the budget's memory, each table by
     /// its rows' size, and the copies a face's charmaps make of its names and codes:
-    /// each name's row, its entry by name and its bytes in each, and the 256 codes.
+    /// each name's row, its entry by name and its bytes in each, and the 256 codes; a
+    /// bare CIDFont's entry for each CID to the last its charset gives; the 256
+    /// components' glyphs. A byte short of what reading them takes, they're refused.
     #[test]
     fn a_cff_program_s_keys_are_charged_by_their_size() {
         let copy = size_of::<(u32, Vec<u8>)>() + size_of::<(Vec<u8>, u32)>();
         let codes = size_of::<[u32; 256]>();
+        assert_eq!((CID_BYTES, SEAC_BYTES), (4, 256 * 4));
         // .notdef, space, A and g, of 14 bytes, and the Standard Encoding.
         let mut budget = Budget::default();
         let keys = Keys::read(&cff_program(), true, &mut budget).ok().unwrap();
         assert_eq!(keys.named(&cff_program()).len(), 4);
-        let kept = 4 * ROW_BYTES + codes;
+        assert_eq!(keys.cids(), None);
+        let kept = 4 * ROW_BYTES + codes + SEAC_BYTES;
         let copies = 4 * copy + 2 * 14 + codes;
         assert_eq!(budget.memory_used(), kept + copies);
-        // A bare CIDFont: no names and no encoding.
+        assert!(least_memory(&cff_program(), true) >= kept + copies);
+        // A bare CIDFont of CIDs 0, 5, 5 and 7: no names and no encoding, a CID's
+        // entry for each of 0 to 7.
         let mut budget = Budget::default();
         let keys = Keys::read(&cid_cff_program(), true, &mut budget)
             .ok()
             .unwrap();
         assert!(keys.is_cid() && keys.named(&cid_cff_program()).is_empty());
-        assert_eq!(budget.memory_used(), 0);
+        assert_eq!(keys.cids().map(<[_]>::len), Some(8));
+        assert_eq!(budget.memory_used(), 8 * CID_BYTES + SEAC_BYTES);
+        assert!(least_memory(&cid_cff_program(), true) >= 8 * CID_BYTES + SEAC_BYTES);
         // In an OpenType font, its glyphs named by their CIDs, 0 5 5 7, read as SIDs:
         // .notdef, dollar, dollar, ampersand, 28 bytes.
         let of = OpenType {
@@ -802,8 +973,10 @@ mod read {
         let named = keys.named(cff_of(&program));
         let names: Vec<&[u8]> = named.iter().map(|(_, name)| &name[..]).collect();
         assert_eq!(names, [&b".notdef"[..], b"dollar", b"dollar", b"ampersand"]);
-        assert!(keys.encoding().is_none());
-        assert_eq!(budget.memory_used(), 4 * ROW_BYTES + 4 * copy + 2 * 28);
+        assert!(keys.encoding().is_none() && keys.cids().is_none());
+        let charged = 4 * ROW_BYTES + 4 * copy + 2 * 28 + SEAC_BYTES;
+        assert_eq!(budget.memory_used(), charged);
+        assert!(least_memory(cff_of(&program), false) >= charged);
     }
 
     /// The least memory `program`'s keys read within, bare where `bare` says: they read
@@ -914,7 +1087,9 @@ mod read {
 /// Writes the keys of each program `PDF_FONTS_CFF_KEYS_FONTS` lists, a path a line (a
 /// bare CFF, or an OpenType font), into `PDF_FONTS_CFF_KEYS_OUT`, a file each by its
 /// line's number: its path; whether it's a CIDFont; each glyph's name, in hex; its
-/// encoding's charmap and each code's glyph; whether it departs; what it charged.
+/// encoding's charmap and each code's glyph; a bare CIDFont's glyph of each CID; each
+/// Standard Encoding code's glyph, an accented character's component; whether it
+/// departs; what it charged.
 #[cfg(feature = "programs")]
 #[test]
 #[ignore = "reads fonts installed on the machine; run by hand"]
@@ -942,6 +1117,15 @@ fn the_machines_cff_keys_are_written() {
                     writeln!(text, "encoding\t{id}").unwrap();
                     for (code, gid) in codes.iter().enumerate().filter(|(_, g)| **g != 0) {
                         writeln!(text, "code\t{code}\t{gid}").unwrap();
+                    }
+                }
+                let cids = keys.cids().unwrap_or_default().iter().enumerate();
+                for (cid, gid) in cids.filter_map(|(cid, gid)| Some((cid, (*gid)?))) {
+                    writeln!(text, "cidglyph\t{cid}\t{gid}").unwrap();
+                }
+                for code in 0..=255 {
+                    if let Some(gid) = keys.seac(code) {
+                        writeln!(text, "seac\t{code}\t{gid}").unwrap();
                     }
                 }
                 writeln!(text, "departs\t{}", u8::from(keys.departs())).unwrap();

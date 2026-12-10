@@ -688,6 +688,89 @@ pub fn renumbered_past_cff(glyphs: u16) -> Vec<u8> {
     cff_with(&charstrings, &sids, &subrs, &[], 1)
 }
 
+/// A bare CFF of `glyphs` glyphs, 4 at the least, in the Standard Encoding, whose glyph
+/// 1, `Agrave`, is an accented character (`seac`, Technical Note #5177, Appendix C) of
+/// `A` and `grave`, by their codes 0x41 and 0xC1, the accent placed at (-400, 600);
+/// and whose last two glyphs are its components, `grave` 140 by 520 and `A` 120 by
+/// 510, each a rectangle from its origin, so only the charset's end names them. The
+/// glyphs between are empty, each named by a name of its own: the standard strings'
+/// in order, then the String INDEX's.
+#[cfg(all(test, feature = "programs"))]
+pub fn seac_cff_program(glyphs: u16) -> Vec<u8> {
+    // Standard strings' SIDs (Technical Note #5176, Appendix A).
+    const A: u16 = 34;
+    const GRAVE: u16 = 124;
+    const AGRAVE: u16 = 174;
+    const STANDARD: u16 = 391;
+    assert!(glyphs >= 4, "a seac font has its components");
+    let index = |items: &[Vec<u8>]| -> Vec<u8> {
+        if items.is_empty() {
+            return vec![0, 0];
+        }
+        let mut out = (items.len() as u16).to_be_bytes().to_vec();
+        out.push(4);
+        let mut at = 1u32;
+        for item in items.iter().map(|i| i.len() as u32).chain([0]) {
+            out.extend(at.to_be_bytes());
+            at += item;
+        }
+        out.extend(items.concat());
+        out
+    };
+    let int = |v: usize| [&[29u8][..], &(v as i32).to_be_bytes()].concat();
+    let rectangle = |w: i32, h: i32| [cs(&[0, 0]), vec![21], cs(&[w, 0, 0, h, -w, 0]), vec![5, 14]];
+    let fillers: Vec<u16> = (1..=u16::MAX)
+        .filter(|sid| ![A, GRAVE, AGRAVE].contains(sid))
+        .take(usize::from(glyphs) - 4)
+        .collect();
+    let strings: Vec<Vec<u8>> = (fillers.iter())
+        .filter(|&&sid| sid >= STANDARD)
+        .map(|sid| format!("f{sid}").into_bytes())
+        .collect();
+    let sids = [&[AGRAVE][..], &fillers, &[GRAVE, A]].concat();
+    let mut charstrings = vec![vec![14], [cs(&[-400, 600, 0x41, 0xC1]), vec![14]].concat()];
+    charstrings.extend(fillers.iter().map(|_| vec![14]));
+    charstrings.extend([rectangle(140, 520).concat(), rectangle(120, 510).concat()]);
+    let charset: Vec<u8> = std::iter::once(0)
+        .chain(sids.iter().flat_map(|sid| sid.to_be_bytes()))
+        .collect();
+    // nominalWidthX 0.
+    let private = [cs(&[0]), vec![21]].concat();
+    let top = |charset_at: usize, charstrings_at: usize, private_at: usize| {
+        [
+            int(charset_at),
+            vec![15],
+            int(charstrings_at),
+            vec![17],
+            int(private.len()),
+            int(private_at),
+            vec![18],
+        ]
+        .concat()
+    };
+    let header = [1u8, 0, 4, 4];
+    let names = index(&[b"Fix".to_vec()]);
+    let strings = index(&strings);
+    let globals = index(&[]);
+    let charset_at = header.len() + names.len() + index(&[top(0, 0, 0)]).len();
+    let charset_at = charset_at + strings.len() + globals.len();
+    let charstrings_at = charset_at + charset.len();
+    let charstrings = index(&charstrings);
+    let private_at = charstrings_at + charstrings.len();
+    let top = index(&[top(charset_at, charstrings_at, private_at)]);
+    [
+        &header[..],
+        &names,
+        &top,
+        &strings,
+        &globals,
+        &charset,
+        &charstrings,
+        &private,
+    ]
+    .concat()
+}
+
 /// A Type 1 program (`/FontFile`): clear text, then its private dictionary
 /// and charstrings encrypted (`eexec`, `lenIV` 4), its glyphs and box
 /// [`cff_program`]'s, `g`'s side bearing 20, in the standard encoding.
