@@ -9,6 +9,7 @@ use crate::fault::{Fault, Place, Sink, Structure};
 use crate::font::{self, Font};
 use crate::index::Index;
 use crate::limits::{Budget, Caps};
+use crate::reading::Reading;
 use crate::strings::Sid;
 
 /// The header CFF data begins with (§6, Table 8).
@@ -352,13 +353,48 @@ impl<'a> FontSet<'a> {
     /// [`Fault::CodePastGlyphs`], [`Fault::RepeatedCode`],
     /// [`Fault::CodeRange`], [`Fault::UnknownGlyph`], and a supplement's
     /// [`Fault::SidPastMax`] and [`Fault::NoString`].
+    ///
+    /// It reads the font as the note has it, [`Reading::Strict`];
+    /// [`FontSet::font_as`] reads it by the reading the caller chooses.
     pub fn font(
         &self,
         font: usize,
         budget: &mut Budget,
+        faults: impl Sink<Fault>,
+    ) -> Result<Font<'a>, Error> {
+        self.font_as(font, Reading::Strict, budget, faults)
+    }
+
+    /// Reads font `font` of the set whole, as [`FontSet::font`] does, by
+    /// `reading`: [`Reading::Strict`], [`FontSet::font`]'s, or
+    /// [`Reading::Pdfium`], which reads a name-keyed font's encoding as
+    /// PDFium does where the two part, by the rules its docs give.
+    ///
+    /// Either reading reads the same structures, tells the same faults and
+    /// holds the same working memory ([`Font::held`]); and charges what
+    /// [`FontSet::font`] charges, but that [`Reading::Pdfium`] charges a
+    /// unit more for each of the Standard Encoding's 256 codes where it
+    /// reads a format 1 encoding of no ranges as that encoding, as the read
+    /// of a predefined encoding charges them. [`Font::reading`] says which
+    /// reading a font was read by.
+    ///
+    /// # Errors
+    ///
+    /// [`FontSet::font`]'s, by either reading; and by [`Reading::Pdfium`],
+    /// [`Error::Truncated`] at the data's end where a name-keyed font's
+    /// encoding is of format 0 with no codes and ends the data.
+    ///
+    /// # Faults
+    ///
+    /// [`FontSet::font`]'s, the same by either reading.
+    pub fn font_as(
+        &self,
+        font: usize,
+        reading: Reading,
+        budget: &mut Budget,
         mut faults: impl Sink<Fault>,
     ) -> Result<Font<'a>, Error> {
-        font::read(self, font, budget, &mut faults)
+        font::read(self, font, reading, budget, &mut faults)
     }
 
     /// The caps it was read under.

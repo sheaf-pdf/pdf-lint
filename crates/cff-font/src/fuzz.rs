@@ -19,8 +19,8 @@ use crate::font::{CHARSET_ROW_BYTES, FONT_DICT_BYTES};
 use crate::limits::Caps;
 use crate::{
     Budget, CharsetFormat, DICT_OPERANDS, EncodingFormat, Error, Exhausted, FONT_DICTS, Fault,
-    FontSet, Index, Limits, Place, PredefinedCharset, PredefinedEncoding, Private, Ros, Sid, Sink,
-    Structure, Subrs,
+    FontSet, Index, Limits, Place, PredefinedCharset, PredefinedEncoding, Private, Reading, Ros,
+    Sid, Sink, Structure, Subrs,
 };
 
 pub(crate) mod charstring;
@@ -41,8 +41,9 @@ pub use subset::{SUBSET_OUTPUT, SUBSET_WORK, SubsetSeed, Wrote, subset, subset_s
 ///
 /// And each of the first [`FONTS`] fonts of a set it reads, under the
 /// default caps and under a cap on a DICT's operands from the input's last
-/// byte, each under what's left of [`FONTS_WORK`] ([`fonts`]), keeps the same
-/// promises ([`font`]): the same font, or the same error, and the same work
+/// byte, by each [`Reading`], each under what's left of [`FONTS_WORK`]
+/// ([`fonts`]), keeps the same promises ([`font`]): the same font, or the
+/// same error, and the same work
 /// and memory, whatever the sink; faults no more than its work; its memory held
 /// as long as the font is, and given back by `release`, or by the call
 /// itself where it fails; its work and memory limits exactly the read's, and
@@ -52,7 +53,10 @@ pub use subset::{SUBSET_OUTPUT, SUBSET_WORK, SubsetSeed, Wrote, subset, subset_s
 /// Font DICT one the font has and its Private DICT that Font DICT's, its
 /// charset's lookups each other's inverse ([`charset_views`]), and its
 /// encoding's codes each a glyph from 1 below the glyph count, a CIDFont
-/// having none ([`encoding_views`]).
+/// having none ([`encoding_views`]). And its two readings tell the same
+/// faults, and read the same font, or refuse it the same way, for the same
+/// work, but where [`Reading::Pdfium`] reads its encoding otherwise
+/// ([`alike`]).
 pub fn container(data: &[u8]) {
     let (quiet, budget) = read(data, Limits::DEFAULT, ());
     let mut first: Option<(Place, Fault)> = None;
@@ -235,8 +239,9 @@ const HELD: usize = 7;
 
 /// How many fonts of a set [`container`] reads, the first: a set's fonts are
 /// read alike, so more add time and no code reached. Each is read some ten
-/// times over (through three sinks, at the limits it took and one short of
-/// each, under a budget from the input), and the fonts of a set may share
+/// times over by each reading, twenty in all (through three sinks, at the
+/// limits it took and one short of each, under a budget from the input), and
+/// the fonts of a set may share
 /// their structures, so without it a set of 4,096 bytes, of a hundred
 /// CIDFonts that share one Font DICT INDEX of 256 Font DICTs, half a
 /// megabyte of working memory a read, takes the fuzz build past libFuzzer's
@@ -244,47 +249,139 @@ const HELD: usize = 7;
 const FONTS: usize = 8;
 
 /// The work [`container`] gives the fonts it reads under one caps, all of
-/// them together: each is read under what's left, and those after the first
-/// it refuses are left unread, so that an input's time is bounded however
-/// large it is.
+/// them by both readings together: each read is under what's left, and those
+/// after the first it refuses are left unread, so that an input's time is
+/// bounded however large it is.
 const FONTS_WORK: u64 = 1 << 21;
 
 /// [`container`]'s reading of `set`'s fonts under `caps`: the first
-/// [`FONTS`], each under what's left of `work` ([`FONTS_WORK`]), up to and
-/// with the first its limits refuse. Giving how many it read, and the work
-/// those it didn't refuse took.
+/// [`FONTS`], each by [`Reading::Strict`] and then by [`Reading::Pdfium`],
+/// each read under what's left of `work` ([`FONTS_WORK`]), up to and with the
+/// first its limits refuse; and of a font both read, the two alike
+/// ([`alike`]). Giving how many fonts it read, and the work the reads it
+/// didn't refuse took.
 fn fonts(set: &FontSet<'_>, caps: Caps, data: &[u8], work: u64) -> (usize, u64) {
     let mut left = work;
     let mut read = 0;
-    for index in 0..set.font_count().min(FONTS) {
+    'fonts: for index in 0..set.font_count().min(FONTS) {
         read += 1;
-        match font(set, index, caps, data, Limits::DEFAULT.with_work(left)) {
-            // Within what was left, as the budget holds it.
-            Some(work) => left -= work,
-            None => break,
+        let mut told = Vec::new();
+        for reading in [Reading::Strict, Reading::Pdfium] {
+            let limits = Limits::DEFAULT.with_work(left);
+            match font(set, index, reading, caps, data, limits) {
+                // Within what was left, as the budget holds it.
+                Some(one) => {
+                    left -= one.work;
+                    told.push(one);
+                }
+                None => break 'fonts,
+            }
         }
+        alike(&told[0], &told[1], data);
     }
     (read, work - left)
 }
 
-/// Reads `set`'s font `index` with `faults`, on a budget of `limits` that
-/// holds [`HELD`] bytes already, giving the budget back.
+/// What one reading of a font told [`container`]: the work it took, its
+/// parts or its error, and its faults.
+struct Told<'a> {
+    work: u64,
+    read: Result<Parts<'a>, Error>,
+    faults: Vec<(Place, Fault)>,
+}
+
+/// What [`container`] holds of a font's two readings, `strict` and `pdfium`:
+/// the same faults; the same error, for the same work; or the same parts,
+/// but for the encoding. A format 1 encoding of no ranges is the Standard
+/// Encoding by [`Reading::Pdfium`], for 256 units more; a format 0 encoding
+/// of no codes that ends the data refused by it, as cut there, for the same
+/// work; and any other encoding of the same format, for the same work, each
+/// code given a glyph by one given one by the other, the same where no fault
+/// says the code was given twice.
+fn alike(strict: &Told<'_>, pdfium: &Told<'_>, data: &[u8]) {
+    assert_eq!(
+        pdfium.faults, strict.faults,
+        "the readings told other faults"
+    );
+    let (strict_parts, pdfium_parts) = match (&strict.read, &pdfium.read) {
+        (Ok(strict), Ok(pdfium)) => (strict, pdfium),
+        (Err(strict_error), Err(pdfium_error)) => {
+            assert_eq!(pdfium_error, strict_error);
+            assert_eq!(pdfium.work, strict.work);
+            return;
+        }
+        (Ok(strict_parts), Err(error)) => {
+            let encoding = strict_parts.encoding.as_ref();
+            let (format, supplements, gids) = encoding.expect("a name-keyed font");
+            assert_eq!((*format, *supplements), (EncodingFormat::Format0, false));
+            assert!(gids.iter().all(Option::is_none), "{gids:?}");
+            let place = Place::new(Structure::Encoding, data.len());
+            assert_eq!(*error, Error::Truncated { place });
+            assert_eq!(pdfium.work, strict.work);
+            return;
+        }
+        (Err(error), Ok(_)) => panic!("refused only by the strict reading: {error:?}"),
+    };
+    let (mut strict_rest, mut pdfium_rest) = (strict_parts.clone(), pdfium_parts.clone());
+    let (strict_encoding, pdfium_encoding) =
+        (strict_rest.encoding.take(), pdfium_rest.encoding.take());
+    assert_eq!(pdfium_rest, strict_rest);
+    let (Some(strict_encoding), Some(pdfium_encoding)) = (strict_encoding, pdfium_encoding) else {
+        assert_eq!(pdfium.work, strict.work);
+        return;
+    };
+    let operand = strict_parts.top.2.iter().find_map(|(operator, operands)| {
+        match (operator, operands.as_slice()) {
+            (Operator::Encoding, &[Number::Integer(n)]) => usize::try_from(n).ok(),
+            _ => None,
+        }
+    });
+    let operand = operand.unwrap_or(0);
+    let own = PredefinedEncoding::from_id(operand).is_none();
+    let no_ranges = own
+        && data.get(operand).map(|byte| byte & 0x7F) == Some(1)
+        && data.get(operand + 1) == Some(&0);
+    if no_ranges {
+        assert_eq!(strict_encoding.0, EncodingFormat::Format1);
+        let standard = EncodingFormat::Predefined(PredefinedEncoding::Standard);
+        assert_eq!((pdfium_encoding.0, pdfium_encoding.1), (standard, false));
+        assert_eq!(pdfium.work, strict.work + 256);
+        return;
+    }
+    assert_eq!(
+        (pdfium_encoding.0, pdfium_encoding.1),
+        (strict_encoding.0, strict_encoding.1)
+    );
+    assert_eq!(pdfium.work, strict.work);
+    let codes = strict_encoding.2.iter().zip(&pdfium_encoding.2);
+    for (code, (strict_gid, pdfium_gid)) in (0..=u8::MAX).zip(codes) {
+        assert_eq!(strict_gid.is_some(), pdfium_gid.is_some(), "code {code}");
+        let repeated = (strict.faults.iter()).any(|&(_, fault)| fault == Fault::RepeatedCode(code));
+        if !repeated {
+            assert_eq!(strict_gid, pdfium_gid, "code {code}");
+        }
+    }
+}
+
+/// Reads `set`'s font `index` by `reading` with `faults`, on a budget of
+/// `limits` that holds [`HELD`] bytes already, giving the budget back.
 fn read_font<'a, S: Sink<Fault>>(
     set: &FontSet<'a>,
     index: usize,
+    reading: Reading,
     limits: Limits,
     faults: S,
 ) -> (Result<crate::Font<'a>, Error>, Budget) {
     let mut budget = Budget::new(limits);
     budget.charge_working(HELD).expect("the limits hold it");
-    let font = set.font(index, &mut budget, faults);
+    let font = set.font_as(index, reading, &mut budget, faults);
     (font, budget)
 }
 
-/// What a font's read gave, to compare two readings: the font's parts by
-/// where they are and what they hold, or the error.
-#[derive(Debug, PartialEq)]
-struct Reading<'a> {
+/// What a font's read gave, to compare two reads: the font's parts by where
+/// they are and what they hold, or the error.
+#[derive(Clone, Debug, PartialEq)]
+struct Parts<'a> {
     index: usize,
     name: &'a [u8],
     cid: bool,
@@ -306,7 +403,7 @@ type Entries = (usize, usize, Vec<(Operator, Vec<Number>)>);
 /// A Subr INDEX's place, count and bias.
 type SubrsAt = (usize, usize, u16);
 
-/// What `dict` holds, for [`Reading`].
+/// What `dict` holds, for [`Parts`].
 fn entries(dict: &Dict<'_>) -> Entries {
     let kept = dict
         .iter()
@@ -314,13 +411,13 @@ fn entries(dict: &Dict<'_>) -> Entries {
     (dict.offset(), dict.bytes().len(), kept.collect())
 }
 
-/// What `subrs` is, for [`Reading`].
+/// What `subrs` is, for [`Parts`].
 fn subrs_at(subrs: Subrs<'_>) -> SubrsAt {
     (subrs.index().start(), subrs.index().len(), subrs.bias())
 }
 
 /// What a font's read gave, for comparing.
-fn reading<'a>(read: &Result<crate::Font<'a>, Error>) -> Result<Reading<'a>, Error> {
+fn parts<'a>(read: &Result<crate::Font<'a>, Error>) -> Result<Parts<'a>, Error> {
     let font = read.as_ref().map_err(Clone::clone)?;
     let charstrings = font.charstrings();
     let fds = 0..=font.fd_count();
@@ -332,7 +429,7 @@ fn reading<'a>(read: &Result<crate::Font<'a>, Error>) -> Result<Reading<'a>, Err
     let gids = (0..=font.glyph_count()).filter_map(|gid| u16::try_from(gid).ok());
     let charset = font.charset();
     let name = |gid| charset.sid(gid).map(Sid::get).or(charset.cid(gid));
-    Ok(Reading {
+    Ok(Parts {
         index: font.index(),
         name: font.name(),
         cid: font.is_cid(),
@@ -357,18 +454,25 @@ fn reading<'a>(read: &Result<crate::Font<'a>, Error>) -> Result<Reading<'a>, Err
     })
 }
 
-/// What [`container`] holds of `set`'s font `index`, read under `caps` and
-/// `limits`: giving the work its read took, or `None` where `limits` refused
-/// it.
-fn font(set: &FontSet<'_>, index: usize, caps: Caps, data: &[u8], limits: Limits) -> Option<u64> {
-    let (quiet, budget) = read_font(set, index, limits, ());
+/// What [`container`] holds of `set`'s font `index`, read by `reading` under
+/// `caps` and `limits`: giving what the read told, or `None` where `limits`
+/// refused it.
+fn font<'a>(
+    set: &FontSet<'a>,
+    index: usize,
+    reading: Reading,
+    caps: Caps,
+    data: &[u8],
+    limits: Limits,
+) -> Option<Told<'a>> {
+    let (quiet, budget) = read_font(set, index, reading, limits, ());
     let mut first: Option<(Place, Fault)> = None;
-    let (one, one_budget) = read_font(set, index, limits, &mut first);
+    let (one, one_budget) = read_font(set, index, reading, limits, &mut first);
     let mut every: Vec<(Place, Fault)> = Vec::new();
-    let (all, all_budget) = read_font(set, index, limits, &mut every);
-    let read = reading(&quiet);
-    assert_eq!(reading(&one), read);
-    assert_eq!(reading(&all), read);
+    let (all, all_budget) = read_font(set, index, reading, limits, &mut every);
+    let read = parts(&quiet);
+    assert_eq!(parts(&one), read);
+    assert_eq!(parts(&all), read);
     assert_eq!(one_budget, budget, "the work moved with the sink");
     assert_eq!(all_budget, budget, "the work moved with the sink");
     assert_eq!(first, every.first().copied());
@@ -385,9 +489,11 @@ fn font(set: &FontSet<'_>, index: usize, caps: Caps, data: &[u8], limits: Limits
     assert_eq!(budget.working_used(), HELD + held);
     for font in [one, all].into_iter().flatten() {
         assert_eq!(font.held(), held);
+        assert_eq!(font.reading(), reading);
     }
     match quiet {
         Ok(font) => {
+            assert_eq!(font.reading(), reading);
             font_views(set, &font, index, caps, data, &every);
             let mut budget = budget;
             font.release(&mut budget);
@@ -411,12 +517,12 @@ fn font(set: &FontSet<'_>, index: usize, caps: Caps, data: &[u8], limits: Limits
         Err(_) => limits.working,
     };
     let exact = limits.with_work(work).with_working(working);
-    let (at_limit, exact_budget) = read_font(set, index, exact, ());
-    assert_eq!(reading(&at_limit), read);
+    let (at_limit, exact_budget) = read_font(set, index, reading, exact, ());
+    assert_eq!(parts(&at_limit), read);
     assert_eq!(exact_budget.work_used(), work);
     drop(at_limit);
     if work > 0 {
-        let (short, budget) = read_font(set, index, exact.with_work(work - 1), ());
+        let (short, budget) = read_font(set, index, reading, exact.with_work(work - 1), ());
         assert!(
             matches!(short, Err(Error::Exhausted(Exhausted::Work { .. }))),
             "{short:?}"
@@ -424,7 +530,8 @@ fn font(set: &FontSet<'_>, index: usize, caps: Caps, data: &[u8], limits: Limits
         assert_eq!(budget.working_used(), HELD);
     }
     if held > 0 {
-        let (short, budget) = read_font(set, index, exact.with_working(HELD + held - 1), ());
+        let working = exact.with_working(HELD + held - 1);
+        let (short, budget) = read_font(set, index, reading, working, ());
         let refused = matches!(short, Err(Error::Exhausted(Exhausted::Working { .. })));
         assert!(refused, "{short:?}");
         assert_eq!(budget.working_used(), HELD);
@@ -434,7 +541,7 @@ fn font(set: &FontSet<'_>, index: usize, caps: Caps, data: &[u8], limits: Limits
     // read where it didn't.
     let byte = |i: usize| data.get(i % data.len()).copied().unwrap_or(0);
     let small = u64::from(u16::from_be_bytes([byte(index), byte(index + 1)]));
-    let (small_read, small_budget) = read_font(set, index, limits.with_work(small), ());
+    let (small_read, small_budget) = read_font(set, index, reading, limits.with_work(small), ());
     match small_read {
         Err(Error::Exhausted(Exhausted::Work { .. })) => {
             assert!(work > small);
@@ -442,10 +549,14 @@ fn font(set: &FontSet<'_>, index: usize, caps: Caps, data: &[u8], limits: Limits
         }
         other => {
             assert!(work <= small);
-            assert_eq!(reading(&other), read);
+            assert_eq!(parts(&other), read);
         }
     }
-    Some(work)
+    Some(Told {
+        work,
+        read,
+        faults: every,
+    })
 }
 
 /// What [`container`] holds of a font it read with the faults `every`: every
@@ -710,7 +821,10 @@ fn charset_views(font: &crate::Font<'_>, every: &[(Place, Fault)], data: &[u8]) 
 /// format byte says, its faults placed after it; every code's glyph is from 1
 /// to below the glyph count; and of the font's own without supplements, no
 /// two codes show one glyph, and where no fault clipped or kept a code from
-/// one, the glyphs shown are each from GID 1 to the last shown.
+/// one, the glyphs shown are each from GID 1 to the last shown. Read by
+/// [`Reading::Pdfium`], one of the font's own of format 1 and no ranges is
+/// the Standard Encoding, as a predefined one is, its faults placed after it;
+/// and one of format 0 and no codes has a byte after it.
 fn encoding_views(font: &crate::Font<'_>, every: &[(Place, Fault)], data: &[u8]) {
     let glyphs = font.glyph_count();
     let top = font.top_dict();
@@ -741,26 +855,40 @@ fn encoding_views(font: &crate::Font<'_>, every: &[(Place, Fault)], data: &[u8])
     }
     let operand = top.integer(Operator::Encoding).unwrap_or(0);
     let operand = usize::try_from(operand).expect("the read holds Encoding to a whole number");
-    if let Some(predefined) = PredefinedEncoding::from_id(operand) {
+    // The encoding `predefined` is, each code showing the glyph the charset
+    // names by the code's SID.
+    let predefined_views = |predefined: PredefinedEncoding| {
         assert_eq!(encoding.format(), EncodingFormat::Predefined(predefined));
         assert!(!encoding.has_supplements());
-        assert_eq!(faults().count(), 0);
         let charset = font.charset();
         for code in 0..=u8::MAX {
             let sid = predefined.sid(code);
             let gid = charset.sid_to_gid(sid).filter(|&gid| gid > 0);
             assert_eq!(encoding.gid(code), gid, "code {code}");
         }
+    };
+    if let Some(predefined) = PredefinedEncoding::from_id(operand) {
+        predefined_views(predefined);
+        assert_eq!(faults().count(), 0);
         return;
     }
     let byte = data[operand];
     let formats = [EncodingFormat::Format0, EncodingFormat::Format1];
     let format = formats.get(usize::from(byte & 0x7F)).copied();
-    assert_eq!(Some(encoding.format()), format);
-    assert_eq!(encoding.has_supplements(), byte & 0x80 != 0);
     for (place, fault) in faults() {
         assert!(place.offset > operand, "{fault:?} at {place:?}");
     }
+    let pdfium = font.reading() == Reading::Pdfium;
+    let none = data.get(operand + 1) == Some(&0);
+    if pdfium && none && format == Some(EncodingFormat::Format1) {
+        predefined_views(PredefinedEncoding::Standard);
+        return;
+    }
+    if pdfium && none && format == Some(EncodingFormat::Format0) {
+        assert!(data.len() > operand + 2, "no codes, and nothing after");
+    }
+    assert_eq!(Some(encoding.format()), format);
+    assert_eq!(encoding.has_supplements(), byte & 0x80 != 0);
     if !encoding.has_supplements() {
         gids.sort_unstable();
         assert!(gids.windows(2).all(|pair| pair[0] < pair[1]), "{gids:?}");
@@ -2179,8 +2307,11 @@ pub fn seeds() -> Vec<Seed> {
     seed("charset-past-data", data, false);
 
     // Clean encodings: of each format, with supplements and without, one
-    // for a glyph the main table doesn't code among them, and format 0 of no
-    // code, over the ISOAdobe charset, so glyph g is named by SID g; the
+    // for a glyph the main table doesn't code among them; format 0 of no
+    // code, ending the data and with a byte after it, and format 1 of no
+    // range, with supplements and without, which PDFium's reading reads
+    // otherwise; each over the ISOAdobe charset, so glyph g is named by SID
+    // g; the
     // Standard Encoding by its ID over a charset of the font's own; and the
     // Expert Encoding by its ID over the Expert charset.
     let encoded = |glyphs: usize, encoding: Vec<u8>| {
@@ -2194,7 +2325,13 @@ pub fn seeds() -> Vec<Seed> {
     let clean = [
         ("encoding-0", codes.clone()),
         ("encoding-0-empty", fixture::encoding_0(&[])),
+        ("encoding-0-empty-padded", vec![0, 0, 0]),
         ("encoding-1", ranges.clone()),
+        ("encoding-1-empty", fixture::encoding_1(&[])),
+        (
+            "encoding-1-empty-supplements",
+            fixture::supplemented(&fixture::encoding_1(&[]), &supplements),
+        ),
         (
             "encoding-0-supplements",
             fixture::supplemented(&codes, &supplements),
@@ -3246,9 +3383,9 @@ mod tests {
         assert!(no_code && code_ranges && supplemented);
     }
 
-    /// The container body reads a set's first [`FONTS`] fonts, each under
-    /// what's left of the work it gives them, and none after the first
-    /// refused for it.
+    /// The container body reads a set's first [`FONTS`] fonts, by each
+    /// reading, each read under what's left of the work it gives them, and
+    /// none after the first refused for it.
     #[test]
     fn the_container_body_reads_the_first_fonts_within_their_work() {
         let names: Vec<Vec<u8>> = (0..12).map(|i| vec![b'A' + i]).collect();
@@ -3264,11 +3401,12 @@ mod tests {
         set.font(0, &mut budget, ()).unwrap();
         let one = budget.work_used();
         let all = fonts(&set, Caps::DEFAULT, data, FONTS_WORK);
-        assert_eq!(all, (FONTS, FONTS as u64 * one));
-        // Two fonts' work and half another's: two read whole, the third
-        // refused, and no more read.
-        let some = fonts(&set, Caps::DEFAULT, data, 2 * one + one / 2);
-        assert_eq!(some, (3, 2 * one));
+        assert_eq!(all, (FONTS, FONTS as u64 * 2 * one));
+        // Three reads' work and half another's: the first font read by both
+        // readings, the second by the first and refused by the second, and no
+        // more read.
+        let some = fonts(&set, Caps::DEFAULT, data, 3 * one + one / 2);
+        assert_eq!(some, (2, 3 * one));
     }
 
     /// Every seed's font damaged in each byte keeps the promises, for the

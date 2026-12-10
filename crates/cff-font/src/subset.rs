@@ -263,7 +263,8 @@ impl Font<'_> {
     /// each INDEX's offsets and each DICT's offsets the fewest bytes that
     /// hold them, found by widening each from one byte until none needs
     /// more. A custom encoding is written from the codes the font's read
-    /// gave each glyph ([`Encoding::gid`](crate::Encoding::gid)), so each
+    /// gave each glyph ([`Encoding::gid`](crate::Encoding::gid)), by its
+    /// reading ([`Font::reading`]), so each
     /// code the subset gives a glyph, the font gives it, and each code the
     /// font gives a glyph kept, the subset gives it, but where the font's
     /// read gave a fault for its charset: a glyph of a name an earlier glyph

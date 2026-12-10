@@ -27,7 +27,10 @@
 //! operands, a glyph's charstring, its name ([`Font::glyph_name`]), the glyph
 //! of a SID or a CID ([`Charset::sid_to_gid`], [`Charset::cid_to_gid`]), a
 //! code's ([`Encoding::gid`]), its Private DICT ([`Font::private_for`]) and a
-//! subroutine are lookups that can't fail. What it reads past is a
+//! subroutine are lookups that can't fail. It reads a font as the note has
+//! it; [`FontSet::font_as`] reads one by the [`Reading`] the caller chooses,
+//! [`Reading::Pdfium`] reading a name-keyed font's encoding as PDFium does
+//! where the two part. What it reads past is a
 //! [`Fault`], given to a [`Sink`] at its [`Place`] in the data's
 //! [`Structure`]; what it can't read is an [`Error`]. The crate holds what a
 //! call is bounded by, [`Limits`] spent through a [`Budget`]; and what every
@@ -183,7 +186,9 @@
 //! tables, and ⌈log2 n⌉ for each of the n rows its inverse sorts; for an
 //! encoding of its own one for its format, one for each entry or range, one
 //! for each code it gives a glyph and three for each supplement, and for a
-//! predefined one, one for each of its 256 codes; and for a CIDFont's
+//! predefined one, one for each of its 256 codes, as for a format 1
+//! encoding of no ranges read by [`Reading::Pdfium`] as the Standard
+//! Encoding, beside its own; and for a CIDFont's
 //! FDSelect one for its format, one for each entry or range, and one for
 //! each glyph's row of its table; [`Font::glyph`] one for the glyph, one for
 //! each byte its programs read, one for each call and one for each fault,
@@ -299,6 +304,7 @@ mod font;
 pub mod fuzz;
 mod index;
 mod limits;
+mod reading;
 mod set;
 mod strings;
 mod subset;
@@ -316,6 +322,7 @@ pub use limits::{
     ARGUMENT_STACK, Budget, CHARSTRING_BYTES, DECIMAL_DIGITS, DICT_OPERANDS, Exhausted, FONT_DICTS,
     Limits, OUTPUT_BYTES, STEM_HINTS, SUBR_DEPTH, TRANSIENT_ARRAY,
 };
+pub use reading::Reading;
 pub use set::{FontSet, Header};
 pub use strings::Sid;
 pub use subset::{Cids, Collection, Keying, Subset};

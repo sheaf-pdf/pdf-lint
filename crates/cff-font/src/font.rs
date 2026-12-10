@@ -14,6 +14,7 @@ use crate::error::{Error, Malformed};
 use crate::fault::{Fault, Place, Sink, Structure};
 use crate::index::Index;
 use crate::limits::{Budget, Caps};
+use crate::reading::Reading;
 use crate::set::FontSet;
 use crate::strings::Sid;
 
@@ -29,7 +30,8 @@ use cid::Cid;
 pub(crate) use cid::FONT_DICT_BYTES;
 pub use encoding::{Encoding, EncodingFormat};
 
-/// One font of a [`FontSet`], read whole by [`FontSet::font`]: its Top DICT
+/// One font of a [`FontSet`], read whole by [`FontSet::font`], or by
+/// [`FontSet::font_as`] by the [`Reading`] it gives: its Top DICT
 /// (§9), its CharStrings INDEX (§14), its [`Charset`], which names each glyph
 /// (§13), and a name-keyed font's [`Encoding`], which gives each code its
 /// glyph (§12), and its Private DICT and Local Subrs (§§15-16), or a
@@ -67,6 +69,8 @@ pub struct Font<'a> {
     charset: Charset,
     /// A name-keyed font's encoding; `None` for a CIDFont's.
     encoding: Option<Encoding>,
+    /// The reading it was read by.
+    reading: Reading,
     /// The working memory its tables hold.
     held: usize,
     /// The caps its set was read under, which its charstrings are analysed
@@ -286,13 +290,21 @@ impl<'a> Font<'a> {
     }
 
     /// A name-keyed font's encoding (§12): the glyph each code shows
-    /// ([`Encoding::gid`]). `None` for a CIDFont, which has no encoding, and
+    /// ([`Encoding::gid`]), as its reading ([`Font::reading`]) reads it.
+    /// `None` for a CIDFont, which has no encoding, and
     /// isn't given the Standard Encoding, the `Encoding` operator's default
     /// (§18), whether its Top DICT has the operator
     /// ([`Fault::CidFontEncoding`]) or not.
     #[must_use]
     pub const fn encoding(&self) -> Option<&Encoding> {
         self.encoding.as_ref()
+    }
+
+    /// The reading the font was read by: [`Reading::Strict`] by
+    /// [`FontSet::font`], or the one [`FontSet::font_as`] was given.
+    #[must_use]
+    pub const fn reading(&self) -> Reading {
+        self.reading
     }
 
     /// The bytes of working memory the font's tables hold, which its read
@@ -494,6 +506,7 @@ impl fmt::Debug for Font<'_> {
             .field("privates", &self.privates)
             .field("charset", &self.charset)
             .field("encoding", &self.encoding.as_ref().map(Encoding::format))
+            .field("reading", &self.reading)
             .field("held", &self.held)
             .finish()
     }
@@ -639,16 +652,17 @@ fn charstring_type(top: &Dict<'_>) -> i32 {
     top.integer(Operator::CharstringType).unwrap_or(2)
 }
 
-/// Reads `set`'s font `index`, giving back the working memory it charged
-/// where it fails.
+/// Reads `set`'s font `index` by `reading`, giving back the working memory
+/// it charged where it fails.
 pub(crate) fn read<'a, S: Sink<Fault>>(
     set: &FontSet<'a>,
     index: usize,
+    reading: Reading,
     budget: &mut Budget,
     faults: &mut S,
 ) -> Result<Font<'a>, Error> {
     let before = budget.working_used();
-    let font = read_font(set, index, budget, faults);
+    let font = read_font(set, index, reading, budget, faults);
     if font.is_err() {
         // What the call charged and holds no more, as what it made is dropped.
         let charged = budget.working_used().saturating_sub(before);
@@ -661,6 +675,7 @@ pub(crate) fn read<'a, S: Sink<Fault>>(
 fn read_font<'a, S: Sink<Fault>>(
     set: &FontSet<'a>,
     index: usize,
+    reading: Reading,
     budget: &mut Budget,
     faults: &mut S,
 ) -> Result<Font<'a>, Error> {
@@ -724,7 +739,7 @@ fn read_font<'a, S: Sink<Fault>>(
     let encoding = match cid {
         true => None,
         false => Some(Encoding::read(
-            data, &top, &charset, strings, budget, faults,
+            data, &top, &charset, strings, reading, budget, faults,
         )?),
     };
     let held = top.held()
@@ -744,6 +759,7 @@ fn read_font<'a, S: Sink<Fault>>(
         privates,
         charset,
         encoding,
+        reading,
         held,
         caps: context.caps,
     })
