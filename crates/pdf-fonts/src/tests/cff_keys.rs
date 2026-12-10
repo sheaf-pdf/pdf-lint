@@ -1157,6 +1157,28 @@ mod read {
         assert!(least_memory(cff_of(&program), false) >= charged);
     }
 
+    /// A bare CIDFont's table of CIDs is at most 65,536 entries, to CID 65,535: a
+    /// program of two glyphs, the second CID 65,535, has each entry charged before it's
+    /// kept, some 1,800 times the program's own bytes; its glyph is found by that CID,
+    /// and a byte short of what reading it takes, it's refused.
+    #[test]
+    fn a_bare_cid_font_s_largest_table_is_charged_before_it_s_kept() {
+        let bare = keyed_cff(&KeyedCff::keyed(&[u16::MAX]));
+        let mut budget = Budget::default();
+        let keys = Keys::read(&bare, true, true, &mut budget).ok().unwrap();
+        let cids = keys.cids().unwrap();
+        assert_eq!(cids.len(), 1 << 16);
+        assert_eq!((cids[0], cids[usize::from(u16::MAX)]), (Some(0), Some(1)));
+        assert!(cids[1..usize::from(u16::MAX)].iter().all(Option::is_none));
+        let charged = (1 << 16) * CID_BYTES + SEAC_BYTES;
+        assert_eq!(budget.memory_used(), charged);
+        assert!(charged > 1_000 * bare.len());
+        assert!(least_memory(&bare, true) >= charged);
+        let font = read_as(&bare, Cid, &mut Budget::default(), &mut ()).unwrap();
+        assert_eq!(glyph(&font, u32::from(u16::MAX)), Some(1));
+        assert_eq!(glyph(&font, u32::from(u16::MAX) - 1), None);
+    }
+
     /// The least memory `program`'s keys read within, bare where `bare` says: they read
     /// within it, and a byte short they're refused for the memory, the budget as it was.
     fn least_memory(program: &[u8], bare: bool) -> usize {
