@@ -1384,6 +1384,27 @@ mod tests {
         assert_eq!(unpinned, ["expert", "expert-none-latin"]);
     }
 
+    /// Where pdf-fonts' oracle's programs are at hand, this crate in its
+    /// workspace, each pin is its program's: the length and digest of
+    /// `cff-keys-<probe>` there, every probe's file there. So a program
+    /// written anew, and its answers recorded anew, fails here until the pin
+    /// is its own.
+    #[test]
+    fn each_pin_is_the_oracles_program_where_its_at_hand() {
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../pdf-fonts/tests/pdfium/programs");
+        if !folder.is_dir() {
+            return;
+        }
+        for probe in probes() {
+            let path = folder.join(std::format!("cff-keys-{}", probe.name));
+            let file = std::fs::read(&path).unwrap_or_else(|e| panic!("{path:?}: {e}"));
+            if let Some(pin) = probe.pin {
+                assert_eq!((file.len(), fnv(&file)), pin, "{}", probe.name);
+            }
+        }
+    }
+
     /// Each probe read by [`Reading::Pdfium`] shows each code the glyph
     /// PDFium drew for it, as of chromium/8152, gives none where PDFium made
     /// no charmap of the encoding, and is refused where PDFium read no
