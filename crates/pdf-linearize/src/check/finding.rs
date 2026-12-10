@@ -881,7 +881,8 @@ crate::kinds::kinds! {
     /// Each has a [`name`](FindingKind::name), and [`ALL`](FindingKind::ALL)
     /// lists them.
     ///
-    /// `#[non_exhaustive]`, as [`Finding`] is: a kind joins it with its finding.
+    /// `#[non_exhaustive]`, as [`Finding`] is: a kind joins it with its
+    /// finding.
     Finding => FindingKind {
         Version => "version",
         LengthNotFile => "length-not-file",
