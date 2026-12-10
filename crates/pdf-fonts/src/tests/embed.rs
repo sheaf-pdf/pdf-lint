@@ -23,7 +23,10 @@ use crate::embed::{
     Embedding, Error, Glyphs, Kind, Level, Options, Outlines, Program, Unmapped, write,
     write_within,
 };
-use crate::fixture::{OpenType, cff_with, cs, opentype, opentype_cid_program, opentype_program};
+use crate::fixture::{
+    OpenType, cff_with, cid_cff_with, cs, opentype, opentype_around, opentype_cid_program,
+    opentype_program,
+};
 use crate::{FontMetrics, GlyphBox};
 
 /// The sample program's glyphs: the character each draws, as `font::sample` lays them.
@@ -1620,6 +1623,90 @@ fn a_cff_program_a_cut_would_refuse_is_refused() {
     assert!(faults_of(&program).contains(&cff_font::Fault::NoPrivate));
     let refused = Program::open(program, 0).unwrap_err();
     assert_eq!(refused, malformed);
+}
+
+/// A CFF program whose `FontMatrix` draws its glyphs at other than the units per em its
+/// `head` gives is refused as it's opened, as a reader draws the program given by its
+/// `head` and the `CFF ` written by its matrix: pdf-fixtures' tables of 1,000 and 2,048
+/// units, keyed by names and by CIDs, their matrix in the Top DICT and in the Font
+/// DICTs, each under a `head` of its own units and of others. And pdf-fonts' CIDFont of
+/// a matrix in its Top DICT, in its Font DICT or in both, opened only where the one it
+/// draws by, as PDFium does, is one scale alone, the scale of the `head`'s units: where
+/// both give one, the Font DICT's must be the identity.
+#[test]
+fn a_cff_program_drawn_at_other_than_its_units_per_em_is_refused() {
+    let malformed = Err(Error::Malformed { table: "CFF " });
+    let opened = |cff: Vec<u8>, glyphs: u16, units: u16| {
+        Program::open(opentype_around(cff, glyphs, units, None), 0).map(|p| p.glyph_count())
+    };
+    for units in [1000u16, 2048] {
+        let font = font::sample(units);
+        let glyphs = font.glyphs.len() as u16;
+        let cids = |matrix_in_font_dicts| CffKeying::Cids {
+            font_dicts: 2,
+            matrix_in_font_dicts,
+        };
+        for keying in [CffKeying::Names, cids(false), cids(true)] {
+            let tables = font.cff_tables(Cff {
+                keying,
+                subrs: false,
+            });
+            let cff = tables.into_iter().find(|t| &t.0 == b"CFF ").unwrap().1;
+            for head in [1000u16, 2000, 2048] {
+                let expected = match head == units {
+                    true => Ok(glyphs),
+                    false => malformed.clone(),
+                };
+                let outcome = opened(cff.clone(), glyphs, head);
+                assert_eq!(outcome, expected, "{units} {keying:?} under {head}");
+            }
+        }
+    }
+
+    // pdf-fonts' CIDFont of four glyphs, its charset made to give each a CID of its own.
+    let cid = |top: Option<[&str; 6]>, own: Option<[&str; 6]>| {
+        let mut cff = cid_cff_with(top, own);
+        let charset = [0u8, 0, 5, 0, 5, 0, 7];
+        let at = cff
+            .windows(charset.len())
+            .position(|w| w == charset)
+            .unwrap();
+        cff[at + 4] = 6;
+        cff
+    };
+    let thousandth = ["0.001", "0", "0", "0.001", "0", "0"];
+    let two = ["0.002", "0", "0", "0.002", "0", "0"];
+    let one = ["1", "0", "0", "1", "0", "0"];
+    let sheared = ["0.001", "0", "0.0005", "0.001", "0", "0"];
+    let moved = ["0.001", "0", "0", "0.001", "5", "0"];
+    let wide = ["0.002", "0", "0", "0.001", "0", "0"];
+    let flipped = ["-0.001", "0", "0", "-0.001", "0", "0"];
+    let near = ["0.000488281", "0", "0", "0.000488281", "0", "0"];
+    for (top, own, units, opens) in [
+        (None, None, 1000, true),
+        (None, None, 2000, false),
+        (Some(two), None, 500, true),
+        (Some(two), None, 1000, false),
+        (None, Some(two), 500, true),
+        (Some(thousandth), Some(one), 1000, true),
+        // Drawn by PDFium as neither their product nor the scale alone.
+        (Some(one), Some(thousandth), 1000, false),
+        (Some(thousandth), Some(two), 1000, false),
+        (Some(thousandth), Some(thousandth), 1000, false),
+        (Some(sheared), None, 1000, false),
+        (Some(moved), None, 1000, false),
+        (None, Some(wide), 1000, false),
+        (None, Some(flipped), 1000, false),
+        // 1 / 2,048 to six digits.
+        (Some(near), None, 2048, true),
+    ] {
+        let outcome = opened(cid(top, own), 4, units);
+        let expected = match opens {
+            true => Ok(4),
+            false => malformed.clone(),
+        };
+        assert_eq!(outcome, expected, "{top:?} {own:?} under {units}");
+    }
 }
 
 /// How cff-font is asked to cut a program, as the embedder asks: each glyph by its own

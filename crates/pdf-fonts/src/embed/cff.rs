@@ -13,8 +13,9 @@
 //! its working memory is given back by the time it returns. Its errors are said in
 //! this crate's words ([`said`]), so that none of its types is this crate's API.
 
+use cff_font::dict::{Dict, Number, Operator};
 use cff_font::{
-    Cids, Collection, Exhausted, Fault, FontSet, Keying, Limits, OUTPUT_BYTES, Place, Refusal,
+    Cids, Collection, Exhausted, Fault, Font, FontSet, Keying, Limits, OUTPUT_BYTES, Place, Refusal,
 };
 use pdf_objects::limits::{Budget, BudgetExhausted};
 
@@ -39,6 +40,70 @@ const MALFORMED: Error = Error::Malformed { table: "CFF " };
 /// program [`check`] took may still give, where its calls' numbers are written anew.
 pub(crate) const TOO_LONG: &str =
     "its program, or a subroutine it calls, is past the 65,535 bytes a charstring may be";
+
+/// How far the scale a program's `FontMatrix` draws its glyphs at may be from one over
+/// its units per em, as a share of it: a part in 65,536, which a scale written to six
+/// digits is within, and which moves a box of an em's side by a 65th of a thousandth.
+const MATRIX_SCALE: f64 = 1.0 / 65_536.0;
+
+/// Table 9's `FontMatrix`, `0.001 0 0 0.001 0 0`: a font's that gives none.
+const DEFAULT_MATRIX: [f64; 6] = [0.001, 0.0, 0.0, 0.001, 0.0, 0.0];
+
+/// The `FontMatrix` that draws a glyph as its charstring has it.
+const IDENTITY: [f64; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+
+/// The scale `font`'s glyphs are drawn at as its `CFF ` given bare is drawn, which is
+/// how the font written of it is: where the `FontMatrix` in effect for every glyph is
+/// one scale alone, the same across and up, its other terms and its offsets 0. A
+/// name-keyed font's is its Top DICT's, or Table 9's where it gives none. A CIDFont's,
+/// for each Font DICT a glyph takes, is the Top DICT's where the Font DICT gives none,
+/// the Font DICT's where the Top DICT gives none, Table 9's where neither does, and the
+/// Top DICT's where the Font DICT's is the identity, as PDFium draws each of these as of
+/// chromium/8152. None for any other: two matrices that aren't, which PDFium draws as no
+/// product of them, Font DICTs of two scales, or a matrix that turns, slants, flips or
+/// moves.
+pub(crate) fn scale(font: &Font<'_>) -> Option<f64> {
+    let given = |dict: &Dict<'_>| -> Option<[f64; 6]> {
+        let numbers: [Number; 6] = dict.get(Operator::FontMatrix)?.try_into().ok()?;
+        Some(numbers.map(Number::to_f64))
+    };
+    let top = given(font.top_dict());
+    let alone =
+        |[a, b, c, d, e, f]: [f64; 6]| (a > 0.0 && a == d && [b, c, e, f] == [0.0; 4]).then_some(a);
+    if !font.is_cid() {
+        return alone(top.unwrap_or(DEFAULT_MATRIX));
+    }
+    // The Font DICTs its glyphs take, which a cut keeps.
+    let mut taken = [false; 256];
+    for glyph in 0..u16::try_from(font.glyph_count()).ok()? {
+        taken[usize::from(font.fd_index(glyph)?)] = true;
+    }
+    let mut scale = None;
+    for fd in (0..taken.len()).filter(|&fd| taken[fd]) {
+        let own = font.font_dict(fd).and_then(given);
+        let in_effect = match (top, own) {
+            (None, None) => DEFAULT_MATRIX,
+            (Some(matrix), None) | (None, Some(matrix)) => matrix,
+            (Some(top), Some(own)) if own == IDENTITY => top,
+            (Some(_), Some(_)) => return None,
+        };
+        let this = alone(in_effect)?;
+        match scale {
+            Some(scale) if scale != this => return None,
+            _ => scale = Some(this),
+        }
+    }
+    scale
+}
+
+/// Whether `font`'s glyphs are drawn at `upem` units an em ([`scale`]), as a reader of
+/// the program given draws them, by its `head`'s units per em, whatever its matrix:
+/// so that the font written of it, drawn by its matrix, draws the program's glyphs at
+/// the program's size, and its `/W` and descriptor, in thousandths of the `head`'s em,
+/// fit them.
+fn drawn_at(font: &Font<'_>, upem: u16) -> bool {
+    scale(font).is_some_and(|scale| (scale * f64::from(upem) - 1.0).abs() <= MATRIX_SCALE)
+}
 
 /// Where cff-font is called: opening a program, whose cut is a scratch, or writing
 /// one, whose cut is the stream written.
@@ -73,22 +138,28 @@ fn charge_back(budget: &mut Budget, cff: &cff_font::Budget) {
 }
 
 /// Refused unless `table`, a program's `CFF `, is one font that reads with no fault,
-/// of `glyphs` glyphs, as its `maxp` says, and is cut whole, every glyph by its own
-/// number ([`KEYING`]): so that every cut of it is a part of that one, and refused for
-/// nothing it holds. The work charged to `budget`, the cut let go.
-pub(crate) fn check(table: &[u8], glyphs: u16, budget: &mut Budget) -> Result<(), Error> {
+/// of `glyphs` glyphs, as its `maxp` says, drawn at the `upem` units an em its `head`
+/// gives ([`drawn_at`]), and is cut whole, every glyph by its own number ([`KEYING`]):
+/// so that every cut of it is a part of that one, and refused for nothing it holds.
+/// The work charged to `budget`, the cut let go.
+pub(crate) fn check(
+    table: &[u8],
+    glyphs: u16,
+    upem: u16,
+    budget: &mut Budget,
+) -> Result<(), Error> {
     let mut cff = cff_font::Budget::new(limits(budget, Stage::Open));
     let mut first = None;
-    let checked = checked(table, glyphs, budget, &mut cff, &mut first);
+    let checked = checked(table, (glyphs, upem), budget, &mut cff, &mut first);
     charge_back(budget, &cff);
     checked
 }
 
-/// [`check`] within `cff`, the first fault in `first`: refused at the first fault,
-/// once a step that heard it ends.
+/// [`check`] within `cff`, of a program of `glyphs` glyphs and `upem` units an em, the
+/// first fault in `first`: refused at the first fault, once a step that heard it ends.
 fn checked(
     table: &[u8],
-    glyphs: u16,
+    (glyphs, upem): (u16, u16),
     outer: &Budget,
     cff: &mut cff_font::Budget,
     first: &mut Option<(Place, Fault)>,
@@ -104,6 +175,7 @@ fn checked(
         (true, _) => Err(MALFORMED),
         // OpenType has a `CFF `'s glyphs and its `maxp`'s the same.
         (false, false) => Err(Error::Malformed { table: "maxp" }),
+        (false, true) if !drawn_at(&font, upem) => Err(MALFORMED),
         (false, true) => {
             let all: Vec<u16> = (0..glyphs).collect();
             let mut scratch = Vec::new();

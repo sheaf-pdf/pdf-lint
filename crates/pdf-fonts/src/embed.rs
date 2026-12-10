@@ -132,7 +132,11 @@ impl Program {
     /// now, before anything is drawn in it. The table must be one font, of the glyphs
     /// its `maxp` counts, that reads with no fault (Technical Note #5176, which ISO
     /// 32000-2, 9.9.1, asks a `/FontFile3` to be), every glyph's charstring a Type 2
-    /// program a subset can keep. Its tables but the `CFF ` are checked as a TrueType
+    /// program a subset can keep, and its `FontMatrix` must draw its glyphs at the
+    /// units per em its `head` gives: a reader draws the program given at its `head`'s
+    /// whatever its matrix, and the `CFF ` written, which keeps the matrix, by the
+    /// matrix, so the two would draw it at two sizes. Its tables but the `CFF ` are
+    /// checked as a TrueType
     /// program's that every cut reads: `head`, `maxp`, `hhea` and `hmtx`. What cff-font
     /// does is charged to `budget`: its work to the work, and what it holds at once, the
     /// cut among it, within the memory left, given back as it returns. Cutting the
@@ -159,8 +163,10 @@ impl Program {
     ///   `hhea` past its 36 bytes, a `maxp` of a version but 1.0, a `post` of version
     ///   2.0 that doesn't name every glyph, or a `name` table a subset couldn't write;
     ///   and for a CFF program, a `CFF ` table that doesn't read, reads with a fault,
-    ///   holds more than one font, or whose charstrings aren't Type 2's (`CFF `), or
-    ///   one of other than the glyphs its `maxp` counts (`maxp`).
+    ///   holds more than one font, whose charstrings aren't Type 2's, or whose
+    ///   `FontMatrix` doesn't draw its glyphs at the units per em its `head` gives, one
+    ///   scale alone (`CFF `), or one of other than the glyphs its `maxp` counts
+    ///   (`maxp`).
     /// - [`Error::Charstring`] for a CFF program's glyph whose charstring isn't a Type 2
     ///   program as Technical Note #5177 has it, or one a subset can't keep: the glyph,
     ///   and why.
@@ -201,7 +207,7 @@ impl Program {
                 tables.check_rewritten(glyphs)?;
                 tables.check_name()?;
             }
-            Some(table) => cff::check(table, glyphs, budget)?,
+            Some(table) => cff::check(table, glyphs, upem, budget)?,
         }
         let embedding = tables.embedding();
 

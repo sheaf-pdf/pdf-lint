@@ -1250,9 +1250,11 @@ fn bounds(data: &[u8]) -> Bounds {
 /// place or among them, so that what's mutated is one table of a program whose others
 /// read; and where they're 3, its bytes as the `CFF ` table of an OpenType program made
 /// to fit it ([`opentype_around`](crate::fixture::opentype_around)), of as many glyphs
-/// as cff-font reads it to hold ([`cff_glyphs`]), of 1,000 or 2,048 units an em as its
-/// second byte's lowest bit says and of the licence its next two pick ([`LICENCES`]),
-/// so that what's mutated is a `CFF ` whose program reads but for it.
+/// as cff-font reads it to hold and, where its second byte's lowest bit is 0, of the
+/// units an em its `FontMatrix` draws it at ([`cff_shape`]), and where it's 1, of
+/// 1,000, so that a matrix of another scale is given a `head` it disagrees with; and of
+/// the licence its next two bits pick ([`LICENCES`]): so that what's mutated is a
+/// `CFF ` whose program reads but for it.
 #[cfg(feature = "embed")]
 fn embedded(data: &[u8]) -> (Vec<u8>, u32) {
     let (mode, pick) = (data.first().copied(), data.get(1).copied().unwrap_or(0));
@@ -1269,9 +1271,9 @@ fn embedded(data: &[u8]) -> (Vec<u8>, u32) {
             (crate::fixture::sfnt(&mut tables), 0)
         }
         _ => {
-            let units = [1000, 2048][usize::from(pick & 1)];
+            let (glyphs, drawn_at) = cff_shape(rest);
+            let units = [drawn_at, 1000][usize::from(pick & 1)];
             let licence = LICENCES[usize::from((pick >> 1) & 3)];
-            let glyphs = cff_glyphs(rest);
             let program = crate::fixture::opentype_around(rest.to_vec(), glyphs, units, licence);
             (program, 0)
         }
@@ -1279,19 +1281,26 @@ fn embedded(data: &[u8]) -> (Vec<u8>, u32) {
 }
 
 /// How many glyphs cff-font reads `cff`, a `CFF ` table, to hold, its first font's,
-/// for the program made to fit it ([`embedded`]); one where it reads none.
+/// and the units an em its `FontMatrix` draws them at
+/// ([`scale`](crate::embed::cff::scale)), within OpenType's 16 to 16,384, for the
+/// program made to fit it ([`embedded`]): one glyph where it reads none, and 1,000
+/// units where it isn't drawn at one scale within that range.
 #[cfg(feature = "embed")]
-fn cff_glyphs(cff: &[u8]) -> u16 {
+fn cff_shape(cff: &[u8]) -> (u16, u16) {
     let mut budget = cff_font::Budget::default();
     let Ok(set) = cff_font::FontSet::read(cff, &mut budget, ()) else {
-        return 1;
+        return (1, 1000);
     };
     let Ok(font) = set.font(0, &mut budget, ()) else {
-        return 1;
+        return (1, 1000);
     };
-    let glyphs = font.glyph_count();
+    let glyphs = u16::try_from(font.glyph_count()).unwrap_or(u16::MAX);
+    let units = crate::embed::cff::scale(&font)
+        .map(|scale| (1.0 / scale).round())
+        .filter(|units| (16.0..=16_384.0).contains(units))
+        .map_or(1000, |units| units as u16);
     font.release(&mut budget);
-    u16::try_from(glyphs).unwrap_or(u16::MAX)
+    (glyphs, units)
 }
 
 /// `data` as a TrueType or CFF-outline OpenType program embedded ([`crate::embed`]), as
@@ -2081,12 +2090,18 @@ mod tests {
         [&[1, pick][..], &glyph.to_be_bytes(), table].concat()
     }
 
-    /// An input of `cff` as the `CFF ` of a program made to fit it, of `units` units an
-    /// em and [`LICENCES`]' licence `licence`, naming `glyph` ([`embed`]).
+    /// An input of `cff` as the `CFF ` of a program made to fit it, of the units an em
+    /// its matrix draws it at and [`LICENCES`]' licence `licence`, naming `glyph`
+    /// ([`embed`]).
     #[cfg(feature = "embed")]
-    fn as_cff(cff: &[u8], units: u16, licence: u8, glyph: u16) -> Vec<u8> {
-        let pick = u8::from(units == 2048) | licence << 1;
-        [&[3, pick][..], &glyph.to_be_bytes(), cff].concat()
+    fn as_cff(cff: &[u8], licence: u8, glyph: u16) -> Vec<u8> {
+        [&[3, licence << 1][..], &glyph.to_be_bytes(), cff].concat()
+    }
+
+    /// [`as_cff`], its program of 1,000 units an em whatever the `CFF `'s matrix says.
+    #[cfg(feature = "embed")]
+    fn as_cff_at_1000(cff: &[u8], licence: u8, glyph: u16) -> Vec<u8> {
+        [&[3, 1 | licence << 1][..], &glyph.to_be_bytes(), cff].concat()
     }
 
     /// `input` within the bounds of the levels given ([`bounds`]): its work's, its
@@ -2448,8 +2463,9 @@ mod tests {
     /// The seeds whose outlines are CFF's ([`embed_seeds`]): pdf-fixtures' programs,
     /// each keying, with subroutines and without, their `FontMatrix` in the Top DICT
     /// and in the Font DICTs, as a `CFF ` table and some whole, and this crate's; each
-    /// licence; each bound reached at `open` or at a write; and programs built to be
-    /// hostile, each refused for what it holds, or for the work it would take.
+    /// licence; each bound reached at `open` or at a write; a `FontMatrix` drawing at
+    /// other than the `head`'s units per em; and programs built to be hostile, each
+    /// refused for what it holds, or for the work it would take.
     #[cfg(feature = "embed")]
     fn cff_seeds() -> Vec<(&'static str, Vec<u8>, Result<usize, crate::embed::Error>)> {
         use crate::embed::Error::{self as Refused, Charstring, Malformed};
@@ -2478,7 +2494,7 @@ mod tests {
             for keying in keyings {
                 for subrs in [false, true] {
                     let cff = table(&font, keying, subrs);
-                    seeds.push((name, as_cff(&cff, font.units_per_em, 0, 2), Ok(9)));
+                    seeds.push((name, as_cff(&cff, 0, 2), Ok(9)));
                 }
             }
         }
@@ -2497,7 +2513,7 @@ mod tests {
                 whole(&build(cids(false), false), 0, 320),
                 Ok(9),
             ),
-            ("cff-program", as_cff(&cff_program(), 1000, 0, 3), Ok(9)),
+            ("cff-program", as_cff(&cff_program(), 0, 3), Ok(9)),
             (
                 "cff-program-names",
                 whole(
@@ -2525,20 +2541,40 @@ mod tests {
             ),
             (
                 "cid-twice-cff",
-                as_cff(&cid_cff_program(), 1000, 0, 1),
+                as_cff(&cid_cff_program(), 0, 1),
                 Err(Malformed { table: "CFF " }),
             ),
             // Its licence: embedded whole, then restricted to its owner's leave and to
             // its bitmaps, which only the right writes.
-            ("cff-whole-licence", as_cff(&names, 1000, 1, 2), Ok(9)),
-            ("cff-restricted", as_cff(&names, 1000, 2, 2), Ok(5)),
-            ("cff-bitmaps-only", as_cff(&names, 2048, 3, 2), Ok(5)),
+            ("cff-whole-licence", as_cff(&names, 1, 2), Ok(9)),
+            ("cff-restricted", as_cff(&names, 2, 2), Ok(5)),
+            ("cff-bitmaps-only", as_cff(&names, 3, 2), Ok(5)),
+        ]);
+
+        // A `FontMatrix` that draws the glyphs at other than the `head`'s units per em:
+        // 2,048 units, in the Top DICT and in the Font DICTs, under a `head` of 1,000;
+        // the default's 1,000 under one of 2,000. And the default's under 1,000 itself.
+        let mismatched = Err(Malformed { table: "CFF " });
+        let large = font::sample(2048);
+        for keying in [CffKeying::Names, cids(true)] {
+            let cff = table(&large, keying, false);
+            seeds.push((
+                "cff-2048-head-1000",
+                as_cff_at_1000(&cff, 0, 2),
+                mismatched.clone(),
+            ));
+        }
+        let glyphs = sample.glyphs.len() as u16;
+        let at_2000 = crate::fixture::opentype_around(names.clone(), glyphs, 2000, None);
+        seeds.extend([
+            ("cff-1000-head-2000", whole(&at_2000, 0, 2), mismatched),
+            ("cff-1000-head-1000", as_cff_at_1000(&names, 0, 2), Ok(9)),
         ]);
 
         // Each bound: the work and the memory opening it within, and the bytes its
         // cut whole is past, or every cut is: pdf-fixtures' latin program's whole cut,
         // with subroutines, is past 2 KiB and its cuts aren't.
-        let at = |work, memory, stream| within(as_cff(&names, 1000, 0, 2), work, memory, stream);
+        let at = |work, memory, stream| within(as_cff(&names, 0, 2), work, memory, stream);
         let latin = table(&font::latin(1000), CffKeying::Names, true);
         let work = |limit| {
             let exhausted = Work {
@@ -2566,7 +2602,7 @@ mod tests {
             ("cff-stream-1", at(0, 0, 1), Ok(9)),
             (
                 "cff-stream-1-latin",
-                within(as_cff(&latin, 1000, 0, 2), 0, 0, 1),
+                within(as_cff(&latin, 0, 2), 0, 0, 1),
                 Ok(5),
             ),
             ("cff-stream-2", at(0, 0, 2), Ok(0)),
@@ -2587,17 +2623,17 @@ mod tests {
         seeds.extend([
             (
                 "cff-random",
-                as_cff(&bare_cff(&[14], &random, &[], &[], 1), 1000, 0, 2),
+                as_cff(&bare_cff(&[14], &random, &[], &[], 1), 0, 2),
                 charstring(2, "it uses `random`, whose numbers no subset can keep"),
             ),
             (
                 "cff-computed-subr",
-                as_cff(&bare_cff(&[14], &computed, &[subr], &[], 1), 1000, 0, 2),
+                as_cff(&bare_cff(&[14], &computed, &[subr], &[], 1), 0, 2),
                 charstring(2, "a subroutine's number is computed as it runs"),
             ),
             (
                 "cff-seac",
-                as_cff(&bare_cff(&seac, &ends, &[], &[], 1), 1000, 0, 1),
+                as_cff(&bare_cff(&seac, &ends, &[], &[], 1), 0, 1),
                 charstring(
                     1,
                     "it's an accented glyph by `seac`, which a CID-keyed font can't name",
@@ -2606,17 +2642,17 @@ mod tests {
             // Charstrings of Type 1; two fonts; `A` without `endchar`, read with a fault.
             (
                 "cff-type-1",
-                as_cff(&bare_cff(&[14], &ends, &[], &[140, 12, 6], 1), 1000, 0, 2),
+                as_cff(&bare_cff(&[14], &ends, &[], &[140, 12, 6], 1), 0, 2),
                 malformed.clone(),
             ),
             (
                 "cff-two-fonts",
-                as_cff(&bare_cff(&[14], &ends, &[], &[], 2), 1000, 0, 2),
+                as_cff(&bare_cff(&[14], &ends, &[], &[], 2), 0, 2),
                 malformed.clone(),
             ),
             (
                 "cff-no-endchar",
-                as_cff(&bare_cff(&[14], &line(&[]), &[], &[], 1), 1000, 0, 2),
+                as_cff(&bare_cff(&[14], &line(&[]), &[], &[], 1), 0, 2),
                 malformed.clone(),
             ),
         ]);
@@ -2654,7 +2690,7 @@ mod tests {
         let last = at + 3 + size;
         cff[last..last + size - 1].fill(0);
         cff[last + size - 1] = 1;
-        seeds.push(("cff-no-private", as_cff(&cff, 1000, 0, 2), malformed));
+        seeds.push(("cff-no-private", as_cff(&cff, 0, 2), malformed));
 
         // `A` calling a subroutine that calls the next eight times, eight deep, the
         // last running arithmetic, which no run is summed up for: 8^7 runs of it,
@@ -2675,7 +2711,7 @@ mod tests {
             vec![5, 14],
         ];
         let chain = bare_cff(&[14], &a.concat(), &subrs, &[], 1);
-        seeds.push(("cff-chain", as_cff(&chain, 1000, 0, 2), work(WORKS[0])));
+        seeds.push(("cff-chain", as_cff(&chain, 0, 2), work(WORKS[0])));
         seeds
     }
 
