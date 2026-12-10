@@ -663,6 +663,7 @@ pub fn cff_with(
 /// numbers of a byte; cut to glyph 1 without it, the 216 are, 0 and 1 are numbered
 /// after them, by two bytes each (Technical Note #5176, §16), and glyph 1 is two bytes
 /// past the 65,535 a charstring may be.
+#[cfg(test)]
 pub fn renumbered_past_cff(glyphs: u16) -> Vec<u8> {
     let call = |subr: i32| [cs(&[subr - 107]), vec![10]].concat();
     let moved = [cs(&[0, 0]), vec![21]].concat();
