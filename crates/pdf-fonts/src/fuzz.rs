@@ -1942,17 +1942,17 @@ fn read_back(
 
 /// The work a CFF program is opened within as an input's last byte picks
 /// ([`keys_bounds`]): 2^20 units, far more than the programs built by hand take, each
-/// under 900; 1,024, which opens each of them; 512, which opens each CIDFont, whose
-/// keys have no encoding, and no name-keyed font; and 256, which opens none.
+/// under 1,300, the most a font of 229 glyphs; 2,048, which opens each of them; 512,
+/// which opens some; and 256, which opens none.
 #[cfg(feature = "programs")]
-const KEYS_WORKS: [u64; 4] = [1 << 20, 1 << 10, 1 << 9, 1 << 8];
+const KEYS_WORKS: [u64; 4] = [1 << 20, 1 << 11, 1 << 9, 1 << 8];
 
 /// The memory a CFF program is opened within as an input's last byte picks
-/// ([`keys_bounds`]): a MiB; 8 KiB, which opens each of the programs built by hand, the
-/// most some 6 KiB as they're read; 4 KiB, which opens each name-keyed one and some
-/// CIDFonts, whose reading holds more; and 1 KiB, which opens none.
+/// ([`keys_bounds`]): a MiB; 512 KiB, which opens each of the programs built by hand,
+/// the most some 257 KiB, a bare CIDFont's table of CIDs to 65,535, the others under
+/// 28 KiB; 4 KiB, which opens some; and 1 KiB, which opens none.
 #[cfg(feature = "programs")]
-const KEYS_MEMORIES: [usize; 4] = [1 << 20, 1 << 13, 1 << 12, 1 << 10];
+const KEYS_MEMORIES: [usize; 4] = [1 << 20, 1 << 19, 1 << 12, 1 << 10];
 
 /// The small bounds a CFF program is opened within ([`cff_keys`]) as `mode`, an input's
 /// last byte, picks: its two lowest bits the work ([`KEYS_WORKS`]) and the two above
@@ -2425,8 +2425,8 @@ mod tests {
         let programs: Vec<Vec<u8>> = programs.collect();
         for program in &programs {
             for outcomes in keys_within(program, &smalls) {
-                // What opens within the most of each opens within 1,024 units of work and
-                // 8 KiB, and nothing within the least work or the least memory.
+                // What opens within the most of each opens within 2,048 units of work and
+                // 512 KiB, and nothing within the least work or the least memory.
                 assert_eq!(outcomes[0b0101].is_ok(), outcomes[0].is_ok());
                 assert!(outcomes[0b0011].is_err() && outcomes[0b1100].is_err());
                 for (mode, outcome) in outcomes.into_iter().enumerate() {

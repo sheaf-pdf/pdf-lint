@@ -13,6 +13,7 @@ use crate::dict::{Dict, Operator};
 use crate::error::{Error, Malformed};
 use crate::fault::{Fault, Place, Sink, Structure};
 use crate::limits::Budget;
+use crate::reading::Reading;
 use crate::strings::Sid;
 
 /// A font's charset (§13): the name of each of its glyphs, by GID, and the
@@ -33,7 +34,9 @@ use crate::strings::Sid;
 /// Of a name given two glyphs ([`Fault::RepeatedGlyph`]), the inverse gives
 /// the first, the lower GID. A glyph a charset leaves unnamed (a predefined
 /// one's past those it names, [`Fault::CharsetShort`], and one of a range
-/// past 65,535, [`Fault::CharsetRange`]) has no name, and no name gives it.
+/// past 65,535, [`Fault::CharsetRange`]) has no name, and no name gives it;
+/// read by [`Reading::Pdfium`], the first is refused and the second named by
+/// the ranges after, as that reading's docs say.
 ///
 /// It isn't `Clone`: a charset of the font's own holds working memory the
 /// font's read charged. Its `Debug` gives its format and counts, not its
@@ -197,7 +200,7 @@ impl Charset {
 
     /// Reads the charset `top`, a font's Top DICT, gives (§13), for a font of
     /// `glyphs` glyphs, a CIDFont's where `cid` is, the set's String INDEX
-    /// holding `strings` strings.
+    /// holding `strings` strings, by `reading`.
     ///
     /// A predefined charset takes nothing from the data, and no work nor
     /// memory. For one of the font's own, it charges `budget` a unit of work
@@ -207,12 +210,14 @@ impl Charset {
     /// ⌈log2 n⌉ units for each of the inverse's n rows, before it's sorted,
     /// in place. It holds what it charged, and a call that fails leaves it
     /// to its caller to give back.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn read<S: Sink<Fault>>(
         data: &[u8],
         top: &Dict<'_>,
         glyphs: usize,
         cid: bool,
         strings: usize,
+        reading: Reading,
         budget: &mut Budget,
         faults: &mut S,
     ) -> Result<Charset, Error> {
@@ -229,9 +234,7 @@ impl Charset {
             .and_then(PredefinedCharset::from_id);
         if let Some(predefined) = predefined {
             let place = top.entry(Operator::Charset).unwrap_or(top.place());
-            return Ok(Charset::predefined(
-                predefined, place, glyphs, names, faults,
-            ));
+            return Charset::predefined(predefined, place, glyphs, names, reading, faults);
         }
         let start = offset_in(data, operand, top, Operator::Charset)?;
         budget.charge_work(1)?;
@@ -261,6 +264,7 @@ impl Charset {
             size,
             gid: 1,
             glyphs,
+            trimmed: reading == Reading::Pdfium,
         };
         for run in runs.clone() {
             budget.charge_work(1)?;
@@ -315,20 +319,33 @@ impl Charset {
     }
 
     /// A predefined charset, at `place`, the Top DICT's `charset` entry or
-    /// the Top DICT, with its faults.
+    /// the Top DICT, with its faults; refused by [`Reading::Pdfium`] where it
+    /// names fewer glyphs than the font has ([`Error::CharsetShort`]), its
+    /// faults told first.
     fn predefined<S: Sink<Fault>>(
         predefined: PredefinedCharset,
         place: Place,
         glyphs: usize,
         names: Names,
+        reading: Reading,
         faults: &mut S,
-    ) -> Charset {
+    ) -> Result<Charset, Error> {
         if names.cid {
             faults.fault(place, Fault::CidFontPredefinedCharset);
         }
         let named = usize::from(predefined.glyph_count());
         if glyphs > named {
             faults.fault(place, Fault::CharsetShort { named, glyphs });
+            // PDFium loads no program of such a font, as of chromium/8152
+            // (`program-cff-keys-isoadobe-230`, `-expert-167`,
+            // `-expertsubset-88`, `-cid-isoadobe-230`).
+            if reading == Reading::Pdfium {
+                return Err(Error::CharsetShort {
+                    place,
+                    named,
+                    glyphs,
+                });
+            }
         }
         // A fault-only walk: a CIDFont's CIDs, the charset's SIDs, held to
         // its CIDCount. Its names are each a glyph's, and standard strings.
@@ -340,13 +357,13 @@ impl Charset {
                 }
             }
         }
-        Charset {
+        Ok(Charset {
             format: CharsetFormat::Predefined(predefined),
             cid: names.cid,
             glyphs,
             keys: Vec::new(),
             by_key: Vec::new(),
-        }
+        })
     }
 }
 
@@ -407,7 +424,9 @@ impl Names {
 
 /// The runs of glyphs a charset of the font's own names, in GID order, from
 /// GID 1 until every glyph is: format 0's entries, of a glyph each, or
-/// formats 1's and 2's ranges.
+/// formats 1's and 2's ranges, each from the glyph after the last the range
+/// before it counts; or, `trimmed`, after the last it names, a range past
+/// 65,535 ending there ([`Reading::Pdfium`]).
 #[derive(Clone)]
 struct Runs<'d> {
     /// The data.
@@ -421,6 +440,9 @@ struct Runs<'d> {
     gid: usize,
     /// The font's glyph count.
     glyphs: usize,
+    /// Whether a range past 65,535 ends there, the next run naming the glyph
+    /// after its last name, 65,535's.
+    trimmed: bool,
 }
 
 /// A run of glyphs named in order: its first GID, how many it names, its
@@ -475,9 +497,17 @@ impl Iterator for Runs<'_> {
             at: self.at,
         };
         // The run is in the data, so its end is no further than the data's;
-        // a GID grows by 65,536 at the most a run, from below 65,536.
+        // a GID grows by 65,536 at the most a run, from below 65,536, and by
+        // one at the least: a name is 65,535 at the most.
         self.at += self.size;
-        self.gid += run.count;
+        self.gid += match self.trimmed {
+            // PDFium names the glyph after a range's name 65,535 by the next
+            // range's first, as of chromium/8152
+            // (`program-cff-keys-charset1-past-max`, `-charset2-past-max`,
+            // `-cid-charset1-past-max`).
+            true => run.count.min((1 << 16) - usize::from(run.key)),
+            false => run.count,
+        };
         Some(Ok(run))
     }
 }
@@ -726,6 +756,99 @@ mod tests {
         let (font, faults) = faulty(&built.data);
         assert_eq!(faults, [(in_charset(&built, 1 + 4), Fault::CharsetLong)]);
         assert_eq!(keys(font.charset()), [Some(0), Some(1), Some(65_535), None]);
+    }
+
+    /// Read as PDFium reads it, a range past 65,535 ends there, and the next
+    /// range names the glyph after its last name, 65,535's, with the same
+    /// fault, the next ranges' faults and work its own: so the probes'
+    /// charsets (`program-cff-keys-charset1-past-max`, `-charset2-past-max`,
+    /// `-cid-charset1-past-max`), a range of four from 65,534, then two,
+    /// then two, name the glyphs as PDFium does, as of chromium/8152.
+    #[test]
+    fn pdfium_ends_a_range_past_65535_there() {
+        let read = |data: &[u8], reading: Reading| {
+            let mut budget = Budget::new(Limits::DEFAULT);
+            let mut faults = Vec::new();
+            let set = FontSet::read(data, &mut budget, &mut faults).unwrap();
+            let font = set.font_as(0, reading, &mut budget, &mut faults).unwrap();
+            let charset = keys(font.charset());
+            (charset, faults, budget.work_used())
+        };
+        for (bytes, size) in [
+            (charset_1(&[(65_534, 3), (34, 1), (66, 1)]), 3),
+            (charset_2(&[(65_534, 3), (34, 1), (66, 1)]), 4),
+        ] {
+            for built in [
+                named(7, Some(bytes.clone()), Vec::new()),
+                cid(7, 65_536, Some(bytes.clone())),
+            ] {
+                // A name-keyed font's SIDs past 64,999 are faults of their own.
+                let past = (in_charset(&built, 1), Fault::CharsetRange);
+                let (strict, faults, strict_work) = read(&built.data, Reading::Strict);
+                assert_eq!(faults.first(), Some(&past), "range size {size}");
+                let first = [Some(0), Some(65_534), Some(65_535)];
+                let expected = [&first[..], &[None, None, Some(34), Some(35), None]].concat();
+                assert_eq!(strict, expected, "range size {size}");
+                let (pdfium, pdfium_faults, pdfium_work) = read(&built.data, Reading::Pdfium);
+                assert_eq!(pdfium_faults, faults, "range size {size}");
+                let next = [Some(34), Some(35), Some(66), Some(67), None];
+                assert_eq!(pdfium, [&first[..], &next].concat(), "range size {size}");
+                // A unit for the third range, and ⌈log2 7⌉ for each of the two
+                // more rows the inverse sorts, of seven where the strict
+                // reading's five took as many.
+                assert_eq!(pdfium_work, strict_work + 1 + 2 * 3, "range size {size}");
+            }
+        }
+        // A range that ends at 65,535 exactly is read alike.
+        let built = named(4, Some(charset_1(&[(65_533, 2)])), Vec::new());
+        let (strict, _, _) = read(&built.data, Reading::Strict);
+        assert_eq!(read(&built.data, Reading::Pdfium).0, strict);
+    }
+
+    /// Read as PDFium reads it, a font whose predefined charset names fewer
+    /// glyphs than it has is refused, after the fault the strict reading
+    /// tells, as PDFium loads no program of it, as of chromium/8152
+    /// (`program-cff-keys-isoadobe-230`, `-expert-167`, `-expertsubset-88`,
+    /// `-cid-isoadobe-230`); with one fewer, it's read.
+    #[test]
+    fn pdfium_refuses_a_predefined_charset_short_of_the_glyphs() {
+        let by_id = |id: i32| vec![entry(&[id], Operator::Charset)];
+        let fonts = [
+            (named(230, None, Vec::new()), 229, None),
+            (named(167, None, by_id(1)), 166, Some(5)),
+            (named(88, None, by_id(2)), 87, Some(5)),
+            (cid(230, 65_536, None), 229, None),
+        ];
+        for (built, named, entry) in fonts {
+            let glyphs = named + 1;
+            let at = match entry {
+                Some(entry) => Place::new(Structure::TopDictIndex, built.top_entries[entry]),
+                None => Place::new(Structure::TopDictIndex, built.top),
+            };
+            let mut budget = Budget::new(Limits::DEFAULT);
+            let mut faults = Vec::new();
+            let set = FontSet::read(&built.data, &mut budget, &mut faults).unwrap();
+            let font = set.font_as(0, Reading::Pdfium, &mut budget, &mut faults);
+            let refused = Error::CharsetShort {
+                place: at,
+                named,
+                glyphs,
+            };
+            assert_eq!(font.unwrap_err(), refused);
+            let short = (at, Fault::CharsetShort { named, glyphs });
+            assert_eq!(faults.last(), Some(&short), "{glyphs}");
+            let (strict, strict_faults, _) = read_font(&built.data, Limits::DEFAULT);
+            assert!(strict.is_ok() && strict_faults.starts_with(&faults));
+        }
+        for built in [
+            named(229, None, Vec::new()),
+            named(166, None, by_id(1)),
+            named(87, None, by_id(2)),
+        ] {
+            let mut budget = Budget::new(Limits::DEFAULT);
+            let set = FontSet::read(&built.data, &mut budget, ()).unwrap();
+            assert!(set.font_as(0, Reading::Pdfium, &mut budget, ()).is_ok());
+        }
     }
 
     /// A predefined charset of fewer glyphs than it names is no fault, and

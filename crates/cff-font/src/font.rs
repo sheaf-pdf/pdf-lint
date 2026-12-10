@@ -733,7 +733,7 @@ fn read_font<'a, S: Sink<Fault>>(
     };
     let glyphs = charstrings.len();
     let strings = context.strings;
-    let charset = Charset::read(data, &top, glyphs, cid, strings, budget, faults)?;
+    let charset = Charset::read(data, &top, glyphs, cid, strings, reading, budget, faults)?;
     // A CIDFont has no encoding (§18): its Top DICT's read set aside any
     // `Encoding` it has.
     let encoding = match cid {

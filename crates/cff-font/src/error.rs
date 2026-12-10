@@ -94,6 +94,21 @@ pub enum Error {
         /// The Font DICT INDEX.
         place: Place,
     },
+    /// The font's charset is a predefined one that names fewer glyphs than
+    /// the font has (§13: a font may use one only where it names each of its
+    /// glyphs), read by [`Reading::Pdfium`](crate::Reading::Pdfium), as
+    /// PDFium loads no program of such a font; [`Reading::Strict`](crate::Reading::Strict)
+    /// reads past it with [`Fault::CharsetShort`](crate::Fault::CharsetShort),
+    /// which this reading tells first. Placed as that fault is.
+    #[error("a predefined charset of {named} glyphs for a font of {glyphs}, at the {place}")]
+    CharsetShort {
+        /// The Top DICT's `charset` entry, or the Top DICT where it has none.
+        place: Place,
+        /// How many glyphs the charset names, `.notdef` among them.
+        named: usize,
+        /// How many the font has.
+        glyphs: usize,
+    },
     /// The font is a synthetic font (§17), a base font of the set seen
     /// through another matrix or encoding, which this reader doesn't read: its
     /// Top DICT writes a `SyntheticBase` operator, whose being there says the
@@ -521,11 +536,12 @@ mod tests {
             Error::CidMap { .. } => 15,
             Error::NotdefCid { .. } => 16,
             Error::CidTwice { .. } => 17,
+            Error::CharsetShort { .. } => 18,
         }
     }
 
     /// How many [`variant`] numbers.
-    const ERRORS: usize = 18;
+    const ERRORS: usize = 19;
 
     /// Each malformation's number, as [`variant`] is each error's.
     fn malformation(why: &Malformed) -> usize {
@@ -672,6 +688,25 @@ mod tests {
             assert_eq!(error(&data, limits, font), made);
             made_each[variant(&made)] = true;
         }
+
+        // Read as PDFium reads it: a predefined charset, ISOAdobe by no
+        // `charset`, short of the font's 230 glyphs.
+        let short = Font {
+            charstrings: vec![vec![14]; 230],
+            charset: None,
+            ..Font::default()
+        }
+        .build();
+        let mut budget = crate::Budget::default();
+        let set = crate::FontSet::read(&short.data, &mut budget, ()).unwrap();
+        let read = set.font_as(0, crate::Reading::Pdfium, &mut budget, ());
+        let made = Error::CharsetShort {
+            place: Place::new(Structure::TopDictIndex, short.top),
+            named: 229,
+            glyphs: 230,
+        };
+        assert_eq!(read.unwrap_err(), made);
+        made_each[variant(&made)] = true;
 
         // A glyph's analysis: a charstring refused, a Type 1 font's, and a
         // glyph past the font's.

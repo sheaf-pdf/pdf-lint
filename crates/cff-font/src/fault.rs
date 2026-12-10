@@ -188,8 +188,10 @@ pub enum Fault {
     CidFontPredefinedCharset,
     /// A predefined charset names fewer glyphs than the font has, where a
     /// font may use one only where it names each of the font's glyphs
-    /// (§13): the glyphs past those it names are unnamed. Placed as
-    /// [`Fault::CidFontPredefinedCharset`] is.
+    /// (§13): the glyphs past those it names are unnamed; read by
+    /// [`Reading::Pdfium`](crate::Reading::Pdfium), the font is refused
+    /// after it ([`Error::CharsetShort`](crate::Error::CharsetShort)).
+    /// Placed as [`Fault::CidFontPredefinedCharset`] is.
     #[error("a charset of {named} glyphs for a font of {glyphs}")]
     CharsetShort {
         /// How many glyphs the charset names, `.notdef` among them.
@@ -205,7 +207,9 @@ pub enum Fault {
     /// A charset of format 1 or 2's range would name glyphs of the font
     /// past SID or CID 65,535, the last its Card16 holds (Tables 19, 21):
     /// those glyphs are unnamed, and the range still counts them, so the
-    /// glyphs of the ranges after it are the format's. Placed at the range.
+    /// glyphs of the ranges after it are the format's; read by
+    /// [`Reading::Pdfium`](crate::Reading::Pdfium), the range ends at
+    /// 65,535 and the next names the glyph after. Placed at the range.
     #[error("a charset range past SID or CID 65,535")]
     CharsetRange,
     /// A SID or a CID the charset gives a glyph that it gave a glyph before

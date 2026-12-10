@@ -1433,7 +1433,8 @@ def cff_keys():
     # Those whose program PDFium doesn't load, so draws in a face it substitutes, are asked
     # for their text and advance alone, which don't rest on that face.
     unloaded = {"no-codes", "enc-short", "charset-short", "enc-format", "ros-only",
-                "otto-no-codes-last"}
+                "otto-no-codes-last", "isoadobe-230", "expert-167", "expertsubset-88",
+                "cid-isoadobe-230"}
 
     def kind(name):
         return "fonts" if name in unloaded else "fonts-boxes"
@@ -1502,6 +1503,12 @@ def cff_keys():
         ("otto-no-codes", abcd),
         ("otto-no-codes-last", abcd),
         ("otto-no-codes-last-padded", abcd),
+        ("charset1-past-max", b"(ABab)"),
+        ("charset2-past-max", b"(ABab)"),
+        ("isoadobe-230", abcd),
+        ("isoadobe-229", abcd),
+        ("expert-167", b"(0123)"),
+        ("expertsubset-88", b"(0123)"),
     ]
     keyed = [
         ("cid-encoding", [1, 2, 3, 4]),
@@ -1511,6 +1518,8 @@ def cff_keys():
         ("fdselect-empty", [1, 2, 3, 4]),
         ("fdselect-gap", [1, 2, 3, 4]),
         ("seac-cid", [34, 65, 124, 193, 500, 7]),
+        ("cid-charset1-past-max", [34, 35, 66, 67, 65534, 65535, 1]),
+        ("cid-isoadobe-230", [34, 35, 1, 2]),
     ]
     # Keyed either way: by ROS, or by FDArray, alone; and an OpenType CIDFont whose CIDs
     # from 391 read as SIDs name String INDEX strings, the last `A`.

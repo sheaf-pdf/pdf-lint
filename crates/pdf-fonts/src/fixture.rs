@@ -995,7 +995,8 @@ pub fn cs(values: &[i32]) -> Vec<u8> {
             -107..=107 => out.push((v + 139) as u8),
             108..=1131 => out.extend([((v - 108) / 256 + 247) as u8, ((v - 108) % 256) as u8]),
             -1131..=-108 => out.extend([((-v - 108) / 256 + 251) as u8, ((-v - 108) % 256) as u8]),
-            _ => panic!("a fixture's number fits two bytes"),
+            -32768..=32767 => out.extend([&[28u8][..], &(v as i16).to_be_bytes()].concat()),
+            _ => panic!("a fixture's number fits three bytes"),
         }
     }
     out
@@ -1344,8 +1345,11 @@ pub fn keyed_cff(keys: &KeyedCff) -> Vec<u8> {
 /// (`enc-short`, `charset-short`, `enc-format`, `synthetic`, `two-fonts`, `index-zero`,
 /// `no-private`); CIDFonts whose CIDs say how a charset is read (`cid-*`,
 /// `charset-long`, `fdselect-*`, `seac-cid`); fonts keyed both ways (`ros-only`,
-/// `fdarray-only`); and OpenType twins of some (`otto-*`), of four glyphs each, with no
-/// `cmap`, `-last` with their `CFF ` table last in the file and nothing after it.
+/// `fdarray-only`); charsets PDFium reads otherwise than the note (`*charset*-past-max`, a
+/// range past 65,535; `isoadobe-*`, `expert-167`, `expertsubset-88`, a predefined one
+/// short of the glyphs, or not); and OpenType twins of some (`otto-*`), of four glyphs
+/// each, with no `cmap`, `-last` with their `CFF ` table last in the file and nothing
+/// after it.
 pub fn key_programs() -> Vec<(String, Vec<u8>)> {
     // Standard strings' SIDs (Technical Note #5176, Appendix A).
     const A: u16 = 34;
@@ -1398,6 +1402,21 @@ pub fn key_programs() -> Vec<(String, Vec<u8>)> {
     let no_codes = KeyedCff {
         encoding: format0(&[]),
         ..named(&[A, B, C])
+    };
+    // Seven glyphs named by a range of four from 65,534, past 65,535, then A and B,
+    // then a and b, in format 1 or 2.
+    let past_max = |format: u8| {
+        let range = |first: u16, left: u16| match format {
+            1 => [&first.to_be_bytes()[..], &[left as u8]].concat(),
+            _ => [first.to_be_bytes(), left.to_be_bytes()].concat(),
+        };
+        let ranges = [range(0xFFFE, 3), range(A, 1), range(66, 1)].concat();
+        CharsetForm::Raw([vec![format], ranges].concat())
+    };
+    let predefined = |glyphs: u16, charset: CharsetForm| KeyedCff {
+        glyphs,
+        charset,
+        ..named(&[])
     };
     let probes: Vec<(&'static str, KeyedCff)> = vec![
         ("enc0-twice", enc0_twice.clone()),
@@ -1707,6 +1726,56 @@ pub fn key_programs() -> Vec<(String, Vec<u8>)> {
             KeyedCff {
                 seac: vec![(5, 0x41, 0xC1)],
                 ..keyed(&[A, 0x41, GRAVE, 0xC1, 500])
+            },
+        ),
+        // A range past 65,535, in each format, and in a CIDFont.
+        (
+            "charset1-past-max",
+            KeyedCff {
+                glyphs: 7,
+                charset: past_max(1),
+                ..named(&[])
+            },
+        ),
+        (
+            "charset2-past-max",
+            KeyedCff {
+                glyphs: 7,
+                charset: past_max(2),
+                ..named(&[])
+            },
+        ),
+        (
+            "cid-charset1-past-max",
+            KeyedCff {
+                glyphs: 7,
+                charset: past_max(1),
+                ..keyed(&[])
+            },
+        ),
+        // A predefined charset of one glyph fewer than the font's, and of as many.
+        ("isoadobe-230", predefined(230, CharsetForm::Absent)),
+        ("isoadobe-229", predefined(229, CharsetForm::Absent)),
+        (
+            "expert-167",
+            KeyedCff {
+                encoding: EncodingForm::Predefined(1),
+                ..predefined(167, CharsetForm::Predefined(1))
+            },
+        ),
+        (
+            "expertsubset-88",
+            KeyedCff {
+                encoding: EncodingForm::Predefined(1),
+                ..predefined(88, CharsetForm::Predefined(2))
+            },
+        ),
+        (
+            "cid-isoadobe-230",
+            KeyedCff {
+                glyphs: 230,
+                charset: CharsetForm::Absent,
+                ..keyed(&[])
             },
         ),
     ];

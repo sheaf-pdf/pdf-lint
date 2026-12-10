@@ -1333,6 +1333,18 @@ program-cff-keys-otto-no-codes-last	fonts	program-cff-keys-otto-no-codes-last.pd
 program-cff-keys-otto-no-codes-last-winansi	fonts	program-cff-keys-otto-no-codes-last-winansi.pdf
 program-cff-keys-otto-no-codes-last-padded	fonts-boxes	program-cff-keys-otto-no-codes-last-padded.pdf
 program-cff-keys-otto-no-codes-last-padded-winansi	fonts-boxes	program-cff-keys-otto-no-codes-last-padded-winansi.pdf
+program-cff-keys-charset1-past-max	fonts-boxes	program-cff-keys-charset1-past-max.pdf
+program-cff-keys-charset1-past-max-winansi	fonts-boxes	program-cff-keys-charset1-past-max-winansi.pdf
+program-cff-keys-charset2-past-max	fonts-boxes	program-cff-keys-charset2-past-max.pdf
+program-cff-keys-charset2-past-max-winansi	fonts-boxes	program-cff-keys-charset2-past-max-winansi.pdf
+program-cff-keys-isoadobe-230	fonts	program-cff-keys-isoadobe-230.pdf
+program-cff-keys-isoadobe-230-winansi	fonts	program-cff-keys-isoadobe-230-winansi.pdf
+program-cff-keys-isoadobe-229	fonts-boxes	program-cff-keys-isoadobe-229.pdf
+program-cff-keys-isoadobe-229-winansi	fonts-boxes	program-cff-keys-isoadobe-229-winansi.pdf
+program-cff-keys-expert-167	fonts	program-cff-keys-expert-167.pdf
+program-cff-keys-expert-167-winansi	fonts	program-cff-keys-expert-167-winansi.pdf
+program-cff-keys-expertsubset-88	fonts	program-cff-keys-expertsubset-88.pdf
+program-cff-keys-expertsubset-88-winansi	fonts	program-cff-keys-expertsubset-88-winansi.pdf
 program-cff-keys-cid-encoding	fonts-boxes	program-cff-keys-cid-encoding.pdf
 program-cff-keys-cid-isoadobe	fonts-boxes	program-cff-keys-cid-isoadobe.pdf
 program-cff-keys-cid-no-charset	fonts-boxes	program-cff-keys-cid-no-charset.pdf
@@ -1340,6 +1352,8 @@ program-cff-keys-charset-long	fonts-boxes	program-cff-keys-charset-long.pdf
 program-cff-keys-fdselect-empty	fonts-boxes	program-cff-keys-fdselect-empty.pdf
 program-cff-keys-fdselect-gap	fonts-boxes	program-cff-keys-fdselect-gap.pdf
 program-cff-keys-seac-cid	fonts-boxes	program-cff-keys-seac-cid.pdf
+program-cff-keys-cid-charset1-past-max	fonts-boxes	program-cff-keys-cid-charset1-past-max.pdf
+program-cff-keys-cid-isoadobe-230	fonts	program-cff-keys-cid-isoadobe-230.pdf
 program-cff-keys-fdarray-only	fonts-boxes	program-cff-keys-fdarray-only.pdf
 program-cff-keys-fdarray-only-winansi	fonts-boxes	program-cff-keys-fdarray-only-winansi.pdf
 program-cff-keys-fdarray-only-cid	fonts-boxes	program-cff-keys-fdarray-only-cid.pdf

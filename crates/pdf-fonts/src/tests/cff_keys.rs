@@ -96,7 +96,8 @@ mod strict {
     /// What cff-font's strict reading tells of font 0 of `cff`: the error that stops it,
     /// or its faults, each glyph's SID or CID, its encoding's format and each code's
     /// glyph, and each `seac`'s components or what refuses it; each part on its own
-    /// line.
+    /// line, a list of names or codes of more than 16 its first eight, how many, and its
+    /// last two.
     fn told(cff: &[u8]) -> String {
         let mut budget = Budget::new(Limits::DEFAULT);
         let mut faults: Vec<(Place, Fault)> = Vec::new();
@@ -108,6 +109,11 @@ mod strict {
         };
         let glyphs = font.glyph_count() as u16;
         let charset = font.charset();
+        // A list of more than 16, its first eight, how many, and its last two.
+        let short = |items: Vec<String>| match items.len() {
+            0..=16 => items,
+            n => [&items[..8], &[format!("({n})")], &items[n - 2..]].concat(),
+        };
         let names: Vec<String> = (0..glyphs)
             .map(|gid| match font.is_cid() {
                 true => charset.cid(gid).map_or("-".into(), |cid| cid.to_string()),
@@ -116,6 +122,7 @@ mod strict {
                     .map_or("-".into(), |sid| sid.get().to_string()),
             })
             .collect();
+        let names = short(names);
         let encoding = match font.encoding() {
             None => "none".to_string(),
             Some(encoding) => {
@@ -127,7 +134,7 @@ mod strict {
                     .filter_map(|code| encoding.gid(code).map(|gid| format!("{code:02x}:{gid}")));
                 [format]
                     .into_iter()
-                    .chain(codes)
+                    .chain(short(codes.collect()))
                     .collect::<Vec<_>>()
                     .join(" ")
             }
@@ -358,6 +365,38 @@ mod strict {
         (
             "otto-no-codes-last-padded",
             "faults \nname 0 34 35 36\nencoding Format0\nseac ",
+        ),
+        (
+            "charset1-past-max",
+            "faults CharsetRange SidPastMax(Sid(65534)) NoString(Sid(65534)) SidPastMax(Sid(65535)) NoString(Sid(65535))\nname 0 65534 65535 - - 34 35\nencoding Standard 41:5 42:6\nseac ",
+        ),
+        (
+            "charset2-past-max",
+            "faults CharsetRange SidPastMax(Sid(65534)) NoString(Sid(65534)) SidPastMax(Sid(65535)) NoString(Sid(65535))\nname 0 65534 65535 - - 34 35\nencoding Standard 41:5 42:6\nseac ",
+        ),
+        (
+            "cid-charset1-past-max",
+            "faults CharsetRange CidPastCount(65534) CidPastCount(65535)\ncid 0 65534 65535 - - 34 35\nencoding none\nseac ",
+        ),
+        (
+            "isoadobe-230",
+            "faults CharsetShort { named: 229, glyphs: 230 }\nname 0 1 2 3 4 5 6 7 (230) 228 -\nencoding Standard 20:1 21:2 22:3 23:4 24:5 25:6 26:7 27:8 (149) fa:148 fb:149\nseac ",
+        ),
+        (
+            "isoadobe-229",
+            "faults \nname 0 1 2 3 4 5 6 7 (229) 227 228\nencoding Standard 20:1 21:2 22:3 23:4 24:5 25:6 26:7 27:8 (149) fa:148 fb:149\nseac ",
+        ),
+        (
+            "expert-167",
+            "faults CharsetShort { named: 166, glyphs: 167 }\nname 0 1 229 230 231 232 233 234 (167) 378 -\nencoding Expert 20:1 21:2 22:3 24:4 25:5 26:6 27:7 28:8 (165) fe:164 ff:165\nseac ",
+        ),
+        (
+            "expertsubset-88",
+            "faults CharsetShort { named: 87, glyphs: 88 }\nname 0 1 231 232 235 236 237 238 (88) 346 -\nencoding Expert 20:1 24:2 25:3 28:4 29:5 2a:6 2b:7 2c:8 (86) de:85 df:86\nseac ",
+        ),
+        (
+            "cid-isoadobe-230",
+            "faults CidFontPredefinedCharset CharsetShort { named: 229, glyphs: 230 }\ncid 0 1 2 3 4 5 6 7 (230) 228 -\nencoding none\nseac ",
         ),
     ];
 
@@ -778,6 +817,50 @@ mod read {
             Cid,
             &[(1, Some(1)), (3, Some(3)), (4, None)],
         ),
+        // A charset's range past 65,535 ends there, the next naming the glyph after.
+        (
+            "charset1-past-max",
+            Symbolic,
+            &[
+                (0x41, Some(3)),
+                (0x42, Some(4)),
+                (0x61, Some(5)),
+                (0x62, Some(6)),
+            ],
+        ),
+        (
+            "charset1-past-max",
+            WinAnsi,
+            &[(0x41, Some(3)), (0x62, Some(6))],
+        ),
+        (
+            "charset2-past-max",
+            Symbolic,
+            &[
+                (0x41, Some(3)),
+                (0x42, Some(4)),
+                (0x61, Some(5)),
+                (0x62, Some(6)),
+            ],
+        ),
+        (
+            "cid-charset1-past-max",
+            Cid,
+            &[
+                (34, Some(3)),
+                (35, Some(4)),
+                (66, Some(5)),
+                (67, Some(6)),
+                (65_534, Some(1)),
+                (65_535, Some(2)),
+            ],
+        ),
+        // A predefined charset that names each glyph.
+        (
+            "isoadobe-229",
+            Symbolic,
+            &[(0x41, Some(34)), (0x44, Some(37))],
+        ),
         // A departure read past.
         ("two-fonts", Symbolic, &[(0x41, Some(1))]),
         ("no-private", Symbolic, &[(0x41, Some(1))]),
@@ -942,14 +1025,19 @@ mod read {
     /// draws (the recorded differences): cff-font refuses a charset or an encoding cut
     /// short, an encoding's format the note hasn't, ROS without an FDArray, a synthetic
     /// font, an INDEX whose first offset is 0 and an FDSelect whose first range isn't
-    /// glyph 0's; and a format 0 encoding of no codes that ends the file, bare or in an
-    /// OpenType font, is refused here.
+    /// glyph 0's, and a predefined charset short of the font's glyphs; and a format 0
+    /// encoding of no codes that ends the file, bare or in an OpenType font, is refused
+    /// here.
     const NO_PROGRAM: &[(&str, Kind)] = &[
         ("enc-short", Symbolic),
         ("charset-short", Symbolic),
         ("enc-format", Symbolic),
         ("no-codes", Symbolic),
         ("otto-no-codes-last", Symbolic),
+        ("isoadobe-230", Symbolic),
+        ("expert-167", Symbolic),
+        ("expertsubset-88", Symbolic),
+        ("cid-isoadobe-230", Cid),
         ("ros-only", Cid),
         ("synthetic", Symbolic),
         ("index-zero", Symbolic),

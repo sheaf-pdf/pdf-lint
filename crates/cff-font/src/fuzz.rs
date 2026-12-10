@@ -55,8 +55,8 @@ pub use subset::{SUBSET_OUTPUT, SUBSET_WORK, SubsetSeed, Wrote, subset, subset_s
 /// encoding's codes each a glyph from 1 below the glyph count, a CIDFont
 /// having none ([`encoding_views`]). And its two readings tell the same
 /// faults, and read the same font, or refuse it the same way, for the same
-/// work, but where [`Reading::Pdfium`] reads its encoding otherwise
-/// ([`alike`]).
+/// work, but where [`Reading::Pdfium`] reads its encoding or charset
+/// otherwise ([`alike`]).
 pub fn container(data: &[u8]) {
     let (quiet, budget) = read(data, Limits::DEFAULT, ());
     let mut first: Option<(Place, Fault)> = None;
@@ -296,8 +296,22 @@ struct Told<'a> {
 /// has supplements and how many entries it has are the same; a format 1
 /// encoding of no ranges gives no code by [`Reading::Pdfium`]; and any other
 /// gives each code the same glyph by both, but a code a fault says was given
-/// twice, or given `.notdef` by a supplement.
+/// twice, or given `.notdef` by a supplement. A font whose charset has a
+/// range past 65,535 ([`Fault::CharsetRange`]) is read on by each reading
+/// as its own; and one whose predefined charset is short of its glyphs
+/// ([`Fault::CharsetShort`]) is refused by [`Reading::Pdfium`] there, its
+/// faults the strict reading's to there, for no more work.
 fn alike(strict: &Told<'_>, pdfium: &Told<'_>, data: &[u8]) {
+    let told = |fault: fn(&Fault) -> bool| strict.faults.iter().any(|(_, f)| fault(f));
+    if told(|fault| *fault == Fault::CharsetRange) {
+        return;
+    }
+    if let Err(Error::CharsetShort { .. }) = pdfium.read {
+        assert!(told(|fault| matches!(fault, Fault::CharsetShort { .. })));
+        assert!(strict.faults.starts_with(&pdfium.faults));
+        assert!(pdfium.work <= strict.work);
+        return;
+    }
     assert_eq!(
         pdfium.faults, strict.faults,
         "the readings told other faults"

@@ -367,17 +367,21 @@ impl<'a> FontSet<'a> {
 
     /// Reads font `font` of the set whole, as [`FontSet::font`] does, by
     /// `reading`: [`Reading::Strict`], [`FontSet::font`]'s, or
-    /// [`Reading::Pdfium`], which reads a name-keyed font's encoding as
+    /// [`Reading::Pdfium`], which reads a font's encoding and charset as
     /// PDFium does where the two part, by the rules its docs give.
     ///
     /// Either reading reads the same structures, tells the same faults,
     /// holds the same working memory ([`Font::held`]) and charges what
-    /// [`FontSet::font`] charges. [`Font::reading`] says which reading a font
-    /// was read by.
+    /// [`FontSet::font`] charges, but where [`Reading::Pdfium`]'s charset
+    /// rules say otherwise: of a charset whose range runs past 65,535, the
+    /// ranges after it, and their faults and work, are each reading's own.
+    /// [`Font::reading`] says which reading a font was read by.
     ///
     /// # Errors
     ///
-    /// [`FontSet::font`]'s, by either reading.
+    /// [`FontSet::font`]'s, by either reading; and by [`Reading::Pdfium`],
+    /// [`Error::CharsetShort`] where a predefined charset names fewer glyphs
+    /// than the font has.
     ///
     /// # Faults
     ///

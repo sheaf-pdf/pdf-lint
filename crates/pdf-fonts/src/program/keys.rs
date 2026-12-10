@@ -9,7 +9,8 @@
 //!
 //! A program cff-font refuses is no program, as PDFium reads one its FreeType doesn't
 //! load: so the probes of `tests/pdfium` measured for a charset or an encoding that
-//! ends short of what it gives, or of a format the note hasn't. So is one whose
+//! ends short of what it gives, or of a format the note hasn't, and for a predefined
+//! charset short of the font's glyphs (`program-cff-keys-isoadobe-230`). So is one whose
 //! encoding, of format 0 and no codes, ends the program's file
 //! (`program-cff-keys-no-codes`, `-otto-no-codes-last`), which cff-font reads, its
 //! data being the `CFF ` table alone in an OpenType font, whose file goes on
