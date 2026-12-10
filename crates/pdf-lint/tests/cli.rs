@@ -2606,6 +2606,54 @@ fn the_last_update_answers_for_what_it_wrote() {
     assert_eq!(out.status.code(), Some(2));
 }
 
+/// An update that writes another control character where one was is the
+/// update's finding, though its words quote the character escaped, its
+/// code in digits: content's quote of a hex string, and the reader's of a
+/// name. One that writes the same character, its offset moved, is carried.
+#[test]
+fn the_last_update_answers_for_another_quoted_character() {
+    let dir = folder();
+    let page = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1 1] /Resources << >> \
+                /Contents 4 0 R >>";
+    let content = |data: &str| format!("<< /Length {} >>\nstream\n{data}\nendstream", data.len());
+    let quoted = |before: &str, after: &str| {
+        let original = file(&[CATALOG, PAGES, page, &content(before)]);
+        let update = updated(&original, &[(4, &content(after))]);
+        let path = written(&dir, "quoted.pdf", &update);
+        let out = run(&["--last-update", path.to_str().unwrap()]);
+        (out.status.code(), text(&out.stdout))
+    };
+    for (before, after, escaped) in [("\u{1}", "\u{2}", "\\u{2}"), ("\u{1b}", "\u{b}", "\\u{b}")] {
+        let (code, stdout) = quoted(
+            &format!("BT <61{before}62> Tj ET"),
+            &format!("BT <61{after}62> Tj ET"),
+        );
+        assert_eq!(code, Some(1), "{stdout}");
+        assert!(
+            stdout.contains(&format!("the hex string <61{escaped}62>")),
+            "{stdout}"
+        );
+        assert!(stdout.contains(", 1 findings\n"), "{stdout}");
+    }
+    let (code, stdout) = quoted("BT <61\u{1}62> Tj ET", "q Q BT <61\u{1}62> Tj ET");
+    assert_eq!(code, Some(0), "{stdout}");
+    assert!(stdout.contains("0 findings, 1 carried"), "{stdout}");
+
+    let catalog = |mode: &str| format!("<< /Type /Catalog /Pages 2 0 R /PageMode /a#z{mode} >>");
+    let page = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1 1] /Resources << >> >>";
+    let original = file(&[&catalog("\u{1}"), PAGES, page]);
+    let update = updated(&original, &[(1, &catalog("\u{2}"))]);
+    let path = written(&dir, "name.pdf", &update);
+    let out = run(&["--last-update", path.to_str().unwrap()]);
+    let stdout = text(&out.stdout);
+    assert_eq!(out.status.code(), Some(1), "{stdout}");
+    assert!(
+        stdout.contains("\n- reader: ") && stdout.contains("/a#z\\u{2} has a #"),
+        "{stdout}"
+    );
+    assert!(stdout.contains(", 2 findings\n"), "{stdout}");
+}
+
 /// An earlier revision's trailer is checked from `trailer K`, K its
 /// revision counted from the first, and isn't the update's: `--last-update`
 /// holds none, and a fault an update brings back, which the revision before

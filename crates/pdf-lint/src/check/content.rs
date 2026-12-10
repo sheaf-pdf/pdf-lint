@@ -1911,16 +1911,19 @@ pub(super) fn counted(rule: Rule, key: &str) -> bool {
 /// `value`, a content finding's of `rule`, with its digits left out, and
 /// the count it ends with, `, 3 times`, so that a count, an offset or a
 /// length doesn't tell two findings apart; but an operator's findings keep
-/// a word's own digits, `d0`'s and `d1`'s, so that its name does.
+/// a word's own digits, `d0`'s and `d1`'s, so that its name does, and every
+/// finding the digits of a character its quote escapes, `\u{1b}`'s
+/// ([`super::escaped_digits`]), so that the character does.
 pub(super) fn uncounted(rule: Rule, value: &str) -> String {
     let words = matches!(rule, Rule::Operator | Rule::Operands);
     let mut word = false;
-    let digitless: String = (value.chars())
-        .filter(|&c| {
-            let kept = !c.is_ascii_digit() || (words && word);
+    let digitless: String = (super::escaped_digits(value))
+        .filter(|&(c, escaped)| {
+            let kept = escaped || !c.is_ascii_digit() || (words && word);
             word = c.is_alphabetic() || (word && c.is_ascii_digit());
             kept
         })
+        .map(|(c, _)| c)
         .collect();
     match digitless.strip_suffix(",  times") {
         Some(uncounted) => uncounted.to_string(),

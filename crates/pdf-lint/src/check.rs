@@ -1914,7 +1914,9 @@ enum Place {
 /// references' numbers aside, which a rewrite renumbers, and a reader's
 /// finding's numbers aside, its offsets, and a content finding's, its
 /// counts, offsets and lengths, and how many times its kind was found, but
-/// an operator's name, `d0` not `d1`, in an operator's or operands'; a
+/// an operator's name, `d0` not `d1`, in an operator's or operands', and
+/// in either the digits of a character its quote escapes ([`escaped_digits`]),
+/// `\u{1}` not `\u{2}`, which say what the file holds; a
 /// tree finding's references' numbers and how many times its kind was
 /// found; and a page tree, a viewer, an XMP, a color space, a font or a
 /// linearization finding's numbers, and how many times its kind was found;
@@ -1927,7 +1929,10 @@ enum Place {
 fn like(f: &Finding) -> (String, String, Rule, String) {
     let value = match f.rule {
         Rule::TooNew => String::new(),
-        Rule::Reader => f.value.chars().filter(|c| !c.is_ascii_digit()).collect(),
+        Rule::Reader => (escaped_digits(&f.value))
+            .filter(|&(c, escaped)| escaped || !c.is_ascii_digit())
+            .map(|(c, _)| c)
+            .collect(),
         Rule::Tree => numberless(structure::uncounted(&f.value)),
         Rule::PageTree
         | Rule::Viewer
@@ -1943,6 +1948,36 @@ fn like(f: &Finding) -> (String, String, Rule, String) {
         Rule::Unreached | Rule::Updated => ("-".to_string(), "-".to_string(), f.rule, value),
         _ => (f.table.clone(), f.key.clone(), f.rule, value),
     }
+}
+
+/// Each character of `value`, and whether it's a digit of an escape, the
+/// `1b` of `\u{1b}`: a lower crate's quote of the file
+/// ([`pdf_objects::fault::quote`]) writes a control or format character so,
+/// as Rust's `{:?}` writes it, and `\\` for a `\`. [`like`] keeps such a
+/// digit where it sets a value's numbers aside, as it says which character
+/// the file holds, where a count or an offset says nothing of what's wrong.
+fn escaped_digits(value: &str) -> impl Iterator<Item = (char, bool)> + '_ {
+    /// Where the characters before leave off: outside an escape, or past
+    /// its `\`, its `u`, or its `{` and any digits after it.
+    #[derive(Clone, Copy)]
+    enum Escape {
+        Out,
+        Backslash,
+        U,
+        Digits,
+    }
+    let mut escape = Escape::Out;
+    value.chars().map(move |c| {
+        let (next, escaped) = match (escape, c) {
+            (Escape::Out, '\\') => (Escape::Backslash, false),
+            (Escape::Backslash, 'u') => (Escape::U, false),
+            (Escape::U, '{') => (Escape::Digits, false),
+            (Escape::Digits, c) if c.is_ascii_hexdigit() => (Escape::Digits, true),
+            _ => (Escape::Out, false),
+        };
+        escape = next;
+        (c, escaped)
+    })
 }
 
 /// The model's rules that say what's wrong at a key, which a fault told of
@@ -10592,6 +10627,42 @@ mod tests {
             "Root/Pages/Kids[0]/Annots[0]/AP/N",
         ] {
             assert!(paths.contains(path), "{path}: {paths:?}");
+        }
+    }
+
+    /// Two findings whose values differ only in which character a lower
+    /// crate's quote escapes aren't alike, a reader's or content's, and a
+    /// font's: the escape's digits say which, where an offset's say
+    /// nothing. A `\` the file holds is quoted `\\`, and digits after it
+    /// are the file's text, set aside as any other.
+    #[test]
+    fn a_quoted_characters_digits_tell_findings_apart() {
+        let finding = |rule: Rule, value: &str| Finding {
+            object: Some(ObjectId::new(4, 0)),
+            made: Made::Merged,
+            path: "-".to_string(),
+            table: "-".to_string(),
+            key: "-".to_string(),
+            rule,
+            value: value.to_string(),
+            at: None,
+            revision: None,
+        };
+        for rule in [Rule::Reader, Rule::Content, Rule::Operator, Rule::Font] {
+            let alike = |a: &str, b: &str| like(&finding(rule, a)) == like(&finding(rule, b));
+            for (a, b) in [
+                ("/a#z\\u{1} at byte 30", "/a#z\\u{2} at byte 30"),
+                ("<61\\u{1b}62> at 3", "<61\\u{b}62> at 3"),
+                ("(\\u{7f})", "(\\u{f})"),
+                ("(\\u{2028})", "(\\u{2029})"),
+            ] {
+                assert!(!alike(a, b), "{rule:?}: {a} and {b}");
+            }
+            assert!(
+                alike("/a#z\\u{1} at byte 30", "/a#z\\u{1} at byte 4"),
+                "{rule:?}"
+            );
+            assert!(alike("(a\\\\u{1})", "(a\\\\u{2})"), "{rule:?}");
         }
     }
 
