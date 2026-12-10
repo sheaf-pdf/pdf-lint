@@ -290,7 +290,9 @@ pub enum Refusal {
     /// subroutines by rewriting the number before each call it keeps, so a
     /// number the bytes don't write there can't be renumbered. (After an
     /// operator that clears the stack, a call has no number at all:
-    /// [`Refusal::StackUnderflow`].) Placed at the call.
+    /// [`Refusal::StackUnderflow`].) Placed at the call. A drawing
+    /// ([`Font::outline`](crate::Font::outline)) rewrites nothing, and
+    /// calls the subroutine the number names.
     #[error("a subroutine number computed at run time, {}", By(*.by))]
     ComputedSubr {
         /// The token before the call: an operator, or `None` where the call
@@ -299,7 +301,8 @@ pub enum Refusal {
     },
     /// A `callsubr` or `callgsubr` after a number of the 255 form that has
     /// a fraction, where a subroutine's number is an integer (§4.7). Placed
-    /// at the call.
+    /// at the call. A drawing ([`Font::outline`](crate::Font::outline))
+    /// calls the subroutine its integer part names.
     #[error("a subroutine number with a fraction")]
     FractionalSubr,
     /// A call of a subroutine its INDEX hasn't: `number` with the bias past
@@ -382,8 +385,9 @@ pub enum Refusal {
         sid: Sid,
     },
     /// A `seac`'s component that is itself a `seac`, which Appendix C says
-    /// "may not be nested": [`Font::closure`](crate::Font::closure)'s
-    /// alone, which analyses the components, where
+    /// "may not be nested": [`Font::closure`](crate::Font::closure)'s,
+    /// which analyses the components, and
+    /// [`Font::outline`](crate::Font::outline)'s, which draws them, where
     /// [`Font::glyph`](crate::Font::glyph) names them. Placed at the
     /// `endchar` of the glyph whose component it is.
     #[error("a seac component, glyph {component}, that is itself a seac")]

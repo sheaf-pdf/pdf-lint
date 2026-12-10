@@ -181,8 +181,8 @@ fn segments(operator: charstring::Operator, count: usize) -> [usize; 2] {
         Hlineto | Vlineto => [count, 0],
         Rrcurveto => [0, count / 6],
         Hhcurveto | Vvcurveto | Hvcurveto | Vhcurveto => [0, count / 4],
-        Rcurveline => [1, (count - 2) / 6],
-        Rlinecurve => [(count - 6) / 2, 1],
+        Rcurveline => [1, count.saturating_sub(2) / 6],
+        Rlinecurve => [count.saturating_sub(6) / 2, 1],
         Flex | Hflex | Hflex1 | Flex1 => [0, 2],
         _ => [0, 0],
     }
@@ -699,7 +699,7 @@ fn read_fonts_nests_calls_as_deep_as_the_crate_does() {
 struct Drawn(Vec<Command>);
 
 /// A command read-fonts' evaluator gives.
-#[derive(Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum Command {
     /// A move, to its point.
     Move([i32; 2]),
@@ -910,10 +910,10 @@ fn read_fonts_draws_each_subset_glyph_as_its_source() {
         ..
     } = drawings;
     assert!(subsets >= 1300, "{subsets} subsets drawn");
-    // The seeds the closure refuses, about 120 a keying, a `seac` among
+    // The seeds the closure refuses, about 130 a keying, a `seac` among
     // them keyed by CIDs and a glyph without a name under a name-keyed
     // font's own keying.
-    assert!(refused <= 400, "{refused} subsets refused");
+    assert!(refused <= 440, "{refused} subsets refused");
     assert!(glyphs >= 6500, "{glyphs} glyphs drawn");
     assert!(commands >= 7000, "{commands} commands drawn");
     // The glyphs read-fonts can't draw in their sources, as the stems'
@@ -1081,4 +1081,446 @@ fn read_fonts_draws_the_real_tables_subsets_as_their_sources() {
     assert_eq!(drawings.errors, Vec::<String>::new());
     assert!(drawings.subsets >= 8 * tables.len());
     assert!(drawings.alike >= 4 * tables.len());
+}
+
+/// What [`Font::outline`] tells a path, as the commands read-fonts'
+/// evaluator gives its sink.
+#[derive(Debug, Default)]
+struct Outlined(Vec<Command>);
+
+impl crate::Path for Outlined {
+    fn move_to(&mut self, to: crate::Point) {
+        self.0.push(Command::Move([to.x.to_bits(), to.y.to_bits()]));
+    }
+    fn line_to(&mut self, to: crate::Point) {
+        self.0.push(Command::Line([to.x.to_bits(), to.y.to_bits()]));
+    }
+    fn curve_to(&mut self, c1: crate::Point, c2: crate::Point, to: crate::Point) {
+        let points = [c1.x, c1.y, c2.x, c2.y, to.x, to.y].map(charstring::Fixed::to_bits);
+        self.0.push(Command::Curve(points));
+    }
+    fn close(&mut self) {
+        self.0.push(Command::Close);
+    }
+    fn hint_mask(&mut self, mask: &[u8]) {
+        self.0.push(Command::HintMask(mask.to_vec()));
+    }
+    fn counter_mask(&mut self, mask: &[u8]) {
+        self.0.push(Command::CounterMask(mask.to_vec()));
+    }
+}
+
+/// The subpaths of `commands`, each from its move to its close, sorted, a
+/// stem left out; and the masks, in order.
+fn subpaths(commands: &[Command]) -> (Vec<Vec<Command>>, Vec<Command>) {
+    let (mut paths, mut masks) = (Vec::new(), Vec::new());
+    let mut open: Vec<Command> = Vec::new();
+    for command in commands {
+        match command {
+            Command::Hstem(_) | Command::Vstem(_) => {}
+            Command::HintMask(_) | Command::CounterMask(_) => masks.push(command.clone()),
+            Command::Move(_) => {
+                if !open.is_empty() {
+                    paths.push(core::mem::take(&mut open));
+                }
+                open.push(command.clone());
+            }
+            Command::Line(_) | Command::Curve(_) => open.push(command.clone()),
+            Command::Close => {
+                open.push(Command::Close);
+                paths.push(core::mem::take(&mut open));
+            }
+        }
+    }
+    if !open.is_empty() {
+        paths.push(open);
+    }
+    paths.sort_unstable();
+    (paths, masks)
+}
+
+/// `command`, its points moved by `by`, each sum wrapping as 16.16.
+fn moved(command: &Command, by: [i32; 2]) -> Command {
+    let pair = |[x, y]: [i32; 2]| [x.wrapping_add(by[0]), y.wrapping_add(by[1])];
+    match command {
+        Command::Move(to) => Command::Move(pair(*to)),
+        Command::Line(to) => Command::Line(pair(*to)),
+        Command::Curve([a, b, c, d, e, f]) => {
+            let ([a, b], [c, d], [e, f]) = (pair([*a, *b]), pair([*c, *d]), pair([*e, *f]));
+            Command::Curve([a, b, c, d, e, f])
+        }
+        other => other.clone(),
+    }
+}
+
+/// What [`outlines_held_to_read_fonts`] compared, counted.
+#[derive(Debug, Default)]
+struct Outlines {
+    /// The glyphs both drew, command for command.
+    glyphs: usize,
+    /// The commands of those glyphs.
+    commands: usize,
+    /// The glyphs both drew whose `endchar` is a `seac`'s, compared as
+    /// subpaths.
+    seacs: usize,
+    /// Those of them whose own program left the current point away from
+    /// the origin, their bases compared moved by it.
+    moved: usize,
+    /// The glyphs both drew that the crate read past a count a pattern
+    /// doesn't take, their paths not compared.
+    cut: usize,
+    /// The glyphs neither drew.
+    neither: usize,
+    /// The glyphs the crate refuses that read-fonts draws, each `NAME glyph
+    /// GID: REFUSAL`.
+    ours: Vec<String>,
+    /// The glyphs read-fonts refuses that the crate draws, each `NAME glyph
+    /// GID: ERROR`.
+    theirs: Vec<String>,
+    /// The faults the crate told of the glyphs both drew.
+    faults: usize,
+}
+
+/// Holds read-fonts' drawing of each glyph of `ours`, font `index` of
+/// `data`, to [`Font::outline`]'s, where both draw it: the same moves,
+/// lines, curves, closes and masks, in order, point for point in 16.16.
+///
+/// What read-fonts means by them, as its `ps/charstring.rs` reads, and the
+/// four places the comparison allows for, each by name: it tells a move
+/// where it's read, closes a subpath before the next move and at the end,
+/// and opens one at the current point for a line before any move, as the
+/// crate does; it tells its stems, which a path isn't told, left out here;
+/// a **`seac`**'s accent it draws before the base, into the same sink, so a
+/// `seac` glyph's subpaths are compared sorted, and its masks sorted, and
+/// its **base it draws from the current point** the glyph's own program
+/// left, where the crate draws it from the glyph's origin, so the crate's
+/// drawing of the base is compared moved by that point; a
+/// **count a pattern doesn't take** it cuts its own way (an `rlineto` of
+/// three draws a second line with a number it hasn't), so a glyph read past
+/// `Fault::Arguments` is counted and its path not compared; and a **call's
+/// number** that a whole number written before the call isn't it refuses,
+/// its stack telling a whole number from a 16.16 one, where a drawing here
+/// calls the subroutine the number's integer part names: listed in
+/// `counted.theirs` with whatever else it refuses.
+fn outlines_held_to_read_fonts(
+    name: &str,
+    data: &[u8],
+    index: usize,
+    ours: &Font<'_>,
+    counted: &mut Outlines,
+) {
+    use read_fonts::ps::cff::CffFontRef;
+    let Ok(theirs) = CffFontRef::new_cff(data, u32::try_from(index).unwrap(), None) else {
+        return;
+    };
+    for gid in 0..u16::try_from(ours.glyph_count()).unwrap() {
+        let name = format!("{name} glyph {gid}");
+        let mut path = Outlined::default();
+        let mut faults = Vec::new();
+        let mut budget = Budget::new(crate::Limits::DEFAULT.with_work(1 << 22));
+        let glyph = ours.outline(gid, &mut path, &mut budget, &mut faults);
+        assert_eq!(budget.working_peak(), 0, "{name}");
+        match (glyph, draw(&theirs, gid)) {
+            (Ok(glyph), Ok((_, drawn))) => {
+                counted.faults += faults.len();
+                let cut = |&(_, fault): &(Place, Fault)| matches!(fault, Fault::Arguments { .. });
+                if faults.iter().any(cut) {
+                    counted.cut += 1;
+                } else if let Some(components) = glyph.components() {
+                    // Its own program's path, before its components', and
+                    // where that left the current point.
+                    let alone = |gid| {
+                        let mut path = Outlined::default();
+                        ours.outline(gid, &mut path, &mut Budget::default(), ())
+                            .unwrap_or_else(|error| panic!("{name}: {error}"));
+                        path.0
+                    };
+                    let (base, accent) = (alone(components.base), alone(components.accent));
+                    let (own, parts) = path.0.split_at(path.0.len() - base.len() - accent.len());
+                    let at = own.iter().rev().find_map(|command| match command {
+                        Command::Move(to) | Command::Line(to) => Some(*to),
+                        Command::Curve([.., x, y]) => Some([*x, *y]),
+                        _ => None,
+                    });
+                    let expected = match at {
+                        None | Some([0, 0]) => path.0.clone(),
+                        Some(at) => {
+                            let base = base.iter().map(|command| moved(command, at));
+                            counted.moved += 1;
+                            let accent = &parts[base.len()..];
+                            (own.iter().cloned().chain(base))
+                                .chain(accent.iter().cloned())
+                                .collect()
+                        }
+                    };
+                    assert_eq!(subpaths(&expected), subpaths(&drawn.0), "{name}");
+                    let sorted = |commands: &[Command]| {
+                        let (_, mut masks) = subpaths(commands);
+                        masks.sort_unstable();
+                        masks
+                    };
+                    assert_eq!(sorted(&path.0), sorted(&drawn.0), "{name}: masks");
+                    counted.seacs += 1;
+                } else {
+                    let stem = |command: &Command| {
+                        matches!(command, Command::Hstem(_) | Command::Vstem(_))
+                    };
+                    let theirs: Vec<Command> = drawn
+                        .0
+                        .into_iter()
+                        .filter(|command| !stem(command))
+                        .collect();
+                    assert_eq!(path.0, theirs, "{name}");
+                    counted.glyphs += 1;
+                    counted.commands += theirs.len();
+                }
+            }
+            (Ok(_), Err((error, _))) => counted.theirs.push(format!("{name}: {error}")),
+            (Err(Error::Charstring { why, .. }), Ok(_)) => {
+                counted.ours.push(format!("{name}: {why:?}"));
+            }
+            (Err(error), Ok(_)) => counted.ours.push(format!("{name}: {error:?}")),
+            (Err(_), Err(_)) => counted.neither += 1,
+        }
+    }
+}
+
+/// read-fonts draws each glyph of every seed as the crate does
+/// ([`outlines_held_to_read_fonts`]), clean or not, where both draw it: each
+/// path operator at each count its pattern takes, the flexes, the masks
+/// where they stand, a `seac`'s components, a coordinate that wraps, a
+/// subroutine a number carried in calls, and the glyphs read past a fault.
+#[test]
+fn read_fonts_draws_each_seed_as_the_crate_does() {
+    let mut counted = Outlines::default();
+    for seed in crate::fuzz::seeds() {
+        let mut budget = Budget::default();
+        let Ok(set) = FontSet::read(&seed.data, &mut budget, ()) else {
+            continue;
+        };
+        for index in 0..set.font_count() {
+            let Ok(font) = set.font(index, &mut budget, ()) else {
+                continue;
+            };
+            outlines_held_to_read_fonts(seed.name, &seed.data, index, &font, &mut counted);
+            font.release(&mut budget);
+        }
+    }
+    std::println!("{counted:?}");
+    let Outlines {
+        glyphs,
+        commands,
+        seacs,
+        moved,
+        cut,
+        ours,
+        theirs,
+        ..
+    } = counted;
+    assert!(glyphs >= 1300, "{glyphs} glyphs drawn alike");
+    assert!(commands >= 300, "{commands} commands drawn alike");
+    assert!(seacs >= 6 && moved >= 1, "{seacs} seacs, {moved} moved");
+    assert!(cut >= 4, "{cut} glyphs cut");
+    // What the crate refuses that read-fonts draws, each a refusal of the
+    // analysis too: a reserved operator, which read-fonts skips; the
+    // forty-ninth argument, of read-fonts' stack of 513; an operator
+    // short of its arguments, a transient element past the 32 and a
+    // `return` in a glyph's own program, each read past there; `random`;
+    // and bytes after a call whose subroutine ended the glyph.
+    let expected = [
+        "charstring-reserved-escaped glyph 1: Reserved { escaped: true, code: 38 }",
+        "charstring-stack-overflow glyph 1: StackOverflow",
+        "charstring-stack-underflow glyph 1: StackUnderflow { operator: Sub }",
+        "charstring-transient-index glyph 1: TransientIndex { index: 32 }",
+        "charstring-return-in-glyph glyph 1: ReturnInGlyph",
+        "charstring-random glyph 1: Random",
+        "charstring-after-ending-call glyph 1: AfterEndingCall",
+    ];
+    assert_eq!(ours, expected);
+    // What read-fonts refuses that the crate draws: the stems' witness's
+    // two, a Font DICT without a Private DICT and a `get` of an element a
+    // `get` gave; and each call of a number that isn't a whole one written
+    // before it, computed, carried in, or with a fraction, which a drawing
+    // calls by its integer part. (A whole number carried in from the
+    // caller, or copied by `dup`, it calls, and draws as the crate does.)
+    let expected = [
+        "cid-font-dict-no-private glyph 2: MissingResource",
+        "cid-font-dict-no-private glyph 3: MissingResource",
+        "charstring-fault-a-get glyph 1: InvalidOperation",
+        "charstring-computed-add glyph 1: InvalidOperation",
+        "charstring-computed-dup glyph 1: InvalidOperation",
+        "charstring-computed-index glyph 1: InvalidOperation",
+        "charstring-computed-get glyph 1: InvalidOperation",
+        "charstring-computed-ifelse glyph 1: InvalidOperation",
+        "charstring-fractional-subr glyph 1: InvalidOperation",
+        "outline-computed glyph 1: InvalidOperation",
+        "outline-computed glyph 2: InvalidOperation",
+    ];
+    assert_eq!(theirs, expected);
+}
+
+/// The files ending `.cff` in the folder `CFF_FONT_TABLES` names, by an
+/// absolute path (a test runs in its crate's folder), sorted: it fails
+/// where the variable is unset or the folder holds none, so a run that
+/// read nothing can't pass.
+fn real_tables() -> Vec<std::path::PathBuf> {
+    let folder = std::env::var_os("CFF_FONT_TABLES")
+        .expect("CFF_FONT_TABLES names a folder of bare CFF tables, each a .cff file");
+    let folder = std::path::Path::new(&folder);
+    assert!(folder.is_absolute(), "CFF_FONT_TABLES is an absolute path");
+    let entries =
+        std::fs::read_dir(folder).unwrap_or_else(|error| panic!("{}: {error}", folder.display()));
+    let mut tables: Vec<std::path::PathBuf> = entries
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|extension| extension == "cff"))
+        .collect();
+    tables.sort_unstable();
+    assert!(
+        !tables.is_empty(),
+        "{} holds no .cff table",
+        folder.display()
+    );
+    tables
+}
+
+/// read-fonts draws each real font's glyphs as the crate does
+/// ([`outlines_held_to_read_fonts`]): every file ending `.cff` in the
+/// folder `CFF_FONT_TABLES` names, by an absolute path, every glyph of each
+/// drawn by both, with no fault, none cut, command for command, a `seac`'s
+/// by its subpaths. With `--no-capture`, it says what each table drew.
+#[test]
+#[ignore = "draws every bare CFF table in the folder CFF_FONT_TABLES names"]
+fn read_fonts_draws_the_real_tables_as_the_crate_does() {
+    let tables = real_tables();
+    let mut counted = Outlines::default();
+    let mut all = 0;
+    for path in &tables {
+        let data = std::fs::read(path).unwrap();
+        let name = path.file_name().unwrap().to_string_lossy();
+        let mut budget = Budget::default();
+        let set = FontSet::read(&data, &mut budget, ()).unwrap();
+        let before = (counted.glyphs, counted.seacs, counted.commands);
+        for index in 0..set.font_count() {
+            let font = set.font(index, &mut budget, ()).unwrap();
+            outlines_held_to_read_fonts(&name, &data, index, &font, &mut counted);
+            all += font.glyph_count();
+            font.release(&mut budget);
+        }
+        std::println!(
+            "{name}: {} glyphs and {} seacs drawn alike, {} commands",
+            counted.glyphs - before.0,
+            counted.seacs - before.1,
+            counted.commands - before.2
+        );
+    }
+    std::println!(
+        "{} tables, {all} glyphs: {} drawn alike and {} seacs, {} commands; {} faults, {} cut, \
+         {} neither drew; the crate refused {:?}, read-fonts {:?}",
+        tables.len(),
+        counted.glyphs,
+        counted.seacs,
+        counted.commands,
+        counted.faults,
+        counted.cut,
+        counted.neither,
+        counted.ours,
+        counted.theirs
+    );
+    assert_eq!(counted.ours, Vec::<String>::new());
+    assert_eq!(counted.theirs, Vec::<String>::new());
+    assert_eq!((counted.faults, counted.cut, counted.neither), (0, 0, 0));
+    assert_eq!(counted.glyphs + counted.seacs, all);
+}
+
+/// The FNV-1a hash of `text`, 64 bits.
+fn fnv(text: &str) -> u64 {
+    text.bytes().fold(0xCBF2_9CE4_8422_2325, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01B3)
+    })
+}
+
+/// What a path is told as one line of text, for a comparison outside the
+/// crate: its moves, lines, curves and closes joined by `;`, each `M x y`,
+/// `L x y`, `C x1 y1 x2 y2 x y` or `Z`, a coordinate its 16.16 bits in
+/// decimal; a mask left out. And how many there are.
+fn canonical(commands: &[Command]) -> (String, usize) {
+    let join = |letter: &str, bits: &[i32]| {
+        let numbers: Vec<String> = bits.iter().map(|n| format!("{n}")).collect();
+        format!("{letter} {}", numbers.join(" "))
+    };
+    let verbs: Vec<String> = (commands.iter())
+        .filter_map(|command| match command {
+            Command::Move(to) => Some(join("M", to)),
+            Command::Line(to) => Some(join("L", to)),
+            Command::Curve(points) => Some(join("C", points)),
+            Command::Close => Some(String::from("Z")),
+            _ => None,
+        })
+        .collect();
+    (verbs.join(";"), verbs.len())
+}
+
+/// Writes the crate's outline of every glyph of the first font of each
+/// real table, for a comparison outside the crate: every file ending `.cff`
+/// in the folder `CFF_FONT_TABLES` names, by an absolute path, each to a
+/// file of its name and `.tsv` in the folder `CFF_FONT_OUT` names, a line a
+/// glyph in glyph order, `GID`, its outline's hash, its verbs' count, its
+/// width and `-`, tab between: the hash is the FNV-1a 64 of the outline's
+/// text ([`canonical`]) in 16 hex digits, and the width the advance's 16.16
+/// bits in decimal, rounded half to even; or `GID`, three `-` and the
+/// refusal's name where the glyph isn't drawn. With `CFF_FONT_TEXT` set, a
+/// file ending `.txt` has each glyph's text too, `GID`, a tab and the text.
+#[test]
+#[ignore = "writes every glyph's outline of the tables in the folder CFF_FONT_TABLES names"]
+fn the_real_tables_outlines_are_written() {
+    use std::io::Write;
+    let tables = real_tables();
+    let out = std::env::var_os("CFF_FONT_OUT").expect("CFF_FONT_OUT names a folder to write to");
+    let out = std::path::Path::new(&out);
+    assert!(out.is_absolute(), "CFF_FONT_OUT is an absolute path");
+    std::fs::create_dir_all(out).unwrap();
+    let text = std::env::var_os("CFF_FONT_TEXT").is_some();
+    let (mut glyphs, mut refused) = (0, 0);
+    for path in &tables {
+        let data = std::fs::read(path).unwrap();
+        let name = path.file_name().unwrap().to_string_lossy();
+        let mut budget = Budget::default();
+        let set = FontSet::read(&data, &mut budget, ()).unwrap();
+        let font = set.font(0, &mut budget, ()).unwrap();
+        let mut lines = Vec::new();
+        let mut texts = Vec::new();
+        for gid in 0..u16::try_from(font.glyph_count()).unwrap() {
+            let mut path = Outlined::default();
+            let mut budget = Budget::default();
+            glyphs += 1;
+            match font.outline(gid, &mut path, &mut budget, ()) {
+                Ok(glyph) => {
+                    let (said, verbs) = canonical(&path.0);
+                    let width = (glyph.width().to_f64() * 65_536.0).round_ties_even();
+                    let hash = fnv(&said);
+                    writeln!(lines, "{gid}\t{hash:016x}\t{verbs}\t{width}\t-").unwrap();
+                    writeln!(texts, "{gid}\t{said}").unwrap();
+                }
+                Err(error) => {
+                    let why = match error {
+                        Error::Charstring { why, .. } => format!("{why:?}"),
+                        other => format!("{other:?}"),
+                    };
+                    let kind = why.split([' ', '{', '(']).next().unwrap_or_default();
+                    writeln!(lines, "{gid}\t-\t-\t-\t{kind}").unwrap();
+                    refused += 1;
+                }
+            }
+        }
+        std::fs::write(out.join(format!("{name}.tsv")), lines).unwrap();
+        if text {
+            std::fs::write(out.join(format!("{name}.txt")), texts).unwrap();
+        }
+        font.release(&mut budget);
+    }
+    std::println!(
+        "{} tables, {glyphs} glyphs written to {}, {refused} of them refused",
+        tables.len(),
+        out.display()
+    );
 }

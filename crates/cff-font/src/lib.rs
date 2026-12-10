@@ -6,9 +6,10 @@
 //! subroutines, charsets and encodings, a CIDFont's Font DICTs and FDSelect
 //! among them, and analyses a glyph's Type 2 charstring: its stem hints, its
 //! advance width, its `seac`'s components, and whether every subroutine it
-//! calls is called by a number a subsetter can rewrite; and gives the
-//! closure of a set of glyphs, the glyphs and subroutines a subset that
-//! keeps them keeps; and writes a subset of a font that keeps a set of
+//! calls is called by a number a subsetter can rewrite; and draws a glyph's
+//! outline, the path its charstring draws, to a caller's [`Path`]; and
+//! gives the closure of a set of glyphs, the glyphs and subroutines a subset
+//! that keeps them keeps; and writes a subset of a font that keeps a set of
 //! glyphs and the subroutines they call, renumbered, keyed as the font is or
 //! as a CIDFont of the caller's CIDs. [`FontSet::read`] reads the
 //! [`Header`] and the Name, Top DICT, String and Global Subr INDEXes
@@ -49,7 +50,15 @@
 //! renumbering the subroutines rewrites there, and one computed at run time
 //! is refused ([`Refusal::ComputedSubr`]); and a `seac`'s `endchar`
 //! (Appendix C) names the glyphs it's drawn of,
-//! [`charstring::Components`]. [`Font::closure`] analyses a set of glyphs
+//! [`charstring::Components`]. [`Font::outline`] runs a glyph's charstring
+//! on the same machine and tells a caller's [`Path`] the outline it draws
+//! (§4.1): each subpath's moveto, lines and curves and its close, each
+//! [`Point`] in the charstring's own coordinates, an exact 16.16 sum with no
+//! matrix applied ([`Font::matrix`] gives the font's), a flex as its two
+//! curves, each mask where it stands, and a `seac` as its two components,
+//! by rules a path may rest on whatever the bytes ([`outline`]); a
+//! coordinate past what 16.16 holds wraps, with a fault
+//! ([`Fault::Coordinate`]). [`Font::closure`] analyses a set of glyphs
 //! and their components so, each once, giving a [`charstring::Closure`]:
 //! the glyphs and the subroutines their programs call, and the global
 //! subroutines glyphs of two Font DICTs call, whose own local calls are of
@@ -190,7 +199,10 @@
 //! FDSelect one for its format, one for each entry or range, and one for
 //! each glyph's row of its table; [`Font::glyph`] one for the glyph, one for
 //! each byte its programs read, one for each call and one for each fault,
-//! and one for each number a summary leaves (below); and [`Font::closure`]
+//! and one for each number a summary leaves (below); [`Font::outline`]
+//! the same, but that it runs every call of a subroutine, a unit a byte
+//! each time, and summarises none, each of a `seac`'s components a glyph of
+//! its own, and one for a coordinate that wrapped; and [`Font::closure`]
 //! one for each eight bytes of its sets, and each glyph's analysis once; and
 //! [`Font::subset`] what [`Font::closure`] does, and beside it one for each
 //! glyph asked, for the Font DICTs they take, one for each eight bytes of
@@ -218,7 +230,8 @@
 //! fails gives back what it charged. A [`charstring::Closure`] holds its
 //! sets, charged before they're made, until
 //! [`charstring::Closure::release`] gives them back; a [`Subset`] its table
-//! of glyphs, two bytes a glyph, until [`Subset::release`] does.
+//! of glyphs, two bytes a glyph, until [`Subset::release`] does. A glyph's
+//! drawing allocates nothing and holds none.
 //!
 //! **A glyph's analysis is linear in what it reads,** not in the paths
 //! through its subroutines: subroutines that each call the next eight times,
@@ -241,7 +254,11 @@
 //! across its glyphs, each charged to the working memory before it's kept (a
 //! bound on its share of the table: a fifth of a node of eleven entries,
 //! some 76 bytes on a 64-bit target), and all given back when the call
-//! ends.
+//! ends. **A glyph's drawing is linear in what it runs:** each call of a
+//! subroutine draws, so [`Font::outline`] runs every one, a unit a byte, and
+//! a path's calls are no more than the units charged; a font built to draw
+//! the 8^10 calls spends the work limit and is refused there, as one that
+//! computes is.
 //!
 //! # Faults and errors
 //!
@@ -258,8 +275,9 @@
 //! set's, a font with no glyph or without the `CharStrings` it's read by, a
 //! CIDFont without its Font DICTs or, of more than one, its FDSelect, or a
 //! synthetic font, which this reader doesn't read; and in a glyph's
-//! analysis, a charstring the analyzer refuses ([`Refusal`]), charstrings
-//! other than Type 2's, or a glyph the font hasn't; and in a subset, a glyph
+//! analysis or its drawing, a charstring the analyzer refuses
+//! ([`Refusal`]), charstrings other than Type 2's, or a glyph the font
+//! hasn't, a drawing's path told up to the error; and in a subset, a glyph
 //! kept that the font's charset gives no name a subset can write
 //! ([`Error::Unkeyed`]), a map of CIDs shorter than the font
 //! ([`Error::CidMap`]), that gives `.notdef` a CID but 0
@@ -302,6 +320,7 @@ mod font;
 pub mod fuzz;
 mod index;
 mod limits;
+pub mod outline;
 mod reading;
 mod set;
 mod strings;
@@ -320,6 +339,7 @@ pub use limits::{
     ARGUMENT_STACK, Budget, CHARSTRING_BYTES, DECIMAL_DIGITS, DICT_OPERANDS, Exhausted, FONT_DICTS,
     Limits, OUTPUT_BYTES, STEM_HINTS, SUBR_DEPTH, TRANSIENT_ARRAY,
 };
+pub use outline::{Path, Point};
 pub use reading::Reading;
 pub use set::{FontSet, Header};
 pub use strings::Sid;

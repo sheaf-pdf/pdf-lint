@@ -879,7 +879,12 @@ const UNSET: [u8; 5] = [48, 96, 10, 255, 32];
 impl Programs {
     /// A name-keyed fixture of `glyphs`, `local` and `global` subroutines,
     /// under the caps as they are.
-    fn new(name: &'static str, glyphs: &[&[T]], local: &[&[T]], global: &[&[T]]) -> Programs {
+    pub(super) fn new(
+        name: &'static str,
+        glyphs: &[&[T]],
+        local: &[&[T]],
+        global: &[&[T]],
+    ) -> Programs {
         let programs = |programs: &[&[T]]| programs.iter().map(|p| program(p)).collect();
         Programs {
             name,
@@ -894,7 +899,7 @@ impl Programs {
     }
 
     /// The same, clean.
-    fn clean(self) -> Programs {
+    pub(super) fn clean(self) -> Programs {
         Programs {
             clean: true,
             ..self
@@ -902,12 +907,12 @@ impl Programs {
     }
 
     /// The same, a CIDFont.
-    fn cid(self) -> Programs {
+    pub(super) fn cid(self) -> Programs {
         Programs { cid: true, ..self }
     }
 
     /// The same, the bodies choosing `caps`.
-    fn caps(self, caps: [u8; 5]) -> Programs {
+    pub(super) fn caps(self, caps: [u8; 5]) -> Programs {
         Programs { caps, ..self }
     }
 
@@ -1002,7 +1007,8 @@ impl Programs {
 /// can't rewrite among them; a subroutine DAG whose leaf computes, eight
 /// levels of eight calls, made to spend a body's whole work; and a
 /// charstring of a fault every two bytes, `get` repeated (each operator
-/// that faults is escaped).
+/// that faults is escaped); and the fixtures of drawings
+/// ([`outline::fixtures`](super::outline::fixtures)).
 #[allow(clippy::too_many_lines)]
 pub(super) fn fixtures() -> Vec<Programs> {
     use T::{Bits, N, Op, Raw};
@@ -1793,6 +1799,7 @@ pub(super) fn fixtures() -> Vec<Programs> {
         &levels,
         &[],
     ));
+    out.extend(super::outline::fixtures());
     out
 }
 

@@ -41,6 +41,33 @@ pub(crate) enum T {
     Raw(Vec<u8>),
 }
 
+/// A program written as the note writes one, its words between spaces: a
+/// number (one with a point a 16.16 number of the 255 form, each other an
+/// integer in its shortest form), an operator by its name, and `#` before
+/// bytes in hex as they are, a mask's or a reserved code.
+///
+/// # Panics
+///
+/// Where a word is none of them: a fixture is written in them.
+pub(crate) fn tokens(text: &str) -> Vec<T> {
+    let token = |word: &str| {
+        if let Some(digits) = word.strip_prefix('#') {
+            let byte = |i| u8::from_str_radix(&digits[i..i + 2], 16).expect("hex digits");
+            T::Raw((0..digits.len()).step_by(2).map(byte).collect())
+        } else if let Ok(n) = word.parse::<i32>() {
+            T::N(n)
+        } else if let Ok(n) = word.parse::<f64>() {
+            T::Bits((n * 65_536.0) as i32)
+        } else {
+            let coded = |code| [Operator::from_byte(code), Operator::from_escaped(code)];
+            let mut operators = (0..=u8::MAX).flat_map(coded).flatten();
+            let named = operators.find(|operator| operator.name() == word);
+            T::Op(named.unwrap_or_else(|| panic!("no operator {word}")))
+        }
+    };
+    text.split_whitespace().map(token).collect()
+}
+
 /// `value` in `form`.
 ///
 /// # Panics

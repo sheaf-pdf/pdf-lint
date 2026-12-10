@@ -88,6 +88,27 @@ impl<'f> Frame<'f> {
     }
 }
 
+/// How a run reads its glyph: what it's run for. The one difference between
+/// them is which subroutine a call calls where its number isn't written just
+/// before it (`Machine::call`); every other operator, fault and refusal is
+/// the same, so a drawing's stems, masks and width are the analysis's.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Mode {
+    /// The analysis, [`Font::glyph`]'s, a closure's and a subset's: each
+    /// call's number must be the number written just before it, a whole
+    /// one, as a subsetter rewrites it there
+    /// ([`Refusal::ComputedSubr`], [`Refusal::FractionalSubr`]).
+    #[default]
+    Analysis,
+    /// A drawing, [`Font::outline`]'s: it runs the program and rewrites
+    /// nothing, so a call calls the subroutine the stack's top names
+    /// however it came there, by its integer part, as `index`, `roll`,
+    /// `put` and `get` take an operand's (§§4.4, 4.5). Its [`Marker`] is
+    /// told such a call at a site of no bytes, so it's run with one that
+    /// keeps no site.
+    Drawing,
+}
+
 /// What a glyph's analysis gives: the [`Glyph`], where its `seac` is, and,
 /// for the tests and the fuzz bodies, what it reached.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -175,6 +196,8 @@ impl Seen {
 pub(crate) struct Machine<'f, 's, O: Outline, M: Marker> {
     /// The glyph.
     gid: u16,
+    /// What it's run for.
+    mode: Mode,
     /// Whether the font is a CIDFont, whose glyphs have no names.
     cid: bool,
     /// The font's charset, which a `seac`'s components are found in.
@@ -315,6 +338,7 @@ impl<'f, 's, O: Outline, M: Marker> Machine<'f, 's, O, M> {
         let glyph = Frame::new(program, None, Key::default(), 0, 0);
         Machine {
             gid,
+            mode: Mode::Analysis,
             cid: font.is_cid(),
             charset: font.charset(),
             fd,
@@ -348,6 +372,13 @@ impl<'f, 's, O: Outline, M: Marker> Machine<'f, 's, O, M> {
             #[cfg(any(test, fuzzing))]
             reused: 0,
         }
+    }
+
+    /// The machine run for `mode`, where [`Machine::new`]'s is the
+    /// analysis's.
+    pub(crate) const fn in_mode(mut self, mode: Mode) -> Machine<'f, 's, O, M> {
+        self.mode = mode;
+        self
     }
 
     /// Runs the glyph's program to its end, giving its faults to `faults`:
@@ -800,7 +831,8 @@ impl<'f, 's, O: Outline, M: Marker> Machine<'f, 's, O, M> {
     }
 
     /// A call at `at` after `before`: its number the number written just
-    /// before it, refused otherwise; the subroutine its number and the
+    /// before it, refused otherwise by an analysis, and for a drawing the
+    /// stack's top ([`Mode`]); the subroutine its number and the
     /// bias name, refused where none; no deeper than the cap; a unit of
     /// work; its summary taken where one is kept ([`Machine::reuse`]), or
     /// else the subroutine run, no longer than the cap, refused at its first
@@ -815,19 +847,20 @@ impl<'f, 's, O: Outline, M: Marker> Machine<'f, 's, O, M> {
         if self.len == 0 {
             return Err(self.refuse(at, Refusal::StackUnderflow { operator }));
         }
-        let (number, len) = match before {
+        let written = match before {
             Last::Number(n, len) => match n.integer() {
-                Some(number) => (number, len),
-                None => return Err(self.refuse(at, Refusal::FractionalSubr)),
+                Some(number) => Ok((number, len)),
+                None => Err(Refusal::FractionalSubr),
             },
-            Last::Operator(by) => {
-                let why = Refusal::ComputedSubr { by: Some(by) };
-                return Err(self.refuse(at, why));
-            }
-            Last::Start => {
-                let why = Refusal::ComputedSubr { by: None };
-                return Err(self.refuse(at, why));
-            }
+            Last::Operator(by) => Err(Refusal::ComputedSubr { by: Some(by) }),
+            Last::Start => Err(Refusal::ComputedSubr { by: None }),
+        };
+        let (number, len) = match (written, self.mode) {
+            (Ok(written), _) => written,
+            (Err(why), Mode::Analysis) => return Err(self.refuse(at, why)),
+            // A drawing calls what the stack's top names, its integer part,
+            // from a site of no bytes.
+            (Err(_), Mode::Drawing) => (self.top(0).trunc(), 0),
         };
         // The number written before the call is the stack's top.
         self.pop();

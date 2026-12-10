@@ -338,6 +338,15 @@ pub enum Fault {
     /// zero (§4.3). Placed at the mask's last byte.
     #[error("a mask's bits past its stems that aren't zero")]
     MaskBits,
+    /// A coordinate of a glyph's outline past what a 16.16 number holds: a
+    /// sum of the path's numbers (§4.1), or of a point and a `seac`'s
+    /// accent's offset (Appendix C), that wraps, as a
+    /// [`Fixed`](charstring::Fixed)'s sums do. The point is told as it
+    /// wrapped. A drawing's alone ([`Font::outline`](crate::Font::outline)),
+    /// told once a glyph, after its run and its components', however many
+    /// sums wrapped. Placed at the first byte of the glyph's charstring.
+    #[error("an outline's coordinate past what 16.16 holds, wrapped")]
+    Coordinate,
 }
 
 /// One of the structures CFF data is laid out in, as Technical Note #5176's
@@ -626,11 +635,12 @@ mod tests {
             Fault::HintOrder { .. } => 40,
             Fault::MaskWithoutStems => 41,
             Fault::MaskBits => 42,
+            Fault::Coordinate => 43,
         }
     }
 
     /// How many [`variant`] numbers.
-    const FAULTS: usize = 43;
+    const FAULTS: usize = 44;
 
     /// Each fault, made by a fixture of its own, at the place the builder
     /// says: the set's read, then its first font's where the fixture is a
@@ -1125,6 +1135,27 @@ mod tests {
             assert_eq!(faults, expected);
             made_each[variant(&made[0].1)] = true;
         }
+
+        // A drawing's own: a line past the largest coordinate, at the first
+        // byte of glyph 1's charstring.
+        struct Unseen;
+        impl crate::Path for Unseen {
+            fn move_to(&mut self, _: crate::Point) {}
+            fn line_to(&mut self, _: crate::Point) {}
+            fn curve_to(&mut self, _: crate::Point, _: crate::Point, _: crate::Point) {}
+            fn close(&mut self) {}
+        }
+        let far = [n(32_767), n(0), op(O::Rmoveto), n(1), op(O::Hlineto)];
+        let (data, at) = glyph(&[&far[..], &[op(O::Endchar)]].concat());
+        let mut budget = crate::Budget::default();
+        let set = crate::FontSet::read(&data, &mut budget, ()).unwrap();
+        let font = set.font(0, &mut budget, ()).unwrap();
+        let mut faults = Vec::new();
+        font.outline(1, &mut Unseen, &mut budget, &mut faults)
+            .unwrap();
+        let place = Place::new(Structure::CharStringsIndex, at).with_glyph(1);
+        assert_eq!(faults, [(place, Fault::Coordinate)]);
+        made_each[variant(&Fault::Coordinate)] = true;
         assert_eq!(made_each, [true; FAULTS]);
     }
 

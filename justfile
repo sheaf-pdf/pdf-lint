@@ -1063,7 +1063,8 @@ msrv: tokenizer-msrv filters-msrv crypt-msrv cff-font-msrv objects-msrv structur
 # a glyph's Type 2 charstring and of a set of glyphs' closure, of a font set
 # read from any bytes and of programs cut from any bytes and built as a
 # font, under any caps and whatever hears its faults, with its subroutines'
-# summaries and without them; `subset`, cff-font's subset of a font read
+# summaries and without them, and a glyph's outline drawn of both, its path
+# held to `Path`'s rules; `subset`, cff-font's subset of a font read
 # from any bytes, as a font set, a font's shape built or programs cut and
 # built, to any glyphs, keyed by its source's keys, its GIDs or CIDs drawn,
 # under any caps and limits, read back and held to its source, and its own

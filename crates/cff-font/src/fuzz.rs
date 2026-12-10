@@ -3,7 +3,8 @@
 //! tables' answers for any number, a real's decimal for any sign, significand
 //! and exponent, a font set's and its fonts' reading of any bytes, a font of
 //! any shape read back as it was built, a glyph's analysis of any
-//! charstrings ([`charstrings`], [`programs`]), and a subset of any font, of
+//! charstrings ([`charstrings`], [`programs`]), a glyph's drawing of any
+//! charstrings ([`outlines`]), and a subset of any font, of
 //! any glyphs, keyed any way ([`subset`]). It's compiled only for tests and
 //! under cargo-fuzz's `--cfg fuzzing`.
 
@@ -24,9 +25,11 @@ use crate::{
 };
 
 pub(crate) mod charstring;
+pub(crate) mod outline;
 pub(crate) mod subset;
 
 pub use charstring::{CHARSTRINGS_WORK, Reached, charstrings, program_seeds, programs};
+pub use outline::{Drew, OUTLINES_WORK, outlines};
 pub use subset::{SUBSET_OUTPUT, SUBSET_WORK, SubsetSeed, Wrote, subset, subset_seeds};
 
 /// A font set's reading of any bytes keeps its promises: it doesn't panic; it
@@ -3156,6 +3159,112 @@ mod tests {
             let at = xorshift(&mut state) as usize % set.len();
             set[at] = xorshift(&mut state) as u8;
             let _ = charstrings(&set);
+        }
+    }
+
+    /// The outline body over the seeds of both forms, each byte of three
+    /// of the drawing seeds changed, and 1,024 seeded inputs (random bytes,
+    /// and a charstring or drawing seed's set with a byte changed): it
+    /// keeps its promises, and what it reaches among them is what the
+    /// seeds are for: glyphs drawn whole, `seac`s with their components
+    /// among them, their subpaths, lines, curves and masks; a coordinate
+    /// that wrapped; glyphs drawn whose calls' numbers the analysis
+    /// refuses, which no drawing is refused for; paths held to what their
+    /// operators draw; each refusal a drawing meets under the default caps
+    /// (all but `TooLong`, of 65,536 bytes), a nested `seac`'s among them;
+    /// each cap's under caps the input set small; and the work run out.
+    #[test]
+    fn the_outline_body_keeps_its_promises_on_seeded_inputs() {
+        use crate::Refusal as R;
+        use crate::charstring::Operator as O;
+        let mut drew = Drew::default();
+        for seed in seeds().iter().chain(&program_seeds()) {
+            drew.merge(&outlines(&seed.data));
+        }
+        assert!(drew.glyphs > 0 && drew.components > 0, "{drew:?}");
+        assert!(drew.subpaths > 0 && drew.lines > 0, "{drew:?}");
+        assert!(drew.curves > 0 && drew.masks > 0, "{drew:?}");
+        assert!(drew.wrapped > 0 && drew.computed > 0, "{drew:?}");
+        assert!(drew.counted > 0 && drew.exhausted > 0, "{drew:?}");
+        assert!(drew.short > 0, "{drew:?}");
+        let refusals = [
+            R::Truncated,
+            R::Reserved {
+                escaped: false,
+                code: 0,
+            },
+            R::StackOverflow,
+            R::StackUnderflow { operator: O::Sub },
+            R::TooDeep,
+            R::NoSuchSubr { number: 0 },
+            R::TransientIndex { index: 0 },
+            R::OutOfRange { operator: O::Index },
+            R::Random,
+            R::ReturnInGlyph,
+            R::AfterEndingCall,
+            R::TooManyStems { stems: 0 },
+            R::SeacInCidFont,
+            R::SeacCode {
+                code: crate::charstring::Fixed::ZERO,
+            },
+            R::SeacGlyph {
+                sid: crate::Sid::NOTDEF,
+            },
+            R::SeacNested { component: 0 },
+        ];
+        for why in &refusals {
+            assert!(drew.refused(why, false), "{why:?}");
+        }
+        let capped = [
+            R::StackOverflow,
+            R::TooManyStems { stems: 0 },
+            R::TooDeep,
+            R::TooLong { bytes: 0 },
+            R::TransientIndex { index: 0 },
+        ];
+        for why in &capped {
+            assert!(drew.refused(why, true), "{why:?} capped");
+        }
+        let never = [
+            R::ComputedSubr { by: None },
+            R::FractionalSubr,
+            R::TooLong { bytes: 0 },
+        ];
+        for why in &never {
+            assert!(!drew.refused(why, false), "{why:?}");
+        }
+
+        for name in ["outline-seac", "outline-counts", "outline-calls"] {
+            let seed = program_seeds().into_iter().find(|seed| seed.name == name);
+            let seed = seed.unwrap().data;
+            for i in 0..seed.len() {
+                for byte in [0, 0xFF, seed[i].wrapping_add(1)] {
+                    let mut data = seed.clone();
+                    data[i] = byte;
+                    let _ = outlines(&data);
+                }
+            }
+        }
+        let mut state = 0x0cff_d4a3_5eed_0009_u64;
+        // But the DAG's seed, which spends the body's whole work in every
+        // pass.
+        let sets: Vec<Seed> = seeds()
+            .into_iter()
+            .filter(|seed| {
+                seed.name.starts_with("charstring-") || seed.name.starts_with("outline-")
+            })
+            .filter(|seed| seed.name != "charstring-computing-dag")
+            .collect();
+        for _ in 0..1024 {
+            let len = (xorshift(&mut state) % 160) as usize;
+            let data: Vec<u8> = (0..len).map(|_| xorshift(&mut state) as u8).collect();
+            let _ = outlines(&data);
+            let mut set = sets[xorshift(&mut state) as usize % sets.len()]
+                .data
+                .clone();
+            let at = xorshift(&mut state) as usize % set.len();
+            set[at] = xorshift(&mut state) as u8;
+            let _ = outlines(&set);
         }
     }
 
