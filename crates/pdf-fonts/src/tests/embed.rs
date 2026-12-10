@@ -1097,7 +1097,7 @@ fn every_character(font: &TrueType) -> String {
 /// The box glyph `glyph` of `font` draws, in thousandths of an em: a box's, a
 /// contour's points', or the union of a composite's components', each moved; none for
 /// an empty glyph.
-fn drawn_box(font: &TrueType, glyph: u16) -> Option<GlyphBox> {
+pub(super) fn drawn_box(font: &TrueType, glyph: u16) -> Option<GlyphBox> {
     let em = |v: i16| f32::from(v) * 1000.0 / f32::from(font.units_per_em);
     match &font.glyphs[usize::from(glyph)].0 {
         Glyph::Empty | Glyph::Raw(_) => None,

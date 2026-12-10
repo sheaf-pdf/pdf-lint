@@ -68,3 +68,6 @@ program-embed-arabic	As program-embed-hebrew.
 program-embed-clef	As tu-pair: the /ToUnicode the writer writes gives a character past the Basic Multilingual Plane as its surrogate pair, one code's, which is the one character here and two in PDFium's text page, of the same text, each at the code's origin with its box.
 h-box-chain	/FontBBox through two references, which PDFium's GetArrayFor reads as none, as pdf-fonts does by its rules: PDFium then takes the heights of the face it draws the font in, which no reader of the file has, and here they're said to be guessed (FontApprox::heights).
 t3-h-box-chain	As h-box-chain, of a Type 3 font: with no box, PDFium bounds a glyph by what it draws, which isn't read, and the heights are said to be guessed.
+program-embed-cff-hebrew	As program-embed-hebrew.
+program-embed-cff-arabic	As program-embed-hebrew.
+program-embed-cff-clef	As program-embed-clef.

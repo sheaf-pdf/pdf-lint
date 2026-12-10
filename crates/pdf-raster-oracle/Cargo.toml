@@ -20,7 +20,7 @@ pdf-annots = { workspace = true, features = ["programs", "text-layout"] }
 pdf-color = { workspace = true, features = ["icc"] }
 pdf-content-streams.workspace = true
 pdf-fixtures = { path = "../pdf-fixtures" }
-pdf-fonts = { workspace = true, features = ["programs"] }
+pdf-fonts = { workspace = true, features = ["programs", "embed"] }
 pdf-images = { workspace = true, features = ["icc", "zlib-rs"] }
 pdf-objects.workspace = true
 pdf-semantics.workspace = true

@@ -1421,9 +1421,11 @@ def programs():
 
 def written():
     # Each file of a font the crate embeds, as written/ has it: a Type 0 font over
-    # Identity-H at object 10, its CIDFontType2's program a subset of one built by hand,
-    # each CID the glyph's number in the program it's cut from, by its /CIDToGIDMap. Each
-    # by what a code draws of it, its box and its loose box.
+    # Identity-H at object 10, its descendant a CIDFontType2 over a /FontFile2 or, where
+    # the program's outlines are CFF's (the cff- files), a CIDFontType0 over a /FontFile3,
+    # its program a subset of one built by hand, each CID the glyph's number in the
+    # program it's cut from, by its /CIDToGIDMap or its CFF's charset. Each by what a
+    # code draws of it, its box and its loose box.
     folder = os.path.join(os.path.dirname(os.path.abspath(__file__)), "written")
     for name in sorted(os.listdir(folder)):
         if name.endswith(".pdf"):

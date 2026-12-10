@@ -2,19 +2,21 @@
 //! over `/Identity-H` reaches, its keys and values; the font read back by this crate's
 //! reader, its text, widths and glyphs' boxes, and shown on a page; its `/ToUnicode`,
 //! its tag, `/CIDToGIDMap` and `/CIDSet`; what a licence allows; and the files PDFium's
-//! cases and qpdf read.
+//! cases and qpdf read, of TrueType programs and of their twins whose outlines are CFF's,
+//! which PDFium draws alike.
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use pdf_content_streams::{Concat, ResCx};
 use pdf_fixtures::fixture::{self, Body, Xref};
-use pdf_fixtures::font::{self, Glyph, TrueType};
+use pdf_fixtures::font::{self, Cff, CffKeying, Glyph, TrueType};
 use pdf_objects::object::Stream;
 use pdf_objects::{Dict, Object, ObjectId, Rules, Unreadable, Value, Why, WithStreams, dict};
 use skrifa::raw::{FontRef, TableProvider};
 
 use super::bytes;
+use super::embed::drawn_box;
 use crate::embed::{Embedding, Error, Glyphs, Options, Program, write};
 use crate::{Font, Fonts, shown};
 
@@ -762,17 +764,12 @@ fn case_file(objects: &[Object], codes: &[u8]) -> Vec<u8> {
     fixture::file("1.7", &bodies, trailer, Xref::Table)
 }
 
-/// The files PDFium's cases read of fonts the writer embeds (`tests/pdfium/written`),
-/// each a page showing a string at 1000 points, the font object 10: Latin, a composite
+/// The written cases of TrueType programs, each its name, the units an em of the sample
+/// it's of, the text it draws and the options it's written under: Latin, a composite
 /// and a composite of composites among it, at 1000 units an em and at 2048; Chinese;
 /// Hebrew and Arabic, unshaped, in the order given; a character past the Basic
 /// Multilingual Plane; a program embedded whole; and one with a `/CIDSet`.
-fn written_cases() -> Vec<(&'static str, Vec<u8>)> {
-    let case = |program: &Program, text: &str, options: &Options| {
-        let (objects, codes) = drawn(program, text, options);
-        case_file(&objects, &codes)
-    };
-    let (thousand, wide) = (sample(1000), sample(2048));
+fn truetype_cases() -> [(&'static str, u16, &'static str, Options); 8] {
     let default = Options::default();
     let whole = Options {
         whole: true,
@@ -782,16 +779,190 @@ fn written_cases() -> Vec<(&'static str, Vec<u8>)> {
         cid_set: true,
         ..Options::default()
     };
-    vec![
-        ("latin", case(&thousand, "Ag HÄǞ", &default)),
-        ("latin-2048", case(&wide, "Ag HÄǞ", &default)),
-        ("cjk", case(&thousand, "中文世界", &default)),
-        ("hebrew", case(&thousand, "שלום", &default)),
-        ("arabic", case(&thousand, "سلام", &default)),
-        ("clef", case(&thousand, "A𝄞g", &default)),
-        ("whole", case(&thousand, "Ag中", &whole)),
-        ("cid-set", case(&thousand, "Ag中", &cid_set)),
+    [
+        ("latin", 1000, "Ag HÄǞ", default),
+        ("latin-2048", 2048, "Ag HÄǞ", default),
+        ("cjk", 1000, "中文世界", default),
+        ("hebrew", 1000, "שלום", default),
+        ("arabic", 1000, "سلام", default),
+        ("clef", 1000, "A𝄞g", default),
+        ("whole", 1000, "Ag中", whole),
+        ("cid-set", 1000, "Ag中", cid_set),
     ]
+}
+
+/// A `CFF ` table keyed by names.
+const NAMES: CffKeying = CffKeying::Names;
+
+/// A `CFF ` table keyed by CIDs, never its glyphs' numbers, over two Font DICTs.
+const CIDS: CffKeying = CffKeying::Cids {
+    font_dicts: 2,
+    matrix_in_font_dicts: false,
+};
+
+/// As [`CIDS`], its `FontMatrix`, where it has one, its Font DICTs' and not its Top DICT's.
+const CIDS_MATRIX: CffKeying = CffKeying::Cids {
+    font_dicts: 2,
+    matrix_in_font_dicts: true,
+};
+
+/// A program's `CFF `, keyed as `keying`, its glyphs calling subroutines where `subrs`.
+const fn cff(keying: CffKeying, subrs: bool) -> Cff {
+    Cff { keying, subrs }
+}
+
+/// The written cases of programs whose outlines are CFF's, each its name, the TrueType
+/// case it's the twin of, and its program's `CFF `: the twin's sample, text and
+/// options, its glyphs drawn by lines from the same points, keyed by names or by CIDs,
+/// calling subroutines or not. At 2048 units an em the `FontMatrix` is 1/2048, the Top
+/// DICT's where it's keyed by names, and its two Font DICTs' and not the Top DICT's in
+/// `cff-cid-2048`.
+const TWINS: [(&str, &str, Cff); 9] = [
+    ("cff-latin", "latin", cff(NAMES, true)),
+    ("cff-latin-2048", "latin-2048", cff(NAMES, false)),
+    ("cff-cid-2048", "latin-2048", cff(CIDS_MATRIX, true)),
+    ("cff-cjk", "cjk", cff(CIDS, false)),
+    ("cff-hebrew", "hebrew", cff(NAMES, false)),
+    ("cff-arabic", "arabic", cff(CIDS, true)),
+    ("cff-clef", "clef", cff(NAMES, true)),
+    ("cff-whole", "whole", cff(CIDS, true)),
+    ("cff-cid-set", "cid-set", cff(CIDS, false)),
+];
+
+/// The TrueType case named `name`: its sample's units an em, its text and its options.
+fn truetype_case(name: &str) -> (u16, &'static str, Options) {
+    let cases = truetype_cases();
+    let case = cases.iter().find(|case| case.0 == name);
+    let &(_, units_per_em, text, options) = case.unwrap_or_else(|| panic!("no case {name}"));
+    (units_per_em, text, options)
+}
+
+/// The files PDFium's cases read of fonts the writer embeds (`tests/pdfium/written`),
+/// each a page showing a string at 1000 points, the font object 10: the TrueType cases,
+/// then their CFF twins.
+fn written_cases() -> Vec<(&'static str, Vec<u8>)> {
+    let case = |program: Vec<u8>, text: &str, options: &Options| {
+        let program = Program::open(program, 0).unwrap();
+        let (objects, codes) = drawn(&program, text, options);
+        case_file(&objects, &codes)
+    };
+    let mut cases: Vec<(&str, Vec<u8>)> = (truetype_cases().into_iter())
+        .map(|(name, units_per_em, text, options)| {
+            (
+                name,
+                case(font::sample(units_per_em).build(), text, &options),
+            )
+        })
+        .collect();
+    for (name, twin, cff) in TWINS {
+        let (units_per_em, text, options) = truetype_case(twin);
+        let program = font::sample(units_per_em).build_cff(cff);
+        cases.push((name, case(program, text, &options)));
+    }
+    cases
+}
+
+/// A character of a case's answer as PDFium's text page gives it (`oracle/pdfium.py`'s
+/// `fonts-boxes`): its UTF-16 unit, its origin, and its box and loose box from it.
+#[derive(Debug, PartialEq)]
+struct Answered {
+    unit: u16,
+    origin: [f32; 2],
+    tight: [f32; 4],
+    loose: [f32; 4],
+}
+
+/// The characters of an answer recorded for a `fonts-boxes` case.
+fn answered(answer: &str) -> Vec<Answered> {
+    let number = |word: &str| word.parse::<f32>().unwrap_or_else(|_| panic!("{answer}"));
+    (answer.split(" ; "))
+        .map(|character| {
+            let words: Vec<&str> = character.split(' ').collect();
+            assert_eq!(words.len(), 13, "{character}");
+            assert_eq!((words[3], words[8]), ("box", "loose"), "{character}");
+            let unit = u16::from_str_radix(words[0], 16).unwrap();
+            let numbers = |from: usize| [0, 1, 2, 3].map(|i| number(words[from + i]));
+            Answered {
+                unit,
+                origin: [number(words[1]), number(words[2])],
+                tight: numbers(4),
+                loose: numbers(9),
+            }
+        })
+        .collect()
+}
+
+/// The answers recorded at the pinned build for the cases of `tests/pdfium`, by case:
+/// none where the folder isn't, as in a package.
+fn recorded_answers() -> Option<HashMap<String, String>> {
+    let set = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/pdfium");
+    let files: Vec<PathBuf> = (std::fs::read_dir(&set).ok()?)
+        .map(|file| file.unwrap().path())
+        .filter(|path| {
+            let name = path.file_name().unwrap().to_string_lossy();
+            name.starts_with("chromium-") && name.ends_with(".txt")
+        })
+        .collect();
+    assert_eq!(files.len(), 1, "one recorded answer file: {files:?}");
+    let text = std::fs::read_to_string(&files[0]).unwrap();
+    let rows = (text.lines())
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .map(|line| {
+            let (name, answer) = line.split_once('\t').unwrap();
+            (name.to_owned(), answer.to_owned())
+        });
+    Some(rows.collect())
+}
+
+/// PDFium draws each CFF case as its TrueType twin, by its answers as recorded at the
+/// pinned build: the same characters in the same order at the same origins, each with
+/// the same box and loose box, exactly, as PDFium boxes a CIDFont's glyph by the same
+/// arithmetic whatever its program's outlines; and each box the box the sample drew of
+/// the character's glyph, its sides within a 64th of themselves and a unit, as that
+/// arithmetic moves them (`A`, drawn 0 to 700 high, is 0 to 710), or, for a glyph that
+/// draws nothing, from its origin to its advance and one unit high. Neither the writer
+/// nor cff-font made the sample's boxes, or the TrueType twin's program.
+#[test]
+fn cff_twins_draw_as_their_truetype_cases() {
+    let Some(recorded) = recorded_answers() else {
+        return;
+    };
+    let answer = |name: &str| {
+        let answer = recorded.get(&format!("program-embed-{name}"));
+        answered(answer.unwrap_or_else(|| panic!("{name}: no answer recorded")))
+    };
+    for (name, twin, _) in TWINS {
+        let (units_per_em, text, _) = truetype_case(twin);
+        let sample = font::sample(units_per_em);
+        let program = Program::open(sample.build(), 0).unwrap();
+        let glyph_of: HashMap<u16, u16> = (text.chars())
+            .flat_map(|c| {
+                let glyph = program.glyph(c).unwrap();
+                let units = c.encode_utf16(&mut [0; 2]).to_vec();
+                units.into_iter().map(move |unit| (unit, glyph))
+            })
+            .collect();
+        let (ours, theirs) = (answer(name), answer(twin));
+        assert_eq!(ours, theirs, "{name}");
+        assert!(!ours.is_empty(), "{name}");
+        for ours in &ours {
+            let glyph = glyph_of[&ours.unit];
+            match drawn_box(&sample, glyph) {
+                Some(drawn) => {
+                    let drawn = [drawn.x0, drawn.y0, drawn.x1, drawn.y1];
+                    for (side, at) in ours.tight.into_iter().zip(drawn) {
+                        let near = (side - at).abs() <= at.abs() / 64.0 + 1.0;
+                        assert!(near, "{name} glyph {glyph}: {ours:?} drawn {drawn:?}");
+                    }
+                }
+                None => {
+                    let advance = program.width(glyph);
+                    let tight = [0.0, 0.0, advance, 1.0];
+                    assert_eq!(ours.tight, tight, "{name} glyph {glyph}");
+                }
+            }
+        }
+    }
 }
 
 /// Where `tests/pdfium/written` is.
