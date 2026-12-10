@@ -6,11 +6,11 @@
 //! link are taken off and kept beside it. What a predicate means is the
 //! checker's to say.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet, btree_map};
 use std::fmt;
-use std::io;
 use std::iter::FusedIterator;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::OnceLock;
 
 use pdf_objects::Version;
@@ -47,7 +47,7 @@ pub struct Correction {
 }
 
 /// The corrections the embedded model has ([`Grammar::embedded`]). A
-/// model [`Grammar::load`] reads is as its files have it.
+/// model [`Grammar::from_files`] makes is as its files have it.
 #[must_use]
 pub fn corrections() -> &'static [Correction] {
     model::CORRECTIONS
@@ -342,50 +342,29 @@ pub enum WrapFn {
     Extension,
 }
 
-/// Why a model doesn't read ([`Grammar::load`]): its folder, or a table
-/// in it, can't be read, or a table breaks a rule of the model's files,
+/// Why a model doesn't read ([`Grammar::from_files`]): a table's name
+/// can't name a table, or a table breaks a rule of the model's files,
 /// said after the table's file and line. The error under one is its
 /// source, which its words don't repeat: pdf-objects' `chain`, or
-/// anyhow's `{:#}`, writes both.
+/// anyhow's `{:#}`, writes both. The crate reads no file, so what a
+/// folder's read says is its reader's: pdf-lint's `grammar::load`.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
-    /// The folder, or a table in it, can't be read.
-    #[error("reading {path}")]
-    Read {
-        /// The folder's path, or the table's.
-        path: PathBuf,
-        /// Why, as std says.
-        #[source]
-        error: io::Error,
-    },
-    /// The folder reads, but an entry of it doesn't: std's error, as it is.
-    #[error(transparent)]
-    Entry(io::Error),
-    /// A table's file name isn't UTF-8, so it names no table.
-    #[error("{path}: not a UTF-8 name")]
-    Name {
-        /// The table's path.
-        path: PathBuf,
-    },
     /// A table's name holds a tab, a line feed or a carriage return,
     /// which cut the model's files into cells and lines: in the bytes
     /// [`Grammar::digest`] is of, each table's name on a line of its own
     /// before its text, such a name could read as a table's row, and two
-    /// models could hash alike. Said before the table is read, by its
-    /// path as [`Debug`](fmt::Debug) writes it, so the character shows.
+    /// models could hash alike. Said before any table is parsed, by its
+    /// file as [`Debug`](fmt::Debug) writes it, so the character shows;
+    /// a reader of a folder asks [`names_a_table`] of a file's name
+    /// before it reads the file, and says this then.
     #[error(
         "{path:?}: a table's name can't hold a tab or a line break, which the model's hash would read as a table's text"
     )]
     Separator {
         /// The table's file, as [`Error::Table`] names it.
         path: PathBuf,
-    },
-    /// The folder has no `.tsv` file.
-    #[error("{dir} has no tables")]
-    Empty {
-        /// The folder's path.
-        dir: PathBuf,
     },
     /// A table breaks a rule of the model's files.
     #[error("{file}{}", on_line(.line))]
@@ -514,12 +493,45 @@ pub enum TableError {
     },
 }
 
-/// A table's file, to read: the table's name, what an error calls the
-/// file, and its text.
-pub(crate) struct File<'a> {
+/// A table's file, for [`Grammar::from_files`]: the table's name, what an
+/// error calls the file, and its text.
+///
+/// Made by [`File::new`], its fields private, so a field more is a minor
+/// release.
+pub struct File<'a> {
     pub(crate) name: String,
     pub(crate) label: PathBuf,
-    pub(crate) text: std::borrow::Cow<'a, str>,
+    pub(crate) text: Cow<'a, str>,
+}
+
+impl<'a> File<'a> {
+    /// The file of the table `name`, whose whole is `text`, which an error
+    /// calls `label`: its path, say, or for a table that has none its name
+    /// and `.tsv` (`Catalog.tsv`), as the embedded model's are called.
+    #[must_use]
+    pub fn new(
+        name: impl Into<String>,
+        label: impl Into<PathBuf>,
+        text: impl Into<Cow<'a, str>>,
+    ) -> File<'a> {
+        File {
+            name: name.into(),
+            label: label.into(),
+            text: text.into(),
+        }
+    }
+}
+
+/// The table's name, what an error calls its file, and how long its text
+/// is: not the text, a whole table's.
+impl fmt::Debug for File<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("File")
+            .field("name", &self.name)
+            .field("label", &self.label)
+            .field("text", &self.text.len())
+            .finish()
+    }
 }
 
 impl Grammar {
@@ -551,61 +563,19 @@ impl Grammar {
         })
     }
 
-    /// The tables in `dir`, a `.tsv` file each: a checkout of upstream's
-    /// `tsv/latest`, newer than the embedded one, say. Each `.tsv` file in
-    /// it is read whole, under no cap but the files' sizes, so `dir` is a
-    /// folder its caller trusts, as pdf-lint's `--model` names its user's
-    /// own.
+    /// The model of `files`, a table each, in any order: the tables of a
+    /// checkout of upstream's `tsv/latest`, newer than the embedded one,
+    /// say, which pdf-lint's `grammar::load` reads from a folder. Each is
+    /// parsed whole, under no cap but its size, so they're files their
+    /// caller trusts, as pdf-lint's `--model` names its user's own.
     ///
     /// # Errors
     ///
-    /// An [`Error`] where the model doesn't read: `dir`, or a table in it,
-    /// that can't be read, a table's name that isn't UTF-8, or no tables;
-    /// the file and line of a row that doesn't read, or that links to a
-    /// table `dir` doesn't have ([`Error::Table`]); and a table whose name
-    /// holds a tab or a line break ([`Error::Separator`]), before it's
-    /// read.
-    pub fn load(dir: &Path) -> Result<Grammar, Error> {
-        let entries = std::fs::read_dir(dir).map_err(|error| Error::Read {
-            path: dir.to_path_buf(),
-            error,
-        })?;
-        let mut paths = Vec::new();
-        for entry in entries {
-            let path = entry.map_err(Error::Entry)?.path();
-            if path.extension().is_some_and(|e| e == "tsv") {
-                paths.push(path);
-            }
-        }
-        paths.sort();
-        let mut files = Vec::new();
-        for path in &paths {
-            let name = path.file_stem().and_then(|s| s.to_str());
-            let name = name.ok_or_else(|| Error::Name { path: path.clone() })?;
-            if !names_a_table(name) {
-                return Err(Error::Separator { path: path.clone() });
-            }
-            let text = std::fs::read_to_string(path).map_err(|error| Error::Read {
-                path: path.clone(),
-                error,
-            })?;
-            files.push(File {
-                name: name.to_string(),
-                label: path.clone(),
-                text: text.into(),
-            });
-        }
-        if files.is_empty() {
-            return Err(Error::Empty {
-                dir: dir.to_path_buf(),
-            });
-        }
-        Grammar::from_files(files)
-    }
-
-    pub(crate) fn from_files<'a>(
-        files: impl IntoIterator<Item = File<'a>>,
-    ) -> Result<Grammar, Error> {
+    /// An [`Error`] where the model doesn't read: a table whose name holds
+    /// a tab or a line break ([`Error::Separator`]), before any is parsed;
+    /// and the file and line of a row that doesn't read, or that links to
+    /// a table `files` don't hold ([`Error::Table`]).
+    pub fn from_files<'a>(files: impl IntoIterator<Item = File<'a>>) -> Result<Grammar, Error> {
         let mut files: Vec<File> = files.into_iter().collect();
         files.sort_by_cached_key(|file| format!("{}.tsv", file.name));
         // The bytes `digest` says it's of, given a piece at a time.
@@ -673,8 +643,8 @@ impl Grammar {
     /// folder: `for f in $(LC_ALL=C ls *.tsv); do printf '%s\n' "$f"; cat
     /// "$f"; done | sha256sum`. The embedded model's is of its tables with
     /// the [`corrections`] made and the [`additions`] added, so it isn't
-    /// upstream's at the same commit, which [`Grammar::load`] reads as it
-    /// is.
+    /// upstream's at the same commit, which [`Grammar::from_files`] makes
+    /// of its files as they are.
     #[must_use]
     pub const fn digest(&self) -> Digest {
         self.digest
@@ -764,8 +734,11 @@ impl FusedIterator for Tables<'_> {}
 static EMBEDDED: OnceLock<Grammar> = OnceLock::new();
 
 /// Whether `name` can name a table: it holds no tab, line feed or carriage
-/// return ([`Error::Separator`]).
-fn names_a_table(name: &str) -> bool {
+/// return ([`Error::Separator`]). [`Grammar::from_files`] refuses a table
+/// whose name doesn't, before any is parsed; a reader of a folder asks it
+/// of a file's name before it reads the file, so that it says so first.
+#[must_use]
+pub fn names_a_table(name: &str) -> bool {
     !name.contains(['\t', '\n', '\r'])
 }
 
@@ -1155,6 +1128,23 @@ fn balanced(s: &str) -> bool {
     split(s, '\t').is_ok()
 }
 
+/// The model of the tables in `dir`, each `.tsv` file read whole and
+/// given to [`Grammar::from_files`] as a reader of a folder gives them:
+/// the crate reads no file, but its tests read the model's own folder and
+/// folders of their own.
+#[cfg(test)]
+pub(crate) fn from_folder(dir: &std::path::Path) -> Grammar {
+    let files = (std::fs::read_dir(dir).unwrap())
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|e| e == "tsv"))
+        .map(|path| {
+            let name = path.file_stem().unwrap().to_str().unwrap().to_string();
+            let text = std::fs::read_to_string(&path).unwrap();
+            File::new(name, path, text)
+        });
+    Grammar::from_files(files).unwrap()
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
@@ -1264,7 +1254,7 @@ mod tests {
             }
             assert_eq!(rest, want, "{name}");
         }
-        let loaded = Grammar::load(&dir().join("tsv/latest")).unwrap();
+        let loaded = from_folder(&dir().join("tsv/latest"));
         assert_ne!(loaded.digest(), Grammar::embedded().digest());
     }
 
@@ -1277,7 +1267,7 @@ mod tests {
     /// `model/SOURCE.md`'s steps say so.
     #[test]
     fn the_models_hashes_are_the_references() {
-        let upstream = Grammar::load(&dir().join("tsv/latest")).unwrap();
+        let upstream = from_folder(&dir().join("tsv/latest"));
         assert_eq!(
             upstream.digest().to_string(),
             "3493c24c602b0637685e453bbb01cc16f1aee2aba8cbfaa0bf336426b17d2c1b"
@@ -1320,7 +1310,7 @@ mod tests {
         for (name, text) in &tables {
             std::fs::write(dir.path().join(format!("{name}.tsv")), text).unwrap();
         }
-        let loaded = Grammar::load(dir.path()).unwrap();
+        let loaded = from_folder(dir.path());
         assert_eq!(loaded.digest().as_bytes(), &want);
         let in_memory = |order: &[usize]| {
             let files = order.iter().map(|&i| File {
@@ -1372,9 +1362,8 @@ mod tests {
     }
 
     /// A table whose name holds a tab, a line feed or a carriage return
-    /// doesn't load: from a folder, before its file is read (here a
-    /// folder, which doesn't read), and from files in memory, each said by
-    /// its path's `Debug`.
+    /// doesn't load, said by its file's `Debug`. (pdf-lint's tests hold a
+    /// reader of a folder to saying so before it reads the file.)
     #[test]
     fn a_tables_name_with_a_tab_or_a_line_break_is_refused() {
         let why = "a table's name can't hold a tab or a line break, \
@@ -1391,28 +1380,28 @@ mod tests {
             let label = PathBuf::from(format!("{name}.tsv"));
             assert_eq!(e.to_string(), format!("{label:?}: {why}"), "{name:?}");
             assert!(matches!(e, Error::Separator { path } if path == label));
+            assert!(!names_a_table(name), "{name:?}");
         }
-        // A name of a folder's file, where the file system takes one.
-        #[cfg(target_os = "linux")]
-        {
-            let dir = tempfile::Builder::new()
-                .prefix("pdf-arlington-names-")
-                .tempdir()
-                .unwrap();
-            for (i, name) in ["A\tB", "A\nB", "A\rB"].into_iter().enumerate() {
-                let folder = dir.path().join(i.to_string());
-                std::fs::create_dir(&folder).unwrap();
-                std::fs::write(folder.join("Z.tsv"), noted("")).unwrap();
-                let table = folder.join(format!("{name}.tsv"));
-                std::fs::create_dir(&table).unwrap();
-                let e = Grammar::load(&folder).unwrap_err();
-                assert_eq!(e.to_string(), format!("{table:?}: {why}"), "{name:?}");
-                std::fs::remove_dir(&table).unwrap();
-                std::fs::write(&table, noted("")).unwrap();
-                let e = Grammar::load(&folder).unwrap_err();
-                assert_eq!(e.to_string(), format!("{table:?}: {why}"), "{name:?}");
-            }
+        for name in ["Catalog", "A B", "a-b", ""] {
+            assert!(names_a_table(name), "{name:?}");
         }
+    }
+
+    /// A table's file shows its name and what an error calls it, and its
+    /// text by its length, not the text, a whole table's.
+    #[test]
+    fn a_files_debug_gives_its_text_by_its_length() {
+        let text = noted("a note");
+        let file = File::new("T", "tsv/T.tsv", text.as_str());
+        let len = text.len();
+        let debug = format!("{file:?}");
+        assert_eq!(
+            debug,
+            format!("File {{ name: \"T\", label: \"tsv/T.tsv\", text: {len} }}")
+        );
+        assert!(!debug.contains("a note"), "{debug}");
+        let owned = File::new(String::from("T"), PathBuf::from("T.tsv"), text.clone());
+        assert_eq!(Grammar::from_files([owned]).unwrap().tables().len(), 1);
     }
 
     /// Models are equal, and hash alike, by their digests: the embedded
@@ -1436,9 +1425,9 @@ mod tests {
         for &(name, text) in model::TABLES {
             std::fs::write(written.join(format!("{name}.tsv")), text).unwrap();
         }
-        let copy = Grammar::load(&written).unwrap();
+        let copy = from_folder(&written);
         assert_eq!(copy, *embedded);
-        let upstream = Grammar::load(&dir().join("tsv/latest")).unwrap();
+        let upstream = from_folder(&dir().join("tsv/latest"));
         assert_ne!(upstream, *embedded);
         let edited = temp.path().join("edited");
         std::fs::create_dir(&edited).unwrap();
@@ -1452,7 +1441,7 @@ mod tests {
             }
             std::fs::write(edited.join(path.file_name().unwrap()), text).unwrap();
         }
-        let edited = Grammar::load(&edited).unwrap();
+        let edited = from_folder(&edited);
         assert_eq!(edited.tables().count(), upstream.tables().count());
         assert_ne!(edited, upstream);
         let models: HashSet<&Grammar> = [embedded, &copy, &upstream, &edited].into_iter().collect();
@@ -1467,7 +1456,7 @@ mod tests {
         use crate::predicate::{self, FileCx, Truth};
         use pdf_objects::{Dict, Object, ObjectId, dict, resolve_fn};
 
-        let model = Grammar::load(&dir().join("tsv/latest")).unwrap();
+        let model = from_folder(&dir().join("tsv/latest"));
         let rotate = model.table("PageObject").unwrap().row(At::Key(b"Rotate"));
         let text = &rotate.unwrap().possible_values[0][0].item;
         let (trailer, page) = (Dict::new(), Object::from(dict! { "Rotate" => 90 }));
@@ -1841,60 +1830,6 @@ mod tests {
         ];
         for (text, said) in cases {
             assert_eq!(one_table(&text).as_deref(), Some(said), "{text:?}");
-        }
-    }
-
-    /// A folder that doesn't load says why, word for word: what std said
-    /// reading it or a table, after the path, its source; or the rule,
-    /// after a table's path. The chain writes each after what it's of.
-    #[test]
-    fn a_folder_that_doesnt_load_says_why() {
-        let dir = tempfile::Builder::new()
-            .prefix("pdf-arlington-load-")
-            .tempdir()
-            .unwrap();
-        let folder = |name: &str| {
-            let folder = dir.path().join(name);
-            std::fs::create_dir_all(&folder).unwrap();
-            folder
-        };
-        let said = |dir: &Path| match Grammar::load(dir) {
-            Ok(_) => panic!("{} loaded", dir.display()),
-            Err(e) => pdf_objects::chain(&e).to_string(),
-        };
-        let missing = dir.path().join("missing");
-        let why = std::fs::read_dir(&missing).unwrap_err();
-        assert_eq!(
-            said(&missing),
-            format!("reading {}: {why}", missing.display())
-        );
-        let e = Grammar::load(&missing).unwrap_err();
-        assert_eq!(e.to_string(), format!("reading {}", missing.display()));
-        let source = std::error::Error::source(&e).map(ToString::to_string);
-        assert_eq!(source, Some(why.to_string()));
-        let empty = folder("empty");
-        std::fs::write(empty.join("README.md"), "no tables\n").unwrap();
-        assert_eq!(said(&empty), format!("{} has no tables", empty.display()));
-        let binary = folder("binary");
-        let table = binary.join("T.tsv");
-        std::fs::write(&table, b"\xff\n").unwrap();
-        let why = std::fs::read_to_string(&table).unwrap_err();
-        assert_eq!(said(&binary), format!("reading {}: {why}", table.display()));
-        let broken = folder("broken");
-        let table = broken.join("T.tsv");
-        std::fs::write(&table, format!("{}\n", HEADER.join("\t"))).unwrap();
-        assert_eq!(said(&broken), format!("{}: no rows", table.display()));
-        // A name that isn't UTF-8, where the file system takes one.
-        #[cfg(target_os = "linux")]
-        {
-            use std::os::unix::ffi::OsStrExt;
-            let named = folder("named");
-            let table = named.join(std::ffi::OsStr::from_bytes(b"\xff.tsv"));
-            std::fs::write(&table, "").unwrap();
-            assert_eq!(
-                said(&named),
-                format!("{}: not a UTF-8 name", table.display())
-            );
         }
     }
 }

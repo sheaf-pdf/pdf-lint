@@ -6024,7 +6024,7 @@ mod tests {
     /// what it keeps parsed is its own, of no other test's asking.
     fn loaded() -> Grammar {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("model/tsv/latest");
-        Grammar::load(&dir).unwrap()
+        grammar::from_folder(&dir)
     }
 
     /// The heap `e` holds, by its allocations' capacities.
@@ -6333,7 +6333,7 @@ mod tests {
         let header = grammar::HEADER.join("\t");
         let text = format!("{header}\n{}\n", cells.join("\t"));
         std::fs::write(dir.path().join("T.tsv"), text).unwrap();
-        let model = Grammar::load(dir.path()).unwrap();
+        let model = grammar::from_folder(dir.path());
         let row = model.table("T").unwrap().row(At::Key(b"Rotate")).unwrap();
         let values: Vec<&str> = (row.possible_values[0].iter())
             .map(|v| v.item.as_str())
@@ -6452,7 +6452,7 @@ mod tests {
         let header = grammar::HEADER.join("\t");
         let text = format!("{header}\n{}\n", cells.join("\t"));
         std::fs::write(dir.path().join("T.tsv"), text).unwrap();
-        let model = Grammar::load(dir.path()).unwrap();
+        let model = grammar::from_folder(dir.path());
         let room = model.parses().room;
         assert_eq!(room, 32, "a model of one row");
         let page = Object::from(dict! { "Rotate" => 90 });

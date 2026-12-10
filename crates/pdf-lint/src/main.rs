@@ -21,7 +21,7 @@ use clap::builder::{OsStringValueParser, TypedValueParser};
 use clap::error::ErrorKind;
 use clap::{ArgAction, CommandFactory, Parser};
 use pdf_lint::check::checksummed;
-use pdf_lint::pdf_arlington::{self, Grammar};
+use pdf_lint::pdf_arlington;
 use pdf_lint::pdf_objects::{ObjectId, Span, Version};
 use pdf_lint::pdf_structure::pdf_crypt::Password;
 use pdf_lint::pdf_structure::read::{self as bytes, WithReading};
@@ -347,7 +347,8 @@ struct Setup {
     allow: Option<Allowances>,
     baseline: Option<Baseline>,
     /// The model the files are checked against, as the JSON report says:
-    /// its hash ([`Grammar::digest`]), 64 hex digits.
+    /// its hash ([`Grammar::digest`](pdf_arlington::Grammar::digest)), 64
+    /// hex digits.
     model: String,
 }
 
@@ -571,7 +572,8 @@ fn print(text: &str) {
 fn run(mut args: Args) -> Result<ExitCode> {
     // First, before an allowance's table, or anything else, reads it.
     if let Some(dir) = &args.model {
-        let model = Grammar::load(dir).with_context(|| format!("--model {}", dir.display()))?;
+        let model =
+            pdf_lint::grammar::load(dir).with_context(|| format!("--model {}", dir.display()))?;
         use_model(model).with_context(|| format!("--model {}", dir.display()))?;
     }
     if !args.extensions.is_empty() {
