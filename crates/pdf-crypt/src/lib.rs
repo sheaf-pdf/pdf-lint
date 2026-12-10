@@ -160,21 +160,38 @@ impl fmt::Debug for Dictionary {
         fn capped(bytes: &Option<Vec<u8>>) -> Option<Capped<'_>> {
             bytes.as_deref().map(Capped)
         }
+        // Every field bound, so that one added can't be left out.
+        let Dictionary {
+            filter,
+            v,
+            r,
+            length,
+            o,
+            u,
+            oe,
+            ue,
+            perms,
+            p,
+            encrypt_metadata,
+            crypt_filters,
+            stm_f,
+            str_f,
+        } = self;
         f.debug_struct("Dictionary")
-            .field("filter", &Capped(&self.filter))
-            .field("v", &self.v)
-            .field("r", &self.r)
-            .field("length", &self.length)
-            .field("o", &capped(&self.o))
-            .field("u", &capped(&self.u))
-            .field("oe", &capped(&self.oe))
-            .field("ue", &capped(&self.ue))
-            .field("perms", &capped(&self.perms))
-            .field("p", &self.p)
-            .field("encrypt_metadata", &self.encrypt_metadata)
-            .field("crypt_filters", &self.crypt_filters)
-            .field("stm_f", &capped(&self.stm_f))
-            .field("str_f", &capped(&self.str_f))
+            .field("filter", &Capped(filter))
+            .field("v", v)
+            .field("r", r)
+            .field("length", length)
+            .field("o", &capped(o))
+            .field("u", &capped(u))
+            .field("oe", &capped(oe))
+            .field("ue", &capped(ue))
+            .field("perms", &capped(perms))
+            .field("p", p)
+            .field("encrypt_metadata", encrypt_metadata)
+            .field("crypt_filters", crypt_filters)
+            .field("stm_f", &capped(stm_f))
+            .field("str_f", &capped(str_f))
             .finish()
     }
 }
@@ -197,9 +214,10 @@ impl fmt::Debug for CryptFilter {
     /// Bounded: as derived, but for each name, its first 64 bytes escaped,
     /// then its length.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let CryptFilter { name, method } = self;
         f.debug_struct("CryptFilter")
-            .field("name", &Capped(&self.name))
-            .field("method", &self.method.as_deref().map(Capped))
+            .field("name", &Capped(name))
+            .field("method", &method.as_deref().map(Capped))
             .finish()
     }
 }

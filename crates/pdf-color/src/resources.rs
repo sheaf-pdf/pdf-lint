@@ -41,10 +41,11 @@ pub struct Named<'o> {
 /// (`NameBytes`).
 impl fmt::Debug for Named<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Named { key, key_at, value } = self;
         f.debug_struct("Named")
-            .field("key", &crate::space::NameBytes(self.key))
-            .field("key_at", &self.key_at)
-            .field("value", &self.value)
+            .field("key", &crate::space::NameBytes(key))
+            .field("key_at", key_at)
+            .field("value", value)
             .finish()
     }
 }

@@ -434,10 +434,15 @@ impl fmt::Debug for Names<'_, '_> {
 /// The derive's output but for the name, bounded (`NameBytes`).
 impl fmt::Debug for Separation<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Separation {
+            name,
+            alternate,
+            tint,
+        } = self;
         f.debug_struct("Separation")
-            .field("name", &self.name.map(NameBytes))
-            .field("alternate", &self.alternate)
-            .field("tint", &self.tint)
+            .field("name", &name.map(NameBytes))
+            .field("alternate", alternate)
+            .field("tint", tint)
             .finish()
     }
 }
@@ -445,12 +450,19 @@ impl fmt::Debug for Separation<'_> {
 /// The derive's output but for the names, each bounded (`NameBytes`).
 impl fmt::Debug for DeviceN<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let DeviceN {
+            names,
+            components,
+            alternate,
+            tint,
+            attributes,
+        } = self;
         f.debug_struct("DeviceN")
-            .field("names", &Names(&self.names))
-            .field("components", &self.components)
-            .field("alternate", &self.alternate)
-            .field("tint", &self.tint)
-            .field("attributes", &self.attributes)
+            .field("names", &Names(names))
+            .field("components", components)
+            .field("alternate", alternate)
+            .field("tint", tint)
+            .field("attributes", attributes)
             .finish()
     }
 }
@@ -458,9 +470,10 @@ impl fmt::Debug for DeviceN<'_> {
 /// The derive's output but for the name, bounded (`NameBytes`).
 impl fmt::Debug for ColorantSpace<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let ColorantSpace { name, space } = self;
         f.debug_struct("ColorantSpace")
-            .field("name", &NameBytes(self.name))
-            .field("space", &self.space)
+            .field("name", &NameBytes(name))
+            .field("space", space)
             .finish()
     }
 }
@@ -469,9 +482,10 @@ impl fmt::Debug for ColorantSpace<'_> {
 /// (`NameBytes`).
 impl fmt::Debug for Process<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Process { space, components } = self;
         f.debug_struct("Process")
-            .field("space", &self.space)
-            .field("components", &Names(&self.components))
+            .field("space", space)
+            .field("components", &Names(components))
             .finish()
     }
 }
@@ -480,8 +494,9 @@ impl fmt::Debug for Process<'_> {
 /// the slice's iterator around them.
 impl fmt::Debug for Colorants<'_, '_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Colorants { names } = self;
         f.debug_struct("Colorants")
-            .field("names", &Names(self.names.as_slice()))
+            .field("names", &Names(names.as_slice()))
             .finish()
     }
 }

@@ -541,10 +541,11 @@ impl<'a> File<'a> {
 /// is: not the text, a whole table's.
 impl fmt::Debug for File<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let File { name, label, text } = self;
         f.debug_struct("File")
-            .field("name", &self.name)
-            .field("label", &self.label)
-            .field("text", &self.text.len())
+            .field("name", name)
+            .field("label", label)
+            .field("text", &text.len())
             .finish()
     }
 }

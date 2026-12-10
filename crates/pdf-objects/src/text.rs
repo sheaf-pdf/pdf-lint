@@ -58,11 +58,17 @@ impl fmt::Debug for Text {
     /// Bounded: as derived, but for the text and each tag, their first 64 bytes escaped, then
     /// their length.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Text {
+            text,
+            encoding,
+            languages,
+            quirks,
+        } = self;
         f.debug_struct("Text")
-            .field("text", &Capped(&self.text))
-            .field("encoding", &self.encoding)
-            .field("languages", &Tags(&self.languages))
-            .field("quirks", &self.quirks)
+            .field("text", &Capped(text))
+            .field("encoding", encoding)
+            .field("languages", &Tags(languages))
+            .field("quirks", quirks)
             .finish()
     }
 }
@@ -493,10 +499,15 @@ pub mod pdfium {
     impl fmt::Debug for Text {
         /// Bounded: as derived, the text written as its ISO counterpart's is.
         fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            let Text {
+                text,
+                encoding,
+                quirks,
+            } = self;
             f.debug_struct("Text")
-                .field("text", &super::Capped(&self.text))
-                .field("encoding", &self.encoding)
-                .field("quirks", &self.quirks)
+                .field("text", &super::Capped(text))
+                .field("encoding", encoding)
+                .field("quirks", quirks)
                 .finish()
         }
     }

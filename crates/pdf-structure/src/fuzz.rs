@@ -1616,9 +1616,10 @@ impl Drawn<'_> {
 #[cfg(any(test, feature = "insecure-test-writer"))]
 impl std::fmt::Debug for Drawn<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Drawn { data, counter } = self;
         f.debug_struct("Drawn")
-            .field("data", &self.data.len())
-            .field("counter", &self.counter)
+            .field("data", &data.len())
+            .field("counter", counter)
             .finish()
     }
 }
