@@ -731,7 +731,7 @@ fn checked_in_order(setup: &Setup, mut report: impl FnMut(Checked) -> bool) {
 /// option that asked for its newest alone.
 fn why(error: OpenError, args: &Args) -> String {
     let by = args.password.as_ref().map(|given| given.by);
-    match (error, by) {
+    match (&error, by) {
         (OpenError::Locked { .. }, None) => {
             "it needs a password: give it with --password-file or --password".to_string()
         }

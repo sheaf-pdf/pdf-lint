@@ -657,7 +657,6 @@ pub(super) enum Placement {
 
 impl Placement {
     /// The rule a finding of the kind breaks, where the check makes one.
-    #[cfg(any(test, fuzzing))]
     fn rule(self) -> Option<Rule> {
         match self {
             Placement::Page(..) | Placement::PageChain => Some(Rule::PageTree),
@@ -746,7 +745,6 @@ fn code(rule: Rule, kind: FaultKind) -> Code {
 
 /// The code of a finding of `kind`, where the check makes one
 /// ([`placement`]).
-#[cfg(any(test, fuzzing))]
 pub(super) fn found(kind: FaultKind) -> Option<Code> {
     placement(kind).rule().map(|rule| code(rule, kind))
 }

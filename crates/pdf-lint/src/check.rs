@@ -59,16 +59,16 @@
 //! Then each earlier revision's trailer (ISO 32000-2, 7.5.6), the newest
 //! first, as the newest is: a table's from `trailer 1`, the first's, a
 //! cross-reference stream's from its number. Each goes on to nothing
-//! indirect and marks nothing it refers to, as what a revision refers to
-//! is the file's where no later revision wrote it again, which the walk
-//! from the trailer checks. A reference in it to an object a later
-//! revision wrote over or freed is read as that revision had it, from the
-//! file as the revision was written, its bytes up to where it ends, where
-//! the check has the file's reading, as [`check`] of its bytes has, and is
-//! checked as its row asks; where it hasn't, or the object doesn't read
-//! there, what needs the object is counted as not made. To its predicates
-//! the file's length (`fn:FileSize`) is where its revision ends, where
-//! that's known, as the file was that long once the revision was written.
+//! indirect and marks nothing it refers to, as what a revision refers to is
+//! the file's where no later revision wrote it again, which the walk from
+//! the trailer checks. A reference in it to an object a later revision
+//! wrote over or freed is read as that revision had it, from the file as
+//! the revision was written, its bytes up to where it ends, and is checked
+//! as its row asks; where the revision's end isn't known, or the object
+//! doesn't read there, what needs the object is counted as not made. To its
+//! predicates the file's length (`fn:FileSize`) is where its revision ends,
+//! where that's known, as the file was that long once the revision was
+//! written.
 //!
 //! Then, of each object stream held, what it holds that it mustn't
 //! ([`Rule::Packed`]): what ISO 32000-2 7.5.7 keeps out of one, and in a
@@ -77,23 +77,23 @@
 //! pages.
 //!
 //! Then the content of each page, form, pattern and Type 3 glyph the walk
-//! reached, where the source gives streams' data decoded, as a file's
-//! reading does: each unit of it read once, within
-//! [`Options::content_budget`], as PDFium reads content, and held to ISO
-//! 32000-2 where it's held: its `q`s and `Q`s balanced ([`Rule::Balance`]),
-//! its marked content ended ([`Rule::Marked`]), each operator where it may
-//! be used ([`Rule::Operator`]) and with the operands it takes
+//! reached, its streams' data decoded as the file's reading gives it: each
+//! unit of it read once, within [`Options::content_budget`], as PDFium
+//! reads content, and held to ISO 32000-2 where it's held: its `q`s and
+//! `Q`s balanced ([`Rule::Balance`]), its marked content ended
+//! ([`Rule::Marked`]), each operator where it may be used
+//! ([`Rule::Operator`]) and with the operands it takes
 //! ([`Rule::Operands`]), each resource name it uses in its resources
 //! ([`Rule::Resource`]), and read as ISO reads it, to its end
 //! ([`Rule::Content`]). One that isn't read is counted as not checked: its
 //! data not given, or past the budget or what's read of one unit, or not
 //! decoded cleanly, but for a Flate checksum alone, which is read past and
-//! found as the reader's ([`Rule::Reader`]); or, where it
-//! may hold an inline image, the color spaces it may use, or its resources,
-//! not read for the reader's own reason, so that where an image's data
-//! ends can't be told. Then what the resources of the content read hold
-//! that none of it uses ([`Rule::Unused`]), when asked for
-//! ([`Options::unused`]), else counted only ([`Report::unused`]).
+//! found as the reader's ([`Rule::Reader`]); or, where it may hold an
+//! inline image, the color spaces it may use, or its resources, not read
+//! for the reader's own reason, so that where an image's data ends can't be
+//! told. Then what the resources of the content read hold that none of it
+//! uses ([`Rule::Unused`]), when asked for ([`Options::unused`]), else
+//! counted only ([`Report::unused`]).
 //!
 //! The common structures are read through pdf-semantics: before the walk,
 //! the page tree (ISO 32000-2, 7.7.3), by ISO's rules and by PDFium's, from
@@ -102,65 +102,61 @@
 //! content, what ISO's walk told of the tree that the walk can't say a
 //! [`Rule::PageTree`] finding, then each name and number tree the walk
 //! reached in the newest revision (7.9.6, 7.9.7), from its root, what that
-//! tells of it that the walk doesn't say a [`Rule::Tree`] finding; each kind
-//! once in each object it's in, at its first place there, with how many
-//! times, and a tree not read whole for what isn't the file's fault, or
-//! with what a check reads that a password or a cap keeps unread, counted
-//! as not checked. Between the two, where PDFium's pages part from ISO's,
-//! a viewer's reading, not ISO 32000-2's, is a [`Rule::Viewer`] finding,
-//! each kind once in a file; where an object of the page tree doesn't
-//! read, or a password or a cap stops PDFium's walk alone, the two aren't
-//! set side by side, which is counted as not checked.
-//! Last, the catalog's XMP packet, as it's read for the extensions the
-//! file declares (14.3.2): its metadata stream's data decrypted and
-//! decoded through its filters, where the source gives that, as a reading
-//! does, else the packet a document holds in plain view. What that read
-//! tells of it, and XML that stops it, a [`Rule::Xmp`] finding in its
-//! metadata stream, at the bytes in its data, each kind once; a packet
-//! longer, deeper or binding more namespaces at once than is read counted
-//! as not checked, as is one whose stream isn't known, and one not read for
-//! what isn't the file's fault, its stream's data not given whole or the
-//! way to it not read.
+//! tells of it that the walk doesn't say a [`Rule::Tree`] finding; each
+//! kind once in each object it's in, at its first place there, with how
+//! many times, and a tree not read whole for what isn't the file's fault,
+//! or with what a check reads that a password or a cap keeps unread,
+//! counted as not checked. Between the two, where PDFium's pages part from
+//! ISO's, a viewer's reading, not ISO 32000-2's, is a [`Rule::Viewer`]
+//! finding, each kind once in a file; where an object of the page tree
+//! doesn't read, or a password or a cap stops PDFium's walk alone, the two
+//! aren't set side by side, which is counted as not checked. Last, the
+//! catalog's XMP packet, as it's read for the extensions the file declares
+//! (14.3.2): its metadata stream's data, decrypted and decoded through its
+//! filters. What that read tells of it, and XML that stops it, a
+//! [`Rule::Xmp`] finding in its metadata stream, at the bytes in its data,
+//! each kind once; a packet longer, deeper or binding more namespaces at
+//! once than is read counted as not checked, as is one whose stream isn't
+//! known, and one not read for what isn't the file's fault, its stream's
+//! data not given whole or the way to it not read.
 //!
 //! Then each color space and font the walk reached in the newest revision,
 //! as one of the model's color space or font tables, is read again, in the
 //! order it reached them: each space through pdf-color, as ISO 32000-2 has
 //! it (8.6), and each font through pdf-fonts, for its text, no program read
-//! (9.5 to 9.10), its streams decoded where the source gives their data,
-//! within [`Options::font_budget`]. What a space's read tells that the walk
-//! can't say, where it found nothing by the model's rules in that object at
-//! that key, is a [`Rule::ColorSpace`] finding, and what a font's tells a
-//! [`Rule::Font`] finding, each kind once in each object it's in, at its
-//! first place there, with how many times; a space or a font not read whole
-//! for a password or a cap, or a font past the budget, is counted as not
-//! checked. The fonts a descriptor's `/CapHeight` is asked of are read
-//! before the walk, within the same budget, each once: a TrueType font, or
-//! a Type 0 font's first descendant, whose descriptor lacks it, which ISO
-//! 32000-2 requires of a font with Latin characters (9.8.1, Table 120). It
-//! has them where a code it draws has a letter of the Latin script in its
-//! text; the predicates read that (`fn:FontHasLatinChars`), and where the
-//! fonts don't say, a `/ToUnicode` not read among it, it's counted as not
-//! checked, as before. The model's colorant functions read a DeviceN
-//! space's names and a halftone's keys as pdf-color reads a colorant's
-//! name.
+//! (9.5 to 9.10), its streams decoded within [`Options::font_budget`]. What
+//! a space's read tells that the walk can't say, where it found nothing by
+//! the model's rules in that object at that key, is a [`Rule::ColorSpace`]
+//! finding, and what a font's tells a [`Rule::Font`] finding, each kind
+//! once in each object it's in, at its first place there, with how many
+//! times; a space or a font not read whole for a password or a cap, or a
+//! font past the budget, is counted as not checked. The fonts a
+//! descriptor's `/CapHeight` is asked of are read before the walk, within
+//! the same budget, each once: a TrueType font, or a Type 0 font's first
+//! descendant, whose descriptor lacks it, which ISO 32000-2 requires of a
+//! font with Latin characters (9.8.1, Table 120). It has them where a code
+//! it draws has a letter of the Latin script in its text; the predicates
+//! read that (`fn:FontHasLatinChars`), and where the fonts don't say, a
+//! `/ToUnicode` not read among it, it's counted as not checked, as before.
+//! The model's colorant functions read a DeviceN space's names and a
+//! halftone's keys as pdf-color reads a colorant's name.
 //!
-//! Then, where the check has the file's reading, as [`check`] has,
-//! whether a file that says it's linearized holds (ISO 32000-2, Annex F),
-//! as pdf-linearize's check judges it from the file's bytes: its sections,
-//! its hint tables, its first page and what each page reaches, held to
-//! what they say of each other. What a reader relying on the file gets
-//! wrong is a [`Rule::Linearization`] finding, and so is a departure from
-//! Annex F that readers get past when asked for ([`Options::departures`]),
-//! else it's counted only ([`Report::departures`]): each kind once, in the
-//! linearization dictionary's object, at its first place, with how many
-//! times. What it says of the dictionary's values gives way to what the
-//! walk found there by the model's rules. A file linearized as first
-//! written, its `/L` its first revision's length, and updated after, has
-//! that found, in the newest trailer ([`Rule::Updated`]), as an update
-//! voids a linearization (F.1), and its linearization as first written
-//! judged as a linearized file's is, of the file's bytes up to `/L` read as
-//! a file of their own. Whether the linearization holds is
-//! [`Report::linearized`].
+//! Then whether a file that says it's linearized holds (ISO 32000-2, Annex
+//! F), as pdf-linearize's check judges it from the file's bytes: its
+//! sections, its hint tables, its first page and what each page reaches,
+//! held to what they say of each other. What a reader relying on the file
+//! gets wrong is a [`Rule::Linearization`] finding, and so is a departure
+//! from Annex F that readers get past when asked for
+//! ([`Options::departures`]), else it's counted only
+//! ([`Report::departures`]): each kind once, in the linearization
+//! dictionary's object, at its first place, with how many times. What it
+//! says of the dictionary's values gives way to what the walk found there
+//! by the model's rules. A file linearized as first written, its `/L` its
+//! first revision's length, and updated after, has that found, in the
+//! newest trailer ([`Rule::Updated`]), as an update voids a linearization
+//! (F.1), and its linearization as first written judged as a linearized
+//! file's is, of the file's bytes up to `/L` read as a file of their own.
+//! Whether the linearization holds is [`Report::linearized`].
 //!
 //! A file is checked under the extensions it declares, as the model
 //! names them, from its trailer's `/Root` and its catalog's XMP packet: what's
@@ -271,8 +267,6 @@ pub use code::Code;
 #[cfg(any(test, fuzzing))]
 pub(crate) use code::held as codes_held;
 pub use model::{Digest, Model};
-#[cfg(any(test, fuzzing))]
-pub(crate) use open::check_under;
 pub use open::{OpenError, Password, Snippets, check, file_version};
 use own::{ObjectRef, Own};
 use reading::{Readings, Reads};
@@ -318,6 +312,16 @@ pub const CONTENT_BUDGET: usize = 2 << 30;
 /// and it's counted as not checked.
 pub const FONT_BUDGET: usize = 256 << 20;
 
+/// How many bytes one stream of a file may decode to, unless
+/// [`Options::stream_bytes`] says another: 256 MiB, the reader's own
+/// default.
+pub const STREAM_BYTES: usize = Bounds::DEFAULT.stream_bytes;
+
+/// How many bytes of the streams it decodes to read a file the file's
+/// reading keeps in all, unless [`Options::memory`] says another: 2 GiB,
+/// the reader's own default.
+pub const MEMORY: usize = Bounds::DEFAULT.memory;
+
 /// What the predicates read the file's trees within, a budget of these each
 /// walk they keep the result of (a name tree's, the form's fields' or the
 /// structure tree's): 1,000,000 nodes of work, and 16 MiB of memory, of the
@@ -342,11 +346,10 @@ pub enum Made {
 
 /// The objects held to the grammar: what a writer wrote. The trailer as
 /// written is always held, as [`Made::Merged`]. An earlier revision's
-/// trailer is held as merged too, however the
-/// objects are made: each one with every object ([`Hold::All`]); with some
-/// ([`Hold::Only`]), a cross-reference stream's where its number is among
-/// them, as a hold names objects by number, and a table's never, as it
-/// has no number.
+/// trailer is held as merged too, however the objects are made: each one
+/// with every object ([`Hold::All`]); with some ([`Hold::Only`]), a
+/// cross-reference stream's where its number is among them, as a hold names
+/// objects by number, and a table's never, as it has no number.
 ///
 /// Exhaustive on purpose: a hold is every object or the ones it names, so
 /// a match on both is checked by the compiler; another would be a breaking
@@ -535,6 +538,22 @@ pub struct Options {
     /// budget ran out is found ([`Rule::Font`]), and it's counted as not
     /// checked.
     pub font_budget: Option<usize>,
+    /// How many bytes one stream of the file may decode to: none for
+    /// [`STREAM_BYTES`]. One that decodes to more is cut off there. Of an
+    /// object stream or a cross-reference stream, which the reader decodes
+    /// to read the file, that's the reader's finding ([`Rule::Reader`]),
+    /// and the objects past the cut aren't read; of content, a font's
+    /// stream or the XMP packet, which a check decodes, it's counted as
+    /// not checked.
+    pub stream_bytes: Option<usize>,
+    /// How many bytes of the streams the reader decodes to read the file,
+    /// its object streams and cross-reference streams, the file's reading
+    /// keeps in all: none for [`MEMORY`]. One that decodes past them is cut
+    /// off, as one past [`Options::stream_bytes`] is. An earlier revision
+    /// read for its trailer's check is read under a 64th of it. What a
+    /// check decodes isn't kept, and has budgets of its own
+    /// ([`Options::content_budget`], [`Options::font_budget`]).
+    pub memory: Option<usize>,
 }
 
 /// A check against the embedded model ([`Model::embedded`]), of the whole
@@ -542,8 +561,8 @@ pub struct Options {
 /// exempt, no paths recorded, each object as each table it's reached as, a
 /// key the model doesn't list found in built objects alone, and
 /// deprecations, unused resources and a linearization's departures counted
-/// only, under the extensions the file declares, within the budgets'
-/// defaults.
+/// only, under the extensions the file declares, within the budgets' and
+/// the reading's bounds' defaults.
 impl Default for Options {
     fn default() -> Options {
         Options {
@@ -561,6 +580,8 @@ impl Default for Options {
             extensions: BTreeSet::new(),
             content_budget: None,
             font_budget: None,
+            stream_bytes: None,
+            memory: None,
         }
     }
 }
@@ -1593,15 +1614,15 @@ impl Linearized {
 /// What's read of streams is what `source` gives. Content is read from the
 /// reader's own account of a stream's decode, every fault of it
 /// ([`Source::decoded_within`]), a stream whose only fault is its Flate
-/// checksum read whole ([`checksummed`]), which a file's reading gives, and a
-/// document read beside it ([`WithReading`]), and a document alone
+/// checksum read whole ([`checksummed`]), which a file's reading gives, and
+/// a document read beside it ([`WithReading`]), and a document alone
 /// doesn't: of one, no content is read, which [`Report::content`] says, as
 /// 0. So is the catalog's XMP packet, decrypted and decoded through its
 /// filters; of a document alone, the packet it holds in plain view,
 /// unfiltered and not encrypted, as one read from a file holds it and one
 /// made in memory is given it
-/// ([`extension::declared`](crate::extension::declared)). A font's streams
-/// are read as a viewer takes them
+/// ([`extension::read`](crate::extension::read)). A font's streams are read
+/// as a viewer takes them
 /// ([`Streams::decoded`](pdf_objects::Streams::decoded)), which a document
 /// gives of each stream it holds as bytes, as one made in memory holds
 /// them, and not of a stream whose data is where its file wrote it, as a
@@ -1620,17 +1641,18 @@ pub(crate) fn check_source(source: &dyn Source, hold: &Hold, options: &Options) 
     check_in(source, None, hold, options)
 }
 
-/// [`check_source`] of `file`, and what only its reading gives a check: in an
-/// earlier revision's trailer (ISO 32000-2, 7.5.6), what that revision had
-/// at a number a later revision wrote over or freed, read from the file as
-/// the revision was written, its bytes up to where it ends
-/// ([`Revision::end`]), as [`Reading::prefix`](crate::bytes::Reading::prefix)
-/// opens them; so its type, and what follows from it, is checked, where
-/// [`check_source`] counts it as not checked. Each revision's is opened the first
-/// time one of its objects is asked for, and dropped once its trailer's
-/// walk is over, what was asked of it kept for the check: at most
-/// 256 of them, the newest first, their cross-reference entries in all at
-/// most four times what the file's reading may list
+/// [`check_source`] of `file`, and what only its reading gives a check: in
+/// an earlier revision's trailer (ISO 32000-2, 7.5.6), what that revision
+/// had at a number a later revision wrote over or freed, read from the file
+/// as the revision was written, its bytes up to where it ends
+/// ([`Revision::end`]), as
+/// [`Reading::prefix`](crate::bytes::Reading::prefix) opens them; so its
+/// type, and what follows from it, is checked, where [`check_source`]
+/// counts it as not checked. Each revision's is opened the first time one
+/// of its objects is asked for, and dropped once its trailer's walk is
+/// over, what was asked of it kept for the check: at most 256 of them, the
+/// newest first, their cross-reference entries in all at most four times
+/// what the file's reading may list
 /// ([`Reading::listable`](crate::bytes::Reading::listable)), each under the
 /// file's reading's bounds but a 64th of its memory
 /// ([`Bounds::memory`](crate::bytes::Bounds::memory)), so that what they
@@ -2174,6 +2196,11 @@ pub(crate) enum ReadPlacement {
     /// Not found: bytes before the header, which ISO 32000-2 allows
     /// (7.5.2), and which the reader reads past.
     Allowed,
+    /// A [`Rule::Reader`] finding too, of a kind the reader tells only of
+    /// a document that a decoder decrypted for it, which only tests give
+    /// one: no check of a file's bytes finds it, so its code isn't among
+    /// those a finding of a file can have ([`Code::all`]).
+    Decoded,
     /// A kind no arm of [`read_placement`] names, which a test fails on:
     /// found, as [`ReadPlacement::Found`].
     Unplaced,
@@ -2222,9 +2249,8 @@ pub(crate) fn read_placement(kind: FaultKind) -> ReadPlacement {
         | K::Decode
         | K::Decrypt
         | K::Inside
-        | K::Strings
-        | K::Ciphertext
-        | K::Undecrypted => ReadPlacement::Found,
+        | K::Strings => ReadPlacement::Found,
+        K::Ciphertext | K::Undecrypted => ReadPlacement::Decoded,
         _ => ReadPlacement::Unplaced,
     }
 }
@@ -2235,19 +2261,31 @@ fn read_code(kind: FaultKind) -> Code {
     Code::kind(Rule::Reader, kind.name())
 }
 
-/// The code of a finding of `kind`, where the check makes one
+/// The code of a finding of `kind`, where the check of a file makes one
 /// ([`read_placement`]).
-#[cfg(any(test, fuzzing))]
 pub(crate) fn found_read(kind: FaultKind) -> Option<Code> {
-    (read_placement(kind) != ReadPlacement::Allowed).then(|| read_code(kind))
+    let found = matches!(
+        read_placement(kind),
+        ReadPlacement::Found | ReadPlacement::Unplaced
+    );
+    found.then(|| read_code(kind))
+}
+
+/// The codes of the reader's kinds that only a document a decoder read for
+/// it has ([`ReadPlacement::Decoded`]), which a check of one, as the
+/// crate's tests make, may find beside those of a file's.
+#[cfg(any(test, fuzzing))]
+pub(crate) fn decoded_alone() -> impl Iterator<Item = Code> {
+    let kinds = FaultKind::ALL.iter().copied();
+    let decoded = kinds.filter(|&kind| read_placement(kind) == ReadPlacement::Decoded);
+    decoded.map(read_code)
 }
 
 /// What the check does with one of what ISO 32000-2 keeps out of an
 /// object stream, pdf-structure's list ([`packed_placement`]). The check
 /// tells each itself, of an object stream's members, so nothing it does
-/// turns on one's placement: it's what the tests and the fuzz target hold
-/// the list, and the codes a finding can have, to.
-#[cfg(any(test, fuzzing))]
+/// turns on one's placement: it's what the codes a finding can have
+/// ([`Code::all`]) are made from, and what the tests hold the list to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PackedPlacement {
     /// A [`Rule::Packed`] finding of a member the check tells is one, in
@@ -2267,7 +2305,6 @@ pub(crate) enum PackedPlacement {
 
 /// What the check does with `kind`, each of the list named: one it gains
 /// is [`PackedPlacement::Unplaced`] until it's named here.
-#[cfg(any(test, fuzzing))]
 pub(crate) fn packed_placement(kind: KeptOut) -> PackedPlacement {
     match kind {
         KeptOut::Stream
@@ -2289,7 +2326,6 @@ fn packed_code(kind: KeptOut) -> Code {
 
 /// The code of a finding of `kind`, where the check makes one in the
 /// list's words ([`packed_placement`]).
-#[cfg(any(test, fuzzing))]
 pub(crate) fn found_packed(kind: KeptOut) -> Option<Code> {
     (packed_placement(kind) == PackedPlacement::Found).then(|| packed_code(kind))
 }
@@ -7276,7 +7312,7 @@ mod tests {
         assert!(debug.contains("passwords: [Password(..)]"), "{debug}");
         assert!(debug.len() < BOUND, "{} bytes: {debug}", debug.len());
         let locked = open::check(&file, &Hold::All(Made::Built), &Options::default());
-        assert_eq!(locked, Err(OpenError::Locked { given: false }));
+        assert!(matches!(locked, Err(OpenError::Locked { given: false })));
         let report = open::check(&file, &Hold::All(Made::Built), &options).unwrap();
         let mut snippets = Snippets::new(&file, &options);
         let lines: Vec<_> = (report.findings.iter()).map(|f| snippets.line(f)).collect();

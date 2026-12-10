@@ -11,8 +11,10 @@
 //! before a check meets it.
 
 use std::borrow::Cow;
+use std::collections::BTreeSet;
 use std::fmt;
 use std::hash::Hash;
+use std::sync::OnceLock;
 
 use super::Rule;
 
@@ -44,8 +46,15 @@ use super::Rule;
 /// fault that holds another crate's fault says that one's (`reader/parse`
 /// is every fault the parser tells of an object).
 ///
-/// Made only by a check. It prints as its text ([`Code::as_str`]).
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+/// [`Code::all`] lists them, as this version of the crate has them. From
+/// one version to the next a code stays as it is: one renamed, or no
+/// longer given, is a breaking change of this crate's, made only in a
+/// release that may break and named in its changelog, whichever crate
+/// renamed the kind; a code that comes, with a rule or a kind, is not.
+///
+/// Made only by a check. It prints as its text ([`Code::as_str`]), and
+/// orders as its text does.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Code(Cow<'static, str>);
 
 impl Code {
@@ -53,6 +62,32 @@ impl Code {
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    /// Every code a finding of a file can have, in their order, each once:
+    /// each rule's name, but of a rule whose every finding has a kind's (a
+    /// color space's, a font's, the page tree's, the reader's and a
+    /// linearization's), and the code of each kind of fault a check finds.
+    /// Made once, when first asked for.
+    ///
+    /// ```
+    /// use pdf_lint::Code;
+    ///
+    /// let codes: Vec<&str> = Code::all().iter().map(Code::as_str).collect();
+    /// assert!(codes.is_sorted());
+    /// for code in ["missing", "font/widths-length", "content/stop/string"] {
+    ///     assert!(codes.contains(&code));
+    /// }
+    /// // Every finding in a font's reader's words has its kind's code.
+    /// assert!(!codes.contains(&"font"));
+    /// ```
+    #[must_use]
+    pub fn all() -> &'static [Code] {
+        static ALL: OnceLock<Vec<Code>> = OnceLock::new();
+        ALL.get_or_init(|| {
+            let codes: BTreeSet<Code> = every().into_iter().collect();
+            codes.into_iter().collect()
+        })
     }
 
     /// `rule`'s name alone: of a finding by the model's rules, in the
@@ -128,7 +163,6 @@ impl Kinded for pdf_linearize::check::Finding {
 /// Whether every finding of `rule` is in the words of a crate's fault, so
 /// that each has a kind's code and none the rule's name alone: a color
 /// space's, a font's, the page tree's, the reader's and a linearization's.
-#[cfg(any(test, fuzzing))]
 fn of_kinds_alone(rule: Rule) -> bool {
     matches!(
         rule,
@@ -136,12 +170,11 @@ fn of_kinds_alone(rule: Rule) -> bool {
     )
 }
 
-/// Every code a finding can have, in no order: each rule's name, but of a
-/// rule whose every finding has a kind's ([`of_kinds_alone`]), and the code
-/// of each kind a placement says is found. Not held to one each: the test
-/// that makes the list fails on a code given twice.
-#[cfg(any(test, fuzzing))]
-pub(crate) fn every() -> Vec<Code> {
+/// Every code a finding of a file can have, in no order ([`Code::all`]
+/// sorts them): each rule's name, but of a rule whose every finding has a
+/// kind's ([`of_kinds_alone`]), and the code of each kind a placement says
+/// is found. Not held to one each: a test fails on a code given twice.
+fn every() -> Vec<Code> {
     use super::{color, content, fonts, linearization, structure};
 
     let rules = Rule::ALL.iter().filter(|&&rule| !of_kinds_alone(rule));
@@ -166,15 +199,14 @@ pub(crate) fn every() -> Vec<Code> {
 }
 
 /// Holds each of `findings` to its code: its rule's name, or that, `/` and
-/// more, and one of [`every`]'s. A check's tests and the fuzz target hold
-/// every report a check makes to it.
+/// more, and one of [`Code::all`]'s, or, of a document a decoder read for
+/// the reader, as only the crate's tests check one, one of the reader's
+/// kinds that only such a document has
+/// ([`decoded_alone`](super::decoded_alone)). A check's tests and the fuzz
+/// target hold every report a check makes to it.
 #[cfg(any(test, fuzzing))]
 pub(crate) fn held(findings: &[super::Finding]) {
-    use std::collections::HashSet;
-    use std::sync::OnceLock;
-
-    static LISTED: OnceLock<HashSet<Code>> = OnceLock::new();
-    let listed = LISTED.get_or_init(|| every().into_iter().collect());
+    let listed = Code::all();
     for finding in findings {
         let (code, rule) = (finding.code.as_str(), finding.rule.name());
         let more = code.strip_prefix(rule);
@@ -183,7 +215,8 @@ pub(crate) fn held(findings: &[super::Finding]) {
             "{finding}: its code, {code}, isn't its rule's"
         );
         assert!(
-            listed.contains(&finding.code),
+            listed.binary_search(&finding.code).is_ok()
+                || super::decoded_alone().any(|decoded| decoded == finding.code),
             "{finding}: its code, {code}, isn't one a finding can have"
         );
     }
@@ -194,7 +227,6 @@ mod tests {
     //! Every kind of every crate's faults is placed, and the codes a
     //! finding can have are the list the crate keeps beside its sources.
 
-    use std::collections::BTreeSet;
     use std::fmt::Debug;
     use std::path::Path;
 
@@ -267,8 +299,8 @@ mod tests {
 
     /// The codes a finding can have, sorted, a line each.
     fn listed() -> String {
-        let codes: BTreeSet<String> = every().iter().map(Code::to_string).collect();
-        codes.into_iter().map(|code| code + "\n").collect()
+        let codes = Code::all().iter();
+        codes.map(|code| format!("{code}\n")).collect()
     }
 
     /// No two kinds of finding have one code: content's faults and what
@@ -289,17 +321,29 @@ mod tests {
         assert_eq!(text(&stop).as_deref(), Some("content/stop/hex-string"));
     }
 
-    /// The codes are those `codes.txt`, beside the crate's manifest, lists,
-    /// sorted, a line each: a kind renamed, added or placed otherwise
-    /// changes the list, and is seen here. Where they differ, the list as
-    /// it is now is printed, to put in the file once the change is meant.
-    /// Read when the test runs, as the file isn't among the crate's
-    /// sources.
+    /// The codes ([`Code::all`]) are those `codes.txt`, beside the crate's
+    /// manifest, lists, sorted, a line each: a kind renamed, added or
+    /// placed otherwise changes the list, and is seen here. Where they
+    /// differ, the list as it is now is printed, to put in the file once
+    /// the change is meant. Read when the test runs, as the file isn't
+    /// among the crate's sources. The list is each code once, in order,
+    /// and has none of the reader's kinds that only a document a decoder
+    /// read for it has, which no check of a file gives.
     #[test]
     fn the_codes_are_those_listed() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("codes.txt");
         let kept = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path:?}: {e}"));
+        // As checked out, whatever its line endings.
+        let kept = kept.replace("\r\n", "\n");
         let now = listed();
+        let all = Code::all();
+        assert!(all.windows(2).all(|pair| pair[0] < pair[1]), "{all:?}");
+        let decoded: Vec<Code> = super::super::decoded_alone().collect();
+        let texts: Vec<&str> = decoded.iter().map(Code::as_str).collect();
+        assert_eq!(texts, ["reader/ciphertext", "reader/undecrypted"]);
+        for code in &decoded {
+            assert!(!all.contains(code), "{code}");
+        }
         assert!(
             kept == now,
             "{path:?} isn't the codes a finding can have, which are:\n{now}"

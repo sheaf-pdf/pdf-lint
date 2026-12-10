@@ -31,13 +31,18 @@
 //!   ([`Model::embedded`]), or one read from a folder of its tables
 //!   ([`Model::load`]); any number in one process, each check against the
 //!   one its options name.
+//! - [`Finding::code`] is a finding's [`Code`], a name for the kind of
+//!   thing it says, which stays as it is where its value's words may
+//!   change: `missing`, `font/widths-length`. [`Code::all`] lists them.
 //! - [`Snippets`] gives the bytes each finding is at, as the text report
 //!   shows them.
 //!
 //! The API names no other crate's types: an object's reference, a PDF
 //! version and a span of bytes are this crate's own ([`ObjectRef`],
 //! [`Version`], [`Span`]), a file is its bytes, and an error under one of
-//! this crate's is reached as its `source()`.
+//! this crate's is reached as its `source()`, as any error: its type isn't
+//! this crate's API. Every type of a report and of a check's options is at
+//! the crate's root.
 //!
 //! # Example
 //!
@@ -166,9 +171,9 @@ pub mod grammar {
         /// The tables don't make a model: a table's name holds a tab or a
         /// line break, said before its file is read, or a table breaks a
         /// rule of the model's files, said after its path, with its line.
-        /// The error is the model's reader's, as it is, its words and its
-        /// source, held as any error is: no type of another crate is this
-        /// crate's API.
+        /// The error is the model's reader's, its words and its source,
+        /// held as any error is: its type is no part of this crate's API,
+        /// which names no other crate's, so it's to print, not to downcast.
         #[error(transparent)]
         Model(Box<dyn std::error::Error + Send + Sync>),
         /// The model lacks a table the checker reads by name ([`NAMED`]).
@@ -188,9 +193,10 @@ pub mod grammar {
 }
 
 /// The extensions a file declares, read from a
-/// [`Source`](pdf_structure::Source) ([`declared`](extension::declared)),
-/// as pdf-arlington's [`extension`](pdf_arlington::extension) reads them.
-/// Those a model names are [`Model::extensions`]'s.
+/// [`Source`](pdf_structure::Source) with what its XMP packet tells
+/// ([`read`](extension::read)), as pdf-arlington's
+/// [`extension`](pdf_arlington::extension) reads them. Those a model names
+/// are [`Model::extensions`]'s.
 pub(crate) mod extension {
     use std::collections::BTreeSet;
 
@@ -199,19 +205,32 @@ pub(crate) mod extension {
     use crate::check::{Packet, read_packet};
     use crate::source::Source;
 
-    /// The extensions `source` declares, as the model names them, from its
-    /// trailer's `/Root` and its catalog's XMP packet, as pdf-arlington's
-    /// [`declared`](pdf_arlington::extension::declared) reads them. The
-    /// packet is read as XML by [`pdf_semantics::xmp::read`], so a claim is
-    /// one in the namespace it's bound to; what a packet claims before
-    /// anything that stops the read counts.
+    /// The extensions `source` declares alone ([`read`]'s), for the tests
+    /// that ask no more of it.
+    #[cfg(test)]
+    pub(crate) fn declared(source: &dyn Source) -> BTreeSet<String> {
+        read(source).0
+    }
+
+    /// What `source`'s metadata says, its packet read once
+    /// ([`read_packet`]): the extensions it declares, as the model names
+    /// them, from its trailer's `/Root` and its catalog's XMP packet, as
+    /// pdf-arlington's [`declared`](pdf_arlington::extension::declared)
+    /// reads them; and the packet as read: the catalog's metadata stream
+    /// it's the data of, where that's known
+    /// ([`metadata_stream`](pdf_semantics::xmp::metadata_stream)), what
+    /// [`xmp::read`](pdf_semantics::xmp::read) told of it, kept, each place
+    /// naming that stream, at bytes of its data, and what stopped the read,
+    /// if anything did, after which nothing counts; or why it isn't read.
+    /// The packet is read as XML, so a claim is one in the namespace it's
+    /// bound to; what a packet claims before anything that stops the read
+    /// counts.
     ///
     /// Which packet is read depends on the source. Where it gives the
     /// reader's own account of a stream's data ([`Source::decoded_within`]),
     /// as a file's reading does, it's the data of the catalog's metadata
-    /// stream ([`metadata_stream`](pdf_semantics::xmp::metadata_stream)),
-    /// decrypted and decoded through its filters, as content is read: one
-    /// whose only fault is its Flate checksum is read whole
+    /// stream, decrypted and decoded through its filters, as content is
+    /// read: one whose only fault is its Flate checksum is read whole
     /// ([`checksummed`](crate::check::checksummed)), and one whose data
     /// doesn't come whole (another fault, filters the reader doesn't take,
     /// a password, the reader's own cap on a stream's data) claims nothing.
@@ -220,22 +239,6 @@ pub(crate) mod extension {
     /// encrypted ([`Source::metadata`]), as one read from a file holds it
     /// and one made in memory is given it
     /// ([`Document::set_metadata`](pdf_structure::Document::set_metadata)).
-    #[cfg(test)]
-    #[must_use]
-    pub(crate) fn declared(source: &dyn Source) -> BTreeSet<String> {
-        read(source).0
-    }
-
-    /// What `source`'s metadata says, its packet read once
-    /// ([`read_packet`]): the extensions it declares, as the model names
-    /// them, from its trailer's `/Root` and its catalog's XMP packet; and
-    /// the packet as read: the catalog's
-    /// metadata stream it's the data of, where that's known
-    /// ([`metadata_stream`](pdf_semantics::xmp::metadata_stream)), what
-    /// [`xmp::read`](pdf_semantics::xmp::read) told of it, kept,
-    /// each place naming that stream, at bytes of its data, and what
-    /// stopped the read, if anything did, after which nothing counts; or
-    /// why it isn't read.
     pub(crate) fn read(source: &dyn Source) -> (BTreeSet<String>, Packet) {
         let resolve = |id| source.get(id).ok().cloned();
         let trailer = source.trailer().dict();

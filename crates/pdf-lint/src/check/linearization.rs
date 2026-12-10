@@ -241,7 +241,6 @@ fn code(kind: FindingKind) -> Code {
 
 /// The code of a finding of `kind`, where the check makes one
 /// ([`placement`]): of all but what isn't judged.
-#[cfg(any(test, fuzzing))]
 pub(super) fn found(kind: FindingKind) -> Option<Code> {
     (placement(kind) != Placement::Unjudged).then(|| code(kind))
 }

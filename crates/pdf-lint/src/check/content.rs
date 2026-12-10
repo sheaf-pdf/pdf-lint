@@ -515,9 +515,9 @@ enum Read {
 /// ISO 32000-2 reads content otherwise ([`placement`]), or of its error, what
 /// stops a read ([`stop_placement`]). The check finds every kind a read of
 /// its own tells, whichever it is, so nothing it does turns on a kind's
-/// placement: it's what the tests and the fuzz target hold a kind, and the
-/// codes a finding can have, to.
-#[cfg(any(test, fuzzing))]
+/// placement: it's what the codes a finding can have
+/// ([`Code::all`](super::Code::all)) are made from, and what the tests
+/// hold a kind to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Placement {
     /// A place ISO 32000-2 reads the content otherwise than PDFium does: a
@@ -540,7 +540,6 @@ pub(super) enum Placement {
 /// What the check does with `kind`, each kind of pdf-content-streams'
 /// faults named: one its list gains is [`Placement::Unplaced`] until it's
 /// named here.
-#[cfg(any(test, fuzzing))]
 pub(super) fn placement(kind: FaultKind) -> Placement {
     use FaultKind as K;
     match kind {
@@ -574,7 +573,6 @@ pub(super) fn placement(kind: FaultKind) -> Placement {
 /// What the check does with `kind` of what stops a read, each kind of
 /// pdf-content-streams' errors named: one its list gains is
 /// [`Placement::Unplaced`] until it's named here.
-#[cfg(any(test, fuzzing))]
 pub(super) fn stop_placement(kind: ErrorKind) -> Placement {
     use ErrorKind as K;
     match kind {
@@ -606,14 +604,12 @@ fn stop_code(kind: ErrorKind) -> Code {
 
 /// The code of a finding of `kind`, where the check makes one
 /// ([`placement`]).
-#[cfg(any(test, fuzzing))]
 pub(super) fn found(kind: FaultKind) -> Option<Code> {
     (placement(kind) != Placement::Unread).then(|| code(kind))
 }
 
 /// The code of a finding of `kind`, what stops a read, where the check
 /// makes one ([`stop_placement`]).
-#[cfg(any(test, fuzzing))]
 pub(super) fn found_stop(kind: ErrorKind) -> Option<Code> {
     (stop_placement(kind) != Placement::Unread).then(|| stop_code(kind))
 }

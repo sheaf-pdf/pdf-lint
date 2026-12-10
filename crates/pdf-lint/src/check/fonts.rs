@@ -209,7 +209,6 @@ impl Placement {
 
     /// Whether a finding is made of the kind: of all but what's counted
     /// and what's dropped.
-    #[cfg(any(test, fuzzing))]
     fn found(self) -> bool {
         !matches!(self, Placement::Stop(_) | Placement::Dropped)
     }
@@ -247,7 +246,6 @@ fn code(kind: FaultKind) -> Code {
 
 /// The code of a finding of `kind`, where the check makes one
 /// ([`placement`]).
-#[cfg(any(test, fuzzing))]
 pub(super) fn found(kind: FaultKind) -> Option<Code> {
     placement(kind).found().then(|| code(kind))
 }

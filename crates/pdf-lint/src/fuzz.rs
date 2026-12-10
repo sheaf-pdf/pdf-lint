@@ -1,29 +1,30 @@
-//! What the fuzz target checks, which a unit test checks too: on any bytes,
-//! a file is read beside its reading, so that its content is read too, and
-//! checked without a panic, in the same way twice, once as the walk's entry
-//! checks a reading and once as the crate's `check` checks the bytes, which
-//! opens them itself, or says that the file is locked; its text report
-//! holding no control or format character, line or paragraph separator but
-//! its lines' ends, with every finding's bytes inside what was read, the
-//! file or a stream's decoded data, an object stream's as the document
-//! holds it and a content stream's or the metadata stream's as the reading
-//! decodes it again, and shown as the text report shows them
-//! ([`Snippets`]), escaped; what its content finds, what its fonts' streams say of their
-//! text and what their reads find, what its catalog's XMP packet tells
-//! where the reading decodes it, what an earlier revision's objects that a
-//! later one wrote over or freed tell, read as that revision was written,
-//! and what a linearized file's linearization is, or was before an update
-//! voided it, moving nothing else a check of its document alone finds,
-//! which reads no stream's data but a packet in plain view, no earlier
-//! revision and no linearization, under the extensions the reading's check
-//! declares too ([`alone`], [`reading_alone`]); and its newest update
-//! alone set against its previous revision, read as it was written, when
-//! it has an incremental update, as the crate's `check` does it
-//! ([`Options::last_update`]). It reads under small limits ([`options`], and 4 MiB of content
-//! and 4 MiB of fonts' streams in [`setting`]), so that a run tries more
-//! inputs. It's compiled only for tests and under cargo-fuzz's
-//! `--cfg fuzzing`; the files for the fuzzer to begin from, [`seeds`],
-//! only for the tests, which write them.
+//! What the fuzz target checks, which a unit test checks too: on any
+//! bytes, a file is read beside its reading, so that its content is read
+//! too, and checked without a panic, in the same way twice, once as the
+//! walk's entry checks a reading and once as the crate's `check` checks
+//! the bytes, which opens them itself, or says that the file is locked;
+//! its text report holding no control or format character, line or
+//! paragraph separator but its lines' ends, with every finding's bytes
+//! inside what was read, the file or a stream's decoded data, an object
+//! stream's as the document holds it and a content stream's or the
+//! metadata stream's as the reading decodes it again, and shown as the
+//! text report shows them ([`Snippets`]), escaped; what its content finds,
+//! what its fonts' streams say of their text and what their reads find,
+//! what its catalog's XMP packet tells where the reading decodes it, what
+//! an earlier revision's objects that a later one wrote over or freed
+//! tell, read as that revision was written, and what a linearized file's
+//! linearization is, or was before an update voided it, moving nothing
+//! else a check of its document alone finds, which reads no stream's data
+//! but a packet in plain view, no earlier revision and no linearization,
+//! under the extensions the reading's check declares too ([`alone`],
+//! [`reading_alone`]); and its newest update alone set against its
+//! previous revision, read as it was written, when it has an incremental
+//! update, as the crate's `check` does it ([`Options::last_update`]). It
+//! reads under small limits ([`options`], and 4 MiB of content and 4 MiB
+//! of fonts' streams in [`setting`]), so that a run tries more inputs.
+//! It's compiled only for tests and under cargo-fuzz's `--cfg fuzzing`;
+//! the files for the fuzzer to begin from, [`seeds`], only for the tests,
+//! which write them.
 //!
 //! It checks against the embedded model
 //! ([`Model::embedded`](crate::Model::embedded)), which its options name
@@ -45,21 +46,30 @@ use crate::bytes::{self, WithReading};
 use crate::check::own::{Own, Version};
 use crate::check::{
     CHECKSUM, Exempt, Finding, Hold, Made, OpenError, Options, Report, Rule, Snippets, Unchecked,
-    UnlistedIn, WRITTEN_OVER, check_source as check, check_under, check_with_reading, checksummed,
-    escapes,
+    UnlistedIn, WRITTEN_OVER, check as check_bytes, check_source as check, check_with_reading,
+    checksummed, escapes,
 };
 #[cfg(test)]
 use crate::object::Object;
 use crate::object::{ObjectId, Span};
 use crate::source::{Document, Encryption, Source};
 
+/// How many bytes a stream decodes to at most as the fuzz target reads a
+/// file: 1 MiB.
+const STREAM_BYTES: usize = 1 << 20;
+
+/// How many bytes of decoded streams a reading keeps at most in the fuzz
+/// target: 4 MiB.
+const MEMORY: usize = 4 << 20;
+
 /// The bounds the fuzz target reads under: a stream decodes to at most
-/// 1 MiB, and a reading's streams to 4 MiB; and the rules the tool reads
-/// by, ISO 32000-2's, whose recovery is the verified one.
+/// 1 MiB, and a reading's streams to 4 MiB, as [`setting`]'s options have
+/// the crate's check read a file too; and the rules the tool reads by, ISO
+/// 32000-2's, whose recovery is the verified one.
 pub fn options() -> bytes::Options<'static> {
     let mut options = bytes::Options::DEFAULT;
-    options.bounds.stream_bytes = 1 << 20;
-    options.bounds.memory = 4 << 20;
+    options.bounds.stream_bytes = STREAM_BYTES;
+    options.bounds.memory = MEMORY;
     options.rules = bytes::Rules::Iso;
     options
 }
@@ -84,27 +94,31 @@ pub fn check_file(data: &[u8]) {
     let (hold, options) = setting(choice, doc.document());
     let report = check_with_reading(&doc, &hold, &options);
     // The crate's check of the bytes, which reads them itself, as this
-    // read them: the same, or that the file is locked, with no password
-    // given.
+    // read them, under the bounds its options give: the same, or that the
+    // file is locked, with no password given.
     let locked = *doc.document().encryption() == Encryption::Locked;
-    match check_under(file, &hold, &options, &self::options()) {
+    match check_bytes(file, &hold, &options) {
         Ok(again) => {
             assert!(!locked, "a locked file is checked");
             assert_eq!(report, again, "a check is the same twice");
         }
         Err(error) => {
             assert!(locked, "a file that opens isn't checked: {error}");
-            assert_eq!(error, OpenError::Locked { given: false });
+            let needs = matches!(error, OpenError::Locked { given: false });
+            assert!(needs, "a locked file, no password given: {error:?}");
         }
     }
     let (alone, again) = alone(&doc, &hold, &options, &report);
     reading_alone(again.as_ref().unwrap_or(&report), &alone);
     let mut lengths = BTreeMap::new();
-    let mut snippets = Snippets::under(file, &options, &self::options());
+    let mut snippets = Snippets::new(file, &options);
     // Each finding's code is its rule's name, or that, `/` and a kind's,
     // and one of those a finding can have, as every check holds its own
     // report to; held here too, as the oracle of the codes.
     crate::check::codes_held(&report.findings);
+    // What a finding's bytes aren't shown as: all but printable ASCII and
+    // the mark of a cut.
+    let unshown = |c: char| !matches!(c, ' '..='~' | '…');
     for finding in &report.findings {
         if let Some(at) = finding.at {
             assert!(
@@ -116,8 +130,7 @@ pub fn check_file(data: &[u8]) {
         // bytes, and printable ASCII but the mark of a cut.
         let line = snippets.line(finding);
         assert_eq!(line.is_some(), finding.at.is_some(), "{finding}");
-        let stray = |c: char| !matches!(c, ' '..='~' | '…');
-        if let Some(line) = line.filter(|line| line.contains(stray)) {
+        if let Some(line) = line.filter(|line| line.contains(unshown)) {
             panic!("{finding}: its bytes are shown unescaped: {line:?}");
         }
     }
@@ -139,10 +152,20 @@ pub fn check_file(data: &[u8]) {
             last_update: true,
             ..options
         };
-        let report = check_under(file, &hold, &options, &self::options())
+        let report = check_bytes(file, &hold, &options)
             .unwrap_or_else(|error| panic!("a file with an update: {error}"));
         let before = (report.before.as_deref()).expect("the revision before the update");
         assert_eq!(before.before, None);
+        // The revision before's findings have their bytes too, read from
+        // it: shown as the update's are.
+        let mut snippets = Snippets::before(file, &options);
+        for finding in &before.findings {
+            let line = snippets.line(finding);
+            assert_eq!(line.is_some(), finding.at.is_some(), "{finding}");
+            if let Some(line) = line.filter(|line| line.contains(unshown)) {
+                panic!("{finding}: its bytes are shown unescaped: {line:?}");
+            }
+        }
         let _ = report.since(before);
         let _ = report.by_path(before);
         let _ = report.beyond(&[before]);
@@ -199,6 +222,8 @@ pub fn setting(choice: u16, doc: &Document) -> (Hold, Options) {
         },
         content_budget: Some(4 << 20),
         font_budget: Some(4 << 20),
+        stream_bytes: Some(STREAM_BYTES),
+        memory: Some(MEMORY),
         ..Options::default()
     };
     (hold, options)
@@ -1833,11 +1858,10 @@ mod tests {
                 last_update: true,
                 ..options
             };
-            let report = crate::check(&file, &Hold::All(Made::Built), &newest);
-            assert_eq!(report.as_ref(), Ok(&expected));
+            let report = crate::check(&file, &Hold::All(Made::Built), &newest).unwrap();
+            assert_eq!(report, expected);
             // What the update carried from the revision before is left
             // out by number, and what it wrote is kept.
-            let report = report.unwrap();
             let kept = report.since(report.before.as_deref().unwrap());
             assert!(kept.len() <= report.findings.len());
             assert!(kept.iter().all(|f| f.object.is_some()), "{report}");

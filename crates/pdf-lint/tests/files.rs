@@ -115,13 +115,44 @@ fn the_compressed_file_checks_clean() {
     let header = std::str::from_utf8(&data[5..8]).unwrap();
     let version: Version = header.parse().unwrap();
     assert_eq!(report.version, version);
-    assert_eq!(file_version(&data, &options), Ok(version));
+    assert_eq!(file_version(&data, &options).unwrap(), version);
     assert_eq!(report.before, None);
     // It has no incremental update, so its newest alone isn't checked.
     let mut newest = Options::default();
     newest.last_update = true;
     let none = check(&data, &Hold::All(Made::Merged), &newest);
-    assert_eq!(none, Err(OpenError::NoUpdate));
+    assert!(matches!(none, Err(OpenError::NoUpdate)), "{none:?}");
+}
+
+/// The options' bounds are what the file is read under: the compressed
+/// file's streams, its object stream and its cross-reference stream, cut
+/// off by a reading that decodes fewer bytes of a stream than they hold
+/// ([`Options::stream_bytes`]), or keeps fewer decoded in all
+/// ([`Options::memory`]), are the reader's findings, in its words, and
+/// the objects past the cut aren't read; under bounds that hold them, the
+/// report is the default's.
+#[test]
+fn the_compressed_file_is_read_under_the_options_bounds() {
+    let data = std::fs::read(fixture("qpdf-compressed")).unwrap();
+    let hold = Hold::All(Made::Merged);
+    let default = check(&data, &hold, &Options::default()).unwrap();
+    assert_eq!(default.findings, [], "{default}");
+    let mut roomy = Options::default();
+    (roomy.stream_bytes, roomy.memory) = (Some(1 << 20), Some(1 << 20));
+    assert_eq!(check(&data, &hold, &roomy).unwrap(), default);
+    let (mut short, mut few) = (Options::default(), Options::default());
+    short.stream_bytes = Some(16);
+    few.memory = Some(16);
+    for options in [short, few] {
+        let cut = check(&data, &hold, &options).unwrap();
+        let over: Vec<_> = (cut.findings.iter())
+            .filter(|f| f.code.as_str() == "reader/decode")
+            .filter(|f| f.value.contains("its output is over the limit"))
+            .map(|f| f.object.map(|id| id.number))
+            .collect();
+        assert_eq!(over, [Some(7), Some(1)], "{cut}");
+        assert_eq!(cut.checked.get("AnnotText"), None, "{cut}");
+    }
 }
 
 #[test]
@@ -166,11 +197,12 @@ fn a_wrong_password_on_a_file_any_password_opens_leaves_it_unread() {
         options
     };
     let hold = Hold::All(Made::Merged);
-    let locked = OpenError::Locked { given: true };
-    assert_eq!(check(&data, &hold, &given("wrong")), Err(locked));
-    assert_eq!(file_version(&data, &given("wrong")), Err(locked));
+    let locked = |error: OpenError| matches!(error, OpenError::Locked { given: true });
+    assert!(locked(check(&data, &hold, &given("wrong")).unwrap_err()));
+    assert!(locked(file_version(&data, &given("wrong")).unwrap_err()));
     let by_owner = check(&data, &hold, &given("owner")).unwrap();
-    assert_eq!(Ok(by_owner), check(&data, &hold, &Options::default()));
+    let by_none = check(&data, &hold, &Options::default()).unwrap();
+    assert_eq!(by_owner, by_none);
     let run = |password: &str| {
         Command::new(env!("CARGO_BIN_EXE_pdf-lint"))
             .args(["--password", password])

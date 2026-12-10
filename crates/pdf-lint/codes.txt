@@ -198,7 +198,6 @@ page-tree/page-tree-repeated
 page-tree/page-tree-root-parent
 page-tree/page-tree-type
 reader/after-eof
-reader/ciphertext
 reader/decode
 reader/decrypt
 reader/dictionary
@@ -230,7 +229,6 @@ reader/stream-rows
 reader/strings
 reader/taken
 reader/unclosed
-reader/undecrypted
 reader/unlisted
 reader/unopened
 reader/version
