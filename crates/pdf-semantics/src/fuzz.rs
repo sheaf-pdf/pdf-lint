@@ -110,22 +110,42 @@ fn walked<'o, R: Resolve<'o>>(
     }
 }
 
-/// Keeps what it's told.
+/// Panics unless `words`, a fault's or an error's message, are one line for
+/// a person: no control character (a line break among them), no line or
+/// paragraph separator, and no character that turns the text's direction,
+/// whatever bytes the file quoted in them.
+pub(crate) fn one_line(words: &str) {
+    let stray = |c: char| {
+        c.is_control()
+            || matches!(
+                c,
+                '\u{2028}' | '\u{2029}' | '\u{200E}' | '\u{200F}' | '\u{061C}'
+            )
+            || ('\u{202A}'..='\u{202E}').contains(&c)
+            || ('\u{2066}'..='\u{2069}').contains(&c)
+    };
+    assert!(!words.contains(stray), "{words:?}");
+}
+
+/// Keeps what it's told, each fault's words one line ([`one_line`]).
 #[derive(Debug, Default)]
 struct Kept(Vec<Fault>);
 
 impl Sink<Fault> for Kept {
     fn fault(&mut self, _: Place, fault: Fault) {
+        one_line(&fault.to_string());
         self.0.push(fault);
     }
 }
 
-/// Keeps what it's told, and where.
+/// Keeps what it's told, and where, each fault's words one line
+/// ([`one_line`]).
 #[derive(Default)]
 struct Heard(Vec<(Place, Fault)>);
 
 impl Sink<Fault> for Heard {
     fn fault(&mut self, place: Place, fault: Fault) {
+        one_line(&fault.to_string());
         self.0.push((place, fault));
     }
 }
@@ -410,6 +430,20 @@ fn written_back(walk: &Walked, kind: Kind) {
         Kind::Numbers => tree::write_numbers(owned.map(|(k, v)| (number_of(&k), v))),
     };
     let root = Object::from(tree.expect("each key once, no stream a value of a tree can be"));
+    // A name tree's key given twice is refused, its words one line,
+    // whatever bytes the key holds.
+    if let (Kind::Names, Some((key, value))) = (kind, entries.iter().next()) {
+        let twice = [
+            (key.to_vec(), (*value).clone()),
+            (key.to_vec(), Object::from(0)),
+        ];
+        let refused = tree::write_names(twice).unwrap_err();
+        assert_eq!(
+            refused,
+            tree::WriteError::RepeatedName { key: key.to_vec() }
+        );
+        one_line(&refused.to_string());
+    }
     let nothing = resolve_fn(|_: ObjectId| None);
     let mut kept = Kept::default();
     let back = walked(nothing, &root, kind, &Lim::DEFAULT, &mut kept);
@@ -469,9 +503,12 @@ fn paged<'o, R: Resolve<'o> + Copy, S: Sink<Fault> + ?Sized>(
     limits: &Lim,
     sink: &mut S,
 ) -> Paged<'o> {
-    pages(objects, catalog, rules, limits, sink).map_err(|error| match error {
-        Error::Unreadable(unreadable) => format!("{:?} {:?}", unreadable.id, unreadable.why),
-        other => other.to_string(),
+    pages(objects, catalog, rules, limits, sink).map_err(|error| {
+        one_line(&pdf_objects::chain(&error).to_string());
+        match error {
+            Error::Unreadable(unreadable) => format!("{:?} {:?}", unreadable.id, unreadable.why),
+            other => other.to_string(),
+        }
     })
 }
 
@@ -1239,6 +1276,7 @@ pub fn xmp(data: &[u8]) {
         Err(error) => {
             assert!(error.at <= data.len(), "{error}");
             assert!(error.to_string().contains(&format!("{}", error.at)));
+            one_line(&pdf_objects::chain(error).to_string());
             &error.read
         }
     };
@@ -1247,7 +1285,11 @@ pub fn xmp(data: &[u8]) {
     }
     written(claims);
     written(&claims_of_text(data));
-    if let Ok(said) = claims.conformance() {
+    let said = claims.conformance();
+    if let Err(refused) = &said {
+        one_line(&refused.to_string());
+    }
+    if let Ok(said) = said {
         assert_eq!(said.pdfa.is_some(), claims.pdfa_part.is_some());
         assert_eq!(said.pdfua.is_some(), claims.pdfua_part.is_some());
         if let Some(pdfa) = said.pdfa {
@@ -1275,6 +1317,9 @@ pub fn xmp(data: &[u8]) {
 
     let mut meta_heard = Heard::default();
     let meta_res = lim::read_metadata(data, Some(PACKET), &limits, &mut meta_heard);
+    if let Err(error) = &meta_res {
+        one_line(&pdf_objects::chain(error).to_string());
+    }
     assert_eq!(lim::read_metadata(data, None, &limits, &mut ()), meta_res);
     assert_eq!(
         lim::read_metadata(data, None, &limits, &mut Unwanted),

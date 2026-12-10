@@ -1144,9 +1144,13 @@ mod tests {
         assert!(state.is_visible(&objects, &Object::from(ocmd_all)).unwrap());
         assert!(!state.is_visible(&objects, &Object::from(ocmd_ve)).unwrap());
 
-        let dbg = format!("{ocp:?}");
-        assert!(!dbg.contains("Secret"), "{dbg}");
-        assert!(!dbg.contains("Watermark"), "{dbg}");
+        // A `Debug` is bounded: a group's or a configuration's name past 64
+        // bytes never whole.
+        let long = crate::hygiene::long();
+        let mut ocp = ocp;
+        ocp.groups[0].name.clone_from(&long);
+        ocp.default_config.name = Some(long);
+        crate::hygiene::bounded("OcProperties", &format!("{ocp:?}"));
     }
 
     #[test]

@@ -31,7 +31,7 @@ use std::borrow::Cow;
 use std::fmt;
 use std::fmt::Write as _;
 
-use pdf_objects::fault::{Place, Sink};
+use pdf_objects::fault::{Place, Sink, quote, quote_max};
 use pdf_objects::limits::{Budget, HOPS};
 use pdf_objects::{Dict, ObjectId, Resolve, Streams, Unreadable, Value, Why};
 use quick_xml::NsReader;
@@ -290,12 +290,14 @@ impl fmt::Display for PdfUa {
 }
 
 /// A claim whose value doesn't say what it's for. Its `Debug` gives the
-/// value's length, not the value, as [`Claims`]' does.
+/// value's length, not the value, as [`Claims`]' does. Its words quote the
+/// value as pdf-objects' [`quote`] does, escaped and cut at 40 bytes,
+/// between quotation marks.
 #[derive(Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum ClaimError {
     /// A part that isn't a number.
-    #[error("{claim} {value:?} isn't a number")]
+    #[error("{claim} {:?} isn't a number", quote(.value.as_bytes()))]
     Part {
         /// Which claim it is, as it's usually prefixed: `pdfaid:part` or
         /// `pdfuaid:part`.
@@ -304,7 +306,7 @@ pub enum ClaimError {
         value: String,
     },
     /// A level that isn't one letter.
-    #[error("pdfaid:conformance {value:?} isn't a letter")]
+    #[error("pdfaid:conformance {:?} isn't a letter", quote(.value.as_bytes()))]
     Level {
         /// The value, as written.
         value: String,
@@ -347,8 +349,10 @@ pub enum XmpWhy {
     /// [`XMP_BINDINGS`](crate::XMP_BINDINGS).
     #[error("it binds more namespaces at once than are read")]
     TooManyBindings,
-    /// What isn't XML, in the XML reader's words.
-    #[error("{0}")]
+    /// What isn't XML, in the XML reader's words, which quote the packet:
+    /// held as the reader gave them, and said as pdf-objects'
+    /// [`quote_max`] quotes them, escaped and cut at 160 bytes.
+    #[error("{}", quote_max(.0.as_bytes(), XML_WORDS))]
     Xml(String),
     /// The way to the packet's stream, or the stream's data, doesn't read
     /// ([`read_from`]): an object on the way as the resolver says, or the
@@ -357,6 +361,11 @@ pub enum XmpWhy {
     #[error(transparent)]
     Unreadable(#[from] Unreadable),
 }
+
+/// The most of the XML reader's words [`XmpWhy::Xml`] says: they name
+/// the packet's elements and attributes, so are longer than the 40 bytes
+/// a message quotes of a file, and are cut past these.
+const XML_WORDS: usize = 160;
 
 impl fmt::Debug for Claims {
     /// Each value's length; not the values, which may be decrypted.

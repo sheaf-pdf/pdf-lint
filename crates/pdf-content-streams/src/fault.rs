@@ -53,11 +53,11 @@
 //! `ID`, where ISO asks white-space, it's an [`AfterId`](Fault::AfterId)
 //! alone, not both.
 
-use std::borrow::Cow;
 use std::fmt;
 use std::ops::Range;
 
 use memchr::memchr2;
+use pdf_objects::fault::quote;
 use pdf_tokenizer::decode::{self, NumberError, pdfium};
 use pdf_tokenizer::{Kind, is_white_space};
 
@@ -127,8 +127,11 @@ impl<'a, S: Sink<'a> + ?Sized> Sink<'a> for &mut S {
 /// clause's rule is a "shall" or a "should".
 ///
 /// Its `Debug` gives what's written by its length, not its bytes, which
-/// are content; its `Display`, what a report shows, gives 40 bytes at most.
-/// A test compares two by `==`.
+/// are content; its `Display`, what a report shows, quotes what's written
+/// as pdf-objects' [`quote`] does: escaped as `{:?}` escapes a string, read
+/// as UTF-8 with U+FFFD for what isn't, and cut at 40 bytes before a
+/// character, marked `…`, so a fault's words are one line whatever the
+/// content holds. A test compares two by `==`.
 #[derive(Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum Fault<'a> {
@@ -138,7 +141,7 @@ pub enum Fault<'a> {
     /// whose integer is digits, a sign before them or not, and whose real
     /// has one point among its digits too (7.3.3, "shall"). As an operand
     /// it reads as no object.
-    #[error("{} is a number here and a keyword to ISO 32000-2", shown(.written))]
+    #[error("{} is a number here and a keyword to ISO 32000-2", quote(.written))]
     Number {
         /// The word.
         written: &'a [u8],
@@ -154,7 +157,7 @@ pub enum Fault<'a> {
     /// read here ([`Long`](Fault::Long)). ISO converts the number written to
     /// its value ("shall"), the range left to the processor (7.3.3; Annex
     /// C, which is advice).
-    #[error("{} is past the numbers read here", shown(.written))]
+    #[error("{} is past the numbers read here", quote(.written))]
     OutOfRange {
         /// The number.
         written: &'a [u8],
@@ -163,7 +166,7 @@ pub enum Fault<'a> {
     /// white-space: read here to its `>`, the byte passed over, as PDFium
     /// reads it, where ISO 32000-2's hex string is hex digits and
     /// white-space alone, comments not among it (7.3.4.3, "shall").
-    #[error("the hex string {} has a byte that's no hex digit", shown(.written))]
+    #[error("the hex string {} has a byte that's no hex digit", quote(.written))]
     HexString {
         /// The string, `<` to `>`.
         written: &'a [u8],
@@ -177,7 +180,7 @@ pub enum Fault<'a> {
     /// NUL (7.3.5).
     #[error(
         "the name {} has {}, which readers read differently",
-        shown(.written),
+        quote(.written),
         name_fault(*.stray, *.nul)
     )]
     Name {
@@ -194,7 +197,7 @@ pub enum Fault<'a> {
     /// feed alone (7.3.4.2, "shall").
     #[error(
         "the string {} has a CR written in it, read as written, where ISO 32000-2 reads LF",
-        shown(.written)
+        quote(.written)
     )]
     StringCr {
         /// The string, `(` to `)`.
@@ -206,7 +209,7 @@ pub enum Fault<'a> {
     /// as its first 255 or its first 32,767, the rest dropped, where ISO
     /// 32000-2 reads all of it, and sets no length (Annex C's are advice).
     /// [`object`](crate::object) reads a number whole, at 64 bits.
-    #[error("{} is longer than PDFium reads, and read as its first part", shown(.written))]
+    #[error("{} is longer than PDFium reads, and read as its first part", quote(.written))]
     Long {
         /// The word or the string, whole.
         written: &'a [u8],
@@ -217,7 +220,7 @@ pub enum Fault<'a> {
     /// ("shall": 7.8.2, 7.2.3). Or one that closes nothing here, but what
     /// ISO reads open, where PDFium has ended it sooner
     /// ([`NestedArray`](Fault::NestedArray), [`NoDict`](Fault::NoDict)).
-    #[error("{} closes nothing", shown(.written))]
+    #[error("{} closes nothing", quote(.written))]
     Closer {
         /// The delimiter.
         written: &'a [u8],
@@ -226,7 +229,7 @@ pub enum Fault<'a> {
     /// no object; to ISO 32000-2 a regular character, part of a keyword,
     /// as braces delimit only in a type 4 function (7.2.3, as its errata
     /// correct it: a definition, neither a "shall" nor a "should").
-    #[error("{} is a delimiter here and a regular character to ISO 32000-2", shown(.written))]
+    #[error("{} is a delimiter here and a regular character to ISO 32000-2", quote(.written))]
     Brace {
         /// The brace.
         written: &'a [u8],
@@ -262,7 +265,7 @@ pub enum Fault<'a> {
     /// 7.3.7), and so does an inline image's dictionary, its key-value
     /// pairs (8.9.7). Where an inline image's key is written, a keyword
     /// makes its `BI` a [`LoneBi`](Fault::LoneBi).
-    #[error("{} is no object, where one is written", shown(.written))]
+    #[error("{} is no object, where one is written", quote(.written))]
     Keyword {
         /// The word.
         written: &'a [u8],
@@ -273,7 +276,7 @@ pub enum Fault<'a> {
     /// string's `<` is the first byte alone; ISO 32000-2's keys are names
     /// (7.3.7, "shall"). In an inline image's dictionary, such an object
     /// ends it: [`DictEnd`](Fault::DictEnd).
-    #[error("{} is a dictionary's key and not a name", shown(.written))]
+    #[error("{} is a dictionary's key and not a name", quote(.written))]
     Key {
         /// The key.
         written: &'a [u8],
@@ -284,7 +287,7 @@ pub enum Fault<'a> {
     /// PDFium reads as its value, none, taking the key out and reading the
     /// dictionary on past it, where ISO 32000-2's ends at that `ID`
     /// (8.9.7). ISO's dictionaries are key-value pairs (7.3.7, "shall").
-    #[error("the key {} has no value", shown(.written))]
+    #[error("the key {} has no value", quote(.written))]
     NoValue {
         /// The key.
         written: &'a [u8],
@@ -296,7 +299,7 @@ pub enum Fault<'a> {
     /// that array's elements; ISO's arrays may hold arrays, however deep
     /// (7.3.6). So `[[1] 2]` is the array of 1 here, then `2` and `]`,
     /// which closes nothing.
-    #[error("{} opens no array here, inside an array, and one to ISO 32000-2", shown(.written))]
+    #[error("{} opens no array here, inside an array, and one to ISO 32000-2", quote(.written))]
     NestedArray {
         /// The `[`.
         written: &'a [u8],
@@ -310,7 +313,7 @@ pub enum Fault<'a> {
     /// of an array it's in, which a `]` read for it ends. ISO 32000-2's
     /// dictionary runs to its `>>`, its keys names and its values objects
     /// (7.3.7, "shall").
-    #[error("{} is no dictionary here, where ISO 32000-2 reads one", shown(.written))]
+    #[error("{} is no dictionary here, where ISO 32000-2 reads one", quote(.written))]
     NoDict {
         /// The dictionary, `<<` to where its reading stopped.
         written: &'a [u8],
@@ -329,7 +332,7 @@ pub enum Fault<'a> {
     /// ends a line, as ISO's may be, wouldn't: told when that line has a
     /// token. A string or a comment is told where it is; an inline image
     /// whole, where its data, or a string or a comment in it, runs on.
-    #[error("{} runs from one stream into the next", shown(.written))]
+    #[error("{} runs from one stream into the next", quote(.written))]
     Across {
         /// The string, the comment or the inline image, in the streams
         /// joined.
@@ -347,7 +350,7 @@ pub enum Fault<'a> {
     /// the keys 8.9.7 reads (Table 91's, either spelling): passed over
     /// here, as PDFium matches a key as written; ISO 32000-2 reads a name
     /// by its escapes decoded (7.3.5), so the key is the one it names.
-    #[error("{} is an inline image's key to ISO 32000-2, and no key here", shown(.written))]
+    #[error("{} is an inline image's key to ISO 32000-2, and no key here", quote(.written))]
     EscapedKey {
         /// The key.
         written: &'a [u8],
@@ -406,7 +409,7 @@ pub enum Fault<'a> {
     /// follows the data (8.9.7, "shall"). The data runs on to its filter's
     /// own end of data where a decoder ends it sooner, as for
     /// [`ImageLength`](Fault::ImageLength).
-    #[error("{} is between an inline image's data and its EI", shown(.written))]
+    #[error("{} is between an inline image's data and its EI", quote(.written))]
     BeforeEi {
         /// What's between, the first token to the last.
         written: &'a [u8],
@@ -419,7 +422,7 @@ pub enum Fault<'a> {
     /// image's key-value pairs run from `BI` to `ID` (8.9.7, "shall"), so
     /// ISO reads its dictionary on. In an operand's dictionary, such a key
     /// is a [`Key`](Fault::Key), which makes the dictionary none.
-    #[error("{} ends an inline image's dictionary, where a key is written", shown(.written))]
+    #[error("{} ends an inline image's dictionary, where a key is written", quote(.written))]
     DictEnd {
         /// The object.
         written: &'a [u8],
@@ -431,7 +434,7 @@ pub enum Fault<'a> {
     /// it. To ISO 32000-2, `BI` begins an inline image, its key-value
     /// pairs running to `ID` (8.9.7, "shall"), and a keyword is no key
     /// (7.3.7). Told as reading passes the keyword.
-    #[error("{} begins no inline image, a keyword where a key is written", shown(.written))]
+    #[error("{} begins no inline image, a keyword where a key is written", quote(.written))]
     LoneBi {
         /// `BI` to the keyword.
         written: &'a [u8],
@@ -495,43 +498,6 @@ impl fmt::Debug for Fault<'_> {
         f.debug_struct(kind)
             .field("written", &Len(written.len()))
             .finish()
-    }
-}
-
-/// The most of what's written a fault's text shows ([`shown`]).
-const SHOWN: usize = 40;
-
-/// What's written, for a fault's text: its first 40 bytes, read as UTF-8,
-/// a byte that isn't read as U+FFFD; and where there are more, `…` after
-/// them, a character the cut would split left out before it. So a fault
-/// never shows half a character it was written with, and says where it
-/// was cut.
-pub(crate) fn shown(written: &[u8]) -> Cow<'_, str> {
-    if written.len() <= SHOWN {
-        return String::from_utf8_lossy(written);
-    }
-    let mut text = String::from_utf8_lossy(&written[..cut(written)]).into_owned();
-    text.push('…');
-    Cow::Owned(text)
-}
-
-/// Where [`shown`] cuts what's written, more than [`SHOWN`] bytes: at
-/// [`SHOWN`], or before it, where a character written with a byte past it
-/// starts. Where the bytes at the cut are no character's, it's at
-/// [`SHOWN`], and they're each U+FFFD, as everywhere else.
-fn cut(written: &[u8]) -> usize {
-    // A character the cut splits ends the first 40 bytes unfinished: what
-    // reading them as UTF-8 finds at their end, not a byte that's wrong.
-    let last = written[..SHOWN].utf8_chunks().last();
-    let Some(open) = last.map(|chunk| chunk.invalid()).filter(|i| !i.is_empty()) else {
-        return SHOWN;
-    };
-    let start = SHOWN - open.len();
-    match std::str::from_utf8(&written[start..]) {
-        // The character starts there and ends past the cut.
-        Ok(_) => start,
-        Err(e) if e.valid_up_to() > 0 => start,
-        Err(_) => SHOWN,
     }
 }
 

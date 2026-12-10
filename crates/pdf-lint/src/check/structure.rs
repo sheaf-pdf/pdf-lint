@@ -1239,10 +1239,12 @@ impl<'a> Walk<'a> {
         let mut unread = unread;
         if let Some(stopped) = stopped {
             match stopped.why {
-                xmp::XmpWhy::Xml(words) => {
+                // The reader's words as pdf-semantics says them, quoted,
+                // escaped and cut, not the field it holds them in as given.
+                why @ xmp::XmpWhy::Xml(_) => {
                     let (start, end) = (stopped.at.min(len), stopped.at.saturating_add(1).min(len));
                     let at = stream.map(|id| Span::new(Some(id), start, end));
-                    told.push((at, format!("XMP metadata isn't XML: {words}")));
+                    told.push((at, format!("XMP metadata isn't XML: {why}")));
                 }
                 xmp::XmpWhy::TooLong => unread = Some(XMP_LONG),
                 xmp::XmpWhy::TooDeep => unread = Some(XMP_DEEP),
@@ -3126,6 +3128,24 @@ mod tests {
             values,
             [(twice.as_str(), "<a b=1/>"), (VALUE, e), (words, "<")]
         );
+    }
+
+    /// What stops a packet's read is found in pdf-semantics' words for it,
+    /// not the XML reader's as it gave them: a name of the packet's in them,
+    /// here with ESC and a right-to-left override, escaped as `{:?}`
+    /// escapes a string, so the value is one line, and the reader's words
+    /// cut at 160 bytes, marked `…`.
+    #[test]
+    fn the_xml_readers_words_are_found_escaped_and_cut() {
+        let name = format!("rdf:R\u{1b}\u{202e}{}", "D".repeat(200));
+        let misnested = xmp_with("</rdf:RDF>", &format!("</{name}>"));
+        let found = xmp_found(&metadata(&misnested, ""), &misnested, &ALL);
+        let words = format!(
+            "XMP metadata isn't XML: ill-formed document: expected `</rdf:RDF>`, \
+             but `</rdf:R\\u{{1b}}\\u{{202e}}{}…",
+            "D".repeat(100)
+        );
+        assert_eq!(found, [packet_finding(&words, "<")]);
     }
 
     /// A packet longer, nested deeper or binding more namespaces at once

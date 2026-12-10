@@ -24,5 +24,6 @@ First release. Until `0.1.0` stabilizes, alpha releases may include breaking API
 ### Notes
 
 - Re-exports `pdf-objects` and `pdf-color` at `pdf_objects` and `pdf_color`. Requires Rust 1.92.
-- Performs no file I/O, never panics on untrusted input, and never includes raw string or image bytes in `Debug` implementations or `tracing` spans (fault previews are capped at 40 bytes).
+- Performs no file I/O and never panics on untrusted input. `Debug` implementations give strings, operands and an inline image's data by their length and an operator's name quoted as a fault quotes it, and `tracing` spans give numbers alone.
+- A fault's words quote what's written as pdf-objects' `fault::quote` quotes it: escaped as `{:?}` escapes a string (a control character, `"`, `\` and a character that turns the text's direction among them), read as UTF-8 with U+FFFD for what isn't, and cut at 40 bytes before a character, marked `…` where it's cut. Its words were what's written as read, cut the same, so a string with a CR in it said a raw CR (`(a\rb)` now). A word of letters, digits and punctuation but `"` and `\` is said as it was. The fields keep what's written as read. `Operation`'s and `Tok::Op`'s `Debug` quote an operator's name the same way, as they did, through the same helper.
 - Closed ISO 32000-2 syntax and graphics enums (`Tok`, `Props`, `MarkedEvent`, `Paint`, `FillRule`, `LineCap`, `LineJoin`, `TextMode`, `Color`, `Blend`) are exhaustive; other enums and configuration/analysis structs (`CodedEnds`, `GState`, `Balance`, `Marked`, `Kept`) are `#[non_exhaustive]`.

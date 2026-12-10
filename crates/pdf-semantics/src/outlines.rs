@@ -927,9 +927,12 @@ mod tests {
         assert!(!decoded[0].children[1].open);
         assert_eq!(decoded[0].children[1].raw_count, Some(-1));
 
-        let dbg = format!("{decoded:?} {tree:?}");
-        assert!(!dbg.contains("Confidential"), "{dbg}");
-        assert!(!dbg.contains("secret.example"), "{dbg}");
+        // A `Debug` is bounded: a title or a URI past 64 bytes never whole.
+        let long = crate::hygiene::long();
+        let mut item = decoded[0].clone();
+        item.title.clone_from(&long);
+        let node = OutlineNode::new(&long).with_uri(&long);
+        crate::hygiene::bounded("an outline", &format!("{item:?} {node:?}"));
     }
 
     #[test]

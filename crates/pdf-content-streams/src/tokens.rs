@@ -7,6 +7,7 @@ use std::iter::FusedIterator;
 use std::ops::Range;
 
 use memchr::memchr2;
+use pdf_objects::fault::quote;
 use pdf_objects::limits::Budget;
 use pdf_tokenizer::{Kind, is_white_space};
 
@@ -23,8 +24,9 @@ use crate::unprinted::Len;
 /// images (7.8.2, 8.9.7), so a match on all three is checked by the
 /// compiler; a fourth would be a breaking release.
 ///
-/// Its `Debug` gives an operator by its name, as a fault's text shows a
-/// word, and an operand by its length, not its bytes, which are content.
+/// Its `Debug` gives an operator by its name, quoted as a fault's text
+/// quotes a word, and an operand by its length, not its bytes, which are
+/// content.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub enum Tok<'a> {
     /// An operator: any word that isn't a number, `true`, `false` or
@@ -44,7 +46,7 @@ pub enum Tok<'a> {
 impl fmt::Debug for Tok<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Tok::Op(name) => f.debug_tuple("Op").field(&fault::shown(name)).finish(),
+            Tok::Op(name) => f.debug_tuple("Op").field(&quote(name)).finish(),
             Tok::Operand(bytes) => f.debug_tuple("Operand").field(&Len(bytes.len())).finish(),
             Tok::InlineImage(data) => f.debug_tuple("InlineImage").field(data).finish(),
         }

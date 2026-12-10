@@ -293,7 +293,7 @@ pub enum Fault {
     OutlineBothDestAndAction,
     /// An outline dictionary's `/Count` that disagrees with the visible items
     /// under it (12.3.3, Tables 150 and 151).
-    #[error("an outline's /Count is {count:?}, where {expected} was expected")]
+    #[error(fmt = outline_count_said)]
     OutlineCount {
         /// The `/Count` written on the outline dictionary, if an integer.
         count: Option<i64>,
@@ -388,6 +388,25 @@ fn parent_said(lister: &Option<ObjectId>, f: &mut fmt::Formatter<'_>) -> fmt::Re
     match lister {
         Some(id) => write!(f, "a /Parent isn't {id} R, the node that lists it"),
         None => f.write_str("a /Parent isn't the node that lists it, which is written in place"),
+    }
+}
+
+/// What [`Fault::OutlineCount`] says: the count as written, where it's an
+/// integer, else none, beside the count expected.
+fn outline_count_said(
+    count: &Option<i64>,
+    expected: &i64,
+    f: &mut fmt::Formatter<'_>,
+) -> fmt::Result {
+    match count {
+        Some(count) => write!(
+            f,
+            "an outline's /Count is {count}, where {expected} was expected"
+        ),
+        None => write!(
+            f,
+            "an outline's /Count is none, where {expected} was expected"
+        ),
     }
 }
 

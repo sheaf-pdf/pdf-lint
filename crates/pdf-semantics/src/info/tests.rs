@@ -394,27 +394,27 @@ fn a_file_s_info_is_read_as_its_reader_gives_it() {
     assert_eq!((locked.id, locked.why, told), (id(4), Why::Locked, vec![]));
 }
 
-/// An entry's text, decrypted or not, is never in a `Debug`: only its
-/// length.
+/// An entry's text, decrypted or not, is bounded in a `Debug`: never whole
+/// past 64 bytes. A date read prints its fields.
 #[test]
-fn a_debug_holds_no_text() {
-    const MARK: &str = "a marker no debug shows";
+fn a_debug_gives_text_bounded() {
+    let long = crate::hygiene::long();
     let info = dict! {
-        "Title" => Object::text(MARK),
-        "Author" => Object::text(MARK),
-        "Subject" => Object::text(MARK),
-        "Keywords" => Object::text(MARK),
-        "Creator" => Object::text(MARK),
-        "Producer" => Object::text(MARK),
-        "CreationDate" => Object::text(MARK),
+        "Title" => Object::text(&long),
+        "Author" => Object::text(&long),
+        "Subject" => Object::text(&long),
+        "Keywords" => Object::text(&long),
+        "Creator" => Object::text(&long),
+        "Producer" => Object::text(&long),
+        "CreationDate" => Object::text(&long),
         "ModDate" => Object::text("D:2026"),
         "Trapped" => Object::name("True"),
     };
     let objects = held([(4, info.into())]);
     let read = read_iso(&objects, &Object::reference(4)).0.unwrap();
-    assert_eq!(read.created, Some(Dated::Text(MARK.into())));
-    let shown = format!("{read:?} {:?} {read:#?}", read.created);
-    assert!(!shown.contains("marker"), "{shown}");
-    assert!(shown.contains("23 bytes"), "{shown}");
-    assert!(shown.contains("year: 2026"), "{shown}");
+    assert_eq!(read.created, Some(Dated::Text(long)));
+    crate::hygiene::bounded("Info", &format!("{read:?}"));
+    crate::hygiene::bounded("Info, pretty", &format!("{read:#?}"));
+    crate::hygiene::bounded("Dated", &format!("{:?}", read.created));
+    assert!(format!("{read:?}").contains("year: 2026"), "{read:?}");
 }

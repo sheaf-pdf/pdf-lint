@@ -6,9 +6,8 @@
 //! operands, category and clause as a table of the tests' own reads them,
 //! and the graphics objects' states; and over the operations, a page's
 //! `q`/`Q` balance, marked content and resource names, and their steppers
-//! driven by hand; that no `Debug` prints content, and a fault's text cut
-//! at a character; and the README's licence links, and its first example
-//! the crate doc's.
+//! driven by hand; a fault's text cut at a character; and the README's
+//! licence links, and its first example the crate doc's.
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -24,9 +23,7 @@ use crate::fuzz::{
     BLOCK, COMMENT_EI, Collected, FLATE_EI, File, G4, LZW_EI, Unwanted, blank, faulted, fixtures,
     jpeg, stored,
 };
-use crate::lim::{
-    Lim, Under, balance, kept, marked, names_used, object, operations, tokens, without_keys,
-};
+use crate::lim::{Lim, Under, balance, kept, marked, names_used, object, operations, tokens};
 use crate::limits::MARKED_VALUE;
 use crate::*;
 
@@ -3549,7 +3546,7 @@ fn a_filters_own_end_of_data_is_iso_s_data() {
         [
             (
                 eob..eob + 1,
-                "\u{8} is between an inline image's data and its EI".to_string()
+                r"\u{8} is between an inline image's data and its EI".to_string()
             ),
             (
                 eob + 2..eob + 3,
@@ -4917,7 +4914,7 @@ fn operands_pdfium_reads_otherwise_are_told() {
     .map(|(i, f)| (at[i].clone(), f));
     assert_eq!(found, expected);
     let said = [
-        "the string (a\rb) has a CR written in it, read as written, where ISO 32000-2 reads LF"
+        r"the string (a\rb) has a CR written in it, read as written, where ISO 32000-2 reads LF"
             .to_string(),
         format!(
             "/{}… is longer than PDFium reads, and read as its first part",
@@ -7262,161 +7259,22 @@ fn the_crate_docs_example_is_the_readmes_first() {
     assert_eq!(doc, readme);
 }
 
-/// A run of bytes the tests write into content, its strings and data,
-/// which no `Debug` of what holds them prints.
-const RUN: &[u8] = b"Zq8XwK3vJ";
-
-/// `debug`, what `what` prints, holds `RUN` neither as text nor as the
-/// numbers a `Debug` of its bytes writes; and holds something.
-fn unprinted(what: &str, debug: &str) {
-    let text = std::str::from_utf8(RUN).unwrap();
-    let numbers = format!("{RUN:?}");
-    let numbers = &numbers[1..numbers.len() - 1];
-    assert!(!debug.is_empty(), "{what} prints nothing");
-    assert!(
-        !debug.contains(text) && !debug.contains(numbers),
-        "{what} prints content: {debug}"
-    );
-}
-
-/// No `Debug` of what holds content prints a byte of it: tokens and
-/// operations, what's read from them, a page's streams joined, faults,
-/// marked content and its property lists, a list written again,
-/// resources and what the writer writes. Content's operators and names
-/// print, as a fault's text shows a word; strings, operands and data print
-/// by their length.
-#[test]
-fn no_debug_prints_content() {
-    let run = std::str::from_utf8(RUN).unwrap();
-    let content = format!(
-        "q /F1 12 Tf ({run}) Tj [({run}) -20 ({run})] TJ \
-         /Span <</ActualText ({run}) /Tool 1>> BDC EMC /Artifact /P0 BDC <{run}> Tj EMC \
-         BI /W 9 /H 1 /BPC 8 /CS /G ID {run} EI Q"
-    );
-    let s = content.as_bytes();
-    let none = ResCx::none();
-    let limits = Lim::DEFAULT;
-
-    // Tokens, as they're read and each one.
-    let mut read = tokens(s, &none, &limits);
-    unprinted("Tokens", &format!("{read:?}"));
-    for (at, tok) in read.by_ref().take(6).map(Result::unwrap) {
-        unprinted("Tok", &format!("{:?}", (at, tok)));
-    }
-    unprinted("Tokens read", &format!("{read:?}"));
-    assert_eq!(
-        format!("{:?}", Tok::Operand(RUN)),
-        "Operand(9 bytes)",
-        "its length"
-    );
-
-    // Operations, their operands, an array's elements and an image.
-    let mut ops = operations(s, &none, &limits);
-    unprinted("Operations", &format!("{ops:?}"));
-    for op in ops.by_ref().map(Result::unwrap) {
-        unprinted("Operation", &format!("{op:?}"));
-        unprinted("iter::Operands", &format!("{:?}", op.operands()));
-        for operand in op.operands() {
-            unprinted("Operand", &format!("{operand:?}"));
-            let mut elements = operand.elements();
-            unprinted("Elements", &format!("{elements:?}"));
-            for element in elements.by_ref() {
-                unprinted("an element", &format!("{element:?}"));
-            }
-        }
-        if let Some(image) = op.inline_image() {
-            unprinted("InlineImage", &format!("{image:?}"));
-        }
-    }
-    unprinted("Operations read", &format!("{ops:?}"));
-
-    // Faults: a hex string's bytes that are no hex digits.
-    let mut kept = Collected::default();
-    tokens(s, &none, &limits)
-        .with_sink(&mut kept)
-        .for_each(drop);
-    assert!(
-        kept.0
-            .iter()
-            .any(|(_, f)| matches!(f, Fault::HexString { .. }))
-    );
-    unprinted("Fault", &format!("{:?}", kept.0));
-
-    // A page's streams, joined and as they're joined.
-    let tail = format!("({run}) Tj");
-    let page = Concat::new(&[s, tail.as_bytes()]);
-    unprinted("Concat", &format!("{page:?}"));
-    let mut join = Join::new(&limits.bounds());
-    join.push(s).unwrap();
-    join.push(tail.as_bytes()).unwrap();
-    unprinted("Join", &format!("{join:?}"));
-
-    // Marked content, a named list, and what's stepped through.
-    let named = dict! {
-        "Alt" => Object::bytes(RUN),
-        "Text" => Object::text(run),
-        "Data" => Object::from(pdf_objects::Stream::new(dict! {}, RUN.to_vec())),
-    };
-    let props = Properties::new([(b"P0".to_vec(), named)]);
-    unprinted("Properties", &format!("{props:?}"));
-    unprinted("iter::Lists", &format!("{:?}", props.lists()));
-    let found = marked(&page, &props, &none, &limits).unwrap();
-    assert!(matches!(found[0].props, Some(Props::Inline(_))));
-    assert!(matches!(found[1].props, Some(Props::Named(_, Some(_)))));
-    unprinted("Marked", &format!("{found:?}"));
-    for m in &found {
-        unprinted("Props", &format!("{:?}", m.props));
-    }
-    let mut nest = MarkedNest::new(&props).under(limits.caps());
-    let mut budget = limits.budget();
-    for op in page.operations_under(&none, &limits) {
-        nest.step(&page, &op.unwrap(), &mut budget).unwrap();
-    }
-    unprinted("MarkedNest", &format!("{nest:?}"));
-
-    // A list written again, its strings kept.
-    let keys: [&[u8]; 1] = [b"Tool"];
-    let rewrite = without_keys(&page, &none, &limits, found[0].span, &keys).unwrap();
-    unprinted("Rewrite", &format!("{rewrite:?}"));
-
-    // Resources: a string, text and data in memory, and the copies a
-    // resources dictionary's names give.
-    let res = Res::of([
-        Object::from(dict! { "Alt" => Object::bytes(RUN), "Text" => Object::text(run) }),
-        Object::from(pdf_objects::Stream::new(dict! {}, RUN.to_vec())),
-    ])
-    .unwrap();
-    unprinted("Res", &format!("{res:?}"));
-    unprinted("ResBody", &format!("{:?}", res.body));
-    assert!(format!("{res:?}").contains("Bytes(9 bytes)"));
-    let resources = Object::from(dict! {
-        "Properties" => dict! { "ShAAAAAA" => dict! { "Alt" => Object::bytes(RUN) } },
-    });
-    let nothing = resolve_fn(|_: ObjectId| None);
-    let reserved = Reserved::read(nothing, Some(&resources));
-    unprinted("Reserved", &format!("{reserved:?}"));
-
-    // What the writer writes, and what it draws with.
-    let mut w = ContentWriter::new();
-    w.show(RUN);
-    let list = Res::dict(dict! { "ActualText" => Object::bytes(RUN) }).unwrap();
-    w.begin_marked("Span", list);
-    w.end_marked();
-    w.draw(res);
-    unprinted("ContentWriter", &format!("{w:?}"));
-    let (written, needs) = w.finish(&reserved);
-    assert!(written.windows(RUN.len()).any(|w| w == RUN));
-    unprinted("ResourceNeeds", &format!("{needs:?}"));
-    unprinted("Need", &format!("{:?}", needs.0[0]));
-}
-
-/// A fault's text, what a report shows, gives what's written whole up to
-/// 40 bytes, and past them its first 40 and `…`, cut before a character
-/// that runs past them; bytes that are no character's are U+FFFD, as
-/// before. An operator's name prints so in a `Debug`.
+/// A fault's text, what a report shows, quotes what's written as
+/// pdf-objects' `fault::quote` does: whole up to 40 bytes, and past them
+/// its first 40 and `…`, cut before a character that runs past them;
+/// bytes that are no character's are U+FFFD, as before; and a control
+/// character, `"`, `\` and a character that turns the text's direction
+/// escaped, as `{:?}` escapes them. An operator's name prints so in a
+/// `Debug`.
 #[test]
 fn a_faults_text_is_cut_at_a_character_and_marked() {
-    use crate::fault::shown;
+    // What a fault's text quotes of what's written: its words before what
+    // it says of them.
+    let shown = |written: &[u8]| {
+        let said = Fault::Closer { written }.to_string();
+        let quoted = said.strip_suffix(" closes nothing");
+        quoted.map(str::to_string).unwrap_or(said)
+    };
     let a = |n: usize| "a".repeat(n);
     // 40 bytes whole, 41 cut.
     assert_eq!(shown(a(40).as_bytes()), a(40));
@@ -7449,6 +7307,14 @@ fn a_faults_text_is_cut_at_a_character_and_marked() {
     assert_eq!(shown(&euro), format!("{}…", a(38)));
     // Shorter than 40, a byte that's no character's: as before.
     assert_eq!(shown(b"a\xFFb"), "a\u{FFFD}b");
+    // ESC and a terminal's sequence, CR, LF, `"`, `\` and a right-to-left
+    // override, escaped; the cut counts the bytes as written, and leaves
+    // out `é` across the 40th.
+    let word = format!("\u{1b}[2J\r\n\"\\\u{202e}{}é and on", a(28));
+    assert_eq!(
+        shown(word.as_bytes()),
+        format!(r#"\u{{1b}}[2J\r\n\"\\\u{{202e}}{}…"#, a(28))
+    );
 
     // As a report shows it.
     let long = format!("/{}€", a(38));
@@ -7474,6 +7340,8 @@ fn a_faults_text_is_cut_at_a_character_and_marked() {
     assert!(format!("{op:?}").contains(&shown_name), "{op:?}");
     let tok = Tok::Op(name.as_bytes());
     assert_eq!(format!("{tok:?}"), format!("Op({shown_name})"));
+    let tok = Tok::Op(b"\x1b[2Jq\n");
+    assert_eq!(format!("{tok:?}"), r#"Op("\u{1b}[2Jq\n")"#);
 }
 
 #[test]

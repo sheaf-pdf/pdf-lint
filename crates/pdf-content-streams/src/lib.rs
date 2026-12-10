@@ -30,9 +30,10 @@
 //! Every pass spends the call's [`Budget`](pdf_objects::limits::Budget), from pdf-objects'
 //! [`Bounds`](pdf_objects::limits::Bounds), and stops at the crate's constants ([`OPERANDS`],
 //! [`DEPTH`], [`VALUES`], [`SPACE_VALUES`]) without panicking; an iterator owns the budget it's
-//! handed and gives it back ([`Operations::into_budget`]). `Debug` implementations never include
-//! raw string or image bytes. `pdf-objects` and `pdf-color` are re-exported at [`pdf_objects`]
-//! and [`pdf_color`].
+//! handed and gives it back ([`Operations::into_budget`]). `Debug` output is bounded, strings,
+//! operands and image data by their length, and a fault's words quote content escaped and cut
+//! at 40 bytes, one line whatever it holds. `pdf-objects` and `pdf-color` are re-exported at
+//! [`pdf_objects`] and [`pdf_color`].
 //!
 //! # Cargo Features
 //!
@@ -109,6 +110,8 @@ pub mod fault;
 #[cfg(any(test, fuzzing))]
 #[doc(hidden)]
 pub mod fuzz;
+#[cfg(test)]
+mod hygiene;
 mod inline;
 pub mod iter;
 #[cfg(any(test, fuzzing))]

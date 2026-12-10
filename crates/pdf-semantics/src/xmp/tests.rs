@@ -1860,37 +1860,37 @@ fn a_packets_data_spends_the_budgets_memory_while_its_read() {
     assert_eq!(budget.bytes_used(), held);
 }
 
-/// What a packet says is never in a `Debug`, read or refused: the claims'
-/// values by their length, and the XML reader's words, which quote the
-/// packet, by theirs.
+/// What a packet says is bounded in a `Debug` and a message, read or
+/// refused: never whole past 64 bytes in a `Debug`, and the XML reader's
+/// words, which quote the packet, cut at 160 bytes in a message.
 #[test]
-fn a_debug_holds_no_text() {
-    const MARK: &str = "Zebrafish";
+fn a_debug_gives_text_bounded() {
+    let long = crate::hygiene::long();
     let packet = format!(
         "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF \
          xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\
          <rdf:Description xmlns:pdfaid=\"http://www.aiim.org/pdfa/ns/id/\" \
-         pdfaid:part=\"{MARK}\" pdfaid:conformance=\"{MARK}\"/><{MARK}>\
+         pdfaid:part=\"{long}\" pdfaid:conformance=\"{long}\"/><{long}>\
          </rdf:RDF></x:xmpmeta>"
     );
     let error = read(packet.as_bytes(), None, &Lim::DEFAULT, &mut ()).unwrap_err();
-    assert_eq!(error.read.pdfa_part.as_deref(), Some(MARK));
-    assert!(matches!(&error.why, XmpWhy::Xml(words) if words.contains(MARK)));
+    assert_eq!(error.read.pdfa_part.as_deref(), Some(&*long));
+    assert!(matches!(&error.why, XmpWhy::Xml(words) if words.contains(&long)));
     let claims = error.read.clone();
     let refused = claims.conformance().unwrap_err();
-    let shown = format!(
-        "{error:?} {claims:?} {:?} {refused:?} {error:#?}",
-        error.why
-    );
-    assert!(!shown.contains(MARK), "{shown}");
-    assert!(shown.contains("9 bytes"), "{shown}");
+    let bounded = crate::hygiene::bounded;
+    bounded("Error", &format!("{error:?}"));
+    bounded("Error, pretty", &format!("{error:#?}"));
+    bounded("Claims", &format!("{claims:?}"));
+    bounded("XmpWhy", &format!("{:?}", error.why));
+    bounded("ClaimError", &format!("{refused:?}"));
+    bounded("Error's message", &chain(&error).to_string());
+    bounded("ClaimError's message", &refused.to_string());
     let mut deep = Lim::DEFAULT;
     deep.xmp_depth = 2;
     let error = read(packet.as_bytes(), None, &deep, &mut ()).unwrap_err();
     assert_eq!(error.why, XmpWhy::TooDeep);
     let shown = format!("{error:?}");
-    assert!(
-        !shown.contains(MARK) && shown.contains("TooDeep"),
-        "{shown}"
-    );
+    bounded("Error", &shown);
+    assert!(shown.contains("TooDeep"), "{shown}");
 }

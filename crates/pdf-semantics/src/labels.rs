@@ -573,7 +573,8 @@ mod tests {
             ]
         );
 
-        let dbg = format!("{ranges:?}");
-        assert!(!dbg.contains("Cover"), "{dbg}");
+        // A `Debug` is bounded: a prefix past 64 bytes never whole.
+        let long = ranges[4].clone().with_prefix(crate::hygiene::long());
+        crate::hygiene::bounded("LabelRange", &format!("{long:?}"));
     }
 }

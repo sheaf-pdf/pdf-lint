@@ -6,11 +6,12 @@ use std::fmt;
 use std::iter::FusedIterator;
 use std::ops::Range;
 
+use pdf_objects::fault::quote;
 use pdf_objects::limits::Budget;
 use tinyvec::TinyVec;
 
 use crate::error::Error;
-use crate::fault::{self, Fault, Sink};
+use crate::fault::{Fault, Sink};
 use crate::inline::{Found, InlineImage, ResCx};
 use crate::iter;
 use crate::limits::CodedEnds;
@@ -37,8 +38,8 @@ type Ranges = TinyVec<[Range<usize>; 16]>;
 /// has them all.
 ///
 /// Where ISO 32000-2 would read the bytes otherwise, a sink given by
-/// [`Operations::with_sink`] is told ([`fault`]); the operations are the
-/// same.
+/// [`Operations::with_sink`] is told ([`fault`](crate::fault)); the
+/// operations are the same.
 ///
 /// ```
 /// use pdf_content_streams::pdf_objects::limits::Budget;
@@ -75,8 +76,8 @@ impl<'a, 'r, S> Operations<'a, 'r, S> {
     }
 
     /// The same operations, from where these are, with where ISO 32000-2
-    /// would read them otherwise told to `sink` ([`fault`]): what
-    /// [`Tokens::with_sink`] tells, and operands at the end that no
+    /// would read them otherwise told to `sink` ([`fault`](crate::fault)):
+    /// what [`Tokens::with_sink`] tells, and operands at the end that no
     /// operator takes. A sink borrowed, `&mut S`, is one, so it can be read
     /// after.
     ///
@@ -304,12 +305,12 @@ impl<'a> Operation<'a> {
 }
 
 impl fmt::Debug for Operation<'_> {
-    /// Its operator's name, as a fault's text shows a word, and where it
-    /// is and its operands are; not its operands' bytes, which are
-    /// content.
+    /// Its operator's name, quoted as a fault's text quotes a word, and
+    /// where it is and its operands are; not its operands' bytes, which
+    /// are content.
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         f.debug_struct("Operation")
-            .field("name", &fault::shown(self.name()))
+            .field("name", &quote(self.name()))
             .field("at", &self.at)
             .field("image", &self.image.as_ref().map(|(data, ..)| data))
             .field("operands", &self.operands.as_slice())
@@ -318,8 +319,8 @@ impl fmt::Debug for Operation<'_> {
 }
 
 /// An operation read, or the error reading it gave, as an operation's
-/// `Debug` wrote it before it cut a long name to what a fault's text
-/// shows: its name whole, where it is, its image's data and its operands'
+/// `Debug` wrote it before it quoted its name as a fault's text quotes a
+/// word: its name whole, where it is, its image's data and its operands'
 /// places. What the tests and the fuzz body compare two readings'
 /// operations by.
 #[cfg(any(test, fuzzing))]
