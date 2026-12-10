@@ -98,7 +98,7 @@ where
             Some(bytes) if !bytes.is_empty() => {
                 Some(Globals::new(bytes, &settings).map_err(|e| Error::Codec {
                     codec: ImageCodec::Jbig2,
-                    detail: format!("JBIG2Globals decode failed: {e:?}"),
+                    detail: format!("JBIG2Globals decode failed: {}", super::words(&e)),
                 })?)
             }
             _ => None,
@@ -107,7 +107,7 @@ where
         if data.starts_with(&JBIG2_FILE_HEADER) {
             let file = File::new(data, &settings).map_err(|e| Error::Codec {
                 codec: ImageCodec::Jbig2,
-                detail: format!("{e:?}"),
+                detail: super::words(&e),
             })?;
             let page = file.page(0).ok_or_else(|| Error::Codec {
                 codec: ImageCodec::Jbig2,
@@ -119,7 +119,7 @@ where
                 Page::new_embedded(data, parsed_globals.as_ref(), &settings).map_err(|e| {
                     Error::Codec {
                         codec: ImageCodec::Jbig2,
-                        detail: format!("{e:?}"),
+                        detail: super::words(&e),
                     }
                 })?;
             decode_page(&page, budget)
@@ -160,7 +160,7 @@ fn decode_page(page: &Page<'_>, budget: &mut Budget) -> Result<Jbig2Decoded, Err
 
     page.decode(&mut writer).map_err(|e| Error::Codec {
         codec: ImageCodec::Jbig2,
-        detail: format!("{e:?}"),
+        detail: super::words(&e),
     })?;
 
     Ok(Jbig2Decoded {

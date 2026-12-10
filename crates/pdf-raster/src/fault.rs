@@ -7,7 +7,7 @@
 #[non_exhaustive]
 pub enum Fault {
     /// Recoverable content-stream or graphics-state departure from `pdf-gfx`.
-    #[error("graphics fault: {0:?}")]
+    #[error("graphics fault: {0}")]
     Gfx(pdf_gfx::Fault),
     /// Recoverable color-space or §7.10 function departure from `pdf-color`.
     #[error(transparent)]
@@ -18,10 +18,10 @@ pub enum Fault {
     Image(#[from] pdf_images::Fault),
     /// Recoverable annotation dictionary or appearance departure from
     /// `pdf-annots`.
-    #[error("annotation fault: {0:?}")]
+    #[error("annotation fault: {0}")]
     Annot(pdf_annots::Fault),
     /// Recoverable interactive form departure from `pdf-forms`.
-    #[error("form fault: {0:?}")]
+    #[error("form fault: {0}")]
     Form(pdf_forms::Fault),
     /// Recoverable optional-content (`/OCProperties`) departure from
     /// `pdf-semantics`.

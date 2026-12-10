@@ -124,6 +124,8 @@ pub mod family;
 #[doc(hidden)]
 pub mod fuzz;
 pub mod hint;
+#[cfg(test)]
+mod hygiene;
 pub mod layout;
 mod limits;
 mod phases;

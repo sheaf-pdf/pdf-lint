@@ -21,8 +21,9 @@ pub struct Spaces<'o> {
 /// A name in a [`Spaces`]: a dictionary's entry, each part as it was read.
 ///
 /// `#[non_exhaustive]`, so a part more can join it in a minor release: it's
-/// read by its fields, and made only by this crate.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// read by its fields, and made only by this crate. Its `Debug` gives the key
+/// as a [`Name`](pdf_objects::Name)'s does, its first 64 bytes.
+#[derive(Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub struct Named<'o> {
     /// The key's bytes, as the reader of the file read them, so that a caller
@@ -34,6 +35,18 @@ pub struct Named<'o> {
     /// What the key holds, as written, for
     /// [`components`](crate::components).
     pub value: &'o Object,
+}
+
+/// The derive's output but for the key, bounded
+/// (`NameBytes`).
+impl fmt::Debug for Named<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Named")
+            .field("key", &crate::space::NameBytes(self.key))
+            .field("key_at", &self.key_at)
+            .field("value", &self.value)
+            .finish()
+    }
 }
 
 impl<'o> Named<'o> {

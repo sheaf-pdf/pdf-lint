@@ -268,24 +268,33 @@ fn a_locked_files_text_is_an_error() {
     assert_eq!(text.text(), "Z");
 }
 
-/// No `Debug` of a page's fonts or its text holds a name or a string.
+/// A `Debug` of a page's fonts or its text is bounded: a string of 2,000
+/// bytes, and a font's name of 200, are never whole in it. Content's names
+/// are read to 255 bytes, as PDFium reads them.
 #[test]
-fn no_debug_holds_a_name_or_a_string() {
+fn a_debug_of_a_name_or_a_string_is_bounded() {
+    let long = format!("{}STRING_END", "s".repeat(1990));
+    let font = format!("F{}NAME_END", "f".repeat(191));
     let page = dict! {
-        "Contents" => r(10), "Resources" => dict! { "Font" => dict! { "MARKERFONT" => r(20) } },
+        "Contents" => r(10), "Resources" => dict! { "Font" => dict! { font.as_str() => r(20) } },
     };
     let more = [
-        (10, content_stream("BT /MARKERFONT 9 Tf (MARKER) Tj ET")),
+        (
+            10,
+            content_stream(&format!("BT /{font} 9 Tf ({long}) Tj ET")),
+        ),
         (20, courier(None)),
     ];
     let pdf = pdfs::from_bytes(file_of(&[page], &more)).unwrap();
     let pages = pdf.pages().unwrap();
     let page = pages.get(0).unwrap();
     let text = page.text().unwrap();
-    assert_eq!(text.text(), "MARKER");
+    assert_eq!(text.text(), long);
     let fonts = page.fonts().unwrap();
     for printed in [format!("{text:?}"), format!("{fonts:?}")] {
-        assert!(!printed.contains("MARKER"), "{printed}");
+        assert!(printed.len() < 2048, "{} bytes: {printed}", printed.len());
+        assert!(!printed.contains("STRING_END"), "{printed}");
+        assert!(!printed.contains("NAME_END"), "{printed}");
     }
 }
 

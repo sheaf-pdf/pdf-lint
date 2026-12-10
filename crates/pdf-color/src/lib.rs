@@ -64,6 +64,8 @@ mod function;
 #[cfg(any(test, fuzzing))]
 #[doc(hidden)]
 pub mod fuzz;
+#[cfg(test)]
+mod hygiene;
 mod intent;
 mod limits;
 mod resources;

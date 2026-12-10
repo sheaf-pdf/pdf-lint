@@ -26,6 +26,8 @@ pub mod extension;
 #[doc(hidden)]
 pub mod fuzz;
 pub mod grammar;
+#[cfg(test)]
+mod hygiene;
 pub mod predicate;
 
 /// pdf-objects, whose objects and versions this crate's functions take:

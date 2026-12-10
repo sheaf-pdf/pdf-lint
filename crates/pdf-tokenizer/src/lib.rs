@@ -41,6 +41,8 @@
 
 mod chars;
 pub mod decode;
+#[cfg(test)]
+mod hygiene;
 mod rules;
 mod token;
 mod tokenizer;

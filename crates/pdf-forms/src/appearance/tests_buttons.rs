@@ -1050,17 +1050,20 @@ fn a_widget_bound_from_a_made_toggle_has_no_off_where_none_was_made() {
     assert_eq!(states.state.as_deref(), Some(&b"Off"[..]));
 }
 
-/// No `Debug` of what's read or made shows a caption, a state's name, or a
-/// font's.
+/// `Debug` of what's read or made gives a caption, a state's name and a
+/// font's of 2,000 bytes never whole (the crate's bound, `hygiene`).
 #[test]
-fn debug_prints_no_caption_or_state() {
+fn debug_gives_a_caption_and_a_state_bounded() {
+    let long = crate::hygiene::long();
+    let at = |tag: &str| format!("{tag}{long}");
+    let (one, two, three) = (at("Zq#7 1"), at("Zq#7 2"), at("Zq#7 3"));
     let mut toggle = ToggleButton::new();
     toggle.caption = Some("Zq#7");
-    let mut push = PushButton::new("Zq#7 one");
-    push.rollover_caption = Some("Zq#7 two");
-    push.down_caption = Some("Zq#7 three");
-    let shown = format!("{toggle:?} {push:?}");
-    assert!(!shown.contains("Zq#7"), "{shown}");
+    let mut push = PushButton::new(&one);
+    push.rollover_caption = Some(&two);
+    push.down_caption = Some(&three);
+    crate::hygiene::bounded("ToggleButton", &format!("{toggle:?}"));
+    crate::hygiene::bounded("PushButton", &format!("{push:?}"));
     // A mark is the glyph its caption names, by its code where it's none of
     // the six PDFium knows: the one character of the caption drawn, and
     // nothing more of it.
@@ -1071,20 +1074,21 @@ fn debug_prints_no_caption_or_state() {
         "Check"
     );
 
+    let state = at("S");
     let fields = vec![
         widget(dict! {
             "T" => Object::text("c"),
             "FT" => Object::name("Btn"),
             "DA" => Object::text("/ZaDb 0 Tf 0 g"),
             "MK" => dict! { "CA" => Object::text("Zq#7") },
-            "AP" => dict! { "N" => dict! { "Wq#9" => id(50) } },
+            "AP" => dict! { "N" => dict! { state.as_str() => id(50) } },
         }),
         widget(dict! {
             "T" => Object::text("p"),
             "FT" => Object::name("Btn"),
             "Ff" => 1 << 16,
-            "DA" => Object::text("/Helv 0 Tf 0 g"),
-            "MK" => dict! { "CA" => Object::text("Zq#7 caption") },
+            "DA" => Object::text(&format!("/{} 0 Tf 0 g", at("F"))),
+            "MK" => dict! { "CA" => Object::text(&at("Zq#7 caption")) },
         }),
     ];
     let (objects, catalog) = form_of(fields, vec![(50, form_stream())]);
@@ -1105,7 +1109,7 @@ fn debug_prints_no_caption_or_state() {
         &mut (),
     )
     .unwrap();
-    assert_eq!(read.on_state(), b"Wq#9");
+    assert_eq!(read.on_state(), state.as_bytes());
     let made = toggle_for_widget(
         source,
         &form,
@@ -1137,12 +1141,14 @@ fn debug_prints_no_caption_or_state() {
         &mut (),
     )
     .unwrap();
-    let shown = format!(
-        "{read:?} {made:?} {read_push:?} {made_push:?} {:?}",
-        made.appearances
-    );
-    for secret in ["Zq#7", "Wq#9", "Helv", "ZaDb"] {
-        assert!(!shown.contains(secret), "{secret} in {shown}");
+    for (what, shown) in [
+        ("WidgetToggle", format!("{read:?}")),
+        ("MadeToggle", format!("{made:?}")),
+        ("WidgetPush", format!("{read_push:?}")),
+        ("MadePush", format!("{made_push:?}")),
+        ("ToggleAppearances", format!("{:?}", made.appearances)),
+    ] {
+        crate::hygiene::bounded(what, &shown);
     }
 }
 

@@ -6,8 +6,10 @@
 //! what they say wasn't read, nothing that depends on it judged; with
 //! `family`, any bytes as a file, laid out and read back, the check of what's
 //! written clean, and laid out and checked again within work the input picks,
-//! a page tree past pdf-semantics' depth refused and told as not judged. It's
-//! compiled only for tests and under cargo-fuzz's `--cfg fuzzing`.
+//! a page tree past pdf-semantics' depth refused and told as not judged; and
+//! each finding's words one line for a person, whatever a hint stream's key
+//! holds (`one_line`). It's compiled only for tests and under cargo-fuzz's
+//! `--cfg fuzzing`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
@@ -1259,8 +1261,27 @@ fn judged_alike(facts: &Facts, caps: &Caps, bounds: Bounds) -> (check::Verdict, 
     assert_eq!(check(by), verdict);
     let error = kept.iter().any(|finding| finding.grade() == Grade::Error);
     assert_eq!(verdict.holds, verdict.linearized && !error, "{kept:?}");
+    for finding in &kept {
+        one_line(&finding.to_string());
+    }
     unjudged_alone(facts, verdict, &kept);
     (verdict, kept)
+}
+
+/// Panics unless `words` are one line for a person: no control character
+/// (a line break among them), no line or paragraph separator, and no
+/// character that turns the text's direction.
+pub(crate) fn one_line(words: &str) {
+    let stray = |c: char| {
+        c.is_control()
+            || matches!(
+                c,
+                '\u{2028}' | '\u{2029}' | '\u{200E}' | '\u{200F}' | '\u{061C}'
+            )
+            || ('\u{202A}'..='\u{202E}').contains(&c)
+            || ('\u{2066}'..='\u{2069}').contains(&c)
+    };
+    assert!(!words.contains(stray), "{words:?}");
 }
 
 /// Of each part `facts` say the reader didn't read, one finding says so, and

@@ -292,19 +292,19 @@ mod tests {
         assert_eq!(iso, known);
     }
 
-    /// What the metadata claims is never in a `Debug`: each value by its
-    /// length, as it may be decrypted.
+    /// A `Debug` of what the metadata claims is bounded: a value of 2,000
+    /// bytes, as a file may give, is never whole in it.
     #[test]
-    fn a_claims_debug_holds_no_value() {
+    fn a_claims_debug_is_bounded() {
+        let long = format!("{}STRING_END", "s".repeat(1990));
         let claims = Claims {
-            pdfa_part: Some("Zebrafish"),
-            ..Claims::default()
+            pdfa_part: Some(&long),
+            pdfvt_version: Some(&long),
         };
-        let shown = format!("{claims:?} {claims:#?}");
-        assert!(!shown.contains("Zebrafish"), "{shown}");
-        assert_eq!(
-            format!("{claims:?}"),
-            "Claims { pdfa_part: Some(9 bytes), pdfvt_version: None }"
-        );
+        for shown in [format!("{claims:?}"), format!("{claims:#?}")] {
+            assert!(shown.len() < 2048, "{} bytes: {shown}", shown.len());
+            assert!(!shown.contains("STRING_END"), "{shown}");
+            assert!(shown.contains("pdfvt_version"), "{shown}");
+        }
     }
 }

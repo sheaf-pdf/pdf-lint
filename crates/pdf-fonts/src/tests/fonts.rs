@@ -1723,12 +1723,13 @@ fn codes_walk_alike_within_their_hints() {
     }
 }
 
-/// A font's `Debug` says what it is and how much it holds, never a file's text: a
-/// font whose `/ToUnicode` maps a code to a marker, and whose `/Differences` names a
-/// glyph that's the marker's text, prints neither, nor the glyph's name; and its codes
-/// print where they are, not the string.
+/// A font's `Debug` says what it is and how much it holds, bounded (the crate's
+/// bound, `hygiene`): a font whose `/BaseFont` and a glyph's name in
+/// `/Differences` are 2,000 bytes, and whose `/ToUnicode` maps a code to a
+/// text; and its codes print where they are, not the string.
 #[test]
-fn a_font_s_debug_holds_no_text_of_its_file() {
+fn a_font_s_debug_is_bounded() {
+    let long = crate::hygiene::long();
     let mut pdf = Pdf::default();
     let to_unicode = b"1 begincodespacerange <00> <FF> endcodespacerange \
         1 beginbfchar <42> <0051005A00580051> endbfchar";
@@ -1736,19 +1737,17 @@ fn a_font_s_debug_holds_no_text_of_its_file() {
     let font = font_of(
         &pdf,
         dict! {
-            "Subtype" => Object::name("TrueType"), "BaseFont" => Object::name("Foo"), "ToUnicode" => to_unicode,
+            "Subtype" => Object::name("TrueType"), "BaseFont" => Object::name(long.as_str()),
+            "ToUnicode" => to_unicode,
             "Encoding" => dict! {
-                "Differences" => vec![65.into(), Object::name("uni0051005A00580051")],
+                "Differences" => vec![65.into(), Object::name("uni0051005A00580051"), Object::name(long.as_str())],
             },
         },
     );
     assert_eq!(font.code_text(0x42).as_deref(), Some("QZXQ"));
     assert_eq!(font.text(b"A").as_deref(), Some("QZXQ"));
     let printed = format!("{font:?}");
-    // The marker as text, as its name's, and as the UTF-16 units a CMap holds it in.
-    for marker in ["QZXQ", "0051", "uni0051", "81, 90, 88, 81"] {
-        assert!(!printed.contains(marker), "{marker} in {printed}");
-    }
+    crate::hygiene::bounded("Font", &printed);
     assert!(printed.contains("kind: TrueType") && printed.contains("to_unicode_ranges: 1"));
     assert_eq!(
         format!("{:?}", font.codes(b"QZXQ")),
@@ -1760,7 +1759,7 @@ fn a_font_s_debug_holds_no_text_of_its_file() {
     });
     let got = fonts.get(&pdf, &Object::from(id), &mut bytes(BUDGET));
     assert!(got.unwrap().is_some());
-    assert!(!format!("{fonts:?}").contains("QZXQ"));
+    crate::hygiene::bounded("Fonts", &format!("{fonts:?}"));
 }
 
 /// `Tw` is added after a code 32 of a byte, as its CMap sizes it: never in Identity

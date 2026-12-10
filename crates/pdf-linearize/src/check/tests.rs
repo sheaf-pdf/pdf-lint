@@ -2745,6 +2745,13 @@ fn a_keys_name_is_cut_at_a_character_and_marked() {
     assert_eq!(shown(&euro), format!("/{}…", a(13)));
     // Shorter than 15, a byte that's no character's: as before.
     assert_eq!(shown(b"a\xFFb"), "/a\u{FFFD}b");
+    // What would break the line or turn the text, and a quotation mark and a
+    // backslash: escaped as `{:?}` escapes them, so a finding is one line.
+    assert_eq!(
+        shown(b"\x1b[2J\r\n\"\\\xE2\x80\xAEab"),
+        "/\\u{1b}[2J\\r\\n\\\"\\\\\\u{202e}ab"
+    );
+    assert_eq!(shown(b"a\tb"), "/a\\tb");
     // As a finding says it, and its `Debug`.
     let key = KeyName::new(format!("{}€b", a(14)).as_bytes());
     let finding = Finding::HintKeyOther { key };

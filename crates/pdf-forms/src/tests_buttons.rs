@@ -1090,16 +1090,21 @@ fn the_fuzz_body_holds_a_selection_past_the_work_its_options_and_i_each_fit() {
     fuzz::check(&data);
 }
 
+/// `Debug` of an option and of a widget's states gives an export value, a
+/// label and a state's name of 2,000 bytes never whole (the crate's bound,
+/// `hygiene`).
 #[test]
-fn debug_prints_no_option_or_state() {
-    let option = option("secret export", Some("secret label"));
+fn debug_gives_an_option_and_a_state_bounded() {
+    let long = crate::hygiene::long();
+    let option = option(&format!("E{long}"), Some(&format!("L{long}")));
     let states = WidgetStates {
-        on_state: Some(Box::from(&b"secret-on"[..])),
-        state: Some(Box::from(&b"secret-on"[..])),
+        on_state: Some(Box::from(long.as_bytes())),
+        state: Some(Box::from(long.as_bytes())),
         has_off: false,
     };
-    let shown = format!("{option:?} {states:?}");
-    assert!(!shown.contains("secret"), "{shown}");
+    crate::hygiene::bounded("FieldOption", &format!("{option:?}"));
+    let shown = format!("{states:?}");
+    crate::hygiene::bounded("WidgetStates", &shown);
     assert!(shown.contains("is_on: true"), "{shown}");
 }
 

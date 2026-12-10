@@ -877,41 +877,58 @@ fn the_same_font_whatever_the_sink() {
     }
 }
 
-/// `Debug` of a font, its layout, and what's told prints neither the font's
-/// name nor the name a `/DA` string gave.
+/// `Debug` of a font, its layout, and what's told gives the font's name
+/// and the name a `/DA` string gave, of 2,000 bytes, never whole (the
+/// crate's bound, `hygiene`).
 #[test]
-fn debug_prints_no_name() {
+fn debug_gives_a_name_bounded() {
+    let long = crate::hygiene::long();
+    let (base, name, bold) = (
+        format!("B{long}"),
+        format!("N{long}"),
+        format!("{long}Bold"),
+    );
     let mut objects = Objects::new();
     objects.insert(
         id(1),
-        Object::from(std_font("SECRETFONT", Object::name("WinAnsiEncoding"))),
+        Object::from(std_font(&base, Object::name("WinAnsiEncoding"))),
     );
-    let fonts = dict! { "SECRETNAME" => id(1) };
+    let fonts = dict! { name.as_str() => id(1) };
     let (found, mut told) = find_told(
         Some((&fonts, None)),
-        b"SECRETNAME",
+        name.as_bytes(),
         &objects,
         &Bounds::DEFAULT,
     );
     let found = found.unwrap();
     let (fallback, more) = find_told(
         Some((&fonts, None)),
-        b"SECRETBold",
+        bold.as_bytes(),
         &objects,
         &Bounds::DEFAULT,
     );
     let fallback = fallback.unwrap();
     told.extend(more);
-    let shown = format!(
-        "{found:?} {:?} {fallback:?} {:?} {told:?} {}",
-        found.layout(),
-        fallback.layout(),
-        told.iter()
-            .map(|(_, fault)| fault.to_string())
-            .collect::<String>(),
+    let fallback_shown = format!("{fallback:?}");
+    for (what, shown) in [
+        ("FieldFont", format!("{found:?}")),
+        ("FieldLayoutFont", format!("{:?}", found.layout())),
+        ("FieldFont, a fallback", fallback_shown.clone()),
+        (
+            "FieldLayoutFont, a fallback",
+            format!("{:?}", fallback.layout()),
+        ),
+        ("Faults", format!("{told:?}")),
+    ] {
+        crate::hygiene::bounded(what, &shown);
+    }
+    for (_, fault) in &told {
+        crate::hygiene::bounded("Fault's message", &fault.to_string());
+    }
+    assert!(
+        fallback_shown.contains("fallback: true"),
+        "{fallback_shown}"
     );
-    assert!(!shown.contains("SECRET"), "{shown}");
-    assert!(shown.contains("fallback: true"), "{shown}");
 
     // The variants this module and the makers tell, each as it reads.
     let said = |fault: Fault| (format!("{fault:?}"), fault.to_string());
@@ -2019,11 +2036,13 @@ fn the_convenience_reads_its_widget_and_tells_once() {
     assert_eq!(unmade, Unmade::FontNotBindable);
 }
 
-/// `Debug` of what's made, what it's made from, and what's read prints
-/// lengths and numbers, never the text.
+/// `Debug` of what's made, what it's made from, and what's read gives a
+/// text, a value and a font's name of 2,000 bytes never whole (the crate's
+/// bound, `hygiene`), and the content by its length.
 #[test]
-fn debug_prints_no_text() {
-    let field = TextField::new("SECRET value");
+fn debug_gives_the_text_bounded() {
+    let long = crate::hygiene::long();
+    let field = TextField::new(&long);
     let ap = made(&field).unwrap();
     let mut objects = Objects::new();
     objects.insert(
@@ -2031,8 +2050,8 @@ fn debug_prints_no_text() {
         Object::from(dict! {
             "T" => Object::text("f"),
             "FT" => Object::name("Tx"),
-            "V" => Object::text("SECRET value"),
-            "DA" => Object::text("/SECRETFONT 0 Tf"),
+            "V" => Object::text(&long),
+            "DA" => Object::text(&format!("/{long} 0 Tf")),
             "Subtype" => Object::name("Widget"),
             "Rect" => vec![Object::from(0), Object::from(0), Object::from(100), Object::from(20)],
         }),
@@ -2065,9 +2084,16 @@ fn debug_prints_no_text() {
         &mut (),
     )
     .unwrap();
-    let shown = format!("{field:?} {ap:?} {read:?} {made:?} {:?}", read.look());
-    assert!(!shown.contains("SECRET"), "{shown}");
-    assert!(shown.contains("text_len: 12"), "{shown}");
+    for (what, shown) in [
+        ("TextField", format!("{field:?}")),
+        ("Appearance", format!("{ap:?}")),
+        ("WidgetText", format!("{read:?}")),
+        ("MadeText", format!("{made:?}")),
+        ("WidgetLook", format!("{:?}", read.look())),
+    ] {
+        crate::hygiene::bounded(what, &shown);
+    }
+    let shown = format!("{ap:?}");
     assert!(
         shown.contains(&format!("content_len: {}", ap.content.len())),
         "{shown}"

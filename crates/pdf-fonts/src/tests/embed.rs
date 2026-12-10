@@ -1000,21 +1000,24 @@ fn glyphs_merge_to_the_same_in_any_order() {
     assert!(Glyphs::new().iter().next().is_none());
 }
 
-/// `Debug` says how much, never a name of the program, a byte of it or a text drawn.
+/// `Debug` says how much: a program by its counts, never a byte of it,
+/// glyphs drawn by their count, and names and a text of 2,000 bytes never
+/// whole (the crate's bound, `hygiene`).
 #[test]
-fn debug_holds_no_name_or_text() {
+fn debug_says_how_much_bounded() {
+    let long = crate::hygiene::long();
     let mut font = font::sample(1000);
-    font.names = vec![(4, "MARKER Full".into()), (6, "MARKER-PostScript".into())];
+    font.names = vec![(4, format!("F{long}")), (6, format!("P{long}"))];
     let program = Program::open(font.build(), 0).unwrap();
     let mut glyphs = Glyphs::new();
     glyphs.add(&program, "AgH").unwrap();
-    glyphs.insert(7, "MARKER");
+    glyphs.insert(7, &long);
     let printed = format!(
         "{program:?} {glyphs:?} {:?} {:?}",
         glyphs.iter(),
         program.clone()
     );
-    assert!(!printed.contains("MARKER"), "{printed}");
+    crate::hygiene::bounded("Program and Glyphs", &printed);
     assert!(
         printed.contains("glyphs: 321") && printed.contains("len: 4"),
         "{printed}"

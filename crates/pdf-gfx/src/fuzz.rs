@@ -43,6 +43,9 @@
 //!    first unit it lacks; text of one character a cluster the same either
 //!    way; and what `Canvas::draw_layout_in` draws interprets to a glyph a
 //!    code, each face under its resource.
+//! 9. Words: every fault told, by `interpret_with`, `encode_with` or
+//!    `DefaultAppearance::parse_with`, says one line, no control character or
+//!    direction mark in it (`one_line`).
 
 use std::collections::BTreeMap;
 use std::ops::ControlFlow;
@@ -95,6 +98,22 @@ pub const SEEDS: &[&[u8]] = &[
     b"abcdefgh\xce\xb1",
     b"1 Tw 2 Tc /Fm1 Do 5 Tw 6 Tc /Fm1 Do\xff<< /XObject << /Fm1 1 0 R >> /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >>\xff<< /Subtype /Form /BBox [0 0 80 80] >>\nstream\nBT /F1 10 Tf 1e39 0 (Hi) \" ET",
 ];
+
+/// Panics unless `words` are one line for a person: no control character
+/// (a line break among them), no line or paragraph separator, and no
+/// character that turns the text's direction.
+pub(crate) fn one_line(words: &str) {
+    let stray = |c: char| {
+        c.is_control()
+            || matches!(
+                c,
+                '\u{2028}' | '\u{2029}' | '\u{200E}' | '\u{200F}' | '\u{061C}'
+            )
+            || ('\u{202A}'..='\u{202E}').contains(&c)
+            || ('\u{2066}'..='\u{2069}').contains(&c)
+    };
+    assert!(!words.contains(stray), "{words:?}");
+}
 
 /// What each call of the body is given: little enough of work and memory
 /// that a fan-out of forms, or a font that decompresses to a bomb, ends soon.
@@ -191,6 +210,7 @@ pub fn check(data: &[u8]) {
     assert_eq!(spent_all, spent_sink, "a sink changes what's spent");
     for (_, fault) in &faults {
         let _ = format!("{fault:?}");
+        one_line(&fault.to_string());
     }
 
     let mut spent_none = BOUNDS.budget();
@@ -232,6 +252,7 @@ pub fn check(data: &[u8]) {
         assert_eq!(enc_plain, enc_sink);
         for (_, fault) in &enc_faults {
             let _ = format!("{fault:?}");
+            one_line(&fault.to_string());
         }
 
         if let Ok(EncodedPage {
@@ -316,6 +337,7 @@ fn check_default_appearance(da: &[u8]) {
     );
     for (i, (place, fault)) in faults.iter().enumerate() {
         let _ = format!("{fault:?}");
+        one_line(&fault.to_string());
         assert_eq!(*place, Place::new(None, None));
         let last = i + 1 == faults.len();
         match fault {

@@ -8,7 +8,7 @@ use pdf_objects::fault::{DecodedSpan, Place};
 use pdf_objects::limits::Bounds;
 use pdf_objects::streams::DecodedStream;
 use pdf_objects::{
-    Dict, Object, ObjectId, Resolve, Rules, Stream, Streams, Unreadable, Value, Why, dict,
+    Dict, Object, ObjectId, Resolve, Rules, Stream, Streams, Unreadable, Value, Why, chain, dict,
 };
 
 use crate::inline_chain::decode_inline_standard;
@@ -78,6 +78,22 @@ impl Streams for &FuzzStore {
     }
 }
 
+/// Panics unless `words` are one line for a person: no control character
+/// (a line break among them), no line or paragraph separator, and no
+/// character that turns the text's direction.
+pub(crate) fn one_line(words: &str) {
+    let stray = |c: char| {
+        c.is_control()
+            || matches!(
+                c,
+                '\u{2028}' | '\u{2029}' | '\u{200E}' | '\u{200F}' | '\u{061C}'
+            )
+            || ('\u{202A}'..='\u{202E}').contains(&c)
+            || ('\u{2066}'..='\u{2069}').contains(&c)
+    };
+    assert!(!words.contains(stray), "{words:?}");
+}
+
 /// The bounds each decode's budget is made of: half a megabyte a buffer, 2 MiB in all.
 const BOUNDS: Bounds = Bounds::DEFAULT
     .with_stream_bytes(512 << 10)
@@ -87,7 +103,8 @@ const BOUNDS: Bounds = Bounds::DEFAULT
 /// Exercises all `pdf-images` codecs, standard filter chains, `/Mask`, `/SMask` + `/Matte`,
 /// `/Decode`, inline images, scrubbing, re-encoders (the Group 4 encoder's round trip among
 /// them), fax data in images past PDFium's fax limit, and fault-sink parity invariants (the same
-/// result, and as much of the budget spent) on arbitrary `data` without panicking.
+/// result, and as much of the budget spent) on arbitrary `data` without panicking, and that
+/// every message, a decode's error's and each fault's, is one line ([`one_line`]).
 pub fn images(data: &[u8]) {
     if data.len() < 6 {
         return;
@@ -235,11 +252,15 @@ pub fn images(data: &[u8]) {
                     // places them.
                     let at = inline.at();
                     let image = Some(DecodedSpan::new(None, at.start, at.end));
+                    if let Err(error) = &r2 {
+                        one_line(&chain(error).to_string());
+                    }
                     for (place, fault) in &faults {
                         assert_eq!(place.at(), None, "{fault:?}");
                         if !matches!(fault, Fault::Color(_)) {
                             assert_eq!((place.object, place.decoded()), (None, image), "{fault:?}");
                         }
+                        one_line(&fault.to_string());
                     }
                 }
             }
@@ -356,6 +377,14 @@ pub fn images(data: &[u8]) {
             decode_xobject_with(&store, id, None, &opts, &mut spent_loud, &mut faults_rgba);
         assert_eq!(rgba_silent, rgba_loud);
         assert_eq!(spent_silent, spent_loud);
+        // Every message, an error's and each fault's, is one line for a person.
+        let failed = [raw_loud.as_ref().err(), rgba_loud.as_ref().err()];
+        for error in failed.into_iter().flatten() {
+            one_line(&chain(error).to_string());
+        }
+        for (_, fault) in faults_raw.iter().chain(&faults_rgba) {
+            one_line(&fault.to_string());
+        }
 
         if let (Ok(mut raw), Ok(rgba)) = (raw_silent, rgba_silent) {
             let fill = [0_u16; 16];

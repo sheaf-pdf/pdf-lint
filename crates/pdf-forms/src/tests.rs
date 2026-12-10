@@ -1210,33 +1210,50 @@ fn a_fonts_name_in_the_default_resources_is_no_other_fonts() {
     assert_eq!(named(&full, b"F"), b"F1000");
 }
 
+/// `Debug` of a form, its fields, a field's widgets and value, and what's
+/// told gives a name, a value, a tip and a state of 2,000 bytes never whole
+/// (the crate's bound, `hygiene`); and a password field's value not at all,
+/// as a value prints by its length.
 #[test]
-fn debug_never_prints_a_name_or_a_value() {
+fn debug_gives_a_name_and_a_value_bounded() {
+    let long = crate::hygiene::long();
+    let at = |tag: &str| format!("{tag}{long}");
     let mut store = Store::default();
     let widget = store.reserve();
     let field = store.put(dict! {
-        "T" => Object::text("SECRETNAME"),
+        "T" => Object::text(&at("N")),
         "FT" => Object::name("Tx"),
-        "V" => Object::text("SECRETVALUE"),
-        "DV" => vec![Object::text("SECRETITEM")],
-        "DA" => Object::text("/SECRETFONT 9 Tf"),
+        "V" => Object::text(&at("V")),
+        "DV" => vec![Object::text(&at("I"))],
+        "DA" => Object::text(&format!("/{} 9 Tf", at("F"))),
         "Kids" => refs(&[widget]),
     });
     store.set(
         widget,
-        dict! { "Parent" => field, "Rect" => rect(), "TU" => Object::text("SECRETTIP") },
+        dict! { "Parent" => field, "Rect" => rect(), "TU" => Object::text(&at("T")) },
     );
-    let state = store.put(dict! { "T" => Object::text("b"), "FT" => Object::name("Btn"), "V" => Object::name("SECRETSTATE") });
-    let catalog = catalog_of(refs(&[field, state]));
+    let state = store.put(dict! { "T" => Object::text("b"), "FT" => Object::name("Btn"), "V" => Object::name(at("S")) });
+    let password = store.put(dict! {
+        "T" => Object::text("p"),
+        "FT" => Object::name("Tx"),
+        "Ff" => 1 << 13,
+        "V" => Object::text("hunter2"),
+    });
+    let catalog = catalog_of(refs(&[field, state, password]));
     let (form, faults) = read_told(&store, &catalog, &Bounds::DEFAULT);
-    let shown = format!(
-        "{form:?} {:?} {:?} {faults:?} {:?}",
-        form.fields(),
-        form.fields()[0].widgets(),
-        form.fields()[0].value(),
-    );
-    assert!(!shown.contains("SECRET"), "{shown}");
-    assert!(shown.contains("Text(11 bytes)"));
+    assert!(form.fields()[2].flags().contains(FieldFlags::PASSWORD));
+    for (what, shown) in [
+        ("Form", format!("{form:?}")),
+        ("Field", format!("{:?}", form.fields()[0])),
+        ("Field", format!("{:?}", form.fields()[1])),
+        ("Widgets", format!("{:?}", form.fields()[0].widgets())),
+        ("Faults", format!("{faults:?}")),
+        ("FieldValue", format!("{:?}", form.fields()[0].value())),
+    ] {
+        crate::hygiene::bounded(what, &shown);
+    }
+    let shown = format!("{:?} {:?}", form.fields()[2], form.fields()[2].value());
+    assert!(!shown.contains("hunter2"), "{shown}");
 }
 
 #[test]

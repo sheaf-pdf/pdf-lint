@@ -563,14 +563,18 @@ fn a_font_is_drawn_in_from_other_threads() {
     assert_eq!(texts(&file), TEXTS);
 }
 
-/// No `Debug` holds the text drawn in a font, nor its program's names.
+/// A `Debug` of a font and of a document is bounded: a program's name of
+/// 2,000 bytes is never whole in it, and the font gives what's drawn by its
+/// count of glyphs; a character a font can't draw is said alone, the text
+/// around it not.
 #[test]
-fn no_debug_holds_what_is_drawn() {
+fn a_debug_of_what_is_drawn_is_bounded() {
+    let long = format!("{}STRING_END", "s".repeat(1990));
     let mut fixture: TrueType = sample(1000);
     for (c, glyph) in [('M', 17), ('R', 18), ('K', 19), ('E', 20)] {
         fixture.map(c, glyph);
     }
-    fixture.names = vec![(6, "MARKERSans-Regular".to_owned())];
+    fixture.names = vec![(6, long.clone())];
     let mut doc = Document::new();
     let font = doc.embed_font(fixture.build()).unwrap();
     let mut canvas = Canvas::new();
@@ -581,12 +585,15 @@ fn no_debug_holds_what_is_drawn() {
         &font.codes("MARKER").unwrap(),
     );
     add(&mut doc, canvas);
-    for shown in [format!("{font:?}"), format!("{doc:?}")] {
-        assert!(!shown.contains("MARKER"), "{shown}");
-    }
+    let bounded = |shown: String| {
+        assert!(shown.len() < 2048, "{} bytes: {shown}", shown.len());
+        assert!(!shown.contains("STRING_END"), "{shown}");
+    };
+    bounded(format!("{font:?}"));
+    bounded(format!("{doc:?}"));
     assert!(format!("{font:?}").contains("glyphs: 5"), "{font:?}");
     doc.to_bytes().unwrap();
-    assert!(!format!("{doc:?}").contains("MARKER"));
+    bounded(format!("{doc:?}"));
     let refused = font.codes("MARKER\u{1F600}").unwrap_err();
     assert!(!refused.to_string().contains("MARKER"));
 }

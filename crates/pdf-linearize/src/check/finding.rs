@@ -1,6 +1,8 @@
 //! What [`check`](super::check) tells: each one thing wrong with a file, by the
 //! clause it departs from.
 
+use pdf_objects::fault::quote;
+
 use super::{Attribute, Unread};
 use crate::{hint, plan};
 
@@ -64,9 +66,10 @@ impl std::fmt::Display for DictKey {
 const HELD: usize = 15;
 
 /// A key of a hint stream's dictionary, as a finding owning nothing can hold
-/// it: its first bytes. Its `Display` is the key with its slash, `/S`, a byte
-/// that's no character's U+FFFD, and a key longer than 15 bytes cut before
-/// the character that runs past them, `…` where it's cut.
+/// it: its first bytes. Its `Display` is the key with its slash, `/S`, quoted
+/// as pdf-objects' [`quote`] quotes it (escaped as `{:?}` escapes a string, a
+/// byte that's no character's U+FFFD), and a key longer than 15 bytes cut
+/// before the character that runs past them, `…` where it's cut.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct KeyName {
     bytes: [u8; HELD],
@@ -151,7 +154,7 @@ const fn continues(byte: u8) -> bool {
 
 impl std::fmt::Display for KeyName {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "/{}", String::from_utf8_lossy(self.as_bytes()))?;
+        write!(f, "/{}", quote(self.as_bytes()))?;
         match self.cut {
             true => f.write_str("…"),
             false => Ok(()),

@@ -166,6 +166,8 @@ pub mod file;
 #[cfg(any(test, fuzzing))]
 #[doc(hidden)]
 pub mod fuzz;
+#[cfg(test)]
+mod hygiene;
 mod open;
 pub mod page;
 mod pdf;

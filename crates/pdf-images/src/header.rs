@@ -25,6 +25,20 @@ pub enum ImageCodec {
     Jpx,
 }
 
+/// The codec's name in a message: its filter's name less `Decode` (`DCT`,
+/// `CCITTFax`, `JBIG2`, `JPX`), and `raw` for samples no codec compressed.
+impl std::fmt::Display for ImageCodec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            ImageCodec::Raw => "raw",
+            ImageCodec::Dct => "DCT",
+            ImageCodec::CcittFax => "CCITTFax",
+            ImageCodec::Jbig2 => "JBIG2",
+            ImageCodec::Jpx => "JPX",
+        })
+    }
+}
+
 /// Hard-mask specification from `/Mask` on an image dictionary (ISO 32000-2, §8.9.6.3–§8.9.6.4).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]

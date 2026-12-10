@@ -1,8 +1,5 @@
 //! Non-fatal ISO 32000-2 departures reported while reading a form, a field's
 //! font, or its default appearance string.
-//!
-//! `Fault`'s `Debug` implementation reports static key names and object IDs,
-//! never field names or field values.
 
 use std::fmt;
 
@@ -10,7 +7,7 @@ use pdf_objects::ObjectId;
 
 /// Recoverable specification departure reported to a
 /// [`pdf_objects::fault::Sink`].
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Fault {
     /// An indirect reference chain exceeded pdf-objects' `HOPS`
@@ -84,30 +81,6 @@ impl From<pdf_fonts::Fault> for Fault {
     }
 }
 
-impl fmt::Debug for Fault {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::ReferenceLoop => f.write_str("ReferenceLoop"),
-            Self::DamagedObject(id) => f.debug_tuple("DamagedObject").field(id).finish(),
-            Self::WrongType { key } => f.debug_struct("WrongType").field("key", key).finish(),
-            Self::FieldNotDict => f.write_str("FieldNotDict"),
-            Self::DirectField => f.write_str("DirectField"),
-            Self::FieldLoop(id) => f.debug_tuple("FieldLoop").field(id).finish(),
-            Self::TooDeep => f.write_str("TooDeep"),
-            Self::MissingFieldType => f.write_str("MissingFieldType"),
-            Self::ParentMismatch => f.write_str("ParentMismatch"),
-            Self::MissingName => f.write_str("MissingName"),
-            Self::Annot(inner) => f.debug_tuple("Annot").field(inner).finish(),
-            Self::DefaultAppearance(inner) => {
-                f.debug_tuple("DefaultAppearance").field(inner).finish()
-            }
-            Self::MissingDefaultAppearance => f.write_str("MissingDefaultAppearance"),
-            Self::FontNotInResources => f.write_str("FontNotInResources"),
-            Self::Font(inner) => f.debug_tuple("Font").field(inner).finish(),
-        }
-    }
-}
-
 impl fmt::Display for Fault {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -122,8 +95,8 @@ impl fmt::Display for Fault {
             Self::ParentMismatch => f.write_str("a field's /Parent doesn't name its parent"),
             Self::MissingName => f.write_str("a top-level field has no partial name"),
             Self::Annot(inner) => write!(f, "{inner}"),
-            // `pdf_gfx::Fault` has no `Display`: its `/DA` departures are
-            // worded as `pdf-annots` words them in a widget's own.
+            // Its `/DA` departures are worded as `pdf-annots` words them in
+            // a widget's own.
             Self::DefaultAppearance(inner) => {
                 write!(f, "{}", pdf_annots::Fault::DefaultAppearance(inner.clone()))
             }
