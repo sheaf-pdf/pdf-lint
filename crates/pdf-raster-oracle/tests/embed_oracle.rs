@@ -170,7 +170,12 @@ fn pdfium_draws_each_cff_font_as_its_truetype_twin() {
         rotate: 0,
         flags: RenderFlags::NONE,
         forms: false,
-        matrix_and_clip: None,
+        // Without a matrix, PDFium draws the page at a pixel a point into the bitmap's
+        // corner, whatever its size: this one scales it to the bitmap.
+        matrix_and_clip: Some((
+            [SCALE as f32, 0.0, 0.0, SCALE as f32, 0.0, 0.0],
+            [0.0, 0.0, (PAGE[0] * SCALE) as f32, (PAGE[1] * SCALE) as f32],
+        )),
     };
     let pixels = (render.width * render.height) as usize;
     for (name, units_per_em, text, [whole, cid_set], cff) in PAIRS {
@@ -189,6 +194,8 @@ fn pdfium_draws_each_cff_font_as_its_truetype_twin() {
              {inked} inked in TrueType's, {twins_inked} in CFF's"
         );
         assert!(inked > 0 && twins_inked > 0, "{name}: a page blank");
+        // More than the page drawn at a pixel a point covers, a 16th of the bitmap.
+        assert!(inked > pixels / 16, "{name}: drawn at a pixel a point");
         assert_eq!(
             differing, 0,
             "{name}: pixels differ, by {largest} at the most"
