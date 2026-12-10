@@ -1070,6 +1070,7 @@ dependencies = [
 name = "pdf-fixtures"
 version = "0.0.0"
 dependencies = [
+ "cff-font",
  "pdf-crypt",
  "pdf-filters",
  "pdf-objects",

@@ -61,7 +61,7 @@ This document gives developers and coding agents a fast mental model of the work
 
 *(`ccitt` lives in its own repository at https://github.com/sheaf-pdf/ccitt and is taken from crates.io, re-exported by `pdf-images` and `pdfs`. `cff-font` depends on no member; `pdf-fonts` takes it through its optional `embed` feature alone, which `pdfs` turns on by default and `pdf-lint` doesn't, and no type of it is in `pdf-fonts`' API.)*
 
-*(Internal workspace-only crates: `crates/pdf-fixtures` provides test PDF and TrueType program builders and `qpdf` oracle helpers, and holds the layering test ("Layering" below); `crates/pdf-raster-oracle` provides the `0–100` visual/ISO conformance rubric, TSV drift baselines, and live PDFium `chromium/8152` oracle suites; `crates/pdf-linearize-lopdf` tests `pdf-linearize`'s model-agnostic engine against `lopdf`.)*
+*(Internal workspace-only crates: `crates/pdf-fixtures` provides test PDF, TrueType and CFF-outline OpenType program builders and `qpdf` oracle helpers, and holds the layering test ("Layering" below); `crates/pdf-raster-oracle` provides the `0–100` visual/ISO conformance rubric, TSV drift baselines, and live PDFium `chromium/8152` oracle suites; `crates/pdf-linearize-lopdf` tests `pdf-linearize`'s model-agnostic engine against `lopdf`.)*
 
 ### Layering
 
@@ -82,7 +82,7 @@ What each of the workspace's crates depends on of the family's (its members and 
 | `cff-font` | zero-io |  |  |
 | `pdf-objects` | zero-io | `pdf-filters?`, `pdf-tokenizer` |  |
 | `pdf-structure` | io | `pdf-crypt`, `pdf-filters`, `pdf-objects`, `pdf-tokenizer` | `pdf-semantics` |
-| `pdf-fixtures` | internal | `pdf-crypt`, `pdf-filters`, `pdf-objects`, `pdf-structure`, `pdf-tokenizer` |  |
+| `pdf-fixtures` | internal | `pdf-crypt`, `pdf-filters`, `pdf-objects`, `pdf-structure`, `pdf-tokenizer` | `cff-font` |
 | `pdf-semantics` | zero-io | `pdf-objects` |  |
 | `pdf-content-streams` | zero-io | `ccitt?`, `pdf-color`, `pdf-filters`, `pdf-objects`, `pdf-tokenizer` |  |
 | `pdf-color` | zero-io | `pdf-objects` |  |
