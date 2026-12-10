@@ -93,12 +93,12 @@ text-layout = [
 clock = ["pdf-semantics/clock"]
 # Pure-Rust `ICCBased` and `/OutputIntents` profile evaluation (`moxcms`).
 icc = ["pdf-color/icc", "pdf-images?/icc", "pdf-raster?/icc"]
-# pdf-fonts' `embed`: a TrueType program embedded in a document, cut to the
-# glyphs its pages draw, so that they draw Unicode text in it
-# (`Document::embed_font`); pdf-gfx's, whose `ProgramFont` lays text out in it
-# with `text-layout`; and pdf-forms', which draws a text field's value in it
-# where the field's font can't, with `text-layout`. None turns `text-layout`
-# on.
+# pdf-fonts' `embed`: a TrueType or CFF-outline OpenType program embedded in a
+# document, cut to the glyphs its pages draw, so that they draw Unicode text
+# in it (`Document::embed_font`); pdf-gfx's, whose `ProgramFont` lays text out
+# in it with `text-layout`; and pdf-forms', which draws a text field's value in
+# it where the field's font can't, with `text-layout`. None turns
+# `text-layout` on.
 embed = ["pdf-fonts/embed", "pdf-gfx/embed", "pdf-forms/embed"]
 # pdf-content-streams' `image-ends`: an inline image's DCT and CCITTFax
 # data ended by decoding it, as PDFium's decoders end it (zune-jpeg, and

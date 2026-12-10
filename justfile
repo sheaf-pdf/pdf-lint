@@ -1080,8 +1080,9 @@ msrv: tokenizer-msrv filters-msrv crypt-msrv cff-font-msrv objects-msrv structur
 # re-encoding and Group 4 encoding, read back; `fonts`,
 # pdf-fonts' scan of a Type 1 program, under any caps, its reading of names, and its
 # reading of a font, its program among them, on any parts and in a file;
-# `embed`, pdf-fonts' embedding of a TrueType program, whole or one table of a
-# fixture program, the font it writes read back;
+# `embed`, pdf-fonts' embedding of a TrueType or CFF-outline OpenType program,
+# whole, one table of a fixture program or a `CFF ` table, within bounds the
+# input picks, the font it writes read back;
 # `gfx`, pdf-gfx's geometry, interpreter, text layout and content re-encoder on
 # any parts and in a file; `annots`, pdf-annots' reading of a page's
 # annotations, destinations and reply threads from any objects, an

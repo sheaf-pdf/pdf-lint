@@ -1,6 +1,6 @@
-//! A TrueType program embedded in a document to draw Unicode text in
-//! (`EmbeddedFont`): the glyphs its pages draw recorded as they're drawn, and
-//! the font written at each save.
+//! A TrueType or CFF-outline OpenType program embedded in a document to draw
+//! Unicode text in (`EmbeddedFont`): the glyphs its pages draw recorded as
+//! they're drawn, and the font written at each save.
 
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -14,8 +14,9 @@ use pdf_structure::write::Deflate;
 use crate::build;
 use crate::error::Error;
 
-/// A TrueType program embedded in a [`Document`](crate::Document) to draw
-/// Unicode text in ([`Document::embed_font`](crate::Document::embed_font)):
+/// A TrueType or CFF-outline OpenType program embedded in a
+/// [`Document`](crate::Document) to draw Unicode text in
+/// ([`Document::embed_font`](crate::Document::embed_font)):
 /// [`EmbeddedFont::res`] is the resource a page's content names it by, and
 /// [`EmbeddedFont::codes`] a string's codes in it, each character's glyph
 /// recorded as they're made. At each save the document writes the font, its

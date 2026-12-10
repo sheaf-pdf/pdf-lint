@@ -197,15 +197,19 @@
 # `random_bytes_keep_every_promise`, `the_fonts_among_the_seeds_read`,
 # `the_contents_among_the_seeds_show_strings`,
 # `files_read_alike_through_a_reading_and_a_map`) run;
-# `embed` calls `pdf_fonts::fuzz::embed`, its bytes as a TrueType program
-# opened for embedding, whole or as one table of a fixture program, refused
-# or opened, text drawn in it, each character its glyph or refused where it
-# is, and the font written under each choice, each twice the same, refused
-# only for its licence or a glyph it can't cut, and read back by pdf-fonts'
-# reader without a fault, each glyph's width and text as drawn, its program
-# read and its glyphs' boxes the same cut as whole; which two stable unit
-# tests (`the_embed_seeds_come_to_what_they_hold` and
-# `mutated_programs_keep_every_promise`) run, with `embed`;
+# `embed` calls `pdf_fonts::fuzz::embed`, its bytes as a TrueType or
+# CFF-outline OpenType program opened for embedding, whole, as one table of a
+# fixture program, or as the `CFF ` table of a program made to fit it, within
+# bounds the input picks, refused or opened, text drawn in it, each character
+# its glyph or refused where it is, and the font written under each choice,
+# within the same bounds and the default the same, refused only for its
+# licence, a CFF glyph too long once its calls are renumbered or a cut past
+# what a stream may be, a budget's running out as the budget says, and read
+# back by pdf-fonts' reader without a fault, each glyph's width and text as
+# drawn, its program read and its glyphs' boxes the same cut as whole; which
+# three stable unit tests (`the_embed_seeds_come_to_what_they_hold`,
+# `mutated_programs_keep_every_promise` and
+# `a_name_keyed_cff_program_given_draws_as_its_cut`) run, with `embed`;
 # `gfx` calls `pdf_gfx::fuzz::check` and `pdf_gfx::fuzz::over`, interpreting and
 # re-encoding content streams and nested Form XObjects under tight caps;
 # `annots` calls `pdf_annots::fuzz::check` and `pdf_annots::fuzz::over`, reading

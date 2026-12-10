@@ -51,10 +51,10 @@
 //!   selection quads, hit-testing, and search; `layout_text` and
 //!   `Canvas::text_box` wrap, align, justify, auto-size, and comb-place UTF-8
 //!   text over `Std14`, `Font`, `FontEncoder`, or, with `embed`, an embedded
-//!   TrueType program (`pdf_fonts::embed::Program`, or `ProgramFont`, which
-//!   records the glyphs it encodes); in one font or a `FontSet` of several
-//!   (`WithFallback`), each character, or grapheme cluster through
-//!   `unicode-segmentation`, drawn in the first face that has all of it
+//!   TrueType or CFF-outline OpenType program (`pdf_fonts::embed::Program`, or
+//!   `ProgramFont`, which records the glyphs it encodes); in one font or a
+//!   `FontSet` of several (`WithFallback`), each character, or grapheme cluster
+//!   through `unicode-segmentation`, drawn in the first face that has all of it
 //!   (`face_for`), and each line's runs in each face drawn under its own
 //!   resource (`Canvas::draw_layout_in`, `Canvas::text_box_in`).
 //!
@@ -71,9 +71,10 @@
 //! - **`predefined-cmaps`** *(optional)*: Forwards `pdf-fonts/predefined-cmaps`
 //!   for bundled Adobe CJK CMaps and UCS-2 collections.
 //! - **`embed`** *(optional)*: Forwards `pdf-fonts/embed`; with `text-layout`,
-//!   a TrueType program embedded in a document (`pdf_fonts::embed::Program`)
-//!   is a `LayoutFont`, and `ProgramFont` lays text out in one, recording each
-//!   glyph it encodes for the font written of them.
+//!   a TrueType or CFF-outline OpenType program embedded in a document
+//!   (`pdf_fonts::embed::Program`) is a `LayoutFont`, and `ProgramFont` lays
+//!   text out in one, recording each glyph it encodes for the font written of
+//!   them.
 //! - **`tracing`** *(optional)*: Emits numeric `tracing` spans (byte lengths
 //!   only; never file plaintext or names).
 //!

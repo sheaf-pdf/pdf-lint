@@ -170,6 +170,45 @@ pub fn opentype(cff: Vec<u8>, of: OpenType) -> Vec<u8> {
     sfnt_tagged(*b"OTTO", &mut tables)
 }
 
+/// An `OTTO` SFNT of `cff`, a `CFF ` table of `glyphs` glyphs, and around it what an
+/// OpenType program whose outlines are CFF's needs and no more: a `head` of `units`
+/// units an em, an `hhea` and `hmtx` giving each glyph an advance of its own, from a
+/// quarter of an em to the whole of one, a `maxp` of version 0.5 counting them, a
+/// `post` of version 3, a `cmap` (3,1) mapping the printable ASCII characters, from the
+/// space, to glyphs 1 to 95, whatever the program holds, and, where `fs_type` is some,
+/// an `OS/2` of version 0 of that licence.
+#[cfg(feature = "embed")]
+pub fn opentype_around(cff: Vec<u8>, glyphs: u16, units: u16, fs_type: Option<u16>) -> Vec<u8> {
+    let mut head = head();
+    head[18..20].copy_from_slice(&units.to_be_bytes());
+    let maxp = [&0x0000_5000u32.to_be_bytes()[..], &glyphs.to_be_bytes()].concat();
+    let advance = |glyph: u16| {
+        let thousandths = 250 + (u32::from(glyph) * 89) % 751;
+        (thousandths * u32::from(units) / 1000) as i16
+    };
+    let hmtx: Vec<i16> = (0..glyphs).flat_map(|g| [advance(g), 0]).collect();
+    let printable: Vec<(u16, u16)> = (0x20..0x7F).zip(1..).collect();
+    let mut tables = vec![
+        (*b"CFF ", cff),
+        (*b"cmap", cmap(&printable)),
+        (*b"head", head),
+        // The metrics' count a word, past 32,767 as its bits are.
+        (*b"hhea", hhea(glyphs as i16)),
+        (*b"hmtx", be(&hmtx)),
+        (*b"maxp", maxp),
+        (*b"post", post_3()),
+    ];
+    if let Some(fs_type) = fs_type {
+        // Its version, average width, weight, width and licence; then nothing but
+        // its typographic and Windows heights.
+        let mut os2 = be(&[0, 500, 400, 5, fs_type as i16]);
+        os2.resize(68, 0);
+        os2.extend(be(&[800, -200, 0, 800, 200]));
+        tables.push((*b"OS/2", os2));
+    }
+    sfnt_tagged(*b"OTTO", &mut tables)
+}
+
 /// Big-endian 16-bit numbers.
 fn be(values: &[i16]) -> Vec<u8> {
     values.iter().flat_map(|v| v.to_be_bytes()).collect()
