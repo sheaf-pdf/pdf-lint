@@ -663,7 +663,7 @@ pub fn cff_with(
 /// numbers of a byte; cut to glyph 1 without it, the 216 are, 0 and 1 are numbered
 /// after them, by two bytes each (Technical Note #5176, §16), and glyph 1 is two bytes
 /// past the 65,535 a charstring may be.
-#[cfg(test)]
+#[cfg(all(test, feature = "embed"))]
 pub fn renumbered_past_cff(glyphs: u16) -> Vec<u8> {
     let call = |subr: i32| [cs(&[subr - 107]), vec![10]].concat();
     let moved = [cs(&[0, 0]), vec![21]].concat();
@@ -916,4 +916,693 @@ pub fn cs(values: &[i32]) -> Vec<u8> {
         }
     }
     out
+}
+
+/// A charset as [`keyed_cff`] writes one (Technical Note #5176, §13).
+#[cfg(test)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CharsetForm {
+    /// Format 0: each glyph's SID or CID after `.notdef`, as [`KeyedCff::names`] gives them.
+    Format0,
+    /// Format 1: the names in ranges, each run of names one apart a range, its count a byte.
+    Format1,
+    /// Format 2: as format 1, its counts two bytes.
+    Format2,
+    /// A predefined charset by its ID, in place of an offset: 0 ISOAdobe, 1 Expert, 2
+    /// ExpertSubset.
+    Predefined(u8),
+    /// No `charset` operator, so ISOAdobe by its default.
+    Absent,
+    /// These bytes, where the charset's offset points.
+    Raw(Vec<u8>),
+}
+
+/// An encoding as [`keyed_cff`] writes one (§12).
+#[cfg(test)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EncodingForm {
+    /// No `Encoding` operator, so the Standard Encoding by its default.
+    Absent,
+    /// A predefined encoding by its ID, in place of an offset: 0 Standard, 1 Expert.
+    Predefined(u8),
+    /// Format 0: these codes, a code a glyph from GID 1, however many glyphs there are.
+    Format0(Vec<u8>),
+    /// Format 1: these ranges, each its first code and how many codes follow it, for the
+    /// glyphs in order from GID 1.
+    Format1(Vec<(u8, u8)>),
+    /// These bytes, where the encoding's offset points.
+    Raw(Vec<u8>),
+}
+
+/// A CIDFont's FDSelect as [`keyed_cff`] writes one (§19).
+#[cfg(test)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FdSelectForm {
+    /// No `FDSelect` operator.
+    Absent,
+    /// Format 0: every glyph Font DICT 0.
+    Format0,
+    /// Format 3: these ranges, each its first GID and its Font DICT, then the sentinel,
+    /// the glyph count.
+    Format3(Vec<(u16, u8)>),
+}
+
+/// What a bare CFF [`keyed_cff`] builds is keyed by: its glyphs' names, its charset, its
+/// encoding, its strings, a CIDFont's `ROS`, FDArray and FDSelect, its `seac` glyphs, and
+/// what's cut off its end.
+#[cfg(test)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyedCff {
+    /// Its glyphs, `.notdef` among them.
+    pub glyphs: u16,
+    /// The SID or CID of each glyph after `.notdef`, which a charset of format 0, 1 or 2
+    /// writes.
+    pub names: Vec<u16>,
+    /// Its charset.
+    pub charset: CharsetForm,
+    /// Its encoding.
+    pub encoding: EncodingForm,
+    /// Its encoding's supplements, each a code and a SID, after a table of format 0 or 1.
+    pub supplements: Vec<(u8, u16)>,
+    /// Its String INDEX's strings, from SID 391; after `Adobe` and `Identity` where it
+    /// has `ROS`, whose registry and ordering they are.
+    pub strings: Vec<&'static [u8]>,
+    /// Whether its Top DICT has `ROS`, first: Adobe, Identity, 0.
+    pub ros: bool,
+    /// Whether its Top DICT has `FDArray`, of one Font DICT that has the Private DICT.
+    pub fd_array: bool,
+    /// Its FDSelect.
+    pub fd_select: FdSelectForm,
+    /// Its `seac` glyphs, each its GID, its base's code and its accent's in the Standard
+    /// Encoding, the accent placed at (-400, 600).
+    pub seac: Vec<(u16, u8, u8)>,
+    /// Whether it has a Private DICT: its Top DICT's, but a CIDFont's of `ROS` and
+    /// `FDArray`, whose Font DICT's it is.
+    pub private: bool,
+    /// Entries its Top DICT has first, after `ROS` where it has that.
+    pub top_first: Vec<u8>,
+    /// Its Name INDEX's names, a Top DICT for each, each the same.
+    pub fonts: Vec<&'static [u8]>,
+    /// The String INDEX's bytes as they're written, in place of [`KeyedCff::strings`]'.
+    pub string_index: Option<Vec<u8>>,
+    /// How many bytes are cut off its end: its encoding's last, or its charset's where
+    /// it has no encoding of its own.
+    pub cut: usize,
+}
+
+#[cfg(test)]
+impl KeyedCff {
+    /// A name-keyed font of glyphs named by `sids` after `.notdef`, of format 0, in the
+    /// Standard Encoding.
+    pub fn named(sids: &[u16]) -> KeyedCff {
+        KeyedCff {
+            glyphs: sids.len() as u16 + 1,
+            names: sids.to_vec(),
+            charset: CharsetForm::Format0,
+            encoding: EncodingForm::Absent,
+            supplements: Vec::new(),
+            strings: Vec::new(),
+            ros: false,
+            fd_array: false,
+            fd_select: FdSelectForm::Absent,
+            seac: Vec::new(),
+            private: true,
+            top_first: Vec::new(),
+            fonts: vec![b"Fix"],
+            string_index: None,
+            cut: 0,
+        }
+    }
+
+    /// A CIDFont, Adobe-Identity-0, of glyphs given `cids` after `.notdef` by a charset of
+    /// format 0, each in its one Font DICT by an FDSelect of format 0.
+    pub fn keyed(cids: &[u16]) -> KeyedCff {
+        KeyedCff {
+            ros: true,
+            fd_array: true,
+            fd_select: FdSelectForm::Format0,
+            ..KeyedCff::named(cids)
+        }
+    }
+}
+
+/// A bare CFF of 1000 units an em keyed as `keys` says, each glyph `g` a rectangle from
+/// its origin, 100 + 20g wide and 500 + 10g tall, so a box says which glyph was drawn;
+/// a `seac` glyph its base's rectangle and its accent's moved by (-400, 600), so one box
+/// says both: its right edge the base's width, its top 600 and the accent's height. Its
+/// structures in the order header, Name INDEX, Top DICT INDEX, String INDEX, Global
+/// Subr INDEX, CharStrings INDEX, Private DICT, FDSelect, Font DICT INDEX, charset and
+/// encoding, every offset in a DICT five bytes.
+#[cfg(test)]
+pub fn keyed_cff(keys: &KeyedCff) -> Vec<u8> {
+    let index = |items: &[Vec<u8>]| -> Vec<u8> {
+        if items.is_empty() {
+            return vec![0, 0];
+        }
+        let mut out = (items.len() as u16).to_be_bytes().to_vec();
+        out.push(4);
+        let mut at = 1u32;
+        for item in items.iter().map(|i| i.len() as u32).chain([0]) {
+            out.extend(at.to_be_bytes());
+            at += item;
+        }
+        out.extend(items.concat());
+        out
+    };
+    let int = |v: usize| [&[29u8][..], &(v as i32).to_be_bytes()].concat();
+    let small = |v: i16| [&[28u8][..], &v.to_be_bytes()].concat();
+    let header = [1u8, 0, 4, 4];
+    let names = index(&keys.fonts.iter().map(|n| n.to_vec()).collect::<Vec<_>>());
+    let mut strings: Vec<Vec<u8>> = Vec::new();
+    if keys.ros {
+        strings.extend([b"Adobe".to_vec(), b"Identity".to_vec()]);
+    }
+    strings.extend(keys.strings.iter().map(|s| s.to_vec()));
+    let string_index = keys.string_index.clone().unwrap_or_else(|| index(&strings));
+    let globals = index(&[]);
+    let charstrings: Vec<Vec<u8>> = (0..keys.glyphs)
+        .map(|g| match keys.seac.iter().find(|s| s.0 == g) {
+            Some(&(_, base, accent)) => {
+                [cs(&[-400, 600, base.into(), accent.into()]), vec![14]].concat()
+            }
+            None => {
+                let (w, h) = (100 + 20 * i32::from(g), 500 + 10 * i32::from(g));
+                [cs(&[0, 0]), vec![21], cs(&[w, 0, 0, h, -w, 0]), vec![5, 14]].concat()
+            }
+        })
+        .collect();
+    let charstrings = index(&charstrings);
+    // nominalWidthX 0.
+    let private = match keys.private {
+        true => [cs(&[0]), vec![21]].concat(),
+        false => Vec::new(),
+    };
+    let fd_select = match &keys.fd_select {
+        FdSelectForm::Absent => Vec::new(),
+        FdSelectForm::Format0 => [vec![0], vec![0; usize::from(keys.glyphs)]].concat(),
+        FdSelectForm::Format3(ranges) => {
+            let mut out = vec![3];
+            out.extend((ranges.len() as u16).to_be_bytes());
+            for &(first, fd) in ranges {
+                out.extend(first.to_be_bytes());
+                out.push(fd);
+            }
+            out.extend(keys.glyphs.to_be_bytes());
+            out
+        }
+    };
+    // The names in runs, each name one past the one before it.
+    let runs = || {
+        let mut runs: Vec<(u16, u16)> = Vec::new();
+        for &name in &keys.names {
+            match runs.last_mut() {
+                Some((first, left))
+                    if u32::from(*first) + u32::from(*left) + 1 == u32::from(name) =>
+                {
+                    *left += 1
+                }
+                _ => runs.push((name, 0)),
+            }
+        }
+        runs
+    };
+    let charset = match &keys.charset {
+        CharsetForm::Format0 => {
+            let names = keys.names.iter().flat_map(|n| n.to_be_bytes());
+            std::iter::once(0).chain(names).collect()
+        }
+        CharsetForm::Format1 => {
+            let ranges = runs().into_iter();
+            let ranges = ranges.flat_map(|(first, left)| {
+                let [a, b] = first.to_be_bytes();
+                [a, b, left as u8]
+            });
+            std::iter::once(1).chain(ranges).collect()
+        }
+        CharsetForm::Format2 => {
+            let ranges = runs().into_iter();
+            let ranges = ranges.flat_map(|(first, left)| [first.to_be_bytes(), left.to_be_bytes()]);
+            std::iter::once(2).chain(ranges.flatten()).collect()
+        }
+        CharsetForm::Raw(bytes) => bytes.clone(),
+        CharsetForm::Predefined(_) | CharsetForm::Absent => Vec::new(),
+    };
+    let supplemented = |format: u8| match keys.supplements.is_empty() {
+        true => format,
+        false => format | 0x80,
+    };
+    let supplements = || {
+        let mut out = Vec::new();
+        if !keys.supplements.is_empty() {
+            out.push(keys.supplements.len() as u8);
+            for &(code, sid) in &keys.supplements {
+                out.push(code);
+                out.extend(sid.to_be_bytes());
+            }
+        }
+        out
+    };
+    let encoding = match &keys.encoding {
+        EncodingForm::Format0(codes) => [
+            vec![supplemented(0), codes.len() as u8],
+            codes.clone(),
+            supplements(),
+        ]
+        .concat(),
+        EncodingForm::Format1(ranges) => {
+            let count = ranges.len() as u8;
+            let ranges = ranges.iter().flat_map(|&(first, left)| [first, left]);
+            [
+                vec![supplemented(1), count],
+                ranges.collect(),
+                supplements(),
+            ]
+            .concat()
+        }
+        EncodingForm::Raw(bytes) => bytes.clone(),
+        EncodingForm::Predefined(_) | EncodingForm::Absent => Vec::new(),
+    };
+    let font_dict = |private_at: usize| match keys.private {
+        true => [int(private.len()), int(private_at), vec![18]].concat(),
+        false => Vec::new(),
+    };
+    let top_private = keys.private && !(keys.ros && keys.fd_array);
+    // Each offset in the order the structures are laid out: CharStrings, Private DICT,
+    // FDSelect, Font DICT INDEX, charset, encoding.
+    let top = |at: [usize; 6]| {
+        let mut top = Vec::new();
+        if keys.ros {
+            top.extend([int(391), int(392), int(0), vec![12, 30]].concat());
+        }
+        top.extend(&keys.top_first);
+        top.extend([small(0), small(-200), small(1200), small(1300), vec![5]].concat());
+        match keys.charset {
+            CharsetForm::Predefined(id) => top.extend([int(id.into()), vec![15]].concat()),
+            CharsetForm::Absent => {}
+            _ => top.extend([int(at[4]), vec![15]].concat()),
+        }
+        match keys.encoding {
+            EncodingForm::Predefined(id) => top.extend([int(id.into()), vec![16]].concat()),
+            EncodingForm::Absent => {}
+            _ => top.extend([int(at[5]), vec![16]].concat()),
+        }
+        top.extend([int(at[0]), vec![17]].concat());
+        if top_private {
+            top.extend([int(private.len()), int(at[1]), vec![18]].concat());
+        }
+        if keys.fd_select != FdSelectForm::Absent {
+            top.extend([int(at[2]), vec![12, 37]].concat());
+        }
+        if keys.fd_array {
+            top.extend([int(at[3]), vec![12, 36]].concat());
+        }
+        top
+    };
+    let tops = |at: [usize; 6]| index(&vec![top(at); keys.fonts.len()]);
+    let fd_array = |private_at: usize| match keys.fd_array {
+        true => index(&[font_dict(private_at)]),
+        false => Vec::new(),
+    };
+    let charstrings_at =
+        header.len() + names.len() + tops([0; 6]).len() + string_index.len() + globals.len();
+    let private_at = charstrings_at + charstrings.len();
+    let fd_select_at = private_at + private.len();
+    let fd_array_at = fd_select_at + fd_select.len();
+    let charset_at = fd_array_at + fd_array(0).len();
+    let encoding_at = charset_at + charset.len();
+    let at = [
+        charstrings_at,
+        private_at,
+        fd_select_at,
+        fd_array_at,
+        charset_at,
+        encoding_at,
+    ];
+    let mut out = [
+        &header[..],
+        &names,
+        &tops(at),
+        &string_index,
+        &globals,
+        &charstrings,
+        &private,
+        &fd_select,
+        &fd_array(private_at),
+        &charset,
+        &encoding,
+    ]
+    .concat();
+    out.truncate(out.len() - keys.cut);
+    out
+}
+
+/// The probes of what a CFF program's charset, encoding and CIDs draw, each by the name
+/// of its file among the PDFium oracle's programs, `cff-keys-<probe>`: name-keyed fonts
+/// whose codes say how an encoding is read (a code given twice, a supplement over the
+/// main table, the Standard Encoding over a name given twice or by a string, codes past
+/// the glyphs, none), how a name is (a SID past the strings), how a `seac`'s components
+/// are found (`seac`, `seac-*`) and what a damaged font is read as (`enc-short`,
+/// `charset-short`, `enc-format`, `synthetic`, `two-fonts`, `index-zero`, `no-private`);
+/// CIDFonts whose CIDs say how a charset is read (`cid-*`, `charset-long`,
+/// `fdselect-*`, `seac-cid`); fonts keyed both ways (`ros-only`, `fdarray-only`); and
+/// OpenType twins of some (`otto-*`), of four glyphs each, with no `cmap`.
+#[cfg(test)]
+pub fn key_programs() -> Vec<(String, Vec<u8>)> {
+    // Standard strings' SIDs (Technical Note #5176, Appendix A).
+    const A: u16 = 34;
+    const B: u16 = 35;
+    const C: u16 = 36;
+    const D: u16 = 37;
+    const E: u16 = 38;
+    const GRAVE: u16 = 124;
+    const AGRAVE: u16 = 174;
+    const ASUPERIOR: u16 = 253;
+    const ASMALL: u16 = 274;
+    const ZEROOLDSTYLE: u16 = 239;
+    let named = KeyedCff::named;
+    let keyed = KeyedCff::keyed;
+    let format0 = |codes: &[u8]| EncodingForm::Format0(codes.to_vec());
+    let abc = || KeyedCff {
+        encoding: format0(&[0x41, 0x42, 0x43]),
+        ..named(&[A, B, C])
+    };
+    let accented = |base: u16, bchar: u8| KeyedCff {
+        encoding: format0(&[0x41, 0xC1, 0xC0]),
+        seac: vec![(3, bchar, 0xC1)],
+        ..named(&[base, GRAVE, AGRAVE])
+    };
+    let otto = |keys: &KeyedCff| {
+        let of = OpenType {
+            post_names: false,
+            cmap: false,
+        };
+        opentype(keyed_cff(keys), of)
+    };
+    let enc0_twice = KeyedCff {
+        encoding: format0(&[0x41, 0x41, 0x43]),
+        ..named(&[A, B, C])
+    };
+    let std_twice = named(&[A, B, A]);
+    let std_string = KeyedCff {
+        strings: vec![b"A"],
+        ..named(&[B, 391, C])
+    };
+    let cid_names = KeyedCff {
+        strings: vec![b"A"],
+        ..keyed(&[391, 392, 393])
+    };
+    let probes: Vec<(&'static str, KeyedCff)> = vec![
+        ("enc0-twice", enc0_twice.clone()),
+        (
+            "enc1-overlap",
+            KeyedCff {
+                charset: CharsetForm::Format1,
+                encoding: EncodingForm::Format1(vec![(0x41, 1), (0x42, 1)]),
+                ..named(&[A, B, C, D])
+            },
+        ),
+        (
+            "sup-main",
+            KeyedCff {
+                supplements: vec![(0x41, B)],
+                ..abc()
+            },
+        ),
+        (
+            "sup-new",
+            KeyedCff {
+                supplements: vec![(0x61, B)],
+                ..abc()
+            },
+        ),
+        (
+            "sup-sid-twice",
+            KeyedCff {
+                names: vec![A, C, C],
+                supplements: vec![(0x61, C)],
+                ..abc()
+            },
+        ),
+        ("std-twice", std_twice.clone()),
+        ("std-string", std_string.clone()),
+        (
+            "expert",
+            KeyedCff {
+                encoding: EncodingForm::Predefined(1),
+                ..named(&[ASUPERIOR, ASMALL, ZEROOLDSTYLE])
+            },
+        ),
+        (
+            "past-glyphs",
+            KeyedCff {
+                encoding: format0(&[0x41, 0x42, 0x43, 0x44]),
+                ..named(&[A, B])
+            },
+        ),
+        (
+            "no-codes",
+            KeyedCff {
+                encoding: format0(&[]),
+                ..named(&[A, B, C])
+            },
+        ),
+        (
+            "sup-twice",
+            KeyedCff {
+                supplements: vec![(0x61, B), (0x61, C)],
+                ..abc()
+            },
+        ),
+        (
+            "no-codes-sup",
+            KeyedCff {
+                encoding: format0(&[]),
+                supplements: vec![(0x41, A)],
+                ..named(&[A, B, C])
+            },
+        ),
+        (
+            "no-codes-padded",
+            // Format 0 of no codes, then two bytes past it.
+            KeyedCff {
+                encoding: EncodingForm::Raw(vec![0, 0, 0, 0]),
+                ..named(&[A, B, C])
+            },
+        ),
+        (
+            "enc0-fewer",
+            KeyedCff {
+                encoding: format0(&[0x41]),
+                ..named(&[A, B, C])
+            },
+        ),
+        (
+            "enc1-no-ranges",
+            KeyedCff {
+                encoding: EncodingForm::Format1(Vec::new()),
+                ..named(&[A, B, C])
+            },
+        ),
+        (
+            "enc1-no-ranges-cab",
+            KeyedCff {
+                encoding: EncodingForm::Format1(Vec::new()),
+                ..named(&[C, A, B])
+            },
+        ),
+        (
+            "enc1-no-ranges-sup",
+            KeyedCff {
+                encoding: EncodingForm::Format1(Vec::new()),
+                supplements: vec![(0x61, B)],
+                ..named(&[A, B, C])
+            },
+        ),
+        (
+            "enc1-no-ranges-padded",
+            // Format 1 of no ranges, then two bytes past it.
+            KeyedCff {
+                encoding: EncodingForm::Raw(vec![1, 0, 0, 0]),
+                ..named(&[A, B, C])
+            },
+        ),
+        (
+            "sup-unknown",
+            KeyedCff {
+                supplements: vec![(0x61, 100)],
+                ..abc()
+            },
+        ),
+        (
+            "enc1-past-255",
+            KeyedCff {
+                charset: CharsetForm::Format2,
+                encoding: EncodingForm::Format1(vec![(0xFE, 3), (0x41, 0)]),
+                ..named(&[A, B, C, D, E])
+            },
+        ),
+        (
+            "enc0-code-zero",
+            KeyedCff {
+                encoding: format0(&[0x00, 0x42]),
+                ..named(&[A, B])
+            },
+        ),
+        (
+            "std-none",
+            KeyedCff {
+                strings: vec![b"g1", b"g2", b"g3"],
+                ..named(&[391, 392, 393])
+            },
+        ),
+        (
+            "sid-past",
+            KeyedCff {
+                encoding: format0(&[0x41, 0x42]),
+                ..named(&[A, 400])
+            },
+        ),
+        ("seac", accented(A, 0x41)),
+        (
+            "seac-twice",
+            KeyedCff {
+                encoding: format0(&[0x41, 0xC1, 0xC0, 0x42]),
+                ..KeyedCff {
+                    names: vec![A, GRAVE, AGRAVE, A],
+                    glyphs: 5,
+                    ..accented(A, 0x41)
+                }
+            },
+        ),
+        ("seac-unencoded", accented(A, 0)),
+        (
+            "seac-string",
+            KeyedCff {
+                strings: vec![b"A"],
+                ..accented(391, 0x41)
+            },
+        ),
+        ("enc-short", KeyedCff { cut: 2, ..abc() }),
+        (
+            "charset-short",
+            KeyedCff {
+                cut: 3,
+                ..named(&[A, B, C])
+            },
+        ),
+        (
+            "enc-format",
+            KeyedCff {
+                encoding: EncodingForm::Raw(vec![2, 3, 0x41, 0x42, 0x43]),
+                ..abc()
+            },
+        ),
+        (
+            "synthetic",
+            // SyntheticBase 0.
+            KeyedCff {
+                top_first: vec![139, 12, 20],
+                ..abc()
+            },
+        ),
+        (
+            "two-fonts",
+            KeyedCff {
+                fonts: vec![b"Fix", b"Abc"],
+                ..abc()
+            },
+        ),
+        (
+            "index-zero",
+            // A String INDEX of one string whose first offset is 0.
+            KeyedCff {
+                string_index: Some(vec![0, 1, 1, 0, 2, b'Z']),
+                ..abc()
+            },
+        ),
+        (
+            "no-private",
+            KeyedCff {
+                private: false,
+                ..abc()
+            },
+        ),
+        (
+            "fdarray-only",
+            KeyedCff {
+                fd_array: true,
+                fd_select: FdSelectForm::Format0,
+                ..abc()
+            },
+        ),
+        (
+            "ros-only",
+            KeyedCff {
+                fd_array: false,
+                fd_select: FdSelectForm::Absent,
+                ..keyed(&[1, 2, 3])
+            },
+        ),
+        (
+            "cid-encoding",
+            KeyedCff {
+                encoding: format0(&[0x41, 0x42, 0x43]),
+                ..keyed(&[1, 2, 3])
+            },
+        ),
+        (
+            "cid-isoadobe",
+            KeyedCff {
+                charset: CharsetForm::Predefined(0),
+                ..keyed(&[1, 2, 3])
+            },
+        ),
+        (
+            "cid-no-charset",
+            KeyedCff {
+                charset: CharsetForm::Absent,
+                ..keyed(&[1, 2, 3])
+            },
+        ),
+        (
+            "charset-long",
+            // A range of CIDs 10 to 19 for the three glyphs after `.notdef`.
+            KeyedCff {
+                charset: CharsetForm::Raw(vec![2, 0, 10, 0, 9]),
+                ..keyed(&[10, 11, 12])
+            },
+        ),
+        (
+            "fdselect-empty",
+            KeyedCff {
+                charset: CharsetForm::Format2,
+                fd_select: FdSelectForm::Format3(vec![(0, 0), (2, 0), (2, 0)]),
+                ..keyed(&[1, 2, 3])
+            },
+        ),
+        (
+            "fdselect-gap",
+            KeyedCff {
+                fd_select: FdSelectForm::Format3(vec![(1, 0)]),
+                ..keyed(&[1, 2, 3])
+            },
+        ),
+        (
+            "seac-cid",
+            KeyedCff {
+                seac: vec![(5, 0x41, 0xC1)],
+                ..keyed(&[A, 0x41, GRAVE, 0xC1, 500])
+            },
+        ),
+    ];
+    let twins = [
+        ("otto-enc0-twice", enc0_twice),
+        ("otto-std-twice", std_twice),
+        ("otto-std-string", std_string),
+        ("cid-otto-names", cid_names),
+    ];
+    let bare = probes.iter().map(|(name, keys)| (*name, keyed_cff(keys)));
+    let twins = twins.iter().map(|(name, keys)| (*name, otto(keys)));
+    let file = |(name, program): (&str, Vec<u8>)| (format!("cff-keys-{name}"), program);
+    bare.chain(twins).map(file).collect()
 }

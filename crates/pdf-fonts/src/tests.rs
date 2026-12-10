@@ -11,6 +11,7 @@ use super::limits::Caps;
 use super::type1::Refusal::{Capped, Malformed};
 use super::*;
 
+mod cff_keys;
 #[cfg(feature = "embed")]
 mod embed;
 mod fonts;

@@ -1419,6 +1419,106 @@ def programs():
     font("tt-ascent-under-far", b"TrueType", b"FontFile2", tt, b"/Flags 32 /FontBBox [0 -1200 700 1000] /Ascent -1000 /Descent 0 ")
 
 
+def cff_keys():
+    # Probes of how a CFF program's charset, encoding and CIDs are read, each built by
+    # hand (`key_programs`), each glyph a rectangle of its own size, so a box says which
+    # glyph a code drew, and a `seac`'s which two. A name-keyed one as a symbolic font
+    # with no /Encoding, drawn by the program's own encoding, and as a nonsymbolic one of
+    # WinAnsiEncoding, drawn by its glyphs' names; a CID-keyed one as a CIDFontType0
+    # under Identity-H, a code its CID; one keyed either way as both. Each string is the
+    # codes or CIDs the probe gives and one it doesn't.
+    widths = b"/FirstChar 0 /LastChar 255 /Widths [" + b" ".join([b"500"] * 256) + b"] "
+    box = b"/FontBBox [0 -200 700 800] /Ascent 800 /Descent -200 "
+
+    # Those whose program PDFium doesn't load, so draws in a face it substitutes, are asked
+    # for their text and advance alone, which don't rest on that face.
+    unloaded = {"no-codes", "enc-short", "charset-short", "enc-format", "ros-only"}
+
+    def kind(name):
+        return "fonts" if name in unloaded else "fonts-boxes"
+
+    def simple(name, data, s):
+        for tag, flags, keys in [("", b"4", b""), ("-winansi", b"32", b"/Encoding /WinAnsiEncoding ")]:
+            objects = {20: stream(b"", data),
+                       21: b"<< /Type /FontDescriptor /Flags " + flags + b" " + box + b"/FontFile3 20 0 R >>"}
+            case("program-cff-keys-" + name + tag, b"<< /Type /Font /Subtype /Type1 /BaseFont /Fix " + widths
+                 + keys + b"/FontDescriptor 21 0 R >>", objects, s, kind(name))
+
+    def cid(name, data, cids):
+        objects = {20: stream(b"", data),
+                   21: b"<< /Type /FontDescriptor /Flags 4 " + box + b"/FontFile3 20 0 R >>",
+                   22: b"<< /Type /Font /Subtype /CIDFontType0 /BaseFont /Fix /FontDescriptor 21 0 R /DW 500 >>"}
+        s = b"<" + b"".join(b"%04x" % c for c in cids) + b">"
+        case("program-cff-keys-" + name + ("-cid" if name in both else ""),
+             b"<< /Type /Font /Subtype /Type0 /BaseFont /Fix /Encoding /Identity-H /DescendantFonts [22 0 R] >>",
+             objects, s, kind(name))
+
+    abcd = b"(ABCD)"
+    seac = b"(A\xc1\xc0B)"
+    named = [
+        ("enc0-twice", abcd),
+        ("enc1-overlap", b"(ABCDE)"),
+        ("sup-main", abcd),
+        ("sup-new", b"(ABCab)"),
+        ("sup-sid-twice", b"(ABCab)"),
+        ("std-twice", abcd),
+        ("std-string", abcd),
+        ("expert", b"(0AaB)"),
+        ("past-glyphs", b"(ABCDE)"),
+        ("no-codes", abcd),
+        ("sup-twice", b"(ABCab)"),
+        ("no-codes-sup", abcd),
+        ("no-codes-padded", abcd),
+        ("enc0-fewer", abcd),
+        ("enc1-no-ranges", abcd),
+        ("enc1-no-ranges-padded", abcd),
+        ("enc1-no-ranges-cab", abcd),
+        ("enc1-no-ranges-sup", b"(ABCab)"),
+        ("sup-unknown", b"(ABCab)"),
+        ("enc1-past-255", b"(\xfe\xffAB)"),
+        ("enc0-code-zero", b"(\x00ABC)"),
+        ("std-none", b"(ABa)"),
+        ("sid-past", b"(ABC)"),
+        ("seac", seac),
+        ("seac-twice", b"(A\xc1\xc0BC)"),
+        ("seac-unencoded", seac),
+        ("seac-string", seac),
+        ("enc-short", abcd),
+        ("charset-short", abcd),
+        ("enc-format", abcd),
+        ("synthetic", abcd),
+        ("two-fonts", abcd),
+        ("index-zero", abcd),
+        ("no-private", abcd),
+        ("otto-enc0-twice", abcd),
+        ("otto-std-twice", abcd),
+        ("otto-std-string", abcd),
+    ]
+    keyed = [
+        ("cid-encoding", [1, 2, 3, 4]),
+        ("cid-isoadobe", [1, 2, 3, 4]),
+        ("cid-no-charset", [1, 2, 3, 4]),
+        ("charset-long", [10, 11, 12, 13, 19]),
+        ("fdselect-empty", [1, 2, 3, 4]),
+        ("fdselect-gap", [1, 2, 3, 4]),
+        ("seac-cid", [34, 65, 124, 193, 500, 7]),
+    ]
+    # Keyed either way: by ROS, or by FDArray, alone; and an OpenType CIDFont whose CIDs
+    # from 391 read as SIDs name String INDEX strings, the last `A`.
+    either = [
+        ("fdarray-only", b"(\x01\x02\x03ABCD)", [1, 2, 3, 4]),
+        ("ros-only", b"(\x01\x02\x03ABCD)", [1, 2, 3, 4]),
+        ("cid-otto-names", b"(\x01\x02\x03ABCD)", [1, 2, 3, 391, 4]),
+    ]
+    both = {name for name, _, _ in either}
+    for name, s in named:
+        simple(name, program("cff-keys-" + name), s)
+    for name, cids in keyed:
+        cid(name, program("cff-keys-" + name), cids)
+    for name, s, cids in either:
+        simple(name, program("cff-keys-" + name), s)
+        cid(name, program("cff-keys-" + name), cids)
+
 def written():
     # Each file of a font the crate embeds, as written/ has it: a Type 0 font over
     # Identity-H at object 10, its descendant a CIDFontType2 over a /FontFile2 or, where
@@ -1440,5 +1540,6 @@ def cases():
     type0()
     type3()
     programs()
+    cff_keys()
     written()
     return list(ROWS)
