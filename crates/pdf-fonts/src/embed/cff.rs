@@ -4,25 +4,26 @@
 //! the collection Adobe-Identity-0, so that a code drawn is its glyph's number, as a
 //! TrueType program's is, whatever a cut keeps.
 //!
-//! cff-font is given what's left of the budget as its own limits at each call: the
-//! work left as its work, and the memory left as its working memory and, where the cut
-//! is a scratch no one gets ([`check`]), as its output's cap, each apart; where the cut
-//! is the stream written ([`cut`]), or the one every write of a program whose licence
-//! asks it to be embedded whole writes ([`check`] of it), its output's cap is the
-//! budget's stream limit, so a cut past the budget's `stream_bytes` is refused alone.
-//! The work it does is charged back on every path, a refusal's too, and the stream
-//! written is charged as memory; its working memory is given back by the time it
-//! returns. Its errors are said in this crate's words ([`said`]), so that none of its
-//! types is this crate's API.
+//! cff-font is given what's left of the budget as its own limits at each call
+//! ([`crate::cff`]): the work left as its work, and the memory left as its working
+//! memory and, where the cut is a scratch no one gets ([`check`]), as its output's cap,
+//! each apart; where the cut is the stream written ([`cut`]), or the one every write of
+//! a program whose licence asks it to be embedded whole writes ([`check`] of it), its
+//! output's cap is the budget's stream limit, so a cut past the budget's
+//! `stream_bytes` is refused alone. The work it does is charged back on every path, a
+//! refusal's too, and the stream written is charged as memory; its working memory is
+//! given back by the time it returns. Its errors are said in this crate's words
+//! ([`said`]), so that none of its types is this crate's API.
 
 use cff_font::dict::{Dict, Number, Operator};
 use cff_font::{
     Cids, Collection, Exhausted, Fault, Font, FontSet, Keying, Limits, OUTPUT_BYTES, Place, Refusal,
 };
-use pdf_objects::limits::{Budget, BudgetExhausted};
+use pdf_objects::limits::Budget;
 
 use super::Error;
 use super::subset::Subset;
+use crate::cff::{self as budgets, charge_back};
 
 /// How a program is cut: each glyph by a CID that's its own number in the program, of
 /// Adobe-Identity-0, so that the cut's charset gives each its number, its CIDFont maps
@@ -124,25 +125,15 @@ pub(crate) enum Stage {
 }
 
 /// cff-font's limits for a call at `stage`, from what's left of `budget`: its work and
-/// its memory, and the output's cap the memory at `open`, where it's a scratch, and
-/// the stream limit when writing, or opening a program every write of which is whole.
+/// its memory ([`budgets::limits`]), and the output's cap the memory at `open`, where
+/// it's a scratch, and the stream limit when writing, or opening a program every write
+/// of which is whole.
 fn limits(budget: &Budget, stage: Stage) -> Limits {
     let output = match stage {
         Stage::Open => budget.memory_remaining(),
         Stage::OpenWhole | Stage::Write => budget.stream_limit(),
     };
-    Limits::DEFAULT
-        .with_work(budget.work_remaining())
-        .with_working(budget.memory_remaining())
-        .with_output(output)
-}
-
-/// Charges `budget` the work cff-font did within `cff`, which was given what was left
-/// of it, so all of it is charged.
-fn charge_back(budget: &mut Budget, cff: &cff_font::Budget) {
-    debug_assert_eq!(cff.working_used(), 0, "cff-font holds nothing after a call");
-    let used = cff.work_used().min(budget.work_remaining());
-    let _ = budget.charge_work(used);
+    budgets::limits(budget).with_output(output)
 }
 
 /// Refused unless `table`, a program's `CFF `, is one font that reads with no fault,
@@ -333,24 +324,14 @@ pub(crate) fn said(error: cff_font::Error, outer: &Budget, stage: Stage) -> Erro
     }
 }
 
-/// cff-font's budget's running out, at `stage`, as `outer`'s: what it used beside
-/// what `outer` had used.
+/// cff-font's budget's running out, at `stage`, as `outer`'s: its work and its working
+/// memory as [`budgets::exhausted`] says them, what it used beside what `outer` had
+/// used, and its output's cap by `stage`.
 fn ran_out(exhausted: Exhausted, outer: &Budget, stage: Stage) -> Error {
+    if let Some(ran_out) = budgets::exhausted(exhausted, outer) {
+        return Error::Budget(ran_out);
+    }
     match exhausted {
-        Exhausted::Work {
-            used, requested, ..
-        } => Error::Budget(BudgetExhausted::Work {
-            used: outer.work_used().saturating_add(used),
-            requested,
-            limit: outer.work_limit(),
-        }),
-        Exhausted::Working {
-            used, requested, ..
-        } => Error::Budget(BudgetExhausted::Memory {
-            used: outer.memory_used().saturating_add(used),
-            requested,
-            limit: outer.memory_limit(),
-        }),
         // Past the stream limit, the item alone where that's the stream's cap.
         Exhausted::Output { bytes, .. }
             if stage != Stage::Open && outer.memory_remaining() > outer.stream_bytes() =>
@@ -369,11 +350,7 @@ fn ran_out(exhausted: Exhausted, outer: &Budget, stage: Stage) -> Error {
 
 /// `outer`'s memory run out by `requested` bytes more.
 fn memory(outer: &Budget, requested: usize) -> Error {
-    Error::Budget(BudgetExhausted::Memory {
-        used: outer.memory_used(),
-        requested,
-        limit: outer.memory_limit(),
-    })
+    Error::Budget(budgets::memory(outer, requested))
 }
 
 /// Why a glyph's charstring is refused, in a phrase of this crate's, for a message.

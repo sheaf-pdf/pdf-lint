@@ -13,14 +13,16 @@
 //! A program is told apart by its bytes, as FreeType tells it, whichever key
 //! names it: an SFNT (TrueType, or OpenType over CFF), a Type 1 font, or a
 //! bare CFF. One that can't be read is
-//! [`FontProgram::Malformed`](crate::FontProgram::Malformed), and a Type 1 program
-//! whose reading would cost past what's left of the budget's work is
+//! [`FontProgram::Malformed`](crate::FontProgram::Malformed), and a Type 1 or CFF
+//! program whose reading would cost past what's left of the budget's work is
 //! [`FontProgram::Capped`](crate::FontProgram::Capped); either way the font's boxes and
 //! heights are guessed, as without a program. A code is
 //! mapped to its glyph as PDFium maps it (`LoadGlyphMap`,
 //! `GlyphFromCharCode`), through the encoding and FreeType's charmaps, its
 //! format 2 and 4 `cmap`s read its way (translated from its code, under `FTL.TXT`,
-//! as the README lists), and the glyphs' names; where that
+//! as the README lists), and the glyphs' names; a CFF program's names and
+//! encoding are its charset's and encoding's as cff-font reads them, as PDFium
+//! does ([`keys`]). Where that
 //! rests on what isn't modelled (an encoding with no table here, two glyphs
 //! one code point names), the code's box is unknown.
 //!
@@ -28,9 +30,11 @@
 //! composites and points are counted before skrifa draws it; a CFF or
 //! Type 1 glyph's charstrings are evaluated within fuel, its share of the
 //! font's ([`FONT_FUEL`](crate::FONT_FUEL)), an accented character's
-//! components charged for being looked up; and a Type 1 program is
+//! components charged for being looked up; a Type 1 program is
 //! scanned ahead of read-fonts, within the budget's work, and read once
-//! ([`type1`]). A glyph or a font past its bound has its boxes unknown.
+//! ([`type1`]); and a CFF program's charset and encoding are read once, as
+//! it's opened, within the budget's work and memory ([`keys`]). A glyph or a
+//! font past its bound has its boxes unknown.
 //! What a program decompresses to is charged to the budget its font is
 //! read within, and so is what drawing its glyphs costs ([`Face::draw`]).
 
@@ -52,14 +56,17 @@ use skrifa::raw::ps::{FontMatrix, PredefinedEncoding};
 use skrifa::raw::tables::cmap::{CmapSubtable, PlatformId};
 use skrifa::raw::tables::glyf::{Anchor, Glyph};
 use skrifa::raw::types::{CFF_SFNT_VERSION, Fixed, GlyphId, Tag};
-use skrifa::raw::{FontRead, FontRef, TableProvider};
+use skrifa::raw::{FontRef, TableProvider};
 
 use crate::font::{Base, OutlineOutcome, OutlineVerb, OwnText, Simple, SimpleMap};
 use crate::type1::Refusal;
+use keys::Keys;
 use pdf_objects::limits::Budget;
 
 use crate::limits::Caps;
 use crate::{Encoding, GlyphBox, glyph_text, name_code_point, type1};
+
+pub(crate) mod keys;
 
 /// A font's program, read, as FreeType opens it: its format, its units per
 /// em, what its face says of its heights, and what drawing its glyphs
@@ -97,6 +104,9 @@ pub(crate) struct Face {
     /// None where none does. FreeType keeps none for one in an OpenType font, whose
     /// CIDs are its glyphs (`cff_font_load`).
     cids: Option<Box<[Option<u16>]>>,
+    /// A CFF program's keys, its charset's names and its encoding's codes, read as
+    /// it's opened ([`Keys::read`]): None for a program of another format.
+    keys: Option<Keys>,
     /// Cached `(gid, ppem_quarter)` contours and active `(ppem_quarter, HintingInstance)`.
     outline_cache: Mutex<FaceOutlineCache>,
 }
@@ -155,9 +165,11 @@ enum Drawn {
 impl Face {
     /// `data`, a font's program, read under `caps`, its format told apart as
     /// FreeType tells it; refused where it can't be read, or where it's a Type 1
-    /// program whose reading would cost past what's left of `budget`'s work
-    /// (`type1::read`), which reading it is charged. `named` is the font's name in
-    /// the PDF, for FreeType's tricky fonts. A Type 1 program is read here, once.
+    /// or CFF program whose reading would cost past what's left of `budget`'s work
+    /// (`type1::read`, [`Keys::read`]), which reading it is charged, or a CFF one
+    /// whose keys would hold past what's left of its memory. `named` is the font's
+    /// name in the PDF, for FreeType's tricky fonts. A Type 1 program is read here,
+    /// once, and a CFF program's keys, which the face keeps charged to `budget`.
     pub(crate) fn open(
         mut data: Vec<u8>,
         named: &[u8],
@@ -186,6 +198,7 @@ impl Face {
             composites: (caps.composite_glyphs, caps.composite_depth),
             type1: None,
             cids: None,
+            keys: None,
             outline_cache: Mutex::new(FaceOutlineCache::default()),
         };
         if let Some(font) = sfnt(&data) {
@@ -194,7 +207,7 @@ impl Face {
         let fuel = |glyphs: u32| (caps.glyph_fuel).max(caps.font_fuel / (glyphs.max(1) as usize));
         match format {
             Format::Glyf => {}
-            Format::Cff { .. } => {
+            Format::Cff { at, len, .. } => {
                 let Some(View::Cff { cff, sfnt }) = view(&data, format, face.upem) else {
                     return Err(Malformed);
                 };
@@ -214,6 +227,8 @@ impl Face {
                 if sfnt.is_none() && cff.is_cid() {
                     face.cids = Some(cids(&cff).unwrap_or_default());
                 }
+                let program = data.get(at..at + len).ok_or(Malformed)?;
+                face.keys = Some(Keys::read(program, sfnt.is_none(), budget)?);
             }
             // Scanned first, as read-fonts reads it, so it's handed only a
             // program it reads within bounds, and its charstrings are had for fuel of
@@ -363,6 +378,21 @@ impl Face {
     /// Whether FreeType takes it for an SFNT, as PDFium asks (`CFX_Font::IsTTFont`).
     pub(crate) fn is_sfnt(&self) -> bool {
         matches!(self.format, Format::Glyf | Format::Cff { sfnt: true, .. })
+    }
+
+    /// Whether its reading went on past a departure from its format: so far, a CFF
+    /// program's from Technical Note #5176 ([`Keys::departs`]).
+    pub(crate) fn departs(&self) -> bool {
+        self.keys.as_ref().is_some_and(Keys::departs)
+    }
+
+    /// A CFF program's keys, and the CFF they were read from, the program or an
+    /// OpenType font's `CFF ` table; None for a program of another format.
+    fn keys(&self) -> Option<(&Keys, &[u8])> {
+        let Format::Cff { at, len, .. } = self.format else {
+            return None;
+        };
+        Some((self.keys.as_ref()?, self.data.get(at..at + len)?))
     }
 
     /// The box PDFium gives a simple font's code drawing glyph `gid` of it,
@@ -1459,7 +1489,7 @@ impl Face {
         let Some(view) = self.view() else {
             return map;
         };
-        let mut charmaps = Charmaps::of(&view, self.glyphs);
+        let mut charmaps = Charmaps::of(&view, self.glyphs, self.keys());
         let encoding = PdfiumEncoding {
             base: font.base,
             differences: font.differences,
@@ -1834,8 +1864,9 @@ enum Mapped {
 
 impl<'a> Charmaps<'a> {
     /// `view`'s charmaps, as FreeType makes them at open, its Unicode one
-    /// selected (`find_unicode_charmap`).
-    fn of(view: &View<'a>, sfnt_glyphs: u32) -> Charmaps<'a> {
+    /// selected (`find_unicode_charmap`): a CFF program's of `keys` and the CFF
+    /// they were read from.
+    fn of(view: &View<'a>, sfnt_glyphs: u32, keys: Option<(&Keys, &[u8])>) -> Charmaps<'a> {
         let mut charmaps = Charmaps {
             maps: Vec::new(),
             selected: None,
@@ -1910,17 +1941,21 @@ impl<'a> Charmaps<'a> {
                 if !has_unicode && charmaps.glyph_names {
                     charmaps.push_names(&named);
                 }
-                if let View::Cff { cff, .. } = view {
-                    named = charmaps.opentype_cff(cff);
+                if let View::Cff { .. } = view
+                    && let Some((keys, cff)) = keys
+                {
+                    named = charmaps.opentype_cff(keys, cff);
                 }
             }
             View::Cff { cff, sfnt: None } => {
                 charmaps.glyphs = cff.num_glyphs();
-                if !cff.is_cid() {
+                if let Some((keys, cff)) = keys
+                    && !keys.is_cid()
+                {
                     charmaps.glyph_names = true;
-                    named = charset_names(cff);
+                    named = keys.named(cff);
                     charmaps.push_names(&named);
-                    if let Some((encoding, codes)) = cff_encoding(cff) {
+                    if let Some((encoding, codes)) = keys.encoding() {
                         charmaps.push_codes(encoding, codes);
                     }
                 }
@@ -1968,22 +2003,22 @@ impl<'a> Charmaps<'a> {
         charmaps
     }
 
-    /// What an OpenType font's CFF adds to the charmaps of its `cmap` and `post`
-    /// (`cff_face_init`), and the names it has: a CFF that isn't CID-keyed has names
-    /// whatever its `post` says, and they're its charset's, whatever that says
-    /// (`cff_get_name_index`), so a CID-keyed one's are its CIDs read as strings, where
-    /// its `post` says it has any. A Unicode charmap of them where there's no Windows
-    /// Unicode one or one of platform 0, and one of its encoding.
-    fn opentype_cff(&mut self, cff: &CffFontRef<'_>) -> Vec<(u32, Vec<u8>)> {
-        let keyed = cff.is_cid();
+    /// What an OpenType font's CFF, `cff` of `keys`, adds to the charmaps of its
+    /// `cmap` and `post` as FreeType opens the face, and the names it has: a CFF that isn't
+    /// CID-keyed has names whatever its `post` says, and they're its charset's,
+    /// whatever that says, so a CID-keyed one's are its CIDs read as strings, where its
+    /// `post` says it has any ([`Keys::named`]). A Unicode charmap of them where there's
+    /// no Windows Unicode one or one of platform 0, and one of its encoding.
+    fn opentype_cff(&mut self, keys: &Keys, cff: &[u8]) -> Vec<(u32, Vec<u8>)> {
+        let keyed = keys.is_cid();
         self.glyph_names |= !keyed;
-        let named = charset_names(cff);
+        let named = keys.named(cff);
         let unicode =
             (self.maps.iter()).any(|m| m.platform == 0 || (m.platform, m.encoding) == (3, 1));
         if !unicode {
             self.push_names(&named);
         }
-        if !keyed && let Some((encoding, codes)) = cff_encoding(cff) {
+        if !keyed && let Some((encoding, codes)) = keys.encoding() {
             self.push_codes(encoding, codes);
         }
         match self.glyph_names {
@@ -2164,13 +2199,6 @@ impl<'a> Charmaps<'a> {
         };
         Gid::of(gid)
     }
-}
-
-/// Each glyph of `cff`'s name by its charset, in order, where it has one.
-fn charset_names(cff: &CffFontRef<'_>) -> Vec<(u32, Vec<u8>)> {
-    (cff.charset().into_iter().flat_map(|c| c.iter()))
-        .filter_map(|(gid, sid)| Some((gid.to_u32(), cff.string(sid)?.to_vec())))
-        .collect()
 }
 
 /// A format 4 `cmap` subtable, from its start to the `cmap` table's end, as
@@ -2451,105 +2479,6 @@ impl PsUnicodes {
     }
 }
 
-/// A bare CFF font's encoding as FreeType reads it (`cff_encoding_load`),
-/// and its id as an Adobe charmap: 0 standard, 1 expert, 2 custom; each
-/// code's glyph. A predefined encoding's code draws the last glyph its
-/// charset names by the code's string, a custom one's the glyph it gives
-/// (the last of a code given twice), or a supplement's string's first.
-/// None where FreeType makes no charmap of it, no code being mapped.
-fn cff_encoding(cff: &CffFontRef<'_>) -> Option<(u16, Box<[u32; 256]>)> {
-    let data = cff.data();
-    let top = skrifa::raw::tables::cff::Cff::read(data.into())
-        .ok()?
-        .top_dicts()
-        .get(0)?;
-    let offset = (skrifa::raw::ps::cff::dict::entries(top, None))
-        .filter_map(Result::ok)
-        .find_map(|e| match e {
-            skrifa::raw::ps::cff::dict::Entry::Encoding(at) => Some(at),
-            _ => None,
-        })
-        .unwrap_or(0);
-    let glyphs = cff.num_glyphs();
-    let mut sids = vec![0u16; glyphs as usize];
-    for (gid, sid) in cff.charset()?.iter() {
-        if let Some(slot) = sids.get_mut(gid.to_u32() as usize) {
-            *slot = sid.to_u16();
-        }
-    }
-    let mut codes = Box::new([0u32; 256]);
-    let count = match offset {
-        0 | 1 => {
-            let predefined = match offset {
-                0 => PredefinedEncoding::Standard,
-                _ => PredefinedEncoding::Expert,
-            };
-            let mut count = 0;
-            for code in 0..=255u8 {
-                let sid = predefined.sid(code).map_or(0, |s| s.to_u16());
-                let gid = match sid {
-                    0 => None,
-                    sid => sids.iter().rposition(|&s| s == sid),
-                };
-                if let Some(gid) = gid.filter(|&g| g != 0) {
-                    codes[usize::from(code)] = gid as u32;
-                    count = usize::from(code) + 1;
-                }
-            }
-            count
-        }
-        at => {
-            let table = data.get(at..)?;
-            let format = *table.first()?;
-            let n = usize::from(*table.get(1)?);
-            let mut pos = 2;
-            let count = match format & 0x7F {
-                0 => {
-                    for (j, &code) in (1..).zip(table.get(2..2 + n)?) {
-                        if j < glyphs {
-                            codes[usize::from(code)] = j;
-                        }
-                    }
-                    pos += n;
-                    n + 1
-                }
-                1 => {
-                    let (mut count, mut gid) = (0, 1u32);
-                    for range in table.get(2..2 + 2 * n)?.chunks(2) {
-                        let left = u32::from(range[1]) + 1;
-                        count = count.max(left as usize);
-                        for (k, code) in (gid..gid + left).zip(u32::from(range[0])..) {
-                            if k < glyphs && code < 256 {
-                                codes[code as usize] = k;
-                            }
-                        }
-                        gid += left;
-                    }
-                    pos += 2 * n;
-                    count.min(256)
-                }
-                _ => return None,
-            };
-            if format & 0x80 != 0 {
-                let supplements = usize::from(*table.get(pos)?);
-                for supplement in table.get(pos + 1..pos + 1 + 3 * supplements)?.chunks(3) {
-                    let sid = u16::from_be_bytes([supplement[1], supplement[2]]);
-                    if let Some(gid) = sids.iter().position(|&s| s == sid) {
-                        codes[usize::from(supplement[0])] = gid as u32;
-                    }
-                }
-            }
-            count
-        }
-    };
-    let id = match offset {
-        0 => 0,
-        1 => 1,
-        _ => 2,
-    };
-    (count > 0).then_some((id, codes))
-}
-
 /// A format 2 `cmap` subtable, from its start to the `cmap` table's end, as
 /// FreeType reads one (`tt_cmap2_validate` at its default level,
 /// `tt_cmap2_char_index`).
@@ -2787,7 +2716,7 @@ impl Face {
                 memo: Mutex::new(HashMap::new()),
             };
         };
-        let mut charmaps = Charmaps::of(&view, self.glyphs);
+        let mut charmaps = Charmaps::of(&view, self.glyphs, self.keys());
         let unicode = if charmaps.select_unicode() {
             charmaps
                 .selected

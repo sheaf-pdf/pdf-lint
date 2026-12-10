@@ -21,8 +21,9 @@ thiserror = "2"
 # With `predefined-cmaps`: Adobe's predefined CMaps, from its bundle alone,
 # never a file's bytes.
 hayro-cmap = { version = "0.1", optional = true }
-# With `programs`: a font's program read, TrueType's by skrifa, CFF's and Type 1's by
-# what it has of read-fonts, Type 1's behind its `type1` feature.
+# With `programs`: a font's program read, TrueType's by skrifa, a CFF program's
+# outlines and Type 1's by what it has of read-fonts, Type 1's behind its `type1`
+# feature.
 skrifa = { version = "0.50", default-features = false, features = ["std", "type1"], optional = true }
 # With `embed`: a TrueType program cut to the glyphs a document draws, without
 # its default `variable-fonts`, which would bring a second skrifa and
@@ -30,10 +31,11 @@ skrifa = { version = "0.50", default-features = false, features = ["std", "type1
 # `Program::open` checks a program as this version reads it: another comes
 # with a release of this crate, its checks read against it again.
 subsetter = { version = "=0.2.6", default-features = false, optional = true }
-# With `embed`: a program whose outlines are CFF's (an OpenType font's `CFF `
-# table) read, checked and cut to the glyphs a document draws, keyed by CIDs
-# that are the program's own glyph numbers. None of its types is in this
-# crate's API: what it refuses is said in this crate's errors.
+# With `programs`: a CFF program's charset, encoding and CIDs read, bare or an
+# OpenType font's `CFF ` table. With `embed`: a program whose outlines are CFF's
+# read, checked and cut to the glyphs a document draws, keyed by CIDs that are
+# the program's own glyph numbers. None of its types is in this crate's API:
+# what it refuses is said in this crate's errors and faults.
 cff-font = { workspace = true, optional = true }
 # The spans of a font's reading, with the `tracing` feature: without its
 # default features, so without the proc macros of `attributes`; `std`, for
@@ -50,8 +52,9 @@ default = ["programs"]
 # them, a font's predefined CMap reads as one the build hasn't.
 predefined-cmaps = ["dep:hayro-cmap"]
 # A font's program read, for its glyphs' boxes and its heights, and the text of what its
-# encoding leaves to it. Without it, as `Fonts::for_text` reads.
-programs = ["dep:skrifa"]
+# encoding leaves to it: through skrifa, and a CFF program's charset, encoding and
+# CIDs through cff-font. Without it, as `Fonts::for_text` reads.
+programs = ["dep:skrifa", "dep:cff-font"]
 # A TrueType program, or an OpenType one whose outlines are CFF's, embedded:
 # opened through skrifa, the glyphs a string draws found by its `cmap`, the
 # program cut to the glyphs drawn by subsetter (TrueType's) or cff-font

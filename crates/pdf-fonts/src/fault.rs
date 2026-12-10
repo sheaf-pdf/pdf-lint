@@ -16,7 +16,8 @@ use pdf_objects::ObjectId;
 /// meets a cap of its own or what its build hasn't, which a reading comes to and goes
 /// on past. Each names its clause, but [`Fault::TooManyCMaps`] and
 /// [`Fault::ProgramCapped`], caps that ISO 32000-2 doesn't set, which say nothing of
-/// the file, and the last, which is of the file rather than its font.
+/// the file, [`Fault::ProgramDeparture`], a program's departure from its own format,
+/// and the last, which is of the file rather than its font.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]
 pub enum Fault {
@@ -120,12 +121,18 @@ pub enum Fault {
     /// itself.
     #[error("a font program that doesn't read")]
     ProgramMalformed,
-    /// A Type 1 program whose reading would cost past what's left of the work of the
-    /// budget it's read within: the budget's, which ISO 32000-2 doesn't set and which
-    /// says nothing of the program, told in its stream.
+    /// A Type 1 or CFF program whose reading would cost past what's left of the work of
+    /// the budget it's read within: the budget's, which ISO 32000-2 doesn't set and
+    /// which says nothing of the program, told in its stream.
     /// It reads as no program at all, as [`Fault::ProgramMalformed`]'s does.
-    #[error("a Type 1 font program past what reading one may cost")]
+    #[error("a font program past what reading one may cost")]
     ProgramCapped,
+    /// A program read past a departure from its format, as far as the reader tells
+    /// one: so far a CFF program's from Adobe's Technical Note #5176, the Compact Font
+    /// Format, read as PDFium reads it (a code given two glyphs, say, drawing the last).
+    /// Told once a program, in its stream, however many it has.
+    #[error("a font program that departs from its format, read past it")]
+    ProgramDeparture,
     /// A reference to a reference (7.3.10), which ISO 32000-2 allows and PDFium
     /// follows only to a dictionary, or a number or a string in a value it has already
     /// followed one to. Told where it doesn't, what it leads to read as none: never of
@@ -177,6 +184,7 @@ crate::kinds::kinds! {
         PredefinedNotBuilt => "predefined-not-built",
         ProgramMalformed => "program-malformed",
         ProgramCapped => "program-capped",
+        ProgramDeparture => "program-departure",
         Chained => "chained",
         ReferenceLoop => "reference-loop",
         Damaged => "damaged",

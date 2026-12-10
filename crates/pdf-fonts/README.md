@@ -73,7 +73,7 @@ assert_eq!(budget.memory_used(), 0);
 
 ## Cargo Features
 
-- **`programs`** *(default)*: Parses embedded TrueType, CFF, and Type 1 font programs via [skrifa](https://crates.io/crates/skrifa) for glyph outline boxes (`Font::char_box`), vector glyph contours (`Font::outline`, `Font::outline_status`, `FallbackProgram`), fallback heights, and program-derived character mappings (`Font::read_for_text` and `Fonts::for_text` skip program parsing even when enabled, and `Fonts::for_rendering` retains simple-font faces for contour extraction).
+- **`programs`** *(default)*: Parses embedded TrueType, CFF, and Type 1 font programs via [skrifa](https://crates.io/crates/skrifa), and a CFF program's charset, encoding and CIDs via [cff-font](https://crates.io/crates/cff-font) as PDFium reads them, for glyph outline boxes (`Font::char_box`), vector glyph contours (`Font::outline`, `Font::outline_status`, `FallbackProgram`), fallback heights, and program-derived character mappings (`Font::read_for_text` and `Fonts::for_text` skip program parsing even when enabled, and `Fonts::for_rendering` retains simple-font faces for contour extraction).
 - **`predefined-cmaps`** *(optional)*: Bundles Adobe's predefined CJK CMaps via [hayro-cmap](https://crates.io/crates/hayro-cmap). Without it, predefined CMaps fall back to approximate code widths and report `Fault::PredefinedNotBuilt`.
 - **`tracing`** *(optional)*: Emits numeric [tracing](https://crates.io/crates/tracing) spans around font reads, program/CMap/CharProc parsing, `shown` walks, and (with `embed`) font writes.
 - **`embed`** *(optional)*: Enables the `embed` module: opens TrueType programs, and OpenType programs whose outlines are CFF's, via [skrifa](https://crates.io/crates/skrifa), subsets them to the glyphs drawn, a TrueType program via [subsetter](https://crates.io/crates/subsetter) (without its `variable-fonts` feature, so variable fonts are embedded at their default instance) and a CFF one via [cff-font](https://crates.io/crates/cff-font) (its subroutines kept, keyed by the glyphs' numbers, within the call's budget), and writes them as Type 0 fonts. Independent of `programs`, which is for reading.
@@ -87,13 +87,12 @@ Bundled font data and derived components carry their own license terms, which do
 - **`assets/afm`:** Adobe Core 14 font metrics, distributed under Adobe's notice in [`assets/afm/MustRead.html`](https://github.com/sheaf-pdf/pdf-lint/blob/main/crates/pdf-fonts/assets/afm/MustRead.html) (also embedded in each AFM file and exposed via `Std14::NOTICE` and `Std14::afm_text`).
 - **`assets/glyphlist.txt` and `assets/zapfdingbats.txt`:** Adobe Glyph List and ITC Zapf Dingbats Glyph List under the BSD 3-Clause license (reproduced in each file's header).
 - **With `predefined-cmaps`:** Adobe CMaps from `hayro-cmap` (BSD 3-Clause) and transitive `brotli` / `brotli-decompressor` / `alloc-no-stdlib` / `alloc-stdlib` notices (BSD 3-Clause / MIT).
-- **With `programs` (default):** `skrifa` and its dependencies (`MIT OR Apache-2.0`, `Unicode-3.0` for `yoke`/`zerofrom`, `Zlib` for `foldhash`, and BSD 3-Clause Adobe Glyph List in `read-fonts`).
-- **With `embed`:** `subsetter` (`MIT OR Apache-2.0`), whose `NOTICE` credits code adapted from `ttf-parser` and `fonttools` under the MIT license, and its dependency `rustc-hash` (`Apache-2.0 OR MIT`); `cff-font` (`MIT OR Apache-2.0`); and `skrifa` with the same notices as `programs`, as `embed` takes it too.
+- **With `programs` (default):** `skrifa` and its dependencies (`MIT OR Apache-2.0`, `Unicode-3.0` for `yoke`/`zerofrom`, `Zlib` for `foldhash`, and BSD 3-Clause Adobe Glyph List in `read-fonts`), and `cff-font` (`MIT OR Apache-2.0`).
+- **With `embed`:** `subsetter` (`MIT OR Apache-2.0`), whose `NOTICE` credits code adapted from `ttf-parser` and `fonttools` under the MIT license, and its dependency `rustc-hash` (`Apache-2.0 OR MIT`); and `skrifa` and `cff-font` with the same notices as `programs`, as `embed` takes them too.
 
 Portions of `src/program.rs` are translated into Rust from FreeType (copyright David Turner, Robert Wilhelm, and Werner Lemberg) under the FreeType Project License in [`FTL.TXT`](https://github.com/sheaf-pdf/pdf-lint/blob/main/crates/pdf-fonts/FTL.TXT) (reflected in the package's `(MIT OR Apache-2.0) AND FTL` license expression):
 
 - Format 4 and format 2 `cmap` subtable parsing (`tt_cmap4_validate`, `tt_cmap4_char_index`, `tt_cmap4_char_map_linear`, `tt_cmap4_char_map_binary`, `tt_cmap2_validate`, `tt_cmap2_get_subheader`, `tt_cmap2_char_index` from `ttcmap.c`).
-- Bare CFF encoding loading (`cff_encoding_load` from `cffload.c`).
 - Tricky-font and extra PostScript glyph-name tables (`trick_names` from `ttobjs.c`; `ft_extra_glyph_names` and `ft_extra_glyph_unicodes` from `psmodule.c`).
 
 Binaries built with the `programs` feature must include an acknowledgment in their documentation stating that the software is based in part on the work of the FreeType Team.

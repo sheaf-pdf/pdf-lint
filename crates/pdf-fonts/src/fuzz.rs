@@ -73,6 +73,7 @@ pub fn type1(data: &[u8]) {
             match smaller.0 {
                 Ok(_) | Err(Refusal::Malformed) => assert_eq!(larger, smaller),
                 Err(Refusal::Capped) => {}
+                Err(Refusal::Budget(_)) => panic!("a Type 1 scan holds no memory"),
             }
             if larger.0 == Err(Refusal::Capped) {
                 assert_eq!(smaller.0, larger.0);
@@ -215,8 +216,8 @@ const BUDGET: Bounds = Bounds::DEFAULT.with_memory(1 << 20);
 
 /// The small bounds the checks read under, so that reading stops early: a
 /// font's streams past a KiB, its CMaps and CharProcs lexed, a Type 1 program
-/// scanned and forms drawn within little work, and what a reading keeps within
-/// the memory each check gives.
+/// scanned, a CFF one's keys read and forms drawn within little work, and what
+/// a reading keeps within the memory each check gives.
 const SMALL: Bounds = Bounds::DEFAULT.with_stream_bytes(1 << 10).with_work(8);
 
 /// `data` split at each [`FONT_PART`], into six parts at most.
@@ -481,6 +482,12 @@ fn type1_by_its_bytes(data: &[u8]) -> bool {
     header(data) || data.starts_with(&[0x80, 0x01]) && data.get(6..).is_some_and(header)
 }
 
+/// Whether `data` may be a CFF program as FreeType tells one apart: a bare CFF's major
+/// version, 1, or an OpenType font's tag, `OTTO`, alone or first in a collection.
+fn cff_by_its_bytes(data: &[u8]) -> bool {
+    data.first() == Some(&1) || data.starts_with(b"OTTO") || data.starts_with(b"ttcf")
+}
+
 /// What was read, as what can be held the same: a font's digest and its id, or why it
 /// wasn't.
 fn said(read: &Result<Font, Error>) -> Result<String, Error> {
@@ -558,20 +565,30 @@ where
         assert!(font.approx().codes);
     }
     // A program refused for a cap is a Type 1 program, whose scan alone has one that
-    // refuses it, and it's what the font says of its program.
+    // refuses it, or a CFF one, bare or in an OpenType font, whose keys' reading does,
+    // and it's what the font says of its program.
     let mut capped = false;
     for (place, _) in told.iter().filter(|(_, f)| *f == Fault::ProgramCapped) {
         let data = place
             .object
             .and_then(|id| objects.decoded(id, BUDGET.memory).ok());
         assert!(
-            data.is_some_and(|data| type1_by_its_bytes(&data)),
+            data.is_some_and(|data| type1_by_its_bytes(&data) || cff_by_its_bytes(&data)),
             "{place:?}"
         );
         capped = true;
     }
     if let Ok(font) = &with_sink {
         assert_eq!(capped, font.program() == crate::FontProgram::Capped);
+    }
+    // A program read past a departure from its format is told so once, and is read.
+    let departs = told.iter().filter(|(_, f)| *f == Fault::ProgramDeparture);
+    let departs = departs.count();
+    assert!(departs <= 1, "{departs}");
+    if let Ok(font) = &with_sink
+        && departs == 1
+    {
+        assert_eq!(font.program(), crate::FontProgram::Read);
     }
 
     // Written in the resources, read anew each time and charged each time; by number,

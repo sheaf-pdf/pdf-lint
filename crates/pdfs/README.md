@@ -223,7 +223,7 @@ Many of the high-level methods on `Pdf`, `Page`, and `Document` are also availab
 
 - **`images`** *(default)* — Enable `pdfs::images` (`pdf-images`) and `Page::decode_image` / `Page::decode_image_raw`.
 - **`raster`** *(default; implies `images`)* — Enable `pdfs::raster` (`pdf-raster`), `Page::render` / `Page::render_pixmap`, `RenderedDoc` on `Pdf`, and `RustBackend`. Also the document-level rendering traits, `RenderBackend` and `RenderedDoc`, with `BackendError` and `Refusal`. A backend has one open, `RenderBackend::open(source, passwords)`: `source` is the reader's own `ByteSource` behind an `Arc` (bytes in memory, a file read by position, several shared buffers as `Segments`, or a host's own), read where it is with no copy of the whole, so one source serves `from_bytes` and every engine. A failed open is `BackendError::Locked`, `BackendError::Refused` (with why, and converting back to the reader's own `Error`) or the engine's own error.
-- **`programs`** *(default)* — Parse embedded font programs via `skrifa` for glyph bounding boxes, heights, and fallback character mappings.
+- **`programs`** *(default)* — Parse embedded font programs via `skrifa` and `cff-font` for glyph bounding boxes, heights, and fallback character mappings.
 - **`text-layout`** *(default)* — Enable `Page::text_page`, `Page::search`, `unicode-bidi` RTL reordering, selection quads, and multiline `Canvas::text_box` layout via `pdf-gfx/text-layout`.
 - **`clock`** *(default)* — Enable `Date::now` and `Date::from_unix` in `pdf-semantics`.
 - **`icc`** *(default)* — Enable pure-Rust `ICCBased` and `/OutputIntents` profile evaluation via `pdf-color/icc` (`moxcms`).

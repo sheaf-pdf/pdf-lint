@@ -37,6 +37,10 @@ impl Face {
         false
     }
 
+    pub(crate) fn departs(&self) -> bool {
+        false
+    }
+
     pub(crate) fn simple_map(&self, _: &Simple<'_>) -> SimpleMap {
         SimpleMap::none()
     }

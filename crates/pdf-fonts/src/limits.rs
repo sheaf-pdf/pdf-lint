@@ -5,8 +5,10 @@
 //! ([`Font::read`](crate::Font::read)): what its streams decompress to, and what
 //! drawing its glyphs costs, of its memory, in bytes; what scanning a Type 1
 //! program reads, a unit of work each [`WORK_BYTES`] bytes read as tokens or names
-//! looked for, past what's left of which the program is refused before it's read
-//! ([`FontProgram::Capped`](crate::FontProgram::Capped)); and what lexing its CMaps
+//! looked for, and what reading a CFF program's charset and encoding does, past
+//! what's left of which the program is refused before it's read
+//! ([`FontProgram::Capped`](crate::FontProgram::Capped)), what that reading keeps
+//! charged to its memory; and what lexing its CMaps
 //! and CharProcs spends as content's lexing does (pdf-content-streams'). A stream
 //! is asked for within the budget's stream limit
 //! ([`Budget::stream_limit`]): one past its

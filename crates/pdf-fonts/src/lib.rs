@@ -39,16 +39,18 @@
 //! passed). Reads spend the caller's [`Budget`](pdf_objects::limits::Budget), from pdf-objects'
 //! [`Bounds`](pdf_objects::limits::Bounds), and stop at the crate's constants ([`CMAPS`],
 //! [`FONT_FUEL`], [`GLYPH_FUEL`], [`COMPOSITE_GLYPHS`], [`COMPOSITE_DEPTH`]) without panicking: a
-//! font's streams and what drawing its glyphs costs are charged to its memory, a Type 1 program's
-//! scan and its CMaps' and CharProcs' lexing to its work. They fail only when the budget's memory
+//! font's streams, what drawing its glyphs costs and what a CFF program's charset and encoding
+//! keep are charged to its memory, a Type 1 program's scan, a CFF program's reading and its CMaps'
+//! and CharProcs' lexing to its work. They fail only when the budget's memory
 //! runs out ([`Error::Budget`]) or the underlying provider fails, a stream past the budget's
-//! `stream_bytes` among it ([`Error::Unreadable`]); a Type 1 program past its work is read as
-//! none ([`FontProgram::Capped`]). `pdf-objects` and `pdf-content-streams` are re-exported at
-//! [`pdf_objects`] and [`pdf_content_streams`].
+//! `stream_bytes` among it ([`Error::Unreadable`]); a Type 1 or CFF program past its work is
+//! read as none ([`FontProgram::Capped`]). `pdf-objects` and `pdf-content-streams` are
+//! re-exported at [`pdf_objects`] and [`pdf_content_streams`].
 //!
 //! # Cargo Features
 //!
-//! - **`programs`** *(default)*: Parses embedded font programs via `skrifa` for
+//! - **`programs`** *(default)*: Parses embedded font programs via `skrifa`, and a CFF
+//!   program's charset, encoding and CIDs via `cff-font` as PDFium reads them, for
 //!   [`Font::char_box`], vector glyph contours ([`Font::outline`], [`Font::outline_status`],
 //!   [`FallbackProgram`]), fallback heights, and program character mappings ([`FontProgram`]).
 //!   [`Font::read_for_text`] and [`Fonts::for_text`] skip program parsing, while
@@ -118,8 +120,9 @@
 //!
 //! The metrics and the glyph lists are Adobe's, each under its own terms, in the file
 //! itself. [`Std14::NOTICE`] is the metrics' notice, for a binary's list of notices.
-//! What's taken from FreeType is under `FTL.TXT`. The README says what that is, and what
-//! a binary must carry of it and of what the features pull in.
+//! What's taken from FreeType (its `cmap` format 2 and 4 readings and its tricky fonts' and
+//! extra glyph names' tables, in `src/program.rs`) is under `FTL.TXT`. The README says what
+//! that is, and what a binary must carry of it and of what the features pull in.
 
 pub use pdf_content_streams;
 pub use pdf_objects;
@@ -137,6 +140,8 @@ pub use shown::{Shown, ShownString, Unread, shown};
 pub use std14::{Std14, Unencodable};
 
 mod afm;
+#[cfg(any(feature = "programs", feature = "embed"))]
+mod cff;
 mod cmap;
 #[cfg(feature = "embed")]
 pub mod embed;

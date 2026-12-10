@@ -2,7 +2,9 @@
 //! ([`key_programs`]): written among PDFium's oracle's programs for its cases
 //! (`tests/pdfium/cases.py`, `cff_keys`), held to their builders, and each read by
 //! cff-font's strict reading of Technical Note #5176, so a probe is what it says it
-//! is; and the CFF programs the oracle had before them, read the same way.
+//! is; and the CFF programs the oracle had before them, read the same way. With
+//! `programs`, each probe read by this crate as PDFium reads it, and a program's keys
+//! read within the budget.
 
 use std::path::PathBuf;
 
@@ -10,6 +12,30 @@ use crate::fixture::key_programs;
 
 fn programs_folder() -> PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/pdfium/programs")
+}
+
+/// A program's CFF: an OpenType font's `CFF ` table, else the program.
+#[cfg(any(feature = "programs", feature = "embed"))]
+fn cff_of(program: &[u8]) -> &[u8] {
+    if !program.starts_with(b"OTTO") {
+        return program;
+    }
+    let word = |at: usize| u16::from_be_bytes([program[at], program[at + 1]]);
+    let long = |at: usize| u32::from_be_bytes(program[at..at + 4].try_into().unwrap());
+    let record = (0..usize::from(word(4)))
+        .map(|t| 12 + 16 * t)
+        .find(|&r| &program[r..r + 4] == b"CFF ")
+        .expect("an OpenType font's CFF table");
+    let (at, len) = (long(record + 8) as usize, long(record + 12) as usize);
+    &program[at..at + len]
+}
+
+/// Probe `name`'s program, `cff-keys-` aside.
+#[cfg(feature = "programs")]
+fn probe(name: &str) -> Vec<u8> {
+    let name = format!("cff-keys-{name}");
+    let mut programs = key_programs().into_iter();
+    programs.find(|(n, _)| *n == name).expect("a probe").1
 }
 
 /// Writes the probes into `tests/pdfium/programs`: run it when a probe's builder
@@ -40,26 +66,11 @@ fn the_key_programs_are_the_builders() {
 
 /// What cff-font's strict reading (`FontSet::font`, Technical Note #5176) tells of each
 /// probe and of each CFF program the oracle had before them.
-#[cfg(feature = "embed")]
+#[cfg(any(feature = "programs", feature = "embed"))]
 mod strict {
     use cff_font::{Budget, EncodingFormat, Error, Fault, FontSet, Limits, Place};
 
     use super::*;
-
-    /// A program's CFF: an OpenType font's `CFF ` table, else the program.
-    fn cff_of(program: &[u8]) -> &[u8] {
-        if !program.starts_with(b"OTTO") {
-            return program;
-        }
-        let word = |at: usize| u16::from_be_bytes([program[at], program[at + 1]]);
-        let long = |at: usize| u32::from_be_bytes(program[at..at + 4].try_into().unwrap());
-        let record = (0..usize::from(word(4)))
-            .map(|t| 12 + 16 * t)
-            .find(|&r| &program[r..r + 4] == b"CFF ")
-            .expect("an OpenType font's CFF table");
-        let (at, len) = (long(record + 8) as usize, long(record + 12) as usize);
-        &program[at..at + len]
-    }
 
     /// An error as told here: its variant, and where it's about a structure, the
     /// structure and what's wrong, never the offset.
@@ -429,5 +440,515 @@ mod strict {
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
         assert_eq!(PROGRAMS.len(), names.len(), "each program told");
+    }
+}
+
+/// Each probe read by this crate as a font's program, as PDFium reads it (the recorded
+/// cases `program-cff-keys-*`), and a CFF program's keys read within the budget: its
+/// work one unit short capping the program, its memory a byte short failing the read,
+/// what it keeps charged by its rows' sizes, and a departure told once.
+#[cfg(feature = "programs")]
+mod read {
+    use std::collections::BTreeMap;
+    use std::mem::size_of;
+
+    use pdf_objects::fault::{Place, Sink};
+    use pdf_objects::limits::{Bounds, Budget, BudgetExhausted};
+    use pdf_objects::object::Stream;
+    use pdf_objects::{Dict, Object, ObjectId, Rules, Unreadable, Why, WithStreams, dict};
+
+    use super::*;
+    use crate::fixture::{
+        KeyedCff, OpenType, cff_program, cid_cff_program, keyed_cff, opentype_cid_program,
+        opentype_program,
+    };
+    use crate::fuzz::digest;
+    use crate::program::keys::{Keys, ROW_BYTES};
+    use crate::type1::Refusal;
+    use crate::{Error, Fault, Font, FontProgram};
+
+    /// How a program is drawn, as the oracle's cases draw a probe.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Kind {
+        /// A symbolic Type 1 font with no `/Encoding`: by the program's own encoding.
+        Symbolic,
+        /// A nonsymbolic Type 1 font in WinAnsiEncoding: by its glyphs' names.
+        WinAnsi,
+        /// A Type 0 font over a CIDFontType0, by Identity-H: each code its CID.
+        Cid,
+    }
+    use Kind::{Cid, Symbolic, WinAnsi};
+
+    /// The program's stream.
+    const PROGRAM: ObjectId = ObjectId::new(1, 0);
+
+    /// A font of `kind` embedding `program` as its `/FontFile3`, as the oracle's cases
+    /// build one: its objects, the program 1, its descriptor 2 and a CIDFont 3; and its
+    /// dictionary.
+    fn objects(program: &[u8], kind: Kind) -> (BTreeMap<ObjectId, Object>, Dict) {
+        let descriptor = ObjectId::new(2, 0);
+        let flags = match kind {
+            WinAnsi => 32,
+            Symbolic | Cid => 4,
+        };
+        let mut objects = BTreeMap::from([
+            (
+                PROGRAM,
+                Object::from(Stream::new(dict! {}, program.to_vec())),
+            ),
+            (
+                descriptor,
+                Object::from(dict! {
+                    "Type" => Object::name("FontDescriptor"), "FontName" => Object::name("Probe"),
+                    "Flags" => flags, "ItalicAngle" => 0, "Ascent" => 800, "Descent" => -200,
+                    "CapHeight" => 700, "StemV" => 80, "FontFile3" => PROGRAM,
+                    "FontBBox" => [0, -200, 700, 800].map(Object::from).to_vec(),
+                }),
+            ),
+        ]);
+        let font = match kind {
+            Cid => {
+                let descendant = ObjectId::new(3, 0);
+                objects.insert(
+                    descendant,
+                    Object::from(dict! {
+                        "Type" => Object::name("Font"), "Subtype" => Object::name("CIDFontType0"),
+                        "BaseFont" => Object::name("Probe"), "FontDescriptor" => descriptor,
+                        "DW" => 500,
+                    }),
+                );
+                dict! {
+                    "Type" => Object::name("Font"), "Subtype" => Object::name("Type0"),
+                    "BaseFont" => Object::name("Probe"), "Encoding" => Object::name("Identity-H"),
+                    "DescendantFonts" => vec![Object::from(descendant)],
+                }
+            }
+            Symbolic | WinAnsi => {
+                let mut font = dict! {
+                    "Type" => Object::name("Font"), "Subtype" => Object::name("Type1"),
+                    "BaseFont" => Object::name("Probe"), "FirstChar" => 0, "LastChar" => 255,
+                    "Widths" => vec![Object::from(500); 256], "FontDescriptor" => descriptor,
+                };
+                if kind == WinAnsi {
+                    font.set("Encoding", Object::name("WinAnsiEncoding"));
+                }
+                font
+            }
+        };
+        (objects, font)
+    }
+
+    /// A font of `kind` embedding `program`, read within `budget`, its faults to `faults`.
+    fn read_as<S: Sink<Fault> + ?Sized>(
+        program: &[u8],
+        kind: Kind,
+        budget: &mut Budget,
+        faults: &mut S,
+    ) -> Result<Font, Error> {
+        let (objects, font) = objects(program, kind);
+        let streams = WithStreams::new(&objects, |id, _| {
+            let data = objects.get(&id).and_then(Object::as_stream);
+            let data = data
+                .and_then(|stream| stream.data.bytes())
+                .map(<[u8]>::to_vec);
+            data.ok_or_else(|| Unreadable::new(id, Why::Damaged, "no such stream"))
+        });
+        Font::read(streams, &font, Rules::Pdfium, budget, faults)
+    }
+
+    /// Which of a probe's glyphs `code` draws in `font`, by its box: glyph g is 100 + 20g
+    /// wide from its origin ([`keyed_cff`]). None where it draws none, or none known.
+    fn glyph(font: &Font, code: u32) -> Option<u16> {
+        let drawn = font.char_box(code)?;
+        let width = drawn.x1 - drawn.x0;
+        let from_origin = drawn.x0 == 0.0 && drawn.y0 == 0.0;
+        let of_a_glyph = width >= 100.0 && (width - 100.0) % 20.0 == 0.0;
+        (from_origin && of_a_glyph).then_some(((width - 100.0) / 20.0) as u16)
+    }
+
+    /// A probe's codes, each with the glyph it draws.
+    type Drawn = &'static [(u32, Option<u16>)];
+
+    /// Each probe as PDFium draws it, a code and the glyph it draws by its box: the
+    /// recorded `program-cff-keys-<probe>` (symbolic), `-winansi` and, of a CIDFont, the
+    /// probe's own.
+    const DRAWN: &[(&str, Kind, Drawn)] = &[
+        // A code given twice draws the last glyph given it, a supplement's after the
+        // main table's.
+        ("enc0-twice", Symbolic, &[(0x41, Some(2)), (0x43, Some(3))]),
+        ("enc1-overlap", Symbolic, &[(0x42, Some(3))]),
+        ("sup-main", Symbolic, &[(0x41, Some(2))]),
+        ("sup-twice", Symbolic, &[(0x61, Some(3))]),
+        ("sup-new", Symbolic, &[(0x61, Some(2))]),
+        ("sup-sid-twice", Symbolic, &[(0x61, Some(2))]),
+        ("sup-sid-twice", WinAnsi, &[(0x43, Some(2))]),
+        // The Standard Encoding by SID, the first glyph of a name given twice.
+        ("std-twice", Symbolic, &[(0x41, Some(1)), (0x42, Some(2))]),
+        ("std-twice", WinAnsi, &[(0x41, Some(1))]),
+        ("otto-std-twice", Symbolic, &[(0x41, Some(1))]),
+        ("std-string", Symbolic, &[(0x41, Some(0)), (0x42, Some(1))]),
+        ("std-string", WinAnsi, &[(0x41, Some(2))]),
+        ("otto-std-string", WinAnsi, &[(0x41, Some(2))]),
+        (
+            "expert",
+            Symbolic,
+            &[(0x30, Some(3)), (0x41, Some(1)), (0x61, Some(2))],
+        ),
+        ("std-none", Symbolic, &[(0x41, Some(0))]),
+        ("std-none", WinAnsi, &[(0x41, Some(0))]),
+        // An encoding of the font's own of no codes draws .notdef for every code.
+        (
+            "past-glyphs",
+            Symbolic,
+            &[(0x41, Some(1)), (0x42, Some(2)), (0x43, Some(0))],
+        ),
+        (
+            "no-codes-padded",
+            Symbolic,
+            &[(0x41, Some(0)), (0x42, Some(0))],
+        ),
+        (
+            "no-codes-sup",
+            Symbolic,
+            &[(0x41, Some(1)), (0x42, Some(0))],
+        ),
+        ("enc0-fewer", Symbolic, &[(0x41, Some(1)), (0x42, Some(0))]),
+        // A format 1 table of no ranges is the Standard Encoding, its supplements
+        // dropped.
+        (
+            "enc1-no-ranges",
+            Symbolic,
+            &[(0x41, Some(1)), (0x43, Some(3))],
+        ),
+        (
+            "enc1-no-ranges-cab",
+            Symbolic,
+            &[(0x41, Some(2)), (0x43, Some(1))],
+        ),
+        ("enc1-no-ranges-sup", Symbolic, &[(0x61, Some(0))]),
+        ("sup-unknown", Symbolic, &[(0x61, Some(0))]),
+        (
+            "enc1-past-255",
+            Symbolic,
+            &[(0xFE, Some(1)), (0xFF, Some(2)), (0x41, Some(5))],
+        ),
+        (
+            "enc0-code-zero",
+            Symbolic,
+            &[(0x00, Some(1)), (0x42, Some(2))],
+        ),
+        // A SID past the String INDEX names nothing.
+        ("sid-past", Symbolic, &[(0x42, Some(2))]),
+        ("sid-past", WinAnsi, &[(0x41, Some(1)), (0x42, Some(0))]),
+        // A CIDFont's glyph named by its CID read as a SID, the String INDEX's too.
+        (
+            "cid-otto-names",
+            Symbolic,
+            &[(0x41, Some(3)), (0x42, Some(0))],
+        ),
+        ("cid-otto-names", WinAnsi, &[(0x41, Some(3))]),
+        ("cid-encoding", Cid, &[(1, Some(1)), (3, Some(3))]),
+        // A departure read past.
+        ("two-fonts", Symbolic, &[(0x41, Some(1))]),
+        ("no-private", Symbolic, &[(0x41, Some(1))]),
+    ];
+
+    /// Each probe's codes as PDFium draws them, each glyph by its box.
+    #[test]
+    fn each_probe_draws_as_pdfium_does() {
+        let mut wrong = Vec::new();
+        for &(name, kind, codes) in DRAWN {
+            let program = probe(name);
+            let font = read_as(&program, kind, &mut Budget::default(), &mut ()).unwrap();
+            assert_eq!(font.program(), FontProgram::Read, "{name}");
+            for &(code, pdfium) in codes {
+                let drawn = glyph(&font, code);
+                if drawn != pdfium {
+                    wrong.push(format!(
+                        "{name} {kind:?} {code:#x}: {drawn:?}, PDFium's {pdfium:?}"
+                    ));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// The text of a code a symbolic font's own encoding maps is its glyph's name's, as
+    /// PDFium reads it: the glyph the code draws, the last of a code given twice.
+    #[test]
+    fn a_code_s_text_is_its_glyph_s_name() {
+        for (name, code, text) in [
+            ("enc0-twice", 0x41, "B"),
+            ("sup-main", 0x41, "B"),
+            ("enc1-overlap", 0x42, "C"),
+            ("sup-twice", 0x61, "C"),
+            ("std-twice", 0x41, "A"),
+        ] {
+            let font = read_as(&probe(name), Symbolic, &mut Budget::default(), &mut ()).unwrap();
+            assert_eq!(font.code_text(code).as_deref(), Some(text), "{name}");
+        }
+    }
+
+    /// The probes cff-font refuses, each read as no program, as PDFium reads all but the
+    /// last three, which it draws (the recorded differences): a charset or an encoding
+    /// cut short, an encoding's format the note hasn't, a format 0 encoding of no codes
+    /// that ends the data, ROS without an FDArray; a synthetic font, an INDEX whose
+    /// first offset is 0, an FDSelect whose first range isn't glyph 0's.
+    const NO_PROGRAM: &[(&str, Kind)] = &[
+        ("enc-short", Symbolic),
+        ("charset-short", Symbolic),
+        ("enc-format", Symbolic),
+        ("no-codes", Symbolic),
+        ("ros-only", Cid),
+        ("synthetic", Symbolic),
+        ("index-zero", Symbolic),
+        ("fdselect-gap", Cid),
+    ];
+
+    /// A program cff-font refuses reads as none, told so, and charges the budget no
+    /// memory but its stream's.
+    #[test]
+    fn a_program_cff_font_refuses_reads_as_none() {
+        for &(name, kind) in NO_PROGRAM {
+            let program = probe(name);
+            let mut faults = Vec::new();
+            let font = read_as(&program, kind, &mut Budget::default(), &mut faults).unwrap();
+            assert_eq!(font.program(), FontProgram::Malformed, "{name}");
+            assert!(
+                (faults.iter())
+                    .any(|(p, f)| (p.object, *f) == (Some(PROGRAM), Fault::ProgramMalformed)),
+                "{name}: {faults:?}"
+            );
+            assert_eq!(font.cost(), program.len(), "{name}");
+        }
+    }
+
+    /// Programs a font reads: bare and in an OpenType font, name-keyed and CIDFonts, of
+    /// a departure and of none.
+    fn programs() -> Vec<(&'static str, Vec<u8>, Kind)> {
+        let of = OpenType {
+            post_names: false,
+            cmap: false,
+        };
+        vec![
+            ("cff", cff_program(), Symbolic),
+            ("otto", opentype_program(of), Symbolic),
+            ("enc0-twice", probe("enc0-twice"), Symbolic),
+            ("cid-cff", cid_cff_program(), Cid),
+            ("cid-otto", opentype_cid_program(of), Cid),
+        ]
+    }
+
+    /// A CFF program's keys are read within the budget's work: within all the work its
+    /// reading took, the program is read; a unit short, it's capped, as a Type 1
+    /// program past its work is, told so, all the work spent and no memory kept but
+    /// its stream's.
+    #[test]
+    fn a_cff_program_past_its_work_is_capped() {
+        for (name, program, kind) in programs() {
+            let font = read_as(&program, kind, &mut Budget::default(), &mut ()).unwrap();
+            assert_eq!(font.program(), FontProgram::Read, "{name}");
+            let work = font.work();
+            assert!(work > 0, "{name}");
+            let mut just = Bounds::DEFAULT.with_work(work).budget();
+            let font = read_as(&program, kind, &mut just, &mut ()).unwrap();
+            assert_eq!(font.program(), FontProgram::Read, "{name}");
+            let mut short = Bounds::DEFAULT.with_work(work - 1).budget();
+            let mut faults = Vec::new();
+            let font = read_as(&program, kind, &mut short, &mut faults).unwrap();
+            assert_eq!(font.program(), FontProgram::Capped, "{name}");
+            let capped = (Some(PROGRAM), Fault::ProgramCapped);
+            assert!(
+                faults.iter().any(|(p, f)| (p.object, *f) == capped),
+                "{name}: {faults:?}"
+            );
+            assert_eq!(short.work_remaining(), 0, "{name}");
+            assert_eq!(font.cost(), program.len(), "{name}");
+        }
+    }
+
+    /// What a CFF program's keys keep is charged to the budget's memory, each table by
+    /// its rows' size, and the copies a face's charmaps make of its names and codes:
+    /// each name's row, its entry by name and its bytes in each, and the 256 codes.
+    #[test]
+    fn a_cff_program_s_keys_are_charged_by_their_size() {
+        let copy = size_of::<(u32, Vec<u8>)>() + size_of::<(Vec<u8>, u32)>();
+        let codes = size_of::<[u32; 256]>();
+        // .notdef, space, A and g, of 14 bytes, and the Standard Encoding.
+        let mut budget = Budget::default();
+        let keys = Keys::read(&cff_program(), true, &mut budget).ok().unwrap();
+        assert_eq!(keys.named(&cff_program()).len(), 4);
+        let kept = 4 * ROW_BYTES + codes;
+        let copies = 4 * copy + 2 * 14 + codes;
+        assert_eq!(budget.memory_used(), kept + copies);
+        // A bare CIDFont: no names and no encoding.
+        let mut budget = Budget::default();
+        let keys = Keys::read(&cid_cff_program(), true, &mut budget)
+            .ok()
+            .unwrap();
+        assert!(keys.is_cid() && keys.named(&cid_cff_program()).is_empty());
+        assert_eq!(budget.memory_used(), 0);
+        // In an OpenType font, its glyphs named by their CIDs, 0 5 5 7, read as SIDs:
+        // .notdef, dollar, dollar, ampersand, 28 bytes.
+        let of = OpenType {
+            post_names: false,
+            cmap: false,
+        };
+        let program = opentype_cid_program(of);
+        let mut budget = Budget::default();
+        let keys = Keys::read(cff_of(&program), false, &mut budget)
+            .ok()
+            .unwrap();
+        let named = keys.named(cff_of(&program));
+        let names: Vec<&[u8]> = named.iter().map(|(_, name)| &name[..]).collect();
+        assert_eq!(names, [&b".notdef"[..], b"dollar", b"dollar", b"ampersand"]);
+        assert!(keys.encoding().is_none());
+        assert_eq!(budget.memory_used(), 4 * ROW_BYTES + 4 * copy + 2 * 28);
+    }
+
+    /// The least memory `program`'s keys read within, bare where `bare` says: they read
+    /// within it, and a byte short they're refused for the memory, the budget as it was.
+    fn least_memory(program: &[u8], bare: bool) -> usize {
+        let reads = |memory: usize| Keys::read(program, bare, &mut bytes(memory)).is_ok();
+        let (mut short, mut enough) = (0, 1 << 24);
+        assert!(reads(enough));
+        while short + 1 < enough {
+            let half = short + (enough - short) / 2;
+            match reads(half) {
+                true => enough = half,
+                false => short = half,
+            }
+        }
+        let mut budget = bytes(enough - 1);
+        let refused = Keys::read(program, bare, &mut budget).err();
+        assert!(
+            matches!(
+                refused,
+                Some(Refusal::Budget(BudgetExhausted::Memory { .. }))
+            ),
+            "{refused:?}"
+        );
+        assert_eq!(budget.memory_used(), 0);
+        enough
+    }
+
+    fn bytes(memory: usize) -> Budget {
+        Bounds::DEFAULT.with_memory(memory).budget()
+    }
+
+    /// A CFF program whose keys would hold past what's left of the budget's memory fails
+    /// the font's read with the budget's error, the budget as it was; a byte more and
+    /// it reads.
+    #[test]
+    fn a_cff_program_s_keys_past_the_memory_fail_the_read() {
+        for (name, program, kind) in programs() {
+            let least = least_memory(cff_of(&program), !program.starts_with(b"OTTO"));
+            let mut budget = bytes(program.len() + least - 1);
+            let read = read_as(&program, kind, &mut budget, &mut ());
+            assert!(
+                matches!(read, Err(Error::Budget(BudgetExhausted::Memory { .. }))),
+                "{name}: {read:?}"
+            );
+            assert_eq!((budget.memory_used(), budget.work_used()), (0, 0), "{name}");
+        }
+    }
+
+    /// A font whose glyphs all name one long string is refused by the budget, not
+    /// copied: its names' copies would be a MiB a glyph, twice, past a budget that
+    /// holds the program four times over.
+    #[test]
+    fn a_font_of_long_names_is_refused_not_copied() {
+        static LONG: [u8; 1 << 20] = [b'a'; 1 << 20];
+        let glyphs = 50;
+        let keys = KeyedCff {
+            strings: vec![&LONG[..]],
+            ..KeyedCff::named(&[391; 50])
+        };
+        let program = keyed_cff(&keys);
+        let memory = 4 * program.len();
+        let copies = glyphs * 2 * LONG.len();
+        assert!(copies > 10 * memory);
+        let mut budget = bytes(memory);
+        let read = read_as(&program, Symbolic, &mut budget, &mut ());
+        assert!(
+            matches!(read, Err(Error::Budget(BudgetExhausted::Memory { requested, .. }))
+                if requested > copies),
+            "{read:?}"
+        );
+        assert_eq!(budget.memory_used(), 0);
+    }
+
+    /// A program read past a departure from its format is told so once, at its stream,
+    /// and read the same with no sink; one of none is told nothing.
+    #[test]
+    fn a_departure_is_told_once_a_program() {
+        let departing = [
+            ("enc0-twice", Symbolic),
+            ("sup-twice", Symbolic),
+            ("two-fonts", Symbolic),
+            ("cid-encoding", Cid),
+        ];
+        let departing = (departing.into_iter()).map(|(name, kind)| (probe(name), kind));
+        for (program, kind) in departing.chain([(cid_cff_program(), Cid)]) {
+            let mut faults = Vec::new();
+            let font = read_as(&program, kind, &mut Budget::default(), &mut faults).unwrap();
+            let told: Vec<&(Place, Fault)> = (faults.iter())
+                .filter(|(_, f)| *f == Fault::ProgramDeparture)
+                .collect();
+            assert_eq!(told.len(), 1, "{faults:?}");
+            assert_eq!(told[0].0.object, Some(PROGRAM));
+            let quiet = read_as(&program, kind, &mut Budget::default(), &mut ()).unwrap();
+            assert_eq!(digest(&font), digest(&quiet));
+        }
+        for (name, program, kind) in programs() {
+            if name.contains("cid") || name == "enc0-twice" {
+                continue;
+            }
+            let mut faults = Vec::new();
+            read_as(&program, kind, &mut Budget::default(), &mut faults).unwrap();
+            assert!(!faults.iter().any(|(_, f)| *f == Fault::ProgramDeparture));
+        }
+    }
+}
+
+/// Writes the keys of each program `PDF_FONTS_CFF_KEYS_FONTS` lists, a path a line (a
+/// bare CFF, or an OpenType font), into `PDF_FONTS_CFF_KEYS_OUT`, a file each by its
+/// line's number: its path; whether it's a CIDFont; each glyph's name, in hex; its
+/// encoding's charmap and each code's glyph; whether it departs; what it charged.
+#[cfg(feature = "programs")]
+#[test]
+#[ignore = "reads fonts installed on the machine; run by hand"]
+fn the_machines_cff_keys_are_written() {
+    use std::fmt::Write;
+    let list = std::env::var("PDF_FONTS_CFF_KEYS_FONTS").expect("a list of fonts");
+    let out = PathBuf::from(std::env::var("PDF_FONTS_CFF_KEYS_OUT").expect("a folder"));
+    std::fs::create_dir_all(&out).unwrap();
+    let list = std::fs::read_to_string(list).unwrap();
+    let paths = list.lines().map(str::trim).filter(|l| !l.is_empty());
+    for (i, path) in paths.enumerate() {
+        let program = std::fs::read(path).unwrap();
+        let cff = cff_of(&program);
+        let mut budget = pdf_objects::limits::Budget::default();
+        let mut text = format!("path\t{path}\n");
+        match crate::program::keys::Keys::read(cff, !program.starts_with(b"OTTO"), &mut budget) {
+            Err(refusal) => writeln!(text, "refused\t{refusal:?}").unwrap(),
+            Ok(keys) => {
+                writeln!(text, "cid\t{}", u8::from(keys.is_cid())).unwrap();
+                for (gid, name) in keys.named(cff) {
+                    let hex: String = name.iter().map(|b| format!("{b:02x}")).collect();
+                    writeln!(text, "name\t{gid}\t{hex}").unwrap();
+                }
+                if let Some((id, codes)) = keys.encoding() {
+                    writeln!(text, "encoding\t{id}").unwrap();
+                    for (code, gid) in codes.iter().enumerate().filter(|(_, g)| **g != 0) {
+                        writeln!(text, "code\t{code}\t{gid}").unwrap();
+                    }
+                }
+                writeln!(text, "departs\t{}", u8::from(keys.departs())).unwrap();
+            }
+        }
+        let (work, memory) = (budget.work_used(), budget.memory_used());
+        writeln!(text, "charged\t{work}\t{memory}").unwrap();
+        std::fs::write(out.join(format!("{i}.tsv")), text).unwrap();
     }
 }

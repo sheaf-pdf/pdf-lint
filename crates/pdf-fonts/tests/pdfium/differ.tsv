@@ -71,12 +71,13 @@ t3-h-box-chain	As h-box-chain, of a Type 3 font: with no box, PDFium bounds a gl
 program-embed-cff-hebrew	As program-embed-hebrew.
 program-embed-cff-arabic	As program-embed-hebrew.
 program-embed-cff-clef	As program-embed-clef.
-program-cff-keys-std-twice	A CFF program in the Standard Encoding whose charset names A twice: here code 0x41 draws the last glyph so named, glyph 3; PDFium the first, glyph 1, as cff-font's reading of the charset does (Technical Note #5176, section 11, has each glyph's name its own).
-program-cff-keys-otto-std-twice	As program-cff-keys-std-twice, in an OpenType font.
 program-cff-keys-seac-string	A seac whose base, A, is named by a String INDEX string and by no standard string's SID: neither finds the base, as a seac's components are the Standard Encoding's SIDs (Technical Note #5177, Appendix C), so the glyph isn't drawn; its box is unknown here, none, where FreeType fails to load it and PDFium has every side -1.
 program-cff-keys-seac-string-winansi	As program-cff-keys-seac-string.
-program-cff-keys-fdarray-only	A CFF program whose Top DICT has an FDArray and no ROS is read here as a CIDFont, by its FDArray, so its encoding and its glyphs' names aren't read and each code draws .notdef; PDFium reads it as a name-keyed font, as Technical Note #5176 has a CIDFont's Top DICT begin with ROS (section 18).
+program-cff-keys-fdarray-only	A CFF program whose Top DICT has an FDArray and no ROS: its charset and encoding are read here as a name-keyed font's, as PDFium reads them, Technical Note #5176 having a CIDFont's Top DICT begin with ROS (section 18); but its glyphs are drawn as a CIDFont's, by its FDArray, each glyph's number taken for a CID its charset doesn't give, so a code that finds glyph 1 draws none, every side -1, where PDFium draws the glyph.
 program-cff-keys-fdarray-only-winansi	As program-cff-keys-fdarray-only.
 program-cff-keys-fdarray-only-cid	As program-cff-keys-fdarray-only: as a CIDFont, its charset's SIDs are read here as its glyphs' CIDs, so CIDs 1 to 3 draw nothing; PDFium reads a name-keyed font's CID as its glyph.
-program-cff-keys-cid-otto-names	An OpenType CIDFont with no cmap and a post table that names no glyph, its glyphs' CIDs 391 to 393, which read as SIDs name its String INDEX's strings, the last A: here no glyph is found by the name A, so it draws .notdef; PDFium names glyph 3 A, its CID 393 read as a SID through the String INDEX, and draws it.
-program-cff-keys-cid-otto-names-winansi	As program-cff-keys-cid-otto-names.
+program-cff-keys-synthetic	A CFF program whose Top DICT has SyntheticBase, a synthetic font (Technical Note #5176, section 17), which cff-font refuses: it's read here as no program, its boxes guessed, where PDFium reads past the operator and draws the font by its own charset and encoding.
+program-cff-keys-synthetic-winansi	As program-cff-keys-synthetic.
+program-cff-keys-index-zero	A CFF program whose String INDEX's first offset is 0, where Technical Note #5176 (section 5) has every INDEX's first offset 1, which cff-font refuses: it's read here as no program, its boxes guessed, where PDFium reads on and draws it.
+program-cff-keys-index-zero-winansi	As program-cff-keys-index-zero.
+program-cff-keys-fdselect-gap	A CIDFont's CFF program whose FDSelect's first range begins at glyph 1, where Technical Note #5176 (section 19) has it begin at glyph 0, which cff-font refuses: it's read here as no program, its boxes guessed, where PDFium reads on and draws CIDs 1 to 3.

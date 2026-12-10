@@ -12,7 +12,7 @@
 
 use std::collections::HashMap;
 
-use pdf_objects::limits::Budget;
+use pdf_objects::limits::{Budget, BudgetExhausted};
 
 use crate::limits::{scan_room, scan_units};
 
@@ -29,7 +29,7 @@ pub(crate) fn scan(data: &[u8], budget: &mut Budget) -> Option<Charstrings> {
     read(data, budget).ok().map(|scanned| scanned.charstrings)
 }
 
-/// Why [`read`] refuses a program.
+/// Why [`read`] refuses a program, and why a font's program isn't opened.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Refusal {
     /// It's not one read-fonts reads: no header, no `eexec`, no `/CharStrings`, or
@@ -38,6 +38,9 @@ pub(crate) enum Refusal {
     /// Reading it costs past what's left of the budget's work: the scan's fuel was
     /// spent before it was read, which says nothing of the program.
     Capped,
+    /// What reading it would hold is past what's left of the budget's memory: a CFF
+    /// program's keys as it's opened. [`read`] never gives it.
+    Budget(BudgetExhausted),
 }
 
 impl From<Refused> for Refusal {

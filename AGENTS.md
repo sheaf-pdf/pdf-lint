@@ -59,7 +59,7 @@ This document gives developers and coding agents a fast mental model of the work
             └───────────────┘             └───────────────┘    └───────────────┘
 ```
 
-*(`ccitt` lives in its own repository at https://github.com/sheaf-pdf/ccitt and is taken from crates.io, re-exported by `pdf-images` and `pdfs`. `cff-font` depends on no member; `pdf-fonts` takes it through its optional `embed` feature alone, which `pdfs` turns on by default and `pdf-lint` doesn't, and no type of it is in `pdf-fonts`' API.)*
+*(`ccitt` lives in its own repository at https://github.com/sheaf-pdf/ccitt and is taken from crates.io, re-exported by `pdf-images` and `pdfs`. `cff-font` depends on no member; `pdf-fonts` takes it through its `programs` feature (on by default) and its optional `embed`, which `pdfs` turns on and `pdf-lint` doesn't, and no type of it is in `pdf-fonts`' API.)*
 
 *(Internal workspace-only crates: `crates/pdf-fixtures` provides test PDF, TrueType and CFF-outline OpenType program builders and `qpdf` oracle helpers, and holds the layering test ("Layering" below); `crates/pdf-raster-oracle` provides the `0–100` visual/ISO conformance rubric, TSV drift baselines, and live PDFium `chromium/8152` oracle suites; `crates/pdf-linearize-lopdf` tests `pdf-linearize`'s model-agnostic engine against `lopdf`.)*
 
@@ -110,11 +110,11 @@ Only `pdf-structure` (and `pdfs` on top of it) reads or writes PDF files, and on
 
 ### Strict ISO 32000-2 vs. Viewer (`PDFium`) Reading Modes
 Real-world PDFs often violate ISO 32000-2 while rendering fine in viewers. Several crates support both policies explicitly:
-- **Strict / ISO mode (`Rules::Iso`, `ccitt::Reading::Strict`):** Follows ISO 32000-2 syntax and structure rules (in `pdf-structure`, the verified recovery and filters decoded by qpdf's reading); the default of every library crate, used by checkers (`pdf-lint`). (`ccitt` also provides `Reading::Tiff` for TIFF 6.0 §10 Compression 2 framing.)
-- **PDFium mode (`Rules::Pdfium`, `ccitt::Reading::Pdfium`):** Emulates PDFium's forgiving behavior (pinned to **`chromium/8152`** and verified against recorded outputs in `tests/pdfium/`); used by viewer-style callers (`pdfs`, the one crate that defaults to it).
+- **Strict / ISO mode (`Rules::Iso`, `ccitt::Reading::Strict`, `cff_font::Reading::Strict`):** Follows ISO 32000-2 syntax and structure rules (in `pdf-structure`, the verified recovery and filters decoded by qpdf's reading); the default of every library crate, used by checkers (`pdf-lint`). (`ccitt` also provides `Reading::Tiff` for TIFF 6.0 §10 Compression 2 framing.)
 - **One policy per reading:** `pdf_structure::read::Options::rules` picks how a file's tokens are parsed, its filters decoded and its damage recovered, together; a library crate takes `Rules` as an argument, in its place in a call's signature (below), and hard-codes `Rules::Pdfium` in a public call only where the call is named and documented as PDFium's own (such as `pdf_semantics::pages::counted`).
 - **A key PDFium never reads:** by `Rules::Pdfium`, an entry no getter of PDFium's reads (a viewer preference's boolean, the catalog's `/PageLayout`, an action's `/NewWindow`, a CMap's `/UseCMap`) is read as `Rules::Iso` reads it, through its chain of references and as the type the standard gives it, since nothing of PDFium's says how it would read one; `pdf_objects::access`' PDFium reading (one reference, a boolean or a name where it's written) is for the keys PDFium's getters read.
 - **Signatures:** a public call takes, in order, the resolver (`objects`), or the store it writes into ("Plans and stores" below); its targets (a page, a form and its field and widget); a cache (`&pdf_fonts::Fonts`, as `pdf_gfx::interpret` and `encode` take it); `Rules`; its options and what it shows; `&mut Budget`; and the sink last, each dropping what it doesn't take. `pdfs`' page functions and `pdf_fonts::shown` take the cache right after the resolver, and are left so.
+- **PDFium mode (`Rules::Pdfium`, `ccitt::Reading::Pdfium`, `cff_font::Reading::Pdfium`):** Emulates PDFium's forgiving behavior (pinned to **`chromium/8152`** and verified against recorded outputs in `tests/pdfium/`); used by viewer-style callers (`pdfs`, the one crate that defaults to it).
 
 ### Non-Fatal `Fault`s vs. Hard `Error`s (and Zero Panics)
 - **No panics on untrusted input:** Every parser, decoder, tree walker, and font/content reader is bounded, and returns a typed error, or reads on with a fault, where a bound stops it.

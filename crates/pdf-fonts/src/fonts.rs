@@ -18,9 +18,9 @@ use crate::{Error, Fault, Std14};
 /// A source's fonts, each read once: those that are objects by number, kept for
 /// every page that draws in them. A font that doesn't read isn't kept: asked again,
 /// it's read again, and a source that reads it then gives it. Nor is one the budget it
-/// was read within ran out on before it was read whole, a Type 1 program refused past
-/// its work, or a CMap or a CharProc lexed no further: it's what that budget allowed,
-/// so it's given to the call that read it, and read again for the next. A
+/// was read within ran out on before it was read whole, a Type 1 or CFF program refused
+/// past its work, or a CMap or a CharProc lexed no further: it's what that budget
+/// allowed, so it's given to the call that read it, and read again for the next. A
 /// [`FontScope`] keeps it for its picks.
 ///
 /// A font's faults are kept only for a caller that wants them ([`Fonts::get_with`],

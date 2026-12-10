@@ -426,8 +426,8 @@ impl<'o, O: Resolve<'o> + Streams, S: Sink<Fault> + ?Sized> Reader<'_, O, S> {
 
 impl<O, S: ?Sized> Reader<'_, O, S> {
     /// Whether the budget it was read within ran out before something it read was
-    /// read whole: a Type 1 program refused past its work, or a CMap or a CharProc
-    /// lexed no further. What it read is then what that budget allowed, and isn't
+    /// read whole: a Type 1 or CFF program refused past its work, or a CMap or a
+    /// CharProc lexed no further. What it read is then what that budget allowed, and isn't
     /// kept as the font's own ([`Fonts`](crate::Fonts)).
     pub(crate) fn cut(&self) -> bool {
         self.cut.get()

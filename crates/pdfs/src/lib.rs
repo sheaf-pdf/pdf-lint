@@ -91,10 +91,10 @@
 //!   enable `pdfs::images` (`Page::decode_image`) and `pdfs::raster`
 //!   (`Page::render`, `RenderedDoc` on [`Pdf`], `RustBackend`).
 //! - **`programs`**, **`text-layout`**, **`clock`**, and **`icc`** *(enabled by default)*:
-//!   parse embedded font programs via `skrifa`, assemble `TextPage` spatial
-//!   reading order / search / multiline `Canvas` layout, enable `Date::now` /
-//!   `Date::from_unix` in `pdf-semantics`, and evaluate `ICCBased` /
-//!   `/OutputIntents` profiles via `moxcms`.
+//!   parse embedded font programs via `skrifa` and `cff-font`, assemble
+//!   `TextPage` spatial reading order / search / multiline `Canvas` layout,
+//!   enable `Date::now` / `Date::from_unix` in `pdf-semantics`, and evaluate
+//!   `ICCBased` / `/OutputIntents` profiles via `moxcms`.
 //! - **`embed`** *(enabled by default)*: embed a TrueType or CFF-outline
 //!   OpenType program in a document, subset to the glyphs its pages draw, and
 //!   draw Unicode text in it (`Document::embed_font`, `EmbeddedFont`), through
