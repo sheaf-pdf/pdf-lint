@@ -344,10 +344,11 @@ pub enum WrapFn {
 
 /// Why a model doesn't read ([`Grammar::from_files`]): a table's name
 /// can't name a table, two files are of one table, or a table breaks a
-/// rule of the model's files, said after the table's file and line. The error under one is its
-/// source, which its words don't repeat: pdf-objects' `chain`, or
-/// anyhow's `{:#}`, writes both. The crate reads no file, so what a
-/// folder's read says is its reader's: pdf-lint's `grammar::load`.
+/// rule of the model's files, said after the table's file and line. The
+/// error under one is its source, which its words don't repeat:
+/// pdf-objects' `chain`, or anyhow's `{:#}`, writes both. The crate
+/// reads no file, so what a folder's read says is its reader's:
+/// pdf-lint's `grammar::load`.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
@@ -667,12 +668,12 @@ impl Grammar {
     /// it is, wherever each was read from, and equal (`==`); no table's
     /// name holds a tab or a line break ([`Error::Separator`]), so no two
     /// models give it the same bytes, and no table has two files
-    /// ([`Error::Repeated`]), so it's of the files the model holds. With coreutils, in a `tsv/latest`
-    /// folder: `for f in $(LC_ALL=C ls *.tsv); do printf '%s\n' "$f"; cat
-    /// "$f"; done | sha256sum`. The embedded model's is of its tables with
-    /// the [`corrections`] made and the [`additions`] added, so it isn't
-    /// upstream's at the same commit, which [`Grammar::from_files`] makes
-    /// of its files as they are.
+    /// ([`Error::Repeated`]), so it's of the files the model holds. With
+    /// coreutils, in a `tsv/latest` folder: `for f in $(LC_ALL=C ls *.tsv);
+    /// do printf '%s\n' "$f"; cat "$f"; done | sha256sum`. The embedded
+    /// model's is of its tables with the [`corrections`] made and the
+    /// [`additions`] added, so it isn't upstream's at the same commit,
+    /// which [`Grammar::from_files`] makes of its files as they are.
     #[must_use]
     pub const fn digest(&self) -> Digest {
         self.digest
