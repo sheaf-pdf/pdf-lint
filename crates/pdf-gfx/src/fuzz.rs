@@ -99,19 +99,13 @@ pub const SEEDS: &[&[u8]] = &[
     b"1 Tw 2 Tc /Fm1 Do 5 Tw 6 Tc /Fm1 Do\xff<< /XObject << /Fm1 1 0 R >> /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >>\xff<< /Subtype /Form /BBox [0 0 80 80] >>\nstream\nBT /F1 10 Tf 1e39 0 (Hi) \" ET",
 ];
 
-/// Panics unless `words` are one line for a person: no control character
-/// (a line break among them), no line or paragraph separator, and no
-/// character that turns the text's direction.
+/// Panics unless `words` are one line for a person: no character Rust's `{:?}`
+/// escapes, as a quote escapes the file's text, but `"`, `'` and `\`: no
+/// control or format character (a line break, and a character that turns the
+/// text's direction, among them), no line or paragraph separator and no space
+/// but U+0020.
 pub(crate) fn one_line(words: &str) {
-    let stray = |c: char| {
-        c.is_control()
-            || matches!(
-                c,
-                '\u{2028}' | '\u{2029}' | '\u{200E}' | '\u{200F}' | '\u{061C}'
-            )
-            || ('\u{202A}'..='\u{202E}').contains(&c)
-            || ('\u{2066}'..='\u{2069}').contains(&c)
-    };
+    let stray = |c: char| !matches!(c, '"' | '\'' | '\\') && c.escape_debug().len() > 1;
     assert!(!words.contains(stray), "{words:?}");
 }
 

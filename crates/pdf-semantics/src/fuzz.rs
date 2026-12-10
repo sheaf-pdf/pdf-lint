@@ -110,20 +110,14 @@ fn walked<'o, R: Resolve<'o>>(
     }
 }
 
-/// Panics unless `words`, a fault's or an error's message, are one line for
-/// a person: no control character (a line break among them), no line or
-/// paragraph separator, and no character that turns the text's direction,
-/// whatever bytes the file quoted in them.
+/// Panics unless `words`, a fault's or an error's message, are one line for a
+/// person: no character Rust's `{:?}` escapes, as a quote escapes the file's
+/// text, but `"`, `'` and `\`: no control or format character (a line break,
+/// and a character that turns the text's direction, among them), no line or
+/// paragraph separator and no space but U+0020, whatever bytes the file quoted
+/// in them.
 pub(crate) fn one_line(words: &str) {
-    let stray = |c: char| {
-        c.is_control()
-            || matches!(
-                c,
-                '\u{2028}' | '\u{2029}' | '\u{200E}' | '\u{200F}' | '\u{061C}'
-            )
-            || ('\u{202A}'..='\u{202E}').contains(&c)
-            || ('\u{2066}'..='\u{2069}').contains(&c)
-    };
+    let stray = |c: char| !matches!(c, '"' | '\'' | '\\') && c.escape_debug().len() > 1;
     assert!(!words.contains(stray), "{words:?}");
 }
 
