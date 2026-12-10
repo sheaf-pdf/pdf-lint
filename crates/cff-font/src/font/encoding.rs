@@ -31,14 +31,18 @@ use crate::strings::Sid;
 /// held inline (256 codes, no working memory), so [`Encoding::gid`] is an
 /// index whatever the encoding's format. Of a code given two glyphs
 /// ([`Fault::RepeatedCode`]), the table keeps the first; read by
-/// [`Reading::Pdfium`], the last, and a format 1 encoding of no ranges is
-/// read as the Standard Encoding, as that reading's docs say.
+/// [`Reading::Pdfium`], the last, a supplement of `.notdef` takes its code's
+/// glyph away, and a format 1 encoding of no ranges gives no code a glyph,
+/// as that reading's docs say.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Encoding {
     /// Its format, or the predefined encoding it is.
     format: EncodingFormat,
     /// Whether it has supplements.
     supplements: bool,
+    /// How many entries its main table writes: format 0's codes, format 1's
+    /// ranges; none for a predefined one.
+    entries: u8,
     /// Each code's glyph, by code.
     gids: [Option<NonZeroU16>; 256],
 }
@@ -50,8 +54,7 @@ pub struct Encoding {
 pub enum EncodingFormat {
     /// A predefined encoding (Table 16), which the font names by its ID in
     /// place of an offset, or the Standard Encoding, where it has no
-    /// `Encoding` operator, or where its own is of format 1 and no ranges and
-    /// [`Reading::Pdfium`] reads it.
+    /// `Encoding` operator.
     Predefined(PredefinedEncoding),
     /// Format 0 (Table 11): each glyph's code, from GID 1.
     Format0,
@@ -69,11 +72,18 @@ impl Encoding {
     }
 
     /// Whether the font's own encoding has supplements (Tables 14, 15), more
-    /// codes for glyphs it names by SID; `false` for a predefined one, and
-    /// for one read as the Standard Encoding ([`Reading::Pdfium`]).
+    /// codes for glyphs it names by SID; `false` for a predefined one.
     #[must_use]
     pub const fn has_supplements(&self) -> bool {
         self.supplements
+    }
+
+    /// How many entries the font's own encoding's main table writes (Tables
+    /// 11, 12): format 0's codes, `nCodes`, or format 1's ranges, `nRanges`,
+    /// whatever glyphs they give; 0 for a predefined one, which writes none.
+    #[must_use]
+    pub const fn entries(&self) -> usize {
+        self.entries as usize
     }
 
     /// The glyph `code` shows: its GID, from 1 and below the font's glyph
@@ -98,11 +108,9 @@ impl Encoding {
     /// format, one for each entry of format 0 or range of format 1, before
     /// it reads them, and one for each code an entry or range gives one of
     /// the font's glyphs, before it's written to the table; then three for
-    /// each supplement, a unit a byte, before it reads them; and read by
-    /// [`Reading::Pdfium`] as the Standard Encoding, a format 1 encoding of
-    /// no ranges, a unit more for each of that encoding's 256 codes. No
-    /// encoding holds working memory. A call that fails leaves it to its
-    /// caller to give back what the font's read charged before it.
+    /// each supplement, a unit a byte, before it reads them; by either
+    /// reading. No encoding holds working memory. A call that fails leaves it
+    /// to its caller to give back what the font's read charged before it.
     pub(super) fn read<S: Sink<Fault>>(
         data: &[u8],
         top: &Dict<'_>,
@@ -134,31 +142,24 @@ impl Encoding {
             _ => return Err(malformed(start, Malformed::Format(byte))),
         };
         let supplements = byte & 0x80 != 0;
-        let mut encoding = Encoding {
-            format,
-            supplements,
-            gids: [None; 256],
-        };
         // The format byte is in the data, so each field after it is no
         // further than one past the data's end.
         let count_at = start + 1;
-        let Some(&count) = data.get(count_at) else {
+        let Some(&entries) = data.get(count_at) else {
             return Err(truncated(count_at));
         };
-        let count = usize::from(count);
+        let mut encoding = Encoding {
+            format,
+            supplements,
+            entries,
+            gids: [None; 256],
+        };
+        // Each code some entry, range or supplement gave a glyph, whatever
+        // the reading kept: what tells a code given twice by either alike.
+        let mut given = [false; 256];
+        let count = usize::from(entries);
         budget.charge_work(count as u64)?;
         let main_at = count_at + 1;
-        // PDFium reads no program of a font whose encoding is format 0 of no
-        // codes and ends the data, as of chromium/8152, and reads one with a
-        // byte after it. Refused, it's at the place and of the error a format
-        // 0 encoding of no codes whose supplements' count is cut off gets.
-        if reading == Reading::Pdfium
-            && format == EncodingFormat::Format0
-            && count == 0
-            && data.get(main_at).is_none()
-        {
-            return Err(truncated(main_at));
-        }
         let main = items(data, main_at, size, count)?;
         let glyphs = charset.glyph_count();
         // Each entry or range codes the glyphs from where the one before it
@@ -193,7 +194,7 @@ impl Encoding {
                 ) else {
                     continue;
                 };
-                encoding.give(code, glyph, at, reading, faults);
+                encoding.give(code, glyph, at, reading, &mut given, faults);
             }
             gid += count;
         }
@@ -219,19 +220,23 @@ impl Encoding {
                         faults.fault(at, Fault::NoString(sid));
                     }
                 }
-                // No code shows `.notdef`, GID 0 (§11).
-                match charset.sid_to_gid(sid).and_then(NonZeroU16::new) {
-                    Some(glyph) => encoding.give(code, glyph, at, reading, faults),
+                // No code shows `.notdef`, GID 0 (§11), which no SID but its
+                // own names.
+                match charset.sid_to_gid(sid) {
+                    Some(gid) => match NonZeroU16::new(gid) {
+                        Some(glyph) => encoding.give(code, glyph, at, reading, &mut given, faults),
+                        None => encoding.unencode(code, at, sid, reading, faults),
+                    },
                     None => faults.fault(at, Fault::UnknownGlyph(sid)),
                 }
             }
         }
-        // PDFium reads a format 1 encoding of no ranges as the Standard
-        // Encoding, its supplements giving no code a glyph, as of
-        // chromium/8152. They were read, and their faults told, as the strict
-        // reading reads and tells them.
+        // PDFium reads no code of a format 1 encoding of no ranges, as of
+        // chromium/8152 (`program-cff-keys-enc1-no-ranges-sup`, whose
+        // supplement's code shows nothing): its supplements were read, and
+        // their faults told, as the strict reading reads and tells them.
         if reading == Reading::Pdfium && format == EncodingFormat::Format1 && count == 0 {
-            return Encoding::predefined(PredefinedEncoding::Standard, charset, budget);
+            encoding.gids = [None; 256];
         }
         Ok(encoding)
     }
@@ -256,14 +261,15 @@ impl Encoding {
         Ok(Encoding {
             format: EncodingFormat::Predefined(predefined),
             supplements: false,
+            entries: 0,
             gids,
         })
     }
 
-    /// Gives `code` glyph `glyph`, where no glyph has it yet; and where one
-    /// has (§12 says nothing of a code given twice), tells
-    /// [`Fault::RepeatedCode`] at `at` and keeps that one, or by
-    /// [`Reading::Pdfium`] gives `code` `glyph`, as PDFium shows a code
+    /// Gives `code` glyph `glyph`, where nothing gave it one yet (`given`
+    /// says); and where something has (§12 says nothing of a code given
+    /// twice), tells [`Fault::RepeatedCode`] at `at` and keeps what it shows,
+    /// or by [`Reading::Pdfium`] gives `code` `glyph`, as PDFium shows a code
     /// given twice the glyph given last, as of chromium/8152.
     fn give<S: Sink<Fault>>(
         &mut self,
@@ -271,16 +277,38 @@ impl Encoding {
         glyph: NonZeroU16,
         at: Place,
         reading: Reading,
+        given: &mut [bool; 256],
         faults: &mut S,
     ) {
-        let slot = &mut self.gids[usize::from(code)];
-        if slot.is_some() {
-            faults.fault(at, Fault::RepeatedCode(code));
+        let code = usize::from(code);
+        if given[code] {
+            faults.fault(at, Fault::RepeatedCode(code as u8));
             if reading == Reading::Strict {
                 return;
             }
         }
-        *slot = Some(glyph);
+        given[code] = true;
+        self.gids[code] = Some(glyph);
+    }
+
+    /// A supplement at `at` of `code` and `sid`, `.notdef`'s, which names
+    /// GID 0, which no code shows (§11): told as [`Fault::UnknownGlyph`], and
+    /// by [`Reading::Pdfium`] taking away the glyph something gave `code`, as
+    /// PDFium shows such a code `.notdef`, as of chromium/8152
+    /// (`program-cff-keys-sup-notdef`). It gives the code nothing, so a code
+    /// given after it is given once more only where something gave it before.
+    fn unencode<S: Sink<Fault>>(
+        &mut self,
+        code: u8,
+        at: Place,
+        sid: Sid,
+        reading: Reading,
+        faults: &mut S,
+    ) {
+        faults.fault(at, Fault::UnknownGlyph(sid));
+        if reading == Reading::Pdfium {
+            self.gids[usize::from(code)] = None;
+        }
     }
 }
 
@@ -817,15 +845,17 @@ mod tests {
         }
     }
 
-    /// Its `Debug` gives its format, its supplements and each code's glyph,
-    /// a GID; a font's gives its encoding's format alone.
+    /// Its `Debug` gives its format, its supplements, its entries and each
+    /// code's glyph, a GID; a font's gives its encoding's format alone.
     #[test]
     fn its_debug_gives_its_format_and_glyphs() {
         let built = named(3, Some(encoding_0(&[65])), Vec::new());
         let font = clean(&built.data);
         let text = format!("{:?}", font.encoding().unwrap());
         assert!(
-            text.starts_with("Encoding { format: Format0, supplements: false, gids: [None, "),
+            text.starts_with(
+                "Encoding { format: Format0, supplements: false, entries: 1, gids: [None, "
+            ),
             "{text}"
         );
         assert!(text.contains("Some(1)"), "{text}");
@@ -842,6 +872,11 @@ mod tests {
     const C: u16 = 36;
     const GRAVE: u16 = 124;
     const AGRAVE: u16 = 174;
+    const QUOTERIGHT: u16 = 8;
+    const QUOTESINGLE: u16 = 104;
+    const COPYRIGHT: u16 = 170;
+    const AACUTE: u16 = 171;
+    const EACUTE: u16 = 207;
 
     /// A font laid out as the probes of PDFium's reading are, the programs
     /// pdf-fonts' PDFium oracle draws (`cff-keys-<probe>`, whose answers it
@@ -933,8 +968,20 @@ mod tests {
         /// glyph's box: 0 for `.notdef`, a code given no glyph. A `seac`
         /// glyph's code is left out, its box its components'.
         Drew(&'static [(u8, u16)]),
+        /// Made no charmap of the encoding, and showed each code of the
+        /// case's string the glyph its name's Unicode value gives, as it does
+        /// for a font of no encoding: the glyph given by its box, 0 for
+        /// `.notdef`. [`Reading::Pdfium`] gives no code a glyph, so that a
+        /// caller tells it from an encoding that gives none (format 0 of no
+        /// codes) by its format and entries ([`Encoding::entries`]), or, of a
+        /// predefined one, its giving none.
+        ByNames(&'static [(u8, u16)]),
         /// Read no program, and drew the string in a face of its own.
         NoProgram,
+        /// Read no program, as the encoding, of format 0 and no codes, ends
+        /// the file PDFium read: which this crate leaves to its caller, who
+        /// has the file, by the encoding's format, entries and place.
+        NoProgramAtTheEnd,
         /// Drew the codes given, where this crate refuses the font by either
         /// reading, for a structure that isn't its encoding's: a synthetic
         /// font's (§17), whose codes PDFium showed as its own encoding gives
@@ -967,6 +1014,10 @@ mod tests {
         std_string.set.strings = vec![b"A".to_vec()];
         let mut std_none = keyed_by(&[391, 392, 393], None);
         std_none.set.strings = vec![b"g1".to_vec(), b"g2".to_vec(), b"g3".to_vec()];
+        let mut expert_latin = keyed_by(&[AACUTE, EACUTE, COPYRIGHT], None);
+        expert_latin
+            .top
+            .push(entry_of(&[Operand::Long(1)], Operator::Encoding));
         let mut expert = keyed_by(&[253, 274, 239], None);
         expert
             .top
@@ -1066,8 +1117,8 @@ mod tests {
                 name: "no-codes",
                 built: keyed_by(&[A, B, C], Some(encoding_0(&[]))).build(),
                 pin: Some((163, 0x5810_f806_428e_cc74)),
-                pdfium: Pdfium::NoProgram,
-                strict: Strictly::Codes(&[(0x41, 0), (0x42, 0), (0x43, 0), (0x44, 0)]),
+                pdfium: Pdfium::NoProgramAtTheEnd,
+                strict: Strictly::Alike,
             },
             Probe {
                 name: "sup-twice",
@@ -1105,22 +1156,22 @@ mod tests {
                 name: "enc1-no-ranges",
                 built: keyed_by(&[A, B, C], enc1_none()).build(),
                 pin: Some((163, 0x5814_5e06_4291_af9d)),
-                pdfium: Pdfium::Drew(&[(0x41, 1), (0x42, 2), (0x43, 3), (0x44, 0)]),
-                strict: Strictly::Codes(&[(0x41, 0), (0x42, 0), (0x43, 0), (0x44, 0)]),
+                pdfium: Pdfium::ByNames(&[(0x41, 1), (0x42, 2), (0x43, 3), (0x44, 0)]),
+                strict: Strictly::Alike,
             },
             Probe {
                 name: "enc1-no-ranges-padded",
                 built: keyed_by(&[A, B, C], Some(vec![1, 0, 0, 0])).build(),
                 pin: Some((165, 0x017e_af2b_3747_5725)),
-                pdfium: Pdfium::Drew(&[(0x41, 1), (0x42, 2), (0x43, 3), (0x44, 0)]),
-                strict: Strictly::Codes(&[(0x41, 0), (0x42, 0), (0x43, 0), (0x44, 0)]),
+                pdfium: Pdfium::ByNames(&[(0x41, 1), (0x42, 2), (0x43, 3), (0x44, 0)]),
+                strict: Strictly::Alike,
             },
             Probe {
                 name: "enc1-no-ranges-cab",
                 built: keyed_by(&[C, A, B], enc1_none()).build(),
                 pin: Some((163, 0xb9c8_9d4f_e293_d9d5)),
-                pdfium: Pdfium::Drew(&[(0x41, 2), (0x42, 3), (0x43, 1), (0x44, 0)]),
-                strict: Strictly::Codes(&[(0x41, 0), (0x42, 0), (0x43, 0), (0x44, 0)]),
+                pdfium: Pdfium::ByNames(&[(0x41, 2), (0x42, 3), (0x43, 1), (0x44, 0)]),
+                strict: Strictly::Alike,
             },
             Probe {
                 name: "enc1-no-ranges-sup",
@@ -1130,7 +1181,7 @@ mod tests {
                 )
                 .build(),
                 pin: Some((167, 0x568a_75ef_4991_6dfa)),
-                pdfium: Pdfium::Drew(&[(0x41, 1), (0x42, 2), (0x43, 3), (0x61, 0), (0x62, 0)]),
+                pdfium: Pdfium::ByNames(&[(0x41, 1), (0x42, 2), (0x43, 3), (0x61, 0), (0x62, 0)]),
                 strict: Strictly::Codes(&[(0x41, 0), (0x42, 0), (0x43, 0), (0x61, 2), (0x62, 0)]),
             },
             Probe {
@@ -1165,6 +1216,51 @@ mod tests {
                 pin: Some((178, 0x5b52_7bb1_7954_2203)),
                 pdfium: Pdfium::Drew(&[(0x41, 0), (0x42, 0), (0x61, 0)]),
                 strict: Strictly::Alike,
+            },
+            Probe {
+                // The Standard Encoding, which names none of the glyphs.
+                name: "std-none-latin",
+                built: keyed_by(&[AACUTE, EACUTE, COPYRIGHT], None).build(),
+                pin: Some((155, 0x168c_3d8f_bc07_72e5)),
+                pdfium: Pdfium::ByNames(&[(0xC1, 1), (0xE9, 2), (0xA9, 3), (0x41, 0)]),
+                strict: Strictly::Alike,
+            },
+            Probe {
+                // The Expert Encoding, which names none of the glyphs.
+                name: "expert-none-latin",
+                built: expert_latin.build(),
+                pin: None,
+                pdfium: Pdfium::ByNames(&[(0xC1, 1), (0xE9, 2), (0xA9, 3), (0x41, 0)]),
+                strict: Strictly::Alike,
+            },
+            Probe {
+                // Names whose Unicode values and the Standard Encoding's
+                // codes part: `quoteright` is the Standard Encoding's 0x27,
+                // `grave` its 0xC1, and `quotesingle` none of its codes.
+                name: "enc1-no-ranges-quotes",
+                built: keyed_by(&[QUOTESINGLE, QUOTERIGHT, GRAVE], enc1_none()).build(),
+                pin: Some((163, 0x1226_3f5c_d0b3_b716)),
+                pdfium: Pdfium::ByNames(&[(0x27, 1), (0x60, 3), (0xC1, 0)]),
+                strict: Strictly::Alike,
+            },
+            Probe {
+                name: "sup-notdef",
+                built: with(&[(0x41, 0)]).build(),
+                pin: Some((170, 0xc362_6e1f_4cc2_df6d)),
+                pdfium: Pdfium::Drew(&[(0x41, 0), (0x42, 2), (0x43, 3), (0x44, 0)]),
+                strict: Strictly::Codes(&[(0x41, 1), (0x42, 2), (0x43, 3), (0x44, 0)]),
+            },
+            Probe {
+                // A range, whose code a supplement of `.notdef` takes away.
+                name: "enc1-sup-notdef",
+                built: keyed_by(
+                    &[A, B, C],
+                    Some(supplemented(&encoding_1(&[(0x41, 0)]), &[(0x41, 0)])),
+                )
+                .build(),
+                pin: Some((169, 0x69ee_e1b1_ac13_ea6d)),
+                pdfium: Pdfium::Drew(&[(0x41, 0), (0x42, 0), (0x43, 0), (0x44, 0)]),
+                strict: Strictly::Codes(&[(0x41, 1), (0x42, 0), (0x43, 0), (0x44, 0)]),
             },
             Probe {
                 name: "sid-past",
@@ -1269,8 +1365,9 @@ mod tests {
     }
 
     /// The builder lays each probe out byte for byte as the oracle's program
-    /// is, but `expert`, whose Top DICT's entries it orders otherwise: so
-    /// what PDFium drew of each is an answer about these bytes.
+    /// is, but `expert` and `expert-none-latin`, whose Top DICT's entries it
+    /// orders otherwise: so what PDFium drew of each is an answer about these
+    /// bytes.
     #[test]
     fn the_probes_are_the_oracles_programs_byte_for_byte() {
         let probes = probes();
@@ -1284,23 +1381,42 @@ mod tests {
             .filter(|probe| probe.pin.is_none())
             .map(|probe| probe.name)
             .collect();
-        assert_eq!(unpinned, ["expert"]);
+        assert_eq!(unpinned, ["expert", "expert-none-latin"]);
     }
 
     /// Each probe read by [`Reading::Pdfium`] shows each code the glyph
-    /// PDFium drew for it, as of chromium/8152, and is refused where PDFium
-    /// read no program; and read by [`Reading::Strict`], as the note has
-    /// it: the same, but where a rule of PDFium's reads it otherwise.
+    /// PDFium drew for it, as of chromium/8152, gives none where PDFium made
+    /// no charmap of the encoding, and is refused where PDFium read no
+    /// program, but of an encoding that ends the file, which it reads; and
+    /// read by [`Reading::Strict`], as the note has it: the same, but where a
+    /// rule of PDFium's reads it otherwise.
     #[test]
     fn each_reading_reads_each_probe_as_pdfium_drew_it_or_as_the_note_has_it() {
         for probe in probes() {
             let (name, data) = (probe.name, &probe.built.data);
             let (pdfium, _, _) = read_as(data, Reading::Pdfium, Limits::DEFAULT);
             let (strict, _, _) = read_as(data, Reading::Strict, Limits::DEFAULT);
+            let font = || pdfium.as_ref().unwrap_or_else(|e| panic!("{name}: {e}"));
             match probe.pdfium {
-                Pdfium::Drew(codes) => {
-                    let font = pdfium.as_ref().unwrap_or_else(|e| panic!("{name}: {e}"));
-                    assert_eq!(shown(font, codes), codes, "{name}");
+                Pdfium::Drew(codes) => assert_eq!(shown(font(), codes), codes, "{name}"),
+                Pdfium::ByNames(codes) => {
+                    let none = shown(font(), codes).iter().all(|&(_, gid)| gid == 0);
+                    assert!(none, "{name}");
+                    let encoding = font().encoding().unwrap();
+                    assert_eq!(gids(encoding), expected(&[]), "{name}");
+                    let format = encoding.format();
+                    let predefined = matches!(format, EncodingFormat::Predefined(_));
+                    let read = (format, encoding.entries());
+                    assert!(predefined || read == (EncodingFormat::Format1, 0), "{name}");
+                }
+                Pdfium::NoProgramAtTheEnd => {
+                    let encoding = font().encoding().unwrap();
+                    let read = (encoding.format(), encoding.entries());
+                    assert_eq!(read, (EncodingFormat::Format0, 0), "{name}");
+                    assert!(!encoding.has_supplements(), "{name}");
+                    let at = font().top_dict().integer(Operator::Encoding);
+                    let at = at.and_then(|at| usize::try_from(at).ok());
+                    assert_eq!(at.map(|at| at + 2), Some(data.len()), "{name}");
                 }
                 Pdfium::NoProgram | Pdfium::Refused => assert!(pdfium.is_err(), "{name}"),
             }
@@ -1318,19 +1434,10 @@ mod tests {
         }
     }
 
-    /// Either reading of each probe tells the same faults and holds the same
-    /// memory, none after a refusal; and its work is what
-    /// [`FontSet::font_as`] says: the same, but 256 units more where
-    /// [`Reading::Pdfium`] reads a format 1 encoding of no ranges as the
-    /// Standard Encoding, a unit for each of its codes.
+    /// Either reading of each probe tells the same faults, holds the same
+    /// memory, none after a refusal, and charges the same work.
     #[test]
     fn either_reading_tells_the_same_faults_and_holds_the_same_memory() {
-        let standard = [
-            "enc1-no-ranges",
-            "enc1-no-ranges-padded",
-            "enc1-no-ranges-cab",
-            "enc1-no-ranges-sup",
-        ];
         let held = |font: &Result<Font<'_>, Error>| font.as_ref().map_or(0, Font::held);
         for probe in probes() {
             let (name, data) = (probe.name, &probe.built.data);
@@ -1346,9 +1453,8 @@ mod tests {
                 let readings = (strict.reading(), pdfium.reading());
                 assert_eq!(readings, (Reading::Strict, Reading::Pdfium));
             }
-            let more = if standard.contains(&name) { 256 } else { 0 };
             let work = (strict_budget.work_used(), pdfium_budget.work_used());
-            assert_eq!(work.1, work.0 + more, "{name}");
+            assert_eq!(work.1, work.0, "{name}");
         }
     }
 
@@ -1405,49 +1511,34 @@ mod tests {
     }
 
     /// Format 1 of no ranges (`program-cff-keys-enc1-no-ranges`, with bytes
-    /// after it, `-padded`, over a charset in another order, `-cab`, and
-    /// with a supplement, `-sup`): the note's strict reading gives no code
-    /// a glyph but by its supplements; PDFium reads it as the Standard
-    /// Encoding, its supplements giving no code a glyph, as of chromium/8152.
-    /// And a supplement's faults are told by both.
+    /// after it, `-padded`, over a charset in another order, `-cab` and
+    /// `-quotes`, and with a supplement, `-sup`): the note's strict reading
+    /// gives no code a glyph but by its supplements; PDFium makes no charmap
+    /// of it, as of chromium/8152, drawing each code by its glyph's name, so
+    /// its reading gives no code a glyph, its supplements' neither, and says
+    /// it's format 1 of no entries. And a supplement's faults are told by
+    /// both.
     #[test]
-    fn pdfium_reads_format_1_of_no_ranges_as_the_standard_encoding() {
-        let standard = EncodingFormat::Predefined(PredefinedEncoding::Standard);
-        let abc = expected(&[(0x41, 1), (0x42, 2), (0x43, 3)]);
+    fn pdfium_reads_no_code_of_format_1_of_no_ranges() {
         let cases = [
-            ("enc1-no-ranges", false, expected(&[]), abc.clone()),
-            ("enc1-no-ranges-padded", false, expected(&[]), abc.clone()),
-            (
-                "enc1-no-ranges-cab",
-                false,
-                expected(&[]),
-                expected(&[(0x41, 2), (0x42, 3), (0x43, 1)]),
-            ),
-            (
-                "enc1-no-ranges-sup",
-                true,
-                expected(&[(0x61, 2)]),
-                abc.clone(),
-            ),
+            ("enc1-no-ranges", false, expected(&[])),
+            ("enc1-no-ranges-padded", false, expected(&[])),
+            ("enc1-no-ranges-cab", false, expected(&[])),
+            ("enc1-no-ranges-quotes", false, expected(&[])),
+            ("enc1-no-ranges-sup", true, expected(&[(0x61, 2)])),
         ];
-        for (name, supplements, strict, pdfium) in cases {
+        for (name, supplements, strict) in cases {
             let data = &probe_named(name).built.data;
-            let (font, faults, _) = read_as(data, Reading::Strict, Limits::DEFAULT);
-            assert_eq!(faults, [], "{name}");
-            let font = font.unwrap();
-            let encoding = font.encoding().unwrap();
-            let read = (encoding.format(), encoding.has_supplements());
-            assert_eq!(read, (EncodingFormat::Format1, supplements), "{name}");
-            assert_eq!(gids(encoding), strict, "{name}");
-            let (font, faults, _) = read_as(data, Reading::Pdfium, Limits::DEFAULT);
-            assert_eq!(faults, [], "{name}");
-            let font = font.unwrap();
-            let encoding = font.encoding().unwrap();
-            assert_eq!(
-                (encoding.format(), encoding.has_supplements()),
-                (standard, false)
-            );
-            assert_eq!(gids(encoding), pdfium, "{name}");
+            for (reading, coded) in [(Reading::Strict, strict), (Reading::Pdfium, expected(&[]))] {
+                let (font, faults, _) = read_as(data, reading, Limits::DEFAULT);
+                assert_eq!(faults, [], "{name}");
+                let font = font.unwrap();
+                let encoding = font.encoding().unwrap();
+                let read = (encoding.format(), encoding.entries());
+                assert_eq!(read, (EncodingFormat::Format1, 0), "{name}");
+                assert_eq!(encoding.has_supplements(), supplements, "{name}");
+                assert_eq!(gids(encoding), coded, "{name} {reading:?}");
+            }
         }
 
         // Supplements of a SID no glyph has, and a code given twice.
@@ -1466,51 +1557,86 @@ mod tests {
         );
         let (font, faults, _) = read_as(&built.data, Reading::Pdfium, Limits::DEFAULT);
         assert_eq!(faults, told);
-        assert_eq!(gids(font.unwrap().encoding().unwrap()), abc);
+        assert_eq!(gids(font.unwrap().encoding().unwrap()), expected(&[]));
+    }
+
+    /// A supplement of `.notdef`, SID 0, for a code the main table gave
+    /// (`program-cff-keys-sup-notdef`, of format 0, and `-enc1-sup-notdef`,
+    /// of format 1): the note's strict reading keeps the main table's glyph;
+    /// PDFium shows the code `.notdef`, as of chromium/8152; and each tells
+    /// the supplement's fault. A code given after it is given twice only
+    /// where the main table gave it.
+    #[test]
+    fn pdfium_takes_a_supplement_of_notdef_s_code_away() {
+        for (name, main) in [("sup-notdef", 2 + 3), ("enc1-sup-notdef", 2 + 2)] {
+            let probe = probe_named(name);
+            let fault = (
+                in_encoding(&probe.built, main + 1),
+                Fault::UnknownGlyph(Sid::NOTDEF),
+            );
+            let (font, faults, _) = read_as(&probe.built.data, Reading::Strict, Limits::DEFAULT);
+            assert_eq!(faults, [fault], "{name}");
+            assert_eq!(font.unwrap().encoding().unwrap().gid(0x41), Some(1));
+            let (font, faults, _) = read_as(&probe.built.data, Reading::Pdfium, Limits::DEFAULT);
+            assert_eq!(faults, [fault], "{name}");
+            let font = font.unwrap();
+            let encoding = font.encoding().unwrap();
+            assert_eq!(encoding.gid(0x41), None, "{name}");
+            assert!(encoding.entries() > 0, "{name}");
+        }
+
+        // `.notdef` for a code no table gave, then a glyph for it: given
+        // once, by either reading.
+        let sups = supplemented(&encoding_0(&[0x41]), &[(0x61, 0), (0x61, C)]);
+        let built = keyed_by(&[A, B, C], Some(sups)).build();
+        let notdef = (in_encoding(&built, 3 + 1), Fault::UnknownGlyph(Sid::NOTDEF));
+        for reading in [Reading::Strict, Reading::Pdfium] {
+            let (font, faults, _) = read_as(&built.data, reading, Limits::DEFAULT);
+            assert_eq!(faults, [notdef], "{reading:?}");
+            let font = font.unwrap();
+            let coded = expected(&[(0x41, 1), (0x61, 3)]);
+            assert_eq!(gids(font.encoding().unwrap()), coded, "{reading:?}");
+        }
+        // And for a code the main table gave, then a glyph for it, given
+        // twice: the last, by PDFium's reading.
+        let sups = supplemented(&encoding_0(&[0x41]), &[(0x41, 0), (0x41, C)]);
+        let built = keyed_by(&[A, B, C], Some(sups)).build();
+        let told = [
+            (in_encoding(&built, 3 + 1), Fault::UnknownGlyph(Sid::NOTDEF)),
+            (in_encoding(&built, 3 + 4), Fault::RepeatedCode(0x41)),
+        ];
+        for (reading, glyph) in [(Reading::Strict, 1), (Reading::Pdfium, 3)] {
+            let (font, faults, _) = read_as(&built.data, reading, Limits::DEFAULT);
+            assert_eq!(faults, told, "{reading:?}");
+            assert_eq!(font.unwrap().encoding().unwrap().gid(0x41), Some(glyph));
+        }
     }
 
     /// Format 0 of no codes that ends the data
-    /// (`program-cff-keys-no-codes`): the note's strict reading gives no code
-    /// a glyph; PDFium reads no program of it, as of chromium/8152, so its
-    /// reading refuses it, as cut at the data's end, the memory the read
-    /// charged given back. With bytes after it (`-no-codes-padded`), or
-    /// with supplements (`-no-codes-sup`), both read it alike; and with the
-    /// one byte after it the rule asks, too.
+    /// (`program-cff-keys-no-codes`), of which PDFium reads no program as of
+    /// chromium/8152, where the data is the file it read: both readings give
+    /// no code a glyph, and say so, with its place, for a caller who has the
+    /// file to tell. With bytes after it (`-no-codes-padded`), or with
+    /// supplements (`-no-codes-sup`), the same, but the supplements' codes;
+    /// and with supplements whose count is cut off, both refuse it.
     #[test]
-    fn pdfium_refuses_format_0_of_no_codes_that_ends_the_data() {
-        let data = &probe_named("no-codes").built.data;
-        let (font, faults, _) = read_as(data, Reading::Strict, Limits::DEFAULT);
-        assert_eq!(faults, []);
-        let font = font.unwrap();
-        let encoding = font.encoding().unwrap();
-        assert_eq!(encoding.format(), EncodingFormat::Format0);
-        assert_eq!(gids(encoding), expected(&[]));
-        let (font, faults, budget) = read_as(data, Reading::Pdfium, Limits::DEFAULT);
-        assert_eq!(faults, []);
-        let at = place(data.len());
-        assert_eq!(font.unwrap_err(), Error::Truncated { place: at });
-        assert_eq!(budget.working_used(), 0);
-
-        let mut one_byte = data.clone();
-        one_byte.push(0);
+    fn either_reading_reads_format_0_of_no_codes_that_ends_the_data() {
         let read = [
-            (
-                "no-codes-padded",
-                probe_named("no-codes-padded").built.data,
-                expected(&[]),
-            ),
-            (
-                "no-codes-sup",
-                probe_named("no-codes-sup").built.data,
-                expected(&[(0x41, 1)]),
-            ),
-            ("one byte after", one_byte, expected(&[])),
+            ("no-codes", false, expected(&[])),
+            ("no-codes-padded", false, expected(&[])),
+            ("no-codes-sup", true, expected(&[(0x41, 1)])),
         ];
-        for (name, data, coded) in read {
+        for (name, supplements, coded) in read {
+            let data = &probe_named(name).built.data;
             for reading in [Reading::Strict, Reading::Pdfium] {
-                let (font, faults, _) = read_as(&data, reading, Limits::DEFAULT);
+                let (font, faults, _) = read_as(data, reading, Limits::DEFAULT);
                 assert_eq!(faults, [], "{name}");
-                assert_eq!(gids(font.unwrap().encoding().unwrap()), coded, "{name}");
+                let font = font.unwrap();
+                let encoding = font.encoding().unwrap();
+                let read = (encoding.format(), encoding.entries());
+                assert_eq!(read, (EncodingFormat::Format0, 0), "{name}");
+                assert_eq!(encoding.has_supplements(), supplements, "{name}");
+                assert_eq!(gids(encoding), coded, "{name}");
             }
         }
 
@@ -1521,29 +1647,6 @@ mod tests {
             let (font, _, _) = read_as(&built.data, reading, Limits::DEFAULT);
             assert_eq!(font.unwrap_err(), Error::Truncated { place: at });
         }
-    }
-
-    /// The work a format 1 encoding of no ranges takes read by
-    /// [`Reading::Pdfium`] is a limit it reads at, and one unit short is
-    /// refused at the Standard Encoding's codes, the read's last charge.
-    #[test]
-    fn the_pdfium_readings_work_reaches_the_standard_encodings_codes() {
-        let data = &probe_named("enc1-no-ranges-sup").built.data;
-        let (font, _, budget) = read_as(data, Reading::Pdfium, Limits::DEFAULT);
-        let held = font.unwrap().held();
-        let work = budget.work_used();
-        let exact = Limits::DEFAULT.with_work(work).with_working(held);
-        let (font, _, budget) = read_as(data, Reading::Pdfium, exact);
-        assert_eq!(font.map(|font| font.held()), Ok(held));
-        assert_eq!(budget.work_used(), work);
-        let (font, _, budget) = read_as(data, Reading::Pdfium, exact.with_work(work - 1));
-        let refused = Exhausted::Work {
-            used: work - 256,
-            requested: 256,
-            limit: work - 1,
-        };
-        assert_eq!(font.unwrap_err(), Error::Exhausted(refused));
-        assert_eq!(budget.working_used(), 0);
     }
 
     /// A CIDFont has no encoding by either reading: its `Encoding` is set
@@ -1565,9 +1668,9 @@ mod tests {
     }
 
     /// A subset of a font writes the codes its font was read with: the
-    /// glyph given a code last, read by [`Reading::Pdfium`], and the
-    /// Standard Encoding, by its ID, of a format 1 encoding of no ranges
-    /// read so.
+    /// glyph given a code last, read by [`Reading::Pdfium`], and no code of a
+    /// format 1 encoding of no ranges read so, whose supplement the strict
+    /// reading writes.
     #[test]
     fn a_subset_writes_the_codes_its_font_was_read_with() {
         let cut = |data: &[u8], reading: Reading| {
@@ -1589,11 +1692,16 @@ mod tests {
             let gids = gids(font.unwrap().encoding().unwrap());
             assert_eq!(gids, expected(&coded), "{reading:?}");
         }
-        let subset = cut(&probe_named("enc1-no-ranges").built.data, Reading::Pdfium);
-        let font = clean(&subset);
-        let encoding = font.encoding().unwrap();
-        let standard = EncodingFormat::Predefined(PredefinedEncoding::Standard);
-        assert_eq!(encoding.format(), standard);
-        assert_eq!(gids(encoding), expected(&[(0x41, 1), (0x42, 2), (0x43, 3)]));
+        let sup = &probe_named("enc1-no-ranges-sup").built.data;
+        for (reading, coded) in [
+            (Reading::Strict, expected(&[(0x61, 2)])),
+            (Reading::Pdfium, expected(&[])),
+        ] {
+            let subset = cut(sup, reading);
+            let font = clean(&subset);
+            let encoding = font.encoding().unwrap();
+            assert!(!matches!(encoding.format(), EncodingFormat::Predefined(_)));
+            assert_eq!(gids(encoding), coded, "{reading:?}");
+        }
     }
 }

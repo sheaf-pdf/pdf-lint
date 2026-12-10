@@ -2128,8 +2128,9 @@ fn told_alike(program: &[u8], face: &Result<Face, Refusal>) {
 /// reading of it as PDFium's, within the default bounds: a CIDFont where that is one,
 /// departing where it told a fault; each glyph's name its glyph's, a standard string or
 /// one within `cff`, a name-keyed glyph's by its SID and a CIDFont's by its CID read as
-/// one, but a bare CIDFont's, which have none; an encoding for a name-keyed font alone,
-/// its ID one of Adobe's three; a bare CIDFont's table of CIDs, each its first glyph,
+/// one, but a bare CIDFont's, which have none; an encoding's charmap for a name-keyed
+/// font alone, where PDFium makes one, its ID Adobe's for it and each code's glyph
+/// cff-font's; a bare CIDFont's table of CIDs, each its first glyph,
 /// and none else; each Standard Encoding code's component the first glyph named by
 /// its SID, a CIDFont's given it as a CID; and every code's, CID's and component's
 /// glyph one the font has.
@@ -2165,12 +2166,30 @@ fn as_its_font(seen: &Seen<'_>, cff: &[u8], bare: bool) {
         .collect();
     assert_eq!(kept, named);
     let below = |gid: u32| usize::try_from(gid).is_ok_and(|gid| gid < glyphs);
-    match seen.encoding {
-        Some((id, codes)) => {
-            assert!(!seen.keyed && id <= 2, "{id}");
-            assert!(codes.iter().all(|&gid| below(gid)), "{codes:?}");
+    // The encoding's charmap, where PDFium makes one: of format 0 always, of format 1
+    // of a range or more, and of a predefined encoding that gives a code a glyph; its
+    // ID the predefined one's, else 2; each code's glyph cff-font's.
+    match (font.encoding(), seen.encoding) {
+        (Some(encoding), kept) => {
+            assert!(!seen.keyed);
+            let gid = |code: u8| encoding.gid(code).map_or(0, u32::from);
+            let (charmapped, id) = match encoding.format() {
+                cff_font::EncodingFormat::Format0 => (true, 2),
+                cff_font::EncodingFormat::Format1 => (encoding.entries() > 0, 2),
+                cff_font::EncodingFormat::Predefined(predefined) => (
+                    (0..=u8::MAX).any(|code| gid(code) != 0),
+                    predefined.id().into(),
+                ),
+                other => panic!("{other:?}"),
+            };
+            let made = kept.map(|(id, codes)| (id, codes.to_vec()));
+            let codes: Vec<u32> = (0..=u8::MAX).map(gid).collect();
+            assert_eq!(made, charmapped.then_some((id, codes)));
+            if let Some((_, codes)) = kept {
+                assert!(codes.iter().all(|&gid| below(gid)), "{codes:?}");
+            }
         }
-        None => assert!(seen.keyed),
+        (None, kept) => assert!(seen.keyed && kept.is_none()),
     }
     match seen.cids {
         Some(cids) => {

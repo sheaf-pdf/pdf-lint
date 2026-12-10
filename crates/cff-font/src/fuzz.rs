@@ -292,72 +292,50 @@ struct Told<'a> {
 
 /// What [`container`] holds of a font's two readings, `strict` and `pdfium`:
 /// the same faults; the same error, for the same work; or the same parts,
-/// but for the encoding. A format 1 encoding of no ranges is the Standard
-/// Encoding by [`Reading::Pdfium`], for 256 units more; a format 0 encoding
-/// of no codes that ends the data refused by it, as cut there, for the same
-/// work; and any other encoding of the same format, for the same work, each
-/// code given a glyph by one given one by the other, the same where no fault
-/// says the code was given twice.
+/// for the same work, but for the encoding's codes. Its format, whether it
+/// has supplements and how many entries it has are the same; a format 1
+/// encoding of no ranges gives no code by [`Reading::Pdfium`]; and any other
+/// gives each code the same glyph by both, but a code a fault says was given
+/// twice, or given `.notdef` by a supplement.
 fn alike(strict: &Told<'_>, pdfium: &Told<'_>, data: &[u8]) {
     assert_eq!(
         pdfium.faults, strict.faults,
         "the readings told other faults"
     );
+    assert_eq!(pdfium.work, strict.work);
     let (strict_parts, pdfium_parts) = match (&strict.read, &pdfium.read) {
         (Ok(strict), Ok(pdfium)) => (strict, pdfium),
         (Err(strict_error), Err(pdfium_error)) => {
             assert_eq!(pdfium_error, strict_error);
-            assert_eq!(pdfium.work, strict.work);
             return;
         }
-        (Ok(strict_parts), Err(error)) => {
-            let encoding = strict_parts.encoding.as_ref();
-            let (format, supplements, gids) = encoding.expect("a name-keyed font");
-            assert_eq!((*format, *supplements), (EncodingFormat::Format0, false));
-            assert!(gids.iter().all(Option::is_none), "{gids:?}");
-            let place = Place::new(Structure::Encoding, data.len());
-            assert_eq!(*error, Error::Truncated { place });
-            assert_eq!(pdfium.work, strict.work);
-            return;
-        }
-        (Err(error), Ok(_)) => panic!("refused only by the strict reading: {error:?}"),
+        (strict, pdfium) => panic!("refused by one reading: {strict:?} and {pdfium:?}"),
     };
     let (mut strict_rest, mut pdfium_rest) = (strict_parts.clone(), pdfium_parts.clone());
     let (strict_encoding, pdfium_encoding) =
         (strict_rest.encoding.take(), pdfium_rest.encoding.take());
     assert_eq!(pdfium_rest, strict_rest);
     let (Some(strict_encoding), Some(pdfium_encoding)) = (strict_encoding, pdfium_encoding) else {
-        assert_eq!(pdfium.work, strict.work);
         return;
     };
-    let operand = strict_parts.top.2.iter().find_map(|(operator, operands)| {
-        match (operator, operands.as_slice()) {
-            (Operator::Encoding, &[Number::Integer(n)]) => usize::try_from(n).ok(),
-            _ => None,
-        }
-    });
-    let operand = operand.unwrap_or(0);
-    let own = PredefinedEncoding::from_id(operand).is_none();
-    let no_ranges = own
-        && data.get(operand).map(|byte| byte & 0x7F) == Some(1)
-        && data.get(operand + 1) == Some(&0);
-    if no_ranges {
-        assert_eq!(strict_encoding.0, EncodingFormat::Format1);
-        let standard = EncodingFormat::Predefined(PredefinedEncoding::Standard);
-        assert_eq!((pdfium_encoding.0, pdfium_encoding.1), (standard, false));
-        assert_eq!(pdfium.work, strict.work + 256);
+    let read = |(format, supplements, entries, _): &Encoded| (*format, *supplements, *entries);
+    assert_eq!(read(&pdfium_encoding), read(&strict_encoding));
+    if (strict_encoding.0, strict_encoding.2) == (EncodingFormat::Format1, 0) {
+        assert!(pdfium_encoding.3.iter().all(Option::is_none));
         return;
     }
-    assert_eq!(
-        (pdfium_encoding.0, pdfium_encoding.1),
-        (strict_encoding.0, strict_encoding.1)
-    );
-    assert_eq!(pdfium.work, strict.work);
-    let codes = strict_encoding.2.iter().zip(&pdfium_encoding.2);
+    // The codes a supplement gave `.notdef`, by its code's byte.
+    let notdef = |code: u8| {
+        (strict.faults.iter()).any(|&(place, fault)| {
+            fault == Fault::UnknownGlyph(Sid::NOTDEF)
+                && place.structure == Structure::Encoding
+                && data.get(place.offset) == Some(&code)
+        })
+    };
+    let codes = strict_encoding.3.iter().zip(&pdfium_encoding.3);
     for (code, (strict_gid, pdfium_gid)) in (0..=u8::MAX).zip(codes) {
-        assert_eq!(strict_gid.is_some(), pdfium_gid.is_some(), "code {code}");
         let repeated = (strict.faults.iter()).any(|&(_, fault)| fault == Fault::RepeatedCode(code));
-        if !repeated {
+        if !repeated && !notdef(code) {
             assert_eq!(strict_gid, pdfium_gid, "code {code}");
         }
     }
@@ -393,7 +371,7 @@ struct Parts<'a> {
     privates: Vec<(Entries, Option<SubrsAt>)>,
     fds: Vec<Option<u8>>,
     charset: (CharsetFormat, Vec<Option<u16>>),
-    encoding: Option<(EncodingFormat, bool, Vec<Option<u16>>)>,
+    encoding: Option<Encoded>,
     held: usize,
 }
 
@@ -402,6 +380,10 @@ type Entries = (usize, usize, Vec<(Operator, Vec<Number>)>);
 
 /// A Subr INDEX's place, count and bias.
 type SubrsAt = (usize, usize, u16);
+
+/// An encoding's format, whether it has supplements, its entries, and each
+/// code's glyph, for [`Parts`].
+type Encoded = (EncodingFormat, bool, usize, Vec<Option<u16>>);
 
 /// What `dict` holds, for [`Parts`].
 fn entries(dict: &Dict<'_>) -> Entries {
@@ -448,7 +430,12 @@ fn parts<'a>(read: &Result<crate::Font<'a>, Error>) -> Result<Parts<'a>, Error> 
         encoding: font.encoding().map(|encoding| {
             let gids = (0..=u8::MAX).map(|code| encoding.gid(code));
             let supplements = encoding.has_supplements();
-            (encoding.format(), supplements, gids.collect())
+            (
+                encoding.format(),
+                supplements,
+                encoding.entries(),
+                gids.collect(),
+            )
         }),
         held: font.held(),
     })
@@ -822,9 +809,8 @@ fn charset_views(font: &crate::Font<'_>, every: &[(Place, Fault)], data: &[u8]) 
 /// to below the glyph count; and of the font's own without supplements, no
 /// two codes show one glyph, and where no fault clipped or kept a code from
 /// one, the glyphs shown are each from GID 1 to the last shown. Read by
-/// [`Reading::Pdfium`], one of the font's own of format 1 and no ranges is
-/// the Standard Encoding, as a predefined one is, its faults placed after it;
-/// and one of format 0 and no codes has a byte after it.
+/// [`Reading::Pdfium`], one of the font's own of format 1 and no ranges
+/// gives no code. Its entries are its count's, none of a predefined one.
 fn encoding_views(font: &crate::Font<'_>, every: &[(Place, Fault)], data: &[u8]) {
     let glyphs = font.glyph_count();
     let top = font.top_dict();
@@ -869,6 +855,7 @@ fn encoding_views(font: &crate::Font<'_>, every: &[(Place, Fault)], data: &[u8])
     };
     if let Some(predefined) = PredefinedEncoding::from_id(operand) {
         predefined_views(predefined);
+        assert_eq!(encoding.entries(), 0);
         assert_eq!(faults().count(), 0);
         return;
     }
@@ -878,16 +865,15 @@ fn encoding_views(font: &crate::Font<'_>, every: &[(Place, Fault)], data: &[u8])
     for (place, fault) in faults() {
         assert!(place.offset > operand, "{fault:?} at {place:?}");
     }
-    let pdfium = font.reading() == Reading::Pdfium;
-    let none = data.get(operand + 1) == Some(&0);
-    if pdfium && none && format == Some(EncodingFormat::Format1) {
-        predefined_views(PredefinedEncoding::Standard);
-        return;
-    }
-    if pdfium && none && format == Some(EncodingFormat::Format0) {
-        assert!(data.len() > operand + 2, "no codes, and nothing after");
-    }
     assert_eq!(Some(encoding.format()), format);
+    assert_eq!(
+        Some(encoding.entries()),
+        data.get(operand + 1).map(|&n| n.into())
+    );
+    let pdfium = font.reading() == Reading::Pdfium;
+    if pdfium && encoding.entries() == 0 && format == Some(EncodingFormat::Format1) {
+        assert!(gids.is_empty(), "{gids:?}");
+    }
     assert_eq!(encoding.has_supplements(), byte & 0x80 != 0);
     if !encoding.has_supplements() {
         gids.sort_unstable();

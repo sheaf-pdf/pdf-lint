@@ -186,9 +186,7 @@
 //! tables, and ⌈log2 n⌉ for each of the n rows its inverse sorts; for an
 //! encoding of its own one for its format, one for each entry or range, one
 //! for each code it gives a glyph and three for each supplement, and for a
-//! predefined one, one for each of its 256 codes, as for a format 1
-//! encoding of no ranges read by [`Reading::Pdfium`] as the Standard
-//! Encoding, beside its own; and for a CIDFont's
+//! predefined one, one for each of its 256 codes; and for a CIDFont's
 //! FDSelect one for its format, one for each entry or range, and one for
 //! each glyph's row of its table; [`Font::glyph`] one for the glyph, one for
 //! each byte its programs read, one for each call and one for each fault,

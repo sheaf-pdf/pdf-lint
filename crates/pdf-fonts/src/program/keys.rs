@@ -9,13 +9,19 @@
 //!
 //! A program cff-font refuses is no program, as PDFium reads one its FreeType doesn't
 //! load: so the probes of `tests/pdfium` measured for a charset or an encoding that
-//! ends short of what it gives, or of a format the note hasn't. Where its reading
-//! departs from the note and goes on, the face says so ([`Keys::departs`]).
+//! ends short of what it gives, or of a format the note hasn't. So is one whose
+//! encoding, of format 0 and no codes, ends the program's file
+//! (`program-cff-keys-no-codes`, `-otto-no-codes-last`), which cff-font reads, its
+//! data being the `CFF ` table alone in an OpenType font, whose file goes on
+//! (`program-cff-keys-otto-no-codes`). Where its reading departs from the note and
+//! goes on, the face says so ([`Keys::departs`]).
 
 use std::mem::size_of;
 
+use cff_font::dict::Operator;
 use cff_font::{
-    EncodingFormat, Error, Exhausted, Fault, Font, FontSet, Place, PredefinedEncoding, Reading, Sid,
+    Encoding, EncodingFormat, Error, Exhausted, Fault, Font, FontSet, Place, PredefinedEncoding,
+    Reading, Sid, Structure,
 };
 use pdf_objects::limits::Budget;
 
@@ -38,10 +44,12 @@ pub(crate) struct Keys {
     /// The Adobe charmap of a name-keyed font's encoding: its ID, 0 Standard, 1
     /// Expert, 2 its own; and each code's glyph, 0 for none. A name-keyed font always
     /// has an encoding (§12: the Standard Encoding where its Top DICT gives none), and
-    /// so this charmap, though no code show a glyph: PDFium draws `.notdef` for every
-    /// code of an encoding of the font's own that gives none
-    /// (`program-cff-keys-no-codes-padded`). None for a CIDFont, which has no encoding
-    /// (§18).
+    /// this charmap where PDFium makes one of it ([`charmapped`]): of format 0 though it
+    /// give no code a glyph (`program-cff-keys-no-codes-padded`), of format 1 of a range
+    /// or more though none give one (`-enc1-sup-notdef`), and a predefined one where it
+    /// gives a code a glyph (`-std-none-latin`, `-expert-none-latin`). None for a
+    /// CIDFont, which has no encoding (§18), and where PDFium makes none, whose codes
+    /// are drawn by their glyphs' names.
     encoding: Option<(u16, Box<[u32; 256]>)>,
     /// A bare CIDFont's glyph by CID, to the largest CID its charset gives: the first
     /// glyph it gives the CID (§18; the recorded `program-cid-keyed`), None where it
@@ -119,7 +127,8 @@ pub(crate) const SEAC_BYTES: usize = size_of::<Seac>();
 impl Keys {
     /// `cff`, a CFF program, bare where `bare` says, else an OpenType font's `CFF `
     /// table, read by cff-font as PDFium reads it ([`Reading::Pdfium`]), its font 0 as
-    /// FreeType opens it, within what's left of `budget`.
+    /// FreeType opens it, within what's left of `budget`; `ends` saying whether the
+    /// program's file ends where `cff` does.
     ///
     /// It charges `budget`'s work what cff-font's reading does, and beside it a unit
     /// for each glyph, for its name or, in a bare CIDFont, its CID, a unit for each of
@@ -130,14 +139,20 @@ impl Keys {
     /// face's life; while cff-font's font is held, its tables and those are held beside
     /// it within what's left of the memory.
     ///
-    /// Refused as [`Refusal::Malformed`] where cff-font refuses the program, as
+    /// Refused as [`Refusal::Malformed`] where cff-font refuses the program, or the
+    /// encoding, of format 0 and no codes, ends the file ([`ends_the_file`]), as
     /// [`Refusal::Capped`] where the work runs out, all that's left then charged, as a
     /// Type 1 program's scan does, and as [`Refusal::Budget`] where the memory does.
     /// A refusal charges no memory.
-    pub(crate) fn read(cff: &[u8], bare: bool, budget: &mut Budget) -> Result<Keys, Refusal> {
+    pub(crate) fn read(
+        cff: &[u8],
+        bare: bool,
+        ends: bool,
+        budget: &mut Budget,
+    ) -> Result<Keys, Refusal> {
         let mut within = cff_font::Budget::new(limits(budget));
         let mut first = None;
-        let read = Keys::read_within(cff, bare, &mut within, &mut first);
+        let read = Keys::read_within(cff, bare, ends, &mut within, &mut first);
         charge_back(budget, &within);
         let (keys, held) = match read {
             Ok(read) => read,
@@ -166,11 +181,17 @@ impl Keys {
     fn read_within(
         cff: &[u8],
         bare: bool,
+        ends: bool,
         within: &mut cff_font::Budget,
         first: &mut Option<(Place, Fault)>,
     ) -> Result<(Keys, usize), Error> {
         let set = FontSet::read(cff, within, &mut *first)?;
         let font = set.font_as(0, Reading::Pdfium, within, &mut *first)?;
+        if ends && ends_the_file(&font, cff.len()) {
+            font.release(within);
+            let place = Place::new(Structure::Encoding, cff.len());
+            return Err(Error::Truncated { place });
+        }
         let made = Keys::of(cff, &font, bare, within);
         font.release(within);
         let (keys, held) = made?;
@@ -212,7 +233,7 @@ impl Keys {
             .fold((0usize, 0usize), |(rows, bytes), name| {
                 (rows + 1, bytes.saturating_add(len(name)))
             });
-        let encoding = match font.encoding() {
+        let encoding = match font.encoding().filter(|encoding| charmapped(encoding)) {
             Some(encoding) => {
                 within.charge_work(256)?;
                 let codes: Codes =
@@ -343,6 +364,40 @@ impl Keys {
             departs: self.departs,
         }
     }
+}
+
+/// Whether PDFium makes a charmap of a name-keyed font's `encoding`, as of chromium/8152:
+/// of one of the font's own, of format 0 whatever codes it gives
+/// (`program-cff-keys-no-codes-padded`), and of format 1 where it has a range
+/// (`-enc1-sup-notdef`), but not of no ranges (`-enc1-no-ranges-quotes`); and of a
+/// predefined one where it gives a code a glyph (`-std-twice`), but not where it gives
+/// none (`-std-none-latin`, `-expert-none-latin`). Where it makes none, a font's codes
+/// are drawn by their glyphs' names, as for a font of no encoding.
+fn charmapped(encoding: &Encoding) -> bool {
+    match encoding.format() {
+        EncodingFormat::Format0 => true,
+        EncodingFormat::Format1 => encoding.entries() > 0,
+        _ => (0..=u8::MAX).any(|code| encoding.gid(code).is_some()),
+    }
+}
+
+/// Whether `font`'s encoding, read from a CFF of `len` bytes, is of format 0 of no codes
+/// and no supplements, and ends it, its count of codes the last byte: of which PDFium
+/// reads no program where its file ends there, as of chromium/8152
+/// (`program-cff-keys-no-codes`, and in an OpenType font whose `CFF ` table is its
+/// file's last, `-otto-no-codes-last`), and reads one with a byte after it
+/// (`-no-codes-padded`, `-otto-no-codes-last-padded`) or a table after it
+/// (`-otto-no-codes`).
+fn ends_the_file(font: &Font<'_>, len: usize) -> bool {
+    let Some(encoding) = font.encoding() else {
+        return false;
+    };
+    let at = font.top_dict().integer(Operator::Encoding);
+    let at = at.and_then(|at| usize::try_from(at).ok());
+    encoding.format() == EncodingFormat::Format0
+        && encoding.entries() == 0
+        && !encoding.has_supplements()
+        && at.and_then(|at| at.checked_add(2)) == Some(len)
 }
 
 /// Glyph `gid` of `font`'s name, read from `cff`: a name-keyed font's by its SID, a

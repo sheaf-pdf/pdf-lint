@@ -37,27 +37,33 @@ pub enum Reading {
     ///   order, so a supplement of a code the main table gave takes the code.
     ///   Each later one is told as a fault ([`Fault::RepeatedCode`]), as
     ///   under [`Reading::Strict`], which keeps the first.
-    /// - **Format 1 of no ranges is the Standard Encoding** (§12, Tables 12
-    ///   and 16; Appendix B). An encoding of format 1 whose `nRanges` is 0 is
-    ///   read as the Standard Encoding, each code showing the glyph the
-    ///   charset names by the code's SID, as a font with no `Encoding` is
-    ///   read; its supplements are read, and their faults told, but give no
-    ///   code a glyph. [`Encoding::format`] is then the Standard Encoding's,
-    ///   and [`Encoding::has_supplements`] `false`.
-    /// - **Format 0 of no codes is refused where it ends the data** (§12,
-    ///   Table 11). A font whose encoding is of format 0 with `nCodes` 0, and
-    ///   ends the data, is refused ([`Error::Truncated`] at the data's end),
-    ///   as PDFium reads no program of such a font; with a byte after it, it
-    ///   gives no code a glyph, as under [`Reading::Strict`].
+    /// - **A supplement of `.notdef` takes its code's glyph away** (§12,
+    ///   Table 15; §11). A supplement whose SID is 0, `.notdef`'s, which no
+    ///   code shows, leaves its code showing none, whatever gave it a glyph
+    ///   before; told as a fault ([`Fault::UnknownGlyph`]), as under
+    ///   [`Reading::Strict`], which keeps the glyph.
+    /// - **Format 1 of no ranges gives no code a glyph** (§12, Tables 12 and
+    ///   13). An encoding of format 1 whose `nRanges` is 0 gives no code a
+    ///   glyph: its supplements are read, and their faults told, but give
+    ///   none, as PDFium makes no use of such an encoding.
     ///
-    /// Under either reading, an entry, a range or a supplement that gives a
-    /// code a glyph the font hasn't, or `.notdef`, gives it nothing, and
-    /// takes no code another gave.
+    /// Under either reading, an entry or a range that gives a code a glyph
+    /// the font hasn't, or a supplement of a SID no glyph has, gives the code
+    /// nothing, and takes no code another gave.
+    ///
+    /// PDFium also loads no program of a font whose encoding is of format 0
+    /// with `nCodes` 0 and ends the file it reads, and loads one with a byte
+    /// after it. The data a font is read from here needn't end where that
+    /// file does (an OpenType font's `CFF ` table is followed by others), so
+    /// that's for a caller who has the file to tell, from the encoding's
+    /// [`Encoding::format`], [`Encoding::entries`] and place
+    /// ([`Font::top_dict`]'s `Encoding`).
     ///
     /// [`Fault::RepeatedCode`]: crate::Fault::RepeatedCode
+    /// [`Fault::UnknownGlyph`]: crate::Fault::UnknownGlyph
     /// [`Encoding::format`]: crate::Encoding::format
-    /// [`Encoding::has_supplements`]: crate::Encoding::has_supplements
-    /// [`Error::Truncated`]: crate::Error::Truncated
+    /// [`Encoding::entries`]: crate::Encoding::entries
+    /// [`Font::top_dict`]: crate::Font::top_dict
     Pdfium,
 }
 

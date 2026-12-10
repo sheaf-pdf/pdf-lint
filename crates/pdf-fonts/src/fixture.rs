@@ -1337,12 +1337,15 @@ pub fn keyed_cff(keys: &KeyedCff) -> Vec<u8> {
 /// of its file among the PDFium oracle's programs, `cff-keys-<probe>`: name-keyed fonts
 /// whose codes say how an encoding is read (a code given twice, a supplement over the
 /// main table, the Standard Encoding over a name given twice or by a string, codes past
-/// the glyphs, none), how a name is (a SID past the strings), how a `seac`'s components
-/// are found (`seac`, `seac-*`) and what a damaged font is read as (`enc-short`,
-/// `charset-short`, `enc-format`, `synthetic`, `two-fonts`, `index-zero`, `no-private`);
-/// CIDFonts whose CIDs say how a charset is read (`cid-*`, `charset-long`,
-/// `fdselect-*`, `seac-cid`); fonts keyed both ways (`ros-only`, `fdarray-only`); and
-/// OpenType twins of some (`otto-*`), of four glyphs each, with no `cmap`.
+/// the glyphs, none, a supplement of `.notdef`; an encoding of no code a glyph, whose
+/// codes are drawn by their glyphs' names: `std-none-latin`, `expert-none-latin`,
+/// `enc1-no-ranges-*`), how a name is (a SID past the strings), how a `seac`'s
+/// components are found (`seac`, `seac-*`) and what a damaged font is read as
+/// (`enc-short`, `charset-short`, `enc-format`, `synthetic`, `two-fonts`, `index-zero`,
+/// `no-private`); CIDFonts whose CIDs say how a charset is read (`cid-*`,
+/// `charset-long`, `fdselect-*`, `seac-cid`); fonts keyed both ways (`ros-only`,
+/// `fdarray-only`); and OpenType twins of some (`otto-*`), of four glyphs each, with no
+/// `cmap`, `-last` with their `CFF ` table last in the file and nothing after it.
 pub fn key_programs() -> Vec<(String, Vec<u8>)> {
     // Standard strings' SIDs (Technical Note #5176, Appendix A).
     const A: u16 = 34;
@@ -1355,6 +1358,11 @@ pub fn key_programs() -> Vec<(String, Vec<u8>)> {
     const ASUPERIOR: u16 = 253;
     const ASMALL: u16 = 274;
     const ZEROOLDSTYLE: u16 = 239;
+    const QUOTERIGHT: u16 = 8;
+    const QUOTESINGLE: u16 = 104;
+    const COPYRIGHT: u16 = 170;
+    const AACUTE: u16 = 171;
+    const EACUTE: u16 = 207;
     let named = KeyedCff::named;
     let keyed = KeyedCff::keyed;
     let format0 = |codes: &[u8]| EncodingForm::Format0(codes.to_vec());
@@ -1386,6 +1394,10 @@ pub fn key_programs() -> Vec<(String, Vec<u8>)> {
     let cid_names = KeyedCff {
         strings: vec![b"A"],
         ..keyed(&[391, 392, 393])
+    };
+    let no_codes = KeyedCff {
+        encoding: format0(&[]),
+        ..named(&[A, B, C])
     };
     let probes: Vec<(&'static str, KeyedCff)> = vec![
         ("enc0-twice", enc0_twice.clone()),
@@ -1435,13 +1447,7 @@ pub fn key_programs() -> Vec<(String, Vec<u8>)> {
                 ..named(&[A, B])
             },
         ),
-        (
-            "no-codes",
-            KeyedCff {
-                encoding: format0(&[]),
-                ..named(&[A, B, C])
-            },
-        ),
+        ("no-codes", no_codes.clone()),
         (
             "sup-twice",
             KeyedCff {
@@ -1536,6 +1542,39 @@ pub fn key_programs() -> Vec<(String, Vec<u8>)> {
             KeyedCff {
                 encoding: format0(&[0x41, 0x42]),
                 ..named(&[A, 400])
+            },
+        ),
+        // Predefined encodings that give none of the glyphs a code.
+        ("std-none-latin", named(&[AACUTE, EACUTE, COPYRIGHT])),
+        (
+            "expert-none-latin",
+            KeyedCff {
+                encoding: EncodingForm::Predefined(1),
+                ..named(&[AACUTE, EACUTE, COPYRIGHT])
+            },
+        ),
+        // Names whose Unicode values and Standard Encoding codes part.
+        (
+            "enc1-no-ranges-quotes",
+            KeyedCff {
+                encoding: EncodingForm::Format1(Vec::new()),
+                ..named(&[QUOTESINGLE, QUOTERIGHT, GRAVE])
+            },
+        ),
+        // A supplement of `.notdef` for a code the main table gave.
+        (
+            "sup-notdef",
+            KeyedCff {
+                supplements: vec![(0x41, 0)],
+                ..abc()
+            },
+        ),
+        (
+            "enc1-sup-notdef",
+            KeyedCff {
+                encoding: EncodingForm::Format1(vec![(0x41, 0)]),
+                supplements: vec![(0x41, 0)],
+                ..named(&[A, B, C])
             },
         ),
         ("seac", accented(A, 0x41)),
@@ -1676,9 +1715,36 @@ pub fn key_programs() -> Vec<(String, Vec<u8>)> {
         ("otto-std-twice", std_twice),
         ("otto-std-string", std_string),
         ("cid-otto-names", cid_names),
+        // Its `CFF ` table ending with its encoding, and other tables after it.
+        ("otto-no-codes", no_codes.clone()),
+    ];
+    let last = cff_last(&otto(&no_codes));
+    let lasts = [
+        ("otto-no-codes-last", last.clone()),
+        ("otto-no-codes-last-padded", [last, vec![0]].concat()),
     ];
     let bare = probes.iter().map(|(name, keys)| (*name, keyed_cff(keys)));
     let twins = twins.iter().map(|(name, keys)| (*name, otto(keys)));
     let file = |(name, program): (&str, Vec<u8>)| (format!("cff-keys-{name}"), program);
-    bare.chain(twins).map(file).collect()
+    bare.chain(twins).chain(lasts).map(file).collect()
+}
+
+/// `otto`, an `OTTO` SFNT, with its `CFF ` table moved to the end of the file, nothing
+/// after it, its other tables in their order before it, each from a multiple of four.
+fn cff_last(otto: &[u8]) -> Vec<u8> {
+    let word = |at: usize| usize::from(u16::from_be_bytes([otto[at], otto[at + 1]]));
+    let long = |at: usize| u32::from_be_bytes(otto[at..at + 4].try_into().unwrap()) as usize;
+    let tables = word(4);
+    let records = (0..tables).map(|t| 12 + 16 * t);
+    let cff = |&record: &usize| &otto[record..record + 4] == b"CFF ";
+    let (cffs, others): (Vec<usize>, Vec<usize>) = records.partition(cff);
+    let mut out = otto[..12 + 16 * tables].to_vec();
+    for record in others.into_iter().chain(cffs) {
+        out.resize(out.len().next_multiple_of(4), 0);
+        let (at, len) = (long(record + 8), long(record + 12));
+        let offset = (out.len() as u32).to_be_bytes();
+        out[record + 8..record + 12].copy_from_slice(&offset);
+        out.extend_from_slice(&otto[at..at + len]);
+    }
+    out
 }

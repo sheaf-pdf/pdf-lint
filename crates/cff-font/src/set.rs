@@ -370,19 +370,14 @@ impl<'a> FontSet<'a> {
     /// [`Reading::Pdfium`], which reads a name-keyed font's encoding as
     /// PDFium does where the two part, by the rules its docs give.
     ///
-    /// Either reading reads the same structures, tells the same faults and
-    /// holds the same working memory ([`Font::held`]); and charges what
-    /// [`FontSet::font`] charges, but that [`Reading::Pdfium`] charges a
-    /// unit more for each of the Standard Encoding's 256 codes where it
-    /// reads a format 1 encoding of no ranges as that encoding, as the read
-    /// of a predefined encoding charges them. [`Font::reading`] says which
-    /// reading a font was read by.
+    /// Either reading reads the same structures, tells the same faults,
+    /// holds the same working memory ([`Font::held`]) and charges what
+    /// [`FontSet::font`] charges. [`Font::reading`] says which reading a font
+    /// was read by.
     ///
     /// # Errors
     ///
-    /// [`FontSet::font`]'s, by either reading; and by [`Reading::Pdfium`],
-    /// [`Error::Truncated`] at the data's end where a name-keyed font's
-    /// encoding is of format 0 with no codes and ends the data.
+    /// [`FontSet::font`]'s, by either reading.
     ///
     /// # Faults
     ///

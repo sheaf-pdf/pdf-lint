@@ -1432,7 +1432,8 @@ def cff_keys():
 
     # Those whose program PDFium doesn't load, so draws in a face it substitutes, are asked
     # for their text and advance alone, which don't rest on that face.
-    unloaded = {"no-codes", "enc-short", "charset-short", "enc-format", "ros-only"}
+    unloaded = {"no-codes", "enc-short", "charset-short", "enc-format", "ros-only",
+                "otto-no-codes-last"}
 
     def kind(name):
         return "fonts" if name in unloaded else "fonts-boxes"
@@ -1479,6 +1480,11 @@ def cff_keys():
         ("enc0-code-zero", b"(\x00ABC)"),
         ("std-none", b"(ABa)"),
         ("sid-past", b"(ABC)"),
+        ("std-none-latin", b"(\xc1\xe9\xa9A)"),
+        ("expert-none-latin", b"(\xc1\xe9\xa9A)"),
+        ("enc1-no-ranges-quotes", b"('`\xc1A)"),
+        ("sup-notdef", abcd),
+        ("enc1-sup-notdef", abcd),
         ("seac", seac),
         ("seac-twice", b"(A\xc1\xc0BC)"),
         ("seac-unencoded", seac),
@@ -1493,6 +1499,9 @@ def cff_keys():
         ("otto-enc0-twice", abcd),
         ("otto-std-twice", abcd),
         ("otto-std-string", abcd),
+        ("otto-no-codes", abcd),
+        ("otto-no-codes-last", abcd),
+        ("otto-no-codes-last-padded", abcd),
     ]
     keyed = [
         ("cid-encoding", [1, 2, 3, 4]),

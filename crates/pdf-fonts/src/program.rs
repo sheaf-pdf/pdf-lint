@@ -222,7 +222,8 @@ impl Face {
                 }
                 face.fuel = fuel(cff.num_glyphs());
                 let program = data.get(at..at + len).ok_or(Malformed)?;
-                face.keys = Some(Keys::read(program, sfnt.is_none(), budget)?);
+                let ends = at + len == data.len();
+                face.keys = Some(Keys::read(program, sfnt.is_none(), ends, budget)?);
             }
             // Scanned first, as read-fonts reads it, so it's handed only a
             // program it reads within bounds, and its charstrings are had for fuel of

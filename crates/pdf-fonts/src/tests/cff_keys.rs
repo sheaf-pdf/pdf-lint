@@ -31,6 +31,12 @@ fn cff_of(program: &[u8]) -> &[u8] {
     &program[at..at + len]
 }
 
+/// Whether a program's file ends where its CFF does.
+#[cfg(feature = "programs")]
+fn ends(program: &[u8]) -> bool {
+    cff_of(program).as_ptr_range().end == program.as_ptr_range().end
+}
+
 /// Probe `name`'s program, `cff-keys-` aside.
 #[cfg(feature = "programs")]
 fn probe(name: &str) -> Vec<u8> {
@@ -247,6 +253,26 @@ mod strict {
             "faults NoString(Sid(400))\nname 0 34 400\nencoding Format0 41:1 42:2\nseac ",
         ),
         (
+            "std-none-latin",
+            "faults \nname 0 171 207 170\nencoding Standard\nseac ",
+        ),
+        (
+            "expert-none-latin",
+            "faults \nname 0 171 207 170\nencoding Expert\nseac ",
+        ),
+        (
+            "enc1-no-ranges-quotes",
+            "faults \nname 0 104 8 124\nencoding Format1\nseac ",
+        ),
+        (
+            "sup-notdef",
+            "faults UnknownGlyph(Sid(0))\nname 0 34 35 36\nencoding Format0 41:1 42:2 43:3\nseac ",
+        ),
+        (
+            "enc1-sup-notdef",
+            "faults UnknownGlyph(Sid(0))\nname 0 34 35 36\nencoding Format1 41:1\nseac ",
+        ),
+        (
             "seac",
             "faults \nname 0 34 124 174\nencoding Format0 41:1 c0:3 c1:2\nseac 3:1+2",
         ),
@@ -320,6 +346,18 @@ mod strict {
         (
             "cid-otto-names",
             "faults \ncid 0 391 392 393\nencoding none\nseac ",
+        ),
+        (
+            "otto-no-codes",
+            "faults \nname 0 34 35 36\nencoding Format0\nseac ",
+        ),
+        (
+            "otto-no-codes-last",
+            "faults \nname 0 34 35 36\nencoding Format0\nseac ",
+        ),
+        (
+            "otto-no-codes-last-padded",
+            "faults \nname 0 34 35 36\nencoding Format0\nseac ",
         ),
     ];
 
@@ -616,8 +654,9 @@ mod read {
             &[(0x41, Some(1)), (0x42, Some(0))],
         ),
         ("enc0-fewer", Symbolic, &[(0x41, Some(1)), (0x42, Some(0))]),
-        // A format 1 table of no ranges is the Standard Encoding, its supplements
-        // dropped.
+        // A format 1 table of no ranges makes no charmap, nor a predefined encoding
+        // that gives none of the glyphs a code: drawn by the glyphs' names' Unicode
+        // values, a supplement's code too.
         (
             "enc1-no-ranges",
             Symbolic,
@@ -629,6 +668,53 @@ mod read {
             &[(0x41, Some(2)), (0x43, Some(1))],
         ),
         ("enc1-no-ranges-sup", Symbolic, &[(0x61, Some(0))]),
+        (
+            "enc1-no-ranges-quotes",
+            Symbolic,
+            &[(0x27, Some(1)), (0x60, Some(3)), (0xC1, Some(0))],
+        ),
+        (
+            "std-none-latin",
+            Symbolic,
+            &[
+                (0xC1, Some(1)),
+                (0xE9, Some(2)),
+                (0xA9, Some(3)),
+                (0x41, Some(0)),
+            ],
+        ),
+        (
+            "expert-none-latin",
+            Symbolic,
+            &[
+                (0xC1, Some(1)),
+                (0xE9, Some(2)),
+                (0xA9, Some(3)),
+                (0x41, Some(0)),
+            ],
+        ),
+        // A supplement of `.notdef` takes its code's glyph away; a format 1 table of a
+        // range makes a charmap though it then gives none.
+        ("sup-notdef", Symbolic, &[(0x41, Some(0)), (0x42, Some(2))]),
+        (
+            "enc1-sup-notdef",
+            Symbolic,
+            &[(0x41, Some(0)), (0x42, Some(0))],
+        ),
+        ("enc1-sup-notdef", WinAnsi, &[(0x41, Some(1))]),
+        // A format 0 table of no codes that ends the `CFF ` table but not the file.
+        (
+            "otto-no-codes",
+            Symbolic,
+            &[(0x41, Some(0)), (0x42, Some(0))],
+        ),
+        (
+            "otto-no-codes",
+            WinAnsi,
+            &[(0x41, Some(1)), (0x42, Some(2))],
+        ),
+        ("otto-no-codes-last-padded", Symbolic, &[(0x41, Some(0))]),
+        ("otto-no-codes-last-padded", WinAnsi, &[(0x41, Some(1))]),
         ("sup-unknown", Symbolic, &[(0x61, Some(0))]),
         (
             "enc1-past-255",
@@ -771,7 +857,7 @@ mod read {
     fn a_cid_font_s_glyph_is_found_by_its_cid() {
         // Glyphs 1 to 3 given CIDs 5, 5 and 7.
         let bare = keyed_cff(&KeyedCff::keyed(&[5, 5, 7]));
-        let keys = Keys::read(&bare, true, &mut Budget::default())
+        let keys = Keys::read(&bare, true, true, &mut Budget::default())
             .ok()
             .unwrap();
         let cids = [Some(0), None, None, None, None, Some(1), None, Some(3)];
@@ -792,7 +878,7 @@ mod read {
             cmap: false,
         };
         let otto = opentype(bare, of);
-        let keys = Keys::read(cff_of(&otto), false, &mut Budget::default());
+        let keys = Keys::read(cff_of(&otto), false, ends(&otto), &mut Budget::default());
         assert_eq!(keys.ok().unwrap().cids(), None);
         let font = read_as(&otto, Cid, &mut Budget::default(), &mut ()).unwrap();
         for (cid, drawn) in [(1, Some(1)), (3, Some(3)), (5, None), (7, None)] {
@@ -816,7 +902,7 @@ mod read {
             assert_eq!(font.glyph_count(), usize::from(glyphs));
             font.release(&mut read);
             let mut budget = Budget::default();
-            assert!(Keys::read(&program, true, &mut budget).is_ok());
+            assert!(Keys::read(&program, true, true, &mut budget).is_ok());
             let keys = u64::from(glyphs) + 256 + 256;
             assert_eq!(budget.work_used(), read.work_used() + keys, "{glyphs}");
             // Drawn by its name, `Agrave`, and as a CIDFont's CID 1.
@@ -852,16 +938,18 @@ mod read {
         }
     }
 
-    /// The probes cff-font refuses, each read as no program, as PDFium reads all but the
-    /// last three, which it draws (the recorded differences): a charset or an encoding
-    /// cut short, an encoding's format the note hasn't, a format 0 encoding of no codes
-    /// that ends the data, ROS without an FDArray; a synthetic font, an INDEX whose
-    /// first offset is 0, an FDSelect whose first range isn't glyph 0's.
+    /// The probes read as no program, as PDFium reads all but the last three, which it
+    /// draws (the recorded differences): cff-font refuses a charset or an encoding cut
+    /// short, an encoding's format the note hasn't, ROS without an FDArray, a synthetic
+    /// font, an INDEX whose first offset is 0 and an FDSelect whose first range isn't
+    /// glyph 0's; and a format 0 encoding of no codes that ends the file, bare or in an
+    /// OpenType font, is refused here.
     const NO_PROGRAM: &[(&str, Kind)] = &[
         ("enc-short", Symbolic),
         ("charset-short", Symbolic),
         ("enc-format", Symbolic),
         ("no-codes", Symbolic),
+        ("otto-no-codes-last", Symbolic),
         ("ros-only", Cid),
         ("synthetic", Symbolic),
         ("index-zero", Symbolic),
@@ -942,7 +1030,9 @@ mod read {
         assert_eq!((CID_BYTES, SEAC_BYTES), (4, 256 * 4));
         // .notdef, space, A and g, of 14 bytes, and the Standard Encoding.
         let mut budget = Budget::default();
-        let keys = Keys::read(&cff_program(), true, &mut budget).ok().unwrap();
+        let keys = Keys::read(&cff_program(), true, true, &mut budget)
+            .ok()
+            .unwrap();
         assert_eq!(keys.named(&cff_program()).len(), 4);
         assert_eq!(keys.cids(), None);
         let kept = 4 * ROW_BYTES + codes + SEAC_BYTES;
@@ -952,7 +1042,7 @@ mod read {
         // A bare CIDFont of CIDs 0, 5, 5 and 7: no names and no encoding, a CID's
         // entry for each of 0 to 7.
         let mut budget = Budget::default();
-        let keys = Keys::read(&cid_cff_program(), true, &mut budget)
+        let keys = Keys::read(&cid_cff_program(), true, true, &mut budget)
             .ok()
             .unwrap();
         assert!(keys.is_cid() && keys.named(&cid_cff_program()).is_empty());
@@ -967,7 +1057,7 @@ mod read {
         };
         let program = opentype_cid_program(of);
         let mut budget = Budget::default();
-        let keys = Keys::read(cff_of(&program), false, &mut budget)
+        let keys = Keys::read(cff_of(&program), false, ends(&program), &mut budget)
             .ok()
             .unwrap();
         let named = keys.named(cff_of(&program));
@@ -982,7 +1072,7 @@ mod read {
     /// The least memory `program`'s keys read within, bare where `bare` says: they read
     /// within it, and a byte short they're refused for the memory, the budget as it was.
     fn least_memory(program: &[u8], bare: bool) -> usize {
-        let reads = |memory: usize| Keys::read(program, bare, &mut bytes(memory)).is_ok();
+        let reads = |memory: usize| Keys::read(program, bare, bare, &mut bytes(memory)).is_ok();
         let (mut short, mut enough) = (0, 1 << 24);
         assert!(reads(enough));
         while short + 1 < enough {
@@ -993,7 +1083,7 @@ mod read {
             }
         }
         let mut budget = bytes(enough - 1);
-        let refused = Keys::read(program, bare, &mut budget).err();
+        let refused = Keys::read(program, bare, bare, &mut budget).err();
         assert!(
             matches!(
                 refused,
@@ -1105,7 +1195,12 @@ fn the_machines_cff_keys_are_written() {
         let cff = cff_of(&program);
         let mut budget = pdf_objects::limits::Budget::default();
         let mut text = format!("path\t{path}\n");
-        match crate::program::keys::Keys::read(cff, !program.starts_with(b"OTTO"), &mut budget) {
+        match crate::program::keys::Keys::read(
+            cff,
+            !program.starts_with(b"OTTO"),
+            ends(&program),
+            &mut budget,
+        ) {
             Err(refusal) => writeln!(text, "refused\t{refusal:?}").unwrap(),
             Ok(keys) => {
                 writeln!(text, "cid\t{}", u8::from(keys.is_cid())).unwrap();
