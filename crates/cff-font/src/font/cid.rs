@@ -5,8 +5,9 @@
 use alloc::vec::Vec;
 use core::fmt;
 use core::mem::size_of;
+use core::ops::Range;
 
-use super::{Private, offset_in, offset_operand, private};
+use super::{Private, offset_in, offset_operand, private_in, private_range};
 use crate::dict::{Context, Dict, Kind, Operator};
 use crate::error::{Error, Malformed};
 use crate::fault::{Fault, Place, Sink, Structure};
@@ -35,8 +36,23 @@ pub(crate) const FONT_DICT_BYTES: usize = size_of::<FontDict<'static>>();
 struct FontDict<'a> {
     /// The Font DICT.
     dict: Dict<'a>,
+    /// Where its Private DICT is in the data; `None` where it gives none.
+    range: Option<Range<usize>>,
     /// Its Private DICT and Local Subrs.
-    private: Private<'a>,
+    private: Held<'a>,
+}
+
+/// A Font DICT's Private DICT: its own, or an earlier Font DICT's, which
+/// gives the same bytes. Unboxed: the Font DICTs' table is charged by its
+/// size, at most [`FONT_DICTS`] of it, where a box a Font DICT would be an
+/// allocation of its own.
+#[derive(Debug)]
+#[allow(clippy::large_enum_variant)]
+enum Held<'a> {
+    /// Read for it.
+    Own(Private<'a>),
+    /// Font DICT `fd`'s, read for that, the first to give the same bytes.
+    Shared(usize),
 }
 
 impl<'a> Cid<'a> {
@@ -92,7 +108,14 @@ impl<'a> Cid<'a> {
 
     /// Font DICT `fd`'s Private DICT.
     pub(super) fn private(&self, fd: usize) -> Option<&Private<'a>> {
-        self.font_dicts.get(fd).map(|font_dict| &font_dict.private)
+        let owner = match &self.font_dicts.get(fd)?.private {
+            Held::Own(private) => return Some(private),
+            Held::Shared(owner) => *owner,
+        };
+        match &self.font_dicts.get(owner)?.private {
+            Held::Own(private) => Some(private),
+            Held::Shared(_) => None,
+        }
     }
 
     /// The working memory it holds.
@@ -116,6 +139,15 @@ impl fmt::Debug for Cid<'_> {
 /// Reads the Font DICTs `top`'s `FDArray` gives (§18), the first
 /// [`FONT_DICTS`] of them, each with its Private DICT and Local Subrs; and
 /// says the working memory they hold.
+///
+/// A Private DICT two Font DICTs give, the same bytes, is read once, for the
+/// first, its faults told once; and the Private DICTs read take no more of
+/// the data in all than it has, [`Malformed::Privates`] at the entry of the
+/// Font DICT whose Private DICT would: so no byte is read as a Private DICT
+/// more often than Private DICTs that overlap make it, and reading them is
+/// no more work than the data's length, whatever the Font DICTs ask.
+/// Finding a Font DICT's Private DICT among those read compares it with
+/// each Font DICT before it, at most `FONT_DICTS²/2`, uncharged.
 fn font_dicts<'a, S: Sink<Fault>>(
     data: &'a [u8],
     top: &Dict<'a>,
@@ -142,16 +174,49 @@ fn font_dicts<'a, S: Sink<Fault>>(
     // At most 256 of a few kilobytes: no overflow.
     let mut held = count * size_of::<FontDict<'a>>();
     budget.charge_working(held)?;
-    let mut font_dicts = Vec::with_capacity(count);
+    let mut font_dicts: Vec<FontDict<'a>> = Vec::with_capacity(count);
+    // The bytes of the Private DICTs read, those of one shared once.
+    let mut read = 0usize;
     for i in 0..count {
         let (Some(bytes), Some(offset)) = (index.get(i), index.offset(i)) else {
             break;
         };
         let place = Place::new(Structure::FontDictIndex, offset);
         let dict = Dict::read(bytes, place, Kind::Font, context, budget, faults)?;
-        let private = private(data, &dict, charstring_type, context, budget, faults)?;
-        held += dict.held() + private.held();
-        font_dicts.push(FontDict { dict, private });
+        let range = private_range(data, &dict)?;
+        let shared = range.as_ref().and_then(|range| {
+            let same = |font_dict: &FontDict<'_>| font_dict.range.as_ref() == Some(range);
+            font_dicts.iter().position(same)
+        });
+        let private = match shared {
+            Some(owner) => Held::Shared(owner),
+            None => {
+                // At most the data's length each: no overflow.
+                read += range.as_ref().map_or(0, ExactSizeIterator::len);
+                if read > data.len() {
+                    let place = dict.entry(Operator::Private).unwrap_or(dict.place());
+                    let why = Malformed::Privates;
+                    return Err(Error::Malformed { place, why });
+                }
+                let private = private_in(
+                    data,
+                    &dict,
+                    range.clone(),
+                    charstring_type,
+                    context,
+                    budget,
+                    faults,
+                )?;
+                held += private.held();
+                Held::Own(private)
+            }
+        };
+        held += dict.held();
+        font_dicts.push(FontDict {
+            dict,
+            range,
+            private,
+        });
     }
     Ok((font_dicts, held))
 }
@@ -781,6 +846,113 @@ mod tests {
             (0, &[][..])
         );
         assert_eq!(font.font_dict(1).unwrap().get(Operator::StdHw), None);
+    }
+
+    /// `data`, `built`'s, with Font DICT `fd`'s `Private` entry giving a
+    /// Private DICT of `len` bytes at `at`.
+    fn give_private(data: &mut [u8], built: &FontAt, fd: usize, len: usize, at: usize) {
+        let entry = *built.font_dicts[fd].entries.last().unwrap();
+        let int = |n: usize| int5(i32::try_from(n).unwrap());
+        data[entry..entry + 10].copy_from_slice(&[int(len), int(at)].concat());
+    }
+
+    /// A Private DICT that Font DICTs share, giving the same bytes, is read
+    /// once, for the first: its faults told once, its operands held once and
+    /// its bytes charged once; each Font DICT's is that one.
+    #[test]
+    fn a_private_dict_font_dicts_share_is_read_once() {
+        let built = cid(|cid| {
+            let private = vec![
+                entry(&[40], Operator::StdHw),
+                entry(&[2], Operator::CharstringType),
+            ];
+            cid.font_dicts = (0..4)
+                .map(|_| BuiltDict::of(private.clone(), Vec::new()))
+                .collect();
+            cid.fd_select = Some(fd_select_0(&[0, 1, 2, 3]));
+        });
+        let (at, next) = (built.font_dicts[0].private, built.font_dicts[1].private);
+        let mut data = built.data.clone();
+        for fd in 1..4 {
+            give_private(&mut data, &built, fd, next - at, at);
+        }
+        let (own, own_faults, own_budget) = read_font(&built.data, Limits::DEFAULT);
+        let (font, faults, budget) = read_font(&data, Limits::DEFAULT);
+        let (own, font) = (own.unwrap(), font.unwrap());
+        let misplaced = |fd: usize| {
+            let at = built.font_dicts[fd].private_entries[1];
+            let place = Place::new(Structure::PrivateDict, at);
+            (place, Fault::Misplaced(Operator::CharstringType))
+        };
+        assert_eq!(own_faults, (0..4).map(misplaced).collect::<Vec<_>>());
+        assert_eq!(faults, [misplaced(0)]);
+        let one = font.private(0).unwrap();
+        assert_eq!(one.dict().integer(Operator::StdHw), Some(40));
+        for fd in 0..4 {
+            assert!(ptr::eq(font.private(fd).unwrap(), one));
+            assert!(ptr::eq(font.private_for(fd as u16).unwrap(), one));
+            let own = own.private(fd).unwrap().dict();
+            assert_eq!(own.integer(Operator::StdHw), Some(40));
+        }
+        assert_eq!(font.held() + 3 * one.held(), own.held());
+        assert_eq!(budget.working_used(), font.held());
+        // Three fewer reads of the Private DICT, a unit a byte and one for
+        // the operand it keeps.
+        let fewer = own_budget.work_used() - budget.work_used();
+        assert_eq!(fewer, 3 * ((next - at) as u64 + 1));
+    }
+
+    /// Font DICTs whose Private DICTs overlap, of more bytes in all than the
+    /// data has, are malformed at the `Private` entry of the first whose
+    /// Private DICT would go past, before it's read, the reading's work
+    /// below the data's length twice: 256 Font DICTs, each giving a Private
+    /// DICT two bytes into the one before's, of 300 entries `0
+    /// defaultWidthX`. All 256 giving the first's, the same bytes, read.
+    #[test]
+    fn private_dicts_of_more_bytes_than_the_data_are_malformed() {
+        let built = cid(|cid| {
+            let private = vec![entry(&[0], Operator::DefaultWidthX); 300];
+            cid.font_dicts = (0..256)
+                .map(|fd| {
+                    BuiltDict::of(
+                        if fd == 0 { private.clone() } else { Vec::new() },
+                        Vec::new(),
+                    )
+                })
+                .collect();
+            cid.fd_select = Some(fd_select_0(&[0, 1, 2, 255]));
+        });
+        let (at, len) = (built.font_dicts[0].private, 600);
+        let mut overlapping = built.data.clone();
+        let mut shared = built.data.clone();
+        for fd in 1..256 {
+            give_private(&mut overlapping, &built, fd, len - 2 * fd, at + 2 * fd);
+            give_private(&mut shared, &built, fd, len, at);
+        }
+        let past = (1..256)
+            .scan(len, |read, fd| {
+                *read += len - 2 * fd;
+                Some((fd, *read))
+            })
+            .find(|&(_, read)| read > built.data.len())
+            .map(|(fd, _)| fd)
+            .unwrap();
+        let (font, _, budget) = read_font(&overlapping, Limits::DEFAULT);
+        let entry = *built.font_dicts[past].entries.last().unwrap();
+        let place = Place::new(Structure::FontDictIndex, entry);
+        let why = Malformed::Privates;
+        assert_eq!(font.unwrap_err(), Error::Malformed { place, why });
+        assert!(budget.work_used() < 2 * built.data.len() as u64);
+        let (font, _, budget) = read_font(&shared, Limits::DEFAULT);
+        let font = font.unwrap();
+        assert!(ptr::eq(
+            font.private(255).unwrap(),
+            font.private(0).unwrap()
+        ));
+        assert!(budget.work_used() < 2 * built.data.len() as u64);
+        // Each of the 256 its own, one apart, are read.
+        let (font, _, _) = read_font(&built.data, Limits::DEFAULT);
+        assert_eq!(font.unwrap().fd_count(), 256);
     }
 
     /// The work and the memory a CIDFont's read used under an ample budget

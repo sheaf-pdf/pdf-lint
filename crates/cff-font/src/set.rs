@@ -324,7 +324,9 @@ impl<'a> FontSet<'a> {
     ///   ([`Malformed::Format`]), its ranges don't begin at glyph 0
     ///   ([`Malformed::FirstRange`]), they're none, out of order or short of
     ///   the glyphs ([`Malformed::Ranges`]), or a glyph's Font DICT is past
-    ///   the font's ([`Malformed::FontDict`]);
+    ///   the font's ([`Malformed::FontDict`]); or where a CIDFont's Private
+    ///   DICTs, one Font DICTs share counted once, are of more bytes in all
+    ///   than the data has ([`Malformed::Privates`]);
     /// - [`Error::Truncated`] where the data ends inside the CharStrings
     ///   INDEX, a Private DICT, a Local Subr INDEX, the Font DICT INDEX, the
     ///   charset, before it names each glyph, the encoding, its supplements

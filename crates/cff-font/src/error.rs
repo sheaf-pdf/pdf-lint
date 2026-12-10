@@ -502,6 +502,13 @@ pub enum Malformed {
     /// read. Placed at the byte that gives it.
     #[error("a glyph's Font DICT {0}, past those the font has")]
     FontDict(u8),
+    /// A CIDFont's Font DICTs give Private DICTs (§18) of more bytes in all
+    /// than the data has, one shared by several counted once: so they
+    /// overlap, which no font's do but one made to cost its reader each
+    /// byte many times. Placed at the `Private` entry of the Font DICT whose
+    /// Private DICT goes past.
+    #[error("Private DICTs of more bytes in all than the data has, overlapping")]
+    Privates,
 }
 
 #[cfg(test)]
@@ -555,11 +562,12 @@ mod tests {
             Malformed::FirstRange(_) => 6,
             Malformed::Ranges => 7,
             Malformed::FontDict(_) => 8,
+            Malformed::Privates => 9,
         }
     }
 
     /// How many [`malformation`] numbers.
-    const MALFORMATIONS: usize = 9;
+    const MALFORMATIONS: usize = 10;
 
     /// Reads `data`'s set under `limits`, and then its font `font` where
     /// there's one to read, for the error.
@@ -922,9 +930,25 @@ mod tests {
                 Malformed::FontDict(2),
             ),
         ];
+        // A CIDFont whose second Font DICT's Private DICT is the whole data,
+        // past the bytes the first's leaves.
+        let privates = {
+            let font = Font::cid().build();
+            let mut data = font.data.clone();
+            let at = *font.font_dicts[1].entries.last().unwrap();
+            let len = i32::try_from(data.len()).unwrap();
+            let entry = [fixture::int5(len), fixture::int5(0)].concat();
+            data[at..at + 10].copy_from_slice(&entry);
+            (
+                data,
+                Place::new(Structure::FontDictIndex, at),
+                Malformed::Privates,
+            )
+        };
         let made = made.into_iter().chain(
             cids.into_iter()
-                .map(|((data, place, ()), why)| (data, place, why)),
+                .map(|((data, place, ()), why)| (data, place, why))
+                .chain([privates]),
         );
         let mut made_each = [false; MALFORMATIONS];
         for (data, place, why) in made {

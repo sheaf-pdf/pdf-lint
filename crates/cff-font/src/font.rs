@@ -5,6 +5,7 @@
 //! (Technical Note #5177), one at a call.
 
 use core::fmt;
+use core::ops::Range;
 
 use crate::charstring::{
     Closure, Glyph, Machine, Marker, NoMarker, NoOutline, Outline, Run, Summaries,
@@ -779,6 +780,16 @@ fn private<'a, S: Sink<Fault>>(
     budget: &mut Budget,
     faults: &mut S,
 ) -> Result<Private<'a>, Error> {
+    let range = private_range(data, dict)?;
+    private_in(data, dict, range, charstring_type, context, budget, faults)
+}
+
+/// Where the Private DICT `dict`'s `Private` gives is (§15): its first byte
+/// and one past its last, a range of `data`; `None` where `dict` writes no
+/// `Private`; [`Malformed::Offset`] at the entry where it wrote one and set
+/// it aside ([`offset_operand`]), or its offset is past the data's end; and
+/// [`Error::Truncated`] where its size is.
+fn private_range(data: &[u8], dict: &Dict<'_>) -> Result<Option<Range<usize>>, Error> {
     let given = match (dict.get(Operator::Private), dict.written(Operator::Private)) {
         (Some(&[Number::Integer(size), Number::Integer(offset)]), _) => Some((size, offset)),
         (_, None) => None,
@@ -788,10 +799,7 @@ fn private<'a, S: Sink<Fault>>(
         }
     };
     let Some((size, offset)) = given else {
-        faults.fault(dict.place(), Fault::NoPrivate);
-        let dict = Dict::empty(Place::new(Structure::PrivateDict, 0));
-        let local_subrs = None;
-        return Ok(Private { dict, local_subrs });
+        return Ok(None);
     };
     let start = offset_in(data, offset, dict, Operator::Private)?;
     let truncated = Error::Truncated {
@@ -800,8 +808,32 @@ fn private<'a, S: Sink<Fault>>(
     // The size is a whole number, as the offset is: the read holds both.
     let size = usize::try_from(size).map_err(|_| truncated.clone())?;
     let end = start.checked_add(size).ok_or(truncated.clone())?;
-    let bytes = data.get(start..end).ok_or(truncated)?;
+    match end <= data.len() {
+        true => Ok(Some(start..end)),
+        false => Err(truncated),
+    }
+}
+
+/// Reads the Private DICT at `range` of `data`, as [`private_range`] gave
+/// it for `dict`, and its Local Subrs, as [`private`] does.
+fn private_in<'a, S: Sink<Fault>>(
+    data: &'a [u8],
+    dict: &Dict<'a>,
+    range: Option<Range<usize>>,
+    charstring_type: i32,
+    context: Context,
+    budget: &mut Budget,
+    faults: &mut S,
+) -> Result<Private<'a>, Error> {
+    let Some(range) = range else {
+        faults.fault(dict.place(), Fault::NoPrivate);
+        let dict = Dict::empty(Place::new(Structure::PrivateDict, 0));
+        let local_subrs = None;
+        return Ok(Private { dict, local_subrs });
+    };
+    let start = range.start;
     let place = Place::new(Structure::PrivateDict, start);
+    let bytes = data.get(range).ok_or(Error::Truncated { place })?;
     let private = Dict::read(bytes, place, Kind::Private, context, budget, faults)?;
     let local_subrs = match offset_operand(&private, Operator::Subrs)? {
         None => None,
