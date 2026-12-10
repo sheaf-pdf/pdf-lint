@@ -95,11 +95,9 @@ impl fmt::Display for Fault {
             Self::ParentMismatch => f.write_str("a field's /Parent doesn't name its parent"),
             Self::MissingName => f.write_str("a top-level field has no partial name"),
             Self::Annot(inner) => write!(f, "{inner}"),
-            // Its `/DA` departures are worded as `pdf-annots` words them in
-            // a widget's own.
-            Self::DefaultAppearance(inner) => {
-                write!(f, "{}", pdf_annots::Fault::DefaultAppearance(inner.clone()))
-            }
+            // Its `/DA` departures in `pdf_gfx::Fault`'s own words, as
+            // `pdf-annots` words them in a widget's own.
+            Self::DefaultAppearance(inner) => write!(f, "{inner}"),
             Self::MissingDefaultAppearance => {
                 f.write_str("a text field has no default appearance with a font")
             }

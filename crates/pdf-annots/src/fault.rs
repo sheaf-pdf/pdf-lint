@@ -105,27 +105,8 @@ impl fmt::Display for Fault {
             Self::InvalidPoints { key } => {
                 write!(f, "annotation /{key} point array is invalid")
             }
-            // The `/DA` departures in this crate's words, the words
-            // `pdf_gfx::Fault`'s own `Display` gives them; parsing a `/DA`
-            // tells none of its others.
-            Self::DefaultAppearance(inner) => match inner {
-                pdf_gfx::Fault::DefaultAppearanceUnreadable(error) => {
-                    write!(f, "a default appearance string can't be read: {error}")
-                }
-                pdf_gfx::Fault::DefaultAppearanceOperand { at, operator } => write!(
-                    f,
-                    "a default appearance string's {} at byte {at} lacks an operand it needs",
-                    operator.name().unwrap_or("operator")
-                ),
-                pdf_gfx::Fault::DefaultAppearanceTextMode { at } => write!(
-                    f,
-                    "a default appearance string's Tr at byte {at} gives no text rendering mode"
-                ),
-                pdf_gfx::Fault::DefaultAppearanceNoFont => {
-                    f.write_str("a default appearance string names no font")
-                }
-                _ => f.write_str("a default appearance string departs from its form"),
-            },
+            // The `/DA` departures in `pdf_gfx::Fault`'s own words.
+            Self::DefaultAppearance(inner) => write!(f, "{inner}"),
             Self::LinkHasBothDestAndAction => {
                 f.write_str("Link annotation specifies both /Dest and /A")
             }
