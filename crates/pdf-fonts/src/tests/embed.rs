@@ -2086,6 +2086,65 @@ fn a_cff_program_is_refused_at_each_bound() {
     assert_eq!(budget.memory_used(), cut);
 }
 
+/// A CFF program whose licence asks it to be embedded whole is opened only where its
+/// whole cut, which every write of it writes, is within the bytes a stream may be, and
+/// refused past them as [`Error::Limit`], where they're less than the memory left, as
+/// its writes would be: pdf-fixtures' latin face, whose whole cut is past what its cuts
+/// are. The same program free to be cut is opened past them, as only its cuts are
+/// written.
+#[test]
+fn a_cff_program_embedded_whole_is_opened_within_a_stream() {
+    let mut font = font::latin(1000);
+    let cff = Cff {
+        keying: CffKeying::Names,
+        subrs: true,
+    };
+    let free = font.build_cff(cff);
+    let all: Vec<u16> = (0..font.glyphs.len() as u16).collect();
+    let whole = cff_work(&free, &all).1.unwrap();
+    let mut os2 = font::Os2::new(1000);
+    os2.fs_type = 0x0100;
+    font.os2 = Some(os2);
+    let whole_only = font.build_cff(cff);
+    assert_eq!(cff_work(&whole_only, &all).1, Ok(whole));
+    let open = |bytes: &[u8], bounds: Bounds| {
+        let mut budget = bounds.budget();
+        let opened = Program::open_within(bytes.to_vec(), 0, &mut budget);
+        (opened, budget)
+    };
+
+    let past = Bounds::DEFAULT.with_stream_bytes(whole - 1);
+    let (refused, budget) = open(&whole_only, past);
+    let limit = Error::Limit {
+        bytes: whole,
+        limit: whole - 1,
+    };
+    assert_eq!(refused.unwrap_err(), limit);
+    assert_eq!(budget.memory_used(), 0);
+    let (free, _) = open(&free, past);
+    let mut glyphs = Glyphs::new();
+    glyphs.add(&free.unwrap(), "Ag").unwrap();
+
+    let fits = Bounds::DEFAULT.with_stream_bytes(whole);
+    let (opened, _) = open(&whole_only, fits);
+    let program = opened.unwrap();
+    assert!(!program.embedding().subsetting);
+    let written = write_within(&program, &glyphs, &Options::default(), &mut fits.budget());
+    let written = written.unwrap();
+    let file = written[3].as_stream().unwrap().data.bytes().unwrap();
+    assert_eq!(file.len(), whole);
+
+    // The memory the lesser, as much as the stream may be: the memory's.
+    let less = Bounds::DEFAULT
+        .with_memory(whole - 1)
+        .with_stream_bytes(whole);
+    let (refused, _) = open(&whole_only, less);
+    assert!(
+        matches!(refused, Err(Error::Budget(BudgetExhausted::Memory { .. }))),
+        "{refused:?}"
+    );
+}
+
 /// cff-font's every error, met within what was left of a budget, in this crate's
 /// words: its budget's running out as the caller's, what it used beside what the
 /// caller had; a stream past the stream's own cap, or past what a CFF holds, refused

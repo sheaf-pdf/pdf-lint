@@ -369,7 +369,9 @@ impl<'p> Document<'p> {
     /// that's malformed, or one no cut of it could take whole: a CFF program
     /// that reads with a fault, or whose glyph's charstring no cut keeps,
     /// [`embed::Error::Charstring`]), so that every save can write a font it
-    /// takes ([`Document::save_with_to`]); and
+    /// takes ([`Document::save_with_to`]), but for a CFF program cut whole past
+    /// what pdf-fonts' default budget gives a stream, as `options` may ask
+    /// ([`embed::Options::whole`]); and
     /// [`embed::Error::Restricted`] for a program whose licence (its `OS/2`
     /// table's `fsType`) restricts it to its owner's leave or to its bitmaps,
     /// unless `options` says the caller has the right
@@ -860,7 +862,12 @@ impl<'p> Document<'p> {
     /// in it (pdf-fonts' `embed::write`), which it has no reason to be of a
     /// program `embed_font` took: a CFF program whose cut would hold a
     /// charstring past the 65,535 bytes it may be, its subroutines' numbers
-    /// written anew for the cut, is written whole; and [`Error::Write`]
+    /// written anew for the cut, is written whole. But a CFF program cut whole,
+    /// as `embed_font_with`'s options asked or as a cut was too long, is past
+    /// the 256 MiB pdf-fonts' default budget gives a stream
+    /// (`embed::Error::Limit`), or, so written after the cut, past the work it
+    /// has left, which only a program whose opening took half of it can be
+    /// (`embed::Error::Budget`); and [`Error::Write`]
     /// where pdf-structure's writer refuses, its file changed since it was
     /// read among it ([`write::Error::Changed`]).
     pub fn save_with_to(

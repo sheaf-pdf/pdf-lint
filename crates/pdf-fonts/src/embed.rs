@@ -137,14 +137,20 @@ impl Program {
     /// program a subset can keep, and its `FontMatrix` must draw its glyphs at the
     /// units per em its `head` gives: a reader draws the program given at its `head`'s
     /// whatever its matrix, and the `CFF ` written, which keeps the matrix, by the
-    /// matrix, so the two would draw it at two sizes. Its tables but the `CFF ` are
-    /// checked as a TrueType
-    /// program's that every cut reads: `head`, `maxp`, `hhea` and `hmtx`. What cff-font
-    /// does is charged to `budget`: its work to the work, and what it holds at once, the
-    /// cut among it, within the memory left, given back as it returns. Cutting the
-    /// largest CJK fonts whole, 65,535 glyphs to some 24 MB, takes some 35 million
-    /// units of work and 38 MB at once, so their opening takes some 0.6 s in an
-    /// optimized build.
+    /// matrix, so the two would draw it at two sizes. Where its licence asks it to be
+    /// embedded whole ([`Embedding::subsetting`]), the cut is what every write of it
+    /// writes, and so it's held to `budget`'s `stream_bytes` as they are. Its tables but
+    /// the `CFF ` are checked as a TrueType program's that every cut reads: `head`,
+    /// `maxp`, `hhea` and `hmtx`.
+    ///
+    /// What cff-font does is charged to `budget`: its work to the work, and what it
+    /// holds as it works and the cut each within the memory left, so the two at once
+    /// may come to twice it, given back as it returns. Its work and what it holds are
+    /// bounded by `budget` alone: cutting the largest CJK fonts whole, 65,535 glyphs to
+    /// some 24 MB, takes some 35 million units of work and 38 MB at once, some 1.5 a
+    /// byte of their `CFF `, so their opening takes some 0.6 s in an optimized build;
+    /// but a CIDFont whose Font DICTs share one Private DICT, and so its subroutines,
+    /// has them read and cut for each Font DICT, up to some 250 times its size.
     ///
     /// # Errors
     ///
@@ -175,7 +181,8 @@ impl Program {
     /// - [`Error::Budget`] where reading a CFF program costs past what's left of
     ///   `budget`'s work or memory.
     /// - [`Error::Limit`] for a CFF program whose whole cut would be past the 2^31 − 1
-    ///   bytes a CFF can place.
+    ///   bytes a CFF can place, or, where its licence asks it to be embedded whole,
+    ///   past `budget`'s `stream_bytes`, where that's less than the memory left.
     pub fn open_within(
         data: impl Into<Arc<[u8]>>,
         index: u32,
@@ -202,6 +209,7 @@ impl Program {
             return Err(malformed("hhea"));
         }
         let hmtx = tables.hmtx(long, glyphs).ok_or(malformed("hmtx"))?;
+        let embedding = tables.embedding();
         match outlines.cff(&data) {
             None => {
                 let outlines = tables.glyf()?;
@@ -209,9 +217,8 @@ impl Program {
                 tables.check_rewritten(glyphs)?;
                 tables.check_name()?;
             }
-            Some(table) => cff::check(table, glyphs, upem, budget)?,
+            Some(table) => cff::check(table, glyphs, upem, !embedding.subsetting, budget)?,
         }
-        let embedding = tables.embedding();
 
         let skrifa = font.metrics(Size::unscaled(), LocationRef::default());
         let scale = |v: f32| v * 1000.0 / f32::from(upem);

@@ -1528,9 +1528,11 @@ pub fn embed(data: &[u8]) -> Result<usize, crate::embed::Error> {
 /// `glyphs` of `program`, which opening within `bounds` took `opening` of their work
 /// for, written as `options` say within a fresh budget of `bounds` ([`embed`]): refused
 /// before anything is spent where the program's licence restricts it, or a glyph is
-/// past its glyphs; else, for a CFF program, where the cut is past the bytes a stream
-/// may be, where they're less than the memory, refused alone, the work of finding it so
-/// spent, or, where a cut written whole as it would hold a charstring too long runs
+/// past its glyphs; else, for a CFF program but one whose licence asks it to be
+/// embedded whole, whose whole cut opening held to them, where the cut is past the
+/// bytes a stream may be, where they're less than the memory, refused alone, the work
+/// of finding it so spent, or, where a cut written whole as it would hold a charstring
+/// too long runs
 /// out of work, which only twice opening's can; and for nothing else. The work spent
 /// no more than opening's, the whole program's cut opening's itself, and a cut's
 /// written whole so more than opening's, no more than twice it, and the whole's
@@ -1576,7 +1578,9 @@ fn fresh(
             }
         }
         Err(Refused::Restricted(_) | Refused::Glyph { .. }) => assert_eq!(work, 0),
-        Err(error @ Refused::Limit { limit, .. }) if cff => {
+        // Not of a program whose licence asks it to be embedded whole, whose whole cut
+        // opening held to the stream.
+        Err(error @ Refused::Limit { limit, .. }) if cff && program.embedding().subsetting => {
             assert!(
                 *limit == bounds.stream_bytes && *limit < bounds.memory,
                 "{error:?}"
@@ -2486,6 +2490,7 @@ mod tests {
     #[cfg(feature = "embed")]
     fn cff_seeds() -> Vec<(&'static str, Vec<u8>, Result<usize, crate::embed::Error>)> {
         use crate::embed::Error::{self as Refused, Charstring, Malformed};
+        use crate::embed::{Glyphs, Options, Program, write};
         use crate::fixture::cs;
         use pdf_fixtures::font::{self, Cff, CffKeying, OTTO};
         use pdf_objects::limits::BudgetExhausted::{Memory, Work};
@@ -2609,6 +2614,26 @@ mod tests {
             };
             Err(Refused::Budget(exhausted))
         };
+        // The licence asking it to be embedded whole, opened only within a stream.
+        let whole_only = as_cff(&names, 1, 2);
+        let opened = Program::open(embedded(&whole_only).0, 0).unwrap();
+        let written = write(&opened, &Glyphs::new(), &Options::default()).unwrap();
+        let limit = Err(Refused::Limit {
+            bytes: file_bytes(&written),
+            limit: STREAMS[2],
+        });
+        seeds.extend([
+            (
+                "cff-whole-licence-stream-1",
+                within(whole_only.clone(), 0, 0, 1),
+                Ok(9),
+            ),
+            (
+                "cff-whole-licence-stream-2",
+                within(whole_only, 0, 0, 2),
+                limit,
+            ),
+        ]);
         seeds.extend([
             ("cff-work-1", at(1, 0, 0), Ok(9)),
             ("cff-work-2", at(2, 0, 0), work(WORKS[2])),

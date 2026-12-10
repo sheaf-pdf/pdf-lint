@@ -188,9 +188,9 @@ pub fn write(program: &Program, glyphs: &Glyphs, options: &Options) -> Result<Ve
 
 /// The font text drawn in `program` shows in, as [`write()`] writes it, within `budget`,
 /// which cutting a CFF program spends: cff-font's work charged to its work, what it
-/// holds at once within its memory, given back as it returns, and the `/FontFile3`
-/// written, within its stream limit, charged to its memory. A TrueType program spends
-/// nothing of it.
+/// holds as it works within its memory, given back as it returns, and the `/FontFile3`
+/// written within its stream limit, each apart, and charged to its memory. A TrueType
+/// program spends nothing of it.
 ///
 /// # Errors
 ///
@@ -205,7 +205,11 @@ pub fn write(program: &Program, glyphs: &Glyphs, options: &Options) -> Result<Ve
 ///   work or memory, its cut among it, and a cut written whole, below, the work of both.
 /// - [`Error::Limit`] for a CFF program cut past `budget`'s
 ///   [`stream_bytes`](pdf_objects::limits::Bounds::stream_bytes), where that's less than
-///   the memory left; or past the 2^31 − 1 bytes a CFF can place.
+///   the memory left; or past the 2^31 − 1 bytes a CFF can place. Of a program
+///   [`Program::open`] took within the same bounds, not where its licence asks it to be
+///   embedded whole, as `open` held its whole cut to them; but a whole cut that
+///   [`Options::whole`] asks for, or that's written as a cut was too long, below, may
+///   be past them, as `open` held it to the memory alone.
 ///
 /// A CFF program's cut whose glyph's charstring, its subroutines' numbers written anew
 /// for the glyphs kept, would be past the 65,535 bytes a charstring may be, which no

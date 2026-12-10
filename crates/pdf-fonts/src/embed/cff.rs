@@ -6,12 +6,14 @@
 //!
 //! cff-font is given what's left of the budget as its own limits at each call: the
 //! work left as its work, and the memory left as its working memory and, where the cut
-//! is a scratch no one gets ([`check`]), as its output's cap; where the cut is the
-//! stream written ([`cut`]), its output's cap is the budget's stream limit, so a cut
-//! past the budget's `stream_bytes` is refused alone. The work it does is charged
-//! back on every path, a refusal's too, and the stream written is charged as memory;
-//! its working memory is given back by the time it returns. Its errors are said in
-//! this crate's words ([`said`]), so that none of its types is this crate's API.
+//! is a scratch no one gets ([`check`]), as its output's cap, each apart; where the cut
+//! is the stream written ([`cut`]), or the one every write of a program whose licence
+//! asks it to be embedded whole writes ([`check`] of it), its output's cap is the
+//! budget's stream limit, so a cut past the budget's `stream_bytes` is refused alone.
+//! The work it does is charged back on every path, a refusal's too, and the stream
+//! written is charged as memory; its working memory is given back by the time it
+//! returns. Its errors are said in this crate's words ([`said`]), so that none of its
+//! types is this crate's API.
 
 use cff_font::dict::{Dict, Number, Operator};
 use cff_font::{
@@ -106,23 +108,28 @@ fn drawn_at(font: &Font<'_>, upem: u16) -> bool {
     scale(font).is_some_and(|scale| (scale * f64::from(upem) - 1.0).abs() <= MATRIX_SCALE)
 }
 
-/// Where cff-font is called: opening a program, whose cut is a scratch, or writing
-/// one, whose cut is the stream written.
+/// Where cff-font is called: opening a program, whose cut is a scratch, or one whose
+/// licence asks it to be embedded whole, whose cut is what every write of it writes, or
+/// writing one, whose cut is the stream written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Stage {
     /// [`check`]: the whole program cut, and the bytes let go.
     Open,
+    /// [`check`] of a program whose licence asks it to be embedded whole: the whole
+    /// program cut as every write of it is, held to what a stream may be as they are,
+    /// and the bytes let go.
+    OpenWhole,
     /// [`cut`]: the program cut to the glyphs drawn, the stream written.
     Write,
 }
 
 /// cff-font's limits for a call at `stage`, from what's left of `budget`: its work and
 /// its memory, and the output's cap the memory at `open`, where it's a scratch, and
-/// the stream limit when writing.
+/// the stream limit when writing, or opening a program every write of which is whole.
 fn limits(budget: &Budget, stage: Stage) -> Limits {
     let output = match stage {
         Stage::Open => budget.memory_remaining(),
-        Stage::Write => budget.stream_limit(),
+        Stage::OpenWhole | Stage::Write => budget.stream_limit(),
     };
     Limits::DEFAULT
         .with_work(budget.work_remaining())
@@ -142,30 +149,39 @@ fn charge_back(budget: &mut Budget, cff: &cff_font::Budget) {
 /// of `glyphs` glyphs, as its `maxp` says, drawn at the `upem` units an em its `head`
 /// gives ([`drawn_at`]), and is cut whole, every glyph by its own number ([`KEYING`]):
 /// so that every cut of it is a part of that one, and refused for nothing it holds.
-/// The work charged to `budget`, the cut let go.
+/// Where it's `whole_only`, its licence asking it to be embedded whole, the cut is held
+/// to `budget`'s stream limit, as every write of it is. The work charged to `budget`,
+/// the cut let go.
 pub(crate) fn check(
     table: &[u8],
     glyphs: u16,
     upem: u16,
+    whole_only: bool,
     budget: &mut Budget,
 ) -> Result<(), Error> {
-    let mut cff = cff_font::Budget::new(limits(budget, Stage::Open));
+    let stage = match whole_only {
+        true => Stage::OpenWhole,
+        false => Stage::Open,
+    };
+    let mut cff = cff_font::Budget::new(limits(budget, stage));
     let mut first = None;
-    let checked = checked(table, (glyphs, upem), budget, &mut cff, &mut first);
+    let checked = checked(table, (glyphs, upem), stage, budget, &mut cff, &mut first);
     charge_back(budget, &cff);
     checked
 }
 
-/// [`check`] within `cff`, of a program of `glyphs` glyphs and `upem` units an em, the
-/// first fault in `first`: refused at the first fault, once a step that heard it ends.
+/// [`check`] at `stage` within `cff`, of a program of `glyphs` glyphs and `upem` units
+/// an em, the first fault in `first`: refused at the first fault, once a step that
+/// heard it ends.
 fn checked(
     table: &[u8],
     (glyphs, upem): (u16, u16),
+    stage: Stage,
     outer: &Budget,
     cff: &mut cff_font::Budget,
     first: &mut Option<(Place, Fault)>,
 ) -> Result<(), Error> {
-    let say = |error| said(error, outer, Stage::Open);
+    let say = |error| said(error, outer, stage);
     let set = FontSet::read(table, cff, &mut *first).map_err(say)?;
     // An OpenType font's `CFF ` holds one font, and a `/FontFile3` one (9.9.1).
     if first.is_some() || set.font_count() != 1 {
@@ -337,7 +353,7 @@ fn ran_out(exhausted: Exhausted, outer: &Budget, stage: Stage) -> Error {
         }),
         // Past the stream limit, the item alone where that's the stream's cap.
         Exhausted::Output { bytes, .. }
-            if stage == Stage::Write && outer.memory_remaining() > outer.stream_bytes() =>
+            if stage != Stage::Open && outer.memory_remaining() > outer.stream_bytes() =>
         {
             Error::Limit {
                 bytes,
