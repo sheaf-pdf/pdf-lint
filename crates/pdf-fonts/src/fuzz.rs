@@ -2020,10 +2020,11 @@ fn keys_within(data: &[u8], smalls: &[Bounds]) -> Vec<Vec<Result<(), Refusal>>> 
 /// of `smalls` it opens as within [`KEYS_MOST`], charged the same, or is refused as it
 /// was there, charged the same, or for the budget. Past [`KEYS_MOST`], that's all;
 /// within it, read as a font's `/FontFile3`, it's read the same with a sink and with
-/// none, and as it was opened, told so ([`told_alike`]). Opened as a CFF program, its keys are what cff-font reads of it
-/// ([`as_its_font`]); within the work it spent it opens the same, charged the same, and
-/// a unit short it's refused for the work; and a byte short of the memory its keys
-/// hold, it's refused for the memory. What it came to within each of `smalls`.
+/// none, and as it was opened, told so ([`told_alike`]). Opened as a CFF program, its
+/// keys are what cff-font reads of it ([`as_its_font`]); within the work it spent it
+/// opens the same, charged the same, and a unit short it's refused for the work; and a
+/// byte short of the memory its keys hold, it's refused for the memory. What it came to
+/// within each of `smalls`.
 #[cfg(feature = "programs")]
 fn a_cff_program(program: &[u8], smalls: &[Bounds]) -> Vec<Result<(), Refusal>> {
     let (face, used) = opened(program, KEYS_MOST);
