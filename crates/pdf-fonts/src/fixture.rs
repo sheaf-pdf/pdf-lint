@@ -1002,7 +1002,6 @@ pub fn cs(values: &[i32]) -> Vec<u8> {
 }
 
 /// A charset as [`keyed_cff`] writes one (Technical Note #5176, §13).
-#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CharsetForm {
     /// Format 0: each glyph's SID or CID after `.notdef`, as [`KeyedCff::names`] gives them.
@@ -1021,7 +1020,6 @@ pub enum CharsetForm {
 }
 
 /// An encoding as [`keyed_cff`] writes one (§12).
-#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EncodingForm {
     /// No `Encoding` operator, so the Standard Encoding by its default.
@@ -1038,7 +1036,6 @@ pub enum EncodingForm {
 }
 
 /// A CIDFont's FDSelect as [`keyed_cff`] writes one (§19).
-#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FdSelectForm {
     /// No `FDSelect` operator.
@@ -1053,7 +1050,6 @@ pub enum FdSelectForm {
 /// What a bare CFF [`keyed_cff`] builds is keyed by: its glyphs' names, its charset, its
 /// encoding, its strings, a CIDFont's `ROS`, FDArray and FDSelect, its `seac` glyphs, and
 /// what's cut off its end.
-#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeyedCff {
     /// Its glyphs, `.notdef` among them.
@@ -1093,7 +1089,6 @@ pub struct KeyedCff {
     pub cut: usize,
 }
 
-#[cfg(test)]
 impl KeyedCff {
     /// A name-keyed font of glyphs named by `sids` after `.notdef`, of format 0, in the
     /// Standard Encoding.
@@ -1136,7 +1131,6 @@ impl KeyedCff {
 /// structures in the order header, Name INDEX, Top DICT INDEX, String INDEX, Global
 /// Subr INDEX, CharStrings INDEX, Private DICT, FDSelect, Font DICT INDEX, charset and
 /// encoding, every offset in a DICT five bytes.
-#[cfg(test)]
 pub fn keyed_cff(keys: &KeyedCff) -> Vec<u8> {
     let index = |items: &[Vec<u8>]| -> Vec<u8> {
         if items.is_empty() {
@@ -1349,7 +1343,6 @@ pub fn keyed_cff(keys: &KeyedCff) -> Vec<u8> {
 /// CIDFonts whose CIDs say how a charset is read (`cid-*`, `charset-long`,
 /// `fdselect-*`, `seac-cid`); fonts keyed both ways (`ros-only`, `fdarray-only`); and
 /// OpenType twins of some (`otto-*`), of four glyphs each, with no `cmap`.
-#[cfg(test)]
 pub fn key_programs() -> Vec<(String, Vec<u8>)> {
     // Standard strings' SIDs (Technical Note #5176, Appendix A).
     const A: u16 = 34;

@@ -7,13 +7,17 @@
 //! sink, the same twice, doing no more under smaller caps, and failing only as it's
 //! made to; read as a page's content, the strings it shows in those fonts and in
 //! forms, the same twice and over fonts kept, and less under smaller caps and a
-//! smaller budget; and read as a file, each font in it the same. Built with fuzz/'s
+//! smaller budget; read as a file, each font in it the same; and read as a CFF
+//! program, bare and in an OpenType font, its keys (its glyphs' names, its encoding,
+//! a CIDFont's CIDs and an accented character's components) what cff-font reads, each
+//! glyph one the program has, the same within less or refused for the budget, and
+//! refused a unit of work or a byte of memory short. Built with fuzz/'s
 //! `predefined-cmaps`, a predefined CMap is read from pdf-fonts' bundle; without it,
 //! as pdf-lint's binary is built, as one the build hasn't.
 
 #![no_main]
 
-use pdf_fonts::fuzz::{fonts, names, over, shown, type1, written};
+use pdf_fonts::fuzz::{cff_keys, fonts, names, over, shown, type1, written};
 use pdf_structure::read::Reading;
 use pdf_structure::fuzz::options;
 
@@ -26,4 +30,5 @@ libfuzzer_sys::fuzz_target!(|data: &[u8]| {
     if let Ok(reading) = Reading::open(data, &options()) {
         over(&reading, reading.ids());
     }
+    cff_keys(data);
 });

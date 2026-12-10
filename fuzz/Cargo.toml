@@ -192,11 +192,14 @@
 # standard 14 font, its codes read back as it; `fonts`, its parts read as a font, a
 # program among them; `shown`, the input as a page's content, the strings it shows
 # in those fonts and in forms, the same over fonts kept and less under smaller caps
-# and a smaller budget; and `over`, as a file, each font in it the same; which five
-# stable unit tests (`mutated_seeds_keep_every_promise`,
-# `random_bytes_keep_every_promise`, `the_fonts_among_the_seeds_read`,
-# `the_contents_among_the_seeds_show_strings`,
-# `files_read_alike_through_a_reading_and_a_map`) run;
+# and a smaller budget; `over`, as a file, each font in it the same; and
+# `cff_keys`, the input as a CFF program, bare and in an OpenType font, its keys
+# what cff-font reads, the same within less or refused for the budget, and refused
+# a unit of work or a byte of memory short; which six stable unit tests
+# (`mutated_seeds_keep_every_promise`, `random_bytes_keep_every_promise`,
+# `the_fonts_among_the_seeds_read`, `the_contents_among_the_seeds_show_strings`,
+# `files_read_alike_through_a_reading_and_a_map`,
+# `the_cff_keys_body_keeps_its_promises`) run;
 # `embed` calls `pdf_fonts::fuzz::embed`, its bytes as a TrueType or
 # CFF-outline OpenType program opened for embedding, whole, as one table of a
 # fixture program, or as the `CFF ` table of a program made to fit it, within

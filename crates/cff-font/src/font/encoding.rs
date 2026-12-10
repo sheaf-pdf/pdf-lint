@@ -246,9 +246,12 @@ impl Encoding {
         let mut gids = [None; 256];
         for (code, gid) in (0..=u8::MAX).zip(&mut gids) {
             // A code the encoding doesn't encode has `.notdef`'s SID, which
-            // names GID 0: unencoded either way.
+            // names GID 0 or none: unencoded either way, and not looked up.
             let sid = predefined.sid(code);
-            *gid = charset.sid_to_gid(sid).and_then(NonZeroU16::new);
+            *gid = match sid == Sid::NOTDEF {
+                true => None,
+                false => charset.sid_to_gid(sid).and_then(NonZeroU16::new),
+            };
         }
         Ok(Encoding {
             format: EncodingFormat::Predefined(predefined),

@@ -62,9 +62,28 @@ pub(crate) struct Keys {
 /// Where a glyph's name is: a standard string, by its SID (Appendix A), or a String
 /// INDEX string (§10), at its place in the program's CFF.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Name {
+pub(crate) enum Name {
     Standard(Sid),
     At { at: usize, len: usize },
+}
+
+/// What a CFF program's keys hold, each table as it's kept, for the tests and the fuzz
+/// body to hold to what they promise, and to tell two readings of a program apart.
+#[cfg(any(test, fuzzing))]
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Seen<'k> {
+    /// Whether it's a CIDFont.
+    pub(crate) keyed: bool,
+    /// Each named glyph, in order, and where its name is.
+    pub(crate) names: &'k [(u32, Name)],
+    /// The Adobe charmap of a name-keyed font's encoding, its ID and each code's glyph.
+    pub(crate) encoding: Option<(u16, &'k Codes)>,
+    /// A bare CIDFont's glyph by CID.
+    pub(crate) cids: Option<&'k [Cid]>,
+    /// The glyph each Standard Encoding code names.
+    pub(crate) seac: &'k Seac,
+    /// Whether cff-font told a fault reading it.
+    pub(crate) departs: bool,
 }
 
 /// A row of [`Keys::names`].
@@ -206,13 +225,26 @@ impl Keys {
             }
             None => None,
         };
-        // Each Standard Encoding code's SID, then its glyph.
+        // Each Standard Encoding code's SID, then its glyph. A code the encoding leaves
+        // out has `.notdef`'s, looked up once. Where the font's own encoding is the
+        // Standard Encoding, cff-font looked each code's up as it read it, and gives any
+        // glyph but glyph 0, which a code's SID names only where it's glyph 0's name.
         within.charge_work(256)?;
+        let glyph = |sid: Sid| match keyed {
+            true => charset.cid_to_gid(sid.get()),
+            false => charset.sid_to_gid(sid),
+        };
+        let notdef = glyph(Sid::NOTDEF);
+        let standard = PredefinedEncoding::Standard;
+        let looked_up = (font.encoding())
+            .filter(|encoding| encoding.format() == EncodingFormat::Predefined(standard));
+        let zero = charset.sid(0);
         let seac: Seac = std::array::from_fn(|code| {
-            let sid = PredefinedEncoding::Standard.sid(code as u8);
-            match keyed {
-                true => charset.cid_to_gid(sid.get()),
-                false => charset.sid_to_gid(sid),
+            let sid = standard.sid(code as u8);
+            match looked_up {
+                _ if sid == Sid::NOTDEF => notdef,
+                Some(encoding) => (encoding.gid(code as u8)).or((zero == Some(sid)).then_some(0)),
+                None => glyph(sid),
             }
         });
         let codes = encoding.map_or(0, |_| size_of::<Codes>());
@@ -297,6 +329,19 @@ impl Keys {
     /// Whether cff-font read it past a departure from the note.
     pub(crate) fn departs(&self) -> bool {
         self.departs
+    }
+
+    /// What it holds, each table as it's kept ([`Seen`]).
+    #[cfg(any(test, fuzzing))]
+    pub(crate) fn seen(&self) -> Seen<'_> {
+        Seen {
+            keyed: self.keyed,
+            names: &self.names,
+            encoding: self.encoding.as_ref().map(|(id, codes)| (*id, &**codes)),
+            cids: self.cids.as_deref(),
+            seac: &self.seac,
+            departs: self.departs,
+        }
     }
 }
 

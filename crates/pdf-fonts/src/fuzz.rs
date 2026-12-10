@@ -20,13 +20,17 @@ use pdf_objects::{Dict, Object, ObjectId, Resolve, Rules, Streams, Unreadable, W
 
 use crate::fixture::{
     OpenType, cff_program, cid_cff_program, composite_bomb_program, composite_of_program,
-    doubled_sign_type1_program, heavy_cff_program, loca_past_end_program, long_cff_program,
-    moving_cff_program, opentype_cid_program, opentype_program, rolling_type1_program,
-    truetype_program, type1_accents_program, type1_integers_program, type1_lookups_program,
-    type1_program,
+    doubled_sign_type1_program, heavy_cff_program, key_programs, loca_past_end_program,
+    long_cff_program, moving_cff_program, opentype_cid_program, opentype_program,
+    rolling_type1_program, truetype_program, type1_accents_program, type1_integers_program,
+    type1_lookups_program, type1_program,
 };
 use crate::limits::Caps;
 use crate::predefined::{Collection, scheme};
+#[cfg(feature = "programs")]
+use crate::program::Face;
+#[cfg(feature = "programs")]
+use crate::program::keys::{Name, Seen};
 use crate::type1::{Refusal, scan};
 use crate::{
     Encoding, Error, Fault, FaultKind, Font, Fonts, Shown, Std14, Unread, cp1252, glyph_text,
@@ -1091,7 +1095,8 @@ fn font_fixtures() -> Vec<Vec<u8>> {
     .collect()
 }
 
-/// A font over each of the programs built by hand, simple and a CIDFont's.
+/// A font over each of the programs built by hand, simple and a CIDFont's, and over
+/// each probe of a CFF program's keys ([`key_programs`]).
 fn program_fixtures() -> Vec<Vec<u8>> {
     let names = OpenType {
         post_names: true,
@@ -1139,12 +1144,53 @@ fn program_fixtures() -> Vec<Vec<u8>> {
             b"\0\x01\0\x02",
         ]));
     }
+    // The probes of a CFF program's keys, each as PDFium's cases read it: a name-keyed
+    // one as a symbolic simple font, drawn by the program's own encoding, and a CIDFont,
+    // whose registry and ordering are its first strings, as a CIDFontType0 under
+    // Identity-H, by its CIDs.
+    let descriptor = "/FontDescriptor << /Flags 4 /FontFile3 5 0 R >>";
+    for (_, program) in key_programs() {
+        if !program.windows(13).any(|w| w == b"AdobeIdentity") {
+            let simple = format!("<< /Subtype /Type1 /BaseFont /Fix {descriptor} >>");
+            out.push(parts(&[simple.as_bytes(), b"", b"", b"", &program, b""]));
+            continue;
+        }
+        let descendant =
+            format!("<< /Subtype /CIDFontType0 /BaseFont /Fix /DW 500 {descriptor} >>");
+        out.push(parts(&[
+            b"<< /Subtype /Type0 /Encoding /Identity-H /DescendantFonts [2 0 R] >>",
+            descendant.as_bytes(),
+            b"",
+            b"",
+            &program,
+        ]));
+    }
     out
 }
 
+/// The CFF programs built by hand, each as it is, for [`cff_keys`]: the probes of a
+/// program's keys ([`key_programs`]), and the fixtures', bare and in OpenType fonts.
+fn cff_fixtures() -> Vec<Vec<u8>> {
+    let names = OpenType {
+        post_names: true,
+        cmap: false,
+    };
+    let fixtures = [
+        cff_program(),
+        cid_cff_program(),
+        opentype_program(names),
+        opentype_cid_program(names),
+        heavy_cff_program(4),
+        moving_cff_program(3),
+        long_cff_program(8),
+    ];
+    let probes = key_programs().into_iter().map(|(_, program)| program);
+    probes.chain(fixtures).collect()
+}
+
 /// What the fuzzer begins from, and the tests run on: Type 1 programs, as written
-/// and in a PFB's segments, integers in a row, names of each kind, and a font of each
-/// kind in its parts.
+/// and in a PFB's segments, integers in a row, names of each kind, a font of each
+/// kind in its parts, and CFF programs as they are.
 pub fn fixtures() -> Vec<Vec<u8>> {
     let program = type1_program();
     let eexec = program.windows(6).position(|w| w == b"eexec\n").unwrap() + 6;
@@ -1180,6 +1226,7 @@ pub fn fixtures() -> Vec<Vec<u8>> {
     .into_iter()
     .chain(font_fixtures())
     .chain(content_fixtures())
+    .chain(cff_fixtures())
     .collect()
 }
 
@@ -1893,6 +1940,264 @@ fn read_back(
     font
 }
 
+/// The work a CFF program is opened within as an input's last byte picks
+/// ([`keys_bounds`]): 2^20 units, far more than the programs built by hand take, each
+/// under 900; 1,024, which opens each of them; 512, which opens each CIDFont, whose
+/// keys have no encoding, and no name-keyed font; and 256, which opens none.
+#[cfg(feature = "programs")]
+const KEYS_WORKS: [u64; 4] = [1 << 20, 1 << 10, 1 << 9, 1 << 8];
+
+/// The memory a CFF program is opened within as an input's last byte picks
+/// ([`keys_bounds`]): a MiB; 8 KiB, which opens each of the programs built by hand, the
+/// most some 6 KiB as they're read; 4 KiB, which opens each name-keyed one and some
+/// CIDFonts, whose reading holds more; and 1 KiB, which opens none.
+#[cfg(feature = "programs")]
+const KEYS_MEMORIES: [usize; 4] = [1 << 20, 1 << 13, 1 << 12, 1 << 10];
+
+/// The small bounds a CFF program is opened within ([`cff_keys`]) as `mode`, an input's
+/// last byte, picks: its two lowest bits the work ([`KEYS_WORKS`]) and the two above
+/// them the memory ([`KEYS_MEMORIES`]), each the first the most.
+#[cfg(feature = "programs")]
+fn keys_bounds(mode: u8) -> Bounds {
+    let level = |shift: u8| usize::from((mode >> shift) & 3);
+    Bounds::DEFAULT
+        .with_work(KEYS_WORKS[level(0)])
+        .with_memory(KEYS_MEMORIES[level(2)])
+}
+
+/// `data` as a CFF program, its keys read as it's opened ([`Face::open`]): bare, and as
+/// the `CFF ` table of an OpenType font of four glyphs around it, with no `cmap`
+/// ([`opentype`](crate::fixture::opentype)), each within the default bounds and within
+/// the small ones its last byte picks ([`keys_bounds`]), every promise held
+/// ([`a_cff_program`]). Bytes whose first isn't a CFF's major version, 1, are neither,
+/// and are opened only where they're an OpenType font, as its own program. How many of
+/// its programs opened within the small bounds.
+#[cfg(feature = "programs")]
+pub fn cff_keys(data: &[u8]) -> usize {
+    let small = [keys_bounds(data.last().copied().unwrap_or(0))];
+    let opened = keys_within(data, &small);
+    opened
+        .iter()
+        .flatten()
+        .filter(|opened| opened.is_ok())
+        .count()
+}
+
+/// [`cff_keys`] within each of `smalls`: what each of `data`'s programs came to within
+/// each.
+#[cfg(feature = "programs")]
+fn keys_within(data: &[u8], smalls: &[Bounds]) -> Vec<Vec<Result<(), Refusal>>> {
+    if data.first() != Some(&1) {
+        return match data.starts_with(b"OTTO") || data.starts_with(b"ttcf") {
+            true => vec![a_cff_program(data, smalls)],
+            false => Vec::new(),
+        };
+    }
+    let of = OpenType {
+        post_names: false,
+        cmap: false,
+    };
+    let otto = crate::fixture::opentype(data.to_vec(), of);
+    vec![a_cff_program(data, smalls), a_cff_program(&otto, smalls)]
+}
+
+/// `program` opened as a font's program ([`Face::open`]), every promise held. It never
+/// panics. Within any bounds it spends no more than they hold; refused, it holds no
+/// memory, and refused for the work, it has spent all of it ([`opened`]). Read as a
+/// font's `/FontFile3`, it's read the same with a sink and with none, and as it was
+/// opened, told so ([`told_alike`]). Within each of `smalls` it opens as within the
+/// default bounds, charged the same, or is refused as it was there, charged the same,
+/// or for the budget. Opened as a CFF program, its keys are what cff-font reads of it
+/// ([`as_its_font`]); within the work it spent it opens the same, charged the same, and
+/// a unit short it's refused for the work; and a byte short of the memory its keys
+/// hold, it's refused for the memory. What it came to within each of `smalls`.
+#[cfg(feature = "programs")]
+fn a_cff_program(program: &[u8], smalls: &[Bounds]) -> Vec<Result<(), Refusal>> {
+    let (face, used) = opened(program, Bounds::DEFAULT);
+    told_alike(program, &face);
+    let mut came = Vec::new();
+    for &small in smalls {
+        let (under, under_used) = opened(program, small);
+        match (&face, &under) {
+            (_, Err(Refusal::Capped | Refusal::Budget(_))) => {}
+            (Ok(_), Ok(_)) => {
+                assert_eq!(seen_of(&under), seen_of(&face));
+                assert_eq!(under_used, used);
+            }
+            (Err(refused), Err(Refusal::Malformed)) => {
+                assert_eq!(*refused, Refusal::Malformed);
+                assert_eq!(under_used, used);
+            }
+            _ => panic!(
+                "within {small:?}, {:?}, where it was {:?}",
+                under.as_ref().err(),
+                face.as_ref().err()
+            ),
+        }
+        came.push(under.map(|_| ()));
+    }
+    let Some((keys, cff)) = face.as_ref().ok().and_then(Face::keys) else {
+        return came;
+    };
+    let seen = keys.seen();
+    as_its_font(&seen, cff, face.as_ref().is_ok_and(|face| !face.is_sfnt()));
+    let (memory, work) = used;
+    assert!(memory > 0 && work > 0, "{used:?}");
+    let (just, just_used) = opened(program, Bounds::DEFAULT.with_work(work));
+    assert_eq!((seen_of(&just), just_used), (Some(seen), used));
+    let (short, _) = opened(program, Bounds::DEFAULT.with_work(work - 1));
+    assert_eq!(short.as_ref().err(), Some(&Refusal::Capped));
+    let (less, _) = opened(program, Bounds::DEFAULT.with_memory(memory - 1));
+    let less = less.as_ref().err();
+    assert!(
+        matches!(
+            less,
+            Some(Refusal::Budget(
+                pdf_objects::limits::BudgetExhausted::Memory { .. }
+            ))
+        ),
+        "{less:?}"
+    );
+    came
+}
+
+/// `program` opened within `bounds` ([`Face::open`]), and what it spent of them, its
+/// memory and its work: no more than they hold; refused, none of the memory, and
+/// refused for the work, all of it.
+#[cfg(feature = "programs")]
+fn opened(program: &[u8], bounds: Bounds) -> (Result<Face, Refusal>, (usize, u64)) {
+    let mut budget = bounds.budget();
+    let face = Face::open(program.to_vec(), b"Fix", &Caps::DEFAULT, &mut budget);
+    let used = spent(&budget);
+    assert!(used.0 <= bounds.memory && used.1 <= bounds.work, "{used:?}");
+    match &face {
+        Ok(_) => {}
+        Err(Refusal::Capped) => assert_eq!(used, (0, bounds.work)),
+        Err(refused) => assert_eq!(used.0, 0, "{refused:?}"),
+    }
+    (face, used)
+}
+
+/// What `face`'s keys hold, where it opened as a CFF program.
+#[cfg(feature = "programs")]
+fn seen_of(face: &Result<Face, Refusal>) -> Option<Seen<'_>> {
+    let (keys, _) = face.as_ref().ok()?.keys()?;
+    Some(keys.seen())
+}
+
+/// `program` as a symbolic simple font's `/FontFile3`, read within the default bounds
+/// with a sink and with none: the same font, charged the same, its cost what's charged
+/// to the memory; or the same error, nothing charged. Its program is read where `face`,
+/// its opening alone, opened, and refused as that was; `ProgramDeparture` is told once
+/// where the face departs, and never else.
+#[cfg(feature = "programs")]
+fn told_alike(program: &[u8], face: &Result<Face, Refusal>) {
+    let font = dict! {
+        "Subtype" => Object::name("Type1"), "BaseFont" => Object::name("Fix"),
+        "FontDescriptor" => dict! { "Flags" => 4, "FontFile3" => Object::reference(5) },
+    };
+    let stream = Stream::new(dict! {}, program.to_vec());
+    let objects = BTreeMap::from([
+        (ObjectId::new(1, 0), Object::from(font)),
+        (ObjectId::new(5, 0), Object::from(stream)),
+    ]);
+    let dict = objects[&ObjectId::new(1, 0)].as_dict().unwrap();
+    let (mut quiet, mut heard) = (Budget::default(), Budget::default());
+    let unheard = Font::read(Map(&objects), dict, Rules::Pdfium, &mut quiet, &mut ());
+    let mut told: Vec<(Place, Fault)> = Vec::new();
+    let read = Font::read(Map(&objects), dict, Rules::Pdfium, &mut heard, &mut told);
+    assert_eq!(said(&read), said(&unheard));
+    assert_eq!(spent(&heard), spent(&quiet));
+    match &read {
+        Ok(font) => assert_eq!(heard.memory_used(), font.cost()),
+        Err(_) => assert_eq!(spent(&heard), (0, 0)),
+    }
+    let program = read.as_ref().map(Font::program);
+    match face {
+        Ok(_) => assert_eq!(program, Ok(crate::FontProgram::Read)),
+        Err(Refusal::Malformed) => assert_eq!(program, Ok(crate::FontProgram::Malformed)),
+        Err(Refusal::Capped) => assert_eq!(program, Ok(crate::FontProgram::Capped)),
+        Err(Refusal::Budget(_)) => assert!(matches!(program, Err(Error::Budget(_)))),
+    }
+    let departs = told.iter().filter(|(_, f)| *f == Fault::ProgramDeparture);
+    let departs = departs.count();
+    assert_eq!(departs, usize::from(face.as_ref().is_ok_and(Face::departs)));
+}
+
+/// `seen`, the keys read of `cff` (bare where `bare` says), against cff-font's own
+/// reading of it as PDFium's, within the default bounds: a CIDFont where that is one,
+/// departing where it told a fault; each glyph's name its glyph's, a standard string or
+/// one within `cff`, a name-keyed glyph's by its SID and a CIDFont's by its CID read as
+/// one, but a bare CIDFont's, which have none; an encoding for a name-keyed font alone,
+/// its ID one of Adobe's three; a bare CIDFont's table of CIDs, each its first glyph,
+/// and none else; each Standard Encoding code's component the first glyph named by
+/// its SID, a CIDFont's given it as a CID; and every code's, CID's and component's
+/// glyph one the font has.
+#[cfg(feature = "programs")]
+fn as_its_font(seen: &Seen<'_>, cff: &[u8], bare: bool) {
+    use cff_font::{FontSet, Reading, Sid};
+    let mut within = cff_font::Budget::new(crate::cff::limits(&Budget::default()));
+    let mut first = None;
+    let set = FontSet::read(cff, &mut within, &mut first).expect("its keys were read");
+    let font = set.font_as(0, Reading::Pdfium, &mut within, &mut first);
+    let font = font.expect("its keys were read");
+    let (charset, glyphs) = (font.charset(), font.glyph_count());
+    assert_eq!(seen.keyed, font.is_cid());
+    assert_eq!(seen.departs, first.is_some());
+    let by_cid = bare && seen.keyed;
+    let name = |gid: u16| match (by_cid, seen.keyed) {
+        (true, _) => None,
+        (false, true) => font.string(Sid::new(charset.cid(gid)?)),
+        (false, false) => font.glyph_name(gid),
+    };
+    let gids = 0..u16::try_from(glyphs).unwrap_or(u16::MAX);
+    let named: Vec<(u32, &[u8])> = gids
+        .filter_map(|gid| Some((u32::from(gid), name(gid)?)))
+        .collect();
+    let kept: Vec<(u32, &[u8])> = (seen.names.iter())
+        .map(|&(gid, name)| match name {
+            Name::Standard(sid) => (gid, sid.standard().expect("a standard string")),
+            Name::At { at, len } => {
+                let name = cff.get(at..at.saturating_add(len));
+                (gid, name.expect("a name within the program"))
+            }
+        })
+        .collect();
+    assert_eq!(kept, named);
+    let below = |gid: u32| usize::try_from(gid).is_ok_and(|gid| gid < glyphs);
+    match seen.encoding {
+        Some((id, codes)) => {
+            assert!(!seen.keyed && id <= 2, "{id}");
+            assert!(codes.iter().all(|&gid| below(gid)), "{codes:?}");
+        }
+        None => assert!(seen.keyed),
+    }
+    match seen.cids {
+        Some(cids) => {
+            assert!(by_cid && cids.len() <= 1 << 16);
+            assert!(
+                cids.last().is_some_and(Option::is_some),
+                "to the last CID given"
+            );
+            for (cid, &gid) in cids.iter().enumerate() {
+                assert_eq!(gid, charset.cid_to_gid(cid as u16), "CID {cid}");
+                assert!(gid.is_none_or(|gid| below(gid.into())));
+            }
+        }
+        None => assert!(!by_cid),
+    }
+    for (code, &gid) in seen.seac.iter().enumerate() {
+        let sid = cff_font::PredefinedEncoding::Standard.sid(code as u8);
+        let first = match seen.keyed {
+            true => charset.cid_to_gid(sid.get()),
+            false => charset.sid_to_gid(sid),
+        };
+        assert_eq!(gid, first, "code {code}'s component");
+        assert!(gid.is_none_or(|gid| below(gid.into())));
+    }
+    font.release(&mut within);
+}
+
 #[cfg(test)]
 mod tests {
     use pdf_fixtures::fixture::{self, Body, Xref};
@@ -2082,6 +2387,64 @@ mod tests {
         assert_eq!(read.unwrap().program(), crate::FontProgram::Capped);
         let told: Vec<Fault> = told.into_iter().map(|(_, fault)| fault).collect();
         assert_eq!(told, [Fault::ProgramCapped]);
+    }
+
+    /// The CFF keys body ([`cff_keys`]) keeps every promise on the CFF programs built by
+    /// hand, the probes of a program's keys among them, and on an accented character's
+    /// font, within each of the sixteen small bounds an input's last byte picks, which
+    /// come to each outcome: opened, refused as malformed, and refused for the work and
+    /// for the memory, as [`KEYS_WORKS`] and [`KEYS_MEMORIES`] say; and on their bytes
+    /// changed.
+    #[cfg(feature = "programs")]
+    #[test]
+    fn the_cff_keys_body_keeps_its_promises() {
+        let smalls: Vec<Bounds> = (0..16).map(keys_bounds).collect();
+        let (mut came, mut opened_in) = ([0; 4], [0; 16]);
+        let programs = cff_fixtures()
+            .into_iter()
+            .chain([crate::fixture::seac_cff_program(8)]);
+        let programs: Vec<Vec<u8>> = programs.collect();
+        for program in &programs {
+            for outcomes in keys_within(program, &smalls) {
+                // What opens within the most of each opens within 1,024 units of work and
+                // 8 KiB, and nothing within the least work or the least memory.
+                assert_eq!(outcomes[0b0101].is_ok(), outcomes[0].is_ok());
+                assert!(outcomes[0b0011].is_err() && outcomes[0b1100].is_err());
+                for (mode, outcome) in outcomes.into_iter().enumerate() {
+                    opened_in[mode] += usize::from(outcome.is_ok());
+                    came[match outcome {
+                        Ok(()) => 0,
+                        Err(Refusal::Malformed) => 1,
+                        Err(Refusal::Capped) => 2,
+                        Err(Refusal::Budget(_)) => 3,
+                    }] += 1;
+                }
+            }
+        }
+        assert!(came.iter().all(|&n| n > 0), "{came:?}");
+        // Some, not all, within 512 units of work, and within 4 KiB.
+        for some in [0b0010, 0b1000] {
+            assert!(
+                (1..opened_in[0]).contains(&opened_in[some]),
+                "{opened_in:?}"
+            );
+        }
+        let mut random = generator(0xCFF_4E75);
+        let mut opened = 0;
+        for program in &programs {
+            for _ in 0..8 {
+                let mut data = program.clone();
+                for _ in 0..1 + random() % 4 {
+                    let at = random() % data.len();
+                    data[at] = random() as u8;
+                }
+                if random().is_multiple_of(4) {
+                    data.truncate(random() % data.len());
+                }
+                opened += cff_keys(&data);
+            }
+        }
+        assert!(opened > 0);
     }
 
     #[test]

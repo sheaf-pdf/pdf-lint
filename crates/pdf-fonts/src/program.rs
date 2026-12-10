@@ -382,7 +382,7 @@ impl Face {
 
     /// A CFF program's keys, and the CFF they were read from, the program or an
     /// OpenType font's `CFF ` table; None for a program of another format.
-    fn keys(&self) -> Option<(&Keys, &[u8])> {
+    pub(crate) fn keys(&self) -> Option<(&Keys, &[u8])> {
         let Format::Cff { at, len, .. } = self.format else {
             return None;
         };

@@ -296,10 +296,17 @@ impl Charset {
         };
         // A fault-only walk of what the first read, skipped where the sink
         // wants none: each glyph's name held to its kind, and to the inverse.
+        // The inverse holds each glyph the walk gives, `.notdef` with them,
+        // sorted, so where no name in it is given two glyphs, each glyph is
+        // its name's first, and isn't looked up.
         if faults.wants() {
+            let repeated = (charset.by_key.windows(2)).any(|rows| rows[0].0 == rows[1].0);
             for run in runs.map_while(Result::ok) {
                 for (gid, key) in run.named(glyphs) {
-                    let first = charset.gid(key);
+                    let first = match repeated {
+                        true => charset.gid(key),
+                        false => u16::try_from(gid).ok(),
+                    };
                     names.faults(key, gid, first, place(run.at), faults);
                 }
             }
