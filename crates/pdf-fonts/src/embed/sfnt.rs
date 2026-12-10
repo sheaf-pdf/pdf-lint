@@ -75,14 +75,17 @@ impl<'a> Tables<'a> {
         Ok(Tables { data, records })
     }
 
+    /// Whether its directory lists a table tagged `tag`, whatever its record says.
+    fn listed(&self, tag: &[u8; 4]) -> Option<usize> {
+        self.records
+            .binary_search_by(|record| record.tag().to_be_bytes().cmp(tag))
+            .ok()
+    }
+
     /// The table tagged `tag`, and where it begins in the program: none where it's
     /// missing or its record reaches past the program.
     fn table(&self, tag: &[u8; 4]) -> Option<(usize, &'a [u8])> {
-        let at = self
-            .records
-            .binary_search_by(|record| record.tag().to_be_bytes().cmp(tag))
-            .ok()?;
-        let record = &self.records[at];
+        let record = &self.records[self.listed(tag)?];
         let start = record.offset() as usize;
         let end = start.checked_add(record.length() as usize)?;
         Some((start, self.data.get(start..end)?))
@@ -90,7 +93,8 @@ impl<'a> Tables<'a> {
 
     /// Whose its outlines are: TrueType's where it has a `glyf` table, whatever else it
     /// has, as the subsetter tells them; else CFF's where it has a `CFF ` table, and
-    /// where that is. Refused where they're CFF2's or bitmaps alone, or it has none.
+    /// where that is. Refused where they're CFF2's or bitmaps alone, or it has none,
+    /// and where its `CFF ` reaches past the program, as one cut short does.
     pub(super) fn outlines(&self) -> Result<Kind, Error> {
         let has = |tag| self.table(tag).is_some();
         if has(b"glyf") {
@@ -99,6 +103,9 @@ impl<'a> Tables<'a> {
         if let Some((at, cff)) = self.table(b"CFF ") {
             let len = cff.len();
             return Ok(Kind::Cff { at, len });
+        }
+        if self.listed(b"CFF ").is_some() {
+            return Err(Error::Malformed { table: "CFF " });
         }
         match () {
             () if has(b"CFF2") => Err(Error::Outlines(Outlines::Cff2)),

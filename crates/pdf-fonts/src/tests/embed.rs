@@ -381,8 +381,8 @@ fn a_face_two_lists_put_apart_is_refused() {
 }
 
 /// A program whose outlines are neither TrueType's nor CFF's is refused, saying whose
-/// they are; one with none at all lacks its `glyf`; and one whose `CFF ` doesn't read
-/// is malformed.
+/// they are; one with none at all lacks its `glyf`; and one whose `CFF ` doesn't read,
+/// or is cut short, is malformed.
 #[test]
 fn outlines_other_than_truetypes_or_cffs_are_refused() {
     let font = font::sample(1000);
@@ -412,6 +412,19 @@ fn outlines_other_than_truetypes_or_cffs_are_refused() {
     // A `CFF ` beside a `glyf`: TrueType's, as the subsetter takes it.
     let both = with(&font, b"CFF ", vec![1, 0, 4, 4]);
     assert!(Program::open(both, 0).is_ok());
+    // A program cut short within its `CFF `, whose record then reaches past it: its
+    // `CFF ` malformed, not a `glyf` it never had.
+    let cff = font.build_cff(Cff {
+        keying: CffKeying::Names,
+        subrs: false,
+    });
+    let Kind::Cff { at, len } = Program::open(cff.clone(), 0).unwrap().outlines else {
+        panic!("a CFF program");
+    };
+    for end in [at + len - 1, at + len / 2, at + 1] {
+        let short = Program::open(cff[..end].to_vec(), 0).unwrap_err();
+        assert_eq!(short, Error::Malformed { table: "CFF " }, "{end}");
+    }
     assert_eq!(
         Error::Outlines(Outlines::Cff2).to_string(),
         "the font program's outlines are CFF2, which aren't embedded"
