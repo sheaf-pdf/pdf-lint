@@ -152,7 +152,7 @@ Run development checks via [`just`](justfile):
 | `just doc` | Build rustdoc with `RUSTDOCFLAGS="-D warnings"` across feature combinations. |
 | `just test-pdfium` | Verify generated cases, doc build pins, CMYK LUT, and live PDFium (`chromium/8152`) suites. |
 | `just test-qpdf` | Run ignored cross-checks against pinned `qpdf` 12.4.2. |
-| `just api` | Hold `pdf-lint`'s public API to `crates/pdf-lint/api.txt`, and to naming no other crate's items (requires `cargo-public-api` 0.52.0 and `nightly-2026-10-16`; not part of `just ci`). |
+| `just api` | Hold `pdf-lint`'s public API, its types' derived impls among it, to `crates/pdf-lint/api.txt`, and to naming no other crate's items (requires `cargo-public-api` 0.52.0 and `nightly-2026-10-16`; not part of `just ci`). |
 | `just fuzz <target>` | Run libFuzzer target on nightly (see `fuzz/Cargo.toml`). |
 | `just ci` | Full local CI suite (requires `cargo-nextest`, Rust 1.92, nightly `rust-src`, and cross targets). |
 
@@ -176,5 +176,7 @@ Several automated tests enforce strict consistency across code and documentation
    Every member takes the workspace's lints (`[lints] workspace = true`): no unsafe code, every public item documented and with a `Debug`, and no library printing or leaving a `dbg!` (a test may; `pdf-lint`'s binary allows its stderr where it writes it). `just zero-io` denies the zero-io crates' libraries the calls and types `ci/zero-io/clippy.toml` lists, with default features, with every feature, and as the fuzz targets build them.
 8. **Fault kinds & finding codes (`kinds!`, `crates/pdf-lint/codes.txt`):**
    A variant added to a fault enum `pdf-lint` reads (`pdf-color`'s, `pdf-fonts`', `pdf-semantics`' and `pdf-content-streams`' `Fault`, the last's `ErrorKind`, `pdf-linearize`'s `check::Finding`, `pdf-structure`'s `read::Fault` and `write::KeptOut`) doesn't build until it's in that crate's `kinds!` list, with its name, its variant's in kebab case (`each_kind_is_named_as_its_variant`). It then fails `pdf-lint`'s `check::code::tests::every_kind_of_every_crates_faults_is_placed` until the check's placement for that enum names it (`placement`, `stop_placement`, `read_placement`, `packed_placement`), and, where the placement makes a finding of it, `the_codes_are_those_listed` until `crates/pdf-lint/codes.txt` has its code: the test prints the list as it is now, which is the file's new text. The list is `Code::all()`'s; a code renamed or gone is a breaking change of `pdf-lint`'s, said in its CHANGELOG.
-9. **MSRV & Workspace Dependencies:**
+9. **`pdf-lint`'s API list (`just api`, `crates/pdf-lint/api.txt`):**
+   A public item or a derive added to, changed in or taken from `pdf-lint`'s library fails CI's Published API job until the list is taken again (`just api-list > crates/pdf-lint/api.txt`, with `cargo-public-api` 0.52.0 on `nightly-2026-10-16`), and an item of another crate in the API fails it whatever the list says.
+10. **MSRV & Workspace Dependencies:**
    Published library crates target **`rust-version = "1.92"`**. Pre-release crates in `[workspace.dependencies]` use exact version pins (`=0.1.0-alpha.N`), and `just _package` enforces a strict allowlist of packaged files (`src/**/*.rs`, `README.md`, `CHANGELOG.md`, `Cargo.toml`, `Cargo.lock`, plus `pdf-fonts` assets and `pdf-arlington`'s build script and model files).

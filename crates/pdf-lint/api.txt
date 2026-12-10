@@ -30,6 +30,17 @@ pub pdf_lint::allowance::AllowanceError::Table::table: alloc::string::String
 pub pdf_lint::allowance::AllowanceError::Version
 pub pdf_lint::allowance::AllowanceError::Version::line: usize
 pub pdf_lint::allowance::AllowanceError::Version::version: alloc::string::String
+impl core::clone::Clone for pdf_lint::allowance::AllowanceError
+pub fn pdf_lint::allowance::AllowanceError::clone(&self) -> Self
+impl core::cmp::Eq for pdf_lint::allowance::AllowanceError
+impl core::cmp::PartialEq for pdf_lint::allowance::AllowanceError
+pub fn pdf_lint::allowance::AllowanceError::eq(&self, &Self) -> bool
+impl core::error::Error for pdf_lint::allowance::AllowanceError
+impl core::fmt::Debug for pdf_lint::allowance::AllowanceError
+pub fn pdf_lint::allowance::AllowanceError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for pdf_lint::allowance::AllowanceError
+pub fn pdf_lint::allowance::AllowanceError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for pdf_lint::allowance::AllowanceError
 #[non_exhaustive] pub enum pdf_lint::allowance::ReadError
 pub pdf_lint::allowance::ReadError::Parse
 pub pdf_lint::allowance::ReadError::Parse::error: pdf_lint::allowance::AllowanceError
@@ -37,6 +48,12 @@ pub pdf_lint::allowance::ReadError::Parse::path: std::path::PathBuf
 pub pdf_lint::allowance::ReadError::Read
 pub pdf_lint::allowance::ReadError::Read::error: core::io::error::Error
 pub pdf_lint::allowance::ReadError::Read::path: std::path::PathBuf
+impl core::error::Error for pdf_lint::allowance::ReadError
+pub fn pdf_lint::allowance::ReadError::source(&self) -> core::option::Option<&(dyn core::error::Error + 'static)>
+impl core::fmt::Debug for pdf_lint::allowance::ReadError
+pub fn pdf_lint::allowance::ReadError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for pdf_lint::allowance::ReadError
+pub fn pdf_lint::allowance::ReadError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 #[non_exhaustive] pub struct pdf_lint::allowance::Allowance
 pub pdf_lint::allowance::Allowance::file: core::option::Option<alloc::string::String>
 pub pdf_lint::allowance::Allowance::from: core::option::Option<pdf_lint::Version>
@@ -45,6 +62,14 @@ pub pdf_lint::allowance::Allowance::line: usize
 pub pdf_lint::allowance::Allowance::reason: alloc::string::String
 pub pdf_lint::allowance::Allowance::rule: pdf_lint::check::Rule
 pub pdf_lint::allowance::Allowance::table: alloc::string::String
+impl core::clone::Clone for pdf_lint::allowance::Allowance
+pub fn pdf_lint::allowance::Allowance::clone(&self) -> Self
+impl core::cmp::Eq for pdf_lint::allowance::Allowance
+impl core::cmp::PartialEq for pdf_lint::allowance::Allowance
+pub fn pdf_lint::allowance::Allowance::eq(&self, &Self) -> bool
+impl core::fmt::Debug for pdf_lint::allowance::Allowance
+pub fn pdf_lint::allowance::Allowance::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for pdf_lint::allowance::Allowance
 pub struct pdf_lint::allowance::Allowances
 impl pdf_lint::allowance::Allowances
 pub fn pdf_lint::allowance::Allowances::allows(&self, &pdf_lint::check::Finding, pdf_lint::Version, core::option::Option<&str>) -> core::option::Option<&pdf_lint::allowance::Allowance>
@@ -52,10 +77,16 @@ pub fn pdf_lint::allowance::Allowances::parse(&str, &pdf_lint::Model) -> core::r
 pub fn pdf_lint::allowance::Allowances::read(&std::path::Path, &pdf_lint::Model) -> core::result::Result<pdf_lint::allowance::Allowances, pdf_lint::allowance::ReadError>
 pub fn pdf_lint::allowance::Allowances::rows(&self) -> pdf_lint::allowance::Rows<'_>
 pub fn pdf_lint::allowance::Allowances::unused(&self) -> alloc::vec::Vec<&pdf_lint::allowance::Allowance>
+impl core::fmt::Debug for pdf_lint::allowance::Allowances
+pub fn pdf_lint::allowance::Allowances::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub struct pdf_lint::allowance::Rows<'a>
 impl core::iter::traits::exact_size::ExactSizeIterator for pdf_lint::allowance::Rows<'_>
 pub fn pdf_lint::allowance::Rows<'_>::len(&self) -> usize
 impl core::iter::traits::marker::FusedIterator for pdf_lint::allowance::Rows<'_>
+impl<'a> core::clone::Clone for pdf_lint::allowance::Rows<'a>
+pub fn pdf_lint::allowance::Rows<'a>::clone(&self) -> Self
+impl<'a> core::fmt::Debug for pdf_lint::allowance::Rows<'a>
+pub fn pdf_lint::allowance::Rows<'a>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl<'a> core::iter::traits::double_ended::DoubleEndedIterator for pdf_lint::allowance::Rows<'a>
 pub fn pdf_lint::allowance::Rows<'a>::next_back(&mut self) -> core::option::Option<&'a pdf_lint::allowance::Allowance>
 pub fn pdf_lint::allowance::Rows<'a>::rfold<B, F: core::ops::function::FnMut(B, &'a pdf_lint::allowance::Allowance) -> B>(self, B, F) -> B
@@ -73,8 +104,22 @@ pub pdf_lint::check::Class::Second
 pub pdf_lint::check::Class::Third
 impl pdf_lint::check::Class
 pub fn pdf_lint::check::Class::of(&[u8]) -> pdf_lint::check::Class
+impl core::clone::Clone for pdf_lint::check::Class
+pub fn pdf_lint::check::Class::clone(&self) -> Self
+impl core::cmp::Eq for pdf_lint::check::Class
+impl core::cmp::Ord for pdf_lint::check::Class
+pub fn pdf_lint::check::Class::cmp(&self, &Self) -> core::cmp::Ordering
+impl core::cmp::PartialEq for pdf_lint::check::Class
+pub fn pdf_lint::check::Class::eq(&self, &Self) -> bool
+impl core::cmp::PartialOrd for pdf_lint::check::Class
+pub fn pdf_lint::check::Class::partial_cmp(&self, &Self) -> core::option::Option<core::cmp::Ordering>
+impl core::fmt::Debug for pdf_lint::check::Class
+pub fn pdf_lint::check::Class::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::fmt::Display for pdf_lint::check::Class
 pub fn pdf_lint::check::Class::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for pdf_lint::check::Class
+pub fn pdf_lint::check::Class::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::StructuralPartialEq for pdf_lint::check::Class
 #[non_exhaustive] pub enum pdf_lint::check::ExemptError
 pub pdf_lint::check::ExemptError::Again
 pub pdf_lint::check::ExemptError::Again::line: usize
@@ -90,11 +135,30 @@ pub pdf_lint::check::ExemptError::Name::written: alloc::string::String
 pub pdf_lint::check::ExemptError::Nul
 pub pdf_lint::check::ExemptError::Nul::line: usize
 pub pdf_lint::check::ExemptError::Nul::written: alloc::string::String
+impl core::clone::Clone for pdf_lint::check::ExemptError
+pub fn pdf_lint::check::ExemptError::clone(&self) -> Self
+impl core::cmp::Eq for pdf_lint::check::ExemptError
+impl core::cmp::PartialEq for pdf_lint::check::ExemptError
+pub fn pdf_lint::check::ExemptError::eq(&self, &Self) -> bool
+impl core::error::Error for pdf_lint::check::ExemptError
+impl core::fmt::Debug for pdf_lint::check::ExemptError
+pub fn pdf_lint::check::ExemptError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for pdf_lint::check::ExemptError
+pub fn pdf_lint::check::ExemptError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for pdf_lint::check::ExemptError
 pub enum pdf_lint::check::Hold
 pub pdf_lint::check::Hold::All(pdf_lint::check::Made)
 pub pdf_lint::check::Hold::Only(alloc::collections::btree::map::BTreeMap<pdf_lint::ObjectRef, pdf_lint::check::Made>)
 impl pdf_lint::check::Hold
 pub fn pdf_lint::check::Hold::parse(&str) -> core::result::Result<pdf_lint::check::Hold, pdf_lint::check::HoldError>
+impl core::clone::Clone for pdf_lint::check::Hold
+pub fn pdf_lint::check::Hold::clone(&self) -> Self
+impl core::cmp::Eq for pdf_lint::check::Hold
+impl core::cmp::PartialEq for pdf_lint::check::Hold
+pub fn pdf_lint::check::Hold::eq(&self, &Self) -> bool
+impl core::fmt::Debug for pdf_lint::check::Hold
+pub fn pdf_lint::check::Hold::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for pdf_lint::check::Hold
 #[non_exhaustive] pub enum pdf_lint::check::HoldError
 pub pdf_lint::check::HoldError::Again
 pub pdf_lint::check::HoldError::Again::id: pdf_lint::ObjectRef
@@ -112,6 +176,18 @@ pub pdf_lint::check::HoldError::Number::line: usize
 pub pdf_lint::check::HoldError::Number::number: alloc::string::String
 pub pdf_lint::check::HoldError::Words
 pub pdf_lint::check::HoldError::Words::line: usize
+impl core::clone::Clone for pdf_lint::check::HoldError
+pub fn pdf_lint::check::HoldError::clone(&self) -> Self
+impl core::cmp::Eq for pdf_lint::check::HoldError
+impl core::cmp::PartialEq for pdf_lint::check::HoldError
+pub fn pdf_lint::check::HoldError::eq(&self, &Self) -> bool
+impl core::error::Error for pdf_lint::check::HoldError
+pub fn pdf_lint::check::HoldError::source(&self) -> core::option::Option<&(dyn core::error::Error + 'static)>
+impl core::fmt::Debug for pdf_lint::check::HoldError
+pub fn pdf_lint::check::HoldError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for pdf_lint::check::HoldError
+pub fn pdf_lint::check::HoldError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for pdf_lint::check::HoldError
 #[non_exhaustive] pub enum pdf_lint::check::Linearized
 pub pdf_lint::check::Linearized::Fails
 pub pdf_lint::check::Linearized::Holds
@@ -120,15 +196,44 @@ pub pdf_lint::check::Linearized::Updated
 pub pdf_lint::check::Linearized::Updated::held: bool
 impl pdf_lint::check::Linearized
 pub const fn pdf_lint::check::Linearized::name(self) -> &'static str
+impl core::clone::Clone for pdf_lint::check::Linearized
+pub fn pdf_lint::check::Linearized::clone(&self) -> Self
+impl core::cmp::Eq for pdf_lint::check::Linearized
+impl core::cmp::PartialEq for pdf_lint::check::Linearized
+pub fn pdf_lint::check::Linearized::eq(&self, &Self) -> bool
+impl core::fmt::Debug for pdf_lint::check::Linearized
+pub fn pdf_lint::check::Linearized::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for pdf_lint::check::Linearized
+impl core::marker::StructuralPartialEq for pdf_lint::check::Linearized
 pub enum pdf_lint::check::Made
 pub pdf_lint::check::Made::Built
 pub pdf_lint::check::Made::Merged
 impl pdf_lint::check::Made
 pub const fn pdf_lint::check::Made::name(self) -> &'static str
+impl core::clone::Clone for pdf_lint::check::Made
+pub fn pdf_lint::check::Made::clone(&self) -> Self
+impl core::cmp::Eq for pdf_lint::check::Made
+impl core::cmp::Ord for pdf_lint::check::Made
+pub fn pdf_lint::check::Made::cmp(&self, &Self) -> core::cmp::Ordering
+impl core::cmp::PartialEq for pdf_lint::check::Made
+pub fn pdf_lint::check::Made::eq(&self, &Self) -> bool
+impl core::cmp::PartialOrd for pdf_lint::check::Made
+pub fn pdf_lint::check::Made::partial_cmp(&self, &Self) -> core::option::Option<core::cmp::Ordering>
+impl core::fmt::Debug for pdf_lint::check::Made
+pub fn pdf_lint::check::Made::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for pdf_lint::check::Made
+pub fn pdf_lint::check::Made::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for pdf_lint::check::Made
+impl core::marker::StructuralPartialEq for pdf_lint::check::Made
 #[non_exhaustive] pub enum pdf_lint::check::OpenError
 pub pdf_lint::check::OpenError::Locked
 pub pdf_lint::check::OpenError::Locked::given: bool
 pub pdf_lint::check::OpenError::NoUpdate
+impl core::error::Error for pdf_lint::OpenError
+impl core::fmt::Debug for pdf_lint::OpenError
+pub fn pdf_lint::OpenError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for pdf_lint::OpenError
+pub fn pdf_lint::OpenError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 #[non_exhaustive] pub enum pdf_lint::check::Rule
 pub pdf_lint::check::Rule::Balance
 pub pdf_lint::check::Rule::ColorSpace
@@ -163,8 +268,23 @@ impl pdf_lint::check::Rule
 pub const pdf_lint::check::Rule::ALL: &'static [pdf_lint::check::Rule]
 pub const fn pdf_lint::check::Rule::name(self) -> &'static str
 pub fn pdf_lint::check::Rule::named(&str) -> core::option::Option<pdf_lint::check::Rule>
+impl core::clone::Clone for pdf_lint::check::Rule
+pub fn pdf_lint::check::Rule::clone(&self) -> Self
+impl core::cmp::Eq for pdf_lint::check::Rule
+impl core::cmp::Ord for pdf_lint::check::Rule
+pub fn pdf_lint::check::Rule::cmp(&self, &Self) -> core::cmp::Ordering
+impl core::cmp::PartialEq for pdf_lint::check::Rule
+pub fn pdf_lint::check::Rule::eq(&self, &Self) -> bool
+impl core::cmp::PartialOrd for pdf_lint::check::Rule
+pub fn pdf_lint::check::Rule::partial_cmp(&self, &Self) -> core::option::Option<core::cmp::Ordering>
+impl core::fmt::Debug for pdf_lint::check::Rule
+pub fn pdf_lint::check::Rule::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::fmt::Display for pdf_lint::check::Rule
 pub fn pdf_lint::check::Rule::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for pdf_lint::check::Rule
+pub fn pdf_lint::check::Rule::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for pdf_lint::check::Rule
+impl core::marker::StructuralPartialEq for pdf_lint::check::Rule
 pub enum pdf_lint::check::UnlistedIn
 pub pdf_lint::check::UnlistedIn::All
 pub pdf_lint::check::UnlistedIn::Built
@@ -172,24 +292,70 @@ pub pdf_lint::check::UnlistedIn::Never
 impl pdf_lint::check::UnlistedIn
 pub const fn pdf_lint::check::UnlistedIn::name(self) -> &'static str
 pub fn pdf_lint::check::UnlistedIn::named(&str) -> core::option::Option<pdf_lint::check::UnlistedIn>
+impl core::clone::Clone for pdf_lint::check::UnlistedIn
+pub fn pdf_lint::check::UnlistedIn::clone(&self) -> Self
+impl core::cmp::Eq for pdf_lint::check::UnlistedIn
+impl core::cmp::PartialEq for pdf_lint::check::UnlistedIn
+pub fn pdf_lint::check::UnlistedIn::eq(&self, &Self) -> bool
+impl core::default::Default for pdf_lint::check::UnlistedIn
+pub fn pdf_lint::check::UnlistedIn::default() -> Self
+impl core::fmt::Debug for pdf_lint::check::UnlistedIn
+pub fn pdf_lint::check::UnlistedIn::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for pdf_lint::check::UnlistedIn
+impl core::marker::StructuralPartialEq for pdf_lint::check::UnlistedIn
 pub struct pdf_lint::check::Code(_)
 impl pdf_lint::Code
 pub fn pdf_lint::Code::all() -> &'static [pdf_lint::Code]
 pub fn pdf_lint::Code::as_str(&self) -> &str
+impl core::clone::Clone for pdf_lint::Code
+pub fn pdf_lint::Code::clone(&self) -> Self
+impl core::cmp::Eq for pdf_lint::Code
+impl core::cmp::Ord for pdf_lint::Code
+pub fn pdf_lint::Code::cmp(&self, &Self) -> core::cmp::Ordering
+impl core::cmp::PartialEq for pdf_lint::Code
+pub fn pdf_lint::Code::eq(&self, &Self) -> bool
+impl core::cmp::PartialOrd for pdf_lint::Code
+pub fn pdf_lint::Code::partial_cmp(&self, &Self) -> core::option::Option<core::cmp::Ordering>
+impl core::fmt::Debug for pdf_lint::Code
+pub fn pdf_lint::Code::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::fmt::Display for pdf_lint::Code
 pub fn pdf_lint::Code::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for pdf_lint::Code
+pub fn pdf_lint::Code::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::StructuralPartialEq for pdf_lint::Code
 pub struct pdf_lint::check::Digest(_)
 impl pdf_lint::Digest
 pub const fn pdf_lint::Digest::as_bytes(&self) -> &[u8; 32]
+impl core::clone::Clone for pdf_lint::Digest
+pub fn pdf_lint::Digest::clone(&self) -> Self
+impl core::cmp::Eq for pdf_lint::Digest
+impl core::cmp::Ord for pdf_lint::Digest
+pub fn pdf_lint::Digest::cmp(&self, &Self) -> core::cmp::Ordering
+impl core::cmp::PartialEq for pdf_lint::Digest
+pub fn pdf_lint::Digest::eq(&self, &Self) -> bool
+impl core::cmp::PartialOrd for pdf_lint::Digest
+pub fn pdf_lint::Digest::partial_cmp(&self, &Self) -> core::option::Option<core::cmp::Ordering>
 impl core::fmt::Debug for pdf_lint::Digest
 pub fn pdf_lint::Digest::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::fmt::Display for pdf_lint::Digest
 pub fn pdf_lint::Digest::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for pdf_lint::Digest
+pub fn pdf_lint::Digest::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for pdf_lint::Digest
+impl core::marker::StructuralPartialEq for pdf_lint::Digest
 pub struct pdf_lint::check::Exempt
 pub pdf_lint::check::Exempt::name: alloc::vec::Vec<u8>
 pub pdf_lint::check::Exempt::prefix: bool
 impl pdf_lint::check::Exempt
 pub fn pdf_lint::check::Exempt::parse(&str) -> core::result::Result<alloc::vec::Vec<pdf_lint::check::Exempt>, pdf_lint::check::ExemptError>
+impl core::clone::Clone for pdf_lint::check::Exempt
+pub fn pdf_lint::check::Exempt::clone(&self) -> Self
+impl core::cmp::Eq for pdf_lint::check::Exempt
+impl core::cmp::PartialEq for pdf_lint::check::Exempt
+pub fn pdf_lint::check::Exempt::eq(&self, &Self) -> bool
+impl core::fmt::Debug for pdf_lint::check::Exempt
+pub fn pdf_lint::check::Exempt::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for pdf_lint::check::Exempt
 #[non_exhaustive] pub struct pdf_lint::check::Finding
 pub pdf_lint::check::Finding::at: core::option::Option<pdf_lint::Span>
 pub pdf_lint::check::Finding::code: pdf_lint::Code
@@ -201,10 +367,16 @@ pub pdf_lint::check::Finding::revision: core::option::Option<usize>
 pub pdf_lint::check::Finding::rule: pdf_lint::check::Rule
 pub pdf_lint::check::Finding::table: alloc::string::String
 pub pdf_lint::check::Finding::value: alloc::string::String
+impl core::clone::Clone for pdf_lint::check::Finding
+pub fn pdf_lint::check::Finding::clone(&self) -> Self
+impl core::cmp::Eq for pdf_lint::check::Finding
+impl core::cmp::PartialEq for pdf_lint::check::Finding
+pub fn pdf_lint::check::Finding::eq(&self, &Self) -> bool
 impl core::fmt::Debug for pdf_lint::check::Finding
 pub fn pdf_lint::check::Finding::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::fmt::Display for pdf_lint::check::Finding
 pub fn pdf_lint::check::Finding::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for pdf_lint::check::Finding
 pub struct pdf_lint::check::Model
 impl pdf_lint::Model
 pub const pdf_lint::Model::COMMIT: &'static str
@@ -233,11 +405,17 @@ pub pdf_lint::check::Options::stream_bytes: core::option::Option<usize>
 pub pdf_lint::check::Options::unlisted: pdf_lint::check::UnlistedIn
 pub pdf_lint::check::Options::unused: bool
 pub pdf_lint::check::Options::version: core::option::Option<pdf_lint::Version>
+impl core::clone::Clone for pdf_lint::check::Options
+pub fn pdf_lint::check::Options::clone(&self) -> Self
 impl core::default::Default for pdf_lint::check::Options
 pub fn pdf_lint::check::Options::default() -> pdf_lint::check::Options
+impl core::fmt::Debug for pdf_lint::check::Options
+pub fn pdf_lint::check::Options::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub struct pdf_lint::check::Password(_)
 impl pdf_lint::Password
 pub fn pdf_lint::Password::new(alloc::string::String) -> pdf_lint::Password
+impl core::clone::Clone for pdf_lint::Password
+pub fn pdf_lint::Password::clone(&self) -> Self
 impl core::fmt::Debug for pdf_lint::Password
 pub fn pdf_lint::Password::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 #[non_exhaustive] pub struct pdf_lint::check::Report
@@ -267,12 +445,18 @@ pub fn pdf_lint::check::Report::beyond<'a>(&'a self, &[&pdf_lint::check::Report]
 pub fn pdf_lint::check::Report::by_path<'a>(&'a self, &pdf_lint::check::Report) -> alloc::vec::Vec<&'a pdf_lint::check::Finding>
 pub fn pdf_lint::check::Report::objects(&self) -> usize
 pub fn pdf_lint::check::Report::since<'a>(&'a self, &pdf_lint::check::Report) -> alloc::vec::Vec<&'a pdf_lint::check::Finding>
+impl core::clone::Clone for pdf_lint::check::Report
+pub fn pdf_lint::check::Report::clone(&self) -> Self
+impl core::cmp::Eq for pdf_lint::check::Report
+impl core::cmp::PartialEq for pdf_lint::check::Report
+pub fn pdf_lint::check::Report::eq(&self, &Self) -> bool
 impl core::default::Default for pdf_lint::check::Report
 pub fn pdf_lint::check::Report::default() -> pdf_lint::check::Report
 impl core::fmt::Debug for pdf_lint::check::Report
 pub fn pdf_lint::check::Report::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::fmt::Display for pdf_lint::check::Report
 pub fn pdf_lint::check::Report::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for pdf_lint::check::Report
 pub struct pdf_lint::check::Snippets<'a>
 impl<'a> pdf_lint::Snippets<'a>
 pub fn pdf_lint::Snippets<'a>::before(&'a [u8], &'a pdf_lint::check::Options) -> pdf_lint::Snippets<'a>
@@ -285,12 +469,38 @@ pub pdf_lint::check::Unchecked::column: &'static str
 pub pdf_lint::check::Unchecked::key: alloc::string::String
 pub pdf_lint::check::Unchecked::table: alloc::string::String
 pub pdf_lint::check::Unchecked::why: alloc::string::String
+impl core::clone::Clone for pdf_lint::check::Unchecked
+pub fn pdf_lint::check::Unchecked::clone(&self) -> Self
+impl core::cmp::Eq for pdf_lint::check::Unchecked
+impl core::cmp::Ord for pdf_lint::check::Unchecked
+pub fn pdf_lint::check::Unchecked::cmp(&self, &Self) -> core::cmp::Ordering
+impl core::cmp::PartialEq for pdf_lint::check::Unchecked
+pub fn pdf_lint::check::Unchecked::eq(&self, &Self) -> bool
+impl core::cmp::PartialOrd for pdf_lint::check::Unchecked
+pub fn pdf_lint::check::Unchecked::partial_cmp(&self, &Self) -> core::option::Option<core::cmp::Ordering>
+impl core::fmt::Debug for pdf_lint::check::Unchecked
+pub fn pdf_lint::check::Unchecked::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for pdf_lint::check::Unchecked
+pub fn pdf_lint::check::Unchecked::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::StructuralPartialEq for pdf_lint::check::Unchecked
 #[non_exhaustive] pub struct pdf_lint::check::Unlisted
 pub pdf_lint::check::Unlisted::class: pdf_lint::check::Class
 pub pdf_lint::check::Unlisted::key: alloc::string::String
 pub pdf_lint::check::Unlisted::table: alloc::string::String
+impl core::clone::Clone for pdf_lint::check::Unlisted
+pub fn pdf_lint::check::Unlisted::clone(&self) -> Self
+impl core::cmp::Eq for pdf_lint::check::Unlisted
+impl core::cmp::Ord for pdf_lint::check::Unlisted
+pub fn pdf_lint::check::Unlisted::cmp(&self, &Self) -> core::cmp::Ordering
+impl core::cmp::PartialEq for pdf_lint::check::Unlisted
+pub fn pdf_lint::check::Unlisted::eq(&self, &Self) -> bool
+impl core::cmp::PartialOrd for pdf_lint::check::Unlisted
+pub fn pdf_lint::check::Unlisted::partial_cmp(&self, &Self) -> core::option::Option<core::cmp::Ordering>
 impl core::fmt::Debug for pdf_lint::check::Unlisted
 pub fn pdf_lint::check::Unlisted::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for pdf_lint::check::Unlisted
+pub fn pdf_lint::check::Unlisted::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::StructuralPartialEq for pdf_lint::check::Unlisted
 pub const pdf_lint::check::CONTENT_BUDGET: usize
 pub const pdf_lint::check::FONT_BUDGET: usize
 pub const pdf_lint::check::MEMORY: usize
@@ -314,6 +524,12 @@ pub pdf_lint::grammar::LoadError::Name::path: std::path::PathBuf
 pub pdf_lint::grammar::LoadError::Read
 pub pdf_lint::grammar::LoadError::Read::error: core::io::error::Error
 pub pdf_lint::grammar::LoadError::Read::path: std::path::PathBuf
+impl core::error::Error for pdf_lint::grammar::LoadError
+pub fn pdf_lint::grammar::LoadError::source(&self) -> core::option::Option<&(dyn core::error::Error + 'static)>
+impl core::fmt::Debug for pdf_lint::grammar::LoadError
+pub fn pdf_lint::grammar::LoadError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for pdf_lint::grammar::LoadError
+pub fn pdf_lint::grammar::LoadError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub const pdf_lint::grammar::NAMED: &[&str]
 #[non_exhaustive] pub enum pdf_lint::AllowanceError
 pub pdf_lint::AllowanceError::Again
@@ -345,6 +561,17 @@ pub pdf_lint::AllowanceError::Table::table: alloc::string::String
 pub pdf_lint::AllowanceError::Version
 pub pdf_lint::AllowanceError::Version::line: usize
 pub pdf_lint::AllowanceError::Version::version: alloc::string::String
+impl core::clone::Clone for pdf_lint::allowance::AllowanceError
+pub fn pdf_lint::allowance::AllowanceError::clone(&self) -> Self
+impl core::cmp::Eq for pdf_lint::allowance::AllowanceError
+impl core::cmp::PartialEq for pdf_lint::allowance::AllowanceError
+pub fn pdf_lint::allowance::AllowanceError::eq(&self, &Self) -> bool
+impl core::error::Error for pdf_lint::allowance::AllowanceError
+impl core::fmt::Debug for pdf_lint::allowance::AllowanceError
+pub fn pdf_lint::allowance::AllowanceError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for pdf_lint::allowance::AllowanceError
+pub fn pdf_lint::allowance::AllowanceError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for pdf_lint::allowance::AllowanceError
 pub enum pdf_lint::Class
 pub pdf_lint::Class::Extension(alloc::string::String)
 pub pdf_lint::Class::Other
@@ -352,8 +579,22 @@ pub pdf_lint::Class::Second
 pub pdf_lint::Class::Third
 impl pdf_lint::check::Class
 pub fn pdf_lint::check::Class::of(&[u8]) -> pdf_lint::check::Class
+impl core::clone::Clone for pdf_lint::check::Class
+pub fn pdf_lint::check::Class::clone(&self) -> Self
+impl core::cmp::Eq for pdf_lint::check::Class
+impl core::cmp::Ord for pdf_lint::check::Class
+pub fn pdf_lint::check::Class::cmp(&self, &Self) -> core::cmp::Ordering
+impl core::cmp::PartialEq for pdf_lint::check::Class
+pub fn pdf_lint::check::Class::eq(&self, &Self) -> bool
+impl core::cmp::PartialOrd for pdf_lint::check::Class
+pub fn pdf_lint::check::Class::partial_cmp(&self, &Self) -> core::option::Option<core::cmp::Ordering>
+impl core::fmt::Debug for pdf_lint::check::Class
+pub fn pdf_lint::check::Class::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::fmt::Display for pdf_lint::check::Class
 pub fn pdf_lint::check::Class::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for pdf_lint::check::Class
+pub fn pdf_lint::check::Class::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::StructuralPartialEq for pdf_lint::check::Class
 #[non_exhaustive] pub enum pdf_lint::ExemptError
 pub pdf_lint::ExemptError::Again
 pub pdf_lint::ExemptError::Again::line: usize
@@ -369,11 +610,30 @@ pub pdf_lint::ExemptError::Name::written: alloc::string::String
 pub pdf_lint::ExemptError::Nul
 pub pdf_lint::ExemptError::Nul::line: usize
 pub pdf_lint::ExemptError::Nul::written: alloc::string::String
+impl core::clone::Clone for pdf_lint::check::ExemptError
+pub fn pdf_lint::check::ExemptError::clone(&self) -> Self
+impl core::cmp::Eq for pdf_lint::check::ExemptError
+impl core::cmp::PartialEq for pdf_lint::check::ExemptError
+pub fn pdf_lint::check::ExemptError::eq(&self, &Self) -> bool
+impl core::error::Error for pdf_lint::check::ExemptError
+impl core::fmt::Debug for pdf_lint::check::ExemptError
+pub fn pdf_lint::check::ExemptError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for pdf_lint::check::ExemptError
+pub fn pdf_lint::check::ExemptError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for pdf_lint::check::ExemptError
 pub enum pdf_lint::Hold
 pub pdf_lint::Hold::All(pdf_lint::check::Made)
 pub pdf_lint::Hold::Only(alloc::collections::btree::map::BTreeMap<pdf_lint::ObjectRef, pdf_lint::check::Made>)
 impl pdf_lint::check::Hold
 pub fn pdf_lint::check::Hold::parse(&str) -> core::result::Result<pdf_lint::check::Hold, pdf_lint::check::HoldError>
+impl core::clone::Clone for pdf_lint::check::Hold
+pub fn pdf_lint::check::Hold::clone(&self) -> Self
+impl core::cmp::Eq for pdf_lint::check::Hold
+impl core::cmp::PartialEq for pdf_lint::check::Hold
+pub fn pdf_lint::check::Hold::eq(&self, &Self) -> bool
+impl core::fmt::Debug for pdf_lint::check::Hold
+pub fn pdf_lint::check::Hold::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for pdf_lint::check::Hold
 #[non_exhaustive] pub enum pdf_lint::HoldError
 pub pdf_lint::HoldError::Again
 pub pdf_lint::HoldError::Again::id: pdf_lint::ObjectRef
@@ -391,6 +651,18 @@ pub pdf_lint::HoldError::Number::line: usize
 pub pdf_lint::HoldError::Number::number: alloc::string::String
 pub pdf_lint::HoldError::Words
 pub pdf_lint::HoldError::Words::line: usize
+impl core::clone::Clone for pdf_lint::check::HoldError
+pub fn pdf_lint::check::HoldError::clone(&self) -> Self
+impl core::cmp::Eq for pdf_lint::check::HoldError
+impl core::cmp::PartialEq for pdf_lint::check::HoldError
+pub fn pdf_lint::check::HoldError::eq(&self, &Self) -> bool
+impl core::error::Error for pdf_lint::check::HoldError
+pub fn pdf_lint::check::HoldError::source(&self) -> core::option::Option<&(dyn core::error::Error + 'static)>
+impl core::fmt::Debug for pdf_lint::check::HoldError
+pub fn pdf_lint::check::HoldError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for pdf_lint::check::HoldError
+pub fn pdf_lint::check::HoldError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for pdf_lint::check::HoldError
 #[non_exhaustive] pub enum pdf_lint::Linearized
 pub pdf_lint::Linearized::Fails
 pub pdf_lint::Linearized::Holds
@@ -399,15 +671,44 @@ pub pdf_lint::Linearized::Updated
 pub pdf_lint::Linearized::Updated::held: bool
 impl pdf_lint::check::Linearized
 pub const fn pdf_lint::check::Linearized::name(self) -> &'static str
+impl core::clone::Clone for pdf_lint::check::Linearized
+pub fn pdf_lint::check::Linearized::clone(&self) -> Self
+impl core::cmp::Eq for pdf_lint::check::Linearized
+impl core::cmp::PartialEq for pdf_lint::check::Linearized
+pub fn pdf_lint::check::Linearized::eq(&self, &Self) -> bool
+impl core::fmt::Debug for pdf_lint::check::Linearized
+pub fn pdf_lint::check::Linearized::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for pdf_lint::check::Linearized
+impl core::marker::StructuralPartialEq for pdf_lint::check::Linearized
 pub enum pdf_lint::Made
 pub pdf_lint::Made::Built
 pub pdf_lint::Made::Merged
 impl pdf_lint::check::Made
 pub const fn pdf_lint::check::Made::name(self) -> &'static str
+impl core::clone::Clone for pdf_lint::check::Made
+pub fn pdf_lint::check::Made::clone(&self) -> Self
+impl core::cmp::Eq for pdf_lint::check::Made
+impl core::cmp::Ord for pdf_lint::check::Made
+pub fn pdf_lint::check::Made::cmp(&self, &Self) -> core::cmp::Ordering
+impl core::cmp::PartialEq for pdf_lint::check::Made
+pub fn pdf_lint::check::Made::eq(&self, &Self) -> bool
+impl core::cmp::PartialOrd for pdf_lint::check::Made
+pub fn pdf_lint::check::Made::partial_cmp(&self, &Self) -> core::option::Option<core::cmp::Ordering>
+impl core::fmt::Debug for pdf_lint::check::Made
+pub fn pdf_lint::check::Made::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for pdf_lint::check::Made
+pub fn pdf_lint::check::Made::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for pdf_lint::check::Made
+impl core::marker::StructuralPartialEq for pdf_lint::check::Made
 #[non_exhaustive] pub enum pdf_lint::OpenError
 pub pdf_lint::OpenError::Locked
 pub pdf_lint::OpenError::Locked::given: bool
 pub pdf_lint::OpenError::NoUpdate
+impl core::error::Error for pdf_lint::OpenError
+impl core::fmt::Debug for pdf_lint::OpenError
+pub fn pdf_lint::OpenError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for pdf_lint::OpenError
+pub fn pdf_lint::OpenError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 #[non_exhaustive] pub enum pdf_lint::Rule
 pub pdf_lint::Rule::Balance
 pub pdf_lint::Rule::ColorSpace
@@ -442,8 +743,23 @@ impl pdf_lint::check::Rule
 pub const pdf_lint::check::Rule::ALL: &'static [pdf_lint::check::Rule]
 pub const fn pdf_lint::check::Rule::name(self) -> &'static str
 pub fn pdf_lint::check::Rule::named(&str) -> core::option::Option<pdf_lint::check::Rule>
+impl core::clone::Clone for pdf_lint::check::Rule
+pub fn pdf_lint::check::Rule::clone(&self) -> Self
+impl core::cmp::Eq for pdf_lint::check::Rule
+impl core::cmp::Ord for pdf_lint::check::Rule
+pub fn pdf_lint::check::Rule::cmp(&self, &Self) -> core::cmp::Ordering
+impl core::cmp::PartialEq for pdf_lint::check::Rule
+pub fn pdf_lint::check::Rule::eq(&self, &Self) -> bool
+impl core::cmp::PartialOrd for pdf_lint::check::Rule
+pub fn pdf_lint::check::Rule::partial_cmp(&self, &Self) -> core::option::Option<core::cmp::Ordering>
+impl core::fmt::Debug for pdf_lint::check::Rule
+pub fn pdf_lint::check::Rule::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::fmt::Display for pdf_lint::check::Rule
 pub fn pdf_lint::check::Rule::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for pdf_lint::check::Rule
+pub fn pdf_lint::check::Rule::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for pdf_lint::check::Rule
+impl core::marker::StructuralPartialEq for pdf_lint::check::Rule
 pub enum pdf_lint::UnlistedIn
 pub pdf_lint::UnlistedIn::All
 pub pdf_lint::UnlistedIn::Built
@@ -451,6 +767,17 @@ pub pdf_lint::UnlistedIn::Never
 impl pdf_lint::check::UnlistedIn
 pub const fn pdf_lint::check::UnlistedIn::name(self) -> &'static str
 pub fn pdf_lint::check::UnlistedIn::named(&str) -> core::option::Option<pdf_lint::check::UnlistedIn>
+impl core::clone::Clone for pdf_lint::check::UnlistedIn
+pub fn pdf_lint::check::UnlistedIn::clone(&self) -> Self
+impl core::cmp::Eq for pdf_lint::check::UnlistedIn
+impl core::cmp::PartialEq for pdf_lint::check::UnlistedIn
+pub fn pdf_lint::check::UnlistedIn::eq(&self, &Self) -> bool
+impl core::default::Default for pdf_lint::check::UnlistedIn
+pub fn pdf_lint::check::UnlistedIn::default() -> Self
+impl core::fmt::Debug for pdf_lint::check::UnlistedIn
+pub fn pdf_lint::check::UnlistedIn::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for pdf_lint::check::UnlistedIn
+impl core::marker::StructuralPartialEq for pdf_lint::check::UnlistedIn
 #[non_exhaustive] pub struct pdf_lint::Allowance
 pub pdf_lint::Allowance::file: core::option::Option<alloc::string::String>
 pub pdf_lint::Allowance::from: core::option::Option<pdf_lint::Version>
@@ -459,6 +786,14 @@ pub pdf_lint::Allowance::line: usize
 pub pdf_lint::Allowance::reason: alloc::string::String
 pub pdf_lint::Allowance::rule: pdf_lint::check::Rule
 pub pdf_lint::Allowance::table: alloc::string::String
+impl core::clone::Clone for pdf_lint::allowance::Allowance
+pub fn pdf_lint::allowance::Allowance::clone(&self) -> Self
+impl core::cmp::Eq for pdf_lint::allowance::Allowance
+impl core::cmp::PartialEq for pdf_lint::allowance::Allowance
+pub fn pdf_lint::allowance::Allowance::eq(&self, &Self) -> bool
+impl core::fmt::Debug for pdf_lint::allowance::Allowance
+pub fn pdf_lint::allowance::Allowance::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for pdf_lint::allowance::Allowance
 pub struct pdf_lint::Allowances
 impl pdf_lint::allowance::Allowances
 pub fn pdf_lint::allowance::Allowances::allows(&self, &pdf_lint::check::Finding, pdf_lint::Version, core::option::Option<&str>) -> core::option::Option<&pdf_lint::allowance::Allowance>
@@ -466,24 +801,61 @@ pub fn pdf_lint::allowance::Allowances::parse(&str, &pdf_lint::Model) -> core::r
 pub fn pdf_lint::allowance::Allowances::read(&std::path::Path, &pdf_lint::Model) -> core::result::Result<pdf_lint::allowance::Allowances, pdf_lint::allowance::ReadError>
 pub fn pdf_lint::allowance::Allowances::rows(&self) -> pdf_lint::allowance::Rows<'_>
 pub fn pdf_lint::allowance::Allowances::unused(&self) -> alloc::vec::Vec<&pdf_lint::allowance::Allowance>
+impl core::fmt::Debug for pdf_lint::allowance::Allowances
+pub fn pdf_lint::allowance::Allowances::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub struct pdf_lint::Code(_)
 impl pdf_lint::Code
 pub fn pdf_lint::Code::all() -> &'static [pdf_lint::Code]
 pub fn pdf_lint::Code::as_str(&self) -> &str
+impl core::clone::Clone for pdf_lint::Code
+pub fn pdf_lint::Code::clone(&self) -> Self
+impl core::cmp::Eq for pdf_lint::Code
+impl core::cmp::Ord for pdf_lint::Code
+pub fn pdf_lint::Code::cmp(&self, &Self) -> core::cmp::Ordering
+impl core::cmp::PartialEq for pdf_lint::Code
+pub fn pdf_lint::Code::eq(&self, &Self) -> bool
+impl core::cmp::PartialOrd for pdf_lint::Code
+pub fn pdf_lint::Code::partial_cmp(&self, &Self) -> core::option::Option<core::cmp::Ordering>
+impl core::fmt::Debug for pdf_lint::Code
+pub fn pdf_lint::Code::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::fmt::Display for pdf_lint::Code
 pub fn pdf_lint::Code::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for pdf_lint::Code
+pub fn pdf_lint::Code::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::StructuralPartialEq for pdf_lint::Code
 pub struct pdf_lint::Digest(_)
 impl pdf_lint::Digest
 pub const fn pdf_lint::Digest::as_bytes(&self) -> &[u8; 32]
+impl core::clone::Clone for pdf_lint::Digest
+pub fn pdf_lint::Digest::clone(&self) -> Self
+impl core::cmp::Eq for pdf_lint::Digest
+impl core::cmp::Ord for pdf_lint::Digest
+pub fn pdf_lint::Digest::cmp(&self, &Self) -> core::cmp::Ordering
+impl core::cmp::PartialEq for pdf_lint::Digest
+pub fn pdf_lint::Digest::eq(&self, &Self) -> bool
+impl core::cmp::PartialOrd for pdf_lint::Digest
+pub fn pdf_lint::Digest::partial_cmp(&self, &Self) -> core::option::Option<core::cmp::Ordering>
 impl core::fmt::Debug for pdf_lint::Digest
 pub fn pdf_lint::Digest::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::fmt::Display for pdf_lint::Digest
 pub fn pdf_lint::Digest::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for pdf_lint::Digest
+pub fn pdf_lint::Digest::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for pdf_lint::Digest
+impl core::marker::StructuralPartialEq for pdf_lint::Digest
 pub struct pdf_lint::Exempt
 pub pdf_lint::Exempt::name: alloc::vec::Vec<u8>
 pub pdf_lint::Exempt::prefix: bool
 impl pdf_lint::check::Exempt
 pub fn pdf_lint::check::Exempt::parse(&str) -> core::result::Result<alloc::vec::Vec<pdf_lint::check::Exempt>, pdf_lint::check::ExemptError>
+impl core::clone::Clone for pdf_lint::check::Exempt
+pub fn pdf_lint::check::Exempt::clone(&self) -> Self
+impl core::cmp::Eq for pdf_lint::check::Exempt
+impl core::cmp::PartialEq for pdf_lint::check::Exempt
+pub fn pdf_lint::check::Exempt::eq(&self, &Self) -> bool
+impl core::fmt::Debug for pdf_lint::check::Exempt
+pub fn pdf_lint::check::Exempt::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for pdf_lint::check::Exempt
 #[non_exhaustive] pub struct pdf_lint::Finding
 pub pdf_lint::Finding::at: core::option::Option<pdf_lint::Span>
 pub pdf_lint::Finding::code: pdf_lint::Code
@@ -495,10 +867,16 @@ pub pdf_lint::Finding::revision: core::option::Option<usize>
 pub pdf_lint::Finding::rule: pdf_lint::check::Rule
 pub pdf_lint::Finding::table: alloc::string::String
 pub pdf_lint::Finding::value: alloc::string::String
+impl core::clone::Clone for pdf_lint::check::Finding
+pub fn pdf_lint::check::Finding::clone(&self) -> Self
+impl core::cmp::Eq for pdf_lint::check::Finding
+impl core::cmp::PartialEq for pdf_lint::check::Finding
+pub fn pdf_lint::check::Finding::eq(&self, &Self) -> bool
 impl core::fmt::Debug for pdf_lint::check::Finding
 pub fn pdf_lint::check::Finding::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::fmt::Display for pdf_lint::check::Finding
 pub fn pdf_lint::check::Finding::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for pdf_lint::check::Finding
 pub struct pdf_lint::Model
 impl pdf_lint::Model
 pub const pdf_lint::Model::COMMIT: &'static str
@@ -515,8 +893,23 @@ pub pdf_lint::ObjectRef::generation: u16
 pub pdf_lint::ObjectRef::number: u32
 impl pdf_lint::ObjectRef
 pub const fn pdf_lint::ObjectRef::new(u32, u16) -> pdf_lint::ObjectRef
+impl core::clone::Clone for pdf_lint::ObjectRef
+pub fn pdf_lint::ObjectRef::clone(&self) -> Self
+impl core::cmp::Eq for pdf_lint::ObjectRef
+impl core::cmp::Ord for pdf_lint::ObjectRef
+pub fn pdf_lint::ObjectRef::cmp(&self, &Self) -> core::cmp::Ordering
+impl core::cmp::PartialEq for pdf_lint::ObjectRef
+pub fn pdf_lint::ObjectRef::eq(&self, &Self) -> bool
+impl core::cmp::PartialOrd for pdf_lint::ObjectRef
+pub fn pdf_lint::ObjectRef::partial_cmp(&self, &Self) -> core::option::Option<core::cmp::Ordering>
+impl core::fmt::Debug for pdf_lint::ObjectRef
+pub fn pdf_lint::ObjectRef::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::fmt::Display for pdf_lint::ObjectRef
 pub fn pdf_lint::ObjectRef::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for pdf_lint::ObjectRef
+pub fn pdf_lint::ObjectRef::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for pdf_lint::ObjectRef
+impl core::marker::StructuralPartialEq for pdf_lint::ObjectRef
 #[non_exhaustive] pub struct pdf_lint::Options
 pub pdf_lint::Options::content_budget: core::option::Option<usize>
 pub pdf_lint::Options::departures: bool
@@ -534,11 +927,17 @@ pub pdf_lint::Options::stream_bytes: core::option::Option<usize>
 pub pdf_lint::Options::unlisted: pdf_lint::check::UnlistedIn
 pub pdf_lint::Options::unused: bool
 pub pdf_lint::Options::version: core::option::Option<pdf_lint::Version>
+impl core::clone::Clone for pdf_lint::check::Options
+pub fn pdf_lint::check::Options::clone(&self) -> Self
 impl core::default::Default for pdf_lint::check::Options
 pub fn pdf_lint::check::Options::default() -> pdf_lint::check::Options
+impl core::fmt::Debug for pdf_lint::check::Options
+pub fn pdf_lint::check::Options::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub struct pdf_lint::Password(_)
 impl pdf_lint::Password
 pub fn pdf_lint::Password::new(alloc::string::String) -> pdf_lint::Password
+impl core::clone::Clone for pdf_lint::Password
+pub fn pdf_lint::Password::clone(&self) -> Self
 impl core::fmt::Debug for pdf_lint::Password
 pub fn pdf_lint::Password::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 #[non_exhaustive] pub struct pdf_lint::Report
@@ -568,12 +967,18 @@ pub fn pdf_lint::check::Report::beyond<'a>(&'a self, &[&pdf_lint::check::Report]
 pub fn pdf_lint::check::Report::by_path<'a>(&'a self, &pdf_lint::check::Report) -> alloc::vec::Vec<&'a pdf_lint::check::Finding>
 pub fn pdf_lint::check::Report::objects(&self) -> usize
 pub fn pdf_lint::check::Report::since<'a>(&'a self, &pdf_lint::check::Report) -> alloc::vec::Vec<&'a pdf_lint::check::Finding>
+impl core::clone::Clone for pdf_lint::check::Report
+pub fn pdf_lint::check::Report::clone(&self) -> Self
+impl core::cmp::Eq for pdf_lint::check::Report
+impl core::cmp::PartialEq for pdf_lint::check::Report
+pub fn pdf_lint::check::Report::eq(&self, &Self) -> bool
 impl core::default::Default for pdf_lint::check::Report
 pub fn pdf_lint::check::Report::default() -> pdf_lint::check::Report
 impl core::fmt::Debug for pdf_lint::check::Report
 pub fn pdf_lint::check::Report::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::fmt::Display for pdf_lint::check::Report
 pub fn pdf_lint::check::Report::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for pdf_lint::check::Report
 pub struct pdf_lint::Snippets<'a>
 impl<'a> pdf_lint::Snippets<'a>
 pub fn pdf_lint::Snippets<'a>::before(&'a [u8], &'a pdf_lint::check::Options) -> pdf_lint::Snippets<'a>
@@ -586,27 +991,95 @@ impl pdf_lint::Span
 pub const fn pdf_lint::Span::end(&self) -> usize
 pub const fn pdf_lint::Span::start(&self) -> usize
 pub const fn pdf_lint::Span::stream(&self) -> core::option::Option<pdf_lint::ObjectRef>
+impl core::clone::Clone for pdf_lint::Span
+pub fn pdf_lint::Span::clone(&self) -> Self
+impl core::cmp::Eq for pdf_lint::Span
+impl core::cmp::Ord for pdf_lint::Span
+pub fn pdf_lint::Span::cmp(&self, &Self) -> core::cmp::Ordering
+impl core::cmp::PartialEq for pdf_lint::Span
+pub fn pdf_lint::Span::eq(&self, &Self) -> bool
+impl core::cmp::PartialOrd for pdf_lint::Span
+pub fn pdf_lint::Span::partial_cmp(&self, &Self) -> core::option::Option<core::cmp::Ordering>
+impl core::fmt::Debug for pdf_lint::Span
+pub fn pdf_lint::Span::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for pdf_lint::Span
+pub fn pdf_lint::Span::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for pdf_lint::Span
+impl core::marker::StructuralPartialEq for pdf_lint::Span
 #[non_exhaustive] pub struct pdf_lint::Unchecked
 pub pdf_lint::Unchecked::column: &'static str
 pub pdf_lint::Unchecked::key: alloc::string::String
 pub pdf_lint::Unchecked::table: alloc::string::String
 pub pdf_lint::Unchecked::why: alloc::string::String
+impl core::clone::Clone for pdf_lint::check::Unchecked
+pub fn pdf_lint::check::Unchecked::clone(&self) -> Self
+impl core::cmp::Eq for pdf_lint::check::Unchecked
+impl core::cmp::Ord for pdf_lint::check::Unchecked
+pub fn pdf_lint::check::Unchecked::cmp(&self, &Self) -> core::cmp::Ordering
+impl core::cmp::PartialEq for pdf_lint::check::Unchecked
+pub fn pdf_lint::check::Unchecked::eq(&self, &Self) -> bool
+impl core::cmp::PartialOrd for pdf_lint::check::Unchecked
+pub fn pdf_lint::check::Unchecked::partial_cmp(&self, &Self) -> core::option::Option<core::cmp::Ordering>
+impl core::fmt::Debug for pdf_lint::check::Unchecked
+pub fn pdf_lint::check::Unchecked::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for pdf_lint::check::Unchecked
+pub fn pdf_lint::check::Unchecked::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::StructuralPartialEq for pdf_lint::check::Unchecked
 #[non_exhaustive] pub struct pdf_lint::Unlisted
 pub pdf_lint::Unlisted::class: pdf_lint::check::Class
 pub pdf_lint::Unlisted::key: alloc::string::String
 pub pdf_lint::Unlisted::table: alloc::string::String
+impl core::clone::Clone for pdf_lint::check::Unlisted
+pub fn pdf_lint::check::Unlisted::clone(&self) -> Self
+impl core::cmp::Eq for pdf_lint::check::Unlisted
+impl core::cmp::Ord for pdf_lint::check::Unlisted
+pub fn pdf_lint::check::Unlisted::cmp(&self, &Self) -> core::cmp::Ordering
+impl core::cmp::PartialEq for pdf_lint::check::Unlisted
+pub fn pdf_lint::check::Unlisted::eq(&self, &Self) -> bool
+impl core::cmp::PartialOrd for pdf_lint::check::Unlisted
+pub fn pdf_lint::check::Unlisted::partial_cmp(&self, &Self) -> core::option::Option<core::cmp::Ordering>
 impl core::fmt::Debug for pdf_lint::check::Unlisted
 pub fn pdf_lint::check::Unlisted::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for pdf_lint::check::Unlisted
+pub fn pdf_lint::check::Unlisted::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::StructuralPartialEq for pdf_lint::check::Unlisted
 pub struct pdf_lint::Version
 pub pdf_lint::Version::major: u8
 pub pdf_lint::Version::minor: u8
 impl pdf_lint::Version
 pub const fn pdf_lint::Version::new(u8, u8) -> pdf_lint::Version
+impl core::clone::Clone for pdf_lint::Version
+pub fn pdf_lint::Version::clone(&self) -> Self
+impl core::cmp::Eq for pdf_lint::Version
+impl core::cmp::Ord for pdf_lint::Version
+pub fn pdf_lint::Version::cmp(&self, &Self) -> core::cmp::Ordering
+impl core::cmp::PartialEq for pdf_lint::Version
+pub fn pdf_lint::Version::eq(&self, &Self) -> bool
+impl core::cmp::PartialOrd for pdf_lint::Version
+pub fn pdf_lint::Version::partial_cmp(&self, &Self) -> core::option::Option<core::cmp::Ordering>
+impl core::fmt::Debug for pdf_lint::Version
+pub fn pdf_lint::Version::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::fmt::Display for pdf_lint::Version
 pub fn pdf_lint::Version::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for pdf_lint::Version
+pub fn pdf_lint::Version::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for pdf_lint::Version
+impl core::marker::StructuralPartialEq for pdf_lint::Version
 impl core::str::traits::FromStr for pdf_lint::Version
 pub type pdf_lint::Version::Err = pdf_lint::VersionError
 pub fn pdf_lint::Version::from_str(&str) -> core::result::Result<pdf_lint::Version, pdf_lint::VersionError>
 #[non_exhaustive] pub struct pdf_lint::VersionError
+impl core::clone::Clone for pdf_lint::VersionError
+pub fn pdf_lint::VersionError::clone(&self) -> Self
+impl core::cmp::Eq for pdf_lint::VersionError
+impl core::cmp::PartialEq for pdf_lint::VersionError
+pub fn pdf_lint::VersionError::eq(&self, &Self) -> bool
+impl core::error::Error for pdf_lint::VersionError
+impl core::fmt::Debug for pdf_lint::VersionError
+pub fn pdf_lint::VersionError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for pdf_lint::VersionError
+pub fn pdf_lint::VersionError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for pdf_lint::VersionError
+impl core::marker::StructuralPartialEq for pdf_lint::VersionError
 pub fn pdf_lint::check(&[u8], &pdf_lint::check::Hold, &pdf_lint::check::Options) -> core::result::Result<pdf_lint::check::Report, pdf_lint::OpenError>
 pub fn pdf_lint::file_version(&[u8], &pdf_lint::check::Options) -> core::result::Result<pdf_lint::Version, pdf_lint::OpenError>

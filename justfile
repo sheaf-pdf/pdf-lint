@@ -735,16 +735,18 @@ lint-semver:
 
 # Hold pdf-lint's public API to crates/pdf-lint/api.txt, the list
 # cargo-public-api makes of it (0.52.0, which must be installed, on
-# `api_toolchain`; CI installs both pinned), without the blanket, auto-trait
-# and derived impls: an item added, changed or gone fails until the list is
-# taken again (`just api-list > crates/pdf-lint/api.txt`), so that a change
-# to the API is one its commit shows. And it names no other crate's items:
-# a path in the list that doesn't begin with `pdf_lint`, `core`, `alloc` or
-# `std` fails, as a public `From` of another crate's type, or one in a
-# signature, a field or a bound would put there; and so does a `pub use`
-# line, which the list has for a re-export of another crate's item alone,
-# under pdf-lint's own path (its own items, re-exported, are listed where
-# they're given).
+# `api_toolchain`; CI installs both pinned), without the blanket and
+# auto-trait impls, and with the derived ones, a type's `Clone`, `PartialEq`
+# or `Ord` and an error's `Display` among them, which a caller relies on as
+# on any item: an item or a derive added, changed or gone fails until the
+# list is taken again (`just api-list > crates/pdf-lint/api.txt`), so that a
+# change to the API is one its commit shows. And it names no other crate's
+# items: a path in the list that doesn't begin with `pdf_lint`, `core`,
+# `alloc` or `std` fails, as a public `From` of another crate's type, a
+# derive of another crate's trait, or one in a signature, a field or a bound
+# would put there; and so does a `pub use` line, which the list has for a
+# re-export of another crate's item alone, under pdf-lint's own path (its own
+# items, re-exported, are listed where they're given).
 api:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -769,9 +771,10 @@ api:
         exit 1
     fi
 
-# pdf-lint's public API as `api` holds it, on standard output.
+# pdf-lint's public API as `api` holds it, on standard output: `-ss` leaves
+# out the blanket and auto-trait impls and keeps the derived ones.
 api-list:
-    @cargo +{{ api_toolchain }} public-api -p pdf-lint -sss --target-dir target/api
+    @cargo +{{ api_toolchain }} public-api -p pdf-lint -ss --target-dir target/api
 
 # An alpha's public API against the version crates.io has, with
 # cargo-semver-checks (installed as `tokenizer-semver` needs it). While the
