@@ -47,6 +47,8 @@ use pdf_linearize::plan::{self, Graph, Group, Kind, Page, Plan, What, plan};
 
 #[cfg(test)]
 mod fuzz;
+#[cfg(test)]
+mod hygiene;
 
 /// The attributes a page inherits (7.7.3.4).
 const INHERITED: [&str; 4] = ["Resources", "MediaBox", "CropBox", "Rotate"];

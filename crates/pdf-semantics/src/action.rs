@@ -778,17 +778,17 @@ mod tests {
         check::<OpenAction>();
         check::<Error>();
 
+        // A `Debug` is bounded: a URI or a file past 64 bytes never whole.
+        let long = crate::hygiene::long();
         let a = Action::Uri {
-            uri: b"https://secret.internal.example/key=999".to_vec(),
+            uri: long.clone().into_bytes(),
             is_map: false,
         };
         let b = Action::Launch {
-            file: Some("C:\\secret\\payload.exe".into()),
+            file: Some(long),
             new_window: Some(true),
         };
-        let dbg = format!("{a:?} {b:?}");
-        assert!(!dbg.contains("secret"), "{dbg}");
-        assert!(!dbg.contains("payload"), "{dbg}");
+        crate::hygiene::bounded("Action", &format!("{a:?} {b:?}"));
     }
 
     #[test]

@@ -17,8 +17,8 @@ use crate::password::is_prepared;
 use crate::rc4::rc4;
 use crate::sha2::{sha256, sha384, sha512};
 use crate::{
-    CryptFilter, Dictionary, Encoded, Encoding, Error, Fault, Ivs, Permissions, Random, Refused,
-    Unusable,
+    Capped, CryptFilter, Dictionary, Encoded, Encoding, Error, Fault, Ivs, Permissions, Random,
+    Refused, Unusable,
 };
 
 /// The padding a password of revisions 2 to 4 is filled out with
@@ -36,7 +36,10 @@ pub(crate) const PADDING: [u8; 32] = [
 /// refused ([`Refused::Version`]), and a crypt
 /// filter's `/AESV4` in a file it opens is read as a method that isn't
 /// one ([`Method::Unknown`]).
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+///
+/// Its `Debug` is a derived one's, but for an unknown method's name, which
+/// prints as a [`Dictionary`](crate::Dictionary)'s names do.
+#[derive(Clone, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Method {
     /// Not at all: `/Identity`, or a crypt filter without `/CFM`.
@@ -82,6 +85,21 @@ pub enum Method {
     Unknown(Vec<u8>),
 }
 
+impl fmt::Debug for Method {
+    /// Bounded: as derived, but for the name, its first 64 bytes escaped,
+    /// then its length.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Method::Identity => f.write_str("Identity"),
+            Method::None => f.write_str("None"),
+            Method::Rc4 => f.write_str("Rc4"),
+            Method::Aes128 => f.write_str("Aes128"),
+            Method::Aes256 => f.write_str("Aes256"),
+            Method::Unknown(name) => f.debug_tuple("Unknown").field(&Capped(name)).finish(),
+        }
+    }
+}
+
 /// A file's security handler, opened, or created for a new file: its key,
 /// and how its strings and streams are encrypted. The key stays in it:
 /// nothing gives it out, its `Debug` neither, and it's wiped when the
@@ -114,12 +132,23 @@ impl fmt::Debug for Handler {
             .field("owner", &self.owner)
             .field("strings", &self.strings)
             .field("streams", &self.streams)
-            .field("filters", &self.filters)
+            .field("filters", &Filters(&self.filters))
             .field("encrypt_metadata", &self.encrypt_metadata)
             .field("permissions", &self.permissions)
             .field("faults", &self.faults)
             .field("opened_by", &self.by)
             .finish_non_exhaustive()
+    }
+}
+
+/// A handler's crypt filters, each by its name, as [`Capped`] writes it,
+/// and its method.
+struct Filters<'a>(&'a BTreeMap<Vec<u8>, Method>);
+
+impl fmt::Debug for Filters<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let named = self.0.iter().map(|(name, method)| (Capped(name), method));
+        f.debug_map().entries(named).finish()
     }
 }
 

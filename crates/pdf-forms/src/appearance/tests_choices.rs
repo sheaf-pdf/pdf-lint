@@ -879,30 +879,36 @@ fn a_choice_is_made_from_its_widget_in_its_font() {
     assert_eq!(made.font_name, None);
 }
 
-/// No `Debug` of what's read or made shows a text, a label, or a font's
-/// name.
+/// `Debug` of what's read or made gives a text, a label, an export value
+/// and a font's name of 2,000 bytes never whole (the crate's bound,
+/// `hygiene`).
 #[test]
-fn debug_prints_no_text_or_label() {
-    let labels = ["Zq#7 one", "Zq#7 two"];
+fn debug_gives_a_text_and_a_label_bounded() {
+    let long = crate::hygiene::long();
+    let at = |tag: &str| format!("{tag}{long}");
+    let labels = [at("1"), at("2")];
+    let labels = [labels[0].as_str(), labels[1].as_str()];
     let mut list = ListBox::new(&labels);
     list.selected = &[1];
-    let combo = ComboBox::new("Zq#7 combo");
-    let shown = format!("{list:?} {combo:?}");
-    assert!(!shown.contains("Zq#7"), "{shown}");
+    let combo_text = at("C");
+    let combo = ComboBox::new(&combo_text);
+    crate::hygiene::bounded("ListBox", &format!("{list:?}"));
+    crate::hygiene::bounded("ComboBox", &format!("{combo:?}"));
+    let font = format!("/{} 0 Tf 0 g", at("F"));
 
     let fields = vec![
         choice(dict! {
             "T" => Object::text("c"),
             "Ff" => 1 << 17,
-            "DA" => Object::text("/Helv 0 Tf 0 g"),
-            "Opt" => vec![Object::from(vec![Object::text("Wq#9"), Object::text("Zq#7 label")])],
-            "V" => Object::text("Wq#9"),
+            "DA" => Object::text(&font),
+            "Opt" => vec![Object::from(vec![Object::text(&at("E")), Object::text(&at("L"))])],
+            "V" => Object::text(&at("E")),
         }),
         choice(dict! {
             "T" => Object::text("l"),
-            "DA" => Object::text("/Helv 0 Tf 0 g"),
-            "Opt" => vec![Object::text("Zq#7 a"), Object::text("Zq#7 b")],
-            "V" => Object::text("Zq#7 b"),
+            "DA" => Object::text(&font),
+            "Opt" => vec![Object::text(&at("a")), Object::text(&at("b"))],
+            "V" => Object::text(&at("b")),
         }),
     ];
     let (objects, catalog) = form_of(fields, Vec::new());
@@ -935,10 +941,9 @@ fn debug_prints_no_text_or_label() {
             &mut (),
         )
         .unwrap();
-        let shown = format!("{of_field:?} {read:?} {made:?}");
-        for secret in ["Zq#7", "Wq#9", "Helv"] {
-            assert!(!shown.contains(secret), "{secret} in {shown}");
-        }
+        crate::hygiene::bounded("FieldChoice", &format!("{of_field:?}"));
+        crate::hygiene::bounded("WidgetChoice", &format!("{read:?}"));
+        crate::hygiene::bounded("MadeChoice", &format!("{made:?}"));
     }
 }
 

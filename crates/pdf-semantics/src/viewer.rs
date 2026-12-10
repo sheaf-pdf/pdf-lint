@@ -846,7 +846,11 @@ mod tests {
             2
         );
 
-        let dbg = format!("{decoded:?}");
-        assert!(!dbg.contains("ja-JP"), "{dbg}");
+        // A `Debug` is bounded: a language past 64 bytes never whole.
+        let long = CatalogView {
+            lang: Some(crate::hygiene::long()),
+            ..decoded
+        };
+        crate::hygiene::bounded("CatalogView", &format!("{long:?}"));
     }
 }

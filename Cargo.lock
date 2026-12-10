@@ -1067,6 +1067,7 @@ dependencies = [
  "pdf-objects",
  "pdf-structure",
  "pdf-tokenizer",
+ "serde_json",
  "tempfile",
 ]
 
@@ -1186,6 +1187,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror",
+ "unicode-properties",
  "unicode-script",
  "zeroize",
 ]

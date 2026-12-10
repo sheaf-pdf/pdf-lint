@@ -10,8 +10,9 @@
 //!
 //! - **[`grammar`](mod@grammar):** Load the compiled-in model with
 //!   [`Grammar::embedded`] (upstream `tsv/latest` at [`COMMIT`] plus audited
-//!   spec [`grammar::corrections`] and [`grammar::additions`]), or load an
-//!   external `tsv/latest` checkout with [`Grammar::load`].
+//!   spec [`grammar::corrections`] and [`grammar::additions`]), or make one
+//!   of an external `tsv/latest` checkout's tables, read by the caller, with
+//!   [`Grammar::from_files`]. The crate reads no file itself.
 //! - **[`predicate`]:** Parse and evaluate Arlington `fn:` predicate
 //!   expressions against objects in context ([`FileCx`] for file-wide state
 //!   over any [`pdf_objects::Resolve`], and [`Cx`] for a specific object/row).
@@ -25,6 +26,8 @@ pub mod extension;
 #[doc(hidden)]
 pub mod fuzz;
 pub mod grammar;
+#[cfg(test)]
+mod hygiene;
 pub mod predicate;
 
 /// pdf-objects, whose objects and versions this crate's functions take:

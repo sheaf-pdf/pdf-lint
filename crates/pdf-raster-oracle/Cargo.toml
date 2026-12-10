@@ -26,6 +26,5 @@ pdf-objects.workspace = true
 pdf-semantics.workspace = true
 pdf-structure = { workspace = true, features = ["zlib-rs", "insecure-test-writer"] }
 
-[lints.rust]
-unsafe_code = "forbid"
-missing_docs = "warn"
+[lints]
+workspace = true

@@ -906,14 +906,16 @@ fn a_file_is_read_on_many_threads() {
     }
 }
 
-/// No `Debug` holds a file's text or a password: each gives lengths,
-/// counts and numbers.
+/// No `Debug` holds a password, and each is bounded: a file's text of
+/// 2,000 bytes, in a page's content and its dictionary, its `/Info`, its
+/// metadata and its trailer, is never whole in one.
 #[test]
-fn no_debug_holds_a_files_text_or_a_password() {
-    const MARKER: &str = "Zebrafish";
+fn no_debug_holds_a_password_and_each_is_bounded() {
+    const PASSWORD: &str = "Zebrafish";
+    let long = format!("{}STRING_END", "s".repeat(1990));
     let page = dict! {
         "Type" => Object::name("Page"), "Parent" => r(2), "Contents" => r(10),
-        "PieceInfo" => Object::text(MARKER),
+        "PieceInfo" => Object::text(&long),
     };
     let mut root = catalog();
     root.set("Metadata", r(12));
@@ -926,8 +928,8 @@ fn no_debug_holds_a_files_text_or_a_password() {
             ),
         ),
         (3, Body::from(page)),
-        (10, content_stream(&format!("({MARKER}) Tj"))),
-        (11, Body::from(dict! { "Title" => Object::text(MARKER) })),
+        (10, content_stream(&format!("({long}) Tj"))),
+        (11, Body::from(dict! { "Title" => Object::text(&long) })),
         (
             12,
             Body::stream(
@@ -936,15 +938,15 @@ fn no_debug_holds_a_files_text_or_a_password() {
                     "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF \
                      xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\
                      <rdf:Description xmlns:pdfaid=\"http://www.aiim.org/pdfa/ns/id/\" \
-                     pdfaid:part=\"{MARKER}\"/><{MARKER}></rdf:RDF></x:xmpmeta>"
+                     pdfaid:part=\"{long}\"/><Zebratag></rdf:RDF></x:xmpmeta>"
                 )
                 .as_bytes(),
             ),
         ),
     ];
-    let trailer = dict! { "Root" => r(1), "Info" => r(11), "Marker" => Object::text(MARKER) };
+    let trailer = dict! { "Root" => r(1), "Info" => r(11), "Marker" => Object::text(&long) };
     let file = fixture::file("1.7", &objects, trailer, Xref::Table);
-    let given = [Password(MARKER)];
+    let given = [Password(PASSWORD)];
     let mut options = Options::DEFAULT;
     options.passwords = &given;
     let pdf = options.from_bytes(&file[..]).unwrap();
@@ -954,18 +956,18 @@ fn no_debug_holds_a_files_text_or_a_password() {
     assert!(
         content
             .bytes()
-            .windows(MARKER.len())
-            .any(|w| w == MARKER.as_bytes())
+            .windows(long.len())
+            .any(|w| w == long.as_bytes())
     );
     let info = pdf.info().unwrap().unwrap();
-    assert_eq!(info.title.as_deref(), Some(MARKER));
-    // The packet claims the marker, then stops being XML at a tag that names it.
+    assert_eq!(info.title.as_deref(), Some(long.as_str()));
+    // The packet claims the long text, then stops being XML at a tag.
     let xmp = pdf.claims().unwrap_err();
     let Error::Xmp(stopped) = &xmp else {
         panic!("{xmp}");
     };
-    assert_eq!(stopped.read.pdfa_part.as_deref(), Some(MARKER));
-    assert!(pdfs::objects::chain(&xmp).to_string().contains(MARKER));
+    assert_eq!(stopped.read.pdfa_part.as_deref(), Some(long.as_str()));
+    assert!(pdfs::objects::chain(&xmp).to_string().contains("Zebratag"));
     let error = Error::Content(Pushed::TooLarge(TooLarge { cap: 1 }));
     let debugs = [
         format!("{options:?}"),
@@ -980,7 +982,9 @@ fn no_debug_holds_a_files_text_or_a_password() {
         format!("{:?}", pdf.bounds()),
     ];
     for debug in debugs {
-        assert!(!debug.contains(MARKER), "{debug}");
+        assert!(!debug.contains(PASSWORD), "{debug}");
+        assert!(debug.len() < 2048, "{} bytes: {debug}", debug.len());
+        assert!(!debug.contains("STRING_END"), "{debug}");
     }
 }
 

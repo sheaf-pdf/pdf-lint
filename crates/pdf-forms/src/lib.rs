@@ -34,11 +34,11 @@
 //!   [`FIELD_DEPTH`] whatever the file says. Recoverable
 //!   departures go to a [`pdf_objects::fault::Sink`] as [`Fault`]s; `&mut ()`
 //!   collects none and reads the same form.
-//! - `Debug` output prints numbers and counts, never a field's name or value,
-//!   an option, a caption, or a state's name, but for the one character an
-//!   appearance couldn't be drawn for (`appearance::Unmade::Unencodable`,
-//!   `UnencodableOption`) and the one ZapfDingbats code a caption names for
-//!   a mark (`appearance::Mark::Other`).
+//! - `Debug` output is bounded: a field's value and an appearance's content
+//!   print by their length, so a password field's value never prints, and a
+//!   field's name, an option, a caption or a state's name never prints past
+//!   its first 64 bytes. A fault's message is one line, what it quotes of
+//!   the file escaped and cut at 40 bytes.
 //! - With `text-layout` (a default feature), the `appearance` module makes the
 //!   appearances a field without one would show, held to those PDFium makes:
 //!   `appearance::text` makes a text field's from plain data, in the font
@@ -150,6 +150,8 @@ mod form;
 #[doc(hidden)]
 pub mod fuzz;
 pub mod group;
+#[cfg(test)]
+mod hygiene;
 mod kind;
 mod limits;
 mod phases;

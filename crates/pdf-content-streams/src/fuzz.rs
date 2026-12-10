@@ -63,6 +63,17 @@ impl<'a> Sink<'a> for Unwanted<'a> {
 /// one stopped it.
 type Read<'a> = Vec<Result<(Range<usize>, Tok<'a>), Error>>;
 
+/// Panics unless `words`, a fault's or an error's message, are one line for a
+/// person: no character Rust's `{:?}` escapes, as a quote escapes the file's
+/// text, but `"`, `'` and `\`: no control or format character (a line break,
+/// and a character that turns the text's direction, among them), no line or
+/// paragraph separator and no space but U+0020, whatever bytes the content
+/// quoted in them.
+pub(crate) fn one_line(words: &str) {
+    let stray = |c: char| !matches!(c, '"' | '\'' | '\\') && c.escape_debug().len() > 1;
+    assert!(!words.contains(stray), "{words:?}");
+}
+
 /// The caps the fuzz target's body reads under: the default caps, and
 /// with the `image-ends` feature, DCT and CCITTFax data's end found by
 /// decoding it.
@@ -2473,7 +2484,8 @@ fn dict_ends(s: &[u8], tokens: &Read, faults: &[(Range<usize>, Fault)], limits: 
 }
 
 /// Faults told while reading `s`: each inside it, what it borrows what's
-/// where it is, in the order of their ends, each with words.
+/// where it is, in the order of their ends, each with words, one line
+/// ([`one_line`]).
 fn in_order(s: &[u8], faults: &[(Range<usize>, Fault)]) {
     let mut end = 0;
     for (at, fault) in faults {
@@ -2517,7 +2529,9 @@ fn in_order(s: &[u8], faults: &[(Range<usize>, Fault)]) {
             Fault::HighByte { written } => assert!(matches!(written, [0x80 | 0xFF]), "{fault:?}"),
             _ => {}
         }
-        assert!(!fault.to_string().is_empty());
+        let words = fault.to_string();
+        assert!(!words.is_empty());
+        one_line(&words);
     }
 }
 

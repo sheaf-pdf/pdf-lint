@@ -1049,8 +1049,14 @@ mod tests {
             "D:20261115093000Z"
         );
 
-        let dbg = format!("{decoded:?}");
-        assert!(!dbg.contains("Confidential"), "{dbg}");
-        assert!(!dbg.contains("Jane Doe"), "{dbg}");
+        // A `Debug` is bounded: a title or a creator past 64 bytes never
+        // whole.
+        let long = crate::hygiene::long();
+        let long = Metadata {
+            title: Some(long.clone()),
+            creators: vec![long],
+            ..decoded
+        };
+        crate::hygiene::bounded("Metadata", &format!("{long:?}"));
     }
 }

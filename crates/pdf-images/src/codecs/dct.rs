@@ -124,7 +124,7 @@ where
         let mut decoder = JpegDecoder::new_with_options(ZCursor::new(patched.as_ref()), options);
         decoder.decode_headers().map_err(|e| Error::Codec {
             codec: ImageCodec::Dct,
-            detail: format!("{e}"),
+            detail: super::words(&e),
         })?;
         let Some(info) = decoder.info() else {
             return Err(Error::Codec {
@@ -161,7 +161,7 @@ where
         let mut buf = vec![0_u8; out_bytes];
         decoder.decode_into(&mut buf).map_err(|e| Error::Codec {
             codec: ImageCodec::Dct,
-            detail: format!("{e}"),
+            detail: super::words(&e),
         })?;
 
         if manual_ycck {

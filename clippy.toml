@@ -1,0 +1,5 @@
+# The workspace's lints (Cargo.toml's [workspace.lints]) keep a library from
+# printing or leaving a `dbg!` behind; a test may do either, as the harness
+# captures what it writes.
+allow-print-in-tests = true
+allow-dbg-in-tests = true

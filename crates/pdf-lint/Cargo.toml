@@ -55,6 +55,10 @@ pdf-tokenizer.workspace = true
 serde = { version = "1.0.113", features = ["derive"], optional = true }
 serde_json = { version = "1", optional = true }
 thiserror = "2"
+# Unicode's General_Category: which characters the text report writes
+# escaped, a control, a format character, a line or a paragraph separator,
+# read from Unicode's tables, which a list of our own would fall behind.
+unicode-properties = { version = "0.1.4", default-features = false, features = ["general-category"] }
 # Unicode's Script property: which scripts a font's text is in, as a
 # descriptor's /CapHeight is asked of a font with Latin characters.
 unicode-script = "0.5.8"
@@ -99,8 +103,5 @@ tempfile = "3"
 [profile.release]
 lto = "thin"
 
-[lints.rust]
-missing_docs = "warn"
-unsafe_code = "forbid"
-# cargo-fuzz builds with --cfg fuzzing, which compiles the `fuzz` module.
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
+[lints]
+workspace = true

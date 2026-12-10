@@ -6024,7 +6024,7 @@ mod tests {
     /// what it keeps parsed is its own, of no other test's asking.
     fn loaded() -> Grammar {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("model/tsv/latest");
-        Grammar::load(&dir).unwrap()
+        grammar::from_folder(&dir)
     }
 
     /// The heap `e` holds, by its allocations' capacities.
@@ -6333,7 +6333,7 @@ mod tests {
         let header = grammar::HEADER.join("\t");
         let text = format!("{header}\n{}\n", cells.join("\t"));
         std::fs::write(dir.path().join("T.tsv"), text).unwrap();
-        let model = Grammar::load(dir.path()).unwrap();
+        let model = grammar::from_folder(dir.path());
         let row = model.table("T").unwrap().row(At::Key(b"Rotate")).unwrap();
         let values: Vec<&str> = (row.possible_values[0].iter())
             .map(|v| v.item.as_str())
@@ -6452,7 +6452,7 @@ mod tests {
         let header = grammar::HEADER.join("\t");
         let text = format!("{header}\n{}\n", cells.join("\t"));
         std::fs::write(dir.path().join("T.tsv"), text).unwrap();
-        let model = Grammar::load(dir.path()).unwrap();
+        let model = grammar::from_folder(dir.path());
         let room = model.parses().room;
         assert_eq!(room, 32, "a model of one row");
         let page = Object::from(dict! { "Rotate" => 90 });
@@ -7410,28 +7410,16 @@ mod tests {
         assert_eq!(is("fn:Eval(fn:BitSet(33))"), unknown("fn:BitSet"));
     }
 
-    /// Asserts that `shown`, a `Debug`'s text, holds `value` neither as
-    /// text nor as the list of its bytes a derived `Debug` writes, on one
-    /// line or across several.
-    fn holds_none_of(shown: &str, value: &str) {
-        let squeezed: String = shown.split_whitespace().collect();
-        let bytes: String = format!("{:?}", value.as_bytes())
-            .split_whitespace()
-            .collect();
-        let bytes = &bytes[1..bytes.len() - 1];
-        assert!(!shown.contains(value), "{value} is in {shown}");
-        assert!(!squeezed.contains(bytes), "{value}'s bytes are in {shown}");
-    }
-
-    /// None of a file's values is in a `FileCx`'s `Debug` or a `Cx`'s:
-    /// not a trailer's string, nor a name tree's key or a field's name once
-    /// they're read and kept, nor a row's container's string or a parent's.
-    /// The trailer is its count of entries, the tree and the fields their
-    /// counts, the model its digest, and the container and the parent their
-    /// kinds and where they were written.
+    /// A `FileCx`'s and a `Cx`'s `Debug` are bounded: a trailer's string, a
+    /// name tree's key and a field's name once they're read and kept, and a
+    /// row's container's string or a parent's, each of 2,000 bytes, are
+    /// never whole in them. The trailer is its count of entries, the tree
+    /// and the fields their counts, the model its digest, and the container
+    /// and the parent their kinds and where they were written.
     #[test]
-    fn a_debug_holds_none_of_a_files_values() {
-        let text = Object::text;
+    fn a_debug_of_a_files_values_is_bounded() {
+        let long = |tag: &str| format!("{tag}{}STRING_END", "s".repeat(1990));
+        let text = |tag: &str| Object::text(&long(tag));
         let catalog = dict! {
             "Type" => Object::name("Catalog"),
             "Names" => dict! { "Dests" => Object::reference(2) },
@@ -7439,26 +7427,25 @@ mod tests {
         };
         let trailer = dict! {
             "Root" => Object::reference(1),
-            "ID" => vec![Object::bytes(*b"Zebraidentity"), Object::bytes(*b"Zebraidentity")],
-            "Info" => dict! { "Title" => text("Zebratrailer") },
+            "ID" => vec![Object::bytes(long("I").into_bytes()), Object::bytes(long("I").into_bytes())],
+            "Info" => dict! { "Title" => text("T") },
         };
         let file = File::new(
             trailer,
             [
                 (1, catalog.into()),
-                (2, leaf(&["Zebrakey"])),
+                (2, leaf(&[long("K").as_str()])),
                 (
                     3,
-                    dict! { "T" => text("Zebrafield"), "FT" => Object::name("Tx") }.into(),
+                    dict! { "T" => text("F"), "FT" => Object::name("Tx") }.into(),
                 ),
             ],
         );
         let resolve = resolve_fn(|id: ObjectId| file.objects.get(&id));
         let model = Grammar::embedded();
         let read = FileCx::new(&file.trailer, v("2.0"), &resolve).grammar(model);
-        let container = Object::from(dict! { "X" => text("Zebracontainer") })
-            .with_span(Span::new(None, 40, 80));
-        let parent = Object::from(dict! { "Title" => text("Zebraparent") });
+        let container = Object::from(dict! { "X" => text("C") }).with_span(Span::new(None, 40, 80));
+        let parent = Object::from(dict! { "Title" => text("P") });
         let parents = [&parent];
         let cx = read
             .at(&container, At::Key(b"X"))
@@ -7472,18 +7459,18 @@ mod tests {
             assert_eq!(holds(text, &cx), Truth::False, "{text}");
         }
         let unread = FileCx::new(&file.trailer, v("2.0"), &resolve);
-        let shown = format!("{read:?} {read:#?} {cx:?} {cx:#?} {unread:?}");
-        let values = [
-            "Zebraidentity",
-            "Zebratrailer",
-            "Zebrakey",
-            "Zebrafield",
-            "Zebracontainer",
-            "Zebraparent",
+        let each = [
+            format!("{read:?}"),
+            format!("{read:#?}"),
+            format!("{cx:?}"),
+            format!("{cx:#?}"),
+            format!("{unread:?}"),
         ];
-        for value in values {
-            holds_none_of(&shown, value);
+        for shown in &each {
+            assert!(shown.len() < 2048, "{} bytes: {shown}", shown.len());
+            assert!(!shown.contains("STRING_END"), "{shown}");
         }
+        let shown = each.join(" ");
         let said = [
             "trailer: 3 entries".to_string(),
             "trees: [Tree { keys: 1, whole: true }]".to_string(),

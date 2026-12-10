@@ -11,11 +11,14 @@
 //! white point that PDFium's 32-bit reading makes 0.
 
 use std::borrow::Cow;
+use std::fmt;
 use std::iter::FusedIterator;
 
 use pdf_objects::fault::Sink;
 use pdf_objects::limits::Budget;
-use pdf_objects::{Dict, Object, ObjectId, Resolve, Str, Stream, Streams, Triage, Unreadable};
+use pdf_objects::{
+    Dict, Name, Object, ObjectId, Resolve, Str, Stream, Streams, Triage, Unreadable,
+};
 
 use crate::fault::Fault;
 use crate::limits::Caps;
@@ -243,8 +246,9 @@ pub enum Lookup<'o> {
 
 /// A Separation space's parameters (8.6.6.4).
 ///
-/// `#[non_exhaustive]`, as [`Cie`] is.
-#[derive(Debug, Clone, PartialEq)]
+/// `#[non_exhaustive]`, as [`Cie`] is. Its `Debug` gives its colorant's name
+/// as a [`Name`]'s does, its first 64 bytes.
+#[derive(Clone, PartialEq)]
 #[non_exhaustive]
 pub struct Separation<'o> {
     /// Its colorant, through its references.
@@ -259,8 +263,9 @@ pub struct Separation<'o> {
 
 /// A DeviceN space's parameters (8.6.6.5).
 ///
-/// `#[non_exhaustive]`, as [`Cie`] is.
-#[derive(Debug, Clone, PartialEq)]
+/// `#[non_exhaustive]`, as [`Cie`] is. Its `Debug` gives each colorant's
+/// name as a [`Name`]'s does, its first 64 bytes.
+#[derive(Clone, PartialEq)]
 #[non_exhaustive]
 pub struct DeviceN<'o> {
     /// Its colorants, each through its references, by position, so that `names[i]`
@@ -303,8 +308,9 @@ pub struct Attributes<'o> {
 /// An entry of a `/Colorants` dictionary, read
 /// ([`Attributes::separations`]).
 ///
-/// `#[non_exhaustive]`, as [`Cie`] is.
-#[derive(Debug, Clone, PartialEq)]
+/// `#[non_exhaustive]`, as [`Cie`] is. Its `Debug` gives its name as a
+/// [`Name`]'s does, its first 64 bytes.
+#[derive(Clone, PartialEq)]
 #[non_exhaustive]
 pub struct ColorantSpace<'o> {
     /// The key, the colorant's name.
@@ -328,8 +334,9 @@ pub enum Subtype {
 
 /// A process dictionary (Table 71).
 ///
-/// `#[non_exhaustive]`, as [`Cie`] is.
-#[derive(Debug, Clone, PartialEq)]
+/// `#[non_exhaustive]`, as [`Cie`] is. Its `Debug` gives each component's
+/// name as a [`Name`]'s does, its first 64 bytes.
+#[derive(Clone, PartialEq)]
 #[non_exhaustive]
 pub struct Process<'o> {
     /// `/ColorSpace`.
@@ -392,11 +399,106 @@ impl Colorant {
 }
 
 /// A space's colorants, each a name's bytes: a Separation space's one, a DeviceN
-/// space's names, none of any other ([`Space::colorants`]).
+/// space's names, none of any other ([`Space::colorants`]). Its `Debug` gives
+/// the names it has left as a [`Name`]'s `Debug` does, each its first 64 bytes.
 #[must_use = "an iterator is lazy: it gives nothing until asked"]
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Colorants<'a, 'o> {
     names: std::slice::Iter<'a, Option<&'o [u8]>>,
+}
+
+/// A name's bytes, held as bytes, whose `Debug` is a [`Name`]'s: bounded, its
+/// first 64 bytes escaped after a `/`, then its length where it's longer. A
+/// name a file gives is as long as the file says; the derive would print each
+/// byte as a number.
+pub(crate) struct NameBytes<'a>(pub(crate) &'a [u8]);
+
+impl fmt::Debug for NameBytes<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&Name::from(self.0), f)
+    }
+}
+
+/// Names by position, each through [`NameBytes`], none where an element was
+/// no name.
+struct Names<'a, 'o>(&'a [Option<&'o [u8]>]);
+
+impl fmt::Debug for Names<'_, '_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_list()
+            .entries(self.0.iter().map(|name| name.map(NameBytes)))
+            .finish()
+    }
+}
+
+/// The derive's output but for the name, bounded (`NameBytes`).
+impl fmt::Debug for Separation<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Separation {
+            name,
+            alternate,
+            tint,
+        } = self;
+        f.debug_struct("Separation")
+            .field("name", &name.map(NameBytes))
+            .field("alternate", alternate)
+            .field("tint", tint)
+            .finish()
+    }
+}
+
+/// The derive's output but for the names, each bounded (`NameBytes`).
+impl fmt::Debug for DeviceN<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let DeviceN {
+            names,
+            components,
+            alternate,
+            tint,
+            attributes,
+        } = self;
+        f.debug_struct("DeviceN")
+            .field("names", &Names(names))
+            .field("components", components)
+            .field("alternate", alternate)
+            .field("tint", tint)
+            .field("attributes", attributes)
+            .finish()
+    }
+}
+
+/// The derive's output but for the name, bounded (`NameBytes`).
+impl fmt::Debug for ColorantSpace<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let ColorantSpace { name, space } = self;
+        f.debug_struct("ColorantSpace")
+            .field("name", &NameBytes(name))
+            .field("space", space)
+            .finish()
+    }
+}
+
+/// The derive's output but for the components' names, each bounded
+/// (`NameBytes`).
+impl fmt::Debug for Process<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Process { space, components } = self;
+        f.debug_struct("Process")
+            .field("space", space)
+            .field("components", &Names(components))
+            .finish()
+    }
+}
+
+/// The names left, each bounded (`NameBytes`), where the derive printed
+/// the slice's iterator around them.
+impl fmt::Debug for Colorants<'_, '_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Colorants { names } = self;
+        f.debug_struct("Colorants")
+            .field("names", &Names(names.as_slice()))
+            .finish()
+    }
 }
 
 impl<'o> Iterator for Colorants<'_, 'o> {

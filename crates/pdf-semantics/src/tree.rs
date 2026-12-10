@@ -52,7 +52,7 @@ use std::collections::HashSet;
 use std::fmt;
 use std::iter::FusedIterator;
 
-use pdf_objects::fault::{Place, Sink};
+use pdf_objects::fault::{Place, Sink, quote};
 use pdf_objects::{Dict, Object, ObjectId, Resolve, Span, Triage, Unreadable, Value};
 
 use pdf_objects::limits::{Budget, HOPS};
@@ -689,13 +689,16 @@ fn holds_a_stream(value: &Object) -> bool {
     false
 }
 
-/// Why a tree can't be written.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+/// Why a tree can't be written. Its `Debug` is the derive's, but for a name
+/// tree's key, which it gives as a string's bytes print, bounded: its first
+/// 64 bytes, escaped, then its length.
+#[derive(Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum WriteError {
     /// A name tree's key given twice, which 7.9.6 doesn't let a tree hold,
-    /// nor a reader tell which is meant.
-    #[error("the name tree's key {key:?} is given twice")]
+    /// nor a reader tell which is meant. Its words quote the key as
+    /// pdf-objects' [`quote`] does, escaped and cut at 40 bytes.
+    #[error("the name tree's key {} is given twice", quote(.key))]
     RepeatedName {
         /// The key's bytes.
         key: Vec<u8>,
@@ -710,6 +713,37 @@ pub enum WriteError {
     /// an indirect object (7.3.8): give a reference to it.
     #[error("a value of the tree holds a stream, where only a reference to one can be written")]
     StreamValue,
+}
+
+impl fmt::Debug for WriteError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            WriteError::RepeatedName { key } => f
+                .debug_struct("RepeatedName")
+                .field("key", &Capped(key))
+                .finish(),
+            WriteError::RepeatedNumber { key } => {
+                f.debug_struct("RepeatedNumber").field("key", key).finish()
+            }
+            WriteError::StreamValue => f.write_str("StreamValue"),
+        }
+    }
+}
+
+/// A string's bytes, as a `Debug` writes them, bounded: their first 64
+/// bytes, escaped as a byte string literal's, `b"Intro"`, then
+/// `...(N bytes)` where there are more.
+struct Capped<'a>(&'a [u8]);
+
+impl fmt::Debug for Capped<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let shown = &self.0[..self.0.len().min(64)];
+        write!(f, "b\"{}\"", shown.escape_ascii())?;
+        if shown.len() < self.0.len() {
+            write!(f, "...({} bytes)", self.0.len())?;
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]

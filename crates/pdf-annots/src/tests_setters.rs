@@ -412,24 +412,24 @@ fn an_indirect_ap_is_replaced_for_n_and_left_for_r_and_d() {
 }
 
 /// `Debug` of the setters' wrapper, of what's read back, and of the value
-/// set prints no caption.
+/// set gives a caption of 2,000 bytes never whole (the crate's bound,
+/// `hygiene`).
 #[test]
-fn debug_prints_no_caption() {
+fn debug_of_a_caption_is_bounded() {
+    let long = crate::hygiene::long();
     let (objects, _) = forms(&[]);
     let mut dict = widget(Dict::new());
     let chars = AppearanceChars {
-        normal_caption: Some("SECRET_CAPTION".into()),
-        rollover_caption: Some("SECRET_ROLLOVER".into()),
-        down_caption: Some("SECRET_DOWN".into()),
+        normal_caption: Some(format!("N{long}")),
+        rollover_caption: Some(format!("R{long}")),
+        down_caption: Some(format!("D{long}")),
         ..AppearanceChars::default()
     };
     let mut m = AnnotMut::new(&mut dict);
     m.set_appearance_chars(&chars);
-    let printed = format!("{m:?} {chars:?}");
+    crate::hygiene::bounded("AnnotMut", &format!("{m:?}"));
+    crate::hygiene::bounded("AppearanceChars", &format!("{chars:?}"));
     let annot =
         Annot::from_dict(&objects, &dict, None, Rules::Iso, &mut Budget::default()).unwrap();
-    let printed = format!("{printed} {annot:?}");
-    for secret in ["SECRET", "CAPTION", "ROLLOVER", "DOWN"] {
-        assert!(!printed.contains(secret), "{printed}");
-    }
+    crate::hygiene::bounded("Annot", &format!("{annot:?}"));
 }

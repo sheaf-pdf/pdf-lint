@@ -917,8 +917,13 @@ mod tests {
         assert_eq!(af.len(), 1);
         assert_eq!(af[0].id, Some(spec_id));
 
-        let dbg = format!("{list:?} {desc:?}");
-        assert!(!dbg.contains("facture"), "{dbg}");
-        assert!(!dbg.contains("Private"), "{dbg}");
+        // A `Debug` is bounded: a name or a description past 64 bytes
+        // never whole.
+        let long = crate::hygiene::long();
+        let mut spec = list[0].clone();
+        spec.name.clone_from(&long);
+        spec.description = Some(long.clone());
+        let desc = desc.with_description(&long);
+        crate::hygiene::bounded("a file", &format!("{spec:?} {desc:?}"));
     }
 }

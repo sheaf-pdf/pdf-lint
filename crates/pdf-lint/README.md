@@ -128,6 +128,10 @@ It exits 0 when every file is clean, 1 when there are findings, and 2
 when a file can't be read or the command line is wrong.
 ```
 
+## Text Output
+
+Each file's report is a line naming the file and its counts, then a line for each finding (its rule, table and key, path, object, how it's held, value, and where its bytes are), with those bytes, escaped, on a line under it. A name, key, string or tree entry the file gives is shown by its first 80 bytes, cut at a whole character and marked `…`, and a key or value by its first 80 characters. Each control or format character, line or paragraph separator the file gives a line, or a file's name, is written `\u{..}`, so a file never writes to the terminal or starts a line of its own.
+
 ## JSON Output (`--format json`)
 
 With `--format json`, `pdf-lint` emits one JSON object per line (JSON Lines):
@@ -159,7 +163,7 @@ Depend on `pdf-lint` with `default-features = false` to omit CLI-only dependenci
 - **`pdf_lint::check_with_reading(&file, &hold, &options)`** additionally inspects historical revision prefixes and Annex F linearization using `pdf_structure::WithReading`.
 - **`pdf_lint::pdf_structure`**, **`pdf_lint::pdf_objects`**, and **`pdf_lint::pdf_arlington`** re-export the crates whose types these take and give, at the exact alpha versions `pdf-lint` uses: a `pdf-lint` release that takes a new alpha of one is a minor one, so name them through these re-exports, or at those versions.
 - **`Report::since`**, **`Report::by_path`**, and **`Report::beyond`** provide programmatic baseline and incremental filtering.
-- **`use_model(pdf_arlington::Grammar::load(dir)?)`** overrides the embedded Arlington grammar before the first check runs.
+- **`use_model(pdf_lint::grammar::load(dir)?)`** overrides the embedded Arlington grammar before the first check runs, with the model in a `tsv/latest` folder, which `grammar::load` reads (a `grammar::LoadError` where it doesn't load).
 
 ## Embedded Arlington Model & Corrections
 

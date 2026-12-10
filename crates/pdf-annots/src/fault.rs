@@ -1,8 +1,5 @@
 //! Non-fatal ISO 32000-2 departures reported while inspecting annotations,
 //! actions, and destinations.
-//!
-//! `Fault`'s `Debug` implementation reports static key names, counts, and
-//! object IDs—never decrypted strings, URIs, destination names, or author text.
 
 use std::fmt;
 
@@ -10,7 +7,7 @@ use pdf_objects::ObjectId;
 
 /// Recoverable specification departure reported to a
 /// [`pdf_objects::fault::Sink`].
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Fault {
     /// An indirect reference chain exceeded pdf-objects' `HOPS`
@@ -87,37 +84,6 @@ impl From<pdf_semantics::Fault> for Fault {
     }
 }
 
-impl fmt::Debug for Fault {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::ReferenceLoop => f.write_str("ReferenceLoop"),
-            Self::DamagedObject(id) => f.debug_tuple("DamagedObject").field(id).finish(),
-            Self::AnnotsNotArray => f.write_str("AnnotsNotArray"),
-            Self::DanglingAnnot(id) => f.debug_tuple("DanglingAnnot").field(id).finish(),
-            Self::AnnotNotDict => f.write_str("AnnotNotDict"),
-            Self::DirectAnnot => f.write_str("DirectAnnot"),
-            Self::DuplicateAnnot(id) => f.debug_tuple("DuplicateAnnot").field(id).finish(),
-            Self::MissingSubtype => f.write_str("MissingSubtype"),
-            Self::InvalidRect => f.write_str("InvalidRect"),
-            Self::WrongType { key } => f.debug_struct("WrongType").field("key", key).finish(),
-            Self::MalformedDate { key } => {
-                f.debug_struct("MalformedDate").field("key", key).finish()
-            }
-            Self::InvalidColor { key } => f.debug_struct("InvalidColor").field("key", key).finish(),
-            Self::InvalidQuadPoints => f.write_str("InvalidQuadPoints"),
-            Self::InvalidPoints { key } => {
-                f.debug_struct("InvalidPoints").field("key", key).finish()
-            }
-            Self::DefaultAppearance(inner) => {
-                f.debug_tuple("DefaultAppearance").field(inner).finish()
-            }
-            Self::LinkHasBothDestAndAction => f.write_str("LinkHasBothDestAndAction"),
-            Self::InvalidReplyChain => f.write_str("InvalidReplyChain"),
-            Self::Semantics(inner) => f.debug_tuple("Semantics").field(inner).finish(),
-        }
-    }
-}
-
 impl fmt::Display for Fault {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -139,26 +105,8 @@ impl fmt::Display for Fault {
             Self::InvalidPoints { key } => {
                 write!(f, "annotation /{key} point array is invalid")
             }
-            // `pdf_gfx::Fault` has no `Display`: its `/DA` departures are
-            // worded here.
-            Self::DefaultAppearance(inner) => match inner {
-                pdf_gfx::Fault::DefaultAppearanceUnreadable(error) => {
-                    write!(f, "a default appearance string can't be read: {error}")
-                }
-                pdf_gfx::Fault::DefaultAppearanceOperand { at, operator } => write!(
-                    f,
-                    "a default appearance string's {} at byte {at} lacks an operand it needs",
-                    operator.name().unwrap_or("operator")
-                ),
-                pdf_gfx::Fault::DefaultAppearanceTextMode { at } => write!(
-                    f,
-                    "a default appearance string's Tr at byte {at} gives no text rendering mode"
-                ),
-                pdf_gfx::Fault::DefaultAppearanceNoFont => {
-                    f.write_str("a default appearance string names no font")
-                }
-                _ => f.write_str("a default appearance string departs from its form"),
-            },
+            // The `/DA` departures in `pdf_gfx::Fault`'s own words.
+            Self::DefaultAppearance(inner) => write!(f, "{inner}"),
             Self::LinkHasBothDestAndAction => {
                 f.write_str("Link annotation specifies both /Dest and /A")
             }

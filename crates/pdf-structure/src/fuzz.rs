@@ -16,7 +16,9 @@
 //! its bytes up to there, reads the same twice and by position as in
 //! memory; and opened by a wrong password, then unlocked by the owner's,
 //! it's the file opened by the owner's; each under the verified recovery,
-//! or as PDFium reads a file, as the input chooses. It reads under small
+//! or as PDFium reads a file, as the input chooses; and what it says, each
+//! fault's words and why an object doesn't read, is one line for a
+//! person, whatever the file gave it to quote. It reads under small
 //! limits, so that a run tries more inputs. It's compiled only for tests
 //! and under cargo-fuzz's `--cfg fuzzing`.
 //!
@@ -389,6 +391,9 @@ fn alike(file: &[u8], passwords: &[Password], choice: u16) {
     );
     quiet(whole_as(file, passwords, None, false, rules).document, doc);
     within(file, doc);
+    for (_, fault) in doc.faults() {
+        one_line(&fault.to_string());
+    }
     if let Some(newest) = doc.revisions.last() {
         assert_eq!(
             newest.trailer, doc.trailer,
@@ -478,12 +483,24 @@ fn said_as_got<S: ByteSource>(reading: &Reading<S>) {
                 assert_eq!(why.id, id);
                 let unread = pdf_objects::chain(&unread);
                 assert_eq!(&*why.message, format!("{id} R doesn't read: {unread}"));
+                one_line(&why.message);
             }
             (said, got) => panic!("{id:?} resolves to {said:?}, and reads as {got:?}"),
         }
         assert_eq!(said, reading.resolve(id), "{id:?}: asked again");
     }
     assert_eq!(reading.failed_resolves(), 0, "a source that didn't fail");
+}
+
+/// Panics unless `words`, a fault's or an error's message, are one line for a
+/// person: no character Rust's `{:?}` escapes, as a quote escapes the file's
+/// text, but `"`, `'` and `\`: no control or format character (a line break,
+/// and a character that turns the text's direction, among them), no line or
+/// paragraph separator and no space but U+0020, whatever bytes the file gave
+/// them to quote.
+pub(crate) fn one_line(words: &str) {
+    let stray = |c: char| !matches!(c, '"' | '\'' | '\\') && c.escape_debug().len() > 1;
+    assert!(!words.contains(stray), "{words:?}");
 }
 
 /// [`said_as_got`], of a document and [`Source::get`].
@@ -498,6 +515,7 @@ fn said_of_document(doc: &Document) {
                 assert_eq!(why.id, id);
                 let unread = pdf_objects::chain(&unread);
                 assert_eq!(&*why.message, format!("{id} R doesn't read: {unread}"));
+                one_line(&why.message);
             }
             (said, got) => panic!("{id:?} resolves to {said:?}, and reads as {got:?}"),
         }
@@ -1587,6 +1605,19 @@ impl Drawn<'_> {
     }
 }
 
+/// How many of the input's bytes are left, and the counter: not the bytes,
+/// which are the whole input's rest.
+#[cfg(any(test, feature = "insecure-test-writer"))]
+impl std::fmt::Debug for Drawn<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Drawn { data, counter } = self;
+        f.debug_struct("Drawn")
+            .field("data", &data.len())
+            .field("counter", counter)
+            .finish()
+    }
+}
+
 #[cfg(any(test, feature = "insecure-test-writer"))]
 impl TryRng for Drawn<'_> {
     type Error = Infallible;
@@ -2057,5 +2088,18 @@ mod tests {
             file[1] |= 1 << 4;
             read_file(&file);
         }
+    }
+
+    /// The `write` target's generator draws the input's bytes, then a
+    /// counter's, and its `Debug` says how many of the bytes are left and
+    /// the counter, not the bytes.
+    #[test]
+    fn the_generator_draws_the_inputs_bytes_then_a_counters() {
+        let mut drawn = Drawn::over(b"input");
+        assert_eq!(format!("{drawn:?}"), "Drawn { data: 5, counter: 0 }");
+        let mut bytes = [0; 7];
+        drawn.try_fill_bytes(&mut bytes).unwrap();
+        assert_eq!(&bytes, b"input\x01\x02");
+        assert_eq!(format!("{drawn:?}"), "Drawn { data: 0, counter: 2 }");
     }
 }

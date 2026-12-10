@@ -6,8 +6,10 @@
 //! what they say wasn't read, nothing that depends on it judged; with
 //! `family`, any bytes as a file, laid out and read back, the check of what's
 //! written clean, and laid out and checked again within work the input picks,
-//! a page tree past pdf-semantics' depth refused and told as not judged. It's
-//! compiled only for tests and under cargo-fuzz's `--cfg fuzzing`.
+//! a page tree past pdf-semantics' depth refused and told as not judged; and
+//! each finding's words one line for a person, whatever a hint stream's key
+//! holds (`one_line`). It's compiled only for tests and under cargo-fuzz's
+//! `--cfg fuzzing`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
@@ -1259,8 +1261,21 @@ fn judged_alike(facts: &Facts, caps: &Caps, bounds: Bounds) -> (check::Verdict, 
     assert_eq!(check(by), verdict);
     let error = kept.iter().any(|finding| finding.grade() == Grade::Error);
     assert_eq!(verdict.holds, verdict.linearized && !error, "{kept:?}");
+    for finding in &kept {
+        one_line(&finding.to_string());
+    }
     unjudged_alone(facts, verdict, &kept);
     (verdict, kept)
+}
+
+/// Panics unless `words` are one line for a person: no character Rust's `{:?}`
+/// escapes, as a quote escapes the file's text, but `"`, `'` and `\`: no
+/// control or format character (a line break, and a character that turns the
+/// text's direction, among them), no line or paragraph separator and no space
+/// but U+0020.
+pub(crate) fn one_line(words: &str) {
+    let stray = |c: char| !matches!(c, '"' | '\'' | '\\') && c.escape_debug().len() > 1;
+    assert!(!words.contains(stray), "{words:?}");
 }
 
 /// Of each part `facts` say the reader didn't read, one finding says so, and

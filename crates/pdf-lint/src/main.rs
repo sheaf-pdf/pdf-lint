@@ -20,8 +20,8 @@ use anyhow::{Context, Result, bail};
 use clap::builder::{OsStringValueParser, TypedValueParser};
 use clap::error::ErrorKind;
 use clap::{ArgAction, CommandFactory, Parser};
-use pdf_lint::check::checksummed;
-use pdf_lint::pdf_arlington::{self, Grammar};
+use pdf_lint::check::{checksummed, escaped};
+use pdf_lint::pdf_arlington;
 use pdf_lint::pdf_objects::{ObjectId, Span, Version};
 use pdf_lint::pdf_structure::pdf_crypt::Password;
 use pdf_lint::pdf_structure::read::{self as bytes, WithReading};
@@ -347,7 +347,8 @@ struct Setup {
     allow: Option<Allowances>,
     baseline: Option<Baseline>,
     /// The model the files are checked against, as the JSON report says:
-    /// its hash ([`Grammar::digest`]), 64 hex digits.
+    /// its hash ([`Grammar::digest`](pdf_arlington::Grammar::digest)), 64
+    /// hex digits.
     model: String,
 }
 
@@ -416,7 +417,12 @@ fn main() -> ExitCode {
     match run(args) {
         Ok(code) => code,
         Err(e) => {
-            eprintln!("pdf-lint: {e:#}");
+            // The binary writes to stderr, which no library may: what stopped
+            // the run.
+            #[allow(clippy::print_stderr)]
+            {
+                eprintln!("pdf-lint: {e:#}");
+            }
             ExitCode::from(2)
         }
     }
@@ -571,7 +577,8 @@ fn print(text: &str) {
 fn run(mut args: Args) -> Result<ExitCode> {
     // First, before an allowance's table, or anything else, reads it.
     if let Some(dir) = &args.model {
-        let model = Grammar::load(dir).with_context(|| format!("--model {}", dir.display()))?;
+        let model =
+            pdf_lint::grammar::load(dir).with_context(|| format!("--model {}", dir.display()))?;
         use_model(model).with_context(|| format!("--model {}", dir.display()))?;
     }
     if !args.extensions.is_empty() {
@@ -644,7 +651,12 @@ fn run(mut args: Args) -> Result<ExitCode> {
     let (mut findings, mut unread) = (0, false);
     let mut stdout = io::stdout().lock();
     checked_in_order(&setup, |checked| {
-        eprint!("{}", checked.err);
+        // The binary writes to stderr, which no library may: what checking
+        // the file said there.
+        #[allow(clippy::print_stderr)]
+        {
+            eprint!("{}", checked.err);
+        }
         findings += checked.findings;
         unread |= checked.unread;
         // Stopped when no one reads the report any more, as when it's
@@ -654,7 +666,12 @@ fn run(mut args: Args) -> Result<ExitCode> {
     if let Some(allow) = &setup.allow {
         for unused in allow.unused() {
             let line = unused.line;
-            eprintln!("note: the allowance on line {line} allowed nothing");
+            // The binary writes to stderr, which no library may: an allowance
+            // that allowed nothing.
+            #[allow(clippy::print_stderr)]
+            {
+                eprintln!("note: the allowance on line {line} allowed nothing");
+            }
         }
     }
     Ok(match (unread, findings) {
@@ -965,10 +982,13 @@ fn check_file(path: &Path, setup: &Setup) -> Checked {
         true => String::new(),
         false => format!(", checked as {checked_as}"),
     };
+    // The file's name escaped, as a finding's line is: a folder's names
+    // are anyone's.
     let mut out = String::new();
     let _ = writeln!(
         out,
-        "{name}: PDF {version}{checked_as}, {objects} objects checked, {} findings{allowed}",
+        "{}: PDF {version}{checked_as}, {objects} objects checked, {} findings{allowed}",
+        escaped(&name),
         shown.len()
     );
     if args.full {
@@ -1041,11 +1061,12 @@ fn against(args: &Args, version: Option<Version>) -> Options {
 }
 
 /// A file that couldn't be read or checked, and why: said on standard
-/// error, and in the JSON report too, with the version of pdf-lint and
-/// the model's hash, as every line has them.
+/// error, escaped as a report's lines are, and in the JSON report too, as
+/// it is, with the version of pdf-lint and the model's hash, as every line
+/// has them.
 fn unread(path: &Path, why: &str, json: bool) -> Checked {
     let name = path.display().to_string();
-    let mut err = format!("{name}: {why}\n");
+    let mut err = format!("{}: {}\n", escaped(&name), escaped(why));
     let out = match json {
         true => {
             let model = pdf_lint::grammar().digest().to_string();
@@ -1057,7 +1078,7 @@ fn unread(path: &Path, why: &str, json: bool) -> Checked {
             };
             // It can't fail, as `line` says; if it did, that's said too.
             line(&unread).unwrap_or_else(|e| {
-                let _ = writeln!(err, "{name}: {e:#}");
+                let _ = writeln!(err, "{}: {}", escaped(&name), escaped(&format!("{e:#}")));
                 String::new()
             })
         }

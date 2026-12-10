@@ -164,6 +164,8 @@ mod fault;
 #[cfg(any(test, fuzzing))]
 #[doc(hidden)]
 pub mod fuzz;
+#[cfg(test)]
+mod hygiene;
 mod limits;
 mod opts;
 mod paint;
@@ -263,8 +265,11 @@ mod doc_tests {
         );
     }
 
+    /// A pixmap's `Debug` gives its pixels by their count, never a byte of
+    /// them; a font query's gives a `/BaseFont` of 2,000 bytes, its family's
+    /// name and its sample character bounded, never whole.
     #[test]
-    fn debug_formatting_redacts_pixel_bytes_and_font_names() {
+    fn debug_gives_pixels_by_length_and_a_font_name_bounded() {
         let sentinel = [0xDE, 0xAD, 0xBE, 0xEF];
         let mut bytes = Vec::with_capacity(16);
         for _ in 0..4 {
@@ -277,11 +282,11 @@ mod doc_tests {
         assert!(!dbg.contains("222"));
         assert!(!dbg.to_ascii_lowercase().contains("deadbeef"));
 
-        // Verify `FontQuery` Debug redacts `/BaseFont`, `/Ordering`, and `sample_char`.
+        let long = format!("ABCDEF+{}STRING_END", "s".repeat(1990));
         let font_dict = pdf_objects::Object::from(pdf_objects::dict! {
             "Type" => pdf_objects::Object::name("Font"),
             "Subtype" => pdf_objects::Object::name("Type1"),
-            "BaseFont" => pdf_objects::Object::name("ABCDEF+SecretFontName"),
+            "BaseFont" => pdf_objects::Object::name(long.as_str()),
         });
         let empty = std::collections::BTreeMap::<pdf_objects::ObjectId, pdf_objects::Object>::new();
         let prov = pdf_objects::WithStreams::new(&empty, |id, _| {
@@ -300,13 +305,13 @@ mod doc_tests {
             .unwrap()
             .unwrap();
         let query = FontQuery::from_font(&font).with_sample_char(Some('祕'));
-        assert_eq!(query.base_font(), Some(&b"ABCDEF+SecretFontName"[..]));
-        assert_eq!(query.family_name(), Some(&b"SecretFontName"[..]));
+        assert_eq!(query.base_font(), Some(long.as_bytes()));
+        assert_eq!(query.family_name(), Some(&long.as_bytes()[7..]));
         assert_eq!(query.sample_char(), Some('祕'));
         let qdbg = format!("{query:?}");
-        assert!(!qdbg.contains("SecretFontName"), "{qdbg}");
-        assert!(!qdbg.contains('祕'), "{qdbg}");
-        assert!(qdbg.contains("base_font_len: Some(21)"), "{qdbg}");
+        assert!(qdbg.len() < 2048, "{} bytes: {qdbg}", qdbg.len());
+        assert!(!qdbg.contains("STRING_END"), "{qdbg}");
+        assert!(qdbg.contains("base_font_len: Some(2007)"), "{qdbg}");
     }
 }
 

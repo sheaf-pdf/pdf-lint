@@ -1,14 +1,18 @@
 //! Hard errors and encoding errors returned by `pdf-images`.
 
-use std::borrow::Cow;
+use std::fmt;
 
-use pdf_objects::Unreadable;
+use pdf_objects::fault::quote;
 use pdf_objects::limits::BudgetExhausted;
+use pdf_objects::{Name, Unreadable};
 
 use crate::header::ImageCodec;
 
 /// Why an Image XObject or inline image could not be decoded.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+///
+/// Its `Debug` gives an unsupported filter's name as a [`Name`]'s does, its
+/// first 64 bytes.
+#[derive(Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
     /// Underlying object or stream read failed (locked file, reader cap, I/O error, or damaged
@@ -46,13 +50,13 @@ pub enum Error {
         bpc: i64,
     },
     /// Unsupported codec filter or trailing filter after an image codec.
-    #[error("unsupported image filter /{}", lossy(.filter))]
+    #[error("unsupported image filter /{}", quote(.filter))]
     UnsupportedFilter {
         /// Raw filter name.
         filter: Vec<u8>,
     },
     /// Unrecoverable codec failure while decoding image samples.
-    #[error("{codec:?} decode failed: {detail}")]
+    #[error("{codec} decode failed: {detail}")]
     Codec {
         /// Which codec failed.
         codec: ImageCodec,
@@ -61,13 +65,50 @@ pub enum Error {
     },
     /// Under [`Rules::Pdfium`](pdf_objects::Rules::Pdfium), PDFium refuses the image's parameters
     /// or empty stream and draws nothing of it.
-    #[error("{codec:?} image refused under PDFium's rules: {detail}")]
+    #[error("{codec} image refused under PDFium's rules: {detail}")]
     Refused {
         /// Which codec refused the image.
         codec: ImageCodec,
         /// Diagnostic message (never contains raw stream bytes).
         detail: String,
     },
+}
+
+/// The derive's output but for an unsupported filter's name, which prints as
+/// a [`Name`]'s `Debug` prints it, bounded: a name a file gives is as long
+/// as the file says, and the derive printed each byte as a number.
+impl fmt::Debug for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unreadable(error) => f.debug_tuple("Unreadable").field(error).finish(),
+            Self::NotAnImage => f.write_str("NotAnImage"),
+            Self::TooLarge { bytes, max } => f
+                .debug_struct("TooLarge")
+                .field("bytes", bytes)
+                .field("max", max)
+                .finish(),
+            Self::Budget(exhausted) => f.debug_tuple("Budget").field(exhausted).finish(),
+            Self::MissingColorSpace => f.write_str("MissingColorSpace"),
+            Self::InvalidBitsPerComponent { bpc } => f
+                .debug_struct("InvalidBitsPerComponent")
+                .field("bpc", bpc)
+                .finish(),
+            Self::UnsupportedFilter { filter } => f
+                .debug_struct("UnsupportedFilter")
+                .field("filter", &Name::from(&filter[..]))
+                .finish(),
+            Self::Codec { codec, detail } => f
+                .debug_struct("Codec")
+                .field("codec", codec)
+                .field("detail", detail)
+                .finish(),
+            Self::Refused { codec, detail } => f
+                .debug_struct("Refused")
+                .field("codec", codec)
+                .field("detail", detail)
+                .finish(),
+        }
+    }
 }
 
 /// Why clean image re-encoding failed.
@@ -164,8 +205,4 @@ pub enum ScrubError {
     /// rectangle transparent instead of opaque.
     #[error("fill sample values fall inside the image's /Mask color-key transparency range")]
     ColorKeyTransparentFill,
-}
-
-fn lossy(bytes: &[u8]) -> Cow<'_, str> {
-    String::from_utf8_lossy(bytes)
 }

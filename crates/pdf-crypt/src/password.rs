@@ -79,6 +79,21 @@ pub enum Encoding {
     Verbatim,
 }
 
+impl fmt::Display for Encoding {
+    /// Its name, as a message says it: `UTF-8`, `PDFDocEncoding`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Encoding::Saslprep => "SASLprep's form",
+            Encoding::SaslprepCurrentUnicode => "SASLprep's form by a later Unicode",
+            Encoding::Utf8 => "UTF-8",
+            Encoding::PdfDoc => "PDFDocEncoding",
+            Encoding::WinAnsi => "WinAnsiEncoding",
+            Encoding::MacRoman => "MacRomanEncoding",
+            Encoding::Verbatim => "bytes as given",
+        })
+    }
+}
+
 impl Encoding {
     /// Whether a password of revision `revision` can have been set in it:
     /// SASLprep's forms from 5 to 6, whose passwords are text; the
@@ -329,7 +344,7 @@ pub enum Unusable {
     /// SASLprep's, or SASLprep's form by Unicode 3.2 of a password whose
     /// form by a later Unicode is another, which
     /// [`Password::encodings`] gives a reader to try.
-    #[error("the password is in {0:?}, not prepared for a new file")]
+    #[error("the password is in {0}, not prepared for a new file")]
     Unprepared(Encoding),
     /// A password SASLprep prepares one way by Unicode 3.2, which SASLprep
     /// is of, and another by a later Unicode, so that readers would
@@ -955,7 +970,7 @@ mod tests {
             (
                 Unusable::Unprepared(Encoding::Utf8),
                 Unusable::Unprepared(Encoding::Utf8),
-                "the password is in Utf8, not prepared for a new file",
+                "the password is in UTF-8, not prepared for a new file",
             ),
             // A new file with neither password, and its permissions
             // under one (`create`).

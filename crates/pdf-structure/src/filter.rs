@@ -263,7 +263,7 @@ mod tests {
     #[test]
     fn each_reason_filters_arent_taken_is_said_as_they_were() {
         let name = b"DCTDecode";
-        let shown = String::from_utf8_lossy(name);
+        let shown = pdf_objects::fault::quote(name);
         let key = "Columns";
         let (count, entries, n, bits) = (26, 2, -1, 3);
         let inner = Unfiltered::Integer { key };
@@ -336,7 +336,7 @@ mod tests {
                 Unfiltered::Key {
                     key: b"X".to_vec(),
                 },
-                format!("parameters have /{}", String::from_utf8_lossy(b"X")),
+                format!("parameters have /{}", pdf_objects::fault::quote(b"X")),
             ),
         ];
         for (unfiltered, said) in cases {

@@ -1249,16 +1249,19 @@ fn a_box_that_isnt_finite_is_written_as_0() {
     assert_eq!(none, Err(pdfs::pdf_content_streams::ResError::Empty));
 }
 
-/// No `Debug` holds a page's text or what a document holds.
+/// A `Debug` of a document is bounded: a page's text of 2,000 bytes is
+/// never whole in it; and a character a font can't draw is said alone, the
+/// text around it not.
 #[test]
-fn no_debug_holds_what_a_document_holds() {
+fn a_debug_of_what_a_document_holds_is_bounded() {
+    let long = format!("{}STRING_END", "s".repeat(1990));
     let mut doc = Document::new();
     let page = doc.add_page(LETTER);
-    page.show(b"MARKERTEXT");
+    page.show(long.as_bytes());
     let shown = format!("{doc:?}");
-    assert!(!shown.contains("MARKER"), "{shown}");
+    assert!(shown.len() < 2048, "{} bytes: {shown}", shown.len());
+    assert!(!shown.contains("STRING_END"), "{shown}");
     let refused = Std14::Helvetica.codes("MARKER\u{4e2d}").unwrap_err();
-    assert!(!format!("{:?}", Error::SameFile).contains("MARKER"));
     assert!(!refused.to_string().contains("MARKER"));
 }
 

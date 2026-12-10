@@ -4,7 +4,9 @@
 //! under small constants and a small budget for each render across `Rules::Iso`
 //! and `Rules::Pdfium`, asserting zero panics and exact `Sink<Fault>` parity
 //! (`&mut ()` vs. active sink) across raw content streams,
-//! multi-object/multi-stream `FuzzStore` graphs, and full parsed PDFs (`over`).
+//! multi-object/multi-stream `FuzzStore` graphs, and full parsed PDFs (`over`),
+//! and that every message, a render's error's and each fault's, is one line
+//! (`one_line`).
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -23,9 +25,30 @@ use pdf_semantics::pages::pages;
 
 use crate::limits::Caps;
 use crate::{
-    AntiAlias, Appearances, Draw, Fault, PixelFormat, RenderCache, RenderOpts, Viewport,
+    AntiAlias, Appearances, Draw, Error, Fault, PixelFormat, RenderCache, RenderOpts, Viewport,
     render_content_with, render_page_with,
 };
+
+/// Panics unless `words` are one line for a person: no character Rust's `{:?}`
+/// escapes, as a quote escapes the file's text, but `"`, `'` and `\`: no
+/// control or format character (a line break, and a character that turns the
+/// text's direction, among them), no line or paragraph separator and no space
+/// but U+0020.
+pub(crate) fn one_line(words: &str) {
+    let stray = |c: char| !matches!(c, '"' | '\'' | '\\') && c.escape_debug().len() > 1;
+    assert!(!words.contains(stray), "{words:?}");
+}
+
+/// That what a render said, its error where it failed and each fault it
+/// told, is one line ([`one_line`]).
+fn said<T>(result: &Result<T, Error>, faults: &[(pdf_objects::fault::Place, Fault)]) {
+    if let Err(error) = result {
+        one_line(&pdf_objects::chain(error).to_string());
+    }
+    for (_, fault) in faults {
+        one_line(&fault.to_string());
+    }
+}
 
 struct FuzzStore {
     objects: BTreeMap<ObjectId, Object>,
@@ -303,6 +326,7 @@ pub fn check(data: &[u8]) {
         &mut TIGHT_BOUNDS.budget(),
         &mut (),
     );
+    said(&r_sink, &faults);
     match (r_sink, r_unit) {
         (Ok((p1, s1)), Ok((p2, s2))) => {
             assert_eq!(p1, p2, "Sink<Fault> must not alter rendered pixels");
@@ -375,6 +399,7 @@ pub fn check(data: &[u8]) {
                 &mut TIGHT_BOUNDS.budget(),
                 &mut (),
             );
+            said(&a, &pf);
             assert_eq!(a.is_ok(), b.is_ok());
             if let (Ok((pa, sa)), Ok((pb, sb))) = (a, b) {
                 assert_eq!(pa, pb);
@@ -429,6 +454,7 @@ where
                 &mut TIGHT_BOUNDS.budget(),
                 &mut (),
             );
+            said(&loud, &faults);
             assert_eq!(loud.is_ok(), silent.is_ok());
             if let (Ok((pa, sa)), Ok((pb, sb))) = (loud, silent) {
                 assert_eq!(pa, pb);

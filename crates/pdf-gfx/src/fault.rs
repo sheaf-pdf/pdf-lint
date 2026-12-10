@@ -3,26 +3,31 @@
 
 use std::fmt;
 
-use pdf_content_streams::Operator;
+use pdf_content_streams::{FORM_DEPTH, Operator};
 use pdf_objects::ObjectId;
+use pdf_objects::fault::quote;
 
 /// A recoverable ISO 32000-2 departure observed while interpreting a content
 /// stream with [`interpret_with`](crate::interpret_with), or reading a default
 /// appearance string with
 /// [`DefaultAppearance::parse_with`](crate::DefaultAppearance::parse_with).
 ///
-/// Its `Debug` implementation reports resource names by byte length rather than
-/// raw file bytes.
-#[derive(Clone, PartialEq, Eq)]
+/// Its `Display` is one line for a person, a missing resource's name quoted
+/// escaped and cut ([`quote`]). Its `Debug` implementation reports resource
+/// names by byte length rather than raw file bytes.
+#[derive(Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum Fault {
     /// `Q` encountered with an empty graphics-state stack (ISO 32000-2, §8.4.2).
+    #[error("a Q restores no saved graphics state")]
     ExtraRestore,
     /// `EMC` encountered with no open `BMC`/`BDC` in the current content stream
     /// (ISO 32000-2, §14.6.1).
+    #[error("an EMC ends no marked-content sequence")]
     ExtraEndMarked,
     /// A content stream ended while `count` `BMC`/`BDC` sequences remained
     /// unclosed (ISO 32000-2, §14.6.1).
+    #[error("content ends with {count} BMC or BDC left open, with no EMC")]
     UnclosedMarked {
         /// Number of unclosed marked-content sequences closed implicitly at the
         /// end of the stream.
@@ -30,12 +35,14 @@ pub enum Fault {
     },
     /// A Form XObject (`Do`) referenced itself directly or indirectly on the
     /// active call chain.
+    #[error("form XObject {form} is drawn inside itself, and isn't drawn again")]
     FormCycle {
         /// Object ID of the recursive Form XObject.
         form: ObjectId,
     },
     /// A Form XObject (`Do`) was drawn
     /// [`FORM_DEPTH`](pdf_content_streams::FORM_DEPTH) deep.
+    #[error("form XObject {form} is drawn {FORM_DEPTH} forms deep, and isn't drawn")]
     FormDepth {
         /// Object ID of the Form XObject not entered.
         form: ObjectId,
@@ -43,6 +50,7 @@ pub enum Fault {
     /// An operator referenced a resource name absent from the effective
     /// `/Resources` dictionary (`Font`, `ExtGState`, `XObject`, `Shading`,
     /// `ColorSpace`, `Pattern`, or `Properties`).
+    #[error("the resources' /{category} has no /{}", quote(.name))]
     MissingResource {
         /// Resource subdictionary key (e.g. `"Font"`, `"ExtGState"`).
         category: &'static str,
@@ -51,6 +59,7 @@ pub enum Fault {
     },
     /// An indirect object referenced from `/Resources` or a graphics dictionary
     /// was damaged (`Why::Damaged`) and treated as absent.
+    #[error("object {id} is damaged, and read as absent")]
     Damaged {
         /// Object ID of the damaged object.
         id: ObjectId,
@@ -60,9 +69,14 @@ pub enum Fault {
     /// its kind, which tells a cap passed from bytes that don't lex.
     /// [`DefaultAppearance::parse_with`](crate::DefaultAppearance::parse_with)
     /// returns `None`.
+    #[error("a default appearance string can't be read: {0}")]
     DefaultAppearanceUnreadable(pdf_content_streams::Error),
     /// A `/DA` operator ignored, or `Tf` read in part, for an operand it
     /// needs that's missing or not finite, or a `Tf` font that isn't a name.
+    #[error(
+        "a default appearance string's {} at byte {at} lacks an operand it needs",
+        .operator.name().unwrap_or("operator")
+    )]
     DefaultAppearanceOperand {
         /// Byte offset of the operator in the string.
         at: usize,
@@ -70,12 +84,14 @@ pub enum Fault {
         operator: Operator,
     },
     /// A `/DA` `Tr` ignored for a mode outside `0..=7` (ISO 32000-2, §9.3.6).
+    #[error("a default appearance string's Tr at byte {at} gives no text rendering mode")]
     DefaultAppearanceTextMode {
         /// Byte offset of the `Tr` in the string.
         at: usize,
     },
     /// A `/DA` string in which no `Tf` names a font: ISO 32000-2, §12.7.4.3,
     /// asks for one at least.
+    #[error("a default appearance string names no font")]
     DefaultAppearanceNoFont,
 }
 

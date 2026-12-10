@@ -54,6 +54,8 @@ mod flate;
 #[doc(hidden)]
 pub mod fuzz;
 mod hex;
+#[cfg(test)]
+mod hygiene;
 mod lzw;
 mod predictor;
 mod run_length;

@@ -145,6 +145,8 @@ mod fonts;
 #[cfg(any(test, fuzzing))]
 #[doc(hidden)]
 pub mod fuzz;
+#[cfg(test)]
+mod hygiene;
 mod limits;
 mod phases;
 mod predefined;

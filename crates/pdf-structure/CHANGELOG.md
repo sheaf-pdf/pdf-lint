@@ -25,5 +25,6 @@ First release. Until `0.1.0` stabilizes, alpha releases may include breaking API
 ### Notes
 
 - Re-exports `pdf-objects`, `pdf-filters`, and `pdf-crypt` at `pdf_objects`, `pdf_filters`, and `pdf_crypt`. Requires Rust 1.92.
-- Never panics on untrusted input, and `Debug` implementations and `tracing` spans never include file plaintext, stream bytes, keys, or passwords.
+- Never panics on untrusted input. `Debug` implementations never include keys or passwords, give stream data by its length and a name or a string its first 64 bytes at most, escaped; `tracing` spans give numbers alone.
+- What a message quotes of a file (a stream's own crypt filter's name, the keys taken from an earlier trailer, a cross-reference stream's filters) is quoted as pdf-objects' `fault::quote` quotes it: escaped as `{:?}` escapes a string, and cut at 40 bytes before a character, marked `…`. `Fault::Taken` names the first eight keys taken, then how many more. pdf-crypt's refusal of another handler, which it gives as its own, quotes the name alike. `Undecoded`'s `Debug` gives the crypt filter's name as pdf-objects' `Name` prints one.
 - Public enums and configuration/metadata structs are `#[non_exhaustive]` so new variants and fields can be added without breaking callers.

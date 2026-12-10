@@ -2406,43 +2406,39 @@ pub(crate) mod tests {
         }
     }
 
-    /// A document's `Debug` gives its objects' strings and a stream's data
-    /// held in memory by their length, never their bytes, which may be
-    /// decrypted: each string an encrypted file's reading decrypted, and
-    /// each stream's bytes put in, in either form. The trailer's, of which
-    /// the reader decrypts none, print as written.
+    /// An encrypted document's `Debug`, in either form, gives a stream's
+    /// data held in memory by its length, and a string past 64 bytes,
+    /// decrypted or put in, never whole. A document prints each of its
+    /// objects, so its size is the document's.
     #[test]
-    fn a_debug_gives_no_string_or_data_of_an_object() {
+    fn an_encrypted_documents_debug_gives_data_by_its_length_and_strings_bounded() {
         for name in ["qpdf-aes-256", "qpdf-rc4-128"] {
             let mut doc = crate::read::document(&fixture(name), &Options::DEFAULT);
             assert!(
                 matches!(doc.encryption(), Encryption::Opened { .. }),
                 "{name}"
             );
-            let data = b"plaintext of a stream held as bytes".to_vec();
+            let mut data = vec![b'd'; 8192];
+            data[..13].copy_from_slice(b"STREAM_MARKER");
             let stream = doc.add(Stream::new(
                 dict! { "Type" => Object::name("XObject") },
                 data.clone(),
             ));
-            let mut trailer = Vec::new();
-            strings(&Value::Dict(doc.trailer().dict().clone()), &mut trailer);
+            let mut long = vec![b's'; 2000];
+            long[1990..].copy_from_slice(b"STRING_END");
+            doc.add(Object::bytes(long));
             let mut decrypted = Vec::new();
             for object in doc.objects().map(|(_, object)| object) {
                 strings(object.value(), &mut decrypted);
             }
-            decrypted.retain(|bytes| !trailer.contains(bytes));
             assert!(!decrypted.is_empty(), "{name}");
             for shown in [format!("{doc:?}"), format!("{doc:#?}")] {
-                for bytes in decrypted.iter().chain([&data]) {
-                    assert!(!shown.contains(&format!("{bytes:?}")), "{name}: {shown}");
-                }
-                assert!(shown.contains(" bytes"), "{name}: {shown}");
+                assert!(!shown.contains("STREAM_MARKER"), "{name}: {shown}");
+                assert!(!shown.contains("STRING_END"), "{name}: {shown}");
             }
             let shown = format!("{doc:?}");
             let held = format!("data: Bytes({} bytes)", data.len());
             assert!(shown.contains(&held), "{name}: {shown}");
-            let text = format!("String(Bytes({} bytes), Some(", decrypted[0].len());
-            assert!(shown.contains(&text), "{name}: {shown}");
             assert!(doc.contains(stream));
         }
     }

@@ -1040,33 +1040,38 @@ fn a_forms_inline_images_end_by_its_own_color_spaces() {
     );
 }
 
-/// Nothing a `Debug` of what's shown prints is a string's bytes, its text or a
-/// name's.
+/// A `Debug` of what's shown gives a string of 2,000 bytes, and the names
+/// of a font, a form and a graphics state of 100, never whole (the crate's
+/// bound, `hygiene`). Content's names are read to 255 bytes, as PDFium reads
+/// them, so a longer one names no resource.
 #[test]
-fn no_debug_holds_a_string_or_a_name() {
+fn a_debug_of_whats_shown_is_bounded() {
+    let long = crate::hygiene::long();
+    let name = |tag: &str| format!("{tag}{}", &long[long.len() - 99..]);
+    let (font, form_name, state_name) = (name("F"), name("X"), name("G"));
     let mut file = File::default();
-    let form = file.form("(MARKER) Tj", None);
+    let form = file.form(&format!("({long}) Tj"), None);
     file.failing = Some((form, Why::Locked));
-    let state = file.add(dict! { "Font" => vec![Object::name("MARKERFONT"), Object::from(9)] });
+    let state = file.add(dict! { "Font" => vec![Object::name(font.as_str()), Object::from(9)] });
     file.unresolved = Some((state, Why::Locked));
     let resources = Object::from(dict! {
-        "Font" => dict! { "MARKERFONT" => courier() },
-        "XObject" => dict! { "MARKERFORM" => Object::from(form) },
-        "ExtGState" => dict! { "MARKERSTATE" => Object::from(state) },
+        "Font" => dict! { font.as_str() => courier() },
+        "XObject" => dict! { form_name.as_str() => Object::from(form) },
+        "ExtGState" => dict! { state_name.as_str() => Object::from(state) },
     });
     let read = walk(
         &file,
         &resources,
-        "/MARKERFONT 9 Tf (MARKER) Tj /MARKERFORM Do /MARKERSTATE gs",
+        &format!("/{font} 9 Tf ({long}) Tj /{form_name} Do /{state_name} gs"),
     );
-    assert_eq!(read.text(), "MARKER");
+    assert_eq!(read.text(), long);
     assert_eq!(read.unread.len(), 2);
-    for printed in [
-        format!("{read:?}"),
-        format!("{:?}", read.strings[0]),
-        format!("{:?}", read.unread),
+    for (what, printed) in [
+        ("Shown", format!("{read:?}")),
+        ("ShownString", format!("{:?}", read.strings[0])),
+        ("Unread", format!("{:?}", read.unread)),
     ] {
-        assert!(!printed.contains("MARKER"), "{printed}");
+        crate::hygiene::bounded(what, &printed);
     }
 }
 

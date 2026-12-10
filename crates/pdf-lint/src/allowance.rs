@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::slice;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::check::{Finding, Rule};
+use crate::check::{Finding, Rule, escaped};
 use crate::grammar::grammar;
 use crate::version::Version;
 
@@ -119,10 +119,13 @@ pub enum AllowanceError {
         /// Its line.
         line: usize,
     },
-    /// A second row for a table, key, rule, file and version.
+    /// A second row for a table, key, rule, file and version. Its key and
+    /// file are said as the text report says a file's text ([`escaped`]),
+    /// as either may be any text but a tab.
     #[error(
-        "line {line}: {table}/{key} {rule} in {} from {} is on line {first} already",
-        or_any(.file),
+        "line {line}: {table}/{} {rule} in {} from {} is on line {first} already",
+        escaped(.key),
+        escaped(&or_any(.file)),
         or_any(.from)
     )]
     Again {

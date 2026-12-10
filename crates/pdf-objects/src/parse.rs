@@ -33,7 +33,6 @@
 //! assert!(faults.is_empty());
 //! ```
 
-use std::borrow::Cow;
 use std::fmt::{self, Write as _};
 use std::ops::{Deref, Range};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -44,6 +43,7 @@ use pdf_tokenizer::decode::pdfium::{self, Number};
 use pdf_tokenizer::decode::{self, How, NumberError, Pieces, Quirks};
 use pdf_tokenizer::{Iso, Kind, Pdfium, RuleSet, Rules, Token, Tokenizer};
 
+use crate::fault::quote;
 use crate::object::{
     Data, Dict, Entry, Form, Name, Object, ObjectId, SmallBytes, Span, Str, Stream, Value,
 };
@@ -203,7 +203,7 @@ pub enum Fault<'a> {
     /// Name containing `#` without two hex digits or `#00` (NUL, ISO 32000-2 §7.3.5).
     #[error(
         "the name {written} has {what}, which readers read differently",
-        written = first_40(.written),
+        written = quote(.written),
         what = name_fault(*.stray, *.nul)
     )]
     Name {
@@ -221,7 +221,7 @@ pub enum Fault<'a> {
     /// Indirect object header or reference number/generation carries a leading `+` sign.
     #[error(
         "{} in an object identifier has a `+` sign, where ISO 32000-2 requires unsigned digits",
-        first_40(.written)
+        quote(.written)
     )]
     SignedObjectId {
         /// Raw signed integer token.
@@ -249,7 +249,7 @@ pub enum Fault<'a> {
     /// ISO 32000-2.
     #[error(
         "{} is a number by PDFium's rules and a keyword to ISO 32000-2",
-        first_40(.written)
+        quote(.written)
     )]
     Number {
         /// Raw token bytes.
@@ -258,14 +258,14 @@ pub enum Fault<'a> {
     /// Integer outside PDFium's 32-bit range, read as `0` under [`Rules::Pdfium`].
     #[error(
         "{} is outside the integers PDFium's rules read, and read as 0",
-        first_40(.written)
+        quote(.written)
     )]
     OutOfRange {
         /// Raw token bytes.
         written: &'a [u8],
     },
     /// Hex string containing non-hex, non-whitespace bytes skipped under [`Rules::Pdfium`].
-    #[error("the hex string {} has a byte that's no hex digit", first_40(.written))]
+    #[error("the hex string {} has a byte that's no hex digit", quote(.written))]
     HexString {
         /// Raw `<...>` token bytes.
         written: &'a [u8],
@@ -274,7 +274,7 @@ pub enum Fault<'a> {
     /// ISO 32000-2 §7.3.4.2 normalizes to `\n`).
     #[error(
         "the string {} has a CR written in it, read as written, where ISO 32000-2 reads LF",
-        first_40(.written)
+        quote(.written)
     )]
     StringCr {
         /// Raw `(...)` token bytes.
@@ -284,7 +284,7 @@ pub enum Fault<'a> {
     /// [`Rules::Pdfium`].
     #[error(
         "{} is longer than the 256 bytes PDFium's rules read of a word, and read as its first 256",
-        first_40(.written)
+        quote(.written)
     )]
     Long {
         /// Full raw token bytes.
@@ -417,7 +417,7 @@ pub enum OwnedFault {
     /// Owned [`Fault::Name`].
     #[error(
         "the name {written} has {what}, which readers read differently",
-        written = first_40(.written),
+        written = quote(.written),
         what = name_fault(*.stray, *.nul)
     )]
     Name {
@@ -434,7 +434,7 @@ pub enum OwnedFault {
     /// Owned [`Fault::SignedObjectId`].
     #[error(
         "{} in an object identifier has a `+` sign, where ISO 32000-2 requires unsigned digits",
-        first_40(.written)
+        quote(.written)
     )]
     SignedObjectId {
         /// Raw signed integer token.
@@ -461,7 +461,7 @@ pub enum OwnedFault {
     /// Owned [`Fault::Number`].
     #[error(
         "{} is a number by PDFium's rules and a keyword to ISO 32000-2",
-        first_40(.written)
+        quote(.written)
     )]
     Number {
         /// Raw token bytes.
@@ -470,14 +470,14 @@ pub enum OwnedFault {
     /// Owned [`Fault::OutOfRange`].
     #[error(
         "{} is outside the integers PDFium's rules read, and read as 0",
-        first_40(.written)
+        quote(.written)
     )]
     OutOfRange {
         /// Raw token bytes.
         written: SmallBytes,
     },
     /// Owned [`Fault::HexString`].
-    #[error("the hex string {} has a byte that's no hex digit", first_40(.written))]
+    #[error("the hex string {} has a byte that's no hex digit", quote(.written))]
     HexString {
         /// Raw token bytes.
         written: SmallBytes,
@@ -485,7 +485,7 @@ pub enum OwnedFault {
     /// Owned [`Fault::StringCr`].
     #[error(
         "the string {} has a CR written in it, read as written, where ISO 32000-2 reads LF",
-        first_40(.written)
+        quote(.written)
     )]
     StringCr {
         /// Raw token bytes.
@@ -494,7 +494,7 @@ pub enum OwnedFault {
     /// Owned [`Fault::Long`].
     #[error(
         "{} is longer than the 256 bytes PDFium's rules read of a word, and read as its first 256",
-        first_40(.written)
+        quote(.written)
     )]
     Long {
         /// Raw token bytes.
@@ -525,10 +525,6 @@ impl fmt::Debug for CappedBytes<'_> {
         }
         Ok(())
     }
-}
-
-fn first_40(written: &[u8]) -> Cow<'_, str> {
-    String::from_utf8_lossy(&written[..written.len().min(40)])
 }
 
 fn byte_hex(written: &[u8]) -> String {
@@ -638,8 +634,8 @@ pub enum ErrorKind {
     /// Indirect reference `n g R` has `n` outside `u32` or `g` outside `u16`.
     #[error(
         "a reference at byte {at}, {} {} R, numbers no object",
-        lossy(.number),
-        lossy(.generation)
+        quote(.number),
+        quote(.generation)
     )]
     Reference {
         /// Byte offset of the reference.
@@ -674,7 +670,7 @@ pub enum ErrorKind {
         at: usize,
     },
     /// Unexpected keyword where a value was expected (anything other than `true`, `false`, `null`).
-    #[error("`{}` at byte {at}, where a value should be", lossy(.word))]
+    #[error("`{}` at byte {at}, where a value should be", quote(.word))]
     Keyword {
         /// Byte offset of the keyword.
         at: usize,
@@ -682,7 +678,7 @@ pub enum ErrorKind {
         word: SmallBytes,
     },
     /// Unexpected delimiter token (`]`, `>>`, `{`, `}`, `)`, `>`) where a value was expected.
-    #[error("{:?} at byte {at}, where a value should be", lossy(.bytes))]
+    #[error("{:?} at byte {at}, where a value should be", quote(.bytes))]
     Token {
         /// Byte offset of the token.
         at: usize,
@@ -721,10 +717,6 @@ pub enum ErrorKind {
         /// File byte offset at the end of the window.
         at: usize,
     },
-}
-
-fn lossy(bytes: &[u8]) -> Cow<'_, str> {
-    String::from_utf8_lossy(bytes)
 }
 
 /// Stateful, zero-recursion PDF object parser over a byte slice or file window.
@@ -2151,7 +2143,7 @@ mod tests {
             (
                 long.as_bytes(),
                 &long,
-                "the name /aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa has a # without two hex digits after it, which readers read differently",
+                "the name /aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa… has a # without two hex digits after it, which readers read differently",
             ),
             (b"[ 1 ]", "", ""),
         ];

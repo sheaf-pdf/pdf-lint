@@ -23,7 +23,7 @@ use crate::{
 };
 
 #[derive(Default)]
-struct Store {
+pub(crate) struct Store {
     objects: BTreeMap<ObjectId, Object>,
     streams: BTreeMap<ObjectId, Vec<u8>>,
     next: u32,
@@ -35,13 +35,13 @@ impl Store {
         ObjectId::new(self.next, 0)
     }
 
-    fn put(&mut self, obj: impl Into<Object>) -> ObjectId {
+    pub(crate) fn put(&mut self, obj: impl Into<Object>) -> ObjectId {
         let id = self.alloc();
         self.objects.insert(id, obj.into());
         id
     }
 
-    fn put_stream(&mut self, dict: Dict, data: Vec<u8>) -> ObjectId {
+    pub(crate) fn put_stream(&mut self, dict: Dict, data: Vec<u8>) -> ObjectId {
         let id = self.alloc();
         self.streams.insert(id, data.clone());
         self.objects
@@ -49,7 +49,7 @@ impl Store {
         id
     }
 
-    fn as_streams(&self) -> impl pdf_objects::Resolve<'_> + pdf_objects::Streams + Copy {
+    pub(crate) fn as_streams(&self) -> impl pdf_objects::Resolve<'_> + pdf_objects::Streams + Copy {
         WithStreams::new(&self.objects, move |id, cap| match self.streams.get(&id) {
             Some(bytes) if bytes.len() <= cap => Ok(bytes.clone()),
             Some(_) => Err(Unreadable::new(id, Why::Limit, "past budget")),
@@ -199,132 +199,6 @@ fn readme_first_example_and_links_match_invariants() {
         readme_block, lib_block,
         "first ```rust block in README.md must match first ``` block in src/lib.rs line-for-line"
     );
-}
-
-#[test]
-fn debug_hygiene_never_leaks_plaintext_names_or_tags() {
-    let mut store = Store::default();
-    let cs_id = store.put(Object::from(vec![
-        Object::name("CalRGB"),
-        Object::from(dict! {}),
-    ]));
-    let prop_id = store.put(Object::from(dict! {
-        "Type" => Object::name("OCG"),
-        "MCID" => 7,
-        "ActualText" => Object::text("SECRET_ACTUAL_TEXT"),
-        "SecretKey" => Object::text("SECRET_PROP_VALUE"),
-    }));
-    let form_id = store.put_stream(
-        dict! {
-            "Subtype" => Object::name("Form"),
-            "BBox" => vec![Object::from(0), Object::from(0), Object::from(100), Object::from(100)],
-        },
-        b"0 0 10 10 re f".to_vec(),
-    );
-
-    let resources = Object::from(dict! {
-        "Font" => dict! { "SECRET_FONT" => Std14::Helvetica.dict() },
-        "ColorSpace" => dict! { "SECRET_CS" => cs_id },
-        "Properties" => dict! { "SECRET_PROP_NAME" => prop_id },
-        "XObject" => dict! { "SECRET_FORM" => form_id },
-    });
-
-    let stream = br#"
-        /SECRET_CS CS 0.1 0.2 0.3 /SECRET_PAT SCN
-        /SECRET_TAG /SECRET_PROP_NAME BDC
-        /SECRET_INLINE << /SecretInline (SECRET_INLINE_VAL) /ActualText (SECRET_ACTUAL_INLINE) >> BDC
-        BT /SECRET_FONT 12 Tf 10 20 Td (SECRET_GLYPH_STR) Tj ET
-        /SECRET_MISSING gs
-        /SECRET_FORM Do
-        EMC EMC
-    "#;
-    let concat = Concat::new(&[stream]);
-    let fonts = Fonts::default();
-    let mut faults = Vec::new();
-    let mut debugs = Vec::new();
-
-    interpret_with(
-        store.as_streams(),
-        &concat,
-        Some(&resources),
-        &fonts,
-        Opts::default(),
-        &mut Budget::default(),
-        &mut faults,
-        |ev| {
-            debugs.push(format!("{:?}", ev.state));
-            debugs.push(format!("{:?}", ev.marks));
-            debugs.push(format!("{:?}", ev.kind));
-            if let Kind::Text(show) = ev.kind {
-                for g in show.glyphs() {
-                    debugs.push(format!("{g:?}"));
-                }
-            }
-            ControlFlow::Continue(())
-        },
-    )
-    .unwrap();
-
-    for (_, fault) in &faults {
-        debugs.push(format!("{fault:?}"));
-    }
-    let encoded = encode(
-        store.as_streams(),
-        &concat,
-        Some(&resources),
-        &fonts,
-        &mut Budget::default(),
-    )
-    .unwrap();
-    debugs.push(format!("{encoded:?}"));
-    debugs.push(format!("{:?}", TextPiece::Codes(b"SECRET_PIECE")));
-    #[cfg(feature = "text-layout")]
-    {
-        let tp = crate::TextPage::extract(
-            store.as_streams(),
-            &concat,
-            Some(&resources),
-            &fonts,
-            crate::TextPageOpts::default(),
-            &mut Budget::default(),
-        )
-        .unwrap();
-        debugs.push(format!("{tp:?}"));
-        for ch in tp.chars() {
-            debugs.push(format!("{ch:?}"));
-        }
-        let laid = crate::layout_text(
-            &Std14::Helvetica,
-            "SECRET_GLYPH_STR",
-            Rect::new(0.0, 0.0, 200.0, 50.0),
-            &crate::TextBoxStyle::default(),
-        )
-        .unwrap();
-        debugs.push(format!("{laid:?}"));
-    }
-
-    let all = debugs.join("\n");
-    for secret in [
-        "SECRET_FONT",
-        "SECRET_CS",
-        "SECRET_PAT",
-        "SECRET_PROP_NAME",
-        "SECRET_PROP_VALUE",
-        "SECRET_ACTUAL_TEXT",
-        "SECRET_TAG",
-        "SECRET_INLINE",
-        "SECRET_INLINE_VAL",
-        "SECRET_ACTUAL_INLINE",
-        "SECRET_GLYPH_STR",
-        "SECRET_MISSING",
-        "SECRET_FORM",
-        "SECRET_PIECE",
-    ] {
-        assert!(
-            !all.contains(secret),
-            "Debug output leaked {secret:?}:\n{all}"
-        );
-    }
 }
 
 #[cfg(feature = "tracing")]
@@ -3398,24 +3272,33 @@ fn default_appearance_round_trips_what_it_writes() {
     assert!(parsed > 400, "{parsed} of 512 fragments parsed");
 }
 
+/// A default appearance's `Debug` gives each of its numbers, and a font's
+/// name of 2,000 bytes never whole: under the crate's bound, as every
+/// `Debug` is (`hygiene`).
 #[test]
-fn default_appearance_debug_reports_the_names_length_not_the_name() {
-    let da = parse_da(b"/SECRET_FONT 12 Tf 0 0 1 rg 2 Tc 1 Tw 90 Tz 14 TL 1 Tr 3 Ts");
+fn a_default_appearances_debug_is_bounded() {
+    let long = crate::hygiene::long();
+    let da = parse_da(format!("/{long} 12 Tf 0 0 1 rg 2 Tc 1 Tw 90 Tz 14 TL 1 Tr 3 Ts").as_bytes());
+    assert!(da.font_name.as_ref().is_some_and(|name| name.len() > 64));
     let dbg = format!("{da:?}");
-    assert!(!dbg.contains("SECRET"), "{dbg}");
-    assert!(!dbg.contains("83, 69, 67"), "{dbg}"); // nor as a list of bytes
-    assert_eq!(
-        dbg,
-        "DefaultAppearance { font_name_len: Some(11), font_size: Some(12.0), \
-         color: Some(Rgb([0.0, 0.0, 1.0])), stroke_color: None, char_space: Some(2.0), word_space: Some(1.0), \
-         horizontal_scale: Some(90.0), leading: Some(14.0), text_mode: Some(Stroke), \
-         rise: Some(3.0) }"
-    );
-    let pretty = format!("{da:#?}");
-    assert!(!pretty.contains("SECRET"), "{pretty}");
-    assert!(
-        format!("{:?}", DefaultAppearance::default()).contains("font_name_len: None"),
-        "an absent name has no length"
+    crate::hygiene::bounded("DefaultAppearance", &dbg);
+    for field in [
+        "font_size: Some(12.0)",
+        "color: Some(Rgb([0.0, 0.0, 1.0]))",
+        "stroke_color: None",
+        "char_space: Some(2.0)",
+        "word_space: Some(1.0)",
+        "horizontal_scale: Some(90.0)",
+        "leading: Some(14.0)",
+        "text_mode: Some(Stroke)",
+        "rise: Some(3.0)",
+    ] {
+        assert!(dbg.contains(field), "{field}: {dbg}");
+    }
+    crate::hygiene::bounded("DefaultAppearance, pretty", &format!("{da:#?}"));
+    crate::hygiene::bounded(
+        "DefaultAppearance, empty",
+        &format!("{:?}", DefaultAppearance::default()),
     );
 }
 
@@ -5441,9 +5324,9 @@ mod program {
         assert!(format!("{font:?}").contains("glyphs: Some(3)"));
     }
 
-    /// `Debug` gives the program's counts and how many glyphs are recorded, never
-    /// a name of the program or a text drawn, and doesn't wait for a lock the
-    /// caller holds. The font is `Send` and `Sync`, for threads drawing pages.
+    /// `Debug` gives the program's counts and how many glyphs are recorded, as a
+    /// cache prints, not a text drawn, and doesn't wait for a lock the caller
+    /// holds. The font is `Send` and `Sync`, for threads drawing pages.
     #[test]
     fn a_program_font_prints_counts_alone() {
         let program = program();
@@ -6252,7 +6135,8 @@ mod fallback {
         assert_eq!(lines, ["e \u{301}", "eee"]);
     }
 
-    /// `Debug` gives counts and places, never a code or a resource.
+    /// `Debug` gives a set by its faces' count and a line's runs by their
+    /// places, the codes and the text by their ranges.
     #[test]
     fn debug_gives_counts_alone() {
         let set = WithFallback::new(&LATIN, &MARKS, named(101));
@@ -6263,7 +6147,7 @@ mod fallback {
             printed.contains("runs: [LaidOutRun { face: 0, codes: 0..2"),
             "{printed}"
         );
-        assert!(!printed.contains("101"), "{printed}");
+        crate::hygiene::bounded("LaidOutLine", &printed);
     }
 }
 

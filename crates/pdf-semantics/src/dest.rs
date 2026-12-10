@@ -819,12 +819,12 @@ mod tests {
         check::<DestTable>();
         check::<Error>();
 
+        // A `Debug` is bounded: a name past 64 bytes never whole.
         let d = Dest::Named {
-            name: b"SECRET_DEST_TARGET".to_vec(),
+            name: crate::hygiene::long().into_bytes(),
             kind: DestNameKind::ByteString,
         };
-        let dbg = format!("{d:?}");
-        assert!(!dbg.contains("SECRET_DEST_TARGET"), "{dbg}");
+        crate::hygiene::bounded("Dest", &format!("{d:?}"));
     }
 
     #[test]

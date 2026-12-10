@@ -129,6 +129,8 @@ pub mod files;
 #[cfg(any(test, fuzzing))]
 #[doc(hidden)]
 pub mod fuzz;
+#[cfg(test)]
+mod hygiene;
 pub mod info;
 pub mod labels;
 #[cfg(any(test, fuzzing))]

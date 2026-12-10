@@ -8,6 +8,10 @@
 //! it was, or an addition upstream now has, stops the build, to be looked
 //! at again.
 
+// The build reads the model's files, which `just zero-io` denies the
+// library: the crate reads no file once it's built.
+#![allow(clippy::disallowed_methods, clippy::disallowed_types)]
+
 use std::fmt::Write as _;
 use std::path::Path;
 use std::{env, fs};

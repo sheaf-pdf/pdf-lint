@@ -148,6 +148,8 @@ mod fault;
 #[doc(hidden)]
 pub mod fuzz;
 mod header;
+#[cfg(test)]
+mod hygiene;
 mod inline_chain;
 mod limits;
 mod phases;

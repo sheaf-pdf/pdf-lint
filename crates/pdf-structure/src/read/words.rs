@@ -446,11 +446,20 @@ fn each_reason_an_object_stream_doesnt_read_is_said_as_it_was() {
                 filter: name.to_vec(),
             },
             {
-                let name = String::from_utf8_lossy(name);
+                let name = pdf_objects::fault::quote(name);
                 format!(
                     "its own /Crypt filter, /{name}, encrypts it, and no password the reader was given opens the file"
                 )
             },
+        ),
+        // A name with a control character and a quotation mark in it,
+        // quoted, each escaped.
+        (
+            Undecoded::Encrypted {
+                filter: b"Std\x1b[2J\"CF".to_vec(),
+            },
+            r#"its own /Crypt filter, /Std\u{1b}[2J\"CF, encrypts it, and no password the reader was given opens the file"#
+                .to_string(),
         ),
         (
             Undecoded::Decrypt(fault.clone()),

@@ -57,7 +57,7 @@ where
     let raw_out = catch_unwind(AssertUnwindSafe(|| -> Result<RawJpxPlanes, Error> {
         let image = Image::new(data, &settings).map_err(|e| Error::Codec {
             codec: ImageCodec::Jpx,
-            detail: format!("{e:?}"),
+            detail: super::words(&e),
         })?;
         let w = image.width();
         let h = image.height();
@@ -76,7 +76,7 @@ where
         let mut ctx = DecoderContext::default();
         let decoded = image.decode(&mut ctx).map_err(|e| Error::Codec {
             codec: ImageCodec::Jpx,
-            detail: format!("{e:?}"),
+            detail: super::words(&e),
         })?;
         let comps = decoded.components();
         if comps.is_empty() {

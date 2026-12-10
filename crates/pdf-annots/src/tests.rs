@@ -26,20 +26,20 @@ use crate::{
 };
 
 #[derive(Default)]
-struct Store {
-    objects: BTreeMap<ObjectId, Object>,
+pub(crate) struct Store {
+    pub(crate) objects: BTreeMap<ObjectId, Object>,
     next: u32,
 }
 
 impl Store {
-    fn put(&mut self, obj: impl Into<Object>) -> ObjectId {
+    pub(crate) fn put(&mut self, obj: impl Into<Object>) -> ObjectId {
         self.next += 1;
         let id = ObjectId::new(self.next, 0);
         self.objects.insert(id, obj.into());
         id
     }
 
-    fn put_stream(&mut self, dict: Dict, bytes: Vec<u8>) -> ObjectId {
+    pub(crate) fn put_stream(&mut self, dict: Dict, bytes: Vec<u8>) -> ObjectId {
         self.put(Object::from(Stream::new(dict, bytes)))
     }
 }
@@ -171,119 +171,6 @@ fn readme_first_example_and_links_match_invariants() {
         readme_block, lib_block,
         "first ```rust block in README.md must match first ``` block in src/lib.rs line-for-line"
     );
-}
-
-#[test]
-fn debug_hygiene_never_leaks_plaintext_uris_or_names() {
-    let mut store = Store::default();
-    let fs_id = store.put(dict! {
-        "Type" => Object::name("Filespec"),
-        "UF" => Object::text("SECRET_ATTACHMENT_NAME.xml"),
-    });
-    let a1 = store.put(dict! {
-        "Subtype" => Object::name("Link"),
-        "Rect" => vec![Object::from(0), Object::from(0), Object::from(50), Object::from(20)],
-        "Contents" => Object::text("SECRET_CONTENTS_BODY"),
-        "NM" => Object::text("SECRET_UNIQUE_NM"),
-        "A" => dict! {
-            "S" => Object::name("URI"),
-            "URI" => Object::text("https://secret.internal.example/token=XYZ123"),
-        },
-    });
-    let a2 = store.put(dict! {
-        "Subtype" => Object::name("Redact"),
-        "Rect" => vec![Object::from(10), Object::from(10), Object::from(80), Object::from(30)],
-        "T" => Object::text("SECRET_AUTHOR_NAME"),
-        "Subj" => Object::text("SECRET_SUBJECT_LINE"),
-        "RC" => Object::text("SECRET_RICH_TEXT"),
-        "OverlayText" => Object::text("SECRET_OVERLAY_TEXT"),
-        "DA" => Object::text("/SECRET_FONT_RES 11 Tf 0 g"),
-    });
-    let a3 = store.put(dict! {
-        "Subtype" => Object::name("FileAttachment"),
-        "Rect" => vec![Object::from(0), Object::from(0), Object::from(16), Object::from(16)],
-        "FS" => fs_id,
-        "Name" => Object::name("SECRET_CUSTOM_ICON"),
-    });
-    let a4 = store.put(dict! {
-        "Subtype" => Object::name("SECRET_SUBTYPE_NAME"),
-        "Rect" => vec![Object::from(0), Object::from(0), Object::from(10), Object::from(10)],
-    });
-    let a5 = store.put(dict! {
-        "Subtype" => Object::name("Widget"),
-        "Rect" => vec![Object::from(0), Object::from(0), Object::from(60), Object::from(20)],
-        "MK" => dict! {
-            "CA" => Object::text("SECRET_BUTTON_CAPTION"),
-        },
-        "A" => dict! {
-            "S" => Object::name("Named"),
-            "N" => Object::name("SECRET_NAMED_ACTION"),
-        },
-    });
-
-    let a6 = store.put(dict! {
-        "Subtype" => Object::name("Text"),
-        "Rect" => vec![Object::from(0), Object::from(0), Object::from(16), Object::from(16)],
-        "StateModel" => Object::text("SECRET_STATE_MODEL"),
-        "State" => Object::text("SECRET_STATE_VALUE"),
-    });
-
-    let built = BuiltAnnot::text_note(
-        Rect::new(0.0, 0.0, 20.0, 20.0),
-        "SECRET_NOTE_BODY",
-        TextIcon::Comment,
-        AnnotColor::Rgb([1.0, 0.9, 0.2]),
-    );
-    let mut raw_mut_dict = dict! { "Contents" => Object::text("SECRET_MUT_TEXT") };
-    let annot_mut = AnnotMut::new(&mut raw_mut_dict);
-
-    let page = dict! {
-        "Type" => Object::name("Page"),
-        "Annots" => vec![
-            Object::from(a1),
-            Object::from(a2),
-            Object::from(a3),
-            Object::from(a4),
-            Object::from(a5),
-            Object::from(a6),
-        ],
-    };
-    let mut faults = Vec::new();
-    let annots = page_annots_with(
-        &store.objects,
-        &page,
-        None,
-        Rules::Pdfium,
-        &mut Budget::default(),
-        &mut faults,
-    )
-    .unwrap();
-    let dbg = format!("{annots:?} {faults:?} {built:?} {annot_mut:?}");
-    for secret in [
-        "SECRET_ATTACHMENT_NAME",
-        "SECRET_CONTENTS_BODY",
-        "SECRET_UNIQUE_NM",
-        "secret.internal.example",
-        "XYZ123",
-        "SECRET_AUTHOR_NAME",
-        "SECRET_SUBJECT_LINE",
-        "SECRET_RICH_TEXT",
-        "SECRET_OVERLAY_TEXT",
-        "SECRET_FONT_RES",
-        "SECRET_CUSTOM_ICON",
-        "SECRET_SUBTYPE_NAME",
-        "SECRET_BUTTON_CAPTION",
-        "SECRET_NAMED_ACTION",
-        "SECRET_STATE_MODEL",
-        "SECRET_STATE_VALUE",
-        "SECRET_NOTE_BODY",
-        "SECRET_MUT_TEXT",
-    ] {
-        assert!(
-            !dbg.contains(secret),
-            "Debug output leaked {secret:?}: {dbg}"
-        );
-    }
 }
 
 #[test]
@@ -2331,24 +2218,23 @@ fn a_redaction_marks_bounds_and_debug() {
         Rect::new(0.0, 0.0, 190.0, 38.0)
     );
 
-    // Debug: counts and lengths, never the text or the /DA's font name.
-    let da = DefaultAppearance::new(b"SecretFont".to_vec(), 9.0, None);
+    // Debug: its quads, repeat and quadding, a text and a /DA's font name of
+    // 2,000 bytes never whole (the crate's bound, `hygiene`).
+    let long = crate::hygiene::long();
+    let da = DefaultAppearance::new(long.clone().into_bytes(), 9.0, None);
     let mark = RedactMark::new()
         .with_quads(&MARK_QUADS)
-        .with_overlay_text("TOP SECRET LABEL")
+        .with_overlay_text(&long)
         .with_repeat(true)
         .with_default_appearance(&da)
         .with_quadding(Quadding::Right);
     let shown = format!("{mark:?}");
     assert!(shown.contains("quads: 2"), "{shown}");
-    assert!(shown.contains("overlay_text_len: Some(16)"), "{shown}");
     assert!(shown.contains("repeat: true"), "{shown}");
     assert!(shown.contains("Right"), "{shown}");
-    assert!(!shown.contains("SECRET"), "{shown}");
-    assert!(!shown.contains("SecretFont"), "{shown}");
-    assert!(!shown.contains("540"), "{shown}");
+    crate::hygiene::bounded("RedactMark", &shown);
     let built = BuiltAnnot::redact_mark(MARK_RECT, &mark);
-    assert!(!format!("{built:?}").contains("SECRET"));
+    crate::hygiene::bounded("BuiltAnnot", &format!("{built:?}"));
 
     fn check<T: Send + Sync + Copy>() {}
     check::<RedactMark<'static>>();

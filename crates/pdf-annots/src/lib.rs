@@ -180,6 +180,8 @@ mod flatten;
 #[doc(hidden)]
 pub mod fuzz;
 mod geometry;
+#[cfg(test)]
+mod hygiene;
 mod limits;
 mod phases;
 mod replies;

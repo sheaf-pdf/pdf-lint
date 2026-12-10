@@ -35,6 +35,11 @@ fuzz_toolchain := env("FUZZ_TOOLCHAIN", "nightly")
 # (`_pdfium`, oracle/README.md).
 pdfium_build := "8152"
 
+# The crates that read no file (AGENTS.md's zero-io class, which the
+# layering test, crates/pdf-fixtures/tests/layers.rs, holds this list to),
+# whose libraries `zero-io` lints.
+zero_io := "pdf-tokenizer pdf-filters pdf-crypt pdf-objects pdf-semantics pdf-content-streams pdf-color pdf-images pdf-fonts pdf-gfx pdf-annots pdf-forms pdf-raster pdf-linearize pdf-arlington"
+
 # The crates' PDFium cases, each a crate's tests/pdfium.
 pdfium_sets := "crates/pdf-tokenizer/tests/pdfium crates/pdf-objects/tests/pdfium crates/pdf-structure/tests/pdfium crates/pdf-content-streams/tests/pdfium crates/pdf-semantics/tests/pdfium crates/pdf-color/tests/pdfium crates/pdf-fonts/tests/pdfium crates/pdf-gfx/tests/pdfium crates/pdf-annots/tests/pdfium crates/pdf-forms/tests/pdfium crates/pdf-linearize/tests/pdfium"
 
@@ -44,7 +49,7 @@ default:
 
 # Everything CI runs, but `semver`, which needs cargo-semver-checks installed,
 # and pdf-structure's tests on Windows, which CI's `structure-windows` job runs.
-ci: fmt clippy test test-qpdf test-pdfium doc fuzzing targets package msrv
+ci: fmt clippy zero-io test test-qpdf test-pdfium doc fuzzing targets package msrv
 
 # Check formatting; `cargo fmt --all` fixes it.
 fmt:
@@ -75,7 +80,8 @@ fmt:
 # pdf-structure with its spans (`tracing`), which nothing else
 # turns on; then pdfs as a user gets it, with no feature at all, with
 # `images`, `raster`, `embed` or `pdfium` alone, and with every feature it has,
-# which nothing else turns on all at once.
+# which nothing else turns on all at once; then pdf-lint's library alone,
+# without the command line's dependencies.
 clippy:
     cargo clippy --locked --workspace --all-targets -- -D warnings
     cargo clippy --locked --workspace --lib --bins -- -D warnings
@@ -127,6 +133,25 @@ clippy:
     cargo clippy --locked -p pdfs --no-default-features --features embed --all-targets -- -D warnings
     cargo clippy --locked -p pdfs --no-default-features --features pdfium --all-targets -- -D warnings
     cargo clippy --locked -p pdfs --features pdfium,image-ends,predefined-cmaps,simd,tracing,insecure-test-writer --all-targets -- -D warnings
+    cargo clippy --locked -p pdf-lint --no-default-features --all-targets -- -D warnings
+
+# Lint the libraries of the crates that read no file (`zero_io`) against
+# what such a crate must not call: a file, the environment, a process, the
+# network or the standard streams (ci/zero-io/clippy.toml, which this alone
+# reads, as clippy can't scope a configuration to some crates). With their
+# default features, with every feature, and as the fuzz targets build them
+# (--cfg fuzzing, in their target directory). Their tests may read files,
+# and pdf-structure, pdfs and pdf-lint do.
+zero-io:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    crates=()
+    for crate in {{ zero_io }}; do crates+=(-p "$crate"); done
+    deny=(-D clippy::disallowed_methods -D clippy::disallowed_types)
+    export CLIPPY_CONF_DIR=ci/zero-io
+    cargo clippy --locked --no-deps --lib "${crates[@]}" -- "${deny[@]}"
+    cargo clippy --locked --no-deps --lib --all-features "${crates[@]}" -- "${deny[@]}"
+    RUSTFLAGS="--cfg fuzzing" cargo clippy --locked --no-deps --lib "${crates[@]}" --target-dir target/fuzzing -- "${deny[@]}"
 
 # Workspace unit and integration tests through cargo-nextest (no doctests;
 # pass extra nextest arguments, e.g. `just test-unit -p pdf-structure`).
@@ -385,7 +410,8 @@ fuzzing:
 # alone and with `text-layout`, then pdf-images and pdf-raster with and
 # without their defaults, then pdfs as it's published, with no feature, with
 # `images`, `raster`, `embed` or `pdfium` alone, which a link to what only a
-# feature has would fail.
+# feature has would fail, then pdf-lint's library alone, without the command
+# line's dependencies.
 doc:
     RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --no-deps --all-features
     RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --no-deps
@@ -414,6 +440,7 @@ doc:
     RUSTDOCFLAGS="-D warnings" cargo doc --locked -p pdfs --no-deps --no-default-features --features raster
     RUSTDOCFLAGS="-D warnings" cargo doc --locked -p pdfs --no-deps --no-default-features --features embed
     RUSTDOCFLAGS="-D warnings" cargo doc --locked -p pdfs --no-deps --no-default-features --features pdfium
+    RUSTDOCFLAGS="-D warnings" cargo doc --locked -p pdf-lint --no-deps --no-default-features
 
 # Build this platform's release archive in dist/, and check it runs as
 # it's unpacked, as the release workflow does each

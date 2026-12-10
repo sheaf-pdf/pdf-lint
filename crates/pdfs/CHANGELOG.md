@@ -33,7 +33,7 @@ First release. It's an alpha: any alpha may change the API, and each entry here 
 - `Document::encrypt` is AES-256, revision 6, its key and salts from the operating system. It's written under the document's own version, 1.7 for a new one, and `encrypt`'s docs say what a checker by version finds. An edited encrypted file is saved under its own encryption unless `decrypt` or `encrypt` says otherwise. A locked file isn't edited.
 - Under an edited RC4 file's own encryption, new plaintext at a keystream the file used is refused unless the caller asks (`Document::reuse_rc4_keystreams`, for an update and a linearized save alike), and what's so written is listed.
 - A save never writes over the file a `Pdf` reads by position (`Error::SameFile`), and an update is appended only to the file read, as it was (`Error::NotTheBase`). Neither is a durable write.
-- What's behind a password reads as locked, never as ciphertext. No `Debug` holds a password, a key or a file's content, and a span's fields are numbers.
+- What's behind a password reads as locked, never as ciphertext. No `Debug` holds a password or a key, stream data is given by its length, and a span's fields are numbers.
 - What a file permits once a password opens it binds the caller, not the facade: opened by its user's password, a file that withholds changes is edited and saved, and `decrypt` saves it in the clear. `Pdf::encryption` gives the permissions and which password opened it.
 - The `insecure-test-writer` feature, for tests and fuzzing, turns on pdf-structure's and pdf-linearize's test writer, which draws a new encryption's key from a seeded generator. A build that ships leaves it off.
 

@@ -301,8 +301,11 @@ fn short_states_and_an_index_past_the_widgets_dont_panic() {
     assert_eq!(&*none.value(&[true]), b"Off");
 }
 
+/// `Debug` of a group, its widgets and a field's group gives names and
+/// export values of 2,000 bytes never whole (the crate's bound, `hygiene`),
+/// and names the kind.
 #[test]
-fn debug_prints_no_name_or_export_value() {
+fn debug_gives_a_name_and_an_export_value_bounded() {
     let shown = |names: &[Option<&[u8]>], exports: &[&str]| {
         let widgets = exporting(names, exports);
         let mut group = Group::new(GroupKind::Radio, &widgets);
@@ -316,19 +319,14 @@ fn debug_prints_no_name_or_export_value() {
         let field = FieldGroup::new(GroupKind::Radio, true, false, true, owned, vec![true]);
         format!("{group:?} {widgets:?} {field:?}")
     };
-    let one = shown(&[Some(b"spouse"), None], &["apple", "pear"]);
-    for word in ["spouse", "apple", "pear"] {
-        assert!(!one.contains(word), "{one}");
-    }
+    let long = crate::hygiene::long();
+    let (name, apple) = (format!("N{long}"), format!("A{long}"));
+    let one = shown(&[Some(name.as_bytes()), None], &[&apple, &long]);
+    crate::hygiene::bounded("Group", &one);
     assert!(one.contains("widgets: 2") && one.contains("on: 1"), "{one}");
-    // The kind is named, as it holds nothing of the field.
     assert!(one.starts_with("Group { kind: Radio,"), "{one}");
     assert!(one.contains("FieldGroup { kind: Radio,"), "{one}");
     assert_eq!(format!("{:?}", GroupKind::CheckBox), "CheckBox");
-    // Nor their bytes or lengths in any other form: a group of other names
-    // and export values prints alike.
-    let other = shown(&[Some(b"x"), None], &["a much longer export", "b"]);
-    assert_eq!(one, other);
 }
 
 #[test]

@@ -160,6 +160,8 @@ mod fault;
 #[doc(hidden)]
 pub mod fuzz;
 mod geom;
+#[cfg(test)]
+mod hygiene;
 mod interp;
 #[cfg(feature = "text-layout")]
 mod layout;
