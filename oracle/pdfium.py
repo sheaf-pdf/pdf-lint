@@ -2152,13 +2152,14 @@ def recorded_file(folder):
 def pin_named(folder):
     """Where the docs of a set's crate name another build than the one its
     answers are recorded at: each "as of chromium/N" in its README.md and
-    its sources' comments, the claim of which build it reads as, held to
-    the N of the set's chromium-N.txt. A list of what's wrong."""
+    its sources' and tests' comments, the claim of which build it reads as,
+    held to the N of the set's chromium-N.txt. A list of what's wrong."""
     build = os.path.basename(recorded_file(folder))[len("chromium-"):-len(".txt")]
     crate = os.path.dirname(os.path.dirname(os.path.abspath(folder)))
     paths = [os.path.join(crate, "README.md")]
-    for root, _, files in os.walk(os.path.join(crate, "src")):
-        paths += [os.path.join(root, f) for f in sorted(files) if f.endswith(".rs")]
+    for sub in ("src", "tests"):
+        for root, _, files in os.walk(os.path.join(crate, sub)):
+            paths += [os.path.join(root, f) for f in sorted(files) if f.endswith(".rs")]
     wrong = []
     named = False
     for path in paths:

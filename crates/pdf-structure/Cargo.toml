@@ -101,8 +101,5 @@ chacha20 = { version = "0.10", default-features = false, features = ["rng"] }
 name = "structure"
 harness = false
 
-[lints.rust]
-unsafe_code = "forbid"
-missing_docs = "warn"
-# cargo-fuzz builds with --cfg fuzzing, which compiles the `fuzz` module.
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
+[lints]
+workspace = true

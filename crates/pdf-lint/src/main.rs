@@ -417,7 +417,12 @@ fn main() -> ExitCode {
     match run(args) {
         Ok(code) => code,
         Err(e) => {
-            eprintln!("pdf-lint: {e:#}");
+            // The binary writes to stderr, which no library may: what stopped
+            // the run.
+            #[allow(clippy::print_stderr)]
+            {
+                eprintln!("pdf-lint: {e:#}");
+            }
             ExitCode::from(2)
         }
     }
@@ -646,7 +651,12 @@ fn run(mut args: Args) -> Result<ExitCode> {
     let (mut findings, mut unread) = (0, false);
     let mut stdout = io::stdout().lock();
     checked_in_order(&setup, |checked| {
-        eprint!("{}", checked.err);
+        // The binary writes to stderr, which no library may: what checking
+        // the file said there.
+        #[allow(clippy::print_stderr)]
+        {
+            eprint!("{}", checked.err);
+        }
         findings += checked.findings;
         unread |= checked.unread;
         // Stopped when no one reads the report any more, as when it's
@@ -656,7 +666,12 @@ fn run(mut args: Args) -> Result<ExitCode> {
     if let Some(allow) = &setup.allow {
         for unused in allow.unused() {
             let line = unused.line;
-            eprintln!("note: the allowance on line {line} allowed nothing");
+            // The binary writes to stderr, which no library may: an allowance
+            // that allowed nothing.
+            #[allow(clippy::print_stderr)]
+            {
+                eprintln!("note: the allowance on line {line} allowed nothing");
+            }
         }
     }
     Ok(match (unread, findings) {

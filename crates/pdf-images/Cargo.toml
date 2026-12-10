@@ -63,7 +63,5 @@ pdf-structure = { path = "../pdf-structure" }
 # the end its decoder finds, beside the stand-in's.
 pdf-content-streams = { path = "../pdf-content-streams", features = ["image-ends"] }
 
-[lints.rust]
-unsafe_code = "forbid"
-missing_docs = "warn"
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
+[lints]
+workspace = true

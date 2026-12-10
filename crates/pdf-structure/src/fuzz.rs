@@ -1587,6 +1587,18 @@ impl Drawn<'_> {
     }
 }
 
+/// How many of the input's bytes are left, and the counter: not the bytes,
+/// which are the whole input's rest.
+#[cfg(any(test, feature = "insecure-test-writer"))]
+impl std::fmt::Debug for Drawn<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Drawn")
+            .field("data", &self.data.len())
+            .field("counter", &self.counter)
+            .finish()
+    }
+}
+
 #[cfg(any(test, feature = "insecure-test-writer"))]
 impl TryRng for Drawn<'_> {
     type Error = Infallible;
@@ -2057,5 +2069,18 @@ mod tests {
             file[1] |= 1 << 4;
             read_file(&file);
         }
+    }
+
+    /// The `write` target's generator draws the input's bytes, then a
+    /// counter's, and its `Debug` says how many of the bytes are left and
+    /// the counter, not the bytes.
+    #[test]
+    fn the_generator_draws_the_inputs_bytes_then_a_counters() {
+        let mut drawn = Drawn::over(b"input");
+        assert_eq!(format!("{drawn:?}"), "Drawn { data: 5, counter: 0 }");
+        let mut bytes = [0; 7];
+        drawn.try_fill_bytes(&mut bytes).unwrap();
+        assert_eq!(&bytes, b"input\x01\x02");
+        assert_eq!(format!("{drawn:?}"), "Drawn { data: 0, counter: 2 }");
     }
 }

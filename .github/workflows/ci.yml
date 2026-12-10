@@ -35,6 +35,8 @@ jobs:
         run: just fmt
       - name: Clippy
         run: just clippy
+      - name: Lint the crates that read no file
+        run: just zero-io
       - name: Build the fuzz targets
         run: just fuzzing
       - name: Test (including doctests)

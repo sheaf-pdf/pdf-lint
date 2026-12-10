@@ -1067,6 +1067,7 @@ dependencies = [
  "pdf-objects",
  "pdf-structure",
  "pdf-tokenizer",
+ "serde_json",
  "tempfile",
 ]
 

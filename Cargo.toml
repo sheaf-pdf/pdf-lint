@@ -13,7 +13,9 @@ resolver = "3"
 # whose tests use it takes it by its path alone, a dev-dependency. Neither is
 # pdf-raster-oracle, the visual/ISO conformance rubric and live PDFium test
 # runner, nor pdf-linearize-lopdf, the lopdf adapter, which no member depends
-# on. Nothing else is inherited from here.
+# on. Every member's lints are said once too, in [workspace.lints] below,
+# which each takes with `[lints] workspace = true`. Nothing else is
+# inherited from here.
 members = [
     "crates/pdf-tokenizer",
     "crates/pdf-filters",
@@ -79,6 +81,24 @@ pdf-forms = { path = "crates/pdf-forms", version = "=0.1.0-alpha.1", default-fea
 pdf-raster = { path = "crates/pdf-raster", version = "=0.1.0-alpha.1", default-features = false }
 pdf-linearize = { path = "crates/pdf-linearize", version = "=0.1.0-alpha.1", default-features = false }
 pdf-arlington = { path = "crates/pdf-arlington", version = "=0.1.0-alpha.1" }
+
+# Every member's lints: no unsafe code; every public item documented and
+# with a `Debug`; and the `fuzzing` cfg known, as cargo-fuzz builds with
+# --cfg fuzzing, which compiles a crate's `fuzz` module. No library writes
+# to stdout or stderr, nor leaves a `dbg!` behind: a caller's output is its
+# own. The tests may print (`clippy.toml`), and pdf-lint's binary says where
+# it writes to stderr. What a crate that reads no file must not call is
+# `just zero-io`'s, apart from these (ci/zero-io/clippy.toml).
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+missing_debug_implementations = "warn"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
+
+[workspace.lints.clippy]
+print_stdout = "warn"
+print_stderr = "warn"
+dbg_macro = "warn"
 
 # pdf-crypt's revision 6 hash runs thousands of AES blocks and SHA-2
 # digests for a password; it and the RustCrypto crates under it built

@@ -52,8 +52,10 @@
 //! content nests is each crate's constant. Errors unify into [`Error`].
 //! Untrusted files never cause panics. Methods ending in
 //! `_with` report recoverable spec departures to a
-//! [`fault::Sink`](pdf_objects::fault::Sink), while plain methods skip fault
-//! collection at zero cost.
+//! [`fault::Sink`](pdf_objects::fault::Sink) (and [`Pdf::linearized_with`] a
+//! linearization's findings to pdf-linearize's
+//! [`check::Sink`](pdf_linearize::check::Sink)), while plain methods skip
+//! fault collection at zero cost.
 //!
 //! # Crates
 //!

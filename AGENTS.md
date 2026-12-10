@@ -6,66 +6,105 @@ This document gives developers and coding agents a fast mental model of the work
 
 - **Building an application or high-level workflow?** Start in **[`pdfs`](crates/pdfs)**. It wraps the entire library family behind ergonomic `Pdf`, `Page`, and `Document` types and re-exports every underlying crate under its unprefixed name (`pdfs::gfx`, `pdfs::annots`, `pdfs::forms`, `pdfs::structure`, `pdfs::objects`, etc.); the `pdf_*` paths (`pdfs::pdf_gfx`, `pdfs::pdf_structure`, etc.) remain and name the same crates.
 - **Working on PDF validation / CLI reporting?** Look at **[`pdf-lint`](crates/pdf-lint)** (rule orchestration, baseline/incremental diffing, CLI/JSON output) and **[`pdf-arlington`](crates/pdf-arlington)** (TSV grammar loader and predicate evaluator).
-- **Working on a specific PDF subsystem?** Crates are layered strictly bottom-up with no circular dependencies:
+- **Working on a specific PDF subsystem?** Crates are layered strictly bottom-up with no circular dependencies. The drawing is illustrative: a line runs down from a crate to one it depends on, dashed where the dependency is optional (a feature's), and a line that crosses another doesn't join it; a dependency on a crate that one of the crate's other dependencies takes is left out. What each crate depends on is the table in "Layering" below, which a test holds to `cargo metadata`.
 
 ```text
-                    ┌──────────────┐      ┌──────────────┐
-                    │     pdfs     │      │   pdf-lint   │
-                    └──────┬───────┘      └──────┬───────┘
-                           │                     │
-        ┌──────────────────┼─────────┬───────────┼──────────────────┐
-        │                  ▼         │           │                  │
-        │          ┌───────────────┐ │           │                  │
-        │          │  pdf-raster   │ │           │                  │
-        │          └───┬───────┬───┘ │           │                  │
-        │              │       ▼     │           │                  │
-        │              │ ┌───────────┴───┐       │                  │
-        │              │ │   pdf-forms   │       │                  │
-        │              │ └───────┬───────┘       │                  │
-        │              │         ▼               │                  │
-        │              │ ┌───────────────┐       │                  │
-        │              │ │  pdf-annots   │       │                  │
-        │              │ └───────┬───────┘       │                  │
-        │              │         ▼               │                  │
-        │              │ ┌───────────────┐       │                  │
-        │              │ │    pdf-gfx    ├─┬─────┤                  │
-        │              │ └───────┬───────┘ │     │                  │
-        │              ▼         ├─────────┘     │                  │
-        ▼      ┌───────────────┐ ▼               ▼                  ▼
-┌───────────────┐ │pdf-images│ ┌───────────────┐ ┌───────────────┐ ┌───────────────┐
-│ pdf-linearize │ └────┬─────┘ │   pdf-fonts   │ │ pdf-semantics │ │ pdf-arlington │
-└───────┬───────┘      │       └───────┬───────┘ └───────┬───────┘ └───────┬───────┘
-        │              ├───────────────┤                 │                 │
-        │              │               ▼                 │                 │
-        │              │     ┌───────────────────┐       │                 │
-        │              ├────►│pdf-content-streams│       │                 │
-        │              │     └─────────┬─────────┘       │                 │
-        ▼              │               ▼                 │                 │
-┌───────────────┐      │       ┌───────────────┐         │                 │
-│ pdf-structure │      │       │   pdf-color   │         │                 │
-└──┬────┬────┬──┘      │       └───────┬───────┘         │                 │
-   │    │    └─────────┼──┐            └────────┬────────┴─────────────────┘
-   │    │              ├──┼─────────────────────┼──────────────┐
-   ▼    ▼              ▼  ▼                     ▼              ▼
-┌───────────┐  ┌─────────────┐            ┌───────────┐  ┌───────────┐
-│ pdf-crypt │  │ pdf-filters │            │pdf-objects│  │   ccitt   │
-└───────────┘  └─────────────┘            └─────┬─────┘  └───────────┘
-                                                ▼
-                                         ┌─────────────┐
-                                         │pdf-tokenizer│
-                                         └─────────────┘
+                     ┌───────────────┐                         ┌───────────────┐
+                     │     pdfs      │                         │   pdf-lint    │
+                     └─┬─────┬───┬───┘                         └─┬─────┬─────┬─┘
+                   ┌───┘     ┆   └──────┬─────┐       ┌──────┬───┘     │     └──────────────┐
+                   │         ▼          │     ▼       ▼      │         │                    ▼
+                   │ ┌───────────────┐  │ ┌───────────────┐  │         │            ┌───────────────┐
+                 ┌─│─┤  pdf-raster   │  │ │ pdf-linearize ├┐ │         │            │ pdf-arlington │
+                 │ │ └───────┬───────┘  │ └───────┬─────┬─┘│ │         │            └───────────┬───┘
+                 │ ├───┐     │          │         ┆     ┆  │ │         │                        │
+                 │ │   ▼     ▼          │         ┆     ┆  │ │         │                        │
+                 │ │ ┌───────────────┐  │         ┆     ┆  │ │         │                        │
+                 │ │ │   pdf-forms   │  │         ┆     ┆  │ │         │                        │
+                 │ │ └───────┬───────┘  │         ┆     ┆  │ │         │                        │
+                 │ │         │          │         ┆     ┆  │ │         │                        │
+                 │ │         ▼          │         ┆     ┆  │ │         │                        │
+                 │ │ ┌───────────────┐  │         ┆     ┆  │ │         │                        │
+                 │ │ │  pdf-annots   │  │         ┆     ┆  │ │         │                        │
+                 │ │ └───────┬───────┘  │         ┆     ┆  │ │         │                        │
+                 │ │         │          │         ┆     ┆  │ │         │                        │
+                 │ │         ▼          │         ┆     └┄┄┼┄│┄┄┄┐     │                        │
+                 │ │ ┌───────────────┐  │         ┆        │ │   ┆     │                        │
+                 │ │ │    pdf-gfx    ├──│─────────┆────────│─│───┆─┐   │                        │
+                 │ │ └───────┬───────┘  │         ┆        │ │   ┆ │   │                        │
+            ┌────┘ │         │     ┌────│─────────┆─┬──────│─┘   ┆ │   │                        │
+            ▼      │         ▼     ▼    │         ▼ ▼      │     ▼ ▼   ▼                        │
+┌───────────────┐  │ ┌───────────────┐  │ ┌───────────────┐│   ┌───────────────┐                │
+│  pdf-images   │  │ │   pdf-fonts   │  └►│ pdf-structure ││   │ pdf-semantics │                │
+└─────────┬─────┘  │ └─────────┬─────┘    └───────┬─────┬─┘│   └──┬────────────┘                │
+          ├────────│───┐       │                  │     │  │      │                             │
+          │        │   ▼       ▼                  │     └──│──────│───┬──────────┐              │
+          │        │ ┌─────────────────────┐      │        │┌─────┘   │          │              │
+          │   ┌┄┄┄┄│┄┤ pdf-content-streams │      │        ││         │          │              │
+          │   ┆    │ └───────┬───────────┬─┘      │        ││         │          │              │
+    ┌─────│───┆────┘         │   ┌───────│────────│────────││─────────│──────────│──────────────┘
+    ▼     ▼   ▼              ▼   ▼       │        │        ││         ▼          │
+┌───────────────┐    ┌───────────────┐   │        │        ││  ┌───────────────┐ │
+│     ccitt     │    │   pdf-color   │   │        │  ┌─────┘│  │   pdf-crypt   │ │
+└───────────────┘    └───────────┬───┘   │        │  │  ┌───┘  └───────────────┘ │
+                                 └───────│───┐    │  │  │                        │
+                                         │   ▼    ▼  ▼  ▼                        │
+                                         │┌───────────────┐                      │
+                                         ││  pdf-objects  ├┄┄┄┄┄┄┄┐              │
+                                         │└───────┬───────┘       ┆              │
+                                         └────────│───────────────┆───┐     ┌────┘
+                                                  ▼               ▼   ▼     ▼
+                                          ┌───────────────┐    ┌───────────────┐
+                                          │ pdf-tokenizer │    │  pdf-filters  │
+                                          └───────────────┘    └───────────────┘
 ```
 
-*(Not drawn: `pdf-content-streams` → `ccitt`, an edge of its optional `image-ends` feature alone, which `pdf-lint` turns on. `ccitt` lives in its own repository at https://github.com/sheaf-pdf/ccitt and is taken from crates.io, re-exported by `pdf-images` and `pdfs`.)*
+*(`ccitt` lives in its own repository at https://github.com/sheaf-pdf/ccitt and is taken from crates.io, re-exported by `pdf-images` and `pdfs`.)*
 
-*(Internal workspace-only crates: `crates/pdf-fixtures` provides test PDF and TrueType program builders and `qpdf` oracle helpers; `crates/pdf-raster-oracle` provides the `0–100` visual/ISO conformance rubric, TSV drift baselines, and live PDFium `chromium/8152` oracle suites; `crates/pdf-linearize-lopdf` tests `pdf-linearize`'s model-agnostic engine against `lopdf`.)*
+*(Internal workspace-only crates: `crates/pdf-fixtures` provides test PDF and TrueType program builders and `qpdf` oracle helpers, and holds the layering test ("Layering" below); `crates/pdf-raster-oracle` provides the `0–100` visual/ISO conformance rubric, TSV drift baselines, and live PDFium `chromium/8152` oracle suites; `crates/pdf-linearize-lopdf` tests `pdf-linearize`'s model-agnostic engine against `lopdf`.)*
+
+### Layering
+
+What each of the workspace's crates depends on of the family's (its members and `ccitt`), and its class, which `crates/pdf-fixtures/tests/layers.rs` holds `cargo metadata` to: a dependency the table doesn't list fails it, and so does one it lists that's gone. `?` marks an optional dependency, a feature's. The last column is what a crate's tests take beyond its dependencies, besides `pdf-fixtures` and `pdf-structure`, which any crate's tests may take.
+
+- **zero-io:** reads and writes no file, and touches neither the environment, a process, the network nor the standard streams; `just zero-io` holds its library to that. It takes no io or internal crate, but `pdf-linearize`, whose optional `family` feature takes `pdf-structure`, as `pdf-lint` and `pdfs` turn on.
+- **io:** reads files. `pdf-structure` reads and writes PDF files, and `pdfs` opens them through it; `pdf-lint`'s library reads an allowances file (`Allowances::read`) and the model's folder (`grammar::load`), and its binary the files its command line names.
+- **internal:** the workspace's own, never published (`publish = false`), and taken by a published crate's tests alone, never by its library. Not drawn above.
+
+`pdf-tokenizer` and `pdf-crypt` take no crate of the family, not even in their tests. `pdf-objects` takes `pdf-filters` only through its own `filters` feature, without the filters' default features, so that `pdf-objects` builds without a filter's backend.
+
+<!-- layers -->
+| Crate | Class | Depends on | Its tests also take |
+|---|---|---|---|
+| `pdf-tokenizer` | zero-io |  |  |
+| `pdf-filters` | zero-io |  |  |
+| `pdf-crypt` | zero-io |  |  |
+| `pdf-objects` | zero-io | `pdf-filters?`, `pdf-tokenizer` |  |
+| `pdf-structure` | io | `pdf-crypt`, `pdf-filters`, `pdf-objects`, `pdf-tokenizer` | `pdf-semantics` |
+| `pdf-fixtures` | internal | `pdf-crypt`, `pdf-filters`, `pdf-objects`, `pdf-structure`, `pdf-tokenizer` |  |
+| `pdf-semantics` | zero-io | `pdf-objects` |  |
+| `pdf-content-streams` | zero-io | `ccitt?`, `pdf-color`, `pdf-filters`, `pdf-objects`, `pdf-tokenizer` |  |
+| `pdf-color` | zero-io | `pdf-objects` |  |
+| `pdf-images` | zero-io | `ccitt`, `pdf-color`, `pdf-content-streams`, `pdf-filters`, `pdf-objects` |  |
+| `pdf-fonts` | zero-io | `pdf-content-streams`, `pdf-objects` |  |
+| `pdf-gfx` | zero-io | `pdf-color`, `pdf-content-streams`, `pdf-fonts`, `pdf-objects`, `pdf-semantics` |  |
+| `pdf-annots` | zero-io | `pdf-content-streams`, `pdf-fonts`, `pdf-gfx`, `pdf-objects`, `pdf-semantics` |  |
+| `pdf-forms` | zero-io | `pdf-annots`, `pdf-content-streams`, `pdf-fonts`, `pdf-gfx`, `pdf-objects`, `pdf-semantics` |  |
+| `pdf-raster` | zero-io | `pdf-annots`, `pdf-color`, `pdf-content-streams`, `pdf-fonts`, `pdf-forms`, `pdf-gfx`, `pdf-images`, `pdf-objects`, `pdf-semantics` |  |
+| `pdf-raster-oracle` | internal | `pdf-gfx`, `pdf-raster`, `pdfs` | `pdf-annots`, `pdf-color`, `pdf-content-streams`, `pdf-fonts`, `pdf-images`, `pdf-objects`, `pdf-semantics` |
+| `pdfs` | io | `ccitt`, `pdf-annots`, `pdf-color`, `pdf-content-streams`, `pdf-crypt`, `pdf-filters`, `pdf-fonts`, `pdf-forms`, `pdf-gfx`, `pdf-images?`, `pdf-linearize`, `pdf-objects`, `pdf-raster?`, `pdf-semantics`, `pdf-structure`, `pdf-tokenizer` |  |
+| `pdf-linearize` | zero-io | `pdf-objects`, `pdf-semantics?`, `pdf-structure?` |  |
+| `pdf-linearize-lopdf` | internal | `pdf-linearize` |  |
+| `pdf-arlington` | zero-io | `pdf-color`, `pdf-objects` |  |
+| `pdf-lint` | io | `pdf-arlington`, `pdf-color`, `pdf-content-streams`, `pdf-fonts`, `pdf-linearize`, `pdf-objects`, `pdf-semantics`, `pdf-structure`, `pdf-tokenizer` | `pdf-crypt` |
+<!-- /layers -->
 
 ## 2. Core Cross-Crate Concepts
 
 ### Zero-I/O Domain Crates (`Resolve` and `Streams`)
-Only `pdf-structure` (and `pdfs` on top of it) reads or writes PDF files. Opening a document with an engine is `pdfs`'s too: the `RenderBackend` / `RenderedDoc` traits, the pure-Rust `RustBackend`, and, behind its optional `pdfium` feature, `PdfiumBackend`, which dynamically loads `libpdfium` via an explicit path, `$PDF_RASTER_PDFIUM`, `$PDFIUM_LIB_DIR`, or the OS dynamic loader and has PDFium read the file itself. Every engine opens the same `pdf_structure::read::ByteSource`. Domain crates—`pdf-color`, `pdf-semantics`, `pdf-content-streams`, `pdf-images`, `pdf-fonts`, `pdf-gfx`, `pdf-annots`, `pdf-forms`, `pdf-raster`, and `pdf-arlington`—operate over two traits defined in [`pdf-objects`](crates/pdf-objects):
+Only `pdf-structure` (and `pdfs` on top of it) reads or writes PDF files, and only it, `pdfs` and `pdf-lint` read files at all: `pdf-lint`'s library reads an allowances file and the Arlington model's folder (`pdf_lint::grammar::load`, which gives `pdf-arlington` the tables it read), and its binary the files its command line names ("Layering" above). Opening a document with an engine is `pdfs`'s too: the `RenderBackend` / `RenderedDoc` traits, the pure-Rust `RustBackend`, and, behind its optional `pdfium` feature, `PdfiumBackend`, which dynamically loads `libpdfium` via an explicit path, `$PDF_RASTER_PDFIUM`, `$PDFIUM_LIB_DIR`, or the OS dynamic loader and has PDFium read the file itself. Every engine opens the same `pdf_structure::read::ByteSource`. Domain crates—`pdf-color`, `pdf-semantics`, `pdf-content-streams`, `pdf-images`, `pdf-fonts`, `pdf-gfx`, `pdf-annots`, `pdf-forms`, `pdf-raster`, and `pdf-arlington`—operate over two traits defined in [`pdf-objects`](crates/pdf-objects):
 - **`Resolve`**: Its one method, `resolve`, gives an indirect `ObjectId`'s object as `Result<Option<&Object>, Unreadable>`: `Ok(None)` where there's none (null, ISO 32000-2 7.3.10), and `Err` where it doesn't read, its `Why` saying whose the failure is: the file's (`Damaged`), the caller's limit (`Limit`), the reading's own `Bounds` (`Bounds`, which a reading opened again with larger bounds reads), a constant cap (`Capped`), a password (`Locked`), the byte source (`Source`), a filter the reader doesn't take (`Filter`), or data held nowhere (`Detached`). Implemented for `&pdf_structure::Reading`, `&pdf_structure::Document`, `&pdf_structure::WithReading`, `&dyn pdf_structure::Source`, and any `Fn(ObjectId) -> Option<&Object>` closure through `resolve_fn`, which never says why. A read that takes an object that doesn't read for none spells it out where it's meant, saying why: `.resolve(id).ok().flatten()`, or one of `pdf_objects::access`' accessors, which read as PDFium's `GetDirect` and its kin do.
-- **`Streams`**: Extends `Resolve` with `decoded(id, limit)` to return decrypted, filter-decoded stream bytes up to `limit`. Use `pdf_objects::WithStreams` to pair a closure resolver with a stream-decoding function in tests or custom callers.
+- **`Streams`**: Beside `Resolve`, not over it (it has no supertrait), so a reader that needs both takes both: `decoded(id, limit)` returns decrypted, filter-decoded stream bytes up to `limit`, and `decoded_standard` decodes through the leading standard filters alone, giving back the rest (an image's codec's, say). Use `pdf_objects::WithStreams` to pair a closure resolver with a stream-decoding function in tests or custom callers.
 
 ### Strict ISO 32000-2 vs. Viewer (`PDFium`) Reading Modes
 Real-world PDFs often violate ISO 32000-2 while rendering fine in viewers. Several crates support both policies explicitly:
@@ -92,9 +131,12 @@ Real-world PDFs often violate ISO 32000-2 while rendering fine in viewers. Sever
 - `pdf_objects::Object` pairs a `Value` with an optional byte `Span`, and `Dict` preserves original entry order and duplicate keys.
 - Mutating an `Object` via `value_mut` or `as_*_mut` clears the `Span` on the edited node and its ancestors. When `pdf-structure` saves an edited document, untouched objects with intact `Record` hashes can be copied directly from the source bytes, while modified objects are serialized fresh.
 
-### Security & `Debug` / `tracing` Hygiene
-- `pdf-crypt` wipes keys, password buffers, and cipher schedules on drop via `zeroize`.
-- Public `Debug` implementations and optional `tracing` spans across the workspace **never** include file plaintext, stream bytes, keys, or passwords (only counts, offsets, and IDs). Unit tests actively assert this.
+### Security & `Debug` / `Display` / `tracing` Hygiene
+- **Secrets never print.** Keys, passwords and cipher state are held in types whose `Debug` gives no bytes, and `pdf-crypt` wipes keys, password buffers and cipher schedules on drop via `zeroize`.
+- **Output is bounded.** Stream data, decoded bytes, pixels, font programs, ICC profiles and the input print as a length. A string or a name prints escaped, its first 64 bytes. A type holding a whole document, page tree or form prints counts and object numbers.
+- **Otherwise a value prints itself.** `derive(Debug)` is the default, and every public type has a `Debug` (`missing_debug_implementations`); a hand-written `Debug` says in its doc which rule it is for. `pdf_objects` offers a structure-only view (`Object::structure`) for callers that must not log text.
+- **A message (`Display`) is one line for a person.** It may quote the key, name or word at fault, through `pdf_objects::fault::quote`, escaped and cut at 40 bytes. Match an error's variant and fields, never its text.
+- **The crates write nothing by themselves:** no stdout or stderr and no `dbg!` in a library (clippy's `print_stdout`, `print_stderr` and `dbg_macro`, which a test may break: `clippy.toml`), and the optional `tracing` spans carry numbers only.
 
 ## 3. Essential Commands
 
@@ -104,6 +146,7 @@ Run development checks via [`just`](justfile):
 |---|---|
 | `just fmt` | Check formatting (`cargo fmt --all` to fix). |
 | `just clippy` | Run Clippy with `-D warnings` across workspace feature combinations. |
+| `just zero-io` | Hold the zero-io crates' libraries to reading no file, environment, process, network or standard stream (`ci/zero-io/clippy.toml`). |
 | `just test-unit` | Run workspace unit/integration tests via `cargo-nextest` (no doctests). |
 | `just test` | Run unit tests (`cargo-nextest`) and doctests across default, `--no-default-features`, and extra features. |
 | `just doc` | Build rustdoc with `RUSTDOCFLAGS="-D warnings"` across feature combinations. |
@@ -119,12 +162,16 @@ Several automated tests enforce strict consistency across code and documentation
 1. **Feature-matrix compilation & rustdoc (`just clippy`, `just test`, `just doc`):**
    Crates are tested and documented with `--no-default-features` (e.g., `pdf-color` with and without `icc`, `pdf-images` without default features and with `icc`/`simd`/`zlib-rs`, `pdf-semantics` without `clock`, `pdf-linearize` without `family`, `pdf-fonts` without `programs` and with `embed` alone, `pdf-gfx`, `pdf-annots`, and `pdf-forms` without `programs`/`text-layout`, `pdf-gfx` and `pdf-forms` with `embed` alone and with `embed` and `text-layout`, `pdf-raster` without `programs`/`text-layout`/`icc`, `pdfs` without default features, with `images` alone, with `raster` alone, with `embed` alone, and with `pdfium` alone, `pdf-filters` with only `zlib-rs`). Avoid unguarded `[`intra_doc_links`]` or doctests that reference feature-gated items when those features are off.
 2. **README doctests & `lib.rs` first-example parity:**
-   Each library crate compiles its `README.md` via `#[cfg(doctest)] #[doc = include_str!("../README.md")]`. In `pdfs`, `pdf-raster`, `pdf-forms`, `pdf-annots`, `pdf-gfx`, `pdf-fonts`, `pdf-images`, `pdf-crypt`, `pdf-linearize`, `pdf-semantics`, and `pdf-content-streams`, a unit test asserts that the **first** ` ```rust ` block in `README.md` matches the **first** ` ``` ` block in `src/lib.rs` (`//!`) line-for-line.
+   Each library crate compiles its `README.md` via `#[cfg(doctest)] #[doc = include_str!("../README.md")]`. In `pdfs`, `pdf-raster`, `pdf-forms`, `pdf-annots`, `pdf-gfx`, `pdf-fonts`, `pdf-images`, `pdf-crypt`, `pdf-linearize`, `pdf-semantics`, `pdf-content-streams`, and `pdf-objects`, a unit test asserts that the **first** ` ```rust ` block in `README.md` matches the **first** ` ``` ` block in `src/lib.rs` (`//!`) line-for-line.
 3. **README URLs & license links:**
    Published crates test that `README.md` contains exact GitHub `https://` links to `LICENSE-APACHE` and `LICENSE-MIT` (`LICENSE-APACHE` alone in `pdf-arlington` and `pdf-lint`, which are Apache-2.0 alone; and in `pdf-fonts`, exact links to `` [`FTL.TXT`](...) `` and `` [`assets/afm/MustRead.html`](...) ``), contains no `](../` relative paths, and in several crates uses `https://` for every Markdown link.
 4. **`pdf-lint` CLI `--help` sync:**
    `crates/pdf-lint/tests/cli.rs` asserts that the ` ```text ` block immediately under `## The command line` in `crates/pdf-lint/README.md` matches `pdf-lint --help` output byte-for-byte (and stays within 80 columns).
 5. **PDFium `chromium/8152` pin check (`oracle/pdfium.py` & `oracle/cmyk_lut.py`):**
-   Every crate with a `tests/pdfium/` directory (`pdf-tokenizer`, `pdf-objects`, `pdf-structure`, `pdf-content-streams`, `pdf-semantics`, `pdf-color`, `pdf-fonts`, `pdf-gfx`, `pdf-annots`, `pdf-forms`, `pdf-linearize`) must include the exact phrase `as of chromium/8152` in its `README.md`, and any `as of chromium/NNNN` mention in any workspace crate's `README.md`, `src/`, or `tests/` (including `pdf-images`, `pdf-raster`, `pdf-raster-oracle`, and `pdfs`) must match the recorded `chromium-NNNN.txt` file.
-6. **MSRV & Workspace Dependencies:**
+   Every crate with a `tests/pdfium/` directory (`pdf-tokenizer`, `pdf-objects`, `pdf-structure`, `pdf-content-streams`, `pdf-semantics`, `pdf-color`, `pdf-fonts`, `pdf-gfx`, `pdf-annots`, `pdf-forms`, `pdf-linearize`) must include the exact phrase `as of chromium/8152` in its `README.md`, and any `as of chromium/NNNN` mention in any workspace crate's `README.md`, or in a `.rs` file of its `src/` or `tests/` (including `pdf-images`, `pdf-raster`, `pdf-raster-oracle`, and `pdfs`), must match the recorded `chromium-NNNN.txt` file.
+6. **Layering (`crates/pdf-fixtures/tests/layers.rs`):**
+   `cargo metadata` must agree with the table in "Layering" (section 1) row for row: each crate's dependencies on the family's crates exactly, optional ones marked; what its tests take beyond those; its class; the rules under the table; and `just zero-io`'s list of crates, which is the zero-io class. A dependency added or dropped is a row of the table changed in the same commit.
+7. **Lints (`[workspace.lints]`, `clippy.toml`, `ci/zero-io/clippy.toml`):**
+   Every member takes the workspace's lints (`[lints] workspace = true`): no unsafe code, every public item documented and with a `Debug`, and no library printing or leaving a `dbg!` (a test may; `pdf-lint`'s binary allows its stderr where it writes it). `just zero-io` denies the zero-io crates' libraries the calls and types `ci/zero-io/clippy.toml` lists, with default features, with every feature, and as the fuzz targets build them.
+8. **MSRV & Workspace Dependencies:**
    Published library crates target **`rust-version = "1.92"`**. Pre-release crates in `[workspace.dependencies]` use exact version pins (`=0.1.0-alpha.N`), and `just _package` enforces a strict allowlist of packaged files (`src/**/*.rs`, `README.md`, `CHANGELOG.md`, `Cargo.toml`, `Cargo.lock`, plus `pdf-fonts` assets and `pdf-arlington`'s build script and model files).
