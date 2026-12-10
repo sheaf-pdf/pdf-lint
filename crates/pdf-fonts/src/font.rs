@@ -640,8 +640,9 @@ struct VerticalWidths {
 
 impl Font {
     /// The font `font`, a font dictionary, reads as by `rules`, spending `budget`:
-    /// what its streams decompress to, and what drawing its program's glyphs costs as
-    /// it's read, of its memory; what scanning a Type 1 program reads, and what lexing
+    /// what its streams decompress to, what drawing its program's glyphs costs as
+    /// it's read, and what a CFF program's keys keep, of its memory; what scanning a
+    /// Type 1 program reads, what reading a CFF program's keys does, and what lexing
     /// its CMaps and CharProcs spends, of its work. What it
     /// can't read it guesses, and says so, and where it isn't as ISO 32000-2 says
     /// it's told to `sink`, what's read being the same whatever the sink.
@@ -659,14 +660,14 @@ impl Font {
     /// # Errors
     ///
     /// [`Error::Budget`] where its streams decompress past what's left of `budget`'s
-    /// memory, or drawing its glyphs costs past it. [`Error::Unreadable`] where an
-    /// object or a stream it reads doesn't read for a reason that's the caller's, the
-    /// first that didn't: any [`Why`](pdf_objects::Why) but `Damaged`, which reads as
-    /// none, and a stream's data through a filter the reader doesn't take, `Filter`,
-    /// which does too; so an object in an object stream through one
-    /// ([`Why::Filter`](pdf_objects::Why::Filter)), past a cap of what gives it, its
-    /// reading's bounds ([`Why::Bounds`](pdf_objects::Why::Bounds)) or a constant
-    /// ([`Why::Capped`](pdf_objects::Why::Capped)), a stream past `budget`'s
+    /// memory, drawing its glyphs costs past it, or a CFF program's keys keep past it.
+    /// [`Error::Unreadable`] where an object or a stream it reads doesn't read for a
+    /// reason that's the caller's, the first that didn't: any [`Why`](pdf_objects::Why)
+    /// but `Damaged`, which reads as none, and a stream's data through a filter the
+    /// reader doesn't take, `Filter`, which does too; so an object in an object stream
+    /// through one ([`Why::Filter`](pdf_objects::Why::Filter)), past a cap of what
+    /// gives it, its reading's bounds ([`Why::Bounds`](pdf_objects::Why::Bounds)) or a
+    /// constant ([`Why::Capped`](pdf_objects::Why::Capped)), a stream past `budget`'s
     /// [`stream_bytes`](pdf_objects::limits::Bounds::stream_bytes)
     /// ([`Why::Limit`](pdf_objects::Why::Limit)), in a locked file
     /// ([`Why::Locked`](pdf_objects::Why::Locked)), from a source that failed
