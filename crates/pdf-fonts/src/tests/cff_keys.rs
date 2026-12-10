@@ -1022,7 +1022,9 @@ mod read {
     }
 
     /// The probes read as no program, as PDFium reads all but the last three, which it
-    /// draws (the recorded differences): cff-font refuses a charset or an encoding cut
+    /// draws (the recorded differences), its answers for the others saying it draws in
+    /// no embedded program (`embedded 0`, which `tests/pdfium.rs` holds this crate's
+    /// reading to): cff-font refuses a charset or an encoding cut
     /// short, an encoding's format the note hasn't, ROS without an FDArray, a synthetic
     /// font, an INDEX whose first offset is 0 and an FDSelect whose first range isn't
     /// glyph 0's, and a predefined charset short of the font's glyphs; and a format 0

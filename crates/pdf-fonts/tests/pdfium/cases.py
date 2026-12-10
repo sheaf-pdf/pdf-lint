@@ -1431,13 +1431,15 @@ def cff_keys():
     box = b"/FontBBox [0 -200 700 800] /Ascent 800 /Descent -200 "
 
     # Those whose program PDFium doesn't load, so draws in a face it substitutes, are asked
-    # for their text and advance alone, which don't rest on that face.
+    # for their text and advance, which don't rest on that face, and whether the font
+    # draws in its embedded program, which tells a program not loaded from one whose
+    # codes all show .notdef.
     unloaded = {"no-codes", "enc-short", "charset-short", "enc-format", "ros-only",
                 "otto-no-codes-last", "isoadobe-230", "expert-167", "expertsubset-88",
                 "cid-isoadobe-230"}
 
     def kind(name):
-        return "fonts" if name in unloaded else "fonts-boxes"
+        return "fonts-embedded" if name in unloaded else "fonts-boxes"
 
     def simple(name, data, s):
         for tag, flags, keys in [("", b"4", b""), ("-winansi", b"32", b"/Encoding /WinAnsiEncoding ")]:

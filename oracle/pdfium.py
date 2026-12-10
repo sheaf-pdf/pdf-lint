@@ -808,6 +808,7 @@ class Pdfium:
             ("FPDFTextObj_GetTextRenderMode", I, [P]),
             ("FPDFTextObj_GetFont", P, [P]),
             ("FPDFFont_GetBaseFontName", S, [P, P, S]),
+            ("FPDFFont_GetIsEmbedded", I, [P]),
             ("FPDFImageObj_GetImageDataRaw", U, [P, P, U]),
             ("FPDFImageObj_GetImagePixelSize", I, [P, ctypes.POINTER(ctypes.c_uint), ctypes.POINTER(ctypes.c_uint)]),
             ("FPDFAvail_Create", P, [ctypes.POINTER(FileAvail), ctypes.POINTER(FileAccess)]),
@@ -983,12 +984,15 @@ class Pdfium:
         lib.FPDF_CloseDocument(doc)
         return out
 
-    def text_chars(self, data, heights, boxes=False):
+    def text_chars(self, data, heights, boxes=False, embedded=False):
         """The page's characters as its text page has them, each its character
         and origin, which is from (0, 100), the fonts' cases' start; with
-        `heights`, how far the first's loose box reaches from its origin; and with
-        `boxes`, after each its box and its loose box from its origin. None where
-        the page doesn't load."""
+        `heights`, how far the first's loose box reaches from its origin; with
+        `boxes`, after each its box and its loose box from its origin; and with
+        `embedded`, whether the first text object's font draws in the program
+        the file embeds, 1, or in one PDFium finds for it, 0, as
+        `FPDFFont_GetIsEmbedded` says, which no face on the machine changes.
+        None where the page doesn't load."""
         lib = self.lib
         buf, doc = self._doc(data)
         page = lib.FPDF_LoadPage(doc, 0) if doc else None
@@ -1020,6 +1024,11 @@ class Pdfium:
             box = FSRect()
             lib.FPDFText_GetLooseCharBox(tp, 0, ctypes.byref(box))
             out.append("top %s bottom %s" % (num(box.top - first_y), num(box.bottom - first_y)))
+        if embedded and out:
+            texts = (lib.FPDFPage_GetObject(page, i) for i in range(lib.FPDFPage_CountObjects(page)))
+            font = next((lib.FPDFTextObj_GetFont(o) for o in texts
+                         if TYPES.get(lib.FPDFPageObj_GetType(o)) == "text"), None)
+            out.append("embedded %d" % (lib.FPDFFont_GetIsEmbedded(font) if font else 0))
         lib.FPDFText_ClosePage(tp)
         lib.FPDF_ClosePage(page)
         lib.FPDF_CloseDocument(doc)
@@ -2069,8 +2078,9 @@ def answer(pdfium, kind, files):
         return " ".join(pdfium.avail(files["pdf"], files.get("password")))
     if kind == "spaces":
         return spaces_answer(pdfium.image_sizes(files["pdf"]))
-    if kind in ("fonts", "fonts-heights", "fonts-boxes"):
-        return content_answer(pdfium.text_chars(files["pdf"], kind == "fonts-heights", kind == "fonts-boxes"))
+    if kind in ("fonts", "fonts-heights", "fonts-boxes", "fonts-embedded"):
+        return content_answer(pdfium.text_chars(files["pdf"], kind == "fonts-heights", kind == "fonts-boxes",
+                                                kind == "fonts-embedded"))
     if kind == "gfx-geom":
         geom = pdfium.gfx_geom(files["pdf"])
         return "no-page" if geom is None else geom

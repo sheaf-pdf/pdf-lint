@@ -21,7 +21,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use pdf_fonts::pdf_content_streams::{ResCx, operations};
-use pdf_fonts::{Fault, Font, FontKind, GlyphBox};
+use pdf_fonts::{Fault, Font, FontKind, FontProgram, GlyphBox};
 use pdf_objects::limits::{Bounds, Budget};
 use pdf_objects::{ObjectId, Resolve, Rules};
 use pdf_structure::read::{Options, Reading};
@@ -263,6 +263,12 @@ fn ours(bytes: &[u8], kind: &str) -> String {
             false => (bottom, top),
         };
         words.push(format!("top {top} bottom {bottom}"));
+    }
+    if kind == "fonts-embedded" {
+        // Whether it draws in the program the file embeds, which PDFium says of a
+        // program it loaded.
+        let embedded = font.program() == FontProgram::Read;
+        words.push(format!("embedded {}", u8::from(embedded)));
     }
     words.join(" ; ")
 }
