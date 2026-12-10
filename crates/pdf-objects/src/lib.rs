@@ -74,6 +74,8 @@ pub mod fault;
 #[cfg(any(test, fuzzing))]
 #[doc(hidden)]
 pub mod fuzz;
+#[cfg(test)]
+mod hygiene;
 pub mod limits;
 pub mod object;
 pub mod parse;

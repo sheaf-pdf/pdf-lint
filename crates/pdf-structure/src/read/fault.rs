@@ -4,6 +4,7 @@
 //! and why a file's cross-reference sections don't read ([`Unwritten`]),
 //! which a trailer the reader made of the file instead says.
 
+use pdf_objects::fault::quote;
 use pdf_objects::object::ObjectId;
 use pdf_objects::parse;
 
@@ -399,7 +400,8 @@ pub enum Fault {
     /// dictionary reads, the trailers are the cross-reference streams'
     /// dictionaries. Each key as written, without its `/`, in the order
     /// taken: of `/Root`, `/Encrypt`, `/ID` and `/Info`, the newest earlier
-    /// trailer's first.
+    /// trailer's first. Its words name the first eight, each quoted
+    /// ([`quote`](pdf_objects::fault::quote)), then how many more.
     #[error(
         "the last trailer lacks {}, which it's given from an earlier one",
         names(.keys)
@@ -857,12 +859,20 @@ pub enum Unwritten {
     },
 }
 
-/// [`Fault::Taken`]'s keys, each a name, joined.
+/// The most of [`Fault::Taken`]'s keys its words name.
+const NAMED: usize = 8;
+
+/// [`Fault::Taken`]'s keys, each a name, quoted ([`quote`]) and joined: the
+/// first [`NAMED`], then how many more there are.
 fn names(keys: &[Vec<u8>]) -> String {
-    let names: Vec<String> = (keys.iter())
-        .map(|key| format!("/{}", String::from_utf8_lossy(key)))
+    let names: Vec<String> = (keys.iter().take(NAMED))
+        .map(|key| format!("/{}", quote(key)))
         .collect();
-    names.join(", ")
+    let names = names.join(", ");
+    match keys.len().saturating_sub(NAMED) {
+        0 => names,
+        more => format!("{names} and {more} more"),
+    }
 }
 
 /// [`Fault::Length`]'s words.
@@ -1240,6 +1250,18 @@ mod tests {
                     keys: vec![b"Root".to_vec(), b"Info".to_vec()],
                 },
                 "the last trailer lacks /Root, /Info, which it's given from an earlier one",
+            ),
+            // Each name quoted, escaped; the first eight named, then how
+            // many more.
+            (
+                Fault::Taken {
+                    keys: [&b"Root"[..], b"In\x1bfo\""]
+                        .into_iter()
+                        .map(<[u8]>::to_vec)
+                        .chain((2..10).map(|k| format!("K{k}").into_bytes()))
+                        .collect(),
+                },
+                r#"the last trailer lacks /Root, /In\u{1b}fo\", /K2, /K3, /K4, /K5, /K6, /K7 and 2 more, which it's given from an earlier one"#,
             ),
             (
                 Fault::NoEncrypt { id: id(9) },

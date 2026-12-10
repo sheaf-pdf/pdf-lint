@@ -15,11 +15,12 @@ use std::convert::Infallible;
 /// file's dictionary created for passwords and permissions from it
 /// (`created`).
 /// Panics on a broken promise: none should; a dictionary of another handler
-/// is refused as that, by its name, and none other is; a version refused
-/// is the dictionary's; the handler says which password opened it, which
-/// opens it alike alone, and the permissions its `/P` grants by its
-/// revision; decrypting gives no more than it's given, and an error's
-/// `Debug` gives what decrypted by its length; and what's encrypted
+/// is refused as that, by its name, in words of one line ([`one_line`]),
+/// and none other is; a version refused is the dictionary's; the handler
+/// says which password opened it, which opens it alike alone, and the
+/// permissions its `/P` grants by its revision; decrypting gives no more
+/// than it's given, an error's `Debug` gives what decrypted by its length,
+/// and a fault's words are one line; and what's encrypted
 /// decrypts to what it was, AES's another IV each time from the operating
 /// system and the same bytes each time from the derived IVs, or is refused
 /// alike both ways.
@@ -119,11 +120,12 @@ pub fn handler(data: &[u8]) {
     let opened = Handler::open(&dictionary, &id, &passwords);
     let other = !dictionary.filter.is_empty() && dictionary.filter != b"Standard";
     match &opened {
-        Err(Refused::OtherHandler { name }) => {
+        Err(refused @ Refused::OtherHandler { name }) => {
             assert!(
                 other && *name == dictionary.filter,
                 "another handler's, by its name"
             );
+            one_line(&refused.to_string());
         }
         _ => assert!(!other, "another handler's refused as that"),
     }
@@ -216,6 +218,7 @@ pub fn handler(data: &[u8]) {
                     Ok(back) => assert_eq!(back.as_deref(), Ok(data), "decrypts to what it was"),
                     Err(fault) => {
                         assert!(matches!(fault, Fault::Key { .. } | Fault::Method { .. }));
+                        one_line(&fault.to_string());
                         // Ciphertext of no white-space, so a stream's isn't
                         // taken for it.
                         let refused = match stream {
@@ -231,6 +234,23 @@ pub fn handler(data: &[u8]) {
             }
         }
     }
+}
+
+/// Panics unless `words`, a refusal's or a fault's message, are one line
+/// for a person: no control character (a line break among them), no line
+/// or paragraph separator, and no character that turns the text's
+/// direction, whatever name the dictionary gave them to quote.
+pub(crate) fn one_line(words: &str) {
+    let stray = |c: char| {
+        c.is_control()
+            || matches!(
+                c,
+                '\u{2028}' | '\u{2029}' | '\u{200E}' | '\u{200F}' | '\u{061C}'
+            )
+            || ('\u{202A}'..='\u{202E}').contains(&c)
+            || ('\u{2066}'..='\u{2069}').contains(&c)
+    };
+    assert!(!words.contains(stray), "{words:?}");
 }
 
 /// Panics unless `error`'s `Debug` gives what decrypted by its length,

@@ -607,8 +607,18 @@ impl fmt::Debug for Name {
     /// Bounded output: prints up to the first 64 bytes escaped as `/...` followed by
     /// `...(N bytes)`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&Named(self.as_bytes()), f)
+    }
+}
+
+/// A name's bytes, held as bytes, whose `Debug` is a [`Name`]'s: bounded, its first 64 bytes
+/// escaped as `/...` followed by `...(N bytes)`.
+pub(crate) struct Named<'a>(pub(crate) &'a [u8]);
+
+impl fmt::Debug for Named<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("/")?;
-        let bytes = self.as_bytes();
+        let bytes = self.0;
         let shown = bytes.len().min(64);
         for &b in &bytes[..shown] {
             if (0x21..=0x7E).contains(&b) && b != b'#' && b != b'/' {

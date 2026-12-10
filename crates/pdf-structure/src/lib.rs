@@ -53,6 +53,8 @@ mod filter;
 #[cfg(any(test, fuzzing))]
 #[doc(hidden)]
 pub mod fuzz;
+#[cfg(test)]
+mod hygiene;
 mod phases;
 // qpdf, the tests' oracle: a decoder to set the reader's decoding beside,
 // and a second reader.

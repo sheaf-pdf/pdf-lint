@@ -77,10 +77,13 @@ mod aes;
 pub mod fuzz;
 mod handler;
 mod hmac;
+#[cfg(test)]
+mod hygiene;
 mod ivs;
 mod md5;
 mod password;
 mod permissions;
+mod quote;
 mod random;
 mod rc4;
 mod sha2;
@@ -94,6 +97,8 @@ pub mod writer;
 
 use std::fmt;
 use std::hash::{Hash, Hasher};
+
+use quote::quote;
 
 pub use handler::{Handler, KeyCheck, Method, Protection};
 pub use ivs::Ivs;
@@ -109,7 +114,11 @@ pub use rand_core;
 /// takes them (ISO 32000-2, Tables 20 and 21). Outside the crate, one is
 /// made from [`Dictionary::default`], its fields set after, so that a
 /// field it gains breaks no caller.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+///
+/// Its `Debug` is a derived one's, but for its names and strings, which
+/// print escaped, their first 64 bytes, then their length, as a file may
+/// give them at any length.
+#[derive(Clone, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct Dictionary {
     /// `/Filter`: the security handler's name, `Standard` for this one;
@@ -144,9 +153,38 @@ pub struct Dictionary {
     pub str_f: Option<Vec<u8>>,
 }
 
+impl fmt::Debug for Dictionary {
+    /// Bounded: as derived, but for each name and string, its first 64
+    /// bytes escaped, then its length.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fn capped(bytes: &Option<Vec<u8>>) -> Option<Capped<'_>> {
+            bytes.as_deref().map(Capped)
+        }
+        f.debug_struct("Dictionary")
+            .field("filter", &Capped(&self.filter))
+            .field("v", &self.v)
+            .field("r", &self.r)
+            .field("length", &self.length)
+            .field("o", &capped(&self.o))
+            .field("u", &capped(&self.u))
+            .field("oe", &capped(&self.oe))
+            .field("ue", &capped(&self.ue))
+            .field("perms", &capped(&self.perms))
+            .field("p", &self.p)
+            .field("encrypt_metadata", &self.encrypt_metadata)
+            .field("crypt_filters", &self.crypt_filters)
+            .field("stm_f", &capped(&self.stm_f))
+            .field("str_f", &capped(&self.str_f))
+            .finish()
+    }
+}
+
 /// One of `/CF`'s crypt filters. Outside the crate, one is made from
 /// [`CryptFilter::default`], its fields set after.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+///
+/// Its `Debug` is a derived one's, but for its names, which print as a
+/// [`Dictionary`]'s do.
+#[derive(Clone, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct CryptFilter {
     /// Its name in `/CF`.
@@ -155,17 +193,33 @@ pub struct CryptFilter {
     pub method: Option<Vec<u8>>,
 }
 
+impl fmt::Debug for CryptFilter {
+    /// Bounded: as derived, but for each name, its first 64 bytes escaped,
+    /// then its length.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CryptFilter")
+            .field("name", &Capped(&self.name))
+            .field("method", &self.method.as_deref().map(Capped))
+            .finish()
+    }
+}
+
 /// Why a handler doesn't open. A dictionary refused for more than one
 /// reason is refused for the first: its `/Filter`, then its `/V` and `/R`,
 /// then its other values.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, thiserror::Error)]
+///
+/// Its `Debug` is a derived one's, but for another handler's name, which
+/// prints as a [`Dictionary`]'s names do.
+#[derive(Clone, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]
 pub enum Refused {
     /// The dictionary is another security handler's, by its `/Filter`:
     /// the public-key handler's (`/Adobe.PubSec`, ISO 32000-2, 7.6.5),
-    /// say, whose files open by a certificate, not a password. Its name
-    /// is written lossily as UTF-8.
-    #[error("its security handler is /{}, not /Standard", String::from_utf8_lossy(.name))]
+    /// say, whose files open by a certificate, not a password. What it
+    /// says quotes the name: escaped as Rust's `{:?}` escapes a `str`,
+    /// bytes that aren't UTF-8 as U+FFFD, and cut at 40 bytes, before a
+    /// character, with `…`.
+    #[error("its security handler is /{}, not /Standard", quote(.name))]
     #[non_exhaustive]
     OtherHandler {
         /// Its `/Filter`, as written: never empty, as a dictionary with
@@ -196,6 +250,24 @@ pub enum Refused {
     Password,
 }
 
+impl fmt::Debug for Refused {
+    /// Bounded: as derived, but for the name, its first 64 bytes escaped,
+    /// then its length.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Refused::OtherHandler { name } => (f.debug_struct("OtherHandler"))
+                .field("name", &Capped(name))
+                .finish(),
+            Refused::Version { v, r } => (f.debug_struct("Version"))
+                .field("v", v)
+                .field("r", r)
+                .finish(),
+            Refused::Malformed(why) => f.debug_tuple("Malformed").field(why).finish(),
+            Refused::Password => f.write_str("Password"),
+        }
+    }
+}
+
 /// What's wrong with a string's or stream's ciphertext, or the
 /// dictionary.
 ///
@@ -204,7 +276,10 @@ pub enum Refused {
 /// compares with it, and matched without `..`; a fault found that says
 /// more joins as a variant of its own. [`Fault::Random`]'s [`Random`] is
 /// pdf-crypt's to make, and matched as `Fault::Random(_)`.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, thiserror::Error)]
+///
+/// Its `Debug` is a derived one's, but for a crypt filter's name, which
+/// prints as a [`Dictionary`]'s names do.
+#[derive(Clone, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]
 pub enum Fault {
     /// AES ciphertext of `len` bytes, with no whole block past its IV:
@@ -230,10 +305,10 @@ pub enum Fault {
     Padding,
     /// A crypt filter's method that isn't one, or a crypt filter the
     /// dictionary hasn't, named `name`. Nothing decrypted.
-    #[error("its crypt filter's method or name, /{}, isn't one", String::from_utf8_lossy(.name))]
+    #[error("its crypt filter's method or name, /{}, isn't one", quote(.name))]
     Method {
         /// The name, as written, as [`Method::Unknown`] holds it; what the
-        /// fault says writes it lossily as UTF-8.
+        /// fault says quotes it, as [`Refused::OtherHandler`] quotes its.
         name: Vec<u8>,
     },
     /// A crypt filter's AES that the file's key of `len` bytes isn't for:
@@ -260,6 +335,27 @@ pub enum Fault {
     /// plaintext in its place.
     #[error("{0}")]
     Random(Random),
+}
+
+impl fmt::Debug for Fault {
+    /// Bounded: as derived, but for the name, its first 64 bytes escaped,
+    /// then its length.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Fault::Short { len } => f.debug_struct("Short").field("len", len).finish(),
+            Fault::PartBlock { extra } => {
+                (f.debug_struct("PartBlock")).field("extra", extra).finish()
+            }
+            Fault::Padding => f.write_str("Padding"),
+            Fault::Method { name } => (f.debug_struct("Method"))
+                .field("name", &Capped(name))
+                .finish(),
+            Fault::Key { len } => f.debug_struct("Key").field("len", len).finish(),
+            Fault::Perms => f.write_str("Perms"),
+            Fault::Unconfirmed => f.write_str("Unconfirmed"),
+            Fault::Random(random) => f.debug_tuple("Random").field(random).finish(),
+        }
+    }
 }
 
 /// The operating system's random number generator failed, and why, in
@@ -310,6 +406,22 @@ impl fmt::Debug for Error {
             .field("data", &self.data.as_ref().map(|data| Length(data.len())))
             .field("fault", &self.fault)
             .finish()
+    }
+}
+
+/// A name's or a string's bytes, as a `Debug` writes them, bounded: their
+/// first 64 bytes, escaped as a byte string literal's, `b"Standard"`, then
+/// `...(N bytes)` where there are more.
+pub(crate) struct Capped<'a>(pub(crate) &'a [u8]);
+
+impl fmt::Debug for Capped<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let shown = &self.0[..self.0.len().min(64)];
+        write!(f, "b\"{}\"", shown.escape_ascii())?;
+        if shown.len() < self.0.len() {
+            write!(f, "...({} bytes)", self.0.len())?;
+        }
+        Ok(())
     }
 }
 

@@ -17,6 +17,7 @@ Decode as PDFium does where its reading parts from qpdf's, when you ask for it. 
 
 - **Backend-free vocabulary build (`--no-default-features`).** Compiling with neither `miniz_oxide` nor `zlib-rs` enabled now succeeds with zero Flate backend dependencies, exposing the full filter vocabulary (`Filter`, `Predictor`, `Layout`, `Reading`, `Fault`, `Encoder`, etc.) with an uninhabited `Backend` enum.
 - Raised MSRV from Rust 1.89 to 1.92 to match the workspace.
+- Tests hold each message to one line that says a byte as a number, never the data's bytes, and each `Debug` to a bound, what decoded by its length. No word changes.
 
 ## 0.1.0-alpha.2 (2026-11-07)
 

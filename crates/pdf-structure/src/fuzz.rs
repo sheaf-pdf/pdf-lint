@@ -16,7 +16,9 @@
 //! its bytes up to there, reads the same twice and by position as in
 //! memory; and opened by a wrong password, then unlocked by the owner's,
 //! it's the file opened by the owner's; each under the verified recovery,
-//! or as PDFium reads a file, as the input chooses. It reads under small
+//! or as PDFium reads a file, as the input chooses; and what it says, each
+//! fault's words and why an object doesn't read, is one line for a
+//! person, whatever the file gave it to quote. It reads under small
 //! limits, so that a run tries more inputs. It's compiled only for tests
 //! and under cargo-fuzz's `--cfg fuzzing`.
 //!
@@ -389,6 +391,9 @@ fn alike(file: &[u8], passwords: &[Password], choice: u16) {
     );
     quiet(whole_as(file, passwords, None, false, rules).document, doc);
     within(file, doc);
+    for (_, fault) in doc.faults() {
+        one_line(&fault.to_string());
+    }
     if let Some(newest) = doc.revisions.last() {
         assert_eq!(
             newest.trailer, doc.trailer,
@@ -478,12 +483,30 @@ fn said_as_got<S: ByteSource>(reading: &Reading<S>) {
                 assert_eq!(why.id, id);
                 let unread = pdf_objects::chain(&unread);
                 assert_eq!(&*why.message, format!("{id} R doesn't read: {unread}"));
+                one_line(&why.message);
             }
             (said, got) => panic!("{id:?} resolves to {said:?}, and reads as {got:?}"),
         }
         assert_eq!(said, reading.resolve(id), "{id:?}: asked again");
     }
     assert_eq!(reading.failed_resolves(), 0, "a source that didn't fail");
+}
+
+/// Panics unless `words`, a fault's or an error's message, are one line
+/// for a person: no control character (a line break among them), no line
+/// or paragraph separator, and no character that turns the text's
+/// direction, whatever bytes the file gave them to quote.
+pub(crate) fn one_line(words: &str) {
+    let stray = |c: char| {
+        c.is_control()
+            || matches!(
+                c,
+                '\u{2028}' | '\u{2029}' | '\u{200E}' | '\u{200F}' | '\u{061C}'
+            )
+            || ('\u{202A}'..='\u{202E}').contains(&c)
+            || ('\u{2066}'..='\u{2069}').contains(&c)
+    };
+    assert!(!words.contains(stray), "{words:?}");
 }
 
 /// [`said_as_got`], of a document and [`Source::get`].
@@ -498,6 +521,7 @@ fn said_of_document(doc: &Document) {
                 assert_eq!(why.id, id);
                 let unread = pdf_objects::chain(&unread);
                 assert_eq!(&*why.message, format!("{id} R doesn't read: {unread}"));
+                one_line(&why.message);
             }
             (said, got) => panic!("{id:?} resolves to {said:?}, and reads as {got:?}"),
         }

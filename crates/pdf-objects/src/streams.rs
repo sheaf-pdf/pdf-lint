@@ -14,14 +14,18 @@ use std::sync::Arc;
 
 #[cfg(feature = "filters")]
 use crate::Rules;
-use crate::object::{Dict, Name, Object, ObjectId, Value};
+use crate::fault::quote;
+use crate::object::{Dict, Name, Named, Object, ObjectId, Value};
 use crate::{Resolve, Unreadable, Why};
 
 /// Maximum number of filters permitted in a single stream `/Filter` pipeline (matching `qpdf`).
 pub const FILTERS: usize = 25;
 
 /// Why a stream's `/Filter` and `/DecodeParms` pipeline cannot be decoded by standard filters.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, thiserror::Error)]
+///
+/// Its `Debug` is a derived one's, but for a filter's name or a key, which print as a [`Name`]
+/// does: their first 64 bytes, then their length, as a name a file gives may be of any length.
+#[derive(Clone, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]
 pub enum Unfiltered {
     /// Its `/Filter` is neither a name nor an array.
@@ -37,19 +41,19 @@ pub enum Unfiltered {
         count: usize,
     },
     /// A filter the reader doesn't decode, by its name as written.
-    #[error("its filter /{} isn't one the reader decodes", lossy(.filter))]
+    #[error("its filter /{} isn't one the reader decodes", quote(.filter))]
     Unsupported {
         /// The filter's name.
         filter: Vec<u8>,
     },
     /// Its `/DecodeParms` has an entry for a filter that takes none.
-    #[error("its /DecodeParms gives /{} parameters, which it takes none of", lossy(.filter))]
+    #[error("its /DecodeParms gives /{} parameters, which it takes none of", quote(.filter))]
     Unwanted {
         /// The filter's name.
         filter: Vec<u8>,
     },
     /// A filter's parameters the reader doesn't take, and why.
-    #[error("/{}'s {why}", lossy(.filter))]
+    #[error("/{}'s {why}", quote(.filter))]
     Parameters {
         /// The filter's name.
         filter: Vec<u8>,
@@ -108,15 +112,53 @@ pub enum Unfiltered {
     #[error("parameters aren't a dictionary")]
     NotADictionary,
     /// A `/Crypt` filter's parameters with an unsupported key.
-    #[error("parameters have /{}", lossy(.key))]
+    #[error("parameters have /{}", quote(.key))]
     Key {
         /// The key.
         key: Vec<u8>,
     },
 }
 
-fn lossy(bytes: &[u8]) -> Cow<'_, str> {
-    String::from_utf8_lossy(bytes)
+impl fmt::Debug for Unfiltered {
+    /// Bounded: as derived, a name written as a [`Name`]'s `Debug` writes it.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let named = |f: &mut fmt::Formatter<'_>, variant: &str, field: &str, name: &[u8]| {
+            f.debug_struct(variant).field(field, &Named(name)).finish()
+        };
+        match self {
+            Unfiltered::Filter => f.write_str("Filter"),
+            Unfiltered::Names => f.write_str("Names"),
+            Unfiltered::Filters { count } => {
+                f.debug_struct("Filters").field("count", count).finish()
+            }
+            Unfiltered::Unsupported { filter } => named(f, "Unsupported", "filter", filter),
+            Unfiltered::Unwanted { filter } => named(f, "Unwanted", "filter", filter),
+            Unfiltered::Parameters { filter, why } => (f.debug_struct("Parameters"))
+                .field("filter", &Named(filter))
+                .field("why", why)
+                .finish(),
+            Unfiltered::Entries { entries, filters } => (f.debug_struct("Entries"))
+                .field("entries", entries)
+                .field("filters", filters)
+                .finish(),
+            Unfiltered::Reference => f.write_str("Reference"),
+            Unfiltered::Integer { key } => f.debug_struct("Integer").field("key", key).finish(),
+            Unfiltered::Predictor { value } => {
+                f.debug_struct("Predictor").field("value", value).finish()
+            }
+            Unfiltered::Count { key, value } => (f.debug_struct("Count"))
+                .field("key", key)
+                .field("value", value)
+                .finish(),
+            Unfiltered::Zero => f.write_str("Zero"),
+            Unfiltered::Bits { bits } => f.debug_struct("Bits").field("bits", bits).finish(),
+            Unfiltered::EarlyChange { value } => {
+                f.debug_struct("EarlyChange").field("value", value).finish()
+            }
+            Unfiltered::NotADictionary => f.write_str("NotADictionary"),
+            Unfiltered::Key { key } => named(f, "Key", "key", key),
+        }
+    }
 }
 
 /// Predictor sample geometry parsed from `/DecodeParms` (ISO 32000-2, Table 8).

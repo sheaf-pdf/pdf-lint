@@ -18,7 +18,8 @@ use crate::parse::{Body, Error, ErrorKind, Fault, Limits, OwnedFault, Parser, Si
 use crate::serialize::{self, Encrypt, Renumber};
 use crate::text::{self, Encoding};
 
-/// Sink recording `(Span, Display)` pairs for every emitted parser fault.
+/// Sink recording `(Span, Display)` pairs for every emitted parser fault, each fault's words
+/// checked to be one line ([`one_line`]).
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Kept {
     /// Recorded `(Span, fault.to_string())` entries in emission order.
@@ -27,8 +28,26 @@ pub struct Kept {
 
 impl Sink<'_> for Kept {
     fn fault(&mut self, at: Span, fault: Fault<'_>) {
-        self.faults.push((at, fault.to_string()));
+        let words = fault.to_string();
+        one_line(&words);
+        self.faults.push((at, words));
     }
+}
+
+/// Panics unless `words`, a fault's or an error's message, are one line for a person: no control
+/// character (a line break among them), no line or paragraph separator, and no character that
+/// turns the text's direction, whatever bytes the file quoted in them.
+pub(crate) fn one_line(words: &str) {
+    let stray = |c: char| {
+        c.is_control()
+            || matches!(
+                c,
+                '\u{2028}' | '\u{2029}' | '\u{200E}' | '\u{200F}' | '\u{061C}'
+            )
+            || ('\u{202A}'..='\u{202E}').contains(&c)
+            || ('\u{2066}'..='\u{2069}').contains(&c)
+    };
+    assert!(!words.contains(stray), "{words:?}");
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -205,7 +224,9 @@ fn promised(input: &[u8], how: How) -> (Read, Kept) {
             rewrite(input, how, &object);
         }
         Err(error) => {
-            assert!(!error.to_string().is_empty());
+            let words = error.to_string();
+            assert!(!words.is_empty());
+            one_line(&words);
             if !how.indirect {
                 assert_eq!(
                     offset, how.offset,

@@ -263,7 +263,7 @@ use pdf_tokenizer::{Kind, Token, Tokenizer, is_delimiter, is_white_space};
 use pdf_crypt::{Encoded, Handler, Method, Password, Refused};
 use pdf_filters::{Backend, Filter, Layout, Predictor};
 use pdf_objects::Resolve;
-use pdf_objects::fault::{Place, Sink};
+use pdf_objects::fault::{Place, Sink, quote};
 use pdf_objects::object::{Dict, Entry, Object, ObjectId, Span, Str, Value};
 use pdf_objects::parse::{self, Body, Parser};
 use pdf_objects::streams::filter_reading;
@@ -370,7 +370,11 @@ pub enum XrefEntry {
 /// ([`Unread::Container`]), its source. One that holds another crate's
 /// error gives it as its own `source()`.
 /// Not exhaustive, as reasons are found as the reader learns.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, thiserror::Error)]
+///
+/// Its `Debug` is a derived one's, but for a crypt filter's name, which
+/// prints as a [`Name`](pdf_objects::object::Name) does: its first 64
+/// bytes, then its length, as a file may give a name of any length.
+#[derive(Clone, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]
 pub enum Undecoded {
     /// The object its number names isn't a stream.
@@ -384,7 +388,7 @@ pub enum Undecoded {
     /// password is needed.
     #[error(
         "its own /Crypt filter, /{}, encrypts it, and no password the reader was given opens the file",
-        String::from_utf8_lossy(.filter)
+        quote(.filter)
     )]
     Encrypted {
         /// The crypt filter's name.
@@ -401,6 +405,21 @@ pub enum Undecoded {
     #[doc(hidden)]
     #[error("{0}")]
     Other(String),
+}
+
+impl std::fmt::Debug for Undecoded {
+    /// Bounded: as derived, the name written as a `Name` writes it.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Undecoded::NotAStream => f.write_str("NotAStream"),
+            Undecoded::Filters(why) => f.debug_tuple("Filters").field(why).finish(),
+            Undecoded::Encrypted { filter } => (f.debug_struct("Encrypted"))
+                .field("filter", &pdf_objects::object::Name::from(filter))
+                .finish(),
+            Undecoded::Decrypt(fault) => f.debug_tuple("Decrypt").field(fault).finish(),
+            Undecoded::Other(why) => f.debug_tuple("Other").field(why).finish(),
+        }
+    }
 }
 
 /// Why an object stream's header doesn't say where its objects are (ISO
@@ -1729,11 +1748,12 @@ fn filter_name(filter: &Filter) -> &'static str {
     }
 }
 
-/// A stream's filters, as written, when it has any.
+/// A stream's filters, as written, when it has any: its one filter's name,
+/// quoted ([`quote`]), or "filters".
 fn written_filters(o: &Object) -> Option<String> {
     let filter = o.as_dict()?.get(b"Filter")?;
     Some(match filter.value() {
-        Value::Name(name) => format!("/{}", String::from_utf8_lossy(name)),
+        Value::Name(name) => format!("/{}", quote(name)),
         _ => "filters".to_string(),
     })
 }
@@ -8719,6 +8739,85 @@ pub(crate) mod tests {
                 .clone();
             assert!(matches!(lang.value(), Value::String(Str::Encrypted(_), _)));
         }
+    }
+
+    /// Another handler's name, as pdf-crypt quotes it in what it says,
+    /// is what pdf-objects' `quote` makes of it: pdf-crypt, which takes no
+    /// crate of the family, keeps a copy of its own, and this holds the
+    /// copy to it. The name holds a control character and a quotation
+    /// mark, and is over 40 bytes with a character across the 40th.
+    #[test]
+    fn another_handlers_name_is_quoted_as_pdf_objects_quotes_it() {
+        let name = [
+            &b"\x1b[31m\""[..],
+            &[b'n'; 33],
+            "\u{e9}".as_bytes(),
+            b"1234567890",
+        ]
+        .concat();
+        assert_eq!(name.len(), 51);
+        let encrypt = dict! {
+            "Filter" => Object::name(name.clone()),
+            "V" => 2,
+            "R" => 3,
+            "O" => Object::bytes([0; 32]),
+            "U" => Object::bytes([0; 32]),
+            "P" => -4,
+        };
+        let objects = [
+            (
+                1,
+                Body::from(
+                    dict! { "Type" => Object::name("Catalog"), "Pages" => Object::reference(2) },
+                ),
+            ),
+            (
+                2,
+                Body::from(
+                    dict! { "Type" => Object::name("Pages"), "Kids" => Vec::<Object>::new(), "Count" => 0 },
+                ),
+            ),
+            (3, Body::from(encrypt)),
+        ];
+        let id = Object::bytes(*b"0123456789abcdef");
+        let trailer = dict! {
+            "Root" => Object::reference(1),
+            "Encrypt" => Object::reference(3),
+            "ID" => vec![id.clone(), id],
+        };
+        let file = fixture::file("1.7", &objects, trailer, Xref::Table);
+        let doc = document(&file, &Options::DEFAULT);
+        let Encryption::Unsupported(Unsupported::Refused(refused)) = &doc.encryption else {
+            panic!("{:?}", doc.encryption);
+        };
+        assert!(
+            matches!(refused, pdf_crypt::Refused::OtherHandler { name: n, .. } if *n == name),
+            "{refused:?}"
+        );
+        let quoted = pdf_objects::fault::quote(&name).to_string();
+        assert_eq!(quoted, format!(r#"\u{{1b}}[31m\"{}…"#, "n".repeat(33)));
+        let said = format!("its security handler is /{quoted}, not /Standard");
+        assert_eq!(refused.to_string(), said);
+        let told = (doc.faults().iter()).find(|(_, fault)| fault.to_string().contains(&said));
+        assert!(told.is_some(), "{:?}", doc.faults());
+    }
+
+    /// A cross-reference stream's filter, as its fault says it, is quoted
+    /// as pdf-objects quotes a name: escaped as `{:?}` escapes it, and cut
+    /// at 40 bytes, marked; a list of filters is said as "filters".
+    #[test]
+    fn a_written_filter_is_quoted_as_pdf_objects_quotes_it() {
+        let name = [&b"\x1b[2J\"\r\n"[..], &[b'n'; 40]].concat();
+        let filtered = |filter: Object| Object::from(dict! { "Filter" => filter });
+        let said = written_filters(&filtered(Object::name(name.clone())));
+        assert_eq!(said, Some(format!("/{}", quote(&name))));
+        let quoted = format!(r#"/\u{{1b}}[2J\"\r\n{}…"#, "n".repeat(33));
+        assert_eq!(said, Some(quoted));
+        let flate = written_filters(&filtered(Object::name("FlateDecode")));
+        assert_eq!(flate.as_deref(), Some("/FlateDecode"));
+        let listed = filtered(Object::from(vec![Object::name(name)]));
+        assert_eq!(written_filters(&listed).as_deref(), Some("filters"));
+        assert_eq!(written_filters(&Object::from(dict! {})), None);
     }
 
     #[test]

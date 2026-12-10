@@ -30,10 +30,16 @@
 //! assert_eq!(text::pdfium::decode(b"\xFF\xFEA\x00").text, "A");
 //! ```
 
+use std::fmt;
+
 use pdf_tokenizer::Rules;
 
 /// Result of decoding a PDF text string under ISO 32000-2 §7.9.2.2 rules ([`decode`]).
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// Its `Debug` is a derived one's, but for the text and its language tags, which print as a
+/// string does: escaped, their first 64 bytes, then their length, as a file's text string may be
+/// of any length.
+#[derive(Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Text {
     /// Decoded Unicode text (`U+FFFD` replaces lone surrogates, invalid UTF-8, and undefined
@@ -46,6 +52,49 @@ pub struct Text {
     pub languages: Vec<String>,
     /// Spec departures observed during decoding, in order.
     pub quirks: Vec<Quirk>,
+}
+
+impl fmt::Debug for Text {
+    /// Bounded: as derived, but for the text and each tag, their first 64 bytes escaped, then
+    /// their length.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Text")
+            .field("text", &Capped(&self.text))
+            .field("encoding", &self.encoding)
+            .field("languages", &Tags(&self.languages))
+            .field("quirks", &self.quirks)
+            .finish()
+    }
+}
+
+/// A decoded text's `Debug`, bounded: `{:?}` of its first 64 bytes, cut before a character
+/// they'd split, then `...(N bytes)` where there's more, as a string's bytes print.
+struct Capped<'a>(&'a str);
+
+impl fmt::Debug for Capped<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let text = self.0;
+        let mut end = text.len().min(64);
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        fmt::Debug::fmt(&text[..end], f)?;
+        if end < text.len() {
+            write!(f, "...({} bytes)", text.len())?;
+        }
+        Ok(())
+    }
+}
+
+/// Language tags, each written as [`Capped`] writes it.
+struct Tags<'a>(&'a [String]);
+
+impl fmt::Debug for Tags<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_list()
+            .entries(self.0.iter().map(|tag| Capped(tag)))
+            .finish()
+    }
 }
 
 /// ISO 32000-2 §7.9.2.2 text string encodings.
@@ -423,8 +472,13 @@ pub const fn pdf_doc_char(b: u8) -> Option<char> {
 /// - `PDFDocEncoding` maps `0x00..=0x17` to `U+0000..=U+0017` and maps the 3 unassigned slots
 ///   (`0x7F`, `0x9F`, `0xAD`) to `U+0000`.
 pub mod pdfium {
+    use std::fmt;
+
     /// Result of decoding a PDF text string under PDFium (`chromium/8152`) rules.
-    #[derive(Debug, Clone, PartialEq, Eq)]
+    ///
+    /// Its `Debug` is a derived one's, but for the text, which prints as a string does: escaped,
+    /// its first 64 bytes, then its length, as a file's text string may be of any length.
+    #[derive(Clone, PartialEq, Eq)]
     #[non_exhaustive]
     pub struct Text {
         /// Decoded Unicode text (lone surrogates become `U+FFFD`, as Rust `String`s require valid
@@ -434,6 +488,17 @@ pub mod pdfium {
         pub encoding: Encoding,
         /// Departures from strict ISO 32000-2 observed while decoding.
         pub quirks: Vec<Quirk>,
+    }
+
+    impl fmt::Debug for Text {
+        /// Bounded: as derived, the text written as its ISO counterpart's is.
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.debug_struct("Text")
+                .field("text", &super::Capped(&self.text))
+                .field("encoding", &self.encoding)
+                .field("quirks", &self.quirks)
+                .finish()
+        }
     }
 
     /// Encodings recognized by PDFium's text string decoder.

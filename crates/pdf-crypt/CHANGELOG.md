@@ -4,6 +4,12 @@
 
 - **Rust 1.92.** Raised MSRV from Rust 1.89 to 1.92 to match the workspace (`hayro-jbig2` 0.4 and `hayro-jpeg2000` 0.5 in `pdf-images`). Depend on this alpha exactly, `=0.1.0-alpha.3`.
 
+### Changed
+
+- `Refused::OtherHandler` and `Fault::Method` quote the name they say: escaped as `{:?}` escapes a string (a control character, `"`, `\` and a character that turns the text's direction among them), read as UTF-8 with U+FFFD for what isn't, and cut at 40 bytes before a character, marked `…` where it's cut. They wrote it as read. A name of ASCII letters and digits under 40 bytes is said as it was. The fields keep the name as read.
+- `Encoding` has a `Display`, its name as a message says it (`UTF-8`, `PDFDocEncoding`), and `Unusable::Unprepared` says it so: "the password is in UTF-8, not prepared for a new file", where it said `Utf8`.
+- `Dictionary`'s, `CryptFilter`'s, `Method`'s, `Refused`'s and `Fault`'s `Debug` give a name or a string of the dictionary escaped, its first 64 bytes, then its length, and `Handler`'s gives its crypt filters' names so. They printed each whole, as numbers. Nothing secret printed, and nothing does: no key, password or plaintext.
+
 ## 0.1.0-alpha.2 (2026-11-09)
 
 AES's IVs and a new file's key and salts come from the operating system, and the test writer's feature says what it is. Depend on this alpha exactly, `=0.1.0-alpha.2`.
