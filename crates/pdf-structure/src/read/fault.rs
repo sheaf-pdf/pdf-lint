@@ -595,7 +595,11 @@ crate::kinds::kinds! {
         Decrypt => "decrypt",
         Inside => "inside",
         Strings => "strings",
+        // Hidden, as its variant is: only the tests' decoder gives it.
+        #[doc(hidden)]
         Ciphertext => "ciphertext",
+        // Hidden, as its variant is: only the tests' decoder gives it.
+        #[doc(hidden)]
         Undecrypted => "undecrypted",
     }
 }

@@ -7,14 +7,15 @@
 /// name: a fieldless enum with a variant for each, its `ALL` and each one's
 /// `name`, and the fault's `kind`, a match that names every variant, so
 /// that a variant the list lacks fails to build, and neither `ALL` nor a
-/// name can miss one. Its second form gives an enum that's fieldless
-/// already its `ALL` and `name` alone, held to every variant by `name`'s
-/// match.
+/// name can miss one. An attribute before a variant in the list is its
+/// kind's too, so that the kind of a variant hidden from the docs is
+/// hidden with it. Its second form gives an enum that's fieldless already
+/// its `ALL` and `name` alone, held to every variant by `name`'s match.
 macro_rules! kinds {
     (
         $(#[$doc:meta])*
         $fault:ident $(<$life:lifetime>)? => $kind:ident {
-            $($variant:ident => $name:literal,)*
+            $($(#[$attr:meta])* $variant:ident => $name:literal,)*
         }
     ) => {
         $(#[$doc])*
@@ -22,6 +23,7 @@ macro_rules! kinds {
         #[non_exhaustive]
         pub enum $kind {
             $(
+                $(#[$attr])*
                 #[doc = concat!("[`", stringify!($fault), "::", stringify!($variant), "`]'s.")]
                 $variant,
             )*
