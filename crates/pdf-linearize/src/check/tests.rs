@@ -1288,7 +1288,7 @@ fn hint_tables_past_the_checks_pages_or_budget_arent_judged() {
     let mut exact = Bounds::DEFAULT.with_work(work).budget();
     assert!(check(&facts, &mut exact, &mut ()).hints_read);
     // And what's kept of them, in bytes.
-    let bytes = spent.bytes_used();
+    let bytes = spent.memory_used();
     assert!(bytes > 0);
     let mut told = Vec::new();
     let mut short = Bounds::DEFAULT.with_memory(bytes - 1).budget();
@@ -1297,7 +1297,7 @@ fn hint_tables_past_the_checks_pages_or_budget_arent_judged() {
         matches!(
             f,
             Finding::HintTablesCapped {
-                fault: Fault::Budget(BudgetExhausted::Bytes { .. })
+                fault: Fault::Budget(BudgetExhausted::Memory { .. })
             }
         )
     };

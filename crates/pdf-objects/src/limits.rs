@@ -40,11 +40,11 @@
 //! let mut budget = SMALL.budget();
 //! // One stream may decode to at most `stream_bytes`, and no more than what's left.
 //! assert_eq!(budget.stream_limit(), 16 << 20);
-//! budget.charge_bytes(60 << 20).unwrap();
+//! budget.charge_memory(60 << 20).unwrap();
 //! assert_eq!(budget.stream_limit(), 4 << 20);
 //! // A charge past the limit is refused, and what's used stays as it was.
-//! assert!(matches!(budget.charge_bytes(5 << 20), Err(BudgetExhausted::Bytes { .. })));
-//! assert_eq!(budget.bytes_used(), 60 << 20);
+//! assert!(matches!(budget.charge_memory(5 << 20), Err(BudgetExhausted::Memory { .. })));
+//! assert_eq!(budget.memory_used(), 60 << 20);
 //! ```
 
 /// How many indirect references a chain followed reference by reference passes through, at the
@@ -140,8 +140,8 @@ const fn min_usize(a: usize, b: usize) -> usize {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Budget {
     stream_bytes: usize,
-    bytes_limit: usize,
-    bytes_used: usize,
+    memory_limit: usize,
+    memory_used: usize,
     work_limit: u64,
     work_used: u64,
 }
@@ -152,8 +152,8 @@ impl Budget {
     pub const fn from_bounds(bounds: &Bounds) -> Budget {
         Budget {
             stream_bytes: bounds.stream_bytes,
-            bytes_limit: bounds.memory,
-            bytes_used: 0,
+            memory_limit: bounds.memory,
+            memory_used: 0,
             work_limit: bounds.work,
             work_used: 0,
         }
@@ -165,8 +165,8 @@ impl Budget {
     pub const fn unlimited() -> Budget {
         Budget {
             stream_bytes: usize::MAX,
-            bytes_limit: usize::MAX,
-            bytes_used: 0,
+            memory_limit: usize::MAX,
+            memory_used: 0,
             work_limit: u64::MAX,
             work_used: 0,
         }
@@ -193,8 +193,8 @@ impl Budget {
             self,
             Budget {
                 stream_bytes: 0,
-                bytes_limit: 0,
-                bytes_used: 0,
+                memory_limit: 0,
+                memory_used: 0,
                 work_limit: 0,
                 work_used: 0,
             },
@@ -211,22 +211,22 @@ impl Budget {
     /// How many bytes the call may charge in all ([`Bounds::memory`]).
     #[must_use]
     #[inline]
-    pub const fn bytes_limit(&self) -> usize {
-        self.bytes_limit
+    pub const fn memory_limit(&self) -> usize {
+        self.memory_limit
     }
 
     /// How many bytes are charged now.
     #[must_use]
     #[inline]
-    pub const fn bytes_used(&self) -> usize {
-        self.bytes_used
+    pub const fn memory_used(&self) -> usize {
+        self.memory_used
     }
 
-    /// How many bytes are left before [`Self::charge_bytes`] refuses.
+    /// How many bytes are left before [`Self::charge_memory`] refuses.
     #[must_use]
     #[inline]
-    pub const fn bytes_remaining(&self) -> usize {
-        self.bytes_limit.saturating_sub(self.bytes_used)
+    pub const fn memory_remaining(&self) -> usize {
+        self.memory_limit.saturating_sub(self.memory_used)
     }
 
     /// How many units of work the call may charge in all ([`Bounds::work`]).
@@ -251,31 +251,31 @@ impl Budget {
     }
 
     /// How many bytes the next stream or decoded item may come to: the lesser of
-    /// [`Self::stream_bytes`] and [`Self::bytes_remaining`]. An item cut at the first is refused
+    /// [`Self::stream_bytes`] and [`Self::memory_remaining`]. An item cut at the first is refused
     /// alone; at the second, the call has run out.
     #[must_use]
     #[inline]
     pub const fn stream_limit(&self) -> usize {
-        min_usize(self.stream_bytes, self.bytes_remaining())
+        min_usize(self.stream_bytes, self.memory_remaining())
     }
 
     /// Charges `bytes` against the call's memory.
     ///
     /// # Errors
     ///
-    /// [`BudgetExhausted::Bytes`] where `self.bytes_used() + bytes` would pass
-    /// `self.bytes_limit()` (or overflow); what's used is left as it was.
+    /// [`BudgetExhausted::Memory`] where `self.memory_used() + bytes` would pass
+    /// `self.memory_limit()` (or overflow); what's used is left as it was.
     #[inline]
-    pub fn charge_bytes(&mut self, bytes: usize) -> Result<(), BudgetExhausted> {
-        match self.bytes_used.checked_add(bytes) {
-            Some(next) if next <= self.bytes_limit => {
-                self.bytes_used = next;
+    pub fn charge_memory(&mut self, bytes: usize) -> Result<(), BudgetExhausted> {
+        match self.memory_used.checked_add(bytes) {
+            Some(next) if next <= self.memory_limit => {
+                self.memory_used = next;
                 Ok(())
             }
-            _ => Err(BudgetExhausted::Bytes {
-                used: self.bytes_used,
+            _ => Err(BudgetExhausted::Memory {
+                used: self.memory_used,
                 requested: bytes,
-                limit: self.bytes_limit,
+                limit: self.memory_limit,
             }),
         }
     }
@@ -283,8 +283,8 @@ impl Budget {
     /// Gives back `bytes` charged for a buffer let go or a cache entry evicted, down to zero at
     /// the least.
     #[inline]
-    pub fn release_bytes(&mut self, bytes: usize) {
-        self.bytes_used = self.bytes_used.saturating_sub(bytes);
+    pub fn release_memory(&mut self, bytes: usize) {
+        self.memory_used = self.memory_used.saturating_sub(bytes);
     }
 
     /// Charges `units` of work.
@@ -315,13 +315,13 @@ impl Default for Budget {
     }
 }
 
-/// A charge a [`Budget`] refused ([`Budget::charge_bytes`], [`Budget::charge_work`]).
+/// A charge a [`Budget`] refused ([`Budget::charge_memory`], [`Budget::charge_work`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]
 pub enum BudgetExhausted {
     /// The call's memory ran out.
     #[error("memory budget exceeded ({used} + {requested} > {limit} bytes)")]
-    Bytes {
+    Memory {
         /// Bytes already charged.
         used: usize,
         /// Bytes asked for.
@@ -377,7 +377,7 @@ mod tests {
         assert_eq!(
             (
                 budget.stream_bytes(),
-                budget.bytes_limit(),
+                budget.memory_limit(),
                 budget.work_limit()
             ),
             (1, 2, 3)
@@ -397,14 +397,14 @@ mod tests {
             .budget();
         assert_eq!(budget.stream_bytes(), 40);
         assert_eq!(budget.stream_limit(), 40);
-        budget.charge_bytes(60).unwrap();
+        budget.charge_memory(60).unwrap();
         assert_eq!(budget.stream_limit(), 40);
-        budget.charge_bytes(25).unwrap();
+        budget.charge_memory(25).unwrap();
         assert_eq!(budget.stream_limit(), 15);
-        budget.charge_bytes(15).unwrap();
+        budget.charge_memory(15).unwrap();
         assert_eq!(budget.stream_limit(), 0);
         assert_eq!(budget.stream_bytes(), 40);
-        budget.release_bytes(70);
+        budget.release_memory(70);
         assert_eq!(budget.stream_limit(), 40);
         let unlimited = Budget::unlimited();
         assert_eq!(unlimited.stream_limit(), usize::MAX);
@@ -413,19 +413,19 @@ mod tests {
     #[test]
     fn budget_tracks_bytes_work_release_and_overflow() {
         let mut budget = Bounds::DEFAULT.with_memory(100).with_work(10).budget();
-        assert_eq!(budget.bytes_limit(), 100);
-        assert_eq!(budget.bytes_used(), 0);
-        assert_eq!(budget.bytes_remaining(), 100);
+        assert_eq!(budget.memory_limit(), 100);
+        assert_eq!(budget.memory_used(), 0);
+        assert_eq!(budget.memory_remaining(), 100);
 
-        budget.charge_bytes(60).unwrap();
-        assert_eq!(budget.bytes_used(), 60);
-        assert_eq!(budget.bytes_remaining(), 40);
+        budget.charge_memory(60).unwrap();
+        assert_eq!(budget.memory_used(), 60);
+        assert_eq!(budget.memory_remaining(), 40);
 
         // A refused charge leaves what's used as it was, and says why.
-        let err = budget.charge_bytes(41).unwrap_err();
+        let err = budget.charge_memory(41).unwrap_err();
         assert_eq!(
             err,
-            BudgetExhausted::Bytes {
+            BudgetExhausted::Memory {
                 used: 60,
                 requested: 41,
                 limit: 100,
@@ -435,24 +435,24 @@ mod tests {
             err.to_string(),
             "memory budget exceeded (60 + 41 > 100 bytes)"
         );
-        assert_eq!(budget.bytes_used(), 60);
+        assert_eq!(budget.memory_used(), 60);
 
         // One that would overflow is refused, not wrapped.
         assert!(matches!(
-            budget.charge_bytes(usize::MAX),
-            Err(BudgetExhausted::Bytes { used: 60, .. })
+            budget.charge_memory(usize::MAX),
+            Err(BudgetExhausted::Memory { used: 60, .. })
         ));
-        assert_eq!(budget.bytes_used(), 60);
+        assert_eq!(budget.memory_used(), 60);
 
         // A charge up to the limit exactly is taken.
-        budget.charge_bytes(40).unwrap();
-        assert_eq!(budget.bytes_remaining(), 0);
+        budget.charge_memory(40).unwrap();
+        assert_eq!(budget.memory_remaining(), 0);
 
         // A release gives back headroom, and saturates at 0.
-        budget.release_bytes(75);
-        assert_eq!(budget.bytes_used(), 25);
-        budget.release_bytes(1000);
-        assert_eq!(budget.bytes_used(), 0);
+        budget.release_memory(75);
+        assert_eq!(budget.memory_used(), 25);
+        budget.release_memory(1000);
+        assert_eq!(budget.memory_used(), 0);
 
         // Work is charged as bytes are.
         budget.charge_work(10).unwrap();
@@ -476,7 +476,7 @@ mod tests {
         assert_eq!(budget.work_used(), 10);
 
         let unlimited = Budget::unlimited();
-        assert_eq!(unlimited.bytes_remaining(), usize::MAX);
+        assert_eq!(unlimited.memory_remaining(), usize::MAX);
         assert_eq!(unlimited.work_remaining(), u64::MAX);
     }
 
@@ -489,19 +489,19 @@ mod tests {
             .with_memory(100)
             .with_work(10)
             .budget();
-        budget.charge_bytes(30).unwrap();
+        budget.charge_memory(30).unwrap();
         budget.charge_work(3).unwrap();
         let whole = budget.clone();
         let mut lent = budget.take();
         assert_eq!(lent, whole);
         assert_eq!(budget.stream_limit(), 0);
-        assert!(budget.charge_bytes(1).is_err());
+        assert!(budget.charge_memory(1).is_err());
         assert!(budget.charge_work(1).is_err());
-        assert_eq!((budget.bytes_used(), budget.work_used()), (0, 0));
+        assert_eq!((budget.memory_used(), budget.work_used()), (0, 0));
         lent.charge_work(2).unwrap();
         budget = lent;
         assert_eq!(budget.work_remaining(), 5);
-        assert_eq!(budget.bytes_remaining(), 70);
+        assert_eq!(budget.memory_remaining(), 70);
         assert_eq!(budget.stream_limit(), 8);
     }
 }

@@ -144,25 +144,63 @@ pub mod tree;
 pub mod viewer;
 pub mod xmp;
 
-/// The error of one of the crate's reads that a caller keeps as the crate's:
-/// each arm is its module's error, its words and its `source()`, so a
-/// caller that matches on one finds it, by its kind, where it was.
+/// The error of one of the crate's reads or writes, for a caller that keeps
+/// them as the crate's: each arm is its module's error, its words and its
+/// `source()`, so a caller that matches on one finds it, by its kind, where
+/// it was.
 ///
-/// It holds a destination's and an action's, the two reads another crate
-/// makes as part of its own (pdf-annots' links, and a document's
-/// destinations and open action), so that crate keeps them as this crate's
-/// and names none of them as its own. The crate's other reads and writes
-/// (the page tree, outlines, page labels, name and number trees, XMP) keep
-/// their own module's error, which a caller holds as it is.
+/// It holds each module's error a caller above keeps whole, with a `From`
+/// for each: the page tree's ([`pages::Error`], [`pages::WriteError`]), the
+/// outline's ([`outlines::Error`], [`outlines::WriteError`]), a
+/// destination's and an action's ([`dest::Error`], [`action::Error`]), the
+/// metadata packet's ([`xmp::Error`], [`xmp::WriteError`]), and what a
+/// page-label table's or a name or number tree's writer refuses
+/// ([`labels::WriteError`], [`tree::WriteError`]). Each module's own calls
+/// still return its own error; this is where a crate that calls several
+/// keeps them, under one arm of its own.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
+    /// The page tree didn't read ([`pages::Error`]).
+    #[error(transparent)]
+    Pages(#[from] pages::Error),
+    /// The document outline (`/Outlines`) didn't read ([`outlines::Error`]).
+    #[error(transparent)]
+    Outlines(#[from] outlines::Error),
+    /// A document outline wasn't written ([`outlines::WriteError`]).
+    #[error(transparent)]
+    OutlinesWrite(#[from] outlines::WriteError),
+    /// A `/PageLabels` table wasn't written ([`labels::WriteError`]).
+    #[error(transparent)]
+    PageLabelsWrite(#[from] labels::WriteError),
+    /// A name or number tree wasn't written ([`tree::WriteError`]).
+    #[error(transparent)]
+    TreeWrite(#[from] tree::WriteError),
+    /// The metadata stream's packet wasn't read ([`xmp::Error`]): where it
+    /// stopped, and why as its `source()`. Boxed, as it holds what was read
+    /// up to there, which would make every result that holds this error as
+    /// large.
+    #[error(transparent)]
+    Xmp(Box<xmp::Error>),
+    /// A page tree wasn't written ([`pages::WriteError`]).
+    #[error(transparent)]
+    PageTree(#[from] pages::WriteError),
+    /// Claims that wouldn't read back as they're given weren't written as
+    /// XMP ([`xmp::WriteError`]).
+    #[error(transparent)]
+    Claims(#[from] xmp::WriteError),
     /// A destination, or the table of them, didn't read ([`dest::Error`]).
     #[error(transparent)]
     Dest(#[from] dest::Error),
     /// An action chain didn't read ([`action::Error`]).
     #[error(transparent)]
     Action(#[from] action::Error),
+}
+
+impl From<xmp::Error> for Error {
+    fn from(error: xmp::Error) -> Error {
+        Error::Xmp(Box::new(error))
+    }
 }
 
 /// Reborrows a [`Resolve`] value by shared reference (`Resolve` cannot have a
@@ -340,6 +378,89 @@ mod tests {
             Error::Action(action::Error::Unreadable(_))
         ));
         assert_eq!(chain(&action).to_string(), words);
+    }
+
+    /// Each module's error goes into the crate's under its own arm, as that
+    /// error: its words, and its chain of causes. A packet's error is boxed
+    /// there, so the crate's error stays smaller than the claims it holds,
+    /// and as small for every error that holds this one.
+    #[test]
+    fn each_modules_error_is_the_crates_under_its_own_arm() {
+        use std::error::Error as _;
+
+        use super::{labels, tree};
+
+        let unread = Unreadable::new(ObjectId::new(4, 0), Why::Locked, "it takes a password");
+        let stopped = xmp::Error {
+            read: xmp::Claims::default(),
+            at: 9,
+            why: xmp::XmpWhy::from(unread.clone()),
+        };
+        let spaced = xmp::WriteError::Spaced {
+            claim: "pdfaid:part",
+        };
+        let said = |error: &dyn std::error::Error| chain(error).to_string();
+        let each: [(Error, String, &str); 10] = [
+            (
+                pages::Error::NoPages.into(),
+                said(&pages::Error::NoPages),
+                "Pages",
+            ),
+            (
+                pages::WriteError::NoPages.into(),
+                said(&pages::WriteError::NoPages),
+                "PageTree",
+            ),
+            (
+                outlines::Error::ActionTooLong.into(),
+                said(&outlines::Error::ActionTooLong),
+                "Outlines",
+            ),
+            (
+                outlines::WriteError::InvalidColor.into(),
+                said(&outlines::WriteError::InvalidColor),
+                "OutlinesWrite",
+            ),
+            (
+                labels::WriteError::NegativeStartPage { start_page: -1 }.into(),
+                said(&labels::WriteError::NegativeStartPage { start_page: -1 }),
+                "PageLabelsWrite",
+            ),
+            (
+                tree::WriteError::StreamValue.into(),
+                said(&tree::WriteError::StreamValue),
+                "TreeWrite",
+            ),
+            (stopped.clone().into(), said(&stopped), "Xmp"),
+            (spaced.clone().into(), said(&spaced), "Claims"),
+            (
+                dest::Error::TooManyDests.into(),
+                said(&dest::Error::TooManyDests),
+                "Dest",
+            ),
+            (
+                action::Error::TooLong.into(),
+                said(&action::Error::TooLong),
+                "Action",
+            ),
+        ];
+        for (error, words, arm) in &each {
+            let shown = format!("{error:?}");
+            assert!(shown.starts_with(&format!("{arm}(")), "{arm}: {shown}");
+            assert_eq!(said(error), *words, "{arm}");
+        }
+        assert_eq!(
+            each[6].1,
+            "XMP metadata reads no further than byte 9: it takes a password"
+        );
+        // The packet's error is the arm's, and why it stopped its cause.
+        let Error::Xmp(held) = &each[6].0 else {
+            panic!("{:?}", each[6].0);
+        };
+        assert_eq!(**held, stopped);
+        let cause = each[6].0.source().expect("why the packet stopped");
+        assert_eq!(cause.downcast_ref::<xmp::XmpWhy>(), Some(&stopped.why));
+        assert!(size_of::<Error>() < size_of::<xmp::Error>());
     }
 
     /// The README is shown on crates.io and docs.rs, where a path beside

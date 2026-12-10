@@ -1143,7 +1143,7 @@ fn inline_images_and_resource_limits_are_enforced() {
             max: 256 << 20,
         }
     );
-    assert_eq!(budget.bytes_used(), 16, "the stream's bytes alone");
+    assert_eq!(budget.memory_used(), 16, "the stream's bytes alone");
 
     // 4 by 4 RGB: its 48 bytes of stream, then its 48 of samples. A buffer of 32 refuses the
     // stream; memory for the stream and a byte short of its samples runs out at the samples.
@@ -1177,14 +1177,14 @@ fn inline_images_and_resource_limits_are_enforced() {
     .unwrap_err();
     assert_eq!(
         err3,
-        Error::Budget(BudgetExhausted::Bytes {
+        Error::Budget(BudgetExhausted::Memory {
             used: 48,
             requested: 48,
             limit: 95,
         })
     );
     assert_eq!(
-        short.bytes_used(),
+        short.memory_used(),
         48,
         "nothing charged for the samples refused"
     );
@@ -1197,11 +1197,11 @@ fn inline_images_and_resource_limits_are_enforced() {
         &mut enough,
     )
     .unwrap();
-    assert_eq!(enough.bytes_remaining(), 0);
+    assert_eq!(enough.memory_remaining(), 0);
     // The `RGBA8` pixels are a buffer more, 64 bytes, charged as they're made.
     assert_eq!(
         raw.to_rgba8(provider, &DecodeOptions::PDFIUM, &mut enough),
-        Err(Error::Budget(BudgetExhausted::Bytes {
+        Err(Error::Budget(BudgetExhausted::Memory {
             used: 96,
             requested: 64,
             limit: 96,

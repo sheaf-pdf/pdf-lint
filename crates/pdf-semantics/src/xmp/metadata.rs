@@ -817,7 +817,7 @@ pub(crate) fn read_metadata_from_under<'o, O: Resolve<'o> + Streams, S: Sink<Fau
     let data = packet(&objects, id, budget).map_err(unread)?;
     let bytes = budget.stream_bytes();
     let read = read_metadata_under(&data, Some(id), caps, bytes, sink).map(Some);
-    budget.release_bytes(data.len());
+    budget.release_memory(data.len());
     read
 }
 

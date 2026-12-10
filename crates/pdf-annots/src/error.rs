@@ -30,7 +30,8 @@ pub enum Error {
     Unreadable(#[from] Unreadable),
     /// An error of `pdf-semantics`, reading a destination or an action, of a
     /// kind this crate doesn't name: its words and its `source()` are that
-    /// error's.
+    /// error's. Of [`pdf_semantics::Error`]'s arms this crate makes those of
+    /// the two reads it makes alone, `Dest` and `Action`.
     #[error(transparent)]
     Semantics(pdf_semantics::Error),
 }

@@ -114,7 +114,7 @@
 //!     &mut budget,
 //! )
 //! .unwrap();
-//! assert!(budget.bytes_used() >= 48);
+//! assert!(budget.memory_used() >= 48);
 //! raw.fill_rect_raw(0, 0, 2, 2, &[0, 0, 0]).unwrap();
 //! let clean_flate = encode_raw_flate(&raw, None, Level::DEFAULT).unwrap();
 //!

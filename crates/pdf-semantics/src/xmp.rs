@@ -890,7 +890,7 @@ pub(crate) fn read_from_under<'o, O: Resolve<'o> + Streams, S: Sink<Fault> + ?Si
     };
     let data = packet(&objects, id, budget).map_err(unread)?;
     let read = read_under(&data, Some(id), caps, budget.stream_bytes(), sink).map(Some);
-    budget.release_bytes(data.len());
+    budget.release_memory(data.len());
     read
 }
 
@@ -907,7 +907,7 @@ pub(crate) fn packet<'a, 'o, O: Resolve<'o> + Streams>(
     let limit = budget.stream_limit();
     match objects.decoded(id, limit) {
         // What gave it is distrusted: past the cap is past it.
-        Ok(data) if data.len() > limit || budget.charge_bytes(data.len()).is_err() => {
+        Ok(data) if data.len() > limit || budget.charge_memory(data.len()).is_err() => {
             Err(XmpWhy::TooLong)
         }
         Ok(data) => Ok(data),

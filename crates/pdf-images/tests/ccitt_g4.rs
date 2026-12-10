@@ -594,13 +594,13 @@ fn images_past_65_535_read_back_under_iso_rules_where_the_budget_allows() {
                     &mut (),
                 );
                 assert!(read.is_ok(), "{at}");
-                assert_eq!(budget.bytes_used(), coded + bytes, "{at}");
+                assert_eq!(budget.memory_used(), coded + bytes, "{at}");
                 let read = read_back_or_why(
                     &image,
                     &DecodeOptions::ISO,
                     &Bounds::DEFAULT.with_memory(coded + bytes - 1),
                 );
-                let run_out = Error::Budget(BudgetExhausted::Bytes {
+                let run_out = Error::Budget(BudgetExhausted::Memory {
                     used: coded,
                     requested: bytes,
                     limit: coded + bytes - 1,

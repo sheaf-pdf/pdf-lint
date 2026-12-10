@@ -444,7 +444,7 @@ where
 
         if let Some(func) = &fn_plain {
             assert!(
-                spent.bytes_used() >= func.kept(),
+                spent.memory_used() >= func.kept(),
                 "{value:?}: kept uncharged"
             );
             let _dbg = format!("{func:?}");

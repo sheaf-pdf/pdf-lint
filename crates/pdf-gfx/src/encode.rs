@@ -189,8 +189,8 @@ where
                     };
                     // What's written is kept, and charged to the budget's
                     // memory as it's written.
-                    let charged =
-                        res.and_then(|kept| event.budget.charge_bytes(kept).map_err(Error::Budget));
+                    let charged = res
+                        .and_then(|kept| event.budget.charge_memory(kept).map_err(Error::Budget));
                     if let Err(err) = charged {
                         stop_err = Some(err);
                         return ControlFlow::Break(());

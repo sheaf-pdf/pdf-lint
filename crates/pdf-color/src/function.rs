@@ -687,7 +687,7 @@ where
     /// function that names one subfunction many times, kept once for each,
     /// keeps no more than the memory it's read with.
     fn keep(&mut self, at: Option<Span>, function: Function) -> Option<Function> {
-        if self.budget.charge_bytes(function.own_bytes()).is_ok() {
+        if self.budget.charge_memory(function.own_bytes()).is_ok() {
             return Some(function);
         }
         if !std::mem::replace(&mut self.kept_told, true) {
@@ -1023,7 +1023,7 @@ where
 
         // The values are kept, each charged to the call's memory: past what's
         // left of it, the function doesn't load, its stream not decoded.
-        let room = self.budget.bytes_remaining() / SAMPLE_BYTES;
+        let room = self.budget.memory_remaining() / SAMPLE_BYTES;
         let mut total_samples = n;
         for &s in &sizes {
             let Some(prod) = total_samples.checked_mul(s).filter(|&p| p <= room) else {
@@ -1082,7 +1082,7 @@ where
                     self.say(at, Fault::SampleDataLength);
                     None
                 } else if (self.budget)
-                    .charge_bytes(total_samples.saturating_mul(SAMPLE_BYTES))
+                    .charge_memory(total_samples.saturating_mul(SAMPLE_BYTES))
                     .is_err()
                 {
                     self.say(at, Fault::TooManySamples);
@@ -1091,7 +1091,7 @@ where
                     Some(unpack_samples(&raw, total_samples, bps, n, &decode))
                 };
                 // The stream's bytes are let go once its values are unpacked.
-                self.budget.release_bytes(held);
+                self.budget.release_memory(held);
                 match unpacked {
                     Some(samples) => samples,
                     None => return Ok(None),
@@ -1351,7 +1351,7 @@ where
                 let parsed = Program::parse(&bytes, self.rules, self.caps);
                 // The program's text is let go once it's parsed: what it
                 // keeps is charged as the function is kept.
-                self.budget.release_bytes(bytes.len());
+                self.budget.release_memory(bytes.len());
                 parsed
             }
             Err(StreamDecodeErr::Limit) => {

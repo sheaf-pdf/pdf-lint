@@ -276,7 +276,7 @@ fn toggle(
     radio: bool,
 ) -> Result<ToggleAppearances, Unmade> {
     if let Some(caption) = button.caption {
-        budget.charge_bytes(caption.len())?;
+        budget.charge_memory(caption.len())?;
     }
     let (bbox, matrix) = frame::placed(look)?;
     if da.font_size.is_some_and(|s| !s.is_finite()) || !frame::finite_color(da.color) {
@@ -543,7 +543,7 @@ pub fn push_button<F: FontSet + ?Sized>(
         or_normal(button.down_caption, button.caption),
     );
     let captions = [button.caption, rollover, down];
-    budget.charge_bytes(
+    budget.charge_memory(
         captions
             .iter()
             .fold(0, |n: usize, c| n.saturating_add(c.len())),

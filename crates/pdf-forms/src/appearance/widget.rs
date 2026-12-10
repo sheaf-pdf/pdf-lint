@@ -447,7 +447,7 @@ where
             // What gave it is distrusted: past the limit is past it.
             Ok(data) if data.len() > budget.stream_limit() => return Err(past(budget, *id, None)),
             Ok(data) => {
-                budget.charge_bytes(data.len())?;
+                budget.charge_memory(data.len())?;
                 return Ok(Cow::Owned(text::decode_str(&data, rules)));
             }
             Err(unreadable) if unreadable.why == Why::Limit => {
@@ -468,11 +468,11 @@ where
 /// out where what's left of its memory was the limit, else the one stream
 /// past `stream_bytes`, as the reader told it or told here.
 fn past(budget: &Budget, id: ObjectId, unreadable: Option<pdf_objects::Unreadable>) -> Unmade {
-    if budget.bytes_remaining() <= budget.stream_bytes() {
-        return Unmade::Budget(BudgetExhausted::Bytes {
-            used: budget.bytes_used(),
-            requested: budget.bytes_remaining().saturating_add(1),
-            limit: budget.bytes_limit(),
+    if budget.memory_remaining() <= budget.stream_bytes() {
+        return Unmade::Budget(BudgetExhausted::Memory {
+            used: budget.memory_used(),
+            requested: budget.memory_remaining().saturating_add(1),
+            limit: budget.memory_limit(),
         });
     }
     let past = || {
@@ -499,7 +499,7 @@ impl<S: Sink<Fault> + ?Sized> Sink<pdf_gfx::Fault> for DaFaults<'_, S> {
             (None, Some(id)) => place.in_object(id),
             _ => place,
         };
-        self.sink.fault(place, Fault::from(fault));
+        self.sink.fault(place, Fault::DefaultAppearance(fault));
     }
 
     fn wants(&self) -> bool {

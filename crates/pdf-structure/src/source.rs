@@ -2130,9 +2130,9 @@ impl Source for Document {
 /// the filters its `/Filter` and `/DecodeParms` name
 /// ([`read::filters`](crate::read::filters)), their references followed
 /// through the document, Flate on the default backend, up to the less of
-/// the limit and the reader's own cap,
-/// [`read::STREAM`](crate::read::STREAM), the default bounds' item cap
-/// ([`Bounds::stream_bytes`](crate::read::Bounds::stream_bytes)), a
+/// the limit and the reader's own cap, the default bounds' item cap
+/// ([`Bounds::DEFAULT`](crate::read::Bounds::DEFAULT)'s
+/// [`stream_bytes`](crate::read::Bounds::stream_bytes)), a
 /// constant, as a document has no bounds to open it again with, and given
 /// as a reading's [`Streams`] gives it ([`read::viewed`](crate::read::viewed)):
 /// past the limit [`Why::Limit`], past the cap or through more filters
@@ -2221,8 +2221,9 @@ impl Document {
         limit: usize,
     ) -> Result<Vec<u8>, Unreadable> {
         let resolve = pdf_objects::resolve_fn(|id| self.object(id));
-        let within = limit.min(crate::read::STREAM);
-        let capped = crate::read::STREAM < limit;
+        let cap = crate::read::Bounds::DEFAULT.stream_bytes;
+        let within = limit.min(cap);
+        let capped = cap < limit;
         let decoded = match crate::read::filters(dict, Some(&resolve)) {
             Err(why) => Err(Error::Filters(why)),
             Ok(filters) => {
@@ -2260,8 +2261,9 @@ impl Document {
         limit: usize,
     ) -> Result<DecodedStream<'static>, Unreadable> {
         let resolve = pdf_objects::resolve_fn(|id| self.object(id));
-        let within = limit.min(crate::read::STREAM);
-        let capped = crate::read::STREAM < limit;
+        let cap = crate::read::Bounds::DEFAULT.stream_bytes;
+        let within = limit.min(cap);
+        let capped = cap < limit;
         let (decoded, tail) = match crate::read::filter_chain(dict, Some(&resolve)) {
             Err(why) => (Err(Error::Filters(why)), None),
             Ok(chain) => {
@@ -2294,10 +2296,10 @@ impl Document {
 
 /// `unreadable`, past a document's cap on a stream's data where
 /// [`read::viewed`](crate::read::viewed) says it's past a reading's own
-/// bounds: a document has no bounds, and its cap,
-/// [`read::STREAM`](crate::read::STREAM), is a constant nothing a caller
-/// sets moves ([`Why::Capped`]), where a reading opened again with larger
-/// bounds reads past its own ([`Why::Bounds`]).
+/// bounds: a document has no bounds, and its cap, the default bounds'
+/// [`stream_bytes`](crate::read::Bounds::stream_bytes), is a constant
+/// nothing a caller sets moves ([`Why::Capped`]), where a reading opened
+/// again with larger bounds reads past its own ([`Why::Bounds`]).
 fn constant_cap(mut unreadable: Unreadable) -> Unreadable {
     if unreadable.why == Why::Bounds {
         unreadable.why = Why::Capped;

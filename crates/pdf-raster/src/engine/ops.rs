@@ -1020,7 +1020,7 @@ mod tests {
         let place = Place::new(None, None);
         let mut drawn = |outcome, size| image_drawn(outcome, place, size, &mut state, &mut faults);
         assert!(drawn(Ok(true), (1, 1)).unwrap());
-        let out = Error::Budget(BudgetExhausted::Bytes {
+        let out = Error::Budget(BudgetExhausted::Memory {
             used: 0,
             requested: 1,
             limit: 0,

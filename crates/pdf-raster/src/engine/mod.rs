@@ -139,7 +139,7 @@ pub(crate) struct RenderState {
     polls: u32,
     /// What the scene caches below keep, charged to the budget's memory, at
     /// most half of it, and given back when they let it go.
-    pub(crate) scene_bytes_used: usize,
+    pub(crate) scene_memory_used: usize,
     /// What the scene caches have given back over the render, so that what a
     /// read charged while they let go is told whole
     /// ([`RenderState::charged_since`]).
@@ -172,7 +172,7 @@ impl RenderState {
             budget,
             caps: opts.caps,
             polls: 0,
-            scene_bytes_used: 0,
+            scene_memory_used: 0,
             caches_let_go: 0,
             color_held: 0,
             outlines_held: 0,
@@ -202,11 +202,11 @@ impl RenderState {
     /// budget's memory. Where what's left can't hold them, the scene caches
     /// let go of what they keep first: they only save drawing it again.
     pub(crate) fn keep(&mut self, bytes: usize) -> Result<(), Error> {
-        match self.budget.charge_bytes(bytes) {
+        match self.budget.charge_memory(bytes) {
             Ok(()) => Ok(()),
-            Err(_) if self.scene_bytes_used > 0 => {
+            Err(_) if self.scene_memory_used > 0 => {
                 self.let_go_caches();
-                Ok(self.budget.charge_bytes(bytes)?)
+                Ok(self.budget.charge_memory(bytes)?)
             }
             Err(err) => Err(err.into()),
         }
@@ -214,14 +214,14 @@ impl RenderState {
 
     /// Gives back `bytes` kept and no longer held.
     pub(crate) fn let_go(&mut self, bytes: usize) {
-        self.budget.release_bytes(bytes);
+        self.budget.release_memory(bytes);
     }
 
     /// Where the budget's memory stands now, to tell what's charged after it
     /// ([`RenderState::charged_since`]).
     pub(crate) fn since(&self) -> Since {
         Since {
-            used: self.budget.bytes_used(),
+            used: self.budget.memory_used(),
             let_go: self.caches_let_go,
         }
     }
@@ -232,7 +232,7 @@ impl RenderState {
     /// ([`RenderState::let_go`]).
     pub(crate) fn charged_since(&self, since: Since) -> usize {
         let let_go = self.caches_let_go.saturating_sub(since.let_go);
-        (self.budget.bytes_used().saturating_add(let_go)).saturating_sub(since.used)
+        (self.budget.memory_used().saturating_add(let_go)).saturating_sub(since.used)
     }
 
     /// Lets the color spaces prepared for solid colors go
@@ -255,9 +255,9 @@ impl RenderState {
         &mut self,
         decode: impl FnOnce(&mut Budget) -> Result<T, E>,
     ) -> Result<T, E> {
-        let before = self.budget.bytes_used();
+        let before = self.budget.memory_used();
         let decoded = decode(&mut self.budget);
-        let spent = self.budget.bytes_used().saturating_sub(before);
+        let spent = self.budget.memory_used().saturating_sub(before);
         self.let_go(spent);
         let charged = self.budget.charge_work((spent as u64).div_ceil(WORK_BYTES));
         match (decoded, charged) {
@@ -316,14 +316,14 @@ impl RenderState {
         id: ObjectId,
         held: usize,
     ) -> Result<std::borrow::Cow<'s, [u8]>, Decoded> {
-        let room = self.budget.bytes_remaining().saturating_sub(held);
+        let room = self.budget.memory_remaining().saturating_sub(held);
         let limit = room.min(self.budget.stream_bytes());
         let past = |unreadable: Option<Unreadable>| {
             if room <= self.budget.stream_bytes() {
-                Decoded::Budget(Error::Budget(BudgetExhausted::Bytes {
-                    used: self.budget.bytes_used().saturating_add(held),
+                Decoded::Budget(Error::Budget(BudgetExhausted::Memory {
+                    used: self.budget.memory_used().saturating_add(held),
                     requested: room.saturating_add(1),
-                    limit: self.budget.bytes_limit(),
+                    limit: self.budget.memory_limit(),
                 }))
             } else {
                 Decoded::Unreadable(unreadable.unwrap_or_else(|| {
@@ -360,23 +360,23 @@ impl RenderState {
     /// they kept first; where what's left still can't, nothing is kept and
     /// `false` says so, the entry drawn and dropped.
     pub(crate) fn keep_in_caches(&mut self, bytes: usize) -> bool {
-        let most = self.budget.bytes_limit() / 2;
+        let most = self.budget.memory_limit() / 2;
         if bytes > most
             || bytes
                 > self
                     .budget
-                    .bytes_remaining()
-                    .saturating_add(self.scene_bytes_used)
+                    .memory_remaining()
+                    .saturating_add(self.scene_memory_used)
         {
             return false;
         }
-        if self.scene_bytes_used.saturating_add(bytes) > most {
+        if self.scene_memory_used.saturating_add(bytes) > most {
             self.let_go_caches();
         }
         if self.keep(bytes).is_err() {
             return false;
         }
-        self.scene_bytes_used += bytes;
+        self.scene_memory_used += bytes;
         true
     }
 
@@ -386,9 +386,9 @@ impl RenderState {
         self.image_cache.clear();
         self.smask_cache.clear();
         self.type3_stream_cache.clear();
-        self.budget.release_bytes(self.scene_bytes_used);
-        self.caches_let_go = self.caches_let_go.saturating_add(self.scene_bytes_used);
-        self.scene_bytes_used = 0;
+        self.budget.release_memory(self.scene_memory_used);
+        self.caches_let_go = self.caches_let_go.saturating_add(self.scene_memory_used);
+        self.scene_memory_used = 0;
     }
 }
 
@@ -1164,7 +1164,7 @@ mod tests {
             &RenderOpts::default(),
             Bounds::DEFAULT.with_memory(memory).budget(),
         );
-        state.budget.charge_bytes(10).unwrap();
+        state.budget.charge_memory(10).unwrap();
         state
     }
 
@@ -1177,7 +1177,7 @@ mod tests {
     fn the_scene_caches_keep_within_half_the_budget_and_give_back_what_they_let_go() {
         let mut state = state(220);
         let id = ObjectId::new(1, 0);
-        let used = |state: &RenderState| (state.budget.bytes_used(), state.scene_bytes_used);
+        let used = |state: &RenderState| (state.budget.memory_used(), state.scene_memory_used);
         assert!(state.keep_in_caches(60));
         state.type3_stream_cache.insert(id, Arc::from(&b"x"[..]));
         assert_eq!(used(&state), (70, 60));
@@ -1205,7 +1205,7 @@ mod tests {
         assert_eq!(used(&state), (190, 0));
         assert!(matches!(
             state.keep(31),
-            Err(Error::Budget(BudgetExhausted::Bytes { .. }))
+            Err(Error::Budget(BudgetExhausted::Memory { .. }))
         ));
         assert_eq!(used(&state), (190, 0));
         state.let_go(180);
@@ -1225,7 +1225,10 @@ mod tests {
         // The caches let their 50 go to make room for 40: what's charged
         // since is still the 60 kept.
         state.keep(40).unwrap();
-        assert_eq!((state.budget.bytes_used(), state.scene_bytes_used), (70, 0));
+        assert_eq!(
+            (state.budget.memory_used(), state.scene_memory_used),
+            (70, 0)
+        );
         assert_eq!(state.charged_since(since), 60);
         state.let_go(60);
         assert_eq!(state.charged_since(since), 0);
@@ -1236,7 +1239,7 @@ mod tests {
             .insert((0, 0, ActiveColorKey::DeviceRgb), None);
         state.let_go_colors();
         assert!(state.color_cache.is_empty());
-        assert_eq!((state.budget.bytes_used(), state.color_held), (10, 0));
+        assert_eq!((state.budget.memory_used(), state.color_held), (10, 0));
     }
 
     /// What an image's decode charged to memory is given back and charged to
@@ -1245,18 +1248,18 @@ mod tests {
     fn an_images_decode_is_charged_to_work_not_memory() {
         let mut state = state(1 << 20);
         let work = state.budget.work_used();
-        let decoded = state.decode_image(|budget| budget.charge_bytes(1_000).map(|()| 7));
+        let decoded = state.decode_image(|budget| budget.charge_memory(1_000).map(|()| 7));
         assert_eq!(decoded, Ok(7));
-        assert_eq!(state.budget.bytes_used(), 10);
+        assert_eq!(state.budget.memory_used(), 10);
         assert_eq!(state.budget.work_used() - work, 16);
         // Where the work can't hold it, the decode fails on the budget.
         let mut short = RenderState::new(
             &RenderOpts::default(),
             Bounds::DEFAULT.with_work(15).budget(),
         );
-        let decoded = short.decode_image(|budget| budget.charge_bytes(1_000).map(|()| 7));
+        let decoded = short.decode_image(|budget| budget.charge_memory(1_000).map(|()| 7));
         assert!(matches!(decoded, Err(BudgetExhausted::Work { .. })));
-        assert_eq!(short.budget.bytes_used(), 0);
+        assert_eq!(short.budget.memory_used(), 0);
     }
 
     /// Outlines are charged as far as what's held at once passes the most
@@ -1267,15 +1270,15 @@ mod tests {
         state.hold_outlines(100).unwrap();
         state.let_go_outlines(100);
         state.hold_outlines(60).unwrap();
-        assert_eq!(state.budget.bytes_used(), 110);
+        assert_eq!(state.budget.memory_used(), 110);
         state.hold_outlines(60).unwrap();
-        assert_eq!(state.budget.bytes_used(), 130);
+        assert_eq!(state.budget.memory_used(), 130);
         state.let_go_outlines(120);
         state.hold_outlines(150).unwrap();
-        assert_eq!(state.budget.bytes_used(), 160);
+        assert_eq!(state.budget.memory_used(), 160);
         assert!(matches!(
             state.hold_outlines(1),
-            Err(Error::Budget(BudgetExhausted::Bytes { requested: 1, .. }))
+            Err(Error::Budget(BudgetExhausted::Memory { requested: 1, .. }))
         ));
     }
 
@@ -1285,10 +1288,10 @@ mod tests {
     fn an_offscreen_buffer_is_charged_four_bytes_a_pixel() {
         let mut state = state(10 + 400);
         state.charge_offscreen(10, 10).unwrap();
-        assert_eq!(state.budget.bytes_used(), 410);
+        assert_eq!(state.budget.memory_used(), 410);
         assert!(matches!(
             state.charge_offscreen(1, 1),
-            Err(Error::Budget(BudgetExhausted::Bytes {
+            Err(Error::Budget(BudgetExhausted::Memory {
                 used: 410,
                 requested: 4,
                 limit: 410,
@@ -1296,7 +1299,7 @@ mod tests {
         ));
         assert!(matches!(
             state.charge_offscreen(u32::MAX, u32::MAX),
-            Err(Error::Budget(BudgetExhausted::Bytes { .. }))
+            Err(Error::Budget(BudgetExhausted::Memory { .. }))
         ));
     }
 
@@ -1329,11 +1332,11 @@ mod tests {
                 .map(|b| b.len()),
             Some(100)
         );
-        assert_eq!(state.budget.bytes_used(), 0);
+        assert_eq!(state.budget.memory_used(), 0);
         // What's held for the same interpretation leaves 98 of the 299.
         assert!(matches!(
             state.decoded_content(&provider, id, 201),
-            Err(Decoded::Budget(Error::Budget(BudgetExhausted::Bytes {
+            Err(Decoded::Budget(Error::Budget(BudgetExhausted::Memory {
                 used: 201,
                 requested: 99,
                 limit: 299,
@@ -1341,7 +1344,7 @@ mod tests {
         ));
         assert!(state.decoded_data(&provider, id).is_ok());
         assert!(state.decoded_data(&provider, id).is_ok());
-        assert_eq!(state.budget.bytes_used(), 200);
+        assert_eq!(state.budget.memory_used(), 200);
         assert!(matches!(
             state.decoded_data(&provider, id),
             Err(Decoded::Budget(_))
@@ -1355,6 +1358,6 @@ mod tests {
             state.decoded_data(&provider, id),
             Err(Decoded::Unreadable(u)) if u.why == Why::Limit
         ));
-        assert_eq!(state.budget.bytes_used(), 0);
+        assert_eq!(state.budget.memory_used(), 0);
     }
 }

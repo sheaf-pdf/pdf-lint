@@ -453,7 +453,7 @@ fn made<F: FontSet + ?Sized>(
     caps: &Caps,
     budget: &mut Budget,
 ) -> Result<Made, Unmade> {
-    budget.charge_bytes(field.text.len())?;
+    budget.charge_memory(field.text.len())?;
     let (bbox, matrix) = frame::placed(look)?;
     if da.font_size.is_some_and(|s| !s.is_finite()) || !frame::finite_color(da.color) {
         return Err(Unmade::NotFinite);

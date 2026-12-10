@@ -111,7 +111,7 @@ impl<'a, 'b> Reader<'a, 'b> {
             .ok()
             .and_then(|entries| entries.checked_mul(each))
             .unwrap_or(usize::MAX);
-        self.budget.charge_bytes(bytes)?;
+        self.budget.charge_memory(bytes)?;
         Ok(())
     }
 }

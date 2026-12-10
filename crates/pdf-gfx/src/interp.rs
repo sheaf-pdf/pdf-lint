@@ -411,7 +411,7 @@ where
     S: Sink<Fault> + ?Sized,
 {
     phase!(DEBUG, "interpret", bytes = content.bytes().len());
-    budget.charge_bytes(content.bytes().len())?;
+    budget.charge_memory(content.bytes().len())?;
     let page_res = ResCx::read(objects, resources, budget)?;
     let reader = ObjReader::new(objects, sink);
     let mut run = Run {
@@ -586,7 +586,7 @@ impl<'o, O: Resolve<'o> + Streams + Copy, S: Sink<Fault> + ?Sized> Run<'_, '_, '
     fn hold(&mut self, held: usize) -> Result<(), Stop> {
         if held > self.held {
             let bytes = (held - self.held).saturating_mul(size_of::<path::Seg>());
-            self.budget.charge_bytes(bytes)?;
+            self.budget.charge_memory(bytes)?;
             self.held = held;
         }
         Ok(())
@@ -841,7 +841,7 @@ impl<'o, O: Resolve<'o> + Streams + Copy, S: Sink<Fault> + ?Sized> Run<'_, '_, '
         self.check_reader()?;
         let picked = match holder {
             Some((owner, resources)) => {
-                let used = self.budget.bytes_used();
+                let used = self.budget.memory_used();
                 let picked = self
                     .fonts
                     .font(
@@ -852,7 +852,7 @@ impl<'o, O: Resolve<'o> + Streams + Copy, S: Sink<Fault> + ?Sized> Run<'_, '_, '
                         self.budget,
                     )
                     .map_err(font_stop)?;
-                self.summary.decompressed += self.budget.bytes_used() - used;
+                self.summary.decompressed += self.budget.memory_used() - used;
                 picked
             }
             None => None,
@@ -1160,14 +1160,14 @@ impl<'o, O: Resolve<'o> + Streams + Copy, S: Sink<Fault> + ?Sized> Run<'_, '_, '
             let outlines = &mut self.outlines;
             let seen = outlines.len();
             let first_seen = |glyph| id.is_some_and(|fid| outlines.insert((fid, glyph)));
-            let used = self.budget.bytes_used();
+            let used = self.budget.memory_used();
             font.charge_outlines(string, first_seen, self.budget)
                 .map_err(font_stop)?;
-            self.summary.decompressed += self.budget.bytes_used() - used;
+            self.summary.decompressed += self.budget.memory_used() - used;
             // What's kept to know a glyph's outline charged is the interpreter's
             // own, charged beside the outline.
             let noted = (self.outlines.len() - seen).saturating_mul(size_of::<(FontId, u32)>());
-            self.budget.charge_bytes(noted)?;
+            self.budget.charge_memory(noted)?;
             let show = TextShow::new(string, &local.state, Some(font), run);
             if !show.bounded(font, glyphs, end) {
                 return Err(not_finite());
@@ -1177,7 +1177,7 @@ impl<'o, O: Resolve<'o> + Streams + Copy, S: Sink<Fault> + ?Sized> Run<'_, '_, '
                 local.clip_glyphs.extend(show.glyphs().map(|g| g.quad));
                 // Each glyph's box kept for the clip is charged as it's kept.
                 let kept = (local.clip_glyphs.len() - before).saturating_mul(size_of::<Quad>());
-                self.budget.charge_bytes(kept)?;
+                self.budget.charge_memory(kept)?;
             }
             if wanted {
                 hand(

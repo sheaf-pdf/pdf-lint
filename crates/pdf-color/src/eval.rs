@@ -1161,7 +1161,7 @@ where
                 Ok(bytes) => {
                     let opened = open_icc_transform(&bytes, n, self.budget.stream_bytes());
                     // The profile is let go once its transform is made.
-                    self.budget.release_bytes(bytes.len());
+                    self.budget.release_memory(bytes.len());
                     match opened {
                         Some((transform, is_lab)) => {
                             let range_f32 =
@@ -1216,7 +1216,7 @@ where
             return Ok(None);
         };
         let bytes = match idx.lookup_bytes(&self.objects, self.budget.stream_limit()) {
-            Ok(Some(b)) if self.budget.charge_bytes(b.len()).is_ok() => b,
+            Ok(Some(b)) if self.budget.charge_memory(b.len()).is_ok() => b,
             Ok(Some(_)) => return Ok(None),
             Ok(None) | Err(LookupError::Locked) => return Ok(None),
             Err(LookupError::Limit) => {
@@ -1816,25 +1816,25 @@ mod tests {
         let kept = read_whole.as_ref().map_or(0, Function::kept);
         assert!(kept > 256 * 4 && kept < 256 + 256 * 4, "{kept}");
         assert_eq!((read_whole.is_some(), faults), (true, vec![]));
-        assert_eq!((spent.bytes_used(), spent.work_used()), (kept, 256 / 64));
+        assert_eq!((spent.memory_used(), spent.work_used()), (kept, 256 / 64));
         let held = 256 + 256 * 4;
         let fits = read(&function, Bounds::DEFAULT.with_memory(held));
         assert_eq!((fits.0.is_some(), fits.1), (true, vec![]));
-        assert_eq!(fits.2.bytes_used(), kept);
+        assert_eq!(fits.2.memory_used(), kept);
         let short = read(&function, Bounds::DEFAULT.with_memory(held - 1));
         assert_eq!(
-            (short.0.is_some(), short.1, short.2.bytes_used()),
+            (short.0.is_some(), short.1, short.2.memory_used()),
             (false, vec![Fault::TooManySamples], 0)
         );
         // Its stream's decode is past what's left of the work.
         let short = read(&function, Bounds::DEFAULT.with_work(256 / 64 - 1));
         assert_eq!(
-            (short.0.is_some(), short.1, short.2.bytes_used()),
+            (short.0.is_some(), short.1, short.2.memory_used()),
             (false, vec![Fault::TooManySamples], 0)
         );
         let past = read(&function, Bounds::DEFAULT.with_stream_bytes(255));
         assert_eq!(
-            (past.0.is_some(), past.1, past.2.bytes_used()),
+            (past.0.is_some(), past.1, past.2.memory_used()),
             (false, vec![Fault::TooManySamples], 0)
         );
         // Of 16 samples, what it keeps besides its values is more than its
@@ -1878,7 +1878,7 @@ mod tests {
             let kept = Function::read(objects, function, Rules::Iso, &mut alone, &mut ())
                 .unwrap()
                 .map_or(0, |f| f.kept());
-            assert_eq!(alone.bytes_used(), kept);
+            assert_eq!(alone.memory_used(), kept);
             // Room for the stream once and what's kept sixteen times: less
             // than the stream held sixteen times.
             let room = bytes + 16 * kept;
@@ -1888,7 +1888,7 @@ mod tests {
                 let read = Function::read(objects, function, Rules::Iso, &mut budget, &mut ());
                 assert!(read.unwrap().is_some(), "{n}");
             }
-            assert_eq!(budget.bytes_used(), 16 * kept);
+            assert_eq!(budget.memory_used(), 16 * kept);
         }
     }
 
@@ -1948,7 +1948,7 @@ mod tests {
         let (whole, faults, spent) = read(4, Bounds::DEFAULT);
         let kept = whole.as_ref().map_or(0, Function::kept);
         assert_eq!((whole.is_some(), faults), (true, vec![]));
-        assert_eq!((spent.work_used(), spent.bytes_used()), (15, kept));
+        assert_eq!((spent.work_used(), spent.memory_used()), (15, kept));
         let fits = read(4, Bounds::DEFAULT.with_memory(kept));
         assert_eq!((fits.0, fits.1), (whole, vec![]));
         let short = read(4, Bounds::DEFAULT.with_memory(kept - 1));
@@ -1976,7 +1976,7 @@ mod tests {
         );
         assert_eq!(wide.unwrap().map(|f| f.outputs()), Some(1000));
         let arrays = size_of::<(f32, f32)>() + 2 * 1000 * size_of::<f32>();
-        assert_eq!(budget.bytes_used(), size_of::<Function>() + arrays);
+        assert_eq!(budget.memory_used(), size_of::<Function>() + arrays);
 
         // Thirty levels, under 64 KiB and a million lookups: the memory runs
         // out, told once, each function on the way up not loading.
@@ -1988,7 +1988,7 @@ mod tests {
             (told(Fault::TooMuchKept), told(Fault::TooManyVisits)),
             (1, 0)
         );
-        assert!(spent.bytes_used() <= 64 << 10);
+        assert!(spent.memory_used() <= 64 << 10);
         let built = (64 << 10) / size_of::<Function>();
         assert!(spent.work_used() <= (built + 31) as u64, "{spent:?}");
 
@@ -2061,7 +2061,7 @@ mod tests {
         for n in 0..16 {
             assert_eq!(painted(&mut budget), (profiled, vec![]), "{n}");
         }
-        assert_eq!(budget.bytes_used(), 0);
+        assert_eq!(budget.memory_used(), 0);
         // A unit each looking its stream up, and one each 64 bytes of it.
         assert_eq!(
             budget.work_used(),

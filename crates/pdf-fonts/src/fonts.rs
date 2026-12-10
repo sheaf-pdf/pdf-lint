@@ -197,7 +197,7 @@ impl Fonts {
         if let Some(known) = known {
             // A use is charged what reading the font cost, whatever the sink.
             let mut left = budget.clone();
-            left.charge_bytes(known.font.cost())?;
+            left.charge_memory(known.font.cost())?;
             left.charge_work(known.font.work())?;
             if wants {
                 match known.faults.as_deref() {

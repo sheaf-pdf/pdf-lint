@@ -51,7 +51,7 @@
 //!   text decoding rules as of chromium/8152.
 //! - **Parser and serializer ([`parse`], [`serialize`]):** Stack-safe iterative [`parse::Parser`]
 //!   supporting direct values, indirect objects, streams, and positional windows under its own
-//!   caps on one object ([`Limits`], apart from a caller's [`Bounds`]) and lexical [`Rules`];
+//!   caps on one object ([`parse::Limits`], apart from a caller's [`Bounds`]) and lexical [`Rules`];
 //!   deterministic [`serialize`] functions with on-the-fly [`serialize::Renumber`] and
 //!   [`serialize::Encrypt`] hooks.
 //! - **Resolver, dual-mode access, bounds, and diagnostic traits ([`Resolve`], [`Streams`],
@@ -89,7 +89,6 @@ pub use object::{
     Data, Decrypt, Dict, Entry, Form, Name, Object, ObjectId, SmallBytes, Span, Str, Stream,
     Structure, Value,
 };
-pub use parse::Limits;
 /// Re-export of `pdf-filters` for backend-neutral filter vocabulary translation (`filters` feature).
 #[cfg(feature = "filters")]
 pub use pdf_filters;

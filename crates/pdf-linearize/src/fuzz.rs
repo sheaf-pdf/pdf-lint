@@ -700,7 +700,7 @@ fn holds(described: &Described, graph: &Graph, plan: &Plan) {
     if count > 0 {
         let refused = at_edge(&|_, b| *b = b.with_memory(bytes - 1));
         assert!(
-            matches!(refused, Err(Error::Budget(BudgetExhausted::Bytes { .. }))),
+            matches!(refused, Err(Error::Budget(BudgetExhausted::Memory { .. }))),
             "{refused:?}"
         );
     }

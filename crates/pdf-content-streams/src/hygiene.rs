@@ -97,7 +97,7 @@ fn each_message_is_one_line_its_quotes_escaped_and_cut() {
         end: Pos { stream: 1, at: 13 },
     };
     let exhausted: BudgetExhausted = (pdf_objects::limits::Bounds::DEFAULT.budget())
-        .charge_bytes(usize::MAX)
+        .charge_memory(usize::MAX)
         .unwrap_err();
     let splices = [
         SpliceError::Read(Error {

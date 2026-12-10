@@ -47,11 +47,16 @@ fn a_streams_filters_are_the_readers() {
                 false => filters(&stream.dict, Some(&resolve)),
             };
             let through = match given {
-                Ok(filters) => pdf_filters::decode(&data, &filters, STREAM, Options::DEFAULT.flate)
-                    .map_err(Error::Decode),
+                Ok(filters) => pdf_filters::decode(
+                    &data,
+                    &filters,
+                    Bounds::DEFAULT.stream_bytes,
+                    Options::DEFAULT.flate,
+                )
+                .map_err(Error::Decode),
                 Err(why) => Err(Error::Filters(why)),
             };
-            let read = reading.decoded_within(id, STREAM);
+            let read = reading.decoded_within(id, Bounds::DEFAULT.stream_bytes);
             assert_eq!(shown(through), shown(read), "{name}: {id}");
             decoded += 1;
         }
@@ -336,12 +341,15 @@ fn a_documents_stream_held_as_bytes_is_decoded_as_a_reading_decodes_it() {
     // Past the reader's own cap, the default bounds' item cap, which no
     // limit asked for passes: a constant, as a document has no bounds to be
     // opened again with.
-    let past = vec![b' '; STREAM + 1];
+    let past = vec![b' '; Bounds::DEFAULT.stream_bytes + 1];
     let doc = held(Dict::new(), &past);
     assert_eq!(given(&doc, usize::MAX), Err(Why::Capped));
     let standard = doc.decoded_standard(ObjectId::new(2, 0), usize::MAX);
     assert_eq!(standard.map(|_| ()).map_err(|u| u.why), Err(Why::Capped));
-    assert_eq!(given(&doc, STREAM).map(|d| d.len()), Err(Why::Limit));
+    assert_eq!(
+        given(&doc, Bounds::DEFAULT.stream_bytes).map(|d| d.len()),
+        Err(Why::Limit)
+    );
     // A stream it holds as a span of a file it hasn't is detached, as one
     // with no data held at all.
     let mut doc = held(Dict::new(), b"");

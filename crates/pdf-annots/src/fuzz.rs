@@ -81,7 +81,7 @@ pub fn check(data: &[u8]) {
     let page_bytes = parts.next().unwrap_or_default();
     let cat_bytes = parts.next().unwrap_or_default();
 
-    let mut parse_limits = pdf_objects::Limits::DEFAULT;
+    let mut parse_limits = pdf_objects::parse::Limits::DEFAULT;
     parse_limits.nesting = 16;
     parse_limits.values = 512;
 

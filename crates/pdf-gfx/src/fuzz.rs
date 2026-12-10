@@ -127,7 +127,7 @@ pub fn check(data: &[u8]) {
     check_default_appearance(page_bytes);
     check_box_border(data);
 
-    let mut parse_limits = pdf_objects::Limits::DEFAULT;
+    let mut parse_limits = pdf_objects::parse::Limits::DEFAULT;
     parse_limits.nesting = 16;
     parse_limits.values = 512;
 

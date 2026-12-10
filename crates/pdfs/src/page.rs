@@ -632,7 +632,7 @@ where
             // Each image drawn is charged to the call's memory as it's kept,
             // so that forms drawing one many times can't make the list longer
             // than the budget allows.
-            if let Err(exhausted) = event.budget.charge_bytes(size_of::<pdf_gfx::ImageDrawn>()) {
+            if let Err(exhausted) = event.budget.charge_memory(size_of::<pdf_gfx::ImageDrawn>()) {
                 ran_out = Some(exhausted);
                 return ControlFlow::Break(());
             }

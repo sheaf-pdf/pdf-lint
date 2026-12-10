@@ -319,7 +319,7 @@ fn a_list_past_its_budget_is_refused_before_its_laid_out() {
     assert!(list_in(&list, &look, &ten, &bounds).is_ok());
     assert_eq!(
         list_in(&list, &look, &ten, &Bounds::DEFAULT.with_memory(2)),
-        Err(Unmade::Budget(BudgetExhausted::Bytes {
+        Err(Unmade::Budget(BudgetExhausted::Memory {
             used: 0,
             requested: 3,
             limit: 2,
@@ -401,7 +401,7 @@ fn choices_refuse_no_box_numbers_not_finite_and_text_past_its_cap() {
     let bounds = Bounds::DEFAULT.with_memory(3);
     assert_eq!(
         combo_in(&ComboBox::new("four"), &look, &ten, &bounds),
-        Err(Unmade::Budget(BudgetExhausted::Bytes {
+        Err(Unmade::Budget(BudgetExhausted::Memory {
             used: 0,
             requested: 4,
             limit: 3,

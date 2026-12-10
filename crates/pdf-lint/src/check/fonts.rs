@@ -791,12 +791,12 @@ mod tests {
         assert_eq!(taken.font.unwrap().code_text(0x41).as_deref(), Some("A"));
         assert!(taken.kept.told().is_empty());
         assert!(taken.unfiltered.is_empty());
-        assert_eq!(budget.bytes_remaining(), 0);
+        assert_eq!(budget.memory_remaining(), 0);
         let mut budget = within(PLAIN.len() - 1);
         let too_large = super::read(&read, font, &mut budget).unwrap();
         assert!(matches!(
             too_large.font.err(),
-            Some(Error::Budget(BudgetExhausted::Bytes { used: 0, limit, .. }))
+            Some(Error::Budget(BudgetExhausted::Memory { used: 0, limit, .. }))
                 if limit == PLAIN.len() - 1
         ));
         let mut budget = within(PLAIN.len());
@@ -893,7 +893,7 @@ mod tests {
             (unreadable.id, unreadable.why),
             (ObjectId::new(2, 0), Why::Locked)
         );
-        assert_eq!(budget.bytes_used(), 0);
+        assert_eq!(budget.memory_used(), 0);
     }
 
     /// A file read by position, whose source fails once it's told to.

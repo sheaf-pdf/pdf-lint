@@ -351,7 +351,7 @@ fn toggles_refuse_no_box_numbers_not_finite_and_a_caption_past_its_cap() {
     let small = Bounds::DEFAULT.with_memory(2);
     assert_eq!(
         refused(&WidgetLook::new(10.0, 10.0), &plain, Some("4ab"), &small),
-        Unmade::Budget(BudgetExhausted::Bytes {
+        Unmade::Budget(BudgetExhausted::Memory {
             used: 0,
             requested: 3,
             limit: 2,
@@ -486,7 +486,7 @@ fn a_push_button_refuses_what_its_font_cant_draw_at_its_offset() {
     };
     assert_eq!(
         push(11).unwrap_err(),
-        Unmade::Budget(BudgetExhausted::Bytes {
+        Unmade::Budget(BudgetExhausted::Memory {
             used: 0,
             requested: 12,
             limit: 11,

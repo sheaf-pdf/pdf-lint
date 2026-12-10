@@ -43,9 +43,6 @@ pub enum Error {
     /// didn't give is never read as none.
     #[error(transparent)]
     Unreadable(Unreadable),
-    /// The page tree didn't read (pdf-semantics').
-    #[error(transparent)]
-    Pages(pages::Error),
     /// A page's streams weren't joined (pdf-content-streams'): past the
     /// file's bounds' `stream_bytes` ([`Options::bounds`](crate::Options::bounds))
     /// on what they come to, or a stream that doesn't read, its
@@ -67,12 +64,29 @@ pub enum Error {
     /// destinations and actions they name among them.
     #[error(transparent)]
     Annots(pdf_annots::Error),
-    /// Reading the document's destinations or its open action failed
-    /// (`pdf-semantics`'), as that crate gives it: a name tree past its
-    /// depth or the call's budget, an action chain past its length, or an
-    /// object that doesn't read for the reader's own reason
-    /// ([`Pages::dests`](crate::Pages::dests),
-    /// [`Pdf::open_action`](crate::Pdf::open_action)).
+    /// A read or a write of pdf-semantics' failed, as that crate gives it
+    /// ([`pdf_semantics::Error`]), each arm of it its module's error, its
+    /// words and its `source()`:
+    /// - `Pages`, the page tree didn't read, and `PageTree`, a new
+    ///   document's wasn't written: it has no page, or more than the tree's
+    ///   caps take;
+    /// - `Outlines` and `OutlinesWrite`, the document outline (`/Outlines`)
+    ///   didn't read or wasn't written;
+    /// - `Dest` and `Action`, the document's destinations or its open action
+    ///   didn't read: a name tree past its depth or the call's budget, an
+    ///   action chain past its length, or an object that doesn't read for
+    ///   the reader's own reason ([`Pages::dests`](crate::Pages::dests),
+    ///   [`Pdf::open_action`](crate::Pdf::open_action));
+    /// - `Xmp`, the metadata stream's packet wasn't read: where the packet
+    ///   stopped, and why as its `source()`. Its `Debug` gives the claims
+    ///   read and the XML reader's words by their length, not the packet's
+    ///   text;
+    /// - `Claims`, claims that wouldn't read back as they're given weren't
+    ///   written as XMP;
+    /// - `PageLabelsWrite` and `TreeWrite`, a `/PageLabels` table or a name
+    ///   or number tree wasn't written.
+    ///
+    /// Each module's error has a `From` into this arm.
     #[error(transparent)]
     Semantics(pdf_semantics::Error),
     /// Reading a document's interactive form failed (pdf-forms'): its
@@ -96,25 +110,6 @@ pub enum Error {
     #[cfg(feature = "raster")]
     #[error(transparent)]
     Backend(crate::BackendError),
-    /// Reading the document outline (`/Outlines`) failed (`pdf-semantics`'s).
-    #[error(transparent)]
-    Outlines(outlines::Error),
-    /// Writing a document outline (`/Outlines`) failed (`pdf-semantics`'s).
-    #[error(transparent)]
-    OutlinesWrite(outlines::WriteError),
-    /// Writing a `/PageLabels` table failed (`pdf-semantics`'s).
-    #[error(transparent)]
-    PageLabelsWrite(labels::WriteError),
-    /// Writing a name or number tree failed (`pdf-semantics`'s).
-    #[error(transparent)]
-    TreeWrite(tree::WriteError),
-    /// The metadata stream's packet wasn't read (pdf-semantics'). Boxed, as
-    /// it holds what was read, which would make every result of the facade's
-    /// as large. Its `Debug` gives the claims read and the XML reader's words
-    /// by their length, not the packet's text. Its words and its `source()`
-    /// are pdf-semantics' error's: where the packet stopped, and why.
-    #[error(transparent)]
-    Xmp(Box<xmp::Error>),
     /// The file's linearization wasn't checked, or a document wasn't written
     /// linearized (pdf-linearize's). Its words and its `source()` are
     /// pdf-linearize's error's.
@@ -128,14 +123,6 @@ pub enum Error {
     /// the writer's error's.
     #[error(transparent)]
     Write(write::Error),
-    /// A new document's page tree wasn't written (pdf-semantics'): it has no
-    /// page, or more than the tree's caps take.
-    #[error(transparent)]
-    PageTree(pages::WriteError),
-    /// Claims that wouldn't read back as they're given, written as XMP
-    /// (pdf-semantics').
-    #[error(transparent)]
-    Claims(xmp::WriteError),
     /// A protection pdf-crypt makes no encryption of.
     #[error(transparent)]
     Protection(Unusable),
@@ -193,12 +180,6 @@ impl From<Unreadable> for Error {
     }
 }
 
-impl From<pages::Error> for Error {
-    fn from(error: pages::Error) -> Error {
-        Error::Pages(error)
-    }
-}
-
 impl From<Pushed<Unreadable>> for Error {
     fn from(pushed: Pushed<Unreadable>) -> Error {
         Error::Content(pushed)
@@ -217,9 +198,8 @@ impl Error {
     /// is no budget's: it's an [`Unreadable`] whose `why` is
     /// [`Why::Bounds`](pdf_objects::Why::Bounds), which the crate that read
     /// it gives in its own `Unreadable` arm, kept here whole (such as
-    /// [`Error::Gfx`] with pdf-gfx's `Error::Unreadable`). Each such arm is
-    /// the `Unreadable`, its words and its `source()`, so it's found by
-    /// matching those arms, not by walking `source()`.
+    /// [`Error::Gfx`] with pdf-gfx's `Error::Unreadable`), and
+    /// [`Error::unreadable`] finds.
     ///
     /// ```
     /// use pdfs::Error;
@@ -255,6 +235,92 @@ impl Error {
             ) => Some(spent),
             _ => None,
         }
+    }
+
+    /// The object or stream that doesn't read, where that's why the call
+    /// failed, and why it doesn't, as the reading says it ([`Unreadable`]):
+    /// so a caller can tell one past the reading's own bounds
+    /// ([`Why::Bounds`](pdf_objects::Why::Bounds)), which the file opened
+    /// again with larger [`Options::bounds`](crate::Options::bounds) reads,
+    /// from one behind a password or past a constant, whichever crate met
+    /// it. It finds:
+    /// - an arm that is the `Unreadable`, this crate's own
+    ///   ([`Error::Unreadable`]) or that of a crate below, its error kept as
+    ///   that crate gives it: pdf-gfx's, pdf-annots', pdf-forms',
+    ///   pdf-images' and pdf-raster's `Unreadable` arms, and through
+    ///   pdf-raster's the page tree's, pdf-gfx's, pdf-annots' and
+    ///   pdf-forms'; pdf-semantics' page tree's, outline's, destinations'
+    ///   and actions' ([`Error::Semantics`]), and its metadata packet's
+    ///   reason where that's one; a page's stream that wasn't joined
+    ///   ([`Error::Content`]); and the page tree's under
+    ///   [`Error::Linearize`]. Each such arm is the `Unreadable`, its words
+    ///   and its `source()`, so walking `source()` never gives it;
+    /// - else one an error holds as its cause, the first along `source()`:
+    ///   pdf-gfx's form or page stream that didn't decode, here or under
+    ///   pdf-raster's, and whatever a crate below holds as a cause.
+    ///
+    /// One wrapped in an [`io::Error`] isn't found: a source that didn't
+    /// give its bytes is [`Error::Io`]'s or [`Error::Read`]'s to say. Nor is
+    /// one inside an engine's own boxed error (`Error::Backend`, with
+    /// `raster`).
+    ///
+    /// ```
+    /// use pdfs::Error;
+    /// use pdfs::pdf_objects::{ObjectId, Unreadable, Why};
+    ///
+    /// let past = Unreadable::new(ObjectId::new(7, 0), Why::Bounds, "7 0 R is past the bounds");
+    /// // This crate's own arm, and one of a crate below, are found alike.
+    /// assert_eq!(Error::Unreadable(past.clone()).unreadable(), Some(&past));
+    /// let below = Error::Gfx(pdfs::gfx::Error::Unreadable(past.clone()));
+    /// assert_eq!(below.unreadable(), Some(&past));
+    /// // So is one an error holds as its cause.
+    /// let cause = Error::Gfx(pdfs::gfx::Error::PageStream(past.clone()));
+    /// assert_eq!(cause.unreadable().map(|unreadable| unreadable.why), Some(Why::Bounds));
+    /// assert_eq!(Error::NoCatalog.unreadable(), None);
+    /// ```
+    #[must_use]
+    pub fn unreadable(&self) -> Option<&Unreadable> {
+        let arm = match self {
+            Error::Unreadable(unreadable)
+            | Error::Content(Pushed::Decode(unreadable))
+            | Error::Gfx(pdf_gfx::Error::Unreadable(unreadable))
+            | Error::Annots(pdf_annots::Error::Unreadable(unreadable))
+            | Error::Semantics(
+                pdf_semantics::Error::Pages(pages::Error::Unreadable(unreadable))
+                | pdf_semantics::Error::Outlines(outlines::Error::Unreadable(unreadable))
+                | pdf_semantics::Error::Dest(pdf_semantics::dest::Error::Unreadable(unreadable))
+                | pdf_semantics::Error::Action(pdf_semantics::action::Error::Unreadable(unreadable)),
+            )
+            | Error::Forms(pdf_forms::Error::Unreadable(unreadable))
+            | Error::Linearize(pdf_linearize::family::Error::Pages(pages::Error::Unreadable(
+                unreadable,
+            ))) => Some(unreadable),
+            Error::Semantics(pdf_semantics::Error::Xmp(stopped)) => match &stopped.why {
+                xmp::XmpWhy::Unreadable(unreadable) => Some(unreadable),
+                _ => None,
+            },
+            #[cfg(feature = "images")]
+            Error::Images(pdf_images::Error::Unreadable(unreadable)) => Some(unreadable),
+            #[cfg(feature = "raster")]
+            Error::Raster(
+                pdf_raster::Error::Unreadable(unreadable)
+                | pdf_raster::Error::Pages(pages::Error::Unreadable(unreadable))
+                | pdf_raster::Error::Gfx(pdf_gfx::Error::Unreadable(unreadable))
+                | pdf_raster::Error::Annot(pdf_annots::Error::Unreadable(unreadable))
+                | pdf_raster::Error::Form(pdf_forms::Error::Unreadable(unreadable)),
+            ) => Some(unreadable),
+            _ => None,
+        };
+        arm.or_else(|| {
+            let mut cause = std::error::Error::source(self);
+            while let Some(error) = cause {
+                if let Some(unreadable) = error.downcast_ref::<Unreadable>() {
+                    return Some(unreadable);
+                }
+                cause = error.source();
+            }
+            None
+        })
     }
 }
 
@@ -334,9 +400,51 @@ impl From<pdf_semantics::action::Error> for Error {
     }
 }
 
+impl From<pages::Error> for Error {
+    fn from(error: pages::Error) -> Error {
+        Error::Semantics(error.into())
+    }
+}
+
+impl From<pages::WriteError> for Error {
+    fn from(error: pages::WriteError) -> Error {
+        Error::Semantics(error.into())
+    }
+}
+
+impl From<outlines::Error> for Error {
+    fn from(error: outlines::Error) -> Error {
+        Error::Semantics(error.into())
+    }
+}
+
+impl From<outlines::WriteError> for Error {
+    fn from(error: outlines::WriteError) -> Error {
+        Error::Semantics(error.into())
+    }
+}
+
+impl From<labels::WriteError> for Error {
+    fn from(error: labels::WriteError) -> Error {
+        Error::Semantics(error.into())
+    }
+}
+
+impl From<tree::WriteError> for Error {
+    fn from(error: tree::WriteError) -> Error {
+        Error::Semantics(error.into())
+    }
+}
+
 impl From<xmp::Error> for Error {
     fn from(error: xmp::Error) -> Error {
-        Error::Xmp(Box::new(error))
+        Error::Semantics(error.into())
+    }
+}
+
+impl From<xmp::WriteError> for Error {
+    fn from(error: xmp::WriteError) -> Error {
+        Error::Semantics(error.into())
     }
 }
 
@@ -356,36 +464,6 @@ impl From<write::Error> for Error {
 impl From<pdf_fonts::embed::Error> for Error {
     fn from(error: pdf_fonts::embed::Error) -> Error {
         Error::Embed(error)
-    }
-}
-
-impl From<pages::WriteError> for Error {
-    fn from(error: pages::WriteError) -> Error {
-        Error::PageTree(error)
-    }
-}
-
-impl From<outlines::Error> for Error {
-    fn from(error: outlines::Error) -> Error {
-        Error::Outlines(error)
-    }
-}
-
-impl From<outlines::WriteError> for Error {
-    fn from(error: outlines::WriteError) -> Error {
-        Error::OutlinesWrite(error)
-    }
-}
-
-impl From<labels::WriteError> for Error {
-    fn from(error: labels::WriteError) -> Error {
-        Error::PageLabelsWrite(error)
-    }
-}
-
-impl From<tree::WriteError> for Error {
-    fn from(error: tree::WriteError) -> Error {
-        Error::TreeWrite(error)
     }
 }
 
@@ -482,5 +560,152 @@ mod tests {
                 pdf_semantics::action::Error::Unreadable(_)
             ))
         ));
+    }
+    /// Every arm the finders reach, an error built for each: the budget
+    /// running out is found by [`Error::budget`] and an object that doesn't
+    /// read by [`Error::unreadable`], as it was given, each under the
+    /// features that have its arm, and neither by the other. An error that
+    /// holds neither is found by neither, one wrapped in an `io::Error`
+    /// among them, as `unreadable`'s doc says.
+    #[test]
+    fn the_finders_find_what_every_arm_they_reach_holds() {
+        use pdf_objects::{Budget, Object, WithStreams, dict, resolve_fn};
+
+        let id = ObjectId::new(7, 0);
+        let unreadable = Unreadable::new(id, Why::Bounds, "7 0 R is past the reading's bounds");
+        let u = || unreadable.clone();
+        let spent = pdf_objects::limits::Bounds::DEFAULT
+            .with_work(0)
+            .budget()
+            .charge_work(1)
+            .unwrap_err();
+
+        // A metadata packet whose stream doesn't read, as pdf-semantics
+        // gives it: its error is made by its read alone.
+        let stream = Object::stream(dict! { "Type" => Object::name("Metadata") });
+        let objects = resolve_fn(|at: ObjectId| (at == id).then_some(&stream));
+        let file = WithStreams::new(objects, |_: ObjectId, _: usize| Err(u()));
+        let catalog = dict! { "Metadata" => Object::reference(7) };
+        let packet = xmp::read_from(file, &catalog, &mut Budget::default(), &mut ()).unwrap_err();
+        assert_eq!(packet.why, xmp::XmpWhy::Unreadable(u()));
+
+        let form_stream = || pdf_gfx::Error::FormStream {
+            form: id,
+            source: u(),
+        };
+        #[cfg_attr(not(any(feature = "images", feature = "raster")), allow(unused_mut))]
+        let mut unread: Vec<(&str, Error)> = vec![
+            ("its own", Error::from(u())),
+            ("content", Error::from(Pushed::Decode(u()))),
+            ("gfx", Error::from(pdf_gfx::Error::Unreadable(u()))),
+            ("gfx, a form's stream", Error::from(form_stream())),
+            (
+                "gfx, a page's stream",
+                Error::from(pdf_gfx::Error::PageStream(u())),
+            ),
+            ("annots", Error::from(pdf_annots::Error::Unreadable(u()))),
+            ("forms", Error::from(pdf_forms::Error::Unreadable(u()))),
+            ("pages", Error::from(pages::Error::Unreadable(u()))),
+            ("outlines", Error::from(outlines::Error::Unreadable(u()))),
+            (
+                "dests",
+                Error::from(pdf_semantics::dest::Error::Unreadable(u())),
+            ),
+            (
+                "actions",
+                Error::from(pdf_semantics::action::Error::Unreadable(u())),
+            ),
+            ("xmp", Error::from(packet)),
+            (
+                "linearize",
+                Error::from(pdf_linearize::family::Error::Pages(
+                    pages::Error::Unreadable(u()),
+                )),
+            ),
+        ];
+        #[cfg(feature = "images")]
+        unread.push(("images", Error::from(pdf_images::Error::Unreadable(u()))));
+        #[cfg(feature = "raster")]
+        unread.extend([
+            ("raster", Error::from(pdf_raster::Error::Unreadable(u()))),
+            (
+                "raster, pages",
+                Error::from(pdf_raster::Error::Pages(pages::Error::Unreadable(u()))),
+            ),
+            (
+                "raster, gfx",
+                Error::from(pdf_raster::Error::Gfx(pdf_gfx::Error::Unreadable(u()))),
+            ),
+            (
+                "raster, gfx, a form's stream",
+                Error::from(pdf_raster::Error::Gfx(form_stream())),
+            ),
+            (
+                "raster, gfx, a page's stream",
+                Error::from(pdf_raster::Error::Gfx(pdf_gfx::Error::PageStream(u()))),
+            ),
+            (
+                "raster, annots",
+                Error::from(pdf_raster::Error::Annot(pdf_annots::Error::Unreadable(u()))),
+            ),
+            (
+                "raster, forms",
+                Error::from(pdf_raster::Error::Form(pdf_forms::Error::Unreadable(u()))),
+            ),
+        ]);
+        for (name, error) in &unread {
+            assert_eq!(error.unreadable(), Some(&unreadable), "{name}: {error:?}");
+            assert_eq!(error.budget(), None, "{name}: {error:?}");
+        }
+
+        #[cfg_attr(not(any(feature = "images", feature = "raster")), allow(unused_mut))]
+        let mut out: Vec<(&str, Error)> = vec![
+            ("its own", Error::from(spent)),
+            ("gfx", Error::from(pdf_gfx::Error::Budget(spent))),
+            ("annots", Error::from(pdf_annots::Error::Budget(spent))),
+            (
+                "dests",
+                Error::from(pdf_semantics::dest::Error::Budget(spent)),
+            ),
+            ("forms", Error::from(pdf_forms::Error::Budget(spent))),
+            (
+                "linearize",
+                Error::from(pdf_linearize::family::Error::Plan(
+                    pdf_linearize::plan::Error::Budget(spent),
+                )),
+            ),
+        ];
+        #[cfg(feature = "images")]
+        out.push(("images", Error::from(pdf_images::Error::Budget(spent))));
+        #[cfg(feature = "raster")]
+        out.extend([
+            ("raster", Error::from(pdf_raster::Error::Budget(spent))),
+            (
+                "raster, gfx",
+                Error::from(pdf_raster::Error::Gfx(pdf_gfx::Error::Budget(spent))),
+            ),
+            (
+                "raster, annots",
+                Error::from(pdf_raster::Error::Annot(pdf_annots::Error::Budget(spent))),
+            ),
+            (
+                "raster, forms",
+                Error::from(pdf_raster::Error::Form(pdf_forms::Error::Budget(spent))),
+            ),
+        ]);
+        for (name, error) in &out {
+            assert_eq!(error.budget(), Some(&spent), "{name}: {error:?}");
+            assert_eq!(error.unreadable(), None, "{name}: {error:?}");
+        }
+
+        for error in [
+            Error::NoCatalog,
+            Error::HasMetadata,
+            Error::from(io::Error::other(u())),
+            Error::from(pdf_structure::read::Error::Io(io::Error::other(u()))),
+        ] {
+            assert_eq!(error.unreadable(), None, "{error:?}");
+            assert_eq!(error.budget(), None, "{error:?}");
+        }
     }
 }

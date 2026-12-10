@@ -633,7 +633,8 @@ impl<S: ByteSource> Pdf<S> {
     /// # Errors
     ///
     /// [`Error::NoCatalog`] and [`Error::Unreadable`] as [`Pdf::catalog`]
-    /// fails; [`Error::Pages`] where the tree doesn't read: past
+    /// fails; [`Error::Semantics`], pdf-semantics'
+    /// [`Pages`](pdf_semantics::Error::Pages), where the tree doesn't read: past
     /// pdf-semantics' `PAGE_DEPTH` or `PAGES`, by PDFium's rules a tree with no page or
     /// a loop, and an object on the way that doesn't read for the reader's
     /// own reason, never read as no pages.
@@ -810,7 +811,8 @@ impl<'p, S: ByteSource> Pages<'p, S> {
     }
 
     /// Whether it lists none, which only ISO's rules give: PDFium's make
-    /// that [`Error::Pages`].
+    /// that [`Error::Semantics`], pdf-semantics'
+    /// [`Pages`](pdf_semantics::Error::Pages).
     #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.table.is_empty()

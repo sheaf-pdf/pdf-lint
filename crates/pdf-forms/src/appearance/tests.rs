@@ -560,7 +560,7 @@ fn a_font_past_the_budget_is_refused() {
     let (found, _) = find_told(Some((&fonts, None)), b"F", &objects, &bounds);
     assert!(matches!(
         found.unwrap_err(),
-        Error::Budget(BudgetExhausted::Bytes { .. })
+        Error::Budget(BudgetExhausted::Memory { .. })
     ));
     let bounds = Bounds::DEFAULT.with_memory(cmap.len());
     let (found, _) = find_told(Some((&fonts, None)), b"F", &objects, &bounds);
@@ -933,7 +933,9 @@ fn debug_gives_a_name_bounded() {
     // The variants this module and the makers tell, each as it reads.
     let said = |fault: Fault| (format!("{fault:?}"), fault.to_string());
     assert_eq!(
-        said(Fault::from(pdf_gfx::Fault::DefaultAppearanceNoFont)),
+        said(Fault::DefaultAppearance(
+            pdf_gfx::Fault::DefaultAppearanceNoFont
+        )),
         (
             "DefaultAppearance(DefaultAppearanceNoFont)".into(),
             "a default appearance string names no font".into()
@@ -946,7 +948,7 @@ fn debug_gives_a_name_bounded() {
     let _ = DefaultAppearance::parse_with(b"(open", &mut budget.clone(), &mut told);
     let said: Vec<String> = told
         .into_iter()
-        .map(|(_, fault)| Fault::from(fault).to_string())
+        .map(|(_, fault)| Fault::DefaultAppearance(fault).to_string())
         .collect();
     assert_eq!(
         said[..3],
@@ -1428,7 +1430,7 @@ fn unmade_for_no_box_numbers_not_finite_and_text_past_the_budget() {
     // The text's bytes are charged to the budget's memory.
     assert_eq!(
         make(&look, &da, &Bounds::DEFAULT.with_memory(4)),
-        Err(Unmade::Budget(BudgetExhausted::Bytes {
+        Err(Unmade::Budget(BudgetExhausted::Memory {
             used: 0,
             requested: 5,
             limit: 4,

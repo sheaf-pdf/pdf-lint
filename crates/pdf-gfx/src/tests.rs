@@ -980,7 +980,7 @@ fn a_clip_s_segments_are_counted_as_it_is_built() {
     let (read, ops) = run(&content, &mut held(6_005));
     assert_eq!(
         read.unwrap_err(),
-        Error::Budget(BudgetExhausted::Bytes {
+        Error::Budget(BudgetExhausted::Memory {
             used: content.len() + 6_000 * seg,
             requested: 6 * seg,
             limit: content.len() + 6_005 * seg,
@@ -989,7 +989,7 @@ fn a_clip_s_segments_are_counted_as_it_is_built() {
     assert_eq!(ops, 3_001);
     let mut budget = held(6_006);
     assert!(run(&content, &mut budget).0.is_ok());
-    assert_eq!(budget.bytes_used(), content.len() + 6_006 * seg);
+    assert_eq!(budget.memory_used(), content.len() + 6_006 * seg);
 }
 
 #[test]
@@ -1296,7 +1296,7 @@ fn limits_caps_not_finite_unreadable_and_wants_invariance() {
     let err = run(b"/F1 Do", Some(&res), &mut memory(6 + 6 + 11)).unwrap_err();
     assert_eq!(
         err,
-        Error::Budget(BudgetExhausted::Bytes {
+        Error::Budget(BudgetExhausted::Memory {
             used: 12,
             requested: 12,
             limit: 23
@@ -1473,7 +1473,7 @@ fn forms_that_each_draw_another_twice_stop_on_the_budget() {
         ),
         "{err:?}"
     );
-    assert!(budget.bytes_used() < 1 << 12, "{budget:?}");
+    assert!(budget.memory_used() < 1 << 12, "{budget:?}");
 }
 
 /// A font's streams are charged to the page's budget, as pdf-fonts charges
@@ -1507,10 +1507,10 @@ fn fonts_and_the_encoders_check_spend_the_page_s_budget() {
     let mut budget = Budget::default();
     let summary = run(&mut budget).unwrap();
     assert_eq!(summary.decompressed, content.len() + cmap.len());
-    let memory = budget.bytes_used();
+    let memory = budget.memory_used();
     let err = run(&mut Bounds::DEFAULT.with_memory(memory - 1).budget()).unwrap_err();
     assert!(
-        matches!(err, Error::Budget(BudgetExhausted::Bytes { .. })),
+        matches!(err, Error::Budget(BudgetExhausted::Memory { .. })),
         "{err:?}"
     );
 
@@ -1623,7 +1623,7 @@ fn a_text_page_s_glyphs_are_charged_as_they_re_kept() {
     let mut budget = bounds.budget();
     let err = laid_out(forms[FORM_DEPTH - 1], &mut budget).unwrap_err();
     assert!(
-        matches!(err, Error::Budget(BudgetExhausted::Bytes { .. })),
+        matches!(err, Error::Budget(BudgetExhausted::Memory { .. })),
         "{err:?}"
     );
     assert!(budget.work_used() < 1 << 14, "{budget:?}");
@@ -1634,15 +1634,15 @@ fn a_text_page_s_glyphs_are_charged_as_they_re_kept() {
     let mut budget = Budget::default();
     let page = laid_out(forms[5], &mut budget).unwrap();
     assert_eq!(page.summary().glyphs, 64);
-    let kept = budget.bytes_used() - alone.bytes_used();
+    let kept = budget.memory_used() - alone.memory_used();
     assert!(kept >= 64 * 2 * size_of::<PageChar>(), "{kept}");
-    let spent = budget.bytes_used();
+    let spent = budget.memory_used();
     let within = |memory| laid_out(forms[5], &mut Bounds::DEFAULT.with_memory(memory).budget());
     assert_eq!(within(spent).unwrap().text(), page.text());
     assert!(
         matches!(
             within(spent - 1),
-            Err(Error::Budget(BudgetExhausted::Bytes { .. }))
+            Err(Error::Budget(BudgetExhausted::Memory { .. }))
         ),
         "{:?}",
         within(spent - 1)
@@ -1668,7 +1668,7 @@ fn a_text_clip_s_glyph_boxes_are_charged_as_they_re_kept() {
             budget,
             |_| ControlFlow::Continue(()),
         )
-        .map(|_| budget.bytes_used())
+        .map(|_| budget.memory_used())
     };
     let painted = spent(b"BT 0 Tr /F1 9 Tf (ABCDEFGH) Tj ET", &mut Budget::default()).unwrap();
     let clip = b"BT 7 Tr /F1 9 Tf (ABCDEFGH) Tj ET";
@@ -1678,7 +1678,7 @@ fn a_text_clip_s_glyph_boxes_are_charged_as_they_re_kept() {
     assert!(
         matches!(
             spent(clip, &mut short.budget()),
-            Err(Error::Budget(BudgetExhausted::Bytes { .. }))
+            Err(Error::Budget(BudgetExhausted::Memory { .. }))
         ),
         "a byte short"
     );
@@ -1719,12 +1719,15 @@ fn what_encode_writes_is_charged_as_it_s_written() {
     let mut budget = Budget::default();
     let page = encoded(&mut budget).unwrap();
     assert!(page.content.len() > content.len(), "{page:?}");
-    assert_eq!(budget.bytes_used() - alone.bytes_used(), page.content.len());
-    let spent = budget.bytes_used();
+    assert_eq!(
+        budget.memory_used() - alone.memory_used(),
+        page.content.len()
+    );
+    let spent = budget.memory_used();
     assert!(encoded(&mut Bounds::DEFAULT.with_memory(spent).budget()).is_ok());
     let err = encoded(&mut Bounds::DEFAULT.with_memory(spent - 1).budget()).unwrap_err();
     assert!(
-        matches!(err, Error::Budget(BudgetExhausted::Bytes { .. })),
+        matches!(err, Error::Budget(BudgetExhausted::Memory { .. })),
         "{err:?}"
     );
 }
@@ -1793,8 +1796,8 @@ fn a_cid_font_s_glyphs_first_drawn_are_charged_what_s_kept_of_them() {
     .unwrap();
     let noted = 2 * size_of::<(FontId, u32)>();
     assert_eq!(
-        budget.bytes_used(),
-        content.len() + read.bytes_used() + drawn.bytes_used() + noted
+        budget.memory_used(),
+        content.len() + read.memory_used() + drawn.memory_used() + noted
     );
 }
 

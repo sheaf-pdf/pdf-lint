@@ -787,7 +787,7 @@ fn node<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     // kept of it, a field's size the larger.
     walk.count += 1;
     reader.budget.charge_work(1)?;
-    reader.budget.charge_bytes(size_of::<Field<'_>>())?;
+    reader.budget.charge_memory(size_of::<Field<'_>>())?;
     if let Some((_, Some(parent_id))) = parent
         && reader.sink.wants()
         && dict.get("Parent").and_then(Object::as_reference) != Some(parent_id)
@@ -1026,7 +1026,7 @@ fn field_value<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
             reader.budget.charge_work(items.len() as u64)?;
             reader
                 .budget
-                .charge_bytes(items.len().saturating_mul(size_of::<String>()))?;
+                .charge_memory(items.len().saturating_mul(size_of::<String>()))?;
             let mut texts = Vec::with_capacity(items.len());
             for item in items {
                 let Some((item, item_id)) = reader.reached(item, id)? else {

@@ -784,7 +784,7 @@ fn a_count_is_checked_before_theres_room_for_it() {
     let smaller = small.with_memory((4 << 20) - 1);
     assert!(matches!(
         Extended::read(&extended, &mut smaller.budget()),
-        Err(Error::Budget(BudgetExhausted::Bytes {
+        Err(Error::Budget(BudgetExhausted::Memory {
             requested: 0x40_0000,
             ..
         }))

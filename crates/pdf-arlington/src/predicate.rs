@@ -2681,7 +2681,7 @@ fn field_names<'c>(cx: &Cx<'c, '_>) -> Names {
             Some(Value::String(t, _)) => match t.text() {
                 Some(t) => {
                     let size = parent.as_ref().map_or(0, |parent| parent.len() + 1) + t.len();
-                    if budget.charge_bytes(size).is_err() {
+                    if budget.charge_memory(size).is_err() {
                         names.whole = false;
                         continue;
                     }
@@ -2801,7 +2801,7 @@ fn structure<'c>(cx: &Cx<'c, '_>) -> Items {
                             .saturating_mul(size_of::<(&Object, Option<Known>, usize)>())
                             .saturating_add(size_of::<(usize, Option<Known>)>());
                         if budget.charge_work(kids_read).is_err()
-                            || budget.charge_bytes(held).is_err()
+                            || budget.charge_memory(held).is_err()
                         {
                             break 'walk true;
                         }

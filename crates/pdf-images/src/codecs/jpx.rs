@@ -152,7 +152,7 @@ where
         })
     }));
 
-    budget.release_bytes(working);
+    budget.release_memory(working);
     let planes = match raw_out {
         Ok(res) => res?,
         Err(_) => {

@@ -2642,7 +2642,7 @@ mod tests {
                     let (mine, faults) = match pdf_filters::decode(
                         written,
                         &filters,
-                        read::STREAM,
+                        read::Bounds::DEFAULT.stream_bytes,
                         Backend::MinizOxide,
                     ) {
                         Ok(data) => (data, Vec::new()),
@@ -2852,7 +2852,7 @@ mod tests {
                         // after, of those.
                         let mut differing: Vec<(ObjectId, String, bool)> = Vec::new();
                         for (id, filters, written) in &streams {
-                            let (mine, mine_faults) = match pdf_filters::decode(written, filters, read::STREAM, Backend::MinizOxide) {
+                            let (mine, mine_faults) = match pdf_filters::decode(written, filters, read::Bounds::DEFAULT.stream_bytes, Backend::MinizOxide) {
                                 Ok(data) => (data, Vec::new()),
                                 Err(e) => (e.data, e.faults),
                             };
@@ -3232,7 +3232,7 @@ mod tests {
                                 }
                                 decoded += 1;
                                 let Some(plain) = plain else { continue };
-                                let (mine, mine_faults) = match pdf_filters::decode(&plain, &filters, read::STREAM, Backend::MinizOxide) {
+                                let (mine, mine_faults) = match pdf_filters::decode(&plain, &filters, read::Bounds::DEFAULT.stream_bytes, Backend::MinizOxide) {
                                     Ok(data) => (data, Vec::new()),
                                     Err(e) => (e.data, e.faults),
                                 };

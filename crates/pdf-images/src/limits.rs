@@ -18,10 +18,10 @@ pub(crate) fn past(budget: &Budget, bytes: u64) -> Error {
     if bytes > max {
         Error::TooLarge { bytes, max }
     } else {
-        Error::Budget(BudgetExhausted::Bytes {
-            used: budget.bytes_used(),
+        Error::Budget(BudgetExhausted::Memory {
+            used: budget.memory_used(),
             requested: usize::try_from(bytes).unwrap_or(usize::MAX),
-            limit: budget.bytes_limit(),
+            limit: budget.memory_limit(),
         })
     }
 }
@@ -29,8 +29,8 @@ pub(crate) fn past(budget: &Budget, bytes: u64) -> Error {
 /// What a stream asked for within the budget's [`Budget::stream_limit`] and found longer is
 /// past: what's left of its memory where that's the less, else its `stream_bytes`.
 pub(crate) fn past_stream(budget: &Budget) -> Error {
-    if budget.bytes_remaining() <= budget.stream_bytes() {
-        past(budget, (budget.bytes_remaining() as u64).saturating_add(1))
+    if budget.memory_remaining() <= budget.stream_bytes() {
+        past(budget, (budget.memory_remaining() as u64).saturating_add(1))
     } else {
         past(budget, (budget.stream_bytes() as u64).saturating_add(1))
     }
@@ -40,7 +40,7 @@ pub(crate) fn past_stream(budget: &Budget) -> Error {
 /// charging them: for what a codec makes once it's run.
 pub(crate) fn fits(bytes: u64, budget: &Budget) -> Result<usize, Error> {
     match usize::try_from(bytes) {
-        Ok(n) if n <= budget.stream_bytes() && n <= budget.bytes_remaining() => Ok(n),
+        Ok(n) if n <= budget.stream_bytes() && n <= budget.memory_remaining() => Ok(n),
         _ => Err(past(budget, bytes)),
     }
 }
@@ -48,6 +48,6 @@ pub(crate) fn fits(bytes: u64, budget: &Budget) -> Result<usize, Error> {
 /// `bytes` as a `usize`, charged to `budget` as one item: for a buffer about to be made.
 pub(crate) fn charge(bytes: u64, budget: &mut Budget) -> Result<usize, Error> {
     let n = fits(bytes, budget)?;
-    budget.charge_bytes(n)?;
+    budget.charge_memory(n)?;
     Ok(n)
 }

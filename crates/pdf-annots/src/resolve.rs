@@ -127,12 +127,12 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'_, R, S> {
     /// memory before room is made for them.
     pub(crate) fn charge(&mut self, count: usize, each: usize) -> Result<(), Error> {
         let bytes = count.saturating_mul(each);
-        Ok(self.budget.charge_bytes(bytes)?)
+        Ok(self.budget.charge_memory(bytes)?)
     }
 
     /// `text`, decoded to be kept, its bytes charged to the budget's memory.
     fn kept(&mut self, text: String) -> Result<String, Error> {
-        self.budget.charge_bytes(text.len())?;
+        self.budget.charge_memory(text.len())?;
         Ok(text)
     }
 

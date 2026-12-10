@@ -874,7 +874,7 @@ fn what_s_past_the_budget_is_told() {
     let mut budget = bytes(BUDGET);
     let read = walk_with(&file, &resources, content, &mut budget);
     assert_eq!(read.text(), "BCCB");
-    assert_eq!(budget.bytes_used(), map.len() + 2 * c.len() + 4 * kept(1));
+    assert_eq!(budget.memory_used(), map.len() + 2 * c.len() + 4 * kept(1));
     assert_eq!(budget.work_used(), 2);
     // Too little for the font: it's told each time it's picked, the forms read.
     let less = map.len() - 1;
@@ -887,7 +887,7 @@ fn what_s_past_the_budget_is_told() {
     };
     let forms = 2 * (c.len() + kept(1));
     assert_eq!(read.unread, [font(0), font(forms)]);
-    assert_eq!(budget.bytes_remaining(), less - forms);
+    assert_eq!(budget.memory_remaining(), less - forms);
     // Enough for the font, one use of the form and the strings.
     let enough = map.len() + c.len() + 3 * kept(1);
     let mut budget = bytes(enough);
@@ -899,7 +899,7 @@ fn what_s_past_the_budget_is_told() {
         error: out_of(enough - kept(1), c.len(), enough),
     };
     assert_eq!(read.unread, [unread]);
-    assert_eq!(budget.bytes_remaining(), 0);
+    assert_eq!(budget.memory_remaining(), 0);
     // A byte less: the last string isn't kept, and that's told where it's written.
     let mut budget = bytes(enough - 1);
     let read = walk_with(&file, &resources, content, &mut budget);
@@ -911,7 +911,7 @@ fn what_s_past_the_budget_is_told() {
         error: out_of(enough - kept(1), kept(1), enough - 1),
     };
     assert_eq!(read.unread[1..], [strings]);
-    assert_eq!(budget.bytes_remaining(), kept(1) - 1);
+    assert_eq!(budget.memory_remaining(), kept(1) - 1);
     // A form past the budget's `stream_bytes` is refused alone, the rest read.
     let mut budget = Bounds::DEFAULT.with_stream_bytes(5).budget();
     let read = walk_with(&file, &resources, "/F1 9 Tf /X Do (A) Tj", &mut budget);
@@ -960,7 +960,7 @@ fn each_page_is_charged_for_its_fonts() {
         assert_eq!(read.text(), "BB");
         assert!(read.is_whole());
     }
-    assert_eq!(budget.bytes_remaining(), 0);
+    assert_eq!(budget.memory_remaining(), 0);
     let read = shown(
         &file,
         &fonts,
