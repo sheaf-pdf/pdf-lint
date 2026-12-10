@@ -1,6 +1,6 @@
 //! PDF font reader, text extractor, Standard 14 metrics, CMap interpreter, and glyph bounding-box
 //! reader (ISO 32000-2, §9), matching PDFium's behavior as of chromium/8152; and, with `embed`, a
-//! TrueType font subsetter and embedder.
+//! TrueType and CFF-outline OpenType font subsetter and embedder.
 //!
 //! `pdf-fonts` operates over any [`Resolve`](pdf_objects::Resolve) and
 //! [`Streams`](pdf_objects::Streams) provider (such as a `pdf-structure` `&Reading` or
@@ -28,11 +28,12 @@
 //!   dictionaries ([`Std14::dict`]) and encoded strings ([`Std14::codes`], [`Encoding::code`],
 //!   refusing unmapped characters via [`Unencodable`]).
 //! - **Font embedding (the `embed` module, with the `embed` feature):** Opens a TrueType
-//!   program for embedding, encodes strings as two-byte codes for a Type 0 font over
-//!   `/Identity-H` (each the glyph's number in the program, unshaped), records the glyphs a
-//!   document draws with their text, and writes the font: its program subset to those glyphs
-//!   as `/FontFile2` (ISO 32000-2, 9.9), with `/W`, `/CIDToGIDMap`, a descriptor and a
-//!   `/ToUnicode` CMap, as `pdf-objects` values.
+//!   program, or an OpenType one whose outlines are CFF's, for embedding, encodes strings as
+//!   two-byte codes for a Type 0 font over `/Identity-H` (each the glyph's number in the
+//!   program, unshaped), records the glyphs a document draws with their text, and writes the
+//!   font: its program subset to those glyphs as `/FontFile2` (ISO 32000-2, 9.9), with `/W`
+//!   and `/CIDToGIDMap`, or a CFF program's as `/FontFile3` keyed by those numbers, with `/W`;
+//!   a descriptor and a `/ToUnicode` CMap; as `pdf-objects` values.
 //!
 //! Spec departures emit [`Fault`]s to a [`Sink`](pdf_objects::fault::Sink) (skipped when `()` is
 //! passed). Reads spend the caller's [`Budget`](pdf_objects::limits::Budget), from pdf-objects'
@@ -56,11 +57,12 @@
 //!   (otherwise reporting [`Fault::PredefinedNotBuilt`]).
 //! - **`tracing`** *(optional)*: Emits numeric `tracing` spans over font reads, program/CMap/CharProc
 //!   parsing, [`shown`] walks, and (with `embed`) font writes.
-//! - **`embed`** *(optional)*: Opens a TrueType program for embedding (the `embed` module): the
-//!   codes text is drawn in, the glyphs a document draws, and the font written as a Type 0 font
-//!   over `/Identity-H`, its program cut to them via `subsetter`, read through `skrifa`. CFF,
-//!   CFF2 and bitmap-only programs are refused. Independent of `programs`, which is the
-//!   reading's.
+//! - **`embed`** *(optional)*: Opens a TrueType program, or an OpenType one whose outlines are
+//!   CFF's, for embedding (the `embed` module): the codes text is drawn in, the glyphs a
+//!   document draws, and the font written as a Type 0 font over `/Identity-H`, its program cut
+//!   to them, a TrueType one's via `subsetter` and a CFF one's via `cff-font` within the call's
+//!   budget, read through `skrifa`. CFF2 and bitmap-only programs are refused. Independent of
+//!   `programs`, which is the reading's.
 //!
 //! # Example
 //!

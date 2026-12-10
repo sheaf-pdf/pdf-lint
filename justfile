@@ -1092,8 +1092,8 @@ msrv: tokenizer-msrv filters-msrv crypt-msrv cff-font-msrv objects-msrv structur
 # file, its fields' options and selections read and its button groups
 # pressed, from plain data too, and its text fields', buttons' and choice
 # fields' appearances made, from plain data (a text field's in a font and a
-# TrueType program the input carries as a fallback) and for each widget
-# read; `raster`, pdf-raster's page and content rasterizer across viewports,
+# TrueType or CFF-outline OpenType program the input carries as a fallback)
+# and for each widget read; `raster`, pdf-raster's page and content rasterizer across viewports,
 # clips, text, images, transparency, patterns, shadings and annotations;
 # `linearize`, pdf-linearize's plan of any graph, what's assembled from it, hint tables from any bytes, any facts of a file,
 # and any bytes as a file, laid out, read back and checked; `pdfs`, a file read
