@@ -1,17 +1,20 @@
-//! The model's tables as the walk looks a dictionary's keys up in them:
-//! each table's rows by their keys, made the first time the walk asks for
-//! the table and kept for the run, every file and thread of it, as the
-//! model is ([`grammar`]). What a row says of a file, its version and the
-//! extensions it's checked under, is never kept here, only what its text
-//! says alone.
+//! A model's tables as the walk looks a dictionary's keys up in them:
+//! each table's rows by their keys, made the first time a walk asks for
+//! the table and kept with the model ([`Model`]), for every file and
+//! thread checked against it. What a row says of a file, its version and
+//! the extensions it's checked under, is never kept here, only what its
+//! text says alone.
 
 use std::sync::OnceLock;
 
-use crate::grammar::{Row, Table, Wrapped, grammar};
+use super::Model;
+use crate::grammar::{Grammar, Row, Table, Wrapped};
 use crate::object::{Dict, Object};
 
 /// A table's rows by their keys.
 pub(super) struct Rows {
+    /// The model the table is one of, whose tables its rows link to.
+    model: &'static Model,
     table: &'static Table,
     /// Each row's key and place in the table, by the key's first byte, an
     /// empty key's first, then in the table's order: a table has a row a
@@ -61,7 +64,7 @@ impl<'o> Entries<'o> {
 }
 
 impl Rows {
-    fn of(table: &'static Table) -> Rows {
+    fn of(model: &'static Model, table: &'static Table) -> Rows {
         let rows = &table.rows;
         let mut starts = Box::new([0; 258]);
         for row in rows {
@@ -80,6 +83,7 @@ impl Rows {
             *at += 1;
         }
         Rows {
+            model,
             table,
             keys: keys.into_boxed_slice(),
             starts,
@@ -120,8 +124,8 @@ impl Rows {
             .expect("a row of the table");
         let each = self.links[place].get_or_init(|| {
             let table = |link: &Wrapped<String>| {
-                let table = grammar().table(&link.item);
-                rows(table.expect("the loader checks that every link names a table"))
+                let table = self.model.grammar().table(&link.item);
+                (self.model).rows(table.expect("the loader checks that every link names a table"))
             };
             (row.link.iter())
                 .map(|links| links.iter().map(table).collect())
@@ -167,28 +171,36 @@ fn first(key: &[u8]) -> usize {
     key.first().map_or(0, |&b| usize::from(b) + 1)
 }
 
-/// Every table of the model, by where it's held, with its rows by key once
+/// Every table of a model, by where it's held, with its rows by key once
 /// they're asked for.
-struct Tables {
+pub(super) struct Tables {
     /// Where each is held, in order.
     at: Box<[usize]>,
     /// Each one's rows by key, in that order.
     rows: Box<[OnceLock<Rows>]>,
 }
 
-/// `table`'s rows by their keys: made the first time they're asked for, and
-/// kept for the run. `table` is one of the model's, [`grammar`]'s, as every
-/// table the walk checks against is.
-pub(super) fn rows(table: &'static Table) -> &'static Rows {
-    static TABLES: OnceLock<Tables> = OnceLock::new();
-    let tables = TABLES.get_or_init(|| {
-        let mut at: Box<[usize]> = grammar().tables().map(address).collect();
+impl Tables {
+    /// `grammar`'s tables, none's rows asked for yet.
+    pub(super) fn of(grammar: &Grammar) -> Tables {
+        let mut at: Box<[usize]> = grammar.tables().map(address).collect();
         at.sort_unstable();
         let rows = at.iter().map(|_| OnceLock::new()).collect();
         Tables { at, rows }
-    });
-    let i = (tables.at.binary_search(&address(table))).expect("the walk's tables are the model's");
-    tables.rows[i].get_or_init(|| Rows::of(table))
+    }
+
+    /// `table`'s rows by their keys: made the first time they're asked for,
+    /// and kept. `table` is one of `model`'s, whose tables these are
+    /// ([`Model::rows`]).
+    pub(super) fn rows(
+        &'static self,
+        model: &'static Model,
+        table: &'static Table,
+    ) -> &'static Rows {
+        let i =
+            (self.at.binary_search(&address(table))).expect("the walk's tables are the model's");
+        self.rows[i].get_or_init(|| Rows::of(model, table))
+    }
 }
 
 /// Where `table` is held, which names one of the model's for the run.
@@ -207,8 +219,10 @@ mod tests {
     /// each type, are the tables they name, in order.
     #[test]
     fn every_tables_rows_are_found_by_their_keys_as_the_table_finds_them() {
+        let model = Model::embedded();
+        let grammar = || model.grammar();
         for table in grammar().tables() {
-            let rows = rows(table);
+            let rows = model.rows(table);
             assert!(std::ptr::eq(rows.table, table), "{}", table.name);
             // As the walk read them a row at a time.
             let element = |row: &Row| {

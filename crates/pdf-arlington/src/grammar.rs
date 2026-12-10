@@ -348,7 +348,7 @@ pub enum WrapFn {
 /// error under one is its source, which its words don't repeat:
 /// pdf-objects' `chain`, or anyhow's `{:#}`, writes both. The crate
 /// reads no file, so what a folder's read says is its reader's:
-/// pdf-lint's `grammar::load`.
+/// pdf-lint's `Model::load`.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
@@ -582,7 +582,7 @@ impl Grammar {
 
     /// The model of `files`, a table each, in any order: the tables of a
     /// checkout of upstream's `tsv/latest`, newer than the embedded one,
-    /// say, which pdf-lint's `grammar::load` reads from a folder. Each is
+    /// say, which pdf-lint's `Model::load` reads from a folder. Each is
     /// parsed whole, under no cap but its size, so they're files their
     /// caller trusts, as pdf-lint's `--model` names its user's own. No
     /// table is asked for, so files of none make a model of none, as files

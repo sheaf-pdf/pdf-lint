@@ -48,6 +48,7 @@ use pdf_objects::{Unreadable, Why};
 
 use super::content::times;
 use super::kept::Kept;
+use super::own::Own;
 use super::told::{Keyed, Told, holding};
 use super::{Finding, Graphic, Made, REFERENCES, Rule, Walk};
 use crate::object::{Object, ObjectId, Span};
@@ -329,14 +330,14 @@ impl<'a> Walk<'a> {
             false => None,
         };
         let finding = Finding {
-            object,
+            object: object.own(),
             made,
             path,
             table: table.to_string(),
             key,
             rule: Rule::ColorSpace,
             value: times(&fault.to_string(), n),
-            at,
+            at: at.own(),
             revision: None,
         };
         Told {
@@ -361,7 +362,8 @@ pub(super) mod tests {
 
     use super::*;
     use crate::bytes::{Options, WithReading};
-    use crate::check::{Hold, Made, Report, Rule, check};
+    use crate::check::own::ObjectRef;
+    use crate::check::{Hold, Made, Report, Rule, check_source as check};
     use crate::object::Dict;
 
     /// A space past the reading's bounds is told in the words of one past a
@@ -379,7 +381,10 @@ pub(super) mod tests {
     #[test]
     fn each_space_table_is_the_model_s() {
         for name in SPACES {
-            assert!(crate::grammar().table(name).is_some(), "{name}");
+            assert!(
+                crate::Model::embedded().grammar().table(name).is_some(),
+                "{name}"
+            );
         }
     }
 
@@ -595,7 +600,10 @@ pub(super) mod tests {
     #[test]
     fn each_part_table_is_the_model_s() {
         for name in PARTS {
-            assert!(crate::grammar().table(name).is_some(), "{name}");
+            assert!(
+                crate::Model::embedded().grammar().table(name).is_some(),
+                "{name}"
+            );
         }
     }
 
@@ -1066,7 +1074,7 @@ pub(super) mod tests {
         for (i, (file, n)) in families.iter().enumerate() {
             let report = report(file, &ALL);
             let named = |f: &Finding| {
-                f.object == Some(ObjectId::new(*n, 0)) && f.rule == Rule::Value && f.key == "0"
+                f.object == Some(ObjectRef::new(*n, 0)) && f.rule == Rule::Value && f.key == "0"
             };
             assert!(report.findings.iter().any(named), "family {i}: {report}");
             assert_eq!(found(file, &ALL), [], "family {i}: {report}");
@@ -1167,7 +1175,7 @@ pub(super) mod tests {
         for (file, n) in both(&process, lab).iter().zip([3, 13]) {
             let report = report(file, &ALL);
             let named = |f: &Finding| {
-                f.object == Some(ObjectId::new(n, 0)) && f.rule == Rule::Value && f.key == "0"
+                f.object == Some(ObjectRef::new(n, 0)) && f.rule == Rule::Value && f.key == "0"
             };
             assert!(report.findings.iter().any(named), "{report}");
             assert_eq!(found(file, &ALL), [], "{report}");
@@ -1258,7 +1266,7 @@ pub(super) mod tests {
             for (file, n) in files {
                 let report = report(&file, &ALL);
                 let inside = |f: &Finding| {
-                    f.object == Some(ObjectId::new(n, 0)) && f.rule != Rule::ColorSpace
+                    f.object == Some(ObjectRef::new(n, 0)) && f.rule != Rule::ColorSpace
                 };
                 assert!(
                     report.findings.iter().any(inside),
@@ -1408,7 +1416,7 @@ pub(super) mod tests {
                 "/x"
             )]
         );
-        let only = |n| Hold::Only([(ObjectId::new(n, 0), Made::Merged)].into());
+        let only = |n| Hold::Only([(ObjectRef::new(n, 0), Made::Merged)].into());
         assert_eq!(unread_spaces(&report(&locked, &only(10))).len(), 1);
         assert_eq!(unread_spaces(&report(&locked, &only(3))), []);
 
@@ -1458,7 +1466,7 @@ pub(super) mod tests {
     /// where its page is.
     #[test]
     fn a_space_s_finding_is_held_where_its_object_is() {
-        let only = |n| Hold::Only([(ObjectId::new(n, 0), Made::Merged)].into());
+        let only = |n| Hold::Only([(ObjectRef::new(n, 0), Made::Merged)].into());
         let own = spaces("/CS0 10 0 R", &[(10, "[/Indexed /DeviceRGB 1 <000000>]")]);
         let lookup = Fault::LookupLength;
         let short = told(10, "CS0", "IndexedColorSpace/3", lookup, "<000000>");

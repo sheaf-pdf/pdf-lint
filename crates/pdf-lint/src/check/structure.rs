@@ -118,6 +118,7 @@ use pdf_tokenizer::Rules;
 
 use super::content::times;
 use super::kept::{Each, Kept};
+use super::own::{ObjectRef, Own};
 use super::{Finding, MODEL, REFERENCES, Rule, Trail, Visit, Walk, checksummed, entry_at};
 use crate::bytes;
 use crate::object::{Dict, Object, ObjectId, Span};
@@ -678,7 +679,7 @@ const XMP_UNPLACED: &str = "the packet's stream isn't known";
 
 /// Why a packet isn't read: its stream's data decodes past a cap the
 /// reader reads under
-/// ([`Bounds::stream_bytes`](crate::pdf_structure::read::Bounds::stream_bytes))
+/// ([`Bounds::stream_bytes`](crate::bytes::Bounds::stream_bytes))
 /// no further than what's read of a packet, so what came may not be all of
 /// it.
 const XMP_CAPPED: &str = "a metadata stream decoded past a cap it's read under";
@@ -1012,7 +1013,10 @@ impl<'a> Walk<'a> {
         // only where it found nothing.
         let found: HashSet<(Option<ObjectId>, &'static str)> = (self.report.findings.iter())
             .filter(|f| f.revision.is_none() && MODEL.contains(&f.rule))
-            .filter_map(|f| Some((f.object, KEYS.into_iter().find(|&k| k == f.key)?)))
+            .filter_map(|f| {
+                let key = KEYS.into_iter().find(|&k| k == f.key)?;
+                Some((f.object.map(ObjectRef::id), key))
+            })
             .collect();
         let mut told = HashSet::new();
         let mut stops: Vec<_> = unread.into_iter().collect();
@@ -1041,14 +1045,14 @@ impl<'a> Walk<'a> {
             };
             let (path, table) = self.page_tree_path(place.object);
             self.report.findings.push(Finding {
-                object,
+                object: object.own(),
                 made,
                 path,
                 table,
                 key,
                 rule: Rule::PageTree,
                 value: times(&fault.to_string(), n),
-                at: place.at(),
+                at: place.at().own(),
                 revision: None,
             });
         }
@@ -1075,14 +1079,14 @@ impl<'a> Walk<'a> {
             };
             let (path, table) = self.page_tree_path(place.object);
             self.report.findings.push(Finding {
-                object,
+                object: object.own(),
                 made,
                 path,
                 table,
                 key: key.to_string(),
                 rule: Rule::Viewer,
                 value,
-                at: place.at(),
+                at: place.at().own(),
                 revision: None,
             });
         }
@@ -1192,14 +1196,14 @@ impl<'a> Walk<'a> {
                 continue;
             };
             self.report.findings.push(Finding {
-                object,
+                object: object.own(),
                 made,
                 path: root.trail.path(),
                 table: root.table.to_string(),
                 key: root.key.to_string(),
                 rule: Rule::Tree,
                 value: times(&fault.to_string(), n),
-                at: place.at(),
+                at: place.at().own(),
                 revision: None,
             });
         }
@@ -1265,14 +1269,14 @@ impl<'a> Walk<'a> {
                 };
                 for (at, value) in told {
                     self.report.findings.push(Finding {
-                        object: Some(id),
+                        object: Some(id).own(),
                         made,
                         path: path.clone(),
                         table: table.clone(),
                         key: "-".to_string(),
                         rule: Rule::Xmp,
                         value,
-                        at,
+                        at: at.own(),
                         revision: None,
                     });
                 }
@@ -1303,7 +1307,9 @@ mod tests {
     use pdf_structure::pdf_crypt::writer::{Kind, Settings};
 
     use super::super::tests::Sections;
-    use super::super::{CHECKSUM, Hold, Made, Options, Report, check, check_with_reading};
+    use super::super::{
+        CHECKSUM, Hold, Made, Options, Report, check_source as check, check_with_reading,
+    };
     use super::*;
     use crate::bytes::{self, WithReading};
     use crate::source::Document;
@@ -1582,7 +1588,7 @@ mod tests {
         let report = checked(&damaged, &ALL, &Options::default());
         let unresolved = (report.findings.iter()).filter(|f| {
             (f.rule, f.object, f.table.as_str())
-                == (Rule::Unresolved, Some(ObjectId::new(10, 0)), "Name")
+                == (Rule::Unresolved, Some(ObjectRef::new(10, 0)), "Name")
         });
         assert_eq!(unresolved.count(), 1, "{report}");
     }
@@ -1596,7 +1602,7 @@ mod tests {
             &[],
         );
         assert_eq!(found(&in_place, &ALL), [dest(1, ORDER, "(a)")]);
-        let only = |n| Hold::Only([(ObjectId::new(n, 0), Made::Built)].into());
+        let only = |n| Hold::Only([(ObjectRef::new(n, 0), Made::Built)].into());
         let mut built = dest(1, ORDER, "(a)");
         built.5 = Made::Built;
         assert_eq!(found(&in_place, &only(1)), [built]);
@@ -1676,7 +1682,7 @@ mod tests {
         let held = |ns: &[u32]| {
             Hold::Only(
                 ns.iter()
-                    .map(|&n| (ObjectId::new(n, 0), Made::Merged))
+                    .map(|&n| (ObjectRef::new(n, 0), Made::Merged))
                     .collect(),
             )
         };
@@ -1749,7 +1755,7 @@ mod tests {
         assert_eq!(found(&deep, &ALL), [bad()]);
         let report = checked(&deep, &ALL, &Options::default());
         assert_eq!(unread_trees(&report), [(DEEP, 1)], "{report}");
-        let only = |n| Hold::Only([(ObjectId::new(n, 0), Made::Merged)].into());
+        let only = |n| Hold::Only([(ObjectRef::new(n, 0), Made::Merged)].into());
         assert_eq!(found(&deep, &only(11)), [bad()]);
         let report = checked(&deep, &only(11), &Options::default());
         assert_eq!(unread_trees(&report), [], "{report}");
@@ -2172,7 +2178,7 @@ mod tests {
             let report = checked(&file, &ALL, &Options::default());
             let own = (report.findings.iter()).any(|f| {
                 (f.object, f.table.as_str(), f.key.as_str(), f.rule)
-                    == (Some(ObjectId::new(n, 0)), table, key, rule)
+                    == (Some(ObjectRef::new(n, 0)), table, key, rule)
             });
             assert!(own, "{table}/{key} {rule}: {report}");
             let told: Vec<_> = (report.findings.iter())
@@ -2193,7 +2199,7 @@ mod tests {
         let told = |file: &[u8], hold: &Hold| -> Vec<(String, Rule, String)> {
             let report = checked(file, hold, &Options::default());
             (report.findings.iter())
-                .filter(|f| f.object == Some(ObjectId::new(2, 0)))
+                .filter(|f| f.object == Some(ObjectRef::new(2, 0)))
                 .map(|f| (f.key.clone(), f.rule, f.value.clone()))
                 .collect()
         };
@@ -2308,7 +2314,7 @@ mod tests {
         let held = |ns: &[u32]| {
             Hold::Only(
                 ns.iter()
-                    .map(|&n| (ObjectId::new(n, 0), Made::Merged))
+                    .map(|&n| (ObjectRef::new(n, 0), Made::Merged))
                     .collect(),
             )
         };
@@ -2438,7 +2444,7 @@ mod tests {
         assert_eq!(page_tree_found(&deep), [again]);
         let report = checked(&deep, &ALL, &Options::default());
         assert_eq!(unread_pages(&report), [(PAGES_DEEP, 1)], "{report}");
-        let only = |n| Hold::Only([(ObjectId::new(n, 0), Made::Merged)].into());
+        let only = |n| Hold::Only([(ObjectRef::new(n, 0), Made::Merged)].into());
         let report = checked(&deep, &only(1), &Options::default());
         assert_eq!(unread_pages(&report), [(PAGES_DEEP, 1)], "{report}");
         let report = checked(&deep, &only(2), &Options::default());
@@ -2855,7 +2861,7 @@ mod tests {
                 (3, broken),
             ]),
         ];
-        let only = |n| Hold::Only([(ObjectId::new(n, 0), Made::Merged)].into());
+        let only = |n| Hold::Only([(ObjectRef::new(n, 0), Made::Merged)].into());
         for file in shapes {
             assert_eq!(viewer_found(&file, &ALL), []);
             let report = checked(&file, &ALL, &Options::default());
@@ -2875,7 +2881,7 @@ mod tests {
         let held = |ns: &[u32]| {
             Hold::Only(
                 ns.iter()
-                    .map(|&n| (ObjectId::new(n, 0), Made::Merged))
+                    .map(|&n| (ObjectRef::new(n, 0), Made::Merged))
                     .collect(),
             )
         };
@@ -3008,7 +3014,7 @@ mod tests {
             .filter(|f| f.rule == Rule::Xmp)
             .map(|f| {
                 let at = f.at.expect("an XMP finding is at bytes");
-                assert_eq!(at.stream(), Some(ObjectId::new(4, 0)), "{report}");
+                assert_eq!(at.stream(), Some(ObjectRef::new(4, 0)), "{report}");
                 (
                     f.object.map(|id| id.number),
                     f.path.clone(),
@@ -3103,7 +3109,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             stops.at,
-            Some(Span::new(Some(ObjectId::new(4, 0)), at, at + 1))
+            Some(Span::new(Some(ObjectId::new(4, 0)), at, at + 1)).own()
         );
         let clean = metadata(XMP.as_bytes(), "");
         assert_eq!(xmp_found(&clean, XMP.as_bytes(), &ALL), []);
@@ -3172,7 +3178,7 @@ mod tests {
             xmp_found(&file, deep.as_bytes(), &ALL),
             [packet_finding(ATTRIBUTE, "<a b=1/>")]
         );
-        let only = |n| Hold::Only([(ObjectId::new(n, 0), Made::Merged)].into());
+        let only = |n| Hold::Only([(ObjectRef::new(n, 0), Made::Merged)].into());
         assert_eq!(
             rows(&checked(&file, &only(4), &Options::default())).len(),
             1
@@ -3229,7 +3235,7 @@ mod tests {
                 .map(|(u, &n)| (u.column, u.table.clone(), u.key.clone(), n))
                 .collect::<Vec<_>>()
         };
-        let only = |n| Hold::Only([(ObjectId::new(n, 0), Made::Merged)].into());
+        let only = |n| Hold::Only([(ObjectRef::new(n, 0), Made::Merged)].into());
         let claims = |attributes: &str| {
             format!(
                 "<rdf:Description xmlns:pdfaid=\"http://www.aiim.org/pdfa/ns/id/\" {attributes}/>"
@@ -3360,7 +3366,7 @@ mod tests {
 
     /// Only object `n` held, as merged.
     fn only(n: u32) -> Hold {
-        Hold::Only([(ObjectId::new(n, 0), Made::Merged)].into())
+        Hold::Only([(ObjectRef::new(n, 0), Made::Merged)].into())
     }
 
     /// The `rdf:Description` tag of `xmp`, an [`XMP`] changed, as written.
@@ -3499,7 +3505,7 @@ mod tests {
         let (data, finding) = faulty();
         let off = crate::fuzz::checksum_off(std::str::from_utf8(&data).unwrap());
         let file = metadata(off.as_bytes(), "/Filter [/ASCIIHexDecode /FlateDecode]");
-        let checksums = |report: &Report| -> Vec<(Option<ObjectId>, Vec<u8>)> {
+        let checksums = |report: &Report| -> Vec<(Option<ObjectRef>, Vec<u8>)> {
             let words = CHECKSUM.to_string();
             (report.findings.iter())
                 .filter(|f| f.rule == Rule::Reader && f.value == words)
@@ -3512,7 +3518,7 @@ mod tests {
         let read = beside(&file, &bytes::Options::DEFAULT, &ALL);
         assert_eq!(xmp_of(&read, &data), [finding], "{read}");
         assert!(a3(&read) && packet_rows(&read).is_empty(), "{read}");
-        let stream = (Some(ObjectId::new(4, 0)), off.as_bytes().to_vec());
+        let stream = (Some(ObjectRef::new(4, 0)), off.as_bytes().to_vec());
         assert_eq!(checksums(&read), std::slice::from_ref(&stream), "{read}");
         let held = beside(&file, &bytes::Options::DEFAULT, &only(4));
         assert_eq!(checksums(&held), [stream]);

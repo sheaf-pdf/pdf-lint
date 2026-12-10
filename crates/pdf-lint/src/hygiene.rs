@@ -9,8 +9,8 @@
 use pdf_objects::chain;
 
 use crate::check::escapes;
-use crate::grammar::{self, Refused};
-use crate::{Allowances, Exempt, Hold};
+use crate::grammar::LoadError;
+use crate::{Allowances, Exempt, Hold, Model, OpenError, VersionError};
 
 /// Panics unless `words` are one line for a person: no control or format
 /// character, line or paragraph separator, which the text report escapes.
@@ -67,7 +67,9 @@ fn each_message_is_one_line_its_quotes_escaped_and_cut() {
         format!("Catalog\tKey\ttype\t*\t{given}\twhy"),
     ];
     for row in rows {
-        let words = chain(&Allowances::parse(&format!("# h\n{row}\n")).unwrap_err()).to_string();
+        let words =
+            chain(&Allowances::parse(&format!("# h\n{row}\n"), Model::embedded()).unwrap_err())
+                .to_string();
         assert!(
             words.starts_with(&format!("line 2: {quoted} isn't ")),
             "{words}"
@@ -76,7 +78,7 @@ fn each_message_is_one_line_its_quotes_escaped_and_cut() {
     }
     // A second row, its key and file escaped, a CR among them.
     let row = format!("Catalog\t{given}\r\ttype\t{given}\t*\twhy");
-    let error = Allowances::parse(&format!("# h\n{row}\n{row}\n")).unwrap_err();
+    let error = Allowances::parse(&format!("# h\n{row}\n{row}\n"), Model::embedded()).unwrap_err();
     let escaped = "a\\u{1b}\"\\\\u{202e}\\u{7f}b";
     assert_eq!(
         error.to_string(),
@@ -91,7 +93,11 @@ fn each_message_is_one_line_its_quotes_escaped_and_cut() {
         "# h\nCatalog\tKey\ttype\t*\t*\twhy\n# among\n",
     ];
     for text in others {
-        one_line(&Allowances::parse(text).unwrap_err().to_string());
+        one_line(
+            &Allowances::parse(text, Model::embedded())
+                .unwrap_err()
+                .to_string(),
+        );
     }
 
     // A path as given; what's wrong at it after.
@@ -99,12 +105,12 @@ fn each_message_is_one_line_its_quotes_escaped_and_cut() {
     let path = dir.path().join("allow.tsv");
     let row = format!("{given}\tKey\ttype\t*\t*\twhy");
     std::fs::write(&path, format!("# h\n{row}\n")).unwrap();
-    let words = chain(&Allowances::read(&path).unwrap_err()).to_string();
+    let words = chain(&Allowances::read(&path, Model::embedded()).unwrap_err()).to_string();
     let at = format!("{}: line 2: {quoted} isn't ", path.display());
     assert!(words.starts_with(&at), "{words}");
     one_line(&words);
     let gone = dir.path().join("gone.tsv");
-    let words = chain(&Allowances::read(&gone).unwrap_err()).to_string();
+    let words = chain(&Allowances::read(&gone, Model::embedded()).unwrap_err()).to_string();
     assert!(
         words.starts_with(&format!("reading {}: ", gone.display())),
         "{words}"
@@ -112,14 +118,21 @@ fn each_message_is_one_line_its_quotes_escaped_and_cut() {
     one_line(&words);
 
     let empty = tempfile::tempdir().unwrap();
-    let words = chain(&grammar::load(empty.path()).unwrap_err()).to_string();
+    let words = chain(&Model::load(empty.path()).unwrap_err()).to_string();
     assert_eq!(words, format!("{} has no tables", empty.path().display()));
-    for refused in [
-        Refused::Lacks {
-            table: "FileTrailer",
-        },
-        Refused::Chosen,
+    let lacks = LoadError::Lacks {
+        table: "FileTrailer",
+    };
+    one_line(&lacks.to_string());
+    // Why a file isn't checked, and a version that isn't one: words of
+    // the crate's own, with nothing of a file's in them.
+    for error in [
+        OpenError::Locked { given: false },
+        OpenError::Locked { given: true },
+        OpenError::NoUpdate,
     ] {
-        one_line(&refused.to_string());
+        one_line(&error.to_string());
     }
+    one_line(&"3.0".parse::<crate::Version>().unwrap_err().to_string());
+    one_line(&VersionError.to_string());
 }

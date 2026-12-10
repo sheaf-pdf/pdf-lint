@@ -313,7 +313,8 @@ mod tests {
     use crate::bytes;
     use crate::check::tests::{CATALOG, NO_PAGES, PAGES, Sections, Walked, not_made, walked};
     use crate::check::{
-        self, Hold, Made, Options, Report, Rule, WRITTEN_OVER, check, check_in, check_with_reading,
+        self, Hold, Made, Options, Report, Rule, WRITTEN_OVER, check_in, check_source as check,
+        check_with_reading,
     };
     use crate::object::{Str, Value};
     use crate::source::RevisionEnd;

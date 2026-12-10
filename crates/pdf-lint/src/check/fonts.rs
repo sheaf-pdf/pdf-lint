@@ -74,6 +74,7 @@ use unicode_script::{Script, UnicodeScript};
 
 use super::content::times;
 use super::kept::Kept;
+use super::own::Own;
 use super::told::{Keyed, Told, holding, written_at};
 use super::{Finding, Graphic, Made, NESTING, REFERENCES, Rule, Walk};
 use crate::object::{Dict, Object, ObjectId, Span, Value};
@@ -652,14 +653,14 @@ impl<'a> Walk<'a> {
             _ => None,
         };
         let finding = Finding {
-            object,
+            object: object.own(),
             made,
             path,
             table: table.to_string(),
             key,
             rule: Rule::Font,
             value: times(&fault.to_string(), n),
-            at,
+            at: at.own(),
             revision: None,
         };
         Told {
@@ -690,7 +691,8 @@ mod tests {
 
     use super::*;
     use crate::bytes::{self, ByteSource, Options, WithReading};
-    use crate::check::{Hold, Made, Report, Rule, check};
+    use crate::check::own::ObjectRef;
+    use crate::check::{Hold, Made, Report, Rule, check_source as check};
     use crate::source::Document;
     use crate::version::Version;
 
@@ -756,7 +758,10 @@ mod tests {
     #[test]
     fn each_font_table_is_the_model_s() {
         for name in FONTS {
-            assert!(crate::grammar().table(name).is_some(), "{name}");
+            assert!(
+                crate::Model::embedded().grammar().table(name).is_some(),
+                "{name}"
+            );
         }
     }
 
@@ -1434,7 +1439,10 @@ mod tests {
     #[test]
     fn each_part_table_is_the_model_s() {
         for name in PARTS {
-            assert!(crate::grammar().table(name).is_some(), "{name}");
+            assert!(
+                crate::Model::embedded().grammar().table(name).is_some(),
+                "{name}"
+            );
         }
     }
 
@@ -2312,7 +2320,7 @@ mod tests {
                 "/A"
             )]
         );
-        let only = |n| Hold::Only([(ObjectId::new(n, 0), Made::Merged)].into());
+        let only = |n| Hold::Only([(ObjectRef::new(n, 0), Made::Merged)].into());
         assert_eq!(unread_fonts(&report(&locked, &only(4))).len(), 1);
         assert_eq!(unread_fonts(&report(&locked, &only(3))), []);
 
@@ -2442,7 +2450,7 @@ mod tests {
     /// where its page is.
     #[test]
     fn a_font_s_finding_is_held_where_its_object_is() {
-        let only = |n| Hold::Only([(ObjectId::new(n, 0), Made::Merged)].into());
+        let only = |n| Hold::Only([(ObjectRef::new(n, 0), Made::Merged)].into());
         let short = "/FirstChar 32 /LastChar 34 /Widths [500 500]";
         let font = calibri("TrueType", short);
         let own = fonts("1.7", "/F1 4 0 R", &[(4, &font), DESCRIPTOR]);

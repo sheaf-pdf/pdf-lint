@@ -69,6 +69,7 @@ use pdf_objects::limits::Bounds;
 
 use super::content::times;
 use super::kept::Kept;
+use super::own::Own;
 use super::told::Told;
 use super::{
     Finding, Hold, Linearized, Made, Rule, Walk, entry_at, first_object, linearization, object_path,
@@ -591,7 +592,7 @@ impl<'a> Walk<'a> {
         };
         let at = revisions.get(1).map_or(0, |r| r.at);
         self.report.findings.push(Finding {
-            object: self.trailer_id,
+            object: self.trailer_id.own(),
             made,
             path: "trailer".to_string(),
             table: table.to_string(),
@@ -600,7 +601,7 @@ impl<'a> Walk<'a> {
             value: format!(
                 "the file was linearized as first written, its first {len} bytes; the update after it, its section at byte {at}, voids that: it's read as an ordinary file (ISO 32000-2, F.1, Table F.1)"
             ),
-            at: written.at(),
+            at: written.at().own(),
             revision: None,
         });
     }
@@ -665,14 +666,14 @@ impl<'a> Walk<'a> {
                 continue;
             }
             let finding = Finding {
-                object,
+                object: object.own(),
                 made,
                 path: object_path(id),
                 table: TABLE.to_string(),
                 key,
                 rule: Rule::Linearization,
                 value: times(&fault.to_string(), n),
-                at: at.at(),
+                at: at.at().own(),
                 revision,
             };
             if whose == Whose::First || !of_the_model(&fault) {
@@ -729,7 +730,8 @@ mod tests {
     use crate::bytes::{self, WithReading};
     use std::collections::BTreeMap;
 
-    use crate::check::{Hold, Made, Options, Report, check, check_with_reading};
+    use crate::check::own::{self, ObjectRef};
+    use crate::check::{Hold, Made, Options, Report, check_source as check, check_with_reading};
 
     fn r(n: u32) -> Object {
         Object::reference(n)
@@ -829,7 +831,7 @@ mod tests {
     fn told(report: &Report) -> Vec<(&str, &str, Option<Span>)> {
         (report.findings.iter())
             .filter(|f| f.rule == Rule::Linearization)
-            .map(|f| (f.key.as_str(), f.value.as_str(), f.at))
+            .map(|f| (f.key.as_str(), f.value.as_str(), f.at.map(own::Span::lower)))
             .collect()
     }
 
@@ -1003,11 +1005,16 @@ mod tests {
                 .filter(|f| f.rule == Rule::Linearization)
                 .inspect(|f| {
                     assert_eq!(
-                        (f.object, f.path.as_str(), f.table.as_str(), f.made),
+                        (
+                            f.object.map(ObjectRef::id),
+                            f.path.as_str(),
+                            f.table.as_str(),
+                            f.made
+                        ),
                         (Some(dict), "7 0 R", TABLE, Made::Merged)
                     );
                 })
-                .map(|f| (f.key.clone(), f.value.clone(), f.at))
+                .map(|f| (f.key.clone(), f.value.clone(), f.at.map(own::Span::lower)))
                 .collect()
         };
         let one = |key: &str, value: &str, bytes: Option<Span>| {
@@ -1085,7 +1092,11 @@ mod tests {
             .find(|f| f.value.starts_with("the page table has the first page at"))
             .expect("the first page's place");
         assert_eq!(position.key, "H");
-        assert_eq!(position.at, Some(Span::new(None, 639, 640)), "{report}");
+        assert_eq!(
+            position.at.map(own::Span::lower),
+            Some(Span::new(None, 639, 640)),
+            "{report}"
+        );
     }
 
     /// What's wrong with one of the dictionary's values is at that key,
@@ -1167,7 +1178,7 @@ mod tests {
                 .expect("the first page's place");
             assert_eq!(position.key, "H", "{h}");
             assert_eq!(
-                position.at,
+                position.at.map(own::Span::lower),
                 Some(Span::new(None, object, object + 1)),
                 "{h}: {report}"
             );
@@ -1245,7 +1256,7 @@ mod tests {
         let file = linearized(&three_pages(), &[]);
         let model = |report: &Report| -> Vec<(String, String, Rule)> {
             (report.findings.iter())
-                .filter(|f| f.object == Some(ObjectId::new(7, 0)))
+                .filter(|f| f.object == Some(ObjectRef::new(7, 0)))
                 .map(|f| (f.table.clone(), f.key.clone(), f.rule))
                 .collect()
         };
@@ -1292,7 +1303,7 @@ mod tests {
         );
         let read = WithReading::new(&file[..], &bytes::Options::DEFAULT).unwrap();
         let only = |id: ObjectId| {
-            let hold = Hold::Only([(id, Made::Built)].into());
+            let hold = Hold::Only([(id.own(), Made::Built)].into());
             check_with_reading(&read, &hold, &Options::default())
         };
         let dict = only(ObjectId::new(7, 0));
@@ -1518,7 +1529,14 @@ mod tests {
             .filter(|f| f.rule == Rule::Updated)
             .map(|f| {
                 let (path, table, key) = (f.path.as_str(), f.table.as_str(), f.key.as_str());
-                (f.object, path, table, key, f.made, f.value.as_str())
+                (
+                    f.object.map(ObjectRef::id),
+                    path,
+                    table,
+                    key,
+                    f.made,
+                    f.value.as_str(),
+                )
             })
             .collect()
     }
@@ -1565,7 +1583,10 @@ mod tests {
         );
         assert_eq!(voided(&report), [found], "{report}");
         let finding = report.findings.iter().find(|f| f.rule == Rule::Updated);
-        assert_eq!(finding.unwrap().at, trailer.object.at());
+        assert_eq!(
+            finding.unwrap().at.map(own::Span::lower),
+            trailer.object.at()
+        );
         assert_eq!(told(&report), [], "{report}");
         let rules: Vec<_> = report.findings.iter().map(|f| f.rule).collect();
         assert_eq!(rules, [Rule::Updated], "{report}");
@@ -1638,7 +1659,7 @@ mod tests {
             .map(|f| f.object);
         assert_eq!(
             unreached.collect::<Vec<_>>(),
-            [Some(ObjectId::new(hint, 0))],
+            [Some(ObjectRef::new(hint, 0))],
             "{report}"
         );
     }
@@ -1677,7 +1698,10 @@ mod tests {
             [(None, Some(1), path.as_str(), "E", Made::Merged)],
             "{report}"
         );
-        assert_eq!(report.findings[1].at, entry(&file, "/E 123"));
+        assert_eq!(
+            report.findings[1].at.map(own::Span::lower),
+            entry(&file, "/E 123")
+        );
         assert_eq!(voided(&report).len(), 1, "{report}");
         assert_eq!(report.linearized, Some(Linearized::Updated { held: false }));
         let unreached = (report.findings.iter())
@@ -1687,7 +1711,7 @@ mod tests {
         let unreached: Vec<_> = unreached.collect();
         assert_eq!(
             unreached,
-            [Some(ObjectId::new(dict, 0)), Some(ObjectId::new(hint, 0))],
+            [Some(ObjectRef::new(dict, 0)), Some(ObjectRef::new(hint, 0))],
             "{report}"
         );
         // Held by the number alone, as built, or the update's objects: none
@@ -1697,9 +1721,13 @@ mod tests {
             .update()
             .cloned()
             .unwrap();
-        let theirs = update.objects.iter().map(|&id| (id, Made::Built)).collect();
+        let theirs = update
+            .objects
+            .iter()
+            .map(|&id| (id.own(), Made::Built))
+            .collect();
         for hold in [
-            Hold::Only([(ObjectId::new(dict, 0), Made::Built)].into()),
+            Hold::Only([(ObjectRef::new(dict, 0), Made::Built)].into()),
             Hold::Only(theirs),
         ] {
             let report = check_with_reading(&read, &hold, &Options::default());
@@ -1828,7 +1856,13 @@ mod tests {
             .update()
             .cloned()
             .unwrap();
-        let hold = Hold::Only(update.objects.iter().map(|&id| (id, Made::Built)).collect());
+        let hold = Hold::Only(
+            update
+                .objects
+                .iter()
+                .map(|&id| (id.own(), Made::Built))
+                .collect(),
+        );
         let read = WithReading::new(&once[..], &bytes::Options::DEFAULT).unwrap();
         let report = check_with_reading(&read, &hold, &Options::default());
         assert_eq!(voided(&report).len(), 1, "{report}");
@@ -1861,7 +1895,7 @@ mod tests {
         let generation = |report: &Report| -> Vec<Option<Span>> {
             (report.findings.iter())
                 .filter(|f| f.value.contains("at generation 1"))
-                .map(|f| f.at)
+                .map(|f| f.at.map(own::Span::lower))
                 .collect()
         };
         let before = checked_with(&file, &asked);
@@ -2010,7 +2044,7 @@ mod tests {
         let placed = |report: &Report| -> Vec<Option<Span>> {
             (report.findings.iter())
                 .filter(|f| f.value.starts_with(&words))
-                .map(|f| f.at)
+                .map(|f| f.at.map(own::Span::lower))
                 .collect()
         };
         let before = checked_with(&file, &asked);

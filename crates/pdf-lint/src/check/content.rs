@@ -177,6 +177,7 @@ use pdf_objects::limits::Bounds;
 use pdf_objects::{Resolve, Triage, Unreadable};
 use pdf_structure::pdf_filters;
 
+use super::own::Own;
 use super::{Finding, Made, Rule, Step, Trail, Visit, Walk, checksummed, word};
 use crate::bytes;
 use crate::object::{Dict, Object, ObjectId, Span, Value};
@@ -1471,14 +1472,14 @@ impl<'a> Walk<'a> {
                     object: entry.value(),
                 });
                 self.report.findings.push(Finding {
-                    object: Some(object),
+                    object: Some(object).own(),
                     made,
                     path: trail.path(),
                     table: "Resource".to_string(),
                     key: key.clone(),
                     rule: Rule::Unused,
                     value: format!("/{}", word(name)),
-                    at: entry.key_at().or(entry.value().at()),
+                    at: entry.key_at().or(entry.value().at()).own(),
                     revision: None,
                 });
             }
@@ -1607,14 +1608,14 @@ impl<'a> Walk<'a> {
             None => (holder.table.to_string(), way_key(way)),
         };
         self.report.findings.push(Finding {
-            object: Some(stream),
+            object: Some(stream).own(),
             made,
             path: path(holder, way),
             table,
             key,
             rule,
             value,
-            at: Some(Span::new(Some(stream), at.start, at.end)),
+            at: Some(Span::new(Some(stream), at.start, at.end)).own(),
             revision: None,
         });
     }
@@ -1945,10 +1946,11 @@ mod tests {
 
     use pdf_content_streams::{Balance, ErrorKind, MarkedNest, Properties};
 
-    use super::super::{CONTENT_BUDGET, Options, Report, TOKEN, Unchecked, check};
+    use super::super::{CONTENT_BUDGET, Options, Report, TOKEN, Unchecked, check_source as check};
     use super::*;
     use crate::bytes::Fault;
     use crate::bytes::WithReading;
+    use crate::check::own::ObjectRef;
     use crate::check::{Hold, Made};
     use crate::source::{Facts, Record, Revision, Source, Trailer, Unread};
     use crate::version::Version;
@@ -2186,7 +2188,7 @@ mod tests {
             (10, stream("", "q Q")),
             (11, stream("", "q Q")),
         ]);
-        let hold = Hold::Only([(ObjectId::new(3, 0), Made::Built)].into());
+        let hold = Hold::Only([(ObjectRef::new(3, 0), Made::Built)].into());
         let mut asked: Vec<ObjectId> = (asked(&file(&objects), &hold, None).into_iter())
             .map(|(id, _)| id)
             .collect();
@@ -2285,7 +2287,7 @@ mod tests {
             .filter(|f| counted(f.rule, &f.key))
             .map(|f| {
                 let at = f.at.unwrap();
-                let data = opened.decoded_within(at.stream().unwrap(), usize::MAX);
+                let data = opened.decoded_within(at.stream().unwrap().id(), usize::MAX);
                 let data = data.unwrap().or_else(checksummed).unwrap();
                 let bytes = String::from_utf8_lossy(&data[at.start()..at.end()]).into_owned();
                 let object = f.object.unwrap().number;
@@ -2465,14 +2467,14 @@ mod tests {
             [
                 (
                     Rule::Balance,
-                    Some(ObjectId::new(31, 0)),
+                    Some(ObjectRef::new(31, 0)),
                     "Root/Pages/Resources/Font/T3/CharProcs/a",
                     "FontType3",
                     "a"
                 ),
                 (
                     Rule::Balance,
-                    Some(ObjectId::new(21, 0)),
+                    Some(ObjectRef::new(21, 0)),
                     "Root/Pages/Resources/Pattern/P",
                     "PatternType1",
                     "-"
@@ -3318,7 +3320,7 @@ mod tests {
             let file = file(&objects);
             let opened = WithReading::new(&file[..], &bytes::Options::DEFAULT).unwrap();
             let hold = match held {
-                Some(n) => Hold::Only([(ObjectId::new(n, 0), Made::Merged)].into()),
+                Some(n) => Hold::Only([(ObjectRef::new(n, 0), Made::Merged)].into()),
                 None => Hold::All(Made::Merged),
             };
             check(&opened, &hold, &Options::default())
@@ -3364,7 +3366,7 @@ mod tests {
             let hold = Hold::Only(
                 objects
                     .iter()
-                    .map(|&(n, made)| (ObjectId::new(n, 0), made))
+                    .map(|&(n, made)| (ObjectRef::new(n, 0), made))
                     .collect(),
             );
             let found: Vec<_> = (found_held(&file, &hold).into_iter())
@@ -3464,7 +3466,7 @@ mod tests {
             not_checked(&all, Some(5)),
             (vec![unchecked(DECODE), unchecked(BUDGET)], 0)
         );
-        let second = Hold::Only([(ObjectId::new(4, 0), Made::Built)].into());
+        let second = Hold::Only([(ObjectRef::new(4, 0), Made::Built)].into());
         assert_eq!(not_checked(&second, None), (vec![], 1));
         assert_eq!(not_checked(&second, Some(5)), (vec![unchecked(BUDGET)], 0));
         // The column `-`.
@@ -3538,10 +3540,11 @@ mod tests {
         assert!(hex.ends_with(b">") && hex.len() > 2 * content.len());
         let checksum = "its data doesn't decode cleanly through /FlateDecode: \
                         the Adler-32 checksum doesn't match";
-        let ten = Some(ObjectId::new(10, 0));
+        let ten = Some(ObjectRef::new(10, 0));
+        let data = data.own();
         let once = vec![(ten, Made::Merged, checksum.to_string(), data)];
         assert_eq!(reader(&Hold::All(Made::Merged)), (once, 2, 0));
-        let only = |n, made| Hold::Only([(ObjectId::new(n, 0), made)].into());
+        let only = |n, made| Hold::Only([(ObjectRef::new(n, 0), made)].into());
         let built = vec![(ten, Made::Built, checksum.to_string(), data)];
         assert_eq!(reader(&only(10, Made::Built)), (built, 2, 0));
         assert_eq!(reader(&only(3, Made::Built)), (vec![], 1, 0));
@@ -3606,7 +3609,7 @@ mod tests {
             (told, report.content, not_made(&report, why))
         };
         let row = vec![("PageObject".to_string(), "Contents".to_string(), 1)];
-        let ten = Some(ObjectId::new(10, 0));
+        let ten = Some(ObjectRef::new(10, 0));
         for (contents, want) in [
             ("10 0 R", (vec![ten], 1, vec![])),
             ("[10 0 R 11 0 R]", (vec![], 0, row.clone())),
@@ -3724,7 +3727,7 @@ mod tests {
                 let bytes = match f.at {
                     Some(at) => match at.stream() {
                         Some(id) => {
-                            let data = opened.decoded_within(id, usize::MAX).unwrap();
+                            let data = opened.decoded_within(id.id(), usize::MAX).unwrap();
                             let data = data.or_else(checksummed).unwrap();
                             data[at.start()..at.end()].to_vec()
                         }
@@ -3969,7 +3972,7 @@ mod tests {
             assert_eq!(found, [], "{report}");
             assert_eq!(not_made(&report, UNREAD), unread, "{report}");
             // Held by that object alone, as merged.
-            let only = Hold::Only([(ObjectId::new(40, 0), Made::Built)].into());
+            let only = Hold::Only([(ObjectRef::new(40, 0), Made::Built)].into());
             let report = check(&opened, &only, &Options::default());
             assert_eq!(not_made(&report, UNREAD), unread, "{report}");
             assert_eq!(report.content, 1, "{report}");
@@ -4077,7 +4080,7 @@ mod tests {
         assert_eq!((found, report.content), (vec![], 0), "{report}");
         let row = [("PageObject".to_string(), "Contents".to_string(), 1)];
         assert_eq!(not_made(&report, SPACES), row, "{report}");
-        let other = Hold::Only([(ObjectId::new(40, 0), Made::Built)].into());
+        let other = Hold::Only([(ObjectRef::new(40, 0), Made::Built)].into());
         let report = check(&opened, &other, &Options::default());
         assert_eq!(not_made(&report, SPACES), [], "{report}");
         // Read: a space that doesn't parse, and content with no `BI`.
@@ -4126,7 +4129,7 @@ mod tests {
         // Held by the object that doesn't read alone, as merged.
         let file = resourced("/Resources 40 0 R", image(), &[(40, &capped)]);
         let opened = WithReading::new(&file[..], &bytes::Options::DEFAULT).unwrap();
-        let only = Hold::Only([(ObjectId::new(40, 0), Made::Built)].into());
+        let only = Hold::Only([(ObjectRef::new(40, 0), Made::Built)].into());
         let report = check(&opened, &only, &Options::default());
         assert_eq!(not_made(&report, SPACES), row, "{report}");
         // Read: resources that don't parse, and content with no `BI`.
@@ -4413,7 +4416,7 @@ mod tests {
             };
             let hold = Hold::Only(
                 held.iter()
-                    .map(|&(n, made)| (ObjectId::new(n, 0), made))
+                    .map(|&(n, made)| (ObjectRef::new(n, 0), made))
                     .collect(),
             );
             let report = check(&opened, &hold, &options);

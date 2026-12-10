@@ -666,6 +666,7 @@ dependencies = [
  "thiserror",
  "unicode-properties",
  "unicode-script",
+ "zeroize",
 ]
 
 [[package]]

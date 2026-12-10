@@ -159,11 +159,11 @@ cargo install --locked --path crates/pdf-lint
 
 Depend on `pdf-lint` with `default-features = false` to omit CLI-only dependencies (`clap`, `serde`, `serde_json`, `anyhow`):
 
-- **`pdf_lint::check(&source, &hold, &options)`** validates the objects `hold` names in any `pdf_structure::Source` implementation (such as an in-memory `Document`), and the content, font, and metadata streams it gives decoded.
-- **`pdf_lint::check_with_reading(&file, &hold, &options)`** additionally inspects historical revision prefixes and Annex F linearization using `pdf_structure::WithReading`.
-- **`pdf_lint::pdf_structure`**, **`pdf_lint::pdf_objects`**, and **`pdf_lint::pdf_arlington`** re-export the crates whose types these take and give, at the exact alpha versions `pdf-lint` uses: a `pdf-lint` release that takes a new alpha of one is a minor one, so name them through these re-exports, or at those versions.
-- **`Report::since`**, **`Report::by_path`**, and **`Report::beyond`** provide programmatic baseline and incremental filtering.
-- **`use_model(pdf_lint::grammar::load(dir)?)`** overrides the embedded Arlington grammar before the first check runs, with the model in a `tsv/latest` folder, which `grammar::load` reads (a `grammar::LoadError` where it doesn't load).
+- **`pdf_lint::check(&data, &hold, &options)`** validates a file from its bytes: it reads them by ISO 32000-2's rules, opens an encrypted file with `Options::passwords`, and checks the objects `hold` names with their content, font, and metadata streams, historical revision prefixes, and Annex F linearization. A file that isn't checked is an `OpenError` (`Locked`, or `NoUpdate`).
+- **`Options::last_update`** holds what the newest incremental update wrote and gives the revision before it as `Report::before`; **`Report::since`**, **`Report::by_path`**, and **`Report::beyond`** provide programmatic baseline and incremental filtering.
+- **`Model::load(dir)?`** reads the model in a `tsv/latest` folder (a `grammar::LoadError` where it doesn't load) for **`Options::model`**, in place of the embedded one, `Model::embedded()`; any number of models may be used in one process, each check against the one its options name.
+- **`Snippets::new(&data, &options)`** gives the bytes each finding is at, as the text report shows them.
+- The API is `pdf-lint`'s own alone: it re-exports no crate and names no other crate's type (an object is an `ObjectRef`, a version a `Version`, a place a `Span`), so a new version of a crate it's built on changes nothing a dependent names. To read a file's objects or the model's rows directly, depend on [pdf-structure](https://github.com/sheaf-pdf/pdf-lint/tree/main/crates/pdf-structure), [pdf-objects](https://github.com/sheaf-pdf/pdf-lint/tree/main/crates/pdf-objects), or [pdf-arlington](https://github.com/sheaf-pdf/pdf-lint/tree/main/crates/pdf-arlington) by name.
 
 ## Embedded Arlington Model & Corrections
 

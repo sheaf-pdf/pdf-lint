@@ -15,7 +15,7 @@ env:
 
 # Each step runs a recipe from the justfile, so `just ci` locally checks the
 # same things, but `structure-windows`'s, which is cargo's on Windows, and
-# `semver`'s, which needs cargo-semver-checks.
+# `semver`'s, which needs cargo-semver-checks and cargo-public-api.
 jobs:
   check:
     name: Rust checks
@@ -228,7 +228,11 @@ jobs:
   # the Rust toolchain whose rustdoc JSON format it reads. Release-line crates
   # (`pdf-tokenizer`, `pdf-lint`) are held to semver; alpha crates are held by
   # `justfile`'s `_semver` so a published alpha version may not move its API,
-  # while an unpublished next alpha passes.
+  # while an unpublished next alpha passes. And pdf-lint's API as it is in the
+  # checkout held to the list of it in `crates/pdf-lint/api.txt`, and to
+  # naming no other crate's items (`just api`): cargo-public-api, pinned,
+  # reads the rustdoc JSON of the nightly the justfile's `api_toolchain`
+  # names, the one `fuzz.yml` pins, so the two move together.
   semver:
     name: Published API
     runs-on: ubuntu-latest
@@ -236,11 +240,18 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      # The nightly first, so that 1.99, installed second, stays the default
+      # toolchain, while `cargo +nightly-2026-10-16` reaches the nightly.
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly-2026-10-16
       - uses: dtolnay/rust-toolchain@1.99
       - uses: taiki-e/install-action@v2
         with:
-          tool: cargo-semver-checks@0.51.0
+          tool: cargo-semver-checks@0.51.0,cargo-public-api@0.52.0
       - uses: extractions/setup-just@v4
+      - name: pdf-lint's API, listed
+        run: just api
       - name: pdf-tokenizer
         run: just tokenizer-semver
       - name: pdf-objects
