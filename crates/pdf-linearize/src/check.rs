@@ -75,7 +75,7 @@ pub use facts::{
     Attribute, Extent, Facts, FirstObject, HintData, HintFacts, PageFacts, Raw, RowEntry, RowFacts,
     SectionFacts, Unread, UnreadParts,
 };
-pub use finding::{DictKey, Finding, Grade, KeyName, Place};
+pub use finding::{DictKey, Finding, FindingKind, Grade, KeyName, Place};
 
 use pdf_objects::limits::Budget;
 

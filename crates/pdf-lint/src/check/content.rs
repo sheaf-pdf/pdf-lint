@@ -168,17 +168,17 @@ use std::ops::Range;
 use std::ptr;
 use std::rc::Rc;
 
-use pdf_content_streams::fault::{Fault, Sink};
+use pdf_content_streams::fault::{Fault, FaultKind, Sink};
 use pdf_content_streams::{
-    CodedEnds, Concat, Error, Join, Operand, Operands, Operation, Operations, Operator, ResCx,
-    ResKind, State, Type,
+    CodedEnds, Concat, Error, ErrorKind, Join, Operand, Operands, Operation, Operations, Operator,
+    ResCx, ResKind, State, Type,
 };
 use pdf_objects::limits::Bounds;
 use pdf_objects::{Resolve, Triage, Unreadable};
 use pdf_structure::pdf_filters;
 
 use super::own::Own;
-use super::{Finding, Made, Rule, Step, Trail, Visit, Walk, checksummed, word};
+use super::{Code, Finding, Made, Rule, Step, Trail, Visit, Walk, checksummed, word};
 use crate::bytes;
 use crate::object::{Dict, Object, ObjectId, Span, Value};
 
@@ -511,6 +511,113 @@ enum Read {
     NoData,
 }
 
+/// What the check does with a kind of pdf-content-streams' fault, a place
+/// ISO 32000-2 reads content otherwise ([`placement`]), or of its error, what
+/// stops a read ([`stop_placement`]). The check finds every kind a read of
+/// its own tells, whichever it is, so nothing it does turns on a kind's
+/// placement: it's what the tests and the fuzz target hold a kind, and the
+/// codes a finding can have, to.
+#[cfg(any(test, fuzzing))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Placement {
+    /// A place ISO 32000-2 reads the content otherwise than PDFium does: a
+    /// [`Rule::Content`] finding, each kind once in each of a unit's
+    /// streams, its code `content/` and the kind's name.
+    Otherwise,
+    /// What stops content being read: a [`Rule::Content`] finding, the
+    /// content read no further, its code `content/stop/` and the kind's
+    /// name, as a name may be a fault's too.
+    Stops,
+    /// Not told: what stops pdf-content-streams' own pass over marked
+    /// content, which the check doesn't make, counting `BMC`, `BDC` and
+    /// `EMC` itself ([`Rule::Marked`]).
+    Unread,
+    /// A kind no arm of [`placement`] or [`stop_placement`] names, which a
+    /// test fails on: found as the rest are.
+    Unplaced,
+}
+
+/// What the check does with `kind`, each kind of pdf-content-streams'
+/// faults named: one its list gains is [`Placement::Unplaced`] until it's
+/// named here.
+#[cfg(any(test, fuzzing))]
+pub(super) fn placement(kind: FaultKind) -> Placement {
+    use FaultKind as K;
+    match kind {
+        K::Number
+        | K::OutOfRange
+        | K::HexString
+        | K::Name
+        | K::StringCr
+        | K::Long
+        | K::Closer
+        | K::Brace
+        | K::HighByte
+        | K::Keyword
+        | K::Key
+        | K::NoValue
+        | K::NestedArray
+        | K::NoDict
+        | K::Across
+        | K::Trailing
+        | K::EscapedKey
+        | K::Abbreviation
+        | K::ImageLength
+        | K::AfterId
+        | K::BeforeEi
+        | K::DictEnd
+        | K::LoneBi => Placement::Otherwise,
+        _ => Placement::Unplaced,
+    }
+}
+
+/// What the check does with `kind` of what stops a read, each kind of
+/// pdf-content-streams' errors named: one its list gains is
+/// [`Placement::Unplaced`] until it's named here.
+#[cfg(any(test, fuzzing))]
+pub(super) fn stop_placement(kind: ErrorKind) -> Placement {
+    use ErrorKind as K;
+    match kind {
+        K::String
+        | K::HexString
+        | K::Array
+        | K::Dict
+        | K::InlineImage
+        | K::Depth
+        | K::Operands
+        | K::InlineImageSize
+        | K::ImageEnds => Placement::Stops,
+        K::Marked | K::Emc | K::MarkedSize => Placement::Unread,
+        _ => Placement::Unplaced,
+    }
+}
+
+/// The code of a finding of `kind`, a place ISO 32000-2 reads content
+/// otherwise: `content/` and the kind's name.
+fn code(kind: FaultKind) -> Code {
+    Code::kind(Rule::Content, kind.name())
+}
+
+/// The code of a finding of `kind`, what stops content being read:
+/// `content/stop/` and the kind's name.
+fn stop_code(kind: ErrorKind) -> Code {
+    Code::stop(Rule::Content, kind.name())
+}
+
+/// The code of a finding of `kind`, where the check makes one
+/// ([`placement`]).
+#[cfg(any(test, fuzzing))]
+pub(super) fn found(kind: FaultKind) -> Option<Code> {
+    (placement(kind) != Placement::Unread).then(|| code(kind))
+}
+
+/// The code of a finding of `kind`, what stops a read, where the check
+/// makes one ([`stop_placement`]).
+#[cfg(any(test, fuzzing))]
+pub(super) fn found_stop(kind: ErrorKind) -> Option<Code> {
+    (stop_placement(kind) != Placement::Unread).then(|| stop_code(kind))
+}
+
 /// A kind of fault, as it's told in one of a unit's streams: the first of
 /// it there, where it is, and how many times it's told there.
 struct Told<'c> {
@@ -548,9 +655,9 @@ impl<'c> Faults<'c> {
     /// `count` more of `fault`'s kind in the stream `at` starts in, `fault`
     /// at `at` its first there if none of the kind there starts before it.
     fn add(&mut self, at: Range<usize>, fault: Fault<'c>, count: usize) {
-        let (kind, stream) = (mem::discriminant(&fault), self.content.pos(at.start).stream);
-        let kept = (self.told.iter_mut())
-            .find(|told| told.stream == stream && mem::discriminant(&told.fault) == kind);
+        let (kind, stream) = (fault.kind(), self.content.pos(at.start).stream);
+        let kept =
+            (self.told.iter_mut()).find(|told| told.stream == stream && told.fault.kind() == kind);
         if let Some(told) = kept {
             told.count += count;
             if at.start < told.at.start {
@@ -1047,7 +1154,9 @@ struct Found {
     operands: Vec<(Range<usize>, String)>,
     /// Each with the category its name lacks from, none for how many more.
     resource: Vec<(Range<usize>, String, Option<ResKind>)>,
-    content: Vec<(Range<usize>, String)>,
+    /// Each with its code: a kind of fault's, of what stops the read's, or
+    /// the rule's alone for how many more.
+    content: Vec<(Range<usize>, String, Code)>,
     /// Whether reading stopped before the end.
     stopped: bool,
 }
@@ -1202,15 +1311,25 @@ fn pass(
         placed.add((Placed::Ends(state), stream(&at)), at, || ends);
     }
     faults.merge(inside);
-    let mut found: Vec<(Range<usize>, String)> = (faults.told.into_iter())
-        .map(|told| (told.at, times(&told.fault.to_string(), told.count)))
+    let mut found: Vec<(Range<usize>, String, Code)> = (faults.told.into_iter())
+        .map(|told| {
+            let value = times(&told.fault.to_string(), told.count);
+            (told.at, value, code(told.fault.kind()))
+        })
         .collect();
     if let Some(error) = stop {
+        // What stops this read is never what stops marked content's own.
+        #[cfg(any(test, fuzzing))]
+        assert_ne!(stop_placement(error.kind), Placement::Unread, "{error}");
         let value = format!("{}: content is read no further", error.kind);
-        found.push((error.at..content.bytes().len(), value));
+        let at = error.at..content.bytes().len();
+        found.push((at, value, stop_code(error.kind)));
     }
-    found.sort_by_key(|(at, _)| at.start);
-    found.extend(faults.past.map(|at| (at, more(faults.more))));
+    found.sort_by_key(|(at, ..)| at.start);
+    let past = faults
+        .past
+        .map(|at| (at, more(faults.more), Code::of(Rule::Content)));
+    found.extend(past);
     Found {
         balance: saved.told(
             stopped,
@@ -1410,16 +1529,17 @@ impl<'a> Walk<'a> {
             ];
             for (rule, found) in rules {
                 for (at, value) in found {
+                    let rule = (rule, Code::of(rule));
                     self.found_in(holder, unit, &content, written, rule, at, value, None);
                 }
             }
             for (at, value, kind) in found.resource {
                 let key = kind.map_or_else(|| "-".to_string(), category_key);
-                let rule = Rule::Resource;
+                let rule = (Rule::Resource, Code::of(Rule::Resource));
                 self.found_in(holder, unit, &content, written, rule, at, value, Some(key));
             }
-            for (at, value) in found.content {
-                let rule = Rule::Content;
+            for (at, value, code) in found.content {
+                let rule = (Rule::Content, code);
                 self.found_in(holder, unit, &content, written, rule, at, value, None);
             }
             for why in untold {
@@ -1478,6 +1598,7 @@ impl<'a> Walk<'a> {
                     table: "Resource".to_string(),
                     key: key.clone(),
                     rule: Rule::Unused,
+                    code: Code::of(Rule::Unused),
                     value: format!("/{}", word(name)),
                     at: entry.key_at().or(entry.value().at()).own(),
                     revision: None,
@@ -1573,11 +1694,11 @@ impl<'a> Walk<'a> {
         Lookup::In(found)
     }
 
-    /// A finding of `rule`, `value`, at `at` in `unit`'s `content`, told as
-    /// `holder`'s: in the stream it starts in, at its bytes in that
-    /// stream's data, made as the holder is, else as that stream is, else as
-    /// the unit's first held stream, else `written`, merged where it's held
-    /// by its resources alone.
+    /// A finding of `rule`, with its code, `value`, at `at` in `unit`'s
+    /// `content`, told as `holder`'s: in the stream it starts in, at its
+    /// bytes in that stream's data, made as the holder is, else as that
+    /// stream is, else as the unit's first held stream, else `written`,
+    /// merged where it's held by its resources alone.
     /// Its table and key the holder's, or for a name of a `category` of
     /// resources, `Resource` and the category.
     #[allow(clippy::too_many_arguments)]
@@ -1587,7 +1708,7 @@ impl<'a> Walk<'a> {
         unit: &Unit<'a>,
         content: &Concat,
         written: Option<Made>,
-        rule: Rule,
+        (rule, code): (Rule, Code),
         at: Range<usize>,
         value: String,
         category: Option<String>,
@@ -1614,6 +1735,7 @@ impl<'a> Walk<'a> {
             table,
             key,
             rule,
+            code,
             value,
             at: Some(Span::new(Some(stream), at.start, at.end)).own(),
             revision: None,
@@ -2642,6 +2764,26 @@ mod tests {
             found_in_page(&["q (abc", "Q"]),
             [at(Rule::Content, 10, Some(0), value, "(abc")]
         );
+    }
+
+    /// A place content is read otherwise has `content/` and its kind's name
+    /// as its code, and what stops the read `content/stop/` and its own: a
+    /// hex string holding what's no hex digit, and one that doesn't end.
+    /// The checker's own findings have their rule's name.
+    #[test]
+    fn a_content_finding_has_its_kinds_code_and_a_stop_its_own() {
+        let codes = |content: &str| -> Vec<String> {
+            let file = page_of(&[content], &[]);
+            let opened = WithReading::new(&file, &bytes::Options::DEFAULT).unwrap();
+            let report = check(&opened, &Hold::All(Made::Merged), &Options::default());
+            (report.findings.iter())
+                .filter(|f| matches!(f.rule, Rule::Content | Rule::Balance))
+                .map(|f| f.code.to_string())
+                .collect()
+        };
+        assert_eq!(codes("Q [<4G>] 0 d"), ["balance", "content/hex-string"]);
+        assert_eq!(codes("Q <4"), ["balance", "content/stop/hex-string"]);
+        assert_eq!(codes("Q (abc"), ["balance", "content/stop/string"]);
     }
 
     /// A finding's bytes are in the stream it starts in, cut at its end:

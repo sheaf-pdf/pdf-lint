@@ -402,8 +402,8 @@ impl Allowance {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::check::Made;
     use crate::check::own::ObjectRef;
+    use crate::check::{Code, Made};
 
     fn finding(table: &str, key: &str, rule: Rule) -> Finding {
         Finding {
@@ -413,6 +413,7 @@ mod tests {
             table: table.to_string(),
             key: key.to_string(),
             rule,
+            code: Code::of(rule),
             value: "absent".to_string(),
             at: None,
             revision: None,

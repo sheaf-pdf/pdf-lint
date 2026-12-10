@@ -1148,6 +1148,7 @@ fn what_an_object_stream_mustnt_hold_is_a_packed_finding() {
         found,
         &json!({
             "rule": "packed",
+            "code": "packed/stream",
             "table": "ObjectStream",
             "key": "-",
             "path": "4 0 R",
@@ -2213,6 +2214,7 @@ fn json_reports_a_line_for_each_file() {
     );
     let finding = field(&report, "findings").get(0).cloned().unwrap();
     assert_eq!(field(&finding, "rule"), json!("type"));
+    assert_eq!(field(&finding, "code"), json!("type"));
     assert_eq!(field(&finding, "key"), json!("MediaBox"));
     assert_eq!(field(&finding, "object"), json!([3, 0]));
     let value = field(&finding, "value");
@@ -3004,6 +3006,7 @@ fn content_whose_checksum_doesnt_match_is_printed_with_its_bytes() {
     let report: Value = serde_json::from_slice(&out.stdout).unwrap();
     let reader = &report["findings"][1];
     assert_eq!(reader["rule"], json!("reader"));
+    assert_eq!(reader["code"], json!("reader/decode"));
     assert_eq!(
         reader["value"],
         json!(
@@ -3107,6 +3110,7 @@ fn an_xmp_finding_is_printed_with_the_packets_bytes() {
     let out = run(&["--format", "json", path]);
     let report: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(report["findings"][0]["rule"], json!("xmp"));
+    assert_eq!(report["findings"][0]["code"], json!("xmp/xmp-attribute"));
     assert_eq!(report["findings"][0]["at"]["stream"], json!([4, 0]));
 
     // Against itself, carried.

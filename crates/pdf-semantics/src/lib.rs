@@ -112,7 +112,7 @@
 
 pub use pdf_objects;
 
-pub use fault::Fault;
+pub use fault::{Fault, FaultKind};
 pub use limits::{
     ACTION_CHAIN, OC_DEPTH, OUTLINE_DEPTH, PAGE_DEPTH, PAGES, TREE_DEPTH, XMP_BINDINGS, XMP_DEPTH,
 };
@@ -132,6 +132,7 @@ pub mod fuzz;
 #[cfg(test)]
 mod hygiene;
 pub mod info;
+mod kinds;
 pub mod labels;
 #[cfg(any(test, fuzzing))]
 mod lim;

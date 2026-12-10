@@ -1044,6 +1044,7 @@ fn json(
         findings: (shown.iter())
             .map(|f| Found {
                 rule: f.rule.name(),
+                code: f.code.as_str(),
                 table: &f.table,
                 key: &f.key,
                 path: &f.path,
@@ -1163,10 +1164,12 @@ struct Line<'a> {
 }
 
 /// A finding, with where its bytes are; its object is `[n,g]`, or null
-/// for a table's trailer.
+/// for a table's trailer. Its code is its rule's name, or that, `/` and
+/// the kind of fault it says.
 #[derive(Serialize)]
 struct Found<'a> {
     rule: &'a str,
+    code: &'a str,
     table: &'a str,
     key: &'a str,
     path: &'a str,

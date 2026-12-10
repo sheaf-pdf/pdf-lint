@@ -441,6 +441,41 @@ pub enum Fault<'a> {
     },
 }
 
+crate::kinds::kinds! {
+    /// Which of [`Fault`]'s variants a fault is, without what the variant
+    /// holds ([`Fault::kind`]): what a caller that tells each kind once, or
+    /// names it, keys on, where a match on [`Fault`] would name each field.
+    /// Each has a [`name`](FaultKind::name), and [`ALL`](FaultKind::ALL)
+    /// lists them.
+    ///
+    /// `#[non_exhaustive]`, as [`Fault`] is: a kind joins it with its fault.
+    Fault<'_> => FaultKind {
+        Number => "number",
+        OutOfRange => "out-of-range",
+        HexString => "hex-string",
+        Name => "name",
+        StringCr => "string-cr",
+        Long => "long",
+        Closer => "closer",
+        Brace => "brace",
+        HighByte => "high-byte",
+        Keyword => "keyword",
+        Key => "key",
+        NoValue => "no-value",
+        NestedArray => "nested-array",
+        NoDict => "no-dict",
+        Across => "across",
+        Trailing => "trailing",
+        EscapedKey => "escaped-key",
+        Abbreviation => "abbreviation",
+        ImageLength => "image-length",
+        AfterId => "after-id",
+        BeforeEi => "before-ei",
+        DictEnd => "dict-end",
+        LoneBi => "lone-bi",
+    }
+}
+
 impl fmt::Debug for Fault<'_> {
     /// Its kind, and what it says but what's written, which it gives by
     /// its length.
@@ -803,4 +838,29 @@ fn name(written: &[u8]) -> Option<Fault<'_>> {
         stray,
         nul,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each kind's name is its variant's in kebab case, and no two are
+    /// alike; a fault's kind is its variant, whatever it holds, and its
+    /// `Debug` begins with its kind's.
+    #[test]
+    fn each_kind_is_named_as_its_variant() {
+        crate::kinds::assert_named(FaultKind::ALL, FaultKind::name);
+        assert_eq!(FaultKind::ALL.len(), 23);
+        let longs = [&b"(a)"[..], b"(bc)"].map(|written| Fault::Long { written });
+        assert_eq!(longs[0].kind(), longs[1].kind());
+        assert_eq!(longs[0].kind(), FaultKind::Long);
+        assert_eq!(longs[0].kind().name(), "long");
+        let lone = Fault::LoneBi { written: b"BI" };
+        assert_eq!(lone.kind().name(), "lone-bi");
+        assert_ne!(longs[0].kind(), lone.kind());
+        for fault in [longs[0], lone] {
+            let (said, kind) = (format!("{fault:?}"), format!("{:?}", fault.kind()));
+            assert!(said.starts_with(&kind), "{said} begins with {kind}");
+        }
+    }
 }

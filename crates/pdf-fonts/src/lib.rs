@@ -121,7 +121,7 @@ pub use pdf_objects;
 
 pub use encoding::{Encoding, cp1252, glyph_text, name_code_point};
 pub use error::Error;
-pub use fault::Fault;
+pub use fault::{Fault, FaultKind};
 pub use font::{
     Codes, Descendant, FallbackProgram, Font, FontApprox, FontKind, FontMetrics, FontProgram,
     FontStyle, GlyphBox, OutlineOutcome, OutlineVerb, Type3Glyph, VerticalMetrics,
@@ -147,6 +147,7 @@ mod fonts;
 pub mod fuzz;
 #[cfg(test)]
 mod hygiene;
+mod kinds;
 mod limits;
 mod phases;
 mod predefined;

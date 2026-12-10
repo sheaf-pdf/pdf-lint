@@ -244,14 +244,15 @@ use pdf_semantics::date::Date;
 use pdf_structure::pdf_filters;
 use pdf_structure::write::KeptOut;
 
-use crate::bytes::Fault;
 use crate::bytes::{self, ByteSource, WithReading};
+use crate::bytes::{Fault, FaultKind};
 use crate::grammar::{ArlType, At, Grammar, Row, Table, WrapFn, Wrapped, version};
 use crate::object::{Dict, Entry, Object, ObjectId, Span, Str, Value};
 use crate::predicate::{self, Cx, FileCx, Gate, Reference, Since, TOLERANCE, Truth};
 use crate::source::{Origin, Revision, RevisionEnd, Source, Trailer};
 use crate::version::Version;
 
+mod code;
 mod color;
 mod content;
 mod fonts;
@@ -266,6 +267,9 @@ mod shown;
 mod structure;
 mod told;
 
+pub use code::Code;
+#[cfg(any(test, fuzzing))]
+pub(crate) use code::held as codes_held;
 pub use model::{Digest, Model};
 #[cfg(any(test, fuzzing))]
 pub(crate) use open::check_under;
@@ -1256,6 +1260,11 @@ pub struct Finding {
     pub key: String,
     /// The rule it breaks.
     pub rule: Rule,
+    /// What kind of thing it says, as a name that stays as it is: its
+    /// rule's name, and, in the words of a crate whose reading told it, the
+    /// kind of that crate's fault after it, as `font/widths-length`
+    /// ([`Code`]).
+    pub code: Code,
     /// The value as written (its first entries; names, keys and strings by
     /// their first 80 bytes, cut at a whole character, or a whole code unit
     /// of a string's encoding, and `…`), and what's wrong with it; its
@@ -1658,7 +1667,7 @@ fn check_in(
     hold: &Hold,
     options: &Options,
 ) -> Report {
-    walking(source, reads, hold, options, |walk, font_budget| {
+    let report = walking(source, reads, hold, options, |walk, font_budget| {
         walk.run();
         walk.object_streams();
         walk.run();
@@ -1674,7 +1683,11 @@ fn check_in(
         walk.unreached();
         walk.read_as(&source.faults());
         std::mem::take(&mut walk.report)
-    })
+    });
+    // Each finding's code is its rule's, and one of the list's.
+    #[cfg(any(test, fuzzing))]
+    code::held(&report.findings);
+    report
 }
 
 /// `f` of the walk of `source` that [`check_in`] makes, its trailer queued
@@ -1698,6 +1711,7 @@ fn walking<R>(
             table: "FileTrailer".to_string(),
             key: "-".to_string(),
             rule: Rule::Unresolved,
+            code: Code::of(Rule::Unresolved),
             value: pdf_objects::chain(why).to_string(),
             at: None,
             revision: None,
@@ -2147,6 +2161,145 @@ pub(crate) fn checksummed(error: bytes::Error) -> Result<Vec<u8>, bytes::Error> 
         }
         error => Err(error),
     }
+}
+
+/// What the check does with a kind of the reader's fault
+/// ([`read_placement`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReadPlacement {
+    /// A [`Rule::Reader`] finding, in the reader's words. A fault that
+    /// holds another crate's (the parser's, a filter's, a decryption's) is
+    /// one kind, the held one's words in its value.
+    Found,
+    /// Not found: bytes before the header, which ISO 32000-2 allows
+    /// (7.5.2), and which the reader reads past.
+    Allowed,
+    /// A kind no arm of [`read_placement`] names, which a test fails on:
+    /// found, as [`ReadPlacement::Found`].
+    Unplaced,
+}
+
+/// What the check does with `kind`, each kind of the reader's faults
+/// named: one its list gains is [`ReadPlacement::Unplaced`] until it's
+/// named here.
+pub(crate) fn read_placement(kind: FaultKind) -> ReadPlacement {
+    use FaultKind as K;
+    match kind {
+        K::HeaderAt => ReadPlacement::Allowed,
+        K::EofNotAlone
+        | K::AfterEof
+        | K::EofFar
+        | K::NoEof
+        | K::NoHeader
+        | K::Version
+        | K::Loop
+        | K::Sections
+        | K::Section
+        | K::StreamRows
+        | K::XrefStm
+        | K::Moved
+        | K::Shifted
+        | K::Members
+        | K::Renumbered
+        | K::StreamEnd
+        | K::Unclosed
+        | K::Earlier
+        | K::InString
+        | K::Entries
+        | K::FreeRow
+        | K::Rows
+        | K::StreamEntries
+        | K::Unlisted
+        | K::ObjectZero
+        | K::Taken
+        | K::NoEncrypt
+        | K::Unopened
+        | K::NoId
+        | K::Dictionary
+        | K::Parse
+        | K::Length
+        | K::XrefLength
+        | K::Decode
+        | K::Decrypt
+        | K::Inside
+        | K::Strings
+        | K::Ciphertext
+        | K::Undecrypted => ReadPlacement::Found,
+        _ => ReadPlacement::Unplaced,
+    }
+}
+
+/// The code of a finding of `kind` of the reader's faults: `reader/` and
+/// the kind's name.
+fn read_code(kind: FaultKind) -> Code {
+    Code::kind(Rule::Reader, kind.name())
+}
+
+/// The code of a finding of `kind`, where the check makes one
+/// ([`read_placement`]).
+#[cfg(any(test, fuzzing))]
+pub(crate) fn found_read(kind: FaultKind) -> Option<Code> {
+    (read_placement(kind) != ReadPlacement::Allowed).then(|| read_code(kind))
+}
+
+/// What the check does with one of what ISO 32000-2 keeps out of an
+/// object stream, pdf-structure's list ([`packed_placement`]). The check
+/// tells each itself, of an object stream's members, so nothing it does
+/// turns on one's placement: it's what the tests and the fuzz target hold
+/// the list, and the codes a finding can have, to.
+#[cfg(any(test, fuzzing))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PackedPlacement {
+    /// A [`Rule::Packed`] finding of a member the check tells is one, in
+    /// the list's words for it.
+    Found,
+    /// A [`Rule::Packed`] finding in the checker's own words, which name
+    /// the object stream whose `/Length` the member is, its code the
+    /// rule's alone.
+    Own,
+    /// Never told: a generation other than 0, as an object in an object
+    /// stream is read at generation 0, its entry having none (7.5.8.3).
+    Unread,
+    /// One no arm of [`packed_placement`] names, which a test fails on:
+    /// the check doesn't look for it.
+    Unplaced,
+}
+
+/// What the check does with `kind`, each of the list named: one it gains
+/// is [`PackedPlacement::Unplaced`] until it's named here.
+#[cfg(any(test, fuzzing))]
+pub(crate) fn packed_placement(kind: KeptOut) -> PackedPlacement {
+    match kind {
+        KeptOut::Stream
+        | KeptOut::Encryption
+        | KeptOut::Linearization
+        | KeptOut::Catalog
+        | KeptOut::Page => PackedPlacement::Found,
+        KeptOut::Length => PackedPlacement::Own,
+        KeptOut::Generation => PackedPlacement::Unread,
+        _ => PackedPlacement::Unplaced,
+    }
+}
+
+/// The code of a finding of a member that's `kind` of what's kept out:
+/// `packed/` and the kind's name.
+fn packed_code(kind: KeptOut) -> Code {
+    Code::kind(Rule::Packed, kind.name())
+}
+
+/// The code of a finding of `kind`, where the check makes one in the
+/// list's words ([`packed_placement`]).
+#[cfg(any(test, fuzzing))]
+pub(crate) fn found_packed(kind: KeptOut) -> Option<Code> {
+    (packed_placement(kind) == PackedPlacement::Found).then(|| packed_code(kind))
+}
+
+/// A member that's `kind` of what's kept out, as a [`Rule::Packed`]
+/// finding says it: its code, and the list's words for it.
+fn kept_out(kind: KeptOut) -> (Code, String) {
+    #[cfg(any(test, fuzzing))]
+    assert_eq!(packed_placement(kind), PackedPlacement::Found, "{kind:?}");
+    (packed_code(kind), kind.to_string())
 }
 
 /// The fault the reader tells of a stream it decodes whose Flate data's
@@ -4418,6 +4571,7 @@ impl<'a> Walk<'a> {
             table: table.to_string(),
             key: key.to_string(),
             rule,
+            code: Code::of(rule),
             value,
             at: at.own(),
             revision: self.revision.map(|i| self.earlier[i].revision),
@@ -4546,37 +4700,40 @@ impl<'a> Walk<'a> {
                 let object = source.get(id).ok();
                 let at = (source.record(id).map(|record| record.at))
                     .or_else(|| object.and_then(|o| o.at()));
-                let mut kept = Vec::new();
+                // Each with its code: a kind's of the list's, in the list's
+                // words for it, or the rule's alone in the checker's own.
+                let mut kept: Vec<(Code, String)> = Vec::new();
                 let streamed = (data.zip(at)).is_some_and(|(data, at)| {
                     at.stream() == Some(stream) && stream_follows(data, at.end())
                 });
                 if object.is_some() && streamed {
-                    kept.push(KeptOut::Stream.to_string());
+                    kept.push(kept_out(KeptOut::Stream));
                 }
                 if encryption.contains(&id) {
-                    kept.push(KeptOut::Encryption.to_string());
+                    kept.push(kept_out(KeptOut::Encryption));
                 }
                 for &ObjectId {
                     number: m,
                     generation: g,
                 } in lengths.get(&id).into_iter().flatten()
                 {
-                    kept.push(format!("object stream {m} {g} R's /Length"));
+                    let what = format!("object stream {m} {g} R's /Length");
+                    kept.push((Code::of(Rule::Packed), what));
                 }
                 if object.is_some_and(linearization) {
-                    kept.push(KeptOut::Linearization.to_string());
+                    kept.push(kept_out(KeptOut::Linearization));
                 }
                 if catalog == Some(id) {
-                    kept.push(KeptOut::Catalog.to_string());
+                    kept.push(kept_out(KeptOut::Catalog));
                 }
                 if linearized && self.reached.get(&id) == Some(&Some("PageObject")) {
-                    kept.push(KeptOut::Page.to_string());
+                    kept.push(kept_out(KeptOut::Page));
                 }
-                for what in kept {
+                for (code, what) in kept {
                     let value = format!("{id} R, {what}");
                     self.report
                         .findings
-                        .push(packed_in(stream, made, value, at));
+                        .push(packed_in(stream, made, code, value, at));
                 }
                 if let Some(object) = object.filter(|_| clear) {
                     let (count, at) = strings_in(object);
@@ -4592,9 +4749,10 @@ impl<'a> Walk<'a> {
                     "{strings} string{s} in the clear: its data isn't encrypted, where the file's \
                      strings are"
                 );
+                let code = Code::of(Rule::Packed);
                 self.report
                     .findings
-                    .push(packed_in(stream, made, value, first));
+                    .push(packed_in(stream, made, code, value, first));
             }
         }
     }
@@ -4695,6 +4853,7 @@ impl<'a> Walk<'a> {
                     table: "-".to_string(),
                     key: "-".to_string(),
                     rule: Rule::Unresolved,
+                    code: Code::of(Rule::Unresolved),
                     value: pdf_objects::chain(&why).to_string(),
                     at: None,
                     revision: None,
@@ -4736,6 +4895,7 @@ impl<'a> Walk<'a> {
                 table,
                 key,
                 rule: Rule::Unreached,
+                code: Code::of(Rule::Unreached),
                 value: render(object),
                 at: object.at().own(),
                 revision: None,
@@ -4745,16 +4905,18 @@ impl<'a> Walk<'a> {
 
     /// The reader's faults in held objects, and those of the file as a
     /// whole as the trailer's, each a [`Rule::Reader`] finding in its
-    /// words; but bytes before the header (`HeaderAt`), which ISO 32000-2
+    /// words, its code the fault's kind's ([`read_code`]); but bytes before
+    /// the header (`HeaderAt`), which ISO 32000-2
     /// allows (7.5.2), and which the reader reads past, counting the
-    /// file's offsets from the header, with nothing to choose. Then each
+    /// file's offsets from the header, with nothing to choose
+    /// ([`ReadPlacement::Allowed`]). Then each
     /// held stream a pass read whole past its checksum
     /// ([`Walk::checksums`]), once, in the reader's words for that fault,
     /// at the stream's data as written, where the reader places it too, but
     /// one the reader told itself.
     fn read_as(&mut self, faults: &[(pdf_objects::fault::Place, Fault)]) {
         for (place, fault) in faults {
-            if let Fault::HeaderAt { .. } = fault {
+            if read_placement(fault.kind()) == ReadPlacement::Allowed {
                 continue;
             }
             let Some(made) = self.made(place.object) else {
@@ -4767,6 +4929,7 @@ impl<'a> Walk<'a> {
                 table: "-".to_string(),
                 key: "-".to_string(),
                 rule: Rule::Reader,
+                code: read_code(fault.kind()),
                 value: fault.to_string(),
                 at: place.at().own(),
                 revision: None,
@@ -4799,6 +4962,7 @@ impl<'a> Walk<'a> {
                 table: "-".to_string(),
                 key: "-".to_string(),
                 rule: Rule::Reader,
+                code: read_code(CHECKSUM.kind()),
                 value: CHECKSUM.to_string(),
                 at: at.own(),
                 revision: None,
@@ -5038,7 +5202,7 @@ fn strings_in(o: &Object) -> (usize, Option<Span>) {
 
 /// A [`Rule::Packed`] finding in object stream `stream`, made as `made`,
 /// from its number.
-fn packed_in(stream: ObjectId, made: Made, value: String, at: Option<Span>) -> Finding {
+fn packed_in(stream: ObjectId, made: Made, code: Code, value: String, at: Option<Span>) -> Finding {
     Finding {
         object: Some(stream).own(),
         made,
@@ -5046,6 +5210,7 @@ fn packed_in(stream: ObjectId, made: Made, value: String, at: Option<Span>) -> F
         table: "ObjectStream".to_string(),
         key: "-".to_string(),
         rule: Rule::Packed,
+        code,
         value,
         at: at.own(),
         revision: None,
@@ -5507,6 +5672,7 @@ impl fmt::Debug for Finding {
             table,
             key,
             rule,
+            code,
             value,
             at,
             revision,
@@ -5518,6 +5684,7 @@ impl fmt::Debug for Finding {
             .field("table", table)
             .field("key", &Capped(key))
             .field("rule", rule)
+            .field("code", code)
             .field("value", value)
             .field("at", at)
             .field("revision", revision)
@@ -5848,6 +6015,7 @@ mod tests {
             table: table.to_string(),
             key: key.to_string(),
             rule,
+            code: Code::of(rule),
             value: value.to_string(),
             at: None,
             revision: None,
@@ -7003,6 +7171,7 @@ mod tests {
             table,
             key: found,
             rule,
+            code,
             value: quoted,
             at,
             object,
@@ -7013,8 +7182,8 @@ mod tests {
             format!("{quoting:?}"),
             format!(
                 "Finding {{ object: {object:?}, made: {made:?}, path: {path:?}, \
-                 table: {table:?}, key: {found:?}, rule: {rule:?}, value: {quoted:?}, \
-                 at: {at:?}, revision: {revision:?} }}"
+                 table: {table:?}, key: {found:?}, rule: {rule:?}, code: {code:?}, \
+                 value: {quoted:?}, at: {at:?}, revision: {revision:?} }}"
             )
         );
         // Each finding's within the bound, and the report's within its
@@ -7622,6 +7791,7 @@ mod tests {
             let report = check(&doc, hold, &Options::default());
             (report.findings.into_iter())
                 .filter(|f| f.rule == Rule::Reader)
+                .inspect(|f| assert_eq!(f.code.as_str(), "reader/inside"))
                 .map(|f| (f.object, f.made, f.value, f.at))
                 .collect::<Vec<_>>()
         };
@@ -8866,6 +9036,7 @@ mod tests {
             table: "FileTrailer".to_string(),
             key: "ID".to_string(),
             rule: Rule::Type,
+            code: Code::of(Rule::Type),
             value: "(abc)".to_string(),
             at: None,
             revision,
@@ -9069,6 +9240,9 @@ mod tests {
             assert_eq!(found.len(), 2);
             for finding in &found {
                 assert_eq!(finding.made, made);
+                // Its code the kind's of what's kept out, as the list
+                // names it.
+                assert_eq!(finding.code.as_str(), "packed/stream");
                 assert_eq!(in_data(&doc, finding), "<< /Length 5 >>");
                 assert!(
                     finding
@@ -9184,6 +9358,9 @@ mod tests {
         let found = packed_of(&doc, Made::Merged);
         assert_eq!(in_data(&doc, &found[0]), "15");
         assert_eq!(in_data(&doc, &found[1]), "99");
+        // In the checker's own words, which name the object stream: the
+        // rule's code alone.
+        assert!(found.iter().all(|f| f.code.as_str() == "packed"));
     }
 
     /// A linearization dictionary in an object stream is found, in a file
@@ -9640,6 +9817,7 @@ mod tests {
             );
             let found = packed_of(&doc, Made::Merged);
             assert_eq!(in_data(&doc, &found[0]), "(en-US)");
+            assert_eq!(found[0].code.as_str(), "packed");
 
             let doc = file(&clear, &one);
             let value = format!("1 {}", said.replacen("strings", "string", 1));
@@ -10654,6 +10832,7 @@ mod tests {
             table: "AnnotText".to_string(),
             key: "Popup".to_string(),
             rule,
+            code: Code::of(rule),
             value: value.to_string(),
             at: None,
             revision: None,
@@ -10766,6 +10945,7 @@ mod tests {
             table: "PageObject".to_string(),
             key: "MediaBox".to_string(),
             rule: Rule::Missing,
+            code: Code::of(Rule::Missing),
             value: "absent".to_string(),
             at: None,
             revision: None,
@@ -10902,6 +11082,7 @@ mod tests {
             table: "-".to_string(),
             key: "-".to_string(),
             rule,
+            code: Code::of(rule),
             value: value.to_string(),
             at: None,
             revision: None,
@@ -10935,6 +11116,7 @@ mod tests {
             table: "PageObject".to_string(),
             key: "MediaBox".to_string(),
             rule: Rule::Missing,
+            code: Code::of(Rule::Missing),
             value: "absent".to_string(),
             at: None,
             revision: None,
@@ -10987,6 +11169,7 @@ mod tests {
             table: "-".to_string(),
             key: key.to_string(),
             rule: Rule::Unreached,
+            code: Code::of(Rule::Unreached),
             value: "<< /Type /Encoding >>".to_string(),
             ..missing(Some(7), Made::Merged)
         };
@@ -11014,6 +11197,7 @@ mod tests {
             table: "PageObject".to_string(),
             key: "MediaBox".to_string(),
             rule: Rule::Missing,
+            code: Code::of(Rule::Missing),
             value: "absent".to_string(),
             at: None,
             revision: None,
@@ -11039,6 +11223,7 @@ mod tests {
                 table: table.to_string(),
                 key: key.to_string(),
                 rule: Rule::TooNew,
+                code: Code::of(Rule::TooNew),
                 value: value.to_string(),
                 at: None,
                 revision: None,

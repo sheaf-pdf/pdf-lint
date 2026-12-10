@@ -29,7 +29,8 @@ use crate::limits::Caps;
 use crate::predefined::{Collection, scheme};
 use crate::type1::{Refusal, scan};
 use crate::{
-    Encoding, Error, Fault, Font, Fonts, Shown, Std14, Unread, cp1252, glyph_text, name_code_point,
+    Encoding, Error, Fault, FaultKind, Font, Fonts, Shown, Std14, Unread, cp1252, glyph_text,
+    name_code_point,
 };
 
 /// How many of an input's words are read as names, as a run of the target
@@ -536,8 +537,14 @@ where
     let with_sink = Font::read(counting, dict, &mut kept, &mut told);
     assert_eq!(said(&with_sink), first);
     assert_eq!((spent(&kept), asked.get()), (spent(&budget), work));
+    // Each says something, and is of a kind the list has, named as the variant its
+    // `Debug` begins with.
     for (_, fault) in &told {
         assert!(!fault.to_string().is_empty());
+        let kind = fault.kind();
+        assert!(FaultKind::ALL.contains(&kind), "{fault:?}: {kind:?}");
+        let (said, variant) = (format!("{fault:?}"), format!("{kind:?}"));
+        assert!(said.starts_with(&variant), "{said}: {variant}");
     }
     // A predefined CMap the build hasn't, never in a build that has the bundle, and the
     // codes it would have read guessed.

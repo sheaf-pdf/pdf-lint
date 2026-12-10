@@ -140,3 +140,56 @@ pub enum Fault {
         id: ObjectId,
     },
 }
+
+crate::kinds::kinds! {
+    /// Which of [`Fault`]'s variants a fault is, without what the variant
+    /// holds ([`Fault::kind`]): what a caller that tells each kind once, or
+    /// names it, keys on, where a match on [`Fault`] would name each field.
+    /// Each has a [`name`](FaultKind::name), and [`ALL`](FaultKind::ALL)
+    /// lists them.
+    ///
+    /// `#[non_exhaustive]`, as [`Fault`] is: a kind joins it with its fault.
+    Fault => FaultKind {
+        Subtype => "subtype",
+        NoWidths => "no-widths",
+        WidthsLength => "widths-length",
+        FirstChar => "first-char",
+        NotANumber => "not-a-number",
+        Encoding => "encoding",
+        Differences => "differences",
+        DescendantFonts => "descendant-fonts",
+        W => "w",
+        W2 => "w2",
+        CMap => "c-map",
+        UseCMap => "use-c-map",
+        TooManyCMaps => "too-many-c-maps",
+        ToUnicode => "to-unicode",
+        PredefinedUnknown => "predefined-unknown",
+        PredefinedNotBuilt => "predefined-not-built",
+        ProgramMalformed => "program-malformed",
+        ProgramCapped => "program-capped",
+        Chained => "chained",
+        Damaged => "damaged",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each kind's name is its variant's in kebab case, and no two are
+    /// alike; a fault's kind is its variant, whatever it holds.
+    #[test]
+    fn each_kind_is_named_as_its_variant() {
+        crate::kinds::assert_named(FaultKind::ALL, FaultKind::name);
+        assert_eq!(FaultKind::ALL.len(), 20);
+        assert_eq!(Fault::WidthsLength.kind(), FaultKind::WidthsLength);
+        assert_eq!(Fault::WidthsLength.kind().name(), "widths-length");
+        let damaged = [3, 4].map(|n| Fault::Damaged {
+            id: ObjectId::new(n, 0),
+        });
+        assert_eq!(damaged[0].kind(), damaged[1].kind());
+        assert_eq!(damaged[0].kind(), FaultKind::Damaged);
+        assert_ne!(damaged[0].kind(), Fault::NoWidths.kind());
+    }
+}

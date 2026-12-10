@@ -172,6 +172,11 @@ pub pdf_lint::check::UnlistedIn::Never
 impl pdf_lint::check::UnlistedIn
 pub const fn pdf_lint::check::UnlistedIn::name(self) -> &'static str
 pub fn pdf_lint::check::UnlistedIn::named(&str) -> core::option::Option<pdf_lint::check::UnlistedIn>
+pub struct pdf_lint::check::Code(_)
+impl pdf_lint::Code
+pub fn pdf_lint::Code::as_str(&self) -> &str
+impl core::fmt::Display for pdf_lint::Code
+pub fn pdf_lint::Code::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub struct pdf_lint::check::Digest(_)
 impl pdf_lint::Digest
 pub const fn pdf_lint::Digest::as_bytes(&self) -> &[u8; 32]
@@ -186,6 +191,7 @@ impl pdf_lint::check::Exempt
 pub fn pdf_lint::check::Exempt::parse(&str) -> core::result::Result<alloc::vec::Vec<pdf_lint::check::Exempt>, pdf_lint::check::ExemptError>
 #[non_exhaustive] pub struct pdf_lint::check::Finding
 pub pdf_lint::check::Finding::at: core::option::Option<pdf_lint::Span>
+pub pdf_lint::check::Finding::code: pdf_lint::Code
 pub pdf_lint::check::Finding::key: alloc::string::String
 pub pdf_lint::check::Finding::made: pdf_lint::check::Made
 pub pdf_lint::check::Finding::object: core::option::Option<pdf_lint::ObjectRef>
@@ -454,6 +460,11 @@ pub fn pdf_lint::allowance::Allowances::parse(&str, &pdf_lint::Model) -> core::r
 pub fn pdf_lint::allowance::Allowances::read(&std::path::Path, &pdf_lint::Model) -> core::result::Result<pdf_lint::allowance::Allowances, pdf_lint::allowance::ReadError>
 pub fn pdf_lint::allowance::Allowances::rows(&self) -> pdf_lint::allowance::Rows<'_>
 pub fn pdf_lint::allowance::Allowances::unused(&self) -> alloc::vec::Vec<&pdf_lint::allowance::Allowance>
+pub struct pdf_lint::Code(_)
+impl pdf_lint::Code
+pub fn pdf_lint::Code::as_str(&self) -> &str
+impl core::fmt::Display for pdf_lint::Code
+pub fn pdf_lint::Code::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub struct pdf_lint::Digest(_)
 impl pdf_lint::Digest
 pub const fn pdf_lint::Digest::as_bytes(&self) -> &[u8; 32]
@@ -468,6 +479,7 @@ impl pdf_lint::check::Exempt
 pub fn pdf_lint::check::Exempt::parse(&str) -> core::result::Result<alloc::vec::Vec<pdf_lint::check::Exempt>, pdf_lint::check::ExemptError>
 #[non_exhaustive] pub struct pdf_lint::Finding
 pub pdf_lint::Finding::at: core::option::Option<pdf_lint::Span>
+pub pdf_lint::Finding::code: pdf_lint::Code
 pub pdf_lint::Finding::key: alloc::string::String
 pub pdf_lint::Finding::made: pdf_lint::check::Made
 pub pdf_lint::Finding::object: core::option::Option<pdf_lint::ObjectRef>

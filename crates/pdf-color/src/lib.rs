@@ -46,7 +46,7 @@ pub use pdf_objects;
 
 pub use count::{Counted, components, counted};
 pub use eval::{EvalOptions, Paint, PreparedSpace};
-pub use fault::Fault;
+pub use fault::{Fault, FaultKind};
 pub use function::{Function, FunctionKind};
 pub use intent::RenderingIntent;
 pub use limits::{OUTPUT_INTENTS, POSTSCRIPT_OPS, POSTSCRIPT_STACK, SPACE_DEPTH};
@@ -67,6 +67,7 @@ pub mod fuzz;
 #[cfg(test)]
 mod hygiene;
 mod intent;
+mod kinds;
 mod limits;
 mod resources;
 mod space;

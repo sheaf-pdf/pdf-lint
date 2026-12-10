@@ -13,6 +13,7 @@
 - **pdf-objects 0.1.0-alpha.3.** Updated to `pdf-objects` `=0.1.0-alpha.3`, re-exported as `pdf_color::pdf_objects`.
 - **Rust 1.92.** Raised MSRV from Rust 1.89 to 1.92 to match the workspace.
 - **One `Resolve` method.** Reads through pdf-objects' `Resolve` by its one method, `resolve`, which says why an object doesn't read (`Result<Option<&Object>, Unreadable>`): a resolver of one's own writes it so, where it wrote the lossy `resolve`, now gone, or `try_resolve`, now named `resolve`.
+- **A fault's kind (`FaultKind`).** `Fault::kind` gives a fault's kind, a `FaultKind`: a fieldless enum with a variant for each of `Fault`'s, of the same name, `#[non_exhaustive]` as `Fault` is. `FaultKind::ALL` lists every kind, and `FaultKind::name` gives a kind's name, its variant's in kebab case (`Fault::LookupLength` is `lookup-length`), which stays as it is where a fault's fields and words may change: a caller that groups faults, or names one kind of them in a report, does it by the kind.
 
 ## 0.1.0-alpha.1 (2026-11-07)
 

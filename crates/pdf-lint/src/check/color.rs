@@ -11,22 +11,25 @@
 //! ([`MODEL`](super::MODEL)) in that object at that key
 //! ([`Walk::find_told`]): each kind once in each object, whichever space's
 //! read tells it, at its first place there, its value pdf-color's words
-//! with how many times it's told there, what the walk found among them; in
-//! the fault's object, else the space's, else the one the space is written
-//! in, held where that is. Its key is the dictionary's key the kind is
-//! about, where it's one ([`kind_key`]), an element a space lacks at that
-//! element, a family's name told at an array at `0` ([`of_the_name`]), as
-//! the model's `missing` and `value` are at the key, the element or the
-//! name, and any other at the entry or element whose value holds its bytes
+//! with how many times it's told there, what the walk found among them,
+//! and its code the kind's ([`code`]); in the fault's object, else the
+//! space's, else the one the space is written in, held where that is. What
+//! the check does with each kind is its placement ([`placement`]). Its key
+//! is the dictionary's key the kind is about, where it's one
+//! ([`Placement::key`]), an element a space lacks at that element, a
+//! family's name told at an array at `0` ([`Placement::Name`]), as the
+//! model's `missing` and `value` are at the key, the element or the name,
+//! and any other at the entry or element whose value holds its bytes
 //! ([`holding`]). Three more things the walk says where the key doesn't
 //! match: what an object, as a whole, is of, which a read reaches through a
 //! reference, the walk checks at the key holding the reference; a space of
 //! a family that may not be where it is, the model links to the tables of
 //! those that may alone, so the walk finds its family's name a value the
-//! table it takes it for doesn't have ([`of_a_family`]); and what an array
-//! at a key is as a whole, its count and its elements, the walk finds at or
-//! inside the array, whose elements the model checks each
-//! ([`of_the_elements`]). Its path and table are those of the dictionary or
+//! table it takes it for doesn't have ([`Placement::of_a_family`]); and
+//! what an array at a key is as a whole, its count and its elements, the
+//! walk finds at or inside the array, whose elements the model checks each
+//! ([`Placement::of_the_elements`]). Its path and table are those of the
+//! dictionary or
 //! array its key is written in, in place too, where the walk first visited
 //! it as a color space table or one of what a space holds ([`PARTS`]), else
 //! the object's, else the space's ([`Walk::path_and_table`]). An object
@@ -39,9 +42,9 @@
 //! what was read before it is found all the same.
 
 use std::collections::HashSet;
-use std::mem::{self, Discriminant};
+use std::mem;
 
-use pdf_color::{Fault, Space};
+use pdf_color::{Fault, FaultKind, Space};
 use pdf_objects::fault::{Place, Sink};
 use pdf_objects::limits::{Bounds, Budget};
 use pdf_objects::{Unreadable, Why};
@@ -50,7 +53,7 @@ use super::content::times;
 use super::kept::Kept;
 use super::own::Own;
 use super::told::{Keyed, Told, holding};
-use super::{Finding, Graphic, Made, REFERENCES, Rule, Walk};
+use super::{Code, Finding, Graphic, Made, REFERENCES, Rule, Walk};
 use crate::object::{Object, ObjectId, Span};
 
 /// The model's color space tables: what the walk reaches as one is a color
@@ -132,26 +135,157 @@ fn unread(error: &Unreadable) -> &'static str {
     }
 }
 
-/// The key a kind of fault is about, where it's about one key of a
-/// dictionary, which it's told at whether or not the key is written: a
-/// fault of a key absent is told at its dictionary's bytes, where the
-/// model's `missing` is at the key. None for the rest, told at the bytes
-/// they're of ([`holding`]).
-fn kind_key(fault: &Fault) -> Option<&'static str> {
-    Some(match fault {
-        Fault::WhitePoint => "WhitePoint",
-        Fault::BlackPoint => "BlackPoint",
-        Fault::Gamma => "Gamma",
-        Fault::Matrix => "Matrix",
-        Fault::LabRange | Fault::IccRange => "Range",
-        Fault::IccComponents => "N",
-        Fault::IccAlternate => "Alternate",
-        Fault::ProcessSpace => "ColorSpace",
-        Fault::ProcessComponents => "Components",
-        Fault::ColorantUndefined => "Colorants",
-        Fault::AttributesSubtype => "Subtype",
-        _ => return None,
-    })
+/// What the check does with a kind of pdf-color's fault ([`placement`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Placement {
+    /// Counted as not checked, for this reason: a cap of the read's, which
+    /// says nothing of the file.
+    Stop(&'static str),
+    /// Not found: an object that doesn't read, which is the reader's, and
+    /// the walk says (`unresolved`).
+    Readers,
+    /// Found at this key of a dictionary, which the kind is about, whether
+    /// or not the key is written: a fault of a key absent is told at its
+    /// dictionary's bytes, where the model's `missing` is at the key.
+    Key(&'static str),
+    /// Found at this key, as [`Placement::Key`], and of what an array at it
+    /// is as a whole, its count and its elements, each of which the model
+    /// checks: a CIE-based space's `/WhitePoint`, `/BlackPoint`, `/Gamma`
+    /// and `/Matrix`, a Lab `/Range`, a profile's `/Range` and a process
+    /// dictionary's `/Components`. Told at the array or at an element, it
+    /// gives way to what the walk finds there, which says it
+    /// ([`Told::inside`]).
+    Elements(&'static str),
+    /// Found at this key, as [`Placement::Key`], and of what family the
+    /// space at it is, as [`Placement::Family`]: a process dictionary's
+    /// space and a profile's alternate.
+    FamilyAt(&'static str),
+    /// Found at the element a space lacks, which the fault holds.
+    Element,
+    /// Of a family's name, which a space that's an array writes first:
+    /// told at the array's bytes, it's found at its element 0, where the
+    /// model holds the name; else as [`Placement::Bytes`].
+    Name,
+    /// Found as [`Placement::Bytes`], and of what family a space that
+    /// another holds is: an Indexed space's base, an alternate, a Pattern
+    /// space's underlying space and a `/Colorants` entry. Told at an
+    /// array, which the model links to the tables of the families that may
+    /// be there alone, it gives way to the walk's finding at the array's
+    /// family's name, its element 0, which says it.
+    Family,
+    /// Found at the entry or element whose value holds the bytes it's told
+    /// at ([`holding`]).
+    Bytes,
+    /// A kind no arm of [`placement`] names, which a test fails on: found
+    /// as [`Placement::Bytes`].
+    Unplaced,
+}
+
+impl Placement {
+    /// The key the kind is about, where it's about one key of a
+    /// dictionary. None for the rest, told at the bytes they're of.
+    fn key(self) -> Option<&'static str> {
+        match self {
+            Placement::Key(key) | Placement::Elements(key) | Placement::FamilyAt(key) => Some(key),
+            _ => None,
+        }
+    }
+
+    /// Whether the kind is of what an array at its key is as a whole
+    /// ([`Placement::Elements`]).
+    fn of_the_elements(self) -> bool {
+        matches!(self, Placement::Elements(_))
+    }
+
+    /// Whether the kind is of what family a space that another holds is
+    /// ([`Placement::Family`], [`Placement::FamilyAt`]).
+    fn of_a_family(self) -> bool {
+        matches!(self, Placement::Family | Placement::FamilyAt(_))
+    }
+
+    /// Whether a finding is made of the kind: of all but what's counted
+    /// and the reader's.
+    #[cfg(any(test, fuzzing))]
+    fn found(self) -> bool {
+        !matches!(self, Placement::Stop(_) | Placement::Readers)
+    }
+}
+
+/// What the check does with `kind`, each kind of pdf-color's faults named:
+/// one its list gains is [`Placement::Unplaced`] until it's named here.
+pub(super) fn placement(kind: FaultKind) -> Placement {
+    use FaultKind as K;
+    match kind {
+        K::TooDeep => Placement::Stop(DEEP),
+        K::TooManyVisits => Placement::Stop(VISITS),
+        K::Damaged => Placement::Readers,
+        K::WhitePoint => Placement::Elements("WhitePoint"),
+        K::BlackPoint => Placement::Elements("BlackPoint"),
+        K::Gamma => Placement::Elements("Gamma"),
+        K::Matrix => Placement::Elements("Matrix"),
+        K::LabRange | K::IccRange => Placement::Elements("Range"),
+        K::ProcessComponents => Placement::Elements("Components"),
+        K::IccComponents => Placement::Key("N"),
+        K::ColorantUndefined => Placement::Key("Colorants"),
+        K::AttributesSubtype => Placement::Key("Subtype"),
+        K::IccAlternate => Placement::FamilyAt("Alternate"),
+        K::ProcessSpace => Placement::FamilyAt("ColorSpace"),
+        K::Missing => Placement::Element,
+        K::NotASpace | K::UnknownFamily | K::Abbreviated => Placement::Name,
+        K::BaseSpecial | K::AlternateSpecial | K::UnderlyingPattern | K::ColorantNotSeparation => {
+            Placement::Family
+        }
+        K::ExtraElements
+        | K::IccNotStream
+        | K::Hival
+        | K::LookupKind
+        | K::LookupLength
+        | K::ColorantName
+        | K::TintNotFunction
+        | K::TintShape
+        | K::NamesNotArray
+        | K::NamesEmpty
+        | K::ColorantRepeated
+        | K::AllInDeviceN
+        | K::NoneInNChannel
+        | K::NotADictionary
+        | K::Chained
+        | K::Loop
+        | K::NotAFunction
+        | K::FunctionType
+        | K::FunctionNotStream
+        | K::FunctionStream
+        | K::FunctionDomain
+        | K::FunctionRange
+        | K::SampleSize
+        | K::BitsPerSample
+        | K::SampleOrder
+        | K::FunctionEncode
+        | K::SampleDecode
+        | K::SampleDataLength
+        | K::TooManySamples
+        | K::Exponent
+        | K::ExponentialEndpoints
+        | K::StitchFunctions
+        | K::StitchBounds
+        | K::PostScriptSyntax
+        | K::TooManyOps
+        | K::IccProfile
+        | K::TooMuchKept => Placement::Bytes,
+        _ => Placement::Unplaced,
+    }
+}
+
+/// The code of a finding of `kind`: `color-space/` and the kind's name.
+fn code(kind: FaultKind) -> Code {
+    Code::kind(Rule::ColorSpace, kind.name())
+}
+
+/// The code of a finding of `kind`, where the check makes one
+/// ([`placement`]).
+#[cfg(any(test, fuzzing))]
+pub(super) fn found(kind: FaultKind) -> Option<Code> {
+    placement(kind).found().then(|| code(kind))
 }
 
 /// What a space's read tells, kept ([`Kept`]), and where it tells of an
@@ -173,53 +307,6 @@ impl Sink<Fault> for Faults {
     }
 }
 
-/// Whether `fault` is of a family's name, which a space that's an array
-/// writes first: told at the array's bytes, it's at its element 0, where
-/// the model holds the name.
-fn of_the_name(fault: Fault) -> bool {
-    matches!(
-        fault,
-        Fault::NotASpace | Fault::UnknownFamily | Fault::Abbreviated
-    )
-}
-
-/// Whether `fault` is of what an array at its key is as a whole, its
-/// count and its elements, each of which the model checks: a CIE-based
-/// space's `/WhitePoint`, `/BlackPoint`, `/Gamma` and `/Matrix`, a Lab
-/// `/Range`, a profile's `/Range` and a process dictionary's
-/// `/Components`. Told at the array or at an element, it gives way to what
-/// the walk finds there, which says it ([`Told::inside`]).
-fn of_the_elements(fault: Fault) -> bool {
-    matches!(
-        fault,
-        Fault::WhitePoint
-            | Fault::BlackPoint
-            | Fault::Gamma
-            | Fault::Matrix
-            | Fault::LabRange
-            | Fault::IccRange
-            | Fault::ProcessComponents
-    )
-}
-
-/// Whether `fault` is of what family a space that another holds is: an
-/// Indexed space's base, an alternate, a Pattern space's underlying space,
-/// a process dictionary's space, a profile's alternate and a `/Colorants`
-/// entry. Told at an array, which the model links to the tables of the
-/// families that may be there alone, it gives way to the walk's finding at
-/// the array's family's name, its element 0, which says it.
-fn of_a_family(fault: Fault) -> bool {
-    matches!(
-        fault,
-        Fault::BaseSpecial
-            | Fault::AlternateSpecial
-            | Fault::UnderlyingPattern
-            | Fault::ProcessSpace
-            | Fault::IccAlternate
-            | Fault::ColorantNotSeparation
-    )
-}
-
 impl<'a> Walk<'a> {
     /// Reads each color space the walk reached, in the order it reached
     /// them, and finds what each read tells that the walk can't say: see
@@ -228,7 +315,7 @@ impl<'a> Walk<'a> {
         let spaces = mem::take(&mut self.spaces);
         // What each read tells, in order: found once all are read, against
         // the walk's findings.
-        let mut tells: Vec<Told<Discriminant<Fault>>> = Vec::new();
+        let mut tells: Vec<Told<FaultKind>> = Vec::new();
         for space in &spaces {
             // Given by its number, the read starts in the space's object.
             let reference;
@@ -245,12 +332,11 @@ impl<'a> Walk<'a> {
             for &(place, fault, n) in faults.kept.told() {
                 let damaged =
                     (place.at()).is_some_and(|at| faults.damaged.contains(&(place.object, at)));
-                match fault {
-                    Fault::TooDeep => stops.push(DEEP),
-                    Fault::TooManyVisits => stops.push(VISITS),
+                match placement(fault.kind()) {
+                    Placement::Stop(why) => stops.push(why),
                     // The reader's, which the walk says (`unresolved`), and
                     // what's told of it, at its bytes.
-                    Fault::Damaged { .. } => {}
+                    Placement::Readers => {}
                     _ if damaged => {}
                     _ => {
                         let object = place.object.or(space.id).or(space.holder);
@@ -273,10 +359,10 @@ impl<'a> Walk<'a> {
     }
 
     /// What `fault` is, told `n` times by `space`'s read, in `object`, made
-    /// as `made`, at `at`: at the key [`kind_key`] gives it, an element
-    /// absent at it, a family's name told at an array's bytes at `0`
-    /// ([`of_the_name`]), and any other at the key [`holding`] gives, in
-    /// its object, `-` where none holds it; its path and table those of
+    /// as `made`, at `at`, as its kind is placed ([`placement`]): at the key
+    /// the kind is about, an element absent at it, a family's name told at
+    /// an array's bytes at `0`, and any other at the key [`holding`] gives,
+    /// in its object, `-` where none holds it; its path and table those of
     /// what that key is written in, as the walk visited it as a space or
     /// one of [`PARTS`], else the space's ([`Walk::path_and_table`]).
     fn space_told(
@@ -287,7 +373,8 @@ impl<'a> Walk<'a> {
         at: Option<Span>,
         fault: Fault,
         n: usize,
-    ) -> Told<Discriminant<Fault>> {
+    ) -> Told<FaultKind> {
+        let (kind, placed) = (fault.kind(), placement(fault.kind()));
         let written = self.written(object);
         let held = written
             .zip(at)
@@ -297,10 +384,12 @@ impl<'a> Walk<'a> {
             let there = held.as_ref().map_or(*written, |&(_, value)| value);
             (there.at() == Some(*at)).then_some(there)
         });
-        let (key, keyed) = match (kind_key(&fault), fault) {
-            (Some(key), _) => (key.to_string(), Keyed::Entry(key)),
-            (None, Fault::Missing { element }) => (element.to_string(), Keyed::Element),
-            _ if of_the_name(fault) && there.is_some_and(|o| o.as_array().is_some()) => {
+        let (key, keyed) = match (placed.key(), placed, fault) {
+            (Some(key), ..) => (key.to_string(), Keyed::Entry(key)),
+            (None, Placement::Element, Fault::Missing { element }) => {
+                (element.to_string(), Keyed::Element)
+            }
+            (None, Placement::Name, _) if there.is_some_and(|o| o.as_array().is_some()) => {
                 ("0".to_string(), Keyed::Element)
             }
             _ => match held.as_ref().and_then(|(held, ..)| held.as_ref()) {
@@ -312,7 +401,7 @@ impl<'a> Walk<'a> {
             held.as_ref()
                 .is_some_and(|(held, written, at)| held.is_none() && written.at() == Some(*at))
         });
-        let family = there.filter(|_| of_a_family(fault)).and_then(|there| {
+        let family = there.filter(|_| placed.of_a_family()).and_then(|there| {
             // Through its references, as the walk reaches the space.
             let (mut object, mut space) = (object, there);
             for _ in 0..REFERENCES {
@@ -325,7 +414,7 @@ impl<'a> Walk<'a> {
         });
         let first = object.and_then(|id| self.spaces_at.get(&id));
         let (path, table) = self.path_and_table(object, written, at, keyed, first, space);
-        let inside = match of_the_elements(fault) {
+        let inside = match placed.of_the_elements() {
             true => self.value_at(object, at),
             false => None,
         };
@@ -336,13 +425,14 @@ impl<'a> Walk<'a> {
             table: table.to_string(),
             key,
             rule: Rule::ColorSpace,
+            code: code(kind),
             value: times(&fault.to_string(), n),
             at: at.own(),
             revision: None,
         };
         Told {
             finding,
-            kind: mem::discriminant(&fault),
+            kind,
             whole,
             family,
             inside,
@@ -644,11 +734,11 @@ pub(super) mod tests {
     }
 
     /// A color space finding, as [`found`] gives it.
-    type Found = (Option<u32>, String, String, String, String);
+    type Found = (Option<u32>, String, String, String, String, String);
 
     /// Each color space finding of `file`'s check, holding what `hold`
-    /// does: its object's number, path, table and key, value, and the bytes
-    /// it's at in the file.
+    /// does: its object's number, path, table and key, value, the bytes
+    /// it's at in the file, and its code.
     fn found(file: &[u8], hold: &Hold) -> Vec<Found> {
         let report = report(file, hold);
         (report.findings.iter())
@@ -663,6 +753,7 @@ pub(super) mod tests {
                     format!("{}/{}", f.table, f.key),
                     f.value.clone(),
                     String::from_utf8_lossy(at).into_owned(),
+                    f.code.to_string(),
                 )
             })
             .collect()
@@ -670,7 +761,7 @@ pub(super) mod tests {
 
     /// A finding of [`found`]'s, in object `n`, at the path from the page's
     /// `/ColorSpace` (`CS0[3]`), of the row `table`, of `fault` told once,
-    /// at `bytes`.
+    /// at `bytes`, its code its kind's.
     fn told(n: u32, path: &str, table: &str, fault: Fault, bytes: &str) -> Found {
         (
             Some(n),
@@ -678,6 +769,7 @@ pub(super) mod tests {
             table.to_string(),
             fault.to_string(),
             bytes.to_string(),
+            code(fault.kind()).to_string(),
         )
     }
 

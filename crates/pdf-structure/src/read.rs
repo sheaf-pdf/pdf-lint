@@ -289,7 +289,7 @@ mod segments;
 mod window;
 mod with_reading;
 
-pub use fault::{Fault, ParseKind, RowShape, Unwritten};
+pub use fault::{Fault, FaultKind, ParseKind, RowShape, Unwritten};
 #[cfg(any(unix, windows))]
 pub use file::FileBytes;
 pub use file::Identity;

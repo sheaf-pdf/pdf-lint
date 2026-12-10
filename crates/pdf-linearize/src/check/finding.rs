@@ -874,6 +874,94 @@ pub enum Finding {
     },
 }
 
+crate::kinds::kinds! {
+    /// Which of [`Finding`]'s variants a finding is, without what the variant
+    /// holds ([`Finding::kind`]): what a caller that tells each kind once, or
+    /// names it, keys on, where a match on [`Finding`] would name each field.
+    /// Each has a [`name`](FindingKind::name), and [`ALL`](FindingKind::ALL)
+    /// lists them.
+    ///
+    /// `#[non_exhaustive]`, as [`Finding`] is: a kind joins it with its finding.
+    Finding => FindingKind {
+        Version => "version",
+        LengthNotFile => "length-not-file",
+        Updated => "updated",
+        BadValue => "bad-value",
+        Indirect => "indirect",
+        DictionaryPast1024 => "dictionary-past1024",
+        HintItems => "hint-items",
+        FirstPageObject => "first-page-object",
+        PageCount => "page-count",
+        FirstPageEnd => "first-page-end",
+        MainFirstEntry => "main-first-entry",
+        HintNotListed => "hint-not-listed",
+        HintExtent => "hint-extent",
+        SectionsUnread => "sections-unread",
+        NoSections => "no-sections",
+        NoMainSection => "no-main-section",
+        SectionOrder => "section-order",
+        FirstSubsections => "first-subsections",
+        FirstFree => "first-free",
+        FirstSize => "first-size",
+        FirstNoRoot => "first-no-root",
+        FirstNotDictionary => "first-not-dictionary",
+        MainSubsections => "main-subsections",
+        MainFrom => "main-from",
+        MainZeroInUse => "main-zero-in-use",
+        MainFree => "main-free",
+        MainPrev => "main-prev",
+        LastStartxref => "last-startxref",
+        CatalogCompressed => "catalog-compressed",
+        CatalogNotFirst => "catalog-not-first",
+        PageCompressed => "page-compressed",
+        UncompressedAfterCompressed => "uncompressed-after-compressed",
+        Generation => "generation",
+        GroupsApart => "groups-apart",
+        NumberOutOfOrder => "number-out-of-order",
+        HintNotLast => "hint-not-last",
+        HintUnread => "hint-unread",
+        HintNotAStream => "hint-not-a-stream",
+        HintUndecodable => "hint-undecodable",
+        HintNoShared => "hint-no-shared",
+        HintKeyValue => "hint-key-value",
+        HintKeyIndirect => "hint-key-indirect",
+        HintKeyOther => "hint-key-other",
+        HintTables => "hint-tables",
+        HintTablesCapped => "hint-tables-capped",
+        TableOverruns => "table-overruns",
+        PageAttribute => "page-attribute",
+        NodeAttribute => "node-attribute",
+        PagesUnread => "pages-unread",
+        NoPages => "no-pages",
+        FirstPageNotFirst => "first-page-not-first",
+        FirstPageAt => "first-page-at",
+        FirstPageNotFirstObject => "first-page-not-first-object",
+        PageAt => "page-at",
+        PageObjects => "page-objects",
+        PageLength => "page-length",
+        ContentPast => "content-past",
+        FirstPageShared => "first-page-shared",
+        SharedIdPast => "shared-id-past",
+        SharedCounts => "shared-counts",
+        SharedFirstAt => "shared-first-at",
+        SharedObjects => "shared-objects",
+        SharedLength => "shared-length",
+        Signature => "signature",
+        TableObject => "table-object",
+        TableAt => "table-at",
+        TableObjects => "table-objects",
+        TableLength => "table-length",
+        TableIdPast => "table-id-past",
+        ThumbnailPages => "thumbnail-pages",
+        GraphRefused => "graph-refused",
+        GraphCapped => "graph-capped",
+        FirstPageReaches => "first-page-reaches",
+        PageReaches => "page-reaches",
+        SharedNotListed => "shared-not-listed",
+        SharedNotReached => "shared-not-reached",
+    }
+}
+
 /// Where an object is as if the hint stream weren't there, as
 /// [`Finding::SharedFirstAt`] says it: at a position, or listed nowhere.
 fn placed(computed: &Option<u64>) -> String {
@@ -1139,5 +1227,25 @@ impl Finding {
             | TableIdPast { .. }
             | ThumbnailPages { .. } => Grade::Error,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each kind's name is its variant's in kebab case, and no two are
+    /// alike; a finding's kind is its variant, whatever it holds.
+    #[test]
+    fn each_kind_is_named_as_its_variant() {
+        crate::kinds::assert_named(FindingKind::ALL, FindingKind::name);
+        assert_eq!(FindingKind::ALL.len(), 76);
+        assert_eq!(Finding::Version.kind(), FindingKind::Version);
+        assert_eq!(Finding::Version.kind().name(), "version");
+        let lengths = [10, 20].map(|l| Finding::LengthNotFile { l, len: 30 });
+        assert_eq!(lengths[0].kind(), lengths[1].kind());
+        assert_eq!(lengths[0].kind(), FindingKind::LengthNotFile);
+        assert_eq!(lengths[0].kind().name(), "length-not-file");
+        assert_ne!(lengths[0].kind(), Finding::Version.kind());
     }
 }

@@ -18,7 +18,7 @@ use pdf_tokenizer::Kind;
 use pdf_tokenizer::decode::{self, NumberError};
 
 use crate::data::{RunLength, Searched, a85_stop, ei_scan, find};
-use crate::fault::{self, Fault, Sink};
+use crate::fault::{self, Fault, FaultKind, Sink};
 use crate::inline::{Walks, ei_from};
 use crate::lim::{
     Lim, Under, balance, kept, marked, names_used, object, operations, splice, splice_each,
@@ -867,6 +867,7 @@ fn stepped_marked<'p>(
             Ok(event) => event,
             Err(e) => {
                 assert_eq!(e.at, op.at().start, "{e} where its operator is");
+                assert!(ErrorKind::ALL.contains(&e.kind), "{e}: a kind listed");
                 match e.kind {
                     ErrorKind::Emc => assert!(name == b"EMC" && open.is_empty()),
                     ErrorKind::Depth => assert!(opens && open.len() >= limits.depth),
@@ -2403,18 +2404,14 @@ fn high_bytes(
         read.iter().map(shape).collect(),
     );
     assert_eq!(now, was, "the same tokens with spaces for those told");
-    // Each fault where it is, and its kind, as its variant's name.
-    let kinds = |faults: &[(Range<usize>, Fault)]| -> Vec<(Range<usize>, String)> {
+    // Each fault where it is, and its kind.
+    let kinds = |faults: &[(Range<usize>, Fault)]| -> Vec<(Range<usize>, FaultKind)> {
         let spaced = |at: &Range<usize>, f: &Fault| {
             matches!(f, Fault::HighByte { .. }) && spaced.contains(&at.start)
         };
         (faults.iter())
             .filter(|(at, f)| !spaced(at, f))
-            .map(|(at, f)| {
-                let kind = format!("{f:?}");
-                let kind = kind.split([' ', '{']).next().unwrap_or_default();
-                (at.clone(), kind.to_string())
-            })
+            .map(|(at, f)| (at.clone(), f.kind()))
             .collect()
     };
     assert_eq!(
@@ -2485,7 +2482,7 @@ fn dict_ends(s: &[u8], tokens: &Read, faults: &[(Range<usize>, Fault)], limits: 
 
 /// Faults told while reading `s`: each inside it, what it borrows what's
 /// where it is, in the order of their ends, each with words, one line
-/// ([`one_line`]).
+/// ([`one_line`]), and of its kind.
 fn in_order(s: &[u8], faults: &[(Range<usize>, Fault)]) {
     let mut end = 0;
     for (at, fault) in faults {
@@ -2532,6 +2529,12 @@ fn in_order(s: &[u8], faults: &[(Range<usize>, Fault)]) {
         let words = fault.to_string();
         assert!(!words.is_empty());
         one_line(&words);
+        // Of a kind the list has, named as the variant its `Debug` begins
+        // with.
+        let kind = fault.kind();
+        assert!(FaultKind::ALL.contains(&kind), "{fault:?}: {kind:?}");
+        let (said, variant) = (format!("{fault:?}"), format!("{kind:?}"));
+        assert!(said.starts_with(&variant), "{said}: {variant}");
     }
 }
 
@@ -2552,6 +2555,7 @@ fn grouped(s: &[u8], mut read: Operations, tokens: &Read, limits: &Lim) {
             Err(e) => {
                 let got = read.next().map(|op| op.err());
                 assert_eq!(got, Some(Some(*e)), "the tokens' error");
+                assert!(ErrorKind::ALL.contains(&e.kind), "{e}: a kind listed");
                 break;
             }
         };

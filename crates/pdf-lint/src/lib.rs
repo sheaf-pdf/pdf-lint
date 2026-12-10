@@ -89,7 +89,7 @@ mod qpdf;
 pub use allowance::{Allowance, AllowanceError, Allowances};
 pub use check::own::{ObjectRef, Span, Version, VersionError};
 pub use check::{
-    Class, Digest, Exempt, ExemptError, Finding, Hold, HoldError, Linearized, Made, Model,
+    Class, Code, Digest, Exempt, ExemptError, Finding, Hold, HoldError, Linearized, Made, Model,
     OpenError, Options, Password, Report, Rule, Snippets, Unchecked, Unlisted, UnlistedIn, check,
     file_version,
 };

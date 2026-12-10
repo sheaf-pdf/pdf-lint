@@ -126,6 +126,7 @@ pub mod fuzz;
 pub mod hint;
 #[cfg(test)]
 mod hygiene;
+mod kinds;
 pub mod layout;
 mod limits;
 mod phases;

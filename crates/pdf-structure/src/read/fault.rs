@@ -548,6 +548,58 @@ pub enum Fault {
     },
 }
 
+crate::kinds::kinds! {
+    /// Which of [`Fault`]'s variants a fault is, without what the variant
+    /// holds ([`Fault::kind`]): what a caller that tells each kind once, or
+    /// names it, keys on, where a match on [`Fault`] would name each field.
+    /// Each has a [`name`](FaultKind::name), and [`ALL`](FaultKind::ALL)
+    /// lists them.
+    ///
+    /// `#[non_exhaustive]`, as [`Fault`] is: a kind joins it with its fault.
+    Fault => FaultKind {
+        EofNotAlone => "eof-not-alone",
+        AfterEof => "after-eof",
+        EofFar => "eof-far",
+        NoEof => "no-eof",
+        NoHeader => "no-header",
+        HeaderAt => "header-at",
+        Version => "version",
+        Loop => "loop",
+        Sections => "sections",
+        Section => "section",
+        StreamRows => "stream-rows",
+        XrefStm => "xref-stm",
+        Moved => "moved",
+        Shifted => "shifted",
+        Members => "members",
+        Renumbered => "renumbered",
+        StreamEnd => "stream-end",
+        Unclosed => "unclosed",
+        Earlier => "earlier",
+        InString => "in-string",
+        Entries => "entries",
+        FreeRow => "free-row",
+        Rows => "rows",
+        StreamEntries => "stream-entries",
+        Unlisted => "unlisted",
+        ObjectZero => "object-zero",
+        Taken => "taken",
+        NoEncrypt => "no-encrypt",
+        Unopened => "unopened",
+        NoId => "no-id",
+        Dictionary => "dictionary",
+        Parse => "parse",
+        Length => "length",
+        XrefLength => "xref-length",
+        Decode => "decode",
+        Decrypt => "decrypt",
+        Inside => "inside",
+        Strings => "strings",
+        Ciphertext => "ciphertext",
+        Undecrypted => "undecrypted",
+    }
+}
+
 /// Which of pdf-objects' parser's faults a [`Fault::Parse`] is: a kind of
 /// pdf-objects' [`parse::Fault`] each, which borrows the bytes it names, as
 /// a fault a reading keeps can't. Not exhaustive, as pdf-objects' isn't:
@@ -1104,57 +1156,6 @@ mod tests {
         ObjectId::new(n, 0)
     }
 
-    /// Which of [`Fault`]'s variants `fault` is: a match that names each,
-    /// so one added fails to build here until it's given an arm, and the
-    /// test below fails until it's given its words.
-    fn arm(fault: &Fault) -> usize {
-        match fault {
-            Fault::EofNotAlone => 0,
-            Fault::AfterEof { .. } => 1,
-            Fault::EofFar { .. } => 2,
-            Fault::NoEof => 3,
-            Fault::NoHeader => 4,
-            Fault::HeaderAt { .. } => 5,
-            Fault::Version => 6,
-            Fault::Loop { .. } => 7,
-            Fault::Sections { .. } => 8,
-            Fault::Section { .. } => 9,
-            Fault::StreamRows { .. } => 10,
-            Fault::XrefStm { .. } => 11,
-            Fault::Entries { .. } => 12,
-            Fault::FreeRow { .. } => 13,
-            Fault::Rows { .. } => 14,
-            Fault::StreamEntries { .. } => 15,
-            Fault::Unlisted { .. } => 16,
-            Fault::ObjectZero => 17,
-            Fault::Taken { .. } => 18,
-            Fault::NoEncrypt { .. } => 19,
-            Fault::Unopened { .. } => 20,
-            Fault::NoId => 21,
-            Fault::Dictionary { .. } => 22,
-            Fault::Parse { .. } => 23,
-            Fault::Length { .. } => 24,
-            Fault::Decode { .. } => 25,
-            Fault::Decrypt { .. } => 26,
-            Fault::Inside { .. } => 27,
-            Fault::Strings { .. } => 28,
-            Fault::Ciphertext { .. } => 29,
-            Fault::Undecrypted { .. } => 30,
-            Fault::Moved { .. } => 31,
-            Fault::Shifted { .. } => 32,
-            Fault::Members { .. } => 33,
-            Fault::XrefLength => 34,
-            Fault::StreamEnd { .. } => 35,
-            Fault::Renumbered { .. } => 36,
-            Fault::Unclosed { .. } => 37,
-            Fault::Earlier { .. } => 38,
-            Fault::InString { .. } => 39,
-        }
-    }
-
-    /// How many variants [`arm`] names.
-    const ARMS: usize = 40;
-
     /// Each fault, built by a literal, says its words, every variant and
     /// each way its words go; and none is left without a case.
     #[test]
@@ -1600,12 +1601,38 @@ mod tests {
         for (fault, words) in &cases {
             assert_eq!(fault.to_string(), *words, "{fault:?}");
         }
-        let covered: BTreeSet<usize> = cases.iter().map(|(fault, _)| arm(fault)).collect();
-        assert_eq!(covered, (0..ARMS).collect(), "a variant without its words");
+        // By its kind, which names each variant: one added has a kind, and
+        // fails here until it's given its words.
+        let covered: BTreeSet<&str> = (cases.iter())
+            .map(|(fault, _)| fault.kind().name())
+            .collect();
+        let all: BTreeSet<&str> = FaultKind::ALL.iter().map(|kind| kind.name()).collect();
+        assert_eq!(covered, all, "a variant without its words");
     }
 
-    /// Which of [`Unwritten`]'s variants `why` is, as [`arm`] is of
-    /// [`Fault`]'s.
+    /// Each kind's name is its variant's in kebab case, and no two are
+    /// alike; a fault's kind is its variant, whatever it holds, a fault
+    /// that holds another crate's among them, which is one kind.
+    #[test]
+    fn each_kind_is_named_as_its_variant() {
+        crate::kinds::assert_named(FaultKind::ALL, FaultKind::name);
+        assert_eq!(FaultKind::ALL.len(), 40);
+        assert_eq!(Fault::NoEof.kind(), FaultKind::NoEof);
+        assert_eq!(Fault::NoEof.kind().name(), "no-eof");
+        let decodes =
+            [pdf_filters::Fault::Checksum, pdf_filters::Fault::NoEnd].map(|fault| Fault::Decode {
+                filter: "FlateDecode",
+                fault,
+            });
+        assert_eq!(decodes[0].kind(), decodes[1].kind());
+        assert_eq!(decodes[0].kind(), FaultKind::Decode);
+        assert_eq!(decodes[0].kind().name(), "decode");
+        assert_ne!(decodes[0].kind(), Fault::AfterEof { bytes: 1 }.kind());
+    }
+
+    /// Which of [`Unwritten`]'s variants `why` is: a match that names each,
+    /// so one added fails to build here until it's given an arm, and the
+    /// test below fails until it's given its words.
     fn reason(why: &Unwritten) -> usize {
         match why {
             Unwritten::NoStartxref => 0,

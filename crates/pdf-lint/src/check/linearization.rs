@@ -62,7 +62,7 @@
 use std::collections::HashMap;
 
 use pdf_linearize::check::{
-    Facts, Finding as Fault, Grade, KeyName, Place, Raw, Sink, Unread, Verdict,
+    Facts, Finding as Fault, FindingKind, Grade, KeyName, Place, Raw, Sink, Unread, Verdict,
 };
 use pdf_linearize::hint::located;
 use pdf_objects::limits::Bounds;
@@ -72,7 +72,8 @@ use super::kept::Kept;
 use super::own::Own;
 use super::told::Told;
 use super::{
-    Finding, Hold, Linearized, Made, Rule, Walk, entry_at, first_object, linearization, object_path,
+    Code, Finding, Hold, Linearized, Made, Rule, Walk, entry_at, first_object, linearization,
+    object_path,
 };
 use crate::object::{Entry, Object, ObjectId, Span, Value};
 use crate::source::{Revision, Source};
@@ -120,14 +121,129 @@ fn unjudged(fault: &Fault) -> String {
 /// facts are read from.
 const UNGIVEN: &str = "a linearization whose bytes the source didn't give";
 
-/// Whether `fault` is of what the model holds the dictionary to as well:
-/// a value of it missing, of another type or a reference, or `/H`'s count
-/// of items. It gives way to what the walk found by the model's rules.
-fn of_the_model(fault: &Fault) -> bool {
-    matches!(
-        fault,
-        Fault::Version | Fault::BadValue { .. } | Fault::Indirect { .. } | Fault::HintItems { .. }
-    )
+/// What the check does with a kind of pdf-linearize's check's finding
+/// ([`placement`]), beside what pdf-linearize says of it itself: how much
+/// it matters ([`Grade`]), and where it's said of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Placement {
+    /// Not judged, as pdf-linearize grades it ([`Grade::Unjudged`]):
+    /// counted as not checked, in words of the checker's for the part that
+    /// wasn't read ([`unjudged`]), and never a finding, so it has no code.
+    Unjudged,
+    /// Found, and of what the model holds the dictionary to as well: a
+    /// value of it missing, of another type or a reference. It gives way
+    /// to what the walk found by the model's rules at its key.
+    Model,
+    /// Found, as [`Placement::Model`], and `/H`'s count of items, which is
+    /// the model's at or inside its array.
+    ModelInside,
+    /// Found, and of what a page doesn't say itself, which pdf-linearize
+    /// places at the page by its place among the pages: at the page's
+    /// object, or of the file as a whole where the page has none of its
+    /// own ([`Places::of`]).
+    Page,
+    /// Found, where pdf-linearize places it.
+    Found,
+    /// A kind no arm of [`placement`] names, which a test fails on: as
+    /// [`Placement::Found`], or, one that isn't judged, counted as a
+    /// linearization not judged whole.
+    Unplaced,
+}
+
+/// What the check does with `kind`, each kind of pdf-linearize's check's
+/// findings named: one its list gains is [`Placement::Unplaced`] until it's
+/// named here.
+pub(super) fn placement(kind: FindingKind) -> Placement {
+    use FindingKind as K;
+    match kind {
+        K::HintUnread
+        | K::SectionsUnread
+        | K::PagesUnread
+        | K::HintTablesCapped
+        | K::GraphCapped => Placement::Unjudged,
+        K::Version | K::BadValue | K::Indirect => Placement::Model,
+        K::HintItems => Placement::ModelInside,
+        K::PageAttribute => Placement::Page,
+        K::LengthNotFile
+        | K::Updated
+        | K::DictionaryPast1024
+        | K::FirstPageObject
+        | K::PageCount
+        | K::FirstPageEnd
+        | K::MainFirstEntry
+        | K::HintNotListed
+        | K::HintExtent
+        | K::NoSections
+        | K::NoMainSection
+        | K::SectionOrder
+        | K::FirstSubsections
+        | K::FirstFree
+        | K::FirstSize
+        | K::FirstNoRoot
+        | K::FirstNotDictionary
+        | K::MainSubsections
+        | K::MainFrom
+        | K::MainZeroInUse
+        | K::MainFree
+        | K::MainPrev
+        | K::LastStartxref
+        | K::CatalogCompressed
+        | K::CatalogNotFirst
+        | K::PageCompressed
+        | K::UncompressedAfterCompressed
+        | K::Generation
+        | K::GroupsApart
+        | K::NumberOutOfOrder
+        | K::HintNotLast
+        | K::HintNotAStream
+        | K::HintUndecodable
+        | K::HintNoShared
+        | K::HintKeyValue
+        | K::HintKeyIndirect
+        | K::HintKeyOther
+        | K::HintTables
+        | K::TableOverruns
+        | K::NodeAttribute
+        | K::NoPages
+        | K::FirstPageNotFirst
+        | K::FirstPageAt
+        | K::FirstPageNotFirstObject
+        | K::PageAt
+        | K::PageObjects
+        | K::PageLength
+        | K::ContentPast
+        | K::FirstPageShared
+        | K::SharedIdPast
+        | K::SharedCounts
+        | K::SharedFirstAt
+        | K::SharedObjects
+        | K::SharedLength
+        | K::Signature
+        | K::TableObject
+        | K::TableAt
+        | K::TableObjects
+        | K::TableLength
+        | K::TableIdPast
+        | K::ThumbnailPages
+        | K::GraphRefused
+        | K::FirstPageReaches
+        | K::PageReaches
+        | K::SharedNotListed
+        | K::SharedNotReached => Placement::Found,
+        _ => Placement::Unplaced,
+    }
+}
+
+/// The code of a finding of `kind`: `linearization/` and the kind's name.
+fn code(kind: FindingKind) -> Code {
+    Code::kind(Rule::Linearization, kind.name())
+}
+
+/// The code of a finding of `kind`, where the check makes one
+/// ([`placement`]): of all but what isn't judged.
+#[cfg(any(test, fuzzing))]
+pub(super) fn found(kind: FindingKind) -> Option<Code> {
+    (placement(kind) != Placement::Unjudged).then(|| code(kind))
 }
 
 /// How many bytes of the file were linearized as first written, where an
@@ -336,8 +452,8 @@ impl<'a> Places<'a> {
     /// where the page has none of its own: a page by its place is its
     /// entry in the hint tables otherwise.
     fn of(&self, fault: &Fault) -> Option<Place> {
-        match *fault {
-            Fault::PageAttribute { page, .. } => {
+        match (placement(fault.kind()), *fault) {
+            (Placement::Page, Fault::PageAttribute { page, .. }) => {
                 let page = usize::try_from(page).ok().and_then(|p| self.pages.get(p));
                 page.copied().flatten().map(Place::Object)
             }
@@ -598,6 +714,7 @@ impl<'a> Walk<'a> {
             table: table.to_string(),
             key: "-".to_string(),
             rule: Rule::Updated,
+            code: Code::of(Rule::Updated),
             value: format!(
                 "the file was linearized as first written, its first {len} bytes; the update after it, its section at byte {at}, voids that: it's read as an ordinary file (ISO 32000-2, F.1, Table F.1)"
             ),
@@ -654,6 +771,15 @@ impl<'a> Walk<'a> {
         let mut found: Vec<Result<Finding, usize>> = Vec::new();
         let mut tells = Vec::new();
         for (i, &(at, fault, n)) in faults.kept.told().iter().enumerate() {
+            let placed = placement(fault.kind());
+            // What isn't judged, as pdf-linearize grades it, which its
+            // placement says too, so that it has no code.
+            #[cfg(any(test, fuzzing))]
+            assert_eq!(
+                placed == Placement::Unjudged,
+                fault.grade() == Grade::Unjudged,
+                "{fault:?} placed as it's graded"
+            );
             // What isn't judged is no finding, departures asked for or not.
             if fault.grade() == Grade::Unjudged {
                 self.unchecked("-", unjudged(&fault), TABLE, "-");
@@ -672,17 +798,19 @@ impl<'a> Walk<'a> {
                 table: TABLE.to_string(),
                 key,
                 rule: Rule::Linearization,
+                code: code(fault.kind()),
                 value: times(&fault.to_string(), n),
                 at: at.at().own(),
                 revision,
             };
-            if whose == Whose::First || !of_the_model(&fault) {
+            let of_the_model = matches!(placed, Placement::Model | Placement::ModelInside);
+            if whose == Whose::First || !of_the_model {
                 found.push(Ok(finding));
                 continue;
             }
             // `/H`'s count is the model's at or inside its array.
-            let inside = match fault {
-                Fault::HintItems { .. } => (dict.and_then(Object::as_dict))
+            let inside = match placed {
+                Placement::ModelInside => (dict.and_then(Object::as_dict))
                     .and_then(|d| d.get(b"H"))
                     .and_then(|h| self.value_at(Some(id), h.at())),
                 _ => None,
@@ -1023,6 +1151,12 @@ mod tests {
         let e = written_as(&file, "/E 923", "/E 123");
         let value = "/E is 123, where the first page's last object ends by 922 to 923 (ISO 32000-2, Table F.1)";
         assert_eq!(at(&e), one("E", value, entry(&e, "/E 123")));
+        // Its code the kind's of pdf-linearize's finding.
+        let codes: Vec<String> = (checked(&e).findings.iter())
+            .filter(|f| f.rule == Rule::Linearization)
+            .map(|f| f.code.to_string())
+            .collect();
+        assert_eq!(codes, ["linearization/first-page-end"]);
         let t = written_as(&file, "/T 1622", "/T 1522");
         let value = "/T is 1522, where the main section's first entry is at 1622 to 1623 (ISO 32000-2, Table F.1)";
         assert_eq!(at(&t), one("T", value, entry(&t, "/T 1522")));

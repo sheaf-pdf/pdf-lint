@@ -137,7 +137,8 @@ Each file's report is a line naming the file and its counts, then a line for eac
 With `--format json`, `pdf-lint` emits one JSON object per line (JSON Lines):
 
 - **Metadata & configuration:** `pdf_lint` (tool version), `file`, `version`, `checked_as`, `model` (64-hex-digit SHA-256 hash of the active Arlington tables), `extensions`, `one_table`, `unlisted_in`, `deprecations`, `unused_findings`, `departure_findings`.
-- **Findings (`findings`):** Array of objects with `rule`, `table`, `key`, `path`, `object` (`[num, gen]` or `null`), `made`, `value`, and `at` (`{ "stream": [num, gen] | null, "start": usize, "end": usize }` or `null`).
+- **Findings (`findings`):** Array of objects with `rule`, `code`, `table`, `key`, `path`, `object` (`[num, gen]` or `null`), `made`, `value`, and `at` (`{ "stream": [num, gen] | null, "start": usize, "end": usize }` or `null`).
+- **Finding codes (`code`):** A name for the kind of thing a finding says, which stays as it is where the words of its `value` may change: group findings, or act on one kind of them, by it. It is the rule's name (`missing`, `operands`), or, for a finding in the words of the reader that told it, the rule's name, `/`, and the kind's name (`font/widths-length`, `color-space/lookup-length`, `reader/xref-length`, `linearization/page-count`, `packed/stream`); what stops content being read is `content/stop/` and its kind (`content/stop/string`). Every code is listed in [`codes.txt`](https://github.com/sheaf-pdf/pdf-lint/blob/main/crates/pdf-lint/codes.txt).
 - **Summary counts:** `objects`, `keys`, `carried`, `allowed`, `tables`, `not_checked`, `unlisted`, `deprecated`, `content_read`, `linearized` (`"holds"`, `"fails"`, `"updated"`, `"not-taken"`, or `null`), `unused`, `departures`, `ignored`, `no_table`, `ties`, `truncated`, `two_contexts`, and `two_tables`.
 - **Unreadable files:** Emit `{ "pdf_lint", "model", "file", "error" }`.
 
@@ -163,6 +164,7 @@ Depend on `pdf-lint` with `default-features = false` to omit CLI-only dependenci
 - **`Options::last_update`** holds what the newest incremental update wrote and gives the revision before it as `Report::before`; **`Report::since`**, **`Report::by_path`**, and **`Report::beyond`** provide programmatic baseline and incremental filtering.
 - **`Model::load(dir)?`** reads the model in a `tsv/latest` folder (a `grammar::LoadError` where it doesn't load) for **`Options::model`**, in place of the embedded one, `Model::embedded()`; any number of models may be used in one process, each check against the one its options name.
 - **`Snippets::new(&data, &options)`** gives the bytes each finding is at, as the text report shows them.
+- **`Finding::code`** is the finding's `Code`, JSON's `code`: `code.as_str()` is `font/widths-length`.
 - The API is `pdf-lint`'s own alone: it re-exports no crate and names no other crate's type (an object is an `ObjectRef`, a version a `Version`, a place a `Span`), so a new version of a crate it's built on changes nothing a dependent names. To read a file's objects or the model's rows directly, depend on [pdf-structure](https://github.com/sheaf-pdf/pdf-lint/tree/main/crates/pdf-structure), [pdf-objects](https://github.com/sheaf-pdf/pdf-lint/tree/main/crates/pdf-objects), or [pdf-arlington](https://github.com/sheaf-pdf/pdf-lint/tree/main/crates/pdf-arlington) by name.
 
 ## Embedded Arlington Model & Corrections

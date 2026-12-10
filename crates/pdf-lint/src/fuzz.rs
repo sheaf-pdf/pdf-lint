@@ -101,6 +101,10 @@ pub fn check_file(data: &[u8]) {
     reading_alone(again.as_ref().unwrap_or(&report), &alone);
     let mut lengths = BTreeMap::new();
     let mut snippets = Snippets::under(file, &options, &self::options());
+    // Each finding's code is its rule's name, or that, `/` and a kind's,
+    // and one of those a finding can have, as every check holds its own
+    // report to; held here too, as the oracle of the codes.
+    crate::check::codes_held(&report.findings);
     for finding in &report.findings {
         if let Some(at) = finding.at {
             assert!(

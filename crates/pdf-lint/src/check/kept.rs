@@ -8,10 +8,10 @@
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
-use std::mem::{self, Discriminant};
 
 use pdf_objects::fault::{Place, Sink};
 
+use super::code::Kinded;
 use crate::object::ObjectId;
 
 /// Keeps, of each kind of fault in each object, the first told, where it
@@ -23,19 +23,20 @@ use crate::object::ObjectId;
 /// in the object is the same fault read again, as the page tree's walk
 /// reads a page's `/Parent` for the node it names and again for what it
 /// inherits, and isn't counted again; one at no bytes known always is. A
-/// kind is a variant of `F`, the fault of the crate whose sink it is.
-pub(crate) struct Kept<F> {
+/// kind is a variant of `F`, the fault of the crate whose sink it is, as
+/// the fault says it ([`Kinded`]).
+pub(crate) struct Kept<F: Kinded> {
     /// Each object's kind: its first fault, where, and how many.
     told: Vec<(Place, F, usize)>,
     /// The place each of `told` was last told at.
     last: Vec<Place>,
     /// Where each object's kind is in `told`, only looked up.
-    index: HashMap<(Option<ObjectId>, Discriminant<F>), usize>,
+    index: HashMap<(Option<ObjectId>, F::Kind), usize>,
 }
 
 /// Nothing kept. Written out, as a derive would ask the fault to have a
 /// default, which none has.
-impl<F> Default for Kept<F> {
+impl<F: Kinded> Default for Kept<F> {
     fn default() -> Kept<F> {
         Kept {
             told: Vec::new(),
@@ -45,7 +46,7 @@ impl<F> Default for Kept<F> {
     }
 }
 
-impl<F> Kept<F> {
+impl<F: Kinded> Kept<F> {
     /// Keeps `fault`, told at `at`, as the type's documentation says.
     fn keep(&mut self, at: Place, fault: F) {
         self.kept(at, fault, false);
@@ -64,7 +65,7 @@ impl<F> Kept<F> {
     /// last told at in the object counted only where `each`.
     fn kept(&mut self, at: Place, fault: F, each: bool) {
         let has_span = at.at().is_some() || at.decoded().is_some();
-        match self.index.entry((at.object, mem::discriminant(&fault))) {
+        match self.index.entry((at.object, fault.kind())) {
             Entry::Occupied(kind) => {
                 let i = *kind.get();
                 if each || !has_span || at != self.last[i] {
@@ -87,7 +88,7 @@ impl<F> Kept<F> {
 }
 
 /// Keeps each crate's faults alike, whichever crate's `F` is.
-impl<F> Sink<F> for Kept<F> {
+impl<F: Kinded> Sink<F> for Kept<F> {
     fn fault(&mut self, at: Place, fault: F) {
         self.keep(at, fault);
     }
@@ -98,9 +99,9 @@ impl<F> Sink<F> for Kept<F> {
 /// read that tells each fault once, as pdf-semantics' read of an XMP packet
 /// does, where two attributes that don't read in one tag are told at the
 /// tag's bytes, and are two.
-pub(crate) struct Each<'k, F>(pub(crate) &'k mut Kept<F>);
+pub(crate) struct Each<'k, F: Kinded>(pub(crate) &'k mut Kept<F>);
 
-impl<F> Sink<F> for Each<'_, F> {
+impl<F: Kinded> Sink<F> for Each<'_, F> {
     fn fault(&mut self, at: Place, fault: F) {
         self.0.keep_each(at, fault);
     }
@@ -229,7 +230,11 @@ mod tests {
     /// through its sink by `tell`: `a` in object 3 at bytes 10 to 15, `b`
     /// there at none, `a` again at those bytes, at bytes 20 to 25 and at
     /// none, `a` in object 4, and `b` in no object.
-    fn kept_of<F: Copy>(a: F, b: F, tell: fn(&mut Kept<F>, Place, F)) -> Vec<(Place, F, usize)> {
+    fn kept_of<F: Copy + Kinded>(
+        a: F,
+        b: F,
+        tell: fn(&mut Kept<F>, Place, F),
+    ) -> Vec<(Place, F, usize)> {
         let bytes = |start| {
             Place::new(
                 Some(ObjectId::new(3, 0)),
@@ -253,7 +258,7 @@ mod tests {
     /// was first told.
     #[test]
     fn each_crate_s_faults_are_kept_alike() {
-        fn alike<F: Copy + PartialEq + Debug>(a: F, b: F) {
+        fn alike<F: Copy + PartialEq + Debug + Kinded>(a: F, b: F) {
             let tell: fn(&mut Kept<F>, Place, F) = |kept, at, fault| {
                 Sink::fault(kept, at, fault);
             };
