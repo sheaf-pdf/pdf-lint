@@ -156,15 +156,19 @@ pub mod xmp;
 /// destination's and an action's ([`dest::Error`], [`action::Error`]), the
 /// metadata packet's ([`xmp::Error`], [`xmp::WriteError`]), and what a
 /// page-label table's or a name or number tree's writer refuses
-/// ([`labels::WriteError`], [`tree::WriteError`]). Each module's own calls
-/// still return its own error; this is where a crate that calls several
-/// keeps them, under one arm of its own.
+/// ([`labels::WriteError`], [`tree::WriteError`]). An arm is named for its
+/// module, a read's by the module's name and a write's by that and `Write`.
+/// Each module's own calls still return its own error; this is where a
+/// crate that calls several keeps them, under one arm of its own.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
     /// The page tree didn't read ([`pages::Error`]).
     #[error(transparent)]
     Pages(#[from] pages::Error),
+    /// A page tree wasn't written ([`pages::WriteError`]).
+    #[error(transparent)]
+    PagesWrite(#[from] pages::WriteError),
     /// The document outline (`/Outlines`) didn't read ([`outlines::Error`]).
     #[error(transparent)]
     Outlines(#[from] outlines::Error),
@@ -173,7 +177,7 @@ pub enum Error {
     OutlinesWrite(#[from] outlines::WriteError),
     /// A `/PageLabels` table wasn't written ([`labels::WriteError`]).
     #[error(transparent)]
-    PageLabelsWrite(#[from] labels::WriteError),
+    LabelsWrite(#[from] labels::WriteError),
     /// A name or number tree wasn't written ([`tree::WriteError`]).
     #[error(transparent)]
     TreeWrite(#[from] tree::WriteError),
@@ -183,13 +187,10 @@ pub enum Error {
     /// large.
     #[error(transparent)]
     Xmp(Box<xmp::Error>),
-    /// A page tree wasn't written ([`pages::WriteError`]).
-    #[error(transparent)]
-    PageTree(#[from] pages::WriteError),
     /// Claims that wouldn't read back as they're given weren't written as
     /// XMP ([`xmp::WriteError`]).
     #[error(transparent)]
-    Claims(#[from] xmp::WriteError),
+    XmpWrite(#[from] xmp::WriteError),
     /// A destination, or the table of them, didn't read ([`dest::Error`]).
     #[error(transparent)]
     Dest(#[from] dest::Error),
@@ -410,7 +411,7 @@ mod tests {
             (
                 pages::WriteError::NoPages.into(),
                 said(&pages::WriteError::NoPages),
-                "PageTree",
+                "PagesWrite",
             ),
             (
                 outlines::Error::ActionTooLong.into(),
@@ -425,7 +426,7 @@ mod tests {
             (
                 labels::WriteError::NegativeStartPage { start_page: -1 }.into(),
                 said(&labels::WriteError::NegativeStartPage { start_page: -1 }),
-                "PageLabelsWrite",
+                "LabelsWrite",
             ),
             (
                 tree::WriteError::StreamValue.into(),
@@ -433,7 +434,7 @@ mod tests {
                 "TreeWrite",
             ),
             (stopped.clone().into(), said(&stopped), "Xmp"),
-            (spaced.clone().into(), said(&spaced), "Claims"),
+            (spaced.clone().into(), said(&spaced), "XmpWrite"),
             (
                 dest::Error::TooManyDests.into(),
                 said(&dest::Error::TooManyDests),

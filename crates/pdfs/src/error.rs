@@ -67,7 +67,7 @@ pub enum Error {
     /// A read or a write of pdf-semantics' failed, as that crate gives it
     /// ([`pdf_semantics::Error`]), each arm of it its module's error, its
     /// words and its `source()`:
-    /// - `Pages`, the page tree didn't read, and `PageTree`, a new
+    /// - `Pages`, the page tree didn't read, and `PagesWrite`, a new
     ///   document's wasn't written: it has no page, or more than the tree's
     ///   caps take;
     /// - `Outlines` and `OutlinesWrite`, the document outline (`/Outlines`)
@@ -81,9 +81,9 @@ pub enum Error {
     ///   stopped, and why as its `source()`. Its `Debug` gives the claims
     ///   read and the XML reader's words by their length, not the packet's
     ///   text;
-    /// - `Claims`, claims that wouldn't read back as they're given weren't
+    /// - `XmpWrite`, claims that wouldn't read back as they're given weren't
     ///   written as XMP;
-    /// - `PageLabelsWrite` and `TreeWrite`, a `/PageLabels` table or a name
+    /// - `LabelsWrite` and `TreeWrite`, a `/PageLabels` table or a name
     ///   or number tree wasn't written.
     ///
     /// Each module's error has a `From` into this arm.

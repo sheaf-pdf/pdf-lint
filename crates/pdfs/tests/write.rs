@@ -276,7 +276,7 @@ fn claims_are_written_and_never_replace_a_packet() {
     claims.pdfua_part = Some(" 1".into());
     assert!(matches!(
         doc.claim(&claims),
-        Err(Error::Semantics(pdfs::pdf_semantics::Error::Claims(
+        Err(Error::Semantics(pdfs::pdf_semantics::Error::XmpWrite(
             xmp::WriteError::Spaced { .. }
         )))
     ));
@@ -310,7 +310,7 @@ fn a_document_of_no_page_is_refused() {
     let refused = doc.save_to(&mut out);
     assert!(matches!(
         refused,
-        Err(Error::Semantics(pdfs::pdf_semantics::Error::PageTree(
+        Err(Error::Semantics(pdfs::pdf_semantics::Error::PagesWrite(
             pdfs::pdf_semantics::pages::WriteError::NoPages
         ))),
     ));
@@ -318,7 +318,7 @@ fn a_document_of_no_page_is_refused() {
     let refused = doc.save_linearized_to(&mut out, &doc.linearize_options());
     assert!(matches!(
         refused,
-        Err(Error::Semantics(pdfs::pdf_semantics::Error::PageTree(_)))
+        Err(Error::Semantics(pdfs::pdf_semantics::Error::PagesWrite(_)))
     ));
     assert_eq!(out, b"before");
 }

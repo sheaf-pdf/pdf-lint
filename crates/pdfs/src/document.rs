@@ -843,7 +843,7 @@ impl<'p> Document<'p> {
     /// # Errors
     ///
     /// Refused, with nothing written: [`Error::Semantics`], pdf-semantics'
-    /// [`PageTree`](pdf_semantics::Error::PageTree), where a new
+    /// [`PagesWrite`](pdf_semantics::Error::PagesWrite), where a new
     /// document has no page, or more than pdf-semantics' default cap on a
     /// tree; [`Error::NoCatalog`] and [`Error::NoPageTree`] where an edited
     /// one has no page tree to add a page to, or one whose `/Count` can't

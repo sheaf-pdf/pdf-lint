@@ -712,7 +712,7 @@ pub fn write(data: &[u8]) -> Wrote {
         assert!(
             matches!(
                 refused,
-                Err(Error::Semantics(pdf_semantics::Error::PageTree(_)))
+                Err(Error::Semantics(pdf_semantics::Error::PagesWrite(_)))
             ),
             "{refused:?}"
         );

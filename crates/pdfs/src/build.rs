@@ -270,7 +270,7 @@ pub fn page(
 /// Refused with nothing changed: [`Error::NoCatalog`] where its trailer's
 /// `/Root` names no dictionary; [`Error::HasMetadata`] where the catalog
 /// names a `/Metadata`; [`Error::Semantics`], pdf-semantics'
-/// [`Claims`](pdf_semantics::Error::Claims), where a claim wouldn't read
+/// [`XmpWrite`](pdf_semantics::Error::XmpWrite), where a claim wouldn't read
 /// back as it's given.
 pub fn claim(doc: &mut Document, claims: &Claims) -> Result<ObjectId, Error> {
     let catalog = doc.catalog().ok_or(Error::NoCatalog)?;
@@ -307,7 +307,7 @@ pub fn set_info(doc: &mut Document, info: &Info) -> ObjectId {
 /// # Errors
 ///
 /// [`Error::NoCatalog`] if `/Root` names no catalog, or [`Error::Semantics`]
-/// (pdf-semantics' [`Claims`](pdf_semantics::Error::Claims)) if a metadata
+/// (pdf-semantics' [`XmpWrite`](pdf_semantics::Error::XmpWrite)) if a metadata
 /// value cannot be represented identically in XML 1.0.
 pub fn set_metadata(doc: &mut Document, meta: &Metadata) -> Result<ObjectId, Error> {
     if doc.catalog().is_none() {
@@ -353,7 +353,7 @@ pub fn set_outlines(doc: &mut Document, items: &[OutlineNode]) -> Result<ObjectI
 /// # Errors
 ///
 /// [`Error::NoCatalog`] if `/Root` names no catalog, or [`Error::Semantics`]
-/// (pdf-semantics' [`PageLabelsWrite`](pdf_semantics::Error::PageLabelsWrite))
+/// (pdf-semantics' [`LabelsWrite`](pdf_semantics::Error::LabelsWrite))
 /// if any range is invalid or duplicated.
 pub fn set_page_labels(doc: &mut Document, ranges: &[LabelRange]) -> Result<(), Error> {
     if doc.catalog().is_none() {
