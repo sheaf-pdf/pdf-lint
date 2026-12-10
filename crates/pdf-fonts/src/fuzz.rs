@@ -1954,6 +1954,18 @@ const KEYS_WORKS: [u64; 4] = [1 << 20, 1 << 11, 1 << 9, 1 << 8];
 #[cfg(feature = "programs")]
 const KEYS_MEMORIES: [usize; 4] = [1 << 20, 1 << 19, 1 << 12, 1 << 10];
 
+/// The most a CFF program is opened within by [`cff_keys`], first: the default bounds
+/// but 2^20 units of work and 64 MiB of memory, which each program built by hand opens
+/// well within, and a font of 65,535 glyphs ([`seac_cff_program`]) doesn't, some 1.4
+/// million units. A program refused past them is opened within the small bounds alone
+/// ([`keys_bounds`]), its other promises left, so that an input's time is bounded
+/// however large it is, where within the default bounds' 2^30 units it could be many
+/// seconds.
+///
+/// [`seac_cff_program`]: crate::fixture::seac_cff_program
+#[cfg(feature = "programs")]
+const KEYS_MOST: Bounds = Bounds::DEFAULT.with_work(1 << 20).with_memory(1 << 26);
+
 /// The small bounds a CFF program is opened within ([`cff_keys`]) as `mode`, an input's
 /// last byte, picks: its two lowest bits the work ([`KEYS_WORKS`]) and the two above
 /// them the memory ([`KEYS_MEMORIES`]), each the first the most.
@@ -1967,8 +1979,9 @@ fn keys_bounds(mode: u8) -> Bounds {
 
 /// `data` as a CFF program, its keys read as it's opened ([`Face::open`]): bare, and as
 /// the `CFF ` table of an OpenType font of four glyphs around it, with no `cmap`
-/// ([`opentype`](crate::fixture::opentype)), each within the default bounds and within
-/// the small ones its last byte picks ([`keys_bounds`]), every promise held
+/// ([`opentype`](crate::fixture::opentype)), each within the body's most
+/// ([`KEYS_MOST`]) and within the small bounds its last byte picks ([`keys_bounds`]),
+/// every promise held
 /// ([`a_cff_program`]). Bytes whose first isn't a CFF's major version, 1, are neither,
 /// and are opened only where they're an OpenType font, as its own program. How many of
 /// its programs opened within the small bounds.
@@ -2003,18 +2016,21 @@ fn keys_within(data: &[u8], smalls: &[Bounds]) -> Vec<Vec<Result<(), Refusal>>> 
 
 /// `program` opened as a font's program ([`Face::open`]), every promise held. It never
 /// panics. Within any bounds it spends no more than they hold; refused, it holds no
-/// memory, and refused for the work, it has spent all of it ([`opened`]). Read as a
-/// font's `/FontFile3`, it's read the same with a sink and with none, and as it was
-/// opened, told so ([`told_alike`]). Within each of `smalls` it opens as within the
-/// default bounds, charged the same, or is refused as it was there, charged the same,
-/// or for the budget. Opened as a CFF program, its keys are what cff-font reads of it
+/// memory, and refused for the work, it has spent all of it ([`opened`]). Within each
+/// of `smalls` it opens as within [`KEYS_MOST`], charged the same, or is refused as it
+/// was there, charged the same, or for the budget. Past [`KEYS_MOST`], that's all;
+/// within it, read as a font's `/FontFile3`, it's read the same with a sink and with
+/// none, and as it was opened, told so ([`told_alike`]). Opened as a CFF program, its keys are what cff-font reads of it
 /// ([`as_its_font`]); within the work it spent it opens the same, charged the same, and
 /// a unit short it's refused for the work; and a byte short of the memory its keys
 /// hold, it's refused for the memory. What it came to within each of `smalls`.
 #[cfg(feature = "programs")]
 fn a_cff_program(program: &[u8], smalls: &[Bounds]) -> Vec<Result<(), Refusal>> {
-    let (face, used) = opened(program, Bounds::DEFAULT);
-    told_alike(program, &face);
+    let (face, used) = opened(program, KEYS_MOST);
+    let past = matches!(face, Err(Refusal::Capped | Refusal::Budget(_)));
+    if !past {
+        told_alike(program, &face);
+    }
     let mut came = Vec::new();
     for &small in smalls {
         let (under, under_used) = opened(program, small);
@@ -2464,6 +2480,21 @@ mod tests {
             }
         }
         assert!(opened > 0);
+    }
+
+    /// A program past the CFF keys body's most ([`KEYS_MOST`]), a font of 65,535
+    /// glyphs, is refused there for the work, and the body opens it within its small
+    /// bounds alone, and within none of them.
+    #[cfg(feature = "programs")]
+    #[test]
+    fn the_cff_keys_body_opens_no_program_past_its_most() {
+        let program = crate::fixture::seac_cff_program(u16::MAX);
+        let (face, used) = opened(&program, KEYS_MOST);
+        assert_eq!(face.err(), Some(Refusal::Capped));
+        assert_eq!(used, (0, KEYS_MOST.work));
+        let (face, _) = opened(&program, Bounds::DEFAULT.with_work(KEYS_MOST.work * 2));
+        assert!(face.is_ok());
+        assert_eq!(cff_keys(&program), 0);
     }
 
     #[test]
