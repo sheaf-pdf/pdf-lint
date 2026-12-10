@@ -128,6 +128,10 @@ It exits 0 when every file is clean, 1 when there are findings, and 2
 when a file can't be read or the command line is wrong.
 ```
 
+## Text Output
+
+Each file's report is a line naming the file and its counts, then a line for each finding (its rule, table and key, path, object, how it's held, value, and where its bytes are), with those bytes, escaped, on a line under it. A name, key, string or tree entry the file gives is shown by its first 80 bytes, cut at a whole character and marked `…`, and a key or value by its first 80 characters. Each control or format character, line or paragraph separator the file gives a line, or a file's name, is written `\u{..}`, so a file never writes to the terminal or starts a line of its own.
+
 ## JSON Output (`--format json`)
 
 With `--format json`, `pdf-lint` emits one JSON object per line (JSON Lines):

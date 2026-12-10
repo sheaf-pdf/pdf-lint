@@ -1,23 +1,25 @@
 //! What the fuzz target checks, which a unit test checks too: on any bytes,
 //! a file is read beside its reading, so that its content is read too, and
-//! checked without a panic, in the same way twice, with every finding's
-//! bytes inside what was read, the file or a stream's decoded data, an
-//! object stream's as the document holds it and a content stream's or the
-//! metadata stream's as the reading decodes it again; what its content
-//! finds, what its fonts' streams say of their text and what their reads
-//! find, what its catalog's XMP packet tells where the reading decodes it,
-//! what an earlier revision's objects that a later one wrote over or freed
-//! tell, read as that revision was written, and what a linearized file's
-//! linearization is, or was before an update voided it, moving nothing else
-//! a check of its document alone finds, which reads no stream's data but a
-//! packet in plain view, no earlier revision and no linearization, under the
-//! extensions the reading's check declares too ([`alone`],
-//! [`reading_alone`]); and set against its previous revision, read as it
-//! was written, when it has an incremental update. It reads under small
-//! limits ([`options`], and 4 MiB of content and 4 MiB of fonts' streams in
-//! [`setting`]), so that a run tries more inputs. It's compiled only for
-//! tests and under cargo-fuzz's `--cfg fuzzing`; the files for the fuzzer
-//! to begin from, [`seeds`], only for the tests, which write them.
+//! checked without a panic, in the same way twice, its text report holding
+//! no control or format character, line or paragraph separator but its
+//! lines' ends, with every finding's bytes inside what was read, the file
+//! or a stream's decoded data, an object stream's as the document holds it
+//! and a content stream's or the metadata stream's as the reading decodes
+//! it again; what its content finds, what its fonts' streams say of their
+//! text and what their reads find, what its catalog's XMP packet tells
+//! where the reading decodes it, what an earlier revision's objects that a
+//! later one wrote over or freed tell, read as that revision was written,
+//! and what a linearized file's linearization is, or was before an update
+//! voided it, moving nothing else a check of its document alone finds,
+//! which reads no stream's data but a packet in plain view, no earlier
+//! revision and no linearization, under the extensions the reading's check
+//! declares too ([`alone`], [`reading_alone`]); and set against its
+//! previous revision, read as it was written, when it has an incremental
+//! update. It reads under small limits ([`options`], and 4 MiB of content
+//! and 4 MiB of fonts' streams in [`setting`]), so that a run tries more
+//! inputs. It's compiled only for tests and under cargo-fuzz's
+//! `--cfg fuzzing`; the files for the fuzzer to begin from, [`seeds`],
+//! only for the tests, which write them.
 //!
 //! It checks against the model every check reads
 //! ([`grammar()`](crate::grammar())), as the binary checks every file,
@@ -37,7 +39,7 @@ use pdf_structure::write;
 use crate::bytes::{self, WithReading};
 use crate::check::{
     CHECKSUM, Exempt, Finding, Hold, Made, Options, Report, Rule, Unchecked, UnlistedIn,
-    WRITTEN_OVER, check, check_with_reading, checksummed,
+    WRITTEN_OVER, check, check_with_reading, checksummed, escapes,
 };
 #[cfg(test)]
 use crate::object::Object;
@@ -103,7 +105,15 @@ pub fn check_file(data: &[u8]) {
             );
         }
     }
-    let _ = report.to_string();
+    // The text report writes no control or format character, line or
+    // paragraph separator of the file's: each of its lines is one line. A
+    // control character as std's own table has it too, so this doesn't
+    // rest on the escape's reading alone.
+    let text = report.to_string();
+    let stray = |c: char| c.is_control() || escapes(c);
+    if let Some(line) = text.split('\n').find(|line| line.contains(stray)) {
+        panic!("a line of the text report holds what it escapes: {line:?}");
+    }
     let _ = report.objects();
     if let Some(update) = &doc.document().update() {
         let previous = previous(file, doc.document(), update);
@@ -1873,6 +1883,39 @@ mod tests {
         assert_eq!(rows(&again), [capped], "{again}");
         reading_alone(&again, &alone);
         check_file(&[&[0, 0][..], &file].concat());
+    }
+
+    /// The body holds the text report to its escape: a file whose keys, a
+    /// string and a name hold ESC, a CR and an LF, a line separator and a
+    /// right-to-left override, which its findings hold as the file gives
+    /// them, checks through the body under each setting of its first bits,
+    /// the text report holding none of them.
+    #[test]
+    fn a_files_control_characters_reach_the_text_report_escaped() {
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R /A#1B#5B31m 1 /A#1B#5B31m 2 /B#0D#0A 3 >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1 1] /Resources << >> \
+             /Tabs <0D0AE280A8E280AE> /Rotate /#E2#80#A8#E2#80#AE >>",
+        ];
+        let (file, _) = file(&objects, "");
+        let report = check(
+            &bytes::document(&file, &bytes::Options::DEFAULT),
+            &Hold::All(Made::Built),
+            &Options::default(),
+        );
+        let held = |c: char| {
+            report
+                .findings
+                .iter()
+                .any(|f| f.key.contains(c) || f.value.contains(c))
+        };
+        for c in ['\u{1b}', '\r', '\n', '\u{2028}', '\u{202e}'] {
+            assert!(held(c), "{c:?}: {report:?}");
+        }
+        for choice in 0..1 << 4 {
+            check_file(&[&u16::to_le_bytes(choice)[..], &file].concat());
+        }
     }
 
     /// The fuzz target's checks on the seeds, each mutated many times as a

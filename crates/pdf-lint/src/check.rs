@@ -214,6 +214,13 @@
 //! the reader knows: a key and its value, an array's element, a dictionary
 //! that lacks a key, an object nothing reaches.
 //!
+//! What a finding shows of the file's text is bounded: a name, a key, a
+//! string or a tree's entry in its value or path by its first 80 bytes, cut
+//! at a whole character and marked `…`. Its line in the text report
+//! ([`Finding`]'s `Display`) writes each control or format character, line
+//! or paragraph separator the file gives it escaped ([`escaped`]), so the
+//! file never writes to the terminal that shows it.
+//!
 //! [`Report::beyond`] says which findings a writer answers for, given the
 //! reports of the files it merged objects from, and
 //! [`Allowances`](crate::Allowances) which of those are known and held.
@@ -244,7 +251,6 @@ use crate::grammar::{ArlType, At, Row, Table, WrapFn, Wrapped, grammar, version}
 use crate::object::{Dict, Entry, Object, ObjectId, Span, Str, Value};
 use crate::predicate::{self, Cx, FileCx, Gate, Reference, Since, TOLERANCE, Truth};
 use crate::source::{Origin, Revision, RevisionEnd, Source, Trailer};
-use crate::text;
 use crate::version::Version;
 
 mod color;
@@ -254,11 +260,16 @@ mod kept;
 mod linearization;
 mod reading;
 mod rows;
+mod shown;
 mod structure;
 mod told;
 
 use reading::{Readings, Reads};
 use rows::{Rows, rows};
+pub use shown::escaped;
+#[cfg(any(test, fuzzing))]
+pub(crate) use shown::escapes;
+use shown::{Escaping, cut_to_shown, push_word, word};
 pub(crate) use structure::{Packet, read_packet};
 
 /// How deeply direct objects may nest in an indirect one before the walk
@@ -1176,7 +1187,8 @@ pub struct Finding {
     /// earlier revision's, `trailer 1/ID` for the first's, a table's; from
     /// an object stream's number, or an earlier revision's cross-reference
     /// stream's, `12 0 R/DecodeParms`, `12 0 R` for the stream; `-` for an
-    /// object it never reached.
+    /// object it never reached. A key, or a tree's entry, of more than 80
+    /// bytes is shown by its first 80, cut at a whole character, and `…`.
     pub path: String,
     /// The table and key of the row it breaks; for an unreached object,
     /// those of the object that references it, `-` for none; `-` and `-`
@@ -1187,13 +1199,15 @@ pub struct Finding {
     /// [`Rule::Resource`] or [`Rule::Unused`] one, `-` for the finding past
     /// a unit's 32 names.
     pub table: String,
-    /// The key of the row it breaks, as [`Finding::table`] says.
+    /// The key of the row it breaks, as [`Finding::table`] says, whole;
+    /// its display shows the first 80 characters.
     pub key: String,
     /// The rule it breaks.
     pub rule: Rule,
-    /// The value as written (its first entries, names and strings cut
-    /// short), and what's wrong with it; its display shows the first 80
-    /// characters (`SHOWN`).
+    /// The value as written (its first entries; names, keys and strings by
+    /// their first 80 bytes, cut at a whole character, or a whole code unit
+    /// of a string's encoding, and `…`), and what's wrong with it; its
+    /// display shows the first 80 characters.
     pub value: String,
     /// Where its bytes were written, when the reader knows: a key and its
     /// value, an array's element, the dictionary that lacks a key, the
@@ -4640,7 +4654,10 @@ impl<'a> Trail<'a> {
     /// The way from the trailer, from an earlier revision's, or from an
     /// object stream's or an earlier cross-reference stream's number, its
     /// last [`PATH`] steps: `Root/Pages/Kids[0]/Annots[2]`, a tree's
-    /// entries in braces; `trailer 1/ID`; `12 0 R/DecodeParms`.
+    /// entries in braces; `trailer 1/ID`; `12 0 R/DecodeParms`. A key, and
+    /// a tree's entry, of more than [`TOKEN`] bytes is shown as a name is,
+    /// its first ones and `…` ([`word`]), so a path is bounded by its
+    /// steps.
     fn path(&self) -> String {
         let mut steps = Vec::new();
         let mut at = Some(self);
@@ -4666,13 +4683,15 @@ impl<'a> Trail<'a> {
                     if !path.is_empty() {
                         path.push('/');
                     }
-                    path.push_str(&String::from_utf8_lossy(key));
+                    push_word(&mut path, key);
                 }
                 Step::Index(i) => {
                     let _ = write!(path, "[{i}]");
                 }
                 Step::Entry(entry) => {
-                    let _ = write!(path, "{{{entry}}}");
+                    path.push('{');
+                    push_word(&mut path, entry.as_bytes());
+                    path.push('}');
                 }
             }
         }
@@ -5063,8 +5082,9 @@ pub fn numberless(value: &str) -> String {
     out
 }
 
-/// `o` as a finding has it: its first entries, two deep, names and
-/// strings (as text) their first [`TOKEN`] bytes.
+/// `o` as a finding has it: its first entries, two deep, names, keys and
+/// strings (as text) their first [`TOKEN`] bytes, cut at a whole character
+/// and marked `…` ([`word`], [`shown::string`]).
 /// A finding's value: `o`, its first entries and elements, names and
 /// strings cut short. A dictionary's keys are in order, and a stream's
 /// encoding (`/Length`, `/Filter`, `/DecodeParms`) left out, so that a
@@ -5090,13 +5110,12 @@ fn write_value(out: &mut String, o: &Object, depth: usize) {
             let _ = write!(out, "{r}");
         }
         Value::Name(name) => {
-            let bytes = name.as_bytes();
             out.push('/');
-            out.push_str(&String::from_utf8_lossy(&bytes[..bytes.len().min(TOKEN)]));
+            push_word(out, name.as_bytes());
         }
         Value::String(s, _) => {
             let text = match s {
-                Str::Bytes(bytes) => text::decode(&bytes[..bytes.len().min(TOKEN)]).text,
+                Str::Bytes(bytes) => shown::string(bytes),
                 Str::Encrypted(_) => "ciphertext".to_string(),
             };
             let _ = write!(out, "({text})");
@@ -5132,8 +5151,9 @@ fn write_dictionary(out: &mut String, d: &Dict, depth: usize, stream: bool) {
     entries.sort_by_key(|&(key, _)| key);
     out.push_str("<<");
     for &(key, value) in entries.iter().take(4) {
-        let key = &key[..key.len().min(TOKEN)];
-        let _ = write!(out, " /{} ", String::from_utf8_lossy(key));
+        out.push_str(" /");
+        push_word(out, key);
+        out.push(' ');
         write_value(out, value, depth - 1);
     }
     if entries.len() > 4 {
@@ -5270,6 +5290,12 @@ impl fmt::Display for Rule {
     }
 }
 
+/// The finding as the text report has it, on one line: its rule, table and
+/// key, path, object, how it's held and value, then its bytes, where it has
+/// them. Its key and value of more than 80 characters are each cut to their
+/// first 79 and `…`, and the line is escaped as [`escaped`] escapes it, so
+/// what the file gives it writes no control or format character and no
+/// line break.
 impl fmt::Display for Finding {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let object = match (self.object, self.revision) {
@@ -5277,20 +5303,15 @@ impl fmt::Display for Finding {
             (None, Some(revision)) => format!("trailer {revision}"),
             (None, None) => "the trailer".to_string(),
         };
-        let value: String = match self.value.char_indices().nth(SHOWN - 1) {
-            Some((cut, _)) if self.value.chars().count() > SHOWN => {
-                format!("{}…", &self.value[..cut])
-            }
-            _ => self.value.clone(),
-        };
         write!(
-            f,
-            "{}: {}/{} at {}, in {object} ({}): {value}",
+            Escaping(&mut *f),
+            "{}: {}/{} at {}, in {object} ({}): {}",
             self.rule,
             self.table,
-            self.key,
+            cut_to_shown(&self.key),
             self.path,
             self.made.name(),
+            cut_to_shown(&self.value),
         )?;
         if let Some(at) = self.at {
             let (start, end) = (at.start(), at.end());
@@ -5385,8 +5406,19 @@ impl fmt::Debug for Report {
     }
 }
 
+/// The report as the text report's `--full` has it: its counts, a line
+/// each, then its findings, a line each as [`Finding`]'s `Display` writes
+/// them. A key of more than 80 characters is cut to its first 79 and `…`,
+/// as a finding's is, and each line is escaped as [`escaped`] escapes it,
+/// so a key or a name the file gives writes no control or format character
+/// and no line break.
 impl fmt::Display for Report {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        /// A line, escaped, and its line feed.
+        fn line(f: &mut fmt::Formatter<'_>, text: fmt::Arguments<'_>) -> fmt::Result {
+            Escaping(&mut *f).write_fmt(text)?;
+            f.write_char('\n')
+        }
         let objects = self.objects();
         let unchecked: usize = self.unchecked.values().sum();
         let unlisted: usize = self.unlisted.values().sum();
@@ -5410,40 +5442,51 @@ impl fmt::Display for Report {
         )?;
         if !self.extensions.is_empty() {
             let names: Vec<&str> = self.extensions.iter().map(String::as_str).collect();
-            writeln!(f, "  under extensions: {}", names.join(", "))?;
+            line(f, format_args!("  under extensions: {}", names.join(", ")))?;
         }
         for (table, n) in &self.checked {
-            writeln!(f, "  checked as {table}: {n}")?;
+            line(f, format_args!("  checked as {table}: {n}"))?;
         }
         let mut by_why: BTreeMap<(&str, &str), (usize, Vec<String>)> = BTreeMap::new();
         for (u, n) in &self.unchecked {
             let (count, keys) = by_why.entry((u.column, &u.why)).or_default();
             *count += n;
-            keys.push(format!("{}/{}", u.table, u.key));
+            keys.push(format!("{}/{}", u.table, cut_to_shown(&u.key)));
         }
         for ((column, why), (n, keys)) in by_why {
             let more = if keys.len() > 3 { ", …" } else { "" };
             let some = keys[..keys.len().min(3)].join(", ");
-            writeln!(f, "  not checked, {column} {why}: {n} ({some}{more})")?;
+            line(
+                f,
+                format_args!("  not checked, {column} {why}: {n} ({some}{more})"),
+            )?;
         }
         for (u, n) in &self.unlisted {
-            writeln!(f, "  unlisted: {}/{} ({}): {n}", u.table, u.key, u.class)?;
+            let key = cut_to_shown(&u.key);
+            line(
+                f,
+                format_args!("  unlisted: {}/{key} ({}): {n}", u.table, u.class),
+            )?;
         }
         for ((table, key), n) in &self.deprecated {
-            writeln!(f, "  deprecated: {table}/{key}: {n}")?;
+            let key = cut_to_shown(key);
+            line(f, format_args!("  deprecated: {table}/{key}: {n}"))?;
         }
         writeln!(f, "  content read: {}", self.content)?;
         if let Some(linearized) = self.linearized {
             writeln!(f, "  linearized: {}", linearized.name())?;
         }
         for ((table, key), n) in &self.unused {
-            writeln!(f, "  unused: {table}/{key}: {n}")?;
+            let key = cut_to_shown(key);
+            line(f, format_args!("  unused: {table}/{key}: {n}"))?;
         }
         for ((table, key), n) in &self.departures {
-            writeln!(f, "  departures: {table}/{key}: {n}")?;
+            let key = cut_to_shown(key);
+            line(f, format_args!("  departures: {table}/{key}: {n}"))?;
         }
         for ((table, key), n) in &self.ignored {
-            writeln!(f, "  ignored: {table}/{key}: {n}")?;
+            let key = cut_to_shown(key);
+            line(f, format_args!("  ignored: {table}/{key}: {n}"))?;
         }
         for finding in &self.findings {
             writeln!(f, "- {finding}")?;
@@ -6750,6 +6793,122 @@ mod tests {
         assert!(debug.contains(&format!("path: {path} bytes")), "{debug}");
         let n = report.paths.len();
         assert!(format!("{report:?}").contains(&format!("paths: {n} paths")));
+    }
+
+    /// A finding's line, and each of a report's, is one line, written
+    /// escaped: a control or format character, a line or a paragraph
+    /// separator the file gives it as `\u{..}`, its `\` and `"` as they
+    /// are; a key or a value of more than 80 characters cut to 79 and `…`,
+    /// after which it's escaped. The finding's fields keep what the file
+    /// gave, as the JSON gives them.
+    #[test]
+    fn a_findings_line_and_a_reports_are_escaped_their_keys_and_values_cut() {
+        let given = "A\u{1b}[31m\r\n\u{202e}\u{2028}\"\\";
+        let shown = "A\\u{1b}[31m\\u{d}\\u{a}\\u{202e}\\u{2028}\"\\";
+        let long = format!("{}é", "k".repeat(80));
+        let mut finding = finding(
+            1,
+            &format!("Root/{given}"),
+            ("Catalog", given),
+            Rule::Duplicate,
+            "1",
+        );
+        finding.value = format!("({given})");
+        let line = finding.to_string();
+        assert_eq!(
+            line,
+            format!("duplicate: Catalog/{shown} at Root/{shown}, in 1 0 R (built): ({shown})")
+        );
+        finding.key = long.clone();
+        finding.value = format!("{}\u{1b}", "v".repeat(79));
+        let line = finding.to_string();
+        let cut = format!("{}…", "k".repeat(79));
+        assert!(
+            line.starts_with(&format!("duplicate: Catalog/{cut} at ")),
+            "{line}"
+        );
+        assert!(
+            line.ends_with(&format!("): {}\\u{{1b}}", "v".repeat(79))),
+            "{line}"
+        );
+        assert_eq!(finding.key, long);
+
+        let mut report = Report::default();
+        let unlisted = |key: &str| Unlisted {
+            table: "Catalog".to_string(),
+            key: key.to_string(),
+            class: Class::Other,
+        };
+        report.unlisted.insert(unlisted(given), 1);
+        report.unlisted.insert(unlisted(&long), 1);
+        report.findings.push(finding);
+        let text = report.to_string();
+        assert!(!text.contains(|c| c != '\n' && escapes(c)), "{text:?}");
+        assert!(
+            text.contains(&format!("\n  unlisted: Catalog/{shown} (other): 1\n")),
+            "{text}"
+        );
+        assert!(
+            text.contains(&format!("\n  unlisted: Catalog/{cut} (other): 1\n")),
+            "{text}"
+        );
+        assert_eq!(
+            text.lines().filter(|l| l.starts_with("- ")).count(),
+            1,
+            "{text}"
+        );
+    }
+
+    /// A value shows a name, a dictionary's key and a string of more than
+    /// 80 bytes by their first 80, cut where a character starts, a string's
+    /// on a whole code unit of its encoding, and `…` after them, so it
+    /// never shows half a character as U+FFFD, which the file doesn't have;
+    /// one of 80 bytes whole.
+    #[test]
+    fn a_values_long_names_keys_and_strings_are_cut_at_a_character() {
+        // 78 bytes, then a character of three over the 80th.
+        let long = format!("{}€b", "é".repeat(39));
+        let shown = format!("{}…", "é".repeat(39));
+        assert_eq!(render(&Object::name(long.as_str())), format!("/{shown}"));
+        let mut dict = Dict::new();
+        dict.set(long.as_str(), 1);
+        assert_eq!(render(&dict.into()), format!("<< /{shown} 1 >>"));
+        // UTF-16BE, its mark and 38 units, then a pair the cut would split.
+        let mut utf16 = vec![0xFE, 0xFF];
+        let text = format!("{}😀b", "é".repeat(38));
+        utf16.extend(text.encode_utf16().flat_map(u16::to_be_bytes));
+        assert_eq!(
+            render(&Object::bytes(utf16)),
+            format!("({}…)", "é".repeat(38))
+        );
+        let whole = "é".repeat(40);
+        assert_eq!(render(&Object::name(whole.as_str())), format!("/{whole}"));
+    }
+
+    /// A path's key step, and a tree's entry, of more than 80 bytes is cut
+    /// where the path is made, before a character the cut would split, and
+    /// marked `…`, as a name in a value is; one of 80 is whole.
+    #[test]
+    fn a_paths_long_key_or_entry_is_cut_at_a_character() {
+        let a = |n: usize| "a".repeat(n);
+        let object = Object::from(1);
+        fn step<'a>(
+            up: Option<Rc<Trail<'a>>>,
+            step: Step<'a>,
+            object: &'a Object,
+        ) -> Rc<Trail<'a>> {
+            Rc::new(Trail { up, step, object })
+        }
+        let key = format!("{}€b", a(78));
+        let whole = a(80);
+        let trailer = step(None, Step::Trailer, &object);
+        let root = step(Some(trailer), Step::Key(b"Root"), &object);
+        let long = step(Some(root.clone()), Step::Key(key.as_bytes()), &object);
+        let entry = step(Some(long), Step::Entry(format!("{}éz", a(79))), &object);
+        assert_eq!(entry.path(), format!("Root/{}…{{{}…}}", a(78), a(79)));
+        let kept = step(Some(root), Step::Key(whole.as_bytes()), &object);
+        let entry = step(Some(kept), Step::Entry(whole.clone()), &object);
+        assert_eq!(entry.path(), format!("Root/{whole}{{{whole}}}"));
     }
 
     #[test]

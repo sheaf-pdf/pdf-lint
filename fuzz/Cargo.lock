@@ -664,6 +664,7 @@ dependencies = [
  "pdf-structure",
  "pdf-tokenizer",
  "thiserror",
+ "unicode-properties",
  "unicode-script",
 ]
 

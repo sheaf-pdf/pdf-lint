@@ -81,6 +81,8 @@ pub mod check;
 #[cfg(any(test, fuzzing))]
 #[doc(hidden)]
 pub mod fuzz;
+#[cfg(test)]
+mod hygiene;
 
 pub use allowance::{Allowance, AllowanceError, Allowances};
 pub use check::{

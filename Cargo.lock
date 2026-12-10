@@ -1187,6 +1187,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror",
+ "unicode-properties",
  "unicode-script",
  "zeroize",
 ]

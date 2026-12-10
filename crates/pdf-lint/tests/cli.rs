@@ -2327,6 +2327,206 @@ fn json_strings_are_escaped_as_they_were() {
     }
 }
 
+/// What a file gives the text report is written escaped: a key whose name
+/// holds ESC `[31m`, which a terminal would take as a colour, writes it
+/// `\u{1b}`, so its line holds no control character; a key of more than 80
+/// characters is cut to 79 and `…`. The JSON gives each key whole, as the
+/// file has it, escaped as JSON escapes it.
+#[test]
+fn a_keys_control_characters_are_escaped_in_the_text_report() {
+    let dir = folder();
+    let long = "K".repeat(100);
+    let catalog = format!(
+        "<< /Type /Catalog /Pages 2 0 R /A#1B#5B31mRED 1 /A#1B#5B31mRED 2 /{long} 1 /{long} 2 >>"
+    );
+    let page = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1 1] /Resources << >> >>";
+    let path = written(&dir, "duplicate.pdf", &file(&[&catalog, PAGES, page]));
+    let path = path.to_str().unwrap();
+    let out = run(&[path]);
+    let stdout = text(&out.stdout);
+    assert_eq!(out.status.code(), Some(1), "{stdout}");
+    assert!(!out.stdout.contains(&0x1B), "{stdout}");
+    let escaped = "\n- duplicate: Catalog/A\\u{1b}[31mRED at Root, in 1 0 R (merged): 1 (its key \
+                   written again later) [bytes ";
+    assert!(stdout.contains(escaped), "{stdout}");
+    let cut = format!(
+        "\n- duplicate: Catalog/{}… at Root, in 1 0 R (merged): ",
+        "K".repeat(79)
+    );
+    assert!(stdout.contains(&cut), "{stdout}");
+
+    let out = run(&["--format", "json", path]);
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let keys: Vec<_> = (report["findings"].as_array().unwrap().iter())
+        .map(|f| f["key"].as_str().unwrap())
+        .collect();
+    assert_eq!(keys, ["A\u{1b}[31mRED", long.as_str()]);
+}
+
+/// A line break in what a finding quotes never starts a line of the text
+/// report: a string in content that holds a CR and an LF is quoted by
+/// content's own words, escaped as `\r` and `\n`; and a string the walk
+/// shows as a value, written in hex, writes them `\u{d}` and `\u{a}`. The
+/// JSON's values hold them as they are.
+#[test]
+fn a_line_break_in_a_value_is_escaped_in_the_text_report() {
+    let dir = folder();
+    let content = "BT (a\rb\nc) Tj ET";
+    let page = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1 1] /Resources << >> \
+                /Contents 4 0 R /Tabs <640D0A65> >>";
+    let stream = format!(
+        "<< /Length {} >>\nstream\n{content}\nendstream",
+        content.len()
+    );
+    let path = written(&dir, "breaks.pdf", &file(&[CATALOG, PAGES, page, &stream]));
+    let path = path.to_str().unwrap();
+    let out = run(&[path]);
+    let stdout = text(&out.stdout);
+    assert_eq!(out.status.code(), Some(1), "{stdout}");
+    assert!(!stdout.contains('\r'), "{stdout}");
+    let lines: Vec<_> = stdout.lines().collect();
+    let content = "- content: PageObject/Contents at Root/Pages/Kids[0]/Contents, in 4 0 R \
+                   (merged): the string (a\\rb\\nc) has a CR written in it, ";
+    let value = "- type: PageObject/Tabs at Root/Pages/Kids[0], in 3 0 R (merged): \
+                 (d\\u{d}\\u{a}e) [bytes ";
+    assert!(lines.iter().any(|l| l.starts_with(content)), "{stdout}");
+    assert!(lines.iter().any(|l| l.starts_with(value)), "{stdout}");
+    // Each finding, its line and its bytes' line under it, and the header.
+    assert_eq!(lines.len(), 5, "{stdout}");
+
+    let out = run(&["--format", "json", path]);
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let values: Vec<_> = (report["findings"].as_array().unwrap().iter())
+        .map(|f| f["value"].as_str().unwrap())
+        .collect();
+    assert!(values.contains(&"(d\r\ne)"), "{values:?}");
+}
+
+/// A name of more than 80 bytes is shown by its first 80 and `…`, cut
+/// before a character that runs past them, in a finding's value and in its
+/// path, in the text report and the JSON alike: so no finding shows half a
+/// character, as U+FFFD, that the file doesn't have.
+#[test]
+fn a_long_name_is_cut_at_a_whole_character_and_marked() {
+    let dir = folder();
+    // 78 bytes, then a character of three over the 80th: the value, and
+    // the words after it, under the 80 characters a line shows of it.
+    let name = format!("{}€b", "é".repeat(39));
+    let shown = format!("/{}…", "é".repeat(39));
+    let value = format!(
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1 1] /Resources << >> /Tabs /{name} >>"
+    );
+    let path = written(&dir, "value-name.pdf", &file(&[CATALOG, PAGES, &value]));
+    let path = path.to_str().unwrap();
+    let out = run(&[path]);
+    let stdout = text(&out.stdout);
+    assert_eq!(out.status.code(), Some(1), "{stdout}");
+    let line =
+        format!("\n- value: PageObject/Tabs at Root/Pages/Kids[0], in 3 0 R (merged): {shown} (");
+    assert!(stdout.contains(&line), "{stdout}");
+    assert!(!stdout.contains('\u{FFFD}'), "{stdout}");
+    let out = run(&["--format", "json", path]);
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let value = report["findings"][0]["value"].as_str().unwrap();
+    assert!(value.starts_with(&format!("{shown} (")), "{value}");
+
+    // An unused resource's name, its value and its path's last step.
+    let page = format!(
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1 1] /Resources << /XObject << /{name} 4 0 R >> >> \
+         /Contents 5 0 R >>"
+    );
+    let image = "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray \
+                 /BitsPerComponent 8 /Length 1 >>\nstream\nx\nendstream";
+    let content = "<< /Length 3 >>\nstream\nq Q\nendstream";
+    let path = written(
+        &dir,
+        "unused-name.pdf",
+        &file(&[CATALOG, PAGES, &page, image, content]),
+    );
+    let path = path.to_str().unwrap();
+    let out = run(&["--unused", path]);
+    let stdout = text(&out.stdout);
+    assert_eq!(out.status.code(), Some(1), "{stdout}");
+    let at = format!("Root/Pages/Kids[0]/Resources/XObject{shown}");
+    let line = format!("\n- unused: Resource/XObject at {at}, in 3 0 R (merged): {shown} [bytes ");
+    assert!(stdout.contains(&line), "{stdout}");
+    assert!(!stdout.contains('\u{FFFD}'), "{stdout}");
+    let out = run(&["--unused", "--format", "json", path]);
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["findings"][0]["value"], shown.as_str());
+    assert_eq!(report["findings"][0]["path"], at.as_str());
+}
+
+/// A name or number tree's entry of more than 80 bytes is shown in a path
+/// by its first 80 and `…`, cut before a character that runs past them, in
+/// the text report and the JSON alike.
+#[test]
+fn a_trees_long_entry_is_cut_in_a_path() {
+    let dir = folder();
+    let entry = format!("{}éz", "k".repeat(79));
+    let hex: String = (entry.encode_utf16())
+        .flat_map(u16::to_be_bytes)
+        .map(|b| format!("{b:02X}"))
+        .collect();
+    let catalog = "<< /Type /Catalog /Pages 2 0 R /Names << /Dests 4 0 R >> >>";
+    let page = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1 1] /Resources << >> >>";
+    let leaf = format!("<< /Names [<FEFF{hex}> 5 0 R] >>");
+    let path = written(
+        &dir,
+        "tree.pdf",
+        &file(&[catalog, PAGES, page, &leaf, "<< /D 5 >>"]),
+    );
+    let path = path.to_str().unwrap();
+    let at = format!("Root/Names/Dests{{{}…}}", "k".repeat(79));
+    let out = run(&[path]);
+    let stdout = text(&out.stdout);
+    assert_eq!(out.status.code(), Some(1), "{stdout}");
+    let line = format!("\n- type: DestDict/D at {at}, in 5 0 R (merged): 5 [bytes ");
+    assert!(stdout.contains(&line), "{stdout}");
+    let out = run(&["--format", "json", path]);
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["findings"][0]["path"], at.as_str());
+}
+
+/// A file's name, which a folder's names may give, is written escaped in
+/// its report's first line and in the line saying it can't be read, as a
+/// finding's line is; the JSON gives it as it is.
+#[test]
+fn a_files_name_is_escaped_in_the_text_report() {
+    let dir = folder();
+    let page = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1 1] /Resources << >> >>";
+    let name = "a\u{1b}[2J\u{202e}b.pdf";
+    let escaped = "a\\u{1b}[2J\\u{202e}b.pdf";
+    written(&dir, name, &file(&[CATALOG, PAGES, page]));
+    let lint = |args: &[&str]| {
+        pdf_lint()
+            .current_dir(dir.path())
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let out = lint(&[name]);
+    let stdout = text(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "{stdout}");
+    assert!(
+        stdout.starts_with(&format!("{escaped}: PDF 1.7, ")),
+        "{stdout}"
+    );
+    assert!(!stdout.contains(['\u{1b}', '\u{202e}']), "{stdout}");
+
+    let gone = "gone\u{1b}[2J\r\n.pdf";
+    let why = std::fs::read(dir.path().join(gone)).unwrap_err();
+    let out = lint(&[gone]);
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
+    assert_eq!(
+        text(&out.stderr),
+        format!("gone\\u{{1b}}[2J\\u{{d}}\\u{{a}}.pdf: {why}\n")
+    );
+    let out = lint(&["--format", "json", gone]);
+    let line: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(line["file"], gone);
+}
+
 /// `file` with an incremental update appended: these objects' bodies, by
 /// number, and a table listing them.
 fn updated(file: &[u8], objects: &[(u32, &str)]) -> Vec<u8> {

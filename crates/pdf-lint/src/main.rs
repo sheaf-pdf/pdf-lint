@@ -20,7 +20,7 @@ use anyhow::{Context, Result, bail};
 use clap::builder::{OsStringValueParser, TypedValueParser};
 use clap::error::ErrorKind;
 use clap::{ArgAction, CommandFactory, Parser};
-use pdf_lint::check::checksummed;
+use pdf_lint::check::{checksummed, escaped};
 use pdf_lint::pdf_arlington;
 use pdf_lint::pdf_objects::{ObjectId, Span, Version};
 use pdf_lint::pdf_structure::pdf_crypt::Password;
@@ -982,10 +982,13 @@ fn check_file(path: &Path, setup: &Setup) -> Checked {
         true => String::new(),
         false => format!(", checked as {checked_as}"),
     };
+    // The file's name escaped, as a finding's line is: a folder's names
+    // are anyone's.
     let mut out = String::new();
     let _ = writeln!(
         out,
-        "{name}: PDF {version}{checked_as}, {objects} objects checked, {} findings{allowed}",
+        "{}: PDF {version}{checked_as}, {objects} objects checked, {} findings{allowed}",
+        escaped(&name),
         shown.len()
     );
     if args.full {
@@ -1058,11 +1061,12 @@ fn against(args: &Args, version: Option<Version>) -> Options {
 }
 
 /// A file that couldn't be read or checked, and why: said on standard
-/// error, and in the JSON report too, with the version of pdf-lint and
-/// the model's hash, as every line has them.
+/// error, escaped as a report's lines are, and in the JSON report too, as
+/// it is, with the version of pdf-lint and the model's hash, as every line
+/// has them.
 fn unread(path: &Path, why: &str, json: bool) -> Checked {
     let name = path.display().to_string();
-    let mut err = format!("{name}: {why}\n");
+    let mut err = format!("{}: {}\n", escaped(&name), escaped(why));
     let out = match json {
         true => {
             let model = pdf_lint::grammar().digest().to_string();
@@ -1074,7 +1078,7 @@ fn unread(path: &Path, why: &str, json: bool) -> Checked {
             };
             // It can't fail, as `line` says; if it did, that's said too.
             line(&unread).unwrap_or_else(|e| {
-                let _ = writeln!(err, "{name}: {e:#}");
+                let _ = writeln!(err, "{}: {}", escaped(&name), escaped(&format!("{e:#}")));
                 String::new()
             })
         }

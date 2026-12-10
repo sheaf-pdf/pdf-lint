@@ -177,7 +177,7 @@ use pdf_objects::limits::Bounds;
 use pdf_objects::{Resolve, Triage, Unreadable};
 use pdf_structure::pdf_filters;
 
-use super::{Finding, Made, Rule, Step, TOKEN, Trail, Visit, Walk, checksummed};
+use super::{Finding, Made, Rule, Step, Trail, Visit, Walk, checksummed, word};
 use crate::bytes;
 use crate::object::{Dict, Object, ObjectId, Span, Value};
 
@@ -895,40 +895,6 @@ fn object(state: State) -> Option<&'static str> {
     }
 }
 
-/// A word as a finding shows it: its first [`TOKEN`] bytes, read as UTF-8,
-/// a byte that isn't read as U+FFFD; and where there are more, `…` after
-/// them, a character the cut would split left out before it, as
-/// pdf-content-streams' faults show what's written. So a finding never shows
-/// half a character the word was written with.
-fn word(written: &[u8]) -> String {
-    if written.len() <= TOKEN {
-        return String::from_utf8_lossy(written).into_owned();
-    }
-    let mut shown = String::from_utf8_lossy(&written[..cut(written)]).into_owned();
-    shown.push('…');
-    shown
-}
-
-/// Where [`word`] cuts a word of more than [`TOKEN`] bytes: at [`TOKEN`],
-/// or before it, where a character written with a byte past it starts.
-/// Where the bytes at the cut are no character's, it's at [`TOKEN`], and
-/// they're each U+FFFD, as everywhere else.
-fn cut(written: &[u8]) -> usize {
-    // A character the cut splits ends the first bytes unfinished: what
-    // reading them as UTF-8 finds at their end, not a byte that's wrong.
-    let last = written[..TOKEN].utf8_chunks().last();
-    let Some(open) = last.map(|chunk| chunk.invalid()).filter(|i| !i.is_empty()) else {
-        return TOKEN;
-    };
-    let start = TOKEN - open.len();
-    match std::str::from_utf8(&written[start..]) {
-        // The character starts there and ends past the cut.
-        Ok(_) => start,
-        Err(e) if e.valid_up_to() > 0 => start,
-        Err(_) => TOKEN,
-    }
-}
-
 /// What a finding says of `op`, refused at `state`: where it is, or for
 /// `d0` and `d1`, allowed only first in a glyph description, that it isn't
 /// there.
@@ -1504,7 +1470,6 @@ impl<'a> Walk<'a> {
                     step: Step::Key(name),
                     object: entry.value(),
                 });
-                let shown = String::from_utf8_lossy(&name[..name.len().min(TOKEN)]);
                 self.report.findings.push(Finding {
                     object: Some(object),
                     made,
@@ -1512,7 +1477,7 @@ impl<'a> Walk<'a> {
                     table: "Resource".to_string(),
                     key: key.clone(),
                     rule: Rule::Unused,
-                    value: format!("/{shown}"),
+                    value: format!("/{}", word(name)),
                     at: entry.key_at().or(entry.value().at()),
                     revision: None,
                 });
@@ -1977,7 +1942,7 @@ mod tests {
 
     use pdf_content_streams::{Balance, ErrorKind, MarkedNest, Properties};
 
-    use super::super::{CONTENT_BUDGET, Options, Report, Unchecked, check};
+    use super::super::{CONTENT_BUDGET, Options, Report, TOKEN, Unchecked, check};
     use super::*;
     use crate::bytes::Fault;
     use crate::bytes::WithReading;
