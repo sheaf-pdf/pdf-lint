@@ -1,17 +1,29 @@
-//! TrueType programs opened for embedding, built by hand: the glyphs and codes text is
-//! drawn in, widths and heights, what a licence allows, each refusal and what it stands
-//! before, and the programs they're cut to, read again by skrifa.
+//! TrueType and CFF-outline OpenType programs opened for embedding, built by hand: the
+//! glyphs and codes text is drawn in, widths and heights, what a licence allows, each
+//! refusal and what it stands before, and the programs they're cut to, read again by
+//! skrifa, and a CFF program's by cff-font; the fonts a CFF program is written as, read
+//! back; and the budget a CFF program's reading and cutting spend.
 
+use std::collections::BTreeSet;
 use std::sync::{Arc, OnceLock};
 
-use pdf_fixtures::font::{self, Glyph, TRUETYPE, TrueType};
+use cff_font::{FontSet, Keying};
+use pdf_fixtures::font::{self, Cff, CffKeying, Glyph, OTTO, TRUETYPE, TrueType};
+use pdf_objects::limits::{Bounds, BudgetExhausted};
+use pdf_objects::{Dict, Object, dict};
 use skrifa::MetadataProvider;
 use skrifa::instance::{LocationRef, Size};
 use skrifa::outline::{DrawSettings, OutlinePen};
 use skrifa::raw::types::{GlyphId, Tag};
 use skrifa::raw::{FontRef, TableProvider};
 
-use crate::embed::{Embedding, Error, Glyphs, Level, Outlines, Program, Unmapped};
+use super::written::{placed, read};
+use crate::embed::cff::{Stage, TOO_LONG, said};
+use crate::embed::{
+    Embedding, Error, Glyphs, Kind, Level, Options, Outlines, Program, Unmapped, write,
+    write_within,
+};
+use crate::fixture::{OpenType, cff_with, cs, opentype, opentype_cid_program, opentype_program};
 use crate::{FontMetrics, GlyphBox};
 
 /// The sample program's glyphs: the character each draws, as `font::sample` lays them.
@@ -365,13 +377,14 @@ fn a_face_two_lists_put_apart_is_refused() {
     assert_eq!(bbox.x0, 9.765_625);
 }
 
-/// A program whose outlines aren't TrueType's is refused, saying whose they are; one
-/// with none at all lacks its `glyf`.
+/// A program whose outlines are neither TrueType's nor CFF's is refused, saying whose
+/// they are; one with none at all lacks its `glyf`; and one whose `CFF ` doesn't read
+/// is malformed.
 #[test]
-fn outlines_other_than_truetypes_are_refused() {
+fn outlines_other_than_truetypes_or_cffs_are_refused() {
     let font = font::sample(1000);
     let cases: [(&[[u8; 4]], Error); 6] = [
-        (&[*b"CFF "], Error::Outlines(Outlines::Cff)),
+        (&[*b"CFF "], Error::Malformed { table: "CFF " }),
         (&[*b"CFF2"], Error::Outlines(Outlines::Cff2)),
         (&[*b"CBDT", *b"CBLC"], Error::Outlines(Outlines::Bitmaps)),
         (&[*b"EBDT", *b"EBLC"], Error::Outlines(Outlines::Bitmaps)),
@@ -397,8 +410,8 @@ fn outlines_other_than_truetypes_are_refused() {
     let both = with(&font, b"CFF ", vec![1, 0, 4, 4]);
     assert!(Program::open(both, 0).is_ok());
     assert_eq!(
-        Error::Outlines(Outlines::Cff).to_string(),
-        "the font program's outlines are CFF, not TrueType's"
+        Error::Outlines(Outlines::Cff2).to_string(),
+        "the font program's outlines are CFF2, which aren't embedded"
     );
 }
 
@@ -1024,6 +1037,15 @@ fn debug_says_how_much_bounded() {
     );
     let embedding = Embedding::of(0);
     assert!(format!("{embedding:?}").contains("Installable"));
+
+    let cff = Cff {
+        keying: CffKeying::Names,
+        subrs: false,
+    };
+    let program = Program::open(font.build_cff(cff), 0).unwrap();
+    let printed = format!("{program:?}");
+    assert!(!printed.contains("MARKER"), "{printed}");
+    assert!(printed.contains("outlines: Cff { at: "), "{printed}");
 }
 
 /// A program and the glyphs drawn in it may be shared by threads drawing pages.
@@ -1035,4 +1057,1022 @@ fn programs_and_glyphs_are_send_and_sync() {
     shared::<crate::embed::GlyphsIter<'static>>();
     shared::<Error>();
     shared::<Arc<Program>>();
+}
+
+/// pdf-fixtures' CFF-outline programs, each named, with the TrueType program each is the
+/// twin of: each sample under names, and CIDs (never the glyphs' numbers) of two Font
+/// DICTs, and, at 2048 units an em, CIDs whose `FontMatrix` is their Font DICTs' and not
+/// the Top DICT's; each with subroutines and without.
+fn cff_fixtures() -> Vec<(String, TrueType, Vec<u8>)> {
+    let mut fixtures = Vec::new();
+    for (name, font) in [
+        ("sample-1000", font::sample(1000)),
+        ("sample-2048", font::sample(2048)),
+        ("latin-1000", font::latin(1000)),
+    ] {
+        let cids = |matrix_in_font_dicts| CffKeying::Cids {
+            font_dicts: 2,
+            matrix_in_font_dicts,
+        };
+        let mut keyings = vec![("names", CffKeying::Names), ("cids", cids(false))];
+        if font.units_per_em != 1000 {
+            keyings.push(("cids-font-dict-matrix", cids(true)));
+        }
+        for (keying_name, keying) in keyings {
+            for subrs in [false, true] {
+                let program = font.build_cff(Cff { keying, subrs });
+                let name = format!("{name} {keying_name} subrs {subrs}");
+                fixtures.push((name, font.clone(), program));
+            }
+        }
+    }
+    fixtures
+}
+
+/// Every character `font`'s `cmap` maps, in its order.
+fn every_character(font: &TrueType) -> String {
+    font.cmap.iter().map(|&(c, _)| c).collect()
+}
+
+/// The box glyph `glyph` of `font` draws, in thousandths of an em: a box's, a
+/// contour's points', or the union of a composite's components', each moved; none for
+/// an empty glyph.
+fn drawn_box(font: &TrueType, glyph: u16) -> Option<GlyphBox> {
+    let em = |v: i16| f32::from(v) * 1000.0 / f32::from(font.units_per_em);
+    match &font.glyphs[usize::from(glyph)].0 {
+        Glyph::Empty | Glyph::Raw(_) => None,
+        &Glyph::Box(x0, y0, x1, y1) => Some(GlyphBox::new(em(x0), em(y0), em(x1), em(y1))),
+        Glyph::Points(points) => {
+            let xs = points.iter().map(|p| em(p.0));
+            let ys = points.iter().map(|p| em(p.1));
+            Some(GlyphBox::new(
+                xs.clone().reduce(f32::min)?,
+                ys.clone().reduce(f32::min)?,
+                xs.reduce(f32::max)?,
+                ys.reduce(f32::max)?,
+            ))
+        }
+        Glyph::Composite(parts) => (parts.iter())
+            .filter_map(|&(part, dx, dy)| {
+                let b = drawn_box(font, part)?;
+                let (dx, dy) = (em(dx), em(dy));
+                Some(GlyphBox::new(b.x0 + dx, b.y0 + dy, b.x1 + dx, b.y1 + dy))
+            })
+            .reduce(|a, b| {
+                GlyphBox::new(
+                    a.x0.min(b.x0),
+                    a.y0.min(b.y0),
+                    a.x1.max(b.x1),
+                    a.y1.max(b.y1),
+                )
+            }),
+    }
+}
+
+/// A CFF program opens as its TrueType twin does: its glyphs, each glyph's width, a
+/// text's codes, its heights, box and licence; its `CFF ` where its directory puts it.
+/// pdf-fonts' own, of four glyphs and no `OS/2` or `name`, opens too, its `post` naming
+/// its glyphs or not.
+#[test]
+fn cff_programs_open_as_their_truetype_twins() {
+    for (name, font, bytes) in cff_fixtures() {
+        let program = Program::open(bytes.clone(), 0).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        let twin = Program::open(font.build(), 0).unwrap();
+        let read = FontRef::new(&bytes).unwrap();
+        let table = read.table_data(Tag::new(b"CFF ")).unwrap();
+        assert_eq!(
+            program.outlines.cff(&bytes),
+            Some(table.as_bytes()),
+            "{name}"
+        );
+        assert_eq!(program.glyph_count(), twin.glyph_count(), "{name}");
+        for glyph in 0..=program.glyph_count() {
+            assert_eq!(program.width(glyph), twin.width(glyph), "{name} {glyph}");
+        }
+        let text = every_character(&font);
+        assert_eq!(program.codes(&text), twin.codes(&text), "{name}");
+        assert_eq!(program.metrics(), twin.metrics(), "{name}");
+        assert_eq!(program.embedding(), twin.embedding(), "{name}");
+    }
+    for post_names in [false, true] {
+        let bytes = opentype_program(OpenType {
+            post_names,
+            cmap: true,
+        });
+        let program = Program::open(bytes, 0).unwrap();
+        assert_eq!(program.glyph_count(), 4);
+        assert_eq!((program.width(2), program.width(4)), (500.0, 0.0));
+        assert_eq!(program.codes("A").unwrap(), [0, 2]);
+        assert_eq!(program.embedding(), Embedding::of(0));
+    }
+}
+
+/// `objects`, a CFF program's font written under `options`, `kept` the glyphs its
+/// program holds, are `twins`, its TrueType twin's font written so, but for the
+/// program: its CIDFont a CIDFontType0 with no `/CIDToGIDMap`, its descriptor's program
+/// its `/FontFile3`, of `/Subtype /CIDFontType0C`, no `/Length1`, and its name its
+/// CFF's own, `name 6` here, behind a tag of its own where it's cut. The `/FontFile3`
+/// is read by cff-font with no fault: one font, named so, a CIDFont of
+/// Adobe-Identity-0 whose charset gives each glyph kept, in order, its number in
+/// `source` as its CID; each glyph's charstring analysed as its source glyph's is.
+fn written_as_cff(
+    name: &str,
+    objects: &[Object],
+    twins: &[Object],
+    source: &[u8],
+    kept: &[u16],
+    options: Options,
+) {
+    let dict = |objects: &[Object], i: usize| objects[i].as_dict().unwrap().clone();
+    fn data(objects: &[Object], i: usize) -> Option<&[u8]> {
+        objects[i].as_stream().unwrap().data.bytes()
+    }
+    assert_eq!(objects.len(), 5 + usize::from(options.cid_set), "{name}");
+    let base_font = dict(objects, 0).get("BaseFont").unwrap().clone();
+    let base_name = base_font.as_name().unwrap();
+    let twins_name = dict(twins, 0)
+        .get("BaseFont")
+        .unwrap()
+        .as_name()
+        .unwrap()
+        .to_vec();
+    match options.whole {
+        true => assert_eq!(base_name, twins_name, "{name}"),
+        false => {
+            assert!(base_name[..6].iter().all(u8::is_ascii_uppercase), "{name}");
+            assert_eq!(base_name[6..], twins_name[6..], "{name}");
+            assert_ne!(base_name[..6], twins_name[..6], "{name}");
+        }
+    }
+    let mut type0 = dict(twins, 0);
+    type0.set("BaseFont", base_font.clone());
+    assert_eq!(dict(objects, 0), type0, "{name}");
+    let cid_font = dict! {
+        "Type" => Object::name("Font"),
+        "Subtype" => Object::name("CIDFontType0"),
+        "BaseFont" => base_font.clone(),
+        "CIDSystemInfo" => dict! {
+            "Registry" => Object::text("Adobe"),
+            "Ordering" => Object::text("Identity"),
+            "Supplement" => 0,
+        },
+        "FontDescriptor" => Object::reference(2),
+        "W" => dict(twins, 1).get("W").unwrap().clone(),
+    };
+    assert_eq!(dict(objects, 1), cid_font, "{name}");
+    let mut descriptor = Dict::new();
+    for (key, value) in dict(twins, 2).iter() {
+        match key {
+            b"FontName" => descriptor.push("FontName", base_font.clone()),
+            b"FontFile2" => descriptor.push("FontFile3", Object::reference(3)),
+            b"CIDSet" => descriptor.push("CIDSet", Object::reference(5)),
+            key => descriptor.push(key.to_vec(), value.clone()),
+        }
+    }
+    assert_eq!(dict(objects, 2), descriptor, "{name}");
+    let program = data(objects, 3).unwrap();
+    let file = dict! {
+        "Subtype" => Object::name("CIDFontType0C"),
+        "Length" => program.len() as i64,
+    };
+    assert_eq!(dict(objects, 3), file, "{name}");
+    assert_eq!(objects[4], twins[4], "{name}");
+    if options.cid_set {
+        let last = usize::from(*kept.last().unwrap());
+        let mut bits = vec![0u8; (last + 1).div_ceil(8)];
+        kept.iter()
+            .for_each(|&g| bits[usize::from(g / 8)] |= 0x80 >> (g % 8));
+        assert_eq!(data(objects, 5), Some(&bits[..]), "{name}");
+    }
+
+    let mut budget = cff_font::Budget::default();
+    let mut faults = Vec::new();
+    let set = FontSet::read(program, &mut budget, &mut faults).unwrap();
+    assert_eq!(set.font_count(), 1, "{name}");
+    let own = if options.whole {
+        base_name
+    } else {
+        &base_name[7..]
+    };
+    assert_eq!(set.name(0), Some(own), "{name}");
+    let font = set.font(0, &mut budget, &mut faults).unwrap();
+    assert!(font.is_cid(), "{name}");
+    let ros = font.ros().unwrap();
+    assert_eq!(font.string(ros.registry), Some(&b"Adobe"[..]), "{name}");
+    assert_eq!(font.string(ros.ordering), Some(&b"Identity"[..]), "{name}");
+    assert_eq!(ros.supplement.integer(), Some(0), "{name}");
+    let cids: Vec<Option<u16>> = (0..font.glyph_count() as u16)
+        .map(|g| font.charset().cid(g))
+        .collect();
+    let expected: Vec<Option<u16>> = kept.iter().copied().map(Some).collect();
+    assert_eq!(cids, expected, "{name}");
+    let mut source_budget = cff_font::Budget::default();
+    let source_set = FontSet::read(source, &mut source_budget, ()).unwrap();
+    let source_font = source_set.font(0, &mut source_budget, ()).unwrap();
+    for (new, &old) in (0..).zip(kept) {
+        let glyph = font.glyph(new, &mut budget, &mut faults).unwrap();
+        let given = source_font.glyph(old, &mut source_budget, ()).unwrap();
+        let analysed =
+            |glyph: cff_font::charstring::Glyph| (glyph.stems(), glyph.width(), glyph.components());
+        assert_eq!(analysed(glyph), analysed(given), "{name} glyph {old}");
+    }
+    assert!(faults.is_empty(), "{name}: {faults:?}");
+}
+
+/// A CFF program is written as a Type 0 font over a CIDFontType0 and a `/FontFile3` of
+/// `/CIDFontType0C`, cut and whole, with a `/CIDSet` and without, as
+/// [`written_as_cff`] holds it to its TrueType twin's; read back by this crate's reader
+/// with no fault, each glyph's width and text as drawn, and, with `programs`, each
+/// glyph's box the box the fixture drew, which neither cff-font nor the writer made,
+/// the same cut as whole. The same glyphs drawn in any order write the same objects.
+#[test]
+fn cff_programs_are_written_cut_and_whole() {
+    for (name, font, bytes) in cff_fixtures() {
+        let program = Program::open(bytes.clone(), 0).unwrap();
+        let twin = Program::open(font.build(), 0).unwrap();
+        let source = program.outlines.cff(&bytes).unwrap();
+        let text = every_character(&font);
+        let mut glyphs = Glyphs::new();
+        let codes = glyphs.add(&program, &text).unwrap();
+        let mut boxes = Vec::new();
+        for bits in 0..4 {
+            let options = Options {
+                cid_set: bits & 1 != 0,
+                whole: bits & 2 != 0,
+                ..Options::default()
+            };
+            let objects = write(&program, &glyphs, &options).unwrap();
+            let twins = write(&twin, &glyphs, &options).unwrap();
+            let kept: Vec<u16> = match options.whole {
+                true => (0..program.glyph_count()).collect(),
+                false => std::iter::once(0)
+                    .chain(glyphs.iter().map(|g| g.0))
+                    .collect(),
+            };
+            written_as_cff(&name, &objects, &twins, source, &kept, options);
+
+            let read = read(&placed(&objects, 1), 1);
+            let twin_read = super::written::read(&placed(&twins, 1), 1);
+            assert_eq!(read.text(&codes).as_deref(), Some(&*text), "{name}");
+            let mut drawn = Vec::new();
+            for (glyph, text) in &glyphs {
+                let code = u32::from(glyph);
+                assert_eq!(read.width(code), program.width(glyph), "{name} {glyph}");
+                assert_eq!(read.code_text(code).as_deref(), Some(text), "{name}");
+                let boxed = read.char_box(code);
+                assert_eq!(
+                    boxed.is_some(),
+                    cfg!(feature = "programs"),
+                    "{name} {glyph}"
+                );
+                // The TrueType twin's, read from its `glyf`; and the box the fixture
+                // drew, each side within a 64th of itself and a unit, as PDFium, and
+                // so the reader, moves a CIDFont's box's sides by its arithmetic.
+                assert_eq!(boxed, twin_read.char_box(code), "{name} glyph {glyph}");
+                if let (Some(b), Some(drawn)) = (boxed, drawn_box(&font, glyph)) {
+                    let read = [b.x0, b.y0, b.x1, b.y1];
+                    let sides = [drawn.x0, drawn.y0, drawn.x1, drawn.y1];
+                    for (read, side) in read.into_iter().zip(sides) {
+                        let near = (read - side).abs() <= side.abs() / 64.0 + 1.0;
+                        assert!(near, "{name} glyph {glyph}: {b:?} drawn {drawn:?}");
+                    }
+                }
+                drawn.push(boxed);
+            }
+            boxes.push(drawn);
+        }
+        assert!(boxes.iter().all(|b| *b == boxes[0]), "{name}");
+
+        // Drawn in another order, the same objects.
+        let mut again = Glyphs::new();
+        for c in text.chars().rev() {
+            again.add(&program, &c.to_string()).unwrap();
+        }
+        let options = Options::default();
+        assert_eq!(
+            write(&program, &again, &options),
+            write(&program, &glyphs, &options),
+            "{name}"
+        );
+    }
+}
+
+/// A font written of `program`, `text` drawn in it, under `options`: its `/BaseFont`,
+/// which its descriptor's `/FontName` is too.
+fn written_name(program: &[u8], text: &str, options: &Options) -> String {
+    let program = Program::open(program.to_vec(), 0).unwrap();
+    let mut glyphs = Glyphs::new();
+    glyphs.add(&program, text).unwrap();
+    let objects = write(&program, &glyphs, options).unwrap();
+    let name = |i: usize, key: &str| {
+        let dict = objects[i].as_dict().unwrap();
+        String::from_utf8(dict.get(key).unwrap().as_name().unwrap().to_vec()).unwrap()
+    };
+    assert_eq!(name(0, "BaseFont"), name(2, "FontName"));
+    name(0, "BaseFont")
+}
+
+/// A CFF program is named by its CFF's own name, its CIDFont program's (ISO 32000-2,
+/// 9.7.4.1), behind a tag where it's cut: not by its `name` table's PostScript name,
+/// where the two differ, as each but the first face of a collection sharing one `CFF `
+/// can. Where nothing of the CFF's name is what a PDF name holds unescaped, by its
+/// PostScript name; then its full name; then `Unnamed`. pdf-fonts' own, of no `name`
+/// table, by its CFF's, `Fix`.
+#[test]
+fn a_cff_program_is_named_by_its_cff() {
+    let font = font::sample(1000);
+    let mut tables = font.cff_tables(Cff {
+        keying: CffKeying::Names,
+        subrs: false,
+    });
+    let names = font::names_table(&[(4, "Face Full"), (6, "Face-PostScript")]);
+    font::set(&mut tables, *b"name", names);
+    let whole = Options {
+        whole: true,
+        ..Options::default()
+    };
+    let named = |tables: &[([u8; 4], Vec<u8>)], options: &Options| {
+        written_name(&font::sfnt(OTTO, tables), "Ag", options)
+    };
+    assert_eq!(named(&tables, &whole), "FixtureSans-Regular");
+    let cut = named(&tables, &Options::default());
+    assert!(cut[..6].bytes().all(|b| b.is_ascii_uppercase()), "{cut}");
+    assert_eq!(&cut[6..], "+FixtureSans-Regular");
+
+    // The CFF's name the delimiters a name escapes, alone.
+    let cff = &mut tables.iter_mut().find(|t| &t.0 == b"CFF ").unwrap().1;
+    let own = b"FixtureSans-Regular";
+    let at = cff.windows(own.len()).position(|w| w == own).unwrap();
+    cff[at..at + own.len()].copy_from_slice(b"()<>[]{}/%#()<>[]{}");
+    assert_eq!(named(&tables, &whole), "Face-PostScript");
+    assert_eq!(
+        &named(&tables, &Options::default())[6..],
+        "+Face-PostScript"
+    );
+    font::set(
+        &mut tables,
+        *b"name",
+        font::names_table(&[(4, "Face Full")]),
+    );
+    assert_eq!(named(&tables, &whole), "FaceFull");
+    font::remove(&mut tables, *b"name");
+    assert_eq!(named(&tables, &whole), "Unnamed");
+
+    let own = opentype_program(OpenType {
+        post_names: false,
+        cmap: true,
+    });
+    assert_eq!(written_name(&own, "A", &whole), "Fix");
+}
+
+/// A CFF program whose licence asks to be embedded whole is written whole, every glyph,
+/// whether it's asked to be cut or not; one restricted to its owner's leave, or to its
+/// bitmaps, is refused unless the caller has the right, and written as any is with it.
+#[test]
+fn a_cff_programs_licence_is_kept() {
+    let with = |fs_type: u16| {
+        let mut font = font::sample(1000);
+        let mut os2 = font::Os2::new(1000);
+        os2.fs_type = fs_type;
+        font.os2 = Some(os2);
+        let cff = Cff {
+            keying: CffKeying::Names,
+            subrs: true,
+        };
+        Program::open(font.build_cff(cff), 0).unwrap()
+    };
+    let whole_only = with(0x0100);
+    assert!(!whole_only.embedding().subsetting);
+    let mut glyphs = Glyphs::new();
+    glyphs.add(&whole_only, "Ag").unwrap();
+    let cut = write(&whole_only, &glyphs, &Options::default()).unwrap();
+    let whole = Options {
+        whole: true,
+        ..Options::default()
+    };
+    assert_eq!(cut, write(&whole_only, &glyphs, &whole).unwrap());
+    let program = cut[3].as_stream().unwrap().data.bytes().unwrap();
+    let mut budget = cff_font::Budget::default();
+    let set = FontSet::read(program, &mut budget, ()).unwrap();
+    assert_eq!(set.font(0, &mut budget, ()).unwrap().glyph_count(), 321);
+    assert_eq!(set.name(0), Some(&b"FixtureSans-Regular"[..]));
+
+    // Whole, as a cut's tag is of the program's bytes, its `OS/2` among them.
+    let licensed = Options {
+        licensed: true,
+        whole: true,
+        ..Options::default()
+    };
+    for fs_type in [0x0002, 0x0200] {
+        let restricted = with(fs_type);
+        let refused = write(&restricted, &glyphs, &Options::default());
+        assert_eq!(refused, Err(Error::Restricted(restricted.embedding())));
+        let given = write(&restricted, &glyphs, &licensed).unwrap();
+        assert_eq!(given, write(&with(0), &glyphs, &whole).unwrap());
+    }
+}
+
+/// pdf-fonts' bare CFF of four glyphs, `.notdef`, the space, `A` and `g`, the space's
+/// and `A`'s charstrings `space` and `a`, its local subroutines `subrs`, its Top DICT's
+/// first entries `first` and its set of `fonts` fonts, as an OpenType program.
+fn cff_of(space: &[u8], a: &[u8], subrs: &[Vec<u8>], first: &[u8], fonts: usize) -> Vec<u8> {
+    let line = [cs(&[0, 0]), vec![21], cs(&[10, 10]), vec![5, 14]].concat();
+    let charstrings = [vec![14], space.to_vec(), a.to_vec(), line];
+    let cff = cff_with(&charstrings, &[1, 34, 72], subrs, first, fonts);
+    let of = OpenType {
+        post_names: false,
+        cmap: true,
+    };
+    opentype(cff, of)
+}
+
+/// `program`'s `CFF ` read by cff-font, every glyph analysed: each fault it tells.
+fn faults_of(program: &[u8]) -> Vec<cff_font::Fault> {
+    let read = FontRef::new(program).unwrap();
+    let table = read.table_data(Tag::new(b"CFF ")).unwrap();
+    let mut budget = cff_font::Budget::default();
+    let mut faults = Vec::new();
+    let set = FontSet::read(table.as_bytes(), &mut budget, &mut faults).unwrap();
+    let font = set.font(0, &mut budget, &mut faults).unwrap();
+    for glyph in 0..font.glyph_count() as u16 {
+        let _ = font.glyph(glyph, &mut budget, &mut faults);
+    }
+    faults.into_iter().map(|(_, fault)| fault).collect()
+}
+
+/// A CFF program is refused as it's opened for what a cut of it would refuse or write
+/// wrong: a glyph using `random`, calling a subroutine by a number computed as it runs,
+/// or accented by `seac`, whose components a CID-keyed font can't name, each with the
+/// glyph and why; charstrings of Type 1; a set of two fonts; a `CFF ` of other than its
+/// `maxp`'s glyphs; and one cff-font reads with a fault: a glyph without `endchar`, a
+/// CIDFont's Font DICT with no Private DICT, and pdf-fonts' own CIDFont, whose charset
+/// gives two glyphs one CID.
+#[test]
+fn a_cff_program_a_cut_would_refuse_is_refused() {
+    let line = |end: &[u8]| [cs(&[0, 0]), vec![21], cs(&[10, 10]), vec![5], end.to_vec()].concat();
+    let random = line(&[12, 23, 12, 18, 14]);
+    let computed = [cs(&[0, 0]), vec![21], cs(&[-107, 0]), vec![12, 10, 10, 14]].concat();
+    let subr = [cs(&[10, 10]), vec![5, 11]].concat();
+    let seac = [cs(&[0, 0, 65, 103]), vec![14]].concat();
+    let charstring = |glyph, why| Error::Charstring { glyph, why };
+    let malformed = Error::Malformed { table: "CFF " };
+    let cases = [
+        (
+            "random",
+            cff_of(&[14], &random, &[], &[], 1),
+            charstring(2, "it uses `random`, whose numbers no subset can keep"),
+        ),
+        (
+            "computed",
+            cff_of(&[14], &computed, &[subr], &[], 1),
+            charstring(2, "a subroutine's number is computed as it runs"),
+        ),
+        (
+            "seac",
+            cff_of(&seac, &line(&[14]), &[], &[], 1),
+            charstring(
+                1,
+                "it's an accented glyph by `seac`, which a CID-keyed font can't name",
+            ),
+        ),
+        (
+            "type-1",
+            cff_of(&[14], &line(&[14]), &[], &[140, 12, 6], 1),
+            malformed.clone(),
+        ),
+        (
+            "two-fonts",
+            cff_of(&[14], &line(&[14]), &[], &[], 2),
+            malformed.clone(),
+        ),
+        (
+            "no-endchar",
+            cff_of(&[14], &line(&[]), &[], &[], 1),
+            malformed.clone(),
+        ),
+        (
+            "cid-twice",
+            opentype_cid_program(OpenType {
+                post_names: false,
+                cmap: true,
+            }),
+            malformed.clone(),
+        ),
+    ];
+    for (name, program, error) in cases {
+        let refused = Program::open(program.clone(), 0).unwrap_err();
+        assert_eq!(refused, error, "{name}");
+        assert!(!refused.to_string().is_empty());
+        match name {
+            "no-endchar" => assert_eq!(faults_of(&program), [cff_font::Fault::NoEnd]),
+            "cid-twice" => assert!(
+                faults_of(&program)
+                    .iter()
+                    .any(|f| matches!(f, cff_font::Fault::RepeatedGlyph(_))),
+                "{name}"
+            ),
+            _ => assert_eq!(faults_of(&program), [], "{name}"),
+        }
+    }
+    assert_eq!(
+        charstring(2, TOO_LONG).to_string(),
+        "the font program's glyph 2 can't be embedded: its program, or a subroutine it \
+         calls, is past the 65,535 bytes a charstring may be"
+    );
+
+    // A `CFF ` of 321 glyphs where its `maxp` counts 320.
+    let font = font::sample(1000);
+    let cff = Cff {
+        keying: CffKeying::Names,
+        subrs: false,
+    };
+    let mut tables = font.cff_tables(cff);
+    let mut maxp = 0x0000_5000u32.to_be_bytes().to_vec();
+    maxp.extend(320u16.to_be_bytes());
+    font::set(&mut tables, *b"maxp", maxp);
+    let refused = Program::open(font::sfnt(OTTO, &tables), 0).unwrap_err();
+    assert_eq!(refused, Error::Malformed { table: "maxp" });
+
+    // A CIDFont's one Font DICT made empty: its INDEX's last offset its first.
+    let cids = Cff {
+        keying: CffKeying::Cids {
+            font_dicts: 1,
+            matrix_in_font_dicts: false,
+        },
+        subrs: false,
+    };
+    let mut tables = font.cff_tables(cids);
+    let cff = &mut tables.iter_mut().find(|t| &t.0 == b"CFF ").unwrap().1;
+    let mut budget = cff_font::Budget::default();
+    let set = FontSet::read(cff, &mut budget, ()).unwrap();
+    let top = set.font(0, &mut budget, ()).unwrap();
+    let at = top
+        .top_dict()
+        .integer(cff_font::dict::Operator::FdArray)
+        .unwrap() as usize;
+    drop(top);
+    let (count, size) = (&cff[at..at + 2], usize::from(cff[at + 2]));
+    assert_eq!(count, [0, 1]);
+    let last = at + 3 + size;
+    cff[last..last + size - 1].fill(0);
+    cff[last + size - 1] = 1;
+    let program = font::sfnt(OTTO, &tables);
+    assert!(faults_of(&program).contains(&cff_font::Fault::NoPrivate));
+    let refused = Program::open(program, 0).unwrap_err();
+    assert_eq!(refused, malformed);
+}
+
+/// How cff-font is asked to cut a program, as the embedder asks: each glyph by its own
+/// number, of Adobe-Identity-0.
+const KEYING: Keying<'static> = Keying::Cid {
+    cids: cff_font::Cids::Gid,
+    collection: cff_font::Collection::ADOBE_IDENTITY,
+};
+
+/// The work cff-font does reading `program`'s `CFF ` and cutting it to `glyphs`, its
+/// faults heard by a sink that keeps the first, as the embedder's does; and the cut's
+/// bytes, or the error that stopped it.
+fn cff_work(program: &[u8], glyphs: &[u16]) -> (u64, Result<usize, cff_font::Error>) {
+    let read = FontRef::new(program).unwrap();
+    let table = read.table_data(Tag::new(b"CFF ")).unwrap();
+    let mut budget = cff_font::Budget::default();
+    let mut first: Option<(cff_font::Place, cff_font::Fault)> = None;
+    let set = FontSet::read(table.as_bytes(), &mut budget, &mut first).unwrap();
+    let font = set.font(0, &mut budget, &mut first).unwrap();
+    let mut out = Vec::new();
+    let subset = font.subset(glyphs, KEYING, &mut budget, &mut first, &mut out);
+    let cut = subset
+        .map(|subset| subset.release(&mut budget))
+        .map(|()| out.len());
+    font.release(&mut budget);
+    assert_eq!(first, None);
+    (budget.work_used(), cut)
+}
+
+/// The least of `up_to` for which `fits` holds, where it holds of each past it.
+fn least(up_to: usize, fits: impl Fn(usize) -> bool) -> usize {
+    let (mut low, mut high) = (0, up_to);
+    assert!(fits(high));
+    while low < high {
+        let mid = low + (high - low) / 2;
+        match fits(mid) {
+            true => high = mid,
+            false => low = mid + 1,
+        }
+    }
+    low
+}
+
+/// A CFF program's reading and cutting are charged to the budget they're given, the
+/// work cff-font does and no more, at `open` and at a write, as the write's stream is
+/// charged to its memory; and a refusal's work too. A TrueType program's charge
+/// nothing, and are written the same within any budget as without one.
+#[test]
+fn a_cff_programs_work_is_charged_back() {
+    for (name, _, bytes) in cff_fixtures() {
+        let mut budget = Bounds::DEFAULT.budget();
+        let program = Program::open_within(bytes.clone(), 0, &mut budget).unwrap();
+        let all: Vec<u16> = (0..program.glyph_count()).collect();
+        let (opened, whole) = cff_work(&bytes, &all);
+        assert_eq!(
+            (budget.work_used(), budget.memory_used()),
+            (opened, 0),
+            "{name}"
+        );
+        let mut glyphs = Glyphs::new();
+        glyphs.add(&program, "Ag").unwrap();
+        let options = Options::default();
+        let objects = write_within(&program, &glyphs, &options, &mut budget).unwrap();
+        assert_eq!(
+            objects,
+            write(&program, &glyphs, &options).unwrap(),
+            "{name}"
+        );
+        // The glyphs drawn, as the writer gives them: cff-font keeps `.notdef`.
+        let kept: Vec<u16> = glyphs.iter().map(|g| g.0).collect();
+        let (cut_work, cut) = cff_work(&bytes, &kept);
+        let file = objects[3].as_stream().unwrap().data.bytes().unwrap().len();
+        assert_eq!(cut, Ok(file), "{name}");
+        let used = (budget.work_used(), budget.memory_used());
+        assert_eq!(used, (opened + cut_work, file), "{name}");
+        assert!(whole.unwrap() >= file, "{name}");
+    }
+
+    // A refusal's: the work done until `random` was met.
+    let random = [
+        cs(&[0, 0]),
+        vec![21, 12, 23, 12, 18],
+        cs(&[10, 10]),
+        vec![5, 14],
+    ]
+    .concat();
+    let program = cff_of(&[14], &random, &[], &[], 1);
+    let mut budget = Bounds::DEFAULT.budget();
+    let refused = Program::open_within(program.clone(), 0, &mut budget);
+    assert!(matches!(refused, Err(Error::Charstring { glyph: 2, .. })));
+    let (work, cut) = cff_work(&program, &[0, 1, 2, 3]);
+    assert!(matches!(
+        cut,
+        Err(cff_font::Error::Charstring { glyph: 2, .. })
+    ));
+    assert_eq!((budget.work_used(), budget.memory_used()), (work, 0));
+
+    // A TrueType program's, within nothing at all.
+    let font = font::sample(1000);
+    let none = Bounds::DEFAULT
+        .with_work(0)
+        .with_memory(0)
+        .with_stream_bytes(0);
+    let mut budget = none.budget();
+    let program = Program::open_within(font.build(), 0, &mut budget).unwrap();
+    assert!(program.outlines == Kind::TrueType);
+    let mut glyphs = Glyphs::new();
+    glyphs.add(&program, &every_character(&font)).unwrap();
+    for bits in 0..4 {
+        let options = Options {
+            cid_set: bits & 1 != 0,
+            whole: bits & 2 != 0,
+            ..Options::default()
+        };
+        let objects = write_within(&program, &glyphs, &options, &mut budget);
+        assert_eq!(objects, write(&program, &glyphs, &options));
+    }
+    assert_eq!((budget.work_used(), budget.memory_used()), (0, 0));
+}
+
+/// The four of a [`Budget`]'s bounds a CFF program's reading and cutting may come to,
+/// each refusing it there, as [`Error::Budget`], or [`Error::Limit`] for a stream past
+/// the stream's own cap, the work the call did charged all the same: the work at
+/// `open` and at a write; the memory at `open`, by what cff-font holds as it works
+/// and by the whole cut it makes and lets go, which is no stream, so that a program is
+/// opened under a `stream_bytes` its whole cut is past; the memory at a write; and the
+/// `stream_bytes` at a write, past which the stream alone is refused.
+#[test]
+fn a_cff_program_is_refused_at_each_bound() {
+    // pdf-fixtures' latin face, of long charstrings, whole and cut to the space and
+    // `A` and `g`.
+    let font = font::latin(1000);
+    let cff = Cff {
+        keying: CffKeying::Cids {
+            font_dicts: 2,
+            matrix_in_font_dicts: false,
+        },
+        subrs: false,
+    };
+    let bytes = font.build_cff(cff);
+    let all: Vec<u16> = (0..font.glyphs.len() as u16).collect();
+    let (open_work, whole) = cff_work(&bytes, &all);
+    let whole = whole.unwrap();
+    let mut glyphs = Glyphs::new();
+    let opened = Program::open(bytes.clone(), 0).unwrap();
+    glyphs.add(&opened, " Ag").unwrap();
+    let kept: Vec<u16> = glyphs.iter().map(|g| g.0).collect();
+    let (write_work, cut) = cff_work(&bytes, &kept);
+    let cut = cut.unwrap();
+    let options = Options::default();
+    let open = |bounds: Bounds| {
+        let mut budget = bounds.budget();
+        let opened = Program::open_within(bytes.clone(), 0, &mut budget);
+        (opened, budget)
+    };
+    let written = |bounds: Bounds| {
+        let (opened, mut budget) = open(bounds);
+        let written = write_within(&opened.unwrap(), &glyphs, &options, &mut budget);
+        (written, budget)
+    };
+
+    // The work at `open`, and at a write, the work done until it ran out charged.
+    let (refused, budget) = open(Bounds::DEFAULT.with_work(open_work - 1));
+    let Err(Error::Budget(BudgetExhausted::Work {
+        used,
+        requested,
+        limit,
+    })) = refused
+    else {
+        panic!("{refused:?}");
+    };
+    assert_eq!((limit, budget.work_used()), (open_work - 1, used));
+    assert!(used + requested > limit);
+    assert!(open(Bounds::DEFAULT.with_work(open_work)).0.is_ok());
+    let both = open_work + write_work;
+    let (refused, budget) = written(Bounds::DEFAULT.with_work(both - 1));
+    let Err(Error::Budget(BudgetExhausted::Work {
+        used,
+        requested,
+        limit,
+    })) = refused
+    else {
+        panic!("{refused:?}");
+    };
+    assert_eq!((limit, budget.work_used()), (both - 1, used));
+    assert!(used >= open_work && used + requested > limit);
+    let (fits, budget) = written(Bounds::DEFAULT.with_work(both));
+    assert!(fits.is_ok());
+    assert_eq!(budget.work_used(), both);
+
+    // The memory at `open`: the least it opens within is what cff-font holds at once
+    // as it works, here past the whole cut, which a byte less then comes to first.
+    let at_open = least(64 << 20, |memory| {
+        open(Bounds::DEFAULT.with_memory(memory)).0.is_ok()
+    });
+    assert!(at_open > whole, "{at_open} {whole}");
+    let (refused, budget) = open(Bounds::DEFAULT.with_memory(at_open - 1));
+    let Err(Error::Budget(BudgetExhausted::Memory {
+        used,
+        requested,
+        limit,
+    })) = refused
+    else {
+        panic!("{refused:?}");
+    };
+    assert_eq!(limit, at_open - 1);
+    assert!(used + requested > limit && requested != whole);
+    assert_eq!((budget.memory_used(), budget.work_used() > 0), (0, true));
+
+    // The memory at `open`, by the whole cut, where that's past what cff-font holds as
+    // it works: a face of long charstrings.
+    let long = [
+        cs(&[0, 0]),
+        vec![21],
+        [cs(&[10, 10]), vec![5]].concat().repeat(2000),
+    ]
+    .concat();
+    let long = [long, vec![14]].concat();
+    let program = cff_of(&long, &long, &[], &[], 1);
+    let (_, whole) = cff_work(&program, &[0, 1, 2, 3]);
+    let whole = whole.unwrap();
+    let opens = |memory| {
+        let mut budget = Bounds::DEFAULT.with_memory(memory).budget();
+        Program::open_within(program.clone(), 0, &mut budget)
+    };
+    assert_eq!(least(64 << 20, |memory| opens(memory).is_ok()), whole);
+    let refused = opens(whole - 1);
+    assert_eq!(
+        refused.unwrap_err(),
+        Error::Budget(BudgetExhausted::Memory {
+            used: 0,
+            requested: whole,
+            limit: whole - 1,
+        })
+    );
+
+    // The memory at a write, past the cut's stream where the memory's the lesser.
+    let wrote = |bounds: Bounds| {
+        let mut budget = bounds.budget();
+        let written = write_within(&opened, &glyphs, &options, &mut budget);
+        (written, budget)
+    };
+    let at_write = least(64 << 20, |memory| {
+        wrote(Bounds::DEFAULT.with_memory(memory)).0.is_ok()
+    });
+    assert!(
+        at_write >= cut && at_write < at_open,
+        "{at_write} {cut} {at_open}"
+    );
+    let (refused, budget) = wrote(Bounds::DEFAULT.with_memory(at_write - 1));
+    assert!(
+        matches!(refused, Err(Error::Budget(BudgetExhausted::Memory { limit, .. })) if limit == at_write - 1),
+        "{refused:?}"
+    );
+    assert_eq!(budget.memory_used(), 0);
+    let (_, budget) = wrote(Bounds::DEFAULT.with_memory(at_write));
+    assert_eq!(budget.memory_used(), cut);
+    // By the stream, of the face of long charstrings, where the memory left is the
+    // stream's cap, or less: the memory's.
+    let long = Program::open(program.clone(), 0).unwrap();
+    let mut a = Glyphs::new();
+    a.add(&long, "A").unwrap();
+    let long_cut = cff_work(&program, &[2]).1.unwrap();
+    for stream_bytes in [long_cut - 1, 64 << 20] {
+        let bounds = Bounds::DEFAULT.with_memory(long_cut - 1);
+        let mut budget = bounds.with_stream_bytes(stream_bytes).budget();
+        let refused = write_within(&long, &a, &options, &mut budget);
+        let memory = BudgetExhausted::Memory {
+            used: 0,
+            requested: long_cut,
+            limit: long_cut - 1,
+        };
+        assert_eq!(refused.unwrap_err(), Error::Budget(memory));
+    }
+
+    // The stream's cap at a write, past which the stream alone is refused, of a
+    // program opened under the same, which its whole cut is past.
+    let capped = Bounds::DEFAULT.with_stream_bytes(cut - 1);
+    assert!(whole > cut - 1);
+    let (refused, budget) = written(capped);
+    assert_eq!(
+        refused.unwrap_err(),
+        Error::Limit {
+            bytes: cut,
+            limit: cut - 1,
+        }
+    );
+    assert_eq!(budget.memory_used(), 0);
+    assert!(budget.work_used() > open_work);
+    let (fits, budget) = written(Bounds::DEFAULT.with_stream_bytes(cut));
+    assert!(fits.is_ok());
+    assert_eq!(budget.memory_used(), cut);
+}
+
+/// cff-font's every error, met within what was left of a budget, in this crate's
+/// words: its budget's running out as the caller's, what it used beside what the
+/// caller had; a stream past the stream's own cap, or past what a CFF holds, refused
+/// alone; a glyph's charstring with the glyph and why, a phrase of each refusal's own;
+/// and the rest a malformed `CFF `.
+#[test]
+fn cff_fonts_errors_are_said_in_this_crates_words() {
+    use cff_font::charstring::{Fixed, Operator, SubrRef};
+    use cff_font::{
+        Error as Cff, Exhausted, Malformed, OUTPUT_BYTES, Place, Refusal, Sid, Structure,
+    };
+
+    let mut outer = Bounds::DEFAULT
+        .with_work(500)
+        .with_memory(1000)
+        .with_stream_bytes(100)
+        .budget();
+    outer.charge_work(20).unwrap();
+    outer.charge_memory(10).unwrap();
+    let mut roomy = Bounds::DEFAULT
+        .with_memory(1000)
+        .with_stream_bytes(990)
+        .budget();
+    roomy.charge_memory(10).unwrap();
+    let bytes = |used, requested, limit| {
+        Error::Budget(BudgetExhausted::Memory {
+            used,
+            requested,
+            limit,
+        })
+    };
+    let ran_out = |exhausted| Cff::Exhausted(exhausted);
+    let work = ran_out(Exhausted::Work {
+        used: 5,
+        requested: 7,
+        limit: 480,
+    });
+    let working = ran_out(Exhausted::Working {
+        used: 5,
+        requested: 7,
+        limit: 990,
+    });
+    let output = |bytes, limit| ran_out(Exhausted::Output { bytes, limit });
+    for stage in [Stage::Open, Stage::Write] {
+        let said_work = Error::Budget(BudgetExhausted::Work {
+            used: 25,
+            requested: 7,
+            limit: 500,
+        });
+        assert_eq!(said(work.clone(), &outer, stage), said_work);
+        assert_eq!(said(working.clone(), &outer, stage), bytes(15, 7, 1000));
+        let past = Cff::TooLarge {
+            bytes: OUTPUT_BYTES + 1,
+        };
+        let limit = Error::Limit {
+            bytes: OUTPUT_BYTES + 1,
+            limit: OUTPUT_BYTES,
+        };
+        assert_eq!(said(past, &outer, stage), limit);
+        let refused = Cff::TooLarge { bytes: 2000 };
+        assert_eq!(said(refused, &outer, stage), bytes(10, 2000, 1000));
+        // The memory left the lesser, or as much: the memory's.
+        assert_eq!(
+            said(output(1200, 990), &roomy, stage),
+            bytes(10, 1200, 1000)
+        );
+    }
+    // The stream's cap the lesser: the stream alone where it's written, and the
+    // memory's at `open`, where the cut's a scratch.
+    let stream = Error::Limit {
+        bytes: 200,
+        limit: 100,
+    };
+    assert_eq!(said(output(200, 100), &outer, Stage::Write), stream);
+    assert_eq!(
+        said(output(200, 990), &outer, Stage::Open),
+        bytes(10, 200, 1000)
+    );
+
+    let place = Place::new(Structure::Header, 0);
+    let refusals = [
+        Refusal::Truncated,
+        Refusal::Reserved {
+            escaped: false,
+            code: 2,
+        },
+        Refusal::TooLong { bytes: 70_000 },
+        Refusal::StackOverflow,
+        Refusal::StackUnderflow {
+            operator: Operator::Rlineto,
+        },
+        Refusal::TooDeep,
+        Refusal::ComputedSubr {
+            by: Some(Operator::Add),
+        },
+        Refusal::FractionalSubr,
+        Refusal::NoSuchSubr { number: 9 },
+        Refusal::TransientIndex { index: 40 },
+        Refusal::OutOfRange {
+            operator: Operator::Roll,
+        },
+        Refusal::Random,
+        Refusal::ReturnInGlyph,
+        Refusal::AfterEndingCall,
+        Refusal::TooManyStems { stems: 97 },
+        Refusal::SeacInCidFont,
+        Refusal::SeacCode {
+            code: Fixed::from_bits(300 << 16),
+        },
+        Refusal::SeacGlyph { sid: Sid::new(500) },
+        Refusal::SeacNested { component: 3 },
+        Refusal::MaskWidths { first: 1, then: 2 },
+    ];
+    let mut phrases = BTreeSet::new();
+    for why in refusals {
+        let error = Cff::Charstring {
+            glyph: 3,
+            subr: Some(SubrRef::Global { index: 1 }),
+            place,
+            why,
+        };
+        let Error::Charstring { glyph: 3, why } = said(error, &outer, Stage::Open) else {
+            panic!("{why:?}");
+        };
+        assert!(phrases.insert(why), "{why}");
+    }
+    assert!(phrases.contains(TOO_LONG));
+
+    let malformed = [
+        Cff::Version { major: 2, minor: 0 },
+        Cff::Truncated { place },
+        Cff::Malformed {
+            place,
+            why: Malformed::HeaderSize(2),
+        },
+        Cff::NoFont,
+        Cff::NoSuchFont { font: 1, fonts: 1 },
+        Cff::NoGlyphs { place },
+        Cff::Missing {
+            operator: cff_font::dict::Operator::CharStrings,
+        },
+        Cff::NoFontDicts { place },
+        Cff::Synthetic { base: Some(1) },
+        Cff::CharstringType { found: 1 },
+        Cff::NoSuchGlyph {
+            glyph: 9,
+            glyphs: 4,
+        },
+        Cff::Unkeyed { glyph: 2 },
+        Cff::CidMap { cids: 1, glyphs: 4 },
+        Cff::NotdefCid { cid: 1 },
+        Cff::CidTwice {
+            cid: 5,
+            glyphs: [1, 2],
+        },
+    ];
+    for error in malformed {
+        let shown = format!("{error:?}");
+        let said = said(error, &outer, Stage::Write);
+        assert_eq!(said, Error::Malformed { table: "CFF " }, "{shown}");
+    }
 }

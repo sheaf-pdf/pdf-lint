@@ -1,9 +1,9 @@
 //! What the fuzz targets check, which unit tests check too: the promises a Type 1
 //! program's scan, a glyph's or a font's name, text written in a standard 14 font, a
 //! font's reading, its program's included, and the strings content shows make, on any
-//! input; and, with `embed`, those a TrueType program opened for embedding and the font
-//! written of it make. It's compiled only for tests and under cargo-fuzz's
-//! `--cfg fuzzing`.
+//! input; and, with `embed`, those a TrueType or CFF-outline OpenType program opened for
+//! embedding and the font written of it make. It's compiled only for tests and under
+//! cargo-fuzz's `--cfg fuzzing`.
 
 use std::borrow::Cow;
 use std::cell::Cell;
@@ -1225,31 +1225,34 @@ fn embedded(data: &[u8]) -> (Vec<u8>, u32) {
     (crate::fixture::sfnt(&mut tables), 0)
 }
 
-/// `data` as a TrueType program embedded ([`crate::embed`]), as [`embedded`] reads it:
-/// opened, or refused, saying why. Opened: its widths whole thousandths, none past its
-/// glyphs, and its heights finite. A fixed text, the input's last [`TAIL`] bytes as
-/// text and the first characters its `cmap` maps drawn in it: each character its
-/// glyph's code, or, where it has none, refused where it is, nothing of the text kept,
-/// and what's after it drawn on; the glyphs kept the same whatever order the texts are
-/// drawn in. The font of what's drawn written under each choice of
+/// `data` as a TrueType or CFF-outline OpenType program embedded ([`crate::embed`]), as
+/// [`embedded`] reads it: opened, or refused, saying why. Opened: its widths whole
+/// thousandths, none past its glyphs, and its heights finite. A fixed text, the input's
+/// last [`TAIL`] bytes as text and the first characters its `cmap` maps drawn in it:
+/// each character its glyph's code, or, where it has none, refused where it is, nothing
+/// of the text kept, and what's after it drawn on; the glyphs kept the same whatever
+/// order the texts are drawn in. The font of what's drawn written under each choice of
 /// [`Options`](crate::embed::Options), each twice the same, and refused only where the
 /// program's licence restricts it and the right isn't given, as every glyph of a
-/// program opened is cut: the right changing nothing else, a `/CIDSet` one more object
-/// and nothing else, and a program whose licence asks to be embedded whole the same cut
-/// or not. Each font written read back by [`Font::read`] with no fault: each glyph's
-/// width the program's, and its text the one the [`Glyphs`](crate::embed::Glyphs)
-/// kept, so each string's text its glyphs'; with `programs`, its program read, and
-/// each glyph's box the same cut as whole, and as the program given reads it, where it
-/// reads one. Then the glyph the input's third and fourth bytes name drawn too, its
-/// text the tail: refused where it's past the program's glyphs, else read back so. How
-/// many fonts were written and read back.
+/// program opened is cut, or, for a CFF program, where a glyph's charstring, its
+/// subroutines' numbers written anew, would be too long, which its whole cut at `open`
+/// may not have found: the right changing nothing else, a `/CIDSet` one more object and
+/// nothing else, and a program whose licence asks to be embedded whole the same cut or
+/// not. Each font written read back by [`Font::read`] with no fault: each glyph's width
+/// the program's, and its text the one the [`Glyphs`](crate::embed::Glyphs) kept, so
+/// each string's text its glyphs'; with `programs`, its program read, and each glyph's
+/// box the same cut as whole, and, for a TrueType program, as the program given reads
+/// it, where it reads one. Then the glyph the input's third and fourth bytes name drawn
+/// too, its text the tail: refused where it's past the program's glyphs, else read back
+/// so. How many fonts were written and read back.
 ///
 /// # Errors
 ///
 /// Why the program wasn't opened.
 #[cfg(feature = "embed")]
 pub fn embed(data: &[u8]) -> Result<usize, crate::embed::Error> {
-    use crate::embed::{Error as Refused, Glyphs, Level, Options, Program, write};
+    use crate::embed::cff::TOO_LONG;
+    use crate::embed::{Error as Refused, Glyphs, Kind, Level, Options, Program, write};
 
     let (bytes, index) = embedded(data);
     let program = match Program::open(bytes, index) {
@@ -1294,6 +1297,7 @@ pub fn embed(data: &[u8]) -> Result<usize, crate::embed::Error> {
     assert_eq!(again.texts, glyphs.texts);
 
     let embedding = program.embedding();
+    let cff = program.outlines != Kind::TrueType;
     let restricted = embedding.level == Level::Restricted || embedding.bitmaps_only;
     let options = |bits: usize| Options {
         cid_set: bits & 1 != 0,
@@ -1310,6 +1314,7 @@ pub fn embed(data: &[u8]) -> Result<usize, crate::embed::Error> {
                 assert!(restricted && !options.licensed, "{options:?}");
                 assert_eq!(*refused, embedding);
             }
+            Err(Refused::Charstring { why, .. }) if cff && *why == TOO_LONG => {}
             Err(other) => panic!("{options:?}: {other:?}"),
             Ok(_) => assert!(!restricted || options.licensed, "{options:?}"),
         }
@@ -1392,21 +1397,25 @@ pub fn embed(data: &[u8]) -> Result<usize, crate::embed::Error> {
             read_back(&program, &glyphs, &strings, objects);
             read += 1;
         }
+        Err(Refused::Charstring { why, .. }) if cff && *why == TOO_LONG => {}
         Err(other) => panic!("glyph {named}: {other:?}"),
     }
     Ok(read)
 }
 
 /// The font `written`, `program` written whole, is with its `/FontFile2` the program as
-/// it's given, read: none where it's face `index` of a collection, or its `loca`'s
-/// format is one read-fonts, and so this crate's reader, reads otherwise than the
-/// subsetter and FreeType (any but 0 or 1), or a composite of it has a component
-/// flagged for a 24-bit glyph ([`wide_component`]), as then it's the cut that's read as
-/// they read it.
+/// it's given, read: none where its outlines are CFF's, which a `/FontFile2` doesn't
+/// hold, where it's face `index` of a collection, or its `loca`'s format is one
+/// read-fonts, and so this crate's reader, reads otherwise than the subsetter and
+/// FreeType (any but 0 or 1), or a composite of it has a component flagged for a 24-bit
+/// glyph ([`wide_component`]), as then it's the cut that's read as they read it.
 #[cfg(all(feature = "embed", feature = "programs"))]
 fn given(program: &crate::embed::Program, index: u32, written: &[Object]) -> Option<Font> {
     use skrifa::raw::{FontRef, TableProvider};
 
+    if program.outlines != crate::embed::Kind::TrueType {
+        return None;
+    }
     let font = FontRef::new(&program.data).ok()?;
     let format = font.head().ok()?.index_to_loc_format();
     if index != 0 || !matches!(format, 0 | 1) || wide_component(&font) {
@@ -1854,7 +1863,7 @@ mod tests {
     /// to be hostile, each refused for what it holds or cut where it can be.
     #[cfg(feature = "embed")]
     fn embed_seeds() -> Vec<(&'static str, Vec<u8>, Result<usize, crate::embed::Error>)> {
-        use crate::embed::{Error::*, Outlines};
+        use crate::embed::Error::*;
         use pdf_fixtures::font::{self, Glyph, Os2, TrueType};
 
         let sample = font::sample(1000);
@@ -1973,12 +1982,13 @@ mod tests {
                     0,
                     1,
                 ),
-                Err(Outlines(Outlines::Cff)),
+                Ok(9),
             ),
+            // Its `CFF `'s four glyphs where its `maxp` counts the TrueType program's.
             (
                 "loca-past-end",
                 whole(&loca_past_end_program(), 0, 1),
-                Err(Outlines(Outlines::Cff)),
+                Err(Malformed { table: "maxp" }),
             ),
         ];
 

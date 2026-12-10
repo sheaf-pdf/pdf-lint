@@ -1,0 +1,268 @@
+//! A program whose outlines are CFF's, an OpenType font's `CFF ` table (Adobe's
+//! Technical Note #5176), read, checked and cut by cff-font within the call's
+//! [`Budget`]: each glyph kept under a CID that's its own number in the program, of
+//! the collection Adobe-Identity-0, so that a code drawn is its glyph's number, as a
+//! TrueType program's is, whatever a cut keeps.
+//!
+//! cff-font is given what's left of the budget as its own limits at each call: the
+//! work left as its work, and the memory left as its working memory and, where the cut
+//! is a scratch no one gets ([`check`]), as its output's cap; where the cut is the
+//! stream written ([`cut`]), its output's cap is the budget's stream limit, so a cut
+//! past the budget's `stream_bytes` is refused alone. The work it does is charged
+//! back on every path, a refusal's too, and the stream written is charged as memory;
+//! its working memory is given back by the time it returns. Its errors are said in
+//! this crate's words ([`said`]), so that none of its types is this crate's API.
+
+use cff_font::{
+    Cids, Collection, Exhausted, Fault, FontSet, Keying, Limits, OUTPUT_BYTES, Place, Refusal,
+};
+use pdf_objects::limits::{Budget, BudgetExhausted};
+
+use super::Error;
+use super::subset::Subset;
+
+/// How a program is cut: each glyph by a CID that's its own number in the program, of
+/// Adobe-Identity-0, so that the cut's charset gives each its number, its CIDFont maps
+/// a CID to its glyph with no `/CIDToGIDMap` (ISO 32000-2, 9.7.4.2), and a name-keyed
+/// program is written as a CIDFont of one Font DICT.
+const KEYING: Keying<'static> = Keying::Cid {
+    cids: Cids::Gid,
+    collection: Collection::ADOBE_IDENTITY,
+};
+
+/// What a program's `CFF ` table that doesn't read, or reads with a fault, is refused
+/// as.
+const MALFORMED: Error = Error::Malformed { table: "CFF " };
+
+/// What [`Error::Charstring`] says of a program past the 65,535 bytes a charstring may
+/// be, as it's read or once its calls are renumbered: the one refusal a cut of a
+/// program [`check`] took may still give, where its calls' numbers are written anew.
+pub(crate) const TOO_LONG: &str =
+    "its program, or a subroutine it calls, is past the 65,535 bytes a charstring may be";
+
+/// Where cff-font is called: opening a program, whose cut is a scratch, or writing
+/// one, whose cut is the stream written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Stage {
+    /// [`check`]: the whole program cut, and the bytes let go.
+    Open,
+    /// [`cut`]: the program cut to the glyphs drawn, the stream written.
+    Write,
+}
+
+/// cff-font's limits for a call at `stage`, from what's left of `budget`: its work and
+/// its memory, and the output's cap the memory at `open`, where it's a scratch, and
+/// the stream limit when writing.
+fn limits(budget: &Budget, stage: Stage) -> Limits {
+    let output = match stage {
+        Stage::Open => budget.memory_remaining(),
+        Stage::Write => budget.stream_limit(),
+    };
+    Limits::DEFAULT
+        .with_work(budget.work_remaining())
+        .with_working(budget.memory_remaining())
+        .with_output(output)
+}
+
+/// Charges `budget` the work cff-font did within `cff`, which was given what was left
+/// of it, so all of it is charged.
+fn charge_back(budget: &mut Budget, cff: &cff_font::Budget) {
+    debug_assert_eq!(cff.working_used(), 0, "cff-font holds nothing after a call");
+    let used = cff.work_used().min(budget.work_remaining());
+    let _ = budget.charge_work(used);
+}
+
+/// Refused unless `table`, a program's `CFF `, is one font that reads with no fault,
+/// of `glyphs` glyphs, as its `maxp` says, and is cut whole, every glyph by its own
+/// number ([`KEYING`]): so that every cut of it is a part of that one, and refused for
+/// nothing it holds. The work charged to `budget`, the cut let go.
+pub(crate) fn check(table: &[u8], glyphs: u16, budget: &mut Budget) -> Result<(), Error> {
+    let mut cff = cff_font::Budget::new(limits(budget, Stage::Open));
+    let mut first = None;
+    let checked = checked(table, glyphs, budget, &mut cff, &mut first);
+    charge_back(budget, &cff);
+    checked
+}
+
+/// [`check`] within `cff`, the first fault in `first`: refused at the first fault,
+/// once a step that heard it ends.
+fn checked(
+    table: &[u8],
+    glyphs: u16,
+    outer: &Budget,
+    cff: &mut cff_font::Budget,
+    first: &mut Option<(Place, Fault)>,
+) -> Result<(), Error> {
+    let say = |error| said(error, outer, Stage::Open);
+    let set = FontSet::read(table, cff, &mut *first).map_err(say)?;
+    // An OpenType font's `CFF ` holds one font, and a `/FontFile3` one (9.9.1).
+    if first.is_some() || set.font_count() != 1 {
+        return Err(MALFORMED);
+    }
+    let font = set.font(0, cff, &mut *first).map_err(say)?;
+    let whole = match (first.is_some(), font.glyph_count() == usize::from(glyphs)) {
+        (true, _) => Err(MALFORMED),
+        // OpenType has a `CFF `'s glyphs and its `maxp`'s the same.
+        (false, false) => Err(Error::Malformed { table: "maxp" }),
+        (false, true) => {
+            let all: Vec<u16> = (0..glyphs).collect();
+            let mut scratch = Vec::new();
+            font.subset(&all, KEYING, cff, &mut *first, &mut scratch)
+                .map(|subset| subset.release(cff))
+                .map_err(say)
+        }
+    };
+    font.release(cff);
+    whole?;
+    match first {
+        Some(_) => Err(MALFORMED),
+        None => Ok(()),
+    }
+}
+
+/// `table`, a program's `CFF ` that [`check`] took, cut to `glyphs`, the glyphs of it
+/// to keep (`.notdef` kept whatever they are), and its name, its Name INDEX's: the cut
+/// within `budget`'s stream limit, its bytes charged to its memory, the work charged.
+pub(crate) fn cut<'a>(
+    table: &'a [u8],
+    glyphs: &[u16],
+    budget: &mut Budget,
+) -> Result<(Subset, &'a [u8]), Error> {
+    let mut cff = cff_font::Budget::new(limits(budget, Stage::Write));
+    let mut first = None;
+    let mut program = Vec::new();
+    let made = cut_in(table, glyphs, budget, &mut cff, &mut first, &mut program);
+    charge_back(budget, &cff);
+    let (glyphs, name) = made?;
+    // The program read with no fault at `open`, and so every cut of it.
+    debug_assert!(
+        first.is_none(),
+        "a fault cutting a program opened: {first:?}"
+    );
+    if first.is_some() {
+        return Err(MALFORMED);
+    }
+    // Within the stream limit, so within what's left.
+    budget.charge_memory(program.len())?;
+    Ok((Subset { program, glyphs }, name))
+}
+
+/// [`cut`] within `cff`, the first fault in `first`, the cut appended to `out`: the
+/// glyphs kept, by their numbers in the program, and its name.
+fn cut_in<'a>(
+    table: &'a [u8],
+    glyphs: &[u16],
+    outer: &Budget,
+    cff: &mut cff_font::Budget,
+    first: &mut Option<(Place, Fault)>,
+    out: &mut Vec<u8>,
+) -> Result<(Vec<u16>, &'a [u8]), Error> {
+    let say = |error| said(error, outer, Stage::Write);
+    let set = FontSet::read(table, cff, &mut *first).map_err(say)?;
+    let font = set.font(0, cff, &mut *first).map_err(say)?;
+    let name = font.name();
+    let subset = font.subset(glyphs, KEYING, cff, &mut *first, out);
+    font.release(cff);
+    let subset = subset.map_err(say)?;
+    let kept = subset.glyphs().to_vec();
+    subset.release(cff);
+    Ok((kept, name))
+}
+
+/// cff-font's `error`, met at `stage` within what was left of `outer`, in this crate's
+/// words: its budget's running out as `outer`'s ([`Error::Budget`]), but for a cut
+/// past the stream limit where that's `outer`'s `stream_bytes`, or past what a CFF can
+/// hold, refused alone ([`Error::Limit`]); a glyph's charstring refused as
+/// [`Error::Charstring`], with why; and anything else, the table's structure, its
+/// charstrings' type, or what a keying by the glyphs' own numbers can't meet, as a
+/// malformed `CFF `.
+pub(crate) fn said(error: cff_font::Error, outer: &Budget, stage: Stage) -> Error {
+    use cff_font::Error as Cff;
+
+    match error {
+        Cff::Exhausted(exhausted) => ran_out(exhausted, outer, stage),
+        Cff::TooLarge { bytes } if bytes > OUTPUT_BYTES => Error::Limit {
+            bytes,
+            limit: OUTPUT_BYTES,
+        },
+        // The cut's memory not given.
+        Cff::TooLarge { bytes } => memory(outer, bytes),
+        Cff::Charstring { glyph, why, .. } => Error::Charstring {
+            glyph,
+            why: phrase(why),
+        },
+        _ => MALFORMED,
+    }
+}
+
+/// cff-font's budget's running out, at `stage`, as `outer`'s: what it used beside
+/// what `outer` had used.
+fn ran_out(exhausted: Exhausted, outer: &Budget, stage: Stage) -> Error {
+    match exhausted {
+        Exhausted::Work {
+            used, requested, ..
+        } => Error::Budget(BudgetExhausted::Work {
+            used: outer.work_used().saturating_add(used),
+            requested,
+            limit: outer.work_limit(),
+        }),
+        Exhausted::Working {
+            used, requested, ..
+        } => Error::Budget(BudgetExhausted::Memory {
+            used: outer.memory_used().saturating_add(used),
+            requested,
+            limit: outer.memory_limit(),
+        }),
+        // Past the stream limit, the item alone where that's the stream's cap.
+        Exhausted::Output { bytes, .. }
+            if stage == Stage::Write && outer.memory_remaining() > outer.stream_bytes() =>
+        {
+            Error::Limit {
+                bytes,
+                limit: outer.stream_bytes(),
+            }
+        }
+        Exhausted::Output { bytes, .. } => memory(outer, bytes),
+        // A kind of running out cff-font may come to have: the memory's, at least a
+        // byte past what's left.
+        _ => memory(outer, outer.memory_remaining().saturating_add(1)),
+    }
+}
+
+/// `outer`'s memory run out by `requested` bytes more.
+fn memory(outer: &Budget, requested: usize) -> Error {
+    Error::Budget(BudgetExhausted::Memory {
+        used: outer.memory_used(),
+        requested,
+        limit: outer.memory_limit(),
+    })
+}
+
+/// Why a glyph's charstring is refused, in a phrase of this crate's, for a message.
+fn phrase(why: Refusal) -> &'static str {
+    match why {
+        Refusal::Truncated => "a number, an escape or a mask runs past its program's end",
+        Refusal::Reserved { .. } => "it holds an operator Type 2 charstrings reserve",
+        Refusal::TooLong { .. } => TOO_LONG,
+        Refusal::StackOverflow => "it pushes past the 48 arguments the stack holds",
+        Refusal::StackUnderflow { .. } => "an operator takes more arguments than the stack holds",
+        Refusal::TooDeep => "its subroutine calls nest past 10 deep",
+        Refusal::ComputedSubr { .. } => "a subroutine's number is computed as it runs",
+        Refusal::FractionalSubr => "a subroutine's number has a fraction",
+        Refusal::NoSuchSubr { .. } => "it calls a subroutine the program hasn't",
+        Refusal::TransientIndex { .. } => "it puts or gets an element past the transient array",
+        Refusal::OutOfRange { .. } => "it indexes or rolls elements the stack hasn't",
+        Refusal::Random => "it uses `random`, whose numbers no subset can keep",
+        Refusal::ReturnInGlyph => "it returns from its own program, which no call made",
+        Refusal::AfterEndingCall => "it has bytes after a call whose subroutine ended it",
+        Refusal::TooManyStems { .. } => "it declares past the 96 stem hints a glyph may",
+        Refusal::SeacInCidFont => {
+            "it's an accented glyph by `seac`, which a CID-keyed font can't name"
+        }
+        Refusal::SeacCode { .. } => "its `seac` gives a code the Standard Encoding hasn't",
+        Refusal::SeacGlyph { .. } => "its `seac` names a glyph the program hasn't",
+        Refusal::SeacNested { .. } => "its `seac` names a glyph that's a `seac` itself",
+        Refusal::MaskWidths { .. } => "a subroutine's hint mask is read at two widths",
+        _ => "its charstring is one no subset keeps",
+    }
+}

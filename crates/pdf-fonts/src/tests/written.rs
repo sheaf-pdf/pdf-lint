@@ -38,7 +38,7 @@ fn drawn(program: &Program, text: &str, options: &Options) -> (Vec<Object>, Vec<
 
 /// `objects`, as [`write()`] gives them, numbered from `first`: each reference `(i, 0)`
 /// among them made `(first + i, 0)`.
-fn placed(objects: &[Object], first: u32) -> BTreeMap<ObjectId, Object> {
+pub(super) fn placed(objects: &[Object], first: u32) -> BTreeMap<ObjectId, Object> {
     fn renumber(object: &mut Object, first: u32) {
         match object.value_mut() {
             Value::Ref(id) => *id = ObjectId::new(first + id.number, 0),
@@ -60,7 +60,7 @@ fn placed(objects: &[Object], first: u32) -> BTreeMap<ObjectId, Object> {
 
 /// The font object `font` of `objects` read, its program with `programs`, as a reading
 /// of a file of them would: told no fault.
-fn read(objects: &BTreeMap<ObjectId, Object>, font: u32) -> Font {
+pub(super) fn read(objects: &BTreeMap<ObjectId, Object>, font: u32) -> Font {
     let file = WithStreams::new(objects, |id, _| {
         let data = objects.get(&id).and_then(Object::as_stream);
         let data = data

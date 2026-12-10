@@ -149,7 +149,7 @@ pub fn opentype_cid_program(of: OpenType) -> Vec<u8> {
 }
 
 /// An `OTTO` SFNT of `cff`, a CFF of four glyphs, its advances 500.
-fn opentype(cff: Vec<u8>, of: OpenType) -> Vec<u8> {
+pub fn opentype(cff: Vec<u8>, of: OpenType) -> Vec<u8> {
     let maxp = [&0x0000_5000u32.to_be_bytes()[..], &be(&[4])].concat();
     let hmtx = [500i16, 0].repeat(4);
     let post = match of.post_names {
@@ -531,6 +531,20 @@ fn composite_font(glyphs: &[Vec<u8>]) -> Vec<u8> {
 /// A CFF of `charstrings`, `sids` its glyphs' names after `.notdef`, and
 /// `subrs` its local subroutines.
 fn cff(charstrings: &[Vec<u8>], sids: &[u16], subrs: &[Vec<u8>]) -> Vec<u8> {
+    cff_with(charstrings, sids, subrs, &[], 1)
+}
+
+/// A bare CFF of `charstrings`, named by `sids`, its Private DICT's local subroutines
+/// `subrs`: its Top DICT's first entries `first`, then its box and where its charset,
+/// charstrings and Private DICT are; and `fonts` fonts in its set, each that one, named
+/// `Fix`.
+pub fn cff_with(
+    charstrings: &[Vec<u8>],
+    sids: &[u16],
+    subrs: &[Vec<u8>],
+    first: &[u8],
+    fonts: usize,
+) -> Vec<u8> {
     let index = |items: &[Vec<u8>]| -> Vec<u8> {
         if items.is_empty() {
             return vec![0, 0];
@@ -561,6 +575,7 @@ fn cff(charstrings: &[Vec<u8>], sids: &[u16], subrs: &[Vec<u8>]) -> Vec<u8> {
         let bbox = [small(0), small(-200), small(600), small(750), vec![5]].concat();
         let private = [int(private.len() as i32), at(private_at), vec![18]].concat();
         [
+            first.to_vec(),
             bbox,
             at(charset),
             vec![15],
@@ -571,9 +586,10 @@ fn cff(charstrings: &[Vec<u8>], sids: &[u16], subrs: &[Vec<u8>]) -> Vec<u8> {
         .concat()
     };
     let header = [1u8, 0, 4, 4];
-    let names = index(&[b"Fix".to_vec()]);
+    let names = index(&vec![b"Fix".to_vec(); fonts]);
     let top_at = header.len() + names.len();
-    let after_top = top_at + index(&[top(0, 0, 0)]).len() + index(&[]).len() + index(&[]).len();
+    let tops = index(&vec![top(0, 0, 0); fonts]).len();
+    let after_top = top_at + tops + index(&[]).len() + index(&[]).len();
     let charset: Vec<u8> = [
         &[0u8][..],
         &sids
@@ -589,7 +605,7 @@ fn cff(charstrings: &[Vec<u8>], sids: &[u16], subrs: &[Vec<u8>]) -> Vec<u8> {
     [
         &header[..],
         &names,
-        &index(&[top]),
+        &index(&vec![top; fonts]),
         &index(&[]),
         &index(&[]),
         &charset,
@@ -817,7 +833,7 @@ fn encrypt(plain: &[u8], mut key: u16) -> Vec<u8> {
 
 /// A charstring's numbers, encoded as Type 1 and Type 2 charstrings share:
 /// a byte, or two, for -1131 to 1131.
-fn cs(values: &[i32]) -> Vec<u8> {
+pub fn cs(values: &[i32]) -> Vec<u8> {
     let mut out = Vec::new();
     for &v in values {
         match v {

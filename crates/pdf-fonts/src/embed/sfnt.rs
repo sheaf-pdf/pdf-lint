@@ -17,6 +17,31 @@ use skrifa::raw::{FontRef, TableRecord};
 
 use super::{Embedding, Error, Outlines};
 
+/// Whose a program's outlines are, as it's cut by them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Kind {
+    /// TrueType's, a `glyf` table: cut by the subsetter.
+    TrueType,
+    /// CFF's, a `CFF ` table, `len` bytes `at` this far into the program: cut by
+    /// cff-font.
+    Cff {
+        /// Where the table begins in the program.
+        at: usize,
+        /// How long it is.
+        len: usize,
+    },
+}
+
+impl Kind {
+    /// The `CFF ` table of `data`, the program it's the kind of: none for TrueType's.
+    pub(crate) fn cff(self, data: &[u8]) -> Option<&[u8]> {
+        match self {
+            Kind::TrueType => None,
+            Kind::Cff { at, len } => data.get(at..at.checked_add(len)?),
+        }
+    }
+}
+
 /// A face's tables, by the records of its table directory, in order of their tags.
 pub(super) struct Tables<'a> {
     data: &'a [u8],
@@ -63,13 +88,19 @@ impl<'a> Tables<'a> {
         Some((start, self.data.get(start..end)?))
     }
 
-    /// Whether its outlines are TrueType's, as the subsetter tells them: a `glyf`
-    /// table, whatever else it has.
-    pub(super) fn outlines(&self) -> Result<(), Error> {
+    /// Whose its outlines are: TrueType's where it has a `glyf` table, whatever else it
+    /// has, as the subsetter tells them; else CFF's where it has a `CFF ` table, and
+    /// where that is. Refused where they're CFF2's or bitmaps alone, or it has none.
+    pub(super) fn outlines(&self) -> Result<Kind, Error> {
         let has = |tag| self.table(tag).is_some();
+        if has(b"glyf") {
+            return Ok(Kind::TrueType);
+        }
+        if let Some((at, cff)) = self.table(b"CFF ") {
+            let len = cff.len();
+            return Ok(Kind::Cff { at, len });
+        }
         match () {
-            () if has(b"glyf") => Ok(()),
-            () if has(b"CFF ") => Err(Error::Outlines(Outlines::Cff)),
             () if has(b"CFF2") => Err(Error::Outlines(Outlines::Cff2)),
             () if has(b"EBDT") || has(b"CBDT") || has(b"sbix") => {
                 Err(Error::Outlines(Outlines::Bitmaps))
