@@ -369,7 +369,7 @@ impl<'p> Document<'p> {
     /// that's malformed, or one no cut of it could take whole: a CFF program
     /// that reads with a fault, or whose glyph's charstring no cut keeps,
     /// [`embed::Error::Charstring`]), so that every save can write a font it
-    /// takes, but for a CFF cut too long ([`Document::save_with_to`]); and
+    /// takes ([`Document::save_with_to`]); and
     /// [`embed::Error::Restricted`] for a program whose licence (its `OS/2`
     /// table's `fsType`) restricts it to its owner's leave or to its bitmaps,
     /// unless `options` says the caller has the right
@@ -858,9 +858,9 @@ impl<'p> Document<'p> {
     /// count the pages added; `Error::Embed` (with `embed`) where a font
     /// embedded in it isn't written, its program not cut to the glyphs drawn
     /// in it (pdf-fonts' `embed::write`), which it has no reason to be of a
-    /// program `embed_font` took but a CFF one's charstring that its calls'
-    /// numbers, written anew for the cut, take past the 65,535 bytes a
-    /// charstring may be (`embed::Error::Charstring`); and [`Error::Write`]
+    /// program `embed_font` took: a CFF program whose cut would hold a
+    /// charstring past the 65,535 bytes it may be, its subroutines' numbers
+    /// written anew for the cut, is written whole; and [`Error::Write`]
     /// where pdf-structure's writer refuses, its file changed since it was
     /// read among it ([`write::Error::Changed`]).
     pub fn save_with_to(

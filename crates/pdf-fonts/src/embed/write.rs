@@ -119,7 +119,9 @@ pub struct Options {
 /// 2. Its descriptor's program is its `/FontFile3`.
 /// 3. Its `/FontFile3` (9.9), `/Subtype /CIDFontType0C` and no `/Length1`: the
 ///    program's `CFF ` table cut by cff-font to the glyphs drawn and `.notdef`, or
-///    whole, written as a CIDFont of Adobe-Identity-0 whatever it was: a name-keyed
+///    whole, as `options` or its licence asks or where a cut's charstring would be too
+///    long ([`write_within`]), written as a CIDFont of Adobe-Identity-0 whatever it
+///    was: a name-keyed
 ///    program's glyphs, its encoding left out, under one Font DICT, which holds its
 ///    Private DICT; a CIDFont's under its own Font DICTs. Each glyph's charstring and
 ///    each DICT entry as the program has them, the subroutines its glyphs call
@@ -200,13 +202,17 @@ pub fn write(program: &Program, glyphs: &Glyphs, options: &Options) -> Result<Ve
 /// - [`Error::Subset`] where the subsetter refuses to cut a TrueType program, which it
 ///   has no reason to of a program [`Program::open`] took.
 /// - [`Error::Budget`] where cutting a CFF program costs past what's left of `budget`'s
-///   work or memory, its cut among it.
+///   work or memory, its cut among it, and a cut written whole, below, the work of both.
 /// - [`Error::Limit`] for a CFF program cut past `budget`'s
 ///   [`stream_bytes`](pdf_objects::limits::Bounds::stream_bytes), where that's less than
 ///   the memory left; or past the 2^31 − 1 bytes a CFF can place.
-/// - [`Error::Charstring`] for a CFF program's glyph whose charstring, its subroutines'
-///   numbers written anew, would be past the 65,535 bytes a charstring may be: the one
-///   refusal of what a CFF program [`Program::open`] took holds.
+///
+/// A CFF program's cut whose glyph's charstring, its subroutines' numbers written anew
+/// for the glyphs kept, would be past the 65,535 bytes a charstring may be, which no
+/// cut of the whole program can be, as [`Program::open`] made it, is written whole
+/// instead, every glyph and no tag, as [`Options::whole`] writes it: so that a program
+/// opened is written whatever glyphs are drawn in it, but where its budget runs out
+/// or its cut is past what a stream may be.
 pub fn write_within(
     program: &Program,
     glyphs: &Glyphs,
@@ -237,7 +243,9 @@ pub fn write_within(
         true => (0..count).collect(),
         false => glyphs.texts.keys().copied().collect(),
     };
-    let (cut, own) = cff::cut(table, &kept, budget)?;
+    // Whole where a cut was too long.
+    let (cut, own, written_whole) = cff::cut(table, &kept, count, budget)?;
+    let whole = whole || written_whole;
     let font = face(&program.data, program.index)?;
     let tag = (!whole).then(|| subset_tag(program, &cut.glyphs));
     let name = Object::name(font_name(&font, Some(own), tag));

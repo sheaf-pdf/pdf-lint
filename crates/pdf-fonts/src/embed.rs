@@ -27,9 +27,11 @@
 //! cut by cff-font within the call's [`Budget`]
 //! ([`Program::open_within`], [`write_within`]): one that reads with a fault, or of a
 //! glyph whose charstring a subset can't keep, is refused as it's opened, as it's cut
-//! whole then. And any glyphs of a program opened are cut: what [`write()`] refuses of
-//! one is a [`Glyphs`] past its glyphs, or what its licence restricts, or, for a CFF
-//! program, what its budget can't pay for.
+//! whole then. And any glyphs of a program opened are cut, or, for a CFF program whose
+//! cut would hold a charstring too long once its subroutines are renumbered for it,
+//! written whole: what [`write()`] refuses of one is a [`Glyphs`] past its glyphs, or
+//! what its licence restricts, or, for a CFF program, what its budget can't pay for or
+//! a cut past the bytes a stream may be.
 //!
 //! ```
 //! use pdf_fonts::embed::{Glyphs, Program, Unmapped};

@@ -25,7 +25,7 @@ use crate::embed::{
 };
 use crate::fixture::{
     OpenType, cff_with, cid_cff_with, cs, opentype, opentype_around, opentype_cid_program,
-    opentype_program,
+    opentype_program, renumbered_past_cff,
 };
 use crate::{FontMetrics, GlyphBox};
 
@@ -1825,6 +1825,91 @@ fn a_cff_programs_work_is_charged_back() {
         assert_eq!(objects, write(&program, &glyphs, &options));
     }
     assert_eq!((budget.work_used(), budget.memory_used()), (0, 0));
+}
+
+/// A CFF program's cut whose glyph's charstring would be past the 65,535 bytes a
+/// charstring may be once its subroutines' numbers are written anew for it, which
+/// `open`'s whole cut can't find, is written whole, as `Options::whole` writes it, its
+/// work the cut's and the whole's, and refused only where the budget can't pay for
+/// both: pdf-fonts' program whose glyph 1, the space's, is so cut without glyph 2, the
+/// `!`'s, and isn't with it.
+#[test]
+fn a_cut_too_long_once_renumbered_is_written_whole() {
+    let bytes = opentype_around(renumbered_past_cff(3), 3, 1000, None);
+    let (opening, whole) = cff_work(&bytes, &[0, 1, 2]);
+    assert!(whole.is_ok(), "{whole:?}");
+    let (cut_work, cut) = cff_work(&bytes, &[1]);
+    assert!(
+        matches!(
+            cut,
+            Err(cff_font::Error::Charstring {
+                glyph: 1,
+                why: cff_font::Refusal::TooLong { .. },
+                ..
+            })
+        ),
+        "{cut:?}"
+    );
+    let mut budget = Bounds::DEFAULT.budget();
+    let program = Program::open_within(bytes.clone(), 0, &mut budget).unwrap();
+    assert_eq!(budget.work_used(), opening);
+    let drawn = |text: &str| {
+        let mut glyphs = Glyphs::new();
+        glyphs.add(&program, text).unwrap();
+        glyphs
+    };
+    let space = drawn(" ");
+    for cid_set in [false, true] {
+        let options = Options {
+            cid_set,
+            ..Options::default()
+        };
+        let mut budget = Bounds::DEFAULT.budget();
+        let written = write_within(&program, &space, &options, &mut budget).unwrap();
+        let whole = Options {
+            whole: true,
+            ..options
+        };
+        assert_eq!(written, write(&program, &space, &whole).unwrap());
+        let file = written[3].as_stream().unwrap().data.bytes().unwrap().len();
+        let used = (budget.work_used(), budget.memory_used());
+        assert_eq!(used, (cut_work + opening, file));
+        let name = written[1].as_dict().unwrap().get("BaseFont").unwrap();
+        assert_eq!(name.as_name(), Some(&b"Fix"[..]));
+        let read = read(&placed(&written, 1), 1);
+        assert_eq!(read.code_text(1).as_deref(), Some(" "));
+    }
+
+    // With glyph 2, a cut, named behind a tag.
+    let both = drawn(" !");
+    let cut = write(&program, &both, &Options::default()).unwrap();
+    let name = cut[1].as_dict().unwrap().get("BaseFont").unwrap();
+    let name = name.as_name().unwrap();
+    assert_eq!((name.len(), name[6]), (10, b'+'), "{name:?}");
+
+    // Within less work than the cut's and the whole's, refused for it.
+    let bounds = Bounds::DEFAULT.with_work(cut_work + opening - 1);
+    let refused = write_within(&program, &space, &Options::default(), &mut bounds.budget());
+    assert!(
+        matches!(refused, Err(Error::Budget(BudgetExhausted::Work { .. }))),
+        "{refused:?}"
+    );
+
+    // The fuzz body's seed of it: its 95 glyphs that the `cmap` maps, cut without the
+    // 96th, too long.
+    let seed = opentype_around(renumbered_past_cff(97), 97, 1000, None);
+    let mapped: Vec<u16> = (1..96).collect();
+    let (_, cut) = cff_work(&seed, &mapped);
+    let too_long = matches!(
+        cut,
+        Err(cff_font::Error::Charstring {
+            glyph: 1,
+            why: cff_font::Refusal::TooLong { .. },
+            ..
+        })
+    );
+    assert!(too_long, "{cut:?}");
+    assert!(cff_work(&seed, &[1, 96]).1.is_ok());
 }
 
 /// The four of a [`Budget`]'s bounds a CFF program's reading and cutting may come to,

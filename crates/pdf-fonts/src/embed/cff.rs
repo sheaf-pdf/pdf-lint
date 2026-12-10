@@ -36,8 +36,9 @@ const KEYING: Keying<'static> = Keying::Cid {
 const MALFORMED: Error = Error::Malformed { table: "CFF " };
 
 /// What [`Error::Charstring`] says of a program past the 65,535 bytes a charstring may
-/// be, as it's read or once its calls are renumbered: the one refusal a cut of a
-/// program [`check`] took may still give, where its calls' numbers are written anew.
+/// be, as it's read or once its calls are renumbered: which a cut of a program
+/// [`check`] took may still come to, where its calls' numbers are written anew, and
+/// which [`cut`] then writes whole.
 pub(crate) const TOO_LONG: &str =
     "its program, or a subroutine it calls, is past the 65,535 bytes a charstring may be";
 
@@ -192,18 +193,67 @@ fn checked(
     }
 }
 
-/// `table`, a program's `CFF ` that [`check`] took, cut to `glyphs`, the glyphs of it
-/// to keep (`.notdef` kept whatever they are), and its name, its Name INDEX's: the cut
-/// within `budget`'s stream limit, its bytes charged to its memory, the work charged.
+/// `table`, a program's `CFF ` of `count` glyphs that [`check`] took, cut to `glyphs`,
+/// the glyphs of it to keep (`.notdef` kept whatever they are), and its name, its Name
+/// INDEX's: the cut within `budget`'s stream limit, its bytes charged to its memory,
+/// the work charged. Where a glyph's charstring, its subroutines' numbers written anew
+/// for the cut, would be past the 65,535 bytes a charstring may be, which `check`'s
+/// whole cut can't have found, the program is cut whole instead, every glyph, which
+/// `check` proved is written so, the work of both charged: and whether it was.
 pub(crate) fn cut<'a>(
     table: &'a [u8],
     glyphs: &[u16],
+    count: u16,
     budget: &mut Budget,
-) -> Result<(Subset, &'a [u8]), Error> {
+) -> Result<(Subset, &'a [u8], bool), Error> {
+    match cut_once(table, glyphs, budget) {
+        Ok((cut, name)) => return Ok((cut, name, false)),
+        Err(Short::Refused(error)) => return Err(error),
+        Err(Short::TooLong { .. }) => {}
+    }
+    let all: Vec<u16> = (0..count).collect();
+    match cut_once(table, &all, budget) {
+        Ok((cut, name)) => Ok((cut, name, true)),
+        Err(Short::Refused(error)) => Err(error),
+        // Not of a program `check` took, but said as it would be.
+        Err(Short::TooLong { glyph }) => Err(Error::Charstring {
+            glyph,
+            why: TOO_LONG,
+        }),
+    }
+}
+
+/// Why a cut ([`cut_once`]) wasn't made: a glyph's charstring too long once its
+/// subroutines' numbers are written anew for it, or anything else, said in this
+/// crate's words.
+enum Short {
+    /// The glyph, by its number in the program.
+    TooLong {
+        glyph: u16,
+    },
+    Refused(Error),
+}
+
+/// [`cut`] to `glyphs` alone, within `budget`.
+fn cut_once<'a>(
+    table: &'a [u8],
+    glyphs: &[u16],
+    budget: &mut Budget,
+) -> Result<(Subset, &'a [u8]), Short> {
     let mut cff = cff_font::Budget::new(limits(budget, Stage::Write));
     let mut first = None;
     let mut program = Vec::new();
-    let made = cut_in(table, glyphs, budget, &mut cff, &mut first, &mut program);
+    let made = cut_in(table, glyphs, &mut cff, &mut first, &mut program);
+    // Said within what was left of `budget` as cff-font was called, before its work
+    // is charged.
+    let made = made.map_err(|error| match error {
+        cff_font::Error::Charstring {
+            glyph,
+            why: Refusal::TooLong { .. },
+            ..
+        } => Short::TooLong { glyph },
+        error => Short::Refused(said(error, budget, Stage::Write)),
+    });
     charge_back(budget, &cff);
     let (glyphs, name) = made?;
     // The program read with no fault at `open`, and so every cut of it.
@@ -212,30 +262,30 @@ pub(crate) fn cut<'a>(
         "a fault cutting a program opened: {first:?}"
     );
     if first.is_some() {
-        return Err(MALFORMED);
+        return Err(Short::Refused(MALFORMED));
     }
     // Within the stream limit, so within what's left.
-    budget.charge_memory(program.len())?;
+    budget
+        .charge_memory(program.len())
+        .map_err(|exhausted| Short::Refused(exhausted.into()))?;
     Ok((Subset { program, glyphs }, name))
 }
 
-/// [`cut`] within `cff`, the first fault in `first`, the cut appended to `out`: the
-/// glyphs kept, by their numbers in the program, and its name.
+/// [`cut_once`] within `cff`, the first fault in `first`, the cut appended to `out`:
+/// the glyphs kept, by their numbers in the program, and its name.
 fn cut_in<'a>(
     table: &'a [u8],
     glyphs: &[u16],
-    outer: &Budget,
     cff: &mut cff_font::Budget,
     first: &mut Option<(Place, Fault)>,
     out: &mut Vec<u8>,
-) -> Result<(Vec<u16>, &'a [u8]), Error> {
-    let say = |error| said(error, outer, Stage::Write);
-    let set = FontSet::read(table, cff, &mut *first).map_err(say)?;
-    let font = set.font(0, cff, &mut *first).map_err(say)?;
+) -> Result<(Vec<u16>, &'a [u8]), cff_font::Error> {
+    let set = FontSet::read(table, cff, &mut *first)?;
+    let font = set.font(0, cff, &mut *first)?;
     let name = font.name();
     let subset = font.subset(glyphs, KEYING, cff, &mut *first, out);
     font.release(cff);
-    let subset = subset.map_err(say)?;
+    let subset = subset?;
     let kept = subset.glyphs().to_vec();
     subset.release(cff);
     Ok((kept, name))

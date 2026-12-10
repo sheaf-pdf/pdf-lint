@@ -655,6 +655,38 @@ pub fn cff_with(
     .concat()
 }
 
+/// A bare CFF of `glyphs` glyphs, 3 at the least, whose glyph 1 a cut keeps only with
+/// its last glyph: glyph 1's charstring is 65,535 bytes and calls local subroutines 0
+/// and 1 once each, by numbers of a byte; subroutine 1 calls each of the 216 after it
+/// twice; the last glyph calls 0 and 1 a hundred times each; and the glyphs between
+/// are empty. Cut whole, or with the last glyph, 0 and 1 are the most called and keep
+/// numbers of a byte; cut to glyph 1 without it, the 216 are, 0 and 1 are numbered
+/// after them, by two bytes each (Technical Note #5176, §16), and glyph 1 is two bytes
+/// past the 65,535 a charstring may be.
+pub fn renumbered_past_cff(glyphs: u16) -> Vec<u8> {
+    let call = |subr: i32| [cs(&[subr - 107]), vec![10]].concat();
+    let moved = [cs(&[0, 0]), vec![21]].concat();
+    let long = [
+        moved.clone(),
+        [cs(&[0, 0]), vec![5]].concat().repeat(21_839),
+        [cs(&[0, 0, 0, 0]), vec![5]].concat().repeat(2),
+        call(0),
+        call(1),
+        vec![14],
+    ]
+    .concat();
+    assert_eq!(long.len(), 65_535);
+    let many = [moved, call(0).repeat(100), call(1).repeat(100), vec![14]].concat();
+    let mut charstrings = vec![vec![14], long];
+    charstrings.resize(usize::from(glyphs) - 1, vec![14]);
+    charstrings.push(many);
+    let others: Vec<u8> = (2..218).flat_map(|subr| call(subr).repeat(2)).collect();
+    let mut subrs = vec![vec![11], [others, vec![11]].concat()];
+    subrs.resize(218, vec![11]);
+    let sids: Vec<u16> = (1..glyphs).collect();
+    cff_with(&charstrings, &sids, &subrs, &[], 1)
+}
+
 /// A Type 1 program (`/FontFile`): clear text, then its private dictionary
 /// and charstrings encrypted (`eexec`, `lenIV` 4), its glyphs and box
 /// [`cff_program`]'s, `g`'s side bearing 20, in the standard encoding.

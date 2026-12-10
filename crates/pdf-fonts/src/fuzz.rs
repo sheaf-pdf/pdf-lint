@@ -1317,12 +1317,14 @@ fn cff_shape(cff: &[u8]) -> (u16, u16) {
 /// [`Options`](crate::embed::Options), each within a fresh budget of the same bounds,
 /// and refused only where the program's licence restricts it and the right isn't
 /// given, as every glyph of a program opened is cut, or, for a CFF program, where a
-/// glyph's charstring of a cut, its subroutines' numbers written anew, would be too
-/// long, which a whole cut at `open` can't have found, or where a cut is past the
-/// bytes a stream may be and they're less than the memory, refused alone: what's
-/// spent by each no more than opening spent, the whole program's cut the same, and the
-/// stream written charged to the memory ([`fresh`]). Within the default bounds, each
-/// the same, but the stream refused alone written, as long as it was refused for.
+/// cut is past the bytes a stream may be and they're less than the memory, refused
+/// alone, or where a cut written whole, as a cut would hold a charstring too long,
+/// runs out of the work after it: what's spent by each no more than opening spent, the
+/// whole program's cut the same, but for a cut written whole so, which is the whole's,
+/// and spends opening's and no more again; and the stream written charged to the
+/// memory ([`fresh`]). Within the default bounds, each the same, but the stream
+/// refused alone written, as long as it was refused for, and the work run out
+/// written.
 /// Within what opening left of its budget, the font written as within a fresh one, or
 /// refused for the work alone, where opening's and the write's are past the bounds'.
 /// The right changing nothing else, a `/CIDSet` one more object and nothing else, and
@@ -1526,14 +1528,16 @@ pub fn embed(data: &[u8]) -> Result<usize, crate::embed::Error> {
 /// `glyphs` of `program`, which opening within `bounds` took `opening` of their work
 /// for, written as `options` say within a fresh budget of `bounds` ([`embed`]): refused
 /// before anything is spent where the program's licence restricts it, or a glyph is
-/// past its glyphs; else, for a CFF program, where a cut's glyph's charstring, its
-/// subroutines' numbers written anew, would be too long, which the whole cut at `open`
-/// can't have found, or where the cut is past the bytes a stream may be, where they're
-/// less than the memory, refused alone, the work of finding it so spent; and for
-/// nothing else. The work spent no more than opening's, the whole program's cut
-/// opening's itself, and the stream written charged to the memory, a TrueType program's
-/// nothing. Within the default bounds, the same, but for the stream refused alone,
-/// written, as long as it was refused for. What was written, and the work it took.
+/// past its glyphs; else, for a CFF program, where the cut is past the bytes a stream
+/// may be, where they're less than the memory, refused alone, the work of finding it so
+/// spent, or, where a cut written whole as it would hold a charstring too long runs
+/// out of work, which only twice opening's can; and for nothing else. The work spent
+/// no more than opening's, the whole program's cut opening's itself, and a cut's
+/// written whole so more than opening's, no more than twice it, and the whole's
+/// written; and the stream written charged to the memory, a TrueType program's
+/// nothing. Within the default bounds, the same, but for the stream refused alone and
+/// the work run out, written, the stream as long as it was refused for. What was
+/// written, and the work it took.
 #[cfg(feature = "embed")]
 fn fresh(
     program: &crate::embed::Program,
@@ -1542,16 +1546,18 @@ fn fresh(
     bounds: &Bounds,
     opening: u64,
 ) -> (Result<Vec<Object>, crate::embed::Error>, u64) {
-    use crate::embed::cff::TOO_LONG;
-    use crate::embed::{Error as Refused, Kind, write, write_within};
+    use crate::embed::{Error as Refused, Kind, Options, write, write_within};
+    use pdf_objects::limits::BudgetExhausted;
 
     let cff = program.outlines != Kind::TrueType;
     let whole = options.whole || !program.embedding().subsetting;
     let mut budget = bounds.budget();
     let written = write_within(program, glyphs, options, &mut budget);
     let work = budget.work_used();
+    // A cut written whole as it was too long: the only write that spends more.
+    let written_whole = work > opening;
     assert!(
-        work <= opening,
+        !written_whole || cff && !whole && work <= opening.saturating_mul(2),
         "{options:?}: a cut's work {work}, the whole's {opening}"
     );
     match &written {
@@ -1561,16 +1567,26 @@ fn fresh(
                 !whole || work == opening,
                 "{options:?}: {work} of {opening}"
             );
+            if written_whole {
+                let as_whole = Options {
+                    whole: true,
+                    ..*options
+                };
+                assert_eq!(write(program, glyphs, &as_whole).as_ref(), Ok(objects));
+            }
         }
         Err(Refused::Restricted(_) | Refused::Glyph { .. }) => assert_eq!(work, 0),
-        Err(Refused::Charstring { why, .. }) if cff && !whole && *why == TOO_LONG => {
-            assert_eq!(budget.memory_used(), 0);
-        }
         Err(error @ Refused::Limit { limit, .. }) if cff => {
             assert!(
                 *limit == bounds.stream_bytes && *limit < bounds.memory,
                 "{error:?}"
             );
+            as_charged(error, &budget, bounds);
+            assert_eq!(budget.memory_used(), 0);
+        }
+        Err(error @ Refused::Budget(BudgetExhausted::Work { .. }))
+            if cff && !whole && opening.saturating_mul(2) > bounds.work =>
+        {
             as_charged(error, &budget, bounds);
             assert_eq!(budget.memory_used(), 0);
         }
@@ -1581,6 +1597,7 @@ fn fresh(
         (Err(Refused::Limit { bytes, .. }), Ok(objects)) => {
             assert_eq!(file_bytes(objects), *bytes, "{options:?}");
         }
+        (Err(Refused::Budget(_)), Ok(_)) => {}
         _ => assert_eq!(within_default, written, "{options:?}"),
     }
     (written, work)
@@ -2712,6 +2729,12 @@ mod tests {
         ];
         let chain = bare_cff(&[14], &a.concat(), &subrs, &[], 1);
         seeds.push(("cff-chain", as_cff(&chain, 0, 2), work(WORKS[0])));
+
+        // A cut too long once its subroutines are renumbered for it: the glyphs drawn,
+        // which the `cmap` maps, the 95 after `.notdef`, glyph 1's among them, without
+        // the 96th, which the whole keeps. Written whole.
+        let past = crate::fixture::renumbered_past_cff(97);
+        seeds.push(("cff-renumbered-past", as_cff(&past, 0, 1), Ok(9)));
         seeds
     }
 
