@@ -668,34 +668,37 @@ content-streams-package: (_package "pdf-content-streams" "pdf-objects" "pdf-colo
 semantics-package: (_package "pdf-semantics" "pdf-objects" "pdf-filters")
 
 # Package pdf-fonts as a publish would, pdf-objects, pdf-color,
-# pdf-content-streams and pdf-filters beside it while the versions
-# it and they name aren't published; `_package` says what's checked, and lists
-# the data the package holds with its terms.
-fonts-package: (_package "pdf-fonts" "pdf-objects" "pdf-color" "pdf-content-streams" "pdf-filters")
+# pdf-content-streams, pdf-filters and cff-font beside it while the versions
+# it and they name aren't published (cff-font for its optional `embed`);
+# `_package` says what's checked, and lists the data the package holds with
+# its terms.
+fonts-package: (_package "pdf-fonts" "pdf-objects" "pdf-color" "pdf-content-streams" "pdf-filters" "cff-font")
 
 # Package pdf-gfx as a publish would, pdf-objects, pdf-color,
-# pdf-content-streams, pdf-semantics, pdf-fonts and pdf-filters
-# beside it while the versions it and they name aren't published; `_package`
-# says what's checked.
-gfx-package: (_package "pdf-gfx" "pdf-objects" "pdf-color" "pdf-content-streams" "pdf-semantics" "pdf-fonts" "pdf-filters")
+# pdf-content-streams, pdf-semantics, pdf-fonts, pdf-filters and cff-font
+# beside it while the versions it and they name aren't published (cff-font
+# for pdf-fonts' optional `embed`); `_package` says what's checked.
+gfx-package: (_package "pdf-gfx" "pdf-objects" "pdf-color" "pdf-content-streams" "pdf-semantics" "pdf-fonts" "pdf-filters" "cff-font")
 
 # Package pdf-annots as a publish would, pdf-objects, pdf-color,
-# pdf-content-streams, pdf-semantics, pdf-fonts, pdf-gfx and pdf-filters
-# beside it while the versions it and they name aren't published;
-# `_package` says what's checked.
-annots-package: (_package "pdf-annots" "pdf-objects" "pdf-color" "pdf-content-streams" "pdf-semantics" "pdf-fonts" "pdf-gfx" "pdf-filters")
+# pdf-content-streams, pdf-semantics, pdf-fonts, pdf-gfx, pdf-filters and
+# cff-font beside it while the versions it and they name aren't published
+# (cff-font for pdf-fonts' optional `embed`); `_package` says what's checked.
+annots-package: (_package "pdf-annots" "pdf-objects" "pdf-color" "pdf-content-streams" "pdf-semantics" "pdf-fonts" "pdf-gfx" "pdf-filters" "cff-font")
 
 # Package pdf-forms as a publish would, pdf-objects, pdf-color,
-# pdf-content-streams, pdf-semantics, pdf-fonts, pdf-gfx, pdf-annots
-# and pdf-filters beside it while the versions it and they name
-# aren't published; `_package` says what's checked.
-forms-package: (_package "pdf-forms" "pdf-objects" "pdf-color" "pdf-content-streams" "pdf-semantics" "pdf-fonts" "pdf-gfx" "pdf-annots" "pdf-filters")
+# pdf-content-streams, pdf-semantics, pdf-fonts, pdf-gfx, pdf-annots,
+# pdf-filters and cff-font beside it while the versions it and they name
+# aren't published (cff-font for pdf-fonts' optional `embed`); `_package`
+# says what's checked.
+forms-package: (_package "pdf-forms" "pdf-objects" "pdf-color" "pdf-content-streams" "pdf-semantics" "pdf-fonts" "pdf-gfx" "pdf-annots" "pdf-filters" "cff-font")
 
 # Package pdf-raster as a publish would, pdf-objects, pdf-color, pdf-images,
-# pdf-content-streams, pdf-semantics, pdf-fonts, pdf-gfx, pdf-annots, pdf-forms
-# and pdf-filters beside it while the versions it and they name aren't
-# published; `_package` says what's checked.
-raster-package: (_package "pdf-raster" "pdf-objects" "pdf-color" "pdf-images" "pdf-content-streams" "pdf-semantics" "pdf-fonts" "pdf-gfx" "pdf-annots" "pdf-forms" "pdf-filters")
+# pdf-content-streams, pdf-semantics, pdf-fonts, pdf-gfx, pdf-annots,
+# pdf-forms, pdf-filters and cff-font beside it while the versions it and
+# they name aren't published (cff-font for pdf-fonts' optional `embed`);
+# `_package` says what's checked.
+raster-package: (_package "pdf-raster" "pdf-objects" "pdf-color" "pdf-images" "pdf-content-streams" "pdf-semantics" "pdf-fonts" "pdf-gfx" "pdf-annots" "pdf-forms" "pdf-filters" "cff-font")
 
 # Package pdf-linearize as a publish would, pdf-objects, pdf-crypt,
 # pdf-structure, pdf-semantics, pdf-color, pdf-content-streams and pdf-filters
@@ -705,10 +708,11 @@ linearize-package: (_package "pdf-linearize" "pdf-objects" "pdf-crypt" "pdf-stru
 
 # Package pdfs as a publish would, pdf-objects, pdf-crypt, pdf-color,
 # pdf-images, pdf-filters, pdf-structure, pdf-content-streams,
-# pdf-semantics, pdf-fonts, pdf-gfx, pdf-annots, pdf-forms, pdf-raster and
-# pdf-linearize beside it while the versions it and they name aren't published;
-# `_package` says what's checked.
-pdfs-package: (_package "pdfs" "pdf-objects" "pdf-crypt" "pdf-color" "pdf-images" "pdf-filters" "pdf-structure" "pdf-content-streams" "pdf-semantics" "pdf-fonts" "pdf-gfx" "pdf-annots" "pdf-forms" "pdf-raster" "pdf-linearize")
+# pdf-semantics, pdf-fonts, pdf-gfx, pdf-annots, pdf-forms, pdf-raster,
+# pdf-linearize and cff-font beside it while the versions it and they name
+# aren't published (cff-font for pdf-fonts' optional `embed`, which pdfs
+# turns on); `_package` says what's checked.
+pdfs-package: (_package "pdfs" "pdf-objects" "pdf-crypt" "pdf-color" "pdf-images" "pdf-filters" "pdf-structure" "pdf-content-streams" "pdf-semantics" "pdf-fonts" "pdf-gfx" "pdf-annots" "pdf-forms" "pdf-raster" "pdf-linearize" "cff-font")
 
 # Package pdf-arlington as a publish would, the model it embeds with its
 # licence and notice beside its sources, and pdf-objects, pdf-color and
@@ -719,12 +723,13 @@ arlington-package: (_package "pdf-arlington" "pdf-objects" "pdf-color" "pdf-filt
 
 # Package pdf-lint as a publish would, pdf-objects, pdf-filters, pdf-crypt,
 # pdf-color, pdf-structure, pdf-content-streams, pdf-semantics, pdf-fonts,
-# pdf-linearize and pdf-arlington beside it while the versions it
-# and they name aren't published; pdf-tokenizer and ccitt are verified against
-# crates.io's, as the versions they name are published. `_package` says what's
-# checked. The package's own tests don't build from it, as its manifest says:
-# their file writer, pdf-fixtures, is never published.
-lint-package: (_package "pdf-lint" "pdf-objects" "pdf-filters" "pdf-crypt" "pdf-color" "pdf-structure" "pdf-content-streams" "pdf-semantics" "pdf-fonts" "pdf-linearize" "pdf-arlington")
+# pdf-linearize, pdf-arlington and cff-font beside it while the versions it
+# and they name aren't published (cff-font for pdf-fonts' optional `embed`,
+# which pdf-lint doesn't turn on); pdf-tokenizer and ccitt are verified
+# against crates.io's, as the versions they name are published. `_package`
+# says what's checked. The package's own tests don't build from it, as its
+# manifest says: their file writer, pdf-fixtures, is never published.
+lint-package: (_package "pdf-lint" "pdf-objects" "pdf-filters" "pdf-crypt" "pdf-color" "pdf-structure" "pdf-content-streams" "pdf-semantics" "pdf-fonts" "pdf-linearize" "pdf-arlington" "cff-font")
 
 # Package every published crate as a publish would; `_package` says what's checked.
 package: tokenizer-package objects-package filters-package crypt-package cff-font-package color-package images-package structure-package content-streams-package semantics-package fonts-package gfx-package annots-package forms-package raster-package linearize-package pdfs-package arlington-package lint-package
@@ -910,8 +915,8 @@ images-msrv:
     cargo +{{ images_msrv }} test --locked -p pdf-images --features icc,simd,zlib-rs,tracing --doc
 
 # Test pdf-fonts on its oldest supported Rust, as it's published, skrifa among it,
-# with no feature, with its spans, and with what embeds a font, subsetter among
-# it, which must be installed.
+# with no feature, with its spans, and with what embeds a font, subsetter and
+# cff-font among it, which must be installed.
 fonts-msrv:
     cargo +{{ fonts_msrv }} nextest run --locked -p pdf-fonts
     cargo +{{ fonts_msrv }} test --locked -p pdf-fonts --doc
@@ -930,8 +935,8 @@ fonts-cmaps-msrv:
 
 # Test pdf-gfx on its oldest supported Rust, as it's published, with no
 # feature, with its spans (`tracing`), and with what lays text out in a font
-# embedded (`embed`), subsetter among it, with `text-layout` and alone, which
-# must be installed.
+# embedded (`embed`), subsetter and cff-font among it, with `text-layout` and
+# alone, which must be installed.
 gfx-msrv:
     cargo +{{ gfx_msrv }} nextest run --locked -p pdf-gfx
     cargo +{{ gfx_msrv }} test --locked -p pdf-gfx --doc
@@ -967,8 +972,8 @@ annots-cmaps-msrv:
 
 # Test pdf-forms on its oldest supported Rust, as it's published, with no
 # feature, with its spans (`tracing`), and with what draws a value in a
-# fallback font (`embed`), subsetter among it, with `text-layout` and alone,
-# which must be installed.
+# fallback font (`embed`), subsetter and cff-font among it, with `text-layout`
+# and alone, which must be installed.
 forms-msrv:
     cargo +{{ forms_msrv }} nextest run --locked -p pdf-forms
     cargo +{{ forms_msrv }} test --locked -p pdf-forms --doc

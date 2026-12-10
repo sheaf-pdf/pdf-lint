@@ -35,31 +35,31 @@ This document gives developers and coding agents a fast mental model of the work
             ┌────┘ │         │     ┌──┆─│─────────┆─┬──────│─┘   ┆ │   │                        │
             ▼      │         ▼     ▼  ┆ │         ▼ ▼      │     ▼ ▼   ▼                        │
 ┌───────────────┐  │ ┌───────────────┐┆ │ ┌───────────────┐│   ┌───────────────┐                │
-│  pdf-images   │  │ │   pdf-fonts   │┆ └►│ pdf-structure ││   │ pdf-semantics │                │
-└─────────┬─────┘  │ └─────────┬─────┘┆   └───────┬─────┬─┘│   └──┬────────────┘                │
-          ├────────│───┐       │      ┆           │     │  │      │                             │
-          │        │   ▼       ▼      ▼           │     └──│──────│───┬──────────┐              │
-          │        │ ┌─────────────────────┐      │        │┌─────┘   │          │              │
-          │   ┌┄┄┄┄│┄┤ pdf-content-streams │      │        ││         │          │              │
-          │   ┆    │ └───────┬───────────┬─┘      │        ││         │          │              │
-    ┌─────│───┆────┘         │   ┌───────│────────│────────││─────────│──────────│──────────────┘
-    ▼     ▼   ▼              ▼   ▼       │        │        ││         ▼          │
-┌───────────────┐    ┌───────────────┐   │        │        ││  ┌───────────────┐ │
-│     ccitt     │    │   pdf-color   │   │        │  ┌─────┘│  │   pdf-crypt   │ │
-└───────────────┘    └───────────┬───┘   │        │  │  ┌───┘  └───────────────┘ │
-                                 └───────│───┐    │  │  │                        │
-                                         │   ▼    ▼  ▼  ▼                        │
-                                         │┌───────────────┐                      │
-                                         ││  pdf-objects  ├┄┄┄┄┄┄┄┐              │
-                                         │└───────┬───────┘       ┆              │
-                                         └────────│───────────────┆───┐     ┌────┘
-                                                  ▼               ▼   ▼     ▼
-                                          ┌───────────────┐    ┌───────────────┐
-                                          │ pdf-tokenizer │    │  pdf-filters  │
-                                          └───────────────┘    └───────────────┘
+│  pdf-images   │  │┌┤   pdf-fonts   │┆ └►│ pdf-structure ││   │ pdf-semantics │                │
+└─────────┬─────┘  │┆└─────────┬─────┘┆   └───────┬─────┬─┘│   └──┬────────────┘                │
+          ├────────│┆──┐       │      ┆           │     │  │      │                             │
+          │        │┆  ▼       ▼      ▼           │     └──│──────│───┬──────────┐              │
+          │        │┆┌─────────────────────┐      │        │┌─────┘   │          │              │
+          │   ┌┄┄┄┄│┆┤ pdf-content-streams │      │        ││         │          │              │
+          │   ┆    │┆└───────┬───────────┬─┘      │        ││         │          │              │
+    ┌─────│───┆────┘┆        │   ┌───────│────────│────────││─────────│──────────│──────────────┘
+    ▼     ▼   ▼     ┆        ▼   ▼       │        │        ││         ▼          │
+┌───────────────┐   ┆┌───────────────┐   │        │        ││  ┌───────────────┐ │
+│     ccitt     │   ┆│   pdf-color   │   │        │  ┌─────┘│  │   pdf-crypt   │ │
+└───────────────┘   ┆└───────────┬───┘   │        │  │  ┌───┘  └───────────────┘ │
+                    ┆            └───────│───┐    │  │  │                        │
+                    ┆                    │   ▼    ▼  ▼  ▼                        │
+                    ┆                    │┌───────────────┐                      │
+                    ┆                    ││  pdf-objects  ├┄┄┄┄┄┄┄┐              │
+                    ┆                    │└───────┬───────┘       ┆              │
+                    ┆                    └────────│───────────────┆───┐     ┌────┘
+                    ▼                             ▼               ▼   ▼     ▼
+            ┌───────────────┐             ┌───────────────┐    ┌───────────────┐
+            │   cff-font    │             │ pdf-tokenizer │    │  pdf-filters  │
+            └───────────────┘             └───────────────┘    └───────────────┘
 ```
 
-*(`ccitt` lives in its own repository at https://github.com/sheaf-pdf/ccitt and is taken from crates.io, re-exported by `pdf-images` and `pdfs`.)*
+*(`ccitt` lives in its own repository at https://github.com/sheaf-pdf/ccitt and is taken from crates.io, re-exported by `pdf-images` and `pdfs`. `cff-font` depends on no member; `pdf-fonts` takes it through its optional `embed` feature alone, which `pdfs` turns on by default and `pdf-lint` doesn't, and no type of it is in `pdf-fonts`' API.)*
 
 *(Internal workspace-only crates: `crates/pdf-fixtures` provides test PDF and TrueType program builders and `qpdf` oracle helpers, and holds the layering test ("Layering" below); `crates/pdf-raster-oracle` provides the `0–100` visual/ISO conformance rubric, TSV drift baselines, and live PDFium `chromium/8152` oracle suites; `crates/pdf-linearize-lopdf` tests `pdf-linearize`'s model-agnostic engine against `lopdf`.)*
 
@@ -87,7 +87,7 @@ What each of the workspace's crates depends on of the family's (its members and 
 | `pdf-content-streams` | zero-io | `ccitt?`, `pdf-color`, `pdf-filters`, `pdf-objects`, `pdf-tokenizer` |  |
 | `pdf-color` | zero-io | `pdf-objects` |  |
 | `pdf-images` | zero-io | `ccitt`, `pdf-color`, `pdf-content-streams`, `pdf-filters`, `pdf-objects` |  |
-| `pdf-fonts` | zero-io | `pdf-content-streams`, `pdf-objects` |  |
+| `pdf-fonts` | zero-io | `cff-font?`, `pdf-content-streams`, `pdf-objects` |  |
 | `pdf-gfx` | zero-io | `pdf-color`, `pdf-content-streams`, `pdf-fonts`, `pdf-objects`, `pdf-semantics` |  |
 | `pdf-annots` | zero-io | `pdf-content-streams`, `pdf-fonts`, `pdf-gfx`, `pdf-objects`, `pdf-semantics` |  |
 | `pdf-forms` | zero-io | `pdf-annots`, `pdf-content-streams`, `pdf-fonts`, `pdf-gfx`, `pdf-objects`, `pdf-semantics` |  |

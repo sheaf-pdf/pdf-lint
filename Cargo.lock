@@ -1083,6 +1083,7 @@ dependencies = [
 name = "pdf-fonts"
 version = "0.1.0-alpha.1"
 dependencies = [
+ "cff-font",
  "criterion",
  "hayro-cmap",
  "pdf-content-streams",
