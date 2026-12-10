@@ -1376,6 +1376,66 @@ fn cff_programs_are_written_cut_and_whole() {
     }
 }
 
+/// A face of a collection whose outlines are CFF's opens and is written as the same
+/// program alone is, its `CFF ` found where the collection holds it: whole, the same
+/// objects; cut, the same program and widths, under a tag of its own, as a tag is of
+/// the bytes the face is read from and its number. A face past the collection's is
+/// refused.
+#[test]
+fn a_cff_face_of_a_collection_is_written_as_the_face_alone() {
+    let cids = CffKeying::Cids {
+        font_dicts: 2,
+        matrix_in_font_dicts: true,
+    };
+    let faces = [
+        font::sample(1000).build_cff(Cff {
+            keying: CffKeying::Names,
+            subrs: true,
+        }),
+        font::sample(2048).build_cff(Cff {
+            keying: cids,
+            subrs: false,
+        }),
+    ];
+    let collection = font::collection(&faces);
+    let whole = Options {
+        whole: true,
+        ..Options::default()
+    };
+    for (index, face) in (0..).zip(&faces) {
+        let member = Program::open(collection.clone(), index).unwrap();
+        let alone = Program::open(face.clone(), 0).unwrap();
+        let Kind::Cff { at, .. } = member.outlines else {
+            panic!("face {index}: {member:?}");
+        };
+        assert!(at > face.len() * usize::try_from(index).unwrap(), "{index}");
+        assert_eq!(
+            member.outlines.cff(&collection),
+            alone.outlines.cff(face),
+            "{index}"
+        );
+        let mut glyphs = Glyphs::new();
+        let codes = glyphs.add(&member, "Ag H\u{C4}").unwrap();
+        assert_eq!(alone.codes("Ag H\u{C4}").unwrap(), codes);
+        let written = write(&member, &glyphs, &whole).unwrap();
+        assert_eq!(written, write(&alone, &glyphs, &whole).unwrap(), "{index}");
+        let cut = write(&member, &glyphs, &Options::default()).unwrap();
+        let alone_cut = write(&alone, &glyphs, &Options::default()).unwrap();
+        assert_eq!(cut[3], alone_cut[3], "{index}");
+        let widths = |objects: &[Object]| objects[1].as_dict().unwrap().get("W").cloned();
+        assert_eq!(widths(&cut), widths(&alone_cut), "{index}");
+        let name = |objects: &[Object]| {
+            let dict = objects[1].as_dict().unwrap();
+            dict.get("BaseFont").unwrap().as_name().unwrap().to_vec()
+        };
+        assert_eq!(name(&cut)[6..], name(&alone_cut)[6..], "{index}");
+        let read = read(&placed(&cut, 1), 1);
+        assert_eq!(read.text(&codes).as_deref(), Some("Ag H\u{C4}"), "{index}");
+    }
+    let past = Program::open(collection, 2).unwrap_err();
+    assert_eq!(past, Error::Index { index: 2, faces: 2 });
+}
+
 /// A font written of `program`, a CFF one, `text` drawn in it, under `options`: its
 /// CIDFont's `/BaseFont`, which its descriptor's `/FontName` is too, and its Type 0
 /// font's with `-Identity-H` after it.

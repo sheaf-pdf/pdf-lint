@@ -2524,6 +2524,13 @@ mod tests {
         let names = table(&sample, CffKeying::Names, true);
         let text = "Ag \u{1DE} \u{4E2D}\u{1D11E}".as_bytes();
         let build = |keying, subrs| sample.build_cff(Cff { keying, subrs });
+        let cff_collection = font::collection(&[
+            build(CffKeying::Names, true),
+            font::sample(2048).build_cff(Cff {
+                keying: cids(true),
+                subrs: false,
+            }),
+        ]);
         seeds.extend([
             (
                 "cff-sample-whole",
@@ -2535,6 +2542,9 @@ mod tests {
                 whole(&build(cids(false), false), 0, 320),
                 Ok(9),
             ),
+            // A collection of two faces whose outlines are CFF's, each face of it.
+            ("cff-collection-0", whole(&cff_collection, 0, 2), Ok(9)),
+            ("cff-collection-1", whole(&cff_collection, 1, 2), Ok(9)),
             ("cff-program", as_cff(&cff_program(), 0, 3), Ok(9)),
             (
                 "cff-program-names",
