@@ -11,6 +11,7 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 
 use pdf_objects::limits::Bounds;
 use pdf_objects::parse::Parser;
@@ -80,22 +81,31 @@ const TABLE: &str = "Key\tType\tSinceVersion\tDeprecatedIn\tRequired\tIndirectRe
 
 /// `data` as tables' files: split at each `\0`, each piece's first line its
 /// table's name and the rest its file's text, each read as UTF-8, a byte
-/// that isn't read as U+FFFD; the first piece of a name alone, as a folder
-/// holds one file of a name.
+/// that isn't read as U+FFFD.
 fn pieces(data: &[u8]) -> Vec<(String, String)> {
-    let mut names = BTreeSet::new();
     let mut pieces = Vec::new();
     for piece in data.split(|&b| b == 0).take(TABLES) {
         let (name, text) = match piece.iter().position(|&b| b == b'\n') {
             Some(at) => (&piece[..at], &piece[at + 1..]),
             None => (piece, &[][..]),
         };
-        let name = String::from_utf8_lossy(name).into_owned();
-        if names.insert(name.clone()) {
-            pieces.push((name, String::from_utf8_lossy(text).into_owned()));
-        }
+        let name = String::from_utf8_lossy(name);
+        pieces.push((
+            name.into_owned(),
+            String::from_utf8_lossy(text).into_owned(),
+        ));
     }
     pieces
+}
+
+/// The first of `pieces` of each name, as a folder holds one file of a
+/// name.
+fn once(pieces: &[(String, String)]) -> Vec<(String, String)> {
+    let mut names = BTreeSet::new();
+    (pieces.iter())
+        .filter(|(name, _)| names.insert(name))
+        .cloned()
+        .collect()
 }
 
 /// The loader's files of `pieces`, in their order, each called as the
@@ -128,7 +138,10 @@ fn framing(pieces: &[(String, String)]) -> Vec<u8> {
 
 /// The fuzz target's body for the model's tables: `data` as tables' files
 /// ([`pieces`]), loaded as a folder of them is, and held to the loader's
-/// promises: it never panics; a model that doesn't load says which file, and
+/// promises: it never panics; two files of one table are refused, in any
+/// order, by the first table's name a second file of which comes, where no
+/// name holds a tab or a line break, and the first of each name loaded on
+/// ([`once`]); a model that doesn't load says which file, and
 /// a line within it where it gives one; a table whose name holds a tab or a
 /// line break is refused, the first by `<name>.tsv`, and no other table is
 /// refused so; one that loads loads the same from its files in any order,
@@ -147,7 +160,11 @@ pub fn tables(data: &[u8]) {
 /// [`tables`], telling `asked` each predicate it asks through the model it
 /// loads, and giving that model's hash.
 fn loaded(data: &[u8], asked: &mut dyn FnMut(&str)) -> Option<Digest> {
-    let pieces = pieces(data);
+    let all = pieces(data);
+    let pieces = once(&all);
+    if pieces.len() < all.len() {
+        refuses_a_repeat(&all);
+    }
     let read = Grammar::from_files(files(&pieces));
     let backwards = Grammar::from_files(files(&pieces).rev());
     match (&read, &backwards) {
@@ -197,6 +214,41 @@ fn alike(model: &Grammar, other: &Grammar) {
             .collect()
     };
     assert!(each(model) == each(other), "one model, two readings");
+}
+
+/// Holds the loader to its promise for `pieces`, two of which are of one
+/// name: where no name holds a tab or a line break, it refuses the name
+/// whose `<name>.tsv` comes first of those named again, by the labels of
+/// its first two files, whatever their order.
+fn refuses_a_repeat(pieces: &[(String, String)]) {
+    let read = Grammar::from_files(files(pieces));
+    let backwards = Grammar::from_files(files(pieces).rev());
+    if refuses_a_name(&read, pieces) {
+        assert!(refuses_a_name(&backwards, pieces));
+        return;
+    }
+    let mut names = BTreeSet::new();
+    let again = (pieces.iter())
+        .filter(|(name, _)| !names.insert(name))
+        .map(|(name, _)| format!("{name}.tsv"))
+        .min();
+    for read in [read, backwards] {
+        match (&again, read) {
+            (
+                Some(again),
+                Err(Error::Repeated {
+                    name,
+                    first,
+                    second,
+                }),
+            ) => {
+                assert_eq!(&format!("{name}.tsv"), again, "another name refused");
+                let label = PathBuf::from(again);
+                assert_eq!((first, second), (label.clone(), label));
+            }
+            (again, read) => panic!("{again:?} named again, and read as {:?}", read.err()),
+        }
+    }
 }
 
 /// Whether `read` refused a table's name, held to the loader's promise: it
@@ -1497,6 +1549,32 @@ mod tests {
         let mut asked = BTreeSet::new();
         through_both(inputs, &mut asked);
         none_kept(&asked);
+    }
+
+    /// An input that names a table twice keeps every promise: the loader
+    /// refuses its files in any order, by the table and its two files, or
+    /// by a name with a tab first, and the first piece of each name loads
+    /// on.
+    #[test]
+    fn a_table_named_twice_keeps_every_promise() {
+        let table = |name: &str| format!("{name}\n{TABLE}");
+        let inputs = [
+            format!("{}\0{}", table("A"), table("A")),
+            format!("{}\0{}\0{}", table("B"), table("A"), table("B")),
+            format!("{}\0\0", table("A")),
+            format!("A\tB\n\0{}\0{}", table("A"), table("A")),
+        ];
+        for input in &inputs {
+            let all = pieces(input.as_bytes());
+            assert!(once(&all).len() < all.len(), "{input:?}");
+            loaded(input.as_bytes(), &mut |_| {});
+        }
+        let refused = Grammar::from_files(files(&pieces(inputs[1].as_bytes())));
+        assert!(
+            matches!(&refused, Err(Error::Repeated { name, .. }) if name == "B"),
+            "{refused:?}"
+        );
+        assert!(loaded(inputs[0].as_bytes(), &mut |_| {}).is_some());
     }
 
     /// The embedded model's tables, as an input of a piece each, keep every

@@ -89,4 +89,10 @@ fn each_message_is_one_line_its_quotes_escaped_and_cut() {
         path: PathBuf::from("Cata\tlog\r\n.tsv"),
     };
     one_line(&separator.to_string());
+    let repeated = Error::Repeated {
+        name: "Cata\u{1b}log\u{202e}".to_string(),
+        first: PathBuf::from("a\r\n.tsv"),
+        second: PathBuf::from("b\u{2028}.tsv"),
+    };
+    one_line(&repeated.to_string());
 }

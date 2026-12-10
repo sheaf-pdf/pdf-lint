@@ -343,8 +343,8 @@ pub enum WrapFn {
 }
 
 /// Why a model doesn't read ([`Grammar::from_files`]): a table's name
-/// can't name a table, or a table breaks a rule of the model's files,
-/// said after the table's file and line. The error under one is its
+/// can't name a table, two files are of one table, or a table breaks a
+/// rule of the model's files, said after the table's file and line. The error under one is its
 /// source, which its words don't repeat: pdf-objects' `chain`, or
 /// anyhow's `{:#}`, writes both. The crate reads no file, so what a
 /// folder's read says is its reader's: pdf-lint's `grammar::load`.
@@ -365,6 +365,21 @@ pub enum Error {
     Separator {
         /// The table's file, as [`Error::Table`] names it.
         path: PathBuf,
+    },
+    /// Two files of one table: which of them the model held would be the
+    /// order's choice, and [`Grammar::digest`] would be of both. Said
+    /// before any table is parsed, after [`Error::Separator`], of the
+    /// table whose file's name comes first in byte order, by the two files
+    /// that come first in the order of their labels, so whatever order the
+    /// files are given in.
+    #[error("{first:?} and {second:?}: two files of the table {name:?}")]
+    Repeated {
+        /// The table's name.
+        name: String,
+        /// Its first file, as [`Error::Table`] names it.
+        first: PathBuf,
+        /// Its second.
+        second: PathBuf,
     },
     /// A table breaks a rule of the model's files.
     #[error("{file}{}", on_line(.line))]
@@ -567,25 +582,36 @@ impl Grammar {
     /// checkout of upstream's `tsv/latest`, newer than the embedded one,
     /// say, which pdf-lint's `grammar::load` reads from a folder. Each is
     /// parsed whole, under no cap but its size, so they're files their
-    /// caller trusts, as pdf-lint's `--model` names its user's own.
+    /// caller trusts, as pdf-lint's `--model` names its user's own. No
+    /// table is asked for, so files of none make a model of none, as files
+    /// without a `Catalog` make one without it: what a checker needs of a
+    /// model is its own to ask.
     ///
     /// # Errors
     ///
     /// An [`Error`] where the model doesn't read: a table whose name holds
-    /// a tab or a line break ([`Error::Separator`]), before any is parsed;
-    /// and the file and line of a row that doesn't read, or that links to
-    /// a table `files` don't hold ([`Error::Table`]).
+    /// a tab or a line break ([`Error::Separator`]), then two files of one
+    /// table ([`Error::Repeated`]), before any is parsed; and the file and
+    /// line of a row that doesn't read, or that links to a table `files`
+    /// don't hold ([`Error::Table`]).
     pub fn from_files<'a>(files: impl IntoIterator<Item = File<'a>>) -> Result<Grammar, Error> {
         let mut files: Vec<File> = files.into_iter().collect();
-        files.sort_by_cached_key(|file| format!("{}.tsv", file.name));
+        files.sort_by_cached_key(|file| (format!("{}.tsv", file.name), file.label.clone()));
+        if let Some(file) = files.iter().find(|file| !names_a_table(&file.name)) {
+            return Err(Error::Separator {
+                path: file.label.clone(),
+            });
+        }
+        if let Some(pair) = files.windows(2).find(|pair| pair[0].name == pair[1].name) {
+            return Err(Error::Repeated {
+                name: pair[0].name.clone(),
+                first: pair[0].label.clone(),
+                second: pair[1].label.clone(),
+            });
+        }
         // The bytes `digest` says it's of, given a piece at a time.
         let mut sha = Sha256::new();
         for file in &files {
-            if !names_a_table(&file.name) {
-                return Err(Error::Separator {
-                    path: file.label.clone(),
-                });
-            }
             sha.update(file.name.as_bytes());
             sha.update(b".tsv\n");
             sha.update(file.text.as_bytes());
@@ -639,7 +665,8 @@ impl Grammar {
     /// (`Catalog.tsv`), a newline, and its bytes. Two models are alike when
     /// it is, wherever each was read from, and equal (`==`); no table's
     /// name holds a tab or a line break ([`Error::Separator`]), so no two
-    /// models give it the same bytes. With coreutils, in a `tsv/latest`
+    /// models give it the same bytes, and no table has two files
+    /// ([`Error::Repeated`]), so it's of the files the model holds. With coreutils, in a `tsv/latest`
     /// folder: `for f in $(LC_ALL=C ls *.tsv); do printf '%s\n' "$f"; cat
     /// "$f"; done | sha256sum`. The embedded model's is of its tables with
     /// the [`corrections`] made and the [`additions`] added, so it isn't
@@ -1385,6 +1412,55 @@ mod tests {
         for name in ["Catalog", "A B", "a-b", ""] {
             assert!(names_a_table(name), "{name:?}");
         }
+    }
+
+    /// Two files of one table don't load, in any order, said by the two
+    /// first in their labels' order, of the table first in its file's
+    /// name's, before any table is parsed; a table's name with a tab is
+    /// said before them. Files of no table make a model of none.
+    #[test]
+    fn two_files_of_one_table_are_refused_and_none_make_an_empty_model() {
+        let file = |name: &str, label: &str, text: &str| File::new(name, label, text.to_string());
+        let files = || {
+            [
+                file("B", "c/B.tsv", "no table's header"),
+                file("A", "b/A.tsv", "no table's header"),
+                file("B", "a/B.tsv", "nor this"),
+                file("A", "a/A.tsv", "nor this"),
+                file("A", "c/A.tsv", "nor this"),
+            ]
+        };
+        let refused = |files: Vec<File>| match Grammar::from_files(files) {
+            Err(Error::Repeated {
+                name,
+                first,
+                second,
+            }) => (name, first, second),
+            other => panic!("{other:?}"),
+        };
+        let said = (
+            "A".to_string(),
+            PathBuf::from("a/A.tsv"),
+            PathBuf::from("b/A.tsv"),
+        );
+        assert_eq!(refused(files().into()), said);
+        assert_eq!(refused(files().into_iter().rev().collect()), said);
+        let Err(e) = Grammar::from_files(files()) else {
+            unreachable!()
+        };
+        assert_eq!(
+            e.to_string(),
+            "\"a/A.tsv\" and \"b/A.tsv\": two files of the table \"A\""
+        );
+        let tab = file("A\tB", "A\tB.tsv", "");
+        let Err(e) = Grammar::from_files(files().into_iter().chain([tab])) else {
+            unreachable!()
+        };
+        assert!(matches!(e, Error::Separator { .. }), "{e:?}");
+
+        let none = Grammar::from_files([]).unwrap();
+        assert_eq!(none.tables().len(), 0);
+        assert!(none.table("Catalog").is_none());
     }
 
     /// A table's file shows its name and what an error calls it, and its
