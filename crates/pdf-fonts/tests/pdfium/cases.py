@@ -1539,6 +1539,75 @@ def cff_keys():
         simple(name, program("cff-keys-" + name), s)
         cid(name, program("cff-keys-" + name), cids)
 
+def cff_draw():
+    # Probes of how a CFF program's charstrings draw, each built by hand
+    # (`draw_probes`): most are one program for the glyphs of one question, named `A`
+    # to `Z` then `a` to `z`, a plain square the last, each glyph built so that each
+    # way of reading it draws another box. A probe is drawn as a symbolic font with no
+    # /Encoding, by the program's own encoding: with its widths given ("given"); with
+    # no /Widths, so each advance is the program's ("own"); or asked only whether the
+    # program loaded, where PDFium loads none and draws in a face it substitutes
+    # ("loaded"). A CIDFont, and the font keyed either way again, as a CIDFontType0
+    # under Identity-H, a code its CID. Each with how many glyphs it shows, or which
+    # CIDs.
+    widths = b"/FirstChar 0 /LastChar 255 /Widths [" + b" ".join([b"500"] * 256) + b"] "
+    box = b"/FontBBox [0 -200 700 800] /Ascent 800 /Descent -200 "
+    probes = [
+        ("operators", "given", 17),
+        ("path", "given", 13),
+        ("arguments", "given", 28),
+        ("widths", "own", 29),
+        ("stack", "given", 18),
+        ("numbers", "given", 45),
+        ("arithmetic", "given", 6),
+        ("subrs", "given", 23),
+        ("no-subrs", "given", 3),
+        ("nesting", "given", 6),
+        ("bias", "given", 7),
+        ("hints", "given", 32),
+        ("reserved", "given", 24),
+        ("flex", "given", 9),
+        ("seac", "own", 23),
+        ("matrix-real", "own", 3),
+        ("matrix-sheared", "own", 3),
+        ("matrix-moved", "own", 3),
+        ("matrix-five", "loaded", 2),
+        ("matrix-seven", "own", 3),
+        ("matrix-twice", "own", 3),
+        ("matrix-flat", "own", 3),
+        ("widths-real", "own", 6),
+        ("widths-negative", "own", 6),
+        ("bbox-three", "loaded", 2),
+        ("bbox-five", "given", 2),
+        ("counts-lines", "given", 46),
+        ("counts-curves", "given", 46),
+        ("counts-turns", "given", 46),
+        ("counts-flexes", "given", 32),
+        ("counts-moves", "given", 22),
+        ("length-65535", "given", 2),
+        ("length-65536", "given", 2),
+        ("operations-19999999", "given", 2),
+        ("operations-20000000", "given", 2),
+        ("seac-cid", "keyed", [34, 35, 500, 8, 7]),
+        ("fdarray-only", "own", 3),
+        ("fdarray-only-cid", "keyed", [1, 2, 3]),
+    ]
+    for name, how, shown in probes:
+        # The font keyed either way is one program for its two cases.
+        data = program("cff-draw-" + {"fdarray-only-cid": "fdarray-only"}.get(name, name))
+        objects = {20: stream(b"", data),
+                   21: b"<< /Type /FontDescriptor /Flags 4 " + box + b"/FontFile3 20 0 R >>"}
+        if how == "keyed":
+            objects[22] = b"<< /Type /Font /Subtype /CIDFontType0 /BaseFont /Fix /FontDescriptor 21 0 R /DW 500 >>"
+            font = b"<< /Type /Font /Subtype /Type0 /BaseFont /Fix /Encoding /Identity-H /DescendantFonts [22 0 R] >>"
+            s = b"<" + b"".join(b"%04x" % c for c in shown) + b">"
+        else:
+            font = (b"<< /Type /Font /Subtype /Type1 /BaseFont /Fix " + (b"" if how == "own" else widths)
+                    + b"/FontDescriptor 21 0 R >>")
+            s = b"(" + bytes(0x41 + i if i < 26 else 0x61 + i - 26 for i in range(shown)) + b")"
+        case("program-cff-draw-" + name, font, objects, s, "fonts-embedded" if how == "loaded" else "fonts-boxes")
+
+
 def written():
     # Each file of a font the crate embeds, as written/ has it: a Type 0 font over
     # Identity-H at object 10, its descendant a CIDFontType2 over a /FontFile2 or, where
@@ -1561,5 +1630,6 @@ def cases():
     type3()
     programs()
     cff_keys()
+    cff_draw()
     written()
     return list(ROWS)

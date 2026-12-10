@@ -1817,3 +1817,1852 @@ fn cff_last(otto: &[u8]) -> Vec<u8> {
     }
     out
 }
+
+/// A Type 2 charstring from its text (Technical Note #5177), as the draw probes write
+/// one: a whole number as the shortest operand that holds it, a number with a point as
+/// a 16.16 operand (255), `~N` the 16.16 operand of the bits N, an operator by its
+/// name, `#HH` the byte HH, and `N*[ ... ]` what it holds N times over.
+#[cfg(all(test, feature = "programs"))]
+pub fn t2(text: &str) -> Vec<u8> {
+    fn run(words: &[&str], out: &mut Vec<u8>) {
+        let mut at = 0;
+        while at < words.len() {
+            let word = words[at];
+            at += 1;
+            if let Some(times) = word.strip_suffix("*[") {
+                let (from, mut open) = (at, 1);
+                while open > 0 {
+                    open += usize::from(words[at].ends_with("*["));
+                    open -= usize::from(words[at] == "]");
+                    at += 1;
+                }
+                for _ in 0..times.parse::<usize>().expect("a count") {
+                    run(&words[from..at - 1], out);
+                }
+                continue;
+            }
+            let operator: &[u8] = match word {
+                "hstem" => &[1],
+                "vstem" => &[3],
+                "vmoveto" => &[4],
+                "rlineto" => &[5],
+                "hlineto" => &[6],
+                "vlineto" => &[7],
+                "rrcurveto" => &[8],
+                "callsubr" => &[10],
+                "return" => &[11],
+                "endchar" => &[14],
+                "hstemhm" => &[18],
+                "hintmask" => &[19],
+                "cntrmask" => &[20],
+                "rmoveto" => &[21],
+                "hmoveto" => &[22],
+                "vstemhm" => &[23],
+                "rcurveline" => &[24],
+                "rlinecurve" => &[25],
+                "vvcurveto" => &[26],
+                "hhcurveto" => &[27],
+                "callgsubr" => &[29],
+                "vhcurveto" => &[30],
+                "hvcurveto" => &[31],
+                "dotsection" => &[12, 0],
+                "and" => &[12, 3],
+                "or" => &[12, 4],
+                "not" => &[12, 5],
+                "abs" => &[12, 9],
+                "add" => &[12, 10],
+                "sub" => &[12, 11],
+                "div" => &[12, 12],
+                "neg" => &[12, 14],
+                "eq" => &[12, 15],
+                "drop" => &[12, 18],
+                "put" => &[12, 20],
+                "get" => &[12, 21],
+                "ifelse" => &[12, 22],
+                "random" => &[12, 23],
+                "mul" => &[12, 24],
+                "sqrt" => &[12, 26],
+                "dup" => &[12, 27],
+                "exch" => &[12, 28],
+                "index" => &[12, 29],
+                "roll" => &[12, 30],
+                "hflex" => &[12, 34],
+                "flex" => &[12, 35],
+                "hflex1" => &[12, 36],
+                "flex1" => &[12, 37],
+                _ => &[],
+            };
+            let fixed = |bits: i32| [&[255u8][..], &bits.to_be_bytes()].concat();
+            if !operator.is_empty() {
+                out.extend(operator);
+            } else if let Some(byte) = word.strip_prefix('#') {
+                out.push(u8::from_str_radix(byte, 16).expect("a byte"));
+            } else if let Some(bits) = word.strip_prefix('~') {
+                out.extend(fixed(bits.parse().expect("a 16.16 number's bits")));
+            } else if word.contains('.') {
+                let bits = word.parse::<f64>().expect("a number") * 65536.0;
+                assert!(bits.fract() == 0.0, "{word} is no 16.16 number");
+                out.extend(fixed(bits as i32));
+            } else {
+                out.extend(cs(&[word.parse().expect("a number or an operator")]));
+            }
+        }
+    }
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let mut out = Vec::new();
+    run(&words, &mut out);
+    out
+}
+
+/// A draw probe's Private DICT: its entries as written, and its Local Subrs, whose
+/// INDEX follows it.
+#[cfg(all(test, feature = "programs"))]
+#[derive(Debug, Clone, Default)]
+pub struct DrawPrivate {
+    /// Its entries, the Subrs offset aside.
+    pub entries: Vec<u8>,
+    /// Its Local Subrs.
+    pub subrs: Vec<Vec<u8>>,
+}
+
+#[cfg(all(test, feature = "programs"))]
+impl DrawPrivate {
+    /// One of `widths`, defaultWidthX and nominalWidthX as written, or of a
+    /// nominalWidthX of 0 alone, and of the subroutines `subrs` ([`t2`]).
+    fn of(widths: Option<(&str, &str)>, subrs: &[&str]) -> Self {
+        let number = |text: &str| match text.contains('.') {
+            true => real(text),
+            false => t2(text),
+        };
+        let entries = match widths {
+            Some((default, nominal)) => {
+                [number(default), vec![20], number(nominal), vec![21]].concat()
+            }
+            None => vec![139, 21],
+        };
+        let subrs = subrs.iter().map(|s| t2(s)).collect();
+        Self { entries, subrs }
+    }
+}
+
+/// A draw probe's bare CFF, as [`draw_cff`] writes it.
+#[cfg(all(test, feature = "programs"))]
+#[derive(Debug, Clone, Default)]
+pub struct DrawCff {
+    /// Every glyph's charstring, `.notdef`'s first.
+    pub glyphs: Vec<Vec<u8>>,
+    /// Each glyph's SID after `.notdef`, a CIDFont's its CID.
+    pub names: Vec<u16>,
+    /// The Global Subrs.
+    pub globals: Vec<Vec<u8>>,
+    /// The Top DICT's first entries, after a CIDFont's ROS.
+    pub top: Vec<u8>,
+    /// Its FontBBox entry, for the one of 0, -200, 1200 and 1300.
+    pub bbox: Option<Vec<u8>>,
+    /// The Top DICT's Private DICT.
+    pub private: Option<DrawPrivate>,
+    /// Whether it's a CIDFont, by a ROS of Adobe-Identity-0.
+    pub ros: bool,
+    /// The FDArray: each Font DICT's first entries and its Private DICT.
+    pub fonts: Vec<(Vec<u8>, DrawPrivate)>,
+    /// An FDSelect of format 0: each glyph's Font DICT.
+    pub select: Vec<u8>,
+}
+
+/// A bare CFF of 1000 units an em whose glyphs draw as `font` says: its structures in
+/// the order header, Name INDEX, Top DICT INDEX, String INDEX, Global Subr INDEX,
+/// CharStrings INDEX, the Top DICT's Private DICT and its Local Subrs, FDSelect, each
+/// Font DICT's Private DICT and its Local Subrs, Font DICT INDEX and a charset of
+/// format 0; the Standard Encoding; every offset in a DICT five bytes.
+#[cfg(all(test, feature = "programs"))]
+pub fn draw_cff(font: &DrawCff) -> Vec<u8> {
+    #[derive(Default)]
+    struct At {
+        charstrings: usize,
+        private: usize,
+        select: usize,
+        fonts: Vec<usize>,
+        fdarray: usize,
+        charset: usize,
+    }
+    let index = |items: &[Vec<u8>]| -> Vec<u8> {
+        if items.is_empty() {
+            return vec![0, 0];
+        }
+        let mut out = (items.len() as u16).to_be_bytes().to_vec();
+        out.push(4);
+        let mut at = 1u32;
+        for item in items.iter().map(|i| i.len() as u32).chain([0]) {
+            out.extend(at.to_be_bytes());
+            at += item;
+        }
+        out.extend(items.concat());
+        out
+    };
+    let int = |v: usize| [&[29u8][..], &(v as i32).to_be_bytes()].concat();
+    let small = |v: i16| [&[28u8][..], &v.to_be_bytes()].concat();
+    // A Private DICT, its Subrs offset its own length; and with its Local Subrs.
+    let dict = |private: &DrawPrivate| match private.subrs.is_empty() {
+        true => private.entries.clone(),
+        false => {
+            let subrs = int(private.entries.len() + 6);
+            [&private.entries[..], &subrs, &[19]].concat()
+        }
+    };
+    let whole = |private: &DrawPrivate| match private.subrs.is_empty() {
+        true => dict(private),
+        false => [dict(private), index(&private.subrs)].concat(),
+    };
+    let strings = match font.ros {
+        true => index(&[b"Adobe".to_vec(), b"Identity".to_vec()]),
+        false => index(&[]),
+    };
+    let select = match font.select.is_empty() {
+        true => Vec::new(),
+        false => [&[0u8][..], &font.select].concat(),
+    };
+    let names = font.names.iter().flat_map(|name| name.to_be_bytes());
+    let charset: Vec<u8> = std::iter::once(0).chain(names).collect();
+    let bbox = font
+        .bbox
+        .clone()
+        .unwrap_or_else(|| [small(0), small(-200), small(1200), small(1300), vec![5]].concat());
+    let lay = |at: &At| -> Vec<Vec<u8>> {
+        let mut top = Vec::new();
+        if font.ros {
+            top.extend([int(391), int(392), int(0), vec![12, 30]].concat());
+        }
+        top.extend([&font.top[..], &bbox].concat());
+        top.extend([int(at.charset), vec![15], int(at.charstrings), vec![17]].concat());
+        if let Some(private) = &font.private {
+            top.extend([int(dict(private).len()), int(at.private), vec![18]].concat());
+        }
+        if !select.is_empty() {
+            top.extend([int(at.select), vec![12, 37]].concat());
+        }
+        if !font.fonts.is_empty() {
+            top.extend([int(at.fdarray), vec![12, 36]].concat());
+        }
+        let dicts: Vec<Vec<u8>> = (font.fonts.iter().zip(&at.fonts))
+            .map(|((first, private), &place)| {
+                let private = [int(dict(private).len()), int(place), vec![18]].concat();
+                [&first[..], &private].concat()
+            })
+            .collect();
+        let mut parts = vec![
+            vec![1, 0, 4, 4],
+            index(&[b"Fix".to_vec()]),
+            index(&[top]),
+            strings.clone(),
+            index(&font.globals),
+            index(&font.glyphs),
+            font.private.as_ref().map(whole).unwrap_or_default(),
+            select.clone(),
+        ];
+        parts.extend(font.fonts.iter().map(|(_, private)| whole(private)));
+        parts.push(match font.fonts.is_empty() {
+            true => Vec::new(),
+            false => index(&dicts),
+        });
+        parts.push(charset.clone());
+        parts
+    };
+    // No length depends on an offset: laid out once for where each part begins.
+    let count = font.fonts.len();
+    let unplaced = At {
+        fonts: vec![0; count],
+        ..At::default()
+    };
+    let starts: Vec<usize> = (lay(&unplaced).iter())
+        .scan(0, |at, part| {
+            let here = *at;
+            *at += part.len();
+            Some(here)
+        })
+        .collect();
+    let at = At {
+        charstrings: starts[5],
+        private: starts[6],
+        select: starts[7],
+        fonts: starts[8..8 + count].to_vec(),
+        fdarray: starts[8 + count],
+        charset: starts[9 + count],
+    };
+    lay(&at).concat()
+}
+
+/// The glyph every name-keyed draw probe ends with: a square, so a glyph that fails
+/// shows beside one that draws.
+#[cfg(all(test, feature = "programs"))]
+const DRAW_SQUARE: &str = "0 0 rmoveto 200 0 rlineto 0 200 rlineto -200 0 rlineto endchar";
+
+/// The code a name-keyed draw probe's glyph `place` after `.notdef` is drawn by: `A`
+/// to `Z`, then `a` to `z`, the Standard Encoding's codes of its name.
+#[cfg(all(test, feature = "programs"))]
+pub fn draw_code(place: usize) -> u8 {
+    match place {
+        0..26 => b'A' + place as u8,
+        26..52 => b'a' + (place - 26) as u8,
+        _ => panic!("a draw probe has 52 glyphs at the most"),
+    }
+}
+
+/// A name-keyed draw probe: `.notdef` of no point, the glyphs `glyphs` named `A` to
+/// `Z` then `a` to `z`, and a square after them.
+#[cfg(all(test, feature = "programs"))]
+fn draw_lettered(glyphs: &[Vec<u8>], font: DrawCff) -> Vec<u8> {
+    let all = [&[t2("endchar")][..], glyphs, &[t2(DRAW_SQUARE)]].concat();
+    // The Standard Strings' SIDs of `A` (34) and of `a` (66).
+    let names = (0..=glyphs.len()).map(|place| match draw_code(place) {
+        upper @ b'A'..=b'Z' => 34 + u16::from(upper - b'A'),
+        lower => 66 + u16::from(lower - b'a'),
+    });
+    draw_cff(&DrawCff {
+        glyphs: all,
+        names: names.collect(),
+        ..font
+    })
+}
+
+/// A draw probe of one program for the glyphs of one question: each glyph a label and
+/// its charstring's text ([`t2`]).
+#[cfg(all(test, feature = "programs"))]
+#[derive(Debug, Clone, Default)]
+struct DrawFamily {
+    name: &'static str,
+    glyphs: Vec<(&'static str, &'static str)>,
+    /// The Local Subrs and the Global Subrs, as texts.
+    subrs: Vec<&'static str>,
+    globals: Vec<&'static str>,
+    /// defaultWidthX and nominalWidthX, as written; a nominalWidthX of 0 alone
+    /// without.
+    widths: Option<(&'static str, &'static str)>,
+    /// The Top DICT's FontMatrix entries, each its numbers as written.
+    matrices: Vec<Vec<&'static str>>,
+    /// The Top DICT's FontBBox's numbers, for the four every other probe has.
+    bbox: Option<Vec<i16>>,
+}
+
+/// A draw probe: its name, `cff-draw-` aside, its program, and what each of its glyphs
+/// after `.notdef` is, the square aside.
+#[cfg(all(test, feature = "programs"))]
+#[derive(Debug, Clone)]
+pub struct DrawProbe {
+    /// Its name, `cff-draw-` aside.
+    pub name: String,
+    /// The program.
+    pub program: Vec<u8>,
+    /// Each glyph after `.notdef`, by what it's of, the square aside.
+    pub glyphs: Vec<String>,
+}
+
+/// Operators of a draw probe, each with the counts of arguments it's given.
+#[cfg(all(test, feature = "programs"))]
+pub type DrawCounts = Vec<(&'static str, Vec<usize>)>;
+
+/// The operators whose every count of arguments a draw probe draws
+/// (`counts-<group>`), each with its counts: a glyph `<operator> of <count>` moves
+/// to (-2, -2), draws a line to the origin, and gives the operator the arguments 2,
+/// 4, 8 and on, so its box's right and top say which arguments it drew by.
+#[cfg(all(test, feature = "programs"))]
+pub fn draw_counts() -> Vec<(&'static str, DrawCounts)> {
+    let all = |operators: &[&'static str]| -> DrawCounts {
+        (operators.iter().map(|&o| (o, (0..15).collect()))).collect()
+    };
+    vec![
+        ("counts-lines", all(&["rlineto", "hlineto", "vlineto"])),
+        (
+            "counts-curves",
+            all(&["rrcurveto", "hhcurveto", "vvcurveto"]),
+        ),
+        (
+            "counts-turns",
+            all(&["hvcurveto", "vhcurveto", "rcurveline"]),
+        ),
+        (
+            "counts-flexes",
+            vec![
+                ("rlinecurve", (0..15).collect()),
+                ("flex", vec![11, 12, 13, 14]),
+                ("hflex", vec![6, 7, 8, 9]),
+                ("hflex1", vec![8, 9, 10, 11]),
+                ("flex1", vec![10, 11, 12, 13]),
+            ],
+        ),
+    ]
+}
+
+/// The movetos a draw probe gives every count of arguments (`counts-moves`), after a
+/// subpath: a glyph `<operator> of <count>` draws lines to (1, 0) and (1, 1), gives
+/// the operator the arguments 4, 8, 16 and on, and draws a line of one unit across
+/// and one up, so its box's right and top, less 2, say which arguments moved it.
+#[cfg(all(test, feature = "programs"))]
+pub fn draw_moves() -> DrawCounts {
+    (["rmoveto", "hmoveto", "vmoveto"].iter())
+        .map(|&operator| (operator, (0..7).collect()))
+        .collect()
+}
+
+/// The probes of how a CFF program's charstrings draw, and what its DICTs' numbers
+/// do to them. Most are one program for the glyphs of one question, each glyph
+/// built so that each way of reading it draws another box: the path operators
+/// (`operators`, `path`, `flex`), counts of arguments no pattern takes (`arguments`,
+/// `counts-*`), the width before a glyph's first operator (`widths`), the stack and
+/// the numbers (`stack`, `numbers`, `arithmetic`), subroutines (`subrs`, `no-subrs`,
+/// `nesting`, `bias`), stems and masks (`hints`), operators the note reserves
+/// (`reserved`) and accented characters (`seac`, and `seac-cid` in a CIDFont of two
+/// Font DICTs). The others are a question a font: a charstring's length
+/// (`length-*`), how many numbers and operators one runs (`operations-*`), a
+/// FontMatrix (`matrix-*`), real widths (`widths-*`), a FontBBox of another count
+/// than four (`bbox-*`), and a font with an FDArray and no ROS whose Font DICT
+/// differs from its Top DICT's Private DICT (`fdarray-only`).
+#[cfg(all(test, feature = "programs"))]
+pub fn draw_probes() -> Vec<DrawProbe> {
+    let texts = |texts: &[&str]| -> Vec<Vec<u8>> { texts.iter().map(|t| t2(t)).collect() };
+    let mut probes: Vec<DrawProbe> = (draw_families().iter())
+        .map(|family| {
+            let number = |text: &&str| match text.contains('.') {
+                true => real(text),
+                false => t2(text),
+            };
+            let matrix = |numbers: &Vec<&str>| {
+                let numbers: Vec<u8> = numbers.iter().flat_map(number).collect();
+                [&numbers[..], &[12, 7]].concat()
+            };
+            let bbox = family.bbox.as_ref().map(|numbers| {
+                let numbers = numbers
+                    .iter()
+                    .flat_map(|n| [&[28u8][..], &n.to_be_bytes()].concat());
+                numbers.chain([5]).collect()
+            });
+            let glyphs: Vec<Vec<u8>> = family.glyphs.iter().map(|g| t2(g.1)).collect();
+            let font = DrawCff {
+                globals: texts(&family.globals),
+                top: family.matrices.iter().flat_map(matrix).collect(),
+                bbox,
+                private: Some(DrawPrivate::of(family.widths, &family.subrs)),
+                ..DrawCff::default()
+            };
+            DrawProbe {
+                name: family.name.to_string(),
+                program: draw_lettered(&glyphs, font),
+                glyphs: family.glyphs.iter().map(|g| g.0.to_string()).collect(),
+            }
+        })
+        .collect();
+    let plain = || DrawCff {
+        private: Some(DrawPrivate::of(None, &[])),
+        ..DrawCff::default()
+    };
+    // Every count of arguments of a path operator, and of a later moveto.
+    let powers = |count: usize, first: u32| -> String {
+        let numbers = (0..count as u32).map(|i| (1 << (i + first)).to_string());
+        numbers.collect::<Vec<_>>().join(" ")
+    };
+    for (name, operators) in draw_counts() {
+        let counts = (operators.iter()).flat_map(|(o, counts)| counts.iter().map(move |c| (o, *c)));
+        let (glyphs, labels) = counts
+            .map(|(operator, count)| {
+                let arguments = powers(count, 1);
+                let text = format!("-2 -2 rmoveto 2 2 rlineto {arguments} {operator} endchar");
+                (t2(&text), format!("{operator} of {count}"))
+            })
+            .unzip::<_, _, Vec<_>, Vec<_>>();
+        probes.push(DrawProbe {
+            name: name.to_string(),
+            program: draw_lettered(&glyphs, plain()),
+            glyphs: labels,
+        });
+    }
+    let moves = draw_moves();
+    let counts = (moves.iter()).flat_map(|(o, counts)| counts.iter().map(move |c| (o, *c)));
+    let (glyphs, labels) = counts
+        .map(|(operator, count)| {
+            let (arguments, after) = (powers(count, 2), "1 0 rlineto 0 1 rlineto");
+            let text = format!("0 0 rmoveto {after} {arguments} {operator} {after} endchar");
+            (t2(&text), format!("{operator} of {count}"))
+        })
+        .unzip::<_, _, Vec<_>, Vec<_>>();
+    probes.push(DrawProbe {
+        name: "counts-moves".to_string(),
+        program: draw_lettered(&glyphs, plain()),
+        glyphs: labels,
+    });
+    // A charstring of 65,535 bytes, the most the note says one has, and of one more:
+    // a moveto, `dotsection`s to its length (a second moveto where that's odd), and
+    // two lines.
+    for (length, label) in [(65_535, "65,535"), (65_536, "65,536")] {
+        let (mut head, tail) = (t2("0 0 rmoveto"), t2("100 0 rlineto 0 200 rlineto endchar"));
+        if (length - head.len() - tail.len()) % 2 == 1 {
+            head.extend(t2("0 0 rmoveto"));
+        }
+        let pad = [12, 0].repeat((length - head.len() - tail.len()) / 2);
+        let glyph = [head, pad, tail].concat();
+        assert_eq!(glyph.len(), length);
+        probes.push(DrawProbe {
+            name: format!("length-{length}"),
+            program: draw_lettered(&[glyph], plain()),
+            glyphs: vec![format!("a charstring of {label} bytes")],
+        });
+    }
+    // A glyph of 19,999,999 numbers and operators, and of one more, each of them a
+    // byte but the `dotsection`s. Local Subr 0 is four movetos of nowhere and its
+    // `return`, 9 of them, and 11 with its call's two; each of the six after it calls
+    // the one before ten times: 113, 1,133, 11,333, 113,333, 1,133,333 and 11,333,333
+    // a call. The glyph's own moveto, lines and `endchar` are 10.
+    let subrs: Vec<String> = std::iter::once("4*[ 0 hmoveto ] return".to_string())
+        .chain((0..6).map(|before| format!("10*[ {} callsubr ] return", before - 107)))
+        .collect();
+    let subrs: Vec<&str> = subrs.iter().map(String::as_str).collect();
+    for (pad, label) in [(9, "19,999,999"), (10, "20,000,000")] {
+        let calls = [(6, 1), (5, 7), (4, 6), (3, 4), (2, 7), (0, 5)]
+            .map(|(subr, times)| format!("{times}*[ {} callsubr ]", subr - 107))
+            .join(" ");
+        let lines = "100 0 rlineto 0 200 rlineto endchar";
+        let glyph = t2(&format!("0 0 rmoveto {calls} {pad}*[ dotsection ] {lines}"));
+        let font = DrawCff {
+            private: Some(DrawPrivate::of(None, &subrs)),
+            ..DrawCff::default()
+        };
+        probes.push(DrawProbe {
+            name: format!("operations-{}", label.replace(',', "")),
+            program: draw_lettered(&[glyph], font),
+            glyphs: vec![format!("{label} numbers and operators")],
+        });
+    }
+    // A CIDFont of two Font DICTs, the first's Local Subr 0 wide and the second's
+    // tall: CIDs 34 and 35 a base and an accent of the second, 500 their accented
+    // character and 8 a glyph of the first, and 7 the square.
+    let private = |subr: &str| DrawPrivate::of(None, &[subr]);
+    probes.push(DrawProbe {
+        name: "seac-cid".to_string(),
+        program: draw_cff(&DrawCff {
+            glyphs: texts(&[
+                "endchar",
+                "0 0 rmoveto -107 callsubr endchar",
+                "0 0 rmoveto 50 0 rlineto 0 50 rlineto endchar",
+                "0 0 65 66 endchar",
+                "0 0 rmoveto -107 callsubr endchar",
+                DRAW_SQUARE,
+            ]),
+            names: vec![34, 35, 500, 8, 7],
+            ros: true,
+            fonts: vec![
+                (Vec::new(), private("300 0 rlineto 0 100 rlineto return")),
+                (Vec::new(), private("100 0 rlineto 0 300 rlineto return")),
+            ],
+            select: vec![0, 1, 1, 0, 0, 0],
+            ..DrawCff::default()
+        }),
+        glyphs: [
+            "a base of the second Font DICT",
+            "an accent of the second Font DICT",
+            "their accented character in the first",
+            "a glyph of the first Font DICT",
+        ]
+        .map(str::to_string)
+        .to_vec(),
+    });
+    // An FDArray and an FDSelect and no ROS: the Top DICT's Private DICT has a default
+    // width of 300, a nominal one of 100 and a wide Local Subr 0; the Font DICT's 600,
+    // 400 and a tall one, under a FontMatrix of 0.0005.
+    let wide = &["300 0 rlineto 0 100 rlineto return"];
+    let tall = &["100 0 rlineto 0 300 rlineto return"];
+    let matrix = [
+        real("0.0005"),
+        t2("0 0"),
+        real("0.0005"),
+        t2("0 0"),
+        vec![12, 7],
+    ]
+    .concat();
+    let glyphs = texts(&[
+        "50 0 0 rmoveto -107 callsubr endchar",
+        "0 0 rmoveto -107 callsubr endchar",
+    ]);
+    let font = DrawCff {
+        private: Some(DrawPrivate::of(Some(("300", "100")), wide)),
+        fonts: vec![(matrix, DrawPrivate::of(Some(("600", "400")), tall))],
+        select: vec![0, 0, 0, 0],
+        ..DrawCff::default()
+    };
+    probes.push(DrawProbe {
+        name: "fdarray-only".to_string(),
+        program: draw_lettered(&glyphs, font),
+        glyphs: ["a width of 50", "no width"].map(str::to_string).to_vec(),
+    });
+    probes
+}
+
+/// [`draw_probes`]' programs, each by the name of its file among the PDFium oracle's
+/// programs, `cff-draw-<probe>`.
+#[cfg(all(test, feature = "programs"))]
+pub fn draw_programs() -> Vec<(String, Vec<u8>)> {
+    (draw_probes().into_iter())
+        .map(|probe| (format!("cff-draw-{}", probe.name), probe.program))
+        .collect()
+}
+
+/// The draw probes of one program for the glyphs of one question.
+#[cfg(all(test, feature = "programs"))]
+fn draw_families() -> Vec<DrawFamily> {
+    vec![
+        DrawFamily {
+            name: "operators",
+            glyphs: vec![
+                (
+                    "rmoveto and rlineto",
+                    "100 200 rmoveto 300 0 rlineto 0 400 rlineto endchar",
+                ),
+                ("hmoveto", "100 hmoveto 0 300 rlineto 200 0 rlineto endchar"),
+                ("vmoveto", "100 vmoveto 300 0 rlineto 0 200 rlineto endchar"),
+                ("hlineto", "0 0 rmoveto 100 200 300 hlineto endchar"),
+                ("vlineto", "0 0 rmoveto 100 200 300 vlineto endchar"),
+                (
+                    "rrcurveto of two curves",
+                    "0 0 rmoveto 100 200 300 0 0 400 50 0 0 60 70 0 rrcurveto endchar",
+                ),
+                (
+                    "hhcurveto with dy1",
+                    "0 0 rmoveto 50 100 200 300 400 hhcurveto endchar",
+                ),
+                (
+                    "vvcurveto with dx1",
+                    "0 0 rmoveto 50 100 200 300 400 vvcurveto endchar",
+                ),
+                (
+                    "hvcurveto of nine",
+                    "0 0 rmoveto 100 200 300 400 50 60 70 80 90 hvcurveto endchar",
+                ),
+                (
+                    "vhcurveto of nine",
+                    "0 0 rmoveto 100 200 300 400 50 60 70 80 90 vhcurveto endchar",
+                ),
+                (
+                    "hvcurveto of five",
+                    "0 0 rmoveto 100 200 300 400 50 hvcurveto endchar",
+                ),
+                (
+                    "vhcurveto of five",
+                    "0 0 rmoveto 100 200 300 400 50 vhcurveto endchar",
+                ),
+                (
+                    "rcurveline",
+                    "0 0 rmoveto 100 0 0 100 100 0 50 60 rcurveline endchar",
+                ),
+                (
+                    "rlinecurve",
+                    "0 0 rmoveto 50 60 100 0 0 100 100 0 rlinecurve endchar",
+                ),
+                (
+                    "a second subpath",
+                    "0 0 rmoveto 100 0 rlineto 0 100 rlineto 300 300 rmoveto 50 0 rlineto 0 50 rlineto endchar",
+                ),
+                (
+                    "a curve's control points",
+                    "0 0 rmoveto 0 300 300 0 0 -300 rrcurveto endchar",
+                ),
+            ],
+            ..DrawFamily::default()
+        },
+        DrawFamily {
+            name: "path",
+            glyphs: vec![
+                (
+                    "a line before any moveto",
+                    "100 0 rlineto 0 200 rlineto endchar",
+                ),
+                ("a moveto alone", "300 400 rmoveto endchar"),
+                (
+                    "a moveto last",
+                    "0 0 rmoveto 100 0 rlineto 0 100 rlineto 700 800 rmoveto endchar",
+                ),
+                ("a line of no length", "100 100 rmoveto 0 0 rlineto endchar"),
+                (
+                    "an hlineto of no length",
+                    "100 100 rmoveto 0 hlineto endchar",
+                ),
+                (
+                    "a line of no length after a mask",
+                    "10 20 hstemhm 100 100 rmoveto hintmask #80 0 0 rlineto endchar",
+                ),
+                (
+                    "a line of no length after a line and a mask",
+                    "10 20 hstemhm 100 100 rmoveto 50 0 rlineto hintmask #80 0 0 rlineto 0 0 rlineto endchar",
+                ),
+                (
+                    "a curve of no length",
+                    "100 100 rmoveto 0 0 0 0 0 0 rrcurveto endchar",
+                ),
+                ("no endchar", "0 0 rmoveto 100 0 rlineto 0 200 rlineto"),
+                (
+                    "a line after endchar",
+                    "0 0 rmoveto 100 0 rlineto 0 200 rlineto endchar 0 700 rlineto",
+                ),
+                (
+                    "endchar in a subroutine",
+                    "0 0 rmoveto 100 0 rlineto -107 callsubr 0 700 rlineto endchar",
+                ),
+                ("a charstring of no byte", ""),
+            ],
+            subrs: vec!["0 200 rlineto endchar"],
+            ..DrawFamily::default()
+        },
+        DrawFamily {
+            name: "arguments",
+            glyphs: vec![
+                (
+                    "rlineto of five",
+                    "0 0 rmoveto 100 0 0 200 300 rlineto endchar",
+                ),
+                (
+                    "rlineto of one",
+                    "0 0 rmoveto 100 rlineto 0 300 rlineto endchar",
+                ),
+                (
+                    "a first rmoveto of one",
+                    "100 rmoveto 50 0 rlineto 0 50 rlineto endchar",
+                ),
+                (
+                    "a later rmoveto of three",
+                    "0 0 rmoveto 100 0 rlineto 0 100 rlineto 700 300 400 rmoveto 50 0 rlineto 0 50 rlineto endchar",
+                ),
+                (
+                    "a later hmoveto of two",
+                    "0 0 rmoveto 10 0 rlineto 0 10 rlineto 300 400 hmoveto 50 0 rlineto 0 50 rlineto endchar",
+                ),
+                (
+                    "a later rmoveto of none",
+                    "0 0 rmoveto 100 0 rlineto 0 100 rlineto rmoveto 50 0 rlineto 0 50 rlineto endchar",
+                ),
+                (
+                    "rrcurveto of seven",
+                    "0 0 rmoveto 100 0 0 200 300 0 400 rrcurveto endchar",
+                ),
+                (
+                    "rrcurveto of five",
+                    "0 0 rmoveto 100 0 0 200 300 rrcurveto 0 50 rlineto endchar",
+                ),
+                (
+                    "what rrcurveto leaves",
+                    "0 0 rmoveto 100 0 0 200 300 0 400 rrcurveto 0 500 rlineto endchar",
+                ),
+                (
+                    "hhcurveto of six",
+                    "0 0 rmoveto 50 100 200 300 400 500 hhcurveto endchar",
+                ),
+                (
+                    "hhcurveto of seven",
+                    "0 0 rmoveto 1 2 50 100 200 300 400 hhcurveto endchar",
+                ),
+                (
+                    "hhcurveto of one",
+                    "0 0 rmoveto 100 0 rlineto 50 hhcurveto 0 200 rlineto endchar",
+                ),
+                (
+                    "hhcurveto of three",
+                    "0 0 rmoveto 100 0 rlineto 50 60 70 hhcurveto 0 200 rlineto endchar",
+                ),
+                (
+                    "hvcurveto of six",
+                    "0 0 rmoveto 1 2 100 200 300 400 hvcurveto endchar",
+                ),
+                (
+                    "hvcurveto of seven",
+                    "0 0 rmoveto 1 2 100 200 300 400 50 hvcurveto endchar",
+                ),
+                (
+                    "vhcurveto of seven",
+                    "0 0 rmoveto 1 2 100 200 300 400 50 vhcurveto endchar",
+                ),
+                (
+                    "rcurveline of six",
+                    "0 0 rmoveto 100 0 0 100 100 0 rcurveline endchar",
+                ),
+                ("rcurveline of two", "0 0 rmoveto 50 60 rcurveline endchar"),
+                (
+                    "rcurveline of nine",
+                    "0 0 rmoveto 100 0 0 100 100 0 50 60 70 rcurveline endchar",
+                ),
+                (
+                    "rlinecurve of six",
+                    "0 0 rmoveto 100 0 0 100 100 0 rlinecurve endchar",
+                ),
+                (
+                    "rlinecurve of nine",
+                    "0 0 rmoveto 50 60 100 0 0 100 100 0 70 rlinecurve endchar",
+                ),
+                (
+                    "flex of twelve",
+                    "0 0 rmoveto 10 50 20 30 30 0 30 0 20 -30 10 -50 flex 0 300 rlineto endchar",
+                ),
+                (
+                    "flex of eleven",
+                    "0 0 rmoveto 10 50 20 30 30 0 30 0 20 -30 10 flex 0 300 rlineto endchar",
+                ),
+                (
+                    "hflex of eight",
+                    "0 0 rmoveto 10 20 80 30 30 20 10 500 hflex endchar",
+                ),
+                (
+                    "a later endchar of one",
+                    "0 0 rmoveto 100 0 rlineto 0 200 rlineto 5 endchar",
+                ),
+                (
+                    "a later endchar of two",
+                    "0 0 rmoveto 100 0 rlineto 0 200 rlineto 5 6 endchar",
+                ),
+                (
+                    "a later endchar of three",
+                    "0 0 rmoveto 100 0 rlineto 0 200 rlineto 5 6 7 endchar",
+                ),
+            ],
+            ..DrawFamily::default()
+        },
+        DrawFamily {
+            name: "widths",
+            glyphs: vec![
+                (
+                    "no width",
+                    "0 0 rmoveto 100 0 rlineto 0 200 rlineto endchar",
+                ),
+                (
+                    "rmoveto of three",
+                    "400 0 0 rmoveto 100 0 rlineto 0 200 rlineto endchar",
+                ),
+                (
+                    "hstem of three",
+                    "400 10 20 hstem 0 0 rmoveto 100 0 rlineto 0 200 rlineto endchar",
+                ),
+                (
+                    "vmoveto of two",
+                    "400 0 vmoveto 100 0 rlineto 0 200 rlineto endchar",
+                ),
+                (
+                    "hmoveto of two",
+                    "400 0 hmoveto 100 0 rlineto 0 200 rlineto endchar",
+                ),
+                ("endchar of one", "400 endchar"),
+                ("endchar alone", "endchar"),
+                (
+                    "hintmask first, of three",
+                    "400 10 20 hintmask #80 0 0 rmoveto 100 0 rlineto 0 200 rlineto endchar",
+                ),
+                (
+                    "cntrmask first, of three",
+                    "400 10 20 cntrmask #80 0 0 rmoveto 100 0 rlineto 0 200 rlineto endchar",
+                ),
+                (
+                    "hstemhm of three, then a mask",
+                    "400 10 20 hstemhm 30 40 hintmask #C0 0 0 rmoveto 100 0 rlineto 0 200 rlineto endchar",
+                ),
+                (
+                    "a width in a subroutine",
+                    "-107 callsubr 100 0 rlineto 0 200 rlineto endchar",
+                ),
+                (
+                    "a width computed",
+                    "300 100 add 0 0 rmoveto 100 0 rlineto 0 200 rlineto endchar",
+                ),
+                (
+                    "a width below 0",
+                    "-250 0 0 rmoveto 100 0 rlineto 0 200 rlineto endchar",
+                ),
+                (
+                    "a width and a half",
+                    "200.5 0 0 rmoveto 100 0 rlineto 0 200 rlineto endchar",
+                ),
+                (
+                    "a width and a quarter",
+                    "200.25 0 0 rmoveto 100 0 rlineto 0 200 rlineto endchar",
+                ),
+                (
+                    "a width below 0 and a half",
+                    "-150.5 0 0 rmoveto 100 0 rlineto 0 200 rlineto endchar",
+                ),
+                (
+                    "the second stems of three",
+                    "10 20 hstem 400 30 40 vstem 0 0 rmoveto 100 0 rlineto 0 200 rlineto endchar",
+                ),
+                (
+                    "stems of four then of three",
+                    "10 20 30 40 hstem 400 1 2 vstem 0 0 rmoveto 100 0 rlineto 0 200 rlineto endchar",
+                ),
+                (
+                    "a width before dotsection",
+                    "400 dotsection 0 0 rmoveto 100 0 rlineto 0 200 rlineto endchar",
+                ),
+                (
+                    "a second width",
+                    "400 0 0 rmoveto 100 0 rlineto 0 200 rlineto 77 300 300 rmoveto 10 0 rlineto 0 10 rlineto endchar",
+                ),
+                (
+                    "rmoveto of four",
+                    "5 6 100 200 rmoveto 300 0 rlineto 0 300 rlineto endchar",
+                ),
+                (
+                    "rmoveto of five",
+                    "5 6 7 100 200 rmoveto 300 0 rlineto 0 300 rlineto endchar",
+                ),
+                (
+                    "hmoveto of three",
+                    "5 6 100 hmoveto 0 300 rlineto 200 0 rlineto endchar",
+                ),
+                (
+                    "vmoveto of three",
+                    "5 6 100 vmoveto 300 0 rlineto 0 200 rlineto endchar",
+                ),
+                ("a first endchar of two", "5 6 endchar"),
+                ("a first endchar of three", "5 6 7 endchar"),
+                (
+                    "a first rlineto of three",
+                    "400 100 0 rlineto 0 200 rlineto endchar",
+                ),
+                (
+                    "hstem of one",
+                    "400 hstem 0 0 rmoveto 100 0 rlineto 0 200 rlineto endchar",
+                ),
+            ],
+            subrs: vec!["400 0 0 rmoveto return"],
+            widths: Some(("300", "100")),
+            ..DrawFamily::default()
+        },
+        DrawFamily {
+            name: "stack",
+            glyphs: vec![
+                ("48 arguments", "0 0 rmoveto 48*[ 10 ] hhcurveto endchar"),
+                ("49 arguments", "0 0 rmoveto 5 48*[ 10 ] hhcurveto endchar"),
+                (
+                    "a 49th dropped at once",
+                    "0 0 rmoveto 48*[ 10 ] 5 drop hhcurveto endchar",
+                ),
+                (
+                    "dup of the 48th",
+                    "0 0 rmoveto 48*[ 10 ] dup drop hhcurveto endchar",
+                ),
+                (
+                    "drop of none",
+                    "0 0 rmoveto 100 0 rlineto drop 0 300 rlineto endchar",
+                ),
+                (
+                    "add of one",
+                    "0 0 rmoveto 100 0 rlineto 300 add 0 exch rlineto endchar",
+                ),
+                (
+                    "rlineto of none",
+                    "0 0 rmoveto rlineto 100 0 rlineto 0 300 rlineto endchar",
+                ),
+                (
+                    "a first rmoveto of none",
+                    "rmoveto 100 0 rlineto 0 300 rlineto endchar",
+                ),
+                (
+                    "callsubr of none",
+                    "0 0 rmoveto 100 0 rlineto callsubr 0 300 rlineto endchar",
+                ),
+                (
+                    "index below 0",
+                    "0 0 rmoveto 100 0 300 -1 index rlineto endchar",
+                ),
+                (
+                    "index of 0",
+                    "0 0 rmoveto 100 0 300 0 index rlineto endchar",
+                ),
+                (
+                    "index past the stack",
+                    "0 0 rmoveto 100 0 300 7 index rlineto endchar",
+                ),
+                (
+                    "roll by more than its count",
+                    "0 0 rmoveto 0 300 50 0 3 4 roll rlineto endchar",
+                ),
+                (
+                    "roll by less than 0",
+                    "0 0 rmoveto 0 300 50 0 3 -1 roll rlineto endchar",
+                ),
+                (
+                    "roll of more than the stack",
+                    "0 0 rmoveto 0 300 50 0 9 1 roll rlineto endchar",
+                ),
+                (
+                    "roll of none",
+                    "0 0 rmoveto 100 300 0 1 roll rlineto endchar",
+                ),
+                (
+                    "roll of fewer than none",
+                    "0 0 rmoveto 100 300 -1 1 roll rlineto endchar",
+                ),
+            ],
+            ..DrawFamily::default()
+        },
+        DrawFamily {
+            name: "numbers",
+            glyphs: vec![
+                (
+                    "fractions",
+                    "0 0 rmoveto 100.75 0 rlineto 0 200.75 rlineto endchar",
+                ),
+                (
+                    "fractions below 0",
+                    "0 0 rmoveto -100.75 0 rlineto 0 -200.75 rlineto endchar",
+                ),
+                (
+                    "128 lines of a 128th",
+                    "0 0 rmoveto 128*[ 0.0078125 0 rlineto ] 0 100 rlineto endchar",
+                ),
+                (
+                    "32 65,536ths below a unit",
+                    "0 0 rmoveto ~6619104 0 rlineto 0 100 rlineto endchar",
+                ),
+                (
+                    "33 65,536ths below a unit",
+                    "0 0 rmoveto ~6619103 0 rlineto 0 100 rlineto endchar",
+                ),
+                (
+                    "a 128th below a unit",
+                    "0 0 rmoveto 100.9921875 0 rlineto 0 100 rlineto endchar",
+                ),
+                (
+                    "31 65,536ths below a unit below 0",
+                    "-5 0 rmoveto ~-65567 0 rlineto 0 100 rlineto endchar",
+                ),
+                (
+                    "32 65,536ths below a unit below 0",
+                    "-5 0 rmoveto ~-65568 0 rlineto 0 100 rlineto endchar",
+                ),
+                (
+                    "a sum past 32,767",
+                    "0 0 rmoveto 32000 0 rlineto 1000 0 rlineto 0 100 rlineto endchar",
+                ),
+                (
+                    "a sum below -32,768",
+                    "0 0 rmoveto -32000 0 rlineto -1000 0 rlineto 0 100 rlineto endchar",
+                ),
+                (
+                    "32,767",
+                    "0 0 rmoveto 32767 0 rlineto 0 100 rlineto endchar",
+                ),
+                (
+                    "add past 32,767",
+                    "0 0 rmoveto 32000 1000 add 0 rlineto 0 100 rlineto endchar",
+                ),
+                (
+                    "sub below -32,768",
+                    "0 0 rmoveto -32000 1000 sub 0 rlineto 0 100 rlineto endchar",
+                ),
+                (
+                    "mul past 32,767",
+                    "0 0 rmoveto 300 300 mul 0 rlineto 0 100 rlineto endchar",
+                ),
+                (
+                    "div past 32,767",
+                    "0 0 rmoveto 30000 0.25 div 0 rlineto 0 100 rlineto endchar",
+                ),
+                (
+                    "neg of -32,768",
+                    "0 0 rmoveto -32768 neg 0 rlineto 0 100 rlineto endchar",
+                ),
+                (
+                    "abs of -32,768",
+                    "0 0 rmoveto -32768 abs 0 rlineto 0 100 rlineto endchar",
+                ),
+                (
+                    "div by 0",
+                    "0 0 rmoveto 300 0 div 32767 sub 30000 mul 0 rlineto 0 100 rlineto endchar",
+                ),
+                (
+                    "div of less than 0 by 0",
+                    "0 0 rmoveto -300 0 div 32767 add 30000 mul 0 rlineto 0 100 rlineto endchar",
+                ),
+                (
+                    "div of 0 by 0",
+                    "0 0 rmoveto 0 0 div 32767 sub 30000 mul 0 rlineto 0 100 rlineto endchar",
+                ),
+                (
+                    "random",
+                    "0 0 rmoveto 100 0 rlineto random 0 eq 300 mul 400 rlineto endchar",
+                ),
+                (
+                    "random against 1",
+                    "0 0 rmoveto 100 0 rlineto 0 400 300 random 1 ifelse rlineto endchar",
+                ),
+                (
+                    "get before put",
+                    "0 0 rmoveto 100 0 rlineto 5 get 400 rlineto endchar",
+                ),
+                (
+                    "put and get at 31",
+                    "0 0 rmoveto 100 0 rlineto 300 31 put 31 get 400 rlineto endchar",
+                ),
+                (
+                    "put and get at 32",
+                    "0 0 rmoveto 100 0 rlineto 300 32 put 32 get 400 rlineto endchar",
+                ),
+                (
+                    "get at -1",
+                    "0 0 rmoveto 100 0 rlineto -1 get 400 rlineto endchar",
+                ),
+                (
+                    "sqrt of -900",
+                    "0 0 rmoveto 100 0 rlineto -900 sqrt 400 rlineto endchar",
+                ),
+                (
+                    "sqrt of 2",
+                    "0 0 rmoveto 2 sqrt 1 sub ~1 div 27000 sub 0 rlineto 0 100 rlineto endchar",
+                ),
+                (
+                    "sqrt of 3",
+                    "0 0 rmoveto 3 sqrt 1.5 sub ~1 div 15000 sub 0 rlineto 0 100 rlineto endchar",
+                ),
+                (
+                    "sqrt of a half",
+                    "0 0 rmoveto 0.5 sqrt 0.5 sub ~1 div 13000 sub 0 rlineto 0 100 rlineto endchar",
+                ),
+                (
+                    "div of two thirds",
+                    "0 0 rmoveto 2 3 div 30000 mul 0 rlineto 0 100 rlineto endchar",
+                ),
+                (
+                    "div of half a 65,536th",
+                    "0 0 rmoveto ~1 2 div 1 30000 div div 1 30000 div div 0 rlineto 0 100 rlineto endchar",
+                ),
+                (
+                    "div of half a 65,536th below 0",
+                    "0 0 rmoveto ~-1 2 div 1 30000 div div 1 30000 div div 0 rlineto 0 100 rlineto endchar",
+                ),
+                (
+                    "mul to half a 65,536th",
+                    "0 0 rmoveto 0.5 ~1 mul 1 30000 div div 1 30000 div div 0 rlineto 0 100 rlineto endchar",
+                ),
+                (
+                    "mul to half a 65,536th below 0",
+                    "0 0 rmoveto -0.5 ~1 mul 1 30000 div div 1 30000 div div 0 rlineto 0 100 rlineto endchar",
+                ),
+                (
+                    "eq of 3 and 3 as 16.16",
+                    "0 0 rmoveto 3 3.0 eq 100 mul 50 add 0 rlineto 0 50 rlineto endchar",
+                ),
+                (
+                    "not and and of a half",
+                    "0 0 rmoveto 0.5 not 100 mul 50 add 0.5 0.5 and 100 mul 50 add rlineto endchar",
+                ),
+                (
+                    "ifelse of equals",
+                    "0 0 rmoveto 100 400 3 3 ifelse 0 rlineto 0 50 rlineto endchar",
+                ),
+                (
+                    "index by 1 as 16.16",
+                    "0 0 rmoveto 100 0 300 1.0 index rlineto endchar",
+                ),
+                (
+                    "index by 1 computed",
+                    "0 0 rmoveto 100 0 300 0 1 add index rlineto endchar",
+                ),
+                (
+                    "roll of 3 computed",
+                    "0 0 rmoveto 0 300 50 0 2 1 add 1 roll rlineto endchar",
+                ),
+                (
+                    "roll by 1 and a half",
+                    "0 0 rmoveto 0 300 50 0 3 1.5 roll rlineto endchar",
+                ),
+                (
+                    "put at 5 computed",
+                    "0 0 rmoveto 100 0 rlineto 300 2 3 add put 5 get 400 rlineto endchar",
+                ),
+                (
+                    "get at 5 as 16.16",
+                    "0 0 rmoveto 100 0 rlineto 300 5 put 5.0 get 400 rlineto endchar",
+                ),
+            ],
+            ..DrawFamily::default()
+        },
+        DrawFamily {
+            name: "arithmetic",
+            glyphs: vec![
+                (
+                    "abs, neg, add, sub",
+                    "0 0 rmoveto -100 abs 0 rlineto 0 -200 neg rlineto 50 25 add 0 rlineto 0 80 30 sub rlineto endchar",
+                ),
+                (
+                    "div, mul",
+                    "0 0 rmoveto 300 4 div 0 rlineto 0 25 6 mul rlineto endchar",
+                ),
+                (
+                    "sqrt",
+                    "0 0 rmoveto 900 sqrt 0 rlineto 0 2 sqrt 100 mul rlineto endchar",
+                ),
+                (
+                    "exch, drop, dup, index, roll",
+                    "0 0 rmoveto 100 200 exch 999 drop rlineto 50 dup rlineto 10 20 30 2 index rlineto 0 10 0 0 3 1 roll rlineto endchar",
+                ),
+                (
+                    "or, eq, not, ifelse, and",
+                    "0 0 rmoveto 1 0 or 100 mul 3 3 eq 200 mul rlineto 0 not 50 mul 300 400 1 2 ifelse rlineto 7 0 and 9000 mul 10 rlineto endchar",
+                ),
+            ],
+            ..DrawFamily::default()
+        },
+        DrawFamily {
+            name: "subrs",
+            glyphs: vec![
+                ("callsubr", "0 0 rmoveto -107 callsubr endchar"),
+                ("callgsubr", "0 0 rmoveto -107 callgsubr endchar"),
+                (
+                    "an index past the subroutines",
+                    "0 0 rmoveto 100 0 rlineto 5 callsubr 0 300 rlineto endchar",
+                ),
+                (
+                    "an index below 0",
+                    "0 0 rmoveto 100 0 rlineto -108 callsubr 0 300 rlineto endchar",
+                ),
+                (
+                    "a global index past the subroutines",
+                    "0 0 rmoveto 100 0 rlineto 5 callgsubr 0 300 rlineto endchar",
+                ),
+                (
+                    "an index of three bytes",
+                    "0 0 rmoveto #1C #FF #95 callsubr endchar",
+                ),
+                (
+                    "an index computed",
+                    "0 0 rmoveto -108 1 add callsubr endchar",
+                ),
+                (
+                    "a global index computed",
+                    "0 0 rmoveto -108 1 add callgsubr endchar",
+                ),
+                (
+                    "an index duplicated",
+                    "0 0 rmoveto -107 dup drop callsubr endchar",
+                ),
+                (
+                    "an index put and got",
+                    "0 0 rmoveto -107 0 put 0 get callsubr endchar",
+                ),
+                (
+                    "a whole index as 16.16",
+                    "0 0 rmoveto -107.0 callsubr endchar",
+                ),
+                (
+                    "index 0 and a quarter",
+                    "0 0 rmoveto -106.75 callsubr endchar",
+                ),
+                ("index 0 and a half", "0 0 rmoveto -106.5 callsubr endchar"),
+                (
+                    "index 0 and three quarters",
+                    "0 0 rmoveto -106.25 callsubr endchar",
+                ),
+                (
+                    "return in the glyph",
+                    "0 0 rmoveto 100 0 rlineto 0 200 rlineto return 0 700 rlineto endchar",
+                ),
+                (
+                    "a subroutine with no return",
+                    "0 0 rmoveto 100 0 rlineto -104 callsubr 0 700 rlineto endchar",
+                ),
+                (
+                    "no endchar after a subroutine with no return",
+                    "0 0 rmoveto 100 0 rlineto -104 callsubr",
+                ),
+                (
+                    "a subroutine that calls itself",
+                    "0 0 rmoveto -103 callsubr endchar",
+                ),
+                (
+                    "div by 0 for an index",
+                    "0 0 rmoveto 300 0 div callsubr endchar",
+                ),
+                (
+                    "get before put for an index",
+                    "0 0 rmoveto 5 get callsubr endchar",
+                ),
+                (
+                    "sqrt of -900 for an index",
+                    "0 0 rmoveto -900 sqrt callsubr endchar",
+                ),
+                ("subroutine 107", "0 0 rmoveto 0 callsubr endchar"),
+            ],
+            subrs: [
+                &[
+                    "100 0 rlineto 0 100 rlineto return",
+                    "200 0 rlineto 0 200 rlineto return",
+                    "300 0 rlineto 0 300 rlineto return",
+                    "0 200 rlineto",
+                    "10 0 rlineto -103 callsubr return",
+                ][..],
+                &["return"; 102][..],
+                &["300 0 rlineto 0 100 rlineto return"][..],
+            ]
+            .concat(),
+            globals: vec!["400 0 rlineto 0 50 rlineto return"],
+            ..DrawFamily::default()
+        },
+        DrawFamily {
+            name: "no-subrs",
+            glyphs: vec![
+                (
+                    "callsubr with no Subrs",
+                    "0 0 rmoveto 100 0 rlineto -107 callsubr 0 300 rlineto endchar",
+                ),
+                (
+                    "callgsubr with no global subroutine",
+                    "0 0 rmoveto 100 0 rlineto -107 callgsubr 0 300 rlineto endchar",
+                ),
+            ],
+            ..DrawFamily::default()
+        },
+        DrawFamily {
+            name: "nesting",
+            glyphs: vec![
+                ("1 deep", "0 0 rmoveto -91 callsubr endchar"),
+                ("10 deep", "0 0 rmoveto -100 callsubr endchar"),
+                ("11 deep", "0 0 rmoveto -101 callsubr endchar"),
+                ("16 deep", "0 0 rmoveto -106 callsubr endchar"),
+                ("17 deep", "0 0 rmoveto -107 callsubr endchar"),
+            ],
+            subrs: vec![
+                "-106 callsubr return",
+                "-105 callsubr return",
+                "-104 callsubr return",
+                "-103 callsubr return",
+                "-102 callsubr return",
+                "-101 callsubr return",
+                "-100 callsubr return",
+                "-99 callsubr return",
+                "-98 callsubr return",
+                "-97 callsubr return",
+                "-96 callsubr return",
+                "-95 callsubr return",
+                "-94 callsubr return",
+                "-93 callsubr return",
+                "-92 callsubr return",
+                "-91 callsubr return",
+                "100 0 rlineto 0 200 rlineto return",
+            ],
+            ..DrawFamily::default()
+        },
+        DrawFamily {
+            name: "bias",
+            glyphs: vec![
+                ("the first of 1,240", "0 0 rmoveto -1131 callsubr endchar"),
+                ("the last of 1,240", "0 0 rmoveto 108 callsubr endchar"),
+                ("-107 of 1,240", "0 0 rmoveto -107 callsubr endchar"),
+                (
+                    "the first global of 1,240",
+                    "0 0 rmoveto -1131 callgsubr endchar",
+                ),
+                (
+                    "the last global of 1,240",
+                    "0 0 rmoveto 108 callgsubr endchar",
+                ),
+                ("past the last of 1,240", "0 0 rmoveto 109 callsubr endchar"),
+            ],
+            subrs: [
+                &["100 0 rlineto 0 200 rlineto return"][..],
+                &["return"; 1238][..],
+                &["300 0 rlineto 0 400 rlineto return"][..],
+            ]
+            .concat(),
+            globals: [
+                &["200 0 rlineto 0 100 rlineto return"][..],
+                &["return"; 1238][..],
+                &["400 0 rlineto 0 300 rlineto return"][..],
+            ]
+            .concat(),
+            ..DrawFamily::default()
+        },
+        DrawFamily {
+            name: "hints",
+            glyphs: vec![
+                (
+                    "stems and a hintmask",
+                    "10 20 hstemhm 30 40 vstemhm hintmask #C0 0 0 rmoveto 100 0 rlineto 0 200 rlineto endchar",
+                ),
+                (
+                    "vstems implied by a hintmask",
+                    "10 20 hstemhm 30 40 hintmask #C0 0 0 rmoveto 100 0 rlineto 0 200 rlineto endchar",
+                ),
+                (
+                    "vstems implied by a cntrmask",
+                    "10 20 hstemhm 30 40 cntrmask #C0 0 0 rmoveto 100 0 rlineto 0 200 rlineto endchar",
+                ),
+                (
+                    "a cntrmask and a hintmask",
+                    "10 20 hstemhm 30 40 vstemhm cntrmask #C0 hintmask #C0 0 0 rmoveto 100 0 rlineto 0 200 rlineto endchar",
+                ),
+                (
+                    "hstem and vstem",
+                    "10 20 hstem 30 40 vstem 0 0 rmoveto 100 0 rlineto 0 200 rlineto endchar",
+                ),
+                (
+                    "dotsection",
+                    "0 0 rmoveto 100 0 rlineto dotsection 0 200 rlineto endchar",
+                ),
+                (
+                    "eight stems' mask",
+                    "1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 hstemhm hintmask 12*[ 1 ] hlineto endchar",
+                ),
+                (
+                    "eight stems and five implied",
+                    "1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 hstemhm 1 2 3 4 5 6 7 8 9 10 hintmask 12*[ 1 ] hlineto endchar",
+                ),
+                (
+                    "a mask's bits past its stems",
+                    "10 20 hstemhm 30 40 vstemhm hintmask #FF 0 0 rmoveto 100 0 rlineto 0 200 rlineto endchar",
+                ),
+                (
+                    "a hintmask with no stems",
+                    "0 0 rmoveto 100 0 rlineto hintmask 12*[ 1 ] hlineto endchar",
+                ),
+                (
+                    "a cntrmask with no stems",
+                    "0 0 rmoveto 100 0 rlineto cntrmask 12*[ 1 ] hlineto endchar",
+                ),
+                (
+                    "a mask cut by the end",
+                    "1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 hstemhm 0 0 rmoveto 100 0 rlineto 0 200 rlineto hintmask #FF",
+                ),
+                (
+                    "a mask cut by a subroutine's end",
+                    "1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 hstemhm 0 0 rmoveto 100 0 rlineto -107 callsubr #FF 0 200 rlineto endchar",
+                ),
+                (
+                    "96 stems",
+                    "4*[ 48*[ 1 ] hstemhm ] hintmask 12*[ #FF ] 0 0 rmoveto 100 0 rlineto 0 200 rlineto endchar",
+                ),
+                (
+                    "97 stems",
+                    "4*[ 48*[ 1 ] hstemhm ] 1 2 vstemhm hintmask 12*[ #FF ] #0E 0 0 rmoveto 100 0 rlineto 0 200 rlineto endchar",
+                ),
+                (
+                    "97 stems, the last implied",
+                    "4*[ 48*[ 1 ] hstemhm ] 1 2 hintmask 12*[ #FF ] #0E 0 0 rmoveto 100 0 rlineto 0 200 rlineto endchar",
+                ),
+                (
+                    "97 stems and no mask",
+                    "4*[ 48*[ 1 ] hstem ] 1 2 hstem 0 0 rmoveto 100 0 rlineto 0 200 rlineto endchar",
+                ),
+                (
+                    "a later hstemhm of fifteen",
+                    "10 20 hstemhm 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 hstemhm hintmask 12*[ 1 ] hlineto endchar",
+                ),
+                (
+                    "fifteen implied by a mask",
+                    "10 20 hstemhm 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 hintmask 12*[ 1 ] hlineto endchar",
+                ),
+                (
+                    "a stem after the moveto",
+                    "1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 hstemhm 0 0 rmoveto 100 0 rlineto 17 18 hstemhm hintmask 12*[ 1 ] hlineto endchar",
+                ),
+                (
+                    "a vstem after the moveto",
+                    "1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 hstemhm 0 0 rmoveto 100 0 rlineto 17 18 vstemhm hintmask 12*[ 1 ] hlineto endchar",
+                ),
+                (
+                    "stems after a moveto alone",
+                    "0 hmoveto 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 hstemhm 17 18 hstemhm 100 0 rlineto hintmask 12*[ 1 ] hlineto endchar",
+                ),
+                (
+                    "a stem after a hintmask",
+                    "1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 hstemhm hintmask #FF 17 18 hstemhm hintmask 12*[ 1 ] hlineto endchar",
+                ),
+                (
+                    "a stem after a cntrmask",
+                    "1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 hstemhm cntrmask #FF 17 18 hstemhm hintmask 12*[ 1 ] hlineto endchar",
+                ),
+                (
+                    "what a late stem's operator leaves",
+                    "10 20 hstemhm 0 0 rmoveto 100 0 rlineto 0 200 30 40 hstemhm rlineto 0 300 rlineto endchar",
+                ),
+                (
+                    "two numbers before a hintmask after the moveto",
+                    "1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 hstemhm 0 0 rmoveto 100 0 rlineto 17 18 hintmask 12*[ 1 ] hlineto endchar",
+                ),
+                (
+                    "two numbers before a cntrmask after the moveto",
+                    "1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 hstemhm 0 0 rmoveto 100 0 rlineto 17 18 cntrmask 12*[ 1 ] hlineto endchar",
+                ),
+                (
+                    "one number before a hintmask after the moveto",
+                    "1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 hstemhm 0 0 rmoveto 100 0 rlineto 17 hintmask 12*[ 1 ] hlineto endchar",
+                ),
+                (
+                    "two numbers before a second hintmask",
+                    "1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 hstemhm hintmask #FF 17 18 hintmask 12*[ 1 ] hlineto endchar",
+                ),
+                (
+                    "two numbers before a hintmask after a cntrmask",
+                    "1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 hstemhm cntrmask #FF 17 18 hintmask 12*[ 1 ] hlineto endchar",
+                ),
+                (
+                    "two numbers before a mask and no stems",
+                    "0 0 rmoveto 100 0 rlineto 17 18 hintmask 12*[ 1 ] hlineto endchar",
+                ),
+            ],
+            subrs: vec!["hintmask #FF"],
+            ..DrawFamily::default()
+        },
+        DrawFamily {
+            name: "reserved",
+            glyphs: vec![
+                (
+                    "operator 0",
+                    "0 0 rmoveto 100 0 rlineto 0 200 #00 rlineto 0 300 rlineto endchar",
+                ),
+                (
+                    "operator 2",
+                    "0 0 rmoveto 100 0 rlineto 0 200 #02 rlineto 0 300 rlineto endchar",
+                ),
+                (
+                    "operator 9",
+                    "0 0 rmoveto 100 0 rlineto 0 200 #09 rlineto 0 300 rlineto endchar",
+                ),
+                (
+                    "operator 13",
+                    "0 0 rmoveto 100 0 rlineto 0 200 #0D rlineto 0 300 rlineto endchar",
+                ),
+                (
+                    "operator 15",
+                    "0 0 rmoveto 100 0 rlineto 0 200 #0F rlineto 0 300 rlineto endchar",
+                ),
+                (
+                    "operator 16",
+                    "0 0 rmoveto 100 0 rlineto 0 200 #10 rlineto 0 300 rlineto endchar",
+                ),
+                (
+                    "operator 17",
+                    "0 0 rmoveto 100 0 rlineto 0 200 #11 rlineto 0 300 rlineto endchar",
+                ),
+                (
+                    "operator 12 0",
+                    "0 0 rmoveto 100 0 rlineto 0 200 #0C #00 rlineto 0 300 rlineto endchar",
+                ),
+                (
+                    "operator 12 1",
+                    "0 0 rmoveto 100 0 rlineto 0 200 #0C #01 rlineto 0 300 rlineto endchar",
+                ),
+                (
+                    "operator 12 2",
+                    "0 0 rmoveto 100 0 rlineto 0 200 #0C #02 rlineto 0 300 rlineto endchar",
+                ),
+                (
+                    "operator 12 6",
+                    "0 0 rmoveto 100 0 rlineto 0 200 #0C #06 rlineto 0 300 rlineto endchar",
+                ),
+                (
+                    "operator 12 7",
+                    "0 0 rmoveto 100 0 rlineto 0 200 #0C #07 rlineto 0 300 rlineto endchar",
+                ),
+                (
+                    "operator 12 8",
+                    "0 0 rmoveto 100 0 rlineto 0 200 #0C #08 rlineto 0 300 rlineto endchar",
+                ),
+                (
+                    "operator 12 13",
+                    "0 0 rmoveto 100 0 rlineto 0 200 #0C #0D rlineto 0 300 rlineto endchar",
+                ),
+                (
+                    "operator 12 16",
+                    "0 0 rmoveto 100 0 rlineto 0 200 #0C #10 rlineto 0 300 rlineto endchar",
+                ),
+                (
+                    "operator 12 17",
+                    "0 0 rmoveto 100 0 rlineto 0 200 #0C #11 rlineto 0 300 rlineto endchar",
+                ),
+                (
+                    "operator 12 19",
+                    "0 0 rmoveto 100 0 rlineto 0 200 #0C #13 rlineto 0 300 rlineto endchar",
+                ),
+                (
+                    "operator 12 25",
+                    "0 0 rmoveto 100 0 rlineto 0 200 #0C #19 rlineto 0 300 rlineto endchar",
+                ),
+                (
+                    "operator 12 31",
+                    "0 0 rmoveto 100 0 rlineto 0 200 #0C #1F rlineto 0 300 rlineto endchar",
+                ),
+                (
+                    "operator 12 32",
+                    "0 0 rmoveto 100 0 rlineto 0 200 #0C #20 rlineto 0 300 rlineto endchar",
+                ),
+                (
+                    "operator 12 33",
+                    "0 0 rmoveto 100 0 rlineto 0 200 #0C #21 rlineto 0 300 rlineto endchar",
+                ),
+                (
+                    "operator 12 38",
+                    "0 0 rmoveto 100 0 rlineto 0 200 #0C #26 rlineto 0 300 rlineto endchar",
+                ),
+                (
+                    "operator 12 255",
+                    "0 0 rmoveto 100 0 rlineto 0 200 #0C #FF rlineto 0 300 rlineto endchar",
+                ),
+            ],
+            ..DrawFamily::default()
+        },
+        DrawFamily {
+            name: "flex",
+            glyphs: vec![
+                (
+                    "flex",
+                    "0 0 rmoveto 10 50 20 30 30 0 30 0 20 -30 10 -50 50 flex endchar",
+                ),
+                (
+                    "flex of a depth of 10,000",
+                    "0 0 rmoveto 10 50 20 30 30 0 30 0 20 -30 10 -50 10000 flex endchar",
+                ),
+                (
+                    "a flex two units high of a depth of 50",
+                    "0 0 rmoveto 10 0 20 2 30 0 30 0 20 -2 10 0 50 flex endchar",
+                ),
+                ("hflex", "0 0 rmoveto 10 20 80 30 30 20 10 hflex endchar"),
+                (
+                    "hflex1",
+                    "0 0 rmoveto 10 20 20 60 30 30 20 -60 10 hflex1 endchar",
+                ),
+                (
+                    "flex1 across",
+                    "0 0 rmoveto 10 50 20 30 30 0 30 0 20 -30 10 flex1 endchar",
+                ),
+                (
+                    "flex1 up",
+                    "0 0 rmoveto 50 10 30 20 0 30 0 30 -30 20 10 flex1 endchar",
+                ),
+                (
+                    "flex1 of as far across as up",
+                    "0 0 rmoveto 10 50 20 30 30 0 30 0 -10 0 15 flex1 endchar",
+                ),
+            ],
+            ..DrawFamily::default()
+        },
+        DrawFamily {
+            name: "seac",
+            glyphs: vec![
+                (
+                    "the base",
+                    "600 0 0 rmoveto 100 0 rlineto 0 200 rlineto endchar",
+                ),
+                (
+                    "the accent",
+                    "700 0 0 rmoveto 50 0 rlineto 0 50 rlineto endchar",
+                ),
+                ("endchar of five", "400 300 400 65 66 endchar"),
+                ("endchar of four", "300 400 65 66 endchar"),
+                ("an accent that is one itself", "600 100 65 67 endchar"),
+                ("a base that is one itself", "0 0 67 66 endchar"),
+                ("itself its base", "300 400 71 66 endchar"),
+                ("in a subroutine", "-107 callsubr"),
+                ("after a moveto", "700 800 rmoveto 300 400 65 66 endchar"),
+                (
+                    "after a subpath",
+                    "-500 -500 rmoveto 100 0 rlineto 0 100 rlineto 300 400 65 66 endchar",
+                ),
+                (
+                    "a base of one stem under eight stems",
+                    "1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 hstemhm 0 0 76 66 endchar",
+                ),
+                (
+                    "a glyph of one stem, a mask of two bytes",
+                    "10 20 hstemhm hintmask #80 #0E 0 0 rmoveto 130 0 rlineto 0 50 rlineto endchar",
+                ),
+                (
+                    "an accent the font has no glyph for",
+                    "300 400 65 200 endchar",
+                ),
+                ("an accent of code 0", "300 400 65 0 endchar"),
+                ("endchar of six", "5 400 300 400 65 66 endchar"),
+                ("endchar of seven", "5 6 7 300 400 65 66 endchar"),
+                ("a code and a half", "300 400 65.5 66 endchar"),
+                ("a code computed", "300 400 65 60 6 add endchar"),
+                ("a base that begins off the origin", "0 0 84 66 endchar"),
+                (
+                    "a glyph that begins off the origin",
+                    "500 500 rmoveto 10 0 rlineto 0 10 rlineto endchar",
+                ),
+                (
+                    "an accent that begins off the origin",
+                    "300 400 65 84 endchar",
+                ),
+                (
+                    "an offset and three quarters",
+                    "300.75 400.75 65 66 endchar",
+                ),
+            ],
+            subrs: vec!["300 400 65 66 endchar"],
+            widths: Some(("300", "100")),
+            ..DrawFamily::default()
+        },
+        DrawFamily {
+            name: "matrix-real",
+            glyphs: vec![
+                (
+                    "no width",
+                    "0 0 rmoveto 400 0 rlineto 0 600 rlineto endchar",
+                ),
+                (
+                    "a width of 400 over 100",
+                    "400 0 0 rmoveto 400 0 rlineto 0 600 rlineto endchar",
+                ),
+            ],
+            widths: Some(("300", "100")),
+            matrices: vec![vec!["0.0005", "0", "0", "0.0005", "0", "0"]],
+            ..DrawFamily::default()
+        },
+        DrawFamily {
+            name: "matrix-sheared",
+            glyphs: vec![
+                (
+                    "no width",
+                    "0 0 rmoveto 400 0 rlineto 0 600 rlineto endchar",
+                ),
+                (
+                    "a width of 400 over 100",
+                    "400 0 0 rmoveto 400 0 rlineto 0 600 rlineto endchar",
+                ),
+            ],
+            widths: Some(("300", "100")),
+            matrices: vec![vec!["0.001", "0", "0.0005", "0.001", "0", "0"]],
+            ..DrawFamily::default()
+        },
+        DrawFamily {
+            name: "matrix-moved",
+            glyphs: vec![
+                (
+                    "no width",
+                    "0 0 rmoveto 400 0 rlineto 0 600 rlineto endchar",
+                ),
+                (
+                    "a width of 400 over 100",
+                    "400 0 0 rmoveto 400 0 rlineto 0 600 rlineto endchar",
+                ),
+            ],
+            widths: Some(("300", "100")),
+            matrices: vec![vec!["0.0005", "0", "0", "0.0005", "0.05", "0.1"]],
+            ..DrawFamily::default()
+        },
+        DrawFamily {
+            name: "matrix-five",
+            glyphs: vec![("a glyph", "0 0 rmoveto 400 0 rlineto 0 600 rlineto endchar")],
+            matrices: vec![vec!["0.0005", "0", "0", "0.0005", "0"]],
+            ..DrawFamily::default()
+        },
+        DrawFamily {
+            name: "matrix-seven",
+            glyphs: vec![
+                (
+                    "no width",
+                    "0 0 rmoveto 400 0 rlineto 0 600 rlineto endchar",
+                ),
+                (
+                    "a width of 400 over 100",
+                    "400 0 0 rmoveto 400 0 rlineto 0 600 rlineto endchar",
+                ),
+            ],
+            widths: Some(("300", "100")),
+            matrices: vec![vec!["0.0005", "0", "0", "0.0005", "0", "0", "0"]],
+            ..DrawFamily::default()
+        },
+        DrawFamily {
+            name: "matrix-twice",
+            glyphs: vec![
+                (
+                    "no width",
+                    "0 0 rmoveto 400 0 rlineto 0 600 rlineto endchar",
+                ),
+                (
+                    "a width of 400 over 100",
+                    "400 0 0 rmoveto 400 0 rlineto 0 600 rlineto endchar",
+                ),
+            ],
+            widths: Some(("300", "100")),
+            matrices: vec![
+                vec!["0.0005", "0", "0", "0.0005", "0", "0"],
+                vec!["0.002", "0", "0", "0.002", "0", "0"],
+            ],
+            ..DrawFamily::default()
+        },
+        DrawFamily {
+            name: "matrix-flat",
+            glyphs: vec![
+                (
+                    "no width",
+                    "0 0 rmoveto 400 0 rlineto 0 600 rlineto endchar",
+                ),
+                (
+                    "a width of 400 over 100",
+                    "400 0 0 rmoveto 400 0 rlineto 0 600 rlineto endchar",
+                ),
+            ],
+            widths: Some(("300", "100")),
+            matrices: vec![vec!["0.001", "0", "0", "0", "0", "0"]],
+            ..DrawFamily::default()
+        },
+        DrawFamily {
+            name: "widths-real",
+            glyphs: vec![
+                (
+                    "no width",
+                    "0 0 rmoveto 400 0 rlineto 0 600 rlineto endchar",
+                ),
+                (
+                    "a width of 200",
+                    "200 0 0 rmoveto 400 0 rlineto 0 600 rlineto endchar",
+                ),
+                (
+                    "a width of 200 and a quarter",
+                    "200.25 0 0 rmoveto 400 0 rlineto 0 600 rlineto endchar",
+                ),
+                (
+                    "a width of 200 and a half",
+                    "200.5 0 0 rmoveto 400 0 rlineto 0 600 rlineto endchar",
+                ),
+                (
+                    "a width of 200 and three quarters",
+                    "200.75 0 0 rmoveto 400 0 rlineto 0 600 rlineto endchar",
+                ),
+            ],
+            widths: Some(("300.75", "100.75")),
+            ..DrawFamily::default()
+        },
+        DrawFamily {
+            name: "widths-negative",
+            glyphs: vec![
+                (
+                    "no width",
+                    "0 0 rmoveto 400 0 rlineto 0 600 rlineto endchar",
+                ),
+                (
+                    "a width of 200",
+                    "200 0 0 rmoveto 400 0 rlineto 0 600 rlineto endchar",
+                ),
+                (
+                    "a width of 200 and a quarter",
+                    "200.25 0 0 rmoveto 400 0 rlineto 0 600 rlineto endchar",
+                ),
+                (
+                    "a width of 200 and a half",
+                    "200.5 0 0 rmoveto 400 0 rlineto 0 600 rlineto endchar",
+                ),
+                (
+                    "a width of 200 and three quarters",
+                    "200.75 0 0 rmoveto 400 0 rlineto 0 600 rlineto endchar",
+                ),
+            ],
+            widths: Some(("-300.5", "-100.5")),
+            ..DrawFamily::default()
+        },
+        DrawFamily {
+            name: "bbox-three",
+            glyphs: vec![("a glyph", "0 0 rmoveto 400 0 rlineto 0 600 rlineto endchar")],
+            bbox: Some(vec![10, -210, 1210]),
+            ..DrawFamily::default()
+        },
+        DrawFamily {
+            name: "bbox-five",
+            glyphs: vec![("a glyph", "0 0 rmoveto 400 0 rlineto 0 600 rlineto endchar")],
+            bbox: Some(vec![10, -210, 1210, 1310, 77]),
+            ..DrawFamily::default()
+        },
+    ]
+}

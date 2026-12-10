@@ -504,7 +504,7 @@ mod strict {
             .filter(|n| {
                 let cff = n.starts_with("cff") || n.starts_with("cid-cff");
                 let otto = n.starts_with("otto") || n.starts_with("cid-otto");
-                (cff || otto) && !n.starts_with("cff-keys-")
+                (cff || otto) && !n.starts_with("cff-keys-") && !n.starts_with("cff-draw-")
             })
             .collect();
         names.sort();
@@ -520,6 +520,9 @@ mod strict {
         assert_eq!(PROGRAMS.len(), names.len(), "each program told");
     }
 }
+
+#[cfg(feature = "programs")]
+mod draw;
 
 /// Each probe read by this crate as a font's program, as PDFium reads it (the recorded
 /// cases `program-cff-keys-*`), a glyph found by its CID or as an accented character's
