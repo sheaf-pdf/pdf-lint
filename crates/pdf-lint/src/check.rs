@@ -4138,17 +4138,22 @@ impl<'a> Walk<'a> {
                                         &[],
                                     )
                                 }
+                                // The key as the path shows it, by its
+                                // first bytes: a file's key is any length.
                                 Ok((vid, v)) => {
                                     if !links.is_empty() {
-                                        let what =
-                                            format!("its {label} is {}, of no table", render(v));
+                                        let what = format!(
+                                            "its {} is {}, of no table",
+                                            word(label.as_bytes()),
+                                            render(v)
+                                        );
                                         wrong.push((Rule::Tree, what));
                                     }
                                     if let Some(vid) = vid.filter(|_| self.revision.is_none()) {
                                         self.reached.entry(vid).or_insert(None);
                                     }
                                 }
-                                Err(to) => wrong.push(gone(&label, to)),
+                                Err(to) => wrong.push(gone(&word(label.as_bytes()), to)),
                             }
                         }
                     }
@@ -5661,8 +5666,9 @@ impl fmt::Display for Finding {
 /// they'd split, then `...(N bytes)` where there's more, as the family's
 /// crates print a name. Its path and its value are bounded where they're
 /// made, a path's last 24 steps of at most 80 bytes each and a value's
-/// names, keys and strings by their first 80 bytes, and print whole; the
-/// value may quote a string the reader decrypted, as the report does.
+/// names, keys, strings and tree entries by their first 80 bytes, and
+/// print whole; the value may quote a string the reader decrypted, as the
+/// report does.
 impl fmt::Debug for Finding {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let Finding {
@@ -7104,9 +7110,12 @@ mod tests {
     /// gives: a key of 2,000 bytes prints by its first 64 and its length,
     /// its end nowhere; a path and a value print as they are, cut where
     /// they were made, as the text report shows them, the text an
-    /// encrypted file's reader decrypted too; and a report's paths, every
-    /// held value's, print by their count. A password's `Debug`, and that
-    /// of the options that hold one, gives no byte of it.
+    /// encrypted file's reader decrypted too, and a name tree's key of
+    /// 3,000 bytes by its first 80 in the value that says what's wrong
+    /// under it, a value of no table or a reference to no object; and a
+    /// report's paths, every held value's, print by their count. A
+    /// password's `Debug`, and that of the options that hold one, gives no
+    /// byte of it.
     #[test]
     fn a_findings_and_a_reports_debug_are_bounded() {
         use pdf_crypt::writer::{Kind, Settings};
@@ -7114,12 +7123,24 @@ mod tests {
         /// than its findings'.
         const BOUND: usize = 4096;
         const KEY_END: &str = "KeyEnd";
+        const ENTRY_END: &str = "EntryEnd";
         let long = format!("{}{KEY_END}", "K".repeat(2000 - KEY_END.len()));
         let (key, value) = ("SecretKeyText", "SecretValueText");
         // A destination whose left is a string, where it's a number or null.
         let dest = vec![r(3), Object::name("XYZ"), text(value), 0.into(), 0.into()];
+        // Two entries of the tree under keys of 3,000 bytes: a value of no
+        // table, and a reference to no object.
+        let entry = |first: &str| format!("{first}{}{ENTRY_END}", "T".repeat(3000));
+        let (stray, dangling) = (entry("a"), entry("b"));
         let leaf = dict! {
-            "Names" => vec![text(key), dest.into()],
+            "Names" => vec![
+                text(key),
+                dest.into(),
+                text(&stray),
+                5.into(),
+                text(&dangling),
+                r(99),
+            ],
             "Limits" => vec![text(key), text(key)],
         };
         let mut objects = changed(clean(), 1, |catalog| {
@@ -7186,6 +7207,23 @@ mod tests {
                  value: {quoted:?}, at: {at:?}, revision: {revision:?} }}"
             )
         );
+        // What's wrong under a long key of the tree says the key by its
+        // first 80 bytes, as the path would.
+        let cut = |first: &str| format!("{first}{}…", "T".repeat(79));
+        let values: Vec<(Rule, &str)> = (report.findings.iter())
+            .filter(|f| f.value.contains("TTTT"))
+            .map(|f| (f.rule, f.value.as_str()))
+            .collect();
+        let stray = format!("its {} is 5, of no table", cut("a"));
+        let dangling = format!("its {} is 99 0 R, no object", cut("b"));
+        assert_eq!(
+            values,
+            [
+                (Rule::Tree, stray.as_str()),
+                (Rule::Unresolved, dangling.as_str())
+            ],
+            "{report}"
+        );
         // Each finding's within the bound, and the report's within its
         // findings' and the bound more: its paths by their count.
         let mut findings = 0;
@@ -7193,6 +7231,7 @@ mod tests {
             let debug = format!("{finding:?}");
             assert!(debug.len() < BOUND, "{} bytes: {debug}", debug.len());
             assert!(!debug.contains(KEY_END), "{debug}");
+            assert!(!debug.contains(ENTRY_END), "{debug}");
             findings += debug.len();
         }
         assert!(report.paths.iter().any(|p| p.contains(key)), "{report}");
