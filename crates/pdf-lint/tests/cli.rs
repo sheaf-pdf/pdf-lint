@@ -2490,7 +2490,9 @@ fn a_trees_long_entry_is_cut_in_a_path() {
 
 /// A file's name, which a folder's names may give, is written escaped in
 /// its report's first line and in the line saying it can't be read, as a
-/// finding's line is; the JSON gives it as it is.
+/// finding's line is; the JSON gives it as it is. On Unix alone: a Windows
+/// name can't hold ESC, CR or LF.
+#[cfg(unix)]
 #[test]
 fn a_files_name_is_escaped_in_the_text_report() {
     let dir = folder();

@@ -171,13 +171,13 @@ pub(crate) fn bounded(what: &str, shown: &str) {
     );
 }
 
-/// The `Debug` of what interpreting and encoding content gives (each
-/// event's state, marks, kind and glyphs, the faults, the page encoded, a
-/// text piece, and with `text-layout` a text page, its characters and the
-/// last 100 bytes of a string laid out), over content whose resources' names, marked content's tags
-/// and properties, strings and text are 2,000 bytes and whose form's data
-/// is 8 KiB, is under 2 KiB and holds neither a string's end nor the data;
-/// so is each fault's message. (A default appearance's is
+/// The `Debug` of what interpreting and encoding content gives (each event's
+/// state, marks, kind and glyphs, the faults, the page encoded, a text piece,
+/// and with `text-layout` a text page, its characters and the last 100 bytes of
+/// a string laid out), over content whose resources' names, marked content's
+/// tags and properties, strings and text are 2,000 bytes and whose form's data
+/// is 8 KiB, is under 2 KiB and holds neither a string's end nor the data; so
+/// is each fault's message. (A default appearance's is
 /// `tests::a_default_appearances_debug_is_bounded`.)
 #[test]
 fn each_debug_and_message_is_bounded() {
