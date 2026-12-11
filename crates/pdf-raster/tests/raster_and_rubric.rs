@@ -2798,6 +2798,102 @@ fn a_soft_masks_layer_is_charged_to_memory() {
     assert_eq!(pix.pixel_rgba8(50, 32), Some([255, 255, 255, 255]));
 }
 
+/// A soft mask's group is placed by its form's `/Matrix` and clipped by its
+/// `/BBox` as a form a `Do` draws is (pdf-gfx's `FormHeader`), by the
+/// render's rules. By PDFium's: a matrix of exactly six, another length the
+/// identity; a box of exactly four, another length or a corner that's no
+/// number an empty box, which clips the whole mask away; one reference
+/// followed, a reference to a reference none (no box, so no clip). By ISO's: six numbers and
+/// four, anything else no matrix and no box (no clip), a chain of references
+/// followed. The group paints the mask white over what it's placed and
+/// clipped to, so the blue the mask is set for shows there and nowhere else.
+#[test]
+fn a_soft_masks_group_is_placed_and_clipped_by_its_forms_header() {
+    let numbers = |values: &[i64]| -> Object {
+        Object::from(values.iter().map(|&n| Object::from(n)).collect::<Vec<_>>())
+    };
+    let resources = Object::from(dict! {
+        "ExtGState" => dict! {
+            "GS1" => dict! {
+                "SMask" => dict! {
+                    "S" => Object::name("Luminosity"),
+                    "G" => Object::reference(5),
+                },
+            },
+        },
+    });
+    // Which half of the page is blue, by PDFium's rules and by ISO's: the
+    // left, the right, both or neither.
+    let (left, right, both, neither) = ((true, false), (false, true), (true, true), (false, false));
+    let half = || numbers(&[0, 0, 4, 8]);
+    let moved = || numbers(&[1, 0, 0, 1, 4, 0]);
+    let named = Object::from(vec![
+        Object::from(0),
+        Object::from(0),
+        Object::name("X"),
+        Object::from(8),
+    ]);
+    let cases = [
+        (dict! { "BBox" => half() }, left, left),
+        (
+            dict! { "BBox" => half(), "Matrix" => moved() },
+            right,
+            right,
+        ),
+        // A box of five, and one with a name for a corner.
+        (dict! { "BBox" => numbers(&[0, 0, 4, 8, 9]) }, neither, both),
+        (dict! { "BBox" => named }, neither, both),
+        // A matrix of seven.
+        (
+            dict! { "BBox" => half(), "Matrix" => numbers(&[1, 0, 0, 1, 4, 0, 9]) },
+            left,
+            left,
+        ),
+        // By a reference, and by a reference to one.
+        (
+            dict! { "BBox" => half(), "Matrix" => Object::reference(7) },
+            right,
+            right,
+        ),
+        (
+            dict! { "BBox" => half(), "Matrix" => Object::reference(6) },
+            left,
+            right,
+        ),
+        (dict! { "BBox" => Object::reference(8) }, both, left),
+    ];
+    for (at, (header, by_pdfium, by_iso)) in cases.into_iter().enumerate() {
+        let mut form = dict! {
+            "Type" => Object::name("XObject"),
+            "Subtype" => Object::name("Form"),
+            "Group" => dict! { "S" => Object::name("Transparency"), "CS" => Object::name("DeviceGray") },
+        };
+        for (key, value) in header.iter() {
+            form.set(key, value.clone());
+        }
+        let group = Object::from(Stream::new(form, b"1 g 0 0 8 8 re f\n".to_vec()));
+        let pdf = one_page(
+            8,
+            b"/GS1 gs 0 0 1 rg 0 0 8 8 re f\n",
+            resources.clone(),
+            vec![
+                (5, group),
+                (6, Object::reference(7)),
+                (7, moved()),
+                (8, Object::reference(9)),
+                (9, half()),
+            ],
+        );
+        for (rules, (left, right)) in [(Rules::Pdfium, by_pdfium), (Rules::Iso, by_iso)] {
+            let mut opts = RenderOpts::page_width(8);
+            opts.rules = rules;
+            let (pix, _, _) = render_pdf_bytes(&pdf, &opts);
+            let blue = |x| pix.pixel_rgba8(x, 4) == Some([0, 0, 255, 255]);
+            assert_eq!((blue(2), blue(6)), (left, right), "case {at} by {rules:?}");
+        }
+    }
+}
+
 /// A sampled function of 1 input and 3 outputs, `size` samples of `rgb`
 /// each, 8 bits a sample: `size × 12` bytes of values kept once it's read.
 fn sampled_rgb(size: i64, rgb: [u8; 3]) -> Object {
@@ -3909,6 +4005,95 @@ fn a_groups_color_space_that_doesnt_read_for_the_callers_reason_fails_the_render
             drawn.is_ok() && approximated(&told),
             "{why:?}: {drawn:?} {told:?}"
         );
+    }
+}
+
+/// A Form XObject's `/Group` that doesn't read for a reason that isn't the
+/// file's damage fails the render where the form is drawn, as a page's group
+/// does: the interpretation reads it quietly and goes on, as only drawing
+/// reads a group, and says why to the render, which draws by it. So does a
+/// group whose `/I` doesn't. A damaged one is none, the form drawn as no
+/// group; and a form that optional content hides is drawn by no group, so
+/// its group fails nothing.
+#[test]
+fn a_forms_group_that_doesnt_read_for_the_callers_reason_fails_the_render() {
+    let page = |group: Object, hidden: bool| {
+        let mut form = dict! {
+            "Type" => Object::name("XObject"),
+            "Subtype" => Object::name("Form"),
+            "BBox" => vec![Object::from(0), Object::from(0), Object::from(8), Object::from(8)],
+            "Group" => group,
+        };
+        let mut catalog = dict! {};
+        if hidden {
+            form.set("OC", Object::reference(8));
+            catalog.set(
+                "OCProperties",
+                dict! {
+                    "OCGs" => vec![Object::reference(8)],
+                    "D" => dict! { "OFF" => vec![Object::reference(8)] },
+                },
+            );
+        }
+        page_of(
+            b"/Fm0 Do",
+            dict! { "Resources" => dict! { "XObject" => dict! { "Fm0" => Object::reference(5) } } },
+            catalog,
+            vec![
+                (
+                    5,
+                    Object::from(Stream::new(form, b"0 0 1 rg 0 0 8 8 re f".to_vec())),
+                ),
+                (
+                    6,
+                    Object::from(dict! {
+                        "S" => Object::name("Transparency"),
+                        "I" => Object::reference(7),
+                    }),
+                ),
+                (7, Object::from(true)),
+                (
+                    8,
+                    Object::from(dict! {
+                        "Type" => Object::name("OCG"),
+                        "Name" => Object::text("hidden"),
+                    }),
+                ),
+            ],
+        )
+    };
+    let by_reference = (Object::reference(6), ObjectId::new(6, 0));
+    let its_flag = (
+        Object::from(dict! {
+            "S" => Object::name("Transparency"),
+            "I" => Object::reference(7),
+        }),
+        ObjectId::new(7, 0),
+    );
+    for (group, bad) in [by_reference, its_flag] {
+        for hidden in [false, true] {
+            let objects = page(group.clone(), hidden);
+            // Whether the form's blue is drawn at the page's middle.
+            let drawn = |failing| {
+                let drawn = render_failing_within(&objects, failing, None, &mut Budget::default());
+                drawn
+                    .0
+                    .map(|(pix, _)| pix.pixel_rgba8(8, 8) == Some([0, 0, 255, 255]))
+            };
+            assert_eq!(drawn(None).expect("drawn"), !hidden);
+            for why in EVERY_WHY {
+                let drawn = drawn(Some((bad, why)));
+                if why == Why::Damaged || hidden {
+                    let drawn = drawn.unwrap_or_else(|error| panic!("{why:?}: {error:?}"));
+                    assert_eq!(drawn, !hidden, "{why:?}");
+                } else {
+                    let Err(Error::Unreadable(error)) = &drawn else {
+                        panic!("{why:?}: {drawn:?}");
+                    };
+                    assert_eq!((error.id, error.why), (bad, why));
+                }
+            }
+        }
     }
 }
 

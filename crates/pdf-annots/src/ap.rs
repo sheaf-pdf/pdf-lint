@@ -3,7 +3,7 @@
 
 use std::fmt;
 
-use pdf_gfx::{Matrix, Point, Rect};
+use pdf_gfx::{FormHeader, Matrix, Rect};
 use pdf_objects::fault::Sink;
 use pdf_objects::limits::Budget;
 use pdf_objects::pdf_tokenizer::Rules;
@@ -317,9 +317,17 @@ pub fn placement_matrix(form_bbox: Rect, form_matrix: Matrix, annot_rect: Rect) 
     a.is_finite().then_some(a)
 }
 
-/// Reads an appearance Form XObject stream's `/BBox` and `/Matrix` (`IDENTITY`
-/// when absent), each number as `rules` reads it, and computes its
-/// [`placement_matrix`] onto `annot_rect`.
+/// Reads an appearance Form XObject stream's header as `rules` read it
+/// (pdf-gfx's [`FormHeader`], the reader a `Do` draws the form by, so an
+/// appearance is placed by the box and matrix it's drawn by) and computes its
+/// [`placement_matrix`] onto `annot_rect`: the `/BBox`, its corners in order,
+/// the `/Matrix` (`IDENTITY` where there's none that reads), and the
+/// placement.
+///
+/// Returns `None`, the appearance not placed, where `stream_id` names no
+/// stream, the stream has no `/BBox` that reads as one, or the box as the
+/// matrix turns it has no width or height: by PDFium's rules a `/BBox` that
+/// isn't an array of exactly four is such a box.
 ///
 /// It tells no fault: a stream, or a value of its dictionary, whose object is
 /// damaged is read as none, as one that isn't there is, and the stream is
@@ -336,54 +344,27 @@ pub fn stream_placement_matrix<'o, R: Resolve<'o>>(
     annot_rect: Rect,
     rules: Rules,
 ) -> Result<Option<(Rect, Matrix, Matrix)>, Error> {
+    let objects: &dyn Resolve<'o> = &objects;
     let mut dummy = ();
-    // Two arrays of numbers: nothing a budget bounds.
+    // The way to the stream reads no number: nothing a budget bounds.
     let mut reader = Reader {
         objects,
         rules,
         budget: &mut Budget::unlimited(),
         sink: &mut dummy,
     };
-    let Some((obj, id)) = reader.resolve_id(stream_id)? else {
+    let Some((obj, _)) = reader.resolve_id(stream_id)? else {
         return Ok(None);
     };
     let Some(stream) = obj.as_stream() else {
         return Ok(None);
     };
-    let Some((_, bbox)) = reader.rect4(&stream.dict, id, "BBox")? else {
+    let header = FormHeader::read(objects, &stream.dict, rules)?;
+    let Some(bbox) = header.bbox else {
         return Ok(None);
     };
-    let form_matrix = match reader.array_entry(&stream.dict, id, "Matrix")? {
-        Some((arr, m_id)) if arr.len() >= 6 => {
-            let mut m = [0.0f32; 6];
-            let mut ok = true;
-            for (slot, item) in m.iter_mut().zip(arr.iter().take(6)) {
-                if let Some(v) = reader.float_value(item, m_id, None)? {
-                    *slot = v;
-                } else {
-                    ok = false;
-                    break;
-                }
-            }
-            if ok {
-                Matrix {
-                    a: m[0],
-                    b: m[1],
-                    c: m[2],
-                    d: m[3],
-                    e: m[4],
-                    f: m[5],
-                }
-            } else {
-                Matrix::IDENTITY
-            }
-        }
-        _ => Matrix::IDENTITY,
-    };
-    let Some(place) = placement_matrix(bbox, form_matrix, annot_rect) else {
+    let Some(place) = placement_matrix(bbox, header.matrix, annot_rect) else {
         return Ok(None);
     };
-    // Keep unused Point import clean if needed; validate anchor finiteness.
-    let _ = Point::ZERO;
-    Ok(Some((bbox, form_matrix, place)))
+    Ok(Some((bbox, header.matrix, place)))
 }

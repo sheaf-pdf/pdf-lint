@@ -13,7 +13,7 @@ PDF annotations, appearance placement, destinations, and actions (ISO 32000-2, ย
 - **Typed subtype payloads (`TypedAnnot`):**
   - Structured views for `Text` (`TextAnnot`), `Link` (`LinkAnnot`), `FreeText` (`FreeTextAnnot`), text markups (`TextMarkupAnnot`, `QuadPoints`), `Line` (`LineAnnot`), `Square`/`Circle` (`ShapeAnnot`), `Polygon`/`PolyLine` (`PolyAnnot`), `Ink` (`InkAnnot`), `Stamp` (`StampAnnot`), `Caret` (`CaretAnnot`), `Popup` (`PopupAnnot`), `FileAttachment` (`FileAttachmentAnnot`), `Redact` (`RedactAnnot`), and `Widget` (`WidgetAnnot`).
 - **Appearances & ยง12.5.5 placement (`Appearances`, `placement_matrix`, `stream_placement_matrix`):**
-  - Resolves single-stream and state-subdictionary `/AP` (`/N`, `/R`, `/D`) entries against `/AS`, and computes the exact `BBox * FormMatrix -> Rect` placement `Matrix`.
+  - Resolves single-stream and state-subdictionary `/AP` (`/N`, `/R`, `/D`) entries against `/AS`, and computes the exact `BBox * FormMatrix -> Rect` placement `Matrix`, the box and matrix read by the appearance form's header as `pdf-gfx` draws a form by it (`FormHeader`).
 - **Destinations, actions & reply threads (`Dest`, `DestTable`, `Action`, `resolve_threads`):**
   - Re-exports `pdf_semantics::dest` and `pdf_semantics::action` for explicit/named destinations across Catalog `/Names/Dests` and `/Dests` and bounded `/A`, `/Next`, `/AA`, and `/OpenAction` chains, and resolves `/IRT` reply/group hierarchies with effective `MarkedState` and `ReviewState` tracking.
 - **Appearance synthesis, builders & zero-I/O flattening (`SynthesizedAp`, `BuiltAnnot`, `AnnotMut`, `plan_flatten`):**

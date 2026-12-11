@@ -101,10 +101,31 @@ fn table<'o, R: Resolve<'o> + Copy>(
         Err(error) => (Err(error.clone()), 0),
     };
     assert_eq!(walked, quiet, "the same whatever the sink");
+    if let Ok(pages) = &walked {
+        looked_up(objects, pages, rules, limits);
+    }
     Table {
         pages: held,
         counted,
         faults: kept.faults(),
+    }
+}
+
+/// Each attribute of each page of `pages`, looked up from its dictionary alone
+/// ([`inherited`](fn@inherited)), is what the walk gave the page.
+fn looked_up<'o, R: Resolve<'o> + Copy>(objects: R, pages: &Pages<'o>, rules: Rules, limits: &Lim) {
+    for page in pages {
+        let Some(dict) = page.dict else {
+            continue;
+        };
+        for attribute in Inheritable::ALL {
+            assert_eq!(
+                crate::lim::inherited(objects, dict, attribute, rules, limits),
+                Ok(page.attribute(attribute)),
+                "{attribute:?} of {:?} by {rules:?}",
+                page.id
+            );
+        }
     }
 }
 
@@ -3333,4 +3354,300 @@ fn a_write_error_s_words_are_the_whole_message() {
         assert_eq!(error.to_string(), words);
         assert!(std::error::Error::source(&error).is_none());
     }
+}
+
+/// One attribute looked up from a page's dictionary ([`inherited`](fn@inherited))
+/// is what the walk gives that page ([`Page::attribute`]), for every page of
+/// every file of the crate's recorded cases, by each rules, through a reading:
+/// page trees written every way PDFium was asked about.
+#[test]
+fn a_lookup_gives_each_page_of_the_recorded_cases_what_the_walk_gives_it() {
+    let cases = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/pdfium/cases");
+    let (mut files, mut looked, mut found) = (0, 0, 0);
+    for entry in std::fs::read_dir(cases).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_none_or(|extension| extension != "pdf") {
+            continue;
+        }
+        let bytes = std::fs::read(&path).unwrap();
+        for rules in [Rules::Iso, Rules::Pdfium] {
+            let mut options = Options::DEFAULT;
+            options.rules = rules;
+            let Ok(reading) = Reading::open(&bytes[..], &options) else {
+                continue;
+            };
+            let Ok(Some(catalog)) = catalog(&reading, reading.trailer().dict()) else {
+                continue;
+            };
+            let Ok(pages) = super::pages(&reading, catalog, rules, &mut ()) else {
+                continue;
+            };
+            files += 1;
+            for page in &pages {
+                let Some(dict) = page.dict else {
+                    continue;
+                };
+                for attribute in Inheritable::ALL {
+                    let walked = page.attribute(attribute);
+                    assert_eq!(
+                        inherited(&reading, dict, attribute, rules),
+                        Ok(walked),
+                        "{attribute:?} of {:?} in {} by {rules:?}",
+                        page.id,
+                        path.display()
+                    );
+                    looked += 1;
+                    found += usize::from(walked.is_some_and(|a| a.origin != Origin::Own));
+                }
+            }
+        }
+    }
+    // Most of the cases have pages, and some of those inherit.
+    assert!(files > 300, "{files}");
+    assert!(looked > 10_000 && found >= 40, "{looked}, {found}");
+}
+
+/// A lookup climbs `/Parent` as the walk does, with its errors: a chain that
+/// loops is an error by PDFium's rules and ends at the node met again by
+/// ISO's; one deeper than the cap is too deep by both; and each though the
+/// page has the attribute itself, as the walk climbs before it reads the
+/// page's own. A null stops the climb by PDFium's rules and is absent by
+/// ISO's, and a reference to nothing is absent by both.
+#[test]
+fn a_lookup_climbs_parent_as_the_walk_does() {
+    let lookup = |text: &[(u32, &str)], attribute, rules| {
+        let objects = parsed(text);
+        let page = objects[&ObjectId::new(3, 0)].as_dict().unwrap();
+        inherited(&objects, page, attribute, rules)
+            .map(|found| found.map(|found| (found.origin, found.value.value().clone())))
+    };
+    let resources = Inheritable::Resources;
+    let from = |n: u32| Origin::Ancestor(Some(ObjectId::new(n, 0)));
+
+    // The page's /Parent is 4, whose /Parent is 5, whose is 4.
+    let looped = [
+        (3, "<< /Parent 4 0 R /Rotate 90 >>"),
+        (4, "<< /Parent 5 0 R >>"),
+        (5, "<< /Parent 4 0 R /Rotate 180 /Resources << /A 1 >> >>"),
+    ];
+    for attribute in Inheritable::ALL {
+        assert_eq!(
+            lookup(&looped, attribute, Rules::Pdfium),
+            Err(Error::ParentLoop)
+        );
+    }
+    assert_eq!(
+        lookup(&looped, Inheritable::Rotate, Rules::Iso),
+        Ok(Some((Origin::Own, Value::Integer(90))))
+    );
+    let by_iso = lookup(&looped, resources, Rules::Iso).unwrap().unwrap();
+    assert_eq!(by_iso.0, from(5));
+    assert_eq!(lookup(&looped, Inheritable::CropBox, Rules::Iso), Ok(None));
+
+    // A chain of as many nodes as the cap is read; one more is too deep.
+    let cap = crate::PAGE_DEPTH as u32;
+    for (nodes, deep) in [(cap, false), (cap + 1, true)] {
+        let mut text = vec![(3, "<< /Parent 4 0 R /Rotate 90 >>".to_string())];
+        text.extend(parents_of(4, nodes));
+        text.last_mut().unwrap().1 = "<< /Rotate 270 /MediaBox [0 0 1 1] >>".to_string();
+        let text: Vec<(u32, &str)> = text.iter().map(|(n, s)| (*n, s.as_str())).collect();
+        for rules in [Rules::Pdfium, Rules::Iso] {
+            for attribute in [Inheritable::Rotate, Inheritable::MediaBox] {
+                let found = lookup(&text, attribute, rules);
+                if deep {
+                    assert_eq!(found, Err(Error::TooDeep), "{attribute:?} by {rules:?}");
+                } else {
+                    let own = attribute == Inheritable::Rotate;
+                    let origin = if own { Origin::Own } else { from(3 + nodes) };
+                    assert_eq!(found.unwrap().unwrap().0, origin);
+                }
+            }
+        }
+    }
+
+    // A null, and a reference to nothing, nearer than a value.
+    let stopped = [
+        (3, "<< /Parent 4 0 R >>"),
+        (4, "<< /Parent 5 0 R /Resources null /Rotate 9 0 R >>"),
+        (5, "<< /Resources << /A 1 >> /Rotate 180 >>"),
+    ];
+    assert_eq!(
+        lookup(&stopped, resources, Rules::Pdfium),
+        Ok(Some((from(4), Value::Null)))
+    );
+    assert_eq!(
+        lookup(&stopped, resources, Rules::Iso).unwrap().unwrap().0,
+        from(5)
+    );
+    for rules in [Rules::Pdfium, Rules::Iso] {
+        assert_eq!(
+            lookup(&stopped, Inheritable::Rotate, rules),
+            Ok(Some((from(5), Value::Integer(180))))
+        );
+    }
+    // No /Parent: its own, or none.
+    let alone = [(3, "<< /Rotate 90 >>")];
+    for rules in [Rules::Pdfium, Rules::Iso] {
+        assert_eq!(
+            lookup(&alone, Inheritable::Rotate, rules),
+            Ok(Some((Origin::Own, Value::Integer(90))))
+        );
+        assert_eq!(lookup(&alone, resources, rules), Ok(None));
+    }
+}
+
+/// A lookup reads the one attribute it's asked for: an object on the way that
+/// doesn't read for the reader's reason fails it, and another attribute's
+/// that doesn't read fails nothing, where the walk, which reads all four,
+/// fails. What the file damaged is absent, and the climb goes on.
+#[test]
+fn a_lookup_reads_the_one_attribute_and_fails_on_what_doesnt_read_of_it() {
+    let objects = parsed(&[
+        (
+            2,
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /Resources << /A 1 >> /Rotate 7 0 R >>",
+        ),
+        (
+            3,
+            "<< /Type /Page /Parent 2 0 R /Resources 5 0 R /Rotate 6 0 R >>",
+        ),
+        (5, "<< /B 2 >>"),
+        (6, "90"),
+        (7, "180"),
+    ]);
+    let page = objects[&ObjectId::new(3, 0)].as_dict().unwrap();
+    let catalog = Dict::from_iter([(b"Pages".to_vec(), Object::reference(2))]);
+    let (root, own, turned, root_turned) = (
+        ObjectId::new(2, 0),
+        ObjectId::new(5, 0),
+        ObjectId::new(6, 0),
+        ObjectId::new(7, 0),
+    );
+    for rules in [Rules::Pdfium, Rules::Iso] {
+        let lookup = |failed: ObjectId, why: Why, attribute| {
+            let resolve = |id| match id == failed {
+                true => Err(Unreadable::new(id, why, "it doesn't read")),
+                false => Ok(objects.get(&id)),
+            };
+            struct By<F>(F);
+            impl<'o, F: Fn(ObjectId) -> Result<Option<&'o Object>, Unreadable>> Resolve<'o> for &By<F> {
+                fn resolve(&self, id: ObjectId) -> Result<Option<&'o Object>, Unreadable> {
+                    (self.0)(id)
+                }
+            }
+            let by = By(resolve);
+            let found = inherited(&by, page, attribute, rules)
+                .map(|found| found.map(|found| found.origin))
+                .map_err(|error| match error {
+                    Error::Unreadable(unreadable) => (unreadable.id, unreadable.why),
+                    other => panic!("{other:?}"),
+                });
+            let walked = super::pages(&by, &catalog, rules, &mut ()).map(|pages| {
+                pages
+                    .get(0)
+                    .unwrap()
+                    .attribute(attribute)
+                    .map(|found| found.origin)
+            });
+            (found, walked.is_ok())
+        };
+        let from_root = Some(Origin::Ancestor(Some(root)));
+        for why in [Why::Locked, Why::Bounds, Why::Capped, Why::Source] {
+            // Its own value doesn't read: the lookup of it fails, and of the
+            // other reads; the walk fails either way.
+            assert_eq!(
+                lookup(own, why, Inheritable::Resources),
+                (Err((own, why)), false)
+            );
+            assert_eq!(
+                lookup(own, why, Inheritable::Rotate),
+                (Ok(Some(Origin::Own)), false)
+            );
+            assert_eq!(
+                lookup(turned, why, Inheritable::Resources),
+                (Ok(Some(Origin::Own)), false)
+            );
+            // The node's own `/Rotate` doesn't read: the lookup of another
+            // climbs past it, and of that one fails, though the page has its
+            // own, as the climb comes first.
+            assert_eq!(
+                lookup(root_turned, why, Inheritable::Resources),
+                (Ok(Some(Origin::Own)), false)
+            );
+            assert_eq!(
+                lookup(root_turned, why, Inheritable::CropBox),
+                (Ok(None), false)
+            );
+            assert_eq!(
+                lookup(root_turned, why, Inheritable::Rotate),
+                (Err((root_turned, why)), false)
+            );
+            // The node on the way doesn't read: every lookup fails.
+            assert_eq!(
+                lookup(root, why, Inheritable::Resources),
+                (Err((root, why)), false)
+            );
+        }
+        // What the file damaged is absent: the node's stands for the page's.
+        assert_eq!(
+            lookup(own, Why::Damaged, Inheritable::Resources),
+            (Ok(from_root), true)
+        );
+        assert_eq!(
+            lookup(turned, Why::Damaged, Inheritable::Rotate),
+            (Ok(from_root), true)
+        );
+        assert_eq!(
+            lookup(root_turned, Why::Damaged, Inheritable::Rotate),
+            (Ok(Some(Origin::Own)), true)
+        );
+        assert_eq!(
+            lookup(root, Why::Damaged, Inheritable::Resources),
+            (Ok(Some(Origin::Own)), false)
+        );
+    }
+}
+
+/// Where a `/Parent` chain loops, by ISO's rules, a lookup is the climb from
+/// its own page to the node met again; the walk gives a page under a node it
+/// has met what it found climbing from the first page under it. Page 3's
+/// chain is 10, 11, 12, back to 10; page 4's is 11, 12, 10, back to 11. The
+/// walk reads 11 and 12 for both from page 3's climb, where 10 is below them;
+/// a lookup from page 4 climbs on to 10, and finds its `/Rotate`.
+#[test]
+fn where_a_parent_chain_loops_a_lookup_climbs_from_its_own_page() {
+    let text = [
+        (2, "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>"),
+        (3, "<< /Type /Page /Parent 10 0 R >>"),
+        (4, "<< /Type /Page /Parent 11 0 R >>"),
+        (10, "<< /Parent 11 0 R /Rotate 90 >>"),
+        (11, "<< /Parent 12 0 R >>"),
+        (12, "<< /Parent 10 0 R >>"),
+    ];
+    let objects = parsed(&text);
+    let catalog = Dict::from_iter([(b"Pages".to_vec(), Object::reference(2))]);
+    let mut kept = Kept::default();
+    let walked = super::pages(&objects, &catalog, Rules::Iso, &mut kept).unwrap();
+    assert!(kept.faults().contains(&Fault::PageTreeParentLoop));
+    let rotate = Inheritable::Rotate;
+    let origins = |page: &Page| page.attribute(rotate).map(|found| found.origin);
+    let from = Some(Origin::Ancestor(Some(ObjectId::new(10, 0))));
+    assert_eq!(walked.iter().map(origins).collect::<Vec<_>>(), [from, None]);
+    let lookup = |page: u32| {
+        let page = objects[&ObjectId::new(page, 0)].as_dict().unwrap();
+        inherited(&objects, page, rotate, Rules::Iso)
+            .unwrap()
+            .map(|found| found.origin)
+    };
+    assert_eq!((lookup(3), lookup(4)), (from, from));
+    // By PDFium's rules each is the error the walk is.
+    let page = objects[&ObjectId::new(4, 0)].as_dict().unwrap();
+    assert_eq!(
+        inherited(&objects, page, rotate, Rules::Pdfium),
+        Err(Error::ParentLoop)
+    );
+    assert_eq!(
+        super::pages(&objects, &catalog, Rules::Pdfium, &mut ()),
+        Err(Error::ParentLoop)
+    );
 }

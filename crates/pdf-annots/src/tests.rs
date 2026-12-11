@@ -4256,3 +4256,193 @@ fn a_chain_of_references_is_followed_as_far_as_hops() {
     assert_eq!(far(HOPS - 1), (1, vec![]));
     assert_eq!(far(HOPS), (0, vec![Fault::ReferenceLoop]));
 }
+
+/// An appearance is placed by the box and matrix its form is drawn by: the
+/// header as pdf-gfx reads it by each rules, the box's corners in order, and
+/// not placed where there's no box or the box as the matrix turns it has no
+/// width or height. By PDFium's rules, which its recorded cases hold: a
+/// matrix of exactly six, one of seven the identity, what's no number in it
+/// 0; a box of exactly four, another length an empty one, so not placed; and
+/// one reference followed, a reference to a reference not. By ISO's: six
+/// numbers and four, anything else no matrix and no box, a chain of
+/// references followed.
+#[test]
+fn an_appearance_is_placed_by_the_header_its_form_is_drawn_by() {
+    use pdf_gfx::FormHeader;
+
+    let numbers =
+        |values: &[i64]| Object::from(values.iter().map(|&n| Object::from(n)).collect::<Vec<_>>());
+    let r = |id: ObjectId| Object::from(id);
+    let mut store = Store::default();
+    let turned = store.put(numbers(&[0, 1, -1, 0, 0, 0]));
+    let turned_far = store.put(r(turned));
+    let boxed = store.put(numbers(&[0, 0, 20, 10]));
+    let boxed_far = store.put(r(boxed));
+    let five = store.put(Object::from(5));
+    let five_far = store.put(r(five));
+    let rect = Rect::new(100.0, 200.0, 180.0, 240.0);
+    let mut form = |bbox: Object, matrix: Option<Object>| {
+        let mut dict = dict! { "Subtype" => Object::name("Form"), "BBox" => bbox };
+        if let Some(matrix) = matrix {
+            dict.set("Matrix", matrix);
+        }
+        store.put_stream(dict, Vec::new())
+    };
+    let whole = || numbers(&[0, 0, 20, 10]);
+    let n = |n: i64| Object::from(n);
+    let cases = [
+        // (the form, the box and matrix by PDFium's rules, and by ISO's):
+        // none where it isn't placed.
+        (form(whole(), None), Some((0.0, false)), Some((0.0, false))),
+        (
+            form(whole(), Some(numbers(&[0, 1, -1, 0, 0, 0]))),
+            Some((0.0, true)),
+            Some((0.0, true)),
+        ),
+        // A matrix of seven, and of five.
+        (
+            form(whole(), Some(numbers(&[0, 1, -1, 0, 0, 0, 9]))),
+            Some((0.0, false)),
+            Some((0.0, false)),
+        ),
+        (
+            form(whole(), Some(numbers(&[0, 1, -1, 0, 0]))),
+            Some((0.0, false)),
+            Some((0.0, false)),
+        ),
+        // A name in it: 0 there, the turn kept; and no matrix.
+        (
+            form(
+                whole(),
+                Some(Object::from(vec![
+                    n(0),
+                    n(1),
+                    n(-1),
+                    n(0),
+                    Object::name("X"),
+                    n(0),
+                ])),
+            ),
+            Some((0.0, true)),
+            Some((0.0, false)),
+        ),
+        // By a reference, and by a reference to one.
+        (
+            form(whole(), Some(r(turned))),
+            Some((0.0, true)),
+            Some((0.0, true)),
+        ),
+        (
+            form(whole(), Some(r(turned_far))),
+            Some((0.0, false)),
+            Some((0.0, true)),
+        ),
+        // The box upside down, of five, of three, no array.
+        (
+            form(numbers(&[20, 10, 0, 0]), None),
+            Some((0.0, false)),
+            Some((0.0, false)),
+        ),
+        (form(numbers(&[0, 0, 20, 10, 9]), None), None, None),
+        (form(numbers(&[0, 0, 20]), None), None, None),
+        (form(n(7), None), None, None),
+        // A name in it: 0 there, and no box.
+        (
+            form(
+                Object::from(vec![n(0), Object::name("X"), n(20), n(10)]),
+                None,
+            ),
+            Some((0.0, false)),
+            None,
+        ),
+        // By a reference, by a reference to one, and a number so.
+        (form(r(boxed), None), Some((0.0, false)), Some((0.0, false))),
+        (form(r(boxed_far), None), None, Some((0.0, false))),
+        (
+            form(Object::from(vec![n(0), r(five), n(20), n(10)]), None),
+            Some((5.0, false)),
+            Some((5.0, false)),
+        ),
+        (
+            form(Object::from(vec![n(0), r(five_far), n(20), n(10)]), None),
+            Some((0.0, false)),
+            Some((5.0, false)),
+        ),
+        // A number that isn't finite as a float: 0, an empty box; and no box.
+        (
+            form(
+                Object::from(vec![n(0), n(0), Object::from(1e39), n(10)]),
+                None,
+            ),
+            None,
+            None,
+        ),
+        // A whole number past 32 bits is 0 to PDFium, an empty box.
+        (
+            form(Object::from(vec![n(0), n(0), n(1 << 32), n(10)]), None),
+            None,
+            Some((0.0, false)),
+        ),
+    ];
+    let plain = form(whole(), Some(r(turned)));
+    let no_box = form(r(boxed), None);
+    let turn = Matrix::new(0.0, 1.0, -1.0, 0.0, 0.0, 0.0);
+    for (at, (form, by_pdfium, by_iso)) in cases.into_iter().enumerate() {
+        for (rules, placed) in [(Rules::Pdfium, by_pdfium), (Rules::Iso, by_iso)] {
+            let read = stream_placement_matrix(&store.objects, form, rect, rules).unwrap();
+            let Some((bottom, turned)) = placed else {
+                assert_eq!(read, None, "case {at} by {rules:?}");
+                continue;
+            };
+            let (bbox, matrix, place) = read.unwrap_or_else(|| panic!("case {at} by {rules:?}"));
+            let wide = if at == 17 { 4_294_967_296.0 } else { 20.0 };
+            assert_eq!(bbox, Rect::new(0.0, bottom, wide, 10.0), "case {at}");
+            let expected = if turned { turn } else { Matrix::IDENTITY };
+            assert_eq!(matrix, expected, "case {at} by {rules:?}");
+            // The header's own, and the box as the matrix turns it placed on
+            // the annotation's.
+            let dict = &store.objects[&form].as_stream().unwrap().dict;
+            let header = FormHeader::read(&store.objects, dict, rules).unwrap();
+            assert_eq!((header.bbox, header.matrix), (Some(bbox), matrix));
+            assert_eq!(matrix.then(place).apply_rect(bbox), rect, "case {at}");
+        }
+    }
+
+    // What the file damaged is none, untold: placed by what's left, or not
+    // at all; what doesn't read for the caller's reason is the error.
+    for rules in [Rules::Pdfium, Rules::Iso] {
+        let through = |failing: ObjectId, why: Why, form: ObjectId| {
+            let objects = pdf_objects::resolve_fn(|id| store.objects.get(&id));
+            struct Failing<R>(R, ObjectId, Why);
+            impl<'o, R: pdf_objects::Resolve<'o>> pdf_objects::Resolve<'o> for &Failing<R> {
+                fn resolve(
+                    &self,
+                    id: ObjectId,
+                ) -> Result<Option<&'o Object>, pdf_objects::Unreadable> {
+                    if id == self.1 {
+                        return Err(pdf_objects::Unreadable::new(id, self.2, "the header"));
+                    }
+                    self.0.resolve(id)
+                }
+            }
+            let failing = Failing(&objects, failing, why);
+            stream_placement_matrix(&failing, form, rect, rules)
+                .map(|placed| placed.map(|(_, matrix, _)| matrix))
+        };
+        assert_eq!(
+            through(turned, Why::Damaged, plain),
+            Ok(Some(Matrix::IDENTITY))
+        );
+        assert_eq!(through(boxed, Why::Damaged, no_box), Ok(None));
+        assert_eq!(through(plain, Why::Damaged, plain), Ok(None));
+        for why in [Why::Locked, Why::Bounds, Why::Capped, Why::Source] {
+            for (failing, form) in [(turned, plain), (boxed, no_box), (plain, plain)] {
+                let error = through(failing, why, form).unwrap_err();
+                assert!(
+                    matches!(&error, Error::Unreadable(unread) if (unread.id, unread.why) == (failing, why)),
+                    "{error:?}"
+                );
+            }
+        }
+    }
+}

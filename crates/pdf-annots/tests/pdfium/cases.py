@@ -294,4 +294,94 @@ def cases():
         kind="annots-flatten-display",
     )
 
+    # 11. An appearance's `/BBox` and `/Matrix` written every way a file might write them:
+    #     too long and too short, with what's no number among them, as no array, upside
+    #     down, by a reference and by a reference to one, and with a whole number past 32
+    #     bits. Each annotation's box is 80 by 40 and its appearance's 20 by 10; a `/Matrix`
+    #     that turns it a quarter starts its path at another corner, and one that slants it
+    #     moves two corners, so what was read of each shows in the path.
+    def headers(name, forms, more=None):
+        annots, objs = [], {10: stream_obj(b"<<", b"0 0 1 1 re f")}
+        for i, (header, body) in enumerate(forms):
+            objs[11 + i] = stream_obj(b"<< /Type /XObject /Subtype /Form " + header, body)
+            annots.append(
+                b"<< /Subtype /Stamp /Rect [100 %d 180 %d] /F 4 /AP << /N %d 0 R >> >>"
+                % (100 + 60 * i, 140 + 60 * i, 11 + i)
+            )
+        objs.update(more or {})
+        add(
+            name,
+            annots=b"[" + b" ".join(annots) + b"]",
+            extra_objs=objs,
+            page_extra=b"/Contents 10 0 R",
+            page_count=1,
+            kind="annots-flatten-display",
+        )
+
+    box = b"/BBox [0 0 20 10] "
+    whole = b"0 0 20 10 re f"
+    headers(
+        "flatten-display-matrix-length-and-numbers",
+        [
+            (box + b"/Matrix [0 1 -1 0 0 0]", whole),
+            (box + b"/Matrix [0 1 -1 0 0 0 9]", whole),
+            (box + b"/Matrix [0 1 -1 0 0]", whole),
+            (box + b"/Matrix [0 1 -1 0 /X 0]", whole),
+            (box + b"/Matrix [0 1 -1 0 null 0]", whole),
+            (box + b"/Matrix [1 0 2 1 0 0]", whole),
+            (box + b"/Matrix [1 0 4294967298 1 0 0]", whole),
+            (box + b"/Matrix 2", whole),
+            (box + b"/Matrix << /A 1 >>", whole),
+        ],
+    )
+    headers(
+        "flatten-display-matrix-references",
+        [
+            (box + b"/Matrix 30 0 R", whole),
+            (box + b"/Matrix 31 0 R", whole),
+            (box + b"/Matrix [1 0 32 0 R 1 0 0]", whole),
+            (box + b"/Matrix [1 0 33 0 R 1 0 0]", whole),
+        ],
+        more={30: b"[0 1 -1 0 0 0]", 31: b"30 0 R", 32: b"2", 33: b"32 0 R"},
+    )
+    half = b"0 0 10 5 re f"
+    headers(
+        "flatten-display-bbox-length-and-numbers",
+        [
+            (b"/BBox [0 5 20 10]", half),
+            (b"/BBox [0 5 20 10 9]", half),
+            (b"/BBox [0 5 20]", half),
+            (b"/BBox [0 /X 20 10]", half),
+            (b"/BBox [0 null 20 10]", half),
+            (b"/BBox [20 10 0 5]", half),
+            (b"/BBox [0 5 4294967296 10]", half),
+            (b"/BBox 7", half),
+            (b"/BBox [0 0 20 10]", half),
+        ],
+    )
+    headers(
+        "flatten-display-bbox-references",
+        [
+            (b"/BBox 30 0 R", half),
+            (b"/BBox 31 0 R", half),
+            (b"/BBox [0 32 0 R 20 10]", half),
+            (b"/BBox [0 33 0 R 20 10]", half),
+        ],
+        more={30: b"[0 5 20 10]", 31: b"30 0 R", 32: b"5", 33: b"32 0 R"},
+    )
+
+    # 12. A number too large for a float, in an appearance's `/Matrix` and in its `/BBox`.
+    #     PDFium keeps the infinity: the matrix places the appearance by NaNs, and the box
+    #     has no width, so nothing shows either way. pdf-annots reads the number as 0, as
+    #     pdf-gfx draws a form by it, so the first is placed turned and the second isn't
+    #     placed (differ.tsv).
+    huge = b"9" * 45 + b".0"
+    headers(
+        "flatten-display-header-not-finite",
+        [
+            (box + b"/Matrix [0 1 -1 0 " + huge + b" 0]", whole),
+            (b"/BBox [0 5 " + huge + b" 10]", half),
+        ],
+    )
+
     return list(ROWS)

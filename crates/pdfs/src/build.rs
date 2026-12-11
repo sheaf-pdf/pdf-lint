@@ -13,12 +13,11 @@ use pdf_fonts::Std14;
 use pdf_objects::limits::Budget;
 use pdf_objects::object::{Data, Stream, Value};
 use pdf_objects::{Dict, Object, ObjectId, dict, text};
-use pdf_semantics::PAGE_DEPTH;
 use pdf_semantics::files::{NewEmbeddedFile, write_embedded};
 use pdf_semantics::info::{self, Info};
 use pdf_semantics::labels::{self, LabelRange};
 use pdf_semantics::outlines::{self, OutlineNode};
-use pdf_semantics::pages::PdfBox;
+use pdf_semantics::pages::{self, Inheritable, PdfBox};
 use pdf_semantics::tree::{names, write_names};
 use pdf_semantics::viewer::{self, CatalogView};
 use pdf_semantics::xmp::{self, Claims, Metadata};
@@ -686,8 +685,10 @@ fn held(doc: &Document, value: Option<&Object>) -> (Option<ObjectId>, Option<Dic
 /// incremental updates remain intact), binding new `/Resources/XObject` entries,
 /// and updating `/Annots`. Its annotations and their appearances are read by
 /// the document's rules ([`Document::rules`]) within `budget`, and the
-/// resources it inherits through as many `/Parent`s as PDFium's page tree is
-/// deep (pdf-semantics' [`PAGE_DEPTH`]), which a `/Parent` that loops stops at.
+/// resources it inherits are what the page tree's walk by those rules gives
+/// the page up its `/Parent`s (pdf-semantics' [`pages::inherited`]): a
+/// `/Resources` that names nothing, or that's null by ISO's rules, is passed
+/// over for the next one up.
 ///
 /// `/Redact` marks stay on the page, undrawn, unless `opts` sets
 /// [`include_redactions`](pdf_annots::FlattenOpts::include_redactions):
@@ -697,8 +698,12 @@ fn held(doc: &Document, value: Option<&Object>) -> (Option<ObjectId>, Option<Dic
 /// # Errors
 ///
 /// [`Error::NoPageTree`] if `page_id` is not a dictionary in `doc`,
-/// [`Error::Annots`] if `plan_flatten` fails, past `budget` among it, or
-/// [`Error::Write`] if deflating the overlay content stream fails.
+/// [`Error::Semantics`] where its `/Parent`s fail the walk ([`pages::Error`]:
+/// a chain deeper than pdf-semantics' [`PAGE_DEPTH`](pdf_semantics::PAGE_DEPTH),
+/// one that loops by PDFium's rules, or an object on it that doesn't read
+/// for the caller's reason), [`Error::Annots`] if `plan_flatten` fails, past
+/// `budget` among it, or [`Error::Write`] if deflating the overlay content
+/// stream fails.
 pub fn flatten_page(
     doc: &mut Document,
     page_id: ObjectId,
@@ -706,10 +711,11 @@ pub fn flatten_page(
     deflate: Deflate,
     budget: &mut Budget,
 ) -> Result<pdf_annots::FlattenPlan, Error> {
+    let rules = doc.rules();
     let plan = {
         let page_dict = doc.get_dict(page_id).ok_or(Error::NoPageTree)?;
-        let res = inherited_resources(doc, page_dict);
-        let rules = doc.rules();
+        let res = pages::inherited(&*doc, page_dict, Inheritable::Resources, rules)?;
+        let res = res.map(|res| res.written);
         pdf_annots::plan_flatten(&*doc, page_dict, Some(page_id), res, rules, opts, budget)?
     };
     if !plan.changed() {
@@ -718,7 +724,8 @@ pub fn flatten_page(
 
     let mut page_res = {
         let page_dict = doc.get_dict(page_id).ok_or(Error::NoPageTree)?;
-        owned(doc, inherited_resources(doc, page_dict))
+        let res = pages::inherited(&*doc, page_dict, Inheritable::Resources, rules)?;
+        owned(doc, res.map(|res| res.written))
     };
     if !plan.xobject_bindings.is_empty() {
         let mut xo = owned(doc, page_res.get(b"XObject"));
@@ -783,21 +790,6 @@ pub fn flatten_page(
         }
     }
     Ok(plan)
-}
-
-/// The `/Resources` `cur` holds, or the nearest of its `/Parent`s' within
-/// [`PAGE_DEPTH`] of it, as PDFium's page tree is read; none past that, a
-/// `/Parent` that loops among it.
-fn inherited_resources<'d>(doc: &'d Document, mut cur: &'d Dict) -> Option<&'d Object> {
-    for _ in 0..PAGE_DEPTH {
-        if let Some(res) = cur.get(b"Resources") {
-            return Some(res);
-        }
-        let parent = cur.get(b"Parent")?;
-        let (_, obj) = doc.dereference(parent)?;
-        cur = obj.as_dict()?;
-    }
-    None
 }
 
 /// `stream`'s data deflated by `deflate`, and `/Filter /FlateDecode`, where

@@ -13,6 +13,7 @@ use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{Dict, Object, ObjectId, Stream, Unreadable, Why, WithStreams, dict};
 use pdf_semantics::pages;
 
+use crate::FormHeader;
 use crate::{
     ActiveColorSpace, BlendState, BoxBorder, BoxBorderStyle, Canvas, Cap, Clip, ClipPart,
     ColorValues, DashPattern, DefaultAppearance, EncodedPage, Error, Fault, FormUse, Forms,
@@ -3471,17 +3472,24 @@ fn unreadable_or_damaged_group_bc_and_tr_do_not_disturb_non_rasterizing_callers(
         |ev| {
             if let crate::Kind::FormBegin(form) = &ev.kind {
                 let group = form.group.as_ref().map(|g| (g.isolated, g.knockout));
-                groups.push((form.form, group));
+                let unread = form.group_unread.map(|unread| (unread.id, unread.why));
+                groups.push((form.form, group, unread));
             }
             ControlFlow::Continue(())
         },
     )
     .expect("auxiliary /Group, /BC, and /TR failures must not fail non-rasterizing callers");
     // A group that doesn't read is none; one whose `/I` and `/K` don't read is
-    // kept, each flag false, as one without them is.
+    // kept, each flag false, as one without them is. Each says why it didn't
+    // read whole, the first object that didn't for the caller's reason, to a
+    // caller that draws by it: the damaged `/I` is none, and isn't that.
+    let capped = Some((capped_id, Why::Capped));
     assert_eq!(
         groups,
-        [(form_id, None), (smask_form_id, Some((false, false)))]
+        [
+            (form_id, None, capped),
+            (smask_form_id, Some((false, false)), capped)
+        ]
     );
     assert!(
         faults.is_empty(),
@@ -6293,4 +6301,267 @@ fn transparency_group_resets_entry_state_and_user_segments_match_ctm() {
     assert_eq!(smp.backdrop.as_ref().unwrap().as_slice().len(), 20);
     assert_eq!(smp.transfer.as_deref(), Some(&Object::from(tr_fn)));
     assert!(user_and_dev_matches);
+}
+
+/// Objects by number, each of `failing` not reading for its reason.
+struct Unread {
+    objects: BTreeMap<ObjectId, Object>,
+    failing: Vec<(ObjectId, Why)>,
+}
+
+impl<'a> pdf_objects::Resolve<'a> for &'a Unread {
+    fn resolve(&self, id: ObjectId) -> Result<Option<&'a Object>, Unreadable> {
+        match self.failing.iter().find(|(failing, _)| *failing == id) {
+            Some((_, why)) => Err(Unreadable::new(id, *why, "the header")),
+            None => Ok(self.objects.get(&id)),
+        }
+    }
+}
+
+fn whole_numbers(values: &[i64]) -> Object {
+    Object::from(values.iter().map(|&n| Object::from(n)).collect::<Vec<_>>())
+}
+
+/// A form's header read alone is the header an interpretation draws the form
+/// by, told as the interpretation tells it: a `/Matrix` whose object the file
+/// damaged is the identity, told once as [`Fault::Damaged`] at that object,
+/// under a sink; the same header with none; and one that doesn't read for the
+/// caller's reason is that error from both, nothing told.
+#[test]
+fn a_forms_header_is_read_as_an_interpretation_reads_it() {
+    let (form_id, matrix_id) = (ObjectId::new(10, 0), ObjectId::new(11, 0));
+    let form = dict! {
+        "Subtype" => Object::name("Form"),
+        "BBox" => whole_numbers(&[0, 0, 10, 5]),
+        "Matrix" => Object::from(matrix_id),
+        "Resources" => dict! {},
+        "OC" => Object::reference(12),
+    };
+    let data = b"0 0 10 5 re f".to_vec();
+    let mut objects = BTreeMap::new();
+    objects.insert(
+        form_id,
+        Object::from(Stream::new(form.clone(), data.clone())),
+    );
+    objects.insert(matrix_id, whole_numbers(&[2, 0, 0, 2, 10, 20]));
+    let resources = Object::from(dict! { "XObject" => dict! { "Fm" => Object::from(form_id) } });
+    let concat = Concat::new(&[&b"/Fm Do"[..]]);
+    let fonts = Fonts::default();
+
+    // What an interpretation shows of the form as it's drawn, what it tells,
+    // and what it fails with; then the header read alone, the same three.
+    let both = |why: Option<Why>| {
+        let unread = Unread {
+            objects: objects.clone(),
+            failing: why.map(|why| (matrix_id, why)).into_iter().collect(),
+        };
+        let streams = WithStreams::new(&unread, |_, _| Ok(data.clone()));
+        let (mut told, mut shown) = (Vec::new(), None);
+        let interpreted = interpret_with(
+            streams,
+            &concat,
+            Some(&resources),
+            &fonts,
+            Opts::default(),
+            &mut Budget::default(),
+            &mut told,
+            |ev| {
+                if let Kind::FormBegin(form) = ev.kind {
+                    shown = Some((form.matrix, form.bbox, form.oc));
+                }
+                ControlFlow::Continue(())
+            },
+        );
+        let interpreted = interpreted.map(|_| shown).map_err(|error| match error {
+            Error::Unreadable(unreadable) => (unreadable.id, unreadable.why),
+            other => panic!("{other:?}"),
+        });
+
+        let mut header_told = Vec::new();
+        let header = FormHeader::read_with(&unread, &form, Rules::Pdfium, &mut header_told);
+        // With no sink, the same header or error.
+        assert_eq!(FormHeader::read(&unread, &form, Rules::Pdfium), header);
+        let header = header
+            .map(|header| {
+                assert!(header.resources.is_some());
+                Some((header.matrix, header.bbox, header.oc))
+            })
+            .map_err(|unreadable| (unreadable.id, unreadable.why));
+        assert_eq!(told, header_told, "{why:?}");
+        assert_eq!(interpreted, header, "{why:?}");
+        (header, told)
+    };
+
+    let bbox = Some(Rect::new(0.0, 0.0, 10.0, 5.0));
+    let oc = Some(ObjectId::new(12, 0));
+    let read = Matrix::new(2.0, 0.0, 0.0, 2.0, 10.0, 20.0);
+    assert_eq!(both(None), (Ok(Some((read, bbox, oc))), vec![]));
+    let damaged = (
+        pdf_objects::fault::Place::new(Some(matrix_id), None),
+        Fault::Damaged { id: matrix_id },
+    );
+    assert_eq!(
+        both(Some(Why::Damaged)),
+        (Ok(Some((Matrix::IDENTITY, bbox, oc))), vec![damaged])
+    );
+    for why in [Why::Locked, Why::Bounds, Why::Capped, Why::Source] {
+        assert_eq!(both(Some(why)), (Err((matrix_id, why)), vec![]));
+    }
+}
+
+/// A form's `/Matrix` and `/BBox`, each written a way a file might, read by
+/// PDFium's rules and by ISO's. PDFium takes a matrix of exactly six and a box
+/// of exactly four, another length the identity and an empty box; follows one
+/// reference, a reference to a reference none; and reads what's no number, a
+/// whole number past 32 bits and a number that isn't finite as 0. ISO 32000-2
+/// has six numbers and four (8.10.2, 7.9.5), a chain of references followed
+/// to each, and anything else is no matrix and no box. Neither tells a fault
+/// of its own, of a chain that loops among them.
+#[test]
+fn a_forms_matrix_and_box_are_read_by_each_rules() {
+    let r = |n: u32| Object::reference(n);
+    let mut objects = BTreeMap::new();
+    let mut put = |n: u32, object: Object| objects.insert(ObjectId::new(n, 0), object);
+    put(20, whole_numbers(&[0, 1, -1, 0, 0, 0]));
+    put(21, r(20));
+    put(22, Object::from(5));
+    put(23, r(22));
+    put(24, whole_numbers(&[0, 0, 20, 10]));
+    put(25, r(24));
+    // A chain that comes back to itself.
+    put(26, r(27));
+    put(27, r(26));
+    put(28, Object::from(Stream::new(dict! {}, Vec::new())));
+    put(29, Object::from(dict! {}));
+    put(30, r(29));
+    let unread = Unread {
+        objects,
+        failing: Vec::new(),
+    };
+    let rotated = Matrix::new(0.0, 1.0, -1.0, 0.0, 0.0, 0.0);
+    let boxed = |a: f32, b: f32, c: f32, d: f32| Some(Rect::new(a, b, c, d));
+    let empty = boxed(0.0, 0.0, 0.0, 0.0);
+    let mixed = |values: Vec<Object>| Object::from(values);
+    let n = |n: i64| Object::from(n);
+    let huge = Object::from(1e39);
+
+    let matrix = |written: Object| {
+        let form = dict! { "Matrix" => written };
+        let mut told = Vec::new();
+        let read = |rules, told: &mut Vec<_>| {
+            let header = FormHeader::read_with(&unread, &form, rules, told).unwrap();
+            assert_eq!(header.bbox, None);
+            header.matrix
+        };
+        let read = (read(Rules::Pdfium, &mut told), read(Rules::Iso, &mut told));
+        assert_eq!(told, []);
+        read
+    };
+    let identity = Matrix::IDENTITY;
+    assert_eq!(
+        matrix(whole_numbers(&[0, 1, -1, 0, 0, 0])),
+        (rotated, rotated)
+    );
+    // Too long, too short.
+    assert_eq!(
+        matrix(whole_numbers(&[0, 1, -1, 0, 0, 0, 9])),
+        (identity, identity)
+    );
+    assert_eq!(
+        matrix(whole_numbers(&[0, 1, -1, 0, 0])),
+        (identity, identity)
+    );
+    // An element that's no number.
+    let named = mixed(vec![n(0), n(1), n(-1), n(0), Object::name("X"), n(7)]);
+    let zeroed = Matrix::new(0.0, 1.0, -1.0, 0.0, 0.0, 7.0);
+    assert_eq!(matrix(named), (zeroed, identity));
+    let null = mixed(vec![n(0), n(1), n(-1), n(0), Object::null(), n(7)]);
+    assert_eq!(matrix(null), (zeroed, identity));
+    // No array.
+    assert_eq!(matrix(n(2)), (identity, identity));
+    assert_eq!(matrix(Object::from(dict! {})), (identity, identity));
+    // By reference, and by a reference to one; an element so.
+    assert_eq!(matrix(r(20)), (rotated, rotated));
+    assert_eq!(matrix(r(21)), (identity, rotated));
+    let moved = Matrix::new(0.0, 1.0, -1.0, 0.0, 5.0, 7.0);
+    let by_reference = |at: u32| mixed(vec![n(0), n(1), n(-1), n(0), r(at), n(7)]);
+    assert_eq!(matrix(by_reference(22)), (moved, moved));
+    assert_eq!(matrix(by_reference(23)), (zeroed, moved));
+    assert_eq!(matrix(by_reference(26)), (zeroed, identity));
+    assert_eq!(matrix(r(26)), (identity, identity));
+    assert_eq!(matrix(by_reference(99)), (zeroed, identity));
+    // A number that isn't finite as a float, and a whole one past 32 bits.
+    let not_finite = mixed(vec![n(0), n(1), n(-1), n(0), huge.clone(), n(7)]);
+    assert_eq!(matrix(not_finite), (zeroed, identity));
+    let past_32 = mixed(vec![n(0), n(1), n(-1), n(0), n(1 << 32), n(7)]);
+    let as_written = Matrix::new(0.0, 1.0, -1.0, 0.0, 4_294_967_296.0, 7.0);
+    assert_eq!(matrix(past_32), (zeroed, as_written));
+
+    let bbox = |written: Object| {
+        let form = dict! { "BBox" => written };
+        let mut told = Vec::new();
+        let read = |rules, told: &mut Vec<_>| {
+            let header = FormHeader::read_with(&unread, &form, rules, told).unwrap();
+            assert_eq!(header.matrix, Matrix::IDENTITY);
+            header.bbox
+        };
+        let read = (read(Rules::Pdfium, &mut told), read(Rules::Iso, &mut told));
+        assert_eq!(told, []);
+        read
+    };
+    let whole = boxed(0.0, 0.0, 20.0, 10.0);
+    assert_eq!(bbox(whole_numbers(&[0, 0, 20, 10])), (whole, whole));
+    // Written upside down, its corners are put in order.
+    assert_eq!(bbox(whole_numbers(&[20, 10, 0, 0])), (whole, whole));
+    // Too long, too short: PDFium's is an empty box, not none.
+    assert_eq!(bbox(whole_numbers(&[0, 0, 20, 10, 9])), (empty, None));
+    assert_eq!(bbox(whole_numbers(&[0, 0, 20])), (empty, None));
+    // An element that's no number.
+    let named = mixed(vec![n(0), Object::name("X"), n(20), n(10)]);
+    assert_eq!(bbox(named), (whole, None));
+    // No array.
+    assert_eq!(bbox(n(7)), (None, None));
+    // By reference, and by a reference to one; an element so.
+    assert_eq!(bbox(r(24)), (whole, whole));
+    assert_eq!(bbox(r(25)), (None, whole));
+    let by_reference = |at: u32| mixed(vec![n(0), r(at), n(20), n(10)]);
+    let raised = boxed(0.0, 5.0, 20.0, 10.0);
+    assert_eq!(bbox(by_reference(22)), (raised, raised));
+    assert_eq!(bbox(by_reference(23)), (whole, raised));
+    assert_eq!(bbox(by_reference(26)), (whole, None));
+    // A number that isn't finite as a float, and a whole one past 32 bits.
+    let not_finite = mixed(vec![n(0), n(0), huge, n(10)]);
+    assert_eq!(bbox(not_finite), (boxed(0.0, 0.0, 0.0, 10.0), None));
+    let past_32 = mixed(vec![n(0), n(0), n(1 << 32), n(10)]);
+    assert_eq!(
+        bbox(past_32),
+        (
+            boxed(0.0, 0.0, 0.0, 10.0),
+            boxed(0.0, 0.0, 4_294_967_296.0, 10.0)
+        )
+    );
+
+    // `/Resources`: a dictionary, by one reference under PDFium's rules and by
+    // a chain under ISO's; a stream's is none under both. As written.
+    let resources = |written: Object| {
+        let form = dict! { "Resources" => written.clone() };
+        let read = |rules| {
+            let header = FormHeader::read(&unread, &form, rules).unwrap();
+            assert!(header.resources.is_none_or(|kept| *kept == written));
+            header.resources.is_some()
+        };
+        (read(Rules::Pdfium), read(Rules::Iso))
+    };
+    assert_eq!(resources(Object::from(dict! {})), (true, true));
+    assert_eq!(resources(r(29)), (true, true));
+    assert_eq!(resources(r(30)), (false, true));
+    assert_eq!(resources(r(28)), (false, false));
+    assert_eq!(resources(r(26)), (false, false));
+    assert_eq!(resources(n(1)), (false, false));
+    // `/OC`: a reference alone.
+    let form = dict! { "OC" => r(29) };
+    for rules in [Rules::Pdfium, Rules::Iso] {
+        let header = FormHeader::read(&unread, &form, rules).unwrap();
+        assert_eq!(header.oc, Some(ObjectId::new(29, 0)));
+    }
 }

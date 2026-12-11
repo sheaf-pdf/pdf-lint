@@ -36,9 +36,16 @@
 //!    synthesizer succeeds, keeping the font for the form's default resources
 //!    (`BuiltAnnot::da_font`) where the defaults keep none, and in a font that
 //!    can't draw the text the error leaves nothing built.
+//! 10. An appearance is placed by its form's header: what
+//!     `stream_placement_matrix` gives is the box and matrix
+//!     `pdf_gfx::FormHeader::read` reads of the stream by the same rules, and
+//!     `placement_matrix` of them, finite and of a box with a width and a
+//!     height; none where the header has no box or that gives none; and an
+//!     error only where the header's read is one.
 
 use std::collections::BTreeMap;
 
+use pdf_gfx::{FormHeader, Rect};
 use pdf_objects::limits::{Bounds, Budget};
 use pdf_objects::parse::Parser;
 use pdf_objects::pdf_tokenizer::Rules;
@@ -47,7 +54,9 @@ use pdf_semantics::dest::DestTable;
 use pdf_semantics::pages;
 
 use crate::annot::{Annot, page_annots, page_annots_with, page_tabs};
-use crate::ap::{AppearanceEntry, AppearanceMode, Appearances, stream_placement_matrix};
+use crate::ap::{
+    AppearanceEntry, AppearanceMode, Appearances, placement_matrix, stream_placement_matrix,
+};
 use crate::build::{AnnotMut, BuiltAnnot};
 use crate::flatten::{FlattenOpts, FlattenTarget, plan_flatten};
 use crate::replies::resolve_threads;
@@ -72,6 +81,11 @@ pub const SEEDS: &[&[u8]] = &[
     b"<< /Annots [1 0 R] >>\xff<< /Type /Catalog >>\xff<< /Subtype /Redact /Rect [100 500 300 540] /C [0 0 1] /IC [0.5] /QuadPoints [100 540 200 540 100 520 200 520 210 502 290 506 285 526 205 521] /OverlayText (b\\(5\\)) /Repeat true /DA (/Helv 6 Tf 1 g) /Q 1 >>",
     b"<< /Annots [1 0 R 2 0 R 3 0 R] >>\xff<< /Type /Catalog >>\xff<< /Subtype /Redact /Rect [10 10 80 30] /Popup 2 0 R /OverlayText (\\251 x) /Repeat true /RO 4 0 R /AP << /N 4 0 R >> >>\xff<< /Subtype /Popup /Rect [90 10 190 60] /Parent 1 0 R /Open true >>\xff<< /Subtype /FreeText /Rect [50 50 200 100] /DA (/Helv 0 Tf 0 g) /Contents (Caf\\351 \\(1\\)) /Q 2 >>\xff<< /Subtype /Form /BBox [0 0 70 20] >>\nstream\n0 g 0 0 70 20 re f",
     b"<< /Annots [1 0 R 2 0 R 3 0 R] >>\xff<< /Type /Catalog >>\xff<< /Subtype /Widget /Rect [10 10 30 30] /FT /Btn /MK << /R 90 /BC [1 0 0] /BG [0.9] /CA (4) /AC (8) /I 4 0 R /IF << /SW /A >> >> /AS /Yes /AP << /N << /Yes 4 0 R /Off 5 0 R >> /D << /Yes 4 0 R >> >> /BS << /W 2 /S /B >> >>\xff<< /Subtype /Widget /Rect [40 10 60 30] /MK 6 0 R /AP 7 0 R /AS /Off /Border [0 0 1 [2 1]] >>\xff<< /Subtype /Widget /Rect [70 10 90 30] /AP << /N 4 0 R /D 5 0 R >> /BE << /S /C /I 1 >> >>\xff<< /Subtype /Form /BBox [0 0 20 20] >>\nstream\n0 g 0 0 20 20 re f\xff<< /Subtype /Form /BBox [0 0 20 20] >>\nstream\n1 g 0 0 20 20 re f\xff<< /CA (l) /I 4 0 R >>\xff<< /N << /On 4 0 R /Off 5 0 R >> /R 4 0 R >>",
+    // Two appearances whose headers a reader might take otherwise: a box by
+    // reference and a matrix of seven with a name in it; a box upside down
+    // with a corner by a reference to a reference, and a matrix with a number
+    // by reference.
+    b"<< /Annots [1 0 R 2 0 R] >>\xff<< /Type /Catalog >>\xff<< /Subtype /Stamp /Rect [10 10 90 50] /AP << /N 3 0 R >> >>\xff<< /Subtype /Square /Rect [10 60 90 100] /AP << /N 4 0 R >> >>\xff<< /Subtype /Form /BBox 5 0 R /Matrix [0 1 -1 0 /X 6 0 R 9] >>\nstream\n0 0 20 10 re f\xff<< /Subtype /Form /BBox [20 10 0 6 0 R] /Matrix [1 0 7 0 R 1 0 0] >>\nstream\n0 0 20 10 re f\xff[0 0 20 10]\xff7 0 R\xff2",
 ];
 
 /// Runs annotation, destination, action, and reply-thread checks over an
@@ -155,7 +169,7 @@ pub fn check(data: &[u8]) {
                 if let Some(ap) = a.appearances()
                     && let Some(sid) = ap.stream(AppearanceMode::Normal, false, false)
                 {
-                    let _ = stream_placement_matrix(&map, sid, a.rect(), rules);
+                    placed_by_its_header(&map, sid, a.rect(), rules);
                 }
                 let syn = synth_annot(a);
                 if let Some(syn) = &syn {
@@ -423,6 +437,13 @@ pub fn over<'o, R: Resolve<'o> + Copy>(objects: R, trailer: &'o Dict) {
             &mut bounds.budget(),
         );
         if let Ok(annots) = p1 {
+            for a in &annots {
+                if let Some(ap) = a.appearances()
+                    && let Some(sid) = ap.stream(AppearanceMode::Normal, false, false)
+                {
+                    placed_by_its_header(objects, sid, a.rect(), Rules::Pdfium);
+                }
+            }
             let _ = resolve_threads(&annots, &mut ());
             if let Some(dt) = &dests {
                 for a in &annots {
@@ -434,6 +455,39 @@ pub fn over<'o, R: Resolve<'o> + Copy>(objects: R, trailer: &'o Dict) {
                 }
             }
         }
+    }
+}
+
+/// What [`stream_placement_matrix`] gives the appearance stream `stream` on
+/// `rect` by `rules` is its form's header's
+/// ([`FormHeader::read`](pdf_gfx::FormHeader::read), the reader the form is
+/// drawn by): the header's box and matrix and [`placement_matrix`] of them,
+/// which is finite; none where the header has no box or they give no
+/// placement; and an error exactly where the header's read is one, the same.
+/// Nothing is held of a stream reached through a chain of references, or not
+/// at all.
+fn placed_by_its_header<'o, R: Resolve<'o> + Copy>(
+    objects: R,
+    stream: ObjectId,
+    rect: Rect,
+    rules: Rules,
+) {
+    let placed = stream_placement_matrix(objects, stream, rect, rules);
+    let form = objects.resolve(stream).ok().flatten();
+    let Some(form) = form.and_then(Object::as_stream) else {
+        return;
+    };
+    match (placed, FormHeader::read(objects, &form.dict, rules)) {
+        (Ok(placed), Ok(header)) => {
+            let by_header = header.bbox.and_then(|bbox| {
+                let place = placement_matrix(bbox, header.matrix, rect)?;
+                Some((bbox, header.matrix, place))
+            });
+            assert_eq!(placed, by_header, "{rules:?}");
+            assert!(placed.is_none_or(|(_, _, place)| place.is_finite()));
+        }
+        (Err(crate::Error::Unreadable(placed)), Err(header)) => assert_eq!(placed, header),
+        (placed, header) => panic!("placed {placed:?} by the header {header:?}"),
     }
 }
 

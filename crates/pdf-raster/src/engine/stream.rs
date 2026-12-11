@@ -233,6 +233,12 @@ impl StreamState {
                     });
                     return Ok(());
                 }
+                // The form's group, which the interpretation reads quietly, as
+                // only drawing reads it: drawn by it, it fails the render where
+                // it doesn't read for the caller's reason, as a page's does.
+                if let Some(unreadable) = form_use.group_unread {
+                    return Err(Error::Unreadable(unreadable.clone()));
+                }
 
                 sync_soft_mask(
                     ctx,

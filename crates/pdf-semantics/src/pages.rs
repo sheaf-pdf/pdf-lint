@@ -185,6 +185,84 @@ pub(crate) fn counted_under<'o, R: Resolve<'o>>(
     }
 }
 
+/// One inheritable attribute of the page whose dictionary is `page`, as
+/// [`pages`] by `rules` gives that page ([`Page::attribute`]): its own, else
+/// the nearest on its `/Parent` chain, none where neither has it; for a caller
+/// that has a page's dictionary and no table. The chain is climbed whether or
+/// not the page has the attribute itself, as the walk climbs it, so what
+/// fails the walk there fails this. It tells nothing: what [`pages`] tells a
+/// sink of a `/Parent` chain is the walk's to tell.
+///
+/// It's the walk's own climb, begun at this page. Where a chain loops, which
+/// ISO's rules end at the node met again, the walk gives a page what it found
+/// climbing from the first page it met under a node they share, so the two
+/// can differ there; and a chain of exactly as many nodes as the cap whose
+/// top names something more is too deep here, where a walk that came to its
+/// top by a shorter chain first never looked past it.
+///
+/// ```
+/// use pdf_objects::pdf_tokenizer::Rules;
+/// use pdf_objects::{Object, ObjectId, dict, resolve_fn};
+/// use pdf_semantics::pages::{Inheritable, Origin, inherited};
+///
+/// let node = Object::from(dict! {
+///     "Type" => Object::name("Pages"),
+///     "Rotate" => 90,
+///     "Resources" => dict! {},
+/// });
+/// let page = dict! { "Type" => Object::name("Page"), "Parent" => Object::reference(2) };
+/// let objects = resolve_fn(|id: ObjectId| (id.number == 2).then_some(&node));
+///
+/// let rotate = inherited(&objects, &page, Inheritable::Rotate, Rules::Iso).unwrap().unwrap();
+/// assert_eq!(rotate.value.as_integer(), Some(90));
+/// assert_eq!(rotate.origin, Origin::Ancestor(Some(ObjectId::new(2, 0))));
+/// assert!(inherited(&objects, &page, Inheritable::CropBox, Rules::Iso).unwrap().is_none());
+/// ```
+///
+/// # Errors
+///
+/// As [`pages`] fails on a page's `/Parent` chain: [`Error::TooDeep`] for one
+/// of more nodes than [`PAGE_DEPTH`](crate::PAGE_DEPTH); by PDFium's rules
+/// [`Error::ParentLoop`] for one that comes back to itself, where ISO's
+/// stop at the node met again; and [`Error::Unreadable`] for an object on the
+/// way that doesn't read for the reader's own reason, or a chain of
+/// references too long to follow. An attribute other than `attribute` isn't
+/// read, so one that doesn't read fails nothing here.
+pub fn inherited<'o, R: Resolve<'o>>(
+    objects: R,
+    page: &'o Dict,
+    attribute: Inheritable,
+    rules: Rules,
+) -> Result<Option<Attribute<'o>>, Error> {
+    inherited_under(objects, page, attribute, rules, &Caps::DEFAULT)
+}
+
+/// [`inherited`], under `caps`.
+pub(crate) fn inherited_under<'o, R: Resolve<'o>>(
+    objects: R,
+    page: &'o Dict,
+    attribute: Inheritable,
+    rules: Rules,
+    caps: &Caps,
+) -> Result<Option<Attribute<'o>>, Error> {
+    let mut untold = ();
+    let mut walk = Walk::new(objects, rules, caps, &mut untold);
+    walk.only = Some(attribute);
+    // In the walk's order: up the chain, then the page's own.
+    let up = match page.get(b"Parent") {
+        Some(parent) => walk.inherited(parent)?,
+        None => None,
+    };
+    Ok(match walk.found(page, attribute.key().as_bytes())? {
+        Some((written, value)) => Some(Attribute {
+            written,
+            value,
+            origin: Origin::Own,
+        }),
+        None => up.and_then(|up| up.attributes[attribute as usize]),
+    })
+}
+
 /// The tree at `catalog`'s `/Pages` walked by `rules`, as [`pages`] walks
 /// it, but by PDFium's rules a walk that found no page under the root.
 fn walked<'o, 'r, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
@@ -194,21 +272,7 @@ fn walked<'o, 'r, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     caps: &Caps,
     sink: &'r mut S,
 ) -> Result<Walk<'o, 'r, R, S>, Error> {
-    let mut walk = Walk {
-        objects,
-        sink,
-        caps: *caps,
-        pdfium: matches!(rules, Rules::Pdfium),
-        count: None,
-        nodes: HashMap::new(),
-        listed: HashMap::new(),
-        counted_as_pages: HashSet::new(),
-        seen_nodes: HashSet::new(),
-        pages: Vec::new(),
-        visits: 0,
-        kids_looked_at: 0,
-        object: None,
-    };
+    let mut walk = Walk::new(objects, rules, caps, sink);
     walk.table(catalog)?;
     Ok(walk)
 }
@@ -903,9 +967,33 @@ struct Walk<'o, 'r, R, S: ?Sized> {
     kids_looked_at: usize,
     /// The numbered object what's being read is in.
     object: Option<ObjectId>,
+    /// The one attribute a node on a `/Parent` chain is read for, where the
+    /// walk is a lookup of it ([`inherited`](fn@inherited)): the others
+    /// aren't read. None for a walk of the tree, which reads all four.
+    only: Option<Inheritable>,
 }
 
-impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Walk<'o, '_, R, S> {
+impl<'o, 'r, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Walk<'o, 'r, R, S> {
+    /// A walk that has been nowhere yet.
+    fn new(objects: R, rules: Rules, caps: &Caps, sink: &'r mut S) -> Self {
+        Walk {
+            objects,
+            sink,
+            caps: *caps,
+            pdfium: matches!(rules, Rules::Pdfium),
+            count: None,
+            nodes: HashMap::new(),
+            listed: HashMap::new(),
+            counted_as_pages: HashSet::new(),
+            seen_nodes: HashSet::new(),
+            pages: Vec::new(),
+            visits: 0,
+            kids_looked_at: 0,
+            object: None,
+            only: None,
+        }
+    }
+
     /// How many references to follow: `pdfium`'s number by PDFium's rules, and
     /// any by ISO's.
     fn hops(&self, pdfium: usize) -> usize {
@@ -1461,6 +1549,9 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Walk<'o, '_, R, S> {
             }
             let mut attributes = [None; 4];
             for (i, key) in KEYS.iter().enumerate() {
+                if self.only.is_some_and(|only| only as usize != i) {
+                    continue;
+                }
                 attributes[i] = match self.found(dict, key.as_bytes())? {
                     Some((written, value)) => Some(Attribute {
                         written,

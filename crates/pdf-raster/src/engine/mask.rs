@@ -4,7 +4,9 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use pdf_content_streams::{Concat, FillRule};
-use pdf_gfx::{Matrix, Rect, SoftMask, SoftMaskKind, SoftMaskParams, State, TransparencyGroup};
+use pdf_gfx::{
+    FormHeader, Matrix, SoftMask, SoftMaskKind, SoftMaskParams, State, TransparencyGroup,
+};
 use pdf_objects::fault::{Place, Sink};
 use pdf_objects::{Object, ObjectId, Resolve, Streams};
 use vello_cpu::Mask;
@@ -14,7 +16,6 @@ use crate::engine::stream::render_stream_into;
 use crate::engine::{Decoded, RenderCtx, RenderState, check_cancelled, rect_to_segs};
 use crate::error::Error;
 use crate::fault::Fault;
-use crate::paint::{dict_float4, dict_matrix};
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum TransferKey {
@@ -235,17 +236,20 @@ where
         Err(e) => return Err(e.into()),
     };
 
-    let form_matrix = dict_matrix(objects, dict, b"Matrix")?.unwrap_or(Matrix::IDENTITY);
+    // The group is a Form XObject, placed and clipped by its header as a form
+    // a `Do` draws is, by the render's rules: PDFium reads the two through the
+    // same accessors. What the file damaged in it is none, untold, as before.
+    let header = FormHeader::read(objects, dict, opts.rules)?;
     let smask_ctm = params.map_or(Matrix::IDENTITY, |p| p.ctm);
     // ISO 32000-2 §11.6.5.1: the soft-mask transparency group's coordinate
     // space maps via its `/Matrix` into the user space active when `gs` set the
     // soft mask (`smask_ctm`), then onto device pixels (`page_to_device`).
-    let mask_transform = form_matrix.then(smask_ctm).then(page_to_device);
+    let mask_transform = header.matrix.then(smask_ctm).then(page_to_device);
     if !mask_transform.is_finite() || mask_transform.determinant() == 0.0 {
         return Ok(None);
     }
 
-    let form_bbox = dict_float4(objects, dict, b"BBox")?.map(|[a, b, c, d]| Rect::new(a, b, c, d));
+    let form_bbox = header.bbox;
     let form_res = dict.get(b"Resources");
     let group_meta = TransparencyGroup::from_dict(objects, dict)?;
     let backdrop = params

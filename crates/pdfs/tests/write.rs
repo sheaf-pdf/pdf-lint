@@ -1098,9 +1098,11 @@ fn an_outline_that_loops_is_written_without_hanging() {
 
 /// Files whose page trees loop, which the reader refuses as PDFium does,
 /// edited: one whose root's kid has the root for its kid, and one whose
-/// page's `/Parent`s go round. Its page is flattened by its number, none of
-/// the resources it'd inherit found, as `/Parent`s are followed only as deep
-/// as a page tree goes; a page is added under its root; and it's saved
+/// page's `/Parent`s go round. Its page is flattened by its number: under
+/// the first, its `/Parent` the root, none of the resources it'd inherit
+/// found; under the second, the walk's error, as the page tree's walk gives
+/// a page what it inherits and fails on a `/Parent` chain that loops, the
+/// page left as it was. A page is added under its root; and it's saved
 /// whole, linearized and as an update, each returning: the whole and the
 /// update written, the loop kept as it was and refused again, and the
 /// linearized refused, as a page tree that loops can't be laid out.
@@ -1162,12 +1164,23 @@ fn a_page_tree_that_loops_is_written_without_hanging() {
             Err(Error::Semantics(pdfs::pdf_semantics::Error::Pages(_)))
         ));
 
-        let plan = doc.flatten_page(page, FlattenOpts::DEFAULT).unwrap();
-        assert_eq!((plan.drawn_count, plan.removed_count), (1, 1));
-        let resources = doc.structure().get_dict(page).unwrap().get(b"Resources");
-        let resources = resources.and_then(Object::as_dict).unwrap();
-        let keys: Vec<_> = resources.iter().map(|(key, _)| key.to_vec()).collect();
-        assert_eq!(keys, [b"XObject".to_vec()]);
+        let flattened = doc.flatten_page(page, FlattenOpts::DEFAULT);
+        let dict = doc.structure().get_dict(page).unwrap();
+        if refusal == pages::Error::ParentLoop {
+            match flattened.unwrap_err() {
+                Error::Semantics(pdfs::pdf_semantics::Error::Pages(error)) => {
+                    assert_eq!(error, refusal);
+                }
+                other => panic!("{other:?}"),
+            }
+            assert!(!dict.has(b"Resources") && dict.has(b"Annots"));
+        } else {
+            let plan = flattened.unwrap();
+            assert_eq!((plan.drawn_count, plan.removed_count), (1, 1));
+            let resources = dict.get(b"Resources").and_then(Object::as_dict).unwrap();
+            let keys: Vec<_> = resources.iter().map(|(key, _)| key.to_vec()).collect();
+            assert_eq!(keys, [b"XObject".to_vec()]);
+        }
 
         doc.add_page(LETTER);
         let [whole, linearized, update] = saved_three_ways(&file, &mut doc);
@@ -1233,6 +1246,58 @@ fn a_flattened_page_keeps_what_it_inherits_from_far_up() {
     assert!(resources.has(b"XObject"));
     let saved = doc.to_bytes().unwrap();
     assert_eq!(read_texts(&saved), ["deep"]);
+}
+
+/// A page's `/Resources` that names nothing is passed over for its
+/// `/Parent`'s, by PDFium's rules and by ISO's, as the page tree's walk
+/// passes it over; a null one is by ISO's, where PDFium's walk takes it for
+/// the page's own, which is nothing. The page flattened keeps the fonts its
+/// root gives where the walk gives them, beside the appearance drawn.
+#[test]
+fn a_flattened_page_inherits_past_resources_that_name_nothing() {
+    use pdfs::Options;
+    use pdfs::annots::FlattenOpts;
+    use pdfs::pdf_tokenizer::Rules;
+
+    for (own, rules, inherits) in [
+        (r(99), Rules::Pdfium, true),
+        (r(99), Rules::Iso, true),
+        (Object::null(), Rules::Pdfium, false),
+        (Object::null(), Rules::Iso, true),
+    ] {
+        let root = dict! {
+            "Type" => Object::name("Pages"), "Kids" => vec![r(3)], "Count" => 1,
+            "MediaBox" => letter(), "Resources" => dict! { "Font" => dict! { "F1" => r(9) } },
+        };
+        let page = dict! {
+            "Type" => Object::name("Page"), "Parent" => r(2), "Resources" => own,
+            "Contents" => r(10), "Annots" => vec![r(11)],
+        };
+        let mut objects = vec![
+            (
+                1,
+                Body::from(dict! { "Type" => Object::name("Catalog"), "Pages" => r(2) }),
+            ),
+            (2, Body::from(root)),
+            (3, Body::from(page)),
+            (9, Body::from(Std14::Courier.dict())),
+            (10, Body::stream(dict! {}, b"BT /F1 9 Tf (x) Tj ET")),
+        ];
+        objects.extend(square_annotation());
+        let file = fixture::file("1.7", &objects, dict! { "Root" => r(1) }, Xref::Table);
+
+        let mut options = Options::DEFAULT;
+        options.rules = rules;
+        let pdf = options.from_bytes(&file[..]).unwrap();
+        let mut doc = pdf.edit().unwrap();
+        let page = ObjectId::new(3, 0);
+        let plan = doc.flatten_page(page, FlattenOpts::DEFAULT).unwrap();
+        assert_eq!((plan.drawn_count, plan.removed_count), (1, 1));
+        let resources = doc.structure().get_dict(page).unwrap().get(b"Resources");
+        let resources = resources.and_then(Object::as_dict).unwrap();
+        assert_eq!(resources.has(b"Font"), inherits, "{rules:?}");
+        assert!(resources.has(b"XObject"));
+    }
 }
 
 /// A page's box that isn't finite is written as the content writer writes

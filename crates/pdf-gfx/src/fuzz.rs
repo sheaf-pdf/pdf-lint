@@ -46,6 +46,12 @@
 //! 9. Words: every fault told, by `interpret_with`, `encode_with` or
 //!    `DefaultAppearance::parse_with`, says one line, no control character or
 //!    direction mark in it (`one_line`).
+//! 10. A form's header: for each form an interpretation draws,
+//!     `FormHeader::read` by PDFium's rules over its stream's dictionary reads,
+//!     and gives the matrix, box and `/OC` the interpretation shows it by; its
+//!     group is what `TransparencyGroup::from_dict` reads, or why that
+//!     didn't; and by either rules the header reads the same whatever its
+//!     sink.
 
 use std::collections::BTreeMap;
 use std::ops::ControlFlow;
@@ -68,6 +74,7 @@ use crate::fault::Fault;
 use crate::geom::{Matrix, PageGeom, Rect};
 use crate::interp::{Event, Forms, Kind, Opts, Wants, interpret, interpret_with};
 use crate::path::Seg;
+use crate::xobject::{FormHeader, FormUse, TransparencyGroup};
 
 /// Built-in seed inputs exercising paths, text operators, Form XObjects, inline
 /// images, and marked content for unit tests and `just fuzz gfx`.
@@ -96,6 +103,11 @@ pub const SEEDS: &[&[u8]] = &[
     // Eight letters Helvetica draws in eight comb cells, and past them a
     // letter only Symbol draws.
     b"abcdefgh\xce\xb1",
+    // Two forms whose headers a reader might take otherwise: a box by a
+    // reference to an array with a number by reference, a matrix with a name
+    // in it, a group whose flag is a number; and a box of five and a matrix
+    // of seven.
+    b"/Fm1 Do 2 0 0 2 5 5 cm /Fm2 Do\xff<< /XObject << /Fm1 1 0 R /Fm2 3 0 R >> >>\xff<< /Subtype /Form /BBox 2 0 R /Matrix [0 1 -1 0 /X 4 0 R] /Group << /S /Transparency /I 4 0 R /K true >> >>\nstream\n0 0 20 20 re S\xff[0 0 40 4 0 R]\xff<< /Subtype /Form /BBox [40 40 0 0 9] /Matrix [2 0 0 2 0 0 1] /OC 4 0 R >>\nstream\n0 0 5 5 re f\xff7",
     b"1 Tw 2 Tc /Fm1 Do 5 Tw 6 Tc /Fm1 Do\xff<< /XObject << /Fm1 1 0 R >> /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >>\xff<< /Subtype /Form /BBox [0 0 80 80] >>\nstream\nBT /F1 10 Tf 1e39 0 (Hi) \" ET",
 ];
 
@@ -181,6 +193,9 @@ pub fn check(data: &[u8]) {
         Opts::default(),
         &mut spent_all,
         |ev| {
+            if let Kind::FormBegin(shown) = &ev.kind {
+                check_form_header(streams, shown, ev.state.ctm);
+            }
             if let Some(snap) = snapshot(&ev) {
                 events_before.push(snap);
             }
@@ -296,6 +311,34 @@ pub fn check(data: &[u8]) {
                 }
             }
         }
+    }
+}
+
+/// Holds the header of the form an interpretation shows as `shown`, drawn
+/// under `ctm`, read alone, to what's shown: its matrix, box and `/OC` by
+/// PDFium's rules, which reads where the interpretation read it; its group
+/// what [`TransparencyGroup::from_dict`] reads, or why that didn't; and by
+/// either rules the same header whatever its sink, each fault one line.
+fn check_form_header<'o, R: Resolve<'o> + Copy>(objects: R, shown: &FormUse<'_>, ctm: Matrix) {
+    let form = objects.resolve(shown.form).ok().flatten();
+    let form = form.and_then(Object::as_stream);
+    let dict = &form.expect("a form drawn is a stream").dict;
+    for rules in [Rules::Pdfium, Rules::Iso] {
+        let mut told = Vec::new();
+        let header = FormHeader::read_with(objects, dict, rules, &mut told);
+        assert_eq!(FormHeader::read(objects, dict, rules), header);
+        for (_, fault) in &told {
+            one_line(&fault.to_string());
+        }
+        if matches!(rules, Rules::Pdfium) {
+            let header = header.expect("the header an interpretation read reads");
+            assert_eq!(shown.matrix, header.matrix.then(ctm));
+            assert_eq!((shown.bbox, shown.oc), (header.bbox, header.oc));
+        }
+    }
+    match TransparencyGroup::from_dict(objects, dict) {
+        Ok(group) => assert_eq!((shown.group, shown.group_unread), (group, None)),
+        Err(unreadable) => assert_eq!(shown.group_unread, Some(&unreadable)),
     }
 }
 
@@ -953,7 +996,12 @@ where
             &fonts,
             Opts::default(),
             &mut BOUNDS.budget(),
-            |_| ControlFlow::Continue(()),
+            |ev| {
+                if let Kind::FormBegin(shown) = &ev.kind {
+                    check_form_header(streams, shown, ev.state.ctm);
+                }
+                ControlFlow::Continue(())
+            },
         );
         let mut faults = Vec::new();
         let r2 = interpret_with(
