@@ -1019,7 +1019,8 @@ def programs():
     font("tt-codes", b"TrueType", b"FontFile2", tt, given, s=b"(ABCDg \x01)")
     font("cff-codes", b"Type1", b"FontFile3", cff, given, s=b"(ABDg \x01)")
     font("t1-codes", b"Type1", b"FontFile", t1, given, s=b"(ABDg \x01)")
-    # A charstring within read-fonts' million operations and past them; FreeType has none.
+    # A charstring within a million operations and one past them: PDFium draws both. It
+    # stops at 20,000,000 numbers and operators (the `cff-draw-operations-*` cases).
     font("cff-operations-within", b"Type1", b"FontFile3", program("cff-moving-6"), given)
     font("cff-operations-past", b"Type1", b"FontFile3", program("cff-moving-7"), given)
     # A glyph past the program, by a code made a glyph where it has no charmap: what FreeType
@@ -1554,13 +1555,13 @@ def cff_draw():
     box = b"/FontBBox [0 -200 700 800] /Ascent 800 /Descent -200 "
     probes = [
         ("operators", "given", 17),
-        ("path", "given", 13),
-        ("arguments", "given", 28),
+        ("path", "given", 17),
+        ("arguments", "given", 31),
         ("widths", "own", 29),
         ("stack", "given", 18),
-        ("numbers", "given", 45),
+        ("numbers", "given", 49),
         ("arithmetic", "given", 6),
-        ("subrs", "given", 23),
+        ("subrs", "given", 25),
         ("no-subrs", "given", 3),
         ("nesting", "given", 6),
         ("bias", "given", 7),

@@ -448,9 +448,10 @@ pub enum Refusal {
     /// `vhcurveto`; no two left after `rcurveline`'s curves of six; for
     /// `rlinecurve` an odd count, or one to five; fewer than a flex draws
     /// by (`flex` 12, `hflex` 7, `hflex1` 9, `flex1` 11); and two or three
-    /// for `endchar`. Every other count a pattern doesn't take is read
-    /// past ([`Fault::Arguments`](crate::Fault::Arguments)). Placed at the
-    /// operator.
+    /// for `endchar`, or left where a glyph's program ends without one.
+    /// Every other count a pattern doesn't take is read past
+    /// ([`Fault::Arguments`](crate::Fault::Arguments)). Placed at the
+    /// operator, or one past the program's last byte.
     #[error("{operator} given {count} arguments, of which PDFium draws nothing")]
     Arguments {
         /// The operator.

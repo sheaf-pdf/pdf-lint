@@ -546,7 +546,8 @@ mod read {
     };
     use crate::font::DRAWN as DRAWN_ENTRY;
     use crate::fuzz::digest;
-    use crate::program::keys::{CID_BYTES, Keys, ROW_BYTES, SEAC_BYTES};
+    use crate::program::charstrings::NUMBERS_BYTES;
+    use crate::program::keys::{CID_BYTES, Keys, ROW_BYTES};
     use crate::type1::Refusal;
     use crate::{Error, Fault, Font, FontProgram, GlyphBox};
 
@@ -917,8 +918,8 @@ mod read {
     ];
 
     /// An accented character's components are found as PDFium finds them; one named by
-    /// a string alone, no standard string's SID, isn't, and the glyph isn't drawn (its
-    /// box unknown here, where PDFium's every side is -1: a recorded difference).
+    /// a string alone, no standard string's SID, isn't, and the glyph isn't drawn: its
+    /// box is -1 on every side, as PDFium's is.
     #[test]
     fn an_accented_character_draws_as_pdfium_does() {
         let mut wrong = Vec::new();
@@ -932,7 +933,8 @@ mod read {
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
         for kind in [Symbolic, WinAnsi] {
             let font = read_as(&probe("seac-string"), kind, &mut Budget::default(), &mut ());
-            assert_eq!(font.unwrap().char_box(0xC0), None, "{kind:?}");
+            let undrawn = Some(GlyphBox::new(-1.0, -1.0, -1.0, -1.0));
+            assert_eq!(font.unwrap().char_box(0xC0), undrawn, "{kind:?}");
         }
     }
 
@@ -976,7 +978,10 @@ mod read {
     /// walk of the charset: in a font of 10 glyphs and in one of 65,535, its components
     /// the last two, it's drawn the same, base and accent, for the same fuel, each
     /// component's charstring; and the keys' work at open is cff-font's reading's, a
-    /// unit a glyph, and 256 units for the encoding and 256 for the components' table.
+    /// unit a glyph, 256 units for the encoding, what cff-font's handle on the
+    /// charstrings takes, the 256 units of the components' table among it, and a unit
+    /// a byte of the DICTs read for the numbers a glyph is placed by, the Top DICT's
+    /// three times over and the Private DICT's once.
     #[test]
     fn an_accented_character_s_components_are_found_by_a_table() {
         let mut drawn = Vec::new();
@@ -986,10 +991,18 @@ mod read {
             let set = cff_font::FontSet::read(&program, &mut read, &mut ()).unwrap();
             let font = (set.font_as(0, cff_font::Reading::Pdfium, &mut read, &mut ())).unwrap();
             assert_eq!(font.glyph_count(), usize::from(glyphs));
+            let before = read.work_used();
+            let outlines = font.outlines(&mut read).unwrap();
+            // A name-keyed font's handle: the components' table, and its one
+            // Private DICT.
+            assert_eq!(read.work_used() - before, 256 + 1, "{glyphs}");
+            let private = font.private(0).unwrap().dict().bytes().len();
+            let dicts = 3 * font.top_dict().bytes().len() + private;
+            outlines.release(&mut read);
             font.release(&mut read);
             let mut budget = Budget::default();
             assert!(Keys::read(&program, true, true, &mut budget).is_ok());
-            let keys = u64::from(glyphs) + 256 + 256;
+            let keys = u64::from(glyphs) + 256 + dicts as u64;
             assert_eq!(budget.work_used(), read.work_used() + keys, "{glyphs}");
             // Drawn by its name, `Agrave`, and as a CIDFont's CID 1.
             let font = read_as(&program, WinAnsi, &mut Budget::default(), &mut ()).unwrap();
@@ -1004,8 +1017,10 @@ mod read {
         let (named, as_cid, fuel) = drawn[0];
         assert_eq!(named, Some(GlyphBox::new(-399.0, 0.0, 120.0, 1120.0)));
         assert_eq!(as_cid, Some(GlyphBox::new(-399.0, 0.0, 120.0, 1137.0)));
-        // Its own charstring, of 8 bytes, and its components', 14 each.
-        assert_eq!(fuel, 8 + 14 + 14 + DRAWN_ENTRY);
+        // Its own charstring, of 8 bytes, and its components', 14 each, a unit a byte
+        // run; and a unit for the glyph and for each component, as cff-font counts a
+        // drawing's work.
+        assert_eq!(fuel, (8 + 1) + (14 + 1) + (14 + 1) + DRAWN_ENTRY);
     }
 
     /// The text of a code a symbolic font's own encoding maps is its glyph's name's, as
@@ -1120,7 +1135,7 @@ mod read {
     fn a_cff_program_s_keys_are_charged_by_their_size() {
         let copy = size_of::<(u32, Vec<u8>)>() + size_of::<(Vec<u8>, u32)>();
         let codes = size_of::<[u32; 256]>();
-        assert_eq!((CID_BYTES, SEAC_BYTES), (4, 256 * 4));
+        assert_eq!(CID_BYTES, 4);
         // .notdef, space, A and g, of 14 bytes, and the Standard Encoding.
         let mut budget = Budget::default();
         let keys = Keys::read(&cff_program(), true, true, &mut budget)
@@ -1128,7 +1143,7 @@ mod read {
             .unwrap();
         assert_eq!(keys.named(&cff_program()).len(), 4);
         assert_eq!(keys.cids(), None);
-        let kept = 4 * ROW_BYTES + codes + SEAC_BYTES;
+        let kept = 4 * ROW_BYTES + codes + drawing(&cff_program());
         let copies = 4 * copy + 2 * 14 + codes;
         assert_eq!(budget.memory_used(), kept + copies);
         assert!(least_memory(&cff_program(), true) >= kept + copies);
@@ -1140,8 +1155,8 @@ mod read {
             .unwrap();
         assert!(keys.is_cid() && keys.named(&cid_cff_program()).is_empty());
         assert_eq!(keys.cids().map(<[_]>::len), Some(8));
-        assert_eq!(budget.memory_used(), 8 * CID_BYTES + SEAC_BYTES);
-        assert!(least_memory(&cid_cff_program(), true) >= 8 * CID_BYTES + SEAC_BYTES);
+        let charged = 8 * CID_BYTES + drawing(&cid_cff_program());
+        assert!(least_memory(&cid_cff_program(), true) >= charged);
         // In an OpenType font, its glyphs named by their CIDs, 0 5 5 7, read as SIDs:
         // .notdef, dollar, dollar, ampersand, 28 bytes.
         let of = OpenType {
@@ -1157,7 +1172,7 @@ mod read {
         let names: Vec<&[u8]> = named.iter().map(|(_, name)| &name[..]).collect();
         assert_eq!(names, [&b".notdef"[..], b"dollar", b"dollar", b"ampersand"]);
         assert!(keys.encoding().is_none() && keys.cids().is_none());
-        let charged = 4 * ROW_BYTES + 4 * copy + 2 * 28 + SEAC_BYTES;
+        let charged = 4 * ROW_BYTES + 4 * copy + 2 * 28 + drawing(cff_of(&program));
         assert_eq!(budget.memory_used(), charged);
         assert!(least_memory(cff_of(&program), false) >= charged);
     }
@@ -1175,13 +1190,27 @@ mod read {
         assert_eq!(cids.len(), 1 << 16);
         assert_eq!((cids[0], cids[usize::from(u16::MAX)]), (Some(0), Some(1)));
         assert!(cids[1..usize::from(u16::MAX)].iter().all(Option::is_none));
-        let charged = (1 << 16) * CID_BYTES + SEAC_BYTES;
+        let charged = (1 << 16) * CID_BYTES + drawing(&bare);
         assert_eq!(budget.memory_used(), charged);
         assert!(charged > 1_000 * bare.len());
         assert!(least_memory(&bare, true) >= charged);
         let font = read_as(&bare, Cid, &mut Budget::default(), &mut ()).unwrap();
         assert_eq!(glyph(&font, u32::from(u16::MAX)), Some(1));
         assert_eq!(glyph(&font, u32::from(u16::MAX) - 1), None);
+    }
+
+    /// What the CFF `program`'s charstrings hold to be drawn by, which its keys are
+    /// charged with their own: cff-font's handle on them, the 256 components' glyphs
+    /// and a byte a glyph of a CIDFont's Font DICTs among it, and an entry of numbers
+    /// a Font DICT, one for a name-keyed font.
+    fn drawing(program: &[u8]) -> usize {
+        let mut read = cff_font::Budget::new(cff_font::Limits::DEFAULT);
+        let set = cff_font::FontSet::read(program, &mut read, &mut ()).unwrap();
+        let font = (set.font_as(0, cff_font::Reading::Pdfium, &mut read, &mut ())).unwrap();
+        let outlines = font.outlines(&mut read).unwrap();
+        // The components' table at the least.
+        assert!(outlines.held() >= size_of::<[Option<u16>; 256]>());
+        outlines.held() + font.fd_count() * NUMBERS_BYTES
     }
 
     /// The least memory `program`'s keys read within, bare where `bare` says: they read

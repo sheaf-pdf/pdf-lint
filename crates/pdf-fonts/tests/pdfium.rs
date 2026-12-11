@@ -219,7 +219,9 @@ fn ours(bytes: &[u8], kind: &str) -> String {
             _ => {}
         }
     }
-    let mut budget = Bounds::DEFAULT.with_memory(1 << 20).budget();
+    // Room for what drawing a font's glyphs costs at the most, all its fuel twice over:
+    // a case's glyph of millions of operators is drawn, or found past its fuel.
+    let mut budget = Bounds::DEFAULT.with_memory(1 << 25).budget();
     let mut faults = Vec::new();
     let font = Font::read(&reading, dict, Rules::Pdfium, &mut budget, &mut faults)
         .expect("the case's objects read");

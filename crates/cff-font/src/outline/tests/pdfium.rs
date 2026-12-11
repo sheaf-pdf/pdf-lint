@@ -328,13 +328,45 @@ fn a_count_a_pattern_does_not_take_is_drawn_as_pdfium_draws_it() {
         ),
         ("5 6 endchar", O::Endchar, 2),
         ("400 100 0 rlineto 0 200 rlineto endchar", O::Rlineto, 3),
+        // Where a glyph's program ends without `endchar`, as at one.
+        ("0 0 rmoveto 100 0 rlineto 0 200 rlineto 5 6", O::Endchar, 2),
+        (
+            "0 0 rmoveto 100 0 rlineto 0 200 rlineto 5 6 7",
+            O::Endchar,
+            3,
+        ),
+        ("5 6", O::Endchar, 2),
+        // And where the last of it is a subroutine's, with no `return`.
+        (
+            "0 0 rmoveto 100 0 rlineto 0 200 rlineto -107 callsubr",
+            O::Endchar,
+            2,
+        ),
     ];
     for (glyph, operator, count) in refused {
         held(
             &[(glyph, fails(operator, count), fails(operator, count))],
-            &[],
+            &["5 6"],
         );
+        // The analysis refuses it too.
+        let built = font_of(&["endchar", glyph], &["5 6"], &[]);
+        for reading in [Reading::Pdfium, Reading::Strict] {
+            let mut budget = Budget::default();
+            let set = FontSet::read(&built.data, &mut budget, ()).unwrap();
+            let font = set.font_as(0, reading, &mut budget, ()).unwrap();
+            let why = Refusal::Arguments { operator, count };
+            let analysed = font.glyph(1, &mut budget, ());
+            assert!(
+                matches!(analysed, Err(Error::Charstring { why: found, .. }) if found == why),
+                "{reading:?}: {glyph}"
+            );
+        }
     }
+    // A program that ends with one number left, or a `seac`'s four, draws.
+    held(
+        &[("0 0 rmoveto 100 0 rlineto 0 200 rlineto 5", DRAWN, DRAWN)],
+        &[],
+    );
 }
 
 /// The width a glyph states, with [`font_of`]'s `nominalWidthX`; `None`
@@ -643,14 +675,48 @@ fn the_arithmetic_is_pdfiums() {
 /// `put`'s and `get`'s element and a `seac`'s codes. One of the 255 form,
 /// whole or not, or one an operator left, a copy of `dup`'s among them,
 /// and PDFium draws nothing of the glyph; the note's drawing takes each by
-/// its integer part.
+/// its integer part. A number `roll` moves is as it was written: an
+/// integer still names a subroutine, and one of the 255 form still
+/// doesn't.
 #[test]
 fn a_number_an_operator_takes_is_written_as_an_integer() {
     let operand = |operator| F(Refusal::Operand { operator });
     let subrs = ["100 0 rlineto 0 100 rlineto return"];
     let called = B([0, 0, 100, 100]);
+    let rolled = B([0, 0, 150, 100]);
     held(
         &[
+            (
+                "0 0 rmoveto -107 50 0 3 2 roll callsubr endchar",
+                rolled,
+                rolled,
+            ),
+            (
+                "0 0 rmoveto -107 50 0 3 -1 roll callsubr endchar",
+                rolled,
+                rolled,
+            ),
+            (
+                "0 0 rmoveto 50 0 -107 3 3 roll callsubr endchar",
+                rolled,
+                rolled,
+            ),
+            (
+                "0 0 rmoveto 50.0 0 -107 3 3 roll callsubr endchar",
+                rolled,
+                rolled,
+            ),
+            (
+                "0 0 rmoveto -107.0 50 0 3 2 roll callsubr endchar",
+                operand(O::Callsubr),
+                rolled,
+            ),
+            ("0 0 rmoveto -107 1 0 roll callsubr endchar", called, called),
+            (
+                "0 0 rmoveto 100 0 300 0 3 3 roll index rlineto endchar",
+                B([0, 0, 400, 300]),
+                B([0, 0, 400, 300]),
+            ),
             ("0 0 rmoveto -107 callsubr endchar", called, called),
             ("0 0 rmoveto #1cff95 callsubr endchar", called, called),
             (
@@ -1027,10 +1093,10 @@ fn a_glyph_of_as_many_numbers_and_operators_as_the_cap_is_not_drawn() {
     assert_eq!(seen(&drawn, Reading::Pdfium), B([0, 0, 5, 0]));
 }
 
-/// The argument stack, the stems and the transient array are Appendix B's
-/// for PDFium too, each refused as a glyph PDFium draws nothing of: at 49
-/// arguments, 97 stems and element 32, by either drawing and by the
-/// analysis of a font of either reading.
+/// The argument stack and the stems are Appendix B's for PDFium too, each
+/// refused as a glyph PDFium draws nothing of: at 49 arguments and 97
+/// stems, by either drawing and by the analysis of a font of either
+/// reading; and the transient array holds 32 by either.
 #[test]
 fn the_notes_other_limits_are_pdfiums_too() {
     let tens = |count: usize| "10 ".repeat(count);
@@ -1056,14 +1122,6 @@ fn the_notes_other_limits_are_pdfiums_too() {
             "0 0 rmoveto 300 31 put 31 get 0 rlineto endchar".into(),
             None,
         ),
-        (
-            "0 0 rmoveto 300 32 put endchar".into(),
-            Some(Refusal::TransientIndex { index: 32 }),
-        ),
-        (
-            "0 0 rmoveto -1 get endchar".into(),
-            Some(Refusal::TransientIndex { index: -1 }),
-        ),
     ];
     for (glyph, refused) in rows {
         let built = font_of(&["endchar", &glyph], &[], &[]);
@@ -1083,6 +1141,130 @@ fn the_notes_other_limits_are_pdfiums_too() {
                 Err(other) => panic!("{reading:?}: {glyph}: {other:?}"),
             };
             assert_eq!(analysed, refused, "{reading:?}: {glyph}");
+        }
+    }
+}
+
+/// A number or an escape its program's end cuts short: PDFium reads it
+/// with a 0 for each byte it's missing, so a number is a number still and
+/// 12 alone is `dotsection`, which empties the stack; told. The note's
+/// drawing refuses it.
+#[test]
+fn a_token_cut_short_is_read_with_zeros_for_its_missing_bytes() {
+    let cut = F(Refusal::Truncated);
+    let path = "0 0 rmoveto 100 0 rlineto 0 200 rlineto";
+    // Each subroutine ends in a cut token; a glyph calls one for the height
+    // of its second line.
+    let subrs = ["#1c", "#1c01", "#f7", "#fb", "#ff00c8", "#0c", "0 200 #1c"];
+    let up = |subr: i32| {
+        format!(
+            "0 0 rmoveto 100 0 rlineto 0 {} callsubr rlineto endchar",
+            subr - 107
+        )
+    };
+    let rows = [
+        // A number is one argument more where the glyph ends.
+        (format!("{path} #1c"), DRAWN),
+        (format!("{path} #1c00"), DRAWN),
+        (format!("{path} #f7"), DRAWN),
+        (format!("{path} #ff000100"), DRAWN),
+        (format!("{path} 5 #1c00"), fails(O::Endchar, 2)),
+        (format!("{path} 5 6 #1c"), fails(O::Endchar, 3)),
+        ("100 #1c00".into(), fails(O::Endchar, 2)),
+        // An escape empties the stack.
+        (format!("{path} #0c"), DRAWN),
+        (format!("{path} 5 6 #0c"), DRAWN),
+        (
+            "0 0 rmoveto 100 0 rlineto 7 8 -102 callsubr 0 200 rlineto endchar".into(),
+            DRAWN,
+        ),
+        // Its value is its bytes', the missing ones 0.
+        (up(0), B([0, 0, 100, 0])),
+        (up(1), B([0, 0, 100, 256])),
+        (up(2), B([0, 0, 100, 108])),
+        (up(3), B([0, -108, 100, 0])),
+        (up(4), B([0, 0, 100, 200])),
+        // And it's one number more for the operator after the call.
+        (
+            "0 0 rmoveto 100 0 rlineto -101 callsubr rlineto endchar".into(),
+            fails(O::Rlineto, 3),
+        ),
+    ];
+    for (glyph, pdfium) in &rows {
+        held(&[(glyph, *pdfium, cut)], &subrs);
+        let built = font_of(&["endchar", glyph], &subrs, &[]);
+        let told = kinds(&draw(&built, 1, Reading::Pdfium));
+        if matches!(pdfium, B(_) | E) {
+            let past = Fault::ReadPast(Refusal::Truncated);
+            assert!(told.contains(&past), "{glyph}: {told:?}");
+        }
+    }
+}
+
+/// An element outside the transient array: PDFium's `put` stores nothing
+/// and its `get` leaves nothing, each taking its numbers, and the glyph is
+/// drawn, told; the note's drawing refuses each, and so does the analysis
+/// of a font of either reading.
+#[test]
+fn an_element_outside_the_transient_array_is_read_past() {
+    let outside = |index| Refusal::TransientIndex { index };
+    let subrs = ["100 0 rlineto 0 100 rlineto return"];
+    let drawn = B([0, 0, 100, 400]);
+    let rows = [
+        (
+            "0 0 rmoveto 100 0 rlineto 300 32 put 0 400 rlineto endchar",
+            drawn,
+            32,
+        ),
+        (
+            "0 0 rmoveto 100 0 rlineto 300 -1 put 0 400 rlineto endchar",
+            drawn,
+            -1,
+        ),
+        (
+            "0 0 rmoveto 100 0 rlineto 0 32 get 400 rlineto endchar",
+            drawn,
+            32,
+        ),
+        (
+            "0 0 rmoveto 100 0 rlineto 0 -1 get 400 rlineto endchar",
+            drawn,
+            -1,
+        ),
+        // It leaves no number: the line has one, and PDFium draws nothing
+        // of the glyph.
+        (
+            "0 0 rmoveto 100 0 rlineto 32 get 400 rlineto endchar",
+            fails(O::Rlineto, 1),
+            32,
+        ),
+        // Nor stores one for a later `get` of the same element.
+        (
+            "0 0 rmoveto 100 0 rlineto 300 32 put 32 get 400 rlineto endchar",
+            fails(O::Rlineto, 1),
+            32,
+        ),
+        // The number under it is as it was written.
+        (
+            "0 0 rmoveto -107 32 get callsubr endchar",
+            B([0, 0, 100, 100]),
+            32,
+        ),
+    ];
+    for (glyph, pdfium, index) in rows {
+        held(&[(glyph, pdfium, F(outside(index)))], &subrs);
+        let built = font_of(&["endchar", glyph], &subrs, &[]);
+        let told = kinds(&draw(&built, 1, Reading::Pdfium));
+        assert_eq!(told[0], Fault::ReadPast(outside(index)), "{glyph}");
+        for reading in [Reading::Pdfium, Reading::Strict] {
+            let mut budget = Budget::default();
+            let set = FontSet::read(&built.data, &mut budget, ()).unwrap();
+            let font = set.font_as(0, reading, &mut budget, ()).unwrap();
+            let analysed = font.glyph(1, &mut budget, ());
+            assert!(
+                matches!(analysed, Err(Error::Charstring { why, .. }) if why == outside(index)),
+                "{reading:?}: {glyph}"
+            );
         }
     }
 }

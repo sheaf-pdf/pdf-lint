@@ -171,6 +171,11 @@ pub enum Reading {
     /// - **A mask its program's end cuts short is the bytes it has**
     ///   (§4.3). The program ends there, as of chromium/8152;
     ///   [`Reading::Strict`] refuses it ([`Refusal::Truncated`]).
+    /// - **A number or an escape its program's end cuts short is read**
+    ///   (§3.2, §3.3). Each byte it's missing is a 0, as of chromium/8152:
+    ///   28 alone is the number 0, 247 alone is 108, and 12 alone is
+    ///   `dotsection`; told ([`Fault::ReadPast`]). [`Reading::Strict`]
+    ///   refuses it ([`Refusal::Truncated`]).
     /// - **A reserved operator empties the stack** (§3.3). An operator
     ///   the note gives no meaning is read past with the stack emptied, but
     ///   12 16 and 12 17, which leave it, as of chromium/8152.
@@ -189,7 +194,8 @@ pub enum Reading {
     ///   `seac`'s two codes are each a number written in an integer's form
     ///   that no operator has made or copied; at one of the 16.16 form,
     ///   whole or not, or one an operator left, PDFium draws nothing of
-    ///   the glyph, as of chromium/8152 ([`Refusal::Operand`]).
+    ///   the glyph, as of chromium/8152 ([`Refusal::Operand`]). A number
+    ///   `roll` moves is as it was written.
     ///   [`Reading::Strict`]'s drawing takes each by its integer part.
     /// - **`neg` and `abs` of the least number give the most** (§4.4), as
     ///   of chromium/8152, where [`Reading::Strict`]'s wrap to the least.
@@ -211,6 +217,11 @@ pub enum Reading {
     /// - **`roll` of a count below 0 rolls nothing** (§4.4), as of
     ///   chromium/8152, its two numbers taken. [`Reading::Strict`] refuses
     ///   it ([`Refusal::OutOfRange`]).
+    /// - **`put` outside the transient array stores nothing, and `get`
+    ///   outside it leaves nothing** (§4.5; Appendix B). Each takes its
+    ///   numbers and the glyph is drawn, as of chromium/8152, told
+    ///   ([`Fault::ReadPast`]). [`Reading::Strict`] refuses both
+    ///   ([`Refusal::TransientIndex`]).
     /// - **Calls nest 16 deep** (§4.7; Appendix B). A seventeenth call
     ///   draws nothing of the glyph, as of chromium/8152
     ///   ([`Refusal::TooDeep`]); each past Appendix B's tenth is told.
@@ -236,10 +247,10 @@ pub enum Reading {
     ///   glyph whose `seac` names it, not its own, as of chromium/8152.
     ///
     /// The argument stack's 48, the stems' 96 and the transient array's 32
-    /// (Appendix B) are PDFium's too, and a glyph past one is one it draws
-    /// nothing of. Every other rule of a drawing is the note's under either
-    /// reading: a count a pattern doesn't take, of those not listed, is
-    /// drawn by its whole groups from the first.
+    /// (Appendix B) are PDFium's too, and a glyph past the stack's or the
+    /// stems' is one it draws nothing of. Every other rule of a drawing is
+    /// the note's under either reading: a count a pattern doesn't take, of
+    /// those not listed, is drawn by its whole groups from the first.
     ///
     /// PDFium also loads no program of a font whose encoding is of format 0
     /// with `nCodes` 0 and ends the file it reads, and loads one with a byte
@@ -276,6 +287,7 @@ pub enum Reading {
     /// [`Refusal::Operand`]: crate::Refusal::Operand
     /// [`Refusal::Random`]: crate::Refusal::Random
     /// [`Refusal::OutOfRange`]: crate::Refusal::OutOfRange
+    /// [`Refusal::TransientIndex`]: crate::Refusal::TransientIndex
     /// [`Refusal::TooDeep`]: crate::Refusal::TooDeep
     /// [`Refusal::TooLong`]: crate::Refusal::TooLong
     /// [`Refusal::TooManyOperations`]: crate::Refusal::TooManyOperations

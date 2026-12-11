@@ -118,29 +118,47 @@ impl<'a> Program<'a> {
         self.last
     }
 
-    /// Reads its next token, charging a unit a byte before it's read: the
-    /// bytes it has where the token runs past its end, then [`Refusal::Truncated`]
-    /// at the token's first byte; and [`Refusal::Reserved`] at an operator
-    /// Appendix A reserves. A program read whole has no token: the caller
-    /// asks [`Program::is_done`] first.
-    pub(super) fn next(&mut self, budget: &mut Budget) -> Result<Token, Halt> {
-        let at = self.at;
-        let Some(&first) = self.bytes.get(at) else {
-            return Err(self.refused(at, Refusal::Truncated));
-        };
-        // §3.2's forms and §3.3's escape, by their first byte.
-        let need = match first {
+    /// How many bytes its next token is, by its first byte: §3.2's forms and
+    /// §3.3's escape. `None` where it's read whole.
+    fn need(&self) -> Option<usize> {
+        Some(match self.bytes.get(self.at)? {
             28 => 3,
             12 | 247..=254 => 2,
             255 => 5,
             _ => 1,
+        })
+    }
+
+    /// Whether its next token, a number or an escape, runs past its end.
+    pub(super) fn is_cut(&self) -> bool {
+        (self.need()).is_some_and(|need| need > self.bytes.len() - self.at)
+    }
+
+    /// Reads its next token, charging a unit a byte before it's read: the
+    /// bytes it has where the token runs past its end, then [`Refusal::Truncated`]
+    /// at the token's first byte, or with `padded` the token its bytes
+    /// and a 0 for each one missing make, the program then read whole; and
+    /// [`Refusal::Reserved`] at an operator Appendix A reserves. A program
+    /// read whole has no token: the caller asks [`Program::is_done`] first.
+    pub(super) fn next(&mut self, padded: bool, budget: &mut Budget) -> Result<Token, Halt> {
+        let at = self.at;
+        let Some(need) = self.need() else {
+            return Err(self.refused(at, Refusal::Truncated));
         };
         let left = self.bytes.len() - at;
         budget.charge_work(need.min(left) as u64)?;
-        let Some(bytes) = self.bytes.get(at..at + need) else {
-            return Err(self.refused(at, Refusal::Truncated));
+        // A token is 5 bytes at the most.
+        let mut whole = [0; 5];
+        let bytes = match self.bytes.get(at..at + need) {
+            Some(bytes) => bytes,
+            None if padded => {
+                let has = self.rest();
+                whole[..has.len()].copy_from_slice(has);
+                &whole[..need]
+            }
+            None => return Err(self.refused(at, Refusal::Truncated)),
         };
-        self.at += need;
+        self.at = self.bytes.len().min(at + need);
         let token = match *bytes {
             [28, high, low] => Token::Number(Fixed::from_i16(i16::from_be_bytes([high, low]))),
             [b0 @ 32..=246] => Token::Number(Fixed::from_i16(i16::from(b0) - 139)),
@@ -237,7 +255,7 @@ mod tests {
         let mut program = Program::new(bytes, 100, Structure::CharStringsIndex);
         let mut out = Vec::new();
         while !program.is_done() {
-            match program.next(&mut budget) {
+            match program.next(false, &mut budget) {
                 Ok(token) => out.push(token),
                 Err(halt) => return (out, Err(halt), budget.work_used()),
             }
@@ -304,7 +322,7 @@ mod tests {
             assert_eq!(written, bytes, "{value}");
             assert_eq!(number(&written), i32::from(value) << 16, "{value}");
             let mut program = Program::new(&written, 0, Structure::CharStringsIndex);
-            program.next(&mut Budget::default()).unwrap();
+            program.next(false, &mut Budget::default()).unwrap();
             let read = Last::Number(Fixed::from_i16(value), written.len() as u8);
             assert_eq!(program.last(), read, "{value}");
         }
@@ -385,7 +403,7 @@ mod tests {
         let mut budget = Budget::default();
         let mut program = Program::new(&bytes, 10, Structure::LocalSubrIndex);
         let hintmask = Token::Operator(Operator::Hintmask);
-        assert_eq!(program.next(&mut budget), Ok(hintmask));
+        assert_eq!(program.next(false, &mut budget), Ok(hintmask));
         assert_eq!(program.mask(2, 10, &mut budget), Ok(&bytes[1..3]));
         assert_eq!(program.last(), Last::Operator(Operator::Hintmask));
         assert_eq!(program.offset(), 13);
@@ -397,7 +415,7 @@ mod tests {
         assert_eq!(budget.work_used(), 4);
         let mut short = Budget::new(Limits::DEFAULT.with_work(2));
         let mut program = Program::new(&bytes, 10, Structure::LocalSubrIndex);
-        assert_eq!(program.next(&mut short), Ok(hintmask));
+        assert_eq!(program.next(false, &mut short), Ok(hintmask));
         assert!(matches!(
             program.mask(2, 10, &mut short),
             Err(Halt::Exhausted(_))

@@ -347,11 +347,13 @@ pub enum Fault {
     /// ([`Refusal::Reserved`](crate::Refusal::Reserved)); `random`
     /// ([`Refusal::Random`](crate::Refusal::Random)); `index` of an
     /// element below the stack and `roll` of a count below 0
-    /// ([`Refusal::OutOfRange`](crate::Refusal::OutOfRange)); a call
+    /// ([`Refusal::OutOfRange`](crate::Refusal::OutOfRange)); a `put` or
+    /// a `get` outside the transient array
+    /// ([`Refusal::TransientIndex`](crate::Refusal::TransientIndex)); a call
     /// nested past ten deep ([`Refusal::TooDeep`](crate::Refusal::TooDeep));
     /// a program past 65,535 bytes
-    /// ([`Refusal::TooLong`](crate::Refusal::TooLong)); a mask its
-    /// program's end cuts short
+    /// ([`Refusal::TooLong`](crate::Refusal::TooLong)); a number, an
+    /// escape or a mask its program's end cuts short
     /// ([`Refusal::Truncated`](crate::Refusal::Truncated)); bytes after a
     /// call whose subroutine ended the glyph
     /// ([`Refusal::AfterEndingCall`](crate::Refusal::AfterEndingCall)); and

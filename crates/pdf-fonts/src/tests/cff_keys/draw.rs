@@ -316,6 +316,36 @@ const BOXED: &[Row] = &[
         &[("a glyph of no point", E), ("the glyph fails", F)],
     ),
     (
+        "path",
+        "a number cut by the end",
+        &[("drawn", B([0, 0, 100, 200])), ("the glyph fails", F)],
+    ),
+    (
+        "path",
+        "a number and one cut by the end",
+        &[
+            ("the glyph fails, as at an endchar of two", F),
+            ("drawn", B([0, 0, 100, 200])),
+        ],
+    ),
+    (
+        "path",
+        "two numbers and an escape cut by the end",
+        &[
+            ("drawn, the stack emptied", B([0, 0, 100, 200])),
+            ("the glyph fails", F),
+        ],
+    ),
+    (
+        "path",
+        "a number cut by its subroutine's end",
+        &[
+            ("256, its missing byte 0", B([0, 0, 100, 256])),
+            ("1", B([0, 0, 100, 1])),
+            ("the glyph fails", F),
+        ],
+    ),
+    (
         "arguments",
         "rlineto of five",
         &[
@@ -542,6 +572,21 @@ const BOXED: &[Row] = &[
     (
         "arguments",
         "a later endchar of three",
+        &[("the glyph fails", F), ("drawn", B([0, 0, 100, 200]))],
+    ),
+    (
+        "arguments",
+        "one number and no endchar",
+        &[("drawn", B([0, 0, 100, 200])), ("the glyph fails", F)],
+    ),
+    (
+        "arguments",
+        "two numbers and no endchar",
+        &[("the glyph fails", F), ("drawn", B([0, 0, 100, 200]))],
+    ),
+    (
+        "arguments",
+        "three numbers and no endchar",
         &[("the glyph fails", F), ("drawn", B([0, 0, 100, 200]))],
     ),
     (
@@ -990,6 +1035,38 @@ const BOXED: &[Row] = &[
         &[("the glyph fails", F), ("held", B([0, 0, 400, 400]))],
     ),
     (
+        "numbers",
+        "put at 32 alone",
+        &[
+            ("nothing held", B([0, 0, 100, 400])),
+            ("the glyph fails", F),
+        ],
+    ),
+    (
+        "numbers",
+        "put at -1 alone",
+        &[
+            ("nothing held", B([0, 0, 100, 400])),
+            ("the glyph fails", F),
+        ],
+    ),
+    (
+        "numbers",
+        "get at 32 over a number",
+        &[
+            ("nothing left", B([0, 0, 100, 400])),
+            ("the glyph fails", F),
+        ],
+    ),
+    (
+        "numbers",
+        "get at -1 over a number",
+        &[
+            ("nothing left", B([0, 0, 100, 400])),
+            ("the glyph fails", F),
+        ],
+    ),
+    (
         "arithmetic",
         "abs, neg, add, sub",
         &[
@@ -1181,6 +1258,16 @@ const BOXED: &[Row] = &[
             ("as the note says", B([0, 0, 300, 100])),
             ("the glyph fails", F),
         ],
+    ),
+    (
+        "subrs",
+        "an index rolled",
+        &[("called", B([0, 0, 150, 100])), ("the glyph fails", F)],
+    ),
+    (
+        "subrs",
+        "an index as 16.16 rolled",
+        &[("the glyph fails", F), ("called", B([0, 0, 150, 100]))],
     ),
     (
         "no-subrs",
@@ -3013,223 +3100,14 @@ const MOVES: &[CountRow] = &[
 ];
 
 /// The glyphs this crate draws otherwise than PDFium, each by its case and what it's
-/// of, with what is drawn here: its CFF outlines are read-fonts', which reads past
-/// much that fails a glyph in PDFium, stops where PDFium reads on, and whose failed
-/// glyph has no box known here where PDFium's is -1 on every side.
+/// of, with what is drawn here. Its CFF outlines are cff-font's, drawn as PDFium draws
+/// them, so what's left is this crate's own: a glyph of some 20,000,000 numbers and
+/// operators is past the fuel a glyph is drawn within, its box unknown where PDFium
+/// draws the one and fails the other; a `FontMatrix` that scales nothing upward is
+/// passed over, where PDFium takes a unit for a thousand; and a `FontMatrix` of five
+/// numbers and a `FontBBox` of three are passed over and the program read, where
+/// PDFium loads none.
 const OTHERWISE: &[(&str, &str, Here)] = &[
-    (
-        "path",
-        "a line of no length after a mask",
-        Here::Box([100.0, 100.0, 100.0, 100.0]),
-    ),
-    (
-        "path",
-        "endchar in a subroutine",
-        Here::Box([0.0, 0.0, 100.0, 900.0]),
-    ),
-    (
-        "arguments",
-        "rlineto of five",
-        Here::Box([0.0, 0.0, 400.0, 200.0]),
-    ),
-    (
-        "arguments",
-        "rlineto of one",
-        Here::Box([0.0, 0.0, 100.0, 300.0]),
-    ),
-    (
-        "arguments",
-        "a first rmoveto of one",
-        Here::Box([100.0, 100.0, 150.0, 150.0]),
-    ),
-    (
-        "arguments",
-        "a later rmoveto of none",
-        Here::Box([0.0, 0.0, 150.0, 150.0]),
-    ),
-    (
-        "arguments",
-        "hhcurveto of one",
-        Here::Box([0.0, 0.0, 100.0, 250.0]),
-    ),
-    (
-        "arguments",
-        "rcurveline of six",
-        Here::Box([0.0, 0.0, 200.0, 100.0]),
-    ),
-    (
-        "arguments",
-        "rlinecurve of nine",
-        Here::Box([0.0, 0.0, 150.0, 60.0]),
-    ),
-    (
-        "arguments",
-        "flex of eleven",
-        Here::Box([0.0, 0.0, 120.0, 350.0]),
-    ),
-    (
-        "arguments",
-        "a later endchar of two",
-        Here::Box([0.0, 0.0, 100.0, 200.0]),
-    ),
-    (
-        "arguments",
-        "a later endchar of three",
-        Here::Box([0.0, 0.0, 100.0, 200.0]),
-    ),
-    ("stack", "49 arguments", Here::Box([0.0, 0.0, 360.0, 125.0])),
-    (
-        "stack",
-        "a 49th dropped at once",
-        Here::Box([0.0, 0.0, 360.0, 120.0]),
-    ),
-    (
-        "stack",
-        "dup of the 48th",
-        Here::Box([0.0, 0.0, 360.0, 120.0]),
-    ),
-    ("stack", "drop of none", Here::Box([0.0, 0.0, 100.0, 300.0])),
-    ("stack", "add of one", Here::Box([0.0, 0.0, 100.0, 600.0])),
-    (
-        "stack",
-        "a first rmoveto of none",
-        Here::Box([0.0, 0.0, 100.0, 300.0]),
-    ),
-    ("stack", "callsubr of none", Here::Unknown),
-    ("stack", "roll of more than the stack", Here::Unknown),
-    ("numbers", "random", Here::Box([0.0, 0.0, 400.0, 400.0])),
-    (
-        "numbers",
-        "random against 1",
-        Here::Box([0.0, 0.0, 101.0, 0.0]),
-    ),
-    (
-        "numbers",
-        "put and get at 32",
-        Here::Box([0.0, 0.0, 500.0, 0.0]),
-    ),
-    ("numbers", "get at -1", Here::Box([0.0, 0.0, 500.0, 0.0])),
-    ("numbers", "index by 1 as 16.16", Here::Unknown),
-    ("numbers", "index by 1 computed", Here::Unknown),
-    ("numbers", "roll of 3 computed", Here::Unknown),
-    ("numbers", "roll by 1 and a half", Here::Unknown),
-    ("numbers", "put at 5 computed", Here::Unknown),
-    ("numbers", "get at 5 as 16.16", Here::Unknown),
-    ("subrs", "an index past the subroutines", Here::Unknown),
-    ("subrs", "an index below 0", Here::Unknown),
-    (
-        "subrs",
-        "a global index past the subroutines",
-        Here::Unknown,
-    ),
-    ("subrs", "an index computed", Here::Unknown),
-    ("subrs", "a global index computed", Here::Unknown),
-    ("subrs", "an index duplicated", Here::Unknown),
-    ("subrs", "an index put and got", Here::Unknown),
-    ("subrs", "a whole index as 16.16", Here::Unknown),
-    ("subrs", "index 0 and a quarter", Here::Unknown),
-    ("subrs", "index 0 and a half", Here::Unknown),
-    ("subrs", "index 0 and three quarters", Here::Unknown),
-    (
-        "subrs",
-        "return in the glyph",
-        Here::Box([0.0, 0.0, 100.0, 200.0]),
-    ),
-    ("subrs", "a subroutine that calls itself", Here::Unknown),
-    ("subrs", "div by 0 for an index", Here::Unknown),
-    ("subrs", "get before put for an index", Here::Unknown),
-    ("subrs", "sqrt of -900 for an index", Here::Unknown),
-    ("no-subrs", "callsubr with no Subrs", Here::Unknown),
-    (
-        "no-subrs",
-        "callgsubr with no global subroutine",
-        Here::Unknown,
-    ),
-    ("nesting", "11 deep", Here::Unknown),
-    ("nesting", "16 deep", Here::Unknown),
-    ("nesting", "17 deep", Here::Unknown),
-    ("bias", "past the last of 1,240", Here::Unknown),
-    ("hints", "a mask cut by the end", Here::Unknown),
-    ("hints", "a mask cut by a subroutine's end", Here::Unknown),
-    ("hints", "97 stems", Here::Box([0.0, 0.0, 100.0, 200.0])),
-    (
-        "hints",
-        "97 stems, the last implied",
-        Here::Box([0.0, 0.0, 100.0, 200.0]),
-    ),
-    (
-        "hints",
-        "97 stems and no mask",
-        Here::Box([0.0, 0.0, 100.0, 200.0]),
-    ),
-    (
-        "hints",
-        "a stem after the moveto",
-        Here::Box([0.0, 0.0, 105.0, 5.0]),
-    ),
-    (
-        "hints",
-        "a vstem after the moveto",
-        Here::Box([0.0, 0.0, 105.0, 5.0]),
-    ),
-    (
-        "hints",
-        "stems after a moveto alone",
-        Here::Box([0.0, 0.0, 105.0, 5.0]),
-    ),
-    (
-        "hints",
-        "a stem after a hintmask",
-        Here::Box([0.0, 0.0, 5.0, 5.0]),
-    ),
-    (
-        "hints",
-        "two numbers before a hintmask after the moveto",
-        Here::Box([0.0, 0.0, 105.0, 5.0]),
-    ),
-    (
-        "hints",
-        "two numbers before a cntrmask after the moveto",
-        Here::Box([0.0, 0.0, 105.0, 5.0]),
-    ),
-    (
-        "hints",
-        "two numbers before a second hintmask",
-        Here::Box([0.0, 0.0, 5.0, 5.0]),
-    ),
-    (
-        "hints",
-        "two numbers before a mask and no stems",
-        Here::Box([0.0, 0.0, 106.0, 5.0]),
-    ),
-    (
-        "reserved",
-        "operator 13",
-        Here::Box([0.0, 0.0, 100.0, 500.0]),
-    ),
-    ("reserved", "operator 15", Here::Unknown),
-    ("reserved", "operator 16", Here::Unknown),
-    (
-        "reserved",
-        "operator 12 0",
-        Here::Box([0.0, 0.0, 100.0, 500.0]),
-    ),
-    ("reserved", "operator 12 6", Here::Unknown),
-    (
-        "reserved",
-        "operator 12 7",
-        Here::Box([0.0, 0.0, 100.0, 500.0]),
-    ),
-    (
-        "reserved",
-        "operator 12 16",
-        Here::Box([0.0, 0.0, 100.0, 300.0]),
-    ),
-    (
-        "reserved",
-        "operator 12 33",
-        Here::Box([0.0, 0.0, 100.0, 500.0]),
-    ),
     (
         "operations-19999999",
         "19,999,999 numbers and operators",
@@ -3241,42 +3119,6 @@ const OTHERWISE: &[(&str, &str, Here)] = &[
         Here::Unknown,
     ),
     (
-        "widths",
-        "a first endchar of two",
-        Here::Box([0.0, 0.0, 0.0, 0.0]),
-    ),
-    (
-        "widths",
-        "a first endchar of three",
-        Here::Box([0.0, 0.0, 0.0, 0.0]),
-    ),
-    (
-        "widths",
-        "a first rlineto of three",
-        Here::Box([0.0, 0.0, 400.0, 300.0]),
-    ),
-    ("seac", "an accent that is one itself", Here::Unknown),
-    ("seac", "a base that is one itself", Here::Unknown),
-    ("seac", "itself its base", Here::Unknown),
-    (
-        "seac",
-        "after a moveto",
-        Here::Box([300.0, 400.0, 800.0, 1000.0]),
-    ),
-    ("seac", "an accent the font has no glyph for", Here::Unknown),
-    ("seac", "a code and a half", Here::Unknown),
-    ("seac", "a code computed", Here::Unknown),
-    (
-        "matrix-twice",
-        "no width",
-        Here::Box([0.0, 0.0, 200.0, 300.0]),
-    ),
-    (
-        "matrix-twice",
-        "a width of 400 over 100",
-        Here::Box([0.0, 0.0, 200.0, 300.0]),
-    ),
-    (
         "matrix-flat",
         "no width",
         Here::Box([0.0, 0.0, 400.0, 600.0]),
@@ -3285,199 +3127,9 @@ const OTHERWISE: &[(&str, &str, Here)] = &[
         "matrix-flat",
         "a width of 400 over 100",
         Here::Box([0.0, 0.0, 400.0, 600.0]),
-    ),
-    (
-        "fdarray-only",
-        "a width of 50",
-        Here::Box([0.0, 0.0, 50.0, 150.0]),
-    ),
-    (
-        "fdarray-only",
-        "no width",
-        Here::Box([0.0, 0.0, 50.0, 150.0]),
     ),
     ("matrix-five", "a glyph", Here::Read),
     ("bbox-three", "a glyph", Here::Read),
-    (
-        "fdarray-only-cid",
-        "a width of 50",
-        Here::Box([0.0, 0.0, 50.0, 152.0]),
-    ),
-    (
-        "fdarray-only-cid",
-        "no width",
-        Here::Box([0.0, 0.0, 50.0, 152.0]),
-    ),
-    (
-        "counts-lines",
-        "rlineto of 1",
-        Here::Box([-1.0, -1.0, 2.0, 0.0]),
-    ),
-    (
-        "counts-lines",
-        "rlineto of 3",
-        Here::Box([-1.0, -1.0, 10.0, 4.0]),
-    ),
-    (
-        "counts-lines",
-        "rlineto of 5",
-        Here::Box([-1.0, -1.0, 42.0, 20.0]),
-    ),
-    (
-        "counts-lines",
-        "rlineto of 7",
-        Here::Box([-1.0, -1.0, 170.0, 84.0]),
-    ),
-    (
-        "counts-lines",
-        "rlineto of 9",
-        Here::Box([-1.0, -1.0, 682.0, 340.0]),
-    ),
-    (
-        "counts-lines",
-        "rlineto of 11",
-        Here::Box([-1.0, -1.0, 2730.0, 1364.0]),
-    ),
-    (
-        "counts-lines",
-        "rlineto of 13",
-        Here::Box([-1.0, -1.0, 10922.0, 5460.0]),
-    ),
-    (
-        "counts-curves",
-        "hhcurveto of 1",
-        Here::Box([-1.0, -1.0, 2.0, 2.0]),
-    ),
-    (
-        "counts-curves",
-        "vvcurveto of 1",
-        Here::Box([-1.0, -1.0, 2.0, 2.0]),
-    ),
-    (
-        "counts-turns",
-        "hvcurveto of 1",
-        Here::Box([-1.0, -1.0, 4.0, 0.0]),
-    ),
-    (
-        "counts-turns",
-        "vhcurveto of 1",
-        Here::Box([-1.0, -1.0, 2.0, 2.0]),
-    ),
-    (
-        "counts-turns",
-        "rcurveline of 0",
-        Here::Box([-1.0, -1.0, 0.0, 0.0]),
-    ),
-    (
-        "counts-turns",
-        "rcurveline of 1",
-        Here::Box([-1.0, -1.0, 2.0, 0.0]),
-    ),
-    (
-        "counts-turns",
-        "rcurveline of 6",
-        Here::Box([-1.0, -1.0, 42.0, 84.0]),
-    ),
-    (
-        "counts-turns",
-        "rcurveline of 7",
-        Here::Box([-1.0, -1.0, 170.0, 84.0]),
-    ),
-    (
-        "counts-turns",
-        "rcurveline of 12",
-        Here::Box([-1.0, -1.0, 2730.0, 5460.0]),
-    ),
-    (
-        "counts-turns",
-        "rcurveline of 13",
-        Here::Box([-1.0, -1.0, 10922.0, 5460.0]),
-    ),
-    (
-        "counts-flexes",
-        "rlinecurve of 1",
-        Here::Box([-1.0, -1.0, 0.0, 0.0]),
-    ),
-    (
-        "counts-flexes",
-        "rlinecurve of 2",
-        Here::Box([-1.0, -1.0, 0.0, 0.0]),
-    ),
-    (
-        "counts-flexes",
-        "rlinecurve of 3",
-        Here::Box([-1.0, -1.0, 0.0, 0.0]),
-    ),
-    (
-        "counts-flexes",
-        "rlinecurve of 4",
-        Here::Box([-1.0, -1.0, 0.0, 0.0]),
-    ),
-    (
-        "counts-flexes",
-        "rlinecurve of 5",
-        Here::Box([-1.0, -1.0, 0.0, 0.0]),
-    ),
-    (
-        "counts-flexes",
-        "rlinecurve of 7",
-        Here::Box([-1.0, -1.0, 2.0, 4.0]),
-    ),
-    (
-        "counts-flexes",
-        "rlinecurve of 9",
-        Here::Box([-1.0, -1.0, 10.0, 20.0]),
-    ),
-    (
-        "counts-flexes",
-        "rlinecurve of 11",
-        Here::Box([-1.0, -1.0, 42.0, 84.0]),
-    ),
-    (
-        "counts-flexes",
-        "rlinecurve of 13",
-        Here::Box([-1.0, -1.0, 170.0, 340.0]),
-    ),
-    (
-        "counts-flexes",
-        "flex of 11",
-        Here::Box([-1.0, -1.0, 2730.0, 1364.0]),
-    ),
-    (
-        "counts-flexes",
-        "hflex of 6",
-        Here::Box([-1.0, -1.0, 118.0, 8.0]),
-    ),
-    (
-        "counts-flexes",
-        "hflex1 of 8",
-        Here::Box([-1.0, -1.0, 234.0, 276.0]),
-    ),
-    (
-        "counts-flexes",
-        "flex1 of 10",
-        Here::Box([-1.0, -1.0, 682.0, 1364.0]),
-    ),
-    (
-        "counts-moves",
-        "rmoveto of 0",
-        Here::Box([0.0, 0.0, 2.0, 2.0]),
-    ),
-    (
-        "counts-moves",
-        "rmoveto of 1",
-        Here::Box([0.0, 0.0, 6.0, 6.0]),
-    ),
-    (
-        "counts-moves",
-        "hmoveto of 0",
-        Here::Box([0.0, 0.0, 2.0, 2.0]),
-    ),
-    (
-        "counts-moves",
-        "vmoveto of 0",
-        Here::Box([0.0, 0.0, 2.0, 2.0]),
-    ),
 ];
 
 /// The probes and glyphs cff-font's strict reading faults or refuses, each with what
@@ -3489,6 +3141,22 @@ const STRICT: &[(&str, &str, &str)] = &[
     ("path", "a line after endchar", "AfterEnd"),
     ("path", "endchar in a subroutine", "refused AfterEndingCall"),
     ("path", "a charstring of no byte", "NoEnd"),
+    ("path", "a number cut by the end", "refused Truncated"),
+    (
+        "path",
+        "a number and one cut by the end",
+        "refused Truncated",
+    ),
+    (
+        "path",
+        "two numbers and an escape cut by the end",
+        "refused Truncated",
+    ),
+    (
+        "path",
+        "a number cut by its subroutine's end",
+        "refused Truncated",
+    ),
     (
         "arguments",
         "rlineto of five",
@@ -3625,6 +3293,21 @@ const STRICT: &[(&str, &str, &str)] = &[
         "refused Arguments { operator: Endchar, count: 3 }",
     ),
     (
+        "arguments",
+        "one number and no endchar",
+        "NoEnd Arguments { operator: Endchar, count: 1 }",
+    ),
+    (
+        "arguments",
+        "two numbers and no endchar",
+        "refused Arguments { operator: Endchar, count: 2 }",
+    ),
+    (
+        "arguments",
+        "three numbers and no endchar",
+        "refused Arguments { operator: Endchar, count: 3 }",
+    ),
+    (
         "widths",
         "the second stems of three",
         "Arguments { operator: Vstem, count: 3 }",
@@ -3740,6 +3423,26 @@ const STRICT: &[(&str, &str, &str)] = &[
     ),
     ("numbers", "sqrt of -900", "NegativeSqrt"),
     (
+        "numbers",
+        "put at 32 alone",
+        "refused TransientIndex { index: 32 }",
+    ),
+    (
+        "numbers",
+        "put at -1 alone",
+        "refused TransientIndex { index: -1 }",
+    ),
+    (
+        "numbers",
+        "get at 32 over a number",
+        "refused TransientIndex { index: 32 }",
+    ),
+    (
+        "numbers",
+        "get at -1 over a number",
+        "refused TransientIndex { index: -1 }",
+    ),
+    (
         "subrs",
         "an index past the subroutines",
         "refused NoSuchSubr { number: 5 }",
@@ -3780,6 +3483,16 @@ const STRICT: &[(&str, &str, &str)] = &[
         "subrs",
         "index 0 and three quarters",
         "refused FractionalSubr",
+    ),
+    (
+        "subrs",
+        "an index rolled",
+        "refused ComputedSubr { by: Some(Roll) }",
+    ),
+    (
+        "subrs",
+        "an index as 16.16 rolled",
+        "refused ComputedSubr { by: Some(Roll) }",
     ),
     ("subrs", "return in the glyph", "refused ReturnInGlyph"),
     ("subrs", "a subroutine with no return", "NoEnd"),

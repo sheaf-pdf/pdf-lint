@@ -6,9 +6,10 @@
 //! PDFium's FreeType reads them, for what only a program says: each glyph's outline
 //! box (`CPDF_Font::GetCharBBox`), a font's heights where its descriptor lacks them
 //! (`CPDF_Font::CheckFontMetrics`), and the text of a code PDFium's encoding leaves to
-//! it (`LoadGlyphMap`). TrueType outlines are skrifa's, CFF's and Type 1's read-fonts'
-//! charstrings, each point placed where FreeType places it unscaled, through the
-//! font's matrix.
+//! it (`LoadGlyphMap`). TrueType outlines are skrifa's, a CFF program's charstrings
+//! are drawn by cff-font as PDFium draws them ([`charstrings`]) and a Type 1
+//! program's by read-fonts, each point placed where FreeType places it unscaled,
+//! through the font's matrix.
 //!
 //! A program is told apart by its bytes, as FreeType tells it, whichever key
 //! names it: an SFNT (TrueType, or OpenType over CFF), a Type 1 font, or a
@@ -33,10 +34,12 @@
 //! components charged as they're drawn, a Type 1 one's for being looked up
 //! too, a CFF one's found in a table read as the program's opened; a Type 1
 //! program is scanned ahead of read-fonts, within the budget's work, and read
-//! once ([`type1`]); and a CFF program's charset and encoding, and what its
-//! glyphs' CIDs and its accented characters' components are found by, are read
-//! once, as it's opened, within the budget's work and memory ([`keys`]). A
-//! glyph or a font past its bound has its boxes unknown.
+//! once ([`type1`]); and a CFF program's charset and encoding, what its
+//! glyphs' CIDs and its accented characters' components are found by, and its
+//! DICTs' numbers that place a glyph, are read once, as it's opened, within the
+//! budget's work and memory ([`keys`], [`charstrings`]). A glyph or a font past
+//! its bound has its boxes unknown, and an outline of a CFF glyph keeps no more
+//! than [`MAX_OUTLINE_COMMANDS`] path commands.
 //! What a program decompresses to is charged to the budget its font is
 //! read within, and so is what drawing its glyphs costs ([`Face::draw`]).
 
@@ -50,8 +53,6 @@ use skrifa::outline::{
     DrawSettings, HintingInstance, HintingMode, HintingOptions, OutlineGlyph, OutlinePen,
 };
 use skrifa::raw::model::Error as PsError;
-use skrifa::raw::ps::cff::CffFontRef;
-use skrifa::raw::ps::cff::index::Index;
 use skrifa::raw::ps::charstring::{self, CharstringContext, CharstringKind, CommandSink};
 use skrifa::raw::ps::type1::{Subfont, Type1Font};
 use skrifa::raw::ps::{FontMatrix, PredefinedEncoding};
@@ -68,6 +69,7 @@ use pdf_objects::limits::Budget;
 use crate::limits::Caps;
 use crate::{Encoding, GlyphBox, glyph_text, name_code_point, type1};
 
+pub(crate) mod charstrings;
 pub(crate) mod keys;
 
 /// A font's program, read, as FreeType opens it: its format, its units per
@@ -102,14 +104,24 @@ pub(crate) struct Face {
     /// what the scan found of it ([`type1::read`]).
     type1: Option<(Type1Font, type1::Scanned)>,
     /// A CFF program's keys, read as it's opened ([`Keys::read`]): its charset's
-    /// names, its encoding's codes, a bare CIDFont's glyph by CID and an accented
-    /// character's components' glyphs. None for a program of another format.
+    /// names, its encoding's codes, a bare CIDFont's glyph by CID, and what its
+    /// glyphs are drawn by. None for a program of another format.
     keys: Option<Keys>,
+    /// The most path commands an outline of a CFF glyph may keep
+    /// ([`MAX_OUTLINE_COMMANDS`]).
+    commands: usize,
     /// Cached `(gid, ppem_quarter)` contours and active `(ppem_quarter, HintingInstance)`.
     outline_cache: Mutex<FaceOutlineCache>,
 }
 
 const MAX_CACHED_OUTLINES: usize = 4_096;
+
+/// The most path commands an outline of a CFF glyph may keep (its moves, lines,
+/// curves and closes, a verb each at the most): past it the outline is past its
+/// budget ([`OutlineOutcome::BudgetExceeded`]), whatever its fuel, so what one
+/// outline holds is bounded by a number of its own. A number of ours: PDFium has
+/// none, and a glyph's box, which keeps no verb, isn't held to it.
+pub(crate) const MAX_OUTLINE_COMMANDS: usize = 1 << 20;
 
 type CachedOutlineEntry = (OutlineOutcome, Arc<[OutlineVerb]>, Option<f32>);
 
@@ -137,8 +149,9 @@ enum Format {
 /// Type 1 font.
 enum View<'a> {
     Glyf(FontRef<'a>),
+    /// A CFF program: an OpenType font's tables where it's in one. Its glyphs are
+    /// drawn by its face's keys ([`Face::keys`]).
     Cff {
-        cff: CffFontRef<'a>,
         sfnt: Option<FontRef<'a>>,
     },
     Type1 {
@@ -196,6 +209,7 @@ impl Face {
             composites: (caps.composite_glyphs, caps.composite_depth),
             type1: None,
             keys: None,
+            commands: MAX_OUTLINE_COMMANDS,
             outline_cache: Mutex::new(FaceOutlineCache::default()),
         };
         if let Some(font) = sfnt(&data) {
@@ -204,26 +218,24 @@ impl Face {
         let fuel = |glyphs: u32| (caps.glyph_fuel).max(caps.font_fuel / (glyphs.max(1) as usize));
         match format {
             Format::Glyf => {}
-            Format::Cff { at, len, .. } => {
-                let Some(View::Cff { cff, sfnt }) = view(&data, format, face.upem) else {
-                    return Err(Malformed);
-                };
-                if sfnt.is_none() {
-                    let bbox = cff.metadata().ok_or(Malformed)?.bbox();
-                    face.bbox = rounded_out([bbox.x_min, bbox.y_min, bbox.x_max, bbox.y_max]);
+            Format::Cff { at, len, sfnt } => {
+                let program = data.get(at..at + len).ok_or(Malformed)?;
+                let ends = at + len == data.len();
+                let keys = Keys::read(program, !sfnt, ends, budget)?;
+                let drawn = keys.charstrings();
+                if !sfnt {
+                    face.bbox = rounded_out(drawn.bbox());
                     (face.ascender, face.descender) = (face.bbox[3], face.bbox[1]);
                     // A bare CFF's units are its top dictionary's matrix's,
                     // 1000 where it has none (`cff_face_init`); an OpenType
                     // font's are its `head`'s.
-                    let units = cff.matrix().map_or(Ok(1000), |m| u16::try_from(m.scale));
+                    let units = drawn.units().map_or(Ok(1000), u16::try_from);
                     face.units = units.is_ok();
                     face.upem = units.unwrap_or(1000);
                     face.exact &= face.units;
                 }
-                face.fuel = fuel(cff.num_glyphs());
-                let program = data.get(at..at + len).ok_or(Malformed)?;
-                let ends = at + len == data.len();
-                face.keys = Some(Keys::read(program, sfnt.is_none(), ends, budget)?);
+                face.fuel = fuel(drawn.glyphs());
+                face.keys = Some(keys);
             }
             // Scanned first, as read-fonts reads it, so it's handed only a
             // program it reads within bounds, and its charstrings are had for fuel of
@@ -346,7 +358,7 @@ impl Face {
     fn view(&self) -> Option<View<'_>> {
         match &self.type1 {
             Some((font, scanned)) => Some(View::Type1 { font, scanned }),
-            None => view(&self.data, self.format, self.upem),
+            None => view(&self.data, self.format),
         }
     }
 
@@ -447,8 +459,8 @@ impl Face {
         }
         match view {
             View::Glyf(font) => draw_glyf(font, gid, self.glyphs, self.composites),
-            View::Cff { cff, .. } => match &self.keys {
-                Some(keys) => draw_cff(cff, keys, gid, self.upem, self.fuel),
+            View::Cff { .. } => match self.keys() {
+                Some((keys, cff)) => draw_cff(keys, cff, gid, self.upem, self.fuel),
                 None => (Drawn::Unknown, 0),
             },
             View::Type1 { font, scanned } => draw_type1(font, scanned, gid, self.fuel),
@@ -456,24 +468,16 @@ impl Face {
     }
 }
 
-/// `data`, an SFNT or CFF program of `format` and `upem` units per em,
-/// open, borrowing it. None where it doesn't parse as its format, or it's a
-/// Type 1 program, which only [`Face::open`] reads.
-fn view(data: &[u8], format: Format, upem: u16) -> Option<View<'_>> {
+/// `data`, an SFNT or CFF program of `format`, open, borrowing it: an SFNT's
+/// tables, and none of a bare CFF, which its face's keys read. None where an SFNT
+/// doesn't parse, or it's a Type 1 program, which only [`Face::open`] reads.
+fn view(data: &[u8], format: Format) -> Option<View<'_>> {
     Some(match format {
         Format::Glyf => View::Glyf(sfnt(data)?),
-        Format::Cff {
-            at,
-            len,
-            sfnt: true,
-        } => View::Cff {
-            cff: CffFontRef::new(data.get(at..at + len)?, 0, Some(i32::from(upem))).ok()?,
+        Format::Cff { sfnt: true, .. } => View::Cff {
             sfnt: Some(sfnt(data)?),
         },
-        Format::Cff { sfnt: false, .. } => View::Cff {
-            cff: CffFontRef::new(data, 0, None).ok()?,
-            sfnt: None,
-        },
+        Format::Cff { sfnt: false, .. } => View::Cff { sfnt: None },
         // Read once, as the face is opened.
         Format::Type1 => return None,
     })
@@ -1111,85 +1115,13 @@ enum PsRun<S> {
     },
 }
 
-fn eval_cff<S: CommandSink>(
-    cff: &CffFontRef<'_>,
-    keys: &Keys,
-    gid: u32,
-    upem: u16,
-    fuel: usize,
-    make_sink: impl FnOnce(Option<FontMatrix>, Option<i64>) -> S,
-) -> PsRun<S> {
-    // A bare CIDFont's glyph is found by its CID (`gid`), any other's by its number.
-    let gid = match keys.cids() {
-        Some(cids) if gid != 0 => match cids.get(gid as usize).copied().flatten() {
-            Some(g) => u32::from(g),
-            None => return PsRun::Missing,
-        },
-        _ if gid >= cff.num_glyphs() => return PsRun::Missing,
-        _ => gid,
-    };
-    let glyph = GlyphId::new(gid);
-    let Some(subfont) = cff
-        .subfont_index(glyph)
-        .and_then(|i| cff.subfont(i, &[]).ok())
-    else {
-        return PsRun::Malformed;
-    };
-    let top = cff.matrix().copied();
-    let top_units = top.map_or(i32::from(upem), |m| m.scale);
-    let (matrix, scale) = match (cff.is_cid(), subfont.matrix()) {
-        (true, Some(&sub)) => {
-            let sub = match top {
-                Some(top) => top.combine(&sub),
-                None => sub.normalize(),
-            };
-            let scale = (sub.scale != top_units)
-                .then(|| mul_div(0x10000, i64::from(top_units), i64::from(sub.scale)));
-            (Some(sub.matrix), scale)
-        }
-        _ => (top.map(|m| m.matrix), None),
-    };
-    let subrs = match subfont.subrs_offset() {
-        0 => Index::Empty,
-        at => match cff
-            .data()
-            .get(at as usize..)
-            .and_then(|d| Index::new(d, false).ok())
-        {
-            Some(index) => index,
-            None => return PsRun::Malformed,
-        },
-    };
-    let Some(charstring) = cff.charstrings().get(gid as usize) else {
-        return PsRun::Malformed;
-    };
-    let context = Type2 {
-        cff,
-        keys,
-        subrs: &subrs,
-        fuel: Fuel(Cell::new(fuel.saturating_sub(charstring.len()))),
-    };
-    let filtered_matrix = matrix.filter(|&m| m != FontMatrix::IDENTITY);
-    if context.fuel.0.get() == 0 {
-        return PsRun::OverBudget { spent: fuel };
-    }
-    let mut sink = make_sink(filtered_matrix, scale);
-    let res = charstring::evaluate(&context, None, charstring, &mut sink);
-    let spent = fuel - context.fuel.0.get();
-    match res {
-        Ok(wx_opt) => {
-            let raw_width = wx_opt
-                .map(|w| w + subfont.nominal_width())
-                .or_else(|| subfont.default_width());
-            PsRun::Ok {
-                sink,
-                raw_width,
-                spent,
-            }
-        }
-        Err(PsError::LimitExceeded) => PsRun::OverBudget { spent },
-        Err(_) if context.fuel.0.get() == 0 => PsRun::OverBudget { spent },
-        Err(_) => PsRun::Malformed,
+/// The glyph of a CFF program of `keys` that `gid` draws: a bare CIDFont's by its
+/// CID (`gid`), the first its charset gives it, any other's by its number. None
+/// where it has no such glyph.
+fn cff_glyph(keys: &Keys, gid: u32) -> Option<u32> {
+    match keys.cids() {
+        Some(cids) if gid != 0 => (cids.get(gid as usize).copied().flatten()).map(u32::from),
+        _ => (gid < keys.charstrings().glyphs()).then_some(gid),
     }
 }
 
@@ -1236,13 +1168,20 @@ fn eval_type1<S: CommandSink>(
     }
 }
 
-/// A CFF glyph's box, its charstring evaluated within `fuel` bytes.
-fn draw_cff(cff: &CffFontRef<'_>, keys: &Keys, gid: u32, upem: u16, fuel: usize) -> (Drawn, usize) {
-    match eval_cff(cff, keys, gid, upem, fuel, |matrix, scale| Points {
+/// A CFF glyph's box, its charstring drawn by cff-font within `fuel` units of its
+/// work ([`charstrings::Charstrings::run`]), of the program `cff` of `keys`: missing
+/// where the program has no such glyph, and where PDFium draws nothing of it. A box
+/// keeps no verb, so it's bounded by its fuel alone.
+fn draw_cff(keys: &Keys, cff: &[u8], gid: u32, upem: u16, fuel: usize) -> (Drawn, usize) {
+    let Some(gid) = cff_glyph(keys, gid) else {
+        return (Drawn::Missing, 0);
+    };
+    let points = |matrix, scale| Points {
         matrix,
         scale,
         ..Points::default()
-    }) {
+    };
+    match (keys.charstrings()).run(cff, gid, upem, fuel, usize::MAX, points) {
         PsRun::Missing => (Drawn::Missing, 0),
         PsRun::Malformed => (Drawn::Unknown, 0),
         PsRun::OverBudget { spent } => (Drawn::Unknown, spent),
@@ -1250,10 +1189,10 @@ fn draw_cff(cff: &CffFontRef<'_>, keys: &Keys, gid: u32, upem: u16, fuel: usize)
     }
 }
 
-/// Charstring a glyph may yet evaluate, in bytes: its subroutines and
-/// accented components count as they're called, and in a Type 1 font
-/// looking a component up among the glyphs; a CFF font's component is found
-/// in a table read as the program's opened ([`Keys::seac`]), at no cost.
+/// Charstring a Type 1 glyph may yet evaluate, in bytes: its subroutines and
+/// accented components count as they're called, and looking a component up
+/// among the glyphs. A CFF glyph's fuel is cff-font's work
+/// ([`charstrings::Charstrings::run`]).
 struct Fuel(Cell<usize>);
 
 impl Fuel {
@@ -1275,48 +1214,6 @@ impl Fuel {
                 Err(PsError::LimitExceeded)
             }
         }
-    }
-}
-
-/// A CFF glyph's charstring context, within its fuel: the tuple read-fonts
-/// evaluates CFF charstrings with, each subroutine and component charged, and
-/// the program's keys, which find a component.
-struct Type2<'a, 'f> {
-    cff: &'f CffFontRef<'a>,
-    keys: &'f Keys,
-    subrs: &'f Index<'a>,
-    fuel: Fuel,
-}
-
-impl CharstringContext for Type2<'_, '_> {
-    fn kind(&self) -> CharstringKind {
-        CharstringKind::Type2
-    }
-
-    /// An accented character's base and accent, by their Standard Encoding
-    /// codes (Technical Note #5177, Appendix C), each glyph found in the table the
-    /// keys read as the program was opened ([`Keys::seac`]), never by a walk of
-    /// the charset; an error for a code whose name no glyph has, or one past 255.
-    /// Each charstring is charged as it's drawn.
-    fn seac_components(&self, base_code: i32, accent_code: i32) -> Result<[&[u8]; 2], PsError> {
-        let charstring = |code: i32| {
-            let gid = self.keys.seac(code).ok_or(PsError::InvalidOperation)?;
-            let found = self.cff.charstrings().get(usize::from(gid));
-            self.fuel.burn(found.ok_or(PsError::Malformed)?)
-        };
-        let accent = charstring(accent_code)?;
-        Ok([charstring(base_code)?, accent])
-    }
-
-    fn global_subr(&self, index: i32) -> Result<&[u8], PsError> {
-        let globals = self.cff.global_subrs();
-        let found = globals.get((index + globals.subr_bias()) as usize);
-        self.fuel.burn(found.ok_or(PsError::Malformed)?)
-    }
-
-    fn subr(&self, index: i32) -> Result<&[u8], PsError> {
-        let found = self.subrs.get((index + self.subrs.subr_bias()) as usize);
-        self.fuel.burn(found.ok_or(PsError::Malformed)?)
     }
 }
 
@@ -1926,8 +1823,8 @@ impl<'a> Charmaps<'a> {
                     named = charmaps.opentype_cff(keys, cff);
                 }
             }
-            View::Cff { cff, sfnt: None } => {
-                charmaps.glyphs = cff.num_glyphs();
+            View::Cff { sfnt: None } => {
+                charmaps.glyphs = keys.map_or(0, |(keys, _)| keys.charstrings().glyphs());
                 if let Some((keys, cff)) = keys
                     && !keys.is_cid()
                 {
@@ -2767,8 +2664,11 @@ impl Face {
                 self.outline_glyf_cached_hinter(font, gid, eff_ppem, ppem_key, &mut local_verbs),
                 None,
             ),
-            View::Cff { cff, .. } => match &self.keys {
-                Some(keys) => outline_cff(cff, keys, gid, self.upem, self.fuel, &mut local_verbs),
+            View::Cff { .. } => match self.keys() {
+                Some((keys, cff)) => {
+                    let (upem, within) = (self.upem, (self.fuel, self.commands));
+                    outline_cff(keys, cff, gid, upem, within, &mut local_verbs)
+                }
                 None => (OutlineOutcome::NoProgram, None),
             },
             View::Type1 { font, scanned } => {
@@ -3109,17 +3009,24 @@ fn transform_ps_advance(
     adv.is_finite().then_some(adv)
 }
 
+/// A CFF glyph's outline, of the program `cff` of `keys`, drawn by cff-font within
+/// `fuel` units of its work and `commands` path commands
+/// ([`charstrings::Charstrings::run`]), past either of which it's past its budget;
+/// with it, its advance by its charstring, in glyph units.
 fn outline_cff(
-    cff: &CffFontRef<'_>,
     keys: &Keys,
+    cff: &[u8],
     gid: u32,
     upem: u16,
-    fuel: usize,
+    (fuel, commands): (usize, usize),
     out: &mut Vec<OutlineVerb>,
 ) -> (OutlineOutcome, Option<f32>) {
+    let Some(gid) = cff_glyph(keys, gid) else {
+        return (OutlineOutcome::NoGlyph, None);
+    };
     let mut captured_matrix = None;
     let mut captured_scale = None;
-    let run = eval_cff(cff, keys, gid, upem, fuel, |matrix, scale| {
+    let run = (keys.charstrings()).run(cff, gid, upem, fuel, commands, |matrix, scale| {
         captured_matrix = matrix;
         captured_scale = scale;
         PsOutlineSink {

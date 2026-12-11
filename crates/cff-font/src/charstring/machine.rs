@@ -268,9 +268,9 @@ pub(crate) struct Machine<'f, 's, O: Outline, M: Marker> {
     /// How many arguments it holds.
     len: usize,
     /// Which of its elements are numbers written as integers, one of
-    /// §3.2's four integer forms that no operator has touched since, a bit
-    /// each from the bottom: what PDFium asks of a subroutine's number, an
-    /// element's or a `seac`'s code.
+    /// §3.2's four integer forms that no operator has made or copied since
+    /// (`roll` moves one as it is), a bit each from the bottom: what PDFium
+    /// asks of a subroutine's number, an element's or a `seac`'s code.
     written: u64,
     /// The numbers and operators run, which PDFium's reading counts.
     operations: u64,
@@ -346,8 +346,8 @@ const fn takes(operator: Operator, count: usize) -> bool {
 /// `vhcurveto`; no two after `rcurveline`'s curves of six; for `rlinecurve`
 /// an odd count or one to five; a flex short of the arguments it draws by
 /// (`flex` 12, `hflex` 7, `hflex1` 9, `flex1` 11); and two or three for
-/// `endchar`. A run of any reading refuses the glyph there
-/// ([`Refusal::Arguments`]).
+/// `endchar`, or left where a glyph's program ends without one. A run of
+/// any reading refuses the glyph there ([`Refusal::Arguments`]).
 const fn fails(operator: Operator, count: usize) -> bool {
     use Operator::*;
     let odd = !count.is_multiple_of(2);
@@ -494,7 +494,8 @@ impl<'f, 's, O: Outline, M: Marker> Machine<'f, 's, O, M> {
 
     /// Runs the glyph's program to its end, giving its faults to `faults`:
     /// to `endchar`, at any depth, or to the end of its bytes, as if
-    /// `endchar` were there ([`Fault::NoEnd`]), the stack its arguments.
+    /// `endchar` were there ([`Fault::NoEnd`]), the stack its arguments,
+    /// refused where an `endchar` of them is ([`Refusal::Arguments`]).
     pub(crate) fn run<S: Sink<Fault>>(
         mut self,
         budget: &mut Budget,
@@ -502,7 +503,9 @@ impl<'f, 's, O: Outline, M: Marker> Machine<'f, 's, O, M> {
     ) -> Result<Run, Error> {
         if let Some(end) = self.execute(budget, faults)? {
             // The glyph's program ends as at `endchar`, the stack its
-            // arguments.
+            // arguments: two or three of them, and PDFium draws nothing of
+            // the glyph, as at an `endchar` that is written.
+            self.counted(Operator::Endchar, end)?;
             self.endchar(end, budget, faults)?;
         }
         Ok(self.finish())
@@ -541,7 +544,14 @@ impl<'f, 's, O: Outline, M: Marker> Machine<'f, 's, O, M> {
                     return Err(self.refuse(at, Refusal::TooManyOperations));
                 }
             }
-            let token = match self.frames[self.depth].program.next(budget) {
+            // PDFium reads a number or an escape its program's end cuts
+            // short with a 0 for each byte missing.
+            let cut = self.pdfium() && program.is_cut();
+            if cut {
+                let why = Refusal::Truncated;
+                self.fault(self.place_here(at), Fault::ReadPast(why), budget, faults)?;
+            }
+            let token = match self.frames[self.depth].program.next(cut, budget) {
                 Err(Halt::Refused {
                     why: why @ Refusal::Reserved { escaped, code },
                     ..
@@ -1116,22 +1126,44 @@ impl<'f, 's, O: Outline, M: Marker> Machine<'f, 's, O, M> {
                 if count > 0 {
                     // Positive J moves the elements up, toward the top.
                     let shift = j.rem_euclid(n) as usize;
-                    self.stack[self.len - count..self.len].rotate_right(shift);
-                    // What an operator moved isn't a number as written.
-                    let moved = ((1_u64 << count) - 1) << (self.len - count);
-                    self.written &= !moved;
+                    let base = self.len - count;
+                    self.stack[base..self.len].rotate_right(shift);
+                    // A number it moves is as written where it was: PDFium
+                    // takes a rolled number as it takes one in its place.
+                    let all = (1_u64 << count) - 1;
+                    let were = self.written >> base & all;
+                    let are = (were << shift | were >> (count - shift)) & all;
+                    self.written = self.written & !(all << base) | are << base;
                 }
             }
             Put => {
                 let i = self.pop().trunc();
                 let value = self.pop();
-                let element = self.element(i, at)?;
-                self.transient[element] = value;
-                self.stored |= 1 << element;
+                match self.element(i, at) {
+                    Ok(element) => {
+                        self.transient[element] = value;
+                        self.stored |= 1 << element;
+                    }
+                    // PDFium stores nothing outside the array, and reads
+                    // on.
+                    Err(Error::Charstring { why, .. }) if pdfium => {
+                        self.fault(self.place_here(at), Fault::ReadPast(why), budget, faults)?;
+                    }
+                    Err(error) => return Err(error),
+                }
             }
             Get => {
                 let i = self.pop().trunc();
-                let element = self.element(i, at)?;
+                let element = match self.element(i, at) {
+                    Ok(element) => element,
+                    // PDFium leaves nothing for an element outside the
+                    // array, and reads on.
+                    Err(Error::Charstring { why, .. }) if pdfium => {
+                        let place = self.place_here(at);
+                        return self.fault(place, Fault::ReadPast(why), budget, faults);
+                    }
+                    Err(error) => return Err(error),
+                };
                 let value = match self.stored & (1 << element) {
                     0 => {
                         let place = self.place_here(at);
@@ -1149,7 +1181,7 @@ impl<'f, 's, O: Outline, M: Marker> Machine<'f, 's, O, M> {
     }
 
     /// The transient array's element `i`, for `put` or `get` at `at`:
-    /// [`Refusal::TransientIndex`] outside it.
+    /// [`Refusal::TransientIndex`] outside it, which PDFium reads past.
     fn element(&self, i: i32, at: usize) -> Result<usize, Error> {
         match usize::try_from(i) {
             Ok(element) if element < self.caps.transient_array => Ok(element),

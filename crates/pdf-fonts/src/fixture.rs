@@ -2504,8 +2504,24 @@ fn draw_families() -> Vec<DrawFamily> {
                     "0 0 rmoveto 100 0 rlineto -107 callsubr 0 700 rlineto endchar",
                 ),
                 ("a charstring of no byte", ""),
+                (
+                    "a number cut by the end",
+                    "0 0 rmoveto 100 0 rlineto 0 200 rlineto #1C #00",
+                ),
+                (
+                    "a number and one cut by the end",
+                    "0 0 rmoveto 100 0 rlineto 0 200 rlineto 5 #1C #00",
+                ),
+                (
+                    "two numbers and an escape cut by the end",
+                    "0 0 rmoveto 100 0 rlineto 0 200 rlineto 5 6 #0C",
+                ),
+                (
+                    "a number cut by its subroutine's end",
+                    "0 0 rmoveto 100 0 rlineto 0 -106 callsubr rlineto endchar",
+                ),
             ],
-            subrs: vec!["0 200 rlineto endchar"],
+            subrs: vec!["0 200 rlineto endchar", "#1C #01"],
             ..DrawFamily::default()
         },
         DrawFamily {
@@ -2615,6 +2631,18 @@ fn draw_families() -> Vec<DrawFamily> {
                 (
                     "a later endchar of three",
                     "0 0 rmoveto 100 0 rlineto 0 200 rlineto 5 6 7 endchar",
+                ),
+                (
+                    "one number and no endchar",
+                    "0 0 rmoveto 100 0 rlineto 0 200 rlineto 5",
+                ),
+                (
+                    "two numbers and no endchar",
+                    "0 0 rmoveto 100 0 rlineto 0 200 rlineto 5 6",
+                ),
+                (
+                    "three numbers and no endchar",
+                    "0 0 rmoveto 100 0 rlineto 0 200 rlineto 5 6 7",
                 ),
             ],
             ..DrawFamily::default()
@@ -2974,6 +3002,22 @@ fn draw_families() -> Vec<DrawFamily> {
                     "get at 5 as 16.16",
                     "0 0 rmoveto 100 0 rlineto 300 5 put 5.0 get 400 rlineto endchar",
                 ),
+                (
+                    "put at 32 alone",
+                    "0 0 rmoveto 100 0 rlineto 300 32 put 0 400 rlineto endchar",
+                ),
+                (
+                    "put at -1 alone",
+                    "0 0 rmoveto 100 0 rlineto 300 -1 put 0 400 rlineto endchar",
+                ),
+                (
+                    "get at 32 over a number",
+                    "0 0 rmoveto 100 0 rlineto 0 32 get 400 rlineto endchar",
+                ),
+                (
+                    "get at -1 over a number",
+                    "0 0 rmoveto 100 0 rlineto 0 -1 get 400 rlineto endchar",
+                ),
             ],
             ..DrawFamily::default()
         },
@@ -3082,6 +3126,14 @@ fn draw_families() -> Vec<DrawFamily> {
                     "0 0 rmoveto -900 sqrt callsubr endchar",
                 ),
                 ("subroutine 107", "0 0 rmoveto 0 callsubr endchar"),
+                (
+                    "an index rolled",
+                    "0 0 rmoveto -107 50 0 3 2 roll callsubr endchar",
+                ),
+                (
+                    "an index as 16.16 rolled",
+                    "0 0 rmoveto -107.0 50 0 3 2 roll callsubr endchar",
+                ),
             ],
             subrs: [
                 &[
