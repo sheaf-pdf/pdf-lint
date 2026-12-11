@@ -190,6 +190,29 @@ fn a_resources_objects_are_numbered_as_added() {
     );
 }
 
+/// A page's content is added before what it draws with, each resource
+/// after it in the order its content first draws with it.
+#[test]
+fn a_pages_content_is_numbered_before_its_resources() {
+    let mut doc = pdfs::pdf_structure::Document::new(Version::new(1, 7), dict! {});
+    doc.insert(1, dict! {});
+    let mut page = ContentWriter::new();
+    page.font(pdfs::standard_font(Std14::Courier), 10.0);
+    page.font(pdfs::standard_font(Std14::Symbol), 10.0);
+    let mut written = HashMap::new();
+    let media_box = pdfs::Rect::new(0.0, 0.0, 612.0, 792.0);
+    let dict =
+        pdfs::build::page(&mut doc, &mut written, media_box, &page, Deflate::DEFAULT).unwrap();
+    let contents = dict.get(b"Contents").unwrap().as_reference();
+    assert_eq!(contents, Some(ObjectId::new(2, 0)));
+    let resources = dict.get(b"Resources").unwrap().as_dict().unwrap();
+    let fonts = resources.get(b"Font").unwrap().as_dict().unwrap();
+    let numbers: Vec<u32> = (fonts.iter())
+        .map(|(_, font)| font.as_reference().unwrap().number)
+        .collect();
+    assert_eq!(numbers, [3, 4]);
+}
+
 /// A page's `/Resources`, and a category of it, given by reference are
 /// copied before a need is bound in them: the dictionaries other pages
 /// share are never changed.
@@ -235,6 +258,64 @@ fn a_shared_resources_dictionary_is_copied_never_changed() {
     )
     .unwrap();
     assert_eq!(resources, r(5));
+}
+
+/// A page's `/Resources`, or a category a need goes in, that reaches an
+/// object that doesn't read for the caller's reason fails the bind with
+/// why, and changes nothing; one the file damaged is read as none, a new
+/// dictionary bound into, as before.
+#[test]
+fn resources_that_dont_read_for_the_callers_reason_fail_the_bind() {
+    use pdfs::pdf_objects::Why;
+    use pdfs::pdf_structure::Unread;
+
+    let mut page = ContentWriter::new();
+    page.font(pdfs::standard_font(Std14::TimesRoman), 10.0);
+    let (_, needs) = page.finish(&Reserved::default());
+    for (at, why) in [(5, Why::Locked), (6, Why::Locked), (6, Why::Bounds)] {
+        let mut doc = pdfs::pdf_structure::Document::new(Version::new(1, 7), dict! {});
+        doc.insert(5, dict! { "Font" => r(6) });
+        let unread = match why {
+            Why::Bounds => Unread::ContainerCapped { stream: 9 },
+            _ => Unread::Undecodable { stream: 9 },
+        };
+        doc.set_unread(ObjectId::new(at, 0), unread);
+        let held = doc.clone();
+        let mut written = HashMap::new();
+        let mut resources = r(5);
+        let error = pdfs::build::bind(
+            &mut doc,
+            &mut written,
+            &needs,
+            &mut resources,
+            Deflate::DEFAULT,
+        )
+        .unwrap_err();
+        let Error::Unreadable(unreadable) = &error else {
+            panic!("{error:?}");
+        };
+        assert_eq!((unreadable.id, unreadable.why), (ObjectId::new(at, 0), why));
+        assert_eq!(resources, r(5));
+        assert!(written.is_empty());
+        assert!(doc == held, "nothing changed");
+    }
+
+    let mut doc = pdfs::pdf_structure::Document::new(Version::new(1, 7), dict! {});
+    doc.insert(5, dict! { "Font" => r(6) });
+    doc.set_unread(ObjectId::new(6, 0), Unread::Other("damaged".into()));
+    let mut written = HashMap::new();
+    let mut resources = r(5);
+    pdfs::build::bind(
+        &mut doc,
+        &mut written,
+        &needs,
+        &mut resources,
+        Deflate::DEFAULT,
+    )
+    .unwrap();
+    let fonts = resources.as_dict().unwrap().get(b"Font").unwrap();
+    assert_eq!(fonts.as_dict().unwrap().len(), 1);
+    assert_eq!(written.len(), 1);
 }
 
 /// Claims are written as the catalog's metadata stream and read back; a

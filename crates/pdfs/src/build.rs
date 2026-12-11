@@ -7,12 +7,13 @@
 use std::collections::HashMap;
 
 use pdf_annots::DefaultAppearance;
-use pdf_content_streams::{ContentWriter, Res, ResBody, Reserved, ResourceNeeds};
+use pdf_content_streams::{ContentWriter, Res, Reserved, ResourceNeeds};
 use pdf_filters::Prediction;
 use pdf_fonts::Std14;
 use pdf_objects::limits::Budget;
-use pdf_objects::object::{Data, Stream, Value};
-use pdf_objects::{Dict, Object, ObjectId, dict, text};
+use pdf_objects::object::{Data, Stream};
+use pdf_objects::store::ObjectStore;
+use pdf_objects::{Dict, Object, ObjectId, Unreadable, dict, text};
 use pdf_semantics::files::{NewEmbeddedFile, write_embedded};
 use pdf_semantics::info::{self, Info};
 use pdf_semantics::labels::{self, LabelRange};
@@ -48,12 +49,16 @@ pub fn standard_font(font: Std14) -> Res {
 
 /// `res`'s object in `doc`, written the first time `written` is asked for
 /// it, so that a resource many pages draw with is one object a file: one
-/// already written ([`ResBody::Written`]) is that object; one of objects
-/// ([`ResBody::Objects`]) is added, each object at a number of its own
-/// ([`Document::new_id`]), each reference `(i, 0)` among them made the
+/// already written ([`ResBody::Written`](pdf_content_streams::ResBody::Written))
+/// is that object; one of objects
+/// ([`ResBody::Objects`](pdf_content_streams::ResBody::Objects)) is added, a
+/// number for each of its objects ([`Document::new_id`]) taken first, then
+/// each object put at its own, each reference `(i, 0)` among them made the
 /// `i`th's number and one past them `null`, as a reference to no object
 /// reads (ISO 32000-2, 7.3.10), and each stream's data in memory that names
-/// no filter deflated by `deflate`. `written` is for one document only.
+/// no filter deflated by `deflate`: pdf-content-streams'
+/// [`Res::object_in`], with each stream deflated as it's put. `written` is
+/// for one document only.
 ///
 /// ```
 /// use std::collections::HashMap;
@@ -80,54 +85,33 @@ pub fn standard_font(font: Std14) -> Res {
 ///
 /// # Errors
 ///
-/// [`write::Error::Unencodable`] where a stream's data doesn't deflate,
-/// and nothing is added.
+/// [`write::Error::Unencodable`] where a stream's data doesn't deflate: the
+/// first that doesn't. The objects put before it are left in `doc`, named
+/// by nothing, it and those after it aren't put, and `written` keeps none of
+/// what the call wrote, so that the resource is written whole when it's
+/// asked for again.
 pub fn resource(
     doc: &mut Document,
     written: &mut HashMap<Res, ObjectId>,
     res: &Res,
     deflate: Deflate,
 ) -> Result<ObjectId, write::Error> {
-    let objects = match res.body() {
-        ResBody::Written(id) => return Ok(*id),
-        ResBody::Objects(objects) => objects,
-        // The facade pins pdf-content-streams exactly, so a kind of body it
-        // adds comes with a release of the facade that reads it.
-        _ => unreachable!("a resource is objects or one written"),
-    };
-    if let Some(&id) = written.get(res) {
-        return Ok(id);
-    }
-    let mut made = Vec::with_capacity(objects.len());
-    for object in objects.iter() {
-        let mut object = object.clone();
-        if let Value::Stream(stream) = object.value_mut() {
-            deflated(stream, deflate)?;
-        }
-        made.push(object);
-    }
-    let ids: Vec<ObjectId> = made.iter().map(|_| doc.new_id()).collect();
-    for (mut object, &id) in made.into_iter().zip(&ids) {
-        object.renumber(|to| match to.generation {
-            0 => ids.get(to.number as usize).copied(),
-            _ => None,
-        });
-        doc.set(id, object);
-    }
-    // A resource is one object at least: pdf-content-streams refuses one of
-    // none.
-    written.insert(res.clone(), ids[0]);
-    Ok(ids[0])
+    let mut store = Deflating::new(doc, deflate);
+    let id = res.object_in(&mut store, written);
+    store.finish(written)?;
+    Ok(id)
 }
 
 /// `needs`, what content draws with ([`ContentWriter::finish`]), each
 /// written into `doc` once through `written` ([`resource`]) and bound under
 /// its name in its category in `resources`, a `/Resources` value about to be
-/// written. A dictionary is bound into where it is; one given by reference,
-/// and each category given so, is copied in first, the dictionary the
-/// reference names read through `doc`, so that a dictionary other pages
-/// share is never changed; anything else is a dictionary of its own. With
-/// no needs, `resources` is left as it is.
+/// written: pdf-content-streams' [`ResourceNeeds::bind`], each stream
+/// deflated as it's put. A dictionary is bound into where it is; one given by
+/// reference, and each category a need goes in given so, is copied in first,
+/// the dictionary the reference names read through `doc`, so that a
+/// dictionary other pages share is never changed; anything else is a
+/// dictionary of its own, as is a reference to an object the file damaged.
+/// With no needs, `resources` is left as it is.
 ///
 /// ```
 /// use std::collections::HashMap;
@@ -156,27 +140,28 @@ pub fn resource(
 ///
 /// # Errors
 ///
-/// As [`resource`] fails, where a stream doesn't deflate: `resources` is
-/// left as it was.
+/// [`Error::Unreadable`], with nothing changed, where `resources`, or a
+/// category a need goes in, is a reference whose chain reaches an object
+/// that doesn't read for the caller's reason ([`Unreadable::triage`]): past
+/// a cap the reading reads under, behind a password, or whose bytes the
+/// source didn't give, which is never read as none. [`Error::Write`] where a
+/// stream's data doesn't deflate, as [`resource`] fails: `resources` is left
+/// as it was.
 pub fn bind(
     doc: &mut Document,
     written: &mut HashMap<Res, ObjectId>,
     needs: &ResourceNeeds,
     resources: &mut Object,
     deflate: Deflate,
-) -> Result<(), write::Error> {
+) -> Result<(), Error> {
     if needs.0.is_empty() {
         return Ok(());
     }
-    let mut bound = owned(doc, Some(resources));
-    for need in &needs.0 {
-        let id = resource(doc, written, &need.res, deflate)?;
-        let key = need.kind.key();
-        let mut category = owned(doc, bound.get(key));
-        category.set(&need.name, id);
-        bound.set(key, category);
-    }
-    *resources = Object::from(bound);
+    let mut store = Deflating::new(doc, deflate);
+    let mut bound = resources.clone();
+    needs.bind(&mut store, &mut bound, written)?;
+    store.finish(written)?;
+    *resources = bound;
     Ok(())
 }
 
@@ -218,7 +203,8 @@ pub fn bind(
 /// # Errors
 ///
 /// [`write::Error::Unencodable`] where its content or a resource's stream
-/// doesn't deflate.
+/// doesn't deflate: the first that doesn't, as [`resource`] fails, what was
+/// put before it left in `doc`, named by nothing.
 pub fn page(
     doc: &mut Document,
     written: &mut HashMap<Res, ObjectId>,
@@ -228,11 +214,10 @@ pub fn page(
 ) -> Result<Dict, write::Error> {
     let media_box = media_box.into();
     let (content, needs) = writer.named(&Reserved::default());
-    let mut stream = Stream::new(Dict::new(), content);
-    deflated(&mut stream, deflate)?;
-    let contents = doc.add(Object::from(stream));
-    let mut resources = Object::from(Dict::new());
-    bind(doc, written, &needs, &mut resources, deflate)?;
+    let mut store = Deflating::new(doc, deflate);
+    let contents = store.add(Object::from(Stream::new(Dict::new(), content)));
+    let resources = needs.bound(&mut store, written);
+    store.finish(written)?;
     Ok(dict! {
         "Type" => Object::name("Page"), "MediaBox" => rect(media_box), "Resources" => resources,
         "Contents" => contents,
@@ -792,6 +777,74 @@ pub fn flatten_page(
     Ok(plan)
 }
 
+/// A document as an object store whose streams are deflated as they're put:
+/// a stream put without a `/Filter`, its data in memory, is deflated by
+/// `deflate` ([`deflated`]), as this crate's writers deflate what they write.
+/// A put can't fail, so the first deflate that does is held, that object and
+/// every one put after it aren't put, and [`Deflating::finish`] gives it
+/// when the call ends; what was put before it is left in.
+struct Deflating<'d> {
+    doc: &'d mut Document,
+    deflate: Deflate,
+    /// How a stream is deflated: [`deflated`], but in this module's tests.
+    deflated: fn(&mut Stream, Deflate) -> Result<(), write::Error>,
+    /// Every number reserved, for [`Deflating::finish`] to take out of a
+    /// cache where a deflate fails.
+    reserved: Vec<ObjectId>,
+    /// The first deflate that failed.
+    failed: Option<write::Error>,
+}
+
+impl<'d> Deflating<'d> {
+    /// `doc`, its streams deflated by `deflate` as they're put.
+    fn new(doc: &'d mut Document, deflate: Deflate) -> Deflating<'d> {
+        Deflating {
+            doc,
+            deflate,
+            deflated,
+            reserved: Vec::new(),
+            failed: None,
+        }
+    }
+
+    /// The first deflate that failed, if one did: then each resource
+    /// `written` names at a number reserved here is taken out of it, as it
+    /// may not all be in the document, so that it's written whole when it's
+    /// asked for again.
+    fn finish(self, written: &mut HashMap<Res, ObjectId>) -> Result<(), write::Error> {
+        let Some(failed) = self.failed else {
+            return Ok(());
+        };
+        written.retain(|_, id| !self.reserved.contains(id));
+        Err(failed)
+    }
+}
+
+impl ObjectStore for Deflating<'_> {
+    fn lookup(&self, id: ObjectId) -> Result<Option<&Object>, Unreadable> {
+        self.doc.lookup(id)
+    }
+
+    fn reserve(&mut self) -> ObjectId {
+        let id = self.doc.new_id();
+        self.reserved.push(id);
+        id
+    }
+
+    fn put(&mut self, id: ObjectId, mut object: Object) {
+        if self.failed.is_some() {
+            return;
+        }
+        if let Some(stream) = object.as_stream_mut()
+            && let Err(failed) = (self.deflated)(stream, self.deflate)
+        {
+            self.failed = Some(failed);
+            return;
+        }
+        self.doc.set(id, object);
+    }
+}
+
 /// `stream`'s data deflated by `deflate`, and `/Filter /FlateDecode`, where
 /// it's held in memory and names no filter; else it's left as it is.
 pub(crate) fn deflated(stream: &mut Stream, deflate: Deflate) -> Result<(), write::Error> {
@@ -832,4 +885,112 @@ pub(crate) fn rect(rect: PdfBox) -> Object {
         }
     };
     Object::from(rect.0.map(number).to_vec())
+}
+
+#[cfg(test)]
+mod tests {
+    use pdf_content_streams::Res;
+    use pdf_objects::store::ObjectStore;
+    use pdf_objects::version::Version;
+    use pdf_objects::{Data, Object, ObjectId, Span, Streams as _, dict};
+    use pdf_structure::Document;
+
+    use super::*;
+
+    fn stream(data: &[u8]) -> Object {
+        Object::from(Stream::new(Dict::new(), data.to_vec()))
+    }
+
+    /// A deflate that refuses data that says so, as one whose predictor's
+    /// parameters aren't ones it takes is refused.
+    fn refusing(stream: &mut Stream, deflate: Deflate) -> Result<(), write::Error> {
+        match &stream.data {
+            Data::Bytes(data) if data.as_slice() == b"refused" => Err(write::Error::Unencodable(
+                pdf_filters::Unencodable::Parameters,
+            )),
+            _ => deflated(stream, deflate),
+        }
+    }
+
+    /// The deflating store deflates a stream put without a `/Filter`, its
+    /// data in memory, and puts every other object as given: a stream that
+    /// names a filter, one whose data is where a reader found it, a
+    /// dictionary. It reads and numbers as its document does.
+    #[test]
+    fn a_stream_put_is_deflated_where_it_names_no_filter_and_its_data_is_held() {
+        let mut doc = Document::new(Version::new(1, 7), dict! {});
+        doc.insert(3, 3);
+        let filtered = Object::from(Stream::new(
+            dict! { "Filter" => Object::name("ASCIIHexDecode") },
+            b"41>".to_vec(),
+        ));
+        let mut placed = Stream::new(Dict::new(), Vec::new());
+        placed.data = Data::At(Span::new(None, 10, 20));
+        let placed = Object::from(placed);
+        let mut store = Deflating::new(&mut doc, Deflate::DEFAULT);
+        assert_eq!(
+            store.lookup(ObjectId::new(3, 0)),
+            Ok(Some(&Object::from(3)))
+        );
+        let plain = store.add(stream(b"q 1 0 0 1 0 0 cm Q"));
+        let ids = [
+            store.add(filtered.clone()),
+            store.add(placed.clone()),
+            store.add(Object::from(dict! { "A" => 1 })),
+        ];
+        assert_eq!(plain, ObjectId::new(4, 0));
+        store.finish(&mut HashMap::new()).unwrap();
+        let deflated = doc.get_dict(plain).unwrap().get(b"Filter");
+        assert_eq!(
+            deflated.and_then(Object::as_name),
+            Some(&b"FlateDecode"[..])
+        );
+        assert_eq!(
+            &*doc.decoded(plain, usize::MAX).unwrap(),
+            b"q 1 0 0 1 0 0 cm Q"
+        );
+        assert_eq!(doc.lookup(ids[0]), Ok(Some(&filtered)));
+        assert_eq!(doc.lookup(ids[1]), Ok(Some(&placed)));
+        assert_eq!(
+            doc.lookup(ids[2]),
+            Ok(Some(&Object::from(dict! { "A" => 1 })))
+        );
+    }
+
+    /// The first deflate that fails is held and given when the call ends:
+    /// what was put before it is left in, it and what's put after it
+    /// aren't, and the cache keeps no resource written at a number reserved
+    /// in the call, so that it's written whole when it's asked for again;
+    /// one written before the call stays.
+    #[test]
+    fn the_first_deflate_that_fails_is_given_and_what_was_put_before_it_left_in() {
+        let mut doc = Document::new(Version::new(1, 7), dict! {});
+        let mut written = HashMap::new();
+        let before = Res::dict(dict! { "Type" => Object::name("ExtGState") }).unwrap();
+        let earlier = resource(&mut doc, &mut written, &before, Deflate::DEFAULT).unwrap();
+        let res = Res::of(vec![
+            Object::from(dict! { "Next" => Object::reference(1) }),
+            stream(b"refused"),
+            stream(b"after"),
+        ])
+        .unwrap();
+        let mut store = Deflating {
+            deflated: refusing,
+            ..Deflating::new(&mut doc, Deflate::DEFAULT)
+        };
+        let first = res.object_in(&mut store, &mut written);
+        let after = store.add(stream(b"put after"));
+        assert_eq!(written.get(&res), Some(&first));
+        let failed = store.finish(&mut written).unwrap_err();
+        assert!(matches!(failed, write::Error::Unencodable(_)), "{failed:?}");
+        assert_eq!(written.len(), 1);
+        assert_eq!(written.get(&before), Some(&earlier));
+        let put: Vec<ObjectId> = doc.objects().map(|(id, _)| id).collect();
+        assert_eq!(put, [earlier, first]);
+        assert!(doc.lookup(after).unwrap().is_none());
+        // Asked again, it's written whole at new numbers.
+        let again = resource(&mut doc, &mut written, &res, Deflate::DEFAULT).unwrap();
+        assert!(again.number > after.number);
+        assert_eq!(doc.objects().count(), 5);
+    }
 }

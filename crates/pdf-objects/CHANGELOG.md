@@ -23,6 +23,7 @@
 - `fault::DecodedSpan`, `Place::decoded()` (`Place::in_decoded`, `with_at`, `with_decoded`, `From<DecodedSpan>`), `fault::map_sink` (`MapSink`), whose map takes each fault with its `Place` and gives the fault and place the inner sink is told, so a reader handing its reads to another tells its own faults at its own places, and bounded control-escaped `Display` quoting (`fault::quote`, `quote_max`, `Quoted`, `QUOTE_MAX_BYTES`).
 - `Object::decrypt` (`Decrypt`) and `Object::mark_strings_plain` for narrow, span-preserving in-place decryption of `Str::Encrypted` leaves without permitting structural edits.
 - `Structure` (`Object::structure`, `Dict::structure`, `Value::structure`, etc.): zero-allocation structure-only `Debug` adapter printing kinds, lengths, numbers, object IDs, and spans without text bytes.
+- `store` module: `ObjectStore`, where a writer puts the objects it makes and changes, value by value (`lookup`, which reads as `Resolve::resolve` does; `reserve`; `put`; and a provided `add`), with no reading rules, budget or sink and puts that can't fail, so that copy-on-write, transactional, and undo-history object stores implement it alike; object-safe. `Stored`, a store read as a `Resolve` (a `Copy` view; its `Debug` prints nothing of its store). `Overlay`, a store over any resolver whose puts are held beside it and never written into it (`new`, `base`, `puts`, `into_puts`), new numbers after the one its caller gives; its `Debug` gives how many objects are put and the next number.
 
 ### Changed
 

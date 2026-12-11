@@ -38,9 +38,10 @@ pub enum Error {
     NoCatalog,
     /// An object on the way doesn't read, and why, as the reading says it
     /// (pdf-objects'): the catalog, the document information dictionary, a
-    /// page's resources, or a stream's data. One that's past a cap the
-    /// reader reads under, behind a password, or whose bytes the source
-    /// didn't give is never read as none.
+    /// page's resources, a resources dictionary what content draws with is
+    /// bound into ([`build::bind`](crate::build::bind)), or a stream's data.
+    /// One that's past a cap the reader reads under, behind a password, or
+    /// whose bytes the source didn't give is never read as none.
     #[error(transparent)]
     Unreadable(Unreadable),
     /// A page's streams weren't joined (pdf-content-streams'): past the

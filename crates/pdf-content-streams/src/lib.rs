@@ -26,8 +26,10 @@
 //!   Analyzes `q`/`Q` balance, marked-content sequences, and referenced resource names.
 //! - **Writing & splicing ([`ContentWriter`], [`splice`](fn@splice), [`splice_each`], [`without_keys`]):**
 //!   Writes content streams with collision-free deferred resource naming ([`Res`], [`Reserved`]),
-//!   and removes byte ranges from existing streams only when downstream graphics state is
-//!   unaffected.
+//!   writes each resource into a pdf-objects object store once a file ([`Res::object_in`]) and
+//!   binds what content draws with into its `/Resources` ([`ResourceNeeds::bound`],
+//!   [`ResourceNeeds::bind`]), and removes byte ranges from existing streams only when downstream
+//!   graphics state is unaffected.
 //!
 //! Every pass spends the call's [`Budget`](pdf_objects::limits::Budget), from pdf-objects'
 //! [`Bounds`](pdf_objects::limits::Bounds), and stops at the crate's constants ([`OPERANDS`],
@@ -131,6 +133,7 @@ mod res;
 mod scan;
 mod splice;
 mod state;
+mod store;
 mod tokens;
 mod unprinted;
 mod write;
@@ -157,6 +160,7 @@ pub use page::{Concat, Contents, Join, Pos, Pushed, SpanAcross, TooLarge, conten
 pub use res::{Res, ResBody, ResError, ResId, Unheld};
 pub use splice::{Rewrite, SpliceError, Spliced, splice, splice_each, without_keys};
 pub use state::State;
+pub use store::renumber_placeholders;
 pub use tokens::{Tok, Tokens, tokens};
 pub use write::{
     Blend, Color, ContentWriter, GState, LineCap, LineJoin, Need, Reserved, ResourceNeeds,

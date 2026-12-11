@@ -1,0 +1,304 @@
+//! Object stores ([`ObjectStore`]): where a writer puts the objects it makes and the ones it
+//! changes, and reads them back, with no I/O.
+//!
+//! A store is value-oriented: a writer reads an object ([`ObjectStore::lookup`]), clones what it
+//! changes, and puts the whole object back ([`ObjectStore::put`]); nothing hands out a
+//! `&mut Object`. So a store may share what it holds between versions (a copy-on-write store),
+//! take puts into a transaction it commits or drops (a transactional store), or keep each put as a
+//! step it can undo (an undo-history store), and a writer over the trait writes into each alike.
+//! The trait is policy-free and bounds-free, as [`Resolve`] is: no [`Rules`](crate::Rules), no
+//! [`Budget`](crate::Budget), no sink. What a writer reads it reads by [`Unreadable::triage`], and
+//! what it limits it limits itself.
+//!
+//! [`Stored`] reads a store as a [`Resolve`], so a writer reads what it puts through every
+//! accessor ([`access`](crate::access)) a resolver has. [`Overlay`] is a store over any resolver,
+//! its puts held beside it and never written into it: a writer's tests write into one, and a
+//! caller that wants a writer's puts all or none writes into one and commits its
+//! [`puts`](Overlay::puts).
+//!
+//! ```
+//! use std::collections::BTreeMap;
+//!
+//! use pdf_objects::store::{ObjectStore, Overlay, Stored};
+//! use pdf_objects::{Object, ObjectId, Resolve, dict};
+//!
+//! let page = ObjectId::new(3, 0);
+//! let file = BTreeMap::from([(page, Object::from(dict! { "Type" => Object::name("Page") }))]);
+//!
+//! // New objects are numbered past the file's, and the file is never changed.
+//! let mut edit = Overlay::new(&file, 3);
+//! let mut changed = edit.lookup(page).unwrap().unwrap().clone();
+//! let note = edit.add(Object::from(dict! { "Subtype" => Object::name("Text") }));
+//! changed.as_dict_mut().unwrap().set("Annots", vec![Object::from(note)]);
+//! edit.put(page, changed);
+//! assert_eq!(note, ObjectId::new(4, 0));
+//! assert!(file[&page].as_dict().unwrap().get(b"Annots").is_none());
+//!
+//! // Read as a resolver, it holds what was put.
+//! let annots = Stored::new(&edit).resolve(page).unwrap().unwrap().as_dict().unwrap().get(b"Annots");
+//! assert_eq!(annots.unwrap().as_array().unwrap()[0].as_reference(), Some(note));
+//! assert_eq!(edit.puts().len(), 2);
+//! ```
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::marker::PhantomData;
+
+use crate::object::{Object, ObjectId};
+use crate::{Resolve, Unreadable};
+
+/// Where a writer puts the objects it makes and the ones it changes, read back by number
+/// (the [module](self)'s doc says what it's for).
+///
+/// Value-oriented: an object is read whole ([`lookup`](ObjectStore::lookup)), and put back whole
+/// ([`put`](ObjectStore::put)), never lent to change in place, so a store may share its objects
+/// between versions, hold puts in a transaction, or keep them as an undo history. Its puts and its
+/// numbers can't fail: a store that may refuse what it's given (a commit, a compression) refuses
+/// at its own boundary, after the writer's call. It removes nothing, as no writer needs it to.
+///
+/// It's object-safe, so a writer that takes `S: ObjectStore + ?Sized` is called with a store of
+/// one type, monomorphized, or with a `&mut dyn ObjectStore`.
+///
+/// ```
+/// use std::collections::BTreeMap;
+///
+/// use pdf_objects::store::{ObjectStore, Overlay};
+/// use pdf_objects::{Object, ObjectId};
+///
+/// /// What a writer puts: an array of the numbers it reserved.
+/// fn write(store: &mut dyn ObjectStore) -> ObjectId {
+///     let first = store.reserve();
+///     let second = store.add(Object::from(first));
+///     store.put(first, Object::from(vec![Object::from(second)]));
+///     first
+/// }
+///
+/// let base = BTreeMap::new();
+/// let mut store = Overlay::new(&base, 0);
+/// let first = write(&mut store);
+/// assert_eq!(first, ObjectId::new(1, 0));
+/// let array = store.lookup(first).unwrap().unwrap().as_array().unwrap();
+/// assert_eq!(array[0].as_reference(), Some(ObjectId::new(2, 0)));
+/// ```
+pub trait ObjectStore {
+    /// Object `id`, as [`Resolve::resolve`] gives it: none where the store has none at `id`,
+    /// which reads as null (ISO 32000-2, 7.3.10), and why where it holds one that doesn't read,
+    /// which [`Unreadable::triage`] sorts.
+    ///
+    /// # Errors
+    ///
+    /// [`Unreadable`] where the store holds an object at `id` that doesn't read.
+    fn lookup(&self, id: ObjectId) -> Result<Option<&Object>, Unreadable>;
+
+    /// A number for a new object, generation 0, nothing put at it yet: each call gives another.
+    fn reserve(&mut self) -> ObjectId;
+
+    /// Puts `object` at `id`, whole, in place of what's there: at a number
+    /// [`reserve`](ObjectStore::reserve) gave, or at one the store holds an object at, to change
+    /// it.
+    fn put(&mut self, id: ObjectId, object: Object);
+
+    /// Puts `object` at a number of its own ([`reserve`](ObjectStore::reserve), then
+    /// [`put`](ObjectStore::put)), and gives the number.
+    fn add(&mut self, object: Object) -> ObjectId {
+        let id = self.reserve();
+        self.put(id, object);
+        id
+    }
+}
+
+/// A store read as a [`Resolve`]: each object as [`ObjectStore::lookup`] gives it. It's a
+/// reference, `Copy`, so a writer reads what's in its store through every reader and accessor
+/// ([`access`](crate::access)) that takes a resolver, between its puts.
+///
+/// It's a view, not a blanket `Resolve` for every `&S`, which would be the second of two
+/// implementations for a store that's a resolver already.
+///
+/// Its `Debug` prints nothing of its store, by the bounded-output rule: a store holds a
+/// document's objects.
+///
+/// ```
+/// use std::collections::BTreeMap;
+///
+/// use pdf_objects::store::{ObjectStore, Overlay, Stored};
+/// use pdf_objects::{Object, ObjectId, access};
+///
+/// let base = BTreeMap::new();
+/// let mut store = Overlay::new(&base, 0);
+/// let seven = store.add(Object::from(7));
+/// let chained = store.add(Object::from(seven));
+/// let read = access::follow_id(Stored::new(&store), chained, 2).unwrap().unwrap();
+/// assert_eq!(read.object.as_integer(), Some(7));
+/// ```
+pub struct Stored<'s, S: ?Sized> {
+    store: &'s S,
+}
+
+impl<'s, S: ?Sized> Stored<'s, S> {
+    /// `store`, read as a [`Resolve`].
+    #[must_use]
+    pub const fn new(store: &'s S) -> Stored<'s, S> {
+        Stored { store }
+    }
+}
+
+impl<S: ?Sized> Clone for Stored<'_, S> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<S: ?Sized> Copy for Stored<'_, S> {}
+
+impl<'s, S: ObjectStore + ?Sized> Resolve<'s> for Stored<'s, S> {
+    fn resolve(&self, id: ObjectId) -> Result<Option<&'s Object>, Unreadable> {
+        self.store.lookup(id)
+    }
+}
+
+impl<S: ?Sized> fmt::Debug for Stored<'_, S> {
+    /// Nothing of its store, which holds a document's objects (the bounded-output rule).
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Stored").finish_non_exhaustive()
+    }
+}
+
+/// A store over a resolver, `base`, whose puts are held beside it and never written into it: an
+/// object put here is read here, and every other is read from `base`. So a writer's puts can be
+/// read, compared, committed or dropped whole ([`Overlay::puts`], [`Overlay::into_puts`]), and the
+/// resolver is never changed: a file's reading, a document a host keeps, or a map.
+///
+/// New numbers start after the number the caller gives, the largest `base` holds
+/// (`pdf_structure::Document`'s `max_id` says it for a document), as `base` isn't asked: one past
+/// it, then each the next, and past any number put at. Past 4,294,967,295, the largest number,
+/// each is the next above the last given that nothing put here holds and `base` has no object
+/// at, from 1 again after the largest, so a number reserved and not put since may be given again;
+/// each such number costs a read of `base`, and there's one, as no base holds every number.
+///
+/// Its `Debug` gives how many objects are put and the next number, never an object or `base`,
+/// by the bounded-output rule.
+///
+/// ```
+/// use std::collections::BTreeMap;
+///
+/// use pdf_objects::store::{ObjectStore, Overlay};
+/// use pdf_objects::{Object, ObjectId};
+///
+/// let five = ObjectId::new(5, 0);
+/// let base = BTreeMap::from([(five, Object::from(5))]);
+/// let mut overlay = Overlay::new(&base, 5);
+/// overlay.put(five, Object::from(50));
+/// assert_eq!(overlay.add(Object::from(6)), ObjectId::new(6, 0));
+/// assert_eq!(overlay.lookup(five).unwrap().and_then(Object::as_integer), Some(50));
+/// assert_eq!(base[&five].as_integer(), Some(5));
+/// let puts = overlay.into_puts();
+/// assert_eq!(puts.keys().copied().collect::<Vec<_>>(), [five, ObjectId::new(6, 0)]);
+/// ```
+pub struct Overlay<'o, O> {
+    base: O,
+    /// What's put, by number.
+    puts: BTreeMap<ObjectId, Object>,
+    /// The next number a reserve gives, counting up; none once past the largest.
+    next: Option<u32>,
+    /// The last number a reserve gave: where the next is looked for above, once past the
+    /// largest.
+    last: u32,
+    read: PhantomData<&'o Object>,
+}
+
+impl<'o, O: Resolve<'o>> Overlay<'o, O> {
+    /// A store over `base` with nothing put, new numbers starting after `after`, the largest
+    /// number `base` holds.
+    #[must_use]
+    pub fn new(base: O, after: u32) -> Overlay<'o, O> {
+        Overlay {
+            base,
+            puts: BTreeMap::new(),
+            next: after.checked_add(1),
+            last: after,
+            read: PhantomData,
+        }
+    }
+
+    /// The resolver it's over, as it was given.
+    #[must_use]
+    pub const fn base(&self) -> &O {
+        &self.base
+    }
+
+    /// What's put, by number: each object as last put.
+    #[must_use]
+    pub const fn puts(&self) -> &BTreeMap<ObjectId, Object> {
+        &self.puts
+    }
+
+    /// What's put, by number, to commit: each object as last put.
+    #[must_use]
+    pub fn into_puts(self) -> BTreeMap<ObjectId, Object> {
+        self.puts
+    }
+
+    /// Whether number `n` is free: nothing put holds it at any generation, and `base` has no
+    /// object at `n`, generation 0.
+    fn free(&self, n: u32) -> bool {
+        let held = (self
+            .puts
+            .range(ObjectId::new(n, 0)..=ObjectId::new(n, u16::MAX)))
+        .next()
+        .is_some();
+        !held && matches!(self.base.resolve(ObjectId::new(n, 0)), Ok(None))
+    }
+
+    /// The first free number above `last`, none to the largest.
+    fn free_after(&self, last: u32) -> Option<u32> {
+        (last.checked_add(1)?..=u32::MAX).find(|&n| self.free(n))
+    }
+}
+
+impl<'o, O: Resolve<'o>> ObjectStore for Overlay<'o, O> {
+    fn lookup(&self, id: ObjectId) -> Result<Option<&Object>, Unreadable> {
+        match self.puts.get(&id) {
+            Some(object) => Ok(Some(object)),
+            None => self.base.resolve(id),
+        }
+    }
+
+    fn reserve(&mut self) -> ObjectId {
+        let n = match self.next {
+            Some(n) => {
+                self.next = n.checked_add(1);
+                n
+            }
+            // There's one free, as no base holds every number: an object at each would take
+            // more than 700 GB.
+            None => (self.free_after(self.last))
+                .or_else(|| self.free_after(0))
+                .unwrap_or(1),
+        };
+        self.last = n;
+        ObjectId::new(n, 0)
+    }
+
+    fn put(&mut self, id: ObjectId, object: Object) {
+        if let Some(next) = self.next
+            && id.number >= next
+        {
+            self.next = id.number.checked_add(1);
+        }
+        self.puts.insert(id, object);
+    }
+}
+
+impl<O> fmt::Debug for Overlay<'_, O> {
+    /// How many objects are put and the next number, never an object or the base (the
+    /// bounded-output rule).
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Overlay")
+            .field("puts", &self.puts.len())
+            .field("next", &self.next)
+            .finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod tests;
