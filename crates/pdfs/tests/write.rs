@@ -1381,6 +1381,262 @@ fn a_flattened_page_inherits_past_resources_that_name_nothing() {
     }
 }
 
+/// A page of a new document, its pages placed, as pdf-structure's document,
+/// and the page's number.
+fn placed_page() -> (pdfs::pdf_structure::Document, ObjectId) {
+    let mut doc = Document::new();
+    doc.add_page(LETTER);
+    let page = doc.page_ids().unwrap()[0].unwrap();
+    (doc.into_structure(), page)
+}
+
+/// A `/FreeText` whose font, a Courier, the form is to hold under the name
+/// its `/DA` gives, `da`'s.
+fn in_courier(da: &pdfs::annots::DefaultAppearance) -> pdfs::annots::BuiltAnnot {
+    use pdfs::annots::{BuiltAnnot, PaintStyle, Quadding};
+
+    let rect = pdfs::Rect::new(72.0, 72.0, 272.0, 112.0);
+    let style = PaintStyle::default();
+    let mut built = BuiltAnnot::free_text(rect, "text", da, Quadding::Left, &style);
+    built.da_font = Some(pdfs::standard_font(Std14::Courier));
+    built
+}
+
+/// An annotation added, or a page flattened, finds its page as it did, and
+/// an annotation with a font to register the catalog: a number that holds
+/// no dictionary, a reference to none, or nothing is `Error::NoPageTree`,
+/// found before a font is registered in the form, and a `/Root` that names no dictionary, or none, `Error::NoCatalog`
+/// where `/DA` names a font, each with nothing changed. Where `/DA` names
+/// none there's nothing to register, and the annotation is added; and a
+/// `/Root` that names the catalog through a chain of references has the
+/// font registered in the catalog at its end.
+#[test]
+fn an_edit_finds_its_page_and_its_catalog_first() {
+    use pdfs::annots::{AnnotColor, BuiltAnnot, DefaultAppearance, FlattenOpts, TextIcon};
+    use pdfs::pdf_content_streams::Color;
+    use pdfs::pdf_objects::limits::Budget;
+
+    let budget = &mut Budget::default();
+    let mut doc = pdfs::pdf_structure::Document::new(Version::new(1, 7), dict! { "Root" => r(1) });
+    doc.insert(1, dict! { "Type" => Object::name("Catalog") });
+    doc.insert(2, 2);
+    doc.insert(3, r(2));
+    doc.insert(4, r(9));
+    let held = doc.clone();
+    let helv = DefaultAppearance::new("Helv", 12.0, None);
+    for page in [2, 3, 4, 5] {
+        let page = ObjectId::new(page, 0);
+        let rect = pdfs::Rect::new(72.0, 700.0, 96.0, 724.0);
+        let note = BuiltAnnot::text_note(rect, "note", TextIcon::Note, AnnotColor::Gray(0.0));
+        let added = pdfs::build::add_annot(&mut doc, page, note, Deflate::DEFAULT, budget);
+        assert!(matches!(added, Err(Error::NoPageTree)), "{page}: {added:?}");
+        // The page is found before a font is registered in the form.
+        let added =
+            pdfs::build::add_annot(&mut doc, page, in_courier(&helv), Deflate::DEFAULT, budget);
+        assert!(matches!(added, Err(Error::NoPageTree)), "{page}: {added:?}");
+        let opts = FlattenOpts::DEFAULT;
+        let flattened = pdfs::build::flatten_page(&mut doc, page, opts, Deflate::DEFAULT, budget);
+        assert!(matches!(flattened, Err(Error::NoPageTree)), "{page}");
+        assert!(doc == held, "{page}");
+    }
+
+    let mut fontless = DefaultAppearance::default();
+    fontless.color = Some(Color::Gray(0.0));
+    for root in [Some(r(2)), Some(r(9)), None] {
+        let trailer = root.clone().map(|root| dict! { "Root" => root });
+        let trailer = trailer.unwrap_or_default();
+        let mut doc = pdfs::pdf_structure::Document::new(Version::new(1, 7), trailer);
+        doc.insert(2, 2);
+        let page = doc.add(dict! { "Type" => Object::name("Page") });
+        let held = doc.clone();
+        let refused =
+            pdfs::build::add_annot(&mut doc, page, in_courier(&helv), Deflate::DEFAULT, budget);
+        assert!(matches!(refused, Err(Error::NoCatalog)), "{root:?}");
+        assert!(doc == held, "{root:?}");
+        let added = pdfs::build::add_annot(
+            &mut doc,
+            page,
+            in_courier(&fontless),
+            Deflate::DEFAULT,
+            budget,
+        );
+        let annot = added.unwrap();
+        let annots = doc.get_dict(page).unwrap().get(b"Annots");
+        assert_eq!(annots, Some(&Object::from(vec![Object::from(annot)])));
+    }
+
+    // A `/Root` that names the catalog through a chain of references: the
+    // font is registered in the catalog at its end.
+    let mut doc = pdfs::pdf_structure::Document::new(Version::new(1, 7), dict! { "Root" => r(3) });
+    doc.insert(1, dict! { "Type" => Object::name("Catalog") });
+    doc.insert(2, r(1));
+    doc.insert(3, r(2));
+    let page = doc.add(dict! { "Type" => Object::name("Page") });
+    pdfs::build::add_annot(&mut doc, page, in_courier(&helv), Deflate::DEFAULT, budget).unwrap();
+    let catalog = doc.get_dict(ObjectId::new(1, 0)).unwrap();
+    assert!(catalog.has(b"AcroForm"));
+    assert_eq!(doc.get(ObjectId::new(3, 0)).unwrap(), &r(2));
+}
+
+/// What an edit reads that doesn't read for the caller's reason fails it
+/// with why, where it was read as none and written over: the page's
+/// `/Annots` behind a password fails an annotation added, the form behind
+/// one fails its font's registering, and the page's `/Contents` behind one
+/// fails a flattening that draws an overlay, each with nothing changed. The
+/// font's registering and the annotation's writing are two calls: where the
+/// annotation fails after the font is registered, the font stays. One the
+/// file damaged is still written over.
+#[test]
+fn an_edit_fails_on_what_doesnt_read_for_the_callers_reason() {
+    use pdfs::annots::{AnnotColor, BuiltAnnot, DefaultAppearance, PaintStyle, ShapeKind};
+    use pdfs::pdf_objects::Why;
+    use pdfs::pdf_objects::limits::Budget;
+    use pdfs::pdf_structure::Unread;
+
+    let budget = &mut Budget::default();
+    let helv = DefaultAppearance::new("Helv", 12.0, None);
+    let locked = |doc: &mut pdfs::pdf_structure::Document| {
+        let id = doc.new_id();
+        doc.set_unread(id, Unread::Undecodable { stream: 9 });
+        id
+    };
+    let unreadable = |error: &Error| error.unreadable().map(|u| (u.id, u.why));
+
+    // The page's annotations behind a password: no annotation added, and
+    // no font registered where it's the font's that's refused.
+    for courier in [false, true] {
+        let (mut doc, page) = placed_page();
+        let annots = locked(&mut doc);
+        doc.get_dict_mut(page).unwrap().set("Annots", annots);
+        let held = doc.clone();
+        let built = match courier {
+            true => in_courier(&helv),
+            false => in_courier(&DefaultAppearance::default()),
+        };
+        let refused =
+            pdfs::build::add_annot(&mut doc, page, built, Deflate::DEFAULT, budget).unwrap_err();
+        assert!(matches!(refused, Error::Annots(_)), "{refused:?}");
+        assert_eq!(unreadable(&refused), Some((annots, Why::Locked)));
+        let form = doc.catalog().unwrap().get(b"AcroForm");
+        assert_eq!(form.is_some(), courier);
+        assert_eq!(doc == held, !courier);
+    }
+
+    // The form behind a password: the font isn't registered, and the
+    // annotation isn't added.
+    let (mut doc, page) = placed_page();
+    let form = locked(&mut doc);
+    doc.catalog_mut().unwrap().set("AcroForm", form);
+    let held = doc.clone();
+    let built = in_courier(&helv);
+    let refused =
+        pdfs::build::add_annot(&mut doc, page, built, Deflate::DEFAULT, budget).unwrap_err();
+    assert!(matches!(refused, Error::Forms(_)), "{refused:?}");
+    assert_eq!(unreadable(&refused), Some((form, Why::Locked)));
+    assert!(doc == held);
+
+    // The page's content behind a password: no flattening.
+    let (mut doc, page) = placed_page();
+    let style = PaintStyle::new(Some(AnnotColor::Gray(0.0)), None);
+    let rect = pdfs::Rect::new(72.0, 500.0, 372.0, 560.0);
+    let square = BuiltAnnot::shape(ShapeKind::Square, rect, &style);
+    pdfs::build::add_annot(&mut doc, page, square, Deflate::DEFAULT, budget).unwrap();
+    let contents = locked(&mut doc);
+    doc.get_dict_mut(page).unwrap().set("Contents", contents);
+    let held = doc.clone();
+    let opts = pdfs::annots::FlattenOpts::DEFAULT;
+    let refused =
+        pdfs::build::flatten_page(&mut doc, page, opts, Deflate::DEFAULT, budget).unwrap_err();
+    assert!(matches!(refused, Error::Annots(_)), "{refused:?}");
+    assert_eq!(unreadable(&refused), Some((contents, Why::Locked)));
+    assert!(doc == held);
+
+    // Damaged, written over.
+    let (mut doc, page) = placed_page();
+    let damaged = doc.new_id();
+    doc.set_unread(damaged, Unread::Other("damaged".into()));
+    doc.get_dict_mut(page).unwrap().set("Annots", damaged);
+    let built = in_courier(&helv);
+    let annot = pdfs::build::add_annot(&mut doc, page, built, Deflate::DEFAULT, budget).unwrap();
+    let annots = doc.get_dict(page).unwrap().get(b"Annots");
+    assert_eq!(annots, Some(&Object::from(vec![Object::from(annot)])));
+}
+
+/// A document is an object store of its structure's objects as they stand:
+/// a page added is in it once it's placed; a number it reserves is one
+/// nothing holds, past a font reserved for; a stream put is held as given;
+/// and a flattening applied straight into it is saved, the page's content
+/// wrapped and its annotation gone.
+#[test]
+fn a_document_is_an_object_store() {
+    use pdfs::annots::{AnnotColor, BuiltAnnot, FlattenOpts, PaintStyle, ShapeKind};
+    use pdfs::pdf_objects::limits::Budget;
+    use pdfs::pdf_objects::store::ObjectStore;
+    use pdfs::pdf_objects::{Stream, pdf_tokenizer::Rules};
+
+    let mut doc = Document::new();
+    doc.add_page(LETTER);
+    let catalog = ObjectId::new(1, 0);
+    assert_eq!(doc.lookup(catalog), doc.structure().lookup(catalog));
+    assert_eq!(doc.structure().objects().count(), 1);
+    let page = doc.page_ids().unwrap()[0].unwrap();
+    let placed = doc.lookup(page).unwrap().unwrap().as_dict().unwrap();
+    assert_eq!(placed.get(b"Type"), Some(&Object::name("Page")));
+
+    #[cfg(feature = "embed")]
+    let font = {
+        let font = doc.embed_font(pdf_fixtures::font::sample(1000).build());
+        let pdfs::pdf_content_streams::ResBody::Written(font) = *font.unwrap().res().body() else {
+            panic!("an embedded font is a number reserved for it");
+        };
+        font
+    };
+    let new = doc.reserve();
+    assert_eq!(doc.lookup(new), Ok(None));
+    assert!(doc.reserve().number > new.number);
+    #[cfg(feature = "embed")]
+    assert!(new.number > font.number);
+    let stream = Object::from(Stream::new(Dict::new(), b"0 g".to_vec()));
+    doc.put(new, stream.clone());
+    assert_eq!(doc.lookup(new), Ok(Some(&stream)));
+
+    let style = PaintStyle::new(Some(AnnotColor::Gray(0.0)), None);
+    let rect = pdfs::Rect::new(72.0, 500.0, 372.0, 560.0);
+    let square = BuiltAnnot::shape(ShapeKind::Square, rect, &style);
+    doc.add_annot(page, square).unwrap();
+    let plan = {
+        let page_dict = doc.structure().get_dict(page).unwrap();
+        let resources = page_dict.get(b"Resources");
+        let budget = &mut Budget::default();
+        let opts = FlattenOpts::DEFAULT;
+        let structure = doc.structure();
+        pdfs::annots::plan_flatten(
+            structure,
+            page_dict,
+            Some(page),
+            resources,
+            Rules::Pdfium,
+            opts,
+            budget,
+        )
+        .unwrap()
+    };
+    assert_eq!(plan.drawn_count, 1);
+    plan.apply(&mut doc, page, Rules::Pdfium).unwrap();
+    let contents = doc.structure().get_dict(page).unwrap().get(b"Contents");
+    let contents = contents.and_then(Object::as_array).unwrap().to_vec();
+    assert_eq!(contents.len(), 3);
+    let wrap = doc.lookup(contents[0].as_reference().unwrap()).unwrap();
+    assert_eq!(
+        wrap,
+        Some(&Object::from(Stream::new(Dict::new(), b"q\n".to_vec())))
+    );
+
+    let pdf = pdfs::from_bytes(doc.to_bytes().unwrap()).unwrap();
+    let pages = pdf.pages().unwrap();
+    assert!(pages.get(0).unwrap().annots().unwrap().is_empty());
+}
+
 /// A page's box that isn't finite is written as the content writer writes
 /// such a number, 0, so every save writes; and a resource of no objects is
 /// never made, as no object would be its own.

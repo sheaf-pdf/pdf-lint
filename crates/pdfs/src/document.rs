@@ -14,8 +14,9 @@ use pdf_filters::{Backend, Level};
 use pdf_fonts::embed;
 use pdf_linearize::family::{self, Linearized};
 use pdf_objects::limits::Bounds;
+use pdf_objects::store::ObjectStore;
 use pdf_objects::version::Version;
-use pdf_objects::{Object, ObjectId, Rules, dict};
+use pdf_objects::{Object, ObjectId, Rules, Unreadable, dict};
 use pdf_semantics::pages::{self, PdfBox};
 use pdf_semantics::xmp::Claims;
 use pdf_structure::XrefKind;
@@ -45,7 +46,9 @@ const STREAMS: Version = Version::new(1, 5);
 /// [`Document::save`], [`Document::save_linearized`], or
 /// [`Document::save_update`]. For direct object manipulation, access the
 /// underlying [`pdf_structure::Document`] via [`Document::structure`] and
-/// [`Document::structure_mut`].
+/// [`Document::structure_mut`]; a `Document` is also an object store of
+/// those objects (pdf-objects' [`ObjectStore`]), so a plan of pdf-annots' or
+/// pdf-forms' is applied to it directly.
 ///
 /// Saves serialize into memory before writing to disk so a failed save leaves any
 /// target file untouched (use the `_to` methods or [`Document::to_bytes`] to write
@@ -470,7 +473,7 @@ impl<'p> Document<'p> {
         if !self.added.is_empty() {
             self.place_pages(deflate())?;
         }
-        build::add_annot_in(
+        build::annotate(
             &mut self.doc,
             &mut self.written,
             page_id,
@@ -1134,6 +1137,73 @@ impl<'p> Document<'p> {
             node.set("Count", count);
         }
         Ok(())
+    }
+}
+
+/// A document is an object store (pdf-objects' [`ObjectStore`]) of its
+/// structure's objects as they stand ([`Document::structure`]), so a plan of
+/// pdf-annots' or pdf-forms' is applied to it directly: an object is read
+/// as its structure resolves it, a new number given as
+/// [`pdf_structure::Document::new_id`] gives one, never a number reserved
+/// for a font embedded in it, and an object put as
+/// [`pdf_structure::Document::set`] puts one. It's what
+/// [`Document::structure_mut`] edits: pages added are in it once
+/// [`Document::page_ids`] or a save has placed them, which a caller needs
+/// for a page's number anyway, and a font embedded once a save has written
+/// it.
+///
+/// A stream put is held, and saved, as given: one that names no filter is
+/// written uncompressed, where [`Document::add_annot`] and
+/// [`Document::flatten_page`] deflate each new stream they write. A caller
+/// that applies a plan keeps a cache of its own of the resources it writes
+/// (pdf-content-streams' [`Res::object_in`]), apart from the one the
+/// document keeps for its pages and its annotations, so a resource both
+/// write is written once by each.
+///
+/// ```
+/// use std::collections::HashMap;
+///
+/// use pdfs::annots::TextIcon;
+/// use pdfs::objects::store::ObjectStore;
+/// use pdfs::prelude::*;
+///
+/// let mut doc = Document::new();
+/// doc.add_page(Rect::LETTER);
+/// // The page is in the store once it's placed.
+/// let page = doc.page_ids().unwrap()[0].unwrap();
+/// let note = BuiltAnnot::text_note(
+///     Rect::new(72.0, 700.0, 96.0, 724.0),
+///     "Check this",
+///     TextIcon::Comment,
+///     AnnotColor::Gray(0.0),
+/// );
+/// // Applied straight into the document, through a cache of its own.
+/// let annot = note.apply(&mut doc, page, &mut HashMap::new()).unwrap();
+/// let dict = doc.lookup(annot).unwrap().unwrap().as_dict().unwrap();
+/// let appearance = dict.get(b"AP").unwrap().as_dict().unwrap().get(b"N").unwrap();
+/// let appearance = doc.lookup(appearance.as_reference().unwrap()).unwrap().unwrap();
+/// // Held as given: no filter.
+/// assert!(!appearance.as_stream().unwrap().dict.has(b"Filter"));
+///
+/// let pdf = pdfs::from_bytes(doc.to_bytes().unwrap()).unwrap();
+/// let pages = pdf.pages().unwrap();
+/// assert_eq!(pages.get(0).unwrap().annots().unwrap().len(), 1);
+/// ```
+impl ObjectStore for Document<'_> {
+    fn lookup(&self, id: ObjectId) -> Result<Option<&Object>, Unreadable> {
+        self.doc.lookup(id)
+    }
+
+    fn reserve(&mut self) -> ObjectId {
+        self.doc.new_id()
+    }
+
+    fn put(&mut self, id: ObjectId, object: Object) {
+        self.doc.set(id, object);
+    }
+
+    fn add(&mut self, object: Object) -> ObjectId {
+        self.doc.add(object)
     }
 }
 

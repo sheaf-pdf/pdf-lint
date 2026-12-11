@@ -40,7 +40,9 @@
 //!   feature) and subset to the glyphs drawn at each save, author `/Info`, XMP
 //!   metadata/claims, bookmarks, page labels, attachments, and viewer
 //!   preferences, encrypt with AES-256, and save whole, linearized, or as an
-//!   incremental update.
+//!   incremental update. A [`Document`] is a pdf-objects
+//!   [`ObjectStore`](pdf_objects::store::ObjectStore) too, so a plan of
+//!   pdf-annots' or pdf-forms' is written into it by the crate that made it.
 //! - **Use standalone trait functions** in [`page`](mod@page),
 //!   [`file`](mod@file), and [`build`](mod@build) over your own
 //!   [`pdf_structure::Reading`] or [`pdf_structure::Document`]. Import common
