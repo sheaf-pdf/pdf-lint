@@ -508,7 +508,7 @@ fn a_parent_chain_the_walk_fails_on_fails_the_flattening() {
         })
         .collect();
     file.insert(id(1), page_of(dict! { "Parent" => r(2) }));
-    let mut store = Overlay::new(&file, u32::MAX);
+    let mut store = Overlay::searching(&file);
     let plan = || plan_of(b"/Fm1 Do", &[(b"Fm1", 8)], vec![]);
     let err = plan().apply(&mut store, id(1), Rules::Iso).unwrap_err();
     assert_eq!(err, Error::Limit(Cap::PageDepth));

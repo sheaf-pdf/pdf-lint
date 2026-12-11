@@ -582,7 +582,7 @@ pub fn over<'o, R: Resolve<'o> + Copy>(objects: R, trailer: &'o Dict) {
             // Written into an overlay of the file on the page it was made of,
             // new numbers the first the file holds none at.
             if let (Ok(plan), Some(id)) = (plan, page.id) {
-                flattened_as_planned(Overlay::new(objects, u32::MAX), id, &plan, Rules::Pdfium);
+                flattened_as_planned(Overlay::searching(objects), id, &plan, Rules::Pdfium);
             }
         }
         if let Ok(annots) = p1 {

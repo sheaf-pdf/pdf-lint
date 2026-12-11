@@ -1123,7 +1123,7 @@ fn interprets<'o, R: Resolve<'o> + Streams + Copy>(
     use pdf_objects::store::Overlay;
 
     // New numbers the first the file holds none at.
-    let mut store = Overlay::new(objects, u32::MAX);
+    let mut store = Overlay::searching(objects);
     let form = SynthesizedAp::from(made.clone()).apply(&mut store, &mut HashMap::new());
     for &id in store.puts().keys() {
         let free = matches!(objects.resolve(id), Ok(None));

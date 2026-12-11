@@ -13,8 +13,11 @@
 //! [`Stored`] reads a store as a [`Resolve`], so a writer reads what it puts through every
 //! accessor ([`access`](crate::access)) a resolver has. [`Overlay`] is a store over any resolver,
 //! its puts held beside it and never written into it: a writer's tests write into one, and a
-//! caller that wants a writer's puts all or none writes into one and commits its
-//! [`puts`](Overlay::puts).
+//! caller that wants a writer's puts all or none writes into one over its store
+//! (`Overlay::new(Stored::new(&store), largest)`, numbered past the largest number the store
+//! holds, or [`Overlay::searching`] where that isn't known) and commits its
+//! [`puts`](Overlay::into_puts) with [`put`](ObjectStore::put), which takes them at their numbers
+//! as it takes any: the store's [`reserve`](ObjectStore::reserve) gives none of them after.
 //!
 //! ```
 //! use std::collections::BTreeMap;
@@ -90,12 +93,16 @@ pub trait ObjectStore {
     /// [`Unreadable`] where the store holds an object at `id` that doesn't read.
     fn lookup(&self, id: ObjectId) -> Result<Option<&Object>, Unreadable>;
 
-    /// A number for a new object, generation 0, nothing put at it yet: each call gives another.
+    /// A number for a new object, generation 0: one the store holds no object at, at any
+    /// generation, and no call gave before. Each call gives another while there's one to give: a
+    /// store that has given every number, 4,294,967,295 of them, may give again one nothing was
+    /// put at since.
     fn reserve(&mut self) -> ObjectId;
 
-    /// Puts `object` at `id`, whole, in place of what's there: at a number
-    /// [`reserve`](ObjectStore::reserve) gave, or at one the store holds an object at, to change
-    /// it.
+    /// Puts `object` at `id`, whole, in place of what's there. Any number is taken: one
+    /// [`reserve`](ObjectStore::reserve) gave, one the store holds an object at, to change it, or
+    /// another, as an [`Overlay`]'s puts are committed; either way the store holds an object
+    /// there, so [`reserve`](ObjectStore::reserve) never gives it after.
     fn put(&mut self, id: ObjectId, object: Object);
 
     /// Puts `object` at a number of its own ([`reserve`](ObjectStore::reserve), then
@@ -168,12 +175,14 @@ impl<S: ?Sized> fmt::Debug for Stored<'_, S> {
 /// read, compared, committed or dropped whole ([`Overlay::puts`], [`Overlay::into_puts`]), and the
 /// resolver is never changed: a file's reading, a document a host keeps, or a map.
 ///
-/// New numbers start after the number the caller gives, the largest `base` holds
-/// (`pdf_structure::Document`'s `max_id` says it for a document), as `base` isn't asked: one past
-/// it, then each the next, and past any number put at. Past 4,294,967,295, the largest number,
-/// each is the next above the last given that nothing put here holds and `base` has no object
-/// at, from 1 again after the largest, so a number reserved and not put since may be given again;
-/// each such number costs a read of `base`, and there's one, as no base holds every number.
+/// New numbers start after the number the caller gives ([`Overlay::new`]), the largest `base`
+/// holds (`pdf_structure::Document`'s `max_id` says it for a document), as `base` isn't asked:
+/// one past it, then each the next, and past any number put at. So it keeps
+/// [`ObjectStore::reserve`]'s word where the number given is at least the largest `base` holds.
+/// Where that isn't known, they're found by search ([`Overlay::searching`]). Past 4,294,967,295,
+/// the largest number, each is found so too, above the last given, from 1 again after the
+/// largest, so a number reserved and not put since may be given again once every number has
+/// been; and there's one, as no base holds every number.
 ///
 /// Its `Debug` gives how many objects are put and the next number, never an object or `base`,
 /// by the bounded-output rule.
@@ -198,7 +207,8 @@ pub struct Overlay<'o, O> {
     base: O,
     /// What's put, by number.
     puts: BTreeMap<ObjectId, Object>,
-    /// The next number a reserve gives, counting up; none once past the largest.
+    /// The next number a reserve gives, counting up; none where numbers are found by search, as
+    /// they are once past the largest.
     next: Option<u32>,
     /// The last number a reserve gave: where the next is looked for above, once past the
     /// largest.
@@ -216,6 +226,35 @@ impl<'o, O: Resolve<'o>> Overlay<'o, O> {
             puts: BTreeMap::new(),
             next: after.checked_add(1),
             last: after,
+            read: PhantomData,
+        }
+    }
+
+    /// A store over `base` with nothing put, new numbers found by search, for a caller that
+    /// doesn't know the largest number `base` holds: each the first above the last given, from 1,
+    /// that nothing put here holds, at any generation, and `base` has no object at, generation 0.
+    /// Each number tried costs a read of `base`. An object `base` holds at another generation, a
+    /// number a file's update freed and used again, isn't seen, and its number may be given: an
+    /// overlay over a base that may hold one is numbered past its largest ([`Overlay::new`]).
+    ///
+    /// ```
+    /// use std::collections::BTreeMap;
+    ///
+    /// use pdf_objects::store::{ObjectStore, Overlay};
+    /// use pdf_objects::{Object, ObjectId};
+    ///
+    /// let base = BTreeMap::from([(ObjectId::new(1, 0), Object::from(1)), (ObjectId::new(3, 0), Object::from(3))]);
+    /// let mut overlay = Overlay::searching(&base);
+    /// assert_eq!(overlay.reserve(), ObjectId::new(2, 0));
+    /// assert_eq!(overlay.reserve(), ObjectId::new(4, 0));
+    /// ```
+    #[must_use]
+    pub fn searching(base: O) -> Overlay<'o, O> {
+        Overlay {
+            base,
+            puts: BTreeMap::new(),
+            next: None,
+            last: 0,
             read: PhantomData,
         }
     }

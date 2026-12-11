@@ -123,6 +123,73 @@ fn ids_dont_collide_with_the_bases() {
     assert_eq!(gone_round.reserve(), id(2));
 }
 
+/// Numbered by search, each new number is the first above the last given that nothing put holds,
+/// at any generation, and the base has no object at; a put above the last given is passed over
+/// when it's reached, and one below isn't looked at again.
+#[test]
+fn searching_numbers_what_neither_the_base_nor_a_put_holds() {
+    let base = BTreeMap::from([(id(1), Object::from(1)), (id(3), Object::from(3))]);
+    let mut overlay = Overlay::searching(&base);
+    assert_eq!(overlay.reserve(), id(2));
+    overlay.put(ObjectId::new(5, 2), Object::null());
+    overlay.put(id(4), Object::null());
+    assert_eq!(overlay.reserve(), id(6));
+    assert_eq!(overlay.reserve(), id(7));
+    assert_eq!(base.len(), 2);
+}
+
+/// A store of its own that keeps the trait's word and no more: a reserve gives the number past
+/// every one it holds or gave, and a put is an insert.
+struct Kept {
+    objects: BTreeMap<ObjectId, Object>,
+    given: u32,
+}
+
+impl ObjectStore for Kept {
+    fn lookup(&self, id: ObjectId) -> Result<Option<&Object>, Unreadable> {
+        Ok(self.objects.get(&id))
+    }
+
+    fn reserve(&mut self) -> ObjectId {
+        let held = self.objects.last_key_value().map_or(0, |(id, _)| id.number);
+        self.given = self.given.max(held) + 1;
+        id(self.given)
+    }
+
+    fn put(&mut self, id: ObjectId, object: Object) {
+        self.objects.insert(id, object);
+    }
+}
+
+/// An overlay over a store, numbered past its largest number or by search, commits its puts into
+/// it whole through `put`: what was put is there at its number, and the store's next number is
+/// past every one of them, so nothing committed is written over.
+#[test]
+fn an_overlays_puts_commit_into_its_store() {
+    for searching in [false, true] {
+        let mut store = Kept {
+            objects: BTreeMap::new(),
+            given: 0,
+        };
+        let page = store.add(Object::name("Page"));
+        let mut overlay = if searching {
+            Overlay::searching(Stored::new(&store))
+        } else {
+            Overlay::new(Stored::new(&store), page.number)
+        };
+        let note = overlay.add(Object::name("Note"));
+        overlay.put(page, Object::from(vec![Object::from(note)]));
+        for (at, object) in overlay.into_puts() {
+            store.put(at, object);
+        }
+        let other = store.add(Object::name("Other"));
+        assert_eq!((page, note, other), (id(1), id(2), id(3)));
+        assert_eq!(store.lookup(note), Ok(Some(&Object::name("Note"))));
+        let annots = store.lookup(page).unwrap().unwrap().as_array().unwrap();
+        assert_eq!(annots[0].as_reference(), Some(note));
+    }
+}
+
 /// The two `Debug`s print nothing of an object: an overlay its counts and next number, a view
 /// nothing of its store.
 #[test]
