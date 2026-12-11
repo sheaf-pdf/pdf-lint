@@ -25,7 +25,8 @@ fn run(tokens: &[T]) -> Result<(Vec<i32>, Vec<Fault>), Refusal> {
     let outline = crate::charstring::NoOutline;
     let mut summaries = Summaries::new();
     let marker = crate::charstring::NoMarker;
-    let mut machine = Machine::new(&font, 1, outline, marker, &mut summaries);
+    let machine = Machine::new(font.programs(), 1, outline, marker, &mut summaries);
+    let mut machine = machine.expect("a font's glyph is in its data");
     let mut faults: Vec<(Place, Fault)> = Vec::new();
     match machine.execute(&mut budget, &mut faults) {
         Ok(_) => {

@@ -8,12 +8,12 @@ use core::fmt;
 use core::ops::Range;
 
 use crate::charstring::{
-    Closure, Glyph, Machine, Marker, NoMarker, NoOutline, Outline, Run, Summaries,
+    Closure, Glyph, Machine, Marker, NoMarker, NoOutline, Outline, Programs, Run, Summaries,
 };
 use crate::dict::{self, Context, Dict, Kind, Number, Operator};
 use crate::error::{Error, Malformed};
 use crate::fault::{Fault, Place, Sink, Structure};
-use crate::index::Index;
+use crate::index::{Index, IndexPlace};
 use crate::limits::{Budget, Caps};
 use crate::reading::Reading;
 use crate::set::FontSet;
@@ -453,15 +453,14 @@ impl<'a> Font<'a> {
     /// the font's charstrings aren't Type 2's, and [`Error::NoSuchGlyph`]
     /// for a GID past the last.
     pub(crate) fn analysable(&self, gid: u16) -> Result<(), Error> {
-        let found = self.charstring_type();
-        if found != 2 {
-            return Err(Error::CharstringType { found });
-        }
-        let glyphs = self.glyph_count();
-        if usize::from(gid) >= glyphs {
-            return Err(Error::NoSuchGlyph { glyph: gid, glyphs });
-        }
-        Ok(())
+        self.programs().analysable(gid)
+    }
+
+    /// The font's programs, as a glyph's run reads them: the machine's
+    /// source. Each of its lookups gives what the font has, as its read
+    /// held it to the format.
+    pub(crate) fn programs(&self) -> Programs<'_> {
+        Programs::of(self)
     }
 
     /// Glyph `gid`'s run, which the caller has found analysable
@@ -479,7 +478,7 @@ impl<'a> Font<'a> {
         faults: &mut S,
     ) -> Result<Run, Error> {
         budget.charge_work(1)?;
-        Machine::new(self, gid, outline, marker, summaries).run(budget, faults)
+        Machine::new(self.programs(), gid, outline, marker, summaries)?.run(budget, faults)
     }
 
     /// The caps its set was read under.
@@ -490,6 +489,21 @@ impl<'a> Font<'a> {
     /// The set's String INDEX, the strings past the standard ones.
     pub(crate) const fn strings(&self) -> &Index<'a> {
         &self.strings
+    }
+
+    /// The data the font was read from, the whole of it.
+    pub(crate) const fn data(&self) -> &'a [u8] {
+        self.charstrings.data()
+    }
+
+    /// A CIDFont's table of each glyph's Font DICT, by GID, a byte a glyph;
+    /// empty where every glyph takes the first: a CIDFont of one Font DICT
+    /// without FDSelect, and a name-keyed font.
+    pub(crate) fn fds(&self) -> &[u8] {
+        match &self.privates {
+            Privates::Name(_) => &[],
+            Privates::Cid(cid) => cid.fds(),
+        }
     }
 }
 
@@ -621,6 +635,39 @@ impl<'a> Subrs<'a> {
     pub fn get(&self, number: i32) -> Option<&'a [u8]> {
         let i = i64::from(number) + i64::from(self.bias);
         self.index.get(usize::try_from(i).ok()?)
+    }
+}
+
+impl Subrs<'_> {
+    /// Where it is, and its bias, without its data ([`SubrsPlace`]).
+    pub(crate) const fn place(&self) -> SubrsPlace {
+        SubrsPlace {
+            index: self.index.place(),
+            bias: self.bias,
+        }
+    }
+}
+
+/// Where a Subr INDEX is, and its bias, without the data it's in: what a
+/// [`Subrs`] keeps but the bytes, for a handle that's given the data again
+/// at each call ([`Outlines`](crate::Outlines)).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SubrsPlace {
+    /// Where the INDEX is.
+    index: IndexPlace,
+    /// Its bias.
+    bias: u16,
+}
+
+impl SubrsPlace {
+    /// The Subr INDEX there in `data`, with its bias: the one it was taken
+    /// from where `data` is the data that was read, and over other bytes
+    /// one whose every lookup is checked ([`IndexPlace::over`]).
+    pub(crate) const fn over(self, data: &[u8]) -> Subrs<'_> {
+        Subrs {
+            index: self.index.over(data),
+            bias: self.bias,
+        }
     }
 }
 
@@ -781,7 +828,24 @@ fn private<'a, S: Sink<Fault>>(
     faults: &mut S,
 ) -> Result<Private<'a>, Error> {
     let range = private_range(data, dict)?;
-    private_in(data, dict, range, charstring_type, context, budget, faults)
+    let (dict, subrs) = private_in(data, dict, range, context, budget, faults)?;
+    let local_subrs = match subrs {
+        None => None,
+        Some(at) => Some(local_subrs(data, at, charstring_type, budget)?),
+    };
+    Ok(Private { dict, local_subrs })
+}
+
+/// Reads the Local Subr INDEX at `at` in `data` (§16), with the bias for
+/// charstrings of `charstring_type`.
+fn local_subrs<'a>(
+    data: &'a [u8],
+    at: usize,
+    charstring_type: i32,
+    budget: &mut Budget,
+) -> Result<Subrs<'a>, Error> {
+    let index = Index::read(data, at, Structure::LocalSubrIndex, budget)?;
+    Ok(Subrs::new(index, charstring_type))
 }
 
 /// Where the Private DICT `dict`'s `Private` gives is (§15): its first byte
@@ -815,47 +879,40 @@ fn private_range(data: &[u8], dict: &Dict<'_>) -> Result<Option<Range<usize>>, E
 }
 
 /// Reads the Private DICT at `range` of `data`, as [`private_range`] gave
-/// it for `dict`, and its Local Subrs, as [`private`] does.
+/// it for `dict`, as [`private`] does, and says where its `Subrs` gives its
+/// Local Subr INDEX, from the data's first byte and no further than its
+/// end, for its caller to read ([`local_subrs`]); `None` where it has none.
 fn private_in<'a, S: Sink<Fault>>(
     data: &'a [u8],
     dict: &Dict<'a>,
     range: Option<Range<usize>>,
-    charstring_type: i32,
     context: Context,
     budget: &mut Budget,
     faults: &mut S,
-) -> Result<Private<'a>, Error> {
+) -> Result<(Dict<'a>, Option<usize>), Error> {
     let Some(range) = range else {
         faults.fault(dict.place(), Fault::NoPrivate);
         let dict = Dict::empty(Place::new(Structure::PrivateDict, 0));
-        let local_subrs = None;
-        return Ok(Private { dict, local_subrs });
+        return Ok((dict, None));
     };
     let start = range.start;
     let place = Place::new(Structure::PrivateDict, start);
     let bytes = data.get(range).ok_or(Error::Truncated { place })?;
     let private = Dict::read(bytes, place, Kind::Private, context, budget, faults)?;
-    let local_subrs = match offset_operand(&private, Operator::Subrs)? {
-        None => None,
-        Some(subrs) => {
-            // An offset from the Private DICT's first byte (§15).
-            let at = usize::try_from(subrs)
-                .ok()
-                .and_then(|subrs| start.checked_add(subrs))
-                .filter(|&at| at <= data.len());
-            let Some(at) = at else {
-                let place = private.entry(Operator::Subrs).unwrap_or(place);
-                let why = Malformed::Offset;
-                return Err(Error::Malformed { place, why });
-            };
-            let index = Index::read(data, at, Structure::LocalSubrIndex, budget)?;
-            Some(Subrs::new(index, charstring_type))
-        }
+    let Some(subrs) = offset_operand(&private, Operator::Subrs)? else {
+        return Ok((private, None));
     };
-    Ok(Private {
-        dict: private,
-        local_subrs,
-    })
+    // An offset from the Private DICT's first byte (§15).
+    let at = usize::try_from(subrs)
+        .ok()
+        .and_then(|subrs| start.checked_add(subrs))
+        .filter(|&at| at <= data.len());
+    let Some(at) = at else {
+        let place = private.entry(Operator::Subrs).unwrap_or(place);
+        let why = Malformed::Offset;
+        return Err(Error::Malformed { place, why });
+    };
+    Ok((private, Some(at)))
 }
 
 /// `dict`'s `operator`, an offset or a size its read held to an integer of

@@ -7,7 +7,7 @@ use core::fmt;
 use core::mem::size_of;
 use core::ops::Range;
 
-use super::{Private, offset_in, offset_operand, private_in, private_range};
+use super::{Private, Subrs, local_subrs, offset_in, offset_operand, private_in, private_range};
 use crate::dict::{Context, Dict, Kind, Operator};
 use crate::error::{Error, Malformed};
 use crate::fault::{Fault, Place, Sink, Structure};
@@ -53,6 +53,21 @@ enum Held<'a> {
     Own(Private<'a>),
     /// Font DICT `fd`'s, read for that, the first to give the same bytes.
     Shared(usize),
+}
+
+impl<'a> FontDict<'a> {
+    /// Its own Private DICT's Local Subrs, where their INDEX begins at `at`
+    /// in the data: the INDEX read there, which another Private DICT that
+    /// gives the same offset takes without reading it again.
+    fn subrs_at(&self, at: usize) -> Option<Subrs<'a>> {
+        match &self.private {
+            Held::Own(private) => {
+                let subrs = private.local_subrs?;
+                (subrs.index.start() == at).then_some(subrs)
+            }
+            Held::Shared(_) => None,
+        }
+    }
 }
 
 impl<'a> Cid<'a> {
@@ -118,6 +133,12 @@ impl<'a> Cid<'a> {
         }
     }
 
+    /// Each glyph's Font DICT, by GID: empty where every glyph takes the
+    /// first.
+    pub(super) fn fds(&self) -> &[u8] {
+        &self.fds
+    }
+
     /// The working memory it holds.
     pub(super) const fn held(&self) -> usize {
         self.held
@@ -146,8 +167,12 @@ impl fmt::Debug for Cid<'_> {
 /// Font DICT whose Private DICT would: so no byte is read as a Private DICT
 /// more often than Private DICTs that overlap make it, and reading them is
 /// no more work than the data's length, whatever the Font DICTs ask.
-/// Finding a Font DICT's Private DICT among those read compares it with
-/// each Font DICT before it, at most `FONT_DICTS²/2`, uncharged.
+/// A Local Subr INDEX two Private DICTs give, the same offset in the data,
+/// is read once too, for the first, and its offsets charged once: so the
+/// Local Subrs are no more work than their offsets in the data, however
+/// many Private DICTs name one INDEX. Finding a Font DICT's Private DICT,
+/// or its Private DICT's Local Subr INDEX, among those read compares it
+/// with each Font DICT before it, at most `FONT_DICTS²/2` each, uncharged.
 fn font_dicts<'a, S: Sink<Fault>>(
     data: &'a [u8],
     top: &Dict<'a>,
@@ -198,15 +223,21 @@ fn font_dicts<'a, S: Sink<Fault>>(
                     let why = Malformed::Privates;
                     return Err(Error::Malformed { place, why });
                 }
-                let private = private_in(
-                    data,
-                    &dict,
-                    range.clone(),
-                    charstring_type,
-                    context,
-                    budget,
-                    faults,
-                )?;
+                let (private, subrs) =
+                    private_in(data, &dict, range.clone(), context, budget, faults)?;
+                let local_subrs = match subrs {
+                    None => None,
+                    // The INDEX an earlier Private DICT gave at the same
+                    // offset is this one's, read then.
+                    Some(at) => Some(match font_dicts.iter().find_map(|read| read.subrs_at(at)) {
+                        Some(read) => read,
+                        None => local_subrs(data, at, charstring_type, budget)?,
+                    }),
+                };
+                let private = Private {
+                    dict: private,
+                    local_subrs,
+                };
                 held += private.held();
                 Held::Own(private)
             }
@@ -953,6 +984,120 @@ mod tests {
         // Each of the 256 its own, one apart, are read.
         let (font, _, _) = read_font(&built.data, Limits::DEFAULT);
         assert_eq!(font.unwrap().fd_count(), 256);
+    }
+
+    /// A CIDFont of 256 Font DICTs, each with a Private DICT of its own
+    /// bytes whose one entry is `entry`, an operator after an offset of
+    /// five bytes, and the last's with 1,000 local subrs after it, the last
+    /// structure of the data: the font laid down, and where the subrs are.
+    fn dicts_before_one_subrs(operator: Operator) -> (FontAt, usize) {
+        let built = cid(|cid| {
+            let entry = [int5(0), fixture::op(operator)].concat();
+            cid.font_dicts = (0..256)
+                .map(|fd| match fd {
+                    255 => BuiltDict::of(Vec::new(), vec![vec![11]; 1000]),
+                    _ => BuiltDict::of(vec![entry.clone()], Vec::new()),
+                })
+                .collect();
+            cid.fd_select = Some(fd_select_0(&[0, 1, 2, 255]));
+        });
+        let subrs = built.font_dicts[255].subrs.as_ref().unwrap().start;
+        (built, subrs)
+    }
+
+    /// A Local Subr INDEX that Private DICTs share, each giving the same
+    /// place in the data, is read once, for the first, and its offsets
+    /// charged once: 256 Font DICTs, each with a Private DICT of its own,
+    /// each of them naming the one INDEX of 1,000 subroutines, are read
+    /// for the work of 255 whose Private DICTs name none and one that has
+    /// it, well below the 256,256 units of reading it for each; and each
+    /// Font DICT's Local Subrs are that INDEX, with its bias.
+    #[test]
+    fn a_local_subr_index_private_dicts_share_is_read_once() {
+        let (built, subrs) = dicts_before_one_subrs(Operator::Subrs);
+        let mut data = built.data.clone();
+        for fd in 0..255 {
+            let dict = &built.font_dicts[fd];
+            let offset = int5(i32::try_from(subrs - dict.private).unwrap());
+            let entry = dict.private_entries[0];
+            data[entry..entry + 5].copy_from_slice(&offset);
+        }
+        let (font, faults, budget) = read_font(&data, Limits::DEFAULT);
+        let font = font.unwrap();
+        assert_eq!(faults, []);
+        assert_eq!(font.fd_count(), 256);
+        let last = font.private(255).unwrap().local_subrs().unwrap();
+        assert_eq!((last.index().start(), last.index().len()), (subrs, 1000));
+        for fd in 0..256 {
+            let private = font.private(fd).unwrap();
+            assert!(!ptr::eq(private, font.private((fd + 1) % 256).unwrap()));
+            assert_eq!(
+                private.local_subrs().map(|subrs| subrs.place()),
+                Some(last.place())
+            );
+        }
+        // The same data but that 255 of its Private DICTs give a number
+        // that isn't an offset, in the same bytes: the work is the same,
+        // the INDEX's 1,001 units charged once in each.
+        let (unshared, _) = dicts_before_one_subrs(Operator::StdHw);
+        let (own, _, own_budget) = read_font(&unshared.data, Limits::DEFAULT);
+        assert_eq!(
+            own.unwrap().private(0).unwrap().local_subrs().map(|_| ()),
+            None
+        );
+        assert_eq!(budget.work_used(), own_budget.work_used());
+        assert!(budget.work_used() < 2 * data.len() as u64);
+        // The handle of its charstrings keeps one place of the INDEX for
+        // each Font DICT, for a unit each.
+        let mut budget = Budget::default();
+        let outlines = font.outlines(&mut budget).unwrap();
+        assert_eq!(budget.work_used(), 256 + 256 + 4);
+        for fd in 0..=255 {
+            let local = outlines.taken(fd, &data).unwrap().local.unwrap();
+            assert_eq!(local.place(), last.place());
+        }
+    }
+
+    /// 256 Font DICTs sharing one Private DICT, the same bytes, and so its
+    /// one Local Subr INDEX of 1,000 subroutines, are read within a small
+    /// work, the Private DICT and the INDEX once each; and the handle of
+    /// their charstrings is made for a unit a Font DICT.
+    #[test]
+    fn font_dicts_sharing_a_private_dict_and_its_subrs_open_within_a_small_work() {
+        let (built, subrs) = dicts_before_one_subrs(Operator::StdHw);
+        let (at, len) = (built.font_dicts[255].private, 6);
+        let mut data = built.data.clone();
+        for fd in 0..255 {
+            give_private(&mut data, &built, fd, len, at);
+        }
+        let (font, faults, budget) = read_font(&data, Limits::DEFAULT);
+        let font = font.unwrap();
+        assert_eq!(faults, []);
+        let one = font.private(0).unwrap();
+        assert!(ptr::eq(font.private(255).unwrap(), one));
+        let local = one.local_subrs().unwrap();
+        assert_eq!((local.index().start(), local.index().len()), (subrs, 1000));
+        let (own, _, own_budget) = read_font(&built.data, Limits::DEFAULT);
+        assert_eq!(own.unwrap().fd_count(), 256);
+        // 255 fewer Private DICTs of six bytes and an operand kept are
+        // read, and no INDEX more.
+        assert_eq!(own_budget.work_used() - budget.work_used(), 255 * 7);
+        assert!(budget.work_used() < 2 * data.len() as u64);
+        let mut budget = Budget::default();
+        let outlines = font.outlines(&mut budget).unwrap();
+        assert_eq!(budget.work_used(), 256 + 256 + 4);
+        let exact = Limits::DEFAULT
+            .with_work(budget.work_used())
+            .with_working(outlines.held());
+        let mut budget = Budget::new(exact);
+        assert_eq!(
+            font.outlines(&mut budget).map(|outlines| outlines.held()),
+            Ok(exact.working)
+        );
+        for fd in 0..=255 {
+            let taken = outlines.taken(fd, &data).unwrap().local.unwrap();
+            assert_eq!(taken.place(), local.place());
+        }
     }
 
     /// The work and the memory a CIDFont's read used under an ample budget

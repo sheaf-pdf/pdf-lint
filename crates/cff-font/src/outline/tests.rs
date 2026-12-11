@@ -22,7 +22,7 @@ use crate::{Budget, Error, Exhausted, Fault, FontSet, Limits, Place, Refusal, Si
 /// x1 y1 x2 y2 x y`, `Z`, and a mask's bytes in hex, `H` a `hintmask`'s and
 /// `K` a `cntrmask`'s; each coordinate its exact decimal.
 #[derive(Debug, Default)]
-struct Told(Vec<String>);
+pub(super) struct Told(pub(super) Vec<String>);
 
 impl Path for Told {
     fn move_to(&mut self, to: Point) {
@@ -88,7 +88,7 @@ struct Drawn {
 /// Holds what `path` was told to the shape every drawing keeps, whatever
 /// the bytes: each line and curve in a subpath, each `M` closed by one `Z`
 /// before the next, and, where the drawing ended `whole`, none left open.
-fn shaped(path: &[String], whole: bool) {
+pub(super) fn shaped(path: &[String], whole: bool) {
     let mut open = false;
     for call in path {
         match &call[..1] {
@@ -124,12 +124,36 @@ fn draw_within(built: &FontAt, gid: u16, caps: Caps, limits: Limits) -> Drawn {
     assert!(told.0.len() as u64 <= work, "{told:?} on {work} units");
     assert!(faults.len() as u64 <= work, "{faults:?} on {work} units");
     shaped(&told.0, glyph.is_ok());
-    Drawn {
+    let drawn = Drawn {
         glyph,
         path: told.0,
         faults,
         work,
-    }
+    };
+    kept_draws_alike(&font, &built.data, gid, limits, &drawn);
+    drawn
+}
+
+/// Holds a drawing of glyph `gid` through `font`'s handle, over `data`,
+/// the font's own, on a budget of `limits`, to `drawn`, the font's drawing
+/// of it: the same glyph or error, path, faults and work, and no working
+/// memory but the handle's, which is charged before the drawing and given
+/// back whole.
+fn kept_draws_alike(font: &crate::Font<'_>, data: &[u8], gid: u16, limits: Limits, drawn: &Drawn) {
+    let mut held = Budget::default();
+    let outlines = font.outlines(&mut held).unwrap();
+    assert_eq!(held.working_used(), outlines.held());
+    let mut budget = Budget::new(limits);
+    let mut faults = Vec::new();
+    let mut told = Told::default();
+    let glyph = outlines.draw(data, gid, &mut told, &mut budget, &mut faults);
+    assert_eq!(budget.working_peak(), 0, "a drawing holds no memory");
+    assert_eq!(glyph, drawn.glyph);
+    assert_eq!(told.0, drawn.path);
+    assert_eq!(faults, drawn.faults);
+    assert_eq!(budget.work_used(), drawn.work);
+    outlines.release(&mut held);
+    assert_eq!(held.working_used(), 0);
 }
 
 /// Glyph `gid` of `built`'s font drawn.

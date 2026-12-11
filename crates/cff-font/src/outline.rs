@@ -9,6 +9,13 @@
 //! subpath closes. [`Font::matrix`](crate::Font::matrix) gives the matrix
 //! that takes those coordinates to text space.
 //!
+//! [`Font::outlines`](crate::Font::outlines) keeps what a drawing reads of
+//! a font apart from the font, an [`Outlines`], which borrows nothing: for
+//! a caller that owns a font's bytes and can't keep a
+//! [`Font`](crate::Font), which borrows them, beside them.
+//! [`Outlines::draw`] is given the data again and draws a glyph as
+//! [`Font::outline`](crate::Font::outline) does, by the same code.
+//!
 //! ```
 //! use cff_font::charstring::Fixed;
 //! use cff_font::outline::{Path, Point};
@@ -51,9 +58,12 @@
 use crate::charstring::Fixed;
 
 mod draw;
+mod handle;
 
 #[cfg(test)]
 mod tests;
+
+pub use handle::Outlines;
 
 /// A point of a glyph's outline, in its charstring's own coordinates
 /// (Technical Note #5177, §4.1): each a 16.16 number, [`Fixed`], from the

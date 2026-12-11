@@ -58,7 +58,14 @@
 //! curves, each mask where it stands, and a `seac` as its two components,
 //! by rules a path may rest on whatever the bytes ([`outline`]); a
 //! coordinate past what 16.16 holds wraps, with a fault
-//! ([`Fault::Coordinate`]). [`Font::closure`] analyses a set of glyphs
+//! ([`Fault::Coordinate`]). [`Font::outlines`] keeps a font's charstrings
+//! apart from the font and its data, an [`Outlines`] that borrows nothing:
+//! where its INDEXes are, each glyph's Font DICT, each Private DICT's
+//! widths and the glyph each code of a `seac`'s components names
+//! ([`Outlines::component`], by the font's [`Reading`]), read once, for a
+//! caller that owns a font's bytes and can't keep a [`Font`] beside them;
+//! [`Outlines::draw`], given the data again, draws a glyph as
+//! [`Font::outline`] does, by the same code. [`Font::closure`] analyses a set of glyphs
 //! and their components so, each once, giving a [`charstring::Closure`]:
 //! the glyphs and the subroutines their programs call, and the global
 //! subroutines glyphs of two Font DICTs call, whose own local calls are of
@@ -202,7 +209,10 @@
 //! and one for each number a summary leaves (below); [`Font::outline`]
 //! the same, but that it runs every call of a subroutine, a unit a byte
 //! each time, and summarises none, each of a `seac`'s components a glyph of
-//! its own, and one for a coordinate that wrapped; and [`Font::closure`]
+//! its own, and one for a coordinate that wrapped; [`Font::outlines`] one
+//! for each of the 256 codes a `seac`'s component may have, one for each
+//! Font DICT and one for each glyph's row of a CIDFont's table, and
+//! [`Outlines::draw`] what [`Font::outline`] does; and [`Font::closure`]
 //! one for each eight bytes of its sets, and each glyph's analysis once; and
 //! [`Font::subset`] what [`Font::closure`] does, and beside it one for each
 //! glyph asked, for the Font DICTs they take, one for each eight bytes of
@@ -231,7 +241,10 @@
 //! sets, charged before they're made, until
 //! [`charstring::Closure::release`] gives them back; a [`Subset`] its table
 //! of glyphs, two bytes a glyph, until [`Subset::release`] does. A glyph's
-//! drawing allocates nothing and holds none.
+//! drawing allocates nothing and holds none. An [`Outlines`] holds its
+//! tables, the 256 codes' glyphs, an entry a Font DICT and a byte a glyph
+//! of a CIDFont's, charged before they're made, until
+//! [`Outlines::release`] gives them back ([`Outlines::held`]).
 //!
 //! **A glyph's analysis is linear in what it reads,** not in the paths
 //! through its subroutines: subroutines that each call the next eight times,
@@ -277,7 +290,11 @@
 //! synthetic font, which this reader doesn't read; and in a glyph's
 //! analysis or its drawing, a charstring the analyzer refuses
 //! ([`Refusal`]), charstrings other than Type 2's, or a glyph the font
-//! hasn't, a drawing's path told up to the error; and in a subset, a glyph
+//! hasn't, a drawing's path told up to the error; in a drawing through a
+//! font's handle, data of another length than the font's
+//! ([`Error::OtherData`]), or, over other bytes of that length, a glyph
+//! whose charstring no longer lies in the data ([`Error::Truncated`]);
+//! and in a subset, a glyph
 //! kept that the font's charset gives no name a subset can write
 //! ([`Error::Unkeyed`]), a map of CIDs shorter than the font
 //! ([`Error::CidMap`]), that gives `.notdef` a CID but 0
@@ -339,7 +356,7 @@ pub use limits::{
     ARGUMENT_STACK, Budget, CHARSTRING_BYTES, DECIMAL_DIGITS, DICT_OPERANDS, Exhausted, FONT_DICTS,
     Limits, OUTPUT_BYTES, STEM_HINTS, SUBR_DEPTH, TRANSIENT_ARRAY,
 };
-pub use outline::{Path, Point};
+pub use outline::{Outlines, Path, Point};
 pub use reading::Reading;
 pub use set::{FontSet, Header};
 pub use strings::Sid;

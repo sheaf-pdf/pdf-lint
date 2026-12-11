@@ -13,26 +13,28 @@ use crate::charstring::{Glyph, Heard, Operator as O, Recording};
 use crate::fixture::charstring::{T, tokens};
 use crate::limits::Caps;
 use crate::{Budget, Error, Exhausted, Fault, Font, FontSet, Limits, Path, Place, Point, Refusal};
-use crate::{Sink, Structure};
+use crate::{Outlines, Sink, Structure};
 
 /// The work the outline body gives the glyphs it draws of one font under
 /// one caps, all of them together: each is drawn under what's left, and
 /// those after the first it refuses are left, so that an input's time is
 /// bounded however many glyphs it has and however much each costs. The
 /// body draws two fonts, the input's as a font set and its programs' built,
-/// each under two caps, and each glyph at most six times over (through
-/// three sinks, at the work it took and one unit short, and once by a
-/// listener that keeps what it hears), so its work is at most twenty-four
-/// times this, past the font set's and its fonts' reads.
+/// each under two caps, and each glyph at most seven times over (through
+/// three sinks, through the font's handle, at the work it took and one
+/// unit short, and once by a listener that keeps what it hears), and once
+/// more through the handle over the data with a byte changed, under this
+/// work again; so its work is at most thirty-two times this, past the font
+/// set's and its fonts' reads.
 ///
 /// It's set by the time an input made to spend it all takes in the
 /// fuzzer's build, beside the charstring bodies the same target runs, whose
 /// own worst is some 1.1 s
 /// ([`CHARSTRINGS_WORK`](super::CHARSTRINGS_WORK)): a subroutine DAG whose
 /// leaf computes, a glyph calling it refused at this work in every pass,
-/// takes 0.16 s in this body, read as a font set or cut as programs, past
-/// the 0.6 s and 0.7 s of theirs; and one whose leaf draws, refused the
-/// same, 0.08 s.
+/// takes some 0.22 s in this body, read as a font set or cut as programs,
+/// past the 0.6 s and 0.7 s of theirs; and one whose leaf draws, refused
+/// the same, some 0.11 s.
 pub const OUTLINES_WORK: u64 = 1 << 15;
 
 /// How many glyphs of a font set's first font the body draws, from a GID
@@ -68,6 +70,14 @@ pub struct Drew {
     /// Those whose path was held, count for count, to what each operator a
     /// listener heard draws by its pattern.
     pub counted: u64,
+    /// The drawings held to the same through the font's handle, whole or
+    /// refused.
+    pub kept: u64,
+    /// Glyphs a handle drew whole over the data with a byte changed.
+    pub changed: u64,
+    /// Glyphs a handle found gone from the data, a byte or an offset of it
+    /// changed ([`Error::Truncated`]).
+    pub gone: u64,
     /// The drawings its work refused.
     pub exhausted: u64,
     /// Those of them refused short of the work, at a charge of more than
@@ -91,6 +101,9 @@ impl Drew {
         self.wrapped += other.wrapped;
         self.computed += other.computed;
         self.counted += other.counted;
+        self.kept += other.kept;
+        self.changed += other.changed;
+        self.gone += other.gone;
         self.exhausted += other.exhausted;
         self.short += other.short;
         for (all, more) in [
@@ -255,20 +268,45 @@ fn counted(heard: &[Heard]) -> [u64; 5] {
     [moves, lines, curves, moves, masks]
 }
 
-/// Draws glyph `gid` of `font` with `faults`, on a budget of `limits` that
-/// holds [`HELD`] bytes already: it holds no working memory, then or ever,
-/// and its path's calls are no more than the work it charged ([`Path`]'s
-/// sixth rule). Gives the glyph, what the path was told, and the work.
+/// Draws glyph `gid` of `font` with `faults`, on a budget of `limits`, as
+/// [`drawing`] holds a drawing.
 fn draw<S: Sink<Fault>>(
     font: &Font<'_>,
     gid: u16,
     limits: Limits,
     faults: S,
 ) -> (Result<Glyph, Error>, Checked, u64) {
+    drawing(limits, |path, budget| {
+        font.outline(gid, path, budget, faults)
+    })
+}
+
+/// Draws glyph `gid` through `outlines` over `data` with `faults`, on a
+/// budget of `limits`, as [`drawing`] holds a drawing.
+fn draw_kept<S: Sink<Fault>>(
+    outlines: &Outlines,
+    data: &[u8],
+    gid: u16,
+    limits: Limits,
+    faults: S,
+) -> (Result<Glyph, Error>, Checked, u64) {
+    drawing(limits, |path, budget| {
+        outlines.draw(data, gid, path, budget, faults)
+    })
+}
+
+/// A drawing, `draw`'s, on a budget of `limits` that holds [`HELD`] bytes
+/// already: it holds no working memory, then or ever, and its path's calls
+/// are no more than the work it charged ([`Path`]'s sixth rule). Gives the
+/// glyph, what the path was told, and the work.
+fn drawing(
+    limits: Limits,
+    draw: impl FnOnce(&mut Checked, &mut Budget) -> Result<Glyph, Error>,
+) -> (Result<Glyph, Error>, Checked, u64) {
     let mut budget = Budget::new(limits);
     budget.charge_working(HELD).expect("the limits hold it");
     let mut path = Checked::default();
-    let glyph = font.outline(gid, &mut path, &mut budget, faults);
+    let glyph = draw(&mut path, &mut budget);
     assert_eq!(budget.working_used(), HELD, "a drawing holds no memory");
     assert_eq!(budget.working_peak(), HELD, "a drawing takes no memory");
     let work = budget.work_used();
@@ -286,12 +324,14 @@ fn draw<S: Sink<Fault>>(
     (glyph, path, work)
 }
 
-/// One of the body's passes over a font's glyphs: the data's length, and
-/// whether the input chose the caps the font was read under.
+/// One of the body's passes over a font's glyphs: the font's data, its
+/// handle, and whether the input chose the caps the font was read under.
 #[derive(Clone, Copy)]
-struct Pass {
-    /// The data's length in bytes.
-    len: usize,
+struct Pass<'a> {
+    /// The data the font was read from.
+    data: &'a [u8],
+    /// The font's handle.
+    outlines: &'a Outlines,
     /// Whether the input chose the caps; the default caps' pass is first.
     capped: bool,
 }
@@ -299,8 +339,10 @@ struct Pass {
 /// What the body holds of glyph `gid`'s drawing in `pass`, under `work`,
 /// giving the work it took, or `None` where `work` refused it: the same
 /// glyph, the same path and the same work through each sink; faults no
-/// more than the work, each placed with a glyph inside the data; at the
-/// work it took the same, and one unit short refused; the glyph
+/// more than the work, each placed with a glyph inside the data; the same
+/// glyph or error, path, faults and work through the font's handle over
+/// its data; at the work it took the same, and one unit short refused; the
+/// glyph
 /// [`Font::glyph`]'s where both give one, and its refusal the drawing's
 /// but for a call's number; where a listener hears the glyph whole, the
 /// path's counts what its operators draw by their patterns ([`counted`]),
@@ -310,7 +352,7 @@ struct Pass {
 fn glyph(
     font: &Font<'_>,
     gid: u16,
-    pass: Pass,
+    pass: Pass<'_>,
     work: u64,
     drawn: &mut Vec<(u16, Glyph, Checked)>,
     drew: &mut Drew,
@@ -325,11 +367,17 @@ fn glyph(
     assert_eq!(all, (quiet.clone(), path, used), "the sink moved it");
     assert_eq!(first, every.first().copied());
     assert!(every.len() as u64 <= used, "{} faults", every.len());
+    // Through the font's handle, over its data: the same drawing.
+    let mut kept: Vec<(Place, Fault)> = Vec::new();
+    let again = draw_kept(pass.outlines, pass.data, gid, limits, &mut kept);
+    assert_eq!(again, all, "the handle drew another");
+    assert_eq!(kept, every, "the handle told other faults");
+    drew.kept += 1;
     let wrapped = |&(_, fault): &(Place, Fault)| fault == Fault::Coordinate;
     let wraps = every.iter().filter(|fault| wrapped(fault)).count();
     for (place, fault) in &every {
         assert!(place.glyph.is_some(), "{place:?}");
-        assert!(place.offset <= pass.len, "{place:?}");
+        assert!(place.offset <= pass.data.len(), "{place:?}");
         if *fault == Fault::Coordinate {
             // The glyph's own, the last told, at its charstring's start.
             let start = font.charstrings().offset(usize::from(gid));
@@ -470,7 +518,7 @@ fn glyph(
         }) => {
             // The glyph's own, or a `seac`'s component's.
             assert_eq!(place.glyph, Some(*glyph));
-            assert!(place.offset <= pass.len, "{place:?}");
+            assert!(place.offset <= pass.data.len(), "{place:?}");
             let kinds = if pass.capped {
                 &mut drew.capped
             } else {
@@ -486,22 +534,142 @@ fn glyph(
     Some(used)
 }
 
-/// The body's drawing of `gids` of `font` in `pass`, each under what's
-/// left of [`OUTLINES_WORK`], up to and with the first its work refuses.
+/// The body's drawing of `gids` of `font`, read from `data` under the
+/// caps the input chose where `capped`, each under what's left of
+/// [`OUTLINES_WORK`], up to and with the first its work refuses; and of
+/// the font's handle, which it makes, and holds to what the font says of
+/// itself and to the memory it charges, given back whole: its drawings
+/// over other data ([`other`]), `change` the input's choice of a byte.
 fn glyphs(
     font: &Font<'_>,
-    gids: impl Iterator<Item = u16>,
-    pass: Pass,
+    gids: impl Iterator<Item = u16> + Clone,
+    data: &[u8],
+    capped: bool,
+    change: [u8; 3],
     drawn: &mut Vec<(u16, Glyph, Checked)>,
     drew: &mut Drew,
 ) {
+    let mut held = Budget::default();
+    let outlines = font.outlines(&mut held);
+    let outlines = outlines.expect("the default limits hold a handle");
+    assert_eq!(held.working_used(), outlines.held());
+    assert_eq!(outlines.glyphs(), font.glyph_count());
+    assert_eq!(outlines.reading(), font.reading());
+    assert_eq!(outlines.is_cid(), font.is_cid());
+    let pass = Pass {
+        data,
+        outlines: &outlines,
+        capped,
+    };
     let mut left = OUTLINES_WORK;
-    for gid in gids {
+    for gid in gids.clone() {
+        assert_eq!(outlines.fd(gid), font.fd_index(gid));
         match glyph(font, gid, pass, left, drawn, drew) {
             // Within what was left, as the budget holds it.
             Some(work) => left -= work,
             None => break,
         }
+    }
+    other(font, pass, gids, change, drew);
+    outlines.release(&mut held);
+    assert_eq!(held.working_used(), 0, "a handle's memory given back");
+}
+
+/// What the body holds of a handle's drawings over other data than its
+/// font's, `pass`'s. Data a byte shorter is refused with nothing charged
+/// or told ([`Error::OtherData`]). Over the data with the offset that ends
+/// the first of `gids` set to the most its bytes say, that glyph is
+/// [`Error::Truncated`] exactly where its bytes are gone from the data,
+/// placed at its entry of the CharStrings INDEX. And over the data with
+/// one byte changed, at a place and to a value the input chose
+/// (`change`), each of `gids` is drawn under what's left of
+/// [`OUTLINES_WORK`], up to and with the first its work refuses: none
+/// panics, each holds what [`drawing`] holds of a drawing, its faults are
+/// no more than its work and each placed with a glyph inside the data, and
+/// its error is one a drawing gives, a glyph gone from the data
+/// [`Error::Truncated`] and never a glyph drawn.
+fn other(
+    font: &Font<'_>,
+    pass: Pass<'_>,
+    gids: impl Iterator<Item = u16> + Clone,
+    [high, low, value]: [u8; 3],
+    drew: &mut Drew,
+) {
+    let (outlines, data) = (pass.outlines, pass.data);
+    let Some((_, shorter)) = data.split_last() else {
+        return;
+    };
+    let len = data.len();
+    let mut budget = Budget::default();
+    let mut path = Checked::default();
+    let refused = outlines.draw(shorter, 0, &mut path, &mut budget, ());
+    let expected = len;
+    let found = len - 1;
+    assert_eq!(refused, Err(Error::OtherData { expected, found }));
+    assert_eq!((path, budget.work_used()), (Checked::default(), 0));
+
+    let charstrings = font.charstrings();
+    let gone = |gid: u16| {
+        let place = Place::new(
+            Structure::CharStringsIndex,
+            charstrings.entry(usize::from(gid)),
+        );
+        Error::Truncated {
+            place: place.with_glyph(gid),
+        }
+    };
+    let limits = Limits::DEFAULT.with_work(OUTLINES_WORK);
+    if let Some(gid) = gids.clone().next() {
+        let mut cut = data.to_vec();
+        let end = charstrings.entry(usize::from(gid) + 1);
+        let size = usize::from(charstrings.offset_size());
+        cut[end..end + size].fill(0xFF);
+        let there = charstrings.place().over(&cut).get(usize::from(gid));
+        let (glyph, path, work) = draw_kept(outlines, &cut, gid, limits, ());
+        if there.is_none() && font.charstring_type() == 2 {
+            assert_eq!((glyph, path.calls(), work), (Err(gone(gid)), 0, 1));
+            drew.gone += 1;
+        }
+    }
+
+    let mut changed = data.to_vec();
+    changed[usize::from(u16::from_be_bytes([high, low])) % len] = value;
+    let mut left = OUTLINES_WORK;
+    for gid in gids {
+        let mut faults: Vec<(Place, Fault)> = Vec::new();
+        let limits = Limits::DEFAULT.with_work(left);
+        let (glyph, _, work) = draw_kept(outlines, &changed, gid, limits, &mut faults);
+        assert!(faults.len() as u64 <= work, "{} faults", faults.len());
+        for (place, _) in &faults {
+            assert!(place.glyph.is_some(), "{place:?}");
+            assert!(place.offset <= len, "{place:?}");
+        }
+        let there = |gid: u16| {
+            let index = charstrings.place().over(&changed);
+            index.get(usize::from(gid)).is_some()
+        };
+        match glyph {
+            Ok(glyph) => {
+                assert_eq!(glyph.gid(), gid);
+                assert!(there(gid), "glyph {gid} drawn of no bytes");
+                drew.changed += 1;
+            }
+            Err(Error::Exhausted(_)) => break,
+            // The glyph's own, or a `seac`'s component's.
+            Err(Error::Truncated { place }) => {
+                let glyph = place.glyph.expect("a glyph's");
+                assert!(!there(glyph), "{place:?}");
+                assert_eq!(Error::Truncated { place }, gone(glyph));
+                drew.gone += 1;
+            }
+            Err(Error::Charstring { glyph, place, .. }) => {
+                assert_eq!(place.glyph, Some(glyph));
+                assert!(place.offset <= len, "{place:?}");
+            }
+            Err(Error::CharstringType { found }) => assert_eq!(found, font.charstring_type()),
+            Err(error) => panic!("{error:?}"),
+        }
+        left -= work;
     }
 }
 
@@ -528,15 +696,25 @@ fn glyphs(
 /// curves, `close`s and masks counted what each operator draws by its
 /// pattern at the count it's given, its faults and its work a listener's
 /// run's; and under the caps the input chose, the glyph and the path the
-/// default caps drew, where both drew it. Gives what it reached.
+/// default caps drew, where both drew it.
+///
+/// Of each font's handle ([`Font::outlines`]): it says of the font what
+/// the font says; it charges the memory it holds and gives it back; each
+/// glyph drawn through it over the font's data is the font's drawing, the
+/// same glyph or error, path, faults and work; data of another length is
+/// refused; and over the data with a byte changed, at a place and to a
+/// value the three bytes before those choose, each glyph is drawn or
+/// refused as any drawing is, one whose bytes are gone from the data an
+/// error and never a glyph. Gives what it reached.
 #[must_use]
 pub fn outlines(data: &[u8]) -> Drew {
     let mut drew = Drew::default();
+    let back = |i: usize| match data.len().checked_sub(i) {
+        Some(at) => data[at],
+        None => 0,
+    };
+    let change = [back(9), back(8), back(10)];
     if FontSet::read(data, &mut Budget::default(), ()).is_ok() {
-        let back = |i: usize| match data.len().checked_sub(i) {
-            Some(at) => data[at],
-            None => 0,
-        };
         let caps = chosen([back(1), back(2), back(3), back(4), back(5)]);
         let first = u16::from_be_bytes([back(7), back(6)]);
         let mut drawn = Vec::new();
@@ -550,8 +728,7 @@ pub fn outlines(data: &[u8]) -> Drew {
             let count = font.glyph_count();
             let gids = (0..GLYPHS.min(count)).map(|k| (usize::from(first) + k) % count);
             let gids = gids.map(|gid| u16::try_from(gid).expect("a GID"));
-            let len = data.len();
-            glyphs(&font, gids, Pass { len, capped }, &mut drawn, &mut drew);
+            glyphs(&font, gids, data, capped, change, &mut drawn, &mut drew);
         }
     }
     let programs = Programs::uncut(data);
@@ -563,8 +740,8 @@ pub fn outlines(data: &[u8]) -> Drew {
         let set = set.expect("a built font set reads");
         let font = set.font(0, &mut budget, ()).expect("a built font reads");
         let gids = (0..font.glyph_count()).map(|gid| u16::try_from(gid).expect("a GID"));
-        let len = built.data.len();
-        glyphs(&font, gids, Pass { len, capped }, &mut drawn, &mut drew);
+        let data = &built.data;
+        glyphs(&font, gids, data, capped, change, &mut drawn, &mut drew);
     }
     drew
 }

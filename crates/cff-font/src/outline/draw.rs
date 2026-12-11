@@ -7,7 +7,7 @@
 
 use super::{Path, Point};
 use crate::charstring::{
-    Components, Fixed, Glyph, Machine, Mode, NoMarker, Operator, Outline, Run, Summaries,
+    Components, Fixed, Glyph, Machine, Mode, NoMarker, Operator, Outline, Programs, Run, Summaries,
 };
 use crate::dict::{self, Dict, Number};
 use crate::error::{Error, Refusal};
@@ -302,12 +302,12 @@ impl<P: Path + ?Sized> Outline for Drawer<'_, P> {
     }
 }
 
-/// One run of a drawing: glyph `gid` of `font`, which the caller has found
-/// analysable, drawn to `path` from `origin`, charging and telling what
-/// [`Font::glyph`]'s analysis of it does; `wrapped` set where a
-/// coordinate's sum wrapped.
+/// One run of a drawing: glyph `gid` of `programs`' font, which the caller
+/// has found analysable, drawn to `path` from `origin`, charging and
+/// telling what [`Font::glyph`]'s analysis of it does; `wrapped` set where
+/// a coordinate's sum wrapped.
 fn run<P: Path + ?Sized, S: Sink<Fault>>(
-    font: &Font<'_>,
+    programs: Programs<'_>,
     gid: u16,
     origin: Point,
     path: &mut P,
@@ -321,11 +321,59 @@ fn run<P: Path + ?Sized, S: Sink<Fault>>(
     // A listener that draws has every call run, so no summary is kept or
     // taken, and nothing is held.
     let mut summaries = Summaries::new();
-    let machine = Machine::new(font, gid, &mut drawer, NoMarker, &mut summaries);
-    let run = machine.in_mode(Mode::Drawing).run(budget, faults);
+    let machine = Machine::new(programs, gid, &mut drawer, NoMarker, &mut summaries);
+    let run = machine.and_then(|machine| machine.in_mode(Mode::Drawing).run(budget, faults));
     summaries.release(budget);
     *wrapped |= drawer.wrapped;
     run
+}
+
+/// A drawing of glyph `gid` of `programs`' font to `path`, as
+/// [`Font::outline`] says it: [`Font::outline`]'s of the font's own
+/// programs, and [`Outlines::draw`](super::Outlines::draw)'s of those a
+/// handle kept the places of, the one driver of both. The glyph's own run,
+/// then, where its `endchar` is a `seac`'s, its base's from the origin and
+/// its accent's from the `seac`'s offset, each in the same budget; then the
+/// one fault of a coordinate that wrapped in any of them.
+pub(super) fn outline<P: Path + ?Sized, S: Sink<Fault>>(
+    programs: Programs<'_>,
+    gid: u16,
+    path: &mut P,
+    budget: &mut Budget,
+    faults: &mut S,
+) -> Result<Glyph, Error> {
+    programs.analysable(gid)?;
+    let mut wrapped = false;
+    let origin = Point::default();
+    let drawn = run(programs, gid, origin, path, &mut wrapped, budget, faults)?;
+    if let Some(seac) = drawn.seac {
+        let Components {
+            base,
+            accent,
+            adx,
+            ady,
+        } = seac.components;
+        for (component, origin) in [(base, origin), (accent, Point::new(adx, ady))] {
+            let part = run(
+                programs,
+                component,
+                origin,
+                path,
+                &mut wrapped,
+                budget,
+                faults,
+            )?;
+            if part.seac.is_some() {
+                return Err(seac.refuse(Refusal::SeacNested { component }));
+            }
+        }
+    }
+    if wrapped {
+        budget.charge_work(1)?;
+        let place = Place::new(Structure::CharStringsIndex, programs.start(gid));
+        faults.fault(place.with_glyph(gid), Fault::Coordinate);
+    }
+    Ok(drawn.glyph)
 }
 
 impl Font<'_> {
@@ -382,34 +430,7 @@ impl Font<'_> {
         budget: &mut Budget,
         mut faults: impl Sink<Fault>,
     ) -> Result<Glyph, Error> {
-        self.analysable(gid)?;
-        let mut wrapped = false;
-        let origin = Point::default();
-        let drawn = run(self, gid, origin, path, &mut wrapped, budget, &mut faults)?;
-        if let Some(seac) = drawn.seac {
-            let Components {
-                base,
-                accent,
-                adx,
-                ady,
-            } = seac.components;
-            for (component, origin) in [(base, origin), (accent, Point::new(adx, ady))] {
-                let faults = &mut faults;
-                let part = run(self, component, origin, path, &mut wrapped, budget, faults)?;
-                if part.seac.is_some() {
-                    return Err(seac.refuse(Refusal::SeacNested { component }));
-                }
-            }
-        }
-        if wrapped {
-            budget.charge_work(1)?;
-            let charstrings = self.charstrings();
-            let start = charstrings.offset(usize::from(gid));
-            let start = start.unwrap_or(charstrings.end());
-            let place = Place::new(Structure::CharStringsIndex, start);
-            faults.fault(place.with_glyph(gid), Fault::Coordinate);
-        }
-        Ok(drawn.glyph)
+        outline(self.programs(), gid, path, budget, &mut faults)
     }
 
     /// The matrix that takes glyph `gid`'s coordinates, as

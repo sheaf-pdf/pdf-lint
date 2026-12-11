@@ -3172,7 +3172,9 @@ mod tests {
     /// refuses, which no drawing is refused for; paths held to what their
     /// operators draw; each refusal a drawing meets under the default caps
     /// (all but `TooLong`, of 65,536 bytes), a nested `seac`'s among them;
-    /// each cap's under caps the input set small; and the work run out.
+    /// each cap's under caps the input set small; the work run out; and
+    /// through each font's handle, every drawing held to the font's, glyphs
+    /// drawn over the data with a byte changed, and glyphs gone from it.
     #[test]
     fn the_outline_body_keeps_its_promises_on_seeded_inputs() {
         use crate::Refusal as R;
@@ -3187,6 +3189,8 @@ mod tests {
         assert!(drew.wrapped > 0 && drew.computed > 0, "{drew:?}");
         assert!(drew.counted > 0 && drew.exhausted > 0, "{drew:?}");
         assert!(drew.short > 0, "{drew:?}");
+        assert!(drew.kept > 0 && drew.changed > 0, "{drew:?}");
+        assert!(drew.gone > 0, "{drew:?}");
         let refusals = [
             R::Truncated,
             R::Reserved {

@@ -1,5 +1,6 @@
 //! Which reading a font is read by: Technical Note #5176's, or PDFium's,
-//! where the two read a font's encoding or charset otherwise.
+//! where the two read a font's encoding or charset otherwise, or name a
+//! `seac`'s components otherwise.
 
 /// How [`FontSet::font_as`] reads a font where readers part: as Technical
 /// Note #5176 has it, or as PDFium reads it, so that a caller drawing a font
@@ -13,9 +14,12 @@
 /// and of a predefined one short of the font's glyphs, which it refuses
 /// after the same faults. A font says which it was read by
 /// ([`Font::reading`]), and a subset of it ([`Font::subset`]) writes the
-/// codes and names it was read with.
+/// codes and names it was read with. And the glyph each code of a `seac`'s
+/// components names (Technical Note #5177, Appendix C), which a font's
+/// handle gives ([`Outlines::component`]), is each reading's own.
 ///
 /// [`FontSet::font_as`]: crate::FontSet::font_as
+/// [`Outlines::component`]: crate::Outlines::component
 /// [`Font::reading`]: crate::Font::reading
 /// [`Font::subset`]: crate::Font::subset
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -73,6 +77,36 @@ pub enum Reading {
     /// the font hasn't, or a supplement of a SID no glyph has, gives the code
     /// nothing, and takes no code another gave.
     ///
+    /// And the glyph a `seac`'s component code names (Technical Note #5177,
+    /// Appendix C: an `endchar` of four arguments more, the last two the
+    /// Standard Encoding's codes of a base and an accent), as PDFium draws
+    /// one, as of chromium/8152; [`Outlines::component`] gives it:
+    ///
+    /// - **A component is the first glyph of its code's name** (Technical
+    ///   Note #5176, Appendix B; §13). The Standard Encoding gives the code
+    ///   its name, a SID, and the component is the first glyph the font's
+    ///   charset gives that SID, where it gives it to more than one; as
+    ///   under [`Reading::Strict`].
+    /// - **A code the Standard Encoding doesn't encode names glyph 0.** Its
+    ///   name is `.notdef`'s, SID 0, and the component is glyph 0. Under
+    ///   [`Reading::Strict`] it names none.
+    /// - **In a CIDFont, a component is the glyph whose CID is its name's
+    ///   SID** (§18). The SID the Standard Encoding gives the code is read
+    ///   as a CID, and the component is the glyph the charset gives that
+    ///   CID, glyph 0 for a code that isn't encoded. Under
+    ///   [`Reading::Strict`] a CIDFont's code names none, as its glyphs
+    ///   have no names.
+    /// - **A name no glyph has names none.** A code whose SID, or in a
+    ///   CIDFont whose CID, the charset gives no glyph has no component,
+    ///   and PDFium draws nothing of such a glyph; as under
+    ///   [`Reading::Strict`].
+    ///
+    /// These are the table's rules. A drawing ([`Font::outline`],
+    /// [`Outlines::draw`]) finds a `seac`'s components as the note has
+    /// them, under either reading, and refuses a code that names none by
+    /// the note ([`Refusal::SeacCode`], [`Refusal::SeacGlyph`],
+    /// [`Refusal::SeacInCidFont`]).
+    ///
     /// PDFium also loads no program of a font whose encoding is of format 0
     /// with `nCodes` 0 and ends the file it reads, and loads one with a byte
     /// after it. The data a font is read from here needn't end where that
@@ -89,6 +123,12 @@ pub enum Reading {
     /// [`Encoding::format`]: crate::Encoding::format
     /// [`Encoding::entries`]: crate::Encoding::entries
     /// [`Font::top_dict`]: crate::Font::top_dict
+    /// [`Font::outline`]: crate::Font::outline
+    /// [`Outlines::component`]: crate::Outlines::component
+    /// [`Outlines::draw`]: crate::Outlines::draw
+    /// [`Refusal::SeacCode`]: crate::Refusal::SeacCode
+    /// [`Refusal::SeacGlyph`]: crate::Refusal::SeacGlyph
+    /// [`Refusal::SeacInCidFont`]: crate::Refusal::SeacInCidFont
     Pdfium,
 }
 

@@ -24,18 +24,17 @@
 
 use super::closure::{Marker, Site};
 use super::outline::Outline;
+use super::programs::{Programs, Taken};
 use super::summary::{Key, Summaries, Summary};
 use super::token::{Halt, Last, Program, Token};
 use super::{Components, Fixed, Glyph, Operator, SubrRef, Width};
-use crate::PredefinedEncoding;
 use crate::dict::Number;
 use crate::error::{Error, Refusal};
 use crate::fault::{Fault, Place, Sink, Structure};
-use crate::font::{Charset, Font, Subrs};
+use crate::font::Subrs;
 use crate::limits::{
     ARGUMENT_STACK, Budget, CHARSTRING_BYTES, Caps, STEM_HINTS, SUBR_DEPTH, TRANSIENT_ARRAY,
 };
-use crate::strings::Sid;
 
 /// A program running, the subroutine it is, where it's one, and what its
 /// run has done that its summary needs.
@@ -198,10 +197,8 @@ pub(crate) struct Machine<'f, 's, O: Outline, M: Marker> {
     gid: u16,
     /// What it's run for.
     mode: Mode,
-    /// Whether the font is a CIDFont, whose glyphs have no names.
-    cid: bool,
-    /// The font's charset, which a `seac`'s components are found in.
-    charset: &'f Charset,
+    /// The font's programs, which a `seac`'s components are found in.
+    programs: Programs<'f>,
     /// Its Private DICT's index, whose Local Subrs its `callsubr`s call.
     fd: u8,
     /// Its Private DICT's Local Subrs, where it has them.
@@ -312,40 +309,42 @@ const fn is_path(operator: Operator) -> bool {
 }
 
 impl<'f, 's, O: Outline, M: Marker> Machine<'f, 's, O, M> {
-    /// The machine for glyph `gid` of `font`, which the caller has held to
-    /// the font's glyph count, before its first token, telling `outline`
-    /// what it runs and `marker` its calls and masks, with `summaries`,
-    /// which the caller gives back.
+    /// The machine for glyph `gid` of `programs`' font, which the caller
+    /// has held to the font's glyph count, before its first token, telling
+    /// `outline` what it runs and `marker` its calls and masks, with
+    /// `summaries`, which the caller gives back.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Truncated`] where the glyph's charstring isn't in the data,
+    /// as a handle's over other bytes than it was read from may not be
+    /// ([`Programs::charstring`]): a font's is always there.
     pub(crate) fn new(
-        font: &'f Font<'_>,
+        programs: Programs<'f>,
         gid: u16,
         outline: O,
         marker: M,
         summaries: &'s mut Summaries,
-    ) -> Machine<'f, 's, O, M> {
-        let fd = font.fd_index(gid).unwrap_or(0);
-        let private = font.private(usize::from(fd));
-        let local = private.and_then(|private| private.local_subrs());
-        let (default_width, nominal_width) = match private {
-            Some(private) => (private.default_width_x(), private.nominal_width_x()),
-            None => (Number::Integer(0), Number::Integer(0)),
-        };
-        let charstrings = font.charstrings();
-        let bytes = charstrings.get(usize::from(gid)).unwrap_or(&[]);
-        let start = (charstrings.offset(usize::from(gid))).unwrap_or(charstrings.end());
-        let caps = font.caps();
+    ) -> Result<Machine<'f, 's, O, M>, Error> {
+        let fd = programs.fd(gid);
+        let Taken {
+            local,
+            default_width,
+            nominal_width,
+        } = programs.taken(fd);
+        let (bytes, start) = programs.charstring(gid)?;
+        let caps = programs.caps();
         let program = Program::new(bytes, start, Structure::CharStringsIndex);
         let glyph = Frame::new(program, None, Key::default(), 0, 0);
-        Machine {
+        Ok(Machine {
             gid,
             mode: Mode::Analysis,
-            cid: font.is_cid(),
-            charset: font.charset(),
+            programs,
             fd,
             local,
             default_width,
             nominal_width,
-            global: font.global_subrs(),
+            global: programs.global(),
             caps: Caps {
                 argument_stack: caps.argument_stack.min(ARGUMENT_STACK),
                 stem_hints: caps.stem_hints.min(STEM_HINTS),
@@ -371,7 +370,7 @@ impl<'f, 's, O: Outline, M: Marker> Machine<'f, 's, O, M> {
             calls: [0; 2],
             #[cfg(any(test, fuzzing))]
             reused: 0,
-        }
+        })
     }
 
     /// The machine run for `mode`, where [`Machine::new`]'s is the
@@ -628,24 +627,15 @@ impl<'f, 's, O: Outline, M: Marker> Machine<'f, 's, O, M> {
         Ok(())
     }
 
-    /// The glyph a `seac`'s `code`, at `at`, names (Appendix C): the
-    /// Standard Encoding gives the code's name, a SID, and the font's
-    /// charset its glyph. Refused in a CIDFont, whose glyphs have no names;
-    /// for a code that isn't an integer the Standard Encoding encodes; and
-    /// for a name the charset gives no glyph.
+    /// The glyph a `seac`'s `code`, at `at`, names (Appendix C), as the
+    /// note has it under either reading of the font
+    /// ([`Programs::component`]): the Standard Encoding gives the code's
+    /// name, a SID, and the font's charset its glyph. Refused in a CIDFont,
+    /// whose glyphs have no names; for a code that isn't an integer the
+    /// Standard Encoding encodes; and for a name the charset gives no glyph.
     fn component(&self, code: Fixed, at: usize) -> Result<u16, Error> {
-        if self.cid {
-            return Err(self.refuse(at, Refusal::SeacInCidFont));
-        }
-        let byte = code.integer().and_then(|code| u8::try_from(code).ok());
-        let sid = byte.map(|byte| PredefinedEncoding::Standard.sid(byte));
-        let Some(sid) = sid.filter(|&sid| sid != Sid::NOTDEF) else {
-            return Err(self.refuse(at, Refusal::SeacCode { code }));
-        };
-        match self.charset.sid_to_gid(sid) {
-            Some(gid) => Ok(gid),
-            None => Err(self.refuse(at, Refusal::SeacGlyph { sid })),
-        }
+        let component = self.programs.component(code);
+        component.map_err(|why| self.refuse(at, why))
     }
 
     /// Where the stack-clearing `operator`, one of Note 4's (§4.1), finds

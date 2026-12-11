@@ -42,6 +42,7 @@ use crate::dict::Number;
 mod closure;
 mod machine;
 mod outline;
+mod programs;
 mod summary;
 mod token;
 
@@ -54,6 +55,7 @@ pub(crate) use machine::{Machine, Mode, Run};
 #[cfg(any(test, fuzzing))]
 pub(crate) use outline::{Heard, Recording};
 pub(crate) use outline::{NoOutline, Outline};
+pub(crate) use programs::{Programs, Taken};
 pub(crate) use summary::Summaries;
 
 /// A Type 2 number (Technical Note #5177, §3.2): 16.16 fixed point, a signed

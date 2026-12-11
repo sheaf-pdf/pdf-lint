@@ -38,7 +38,78 @@ pub struct Index<'a> {
     end: usize,
 }
 
+/// Where an INDEX is, without the data it's in: what an [`Index`] keeps of
+/// its read but the bytes, for a handle that's given the data again at each
+/// call ([`Outlines`](crate::Outlines)). [`IndexPlace::over`] makes the
+/// [`Index`] of it over data.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct IndexPlace {
+    /// The structure the INDEX is.
+    structure: Structure,
+    /// Where its count is.
+    start: usize,
+    /// Its count.
+    count: u16,
+    /// Its offSize, 1 to 4; 0 for an empty INDEX, which has none.
+    off_size: u8,
+    /// The byte before the objects' bytes, from which the offsets count.
+    base: usize,
+    /// One past its last byte.
+    end: usize,
+}
+
+impl IndexPlace {
+    /// How many objects the INDEX holds, its count.
+    pub(crate) const fn len(self) -> usize {
+        self.count as usize
+    }
+
+    /// The INDEX there in `data`: the one it was taken from
+    /// ([`Index::place`]) where `data` is the data that was read. Over
+    /// other bytes nothing was held to the format, so each lookup reads its
+    /// offsets as it finds them, checked: [`Index::get`] gives `None` for
+    /// an object whose offsets are out of order or reach past the data, and
+    /// never bytes outside it; [`Index::offset`] says where an offset
+    /// reaches, wherever that is, so a caller takes it only beside the
+    /// object's bytes.
+    pub(crate) const fn over(self, data: &[u8]) -> Index<'_> {
+        Index {
+            data,
+            structure: self.structure,
+            start: self.start,
+            count: self.count,
+            off_size: self.off_size,
+            base: self.base,
+            end: self.end,
+        }
+    }
+}
+
 impl<'a> Index<'a> {
+    /// Where it is, without its data ([`IndexPlace`]).
+    pub(crate) const fn place(&self) -> IndexPlace {
+        IndexPlace {
+            structure: self.structure,
+            start: self.start,
+            count: self.count,
+            off_size: self.off_size,
+            base: self.base,
+            end: self.end,
+        }
+    }
+
+    /// The data it's in, the whole of it.
+    pub(crate) const fn data(&self) -> &'a [u8] {
+        self.data
+    }
+
+    /// Where object `i`'s first offset is written, of the two it lies
+    /// between, as an offset from the data's first byte: for an `i` below
+    /// its count, inside the data it was read from.
+    pub(crate) const fn entry(&self, i: usize) -> usize {
+        self.start + 3 + i * self.off_size as usize
+    }
+
     /// Reads the INDEX at `at` in `data`, the structure `structure`, charging
     /// `budget` a unit of work for each of its offsets, its count and one
     /// more, before they're read (one for an empty INDEX).
@@ -180,10 +251,14 @@ impl<'a> Index<'a> {
 
     /// Where its offset `k` reaches, from the data's first byte: object `k`'s
     /// beginning, or for `k` its count, the last object's end. Read from the
-    /// offsets the read checked, so `None` only for a `k` past them.
+    /// offsets the read checked, so `None` only for a `k` past them; over
+    /// other bytes than were read ([`IndexPlace::over`]), read as they're
+    /// found, wherever that reaches, which its callers check.
     fn bound(&self, k: usize) -> Option<usize> {
-        let place = self.start + 3 + k * usize::from(self.off_size);
-        reach(self.base, read_offset(self.data, place, self.off_size)?)
+        reach(
+            self.base,
+            read_offset(self.data, self.entry(k), self.off_size)?,
+        )
     }
 
     /// Where it begins, its count's first byte, as an offset from the data's

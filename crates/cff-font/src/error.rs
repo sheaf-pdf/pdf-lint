@@ -40,7 +40,11 @@ pub enum Error {
     /// range, or sentinel that the data ends inside; or an encoding's format
     /// byte, its count of codes or ranges, its first entry or range, its
     /// count of supplements, or its first supplement that the data ends
-    /// inside.
+    /// inside. And in a handle's drawing over other bytes than its font was
+    /// read from ([`Outlines::draw`](crate::Outlines::draw)), a glyph's
+    /// charstring whose offsets no longer give bytes of the data: the
+    /// CharStrings INDEX, where the first of its two offsets is written,
+    /// with the glyph.
     #[error("the data ends inside the {place}")]
     Truncated {
         /// The structure, and where the field or object begins that the data
@@ -157,6 +161,17 @@ pub enum Error {
         glyph: u16,
         /// How many glyphs the font has.
         glyphs: usize,
+    },
+    /// The data given to a handle's drawing
+    /// ([`Outlines::draw`](crate::Outlines::draw)) isn't as long as the
+    /// data its font was read from, whose places it kept: other data.
+    /// Refused before a byte of it is read, with nothing charged.
+    #[error("data of {found} bytes, where the font was read from data of {expected}")]
+    OtherData {
+        /// How long the data the font was read from is, in bytes.
+        expected: usize,
+        /// How long the data given is.
+        found: usize,
     },
     /// A subset ([`Font::subset`](crate::Font::subset)) would be more bytes
     /// than the format can place, [`OUTPUT_BYTES`](crate::OUTPUT_BYTES), the
@@ -307,7 +322,10 @@ pub enum Refusal {
     FractionalSubr,
     /// A call of a subroutine its INDEX hasn't: `number` with the bias past
     /// either of its ends, or a `callsubr` of a glyph whose Private DICT has
-    /// no Local Subrs ("undefined results", §4.7). Placed at the call.
+    /// no Local Subrs ("undefined results", §4.7); and in a handle's drawing
+    /// over other bytes than its font was read from
+    /// ([`Outlines::draw`](crate::Outlines::draw)), one whose offsets no
+    /// longer give bytes of the data. Placed at the call.
     #[error("subroutine number {number}, which names no subroutine")]
     NoSuchSubr {
         /// The number the charstring calls it by, before the bias.
@@ -548,11 +566,22 @@ mod tests {
             Error::NotdefCid { .. } => 16,
             Error::CidTwice { .. } => 17,
             Error::CharsetShort { .. } => 18,
+            Error::OtherData { .. } => 19,
         }
     }
 
     /// How many [`variant`] numbers.
-    const ERRORS: usize = 19;
+    const ERRORS: usize = 20;
+
+    /// A path that keeps nothing of what it's told.
+    struct Nowhere;
+
+    impl crate::Path for Nowhere {
+        fn move_to(&mut self, _: crate::Point) {}
+        fn line_to(&mut self, _: crate::Point) {}
+        fn curve_to(&mut self, _: crate::Point, _: crate::Point, _: crate::Point) {}
+        fn close(&mut self) {}
+    }
 
     /// Each malformation's number, as [`variant`] is each error's.
     fn malformation(why: &Malformed) -> usize {
@@ -764,6 +793,20 @@ mod tests {
             assert_eq!(read.glyph(gid, &mut budget, ()), Err(made.clone()));
             made_each[variant(&made)] = true;
         }
+
+        // A handle's drawing over data of another length than its font's.
+        let mut budget = crate::Budget::default();
+        let set = crate::FontSet::read(&font.data, &mut budget, ()).unwrap();
+        let read = set.font(0, &mut budget, ()).unwrap();
+        let outlines = read.outlines(&mut budget).unwrap();
+        let longer = [&font.data[..], &[0]].concat();
+        let made = Error::OtherData {
+            expected: font.data.len(),
+            found: font.data.len() + 1,
+        };
+        let drawn = outlines.draw(&longer, 0, &mut Nowhere, &mut budget, ());
+        assert_eq!(drawn, Err(made.clone()));
+        made_each[variant(&made)] = true;
 
         // A subset: one past what can be written, and a glyph kept that has
         // no name a subset can write.
