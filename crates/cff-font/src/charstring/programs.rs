@@ -11,7 +11,8 @@ use crate::fault::{Place, Structure};
 use crate::font::{Font, Subrs};
 use crate::index::Index;
 use crate::limits::Caps;
-use crate::outline::Outlines;
+use crate::outline::{self, Outlines};
+use crate::reading::Reading;
 use crate::strings::Sid;
 
 /// A font's programs, as a glyph's run reads them: its CharStrings INDEX,
@@ -177,27 +178,62 @@ impl<'d> Programs<'d> {
         self.caps
     }
 
-    /// The glyph a `seac`'s component `code` names, as Technical Note
-    /// #5177 has it (Appendix C): the Standard Encoding gives the code's
-    /// name, a SID, and the font's charset its glyph, the first of that
-    /// name. Refused in a CIDFont, whose glyphs have no names
-    /// ([`Refusal::SeacInCidFont`]); for a code that isn't an integer the
-    /// Standard Encoding encodes ([`Refusal::SeacCode`]); and for a name the
-    /// charset gives no glyph ([`Refusal::SeacGlyph`]).
+    /// The reading the font was read by.
+    pub(crate) const fn reading(&self) -> Reading {
+        match self.tables {
+            Tables::Font(font) => font.reading(),
+            Tables::Kept(kept, _) => kept.reading(),
+        }
+    }
+
+    /// What of the note a `seac`'s component `code` departs from, where it
+    /// names a glyph by PDFium's reading alone: a code in a CIDFont, whose
+    /// glyphs have no names ([`Refusal::SeacInCidFont`]), and one the
+    /// Standard Encoding doesn't encode ([`Refusal::SeacCode`]). `None` for
+    /// a code the note gives a name.
+    pub(crate) fn departs(&self, code: Fixed) -> Option<Refusal> {
+        let byte = code.integer().and_then(|code| u8::try_from(code).ok());
+        let encoded =
+            byte.is_some_and(|byte| PredefinedEncoding::Standard.sid(byte) != Sid::NOTDEF);
+        match (self.cid, encoded) {
+            (true, _) => Some(Refusal::SeacInCidFont),
+            (false, false) => Some(Refusal::SeacCode { code }),
+            (false, true) => None,
+        }
+    }
+
+    /// The glyph a `seac`'s component `code` names (Technical Note #5177,
+    /// Appendix C).
     ///
-    /// A handle looks the glyph up in the table it kept by its font's
-    /// reading ([`Outlines::component`]), which gives a name-keyed font's
-    /// encoded code the note's glyph under either reading.
-    pub(crate) fn component(&self, code: Fixed) -> Result<u16, Refusal> {
-        if self.cid {
+    /// As the note has it, where not `pdfium`, under either reading of the
+    /// font: the Standard Encoding gives the code's name, a SID, and the
+    /// font's charset its glyph, the first of that name. Refused in a
+    /// CIDFont, whose glyphs have no names ([`Refusal::SeacInCidFont`]);
+    /// for a code that isn't an integer the Standard Encoding encodes
+    /// ([`Refusal::SeacCode`]); and for a name the charset gives no glyph
+    /// ([`Refusal::SeacGlyph`]). A handle looks the glyph up in the table
+    /// it kept by its font's reading ([`Outlines::component`]), which
+    /// gives a name-keyed font's encoded code the note's glyph under
+    /// either reading.
+    ///
+    /// As PDFium finds it, where `pdfium`, the run's of a font read as
+    /// PDFium reads one: by that reading's table ([`Outlines::component`]),
+    /// which gives a code the Standard Encoding doesn't encode glyph 0 and
+    /// a CIDFont's code the glyph whose CID is its name's SID. Refused for
+    /// a code that isn't an integer of 0 to 255 ([`Refusal::SeacCode`]),
+    /// and for one the table gives no glyph ([`Refusal::SeacGlyph`]).
+    pub(crate) fn component(&self, code: Fixed, pdfium: bool) -> Result<u16, Refusal> {
+        if self.cid && !pdfium {
             return Err(Refusal::SeacInCidFont);
         }
         let byte = code.integer().and_then(|code| u8::try_from(code).ok());
         let named = byte.map(|byte| (byte, PredefinedEncoding::Standard.sid(byte)));
-        let Some((byte, sid)) = named.filter(|&(_, sid)| sid != Sid::NOTDEF) else {
+        let encoded = |&(_, sid): &(u8, Sid)| pdfium || sid != Sid::NOTDEF;
+        let Some((byte, sid)) = named.filter(encoded) else {
             return Err(Refusal::SeacCode { code });
         };
         let gid = match self.tables {
+            Tables::Font(font) if pdfium => outline::component(font, byte),
             Tables::Font(font) => font.charset().sid_to_gid(sid),
             Tables::Kept(kept, _) => kept.component(byte),
         };

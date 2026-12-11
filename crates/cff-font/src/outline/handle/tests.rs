@@ -474,13 +474,14 @@ fn the_pdfium_table_is_pdfiums_for_all_256_codes() {
     assert_eq!(named, [Some(1), Some(2), Some(3), None, Some(0), Some(0)]);
 }
 
-/// A drawing finds a `seac`'s components as the note has them by either
-/// reading of the font, whatever its table says: a code the Standard
-/// Encoding doesn't encode is refused where PDFium's table names glyph 0,
-/// and a CIDFont's `seac` where it names a glyph by a CID; and an encoded
-/// code's glyph is the same by both.
+/// A drawing finds a `seac`'s components by its font's reading, as the
+/// handle's table has them: by the note's, a code the Standard Encoding
+/// doesn't encode is refused, and a CIDFont's `seac`; by PDFium's, the
+/// first is glyph 0 and the second's codes name glyphs by CID, each read
+/// past with a fault. An encoded code's glyph is the same by both. The
+/// analysis is the note's under either.
 #[test]
-fn a_drawing_finds_a_seacs_components_as_the_note_has_them() {
+fn a_drawing_finds_a_seacs_components_by_its_fonts_reading() {
     let refusal = |drawn: Drawn| match drawn.0 {
         Err(Error::Charstring { why, .. }) => why,
         other => panic!("{other:?}"),
@@ -494,20 +495,52 @@ fn a_drawing_finds_a_seacs_components_as_the_note_has_them() {
     ];
     let built = wide(&glyphs, &[], &[]);
     let cid = cs::cid_font(programs(&glyphs), vec![], vec![]).build();
+    let both = ["M 5 0", "L 5 6", "Z", "M 0 7", "L 8 7", "Z"];
+    let code = crate::charstring::Fixed::from_i16(0);
+    let kinds = |drawn: &Drawn| drawn.2.iter().map(|&(_, fault)| fault).collect::<Vec<_>>();
     for reading in [Reading::Strict, Reading::Pdfium] {
+        let pdfium = reading == Reading::Pdfium;
         let outlines = kept(&built.data, reading);
         let drawn = by_handle(&outlines, &built.data, 1, Limits::DEFAULT);
-        assert_eq!(drawn.1, ["M 5 0", "L 5 6", "Z", "M 0 7", "L 8 7", "Z"]);
+        assert_eq!((&drawn.1[..], &drawn.2[..]), (&calls(&both)[..], &[][..]));
         let unencoded = by_handle(&outlines, &built.data, 4, Limits::DEFAULT);
-        let code = crate::charstring::Fixed::from_i16(0);
-        assert_eq!(refusal(unencoded), Refusal::SeacCode { code });
-        let table = outlines.component(0);
-        assert_eq!(table, (reading == Reading::Pdfium).then_some(0));
+        let why = Refusal::SeacCode { code };
+        match pdfium {
+            // The base, and glyph 0, which draws nothing.
+            true => {
+                assert_eq!(kinds(&unencoded), [Fault::ReadPast(why)]);
+                assert_eq!(unencoded.1, both[..3]);
+                let components = unencoded.0.unwrap().components().unwrap();
+                assert_eq!((components.base, components.accent), (2, 0));
+            }
+            false => assert_eq!(refusal(unencoded), why),
+        }
+        assert_eq!(outlines.component(0), pdfium.then_some(0));
 
         let outlines = kept(&cid.data, reading);
         let drawn = by_handle(&outlines, &cid.data, 1, Limits::DEFAULT);
-        assert_eq!(refusal(drawn), Refusal::SeacInCidFont);
-        let table = outlines.component(33);
-        assert_eq!(table, (reading == Reading::Pdfium).then_some(2));
+        let why = Refusal::SeacInCidFont;
+        match pdfium {
+            // `exclam` is SID 2 and `quotedbl` SID 3: the glyphs of those
+            // CIDs.
+            true => {
+                assert_eq!(kinds(&drawn), [Fault::ReadPast(why)]);
+                assert_eq!(drawn.1, both);
+            }
+            false => assert_eq!(refusal(drawn), why),
+        }
+        assert_eq!(outlines.component(33), pdfium.then_some(2));
+
+        // The analysis, and so a closure and a subset, is the note's.
+        for (data, gid, why) in [
+            (&built.data, 4, Refusal::SeacCode { code }),
+            (&cid.data, 1, Refusal::SeacInCidFont),
+        ] {
+            let mut budget = Budget::default();
+            let set = FontSet::read(data, &mut budget, ()).unwrap();
+            let font = set.font_as(0, reading, &mut budget, ()).unwrap();
+            let analysed = font.glyph(gid, &mut budget, ());
+            assert!(matches!(analysed, Err(Error::Charstring { why: w, .. }) if w == why));
+        }
     }
 }

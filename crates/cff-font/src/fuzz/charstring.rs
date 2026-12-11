@@ -15,7 +15,7 @@ use crate::charstring::{
 };
 use crate::dict::Number;
 use crate::fixture::charstring::{self as cs, T, program};
-use crate::limits::Caps;
+use crate::limits::{Caps, PDFIUM_SUBR_DEPTH};
 use crate::{
     ARGUMENT_STACK, Budget, Error, Exhausted, Fault, Font, FontSet, Limits, Place, Refusal,
     STEM_HINTS, SUBR_DEPTH, Sink, Structure, TRANSIENT_ARRAY,
@@ -148,9 +148,13 @@ fn add<K: PartialEq>(kinds: &mut Vec<K>, kind: K) {
 
 /// The caps the input chooses, each byte taken to the constant's range: the
 /// argument stack's, the stem hints', the call depth's, a charstring's bytes
-/// (0 to 255) and the transient array's.
+/// (0 to 255) and the transient array's; and of a drawing as PDFium draws,
+/// the depth its calls nest to by the call depth's byte, and the numbers
+/// and operators a glyph may have (1 to 256) by the bytes'.
 pub(super) fn chosen([stack, stems, depth, bytes, transient]: [u8; 5]) -> Caps {
     Caps::DEFAULT
+        .with_pdfium_subr_depth(usize::from(depth) % (PDFIUM_SUBR_DEPTH + 1))
+        .with_pdfium_operations(u64::from(bytes) + 1)
         .with_argument_stack(usize::from(stack) % (ARGUMENT_STACK + 1))
         .with_stem_hints(usize::from(stems) % (STEM_HINTS + 1))
         .with_subr_depth(usize::from(depth) % (SUBR_DEPTH + 1))
@@ -1553,14 +1557,32 @@ pub(super) fn fixtures() -> Vec<Programs> {
         |name, tokens: &[T]| one(name, &[moved, tokens, core::slice::from_ref(&end)].concat());
     out.push(after_moveto(
         "charstring-arguments",
+        &[N(1), N(2), N(3), Op(O::Hmoveto)],
+    ));
+    // A count PDFium draws nothing of the glyph at, refused.
+    out.push(after_moveto(
+        "charstring-arguments-refused",
         &[N(1), N(2), N(3), Op(O::Rlineto)],
     ));
     out.push(one(
         "charstring-no-moveto",
         &[N(1), N(2), Op(O::Rlineto), end.clone()],
     ));
-    out.push(after_moveto(
+    out.push(one(
         "charstring-hint-order",
+        &[
+            N(10),
+            N(20),
+            Op(O::Vstem),
+            N(10),
+            N(20),
+            Op(O::Hstem),
+            end.clone(),
+        ],
+    ));
+    // A stem hint after the moveto, which PDFium doesn't count, refused.
+    out.push(after_moveto(
+        "charstring-hint-order-refused",
         &[N(10), N(20), Op(O::Hstem)],
     ));
     out.push(one(

@@ -30,8 +30,8 @@
 //! code's ([`Encoding::gid`]), its Private DICT ([`Font::private_for`]) and a
 //! subroutine are lookups that can't fail. It reads a font as the note has
 //! it; [`FontSet::font_as`] reads one by the [`Reading`] the caller chooses,
-//! [`Reading::Pdfium`] reading a name-keyed font's encoding as PDFium does
-//! where the two part. What it reads past is a
+//! [`Reading::Pdfium`] reading a font's encoding and charset, and drawing
+//! its glyphs, as PDFium does where the two part. What it reads past is a
 //! [`Fault`], given to a [`Sink`] at its [`Place`] in the data's
 //! [`Structure`]; what it can't read is an [`Error`]. The crate holds what a
 //! call is bounded by, [`Limits`] spent through a [`Budget`]; and what every
@@ -65,7 +65,11 @@
 //! ([`Outlines::component`], by the font's [`Reading`]), read once, for a
 //! caller that owns a font's bytes and can't keep a [`Font`] beside them;
 //! [`Outlines::draw`], given the data again, draws a glyph as
-//! [`Font::outline`] does, by the same code. [`Font::closure`] analyses a set of glyphs
+//! [`Font::outline`] does, by the same code. Either draws a font read by
+//! [`Reading::Pdfium`] as PDFium draws a charstring where it parts from
+//! the note, by the rules that reading lists: what it reads past is told
+//! ([`Fault::ReadPast`]), and a glyph PDFium draws nothing of is
+//! [`Error::Undrawn`]. [`Font::closure`] analyses a set of glyphs
 //! and their components so, each once, giving a [`charstring::Closure`]:
 //! the glyphs and the subroutines their programs call, and the global
 //! subroutines glyphs of two Font DICTs call, whose own local calls are of

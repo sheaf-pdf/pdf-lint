@@ -1,6 +1,6 @@
 //! Which reading a font is read by: Technical Note #5176's, or PDFium's,
-//! where the two read a font's encoding or charset otherwise, or name a
-//! `seac`'s components otherwise.
+//! where the two read a font's encoding or charset otherwise, name a
+//! `seac`'s components otherwise, or draw a glyph's charstring otherwise.
 
 /// How [`FontSet::font_as`] reads a font where readers part: as Technical
 /// Note #5176 has it, or as PDFium reads it, so that a caller drawing a font
@@ -16,12 +16,20 @@
 /// ([`Font::reading`]), and a subset of it ([`Font::subset`]) writes the
 /// codes and names it was read with. And the glyph each code of a `seac`'s
 /// components names (Technical Note #5177, Appendix C), which a font's
-/// handle gives ([`Outlines::component`]), is each reading's own.
+/// handle gives ([`Outlines::component`]), is each reading's own, and so
+/// is a drawing of a glyph ([`Font::outline`], [`Outlines::draw`]), where
+/// PDFium draws a charstring otherwise than Technical Note #5177 has it.
+/// The analysis of a charstring ([`Font::glyph`], [`Font::closure`],
+/// [`Font::subset`]) is the note's under either.
 ///
 /// [`FontSet::font_as`]: crate::FontSet::font_as
 /// [`Outlines::component`]: crate::Outlines::component
 /// [`Font::reading`]: crate::Font::reading
 /// [`Font::subset`]: crate::Font::subset
+/// [`Font::outline`]: crate::Font::outline
+/// [`Outlines::draw`]: crate::Outlines::draw
+/// [`Font::glyph`]: crate::Font::glyph
+/// [`Font::closure`]: crate::Font::closure
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Reading {
@@ -101,11 +109,137 @@ pub enum Reading {
     ///   and PDFium draws nothing of such a glyph; as under
     ///   [`Reading::Strict`].
     ///
-    /// These are the table's rules. A drawing ([`Font::outline`],
-    /// [`Outlines::draw`]) finds a `seac`'s components as the note has
-    /// them, under either reading, and refuses a code that names none by
-    /// the note ([`Refusal::SeacCode`], [`Refusal::SeacGlyph`],
-    /// [`Refusal::SeacInCidFont`]).
+    /// And drawing a glyph ([`Font::outline`], [`Outlines::draw`]), where
+    /// PDFium draws a Type 2 charstring otherwise than Technical Note #5177
+    /// has it, as of chromium/8152. Where it reads on past what
+    /// [`Reading::Strict`]'s drawing refuses, the refusal is told as a
+    /// fault ([`Fault::ReadPast`]); where it draws nothing of the glyph,
+    /// the drawing ends in [`Error::Undrawn`], which holds the reason, and
+    /// not in [`Error::Charstring`], damage either reading stops at:
+    ///
+    /// - **A moveto moves by its last arguments** (§4.1). `rmoveto` moves by
+    ///   its last two arguments and `hmoveto` and `vmoveto` by their last
+    ///   one, whatever is before them, as of chromium/8152; a count the
+    ///   pattern doesn't take is told ([`Fault::Arguments`]), as under
+    ///   [`Reading::Strict`], which moves by the first.
+    /// - **A first moveto takes the width by its count** (§3.1). The first
+    ///   operator that clears the stack takes the glyph's width where it's
+    ///   an `rmoveto` of more than two arguments, an `hmoveto` or `vmoveto`
+    ///   of more than one, or an `endchar` of one or of five, and where
+    ///   it's a stem hint or a mask operator of an odd count; no other
+    ///   takes one, and none is taken after another, `dotsection` and a
+    ///   reserved operator among them, as of chromium/8152.
+    ///   [`Reading::Strict`] takes it by the count's parity.
+    /// - **The curves of one direction skip a pair they can't take**
+    ///   (§4.1). `hhcurveto` and `vvcurveto` of a count two or three more
+    ///   than a multiple of four draw from their third argument, as of
+    ///   chromium/8152. [`Reading::Strict`] draws their whole groups from
+    ///   the first.
+    /// - **The turning curves skip a pair too** (§4.1). `hvcurveto` and
+    ///   `vhcurveto` of a count two more than a multiple of four draw from
+    ///   their third argument, and of three more from their third without
+    ///   the last, as of chromium/8152. [`Reading::Strict`] draws their
+    ///   whole groups from the first.
+    /// - **A `flex` of twelve arguments is drawn** (§4.1). `flex` given
+    ///   its two curves and no depth draws them, as of chromium/8152.
+    ///   [`Reading::Strict`] draws nothing of one short of thirteen.
+    /// - **A count below an operator's least fails the glyph** (§4.1,
+    ///   §4.2). PDFium draws nothing of a glyph, as of chromium/8152, at an
+    ///   `rmoveto` of fewer than two arguments or an `hmoveto` or
+    ///   `vmoveto` of none; an `rlineto` of an odd count; an `hhcurveto`,
+    ///   `vvcurveto`, `hvcurveto` or `vhcurveto` of one; an `rcurveline`
+    ///   of none or one more than a multiple of six; an `rlinecurve` of an
+    ///   odd count or fewer than six; a `flex` of fewer than twelve, an
+    ///   `hflex` of fewer than seven, an `hflex1` of fewer than nine and a
+    ///   `flex1` of fewer than eleven; or an `endchar` of two or of three.
+    ///   The analysis and either drawing refuse each
+    ///   ([`Refusal::Arguments`]).
+    /// - **No stem is counted after the first `hintmask` or moveto**
+    ///   (§4.3). A stem hint operator after either counts no stem and
+    ///   empties the stack, so a mask keeps its length, as of
+    ///   chromium/8152; told as a fault ([`Fault::HintOrder`]). The
+    ///   analysis and [`Reading::Strict`]'s drawing, which would count the
+    ///   stems and so read the bytes after it otherwise, refuse it
+    ///   ([`Refusal::HintOrder`]).
+    /// - **A mask with two numbers before it then reads no byte** (§4.3).
+    ///   After the first `hintmask` or moveto, a `hintmask` or `cntrmask`
+    ///   with two or more numbers before it drops them and reads no mask
+    ///   byte, so the bytes after it are operators, as of chromium/8152;
+    ///   told as a fault ([`Fault::HintOrder`]), and the mask as one of no
+    ///   byte. The analysis and [`Reading::Strict`]'s drawing refuse it
+    ///   ([`Refusal::HintOrder`]).
+    /// - **A mask its program's end cuts short is the bytes it has**
+    ///   (§4.3). The program ends there, as of chromium/8152;
+    ///   [`Reading::Strict`] refuses it ([`Refusal::Truncated`]).
+    /// - **A reserved operator empties the stack** (§3.3). An operator
+    ///   the note gives no meaning is read past with the stack emptied, but
+    ///   12 16 and 12 17, which leave it, as of chromium/8152.
+    ///   [`Reading::Strict`] refuses each ([`Refusal::Reserved`]).
+    /// - **`dotsection` empties the stack** (Appendix C). The numbers
+    ///   before it are dropped, as of chromium/8152, and told
+    ///   ([`Fault::Arguments`]). [`Reading::Strict`] leaves them for the
+    ///   next operator.
+    /// - **`endchar` in a subroutine ends the glyph** (§4.2, §4.7),
+    ///   whatever bytes follow its call, as of chromium/8152.
+    ///   [`Reading::Strict`] refuses bytes after such a call
+    ///   ([`Refusal::AfterEndingCall`]).
+    /// - **An operator's own number is an integer as written** (§3.2,
+    ///   §4.4, §4.5, §4.7; Appendix C). A subroutine's number, `index`'s
+    ///   element, `roll`'s two numbers, `put`'s and `get`'s element and a
+    ///   `seac`'s two codes are each a number written in an integer's form
+    ///   that no operator has made or copied; at one of the 16.16 form,
+    ///   whole or not, or one an operator left, PDFium draws nothing of
+    ///   the glyph, as of chromium/8152 ([`Refusal::Operand`]).
+    ///   [`Reading::Strict`]'s drawing takes each by its integer part.
+    /// - **`neg` and `abs` of the least number give the most** (§4.4), as
+    ///   of chromium/8152, where [`Reading::Strict`]'s wrap to the least.
+    /// - **`div` by 0 gives the most** (§4.4): the most a number holds, or
+    ///   its negative for a dividend below 0, as of chromium/8152; told
+    ///   ([`Fault::DivideByZero`]), as under [`Reading::Strict`], which
+    ///   gives 0.
+    /// - **`sqrt` is to the nearest** (§4.4). The root is rounded to the
+    ///   nearest 65,536th, as of chromium/8152, where [`Reading::Strict`]
+    ///   cuts it down.
+    /// - **`random` is read** (§4.4). It leaves a number above 0 and no
+    ///   more than 1, as of chromium/8152: here always 1, told
+    ///   ([`Fault::ReadPast`]). [`Reading::Strict`] refuses it
+    ///   ([`Refusal::Random`]), as a glyph it draws is the same each time.
+    /// - **`index` past the stack takes the bottom** (§4.4). An element
+    ///   deeper than the stack holds is the stack's first number, as of
+    ///   chromium/8152. [`Reading::Strict`] refuses it
+    ///   ([`Refusal::OutOfRange`]).
+    /// - **`roll` of a count below 0 rolls nothing** (§4.4), as of
+    ///   chromium/8152, its two numbers taken. [`Reading::Strict`] refuses
+    ///   it ([`Refusal::OutOfRange`]).
+    /// - **Calls nest 16 deep** (§4.7; Appendix B). A seventeenth call
+    ///   draws nothing of the glyph, as of chromium/8152
+    ///   ([`Refusal::TooDeep`]); each past Appendix B's tenth is told.
+    ///   [`Reading::Strict`] refuses the eleventh.
+    /// - **A charstring is of any length** (Appendix B). One past 65,535
+    ///   bytes is run, as of chromium/8152, and told once; the caller's
+    ///   [`Budget`] bounds it. [`Reading::Strict`] refuses it
+    ///   ([`Refusal::TooLong`]).
+    /// - **A glyph of 20,000,000 numbers and operators isn't drawn**
+    ///   (Appendix B). Each number and each operator a glyph's run reads,
+    ///   through every call, is counted, and at the 20,000,000th PDFium
+    ///   draws nothing of the glyph, as of chromium/8152
+    ///   ([`Refusal::TooManyOperations`]). [`Reading::Strict`] counts none.
+    /// - **A `seac`'s components are the table's** (Appendix C). A
+    ///   drawing finds each component by the rules above, as of
+    ///   chromium/8152: glyph 0 for a code that isn't encoded, and in a
+    ///   CIDFont the glyph whose CID is the code's name's SID, each told
+    ///   ([`Fault::ReadPast`]). [`Reading::Strict`]'s drawing refuses each
+    ///   ([`Refusal::SeacCode`], [`Refusal::SeacInCidFont`]).
+    /// - **A CIDFont's component runs with the `seac` glyph's
+    ///   subroutines** (Appendix C; Technical Note #5176, §§16, 19). A
+    ///   component is run with the Local Subrs of the Font DICT of the
+    ///   glyph whose `seac` names it, not its own, as of chromium/8152.
+    ///
+    /// The argument stack's 48, the stems' 96 and the transient array's 32
+    /// (Appendix B) are PDFium's too, and a glyph past one is one it draws
+    /// nothing of. Every other rule of a drawing is the note's under either
+    /// reading: a count a pattern doesn't take, of those not listed, is
+    /// drawn by its whole groups from the first.
     ///
     /// PDFium also loads no program of a font whose encoding is of format 0
     /// with `nCodes` 0 and ends the file it reads, and loads one with a byte
@@ -127,8 +261,25 @@ pub enum Reading {
     /// [`Outlines::component`]: crate::Outlines::component
     /// [`Outlines::draw`]: crate::Outlines::draw
     /// [`Refusal::SeacCode`]: crate::Refusal::SeacCode
-    /// [`Refusal::SeacGlyph`]: crate::Refusal::SeacGlyph
     /// [`Refusal::SeacInCidFont`]: crate::Refusal::SeacInCidFont
+    /// [`Fault::ReadPast`]: crate::Fault::ReadPast
+    /// [`Fault::Arguments`]: crate::Fault::Arguments
+    /// [`Fault::HintOrder`]: crate::Fault::HintOrder
+    /// [`Fault::DivideByZero`]: crate::Fault::DivideByZero
+    /// [`Error::Undrawn`]: crate::Error::Undrawn
+    /// [`Error::Charstring`]: crate::Error::Charstring
+    /// [`Refusal::Arguments`]: crate::Refusal::Arguments
+    /// [`Refusal::HintOrder`]: crate::Refusal::HintOrder
+    /// [`Refusal::Truncated`]: crate::Refusal::Truncated
+    /// [`Refusal::Reserved`]: crate::Refusal::Reserved
+    /// [`Refusal::AfterEndingCall`]: crate::Refusal::AfterEndingCall
+    /// [`Refusal::Operand`]: crate::Refusal::Operand
+    /// [`Refusal::Random`]: crate::Refusal::Random
+    /// [`Refusal::OutOfRange`]: crate::Refusal::OutOfRange
+    /// [`Refusal::TooDeep`]: crate::Refusal::TooDeep
+    /// [`Refusal::TooLong`]: crate::Refusal::TooLong
+    /// [`Refusal::TooManyOperations`]: crate::Refusal::TooManyOperations
+    /// [`Budget`]: crate::Budget
     Pdfium,
 }
 

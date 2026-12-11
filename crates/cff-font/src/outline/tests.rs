@@ -16,7 +16,11 @@ use crate::dict::{self, Number};
 use crate::fixture::charstring::{self as cs, program, tokens};
 use crate::fixture::{self, FontAt, FontDict, entry, int, real};
 use crate::limits::Caps;
-use crate::{Budget, Error, Exhausted, Fault, FontSet, Limits, Place, Refusal, Sid, Structure};
+use crate::{
+    Budget, Error, Exhausted, Fault, FontSet, Limits, Place, Reading, Refusal, Sid, Structure,
+};
+
+mod pdfium;
 
 /// Keeps what a path is told, a line of text a call: `M x y`, `L x y`, `C
 /// x1 y1 x2 y2 x y`, `Z`, and a mask's bytes in hex, `H` a `hintmask`'s and
@@ -108,12 +112,19 @@ pub(super) fn shaped(path: &[String], whole: bool) {
 }
 
 /// Glyph `gid` of `built`'s font drawn under `caps`, on a budget of
-/// `limits`: it holds no working memory, then or ever, its path keeps its
-/// shape, and its calls and its faults are no more than its work.
+/// `limits`, as the note has it ([`draw_as`]).
 fn draw_within(built: &FontAt, gid: u16, caps: Caps, limits: Limits) -> Drawn {
+    draw_as(built, gid, Reading::Strict, caps, limits)
+}
+
+/// Glyph `gid` of `built`'s font, read by `reading`, drawn under `caps`,
+/// on a budget of `limits`: it holds no working memory, then or ever, its
+/// path keeps its shape, and its calls and its faults are no more than its
+/// work.
+fn draw_as(built: &FontAt, gid: u16, reading: Reading, caps: Caps, limits: Limits) -> Drawn {
     let mut budget = Budget::default();
     let set = FontSet::read_with(&built.data, caps, &mut budget, ()).unwrap();
-    let font = set.font(0, &mut budget, ()).unwrap();
+    let font = set.font_as(0, reading, &mut budget, ()).unwrap();
     let mut budget = Budget::new(limits);
     let mut faults = Vec::new();
     let mut told = Told::default();
@@ -528,7 +539,8 @@ fn a_mask_is_told_where_it_stands() {
 
 /// The fourth rule: a count a pattern doesn't take draws the whole groups
 /// it has, from the first argument, and nothing for the rest; each is
-/// `Fault::Arguments`, read past.
+/// `Fault::Arguments`, read past. A count PDFium draws nothing of the
+/// glyph at is refused at its operator, with what was drawn before it told.
 #[test]
 fn a_count_a_pattern_does_not_take_draws_its_whole_groups() {
     let drawn = |operator: O, numbers: &str| {
@@ -539,9 +551,6 @@ fn a_count_a_pattern_does_not_take_draws_its_whole_groups() {
         assert_eq!((&path[0][..], &path[path.len() - 1][..]), ("M 0 0", "Z"));
         path[1..path.len() - 1].to_vec()
     };
-    // Two lines of five numbers, and none of one.
-    assert_eq!(drawn(O::Rlineto, "1 2 3 4 5"), ["L 1 2", "L 4 6"]);
-    assert_eq!(drawn(O::Rlineto, "1"), [""; 0]);
     // One curve of seven and of eleven, none of five.
     assert_eq!(drawn(O::Rrcurveto, "1 2 3 4 5 6 7"), ["C 1 2 4 6 9 12"]);
     assert_eq!(
@@ -575,42 +584,63 @@ fn a_count_a_pattern_does_not_take_draws_its_whole_groups() {
         ["C 0 10 20 40 60 40"]
     );
     assert_eq!(drawn(O::Hvcurveto, "10 20 30"), [""; 0]);
-    // A curve of six with no line, of seven the same, and of four a line
-    // of the first two.
-    assert_eq!(drawn(O::Rcurveline, "1 2 3 4 5 6"), ["C 1 2 4 6 9 12"]);
-    assert_eq!(drawn(O::Rcurveline, "1 2 3 4 5 6 7"), ["C 1 2 4 6 9 12"]);
+    // Of four a line of the first two, and of nine a curve, a line and
+    // one number left.
     assert_eq!(drawn(O::Rcurveline, "1 2 3 4"), ["L 1 2"]);
-    // A curve alone of six and of seven; of nine a line, a curve, and one
-    // number left; of five nothing.
-    assert_eq!(drawn(O::Rlinecurve, "1 2 3 4 5 6"), ["C 1 2 4 6 9 12"]);
-    assert_eq!(drawn(O::Rlinecurve, "1 2 3 4 5 6 7"), ["C 1 2 4 6 9 12"]);
     assert_eq!(
-        drawn(O::Rlinecurve, "10 20 1 2 3 4 5 6 7"),
-        ["L 10 20", "C 11 22 14 26 19 32"]
+        drawn(O::Rcurveline, "1 2 3 4 5 6 7 8 9"),
+        ["C 1 2 4 6 9 12", "L 16 20"]
     );
-    assert_eq!(drawn(O::Rlinecurve, "1 2 3 4 5"), [""; 0]);
-    // A flex short of its count draws nothing, `flex` of twelve, without
-    // its depth, too; one past its count draws its own.
+    // A curve alone of six.
+    assert_eq!(drawn(O::Rlinecurve, "1 2 3 4 5 6"), ["C 1 2 4 6 9 12"]);
+    // `flex` of twelve, without its depth, draws nothing; a flex past its
+    // count draws its own.
     assert_eq!(drawn(O::Flex, "1 2 3 4 5 6 7 8 9 10 11 12"), [""; 0]);
-    assert_eq!(drawn(O::Hflex, "10 20 30 40 50 60"), [""; 0]);
-    assert_eq!(drawn(O::Hflex1, "1 2 3 4 5 6 7 8"), [""; 0]);
-    assert_eq!(drawn(O::Flex1, "1 2 3 4 5 6 7 8 9 10"), [""; 0]);
     assert_eq!(
         drawn(O::Hflex, "10 20 30 40 50 60 70 80"),
         ["C 10 0 30 30 70 30", "C 120 30 180 0 250 0"]
     );
-    // A later moveto of four moves by its first two; of one, or of none,
-    // it moves nowhere, and the subpath before it stays open.
+    // A later moveto of four moves by its first two, and one of more than
+    // its one by its first.
     assert_eq!(drawn(O::Rmoveto, "1 2 3 4"), ["Z", "M 1 2"]);
     assert_eq!(drawn(O::Hmoveto, "1 2 3"), ["Z", "M 1 0"]);
     assert_eq!(drawn(O::Vmoveto, "1 2"), ["Z", "M 0 1"]);
-    assert_eq!(
-        faulted("0 0 rmoveto 1 rmoveto 5 hlineto hmoveto 6 hlineto endchar"),
-        (
-            calls(&["M 0 0", "L 5 0", "L 11 0", "Z"]),
-            vec![arguments(O::Rmoveto, 1), arguments(O::Hmoveto, 0)]
-        )
-    );
+
+    // Refused: an odd `rlineto`; `rcurveline` with no line's two; an odd
+    // `rlinecurve`, or one short of its curve; a flex short of what it
+    // draws by; a moveto short of its move; a curve operator of one.
+    for (operator, numbers) in [
+        (O::Rlineto, "1 2 3 4 5"),
+        (O::Rlineto, "1"),
+        (O::Rcurveline, "1 2 3 4 5 6"),
+        (O::Rcurveline, "1 2 3 4 5 6 7"),
+        (O::Rcurveline, ""),
+        (O::Rlinecurve, "1 2 3 4 5 6 7"),
+        (O::Rlinecurve, "10 20 1 2 3 4 5 6 7"),
+        (O::Rlinecurve, "1 2 3 4"),
+        (O::Flex, "1 2 3 4 5 6 7 8 9 10 11"),
+        (O::Hflex, "10 20 30 40 50 60"),
+        (O::Hflex1, "1 2 3 4 5 6 7 8"),
+        (O::Flex1, "1 2 3 4 5 6 7 8 9 10"),
+        (O::Rmoveto, "1"),
+        (O::Hmoveto, ""),
+        (O::Vmoveto, ""),
+        (O::Hhcurveto, "1"),
+        (O::Vvcurveto, "1"),
+        (O::Hvcurveto, "1"),
+        (O::Vhcurveto, "1"),
+    ] {
+        let glyph = format!(
+            "0 0 rmoveto 7 hlineto {numbers} {} endchar",
+            operator.name()
+        );
+        let count = numbers.split_whitespace().count() as u8;
+        let drawn = draw(&font(&glyph), 1);
+        let why = Refusal::Arguments { operator, count };
+        assert_eq!(refusal(&drawn.glyph), why, "{glyph}");
+        assert_eq!(drawn.path, ["M 0 0", "L 7 0"], "{glyph}");
+        assert_eq!(drawn.faults, [], "{glyph}");
+    }
 }
 
 /// The fifth rule: a glyph that's refused has told its path up to the

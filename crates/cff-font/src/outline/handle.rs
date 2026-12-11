@@ -121,7 +121,7 @@ impl Kept {
 
 /// The glyph of `font` a `seac`'s component of `code` names, by the font's
 /// reading ([`Outlines::component`]).
-fn component(font: &Font<'_>, code: u8) -> Option<u16> {
+pub(crate) fn component(font: &Font<'_>, code: u8) -> Option<u16> {
     let sid = PredefinedEncoding::Standard.sid(code);
     let charset = font.charset();
     match (font.reading(), font.is_cid()) {
@@ -272,11 +272,13 @@ impl Outlines {
     /// whose glyphs have no names. Under [`Reading::Pdfium`] it's the glyph
     /// PDFium draws, by that reading's rules.
     ///
-    /// A drawing finds a `seac`'s components as the note has them, under
-    /// either reading, and refuses a code that names none
+    /// A drawing finds a `seac`'s components by it: one of a font read by
+    /// [`Reading::Strict`] refuses a code that names none
     /// ([`Refusal::SeacCode`](crate::Refusal::SeacCode),
     /// [`Refusal::SeacGlyph`](crate::Refusal::SeacGlyph),
-    /// [`Refusal::SeacInCidFont`](crate::Refusal::SeacInCidFont)).
+    /// [`Refusal::SeacInCidFont`](crate::Refusal::SeacInCidFont)), and one
+    /// of a font read by [`Reading::Pdfium`] draws nothing of a glyph
+    /// whose code names none ([`Error::Undrawn`]).
     #[must_use]
     pub fn component(&self, code: u8) -> Option<u16> {
         self.components[usize::from(code)]

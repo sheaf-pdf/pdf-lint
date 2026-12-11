@@ -3492,17 +3492,17 @@ const STRICT: &[(&str, &str, &str)] = &[
     (
         "arguments",
         "rlineto of five",
-        "Arguments { operator: Rlineto, count: 5 }",
+        "refused Arguments { operator: Rlineto, count: 5 }",
     ),
     (
         "arguments",
         "rlineto of one",
-        "Arguments { operator: Rlineto, count: 1 }",
+        "refused Arguments { operator: Rlineto, count: 1 }",
     ),
     (
         "arguments",
         "a first rmoveto of one",
-        "Arguments { operator: Rmoveto, count: 0 }",
+        "refused Arguments { operator: Rmoveto, count: 1 }",
     ),
     (
         "arguments",
@@ -3517,7 +3517,7 @@ const STRICT: &[(&str, &str, &str)] = &[
     (
         "arguments",
         "a later rmoveto of none",
-        "Arguments { operator: Rmoveto, count: 0 }",
+        "refused Arguments { operator: Rmoveto, count: 0 }",
     ),
     (
         "arguments",
@@ -3547,7 +3547,7 @@ const STRICT: &[(&str, &str, &str)] = &[
     (
         "arguments",
         "hhcurveto of one",
-        "Arguments { operator: Hhcurveto, count: 1 }",
+        "refused Arguments { operator: Hhcurveto, count: 1 }",
     ),
     (
         "arguments",
@@ -3572,7 +3572,7 @@ const STRICT: &[(&str, &str, &str)] = &[
     (
         "arguments",
         "rcurveline of six",
-        "Arguments { operator: Rcurveline, count: 6 }",
+        "refused Arguments { operator: Rcurveline, count: 6 }",
     ),
     (
         "arguments",
@@ -3592,7 +3592,7 @@ const STRICT: &[(&str, &str, &str)] = &[
     (
         "arguments",
         "rlinecurve of nine",
-        "Arguments { operator: Rlinecurve, count: 9 }",
+        "refused Arguments { operator: Rlinecurve, count: 9 }",
     ),
     (
         "arguments",
@@ -3602,7 +3602,7 @@ const STRICT: &[(&str, &str, &str)] = &[
     (
         "arguments",
         "flex of eleven",
-        "Arguments { operator: Flex, count: 11 }",
+        "refused Arguments { operator: Flex, count: 11 }",
     ),
     (
         "arguments",
@@ -3617,12 +3617,12 @@ const STRICT: &[(&str, &str, &str)] = &[
     (
         "arguments",
         "a later endchar of two",
-        "Arguments { operator: Endchar, count: 2 }",
+        "refused Arguments { operator: Endchar, count: 2 }",
     ),
     (
         "arguments",
         "a later endchar of three",
-        "Arguments { operator: Endchar, count: 3 }",
+        "refused Arguments { operator: Endchar, count: 3 }",
     ),
     (
         "widths",
@@ -3662,17 +3662,17 @@ const STRICT: &[(&str, &str, &str)] = &[
     (
         "widths",
         "a first endchar of two",
-        "Arguments { operator: Endchar, count: 2 }",
+        "refused Arguments { operator: Endchar, count: 2 }",
     ),
     (
         "widths",
         "a first endchar of three",
-        "Arguments { operator: Endchar, count: 2 }",
+        "refused Arguments { operator: Endchar, count: 3 }",
     ),
     (
         "widths",
         "a first rlineto of three",
-        "NoMoveto Arguments { operator: Rlineto, count: 3 }",
+        "refused Arguments { operator: Rlineto, count: 3 }",
     ),
     (
         "widths",
@@ -3700,7 +3700,7 @@ const STRICT: &[(&str, &str, &str)] = &[
     (
         "stack",
         "a first rmoveto of none",
-        "Arguments { operator: Rmoveto, count: 0 }",
+        "refused Arguments { operator: Rmoveto, count: 0 }",
     ),
     (
         "stack",
@@ -3857,22 +3857,22 @@ const STRICT: &[(&str, &str, &str)] = &[
     (
         "hints",
         "a stem after the moveto",
-        "HintOrder { operator: Hstemhm } MaskBits",
+        "refused HintOrder { operator: Hstemhm }",
     ),
     (
         "hints",
         "a vstem after the moveto",
-        "HintOrder { operator: Vstemhm } MaskBits",
+        "refused HintOrder { operator: Vstemhm }",
     ),
     (
         "hints",
         "stems after a moveto alone",
-        "HintOrder { operator: Hstemhm } MaskBits",
+        "refused HintOrder { operator: Hstemhm }",
     ),
     (
         "hints",
         "a stem after a hintmask",
-        "HintOrder { operator: Hstemhm } MaskBits NoMoveto",
+        "refused HintOrder { operator: Hstemhm }",
     ),
     (
         "hints",
@@ -3882,17 +3882,17 @@ const STRICT: &[(&str, &str, &str)] = &[
     (
         "hints",
         "what a late stem's operator leaves",
-        "HintOrder { operator: Hstemhm } Arguments { operator: Rlineto, count: 0 }",
+        "refused HintOrder { operator: Hstemhm }",
     ),
     (
         "hints",
         "two numbers before a hintmask after the moveto",
-        "HintOrder { operator: Hintmask } MaskBits",
+        "refused HintOrder { operator: Hintmask }",
     ),
     (
         "hints",
         "two numbers before a cntrmask after the moveto",
-        "HintOrder { operator: Cntrmask } MaskBits",
+        "refused HintOrder { operator: Cntrmask }",
     ),
     (
         "hints",
@@ -3902,7 +3902,7 @@ const STRICT: &[(&str, &str, &str)] = &[
     (
         "hints",
         "two numbers before a second hintmask",
-        "HintOrder { operator: Hintmask } MaskBits NoMoveto",
+        "refused HintOrder { operator: Hintmask }",
     ),
     (
         "hints",
@@ -3912,7 +3912,7 @@ const STRICT: &[(&str, &str, &str)] = &[
     (
         "hints",
         "two numbers before a mask and no stems",
-        "HintOrder { operator: Hintmask } MaskBits",
+        "refused HintOrder { operator: Hintmask }",
     ),
     (
         "reserved",
@@ -4067,37 +4067,37 @@ const STRICT: &[(&str, &str, &str)] = &[
     (
         "counts-lines",
         "rlineto of 1",
-        "Arguments { operator: Rlineto, count: 1 }",
+        "refused Arguments { operator: Rlineto, count: 1 }",
     ),
     (
         "counts-lines",
         "rlineto of 3",
-        "Arguments { operator: Rlineto, count: 3 }",
+        "refused Arguments { operator: Rlineto, count: 3 }",
     ),
     (
         "counts-lines",
         "rlineto of 5",
-        "Arguments { operator: Rlineto, count: 5 }",
+        "refused Arguments { operator: Rlineto, count: 5 }",
     ),
     (
         "counts-lines",
         "rlineto of 7",
-        "Arguments { operator: Rlineto, count: 7 }",
+        "refused Arguments { operator: Rlineto, count: 7 }",
     ),
     (
         "counts-lines",
         "rlineto of 9",
-        "Arguments { operator: Rlineto, count: 9 }",
+        "refused Arguments { operator: Rlineto, count: 9 }",
     ),
     (
         "counts-lines",
         "rlineto of 11",
-        "Arguments { operator: Rlineto, count: 11 }",
+        "refused Arguments { operator: Rlineto, count: 11 }",
     ),
     (
         "counts-lines",
         "rlineto of 13",
-        "Arguments { operator: Rlineto, count: 13 }",
+        "refused Arguments { operator: Rlineto, count: 13 }",
     ),
     (
         "counts-lines",
@@ -4182,7 +4182,7 @@ const STRICT: &[(&str, &str, &str)] = &[
     (
         "counts-curves",
         "hhcurveto of 1",
-        "Arguments { operator: Hhcurveto, count: 1 }",
+        "refused Arguments { operator: Hhcurveto, count: 1 }",
     ),
     (
         "counts-curves",
@@ -4227,7 +4227,7 @@ const STRICT: &[(&str, &str, &str)] = &[
     (
         "counts-curves",
         "vvcurveto of 1",
-        "Arguments { operator: Vvcurveto, count: 1 }",
+        "refused Arguments { operator: Vvcurveto, count: 1 }",
     ),
     (
         "counts-curves",
@@ -4272,7 +4272,7 @@ const STRICT: &[(&str, &str, &str)] = &[
     (
         "counts-turns",
         "hvcurveto of 1",
-        "Arguments { operator: Hvcurveto, count: 1 }",
+        "refused Arguments { operator: Hvcurveto, count: 1 }",
     ),
     (
         "counts-turns",
@@ -4317,7 +4317,7 @@ const STRICT: &[(&str, &str, &str)] = &[
     (
         "counts-turns",
         "vhcurveto of 1",
-        "Arguments { operator: Vhcurveto, count: 1 }",
+        "refused Arguments { operator: Vhcurveto, count: 1 }",
     ),
     (
         "counts-turns",
@@ -4357,12 +4357,12 @@ const STRICT: &[(&str, &str, &str)] = &[
     (
         "counts-turns",
         "rcurveline of 0",
-        "Arguments { operator: Rcurveline, count: 0 }",
+        "refused Arguments { operator: Rcurveline, count: 0 }",
     ),
     (
         "counts-turns",
         "rcurveline of 1",
-        "Arguments { operator: Rcurveline, count: 1 }",
+        "refused Arguments { operator: Rcurveline, count: 1 }",
     ),
     (
         "counts-turns",
@@ -4387,12 +4387,12 @@ const STRICT: &[(&str, &str, &str)] = &[
     (
         "counts-turns",
         "rcurveline of 6",
-        "Arguments { operator: Rcurveline, count: 6 }",
+        "refused Arguments { operator: Rcurveline, count: 6 }",
     ),
     (
         "counts-turns",
         "rcurveline of 7",
-        "Arguments { operator: Rcurveline, count: 7 }",
+        "refused Arguments { operator: Rcurveline, count: 7 }",
     ),
     (
         "counts-turns",
@@ -4412,12 +4412,12 @@ const STRICT: &[(&str, &str, &str)] = &[
     (
         "counts-turns",
         "rcurveline of 12",
-        "Arguments { operator: Rcurveline, count: 12 }",
+        "refused Arguments { operator: Rcurveline, count: 12 }",
     ),
     (
         "counts-turns",
         "rcurveline of 13",
-        "Arguments { operator: Rcurveline, count: 13 }",
+        "refused Arguments { operator: Rcurveline, count: 13 }",
     ),
     (
         "counts-flexes",
@@ -4427,27 +4427,27 @@ const STRICT: &[(&str, &str, &str)] = &[
     (
         "counts-flexes",
         "rlinecurve of 1",
-        "Arguments { operator: Rlinecurve, count: 1 }",
+        "refused Arguments { operator: Rlinecurve, count: 1 }",
     ),
     (
         "counts-flexes",
         "rlinecurve of 2",
-        "Arguments { operator: Rlinecurve, count: 2 }",
+        "refused Arguments { operator: Rlinecurve, count: 2 }",
     ),
     (
         "counts-flexes",
         "rlinecurve of 3",
-        "Arguments { operator: Rlinecurve, count: 3 }",
+        "refused Arguments { operator: Rlinecurve, count: 3 }",
     ),
     (
         "counts-flexes",
         "rlinecurve of 4",
-        "Arguments { operator: Rlinecurve, count: 4 }",
+        "refused Arguments { operator: Rlinecurve, count: 4 }",
     ),
     (
         "counts-flexes",
         "rlinecurve of 5",
-        "Arguments { operator: Rlinecurve, count: 5 }",
+        "refused Arguments { operator: Rlinecurve, count: 5 }",
     ),
     (
         "counts-flexes",
@@ -4457,27 +4457,27 @@ const STRICT: &[(&str, &str, &str)] = &[
     (
         "counts-flexes",
         "rlinecurve of 7",
-        "Arguments { operator: Rlinecurve, count: 7 }",
+        "refused Arguments { operator: Rlinecurve, count: 7 }",
     ),
     (
         "counts-flexes",
         "rlinecurve of 9",
-        "Arguments { operator: Rlinecurve, count: 9 }",
+        "refused Arguments { operator: Rlinecurve, count: 9 }",
     ),
     (
         "counts-flexes",
         "rlinecurve of 11",
-        "Arguments { operator: Rlinecurve, count: 11 }",
+        "refused Arguments { operator: Rlinecurve, count: 11 }",
     ),
     (
         "counts-flexes",
         "rlinecurve of 13",
-        "Arguments { operator: Rlinecurve, count: 13 }",
+        "refused Arguments { operator: Rlinecurve, count: 13 }",
     ),
     (
         "counts-flexes",
         "flex of 11",
-        "Arguments { operator: Flex, count: 11 }",
+        "refused Arguments { operator: Flex, count: 11 }",
     ),
     (
         "counts-flexes",
@@ -4492,7 +4492,7 @@ const STRICT: &[(&str, &str, &str)] = &[
     (
         "counts-flexes",
         "hflex of 6",
-        "Arguments { operator: Hflex, count: 6 }",
+        "refused Arguments { operator: Hflex, count: 6 }",
     ),
     (
         "counts-flexes",
@@ -4507,7 +4507,7 @@ const STRICT: &[(&str, &str, &str)] = &[
     (
         "counts-flexes",
         "hflex1 of 8",
-        "Arguments { operator: Hflex1, count: 8 }",
+        "refused Arguments { operator: Hflex1, count: 8 }",
     ),
     (
         "counts-flexes",
@@ -4522,7 +4522,7 @@ const STRICT: &[(&str, &str, &str)] = &[
     (
         "counts-flexes",
         "flex1 of 10",
-        "Arguments { operator: Flex1, count: 10 }",
+        "refused Arguments { operator: Flex1, count: 10 }",
     ),
     (
         "counts-flexes",
@@ -4537,12 +4537,12 @@ const STRICT: &[(&str, &str, &str)] = &[
     (
         "counts-moves",
         "rmoveto of 0",
-        "Arguments { operator: Rmoveto, count: 0 }",
+        "refused Arguments { operator: Rmoveto, count: 0 }",
     ),
     (
         "counts-moves",
         "rmoveto of 1",
-        "Arguments { operator: Rmoveto, count: 1 }",
+        "refused Arguments { operator: Rmoveto, count: 1 }",
     ),
     (
         "counts-moves",
@@ -4567,7 +4567,7 @@ const STRICT: &[(&str, &str, &str)] = &[
     (
         "counts-moves",
         "hmoveto of 0",
-        "Arguments { operator: Hmoveto, count: 0 }",
+        "refused Arguments { operator: Hmoveto, count: 0 }",
     ),
     (
         "counts-moves",
@@ -4597,7 +4597,7 @@ const STRICT: &[(&str, &str, &str)] = &[
     (
         "counts-moves",
         "vmoveto of 0",
-        "Arguments { operator: Vmoveto, count: 0 }",
+        "refused Arguments { operator: Vmoveto, count: 0 }",
     ),
     (
         "counts-moves",

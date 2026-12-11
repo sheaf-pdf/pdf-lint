@@ -3076,6 +3076,11 @@ mod tests {
             R::SeacGlyph {
                 sid: crate::Sid::NOTDEF,
             },
+            R::Arguments {
+                operator: O::Rlineto,
+                count: 0,
+            },
+            R::HintOrder { operator: O::Hstem },
         ];
         let closures = [
             R::SeacNested { component: 0 },
@@ -3172,7 +3177,9 @@ mod tests {
     /// refuses, which no drawing is refused for; paths held to what their
     /// operators draw; each refusal a drawing meets under the default caps
     /// (all but `TooLong`, of 65,536 bytes), a nested `seac`'s among them;
-    /// each cap's under caps the input set small; the work run out; and
+    /// each cap's under caps the input set small; the work run out;
+    /// glyphs drawn as PDFium draws, some otherwise than the note's reading
+    /// or where it refuses, and glyphs PDFium draws nothing of; and
     /// through each font's handle, every drawing held to the font's, glyphs
     /// drawn over the data with a byte changed, and glyphs gone from it.
     #[test]
@@ -3215,10 +3222,20 @@ mod tests {
                 sid: crate::Sid::NOTDEF,
             },
             R::SeacNested { component: 0 },
+            R::Arguments {
+                operator: O::Rlineto,
+                count: 0,
+            },
+            R::HintOrder { operator: O::Hstem },
         ];
         for why in &refusals {
             assert!(drew.refused(why, false), "{why:?}");
         }
+        // As PDFium draws: glyphs drawn whole, some of them otherwise than
+        // the note's reading draws or where it refuses, and glyphs PDFium
+        // draws nothing of.
+        assert!(drew.pdfium > 0 && drew.parted > 0, "{drew:?}");
+        assert!(drew.undrawn > 0, "{drew:?}");
         let capped = [
             R::StackOverflow,
             R::TooManyStems { stems: 0 },
@@ -3229,16 +3246,25 @@ mod tests {
         for why in &capped {
             assert!(drew.refused(why, true), "{why:?} capped");
         }
+        // And the two a drawing as PDFium draws gives, which are a glyph
+        // PDFium draws nothing of, never a charstring's refusal.
         let never = [
             R::ComputedSubr { by: None },
             R::FractionalSubr,
             R::TooLong { bytes: 0 },
+            R::Operand { operator: O::Index },
+            R::TooManyOperations,
         ];
         for why in &never {
             assert!(!drew.refused(why, false), "{why:?}");
         }
 
-        for name in ["outline-seac", "outline-counts", "outline-calls"] {
+        for name in [
+            "outline-seac",
+            "outline-counts",
+            "outline-calls",
+            "outline-pdfium",
+        ] {
             let seed = program_seeds().into_iter().find(|seed| seed.name == name);
             let seed = seed.unwrap().data;
             for i in 0..seed.len() {

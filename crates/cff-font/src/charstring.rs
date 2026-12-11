@@ -143,6 +143,18 @@ impl Fixed {
         Fixed(self.0.wrapping_abs())
     }
 
+    /// The negation, held at the most a number is for the least, whose
+    /// own is one unit past it: PDFium's `neg`.
+    pub(crate) const fn saturating_neg(self) -> Fixed {
+        Fixed(self.0.saturating_neg())
+    }
+
+    /// The absolute value, held at the most a number is for the least:
+    /// PDFium's `abs`.
+    pub(crate) const fn saturating_abs(self) -> Fixed {
+        Fixed(self.0.saturating_abs())
+    }
+
     /// The product (`mul`), worked in an `i64`, rounded to the nearest unit,
     /// a half away from zero, then wrapping: a product too small for a unit
     /// is 0, as §4.4 has it.
@@ -178,6 +190,21 @@ impl Fixed {
         // under the root, so 2^23.5 over it, which an `i32` holds.
         let root = ((self.0 as u64) << 16).isqrt();
         Some(Fixed(root as i32))
+    }
+
+    /// The square root to the nearest unit, where [`Fixed::checked_sqrt`]
+    /// cuts the exact root down: PDFium's `sqrt`. `None` for a negative
+    /// number.
+    pub(crate) const fn nearest_sqrt(self) -> Option<Fixed> {
+        if self.0 < 0 {
+            return None;
+        }
+        let square = (self.0 as u64) << 16;
+        let root = square.isqrt();
+        // The exact root is past root + ½ where the square is past
+        // root² + root: (root + ½)² is root² + root + ¼.
+        let up = square - root * root > root;
+        Some(Fixed((root + up as u64) as i32))
     }
 }
 

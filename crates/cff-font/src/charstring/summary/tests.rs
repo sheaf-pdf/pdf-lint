@@ -124,6 +124,84 @@ fn a_summary_is_kept_once_a_key_and_taken_for_a_unit_and_a_unit_a_value() {
     });
 }
 
+/// A summary's key doesn't say whether the glyph's stems are all declared,
+/// after its first `hintmask` or moveto, so the summary does: one whose run
+/// met a stem hint operator, or a mask with two numbers before it, isn't
+/// taken once they are, and the run is made again, to its refusal; and one
+/// whose run met a `hintmask` leaves them all declared wherever it was
+/// made, where one whose run met none leaves them as they were. Each glyph
+/// is the one a run with no summary to take gives.
+#[test]
+fn a_summary_says_what_its_run_declares_and_settles() {
+    let glyphs = [
+        "endchar",
+        // The stem subroutine after a `cntrmask`, and after a `hintmask`.
+        "1 2 hstemhm cntrmask #80 -107 callsubr hintmask #c0 endchar",
+        "1 2 hstemhm hintmask #80 -107 callsubr hintmask #c0 endchar",
+        // The `hintmask` subroutine after a `hintmask`; and after a
+        // `cntrmask`, a stem after it.
+        "1 2 hstemhm hintmask #80 -106 callsubr endchar",
+        "1 2 hstemhm cntrmask #80 -106 callsubr 3 4 hstemhm endchar",
+        // The `cntrmask` subroutine the same.
+        "1 2 hstemhm hintmask #80 -105 callsubr endchar",
+        "1 2 hstemhm cntrmask #80 -105 callsubr 3 4 hstemhm hintmask #c0 endchar",
+        // The subroutine of a mask with two numbers before it.
+        "1 2 hstemhm cntrmask #80 -104 callsubr endchar",
+        "1 2 hstemhm hintmask #80 -104 callsubr endchar",
+    ];
+    let subrs = [
+        "3 4 hstemhm return",
+        "hintmask #80 return",
+        "cntrmask #80 return",
+        "3 4 hintmask #c0 return",
+    ];
+    let programs =
+        |texts: &[&str]| -> Vec<Vec<T>> { texts.iter().map(|t| cs::tokens(t)).collect() };
+    let (glyphs, subrs) = (programs(&glyphs), programs(&subrs));
+    fn borrowed(programs: &[Vec<T>]) -> Vec<&[T]> {
+        programs.iter().map(Vec::as_slice).collect()
+    }
+    let font = name_keyed(&borrowed(&glyphs), &borrowed(&subrs), &[]);
+    let refused = |operator| Some(Refusal::HintOrder { operator });
+    // Each glyph's refusal, and whether its call takes a summary.
+    let expected = [
+        (None, false),
+        (refused(O::Hstemhm), false),
+        (None, false),
+        (refused(O::Hstemhm), true),
+        (None, false),
+        (None, true),
+        (None, false),
+        (refused(O::Hintmask), false),
+    ];
+    with_font(&font, |font| {
+        let mut summaries = Summaries::new();
+        for (gid, (why, taken)) in (1..).zip(expected) {
+            let (with, _, _) = run(font, gid, &mut summaries, Limits::DEFAULT);
+            let mut none = Summaries::new();
+            let (alone, _, _) = run(font, gid, &mut none, Limits::DEFAULT);
+            let glyph =
+                |run: &Result<Run, Error>| run.as_ref().map(|run| run.glyph).map_err(Clone::clone);
+            assert_eq!(glyph(&with), glyph(&alone), "glyph {gid}");
+            let found = match &with {
+                Ok(_) => None,
+                Err(Error::Charstring { why, .. }) => Some(*why),
+                Err(other) => panic!("glyph {gid}: {other:?}"),
+            };
+            assert_eq!(found, why, "glyph {gid}");
+            if let Ok(run) = &with {
+                assert_eq!(run.reused, u64::from(taken), "glyph {gid}");
+            }
+        }
+        // The glyph after the `hintmask` subroutine's summary is refused at
+        // its own stem, the summary taken before it: its work is short of
+        // the run's without one by the subroutine's bytes less the unit.
+        let (_, _, taken) = run(font, 4, &mut summaries, Limits::DEFAULT);
+        let (_, _, alone) = run(font, 4, &mut Summaries::new(), Limits::DEFAULT);
+        assert!(taken.work_used() < alone.work_used());
+    });
+}
+
 /// A run that met no hint or mask is looked up without the stems, so it's
 /// taken whatever stems are declared; one that met a mask is kept with the
 /// stems it was entered with, as its bytes are a bit a stem, and run again
@@ -131,7 +209,9 @@ fn a_summary_is_kept_once_a_key_and_taken_for_a_unit_and_a_unit_a_value() {
 #[test]
 fn a_summary_is_looked_up_without_the_stems_where_its_run_met_no_hint() {
     let plain: &[T] = &[N(5), Op(O::Return)];
-    let masked: &[T] = &[Op(O::Hintmask), Raw(vec![0x80]), Op(O::Return)];
+    // A `cntrmask`, which stem hints may follow: after a `hintmask` none
+    // is declared.
+    let masked: &[T] = &[Op(O::Cntrmask), Raw(vec![0x80]), Op(O::Return)];
     let stems = |count: usize| {
         let mut tokens: Vec<T> = (0..2 * count).map(|_| N(10)).collect();
         tokens.push(Op(O::Hstemhm));
@@ -471,8 +551,8 @@ fn computed(draw: &mut Draw) -> Vec<T> {
 /// now and then `endchar` or nothing.
 fn generated(draw: &mut Draw, reach: Reach, cid: bool, glyphs: usize) -> Vec<T> {
     use O::{
-        Cntrmask, Dotsection, Endchar, Hintmask, Hlineto, Hmoveto, Hstem, Hstemhm, Return, Rlineto,
-        Rmoveto, Rrcurveto, Vlineto, Vmoveto, Vstem, Vstemhm,
+        Cntrmask, Dotsection, Endchar, Hintmask, Hlineto, Hmoveto, Hstem, Hstemhm, Return, Rmoveto,
+        Rrcurveto, Vlineto, Vmoveto, Vstem, Vstemhm,
     };
     let mut out = Vec::new();
     if reach.rank.is_none() && draw.one_in(3) {
@@ -482,10 +562,18 @@ fn generated(draw: &mut Draw, reach: Reach, cid: bool, glyphs: usize) -> Vec<T> 
     // organisation read, each time with numbers of their own before it and
     // the stack cleared after it: calls from one key, or from keys that
     // differ by the stack's depth alone, and the numbers' values different.
+    // The operators after a moveto are ones no count of arguments refuses,
+    // and no stem hint's, which is refused there, as one a subroutine
+    // called after it declares is: so the calls come after a moveto one
+    // time in four, and most programs read to their end.
+    let mut moved = false;
     if reach.rank.is_none() && draw.one_in(2) {
-        out.extend([N(0), N(0), Op(Rmoveto)]);
+        if draw.one_in(4) {
+            moved = true;
+            out.extend([N(0), N(0), Op(Rmoveto)]);
+        }
         let again = call(draw, reach);
-        let clear = [Hlineto, Vlineto, Rlineto][draw.below(3)];
+        let clear = [Hlineto, Vlineto, Rrcurveto][draw.below(3)];
         for _ in 0..2 + draw.below(5) {
             let count = draw.below(3);
             out.extend(draw.numbers(count));
@@ -498,13 +586,14 @@ fn generated(draw: &mut Draw, reach: Reach, cid: bool, glyphs: usize) -> Vec<T> 
             (Rmoveto, 2),
             (Hmoveto, 1),
             (Vmoveto, 1),
-            (Rlineto, 2),
+            (Hlineto, 2),
             (Hlineto, 1),
             (Vlineto, 2),
             (Rrcurveto, 6),
-            (Rlineto, 3),
+            (Rrcurveto, 3),
         ][draw.below(8)];
-        [draw.numbers(count), vec![Op(operator)]].concat()
+        let moveto = matches!(operator, Rmoveto | Hmoveto | Vmoveto);
+        (moveto, [draw.numbers(count), vec![Op(operator)]].concat())
     };
     for _ in 0..draw.below(10) {
         let item = match draw.below(20) {
@@ -512,7 +601,7 @@ fn generated(draw: &mut Draw, reach: Reach, cid: bool, glyphs: usize) -> Vec<T> 
                 let count = 1 + draw.below(3);
                 draw.numbers(count)
             }
-            2 | 3 => {
+            2 | 3 if !(moved || reach.rank.is_some()) || draw.one_in(6) => {
                 let operator = [Hstem, Vstem, Hstemhm, Vstemhm][draw.below(4)];
                 let count = 2 * draw.below(3) + usize::from(draw.one_in(5));
                 [draw.numbers(count), vec![Op(operator)]].concat()
@@ -523,7 +612,11 @@ fn generated(draw: &mut Draw, reach: Reach, cid: bool, glyphs: usize) -> Vec<T> 
                 let bytes = (0..count).map(|_| [0x80, 0xC0, 0xFF, 0][draw.below(4)]);
                 vec![Op(operator), Raw(bytes.collect())]
             }
-            5 | 6 => path(draw),
+            5 | 6 => {
+                let (moveto, item) = path(draw);
+                moved |= moveto;
+                item
+            }
             7..=9 => call(draw, reach),
             10 | 11 => {
                 let count = 1 + draw.below(3);
@@ -533,7 +626,10 @@ fn generated(draw: &mut Draw, reach: Reach, cid: bool, glyphs: usize) -> Vec<T> 
             // so that the next such call may be from the same state.
             12..=14 => {
                 let count = draw.below(3);
-                let operator = [Hlineto, Vlineto, Hstem, Rlineto][draw.below(4)];
+                let operator = match moved || reach.rank.is_some() {
+                    true => [Hlineto, Vlineto, Rrcurveto, Rrcurveto][draw.below(4)],
+                    false => [Hlineto, Vlineto, Hstem, Rrcurveto][draw.below(4)],
+                };
                 [draw.numbers(count), call(draw, reach), vec![Op(operator)]].concat()
             }
             15 | 16 if reach.rank.is_some() || draw.one_in(2) => computed(draw),
@@ -550,7 +646,10 @@ fn generated(draw: &mut Draw, reach: Reach, cid: bool, glyphs: usize) -> Vec<T> 
             let code = |code: usize| N(i32::try_from(code).unwrap());
             out.extend([N(0), N(0), code(base), code(accent), Op(Endchar)]);
         }
-        None => out.push(Op(Endchar)),
+        // Most often after an operator that clears the stack, as an
+        // `endchar` of two or three arguments is refused.
+        None if draw.one_in(4) => out.push(Op(Endchar)),
+        None => out.extend([Op(Vlineto), Op(Endchar)]),
         Some(_) if draw.one_in(10) => {}
         Some(_) if draw.one_in(16) => out.push(Op(Endchar)),
         Some(_) => out.push(Op(Return)),
@@ -603,7 +702,7 @@ fn summaries_give_what_the_run_without_them_gives_on_generated_programs() {
         taken += usize::from(both);
         cid_taken += usize::from(both && cid);
     }
-    // 2,000, 810 and 397 when it was written.
+    // 2,000, 753 and 376 as the generator stands.
     std::eprintln!("{finished} finished, {taken} took a summary, {cid_taken} of them CIDFonts");
     assert!(finished >= 1900, "{finished} finished");
     assert!(taken >= 600, "{taken} took a summary");

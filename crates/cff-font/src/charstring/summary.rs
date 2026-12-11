@@ -16,7 +16,10 @@
 //! whether the width is decided); and, where the run met a hint or mask
 //! operator, itself or in a run it made, the stem hints declared, which a
 //! mask's bytes and the stems' limit read. Every piece of state a fault or
-//! a refusal of the run reads is in it.
+//! a refusal of the run reads is in it, but one: whether the glyph has
+//! read its first `hintmask` or moveto, after which a stem hint operator,
+//! or a mask with two numbers or more before it, is refused. That one the
+//! summary keeps, so that a run before either and a run after are one key.
 //!
 //! **Which runs are summarised, the pure ones:** those that run no
 //! arithmetic, storage or conditional operator (§§4.4-4.6), no `endchar`,
@@ -35,7 +38,10 @@
 //! it left, the stem hints and the organisation after it, and how deep its
 //! own calls nested, so that a call it's taken for is made only where the
 //! run's calls would nest within the limit, and is run, to the refusal,
-//! where they wouldn't. A run's faults are given once, the first time it
+//! where they wouldn't; whether it met a stem hint operator or a mask with
+//! two numbers or more before it, so that it's run, to the refusal, once
+//! the glyph has read its first `hintmask` or moveto; and whether it met a
+//! `hintmask` or a moveto itself. A run's faults are given once, the first time it
 //! runs. A summary is charged to the working memory before it's kept, and
 //! all of them are given back when the call that made them ends.
 
@@ -98,6 +104,14 @@ pub(super) struct Summary {
     pub(super) phase: u8,
     /// How deep its own calls nested, 0 where it made none.
     pub(super) height: u8,
+    /// Whether it met a stem hint operator, or a mask with two numbers or
+    /// more before it: what a glyph is refused at after its first
+    /// `hintmask` or moveto, where the summary isn't taken and the run is
+    /// made again, to the refusal.
+    pub(super) declares: bool,
+    /// Whether it met a `hintmask` or a moveto, after which the stems are
+    /// all declared.
+    pub(super) settles: bool,
 }
 
 impl Summary {
@@ -112,7 +126,18 @@ impl Summary {
             stems,
             phase,
             height,
+            declares: false,
+            settles: false,
         }
+    }
+
+    /// The summary of a run that `declares` stems, by a stem hint operator
+    /// or a mask with two numbers or more before it, and that `settles`
+    /// them, by a `hintmask` or a moveto.
+    pub(super) const fn with_stems_order(mut self, declares: bool, settles: bool) -> Summary {
+        self.declares = declares;
+        self.settles = settles;
+        self
     }
 }
 

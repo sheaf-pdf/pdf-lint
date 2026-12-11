@@ -14,6 +14,7 @@ use crate::error::{Error, Refusal};
 use crate::fault::{Fault, Place, Sink, Structure};
 use crate::font::Font;
 use crate::limits::Budget;
+use crate::reading::Reading;
 
 /// The six numbers of a curve, each pair relative to the point before it
 /// (§4.1): `dxa dya dxb dyb dxc dyc`.
@@ -38,18 +39,44 @@ struct Drawer<'p, P: Path + ?Sized> {
     open: bool,
     /// Whether a coordinate's sum wrapped.
     wrapped: bool,
+    /// Whether it draws an operator given a count its pattern doesn't take
+    /// as PDFium does: a drawing's of a font read as PDFium reads one.
+    pdfium: bool,
 }
 
 impl<'p, P: Path + ?Sized> Drawer<'p, P> {
-    /// A drawer to `path` of a run whose origin is at `origin`.
-    fn new(path: &'p mut P, origin: Point) -> Drawer<'p, P> {
+    /// A drawer to `path` of a run whose origin is at `origin`, which
+    /// draws a miscounted operator as PDFium does where `pdfium`.
+    fn new(path: &'p mut P, origin: Point, pdfium: bool) -> Drawer<'p, P> {
         Drawer {
             path,
             origin,
             at: Point::default(),
             open: false,
             wrapped: false,
+            pdfium,
         }
+    }
+
+    /// The arguments PDFium draws `operator` by, of those it's given, a
+    /// count the machine found PDFium to draw at: a moveto's last two, or
+    /// its last; `hhcurveto`'s and `vvcurveto`'s but their first two where
+    /// the count is two or three more than a multiple of four; and
+    /// `hvcurveto`'s and `vhcurveto`'s but their first two where it's two
+    /// more, and but those and the last where it's three more. Every other
+    /// operator's are the note's whole groups from its first.
+    fn chosen(operator: Operator, arguments: &[Fixed]) -> &[Fixed] {
+        use Operator::*;
+        let count = arguments.len();
+        let range = match operator {
+            Rmoveto => count.saturating_sub(2)..count,
+            Hmoveto | Vmoveto => count.saturating_sub(1)..count,
+            Hhcurveto | Vvcurveto if count % 4 >= 2 => 2..count,
+            Hvcurveto | Vhcurveto if count % 4 == 2 => 2..count,
+            Hvcurveto | Vhcurveto if count % 4 == 3 => 2..count - 1,
+            _ => 0..count,
+        };
+        arguments.get(range).unwrap_or(arguments)
     }
 
     /// `a + b`, wrapping as a [`Fixed`]'s sums do, which it notes.
@@ -251,6 +278,10 @@ impl<P: Path + ?Sized> Outline for Drawer<'_, P> {
     /// operator draws nothing.
     fn operator(&mut self, operator: Operator, arguments: &[Fixed]) {
         use Operator::*;
+        let arguments = match self.pdfium {
+            true => Self::chosen(operator, arguments),
+            false => arguments,
+        };
         match (operator, arguments) {
             (Rmoveto, &[dx, dy, ..]) => self.move_by(dx, dy),
             (Hmoveto, &[dx, ..]) => self.move_by(dx, ZERO),
@@ -279,8 +310,10 @@ impl<P: Path + ?Sized> Outline for Drawer<'_, P> {
                 self.curves(curve);
             }
             // Its thirteenth argument is the flex depth, which nothing
-            // here is flattened by.
-            (Flex, &[a, b, c, d, e, f, g, h, i, j, k, l, _, ..]) => {
+            // here is flattened by; PDFium draws one without it.
+            (Flex, &[a, b, c, d, e, f, g, h, i, j, k, l, ref depth @ ..])
+                if self.pdfium || !depth.is_empty() =>
+            {
                 self.curve_by([a, b, c, d, e, f]);
                 self.curve_by([g, h, i, j, k, l]);
             }
@@ -302,14 +335,27 @@ impl<P: Path + ?Sized> Outline for Drawer<'_, P> {
     }
 }
 
-/// One run of a drawing: glyph `gid` of `programs`' font, which the caller
-/// has found analysable, drawn to `path` from `origin`, charging and
-/// telling what [`Font::glyph`]'s analysis of it does; `wrapped` set where
-/// a coordinate's sum wrapped.
+/// What one run of a drawing draws: a glyph, or a `seac`'s component.
+#[derive(Clone, Copy)]
+struct Part {
+    /// The glyph.
+    gid: u16,
+    /// Where its origin is.
+    origin: Point,
+    /// A `seac`'s component's `seac` glyph's Font DICT; `None` for a glyph
+    /// drawn for itself.
+    subrs: Option<u8>,
+}
+
+/// One run of a drawing: `part`'s glyph of `programs`' font, which the
+/// caller has found analysable, drawn to `path` from its origin, charging
+/// and telling what [`Font::glyph`]'s analysis of it does; `wrapped` set
+/// where a coordinate's sum wrapped. A font read as PDFium reads one is
+/// run as PDFium runs a charstring, and a `seac`'s component then with the
+/// Local Subrs of its `seac` glyph's Font DICT, as PDFium runs it.
 fn run<P: Path + ?Sized, S: Sink<Fault>>(
     programs: Programs<'_>,
-    gid: u16,
-    origin: Point,
+    part: Part,
     path: &mut P,
     wrapped: &mut bool,
     budget: &mut Budget,
@@ -317,15 +363,51 @@ fn run<P: Path + ?Sized, S: Sink<Fault>>(
 ) -> Result<Run, Error> {
     // The run's own unit, as an analysis's.
     budget.charge_work(1)?;
-    let mut drawer = Drawer::new(path, origin);
+    let mode = match programs.reading() {
+        Reading::Pdfium => Mode::Pdfium,
+        _ => Mode::Drawing,
+    };
+    let Part { gid, origin, subrs } = part;
+    let mut drawer = Drawer::new(path, origin, mode == Mode::Pdfium);
     // A listener that draws has every call run, so no summary is kept or
     // taken, and nothing is held.
     let mut summaries = Summaries::new();
     let machine = Machine::new(programs, gid, &mut drawer, NoMarker, &mut summaries);
-    let run = machine.and_then(|machine| machine.in_mode(Mode::Drawing).run(budget, faults));
+    let run = machine.and_then(|machine| {
+        let machine = machine.in_mode(mode);
+        let machine = match subrs.filter(|_| mode == Mode::Pdfium) {
+            Some(fd) => machine.with_subrs_of(fd),
+            None => machine,
+        };
+        machine.run(budget, faults)
+    });
     summaries.release(budget);
     *wrapped |= drawer.wrapped;
     run
+}
+
+/// A drawing's error as its caller is given it: what a drawing of a font
+/// read as PDFium reads one refuses is a glyph PDFium draws nothing of
+/// ([`Error::Undrawn`]), but a number or an escape its program's end cuts
+/// short, which PDFium wasn't measured at.
+fn undrawn(error: Error, reading: Reading) -> Error {
+    match (error, reading) {
+        (
+            Error::Charstring {
+                glyph,
+                subr,
+                place,
+                why,
+            },
+            Reading::Pdfium,
+        ) if why != Refusal::Truncated => Error::Undrawn {
+            glyph,
+            subr,
+            place,
+            why,
+        },
+        (error, _) => error,
+    }
 }
 
 /// A drawing of glyph `gid` of `programs`' font to `path`, as
@@ -342,10 +424,28 @@ pub(super) fn outline<P: Path + ?Sized, S: Sink<Fault>>(
     budget: &mut Budget,
     faults: &mut S,
 ) -> Result<Glyph, Error> {
+    let reading = programs.reading();
+    let drawn = whole(programs, gid, path, budget, faults);
+    drawn.map_err(|error| undrawn(error, reading))
+}
+
+/// [`outline`]'s drawing, its errors as the runs give them.
+fn whole<P: Path + ?Sized, S: Sink<Fault>>(
+    programs: Programs<'_>,
+    gid: u16,
+    path: &mut P,
+    budget: &mut Budget,
+    faults: &mut S,
+) -> Result<Glyph, Error> {
     programs.analysable(gid)?;
     let mut wrapped = false;
     let origin = Point::default();
-    let drawn = run(programs, gid, origin, path, &mut wrapped, budget, faults)?;
+    let own = Part {
+        gid,
+        origin,
+        subrs: None,
+    };
+    let drawn = run(programs, own, path, &mut wrapped, budget, faults)?;
     if let Some(seac) = drawn.seac {
         let Components {
             base,
@@ -353,16 +453,15 @@ pub(super) fn outline<P: Path + ?Sized, S: Sink<Fault>>(
             adx,
             ady,
         } = seac.components;
+        // PDFium runs each component with the `seac` glyph's Local Subrs.
+        let subrs = Some(programs.fd(gid));
         for (component, origin) in [(base, origin), (accent, Point::new(adx, ady))] {
-            let part = run(
-                programs,
-                component,
+            let part = Part {
+                gid: component,
                 origin,
-                path,
-                &mut wrapped,
-                budget,
-                faults,
-            )?;
+                subrs,
+            };
+            let part = run(programs, part, path, &mut wrapped, budget, faults)?;
             if part.seac.is_some() {
                 return Err(seac.refuse(Refusal::SeacNested { component }));
             }

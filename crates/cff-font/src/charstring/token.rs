@@ -205,6 +205,15 @@ impl<'a> Program<'a> {
         Ok(mask)
     }
 
+    /// The bytes it has left, read as a mask its end cuts short: it's read
+    /// whole after them. [`Program::mask`] charged them before it refused
+    /// the mask.
+    pub(super) fn take_rest(&mut self) -> &'a [u8] {
+        let rest = self.rest();
+        self.at = self.bytes.len();
+        rest
+    }
+
     /// `why`, refused at `at` in its bytes.
     const fn refused(&self, at: usize, why: Refusal) -> Halt {
         Halt::Refused {

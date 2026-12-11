@@ -143,6 +143,33 @@ pub enum Error {
         /// What's refused.
         why: Refusal,
     },
+    /// A glyph PDFium draws nothing of: a drawing of a font read as PDFium
+    /// reads one ([`Reading::Pdfium`](crate::Reading::Pdfium), by
+    /// [`Font::outline`](crate::Font::outline) or
+    /// [`Outlines::draw`](crate::Outlines::draw)) met, in the glyph's
+    /// charstring or a `seac`'s component's, what PDFium, as of
+    /// chromium/8152, fails the glyph at; `why` says what. So a caller that
+    /// draws beside PDFium can tell a glyph PDFium leaves undrawn from one
+    /// this reader can't read ([`Error::Charstring`], which such a drawing
+    /// gives only for a number or an escape its program's end cuts short,
+    /// [`Refusal::Truncated`], where PDFium's reading isn't known). Its
+    /// fields are [`Error::Charstring`]'s.
+    #[error(
+        "glyph {glyph}'s charstring{}: {why}, at the {}; PDFium draws nothing of it",
+        In(*.subr),
+        At(*.place)
+    )]
+    Undrawn {
+        /// The glyph whose drawing met it, by GID; `place.glyph` too.
+        glyph: u16,
+        /// The subroutine it's in; `None` where it's in the glyph's own
+        /// program.
+        subr: Option<SubrRef>,
+        /// The structure and the byte it's at, and the glyph.
+        place: Place,
+        /// What PDFium fails the glyph at.
+        why: Refusal,
+    },
     /// The font's charstrings aren't Type 2's, its Top DICT's
     /// `CharstringType` (Technical Note #5176, §14) other than 2: Type 1
     /// charstrings are another language (Adobe's Type 1 book), which this
@@ -413,6 +440,60 @@ pub enum Refusal {
         /// The component, by GID.
         component: u16,
     },
+    /// An operator given a count of arguments at which PDFium, as of
+    /// chromium/8152, draws nothing of the glyph, so that no reading of
+    /// the glyph is one that renderer shares: fewer than a moveto takes
+    /// (`rmoveto` 2, `hmoveto` and `vmoveto` 1); an odd count for
+    /// `rlineto`; one for `hhcurveto`, `vvcurveto`, `hvcurveto` or
+    /// `vhcurveto`; no two left after `rcurveline`'s curves of six; for
+    /// `rlinecurve` an odd count, or one to five; fewer than a flex draws
+    /// by (`flex` 12, `hflex` 7, `hflex1` 9, `flex1` 11); and two or three
+    /// for `endchar`. Every other count a pattern doesn't take is read
+    /// past ([`Fault::Arguments`](crate::Fault::Arguments)). Placed at the
+    /// operator.
+    #[error("{operator} given {count} arguments, of which PDFium draws nothing")]
+    Arguments {
+        /// The operator.
+        operator: charstring::Operator,
+        /// The arguments on the stack, the width among them.
+        count: u8,
+    },
+    /// A stem hint operator after the glyph's first `hintmask` or first
+    /// moveto, or a mask given two or more arguments, its implicit
+    /// `vstem`s, after either (§3.1 has the stems first). The note's count
+    /// declares them, so the masks after are longer; PDFium, as of
+    /// chromium/8152, declares none, and reads no byte of such a mask: the
+    /// two cut the bytes after it otherwise, so the glyph is refused.
+    /// Hints out of order where the two count alike are read past
+    /// ([`Fault::HintOrder`](crate::Fault::HintOrder)). Placed at the
+    /// operator. (A drawing as PDFium draws reads on as PDFium does, with
+    /// that fault.)
+    #[error("{operator} declares stem hints after the glyph's first hintmask or moveto")]
+    HintOrder {
+        /// The operator.
+        operator: charstring::Operator,
+    },
+    /// An operator given a number that isn't written as an integer where
+    /// PDFium, as of chromium/8152, asks for one: one of §3.2's four
+    /// integer forms that no operator has touched since, not the 255
+    /// form's 16.16 number, whole or not, and not a number an operator
+    /// left. `callsubr`'s and `callgsubr`'s subroutine number, `index`'s
+    /// element, `roll`'s two, `put`'s and `get`'s element, and the two
+    /// codes of an `endchar` that is a `seac`'s. PDFium draws nothing of
+    /// the glyph. A drawing's as PDFium draws, alone. Placed at the
+    /// operator.
+    #[error("{operator} given a number that isn't written as an integer")]
+    Operand {
+        /// The operator.
+        operator: charstring::Operator,
+    },
+    /// A glyph of as many numbers and operators as PDFium, as of
+    /// chromium/8152, stops at, 20,000,000, each number one and each
+    /// operator one, through every call: PDFium draws nothing of it. A
+    /// drawing's as PDFium draws, alone, each `seac`'s component counted
+    /// apart. Placed at the 20,000,000th.
+    #[error("a glyph of 20,000,000 numbers and operators, where PDFium stops")]
+    TooManyOperations,
     /// A subroutine whose own bytes hold a mask (§4.3) read at two widths
     /// in bytes, by the stems of two calls: its bytes are two programs, and
     /// a subsetter that rewrites the subroutine numbers in it can't serve
@@ -567,11 +648,12 @@ mod tests {
             Error::CidTwice { .. } => 17,
             Error::CharsetShort { .. } => 18,
             Error::OtherData { .. } => 19,
+            Error::Undrawn { .. } => 20,
         }
     }
 
     /// How many [`variant`] numbers.
-    const ERRORS: usize = 20;
+    const ERRORS: usize = 21;
 
     /// A path that keeps nothing of what it's told.
     struct Nowhere;
@@ -806,6 +888,39 @@ mod tests {
         };
         let drawn = outlines.draw(&longer, 0, &mut Nowhere, &mut budget, ());
         assert_eq!(drawn, Err(made.clone()));
+        made_each[variant(&made)] = true;
+
+        // A drawing as PDFium draws, of a glyph PDFium draws nothing of:
+        // an `rlineto` of one argument, at its operator, a byte into the
+        // glyph, where the analysis says a refusal of the charstring.
+        let odd = fixture::charstring::program(&[T::N(1), T::Op(O::Rlineto)]);
+        let odd = fixture::charstring::font(vec![odd], Vec::new(), Vec::new()).build();
+        let place =
+            Place::new(Structure::CharStringsIndex, odd.charstrings.objects[0] + 1).with_glyph(0);
+        let why = Refusal::Arguments {
+            operator: O::Rlineto,
+            count: 1,
+        };
+        let mut budget = crate::Budget::default();
+        let set = crate::FontSet::read(&odd.data, &mut budget, ()).unwrap();
+        let read = set.font_as(0, crate::Reading::Pdfium, &mut budget, ());
+        let read = read.unwrap();
+        let (glyph, subr) = (0, None);
+        let made = Error::Undrawn {
+            glyph,
+            subr,
+            place,
+            why,
+        };
+        let drawn = read.outline(0, &mut Nowhere, &mut budget, ());
+        assert_eq!(drawn, Err(made.clone()));
+        let analysed = Error::Charstring {
+            glyph,
+            subr,
+            place,
+            why,
+        };
+        assert_eq!(read.glyph(0, &mut budget, ()), Err(analysed));
         made_each[variant(&made)] = true;
 
         // A subset: one past what can be written, and a glyph kept that has

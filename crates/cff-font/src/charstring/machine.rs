@@ -17,6 +17,14 @@
 //! read, one a call and one a fault, given or not, so that a run's faults
 //! are no more than its work; the glyph's is charged by its caller.
 //!
+//! A run reads as the note has it, or, a drawing of a font read as PDFium
+//! reads one, as PDFium runs a charstring where the two part ([`Mode`]):
+//! what the note's reading refuses and PDFium reads past is then a fault,
+//! and what PDFium draws nothing of is a refusal. Where PDFium cuts a
+//! program's bytes otherwise than the note's reading would read past a
+//! fault, that reading refuses, so that no analysis rests on bytes a
+//! renderer reads another way.
+//!
 //! A pure subroutine run (`summary`'s rule) is summarised when it returns,
 //! and a call of the same subroutine from the same state takes its summary
 //! for a unit of work and one a number it left, without running it again,
@@ -33,7 +41,19 @@ use crate::error::{Error, Refusal};
 use crate::fault::{Fault, Place, Sink, Structure};
 use crate::font::Subrs;
 use crate::limits::{
-    ARGUMENT_STACK, Budget, CHARSTRING_BYTES, Caps, STEM_HINTS, SUBR_DEPTH, TRANSIENT_ARRAY,
+    ARGUMENT_STACK, Budget, CHARSTRING_BYTES, Caps, PDFIUM_OPERATIONS, PDFIUM_SUBR_DEPTH,
+    STEM_HINTS, SUBR_DEPTH, TRANSIENT_ARRAY,
+};
+
+/// The frames a run has: the glyph's program and each call's above it, to
+/// the deeper of the two readings' nesting, PDFium's 16.
+const FRAMES: usize = PDFIUM_SUBR_DEPTH + 1;
+
+// A run's arrays are on its caller's stack: none is past 4 KiB.
+const _: () = {
+    assert!(size_of::<[Frame<'static>; FRAMES]>() <= 4096);
+    assert!(size_of::<[Fixed; ARGUMENT_STACK]>() <= 4096);
+    assert!(size_of::<[Fixed; TRANSIENT_ARRAY]>() <= 4096);
 };
 
 /// A program running, the subroutine it is, where it's one, and what its
@@ -60,6 +80,13 @@ struct Frame<'f> {
     cleared: bool,
     /// How deep its own calls nested, 0 where it made none.
     height: usize,
+    /// Whether it met what a glyph whose stems are all declared is refused
+    /// at ([`Seen::declared`]), itself or in a run it made: a stem hint
+    /// operator, or a mask with two numbers or more before it.
+    declares: bool,
+    /// Whether it met a `hintmask` or a moveto, after which the stems are
+    /// all declared, itself or in a run it made.
+    settles: bool,
 }
 
 impl<'f> Frame<'f> {
@@ -83,14 +110,18 @@ impl<'f> Frame<'f> {
             hinted: false,
             cleared: false,
             height: 0,
+            declares: false,
+            settles: false,
         }
     }
 }
 
-/// How a run reads its glyph: what it's run for. The one difference between
-/// them is which subroutine a call calls where its number isn't written just
-/// before it (`Machine::call`); every other operator, fault and refusal is
-/// the same, so a drawing's stems, masks and width are the analysis's.
+/// How a run reads its glyph: what it's run for. Between the analysis and
+/// a drawing the one difference is which subroutine a call calls where its
+/// number isn't written just before it (`Machine::call`); every other
+/// operator, fault and refusal is the same, so a drawing's stems, masks and
+/// width are the analysis's. A drawing as PDFium draws reads on where
+/// PDFium does, and refuses where PDFium draws nothing.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Mode {
     /// The analysis, [`Font::glyph`]'s, a closure's and a subset's: each
@@ -106,6 +137,11 @@ pub(crate) enum Mode {
     /// told such a call at a site of no bytes, so it's run with one that
     /// keeps no site.
     Drawing,
+    /// A drawing of a font read as PDFium reads one
+    /// ([`Reading::Pdfium`](crate::Reading::Pdfium), whose docs list each
+    /// rule): never an analysis's, whatever the font's reading, as a subset
+    /// keeps the note's tokens.
+    Pdfium,
 }
 
 /// What a glyph's analysis gives: the [`Glyph`], where its `seac` is, and,
@@ -165,11 +201,17 @@ struct Seen {
     moveto: bool,
     /// A path operator, a moveto among them.
     path: bool,
+    /// A `hintmask` or a moveto, after which the stems are all declared as
+    /// PDFium counts them: a stem hint operator declares none, and a
+    /// mask's arguments are no implicit `vstem`s. No bit of
+    /// [`Seen::bits`]: a summary says what its run needs of it and makes of
+    /// it ([`Summary::declares`], [`Summary::settles`]).
+    declared: bool,
 }
 
 impl Seen {
-    /// Its four flags as bits, from the lowest: `vertical`, `mask`,
-    /// `moveto`, `path`.
+    /// Its four flags of §3.1's order as bits, from the lowest: `vertical`,
+    /// `mask`, `moveto`, `path`.
     const fn bits(self) -> u8 {
         (self.vertical as u8)
             | ((self.mask as u8) << 1)
@@ -177,13 +219,21 @@ impl Seen {
             | ((self.path as u8) << 3)
     }
 
-    /// The flags `bits` gives ([`Seen::bits`]), its higher bits aside.
-    const fn from_bits(bits: u8) -> Seen {
+    /// Whether the stems are all declared, as PDFium counts them: after the
+    /// first `hintmask` or the first moveto.
+    const fn declared(self) -> bool {
+        self.declared
+    }
+
+    /// The flags `bits` gives ([`Seen::bits`]), its higher bits aside, with
+    /// the stems `declared` or not.
+    const fn from_bits(bits: u8, declared: bool) -> Seen {
         Seen {
             vertical: bits & 1 != 0,
             mask: bits & 2 != 0,
             moveto: bits & 4 != 0,
             path: bits & 8 != 0,
+            declared,
         }
     }
 }
@@ -217,6 +267,13 @@ pub(crate) struct Machine<'f, 's, O: Outline, M: Marker> {
     stack: [Fixed; ARGUMENT_STACK],
     /// How many arguments it holds.
     len: usize,
+    /// Which of its elements are numbers written as integers, one of
+    /// §3.2's four integer forms that no operator has touched since, a bit
+    /// each from the bottom: what PDFium asks of a subroutine's number, an
+    /// element's or a `seac`'s code.
+    written: u64,
+    /// The numbers and operators run, which PDFium's reading counts.
+    operations: u64,
     /// The transient array (§4.5).
     transient: [Fixed; TRANSIENT_ARRAY],
     /// Which of its elements a `put` stored, a bit each.
@@ -238,7 +295,7 @@ pub(crate) struct Machine<'f, 's, O: Outline, M: Marker> {
     /// The `seac` the glyph's `endchar` is, once it's run.
     seac: Option<Seac>,
     /// The programs running, the glyph's at 0, each call's above its caller.
-    frames: [Frame<'f>; SUBR_DEPTH + 1],
+    frames: [Frame<'f>; FRAMES],
     /// The running program's frame.
     depth: usize,
     /// The calls made, local and global.
@@ -279,6 +336,34 @@ const fn takes(operator: Operator, count: usize) -> bool {
         Endchar => count == 0 || count == 4,
         // No other operator clears the stack.
         _ => true,
+    }
+}
+
+/// Whether `count` arguments on the stack, the width among them, are a
+/// count PDFium, as of chromium/8152, draws nothing of the glyph at: fewer
+/// than a moveto takes (`rmoveto` 2, `hmoveto` and `vmoveto` 1); an odd
+/// count for `rlineto`; one for `hhcurveto`, `vvcurveto`, `hvcurveto` or
+/// `vhcurveto`; no two after `rcurveline`'s curves of six; for `rlinecurve`
+/// an odd count or one to five; a flex short of the arguments it draws by
+/// (`flex` 12, `hflex` 7, `hflex1` 9, `flex1` 11); and two or three for
+/// `endchar`. A run of any reading refuses the glyph there
+/// ([`Refusal::Arguments`]).
+const fn fails(operator: Operator, count: usize) -> bool {
+    use Operator::*;
+    let odd = !count.is_multiple_of(2);
+    match operator {
+        Rmoveto => count < 2,
+        Hmoveto | Vmoveto => count < 1,
+        Rlineto => odd,
+        Hhcurveto | Vvcurveto | Hvcurveto | Vhcurveto => count == 1,
+        Rcurveline => count % 6 < 2,
+        Rlinecurve => odd || (count > 0 && count < 6),
+        Flex => count < 12,
+        Hflex => count < 7,
+        Hflex1 => count < 9,
+        Flex1 => count < 11,
+        Endchar => count == 2 || count == 3,
+        _ => false,
     }
 }
 
@@ -351,10 +436,14 @@ impl<'f, 's, O: Outline, M: Marker> Machine<'f, 's, O, M> {
                 subr_depth: caps.subr_depth.min(SUBR_DEPTH),
                 charstring_bytes: caps.charstring_bytes.min(CHARSTRING_BYTES),
                 transient_array: caps.transient_array.min(TRANSIENT_ARRAY),
+                pdfium_subr_depth: caps.pdfium_subr_depth.min(PDFIUM_SUBR_DEPTH),
+                pdfium_operations: caps.pdfium_operations.min(PDFIUM_OPERATIONS),
                 ..caps
             },
             stack: [Fixed::ZERO; ARGUMENT_STACK],
             len: 0,
+            written: 0,
+            operations: 0,
             transient: [Fixed::ZERO; TRANSIENT_ARRAY],
             stored: 0,
             stems: 0,
@@ -364,7 +453,7 @@ impl<'f, 's, O: Outline, M: Marker> Machine<'f, 's, O, M> {
             marker,
             summaries,
             seac: None,
-            frames: [glyph; SUBR_DEPTH + 1],
+            frames: [glyph; FRAMES],
             depth: 0,
             #[cfg(any(test, fuzzing))]
             calls: [0; 2],
@@ -378,6 +467,29 @@ impl<'f, 's, O: Outline, M: Marker> Machine<'f, 's, O, M> {
     pub(crate) const fn in_mode(mut self, mode: Mode) -> Machine<'f, 's, O, M> {
         self.mode = mode;
         self
+    }
+
+    /// The machine with Font DICT `fd`'s Local Subrs in place of its
+    /// glyph's own: a `seac`'s component's, which PDFium runs with the
+    /// `seac` glyph's.
+    pub(crate) fn with_subrs_of(mut self, fd: u8) -> Machine<'f, 's, O, M> {
+        self.fd = fd;
+        self.local = self.programs.taken(fd).local;
+        self
+    }
+
+    /// Whether the run reads as PDFium does.
+    const fn pdfium(&self) -> bool {
+        matches!(self.mode, Mode::Pdfium)
+    }
+
+    /// How deep the run's calls may nest: Appendix B's 10, or PDFium's 16
+    /// where it reads as PDFium does.
+    const fn depth_cap(&self) -> usize {
+        match self.mode {
+            Mode::Pdfium => self.caps.pdfium_subr_depth,
+            Mode::Analysis | Mode::Drawing => self.caps.subr_depth,
+        }
     }
 
     /// Runs the glyph's program to its end, giving its faults to `faults`:
@@ -404,7 +516,7 @@ impl<'f, 's, O: Outline, M: Marker> Machine<'f, 's, O, M> {
         budget: &mut Budget,
         faults: &mut S,
     ) -> Result<Option<usize>, Error> {
-        self.too_long(0)?;
+        self.too_long(0, budget, faults)?;
         loop {
             let program = &self.frames[self.depth].program;
             if program.is_done() {
@@ -421,9 +533,42 @@ impl<'f, 's, O: Outline, M: Marker> Machine<'f, 's, O, M> {
             }
             let at = program.offset();
             let before = program.last();
-            let token = self.frames[self.depth].program.next(budget);
-            match token.map_err(|halt| self.halted(halt))? {
-                Token::Number(n) => self.push(n, at)?,
+            if self.pdfium() {
+                // PDFium draws nothing of a glyph of 20,000,000 numbers and
+                // operators, each one of them, through every call.
+                self.operations += 1;
+                if self.operations >= self.caps.pdfium_operations {
+                    return Err(self.refuse(at, Refusal::TooManyOperations));
+                }
+            }
+            let token = match self.frames[self.depth].program.next(budget) {
+                Err(Halt::Refused {
+                    why: why @ Refusal::Reserved { escaped, code },
+                    ..
+                }) if self.pdfium() => {
+                    // PDFium reads past a reserved operator, and empties
+                    // the stack as at one that clears it, but at 12 16 and
+                    // 12 17, which leave it.
+                    self.fault(self.place_here(at), Fault::ReadPast(why), budget, faults)?;
+                    if !(escaped && matches!(code, 16 | 17)) {
+                        self.no_width();
+                        self.clear();
+                    }
+                    continue;
+                }
+                token => token.map_err(|halt| self.halted(halt))?,
+            };
+            match token {
+                Token::Number(n) => {
+                    // §3.2's 255 form is five bytes, and each other an
+                    // integer's.
+                    let program = &self.frames[self.depth].program;
+                    let integer = !matches!(program.last(), Last::Number(_, 5));
+                    self.push(n, at)?;
+                    if integer {
+                        self.written |= 1 << (self.len - 1);
+                    }
+                }
                 Token::Operator(operator) => {
                     if self.operator(operator, at, before, budget, faults)? {
                         return Ok(None);
@@ -473,6 +618,20 @@ impl<'f, 's, O: Outline, M: Marker> Machine<'f, 's, O, M> {
                 // §3.1's order: the stems before any mask or path, the
                 // horizontal ones before the vertical.
                 self.frames[self.depth].hinted = true;
+                self.frames[self.depth].declares = true;
+                if self.seen.declared() {
+                    // After the first `hintmask` or moveto PDFium counts no
+                    // stem, so its masks keep their length, and it empties
+                    // the stack: another cutting of the bytes after it than
+                    // the note's count gives, so no other run reads on.
+                    if !self.pdfium() {
+                        return Err(self.refuse(at, Refusal::HintOrder { operator }));
+                    }
+                    let fault = Fault::HintOrder { operator };
+                    self.fault(self.place_here(at), fault, budget, faults)?;
+                    self.clear();
+                    return Ok(false);
+                }
                 let horizontal = matches!(operator, Hstem | Hstemhm);
                 let vertical_first = horizontal && self.seen.vertical;
                 if self.seen.mask || self.seen.path || vertical_first {
@@ -488,7 +647,7 @@ impl<'f, 's, O: Outline, M: Marker> Machine<'f, 's, O, M> {
                 self.clear();
             }
             Hintmask | Cntrmask => self.mask(operator, at, budget, faults)?,
-            Callsubr | Callgsubr => self.call(operator, at, before, budget)?,
+            Callsubr | Callgsubr => self.call(operator, at, before, budget, faults)?,
             Return => {
                 if self.depth == 0 {
                     return Err(self.refuse(at, Refusal::ReturnInGlyph));
@@ -500,15 +659,36 @@ impl<'f, 's, O: Outline, M: Marker> Machine<'f, 's, O, M> {
                 // It ends the glyph from any depth (§4.2, Note 6): the bytes
                 // after it never run; and after each call that led to it,
                 // only the calling program's own last operator may be left.
+                // PDFium draws nothing of a glyph whose `endchar` has two
+                // or three arguments.
+                self.counted(operator, at)?;
                 self.endchar(at, budget, faults)?;
                 self.after_end(self.depth, budget, faults)?;
                 for depth in (0..self.depth).rev() {
-                    self.after_call(depth)?;
+                    match (self.after_call(depth), self.mode) {
+                        (Ok(()), _) => {}
+                        // PDFium ends the glyph there all the same.
+                        (Err(Error::Charstring { place, why, .. }), Mode::Pdfium) => {
+                            self.fault(place, Fault::ReadPast(why), budget, faults)?;
+                        }
+                        (Err(error), _) => return Err(error),
+                    }
                 }
                 return Ok(true);
             }
-            // A no-op that leaves the stack as it is (Appendix C).
-            Dotsection => {}
+            // A no-op that leaves the stack as it is (Appendix C). PDFium
+            // empties the stack there, and takes no width after it.
+            Dotsection => {
+                if self.pdfium() {
+                    if self.len > 0 {
+                        let count = u8::try_from(self.len).unwrap_or(u8::MAX);
+                        let fault = Fault::Arguments { operator, count };
+                        self.fault(self.place_here(at), fault, budget, faults)?;
+                    }
+                    self.no_width();
+                    self.clear();
+                }
+            }
             _ if is_path(operator) => self.path(operator, at, budget, faults)?,
             _ => {
                 // A value of the run, not of the bytes: no summary.
@@ -532,6 +712,22 @@ impl<'f, 's, O: Outline, M: Marker> Machine<'f, 's, O, M> {
     ) -> Result<(), Error> {
         self.frames[self.depth].hinted = true;
         let first = self.width_of(operator);
+        self.frames[self.depth].declares |= self.len - first >= 2;
+        if self.seen.declared() && self.len - first >= 2 {
+            // After the first `hintmask` or moveto PDFium drops two or more
+            // numbers before a mask and reads no byte of it, where the
+            // note's count reads a longer mask: no other run reads on.
+            if !self.pdfium() {
+                return Err(self.refuse(at, Refusal::HintOrder { operator }));
+            }
+            let fault = Fault::HintOrder { operator };
+            self.fault(self.place_here(at), fault, budget, faults)?;
+            self.clear();
+            self.seen.mask = true;
+            self.outline.operator(operator, &[]);
+            self.outline.mask(operator, &[]);
+            return Ok(());
+        }
         if self.len > first && (self.seen.mask || self.seen.path) {
             let fault = Fault::HintOrder { operator };
             self.fault(self.place_here(at), fault, budget, faults)?;
@@ -542,13 +738,26 @@ impl<'f, 's, O: Outline, M: Marker> Machine<'f, 's, O, M> {
             .operator(operator, &self.stack[first..self.len]);
         self.clear();
         self.seen.mask = true;
+        if matches!(operator, Operator::Hintmask) {
+            self.settle();
+        }
         let count = self.stems.div_ceil(8);
         // The width its program's masks are read at, told before its bytes
         // are read.
         let subr = self.frames[self.depth].subr;
         (self.marker.mask(subr, count)).map_err(|why| self.refuse(at, why))?;
+        let pdfium = self.pdfium();
         let program = &mut self.frames[self.depth].program;
-        let mask = (program.mask(count, at, budget)).map_err(|halt| self.halted(halt))?;
+        let mask = match program.mask(count, at, budget) {
+            // PDFium reads a mask its program ends in as the bytes it has,
+            // and the program ends there.
+            Err(Halt::Refused { why, .. }) if pdfium => {
+                let mask = program.take_rest();
+                self.outline.mask(operator, mask);
+                return self.fault(self.place_here(at), Fault::ReadPast(why), budget, faults);
+            }
+            mask => mask.map_err(|halt| self.halted(halt))?,
+        };
         let fault = match mask.last() {
             None => Some((at, Fault::MaskWithoutStems)),
             Some(&last) => {
@@ -575,10 +784,19 @@ impl<'f, 's, O: Outline, M: Marker> Machine<'f, 's, O, M> {
         faults: &mut S,
     ) -> Result<(), Error> {
         use Operator::*;
+        self.counted(operator, at)?;
         let moveto = matches!(operator, Rmoveto | Hmoveto | Vmoveto);
-        let first = match moveto {
-            true => self.width_of(operator),
-            false => 0,
+        let first = match (moveto, self.mode) {
+            // PDFium takes a first moveto's width by its count over what
+            // it moves by.
+            (true, Mode::Pdfium) => {
+                let need = if matches!(operator, Rmoveto) { 2 } else { 1 };
+                self.width_where(self.len > need)
+            }
+            (true, _) => self.width_of(operator),
+            // And no width after any operator that clears the stack.
+            (false, Mode::Pdfium) => self.no_width(),
+            (false, _) => 0,
         };
         if !moveto && !self.seen.moveto {
             self.fault(self.place_here(at), Fault::NoMoveto, budget, faults)?;
@@ -588,6 +806,9 @@ impl<'f, 's, O: Outline, M: Marker> Machine<'f, 's, O, M> {
             .operator(operator, &self.stack[first..self.len]);
         self.seen.path = true;
         self.seen.moveto |= moveto;
+        if moveto {
+            self.settle();
+        }
         self.clear();
         Ok(())
     }
@@ -604,11 +825,30 @@ impl<'f, 's, O: Outline, M: Marker> Machine<'f, 's, O, M> {
         budget: &mut Budget,
         faults: &mut S,
     ) -> Result<(), Error> {
-        let first = self.width_of(Operator::Endchar);
+        let first = match self.mode {
+            // PDFium takes an `endchar`'s width where it has one argument,
+            // or one and a `seac`'s four.
+            Mode::Pdfium => self.width_where(matches!(self.len, 1 | 5)),
+            Mode::Analysis | Mode::Drawing => self.width_of(Operator::Endchar),
+        };
         self.pattern(Operator::Endchar, first, at, budget, faults)?;
         let arguments = &self.stack[first..self.len];
         self.outline.operator(Operator::Endchar, arguments);
         if let &[.., adx, ady, bchar, achar] = arguments {
+            if self.pdfium() {
+                if !(self.is_written(0) && self.is_written(1)) {
+                    let operator = Operator::Endchar;
+                    return Err(self.refuse(at, Refusal::Operand { operator }));
+                }
+                // A code the note gives no glyph and PDFium's table may: a
+                // CIDFont's, told once, and one that isn't encoded.
+                let base = self.programs.departs(bchar);
+                let accent = (self.programs.departs(achar))
+                    .filter(|why| !matches!(why, Refusal::SeacInCidFont));
+                for why in [base, accent].into_iter().flatten() {
+                    self.fault(self.place_here(at), Fault::ReadPast(why), budget, faults)?;
+                }
+            }
             let components = Components {
                 base: self.component(bchar, at)?,
                 accent: self.component(achar, at)?,
@@ -627,14 +867,15 @@ impl<'f, 's, O: Outline, M: Marker> Machine<'f, 's, O, M> {
         Ok(())
     }
 
-    /// The glyph a `seac`'s `code`, at `at`, names (Appendix C), as the
-    /// note has it under either reading of the font
-    /// ([`Programs::component`]): the Standard Encoding gives the code's
-    /// name, a SID, and the font's charset its glyph. Refused in a CIDFont,
-    /// whose glyphs have no names; for a code that isn't an integer the
-    /// Standard Encoding encodes; and for a name the charset gives no glyph.
+    /// The glyph a `seac`'s `code`, at `at`, names (Appendix C)
+    /// ([`Programs::component`]). As the note has it, the Standard Encoding
+    /// gives the code's name, a SID, and the font's charset its glyph:
+    /// refused in a CIDFont, whose glyphs have no names; for a code that
+    /// isn't an integer the Standard Encoding encodes; and for a name the
+    /// charset gives no glyph. A drawing as PDFium draws finds it by that
+    /// reading's table, and refuses a code that names none there.
     fn component(&self, code: Fixed, at: usize) -> Result<u16, Error> {
-        let component = self.programs.component(code);
+        let component = self.programs.component(code, self.pdfium());
         component.map_err(|why| self.refuse(at, why))
     }
 
@@ -657,6 +898,38 @@ impl<'f, 's, O: Outline, M: Marker> Machine<'f, 's, O, M> {
         // written: no summary.
         self.frames[self.depth].pure = false;
         usize::from(given)
+    }
+
+    /// Where an operator that may give the width finds its first argument,
+    /// as PDFium decides it: 1 where it's the first operator that clears
+    /// the stack and `given`, its count one PDFium takes a width of; 0
+    /// otherwise. The first decides the width, once.
+    fn width_where(&mut self, given: bool) -> usize {
+        if self.width.is_some() {
+            return 0;
+        }
+        self.width = Some(given.then(|| self.stack[0]));
+        self.frames[self.depth].pure = false;
+        usize::from(given)
+    }
+
+    /// Decides that the charstring gives no width, where none is decided:
+    /// PDFium's reading at an operator that clears the stack and takes no
+    /// width. Gives 0, where its arguments begin.
+    fn no_width(&mut self) -> usize {
+        self.width_where(false)
+    }
+
+    /// [`Refusal::Arguments`] at `at` where `operator` has a count of
+    /// arguments on the stack PDFium draws nothing of the glyph at
+    /// ([`fails`]).
+    fn counted(&self, operator: Operator, at: usize) -> Result<(), Error> {
+        if !fails(operator, self.len) {
+            return Ok(());
+        }
+        // The stack holds 48 at the most.
+        let count = u8::try_from(self.len).unwrap_or(u8::MAX);
+        Err(self.refuse(at, Refusal::Arguments { operator, count }))
     }
 
     /// [`Fault::Arguments`] at `at` where the stack-clearing `operator`'s
@@ -689,6 +962,7 @@ impl<'f, 's, O: Outline, M: Marker> Machine<'f, 's, O, M> {
     ) -> Result<(), Error> {
         use Operator::*;
         let flag = |b: bool| if b { Fixed::ONE } else { Fixed::ZERO };
+        let pdfium = self.pdfium();
         match operator {
             Abs | Neg | Not | Sqrt | Drop | Dup | Get => self.arguments(operator, at, 1)?,
             Add | Sub | Mul | Div | And | Or | Eq | Exch | Put | Index | Roll => {
@@ -697,14 +971,37 @@ impl<'f, 's, O: Outline, M: Marker> Machine<'f, 's, O, M> {
             Ifelse => self.arguments(operator, at, 4)?,
             _ => {}
         }
+        // PDFium draws nothing of a glyph that gives one of these a number
+        // that isn't written as an integer: `index`'s, `roll`'s two, and
+        // `put`'s and `get`'s element.
+        let operands = match operator {
+            Index | Put | Get => 1,
+            Roll => 2,
+            _ => 0,
+        };
+        if pdfium && !(0..operands).all(|i| self.is_written(i)) {
+            return Err(self.refuse(at, Refusal::Operand { operator }));
+        }
         match operator {
+            // The least number's size and negation are past the most: they
+            // wrap, and PDFium holds them at the most.
             Abs => {
                 let a = self.pop();
-                self.push(a.wrapping_abs(), at)?;
+                let size = if pdfium {
+                    a.saturating_abs()
+                } else {
+                    a.wrapping_abs()
+                };
+                self.push(size, at)?;
             }
             Neg => {
                 let a = self.pop();
-                self.push(a.wrapping_neg(), at)?;
+                let negated = if pdfium {
+                    a.saturating_neg()
+                } else {
+                    a.wrapping_neg()
+                };
+                self.push(negated, at)?;
             }
             Not => {
                 let a = self.pop();
@@ -712,7 +1009,13 @@ impl<'f, 's, O: Outline, M: Marker> Machine<'f, 's, O, M> {
             }
             Sqrt => {
                 let a = self.pop();
-                let root = match a.checked_sqrt() {
+                // The exact root cut down, and to the nearest for PDFium.
+                let root = if pdfium {
+                    a.nearest_sqrt()
+                } else {
+                    a.checked_sqrt()
+                };
+                let root = match root {
                     Some(root) => root,
                     None => {
                         self.fault(self.place_here(at), Fault::NegativeSqrt, budget, faults)?;
@@ -724,8 +1027,11 @@ impl<'f, 's, O: Outline, M: Marker> Machine<'f, 's, O, M> {
             Drop => {
                 self.pop();
             }
+            // Taken and left twice, as PDFium's is: neither is then a
+            // number as written.
             Dup => {
-                let a = self.top(0);
+                let a = self.pop();
+                self.push(a, at)?;
                 self.push(a, at)?;
             }
             Add | Sub | Mul | Div | And | Or | Eq => {
@@ -740,7 +1046,13 @@ impl<'f, 's, O: Outline, M: Marker> Machine<'f, 's, O, M> {
                         None => {
                             let place = self.place_here(at);
                             self.fault(place, Fault::DivideByZero, budget, faults)?;
-                            Fixed::ZERO
+                            // PDFium's is the most a number is, or the
+                            // least but one unit for a dividend below 0.
+                            match (pdfium, a < Fixed::ZERO) {
+                                (false, _) => Fixed::ZERO,
+                                (true, false) => Fixed::from_bits(i32::MAX),
+                                (true, true) => Fixed::from_bits(-i32::MAX),
+                            }
                         }
                     },
                     And => flag(a.is_nonzero() && b.is_nonzero()),
@@ -761,13 +1073,29 @@ impl<'f, 's, O: Outline, M: Marker> Machine<'f, 's, O, M> {
                 let s1 = self.pop();
                 self.push(if v1 <= v2 { s1 } else { s2 }, at)?;
             }
-            Random => return Err(self.refuse(at, Refusal::Random)),
+            // A number above 0 and no more than 1, the interpreter's own
+            // (§4.4): PDFium's differs from run to run, and the one read
+            // here is always 1.
+            Random => {
+                let why = Refusal::Random;
+                if !pdfium {
+                    return Err(self.refuse(at, why));
+                }
+                self.fault(self.place_here(at), Fault::ReadPast(why), budget, faults)?;
+                self.push(Fixed::ONE, at)?;
+            }
             Index => {
                 // A negative element is the top (§4.4).
                 let i = self.pop().trunc();
-                let element = usize::try_from(i).unwrap_or(0);
+                let mut element = usize::try_from(i).unwrap_or(0);
                 if element >= self.len {
-                    return Err(self.refuse(at, Refusal::OutOfRange { operator }));
+                    let why = Refusal::OutOfRange { operator };
+                    if !pdfium {
+                        return Err(self.refuse(at, why));
+                    }
+                    // PDFium takes the bottom for an element below it.
+                    self.fault(self.place_here(at), Fault::ReadPast(why), budget, faults)?;
+                    element = self.len - 1;
                 }
                 let a = self.top(element);
                 self.push(a, at)?;
@@ -775,14 +1103,23 @@ impl<'f, 's, O: Outline, M: Marker> Machine<'f, 's, O, M> {
             Roll => {
                 let j = self.pop().trunc();
                 let n = self.pop().trunc();
+                let why = Refusal::OutOfRange { operator };
                 let count = match usize::try_from(n) {
                     Ok(count) if count <= self.len => count,
-                    _ => return Err(self.refuse(at, Refusal::OutOfRange { operator })),
+                    // PDFium rolls nothing for a count below 0.
+                    Err(_) if pdfium => {
+                        self.fault(self.place_here(at), Fault::ReadPast(why), budget, faults)?;
+                        0
+                    }
+                    _ => return Err(self.refuse(at, why)),
                 };
                 if count > 0 {
                     // Positive J moves the elements up, toward the top.
                     let shift = j.rem_euclid(n) as usize;
                     self.stack[self.len - count..self.len].rotate_right(shift);
+                    // What an operator moved isn't a number as written.
+                    let moved = ((1_u64 << count) - 1) << (self.len - count);
+                    self.written &= !moved;
                 }
             }
             Put => {
@@ -827,15 +1164,21 @@ impl<'f, 's, O: Outline, M: Marker> Machine<'f, 's, O, M> {
     /// work; its summary taken where one is kept ([`Machine::reuse`]), or
     /// else the subroutine run, no longer than the cap, refused at its first
     /// byte where it's longer.
-    fn call(
+    fn call<S: Sink<Fault>>(
         &mut self,
         operator: Operator,
         at: usize,
         before: Last,
         budget: &mut Budget,
+        faults: &mut S,
     ) -> Result<(), Error> {
         if self.len == 0 {
             return Err(self.refuse(at, Refusal::StackUnderflow { operator }));
+        }
+        // PDFium draws nothing of a glyph whose call's number isn't
+        // written as an integer.
+        if self.pdfium() && !self.is_written(0) {
+            return Err(self.refuse(at, Refusal::Operand { operator }));
         }
         let written = match before {
             Last::Number(n, len) => match n.integer() {
@@ -850,7 +1193,7 @@ impl<'f, 's, O: Outline, M: Marker> Machine<'f, 's, O, M> {
             (Err(why), Mode::Analysis) => return Err(self.refuse(at, why)),
             // A drawing calls what the stack's top names, its integer part,
             // from a site of no bytes.
-            (Err(_), Mode::Drawing) => (self.top(0).trunc(), 0),
+            (Err(_), Mode::Drawing | Mode::Pdfium) => (self.top(0).trunc(), 0),
         };
         // The number written before the call is the stack's top.
         self.pop();
@@ -872,8 +1215,13 @@ impl<'f, 's, O: Outline, M: Marker> Machine<'f, 's, O, M> {
         let Some((index, bytes, start)) = found else {
             return Err(self.refuse(at, no_such));
         };
-        if self.depth >= self.caps.subr_depth {
+        if self.depth >= self.depth_cap() {
             return Err(self.refuse(at, Refusal::TooDeep));
+        }
+        if self.depth >= self.caps.subr_depth {
+            // Past Appendix B's nesting, which PDFium reads to its own.
+            let fault = Fault::ReadPast(Refusal::TooDeep);
+            self.fault(self.place_here(at), fault, budget, faults)?;
         }
         budget.charge_work(1)?;
         #[cfg(any(test, fuzzing))]
@@ -901,7 +1249,7 @@ impl<'f, 's, O: Outline, M: Marker> Machine<'f, 's, O, M> {
         let program = Program::new(bytes, start, structure);
         self.depth += 1;
         self.frames[self.depth] = Frame::new(program, Some(subr), key, self.len, self.stems);
-        self.too_long(self.depth)
+        self.too_long(self.depth, budget, faults)
     }
 
     /// Takes the summary of a run of `subr`, called at `at`, from the
@@ -914,7 +1262,12 @@ impl<'f, 's, O: Outline, M: Marker> Machine<'f, 's, O, M> {
         let Some((summary, values)) = self.summaries.find(key, self.stems) else {
             return Ok(false);
         };
-        if self.depth + 1 + usize::from(summary.height) > self.caps.subr_depth {
+        if self.depth + 1 + usize::from(summary.height) > self.depth_cap() {
+            return Ok(false);
+        }
+        // A run that met what's refused once the stems are all declared
+        // is run again where they are, to the refusal.
+        if self.seen.declared() && summary.declares {
             return Ok(false);
         }
         budget.charge_work(values.len() as u64)?;
@@ -927,11 +1280,16 @@ impl<'f, 's, O: Outline, M: Marker> Machine<'f, 's, O, M> {
         };
         stack.copy_from_slice(values);
         self.len = end;
+        // A summary's numbers aren't numbers as written.
+        self.written &= (1 << base) - 1;
         if let Some(stems) = summary.stems {
             self.stems = usize::from(stems);
         }
-        self.seen = Seen::from_bits(summary.phase);
+        let declared = self.seen.declared() || summary.settles;
+        self.seen = Seen::from_bits(summary.phase, declared);
         let frame = &mut self.frames[self.depth];
+        frame.declares |= summary.declares;
+        frame.settles |= summary.settles;
         frame.hinted |= summary.stems.is_some();
         frame.cleared |= summary.cleared;
         frame.height = frame.height.max(usize::from(summary.height) + 1);
@@ -956,7 +1314,8 @@ impl<'f, 's, O: Outline, M: Marker> Machine<'f, 's, O, M> {
                 // 96 stems and 10 calls deep at the most.
                 let stems = (u8::try_from(self.stems).ok()).filter(|_| frame.hinted);
                 let height = u8::try_from(frame.height).unwrap_or(u8::MAX);
-                let summary = Summary::new(frame.cleared, stems, self.phase(), height);
+                let summary = Summary::new(frame.cleared, stems, self.phase(), height)
+                    .with_stems_order(frame.declares, frame.settles);
                 let entered = frame.hinted.then_some(frame.stems);
                 self.summaries
                     .keep(frame.key, entered, summary, values, budget)?;
@@ -968,6 +1327,8 @@ impl<'f, 's, O: Outline, M: Marker> Machine<'f, 's, O, M> {
         caller.hinted |= frame.hinted;
         caller.cleared |= frame.cleared;
         caller.height = caller.height.max(frame.height + 1);
+        caller.declares |= frame.declares;
+        caller.settles |= frame.settles;
         Ok(())
     }
 
@@ -978,6 +1339,13 @@ impl<'f, 's, O: Outline, M: Marker> Machine<'f, 's, O, M> {
         self.seen.bits() | (u8::from(self.width.is_some()) << 4)
     }
 
+    /// The stems are all declared from here ([`Seen::declared`]): a
+    /// `hintmask` or a moveto was read.
+    fn settle(&mut self) {
+        self.seen.declared = true;
+        self.frames[self.depth].settles = true;
+    }
+
     /// Clears the stack (§4: `|-`), which the running program's run and
     /// every run that made it clear.
     fn clear(&mut self) {
@@ -986,17 +1354,25 @@ impl<'f, 's, O: Outline, M: Marker> Machine<'f, 's, O, M> {
     }
 
     /// [`Refusal::TooLong`] at the first byte of the program at `depth`,
-    /// where it's longer than the cap.
-    fn too_long(&self, depth: usize) -> Result<(), Error> {
+    /// where it's longer than the cap; a fault where the run reads as
+    /// PDFium does, which runs a program of any length.
+    fn too_long<S: Sink<Fault>>(
+        &self,
+        depth: usize,
+        budget: &mut Budget,
+        faults: &mut S,
+    ) -> Result<(), Error> {
         let program = &self.frames[depth].program;
-        match program.len() > self.caps.charstring_bytes {
-            true => Err(self.refuse(
-                program.start(),
-                Refusal::TooLong {
-                    bytes: program.len(),
-                },
-            )),
-            false => Ok(()),
+        if program.len() <= self.caps.charstring_bytes {
+            return Ok(());
+        }
+        let bytes = program.len();
+        let (start, why) = (program.start(), Refusal::TooLong { bytes });
+        match self.mode {
+            Mode::Pdfium => {
+                self.fault(self.place_here(start), Fault::ReadPast(why), budget, faults)
+            }
+            Mode::Analysis | Mode::Drawing => Err(self.refuse(start, why)),
         }
     }
 
@@ -1091,8 +1467,18 @@ impl<'f, 's, O: Outline, M: Marker> Machine<'f, 's, O, M> {
             return Err(self.refuse(at, Refusal::StackOverflow));
         }
         self.stack[self.len] = n;
+        // A number an operator leaves isn't one as written; the run marks
+        // a number its program writes.
+        self.written &= !(1 << self.len);
         self.len += 1;
         Ok(())
+    }
+
+    /// Whether the element `i` below the top, which the caller knows is
+    /// there, is a number written as an integer that no operator has
+    /// touched since.
+    const fn is_written(&self, i: usize) -> bool {
+        self.written >> (self.len - 1 - i) & 1 != 0
     }
 
     /// Pops the top, which the caller knows is there.

@@ -60,6 +60,8 @@ use crate::charstring::Fixed;
 mod draw;
 mod handle;
 
+pub(crate) use handle::component;
+
 #[cfg(test)]
 mod tests;
 
@@ -102,16 +104,21 @@ pub struct Point {
 /// 4. **An operator given a count of arguments its pattern doesn't take**
 ///    ([`Fault::Arguments`](crate::Fault::Arguments), which the reading
 ///    reads past) draws the whole groups its pattern takes, from its first
-///    argument, and nothing for the rest: `rlineto` of five draws two lines
-///    and `rrcurveto` of seven one curve; a moveto moves by its first two
-///    arguments, or its first, and not at all where it hasn't them;
-///    `hhcurveto` and `vvcurveto` take their first argument apart only
-///    where the count is one more than a multiple of four, as their pattern
-///    has it, and `hvcurveto` and `vhcurveto` a fifth for a curve only
-///    where it's the last argument; `rcurveline` draws a curve for each six
-///    and then a line where two more are left; `rlinecurve` a line for each
-///    pair before its last six, and nothing of fewer than six; and a flex
-///    operator given fewer than its count draws nothing.
+///    argument, and nothing for the rest: `rrcurveto` of seven draws one
+///    curve and of five none; a moveto moves by its first two arguments,
+///    or its first; `hhcurveto` and `vvcurveto` take their first argument
+///    apart only where the count is one more than a multiple of four, as
+///    their pattern has it, and `hvcurveto` and `vhcurveto` a fifth for a
+///    curve only where it's the last argument; `rcurveline` draws a curve
+///    for each six and then a line by the two after them; a flex operator
+///    given more than its count draws by its first, and `flex` given
+///    twelve, one fewer than its count, draws nothing. (A count at which
+///    readers part or a renderer draws nothing is refused instead:
+///    [`Refusal::Arguments`](crate::Refusal::Arguments).) A drawing of a
+///    font read as PDFium reads one draws such an operator as PDFium does,
+///    by other arguments for some
+///    ([`Reading::Pdfium`](crate::Reading::Pdfium)); every other rule here
+///    holds of it.
 /// 5. **On an error the path has been told what was drawn before it,** as
 ///    it's told while the charstring runs: then a subpath may be left
 ///    without its `close`, and a caller that wants a whole glyph or none

@@ -651,12 +651,16 @@ fn read_fonts_reads_each_seeds_stems_and_masks_as_the_crate_does() {
     // `get` refuses to take as an index, where §4.5 takes any number's
     // integer part; and a `seac` whose component is a `seac` itself,
     // which read-fonts runs and refuses, nested, where the crate's analysis
-    // of the glyph names its components and its closure refuses them.
+    // of the glyph names its components and its closure refuses them; and
+    // a subroutine's number and an `index`'s element written as a whole
+    // number of the 255 form, which read-fonts' stack keeps as 16.16.
     let expected = [
         "cid-font-dict-no-private glyph 2: no subfont",
         "cid-font-dict-no-private glyph 3: no subfont",
         "charstring-fault-a-get glyph 1: InvalidOperation",
         "charstring-seac-nested glyph 4: LimitExceeded",
+        "outline-pdfium glyph 4: InvalidOperation",
+        "outline-pdfium glyph 5: InvalidOperation",
     ];
     assert_eq!(refused, expected);
 }
@@ -910,10 +914,10 @@ fn read_fonts_draws_each_subset_glyph_as_its_source() {
         ..
     } = drawings;
     assert!(subsets >= 1300, "{subsets} subsets drawn");
-    // The seeds the closure refuses, about 130 a keying, a `seac` among
+    // The seeds the closure refuses, about 150 a keying, a `seac` among
     // them keyed by CIDs and a glyph without a name under a name-keyed
     // font's own keying.
-    assert!(refused <= 440, "{refused} subsets refused");
+    assert!(refused <= 500, "{refused} subsets refused");
     assert!(glyphs >= 6500, "{glyphs} glyphs drawn");
     assert!(commands >= 7000, "{commands} commands drawn");
     // The glyphs read-fonts can't draw in their sources, as the stems'
@@ -1326,8 +1330,14 @@ fn read_fonts_draws_each_seed_as_the_crate_does() {
     // forty-ninth argument, of read-fonts' stack of 513; an operator
     // short of its arguments, a transient element past the 32 and a
     // `return` in a glyph's own program, each read past there; `random`;
-    // and bytes after a call whose subroutine ended the glyph.
+    // bytes after a call whose subroutine ended the glyph; a count of
+    // arguments PDFium draws nothing of the glyph at, and a stem hint or a
+    // mask's arguments after the moveto or a `hintmask`, each read past
+    // there; `index` past the stack; and a `seac` of a code the Standard
+    // Encoding doesn't encode.
     let expected = [
+        "charstring-arguments-refused glyph 1: Arguments { operator: Rlineto, count: 3 }",
+        "charstring-hint-order-refused glyph 1: HintOrder { operator: Hstem }",
         "charstring-reserved-escaped glyph 1: Reserved { escaped: true, code: 38 }",
         "charstring-stack-overflow glyph 1: StackOverflow",
         "charstring-stack-underflow glyph 1: StackUnderflow { operator: Sub }",
@@ -1335,14 +1345,25 @@ fn read_fonts_draws_each_seed_as_the_crate_does() {
         "charstring-return-in-glyph glyph 1: ReturnInGlyph",
         "charstring-random glyph 1: Random",
         "charstring-after-ending-call glyph 1: AfterEndingCall",
+        "outline-refused glyph 1: Arguments { operator: Rlineto, count: 5 }",
+        "outline-refused glyph 2: Arguments { operator: Hflex, count: 6 }",
+        "outline-refused glyph 3: Arguments { operator: Rmoveto, count: 1 }",
+        "outline-refused glyph 4: Arguments { operator: Endchar, count: 2 }",
+        "outline-refused glyph 5: HintOrder { operator: Hstem }",
+        "outline-refused glyph 6: HintOrder { operator: Hintmask }",
+        "outline-refused glyph 7: Arguments { operator: Rlinecurve, count: 7 }",
+        "outline-pdfium glyph 2: OutOfRange { operator: Index }",
+        "outline-pdfium glyph 3: AfterEndingCall",
+        "outline-pdfium-seac glyph 3: SeacCode { code: Fixed(0) }",
     ];
     assert_eq!(ours, expected);
     // What read-fonts refuses that the crate draws: the stems' witness's
     // two, a Font DICT without a Private DICT and a `get` of an element a
     // `get` gave; and each call of a number that isn't a whole one written
     // before it, computed, carried in, or with a fraction, which a drawing
-    // calls by its integer part. (A whole number carried in from the
-    // caller, or copied by `dup`, it calls, and draws as the crate does.)
+    // calls by its integer part, as an `index` takes its element. (A whole
+    // number carried in from the caller, or copied by `dup`, it calls, and
+    // draws as the crate does.)
     let expected = [
         "cid-font-dict-no-private glyph 2: MissingResource",
         "cid-font-dict-no-private glyph 3: MissingResource",
@@ -1353,6 +1374,8 @@ fn read_fonts_draws_each_seed_as_the_crate_does() {
         "charstring-computed-get glyph 1: InvalidOperation",
         "charstring-computed-ifelse glyph 1: InvalidOperation",
         "charstring-fractional-subr glyph 1: InvalidOperation",
+        "outline-pdfium glyph 4: InvalidOperation",
+        "outline-pdfium glyph 5: InvalidOperation",
         "outline-computed glyph 1: InvalidOperation",
         "outline-computed glyph 2: InvalidOperation",
     ];

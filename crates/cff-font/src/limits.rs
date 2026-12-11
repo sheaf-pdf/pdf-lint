@@ -357,6 +357,26 @@ pub const CHARSTRING_BYTES: usize = 65_535;
 /// [`Refusal::TransientIndex`](crate::Refusal::TransientIndex).
 pub const TRANSIENT_ARRAY: usize = 32;
 
+/// How deep PDFium, as of chromium/8152, nests a Type 2 charstring's
+/// subroutine calls, 16, a limit of the third kind, where PDFium stops:
+/// measured, sixteen calls nested are drawn and a seventeenth draws nothing
+/// of the glyph, local calls and global ones alike. A drawing of a font
+/// read as PDFium reads one nests its calls so deep, past [`SUBR_DEPTH`]
+/// with a fault a call
+/// ([`Fault::ReadPast`](crate::Fault::ReadPast)), and refuses a
+/// seventeenth: [`Refusal::TooDeep`](crate::Refusal::TooDeep).
+pub(crate) const PDFIUM_SUBR_DEPTH: usize = 16;
+
+/// The numbers and operators at which PDFium, as of chromium/8152, stops
+/// running a glyph, 20,000,000, a limit of the third kind, where PDFium
+/// stops: measured, a glyph of 19,999,999 is drawn and one of 20,000,000
+/// isn't, each number one and each operator one, through every call. A
+/// drawing of a font read as PDFium reads one refuses a glyph, or a
+/// `seac`'s component, at its 20,000,000th:
+/// [`Refusal::TooManyOperations`](crate::Refusal::TooManyOperations). The
+/// call's work bounds a run whatever this is.
+pub(crate) const PDFIUM_OPERATIONS: u64 = 20_000_000;
+
 /// The most bytes a subset the crate writes may be
 /// ([`Font::subset`](crate::Font::subset)), 2^31 − 1, a limit of the third
 /// kind, where Technical Note #5176 stops: a DICT gives a structure's offset
@@ -390,6 +410,11 @@ pub(crate) struct Caps {
     pub(crate) transient_array: usize,
     /// [`OUTPUT_BYTES`], at most.
     pub(crate) output_bytes: usize,
+    /// [`PDFIUM_SUBR_DEPTH`], at most: a drawing's as PDFium draws, in
+    /// place of `subr_depth`.
+    pub(crate) pdfium_subr_depth: usize,
+    /// [`PDFIUM_OPERATIONS`], at most: a drawing's as PDFium draws.
+    pub(crate) pdfium_operations: u64,
 }
 
 impl Caps {
@@ -402,6 +427,8 @@ impl Caps {
         charstring_bytes: CHARSTRING_BYTES,
         transient_array: TRANSIENT_ARRAY,
         output_bytes: OUTPUT_BYTES,
+        pdfium_subr_depth: PDFIUM_SUBR_DEPTH,
+        pdfium_operations: PDFIUM_OPERATIONS,
     };
 
     /// The caps with `dict_operands` set to `operands`.
@@ -450,6 +477,20 @@ impl Caps {
     #[cfg(any(test, fuzzing))]
     pub(crate) const fn with_output_bytes(mut self, bytes: usize) -> Caps {
         self.output_bytes = bytes;
+        self
+    }
+
+    /// The caps with `pdfium_subr_depth` set to `depth`.
+    #[cfg(any(test, fuzzing))]
+    pub(crate) const fn with_pdfium_subr_depth(mut self, depth: usize) -> Caps {
+        self.pdfium_subr_depth = depth;
+        self
+    }
+
+    /// The caps with `pdfium_operations` set to `operations`.
+    #[cfg(any(test, fuzzing))]
+    pub(crate) const fn with_pdfium_operations(mut self, operations: u64) -> Caps {
+        self.pdfium_operations = operations;
         self
     }
 }
@@ -648,6 +689,11 @@ mod tests {
         assert_eq!(caps.charstring_bytes, 65_535);
         assert_eq!(caps.transient_array, 32);
         assert_eq!(caps.output_bytes, OUTPUT_BYTES);
+        // PDFium's two, measured.
+        assert_eq!(PDFIUM_SUBR_DEPTH, 16);
+        assert_eq!(PDFIUM_OPERATIONS, 20_000_000);
+        assert_eq!(caps.pdfium_subr_depth, 16);
+        assert_eq!(caps.pdfium_operations, 20_000_000);
     }
 
     #[test]

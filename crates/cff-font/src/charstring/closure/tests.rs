@@ -511,15 +511,16 @@ fn a_subroutines_masks_are_read_at_one_width_in_a_closure() {
             N(number),
             Op(call),
             N(0),
-            Op(O::Rmoveto),
+            Op(O::Hmoveto),
             Op(O::Endchar),
         ];
         program(&numbers.chain(tail).collect::<Vec<T>>())
     };
     // `hintmask`, a byte, then `0` or the second byte, and `return`.
     let mask = program(&[Op(O::Hintmask), Raw(vec![0x80, 139]), ret.clone()]);
-    // Two masks of its own: 1 stem's, then 9's.
-    let own: Vec<T> = [Op(O::Hintmask), Raw(vec![0x80])]
+    // Two masks of its own: 1 stem's, then 9's, the first a `cntrmask`,
+    // which stem hints may follow.
+    let own: Vec<T> = [Op(O::Cntrmask), Raw(vec![0x80])]
         .into_iter()
         .chain((0..16).map(N))
         .chain([Op(O::Hstem), Op(O::Hintmask), Raw(vec![0x80, 0]), ret])
@@ -582,7 +583,7 @@ fn a_subroutines_masks_are_read_at_one_width_in_a_closure() {
         refused(&[7], own, place, 1, 2);
     });
     // A glyph's own masks, a byte's then two bytes', read.
-    let tokens: Vec<T> = [N(1), N(2), Op(O::Hstem), Op(O::Hintmask), Raw(vec![0x80])]
+    let tokens: Vec<T> = [N(1), N(2), Op(O::Hstem), Op(O::Cntrmask), Raw(vec![0x80])]
         .into_iter()
         .chain((0..16).map(N))
         .chain([

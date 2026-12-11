@@ -6,6 +6,7 @@ use core::fmt;
 
 use crate::charstring;
 use crate::dict::Operator;
+use crate::error::Refusal;
 use crate::strings::Sid;
 
 /// A departure from Technical Note #5176, or from #5177 in a charstring,
@@ -338,6 +339,28 @@ pub enum Fault {
     /// zero (§4.3). Placed at the mask's last byte.
     #[error("a mask's bits past its stems that aren't zero")]
     MaskBits,
+    /// What the note's reading refuses and PDFium, as of chromium/8152,
+    /// reads past: told by a drawing of a font read as PDFium reads one
+    /// ([`Reading::Pdfium`](crate::Reading::Pdfium), whose docs say how
+    /// each is read on), with the refusal every other run of the glyph
+    /// gives there. A reserved operator
+    /// ([`Refusal::Reserved`](crate::Refusal::Reserved)); `random`
+    /// ([`Refusal::Random`](crate::Refusal::Random)); `index` of an
+    /// element below the stack and `roll` of a count below 0
+    /// ([`Refusal::OutOfRange`](crate::Refusal::OutOfRange)); a call
+    /// nested past ten deep ([`Refusal::TooDeep`](crate::Refusal::TooDeep));
+    /// a program past 65,535 bytes
+    /// ([`Refusal::TooLong`](crate::Refusal::TooLong)); a mask its
+    /// program's end cuts short
+    /// ([`Refusal::Truncated`](crate::Refusal::Truncated)); bytes after a
+    /// call whose subroutine ended the glyph
+    /// ([`Refusal::AfterEndingCall`](crate::Refusal::AfterEndingCall)); and
+    /// a `seac`'s code the Standard Encoding doesn't encode, or one in a
+    /// CIDFont ([`Refusal::SeacCode`](crate::Refusal::SeacCode),
+    /// [`Refusal::SeacInCidFont`](crate::Refusal::SeacInCidFont)). Placed
+    /// where the refusal is.
+    #[error("read past as PDFium reads it: {0}")]
+    ReadPast(Refusal),
     /// A coordinate of a glyph's outline past what a 16.16 number holds: a
     /// sum of the path's numbers (§4.1), or of a point and a `seac`'s
     /// accent's offset (Appendix C), that wraps, as a
@@ -636,11 +659,12 @@ mod tests {
             Fault::MaskWithoutStems => 41,
             Fault::MaskBits => 42,
             Fault::Coordinate => 43,
+            Fault::ReadPast(_) => 44,
         }
     }
 
     /// How many [`variant`] numbers.
-    const FAULTS: usize = 44;
+    const FAULTS: usize = 45;
 
     /// Each fault, made by a fixture of its own, at the place the builder
     /// says: the set's read, then its first font's where the fixture is a
@@ -1078,13 +1102,13 @@ mod tests {
                     n(1),
                     n(2),
                     n(3),
-                    op(O::Rlineto),
+                    op(O::Hmoveto),
                     op(O::Endchar),
                 ],
                 vec![(
                     6,
                     Fault::Arguments {
-                        operator: O::Rlineto,
+                        operator: O::Hmoveto,
                         count: 3,
                     },
                 )],
@@ -1097,7 +1121,7 @@ mod tests {
                 vec![
                     n(0),
                     n(0),
-                    op(O::Rmoveto),
+                    op(O::Vstem),
                     n(1),
                     n(2),
                     op(O::Hstem),
@@ -1156,6 +1180,29 @@ mod tests {
         let place = Place::new(Structure::CharStringsIndex, at).with_glyph(1);
         assert_eq!(faults, [(place, Fault::Coordinate)]);
         made_each[variant(&Fault::Coordinate)] = true;
+
+        // A drawing's as PDFium draws: `random`, which every other run
+        // refuses, read past at its operator, six bytes into glyph 1.
+        let random = [
+            n(0),
+            n(0),
+            op(O::Rmoveto),
+            op(O::Random),
+            n(0),
+            op(O::Rlineto),
+        ];
+        let (data, at) = glyph(&[&random[..], &[op(O::Endchar)]].concat());
+        let mut budget = crate::Budget::default();
+        let set = crate::FontSet::read(&data, &mut budget, ()).unwrap();
+        let font = set.font_as(0, crate::Reading::Pdfium, &mut budget, ());
+        let mut faults = Vec::new();
+        (font.unwrap())
+            .outline(1, &mut Unseen, &mut budget, &mut faults)
+            .unwrap();
+        let place = Place::new(Structure::CharStringsIndex, at + 3).with_glyph(1);
+        let made = Fault::ReadPast(Refusal::Random);
+        assert_eq!(faults, [(place, made)]);
+        made_each[variant(&made)] = true;
         assert_eq!(made_each, [true; FAULTS]);
     }
 

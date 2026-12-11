@@ -297,11 +297,35 @@ fn refusal(why: &Refusal) -> usize {
         Refusal::MaskWidths { .. } => 17,
         Refusal::Random => 18,
         Refusal::AfterEndingCall => 19,
+        Refusal::Arguments { .. } => 20,
+        Refusal::HintOrder { .. } => 21,
+        Refusal::Operand { .. } => 22,
+        Refusal::TooManyOperations => 23,
     }
 }
 
 /// How many [`refusal`] numbers.
-const REFUSALS: usize = 20;
+const REFUSALS: usize = 24;
+
+/// A path that keeps nothing of what it's told.
+struct Untold;
+
+impl crate::Path for Untold {
+    fn move_to(&mut self, _: crate::Point) {}
+    fn line_to(&mut self, _: crate::Point) {}
+    fn curve_to(&mut self, _: crate::Point, _: crate::Point, _: crate::Point) {}
+    fn close(&mut self) {}
+}
+
+/// Glyph `gid` of `built`'s font, read as PDFium reads one, drawn under
+/// `caps`: the error it's refused by.
+fn undrawn(built: &FontAt, gid: u16, caps: Caps) -> Option<Error> {
+    let mut budget = Budget::default();
+    let set = FontSet::read_with(&built.data, caps, &mut budget, ()).unwrap();
+    let font = set.font_as(0, crate::Reading::Pdfium, &mut budget, ());
+    let drawn = font.unwrap().outline(gid, &mut Untold, &mut budget, ());
+    drawn.err()
+}
 
 /// `count` numbers, 0 up, each one byte.
 fn numbers(count: i32) -> Vec<T> {
@@ -490,6 +514,20 @@ fn every_refusal_is_made_at_its_place() {
         refused(1, None, in_glyph(&named, 1, 4), why),
     );
 
+    // A count PDFium draws nothing of the glyph at, an odd `rlineto`'s,
+    // and a stem hint after the moveto, which PDFium doesn't count: each
+    // analysis's, at its operator.
+    let tokens = [&numbers(2)[..], &[Op(O::Rmoveto)], &numbers(3)].concat();
+    let odd = glyph_only(&[&tokens[..], &[Op(O::Rlineto), Op(O::Endchar)]].concat());
+    let why = Refusal::Arguments {
+        operator: O::Rlineto,
+        count: 3,
+    };
+    made(&odd, default, refused(1, None, in_glyph(&odd, 1, 6), why));
+    let late = glyph_only(&[&tokens[..5], &[Op(O::Hstem), Op(O::Endchar)]].concat());
+    let why = Refusal::HintOrder { operator: O::Hstem };
+    made(&late, default, refused(1, None, in_glyph(&late, 1, 5), why));
+
     // The closure's: a component, glyph 2, `exclam`, code 33, a `seac`
     // itself, refused at glyph 1's `endchar`; and a subroutine whose mask
     // glyph 1 reads at 1 byte, 1 stem, and glyph 2 at 2, 9 stems.
@@ -536,6 +574,46 @@ fn every_refusal_is_made_at_its_place() {
     let why = Refusal::MaskWidths { first: 1, then: 2 };
     let expected = refused(2, subr, in_local(&widths, 0, 0, 2), why).unwrap_err();
     made_each[made_by_closure(&widths, &[1, 2], expected)] = true;
+
+    // A drawing's as PDFium draws, alone: a subroutine's number of the 255
+    // form, and a glyph of as many numbers and operators as the cap, here
+    // four, refused at its fourth. Each a glyph PDFium draws nothing of.
+    let made_by_drawing = |built: &FontAt, caps: Caps, expected: Result<Glyph, Error>| {
+        let Err(Error::Charstring {
+            glyph,
+            subr,
+            place,
+            why,
+        }) = expected
+        else {
+            panic!("{expected:?}");
+        };
+        let expected = Error::Undrawn {
+            glyph,
+            subr,
+            place,
+            why,
+        };
+        assert_eq!(undrawn(built, 1, caps), Some(expected));
+        refusal(&why)
+    };
+    let tokens = [Bits(-107 << 16), Op(O::Callsubr), Op(O::Endchar)];
+    let operand = font(&tokens, &[&[Op(O::Return)]], &[]);
+    let why = Refusal::Operand {
+        operator: O::Callsubr,
+    };
+    let expected = refused(1, None, in_glyph(&operand, 1, 5), why);
+    made_each[made_by_drawing(&operand, default, expected)] = true;
+    let tokens = [&numbers(2)[..], &[Op(O::Rmoveto), Op(O::Endchar)]].concat();
+    let counted = glyph_only(&tokens);
+    let why = Refusal::TooManyOperations;
+    let expected = refused(1, None, in_glyph(&counted, 1, 3), why);
+    let four = default.with_pdfium_operations(4);
+    made_each[made_by_drawing(&counted, four, expected)] = true;
+    assert_eq!(
+        undrawn(&counted, 1, default.with_pdfium_operations(5)),
+        None
+    );
 
     assert_eq!(made_each, [true; REFUSALS]);
 }
@@ -761,8 +839,10 @@ fn a_program_ends_at_its_last_operator_or_its_last_byte() {
 }
 
 /// Each hint operator declares half its arguments' stems, rounded down; a
-/// mask its arguments' as `vstem`s, the first and every later one, and is a
-/// bit a stem, no byte for none; `dotsection` leaves the stack.
+/// mask its arguments' as `vstem`s, the first and each `cntrmask` before a
+/// `hintmask` (one after a `hintmask` or a moveto, which PDFium reads no
+/// byte of, is refused), and is a bit a stem, no byte for none;
+/// `dotsection` leaves the stack.
 #[test]
 fn hints_count_stems_and_masks_are_a_bit_each() {
     let stems = |tokens: &[T]| analyse(&font(tokens, &[], &[]), 1).0;
@@ -782,11 +862,11 @@ fn hints_count_stems_and_masks_are_a_bit_each() {
         end.clone(),
     ];
     assert_eq!(stems(&tokens), glyph(1, 2));
-    // A mask's arguments are stems, at the first mask and a later one: nine
-    // stems make the next mask two bytes.
+    // A mask's arguments are stems, at the first mask and a later one
+    // before any `hintmask`: nine stems make the next mask two bytes.
     let eight = [
         &numbers(16)[..],
-        &[Op(O::Hstemhm), Op(O::Hintmask), Raw(vec![0xFF])],
+        &[Op(O::Hstemhm), Op(O::Cntrmask), Raw(vec![0xFF])],
     ]
     .concat();
     let later = [
@@ -796,6 +876,25 @@ fn hints_count_stems_and_masks_are_a_bit_each() {
     ]
     .concat();
     assert_eq!(stems(&later), glyph(1, 9));
+    // After a `hintmask`, or a moveto, a mask's two arguments are refused.
+    let first = [&numbers(16)[..], &[Op(O::Hstemhm)]].concat();
+    for declared in [
+        vec![Op(O::Hintmask), Raw(vec![0xFF])],
+        vec![N(0), Op(O::Hmoveto)],
+    ] {
+        for operator in [O::Hintmask, O::Cntrmask] {
+            let mask = [N(1), N(2), Op(operator), Raw(vec![0xFF, 0x80]), end.clone()];
+            let tokens = [&first[..], &declared, &mask].concat();
+            let built = font(&tokens, &[], &[]);
+            let place = in_glyph(&built, 1, 17 + 2 + 2);
+            let why = Refusal::HintOrder { operator };
+            assert_eq!(analyse(&built, 1).0, refused(1, None, place, why));
+            // One argument is no stem, and the mask is read at its length.
+            let mask = [N(1), Op(operator), Raw(vec![0xFF]), end.clone()];
+            let tokens = [&first[..], &declared, &mask].concat();
+            assert_eq!(stems(&tokens), glyph(1, 8));
+        }
+    }
     let implicit = [N(1), N(2), Op(O::Hintmask), Raw(vec![0x80]), end.clone()];
     assert_eq!(stems(&implicit), glyph(1, 1));
     // A mask of no stems reads no byte.
@@ -812,7 +911,7 @@ fn hints_count_stems_and_masks_are_a_bit_each() {
     let tokens = [N(1), N(2), Op(O::Dotsection), Op(O::Hstem), end.clone()];
     assert_eq!(stems(&tokens), glyph(1, 1));
     // A path operator clears the stack.
-    let tokens = [N(1), N(2), Op(O::Rmoveto), Op(O::Hstem), end];
+    let tokens = [N(1), N(2), Op(O::Rlineto), Op(O::Hstem), end];
     assert_eq!(stems(&tokens), glyph(1, 0));
 }
 
@@ -1121,49 +1220,54 @@ const fn arguments(operator: Operator, count: u8) -> Fault {
 }
 
 /// Each stack-clearing operator's counts of arguments (§§4.1-4.3), each
-/// read with no fault, and the counts beside them each faulted at the
+/// read with no fault; the counts beside them each faulted at the
 /// operator, the stack cleared all the same (the `endchar` after it given
-/// none), a hint operator's stems counted all the same: after a moveto for
-/// a path operator and `endchar`, and after a `hstemhm` for a hint operator
-/// and a mask, so that the width is decided, given none, before it.
+/// none), a hint operator's stems counted all the same; and the counts
+/// PDFium draws nothing of the glyph at, each refused at the operator:
+/// after a moveto for a path operator and `endchar`, and after a `hstemhm`
+/// for a hint operator and a mask, so that the width is decided, given
+/// none, before it.
 #[test]
-fn each_operator_takes_its_patterns_counts_and_faults_another() {
+fn each_operator_takes_its_patterns_counts_and_faults_or_refuses_another() {
     use O::*;
-    let lines: &[(Operator, &[u8], &[u8])] = &[
-        (Rmoveto, &[2], &[0, 1, 3, 4]),
-        (Hmoveto, &[1], &[0, 2]),
-        (Vmoveto, &[1], &[0, 2]),
-        (Rlineto, &[2, 4, 6], &[0, 1, 3, 5]),
-        (Hlineto, &[1, 2, 3, 4], &[0]),
-        (Vlineto, &[1, 2, 3, 4], &[0]),
-        (Rrcurveto, &[6, 12, 18], &[0, 5, 7, 11, 13]),
-        (Hhcurveto, &[4, 5, 8, 9, 12, 13], &[0, 1, 2, 3, 6, 7, 10]),
-        (Vvcurveto, &[4, 5, 8, 9, 12, 13], &[0, 1, 2, 3, 6, 7, 10]),
+    type Line<'a> = (Operator, &'a [u8], &'a [u8], &'a [u8]);
+    let lines: &[Line] = &[
+        (Rmoveto, &[2], &[3, 4], &[0, 1]),
+        (Hmoveto, &[1], &[2], &[0]),
+        (Vmoveto, &[1], &[2], &[0]),
+        (Rlineto, &[2, 4, 6], &[0], &[1, 3, 5]),
+        (Hlineto, &[1, 2, 3, 4], &[0], &[]),
+        (Vlineto, &[1, 2, 3, 4], &[0], &[]),
+        (Rrcurveto, &[6, 12, 18], &[0, 5, 7, 11, 13], &[]),
+        (Hhcurveto, &[4, 5, 8, 9, 12, 13], &[0, 2, 3, 6, 7, 10], &[1]),
+        (Vvcurveto, &[4, 5, 8, 9, 12, 13], &[0, 2, 3, 6, 7, 10], &[1]),
         (
             Hvcurveto,
             &[4, 5, 8, 9, 12, 13, 16, 17, 20, 21],
-            &[0, 1, 2, 3, 6, 7, 10, 11, 14, 15, 18, 19],
+            &[0, 2, 3, 6, 7, 10, 11, 14, 15, 18, 19],
+            &[1],
         ),
         (
             Vhcurveto,
             &[4, 5, 8, 9, 12, 13, 16, 17, 20, 21],
-            &[0, 1, 2, 3, 6, 7, 10, 11, 14, 15, 18, 19],
+            &[0, 2, 3, 6, 7, 10, 11, 14, 15, 18, 19],
+            &[1],
         ),
-        (Rcurveline, &[8, 14, 20], &[0, 2, 6, 7, 9, 13, 15]),
-        (Rlinecurve, &[8, 10, 12], &[0, 2, 4, 6, 7, 9, 11]),
-        (Hflex, &[7], &[6, 8]),
-        (Flex, &[13], &[12, 14]),
-        (Hflex1, &[9], &[8, 10]),
-        (Flex1, &[11], &[10, 12]),
-        (Endchar, &[0, 4], &[1, 2, 3, 5, 6]),
-        (Hstem, &[2, 4, 6], &[0, 1, 3, 5]),
-        (Vstem, &[2, 4, 6], &[0, 1, 3, 5]),
-        (Hstemhm, &[2, 4, 6], &[0, 1, 3, 5]),
-        (Vstemhm, &[2, 4, 6], &[0, 1, 3, 5]),
-        (Hintmask, &[0, 2, 4], &[1, 3, 5]),
-        (Cntrmask, &[0, 2, 4], &[1, 3, 5]),
+        (Rcurveline, &[8, 14, 20], &[2, 9, 15], &[0, 1, 6, 7, 12, 13]),
+        (Rlinecurve, &[8, 10, 12], &[0, 6], &[1, 2, 4, 5, 7, 9, 11]),
+        (Hflex, &[7], &[8], &[0, 6]),
+        (Flex, &[13], &[12, 14], &[0, 11]),
+        (Hflex1, &[9], &[10], &[0, 8]),
+        (Flex1, &[11], &[12], &[0, 10]),
+        (Endchar, &[0, 4], &[1, 5, 6], &[2, 3]),
+        (Hstem, &[2, 4, 6], &[0, 1, 3, 5], &[]),
+        (Vstem, &[2, 4, 6], &[0, 1, 3, 5], &[]),
+        (Hstemhm, &[2, 4, 6], &[0, 1, 3, 5], &[]),
+        (Vstemhm, &[2, 4, 6], &[0, 1, 3, 5], &[]),
+        (Hintmask, &[0, 2, 4], &[1, 3, 5], &[]),
+        (Cntrmask, &[0, 2, 4], &[1, 3, 5], &[]),
     ];
-    for &(operator, read, faulted) in lines {
+    for &(operator, read, faulted, refusals) in lines {
         let hint = matches!(
             operator,
             Hstem | Vstem | Hstemhm | Vstemhm | Hintmask | Cntrmask
@@ -1172,6 +1276,17 @@ fn each_operator_takes_its_patterns_counts_and_faults_another() {
             true => [N(1), N(2), Op(Hstemhm)],
             false => [N(0), N(0), Op(Rmoveto)],
         };
+        for &count in refusals {
+            let numbers = numbers(i32::from(count));
+            let tokens = [&first[..], &numbers, &[Op(operator), Op(Endchar)]].concat();
+            let built = font(&tokens, &[], &[]);
+            let place = in_glyph(&built, 1, 3 + usize::from(count));
+            let why = Refusal::Arguments { operator, count };
+            let (glyph_read, _, made) = analyse_heard(&built, 1);
+            assert_eq!(made, [], "{operator} given {count}");
+            let expected = refused(1, None, place, why);
+            assert_eq!(glyph_read, expected, "{operator} given {count}");
+        }
         for (&count, faults) in read
             .iter()
             .map(|c| (c, false))
@@ -1273,22 +1388,18 @@ fn only_the_first_of_note_4s_operators_decides_the_width() {
     for count in [2, 3] {
         let tokens = [
             &numbers(count)[..],
-            &[Op(Rlineto), N(9), N(5), Op(Hmoveto), N(4), Op(Endchar)],
+            &[Op(Hlineto), N(9), N(5), Op(Hmoveto), N(4), Op(Endchar)],
         ]
         .concat();
         let built = font(&tokens, &[], &[]);
-        let rlineto = in_glyph(&built, 1, at(&tokens, usize::try_from(count).unwrap()));
+        let hlineto = in_glyph(&built, 1, at(&tokens, usize::try_from(count).unwrap()));
         let endchar = in_glyph(&built, 1, at(&tokens, tokens.len() - 1));
-        let mut faults = vec![(rlineto, Fault::NoMoveto)];
-        if count == 3 {
-            faults.push((rlineto, arguments(Rlineto, 3)));
-        }
-        faults.push((endchar, arguments(Endchar, 1)));
+        let faults = vec![(hlineto, Fault::NoMoveto), (endchar, arguments(Endchar, 1))];
         let (read, heard, made) = analyse_heard(&built, 1);
         assert_eq!((read, made), (stated(1, 0, int(9)), faults), "{count}");
         let all: Vec<i16> = (0..i16::try_from(count).unwrap()).collect();
         let expected = [
-            told(Rlineto, &all),
+            told(Hlineto, &all),
             told(Hmoveto, &[5]),
             told(Endchar, &[4]),
         ];
@@ -1321,9 +1432,10 @@ fn a_width_is_given_across_a_call() {
 /// Appendix C's `seac`, each read, the second naming its components; given
 /// either after the width is decided, faulted, and given more than four, a
 /// width aside or none, faulted with its last four read as a `seac`'s, as
-/// other readers read them. A glyph that ends without `endchar` ends as at
-/// one, the stack its arguments: a width, or a count faulted one past its
-/// last byte.
+/// other readers read them; given two or three, of which PDFium draws
+/// nothing, refused. A glyph that ends without `endchar` ends as at one,
+/// the stack its arguments: a width, or a count faulted one past its last
+/// byte.
 #[test]
 fn endchar_is_given_a_width_and_four_or_none() {
     use O::*;
@@ -1342,7 +1454,6 @@ fn endchar_is_given_a_width_and_four_or_none() {
     let moved = [N(0), N(0), Op(Rmoveto)];
     for (before, given, components) in [
         (&moved[..], &[N(1)][..], false),
-        (&moved[..], &[N(5), N(32), N(32)][..], false),
         (&moved[..], &[N(9), N(1), N(2), N(32), N(32)][..], true),
         (&[][..], &[N(9), N(8), N(1), N(2), N(32), N(32)][..], true),
     ] {
@@ -1357,6 +1468,23 @@ fn endchar_is_given_a_width_and_four_or_none() {
         };
         let (read, _, analysed) = analyse_heard(&built, 1);
         assert_eq!((read, analysed), (expected, faults), "{given:?}");
+    }
+    // Two or three, the glyph's first operator, a width among them, or
+    // after a moveto.
+    for (before, given) in [
+        (&[][..], &[N(5), N(32)][..]),
+        (&[][..], &[N(5), N(32), N(32)][..]),
+        (&moved[..], &[N(32), N(32)][..]),
+        (&moved[..], &[N(5), N(32), N(32)][..]),
+    ] {
+        let tokens = [before, given, &[Op(Endchar)]].concat();
+        let built = font(&tokens, &[], &[]);
+        let place = in_glyph(&built, 1, at(&tokens, tokens.len() - 1));
+        let count = u8::try_from(given.len()).unwrap();
+        let operator = Endchar;
+        let why = Refusal::Arguments { operator, count };
+        let (read, _, analysed) = analyse_heard(&built, 1);
+        assert_eq!((read, analysed), (refused(1, None, place, why), vec![]));
     }
 
     // No `endchar`: its stack a width, and a count faulted.
@@ -1419,21 +1547,39 @@ fn a_width_is_of_the_glyphs_private_dict() {
 
 /// §3.1's order: the stem hints before any mask or path operator, the
 /// horizontal before the vertical, and a mask's implicit `vstem`s at the
-/// first mask before any path; each out of it faulted at its operator, its
-/// stems declared all the same. A mask without arguments after a path, or
-/// after another mask, is in order.
+/// first mask before any path. Out of it where PDFium counts the stems as
+/// the note does, before any `hintmask` or moveto, each is faulted at its
+/// operator, its stems declared all the same; a stem hint operator after a
+/// `hintmask` or a moveto, which PDFium counts no stem of, is refused. A
+/// mask without arguments after a path, or after another mask, is in order.
 #[test]
-fn hints_out_of_order_are_faulted() {
+fn hints_out_of_order_are_faulted_or_refused() {
     use O::*;
     let mask = |bits: u8| Raw(vec![bits]);
+    // Refused: a stem after a `hintmask`, and after a moveto.
+    let declared = [
+        vec![N(1), N(2), Op(Hstemhm), Op(Hintmask), mask(0x80)],
+        vec![N(0), N(0), Op(Rmoveto)],
+        vec![N(0), Op(Vmoveto)],
+    ];
+    for before in declared {
+        for operator in [Hstem, Vstem, Hstemhm, Vstemhm] {
+            let tokens = [&before[..], &[N(3), N(4), Op(operator), Op(Endchar)]].concat();
+            let built = font(&tokens, &[], &[]);
+            let place = in_glyph(&built, 1, at(&tokens, tokens.len() - 2));
+            let why = Refusal::HintOrder { operator };
+            let (read, _, faults) = analyse_heard(&built, 1);
+            assert_eq!((read, faults), (refused(1, None, place, why), vec![]));
+        }
+    }
     let cases: Vec<(Vec<T>, Option<Operator>, usize)> = vec![
-        // A stem after a mask, and after a path operator.
+        // A stem after a `cntrmask`.
         (
             vec![
                 N(1),
                 N(2),
                 Op(Hstemhm),
-                Op(Hintmask),
+                Op(Cntrmask),
                 mask(0x80),
                 N(3),
                 N(4),
@@ -1441,11 +1587,6 @@ fn hints_out_of_order_are_faulted() {
             ],
             Some(Vstem),
             2,
-        ),
-        (
-            vec![N(0), N(0), Op(Rmoveto), N(1), N(2), Op(Hstem)],
-            Some(Hstem),
-            1,
         ),
         // The horizontal after the vertical.
         (
@@ -1458,13 +1599,13 @@ fn hints_out_of_order_are_faulted() {
             Some(Hstemhm),
             2,
         ),
-        // A later mask's arguments, after a mask and after a path.
+        // A later mask's arguments, after a `cntrmask`.
         (
             vec![
                 N(1),
                 N(2),
                 Op(Hstemhm),
-                Op(Hintmask),
+                Op(Cntrmask),
                 mask(0x80),
                 N(3),
                 N(4),
@@ -1479,9 +1620,8 @@ fn hints_out_of_order_are_faulted() {
                 N(1),
                 N(2),
                 Op(Hstemhm),
-                N(0),
-                N(0),
-                Op(Rmoveto),
+                Op(Cntrmask),
+                mask(0x80),
                 N(3),
                 N(4),
                 Op(Hintmask),
@@ -1541,7 +1681,8 @@ fn hints_out_of_order_are_faulted() {
 /// A path operator before the glyph's first moveto is faulted at it, in a
 /// subroutine too: each of §4.1's but the movetos, given a count it takes,
 /// and given one more, which isn't a width: none of them decides it, so the
-/// `endchar` after it, given one, does.
+/// `endchar` after it, given one, does. (One more of `rlineto`'s or
+/// `rlinecurve`'s is a count the glyph is refused at.)
 #[test]
 fn a_path_before_the_first_moveto_is_faulted() {
     use O::*;
@@ -1566,11 +1707,21 @@ fn a_path_before_the_first_moveto_is_faulted() {
             let tokens = [&numbers(count)[..], &[Op(operator), N(9), Op(Endchar)]].concat();
             let built = font(&tokens, &[], &[]);
             let place = in_glyph(&built, 1, at(&tokens, usize::try_from(count).unwrap()));
+            let (read, _, made) = analyse_heard(&built, 1);
+            // One more of `rlineto`'s or `rlinecurve`'s is an odd count,
+            // which PDFium draws nothing of: refused before anything's
+            // told.
+            if faulted && matches!(operator, Rlineto | Rlinecurve) {
+                let count = u8::try_from(count).unwrap();
+                let why = Refusal::Arguments { operator, count };
+                let expected = refused(1, None, place, why);
+                assert_eq!((read, made), (expected, vec![]), "{operator} {count}");
+                continue;
+            }
             let mut faults = vec![(place, Fault::NoMoveto)];
             if faulted {
                 faults.push((place, arguments(operator, u8::try_from(count).unwrap())));
             }
-            let (read, _, made) = analyse_heard(&built, 1);
             assert_eq!(
                 (read, made),
                 (stated(1, 0, int(9)), faults),

@@ -13,7 +13,7 @@ use crate::charstring::{Glyph, Heard, Operator as O, Recording};
 use crate::fixture::charstring::{T, tokens};
 use crate::limits::Caps;
 use crate::{Budget, Error, Exhausted, Fault, Font, FontSet, Limits, Path, Place, Point, Refusal};
-use crate::{Outlines, Sink, Structure};
+use crate::{Outlines, Reading, Sink, Structure};
 
 /// The work the outline body gives the glyphs it draws of one font under
 /// one caps, all of them together: each is drawn under what's left, and
@@ -24,17 +24,19 @@ use crate::{Outlines, Sink, Structure};
 /// three sinks, through the font's handle, at the work it took and one
 /// unit short, and once by a listener that keeps what it hears), and once
 /// more through the handle over the data with a byte changed, under this
-/// work again; so its work is at most thirty-two times this, past the font
-/// set's and its fonts' reads.
+/// work again; and each font read as PDFium reads one too, under each of
+/// the two caps, each glyph at most seven times over (the same six and
+/// once by the note's reading); so its work is at most sixty times this,
+/// past the font set's and its fonts' reads.
 ///
 /// It's set by the time an input made to spend it all takes in the
 /// fuzzer's build, beside the charstring bodies the same target runs, whose
 /// own worst is some 1.1 s
 /// ([`CHARSTRINGS_WORK`](super::CHARSTRINGS_WORK)): a subroutine DAG whose
 /// leaf computes, a glyph calling it refused at this work in every pass,
-/// takes some 0.22 s in this body, read as a font set or cut as programs,
+/// takes some 0.5 s in this body, read as a font set or cut as programs,
 /// past the 0.6 s and 0.7 s of theirs; and one whose leaf draws, refused
-/// the same, some 0.11 s.
+/// the same, some 0.2 s.
 pub const OUTLINES_WORK: u64 = 1 << 15;
 
 /// How many glyphs of a font set's first font the body draws, from a GID
@@ -83,6 +85,13 @@ pub struct Drew {
     /// Those of them refused short of the work, at a charge of more than
     /// the units left (a number of two bytes or more).
     pub short: u64,
+    /// Glyphs drawn whole as PDFium draws, of a font read as PDFium reads
+    /// one.
+    pub pdfium: u64,
+    /// Those of them the note's reading refuses, or draws another path of.
+    pub parted: u64,
+    /// Glyphs PDFium draws nothing of ([`Error::Undrawn`]).
+    pub undrawn: u64,
     /// Each kind of refusal met under the default caps.
     pub refusals: Vec<Discriminant<Refusal>>,
     /// Each kind of refusal met under the caps the input chose.
@@ -106,6 +115,9 @@ impl Drew {
         self.gone += other.gone;
         self.exhausted += other.exhausted;
         self.short += other.short;
+        self.pdfium += other.pdfium;
+        self.parted += other.parted;
+        self.undrawn += other.undrawn;
         for (all, more) in [
             (&mut self.refusals, &other.refusals),
             (&mut self.capped, &other.capped),
@@ -534,6 +546,105 @@ fn glyph(
     Some(used)
 }
 
+/// What the body holds of the drawings of `gids` as PDFium draws them:
+/// `font` is `strict`'s font read as PDFium reads one
+/// ([`Reading::Pdfium`]), from `data`. Each glyph is drawn under what's
+/// left of [`OUTLINES_WORK`], up to and with the first its work refuses:
+/// it holds what [`drawing`] holds of any drawing (the path's first three
+/// rules, each `move_to` closed where the glyph is drawn whole, the calls
+/// no more than the work, no memory); the same glyph, path and work
+/// whatever hears its faults, the faults no more than the work and each
+/// placed with a glyph inside the data; the same through the font's
+/// handle; at the work it took the same, and one unit short refused; its
+/// error one such a drawing gives, a glyph PDFium draws nothing of
+/// ([`Error::Undrawn`]) or a number its program's end cuts
+/// ([`Refusal::Truncated`]); and the glyph's analysis the same glyph or
+/// error, the same faults and the same work as `strict`'s, as an analysis
+/// is the note's whatever the font's reading.
+fn as_pdfium(
+    font: &Font<'_>,
+    strict: &Font<'_>,
+    gids: impl Iterator<Item = u16>,
+    data: &[u8],
+    drew: &mut Drew,
+) {
+    assert_eq!(font.reading(), Reading::Pdfium);
+    let mut held = Budget::default();
+    let outlines = font.outlines(&mut held);
+    let outlines = outlines.expect("the default limits hold a handle");
+    assert_eq!(outlines.reading(), Reading::Pdfium);
+    let mut left = OUTLINES_WORK;
+    for gid in gids {
+        let limits = Limits::DEFAULT.with_work(left);
+        let (quiet, path, used) = draw(font, gid, limits, ());
+        let mut first: Option<(Place, Fault)> = None;
+        let one = draw(font, gid, limits, &mut first);
+        assert_eq!(one, (quiet.clone(), path, used), "the sink moved it");
+        let mut every: Vec<(Place, Fault)> = Vec::new();
+        let all = draw(font, gid, limits, &mut every);
+        assert_eq!(all, (quiet.clone(), path, used), "the sink moved it");
+        assert_eq!(first, every.first().copied());
+        assert!(every.len() as u64 <= used, "{} faults", every.len());
+        for (place, _) in &every {
+            assert!(place.glyph.is_some(), "{place:?}");
+            assert!(place.offset <= data.len(), "{place:?}");
+        }
+        let mut kept: Vec<(Place, Fault)> = Vec::new();
+        let again = draw_kept(&outlines, data, gid, limits, &mut kept);
+        assert_eq!(again, all, "the handle drew another");
+        assert_eq!(kept, every, "the handle told other faults");
+
+        let (exact, told, spent) = draw(font, gid, limits.with_work(used), ());
+        assert_eq!((told, spent), (path, used));
+        let exhausted = |drawn: &Result<Glyph, Error>| matches!(drawn, Err(Error::Exhausted(_)));
+        assert!(exact == quiet || (exhausted(&exact) && exhausted(&quiet)));
+        if used > 0 {
+            let (short, told, _) = draw(font, gid, limits.with_work(used - 1), ());
+            assert!(exhausted(&short), "{short:?}");
+            assert!(told.calls() <= path.calls());
+        }
+
+        // The analysis is the note's under either reading.
+        let analysed = |font: &Font<'_>| {
+            let mut budget = Budget::new(limits);
+            let mut faults: Vec<(Place, Fault)> = Vec::new();
+            let glyph = font.glyph(gid, &mut budget, &mut faults);
+            (glyph, faults, budget.work_used())
+        };
+        assert_eq!(analysed(font), analysed(strict), "the reading moved it");
+
+        match &quiet {
+            Ok(glyph) => {
+                assert_eq!(glyph.gid(), gid);
+                drew.pdfium += 1;
+                let (noted, by_note, _) = draw(strict, gid, limits, ());
+                drew.parted += u64::from(noted.is_err() || by_note != path);
+            }
+            Err(Error::Exhausted(_)) => {
+                drew.exhausted += 1;
+                break;
+            }
+            // The glyph's own, or a `seac`'s component's.
+            Err(Error::Undrawn { glyph, place, .. }) => {
+                assert_eq!(place.glyph, Some(*glyph));
+                assert!(place.offset <= data.len(), "{place:?}");
+                drew.undrawn += 1;
+            }
+            Err(Error::Charstring {
+                glyph, place, why, ..
+            }) => {
+                assert_eq!(*why, Refusal::Truncated);
+                assert_eq!(place.glyph, Some(*glyph));
+            }
+            Err(Error::CharstringType { found }) => assert_eq!(*found, font.charstring_type()),
+            Err(error) => panic!("{error:?}"),
+        }
+        left -= used;
+    }
+    outlines.release(&mut held);
+    assert_eq!(held.working_used(), 0, "a handle's memory given back");
+}
+
 /// The body's drawing of `gids` of `font`, read from `data` under the
 /// caps the input chose where `capped`, each under what's left of
 /// [`OUTLINES_WORK`], up to and with the first its work refuses; and of
@@ -698,6 +809,14 @@ fn other(
 /// run's; and under the caps the input chose, the glyph and the path the
 /// default caps drew, where both drew it.
 ///
+/// Of each font read as PDFium reads one, under the default caps and
+/// under the caps the input chose, PDFium's two limits among them
+/// ([`Reading::Pdfium`]): each glyph's drawing, as PDFium draws, keeps the
+/// same promises of its path, its sinks, its handle, its work and its
+/// memory; its error is a glyph PDFium draws nothing of
+/// ([`Error::Undrawn`]) or a number its program's end cuts; and its
+/// analysis is the note's reading's, glyph, faults and work.
+///
 /// Of each font's handle ([`Font::outlines`]): it says of the font what
 /// the font says; it charges the memory it holds and gives it back; each
 /// glyph drawn through it over the font's data is the font's drawing, the
@@ -728,7 +847,21 @@ pub fn outlines(data: &[u8]) -> Drew {
             let count = font.glyph_count();
             let gids = (0..GLYPHS.min(count)).map(|k| (usize::from(first) + k) % count);
             let gids = gids.map(|gid| u16::try_from(gid).expect("a GID"));
-            glyphs(&font, gids, data, capped, change, &mut drawn, &mut drew);
+            glyphs(
+                &font,
+                gids.clone(),
+                data,
+                capped,
+                change,
+                &mut drawn,
+                &mut drew,
+            );
+            // As PDFium draws, where the font reads that way too.
+            let mut budget = Budget::new(Limits::DEFAULT.with_work(FONTS_WORK));
+            let read = set.font_as(0, Reading::Pdfium, &mut budget, ());
+            if let Ok(pdfium) = read {
+                as_pdfium(&pdfium, &font, gids, data, &mut drew);
+            }
         }
     }
     let programs = Programs::uncut(data);
@@ -741,7 +874,18 @@ pub fn outlines(data: &[u8]) -> Drew {
         let font = set.font(0, &mut budget, ()).expect("a built font reads");
         let gids = (0..font.glyph_count()).map(|gid| u16::try_from(gid).expect("a GID"));
         let data = &built.data;
-        glyphs(&font, gids, data, capped, change, &mut drawn, &mut drew);
+        glyphs(
+            &font,
+            gids.clone(),
+            data,
+            capped,
+            change,
+            &mut drawn,
+            &mut drew,
+        );
+        let read = set.font_as(0, Reading::Pdfium, &mut budget, ());
+        let pdfium = read.expect("a built font reads");
+        as_pdfium(&pdfium, &font, gids, data, &mut drew);
     }
     drew
 }
@@ -755,7 +899,10 @@ pub fn outlines(data: &[u8]) -> Drew {
 /// each clean; coordinates that wrap, a `seac`'s accent's offset among
 /// them, which the analysis reads clean; a glyph of more calls than the
 /// body's work runs, its numbers of five bytes, clean too, as the analysis
-/// summarises them; each path operator at counts its pattern doesn't take;
+/// summarises them; each path operator at counts its pattern doesn't take
+/// and that are read past; counts and hints the glyph is refused at; what
+/// PDFium reads past where the note's reading refuses, and what PDFium
+/// alone draws nothing of;
 /// paths begun without a moveto, a moveto alone, and masks in and between
 /// subpaths; and calls whose numbers are computed, with a fraction and
 /// carried in, each subroutine drawing.
@@ -861,14 +1008,62 @@ pub(super) fn fixtures() -> Vec<Programs> {
             "outline-counts",
             &[
                 "endchar",
-                "0 0 rmoveto 1 2 3 4 5 rlineto 1 2 3 4 5 6 7 rrcurveto 10 20 30 40 1 2 hhcurveto \
+                "0 0 rmoveto rlineto 1 2 3 4 5 6 7 rrcurveto 10 20 30 40 1 2 hhcurveto \
              10 20 30 40 1 2 3 vvcurveto 10 20 30 40 1 2 hvcurveto 10 20 30 40 1 2 3 vhcurveto \
-             1 2 3 4 rcurveline 10 20 1 2 3 4 5 6 7 rlinecurve endchar",
-                "0 0 rmoveto 1 2 3 4 5 6 7 8 9 10 11 12 flex 10 20 30 40 50 60 hflex \
-             1 2 3 4 5 6 7 8 hflex1 1 2 3 4 5 6 7 8 9 10 flex1 10 20 30 40 50 60 70 80 hflex \
+             1 2 3 4 rcurveline 1 2 3 4 5 6 7 8 9 rcurveline 1 2 3 4 5 6 rlinecurve endchar",
+                "0 0 rmoveto 1 2 3 4 5 6 7 8 9 10 11 12 flex 1 2 3 4 5 6 7 8 9 10 hflex1 \
+             1 2 3 4 5 6 7 8 9 10 11 12 flex1 10 20 30 40 50 60 70 80 hflex \
              1 2 3 4 5 6 7 8 9 10 11 12 13 14 flex endchar",
-                "0 0 rmoveto 1 2 3 4 rmoveto 1 2 3 hmoveto 1 2 vmoveto 1 rmoveto 5 hlineto hmoveto \
-             6 hlineto vmoveto 1 rlineto 1 2 3 rrcurveto 1 2 3 4 5 rlinecurve endchar",
+                "0 0 rmoveto 1 2 3 4 rmoveto 1 2 3 hmoveto 1 2 vmoveto 5 hlineto \
+             6 hlineto hlineto 1 2 3 rrcurveto 10 20 30 vvcurveto 10 20 30 hvcurveto endchar",
+            ],
+            &[],
+            &[],
+        ),
+        fixture(
+            "outline-refused",
+            &[
+                "endchar",
+                "0 0 rmoveto 7 hlineto 1 2 3 4 5 rlineto endchar",
+                "0 0 rmoveto 7 hlineto 10 20 30 40 50 60 hflex endchar",
+                "0 0 rmoveto 7 hlineto 1 rmoveto endchar",
+                "0 0 rmoveto 7 hlineto 1 2 endchar",
+                "0 0 rmoveto 7 hlineto 1 2 hstem 5 vlineto endchar",
+                "1 2 hstemhm hintmask #80 3 hmoveto 3 4 hintmask #80 5 vlineto endchar",
+                "0 0 rmoveto 1 2 3 4 5 6 7 rlinecurve endchar",
+            ],
+            &[],
+            &[],
+        ),
+        // What PDFium reads past and the note's reading refuses, and what
+        // PDFium alone draws nothing of.
+        fixture(
+            "outline-pdfium",
+            &[
+                "endchar",
+                "0 0 rmoveto random 5 hlineto #0f 6 vlineto #0c26 7 hlineto endchar",
+                "0 0 rmoveto 1 2 3 5 index rlineto 1 2 -1 1 roll rlineto -32768 neg hlineto \
+             1 0 div vlineto 2 sqrt hlineto endchar",
+                "0 0 rmoveto -107 callsubr 9 hlineto endchar",
+                "0 0 rmoveto -107.0 callsubr endchar",
+                "0 0 rmoveto 1 2 3 1.0 index rlineto endchar",
+                "1 2 hstemhm 0 0 rmoveto hintmask",
+                "1 2 hstemhm 0 0 rmoveto -106 callsubr 4 hlineto endchar",
+            ],
+            &["5 hlineto endchar return", "3 vlineto hintmask"],
+            &[],
+        ),
+        // A `seac` of a code the Standard Encoding doesn't encode, which
+        // PDFium draws glyph 0 for, and an `endchar` of six, a `seac` with
+        // no width.
+        fixture(
+            "outline-pdfium-seac",
+            &[
+                "3 hmoveto 4 vlineto endchar",
+                "5 hmoveto 6 vlineto endchar",
+                "7 vmoveto 8 hlineto endchar",
+                "0 0 33 0 endchar",
+                "9 8 0 0 33 32 endchar",
             ],
             &[],
             &[],
