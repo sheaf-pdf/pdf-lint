@@ -1298,15 +1298,27 @@ mod through_streams {
         let (at, stringed) = gap("(x) ");
         let stringed = filtered_at(false, flate, at, &fixture::zlib(&stringed));
         for id in [ObjectId::new(2, 0), ObjectId::new(3, 0)] {
-            assert_eq!(why(&unknown, STREAM, id), Err(Why::Filter), "{id:?}");
+            assert_eq!(
+                why(&unknown, Bounds::DEFAULT.stream_bytes, id),
+                Err(Why::Filter),
+                "{id:?}"
+            );
             assert_eq!(why(&cut_header, 40, id), Err(Why::Bounds), "{id:?}");
             assert_eq!(spent(&cut_header, 40, id), Err(Why::Bounds), "{id:?}");
-            assert_eq!(why(&cut_header, STREAM, id), Ok(true), "{id:?}");
+            assert_eq!(
+                why(&cut_header, Bounds::DEFAULT.stream_bytes, id),
+                Ok(true),
+                "{id:?}"
+            );
             // Cut inside object 2, before object 3.
             assert_eq!(why(&whole, first + 20, id), Err(Why::Bounds), "{id:?}");
             assert_eq!(spent(&whole, first + 20, id), Err(Why::Bounds), "{id:?}");
-            assert_eq!(why(&whole, STREAM, id), Ok(true), "{id:?}");
-            for cap in [40, STREAM] {
+            assert_eq!(
+                why(&whole, Bounds::DEFAULT.stream_bytes, id),
+                Ok(true),
+                "{id:?}"
+            );
+            for cap in [40, Bounds::DEFAULT.stream_bytes] {
                 assert_eq!(why(&stringed, cap, id), Err(Why::Damaged), "{id:?}, {cap}");
             }
         }

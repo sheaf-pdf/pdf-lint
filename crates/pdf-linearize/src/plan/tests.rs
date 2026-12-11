@@ -883,7 +883,7 @@ fn each_constant_and_the_budget_hold_at_their_edge() {
     let mut budget = Bounds::DEFAULT.budget();
     let whole = plan(&graph, &mut budget).unwrap();
     assert_eq!(budget.work_used(), whole.shared_visits());
-    assert_eq!(budget.bytes_used(), whole.shared_entries() * 4);
+    assert_eq!(budget.memory_used(), whole.shared_entries() * 4);
     let under = |caps: Caps| plan_of(caps, Bounds::DEFAULT);
 
     let pages = |pages| Caps {
@@ -916,7 +916,7 @@ fn each_constant_and_the_budget_hold_at_their_edge() {
     assert_eq!(memory(bytes).as_ref(), Ok(&whole));
     assert_eq!(
         memory(bytes - 1),
-        Err(Error::Budget(BudgetExhausted::Bytes {
+        Err(Error::Budget(BudgetExhausted::Memory {
             used: 20,
             requested: 4,
             limit: 23,

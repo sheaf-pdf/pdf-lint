@@ -13,6 +13,7 @@ use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 use std::ptr;
 
+use super::own::{self, ObjectRef};
 use super::{Finding, Graphic, MODEL, REFERENCES, Visited, Walk, entry_at};
 use crate::object::{Object, ObjectId, Span, Value};
 
@@ -228,18 +229,21 @@ impl<'a> Walk<'a> {
             (self.report.findings.iter())
                 .filter(|f| f.revision.is_none() && MODEL.contains(&f.rule))
         };
+        // A finding's object and bytes, as the walk made them.
+        let object = |f: &Finding| f.object.map(ObjectRef::id);
+        let at = |f: &Finding| f.at.map(own::Span::lower);
         let found: HashSet<(Option<ObjectId>, &str)> =
-            model().map(|f| (f.object, f.key.as_str())).collect();
+            model().map(|f| (object(f), f.key.as_str())).collect();
         let sited: HashSet<(Option<ObjectId>, Span)> =
             match tells.iter().any(|t| t.family.is_some()) {
-                true => model().filter_map(|f| Some((f.object, f.at?))).collect(),
+                true => model().filter_map(|f| Some((object(f), at(f)?))).collect(),
                 false => HashSet::new(),
             };
         let mut inner: HashMap<Option<ObjectId>, Vec<Span>> = HashMap::new();
         if tells.iter().any(|t| t.inside.is_some()) {
             for f in model() {
-                if let Some(at) = f.at {
-                    inner.entry(f.object).or_default().push(at);
+                if let Some(at) = at(f) {
+                    inner.entry(object(f)).or_default().push(at);
                 }
             }
         }
@@ -251,8 +255,8 @@ impl<'a> Walk<'a> {
             true => HashSet::new(),
             false => model()
                 .filter_map(|f| {
-                    let written = self.source.get(f.object?).ok()?;
-                    written_at(written, f.at?)?.as_reference()
+                    let written = self.source.get(object(f)?).ok()?;
+                    written_at(written, at(f)?)?.as_reference()
                 })
                 .filter(|id| wholes.contains(id))
                 .collect(),
@@ -261,7 +265,7 @@ impl<'a> Walk<'a> {
         (tells.into_iter())
             .filter(|t| {
                 let f = &t.finding;
-                !found.contains(&(f.object, f.key.as_str()))
+                !found.contains(&(object(f), f.key.as_str()))
                     && !t.whole.is_some_and(|id| referred.contains(&id))
                     && !t.family.is_some_and(|site| sited.contains(&site))
                     && !t.inside.is_some_and(said_inside)

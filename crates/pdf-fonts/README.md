@@ -18,7 +18,7 @@ PDF font reader, page text extractor, Standard 14 font metrics, CMap interpreter
   - `Program::open` opens a TrueType program (or a face of a `.ttc` collection) for embedding, refusing CFF, CFF2, and bitmap-only outlines (`Outlines`) and tables a subset couldn't be cut from safely or whole (`Error::Malformed`), so later work is linear in the program's size and any glyphs of it are cut. `Program::embedding` reports what its licence (`OS/2` `fsType`) allows; restricted programs are refused at write time unless `Options::licensed` says the caller has the right (`Embedding::allows`, to ask first).
   - `Program::codes` encodes Unicode strings as two-byte codes for a Type 0 font over `/Identity-H`, each code the glyph's number in the program, so codes never change as more text is drawn. There is no shaping (one glyph per character, in the order given), and characters without a glyph are rejected (`Unmapped`).
   - `Glyphs` records the glyphs a document draws with their text (`Glyphs::merge` joins sets gathered apart, the same in any order; `Glyphs::iter` reads each glyph's number and text); `embed::write` writes the Type 0 font, its CIDFontType2 (`/W`, `/CIDToGIDMap`), `/FontDescriptor`, the program subset to the drawn glyphs as `/FontFile2` (ISO 32000-2, §9.9), a `/ToUnicode` CMap, and an optional `/CIDSet`, as `pdf-objects` values ready for `Res::of`. The subset's tag is derived from the program and its glyphs, so output is deterministic; streams are left unfiltered for the file writer to compress.
-- **Diagnostics & resource budgets (`Fault`, the call's `Budget`, constants):** Spec departures emit `Fault`s to a `pdf-objects` `fault::Sink<Fault>` (skipped at zero cost when `()` is passed). The caller's `pdf-objects` `Budget` bounds what a font's streams decompress to, its glyphs cost and the strings `shown` keeps (memory), and its Type 1 scan, its CMaps' and CharProcs' lexing and the forms `shown` draws (work); the crate's constants (`CMAPS`, `COMPOSITE_GLYPHS`, `COMPOSITE_DEPTH`, `FONT_FUEL`, `GLYPH_FUEL`) bound CMap chains and glyph drawing (`Error::Budget`, `Error::Unreadable`) without panicking on untrusted files.
+- **Diagnostics & resource budgets (`Fault`, the call's `Budget`, constants):** Spec departures emit `Fault`s to a `pdf-objects` `fault::Sink<Fault>` (skipped at zero cost when `()` is passed). The caller's `pdf-objects` `Budget` bounds what a font's streams decompress to, its glyphs cost and the strings `shown` keeps (memory), and its Type 1 scan, its CMaps' and CharProcs' lexing and the forms `shown` draws (work); the crate's constants (`CMAPS`, `COMPOSITE_GLYPHS`, `COMPOSITE_DEPTH`, `FONT_FUEL`, `GLYPH_FUEL`) bound CMap chains and glyph drawing (`Error::Budget`, `Error::Unreadable`) without panicking on untrusted files. A `Fault` names its kind (`Fault::kind`, a `FaultKind`, fieldless): `FaultKind::name` is the variant's name in kebab case (`Fault::WidthsLength` is `widths-length`), which stays as it is where a fault's fields and words change, and `FaultKind::ALL` lists every kind.
 
 ## Quickstart
 
@@ -53,7 +53,7 @@ let mut budget = Bounds::DEFAULT.with_memory(1 << 20).budget();
 let mut faults = Vec::new();
 let read = Font::read(streams, &font, &mut budget, &mut faults).unwrap();
 assert!(faults.is_empty());
-assert_eq!(budget.bytes_used(), cmap.len());
+assert_eq!(budget.memory_used(), cmap.len());
 
 // Adobe's widths; the /ToUnicode's text, then WinAnsiEncoding's; heights guessed.
 assert_eq!(read.width(u32::from(b'A')), 722.0);
@@ -68,7 +68,7 @@ let capped = WithStreams::new(&objects, |id, _| {
 let mut budget = Bounds::DEFAULT.with_memory(1 << 20).budget();
 let error = Font::read(capped, &font, &mut budget, &mut ()).unwrap_err();
 assert!(matches!(error, Error::Unreadable(u) if u.why == Why::Bounds));
-assert_eq!(budget.bytes_used(), 0);
+assert_eq!(budget.memory_used(), 0);
 ```
 
 ## Cargo Features

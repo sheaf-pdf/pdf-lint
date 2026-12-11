@@ -300,3 +300,94 @@ pub enum Fault {
     #[error("a function keeps more than the memory it's read with")]
     TooMuchKept,
 }
+
+crate::kinds::kinds! {
+    /// Which of [`Fault`]'s variants a fault is, without what the variant
+    /// holds ([`Fault::kind`]): what a caller that tells each kind once, or
+    /// names it, keys on, where a match on [`Fault`] would name each field.
+    /// Each has a [`name`](FaultKind::name), and [`ALL`](FaultKind::ALL)
+    /// lists them.
+    ///
+    /// `#[non_exhaustive]`, as [`Fault`] is: a kind joins it with its fault.
+    Fault => FaultKind {
+        NotASpace => "not-a-space",
+        UnknownFamily => "unknown-family",
+        Abbreviated => "abbreviated",
+        ExtraElements => "extra-elements",
+        Missing => "missing",
+        WhitePoint => "white-point",
+        BlackPoint => "black-point",
+        Gamma => "gamma",
+        Matrix => "matrix",
+        LabRange => "lab-range",
+        IccNotStream => "icc-not-stream",
+        IccComponents => "icc-components",
+        IccAlternate => "icc-alternate",
+        IccRange => "icc-range",
+        BaseSpecial => "base-special",
+        Hival => "hival",
+        LookupKind => "lookup-kind",
+        LookupLength => "lookup-length",
+        ColorantName => "colorant-name",
+        AlternateSpecial => "alternate-special",
+        TintNotFunction => "tint-not-function",
+        TintShape => "tint-shape",
+        NamesNotArray => "names-not-array",
+        NamesEmpty => "names-empty",
+        ColorantRepeated => "colorant-repeated",
+        AllInDeviceN => "all-in-device-n",
+        NoneInNChannel => "none-in-n-channel",
+        AttributesSubtype => "attributes-subtype",
+        ColorantNotSeparation => "colorant-not-separation",
+        ColorantUndefined => "colorant-undefined",
+        ProcessSpace => "process-space",
+        ProcessComponents => "process-components",
+        UnderlyingPattern => "underlying-pattern",
+        NotADictionary => "not-a-dictionary",
+        Chained => "chained",
+        Loop => "loop",
+        TooDeep => "too-deep",
+        TooManyVisits => "too-many-visits",
+        Damaged => "damaged",
+        NotAFunction => "not-a-function",
+        FunctionType => "function-type",
+        FunctionNotStream => "function-not-stream",
+        FunctionStream => "function-stream",
+        FunctionDomain => "function-domain",
+        FunctionRange => "function-range",
+        SampleSize => "sample-size",
+        BitsPerSample => "bits-per-sample",
+        SampleOrder => "sample-order",
+        FunctionEncode => "function-encode",
+        SampleDecode => "sample-decode",
+        SampleDataLength => "sample-data-length",
+        TooManySamples => "too-many-samples",
+        Exponent => "exponent",
+        ExponentialEndpoints => "exponential-endpoints",
+        StitchFunctions => "stitch-functions",
+        StitchBounds => "stitch-bounds",
+        PostScriptSyntax => "post-script-syntax",
+        TooManyOps => "too-many-ops",
+        IccProfile => "icc-profile",
+        TooMuchKept => "too-much-kept",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each kind's name is its variant's in kebab case, and no two are
+    /// alike; a fault's kind is its variant, whatever it holds.
+    #[test]
+    fn each_kind_is_named_as_its_variant() {
+        crate::kinds::assert_named(FaultKind::ALL, FaultKind::name);
+        assert_eq!(FaultKind::ALL.len(), 60);
+        assert_eq!(Fault::IccRange.kind(), FaultKind::IccRange);
+        assert_eq!(Fault::IccRange.kind().name(), "icc-range");
+        let missing = [Fault::Missing { element: 1 }, Fault::Missing { element: 2 }];
+        assert_eq!(missing[0].kind(), missing[1].kind());
+        assert_eq!(missing[0].kind(), FaultKind::Missing);
+        assert_ne!(missing[0].kind(), Fault::Matrix.kind());
+    }
+}

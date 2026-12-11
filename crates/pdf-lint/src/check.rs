@@ -59,16 +59,16 @@
 //! Then each earlier revision's trailer (ISO 32000-2, 7.5.6), the newest
 //! first, as the newest is: a table's from `trailer 1`, the first's, a
 //! cross-reference stream's from its number. Each goes on to nothing
-//! indirect and marks nothing it refers to, as what a revision refers to
-//! is the file's where no later revision wrote it again, which the walk
-//! from the trailer checks. A reference in it to an object a later
-//! revision wrote over or freed is read as that revision had it, from the
-//! file as the revision was written, its bytes up to where it ends, where
-//! the check has the file's reading ([`check_with_reading`]), and is
-//! checked as its row asks; where it hasn't, or the object doesn't read
-//! there, what needs the object is counted as not made. To its predicates
-//! the file's length (`fn:FileSize`) is where its revision ends, where
-//! that's known, as the file was that long once the revision was written.
+//! indirect and marks nothing it refers to, as what a revision refers to is
+//! the file's where no later revision wrote it again, which the walk from
+//! the trailer checks. A reference in it to an object a later revision
+//! wrote over or freed is read as that revision had it, from the file as
+//! the revision was written, its bytes up to where it ends, and is checked
+//! as its row asks; where the revision's end isn't known, or the object
+//! doesn't read there, what needs the object is counted as not made. To its
+//! predicates the file's length (`fn:FileSize`) is where its revision ends,
+//! where that's known, as the file was that long once the revision was
+//! written.
 //!
 //! Then, of each object stream held, what it holds that it mustn't
 //! ([`Rule::Packed`]): what ISO 32000-2 7.5.7 keeps out of one, and in a
@@ -77,23 +77,23 @@
 //! pages.
 //!
 //! Then the content of each page, form, pattern and Type 3 glyph the walk
-//! reached, where the source gives streams' data decoded
-//! ([`Source::decoded_within`]): each unit of it read once, within
-//! [`Options::content_budget`], as PDFium reads content, and held to ISO
-//! 32000-2 where it's held: its `q`s and `Q`s balanced ([`Rule::Balance`]),
-//! its marked content ended ([`Rule::Marked`]), each operator where it may
-//! be used ([`Rule::Operator`]) and with the operands it takes
+//! reached, its streams' data decoded as the file's reading gives it: each
+//! unit of it read once, within [`Options::content_budget`], as PDFium
+//! reads content, and held to ISO 32000-2 where it's held: its `q`s and
+//! `Q`s balanced ([`Rule::Balance`]), its marked content ended
+//! ([`Rule::Marked`]), each operator where it may be used
+//! ([`Rule::Operator`]) and with the operands it takes
 //! ([`Rule::Operands`]), each resource name it uses in its resources
 //! ([`Rule::Resource`]), and read as ISO reads it, to its end
 //! ([`Rule::Content`]). One that isn't read is counted as not checked: its
 //! data not given, or past the budget or what's read of one unit, or not
 //! decoded cleanly, but for a Flate checksum alone, which is read past and
-//! found as the reader's ([`checksummed`], [`Rule::Reader`]); or, where it
-//! may hold an inline image, the color spaces it may use, or its resources,
-//! not read for the reader's own reason, so that where an image's data
-//! ends can't be told. Then what the resources of the content read hold
-//! that none of it uses ([`Rule::Unused`]), when asked for
-//! ([`Options::unused`]), else counted only ([`Report::unused`]).
+//! found as the reader's ([`Rule::Reader`]); or, where it may hold an
+//! inline image, the color spaces it may use, or its resources, not read
+//! for the reader's own reason, so that where an image's data ends can't be
+//! told. Then what the resources of the content read hold that none of it
+//! uses ([`Rule::Unused`]), when asked for ([`Options::unused`]), else
+//! counted only ([`Report::unused`]).
 //!
 //! The common structures are read through pdf-semantics: before the walk,
 //! the page tree (ISO 32000-2, 7.7.3), by ISO's rules and by PDFium's, from
@@ -102,69 +102,64 @@
 //! content, what ISO's walk told of the tree that the walk can't say a
 //! [`Rule::PageTree`] finding, then each name and number tree the walk
 //! reached in the newest revision (7.9.6, 7.9.7), from its root, what that
-//! tells of it that the walk doesn't say a [`Rule::Tree`] finding; each kind
-//! once in each object it's in, at its first place there, with how many
-//! times, and a tree not read whole for what isn't the file's fault, or
-//! with what a check reads that a password or a cap keeps unread, counted
-//! as not checked. Between the two, where PDFium's pages part from ISO's,
-//! a viewer's reading, not ISO 32000-2's, is a [`Rule::Viewer`] finding,
-//! each kind once in a file; where an object of the page tree doesn't
-//! read, or a password or a cap stops PDFium's walk alone, the two aren't
-//! set side by side, which is counted as not checked.
-//! Last, the catalog's XMP packet, as it's read for the extensions the
-//! file declares (14.3.2): its metadata stream's data decrypted and
-//! decoded through its filters, where the source gives that, as a reading
-//! does, else the packet a document holds in plain view
-//! ([`extension::declared`](crate::extension::declared)). What that read
-//! tells of it, and XML that stops it, a [`Rule::Xmp`] finding in its
-//! metadata stream, at the bytes in its data, each kind once; a packet
-//! longer, deeper or binding more namespaces at once than is read counted
-//! as not checked, as is one whose stream isn't known, and one not read for
-//! what isn't the file's fault, its stream's data not given whole or the
-//! way to it not read.
+//! tells of it that the walk doesn't say a [`Rule::Tree`] finding; each
+//! kind once in each object it's in, at its first place there, with how
+//! many times, and a tree not read whole for what isn't the file's fault,
+//! or with what a check reads that a password or a cap keeps unread,
+//! counted as not checked. Between the two, where PDFium's pages part from
+//! ISO's, a viewer's reading, not ISO 32000-2's, is a [`Rule::Viewer`]
+//! finding, each kind once in a file; where an object of the page tree
+//! doesn't read, or a password or a cap stops PDFium's walk alone, the two
+//! aren't set side by side, which is counted as not checked. Last, the
+//! catalog's XMP packet, as it's read for the extensions the file declares
+//! (14.3.2): its metadata stream's data, decrypted and decoded through its
+//! filters. What that read tells of it, and XML that stops it, a
+//! [`Rule::Xmp`] finding in its metadata stream, at the bytes in its data,
+//! each kind once; a packet longer, deeper or binding more namespaces at
+//! once than is read counted as not checked, as is one whose stream isn't
+//! known, and one not read for what isn't the file's fault, its stream's
+//! data not given whole or the way to it not read.
 //!
 //! Then each color space and font the walk reached in the newest revision,
 //! as one of the model's color space or font tables, is read again, in the
 //! order it reached them: each space through pdf-color, as ISO 32000-2 has
 //! it (8.6), and each font through pdf-fonts, for its text, no program read
-//! (9.5 to 9.10), its streams decoded where the source gives their data,
-//! within [`Options::font_budget`]. What a space's read tells that the walk
-//! can't say, where it found nothing by the model's rules in that object at
-//! that key, is a [`Rule::ColorSpace`] finding, and what a font's tells a
-//! [`Rule::Font`] finding, each kind once in each object it's in, at its
-//! first place there, with how many times; a space or a font not read whole
-//! for a password or a cap, or a font past the budget, is counted as not
-//! checked. The fonts a descriptor's `/CapHeight` is asked of are read
-//! before the walk, within the same budget, each once: a TrueType font, or
-//! a Type 0 font's first descendant, whose descriptor lacks it, which ISO
-//! 32000-2 requires of a font with Latin characters (9.8.1, Table 120). It
-//! has them where a code it draws has a letter of the Latin script in its
-//! text; the predicates read that (`fn:FontHasLatinChars`), and where the
-//! fonts don't say, a `/ToUnicode` not read among it, it's counted as not
-//! checked, as before. The model's colorant functions read a DeviceN
-//! space's names and a halftone's keys as pdf-color reads a colorant's
-//! name.
+//! (9.5 to 9.10), its streams decoded within [`Options::font_budget`]. What
+//! a space's read tells that the walk can't say, where it found nothing by
+//! the model's rules in that object at that key, is a [`Rule::ColorSpace`]
+//! finding, and what a font's tells a [`Rule::Font`] finding, each kind
+//! once in each object it's in, at its first place there, with how many
+//! times; a space or a font not read whole for a password or a cap, or a
+//! font past the budget, is counted as not checked. The fonts a
+//! descriptor's `/CapHeight` is asked of are read before the walk, within
+//! the same budget, each once: a TrueType font, or a Type 0 font's first
+//! descendant, whose descriptor lacks it, which ISO 32000-2 requires of a
+//! font with Latin characters (9.8.1, Table 120). It has them where a code
+//! it draws has a letter of the Latin script in its text; the predicates
+//! read that (`fn:FontHasLatinChars`), and where the fonts don't say, a
+//! `/ToUnicode` not read among it, it's counted as not checked, as before.
+//! The model's colorant functions read a DeviceN space's names and a
+//! halftone's keys as pdf-color reads a colorant's name.
 //!
-//! Then, where the check has the file's reading ([`check_with_reading`]),
-//! whether a file that says it's linearized holds (ISO 32000-2, Annex F),
-//! as pdf-linearize's check judges it from the file's bytes: its sections,
-//! its hint tables, its first page and what each page reaches, held to
-//! what they say of each other. What a reader relying on the file gets
-//! wrong is a [`Rule::Linearization`] finding, and so is a departure from
-//! Annex F that readers get past when asked for ([`Options::departures`]),
-//! else it's counted only ([`Report::departures`]): each kind once, in the
-//! linearization dictionary's object, at its first place, with how many
-//! times. What it says of the dictionary's values gives way to what the
-//! walk found there by the model's rules. A file linearized as first
-//! written, its `/L` its first revision's length, and updated after, has
-//! that found, in the newest trailer ([`Rule::Updated`]), as an update
-//! voids a linearization (F.1), and its linearization as first written
-//! judged as a linearized file's is, of the file's bytes up to `/L` read as
-//! a file of their own. Whether the linearization holds is
-//! [`Report::linearized`].
+//! Then whether a file that says it's linearized holds (ISO 32000-2, Annex
+//! F), as pdf-linearize's check judges it from the file's bytes: its
+//! sections, its hint tables, its first page and what each page reaches,
+//! held to what they say of each other. What a reader relying on the file
+//! gets wrong is a [`Rule::Linearization`] finding, and so is a departure
+//! from Annex F that readers get past when asked for
+//! ([`Options::departures`]), else it's counted only
+//! ([`Report::departures`]): each kind once, in the linearization
+//! dictionary's object, at its first place, with how many times. What it
+//! says of the dictionary's values gives way to what the walk found there
+//! by the model's rules. A file linearized as first written, its `/L` its
+//! first revision's length, and updated after, has that found, in the
+//! newest trailer ([`Rule::Updated`]), as an update voids a linearization
+//! (F.1), and its linearization as first written judged as a linearized
+//! file's is, of the file's bytes up to `/L` read as a file of their own.
+//! Whether the linearization holds is [`Report::linearized`].
 //!
 //! A file is checked under the extensions it declares, as the model
-//! names them ([`extension::declared`](crate::extension::declared)): what's
+//! names them, from its trailer's `/Root` and its catalog's XMP packet: what's
 //! under another is as if it weren't in the model, as in TestGrammar
 //! without that extension in its `--extensions` ([`Report::extensions`]).
 //!
@@ -245,27 +240,37 @@ use pdf_semantics::date::Date;
 use pdf_structure::pdf_filters;
 use pdf_structure::write::KeptOut;
 
-use crate::bytes::Fault;
 use crate::bytes::{self, ByteSource, WithReading};
-use crate::grammar::{ArlType, At, Row, Table, WrapFn, Wrapped, grammar, version};
+use crate::bytes::{Fault, FaultKind};
+use crate::grammar::{ArlType, At, Grammar, Row, Table, WrapFn, Wrapped, version};
 use crate::object::{Dict, Entry, Object, ObjectId, Span, Str, Value};
 use crate::predicate::{self, Cx, FileCx, Gate, Reference, Since, TOLERANCE, Truth};
 use crate::source::{Origin, Revision, RevisionEnd, Source, Trailer};
 use crate::version::Version;
 
+mod code;
 mod color;
 mod content;
 mod fonts;
 mod kept;
 mod linearization;
+mod model;
+mod open;
+pub(crate) mod own;
 mod reading;
 mod rows;
 mod shown;
 mod structure;
 mod told;
 
+pub use code::Code;
+#[cfg(any(test, fuzzing))]
+pub(crate) use code::held as codes_held;
+pub use model::{Digest, Model};
+pub use open::{OpenError, Password, Snippets, check, file_version};
+use own::{ObjectRef, Own};
 use reading::{Readings, Reads};
-use rows::{Rows, rows};
+use rows::Rows;
 pub use shown::escaped;
 #[cfg(any(test, fuzzing))]
 pub(crate) use shown::escapes;
@@ -307,6 +312,16 @@ pub const CONTENT_BUDGET: usize = 2 << 30;
 /// and it's counted as not checked.
 pub const FONT_BUDGET: usize = 256 << 20;
 
+/// How many bytes one stream of a file may decode to, unless
+/// [`Options::stream_bytes`] says another: 256 MiB, the reader's own
+/// default.
+pub const STREAM_BYTES: usize = Bounds::DEFAULT.stream_bytes;
+
+/// How many bytes of the streams it decodes to read a file the file's
+/// reading keeps in all, unless [`Options::memory`] says another: 2 GiB,
+/// the reader's own default.
+pub const MEMORY: usize = Bounds::DEFAULT.memory;
+
 /// What the predicates read the file's trees within, a budget of these each
 /// walk they keep the result of (a name tree's, the form's fields' or the
 /// structure tree's): 1,000,000 nodes of work, and 16 MiB of memory, of the
@@ -331,11 +346,10 @@ pub enum Made {
 
 /// The objects held to the grammar: what a writer wrote. The trailer as
 /// written is always held, as [`Made::Merged`]. An earlier revision's
-/// trailer ([`Source::revisions`]) is held as merged too, however the
-/// objects are made: each one with every object ([`Hold::All`]); with some
-/// ([`Hold::Only`]), a cross-reference stream's where its number is among
-/// them, as a hold names objects by number, and a table's never, as it
-/// has no number.
+/// trailer is held as merged too, however the objects are made: each one
+/// with every object ([`Hold::All`]); with some ([`Hold::Only`]), a
+/// cross-reference stream's where its number is among them, as a hold names
+/// objects by number, and a table's never, as it has no number.
 ///
 /// Exhaustive on purpose: a hold is every object or the ones it names, so
 /// a match on both is checked by the compiler; another would be a breaking
@@ -345,7 +359,7 @@ pub enum Hold {
     /// Every object in the file.
     All(Made),
     /// These.
-    Only(BTreeMap<ObjectId, Made>),
+    Only(BTreeMap<ObjectRef, Made>),
 }
 
 impl Hold {
@@ -388,10 +402,10 @@ impl Hold {
                     });
                 }
             };
-            if objects.insert(ObjectId::new(n, g), made).is_some() {
+            if objects.insert(ObjectRef::new(n, g), made).is_some() {
                 return Err(HoldError::Again {
                     line: line_number,
-                    id: ObjectId::new(n, g),
+                    id: ObjectRef::new(n, g),
                 });
             }
         }
@@ -401,8 +415,8 @@ impl Hold {
 
 /// Why a hold file's text doesn't read ([`Hold::parse`]): the rule a line
 /// breaks, after the line. The std error under one is its source, which
-/// its words don't repeat: [`chain`](pdf_objects::chain), or anyhow's
-/// `{:#}`, writes both.
+/// its words don't repeat: a walk of `source()`, as anyhow's `{:#}` makes,
+/// writes both.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum HoldError {
@@ -448,23 +462,43 @@ pub enum HoldError {
         /// Its line.
         line: usize,
         /// The object.
-        id: ObjectId,
+        id: ObjectRef,
     },
 }
 
 /// What a check is told besides the file and what it holds. Outside the
 /// crate, one starts from [`Options::default`] and its fields are set on
 /// it, so that an option to come isn't a breaking change.
-#[derive(Debug, Clone, Default)]
+///
+/// Its `Debug` gives its model by its digest and no byte of a password.
+#[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct Options {
+    /// The model to check against: the embedded one ([`Model::embedded`])
+    /// unless another is given, one read from a folder ([`Model::load`]).
+    pub model: &'static Model,
+    /// The passwords to open an encrypted file with, user or owner, each
+    /// tried in turn, and each in its SASLprep form (RFC 4013) and as
+    /// UTF-8, then in PDFDocEncoding, WinAnsiEncoding and MacRomanEncoding;
+    /// none for the empty password alone, which is always tried. A file
+    /// none of them opens isn't checked ([`OpenError::Locked`]).
+    pub passwords: Vec<Password>,
+    /// Check the newest incremental update alone: hold only the objects
+    /// it wrote, those it rewrote as merged and new ones as built, whatever
+    /// the hold given says, and check the revision before it too, every
+    /// object held as merged, at the same version and options but
+    /// [`Options::exempt`]'s keys, which only the update's objects take.
+    /// The update's report is the one given, with the earlier revision's in
+    /// it ([`Report::before`]), for [`Report::since`]. A file with no
+    /// update isn't checked ([`OpenError::NoUpdate`]).
+    pub last_update: bool,
     /// Check at this version, not the file's (its header's, or its
     /// catalog's `/Version` when later: [`file_version`]). A file a writer
     /// emitted objects over, checked at the version of the file it wrote
     /// them in, has the faults its objects have there
     /// ([`Report::beyond`]), as a key that came in at a version between
     /// the two, or one a key then requires.
-    pub version: Option<Version>,
+    pub version: Option<own::Version>,
     /// Keys never found unlisted in a built object: a writer's own private
     /// keys.
     pub exempt: Vec<Exempt>,
@@ -491,21 +525,65 @@ pub struct Options {
     /// they're counted only ([`Report::departures`]).
     pub departures: bool,
     /// Extensions to check the file under, as the model names them
-    /// (`ETSI_PAdES`), besides those it declares
-    /// ([`extension::declared`](crate::extension::declared)).
+    /// (`ETSI_PAdES`, one of [`Model::extensions`]), besides those it
+    /// declares, in its catalog's `/Extensions` and its XMP packet.
     pub extensions: BTreeSet<String>,
     /// How many bytes of content streams to decode in all, for the
-    /// content the walk reaches, through a source that gives streams'
-    /// data ([`Source::decoded_within`]): none for [`CONTENT_BUDGET`].
+    /// content the walk reaches: none for [`CONTENT_BUDGET`].
     pub content_budget: Option<usize>,
     /// How many bytes of fonts' streams to decode in all, for the fonts the
     /// walk reaches and those read before it to tell which have Latin
-    /// characters, through a source that gives streams' data
-    /// ([`Streams::decoded`](pdf_objects::Streams::decoded)): none for
-    /// [`FONT_BUDGET`]. A font whose streams decode past what's left of it
-    /// isn't read whole: what it told before the budget ran out is found
-    /// ([`Rule::Font`]), and it's counted as not checked.
+    /// characters: none for [`FONT_BUDGET`]. A font whose streams decode
+    /// past what's left of it isn't read whole: what it told before the
+    /// budget ran out is found ([`Rule::Font`]), and it's counted as not
+    /// checked.
     pub font_budget: Option<usize>,
+    /// How many bytes one stream of the file may decode to: none for
+    /// [`STREAM_BYTES`]. One that decodes to more is cut off there. Of an
+    /// object stream or a cross-reference stream, which the reader decodes
+    /// to read the file, that's the reader's finding ([`Rule::Reader`]),
+    /// and the objects past the cut aren't read; of content, a font's
+    /// stream or the XMP packet, which a check decodes, it's counted as
+    /// not checked.
+    pub stream_bytes: Option<usize>,
+    /// How many bytes of the streams the reader decodes to read the file,
+    /// its object streams and cross-reference streams, the file's reading
+    /// keeps in all: none for [`MEMORY`]. One that decodes past them is cut
+    /// off, as one past [`Options::stream_bytes`] is. An earlier revision
+    /// read for its trailer's check is read under a 64th of it. What a
+    /// check decodes isn't kept, and has budgets of its own
+    /// ([`Options::content_budget`], [`Options::font_budget`]).
+    pub memory: Option<usize>,
+}
+
+/// A check against the embedded model ([`Model::embedded`]), of the whole
+/// file at its own version, with no password but the empty one, nothing
+/// exempt, no paths recorded, each object as each table it's reached as, a
+/// key the model doesn't list found in built objects alone, and
+/// deprecations, unused resources and a linearization's departures counted
+/// only, under the extensions the file declares, within the budgets' and
+/// the reading's bounds' defaults.
+impl Default for Options {
+    fn default() -> Options {
+        Options {
+            model: Model::embedded(),
+            passwords: Vec::new(),
+            last_update: false,
+            version: None,
+            exempt: Vec::new(),
+            paths: false,
+            one_table: false,
+            unlisted: UnlistedIn::default(),
+            deprecations: false,
+            unused: false,
+            departures: false,
+            extensions: BTreeSet::new(),
+            content_budget: None,
+            font_budget: None,
+            stream_bytes: None,
+            memory: None,
+        }
+    }
 }
 
 /// Which held objects a key the model doesn't list is a finding in.
@@ -758,7 +836,7 @@ pub enum Rule {
     /// bytes before the header, which ISO 32000-2 allows (7.5.2): the file's
     /// offsets count from the header, so nothing is chosen there. And a
     /// content or metadata stream whose Flate checksum doesn't match, which
-    /// the check reads whole past that ([`checksummed`]), in the reader's
+    /// the check reads whole past that, in the reader's
     /// words for it, where the check reads it: a content stream where its
     /// unit is read, not where another fault leaves the unit unread.
     Reader,
@@ -934,9 +1012,8 @@ pub enum Rule {
     /// file declares, whatever the file's version, as content is: the
     /// stream's data decrypted and decoded through its filters, where the
     /// source gives that, as a reading does, a stream whose only fault is
-    /// its Flate checksum whole ([`checksummed`]); else the packet a
-    /// document holds in plain view, unfiltered and not encrypted
-    /// ([`extension::declared`](crate::extension::declared)). An encoding
+    /// its Flate checksum whole; else the packet a document holds in plain
+    /// view, unfiltered and not encrypted. An encoding
     /// other than UTF-8, where it's to be UTF-8 (with its erratum 296), as a
     /// mark of UTF-16 or UTF-32 it begins with says, or a zero byte among
     /// its first four, at those bytes, after which nothing of it is read; an
@@ -1101,7 +1178,7 @@ pub enum Rule {
     Font,
     /// A linearized file that doesn't hold to ISO 32000-2's Annex F, as
     /// pdf-linearize's check judges it from the file's reading, where the
-    /// check has one ([`check_with_reading`]): a file whose first object, a
+    /// check has one, as [`check`] has: a file whose first object, a
     /// dictionary, not a stream, with `/Linearized`, starting within 1,024
     /// bytes of the header, says it's linearized, and whose `/Linearized` is
     /// a number whose integer part is 1 and `/L` its length, its sections,
@@ -1151,7 +1228,7 @@ pub enum Rule {
     /// are, and its hint data where that's in the clear.
     Linearization,
     /// A file linearized as first written and updated after, where the
-    /// check has its reading ([`check_with_reading`]): its first object, a
+    /// check has its reading, as [`check`] has: its first object, a
     /// dictionary, not a stream, with `/Linearized`, a number whose integer
     /// part is 1, starting within 1,024 bytes of the header, says it's
     /// linearized, its `/L` isn't the file's length but its first
@@ -1170,15 +1247,15 @@ pub enum Rule {
 /// A rule a held object breaks.
 ///
 /// Not exhaustive: read by its fields, and made only by a check, so a
-/// field more is a minor release. Its `Debug` shows none of the file's
-/// text, so a finding is compared by `==` or by its fields, not by that.
+/// field more is a minor release. Its `Debug` gives its parts as they are,
+/// its key by its first 64 bytes.
 #[derive(Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Finding {
     /// The indirect object it's in: none for a table's trailer, the file
     /// as a whole, or a linearization dictionary as first written whose
     /// number a later revision wrote again ([`Rule::Linearization`]).
-    pub object: Option<ObjectId>,
+    pub object: Option<ObjectRef>,
     /// How the writer made the object it's in, as the hold says; the
     /// trailer's, an earlier revision's and the file's as a whole merged.
     pub made: Made,
@@ -1204,6 +1281,11 @@ pub struct Finding {
     pub key: String,
     /// The rule it breaks.
     pub rule: Rule,
+    /// What kind of thing it says, as a name that stays as it is: its
+    /// rule's name, and, in the words of a crate whose reading told it, the
+    /// kind of that crate's fault after it, as `font/widths-length`
+    /// ([`Code`]).
+    pub code: Code,
     /// The value as written (its first entries; names, keys and strings by
     /// their first 80 bytes, cut at a whole character, or a whole code unit
     /// of a string's encoding, and `…`), and what's wrong with it; its
@@ -1213,11 +1295,10 @@ pub struct Finding {
     /// value, an array's element, the dictionary that lacks a key, the
     /// object nothing reaches; or an operation or a name in a content
     /// stream, or what's wrong in an XMP packet in its metadata stream, at
-    /// its bytes in the stream's decoded data, which
-    /// [`Source::decoded_within`] gives (where [`Source::held`] gives an
-    /// object stream's), and of a stream whose only fault is its Flate
-    /// checksum, [`checksummed`] of its error.
-    pub at: Option<Span>,
+    /// its bytes in the stream's decoded data, decrypted and decoded
+    /// through its filters, a stream whose only fault is its Flate checksum
+    /// whole. [`Snippets`] gives the bytes, of either.
+    pub at: Option<own::Span>,
     /// The earlier revision whose trailer it's in, a table's or a
     /// cross-reference stream, or in what's direct in it, counted from the
     /// first as 1, as its path names a table's (`trailer 1`); none for the
@@ -1229,8 +1310,9 @@ pub struct Finding {
 /// has it, and its table has no wildcard.
 ///
 /// Not exhaustive: read by its fields, and made only by a check, so a
-/// field more is a minor release.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+/// field more is a minor release. Its `Debug` gives its key by its first
+/// 64 bytes, as [`Finding`]'s does.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[non_exhaustive]
 pub struct Unlisted {
     /// The table of the object it's in.
@@ -1239,6 +1321,20 @@ pub struct Unlisted {
     pub key: String,
     /// What kind of name it is.
     pub class: Class,
+}
+
+/// Its parts as a derive gives them, but its key, a name the file gives,
+/// of any length: by its first 64 bytes and its length, as [`Finding`]'s
+/// prints.
+impl fmt::Debug for Unlisted {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Unlisted { table, key, class } = self;
+        f.debug_struct("Unlisted")
+            .field("table", table)
+            .field("key", &Capped(key))
+            .field("class", class)
+            .finish()
+    }
 }
 
 /// What kind of name a key the model doesn't list is (ISO 32000-2 Annex
@@ -1313,11 +1409,20 @@ pub struct Unchecked {
 /// What a check of a file found in its held objects.
 ///
 /// Not exhaustive: read by its fields, and made only by a check, so a
-/// field more is a minor release. Its `Debug` shows none of the file's
-/// text, as [`Finding`]'s doesn't.
-#[derive(Default, Clone, PartialEq, Eq)]
+/// field more is a minor release. Its `Debug` gives its findings as
+/// [`Finding`]'s does, and its paths, every held value's, a document's
+/// worth, by their count.
+#[derive(Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Report {
+    /// The file's own version: its header's (1.4 when it has none that
+    /// reads), or its catalog's `/Version` when that's later, whatever
+    /// version it was checked at ([`Options::version`]).
+    pub version: own::Version,
+    /// With [`Options::last_update`], the report of the revision before
+    /// the newest update, every object of it held as merged, which
+    /// [`Report::since`] sets this one against; none otherwise.
+    pub before: Option<Box<Report>>,
     /// What it found, in the order the check found it.
     pub findings: Vec<Finding>,
     /// Held objects checked, by table; tree nodes as `name-tree` and
@@ -1370,18 +1475,15 @@ pub struct Report {
     /// The cross-reference stream the trailer is, when it's one: a finding
     /// in the trailer is in it, or in no object; one in an earlier
     /// revision's says which ([`Finding::revision`]).
-    pub trailer: Option<ObjectId>,
+    pub trailer: Option<ObjectRef>,
     /// With [`Options::paths`], the path of every held value the walk
     /// reached, as a finding's is written.
     pub paths: BTreeSet<String>,
     /// Units of content read, of those held: a page's streams as one, or a
-    /// form's, a pattern's or a Type 3 glyph's alone; none where the source
-    /// gives no account of a stream's decode ([`Source::decoded_within`]),
-    /// as a document alone doesn't, though it gives a font the streams it
-    /// holds as bytes ([`check`]), so that none read is told from none
-    /// found in. One isn't read, and is counted in [`Report::unchecked`],
-    /// where a stream of it doesn't decode cleanly, but for its Flate
-    /// checksum alone ([`checksummed`]), or isn't given, or it's past what's
+    /// form's, a pattern's or a Type 3 glyph's alone. One isn't read, and is
+    /// counted in [`Report::unchecked`], so that none read is told from none
+    /// found in, where a stream of it doesn't decode cleanly, but for its
+    /// Flate checksum alone, or isn't given, or it's past what's
     /// read of one unit or past [`Options::content_budget`]; or where it may
     /// hold an inline image, and the color spaces its resources name, or
     /// the resources themselves, don't read for the reader's own reason (a
@@ -1403,9 +1505,38 @@ pub struct Report {
     /// its linearization holds ([`Rule::Linearization`]), or was linearized
     /// as first written and updated after ([`Rule::Updated`]), and whether
     /// it held then, or isn't taken for linearized, whatever's held: none
-    /// where its first object doesn't say it's linearized, or where the
-    /// check had no reading ([`check`]).
+    /// where its first object doesn't say it's linearized.
     pub linearized: Option<Linearized>,
+}
+
+/// A report of nothing: no finding, and nothing counted, of a file of
+/// version 1.4, the version of a file whose header doesn't read.
+impl Default for Report {
+    fn default() -> Report {
+        Report {
+            version: own::Version::new(1, 4),
+            before: None,
+            findings: Vec::new(),
+            checked: BTreeMap::new(),
+            keys: 0,
+            unchecked: BTreeMap::new(),
+            unlisted: BTreeMap::new(),
+            deprecated: BTreeMap::new(),
+            ignored: BTreeMap::new(),
+            no_table: 0,
+            ties: 0,
+            truncated: 0,
+            two_contexts: 0,
+            extensions: BTreeSet::new(),
+            two_tables: 0,
+            trailer: None,
+            paths: BTreeSet::new(),
+            content: 0,
+            unused: BTreeMap::new(),
+            departures: BTreeMap::new(),
+            linearized: None,
+        }
+    }
 }
 
 /// What a file that says it's linearized is (ISO 32000-2, Annex F), as
@@ -1475,20 +1606,23 @@ impl Linearized {
 /// from what it made of the file instead. What only a file's reading gives,
 /// what an earlier revision had at a number a later one wrote over or
 /// freed, and whether a linearized file's linearization holds,
-/// [`check_with_reading`] reads too.
+/// [`check_with_reading`] reads too, as the crate's [`check`] of a file's
+/// bytes does: this is the walk's entry for a source that isn't a file read
+/// beside its reading, as a document made in memory, which the crate's
+/// tests check.
 ///
 /// What's read of streams is what `source` gives. Content is read from the
 /// reader's own account of a stream's decode, every fault of it
 /// ([`Source::decoded_within`]), a stream whose only fault is its Flate
-/// checksum read whole ([`checksummed`]), which a file's reading gives, and a
-/// document read beside it ([`WithReading`]), and a document alone
+/// checksum read whole ([`checksummed`]), which a file's reading gives, and
+/// a document read beside it ([`WithReading`]), and a document alone
 /// doesn't: of one, no content is read, which [`Report::content`] says, as
 /// 0. So is the catalog's XMP packet, decrypted and decoded through its
 /// filters; of a document alone, the packet it holds in plain view,
 /// unfiltered and not encrypted, as one read from a file holds it and one
 /// made in memory is given it
-/// ([`extension::declared`](crate::extension::declared)). A font's streams
-/// are read as a viewer takes them
+/// ([`extension::read`](crate::extension::read)). A font's streams are read
+/// as a viewer takes them
 /// ([`Streams::decoded`](pdf_objects::Streams::decoded)), which a document
 /// gives of each stream it holds as bytes, as one made in memory holds
 /// them, and not of a stream whose data is where its file wrote it, as a
@@ -1499,30 +1633,32 @@ impl Linearized {
 /// what it has read when it's asked, not of the whole read: its faults
 /// ([`Source::faults`], the [`Rule::Reader`] findings) and an object
 /// stream's data ([`Source::held`]) are those of what it has read by then.
-/// The command line checks a [`WithReading`], the file read whole beside
-/// its reading, through [`check_with_reading`].
+/// [`check`] checks a [`WithReading`], the file read whole beside its
+/// reading, through [`check_with_reading`].
+#[cfg(any(test, fuzzing))]
 #[must_use]
-pub fn check(source: &dyn Source, hold: &Hold, options: &Options) -> Report {
+pub(crate) fn check_source(source: &dyn Source, hold: &Hold, options: &Options) -> Report {
     check_in(source, None, hold, options)
 }
 
-/// [`check`] of `file`, and what only its reading gives a check: in an
-/// earlier revision's trailer (ISO 32000-2, 7.5.6), what that revision had
-/// at a number a later revision wrote over or freed, read from the file as
-/// the revision was written, its bytes up to where it ends
-/// ([`Revision::end`]), as [`Reading::prefix`](crate::bytes::Reading::prefix)
-/// opens them; so its type, and what follows from it, is checked, where
-/// [`check`] counts it as not checked. Each revision's is opened the first
-/// time one of its objects is asked for, and dropped once its trailer's
-/// walk is over, what was asked of it kept for the check: at most
-/// 256 of them, the newest first, their cross-reference entries in all at
-/// most four times what the file's reading may list
+/// [`check_source`] of `file`, and what only its reading gives a check: in
+/// an earlier revision's trailer (ISO 32000-2, 7.5.6), what that revision
+/// had at a number a later revision wrote over or freed, read from the file
+/// as the revision was written, its bytes up to where it ends
+/// ([`Revision::end`]), as
+/// [`Reading::prefix`](crate::bytes::Reading::prefix) opens them; so its
+/// type, and what follows from it, is checked, where [`check_source`]
+/// counts it as not checked. Each revision's is opened the first time one
+/// of its objects is asked for, and dropped once its trailer's walk is
+/// over, what was asked of it kept for the check: at most 256 of them, the
+/// newest first, their cross-reference entries in all at most four times
+/// what the file's reading may list
 /// ([`Reading::listable`](crate::bytes::Reading::listable)), each under the
 /// file's reading's bounds but a 64th of its memory
 /// ([`Bounds::memory`](crate::bytes::Bounds::memory)), so that what they
 /// decode and keep is at most four times what the file's may. Past either,
 /// for a revision whose end isn't known, and where the object doesn't read
-/// there, it's counted as not checked, as [`check`] counts it.
+/// there, it's counted as not checked, as [`check_source`] counts it.
 ///
 /// And whether a file that says it's linearized holds (ISO 32000-2, Annex
 /// F), as pdf-linearize's check judges it from the file's reading and the
@@ -1536,7 +1672,7 @@ pub fn check(source: &dyn Source, hold: &Hold, options: &Options) -> Report {
 /// to where its `/L` says, read as a file of their own under the file's
 /// reading's own bounds.
 #[must_use]
-pub fn check_with_reading<S: ByteSource>(
+pub(crate) fn check_with_reading<S: ByteSource>(
     file: &WithReading<S>,
     hold: &Hold,
     options: &Options,
@@ -1545,15 +1681,15 @@ pub fn check_with_reading<S: ByteSource>(
     check_in(file, Some(&readings), hold, options)
 }
 
-/// [`check`] of `source`, with what `reads` gives of what only a file's
-/// reading has, where it's given ([`check_with_reading`]).
+/// [`check_source`] of `source`, with what `reads` gives of what only a
+/// file's reading has, where it's given ([`check_with_reading`]).
 fn check_in(
     source: &dyn Source,
     reads: Option<&dyn Reads>,
     hold: &Hold,
     options: &Options,
 ) -> Report {
-    walking(source, reads, hold, options, |walk, font_budget| {
+    let report = walking(source, reads, hold, options, |walk, font_budget| {
         walk.run();
         walk.object_streams();
         walk.run();
@@ -1569,7 +1705,11 @@ fn check_in(
         walk.unreached();
         walk.read_as(&source.faults());
         std::mem::take(&mut walk.report)
-    })
+    });
+    // Each finding's code is its rule's, and one of the list's.
+    #[cfg(any(test, fuzzing))]
+    code::held(&report.findings);
+    report
 }
 
 /// `f` of the walk of `source` that [`check_in`] makes, its trailer queued
@@ -1582,7 +1722,7 @@ fn walking<R>(
     options: &Options,
     f: impl FnOnce(&mut Walk, Budget) -> R,
 ) -> R {
-    let version = options.version.unwrap_or_else(|| file_version(source));
+    let version = (options.version).map_or_else(|| file_version_of(source), own::Version::lower);
     let written = source.trailer();
     let mut findings = Vec::new();
     if let Some(why) = &written.unwritten {
@@ -1593,6 +1733,7 @@ fn walking<R>(
             table: "FileTrailer".to_string(),
             key: "-".to_string(),
             rule: Rule::Unresolved,
+            code: Code::of(Rule::Unresolved),
             value: pdf_objects::chain(why).to_string(),
             at: None,
             revision: None,
@@ -1604,7 +1745,9 @@ fn walking<R>(
         Value::Dict(d) => (d, "FileTrailer"),
         _ => (&Dict::EMPTY, "FileTrailer"),
     };
-    let table = grammar()
+    let table = options
+        .model
+        .grammar()
         .table(name)
         .expect("the model has the trailers' tables");
     let id = written.stream;
@@ -1628,7 +1771,7 @@ fn walking<R>(
         .extensions(&extensions)
         .latin(&latin)
         .bounds(PREDICATE_BOUNDS)
-        .grammar(grammar());
+        .grammar(options.model.grammar());
     let file = match &pages {
         Some(pages) => file.pages(pages),
         None => file,
@@ -1685,7 +1828,7 @@ fn walking<R>(
                 .size(end.or(source.size()))
                 .extensions(&extensions)
                 .bounds(PREDICATE_BOUNDS)
-                .grammar(grammar());
+                .grammar(options.model.grammar());
             Earlier {
                 revision,
                 trailer,
@@ -1695,6 +1838,7 @@ fn walking<R>(
         .collect();
     let mut walk = Walk {
         source,
+        model: options.model,
         trailer,
         trailer_id: id,
         version,
@@ -1716,7 +1860,7 @@ fn walking<R>(
         departures: options.departures,
         field_keys: match options.one_table {
             true => Vec::new(),
-            false => field_keys(),
+            false => field_keys(options.model.grammar()),
         },
         also_of: HashMap::new(),
         again: HashMap::new(),
@@ -1749,8 +1893,9 @@ fn walking<R>(
         report: Report {
             findings,
             unchecked,
-            trailer: id,
+            trailer: id.own(),
             extensions: checked_under,
+            version: file_version_of(source).own(),
             ..Report::default()
         },
     };
@@ -1904,7 +2049,7 @@ impl Report {
 /// newest trailer, or an earlier revision's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Place {
-    Object(ObjectId),
+    Object(ObjectRef),
     Trailer,
     Earlier,
 }
@@ -1995,10 +2140,10 @@ const MODEL: [Rule; 8] = [
     Rule::Unlisted,
 ];
 
-/// The file's version: its header's (1.4 when it has none that reads), or
-/// its catalog's `/Version` when that's later.
+/// `source`'s file's version: its header's (1.4 when it has none that
+/// reads), or its catalog's `/Version` when that's later.
 #[must_use]
-pub fn file_version(source: &dyn Source) -> Version {
+pub(crate) fn file_version_of(source: &dyn Source) -> Version {
     let header = source.header_version().unwrap_or(Version::new(1, 4));
     let catalog = (source.trailer().dict().get(b"Root"))
         .and_then(|root| root.as_reference())
@@ -2026,9 +2171,9 @@ pub fn file_version(source: &dyn Source) -> Version {
 /// # Errors
 ///
 /// `error` itself, given back, where it isn't a decode's
-/// ([`Error::Decode`](crate::pdf_structure::read::Error::Decode)), or a
+/// ([`Error::Decode`](bytes::Error::Decode)), or a
 /// fault besides the checksum is among its faults.
-pub fn checksummed(error: bytes::Error) -> Result<Vec<u8>, bytes::Error> {
+pub(crate) fn checksummed(error: bytes::Error) -> Result<Vec<u8>, bytes::Error> {
     match error {
         bytes::Error::Decode(cut)
             if !cut.faults.is_empty()
@@ -2038,6 +2183,159 @@ pub fn checksummed(error: bytes::Error) -> Result<Vec<u8>, bytes::Error> {
         }
         error => Err(error),
     }
+}
+
+/// What the check does with a kind of the reader's fault
+/// ([`read_placement`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReadPlacement {
+    /// A [`Rule::Reader`] finding, in the reader's words. A fault that
+    /// holds another crate's (the parser's, a filter's, a decryption's) is
+    /// one kind, the held one's words in its value.
+    Found,
+    /// Not found: bytes before the header, which ISO 32000-2 allows
+    /// (7.5.2), and which the reader reads past.
+    Allowed,
+    /// A [`Rule::Reader`] finding too, of a kind the reader tells only of
+    /// a document that a decoder decrypted for it, which only tests give
+    /// one: no check of a file's bytes finds it, so its code isn't among
+    /// those a finding of a file can have ([`Code::all`]).
+    Decoded,
+    /// A kind no arm of [`read_placement`] names, which a test fails on:
+    /// found, as [`ReadPlacement::Found`].
+    Unplaced,
+}
+
+/// What the check does with `kind`, each kind of the reader's faults
+/// named: one its list gains is [`ReadPlacement::Unplaced`] until it's
+/// named here.
+pub(crate) fn read_placement(kind: FaultKind) -> ReadPlacement {
+    use FaultKind as K;
+    match kind {
+        K::HeaderAt => ReadPlacement::Allowed,
+        K::EofNotAlone
+        | K::AfterEof
+        | K::EofFar
+        | K::NoEof
+        | K::NoHeader
+        | K::Version
+        | K::Loop
+        | K::Sections
+        | K::Section
+        | K::StreamRows
+        | K::XrefStm
+        | K::Moved
+        | K::Shifted
+        | K::Members
+        | K::Renumbered
+        | K::StreamEnd
+        | K::Unclosed
+        | K::Earlier
+        | K::InString
+        | K::Entries
+        | K::FreeRow
+        | K::Rows
+        | K::StreamEntries
+        | K::Unlisted
+        | K::ObjectZero
+        | K::Taken
+        | K::NoEncrypt
+        | K::Unopened
+        | K::NoId
+        | K::Dictionary
+        | K::Parse
+        | K::Length
+        | K::XrefLength
+        | K::Decode
+        | K::Decrypt
+        | K::Inside
+        | K::Strings => ReadPlacement::Found,
+        K::Ciphertext | K::Undecrypted => ReadPlacement::Decoded,
+        _ => ReadPlacement::Unplaced,
+    }
+}
+
+/// The code of a finding of `kind` of the reader's faults: `reader/` and
+/// the kind's name.
+fn read_code(kind: FaultKind) -> Code {
+    Code::kind(Rule::Reader, kind.name())
+}
+
+/// The code of a finding of `kind`, where the check of a file makes one
+/// ([`read_placement`]).
+pub(crate) fn found_read(kind: FaultKind) -> Option<Code> {
+    let found = matches!(
+        read_placement(kind),
+        ReadPlacement::Found | ReadPlacement::Unplaced
+    );
+    found.then(|| read_code(kind))
+}
+
+/// The codes of the reader's kinds that only a document a decoder read for
+/// it has ([`ReadPlacement::Decoded`]), which a check of one, as the
+/// crate's tests make, may find beside those of a file's.
+#[cfg(any(test, fuzzing))]
+pub(crate) fn decoded_alone() -> impl Iterator<Item = Code> {
+    let kinds = FaultKind::ALL.iter().copied();
+    let decoded = kinds.filter(|&kind| read_placement(kind) == ReadPlacement::Decoded);
+    decoded.map(read_code)
+}
+
+/// What the check does with one of what ISO 32000-2 keeps out of an
+/// object stream, pdf-structure's list ([`packed_placement`]). The check
+/// tells each itself, of an object stream's members, so nothing it does
+/// turns on one's placement: it's what the codes a finding can have
+/// ([`Code::all`]) are made from, and what the tests hold the list to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PackedPlacement {
+    /// A [`Rule::Packed`] finding of a member the check tells is one, in
+    /// the list's words for it.
+    Found,
+    /// A [`Rule::Packed`] finding in the checker's own words, which name
+    /// the object stream whose `/Length` the member is, its code the
+    /// rule's alone.
+    Own,
+    /// Never told: a generation other than 0, as an object in an object
+    /// stream is read at generation 0, its entry having none (7.5.8.3).
+    Unread,
+    /// One no arm of [`packed_placement`] names, which a test fails on:
+    /// the check doesn't look for it.
+    Unplaced,
+}
+
+/// What the check does with `kind`, each of the list named: one it gains
+/// is [`PackedPlacement::Unplaced`] until it's named here.
+pub(crate) fn packed_placement(kind: KeptOut) -> PackedPlacement {
+    match kind {
+        KeptOut::Stream
+        | KeptOut::Encryption
+        | KeptOut::Linearization
+        | KeptOut::Catalog
+        | KeptOut::Page => PackedPlacement::Found,
+        KeptOut::Length => PackedPlacement::Own,
+        KeptOut::Generation => PackedPlacement::Unread,
+        _ => PackedPlacement::Unplaced,
+    }
+}
+
+/// The code of a finding of a member that's `kind` of what's kept out:
+/// `packed/` and the kind's name.
+fn packed_code(kind: KeptOut) -> Code {
+    Code::kind(Rule::Packed, kind.name())
+}
+
+/// The code of a finding of `kind`, where the check makes one in the
+/// list's words ([`packed_placement`]).
+pub(crate) fn found_packed(kind: KeptOut) -> Option<Code> {
+    (packed_placement(kind) == PackedPlacement::Found).then(|| packed_code(kind))
+}
+
+/// A member that's `kind` of what's kept out, as a [`Rule::Packed`]
+/// finding says it: its code, and the list's words for it.
+fn kept_out(kind: KeptOut) -> (Code, String) {
+    #[cfg(any(test, fuzzing))]
+    assert_eq!(packed_placement(kind), PackedPlacement::Found, "{kind:?}");
+    (packed_code(kind), kind.to_string())
 }
 
 /// The fault the reader tells of a stream it decodes whose Flate data's
@@ -2119,7 +2417,7 @@ fn held_revisions<'s>(revisions: &'s [Revision], hold: &Hold) -> Vec<(usize, &'s
     (earlier.iter().enumerate().rev())
         .filter(|(_, revision)| match (hold, revision.trailer.stream) {
             (Hold::All(_), _) => true,
-            (Hold::Only(objects), Some(id)) => objects.contains_key(&id),
+            (Hold::Only(objects), Some(id)) => objects.contains_key(&id.own()),
             (Hold::Only(_), None) => false,
         })
         .map(|(i, revision)| (i + 1, &revision.trailer))
@@ -2209,6 +2507,8 @@ pub(crate) const WRITTEN_OVER: &str = "an earlier revision's object, written ove
 /// A walk of one file.
 struct Walk<'a> {
     source: &'a dyn Source,
+    /// The model the walk reads ([`Options::model`]).
+    model: &'static Model,
     /// The trailer as written (`trailer::`).
     trailer: &'a Dict,
     /// The cross-reference stream the trailer is, when it is one.
@@ -2510,7 +2810,9 @@ impl<'a> Walk<'a> {
     /// it names reached already. One the walk reached as another table
     /// stays that, reached again as this, as any object is.
     fn object_streams(&mut self) {
-        let table = grammar()
+        let table = self
+            .model
+            .grammar()
             .table("ObjectStream")
             .expect("the model has the object streams' table");
         let source = self.source;
@@ -2564,7 +2866,9 @@ impl<'a> Walk<'a> {
             return;
         }
         self.hint_streams = hint_streams(source, object);
-        let table = grammar()
+        let table = self
+            .model
+            .grammar()
             .table("LinearizationParameterDict")
             .expect("the model has the linearization dictionary's table");
         if let Some(first) = self.reached.get(&id).copied().flatten() {
@@ -2607,7 +2911,9 @@ impl<'a> Walk<'a> {
                 Value::Stream(_) => "XRefStream",
                 _ => "FileTrailer",
             };
-            let table = grammar()
+            let table = self
+                .model
+                .grammar()
                 .table(name)
                 .expect("the model has the trailers' tables");
             let step = match trailer.stream {
@@ -2656,7 +2962,7 @@ impl<'a> Walk<'a> {
             Some(id) if Some(id) == self.trailer_id => Some(Made::Merged),
             Some(id) => match self.hold {
                 Hold::All(made) => Some(*made),
-                Hold::Only(objects) => objects.get(&id).copied(),
+                Hold::Only(objects) => objects.get(&id.own()).copied(),
             },
         }
     }
@@ -2685,7 +2991,10 @@ impl<'a> Walk<'a> {
         }
         let parents = v.trail.parents();
         if let Some(dict) = v.object.as_dict() {
-            let (keyed, also_keyed) = (rows(v.table), also.as_ref().map(|also| rows(also.table)));
+            let (keyed, also_keyed) = (
+                self.model.rows(v.table),
+                also.as_ref().map(|also| self.model.rows(also.table)),
+            );
             for entry in dict.last_entries() {
                 let at = At::Key(entry.key());
                 let row = keyed.row(entry.key());
@@ -2835,8 +3144,19 @@ impl<'a> Walk<'a> {
                     self.report.keys += 1;
                 }
                 self.refer(raw, v.table, &key);
-                let table = grammar().table(table).expect("the model has the table");
-                self.reach(v, step, (id, value), &[rows(table)], parents, &[]);
+                let table = self
+                    .model
+                    .grammar()
+                    .table(table)
+                    .expect("the model has the table");
+                self.reach(
+                    v,
+                    step,
+                    (id, value),
+                    &[self.model.rows(table)],
+                    parents,
+                    &[],
+                );
                 return;
             }
         };
@@ -3216,7 +3536,7 @@ impl<'a> Walk<'a> {
     /// version; all of them when those let in none, as TestGrammar's walk
     /// always takes all (its `get_full_linkset`).
     fn links(&self, table: &'static Table, row: &'static Row, i: usize) -> Vec<&'static Rows> {
-        let (links, tables) = (&row.link[i], rows(table).links(row, i));
+        let (links, tables) = (&row.link[i], self.model.rows(table).links(row, i));
         let allowed: Vec<&'static Rows> = (links.iter().zip(tables))
             .filter(|(l, _)| {
                 predicate::gate(&l.wraps, self.version, self.extensions) != Gate::Excluded
@@ -3390,7 +3710,8 @@ impl<'a> Walk<'a> {
         let subtype = (dict.get(b"Subtype").and_then(|o| self.resolve(o).ok()))
             .and_then(|(_, o)| o.as_name());
         (FIELDS.contains(&table.name.as_str()) && subtype == Some(b"Widget")).then(|| {
-            grammar()
+            self.model
+                .grammar()
                 .table("AnnotWidget")
                 .expect("the model has the widget's table")
         })
@@ -3422,14 +3743,16 @@ impl<'a> Walk<'a> {
             _ => None,
         };
         let table = |name| {
-            grammar()
+            self.model
+                .grammar()
                 .table(name)
                 .expect("the model has the field tables")
         };
         match name {
             Some(name) => table(name),
             None => {
-                let fields: Vec<&'static Rows> = FIELDS.map(|name| rows(table(name))).into();
+                let fields: Vec<&'static Rows> =
+                    FIELDS.map(|name| self.model.rows(table(name))).into();
                 (self.choose((id, object), &fields, parents)).map_or(table("Field"), |(t, _)| t)
             }
         }
@@ -3851,17 +4174,22 @@ impl<'a> Walk<'a> {
                                         &[],
                                     )
                                 }
+                                // The key as the path shows it, by its
+                                // first bytes: a file's key is any length.
                                 Ok((vid, v)) => {
                                     if !links.is_empty() {
-                                        let what =
-                                            format!("its {label} is {}, of no table", render(v));
+                                        let what = format!(
+                                            "its {} is {}, of no table",
+                                            word(label.as_bytes()),
+                                            render(v)
+                                        );
                                         wrong.push((Rule::Tree, what));
                                     }
                                     if let Some(vid) = vid.filter(|_| self.revision.is_none()) {
                                         self.reached.entry(vid).or_insert(None);
                                     }
                                 }
-                                Err(to) => wrong.push(gone(&label, to)),
+                                Err(to) => wrong.push(gone(&word(label.as_bytes()), to)),
                             }
                         }
                     }
@@ -3920,7 +4248,7 @@ impl<'a> Walk<'a> {
     /// Whether `v`'s dictionary has each key its table requires, for an
     /// inheritable one on a `/Parent` if not on it.
     fn required_keys(&mut self, v: &Visit<'a>, dict: &'a Dict, made: Made, parents: &[&'a Object]) {
-        let entries = rows(v.table).entries(dict);
+        let entries = self.model.rows(v.table).entries(dict);
         for (place, row) in v.table.rows.iter().enumerate() {
             // A wildcard is never required (INTERNAL_GRAMMAR.md, "Column 5
             // - Required").
@@ -4278,14 +4606,15 @@ impl<'a> Walk<'a> {
         at: Option<Span>,
     ) {
         self.report.findings.push(Finding {
-            object: visit.holder,
+            object: visit.holder.own(),
             made,
             path: visit.trail.path(),
             table: table.to_string(),
             key: key.to_string(),
             rule,
+            code: Code::of(rule),
             value,
-            at,
+            at: at.own(),
             revision: self.revision.map(|i| self.earlier[i].revision),
         });
     }
@@ -4412,37 +4741,40 @@ impl<'a> Walk<'a> {
                 let object = source.get(id).ok();
                 let at = (source.record(id).map(|record| record.at))
                     .or_else(|| object.and_then(|o| o.at()));
-                let mut kept = Vec::new();
+                // Each with its code: a kind's of the list's, in the list's
+                // words for it, or the rule's alone in the checker's own.
+                let mut kept: Vec<(Code, String)> = Vec::new();
                 let streamed = (data.zip(at)).is_some_and(|(data, at)| {
                     at.stream() == Some(stream) && stream_follows(data, at.end())
                 });
                 if object.is_some() && streamed {
-                    kept.push(KeptOut::Stream.to_string());
+                    kept.push(kept_out(KeptOut::Stream));
                 }
                 if encryption.contains(&id) {
-                    kept.push(KeptOut::Encryption.to_string());
+                    kept.push(kept_out(KeptOut::Encryption));
                 }
                 for &ObjectId {
                     number: m,
                     generation: g,
                 } in lengths.get(&id).into_iter().flatten()
                 {
-                    kept.push(format!("object stream {m} {g} R's /Length"));
+                    let what = format!("object stream {m} {g} R's /Length");
+                    kept.push((Code::of(Rule::Packed), what));
                 }
                 if object.is_some_and(linearization) {
-                    kept.push(KeptOut::Linearization.to_string());
+                    kept.push(kept_out(KeptOut::Linearization));
                 }
                 if catalog == Some(id) {
-                    kept.push(KeptOut::Catalog.to_string());
+                    kept.push(kept_out(KeptOut::Catalog));
                 }
                 if linearized && self.reached.get(&id) == Some(&Some("PageObject")) {
-                    kept.push(KeptOut::Page.to_string());
+                    kept.push(kept_out(KeptOut::Page));
                 }
-                for what in kept {
+                for (code, what) in kept {
                     let value = format!("{id} R, {what}");
                     self.report
                         .findings
-                        .push(packed_in(stream, made, value, at));
+                        .push(packed_in(stream, made, code, value, at));
                 }
                 if let Some(object) = object.filter(|_| clear) {
                     let (count, at) = strings_in(object);
@@ -4458,9 +4790,10 @@ impl<'a> Walk<'a> {
                     "{strings} string{s} in the clear: its data isn't encrypted, where the file's \
                      strings are"
                 );
+                let code = Code::of(Rule::Packed);
                 self.report
                     .findings
-                    .push(packed_in(stream, made, value, first));
+                    .push(packed_in(stream, made, code, value, first));
             }
         }
     }
@@ -4539,7 +4872,9 @@ impl<'a> Walk<'a> {
             Hold::All(made) => (self.source.ids().into_iter())
                 .map(|id| (id, *made))
                 .collect(),
-            Hold::Only(objects) => objects.iter().map(|(&id, &made)| (id, made)).collect(),
+            Hold::Only(objects) => (objects.iter())
+                .map(|(&id, &made)| (id.id(), made))
+                .collect(),
         };
         let mut left = Vec::new();
         for (id, made) in held {
@@ -4553,12 +4888,13 @@ impl<'a> Walk<'a> {
                 Ok(object) if left_out(object) => {}
                 Ok(object) => left.push((id, made, object)),
                 Err(why) => self.report.findings.push(Finding {
-                    object: Some(id),
+                    object: Some(id).own(),
                     made,
                     path: "-".to_string(),
                     table: "-".to_string(),
                     key: "-".to_string(),
                     rule: Rule::Unresolved,
+                    code: Code::of(Rule::Unresolved),
                     value: pdf_objects::chain(&why).to_string(),
                     at: None,
                     revision: None,
@@ -4594,14 +4930,15 @@ impl<'a> Walk<'a> {
                 ),
             };
             self.report.findings.push(Finding {
-                object: Some(id),
+                object: Some(id).own(),
                 made,
                 path: "-".to_string(),
                 table,
                 key,
                 rule: Rule::Unreached,
+                code: Code::of(Rule::Unreached),
                 value: render(object),
-                at: object.at(),
+                at: object.at().own(),
                 revision: None,
             });
         }
@@ -4609,30 +4946,33 @@ impl<'a> Walk<'a> {
 
     /// The reader's faults in held objects, and those of the file as a
     /// whole as the trailer's, each a [`Rule::Reader`] finding in its
-    /// words; but bytes before the header (`HeaderAt`), which ISO 32000-2
+    /// words, its code the fault's kind's ([`read_code`]); but bytes before
+    /// the header (`HeaderAt`), which ISO 32000-2
     /// allows (7.5.2), and which the reader reads past, counting the
-    /// file's offsets from the header, with nothing to choose. Then each
+    /// file's offsets from the header, with nothing to choose
+    /// ([`ReadPlacement::Allowed`]). Then each
     /// held stream a pass read whole past its checksum
     /// ([`Walk::checksums`]), once, in the reader's words for that fault,
     /// at the stream's data as written, where the reader places it too, but
     /// one the reader told itself.
     fn read_as(&mut self, faults: &[(pdf_objects::fault::Place, Fault)]) {
         for (place, fault) in faults {
-            if let Fault::HeaderAt { .. } = fault {
+            if read_placement(fault.kind()) == ReadPlacement::Allowed {
                 continue;
             }
             let Some(made) = self.made(place.object) else {
                 continue;
             };
             self.report.findings.push(Finding {
-                object: place.object,
+                object: place.object.own(),
                 made,
                 path: "-".to_string(),
                 table: "-".to_string(),
                 key: "-".to_string(),
                 rule: Rule::Reader,
+                code: read_code(fault.kind()),
                 value: fault.to_string(),
-                at: place.at(),
+                at: place.at().own(),
                 revision: None,
             });
         }
@@ -4657,14 +4997,15 @@ impl<'a> Walk<'a> {
                 _ => None,
             };
             self.report.findings.push(Finding {
-                object: Some(id),
+                object: Some(id).own(),
                 made,
                 path: "-".to_string(),
                 table: "-".to_string(),
                 key: "-".to_string(),
                 rule: Rule::Reader,
+                code: read_code(CHECKSUM.kind()),
                 value: CHECKSUM.to_string(),
-                at,
+                at: at.own(),
                 revision: None,
             });
         }
@@ -4902,16 +5243,17 @@ fn strings_in(o: &Object) -> (usize, Option<Span>) {
 
 /// A [`Rule::Packed`] finding in object stream `stream`, made as `made`,
 /// from its number.
-fn packed_in(stream: ObjectId, made: Made, value: String, at: Option<Span>) -> Finding {
+fn packed_in(stream: ObjectId, made: Made, code: Code, value: String, at: Option<Span>) -> Finding {
     Finding {
-        object: Some(stream),
+        object: Some(stream).own(),
         made,
         path: object_path(stream),
         table: "ObjectStream".to_string(),
         key: "-".to_string(),
         rule: Rule::Packed,
+        code,
         value,
-        at,
+        at: at.own(),
         revision: None,
     }
 }
@@ -4945,12 +5287,8 @@ const FIELDS: [&str; 7] = [
 ];
 
 /// The keys only field tables list, not the widget's ([`Walk::merged`]).
-fn field_keys() -> Vec<&'static [u8]> {
-    let table = |name| {
-        grammar()
-            .table(name)
-            .expect("the model has the field tables")
-    };
+fn field_keys(grammar: &'static Grammar) -> Vec<&'static [u8]> {
+    let table = |name| grammar.table(name).expect("the model has the field tables");
     let widget = table("AnnotWidget");
     let mut keys: Vec<&'static [u8]> = (FIELDS.into_iter().map(table))
         .flat_map(|t| &t.rows)
@@ -5359,11 +5697,14 @@ impl fmt::Display for Finding {
     }
 }
 
-/// Its parts but the file's text, which may be decrypted: its value, which
-/// quotes the file's names, strings and content, and its path, whose step
-/// in a name or number tree is the tree's key (`{key}`), by their lengths
-/// in bytes. Its table, key, rule, object, bytes and revision, names and
-/// numbers the file never encrypts, as they are.
+/// Its parts as they are, as a derive gives them, but its key: a name the
+/// file gives, of any length, by its first 64 bytes, cut before a character
+/// they'd split, then `...(N bytes)` where there's more, as the family's
+/// crates print a name. Its path and its value are bounded where they're
+/// made, a path's last 24 steps of at most 80 bytes each and a value's
+/// names, keys, strings and tree entries by their first 80 bytes, and
+/// print whole; the value may quote a string the reader decrypted, as the
+/// report does.
 impl fmt::Debug for Finding {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let Finding {
@@ -5373,6 +5714,7 @@ impl fmt::Debug for Finding {
             table,
             key,
             rule,
+            code,
             value,
             at,
             revision,
@@ -5380,23 +5722,47 @@ impl fmt::Debug for Finding {
         f.debug_struct("Finding")
             .field("object", object)
             .field("made", made)
-            .field("path", &format_args!("{} bytes", path.len()))
+            .field("path", path)
             .field("table", table)
-            .field("key", key)
+            .field("key", &Capped(key))
             .field("rule", rule)
-            .field("value", &format_args!("{} bytes", value.len()))
+            .field("code", code)
+            .field("value", value)
             .field("at", at)
             .field("revision", revision)
             .finish()
     }
 }
 
-/// Its parts as they are, its findings as [`Finding`]'s `Debug` shows them,
-/// but its paths, which hold the keys of the name and number trees the walk
-/// went through, which may be decrypted, by their count.
+/// A key's `Debug`, bounded: `{:?}` of its first 64 bytes, cut before a
+/// character they'd split, then `...(N bytes)` where there's more, as
+/// pdf-objects prints a decoded text.
+struct Capped<'a>(&'a str);
+
+impl fmt::Debug for Capped<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let text = self.0;
+        let mut end = text.len().min(64);
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        fmt::Debug::fmt(&text[..end], f)?;
+        if end < text.len() {
+            write!(f, "...({} bytes)", text.len())?;
+        }
+        Ok(())
+    }
+}
+
+/// Its parts as they are, its findings as [`Finding`]'s `Debug` gives them,
+/// and the report before an update's as this one, but its paths, every
+/// held value's the walk reached, a document's worth, by their count: a
+/// type that holds a whole document's prints counts.
 impl fmt::Debug for Report {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let Report {
+            version,
+            before,
             findings,
             checked,
             keys,
@@ -5418,6 +5784,8 @@ impl fmt::Debug for Report {
             linearized,
         } = self;
         f.debug_struct("Report")
+            .field("version", version)
+            .field("before", before)
             .field("findings", findings)
             .field("checked", checked)
             .field("keys", keys)
@@ -5542,6 +5910,7 @@ mod tests {
     use pdf_objects::{Unreadable, dict};
     use pdf_structure::pdf_crypt;
 
+    use super::check_source as check;
     use super::*;
     use crate::bytes;
     use crate::source::Document;
@@ -5682,12 +6051,13 @@ mod tests {
     /// saying where its bytes are, which [`placeless`] leaves out.
     fn finding(n: u32, path: &str, (table, key): (&str, &str), rule: Rule, value: &str) -> Finding {
         Finding {
-            object: Some(ObjectId::new(n, 0)),
+            object: Some(ObjectRef::new(n, 0)),
             made: Made::Built,
             path: path.to_string(),
             table: table.to_string(),
             key: key.to_string(),
             rule,
+            code: Code::of(rule),
             value: value.to_string(),
             at: None,
             revision: None,
@@ -5869,7 +6239,7 @@ mod tests {
             rules,
             [
                 (None, "FileTrailer", "-", Rule::Unresolved),
-                (Some(ObjectId::new(4, 0)), "AnnotText", "Open", Rule::Type),
+                (Some(ObjectRef::new(4, 0)), "AnnotText", "Open", Rule::Type),
             ],
             "{report}"
         );
@@ -5899,13 +6269,13 @@ mod tests {
         assert_eq!(
             rules,
             [
-                (Some(ObjectId::new(4, 0)), "AnnotText", "Open", Rule::Type),
-                (Some(ObjectId::new(6, 0)), "-", "-", Rule::Reader),
+                (Some(ObjectRef::new(4, 0)), "AnnotText", "Open", Rule::Type),
+                (Some(ObjectRef::new(6, 0)), "-", "-", Rule::Reader),
             ],
             "{report}"
         );
         assert_eq!(report.findings[1].made, Made::Merged, "the trailer's");
-        assert_eq!(report.trailer, Some(ObjectId::new(6, 0)), "{report}");
+        assert_eq!(report.trailer, Some(ObjectRef::new(6, 0)), "{report}");
         assert_eq!(report.checked.get("XRefStream"), Some(&1), "{report}");
     }
 
@@ -6181,14 +6551,16 @@ mod tests {
         let doc = bytes::document(&bytes, &bytes::Options::DEFAULT);
         let catalog = doc.get(ObjectId::new(1, 0)).unwrap();
         let mut random = Random(0x9e37_79b9_7f4a_7c15);
+        let model = Model::embedded();
+        let grammar = || model.grammar();
         let made: Vec<_> = (grammar().tables())
             .map(|table| (table, dictionaries(&mut random, table, 24)))
             .collect();
         let made = &made;
         for version in [Version::new(1, 4), Version::new(1, 7), Version::new(2, 0)] {
-            for extensions in [BTreeSet::new(), crate::extension::named()] {
+            for extensions in [BTreeSet::new(), model.extensions()] {
                 let options = Options {
-                    version: Some(version),
+                    version: Some(version.own()),
                     extensions,
                     ..Options::default()
                 };
@@ -6200,7 +6572,7 @@ mod tests {
                                 0 => &[],
                                 _ => &[catalog],
                             };
-                            let by_entries = walk.score((*id, object), rows(table), parents);
+                            let by_entries = walk.score((*id, object), model.rows(table), parents);
                             let by_rows = walk.score_by_rows((*id, object), table, parents);
                             let at = (&table.name, version, n);
                             assert_eq!(by_entries, by_rows, "{at:?}: {}", render(object));
@@ -6219,10 +6591,11 @@ mod tests {
     #[test]
     fn a_constant_among_the_models_possible_values_is_no_required_value() {
         let (trailer, resolve) = (Dict::new(), pdf_objects::resolve_fn(|_: ObjectId| None));
-        let file = FileCx::new(&trailer, Version::new(2, 0), resolve).grammar(grammar());
+        let grammar = Model::embedded().grammar();
+        let file = FileCx::new(&trailer, Version::new(2, 0), resolve).grammar(grammar);
         let container = Object::from(Dict::new());
         let mut constants = 0;
-        for table in grammar().tables() {
+        for table in grammar.tables() {
             for row in &table.rows {
                 let cx = file.at(&container, At::Key(row.key.as_bytes()));
                 for item in row.possible_values.iter().flatten() {
@@ -6588,8 +6961,8 @@ mod tests {
         assert_eq!(all.findings.len(), 1, "{all}");
 
         let annotation = BTreeMap::from([
-            (ObjectId::new(4, 0), Made::Merged),
-            (ObjectId::new(5, 0), Made::Built),
+            (ObjectRef::new(4, 0), Made::Merged),
+            (ObjectRef::new(5, 0), Made::Built),
         ]);
         let report = checked_as(&bytes, &Hold::Only(annotation));
         assert_eq!(report.findings, [], "{report}");
@@ -6610,14 +6983,14 @@ mod tests {
         let bytes = written("1.7", &bogus, Xref::Table);
         let report = checked_as(
             &bytes,
-            &Hold::Only(BTreeMap::from([(ObjectId::new(4, 0), Made::Merged)])),
+            &Hold::Only(BTreeMap::from([(ObjectRef::new(4, 0), Made::Merged)])),
         );
         let held: Vec<_> = (report.findings.iter())
             .map(|f| (f.object, f.made, f.rule))
             .collect();
         assert_eq!(
             held,
-            [(Some(ObjectId::new(4, 0)), Made::Merged, Rule::Type)],
+            [(Some(ObjectRef::new(4, 0)), Made::Merged, Rule::Type)],
             "{report}"
         );
     }
@@ -6754,7 +7127,7 @@ mod tests {
         assert_eq!(found(&report)[0].4, limits);
         let direct = "a kid is written in place, not as a reference";
         assert_eq!(found(&report)[2].4, direct);
-        let only = |n| Hold::Only([(ObjectId::new(n, 0), Made::Built)].into());
+        let only = |n| Hold::Only([(ObjectRef::new(n, 0), Made::Built)].into());
         let report = checked_as(&bytes, &only(6));
         let held: Vec<_> = (found(&report).into_iter())
             .map(|(object, _, _, rule, _)| (object, rule))
@@ -6769,23 +7142,46 @@ mod tests {
         assert_eq!(found(&report), [], "{report}");
     }
 
-    /// A finding's value and path, and a report's paths, are the file's
-    /// text, decrypted: in an encrypted file, a name tree's key is a step
-    /// of the path to its value, and a value that's a string is quoted in
-    /// the finding of it. Neither `Debug` shows either, where the report's
-    /// text does.
+    /// A finding's `Debug`, and a report's, is bounded, whatever the file
+    /// gives: a key of 2,000 bytes prints by its first 64 and its length,
+    /// its end nowhere; a path and a value print as they are, cut where
+    /// they were made, as the text report shows them, the text an
+    /// encrypted file's reader decrypted too, and a name tree's key of
+    /// 3,000 bytes by its first 80 in the value that says what's wrong
+    /// under it, a value of no table or a reference to no object; and a
+    /// report's paths, every held value's, print by their count. A
+    /// password's `Debug`, and that of the options that hold one, gives no
+    /// byte of it.
     #[test]
-    fn a_finding_and_a_report_show_no_text_of_the_file_in_their_debug() {
+    fn a_findings_and_a_reports_debug_are_bounded() {
         use pdf_crypt::writer::{Kind, Settings};
+        /// No finding's `Debug` comes to this, nor a report's to this more
+        /// than its findings'.
+        const BOUND: usize = 4096;
+        const KEY_END: &str = "KeyEnd";
+        const ENTRY_END: &str = "EntryEnd";
+        let long = format!("{}{KEY_END}", "K".repeat(2000 - KEY_END.len()));
         let (key, value) = ("SecretKeyText", "SecretValueText");
         // A destination whose left is a string, where it's a number or null.
         let dest = vec![r(3), Object::name("XYZ"), text(value), 0.into(), 0.into()];
+        // Two entries of the tree under keys of 3,000 bytes: a value of no
+        // table, and a reference to no object.
+        let entry = |first: &str| format!("{first}{}{ENTRY_END}", "T".repeat(3000));
+        let (stray, dangling) = (entry("a"), entry("b"));
         let leaf = dict! {
-            "Names" => vec![text(key), dest.into()],
+            "Names" => vec![
+                text(key),
+                dest.into(),
+                text(&stray),
+                5.into(),
+                text(&dangling),
+                r(99),
+            ],
             "Limits" => vec![text(key), text(key)],
         };
         let mut objects = changed(clean(), 1, |catalog| {
             catalog.set("Names", dict! { "Dests" => dict! { "Kids" => vec![r(6)] } });
+            catalog.set(long.as_str(), true);
         });
         objects.push((6, leaf.into()));
         let settings = Settings {
@@ -6801,33 +7197,135 @@ mod tests {
             let written = file.windows(text.len()).any(|w| w == text.as_bytes());
             assert!(!written, "{text} is written in the clear");
         }
-        let doc = bytes::document(&file, &bytes::Options::DEFAULT);
-        assert!(matches!(
-            doc.encryption(),
-            crate::source::Encryption::Opened { .. }
-        ));
         let options = Options {
             paths: true,
             ..Options::default()
         };
-        let report = check(&doc, &Hold::All(Made::Built), &options);
-        let finding = (report.findings.iter())
+        let report = open::check(&file, &Hold::All(Made::Built), &options).unwrap();
+        // The key, whole in the finding, by its first 64 bytes and its
+        // length.
+        let unlisted = (report.findings.iter())
+            .find(|f| f.rule == Rule::Unlisted)
+            .unwrap_or_else(|| panic!("the key isn't found: {report}"));
+        assert_eq!(unlisted.key, long, "{unlisted}");
+        let debug = format!("{unlisted:?}");
+        let cut = format!("key: {:?}...(2000 bytes),", "K".repeat(64));
+        assert!(debug.contains(&cut), "{debug}");
+        // A character the cut would split is left out before it.
+        let mut split = unlisted.clone();
+        split.key = format!("{}é{}", "K".repeat(63), "K".repeat(100));
+        let cut = format!("key: {:?}...(165 bytes),", "K".repeat(63));
+        assert!(format!("{split:?}").contains(&cut), "{split:?}");
+        // A key within the bound, and the rest of a finding, as a derive
+        // prints them: the path and the value the text report shows, the
+        // decrypted string too.
+        let quoting = (report.findings.iter())
             .find(|f| f.value.contains(value))
             .unwrap_or_else(|| panic!("no finding quotes the value: {report}"));
-        assert!(finding.path.contains(&format!("{{{key}}}")), "{report}");
-        assert!(report.paths.iter().any(|p| p.contains(key)), "{report}");
-        let shown = format!("{report}");
-        assert!(shown.contains(key) && shown.contains(value), "{shown}");
-        for debug in [format!("{finding:?}"), format!("{report:?}")] {
-            for text in [key, value] {
-                assert!(!debug.contains(text), "{text} is in {debug}");
-            }
+        assert!(quoting.path.contains(&format!("{{{key}}}")), "{report}");
+        let Finding {
+            path,
+            table,
+            key: found,
+            rule,
+            code,
+            value: quoted,
+            at,
+            object,
+            made,
+            revision,
+        } = quoting;
+        assert_eq!(
+            format!("{quoting:?}"),
+            format!(
+                "Finding {{ object: {object:?}, made: {made:?}, path: {path:?}, \
+                 table: {table:?}, key: {found:?}, rule: {rule:?}, code: {code:?}, \
+                 value: {quoted:?}, at: {at:?}, revision: {revision:?} }}"
+            )
+        );
+        // What's wrong under a long key of the tree says the key by its
+        // first 80 bytes, as the path would.
+        let cut = |first: &str| format!("{first}{}…", "T".repeat(79));
+        let values: Vec<(Rule, &str)> = (report.findings.iter())
+            .filter(|f| f.value.contains("TTTT"))
+            .map(|f| (f.rule, f.value.as_str()))
+            .collect();
+        let stray = format!("its {} is 5, of no table", cut("a"));
+        let dangling = format!("its {} is 99 0 R, no object", cut("b"));
+        assert_eq!(
+            values,
+            [
+                (Rule::Tree, stray.as_str()),
+                (Rule::Unresolved, dangling.as_str())
+            ],
+            "{report}"
+        );
+        // Each finding's within the bound, and the report's within its
+        // findings' and the bound more: its paths by their count.
+        let mut findings = 0;
+        for finding in &report.findings {
+            let debug = format!("{finding:?}");
+            assert!(debug.len() < BOUND, "{} bytes: {debug}", debug.len());
+            assert!(!debug.contains(KEY_END), "{debug}");
+            assert!(!debug.contains(ENTRY_END), "{debug}");
+            findings += debug.len();
         }
-        let path = finding.path.len();
-        let debug = format!("{finding:?}");
-        assert!(debug.contains(&format!("path: {path} bytes")), "{debug}");
+        assert!(report.paths.iter().any(|p| p.contains(key)), "{report}");
+        let debug = format!("{report:?}");
+        assert!(
+            debug.len() < findings + BOUND,
+            "{} bytes: {debug}",
+            debug.len()
+        );
+        assert!(!debug.contains(KEY_END), "{debug}");
+        // The key among the keys the model doesn't list, bounded too.
+        let counted = (report.unlisted.keys())
+            .find(|unlisted| unlisted.key == long)
+            .unwrap_or_else(|| panic!("the key isn't counted: {report}"));
+        assert_eq!(
+            format!("{counted:?}"),
+            format!(
+                "Unlisted {{ table: \"Catalog\", key: {:?}...(2000 bytes), class: Other }}",
+                "K".repeat(64)
+            )
+        );
         let n = report.paths.len();
-        assert!(format!("{report:?}").contains(&format!("paths: {n} paths")));
+        assert!(n > 4 && debug.contains(&format!("paths: {n} paths")));
+        assert!(
+            debug.starts_with("Report { version: Version { major: 1, minor: 7 }, before: None, ")
+        );
+        // A password, and the options and the report of a file it opens.
+        let password = "OwnerPasswordText";
+        let settings = Settings {
+            user: b"UserPasswordText",
+            owner: password.as_bytes(),
+            ..settings
+        };
+        let file = fixture::encrypted(&settings, &objects, dict! { "Root" => r(1) });
+        let given = Password::new(password.to_string());
+        assert_eq!(format!("{given:?}"), "Password(..)");
+        let options = Options {
+            passwords: vec![given],
+            ..Options::default()
+        };
+        let debug = format!("{options:?}");
+        assert!(debug.contains("passwords: [Password(..)]"), "{debug}");
+        assert!(debug.len() < BOUND, "{} bytes: {debug}", debug.len());
+        let locked = open::check(&file, &Hold::All(Made::Built), &Options::default());
+        assert!(matches!(locked, Err(OpenError::Locked { given: false })));
+        let report = open::check(&file, &Hold::All(Made::Built), &options).unwrap();
+        let mut snippets = Snippets::new(&file, &options);
+        let lines: Vec<_> = (report.findings.iter()).map(|f| snippets.line(f)).collect();
+        for shown in [
+            debug,
+            format!("{report:?}"),
+            format!("{snippets:?}"),
+            format!("{lines:?}"),
+        ] {
+            assert!(!shown.contains("Password") || shown.contains("Password(..)"));
+            assert!(!shown.contains(password), "{shown}");
+        }
+        assert!(format!("{snippets:?}").len() < 128, "{snippets:?}");
     }
 
     /// A finding's line, and each of a report's, is one line, written
@@ -7368,20 +7866,24 @@ mod tests {
             let report = check(&doc, hold, &Options::default());
             (report.findings.into_iter())
                 .filter(|f| f.rule == Rule::Reader)
+                .inspect(|f| assert_eq!(f.code.as_str(), "reader/inside"))
                 .map(|f| (f.object, f.made, f.value, f.at))
                 .collect::<Vec<_>>()
         };
         let only = |id, made| Hold::Only(BTreeMap::from([(id, made)]));
         let holds = [
             (Hold::All(Made::Built), Made::Built),
-            (only(ObjectId::new(4, 0), Made::Built), Made::Built),
-            (only(ObjectId::new(4, 0), Made::Merged), Made::Merged),
+            (only(ObjectRef::new(4, 0), Made::Built), Made::Built),
+            (only(ObjectRef::new(4, 0), Made::Merged), Made::Merged),
         ];
         for (hold, made) in holds {
             let value = inside.to_string();
-            assert_eq!(said(&hold), [(Some(ObjectId::new(4, 0)), made, value, at)]);
+            assert_eq!(
+                said(&hold),
+                [(Some(ObjectRef::new(4, 0)), made, value, at.own())]
+            );
         }
-        assert_eq!(said(&only(ObjectId::new(3, 0), Made::Built)), []);
+        assert_eq!(said(&only(ObjectRef::new(3, 0), Made::Built)), []);
     }
 
     /// An object stream [`with_object_streams`] writes: its number, the
@@ -7560,7 +8062,7 @@ mod tests {
 
     /// What `report` found: each finding's object, table, key and rule,
     /// sorted.
-    fn faults(report: &Report) -> Vec<(Option<ObjectId>, &str, &str, Rule)> {
+    fn faults(report: &Report) -> Vec<(Option<ObjectRef>, &str, &str, Rule)> {
         let mut found: Vec<_> = (report.findings.iter())
             .map(|f| (f.object, f.table.as_str(), f.key.as_str(), f.rule))
             .collect();
@@ -7616,11 +8118,11 @@ mod tests {
         doc.insert(6, vec![Object::name("FlateDecode"), Object::name("Bogus")]);
         let hold = Hold::Only(
             (3..=6)
-                .map(|n| (ObjectId::new(n, 0), Made::Built))
+                .map(|n| (ObjectRef::new(n, 0), Made::Built))
                 .collect(),
         );
         let report = check(&doc, &hold, &Options::default());
-        let at = |n| Some(ObjectId::new(n, 0));
+        let at = |n| Some(ObjectRef::new(n, 0));
         assert_eq!(
             faults(&report),
             [
@@ -7658,10 +8160,10 @@ mod tests {
         doc.insert(3, Object::stream(container));
         let report = check(
             &doc,
-            &Hold::Only([(ObjectId::new(3, 0), Made::Built)].into()),
+            &Hold::Only([(ObjectRef::new(3, 0), Made::Built)].into()),
             &Options::default(),
         );
-        let at = Some(ObjectId::new(3, 0));
+        let at = Some(ObjectRef::new(3, 0));
         assert_eq!(
             faults(&report),
             [
@@ -7900,7 +8402,7 @@ mod tests {
                 .collect();
             assert_eq!(
                 held,
-                [(Some(ObjectId::new(10, 0)), made, "N", Rule::Value)],
+                [(Some(ObjectRef::new(10, 0)), made, "N", Rule::Value)],
                 "{report}"
             );
         }
@@ -8170,7 +8672,7 @@ mod tests {
             assert!(report.paths.contains("trailer 1"), "{:?}", report.paths);
             assert!(found.to_string().contains("at trailer 1, in trailer 1 ("));
         }
-        let some = Hold::Only(BTreeMap::from([(ObjectId::new(2, 0), Made::Merged)]));
+        let some = Hold::Only(BTreeMap::from([(ObjectRef::new(2, 0), Made::Merged)]));
         let report = check(&doc, &some, &Options::default());
         assert_eq!(walked(&report), [NO_PAGES], "{report}");
         assert_eq!(report.checked.get("FileTrailer"), Some(&1), "{report}");
@@ -8229,7 +8731,7 @@ mod tests {
             trailers.map(|(u, &n)| (u.clone(), n)).collect::<Vec<_>>()
         };
         let all = Hold::All(Made::Merged);
-        let some = Hold::Only(BTreeMap::from([(ObjectId::new(2, 0), Made::Merged)]));
+        let some = Hold::Only(BTreeMap::from([(ObjectRef::new(2, 0), Made::Merged)]));
         let mut doc = bytes::document(&file.out, &bytes::Options::DEFAULT);
         assert_eq!(doc.revisions().len(), 5);
         let report = check(&doc, &all, &Options::default());
@@ -8272,7 +8774,7 @@ mod tests {
         let second = file.table(&[2], &format!("/Size 4 /Root 1 0 R /Prev {first}"));
         file.end(second);
         let doc = bytes::document(&file.out, &bytes::Options::DEFAULT);
-        let only = |n| Hold::Only(BTreeMap::from([(ObjectId::new(n, 0), Made::Built)]));
+        let only = |n| Hold::Only(BTreeMap::from([(ObjectRef::new(n, 0), Made::Built)]));
         let id = (Some(3), "3 0 R", "XRefStream", "ID", Rule::Type, "(abc)");
         for (hold, found) in [
             (Hold::All(Made::Built), &[id, NO_PAGES][..]),
@@ -8588,7 +9090,7 @@ mod tests {
             .filter(|f| f.rule == Rule::Unreached)
             .map(|f| f.object)
             .collect();
-        assert_eq!(unreached, [Some(ObjectId::new(7, 0))], "{report}");
+        assert_eq!(unreached, [Some(ObjectRef::new(7, 0))], "{report}");
     }
 
     /// `since` carries a finding in an earlier revision's trailer from a
@@ -8603,12 +9105,13 @@ mod tests {
     #[test]
     fn since_carries_an_earlier_trailers_finding_from_any_trailer_before() {
         let id = |object: Option<u32>, path: &str, revision: Option<usize>| Finding {
-            object: object.map(|n| ObjectId::new(n, 0)),
+            object: object.map(|n| ObjectRef::new(n, 0)),
             made: Made::Merged,
             path: path.to_string(),
             table: "FileTrailer".to_string(),
             key: "ID".to_string(),
             rule: Rule::Type,
+            code: Code::of(Rule::Type),
             value: "(abc)".to_string(),
             at: None,
             revision,
@@ -8628,7 +9131,7 @@ mod tests {
         // newest, cross-reference stream 7, had mended it.
         let before = Report {
             findings: vec![id(None, "trailer 1", Some(1)), stream(None)],
-            trailer: Some(ObjectId::new(7, 0)),
+            trailer: Some(ObjectRef::new(7, 0)),
             ..Report::default()
         };
         assert_eq!(updated.since(&before), [&newest]);
@@ -8698,7 +9201,7 @@ mod tests {
             if !seen.insert(name) {
                 continue;
             }
-            let table = grammar().table(name).unwrap();
+            let table = Model::embedded().grammar().table(name).unwrap();
             for row in &table.rows {
                 let values = row.possible_values.iter().flatten().map(|v| &v.item);
                 let cells = [&row.since_version, &row.required, &row.default_value]
@@ -8760,7 +9263,8 @@ mod tests {
     /// The bytes `doc`'s object stream's data holds where `finding` is.
     fn in_data<'d>(doc: &'d Document, finding: &Finding) -> &'d str {
         let at = (finding.at).unwrap_or_else(|| panic!("{finding} says nowhere"));
-        let data = (doc.held(at.stream().expect("in an object stream's data"))).expect("held");
+        let stream = at.stream().expect("in an object stream's data");
+        let data = doc.held(stream.id()).expect("held");
         std::str::from_utf8(&data[at.start()..at.end()]).unwrap()
     }
 
@@ -8811,6 +9315,9 @@ mod tests {
             assert_eq!(found.len(), 2);
             for finding in &found {
                 assert_eq!(finding.made, made);
+                // Its code the kind's of what's kept out, as the list
+                // names it.
+                assert_eq!(finding.code.as_str(), "packed/stream");
                 assert_eq!(in_data(&doc, finding), "<< /Length 5 >>");
                 assert!(
                     finding
@@ -8926,6 +9433,9 @@ mod tests {
         let found = packed_of(&doc, Made::Merged);
         assert_eq!(in_data(&doc, &found[0]), "15");
         assert_eq!(in_data(&doc, &found[1]), "99");
+        // In the checker's own words, which name the object stream: the
+        // rule's code alone.
+        assert!(found.iter().all(|f| f.code.as_str() == "packed"));
     }
 
     /// A linearization dictionary in an object stream is found, in a file
@@ -9105,7 +9615,7 @@ mod tests {
             file[h..h + 5].copy_from_slice(format!("{at:05}").as_bytes());
             file
         };
-        let unreached = |file: &[u8]| -> Vec<Vec<ObjectId>> {
+        let unreached = |file: &[u8]| -> Vec<Vec<ObjectRef>> {
             let read = WithReading::new(file, &bytes::Options::DEFAULT).unwrap();
             let hold = Hold::All(Made::Built);
             let reports = [
@@ -9121,19 +9631,19 @@ mod tests {
         };
         assert_eq!(
             unreached(&named(5)),
-            [vec![ObjectId::new(8, 0)], vec![ObjectId::new(8, 0)]]
+            [vec![ObjectRef::new(8, 0)], vec![ObjectRef::new(8, 0)]]
         );
         let all = vec![
-            ObjectId::new(5, 0),
-            ObjectId::new(8, 0),
-            ObjectId::new(9, 0),
+            ObjectRef::new(5, 0),
+            ObjectRef::new(8, 0),
+            ObjectRef::new(9, 0),
         ];
         assert_eq!(unreached(&named(8)), [all.clone(), all]);
         // Bytes before the header, which `/H` counts from: the same.
         let prefixed = [&b"junk\n"[..], &named(5)].concat();
         assert_eq!(
             unreached(&prefixed),
-            [vec![ObjectId::new(8, 0)], vec![ObjectId::new(8, 0)]]
+            [vec![ObjectRef::new(8, 0)], vec![ObjectRef::new(8, 0)]]
         );
     }
 
@@ -9276,13 +9786,13 @@ mod tests {
         let zero = LINEARIZATION.replace("/E 400", "/E 0");
         let doc = bytes::document(&first_written(&zero, &[]), &bytes::Options::DEFAULT);
         let table = "LinearizationParameterDict";
-        let held = Hold::Only(BTreeMap::from([(ObjectId::new(4, 0), Made::Built)]));
+        let held = Hold::Only(BTreeMap::from([(ObjectRef::new(4, 0), Made::Built)]));
         let report = check(&doc, &held, &Options::default());
         let value = "0 (not one of fn:Eval((@E>0) && (@E<=@L)))";
         let found = [(Some(4), "4 0 R", table, "E", Rule::Value, value)];
         assert_eq!(walked(&report), found, "{report}");
         assert_eq!(report.checked.get(table), Some(&1), "{report}");
-        let not = Hold::Only(BTreeMap::from([(ObjectId::new(1, 0), Made::Built)]));
+        let not = Hold::Only(BTreeMap::from([(ObjectRef::new(1, 0), Made::Built)]));
         let report = check(&doc, &not, &Options::default());
         assert_eq!(report.findings, [], "{report}");
         assert_eq!(report.checked.get(table), None, "{report}");
@@ -9382,6 +9892,7 @@ mod tests {
             );
             let found = packed_of(&doc, Made::Merged);
             assert_eq!(in_data(&doc, &found[0]), "(en-US)");
+            assert_eq!(found[0].code.as_str(), "packed");
 
             let doc = file(&clear, &one);
             let value = format!("1 {}", said.replacen("strings", "string", 1));
@@ -9422,7 +9933,7 @@ mod tests {
             assert_eq!(
                 held,
                 [(
-                    Some(ObjectId::new(10, 0)),
+                    Some(ObjectRef::new(10, 0)),
                     made,
                     Rule::Packed,
                     "3 0 R, a stream"
@@ -9715,7 +10226,7 @@ mod tests {
             .collect();
         assert_eq!(
             found,
-            [(Some(ObjectId::new(6, 0)), "Catalog", "Lang")],
+            [(Some(ObjectRef::new(6, 0)), "Catalog", "Lang")],
             "{report}"
         );
     }
@@ -10367,7 +10878,7 @@ mod tests {
 
     #[test]
     fn what_the_walk_leaves_unread_the_model_never_asks() {
-        for table in grammar().tables() {
+        for table in Model::embedded().grammar().tables() {
             for row in &table.rows {
                 let at = format!("{}.tsv line {}", table.name, row.line);
                 // Deprecation is read on keys, types and values: never on links.
@@ -10390,12 +10901,13 @@ mod tests {
     #[test]
     fn beyond_leaves_out_what_a_source_has_in_merged_objects_only() {
         let at = |n: u32, made: Made, rule: Rule, value: &str| Finding {
-            object: Some(ObjectId::new(n, 0)),
+            object: Some(ObjectRef::new(n, 0)),
             made,
             path: "Root/Pages/Kids[0]/Annots[0]".to_string(),
             table: "AnnotText".to_string(),
             key: "Popup".to_string(),
             rule,
+            code: Code::of(rule),
             value: value.to_string(),
             at: None,
             revision: None,
@@ -10502,12 +11014,13 @@ mod tests {
     #[test]
     fn by_path_carries_a_finding_from_its_path_or_where_the_baseline_has_none_from_anywhere() {
         let missing = |n: u32, made: Made, path: &str| Finding {
-            object: Some(ObjectId::new(n, 0)),
+            object: Some(ObjectRef::new(n, 0)),
             made,
             path: path.to_string(),
             table: "PageObject".to_string(),
             key: "MediaBox".to_string(),
             rule: Rule::Missing,
+            code: Code::of(Rule::Missing),
             value: "absent".to_string(),
             at: None,
             revision: None,
@@ -10638,12 +11151,13 @@ mod tests {
     #[test]
     fn a_quoted_characters_digits_tell_findings_apart() {
         let finding = |rule: Rule, value: &str| Finding {
-            object: Some(ObjectId::new(4, 0)),
+            object: Some(ObjectRef::new(4, 0)),
             made: Made::Merged,
             path: "-".to_string(),
             table: "-".to_string(),
             key: "-".to_string(),
             rule,
+            code: Code::of(rule),
             value: value.to_string(),
             at: None,
             revision: None,
@@ -10671,12 +11185,13 @@ mod tests {
     #[test]
     fn since_carries_a_finding_from_the_same_object_only() {
         let missing = |n: Option<u32>, made: Made| Finding {
-            object: n.map(|n| ObjectId::new(n, 0)),
+            object: n.map(|n| ObjectRef::new(n, 0)),
             made,
             path: "Root/Pages/Kids[0]".to_string(),
             table: "PageObject".to_string(),
             key: "MediaBox".to_string(),
             rule: Rule::Missing,
+            code: Code::of(Rule::Missing),
             value: "absent".to_string(),
             at: None,
             revision: None,
@@ -10696,7 +11211,7 @@ mod tests {
                 other.clone(),
                 in_stream.clone(),
             ],
-            trailer: Some(ObjectId::new(20, 0)),
+            trailer: Some(ObjectRef::new(20, 0)),
             ..Report::default()
         };
         let before = Report {
@@ -10729,6 +11244,7 @@ mod tests {
             table: "-".to_string(),
             key: key.to_string(),
             rule: Rule::Unreached,
+            code: Code::of(Rule::Unreached),
             value: "<< /Type /Encoding >>".to_string(),
             ..missing(Some(7), Made::Merged)
         };
@@ -10750,12 +11266,13 @@ mod tests {
     #[test]
     fn a_merged_objects_finding_is_carried_from_any_object_of_a_source() {
         let missing = |n: u32, made: Made| Finding {
-            object: Some(ObjectId::new(n, 0)),
+            object: Some(ObjectRef::new(n, 0)),
             made,
             path: format!("Root/Pages/Kids[{n}]"),
             table: "PageObject".to_string(),
             key: "MediaBox".to_string(),
             rule: Rule::Missing,
+            code: Code::of(Rule::Missing),
             value: "absent".to_string(),
             at: None,
             revision: None,
@@ -10775,12 +11292,13 @@ mod tests {
     fn a_source_carries_a_key_too_new_whatever_its_value_and_a_trailers_form() {
         let at =
             |object: Option<u32>, made: Made, (table, key): (&str, &str), value: &str| Finding {
-                object: object.map(|n| ObjectId::new(n, 0)),
+                object: object.map(|n| ObjectRef::new(n, 0)),
                 made,
                 path: "-".to_string(),
                 table: table.to_string(),
                 key: key.to_string(),
                 rule: Rule::TooNew,
+                code: Code::of(Rule::TooNew),
                 value: value.to_string(),
                 at: None,
                 revision: None,
@@ -10811,7 +11329,7 @@ mod tests {
         );
         let written = Report {
             findings: vec![info.clone(), built.clone(), size.clone(), index.clone()],
-            trailer: Some(ObjectId::new(20, 0)),
+            trailer: Some(ObjectRef::new(20, 0)),
             ..Report::default()
         };
         let page = at(
@@ -10825,7 +11343,7 @@ mod tests {
                 page.clone(),
                 at(Some(3), Made::Merged, ("XRefStream", "W"), ""),
             ],
-            trailer: Some(ObjectId::new(12, 0)),
+            trailer: Some(ObjectRef::new(12, 0)),
             ..Report::default()
         };
         assert_eq!(
@@ -10835,7 +11353,7 @@ mod tests {
         );
         let stream = Report {
             findings: vec![page, at(Some(12), Made::Merged, ("XRefStream", "W"), "")],
-            trailer: Some(ObjectId::new(12, 0)),
+            trailer: Some(ObjectRef::new(12, 0)),
             ..Report::default()
         };
         assert_eq!(
@@ -10861,11 +11379,11 @@ mod tests {
             &written("1.2", &piece, Xref::Table),
             &bytes::Options::DEFAULT,
         );
-        assert_eq!(file_version(&doc), Version::new(1, 2));
+        assert_eq!(file_version_of(&doc), Version::new(1, 2));
         let hold = Hold::All(Made::Built);
         let as_written = check(&doc, &hold, &Options::default());
         let options = Options {
-            version: Some(Version::new(1, 4)),
+            version: Some(own::Version::new(1, 4)),
             ..Options::default()
         };
         let at_1_4 = check(&doc, &hold, &options);
@@ -10940,7 +11458,7 @@ mod tests {
                     Some(at) => {
                         let within = match at.stream() {
                             None => data.len(),
-                            Some(stream) => doc.held(stream).expect("held").len(),
+                            Some(stream) => doc.held(stream.id()).expect("held").len(),
                         };
                         let inside = at.start() <= at.end() && at.end() <= within;
                         assert!(inside, "{}: {f}", path.display());
@@ -10965,8 +11483,8 @@ mod tests {
     fn a_hold_file_names_objects_and_how_each_was_made() {
         let hold = Hold::parse("# held\n4 0 merged\n\n5 0 built\n").unwrap();
         let expected = BTreeMap::from([
-            (ObjectId::new(4, 0), Made::Merged),
-            (ObjectId::new(5, 0), Made::Built),
+            (ObjectRef::new(4, 0), Made::Merged),
+            (ObjectRef::new(5, 0), Made::Built),
         ]);
         assert_eq!(hold, Hold::Only(expected));
         for (text, why) in [
@@ -11207,24 +11725,24 @@ mod tests {
             read,
             [
                 (
-                    Some(ObjectId::new(4, 0)),
+                    Some(ObjectRef::new(4, 0)),
                     "a lone CR after `stream`, where ISO 32000-2 wants CR LF or LF",
                     "\r"
                 ),
                 (
-                    Some(ObjectId::new(5, 0)),
+                    Some(ObjectRef::new(5, 0)),
                     "no end of line after `stream`",
                     "stream"
                 ),
                 (
-                    Some(ObjectId::new(5, 0)),
+                    Some(ObjectRef::new(5, 0)),
                     "its /Length, 3, doesn't end at endstream",
                     "3"
                 ),
             ],
             "{report}"
         );
-        let other = Hold::Only(BTreeMap::from([(ObjectId::new(3, 0), Made::Built)]));
+        let other = Hold::Only(BTreeMap::from([(ObjectRef::new(3, 0), Made::Built)]));
         let report = checked_as(&bytes, &other);
         assert!(
             report.findings.iter().all(|f| f.rule != Rule::Reader),
@@ -11258,7 +11776,7 @@ mod tests {
         let doc = bytes::document(&after, &bytes::Options::DEFAULT);
         let told = (doc.faults().iter()).any(|(_, f)| *f == Fault::HeaderAt { at: junk.len() });
         assert!(told, "{:?}", doc.faults());
-        let read = |bytes: &[u8]| -> Vec<(Option<ObjectId>, String, String)> {
+        let read = |bytes: &[u8]| -> Vec<(Option<ObjectRef>, String, String)> {
             let report = checked_as(bytes, &Hold::All(Made::Built));
             (report.findings.iter())
                 .filter(|f| f.rule == Rule::Reader)
@@ -11267,7 +11785,7 @@ mod tests {
         };
         let lone = "a lone CR after `stream`, where ISO 32000-2 wants CR LF or LF";
         let found = [(
-            Some(ObjectId::new(4, 0)),
+            Some(ObjectRef::new(4, 0)),
             lone.to_string(),
             "\r".to_string(),
         )];
@@ -11303,7 +11821,7 @@ mod tests {
         assert_eq!(
             read,
             [(
-                Some(ObjectId::new(3, 0)),
+                Some(ObjectRef::new(3, 0)),
                 "a real too small for 64 bits, read as 0",
                 tiny.as_str()
             )],
@@ -11886,7 +12404,7 @@ mod tests {
         );
         let counted = [(password, "PageLabels".to_string(), 1)];
         assert_eq!(unread(&report), counted, "{report}");
-        let six = Hold::Only(BTreeMap::from([(ObjectId::new(6, 0), Made::Merged)]));
+        let six = Hold::Only(BTreeMap::from([(ObjectRef::new(6, 0), Made::Merged)]));
         assert_eq!(unread(&checked_as(&file.out, &six)), []);
     }
 
@@ -12062,7 +12580,7 @@ mod tests {
             ],
             "{report}"
         );
-        let only = |n| Hold::Only(BTreeMap::from([(ObjectId::new(n, 0), Made::Merged)]));
+        let only = |n| Hold::Only(BTreeMap::from([(ObjectRef::new(n, 0), Made::Merged)]));
         let report = checked_as(&file.out, &only(2));
         assert_eq!(counted(&report), [], "{report}");
         let report = checked_as(&file.out, &only(1));

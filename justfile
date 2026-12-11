@@ -31,6 +31,14 @@ lint_msrv := `grep -m1 '^rust-version' crates/pdf-lint/Cargo.toml | cut -d'"' -f
 # FUZZ_TOOLCHAIN names, as CI's fuzzing pins one.
 fuzz_toolchain := env("FUZZ_TOOLCHAIN", "nightly")
 
+# The nightly `api` lists pdf-lint's public API on: the toolchain
+# API_TOOLCHAIN names, or the one CI's fuzzing pins, whose rustdoc JSON
+# cargo-public-api 0.52.0 reads. A pinned one, where `fuzz_toolchain` is
+# whichever nightly is installed: on another, the list may print otherwise.
+# When CI's fuzzing pin moves, this moves with it, and the list is taken
+# again.
+api_toolchain := env("API_TOOLCHAIN", "nightly-2026-10-16")
+
 # The PDFium build the readers that follow PDFium's rules are held to
 # (`_pdfium`, oracle/README.md).
 pdfium_build := "8152"
@@ -47,8 +55,9 @@ pdfium_sets := "crates/pdf-tokenizer/tests/pdfium crates/pdf-objects/tests/pdfiu
 default:
     @just --list --unsorted
 
-# Everything CI runs, but `semver`, which needs cargo-semver-checks installed,
-# and pdf-structure's tests on Windows, which CI's `structure-windows` job runs.
+# Everything CI runs, but `semver` and `api`, which need cargo-semver-checks
+# and cargo-public-api installed, and pdf-structure's tests on Windows, which
+# CI's `structure-windows` job runs.
 ci: fmt clippy zero-io test test-qpdf test-pdfium doc fuzzing targets package msrv
 
 # Check formatting; `cargo fmt --all` fixes it.
@@ -308,7 +317,8 @@ test-qpdf: _qpdf
     PDF_LINT_QPDF="$PWD/target/qpdf-12.4.2/bin/qpdf" cargo test --locked -p pdf-forms --features embed --test qpdf -- --ignored
     PDF_LINT_QPDF="$PWD/target/qpdf-12.4.2/bin/qpdf" cargo test --locked -p pdfs --test annots -- --ignored
     PDF_LINT_QPDF="$PWD/target/qpdf-12.4.2/bin/qpdf" cargo test --locked -p pdfs --test images -- --ignored
-    PDF_LINT_QPDF="$PWD/target/qpdf-12.4.2/bin/qpdf" cargo test --locked -p pdf-lint --test qpdf -- --ignored --skip a_corpus_
+    PDF_LINT_QPDF="$PWD/target/qpdf-12.4.2/bin/qpdf" cargo test --locked -p pdf-lint --lib qpdf:: -- --ignored --skip a_corpus_
+    PDF_LINT_QPDF="$PWD/target/qpdf-12.4.2/bin/qpdf" cargo test --locked -p pdf-lint --test qpdf -- --ignored
     PDF_LINT_QPDF="$PWD/target/qpdf-12.4.2/bin/qpdf" cargo test --locked -p pdf-linearize --test qpdf -- --ignored
     PDF_LINT_QPDF="$PWD/target/qpdf-12.4.2/bin/qpdf" cargo test --locked -p pdf-linearize-lopdf --test qpdf -- --ignored
 
@@ -716,13 +726,55 @@ tokenizer-semver:
 # Check pdf-lint's public API against the version published on crates.io,
 # as `tokenizer-semver` holds the tokenizer's: pdf-lint is on a release line
 # of its own, not an alpha's, so the tool holds each version to what its
-# number allows, of pdf-lint's own items. It doesn't follow the crates
-# pdf-lint re-exports whole (pdf-objects, pdf-structure, pdf-arlington), so
-# a change of any exact (`=`) requirement in pdf-lint's manifest, a new
-# alpha, which moves what they re-export, is a minor version on 0.x, set
-# by hand: nothing here fails it.
+# number allows. Its API is its own items alone, as `api` holds it: it
+# re-exports no crate and names no other crate's type, so a new alpha of a
+# crate it's built on, a change of an exact (`=`) requirement in its
+# manifest, moves nothing here.
 lint-semver:
     cargo semver-checks check-release -p pdf-lint
+
+# Hold pdf-lint's public API to crates/pdf-lint/api.txt, the list
+# cargo-public-api makes of it (0.52.0, which must be installed, on
+# `api_toolchain`; CI installs both pinned), without the blanket and
+# auto-trait impls, and with the derived ones, a type's `Clone`, `PartialEq`
+# or `Ord` and an error's `Display` among them, which a caller relies on as
+# on any item: an item or a derive added, changed or gone fails until the
+# list is taken again (`just api-list > crates/pdf-lint/api.txt`), so that a
+# change to the API is one its commit shows. And it names no other crate's
+# items: a path in the list that doesn't begin with `pdf_lint`, `core`,
+# `alloc` or `std` fails, as a public `From` of another crate's type, a
+# derive of another crate's trait, or one in a signature, a field or a bound
+# would put there; and so does a `pub use` line, which the list has for a
+# re-export of another crate's item alone, under pdf-lint's own path (its own
+# items, re-exported, are listed where they're given).
+api:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    listed=$(just api-list)
+    heads=$(grep -oE '(^|[^:A-Za-z0-9_])[A-Za-z_][A-Za-z0-9_]*::' <<<"$listed" | sed -E 's/^[^A-Za-z_]//; s/::$//' | sort -u)
+    foreign=$(grep -vxE 'pdf_lint|core|alloc|std' <<<"$heads" || true)
+    if [ -n "$foreign" ]; then
+        echo "pdf-lint's public API names another crate's items:" >&2
+        for crate in $foreign; do
+            grep -nE "(^|[^:A-Za-z0-9_])$crate::" <<<"$listed" >&2
+        done
+        exit 1
+    fi
+    reexported=$(grep -nE '^pub (use|extern crate) ' <<<"$listed" || true)
+    if [ -n "$reexported" ]; then
+        echo "pdf-lint's public API re-exports another crate's items:" >&2
+        echo "$reexported" >&2
+        exit 1
+    fi
+    if ! diff -u crates/pdf-lint/api.txt - <<<"$listed"; then
+        echo "pdf-lint's public API isn't crates/pdf-lint/api.txt's: where the change is meant, take the list again (just api-list > crates/pdf-lint/api.txt)" >&2
+        exit 1
+    fi
+
+# pdf-lint's public API as `api` holds it, on standard output: `-ss` leaves
+# out the blanket and auto-trait impls and keeps the derived ones.
+api-list:
+    @cargo +{{ api_toolchain }} public-api -p pdf-lint -ss --target-dir target/api
 
 # An alpha's public API against the version crates.io has, with
 # cargo-semver-checks (installed as `tokenizer-semver` needs it). While the

@@ -93,7 +93,7 @@
 //! let mut faults = Vec::new();
 //! let read = Font::read(streams, &font, &mut budget, &mut faults).unwrap();
 //! assert!(faults.is_empty());
-//! assert_eq!(budget.bytes_used(), cmap.len());
+//! assert_eq!(budget.memory_used(), cmap.len());
 //!
 //! // Adobe's widths; the /ToUnicode's text, then WinAnsiEncoding's; heights guessed.
 //! assert_eq!(read.width(u32::from(b'A')), 722.0);
@@ -108,7 +108,7 @@
 //! let mut budget = Bounds::DEFAULT.with_memory(1 << 20).budget();
 //! let error = Font::read(capped, &font, &mut budget, &mut ()).unwrap_err();
 //! assert!(matches!(error, Error::Unreadable(u) if u.why == Why::Bounds));
-//! assert_eq!(budget.bytes_used(), 0);
+//! assert_eq!(budget.memory_used(), 0);
 //! ```
 //!
 //! The metrics and the glyph lists are Adobe's, each under its own terms, in the file
@@ -121,7 +121,7 @@ pub use pdf_objects;
 
 pub use encoding::{Encoding, cp1252, glyph_text, name_code_point};
 pub use error::Error;
-pub use fault::Fault;
+pub use fault::{Fault, FaultKind};
 pub use font::{
     Codes, Descendant, FallbackProgram, Font, FontApprox, FontKind, FontMetrics, FontProgram,
     FontStyle, GlyphBox, OutlineOutcome, OutlineVerb, Type3Glyph, VerticalMetrics,
@@ -147,6 +147,7 @@ mod fonts;
 pub mod fuzz;
 #[cfg(test)]
 mod hygiene;
+mod kinds;
 mod limits;
 mod phases;
 mod predefined;

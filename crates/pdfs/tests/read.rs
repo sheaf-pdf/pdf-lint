@@ -389,7 +389,7 @@ fn what_a_page_call_keeps_is_within_the_files_bounds() {
         assert!(
             matches!(
                 refused.budget(),
-                Some(BudgetExhausted::Bytes { limit: 65_536, .. })
+                Some(BudgetExhausted::Memory { limit: 65_536, .. })
             ),
             "{refused:?}"
         );
@@ -692,7 +692,9 @@ fn a_locked_page_tree_is_an_error_never_no_pages() {
     let locked = pdfs::from_bytes(&file[..]).unwrap();
     assert!(locked.catalog().is_ok());
     match locked.pages().unwrap_err() {
-        Error::Pages(pdfs::pdf_semantics::pages::Error::Unreadable(unreadable)) => {
+        Error::Semantics(pdfs::pdf_semantics::Error::Pages(
+            pdfs::pdf_semantics::pages::Error::Unreadable(unreadable),
+        )) => {
             assert_eq!(unreadable.why, Why::Locked);
             assert_eq!(unreadable.id, ObjectId::new(2, 0));
         }
@@ -963,7 +965,7 @@ fn no_debug_holds_a_password_and_each_is_bounded() {
     assert_eq!(info.title.as_deref(), Some(long.as_str()));
     // The packet claims the long text, then stops being XML at a tag.
     let xmp = pdf.claims().unwrap_err();
-    let Error::Xmp(stopped) = &xmp else {
+    let Error::Semantics(pdfs::pdf_semantics::Error::Xmp(stopped)) = &xmp else {
         panic!("{xmp}");
     };
     assert_eq!(stopped.read.pdfa_part.as_deref(), Some(long.as_str()));

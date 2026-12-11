@@ -289,7 +289,7 @@ mod segments;
 mod window;
 mod with_reading;
 
-pub use fault::{Fault, ParseKind, RowShape, Unwritten};
+pub use fault::{Fault, FaultKind, ParseKind, RowShape, Unwritten};
 #[cfg(any(unix, windows))]
 pub use file::FileBytes;
 pub use file::Identity;
@@ -321,23 +321,10 @@ pub const NESTING: usize = pdf_objects::parse::NESTING;
 /// aren't read ([`Fault::Sections`]).
 pub const SECTIONS: usize = 1024;
 
-/// How many bytes a stream the reader decodes may decode to under the
-/// default bounds ([`Bounds::DEFAULT`]'s
-/// [`stream_bytes`](Bounds::stream_bytes)); more is cut off there.
-pub const STREAM: usize = Bounds::DEFAULT.stream_bytes;
-
 /// How far from where the file puts a cross-reference section, or the
 /// first object a section lists, the reader looks for it, in bytes either
 /// way ([`Rules::Iso`]).
 pub(crate) const NEAR: usize = 64;
-
-/// How many bytes the streams the reader decodes in a reading of a file
-/// may decode to in all, and keep, under the default bounds
-/// ([`Bounds::DEFAULT`]'s [`memory`](Bounds::memory)); more is cut off.
-/// (The file read again as of an earlier section ([`Options::section`]),
-/// or as an earlier revision was written, by [`Reading::prefix`], is a
-/// reading of its own.)
-pub const BUDGET: usize = Bounds::DEFAULT.memory;
 
 /// What a cross-reference section says of an object number.
 /// Not exhaustive: ISO 32000-2 leaves room for other kinds of entry (7.5.8.3),
@@ -8157,7 +8144,10 @@ pub(crate) mod tests {
         let (objects, _) = objects_2_and_3();
         // The budget is the file's: the cross-reference stream's 24 bytes
         // of rows first, then 40 for the object stream.
-        for (stream, budget) in [(40, BUDGET), (STREAM, 24 + 40)] {
+        for (stream, budget) in [
+            (40, Bounds::DEFAULT.memory),
+            (Bounds::DEFAULT.stream_bytes, 24 + 40),
+        ] {
             let doc = read_limited(&file, stream, budget);
             assert_eq!(
                 doc.decoded[&ObjectId::new(4, 0)],

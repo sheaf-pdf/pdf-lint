@@ -1,29 +1,35 @@
-//! What the fuzz target checks, which a unit test checks too: on any bytes,
-//! a file is read beside its reading, so that its content is read too, and
-//! checked without a panic, in the same way twice, its text report holding
-//! no control or format character, line or paragraph separator but its
-//! lines' ends, with every finding's bytes inside what was read, the file
-//! or a stream's decoded data, an object stream's as the document holds it
-//! and a content stream's or the metadata stream's as the reading decodes
-//! it again; what its content finds, what its fonts' streams say of their
-//! text and what their reads find, what its catalog's XMP packet tells
-//! where the reading decodes it, what an earlier revision's objects that a
-//! later one wrote over or freed tell, read as that revision was written,
-//! and what a linearized file's linearization is, or was before an update
-//! voided it, moving nothing else a check of its document alone finds,
-//! which reads no stream's data but a packet in plain view, no earlier
-//! revision and no linearization, under the extensions the reading's check
-//! declares too ([`alone`], [`reading_alone`]); and set against its
+//! What the fuzz target checks, which a unit test checks too: on any
+//! bytes, a file is read beside its reading, so that its content is read
+//! too, and checked without a panic, in the same way twice, once as the
+//! walk's entry checks a reading and once as the crate's `check` checks
+//! the bytes, which opens them itself, or says that the file is locked;
+//! its text report holding no control or format character, line or
+//! paragraph separator but its lines' ends, with every finding's bytes
+//! inside what was read, the file or a stream's decoded data, an object
+//! stream's as the document holds it and a content stream's or the
+//! metadata stream's as the reading decodes it again, and shown as the
+//! text report shows them ([`Snippets`]), escaped; what its content finds,
+//! what its fonts' streams say of their text and what their reads find,
+//! what its catalog's XMP packet tells where the reading decodes it, what
+//! an earlier revision's objects that a later one wrote over or freed
+//! tell, read as that revision was written, and what a linearized file's
+//! linearization is, or was before an update voided it, moving nothing
+//! else a check of its document alone finds, which reads no stream's data
+//! but a packet in plain view, no earlier revision and no linearization,
+//! under the extensions the reading's check declares too ([`alone`],
+//! [`reading_alone`]); and its newest update alone set against its
 //! previous revision, read as it was written, when it has an incremental
-//! update. It reads under small limits ([`options`], and 4 MiB of content
-//! and 4 MiB of fonts' streams in [`setting`]), so that a run tries more
-//! inputs. It's compiled only for tests and under cargo-fuzz's
-//! `--cfg fuzzing`; the files for the fuzzer to begin from, [`seeds`],
-//! only for the tests, which write them.
+//! update, as the crate's `check` does it ([`Options::last_update`]). It
+//! reads under small limits ([`options`], and 4 MiB of content and 4 MiB
+//! of fonts' streams in [`setting`]), so that a run tries more inputs.
+//! It's compiled only for tests and under cargo-fuzz's `--cfg fuzzing`;
+//! the files for the fuzzer to begin from, [`seeds`], only for the tests,
+//! which write them.
 //!
-//! It checks against the model every check reads
-//! ([`grammar()`](crate::grammar())), as the binary checks every file,
-//! which keeps what it parses of the model's predicates for the process:
+//! It checks against the embedded model
+//! ([`Model::embedded`](crate::Model::embedded)), which its options name
+//! as the binary's do by default, and which keeps what it parses of the
+//! model's predicates for the process:
 //! the predicates of the model's own rows, parsed from its cells, never an
 //! input's text, so what a run finds of one input rests on none before it.
 
@@ -37,23 +43,33 @@ use pdf_structure::pdf_crypt::writer::{Kind, Settings};
 use pdf_structure::write;
 
 use crate::bytes::{self, WithReading};
+use crate::check::own::{Own, Version};
 use crate::check::{
-    CHECKSUM, Exempt, Finding, Hold, Made, Options, Report, Rule, Unchecked, UnlistedIn,
-    WRITTEN_OVER, check, check_with_reading, checksummed, escapes,
+    CHECKSUM, Exempt, Finding, Hold, Made, OpenError, Options, Report, Rule, Snippets, Unchecked,
+    UnlistedIn, WRITTEN_OVER, check as check_bytes, check_source as check, check_with_reading,
+    checksummed, escapes,
 };
 #[cfg(test)]
 use crate::object::Object;
 use crate::object::{ObjectId, Span};
-use crate::source::{Document, RevisionEnd, Source, Update};
-use crate::version::Version;
+use crate::source::{Document, Encryption, Source};
+
+/// How many bytes a stream decodes to at most as the fuzz target reads a
+/// file: 1 MiB.
+const STREAM_BYTES: usize = 1 << 20;
+
+/// How many bytes of decoded streams a reading keeps at most in the fuzz
+/// target: 4 MiB.
+const MEMORY: usize = 4 << 20;
 
 /// The bounds the fuzz target reads under: a stream decodes to at most
-/// 1 MiB, and a reading's streams to 4 MiB; and the rules the tool reads
-/// by, ISO 32000-2's, whose recovery is the verified one.
+/// 1 MiB, and a reading's streams to 4 MiB, as [`setting`]'s options have
+/// the crate's check read a file too; and the rules the tool reads by, ISO
+/// 32000-2's, whose recovery is the verified one.
 pub fn options() -> bytes::Options<'static> {
     let mut options = bytes::Options::DEFAULT;
-    options.bounds.stream_bytes = 1 << 20;
-    options.bounds.memory = 4 << 20;
+    options.bounds.stream_bytes = STREAM_BYTES;
+    options.bounds.memory = MEMORY;
     options.rules = bytes::Rules::Iso;
     options
 }
@@ -64,18 +80,6 @@ fn read(file: &[u8], section: Option<usize>) -> WithReading<&[u8]> {
     let mut options = options();
     options.section = section;
     WithReading::new(file, &options).expect("a file in memory reads")
-}
-
-/// The revision `update` of `doc`, `file` read, follows, read as
-/// [`read`] reads: its bytes up to where it ends, as it was written, or,
-/// where that isn't known, the file as of the section the update follows,
-/// as the command line's `--last-update` reads it.
-fn previous<'f>(file: &'f [u8], doc: &Document, update: &Update) -> WithReading<&'f [u8]> {
-    let revision = doc.revisions().iter().find(|r| r.at == update.previous);
-    match revision.and_then(|r| r.end).map(RevisionEnd::line) {
-        Some(end) => read(&file[..end], None),
-        None => read(file, Some(update.previous)),
-    }
 }
 
 /// The fuzz target's body: `data`'s first two bytes choose how the file
@@ -89,20 +93,45 @@ pub fn check_file(data: &[u8]) {
     let doc = read(file, None);
     let (hold, options) = setting(choice, doc.document());
     let report = check_with_reading(&doc, &hold, &options);
-    assert_eq!(
-        report,
-        check_with_reading(&doc, &hold, &options),
-        "a check is the same twice"
-    );
+    // The crate's check of the bytes, which reads them itself, as this
+    // read them, under the bounds its options give: the same, or that the
+    // file is locked, with no password given.
+    let locked = *doc.document().encryption() == Encryption::Locked;
+    match check_bytes(file, &hold, &options) {
+        Ok(again) => {
+            assert!(!locked, "a locked file is checked");
+            assert_eq!(report, again, "a check is the same twice");
+        }
+        Err(error) => {
+            assert!(locked, "a file that opens isn't checked: {error}");
+            let needs = matches!(error, OpenError::Locked { given: false });
+            assert!(needs, "a locked file, no password given: {error:?}");
+        }
+    }
     let (alone, again) = alone(&doc, &hold, &options, &report);
     reading_alone(again.as_ref().unwrap_or(&report), &alone);
     let mut lengths = BTreeMap::new();
+    let mut snippets = Snippets::new(file, &options);
+    // Each finding's code is its rule's name, or that, `/` and a kind's,
+    // and one of those a finding can have, as every check holds its own
+    // report to; held here too, as the oracle of the codes.
+    crate::check::codes_held(&report.findings);
+    // What a finding's bytes aren't shown as: all but printable ASCII and
+    // the mark of a cut.
+    let unshown = |c: char| !matches!(c, ' '..='~' | '…');
     for finding in &report.findings {
         if let Some(at) = finding.at {
             assert!(
-                within(&doc, file, at, &mut lengths),
+                within(&doc, file, at.lower(), &mut lengths),
                 "{finding}: its bytes are out of what was read"
             );
+        }
+        // Its bytes as the text report shows them: there where it has
+        // bytes, and printable ASCII but the mark of a cut.
+        let line = snippets.line(finding);
+        assert_eq!(line.is_some(), finding.at.is_some(), "{finding}");
+        if let Some(line) = line.filter(|line| line.contains(unshown)) {
+            panic!("{finding}: its bytes are shown unescaped: {line:?}");
         }
     }
     // The text report writes no control or format character, line or
@@ -115,16 +144,31 @@ pub fn check_file(data: &[u8]) {
         panic!("a line of the text report holds what it escapes: {line:?}");
     }
     let _ = report.objects();
-    if let Some(update) = &doc.document().update() {
-        let previous = previous(file, doc.document(), update);
+    // Its newest update alone, set against the revision before it, read
+    // as it was written, as the crate's check does both.
+    if doc.document().update().is_some() && !locked {
         let options = Options {
             paths: true,
+            last_update: true,
             ..options
         };
-        let before = check_with_reading(&previous, &Hold::All(Made::Merged), &options);
-        let _ = report.since(&before);
-        let _ = report.by_path(&before);
-        let _ = report.beyond(&[&before]);
+        let report = check_bytes(file, &hold, &options)
+            .unwrap_or_else(|error| panic!("a file with an update: {error}"));
+        let before = (report.before.as_deref()).expect("the revision before the update");
+        assert_eq!(before.before, None);
+        // The revision before's findings have their bytes too, read from
+        // it: shown as the update's are.
+        let mut snippets = Snippets::before(file, &options);
+        for finding in &before.findings {
+            let line = snippets.line(finding);
+            assert_eq!(line.is_some(), finding.at.is_some(), "{finding}");
+            if let Some(line) = line.filter(|line| line.contains(unshown)) {
+                panic!("{finding}: its bytes are shown unescaped: {line:?}");
+            }
+        }
+        let _ = report.since(before);
+        let _ = report.by_path(before);
+        let _ = report.beyond(&[before]);
     }
 }
 
@@ -144,7 +188,7 @@ pub fn setting(choice: u16, doc: &Document) -> (Hold, Options) {
             doc.ids()
                 .into_iter()
                 .step_by(2)
-                .map(|id| (id, made))
+                .map(|id| (id.own(), made))
                 .collect(),
         ),
     };
@@ -178,6 +222,9 @@ pub fn setting(choice: u16, doc: &Document) -> (Hold, Options) {
         },
         content_budget: Some(4 << 20),
         font_budget: Some(4 << 20),
+        stream_bytes: Some(STREAM_BYTES),
+        memory: Some(MEMORY),
+        ..Options::default()
     };
     (hold, options)
 }
@@ -1294,6 +1341,7 @@ fn linearized(objects: &[impl AsRef<[u8]>]) -> (Vec<u8>, Vec<u8>) {
 mod tests {
     use super::*;
     use crate::check::Linearized;
+    use crate::check::own::ObjectRef;
 
     /// The rules that find what's in the common structures: name and number
     /// trees, the page tree, a viewer's pages, and XMP metadata.
@@ -1686,7 +1734,7 @@ mod tests {
             check_with_reading(&read, &hold, &options),
             check(read.document(), &hold, &options),
         );
-        let missing = |report: &Report| -> Vec<Option<ObjectId>> {
+        let missing = |report: &Report| -> Vec<Option<ObjectRef>> {
             let found = report.findings.iter().filter(|f| cap_height(f));
             found.map(|f| f.object).collect()
         };
@@ -1695,7 +1743,7 @@ mod tests {
             rows.map(|(row, &n)| (row.table.clone(), n)).collect()
         };
         let table = "FontDescriptorCIDType2".to_string();
-        assert_eq!(missing(&beside), [Some(ObjectId::new(6, 0))]);
+        assert_eq!(missing(&beside), [Some(ObjectRef::new(6, 0))]);
         assert_eq!(latin(&beside), [(table.clone(), 1)]);
         assert_eq!(missing(&alone), []);
         assert_eq!(latin(&alone), [(table, 2)]);
@@ -1727,7 +1775,7 @@ mod tests {
             check_with_reading(&read, &hold, &options),
             check(read.document(), &hold, &options),
         );
-        let fonts = |report: &Report| -> Vec<(Option<ObjectId>, String)> {
+        let fonts = |report: &Report| -> Vec<(Option<ObjectRef>, String)> {
             let found = report.findings.iter().filter(|f| f.rule == Rule::Font);
             found
                 .map(|f| (f.object, format!("{}/{}", f.table, f.key)))
@@ -1735,11 +1783,89 @@ mod tests {
         };
         assert_eq!(
             fonts(&beside),
-            [(Some(ObjectId::new(4, 0)), "FontType3/FirstChar".to_string())],
+            [(
+                Some(ObjectRef::new(4, 0)),
+                "FontType3/FirstChar".to_string()
+            )],
             "{beside}"
         );
         assert_eq!(fonts(&alone), [], "{alone}");
         reading_alone(&beside, &alone);
+    }
+
+    /// A file's newest update checked alone, as the crate's `check` does
+    /// with [`Options::last_update`], is the walk of the file holding what
+    /// the update wrote, an object the revision before had as merged and a
+    /// new one as built, whatever hold is given, at the file's version; and
+    /// its `before` the walk of the revision before, its bytes up to where
+    /// it ends, every object held as merged, at that version too and with
+    /// no key exempt, so that only the update's findings take the exempt
+    /// keys: a key the revision before wrote that's exempt is found there,
+    /// where unlisted keys are found in merged objects.
+    #[test]
+    fn an_updates_check_is_what_it_wrote_set_against_the_revision_before() {
+        let third = |made| (ObjectRef::new(3, 0), made);
+        let fourth = |made| (ObjectRef::new(4, 0), made);
+        for (file, held, marked) in [
+            (
+                update(),
+                vec![third(Made::Merged), fourth(Made::Built)],
+                true,
+            ),
+            (info_written_again(), vec![fourth(Made::Merged)], false),
+        ] {
+            let read = WithReading::new(&file[..], &bytes::Options::DEFAULT).unwrap();
+            let update = read.document().update().cloned().expect("an update");
+            let revisions = read.document().revisions();
+            let end = (revisions.iter().find(|r| r.at == update.previous))
+                .and_then(|r| r.end)
+                .expect("where the revision before ends")
+                .line();
+            let before = WithReading::new(&file[..end], &bytes::Options::DEFAULT).unwrap();
+            let made = |id| match before.document().contains(id) {
+                true => Made::Merged,
+                false => Made::Built,
+            };
+            let hold = Hold::Only(
+                (update.objects.iter())
+                    .map(|&id| (id.own(), made(id)))
+                    .collect(),
+            );
+            assert_eq!(hold, Hold::Only(held.into_iter().collect()));
+            let exempt = |name: &[u8]| Exempt {
+                name: name.to_vec(),
+                prefix: false,
+            };
+            let options = Options {
+                unlisted: UnlistedIn::All,
+                exempt: vec![exempt(b"Rotat"), exempt(b"WriterMark")],
+                ..Options::default()
+            };
+            let at_version = Options {
+                version: Some(crate::check::file_version_of(&read).own()),
+                ..options.clone()
+            };
+            let merged = Options {
+                exempt: Vec::new(),
+                ..at_version.clone()
+            };
+            let mut expected = check_with_reading(&read, &hold, &at_version);
+            let earlier = check_with_reading(&before, &Hold::All(Made::Merged), &merged);
+            let exempted = check_with_reading(&before, &Hold::All(Made::Merged), &at_version);
+            assert_eq!(earlier != exempted, marked, "{earlier}");
+            expected.before = Some(Box::new(earlier));
+            let newest = Options {
+                last_update: true,
+                ..options
+            };
+            let report = crate::check(&file, &Hold::All(Made::Built), &newest).unwrap();
+            assert_eq!(report, expected);
+            // What the update carried from the revision before is left
+            // out by number, and what it wrote is kept.
+            let kept = report.since(report.before.as_deref().unwrap());
+            assert!(kept.len() <= report.findings.len());
+            assert!(kept.iter().all(|f| f.object.is_some()), "{report}");
+        }
     }
 
     /// An earlier revision's `/Info`, an array that a later revision wrote

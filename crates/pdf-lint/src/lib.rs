@@ -17,56 +17,60 @@
 //!
 //! # Entry Points
 //!
-//! - [`check()`] validates any [`Source`](pdf_structure::Source) (such as an
-//!   in-memory [`Document`](pdf_structure::Document)), and the
-//!   content/font/metadata streams it gives decoded.
-//! - [`check_with_reading`] takes a
-//!   [`WithReading`](pdf_structure::WithReading) so it can also inspect
-//!   overwritten objects in historical revisions and verify Annex F
-//!   linearization, which only a file's reading gives.
-//! - [`Report`] holds all [`Finding`]s (with exact byte
-//!   [`Span`](pdf_objects::Span)s) and summary counts, and supports baseline
-//!   diffing via [`Report::since`], [`Report::by_path`], and
-//!   [`Report::beyond`].
-//! - [`grammar()`] returns the active Arlington
-//!   [`Grammar`](pdf_arlington::Grammar) (embedded by default, or overridden
-//!   once at startup via [`use_model`]).
+//! - [`check()`] validates a file from its bytes, reading it by ISO
+//!   32000-2's rules and opening it with the passwords its [`Options`]
+//!   give: the objects a [`Hold`] names, their content, fonts and metadata
+//!   streams, what earlier revisions had, and Annex F linearization; or,
+//!   with [`Options::last_update`], the newest incremental update alone,
+//!   set against the revision before it.
+//! - [`Report`] holds all [`Finding`]s (with exact byte [`Span`]s) and
+//!   summary counts, and supports baseline diffing via [`Report::since`],
+//!   [`Report::by_path`], and [`Report::beyond`].
+//! - [`Model`] is the Arlington model a check reads
+//!   ([`Options::model`]): the embedded one by default
+//!   ([`Model::embedded`]), or one read from a folder of its tables
+//!   ([`Model::load`]); any number in one process, each check against the
+//!   one its options name.
+//! - [`Finding::code`] is a finding's [`Code`], a name for the kind of
+//!   thing it says, which stays as it is where its value's words may
+//!   change: `missing`, `font/widths-length`. [`Code::all`] lists them.
+//! - [`Snippets`] gives the bytes each finding is at, as the text report
+//!   shows them.
 //!
-//! The crates whose types these take and give are re-exported whole, at the
-//! versions this crate takes: [`pdf_objects`], [`pdf_structure`] and
-//! [`pdf_arlington`].
+//! The API names no other crate's types: an object's reference, a PDF
+//! version and a span of bytes are this crate's own ([`ObjectRef`],
+//! [`Version`], [`Span`]), a file is its bytes, and an error under one of
+//! this crate's is reached as its `source()`, as any error: its type isn't
+//! this crate's API. Every type of a report and of a check's options is at
+//! the crate's root.
 //!
 //! # Example
 //!
-//! A document made in memory, whose page has a key the model doesn't list,
-//! checked with every object held as built, so that the key is a finding:
+//! A file whose page has a key the model doesn't list, checked with every
+//! object held as built, so that the key is a finding:
 //!
 //! ```
-//! use pdf_lint::pdf_objects::{Object, Version, dict};
-//! use pdf_lint::pdf_structure::Document;
 //! use pdf_lint::{Hold, Made, Options, Rule, check};
 //!
-//! let r = Object::reference;
-//! let trailer = dict! { "Size" => 4, "Root" => r(1) };
-//! let mut doc = Document::new(Version::new(1, 7), trailer);
-//! doc.insert(1, dict! { "Type" => Object::name("Catalog"), "Pages" => r(2) });
-//! doc.insert(
-//!     2,
-//!     dict! { "Type" => Object::name("Pages"), "Kids" => vec![r(3)], "Count" => 1 },
-//! );
-//! let media_box: Vec<Object> = [0, 0, 612, 792].map(Object::from).into();
-//! doc.insert(
-//!     3,
-//!     dict! {
-//!         "Type" => Object::name("Page"),
-//!         "Parent" => r(2),
-//!         "MediaBox" => media_box,
-//!         "Resources" => dict! {},
-//!         "MyKey" => true,
-//!     },
-//! );
+//! let objects = [
+//!     "<< /Type /Catalog /Pages 2 0 R >>",
+//!     "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+//!     "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << >> /MyKey true >>",
+//! ];
+//! let mut file = String::from("%PDF-1.7\n");
+//! let mut offsets = Vec::new();
+//! for (i, object) in objects.iter().enumerate() {
+//!     offsets.push(file.len());
+//!     file += &format!("{} 0 obj\n{object}\nendobj\n", i + 1);
+//! }
+//! let table = file.len();
+//! file += "xref\n0 4\n0000000000 65535 f \n";
+//! for offset in offsets {
+//!     file += &format!("{offset:010} 00000 n \n");
+//! }
+//! file += &format!("trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n{table}\n%%EOF\n");
 //!
-//! let report = check(&doc, &Hold::All(Made::Built), &Options::default());
+//! let report = check(file.as_bytes(), &Hold::All(Made::Built), &Options::default())?;
 //! let [finding] = report.findings.as_slice() else {
 //!     panic!("{report}");
 //! };
@@ -74,6 +78,7 @@
 //! assert_eq!((finding.table.as_str(), finding.key.as_str()), ("PageObject", "MyKey"));
 //! assert_eq!(finding.path, "Root/Pages/Kids[0]");
 //! assert_eq!(finding.object.map(|id| id.number), Some(3));
+//! # Ok::<(), pdf_lint::OpenError>(())
 //! ```
 
 pub mod allowance;
@@ -83,48 +88,35 @@ pub mod check;
 pub mod fuzz;
 #[cfg(test)]
 mod hygiene;
+#[cfg(test)]
+mod qpdf;
 
 pub use allowance::{Allowance, AllowanceError, Allowances};
+pub use check::own::{ObjectRef, Span, Version, VersionError};
 pub use check::{
-    Class, Exempt, ExemptError, Finding, Hold, HoldError, Linearized, Made, Options, Report, Rule,
-    Unchecked, Unlisted, UnlistedIn, check, check_with_reading, file_version,
+    Class, Code, Digest, Exempt, ExemptError, Finding, Hold, HoldError, Linearized, Made, Model,
+    OpenError, Options, Password, Report, Rule, Snippets, Unchecked, Unlisted, UnlistedIn, check,
+    file_version,
 };
-// `grammar` is the module and the function both.
-pub use grammar::{grammar, use_model};
-// The crates whose types this crate's API names, each re-exported whole, at
-// the version this crate takes: the model, its tables and predicates are
-// pdf-arlington's (`grammar()`'s `Grammar`); the objects, their ids, spans
-// and versions pdf-objects' (`Finding::object` and `at`,
-// `Options::version`); and the reader, what it reads a file into, the
-// passwords it's given and the faults its filters tell, pdf-structure's
-// (`check`'s `Source`, `check_with_reading`'s `WithReading`), pdf-crypt and
-// pdf-filters under it.
-pub use pdf_arlington;
-pub use pdf_objects;
-pub use pdf_structure;
 
 // The names this crate's modules reach the family's by: pdf-structure's
-// `read` module is `bytes` here, the name it has had.
+// `read` module is `bytes` here, the name it has had. None is public: the
+// crate's API names no other crate's item.
 use pdf_arlington::predicate;
 use pdf_objects::{object, text, version};
 use pdf_structure::read as bytes;
 use pdf_structure::source;
 
-/// Which model every check reads: the embedded one, or one [`use_model`]
-/// chose, which [`load`](grammar::load) reads from a folder. The model's
-/// tables are pdf-arlington's ([`pdf_arlington::grammar`]), which reads no
-/// file itself.
+/// What a model is loaded from, and why one doesn't load
+/// ([`Model::load`](crate::Model::load)): the tables the checker reads by
+/// name, which a model must have, and the errors of a folder that doesn't
+/// read. A model's tables are pdf-arlington's, which reads no file itself.
 pub mod grammar {
     use std::io;
-    use std::path::{Path, PathBuf};
-    use std::sync::OnceLock;
+    use std::path::PathBuf;
 
     // The model's types, as this crate's modules name them.
     pub(crate) use pdf_arlington::grammar::*;
-
-    /// The model [`use_model`] chose; none once anything has read the
-    /// embedded one instead.
-    static CHOSEN: OnceLock<Option<Grammar>> = OnceLock::new();
 
     /// The tables the checker reads by name, which a model must have: the
     /// trailer's two; the object streams', which nothing in the model links
@@ -143,101 +135,11 @@ pub mod grammar {
         "ArrayOfFileSpecifications",
     ];
 
-    /// The model every check reads: the one [`use_model`] chose, else the
-    /// embedded one ([`Grammar::embedded`]), read once.
-    ///
-    /// # Panics
-    ///
-    /// When the embedded one doesn't read, naming the file and line, which
-    /// its tests rule out.
-    #[must_use]
-    pub fn grammar() -> &'static Grammar {
-        CHOSEN
-            .get_or_init(|| None)
-            .as_ref()
-            .unwrap_or_else(Grammar::embedded)
-    }
-
-    /// Makes `model` the one every check reads, in place of the embedded
-    /// one: a newer checkout of upstream's `tsv/latest`, read with
-    /// [`load`]. Before anything has read the model, and once:
-    /// [`grammar()`] reads it, and so do a check
-    /// ([`check()`](crate::check()) or
-    /// [`check_with_reading`](crate::check_with_reading)),
-    /// [`extension::named`](crate::extension::named), and
-    /// [`Allowances::parse`](crate::Allowances::parse) and
-    /// [`read`](crate::Allowances::read) of a row that names a table, each
-    /// fixing the embedded one where nothing chose another.
-    ///
-    /// # Errors
-    ///
-    /// A [`Refused`] says when something has read the model already, or
-    /// when `model` lacks a table the checker reads by name ([`NAMED`]).
-    pub fn use_model(model: Grammar) -> Result<(), Refused> {
-        for &name in NAMED {
-            if model.table(name).is_none() {
-                return Err(Refused::Lacks { table: name });
-            }
-        }
-        CHOSEN.set(Some(model)).map_err(|_| Refused::Chosen)
-    }
-
-    /// The model of the tables in `dir`, a `.tsv` file each: a checkout of
-    /// upstream's `tsv/latest`, newer than the embedded one, say, for
-    /// [`use_model`]. Each `.tsv` file in it is read whole, under no cap but
-    /// the files' sizes, so `dir` is a folder its caller trusts, as
-    /// `--model` names its user's own. A file's name is asked whether it
-    /// can name a table ([`names_a_table`]) before the file is read, and
-    /// pdf-arlington makes the model of the tables read
-    /// ([`Grammar::from_files`]).
-    ///
-    /// # Errors
-    ///
-    /// A [`LoadError`] where the model doesn't read: `dir`, or a table in
-    /// it, that can't be read, a table's name that isn't UTF-8, or no
-    /// tables; and pdf-arlington's [`Error`] ([`LoadError::Model`]), for a
-    /// table whose name holds a tab or a line break, before it's read, and
-    /// the file and line of a row that doesn't read, or that links to a
-    /// table `dir` doesn't have.
-    pub fn load(dir: &Path) -> Result<Grammar, LoadError> {
-        let entries = std::fs::read_dir(dir).map_err(|error| LoadError::Read {
-            path: dir.to_path_buf(),
-            error,
-        })?;
-        let mut paths = Vec::new();
-        for entry in entries {
-            let path = entry.map_err(LoadError::Entry)?.path();
-            if path.extension().is_some_and(|e| e == "tsv") {
-                paths.push(path);
-            }
-        }
-        paths.sort();
-        let mut files = Vec::new();
-        for path in &paths {
-            let name = path.file_stem().and_then(|s| s.to_str());
-            let name = name.ok_or_else(|| LoadError::Name { path: path.clone() })?;
-            if !names_a_table(name) {
-                return Err(Error::Separator { path: path.clone() }.into());
-            }
-            let text = std::fs::read_to_string(path).map_err(|error| LoadError::Read {
-                path: path.clone(),
-                error,
-            })?;
-            files.push(File::new(name, path.clone(), text));
-        }
-        if files.is_empty() {
-            return Err(LoadError::Empty {
-                dir: dir.to_path_buf(),
-            });
-        }
-        Ok(Grammar::from_files(files)?)
-    }
-
-    /// Why [`load`] doesn't read a model: its folder, or a table in it,
-    /// can't be read, or the tables read don't make a model, as
-    /// pdf-arlington's [`Error`] says. The error under one is its source,
-    /// which its words don't repeat: [`chain`](pdf_objects::chain), or
-    /// anyhow's `{:#}`, writes both.
+    /// Why [`Model::load`](crate::Model::load) doesn't read a model: its
+    /// folder, or a table in it, can't be read, the tables read don't make
+    /// a model, or the model they make lacks a table the checker reads by
+    /// name. The error under one is its source, which its words don't
+    /// repeat: a walk of `source()`, as anyhow's `{:#}` makes, writes both.
     #[derive(Debug, thiserror::Error)]
     #[non_exhaustive]
     pub enum LoadError {
@@ -267,36 +169,35 @@ pub mod grammar {
             dir: PathBuf,
         },
         /// The tables don't make a model: a table's name holds a tab or a
-        /// line break ([`Error::Separator`]), said before its file is
-        /// read, or a table breaks a rule of the model's files
-        /// ([`Error::Table`]). pdf-arlington's error, as it is.
+        /// line break, said before its file is read, or a table breaks a
+        /// rule of the model's files, said after its path, with its line.
+        /// The error is the model's reader's, its words and its source,
+        /// held as any error is: its type is no part of this crate's API,
+        /// which names no other crate's, so it's to print, not to downcast.
         #[error(transparent)]
-        Model(#[from] Error),
-    }
-
-    /// Why [`use_model`] doesn't take a model.
-    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-    #[non_exhaustive]
-    pub enum Refused {
-        /// It lacks a table the checker reads by name ([`NAMED`]).
+        Model(Box<dyn std::error::Error + Send + Sync>),
+        /// The model lacks a table the checker reads by name ([`NAMED`]).
         #[error("it has no {table} table, which the checker reads by name")]
         Lacks {
             /// The table.
             table: &'static str,
         },
-        /// Something has read the model already: the embedded one, or one
-        /// chosen before.
-        #[error("the model is chosen already: something has read it")]
-        Chosen,
+    }
+
+    impl LoadError {
+        /// pdf-arlington's `error`, as [`LoadError::Model`] holds it.
+        pub(crate) fn model(error: Error) -> LoadError {
+            LoadError::Model(Box::new(error))
+        }
     }
 }
 
 /// The extensions a file declares, read from a
-/// [`Source`](pdf_structure::Source)
-/// ([`declared`](extension::declared)), and those the model names
-/// ([`named`](extension::named)): pdf-arlington's
-/// [`extension`](pdf_arlington::extension).
-pub mod extension {
+/// [`Source`](pdf_structure::Source) with what its XMP packet tells
+/// ([`read`](extension::read)), as pdf-arlington's
+/// [`extension`](pdf_arlington::extension) reads them. Those a model names
+/// are [`Model::extensions`]'s.
+pub(crate) mod extension {
     use std::collections::BTreeSet;
 
     use pdf_arlington::extension::Claims;
@@ -304,28 +205,32 @@ pub mod extension {
     use crate::check::{Packet, read_packet};
     use crate::source::Source;
 
-    /// Every extension the model names, in its cells and around its
-    /// types, values and links: what a file can be checked under. It's
-    /// [`Grammar::extensions`](pdf_arlington::Grammar::extensions) of the
-    /// model every check reads, [`grammar()`](crate::grammar()).
-    #[must_use]
-    pub fn named() -> BTreeSet<String> {
-        crate::grammar().extensions()
+    /// The extensions `source` declares alone ([`read`]'s), for the tests
+    /// that ask no more of it.
+    #[cfg(test)]
+    pub(crate) fn declared(source: &dyn Source) -> BTreeSet<String> {
+        read(source).0
     }
 
-    /// The extensions `source` declares, as the model names them, from its
-    /// trailer's `/Root` and its catalog's XMP packet, as pdf-arlington's
-    /// [`declared`](pdf_arlington::extension::declared) reads them. The
-    /// packet is read as XML by [`pdf_semantics::xmp::read`], so a claim is
-    /// one in the namespace it's bound to; what a packet claims before
-    /// anything that stops the read counts.
+    /// What `source`'s metadata says, its packet read once
+    /// ([`read_packet`]): the extensions it declares, as the model names
+    /// them, from its trailer's `/Root` and its catalog's XMP packet, as
+    /// pdf-arlington's [`declared`](pdf_arlington::extension::declared)
+    /// reads them; and the packet as read: the catalog's metadata stream
+    /// it's the data of, where that's known
+    /// ([`metadata_stream`](pdf_semantics::xmp::metadata_stream)), what
+    /// [`xmp::read`](pdf_semantics::xmp::read) told of it, kept, each place
+    /// naming that stream, at bytes of its data, and what stopped the read,
+    /// if anything did, after which nothing counts; or why it isn't read.
+    /// The packet is read as XML, so a claim is one in the namespace it's
+    /// bound to; what a packet claims before anything that stops the read
+    /// counts.
     ///
     /// Which packet is read depends on the source. Where it gives the
     /// reader's own account of a stream's data ([`Source::decoded_within`]),
     /// as a file's reading does, it's the data of the catalog's metadata
-    /// stream ([`metadata_stream`](pdf_semantics::xmp::metadata_stream)),
-    /// decrypted and decoded through its filters, as content is read: one
-    /// whose only fault is its Flate checksum is read whole
+    /// stream, decrypted and decoded through its filters, as content is
+    /// read: one whose only fault is its Flate checksum is read whole
     /// ([`checksummed`](crate::check::checksummed)), and one whose data
     /// doesn't come whole (another fault, filters the reader doesn't take,
     /// a password, the reader's own cap on a stream's data) claims nothing.
@@ -334,20 +239,6 @@ pub mod extension {
     /// encrypted ([`Source::metadata`]), as one read from a file holds it
     /// and one made in memory is given it
     /// ([`Document::set_metadata`](pdf_structure::Document::set_metadata)).
-    #[must_use]
-    pub fn declared(source: &dyn Source) -> BTreeSet<String> {
-        read(source).0
-    }
-
-    /// What `source`'s metadata says, its packet read once, as [`declared`]
-    /// reads it ([`read_packet`]): the extensions it declares, as
-    /// [`declared`] gives them; and the packet as read: the catalog's
-    /// metadata stream it's the data of, where that's known
-    /// ([`metadata_stream`](pdf_semantics::xmp::metadata_stream)), what
-    /// [`xmp::read`](pdf_semantics::xmp::read) told of it, kept,
-    /// each place naming that stream, at bytes of its data, and what
-    /// stopped the read, if anything did, after which nothing counts; or
-    /// why it isn't read.
     pub(crate) fn read(source: &dyn Source) -> (BTreeSet<String>, Packet) {
         let resolve = |id| source.get(id).ok().cloned();
         let trailer = source.trailer().dict();
@@ -574,8 +465,8 @@ mod tests {
     use pdf_objects::text::{pdf_doc_char, pdfium};
     use pdf_structure::pdf_crypt::{Encoding, Password};
 
-    use crate::grammar::{Error, LoadError, load};
-    use crate::{grammar, use_model};
+    use crate::grammar::{self, Error, LoadError};
+    use crate::{Hold, Made, Model, Options, Rule, check};
 
     /// The README is shown on crates.io and docs.rs, where a path beside the
     /// crate reaches nothing: its licence link is the repository's URL, the
@@ -631,7 +522,7 @@ mod tests {
         let header = grammar::HEADER.join("\t");
         let row = "Rotate\tinteger\t1.0\t\tFALSE\tFALSE\tTRUE\t0\t\t\t\t";
         std::fs::write(dir.path().join("T.tsv"), format!("{header}\n{row}\n")).unwrap();
-        let e = use_model(load(dir.path()).unwrap()).unwrap_err();
+        let e = Model::load(dir.path()).unwrap_err();
         assert_eq!(
             format!("{e:#}"),
             "it has no FileTrailer table, which the checker reads by name"
@@ -653,7 +544,7 @@ mod tests {
             let path = dir.path().join(format!("{table}.tsv"));
             std::fs::write(path, format!("{header}\n{row}\n")).unwrap();
         }
-        let e = use_model(load(dir.path()).unwrap()).unwrap_err();
+        let e = Model::load(dir.path()).unwrap_err();
         assert_eq!(
             format!("{e:#}"),
             "it has no ObjectStream table, which the checker reads by name"
@@ -676,24 +567,110 @@ mod tests {
             let path = dir.path().join(format!("{table}.tsv"));
             std::fs::write(path, format!("{header}\n{row}\n")).unwrap();
         }
-        let e = use_model(load(dir.path()).unwrap()).unwrap_err();
+        let e = Model::load(dir.path()).unwrap_err();
         assert_eq!(
             format!("{e:#}"),
             "it has no LinearizationParameterDict table, which the checker reads by name"
         );
     }
 
-    /// Once anything has read the model, none is chosen, and that's said
-    /// word for word.
+    /// One file checked under two models in one process, the embedded one
+    /// and one loaded from a copy of upstream's tables with one row
+    /// changed, a page's `/Dur` a name where it's a number: each check
+    /// reads the model its options name, whichever was read before it, so
+    /// each gives the same in either order, and what the changed one gives
+    /// is what a model loaded afresh from the same tables, checked before
+    /// anything else has read it, gives alone. The two differ where the
+    /// row does, and nowhere else; and so do their digests.
     #[test]
-    fn a_model_is_chosen_before_anything_reads_one_or_not_at_all() {
-        let _ = grammar();
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../pdf-arlington/model/tsv/latest");
-        let e = use_model(load(&dir).unwrap()).unwrap_err();
+    fn a_file_checked_under_two_models_gives_each_models_own() {
+        let upstream =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../pdf-arlington/model/tsv/latest");
+        let dir = tempfile::Builder::new()
+            .prefix("pdf-lint-models-")
+            .tempdir()
+            .unwrap();
+        for entry in std::fs::read_dir(&upstream).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.file_name().unwrap();
+            let mut text = std::fs::read_to_string(&path).unwrap();
+            if name == "PageObject.tsv" {
+                let (row, changed) = ("\nDur\tnumber\t", "\nDur\tname\t");
+                assert_eq!(text.matches(row).count(), 1, "the page's /Dur row");
+                text = text.replace(row, changed);
+            }
+            std::fs::write(dir.path().join(name), text).unwrap();
+        }
+        let page = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1 1] /Resources << >> /Dur 5 >>";
+        let file = file(&[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            page,
+        ]);
+        let under = |model: &'static Model| {
+            let options = Options {
+                model,
+                ..Options::default()
+            };
+            check(&file, &Hold::All(Made::Built), &options).unwrap()
+        };
+        let embedded = Model::embedded();
+        assert!(std::ptr::eq(Options::default().model, embedded));
+        let changed = Model::load(dir.path()).unwrap();
+        assert_ne!(changed.digest(), embedded.digest());
+        // In either order, each its own.
+        let first = (under(embedded), under(changed));
+        let second = (under(changed), under(embedded));
+        assert_eq!((&first.0, &first.1), (&second.1, &second.0));
+        // As a model no check has read yet gives, alone.
+        let fresh = Model::load(dir.path()).unwrap();
+        assert!(!std::ptr::eq(fresh, changed));
+        assert_eq!(fresh.digest(), changed.digest());
+        assert_eq!(under(fresh), first.1);
+        assert_eq!(under(embedded), first.0);
+        // They differ where the row does.
+        let (by_embedded, by_changed) = first;
+        assert_eq!(by_embedded.findings, [], "{by_embedded}");
+        let [finding] = by_changed.findings.as_slice() else {
+            panic!("{by_changed}");
+        };
+        assert_eq!(finding.rule, Rule::Type, "{finding}");
         assert_eq!(
-            format!("{e:#}"),
-            "the model is chosen already: something has read it"
+            (finding.table.as_str(), finding.key.as_str()),
+            ("PageObject", "Dur")
         );
+        let rest = |mut report: crate::Report| {
+            report.findings.clear();
+            report
+        };
+        assert_eq!(rest(by_embedded), rest(by_changed));
+        // A model's `Debug` is its digest and its tables' count.
+        let tables = std::fs::read_dir(&upstream).unwrap().count();
+        assert_eq!(
+            format!("{changed:?}"),
+            format!(
+                "Model {{ digest: {}, tables: {tables}, .. }}",
+                changed.digest()
+            )
+        );
+    }
+
+    /// A file of `objects`, numbered from 1, the first its catalog, with a
+    /// cross-reference table.
+    fn file(objects: &[&str]) -> Vec<u8> {
+        let mut file = String::from("%PDF-1.7\n");
+        let mut offsets = Vec::new();
+        for (i, object) in objects.iter().enumerate() {
+            offsets.push(file.len());
+            file += &format!("{} 0 obj\n{object}\nendobj\n", i + 1);
+        }
+        let (table, size) = (file.len(), objects.len() + 1);
+        file += &format!("xref\n0 {size}\n0000000000 65535 f \n");
+        for offset in offsets {
+            file += &format!("{offset:010} 00000 n \n");
+        }
+        file += &format!("trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{table}\n%%EOF\n");
+        file.into_bytes()
     }
 
     /// A folder that doesn't load says why, word for word: what std said
@@ -711,7 +688,7 @@ mod tests {
             std::fs::create_dir_all(&folder).unwrap();
             folder
         };
-        let said = |dir: &Path| match load(dir) {
+        let said = |dir: &Path| match Model::load(dir) {
             Ok(_) => panic!("{} loaded", dir.display()),
             Err(e) => pdf_objects::chain(&e).to_string(),
         };
@@ -721,7 +698,7 @@ mod tests {
             said(&missing),
             format!("reading {}: {why}", missing.display())
         );
-        let e = load(&missing).unwrap_err();
+        let e = Model::load(&missing).unwrap_err();
         assert_eq!(e.to_string(), format!("reading {}", missing.display()));
         let source = std::error::Error::source(&e).map(ToString::to_string);
         assert_eq!(source, Some(why.to_string()));
@@ -737,9 +714,14 @@ mod tests {
         let table = broken.join("T.tsv");
         std::fs::write(&table, format!("{}\n", grammar::HEADER.join("\t"))).unwrap();
         assert_eq!(said(&broken), format!("{}: no rows", table.display()));
-        // pdf-arlington's error, as it is: its words, and its source.
-        let e = load(&broken).unwrap_err();
-        assert!(matches!(e, LoadError::Model(Error::Table { .. })), "{e:?}");
+        // pdf-arlington's error, as it is, held as any error: its words,
+        // and its source.
+        let e = Model::load(&broken).unwrap_err();
+        let LoadError::Model(models) = &e else {
+            panic!("{e:?}");
+        };
+        let models = models.downcast_ref::<Error>();
+        assert!(matches!(models, Some(Error::Table { .. })), "{e:?}");
         assert_eq!(e.to_string(), table.display().to_string());
         let source = std::error::Error::source(&e).map(ToString::to_string);
         assert_eq!(source.as_deref(), Some("no rows"));
@@ -777,15 +759,18 @@ mod tests {
             std::fs::write(folder.join("Z.tsv"), format!("{header}\n{row}\n")).unwrap();
             let table = folder.join(format!("{name}.tsv"));
             std::fs::create_dir(&table).unwrap();
-            let e = load(&folder).unwrap_err();
+            let e = Model::load(&folder).unwrap_err();
             assert_eq!(e.to_string(), format!("{table:?}: {why}"), "{name:?}");
+            let LoadError::Model(models) = &e else {
+                panic!("{name:?}: {e:?}");
+            };
             assert!(
-                matches!(&e, LoadError::Model(Error::Separator { path }) if *path == table),
+                matches!(models.downcast_ref(), Some(Error::Separator { path }) if *path == table),
                 "{name:?}"
             );
             std::fs::remove_dir(&table).unwrap();
             std::fs::write(&table, format!("{header}\n{row}\n")).unwrap();
-            let e = load(&folder).unwrap_err();
+            let e = Model::load(&folder).unwrap_err();
             assert_eq!(e.to_string(), format!("{table:?}: {why}"), "{name:?}");
         }
     }

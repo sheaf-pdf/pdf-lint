@@ -80,6 +80,18 @@ pub enum KeptOut {
     Page,
 }
 
+crate::kinds::kinds! {
+    KeptOut {
+        Stream => "stream",
+        Generation => "generation",
+        Encryption => "encryption",
+        Length => "length",
+        Linearization => "linearization",
+        Catalog => "catalog",
+        Page => "page",
+    }
+}
+
 impl fmt::Display for KeptOut {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
@@ -213,4 +225,18 @@ pub fn container<B: AsRef<[u8]>>(
     let mut deflated = Vec::new();
     deflate.encode(&data, Prediction::None, &mut deflated)?;
     Ok(Some(Stream::new(dict, deflated)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each of the list's names is its variant's in kebab case, and no two
+    /// are alike.
+    #[test]
+    fn each_kept_out_is_named_as_its_variant() {
+        crate::kinds::assert_named(KeptOut::ALL, KeptOut::name);
+        assert_eq!(KeptOut::ALL.len(), 7);
+        assert_eq!(KeptOut::Linearization.name(), "linearization");
+    }
 }

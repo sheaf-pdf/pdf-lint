@@ -191,7 +191,7 @@ where
                     // Each string kept is charged to the budget's memory as it's
                     // kept: past what's left, it and what's shown after it aren't.
                     let kept = size_of::<ShownString>().saturating_add(bytes.len());
-                    if let Err(exhausted) = walk.budget.charge_bytes(kept) {
+                    if let Err(exhausted) = walk.budget.charge_memory(kept) {
                         let (form, at, error) = (frame.form, at.clone(), Error::Budget(exhausted));
                         walk.shown.unread.push(Unread::Strings { form, at, error });
                         break;
@@ -710,7 +710,7 @@ impl<'o, O: Resolve<'o> + Streams + Copy> Walk<'_, 'o, O> {
             }
         };
         let len = read.content.bytes().len();
-        if let Err(exhausted) = self.budget.charge_bytes(len) {
+        if let Err(exhausted) = self.budget.charge_memory(len) {
             let (name, form, error) = (name.to_vec(), Some(id), Error::Budget(exhausted));
             self.shown.unread.push(Unread::Form { name, form, error });
             return None;

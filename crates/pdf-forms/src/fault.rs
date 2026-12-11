@@ -69,12 +69,6 @@ impl From<pdf_annots::Fault> for Fault {
     }
 }
 
-impl From<pdf_gfx::Fault> for Fault {
-    fn from(value: pdf_gfx::Fault) -> Self {
-        Self::DefaultAppearance(value)
-    }
-}
-
 impl From<pdf_fonts::Fault> for Fault {
     fn from(value: pdf_fonts::Fault) -> Self {
         Self::Font(value)

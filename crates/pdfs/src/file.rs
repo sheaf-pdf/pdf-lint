@@ -132,7 +132,8 @@ pub fn info<S: ByteSource, K: Sink<Fault> + ?Sized>(
 /// # Errors
 ///
 /// [`Error::NoCatalog`] where there's no catalog, [`Error::Unreadable`]
-/// where it doesn't read, and [`Error::Xmp`] where the packet isn't read
+/// where it doesn't read, and [`Error::Semantics`], pdf-semantics'
+/// [`Xmp`](pdf_semantics::Error::Xmp), where the packet isn't read
 /// whole, or at all: past `budget`'s `stream_bytes` or its memory left, or
 /// its stream doesn't read for the reader's own reason, among the rest.
 pub fn claims<S: ByteSource, K: Sink<Fault> + ?Sized>(
@@ -250,7 +251,8 @@ pub fn metadata<S: ByteSource, K: Sink<Fault> + ?Sized>(
 ///
 /// # Errors
 ///
-/// [`Error::NoCatalog`] if `/Root` names no catalog, or [`Error::Outlines`] on
+/// [`Error::NoCatalog`] if `/Root` names no catalog, or [`Error::Semantics`]
+/// (pdf-semantics' [`Outlines`](pdf_semantics::Error::Outlines)) on
 /// unreadable/locked objects or excessive `/A` chains.
 pub fn outlines<S: ByteSource, K: Sink<Fault> + ?Sized>(
     reading: &Reading<S>,

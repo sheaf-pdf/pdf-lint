@@ -14,7 +14,10 @@
 //! one), which says why one doesn't read as a document's own resolver
 //! does, so that an object that takes a password or is past a cap
 //! ends a walk, where one that doesn't parse is the file's fault. What each
-//! tells is kept ([`Kept`]), each walked to its end.
+//! tells is kept ([`Kept`]), each walked to its end. What the check does
+//! with each kind of pdf-semantics' faults is its placement
+//! ([`placement`]), and a finding's code is its rule's name and the kind's
+//! ([`code`]).
 //!
 //! The pages ISO's walk reads, where it reads the tree whole, are what the
 //! predicates' `fn:NumberOfPages` and `fn:PageProperty` read. Of what it
@@ -104,7 +107,7 @@
 
 use std::borrow::Cow;
 use std::collections::HashSet;
-use std::mem::{self, Discriminant};
+use std::mem;
 use std::rc::Rc;
 
 use pdf_objects::fault::{Place, Sink};
@@ -112,13 +115,14 @@ use pdf_objects::limits::{Bounds, Budget};
 use pdf_objects::{Unreadable, Why};
 use pdf_semantics::pages::{self, Page, Pages, PdfBox, pages};
 use pdf_semantics::tree::{names, numbers};
-use pdf_semantics::{Fault, xmp};
+use pdf_semantics::{Fault, FaultKind, xmp};
 use pdf_structure::pdf_filters;
 use pdf_tokenizer::Rules;
 
 use super::content::times;
 use super::kept::{Each, Kept};
-use super::{Finding, MODEL, REFERENCES, Rule, Trail, Visit, Walk, checksummed, entry_at};
+use super::own::{ObjectRef, Own};
+use super::{Code, Finding, MODEL, REFERENCES, Rule, Trail, Visit, Walk, checksummed, entry_at};
 use crate::bytes;
 use crate::object::{Dict, Object, ObjectId, Span};
 use crate::source::Source;
@@ -153,7 +157,7 @@ struct Damage {
 
 impl Sink<Fault> for Damage {
     fn fault(&mut self, _: Place, fault: Fault) {
-        self.told |= matches!(fault, Fault::Damaged { .. });
+        self.told |= placement(fault.kind()) == Placement::Readers;
     }
 }
 
@@ -260,8 +264,8 @@ struct PageFaults<'k>(&'k mut Kept<Fault>);
 impl Sink<Fault> for PageFaults<'_> {
     fn fault(&mut self, at: Place, fault: Fault) {
         let read = matches!(
-            fault,
-            Fault::PageTreeChain | Fault::Damaged { .. } | Fault::Unchecked { .. }
+            placement(fault.kind()),
+            Placement::PageChain | Placement::Readers | Placement::Unchecked
         );
         if read || page_tree_key(&fault).is_some() {
             self.0.fault(at, fault);
@@ -415,8 +419,8 @@ pub(super) fn page_trees<'a>(
     // it stops otherwise, at a node listed inside itself, a loop, a cap or a
     // password, pdf-semantics chose it should, which is none of PDFium's
     // reading. Not where an object doesn't read, which is the reader's.
-    let damaged =
-        (tree.kept.told().iter()).any(|(_, fault, _)| matches!(fault, Fault::Damaged { .. }));
+    let damaged = (tree.kept.told().iter())
+        .any(|(_, fault, _)| placement(fault.kind()) == Placement::Readers);
     tree.viewer = match pdfium {
         Ok(_) | Err(pages::Error::NoPages) if damaged || damage.told => {
             Viewer::unread(VIEWER_UNREAD)
@@ -601,30 +605,172 @@ fn pages_of(n: usize) -> String {
     }
 }
 
+/// What the check does with a kind of pdf-semantics' fault
+/// ([`placement`]): the page tree's walk, a name or number tree's and the
+/// XMP packet's read each tell their own, and the rest are of reads the
+/// check doesn't make.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Placement {
+    /// The page tree's, a [`Rule::PageTree`] finding at this key, and
+    /// whether it's found only where the walk found nothing by the model's
+    /// rules ([`MODEL`]) in that object at that key. What a fault holds
+    /// may still leave it to the walk ([`page_tree_key`]).
+    Page(&'static str, bool),
+    /// The page tree's, a [`Rule::PageTree`] finding: a reference that
+    /// names another, at the key holding it.
+    PageChain,
+    /// A name or number tree's, a [`Rule::Tree`] finding.
+    Tree,
+    /// A name or number tree's, a [`Rule::Tree`] finding: a node with
+    /// neither `/Kids` nor entries, but of a root with neither written,
+    /// which is the walk's own.
+    TreeNode,
+    /// A name or number tree's, counted as not checked, for this reason: a
+    /// cap of the walk's, or a key whose bytes aren't known, which says
+    /// nothing of the file.
+    TreeStop(&'static str),
+    /// The XMP packet's, a [`Rule::Xmp`] finding.
+    Packet,
+    /// Not found: an object that doesn't read, which is the reader's, and
+    /// the walk says (`unresolved`).
+    Readers,
+    /// What a walk couldn't check, for what isn't the file's fault, counted
+    /// as not checked for the reason it holds.
+    Unchecked,
+    /// Not found: what the walk says by the model's rules, or the object's
+    /// own fault there. Of the page tree, a root or a kid written in place,
+    /// a kid that isn't a dictionary, a node with no kids, a `/Parent`
+    /// written in place and a page with no `/MediaBox`; of a tree, a node
+    /// that isn't a dictionary, or has both kids and entries, a root with
+    /// `/Limits` and a node without, entries that aren't an array, or not
+    /// in pairs, and a key of the wrong kind.
+    Walks,
+    /// Not told: of a read of pdf-semantics' the check doesn't make, the
+    /// document information's, a destination's, an action's, the
+    /// outlines', the page labels', a file specification's, the optional
+    /// content's or the viewer preferences'.
+    Unread,
+    /// A kind no arm of [`placement`] names, which a test fails on: not
+    /// found, as [`Placement::Walks`].
+    Unplaced,
+}
+
+impl Placement {
+    /// The rule a finding of the kind breaks, where the check makes one.
+    fn rule(self) -> Option<Rule> {
+        match self {
+            Placement::Page(..) | Placement::PageChain => Some(Rule::PageTree),
+            Placement::Tree | Placement::TreeNode => Some(Rule::Tree),
+            Placement::Packet => Some(Rule::Xmp),
+            _ => None,
+        }
+    }
+}
+
+/// What the check does with `kind`, each kind of pdf-semantics' faults
+/// named: one its list gains is [`Placement::Unplaced`] until it's named
+/// here.
+pub(super) fn placement(kind: FaultKind) -> Placement {
+    use FaultKind as K;
+    match kind {
+        K::Damaged => Placement::Readers,
+        K::Unchecked => Placement::Unchecked,
+        K::PageTreeRepeated | K::PageTreeCycle => Placement::Page("Kids", false),
+        K::PageTreeParentLoop => Placement::Page("Parent", false),
+        K::PageTreeRootParent | K::PageTreeParent => Placement::Page("Parent", true),
+        K::PageTreeType => Placement::Page("Type", true),
+        K::PageTreeEmpty => Placement::Page("Kids", true),
+        K::PageTreeCount => Placement::Page("Count", true),
+        K::PageTreeChain => Placement::PageChain,
+        K::TreeRepeated
+        | K::TreeKidDirect
+        | K::TreeBadLimits
+        | K::TreeKeyOrder
+        | K::TreeKeyOutsideLimits => Placement::Tree,
+        K::TreeNoEntries => Placement::TreeNode,
+        K::TreeTooDeep => Placement::TreeStop(DEEP),
+        K::TreeTooManyNodes => Placement::TreeStop(NODES),
+        K::TreeKeyUnread => Placement::TreeStop(KEY),
+        K::XmpNotUtf8 | K::XmpAttribute | K::XmpValue | K::XmpMixed => Placement::Packet,
+        K::PageTreeRootDirect
+        | K::PageTreeKidDirect
+        | K::PageTreeKidNotDictionary
+        | K::PageTreeNoKids
+        | K::PageTreeParentDirect
+        | K::PageNoMediaBox
+        | K::TreeNodeNotDictionary
+        | K::TreeBothEntries
+        | K::TreeRootLimits
+        | K::TreeNoLimits
+        | K::TreeNotArray
+        | K::TreeOddKey
+        | K::TreeKeyKind => Placement::Walks,
+        K::InfoNotDictionary
+        | K::InfoNotText
+        | K::InfoDate
+        | K::InfoTrapped
+        | K::DestInvalid
+        | K::DestIntegerPage
+        | K::DestCrossResolved
+        | K::ActionInvalid
+        | K::ActionWrongType
+        | K::OutlineInvalid
+        | K::OutlineWrongType
+        | K::OutlineBothDestAndAction
+        | K::OutlineCount
+        | K::OutlineCycle
+        | K::OutlineTooDeep
+        | K::OutlineTooManyItems
+        | K::PageLabelsInvalid
+        | K::PageLabelNegativeKey
+        | K::PageLabelInvalidStart
+        | K::PageLabelWrongType
+        | K::FileSpecInvalid
+        | K::FileSpecWrongType
+        | K::FileSpecDate
+        | K::OcInvalid
+        | K::OcWrongType
+        | K::OcTooDeep
+        | K::ViewerPrefInvalid
+        | K::ViewerPrefWrongType => Placement::Unread,
+        _ => Placement::Unplaced,
+    }
+}
+
+/// The code of a finding of `kind` that breaks `rule`: the rule's name and
+/// the kind's.
+fn code(rule: Rule, kind: FaultKind) -> Code {
+    Code::kind(rule, kind.name())
+}
+
+/// The code of a finding of `kind`, where the check makes one
+/// ([`placement`]).
+pub(super) fn found(kind: FaultKind) -> Option<Code> {
+    placement(kind).rule().map(|rule| code(rule, kind))
+}
+
 /// Of what the page tree's walk by ISO's rules tells, each kind
 /// [`Walk::structures`] finds, but a reference that names another, which
 /// it finds at the key holding it: the key it's at, and whether it's found
 /// only where the walk found nothing by the model's rules ([`MODEL`]) in
-/// that object at that key. None for what the walk says, or the object's
-/// own fault there: a root or a kid written in place, a kid that isn't a
-/// dictionary, a node with no kids, a `/Parent` written in place, or under
-/// a node written in place, which no `/Parent` can name, a page with no
-/// `/MediaBox`, an object that doesn't read; and a `/Count` that isn't an
-/// integer, or is the pages under it, an empty tree's 0, which
+/// that object at that key, as its kind is placed ([`Placement::Page`]).
+/// None for what the walk says, or the object's own fault there: a kind
+/// placed otherwise; and, by what a fault holds, a `/Parent` under a node
+/// written in place, which no `/Parent` can name, and a `/Count` that
+/// isn't an integer, or is the pages under it, an empty tree's 0, which
 /// [`Fault::PageTreeEmpty`] says.
 fn page_tree_key(fault: &Fault) -> Option<(&'static str, bool)> {
-    Some(match *fault {
-        Fault::PageTreeRepeated { .. } | Fault::PageTreeCycle { .. } => ("Kids", false),
-        Fault::PageTreeParentLoop => ("Parent", false),
-        Fault::PageTreeRootParent | Fault::PageTreeParent { lister: Some(_) } => ("Parent", true),
-        Fault::PageTreeType => ("Type", true),
-        Fault::PageTreeEmpty => ("Kids", true),
-        Fault::PageTreeCount {
-            count: Some(count),
-            under,
-        } if usize::try_from(count).ok() != Some(under) => ("Count", true),
-        _ => return None,
-    })
+    let Placement::Page(key, model) = placement(fault.kind()) else {
+        return None;
+    };
+    let found = match *fault {
+        Fault::PageTreeParent { lister } => lister.is_some(),
+        Fault::PageTreeCount { count, under } => {
+            count.is_some_and(|count| usize::try_from(count).ok() != Some(under))
+        }
+        _ => true,
+    };
+    found.then_some((key, model))
 }
 
 /// The keys a page tree fault told only where the walk found nothing is at
@@ -678,7 +824,7 @@ const XMP_UNPLACED: &str = "the packet's stream isn't known";
 
 /// Why a packet isn't read: its stream's data decodes past a cap the
 /// reader reads under
-/// ([`Bounds::stream_bytes`](crate::pdf_structure::read::Bounds::stream_bytes))
+/// ([`Bounds::stream_bytes`](crate::bytes::Bounds::stream_bytes))
 /// no further than what's read of a packet, so what came may not be all of
 /// it.
 const XMP_CAPPED: &str = "a metadata stream decoded past a cap it's read under";
@@ -1012,18 +1158,22 @@ impl<'a> Walk<'a> {
         // only where it found nothing.
         let found: HashSet<(Option<ObjectId>, &'static str)> = (self.report.findings.iter())
             .filter(|f| f.revision.is_none() && MODEL.contains(&f.rule))
-            .filter_map(|f| Some((f.object, KEYS.into_iter().find(|&k| k == f.key)?)))
+            .filter_map(|f| {
+                let key = KEYS.into_iter().find(|&k| k == f.key)?;
+                Some((f.object.map(ObjectRef::id), key))
+            })
             .collect();
         let mut told = HashSet::new();
         let mut stops: Vec<_> = unread.into_iter().collect();
         for &(place, fault, n) in kept.told() {
             let object = place.object.or(catalog);
-            let key = match fault {
-                Fault::PageTreeChain => {
+            let kind = fault.kind();
+            let key = match (placement(kind), fault) {
+                (Placement::PageChain, _) => {
                     let root = root.filter(|_| place.object.is_none());
                     self.key_holding(object, root, place.at())
                 }
-                Fault::Unchecked { why, .. } => {
+                (Placement::Unchecked, Fault::Unchecked { why, .. }) => {
                     stops.extend(pages_unread(why));
                     continue;
                 }
@@ -1033,7 +1183,7 @@ impl<'a> Walk<'a> {
                     None => continue,
                 },
             };
-            if !told.insert((object, mem::discriminant(&fault))) {
+            if !told.insert((object, kind)) {
                 continue;
             }
             let Some(made) = self.made(object) else {
@@ -1041,14 +1191,15 @@ impl<'a> Walk<'a> {
             };
             let (path, table) = self.page_tree_path(place.object);
             self.report.findings.push(Finding {
-                object,
+                object: object.own(),
                 made,
                 path,
                 table,
                 key,
                 rule: Rule::PageTree,
+                code: code(Rule::PageTree, kind),
                 value: times(&fault.to_string(), n),
-                at: place.at(),
+                at: place.at().own(),
                 revision: None,
             });
         }
@@ -1075,14 +1226,15 @@ impl<'a> Walk<'a> {
             };
             let (path, table) = self.page_tree_path(place.object);
             self.report.findings.push(Finding {
-                object,
+                object: object.own(),
                 made,
                 path,
                 table,
                 key: key.to_string(),
                 rule: Rule::Viewer,
+                code: Code::of(Rule::Viewer),
                 value,
-                at: place.at(),
+                at: place.at().own(),
                 revision: None,
             });
         }
@@ -1127,7 +1279,7 @@ impl<'a> Walk<'a> {
     /// [`Walk::tree`] doesn't, but each numbered object's kinds in `told`,
     /// which it adds to; and counts what stops it reading the tree whole,
     /// but the file's faults, as not checked.
-    fn tree_told(&mut self, root: &Root<'a>, told: &mut HashSet<(ObjectId, Discriminant<Fault>)>) {
+    fn tree_told(&mut self, root: &Root<'a>, told: &mut HashSet<(ObjectId, FaultKind)>) {
         // Given by its number, the walk starts in the root's object.
         let reference;
         let given = match root.id {
@@ -1155,27 +1307,16 @@ impl<'a> Walk<'a> {
         let bare = (root.object.as_dict()).is_some_and(|d| !has(d, b"Kids") && !has(d, entries));
         let mut stops: Vec<_> = ended.map(unread).into_iter().collect();
         for &(place, fault, n) in kept.told() {
-            match fault {
-                Fault::TreeRepeated { .. }
-                | Fault::TreeKidDirect
-                | Fault::TreeBadLimits
-                | Fault::TreeKeyOrder
-                | Fault::TreeKeyOutsideLimits => {}
-                Fault::TreeNoEntries if !bare => {}
-                Fault::TreeTooDeep => {
-                    stops.push(DEEP);
-                    continue;
-                }
-                Fault::TreeTooManyNodes => {
-                    stops.push(NODES);
-                    continue;
-                }
-                Fault::TreeKeyUnread => {
-                    stops.push(KEY);
+            let kind = fault.kind();
+            match (placement(kind), fault) {
+                (Placement::Tree, _) => {}
+                (Placement::TreeNode, _) if !bare => {}
+                (Placement::TreeStop(why), _) => {
+                    stops.push(why);
                     continue;
                 }
                 // /Limits past a cap or a password, so not checked.
-                Fault::Unchecked { why, .. } => {
+                (Placement::Unchecked, Fault::Unchecked { why, .. }) => {
                     stops.push(unread(why));
                     continue;
                 }
@@ -1183,7 +1324,7 @@ impl<'a> Walk<'a> {
                 _ => continue,
             }
             if let Some(id) = place.object
-                && !told.insert((id, mem::discriminant(&fault)))
+                && !told.insert((id, kind))
             {
                 continue;
             }
@@ -1192,14 +1333,15 @@ impl<'a> Walk<'a> {
                 continue;
             };
             self.report.findings.push(Finding {
-                object,
+                object: object.own(),
                 made,
                 path: root.trail.path(),
                 table: root.table.to_string(),
                 key: root.key.to_string(),
                 rule: Rule::Tree,
+                code: code(Rule::Tree, kind),
                 value: times(&fault.to_string(), n),
-                at: place.at(),
+                at: place.at().own(),
                 revision: None,
             });
         }
@@ -1227,14 +1369,12 @@ impl<'a> Walk<'a> {
             unread,
             checksummed: _,
         } = packet;
-        let mut told: Vec<(Option<Span>, String)> = (kept.told().iter())
-            .filter(|(_, fault, _)| {
-                matches!(
-                    fault,
-                    Fault::XmpNotUtf8 | Fault::XmpAttribute | Fault::XmpValue | Fault::XmpMixed
-                )
+        let mut told: Vec<(Option<Span>, Code, String)> = (kept.told().iter())
+            .filter(|(_, fault, _)| placement(fault.kind()) == Placement::Packet)
+            .map(|(place, fault, n)| {
+                let value = times(&fault.to_string(), *n);
+                (in_packet(place), code(Rule::Xmp, fault.kind()), value)
             })
-            .map(|(place, fault, n)| (in_packet(place), times(&fault.to_string(), *n)))
             .collect();
         let mut unread = unread;
         if let Some(stopped) = stopped {
@@ -1244,7 +1384,8 @@ impl<'a> Walk<'a> {
                 why @ xmp::XmpWhy::Xml(_) => {
                     let (start, end) = (stopped.at.min(len), stopped.at.saturating_add(1).min(len));
                     let at = stream.map(|id| Span::new(Some(id), start, end));
-                    told.push((at, format!("XMP metadata isn't XML: {why}")));
+                    let value = format!("XMP metadata isn't XML: {why}");
+                    told.push((at, Code::of(Rule::Xmp), value));
                 }
                 xmp::XmpWhy::TooLong => unread = Some(XMP_LONG),
                 xmp::XmpWhy::TooDeep => unread = Some(XMP_DEEP),
@@ -1263,16 +1404,17 @@ impl<'a> Walk<'a> {
                     Some(trail) => (trail.path(), "Metadata".to_string()),
                     None => ("-".to_string(), "-".to_string()),
                 };
-                for (at, value) in told {
+                for (at, code, value) in told {
                     self.report.findings.push(Finding {
-                        object: Some(id),
+                        object: Some(id).own(),
                         made,
                         path: path.clone(),
                         table: table.clone(),
                         key: "-".to_string(),
                         rule: Rule::Xmp,
+                        code,
                         value,
-                        at,
+                        at: at.own(),
                         revision: None,
                     });
                 }
@@ -1303,7 +1445,9 @@ mod tests {
     use pdf_structure::pdf_crypt::writer::{Kind, Settings};
 
     use super::super::tests::Sections;
-    use super::super::{CHECKSUM, Hold, Made, Options, Report, check, check_with_reading};
+    use super::super::{
+        CHECKSUM, Hold, Made, Options, Report, check_source as check, check_with_reading,
+    };
     use super::*;
     use crate::bytes::{self, WithReading};
     use crate::source::Document;
@@ -1582,7 +1726,7 @@ mod tests {
         let report = checked(&damaged, &ALL, &Options::default());
         let unresolved = (report.findings.iter()).filter(|f| {
             (f.rule, f.object, f.table.as_str())
-                == (Rule::Unresolved, Some(ObjectId::new(10, 0)), "Name")
+                == (Rule::Unresolved, Some(ObjectRef::new(10, 0)), "Name")
         });
         assert_eq!(unresolved.count(), 1, "{report}");
     }
@@ -1596,7 +1740,7 @@ mod tests {
             &[],
         );
         assert_eq!(found(&in_place, &ALL), [dest(1, ORDER, "(a)")]);
-        let only = |n| Hold::Only([(ObjectId::new(n, 0), Made::Built)].into());
+        let only = |n| Hold::Only([(ObjectRef::new(n, 0), Made::Built)].into());
         let mut built = dest(1, ORDER, "(a)");
         built.5 = Made::Built;
         assert_eq!(found(&in_place, &only(1)), [built]);
@@ -1676,7 +1820,7 @@ mod tests {
         let held = |ns: &[u32]| {
             Hold::Only(
                 ns.iter()
-                    .map(|&n| (ObjectId::new(n, 0), Made::Merged))
+                    .map(|&n| (ObjectRef::new(n, 0), Made::Merged))
                     .collect(),
             )
         };
@@ -1749,7 +1893,7 @@ mod tests {
         assert_eq!(found(&deep, &ALL), [bad()]);
         let report = checked(&deep, &ALL, &Options::default());
         assert_eq!(unread_trees(&report), [(DEEP, 1)], "{report}");
-        let only = |n| Hold::Only([(ObjectId::new(n, 0), Made::Merged)].into());
+        let only = |n| Hold::Only([(ObjectRef::new(n, 0), Made::Merged)].into());
         assert_eq!(found(&deep, &only(11)), [bad()]);
         let report = checked(&deep, &only(11), &Options::default());
         assert_eq!(unread_trees(&report), [], "{report}");
@@ -1810,6 +1954,30 @@ mod tests {
     /// `count`.
     fn node(parent: &str, kids: &str, count: &str) -> String {
         format!("<< /Type /Pages /Parent {parent} /Kids [{kids}] /Count {count} >>")
+    }
+
+    /// A finding in pdf-semantics' words has its rule's name, `/` and the
+    /// kind of the fault as its code: a tree's, the page tree's and a
+    /// packet's. One in a viewer's words, the checker's own, has its rule's
+    /// alone, and so has the XML reader's, which stops a packet's read.
+    #[test]
+    fn a_finding_in_a_reads_words_has_its_kinds_code() {
+        let codes = |file: &[u8]| -> Vec<String> {
+            let report = checked(file, &ALL, &Options::default());
+            let ours = [Rule::Tree, Rule::PageTree, Rule::Viewer, Rule::Xmp];
+            (report.findings.iter())
+                .filter(|f| ours.contains(&f.rule))
+                .map(|f| f.code.to_string())
+                .collect()
+        };
+        let order = dests(&format!("<< /Names [(b) {D} (a) {D}] >>"), &[]);
+        assert_eq!(codes(&order), ["tree/tree-key-order"]);
+        let count = paged(&[(2, &node("null", "3 0 R", "3")), (3, &page("2 0 R"))]);
+        assert_eq!(codes(&count), ["page-tree/page-tree-count", "viewer"]);
+        let unquoted = xmp_with(r#"pdfaid:conformance="B""#, "pdfaid:conformance=B");
+        assert_eq!(codes(&metadata(&unquoted, "")), ["xmp/xmp-attribute"]);
+        let misnested = xmp_with("</rdf:RDF>", "</rdf:RFD>");
+        assert_eq!(codes(&metadata(&misnested, "")), ["xmp"]);
     }
 
     /// Each page tree finding of `file`'s check, every object held.
@@ -2172,7 +2340,7 @@ mod tests {
             let report = checked(&file, &ALL, &Options::default());
             let own = (report.findings.iter()).any(|f| {
                 (f.object, f.table.as_str(), f.key.as_str(), f.rule)
-                    == (Some(ObjectId::new(n, 0)), table, key, rule)
+                    == (Some(ObjectRef::new(n, 0)), table, key, rule)
             });
             assert!(own, "{table}/{key} {rule}: {report}");
             let told: Vec<_> = (report.findings.iter())
@@ -2193,7 +2361,7 @@ mod tests {
         let told = |file: &[u8], hold: &Hold| -> Vec<(String, Rule, String)> {
             let report = checked(file, hold, &Options::default());
             (report.findings.iter())
-                .filter(|f| f.object == Some(ObjectId::new(2, 0)))
+                .filter(|f| f.object == Some(ObjectRef::new(2, 0)))
                 .map(|f| (f.key.clone(), f.rule, f.value.clone()))
                 .collect()
         };
@@ -2308,7 +2476,7 @@ mod tests {
         let held = |ns: &[u32]| {
             Hold::Only(
                 ns.iter()
-                    .map(|&n| (ObjectId::new(n, 0), Made::Merged))
+                    .map(|&n| (ObjectRef::new(n, 0), Made::Merged))
                     .collect(),
             )
         };
@@ -2438,7 +2606,7 @@ mod tests {
         assert_eq!(page_tree_found(&deep), [again]);
         let report = checked(&deep, &ALL, &Options::default());
         assert_eq!(unread_pages(&report), [(PAGES_DEEP, 1)], "{report}");
-        let only = |n| Hold::Only([(ObjectId::new(n, 0), Made::Merged)].into());
+        let only = |n| Hold::Only([(ObjectRef::new(n, 0), Made::Merged)].into());
         let report = checked(&deep, &only(1), &Options::default());
         assert_eq!(unread_pages(&report), [(PAGES_DEEP, 1)], "{report}");
         let report = checked(&deep, &only(2), &Options::default());
@@ -2855,7 +3023,7 @@ mod tests {
                 (3, broken),
             ]),
         ];
-        let only = |n| Hold::Only([(ObjectId::new(n, 0), Made::Merged)].into());
+        let only = |n| Hold::Only([(ObjectRef::new(n, 0), Made::Merged)].into());
         for file in shapes {
             assert_eq!(viewer_found(&file, &ALL), []);
             let report = checked(&file, &ALL, &Options::default());
@@ -2875,7 +3043,7 @@ mod tests {
         let held = |ns: &[u32]| {
             Hold::Only(
                 ns.iter()
-                    .map(|&n| (ObjectId::new(n, 0), Made::Merged))
+                    .map(|&n| (ObjectRef::new(n, 0), Made::Merged))
                     .collect(),
             )
         };
@@ -3008,7 +3176,7 @@ mod tests {
             .filter(|f| f.rule == Rule::Xmp)
             .map(|f| {
                 let at = f.at.expect("an XMP finding is at bytes");
-                assert_eq!(at.stream(), Some(ObjectId::new(4, 0)), "{report}");
+                assert_eq!(at.stream(), Some(ObjectRef::new(4, 0)), "{report}");
                 (
                     f.object.map(|id| id.number),
                     f.path.clone(),
@@ -3103,7 +3271,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             stops.at,
-            Some(Span::new(Some(ObjectId::new(4, 0)), at, at + 1))
+            Some(Span::new(Some(ObjectId::new(4, 0)), at, at + 1)).own()
         );
         let clean = metadata(XMP.as_bytes(), "");
         assert_eq!(xmp_found(&clean, XMP.as_bytes(), &ALL), []);
@@ -3172,7 +3340,7 @@ mod tests {
             xmp_found(&file, deep.as_bytes(), &ALL),
             [packet_finding(ATTRIBUTE, "<a b=1/>")]
         );
-        let only = |n| Hold::Only([(ObjectId::new(n, 0), Made::Merged)].into());
+        let only = |n| Hold::Only([(ObjectRef::new(n, 0), Made::Merged)].into());
         assert_eq!(
             rows(&checked(&file, &only(4), &Options::default())).len(),
             1
@@ -3229,7 +3397,7 @@ mod tests {
                 .map(|(u, &n)| (u.column, u.table.clone(), u.key.clone(), n))
                 .collect::<Vec<_>>()
         };
-        let only = |n| Hold::Only([(ObjectId::new(n, 0), Made::Merged)].into());
+        let only = |n| Hold::Only([(ObjectRef::new(n, 0), Made::Merged)].into());
         let claims = |attributes: &str| {
             format!(
                 "<rdf:Description xmlns:pdfaid=\"http://www.aiim.org/pdfa/ns/id/\" {attributes}/>"
@@ -3360,7 +3528,7 @@ mod tests {
 
     /// Only object `n` held, as merged.
     fn only(n: u32) -> Hold {
-        Hold::Only([(ObjectId::new(n, 0), Made::Merged)].into())
+        Hold::Only([(ObjectRef::new(n, 0), Made::Merged)].into())
     }
 
     /// The `rdf:Description` tag of `xmp`, an [`XMP`] changed, as written.
@@ -3499,7 +3667,7 @@ mod tests {
         let (data, finding) = faulty();
         let off = crate::fuzz::checksum_off(std::str::from_utf8(&data).unwrap());
         let file = metadata(off.as_bytes(), "/Filter [/ASCIIHexDecode /FlateDecode]");
-        let checksums = |report: &Report| -> Vec<(Option<ObjectId>, Vec<u8>)> {
+        let checksums = |report: &Report| -> Vec<(Option<ObjectRef>, Vec<u8>)> {
             let words = CHECKSUM.to_string();
             (report.findings.iter())
                 .filter(|f| f.rule == Rule::Reader && f.value == words)
@@ -3512,7 +3680,7 @@ mod tests {
         let read = beside(&file, &bytes::Options::DEFAULT, &ALL);
         assert_eq!(xmp_of(&read, &data), [finding], "{read}");
         assert!(a3(&read) && packet_rows(&read).is_empty(), "{read}");
-        let stream = (Some(ObjectId::new(4, 0)), off.as_bytes().to_vec());
+        let stream = (Some(ObjectRef::new(4, 0)), off.as_bytes().to_vec());
         assert_eq!(checksums(&read), std::slice::from_ref(&stream), "{read}");
         let held = beside(&file, &bytes::Options::DEFAULT, &only(4));
         assert_eq!(checksums(&held), [stream]);

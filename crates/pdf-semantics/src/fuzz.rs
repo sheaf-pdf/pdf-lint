@@ -24,7 +24,7 @@ use crate::pages::{Error, Inheritable, Origin, Page, Pages, PdfBox};
 use crate::tree;
 use crate::viewer;
 use crate::xmp::{self, Claims, WriteError, XmpWhy, metadata_stream};
-use crate::{Fault, HOPS, catalog, follow};
+use crate::{Fault, FaultKind, HOPS, catalog, follow};
 
 /// How many values of an input are read as objects.
 const OBJECTS: usize = 4096;
@@ -121,25 +121,37 @@ pub(crate) fn one_line(words: &str) {
     assert!(!words.contains(stray), "{words:?}");
 }
 
-/// Keeps what it's told, each fault's words one line ([`one_line`]).
+/// Holds `fault` to its kind: one [`FaultKind::ALL`] lists, named as the
+/// variant the fault's `Debug` begins with.
+fn of_its_kind(fault: &Fault) {
+    let kind = fault.kind();
+    assert!(FaultKind::ALL.contains(&kind), "{fault:?}: {kind:?}");
+    let (said, variant) = (format!("{fault:?}"), format!("{kind:?}"));
+    assert!(said.starts_with(&variant), "{said}: {variant}");
+}
+
+/// Keeps what it's told, each fault's words one line ([`one_line`]) and
+/// each of its kind ([`of_its_kind`]).
 #[derive(Debug, Default)]
 struct Kept(Vec<Fault>);
 
 impl Sink<Fault> for Kept {
     fn fault(&mut self, _: Place, fault: Fault) {
         one_line(&fault.to_string());
+        of_its_kind(&fault);
         self.0.push(fault);
     }
 }
 
 /// Keeps what it's told, and where, each fault's words one line
-/// ([`one_line`]).
+/// ([`one_line`]) and each of its kind ([`of_its_kind`]).
 #[derive(Default)]
 struct Heard(Vec<(Place, Fault)>);
 
 impl Sink<Fault> for Heard {
     fn fault(&mut self, place: Place, fault: Fault) {
         one_line(&fault.to_string());
+        of_its_kind(&fault);
         self.0.push((place, fault));
     }
 }

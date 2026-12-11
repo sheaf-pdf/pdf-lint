@@ -26,7 +26,7 @@ fn bytes(memory: usize) -> Budget {
 
 /// What a budget of `limit` bytes, `used` of them spent, refuses `requested` more with.
 fn out_of(used: usize, requested: usize, limit: usize) -> Error {
-    Error::Budget(BudgetExhausted::Bytes {
+    Error::Budget(BudgetExhausted::Memory {
         used,
         requested,
         limit,
@@ -807,7 +807,7 @@ fn a_type1_scan_spends_its_budget_s_work() {
     assert!(type1::scan(&program, &mut budget).is_some());
     let spent = budget.work_used();
     assert!(spent > 0);
-    assert_eq!(budget.bytes_used(), 0);
+    assert_eq!(budget.memory_used(), 0);
     // Within as much as it spent, the same; within a unit less, refused, all of it spent.
     let mut just = Bounds::DEFAULT.with_work(spent).budget();
     assert!(type1::scan(&program, &mut just).is_some());

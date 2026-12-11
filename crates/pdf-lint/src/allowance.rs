@@ -13,9 +13,9 @@ use std::path::{Path, PathBuf};
 use std::slice;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use crate::check::Model;
+use crate::check::own::{Own, Version};
 use crate::check::{Finding, Rule, escaped};
-use crate::grammar::grammar;
-use crate::version::Version;
 
 /// The findings a file allows, each as many times as it comes.
 #[derive(Debug)]
@@ -153,8 +153,8 @@ fn or_any<T: fmt::Display>(value: &Option<T>) -> String {
 
 /// Why an allowances file doesn't read ([`Allowances::read`]): it can't be
 /// read, or a line of it doesn't, said after its path. Why is its source,
-/// which its words don't repeat: [`chain`](pdf_objects::chain), or
-/// anyhow's `{:#}`, writes both.
+/// which its words don't repeat: a walk of `source()`, as anyhow's `{:#}`
+/// makes, writes both.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum ReadError {
@@ -180,27 +180,26 @@ pub enum ReadError {
 
 impl Allowances {
     /// The allowances in the file `path`, read as [`Allowances::parse`]
-    /// reads them, against the model every check reads, which that fixes.
+    /// reads them, against `model`.
     ///
     /// # Errors
     ///
     /// A [`ReadError`] names the file, and why it can't be read or, as
     /// [`Allowances::parse`] does, the line that doesn't read.
-    pub fn read(path: &Path) -> Result<Allowances, ReadError> {
+    pub fn read(path: &Path, model: &Model) -> Result<Allowances, ReadError> {
         let text = std::fs::read_to_string(path).map_err(|error| ReadError::Read {
             path: path.to_path_buf(),
             error,
         })?;
-        Allowances::parse(&text).map_err(|error| ReadError::Parse {
+        Allowances::parse(&text, model).map_err(|error| ReadError::Parse {
             path: path.to_path_buf(),
             error,
         })
     }
 
-    /// The allowances in `text`. Each row's table is one of the model's
-    /// every check reads ([`grammar()`](crate::grammar())), which reading
-    /// it fixes, so a model of one's own is chosen first
-    /// ([`use_model`](crate::use_model)).
+    /// The allowances in `text`. Each row's table is one of `model`'s,
+    /// the model the files they're for are checked against
+    /// ([`Options::model`](crate::Options::model)).
     ///
     /// # Errors
     ///
@@ -209,7 +208,7 @@ impl Allowances {
     /// isn't, no file, a version that isn't one, no reason, or a second row
     /// for a table, key, rule, file and version; or that the text has no
     /// header, or a `#` line among its rows.
-    pub fn parse(text: &str) -> Result<Allowances, AllowanceError> {
+    pub fn parse(text: &str, model: &Model) -> Result<Allowances, AllowanceError> {
         let header = (text.lines())
             .take_while(|line| line.starts_with('#'))
             .count();
@@ -222,7 +221,7 @@ impl Allowances {
             if text.starts_with('#') {
                 return Err(AllowanceError::Comment { line });
             }
-            let allowance = Allowance::parse(line, text)?;
+            let allowance = Allowance::parse(line, text, model)?;
             if let Some(first) = list.iter().find(|a| a.covers(&allowance)) {
                 return Err(AllowanceError::Again {
                     line,
@@ -338,7 +337,7 @@ impl ExactSizeIterator for Rows<'_> {
 impl FusedIterator for Rows<'_> {}
 
 impl Allowance {
-    fn parse(line: usize, text: &str) -> Result<Allowance, AllowanceError> {
+    fn parse(line: usize, text: &str, model: &Model) -> Result<Allowance, AllowanceError> {
         let fields: Vec<&str> = text.split('\t').collect();
         let [table, key, rule, file, from, reason] = fields[..] else {
             return Err(AllowanceError::Fields {
@@ -346,7 +345,7 @@ impl Allowance {
                 count: fields.len(),
             });
         };
-        if table != "-" && grammar().table(table).is_none() {
+        if table != "-" && model.grammar().table(table).is_none() {
             return Err(AllowanceError::Table {
                 line,
                 table: table.to_string(),
@@ -363,7 +362,8 @@ impl Allowance {
             return Err(AllowanceError::File { line });
         }
         let version = |from: &str| {
-            Version::parse(from.as_bytes()).ok_or_else(|| AllowanceError::Version {
+            let read = crate::version::Version::parse(from.as_bytes());
+            read.map(Own::own).ok_or_else(|| AllowanceError::Version {
                 line,
                 version: from.to_string(),
             })
@@ -402,17 +402,18 @@ impl Allowance {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::check::Made;
-    use crate::object::ObjectId;
+    use crate::check::own::ObjectRef;
+    use crate::check::{Code, Made};
 
     fn finding(table: &str, key: &str, rule: Rule) -> Finding {
         Finding {
-            object: Some(ObjectId::new(6, 0)),
+            object: Some(ObjectRef::new(6, 0)),
             made: Made::Built,
             path: "Root/AcroForm/Fields[0]".to_string(),
             table: table.to_string(),
             key: key.to_string(),
             rule,
+            code: Code::of(rule),
             value: "absent".to_string(),
             at: None,
             revision: None,
@@ -426,7 +427,7 @@ mod tests {
                     -\t-\tunreached\t*\t*\ta reason\n\
                     FieldTx\tFT\tmissing\tforms/a.pdf\t*\tone file's\n\
                     FieldTx\tV\ttype\t*\t2.0\t2.0 files' and later\n";
-        let held = Allowances::parse(&format!("{header}{rows}")).unwrap();
+        let held = Allowances::parse(&format!("{header}{rows}"), Model::embedded()).unwrap();
         let v1_7 = Version::new(1, 7);
         let missing = finding("FieldTx", "DA", Rule::Missing);
         let allowed = held.allows(&missing, v1_7, None).map(|a| a.line);
@@ -486,12 +487,12 @@ mod tests {
                 "line 3: a # line among the rows",
             ),
         ] {
-            let Err(e) = Allowances::parse(&format!("{header}{rows}")) else {
+            let Err(e) = Allowances::parse(&format!("{header}{rows}"), Model::embedded()) else {
                 panic!("{rows:?} read");
             };
             assert!(format!("{e:#}").contains(why), "{rows:?}: {e:#}");
         }
-        let Err(e) = Allowances::parse(rows) else {
+        let Err(e) = Allowances::parse(rows, Model::embedded()) else {
             panic!("no header, read");
         };
         assert!(format!("{e:#}").contains("line 1: no # header"), "{e:#}");
@@ -508,7 +509,7 @@ mod tests {
                     FieldTx\tFT\tmissing\tforms/a.pdf\t*\tc\n\
                     FieldTx\tV\ttype\t*\t2.0\td\n\
                     FieldTx\tTU\ttype\t*\t*\te\n";
-        let held = Allowances::parse(&format!("# Held.\n{rows}")).unwrap();
+        let held = Allowances::parse(&format!("# Held.\n{rows}"), Model::embedded()).unwrap();
         let lines = [2, 3, 4, 5, 6];
         let n = lines.len();
         let backwards: Vec<usize> = lines.iter().rev().copied().collect();
@@ -602,7 +603,7 @@ mod tests {
             ),
         ];
         for (text, said) in cases {
-            let e = Allowances::parse(&text).unwrap_err();
+            let e = Allowances::parse(&text, Model::embedded()).unwrap_err();
             assert_eq!(format!("{e:#}"), said, "{text:?}");
         }
     }
@@ -618,7 +619,7 @@ mod tests {
             .tempdir()
             .unwrap();
         let said = |path: &Path| {
-            let e = Allowances::read(path).unwrap_err();
+            let e = Allowances::read(path, Model::embedded()).unwrap_err();
             let words = match &e {
                 ReadError::Read { .. } => format!("reading {}", path.display()),
                 _ => path.display().to_string(),

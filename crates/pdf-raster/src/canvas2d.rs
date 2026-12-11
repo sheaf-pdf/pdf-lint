@@ -1243,7 +1243,7 @@ mod tests {
         let mut canvas = Canvas2d::new(64, 64).unwrap();
         let dot = rect(1.5, 1.5, 2.5, 2.5);
         canvas.fill_bez_path(&dot, &mut state).unwrap();
-        let one = state.budget.bytes_used();
+        let one = state.budget.memory_used();
         assert!(one >= DRAW_BYTES + TILE_BYTES + ROW_BYTES, "{one}");
         let mut fills = 1;
         let err = loop {
@@ -1253,12 +1253,12 @@ mod tests {
             }
         };
         assert!(
-            matches!(err, Error::Budget(BudgetExhausted::Bytes { .. })),
+            matches!(err, Error::Budget(BudgetExhausted::Memory { .. })),
             "{err:?}"
         );
         assert_eq!(fills, (1 << 20) / one);
         canvas.render_to_vello_pixmap(None, &mut state).unwrap();
-        assert_eq!(state.budget.bytes_used(), 0);
+        assert_eq!(state.budget.memory_used(), 0);
     }
 
     /// A clip holds what it leaves until it's popped. A rectangle with its
@@ -1279,25 +1279,25 @@ mod tests {
                 &mut state,
             )
             .unwrap();
-        assert!(state.budget.bytes_used() > 0);
+        assert!(state.budget.memory_used() > 0);
         assert_eq!(canvas.fill_bytes(&fill, Affine::IDENTITY, false), bare);
         canvas.pop_clip(&mut state);
-        assert_eq!(state.budget.bytes_used(), 0);
+        assert_eq!(state.budget.memory_used(), 0);
 
         let round = kurbo::Circle::new((128.0, 128.0), 100.0).to_path(0.1);
         canvas
             .push_clip(&round, FillRule::NonZero, Matrix::IDENTITY, &mut state)
             .unwrap();
-        let held = state.budget.bytes_used();
+        let held = state.budget.memory_used();
         assert!(canvas.fill_bytes(&fill, Affine::IDENTITY, false) > bare);
         canvas.set_transform(Matrix::IDENTITY);
         canvas.fill_bez_path(&fill, &mut state).unwrap();
-        assert!(state.budget.bytes_used() > held);
+        assert!(state.budget.memory_used() > held);
         canvas.pop_clip(&mut state);
-        let recorded = state.budget.bytes_used();
+        let recorded = state.budget.memory_used();
         assert_eq!(recorded, canvas.held());
         canvas.render_to_vello_pixmap(None, &mut state).unwrap();
-        assert_eq!(state.budget.bytes_used(), 0);
+        assert_eq!(state.budget.memory_used(), 0);
     }
 
     /// A level side along a row of the tiles' grid records no tiles, as
@@ -1337,7 +1337,7 @@ mod tests {
             let mut roomy = state(1 << 20);
             let mut canvas = Canvas2d::new(64, 64).unwrap();
             assert!(draw(side, &mut canvas, &mut roomy).unwrap());
-            roomy.budget.bytes_used()
+            roomy.budget.memory_used()
         };
         let (small, large) = (used(16), used(32));
         assert!(
@@ -1350,9 +1350,9 @@ mod tests {
         let mut canvas = Canvas2d::new(64, 64).unwrap();
         assert!(matches!(
             draw(16, &mut canvas, &mut short),
-            Err(Error::Budget(BudgetExhausted::Bytes { .. }))
+            Err(Error::Budget(BudgetExhausted::Memory { .. }))
         ));
-        assert_eq!(short.budget.bytes_used(), 0);
+        assert_eq!(short.budget.memory_used(), 0);
     }
 
     /// A group's layer, and its clip where it has one, are charged as it's
@@ -1365,17 +1365,17 @@ mod tests {
         canvas
             .push_group_layer(None, &blend, 1.0, None, &mut state)
             .unwrap();
-        assert_eq!(state.budget.bytes_used(), LAYER_BYTES);
+        assert_eq!(state.budget.memory_used(), LAYER_BYTES);
         let round = kurbo::Circle::new((32.0, 32.0), 20.0).to_path(0.1);
         let clip = Some((&round, FillRule::NonZero, Matrix::IDENTITY));
         canvas
             .push_group_layer(clip, &blend, 0.5, None, &mut state)
             .unwrap();
-        assert!(state.budget.bytes_used() > 2 * LAYER_BYTES + DRAW_BYTES);
+        assert!(state.budget.memory_used() > 2 * LAYER_BYTES + DRAW_BYTES);
         canvas.pop_layer();
         canvas.pop_layer();
         canvas.render_to_vello_pixmap(None, &mut state).unwrap();
-        assert_eq!(state.budget.bytes_used(), 0);
+        assert_eq!(state.budget.memory_used(), 0);
     }
 
     /// A path is charged every tile it passes through, though its outline is

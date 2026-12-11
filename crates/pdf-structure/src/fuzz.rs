@@ -60,7 +60,8 @@ use pdf_objects::object::{Object, ObjectId, Span, Value};
 use pdf_objects::{Resolve, Rules, serialize};
 
 use crate::read::{
-    ByteSource, Error, Fault, Faults, Options, Reading, Whole, XrefEntry, header_exactly, shown,
+    ByteSource, Error, Fault, FaultKind, Faults, Options, Reading, Whole, XrefEntry,
+    header_exactly, shown,
 };
 use crate::source::{Document, Encryption, Origin, Source, Unread, XrefKind};
 use crate::write::{self, Base, Body, Encryptor, Pack};
@@ -391,8 +392,14 @@ fn alike(file: &[u8], passwords: &[Password], choice: u16) {
     );
     quiet(whole_as(file, passwords, None, false, rules).document, doc);
     within(file, doc);
+    // Each one line, and of a kind the list has, named as the variant its
+    // `Debug` begins with.
     for (_, fault) in doc.faults() {
         one_line(&fault.to_string());
+        let kind = fault.kind();
+        assert!(FaultKind::ALL.contains(&kind), "{fault:?}: {kind:?}");
+        let (said, variant) = (format!("{fault:?}"), format!("{kind:?}"));
+        assert!(said.starts_with(&variant), "{said}: {variant}");
     }
     if let Some(newest) = doc.revisions.last() {
         assert_eq!(

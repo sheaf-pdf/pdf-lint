@@ -154,7 +154,7 @@ pub(crate) fn decode_stream_or_inline<'a, S: Streams + ?Sized>(
 /// [`decode_stream_or_inline`], up to what one stream may come to under `budget`
 /// ([`Budget::stream_limit`]), its bytes charged to the budget's memory while they're held,
 /// and to its work, a unit each [`WORK_BYTES`]. The caller gives the memory back
-/// ([`Budget::release_bytes`]) once it has made of them what it keeps (an ICC profile's
+/// ([`Budget::release_memory`]) once it has made of them what it keeps (an ICC profile's
 /// transform, a sampled function's values, a PostScript program), which is charged apart: so
 /// a space prepared again and again holds no more each time, and the work bounds how much a
 /// call decodes in all. Past what's left of either, [`StreamDecodeErr::Limit`], with nothing
@@ -167,13 +167,13 @@ pub(crate) fn decode_held<'a, S: Streams + ?Sized>(
 ) -> Result<Cow<'a, [u8]>, StreamDecodeErr> {
     let bytes = decode_stream_or_inline(streams, stream, id, budget.stream_limit())?;
     budget
-        .charge_bytes(bytes.len())
+        .charge_memory(bytes.len())
         .map_err(|_| StreamDecodeErr::Limit)?;
     if budget
         .charge_work((bytes.len() as u64).div_ceil(WORK_BYTES))
         .is_err()
     {
-        budget.release_bytes(bytes.len());
+        budget.release_memory(bytes.len());
         return Err(StreamDecodeErr::Limit);
     }
     Ok(bytes)

@@ -1148,6 +1148,7 @@ fn what_an_object_stream_mustnt_hold_is_a_packed_finding() {
         found,
         &json!({
             "rule": "packed",
+            "code": "packed/stream",
             "table": "ObjectStream",
             "key": "-",
             "path": "4 0 R",
@@ -1579,7 +1580,7 @@ fn a_model_refused_is_said_word_for_word() {
     let one = |name: &str, row: &str| {
         let dir = dir.path().join(name);
         std::fs::create_dir_all(&dir).unwrap();
-        let header = pdf_lint::pdf_arlington::grammar::HEADER.join("\t");
+        let header = pdf_arlington::grammar::HEADER.join("\t");
         std::fs::write(dir.join("T.tsv"), format!("{header}\n{row}\n")).unwrap();
         dir
     };
@@ -1681,7 +1682,7 @@ fn a_file_that_cant_be_read_or_a_wrong_command_line_exits_2() {
     assert_eq!(out.status.code(), Some(2));
     let out = run(&["--version"]);
     assert_eq!(out.status.code(), Some(0));
-    assert!(text(&out.stdout).contains(pdf_lint::pdf_arlington::COMMIT));
+    assert!(text(&out.stdout).contains(pdf_arlington::COMMIT));
 }
 
 #[test]
@@ -1916,13 +1917,13 @@ fn a_file_beginning_with_a_dash_follows_two_dashes() {
 
 #[test]
 fn the_version_is_two_lines_naming_the_model() {
-    let hash = pdf_lint::grammar().digest();
-    let n = pdf_lint::pdf_arlington::grammar::corrections().len();
-    let m = pdf_lint::pdf_arlington::grammar::additions().len();
+    let hash = pdf_lint::Model::embedded().digest();
+    let n = pdf_arlington::grammar::corrections().len();
+    let m = pdf_arlington::grammar::additions().len();
     let version = format!(
         "pdf-lint {}\nArlington PDF Model {}, {n} cells corrected and {m} rows added (sha256 {hash})\n",
         env!("CARGO_PKG_VERSION"),
-        pdf_lint::pdf_arlington::COMMIT
+        pdf_arlington::COMMIT
     );
     // Where it's met, the rest unread: a file before it, and a word after
     // it that's no option. The model is the embedded one, `--model`'s
@@ -2205,7 +2206,7 @@ fn json_reports_a_line_for_each_file() {
     let field = |j: &Value, key: &str| j.get(key).cloned().unwrap_or_else(|| panic!("{key}"));
     assert_eq!(field(&report, "file"), json!(path.display().to_string()));
     assert_eq!(field(&report, "version"), json!("1.7"));
-    let model = pdf_lint::grammar().digest().to_string();
+    let model = pdf_lint::Model::embedded().digest().to_string();
     assert_eq!(field(&report, "model"), json!(model));
     assert_eq!(
         field(&report, "ignored"),
@@ -2213,6 +2214,7 @@ fn json_reports_a_line_for_each_file() {
     );
     let finding = field(&report, "findings").get(0).cloned().unwrap();
     assert_eq!(field(&finding, "rule"), json!("type"));
+    assert_eq!(field(&finding, "code"), json!("type"));
     assert_eq!(field(&finding, "key"), json!("MediaBox"));
     assert_eq!(field(&finding, "object"), json!([3, 0]));
     let value = field(&finding, "value");
@@ -2295,7 +2297,7 @@ fn json_strings_are_escaped_as_they_were() {
     // A file that doesn't exist: the line saying it can't be read.
     let out = lint(&name);
     assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
-    let model = pdf_lint::grammar().digest().to_string();
+    let model = pdf_lint::Model::embedded().digest().to_string();
     let version = env!("CARGO_PKG_VERSION");
     let line =
         format!("{{\"pdf_lint\":\"{version}\",\"model\":\"{model}\",{escaped}\",\"error\":\"");
@@ -3004,6 +3006,7 @@ fn content_whose_checksum_doesnt_match_is_printed_with_its_bytes() {
     let report: Value = serde_json::from_slice(&out.stdout).unwrap();
     let reader = &report["findings"][1];
     assert_eq!(reader["rule"], json!("reader"));
+    assert_eq!(reader["code"], json!("reader/decode"));
     assert_eq!(
         reader["value"],
         json!(
@@ -3107,6 +3110,7 @@ fn an_xmp_finding_is_printed_with_the_packets_bytes() {
     let out = run(&["--format", "json", path]);
     let report: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(report["findings"][0]["rule"], json!("xmp"));
+    assert_eq!(report["findings"][0]["code"], json!("xmp/xmp-attribute"));
     assert_eq!(report["findings"][0]["at"]["stream"], json!([4, 0]));
 
     // Against itself, carried.
@@ -3254,8 +3258,8 @@ fn linearized_wrongly() -> (Vec<u8>, u32, usize) {
 /// where `listed` gives the linearization dictionary's number and where it
 /// is, that number listed there, so that `--last-update` holds it.
 fn linearized_updated(file: &[u8], listed: Option<(u32, usize)>) -> Vec<u8> {
-    use pdf_lint::pdf_structure::Source;
-    use pdf_lint::pdf_structure::read::{Options, document};
+    use pdf_structure::Source;
+    use pdf_structure::read::{Options, document};
     let doc = document(file, &Options::DEFAULT);
     let trailer = doc.trailer().dict();
     let root = trailer.get(b"Root").and_then(|r| r.as_reference()).unwrap();

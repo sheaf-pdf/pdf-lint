@@ -62,15 +62,16 @@ unicode-properties = { version = "0.1.4", default-features = false, features = [
 # Unicode's Script property: which scripts a font's text is in, as a
 # descriptor's /CapHeight is asked of a font with Latin characters.
 unicode-script = "0.5.8"
-# The command line's too: `--password` held so that it's wiped when it's
-# dropped.
-zeroize = { version = "1.9", optional = true }
+# A password a file is opened with, held so that it's wiped when it's
+# dropped: the library's `Password`, and the command line's reading of
+# `--password-file`. pdf-crypt depends on it too.
+zeroize = "1.9"
 
 [features]
 default = ["cli"]
 # The command line, and what only it depends on: a crate that uses the
 # library alone leaves them out with `default-features = false`.
-cli = ["dep:anyhow", "dep:clap", "dep:serde", "dep:serde_json", "dep:zeroize"]
+cli = ["dep:anyhow", "dep:clap", "dep:serde", "dep:serde_json"]
 
 [[bin]]
 name = "pdf-lint"

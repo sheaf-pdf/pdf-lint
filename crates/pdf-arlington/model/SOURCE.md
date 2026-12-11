@@ -34,7 +34,7 @@ upstream has it, or upstream has an added row's key, or a table of an
 added table's name, itself. So the embedded model's hash
 (`Grammar::digest`) is of the corrected and added tables, not upstream's
 at the same commit; `Grammar::from_files` (through pdf-lint's
-`grammar::load` and `--model`) reads a checkout as it is; and a release
+`Model::load` and `--model`) reads a checkout as it is; and a release
 archive carries them as `ARLINGTON-CORRECTIONS.tsv` and
 `ARLINGTON-ADDITIONS/`. Each goes once upstream fixes the model.
 

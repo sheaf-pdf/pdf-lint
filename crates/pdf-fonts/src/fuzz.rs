@@ -29,7 +29,8 @@ use crate::limits::Caps;
 use crate::predefined::{Collection, scheme};
 use crate::type1::{Refusal, scan};
 use crate::{
-    Encoding, Error, Fault, Font, Fonts, Shown, Std14, Unread, cp1252, glyph_text, name_code_point,
+    Encoding, Error, Fault, FaultKind, Font, Fonts, Shown, Std14, Unread, cp1252, glyph_text,
+    name_code_point,
 };
 
 /// How many of an input's words are read as names, as a run of the target
@@ -63,7 +64,7 @@ pub fn type1(data: &[u8]) {
         if read == Err(Refusal::Capped) {
             assert_eq!(budget.work_remaining(), 0);
         }
-        assert_eq!(budget.bytes_used(), 0);
+        assert_eq!(budget.memory_used(), 0);
         (read, budget.work_used())
     });
     assert_eq!(scanned[1].0.as_ref().ok(), read.as_ref());
@@ -454,8 +455,8 @@ pub(crate) fn digest(font: &Font) -> String {
         font.charge_outlines(s, |glyph| seen.insert(glyph), &mut most),
         Ok(())
     );
-    let (all, most) = (all.bytes_used(), most.bytes_used());
-    assert!(none.bytes_used() == 0 && most <= all && (font.outlined() || all == 0));
+    let (all, most) = (all.memory_used(), most.memory_used());
+    assert!(none.memory_used() == 0 && most <= all && (font.outlined() || all == 0));
     let more = format!(
         "{} {:?} {:?} {:?} {extent:?} {:?} {:?} {:?} {:?} {:?} {}\n",
         font.loaded(),
@@ -520,7 +521,7 @@ where
     let read = Font::read(counting, dict, &mut budget, &mut ());
     let work = asked.get();
     match &read {
-        Ok(read) => assert_eq!(budget.bytes_used(), read.cost()),
+        Ok(read) => assert_eq!(budget.memory_used(), read.cost()),
         Err(_) => assert_eq!(spent(&budget), (0, 0)),
     }
     if failing_is_all {
@@ -536,8 +537,14 @@ where
     let with_sink = Font::read(counting, dict, &mut kept, &mut told);
     assert_eq!(said(&with_sink), first);
     assert_eq!((spent(&kept), asked.get()), (spent(&budget), work));
+    // Each says something, and is of a kind the list has, named as the variant its
+    // `Debug` begins with.
     for (_, fault) in &told {
         assert!(!fault.to_string().is_empty());
+        let kind = fault.kind();
+        assert!(FaultKind::ALL.contains(&kind), "{fault:?}: {kind:?}");
+        let (said, variant) = (format!("{fault:?}"), format!("{kind:?}"));
+        assert!(said.starts_with(&variant), "{said}: {variant}");
     }
     // A predefined CMap the build hasn't, never in a build that has the bundle, and the
     // codes it would have read guessed.
@@ -897,7 +904,7 @@ const SHOWN_BUDGET: Bounds = Bounds::DEFAULT.with_memory(1 << 16);
 
 /// What's been spent of `budget`: its memory and its work.
 fn spent(budget: &Budget) -> (usize, u64) {
-    (budget.bytes_used(), budget.work_used())
+    (budget.memory_used(), budget.work_used())
 }
 
 /// A string shown, as what can be held the same across fonts read apart: its bytes,

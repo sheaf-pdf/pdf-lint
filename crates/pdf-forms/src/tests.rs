@@ -938,7 +938,7 @@ fn the_caps_and_the_budget_hold() {
     assert_eq!(within(Bounds::DEFAULT.with_memory(kept)), Ok(()));
     assert!(matches!(
         within(Bounds::DEFAULT.with_memory(kept - 1)),
-        Err(Error::Budget(BudgetExhausted::Bytes { .. }))
+        Err(Error::Budget(BudgetExhausted::Memory { .. }))
     ));
 
     // A value's items, a unit of work each beside the field's own.
@@ -995,7 +995,7 @@ fn text_many_reach_by_reference_is_charged_once_for_each() {
     );
     assert_eq!(
         fields(&store, &catalog, bounds.with_memory(kept - 1)),
-        Err(Error::Budget(BudgetExhausted::Bytes {
+        Err(Error::Budget(BudgetExhausted::Memory {
             used: kept - LONG,
             requested: LONG,
             limit: kept - 1,
@@ -1020,7 +1020,7 @@ fn text_many_reach_by_reference_is_charged_once_for_each() {
     );
     assert_eq!(
         fields(&store, &catalog, bounds.with_memory(kept - 1)),
-        Err(Error::Budget(BudgetExhausted::Bytes {
+        Err(Error::Budget(BudgetExhausted::Memory {
             used: kept - LONG,
             requested: LONG,
             limit: kept - 1,
@@ -1040,7 +1040,7 @@ fn text_many_reach_by_reference_is_charged_once_for_each() {
     );
     assert!(matches!(
         fields(&store, &catalog, Bounds::DEFAULT.with_memory(kept - 1)),
-        Err(Error::Budget(BudgetExhausted::Bytes { .. }))
+        Err(Error::Budget(BudgetExhausted::Memory { .. }))
     ));
 }
 

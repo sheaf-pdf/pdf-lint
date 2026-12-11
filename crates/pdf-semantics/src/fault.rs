@@ -382,6 +382,83 @@ pub enum Fault {
     },
 }
 
+crate::kinds::kinds! {
+    /// Which of [`Fault`]'s variants a fault is, without what the variant
+    /// holds ([`Fault::kind`]): what a caller that tells each kind once, or
+    /// names it, keys on, where a match on [`Fault`] would name each field.
+    /// Each has a [`name`](FaultKind::name), and [`ALL`](FaultKind::ALL)
+    /// lists them.
+    ///
+    /// `#[non_exhaustive]`, as [`Fault`] is: a kind joins it with its fault.
+    Fault => FaultKind {
+        Damaged => "damaged",
+        Unchecked => "unchecked",
+        TreeRepeated => "tree-repeated",
+        TreeTooDeep => "tree-too-deep",
+        TreeTooManyNodes => "tree-too-many-nodes",
+        TreeNodeNotDictionary => "tree-node-not-dictionary",
+        TreeKidDirect => "tree-kid-direct",
+        TreeBothEntries => "tree-both-entries",
+        TreeNoEntries => "tree-no-entries",
+        TreeRootLimits => "tree-root-limits",
+        TreeNoLimits => "tree-no-limits",
+        TreeBadLimits => "tree-bad-limits",
+        TreeNotArray => "tree-not-array",
+        TreeOddKey => "tree-odd-key",
+        TreeKeyKind => "tree-key-kind",
+        TreeKeyUnread => "tree-key-unread",
+        TreeKeyOrder => "tree-key-order",
+        TreeKeyOutsideLimits => "tree-key-outside-limits",
+        PageTreeRootDirect => "page-tree-root-direct",
+        PageTreeRootParent => "page-tree-root-parent",
+        PageTreeEmpty => "page-tree-empty",
+        PageTreeKidDirect => "page-tree-kid-direct",
+        PageTreeKidNotDictionary => "page-tree-kid-not-dictionary",
+        PageTreeChain => "page-tree-chain",
+        PageTreeType => "page-tree-type",
+        PageTreeNoKids => "page-tree-no-kids",
+        PageTreeRepeated => "page-tree-repeated",
+        PageTreeCycle => "page-tree-cycle",
+        PageTreeParent => "page-tree-parent",
+        PageTreeParentDirect => "page-tree-parent-direct",
+        PageTreeParentLoop => "page-tree-parent-loop",
+        PageTreeCount => "page-tree-count",
+        PageNoMediaBox => "page-no-media-box",
+        XmpNotUtf8 => "xmp-not-utf8",
+        XmpAttribute => "xmp-attribute",
+        XmpValue => "xmp-value",
+        XmpMixed => "xmp-mixed",
+        InfoNotDictionary => "info-not-dictionary",
+        InfoNotText => "info-not-text",
+        InfoDate => "info-date",
+        InfoTrapped => "info-trapped",
+        DestInvalid => "dest-invalid",
+        DestIntegerPage => "dest-integer-page",
+        DestCrossResolved => "dest-cross-resolved",
+        ActionInvalid => "action-invalid",
+        ActionWrongType => "action-wrong-type",
+        OutlineInvalid => "outline-invalid",
+        OutlineWrongType => "outline-wrong-type",
+        OutlineBothDestAndAction => "outline-both-dest-and-action",
+        OutlineCount => "outline-count",
+        OutlineCycle => "outline-cycle",
+        OutlineTooDeep => "outline-too-deep",
+        OutlineTooManyItems => "outline-too-many-items",
+        PageLabelsInvalid => "page-labels-invalid",
+        PageLabelNegativeKey => "page-label-negative-key",
+        PageLabelInvalidStart => "page-label-invalid-start",
+        PageLabelWrongType => "page-label-wrong-type",
+        FileSpecInvalid => "file-spec-invalid",
+        FileSpecWrongType => "file-spec-wrong-type",
+        FileSpecDate => "file-spec-date",
+        OcInvalid => "oc-invalid",
+        OcWrongType => "oc-wrong-type",
+        OcTooDeep => "oc-too-deep",
+        ViewerPrefInvalid => "viewer-pref-invalid",
+        ViewerPrefWrongType => "viewer-pref-wrong-type",
+    }
+}
+
 /// What [`Fault::PageTreeParent`] says: the node that lists it, by its number,
 /// or that it's written in place.
 fn parent_said(lister: &Option<ObjectId>, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -444,5 +521,24 @@ fn count_said(count: &Option<i64>, under: &usize, f: &mut fmt::Formatter<'_>) ->
                 "a node's /Count isn't a number of pages: {under} {are} under it"
             )
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each kind's name is its variant's in kebab case, and no two are
+    /// alike; a fault's kind is its variant, whatever it holds.
+    #[test]
+    fn each_kind_is_named_as_its_variant() {
+        crate::kinds::assert_named(FaultKind::ALL, FaultKind::name);
+        assert_eq!(FaultKind::ALL.len(), 65);
+        assert_eq!(Fault::TreeKeyOrder.kind(), FaultKind::TreeKeyOrder);
+        assert_eq!(Fault::TreeKeyOrder.kind().name(), "tree-key-order");
+        let counts = [Some(2), None].map(|count| Fault::PageTreeCount { count, under: 1 });
+        assert_eq!(counts[0].kind(), counts[1].kind());
+        assert_eq!(counts[0].kind(), FaultKind::PageTreeCount);
+        assert_ne!(counts[0].kind(), Fault::PageTreeEmpty.kind());
     }
 }

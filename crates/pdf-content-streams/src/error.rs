@@ -75,3 +75,34 @@ pub enum ErrorKind {
     #[error("too much marked content")]
     MarkedSize,
 }
+
+crate::kinds::kinds! {
+    ErrorKind {
+        String => "string",
+        HexString => "hex-string",
+        Array => "array",
+        Dict => "dict",
+        InlineImage => "inline-image",
+        Depth => "depth",
+        Operands => "operands",
+        InlineImageSize => "inline-image-size",
+        ImageEnds => "image-ends",
+        Marked => "marked",
+        Emc => "emc",
+        MarkedSize => "marked-size",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each kind's name is its variant's in kebab case, and no two are
+    /// alike.
+    #[test]
+    fn each_kind_is_named_as_its_variant() {
+        crate::kinds::assert_named(ErrorKind::ALL, ErrorKind::name);
+        assert_eq!(ErrorKind::ALL.len(), 12);
+        assert_eq!(ErrorKind::InlineImageSize.name(), "inline-image-size");
+    }
+}

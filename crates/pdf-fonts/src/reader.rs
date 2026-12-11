@@ -335,7 +335,7 @@ impl<'o, O: Resolve<'o> + Streams, S: Sink<Fault> + ?Sized> Reader<'_, O, S> {
             // What gave it is distrusted: past the limit is past it.
             Ok(data) if data.len() > limit => Err(past(budget, id, None)),
             Ok(data) => {
-                budget.charge_bytes(data.len())?;
+                budget.charge_memory(data.len())?;
                 Ok(Some(data.into_owned()))
             }
             Err(unreadable) if unreadable.why == Why::Limit => {

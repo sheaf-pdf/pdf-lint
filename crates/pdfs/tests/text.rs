@@ -198,7 +198,7 @@ fn whats_past_the_budget_is_told() {
         assert_eq!(shown.text(), text);
         assert!(shown.unread.iter().all(|u| matches!(
             u,
-            Unread::Font { name, error: FontError::Budget(BudgetExhausted::Bytes { limit, .. }) }
+            Unread::Font { name, error: FontError::Budget(BudgetExhausted::Memory { limit, .. }) }
                 if name == b"F1" && *limit == short
         )));
         assert!(!shown.is_whole());

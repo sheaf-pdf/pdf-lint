@@ -23,15 +23,17 @@
 //! `/DescendantFonts` that's not one CIDFont, at or inside the array
 //! ([`Walk::find_told`]): each kind once in each object, whichever font's
 //! read tells it, at its first place there, its value pdf-fonts' words
-//! with how many times it's told there, what the walk found among them; in
-//! the fault's object, a descriptor, a CIDFont, an encoding, a CMap, else
-//! the font's, else the one the font is written in, held where that is.
-//! Its key is the font dictionary's key the kind is about, where it's one
-//! ([`kind_key`]), as the model's `missing` is at the key, and any other at
-//! the entry or element whose value holds its bytes ([`holding`]). Its path
-//! and table are those of the dictionary or array its key is written in,
-//! in place too, where the walk first visited it as a font table or one of
-//! what a font holds ([`PARTS`]), else the object's, else the font's
+//! with how many times it's told there, what the walk found among them,
+//! and its code the kind's ([`code`]); in the fault's object, a descriptor,
+//! a CIDFont, an encoding, a CMap, else the font's, else the one the font
+//! is written in, held where that is. What the check does with each kind
+//! is its placement ([`placement`]). Its key is the font dictionary's key
+//! the kind is about, where it's one ([`Placement::key`]), as the model's
+//! `missing` is at the key, and any other at the entry or element whose
+//! value holds its bytes ([`holding`]). Its path and table are those of
+//! the dictionary or array its key is written in, in place too, where the
+//! walk first visited it as a font table or one of what a font holds
+//! ([`PARTS`]), else the object's, else the font's
 //! ([`Walk::path_and_table`]). Never told: an object that doesn't read, the
 //! reader's and the model's `unresolved`, nor what's told of a value that
 //! refers to one, or to a reference, which PDFium follows no further where
@@ -62,20 +64,21 @@
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
-use std::mem::{self, Discriminant};
+use std::mem;
 use std::ops::RangeInclusive;
 use std::ptr;
 
 use pdf_arlington::Latin;
-use pdf_fonts::{Error, Fault, Font};
+use pdf_fonts::{Error, Fault, FaultKind, Font};
 use pdf_objects::limits::Budget;
 use pdf_objects::{Resolve, Streams, Triage, Unreadable, Why, WithStreams};
 use unicode_script::{Script, UnicodeScript};
 
 use super::content::times;
 use super::kept::Kept;
+use super::own::Own;
 use super::told::{Keyed, Told, holding, written_at};
-use super::{Finding, Graphic, Made, NESTING, REFERENCES, Rule, Walk};
+use super::{Code, Finding, Graphic, Made, NESTING, REFERENCES, Rule, Walk};
 use crate::object::{Dict, Object, ObjectId, Span, Value};
 use crate::source::Source;
 
@@ -162,20 +165,89 @@ fn unread(error: &Error) -> &'static str {
     }
 }
 
-/// The key of a font dictionary a kind of fault is about, where it's about
-/// one, which it's told at whether or not the key is written: a fault of a
-/// key absent is told at no bytes, where the model's `missing` is at the
-/// key. None for the rest, told at the bytes they're of ([`holding`]).
-fn kind_key(fault: &Fault) -> Option<&'static str> {
-    Some(match fault {
-        Fault::NoWidths | Fault::WidthsLength => "Widths",
-        Fault::FirstChar => "FirstChar",
-        Fault::Subtype => "Subtype",
-        Fault::ToUnicode => "ToUnicode",
-        Fault::DescendantFonts => "DescendantFonts",
-        Fault::CMap => "Encoding",
-        _ => return None,
-    })
+/// What the check does with a kind of pdf-fonts' fault ([`placement`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Placement {
+    /// Counted as not checked, for this reason: a cap of the read's, which
+    /// says nothing of the file.
+    Stop(&'static str),
+    /// Not found: an object that doesn't read, which is the reader's, and
+    /// the walk says (`unresolved`); a predefined CMap the build hasn't,
+    /// which reads none, or that PDFium hasn't, of which a name that's no
+    /// CMap's is the model's `value`; and a program's, which isn't read.
+    Dropped,
+    /// Found at this key of the font dictionary, which the kind is about,
+    /// whether or not the key is written: a fault of a key absent is told
+    /// at no bytes, where the model's `missing` is at the key.
+    Key(&'static str),
+    /// Found at this key, as [`Placement::Key`], and of what the array at
+    /// it is as a whole, not one CIDFont: what the walk finds of the
+    /// array's elements, or of its count, says it ([`Told::inside`]).
+    Elements(&'static str),
+    /// In what a `/UseCMap` names: found as [`Placement::Bytes`], but
+    /// where that's not a stream the file has, which the walk says at the
+    /// `/UseCMap`, or is through filters the reader doesn't take, which is
+    /// counted.
+    UseCMap,
+    /// Found at the entry or element whose value holds the bytes it's told
+    /// at ([`holding`]).
+    Bytes,
+    /// A kind no arm of [`placement`] names, which a test fails on: found
+    /// as [`Placement::Bytes`].
+    Unplaced,
+}
+
+impl Placement {
+    /// The key of a font dictionary the kind is about, where it's about
+    /// one. None for the rest, told at the bytes they're of.
+    fn key(self) -> Option<&'static str> {
+        match self {
+            Placement::Key(key) | Placement::Elements(key) => Some(key),
+            _ => None,
+        }
+    }
+
+    /// Whether a finding is made of the kind: of all but what's counted
+    /// and what's dropped.
+    fn found(self) -> bool {
+        !matches!(self, Placement::Stop(_) | Placement::Dropped)
+    }
+}
+
+/// What the check does with `kind`, each kind of pdf-fonts' faults named:
+/// one its list gains is [`Placement::Unplaced`] until it's named here.
+pub(super) fn placement(kind: FaultKind) -> Placement {
+    use FaultKind as K;
+    match kind {
+        K::TooManyCMaps => Placement::Stop(CMAPS),
+        K::Damaged
+        | K::PredefinedUnknown
+        | K::PredefinedNotBuilt
+        | K::ProgramMalformed
+        | K::ProgramCapped => Placement::Dropped,
+        K::NoWidths | K::WidthsLength => Placement::Key("Widths"),
+        K::FirstChar => Placement::Key("FirstChar"),
+        K::Subtype => Placement::Key("Subtype"),
+        K::ToUnicode => Placement::Key("ToUnicode"),
+        K::CMap => Placement::Key("Encoding"),
+        K::DescendantFonts => Placement::Elements("DescendantFonts"),
+        K::UseCMap => Placement::UseCMap,
+        K::NotANumber | K::Encoding | K::Differences | K::W | K::W2 | K::Chained => {
+            Placement::Bytes
+        }
+        _ => Placement::Unplaced,
+    }
+}
+
+/// The code of a finding of `kind`: `font/` and the kind's name.
+fn code(kind: FaultKind) -> Code {
+    Code::kind(Rule::Font, kind.name())
+}
+
+/// The code of a finding of `kind`, where the check makes one
+/// ([`placement`]).
+pub(super) fn found(kind: FaultKind) -> Option<Code> {
+    placement(kind).found().then(|| code(kind))
 }
 
 /// The name `font`'s `/Subtype` is, as ISO 32000-2 and pdf-fonts both read
@@ -501,7 +573,7 @@ impl<'a> Walk<'a> {
         let mut left = budget;
         // What each read tells, in order: found once all are read, against
         // the walk's findings.
-        let mut tells: Vec<Told<Discriminant<Fault>>> = Vec::new();
+        let mut tells: Vec<Told<FaultKind>> = Vec::new();
         for font in &fonts {
             let Some(dict) = font.object.as_dict() else {
                 continue;
@@ -543,22 +615,18 @@ impl<'a> Walk<'a> {
                 .chain(unfiltered.iter().copied())
                 .collect();
             for &(place, fault, n) in kept.told() {
-                match fault {
-                    Fault::TooManyCMaps => stops.push(CMAPS),
+                match placement(fault.kind()) {
+                    Placement::Stop(why) => stops.push(why),
                     // The reader's, which the walk says (`unresolved`); a
                     // predefined CMap the build hasn't, which reads none, or
                     // that PDFium hasn't, of which a name that's no CMap's
                     // is the model's `value`; a program's, which isn't read.
-                    Fault::Damaged { .. }
-                    | Fault::PredefinedUnknown
-                    | Fault::PredefinedNotBuilt
-                    | Fault::ProgramMalformed
-                    | Fault::ProgramCapped => {}
+                    Placement::Dropped => {}
                     // In what a /UseCMap names: where that's not a stream
                     // the file has, the walk says so at the /UseCMap; where
                     // it's through filters the reader doesn't take, it's
                     // counted.
-                    Fault::UseCMap
+                    Placement::UseCMap
                         if !self.a_stream(place.object)
                             || place.object.is_some_and(|id| unfiltered.contains(&id)) => {}
                     _ => {
@@ -614,11 +682,11 @@ impl<'a> Walk<'a> {
     }
 
     /// What `fault` is, told `n` times by `font`'s read, in `object`, made
-    /// as `made`, at `at`: at the key [`kind_key`] gives it, and any other
-    /// at the key [`holding`] gives, in its object, `-` where none holds
-    /// it; its path and table those of what that key is written in, as the
-    /// walk visited it as a font or one of [`PARTS`], else the font's
-    /// ([`Walk::path_and_table`]).
+    /// as `made`, at `at`, as its kind is placed ([`placement`]): at the key
+    /// the kind is about, and any other at the key [`holding`] gives, in
+    /// its object, `-` where none holds it; its path and table those of
+    /// what that key is written in, as the walk visited it as a font or
+    /// one of [`PARTS`], else the font's ([`Walk::path_and_table`]).
     fn font_told(
         &self,
         font: &Graphic<'a>,
@@ -627,12 +695,13 @@ impl<'a> Walk<'a> {
         at: Option<Span>,
         fault: Fault,
         n: usize,
-    ) -> Told<Discriminant<Fault>> {
+    ) -> Told<FaultKind> {
+        let (kind, placed) = (fault.kind(), placement(fault.kind()));
         let written = self.written(object);
         let held = written
             .zip(at)
             .map(|(written, at)| (holding(written, at), written, at));
-        let (key, keyed) = match kind_key(&fault) {
+        let (key, keyed) = match placed.key() {
             Some(key) => (key.to_string(), Keyed::Entry(key)),
             None => match held.as_ref().and_then(|(held, ..)| held.as_ref()) {
                 Some((key, _)) => (key.clone(), Keyed::Holding),
@@ -647,24 +716,25 @@ impl<'a> Walk<'a> {
         let (path, table) = self.path_and_table(object, written, at, keyed, first, font);
         // Not one CIDFont: what the walk finds of the array's elements, or
         // of its count, says it.
-        let inside = match fault {
-            Fault::DescendantFonts => self.value_at(object, at),
+        let inside = match placed {
+            Placement::Elements(_) => self.value_at(object, at),
             _ => None,
         };
         let finding = Finding {
-            object,
+            object: object.own(),
             made,
             path,
             table: table.to_string(),
             key,
             rule: Rule::Font,
+            code: code(kind),
             value: times(&fault.to_string(), n),
-            at,
+            at: at.own(),
             revision: None,
         };
         Told {
             finding,
-            kind: mem::discriminant(&fault),
+            kind,
             whole,
             family: None,
             inside,
@@ -690,7 +760,8 @@ mod tests {
 
     use super::*;
     use crate::bytes::{self, ByteSource, Options, WithReading};
-    use crate::check::{Hold, Made, Report, Rule, check};
+    use crate::check::own::ObjectRef;
+    use crate::check::{Hold, Made, Report, Rule, check_source as check};
     use crate::source::Document;
     use crate::version::Version;
 
@@ -756,7 +827,10 @@ mod tests {
     #[test]
     fn each_font_table_is_the_model_s() {
         for name in FONTS {
-            assert!(crate::grammar().table(name).is_some(), "{name}");
+            assert!(
+                crate::Model::embedded().grammar().table(name).is_some(),
+                "{name}"
+            );
         }
     }
 
@@ -791,12 +865,12 @@ mod tests {
         assert_eq!(taken.font.unwrap().code_text(0x41).as_deref(), Some("A"));
         assert!(taken.kept.told().is_empty());
         assert!(taken.unfiltered.is_empty());
-        assert_eq!(budget.bytes_remaining(), 0);
+        assert_eq!(budget.memory_remaining(), 0);
         let mut budget = within(PLAIN.len() - 1);
         let too_large = super::read(&read, font, &mut budget).unwrap();
         assert!(matches!(
             too_large.font.err(),
-            Some(Error::Budget(BudgetExhausted::Bytes { used: 0, limit, .. }))
+            Some(Error::Budget(BudgetExhausted::Memory { used: 0, limit, .. }))
                 if limit == PLAIN.len() - 1
         ));
         let mut budget = within(PLAIN.len());
@@ -893,7 +967,7 @@ mod tests {
             (unreadable.id, unreadable.why),
             (ObjectId::new(2, 0), Why::Locked)
         );
-        assert_eq!(budget.bytes_used(), 0);
+        assert_eq!(budget.memory_used(), 0);
     }
 
     /// A file read by position, whose source fails once it's told to.
@@ -1434,7 +1508,10 @@ mod tests {
     #[test]
     fn each_part_table_is_the_model_s() {
         for name in PARTS {
-            assert!(crate::grammar().table(name).is_some(), "{name}");
+            assert!(
+                crate::Model::embedded().grammar().table(name).is_some(),
+                "{name}"
+            );
         }
     }
 
@@ -1478,11 +1555,11 @@ mod tests {
     }
 
     /// A font finding, as [`found`] gives it.
-    type Found = (Option<u32>, String, String, String, String);
+    type Found = (Option<u32>, String, String, String, String, String);
 
     /// Each font finding of `report`, of `file`: its object's number, path,
-    /// table and key, value, and the bytes it's at in the file or a
-    /// stream's data, `-` there.
+    /// table and key, value, the bytes it's at in the file or a stream's
+    /// data, `-` there, and its code.
     fn found_in(file: &[u8], report: &Report) -> Vec<Found> {
         (report.findings.iter())
             .filter(|f| f.rule == Rule::Font)
@@ -1500,6 +1577,7 @@ mod tests {
                     format!("{}/{}", f.table, f.key),
                     f.value.clone(),
                     at,
+                    f.code.to_string(),
                 )
             })
             .collect()
@@ -1512,7 +1590,7 @@ mod tests {
 
     /// A finding of [`found`]'s, in object `n`, at the path from the page's
     /// `/Font` (`F1/Widths`), of the row `table`, of `fault` told once, at
-    /// `bytes`.
+    /// `bytes`, its code its kind's.
     fn told(n: u32, path: &str, table: &str, fault: Fault, bytes: &str) -> Found {
         (
             Some(n),
@@ -1520,6 +1598,7 @@ mod tests {
             table.to_string(),
             fault.to_string(),
             bytes.to_string(),
+            code(fault.kind()).to_string(),
         )
     }
 
@@ -2312,7 +2391,7 @@ mod tests {
                 "/A"
             )]
         );
-        let only = |n| Hold::Only([(ObjectId::new(n, 0), Made::Merged)].into());
+        let only = |n| Hold::Only([(ObjectRef::new(n, 0), Made::Merged)].into());
         assert_eq!(unread_fonts(&report(&locked, &only(4))).len(), 1);
         assert_eq!(unread_fonts(&report(&locked, &only(3))), []);
 
@@ -2442,7 +2521,7 @@ mod tests {
     /// where its page is.
     #[test]
     fn a_font_s_finding_is_held_where_its_object_is() {
-        let only = |n| Hold::Only([(ObjectId::new(n, 0), Made::Merged)].into());
+        let only = |n| Hold::Only([(ObjectRef::new(n, 0), Made::Merged)].into());
         let short = "/FirstChar 32 /LastChar 34 /Widths [500 500]";
         let font = calibri("TrueType", short);
         let own = fonts("1.7", "/F1 4 0 R", &[(4, &font), DESCRIPTOR]);

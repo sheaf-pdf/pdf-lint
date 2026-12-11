@@ -14,7 +14,9 @@ use pdf_objects::{
 
 use crate::count::{counted, counted_under};
 use crate::limits::Caps;
-use crate::{EvalOptions, Family, Fault, Function, PreparedSpace, Space, Spaces, components};
+use crate::{
+    EvalOptions, Family, Fault, FaultKind, Function, PreparedSpace, Space, Spaces, components,
+};
 
 /// How many values of an input are read as objects.
 const OBJECTS: usize = 4096;
@@ -217,6 +219,17 @@ impl<'o, R: Resolve<'o>> Resolve<'o> for FailingSome<R> {
     }
 }
 
+/// Holds each of `faults` to its kind: one [`FaultKind::ALL`] lists, named
+/// as the variant the fault's `Debug` begins with.
+fn of_their_kinds(faults: &[(Place, Fault)]) {
+    for (_, fault) in faults {
+        let kind = fault.kind();
+        assert!(FaultKind::ALL.contains(&kind), "{fault:?}: {kind:?}");
+        let (said, variant) = (format!("{fault:?}"), format!("{kind:?}"));
+        assert!(said.starts_with(&variant), "{said}: {variant}");
+    }
+}
+
 /// A sink that wants nothing, and that's told nothing.
 struct Unwanted;
 
@@ -255,6 +268,7 @@ fn a_space<'o, R: Resolve<'o> + Copy>(objects: R, value: &'o Object) {
     assert!(asked.get() <= 2 * WORK as usize, "{value:?}");
     assert_eq!(told, plain, "{value:?}");
     assert_eq!(given.work_used(), spent, "{value:?}: a check charged");
+    of_their_kinds(&faults);
     let unwanted = Space::read(objects, value, &mut budget(), &mut Unwanted);
     assert_eq!(unwanted.as_ref(), Ok(&plain), "{value:?}");
     let by_dyn: &mut dyn Sink<Fault> = &mut ();
@@ -430,6 +444,7 @@ where
         let (fn_plain, spent) = read(&mut ());
         let mut fn_faults = Vec::new();
         let told = read(&mut fn_faults);
+        of_their_kinds(&fn_faults);
         assert_eq!(
             (&told.0, &told.1),
             (&fn_plain, &spent),
@@ -444,7 +459,7 @@ where
 
         if let Some(func) = &fn_plain {
             assert!(
-                spent.bytes_used() >= func.kept(),
+                spent.memory_used() >= func.kept(),
                 "{value:?}: kept uncharged"
             );
             let _dbg = format!("{func:?}");
@@ -468,6 +483,7 @@ where
         let sp_plain = prepare(&mut ());
         let mut sp_faults = Vec::new();
         let sp_told = prepare(&mut sp_faults);
+        of_their_kinds(&sp_faults);
         let sp_unwanted = prepare(&mut Unwanted);
         assert_eq!(
             sp_plain.as_ref().map(|s| (s.family(), s.components())),
@@ -580,6 +596,7 @@ fn typed<'o, R: Resolve<'o> + Copy>(objects: R, object: &'o Object) -> Result<Ty
     let mut faults = Vec::new();
     let space = Space::read(objects, object, &mut budget(), &mut faults);
     let space = space.map_err(|unreadable| unreadable.why)?;
+    of_their_kinds(&faults);
     Ok(Typed {
         space: space.map(|space| (space.family(), space.components())),
         faults: faults.into_iter().map(|(_, fault)| fault).collect(),

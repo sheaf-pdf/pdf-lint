@@ -269,14 +269,15 @@ pub fn page(
 ///
 /// Refused with nothing changed: [`Error::NoCatalog`] where its trailer's
 /// `/Root` names no dictionary; [`Error::HasMetadata`] where the catalog
-/// names a `/Metadata`; [`Error::Claims`] where a claim wouldn't read back
-/// as it's given.
+/// names a `/Metadata`; [`Error::Semantics`], pdf-semantics'
+/// [`XmpWrite`](pdf_semantics::Error::XmpWrite), where a claim wouldn't read
+/// back as it's given.
 pub fn claim(doc: &mut Document, claims: &Claims) -> Result<ObjectId, Error> {
     let catalog = doc.catalog().ok_or(Error::NoCatalog)?;
     if catalog.has(b"Metadata") {
         return Err(Error::HasMetadata);
     }
-    let packet = xmp::write(claims).map_err(Error::Claims)?;
+    let packet = xmp::write(claims)?;
     let metadata = Stream::new(
         dict! { "Type" => Object::name("Metadata"), "Subtype" => Object::name("XML") },
         packet.into_bytes(),
@@ -305,13 +306,14 @@ pub fn set_info(doc: &mut Document, info: &Info) -> ObjectId {
 ///
 /// # Errors
 ///
-/// [`Error::NoCatalog`] if `/Root` names no catalog, or [`Error::Claims`] if a
-/// metadata value cannot be represented identically in XML 1.0.
+/// [`Error::NoCatalog`] if `/Root` names no catalog, or [`Error::Semantics`]
+/// (pdf-semantics' [`XmpWrite`](pdf_semantics::Error::XmpWrite)) if a metadata
+/// value cannot be represented identically in XML 1.0.
 pub fn set_metadata(doc: &mut Document, meta: &Metadata) -> Result<ObjectId, Error> {
     if doc.catalog().is_none() {
         return Err(Error::NoCatalog);
     }
-    let packet = xmp::write_metadata(meta).map_err(Error::Claims)?;
+    let packet = xmp::write_metadata(meta)?;
     let stream = Stream::new(
         dict! { "Type" => Object::name("Metadata"), "Subtype" => Object::name("XML") },
         packet.into_bytes(),
@@ -328,7 +330,8 @@ pub fn set_metadata(doc: &mut Document, meta: &Metadata) -> Result<ObjectId, Err
 ///
 /// # Errors
 ///
-/// [`Error::NoCatalog`] if `/Root` names no catalog, or [`Error::OutlinesWrite`]
+/// [`Error::NoCatalog`] if `/Root` names no catalog, or [`Error::Semantics`]
+/// (pdf-semantics' [`OutlinesWrite`](pdf_semantics::Error::OutlinesWrite))
 /// if `items` nest past pdf-semantics' `OUTLINE_DEPTH` or contain an invalid
 /// RGB color.
 pub fn set_outlines(doc: &mut Document, items: &[OutlineNode]) -> Result<ObjectId, Error> {
@@ -349,8 +352,9 @@ pub fn set_outlines(doc: &mut Document, items: &[OutlineNode]) -> Result<ObjectI
 ///
 /// # Errors
 ///
-/// [`Error::NoCatalog`] if `/Root` names no catalog, or
-/// [`Error::PageLabelsWrite`] if any range is invalid or duplicated.
+/// [`Error::NoCatalog`] if `/Root` names no catalog, or [`Error::Semantics`]
+/// (pdf-semantics' [`LabelsWrite`](pdf_semantics::Error::LabelsWrite))
+/// if any range is invalid or duplicated.
 pub fn set_page_labels(doc: &mut Document, ranges: &[LabelRange]) -> Result<(), Error> {
     if doc.catalog().is_none() {
         return Err(Error::NoCatalog);
@@ -384,7 +388,8 @@ pub fn set_catalog_view(doc: &mut Document, view: &CatalogView) -> Result<(), Er
 /// # Errors
 ///
 /// [`Error::NoCatalog`] if `/Root` names no catalog, [`Error::Write`] if
-/// deflating `data` fails, or [`Error::Unreadable`] / [`Error::TreeWrite`] if
+/// deflating `data` fails, or [`Error::Unreadable`] / [`Error::Semantics`]
+/// (pdf-semantics' [`TreeWrite`](pdf_semantics::Error::TreeWrite)) if
 /// reading or rewriting `/Names /EmbeddedFiles` fails.
 pub fn add_embedded_file(
     doc: &mut Document,

@@ -276,7 +276,9 @@ fn claims_are_written_and_never_replace_a_packet() {
     claims.pdfua_part = Some(" 1".into());
     assert!(matches!(
         doc.claim(&claims),
-        Err(Error::Claims(xmp::WriteError::Spaced { .. }))
+        Err(Error::Semantics(pdfs::pdf_semantics::Error::XmpWrite(
+            xmp::WriteError::Spaced { .. }
+        )))
     ));
     assert!(!doc.structure().catalog().unwrap().has(b"Metadata"));
 }
@@ -308,13 +310,16 @@ fn a_document_of_no_page_is_refused() {
     let refused = doc.save_to(&mut out);
     assert!(matches!(
         refused,
-        Err(Error::PageTree(
+        Err(Error::Semantics(pdfs::pdf_semantics::Error::PagesWrite(
             pdfs::pdf_semantics::pages::WriteError::NoPages
-        ))
+        ))),
     ));
     assert_eq!(out, b"before");
     let refused = doc.save_linearized_to(&mut out, &doc.linearize_options());
-    assert!(matches!(refused, Err(Error::PageTree(_))));
+    assert!(matches!(
+        refused,
+        Err(Error::Semantics(pdfs::pdf_semantics::Error::PagesWrite(_)))
+    ));
     assert_eq!(out, b"before");
 }
 
@@ -1144,13 +1149,18 @@ fn a_page_tree_that_loops_is_written_without_hanging() {
         (parent_loop, pages::Error::ParentLoop),
     ] {
         let refused = |pdf: &Pdf<&[u8]>| match pdf.pages().unwrap_err() {
-            Error::Pages(error) => assert_eq!(error, refusal),
+            Error::Semantics(pdfs::pdf_semantics::Error::Pages(error)) => {
+                assert_eq!(error, refusal);
+            }
             other => panic!("{other:?}"),
         };
         let pdf = pdfs::from_bytes(&file[..]).unwrap();
         refused(&pdf);
         let mut doc = pdf.edit().unwrap();
-        assert!(matches!(doc.page_ids(), Err(Error::Pages(_))));
+        assert!(matches!(
+            doc.page_ids(),
+            Err(Error::Semantics(pdfs::pdf_semantics::Error::Pages(_)))
+        ));
 
         let plan = doc.flatten_page(page, FlattenOpts::DEFAULT).unwrap();
         assert_eq!((plan.drawn_count, plan.removed_count), (1, 1));

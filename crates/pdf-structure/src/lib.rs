@@ -55,6 +55,7 @@ mod filter;
 pub mod fuzz;
 #[cfg(test)]
 mod hygiene;
+mod kinds;
 mod phases;
 // qpdf, the tests' oracle: a decoder to set the reader's decoding beside,
 // and a second reader.
@@ -70,7 +71,8 @@ pub use pdf_objects;
 #[cfg(any(unix, windows))]
 pub use read::FileBytes;
 pub use read::{
-    ByteSource, Error, Fault, Identity, Options, Prefix, Reading, Segments, SourceId, WithReading,
+    ByteSource, Error, Fault, FaultKind, Identity, Options, Prefix, Reading, Segments, SourceId,
+    WithReading,
 };
 pub use source::{
     DataExtent, Document, Encryption, Facts, Origin, Record, Revision, RevisionEnd, Source,

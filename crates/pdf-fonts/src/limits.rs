@@ -96,11 +96,11 @@ impl Caps {
 /// alone, as `unreadable` says, or as a stream past a cap of what gives it is
 /// ([`Why::Limit`]) where none's given.
 pub(crate) fn past(budget: &Budget, id: ObjectId, unreadable: Option<Unreadable>) -> Error {
-    if budget.bytes_remaining() <= budget.stream_bytes() {
-        return Error::Budget(BudgetExhausted::Bytes {
-            used: budget.bytes_used(),
-            requested: budget.bytes_remaining().saturating_add(1),
-            limit: budget.bytes_limit(),
+    if budget.memory_remaining() <= budget.stream_bytes() {
+        return Error::Budget(BudgetExhausted::Memory {
+            used: budget.memory_used(),
+            requested: budget.memory_remaining().saturating_add(1),
+            limit: budget.memory_limit(),
         });
     }
     let past = || {

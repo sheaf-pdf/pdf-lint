@@ -112,7 +112,7 @@ impl Walker<'_, '_> {
             if entry != NONE {
                 let met = &mut self.entry_met[entry as usize];
                 if std::mem::replace(met, self.walk) != self.walk {
-                    self.budget.charge_bytes(size_of::<u32>())?;
+                    self.budget.charge_memory(size_of::<u32>())?;
                     self.listed.push(entry);
                 }
             }

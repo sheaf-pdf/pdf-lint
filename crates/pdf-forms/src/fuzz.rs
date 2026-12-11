@@ -231,7 +231,7 @@ struct Parsed {
 impl Parsed {
     fn of(data: &[u8]) -> Parsed {
         let mut parts = data.split(|&b| b == 0xFF);
-        let mut parse_limits = pdf_objects::Limits::DEFAULT;
+        let mut parse_limits = pdf_objects::parse::Limits::DEFAULT;
         parse_limits.nesting = 16;
         parse_limits.values = 512;
         let parse = |bytes: &[u8]| {
@@ -889,7 +889,7 @@ fn holds<F: pdf_gfx::LayoutFont + ?Sized>(
     let text = field.text;
     if text.len() > within.bounds.memory {
         assert!(
-            matches!(made, Err(Unmade::Budget(BudgetExhausted::Bytes { .. }))),
+            matches!(made, Err(Unmade::Budget(BudgetExhausted::Memory { .. }))),
             "a text past the memory"
         );
         return;
@@ -1979,7 +1979,7 @@ fn refused_as_said(
     use crate::appearance::Unmade;
 
     match err {
-        Unmade::Budget(BudgetExhausted::Bytes { .. }) => {
+        Unmade::Budget(BudgetExhausted::Memory { .. }) => {
             assert!(past, "refused for memory not passed");
         }
         Unmade::NoBox => assert!(!past && !boxed(look), "no box for a box"),
@@ -2362,7 +2362,7 @@ fn choice_holds<F: pdf_gfx::LayoutFont + ?Sized>(
                 Unmade::Budget(BudgetExhausted::Work { .. }) => {
                     assert!(many, "refused for work not passed");
                 }
-                Unmade::Budget(BudgetExhausted::Bytes { .. }) => {
+                Unmade::Budget(BudgetExhausted::Memory { .. }) => {
                     assert!(long, "refused for memory not passed");
                 }
                 Unmade::NoBox => assert!(!many && !long && !boxed(look), "no box for a box"),
@@ -2890,7 +2890,7 @@ mod tests {
         assert!(made[4].iter().all(|m| matches!(
             m,
             Err(Unmade::Limit(Cap::CombCells)
-                | Unmade::Budget(pdf_objects::limits::BudgetExhausted::Bytes { .. }))
+                | Unmade::Budget(pdf_objects::limits::BudgetExhausted::Memory { .. }))
         )));
         for unencodable in latin(&made[5]) {
             let Err(Unmade::Unencodable(told)) = unencodable else {
@@ -3190,7 +3190,7 @@ mod tests {
                 matches!(
                     made,
                     Err(Unmade::Limit(Cap::CombCells)
-                        | Unmade::Budget(pdf_objects::limits::BudgetExhausted::Bytes { .. }))
+                        | Unmade::Budget(pdf_objects::limits::BudgetExhausted::Memory { .. }))
                 ),
                 past
             );

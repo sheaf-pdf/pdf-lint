@@ -20,15 +20,10 @@ use anyhow::{Context, Result, bail};
 use clap::builder::{OsStringValueParser, TypedValueParser};
 use clap::error::ErrorKind;
 use clap::{ArgAction, CommandFactory, Parser};
-use pdf_lint::check::{checksummed, escaped};
-use pdf_lint::pdf_arlington;
-use pdf_lint::pdf_objects::{ObjectId, Span, Version};
-use pdf_lint::pdf_structure::pdf_crypt::Password;
-use pdf_lint::pdf_structure::read::{self as bytes, WithReading};
-use pdf_lint::pdf_structure::{Document, Encryption, Source};
+use pdf_lint::check::escaped;
 use pdf_lint::{
-    Allowances, Class, Exempt, Finding, Hold, Made, Options, Report, UnlistedIn,
-    check_with_reading, file_version, use_model,
+    Allowances, Class, Exempt, Finding, Hold, Made, Model, OpenError, Options, Password, Report,
+    Snippets, UnlistedIn, Version, check, file_version,
 };
 use serde::Serialize;
 use serde_json::ser::{CharEscape, CompactFormatter, Formatter};
@@ -46,9 +41,6 @@ content streams, and decrypts what's encrypted, itself.";
 const EXITS: &str = "\
 It exits 0 when every file is clean, 1 when there are findings, and 2
 when a file can't be read or the command line is wrong.";
-
-/// How many bytes of a finding's place its line shows.
-const SHOWN: usize = 96;
 
 /// The command line as clap reads it: each option takes the next word as
 /// its value, whatever it begins with, the last of one given twice wins,
@@ -276,7 +268,8 @@ fn jobs(n: &str) -> Result<NonZero<usize>, &'static str> {
 
 /// `--pdf-version`'s version, which reads no model.
 fn pdf_version(v: &str) -> Result<Version, &'static str> {
-    pdf_arlington::grammar::version(v).ok_or("not a PDF version, 1.0 to 1.7 or 2.0")
+    v.parse()
+        .map_err(|_| "not a PDF version, 1.0 to 1.7 or 2.0")
 }
 
 /// `--unlisted`'s objects.
@@ -302,6 +295,9 @@ struct Args {
     baseline: Option<PathBuf>,
     pdf_version: Option<Version>,
     model: Option<PathBuf>,
+    /// The model the files are checked against: the embedded one, until
+    /// [`run`] has loaded `--model`'s.
+    tables: &'static Model,
     one_table: bool,
     unlisted: UnlistedIn,
     deprecations: bool,
@@ -326,7 +322,7 @@ struct Args {
 /// A password given, and the option that gave it, which a file it doesn't
 /// open is said to be unread by.
 struct Given {
-    password: Zeroizing<String>,
+    password: Password,
     by: By,
 }
 
@@ -347,16 +343,15 @@ struct Setup {
     allow: Option<Allowances>,
     baseline: Option<Baseline>,
     /// The model the files are checked against, as the JSON report says:
-    /// its hash ([`Grammar::digest`](pdf_arlington::Grammar::digest)), 64
-    /// hex digits.
+    /// its hash ([`Model::digest`]), 64 hex digits.
     model: String,
 }
 
-/// The file `--baseline` names: its bytes, read beside its reading, and its
-/// report at each version a file is checked at, as each is first asked for.
+/// The file `--baseline` names: its bytes, and its report at each version a
+/// file is checked at, as each is first asked for.
 struct Baseline {
-    /// Its bytes are its reading's source.
-    file: WithReading<Vec<u8>>,
+    /// Its bytes, which open: [`run`] has seen that they do.
+    data: Vec<u8>,
     /// What it's checked with, as the files are, but its version.
     options: Options,
     reports: Mutex<BTreeMap<Version, Arc<Report>>>,
@@ -371,11 +366,8 @@ impl Baseline {
             let mut options = self.options.clone();
             options.version = Some(version);
             options.paths = true;
-            Arc::new(check_with_reading(
-                &self.file,
-                &Hold::All(Made::Merged),
-                &options,
-            ))
+            let report = check(&self.data, &Hold::All(Made::Merged), &options);
+            Arc::new(report.expect("the baseline opened when it was read"))
         });
         Arc::clone(report)
     }
@@ -503,6 +495,7 @@ fn args() -> Result<Args, clap::Error> {
         baseline: cli.baseline,
         pdf_version: cli.pdf_version,
         model: cli.model,
+        tables: Model::embedded(),
         one_table: cli.one_table,
         unlisted,
         deprecations: cli.deprecations,
@@ -513,7 +506,7 @@ fn args() -> Result<Args, clap::Error> {
         allow: cli.allow,
         full: cli.full,
         password: cli.password.map(|password| Given {
-            password: Zeroizing::new(password),
+            password: Password::new(password),
             by: By::Argument,
         }),
         password_file: cli.password_file,
@@ -558,13 +551,12 @@ fn joined(command: &clap::Command, words: impl IntoIterator<Item = OsString>) ->
 /// What `--version` prints: pdf-lint's version, then the embedded model's
 /// commit, its corrections and additions, and its hash.
 fn version() -> String {
-    let hash = pdf_lint::grammar().digest();
-    let n = pdf_arlington::grammar::corrections().len();
-    let m = pdf_arlington::grammar::additions().len();
+    let hash = Model::embedded().digest();
+    let (n, m) = (Model::corrections(), Model::additions());
     format!(
         "pdf-lint {}\nArlington PDF Model {}, {n} cells corrected and {m} rows added (sha256 {hash})\n",
         env!("CARGO_PKG_VERSION"),
-        pdf_arlington::COMMIT
+        Model::COMMIT
     )
 }
 
@@ -575,14 +567,13 @@ fn print(text: &str) {
 }
 
 fn run(mut args: Args) -> Result<ExitCode> {
-    // First, before an allowance's table, or anything else, reads it.
+    // First: an allowance's table, an extension's name and every check
+    // read it.
     if let Some(dir) = &args.model {
-        let model =
-            pdf_lint::grammar::load(dir).with_context(|| format!("--model {}", dir.display()))?;
-        use_model(model).with_context(|| format!("--model {}", dir.display()))?;
+        args.tables = Model::load(dir).with_context(|| format!("--model {}", dir.display()))?;
     }
     if !args.extensions.is_empty() {
-        let model = pdf_lint::extension::named();
+        let model = args.tables.extensions();
         // Each is a claim about the file, so there's no naming them all:
         // no file is PDF/A-3, PDF/VT-2 and PDF/X at once.
         if let Some(name) = args.extensions.iter().find(|name| !model.contains(*name)) {
@@ -620,26 +611,29 @@ fn run(mut args: Args) -> Result<ExitCode> {
         }
         None => Vec::new(),
     };
-    let allow = args.allow.as_deref().map(Allowances::read).transpose()?;
+    let allow = (args.allow.as_deref())
+        .map(|path| Allowances::read(path, args.tables))
+        .transpose()?;
     let baseline = match &args.baseline {
         Some(path) => {
             let data =
                 std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
-            let file = with_reading(data, password(&args).as_slice(), &bytes::Options::DEFAULT);
-            if let Some(why) = locked(file.document(), &args) {
-                bail!("--baseline {}: {why}", path.display());
+            let options = against(&args, None);
+            // Whether it opens, said now and not at the first file set
+            // against it.
+            if let Err(error) = file_version(&data, &options) {
+                bail!("--baseline {}: {}", path.display(), why(error, &args));
             }
             let reports = Mutex::new(BTreeMap::new());
-            let options = against(&args, None);
             Some(Baseline {
-                file,
+                data,
                 options,
                 reports,
             })
         }
         None => None,
     };
-    let model = pdf_lint::grammar().digest().to_string();
+    let model = args.tables.digest().to_string();
     let setup = Setup {
         args,
         hold,
@@ -704,7 +698,7 @@ fn checked_in_order(setup: &Setup, mut report: impl FnMut(Checked) -> bool) {
                     let checked = panic::catch_unwind(AssertUnwindSafe(|| check_file(path, setup)))
                         .unwrap_or_else(|_| {
                             let why = "pdf-lint panicked checking it";
-                            unread(path, why, setup.args.json)
+                            unread(path, why, setup.args.json, &setup.model)
                         });
                     if send.send((i, checked)).is_err() {
                         break;
@@ -729,40 +723,28 @@ fn checked_in_order(setup: &Setup, mut report: impl FnMut(Checked) -> bool) {
     });
 }
 
-/// `data` read whole beside its reading, opened by `passwords` under
-/// `options`, which in memory can't fail. Every file is read by ISO
-/// 32000-2's rules, whose recovery is the verified one: a section or an
-/// object away from where the file says is read only where the file proves
-/// it, so the pages are reached and each recovery is still a finding.
-fn with_reading<S: bytes::ByteSource>(
-    data: S,
-    passwords: &[Password],
-    options: &bytes::Options,
-) -> WithReading<S> {
-    let mut options = *options;
-    options.passwords = passwords;
-    options.rules = bytes::Rules::Iso;
-    WithReading::new(data, &options).expect("a file in memory reads")
-}
-
-/// The password given, `--password`'s or `--password-file`'s, as the
-/// reader takes it, which tries it in each of its encodings; none without
-/// it.
-fn password(args: &Args) -> Option<Password<'_>> {
-    (args.password.as_ref()).map(|given| Password(given.password.as_str()))
-}
-
-/// Why `doc` isn't checked, when it's encrypted and no password `args`
-/// give opens it, though it encrypts its strings or streams: what's in its
-/// object streams would be missing, its content unread, and its strings
-/// ciphertext.
-fn locked(doc: &Document, args: &Args) -> Option<&'static str> {
+/// Why a file isn't checked, as the command line says it: one that's
+/// encrypted and that no password `args` give opens, though it encrypts
+/// its strings or streams, by the option that gave the password, as
+/// what's in its object streams would be missing, its content unread, and
+/// its strings ciphertext; and one with no incremental update, by the
+/// option that asked for its newest alone.
+fn why(error: OpenError, args: &Args) -> String {
     let by = args.password.as_ref().map(|given| given.by);
-    (*doc.encryption() == Encryption::Locked).then_some(match by {
-        None => "it needs a password: give it with --password-file or --password",
-        Some(By::Argument) => "the password --password gives doesn't open it",
-        Some(By::File) => "the password --password-file gives doesn't open it",
-    })
+    match (&error, by) {
+        (OpenError::Locked { .. }, None) => {
+            "it needs a password: give it with --password-file or --password".to_string()
+        }
+        (OpenError::Locked { .. }, Some(By::Argument)) => {
+            "the password --password gives doesn't open it".to_string()
+        }
+        (OpenError::Locked { .. }, Some(By::File)) => {
+            "the password --password-file gives doesn't open it".to_string()
+        }
+        (OpenError::NoUpdate, _) => format!("--last-update: {error}"),
+        // An error the library has come to give since: in its own words.
+        (error, _) => error.to_string(),
+    }
 }
 
 /// The most bytes `--password-file`'s first line may hold before its LF:
@@ -772,7 +754,7 @@ const PASSWORD_BYTES: usize = 64 * 1024;
 
 /// `--password-file`'s password: the first line of the file at `path`, or
 /// of standard input for `-`, its line end, LF or CR LF, off.
-fn password_file(path: &Path) -> Result<Zeroizing<String>> {
+fn password_file(path: &Path) -> Result<Password> {
     let file = match path == Path::new("-") {
         true => stdin_file(),
         false => File::open(path),
@@ -818,7 +800,7 @@ fn stdin_file() -> io::Result<File> {
 /// end is read, and nothing moves the password and leaves a copy behind.
 /// What's read past the line is wiped at once, the rest when it's dropped,
 /// and so are the bytes of a line that isn't UTF-8.
-fn first_line(mut file: File) -> Result<Zeroizing<String>> {
+fn first_line(mut file: File) -> Result<Password> {
     let mut room = Zeroizing::new(vec![0; PASSWORD_BYTES + 1]);
     let mut filled = 0;
     let line = loop {
@@ -845,7 +827,7 @@ fn first_line(mut file: File) -> Result<Zeroizing<String>> {
     room[line..filled].zeroize();
     room.truncate(line);
     match String::from_utf8(mem::take(&mut *room)) {
-        Ok(password) => Ok(Zeroizing::new(password)),
+        Ok(password) => Ok(Password::new(password)),
         Err(e) => {
             drop(Zeroizing::new(e.into_bytes()));
             bail!("its first line isn't UTF-8")
@@ -874,67 +856,29 @@ fn check_file(path: &Path, setup: &Setup) -> Checked {
     };
     let data = match data {
         Ok(data) => data,
-        Err(e) => return unread(path, &e.to_string(), args.json),
+        Err(e) => return unread(path, &e.to_string(), args.json, model),
     };
-    let doc = with_reading(
-        &data[..],
-        password(args).as_slice(),
-        &bytes::Options::DEFAULT,
-    );
-    if let Some(why) = locked(doc.document(), args) {
-        return unread(path, why, args.json);
-    }
-    let version = file_version(&doc);
-    // What it's checked as: --pdf-version's, else its own. What it's set
-    // against is checked as that too, as a version moves findings.
-    let checked_as = args.pdf_version.unwrap_or(version);
-    // The file's own check, and what it's set against, which is held as
-    // merged, so that only the file's findings take its exempt keys.
-    let mut options = against(args, Some(checked_as));
+    // The file's own check, at --pdf-version's version, else its own;
+    // or, with --last-update, its newest update's, set against the
+    // revision before it, which the library checks too.
+    let mut options = against(args, args.pdf_version);
     options.exempt = exempt.clone();
-    let (report, against) = match (args.last_update, doc.document().update()) {
-        (false, _) => {
-            let report = check_with_reading(&doc, hold, &options);
-            // An incremental update of the baseline begins with its bytes.
-            let against = match baseline {
-                Some(b) if data.starts_with(b.file.reading().source()) => {
-                    Against::Number(b.report(checked_as))
-                }
-                Some(b) => Against::Path(b.report(checked_as)),
-                None => Against::Nothing,
-            };
-            (report, against)
-        }
-        (true, None) => {
-            let why = "--last-update: it has no incremental update (one cross-reference section, or a newest one written before the one it follows)";
-            return unread(path, why, args.json);
-        }
-        (true, Some(update)) => {
-            // The revision before: its bytes up to where it ends, as it was
-            // written, else the file as of its section.
-            let password = password(args);
-            let revisions = doc.document().revisions();
-            let end = (revisions.iter().find(|r| r.at == update.previous)).and_then(|r| r.end);
-            let previous = match end.map(|end| end.line()) {
-                Some(end) => {
-                    with_reading(&data[..end], password.as_slice(), &bytes::Options::DEFAULT)
-                }
-                None => {
-                    let mut as_of = bytes::Options::DEFAULT;
-                    as_of.section = Some(update.previous);
-                    with_reading(&data[..], password.as_slice(), &as_of)
-                }
-            };
-            let made = |id| match previous.document().contains(id) {
-                true => Made::Merged,
-                false => Made::Built,
-            };
-            let hold = Hold::Only(update.objects.iter().map(|&id| (id, made(id))).collect());
-            let at_version = against(args, Some(checked_as));
-            let before = check_with_reading(&previous, &Hold::All(Made::Merged), &at_version);
-            let report = check_with_reading(&doc, &hold, &options);
-            (report, Against::Number(Arc::new(before)))
-        }
+    options.last_update = args.last_update;
+    let mut report = match check(&data, hold, &options) {
+        Ok(report) => report,
+        Err(error) => return unread(path, &why(error, args), args.json, model),
+    };
+    let version = report.version;
+    // What it's checked as. What it's set against is checked as that too,
+    // as a version moves findings, and held as merged, so that only the
+    // file's findings take its exempt keys.
+    let checked_as = args.pdf_version.unwrap_or(version);
+    let against = match (report.before.take(), baseline) {
+        (Some(before), _) => Against::Number(Arc::new(*before)),
+        // An incremental update of the baseline begins with its bytes.
+        (None, Some(b)) if data.starts_with(&b.data) => Against::Number(b.report(checked_as)),
+        (None, Some(b)) => Against::Path(b.report(checked_as)),
+        (None, None) => Against::Nothing,
     };
     let kept = match &against {
         Against::Nothing => report.findings.iter().collect(),
@@ -969,7 +913,7 @@ fn check_file(path: &Path, setup: &Setup) -> Checked {
                 findings: shown.len(),
                 unread: false,
             },
-            Err(e) => unread(path, &format!("{e:#}"), true),
+            Err(e) => unread(path, &format!("{e:#}"), true, model),
         };
     }
     let objects = report.objects();
@@ -996,42 +940,12 @@ fn check_file(path: &Path, setup: &Setup) -> Checked {
             let _ = writeln!(out, "  {line}");
         }
     }
-    // The stream a finding before was in, content's or the metadata
-    // stream's, decoded again for its bytes: findings in one stream come
-    // together.
-    let mut content: Option<(ObjectId, Vec<u8>)> = None;
+    // Each finding's bytes under its line, where it has them.
+    let mut snippets = Snippets::new(&data, &options);
     for finding in &shown {
         let _ = writeln!(out, "- {finding}");
-        if let Some(at) = finding.at {
-            match at.stream() {
-                None => {
-                    let _ = writeln!(out, "    | {}", snippet(&data, at));
-                }
-                Some(stream) => {
-                    // An object stream's data, which the document holds; else a
-                    // content stream's or the metadata stream's, which the
-                    // reading decodes again, as content was read: one whose
-                    // only fault is its checksum whole.
-                    let decoded = match doc.document().held(stream) {
-                        Some(decoded) => Some(decoded),
-                        None => {
-                            if content.as_ref().is_none_or(|(id, _)| *id != stream) {
-                                content = (doc.decoded_within(stream, usize::MAX))
-                                    .and_then(|decoded| decoded.or_else(checksummed).ok())
-                                    .map(|data| (stream, data));
-                            }
-                            content.as_ref().map(|(_, data)| &data[..])
-                        }
-                    };
-                    if let Some(decoded) = decoded {
-                        let _ = writeln!(
-                            out,
-                            "    | {}   (of {stream} R's data, decoded)",
-                            snippet(decoded, at)
-                        );
-                    }
-                }
-            }
+        if let Some(line) = snippets.line(finding) {
+            let _ = writeln!(out, "    | {line}");
         }
     }
     Checked {
@@ -1047,9 +961,14 @@ fn check_file(path: &Path, setup: &Setup) -> Checked {
 /// as, which objects a key the model doesn't list is a finding in,
 /// whether deprecations, unused resources and a linearization's departures
 /// are findings, and the extensions it's checked under besides those it
-/// declares.
+/// declares; against the model `--model` names, else the embedded one, and
+/// opened by the password given.
 fn against(args: &Args, version: Option<Version>) -> Options {
     let mut options = Options::default();
+    options.model = args.tables;
+    options.passwords = (args.password.iter())
+        .map(|given| given.password.clone())
+        .collect();
     options.version = version;
     options.one_table = args.one_table;
     options.unlisted = args.unlisted;
@@ -1064,15 +983,14 @@ fn against(args: &Args, version: Option<Version>) -> Options {
 /// error, escaped as a report's lines are, and in the JSON report too, as
 /// it is, with the version of pdf-lint and the model's hash, as every line
 /// has them.
-fn unread(path: &Path, why: &str, json: bool) -> Checked {
+fn unread(path: &Path, why: &str, json: bool, model: &str) -> Checked {
     let name = path.display().to_string();
     let mut err = format!("{}: {}\n", escaped(&name), escaped(why));
     let out = match json {
         true => {
-            let model = pdf_lint::grammar().digest().to_string();
             let unread = Unread {
                 pdf_lint: env!("CARGO_PKG_VERSION"),
-                model: &model,
+                model,
                 file: &name,
                 error: why,
             };
@@ -1126,14 +1044,15 @@ fn json(
         findings: (shown.iter())
             .map(|f| Found {
                 rule: f.rule.name(),
+                code: f.code.as_str(),
                 table: &f.table,
                 key: &f.key,
                 path: &f.path,
-                object: f.object.map(Into::into),
+                object: f.object.map(|id| (id.number, id.generation)),
                 made: f.made.name(),
                 value: &f.value,
                 at: f.at.map(|at| At {
-                    stream: at.stream().map(Into::into),
+                    stream: at.stream().map(|id| (id.number, id.generation)),
                     start: at.start(),
                     end: at.end(),
                 }),
@@ -1245,10 +1164,12 @@ struct Line<'a> {
 }
 
 /// A finding, with where its bytes are; its object is `[n,g]`, or null
-/// for a table's trailer.
+/// for a table's trailer. Its code is its rule's name, or that, `/` and
+/// the kind of fault it says.
 #[derive(Serialize)]
 struct Found<'a> {
     rule: &'a str,
+    code: &'a str,
     table: &'a str,
     key: &'a str,
     path: &'a str,
@@ -1336,26 +1257,4 @@ impl Formatter for Reports {
             escape => CompactFormatter.write_char_escape(writer, escape),
         }
     }
-}
-
-/// The bytes at `at`, the first [`SHOWN`] of them, printable ASCII as it is
-/// and any other byte escaped.
-fn snippet(data: &[u8], at: Span) -> String {
-    let end = at.end().min(data.len());
-    let start = at.start().min(end);
-    let mut out = String::new();
-    for &b in &data[start..end.min(start + SHOWN)] {
-        match b {
-            b'\\' => out.push_str("\\\\"),
-            b'\n' => out.push_str("\\n"),
-            b'\r' => out.push_str("\\r"),
-            b'\t' => out.push_str("\\t"),
-            0x20..=0x7E => out.push(b as char),
-            _ => out.push_str(&format!("\\x{b:02X}")),
-        }
-    }
-    if end - start > SHOWN {
-        out.push('…');
-    }
-    out
 }

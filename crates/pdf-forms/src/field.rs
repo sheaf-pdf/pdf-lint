@@ -610,7 +610,7 @@ impl<'o> Field<'o> {
             // appearance dictionary many widgets share names its states
             // once for all of them, and they're kept once a widget.
             let len = |name: &Option<Box<[u8]>>| name.as_ref().map_or(0, |name| name.len());
-            budget.charge_bytes(
+            budget.charge_memory(
                 len(&states.on_state) + len(&states.state) + export.as_ref().map_or(0, String::len),
             )?;
             let mut member = GroupWidget::new(None);
@@ -991,7 +991,7 @@ fn read_options<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
         return Ok(Vec::new());
     };
     reader.budget.charge_work(items.len() as u64)?;
-    (reader.budget).charge_bytes(items.len().saturating_mul(size_of::<FieldOption>()))?;
+    (reader.budget).charge_memory(items.len().saturating_mul(size_of::<FieldOption>()))?;
     let mut options = Vec::with_capacity(items.len());
     for raw in items {
         let (option, at) = match reader.reached(raw, within)? {
@@ -1062,7 +1062,7 @@ fn read_selected<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
         return Ok(index_of(reader, object).into_iter().collect());
     };
     reader.budget.charge_work(items.len() as u64)?;
-    (reader.budget).charge_bytes(items.len().saturating_mul(size_of::<usize>()))?;
+    (reader.budget).charge_memory(items.len().saturating_mul(size_of::<usize>()))?;
     let mut indices = Vec::with_capacity(items.len());
     for raw in items {
         let index = match reader.reached(raw, within)? {

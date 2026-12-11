@@ -6,7 +6,7 @@ use std::sync::Arc;
 use pdf_crypt::Password;
 use pdf_objects::Why;
 use pdf_raster::FontFallback;
-use pdf_semantics::pages;
+use pdf_semantics::{Error as Semantics, pages};
 use pdf_structure::Encryption;
 use pdf_structure::read::{self, ByteSource};
 
@@ -160,17 +160,19 @@ fn open_err(err: Error) -> BackendError {
         _ => None,
     };
     let refusal = match &err {
-        Error::Unreadable(u) | Error::Pages(pages::Error::Unreadable(u))
+        Error::Unreadable(u) | Error::Semantics(Semantics::Pages(pages::Error::Unreadable(u)))
             if u.why == Why::Locked =>
         {
             return BackendError::Locked;
         }
         Error::Io(_) | Error::Read(read::Error::Io(_)) => Some(Refusal::Source),
-        Error::Unreadable(u) | Error::Pages(pages::Error::Unreadable(u)) => why(u.why),
-        Error::NoCatalog
-        | Error::Pages(pages::Error::NoPages | pages::Error::Cycle | pages::Error::ParentLoop) => {
-            Some(Refusal::Format)
+        Error::Unreadable(u) | Error::Semantics(Semantics::Pages(pages::Error::Unreadable(u))) => {
+            why(u.why)
         }
+        Error::NoCatalog
+        | Error::Semantics(Semantics::Pages(
+            pages::Error::NoPages | pages::Error::Cycle | pages::Error::ParentLoop,
+        )) => Some(Refusal::Format),
         _ => None,
     };
     match refusal {
@@ -484,7 +486,10 @@ mod tests {
         );
         let no_pages = from(&no_pages);
         assert!(
-            matches!(no_pages, Error::Pages(pages::Error::NoPages)),
+            matches!(
+                no_pages,
+                Error::Semantics(Semantics::Pages(pages::Error::NoPages))
+            ),
             "{no_pages:?}"
         );
         assert_eq!(no_pages.to_string(), "the file has no pages");

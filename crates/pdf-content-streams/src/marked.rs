@@ -321,7 +321,7 @@ impl<'p> MarkedNest<'p> {
         };
         // The values what's left of the budget's memory holds, the range one
         // of them.
-        let left = (budget.bytes_remaining() / MARKED_VALUE)
+        let left = (budget.memory_remaining() / MARKED_VALUE)
             .checked_sub(1)
             .ok_or(past)?;
         let (tag, props, held) = match (name, op.arg(0)) {
@@ -333,7 +333,7 @@ impl<'p> MarkedNest<'p> {
             _ => (op.arg(0), None, 0),
         };
         let bytes = (held + 1).saturating_mul(MARKED_VALUE);
-        budget.charge_bytes(bytes).map_err(|_| past)?;
+        budget.charge_memory(bytes).map_err(|_| past)?;
         let start = op.range().start;
         let index = self.found.len();
         self.found.push(Marked {

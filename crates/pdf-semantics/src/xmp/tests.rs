@@ -1838,26 +1838,26 @@ fn a_packets_data_spends_the_budgets_memory_while_its_read() {
     let read = super::read_from(with, &catalog, &mut budget, &mut kept);
     assert_eq!(read, alone.map(Some));
     assert_eq!(asked.get(), Bounds::DEFAULT.stream_bytes);
-    assert_eq!(budget.bytes_used(), 0, "given back once it's read");
+    assert_eq!(budget.memory_used(), 0, "given back once it's read");
 
     // Room for the packet and no more, with some of the memory spent.
     let held = 1000;
     let bounds = Bounds::DEFAULT.with_memory(held + len);
     let mut budget = bounds.budget();
-    budget.charge_bytes(held).unwrap();
+    budget.charge_memory(held).unwrap();
     let read = super::read_from(with, &catalog, &mut budget, &mut ());
     assert!(read.unwrap().is_some());
-    assert_eq!((asked.get(), budget.bytes_used()), (len, held));
+    assert_eq!((asked.get(), budget.memory_used()), (len, held));
     // A byte short.
     let mut budget = Bounds::DEFAULT.with_memory(held + len - 1).budget();
-    budget.charge_bytes(held).unwrap();
+    budget.charge_memory(held).unwrap();
     let error = super::read_from(with, &catalog, &mut budget, &mut ()).unwrap_err();
     assert_eq!((error.why, error.at), (XmpWhy::TooLong, 0));
-    assert_eq!((asked.get(), budget.bytes_used()), (len - 1, held));
+    assert_eq!((asked.get(), budget.memory_used()), (len - 1, held));
     // The same through read_metadata_from.
     let error = super::read_metadata_from(with, &catalog, &mut budget, &mut ()).unwrap_err();
     assert_eq!(error.why, XmpWhy::TooLong);
-    assert_eq!(budget.bytes_used(), held);
+    assert_eq!(budget.memory_used(), held);
 }
 
 /// What a packet says is bounded in a `Debug` and a message, read or

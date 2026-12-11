@@ -114,6 +114,7 @@ pub mod fuzz;
 mod hygiene;
 mod inline;
 pub mod iter;
+mod kinds;
 #[cfg(any(test, fuzzing))]
 mod lim;
 mod limits;

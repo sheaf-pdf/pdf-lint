@@ -213,7 +213,7 @@ fn each_debug_and_message_is_bounded() {
         why: "a cipher's words".to_string(),
     };
     let mut budget = crate::limits::Bounds::DEFAULT.budget();
-    let exhausted: BudgetExhausted = budget.charge_bytes(usize::MAX).unwrap_err();
+    let exhausted: BudgetExhausted = budget.charge_memory(usize::MAX).unwrap_err();
     let reached = access::Reached {
         object: &object,
         owner: Some(id),

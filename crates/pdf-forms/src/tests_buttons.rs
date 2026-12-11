@@ -517,7 +517,7 @@ fn options_past_the_budget_are_refused_by_options_alone() {
     assert_eq!(options(memory(kept + 4)).map(|o| o.len()), Ok(4));
     assert_eq!(
         options(memory(kept + 3)),
-        Err(Error::Budget(BudgetExhausted::Bytes {
+        Err(Error::Budget(BudgetExhausted::Memory {
             used: kept + 3,
             requested: 1,
             limit: kept + 3,
@@ -525,7 +525,7 @@ fn options_past_the_budget_are_refused_by_options_alone() {
     );
     assert_eq!(
         options(memory(kept - 1)),
-        Err(Error::Budget(BudgetExhausted::Bytes {
+        Err(Error::Budget(BudgetExhausted::Memory {
             used: 0,
             requested: kept,
             limit: kept - 1,
@@ -607,7 +607,7 @@ fn options_and_a_group_charge_the_text_they_keep_once_for_each() {
     assert_eq!(options(memory(kept)).map(|o| o.len()), Ok(64));
     assert_eq!(
         options(memory(kept - 1)),
-        Err(Error::Budget(BudgetExhausted::Bytes {
+        Err(Error::Budget(BudgetExhausted::Memory {
             used: kept - LONG,
             requested: LONG,
             limit: kept - 1,
@@ -624,7 +624,7 @@ fn options_and_a_group_charge_the_text_they_keep_once_for_each() {
     assert_eq!(group(memory(kept)), Ok(Some(Some(LONG))));
     assert_eq!(
         group(memory(kept - 1)),
-        Err(Error::Budget(BudgetExhausted::Bytes {
+        Err(Error::Budget(BudgetExhausted::Memory {
             used: kept - 2 * LONG,
             requested: 2 * LONG,
             limit: kept - 1,

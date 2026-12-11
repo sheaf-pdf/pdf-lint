@@ -339,7 +339,7 @@ pub fn check(data: &[u8]) {
     // 2. Parse `payload` as a PDF object dict/page if small enough.
     let mut parser = Parser::at(payload, 0)
         .rules(opts.rules)
-        .limits(pdf_objects::Limits::new(32, 4_096));
+        .limits(pdf_objects::parse::Limits::new(32, 4_096));
     if let Ok(parsed) = parser.value(&mut ())
         && let Some(d) = parsed.as_dict()
     {

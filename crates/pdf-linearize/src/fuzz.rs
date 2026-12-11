@@ -15,8 +15,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 
 use crate::check::{
-    self, Facts, Finding, FirstObject, Grade, HintData, HintFacts, PageFacts, Raw, RowEntry,
-    RowFacts, SectionFacts, Sink, Unread,
+    self, Facts, Finding, FindingKind, FirstObject, Grade, HintData, HintFacts, PageFacts, Raw,
+    RowEntry, RowFacts, SectionFacts, Sink, Unread,
 };
 use crate::hint::{self, EmbeddedFiles, Extended, Generic, HintKeys, PageOffsets};
 use crate::hint::{SharedObjects, Thumbnails};
@@ -700,7 +700,7 @@ fn holds(described: &Described, graph: &Graph, plan: &Plan) {
     if count > 0 {
         let refused = at_edge(&|_, b| *b = b.with_memory(bytes - 1));
         assert!(
-            matches!(refused, Err(Error::Budget(BudgetExhausted::Bytes { .. }))),
+            matches!(refused, Err(Error::Budget(BudgetExhausted::Memory { .. }))),
             "{refused:?}"
         );
     }
@@ -1247,8 +1247,8 @@ impl Sink for Unwanted {
 }
 
 /// The same verdict whatever the sink, none told what doesn't want any, and
-/// that verdict what the findings say, each check stopping at `caps` and
-/// spending a budget of `bounds`. What's kept is given back.
+/// that verdict what the findings say, each of its kind, each check stopping
+/// at `caps` and spending a budget of `bounds`. What's kept is given back.
 fn judged_alike(facts: &Facts, caps: &Caps, bounds: Bounds) -> (check::Verdict, Vec<Finding>) {
     let check = |sink: &mut dyn Sink| check::checked(facts, caps, &mut bounds.budget(), sink);
     let mut kept = Vec::new();
@@ -1261,8 +1261,14 @@ fn judged_alike(facts: &Facts, caps: &Caps, bounds: Bounds) -> (check::Verdict, 
     assert_eq!(check(by), verdict);
     let error = kept.iter().any(|finding| finding.grade() == Grade::Error);
     assert_eq!(verdict.holds, verdict.linearized && !error, "{kept:?}");
+    // Each one line, and of a kind the list has, named as the variant its
+    // `Debug` begins with.
     for finding in &kept {
         one_line(&finding.to_string());
+        let kind = finding.kind();
+        assert!(FindingKind::ALL.contains(&kind), "{finding:?}: {kind:?}");
+        let (said, variant) = (format!("{finding:?}"), format!("{kind:?}"));
+        assert!(said.starts_with(&variant), "{said}: {variant}");
     }
     unjudged_alone(facts, verdict, &kept);
     (verdict, kept)

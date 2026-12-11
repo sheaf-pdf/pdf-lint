@@ -104,10 +104,37 @@ pub struct Reached {
     pub registered: usize,
 }
 
+/// `error`'s words, each of its causes' among them, as an answer keeps it;
+/// and what the error's finders promise held of it. What [`Error::budget`]
+/// or [`Error::unreadable`] finds is said in those words; and an error whose
+/// `Debug` shows an `Unreadable`, each `Debug` on the way to it the derive's
+/// or written as the derive's there, has one found, so that an arm or a
+/// cause the finder doesn't reach fails here where an input reaches it.
+fn words(error: Error) -> String {
+    let words = pdf_objects::chain(&error).to_string();
+    if let Some(spent) = error.budget() {
+        assert!(
+            words.contains(&spent.to_string()),
+            "a budget found that {words:?} doesn't say: {spent:?}"
+        );
+    }
+    let unreadable = error.unreadable();
+    if let Some(unreadable) = unreadable {
+        assert!(
+            words.contains(&unreadable.to_string()),
+            "an object found that {words:?} doesn't say: {unreadable:?}"
+        );
+    }
+    assert!(
+        unreadable.is_some() || !format!("{error:?}").contains("Unreadable {"),
+        "an object that doesn't read isn't found in {error:?}"
+    );
+    words
+}
+
 /// `pdf`'s answers, each page's content held within its bounds'
 /// `stream_bytes` and its operations walked to their end.
 fn answers<S: ByteSource>(pdf: &Pdf<S>, reached: &mut Reached) -> Answers {
-    let words = |error: Error| pdf_objects::chain(&error).to_string();
     let oa1 = pdf.open_action().map_err(words);
     let mut oa_faults = Vec::new();
     let oa2 = pdf.open_action_with(&mut oa_faults).map_err(words);
@@ -553,8 +580,7 @@ fn encrypted(data: &[u8], pdf: &Pdf<&[u8]>, reached: &mut Reached) {
                     let clear = clear
                         .as_ref()
                         .expect_err("refused locked, read in the clear");
-                    let words = pdf_objects::chain(&error).to_string();
-                    assert_eq!(&words, clear, "refused otherwise locked");
+                    assert_eq!(&words(error), clear, "refused otherwise locked");
                 }
             }
         }
@@ -683,7 +709,13 @@ pub fn write(data: &[u8]) -> Wrote {
     let mut out = b"before".to_vec();
     if written.is_empty() {
         let refused = doc.save_to(&mut out);
-        assert!(matches!(refused, Err(Error::PageTree(_))), "{refused:?}");
+        assert!(
+            matches!(
+                refused,
+                Err(Error::Semantics(pdf_semantics::Error::PagesWrite(_)))
+            ),
+            "{refused:?}"
+        );
         assert_eq!(out, b"before", "nothing written");
         wrote.refused += 1;
         return wrote;

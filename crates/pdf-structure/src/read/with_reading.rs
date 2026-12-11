@@ -225,7 +225,7 @@ mod tests {
     use pdf_objects::Why;
 
     use super::super::lazy::files;
-    use super::super::{STREAM, document, shown};
+    use super::super::{Bounds, document, shown};
     use super::*;
 
     /// What a source answers of each object it lists, and of one it
@@ -352,7 +352,12 @@ mod tests {
             let others =
                 (ids.first()).map(|&id| ObjectId::new(id.number, id.generation.wrapping_add(1)));
             for id in ids.iter().copied().chain(unlisted).chain(others) {
-                assert!(alone.decoded_within(id, STREAM).is_none(), "{name}");
+                assert!(
+                    alone
+                        .decoded_within(id, Bounds::DEFAULT.stream_bytes)
+                        .is_none(),
+                    "{name}"
+                );
                 // Decoding a stream keeps nothing of it in the reading.
                 let kept = opened.reading().record(id).is_some();
                 let stream = matches!(
@@ -361,7 +366,7 @@ mod tests {
                 );
                 let holds = alone.decoded.contains_key(&id);
                 let lends = holds && alone.whole.contains(&id);
-                for limit in [STREAM, 1] {
+                for limit in [Bounds::DEFAULT.stream_bytes, 1] {
                     let decoded = opened.decoded_within(id, limit).map(shown);
                     let read = shown(reading.decoded_within(id, limit));
                     assert_eq!(decoded, Some(read), "{name}: {id:?} within {limit}");

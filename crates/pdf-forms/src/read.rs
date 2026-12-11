@@ -177,7 +177,7 @@ impl<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized> Reader<'_, R, S> {
     /// decoded, not as the file holds it.
     pub(crate) fn decoded(&mut self, bytes: &[u8]) -> Result<String, Error> {
         let text = text::decode_str(bytes, self.rules);
-        self.budget.charge_bytes(text.len())?;
+        self.budget.charge_memory(text.len())?;
         Ok(text)
     }
 

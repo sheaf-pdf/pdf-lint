@@ -8,3 +8,7 @@ crates/pdf-arlington/model/** -text
 
 # PDF files are bytes: a checkout mustn't touch their line endings.
 *.pdf binary
+
+# pdf-lint's API list is compared line by line (`just api`), which a CR on
+# each of a checkout's lines would fail.
+crates/pdf-lint/api.txt text eol=lf

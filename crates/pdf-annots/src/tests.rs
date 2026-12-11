@@ -3920,7 +3920,7 @@ fn a_pages_annotations_spend_the_budget_and_stop_where_it_runs_out() {
     let whole = page_annots(&store.objects, &page, None, Rules::Iso, &mut budget).unwrap();
     assert_eq!(whole.len(), 2);
     assert_eq!(budget.work_used(), 3);
-    let bytes = budget.bytes_used();
+    let bytes = budget.memory_used();
     let kept = 2 * size_of::<Annot<'_>>()
         + 2 * size_of::<QuadPoints>()
         + 3 * size_of::<Point>()
@@ -3943,7 +3943,7 @@ fn a_pages_annotations_spend_the_budget_and_stop_where_it_runs_out() {
     );
     assert!(matches!(
         read(Bounds::DEFAULT.with_memory(bytes - 1)),
-        Err(Error::Budget(BudgetExhausted::Bytes { .. }))
+        Err(Error::Budget(BudgetExhausted::Memory { .. }))
     ));
 }
 
@@ -3994,7 +3994,7 @@ fn quads_points_and_text_past_the_memory_are_refused() {
         let read = from(&objects, dict, 1 << 20).unwrap();
         assert!(matches!(
             from(&objects, dict, kept - 1),
-            Err(Error::Budget(BudgetExhausted::Bytes { .. }))
+            Err(Error::Budget(BudgetExhausted::Memory { .. }))
         ));
         assert_eq!(from(&objects, dict, kept + (64 << 10)).as_ref(), Ok(&read));
     }

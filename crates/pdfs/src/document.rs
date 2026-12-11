@@ -842,7 +842,8 @@ impl<'p> Document<'p> {
     ///
     /// # Errors
     ///
-    /// Refused, with nothing written: [`Error::PageTree`] where a new
+    /// Refused, with nothing written: [`Error::Semantics`], pdf-semantics'
+    /// [`PagesWrite`](pdf_semantics::Error::PagesWrite), where a new
     /// document has no page, or more than pdf-semantics' default cap on a
     /// tree; [`Error::NoCatalog`] and [`Error::NoPageTree`] where an edited
     /// one has no page tree to add a page to, or one whose `/Count` can't
@@ -1064,7 +1065,7 @@ impl<'p> Document<'p> {
     /// over them all where one was added.
     fn place_new(&mut self, deflate: Deflate) -> Result<(), Error> {
         if self.placed.is_empty() && self.added.is_empty() {
-            return Err(Error::PageTree(pages::WriteError::NoPages));
+            return Err(pages::WriteError::NoPages.into());
         }
         while let Some(added) = self.added.front() {
             let (doc, written) = (&mut self.doc, &mut self.written);

@@ -57,7 +57,7 @@ impl Streams for &Pdf {
 
 /// Whether `error` is a budget's memory run out.
 fn out(error: Option<Error>) -> bool {
-    matches!(error, Some(Error::Budget(BudgetExhausted::Bytes { .. })))
+    matches!(error, Some(Error::Budget(BudgetExhausted::Memory { .. })))
 }
 
 /// `font` read over `pdf`'s objects, within a page's budget.
@@ -800,10 +800,10 @@ fn reading_a_font_is_charged_to_its_budget() {
     };
     let mut budget = bytes(cost);
     let font = Font::read(&pdf, &type3, &mut budget, &mut ()).unwrap();
-    assert_eq!((font.width(98), budget.bytes_remaining()), (100.0, 0));
+    assert_eq!((font.width(98), budget.memory_remaining()), (100.0, 0));
     let mut budget = bytes(cost - 1);
     assert!(out(Font::read(&pdf, &type3, &mut budget, &mut ()).err()));
-    assert_eq!(budget.bytes_remaining(), cost - 1);
+    assert_eq!(budget.memory_remaining(), cost - 1);
 
     let by_ref = pdf.add_object(type3.clone());
     let resources: Object = dict! {
@@ -814,7 +814,7 @@ fn reading_a_font_is_charged_to_its_budget() {
     let mut budget = bytes(10 * cost);
     fonts.get(&pdf, &by_ref.into(), &mut budget).unwrap();
     fonts.get(&pdf, &by_ref.into(), &mut budget).unwrap();
-    assert_eq!(budget.bytes_remaining(), 8 * cost);
+    assert_eq!(budget.memory_remaining(), 8 * cost);
     let mut budget = bytes(cost - 1);
     let again = fonts.get(&pdf, &by_ref.into(), &mut budget);
     assert!(out(again.err()));
@@ -839,7 +839,7 @@ fn reading_a_font_is_charged_to_its_budget() {
     );
     assert!(picked.unwrap().is_some());
     // R1 and R2 once, and D1 once for each owner it's picked by.
-    assert_eq!(budget.bytes_remaining(), 7 * cost);
+    assert_eq!(budget.memory_remaining(), 7 * cost);
 
     // An embedded CMap's chain: the CMap, and the one it uses.
     let base_program = b"1 begincodespacerange <00> <FF> endcodespacerange".to_vec();
@@ -850,7 +850,7 @@ fn reading_a_font_is_charged_to_its_budget() {
     let font = type0(&mut pdf, own.into(), dict! {});
     let mut budget = bytes(chain);
     assert!(Font::read(&pdf, &font, &mut budget, &mut ()).is_ok());
-    assert_eq!(budget.bytes_remaining(), 0);
+    assert_eq!(budget.memory_remaining(), 0);
     let mut budget = bytes(chain - 1);
     assert!(out(Font::read(&pdf, &font, &mut budget, &mut ()).err()));
 }
@@ -1317,22 +1317,22 @@ fn a_kept_font_tells_its_faults_to_each_sink_that_wants_them() {
             let got = cached.get_with(&pdf, &by_ref, &mut budget, &mut told);
             let got = got.unwrap().unwrap();
             assert_eq!(told, direct, "{id:?}");
-            assert_eq!(budget.bytes_used(), read.cost(), "{id:?}");
+            assert_eq!(budget.memory_used(), read.cost(), "{id:?}");
             let first = first.get_or_insert_with(|| got.clone());
             assert!(Arc::ptr_eq(first, &got));
         }
         let mut budget = bytes(BUDGET);
         let unwanted = cached.get_with(&pdf, &by_ref, &mut budget, &mut Unwanting);
         assert!(Arc::ptr_eq(&unwanted.unwrap().unwrap(), &first.unwrap()));
-        assert_eq!(budget.bytes_used(), read.cost(), "{id:?}");
+        assert_eq!(budget.memory_used(), read.cost(), "{id:?}");
         // Kept with its faults, a use for `()` costs what any use costs.
         let mut budget = bytes(BUDGET);
         cached.get(&pdf, &by_ref, &mut budget).unwrap();
-        assert_eq!(budget.bytes_used(), read.cost(), "{id:?}");
+        assert_eq!(budget.memory_used(), read.cost(), "{id:?}");
         // Read for `()` first, its faults aren't kept, and it costs what it cost.
         let mut budget = bytes(BUDGET);
         Fonts::default().get(&pdf, &by_ref, &mut budget).unwrap();
-        assert_eq!(budget.bytes_used(), read.cost(), "{id:?}");
+        assert_eq!(budget.memory_used(), read.cost(), "{id:?}");
     }
     assert!(told_any, "some font of them tells a fault");
 }
@@ -1427,8 +1427,8 @@ fn a_font_read_once_more_for_its_faults_is_charged_as_a_use() {
             assert!(told.is_empty());
             assert_eq!(asked.get(), once, "nothing read");
             assert_eq!(
-                (loud.bytes_used(), loud.work_used()),
-                (short.bytes_used(), short.work_used())
+                (loud.memory_used(), loud.work_used()),
+                (short.memory_used(), short.work_used())
             );
         }
         let room = Bounds::DEFAULT.with_memory(cost).with_work(work).budget();
@@ -1439,10 +1439,10 @@ fn a_font_read_once_more_for_its_faults_is_charged_as_a_use() {
         assert_eq!(told, direct);
         assert_eq!(asked.get(), 2 * once, "read once more, for its faults");
         cached.get(counting, &by_ref, &mut quiet).unwrap();
-        assert_eq!((loud.bytes_used(), loud.work_used()), (cost, work));
+        assert_eq!((loud.memory_used(), loud.work_used()), (cost, work));
         assert_eq!(
-            (quiet.bytes_used(), quiet.work_used()),
-            (loud.bytes_used(), loud.work_used())
+            (quiet.memory_used(), quiet.work_used()),
+            (loud.memory_used(), loud.work_used())
         );
     }
     assert!(short_of_memory && told_any);
@@ -2054,7 +2054,7 @@ fn each_why_over_a_failing_resolver() {
                     panic!("{failing:?} {why:?}: {read:?}");
                 };
                 assert_eq!((unreadable.id, unreadable.why), (failing, why));
-                assert_eq!(budget.bytes_remaining(), BUDGET, "{failing:?} {why:?}");
+                assert_eq!(budget.memory_remaining(), BUDGET, "{failing:?} {why:?}");
                 assert_eq!(Error::from(unreadable).to_string(), "it doesn't read");
             }
             let objects = Failing {
@@ -2154,7 +2154,7 @@ fn a_scope_reads_a_font_that_doesn_t_read_once() {
         let mut budget = bytes(BUDGET);
         let picked = scope.font(capped, page, Some(&resources), name, &mut budget);
         assert_eq!(
-            (picked, budget.bytes_remaining()),
+            (picked, budget.memory_remaining()),
             (Err(failed.clone()), BUDGET)
         );
     }
@@ -2169,7 +2169,7 @@ fn a_scope_reads_a_font_that_doesn_t_read_once() {
     let mut budget = bytes(1);
     let picked = scope.font(&pdf, page, Some(&resources), b"F1", &mut budget);
     assert!(out(picked.err()));
-    assert_eq!(budget.bytes_remaining(), 1);
+    assert_eq!(budget.memory_remaining(), 1);
     let mut budget = bytes(BUDGET);
     let picked = scope.font(&pdf, page, Some(&resources), b"F1", &mut budget);
     assert!(matches!(picked, Ok(Some(_))), "{picked:?}");
@@ -2202,30 +2202,30 @@ fn a_font_holds_a_streams_to_what_it_asked() {
         let mut budget = bytes(over);
         let (font, asked) = read(&many, &mut budget, &mut Vec::new());
         assert!(out(font.err()));
-        assert_eq!((budget.bytes_remaining(), asked), (over, Some(over)));
+        assert_eq!((budget.memory_remaining(), asked), (over, Some(over)));
     }
     let mut budget = bytes(100);
     let (font, asked) = read(&many, &mut budget, &mut Vec::new());
     assert_eq!(font.unwrap().cost(), 100);
-    assert_eq!((budget.bytes_remaining(), asked), (0, Some(100)));
+    assert_eq!((budget.memory_remaining(), asked), (0, Some(100)));
 
     let given = |why: Why| move |_: usize| Err(Unreadable::new(to_unicode, why, "no"));
     let mut budget = bytes(100);
     let (font, _) = read(&given(Why::Limit), &mut budget, &mut Vec::new());
     assert!(out(font.err()));
-    assert_eq!(budget.bytes_remaining(), 100);
+    assert_eq!(budget.memory_remaining(), 100);
     for why in [Why::Bounds, Why::Capped, Why::Locked, Why::Source] {
         let mut budget = bytes(100);
         let (font, _) = read(&given(why), &mut budget, &mut Vec::new());
         let unreadable = Unreadable::new(to_unicode, why, "no");
         assert_eq!(font.err(), Some(Error::Unreadable(unreadable)));
-        assert_eq!(budget.bytes_remaining(), 100);
+        assert_eq!(budget.memory_remaining(), 100);
     }
     for why in [Why::Damaged, Why::Filter] {
         let mut told = Vec::new();
         let (font, _) = read(&given(why), &mut budget, &mut told);
         assert_eq!(font.unwrap().cost(), 0);
-        assert_eq!(budget.bytes_remaining(), 100);
+        assert_eq!(budget.memory_remaining(), 100);
         let faults: Vec<Fault> = told.into_iter().map(|(_, fault)| fault).collect();
         assert_eq!(faults, [Fault::ToUnicode], "{why:?}");
     }
@@ -2267,7 +2267,7 @@ fn a_font_reads_on_past_a_capped_stream() {
         let read = Font::read(objects, &font, &mut budget, &mut told);
         let failed = Unreadable::new(to_unicode, why, "no");
         assert_eq!(read.err(), Some(Error::Unreadable(failed)), "{why:?}");
-        assert_eq!(budget.bytes_remaining(), BUDGET);
+        assert_eq!(budget.memory_remaining(), BUDGET);
         assert_eq!(asked.into_inner(), [to_unicode]);
         assert_eq!(told, [], "{why:?}");
     }
@@ -2355,7 +2355,7 @@ fn a_program_that_doesn_t_read_is_told_where_it_s_the_file_s() {
                 .collect();
             (
                 read.map(|font| font.program()),
-                budget.bytes_remaining(),
+                budget.memory_remaining(),
                 told,
             )
         };
@@ -4207,7 +4207,7 @@ fn a_composite_s_components_end_at_skrifa_s_bound() {
         let font = read((0, 2049, 0), limits);
         font.charge_outlines(&[0, 0], |_| true, &mut budget)
             .unwrap();
-        budget.bytes_used()
+        budget.memory_used()
     };
     assert_eq!(charged(raised), charged(default) + 2050 + 3 * 2049);
 }
@@ -4256,17 +4256,17 @@ fn a_program_is_charged_to_the_budget() {
     let read = |budget: &mut Budget| Font::read(&f.0, &pt, budget, &mut ());
     let mut budget = bytes(usize::MAX);
     read(&mut budget).unwrap();
-    let charged = budget.bytes_used();
+    let charged = budget.memory_used();
     assert!(
         charged > program,
         "{charged} charged, the program {program}"
     );
     let mut budget = bytes(charged);
     read(&mut budget).unwrap();
-    assert_eq!(budget.bytes_remaining(), 0);
+    assert_eq!(budget.memory_remaining(), 0);
     let mut budget = bytes(charged - 1);
     assert!(out(read(&mut budget).err()));
-    assert_eq!(budget.bytes_remaining(), charged - 1);
+    assert_eq!(budget.memory_remaining(), charged - 1);
     let mut budget = bytes(0);
     let text = Fonts::for_text();
     let by_ref = Object::reference(f.1["PT"].number);
@@ -4283,7 +4283,7 @@ fn a_program_is_charged_to_the_budget() {
     pdf.objects.insert(descendant, dictionary.into());
     let mut budget = bytes(program + 6);
     let mapped = Font::read(&pdf, &cid, &mut budget, &mut ()).unwrap();
-    assert_eq!(budget.bytes_remaining(), 0);
+    assert_eq!(budget.memory_remaining(), 0);
     // CID 1 draws glyph 2, CID 2 glyph 1, and CID 3 is past the map.
     assert_eq!(mapped.char_box(1), Some(rect(20.0, -199.0, 480.0, 568.0)));
     assert_eq!(mapped.char_box(2), Some(rect(0.0, 0.0, 600.0, 761.0)));
@@ -4301,7 +4301,7 @@ fn a_program_is_charged_to_the_budget() {
     pdf.objects.insert(descendant, dictionary.into());
     let mut budget = bytes(usize::MAX);
     Font::read(&pdf, &cid, &mut budget, &mut ()).unwrap();
-    let charged = budget.bytes_used();
+    let charged = budget.memory_used();
     assert!(charged > program + len, "{charged}");
     let mut budget = bytes(charged - 1);
     assert!(out(Font::read(&pdf, &cid, &mut budget, &mut ()).err()));
@@ -4759,7 +4759,7 @@ fn a_cid_font_s_outlines_are_charged_as_they_re_shown() {
     cid.charge_outlines(s, |glyph| first.insert(glyph), &mut budget)
         .unwrap();
     assert_eq!(first.len(), 2);
-    let spent = budget.bytes_used();
+    let spent = budget.memory_used();
     assert!(spent > 0);
     let mut budget = bytes(spent - 1);
     let mut first = std::collections::HashSet::new();
@@ -4771,7 +4771,7 @@ fn a_cid_font_s_outlines_are_charged_as_they_re_shown() {
     let mut budget = bytes(usize::MAX);
     cid.charge_outlines(b"\xFF\xFF", |_| true, &mut budget)
         .unwrap();
-    assert_eq!(budget.bytes_used(), crate::font::DRAWN);
+    assert_eq!(budget.memory_used(), crate::font::DRAWN);
     let pt = program_font(&f, "PT", true);
     let mut budget = bytes(0);
     assert_eq!(pt.charge_outlines(b"Ag", |_| true, &mut budget), Ok(()));
@@ -5542,12 +5542,12 @@ mod reading {
         let reading = Reading::open(&file[..], &Options::DEFAULT).unwrap();
         let mut budget = bytes(PLAIN.len());
         let font = font_of_reading(&reading, &mut budget, &mut Vec::new()).unwrap();
-        assert_eq!(budget.bytes_remaining(), 0);
+        assert_eq!(budget.memory_remaining(), 0);
         assert_eq!(font.code_text(0x41).as_deref(), Some("A"));
         let mut budget = bytes(PLAIN.len() - 1);
         let font = font_of_reading(&reading, &mut budget, &mut Vec::new());
         assert!(out(font.err()));
-        assert_eq!(budget.bytes_remaining(), PLAIN.len() - 1);
+        assert_eq!(budget.memory_remaining(), PLAIN.len() - 1);
 
         let with = WithReading::new(&file[..], &Options::DEFAULT).unwrap();
         let dict = (&with).resolve(ObjectId::new(1, 0)).unwrap().unwrap();
@@ -5555,11 +5555,11 @@ mod reading {
         let read = |budget: &mut Budget| Font::read(&with, dict, budget, &mut Vec::new());
         let mut budget = bytes(PLAIN.len());
         let font = read(&mut budget).unwrap();
-        assert_eq!(budget.bytes_remaining(), 0);
+        assert_eq!(budget.memory_remaining(), 0);
         assert_eq!(font.code_text(0x41).as_deref(), Some("A"));
         let mut budget = bytes(PLAIN.len() - 1);
         assert!(out(read(&mut budget).err()));
-        assert_eq!(budget.bytes_remaining(), PLAIN.len() - 1);
+        assert_eq!(budget.memory_remaining(), PLAIN.len() - 1);
     }
 
     /// A `/ToUnicode` whose data decodes to nothing, or is through a filter the reader
@@ -5583,7 +5583,7 @@ mod reading {
             let font = font_of_reading(&reading, &mut budget, &mut told);
             let told: Vec<Fault> = told.into_iter().map(|(_, fault)| fault).collect();
             let text = font.map(|font| font.code_text(0x41).map(Cow::into_owned));
-            (text, budget.bytes_remaining(), told)
+            (text, budget.memory_remaining(), told)
         };
         let [nothing, unfiltered, capped] = to_unicode;
         for (dict, data) in [(nothing, &b"zz"[..]), (unfiltered, b"data")] {
@@ -5622,7 +5622,7 @@ mod reading {
             (unreadable_font.id, unreadable_font.why),
             (ObjectId::new(2, 0), Why::Locked)
         );
-        assert_eq!(budget.bytes_remaining(), 100);
+        assert_eq!(budget.memory_remaining(), 100);
 
         let mut options = Options::DEFAULT;
         options.passwords = &[Password("user")];
@@ -5676,7 +5676,7 @@ mod reading {
             matches!(&font, Err(Error::Unreadable(u)) if u.why == Why::Source),
             "{font:?}"
         );
-        assert_eq!(budget.bytes_remaining(), 100);
+        assert_eq!(budget.memory_remaining(), 100);
         fail(false);
         let font = font_of_reading(&reading, &mut budget, &mut Vec::new()).unwrap();
         assert_eq!(font.code_text(0x41).as_deref(), Some("A"));

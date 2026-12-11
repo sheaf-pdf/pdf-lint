@@ -73,7 +73,7 @@ fn each_message_is_one_line_its_quotes_escaped_and_cut() {
     let unreadable = Unreadable::new(form, Why::Locked, "4 0 R doesn't read");
     let exhausted = Bounds::DEFAULT
         .budget()
-        .charge_bytes(usize::MAX)
+        .charge_memory(usize::MAX)
         .unwrap_err();
     let errors = [
         Error::Content {

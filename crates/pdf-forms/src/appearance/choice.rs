@@ -198,7 +198,7 @@ pub fn combo_box<F: FontSet + ?Sized>(
     font: &F,
     budget: &mut Budget,
 ) -> Result<Appearance, Unmade> {
-    budget.charge_bytes(field.text.len())?;
+    budget.charge_memory(field.text.len())?;
     let (bbox, matrix) = frame::placed(look)?;
     if da.font_size.is_some_and(|s| !s.is_finite()) || !frame::finite_color(da.color) {
         return Err(Unmade::NotFinite);
@@ -372,7 +372,7 @@ pub fn list_box<S: AsRef<str>, F: FontSet + ?Sized>(
 ) -> Result<Appearance, Unmade> {
     let shown = field.labels.get(field.top..).unwrap_or_default();
     budget.charge_work(shown.len() as u64)?;
-    budget.charge_bytes(
+    budget.charge_memory(
         (shown.iter()).fold(0, |n: usize, label| n.saturating_add(label.as_ref().len())),
     )?;
     let (bbox, matrix) = frame::placed(look)?;

@@ -901,7 +901,7 @@ fn a_page_and_a_made_field_in_one_font_render_alike_whatever_the_sink() {
         };
         (
             drawn.map_err(|error| error.to_string()),
-            budget.bytes_used(),
+            budget.memory_used(),
             faults.len(),
         )
     };
@@ -2614,7 +2614,7 @@ fn approximated_summary_faults_font_query_dedup_and_scene_limits() {
         let mut budget = Bounds::DEFAULT.with_memory(memory).budget();
         Renderer::new(&opts)
             .render_page(&tile_reading, Some(tile_cat), tile_page, &mut budget)
-            .map(|drawn| (drawn, budget.bytes_used()))
+            .map(|drawn| (drawn, budget.memory_used()))
     };
     let ((kept_pix, kept_sum), used) = render(Bounds::DEFAULT.memory).unwrap();
     assert_eq!(kept_sum.patterns_drawn, 1);
@@ -2638,7 +2638,7 @@ fn approximated_summary_faults_font_query_dedup_and_scene_limits() {
     assert!(draws < keeps);
     assert!(matches!(
         render(draws - 1),
-        Err(Error::Budget(BudgetExhausted::Bytes { .. }))
+        Err(Error::Budget(BudgetExhausted::Memory { .. }))
     ));
 }
 
@@ -2740,7 +2740,7 @@ fn a_patterns_cell_is_drawn_at_tile_side_and_charged_to_memory() {
     let mut budget = Bounds::DEFAULT.with_memory(8 << 20).budget();
     assert!(matches!(
         render_spending(&big, 64, &mut budget),
-        Err(Error::Budget(BudgetExhausted::Bytes {
+        Err(Error::Budget(BudgetExhausted::Memory {
             requested: 16_777_216,
             ..
         }))
@@ -2788,7 +2788,7 @@ fn a_soft_masks_layer_is_charged_to_memory() {
     let mut budget = Bounds::DEFAULT.with_memory(1 << 20).budget();
     assert!(matches!(
         render_spending(&pdf, 600, &mut budget),
-        Err(Error::Budget(BudgetExhausted::Bytes {
+        Err(Error::Budget(BudgetExhausted::Memory {
             requested: 1_440_000,
             ..
         }))
@@ -3068,7 +3068,7 @@ fn output_intents_are_looked_through_as_far_as_output_intents() {
             &mut budget,
         )
         .unwrap();
-        budget.bytes_used()
+        budget.memory_used()
     };
     let last = pdf_raster::pdf_color::OUTPUT_INTENTS;
     let none = used(None);
@@ -3652,7 +3652,7 @@ fn a_fan_out_of_one_pixel_fills_and_strokes_stops_on_the_renders_memory() {
         assert!(
             matches!(
                 err,
-                Error::Budget(BudgetExhausted::Bytes { limit: MEMORY, .. })
+                Error::Budget(BudgetExhausted::Memory { limit: MEMORY, .. })
             ),
             "{err:?}"
         );
@@ -3713,11 +3713,11 @@ fn the_outlines_text_holds_at_once_are_charged_to_memory() {
     let clip = one_page(64, &clip, resources(), Vec::new());
     let mut roomy = Budget::default();
     render_spending(&clip, 64, &mut roomy).unwrap();
-    assert!(roomy.bytes_used() > 1 << 20, "{}", roomy.bytes_used());
+    assert!(roomy.memory_used() > 1 << 20, "{}", roomy.memory_used());
     let mut budget = Bounds::DEFAULT.with_memory(1 << 20).budget();
     let err = render_spending(&clip, 64, &mut budget).unwrap_err();
     assert!(
-        matches!(err, Error::Budget(BudgetExhausted::Bytes { .. })),
+        matches!(err, Error::Budget(BudgetExhausted::Memory { .. })),
         "{err:?}"
     );
 
@@ -3729,7 +3729,7 @@ fn the_outlines_text_holds_at_once_are_charged_to_memory() {
     let strings = one_page(64, &strings, resources(), Vec::new());
     let mut budget = Bounds::DEFAULT.with_memory(1 << 20).budget();
     render_spending(&strings, 64, &mut budget).unwrap();
-    assert!(budget.bytes_used() < 1 << 18, "{}", budget.bytes_used());
+    assert!(budget.memory_used() < 1 << 18, "{}", budget.memory_used());
 
     // A clip's outlines are let go as its text object ends.
     let mut clips = Vec::new();
@@ -3739,7 +3739,7 @@ fn the_outlines_text_holds_at_once_are_charged_to_memory() {
     let clips = one_page(64, &clips, resources(), Vec::new());
     let mut budget = Bounds::DEFAULT.with_memory(1 << 20).budget();
     render_spending(&clips, 64, &mut budget).unwrap();
-    assert!(budget.bytes_used() < 1 << 18, "{}", budget.bytes_used());
+    assert!(budget.memory_used() < 1 << 18, "{}", budget.memory_used());
 }
 
 /// Transparency groups nest `LAYER_DEPTH` deep, and one more stops the

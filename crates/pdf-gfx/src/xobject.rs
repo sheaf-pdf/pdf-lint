@@ -370,11 +370,11 @@ impl<'o> XObject<'o> {
         // the other, the form alone is refused, as a stream past a cap.
         let limit = budget.stream_limit();
         let past = |budget: &Budget, unreadable: Option<Unreadable>| {
-            if budget.bytes_remaining() <= budget.stream_bytes() {
-                Error::Budget(BudgetExhausted::Bytes {
-                    used: budget.bytes_used(),
-                    requested: budget.bytes_remaining().saturating_add(1),
-                    limit: budget.bytes_limit(),
+            if budget.memory_remaining() <= budget.stream_bytes() {
+                Error::Budget(BudgetExhausted::Memory {
+                    used: budget.memory_used(),
+                    requested: budget.memory_remaining().saturating_add(1),
+                    limit: budget.memory_limit(),
                 })
             } else {
                 Error::FormStream {
@@ -392,7 +392,7 @@ impl<'o> XObject<'o> {
         let decoded = match reader.objects.decoded(id, limit) {
             Ok(d) if d.len() > limit => return Err(past(budget, None)),
             Ok(d) => {
-                budget.charge_bytes(d.len())?;
+                budget.charge_memory(d.len())?;
                 d.into_owned()
             }
             Err(unreadable) if unreadable.why == Why::Limit => {

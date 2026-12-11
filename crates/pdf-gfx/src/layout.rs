@@ -498,7 +498,7 @@ impl TextPage {
                 // as a glyph's work is spent, so that what a page's forms make
                 // it keep is bounded by the budget too.
                 let kept = raw[before..].iter().map(RawCluster::kept).sum();
-                if let Err(exhausted) = ev.budget.charge_bytes(kept) {
+                if let Err(exhausted) = ev.budget.charge_memory(kept) {
                     ran_out = Some(exhausted);
                     return ControlFlow::Break(());
                 }
@@ -512,7 +512,7 @@ impl TextPage {
         if let Some(pend) = pending_actual.take() {
             let before = raw.len();
             flush_actual(pend, &mut raw);
-            budget.charge_bytes(raw[before..].iter().map(RawCluster::kept).sum())?;
+            budget.charge_memory(raw[before..].iter().map(RawCluster::kept).sum())?;
         }
 
         Ok(assemble_page(raw, opts, summary, budget)?)
@@ -1083,7 +1083,7 @@ fn assemble_page(
 
     // 1. Partition clusters into sequential lines (preserving stream block order
     //    while merging runs that share the same baseline).
-    budget.charge_bytes(raw.len().saturating_mul(size_of::<RawCluster>()))?;
+    budget.charge_memory(raw.len().saturating_mul(size_of::<RawCluster>()))?;
     let mut line_works: Vec<LineWork> = Vec::new();
     for cluster in raw {
         let join_current = line_works.last().is_some_and(|line| {
@@ -1101,7 +1101,7 @@ fn assemble_page(
         if join_current {
             line_works.last_mut().unwrap().clusters.push(cluster);
         } else {
-            budget.charge_bytes(size_of::<LineWork>())?;
+            budget.charge_memory(size_of::<LineWork>())?;
             let dir = cluster.dir;
             let norm = Point::new(-dir.y, dir.x);
             line_works.push(LineWork {
@@ -1129,7 +1129,7 @@ fn assemble_page(
 
         for cluster in lw.clusters {
             let made = cluster.text.chars().count().saturating_add(1);
-            budget.charge_bytes(made.saturating_mul(size_of::<PageChar>()))?;
+            budget.charge_memory(made.saturating_mul(size_of::<PageChar>()))?;
             let cur_op_id = match prev_end {
                 Some((_, _, ref last_op, last_id)) if *last_op == cluster.op => last_id,
                 _ => {
@@ -1260,7 +1260,7 @@ fn assemble_page(
         }
 
         if !line_chars.is_empty() {
-            budget.charge_bytes(size_of::<(Point, Point, Vec<PageChar>)>())?;
+            budget.charge_memory(size_of::<(Point, Point, Vec<PageChar>)>())?;
             let line_origin = line_chars[0].origin;
             expanded_lines.push((line_origin, lw.dir, line_chars));
         }
@@ -1313,7 +1313,7 @@ fn assemble_page(
         .saturating_mul(size_of::<PageChar>())
         .saturating_add(text_bytes)
         .saturating_add(expanded_lines.len().saturating_mul(size_of::<TextLine>()));
-    budget.charge_bytes(page_bytes)?;
+    budget.charge_memory(page_bytes)?;
     let mut text = String::with_capacity(total_chars);
     let mut chars = Vec::with_capacity(total_chars);
     let mut lines = Vec::with_capacity(expanded_lines.len());

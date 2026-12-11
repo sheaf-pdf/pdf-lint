@@ -56,7 +56,7 @@ where
                     Ok(bytes) => bytes,
                     Err(u)
                         if u.why == Why::Limit
-                            && budget.bytes_remaining() <= budget.stream_bytes() =>
+                            && budget.memory_remaining() <= budget.stream_bytes() =>
                     {
                         return Err(past_stream(budget));
                     }
@@ -836,14 +836,14 @@ mod tests {
             validate_jbig2_segments(&seg, false, &fitting, &mut state),
             Ok(())
         );
-        assert_eq!(fitting.bytes_used(), 0);
+        assert_eq!(fitting.memory_used(), 0);
 
         // A byte less and the budget runs out.
         let short = Bounds::DEFAULT.with_memory(2047).budget();
         let mut state = Jbig2PrecheckState::default();
         assert_eq!(
             validate_jbig2_segments(&seg, false, &short, &mut state),
-            Err(Error::Budget(BudgetExhausted::Bytes {
+            Err(Error::Budget(BudgetExhausted::Memory {
                 used: 0,
                 requested: 2048,
                 limit: 2047,
@@ -910,7 +910,7 @@ mod tests {
         let budget = Bounds::DEFAULT.with_memory(1000).budget();
         assert_eq!(
             validate_jbig2_segments(&pat, false, &budget, &mut state),
-            Err(Error::Budget(BudgetExhausted::Bytes {
+            Err(Error::Budget(BudgetExhausted::Memory {
                 used: 0,
                 requested: 1024,
                 limit: 1000,

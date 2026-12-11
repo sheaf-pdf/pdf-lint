@@ -746,7 +746,7 @@ impl Font {
         }
         let mut read = read?;
         read.id = font_id;
-        read.cost = left.bytes_used() - budget.bytes_used();
+        read.cost = left.memory_used() - budget.memory_used();
         read.work = left.work_used() - budget.work_used();
         read.cut = reader.cut();
         read.extent = read.extent_of_metrics();
@@ -1196,7 +1196,7 @@ impl Font {
             };
             let (glyph, _, cost) = glyphs.drawn(cid);
             if first(glyph) {
-                budget.charge_bytes(cost.saturating_add(DRAWN))?;
+                budget.charge_memory(cost.saturating_add(DRAWN))?;
             }
         }
         Ok(())
@@ -1881,7 +1881,7 @@ where
     };
     let outlines = match map {
         Some(map) => {
-            budget.charge_bytes(map.cost)?;
+            budget.charge_memory(map.cost)?;
             decoder.take_own_text(map.text);
             let glyphs = if keep_simple_face {
                 read_face.map(|face| Box::new(SimpleGlyphs::new(face, map.gids)))
@@ -2512,7 +2512,7 @@ where
             };
             let (a, g) = (drawn(b'A'), drawn(b'g'));
             let cost = [a, g].iter().flatten().map(|&(_, cost)| cost).sum();
-            budget.charge_bytes(cost)?;
+            budget.charge_memory(cost)?;
             let found = |d: Option<(Option<GlyphBox>, usize)>| d.and_then(|(found, _)| found);
             ProgramHeights::of(glyphs.face(), found(a), found(g))
         }
