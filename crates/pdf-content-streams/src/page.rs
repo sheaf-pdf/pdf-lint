@@ -545,13 +545,49 @@ impl Join {
         id: ObjectId,
     ) -> Result<(), Pushed<Unreadable>> {
         match self.push_from(streams, id) {
-            Err(Pushed::Decode(e)) if e.goes_without() => {
-                self.push(&[]).map_err(Pushed::TooLarge)?;
-                self.undecoded.push(e);
-                Ok(())
-            }
+            Err(Pushed::Decode(e)) => self.push_without(e),
             pushed => pushed,
         }
+    }
+
+    /// A stream of no data in place of one that doesn't read for the file's
+    /// own reason, damaged or through filters the reader doesn't take
+    /// ([`Unreadable::goes_without`]), and why kept
+    /// ([`Concat::undecoded`]), as [`Join::push_or_empty`] keeps a stream
+    /// whose data doesn't decode so: for a reader of [`contents`] that goes
+    /// without an element whose own object doesn't read so, an object in an
+    /// object stream through a filter it doesn't take, as it goes without a
+    /// stream's data.
+    ///
+    /// ```
+    /// use pdf_content_streams::pdf_objects::limits::Bounds;
+    /// use pdf_content_streams::pdf_objects::{ObjectId, Unreadable, Why};
+    /// use pdf_content_streams::{Join, Pushed};
+    ///
+    /// let mut join = Join::new(&Bounds::DEFAULT);
+    /// join.push(b"0 0 m").unwrap();
+    /// let filtered = Unreadable::new(ObjectId::new(5, 0), Why::Filter, "its object stream isn't read");
+    /// join.push_without(filtered).unwrap();
+    /// // A reason that's the caller's is given back.
+    /// let locked = Unreadable::new(ObjectId::new(6, 0), Why::Locked, "no password");
+    /// assert!(matches!(join.push_without(locked), Err(Pushed::Decode(e)) if e.why == Why::Locked));
+    /// let page = join.finish();
+    /// assert_eq!((page.bytes(), page.stream_count()), (&b"0 0 m "[..], 2));
+    /// assert_eq!(page.undecoded()[0].id, ObjectId::new(5, 0));
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`Pushed::Decode`] with `unreadable` where it doesn't read for the
+    /// reader's own reason, nothing pushed; [`Pushed::TooLarge`] where the
+    /// space before the stream of no data is past the cap.
+    pub fn push_without(&mut self, unreadable: Unreadable) -> Result<(), Pushed<Unreadable>> {
+        if !unreadable.goes_without() {
+            return Err(Pushed::Decode(unreadable));
+        }
+        self.push(&[]).map_err(Pushed::TooLarge)?;
+        self.undecoded.push(unreadable);
+        Ok(())
     }
 
     /// A page's `/Contents` added, as PDFium reads it, as of chromium/8152:

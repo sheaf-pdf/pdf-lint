@@ -236,20 +236,20 @@ where
         Err(e) => return Err(e.into()),
     };
 
-    // The group is a Form XObject, placed and clipped by its header as a form
+    // The group is a Form XObject, placed and clipped by its frame as a form
     // a `Do` draws is, by the render's rules: PDFium reads the two through the
-    // same accessors. What the file damaged in it is none, untold, as before.
-    let header = FormHeader::read(objects, dict, opts.rules)?;
+    // same accessors. What the file damaged in it is none, untold, as before;
+    // its `/Resources` are read as they were, where its content is drawn.
+    let (form_matrix, form_bbox) = FormHeader::read_frame(objects, dict, opts.rules)?;
     let smask_ctm = params.map_or(Matrix::IDENTITY, |p| p.ctm);
     // ISO 32000-2 §11.6.5.1: the soft-mask transparency group's coordinate
     // space maps via its `/Matrix` into the user space active when `gs` set the
     // soft mask (`smask_ctm`), then onto device pixels (`page_to_device`).
-    let mask_transform = header.matrix.then(smask_ctm).then(page_to_device);
+    let mask_transform = form_matrix.then(smask_ctm).then(page_to_device);
     if !mask_transform.is_finite() || mask_transform.determinant() == 0.0 {
         return Ok(None);
     }
 
-    let form_bbox = header.bbox;
     let form_res = dict.get(b"Resources");
     let group_meta = TransparencyGroup::from_dict(objects, dict)?;
     let backdrop = params

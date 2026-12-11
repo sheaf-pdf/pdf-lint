@@ -50,8 +50,9 @@
 //!     `FormHeader::read` by PDFium's rules over its stream's dictionary reads,
 //!     and gives the matrix, box and `/OC` the interpretation shows it by; its
 //!     group is what `TransparencyGroup::from_dict` reads, or why that
-//!     didn't; and by either rules the header reads the same whatever its
-//!     sink.
+//!     didn't; by either rules the header reads the same whatever its sink;
+//!     and `FormHeader::read_frame` reads its matrix and box, or where the
+//!     header fails, fails the same or reads, the failure being past them.
 
 use std::collections::BTreeMap;
 use std::ops::ControlFlow;
@@ -317,8 +318,11 @@ pub fn check(data: &[u8]) {
 /// Holds the header of the form an interpretation shows as `shown`, drawn
 /// under `ctm`, read alone, to what's shown: its matrix, box and `/OC` by
 /// PDFium's rules, which reads where the interpretation read it; its group
-/// what [`TransparencyGroup::from_dict`] reads, or why that didn't; and by
-/// either rules the same header whatever its sink, each fault one line.
+/// what [`TransparencyGroup::from_dict`] reads, or why that didn't; by
+/// either rules the same header whatever its sink, each fault one line; and
+/// its frame ([`FormHeader::read_frame`]) the header's matrix and box, or
+/// where the header fails, the same failure or, the failure being past the
+/// frame, read.
 fn check_form_header<'o, R: Resolve<'o> + Copy>(objects: R, shown: &FormUse<'_>, ctm: Matrix) {
     let form = objects.resolve(shown.form).ok().flatten();
     let form = form.and_then(Object::as_stream);
@@ -327,6 +331,11 @@ fn check_form_header<'o, R: Resolve<'o> + Copy>(objects: R, shown: &FormUse<'_>,
         let mut told = Vec::new();
         let header = FormHeader::read_with(objects, dict, rules, &mut told);
         assert_eq!(FormHeader::read(objects, dict, rules), header);
+        let frame = FormHeader::read_frame(objects, dict, rules);
+        match &header {
+            Ok(header) => assert_eq!(frame, Ok((header.matrix, header.bbox))),
+            Err(unreadable) => assert!(frame.is_ok() || frame == Err(unreadable.clone())),
+        }
         for (_, fault) in &told {
             one_line(&fault.to_string());
         }

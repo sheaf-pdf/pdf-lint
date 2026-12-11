@@ -317,12 +317,13 @@ pub fn placement_matrix(form_bbox: Rect, form_matrix: Matrix, annot_rect: Rect) 
     a.is_finite().then_some(a)
 }
 
-/// Reads an appearance Form XObject stream's header as `rules` read it
-/// (pdf-gfx's [`FormHeader`], the reader a `Do` draws the form by, so an
-/// appearance is placed by the box and matrix it's drawn by) and computes its
-/// [`placement_matrix`] onto `annot_rect`: the `/BBox`, its corners in order,
-/// the `/Matrix` (`IDENTITY` where there's none that reads), and the
-/// placement.
+/// Reads an appearance Form XObject stream's frame as `rules` read it
+/// (pdf-gfx's [`FormHeader::read_frame`], the reader a `Do` draws the form
+/// by, so an appearance is placed by the box and matrix it's drawn by) and
+/// computes its [`placement_matrix`] onto `annot_rect`: the `/BBox`, its
+/// corners in order, the `/Matrix` (`IDENTITY` where there's none that
+/// reads), and the placement. Nothing else of the form is read, its
+/// `/Resources` among them.
 ///
 /// Returns `None`, the appearance not placed, where `stream_id` names no
 /// stream, the stream has no `/BBox` that reads as one, or the box as the
@@ -359,12 +360,12 @@ pub fn stream_placement_matrix<'o, R: Resolve<'o>>(
     let Some(stream) = obj.as_stream() else {
         return Ok(None);
     };
-    let header = FormHeader::read(objects, &stream.dict, rules)?;
-    let Some(bbox) = header.bbox else {
+    let (matrix, bbox) = FormHeader::read_frame(objects, &stream.dict, rules)?;
+    let Some(bbox) = bbox else {
         return Ok(None);
     };
-    let Some(place) = placement_matrix(bbox, header.matrix, annot_rect) else {
+    let Some(place) = placement_matrix(bbox, matrix, annot_rect) else {
         return Ok(None);
     };
-    Ok(Some((bbox, header.matrix, place)))
+    Ok(Some((bbox, matrix, place)))
 }

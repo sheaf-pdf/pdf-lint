@@ -273,6 +273,35 @@ impl<'o> FormHeader<'o> {
             None => Ok(header),
         }
     }
+
+    /// The form's frame alone, `/Matrix` and `/BBox`, read from its stream's
+    /// dictionary `form` as [`FormHeader::read`] reads them and given as its
+    /// [`matrix`](Self::matrix) and [`bbox`](Self::bbox) are, telling
+    /// nothing: for a caller that places a form or clips by it and reads
+    /// what it draws with itself, or nothing of it, as an annotation's
+    /// appearance is placed on its rectangle and a soft mask's group is
+    /// placed before it's known to show. Nothing else of the header is read,
+    /// so a `/Resources` that doesn't read for the caller's reason, which
+    /// fails [`FormHeader::read`], doesn't fail this.
+    ///
+    /// # Errors
+    ///
+    /// Where an object of the matrix or the box doesn't read for a reason
+    /// that's the caller's, as the read triage has it
+    /// ([`Unreadable::triage`]).
+    pub fn read_frame<R: Resolve<'o>>(
+        objects: R,
+        form: &'o Dict,
+        rules: Rules,
+    ) -> Result<(Matrix, Option<Rect>), Unreadable> {
+        let mut quiet = ();
+        let reader = ObjReader::new(objects, &mut quiet);
+        let frame = form_frame(&reader, form, rules);
+        match reader.take_failure() {
+            Some(unreadable) => Err(unreadable),
+            None => Ok(frame),
+        }
+    }
 }
 
 /// A form's header read through `reader`, which is told what the file
@@ -284,31 +313,44 @@ fn form_header<'o, O: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     dict: &'o Dict,
     rules: Rules,
 ) -> FormHeader<'o> {
-    // PDFium's reading, and any other's as ISO 32000-2 has it.
-    let (matrix, bbox, resources) = if matches!(rules, Rules::Pdfium) {
-        let matrix = form_matrix(reader, dict);
-        let bbox = dict_array4(reader, dict, b"BBox");
-        let resources = dict
-            .get(b"Resources")
-            .filter(|r| reader.plain_dict_of(r).is_some());
-        (matrix, bbox, resources)
-    } else {
-        let matrix = numbers(reader, dict, b"Matrix").map(Matrix::from_array);
-        let bbox = numbers(reader, dict, b"BBox");
-        // A dictionary, not a stream's.
-        let resources = dict.get(b"Resources").filter(|r| {
+    let (matrix, bbox) = form_frame(reader, dict, rules);
+    // A dictionary, not a stream's: by PDFium's reading through one
+    // reference, by any other's a chain followed to it.
+    let resources = dict.get(b"Resources").filter(|r| {
+        if matches!(rules, Rules::Pdfium) {
+            reader.plain_dict_of(r).is_some()
+        } else {
             reader
                 .followed(r)
                 .is_some_and(|named| matches!(named.value(), Value::Dict(_)))
-        });
-        (matrix.unwrap_or(Matrix::IDENTITY), bbox, resources)
-    };
+        }
+    });
     FormHeader {
         matrix,
-        bbox: bbox.map(|[a, b, c, d]| Rect::new(a, b, c, d)),
+        bbox,
         resources,
         oc: dict.get(b"OC").and_then(Object::as_reference),
     }
+}
+
+/// A form's `/Matrix` and `/BBox` read through `reader`, in that order: the
+/// header's first reads ([`form_header`]), and the whole of
+/// [`FormHeader::read_frame`]'s.
+fn form_frame<'o, O: Resolve<'o>, S: Sink<Fault> + ?Sized>(
+    reader: &ObjReader<'_, O, S>,
+    dict: &'o Dict,
+    rules: Rules,
+) -> (Matrix, Option<Rect>) {
+    // PDFium's reading, and any other's as ISO 32000-2 has it.
+    let (matrix, bbox) = if matches!(rules, Rules::Pdfium) {
+        let matrix = form_matrix(reader, dict);
+        (matrix, dict_array4(reader, dict, b"BBox"))
+    } else {
+        let matrix = numbers(reader, dict, b"Matrix").map(Matrix::from_array);
+        let bbox = numbers(reader, dict, b"BBox");
+        (matrix.unwrap_or(Matrix::IDENTITY), bbox)
+    };
+    (matrix, bbox.map(|[a, b, c, d]| Rect::new(a, b, c, d)))
 }
 
 /// `dict`'s `key` as ISO 32000-2 has an array of `N` numbers: exactly `N`,

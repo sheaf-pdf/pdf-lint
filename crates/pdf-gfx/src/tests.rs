@@ -6451,6 +6451,8 @@ fn a_forms_matrix_and_box_are_read_by_each_rules() {
         let read = |rules, told: &mut Vec<_>| {
             let header = FormHeader::read_with(&unread, &form, rules, told).unwrap();
             assert_eq!(header.bbox, None);
+            let frame = FormHeader::read_frame(&unread, &form, rules);
+            assert_eq!(frame, Ok((header.matrix, header.bbox)));
             header.matrix
         };
         let read = (read(Rules::Pdfium, &mut told), read(Rules::Iso, &mut told));
@@ -6503,6 +6505,8 @@ fn a_forms_matrix_and_box_are_read_by_each_rules() {
         let read = |rules, told: &mut Vec<_>| {
             let header = FormHeader::read_with(&unread, &form, rules, told).unwrap();
             assert_eq!(header.matrix, Matrix::IDENTITY);
+            let frame = FormHeader::read_frame(&unread, &form, rules);
+            assert_eq!(frame, Ok((header.matrix, header.bbox)));
             header.bbox
         };
         let read = (read(Rules::Pdfium, &mut told), read(Rules::Iso, &mut told));
@@ -6563,5 +6567,66 @@ fn a_forms_matrix_and_box_are_read_by_each_rules() {
     for rules in [Rules::Pdfium, Rules::Iso] {
         let header = FormHeader::read(&unread, &form, rules).unwrap();
         assert_eq!(header.oc, Some(ObjectId::new(29, 0)));
+    }
+}
+
+/// A form's frame, its `/Matrix` and `/BBox`, is read without its
+/// `/Resources`: where those don't read for the caller's reason the header
+/// fails and the frame doesn't, by either rules. Where the matrix or the box
+/// doesn't read so, both fail alike; where the file damaged it, both read it
+/// as none.
+#[test]
+fn a_forms_frame_is_read_without_its_resources() {
+    let (matrix_id, resources_id) = (ObjectId::new(20, 0), ObjectId::new(21, 0));
+    let form = dict! {
+        "BBox" => whole_numbers(&[0, 0, 20, 10]),
+        "Matrix" => Object::from(matrix_id),
+        "Resources" => Object::from(resources_id),
+    };
+    let mut objects = BTreeMap::new();
+    objects.insert(matrix_id, whole_numbers(&[2, 0, 0, 2, 0, 0]));
+    objects.insert(resources_id, Object::from(dict! {}));
+    let whole = (
+        Matrix::new(2.0, 0.0, 0.0, 2.0, 0.0, 0.0),
+        Some(Rect::new(0.0, 0.0, 20.0, 10.0)),
+    );
+    let failing = |at: ObjectId, why| Unread {
+        objects: objects.clone(),
+        failing: vec![(at, why)],
+    };
+    let why_of = |read: Result<_, Unreadable>| read.map_err(|e| (e.id, e.why));
+    for rules in [Rules::Pdfium, Rules::Iso] {
+        for why in [
+            Why::Damaged,
+            Why::Limit,
+            Why::Bounds,
+            Why::Capped,
+            Why::Locked,
+            Why::Source,
+            Why::Filter,
+            Why::Detached,
+        ] {
+            // `/Resources` doesn't read: the frame is read whole.
+            let unread = failing(resources_id, why);
+            let header = FormHeader::read(&unread, &form, rules);
+            assert_eq!(FormHeader::read_frame(&unread, &form, rules), Ok(whole));
+            if why == Why::Damaged {
+                assert_eq!(header.map(|h| h.resources), Ok(None));
+            } else {
+                assert_eq!(why_of(header.map(|_| ())), Err((resources_id, why)));
+            }
+            // `/Matrix` doesn't read: the two alike.
+            let unread = failing(matrix_id, why);
+            let header = FormHeader::read(&unread, &form, rules);
+            let frame = FormHeader::read_frame(&unread, &form, rules);
+            if why == Why::Damaged {
+                let unturned = (Matrix::IDENTITY, whole.1);
+                assert_eq!(frame, Ok(unturned));
+                assert_eq!(header.map(|h| (h.matrix, h.bbox)), Ok(unturned));
+            } else {
+                assert_eq!(why_of(frame.map(|_| ())), Err((matrix_id, why)));
+                assert_eq!(why_of(header.map(|_| ())), Err((matrix_id, why)));
+            }
+        }
     }
 }

@@ -36,12 +36,12 @@
 //!    synthesizer succeeds, keeping the font for the form's default resources
 //!    (`BuiltAnnot::da_font`) where the defaults keep none, and in a font that
 //!    can't draw the text the error leaves nothing built.
-//! 10. An appearance is placed by its form's header: what
+//! 10. An appearance is placed by its form's frame: what
 //!     `stream_placement_matrix` gives is the box and matrix
-//!     `pdf_gfx::FormHeader::read` reads of the stream by the same rules, and
-//!     `placement_matrix` of them, finite and of a box with a width and a
-//!     height; none where the header has no box or that gives none; and an
-//!     error only where the header's read is one.
+//!     `pdf_gfx::FormHeader::read_frame` reads of the stream by the same
+//!     rules, and `placement_matrix` of them, finite and of a box with a
+//!     width and a height; none where the frame has no box or that gives
+//!     none; and an error only where the frame's read is one.
 //! 11. Each flattening plan, and each redaction built from what was read,
 //!     written into an overlay of the file on the page (`FlattenPlan::apply`,
 //!     `BuiltAnnot::apply`) is written as it says: the page's `/Annots` are
@@ -608,11 +608,11 @@ pub fn over<'o, R: Resolve<'o> + Copy>(objects: R, trailer: &'o Dict) {
 }
 
 /// What [`stream_placement_matrix`] gives the appearance stream `stream` on
-/// `rect` by `rules` is its form's header's
-/// ([`FormHeader::read`](pdf_gfx::FormHeader::read), the reader the form is
-/// drawn by): the header's box and matrix and [`placement_matrix`] of them,
-/// which is finite; none where the header has no box or they give no
-/// placement; and an error exactly where the header's read is one, the same.
+/// `rect` by `rules` is its form's frame's
+/// ([`FormHeader::read_frame`](pdf_gfx::FormHeader::read_frame), the box and
+/// matrix the form is drawn by): its box and matrix and [`placement_matrix`]
+/// of them, which is finite; none where it has no box or they give no
+/// placement; and an error exactly where the frame's read is one, the same.
 /// Nothing is held of a stream reached through a chain of references, or not
 /// at all.
 fn placed_by_its_header<'o, R: Resolve<'o> + Copy>(
@@ -626,17 +626,17 @@ fn placed_by_its_header<'o, R: Resolve<'o> + Copy>(
     let Some(form) = form.and_then(Object::as_stream) else {
         return;
     };
-    match (placed, FormHeader::read(objects, &form.dict, rules)) {
-        (Ok(placed), Ok(header)) => {
-            let by_header = header.bbox.and_then(|bbox| {
-                let place = placement_matrix(bbox, header.matrix, rect)?;
-                Some((bbox, header.matrix, place))
+    match (placed, FormHeader::read_frame(objects, &form.dict, rules)) {
+        (Ok(placed), Ok((matrix, bbox))) => {
+            let by_frame = bbox.and_then(|bbox| {
+                let place = placement_matrix(bbox, matrix, rect)?;
+                Some((bbox, matrix, place))
             });
-            assert_eq!(placed, by_header, "{rules:?}");
+            assert_eq!(placed, by_frame, "{rules:?}");
             assert!(placed.is_none_or(|(_, _, place)| place.is_finite()));
         }
-        (Err(crate::Error::Unreadable(placed)), Err(header)) => assert_eq!(placed, header),
-        (placed, header) => panic!("placed {placed:?} by the header {header:?}"),
+        (Err(crate::Error::Unreadable(placed)), Err(frame)) => assert_eq!(placed, frame),
+        (placed, frame) => panic!("placed {placed:?} by the frame {frame:?}"),
     }
 }
 

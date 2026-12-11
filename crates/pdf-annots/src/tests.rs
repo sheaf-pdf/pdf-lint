@@ -1721,6 +1721,75 @@ fn flat_annot(store: &mut Store, subtype: &str, x: i64) -> ObjectId {
     })
 }
 
+/// An appearance whose form's `/Resources` doesn't read, for any reason, is
+/// flattened as one whose do: its placement reads its box and matrix alone,
+/// and the flattening draws it by reference, reading nothing more of it.
+/// One whose box has no area isn't drawn, and the annotation still goes.
+#[test]
+fn an_appearance_whose_resources_dont_read_is_flattened() {
+    struct Failing<'s>(&'s BTreeMap<ObjectId, Object>, ObjectId, Why);
+    impl<'s> pdf_objects::Resolve<'s> for &Failing<'s> {
+        fn resolve(&self, id: ObjectId) -> Result<Option<&'s Object>, pdf_objects::Unreadable> {
+            if id == self.1 {
+                return Err(pdf_objects::Unreadable::new(id, self.2, "the resources"));
+            }
+            Ok(self.0.get(&id))
+        }
+    }
+
+    let mut store = Store::default();
+    let resources = store.put(dict! {});
+    let annot = |store: &mut Store, bbox: [i64; 4]| {
+        let ap = store.put_stream(
+            dict! {
+                "Subtype" => Object::name("Form"),
+                "BBox" => bbox.iter().map(|&n| Object::from(n)).collect::<Vec<_>>(),
+                "Resources" => Object::from(resources),
+            },
+            b"0 g 0 0 10 10 re f".to_vec(),
+        );
+        store.put(dict! {
+            "Subtype" => Object::name("Square"),
+            "Rect" => vec![Object::from(0), Object::from(0), Object::from(10), Object::from(10)],
+            "F" => AnnotFlags::PRINT.bits() as i64,
+            "AP" => dict! { "N" => ap },
+        })
+    };
+    let whole = annot(&mut store, [0, 0, 10, 10]);
+    let empty = annot(&mut store, [0, 0, 0, 0]);
+    for (annot, drawn) in [(whole, 1), (empty, 0)] {
+        let mut page = dict! { "Type" => Object::name("Page") };
+        assert!(push_page_annot(&mut page, annot));
+        for rules in [Rules::Pdfium, Rules::Iso] {
+            for why in [
+                Why::Damaged,
+                Why::Limit,
+                Why::Bounds,
+                Why::Capped,
+                Why::Locked,
+                Why::Source,
+                Why::Filter,
+                Why::Detached,
+            ] {
+                let failing = Failing(&store.objects, resources, why);
+                let plan = plan_flatten(
+                    &failing,
+                    &page,
+                    None,
+                    None,
+                    rules,
+                    FlattenOpts::DEFAULT,
+                    &mut Budget::default(),
+                )
+                .unwrap_or_else(|e| panic!("{why:?} by {rules:?}: {e:?}"));
+                assert_eq!((plan.drawn_count, plan.removed_count), (drawn, 1));
+                assert_eq!(plan.xobject_bindings.len(), drawn);
+                assert!(plan.kept_annots.is_empty());
+            }
+        }
+    }
+}
+
 #[test]
 fn flattening_keeps_redaction_marks_unless_asked() {
     let mut store = Store::default();
@@ -4354,7 +4423,8 @@ fn a_chain_of_references_is_followed_as_far_as_hops() {
 /// 0; a box of exactly four, another length an empty one, so not placed; and
 /// one reference followed, a reference to a reference not. By ISO's: six
 /// numbers and four, anything else no matrix and no box, a chain of
-/// references followed.
+/// references followed. Nothing else of the form is read: one whose
+/// `/Resources` doesn't read, for any reason, is placed.
 #[test]
 fn an_appearance_is_placed_by_the_header_its_form_is_drawn_by() {
     use pdf_gfx::FormHeader;
@@ -4475,6 +4545,16 @@ fn an_appearance_is_placed_by_the_header_its_form_is_drawn_by() {
     ];
     let plain = form(whole(), Some(r(turned)));
     let no_box = form(r(boxed), None);
+    let resources = store.put(dict! {});
+    let resourced = store.put_stream(
+        dict! {
+            "Subtype" => Object::name("Form"),
+            "BBox" => whole(),
+            "Matrix" => r(turned),
+            "Resources" => r(resources),
+        },
+        Vec::new(),
+    );
     let turn = Matrix::new(0.0, 1.0, -1.0, 0.0, 0.0, 0.0);
     for (at, (form, by_pdfium, by_iso)) in cases.into_iter().enumerate() {
         for (rules, placed) in [(Rules::Pdfium, by_pdfium), (Rules::Iso, by_iso)] {
@@ -4532,6 +4612,23 @@ fn an_appearance_is_placed_by_the_header_its_form_is_drawn_by() {
                     "{error:?}"
                 );
             }
+        }
+        // The form's `/Resources` isn't read: it's placed whatever they are.
+        for why in [
+            Why::Damaged,
+            Why::Limit,
+            Why::Bounds,
+            Why::Capped,
+            Why::Locked,
+            Why::Source,
+            Why::Filter,
+            Why::Detached,
+        ] {
+            assert_eq!(
+                through(resources, why, resourced),
+                Ok(Some(turn)),
+                "{why:?}"
+            );
         }
     }
 }

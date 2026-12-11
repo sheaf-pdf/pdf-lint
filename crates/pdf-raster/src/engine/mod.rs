@@ -409,9 +409,9 @@ pub(crate) struct Since {
 /// `unreadable` says, where it may go without one past what it may decode:
 /// where the file broke it ([`Unreadable::goes_without`]), or it's past the
 /// budget's `stream_bytes` ([`Why::Limit`]), refused alone, the rest of the
-/// page drawn. An image, a mesh's data and an output intent's profile are
-/// gone without so; any other reason is the caller's or the reader's own,
-/// and the render's [`Error::Unreadable`].
+/// page drawn. An image and a mesh's data are gone without so; any other
+/// reason is the caller's or the reader's own, and the render's
+/// [`Error::Unreadable`].
 pub(crate) fn goes_without_or_past(unreadable: &Unreadable) -> bool {
     unreadable.goes_without() || unreadable.why == Why::Limit
 }
@@ -1005,7 +1005,9 @@ where
 /// An element that's no stream is an empty one, its place kept, and untold:
 /// the file's reading tells its damage. A stream whose data the file broke,
 /// or through a filter the reader doesn't take, is an empty one too
-/// ([`Join::push_or_empty`]), told once the streams are joined, in their
+/// ([`Join::push_or_empty`]), and so is an element, or `/Contents` itself,
+/// whose own object is in an object stream through one
+/// ([`Join::push_without`]): each told once the streams are joined, in their
 /// order ([`Fault::SkippedStream`]), and the render marked approximated.
 ///
 /// # Errors
@@ -1036,14 +1038,22 @@ where
     for element in contents(objects, written) {
         check_cancelled(opts)?;
         state.work(1)?;
-        let Some(id) = element? else {
+        let (id, pushed) = match element {
+            Ok(Some(id)) => (id, join.push_or_empty(&objects, id)),
             // No stream: an empty one. Where the space before it is past the
             // cap it's passed over: the next stream is refused there by its
             // own number, and with none after it the page's content fit.
-            let _ = join.push(&[]);
-            continue;
+            Ok(None) => {
+                let _ = join.push(&[]);
+                continue;
+            }
+            // An element, or `/Contents` itself, whose object the file broke
+            // so, in an object stream through a filter the reader doesn't
+            // take, is gone without as a stream whose data is: an empty one,
+            // told with them. Any other reason is the caller's.
+            Err(unreadable) => (unreadable.id, join.push_without(unreadable)),
         };
-        match join.push_or_empty(&objects, id) {
+        match pushed {
             Ok(()) => {}
             Err(Pushed::Decode(unreadable)) => return Err(Error::Unreadable(unreadable)),
             // Past the cap, which is the budget's stream limit; and any other

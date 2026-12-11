@@ -2894,6 +2894,90 @@ fn a_soft_masks_group_is_placed_and_clipped_by_its_forms_header() {
     }
 }
 
+/// A soft mask's group is placed by its form's frame alone, its `/Matrix`
+/// and `/BBox`: a group whose matrix places it nowhere is dropped before its
+/// `/Resources` are read, so they fail nothing, whatever stops them reading;
+/// and an annotation's appearance whose box has no area isn't drawn, nothing
+/// more of its form read. The page is drawn as without either.
+#[test]
+fn what_places_nothing_is_dropped_before_its_forms_resources_are_read() {
+    let degenerate = Object::from(vec![Object::from(0); 6]);
+    let mask = page_of(
+        b"/GS1 gs 0 0 1 rg 0 0 8 8 re f",
+        dict! {
+            "Resources" => dict! {
+                "ExtGState" => dict! {
+                    "GS1" => dict! {
+                        "SMask" => dict! {
+                            "S" => Object::name("Luminosity"),
+                            "G" => Object::reference(5),
+                        },
+                    },
+                },
+            },
+        },
+        dict! {},
+        vec![
+            (
+                5,
+                Object::from(Stream::new(
+                    dict! {
+                        "Subtype" => Object::name("Form"),
+                        "BBox" => vec![Object::from(0), Object::from(0), Object::from(8), Object::from(8)],
+                        "Matrix" => degenerate,
+                        "Group" => dict! { "S" => Object::name("Transparency") },
+                        "Resources" => Object::reference(6),
+                    },
+                    b"1 g 0 0 8 8 re f".to_vec(),
+                )),
+            ),
+            (6, Object::from(dict! {})),
+        ],
+    );
+    let appearance = page_of(
+        b"",
+        dict! { "Annots" => vec![Object::reference(5)] },
+        dict! {},
+        vec![
+            (
+                5,
+                Object::from(dict! {
+                    "Subtype" => Object::name("Square"),
+                    "Rect" => vec![Object::from(0), Object::from(0), Object::from(8), Object::from(8)],
+                    "F" => 4,
+                    "AP" => dict! { "N" => Object::reference(7) },
+                }),
+            ),
+            (6, Object::from(dict! {})),
+            (
+                7,
+                Object::from(Stream::new(
+                    dict! {
+                        "Subtype" => Object::name("Form"),
+                        "BBox" => vec![Object::from(0); 4],
+                        "Resources" => Object::reference(6),
+                    },
+                    b"0 g 0 0 8 8 re f".to_vec(),
+                )),
+            ),
+        ],
+    );
+    let resources = ObjectId::new(6, 0);
+    for why in EVERY_WHY {
+        let failing = Some((resources, why));
+        assert_eq!(
+            middle_of(&mask, failing, None),
+            ([0, 0, 255, 255], false, Vec::new()),
+            "{why:?}"
+        );
+        assert_eq!(
+            middle_of(&appearance, failing, None),
+            (WHITE, false, Vec::new()),
+            "{why:?}"
+        );
+    }
+}
+
 /// A sampled function of 1 input and 3 outputs, `size` samples of `rgb`
 /// each, 8 bits a sample: `size × 12` bytes of values kept once it's read.
 fn sampled_rgb(size: i64, rgb: [u8; 3]) -> Object {
@@ -3704,8 +3788,11 @@ fn a_pages_streams_are_joined_by_a_space() {
 /// its place, as PDFium reads it, and untold, the render not marked
 /// approximated: one that names nothing, a dictionary, an object the file
 /// damaged, a reference to a reference, or a value written in place. The
-/// streams around it are drawn. One that doesn't read for any other reason
-/// fails the render, the resolver's words and why.
+/// streams around it are drawn. One whose object is in an object stream
+/// through a filter the reader doesn't take is an empty stream too, told and
+/// the render approximated, as a stream whose data is through one is. One
+/// that doesn't read for any other reason fails the render, the resolver's
+/// words and why.
 #[test]
 fn an_element_of_contents_that_is_no_stream_is_an_empty_one_and_untold() {
     let fill = content_stream(b"0 0 8 8 re f");
@@ -3735,10 +3822,17 @@ fn an_element_of_contents_that_is_no_stream_is_an_empty_one_and_untold() {
     }
     let bad = ObjectId::new(8, 0);
     let page = around(Object::reference(8));
+    let skipped = (
+        Place::new(Some(bad), None),
+        pdf_raster::Fault::SkippedStream,
+    );
     for why in EVERY_WHY {
         let (rendered, told) = render_failing(&page, Some((bad, why)), None);
         if why == Why::Damaged {
             assert_eq!(middle_of(&page, Some((bad, why)), None), drawn);
+        } else if why == Why::Filter {
+            let gone = (RED, true, vec![skipped.clone()]);
+            assert_eq!(middle_of(&page, Some((bad, why)), None), gone);
         } else {
             let Err(Error::Unreadable(error)) = &rendered else {
                 panic!("{why:?}: {rendered:?}");
@@ -3751,9 +3845,12 @@ fn an_element_of_contents_that_is_no_stream_is_an_empty_one_and_untold() {
 }
 
 /// A page whose `/Contents` object the file damaged has no content, as
-/// PDFium reads it: the page is drawn blank, untold, where one that doesn't
-/// read for any other reason fails the render. So has one whose `/Contents`
-/// names nothing, or what's neither a stream nor an array.
+/// PDFium reads it: the page is drawn blank, untold. One whose object is in
+/// an object stream through a filter the reader doesn't take is drawn blank
+/// too, told and the render approximated, as a stream whose data is through
+/// one is; one that doesn't read for any other reason fails the render. So
+/// has one whose `/Contents` names nothing, or what's neither a stream nor
+/// an array.
 #[test]
 fn a_damaged_contents_object_is_no_content() {
     let bad = ObjectId::new(4, 0);
@@ -3773,6 +3870,14 @@ fn a_damaged_contents_object_is_no_content() {
         for why in EVERY_WHY {
             if why == Why::Damaged {
                 assert_eq!(middle_of(page, Some((bad, why)), None), blank);
+                continue;
+            }
+            if why == Why::Filter {
+                let told = vec![(
+                    Place::new(Some(bad), None),
+                    pdf_raster::Fault::SkippedStream,
+                )];
+                assert_eq!(middle_of(page, Some((bad, why)), None), (WHITE, true, told));
                 continue;
             }
             let (rendered, _) = render_failing(page, Some((bad, why)), None);

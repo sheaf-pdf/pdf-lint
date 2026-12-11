@@ -30,8 +30,9 @@ pub enum Error {
     /// join past it, which names the stream the join stopped at (a Type 3
     /// glyph's is pdf-gfx's, [`Error::Gfx`]). Stream data the file broke, or
     /// through a filter the reader doesn't take, is gone without, told as a
-    /// fault, as is an image, a mesh or an output intent's profile past
-    /// `stream_bytes`. Its words and its `source()` are the resolver's, or
+    /// fault, as is a page's content stream whose own object is in an object
+    /// stream through one, and an image, a mesh or an output intent's profile
+    /// past `stream_bytes`. Its words and its `source()` are the resolver's, or
     /// the render's own where it's the render that stopped at the limit.
     #[error(transparent)]
     Unreadable(#[from] Unreadable),
