@@ -4226,6 +4226,136 @@ fn a_page_s_stream_that_does_not_decode_is_joined_as_none_and_said() {
     assert!(join.finish().undecoded().is_empty());
 }
 
+/// The elements of a page's `/Contents` listed are the streams the join
+/// joins: a stream its number, and what's no stream none, in order, with
+/// nothing decoded, so a stream whose data doesn't decode is listed as any
+/// other. What's neither a stream nor an array lists nothing.
+#[test]
+fn a_page_s_contents_are_listed_as_the_join_joins_them() {
+    let pages = Pages::new();
+    let listed = |written: &str| {
+        let written = Parser::at(written.as_bytes(), 0).value(&mut ()).unwrap();
+        let listed = contents(&pages.0, &written);
+        assert_eq!(listed.len(), listed.size_hint().0);
+        let listed = listed.map(|element| element.map(|id| id.map(|id| id.number)));
+        listed.collect::<Result<Vec<_>, _>>().unwrap()
+    };
+    assert_eq!(listed("1 0 R"), [Some(1)]);
+    assert_eq!(listed("[1 0 R 2 0 R 3 0 R]"), [Some(1), Some(2), Some(3)]);
+    assert_eq!(listed("5 0 R"), [Some(1), Some(3)]);
+    assert_eq!(listed("[3 0 R 1 0 R 1 0 R]"), [Some(3), Some(1), Some(1)]);
+    // No data is asked for: 12's is locked, 13's damaged, 14's through a
+    // filter the reader doesn't take.
+    assert_eq!(
+        listed("[12 0 R 13 0 R 14 0 R]"),
+        [Some(12), Some(13), Some(14)]
+    );
+    assert_eq!(listed("13 0 R"), [Some(13)]);
+    for element in [
+        "4 0 R", "null", "7", "[2 0 R]", "5 0 R", "99 0 R", "6 0 R", "8 0 R", "7 0 R",
+    ] {
+        let written = format!("[1 0 R {element} 3 0 R]");
+        assert_eq!(listed(&written), [Some(1), None, Some(3)], "{element}");
+    }
+    for written in [
+        "4 0 R", "null", "7", "99 0 R", "6 0 R", "8 0 R", "7 0 R", "[]",
+    ] {
+        assert_eq!(listed(written), [], "{written}");
+    }
+    // A stream written in place has no number, alone or in an array.
+    let in_place = Object::stream(dict! {});
+    assert_eq!(contents(&pages.0, &in_place).count(), 0);
+    let in_place = Object::from(vec![Object::stream(dict! {}), Object::reference(3)]);
+    let listed: Vec<_> = contents(&pages.0, &in_place).collect();
+    assert_eq!(listed, [Ok(None), Ok(Some(ObjectId::new(3, 0)))]);
+    // What the join joins of each is what's listed: a stream its data, or
+    // none where it doesn't decode, and what's no stream an empty one.
+    for written in [
+        "[1 0 R 4 0 R 13 0 R 2 0 R]",
+        "5 0 R",
+        "2 0 R",
+        "[]",
+        "4 0 R",
+    ] {
+        let written = Parser::at(written.as_bytes(), 0).value(&mut ()).unwrap();
+        let mut join = Join::new(&Lim::DEFAULT.bounds());
+        join.push_contents(&pages.0, &written).unwrap();
+        let page = join.finish();
+        let listed: Vec<_> = contents(&pages.0, &written).collect();
+        assert_eq!(listed.len(), page.stream_count());
+        for (i, element) in listed.into_iter().enumerate() {
+            let data = match element.unwrap().map(|id| &pages.0.data[&id]) {
+                Some(Ok(data)) => &data[..],
+                _ => b"",
+            };
+            assert_eq!(page.stream(i), data);
+        }
+    }
+}
+
+/// An element that doesn't read for the reader's own reason, past a cap,
+/// behind a password or not given, is listed as why, never as no stream, and
+/// the elements after it are listed still; a `/Contents` that doesn't read
+/// so is why, and nothing after. A stream's data is never asked for, so one
+/// whose data is locked is listed.
+#[test]
+fn an_element_that_does_not_read_for_the_reader_is_listed_as_why() {
+    let pages = Pages::new();
+    let listed = |written: &str| {
+        let written = Parser::at(written.as_bytes(), 0).value(&mut ()).unwrap();
+        let listed = contents(&pages.0, &written).map(|element| match element {
+            Ok(id) => Ok(id.map(|id| id.number)),
+            Err(unreadable) => Err((unreadable.id.number, unreadable.why)),
+        });
+        listed.collect::<Vec<_>>()
+    };
+    for (n, why) in [(9, Why::Capped), (10, Why::Locked), (11, Why::Source)] {
+        assert_eq!(listed(&format!("{n} 0 R")), [Err((n, why))]);
+        assert_eq!(
+            listed(&format!("[1 0 R {n} 0 R 3 0 R {n} 0 R]")),
+            [Ok(Some(1)), Err((n, why)), Ok(Some(3)), Err((n, why))]
+        );
+    }
+    assert_eq!(listed("[12 0 R]"), [Ok(Some(12))]);
+    // Listed once, it's done.
+    let written = Parser::at(b"9 0 R", 0).value(&mut ()).unwrap();
+    let mut listed = contents(&pages.0, &written);
+    assert_eq!(listed.len(), 1);
+    assert!(listed.next().is_some_and(|element| element.is_err()));
+    assert_eq!(listed.len(), 0);
+    assert!(listed.next().is_none() && listed.next().is_none());
+}
+
+/// A join made for a budget takes what the budget allows one stream as it
+/// stands, its `stream_bytes` or what's left of its memory where that's
+/// less, and never 4 GiB or more; and charges it nothing.
+#[test]
+fn a_join_for_a_budget_takes_its_stream_limit() {
+    let bounds = Bounds::DEFAULT.with_stream_bytes(8).with_memory(64);
+    let mut budget = bounds.budget();
+    assert_eq!(Join::for_budget(&budget).room(), 8);
+    assert_eq!(Join::for_budget(&budget).room(), Join::new(&bounds).room());
+    budget.charge_memory(60).unwrap();
+    let mut join = Join::for_budget(&budget);
+    assert_eq!(join.room(), 4);
+    join.push(b"q").unwrap();
+    assert_eq!(join.push(b"0 g"), Err(TooLarge { cap: 4 }));
+    join.push(b"Q").unwrap();
+    assert_eq!(join.finish().bytes(), b"q Q");
+    assert_eq!(budget.memory_used(), 60);
+    budget.charge_memory(4).unwrap();
+    assert_eq!(Join::for_budget(&budget).push(b""), Ok(()));
+    assert_eq!(
+        Join::for_budget(&budget).push(b"q"),
+        Err(TooLarge { cap: 0 })
+    );
+    let wide = Bounds::DEFAULT
+        .with_stream_bytes(usize::MAX)
+        .with_memory(usize::MAX);
+    assert_eq!(Join::for_budget(&wide.budget()).room(), u32::MAX as usize);
+    assert_eq!(Join::new(&wide).room(), u32::MAX as usize);
+}
+
 /// Each of the crate's errors that holds another is that error, its words
 /// and its `source()`, so the chain of it ([`pdf_objects::chain`]) writes the
 /// words it wrote, and each cause the error it holds has, once.

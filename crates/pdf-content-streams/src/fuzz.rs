@@ -403,7 +403,8 @@ pub(crate) fn plainly(file: &File, contents: &Object, cap: usize) -> Contents {
 /// what a plain reading of PDFium's says ([`plainly`]): the same streams, one
 /// whose data doesn't decode for the file's own reason joined as none and
 /// said, or refused by the same object for the same reason, or past the cap.
-/// Gives what it came to under each cap.
+/// And what's listed of it with nothing decoded is what was joined
+/// ([`listed_as_joined`]). Gives what it came to under each cap.
 pub(crate) fn page_contents(data: &[u8]) -> [Contents; 2] {
     fn reference(input: &mut Choices) -> Object {
         Object::reference(1 + input.below(8) as u32)
@@ -491,8 +492,55 @@ pub(crate) fn page_contents(data: &[u8]) -> [Contents; 2] {
             plainly(&file, &contents, cap),
             "{contents:?} {file:?}"
         );
+        listed_as_joined(&file, &contents, &read);
         read
     })
+}
+
+/// What's listed of `contents` ([`contents`](crate::contents)) is what the
+/// join came to, `read`: joined, each element listed is a stream of the
+/// joined bytes, its data where it names a stream whose data decodes, none
+/// where it names no stream, and none and said where its data doesn't decode
+/// for the file's own reason; refused for an object or a stream's data that
+/// doesn't read, that's the first listed that doesn't. The list has no cap,
+/// so past the join's it says nothing.
+fn listed_as_joined(file: &File, contents: &Object, read: &Contents) {
+    let listed: Vec<_> = crate::contents(file, contents).collect();
+    match read {
+        Contents::Joined(streams, said) => {
+            assert_eq!(listed.len(), streams.len(), "{contents:?} {file:?}");
+            let mut said = said.iter();
+            for (element, stream) in listed.iter().zip(streams) {
+                let data = match element {
+                    Ok(Some(id)) => match file.data.get(id) {
+                        Some(Ok(data)) => &data[..],
+                        _ => {
+                            assert_eq!(said.next().map(|(id, _)| id), Some(id));
+                            &[]
+                        }
+                    },
+                    Ok(None) => &[],
+                    Err(unreadable) => panic!("{unreadable:?} joined: {contents:?} {file:?}"),
+                };
+                assert_eq!(stream, data, "{contents:?} {file:?}");
+            }
+            assert!(said.next().is_none(), "{contents:?} {file:?}");
+        }
+        Contents::Unread(id, why) => {
+            let unread = listed.iter().find_map(|element| match element {
+                Err(unreadable) => Some((unreadable.id, unreadable.why)),
+                Ok(Some(id)) => match file.data.get(id) {
+                    Some(Err(why)) if !matches!(why, Why::Damaged | Why::Filter) => {
+                        Some((*id, *why))
+                    }
+                    _ => None,
+                },
+                Ok(None) => None,
+            });
+            assert_eq!(unread, Some((*id, *why)), "{contents:?} {file:?}");
+        }
+        Contents::Capped => {}
+    }
 }
 
 /// A resolver of nothing, for what holds no reference: content has none, so

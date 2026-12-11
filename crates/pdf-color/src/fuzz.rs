@@ -1,5 +1,6 @@
 //! What the fuzz target checks, which unit tests check too: the promises the
-//! count, a resources dictionary's names and a typed space make, on any input.
+//! count, a resources dictionary's names, a typed space and a catalog's
+//! output intent make, on any input.
 //! It's compiled only for tests and under cargo-fuzz's `--cfg fuzzing`.
 
 use std::cell::Cell;
@@ -15,7 +16,8 @@ use pdf_objects::{
 use crate::count::{counted, counted_under};
 use crate::limits::Caps;
 use crate::{
-    EvalOptions, Family, Fault, FaultKind, Function, PreparedSpace, Space, Spaces, components,
+    EvalOptions, Family, Fault, FaultKind, Function, OutputIntent, PreparedSpace, Space, Spaces,
+    components, output_intent,
 };
 
 /// How many values of an input are read as objects.
@@ -534,6 +536,9 @@ pub fn counts(data: &[u8]) {
             }
         }
         a_resources(resolve, Some(value)).expect("nothing fails");
+        if let Some(catalog) = value.as_dict() {
+            an_intent(&with_streams, catalog).expect("nothing fails");
+        }
     }
     if data.len() <= 16 * 1024 {
         let mut oi_opts = EvalOptions::ISO;
@@ -547,6 +552,78 @@ pub fn counts(data: &[u8]) {
         }
     }
     assert_eq!(a_resources(resolve, None), Ok(None));
+}
+
+/// What `catalog`'s output intents give under ISO's rules
+/// ([`output_intent`]): the profile's stream and its length, and each
+/// profile passed over with why; or why the read failed. Under PDFium's
+/// rules there's none and nothing is asked for. A profile is within what the
+/// budget allowed one stream and is all that's charged; one passed over is
+/// one the file broke or one past that; no more are met than
+/// [`OUTPUT_INTENTS`](crate::OUTPUT_INTENTS); a read that fails charges
+/// nothing and isn't for the file's damage; with no memory left no profile
+/// with data is taken; and a second read gives the same.
+fn an_intent<'o, O>(objects: &O, catalog: &'o Dict) -> Result<Intent, Why>
+where
+    O: Resolve<'o> + Streams,
+{
+    /// The most a profile may come to here.
+    const PROFILE: usize = 1 << 16;
+    let bounds = Bounds::DEFAULT.with_stream_bytes(PROFILE);
+    let read = |budget: &mut Budget| {
+        let found = output_intent(objects, catalog, Rules::Iso, budget);
+        let found = found.map_err(|unreadable| unreadable.why)?;
+        let profile = found.profile.map(|(id, data)| (id, data.len()));
+        let passed: Vec<_> = (found.passed.iter())
+            .map(|passed| {
+                assert!(passed.goes_without() || passed.why == Why::Limit);
+                (passed.id, passed.why)
+            })
+            .collect();
+        let met = passed.len() + usize::from(profile.is_some());
+        assert!(met <= crate::OUTPUT_INTENTS, "{met}");
+        Ok((profile, passed))
+    };
+    let mut pdfium = bounds.budget();
+    let none = output_intent(objects, catalog, Rules::Pdfium, &mut pdfium);
+    assert_eq!(none, Ok(OutputIntent::default()));
+    assert_eq!(pdfium.memory_used(), 0);
+
+    let mut budget = bounds.budget();
+    let found: Result<Intent, Why> = read(&mut budget);
+    match &found {
+        Ok((profile, _)) => {
+            let held = profile.map_or(0, |(_, len)| len);
+            assert!(held <= PROFILE);
+            assert_eq!(budget.memory_used(), held);
+        }
+        Err(why) => {
+            assert_ne!(*why, Why::Damaged);
+            assert_eq!(budget.memory_used(), 0);
+        }
+    }
+    assert_eq!(budget.work_used(), 0);
+    assert_eq!(read(&mut bounds.budget()), found);
+    let mut spent = bounds.with_memory(0).budget();
+    if let Ok((profile, _)) = read(&mut spent) {
+        assert!(profile.is_none_or(|(_, len)| len == 0));
+    }
+    found
+}
+
+/// What a catalog's output intents give ([`an_intent`]): the profile's
+/// stream and its length, and each profile passed over with why.
+pub type Intent = (Option<(ObjectId, usize)>, Vec<(ObjectId, Why)>);
+
+/// The output intent of a file's catalog, its `trailer`'s `/Root`, as
+/// [`an_intent`] reads and checks it; none where there's no catalog to read.
+pub fn intent<'o, O>(objects: &O, trailer: &'o Dict) -> Option<Result<Intent, Why>>
+where
+    O: Resolve<'o> + Streams,
+{
+    let root = trailer.get(b"Root").and_then(Object::as_reference)?;
+    let catalog = objects.resolve(root).ok().flatten()?.as_dict()?;
+    Some(an_intent(objects, catalog))
 }
 
 /// The longest array in `value`.
@@ -712,6 +789,17 @@ pub fn fixtures() -> Vec<Vec<u8>> {
          << /Length 0 /Domain [0 1] /Range [0 1] /Size [536870912] /BitsPerSample 32 >> \
          [/DeviceN [/A] /G 10 0 R] [/Pattern [/DeviceN [/A /B /C /D /E /F /G /H /I /J /K /L /M /N /O /P /Q] /G 12 0 R]] \
          << /FunctionType 2 /Domain [0 1] /N 1 >>",
+        // A catalog's output intents: a profile that's no stream, an entry by
+        // reference whose profile names nothing, one by two references, one
+        // that's no dictionary, and one whose profile is a stream.
+        "<< /Root 2 0 R /Size 9 >> \
+         << /Pages 3 0 R /OutputIntents 4 0 R >> \
+         << /Kids [] /Count 0 >> \
+         [<< /S /GTS_PDFA1 /DestOutputProfile 3 0 R >> 5 0 R 6 0 R 7 << /S /GTS_PDFX /DestOutputProfile 8 0 R >>] \
+         << /S /GTS_PDFA1 /DestOutputProfile 99 0 R >> \
+         5 0 R \
+         /DeviceRGB \
+         << /Length 0 /N 3 >>",
     ];
     series.iter().map(|text| text.as_bytes().to_vec()).collect()
 }
@@ -859,10 +947,12 @@ mod tests {
             return 0;
         };
         let read = over(&reading, reading.trailer().dict());
+        let _ = intent(&&reading, reading.trailer().dict());
         let document = reading
             .to_document()
             .expect("bytes in memory make a document");
         assert_eq!(over(&document, document.trailer().dict()), read);
+        let _ = intent(&&document, document.trailer().dict());
         let named = read
             .iter()
             .filter_map(|counted| counted.named.as_ref().ok()?.as_ref());
@@ -881,6 +971,36 @@ mod tests {
             }
         }
         assert!(named > 10, "the seeds' files name spaces: {named}");
+    }
+
+    /// The last seed's file has output intents: through a reading, the two
+    /// profiles that are no stream's data are passed over, an entry reached
+    /// by two references and one that's no dictionary passed by, and the
+    /// profile that is a stream taken. Through the document the reading
+    /// makes, which alone holds no data of the file's streams, the read fails
+    /// at that profile, saying why, and takes it for none no more than the
+    /// reading does.
+    #[test]
+    fn a_seeds_output_intent_is_read_through_a_reading_and_its_document() {
+        let id = |number| ObjectId::new(number, 0);
+        let file = file_of(fixtures().last().unwrap());
+        let reading = Reading::open(&file, &Options::DEFAULT).unwrap();
+        let passed = vec![(id(3), Why::Damaged), (id(99), Why::Damaged)];
+        let found = Some(Ok((Some((id(8), 0)), passed)));
+        assert_eq!(intent(&&reading, reading.trailer().dict()), found);
+        let document = reading.to_document().unwrap();
+        let detached = Some(Err(Why::Detached));
+        assert_eq!(intent(&&document, document.trailer().dict()), detached);
+        // Every other seed's file has a catalog with none.
+        let files = fixtures().len();
+        for seed in fixtures().iter().take(files - 1) {
+            let file = file_of(seed);
+            let Ok(reading) = Reading::open(&file, &Options::DEFAULT) else {
+                continue;
+            };
+            let found = intent(&&reading, reading.trailer().dict());
+            assert!(found.is_none_or(|found| found == Ok((None, Vec::new()))));
+        }
     }
 
     /// `PDF_COLOR_FUZZ_SEEDS` names a folder: writes the seeds there, each also

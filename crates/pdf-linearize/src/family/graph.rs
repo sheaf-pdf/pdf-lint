@@ -834,7 +834,11 @@ fn nodes_taken_off(
 }
 
 /// What a page says of itself: its content streams and its thumbnail. It's told
-/// from the page's dictionary, what a page's `/Contents` names read through.
+/// from the page's dictionary, its content streams the ones its `/Contents`
+/// names as a reader of the page takes them ([`pdf_content_streams::contents`]):
+/// a stream, or each element of an array that's one, a reference followed
+/// once. What `/Contents` names that's no stream is placed with the page as
+/// anything else it refers to is ([`page_references`]), and isn't its content.
 fn page_said(doc: &Document, id: ObjectId, dict: Option<&Dict>) -> Page {
     let mut page = Page::new(id);
     let Some(dict) = dict else {
@@ -842,15 +846,14 @@ fn page_said(doc: &Document, id: ObjectId, dict: Option<&Dict>) -> Page {
     };
     page.thumb = dict.get(b"Thumb").and_then(Object::as_reference);
     if let Some(contents) = dict.get(b"Contents") {
-        let target = doc.dereference(contents);
-        match target {
-            Some((_, object)) if object.as_array().is_some() => {
-                let streams = object.as_array().unwrap_or_default();
-                page.contents = streams.iter().filter_map(Object::as_reference).collect();
-            }
-            Some((Some(stream), _)) => page.contents.push(stream),
-            _ => {}
-        }
+        // An element that doesn't read, whatever the reason, is passed over,
+        // and so is a `/Contents` that doesn't: this lists what the file to
+        // write holds of the page, and an object that doesn't read has no
+        // body in it (`write::bodies`), so there's nothing of it to place.
+        let listed = pdf_content_streams::contents(doc, contents);
+        page.contents = listed
+            .filter_map(|element| element.ok().flatten())
+            .collect();
     }
     page
 }
@@ -1023,4 +1026,61 @@ fn outline_order(doc: &Document, outlines: &Object) -> Vec<ObjectId> {
     }
     shown.append(&mut hidden);
     shown
+}
+
+#[cfg(test)]
+mod tests {
+    use pdf_objects::version::Version;
+    use pdf_objects::{Resolve, Stream, Why, dict};
+    use pdf_structure::Unread;
+
+    use super::*;
+
+    /// A page's content streams are the streams its `/Contents` names, as a
+    /// reader of the page takes them: a stream, or the elements of an array
+    /// that are streams, in order, a reference followed once. What's no
+    /// stream isn't listed: a dictionary, a reference to nothing, a
+    /// reference to a reference. Nor is an element that doesn't read,
+    /// whatever the reason, and the streams around it still are.
+    #[test]
+    fn a_pages_content_streams_are_the_streams_its_contents_names() {
+        let id = |number| ObjectId::new(number, 0);
+        let stream = || Object::from(Stream::new(dict! {}, b"q Q".to_vec()));
+        let mut doc = Document::new(Version::new(1, 7), dict! {});
+        doc.set(id(4), stream());
+        doc.set(id(5), stream());
+        doc.set(id(6), dict! { "A" => 1 });
+        doc.set(id(7), Object::reference(4));
+        let elements = [4, 6, 5, 99, 7, 4].map(Object::reference).to_vec();
+        doc.set(id(8), elements.clone());
+        let elsewhere = Unread::Elsewhere {
+            offset: 9,
+            found: id(1),
+            expected: id(9),
+        };
+        doc.set_unread(id(9), elsewhere);
+        doc.set_unread(id(10), Unread::ContainerCapped { stream: 12 });
+        // One the file damaged, and one the reader's bounds cut off.
+        let why = |number| (&doc).resolve(id(number)).unwrap_err().why;
+        assert_eq!((why(9), why(10)), (Why::Damaged, Why::Bounds));
+
+        let said = |contents: Object| {
+            let page = dict! { "Contents" => contents, "Thumb" => Object::reference(11) };
+            let said = page_said(&doc, id(3), Some(&page));
+            assert_eq!(said.thumb, Some(id(11)));
+            said.contents
+        };
+        assert_eq!(said(Object::reference(4)), [id(4)]);
+        assert_eq!(said(Object::from(elements)), [id(4), id(5), id(4)]);
+        assert_eq!(said(Object::reference(8)), [id(4), id(5), id(4)]);
+        for none in [6, 7, 99, 9, 10] {
+            assert_eq!(said(Object::reference(none)), [], "{none}");
+        }
+        assert_eq!(said(Object::null()), []);
+        assert_eq!(said(Object::from(vec![Object::null(), stream()])), []);
+        let around = [4, 9, 5, 10, 4].map(Object::reference).to_vec();
+        assert_eq!(said(Object::from(around)), [id(4), id(5), id(4)]);
+        assert!(page_said(&doc, id(3), None).contents.is_empty());
+        assert!(page_said(&doc, id(3), Some(&dict! {})).contents.is_empty());
+    }
 }

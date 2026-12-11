@@ -1149,6 +1149,7 @@ dependencies = [
  "bitstream-io",
  "chacha20",
  "criterion",
+ "pdf-content-streams",
  "pdf-objects",
  "pdf-semantics",
  "pdf-structure",

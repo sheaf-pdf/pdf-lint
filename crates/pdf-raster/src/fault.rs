@@ -65,8 +65,12 @@ pub enum Fault {
         height: u32,
     },
     /// A damaged or undecodable `/Contents` part, Type 3 `/CharProcs` stream, or
-    /// annotation `/AP` stream was skipped.
-    #[error("damaged content, Type 3 CharProc, or appearance stream skipped")]
+    /// annotation `/AP` stream was skipped; or an output intent's profile,
+    /// damaged, undecodable or past the budget's `stream_bytes`, the next
+    /// one's looked for.
+    #[error(
+        "damaged content, Type 3 CharProc, appearance stream, or output intent profile skipped"
+    )]
     SkippedStream,
     /// A stroke dash pattern exceeded the per-path segment expansion cap and was
     /// drawn as a solid stroke.

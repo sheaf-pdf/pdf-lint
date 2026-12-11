@@ -9,7 +9,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use pdf_content_streams::{Concat, FORM_DEPTH, Join, Operand, Operator, Pushed, ResCx};
-use pdf_objects::limits::{Bounds, Budget};
+use pdf_objects::limits::Budget;
 use pdf_objects::object::Stream;
 use pdf_objects::{Object, ObjectId, Resolve, Streams, Unreadable};
 
@@ -803,8 +803,7 @@ impl<'o, O: Resolve<'o> + Streams + Copy> Walk<'_, 'o, O> {
         if let Some(unreadable) = reader.failure() {
             return Err(unreadable.into());
         }
-        let room = Bounds::DEFAULT.with_stream_bytes(self.budget.stream_limit());
-        let mut join = Join::new(&room);
+        let mut join = Join::for_budget(self.budget);
         match join.push_or_empty(&self.objects, id) {
             Ok(()) => {}
             Err(Pushed::Decode(unreadable)) => return Err(unreadable.into()),

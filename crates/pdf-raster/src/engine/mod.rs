@@ -13,7 +13,7 @@ use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use pdf_content_streams::{Concat, FillRule};
+use pdf_content_streams::{Concat, FillRule, Join, Pushed, contents};
 use pdf_gfx::{BlendState, Mark, MarkProps, PageGeom, Point, Rect, Seg, TransparencyGroup};
 use pdf_objects::fault::{Place, Sink};
 use pdf_objects::limits::{Budget, BudgetExhausted, WORK_BYTES};
@@ -29,7 +29,7 @@ use crate::engine::stream::render_stream_into;
 use crate::error::Error;
 use crate::fallback::{FontFallback, RenderCache};
 use crate::fault::Fault;
-use crate::limits::{CONTENTS, Caps};
+use crate::limits::Caps;
 use crate::opts::{RenderMedium, RenderOpts, RenderSummary, ResolvedViewport};
 use crate::paint::{ActiveColorKey, resolve_opt};
 use crate::phases::phase;
@@ -303,51 +303,57 @@ impl RenderState {
     }
 
     /// Content stream `id`, decoded within what the budget allows one stream
-    /// ([`Budget::stream_limit`]) less `held`, what's decoded for the same
-    /// interpretation before it, and not charged: the interpreter charges the
+    /// ([`Budget::stream_limit`]), and not charged: the interpreter charges the
     /// content it's given to the budget's memory as it starts
     /// ([`pdf_gfx::interpret_with`]). A stream past the budget's
     /// `stream_bytes` is refused alone ([`Why::Limit`], as
     /// [`Streams::decoded`] says); one past what's left of its memory is
-    /// [`Error::Budget`]. Any other refusal is `decoded`'s.
+    /// [`Error::Budget`] ([`RenderState::past`]). Any other refusal is
+    /// `decoded`'s.
     pub(crate) fn decoded_content<'s, O: Streams>(
         &self,
         objects: &'s O,
         id: ObjectId,
-        held: usize,
     ) -> Result<std::borrow::Cow<'s, [u8]>, Decoded> {
-        let room = self.budget.memory_remaining().saturating_sub(held);
-        let limit = room.min(self.budget.stream_bytes());
-        let past = |unreadable: Option<Unreadable>| {
-            if room <= self.budget.stream_bytes() {
-                Decoded::Budget(Error::Budget(BudgetExhausted::Memory {
-                    used: self.budget.memory_used().saturating_add(held),
-                    requested: room.saturating_add(1),
-                    limit: self.budget.memory_limit(),
-                }))
-            } else {
-                Decoded::Unreadable(unreadable.unwrap_or_else(|| {
-                    Unreadable::new(id, Why::Limit, format!("{id} R decodes past {limit} bytes"))
-                }))
-            }
-        };
+        let limit = self.budget.stream_limit();
         match objects.decoded(id, limit) {
-            Ok(bytes) if bytes.len() > limit => Err(past(None)),
+            Ok(bytes) if bytes.len() > limit => Err(self.past(id, None)),
             Ok(bytes) => Ok(bytes),
-            Err(u) if u.why == Why::Limit => Err(past(Some(u))),
+            Err(u) if u.why == Why::Limit => Err(self.past(id, Some(u))),
             Err(u) => Err(Decoded::Unreadable(u)),
         }
     }
 
+    /// Why stream `id`, asked for within what the budget allows one stream
+    /// ([`Budget::stream_limit`]), wasn't given whole: where what's left of the
+    /// budget's memory was the lesser, or as much, its running out, at least a
+    /// byte more than that asked for; else the stream past the budget's
+    /// `stream_bytes` alone ([`Why::Limit`]), as `unreadable` says, or in the
+    /// render's own words where none's given.
+    pub(crate) fn past(&self, id: ObjectId, unreadable: Option<Unreadable>) -> Decoded {
+        let room = self.budget.memory_remaining();
+        if room <= self.budget.stream_bytes() {
+            return Decoded::Budget(Error::Budget(BudgetExhausted::Memory {
+                used: self.budget.memory_used(),
+                requested: room.saturating_add(1),
+                limit: self.budget.memory_limit(),
+            }));
+        }
+        Decoded::Unreadable(unreadable.unwrap_or_else(|| {
+            let limit = self.budget.stream_bytes();
+            Unreadable::new(id, Why::Limit, format!("{id} R decodes past {limit} bytes"))
+        }))
+    }
+
     /// Stream `id`'s data, decoded as [`RenderState::decoded_content`] decodes
     /// it and charged to the budget's memory: data the rasterizer holds
-    /// itself (a mesh's vertices, an output intent's profile).
+    /// itself (a mesh's vertices).
     pub(crate) fn decoded_data<'s, O: Streams>(
         &mut self,
         objects: &'s O,
         id: ObjectId,
     ) -> Result<std::borrow::Cow<'s, [u8]>, Decoded> {
-        let bytes = self.decoded_content(objects, id, 0)?;
+        let bytes = self.decoded_content(objects, id)?;
         // Within what was left, so the charge can't fail.
         self.keep(bytes.len()).map_err(Decoded::Budget)?;
         Ok(bytes)
@@ -750,11 +756,25 @@ where
     S: Sink<Fault> + ?Sized,
 {
     let oc_state = load_oc_state(objects, catalog, opts, sink)?;
-    let output_intent_icc = load_output_intent_icc(objects, catalog, opts, state)?;
+    // The profile device colors are drawn through, held and charged for the
+    // render. One gone without on the way to it is told: its data broken in
+    // the file, through a filter the reader doesn't take, or past what the
+    // budget allows one stream.
+    let output_intent = match catalog {
+        Some(catalog) => {
+            pdf_color::output_intent(&objects, catalog, opts.rules, &mut state.budget)?
+        }
+        None => pdf_color::OutputIntent::default(),
+    };
+    for passed in &output_intent.passed {
+        sink.fault(Place::new(Some(passed.id), None), Fault::SkippedStream);
+        state.approximated = true;
+    }
+    let output_intent_icc = (output_intent.profile.as_ref()).map(|(_, data)| &data[..]);
     let ctx = RenderCtx {
         objects: Narrow::new(objects),
         oc_state: oc_state.as_ref(),
-        output_intent_icc: output_intent_icc.as_deref(),
+        output_intent_icc,
         cache,
         fallback,
         opts,
@@ -790,10 +810,8 @@ where
         false
     };
 
-    let contents_slices = decode_page_contents(objects, page.dict, opts, state, sink)?;
-    if !contents_slices.is_empty() {
-        let refs: Vec<&[u8]> = contents_slices.iter().map(Vec::as_slice).collect();
-        let concat = Concat::new(&refs);
+    let concat = page_content(objects, page.dict, opts, state, sink)?;
+    if concat.stream_count() > 0 {
         let page_resources = page.attribute(Inheritable::Resources).map(|a| a.value);
         let stream_summary = render_stream_into(
             &ctx,
@@ -976,68 +994,74 @@ where
     canvas.finish(ctx.opts.background, ctx.opts.format, state)
 }
 
-fn decode_page_contents<'o, O, S>(
+/// A page's content: the streams its `/Contents` names, as PDFium reads it
+/// ([`contents`]), joined with a space between each, within what the budget
+/// allows one stream as the render stands ([`Join::for_budget`]), and not
+/// charged: the interpreter charges the content it's given to the budget's
+/// memory as it starts ([`pdf_gfx::interpret_with`]). Each element is a unit
+/// of the render's work and a look at its stop flag, which is what bounds an
+/// array of elements that name nothing.
+///
+/// An element that's no stream is an empty one, its place kept, and untold:
+/// the file's reading tells its damage. A stream whose data the file broke,
+/// or through a filter the reader doesn't take, is an empty one too
+/// ([`Join::push_or_empty`]), told once the streams are joined, in their
+/// order ([`Fault::SkippedStream`]), and the render marked approximated.
+///
+/// # Errors
+///
+/// [`Error::Unreadable`] where `/Contents`, an element or a stream's data
+/// doesn't read for a reason that isn't the file's, and where a stream takes
+/// the joined content past the budget's `stream_bytes` ([`Why::Limit`], at
+/// that stream); [`Error::Budget`] where it's what's left of the budget's
+/// memory the content is past, or its work runs out; [`Error::Cancelled`].
+fn page_content<'o, O, S>(
     objects: O,
     page_dict: Option<&'o Dict>,
     opts: &RenderOpts,
     state: &mut RenderState,
     sink: &mut S,
-) -> Result<Vec<Vec<u8>>, Error>
+) -> Result<Concat<'static>, Error>
 where
     O: Resolve<'o> + Streams + Copy,
     S: Sink<Fault> + ?Sized,
 {
-    let Some(dict) = page_dict else {
-        return Ok(Vec::new());
+    let mut join = Join::for_budget(&state.budget);
+    let Some(written) = page_dict.and_then(|dict| dict.get(b"Contents")) else {
+        return Ok(join.finish());
     };
-    let Some(raw_contents) = dict.get(b"Contents") else {
-        return Ok(Vec::new());
-    };
-
-    let mut stream_ids = Vec::new();
-    if let Some(id) = raw_contents.as_reference() {
-        let Some(resolved) = objects.resolve(id)? else {
-            return Ok(Vec::new());
-        };
-        if resolved.as_stream().is_some() {
-            stream_ids.push(id);
-        } else if let Some(arr) = resolved.as_array() {
-            for item in arr.iter().take(CONTENTS) {
-                if let Some(sid) = item.as_reference() {
-                    stream_ids.push(sid);
-                }
-            }
-        }
-    } else if let Some(arr) = raw_contents.as_array() {
-        for item in arr.iter().take(CONTENTS) {
-            if let Some(sid) = item.as_reference() {
-                stream_ids.push(sid);
-            }
-        }
-    }
-
-    let total = stream_ids.len();
-    let mut slices = Vec::with_capacity(total);
-    let mut held = 0usize;
-    for (idx, sid) in stream_ids.into_iter().enumerate() {
+    // The most the joined content may come to: nothing is charged, or let
+    // go, while it's joined.
+    let cap = join.room();
+    for element in contents(objects, written) {
         check_cancelled(opts)?;
-        match state.decoded_content(&objects, sid, held) {
-            Ok(bytes) => {
-                let mut owned = bytes.into_owned();
-                if idx + 1 < total && !owned.ends_with(b"\n") && !owned.ends_with(b" ") {
-                    owned.push(b'\n');
-                }
-                held = held.saturating_add(owned.len());
-                slices.push(owned);
+        state.work(1)?;
+        let Some(id) = element? else {
+            // No stream: an empty one. Where the space before it is past the
+            // cap it's passed over: the next stream is refused there by its
+            // own number, and with none after it the page's content fit.
+            let _ = join.push(&[]);
+            continue;
+        };
+        match join.push_or_empty(&objects, id) {
+            Ok(()) => {}
+            Err(Pushed::Decode(unreadable)) => return Err(Error::Unreadable(unreadable)),
+            // Past the cap, which is the budget's stream limit; and any other
+            // refusal, which leaves the page unread as that does. The join
+            // keeps no reader's words for a limit, so they're the render's.
+            Err(_) => {
+                let words = format!("{id} R takes the page's content past {cap} bytes");
+                let past = Unreadable::new(id, Why::Limit, words);
+                return Err(state.past(id, Some(past)).into());
             }
-            Err(Decoded::Unreadable(u)) if u.goes_without() => {
-                sink.fault(Place::new(Some(sid), None), Fault::SkippedStream);
-                state.approximated = true;
-            }
-            Err(err) => return Err(err.into()),
         }
     }
-    Ok(slices)
+    let content = join.finish();
+    for undecoded in content.undecoded() {
+        sink.fault(Place::new(Some(undecoded.id), None), Fault::SkippedStream);
+        state.approximated = true;
+    }
+    Ok(content)
 }
 
 fn load_oc_state<'o, O, S>(
@@ -1085,44 +1109,6 @@ pub(crate) fn is_mark_hidden_by_oc<'a, R: Resolve<'a> + Copy>(
         return Ok(!oc.is_visible(narrow, &inline_obj)?);
     }
     Ok(false)
-}
-
-fn load_output_intent_icc<'o, O: Resolve<'o> + Streams + Copy>(
-    objects: O,
-    catalog: Option<&'o Dict>,
-    opts: &RenderOpts,
-    state: &mut RenderState,
-) -> Result<Option<Vec<u8>>, Error> {
-    if opts.rules != pdf_objects::pdf_tokenizer::Rules::Iso {
-        return Ok(None);
-    }
-    let Some(cat) = catalog else {
-        return Ok(None);
-    };
-    let Some(oi_raw) = cat.get(b"OutputIntents") else {
-        return Ok(None);
-    };
-    let oi_arr = resolve_opt(objects, oi_raw)?.and_then(Object::as_array);
-    let Some(arr) = oi_arr else {
-        return Ok(None);
-    };
-    for item in arr.iter().take(pdf_color::OUTPUT_INTENTS) {
-        let Some(d) = resolve_opt(objects, item)?.and_then(Object::as_dict) else {
-            continue;
-        };
-        let Some(prof_id) = d.get(b"DestOutputProfile").and_then(Object::as_reference) else {
-            continue;
-        };
-        // A profile that doesn't decode, or not within the budget, is passed
-        // over as one past its limit was, unsaid: the loader has no sink.
-        match state.decoded_data(&objects, prof_id) {
-            Ok(bytes) => return Ok(Some(bytes.into_owned())),
-            Err(Decoded::Unreadable(e)) if goes_without_or_past(&e) => continue,
-            Err(Decoded::Budget(_)) => continue,
-            Err(Decoded::Unreadable(e)) => return Err(Error::Unreadable(e)),
-        }
-    }
-    Ok(None)
 }
 
 pub(crate) fn rect_to_segs(r: Rect) -> [Seg; 6] {
@@ -1304,9 +1290,9 @@ mod tests {
     }
 
     /// A content stream is decoded within what one stream may come to and
-    /// what's left of the memory less what's held, and not charged; past the
-    /// first it's refused alone, past the second the budget's run out. Data
-    /// the rasterizer holds itself is charged.
+    /// what's left of the memory, and not charged; past the first it's
+    /// refused alone, past the second the budget's run out. Data the
+    /// rasterizer holds itself is charged.
     #[test]
     fn a_stream_is_decoded_within_what_the_budget_has_left() {
         let objects: BTreeMap<ObjectId, Object> = BTreeMap::new();
@@ -1326,22 +1312,21 @@ mod tests {
                 .budget(),
         );
         assert_eq!(
-            state
-                .decoded_content(&provider, id, 0)
-                .ok()
-                .map(|b| b.len()),
+            state.decoded_content(&provider, id).ok().map(|b| b.len()),
             Some(100)
         );
         assert_eq!(state.budget.memory_used(), 0);
-        // What's held for the same interpretation leaves 98 of the 299.
+        // What's held leaves 98 of the 299.
+        state.keep(201).unwrap();
         assert!(matches!(
-            state.decoded_content(&provider, id, 201),
+            state.decoded_content(&provider, id),
             Err(Decoded::Budget(Error::Budget(BudgetExhausted::Memory {
                 used: 201,
                 requested: 99,
                 limit: 299,
             })))
         ));
+        state.let_go(201);
         assert!(state.decoded_data(&provider, id).is_ok());
         assert!(state.decoded_data(&provider, id).is_ok());
         assert_eq!(state.budget.memory_used(), 200);

@@ -225,7 +225,7 @@ where
         return Ok(None);
     };
     let dict = &stream.dict;
-    let data = match state.decoded_content(&objects, group_id, 0) {
+    let data = match state.decoded_content(&objects, group_id) {
         Ok(b) => b,
         Err(Decoded::Unreadable(e)) if e.goes_without() => {
             sink.fault(Place::new(Some(group_id), None), Fault::InvalidSoftMask);

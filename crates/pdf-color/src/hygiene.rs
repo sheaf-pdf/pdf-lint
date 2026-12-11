@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use pdf_objects::limits::Budget;
 use pdf_objects::{Object, ObjectId, Unreadable, Why, chain, dict};
 
-use crate::{Fault, LookupError, Space, Spaces};
+use crate::{Fault, LookupError, OutputIntent, Space, Spaces};
 
 /// Panics unless `words` are one line for a person: no character Rust's `{:?}`
 /// escapes, as a quote escapes the file's text, but `"`, `'` and `\`: no
@@ -173,7 +173,8 @@ fn bounded(what: &str, shown: &str) {
 /// colorants, process components and `/Colorants` keys are named in 2,000
 /// bytes, of their colorants, of a `/Colorants` entry read, of a resources
 /// dictionary's name, and of the faults reading them tells, is under 2 KiB
-/// and holds no name whole; so is each fault's message.
+/// and holds no name whole; so is each fault's message, and the `Debug` of a
+/// document's output intent, which holds none of its profile's 8 KiB.
 #[test]
 fn each_debug_and_message_is_bounded() {
     let long = long();
@@ -235,4 +236,17 @@ fn each_debug_and_message_is_bounded() {
     let named: Vec<_> = named.iter().collect();
     assert_eq!(named.len(), 1);
     bounded("Named", &format!("{:?}", named[0]));
+
+    // A document's output intent: its profile by its stream and its length,
+    // and a profile passed over as the reader says why.
+    let profile = format!("{}STRING_END", "p".repeat(8182)).into_bytes();
+    let stream = ObjectId::new(7, 0);
+    let why = Unreadable::new(ObjectId::new(6, 0), Why::Damaged, "it doesn't decode");
+    let intent = OutputIntent {
+        profile: Some((stream, profile.into())),
+        passed: vec![why],
+    };
+    let shown = format!("{intent:?}");
+    bounded("OutputIntent", &shown);
+    assert!(shown.contains("8192 bytes") && shown.contains("it doesn't decode"));
 }

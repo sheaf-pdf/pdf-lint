@@ -40,7 +40,8 @@
 //!
 //! # Cargo Features
 //!
-//! - **`family`** *(default)*: Enables integration with `pdf-structure` and `pdf-semantics`.
+//! - **`family`** *(default)*: Enables integration with `pdf-structure` and `pdf-semantics`
+//!   (and `pdf-content-streams`, for the list of a page's content streams).
 //! - **`zlib-rs`** *(optional)*: Enables the `zlib-rs` Flate backend via `pdf-structure`.
 //! - **`tracing`** *(optional)*: Emits numeric `tracing` spans over planning, assembly,
 //!   validation, and `family` reads/writes.

@@ -646,70 +646,14 @@ where
     }
 }
 
-#[cfg(feature = "images")]
-fn load_output_intent_bytes<'o, O>(
-    objects: O,
-    catalog: Option<&'o Dict>,
-    rules: Rules,
-    budget: &Budget,
-) -> Result<Option<Vec<u8>>, Error>
-where
-    O: Resolve<'o> + Streams + Copy,
-{
-    if rules != Rules::Iso {
-        return Ok(None);
-    }
-    let Some(cat) = catalog else {
-        return Ok(None);
-    };
-    let Some(oi_raw) = cat.get(b"OutputIntents") else {
-        return Ok(None);
-    };
-    let Some(arr) = present(objects, oi_raw)?.and_then(Object::as_array) else {
-        return Ok(None);
-    };
-    for item in arr.iter().take(pdf_color::OUTPUT_INTENTS) {
-        let Some(d) = present(objects, item)?.and_then(Object::as_dict) else {
-            continue;
-        };
-        let Some(prof_id) = d.get(b"DestOutputProfile").and_then(Object::as_reference) else {
-            continue;
-        };
-        // A profile the file broke, or through a filter the reader doesn't
-        // take, is gone without, as one past `stream_bytes` is, refused
-        // alone; unsaid, as the loader has no sink. Any other reason is the
-        // call's error.
-        match objects.decoded(prof_id, budget.stream_bytes()) {
-            Ok(bytes) => return Ok(Some(bytes.into_owned())),
-            Err(e) if e.goes_without() || e.why == pdf_objects::Why::Limit => continue,
-            Err(e) => return Err(Error::Unreadable(e)),
-        }
-    }
-    Ok(None)
-}
-
-/// `value`, or the object its reference names: none where that isn't there,
-/// or is damaged ([`Triage::Damaged`]), as pdf-raster reads a catalog's
-/// output intents; any other reason it doesn't read is the `Err`.
-#[cfg(feature = "images")]
-fn present<'o, O: Resolve<'o>>(
-    objects: O,
-    value: &'o Object,
-) -> Result<Option<&'o Object>, Unreadable> {
-    let Some(id) = value.as_reference() else {
-        return Ok(Some(value));
-    };
-    match objects.resolve(id).map_err(Unreadable::triage) {
-        Ok(object) => Ok(object),
-        Err(Triage::Damaged(_)) => Ok(None),
-        Err(Triage::Limit(unreadable) | Triage::Propagate(unreadable)) => Err(unreadable),
-    }
-}
-
 /// Decodes any indirect Image XObject stream `image_id` into straight `sRGB`
 /// `RGBA8` ([`pdf_images::RgbaImage`], `images` feature), using `page`'s
 /// `/Resources` for `/Default*` color spaces and `catalog` for `/OutputIntents`
 /// (under [`Rules::Iso`]), without collecting non-fatal faults.
+///
+/// The output intent's profile is the one a render draws through
+/// ([`pdf_color::output_intent`]), charged to `budget`'s memory while the
+/// image is decoded with it, and given back then.
 ///
 /// # Errors
 ///
@@ -717,9 +661,10 @@ fn present<'o, O: Resolve<'o>>(
 /// `/OutputIntents` don't read for the reader's own reason, past the
 /// reading's bounds or a cap, behind a password, or whose bytes the source
 /// didn't give (a damaged one is none, and a profile through a filter the
-/// reader doesn't take, or past `stream_bytes`, gone without, as pdf-raster
-/// reads one), or [`Error::Images`] if `image_id` is missing, malformed, past
-/// `budget`, which it's decoded within, or fails to decode.
+/// reader doesn't take, or past what `budget` allows one stream, gone
+/// without, unsaid, as pdf-raster goes without one), or [`Error::Images`] if
+/// `image_id` is missing, malformed, past `budget`, which it's decoded
+/// within, or fails to decode.
 #[cfg(feature = "images")]
 pub fn decode_image<'o, O>(
     objects: O,
@@ -757,16 +702,17 @@ where
 {
     phase!(DEBUG, "decode_image");
     let resources = page.attribute(Inheritable::Resources).map(|r| r.written);
-    let intent_bytes = load_output_intent_bytes(objects, catalog, rules, budget)?;
-    decode_with_intent(
-        objects,
-        resources,
-        intent_bytes.as_deref(),
-        image_id,
-        rules,
-        budget,
-        sink,
-    )
+    // A profile gone without on the way to the one taken is unsaid: the sink
+    // is pdf-images', which has no fault for it.
+    let intent = match catalog {
+        Some(catalog) => pdf_color::output_intent(&objects, catalog, rules, budget)?,
+        None => pdf_color::OutputIntent::default(),
+    };
+    let profile = intent.profile.as_ref().map(|(_, data)| &data[..]);
+    let decoded = decode_with_intent(objects, resources, profile, image_id, rules, budget, sink);
+    // The profile is let go with the call.
+    budget.release_memory(profile.map_or(0, <[u8]>::len));
+    decoded
 }
 
 #[cfg(feature = "images")]
@@ -970,112 +916,4 @@ fn dictionary<'o, O: Resolve<'o>>(
         Value::Stream(stream) => Some(&stream.dict),
         _ => None,
     })
-}
-
-#[cfg(all(test, feature = "images"))]
-mod tests {
-    use std::borrow::Cow;
-    use std::collections::BTreeMap;
-
-    use pdf_objects::{ObjectId, Stream, Why, dict};
-
-    use super::*;
-
-    /// Objects held in memory, all but one read as they are: `object`, which
-    /// doesn't read for `why`, or `data`, whose stream's data doesn't.
-    #[derive(Clone, Copy)]
-    struct Failing<'s> {
-        objects: &'s BTreeMap<ObjectId, Object>,
-        object: Option<(ObjectId, Why)>,
-        data: Option<(ObjectId, Why)>,
-    }
-
-    impl<'s> Resolve<'s> for Failing<'s> {
-        fn resolve(&self, id: ObjectId) -> Result<Option<&'s Object>, Unreadable> {
-            match self.object {
-                Some((bad, why)) if bad == id => Err(Unreadable::new(id, why, "probe")),
-                _ => Ok(self.objects.get(&id)),
-            }
-        }
-    }
-
-    impl Streams for Failing<'_> {
-        fn decoded(&self, id: ObjectId, _: usize) -> Result<Cow<'_, [u8]>, Unreadable> {
-            match self.data {
-                Some((bad, why)) if bad == id => Err(Unreadable::new(id, why, "probe")),
-                _ => Ok(Cow::Borrowed(
-                    (self.objects.get(&id).and_then(Object::as_stream))
-                        .and_then(|stream| stream.data.bytes())
-                        .unwrap_or_default(),
-                )),
-            }
-        }
-    }
-
-    const EVERY_WHY: [Why; 8] = [
-        Why::Damaged,
-        Why::Limit,
-        Why::Bounds,
-        Why::Capped,
-        Why::Locked,
-        Why::Source,
-        Why::Filter,
-        Why::Detached,
-    ];
-
-    /// A catalog's output intents read as pdf-raster reads them: an array or
-    /// an entry of it that's damaged is none, and a profile the file broke,
-    /// through a filter the reader doesn't take, or past `stream_bytes` gone
-    /// without, the next one taken; any other reason is the call's error.
-    #[test]
-    fn output_intents_are_read_as_the_render_reads_them() {
-        let id = |number| ObjectId::new(number, 0);
-        let intent = |profile: u32| {
-            Object::from(dict! {
-                "S" => Object::name("GTS_PDFA1"),
-                "DestOutputProfile" => Object::reference(profile),
-            })
-        };
-        let profile = |byte: u8| Object::from(Stream::new(dict! { "N" => 3 }, vec![byte]));
-        let objects: BTreeMap<ObjectId, Object> = [
-            (id(2), Object::from(vec![Object::reference(3), intent(5)])),
-            (id(3), intent(4)),
-            (id(4), profile(1)),
-            (id(5), profile(2)),
-        ]
-        .into_iter()
-        .collect();
-        let catalog = dict! { "OutputIntents" => Object::reference(2) };
-        let load = |object, data| {
-            let failing = Failing {
-                objects: &objects,
-                object,
-                data,
-            };
-            load_output_intent_bytes(failing, Some(&catalog), Rules::Iso, &Budget::default())
-        };
-        assert_eq!(load(None, None).unwrap(), Some(vec![1]));
-        for why in EVERY_WHY {
-            let said = |result: Result<Option<Vec<u8>>, Error>, at: u32| match result {
-                Err(Error::Unreadable(unreadable)) => {
-                    assert_eq!((unreadable.id, unreadable.why), (id(at), why));
-                    None
-                }
-                Ok(read) => Some(read),
-                Err(other) => panic!("{why:?}: {other:?}"),
-            };
-            // The array, and its first entry.
-            let damaged = why == Why::Damaged;
-            assert_eq!(
-                said(load(Some((id(2), why)), None), 2),
-                damaged.then_some(None)
-            );
-            let next = damaged.then_some(Some(vec![2]));
-            assert_eq!(said(load(Some((id(3), why)), None), 3), next);
-            // The first entry's profile.
-            let gone = matches!(why, Why::Damaged | Why::Filter | Why::Limit);
-            let next = gone.then_some(Some(vec![2]));
-            assert_eq!(said(load(None, Some((id(4), why))), 4), next);
-        }
-    }
 }

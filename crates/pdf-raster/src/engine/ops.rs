@@ -603,7 +603,7 @@ where
         let data: Arc<[u8]> = if let Some(cached) = state.type3_stream_cache.get(&t3.stream) {
             cached.clone()
         } else {
-            match state.decoded_content(&objects, t3.stream, 0) {
+            match state.decoded_content(&objects, t3.stream) {
                 Ok(b) => {
                     let arc: Arc<[u8]> = Arc::from(b.into_owned());
                     if state.keep_in_caches(arc.len()) {

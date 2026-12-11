@@ -16,29 +16,29 @@ This document gives developers and coding agents a fast mental model of the work
                    │         ▼          │     ▼       ▼      │         │                    ▼
                    │ ┌───────────────┐  │ ┌───────────────┐  │         │            ┌───────────────┐
                  ┌─│─┤  pdf-raster   │  │ │ pdf-linearize ├┐ │         │            │ pdf-arlington │
-                 │ │ └───────┬───────┘  │ └───────┬─────┬─┘│ │         │            └───────────┬───┘
-                 │ ├───┐     │          │         ┆     ┆  │ │         │                        │
-                 │ │   ▼     ▼          │         ┆     ┆  │ │         │                        │
-                 │ │ ┌───────────────┐  │         ┆     ┆  │ │         │                        │
-                 │ │ │   pdf-forms   │  │         ┆     ┆  │ │         │                        │
-                 │ │ └───────┬───────┘  │         ┆     ┆  │ │         │                        │
-                 │ │         │          │         ┆     ┆  │ │         │                        │
-                 │ │         ▼          │         ┆     ┆  │ │         │                        │
-                 │ │ ┌───────────────┐  │         ┆     ┆  │ │         │                        │
-                 │ │ │  pdf-annots   │  │         ┆     ┆  │ │         │                        │
-                 │ │ └───────┬───────┘  │         ┆     ┆  │ │         │                        │
-                 │ │         │          │         ┆     ┆  │ │         │                        │
-                 │ │         ▼          │         ┆     └┄┄┼┄│┄┄┄┐     │                        │
-                 │ │ ┌───────────────┐  │         ┆        │ │   ┆     │                        │
-                 │ │ │    pdf-gfx    ├──│─────────┆────────│─│───┆─┐   │                        │
-                 │ │ └───────┬───────┘  │         ┆        │ │   ┆ │   │                        │
-            ┌────┘ │         │     ┌────│─────────┆─┬──────│─┘   ┆ │   │                        │
-            ▼      │         ▼     ▼    │         ▼ ▼      │     ▼ ▼   ▼                        │
-┌───────────────┐  │ ┌───────────────┐  │ ┌───────────────┐│   ┌───────────────┐                │
-│  pdf-images   │  │ │   pdf-fonts   │  └►│ pdf-structure ││   │ pdf-semantics │                │
-└─────────┬─────┘  │ └─────────┬─────┘    └───────┬─────┬─┘│   └──┬────────────┘                │
-          ├────────│───┐       │                  │     │  │      │                             │
-          │        │   ▼       ▼                  │     └──│──────│───┬──────────┐              │
+                 │ │ └───────┬───────┘  │ └─┬─────┬─────┬─┘│ │         │            └───────────┬───┘
+                 │ ├───┐     │        ┌┄│┄┄┄┘     ┆     ┆  │ │         │                        │
+                 │ │   ▼     ▼        ┆ │         ┆     ┆  │ │         │                        │
+                 │ │ ┌───────────────┐┆ │         ┆     ┆  │ │         │                        │
+                 │ │ │   pdf-forms   │┆ │         ┆     ┆  │ │         │                        │
+                 │ │ └───────┬───────┘┆ │         ┆     ┆  │ │         │                        │
+                 │ │         │        ┆ │         ┆     ┆  │ │         │                        │
+                 │ │         ▼        ┆ │         ┆     ┆  │ │         │                        │
+                 │ │ ┌───────────────┐┆ │         ┆     ┆  │ │         │                        │
+                 │ │ │  pdf-annots   │┆ │         ┆     ┆  │ │         │                        │
+                 │ │ └───────┬───────┘┆ │         ┆     ┆  │ │         │                        │
+                 │ │         │        ┆ │         ┆     ┆  │ │         │                        │
+                 │ │         ▼        ┆ │         ┆     └┄┄┼┄│┄┄┄┐     │                        │
+                 │ │ ┌───────────────┐┆ │         ┆        │ │   ┆     │                        │
+                 │ │ │    pdf-gfx    ├┆─│─────────┆────────│─│───┆─┐   │                        │
+                 │ │ └───────┬───────┘┆ │         ┆        │ │   ┆ │   │                        │
+            ┌────┘ │         │     ┌──┆─│─────────┆─┬──────│─┘   ┆ │   │                        │
+            ▼      │         ▼     ▼  ┆ │         ▼ ▼      │     ▼ ▼   ▼                        │
+┌───────────────┐  │ ┌───────────────┐┆ │ ┌───────────────┐│   ┌───────────────┐                │
+│  pdf-images   │  │ │   pdf-fonts   │┆ └►│ pdf-structure ││   │ pdf-semantics │                │
+└─────────┬─────┘  │ └─────────┬─────┘┆   └───────┬─────┬─┘│   └──┬────────────┘                │
+          ├────────│───┐       │      ┆           │     │  │      │                             │
+          │        │   ▼       ▼      ▼           │     └──│──────│───┬──────────┐              │
           │        │ ┌─────────────────────┐      │        │┌─────┘   │          │              │
           │   ┌┄┄┄┄│┄┤ pdf-content-streams │      │        ││         │          │              │
           │   ┆    │ └───────┬───────────┬─┘      │        ││         │          │              │
@@ -93,7 +93,7 @@ What each of the workspace's crates depends on of the family's (its members and 
 | `pdf-raster` | zero-io | `pdf-annots`, `pdf-color`, `pdf-content-streams`, `pdf-fonts`, `pdf-forms`, `pdf-gfx`, `pdf-images`, `pdf-objects`, `pdf-semantics` |  |
 | `pdf-raster-oracle` | internal | `pdf-gfx`, `pdf-raster`, `pdfs` | `pdf-annots`, `pdf-color`, `pdf-content-streams`, `pdf-fonts`, `pdf-images`, `pdf-objects`, `pdf-semantics` |
 | `pdfs` | io | `ccitt`, `pdf-annots`, `pdf-color`, `pdf-content-streams`, `pdf-crypt`, `pdf-filters`, `pdf-fonts`, `pdf-forms`, `pdf-gfx`, `pdf-images?`, `pdf-linearize`, `pdf-objects`, `pdf-raster?`, `pdf-semantics`, `pdf-structure`, `pdf-tokenizer` |  |
-| `pdf-linearize` | zero-io | `pdf-objects`, `pdf-semantics?`, `pdf-structure?` |  |
+| `pdf-linearize` | zero-io | `pdf-content-streams?`, `pdf-objects`, `pdf-semantics?`, `pdf-structure?` |  |
 | `pdf-linearize-lopdf` | internal | `pdf-linearize` |  |
 | `pdf-arlington` | zero-io | `pdf-color`, `pdf-objects` |  |
 | `pdf-lint` | io | `pdf-arlington`, `pdf-color`, `pdf-content-streams`, `pdf-fonts`, `pdf-linearize`, `pdf-objects`, `pdf-semantics`, `pdf-structure`, `pdf-tokenizer` | `pdf-crypt` |

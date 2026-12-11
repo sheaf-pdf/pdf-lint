@@ -445,7 +445,7 @@ where
                 });
             }
 
-            let data = match state.decoded_content(&objects, sid, 0) {
+            let data = match state.decoded_content(&objects, sid) {
                 Ok(b) => b,
                 Err(Decoded::Unreadable(e)) if e.goes_without() => {
                     sink.fault(Place::new(Some(sid), None), Fault::InvalidPattern);

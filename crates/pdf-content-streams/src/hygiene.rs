@@ -12,7 +12,7 @@ use crate::fuzz::{Collected, one_line};
 use crate::lim::{Lim, Under, marked, operations, tokens, without_keys};
 use crate::{
     Concat, ContentWriter, Error, ErrorKind, Join, MarkedNest, Pos, Properties, Props, Pushed, Res,
-    ResCx, ResError, Reserved, SpanAcross, SpliceError, Tok, TooLarge, Unheld,
+    ResCx, ResError, Reserved, SpanAcross, SpliceError, Tok, TooLarge, Unheld, contents,
 };
 
 /// A word content might give a message to quote: ESC and a terminal's
@@ -266,6 +266,18 @@ fn each_debug_and_message_is_bounded() {
     join.push(s).unwrap();
     join.push(tail.as_bytes()).unwrap();
     bounded("Join", &format!("{join:?}"));
+
+    // A page's `/Contents` listed: how many elements are left, none of
+    // them, nor the objects they're read from.
+    let held = Object::from(dict! { "Alt" => Object::bytes(long.clone()) });
+    let objects = resolve_fn(|_: ObjectId| Some(&held));
+    let written = Object::from(vec![Object::bytes(long.clone()); 4096]);
+    let mut listed = contents(&objects, &written);
+    assert_eq!(format!("{listed:?}"), "Contents { left: 4096, .. }");
+    assert_eq!(listed.next(), Some(Ok(None)));
+    assert_eq!(format!("{listed:?}"), "Contents { left: 4095, .. }");
+    let alone = contents(&objects, &held);
+    assert_eq!(format!("{alone:?}"), "Contents { left: 0, .. }");
 
     // Marked content, a named list, and what's stepped through.
     let stream = || {

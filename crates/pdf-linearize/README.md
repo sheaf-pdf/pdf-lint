@@ -80,7 +80,7 @@ assert_eq!(tables.pages.pages[1].shared, [(1, 0)]);
 
 ## Cargo Features
 
-- **`family`** *(default)*: Enables the `family` module over `pdf-structure` and `pdf-semantics`. Disable default features to use the standalone layout/validation engine with custom PDF object models.
+- **`family`** *(default)*: Enables the `family` module over `pdf-structure` and `pdf-semantics` (and `pdf-content-streams`, for the list of a page's content streams). Disable default features to use the standalone layout/validation engine with custom PDF object models.
 - **`zlib-rs`** *(optional)*: Enables the `zlib-rs` Flate backend through `pdf-structure`.
 - **`tracing`** *(optional)*: Emits `tracing` spans (numeric metadata only) over planning, assembly, validation, and `family` reads/writes.
 - **`insecure-test-writer`** *(optional)*: Deterministic encryption keys and IVs for fuzzing (`pdf-structure/insecure-test-writer`). Never enable in production builds.

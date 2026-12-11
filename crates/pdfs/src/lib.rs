@@ -651,7 +651,8 @@ mod tests {
 
         // A render spends a budget of the bounds its file was opened with, on
         // EITHER `Page::render`, `Pdf` as a `RenderedDoc` OR `RustBackend`,
-        // `RenderOpts` holding none: with no work to spend, nothing is drawn.
+        // `RenderOpts` holding none: with no work to spend, nothing is drawn,
+        // the render refused at the unit its page's first content stream is.
         let mut spent = Options::DEFAULT;
         spent.bounds = crate::pdf_objects::limits::Bounds::DEFAULT.with_work(0);
         let spent_pdf = spent.from_bytes(&bytes[..]).unwrap();
@@ -674,10 +675,8 @@ mod tests {
             assert!(
                 matches!(
                     refused,
-                    Error::Raster(crate::pdf_raster::Error::Gfx(
-                        crate::pdf_gfx::Error::Budget(
-                            crate::pdf_objects::limits::BudgetExhausted::Work { limit: 0, .. }
-                        )
+                    Error::Raster(crate::pdf_raster::Error::Budget(
+                        crate::pdf_objects::limits::BudgetExhausted::Work { limit: 0, .. }
                     ))
                 ),
                 "{refused:?}"
