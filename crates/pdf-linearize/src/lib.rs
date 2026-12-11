@@ -42,7 +42,10 @@
 //!
 //! - **`family`** *(default)*: Enables integration with `pdf-structure` and `pdf-semantics`
 //!   (and `pdf-content-streams`, for the list of a page's content streams).
-//! - **`zlib-rs`** *(optional)*: Enables the `zlib-rs` Flate backend via `pdf-structure`.
+//! - **`zlib-rs`** *(optional)*: Enables the `zlib-rs` Flate backend via `pdf-structure`, for
+//!   `family::Options::deflate` to name. A `family` build compiles that backend already, as
+//!   `pdf-content-streams` takes it, so there this feature is the stated way to name the backend
+//!   and adds nothing to the build; without `family` it does nothing.
 //! - **`tracing`** *(optional)*: Emits numeric `tracing` spans over planning, assembly,
 //!   validation, and `family` reads/writes.
 //! - **`insecure-test-writer`** *(optional)*: Deterministic encryption keys and IVs for fuzzing.

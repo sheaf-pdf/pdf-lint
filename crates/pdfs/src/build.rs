@@ -8,9 +8,8 @@
 //! [`register`](pdf_forms::default_resources::register), then pdf-annots'
 //! [`BuiltAnnot::apply`](pdf_annots::BuiltAnnot::apply) and
 //! [`FlattenPlan::apply`](pdf_annots::FlattenPlan::apply)), each through a
-//! store of the document (pdf-objects'
-//! [`ObjectStore`]) that deflates each new
-//! stream it's given, as these functions write what they make.
+//! store of the document (pdf-objects' [`ObjectStore`]) that deflates each
+//! new stream it's given, as these functions write what they make.
 
 use std::collections::HashMap;
 
@@ -152,8 +151,8 @@ pub fn resource(
 /// [`Error::Unreadable`], with nothing changed, where `resources`, or a
 /// category a need goes in, is a reference whose chain reaches an object
 /// that doesn't read for the caller's reason ([`Unreadable::triage`]): past
-/// a cap the reading reads under, behind a password, or whose bytes the
-/// source didn't give, which is never read as none. [`Error::Write`] where a
+/// a limit or a cap, behind a password, through a filter not taken, or whose
+/// source didn't give its bytes, which is never read as none. [`Error::Write`] where a
 /// stream's data doesn't deflate, as [`resource`] fails: `resources` is left
 /// as it was.
 pub fn bind(
@@ -461,22 +460,21 @@ pub fn add_embedded_file(
 /// ([`BuiltAnnot::da_font`](pdf_annots::BuiltAnnot::da_font), from
 /// `free_text_with_font` and `redact_with_font`) is put in the form's
 /// default resources (`/AcroForm /DR /Font`) first, by pdf-forms'
-/// [`default_resources::register`],
-/// under the name its `/DA` gives,
-/// as a `/DA` font is found there (ISO 32000-2, 12.7.4.3); where that name is
+/// [`default_resources::register`], under the name its `/DA` gives, as a
+/// `/DA` font is found there (ISO 32000-2, 12.7.4.3); where that name is
 /// another font's, under the first free one pdf-forms'
 /// [`font_name`](pdf_forms::default_resources::font_name) gives, and `/DA`
 /// is written again to name it: the name its last `Tf` reads alone
 /// replaced, every other byte of the string as it was. `/DA` is read, and
 /// read again to rename it, within `budget`, as content is: one it runs out
-/// in names no font, so registers nothing. The font's
-/// object is the number a resource already written names
-/// ([`Res::written`]), as an embedded font's is; a resource of objects is
-/// written first, as [`resource`] writes one, here for each annotation. The
-/// form, its default resources and their fonts are extended where they are,
-/// directly or in the object a reference names, and made where there are
-/// none: a document with no form gains one with an empty `/Fields` and no
-/// other entry but `/DR`. A `/DA` that names no font registers nothing.
+/// in names no font, so registers nothing. The font's object is the number a
+/// resource already written names ([`Res::written`]), as an embedded font's
+/// is; a resource of objects is written first, as [`resource`] writes one,
+/// here for each annotation. The form, its default resources and their
+/// fonts are extended where they are, directly or in the object a reference
+/// names, and made where there are none: a document with no form gains one
+/// with an empty `/Fields` and no other entry but `/DR`. A `/DA` that names
+/// no font registers nothing.
 ///
 /// What's read of `doc` is read by the read triage
 /// ([`Unreadable::triage`]): an object the file damaged is none, and is
@@ -495,8 +493,9 @@ pub fn add_embedded_file(
 /// and [`Error::Annots`], pdf-forms' and pdf-annots' `Unreadable`, where the
 /// form, its default resources or their fonts, or the page's `/Annots`, is a
 /// reference whose chain reaches an object that doesn't read for the
-/// caller's reason: past a cap the reading reads under, behind a password,
-/// or whose bytes the source didn't give, which is never read as none.
+/// caller's reason: past a limit or a cap, behind a password, through a
+/// filter not taken, or whose source didn't give its bytes, which is never
+/// read as none.
 /// [`Error::Write`] if deflating a stream fails: the first that doesn't,
 /// what was put before it left in `doc`, named by nothing.
 pub fn add_annot(

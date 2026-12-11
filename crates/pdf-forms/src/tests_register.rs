@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, HashMap};
 use pdf_annots::{AnnotColor, BuiltAnnot, TextIcon};
 use pdf_content_streams::Res;
 use pdf_gfx::Rect;
-use pdf_objects::limits::Budget;
+use pdf_objects::limits::{Bounds, Budget};
 use pdf_objects::store::{ObjectStore, Overlay};
 use pdf_objects::{Dict, Object, ObjectId, Resolve, Unreadable, Why, dict};
 
@@ -190,6 +190,8 @@ fn a_font_is_put_where_the_form_holds_its_fonts() {
 
 /// With no font kept, or a `/DA` that names none, nothing is written; a
 /// `/DA` that names a font is renamed in place, every other byte as written.
+/// One that doesn't read, as content doesn't lex or within a budget that
+/// runs out, registers nothing and leaves the font kept, to say so.
 #[test]
 fn a_font_is_registered_only_under_a_name_da_gives() {
     let file = BTreeMap::from([(id(1), Object::from(dict! {}))]);
@@ -221,6 +223,32 @@ fn a_font_is_registered_only_under_a_name_da_gives() {
         unnamed.dict.get(b"DA").and_then(Object::as_bytes),
         Some(&b"0 g"[..])
     );
+    // An image whose data is compressed, decoded to find where it ends: work
+    // the budget may not have.
+    let imaged =
+        &b"/Helv 12 Tf BI /W 1 /H 1 /BPC 8 /CS /G /F /Fl ID x\x9cc\x00\x00\x00\x01\x00\x01 EI 0 g"
+            [..];
+    let with_da = |da: &[u8]| {
+        let mut built = note("");
+        built.dict.set("DA", Object::bytes(da.to_vec()));
+        built
+    };
+    let no_work = || Bounds::DEFAULT.with_work(0).budget();
+    for (da, mut budget) in [
+        (&b"/Helv 12 Tf (open"[..], Budget::default()),
+        (imaged, no_work()),
+    ] {
+        let mut unread = with_da(da);
+        let given = unread.clone();
+        register(&mut store, id(1), &mut unread, &mut written, &mut budget).unwrap();
+        assert!(unread == given, "{da:?}");
+        assert!(store.puts().is_empty() && written.is_empty(), "{da:?}");
+    }
+    // The same string within a budget that has the work registers the font.
+    let mut read = with_da(imaged);
+    let budget = &mut Budget::default();
+    register(&mut store, id(1), &mut read, &mut HashMap::new(), budget).unwrap();
+    assert_eq!(read.da_font, None);
 
     // `Helv` taken: the name given is `Helv1`, and the string is renamed in
     // place, its numbers as written.

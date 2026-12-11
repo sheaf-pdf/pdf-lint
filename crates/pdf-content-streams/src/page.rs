@@ -601,11 +601,10 @@ impl Join {
     /// the joined bytes, so a [`Pos`]'s stream is the element's index.
     ///
     /// The streams are the ones [`contents`] lists, and what isn't a stream
-    /// is read as PDFium reads it. A reference is
-    /// followed once, as it names an object, so one that names another
-    /// reference names no stream. A `/Contents` that's neither a stream nor
-    /// an array adds nothing, nor does an empty array: the page has no
-    /// content. An element that's no stream, an array among them, adds an
+    /// is read as PDFium reads it. A reference is followed once, as it names
+    /// an object, so one that names another reference names no stream. A
+    /// `/Contents` that's neither a stream nor an array adds nothing, nor does
+    /// an empty array: the page has no content. An element that's no stream, an array among them, adds an
     /// empty stream, its place kept. A reference to nothing is null, and so
     /// is one to an object that doesn't read for the file's own damage
     /// ([`Why::Damaged`]). A stream written in place, which only a document
@@ -644,18 +643,12 @@ impl Join {
     /// # Errors
     ///
     /// [`Pushed::Decode`] with the [`Unreadable`] `objects` give where
-    /// `/Contents` or an element doesn't read for the reader's own reason,
-    /// past a cap it reads under, behind a password or not given
-    /// ([`Why::Bounds`], [`Why::Capped`], [`Why::Locked`], [`Why::Source`]):
-    /// never read as no stream. And for each stream, what
-    /// [`Join::push_or_empty`] refuses. The streams added before it stay
-    /// joined.
+    /// `/Contents` or an element doesn't read for any reason but the file's
+    /// damage ([`Why::Damaged`]), as [`contents`] gives it: never read as no
+    /// stream. And for each stream, what [`Join::push_or_empty`] refuses. The
+    /// streams added before it stay joined.
     ///
     /// [`Why::Damaged`]: pdf_objects::Why::Damaged
-    /// [`Why::Bounds`]: pdf_objects::Why::Bounds
-    /// [`Why::Capped`]: pdf_objects::Why::Capped
-    /// [`Why::Locked`]: pdf_objects::Why::Locked
-    /// [`Why::Source`]: pdf_objects::Why::Source
     pub fn push_contents<'o, O: Resolve<'o> + Streams>(
         &mut self,
         objects: O,
@@ -726,12 +719,16 @@ fn named<'o, O: Resolve<'o>>(
 /// object the file damaged ([`Why::Damaged`]) names no stream, and a stream
 /// written in place has no number, as [`Join::push_contents`] says of each.
 ///
-/// An element that doesn't read for the reader's own reason, past a cap it
-/// reads under, behind a password or not given ([`Why::Bounds`],
-/// [`Why::Capped`], [`Why::Locked`], [`Why::Source`]), is an `Err` item, never
-/// read as no stream, and the elements after it are still given: whether to
-/// stop there is the caller's, as [`Join::push_contents`] does. A
-/// `/Contents` that doesn't read so is one `Err` item, and the last.
+/// An element that doesn't read for any reason but the file's damage, as the
+/// read triage has it ([`Unreadable::triage`]): past a limit, the reading's
+/// bounds or a cap, behind a password, through a filter the reader doesn't
+/// take, not given or detached ([`Why::Limit`], [`Why::Bounds`],
+/// [`Why::Capped`], [`Why::Locked`], [`Why::Filter`], [`Why::Source`],
+/// [`Why::Detached`]), is an `Err` item, never read as no stream, and the
+/// elements after it are still given: whether to stop there, or go without
+/// it ([`Join::push_without`]), is the caller's, as [`Join::push_contents`]
+/// stops. A `/Contents` that doesn't read so is one `Err` item, and the
+/// last.
 ///
 /// The list is as long as the array is written, which the file's reading
 /// bounds: it has no cap of its own, tells no fault, and spends no budget.
@@ -754,10 +751,13 @@ fn named<'o, O: Resolve<'o>>(
 /// ```
 ///
 /// [`Why::Damaged`]: pdf_objects::Why::Damaged
+/// [`Why::Limit`]: pdf_objects::Why::Limit
 /// [`Why::Bounds`]: pdf_objects::Why::Bounds
 /// [`Why::Capped`]: pdf_objects::Why::Capped
 /// [`Why::Locked`]: pdf_objects::Why::Locked
+/// [`Why::Filter`]: pdf_objects::Why::Filter
 /// [`Why::Source`]: pdf_objects::Why::Source
+/// [`Why::Detached`]: pdf_objects::Why::Detached
 pub fn contents<'o, O: Resolve<'o>>(objects: O, contents: &'o Object) -> Contents<'o, O> {
     let left = match named(&objects, contents) {
         Err(unreadable) => Left::One(Some(Err(unreadable))),

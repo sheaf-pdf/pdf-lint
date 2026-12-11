@@ -37,7 +37,8 @@ default = ["family"]
 # dev-dependency (below), so they build it either way.
 family = ["dep:pdf-content-streams", "dep:pdf-semantics", "dep:pdf-structure"]
 # pdf-filters' zlib-rs, through pdf-structure, so that `family::Options::deflate` and
-# `read` can name it.
+# `read` can name it. `family` compiles it already, as pdf-content-streams takes it, so with
+# `family` this adds nothing but the promise; without `family` there's nothing to name it.
 zlib-rs = ["pdf-structure?/zlib-rs"]
 # Spans through `tracing`: a plan, an assembly and each round of its
 # first-page section, a check, and with `family` a document's linearizing

@@ -84,13 +84,18 @@ pub fn font_name<'a>(fonts: Option<&Dict>, wanted: &'a [u8], font: ObjectId) -> 
 /// (pdf-content-streams' [`Res::object_in`]), so the form and the appearance
 /// name one object.
 ///
-/// `/DA` is read within `budget`, and where it doesn't read within it, or
-/// names no font, or `built` keeps none, nothing is written. Where it reads,
-/// `/DA` is written again with every byte as it was but the name operand of
-/// its last `Tf`, so the operators a reader of default appearances doesn't
-/// model and the numbers as written are kept; where that can't be read
-/// within `budget`, or the name can't be written alone, it's written anew
-/// from what was read of it. On success `da_font` is taken.
+/// `/DA` is read within `budget`, and where `built` keeps no font nothing is
+/// written. Where there's no `/DA`, or it names no font, there's nothing to
+/// register: nothing is written and `da_font` is dropped. Where it doesn't
+/// read, as content doesn't lex or passes a cap, or within `budget`, which
+/// runs out so, nothing is written and `built` is left as it was, `da_font`
+/// still set: running out degrades the call, as it does content's reading,
+/// and isn't an error. Where it reads, `/DA` is written again with every
+/// byte as it was but the name operand of its last `Tf`, so the operators a
+/// reader of default appearances doesn't model and the numbers as written
+/// are kept; where that can't be read within `budget`, or the name can't be
+/// written alone, it's written anew from what was read of it. On success
+/// `da_font` is taken.
 ///
 /// Each of the form, its default resources and their font dictionary is
 /// changed where it is: in the object a chain of references to it names
@@ -156,10 +161,16 @@ pub fn register<S: ObjectStore + ?Sized>(
     let Some(font) = built.da_font.as_ref() else {
         return Ok(());
     };
-    let da = built.dict.get(b"DA").and_then(Object::as_bytes);
-    let da = da.and_then(|da| DefaultAppearance::parse(da, budget));
-    let wanted = da.as_ref().and_then(|da| da.font_name.clone());
-    let (Some(mut da), Some(wanted)) = (da, wanted) else {
+    let Some(given) = built.dict.get(b"DA").and_then(Object::as_bytes) else {
+        built.da_font = None;
+        return Ok(());
+    };
+    // One that doesn't read, within the budget or at all, registers nothing,
+    // and leaves `da_font` set to say so.
+    let Some(mut da) = DefaultAppearance::parse(given, budget) else {
+        return Ok(());
+    };
+    let Some(wanted) = da.font_name.clone() else {
         built.da_font = None;
         return Ok(());
     };
@@ -217,10 +228,9 @@ pub fn register<S: ObjectStore + ?Sized>(
                 }
                 store.put(at, object);
             } else if let Some(mut object) = root.take() {
-                let form = form
+                let mut form = form
                     .dict
                     .unwrap_or_else(|| dict! { "Fields" => Vec::<Object>::new() });
-                let mut form = form;
                 form.set("DR", resources);
                 if let Some(catalog_dict) = object.as_dict_mut() {
                     catalog_dict.set("AcroForm", form);

@@ -8,7 +8,8 @@
 //! a reference to it. That object is read whole, changed there, and put back
 //! whole, so a dictionary that's a stream's keeps its data. What's read of the
 //! store is read by the read triage ([`Unreadable::triage`]): an object the
-//! file damaged is none, and one that doesn't read for the caller's reason is
+//! file damaged is none, untold, as an apply takes no sink, and is written
+//! over; one that doesn't read for the caller's reason is
 //! [`Error::Unreadable`], never taken for none. Everything is read before the
 //! first put, so an apply that fails has changed nothing. Nothing is
 //! compressed: a store that compresses what's put does so itself.
@@ -142,7 +143,9 @@ impl BuiltAnnot {
     /// an object on its `/Annots`' chain, doesn't read for the caller's
     /// reason ([`Unreadable::triage`]): past a limit or a cap, behind a
     /// password, through a filter not taken, or whose source didn't give its
-    /// bytes, which is never read as none.
+    /// bytes, which is never read as none. The annotation is given up either
+    /// way, as its appearances are moved into the store whole: a caller that
+    /// would try again (with the file unlocked, say) applies a clone.
     pub fn apply<S: ObjectStore + ?Sized>(
         mut self,
         store: &mut S,
