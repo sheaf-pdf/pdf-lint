@@ -290,8 +290,10 @@
 //! doesn't read, data that ends inside a structure, a structure the format
 //! can't read ([`Malformed`]), a set with no font, a font asked for past the
 //! set's, a font with no glyph or without the `CharStrings` it's read by, a
-//! CIDFont without its Font DICTs or, of more than one, its FDSelect, or a
-//! synthetic font, which this reader doesn't read; and in a glyph's
+//! CIDFont without its Font DICTs or, of more than one, its FDSelect, a
+//! synthetic font, which the strict reading doesn't read, or, read as PDFium
+//! reads it, a DICT's entry short of the operands PDFium reads it with; and
+//! in a glyph's
 //! analysis or its drawing, a charstring the analyzer refuses
 //! ([`Refusal`]), charstrings other than Type 2's, or a glyph the font
 //! hasn't, a drawing's path told up to the error; in a drawing through a

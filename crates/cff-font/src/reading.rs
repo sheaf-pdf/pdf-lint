@@ -1,14 +1,18 @@
 //! Which reading a font is read by: Technical Note #5176's, or PDFium's,
-//! where the two read a font's encoding or charset otherwise, name a
-//! `seac`'s components otherwise, or draw a glyph's charstring otherwise.
+//! where the two open a font otherwise, read its encoding or charset
+//! otherwise, name a `seac`'s components otherwise, or draw a glyph's
+//! charstring otherwise.
 
 /// How [`FontSet::font_as`] reads a font where readers part: as Technical
 /// Note #5176 has it, or as PDFium reads it, so that a caller drawing a font
 /// beside PDFium finds each code the glyph PDFium finds.
 ///
-/// The two read every structure alike but a name-keyed font's encoding
-/// (§12) and a font's charset (§13), and those only where
-/// [`Reading::Pdfium`]'s rules say. An encoding either reads from the same
+/// The two read every structure alike but where [`Reading::Pdfium`]'s
+/// rules say: where it refuses a font PDFium loads no program of, or reads
+/// on a font PDFium draws, and in a name-keyed font's encoding (§12) and a
+/// font's charset (§13). Where one reading refuses a font the other reads
+/// on, it has told the other's faults to there, for no more work. An
+/// encoding either reads from the same
 /// bytes, with the same faults and work; so does a charset, but of a range
 /// past 65,535, after which [`Reading::Pdfium`] reads on as its rule says,
 /// and of a predefined one short of the font's glyphs, which it refuses
@@ -84,6 +88,72 @@ pub enum Reading {
     /// Under either reading, an entry or a range that gives a code a glyph
     /// the font hasn't, or a supplement of a SID no glyph has, gives the code
     /// nothing, and takes no code another gave.
+    ///
+    /// And whether a font opens at all, as PDFium loads a program of it or
+    /// loads none, as of chromium/8152:
+    ///
+    /// - **A header's offSize past 4 is refused** (§6, Table 8). Data whose
+    ///   header gives an offSize of 5 or more has no font read
+    ///   ([`Malformed::OffsetSize`], at the field), though no field is sized
+    ///   by it; [`Reading::Strict`] reads past it
+    ///   ([`Fault::HeaderOffsetSize`]), as both do an offSize of 0.
+    /// - **An entry short of its operands is refused** (§4; Tables 9, 10
+    ///   and 23). A font is refused ([`Error::Operands`]) where an entry of
+    ///   its Top DICT, of a Private DICT, or of a Font DICT has fewer
+    ///   operands than PDFium reads its operator with: four for `FontBBox`,
+    ///   six for `FontMatrix`, two for `Private`, three for `ROS`, and one
+    ///   for each other operator of a Top DICT or a Font DICT but `XUID`,
+    ///   `BaseFontName` and `BaseFontBlend`, and for each of a Private DICT
+    ///   that takes a number or a boolean (`ForceBoldThreshold`, 12 15, and
+    ///   `lenIV`, 12 16, among them), its arrays read with any count. More
+    ///   operands than an operator takes are read. The operands counted are
+    ///   the numbers since the last operator, whichever it is, a real whose
+    ///   nibbles write none and the reserved byte 27 among them; any other
+    ///   reserved byte empties the count. [`Reading::Strict`] sets such an
+    ///   entry aside ([`Fault::Operands`], or the fault of what else is
+    ///   wrong with it).
+    /// - **A DICT that ends in an escape is refused** (§4). A font is
+    ///   refused ([`Malformed::Escape`]) where its Top DICT, a Private DICT
+    ///   or a Font DICT ends in the byte 12, the first of an operator's two;
+    ///   a number the DICT's end cuts is read past, as by
+    ///   [`Reading::Strict`], which reads past both
+    ///   ([`Fault::DictTruncated`]).
+    /// - **A CIDFont without FDSelect is refused** (§19). A CIDFont whose
+    ///   Top DICT gives no `FDSelect` is refused ([`Error::Missing`]),
+    ///   whatever Font DICTs it has; [`Reading::Strict`] gives the glyphs of
+    ///   one with a single Font DICT that Font DICT
+    ///   ([`Fault::NoFdSelect`]).
+    /// - **A synthetic font is read by its own entries** (§17). A font whose
+    ///   Top DICT has a `SyntheticBase` entry is read by its own
+    ///   CharStrings, charset, encoding and Private DICT, whatever the entry
+    ///   names, told as a fault ([`Fault::Synthetic`]); and a subset of it
+    ///   ([`Font::subset`]) writes no such entry. [`Reading::Strict`]
+    ///   refuses it ([`Error::Synthetic`]).
+    /// - **The glyphs before FDSelect's first range take the first Font
+    ///   DICT** (§19, Table 28). Where a format 3 FDSelect's first range
+    ///   begins after GID 0, the glyphs before it take Font DICT 0, told as
+    ///   a fault ([`Fault::FirstRange`]); what else is wrong with the ranges
+    ///   is refused as [`Reading::Strict`] refuses it, which refuses this
+    ///   too ([`Malformed::FirstRange`]).
+    ///
+    /// PDFium reads none of the Font DICTs of a CIDFont with more than
+    /// [`FONT_DICTS`], 256, so the rules for a DICT's entries and its end
+    /// aren't held to such a font's Font DICTs or their Private DICTs.
+    ///
+    /// [`Font::subset`]: crate::Font::subset
+    /// [`Malformed::OffsetSize`]: crate::Malformed::OffsetSize
+    /// [`Malformed::Escape`]: crate::Malformed::Escape
+    /// [`Malformed::FirstRange`]: crate::Malformed::FirstRange
+    /// [`Fault::HeaderOffsetSize`]: crate::Fault::HeaderOffsetSize
+    /// [`Fault::Operands`]: crate::Fault::Operands
+    /// [`Fault::DictTruncated`]: crate::Fault::DictTruncated
+    /// [`Fault::NoFdSelect`]: crate::Fault::NoFdSelect
+    /// [`Fault::Synthetic`]: crate::Fault::Synthetic
+    /// [`Fault::FirstRange`]: crate::Fault::FirstRange
+    /// [`Error::Operands`]: crate::Error::Operands
+    /// [`Error::Missing`]: crate::Error::Missing
+    /// [`Error::Synthetic`]: crate::Error::Synthetic
+    /// [`FONT_DICTS`]: crate::FONT_DICTS
     ///
     /// And the glyph a `seac`'s component code names (Technical Note #5177,
     /// Appendix C: an `endchar` of four arguments more, the last two the

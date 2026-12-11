@@ -7,10 +7,11 @@ use core::fmt;
 use core::mem::size_of;
 
 use super::token::{Token, token};
-use super::{Number, Operands, Operator, Table, VARIANTS};
-use crate::error::Error;
+use super::{ESCAPE, Number, Operands, Operator, Table, VARIANTS};
+use crate::error::{Error, Malformed};
 use crate::fault::{Fault, Place, Sink};
 use crate::limits::{Budget, Caps, DICT_OPERANDS};
+use crate::reading::Reading;
 use crate::strings::Sid;
 
 /// How many operators there are, each a slot of a [`Dict`].
@@ -111,6 +112,35 @@ pub(crate) struct Context {
     /// How many strings the set's String INDEX holds, which a SID past them
     /// names none of.
     pub(crate) strings: usize,
+    /// The reading the font is read by: [`Reading::Pdfium`] refuses a DICT
+    /// with an entry short of the operands PDFium reads it with
+    /// ([`pdfium_takes`]).
+    pub(crate) reading: Reading,
+}
+
+impl Context {
+    /// The context with the strict reading: for the DICTs PDFium doesn't
+    /// read, which its rule isn't held to.
+    pub(crate) const fn strict(self) -> Context {
+        Context {
+            reading: Reading::Strict,
+            ..self
+        }
+    }
+}
+
+/// The first entry of a DICT that has fewer operands than PDFium reads its
+/// operator with ([`pdfium_takes`]).
+#[derive(Clone, Copy)]
+struct Short {
+    /// The entry's first byte, from the DICT's first.
+    at: usize,
+    /// Its operator's code.
+    code: u16,
+    /// How many operands PDFium counts before the operator.
+    operands: usize,
+    /// How many it reads the operator with at the least.
+    takes: usize,
 }
 
 /// An entry pass 1 kept: where it begins and ends, and how many operands it
@@ -136,7 +166,12 @@ impl<'a> Dict<'a> {
     ///
     /// # Errors
     ///
-    /// [`Error::Exhausted`] where `budget` refuses the work or the memory.
+    /// [`Error::Exhausted`] where `budget` refuses the work or the memory;
+    /// and by [`Reading::Pdfium`], [`Error::Operands`] where an entry has
+    /// fewer operands than PDFium reads its operator with, or
+    /// [`Malformed::Escape`] where there's none and the DICT ends in an
+    /// escape byte, after every fault of the entries, before the kept
+    /// operands are decoded.
     pub(crate) fn read<S: Sink<Fault>>(
         bytes: &'a [u8],
         place: Place,
@@ -147,7 +182,22 @@ impl<'a> Dict<'a> {
     ) -> Result<Dict<'a>, Error> {
         budget.charge_work(bytes.len() as u64)?;
         let at = |offset: usize| Place::new(place.structure, place.offset.saturating_add(offset));
-        let (kept, written) = entries(bytes, kind, context.caps, &at, faults);
+        let (kept, written, short, cut) = entries(bytes, kind, context.caps, &at, faults);
+        if context.reading == Reading::Pdfium {
+            if let Some(short) = short {
+                return Err(Error::Operands {
+                    place: at(short.at),
+                    operator: short.code,
+                    operands: short.operands,
+                    takes: short.takes,
+                });
+            }
+            if let Some(cut) = cut {
+                let place = at(cut);
+                let why = Malformed::Escape;
+                return Err(Error::Malformed { place, why });
+            }
+        }
 
         // Pass 2: the kept entries' operands, charged before they're decoded
         // into memory of exactly their count, in the operators' order.
@@ -428,9 +478,51 @@ impl fmt::Debug for Operators<'_, '_> {
     }
 }
 
-/// Each operator's entry pass 1 kept, and where the last entry of each
-/// operator was, kept or set aside.
-type Entries = ([Option<Kept>; OPERATORS], [Option<usize>; OPERATORS]);
+/// Each operator's entry pass 1 kept; where the last entry of each operator
+/// was, kept or set aside; the first entry short of the operands PDFium
+/// reads it with; and where the DICT's end cuts an operator of two bytes
+/// after its first, the escape, which is the DICT's last byte.
+type Entries = (
+    [Option<Kept>; OPERATORS],
+    [Option<usize>; OPERATORS],
+    Option<Short>,
+    Option<usize>,
+);
+
+/// The fewest operands PDFium, as of chromium/8152, reads the operator of
+/// `code` with in a DICT of `kind`, by its recorded answers: a font with an
+/// entry of fewer in a DICT it reads has no program loaded. 0 for an
+/// operator it reads with any count, or doesn't read there: an array of a
+/// Private DICT, `XUID`, `BaseFontName` and `BaseFontBlend`, an operator of
+/// the other kind of DICT, and a code no table gives.
+///
+/// In a Top DICT or a Font DICT: `FontBBox` four, `FontMatrix` six,
+/// `Private` two, `ROS` three, and one for each other operator of Tables 9
+/// and 10 but those named above. In a Private DICT: one for each operator
+/// of Table 23 that takes a number or a boolean but `Subrs`, which the
+/// read refuses short by either reading, and for `ForceBoldThreshold`
+/// (12 15) and `lenIV` (12 16), which Appendix H reserves.
+const fn pdfium_takes(kind: Kind, code: u16) -> usize {
+    match kind {
+        Kind::Top | Kind::Font => match code {
+            // FontBBox.
+            5 => 4,
+            // FontMatrix.
+            0x0c07 => 6,
+            // Private.
+            18 => 2,
+            // ROS.
+            0x0c1e => 3,
+            0..=4 | 13 | 15..=17 => 1,
+            0x0c00..=0x0c06 | 0x0c08 | 0x0c14 | 0x0c15 | 0x0c1f..=0x0c26 => 1,
+            _ => 0,
+        },
+        Kind::Private => match code {
+            10 | 11 | 20 | 21 | 0x0c09..=0x0c0b | 0x0c0e..=0x0c13 => 1,
+            _ => 0,
+        },
+    }
+}
 
 /// Pass 1: reads `bytes`' entries, gives each departure to `faults` at its
 /// place (`at`), and says the entry kept for each operator, and where each
@@ -453,6 +545,12 @@ fn entries<S: Sink<Fault>>(
     let mut stack = [Number::Integer(0); DICT_OPERANDS];
     let mut count = 0_usize;
     let mut aside = false;
+    // How many operands PDFium counts before the next operator: each number,
+    // a real that writes none among them, and byte 27, since the last
+    // operator or reserved byte but 27; and the first entry short of what
+    // PDFium reads its operator with.
+    let mut stacked = 0_usize;
+    let mut short = None;
     // Whether an entry has ended before the one being read.
     let mut ended = false;
     let mut next = 0;
@@ -460,18 +558,31 @@ fn entries<S: Sink<Fault>>(
         let Some((token, after)) = token(bytes, next) else {
             // The rest is set aside, the entry being read with it.
             faults.fault(at(next), Fault::DictTruncated);
-            return (finish(kept, &written, kind, at, faults), written);
+            // A number the end cuts is read past by PDFium too; an operator
+            // isn't.
+            let cut = (bytes.get(next) == Some(&ESCAPE)).then_some(next);
+            return (
+                finish(kept, &written, kind, at, faults),
+                written,
+                short,
+                cut,
+            );
         };
         match token {
             Token::Reserved(byte) => {
                 faults.fault(at(next), Fault::Reserved(byte));
                 aside = true;
+                stacked = match byte {
+                    27 => stacked + 1,
+                    _ => 0,
+                };
             }
             Token::Unreadable => {
                 faults.fault(at(next), Fault::Real);
                 aside = true;
                 first.get_or_insert(next);
                 count += 1;
+                stacked += 1;
             }
             Token::Operand(number, _) => {
                 if let Some(slot) = stack.get_mut(count) {
@@ -479,8 +590,19 @@ fn entries<S: Sink<Fault>>(
                 }
                 first.get_or_insert(next);
                 count += 1;
+                stacked += 1;
             }
             Token::Operator(code) => {
+                let takes = pdfium_takes(kind, code);
+                if stacked < takes && short.is_none() {
+                    short = Some(Short {
+                        at: start,
+                        code,
+                        operands: stacked,
+                        takes,
+                    });
+                }
+                stacked = 0;
                 if let Some(operator) = Operator::from_code(code) {
                     written[operator as usize] = Some(start);
                 }
@@ -508,7 +630,12 @@ fn entries<S: Sink<Fault>>(
     if let Some(first) = first {
         faults.fault(at(first), Fault::TrailingOperands);
     }
-    (finish(kept, &written, kind, at, faults), written)
+    (
+        finish(kept, &written, kind, at, faults),
+        written,
+        short,
+        None,
+    )
 }
 
 /// One entry pass 1 has read to its operator, not set aside for a reserved
@@ -721,6 +848,7 @@ mod tests {
         let context = Context {
             caps,
             strings: STRINGS,
+            reading: Reading::Strict,
         };
         let mut faults = Vec::new();
         let mut budget = Budget::default();
@@ -1426,6 +1554,7 @@ mod tests {
             let context = Context {
                 caps: Caps::DEFAULT,
                 strings: STRINGS,
+                reading: Reading::Strict,
             };
             let dict = Dict::read(&bytes, place, Kind::Private, context, &mut budget, &mut ());
             dict.map(|dict| (dict.held(), budget.work_used(), budget.working_used()))
@@ -1454,6 +1583,7 @@ mod tests {
         let context = Context {
             caps: Caps::DEFAULT,
             strings: STRINGS,
+            reading: Reading::Strict,
         };
         let mut none = Budget::default();
         let a = Dict::read(&bytes, place, Kind::Top, context, &mut none, &mut ()).unwrap();
@@ -1481,5 +1611,164 @@ mod tests {
         );
         let text = format!("{dict:#?}");
         assert!(!text.contains("12345") && !text.contains("6789"), "{text}");
+    }
+
+    /// Reads `bytes` as a DICT of `kind` at [`AT`] as PDFium reads one: the
+    /// refusal, where its reading refuses it.
+    fn pdfium(bytes: &[u8], kind: Kind) -> Option<Error> {
+        let context = Context {
+            caps: Caps::DEFAULT,
+            strings: STRINGS,
+            reading: Reading::Pdfium,
+        };
+        let place = match kind {
+            Kind::Top => top(0),
+            Kind::Font => Place::new(Structure::FontDictIndex, AT),
+            Kind::Private => private(0),
+        };
+        let mut budget = Budget::default();
+        Dict::read(bytes, place, kind, context, &mut budget, &mut ()).err()
+    }
+
+    /// An operator's bytes, by its code.
+    fn operator(code: u16) -> Vec<u8> {
+        match code.to_be_bytes() {
+            [0, byte] => vec![byte],
+            bytes => bytes.to_vec(),
+        }
+    }
+
+    /// The fewest operands PDFium read each operator with in a font it
+    /// loaded a program of, as of chromium/8152: every one-byte operator and
+    /// every escaped one to 12 38, after 0 to 7 numbers, first in a Top
+    /// DICT, a Font DICT and a Private DICT. An entry of fewer is refused by
+    /// [`Reading::Pdfium`], at the entry, saying its operator and both
+    /// counts; and by none other, nor by the strict reading whatever it has.
+    #[test]
+    fn an_entry_short_of_the_operands_pdfium_reads_it_with_is_refused_by_its_reading() {
+        // The operators it read with one operand at the least, as recorded.
+        let top_one = [
+            0, 1, 2, 3, 4, 13, 15, 16, 17, 0x0c00, 0x0c01, 0x0c02, 0x0c03, 0x0c04, 0x0c05, 0x0c06,
+            0x0c08, 0x0c14, 0x0c15, 0x0c1f, 0x0c20, 0x0c21, 0x0c22, 0x0c23, 0x0c24, 0x0c25, 0x0c26,
+        ];
+        let private_one = [
+            10, 11, 20, 21, 0x0c09, 0x0c0a, 0x0c0b, 0x0c0e, 0x0c0f, 0x0c10, 0x0c11, 0x0c12, 0x0c13,
+        ];
+        let takes = |kind: Kind, code: u16| match (kind, code) {
+            (Kind::Top | Kind::Font, 5) => 4,
+            (Kind::Top | Kind::Font, 0x0c07) => 6,
+            (Kind::Top | Kind::Font, 18) => 2,
+            (Kind::Top | Kind::Font, 0x0c1e) => 3,
+            (Kind::Top | Kind::Font, code) => usize::from(top_one.contains(&code)),
+            (Kind::Private, code) => usize::from(private_one.contains(&code)),
+        };
+        let structure = |kind: Kind| match kind {
+            Kind::Top => Structure::TopDictIndex,
+            Kind::Font => Structure::FontDictIndex,
+            Kind::Private => Structure::PrivateDict,
+        };
+        let codes = (0..=21).filter(|&code| code != 12).chain(0x0c00..=0x0c26);
+        for code in codes {
+            for kind in [Kind::Top, Kind::Font, Kind::Private] {
+                for operands in 0..=7_usize {
+                    // After an entry of its own, so the place is the entry's.
+                    let before = [int(7), int(7), int(7), int(7), operator(14)].concat();
+                    let numbers = vec![int(1); operands].concat();
+                    let bytes = [before.clone(), numbers, operator(code)].concat();
+                    let expected = (operands < takes(kind, code)).then(|| Error::Operands {
+                        place: Place::new(structure(kind), AT + before.len()),
+                        operator: code,
+                        operands,
+                        takes: takes(kind, code),
+                    });
+                    assert_eq!(pdfium(&bytes, kind), expected, "{code:#06x} {kind:?}");
+                    let _ = read(&bytes, kind);
+                }
+            }
+        }
+    }
+
+    /// What PDFium counts as an operand before an operator, as of
+    /// chromium/8152: each number, a real whose nibbles write none, and the
+    /// reserved byte 27; counted from the last operator, whichever it is,
+    /// or the last other reserved byte.
+    #[test]
+    fn pdfiums_reading_counts_the_operands_since_the_last_operator_or_reserved_byte() {
+        let version = operator(0);
+        let refused = |bytes: &[u8]| pdfium(bytes, Kind::Top).is_some();
+        let read = |parts: &[&[u8]]| !refused(&parts.concat());
+        let one = int(1);
+        assert!(read(&[&one, &version]));
+        assert!(!read(&[&version]));
+        // A real of no number, and byte 27, each an operand.
+        assert!(read(&[&[30, 0xdd, 0xff], &version]));
+        assert!(read(&[&[27], &version]));
+        let three = [int(0), int(1), int(2)].concat();
+        assert!(read(&[&[27], &three, &operator(5)]));
+        assert!(!read(&[&three, &operator(5)]));
+        // Another reserved byte, an operator no table gives, and a Private
+        // DICT's, each empty the count; before the operand they don't.
+        for between in [&[22][..], &[26], &[31], &[255], &[12, 50], &[21]] {
+            assert!(!read(&[&one, between, &version]), "{between:?}");
+            assert!(read(&[between, &one, &version]), "{between:?}");
+        }
+        // More operands than an operator takes are read.
+        assert!(read(&[&vec![int(1); 49].concat(), &version]));
+        // The first short entry is the one told, each count its own.
+        let two = [&one[..], &operator(0x0c07), &version].concat();
+        let Some(Error::Operands {
+            place,
+            operator,
+            operands,
+            takes,
+        }) = pdfium(&two, Kind::Top)
+        else {
+            panic!("read");
+        };
+        assert_eq!((place, operator, operands, takes), (top(0), 0x0c07, 1, 6));
+    }
+
+    /// A DICT whose last byte is an escape, an operator's first of two, is
+    /// refused by [`Reading::Pdfium`] at the byte, as PDFium loads no
+    /// program of it, as of chromium/8152; a number the DICT's end cuts
+    /// isn't, nor a byte 12 that ends a number or an operator.
+    #[test]
+    fn a_dict_that_ends_in_an_escape_is_refused_by_pdfiums_reading() {
+        let one = entry(&[1], Operator::Version);
+        for kind in [Kind::Top, Kind::Font, Kind::Private] {
+            let cut = [&one[..], &[12]].concat();
+            let Some(Error::Malformed { place, why }) = pdfium(&cut, kind) else {
+                panic!("{kind:?} read");
+            };
+            assert_eq!((place.offset, why), (AT + one.len(), Malformed::Escape));
+            let (_, faults) = read(&cut, kind);
+            assert!(
+                faults
+                    .iter()
+                    .any(|&(_, fault)| fault == Fault::DictTruncated)
+            );
+            // After operands too.
+            let cut = [&one[..], &int(1), &[12]].concat();
+            assert!(matches!(pdfium(&cut, kind), Some(Error::Malformed { .. })));
+            for read in [
+                &[28][..],
+                &[28, 12],
+                &[29, 0, 0, 12],
+                &[247],
+                &[30, 0x12],
+                &[28, 0, 12],
+            ] {
+                let bytes = [&one[..], read].concat();
+                assert_eq!(pdfium(&bytes, kind), None, "{read:?}");
+            }
+        }
+        // A whole operator of two bytes, the second 12 (`StemSnapH`).
+        assert_eq!(pdfium(&[12, 12], Kind::Private), None);
+        // The short entry before it is the one told.
+        let short = [&operator(0)[..], &[12]].concat();
+        assert!(matches!(
+            pdfium(&short, Kind::Top),
+            Some(Error::Operands { .. })
+        ));
     }
 }

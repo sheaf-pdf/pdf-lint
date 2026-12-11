@@ -504,7 +504,8 @@ mod strict {
             .filter(|n| {
                 let cff = n.starts_with("cff") || n.starts_with("cid-cff");
                 let otto = n.starts_with("otto") || n.starts_with("cid-otto");
-                (cff || otto) && !n.starts_with("cff-keys-") && !n.starts_with("cff-draw-")
+                let probe = ["cff-keys-", "cff-draw-", "cff-open-"];
+                (cff || otto) && !probe.iter().any(|family| n.starts_with(family))
             })
             .collect();
         names.sort();
@@ -523,6 +524,9 @@ mod strict {
 
 #[cfg(feature = "programs")]
 mod draw;
+
+#[cfg(feature = "programs")]
+mod open;
 
 /// Each probe read by this crate as a font's program, as PDFium reads it (the recorded
 /// cases `program-cff-keys-*`), a glyph found by its CID or as an accented character's
@@ -1039,15 +1043,14 @@ mod read {
         }
     }
 
-    /// The probes read as no program, as PDFium reads all but the last three, which it
-    /// draws (the recorded differences), its answers for the others saying it draws in
+    /// The probes read as no program, as PDFium reads all but the last, which it
+    /// draws (the recorded difference), its answers for the others saying it draws in
     /// no embedded program (`embedded 0`, which `tests/pdfium.rs` holds this crate's
     /// reading to): cff-font refuses a charset or an encoding cut
-    /// short, an encoding's format the note hasn't, ROS without an FDArray, a synthetic
-    /// font, an INDEX whose first offset is 0 and an FDSelect whose first range isn't
-    /// glyph 0's, and a predefined charset short of the font's glyphs; and a format 0
-    /// encoding of no codes that ends the file, bare or in an OpenType font, is refused
-    /// here.
+    /// short, an encoding's format the note hasn't, ROS without an FDArray, an INDEX
+    /// whose first offset is 0, and a predefined charset short of the font's glyphs;
+    /// and a format 0 encoding of no codes that ends the file, bare or in an OpenType
+    /// font, is refused here.
     const NO_PROGRAM: &[(&str, Kind)] = &[
         ("enc-short", Symbolic),
         ("charset-short", Symbolic),
@@ -1059,9 +1062,7 @@ mod read {
         ("expertsubset-88", Symbolic),
         ("cid-isoadobe-230", Cid),
         ("ros-only", Cid),
-        ("synthetic", Symbolic),
         ("index-zero", Symbolic),
-        ("fdselect-gap", Cid),
     ];
 
     /// A program cff-font refuses reads as none, told so, and charges the budget no
@@ -1286,7 +1287,10 @@ mod read {
     }
 
     /// A program read past a departure from its format is told so once, at its stream,
-    /// and read the same with no sink; one of none is told nothing.
+    /// and read the same with no sink; one of none is told nothing. Among them the two
+    /// cff-font reads on as PDFium draws them and its strict reading refuses: a
+    /// synthetic font, by its own entries, and an FDSelect whose first range begins
+    /// after glyph 0, the glyphs before it by the first Font DICT.
     #[test]
     fn a_departure_is_told_once_a_program() {
         let departing = [
@@ -1294,11 +1298,14 @@ mod read {
             ("sup-twice", Symbolic),
             ("two-fonts", Symbolic),
             ("cid-encoding", Cid),
+            ("synthetic", Symbolic),
+            ("fdselect-gap", Cid),
         ];
         let departing = (departing.into_iter()).map(|(name, kind)| (probe(name), kind));
         for (program, kind) in departing.chain([(cid_cff_program(), Cid)]) {
             let mut faults = Vec::new();
             let font = read_as(&program, kind, &mut Budget::default(), &mut faults).unwrap();
+            assert_eq!(font.program(), FontProgram::Read);
             let told: Vec<&(Place, Fault)> = (faults.iter())
                 .filter(|(_, f)| *f == Fault::ProgramDeparture)
                 .collect();

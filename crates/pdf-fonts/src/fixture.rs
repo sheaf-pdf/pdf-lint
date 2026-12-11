@@ -2403,6 +2403,210 @@ pub fn draw_programs() -> Vec<(String, Vec<u8>)> {
         .collect()
 }
 
+/// The open probes' programs, by their file names: bare CFFs that ask whether a
+/// program opens at all. One for each kind of damage PDFium, as of chromium/8152,
+/// draws past and cff-font refuses; two of a Private DICT's arrays longer than a
+/// Type 1 font's may be; and those of the rules cff-font's reading as PDFium reads
+/// refuses a font by, which PDFium loads no program of.
+///
+/// A name-keyed one has `.notdef` and three glyphs, `A`, `B` and `C`, each a
+/// rectangle of its own size from its origin. A CIDFont's glyphs, their CIDs their
+/// GIDs, each call their Font DICT's first Local Subr, a rectangle 400 tall and as
+/// wide as its Font DICT says: 100 for the first, 300 for the second and 200 for any
+/// other.
+#[cfg(all(test, feature = "programs"))]
+pub fn open_programs() -> Vec<(String, Vec<u8>)> {
+    // An INDEX of four-byte offsets, as the builders write each: where its offset
+    // `i` is written, the offset, and where the INDEX ends.
+    fn offset_at(at: usize, i: usize) -> usize {
+        at + 3 + 4 * i
+    }
+    fn word(program: &[u8], at: usize) -> u32 {
+        u32::from_be_bytes([
+            program[at],
+            program[at + 1],
+            program[at + 2],
+            program[at + 3],
+        ])
+    }
+    fn put(program: &mut [u8], at: usize, value: u32) {
+        program[at..at + 4].copy_from_slice(&value.to_be_bytes());
+    }
+    fn end(program: &[u8], at: usize) -> usize {
+        match usize::from(u16::from_be_bytes([program[at], program[at + 1]])) {
+            0 => at + 2,
+            count => offset_at(at, count + 1) + word(program, offset_at(at, count)) as usize - 1,
+        }
+    }
+    // Where the Top DICT INDEX ends, the CharStrings INDEX begins, and it ends:
+    // after the header, the Name INDEX, the Top DICT INDEX, the String INDEX and
+    // the Global Subr INDEX.
+    fn places(program: &[u8]) -> (usize, usize, usize) {
+        let top_end = end(program, end(program, 4));
+        let charstrings = end(program, end(program, top_end));
+        (top_end, charstrings, end(program, charstrings))
+    }
+    // Where a CIDFont's Font DICT INDEX is: its Top DICT's last entry's operand.
+    fn fd_array(program: &[u8]) -> usize {
+        word(program, places(program).0 - 6) as usize
+    }
+    // Where Font DICT `fd`'s last entry, its Private's, has its size and its
+    // offset written.
+    fn private_of(program: &[u8], fd: usize) -> (usize, usize) {
+        let at = fd_array(program);
+        let count = usize::from(u16::from_be_bytes([program[at], program[at + 1]]));
+        let item_end = offset_at(at, count + 1) + word(program, offset_at(at, fd + 1)) as usize - 1;
+        (item_end - 10, item_end - 5)
+    }
+
+    let named = || keyed_cff(&KeyedCff::named(&[34, 35, 36]));
+    let rect = |w: i32, h: i32| {
+        let back = -w;
+        t2(&format!(
+            "0 0 rmoveto {w} 0 rlineto 0 {h} rlineto {back} 0 rlineto endchar"
+        ))
+    };
+    // A name-keyed font whose Private DICT is a nominalWidthX of 0, then `entries`.
+    let private = |entries: &[u8], subrs: &[Vec<u8>], glyphs: [Vec<u8>; 3]| {
+        let [a, b, c] = glyphs;
+        draw_cff(&DrawCff {
+            glyphs: vec![t2("endchar"), a, b, c],
+            names: vec![34, 35, 36],
+            private: Some(DrawPrivate {
+                entries: [&[139, 21][..], entries].concat(),
+                subrs: subrs.to_vec(),
+            }),
+            ..DrawCff::default()
+        })
+    };
+    let rects = || [rect(120, 510), rect(140, 520), rect(160, 530)];
+    let mark = |w: i32| {
+        let back = -w;
+        t2(&format!(
+            "0 0 rmoveto {w} 0 rlineto 0 400 rlineto {back} 0 rlineto return"
+        ))
+    };
+    let call = |subr: i32| t2(&format!("{} callsubr endchar", subr - 107));
+    let fd = |w: i32| {
+        let private = DrawPrivate {
+            entries: vec![139, 21],
+            subrs: vec![mark(w)],
+        };
+        (Vec::new(), private)
+    };
+    let cid = |glyphs: u16, fonts: Vec<(Vec<u8>, DrawPrivate)>, select: &[u8]| {
+        draw_cff(&DrawCff {
+            glyphs: vec![call(0); usize::from(glyphs)],
+            names: (1..glyphs).collect(),
+            ros: true,
+            fonts,
+            select: select.to_vec(),
+            ..DrawCff::default()
+        })
+    };
+    let many = || {
+        let mut fonts = vec![fd(100), fd(300)];
+        fonts.resize(257, fd(200));
+        fonts
+    };
+    let alternate = [0, 1, 0, 1, 0, 1];
+    let mut programs: Vec<(&str, Vec<u8>)> = Vec::new();
+
+    // A CharStrings INDEX of no glyph.
+    let mut program = named();
+    let (_, charstrings, _) = places(&program);
+    program[charstrings..charstrings + 2].copy_from_slice(&[0, 0]);
+    programs.push(("no-glyphs", program));
+    // A CharStrings INDEX whose third offset is one less than its second: glyph 1
+    // would end before it begins.
+    let mut program = named();
+    let (_, charstrings, _) = places(&program);
+    let second = word(&program, offset_at(charstrings, 1));
+    put(&mut program, offset_at(charstrings, 2), second - 1);
+    programs.push(("charstrings-back", program));
+    // A String INDEX of three strings no entry names, whose third offset is less
+    // than its second.
+    let strings = [&[0, 3, 1, 1, 8, 2, 30][..], &[b'x'; 29]].concat();
+    let program = keyed_cff(&KeyedCff {
+        string_index: Some(strings),
+        ..KeyedCff::named(&[34, 35, 36])
+    });
+    programs.push(("strings-back", program));
+    // A Local Subr INDEX whose third offset is one less than its second, each
+    // glyph a call of one of its three subrs.
+    let subrs = [mark(100), mark(200), mark(300)];
+    let mut program = private(&[], &subrs, [call(0), call(1), call(2)]);
+    let (_, _, private_at) = places(&program);
+    // The Private DICT: its nominalWidthX, and its Subrs entry of six bytes.
+    let local = private_at + 2 + 6;
+    let second = word(&program, offset_at(local, 1));
+    put(&mut program, offset_at(local, 2), second - 1);
+    programs.push(("subrs-back", program));
+    // A glyph whose Font DICT is past the font's two, by an FDSelect of format 0.
+    let program = cid(6, vec![fd(100), fd(300)], &[0, 1, 2, 1, 0, 1]);
+    programs.push(("fdselect-font-dict", program));
+    // An FDSelect of format 3 whose sentinel, 4, is short of the font's ten
+    // glyphs: its ranges give glyphs 0 and 1 the first Font DICT and 2 and 3 the
+    // second. Written over one of format 0, which is as long.
+    let mut program = cid(10, vec![fd(100), fd(300)], &[0; 10]);
+    let (_, _, select) = places(&program);
+    program[select..select + 11].copy_from_slice(&[3, 0, 2, 0, 0, 0, 0, 2, 1, 0, 4]);
+    programs.push(("fdselect-ranges", program));
+    // A Font DICT INDEX of no Font DICT.
+    let mut program = cid(6, vec![fd(100)], &[0; 6]);
+    let at = fd_array(&program);
+    program[at..at + 2].copy_from_slice(&[0, 0]);
+    programs.push(("no-font-dicts", program));
+    // 257 Font DICTs: sound; Font DICT 200's Private DICT's offset past the data;
+    // its size past the data; its Private DICT's `Subrs` with no operand; and its
+    // `FontName` with no operand.
+    programs.push(("font-dicts-257", cid(6, many(), &alternate)));
+    let mut program = cid(6, many(), &alternate);
+    let (_, offset) = private_of(&program, 200);
+    put(&mut program, offset, 1_000_000);
+    programs.push(("font-dicts-257-private", program));
+    let mut program = cid(6, many(), &alternate);
+    let (size, _) = private_of(&program, 200);
+    put(&mut program, size, 1_000_000);
+    programs.push(("font-dicts-257-size", program));
+    let mut fonts = many();
+    fonts[200].1 = DrawPrivate {
+        entries: vec![139, 21, 19],
+        subrs: Vec::new(),
+    };
+    programs.push(("font-dicts-257-subrs", cid(6, fonts, &alternate)));
+    let mut fonts = many();
+    fonts[200].0 = vec![12, 38];
+    programs.push(("font-dicts-257-operands", cid(6, fonts, &alternate)));
+
+    // A Private DICT's arrays past a Type 1 font's lengths: `BlueValues` of 16
+    // numbers, and `StemSnapH` of 13.
+    let blues = [&[149; 16][..], &[6]].concat();
+    programs.push(("blues-16", private(&blues, &[], rects())));
+    let snap = [&[149; 13][..], &[12, 12]].concat();
+    programs.push(("stemsnap-13", private(&snap, &[], rects())));
+
+    // What PDFium loads no program of. A Private DICT's `StdHW` with no operand.
+    programs.push(("operands", private(&[10], &[], rects())));
+    // A Font DICT's `FontName` with no operand, a Font DICT no glyph takes.
+    let fonts = vec![fd(100), (vec![12, 38], fd(300).1)];
+    programs.push(("font-dict-operands", cid(6, fonts, &[0; 6])));
+    // A Private DICT whose last byte is an escape.
+    programs.push(("escape", private(&[12], &[], rects())));
+    // A header whose offSize is 5.
+    let mut program = named();
+    program[3] = 5;
+    programs.push(("offsize-5", program));
+    // A CIDFont of one Font DICT and no FDSelect.
+    programs.push(("no-fdselect", cid(6, vec![fd(100)], &[])));
+    // A Private DICT whose `Subrs` has no operand, which either reading refuses.
+    programs.push(("subrs-operands", private(&[19], &[], rects())));
+
+    (programs.into_iter())
+        .map(|(name, program)| (format!("cff-open-{name}"), program))
+        .collect()
+}
+
 /// The draw probes of one program for the glyphs of one question.
 #[cfg(all(test, feature = "programs"))]
 fn draw_families() -> Vec<DrawFamily> {

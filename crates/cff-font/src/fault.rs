@@ -19,8 +19,11 @@ pub enum Fault {
     /// The header's offSize, the size of offsets counted from the data's first
     /// byte (§6, Table 8), is outside 1 to 4, the sizes an offset may be
     /// (Table 2). No field of the format is sized by it (a DICT's offsets are
-    /// DICT numbers), so nothing reads it, and the reader reads on. Placed at
-    /// the field.
+    /// DICT numbers), so nothing reads it, and the reader reads on; but a
+    /// font of data whose offSize is past 4 is refused by
+    /// [`Reading::Pdfium`](crate::Reading::Pdfium)
+    /// ([`Malformed::OffsetSize`](crate::Malformed::OffsetSize)), as PDFium
+    /// loads no program of it. Placed at the field.
     #[error("the header's offset size is {0}, outside 1 to 4")]
     HeaderOffsetSize(u8),
     /// A name in the Name INDEX sorts before the one before it, where the names
@@ -145,6 +148,14 @@ pub enum Fault {
     NotFirst(Operator),
 
     // A font's faults.
+    /// The font is a synthetic font (§17): its Top DICT writes a
+    /// `SyntheticBase` operator. Told by
+    /// [`Reading::Pdfium`](crate::Reading::Pdfium), which reads the font by
+    /// its own entries, whatever its base is, as PDFium draws it; the strict
+    /// reading refuses it ([`Error::Synthetic`](crate::Error::Synthetic)).
+    /// Placed at the entry.
+    #[error("a synthetic font, read by its own entries")]
+    Synthetic,
     /// A name-keyed font's Top DICT, or a CIDFont's Font DICT, has no
     /// `Private`, where each has a Private DICT, of a length of 0 at the
     /// least (§§15, 18): it's read as one of a length of 0, whose operators
@@ -162,6 +173,15 @@ pub enum Fault {
         /// How many Font DICTs the INDEX holds.
         count: usize,
     },
+    /// An FDSelect of format 3's first range begins after GID 0, at this
+    /// GID, where it begins at 0 (§19). Told by
+    /// [`Reading::Pdfium`](crate::Reading::Pdfium), which gives the glyphs
+    /// before it the first Font DICT, as PDFium draws them; the strict
+    /// reading refuses it
+    /// ([`Malformed::FirstRange`](crate::Malformed::FirstRange)). Placed at
+    /// the range.
+    #[error("an FDSelect's first range begins at glyph {0}, not at 0")]
+    FirstRange(u16),
     /// A range of an FDSelect of format 3 covers no glyph: its first GID is
     /// the next range's, or the sentinel's (§19). It's read as covering none,
     /// and its Font DICT isn't held to the font's. Placed at the range.
@@ -176,7 +196,10 @@ pub enum Fault {
     /// A CIDFont's Top DICT has no `FDSelect`, which it includes (§18), and
     /// one Font DICT: every glyph takes it, the one there is. (Of more than
     /// one, which each glyph takes can't be read, and that's
-    /// [`Error::Missing`](crate::Error::Missing).) Placed at the Top DICT.
+    /// [`Error::Missing`](crate::Error::Missing); and so is one of a single
+    /// Font DICT read by [`Reading::Pdfium`](crate::Reading::Pdfium), as
+    /// PDFium loads no program of a CIDFont without FDSelect.) Placed at the
+    /// Top DICT.
     #[error("a CIDFont without FDSelect")]
     NoFdSelect,
 
@@ -662,11 +685,13 @@ mod tests {
             Fault::MaskBits => 42,
             Fault::Coordinate => 43,
             Fault::ReadPast(_) => 44,
+            Fault::Synthetic => 45,
+            Fault::FirstRange(_) => 46,
         }
     }
 
     /// How many [`variant`] numbers.
-    const FAULTS: usize = 45;
+    const FAULTS: usize = 47;
 
     /// Each fault, made by a fixture of its own, at the place the builder
     /// says: the set's read, then its first font's where the fixture is a
@@ -1205,6 +1230,33 @@ mod tests {
         let made = Fault::ReadPast(Refusal::Random);
         assert_eq!(faults, [(place, made)]);
         made_each[variant(&made)] = true;
+
+        // A font's read as PDFium reads it: a synthetic font, and an
+        // FDSelect whose first range begins at glyph 1.
+        let synthetic = Font {
+            top: vec![entry(&[0], Operator::SyntheticBase)],
+            ..Font::default()
+        }
+        .build();
+        let mut late = Font::cid();
+        if let Some(cid) = &mut late.cid {
+            cid.fd_select = Some(fixture::fd_select_3(&[(1, 0)], 4));
+        }
+        let late = late.build();
+        let first_range = Place::new(Structure::FdSelect, late.fd_select.unwrap() + 3);
+        let read = [
+            (&synthetic.data, top_dict(synthetic.top), Fault::Synthetic),
+            (&late.data, first_range, Fault::FirstRange(1)),
+        ];
+        for (data, place, made) in read {
+            let mut budget = crate::Budget::default();
+            let set = crate::FontSet::read(data, &mut budget, ()).unwrap();
+            let mut faults = Vec::new();
+            set.font_as(0, crate::Reading::Pdfium, &mut budget, &mut faults)
+                .unwrap();
+            assert_eq!(faults, [(place, made)]);
+            made_each[variant(&made)] = true;
+        }
         assert_eq!(made_each, [true; FAULTS]);
     }
 

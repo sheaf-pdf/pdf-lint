@@ -255,9 +255,9 @@ fn a_drawing_costs_its_bytes_its_calls_and_its_glyph() {
     assert!(matches!(run(0), PsRun::OverBudget { spent: 0 }));
 }
 
-/// The Top DICT's numbers: the last `FontMatrix` is kept, normalized, of two; its
-/// first six numbers of seven; and none of five. The last `FontBBox` is kept, all 0
-/// where there's none.
+/// The Top DICT's numbers: the last `FontMatrix` is kept, normalized, of two; and its
+/// first six numbers of seven. One of five has no program read, as PDFium loads none
+/// of it. The last `FontBBox` is kept, all 0 where there's none.
 #[test]
 fn the_top_dict_s_matrix_and_box_are_its_last() {
     let half = ["0.0005", "0", "0", "0.0005", "0", "0"];
@@ -273,7 +273,9 @@ fn the_top_dict_s_matrix_and_box_are_its_last() {
     );
     let seven = ["0.0005", "0", "0", "0.0005", "0", "0", "0"];
     assert_eq!(units(&matrix(&seven)), Some(2000));
-    assert_eq!(units(&matrix(&half[..5])), None);
+    let glyphs = [vec![14], vec![14], lines(), vec![14]];
+    let five = cff_with(&glyphs, &[1, 34, 72], &[], &matrix(&half[..5]), 1);
+    assert!(Keys::read(&five, true, true, &mut Budget::default()).is_err());
     // An entry before it whose number has two points.
     let pointed = [vec![30, 0xa, 0xaf, 12, 9], matrix(&double)].concat();
     assert_eq!(units(&pointed), Some(500));

@@ -6,11 +6,11 @@
 //!
 //! The probes are read from pdf-fonts' `tests/pdfium/programs`: every `cff-draw-*`
 //! and `cff-keys-seac*` program PDFium draws, each shown as pdf-fonts' cases show it.
-//! Left out are the two PDFium loads no program of (`matrix-five`, `bbox-three`), the
-//! two of twenty million numbers and operators, which this workspace's reader stops
-//! short of (`operations-*`), and `matrix-flat`, whose degenerate `FontMatrix` the
-//! two read otherwise: each is a difference pdf-fonts' `tests/pdfium/differ.tsv`
-//! lists.
+//! Left out are the two PDFium loads no program of, and none is read of here
+//! (`matrix-five`, `bbox-three`); and the two of twenty million numbers and
+//! operators, which this workspace's reader stops short of (`operations-*`), and
+//! `matrix-flat`, whose degenerate `FontMatrix` the two read otherwise, each a
+//! difference pdf-fonts' `tests/pdfium/differ.tsv` lists.
 
 use std::path::PathBuf;
 use std::sync::Arc;

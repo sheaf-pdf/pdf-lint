@@ -113,10 +113,37 @@ pub enum Error {
         /// How many the font has.
         glyphs: usize,
     },
+    /// An entry of a DICT has fewer operands than PDFium reads its operator
+    /// with (§4, Tables 9, 10 and 23), read by
+    /// [`Reading::Pdfium`](crate::Reading::Pdfium), as PDFium loads no
+    /// program of such a font: a Top DICT's, a Private DICT's, or a Font
+    /// DICT's of a CIDFont of no more Font DICTs than
+    /// [`FONT_DICTS`](crate::FONT_DICTS). [`Reading::Strict`](crate::Reading::Strict)
+    /// sets the entry aside with [`Fault::Operands`](crate::Fault::Operands),
+    /// or with the fault of whatever else is wrong with it; this reading
+    /// tells the faults of the DICT's entries first. Placed at the entry.
+    #[error(
+        "{operands} operands for the operator {operator:#06x}, read with {takes} at the least, at the {place}"
+    )]
+    Operands {
+        /// The entry: its first byte.
+        place: Place,
+        /// The operator's code, as
+        /// [`Operator::code`](crate::dict::Operator::code) gives one.
+        operator: u16,
+        /// How many operands come before it: each number, one a real's
+        /// nibbles don't write and the reserved byte 27 among them, since
+        /// the last operator or other reserved byte.
+        operands: usize,
+        /// The fewest PDFium reads the operator with.
+        takes: usize,
+    },
     /// The font is a synthetic font (§17), a base font of the set seen
     /// through another matrix or encoding, which this reader doesn't read: its
     /// Top DICT writes a `SyntheticBase` operator, whose being there says the
     /// kind of font, its entry kept or set aside for a fault.
+    /// [`Reading::Pdfium`](crate::Reading::Pdfium) reads the font by its own
+    /// entries instead ([`Fault::Synthetic`](crate::Fault::Synthetic)).
     #[error("a synthetic font{}, which this reader doesn't read", Base(*.base))]
     Synthetic {
         /// The base font's index among the set's, as its `SyntheticBase`
@@ -561,7 +588,13 @@ pub enum Malformed {
     #[error("a header size of {0}, less than the header's own 4 bytes")]
     HeaderSize(u8),
     /// An INDEX's offSize is outside 1 to 4 (§5, Table 7; Table 2), so its
-    /// offsets can't be read. Placed at the field.
+    /// offsets can't be read. And by
+    /// [`Reading::Pdfium`](crate::Reading::Pdfium), the header's is more
+    /// than 4 (§6, Table 8), as PDFium loads no program of such a font;
+    /// [`Reading::Strict`](crate::Reading::Strict) reads past it, as no
+    /// field is sized by it
+    /// ([`Fault::HeaderOffsetSize`](crate::Fault::HeaderOffsetSize)). Placed
+    /// at the field.
     #[error("an offset size of {0}, outside 1 to 4")]
     OffsetSize(u8),
     /// An INDEX's first offset isn't 1, which it always is, its offsets
@@ -591,7 +624,10 @@ pub enum Malformed {
     #[error("format {0}, which the format doesn't give the structure")]
     Format(u8),
     /// An FDSelect of format 3's first range doesn't begin at GID 0, so the
-    /// glyphs before it take no Font DICT (§19). Placed at the range.
+    /// glyphs before it take no Font DICT (§19).
+    /// [`Reading::Pdfium`](crate::Reading::Pdfium) reads on, giving them the
+    /// first ([`Fault::FirstRange`](crate::Fault::FirstRange)). Placed at
+    /// the range.
     #[error("a first range at GID {0}, where it's at GID 0")]
     FirstRange(u16),
     /// An FDSelect of format 3's ranges don't cover the font's glyphs (§19):
@@ -606,6 +642,16 @@ pub enum Malformed {
     /// read. Placed at the byte that gives it.
     #[error("a glyph's Font DICT {0}, past those the font has")]
     FontDict(u8),
+    /// A DICT's last byte is an escape, 12, the first of an operator's two
+    /// bytes (§4), read by [`Reading::Pdfium`](crate::Reading::Pdfium), as
+    /// PDFium loads no program of such a font: a Top DICT, a Private DICT,
+    /// or a Font DICT of a CIDFont of no more Font DICTs than
+    /// [`FONT_DICTS`](crate::FONT_DICTS).
+    /// [`Reading::Strict`](crate::Reading::Strict) sets the byte aside
+    /// ([`Fault::DictTruncated`](crate::Fault::DictTruncated)), which this
+    /// reading tells first. Placed at the byte.
+    #[error("a DICT that ends inside an operator, at its escape byte")]
+    Escape,
     /// A CIDFont's Font DICTs give Private DICTs (§18) of more bytes in all
     /// than the data has, one shared by several counted once: so they
     /// overlap, which no font's do but one made to cost its reader each
@@ -650,11 +696,12 @@ mod tests {
             Error::CharsetShort { .. } => 18,
             Error::OtherData { .. } => 19,
             Error::Undrawn { .. } => 20,
+            Error::Operands { .. } => 21,
         }
     }
 
     /// How many [`variant`] numbers.
-    const ERRORS: usize = 21;
+    const ERRORS: usize = 22;
 
     /// A path that keeps nothing of what it's told.
     struct Nowhere;
@@ -679,11 +726,12 @@ mod tests {
             Malformed::Ranges => 7,
             Malformed::FontDict(_) => 8,
             Malformed::Privates => 9,
+            Malformed::Escape => 10,
         }
     }
 
     /// How many [`malformation`] numbers.
-    const MALFORMATIONS: usize = 10;
+    const MALFORMATIONS: usize = 11;
 
     /// Reads `data`'s set under `limits`, and then its font `font` where
     /// there's one to read, for the error.
@@ -828,6 +876,24 @@ mod tests {
             place: Place::new(Structure::TopDictIndex, short.top),
             named: 229,
             glyphs: 230,
+        };
+        assert_eq!(read.unwrap_err(), made);
+        made_each[variant(&made)] = true;
+        // And a `FontBBox` of three numbers, which it reads with four.
+        let bbox = [fixture::int(0), fixture::int(1), fixture::int(2)].concat();
+        let short = Font {
+            top: vec![[bbox, fixture::op(crate::dict::Operator::FontBBox)].concat()],
+            ..Font::default()
+        }
+        .build();
+        let mut budget = crate::Budget::default();
+        let set = crate::FontSet::read(&short.data, &mut budget, ()).unwrap();
+        let read = set.font_as(0, crate::Reading::Pdfium, &mut budget, ());
+        let made = Error::Operands {
+            place: Place::new(Structure::TopDictIndex, short.top),
+            operator: 5,
+            operands: 3,
+            takes: 4,
         };
         assert_eq!(read.unwrap_err(), made);
         made_each[variant(&made)] = true;
@@ -1119,6 +1185,40 @@ mod tests {
                 error(&data, Limits::DEFAULT, Some(0)),
                 Error::Malformed { place, why }
             );
+            made_each[malformation(&why)] = true;
+        }
+
+        // Read as PDFium reads it: a Top DICT that ends in an escape byte,
+        // and a header whose offSize is 5.
+        let escape = Font::default().build();
+        let top_end = escape.top + escape.top_dict.len();
+        let mut escape = escape.data.clone();
+        escape[top_end - 1] = 12;
+        let header = Font {
+            set: fixture::Set {
+                offset_size: Some(5),
+                ..Font::default().set
+            },
+            ..Font::default()
+        }
+        .build();
+        let read = [
+            (
+                escape,
+                Place::new(Structure::TopDictIndex, top_end - 1),
+                Malformed::Escape,
+            ),
+            (
+                header.data,
+                Place::new(Structure::Header, 3),
+                Malformed::OffsetSize(5),
+            ),
+        ];
+        for (data, place, why) in read {
+            let mut budget = crate::Budget::default();
+            let set = crate::FontSet::read(&data, &mut budget, ()).unwrap();
+            let read = set.font_as(0, crate::Reading::Pdfium, &mut budget, ());
+            assert_eq!(read.unwrap_err(), Error::Malformed { place, why });
             made_each[malformation(&why)] = true;
         }
         assert_eq!(made_each, [true; MALFORMATIONS]);

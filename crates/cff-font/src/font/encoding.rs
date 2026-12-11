@@ -982,11 +982,6 @@ mod tests {
         /// the file PDFium read: which this crate leaves to its caller, who
         /// has the file, by the encoding's format, entries and place.
         NoProgramAtTheEnd,
-        /// Drew the codes given, where this crate refuses the font by either
-        /// reading, for a structure that isn't its encoding's: a synthetic
-        /// font's (§17), whose codes PDFium showed as its own encoding gives
-        /// them.
-        Refused,
     }
 
     /// What [`Reading::Strict`] reads of a probe.
@@ -995,6 +990,10 @@ mod tests {
         Alike,
         /// Each code given and its glyph, 0 for none, otherwise than PDFium.
         Codes(&'static [(u8, u16)]),
+        /// Refused, for a structure that isn't its encoding's: a synthetic
+        /// font (§17), which [`Reading::Pdfium`] reads by its own entries,
+        /// as PDFium showed its codes.
+        Synthetic,
     }
 
     /// The probes of a name-keyed font's encoding, each as the oracle has it
@@ -1319,12 +1318,13 @@ mod tests {
                 strict: Strictly::Alike,
             },
             Probe {
-                // A synthetic font (§17), which the crate doesn't read.
+                // A synthetic font (§17), which the strict reading doesn't
+                // read.
                 name: "synthetic",
                 built: synthetic.build(),
                 pin: Some((169, 0x4c0e_f05b_db9f_17a1)),
-                pdfium: Pdfium::Refused,
-                strict: Strictly::Alike,
+                pdfium: Pdfium::Drew(&[(0x41, 1), (0x42, 2), (0x43, 3), (0x44, 0)]),
+                strict: Strictly::Synthetic,
             },
             Probe {
                 name: "two-fonts",
@@ -1439,7 +1439,7 @@ mod tests {
                     let at = at.and_then(|at| usize::try_from(at).ok());
                     assert_eq!(at.map(|at| at + 2), Some(data.len()), "{name}");
                 }
-                Pdfium::NoProgram | Pdfium::Refused => assert!(pdfium.is_err(), "{name}"),
+                Pdfium::NoProgram => assert!(pdfium.is_err(), "{name}"),
             }
             match (probe.strict, &pdfium, &strict) {
                 (Strictly::Codes(codes), _, Ok(font)) => {
@@ -1450,13 +1450,16 @@ mod tests {
                     assert_eq!(pdfium, strict, "{name}");
                 }
                 (Strictly::Alike, Err(pdfium), Err(strict)) => assert_eq!(pdfium, strict, "{name}"),
+                (Strictly::Synthetic, Ok(_), Err(Error::Synthetic { base: Some(0) })) => {}
                 (_, pdfium, strict) => panic!("{name}: {pdfium:?} and {strict:?}"),
             }
         }
     }
 
     /// Either reading of each probe tells the same faults, holds the same
-    /// memory, none after a refusal, and charges the same work.
+    /// memory, none after a refusal, and charges the same work; but of a
+    /// synthetic font, which the strict reading refuses at its Top DICT, and
+    /// PDFium's reads on, telling it.
     #[test]
     fn either_reading_tells_the_same_faults_and_holds_the_same_memory() {
         let held = |font: &Result<Font<'_>, Error>| font.as_ref().map_or(0, Font::held);
@@ -1466,6 +1469,13 @@ mod tests {
                 read_as(data, Reading::Strict, Limits::DEFAULT);
             let (pdfium, pdfium_faults, pdfium_budget) =
                 read_as(data, Reading::Pdfium, Limits::DEFAULT);
+            let work = (strict_budget.work_used(), pdfium_budget.work_used());
+            if let Err(Error::Synthetic { .. }) = strict {
+                let told: Vec<Fault> = pdfium_faults.iter().map(|&(_, fault)| fault).collect();
+                assert_eq!((strict_faults, told), (vec![], vec![Fault::Synthetic]));
+                assert!(work.0 < work.1, "{name}");
+                continue;
+            }
             assert_eq!(pdfium_faults, strict_faults, "{name}");
             assert_eq!(strict_budget.working_used(), held(&strict), "{name}");
             assert_eq!(pdfium_budget.working_used(), held(&pdfium), "{name}");
@@ -1474,7 +1484,6 @@ mod tests {
                 let readings = (strict.reading(), pdfium.reading());
                 assert_eq!(readings, (Reading::Strict, Reading::Pdfium));
             }
-            let work = (strict_budget.work_used(), pdfium_budget.work_used());
             assert_eq!(work.1, work.0, "{name}");
         }
     }

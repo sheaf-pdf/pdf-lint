@@ -1342,7 +1342,9 @@ impl<'p, 'a> Plan<'p, 'a> {
         }
         for (operator, span) in top.spans() {
             match operator {
-                Operator::Ros | Operator::Subrs => {}
+                // A synthetic font read by its own entries, as PDFium reads
+                // it, is written as the font those entries make.
+                Operator::Ros | Operator::Subrs | Operator::SyntheticBase => {}
                 Operator::Charset => self.charset_entry(out, places),
                 Operator::Encoding => self.encoding_entry(out, places),
                 Operator::CharStrings => {

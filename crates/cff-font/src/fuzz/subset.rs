@@ -463,7 +463,10 @@ type Made = (Result<Subset, Error>, Budget, Variants);
 /// under, the call's limits, within [`SUBSET_WORK`] and
 /// [`SUBSET_OUTPUT`], the bytes `out` holds before it, the keying (the
 /// source's, by GIDs, or by a map and a collection drawn from it) and the
-/// glyphs; its first font read under [`FONTS_WORK`].
+/// glyphs; its first font read under [`FONTS_WORK`], by the strict reading,
+/// or by PDFium's where the strict one refuses a font PDFium's reads on (a
+/// synthetic font, an FDSelect whose first range begins late), whose subset
+/// is held to the same, and is written without `SyntheticBase`.
 ///
 /// Refused, `out` is as it was and the budget holds nothing, and each
 /// error is what it says ([`refused`]). Written ([`written`]): `out`
@@ -514,8 +517,19 @@ pub fn subset(data: &[u8]) -> Wrote {
     let Ok(set) = FontSet::read_with(source, head.caps, &mut budget, &mut read) else {
         return wrote;
     };
-    let Ok(font) = set.font(0, &mut budget, &mut read) else {
-        return wrote;
+    let font = match set.font(0, &mut budget, &mut read) {
+        Ok(font) => font,
+        // A font PDFium's reading reads on where the strict one refuses it, a
+        // synthetic font or an FDSelect whose first range begins late: its
+        // subset is held to all a strictly read font's is.
+        Err(Error::Synthetic { .. } | Error::Malformed { .. }) => {
+            let pdfium = crate::Reading::Pdfium;
+            match set.font_as(0, pdfium, &mut budget, &mut read) {
+                Ok(font) => font,
+                Err(_) => return wrote,
+            }
+        }
+        Err(_) => return wrote,
     };
     let count = font.glyph_count();
     let asked = head.asked(count);
@@ -767,13 +781,15 @@ fn written(
         }
     }
     // Its Top DICT's entries the source's, where they were, but those a
-    // subset writes for itself, and keyed by CIDs, the keys a cache keys
+    // subset writes for itself, a synthetic font's `SyntheticBase`, which
+    // the font was read without, and keyed by CIDs, the keys a cache keys
     // glyphs by.
     let uids: &[D] = match by_cid {
         Some(_) => &[D::UniqueId, D::Xuid, D::UidBase],
         None => &[],
     };
-    dict_kept(font.top_dict(), back.top_dict(), uids, "Top DICT");
+    let left = [&[D::SyntheticBase], uids].concat();
+    dict_kept(font.top_dict(), back.top_dict(), &left, "Top DICT");
     if let Some(collection) = by_cid {
         let ros = back.ros().expect("a CIDFont's ROS");
         assert_eq!(back.string(ros.registry), Some(collection.registry));

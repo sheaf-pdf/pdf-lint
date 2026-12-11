@@ -1609,6 +1609,53 @@ def cff_draw():
         case("program-cff-draw-" + name, font, objects, s, "fonts-embedded" if how == "loaded" else "fonts-boxes")
 
 
+def cff_open():
+    # Probes of whether a CFF program opens at all, each built by hand
+    # (`open_programs`): a name-keyed one as a symbolic font with no /Encoding, showing
+    # its three glyphs, `A`, `B` and `C`, each a rectangle of its own size; a CIDFont as
+    # a CIDFontType0 under Identity-H, showing its first six glyphs, each a rectangle
+    # as wide as its Font DICT says. Each is asked whether the font draws in its
+    # embedded program ("-loaded"); and one PDFium draws in, for the boxes of what it
+    # draws, which say what it made of the damage.
+    widths = b"/FirstChar 0 /LastChar 255 /Widths [" + b" ".join([b"500"] * 256) + b"] "
+    box = b"/FontBBox [0 -200 700 800] /Ascent 800 /Descent -200 "
+    probes = [
+        ("no-glyphs", False, True),
+        ("charstrings-back", False, True),
+        ("strings-back", False, True),
+        ("subrs-back", False, True),
+        ("fdselect-font-dict", True, True),
+        ("fdselect-ranges", True, True),
+        ("no-font-dicts", True, True),
+        ("font-dicts-257", True, True),
+        ("font-dicts-257-private", True, True),
+        ("font-dicts-257-size", True, True),
+        ("font-dicts-257-subrs", True, True),
+        ("font-dicts-257-operands", True, True),
+        ("blues-16", False, True),
+        ("stemsnap-13", False, True),
+        ("operands", False, False),
+        ("font-dict-operands", True, False),
+        ("escape", False, False),
+        ("offsize-5", False, False),
+        ("no-fdselect", True, False),
+        ("subrs-operands", False, False),
+    ]
+    for name, keyed, drawn in probes:
+        objects = {20: stream(b"", program("cff-open-" + name)),
+                   21: b"<< /Type /FontDescriptor /Flags 4 " + box + b"/FontFile3 20 0 R >>"}
+        if keyed:
+            objects[22] = b"<< /Type /Font /Subtype /CIDFontType0 /BaseFont /Fix /FontDescriptor 21 0 R /DW 500 >>"
+            font = b"<< /Type /Font /Subtype /Type0 /BaseFont /Fix /Encoding /Identity-H /DescendantFonts [22 0 R] >>"
+            s = b"<" + b"".join(b"%04x" % c for c in range(6)) + b">"
+        else:
+            font = b"<< /Type /Font /Subtype /Type1 /BaseFont /Fix " + widths + b"/FontDescriptor 21 0 R >>"
+            s = b"(ABC)"
+        case("program-cff-open-" + name + "-loaded", font, objects, s, "fonts-embedded")
+        if drawn:
+            case("program-cff-open-" + name, font, objects, s, "fonts-boxes")
+
+
 def written():
     # Each file of a font the crate embeds, as written/ has it: a Type 0 font over
     # Identity-H at object 10, its descendant a CIDFontType2 over a /FontFile2 or, where
@@ -1632,5 +1679,6 @@ def cases():
     programs()
     cff_keys()
     cff_draw()
+    cff_open()
     written()
     return list(ROWS)

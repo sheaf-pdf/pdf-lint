@@ -1401,6 +1401,40 @@ program-cff-draw-operations-20000000	0041 0 0 box -1 -1 499 0 loose -1 -200 500 
 program-cff-draw-seac-cid	0022 0 0 box 0 0 100 304 loose 0 -200 500 800 ; 0023 500 0 box 0 0 50 50 loose 0 -200 500 800 ; 01f4 1000 0 box 0 0 300 101 loose 0 -200 500 800 ; 0008 1500 0 box 0 0 300 101 loose 0 -200 500 800 ; 0007 2000 0 box 0 0 200 203 loose 0 -200 500 800
 program-cff-draw-fdarray-only	0041 0 0 box 0 0 300 100 loose 0 -200 300 800 ; 0042 150 0 box 0 0 300 100 loose 0 -200 300 800 ; 0043 450 0 box 0 0 200 200 loose 0 -200 300 800
 program-cff-draw-fdarray-only-cid	0001 0 0 box 0 0 300 101 loose 0 -200 500 800 ; 0002 500 0 box 0 0 300 101 loose 0 -200 500 800 ; 0003 1000 0 box 0 0 200 203 loose 0 -200 500 800
+program-cff-open-no-glyphs-loaded	0041 0 0 ; 0042 500 0 ; 0043 1000 0 ; embedded 1
+program-cff-open-no-glyphs	0041 0 0 box -1 -1 499 0 loose -1 -200 500 800 ; 0042 500 0 box -1 -1 499 0 loose -1 -200 500 800 ; 0043 1000 0 box -1 -1 499 0 loose -1 -200 500 800
+program-cff-open-charstrings-back-loaded	0041 0 0 ; 0042 500 0 ; 0043 1000 0 ; embedded 1
+program-cff-open-charstrings-back	0041 0 0 box 0 0 500 1 loose 0 -200 500 800 ; 0042 500 0 box 0 0 500 1 loose 0 -200 500 800 ; 0043 1000 0 box 0 0 160 530 loose 0 -200 500 800
+program-cff-open-strings-back-loaded	0041 0 0 ; 0042 500 0 ; 0043 1000 0 ; embedded 1
+program-cff-open-strings-back	0041 0 0 box 0 0 120 510 loose 0 -200 500 800 ; 0042 500 0 box 0 0 140 520 loose 0 -200 500 800 ; 0043 1000 0 box 0 0 160 530 loose 0 -200 500 800
+program-cff-open-subrs-back-loaded	0041 0 0 ; 0042 500 0 ; 0043 1000 0 ; embedded 1
+program-cff-open-subrs-back	0041 0 0 box 0 0 100 400 loose 0 -200 500 800 ; 0042 500 0 box 0 0 500 1 loose 0 -200 500 800 ; 0043 1000 0 box 0 0 200 400 loose 0 -200 500 800
+program-cff-open-fdselect-font-dict-loaded	0000 0 0 ; 0001 500 0 ; 0002 1000 0 ; 0003 1500 0 ; 0004 2000 0 ; 0005 2500 0 ; embedded 1
+program-cff-open-fdselect-font-dict	0000 0 0 box 0 0 100 406 loose 0 -200 500 800 ; 0001 500 0 box 0 0 300 406 loose 0 -200 500 800 ; 0002 1000 0 box 0 0 500 1 loose 0 -200 500 800 ; 0003 1500 0 box 0 0 300 406 loose 0 -200 500 800 ; 0004 2000 0 box 0 0 100 406 loose 0 -200 500 800 ; 0005 2500 0 box 0 0 300 406 loose 0 -200 500 800
+program-cff-open-fdselect-ranges-loaded	0000 0 0 ; 0001 500 0 ; 0002 1000 0 ; 0003 1500 0 ; 0004 2000 0 ; 0005 2500 0 ; embedded 1
+program-cff-open-fdselect-ranges	0000 0 0 box 0 0 100 406 loose 0 -200 500 800 ; 0001 500 0 box 0 0 100 406 loose 0 -200 500 800 ; 0002 1000 0 box 0 0 300 406 loose 0 -200 500 800 ; 0003 1500 0 box 0 0 300 406 loose 0 -200 500 800 ; 0004 2000 0 box 0 0 100 406 loose 0 -200 500 800 ; 0005 2500 0 box 0 0 100 406 loose 0 -200 500 800
+program-cff-open-no-font-dicts-loaded	0000 0 0 ; 0001 500 0 ; 0002 1000 0 ; 0003 1500 0 ; 0004 2000 0 ; 0005 2500 0 ; embedded 1
+program-cff-open-no-font-dicts	0000 0 0 box 0 0 500 1 loose 0 -200 500 800 ; 0001 500 0 box 0 0 500 1 loose 0 -200 500 800 ; 0002 1000 0 box 0 0 500 1 loose 0 -200 500 800 ; 0003 1500 0 box 0 0 500 1 loose 0 -200 500 800 ; 0004 2000 0 box 0 0 500 1 loose 0 -200 500 800 ; 0005 2500 0 box 0 0 500 1 loose 0 -200 500 800
+program-cff-open-font-dicts-257-loaded	0000 0 0 ; 0001 500 0 ; 0002 1000 0 ; 0003 1500 0 ; 0004 2000 0 ; 0005 2500 0 ; embedded 1
+program-cff-open-font-dicts-257	0000 0 0 box 0 0 500 1 loose 0 -200 500 800 ; 0001 500 0 box 0 0 500 1 loose 0 -200 500 800 ; 0002 1000 0 box 0 0 500 1 loose 0 -200 500 800 ; 0003 1500 0 box 0 0 500 1 loose 0 -200 500 800 ; 0004 2000 0 box 0 0 500 1 loose 0 -200 500 800 ; 0005 2500 0 box 0 0 500 1 loose 0 -200 500 800
+program-cff-open-font-dicts-257-private-loaded	0000 0 0 ; 0001 500 0 ; 0002 1000 0 ; 0003 1500 0 ; 0004 2000 0 ; 0005 2500 0 ; embedded 1
+program-cff-open-font-dicts-257-private	0000 0 0 box 0 0 500 1 loose 0 -200 500 800 ; 0001 500 0 box 0 0 500 1 loose 0 -200 500 800 ; 0002 1000 0 box 0 0 500 1 loose 0 -200 500 800 ; 0003 1500 0 box 0 0 500 1 loose 0 -200 500 800 ; 0004 2000 0 box 0 0 500 1 loose 0 -200 500 800 ; 0005 2500 0 box 0 0 500 1 loose 0 -200 500 800
+program-cff-open-font-dicts-257-size-loaded	0000 0 0 ; 0001 500 0 ; 0002 1000 0 ; 0003 1500 0 ; 0004 2000 0 ; 0005 2500 0 ; embedded 1
+program-cff-open-font-dicts-257-size	0000 0 0 box 0 0 500 1 loose 0 -200 500 800 ; 0001 500 0 box 0 0 500 1 loose 0 -200 500 800 ; 0002 1000 0 box 0 0 500 1 loose 0 -200 500 800 ; 0003 1500 0 box 0 0 500 1 loose 0 -200 500 800 ; 0004 2000 0 box 0 0 500 1 loose 0 -200 500 800 ; 0005 2500 0 box 0 0 500 1 loose 0 -200 500 800
+program-cff-open-font-dicts-257-subrs-loaded	0000 0 0 ; 0001 500 0 ; 0002 1000 0 ; 0003 1500 0 ; 0004 2000 0 ; 0005 2500 0 ; embedded 1
+program-cff-open-font-dicts-257-subrs	0000 0 0 box 0 0 500 1 loose 0 -200 500 800 ; 0001 500 0 box 0 0 500 1 loose 0 -200 500 800 ; 0002 1000 0 box 0 0 500 1 loose 0 -200 500 800 ; 0003 1500 0 box 0 0 500 1 loose 0 -200 500 800 ; 0004 2000 0 box 0 0 500 1 loose 0 -200 500 800 ; 0005 2500 0 box 0 0 500 1 loose 0 -200 500 800
+program-cff-open-font-dicts-257-operands-loaded	0000 0 0 ; 0001 500 0 ; 0002 1000 0 ; 0003 1500 0 ; 0004 2000 0 ; 0005 2500 0 ; embedded 1
+program-cff-open-font-dicts-257-operands	0000 0 0 box 0 0 500 1 loose 0 -200 500 800 ; 0001 500 0 box 0 0 500 1 loose 0 -200 500 800 ; 0002 1000 0 box 0 0 500 1 loose 0 -200 500 800 ; 0003 1500 0 box 0 0 500 1 loose 0 -200 500 800 ; 0004 2000 0 box 0 0 500 1 loose 0 -200 500 800 ; 0005 2500 0 box 0 0 500 1 loose 0 -200 500 800
+program-cff-open-blues-16-loaded	0041 0 0 ; 0042 500 0 ; 0043 1000 0 ; embedded 1
+program-cff-open-blues-16	0041 0 0 box 0 0 120 510 loose 0 -200 500 800 ; 0042 500 0 box 0 0 140 520 loose 0 -200 500 800 ; 0043 1000 0 box 0 0 160 530 loose 0 -200 500 800
+program-cff-open-stemsnap-13-loaded	0041 0 0 ; 0042 500 0 ; 0043 1000 0 ; embedded 1
+program-cff-open-stemsnap-13	0041 0 0 box 0 0 120 510 loose 0 -200 500 800 ; 0042 500 0 box 0 0 140 520 loose 0 -200 500 800 ; 0043 1000 0 box 0 0 160 530 loose 0 -200 500 800
+program-cff-open-operands-loaded	0041 0 0 ; 0042 500 0 ; 0043 1000 0 ; embedded 0
+program-cff-open-font-dict-operands-loaded	0000 0 0 ; 0001 500 0 ; 0002 1000 0 ; 0003 1500 0 ; 0004 2000 0 ; 0005 2500 0 ; embedded 0
+program-cff-open-escape-loaded	0041 0 0 ; 0042 500 0 ; 0043 1000 0 ; embedded 0
+program-cff-open-offsize-5-loaded	0041 0 0 ; 0042 500 0 ; 0043 1000 0 ; embedded 0
+program-cff-open-no-fdselect-loaded	0000 0 0 ; 0001 500 0 ; 0002 1000 0 ; 0003 1500 0 ; 0004 2000 0 ; 0005 2500 0 ; embedded 0
+program-cff-open-subrs-operands-loaded	0041 0 0 ; 0042 500 0 ; 0043 1000 0 ; embedded 0
 program-embed-arabic	0645 1580 0 box 40 -399 480 304 loose 0 -399 520 800 ; 0627 1340 0 box 70 0 170 771 loose 0 -200 240 800 ; 0644 860 0 box 40 -249 440 771 loose 0 -249 480 800 ; 0633 0 0 box 30 -249 830 304 loose 0 -249 860 800
 program-embed-cff-arabic	0645 1580 0 box 40 -399 480 304 loose 0 -399 520 800 ; 0627 1340 0 box 70 0 170 771 loose 0 -200 240 800 ; 0644 860 0 box 40 -249 440 771 loose 0 -249 480 800 ; 0633 0 0 box 30 -249 830 304 loose 0 -249 860 800
 program-embed-cff-cid-2048	0041 0 0 box 10 0 590 710 loose 0 -200 600 800 ; 0067 600 0 box 30 -199 470 487 loose 0 -200 500 800 ; 0020 1100 0 box 0 0 250 1 loose 0 -200 250 800 ; 0048 1350 0 box 60 0 640 710 loose 0 -200 700 800 ; 00c4 2050 0 box 10 0 590 873 loose 0 -200 600 873 ; 01de 2650 0 box 10 0 590 975 loose 0 -200 600 975

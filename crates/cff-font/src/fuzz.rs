@@ -304,9 +304,16 @@ struct Told<'a> {
 /// as its own; and one whose predefined charset is short of its glyphs
 /// ([`Fault::CharsetShort`]) is refused by [`Reading::Pdfium`] there, its
 /// faults the strict reading's to there, for no more work.
+///
+/// And where one reading refuses a font the other reads on, the one that
+/// stops first tells the other's faults to there, for no more work
+/// ([`parted`]).
 fn alike(strict: &Told<'_>, pdfium: &Told<'_>, data: &[u8]) {
     let told = |fault: fn(&Fault) -> bool| strict.faults.iter().any(|(_, f)| fault(f));
     if told(|fault| *fault == Fault::CharsetRange) {
+        return;
+    }
+    if parted(strict, pdfium) {
         return;
     }
     if let Err(Error::CharsetShort { .. }) = pdfium.read {
@@ -356,6 +363,74 @@ fn alike(strict: &Told<'_>, pdfium: &Told<'_>, data: &[u8]) {
             assert_eq!(strict_gid, pdfium_gid, "code {code}");
         }
     }
+}
+
+/// Whether a font's two readings part at a rule that has one refuse what
+/// the other reads on, holding what [`alike`] holds of them where they do.
+///
+/// A synthetic font is refused by the strict reading at its Top DICT, and
+/// read by PDFium's by its own entries ([`Fault::Synthetic`]), unless
+/// PDFium's refuses that DICT. An FDSelect whose first range begins after
+/// glyph 0 is refused by the strict reading there, and read on by PDFium's
+/// ([`Fault::FirstRange`]). A DICT with an entry short of the operands
+/// PDFium reads it with, or that ends in an escape byte, is refused by
+/// PDFium's ([`Error::Operands`], [`Malformed::Escape`](crate::Malformed::Escape))
+/// after its entries' faults; so is data whose header's offSize is past 4,
+/// before its Top DICT; and so is a CIDFont of one Font DICT and no
+/// FDSelect, which the strict reading reads ([`Fault::NoFdSelect`]). The
+/// reading that stops first tells the other's faults to there, for no more
+/// work.
+fn parted(strict: &Told<'_>, pdfium: &Told<'_>) -> bool {
+    let first = |first: &Told<'_>, other: &Told<'_>| {
+        assert!(other.faults.starts_with(&first.faults));
+        assert!(first.work <= other.work);
+    };
+    let told =
+        |told: &Told<'_>, fault: fn(&Fault) -> bool| told.faults.iter().any(|(_, f)| fault(f));
+    // Where PDFium's reading refused by a rule of its own for a DICT or the
+    // header.
+    let refused = |error: &Error| match error {
+        Error::Operands { place, .. } => Some(place.structure),
+        Error::Malformed { place, why } => match (why, place.structure) {
+            (crate::Malformed::Escape, structure) => Some(structure),
+            (crate::Malformed::OffsetSize(_), Structure::Header) => Some(Structure::Header),
+            _ => None,
+        },
+        _ => None,
+    };
+    let by_the_top = |error: &Error| {
+        let at = refused(error);
+        at == Some(Structure::Header) || at == Some(Structure::TopDictIndex)
+    };
+    match (&strict.read, &pdfium.read) {
+        (Err(Error::Synthetic { .. }), Err(error)) if by_the_top(error) => {
+            first(pdfium, strict);
+        }
+        (Err(Error::Synthetic { .. }), _) => {
+            assert!(told(pdfium, |fault| *fault == Fault::Synthetic));
+            first(strict, pdfium);
+        }
+        (_, Err(error)) if refused(error).is_some() => first(pdfium, strict),
+        (
+            Err(Error::Malformed {
+                why: crate::Malformed::FirstRange(_),
+                ..
+            }),
+            _,
+        ) => {
+            assert!(told(pdfium, |fault| matches!(fault, Fault::FirstRange(_))));
+            first(strict, pdfium);
+        }
+        // Whatever the strict reading made of the font after it.
+        (_, Err(Error::Missing { operator }))
+            if told(strict, |fault| *fault == Fault::NoFdSelect) =>
+        {
+            assert_eq!(*operator, Operator::FdSelect);
+            first(pdfium, strict);
+        }
+        _ => return false,
+    }
+    true
 }
 
 /// Reads `set`'s font `index` by `reading` with `faults`, on a budget of
@@ -584,7 +659,11 @@ fn font_views(
     let mut kept = dict_views(top, cap, data);
     // The kind of font is its operator's being there, kept or set aside.
     assert_eq!(font.is_cid(), top.written(Operator::Ros).is_some());
-    assert!(top.written(Operator::SyntheticBase).is_none());
+    // A synthetic font is read by PDFium's reading alone, which tells it.
+    let synthetic = top.written(Operator::SyntheticBase).is_some();
+    let told = every.iter().any(|&(_, fault)| fault == Fault::Synthetic);
+    assert_eq!(synthetic, told);
+    assert!(!synthetic || font.reading() == Reading::Pdfium);
     for (operator, _) in top.iter() {
         assert_ne!(operator.table(), Table::PrivateDict, "{operator:?}");
         if operator.table() == Table::CidFont {
@@ -2129,6 +2208,17 @@ pub fn seeds() -> Vec<Seed> {
                 cid.font_dicts.truncate(1);
                 cid.fd_select = None;
             }),
+        ),
+        (
+            // And a charset the strict reading refuses after it.
+            "cid-no-fdselect-charset-format",
+            Font {
+                charset: Some(vec![255]),
+                ..cid(&|cid| {
+                    cid.font_dicts.truncate(1);
+                    cid.fd_select = None;
+                })
+            },
         ),
         (
             "cid-font-dict-misplaced",

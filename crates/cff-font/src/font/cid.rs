@@ -13,6 +13,7 @@ use crate::error::{Error, Malformed};
 use crate::fault::{Fault, Place, Sink, Structure};
 use crate::index::Index;
 use crate::limits::{Budget, FONT_DICTS};
+use crate::reading::Reading;
 
 /// A CIDFont's Font DICTs, and the Font DICT each glyph takes.
 pub(super) struct Cid<'a> {
@@ -94,7 +95,8 @@ impl<'a> Cid<'a> {
     ) -> Result<Cid<'a>, Error> {
         let (font_dicts, mut held) =
             font_dicts(data, top, charstring_type, context, budget, faults)?;
-        let fds = fd_select(data, top, glyphs, font_dicts.len(), budget, faults)?;
+        let reading = context.reading;
+        let fds = fd_select(data, top, glyphs, font_dicts.len(), reading, budget, faults)?;
         // FDSelect's table, a byte a glyph as charged, where it gave one.
         if !fds.is_empty() {
             held += glyphs;
@@ -191,9 +193,13 @@ fn font_dicts<'a, S: Sink<Fault>>(
     if index.is_empty() {
         return Err(Error::NoFontDicts { place });
     }
+    let mut context = context;
     if index.len() > FONT_DICTS {
         let count = index.len();
         faults.fault(place, Fault::FontDicts { count });
+        // PDFium reads none of the Font DICTs of a font with more than it
+        // takes, so its rule for a DICT's entries isn't held to them.
+        context = context.strict();
     }
     let count = index.len().min(FONT_DICTS);
     // At most 256 of a few kilobytes: no overflow.
@@ -255,17 +261,22 @@ fn font_dicts<'a, S: Sink<Fault>>(
 /// Reads the FDSelect `top`'s `FDSelect` gives (§19), the Font DICT each of
 /// `glyphs` takes, each below `fd_count`: a table of a byte a glyph, or none
 /// where every glyph takes the first, the font having one Font DICT and no
-/// FDSelect ([`Fault::NoFdSelect`]).
+/// FDSelect ([`Fault::NoFdSelect`]), which [`Reading::Pdfium`] refuses as it
+/// does a font of more ([`Error::Missing`]), as PDFium loads no program of
+/// a CIDFont without one. A format 3's first range after GID 0 is refused
+/// too, but by [`Reading::Pdfium`], which gives the glyphs before it the
+/// first Font DICT ([`Fault::FirstRange`]).
 fn fd_select<S: Sink<Fault>>(
     data: &[u8],
     top: &Dict<'_>,
     glyphs: usize,
     fd_count: usize,
+    reading: Reading,
     budget: &mut Budget,
     faults: &mut S,
 ) -> Result<Vec<u8>, Error> {
     let Some(offset) = offset_operand(top, Operator::FdSelect)? else {
-        if fd_count == 1 {
+        if fd_count == 1 && reading == Reading::Strict {
             faults.fault(top.place(), Fault::NoFdSelect);
             return Ok(Vec::new());
         }
@@ -282,6 +293,7 @@ fn fd_select<S: Sink<Fault>>(
         at,
         glyphs,
         fd_count,
+        reading,
     };
     match format {
         0 => select.format_0(budget),
@@ -301,6 +313,8 @@ struct Select<'d> {
     glyphs: usize,
     /// How many Font DICTs the font has.
     fd_count: usize,
+    /// The reading the font is read by.
+    reading: Reading,
 }
 
 impl Select<'_> {
@@ -362,7 +376,14 @@ impl Select<'_> {
             let first = u16::from_be_bytes([high, low]);
             let range_at = ranges_at + 3 * i;
             if i == 0 && first != 0 {
-                return Err(malformed(range_at, Malformed::FirstRange(first)));
+                if self.reading == Reading::Strict {
+                    return Err(malformed(range_at, Malformed::FirstRange(first)));
+                }
+                // As PDFium reads it: the glyphs before the first range take
+                // the first Font DICT, which the font has. No more than the
+                // glyphs the table was charged for.
+                faults.fault(place(range_at), Fault::FirstRange(first));
+                table.resize(usize::from(first).min(self.glyphs), 0);
             }
             let first = usize::from(first);
             let (next, next_at) = match ranges.get(i + 1) {

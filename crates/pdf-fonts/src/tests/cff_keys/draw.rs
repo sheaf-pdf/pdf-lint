@@ -3128,8 +3128,6 @@ const OTHERWISE: &[(&str, &str, Here)] = &[
         "a width of 400 over 100",
         Here::Box([0.0, 0.0, 400.0, 600.0]),
     ),
-    ("matrix-five", "a glyph", Here::Read),
-    ("bbox-three", "a glyph", Here::Read),
 ];
 
 /// The probes and glyphs cff-font's strict reading faults or refuses, each with what
@@ -4633,7 +4631,7 @@ fn pdfium_draws_each_glyph_as_its_first_reading() {
 /// A font embedding `program` as its `/FontFile3`, as the oracle's cases build one: a
 /// symbolic Type 1 font with no `/Encoding`, or a Type 0 font over a CIDFontType0 by
 /// Identity-H.
-fn read_as(program: &[u8], keyed: bool) -> Font {
+pub(super) fn read_as(program: &[u8], keyed: bool) -> Font {
     let (stream, descriptor, descendant) = (
         ObjectId::new(1, 0),
         ObjectId::new(2, 0),

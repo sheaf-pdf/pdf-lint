@@ -16,8 +16,15 @@
 //! encoding, of format 0 and no codes, ends the program's file
 //! (`program-cff-keys-no-codes`, `-otto-no-codes-last`), which cff-font reads, its
 //! data being the `CFF ` table alone in an OpenType font, whose file goes on
-//! (`program-cff-keys-otto-no-codes`). Where its reading departs from the note and
-//! goes on, the face says so ([`Keys::departs`]).
+//! (`program-cff-keys-otto-no-codes`). So too, by the probes `program-cff-open-*`, is
+//! one with a DICT's entry short of the operands PDFium reads it with (a `FontMatrix`
+//! of five numbers, a `FontBBox` of three: `program-cff-draw-matrix-five`,
+//! `-bbox-three`), a DICT that ends in an escape byte, a header whose offSize is past
+//! 4, or a CIDFont without FDSelect. And cff-font reads on, as PDFium draws, a
+//! synthetic font by its own entries (`program-cff-keys-synthetic`) and the glyphs
+//! before an FDSelect's first range by the first Font DICT (`-fdselect-gap`). Where
+//! its reading departs from the note and goes on, the face says so
+//! ([`Keys::departs`]).
 
 use std::mem::size_of;
 

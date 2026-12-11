@@ -736,20 +736,36 @@ fn read_font<'a, S: Sink<Fault>>(
     ) else {
         return Err(Error::NoSuchFont { font: index, fonts });
     };
+    // PDFium loads no program of data whose header's offSize is past 4,
+    // though no field is sized by it.
+    let offset_size = set.header().offset_size;
+    if reading == Reading::Pdfium && offset_size > 4 {
+        return Err(Error::Malformed {
+            place: Place::new(Structure::Header, 3),
+            why: Malformed::OffsetSize(offset_size),
+        });
+    }
     let context = Context {
         caps: set.caps(),
         strings: set.strings().len(),
+        reading,
     };
     let place = Place::new(Structure::TopDictIndex, offset);
     let top = Dict::read(top, place, Kind::Top, context, budget, faults)?;
     // The kind of font is its operator's being there (§§17, 18), its entry
-    // kept or set aside for a fault.
-    if top.written(Operator::SyntheticBase).is_some() {
-        let base = match top.get(Operator::SyntheticBase) {
-            Some(&[Number::Integer(base)]) => Some(base),
-            _ => None,
-        };
-        return Err(Error::Synthetic { base });
+    // kept or set aside for a fault. PDFium reads a synthetic font by its
+    // own entries, whatever its base.
+    if let Some(entry) = top.written(Operator::SyntheticBase) {
+        match reading {
+            Reading::Strict => {
+                let base = match top.get(Operator::SyntheticBase) {
+                    Some(&[Number::Integer(base)]) => Some(base),
+                    _ => None,
+                };
+                return Err(Error::Synthetic { base });
+            }
+            Reading::Pdfium => faults.fault(entry, Fault::Synthetic),
+        }
     }
     let cid = top.written(Operator::Ros).is_some();
 
@@ -949,6 +965,9 @@ fn offset_in(
         }
     }
 }
+
+#[cfg(test)]
+mod opens;
 
 #[cfg(test)]
 mod tests {

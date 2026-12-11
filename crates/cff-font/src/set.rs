@@ -381,13 +381,22 @@ impl<'a> FontSet<'a> {
     ///
     /// # Errors
     ///
-    /// [`FontSet::font`]'s, by either reading; and by [`Reading::Pdfium`],
+    /// [`FontSet::font`]'s, by either reading, but that [`Reading::Pdfium`]
+    /// reads a synthetic font ([`Fault::Synthetic`]) and a format 3
+    /// FDSelect whose first range begins after GID 0
+    /// ([`Fault::FirstRange`]); and by [`Reading::Pdfium`],
     /// [`Error::CharsetShort`] where a predefined charset names fewer glyphs
-    /// than the font has.
+    /// than the font has, [`Error::Operands`] where a DICT's entry has fewer
+    /// operands than PDFium reads its operator with, [`Error::Malformed`]
+    /// where a DICT ends in an escape byte ([`Malformed::Escape`]) or the
+    /// header's offSize is past 4 ([`Malformed::OffsetSize`]), and
+    /// [`Error::Missing`] for a CIDFont of one Font DICT without FDSelect.
     ///
     /// # Faults
     ///
-    /// [`FontSet::font`]'s, the same by either reading.
+    /// [`FontSet::font`]'s, the same by either reading to where one refuses
+    /// the font; and by [`Reading::Pdfium`], [`Fault::Synthetic`] and
+    /// [`Fault::FirstRange`] where it reads on.
     pub fn font_as(
         &self,
         font: usize,
