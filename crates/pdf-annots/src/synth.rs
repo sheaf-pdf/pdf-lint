@@ -1,7 +1,6 @@
 //! Deterministic `/AP /N` appearance Form XObject synthesis over
 //! [`pdf_gfx::Canvas`] (ISO 32000-2 §12.5.5).
 
-use std::collections::HashMap;
 use std::convert::Infallible;
 use std::fmt;
 
@@ -12,7 +11,7 @@ use pdf_fonts::{Encoding, Std14};
 use pdf_gfx::{Canvas, Matrix, Point, Quad, Rect, Seg};
 #[cfg(feature = "text-layout")]
 use pdf_gfx::{LayoutFont, UnencodableChar};
-use pdf_objects::{Dict, Object, ObjectId, Stream, Value, dict};
+use pdf_objects::{Dict, Object, Stream, Value, dict};
 
 use crate::annot::Annot;
 use crate::geometry::{
@@ -108,10 +107,11 @@ impl From<Rect> for ApRect {
 /// ([`SynthesizedAp::drawn`]) has the box and matrix it was given.
 ///
 /// What the content draws with is held twice: by what each resource is
-/// ([`needs`](Self::needs)), for a writer that binds resources itself (one
-/// font object for every appearance in a file, say), and bound in a finished
-/// [`resources`](Self::resources) dictionary, for one that stores the stream
-/// as it is ([`to_stream`](Self::to_stream)).
+/// ([`needs`](Self::needs)), which [`apply`](Self::apply) writes into a store
+/// once a file, each an object of its own (one font object for every
+/// appearance in a file, say), and bound in a finished
+/// [`resources`](Self::resources) dictionary, for a writer that stores the
+/// stream as it is ([`to_stream`](Self::to_stream)).
 ///
 /// Its `Debug` implementation reports byte lengths and counts rather than raw
 /// stream content.
@@ -126,17 +126,18 @@ pub struct SynthesizedAp {
     pub content: Vec<u8>,
     /// What `content` draws with, each under the name it gives it, by what
     /// it is: the resources [`resources`](Self::resources) and
-    /// [`write_into`](Self::write_into) bind.
+    /// [`apply`](Self::apply) bind.
     pub needs: ResourceNeeds,
     /// Form `/Resources` dictionary binding the self-contained entries of
     /// [`needs`](Self::needs): a single object holding neither a stream nor an
     /// internal `(i, 0)` reference (a generated `/ExtGState` or standard 14
-    /// `/Font`), or an object the caller had already written
+    /// `/Font`), in place, or an object the caller had already written
     /// ([`ResBody::Written`]). A resource of more objects than one, or one
     /// holding a stream or internal reference, can't be placed inline without
-    /// allocating objects and renumbering its references: [`write_into`](Self::write_into)
-    /// (and [`BuiltAnnot::write_into`](crate::BuiltAnnot::write_into))
-    /// allocates and binds those, or a writer binds `needs` itself.
+    /// writing its objects and renumbering its references: [`apply`](Self::apply)
+    /// (and [`BuiltAnnot::apply`](crate::BuiltAnnot::apply)) writes every
+    /// resource of objects as an object of its own and binds it, or a writer
+    /// binds `needs` itself.
     pub resources: Dict,
 }
 
@@ -153,6 +154,25 @@ impl fmt::Debug for SynthesizedAp {
 }
 
 impl SynthesizedAp {
+    /// An appearance of a Form XObject whose `/BBox` is `bbox` and whose
+    /// `/Matrix` is `matrix`, its content `content`, uncompressed, which
+    /// draws with `needs`, each under the name it gives it; its
+    /// [`resources`](Self::resources) made from `needs` as every other
+    /// constructor makes them. For a writer that made the content itself,
+    /// as pdf-forms makes a widget's, to write it as every appearance is
+    /// written ([`apply`](Self::apply)).
+    #[must_use]
+    pub fn new(bbox: Rect, matrix: Matrix, content: Vec<u8>, needs: ResourceNeeds) -> Self {
+        let resources = build_resources_dict(&needs);
+        Self {
+            bbox,
+            matrix,
+            content,
+            needs,
+            resources,
+        }
+    }
+
     fn from_canvas(bbox: Rect, canvas: Canvas) -> Self {
         Self::drawn(bbox, Matrix::IDENTITY, canvas)
     }
@@ -170,60 +190,28 @@ impl SynthesizedAp {
     #[must_use]
     pub fn drawn(bbox: Rect, matrix: Matrix, canvas: Canvas) -> Self {
         let (content, needs) = canvas.finish(&Reserved::default());
-        let resources = build_resources_dict(&needs);
-        Self {
-            bbox,
-            matrix,
-            content,
-            needs,
-            resources,
-        }
+        Self::new(bbox, matrix, content, needs)
     }
 
     /// Converts this appearance into an uncompressed [`Stream`] with
     /// `/Type /XObject`, `/Subtype /Form`, `/BBox`, `/Matrix` where it isn't
     /// the identity, and [`resources`](Self::resources) where it isn't empty.
     ///
-    /// Resources in [`needs`](Self::needs) that require indirect allocation
+    /// Resources in [`needs`](Self::needs) that are objects of their own
     /// (multiple objects, streams, or internal `(i, 0)` references) are omitted
-    /// from `resources`; use [`write_into`](Self::write_into) to allocate and
-    /// bind them, or bind `needs` into the returned stream's `/Resources`
-    /// dictionary directly.
+    /// from `resources`; use [`apply`](Self::apply) to write and bind them, or
+    /// bind `needs` into the returned stream's `/Resources` dictionary
+    /// directly.
     #[must_use]
     pub fn to_stream(&self) -> Stream {
-        self.stream_with_resources(self.resources.clone())
+        let dict = self.form_dict(self.resources.clone());
+        Stream::new(dict, self.content.clone())
     }
 
-    /// Allocates any multi-object, stream, or reference-bearing resources in
-    /// [`needs`](Self::needs) via `alloc` (renumbering internal `(i, 0)`
-    /// references among each resource's objects and deduplicating identical
-    /// [`Res`] entries within this appearance), then allocates and returns the
-    /// appearance Form XObject stream's own [`ObjectId`].
-    pub fn write_into(&self, mut alloc: impl FnMut(Object) -> ObjectId) -> ObjectId {
-        self.write_into_with(&mut HashMap::new(), &mut alloc)
-    }
-
-    pub(crate) fn write_into_with(
-        &self,
-        written: &mut HashMap<Res, ObjectId>,
-        alloc: &mut impl FnMut(Object) -> ObjectId,
-    ) -> ObjectId {
-        let mut res = Dict::new();
-        for need in &self.needs.0 {
-            let entry_obj = match need.res.body() {
-                ResBody::Written(id) => Object::from(*id),
-                ResBody::Objects(objs) => match inline_resource(objs) {
-                    Some(first) => first.clone(),
-                    None => Object::from(alloc_resource(written, &need.res, objs, alloc)),
-                },
-                _ => continue,
-            };
-            insert_resource(&mut res, need.kind.key(), &need.name, entry_obj);
-        }
-        alloc(Object::from(self.stream_with_resources(res)))
-    }
-
-    fn stream_with_resources(&self, resources: Dict) -> Stream {
+    /// The Form XObject's dictionary, `/Resources` `resources` where they
+    /// aren't empty: what [`to_stream`](Self::to_stream) and
+    /// [`apply`](Self::apply) write.
+    pub(crate) fn form_dict(&self, resources: Dict) -> Dict {
         let mut d = dict! {
             "Type" => Object::name("XObject"),
             "Subtype" => Object::name("Form"),
@@ -240,7 +228,7 @@ impl SynthesizedAp {
         if !resources.is_empty() {
             d.set("Resources", resources);
         }
-        Stream::new(d, self.content.clone())
+        d
     }
 }
 
@@ -258,59 +246,6 @@ fn inline_resource(objs: &[Object]) -> Option<&Object> {
         }
     }
     Some(first)
-}
-
-fn alloc_resource(
-    written: &mut HashMap<Res, ObjectId>,
-    res: &Res,
-    objs: &[Object],
-    alloc: &mut impl FnMut(Object) -> ObjectId,
-) -> ObjectId {
-    if let Some(&id) = written.get(res) {
-        return id;
-    }
-    let mut state = vec![0u8; objs.len()];
-    let mut order = Vec::with_capacity(objs.len());
-    for start in 0..objs.len() {
-        visit_resource_obj(objs, start, &mut state, &mut order);
-    }
-    let mut ids: Vec<Option<ObjectId>> = vec![None; objs.len()];
-    for i in order {
-        let mut obj = objs[i].clone();
-        obj.renumber(|to| match to.generation {
-            0 => ids.get(to.number as usize).copied().flatten(),
-            _ => None,
-        });
-        ids[i] = Some(alloc(obj));
-    }
-    let root = ids[0].expect("Res::of guarantees at least one object");
-    written.insert(res.clone(), root);
-    root
-}
-
-fn visit_resource_obj(objs: &[Object], idx: usize, state: &mut [u8], order: &mut Vec<usize>) {
-    if state[idx] != 0 {
-        return;
-    }
-    state[idx] = 1;
-    let mut stack = vec![&objs[idx]];
-    while let Some(obj) = stack.pop() {
-        match obj.value() {
-            Value::Ref(to) if to.generation == 0 => {
-                if let Ok(target) = usize::try_from(to.number)
-                    && target < objs.len()
-                {
-                    visit_resource_obj(objs, target, state, order);
-                }
-            }
-            Value::Array(items) => stack.extend(items.iter()),
-            Value::Dict(dict) => stack.extend(dict.iter().map(|(_, v)| v)),
-            Value::Stream(s) => stack.extend(s.dict.iter().map(|(_, v)| v)),
-            _ => {}
-        }
-    }
-    state[idx] = 2;
-    order.push(idx);
 }
 
 fn insert_resource(res: &mut Dict, cat_key: &[u8], name: &[u8], entry_obj: Object) {

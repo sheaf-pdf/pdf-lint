@@ -1,17 +1,17 @@
 //! Cross-checks `pdf-annots`'s annotation builders, synthesized Form XObject
-//! appearances, and page flattening output against `qpdf --check` when run via
-//! `just test-qpdf`.
+//! appearances, and page flattening output, each applied into a document,
+//! against `qpdf --check` when run via `just test-qpdf`.
 
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use pdf_annots::pdf_content_streams::Color;
 use pdf_annots::pdf_gfx::{Point, Rect};
-use pdf_annots::pdf_objects::{Dict, Object, Rules, Stream, Version, dict};
+use pdf_annots::pdf_objects::{Object, Rules, Stream, Version, dict};
 use pdf_annots::pdf_semantics::pages::{FANOUT, write};
 use pdf_annots::{
     AnnotColor, Border, BuiltAnnot, DefaultAppearance, Dest, FlattenOpts, LineEnding, PaintStyle,
     QuadPoints, Quadding, RedactMark, ShapeKind, StampName, TextMarkupKind, plan_flatten,
-    push_page_annot,
 };
 use pdf_fixtures::qpdf::Qpdf;
 use pdf_structure::Source;
@@ -51,7 +51,7 @@ fn qpdf_accepts_synthesized_annotations_and_flattened_pages() {
         dict! {},
         b"0.2 g 50 700 100 20 re f\n".to_vec(),
     ));
-    let mut page1 = dict! {
+    let page1 = dict! {
         "Type" => Object::name("Page"),
         "Parent" => tree.parents[0],
         "MediaBox" => vec![Object::from(0), Object::from(0), Object::from(612), Object::from(792)],
@@ -64,7 +64,11 @@ fn qpdf_accepts_synthesized_annotations_and_flattened_pages() {
         "MediaBox" => vec![Object::from(0), Object::from(0), Object::from(612), Object::from(792)],
         "Resources" => dict! {},
     };
+    doc.set(p1, page1);
+    doc.set(p2, page2);
 
+    let mut written = HashMap::new();
+    let mut drawn_with = HashSet::new();
     let da = DefaultAppearance::new(b"Helv".to_vec(), 12.0, Some(Color::Rgb([0.0, 0.2, 0.6])));
     for built in [
         BuiltAnnot::link_dest(Rect::new(50.0, 700.0, 150.0, 720.0), &Dest::fit(p2)),
@@ -122,12 +126,14 @@ fn qpdf_accepts_synthesized_annotations_and_flattened_pages() {
         )
         .unwrap(),
     ] {
-        let aid = built.write_into(|obj| doc.add(obj));
-        assert!(push_page_annot(&mut page1, aid));
+        let aps = [&built.normal_ap, &built.redact_overlay];
+        let needs = aps.into_iter().flatten().flat_map(|ap| &ap.needs.0);
+        drawn_with.extend(needs.map(|need| need.res.clone()));
+        built.apply(&mut doc, p1, &mut written).unwrap();
     }
+    // What the appearances draw with, each written once for them all.
+    assert_eq!(written.len(), drawn_with.len());
 
-    doc.set(p1, page1);
-    doc.set(p2, page2);
     let cat = doc.add(dict! { "Type" => Object::name("Catalog"), "Pages" => tree.root });
     doc.trailer_mut().dict_mut().set("Root", cat);
 
@@ -159,16 +165,19 @@ fn qpdf_accepts_synthesized_annotations_and_flattened_pages() {
     // The redaction mark isn't flattened: it stays on the page.
     assert_eq!(plan.drawn_count, 5);
     assert_eq!(plan.kept_annots.len(), 1);
-    let combined = plan.combine_with_page(b"0.2 g 50 700 100 20 re f\n");
-    let new_content_id = doc.add(Stream::new(dict! {}, combined));
-    let p1_mut = doc.get_mut(p1).unwrap().as_dict_mut().unwrap();
-    p1_mut.set("Contents", new_content_id);
-    p1_mut.set("Annots", plan.kept_annots);
-    let mut xo = Dict::new();
-    for (name, id) in plan.xobject_bindings {
-        xo.set(name, id);
-    }
-    p1_mut.set("Resources", dict! { "XObject" => xo });
+    plan.apply(&mut doc, p1, Rules::Iso).unwrap();
+    // The page's content kept as written, between the new streams.
+    let p1_dict = doc.get(p1).unwrap().as_dict().unwrap();
+    let contents = p1_dict.get(b"Contents").and_then(Object::as_array).unwrap();
+    assert_eq!(contents.len(), 3);
+    assert_eq!(contents[1], Object::from(base_content));
+    assert_eq!(
+        p1_dict
+            .get(b"Annots")
+            .and_then(Object::as_array)
+            .map(<[Object]>::len),
+        Some(1)
+    );
 
     let mut flattened_bytes = Vec::new();
     pdf_structure::write::document(

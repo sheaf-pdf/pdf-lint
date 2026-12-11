@@ -1,7 +1,6 @@
 //! In-place annotation dictionary mutators (`AnnotMut`), pure typed annotation
 //! builders (`BuiltAnnot`), and page `/Annots` array helpers.
 
-use std::collections::HashMap;
 use std::fmt;
 
 use pdf_content_streams::Res;
@@ -480,10 +479,11 @@ pub struct BuiltAnnot {
     /// draws in it too: the font given to `free_text_with_font` or
     /// `redact_with_font` (`text-layout` feature), `None` from every other
     /// builder. A builder can't reach the document's catalog, so `/DA` is
-    /// written as given: pdfs' `Document::add_annot` puts the font in the
-    /// form's default resources, under another name where that one is
-    /// another font's, and names it in `/DA`; [`write_into`](Self::write_into)
-    /// leaves that to its caller.
+    /// written as given: pdf-forms' `default_resources::register` puts the
+    /// font in the form's default resources, under another name where that
+    /// one is another font's, and names it in `/DA`, as pdfs'
+    /// `Document::add_annot` does before it writes the annotation;
+    /// [`apply`](Self::apply) leaves that to its caller.
     pub da_font: Option<Res>,
 }
 
@@ -499,40 +499,6 @@ impl fmt::Debug for BuiltAnnot {
 }
 
 impl BuiltAnnot {
-    /// Allocates any synthesized `/AP /N` and `/RO` streams (and any
-    /// multi-object, stream, or reference-bearing resources in their
-    /// [`SynthesizedAp::needs`], deduplicated across both streams) via `alloc`,
-    /// wires their indirect `ObjectId`s into `self.dict`, and allocates and
-    /// returns the annotation's own `ObjectId`.
-    ///
-    /// A redaction's overlay is also bound as `/AP /R` beside `/N`, so a
-    /// viewer shows what applying the mark leaves while the pointer is over
-    /// it.
-    ///
-    /// [`da_font`](Self::da_font) isn't registered in a catalog: `alloc`
-    /// reaches none, so `/DA` is left as given and the form's default
-    /// resources as they are. A caller that wants the font found by `/DA` puts
-    /// it in `/AcroForm /DR /Font` itself, as pdfs' `Document::add_annot` does
-    /// (pdf-forms' `default_resources::font_name` gives a name no other font
-    /// holds), and names it in `/DA`.
-    pub fn write_into(mut self, mut alloc: impl FnMut(Object) -> ObjectId) -> ObjectId {
-        let mut written = HashMap::new();
-        let ro_id = self.redact_overlay.map(|ro| {
-            let ro_id = ro.write_into_with(&mut written, &mut alloc);
-            AnnotMut::new(&mut self.dict).set_redact_overlay(ro_id);
-            ro_id
-        });
-        if let Some(ap) = self.normal_ap {
-            let ap_id = ap.write_into_with(&mut written, &mut alloc);
-            let mut m = AnnotMut::new(&mut self.dict);
-            m.set_normal_appearance(ap_id);
-            if let Some(ro_id) = ro_id {
-                m.set_rollover_appearance(ro_id);
-            }
-        }
-        alloc(Object::from(self.dict))
-    }
-
     /// Builds a `/Link` annotation pointing to `dest`.
     #[must_use]
     pub fn link_dest(rect: Rect, dest: &Dest) -> Self {
@@ -821,10 +787,10 @@ impl BuiltAnnot {
     ///
     /// `/DA` is written as given, and `font_res` kept as
     /// [`da_font`](Self::da_font), for the document's form to hold under the
-    /// name `/DA` gives: pdfs' `Document::add_annot` puts it there, and
-    /// renames it in `/DA` where that name is another font's, so a viewer
-    /// that makes an appearance of its own from `/DA` draws in it too.
-    /// [`write_into`](Self::write_into) leaves that to its caller.
+    /// name `/DA` gives: pdf-forms' `default_resources::register` puts it
+    /// there, and renames it in `/DA` where that name is another font's, so
+    /// a viewer that makes an appearance of its own from `/DA` draws in it
+    /// too. [`apply`](Self::apply) leaves that to its caller.
     ///
     /// # Errors
     ///
@@ -947,11 +913,11 @@ impl BuiltAnnot {
     /// given, or `/Helv 0 Tf 1 g` (`0 g` with no interior color) beside
     /// overlay text with none given. `font_res` is kept as
     /// [`da_font`](Self::da_font), for the document's form to hold under the
-    /// name that `/DA` gives: pdfs' `Document::add_annot` puts it there, and
-    /// renames it in `/DA` where that name is another font's, so a viewer
-    /// that draws the label itself from `/OverlayText` and `/DA` draws in it
-    /// too, as one that applies the mark with its `/RO` leaves the text laid
-    /// out here. With no `/DA`, nothing names it.
+    /// name that `/DA` gives: pdf-forms' `default_resources::register` puts
+    /// it there, and renames it in `/DA` where that name is another font's,
+    /// so a viewer that draws the label itself from `/OverlayText` and `/DA`
+    /// draws in it too, as one that applies the mark with its `/RO` leaves
+    /// the text laid out here. With no `/DA`, nothing names it.
     ///
     /// # Errors
     ///

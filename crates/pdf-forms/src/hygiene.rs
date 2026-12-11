@@ -76,6 +76,7 @@ fn each_message_is_one_line_its_quotes_escaped_and_cut() {
         Error::Unreadable(unreadable.clone()),
         Error::Annots(pdf_annots::Error::Unreadable(unreadable.clone())),
         Error::Fonts(pdf_fonts::Error::Unreadable(unreadable)),
+        Error::NoCatalog(id),
     ];
     said.extend(errors.iter().map(|error| chain(error).to_string()));
     #[cfg(feature = "text-layout")]

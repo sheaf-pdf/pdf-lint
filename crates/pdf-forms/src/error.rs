@@ -1,11 +1,12 @@
-//! Hard errors returned when reading an interactive form.
+//! Hard errors returned when reading an interactive form, or writing to one.
 
-use pdf_objects::Unreadable;
 use pdf_objects::limits::BudgetExhausted;
+use pdf_objects::{ObjectId, Unreadable};
 
 use crate::limits::Cap;
 
-/// Why reading a form, a field, or a widget failed.
+/// Why reading a form, a field, or a widget failed, or why a font couldn't
+/// be put in a form's default resources.
 ///
 /// An error of a crate below keeps its name where this crate names its kind:
 /// a constant of `pdf-annots` passed is [`Limit`](Self::Limit), the budget
@@ -37,6 +38,13 @@ pub enum Error {
     /// doesn't name: its words and its `source()` are that error's.
     #[error(transparent)]
     Fonts(pdf_fonts::Error),
+    /// The object a font was to be put in the form of, as the document's
+    /// catalog, holds no dictionary, or none that reads: none at that number,
+    /// another kind of object (a reference to the catalog among them, as the
+    /// target is the dictionary's own object), or one the file damaged
+    /// ([`default_resources::register`](crate::default_resources::register)).
+    #[error("{0} R is no catalog's dictionary")]
+    NoCatalog(ObjectId),
 }
 
 impl From<pdf_annots::Error> for Error {

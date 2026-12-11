@@ -1,11 +1,12 @@
-//! Hard errors returned when reading or flattening annotations.
+//! Hard errors returned when reading, writing or flattening annotations.
 
-use pdf_objects::Unreadable;
 use pdf_objects::limits::BudgetExhausted;
+use pdf_objects::{ObjectId, Unreadable};
 
 use crate::limits::Cap;
 
-/// Why reading or resolving annotations, destinations, or actions failed.
+/// Why reading or resolving annotations, destinations, or actions failed, or
+/// why a plan couldn't be written into a store.
 ///
 /// An error of `pdf-semantics` keeps its name where this crate names its
 /// kind: a constant passed is [`Limit`](Self::Limit), the budget run out
@@ -28,12 +29,21 @@ pub enum Error {
     /// its `source()` are the resolver's.
     #[error(transparent)]
     Unreadable(#[from] Unreadable),
-    /// An error of `pdf-semantics`, reading a destination or an action, of a
-    /// kind this crate doesn't name: its words and its `source()` are that
-    /// error's. Of [`pdf_semantics::Error`]'s arms this crate makes those of
-    /// the two reads it makes alone, `Dest` and `Action`.
+    /// An error of `pdf-semantics`, reading a destination, an action, or what
+    /// a page inherits up its `/Parent`s, of a kind this crate doesn't name:
+    /// its words and its `source()` are that error's. Of
+    /// [`pdf_semantics::Error`]'s arms this crate makes those of the three
+    /// reads it makes alone, `Dest`, `Action` and `Pages`.
     #[error(transparent)]
     Semantics(pdf_semantics::Error),
+    /// The object a plan was to be written into as a page holds no
+    /// dictionary, or none that reads: none at that number, another kind of
+    /// object (a reference to a page's among them, as the target is the
+    /// dictionary's own object), or one the file damaged
+    /// ([`BuiltAnnot::apply`](crate::BuiltAnnot::apply),
+    /// [`FlattenPlan::apply`](crate::FlattenPlan::apply)).
+    #[error("{0} R is no page's dictionary")]
+    NoPage(ObjectId),
 }
 
 impl From<pdf_semantics::action::Error> for Error {
@@ -52,6 +62,16 @@ impl From<pdf_semantics::dest::Error> for Error {
             pdf_semantics::dest::Error::TooManyDests => Self::Limit(Cap::DestTree),
             pdf_semantics::dest::Error::Budget(spent) => Self::Budget(spent),
             pdf_semantics::dest::Error::Unreadable(u) => Self::Unreadable(u),
+            other => Self::Semantics(other.into()),
+        }
+    }
+}
+
+impl From<pdf_semantics::pages::Error> for Error {
+    fn from(err: pdf_semantics::pages::Error) -> Self {
+        match err {
+            pdf_semantics::pages::Error::TooDeep => Self::Limit(Cap::PageDepth),
+            pdf_semantics::pages::Error::Unreadable(u) => Self::Unreadable(u),
             other => Self::Semantics(other.into()),
         }
     }

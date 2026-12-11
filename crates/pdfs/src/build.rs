@@ -993,4 +993,316 @@ mod tests {
         assert!(again.number > after.number);
         assert_eq!(doc.objects().count(), 5);
     }
+
+    /// One page in a document as this crate makes one, its pages placed:
+    /// pdf-structure's document, and the number of the page's dictionary.
+    fn one_page() -> (Document, ObjectId) {
+        let mut doc = crate::Document::new();
+        doc.add_page(crate::Rect::LETTER);
+        let page = doc.page_ids().unwrap()[0].unwrap();
+        (doc.structure().clone(), page)
+    }
+
+    /// The object `doc`'s catalog is: the end of `/Root`'s chain of
+    /// references, as [`Document::catalog_mut`] changes it.
+    #[cfg(feature = "text-layout")]
+    fn catalog(doc: &Document) -> ObjectId {
+        let root = doc.trailer().dict().get(b"Root").unwrap();
+        doc.dereference(root).unwrap().0.unwrap()
+    }
+
+    /// That `ours` and `theirs` are the same document: each object, then the
+    /// whole, so a difference names the first object it's in.
+    fn same(ours: &Document, theirs: &Document, label: &str) {
+        let ids = |doc: &Document| doc.objects().map(|(id, _)| id).collect::<Vec<_>>();
+        assert_eq!(ids(ours), ids(theirs), "{label}");
+        for ((id, a), (_, b)) in ours.objects().zip(theirs.objects()) {
+            assert_eq!(a, b, "{label}: {id}");
+        }
+        assert!(ours == theirs, "{label}");
+    }
+
+    /// `doc` with each of `built` added to `page` twice, once by
+    /// [`add_annot_in`] and once by pdf-forms' `register` and pdf-annots'
+    /// `BuiltAnnot::apply`, through the deflating store: the same objects at
+    /// the same numbers, the same numbers given, and the same cache.
+    #[cfg(feature = "text-layout")]
+    fn added_both_ways(
+        doc: &Document,
+        page: ObjectId,
+        built: &[&dyn Fn() -> pdf_annots::BuiltAnnot],
+    ) {
+        let (mut ours, mut theirs) = (doc.clone(), doc.clone());
+        let (mut ours_written, mut theirs_written) = (HashMap::new(), HashMap::new());
+        for _ in 0..2 {
+            for built in built {
+                let budget = &mut Budget::default();
+                let a = add_annot_in(
+                    &mut ours,
+                    &mut ours_written,
+                    page,
+                    built(),
+                    Deflate::DEFAULT,
+                    budget,
+                );
+                let mut store = Deflating::new(&mut theirs, Deflate::DEFAULT);
+                let mut annot = built();
+                let budget = &mut Budget::default();
+                if annot.da_font.is_some() {
+                    let catalog = catalog(store.doc);
+                    let written = &mut theirs_written;
+                    pdf_forms::default_resources::register(
+                        &mut store, catalog, &mut annot, written, budget,
+                    )
+                    .unwrap();
+                }
+                let b = annot.apply(&mut store, page, &mut theirs_written).unwrap();
+                store.finish(&mut theirs_written).unwrap();
+                assert_eq!(a.unwrap(), b);
+            }
+        }
+        assert_eq!(ours_written, theirs_written);
+        same(&ours, &theirs, "added");
+    }
+
+    /// pdf-forms' `register` and pdf-annots' `BuiltAnnot::apply`, through the
+    /// deflating store, write what [`add_annot_in`] writes: for a note, a
+    /// free text in Helvetica, one in a font of two objects, a redaction in
+    /// Times, and a link, each added twice, onto a page whose `/Annots` is
+    /// none, an array, or an array by reference, in a document with no form,
+    /// or whose form, its default resources and their fonts are held in their
+    /// entries or by reference.
+    #[cfg(feature = "text-layout")]
+    #[test]
+    fn the_annotation_applies_write_what_add_annot_writes() {
+        use pdf_annots::{
+            AnnotColor, BuiltAnnot, PaintStyle, QuadPoints, Quadding, RedactMark, TextIcon,
+        };
+        use pdf_content_streams::Color;
+
+        use crate::Rect;
+
+        let rect = Rect::new(72.0, 500.0, 372.0, 560.0);
+        let style = PaintStyle::default();
+        let da = DefaultAppearance::new("Helv", 12.0, Some(Color::Gray(0.0)));
+        let of_objects = || {
+            Res::of(vec![
+                Object::from(dict! {
+                    "Type" => Object::name("Font"),
+                    "Subtype" => Object::name("Type1"),
+                    "BaseFont" => Object::name("Helvetica"),
+                    "Encoding" => Object::reference(1),
+                }),
+                Object::from(dict! { "Type" => Object::name("Encoding") }),
+            ])
+            .unwrap()
+        };
+        let regions = [QuadPoints::from_rect(Rect::new(72.0, 700.0, 272.0, 720.0))];
+        let mark = RedactMark::new()
+            .with_quads(&regions)
+            .with_interior_color(AnnotColor::Gray(0.0))
+            .with_overlay_text("Ag");
+        let times = Res::dict(Std14::TimesRoman.dict()).unwrap();
+        let note = || BuiltAnnot::text_note(rect, "note", TextIcon::Note, AnnotColor::Gray(0.0));
+        let free = || BuiltAnnot::free_text(rect, "text", &da, Quadding::Left, &style);
+        let helv = || {
+            let font = of_objects();
+            BuiltAnnot::free_text_with_font(
+                rect,
+                "Helv",
+                &da,
+                Quadding::Left,
+                &style,
+                font,
+                &Std14::Helvetica,
+            )
+            .unwrap()
+        };
+        let redaction = || {
+            BuiltAnnot::redact_with_font(
+                mark.bounds().unwrap(),
+                &mark,
+                times.clone(),
+                &Std14::TimesRoman,
+            )
+            .unwrap()
+        };
+        let link = || BuiltAnnot::link_uri(rect, "https://example.com/");
+        let built: [&dyn Fn() -> BuiltAnnot; 5] = [&note, &free, &helv, &redaction, &link];
+
+        for held in 0..5 {
+            let (mut doc, page) = one_page();
+            let helvetica = doc.add(Std14::Helvetica.dict());
+            let zapf = doc.add(Std14::ZapfDingbats.dict());
+            let mut form = dict! {
+                "Fields" => Vec::<Object>::new(),
+                "DA" => Object::text("/Helv 0 Tf 0 g"),
+            };
+            match held {
+                1 | 3 => form.set("DR", dict! { "Font" => dict! { "Helv" => helvetica } }),
+                2 => {
+                    let fonts = dict! { "Helv" => helvetica, "Helv1" => zapf };
+                    form.set("DR", doc.add(dict! { "Font" => fonts }));
+                }
+                _ => {
+                    let fonts = dict! {
+                        "Helv" => helvetica, "Helv1" => Object::null(), "Helv2" => zapf,
+                    };
+                    let fonts = doc.add(fonts);
+                    form.set("DR", doc.add(dict! { "Font" => fonts }));
+                }
+            }
+            if held > 0 {
+                let form = match held {
+                    3 | 4 => Object::from(doc.add(form)),
+                    _ => Object::from(form),
+                };
+                doc.catalog_mut().unwrap().set("AcroForm", form);
+            }
+            // The page's annotations: none, an array, or an array another
+            // page might share, by reference.
+            let annot = doc.add(dict! { "Subtype" => Object::name("Text") });
+            match held {
+                1 => doc
+                    .get_dict_mut(page)
+                    .unwrap()
+                    .set("Annots", vec![Object::from(annot)]),
+                2 => {
+                    let shared = doc.add(vec![Object::from(annot)]);
+                    doc.get_dict_mut(page).unwrap().set("Annots", shared);
+                }
+                _ => {}
+            }
+            added_both_ways(&doc, page, &built);
+        }
+    }
+
+    /// pdf-annots' `FlattenPlan::apply`, through the deflating store, writes
+    /// what [`flatten_page`] writes, the plan made alike: for a page whose
+    /// content is none, a stream, an array, or an array by reference, whose
+    /// resources are its own, by reference, or inherited, and whose
+    /// annotations are by reference, under each of the options the tests
+    /// flatten by.
+    #[test]
+    fn the_flattening_apply_writes_what_flatten_page_writes() {
+        use pdf_annots::{
+            AnnotColor, BuiltAnnot, FlattenOpts, FlattenTarget, PaintStyle, QuadPoints, Quadding,
+            RedactMark, ShapeKind,
+        };
+        use pdf_content_streams::Color;
+
+        use crate::Rect;
+
+        let rect = Rect::new(72.0, 500.0, 372.0, 560.0);
+        let style = PaintStyle::new(Some(AnnotColor::Gray(0.0)), None);
+        let da = DefaultAppearance::new("Helv", 12.0, Some(Color::Gray(0.0)));
+        let regions = [QuadPoints::from_rect(Rect::new(72.0, 700.0, 272.0, 720.0))];
+        let mark = RedactMark::new().with_quads(&regions);
+        let opts = [
+            FlattenOpts::default(),
+            FlattenOpts::default().with_redactions(true),
+            FlattenOpts::for_target(FlattenTarget::Print),
+        ];
+        for shape in 0..5 {
+            let (mut doc, page) = one_page();
+            let mut written = HashMap::new();
+            for built in [
+                BuiltAnnot::shape(ShapeKind::Square, rect, &style),
+                BuiltAnnot::free_text(rect, "text", &da, Quadding::Left, &style),
+                BuiltAnnot::redact_mark(mark.bounds().unwrap(), &mark),
+                BuiltAnnot::link_uri(rect, "https://example.com/"),
+            ] {
+                let budget = &mut Budget::default();
+                add_annot_in(
+                    &mut doc,
+                    &mut written,
+                    page,
+                    built,
+                    Deflate::DEFAULT,
+                    budget,
+                )
+                .unwrap();
+            }
+            let content = doc.add(Stream::new(Dict::new(), b"0 g 0 0 10 10 re f".to_vec()));
+            let more = doc.add(Stream::new(Dict::new(), b"1 g".to_vec()));
+            let page_dict = doc.get_dict_mut(page).unwrap();
+            let resources = page_dict.remove(b"Resources");
+            let annots = page_dict.remove(b"Annots").unwrap();
+            match shape {
+                // No content; its resources its own; its annotations by
+                // reference.
+                0 => {
+                    page_dict.remove(b"Contents");
+                    page_dict.set(
+                        "Resources",
+                        dict! { "XObject" => dict! { "Fm0" => content } },
+                    );
+                    let annots = doc.add(annots);
+                    doc.get_dict_mut(page).unwrap().set("Annots", annots);
+                }
+                // A stream by reference; its resources by reference.
+                1 => {
+                    page_dict.set("Contents", content);
+                    page_dict.set("Annots", annots);
+                    let resources = doc.add(resources.unwrap_or_else(|| Object::from(Dict::new())));
+                    doc.get_dict_mut(page).unwrap().set("Resources", resources);
+                }
+                // An array; its resources inherited from its parent.
+                2 => {
+                    page_dict.set("Contents", vec![Object::from(content), Object::from(more)]);
+                    page_dict.set("Annots", annots);
+                    let parent = page_dict
+                        .get(b"Parent")
+                        .and_then(Object::as_reference)
+                        .unwrap();
+                    let resources = dict! { "XObject" => dict! { "Fm0" => content } };
+                    doc.get_dict_mut(parent)
+                        .unwrap()
+                        .set("Resources", resources);
+                }
+                // An array by reference, and a direct stream in it.
+                3 => {
+                    page_dict.set("Annots", annots);
+                    let direct = Object::from(Stream::new(Dict::new(), b"0 G".to_vec()));
+                    let array = doc.add(vec![Object::from(content), direct]);
+                    doc.get_dict_mut(page).unwrap().set("Contents", array);
+                }
+                // The page's own, as this crate made it.
+                _ => {
+                    page_dict.set("Annots", annots);
+                    if let Some(resources) = resources {
+                        page_dict.set("Resources", resources);
+                    }
+                }
+            }
+            for opts in opts {
+                let (mut ours, mut theirs) = (doc.clone(), doc.clone());
+                let budget = &mut Budget::default();
+                let plan = flatten_page(&mut ours, page, opts, Deflate::DEFAULT, budget).unwrap();
+                let rules = theirs.rules();
+                let made = {
+                    let page_dict = theirs.get_dict(page).unwrap();
+                    let res = pages::inherited(&theirs, page_dict, Inheritable::Resources, rules);
+                    let res = res.unwrap().map(|res| res.written);
+                    let budget = &mut Budget::default();
+                    pdf_annots::plan_flatten(
+                        &theirs,
+                        page_dict,
+                        Some(page),
+                        res,
+                        rules,
+                        opts,
+                        budget,
+                    )
+                    .unwrap()
+                };
+                assert_eq!(made, plan);
+                assert!(plan.changed(), "{shape} {opts:?}");
+                let mut store = Deflating::new(&mut theirs, Deflate::DEFAULT);
+                made.apply(&mut store, page, rules).unwrap();
+                store.finish(&mut HashMap::new()).unwrap();
+                same(&ours, &theirs, &format!("{shape} {opts:?}"));
+            }
+        }
+    }
 }

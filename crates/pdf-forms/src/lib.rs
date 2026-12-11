@@ -48,7 +48,11 @@
 //!   and returns the glyphs it drew, for the caller to embed.
 //! - [`default_resources::font_name`] gives the name a writer puts a font under
 //!   in the form's default resources, where no other font holds it, for a
-//!   default appearance string to name it by.
+//!   default appearance string to name it by, and
+//!   [`default_resources::register`] puts an annotation's font there, into an
+//!   object store, renaming it in its `/DA`. A made appearance is written as
+//!   an annotation's is, made a `pdf_annots::SynthesizedAp` (`From`, with
+//!   `text-layout`) and applied into a store.
 //!
 //! # Example
 //!
@@ -162,6 +166,8 @@ mod tests;
 mod tests_buttons;
 #[cfg(test)]
 mod tests_group;
+#[cfg(test)]
+mod tests_register;
 
 pub use error::Error;
 pub use fault::Fault;

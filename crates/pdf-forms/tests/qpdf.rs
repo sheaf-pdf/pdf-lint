@@ -25,8 +25,9 @@ use pdf_forms::appearance::{
 };
 use pdf_forms::pdf_annots::{
     AnnotColor, AnnotMut, AppearanceChars, AppearanceEntry, AppearanceMode, Appearances,
+    SynthesizedAp,
 };
-use pdf_forms::pdf_content_streams::{Concat, ResBody, ResId};
+use pdf_forms::pdf_content_streams::{Concat, Res};
 use pdf_forms::pdf_fonts::{Fonts, Std14};
 use pdf_forms::pdf_gfx::{Rect, TextPage, TextPageOpts};
 use pdf_forms::pdf_objects::limits::Budget;
@@ -250,41 +251,24 @@ fn document() -> (Vec<u8>, Vec<Placed>) {
         }
     }
 
-    // Bound: each font the appearance needs, a fallback added to the
-    // default resources too, once; each appearance a form XObject of its own.
-    let mut written: HashMap<ResId, ObjectId> = HashMap::new();
+    // Written as an annotation's appearance is: each font the appearance
+    // needs once, an object of its own, a fallback added to the default
+    // resources too; each appearance a form XObject of its own.
+    let mut written: HashMap<Res, ObjectId> = HashMap::new();
     let mut placed = Vec::new();
     for (appearance, added, place) in appearances {
-        let mut fonts = Dict::new();
-        for need in &appearance.needs.0 {
-            let font = match need.res.body() {
-                ResBody::Written(id) => *id,
-                ResBody::Objects(objects) => *written
-                    .entry(need.res.id())
-                    .or_insert_with(|| doc.add(objects[0].clone())),
-                other => panic!("a resource the maker doesn't name: {other:?}"),
-            };
-            fonts.set(need.name.clone(), font);
-            if let Some(name) = &added {
+        let needs = appearance.needs.clone();
+        let ap = SynthesizedAp::from(appearance).apply(&mut doc, &mut written);
+        if let Some(name) = &added {
+            for need in &needs.0 {
+                // Written already: its number, from the cache.
+                let font = need.res.object_in(&mut doc, &mut written);
                 let form = doc.get_dict_mut(form).unwrap();
                 let dr = form.get_mut(b"DR").and_then(Object::as_dict_mut).unwrap();
                 let fonts = dr.get_mut(b"Font").and_then(Object::as_dict_mut).unwrap();
                 fonts.set(name.clone(), font);
             }
         }
-        let [a, b, c, d, e, f] = appearance.matrix.to_array();
-        let bbox = appearance.bbox;
-        let stream = Stream::new(
-            dict! {
-                "Type" => Object::name("XObject"),
-                "Subtype" => Object::name("Form"),
-                "BBox" => numbers(&[bbox.x0, bbox.y0, bbox.x1, bbox.y1]),
-                "Matrix" => numbers(&[a, b, c, d, e, f]),
-                "Resources" => dict! { "Font" => fonts },
-            },
-            appearance.content,
-        );
-        let ap = doc.add(stream);
         doc.get_dict_mut(place.id)
             .unwrap()
             .set("AP", dict! { "N" => ap });
@@ -372,37 +356,16 @@ fn made_appearances_read_back_as_their_text_on_their_widgets() {
     assert!(placed[5].shown.is_empty());
 }
 
-/// A made appearance written as a form XObject of its own: its box, its
-/// matrix, and each font it needs, an object of the file by reference or,
-/// for a font written by name, one added once (`written`).
+/// A made appearance written as an annotation's appearance is
+/// (`SynthesizedAp::apply`): a form XObject of its own, its box, its matrix,
+/// and each font it needs, an object of the file by reference or, for a font
+/// written by what it is, one added once (`written`).
 fn form_xobject(
     doc: &mut Document,
     appearance: &Appearance,
-    written: &mut HashMap<ResId, ObjectId>,
+    written: &mut HashMap<Res, ObjectId>,
 ) -> ObjectId {
-    let mut fonts = Dict::new();
-    for need in &appearance.needs.0 {
-        let font = match need.res.body() {
-            ResBody::Written(id) => *id,
-            ResBody::Objects(objects) => *written
-                .entry(need.res.id())
-                .or_insert_with(|| doc.add(objects[0].clone())),
-            other => panic!("a resource the maker doesn't name: {other:?}"),
-        };
-        fonts.set(need.name.clone(), font);
-    }
-    let [a, b, c, d, e, f] = appearance.matrix.to_array();
-    let bbox = appearance.bbox;
-    doc.add(Stream::new(
-        dict! {
-            "Type" => Object::name("XObject"),
-            "Subtype" => Object::name("Form"),
-            "BBox" => numbers(&[bbox.x0, bbox.y0, bbox.x1, bbox.y1]),
-            "Matrix" => numbers(&[a, b, c, d, e, f]),
-            "Resources" => dict! { "Font" => fonts },
-        },
-        appearance.content.clone(),
-    ))
+    SynthesizedAp::from(appearance.clone()).apply(doc, written)
 }
 
 /// A button widget made in the document: its object, the name of its on
@@ -607,7 +570,7 @@ fn button_document() -> (Vec<u8>, Vec<Bound>) {
         }
     }
 
-    let mut written: HashMap<ResId, ObjectId> = HashMap::new();
+    let mut written: HashMap<Res, ObjectId> = HashMap::new();
     let mut bound = Vec::new();
     for (id, made, state) in toggles {
         let ap = &made.appearances;
@@ -934,7 +897,7 @@ fn choice_document() -> (Vec<u8>, Vec<Placed>) {
         }
     }
 
-    let mut written: HashMap<ResId, ObjectId> = HashMap::new();
+    let mut written: HashMap<Res, ObjectId> = HashMap::new();
     let mut placed = Vec::new();
     for (appearance, place) in made {
         let normal = form_xobject(&mut doc, &appearance, &mut written);
@@ -1201,29 +1164,14 @@ fn fallback_document() -> (Vec<u8>, Vec<Placed>) {
         });
         doc.set(ids[at], object);
     }
+    // Helvetica is in the file already, at its number: each appearance names
+    // that one, as the cache says.
+    let mut written = HashMap::from([(helv.res().unwrap(), helvetica)]);
     for (id, appearance) in made_all {
-        let mut fonts = Dict::new();
-        for need in &appearance.needs.0 {
-            let bound = match need.res.body() {
-                ResBody::Written(id) => *id,
-                ResBody::Objects(_) => helvetica,
-                other => panic!("a resource the maker doesn't name: {other:?}"),
-            };
-            fonts.set(need.name.clone(), bound);
-        }
-        let bbox = appearance.bbox;
-        let stream = Stream::new(
-            dict! {
-                "Type" => Object::name("XObject"),
-                "Subtype" => Object::name("Form"),
-                "BBox" => numbers(&[bbox.x0, bbox.y0, bbox.x1, bbox.y1]),
-                "Resources" => dict! { "Font" => fonts },
-            },
-            appearance.content,
-        );
-        let ap = doc.add(stream);
+        let ap = SynthesizedAp::from(appearance).apply(&mut doc, &mut written);
         doc.get_dict_mut(id).unwrap().set("AP", dict! { "N" => ap });
     }
+    assert_eq!(written.len(), 1);
 
     let mut bytes = Vec::new();
     pdf_structure::write::document(

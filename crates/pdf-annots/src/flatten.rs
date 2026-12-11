@@ -123,7 +123,8 @@ pub struct FlattenPlan {
     ///
     /// To preserve graphics-state isolation when appending after an existing
     /// page stream, wrap the original page stream in `q\n...\nQ\n` (or use
-    /// [`Self::combine_with_page`]).
+    /// [`Self::combine_with_page`], or write the plan with
+    /// [`Self::apply`], which wraps it so).
     pub overlay_content: Vec<u8>,
     /// Collision-free `(xobject_name, form_stream_id)` bindings to add to the
     /// page's `/Resources/XObject` dictionary.

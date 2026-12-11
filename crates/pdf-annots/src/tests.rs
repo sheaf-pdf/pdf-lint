@@ -1,12 +1,13 @@
 //! Unit, invariant, resource-cap, and hygiene tests for `pdf-annots`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use pdf_content_streams::Color;
 use pdf_gfx::{Matrix, Point, Rect};
 use pdf_objects::limits::{Bounds, Budget, BudgetExhausted};
 use pdf_objects::pdf_tokenizer::Rules;
-use pdf_objects::{Dict, Form, Object, ObjectId, Str, Stream, Value, Why, dict};
+use pdf_objects::store::{ObjectStore, Overlay, Stored};
+use pdf_objects::{Dict, Form, Object, ObjectId, Resolve, Str, Stream, Value, Why, dict};
 use pdf_semantics::pages;
 
 use crate::{
@@ -41,6 +42,59 @@ impl Store {
 
     pub(crate) fn put_stream(&mut self, dict: Dict, bytes: Vec<u8>) -> ObjectId {
         self.put(Object::from(Stream::new(dict, bytes)))
+    }
+}
+
+/// A stream of `dict` and `bytes`, as an object.
+pub(crate) fn stream_object(dict: Dict, bytes: Vec<u8>) -> Object {
+    Object::from(Stream::new(dict, bytes))
+}
+
+/// Annotation `annot` put on the `/Annots` of the page whose dictionary is
+/// object `page` of `store`, as a caller that adds one of its own does.
+pub(crate) fn pushed<S: ObjectStore + ?Sized>(store: &mut S, page: ObjectId, annot: ObjectId) {
+    let mut object = store.lookup(page).unwrap().unwrap().clone();
+    assert!(push_page_annot(object.as_dict_mut().unwrap(), annot));
+    store.put(page, object);
+}
+
+/// That object `form` of `objects`, an appearance [`SynthesizedAp::apply`]
+/// wrote, is `ap`'s [`SynthesizedAp::to_stream`] but for its `/Resources`,
+/// where each resource it needs is bound by reference: to the object it
+/// names where it's one already written, else to an object of its own, which
+/// holds it whole where it's one object that names no other.
+pub(crate) fn written_as_objects<'o>(
+    objects: impl Resolve<'o>,
+    form: ObjectId,
+    ap: &SynthesizedAp,
+) {
+    use pdf_content_streams::ResBody;
+
+    let form = objects.resolve(form).unwrap().unwrap().as_stream().unwrap();
+    let mut dict = form.dict.clone();
+    let resources = dict.remove(b"Resources");
+    let mut shape = ap.to_stream();
+    shape.dict.remove(b"Resources");
+    assert_eq!((&dict, &form.data), (&shape.dict, &shape.data));
+    assert_eq!(resources.is_some(), !ap.needs.0.is_empty());
+    for need in &ap.needs.0 {
+        let category = (resources.as_ref().and_then(Object::as_dict))
+            .and_then(|resources| resources.get(need.kind.key())?.as_dict())
+            .unwrap();
+        let bound = category.get(&need.name).and_then(Object::as_reference);
+        let bound = bound.unwrap();
+        match need.res.body() {
+            ResBody::Written(id) => assert_eq!(bound, *id),
+            ResBody::Objects(of) => {
+                let put = objects.resolve(bound).unwrap().unwrap();
+                if let [one] = &of[..]
+                    && one.references().next().is_none()
+                {
+                    assert_eq!(put, one);
+                }
+            }
+            other => panic!("{other:?}"),
+        }
     }
 }
 
@@ -788,15 +842,21 @@ fn dest_iso_vs_pdfium_action_cycle_and_reply_threads() {
 fn builders_appearance_synthesis_and_page_flattening_roundtrip() {
     use pdf_objects::WithStreams;
 
-    let mut store = Store::default();
-    let mut page_dict = dict! {
-        "Type" => Object::name("Page"),
-        "Resources" => dict! {
-            "XObject" => dict! {
-                "Fm0" => ObjectId::new(999, 0),
+    // The page, in a file of its own: what's built is applied over it.
+    let page = ObjectId::new(1, 0);
+    let file = BTreeMap::from([(
+        page,
+        Object::from(dict! {
+            "Type" => Object::name("Page"),
+            "Resources" => dict! {
+                "XObject" => dict! {
+                    "Fm0" => ObjectId::new(999, 0),
+                },
             },
-        },
-    };
+        }),
+    )]);
+    let mut store = Overlay::new(&file, 1);
+    let mut written = HashMap::new();
 
     let border = Border::default();
     let da = DefaultAppearance::new(b"Helv".to_vec(), 11.0, Some(Color::Rgb([0.1, 0.2, 0.8])));
@@ -894,50 +954,54 @@ fn builders_appearance_synthesis_and_page_flattening_roundtrip() {
         ),
     ];
 
-    // The `/Redact` is the last built item.
+    // The `/Redact` is the last built item. Each is put on the page's
+    // `/Annots` after those before it.
     let mut redact_id = None;
     for b in built_items {
-        let aid = b.write_into(|obj| store.put(obj));
-        assert!(push_page_annot(&mut page_dict, aid));
+        let aid = b.apply(&mut store, page, &mut written).unwrap();
         redact_id = Some(aid);
     }
     let redact_id = redact_id.unwrap();
 
     // Add a screen-only annotation (`F = 0`, no PRINT flag) with `/AP /N` and a `/Widget`.
-    let screen_only_ap = store.put_stream(
+    let screen_only_ap = store.add(stream_object(
         dict! {
             "Subtype" => Object::name("Form"),
             "BBox" => vec![Object::from(0), Object::from(0), Object::from(10), Object::from(10)],
         },
         b"0 g 0 0 10 10 re f".to_vec(),
-    );
-    let screen_only_id = store.put(dict! {
+    ));
+    let screen_only_id = store.add(Object::from(dict! {
         "Subtype" => Object::name("Square"),
         "Rect" => vec![Object::from(400), Object::from(400), Object::from(410), Object::from(410)],
         "F" => 0,
         "AP" => dict! { "N" => screen_only_ap },
-    });
-    assert!(push_page_annot(&mut page_dict, screen_only_id));
+    }));
+    pushed(&mut store, page, screen_only_id);
 
-    let widget_ap = store.put_stream(
+    let widget_ap = store.add(stream_object(
         dict! {
             "Subtype" => Object::name("Form"),
             "BBox" => vec![Object::from(0), Object::from(0), Object::from(40), Object::from(16)],
         },
         b"0.5 g 0 0 40 16 re f".to_vec(),
-    );
-    let widget_id = store.put(dict! {
+    ));
+    let widget_id = store.add(Object::from(dict! {
         "Subtype" => Object::name("Widget"),
         "Rect" => vec![Object::from(400), Object::from(450), Object::from(440), Object::from(466)],
         "F" => AnnotFlags::PRINT.bits() as i64,
         "AP" => dict! { "N" => widget_ap },
-    });
-    assert!(push_page_annot(&mut page_dict, widget_id));
+    }));
+    pushed(&mut store, page, widget_id);
+    // The file is as it was: the page is changed in the store alone.
+    assert!(!file[&page].as_dict().unwrap().has(b"Annots"));
 
+    let objects = Stored::new(&store);
+    let page_dict = objects.resolve(page).unwrap().unwrap().as_dict().unwrap();
     let mut read_faults = Vec::new();
     let parsed = page_annots_with(
-        &store.objects,
-        &page_dict,
+        objects,
+        page_dict,
         None,
         Rules::Iso,
         &mut Budget::default(),
@@ -952,8 +1016,8 @@ fn builders_appearance_synthesis_and_page_flattening_roundtrip() {
     // the new XObject bindings may collide with `Fm0`!
     let disp_opts = FlattenOpts::DEFAULT.with_widgets(false);
     let disp_plan = plan_flatten(
-        &store.objects,
-        &page_dict,
+        objects,
+        page_dict,
         None,
         page_dict.get(b"Resources"),
         Rules::Iso,
@@ -974,8 +1038,8 @@ fn builders_appearance_synthesis_and_page_flattening_roundtrip() {
 
     // With redactions asked for, the mark is drawn and removed as it was before the option.
     let with_marks = plan_flatten(
-        &store.objects,
-        &page_dict,
+        objects,
+        page_dict,
         None,
         page_dict.get(b"Resources"),
         Rules::Iso,
@@ -997,8 +1061,8 @@ fn builders_appearance_synthesis_and_page_flattening_roundtrip() {
     // Flatten for Print (including widgets): `screen_only_id` is NOT drawn in `Print` mode!
     let print_opts = FlattenOpts::for_target(FlattenTarget::Print);
     let print_plan = plan_flatten(
-        &store.objects,
-        &page_dict,
+        objects,
+        page_dict,
         None,
         page_dict.get(b"Resources"),
         Rules::Iso,
@@ -1011,8 +1075,8 @@ fn builders_appearance_synthesis_and_page_flattening_roundtrip() {
 
     // `plan_flatten_filtered`: keep everything except the `/Stamp`.
     let filtered = plan_flatten_filtered(
-        &store.objects,
-        &page_dict,
+        objects,
+        page_dict,
         None,
         page_dict.get(b"Resources"),
         Rules::Iso,
@@ -1033,10 +1097,8 @@ fn builders_appearance_synthesis_and_page_flattening_roundtrip() {
     let res_obj = Object::from(dict! { "XObject" => xo_dict });
     let combined = disp_plan.combine_with_page(b"10 0 0 10 0 0 cm");
 
-    let streams = WithStreams::new(&store.objects, |id: ObjectId, _limit: usize| {
-        let s = store
-            .objects
-            .get(&id)
+    let streams = WithStreams::new(objects, |id: ObjectId, _limit: usize| {
+        let s = (objects.resolve(id).ok().flatten())
             .and_then(Object::as_stream)
             .ok_or_else(|| pdf_objects::Unreadable::new(id, Why::Damaged, "missing"))?;
         match &s.data {
@@ -2400,29 +2462,40 @@ fn a_built_redaction_is_written_with_its_overlay_and_reads_back() {
     assert_eq!(built.normal_ap.as_ref(), Some(&ap));
     assert_eq!(built.redact_overlay.as_ref(), Some(&ro));
 
-    // Written: the overlay first, then the mark, then the annotation, with
-    // /RO, and /AP holding /N and /R, /R the overlay.
-    let mut store = Store::default();
-    let id = built.write_into(|obj| store.put(obj));
-    let (ro_id, ap_id) = (ObjectId::new(1, 0), ObjectId::new(2, 0));
-    assert_eq!(id, ObjectId::new(3, 0));
-    let written = store.objects[&id].as_dict().unwrap();
-    assert_eq!(written.get(b"RO"), Some(&Object::from(ro_id)));
+    // Written on a page: the overlay first, then the mark, each after what
+    // it draws with, an object of its own; then the annotation, with /RO,
+    // and /AP holding /N and /R, /R the overlay; then the page, which names
+    // it.
+    let page = ObjectId::new(1, 0);
+    let file = BTreeMap::from([(page, Object::from(dict! { "Type" => Object::name("Page") }))]);
+    let mut store = Overlay::new(&file, 1);
+    let id = built.apply(&mut store, page, &mut HashMap::new()).unwrap();
+    let objects = Stored::new(&store);
+    let written = objects.resolve(id).unwrap().unwrap().as_dict().unwrap();
+    let ro_id = written.get(b"RO").and_then(Object::as_reference).unwrap();
+    let ap_id = (written.get(b"AP").and_then(Object::as_dict))
+        .and_then(|ap| ap.get(b"N")?.as_reference())
+        .unwrap();
+    assert!(ro_id < ap_id && ap_id < id, "{ro_id} {ap_id} {id}");
+    assert_eq!(id.number as usize, store.puts().len());
     assert_eq!(
         written.get(b"AP"),
         Some(&Object::from(dict! { "N" => ap_id, "R" => ro_id }))
     );
-    assert_eq!(store.objects[&ro_id].as_stream().unwrap(), &ro.to_stream());
-    assert_eq!(store.objects[&ap_id].as_stream().unwrap(), &ap.to_stream());
+    written_as_objects(objects, ro_id, &ro);
+    written_as_objects(objects, ap_id, &ap);
+    let page_dict = objects.resolve(page).unwrap().unwrap().as_dict().unwrap();
+    assert_eq!(
+        page_dict.get(b"Annots"),
+        Some(&Object::from(vec![Object::from(id)]))
+    );
 
     // Read back: what was given.
-    let mut page = Dict::new();
-    assert!(push_page_annot(&mut page, id));
     let mut faults = Vec::new();
     let annots = page_annots_with(
-        &store.objects,
-        &page,
-        None,
+        objects,
+        page_dict,
+        Some(page),
         Rules::Iso,
         &mut Budget::default(),
         &mut faults,
@@ -2459,22 +2532,29 @@ fn a_built_redaction_is_written_with_its_overlay_and_reads_back() {
 
     // Without an overlay there's no /RO and no /R; without a mark, no /AP
     // (a rollover appearance needs a normal one).
+    // Each written, the one form among what's put.
+    let forms = |store: &Overlay<'_, _>| -> Vec<ObjectId> {
+        let puts = store.puts().iter();
+        let forms = puts.filter(|(_, object)| object.as_stream().is_some());
+        forms.map(|(id, _)| *id).collect()
+    };
     let mut bare = BuiltAnnot::redact_mark(MARK_RECT, &mark);
     bare.redact_overlay = None;
-    let mut store = Store::default();
-    let id = bare.write_into(|obj| store.put(obj));
-    let written = store.objects[&id].as_dict().unwrap();
+    let mut store = Overlay::new(&file, 1);
+    let id = bare.apply(&mut store, page, &mut HashMap::new()).unwrap();
+    let written = store.lookup(id).unwrap().unwrap().as_dict().unwrap();
     assert_eq!(written.get(b"RO"), None);
     assert_eq!(
         written.get(b"AP"),
-        Some(&Object::from(dict! { "N" => ObjectId::new(1, 0) }))
+        Some(&Object::from(dict! { "N" => forms(&store)[0] }))
     );
     let mut bare = BuiltAnnot::redact_mark(MARK_RECT, &mark);
     bare.normal_ap = None;
-    let mut store = Store::default();
-    let id = bare.write_into(|obj| store.put(obj));
-    let written = store.objects[&id].as_dict().unwrap();
-    assert_eq!(written.get(b"RO"), Some(&Object::from(ObjectId::new(1, 0))));
+    let mut store = Overlay::new(&file, 1);
+    let id = bare.apply(&mut store, page, &mut HashMap::new()).unwrap();
+    let written = store.lookup(id).unwrap().unwrap().as_dict().unwrap();
+    assert_eq!(forms(&store).len(), 1);
+    assert_eq!(written.get(b"RO"), Some(&Object::from(forms(&store)[0])));
     assert_eq!(written.get(b"AP"), None);
 
     // /IC is three DeviceRGB numbers whatever the color's space (ISO 32000-2
@@ -2868,8 +2948,8 @@ fn free_text_and_overlay_text_are_drawn_in_the_font_given() {
 
 /// The font a builder draws in is kept for the document's form, the
 /// dictionary as given: by the two builders that take one, whatever the
-/// `/DA`, none by any other; `write_into` writes the annotation and its
-/// streams alone, `/DA` unrenamed; and `Debug` says whether there's one,
+/// `/DA`, none by any other; `apply` writes the annotation and its streams
+/// on the page alone, `/DA` unrenamed; and `Debug` says whether there's one,
 /// not which.
 #[cfg(feature = "text-layout")]
 #[test]
@@ -2949,28 +3029,48 @@ fn a_font_given_to_a_builder_is_kept_for_the_form() {
         assert!(format!("{built:?}").contains("da_font: false"));
     }
 
-    // write_into: the streams and the annotation, /DA as given.
+    // apply: the stream and the annotation, the font bound where it was
+    // written and not written again, /DA as given; then the page.
     let debug = format!("{note:?}");
     assert!(
         debug.contains("da_font: true") && !debug.contains("Written"),
         "{debug}"
     );
-    let mut objects = Vec::new();
-    let id = note.write_into(|object| {
-        objects.push(object);
-        ObjectId::new(objects.len() as u32, 0)
-    });
-    assert_eq!(objects.len(), 2);
-    assert_eq!(id, ObjectId::new(2, 0));
-    let dict = objects[1].as_dict().unwrap();
+    let page = ObjectId::new(1, 0);
+    let file = BTreeMap::from([
+        (page, Object::from(dict! { "Type" => Object::name("Page") })),
+        // Occupied, so any un-renumbered `(1, 0)` reference is caught.
+        (
+            ObjectId::new(2, 0),
+            Object::from(dict! { "Type" => Object::name("Catalog") }),
+        ),
+    ]);
+    let mut store = Overlay::new(&file, 2);
+    let id = note.apply(&mut store, page, &mut HashMap::new()).unwrap();
+    assert_eq!(store.puts().len(), 3);
+    assert_eq!(id, ObjectId::new(4, 0));
+    let dict = store.puts()[&id].as_dict().unwrap();
     assert_eq!(
         dict.get(b"DA").and_then(Object::as_bytes),
         Some(&b"/Helv 10 Tf 0 g"[..])
     );
+    let ap = (dict.get(b"AP").and_then(Object::as_dict))
+        .and_then(|ap| ap.get(b"N")?.as_reference())
+        .unwrap();
+    assert_eq!(ap, ObjectId::new(3, 0));
+    let form = store.puts()[&ap].as_stream().unwrap();
+    let fonts = (form.dict.get(b"Resources").and_then(Object::as_dict))
+        .and_then(|resources| resources.get(b"Font")?.as_dict())
+        .unwrap();
+    assert!(
+        fonts
+            .iter()
+            .all(|(_, font)| font.as_reference() == Some(ObjectId::new(9, 0)))
+    );
 
     // Multi-object `Res::of`: internal `(1, 0)` references are never leaked into
-    // `SynthesizedAp::resources` / `to_stream()`, and `SynthesizedAp::write_into`
-    // and `BuiltAnnot::write_into` allocate and renumber them cleanly.
+    // `SynthesizedAp::resources` / `to_stream()`, and `SynthesizedAp::apply`
+    // and `BuiltAnnot::apply` write and renumber them cleanly.
     let multi_font = Res::of(vec![
         Object::from(dict! {
             "Type" => Object::name("Font"),
@@ -2998,19 +3098,11 @@ fn a_font_given_to_a_builder_is_kept_for_the_form() {
     assert!(multi_ap.resources.is_empty(), "{:?}", multi_ap.resources);
     assert!(!multi_ap.to_stream().dict.has(b"Resources"));
 
-    let mut store: std::collections::BTreeMap<ObjectId, Object> = std::collections::BTreeMap::new();
-    // Occupy object 1 with a catalog so any un-renumbered `(1, 0)` reference is caught.
-    store.insert(
-        ObjectId::new(1, 0),
-        Object::from(dict! { "Type" => Object::name("Catalog") }),
-    );
-    let mut next_no = 10u32;
-    let ap_id = multi_ap.write_into(|obj| {
-        let oid = ObjectId::new(next_no, 0);
-        next_no += 1;
-        store.insert(oid, obj);
-        oid
-    });
+    // Numbers from 10 on, over the page and the catalog.
+    let mut store = Overlay::new(&file, 9);
+    let ap_id = multi_ap.clone().apply(&mut store, &mut HashMap::new());
+    let store = store.into_puts();
+    assert_eq!(store.keys().next(), Some(&ObjectId::new(10, 0)));
     let ap_stream = store[&ap_id].as_stream().unwrap();
     let ap_fonts = ap_stream
         .dict
@@ -3037,18 +3129,15 @@ fn a_font_given_to_a_builder_is_kept_for_the_form() {
         Some(&Object::name("WinAnsiEncoding"))
     );
 
-    let mut store2: std::collections::BTreeMap<ObjectId, Object> =
-        std::collections::BTreeMap::new();
-    let mut next2 = 20u32;
-    let annot_id = multi_note.write_into(|obj| {
-        let oid = ObjectId::new(next2, 0);
-        next2 += 1;
-        store2.insert(oid, obj);
-        oid
-    });
-    // Encoding + Font + AP stream + Annot = 4 objects.
-    assert_eq!(store2.len(), 4);
-    assert!(store2.contains_key(&annot_id));
+    let mut store2 = Overlay::new(&file, 19);
+    let annot_id = multi_note
+        .apply(&mut store2, page, &mut HashMap::new())
+        .unwrap();
+    // Encoding + Font + AP stream + Annot = 4 objects, and the page.
+    let store2 = store2.into_puts();
+    assert_eq!(store2.len(), 5);
+    assert_eq!(store2.keys().last(), Some(&annot_id));
+    assert!(store2.contains_key(&page));
 }
 
 /// The size a FreeText's first line is drawn at.

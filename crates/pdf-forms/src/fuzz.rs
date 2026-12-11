@@ -100,6 +100,12 @@
 //!    password `*` alone), its content holding what `text`'s holds, and for
 //!    text already composed that the font alone draws, `text`'s appearance
 //!    byte for byte and no glyph.
+//! 8. What's interpreted of an appearance (`text-layout`) is the appearance
+//!    written as an annotation's is (`pdf_annots::SynthesizedAp`'s `From`
+//!    and `apply`) into an overlay of the file: a form whose content is the
+//!    one made and whose `/Resources /Font` binds each font it needs by
+//!    reference, one of the file where it's written there and an object put
+//!    otherwise; nothing put at a number the file holds an object at.
 //!
 //! `over` checks the same of the form a parsed PDF file's catalog names.
 
@@ -426,11 +432,10 @@ pub fn check_appearance(data: &[u8]) {
         );
         assert_eq!(made, again, "the same appearance made twice");
         holds(&field, &look, &cut.da, &within, &layout, &res, &made);
-        if let Ok(made) = &made {
-            let resources = resources(made);
-            if let Err(why) = interprets(nothing, made, &resources) {
-                panic!("an appearance in a standard 14 font interprets with {why}");
-            }
+        if let Ok(made) = &made
+            && let Err(why) = interprets(nothing, made)
+        {
+            panic!("an appearance in a standard 14 font interprets with {why}");
         }
     }
     #[cfg(feature = "embed")]
@@ -1098,45 +1103,58 @@ fn content_holds(content: &[u8], star: Option<&[u8]>) {
     assert_eq!(tagged, 1, "one /Tx sequence");
 }
 
-/// `made`'s resources: each it needs under its name, the font, an object
-/// already written by reference and a dictionary as it is.
+/// `made` written as an annotation's appearance is
+/// (`pdf_annots::SynthesizedAp`'s `From` and `apply`) into an overlay of
+/// `objects`, as the module's docs say (8), and the form's content
+/// interpreted over its `/Resources`, as written: its error or its faults,
+/// where it has any.
 #[cfg(feature = "text-layout")]
-fn resources(made: &crate::appearance::Appearance) -> Object {
-    use pdf_content_streams::ResBody;
-
-    let mut fonts = Dict::new();
-    for need in &made.needs.0 {
-        let bound = match need.res.body() {
-            ResBody::Written(id) => Object::from(*id),
-            ResBody::Objects(objects) => objects[0].clone(),
-            _ => continue,
-        };
-        fonts.set(need.name.clone(), bound);
-    }
-    let mut resources = Dict::new();
-    resources.set("Font", fonts);
-    Object::from(resources)
-}
-
-/// `made`'s content interpreted over `objects` and `resources`: its error
-/// or its faults, where it has any.
-#[cfg(feature = "text-layout")]
-fn interprets<'a, R: Resolve<'a> + Streams + Copy>(
+fn interprets<'o, R: Resolve<'o> + Streams + Copy>(
     objects: R,
     made: &crate::appearance::Appearance,
-    resources: &'a Object,
 ) -> Result<(), String> {
+    use std::collections::HashMap;
     use std::ops::ControlFlow;
 
-    use pdf_content_streams::Concat;
+    use pdf_annots::SynthesizedAp;
+    use pdf_content_streams::{Concat, ResBody};
     use pdf_fonts::Fonts;
     use pdf_gfx::{Opts, interpret_with};
+    use pdf_objects::store::Overlay;
+
+    // New numbers the first the file holds none at.
+    let mut store = Overlay::new(objects, u32::MAX);
+    let form = SynthesizedAp::from(made.clone()).apply(&mut store, &mut HashMap::new());
+    for &id in store.puts().keys() {
+        let free = matches!(objects.resolve(id), Ok(None));
+        assert!(free, "{id} is the file's");
+    }
+    let Some(form) = store.puts().get(&form).and_then(Object::as_stream) else {
+        panic!("the form is put");
+    };
+    let Some(content) = form.data.bytes() else {
+        panic!("the form's content is in memory");
+    };
+    assert_eq!(content, made.content, "the content made");
+    let resources = form.dict.get(b"Resources");
+    let fonts = (resources.and_then(Object::as_dict))
+        .and_then(|resources| resources.get(b"Font")?.as_dict());
+    for need in &made.needs.0 {
+        let bound = fonts.and_then(|fonts| fonts.get(&need.name)?.as_reference());
+        let Some(bound) = bound else {
+            panic!("each font needed is bound by reference");
+        };
+        match need.res.body() {
+            ResBody::Written(id) => assert_eq!(bound, *id),
+            _ => assert!(store.puts().contains_key(&bound)),
+        }
+    }
 
     let mut faults = Vec::new();
     let summary = interpret_with(
-        objects,
-        &Concat::new(&[&made.content]),
-        Some(resources),
+        Applied(&store),
+        &Concat::new(&[content]),
+        resources,
         &Fonts::default(),
         Opts::default(),
         &mut pdf_objects::limits::Budget::default(),
@@ -1162,27 +1180,30 @@ fn shows(debug: &str, text: &str) -> bool {
     telling && debug.contains(&escaped)
 }
 
-/// `objects`, read for no longer than a borrow of the caller's own, such as
-/// resources made for an appearance.
+/// An overlay an appearance is written into, read: each object as put, or
+/// the file's, and a stream's data the file's, as what's put that's read
+/// (a font's dictionary) holds no stream.
 #[cfg(feature = "text-layout")]
 #[derive(Clone, Copy)]
-struct Within<'o, R>(R, std::marker::PhantomData<&'o ()>);
+struct Applied<'s, 'o, R>(&'s pdf_objects::store::Overlay<'o, R>);
 
 #[cfg(feature = "text-layout")]
-impl<'a, 'o: 'a, R: Resolve<'o>> Resolve<'a> for Within<'o, R> {
-    fn resolve(&self, id: ObjectId) -> Result<Option<&'a Object>, Unreadable> {
-        self.0.resolve(id)
+impl<'s, 'o: 's, R: Resolve<'o>> Resolve<'s> for Applied<'s, 'o, R> {
+    fn resolve(&self, id: ObjectId) -> Result<Option<&'s Object>, Unreadable> {
+        use pdf_objects::store::ObjectStore;
+
+        self.0.lookup(id)
     }
 }
 
 #[cfg(feature = "text-layout")]
-impl<R: Streams> Streams for Within<'_, R> {
+impl<'o, R: Resolve<'o> + Streams> Streams for Applied<'_, 'o, R> {
     fn decoded(
         &self,
         id: ObjectId,
         limit: usize,
     ) -> Result<std::borrow::Cow<'_, [u8]>, Unreadable> {
-        self.0.decoded(id, limit)
+        self.0.base().decoded(id, limit)
     }
 }
 
@@ -1398,8 +1419,7 @@ fn made_in_its_font<'o, R: Resolve<'o> + Streams + Copy>(
         &made,
     );
     if let Ok(made) = &made {
-        let resources = resources(made);
-        let interpreted = interprets(Within(objects, std::marker::PhantomData), made, &resources);
+        let interpreted = interprets(objects, made);
         if let (Err(why), true) = (interpreted, font.is_fallback()) {
             panic!("an appearance in a font the resources lack interprets with {why}");
         }
@@ -2038,8 +2058,7 @@ fn interprets_alone(made: &crate::appearance::Appearance) {
     let nothing = WithStreams::new(&store, |id: ObjectId, _: usize| {
         Err(Unreadable::new(id, Why::Damaged, "no stream"))
     });
-    let resources = resources(made);
-    if let Err(why) = interprets(nothing, made, &resources) {
+    if let Err(why) = interprets(nothing, made) {
         panic!("a button's appearance in a standard 14 font interprets with {why}");
     }
 }
