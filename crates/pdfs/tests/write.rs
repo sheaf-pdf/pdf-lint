@@ -190,6 +190,29 @@ fn a_resources_objects_are_numbered_as_added() {
     );
 }
 
+/// A page's content is added before what it draws with, each resource
+/// after it in the order its content first draws with it.
+#[test]
+fn a_pages_content_is_numbered_before_its_resources() {
+    let mut doc = pdfs::pdf_structure::Document::new(Version::new(1, 7), dict! {});
+    doc.insert(1, dict! {});
+    let mut page = ContentWriter::new();
+    page.font(pdfs::standard_font(Std14::Courier), 10.0);
+    page.font(pdfs::standard_font(Std14::Symbol), 10.0);
+    let mut written = HashMap::new();
+    let media_box = pdfs::Rect::new(0.0, 0.0, 612.0, 792.0);
+    let dict =
+        pdfs::build::page(&mut doc, &mut written, media_box, &page, Deflate::DEFAULT).unwrap();
+    let contents = dict.get(b"Contents").unwrap().as_reference();
+    assert_eq!(contents, Some(ObjectId::new(2, 0)));
+    let resources = dict.get(b"Resources").unwrap().as_dict().unwrap();
+    let fonts = resources.get(b"Font").unwrap().as_dict().unwrap();
+    let numbers: Vec<u32> = (fonts.iter())
+        .map(|(_, font)| font.as_reference().unwrap().number)
+        .collect();
+    assert_eq!(numbers, [3, 4]);
+}
+
 /// A page's `/Resources`, and a category of it, given by reference are
 /// copied before a need is bound in them: the dictionaries other pages
 /// share are never changed.
@@ -235,6 +258,64 @@ fn a_shared_resources_dictionary_is_copied_never_changed() {
     )
     .unwrap();
     assert_eq!(resources, r(5));
+}
+
+/// A page's `/Resources`, or a category a need goes in, that reaches an
+/// object that doesn't read for the caller's reason fails the bind with
+/// why, and changes nothing; one the file damaged is read as none, a new
+/// dictionary bound into, as before.
+#[test]
+fn resources_that_dont_read_for_the_callers_reason_fail_the_bind() {
+    use pdfs::pdf_objects::Why;
+    use pdfs::pdf_structure::Unread;
+
+    let mut page = ContentWriter::new();
+    page.font(pdfs::standard_font(Std14::TimesRoman), 10.0);
+    let (_, needs) = page.finish(&Reserved::default());
+    for (at, why) in [(5, Why::Locked), (6, Why::Locked), (6, Why::Bounds)] {
+        let mut doc = pdfs::pdf_structure::Document::new(Version::new(1, 7), dict! {});
+        doc.insert(5, dict! { "Font" => r(6) });
+        let unread = match why {
+            Why::Bounds => Unread::ContainerCapped { stream: 9 },
+            _ => Unread::Undecodable { stream: 9 },
+        };
+        doc.set_unread(ObjectId::new(at, 0), unread);
+        let held = doc.clone();
+        let mut written = HashMap::new();
+        let mut resources = r(5);
+        let error = pdfs::build::bind(
+            &mut doc,
+            &mut written,
+            &needs,
+            &mut resources,
+            Deflate::DEFAULT,
+        )
+        .unwrap_err();
+        let Error::Unreadable(unreadable) = &error else {
+            panic!("{error:?}");
+        };
+        assert_eq!((unreadable.id, unreadable.why), (ObjectId::new(at, 0), why));
+        assert_eq!(resources, r(5));
+        assert!(written.is_empty());
+        assert!(doc == held, "nothing changed");
+    }
+
+    let mut doc = pdfs::pdf_structure::Document::new(Version::new(1, 7), dict! {});
+    doc.insert(5, dict! { "Font" => r(6) });
+    doc.set_unread(ObjectId::new(6, 0), Unread::Other("damaged".into()));
+    let mut written = HashMap::new();
+    let mut resources = r(5);
+    pdfs::build::bind(
+        &mut doc,
+        &mut written,
+        &needs,
+        &mut resources,
+        Deflate::DEFAULT,
+    )
+    .unwrap();
+    let fonts = resources.as_dict().unwrap().get(b"Font").unwrap();
+    assert_eq!(fonts.as_dict().unwrap().len(), 1);
+    assert_eq!(written.len(), 1);
 }
 
 /// Claims are written as the catalog's metadata stream and read back; a
@@ -1098,9 +1179,11 @@ fn an_outline_that_loops_is_written_without_hanging() {
 
 /// Files whose page trees loop, which the reader refuses as PDFium does,
 /// edited: one whose root's kid has the root for its kid, and one whose
-/// page's `/Parent`s go round. Its page is flattened by its number, none of
-/// the resources it'd inherit found, as `/Parent`s are followed only as deep
-/// as a page tree goes; a page is added under its root; and it's saved
+/// page's `/Parent`s go round. Its page is flattened by its number: under
+/// the first, its `/Parent` the root, none of the resources it'd inherit
+/// found; under the second, the walk's error, as the page tree's walk gives
+/// a page what it inherits and fails on a `/Parent` chain that loops, the
+/// page left as it was. A page is added under its root; and it's saved
 /// whole, linearized and as an update, each returning: the whole and the
 /// update written, the loop kept as it was and refused again, and the
 /// linearized refused, as a page tree that loops can't be laid out.
@@ -1162,12 +1245,23 @@ fn a_page_tree_that_loops_is_written_without_hanging() {
             Err(Error::Semantics(pdfs::pdf_semantics::Error::Pages(_)))
         ));
 
-        let plan = doc.flatten_page(page, FlattenOpts::DEFAULT).unwrap();
-        assert_eq!((plan.drawn_count, plan.removed_count), (1, 1));
-        let resources = doc.structure().get_dict(page).unwrap().get(b"Resources");
-        let resources = resources.and_then(Object::as_dict).unwrap();
-        let keys: Vec<_> = resources.iter().map(|(key, _)| key.to_vec()).collect();
-        assert_eq!(keys, [b"XObject".to_vec()]);
+        let flattened = doc.flatten_page(page, FlattenOpts::DEFAULT);
+        let dict = doc.structure().get_dict(page).unwrap();
+        if refusal == pages::Error::ParentLoop {
+            match flattened.unwrap_err() {
+                Error::Semantics(pdfs::pdf_semantics::Error::Pages(error)) => {
+                    assert_eq!(error, refusal);
+                }
+                other => panic!("{other:?}"),
+            }
+            assert!(!dict.has(b"Resources") && dict.has(b"Annots"));
+        } else {
+            let plan = flattened.unwrap();
+            assert_eq!((plan.drawn_count, plan.removed_count), (1, 1));
+            let resources = dict.get(b"Resources").and_then(Object::as_dict).unwrap();
+            let keys: Vec<_> = resources.iter().map(|(key, _)| key.to_vec()).collect();
+            assert_eq!(keys, [b"XObject".to_vec()]);
+        }
 
         doc.add_page(LETTER);
         let [whole, linearized, update] = saved_three_ways(&file, &mut doc);
@@ -1233,6 +1327,314 @@ fn a_flattened_page_keeps_what_it_inherits_from_far_up() {
     assert!(resources.has(b"XObject"));
     let saved = doc.to_bytes().unwrap();
     assert_eq!(read_texts(&saved), ["deep"]);
+}
+
+/// A page's `/Resources` that names nothing is passed over for its
+/// `/Parent`'s, by PDFium's rules and by ISO's, as the page tree's walk
+/// passes it over; a null one is by ISO's, where PDFium's walk takes it for
+/// the page's own, which is nothing. The page flattened keeps the fonts its
+/// root gives where the walk gives them, beside the appearance drawn.
+#[test]
+fn a_flattened_page_inherits_past_resources_that_name_nothing() {
+    use pdfs::Options;
+    use pdfs::annots::FlattenOpts;
+    use pdfs::pdf_tokenizer::Rules;
+
+    for (own, rules, inherits) in [
+        (r(99), Rules::Pdfium, true),
+        (r(99), Rules::Iso, true),
+        (Object::null(), Rules::Pdfium, false),
+        (Object::null(), Rules::Iso, true),
+    ] {
+        let root = dict! {
+            "Type" => Object::name("Pages"), "Kids" => vec![r(3)], "Count" => 1,
+            "MediaBox" => letter(), "Resources" => dict! { "Font" => dict! { "F1" => r(9) } },
+        };
+        let page = dict! {
+            "Type" => Object::name("Page"), "Parent" => r(2), "Resources" => own,
+            "Contents" => r(10), "Annots" => vec![r(11)],
+        };
+        let mut objects = vec![
+            (
+                1,
+                Body::from(dict! { "Type" => Object::name("Catalog"), "Pages" => r(2) }),
+            ),
+            (2, Body::from(root)),
+            (3, Body::from(page)),
+            (9, Body::from(Std14::Courier.dict())),
+            (10, Body::stream(dict! {}, b"BT /F1 9 Tf (x) Tj ET")),
+        ];
+        objects.extend(square_annotation());
+        let file = fixture::file("1.7", &objects, dict! { "Root" => r(1) }, Xref::Table);
+
+        let mut options = Options::DEFAULT;
+        options.rules = rules;
+        let pdf = options.from_bytes(&file[..]).unwrap();
+        let mut doc = pdf.edit().unwrap();
+        let page = ObjectId::new(3, 0);
+        let plan = doc.flatten_page(page, FlattenOpts::DEFAULT).unwrap();
+        assert_eq!((plan.drawn_count, plan.removed_count), (1, 1));
+        let resources = doc.structure().get_dict(page).unwrap().get(b"Resources");
+        let resources = resources.and_then(Object::as_dict).unwrap();
+        assert_eq!(resources.has(b"Font"), inherits, "{rules:?}");
+        assert!(resources.has(b"XObject"));
+    }
+}
+
+/// A page of a new document, its pages placed, as pdf-structure's document,
+/// and the page's number.
+fn placed_page() -> (pdfs::pdf_structure::Document, ObjectId) {
+    let mut doc = Document::new();
+    doc.add_page(LETTER);
+    let page = doc.page_ids().unwrap()[0].unwrap();
+    (doc.into_structure(), page)
+}
+
+/// A `/FreeText` whose font, a Courier, the form is to hold under the name
+/// its `/DA` gives, `da`'s.
+fn in_courier(da: &pdfs::annots::DefaultAppearance) -> pdfs::annots::BuiltAnnot {
+    use pdfs::annots::{BuiltAnnot, PaintStyle, Quadding};
+
+    let rect = pdfs::Rect::new(72.0, 72.0, 272.0, 112.0);
+    let style = PaintStyle::default();
+    let mut built = BuiltAnnot::free_text(rect, "text", da, Quadding::Left, &style);
+    built.da_font = Some(pdfs::standard_font(Std14::Courier));
+    built
+}
+
+/// An annotation added, or a page flattened, finds its page as it did, and
+/// an annotation with a font to register the catalog: a number that holds
+/// no dictionary, a reference to none, or nothing is `Error::NoPageTree`,
+/// found before a font is registered in the form, and a `/Root` that names no dictionary, or none, `Error::NoCatalog`
+/// where `/DA` names a font, each with nothing changed. Where `/DA` names
+/// none there's nothing to register, and the annotation is added; and a
+/// `/Root` that names the catalog through a chain of references has the
+/// font registered in the catalog at its end.
+#[test]
+fn an_edit_finds_its_page_and_its_catalog_first() {
+    use pdfs::annots::{AnnotColor, BuiltAnnot, DefaultAppearance, FlattenOpts, TextIcon};
+    use pdfs::pdf_content_streams::Color;
+    use pdfs::pdf_objects::limits::Budget;
+
+    let budget = &mut Budget::default();
+    let mut doc = pdfs::pdf_structure::Document::new(Version::new(1, 7), dict! { "Root" => r(1) });
+    doc.insert(1, dict! { "Type" => Object::name("Catalog") });
+    doc.insert(2, 2);
+    doc.insert(3, r(2));
+    doc.insert(4, r(9));
+    let held = doc.clone();
+    let helv = DefaultAppearance::new("Helv", 12.0, None);
+    for page in [2, 3, 4, 5] {
+        let page = ObjectId::new(page, 0);
+        let rect = pdfs::Rect::new(72.0, 700.0, 96.0, 724.0);
+        let note = BuiltAnnot::text_note(rect, "note", TextIcon::Note, AnnotColor::Gray(0.0));
+        let added = pdfs::build::add_annot(&mut doc, page, note, Deflate::DEFAULT, budget);
+        assert!(matches!(added, Err(Error::NoPageTree)), "{page}: {added:?}");
+        // The page is found before a font is registered in the form.
+        let added =
+            pdfs::build::add_annot(&mut doc, page, in_courier(&helv), Deflate::DEFAULT, budget);
+        assert!(matches!(added, Err(Error::NoPageTree)), "{page}: {added:?}");
+        let opts = FlattenOpts::DEFAULT;
+        let flattened = pdfs::build::flatten_page(&mut doc, page, opts, Deflate::DEFAULT, budget);
+        assert!(matches!(flattened, Err(Error::NoPageTree)), "{page}");
+        assert!(doc == held, "{page}");
+    }
+
+    let mut fontless = DefaultAppearance::default();
+    fontless.color = Some(Color::Gray(0.0));
+    for root in [Some(r(2)), Some(r(9)), None] {
+        let trailer = root.clone().map(|root| dict! { "Root" => root });
+        let trailer = trailer.unwrap_or_default();
+        let mut doc = pdfs::pdf_structure::Document::new(Version::new(1, 7), trailer);
+        doc.insert(2, 2);
+        let page = doc.add(dict! { "Type" => Object::name("Page") });
+        let held = doc.clone();
+        let refused =
+            pdfs::build::add_annot(&mut doc, page, in_courier(&helv), Deflate::DEFAULT, budget);
+        assert!(matches!(refused, Err(Error::NoCatalog)), "{root:?}");
+        assert!(doc == held, "{root:?}");
+        let added = pdfs::build::add_annot(
+            &mut doc,
+            page,
+            in_courier(&fontless),
+            Deflate::DEFAULT,
+            budget,
+        );
+        let annot = added.unwrap();
+        let annots = doc.get_dict(page).unwrap().get(b"Annots");
+        assert_eq!(annots, Some(&Object::from(vec![Object::from(annot)])));
+    }
+
+    // A `/Root` that names the catalog through a chain of references: the
+    // font is registered in the catalog at its end.
+    let mut doc = pdfs::pdf_structure::Document::new(Version::new(1, 7), dict! { "Root" => r(3) });
+    doc.insert(1, dict! { "Type" => Object::name("Catalog") });
+    doc.insert(2, r(1));
+    doc.insert(3, r(2));
+    let page = doc.add(dict! { "Type" => Object::name("Page") });
+    pdfs::build::add_annot(&mut doc, page, in_courier(&helv), Deflate::DEFAULT, budget).unwrap();
+    let catalog = doc.get_dict(ObjectId::new(1, 0)).unwrap();
+    assert!(catalog.has(b"AcroForm"));
+    assert_eq!(doc.get(ObjectId::new(3, 0)).unwrap(), &r(2));
+}
+
+/// What an edit reads that doesn't read for the caller's reason fails it
+/// with why, where it was read as none and written over: the page's
+/// `/Annots` behind a password fails an annotation added, the form behind
+/// one fails its font's registering, and the page's `/Contents` behind one
+/// fails a flattening that draws an overlay, each with nothing changed. The
+/// font's registering and the annotation's writing are two calls: where the
+/// annotation fails after the font is registered, the font stays. One the
+/// file damaged is still written over.
+#[test]
+fn an_edit_fails_on_what_doesnt_read_for_the_callers_reason() {
+    use pdfs::annots::{AnnotColor, BuiltAnnot, DefaultAppearance, PaintStyle, ShapeKind};
+    use pdfs::pdf_objects::Why;
+    use pdfs::pdf_objects::limits::Budget;
+    use pdfs::pdf_structure::Unread;
+
+    let budget = &mut Budget::default();
+    let helv = DefaultAppearance::new("Helv", 12.0, None);
+    let locked = |doc: &mut pdfs::pdf_structure::Document| {
+        let id = doc.new_id();
+        doc.set_unread(id, Unread::Undecodable { stream: 9 });
+        id
+    };
+    let unreadable = |error: &Error| error.unreadable().map(|u| (u.id, u.why));
+
+    // The page's annotations behind a password: no annotation added, and
+    // no font registered where it's the font's that's refused.
+    for courier in [false, true] {
+        let (mut doc, page) = placed_page();
+        let annots = locked(&mut doc);
+        doc.get_dict_mut(page).unwrap().set("Annots", annots);
+        let held = doc.clone();
+        let built = match courier {
+            true => in_courier(&helv),
+            false => in_courier(&DefaultAppearance::default()),
+        };
+        let refused =
+            pdfs::build::add_annot(&mut doc, page, built, Deflate::DEFAULT, budget).unwrap_err();
+        assert!(matches!(refused, Error::Annots(_)), "{refused:?}");
+        assert_eq!(unreadable(&refused), Some((annots, Why::Locked)));
+        let form = doc.catalog().unwrap().get(b"AcroForm");
+        assert_eq!(form.is_some(), courier);
+        assert_eq!(doc == held, !courier);
+    }
+
+    // The form behind a password: the font isn't registered, and the
+    // annotation isn't added.
+    let (mut doc, page) = placed_page();
+    let form = locked(&mut doc);
+    doc.catalog_mut().unwrap().set("AcroForm", form);
+    let held = doc.clone();
+    let built = in_courier(&helv);
+    let refused =
+        pdfs::build::add_annot(&mut doc, page, built, Deflate::DEFAULT, budget).unwrap_err();
+    assert!(matches!(refused, Error::Forms(_)), "{refused:?}");
+    assert_eq!(unreadable(&refused), Some((form, Why::Locked)));
+    assert!(doc == held);
+
+    // The page's content behind a password: no flattening.
+    let (mut doc, page) = placed_page();
+    let style = PaintStyle::new(Some(AnnotColor::Gray(0.0)), None);
+    let rect = pdfs::Rect::new(72.0, 500.0, 372.0, 560.0);
+    let square = BuiltAnnot::shape(ShapeKind::Square, rect, &style);
+    pdfs::build::add_annot(&mut doc, page, square, Deflate::DEFAULT, budget).unwrap();
+    let contents = locked(&mut doc);
+    doc.get_dict_mut(page).unwrap().set("Contents", contents);
+    let held = doc.clone();
+    let opts = pdfs::annots::FlattenOpts::DEFAULT;
+    let refused =
+        pdfs::build::flatten_page(&mut doc, page, opts, Deflate::DEFAULT, budget).unwrap_err();
+    assert!(matches!(refused, Error::Annots(_)), "{refused:?}");
+    assert_eq!(unreadable(&refused), Some((contents, Why::Locked)));
+    assert!(doc == held);
+
+    // Damaged, written over.
+    let (mut doc, page) = placed_page();
+    let damaged = doc.new_id();
+    doc.set_unread(damaged, Unread::Other("damaged".into()));
+    doc.get_dict_mut(page).unwrap().set("Annots", damaged);
+    let built = in_courier(&helv);
+    let annot = pdfs::build::add_annot(&mut doc, page, built, Deflate::DEFAULT, budget).unwrap();
+    let annots = doc.get_dict(page).unwrap().get(b"Annots");
+    assert_eq!(annots, Some(&Object::from(vec![Object::from(annot)])));
+}
+
+/// A document is an object store of its structure's objects as they stand:
+/// a page added is in it once it's placed; a number it reserves is one
+/// nothing holds, past a font reserved for; a stream put is held as given;
+/// and a flattening applied straight into it is saved, the page's content
+/// wrapped and its annotation gone.
+#[test]
+fn a_document_is_an_object_store() {
+    use pdfs::annots::{AnnotColor, BuiltAnnot, FlattenOpts, PaintStyle, ShapeKind};
+    use pdfs::pdf_objects::limits::Budget;
+    use pdfs::pdf_objects::store::ObjectStore;
+    use pdfs::pdf_objects::{Stream, pdf_tokenizer::Rules};
+
+    let mut doc = Document::new();
+    doc.add_page(LETTER);
+    let catalog = ObjectId::new(1, 0);
+    assert_eq!(doc.lookup(catalog), doc.structure().lookup(catalog));
+    assert_eq!(doc.structure().objects().count(), 1);
+    let page = doc.page_ids().unwrap()[0].unwrap();
+    let placed = doc.lookup(page).unwrap().unwrap().as_dict().unwrap();
+    assert_eq!(placed.get(b"Type"), Some(&Object::name("Page")));
+
+    #[cfg(feature = "embed")]
+    let font = {
+        let font = doc.embed_font(pdf_fixtures::font::sample(1000).build());
+        let pdfs::pdf_content_streams::ResBody::Written(font) = *font.unwrap().res().body() else {
+            panic!("an embedded font is a number reserved for it");
+        };
+        font
+    };
+    let new = doc.reserve();
+    assert_eq!(doc.lookup(new), Ok(None));
+    assert!(doc.reserve().number > new.number);
+    #[cfg(feature = "embed")]
+    assert!(new.number > font.number);
+    let stream = Object::from(Stream::new(Dict::new(), b"0 g".to_vec()));
+    doc.put(new, stream.clone());
+    assert_eq!(doc.lookup(new), Ok(Some(&stream)));
+
+    let style = PaintStyle::new(Some(AnnotColor::Gray(0.0)), None);
+    let rect = pdfs::Rect::new(72.0, 500.0, 372.0, 560.0);
+    let square = BuiltAnnot::shape(ShapeKind::Square, rect, &style);
+    doc.add_annot(page, square).unwrap();
+    let plan = {
+        let page_dict = doc.structure().get_dict(page).unwrap();
+        let resources = page_dict.get(b"Resources");
+        let budget = &mut Budget::default();
+        let opts = FlattenOpts::DEFAULT;
+        let structure = doc.structure();
+        pdfs::annots::plan_flatten(
+            structure,
+            page_dict,
+            Some(page),
+            resources,
+            Rules::Pdfium,
+            opts,
+            budget,
+        )
+        .unwrap()
+    };
+    assert_eq!(plan.drawn_count, 1);
+    plan.apply(&mut doc, page, Rules::Pdfium).unwrap();
+    let contents = doc.structure().get_dict(page).unwrap().get(b"Contents");
+    let contents = contents.and_then(Object::as_array).unwrap().to_vec();
+    assert_eq!(contents.len(), 3);
+    let wrap = doc.lookup(contents[0].as_reference().unwrap()).unwrap();
+    assert_eq!(
+        wrap,
+        Some(&Object::from(Stream::new(Dict::new(), b"q\n".to_vec())))
+    );
+
+    let pdf = pdfs::from_bytes(doc.to_bytes().unwrap()).unwrap();
+    let pages = pdf.pages().unwrap();
+    assert!(pages.get(0).unwrap().annots().unwrap().is_empty());
 }
 
 /// A page's box that isn't finite is written as the content writer writes

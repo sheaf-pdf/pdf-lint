@@ -1,5 +1,6 @@
 //! What the fuzz target checks, which unit tests check too: the promises
-//! the walks and the writers of trees make, the page tree's, dates', XMP's
+//! the walks and the writers of trees make, the page tree's, a lookup of
+//! what one page inherits', dates', XMP's
 //! and the document information dictionary's, on any input. It's compiled only for tests and under cargo-fuzz's
 //! `--cfg fuzzing`.
 
@@ -547,6 +548,8 @@ fn a_table<'o, R: Resolve<'o> + Copy>(
     }
     if let Ok(table) = &full {
         let_it_hold(table, &limits, rules);
+        let looped = kept.0.contains(&Fault::PageTreeParentLoop);
+        looked_up_as_walked(objects, table, rules, &limits, looped);
     }
     for (depth, count) in [
         (1, usize::MAX),
@@ -570,6 +573,48 @@ fn a_table<'o, R: Resolve<'o> + Copy>(
         }
     }
     (full, kept.0)
+}
+
+/// Each attribute of each page of `table`, which a walk by `rules` under
+/// `limits` gave, looked up from the page's dictionary alone
+/// ([`pages::inherited`](crate::pages::inherited)), is what the walk gave the
+/// page, and so again; but where the walk told a `/Parent` chain that loops
+/// (`looped`), since what it gives a page there rests on which page it met
+/// first. A lookup fails only as too deep, on a chain of every node the cap
+/// allows whose top names something more: the walk, which came to that top
+/// up a shorter chain first, never looked past it.
+fn looked_up_as_walked<'o, R: Resolve<'o> + Copy>(
+    objects: R,
+    table: &Pages<'o>,
+    rules: Rules,
+    limits: &Lim,
+    looped: bool,
+) {
+    for page in table {
+        let Some(dict) = page.dict else {
+            continue;
+        };
+        for attribute in Inheritable::ALL {
+            let found = lim::inherited(objects, dict, attribute, rules, limits);
+            assert_eq!(
+                lim::inherited(objects, dict, attribute, rules, limits),
+                found,
+                "{attribute:?} of {:?}, again",
+                page.id
+            );
+            match found {
+                Ok(_) if looped => {}
+                Ok(found) => assert_eq!(
+                    found,
+                    page.attribute(attribute),
+                    "{attribute:?} of {:?}",
+                    page.id
+                ),
+                Err(Error::TooDeep) => {}
+                Err(error) => panic!("{attribute:?} of {:?}: {error:?}", page.id),
+            }
+        }
+    }
 }
 
 /// The promises of a table that came to be.

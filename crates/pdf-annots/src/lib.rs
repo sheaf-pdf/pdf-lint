@@ -42,6 +42,13 @@
 //!     dashed, beveled, inset, underline), constructs or mutates annotation dictionaries without
 //!     file I/O, and plans graphics-state-isolated page flattening with collision-free
 //!     `/Resources/XObject` names.
+//!   - Writes each plan into an object store (pdf-objects'
+//!     [`ObjectStore`](pdf_objects::store::ObjectStore), a document or an overlay of one):
+//!     an appearance as a form of its own ([`SynthesizedAp::apply`]), a built annotation with its
+//!     appearances onto a page ([`BuiltAnnot::apply`]), and a page's flattening
+//!     ([`FlattenPlan::apply`]), what each draws with written once through a cache the caller
+//!     keeps. The page is read by the read triage and everything before the first put, so an
+//!     apply that fails changes nothing.
 //!   - Draws a `/Caret`'s triangle, a `/FileAttachment`'s icon, and cloudy borders as scallops
 //!     ([`synth_caret`], [`synth_file_attachment`], [`synth_cloud`], and [`synth_shape`] and
 //!     [`synth_poly`] under `/BE /S /C`), their shapes public ([`caret_outline`],
@@ -171,6 +178,7 @@ pub use pdf_semantics;
 
 mod annot;
 mod ap;
+mod apply;
 mod build;
 mod error;
 mod fault;
@@ -191,6 +199,8 @@ mod subtypes;
 mod synth;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_apply;
 #[cfg(test)]
 mod tests_border;
 #[cfg(test)]

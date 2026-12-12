@@ -11,6 +11,7 @@ use crate::limits::BudgetExhausted;
 use crate::object::{Data, Name, Object, ObjectId, SmallBytes, Span, Str, Stream};
 use crate::parse::{self, Body, ErrorKind, OwnedFault, Parser};
 use crate::serialize;
+use crate::store::{ObjectStore, Overlay, Stored};
 use crate::streams::{
     DecodedStream, FilterChainError, FilterPredictor, FilterStep, FilterTail, ParsedFilterChain,
     StandardFilter, StreamStatus, Unfiltered,
@@ -153,7 +154,8 @@ fn bounded(shown: &str) -> bool {
 
 /// The `Debug` of each of the crate's public types that holds a file's
 /// data (an object and its parts, a stream's data decoded, a text string
-/// decoded, a filter's name and parameters), and of each error and fault,
+/// decoded, a filter's name and parameters, a store of objects and its view
+/// as a resolver), and of each error and fault,
 /// built from a stream of 8 KiB and a string and a name of 2,000 bytes, is
 /// under 2 KiB and holds neither the stream's data nor the string's end;
 /// so is the message of each that has one.
@@ -219,6 +221,10 @@ fn each_debug_and_message_is_bounded() {
         owner: Some(id),
         hops: 1,
     };
+    let base = std::collections::BTreeMap::from([(id, object.clone())]);
+    let mut overlay = Overlay::new(&base, id.number);
+    overlay.add(object.clone());
+    overlay.put(id, Object::from(dict.clone()));
     let debugs: Vec<(&str, String)> = vec![
         ("Object", format!("{object:?}")),
         ("Value", format!("{:?}", object.value())),
@@ -238,6 +244,8 @@ fn each_debug_and_message_is_bounded() {
         ("StreamHead", format!("{head:?}")),
         ("Parser", format!("{parser:?}")),
         ("Reached", format!("{reached:?}")),
+        ("store::Overlay", format!("{overlay:?}")),
+        ("store::Stored", format!("{:?}", Stored::new(&overlay))),
         (
             "Place",
             format!("{:?}", Place::from(Span::new(Some(id), 0, 9))),

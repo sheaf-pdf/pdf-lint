@@ -13,6 +13,7 @@ use pdf_crypt::{Encoding, Method, Permissions, Protection, Refused};
 use pdf_objects::fault::{Place, Sink};
 use pdf_objects::object::{Data, Dict, Entry, Object, ObjectId, Span, Str, Value};
 use pdf_objects::parse;
+use pdf_objects::store::ObjectStore;
 use pdf_objects::streams::filter_reading;
 use pdf_objects::version::Version;
 use pdf_objects::{DecodedStream, Resolve, Rules, Streams, Unreadable, Why, chain};
@@ -2336,6 +2337,30 @@ impl<'o> Resolve<'o> for &'o Document {
     }
 }
 
+/// A document is an object store (pdf-objects' [`ObjectStore`]) of its
+/// own objects, so a writer over the trait writes into it: an object as
+/// it resolves ([`Resolve`]), a new number as [`Document::new_id`] gives
+/// it, a put as [`Document::set`] puts one, its record dropped, and an
+/// object added as [`Document::add`] adds it. The read isn't named `get`,
+/// which [`Source::get`] is on a document, with another type.
+impl ObjectStore for Document {
+    fn lookup(&self, id: ObjectId) -> Result<Option<&Object>, Unreadable> {
+        self.resolve(id)
+    }
+
+    fn reserve(&mut self) -> ObjectId {
+        self.new_id()
+    }
+
+    fn put(&mut self, id: ObjectId, object: Object) {
+        self.set(id, object);
+    }
+
+    fn add(&mut self, object: Object) -> ObjectId {
+        Document::add(self, object)
+    }
+}
+
 /// A [`Source`] as a trait object resolves as the source does: what
 /// [`Source::get`] gives, and where that's none, why, as
 /// [`Unread::unreadable`] says it, so that a caller holding any of a
@@ -2674,6 +2699,54 @@ pub(crate) mod tests {
         }
         assert_eq!(read.records().count(), 3, "4 edited, 3 unread");
         assert_eq!(read.unread().count(), 1);
+    }
+
+    /// A document as an object store: it reads as it resolves (an
+    /// object, none where it hasn't one, why where one doesn't read), its
+    /// new numbers are [`Document::new_id`]'s, a put is a set (the record
+    /// dropped, new numbers moved past it), and an object added is added
+    /// as [`Document::add`] adds it; through a `dyn ObjectStore` too.
+    #[test]
+    fn a_document_is_an_object_store() {
+        let file = pdf_fixtures::fixture::assembled(
+            "1.7",
+            &[(1, &b"<< /Type /Catalog >>"[..]), (2, b"<< /A 1 >>")],
+            "<< /Size 3 /Root 1 0 R >>",
+        );
+        let mut doc = crate::read::document(&file, &crate::read::Options::DEFAULT);
+        doc.set_unread(ObjectId::new(4, 0), Unread::Undecodable { stream: 9 });
+        let two = ObjectId::new(2, 0);
+        assert!(doc.record(two).is_some());
+        for id in (1..=5).map(|n| ObjectId::new(n, 0)) {
+            assert_eq!(doc.lookup(id), (&doc).resolve(id), "{id:?}");
+        }
+        assert_eq!(doc.lookup(ObjectId::new(3, 0)), Ok(None));
+        assert_eq!(
+            doc.lookup(ObjectId::new(4, 0)).unwrap_err().why,
+            Why::Locked
+        );
+
+        let mut same = doc.clone();
+        let store: &mut dyn ObjectStore = &mut doc;
+        let reserved = store.reserve();
+        assert_eq!(reserved, same.new_id());
+        store.put(two, Object::from(22));
+        same.set(two, Object::from(22));
+        let added = store.add(Object::name("Added"));
+        assert_eq!(added, same.add(Object::name("Added")));
+        store.put(ObjectId::new(40, 0), Object::null());
+        same.set(ObjectId::new(40, 0), Object::null());
+        assert_eq!(store.reserve(), same.new_id());
+        assert_eq!(store.lookup(two), Ok(Some(&Object::from(22))));
+        assert_eq!(store.lookup(added), Ok(Some(&Object::name("Added"))));
+        assert_eq!(doc.record(two), None);
+        assert_eq!(doc.max_id(), same.max_id());
+        let held = |doc: &Document| {
+            doc.objects()
+                .map(|(id, o)| (id, o.clone()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(held(&doc), held(&same));
     }
 
     #[test]

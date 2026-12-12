@@ -11,6 +11,8 @@ use std::sync::Arc;
 use pdf_content_streams::InlineImage;
 use pdf_objects::fault::Sink;
 use pdf_objects::limits::{Budget, BudgetExhausted};
+use pdf_objects::object::Value;
+use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{
     Dict, Object, ObjectId, Resolve, Streams, Triage, Unreadable, Why, access, resolve_fn,
 };
@@ -151,8 +153,228 @@ pub struct FormUse<'e> {
     /// Optional content group or membership dictionary (`/OC`) referenced by
     /// the Form XObject dictionary, if any.
     pub oc: Option<ObjectId>,
-    /// Transparency group attributes (`/Group`), when `/S` is `/Transparency`.
+    /// Transparency group attributes (`/Group`), when `/S` is `/Transparency`:
+    /// where [`group_unread`](Self::group_unread) is set, what's left of it
+    /// with each object that doesn't read taken for none.
     pub group: Option<TransparencyGroup<'e>>,
+    /// Why the form's `/Group` didn't read, where an object of it doesn't for
+    /// a reason that's the caller's ([`TransparencyGroup::from_dict`]'s
+    /// error): the interpretation goes on all the same, as only drawing reads
+    /// a group, and a caller that draws by [`group`](Self::group) fails on
+    /// this, as on a page's group that doesn't read.
+    pub group_unread: Option<&'e Unreadable>,
+}
+
+/// A Form XObject's header (ISO 32000-2, 8.10.2): where its content is
+/// placed, what clips it, what it draws with and what shows it, read from
+/// its stream's dictionary as `rules` read them. Its transparency group isn't
+/// among them: that's [`TransparencyGroup::from_dict`]'s.
+///
+/// Under [`Rules::Pdfium`] it's what PDFium's `GetMatrixFor`, `GetRectFor`
+/// and `GetDictFor` give, which is what [`interpret`](crate::interpret)
+/// draws a form by: a value and each number of it followed through one
+/// reference, a reference to a reference none; a `/Matrix` that isn't an
+/// array of exactly six the identity, and a `/BBox` that's an array of
+/// another length than four an empty box, so nothing of the form shows; what
+/// isn't a number in either, a whole number past 32 bits, or one that isn't
+/// finite as a float, 0.
+///
+/// Under [`Rules::Iso`] a `/Matrix` is an array of exactly six numbers and a
+/// `/BBox` one of exactly four, each finite, and a chain of references is
+/// followed to what it names, `/Resources`' too; anything else is the
+/// identity, and no box.
+///
+/// Its only bound is [`HOPS`](pdf_objects::limits::HOPS), a chain of
+/// references followed no further; it takes no budget.
+///
+/// Its `Debug` says whether there are resources, not what they hold: a
+/// dictionary of them is as large as a file makes it.
+///
+/// ```
+/// use pdf_gfx::{FormHeader, Matrix, Rect};
+/// use pdf_objects::pdf_tokenizer::Rules;
+/// use pdf_objects::{Object, dict, resolve_fn};
+///
+/// let numbers = |values: &[i64]| values.iter().map(|&n| Object::from(n)).collect::<Vec<_>>();
+/// let form = dict! {
+///     "Subtype" => Object::name("Form"),
+///     "BBox" => numbers(&[20, 10, 0, 0]),
+///     "Matrix" => numbers(&[2, 0, 0, 2, 10, 20, 99]),
+/// };
+/// let objects = resolve_fn(|_| None);
+/// let header = FormHeader::read(&objects, &form, Rules::Pdfium).unwrap();
+/// // The box's corners in order; seven numbers are no matrix.
+/// assert_eq!(header.bbox, Some(Rect::new(0.0, 0.0, 20.0, 10.0)));
+/// assert_eq!(header.matrix, Matrix::IDENTITY);
+/// assert_eq!((header.resources, header.oc), (None, None));
+/// ```
+#[derive(Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub struct FormHeader<'o> {
+    /// `/Matrix`: form space onto the space of what draws the form; the
+    /// identity where there's none that reads.
+    pub matrix: Matrix,
+    /// `/BBox` in form space, its corners put in order: none where it isn't an
+    /// array, and under [`Rules::Iso`] where it isn't four numbers.
+    pub bbox: Option<Rect>,
+    /// `/Resources` as written, a reference staying one, where it reads as a
+    /// dictionary.
+    pub resources: Option<&'o Object>,
+    /// The optional content group or membership dictionary `/OC` names by
+    /// reference, if any.
+    pub oc: Option<ObjectId>,
+}
+
+impl fmt::Debug for FormHeader<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FormHeader")
+            .field("matrix", &self.matrix)
+            .field("bbox", &self.bbox)
+            .field("has_resources", &self.resources.is_some())
+            .field("oc", &self.oc)
+            .finish()
+    }
+}
+
+impl<'o> FormHeader<'o> {
+    /// Reads the header of the Form XObject whose stream's dictionary is
+    /// `form`, as `rules` read it, telling nothing: an object the file
+    /// damaged is none, as one that isn't there is.
+    ///
+    /// # Errors
+    ///
+    /// Where an object it reads doesn't read for a reason that's the caller's,
+    /// as the read triage has it ([`Unreadable::triage`]).
+    pub fn read<R: Resolve<'o>>(
+        objects: R,
+        form: &'o Dict,
+        rules: Rules,
+    ) -> Result<FormHeader<'o>, Unreadable> {
+        FormHeader::read_with(objects, form, rules, &mut ())
+    }
+
+    /// [`FormHeader::read`], telling `sink` each object the file damaged
+    /// ([`Fault::Damaged`], at the object), as an interpretation that draws
+    /// the form tells it.
+    ///
+    /// # Errors
+    ///
+    /// As [`FormHeader::read`] fails.
+    pub fn read_with<R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
+        objects: R,
+        form: &'o Dict,
+        rules: Rules,
+        sink: &mut S,
+    ) -> Result<FormHeader<'o>, Unreadable> {
+        let reader = ObjReader::new(objects, sink);
+        let header = form_header(&reader, form, rules);
+        match reader.take_failure() {
+            Some(unreadable) => Err(unreadable),
+            None => Ok(header),
+        }
+    }
+
+    /// The form's frame alone, `/Matrix` and `/BBox`, read from its stream's
+    /// dictionary `form` as [`FormHeader::read`] reads them and given as its
+    /// [`matrix`](Self::matrix) and [`bbox`](Self::bbox) are, telling
+    /// nothing: for a caller that places a form or clips by it and reads
+    /// what it draws with itself, or nothing of it, as an annotation's
+    /// appearance is placed on its rectangle and a soft mask's group is
+    /// placed before it's known to show. Nothing else of the header is read,
+    /// so a `/Resources` that doesn't read for the caller's reason, which
+    /// fails [`FormHeader::read`], doesn't fail this.
+    ///
+    /// # Errors
+    ///
+    /// Where an object of the matrix or the box doesn't read for a reason
+    /// that's the caller's, as the read triage has it
+    /// ([`Unreadable::triage`]).
+    pub fn read_frame<R: Resolve<'o>>(
+        objects: R,
+        form: &'o Dict,
+        rules: Rules,
+    ) -> Result<(Matrix, Option<Rect>), Unreadable> {
+        let mut quiet = ();
+        let reader = ObjReader::new(objects, &mut quiet);
+        let frame = form_frame(&reader, form, rules);
+        match reader.take_failure() {
+            Some(unreadable) => Err(unreadable),
+            None => Ok(frame),
+        }
+    }
+}
+
+/// A form's header read through `reader`, which is told what the file
+/// damaged and holds what doesn't read for the caller's reason: the one
+/// reader of it, an interpretation's with its own reader
+/// ([`XObject::read`]) and [`FormHeader::read_with`]'s.
+fn form_header<'o, O: Resolve<'o>, S: Sink<Fault> + ?Sized>(
+    reader: &ObjReader<'_, O, S>,
+    dict: &'o Dict,
+    rules: Rules,
+) -> FormHeader<'o> {
+    let (matrix, bbox) = form_frame(reader, dict, rules);
+    // A dictionary, not a stream's: by PDFium's reading through one
+    // reference, by any other's a chain followed to it.
+    let resources = dict.get(b"Resources").filter(|r| {
+        if matches!(rules, Rules::Pdfium) {
+            reader.plain_dict_of(r).is_some()
+        } else {
+            reader
+                .followed(r)
+                .is_some_and(|named| matches!(named.value(), Value::Dict(_)))
+        }
+    });
+    FormHeader {
+        matrix,
+        bbox,
+        resources,
+        oc: dict.get(b"OC").and_then(Object::as_reference),
+    }
+}
+
+/// A form's `/Matrix` and `/BBox` read through `reader`, in that order: the
+/// header's first reads ([`form_header`]), and the whole of
+/// [`FormHeader::read_frame`]'s.
+fn form_frame<'o, O: Resolve<'o>, S: Sink<Fault> + ?Sized>(
+    reader: &ObjReader<'_, O, S>,
+    dict: &'o Dict,
+    rules: Rules,
+) -> (Matrix, Option<Rect>) {
+    // PDFium's reading, and any other's as ISO 32000-2 has it.
+    let (matrix, bbox) = if matches!(rules, Rules::Pdfium) {
+        let matrix = form_matrix(reader, dict);
+        (matrix, dict_array4(reader, dict, b"BBox"))
+    } else {
+        let matrix = numbers(reader, dict, b"Matrix").map(Matrix::from_array);
+        let bbox = numbers(reader, dict, b"BBox");
+        (matrix.unwrap_or(Matrix::IDENTITY), bbox)
+    };
+    (matrix, bbox.map(|[a, b, c, d]| Rect::new(a, b, c, d)))
+}
+
+/// `dict`'s `key` as ISO 32000-2 has an array of `N` numbers: exactly `N`,
+/// each a number that's finite, a chain of references followed to it; none
+/// for anything else.
+fn numbers<'o, const N: usize, O: Resolve<'o>, S: Sink<Fault> + ?Sized>(
+    reader: &ObjReader<'_, O, S>,
+    dict: &'o Dict,
+    key: &[u8],
+) -> Option<[f32; N]> {
+    let written: &[Object; N] = reader
+        .followed(dict.get(key)?)?
+        .as_array()?
+        .try_into()
+        .ok()?;
+    let mut numbers = [0.0; N];
+    for (number, written) in numbers.iter_mut().zip(written) {
+        let read = reader.followed(written)?.as_number()? as f32;
+        if !read.is_finite() {
+            return None;
+        }
+        *number = read;
+    }
+    Some(numbers)
 }
 
 /// Reason a Form XObject invocation (`Do`) was not entered
@@ -321,6 +543,8 @@ pub(crate) struct Form<'o> {
     pub(crate) resources: Option<&'o Object>,
     pub(crate) oc: Option<ObjectId>,
     pub(crate) group: Option<TransparencyGroup<'o>>,
+    /// Why the group didn't read, where it didn't for the caller's reason.
+    pub(crate) group_unread: Option<Unreadable>,
 }
 
 pub(crate) enum XObject<'o> {
@@ -409,30 +633,39 @@ impl<'o> XObject<'o> {
             Err(unreadable) => return Err(Error::Unreadable(unreadable)),
         };
 
-        let matrix = form_matrix(reader, dict);
-        let bbox = dict_array4(reader, dict, b"BBox").map(|[a, b, c, d]| Rect::new(a, b, c, d));
-        let resources = dict
-            .get(b"Resources")
-            .filter(|r| reader.plain_dict_of(r).is_some());
-        let oc = dict.get(b"OC").and_then(Object::as_reference);
+        // The interpreter follows PDFium throughout, so the header is read by
+        // its rules, through the interpretation's own reader: a damaged
+        // object of it is told as the interpretation tells one.
+        let header = form_header(reader, dict, Rules::Pdfium);
         if let Some(unreadable) = reader.take_failure() {
             return Err(Error::Unreadable(unreadable));
         }
-        // Quiet on purpose, as the reader's `quiet_hop` is for `/BC` and `/TR`:
-        // only drawing reads the group, and what the interpretation returns,
-        // tells and fails with never rests on what only drawing reads. Each
-        // object that doesn't read is none where it's read, so a group whose
-        // `/I` or `/K` doesn't read is kept, that flag false, as one without
-        // it is; through this resolver `from_dict` never fails.
-        let quiet = resolve_fn(|id| reader.objects.resolve(id).ok().flatten());
-        let group = TransparencyGroup::from_dict(quiet, dict).ok().flatten();
+        // Only drawing reads the group, and what the interpretation returns,
+        // tells and fails with never rests on what only drawing reads: so it's
+        // read beside the reader, which is told and fails nothing. Read once
+        // as it is, and where that fails for the caller's reason, why is kept
+        // for a caller that draws, and the group read again quietly, as the
+        // reader's `quiet_hop` reads `/BC` and `/TR`: each object that doesn't
+        // read is none where it's read, so a group whose `/I` or `/K` doesn't
+        // read is kept, that flag false, as one without it is; through this
+        // resolver `from_dict` never fails.
+        let objects: &dyn Resolve<'o> = &reader.objects;
+        let (group, group_unread) = match TransparencyGroup::from_dict(objects, dict) {
+            Ok(group) => (group, None),
+            Err(unreadable) => {
+                let quiet = resolve_fn(|id| reader.objects.resolve(id).ok().flatten());
+                let group = TransparencyGroup::from_dict(quiet, dict).ok().flatten();
+                (group, Some(unreadable))
+            }
+        };
         Ok(XObject::Form(Form {
             data: decoded,
-            matrix,
-            bbox,
-            resources,
-            oc,
+            matrix: header.matrix,
+            bbox: header.bbox,
+            resources: header.resources,
+            oc: header.oc,
             group,
+            group_unread,
         }))
     }
 }
@@ -471,7 +704,7 @@ fn read_image_xobject<'o, O: Resolve<'o> + Streams, S: Sink<Fault> + ?Sized>(
     }
 }
 
-fn form_matrix<'o, O: Resolve<'o> + Streams, S: Sink<Fault> + ?Sized>(
+fn form_matrix<'o, O: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     reader: &ObjReader<'_, O, S>,
     dict: &'o Dict,
 ) -> Matrix {
@@ -495,7 +728,7 @@ fn form_matrix<'o, O: Resolve<'o> + Streams, S: Sink<Fault> + ?Sized>(
     }
 }
 
-pub(crate) fn dict_array4<'o, O: Resolve<'o> + Streams, S: Sink<Fault> + ?Sized>(
+pub(crate) fn dict_array4<'o, O: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     reader: &ObjReader<'_, O, S>,
     dict: &'o Dict,
     key: &[u8],

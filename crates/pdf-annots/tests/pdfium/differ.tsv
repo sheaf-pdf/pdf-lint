@@ -1,2 +1,4 @@
-# Intentional differences from PDFium (chromium/8152): none.
+# Intentional differences from PDFium (chromium/8152): where a number in an
+# appearance's /BBox or /Matrix is too large for a float.
 # name	why
+flatten-display-header-not-finite	A number too large for a float in an appearance form's /Matrix or /BBox is read as 0, as pdf-gfx draws a form by it (FormHeader), so the first appearance is placed turned and the second, a box of no width, isn't placed; PDFium keeps the infinity and places the first by a matrix of NaNs, which shows nothing, and the second as a box of no width, which shows nothing either.

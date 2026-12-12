@@ -2798,6 +2798,186 @@ fn a_soft_masks_layer_is_charged_to_memory() {
     assert_eq!(pix.pixel_rgba8(50, 32), Some([255, 255, 255, 255]));
 }
 
+/// A soft mask's group is placed by its form's `/Matrix` and clipped by its
+/// `/BBox` as a form a `Do` draws is (pdf-gfx's `FormHeader`), by the
+/// render's rules. By PDFium's: a matrix of exactly six, another length the
+/// identity; a box of exactly four, another length or a corner that's no
+/// number an empty box, which clips the whole mask away; one reference
+/// followed, a reference to a reference none (no box, so no clip). By ISO's: six numbers and
+/// four, anything else no matrix and no box (no clip), a chain of references
+/// followed. The group paints the mask white over what it's placed and
+/// clipped to, so the blue the mask is set for shows there and nowhere else.
+#[test]
+fn a_soft_masks_group_is_placed_and_clipped_by_its_forms_header() {
+    let numbers = |values: &[i64]| -> Object {
+        Object::from(values.iter().map(|&n| Object::from(n)).collect::<Vec<_>>())
+    };
+    let resources = Object::from(dict! {
+        "ExtGState" => dict! {
+            "GS1" => dict! {
+                "SMask" => dict! {
+                    "S" => Object::name("Luminosity"),
+                    "G" => Object::reference(5),
+                },
+            },
+        },
+    });
+    // Which half of the page is blue, by PDFium's rules and by ISO's: the
+    // left, the right, both or neither.
+    let (left, right, both, neither) = ((true, false), (false, true), (true, true), (false, false));
+    let half = || numbers(&[0, 0, 4, 8]);
+    let moved = || numbers(&[1, 0, 0, 1, 4, 0]);
+    let named = Object::from(vec![
+        Object::from(0),
+        Object::from(0),
+        Object::name("X"),
+        Object::from(8),
+    ]);
+    let cases = [
+        (dict! { "BBox" => half() }, left, left),
+        (
+            dict! { "BBox" => half(), "Matrix" => moved() },
+            right,
+            right,
+        ),
+        // A box of five, and one with a name for a corner.
+        (dict! { "BBox" => numbers(&[0, 0, 4, 8, 9]) }, neither, both),
+        (dict! { "BBox" => named }, neither, both),
+        // A matrix of seven.
+        (
+            dict! { "BBox" => half(), "Matrix" => numbers(&[1, 0, 0, 1, 4, 0, 9]) },
+            left,
+            left,
+        ),
+        // By a reference, and by a reference to one.
+        (
+            dict! { "BBox" => half(), "Matrix" => Object::reference(7) },
+            right,
+            right,
+        ),
+        (
+            dict! { "BBox" => half(), "Matrix" => Object::reference(6) },
+            left,
+            right,
+        ),
+        (dict! { "BBox" => Object::reference(8) }, both, left),
+    ];
+    for (at, (header, by_pdfium, by_iso)) in cases.into_iter().enumerate() {
+        let mut form = dict! {
+            "Type" => Object::name("XObject"),
+            "Subtype" => Object::name("Form"),
+            "Group" => dict! { "S" => Object::name("Transparency"), "CS" => Object::name("DeviceGray") },
+        };
+        for (key, value) in header.iter() {
+            form.set(key, value.clone());
+        }
+        let group = Object::from(Stream::new(form, b"1 g 0 0 8 8 re f\n".to_vec()));
+        let pdf = one_page(
+            8,
+            b"/GS1 gs 0 0 1 rg 0 0 8 8 re f\n",
+            resources.clone(),
+            vec![
+                (5, group),
+                (6, Object::reference(7)),
+                (7, moved()),
+                (8, Object::reference(9)),
+                (9, half()),
+            ],
+        );
+        for (rules, (left, right)) in [(Rules::Pdfium, by_pdfium), (Rules::Iso, by_iso)] {
+            let mut opts = RenderOpts::page_width(8);
+            opts.rules = rules;
+            let (pix, _, _) = render_pdf_bytes(&pdf, &opts);
+            let blue = |x| pix.pixel_rgba8(x, 4) == Some([0, 0, 255, 255]);
+            assert_eq!((blue(2), blue(6)), (left, right), "case {at} by {rules:?}");
+        }
+    }
+}
+
+/// A soft mask's group is placed by its form's frame alone, its `/Matrix`
+/// and `/BBox`: a group whose matrix places it nowhere is dropped before its
+/// `/Resources` are read, so they fail nothing, whatever stops them reading;
+/// and an annotation's appearance whose box has no area isn't drawn, nothing
+/// more of its form read. The page is drawn as without either.
+#[test]
+fn what_places_nothing_is_dropped_before_its_forms_resources_are_read() {
+    let degenerate = Object::from(vec![Object::from(0); 6]);
+    let mask = page_of(
+        b"/GS1 gs 0 0 1 rg 0 0 8 8 re f",
+        dict! {
+            "Resources" => dict! {
+                "ExtGState" => dict! {
+                    "GS1" => dict! {
+                        "SMask" => dict! {
+                            "S" => Object::name("Luminosity"),
+                            "G" => Object::reference(5),
+                        },
+                    },
+                },
+            },
+        },
+        dict! {},
+        vec![
+            (
+                5,
+                Object::from(Stream::new(
+                    dict! {
+                        "Subtype" => Object::name("Form"),
+                        "BBox" => vec![Object::from(0), Object::from(0), Object::from(8), Object::from(8)],
+                        "Matrix" => degenerate,
+                        "Group" => dict! { "S" => Object::name("Transparency") },
+                        "Resources" => Object::reference(6),
+                    },
+                    b"1 g 0 0 8 8 re f".to_vec(),
+                )),
+            ),
+            (6, Object::from(dict! {})),
+        ],
+    );
+    let appearance = page_of(
+        b"",
+        dict! { "Annots" => vec![Object::reference(5)] },
+        dict! {},
+        vec![
+            (
+                5,
+                Object::from(dict! {
+                    "Subtype" => Object::name("Square"),
+                    "Rect" => vec![Object::from(0), Object::from(0), Object::from(8), Object::from(8)],
+                    "F" => 4,
+                    "AP" => dict! { "N" => Object::reference(7) },
+                }),
+            ),
+            (6, Object::from(dict! {})),
+            (
+                7,
+                Object::from(Stream::new(
+                    dict! {
+                        "Subtype" => Object::name("Form"),
+                        "BBox" => vec![Object::from(0); 4],
+                        "Resources" => Object::reference(6),
+                    },
+                    b"0 g 0 0 8 8 re f".to_vec(),
+                )),
+            ),
+        ],
+    );
+    let resources = ObjectId::new(6, 0);
+    for why in EVERY_WHY {
+        let failing = Some((resources, why));
+        assert_eq!(
+            middle_of(&mask, failing, None),
+            ([0, 0, 255, 255], false, Vec::new()),
+            "{why:?}"
+        );
+        assert_eq!(
+            middle_of(&appearance, failing, None),
+            (WHITE, false, Vec::new()),
+            "{why:?}"
+        );
+    }
+}
+
 /// A sampled function of 1 input and 3 outputs, `size` samples of `rgb`
 /// each, 8 bits a sample: `size × 12` bytes of values kept once it's read.
 fn sampled_rgb(size: i64, rgb: [u8; 3]) -> Object {
@@ -2959,12 +3139,14 @@ fn a_content_stream_drawn_inside_another_is_a_unit_of_work() {
     ));
 }
 
-/// A page's `/Contents` array is drawn as far as its 4,096th element: a fill
-/// there is drawn, one after it isn't.
+/// A page's `/Contents` array is drawn whole, however many elements it has:
+/// a fill in its 4,097th is drawn, and so is one after 10,000 that name
+/// nothing. Each element is a unit of the render's work, which is what
+/// bounds an array of them.
 #[test]
-fn a_contents_array_is_drawn_to_its_4096th_element() {
-    let black_at = |before: usize| {
-        let mut contents = vec![Object::reference(4); before];
+fn a_contents_array_is_drawn_past_its_4096th_element() {
+    let rendered = |element: u32, before: usize, budget: &mut Budget| {
+        let mut contents = vec![Object::reference(element); before];
         contents.push(Object::reference(5));
         let pdf = build_pdf_bytes(vec![
             (
@@ -2996,11 +3178,28 @@ fn a_contents_array_is_drawn_to_its_4096th_element() {
                 Object::from(Stream::new(dict! {}, b"0 g 0 0 8 8 re f\n".to_vec())),
             ),
         ]);
-        let (pix, _) = render_spending(&pdf, 8, &mut Budget::default()).unwrap();
-        pix.pixel_rgba8(4, 4).unwrap()
+        render_spending(&pdf, 8, budget).map(|(pix, _)| pix.pixel_rgba8(4, 4).unwrap())
     };
-    assert_eq!(black_at(4_095), [0, 0, 0, 255]);
-    assert_eq!(black_at(4_096), [255, 255, 255, 255]);
+    let black_at = |element, before| rendered(element, before, &mut Budget::default()).unwrap();
+    assert_eq!(black_at(4, 4_095), [0, 0, 0, 255]);
+    assert_eq!(black_at(4, 4_096), [0, 0, 0, 255]);
+    assert_eq!(black_at(4, 10_000), [0, 0, 0, 255]);
+    // 9 0 R names nothing.
+    assert_eq!(black_at(9, 10_000), [0, 0, 0, 255]);
+
+    // An element more is a unit of work more, and the space before it a
+    // byte of content more to scan, a unit each 64.
+    let work = |before| {
+        let mut budget = Budget::default();
+        rendered(9, before, &mut budget).unwrap();
+        budget.work_used()
+    };
+    assert_eq!(work(6_400) - work(0), 6_400 + 100);
+    let mut short = Bounds::DEFAULT.with_work(6_000).budget();
+    assert!(matches!(
+        rendered(9, 6_400, &mut short),
+        Err(Error::Budget(BudgetExhausted::Work { requested: 1, .. }))
+    ));
 }
 
 /// Under ISO's rules a render looks for an output intent's profile among the
@@ -3129,16 +3328,27 @@ impl Streams for Failing<'_> {
     }
 }
 
+/// What a render told, each fault at its place.
+type Told = Vec<(Place, pdf_raster::Fault)>;
+
 /// Renders the one page of `objects`, its catalog 1 0 R, by ISO's rules,
 /// over `failing`'s reasons: what's drawn, or why not, and what's told.
 fn render_failing(
     objects: &BTreeMap<ObjectId, Object>,
     object: Option<(ObjectId, Why)>,
     data: Option<(ObjectId, Why)>,
-) -> (
-    Result<pdf_raster::RenderSummary, Error>,
-    Vec<(Place, pdf_raster::Fault)>,
-) {
+) -> (Result<pdf_raster::RenderSummary, Error>, Told) {
+    let (drawn, faults) = render_failing_within(objects, object, data, &mut Budget::default());
+    (drawn.map(|(_, summary)| summary), faults)
+}
+
+/// [`render_failing`], spending `budget`: the pixels with what's drawn.
+fn render_failing_within(
+    objects: &BTreeMap<ObjectId, Object>,
+    object: Option<(ObjectId, Why)>,
+    data: Option<(ObjectId, Why)>,
+    budget: &mut Budget,
+) -> (Result<(Pixmap, pdf_raster::RenderSummary), Error>, Told) {
     let store = Failing {
         objects,
         object,
@@ -3156,10 +3366,10 @@ fn render_failing(
         &RenderCache::new(),
         None,
         &opts,
-        &mut Budget::default(),
+        budget,
         &mut faults,
     );
-    (drawn.map(|(_, summary)| summary), faults)
+    (drawn, faults)
 }
 
 /// A page, its catalog 1 0 R, its tree 2 0 R, itself 3 0 R and its content
@@ -3206,9 +3416,12 @@ fn page_of(
 /// broke it, damaged or through a filter the reader doesn't take, as PDFium
 /// draws the page without it: a page's content stream, a pattern's cell, a
 /// Type 3 glyph, a soft mask and an annotation's appearance. An image, a
-/// mesh's data and an output intent's profile are gone without too where
-/// they're past the budget's `stream_bytes`, refused alone. Any other reason
-/// is the render's error, the resolver's words and why.
+/// mesh's data and an output intent's profile are gone without too, and
+/// told, where they're past the budget's `stream_bytes`, refused alone. Any
+/// other reason is the render's error, the resolver's words and why: but a
+/// page's content stream past the limit, which the join of the page's
+/// streams refuses, keeping no reader's words, so the words are the
+/// render's, at the same stream for the same reason.
 #[test]
 fn stream_data_that_doesnt_read_is_gone_without_only_where_the_file_broke_it() {
     let bad = ObjectId::new(6, 0);
@@ -3417,7 +3630,7 @@ fn stream_data_that_doesnt_read_is_gone_without_only_where_the_file_broke_it() {
                     Object::from(Stream::new(dict! { "N" => 3 }, vec![0; 16])),
                 )],
             ),
-            None,
+            Some(pdf_raster::Fault::SkippedStream),
             &alone,
         ),
     ];
@@ -3439,6 +3652,7 @@ fn stream_data_that_doesnt_read_is_gone_without_only_where_the_file_broke_it() {
                     Some(fault) => assert_eq!(said, [&(at, fault.clone())], "{site}, {why:?}"),
                     None => assert!(said.is_empty(), "{site}, {why:?}: {said:?}"),
                 }
+                assert!(drawn.is_ok_and(|summary| summary.approximated), "{site}");
             } else {
                 // The render's, or the interpretation's where it reads the data first (a
                 // Type 3 glyph's).
@@ -3449,7 +3663,15 @@ fn stream_data_that_doesnt_read_is_gone_without_only_where_the_file_broke_it() {
                 };
                 assert_eq!((error.id, error.why), (bad, why), "{site}");
                 let error = drawn.unwrap_err();
-                assert_eq!(error.to_string(), "probe", "{site}, {why:?}");
+                let joined = *site == "a page's second content stream" && why == Why::Limit;
+                let words = match joined {
+                    true => format!(
+                        "6 0 R takes the page's content past {} bytes",
+                        Bounds::DEFAULT.stream_bytes
+                    ),
+                    false => String::from("probe"),
+                };
+                assert_eq!(error.to_string(), words, "{site}, {why:?}");
             }
         }
     }
@@ -3485,6 +3707,361 @@ fn stream_data_that_doesnt_read_is_gone_without_only_where_the_file_broke_it() {
             };
             assert_eq!((error.id, error.why), (bad, why));
         }
+    }
+}
+
+/// A page whose `/Contents` is `elements`, and `more` objects; its content
+/// stream 4 0 R sets the fill to red, so what a later stream fills is red.
+fn page_with_contents(
+    elements: Vec<Object>,
+    more: Vec<(u32, Object)>,
+) -> BTreeMap<ObjectId, Object> {
+    page_of(
+        b"1 0 0 rg",
+        dict! { "Contents" => elements },
+        dict! {},
+        more,
+    )
+}
+
+/// A stream of `data`.
+fn content_stream(data: &[u8]) -> Object {
+    Object::from(Stream::new(dict! {}, data.to_vec()))
+}
+
+/// The middle pixel of what `objects`' page draws, and what's told.
+fn middle_of(
+    objects: &BTreeMap<ObjectId, Object>,
+    object: Option<(ObjectId, Why)>,
+    data: Option<(ObjectId, Why)>,
+) -> ([u8; 4], bool, Vec<(Place, pdf_raster::Fault)>) {
+    let (drawn, told) = render_failing_within(objects, object, data, &mut Budget::default());
+    let (pix, summary) = drawn.unwrap();
+    (pix.pixel_rgba8(8, 8).unwrap(), summary.approximated, told)
+}
+
+const RED: [u8; 4] = [255, 0, 0, 255];
+const BLACK: [u8; 4] = [0, 0, 0, 255];
+const WHITE: [u8; 4] = [255, 255, 255, 255];
+
+/// A page's streams are joined by one space, as PDFium joins them: a stream
+/// that ends inside a comment takes the next stream's first line with it, and
+/// a word isn't joined across two streams.
+#[test]
+fn a_pages_streams_are_joined_by_a_space() {
+    // The comment that ends the first stream takes the second's `1 0 0 rg`,
+    // so the fill is the black it began with.
+    let commented = page_of(
+        b"0 g %",
+        dict! { "Contents" => vec![Object::reference(4), Object::reference(6)] },
+        dict! {},
+        vec![(6, content_stream(b"1 0 0 rg\n0 0 8 8 re f"))],
+    );
+    assert_eq!(
+        middle_of(&commented, None, None),
+        (BLACK, false, Vec::new())
+    );
+    // With a line's end before the comment's it's red.
+    let ended = page_of(
+        b"0 g %\n",
+        dict! { "Contents" => vec![Object::reference(4), Object::reference(6)] },
+        dict! {},
+        vec![(6, content_stream(b"1 0 0 rg\n0 0 8 8 re f"))],
+    );
+    assert_eq!(middle_of(&ended, None, None).0, RED);
+    // `r` and `e` in two streams are two words, and no rectangle.
+    let split = page_with_contents(
+        vec![
+            Object::reference(4),
+            Object::reference(6),
+            Object::reference(7),
+        ],
+        vec![
+            (6, content_stream(b"0 0 8 8 r")),
+            (7, content_stream(b"e f")),
+        ],
+    );
+    assert_eq!(middle_of(&split, None, None).0, WHITE);
+}
+
+/// An element of a page's `/Contents` that's no stream is an empty stream in
+/// its place, as PDFium reads it, and untold, the render not marked
+/// approximated: one that names nothing, a dictionary, an object the file
+/// damaged, a reference to a reference, or a value written in place. The
+/// streams around it are drawn. One whose object is in an object stream
+/// through a filter the reader doesn't take is an empty stream too, told and
+/// the render approximated, as a stream whose data is through one is. One
+/// that doesn't read for any other reason fails the render, the resolver's
+/// words and why.
+#[test]
+fn an_element_of_contents_that_is_no_stream_is_an_empty_one_and_untold() {
+    let fill = content_stream(b"0 0 8 8 re f");
+    let around = |element: Object| {
+        page_with_contents(
+            vec![Object::reference(4), element, Object::reference(6)],
+            vec![
+                (6, fill.clone()),
+                (7, Object::from(dict! { "A" => 1 })),
+                (8, fill.clone()),
+                (9, Object::reference(6)),
+            ],
+        )
+    };
+    let drawn = (RED, false, Vec::new());
+    for element in [
+        Object::reference(99),
+        Object::reference(7),
+        Object::reference(9),
+        Object::null(),
+        Object::from(7),
+        Object::from(dict! { "A" => 1 }),
+        Object::from(vec![Object::reference(6)]),
+    ] {
+        let page = around(element.clone());
+        assert_eq!(middle_of(&page, None, None), drawn, "{element:?}");
+    }
+    let bad = ObjectId::new(8, 0);
+    let page = around(Object::reference(8));
+    let skipped = (
+        Place::new(Some(bad), None),
+        pdf_raster::Fault::SkippedStream,
+    );
+    for why in EVERY_WHY {
+        let (rendered, told) = render_failing(&page, Some((bad, why)), None);
+        if why == Why::Damaged {
+            assert_eq!(middle_of(&page, Some((bad, why)), None), drawn);
+        } else if why == Why::Filter {
+            let gone = (RED, true, vec![skipped.clone()]);
+            assert_eq!(middle_of(&page, Some((bad, why)), None), gone);
+        } else {
+            let Err(Error::Unreadable(error)) = &rendered else {
+                panic!("{why:?}: {rendered:?}");
+            };
+            assert_eq!((error.id, error.why), (bad, why));
+            assert_eq!(error.to_string(), "probe");
+            assert!(told.is_empty(), "{why:?}: {told:?}");
+        }
+    }
+}
+
+/// A page whose `/Contents` object the file damaged has no content, as
+/// PDFium reads it: the page is drawn blank, untold. One whose object is in
+/// an object stream through a filter the reader doesn't take is drawn blank
+/// too, told and the render approximated, as a stream whose data is through
+/// one is; one that doesn't read for any other reason fails the render. So
+/// has one whose `/Contents` names nothing, or what's neither a stream nor
+/// an array.
+#[test]
+fn a_damaged_contents_object_is_no_content() {
+    let bad = ObjectId::new(4, 0);
+    let blank = (WHITE, false, Vec::new());
+    // A stream, and an array of one.
+    let alone = page_of(b"0 0 8 8 re f", dict! {}, dict! {}, Vec::new());
+    let array = page_of(
+        b"",
+        dict! { "Contents" => Object::reference(4) },
+        dict! {},
+        vec![(6, content_stream(b"0 0 8 8 re f"))],
+    );
+    let mut array = array;
+    array.insert(bad, Object::from(vec![Object::reference(6)]));
+    for page in [&alone, &array] {
+        assert_eq!(middle_of(page, None, None).0, BLACK);
+        for why in EVERY_WHY {
+            if why == Why::Damaged {
+                assert_eq!(middle_of(page, Some((bad, why)), None), blank);
+                continue;
+            }
+            if why == Why::Filter {
+                let told = vec![(
+                    Place::new(Some(bad), None),
+                    pdf_raster::Fault::SkippedStream,
+                )];
+                assert_eq!(middle_of(page, Some((bad, why)), None), (WHITE, true, told));
+                continue;
+            }
+            let (rendered, _) = render_failing(page, Some((bad, why)), None);
+            let Err(Error::Unreadable(error)) = &rendered else {
+                panic!("{why:?}: {rendered:?}");
+            };
+            assert_eq!((error.id, error.why), (bad, why));
+            assert_eq!(error.to_string(), "probe");
+        }
+    }
+    for contents in [
+        Object::reference(99),
+        Object::from(dict! { "A" => 1 }),
+        Object::null(),
+        Object::from(Vec::new()),
+    ] {
+        let page = page_of(
+            b"0 0 8 8 re f",
+            dict! { "Contents" => contents },
+            dict! {},
+            Vec::new(),
+        );
+        assert_eq!(middle_of(&page, None, None), blank);
+    }
+}
+
+/// Each stream of a page whose data is gone without is an empty stream in
+/// its place and told once, at its object, when the streams are joined: in
+/// their order, before anything drawing the page tells, and once for each
+/// time `/Contents` names it. The streams between are drawn.
+#[test]
+fn streams_gone_without_are_told_once_the_page_is_joined() {
+    let page = page_with_contents(
+        vec![
+            Object::reference(4),
+            Object::reference(6),
+            Object::reference(7),
+            Object::reference(8),
+            Object::reference(6),
+        ],
+        vec![
+            (6, content_stream(b"0 0 1 rg")),
+            // A fill, and an image that isn't there, which the drawing tells.
+            (7, content_stream(b"0 0 8 8 re f /Im0 Do")),
+            (8, content_stream(b"0 g 0 0 8 8 re f")),
+        ],
+    );
+    let skipped = |number| {
+        let at = Place::new(Some(ObjectId::new(number, 0)), None);
+        (at, pdf_raster::Fault::SkippedStream)
+    };
+    let (pixel, approximated, told) = middle_of(&page, None, None);
+    assert_eq!((pixel, approximated), (BLACK, false));
+    let drawing = told;
+    assert!(!drawing.is_empty(), "the image that isn't there is told");
+    for why in [Why::Damaged, Why::Filter] {
+        // 6 0 R, named twice, is told twice, and the fill is the red before it.
+        let six = Some((ObjectId::new(6, 0), why));
+        let (pixel, approximated, told) = middle_of(&page, None, six);
+        assert_eq!((pixel, approximated), (BLACK, true));
+        assert_eq!(told[..2], [skipped(6), skipped(6)]);
+        assert_eq!(told[2..], drawing[..]);
+        // 8 0 R: the fill before it stays, in the blue 6 0 R sets.
+        let eight = Some((ObjectId::new(8, 0), why));
+        let (pixel, approximated, told) = middle_of(&page, None, eight);
+        assert_eq!((pixel, approximated), ([0, 0, 255, 255], true));
+        assert_eq!(told[..1], [skipped(8)]);
+        assert_eq!(told[1..], drawing[..]);
+    }
+}
+
+/// A page's content is held to the budget as it's joined: streams that
+/// together come to more than `stream_bytes` are refused at the stream that
+/// takes them past it, as one stream past it is, and past what's left of the
+/// budget's memory the budget has run out.
+#[test]
+fn a_pages_joined_content_is_held_to_the_budget() {
+    let ten = b"0 0 8 8 re";
+    let page = page_with_contents(
+        vec![
+            Object::reference(6),
+            Object::reference(7),
+            Object::reference(8),
+        ],
+        vec![
+            (6, content_stream(ten)),
+            (7, content_stream(ten)),
+            (8, content_stream(b"f")),
+        ],
+    );
+    let render = |bounds: Bounds| {
+        let (drawn, told) = render_failing_within(&page, None, None, &mut bounds.budget());
+        assert!(told.is_empty(), "{told:?}");
+        drawn.map(|(pix, _)| pix.pixel_rgba8(8, 8).unwrap())
+    };
+    // 10 + 1 + 10 + 1 + 1 bytes.
+    assert_eq!(
+        render(Bounds::DEFAULT.with_stream_bytes(23)).unwrap(),
+        BLACK
+    );
+    let past = |refused: Result<[u8; 4], Error>, number: u32, cap: usize| {
+        let Err(Error::Unreadable(error)) = &refused else {
+            panic!("{number} {cap}: {refused:?}");
+        };
+        assert_eq!(
+            (error.id, error.why),
+            (ObjectId::new(number, 0), Why::Limit)
+        );
+        let words = format!("{number} 0 R takes the page's content past {cap} bytes");
+        assert_eq!(error.to_string(), words);
+    };
+    past(render(Bounds::DEFAULT.with_stream_bytes(22)), 8, 22);
+    past(render(Bounds::DEFAULT.with_stream_bytes(20)), 7, 20);
+    past(render(Bounds::DEFAULT.with_stream_bytes(11)), 7, 11);
+    // The first alone is past it.
+    past(render(Bounds::DEFAULT.with_stream_bytes(9)), 6, 9);
+
+    // Past what's left of the memory, which is less than `stream_bytes` here,
+    // it's the budget that has run out, by a byte more than what was left,
+    // and not a stream refused alone. A stream of what was left is joined:
+    // it's the interpreter's to charge.
+    let memory = 1 << 20;
+    let bounds = Bounds::DEFAULT.with_memory(memory);
+    let spaces = |len: usize| {
+        let spaces = content_stream(&vec![b' '; len]);
+        let page = page_with_contents(vec![Object::reference(6)], vec![(6, spaces)]);
+        let (drawn, _) = render_failing_within(&page, None, None, &mut bounds.budget());
+        drawn.map(|_| ())
+    };
+    let ran_out = |refused: Result<(), Error>| {
+        let Err(Error::Budget(BudgetExhausted::Memory {
+            used,
+            requested,
+            limit,
+        })) = refused
+        else {
+            panic!("{refused:?}");
+        };
+        assert_eq!((used + requested, limit), (memory + 1, memory));
+        requested - 1
+    };
+    let left = ran_out(spaces(memory));
+    assert!(left > 0 && left < memory, "{left}");
+    assert_eq!(ran_out(spaces(left + 1)), left);
+    let joined = spaces(left);
+    assert!(matches!(joined, Ok(()) | Err(Error::Gfx(_))), "{joined:?}");
+}
+
+/// An element that's no stream, where the space before it is past the cap,
+/// is passed over: with no stream after it the page's content fit, and is
+/// drawn; a stream after it is refused there, by its own number.
+#[test]
+fn an_empty_element_past_the_cap_is_passed_over() {
+    let fill = b"0 0 8 8 re f";
+    let page = |elements: Vec<Object>| {
+        page_with_contents(
+            elements,
+            vec![(6, content_stream(fill)), (7, content_stream(b""))],
+        )
+    };
+    let render = |page: &BTreeMap<ObjectId, Object>| {
+        let mut budget = Bounds::DEFAULT.with_stream_bytes(fill.len()).budget();
+        let (drawn, told) = render_failing_within(page, None, None, &mut budget);
+        assert!(told.is_empty(), "{told:?}");
+        drawn.map(|(pix, summary)| (pix.pixel_rgba8(8, 8).unwrap(), summary.approximated))
+    };
+    let nothing = || Object::reference(99);
+    let fits = page(vec![
+        Object::reference(6),
+        nothing(),
+        nothing(),
+        Object::null(),
+    ]);
+    assert_eq!(render(&fits).unwrap(), (BLACK, false));
+    for after in [7, 6] {
+        let refused = render(&page(vec![
+            Object::reference(6),
+            nothing(),
+            Object::reference(after),
+        ]));
+        let Err(Error::Unreadable(error)) = &refused else {
+            panic!("{after}: {refused:?}");
+        };
+        assert_eq!((error.id, error.why), (ObjectId::new(after, 0), Why::Limit));
     }
 }
 
@@ -3533,6 +4110,95 @@ fn a_groups_color_space_that_doesnt_read_for_the_callers_reason_fails_the_render
             drawn.is_ok() && approximated(&told),
             "{why:?}: {drawn:?} {told:?}"
         );
+    }
+}
+
+/// A Form XObject's `/Group` that doesn't read for a reason that isn't the
+/// file's damage fails the render where the form is drawn, as a page's group
+/// does: the interpretation reads it quietly and goes on, as only drawing
+/// reads a group, and says why to the render, which draws by it. So does a
+/// group whose `/I` doesn't. A damaged one is none, the form drawn as no
+/// group; and a form that optional content hides is drawn by no group, so
+/// its group fails nothing.
+#[test]
+fn a_forms_group_that_doesnt_read_for_the_callers_reason_fails_the_render() {
+    let page = |group: Object, hidden: bool| {
+        let mut form = dict! {
+            "Type" => Object::name("XObject"),
+            "Subtype" => Object::name("Form"),
+            "BBox" => vec![Object::from(0), Object::from(0), Object::from(8), Object::from(8)],
+            "Group" => group,
+        };
+        let mut catalog = dict! {};
+        if hidden {
+            form.set("OC", Object::reference(8));
+            catalog.set(
+                "OCProperties",
+                dict! {
+                    "OCGs" => vec![Object::reference(8)],
+                    "D" => dict! { "OFF" => vec![Object::reference(8)] },
+                },
+            );
+        }
+        page_of(
+            b"/Fm0 Do",
+            dict! { "Resources" => dict! { "XObject" => dict! { "Fm0" => Object::reference(5) } } },
+            catalog,
+            vec![
+                (
+                    5,
+                    Object::from(Stream::new(form, b"0 0 1 rg 0 0 8 8 re f".to_vec())),
+                ),
+                (
+                    6,
+                    Object::from(dict! {
+                        "S" => Object::name("Transparency"),
+                        "I" => Object::reference(7),
+                    }),
+                ),
+                (7, Object::from(true)),
+                (
+                    8,
+                    Object::from(dict! {
+                        "Type" => Object::name("OCG"),
+                        "Name" => Object::text("hidden"),
+                    }),
+                ),
+            ],
+        )
+    };
+    let by_reference = (Object::reference(6), ObjectId::new(6, 0));
+    let its_flag = (
+        Object::from(dict! {
+            "S" => Object::name("Transparency"),
+            "I" => Object::reference(7),
+        }),
+        ObjectId::new(7, 0),
+    );
+    for (group, bad) in [by_reference, its_flag] {
+        for hidden in [false, true] {
+            let objects = page(group.clone(), hidden);
+            // Whether the form's blue is drawn at the page's middle.
+            let drawn = |failing| {
+                let drawn = render_failing_within(&objects, failing, None, &mut Budget::default());
+                drawn
+                    .0
+                    .map(|(pix, _)| pix.pixel_rgba8(8, 8) == Some([0, 0, 255, 255]))
+            };
+            assert_eq!(drawn(None).expect("drawn"), !hidden);
+            for why in EVERY_WHY {
+                let drawn = drawn(Some((bad, why)));
+                if why == Why::Damaged || hidden {
+                    let drawn = drawn.unwrap_or_else(|error| panic!("{why:?}: {error:?}"));
+                    assert_eq!(drawn, !hidden, "{why:?}");
+                } else {
+                    let Err(Error::Unreadable(error)) = &drawn else {
+                        panic!("{why:?}: {drawn:?}");
+                    };
+                    assert_eq!((error.id, error.why), (bad, why));
+                }
+            }
+        }
     }
 }
 

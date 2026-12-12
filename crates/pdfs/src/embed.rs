@@ -222,8 +222,10 @@ impl Kept {
     /// [`embed::write`]): its Type 0 font at its reserved number, the rest at
     /// the numbers its first save took, a number more taken or one no longer
     /// needed taken out where their count changes, each reference `(i, 0)`
-    /// among them made the `i`th's number, and each stream deflated by
-    /// `deflate`. Nothing is put in `doc` where it isn't written.
+    /// among them made the `i`th's number (pdf-content-streams'
+    /// [`renumber_placeholders`](pdf_content_streams::renumber_placeholders),
+    /// as a resource's are), and each stream deflated by `deflate`. Nothing
+    /// is put in `doc` where it isn't written.
     pub(crate) fn write(
         &mut self,
         doc: &mut pdf_structure::Document,
@@ -246,10 +248,7 @@ impl Kept {
             if let Value::Stream(stream) = object.value_mut() {
                 build::deflated(stream, deflate)?;
             }
-            object.renumber(|to| match to.generation {
-                0 => ids.get(to.number as usize).copied(),
-                _ => None,
-            });
+            pdf_content_streams::renumber_placeholders(&mut object, &ids);
             made.push(object);
         }
         for (object, &id) in made.into_iter().zip(&ids) {

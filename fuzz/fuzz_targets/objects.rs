@@ -8,7 +8,9 @@
 //! it reads back as the same value; written through a toy encryptor,
 //! undone, it's what it wrote plainly; and written through a renumbering
 //! the input's first bytes give, it reads back as the value renumbered in
-//! memory. And the same input as a text string: decoded by ISO 32000-2's
+//! memory; and put in an overlay over a map that holds it, what's put is
+//! read back as put, new numbers are past the map's, and the map is
+//! untouched. And the same input as a text string: decoded by ISO 32000-2's
 //! rules and PDFium's, and encoded and read back.
 
 #![no_main]

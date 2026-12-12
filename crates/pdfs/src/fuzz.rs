@@ -451,10 +451,12 @@ pub fn read(data: &[u8]) -> Reached {
 /// The arm of [`read`] that edits `pdf`'s file, adds a page to it and a
 /// `/FreeText` to its first page whose font, a Courier, is to be the form's
 /// (`BuiltAnnot::da_font`) under the name `Helv`, and saves it whole, its
-/// pages counted onto its page tree's: the annotation added or refused, and
-/// where it's added, its font in the form's fonts under the name its `/DA`
-/// gives, every other font kept; written or refused, never a panic, and
-/// what's written opens.
+/// pages counted onto its page tree's: the annotation added or refused (as
+/// where the page's `/Annots` or the form doesn't read for the caller's
+/// reason), and where it's added, its font in the form's fonts under the
+/// name its `/DA` gives, every other font kept, the form's fonts read as
+/// they're written; written or refused, never a panic, and what's written
+/// opens.
 fn edited<S: ByteSource>(pdf: &Pdf<S>, reached: &mut Reached) {
     let Ok(mut doc) = pdf.edit() else {
         return;
@@ -487,10 +489,13 @@ fn edited<S: ByteSource>(pdf: &Pdf<S>, reached: &mut Reached) {
 }
 
 /// The font dictionary of the default resources of the form `doc`'s catalog
-/// holds (`/AcroForm /DR /Font`), each followed as a reader follows it.
+/// holds (`/AcroForm /DR /Font`), each followed as pdf-forms' `register`
+/// follows it, 32 references deep (pdf-objects' `HOPS`), none where it
+/// doesn't read.
 fn form_fonts(doc: &pdf_structure::Document) -> Option<&Dict> {
     fn entry<'d>(doc: &'d pdf_structure::Document, dict: &'d Dict, key: &[u8]) -> Option<&'d Dict> {
-        doc.dereference(dict.get(key)?)?.1.as_dict()
+        let reached = pdf_objects::access::follow(doc, dict.get(key)?, pdf_objects::limits::HOPS);
+        reached.ok().flatten()?.object.as_dict()
     }
     let form = entry(doc, doc.catalog()?, b"AcroForm")?;
     entry(doc, entry(doc, form, b"DR")?, b"Font")

@@ -36,20 +36,40 @@
 //!    synthesizer succeeds, keeping the font for the form's default resources
 //!    (`BuiltAnnot::da_font`) where the defaults keep none, and in a font that
 //!    can't draw the text the error leaves nothing built.
+//! 10. An appearance is placed by its form's frame: what
+//!     `stream_placement_matrix` gives is the box and matrix
+//!     `pdf_gfx::FormHeader::read_frame` reads of the stream by the same
+//!     rules, and `placement_matrix` of them, finite and of a box with a
+//!     width and a height; none where the frame has no box or that gives
+//!     none; and an error only where the frame's read is one.
+//! 11. Each flattening plan, and each redaction built from what was read,
+//!     written into an overlay of the file on the page (`FlattenPlan::apply`,
+//!     `BuiltAnnot::apply`) is written as it says: the page's `/Annots` are
+//!     the annotations the plan keeps, or none, or end with the one built;
+//!     each binding is in the page's `/Resources /XObject`; the overlay is
+//!     drawn after the content, in `q` and `Q`, or alone, in streams of its
+//!     own; the built annotation's appearances are streams of their own; and
+//!     nothing is put but the page and objects at numbers the file holds none
+//!     at. A plan that changes nothing writes nothing, and an apply that fails
+//!     changes nothing.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
+use pdf_gfx::{FormHeader, Rect};
 use pdf_objects::limits::{Bounds, Budget};
 use pdf_objects::parse::Parser;
 use pdf_objects::pdf_tokenizer::Rules;
+use pdf_objects::store::{ObjectStore, Overlay};
 use pdf_objects::{Dict, Object, ObjectId, Resolve, Str, Stream, Value, dict};
 use pdf_semantics::dest::DestTable;
 use pdf_semantics::pages;
 
 use crate::annot::{Annot, page_annots, page_annots_with, page_tabs};
-use crate::ap::{AppearanceEntry, AppearanceMode, Appearances, stream_placement_matrix};
+use crate::ap::{
+    AppearanceEntry, AppearanceMode, Appearances, placement_matrix, stream_placement_matrix,
+};
 use crate::build::{AnnotMut, BuiltAnnot};
-use crate::flatten::{FlattenOpts, FlattenTarget, plan_flatten};
+use crate::flatten::{FlattenOpts, FlattenPlan, FlattenTarget, plan_flatten};
 use crate::replies::resolve_threads;
 use crate::style::{AnnotColor, AppearanceChars, Border, DefaultAppearance};
 use crate::subtypes::TypedAnnot;
@@ -62,8 +82,9 @@ use crate::{
 
 /// Built-in seed inputs exercising links, destinations, action chains, text
 /// markup, geometric annotations, ink, redaction, replies/review states,
-/// appearance dictionaries, and widgets' appearance characteristics and
-/// state dictionaries, direct and by reference.
+/// appearance dictionaries, widgets' appearance characteristics and state
+/// dictionaries, direct and by reference, and pages flattened whose
+/// resources, content and annotations are given by reference or inherited.
 pub const SEEDS: &[&[u8]] = &[
     b"",
     b"<< /Annots [1 0 R 2 0 R] /Tabs /S >>\xff<< /Type /Catalog /Pages 3 0 R /Names << /Dests << /Names [(sec1) [4 0 R /XYZ 0 700 null]] >> >> >>\xff<< /Subtype /Link /Rect [10 20 100 40] /Dest (sec1) /Border [0 0 1] /F 4 >>\xff<< /Subtype /Highlight /Rect [10 50 120 70] /QuadPoints [10 70 120 70 10 50 120 50] /C [1 1 0] /T (Alice) /Contents (Check this) >>\xff<< /Type /Pages /Kids [4 0 R] /Count 1 >>\xff<< /Type /Page /Parent 3 0 R /MediaBox [0 0 612 792] >>",
@@ -72,6 +93,19 @@ pub const SEEDS: &[&[u8]] = &[
     b"<< /Annots [1 0 R] >>\xff<< /Type /Catalog >>\xff<< /Subtype /Redact /Rect [100 500 300 540] /C [0 0 1] /IC [0.5] /QuadPoints [100 540 200 540 100 520 200 520 210 502 290 506 285 526 205 521] /OverlayText (b\\(5\\)) /Repeat true /DA (/Helv 6 Tf 1 g) /Q 1 >>",
     b"<< /Annots [1 0 R 2 0 R 3 0 R] >>\xff<< /Type /Catalog >>\xff<< /Subtype /Redact /Rect [10 10 80 30] /Popup 2 0 R /OverlayText (\\251 x) /Repeat true /RO 4 0 R /AP << /N 4 0 R >> >>\xff<< /Subtype /Popup /Rect [90 10 190 60] /Parent 1 0 R /Open true >>\xff<< /Subtype /FreeText /Rect [50 50 200 100] /DA (/Helv 0 Tf 0 g) /Contents (Caf\\351 \\(1\\)) /Q 2 >>\xff<< /Subtype /Form /BBox [0 0 70 20] >>\nstream\n0 g 0 0 70 20 re f",
     b"<< /Annots [1 0 R 2 0 R 3 0 R] >>\xff<< /Type /Catalog >>\xff<< /Subtype /Widget /Rect [10 10 30 30] /FT /Btn /MK << /R 90 /BC [1 0 0] /BG [0.9] /CA (4) /AC (8) /I 4 0 R /IF << /SW /A >> >> /AS /Yes /AP << /N << /Yes 4 0 R /Off 5 0 R >> /D << /Yes 4 0 R >> >> /BS << /W 2 /S /B >> >>\xff<< /Subtype /Widget /Rect [40 10 60 30] /MK 6 0 R /AP 7 0 R /AS /Off /Border [0 0 1 [2 1]] >>\xff<< /Subtype /Widget /Rect [70 10 90 30] /AP << /N 4 0 R /D 5 0 R >> /BE << /S /C /I 1 >> >>\xff<< /Subtype /Form /BBox [0 0 20 20] >>\nstream\n0 g 0 0 20 20 re f\xff<< /Subtype /Form /BBox [0 0 20 20] >>\nstream\n1 g 0 0 20 20 re f\xff<< /CA (l) /I 4 0 R >>\xff<< /N << /On 4 0 R /Off 5 0 R >> /R 4 0 R >>",
+    // Two appearances whose headers a reader might take otherwise: a box by
+    // reference and a matrix of seven with a name in it; a box upside down
+    // with a corner by a reference to a reference, and a matrix with a number
+    // by reference.
+    b"<< /Annots [1 0 R 2 0 R] >>\xff<< /Type /Catalog >>\xff<< /Subtype /Stamp /Rect [10 10 90 50] /AP << /N 3 0 R >> >>\xff<< /Subtype /Square /Rect [10 60 90 100] /AP << /N 4 0 R >> >>\xff<< /Subtype /Form /BBox 5 0 R /Matrix [0 1 -1 0 /X 6 0 R 9] >>\nstream\n0 0 20 10 re f\xff<< /Subtype /Form /BBox [20 10 0 6 0 R] /Matrix [1 0 7 0 R 1 0 0] >>\nstream\n0 0 20 10 re f\xff[0 0 20 10]\xff7 0 R\xff2",
+    // A page flattened whose resources are by reference, its /XObject by
+    // reference again, and whose content is an array of two streams; its
+    // parent has resources of its own, which the page's own hide.
+    b"<< /Annots [1 0 R 2 0 R] /Resources 4 0 R /Contents [5 0 R 6 0 R] /Parent 7 0 R >>\xff<< /Type /Catalog /Pages 7 0 R >>\xff<< /Subtype /Square /Rect [10 10 50 50] /F 4 /AP << /N 3 0 R >> >>\xff<< /Subtype /Widget /Rect [60 10 90 30] /F 4 /AP << /N 3 0 R >> >>\xff<< /Subtype /Form /BBox [0 0 40 40] >>\nstream\n0 g 0 0 40 40 re f\xff<< /XObject 8 0 R /Font << /F1 9 0 R >> >>\xff<< >>\nstream\n0.5 g 0 0 10 10 re f\xff<< >>\nstream\n1 g\xff<< /Type /Pages /Kids [] /Count 1 /Resources << /XObject << /Fm9 3 0 R >> >> >>\xff<< /Fm0 3 0 R >>",
+    // A page flattened whose /Annots are by reference, whose content is one
+    // stream by reference, and whose resources it inherits from its parent,
+    // by reference; one annotation is kept.
+    b"<< /Annots 6 0 R /Parent 4 0 R /Contents 5 0 R >>\xff<< /Type /Catalog >>\xff<< /Subtype /Stamp /Rect [10 10 90 50] /F 4 /AP << /N 2 0 R >> >>\xff<< /Subtype /Form /BBox [0 0 80 40] >>\nstream\n0 0 1 rg 0 0 80 40 re f\xff<< /Subtype /Link /Rect [0 0 20 20] /Border [0 0 0] >>\xff<< /Type /Pages /Resources 7 0 R >>\xff<< >>\nstream\n0 g\xff[1 0 R 3 0 R]\xff<< /XObject << /Fm0 2 0 R >> >>",
 ];
 
 /// Runs annotation, destination, action, and reply-thread checks over an
@@ -155,7 +189,7 @@ pub fn check(data: &[u8]) {
                 if let Some(ap) = a.appearances()
                     && let Some(sid) = ap.stream(AppearanceMode::Normal, false, false)
                 {
-                    let _ = stream_placement_matrix(&map, sid, a.rect(), rules);
+                    placed_by_its_header(&map, sid, a.rect(), rules);
                 }
                 let syn = synth_annot(a);
                 if let Some(syn) = &syn {
@@ -188,6 +222,8 @@ pub fn check(data: &[u8]) {
                     });
                     if let Some(built) = BuiltAnnot::redact_quads(&mark) {
                         let _ = format!("{built:?}");
+                        let (store, page) = with_page(&map, &page_dict);
+                        built_as_written(store, page, built);
                     }
                     #[cfg(feature = "text-layout")]
                     redact_in_fonts(a.rect(), &mark, both.as_ref());
@@ -216,6 +252,8 @@ pub fn check(data: &[u8]) {
                     &mut bounds.budget(),
                 ) {
                     let _ = format!("{plan:?}");
+                    let (store, page) = with_page(&map, &page_dict);
+                    flattened_as_planned(store, page, &plan, rules);
                     // With redaction marks flattened too (a mark's own
                     // appearance may fail to read), nothing that was drawn
                     // or removed without them is kept back.
@@ -255,6 +293,131 @@ pub fn check(data: &[u8]) {
                 }
             }
         }
+    }
+}
+
+/// An overlay of `map` with `page`, a page's dictionary read alone, put at a
+/// number of its own past the map's, and that number.
+fn with_page<'m>(
+    map: &'m BTreeMap<ObjectId, Object>,
+    page: &Dict,
+) -> (Overlay<'m, &'m BTreeMap<ObjectId, Object>>, ObjectId) {
+    let after = map.keys().next_back().map_or(0, |id| id.number);
+    let mut store = Overlay::new(map, after);
+    let id = store.reserve();
+    store.put(id, Object::from(page.clone()));
+    (store, id)
+}
+
+/// That nothing in `store` is put but object `page` and objects at numbers its
+/// file holds none at.
+fn puts_are_new<'o, R: Resolve<'o>>(store: &Overlay<'o, R>, page: ObjectId) {
+    for &id in store.puts().keys() {
+        let free = matches!(store.base().resolve(id), Ok(None));
+        assert!(id == page || free, "{id} is the file's");
+    }
+}
+
+/// `plan` written as it says ([`FlattenPlan::apply`]) onto the page whose
+/// dictionary is object `page` of `store`, by `rules`: the page's `/Annots`
+/// are the annotations it keeps, or none where it keeps none; each binding is
+/// in the page's `/Resources /XObject`; the overlay is drawn after the
+/// content, wrapped in streams of `q` and of `Q`, or alone, each a stream of
+/// its own; and nothing is put but the page and objects at numbers the file
+/// holds none at. A plan that changes nothing writes nothing, and one that
+/// fails changes nothing.
+fn flattened_as_planned<'o, R: Resolve<'o>>(
+    mut store: Overlay<'o, R>,
+    page: ObjectId,
+    plan: &FlattenPlan,
+    rules: Rules,
+) {
+    let before = store.puts().clone();
+    let applied = plan.clone().apply(&mut store, page, rules);
+    if applied.is_err() || !plan.changed() {
+        assert_eq!(store.puts(), &before);
+        return;
+    }
+    puts_are_new(&store, page);
+    let puts = store.puts();
+    let Some(dict) = puts.get(&page).and_then(Object::as_dict) else {
+        panic!("the page is put");
+    };
+    let annots = dict.get(b"Annots").and_then(Object::as_array);
+    match plan.kept_annots.is_empty() {
+        true => assert!(!dict.has(b"Annots")),
+        false => assert_eq!(annots, Some(&plan.kept_annots[..])),
+    }
+    if !plan.xobject_bindings.is_empty() {
+        let xobjects = (dict.get(b"Resources").and_then(Object::as_dict))
+            .and_then(|resources| resources.get(b"XObject")?.as_dict());
+        let Some(xobjects) = xobjects else {
+            panic!("the bindings are in no /XObject");
+        };
+        for (name, form) in &plan.xobject_bindings {
+            assert_eq!(
+                xobjects.get(name).and_then(Object::as_reference),
+                Some(*form)
+            );
+        }
+    }
+    if !plan.overlay_content.is_empty() {
+        // The data of a stream the apply put.
+        let new = |value: &Object| {
+            let id = value.as_reference()?;
+            let new = id != page && !before.contains_key(&id);
+            new.then(|| puts.get(&id)?.as_stream()?.data.bytes())
+                .flatten()
+        };
+        let mut pop = b"\nQ\n".to_vec();
+        pop.extend_from_slice(&plan.overlay_content);
+        let contents = dict.get(b"Contents");
+        match contents.and_then(Object::as_array) {
+            Some(array) => {
+                assert_eq!(array.first().and_then(new), Some(&b"q\n"[..]));
+                assert_eq!(array.last().and_then(new), Some(&pop[..]));
+            }
+            None => assert_eq!(contents.and_then(new), Some(&plan.overlay_content[..])),
+        }
+    }
+}
+
+/// `built` written ([`BuiltAnnot::apply`]) onto the page whose dictionary is
+/// object `page` of `store`: it's the last of the page's `/Annots`, each of
+/// its appearances a stream of its own, an overlay bound as `/AP /R` beside
+/// `/N` as well as `/RO`; nothing is put but the page and objects at numbers
+/// the file holds none at; and an apply that fails changes nothing.
+fn built_as_written<'o, R: Resolve<'o>>(
+    mut store: Overlay<'o, R>,
+    page: ObjectId,
+    built: BuiltAnnot,
+) {
+    let before = store.puts().clone();
+    let (normal, overlay) = (built.normal_ap.is_some(), built.redact_overlay.is_some());
+    let Ok(annot) = built.apply(&mut store, page, &mut HashMap::new()) else {
+        assert_eq!(store.puts(), &before);
+        return;
+    };
+    puts_are_new(&store, page);
+    let puts = store.puts();
+    let annots = (puts.get(&page).and_then(Object::as_dict))
+        .and_then(|page| page.get(b"Annots")?.as_array());
+    assert_eq!(
+        annots.and_then(<[Object]>::last),
+        Some(&Object::from(annot))
+    );
+    let Some(annot) = puts.get(&annot).and_then(Object::as_dict) else {
+        panic!("the annotation is put");
+    };
+    let stream = |value: Option<&Object>| {
+        let id = value.and_then(Object::as_reference);
+        id.is_some_and(|id| puts.get(&id).and_then(Object::as_stream).is_some())
+    };
+    let ap = annot.get(b"AP").and_then(Object::as_dict);
+    assert_eq!(stream(ap.and_then(|ap| ap.get(b"N"))), normal);
+    assert_eq!(stream(annot.get(b"RO")), overlay);
+    if normal && overlay {
+        assert_eq!(ap.and_then(|ap| ap.get(b"R")), annot.get(b"RO"));
     }
 }
 
@@ -402,27 +565,34 @@ pub fn over<'o, R: Resolve<'o> + Copy>(objects: R, trailer: &'o Dict) {
             &mut faults,
         );
         assert_eq!(p1, p2);
-        let _ = plan_flatten(
-            objects,
-            pdict,
-            page.id,
-            page.attribute(pdf_semantics::pages::Inheritable::Resources)
-                .map(|a| a.written),
-            Rules::Pdfium,
+        for opts in [
             FlattenOpts::default(),
-            &mut bounds.budget(),
-        );
-        let _ = plan_flatten(
-            objects,
-            pdict,
-            page.id,
-            page.attribute(pdf_semantics::pages::Inheritable::Resources)
-                .map(|a| a.written),
-            Rules::Pdfium,
             FlattenOpts::default().with_redactions(true),
-            &mut bounds.budget(),
-        );
+        ] {
+            let plan = plan_flatten(
+                objects,
+                pdict,
+                page.id,
+                page.attribute(pdf_semantics::pages::Inheritable::Resources)
+                    .map(|a| a.written),
+                Rules::Pdfium,
+                opts,
+                &mut bounds.budget(),
+            );
+            // Written into an overlay of the file on the page it was made of,
+            // new numbers the first the file holds none at.
+            if let (Ok(plan), Some(id)) = (plan, page.id) {
+                flattened_as_planned(Overlay::searching(objects), id, &plan, Rules::Pdfium);
+            }
+        }
         if let Ok(annots) = p1 {
+            for a in &annots {
+                if let Some(ap) = a.appearances()
+                    && let Some(sid) = ap.stream(AppearanceMode::Normal, false, false)
+                {
+                    placed_by_its_header(objects, sid, a.rect(), Rules::Pdfium);
+                }
+            }
             let _ = resolve_threads(&annots, &mut ());
             if let Some(dt) = &dests {
                 for a in &annots {
@@ -434,6 +604,39 @@ pub fn over<'o, R: Resolve<'o> + Copy>(objects: R, trailer: &'o Dict) {
                 }
             }
         }
+    }
+}
+
+/// What [`stream_placement_matrix`] gives the appearance stream `stream` on
+/// `rect` by `rules` is its form's frame's
+/// ([`FormHeader::read_frame`](pdf_gfx::FormHeader::read_frame), the box and
+/// matrix the form is drawn by): its box and matrix and [`placement_matrix`]
+/// of them, which is finite; none where it has no box or they give no
+/// placement; and an error exactly where the frame's read is one, the same.
+/// Nothing is held of a stream reached through a chain of references, or not
+/// at all.
+fn placed_by_its_header<'o, R: Resolve<'o> + Copy>(
+    objects: R,
+    stream: ObjectId,
+    rect: Rect,
+    rules: Rules,
+) {
+    let placed = stream_placement_matrix(objects, stream, rect, rules);
+    let form = objects.resolve(stream).ok().flatten();
+    let Some(form) = form.and_then(Object::as_stream) else {
+        return;
+    };
+    match (placed, FormHeader::read_frame(objects, &form.dict, rules)) {
+        (Ok(placed), Ok((matrix, bbox))) => {
+            let by_frame = bbox.and_then(|bbox| {
+                let place = placement_matrix(bbox, matrix, rect)?;
+                Some((bbox, matrix, place))
+            });
+            assert_eq!(placed, by_frame, "{rules:?}");
+            assert!(placed.is_none_or(|(_, _, place)| place.is_finite()));
+        }
+        (Err(crate::Error::Unreadable(placed)), Err(frame)) => assert_eq!(placed, frame),
+        (placed, frame) => panic!("placed {placed:?} by the frame {frame:?}"),
     }
 }
 

@@ -2,20 +2,24 @@
 //!
 //! Compiled only under `#[cfg(any(test, fuzzing))]`. Exercises every input under both
 //! [`Rules::Iso`] and [`Rules::Pdfium`], checks side-by-side lexical/decoding equivalence prior to
-//! the first rule divergence, verifies resource limits and streaming windows, and round-trips
-//! parsed values through plain, encrypted ([`Toy`]), mutated, and renumbered serialization.
+//! the first rule divergence, verifies resource limits and streaming windows, round-trips
+//! parsed values through plain, encrypted ([`Toy`]), mutated, and renumbered serialization, and
+//! puts them in an [`Overlay`] over a map that holds them ([`overlaid`]).
 
 use std::borrow::Cow;
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 
 use pdf_tokenizer::decode::{self, NumberError, pdfium};
 use pdf_tokenizer::{Kind, Pdfium, Rules, Token, Tokenizer};
 
+use crate::Resolve;
 use crate::object::{
     Data, Dict, Entry, Form, Name, Object, ObjectId, SmallBytes, Span, Str, Stream, Value,
 };
 use crate::parse::{Body, Error, ErrorKind, Fault, Limits, OwnedFault, Parser, Sink};
 use crate::serialize::{self, Encrypt, Renumber};
+use crate::store::{ObjectStore, Overlay, Stored};
 use crate::text::{self, Encoding};
 
 /// Sink recording `(Span, Display)` pairs for every emitted parser fault, each fault's words
@@ -215,6 +219,7 @@ fn promised(input: &[u8], how: How) -> (Read, Kept) {
             );
             assert!(object.eq_value(&object));
             rewrite(input, how, &object);
+            overlaid(&object, how.seed);
         }
         Err(error) => {
             let words = error.to_string();
@@ -1043,6 +1048,36 @@ fn rewrite(input: &[u8], how: How, object: &Object) {
             let _ = round_trip(&mutated, id, &[], how.stream, Limits::DEFAULT);
         }
     }
+}
+
+/// What an overlay promises over a map that holds `object` at a number `seed` gives, and a
+/// reference to it after: what's put at the map's own number, and objects added, are read back as
+/// put, through the store and its view as a resolver; the reference, put nowhere, is read as the
+/// map holds it; new numbers are past the map's, and the puts are each number put at once, in
+/// order; and the map is untouched.
+pub fn overlaid(object: &Object, seed: u16) {
+    let at = ObjectId::new(u32::from(seed).max(1), 0);
+    let beside = ObjectId::new(at.number + 1, 0);
+    let base = BTreeMap::from([(at, object.clone()), (beside, Object::from(at))]);
+    let before = base.clone();
+    let mut overlay = Overlay::new(&base, beside.number);
+    assert_eq!(Stored::new(&overlay).resolve(at), Ok(Some(object)));
+
+    let mut changed = object.clone();
+    changed.renumber(renumbering(seed));
+    let store: &mut dyn ObjectStore = &mut overlay;
+    store.put(at, changed.clone());
+    let added = store.add(object.clone());
+    let again = store.add(Object::from(added));
+    assert!(beside < added && added < again, "{added:?}, {again:?}");
+    assert_eq!(store.lookup(at), Ok(Some(&changed)));
+    assert_eq!(store.lookup(added), Ok(Some(object)));
+    let view = Stored::new(&*store);
+    assert_eq!(view.resolve(again), Ok(Some(&Object::from(added))));
+    assert_eq!(view.resolve(beside), Ok(base.get(&beside)));
+    let puts = overlay.into_puts();
+    assert_eq!(puts.keys().copied().collect::<Vec<_>>(), [at, added, again]);
+    assert_eq!(base, before, "the base is untouched");
 }
 
 /// Deterministic reference-renumbering function derived from `seed`.

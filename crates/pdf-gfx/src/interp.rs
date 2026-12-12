@@ -1332,6 +1332,7 @@ impl<'o, O: Resolve<'o> + Streams + Copy, S: Sink<Fault> + ?Sized> Run<'_, '_, '
             bbox: form.bbox,
             oc: form.oc,
             group: form.group,
+            group_unread: form.group_unread.as_ref(),
         };
         let (resources, owner, res_cx) = match form.resources {
             Some(own) => {

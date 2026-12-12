@@ -1,16 +1,17 @@
 //! Zero-I/O PDFium-compatible dictionary/array/stream accessors over
-//! [`Resolve`] and [`Streams`].
+//! [`Resolve`].
 
 use std::cell::RefCell;
 
 use pdf_objects::access;
 use pdf_objects::fault::{Place, Sink, map_sink};
+use pdf_objects::limits::HOPS;
 use pdf_objects::object::{Stream, Value};
-use pdf_objects::{Dict, Object, ObjectId, Resolve, Streams, Triage, Unreadable};
+use pdf_objects::{Dict, Object, ObjectId, Resolve, Triage, Unreadable};
 
 use crate::fault::Fault;
 
-/// Read helper over `O: Resolve + Streams` that matches PDFium's reference
+/// Read helper over `O: Resolve` that matches PDFium's reference
 /// hopping (`GetDirect`, `GetDict`, `GetArray`, `GetNumber`, `GetInteger`)
 /// while distinguishing damaged file objects (`Why::Damaged` -> reported to
 /// `Sink<Fault>` and treated as absent) from caller/reader failures
@@ -55,7 +56,7 @@ impl<'c, O, S: Sink<Fault> + ?Sized> ObjReader<'c, O, S> {
     }
 }
 
-impl<'o, O: Resolve<'o> + Streams, S: Sink<Fault> + ?Sized> ObjReader<'_, O, S> {
+impl<'o, O: Resolve<'o>, S: Sink<Fault> + ?Sized> ObjReader<'_, O, S> {
     /// Object `id`, the reader's own read of it: none where it isn't there;
     /// none too where it doesn't read, told as [`Fault::Damaged`] where that's
     /// the file's damage, and otherwise the reading's failure
@@ -99,6 +100,30 @@ impl<'o, O: Resolve<'o> + Streams, S: Sink<Fault> + ?Sized> ObjReader<'_, O, S> 
             _ => None,
         });
         match access::direct_with(objects, value, None, &mut told) {
+            Ok(reached) => reached.map(|reached| reached.object),
+            Err(unreadable) => {
+                self.fail(unreadable);
+                None
+            }
+        }
+    }
+
+    /// Follows a chain of references to what it names, as ISO 32000-2 reads a
+    /// value, which bounds no chain: none for null, for a reference to no
+    /// object, and for a chain of [`HOPS`] references or more, told nothing;
+    /// a damaged object told as the reader tells one.
+    pub(crate) fn followed(&self, value: &'o Object) -> Option<&'o Object> {
+        let objects: &dyn Resolve<'o> = &self.objects;
+        let failed = &self.failed;
+        let mut sink = self.sink.borrow_mut();
+        let mut told = map_sink(&mut **sink, |_, fault| match fault {
+            access::Fault::Damaged { id } if failed.borrow().is_none() => {
+                Some((Place::new(Some(id), None), Fault::Damaged { id }))
+            }
+            _ => None,
+        });
+        // A value goes through `HOPS - 1` references at most to its object.
+        match access::follow_non_null_with(objects, value, None, HOPS - 1, &mut told) {
             Ok(reached) => reached.map(|reached| reached.object),
             Err(unreadable) => {
                 self.fail(unreadable);

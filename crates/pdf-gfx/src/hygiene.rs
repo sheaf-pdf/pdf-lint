@@ -8,6 +8,7 @@ use std::ops::ControlFlow;
 use pdf_content_streams::{Concat, ErrorKind, Operator};
 use pdf_fonts::{Fonts, Std14};
 use pdf_objects::limits::{Bounds, Budget};
+use pdf_objects::pdf_tokenizer::Rules;
 use pdf_objects::{Object, ObjectId, Unreadable, Why, chain, dict};
 
 use crate::fuzz::one_line;
@@ -267,6 +268,17 @@ fn each_debug_and_message_is_bounded() {
     )
     .unwrap();
     debugs.push(("EncodedPage", format!("{encoded:?}")));
+    // A form's header says whether it has resources, not what they hold.
+    let form = dict! {
+        "BBox" => vec![Object::from(0), Object::from(0), Object::from(100), Object::from(100)],
+        "Resources" => dict! { "Font" => dict! { font.as_str() => Object::text(&long) } },
+        "OC" => prop_id,
+    };
+    let header = crate::FormHeader::read(store.as_streams(), &form, Rules::Pdfium).unwrap();
+    assert!(header.resources.is_some());
+    let header = format!("{header:?}");
+    assert!(header.contains("has_resources: true"), "{header}");
+    debugs.push(("FormHeader", header));
     debugs.push((
         "TextPiece",
         format!("{:?}", TextPiece::Codes(long.as_bytes())),

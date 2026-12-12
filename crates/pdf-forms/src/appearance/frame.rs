@@ -5,8 +5,8 @@ use std::fmt;
 
 use pdf_content_streams::{Color, LineCap, Paint, ResourceNeeds};
 use pdf_gfx::{BoxBorder, BoxBorderStyle, Canvas, Matrix, Point, Rect, Seg, UnencodableChar};
-use pdf_objects::Unreadable;
 use pdf_objects::limits::BudgetExhausted;
+use pdf_objects::{ObjectId, Unreadable};
 
 use crate::error::Error;
 use crate::limits::Cap;
@@ -63,7 +63,10 @@ impl WidgetLook<'static> {
 ///
 /// The content is uncompressed, and names its resources by
 /// `pdf-content-streams`' names for them ([`needs`](Self::needs)): the
-/// caller binds those in the form XObject's `/Resources`.
+/// caller binds those in the form XObject's `/Resources`, or writes it as
+/// every annotation's appearance is written, made a
+/// [`SynthesizedAp`](pdf_annots::SynthesizedAp) (its `From`) and applied
+/// into a store ([`SynthesizedAp::apply`](pdf_annots::SynthesizedAp::apply)).
 ///
 /// `Debug` prints lengths and numbers, never the content.
 #[derive(Clone, PartialEq)]
@@ -103,6 +106,25 @@ impl fmt::Debug for Appearance {
             .field("font_size", &self.font_size)
             .field("overflowed", &self.overflowed)
             .finish()
+    }
+}
+
+/// The appearance's form as an annotation's appearance is written: its box,
+/// matrix, content and needs, made a [`SynthesizedAp`](pdf_annots::SynthesizedAp)
+/// by [`SynthesizedAp::new`](pdf_annots::SynthesizedAp::new), for
+/// [`SynthesizedAp::apply`](pdf_annots::SynthesizedAp::apply) to write. The
+/// size the text was drawn at and whether it overflowed are facts of how it
+/// was made, not of the form, and aren't carried.
+impl From<Appearance> for pdf_annots::SynthesizedAp {
+    fn from(appearance: Appearance) -> Self {
+        let Appearance {
+            bbox,
+            matrix,
+            content,
+            needs,
+            ..
+        } = appearance;
+        pdf_annots::SynthesizedAp::new(bbox, matrix, content, needs)
     }
 }
 
@@ -216,6 +238,10 @@ pub enum Unmade {
     /// `source()` are that error's.
     #[error(transparent)]
     Fonts(pdf_fonts::Error),
+    /// As [`Error::NoCatalog`] has it, so that every [`Error`] converts to
+    /// a kind of its own: no maker gives it, as none writes to a form.
+    #[error("{0} R is no catalog's dictionary")]
+    NoCatalog(ObjectId),
 }
 
 impl From<Error> for Unmade {
@@ -226,6 +252,7 @@ impl From<Error> for Unmade {
             Error::Unreadable(unreadable) => Self::Unreadable(unreadable),
             Error::Annots(err) => Self::Annots(err),
             Error::Fonts(err) => Self::Fonts(err),
+            Error::NoCatalog(catalog) => Self::NoCatalog(catalog),
         }
     }
 }

@@ -76,11 +76,14 @@ fn each_message_is_one_line_its_quotes_escaped_and_cut() {
     let errors = [
         Error::Limit(Cap::ActionChain),
         Error::Limit(Cap::DestTree),
+        Error::Limit(Cap::PageDepth),
         Error::Budget(exhausted),
         Error::Unreadable(unreadable.clone()),
         Error::Semantics(pdf_semantics::Error::from(
             pdf_semantics::dest::Error::Unreadable(unreadable),
         )),
+        Error::from(pdf_semantics::pages::Error::ParentLoop),
+        Error::NoPage(id),
     ];
     said.extend(errors.iter().map(|error| chain(error).to_string()));
 

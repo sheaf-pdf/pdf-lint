@@ -16,29 +16,29 @@ This document gives developers and coding agents a fast mental model of the work
                    │         ▼          │     ▼       ▼      │         │                    ▼
                    │ ┌───────────────┐  │ ┌───────────────┐  │         │            ┌───────────────┐
                  ┌─│─┤  pdf-raster   │  │ │ pdf-linearize ├┐ │         │            │ pdf-arlington │
-                 │ │ └───────┬───────┘  │ └───────┬─────┬─┘│ │         │            └───────────┬───┘
-                 │ ├───┐     │          │         ┆     ┆  │ │         │                        │
-                 │ │   ▼     ▼          │         ┆     ┆  │ │         │                        │
-                 │ │ ┌───────────────┐  │         ┆     ┆  │ │         │                        │
-                 │ │ │   pdf-forms   │  │         ┆     ┆  │ │         │                        │
-                 │ │ └───────┬───────┘  │         ┆     ┆  │ │         │                        │
-                 │ │         │          │         ┆     ┆  │ │         │                        │
-                 │ │         ▼          │         ┆     ┆  │ │         │                        │
-                 │ │ ┌───────────────┐  │         ┆     ┆  │ │         │                        │
-                 │ │ │  pdf-annots   │  │         ┆     ┆  │ │         │                        │
-                 │ │ └───────┬───────┘  │         ┆     ┆  │ │         │                        │
-                 │ │         │          │         ┆     ┆  │ │         │                        │
-                 │ │         ▼          │         ┆     └┄┄┼┄│┄┄┄┐     │                        │
-                 │ │ ┌───────────────┐  │         ┆        │ │   ┆     │                        │
-                 │ │ │    pdf-gfx    ├──│─────────┆────────│─│───┆─┐   │                        │
-                 │ │ └───────┬───────┘  │         ┆        │ │   ┆ │   │                        │
-            ┌────┘ │         │     ┌────│─────────┆─┬──────│─┘   ┆ │   │                        │
-            ▼      │         ▼     ▼    │         ▼ ▼      │     ▼ ▼   ▼                        │
-┌───────────────┐  │ ┌───────────────┐  │ ┌───────────────┐│   ┌───────────────┐                │
-│  pdf-images   │  │ │   pdf-fonts   │  └►│ pdf-structure ││   │ pdf-semantics │                │
-└─────────┬─────┘  │ └─────────┬─────┘    └───────┬─────┬─┘│   └──┬────────────┘                │
-          ├────────│───┐       │                  │     │  │      │                             │
-          │        │   ▼       ▼                  │     └──│──────│───┬──────────┐              │
+                 │ │ └───────┬───────┘  │ └─┬─────┬─────┬─┘│ │         │            └───────────┬───┘
+                 │ ├───┐     │        ┌┄│┄┄┄┘     ┆     ┆  │ │         │                        │
+                 │ │   ▼     ▼        ┆ │         ┆     ┆  │ │         │                        │
+                 │ │ ┌───────────────┐┆ │         ┆     ┆  │ │         │                        │
+                 │ │ │   pdf-forms   │┆ │         ┆     ┆  │ │         │                        │
+                 │ │ └───────┬───────┘┆ │         ┆     ┆  │ │         │                        │
+                 │ │         │        ┆ │         ┆     ┆  │ │         │                        │
+                 │ │         ▼        ┆ │         ┆     ┆  │ │         │                        │
+                 │ │ ┌───────────────┐┆ │         ┆     ┆  │ │         │                        │
+                 │ │ │  pdf-annots   │┆ │         ┆     ┆  │ │         │                        │
+                 │ │ └───────┬───────┘┆ │         ┆     ┆  │ │         │                        │
+                 │ │         │        ┆ │         ┆     ┆  │ │         │                        │
+                 │ │         ▼        ┆ │         ┆     └┄┄┼┄│┄┄┄┐     │                        │
+                 │ │ ┌───────────────┐┆ │         ┆        │ │   ┆     │                        │
+                 │ │ │    pdf-gfx    ├┆─│─────────┆────────│─│───┆─┐   │                        │
+                 │ │ └───────┬───────┘┆ │         ┆        │ │   ┆ │   │                        │
+            ┌────┘ │         │     ┌──┆─│─────────┆─┬──────│─┘   ┆ │   │                        │
+            ▼      │         ▼     ▼  ┆ │         ▼ ▼      │     ▼ ▼   ▼                        │
+┌───────────────┐  │ ┌───────────────┐┆ │ ┌───────────────┐│   ┌───────────────┐                │
+│  pdf-images   │  │ │   pdf-fonts   │┆ └►│ pdf-structure ││   │ pdf-semantics │                │
+└─────────┬─────┘  │ └─────────┬─────┘┆   └───────┬─────┬─┘│   └──┬────────────┘                │
+          ├────────│───┐       │      ┆           │     │  │      │                             │
+          │        │   ▼       ▼      ▼           │     └──│──────│───┬──────────┐              │
           │        │ ┌─────────────────────┐      │        │┌─────┘   │          │              │
           │   ┌┄┄┄┄│┄┤ pdf-content-streams │      │        ││         │          │              │
           │   ┆    │ └───────┬───────────┬─┘      │        ││         │          │              │
@@ -93,7 +93,7 @@ What each of the workspace's crates depends on of the family's (its members and 
 | `pdf-raster` | zero-io | `pdf-annots`, `pdf-color`, `pdf-content-streams`, `pdf-fonts`, `pdf-forms`, `pdf-gfx`, `pdf-images`, `pdf-objects`, `pdf-semantics` |  |
 | `pdf-raster-oracle` | internal | `pdf-gfx`, `pdf-raster`, `pdfs` | `pdf-annots`, `pdf-color`, `pdf-content-streams`, `pdf-fonts`, `pdf-images`, `pdf-objects`, `pdf-semantics` |
 | `pdfs` | io | `ccitt`, `pdf-annots`, `pdf-color`, `pdf-content-streams`, `pdf-crypt`, `pdf-filters`, `pdf-fonts`, `pdf-forms`, `pdf-gfx`, `pdf-images?`, `pdf-linearize`, `pdf-objects`, `pdf-raster?`, `pdf-semantics`, `pdf-structure`, `pdf-tokenizer` |  |
-| `pdf-linearize` | zero-io | `pdf-objects`, `pdf-semantics?`, `pdf-structure?` |  |
+| `pdf-linearize` | zero-io | `pdf-content-streams?`, `pdf-objects`, `pdf-semantics?`, `pdf-structure?` |  |
 | `pdf-linearize-lopdf` | internal | `pdf-linearize` |  |
 | `pdf-arlington` | zero-io | `pdf-color`, `pdf-objects` |  |
 | `pdf-lint` | io | `pdf-arlington`, `pdf-color`, `pdf-content-streams`, `pdf-fonts`, `pdf-linearize`, `pdf-objects`, `pdf-semantics`, `pdf-structure`, `pdf-tokenizer` | `pdf-crypt` |
@@ -111,7 +111,7 @@ Real-world PDFs often violate ISO 32000-2 while rendering fine in viewers. Sever
 - **Strict / ISO mode (`Rules::Iso`, `ccitt::Reading::Strict`):** Follows ISO 32000-2 syntax and structure rules (in `pdf-structure`, the verified recovery and filters decoded by qpdf's reading); the default of every library crate, used by checkers (`pdf-lint`). (`ccitt` also provides `Reading::Tiff` for TIFF 6.0 §10 Compression 2 framing.)
 - **PDFium mode (`Rules::Pdfium`, `ccitt::Reading::Pdfium`):** Emulates PDFium's forgiving behavior (pinned to **`chromium/8152`** and verified against recorded outputs in `tests/pdfium/`); used by viewer-style callers (`pdfs`, the one crate that defaults to it).
 - **One policy per reading:** `pdf_structure::read::Options::rules` picks how a file's tokens are parsed, its filters decoded and its damage recovered, together; a library crate takes `Rules` as an argument, in its place in a call's signature (below), and hard-codes `Rules::Pdfium` in a public call only where the call is named and documented as PDFium's own (such as `pdf_semantics::pages::counted`).
-- **Signatures:** a public call takes, in order, the resolver (`objects`); its targets (a page, a form and its field and widget); a cache (`&pdf_fonts::Fonts`, as `pdf_gfx::interpret` and `encode` take it); `Rules`; its options and what it shows; `&mut Budget`; and the sink last, each dropping what it doesn't take. `pdfs`' page functions and `pdf_fonts::shown` take the cache right after the resolver, and are left so.
+- **Signatures:** a public call takes, in order, the resolver (`objects`), or the store it writes into ("Plans and stores" below); its targets (a page, a form and its field and widget); a cache (`&pdf_fonts::Fonts`, as `pdf_gfx::interpret` and `encode` take it); `Rules`; its options and what it shows; `&mut Budget`; and the sink last, each dropping what it doesn't take. `pdfs`' page functions and `pdf_fonts::shown` take the cache right after the resolver, and are left so.
 
 ### Non-Fatal `Fault`s vs. Hard `Error`s (and Zero Panics)
 - **No panics on untrusted input:** Every parser, decoder, tree walker, and font/content reader is bounded, and returns a typed error, or reads on with a fault, where a bound stops it.
@@ -130,6 +130,14 @@ Real-world PDFs often violate ISO 32000-2 while rendering fine in viewers. Sever
 ### Byte Spans & Copy-on-Write Serialization
 - `pdf_objects::Object` pairs a `Value` with an optional byte `Span`, and `Dict` preserves original entry order and duplicate keys.
 - Mutating an `Object` via `value_mut` or `as_*_mut` clears the `Span` on the edited node and its ancestors. When `pdf-structure` saves an edited document, untouched objects with intact `Record` hashes can be copied directly from the source bytes, while modified objects are serialized fresh.
+
+### Plans and stores
+- **`ObjectStore` (`pdf_objects::store`):** where a writer puts the objects it makes and changes, value by value: `lookup` reads an object as `Resolve::resolve` does, `reserve` gives a new number, `put` replaces a whole object, and `add` does both. Nothing is lent to change in place, it's object-safe, and it holds no policy: no `Rules`, budget or sink, and a put can't fail, so a store that may refuse what it's given holds the refusal and gives it when the call ends (pdfs' private store, which deflates each new stream put without a filter, holds the first deflate that fails). Its read isn't named `get`, which `pdf_structure::Source::get` is. `Stored` reads a store as a `Resolve`, through every accessor; `Overlay` is a store over any `Resolve`, its puts held beside it and never written into it, which a caller commits whole through `put` (a `reserve` gives no number a store holds, and a `put` takes any); `pdf_structure::Document` is one, and so is `pdfs::Document`, of its structure's objects as they stand (pages added are in it once `page_ids` or a save has placed them), a stream put held as given. A copy-on-write, transactional or undo-history store of a host's implements it alike.
+- **A writer reads, then puts:** what it reads of the store it reads by the read triage, and all of it before its first put, so a call that fails has changed nothing.
+- **Resources are written once a store:** pdf-content-streams' `Res::object_in` writes a resource through a `HashMap<Res, ObjectId>` the caller keeps beside the store (pdfs' `Document` keeps one), and `ResourceNeeds::bound` and `bind` bind what content draws with into a `/Resources` of its own or one there already, copying a dictionary given by reference before changing it.
+- **The cache's rule:** an entry of that cache is true only while the store holds what was put at its number, so a store that rolls back (a transaction dropped, a step undone) rolls its cache back with it, and a store whose put was refused takes out the entries at the numbers it reserved in the call, as pdfs' does. A cache kept past a rollback names objects that aren't there.
+- **Each plan is applied by its own crate:** pdf-annots writes an appearance (`SynthesizedAp::apply`), a built annotation onto a page (`BuiltAnnot::apply`) and a page's flattening (`FlattenPlan::apply`), and pdf-forms puts a built annotation's font in the form's default resources (`default_resources::register`, before the annotation's apply) and makes a widget's appearance one to write (`From<Appearance> for SynthesizedAp`). A target is the number of the object that is the dictionary (the page, the catalog), never a reference to it: the object is read whole, changed through `as_dict_mut`, and put back whole, and one that holds no dictionary is the crate's own error (`pdf_annots::Error::NoPage`, `pdf_forms::Error::NoCatalog`).
+- **pdfs writes through them:** `pdfs::build::add_annot` and `flatten_page` (and `Document`'s) find the page, and the catalog where there's a font to register, as they always have (`Error::NoPageTree`, `Error::NoCatalog`), and give the applies the object at the end of the chain of references the number names; then call `register` and the applies through pdfs' private store, which deflates each new stream it's given and puts back as given what it didn't number. pdfs has no writer of its own of an annotation, an appearance or a flattening. A caller that applies a plan to a `pdfs::Document` keeps a cache of its own; the document's is for its pages and the annotations it adds.
 
 ### Security & `Debug` / `Display` / `tracing` Hygiene
 - **Secrets never print.** Keys, passwords and cipher state are held in types whose `Debug` gives no bytes, and `pdf-crypt` wipes keys, password buffers and cipher schedules on drop via `zeroize`, as `pdf_lint::Password` wipes the password it's given.

@@ -49,11 +49,6 @@ pub const SHADING_SAMPLES: u32 = 1_048_576;
 /// fewer: a number of ours (kind 4).
 pub(crate) const MESH_TRIANGLES: usize = 65_536;
 
-/// How many entries of a page's `/Contents` array are drawn: a number of ours
-/// (kind 4), kept until the page's content is read where its other readers
-/// read it.
-pub(crate) const CONTENTS: usize = 4_096;
-
 /// Which constant refused a render.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]

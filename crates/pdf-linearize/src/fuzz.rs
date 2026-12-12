@@ -2045,11 +2045,24 @@ fn written_back<S: pdf_structure::ByteSource>(
         (findings.iter()).all(|finding| matches!(finding, Finding::PageAttribute { .. })),
         "{findings:?}"
     );
-    for page in &listed {
+    for (at, page) in (0..).zip(&listed) {
         for attribute in Inheritable::ALL {
             if let Some(attribute) = page.attribute(attribute) {
                 assert_eq!(attribute.origin, Origin::Own, "it's pushed down");
             }
+        }
+        // A page's content is the streams its /Contents names, as a reader
+        // of the page lists them: one that names none has no content placed,
+        // whatever else it names.
+        let contents = page.dict.and_then(|dict| dict.get(b"Contents"));
+        let streams = contents.map_or(0, |contents| {
+            let listed = pdf_content_streams::contents(&back, contents);
+            listed
+                .filter(|element| matches!(element, Ok(Some(_))))
+                .count()
+        });
+        if streams == 0 {
+            assert!(planned.page_contents(at).is_empty(), "page {at}'s content");
         }
     }
     for (id, body) in prepared.bodies() {
@@ -2334,6 +2347,23 @@ mod tests {
             seeds.push(std::mem::take(&mut encrypted));
             seeds.push(laid_out.unwrap());
         }
+        // A page whose /Contents names what's no stream beside what is: a
+        // dictionary, a reference to nothing, a reference to a reference and
+        // a direct object. And one whose /Contents, an array through a
+        // reference, names no stream at all, so it has no content, though
+        // the dictionary is its own and goes in its section.
+        seeds.push(file(&[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 9 9] /Resources << >> >>",
+            "<< /Type /Page /Parent 2 0 R /Contents [5 0 R 7 0 R 99 0 R 8 0 R (q) 6 0 R] >>",
+            "<< /Type /Page /Parent 2 0 R /Contents 9 0 R >>",
+            "<< /Length 3 >>\nstream\nq Q\nendstream",
+            "<< /Length 3 >>\nstream\nQ q\nendstream",
+            "<< /Mine true >>",
+            "5 0 R",
+            "[10 0 R 8 0 R 99 0 R]",
+            "<< /Other true >>",
+        ]));
         seeds
     }
 

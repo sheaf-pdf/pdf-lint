@@ -40,7 +40,9 @@
 //!   feature) and subset to the glyphs drawn at each save, author `/Info`, XMP
 //!   metadata/claims, bookmarks, page labels, attachments, and viewer
 //!   preferences, encrypt with AES-256, and save whole, linearized, or as an
-//!   incremental update.
+//!   incremental update. A [`Document`] is a pdf-objects
+//!   [`ObjectStore`](pdf_objects::store::ObjectStore) too, so a plan of
+//!   pdf-annots' or pdf-forms' is written into it by the crate that made it.
 //! - **Use standalone trait functions** in [`page`](mod@page),
 //!   [`file`](mod@file), and [`build`](mod@build) over your own
 //!   [`pdf_structure::Reading`] or [`pdf_structure::Document`]. Import common
@@ -651,7 +653,8 @@ mod tests {
 
         // A render spends a budget of the bounds its file was opened with, on
         // EITHER `Page::render`, `Pdf` as a `RenderedDoc` OR `RustBackend`,
-        // `RenderOpts` holding none: with no work to spend, nothing is drawn.
+        // `RenderOpts` holding none: with no work to spend, nothing is drawn,
+        // the render refused at the unit its page's first content stream is.
         let mut spent = Options::DEFAULT;
         spent.bounds = crate::pdf_objects::limits::Bounds::DEFAULT.with_work(0);
         let spent_pdf = spent.from_bytes(&bytes[..]).unwrap();
@@ -674,10 +677,8 @@ mod tests {
             assert!(
                 matches!(
                     refused,
-                    Error::Raster(crate::pdf_raster::Error::Gfx(
-                        crate::pdf_gfx::Error::Budget(
-                            crate::pdf_objects::limits::BudgetExhausted::Work { limit: 0, .. }
-                        )
+                    Error::Raster(crate::pdf_raster::Error::Budget(
+                        crate::pdf_objects::limits::BudgetExhausted::Work { limit: 0, .. }
                     ))
                 ),
                 "{refused:?}"

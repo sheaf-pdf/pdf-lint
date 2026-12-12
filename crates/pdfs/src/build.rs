@@ -2,23 +2,31 @@
 //!
 //! [`Document`](crate::Document) delegates to these functions when deduplicating
 //! resources, assembling page dictionaries, creating Standard 14 font resources,
-//! and writing XMP conformance claims.
+//! and writing XMP conformance claims. What content draws with is written by
+//! pdf-content-streams' resource writer, and an annotation added or a page
+//! flattened by the crates that make them (pdf-forms'
+//! [`register`](pdf_forms::default_resources::register), then pdf-annots'
+//! [`BuiltAnnot::apply`](pdf_annots::BuiltAnnot::apply) and
+//! [`FlattenPlan::apply`](pdf_annots::FlattenPlan::apply)), each through a
+//! store of the document (pdf-objects' [`ObjectStore`]) that deflates each
+//! new stream it's given, as these functions write what they make.
 
 use std::collections::HashMap;
 
 use pdf_annots::DefaultAppearance;
-use pdf_content_streams::{ContentWriter, Res, ResBody, Reserved, ResourceNeeds};
+use pdf_content_streams::{ContentWriter, Res, Reserved, ResourceNeeds};
 use pdf_filters::Prediction;
 use pdf_fonts::Std14;
+use pdf_forms::default_resources;
 use pdf_objects::limits::Budget;
-use pdf_objects::object::{Data, Stream, Value};
-use pdf_objects::{Dict, Object, ObjectId, dict, text};
-use pdf_semantics::PAGE_DEPTH;
+use pdf_objects::object::{Data, Stream};
+use pdf_objects::store::ObjectStore;
+use pdf_objects::{Dict, Object, ObjectId, Unreadable, dict, text};
 use pdf_semantics::files::{NewEmbeddedFile, write_embedded};
 use pdf_semantics::info::{self, Info};
 use pdf_semantics::labels::{self, LabelRange};
 use pdf_semantics::outlines::{self, OutlineNode};
-use pdf_semantics::pages::PdfBox;
+use pdf_semantics::pages::{self, Inheritable, PdfBox};
 use pdf_semantics::tree::{names, write_names};
 use pdf_semantics::viewer::{self, CatalogView};
 use pdf_semantics::xmp::{self, Claims, Metadata};
@@ -49,12 +57,16 @@ pub fn standard_font(font: Std14) -> Res {
 
 /// `res`'s object in `doc`, written the first time `written` is asked for
 /// it, so that a resource many pages draw with is one object a file: one
-/// already written ([`ResBody::Written`]) is that object; one of objects
-/// ([`ResBody::Objects`]) is added, each object at a number of its own
-/// ([`Document::new_id`]), each reference `(i, 0)` among them made the
+/// already written ([`ResBody::Written`](pdf_content_streams::ResBody::Written))
+/// is that object; one of objects
+/// ([`ResBody::Objects`](pdf_content_streams::ResBody::Objects)) is added, a
+/// number for each of its objects ([`Document::new_id`]) taken first, then
+/// each object put at its own, each reference `(i, 0)` among them made the
 /// `i`th's number and one past them `null`, as a reference to no object
 /// reads (ISO 32000-2, 7.3.10), and each stream's data in memory that names
-/// no filter deflated by `deflate`. `written` is for one document only.
+/// no filter deflated by `deflate`: pdf-content-streams'
+/// [`Res::object_in`], with each stream deflated as it's put. `written` is
+/// for one document only.
 ///
 /// ```
 /// use std::collections::HashMap;
@@ -81,54 +93,33 @@ pub fn standard_font(font: Std14) -> Res {
 ///
 /// # Errors
 ///
-/// [`write::Error::Unencodable`] where a stream's data doesn't deflate,
-/// and nothing is added.
+/// [`write::Error::Unencodable`] where a stream's data doesn't deflate: the
+/// first that doesn't. The objects put before it are left in `doc`, named
+/// by nothing, it and those after it aren't put, and `written` keeps none of
+/// what the call wrote, so that the resource is written whole when it's
+/// asked for again.
 pub fn resource(
     doc: &mut Document,
     written: &mut HashMap<Res, ObjectId>,
     res: &Res,
     deflate: Deflate,
 ) -> Result<ObjectId, write::Error> {
-    let objects = match res.body() {
-        ResBody::Written(id) => return Ok(*id),
-        ResBody::Objects(objects) => objects,
-        // The facade pins pdf-content-streams exactly, so a kind of body it
-        // adds comes with a release of the facade that reads it.
-        _ => unreachable!("a resource is objects or one written"),
-    };
-    if let Some(&id) = written.get(res) {
-        return Ok(id);
-    }
-    let mut made = Vec::with_capacity(objects.len());
-    for object in objects.iter() {
-        let mut object = object.clone();
-        if let Value::Stream(stream) = object.value_mut() {
-            deflated(stream, deflate)?;
-        }
-        made.push(object);
-    }
-    let ids: Vec<ObjectId> = made.iter().map(|_| doc.new_id()).collect();
-    for (mut object, &id) in made.into_iter().zip(&ids) {
-        object.renumber(|to| match to.generation {
-            0 => ids.get(to.number as usize).copied(),
-            _ => None,
-        });
-        doc.set(id, object);
-    }
-    // A resource is one object at least: pdf-content-streams refuses one of
-    // none.
-    written.insert(res.clone(), ids[0]);
-    Ok(ids[0])
+    let mut store = Deflating::new(doc, deflate);
+    let id = res.object_in(&mut store, written);
+    store.finish(written)?;
+    Ok(id)
 }
 
 /// `needs`, what content draws with ([`ContentWriter::finish`]), each
 /// written into `doc` once through `written` ([`resource`]) and bound under
 /// its name in its category in `resources`, a `/Resources` value about to be
-/// written. A dictionary is bound into where it is; one given by reference,
-/// and each category given so, is copied in first, the dictionary the
-/// reference names read through `doc`, so that a dictionary other pages
-/// share is never changed; anything else is a dictionary of its own. With
-/// no needs, `resources` is left as it is.
+/// written: pdf-content-streams' [`ResourceNeeds::bind`], each stream
+/// deflated as it's put. A dictionary is bound into where it is; one given by
+/// reference, and each category a need goes in given so, is copied in first,
+/// the dictionary the reference names read through `doc`, so that a
+/// dictionary other pages share is never changed; anything else is a
+/// dictionary of its own, as is a reference to an object the file damaged.
+/// With no needs, `resources` is left as it is.
 ///
 /// ```
 /// use std::collections::HashMap;
@@ -157,27 +148,28 @@ pub fn resource(
 ///
 /// # Errors
 ///
-/// As [`resource`] fails, where a stream doesn't deflate: `resources` is
-/// left as it was.
+/// [`Error::Unreadable`], with nothing changed, where `resources`, or a
+/// category a need goes in, is a reference whose chain reaches an object
+/// that doesn't read for the caller's reason ([`Unreadable::triage`]): past
+/// a limit or a cap, behind a password, through a filter not taken, or whose
+/// source didn't give its bytes, which is never read as none. [`Error::Write`] where a
+/// stream's data doesn't deflate, as [`resource`] fails: `resources` is left
+/// as it was.
 pub fn bind(
     doc: &mut Document,
     written: &mut HashMap<Res, ObjectId>,
     needs: &ResourceNeeds,
     resources: &mut Object,
     deflate: Deflate,
-) -> Result<(), write::Error> {
+) -> Result<(), Error> {
     if needs.0.is_empty() {
         return Ok(());
     }
-    let mut bound = owned(doc, Some(resources));
-    for need in &needs.0 {
-        let id = resource(doc, written, &need.res, deflate)?;
-        let key = need.kind.key();
-        let mut category = owned(doc, bound.get(key));
-        category.set(&need.name, id);
-        bound.set(key, category);
-    }
-    *resources = Object::from(bound);
+    let mut store = Deflating::new(doc, deflate);
+    let mut bound = resources.clone();
+    needs.bind(&mut store, &mut bound, written)?;
+    store.finish(written)?;
+    *resources = bound;
     Ok(())
 }
 
@@ -219,7 +211,8 @@ pub fn bind(
 /// # Errors
 ///
 /// [`write::Error::Unencodable`] where its content or a resource's stream
-/// doesn't deflate.
+/// doesn't deflate: the first that doesn't, as [`resource`] fails, what was
+/// put before it left in `doc`, named by nothing.
 pub fn page(
     doc: &mut Document,
     written: &mut HashMap<Res, ObjectId>,
@@ -229,11 +222,10 @@ pub fn page(
 ) -> Result<Dict, write::Error> {
     let media_box = media_box.into();
     let (content, needs) = writer.named(&Reserved::default());
-    let mut stream = Stream::new(Dict::new(), content);
-    deflated(&mut stream, deflate)?;
-    let contents = doc.add(Object::from(stream));
-    let mut resources = Object::from(Dict::new());
-    bind(doc, written, &needs, &mut resources, deflate)?;
+    let mut store = Deflating::new(doc, deflate);
+    let contents = store.add(Object::from(Stream::new(Dict::new(), content)));
+    let resources = needs.bound(&mut store, written);
+    store.finish(written)?;
     Ok(dict! {
         "Type" => Object::name("Page"), "MediaBox" => rect(media_box), "Resources" => resources,
         "Contents" => contents,
@@ -451,11 +443,15 @@ pub fn add_embedded_file(
     Ok(filespec_id)
 }
 
-/// Writes `built` (and any synthesized `/AP /N` and `/RO` Form XObject streams,
-/// deflated by `deflate`) into `doc`, appends its `ObjectId` to `page_id`'s
-/// `/Annots` array (copying an indirect `/Annots` array into `page_id` so shared
-/// arrays are never mutated behind other pages' backs), and returns the new
-/// annotation `ObjectId`.
+/// Writes `built` into `doc` on the page whose dictionary `page_id` is, or
+/// names through a chain of references ([`Document::get_dict`]), and gives
+/// the annotation's number: pdf-annots'
+/// [`BuiltAnnot::apply`](pdf_annots::BuiltAnnot::apply) on that dictionary's
+/// object, each new stream deflated by `deflate`. Its `/RO` overlay and its
+/// `/AP /N` appearance are written as Form XObjects of their own, then the
+/// annotation, then the page, its `/Annots` the array it had with the
+/// annotation after it (an `/Annots` given by reference copied into the
+/// page, so an array other pages share is never changed).
 ///
 /// A redaction's `/RO` overlay is also bound as `/AP /R` beside `/N`, so a
 /// viewer shows what applying the mark leaves while the pointer is over it.
@@ -463,28 +459,45 @@ pub fn add_embedded_file(
 /// The font an annotation was built in
 /// ([`BuiltAnnot::da_font`](pdf_annots::BuiltAnnot::da_font), from
 /// `free_text_with_font` and `redact_with_font`) is put in the form's
-/// default resources (`/AcroForm /DR /Font`) under the name its `/DA` gives,
-/// as a `/DA` font is found there (ISO 32000-2, 12.7.4.3); where that name is
+/// default resources (`/AcroForm /DR /Font`) first, by pdf-forms'
+/// [`default_resources::register`], under the name its `/DA` gives, as a
+/// `/DA` font is found there (ISO 32000-2, 12.7.4.3); where that name is
 /// another font's, under the first free one pdf-forms'
 /// [`font_name`](pdf_forms::default_resources::font_name) gives, and `/DA`
 /// is written again to name it: the name its last `Tf` reads alone
 /// replaced, every other byte of the string as it was. `/DA` is read, and
 /// read again to rename it, within `budget`, as content is: one it runs out
-/// in names no font, so registers nothing. The font's
-/// object is the number a resource already written names
-/// ([`Res::written`]), as an embedded font's is; a resource of objects is
-/// written first, as [`resource`] writes one, here for each annotation. The
-/// form, its default resources and their fonts are extended where they are,
-/// directly or in the object a reference names, and made where there are
-/// none: a document with no form gains one with an empty `/Fields` and no
-/// other entry but `/DR`. A `/DA` that names no font registers nothing.
+/// in names no font, so registers nothing. The font's object is the number a
+/// resource already written names ([`Res::written`]), as an embedded font's
+/// is; a resource of objects is written first, as [`resource`] writes one,
+/// here for each annotation. The form, its default resources and their
+/// fonts are extended where they are, directly or in the object a reference
+/// names, and made where there are none: a document with no form gains one
+/// with an empty `/Fields` and no other entry but `/DR`. A `/DA` that names
+/// no font registers nothing.
+///
+/// What's read of `doc` is read by the read triage
+/// ([`Unreadable::triage`]): an object the file damaged is none, and is
+/// written over, and a chain of references is followed 32 deep (pdf-objects'
+/// [`HOPS`](pdf_objects::limits::HOPS)), a longer one none. The font's
+/// registering and the annotation's writing each read all they read before
+/// they write, so either that fails has changed nothing; they're two calls,
+/// not one transaction, so where the annotation isn't written, a font
+/// registered for it stays.
 ///
 /// # Errors
 ///
-/// [`Error::Write`] if deflating an appearance stream or a resource's
-/// stream fails; [`Error::NoPageTree`] if `page_id` is not a dictionary in
-/// `doc`; and [`Error::NoCatalog`], with nothing changed, if there's a font
-/// to register and the trailer's `/Root` names no catalog.
+/// With nothing changed: [`Error::NoPageTree`] if `page_id` is not a
+/// dictionary in `doc`, and [`Error::NoCatalog`] if there's a font to
+/// register and the trailer's `/Root` names no catalog. [`Error::Forms`]
+/// and [`Error::Annots`], pdf-forms' and pdf-annots' `Unreadable`, where the
+/// form, its default resources or their fonts, or the page's `/Annots`, is a
+/// reference whose chain reaches an object that doesn't read for the
+/// caller's reason: past a limit or a cap, behind a password, through a
+/// filter not taken, or whose source didn't give its bytes, which is never
+/// read as none.
+/// [`Error::Write`] if deflating a stream fails: the first that doesn't,
+/// what was put before it left in `doc`, named by nothing.
 pub fn add_annot(
     doc: &mut Document,
     page_id: ObjectId,
@@ -492,12 +505,12 @@ pub fn add_annot(
     deflate: Deflate,
     budget: &mut Budget,
 ) -> Result<ObjectId, Error> {
-    add_annot_in(doc, &mut HashMap::new(), page_id, built, deflate, budget)
+    annotate(doc, &mut HashMap::new(), page_id, built, deflate, budget)
 }
 
-/// [`add_annot`], a resource of objects the font is written once through
+/// [`add_annot`], what the annotation draws with written once through
 /// `written`, as a page's resources are.
-pub(crate) fn add_annot_in(
+pub(crate) fn annotate(
     doc: &mut Document,
     written: &mut HashMap<Res, ObjectId>,
     page_id: ObjectId,
@@ -505,179 +518,43 @@ pub(crate) fn add_annot_in(
     deflate: Deflate,
     budget: &mut Budget,
 ) -> Result<ObjectId, Error> {
-    if doc.get_dict(page_id).is_none() {
-        return Err(Error::NoPageTree);
-    }
-    if let Some(font) = built.da_font.take() {
-        register(doc, written, &mut built.dict, &font, deflate, budget)?;
-    }
-    let mut ro_id = None;
-    if let Some(ro) = built.redact_overlay.take() {
-        let id = annot_stream(doc, written, &ro, deflate)?;
-        pdf_annots::AnnotMut::new(&mut built.dict).set_redact_overlay(id);
-        ro_id = Some(id);
-    }
-    if let Some(ap) = built.normal_ap.take() {
-        let ap_id = annot_stream(doc, written, &ap, deflate)?;
-        let mut m = pdf_annots::AnnotMut::new(&mut built.dict);
-        m.set_normal_appearance(ap_id);
-        if let Some(ro_id) = ro_id {
-            m.set_rollover_appearance(ro_id);
-        }
-    }
-    let annot_id = doc.add(Object::from(built.dict));
-    let existing_annots = doc
-        .get_dict(page_id)
-        .and_then(|p| p.get(b"Annots"))
-        .and_then(|v| doc.dereference(v))
-        .and_then(|(_, o)| o.as_array())
-        .map(<[Object]>::to_vec);
-    if let Some(page_mut) = doc.get_dict_mut(page_id) {
-        let mut items = existing_annots.unwrap_or_default();
-        items.push(Object::from(annot_id));
-        page_mut.set("Annots", items);
-    }
-    Ok(annot_id)
-}
-
-fn annot_stream(
-    doc: &mut Document,
-    written: &mut HashMap<Res, ObjectId>,
-    ap: &pdf_annots::SynthesizedAp,
-    deflate: Deflate,
-) -> Result<ObjectId, Error> {
-    let mut s = ap.to_stream();
-    if !ap.needs.0.is_empty() {
-        let mut res = Object::from(Dict::new());
-        bind(doc, written, &ap.needs, &mut res, deflate)?;
-        s.dict.set("Resources", res);
-    }
-    deflated(&mut s, deflate)?;
-    Ok(doc.add(Object::from(s)))
-}
-
-/// `font` put in `doc`'s form's default resources under the name the
-/// annotation `dict`'s `/DA` gives it, or the first free one after it, and
-/// `/DA` written again where that moved ([`add_annot`]), each read within
-/// `budget`. Nothing where `/DA` names no font.
-fn register(
-    doc: &mut Document,
-    written: &mut HashMap<Res, ObjectId>,
-    dict: &mut Dict,
-    font: &Res,
-    deflate: Deflate,
-    budget: &mut Budget,
-) -> Result<(), Error> {
-    let da = dict.get(b"DA").and_then(Object::as_bytes);
-    let da = da.and_then(|da| DefaultAppearance::parse(da, budget));
-    let Some(mut da) = da else {
-        return Ok(());
-    };
-    let Some(wanted) = da.font_name.take() else {
-        return Ok(());
-    };
-    if doc.catalog().is_none() {
-        return Err(Error::NoCatalog);
-    }
-    let id = resource(doc, written, font, deflate)?;
-
-    // Each of the form, its default resources and their fonts: in the object
-    // a reference names, changed there; else in its entry, put back.
-    let catalog = doc.catalog().ok_or(Error::NoCatalog)?;
-    let (form_at, form) = held(doc, catalog.get(b"AcroForm"));
-    let mut form = form.unwrap_or_else(|| dict! { "Fields" => Vec::<Object>::new() });
-    let (resources_at, resources) = held(doc, form.get(b"DR"));
-    let mut resources = resources.unwrap_or_default();
-    let (fonts_at, fonts) = held(doc, resources.get(b"Font"));
-    let mut fonts = fonts.unwrap_or_default();
-    let name = pdf_forms::default_resources::font_name(Some(&fonts), &wanted, id).into_owned();
-    if fonts.get(&name).and_then(Object::as_reference) != Some(id) {
-        // The innermost held in an object of its own is changed there, which
-        // nothing above it needs to know; each held in its entry is put in
-        // the one above it.
-        fonts.set(name.clone(), id);
-        if let Some(at) = fonts_at {
-            if let Some(held) = doc.get_dict_mut(at) {
-                held.set(name.clone(), id);
-            }
-        } else if let Some(at) = resources_at {
-            if let Some(held) = doc.get_dict_mut(at) {
-                held.set("Font", fonts);
-            }
-        } else {
-            resources.set("Font", fonts);
-            if let Some(at) = form_at {
-                if let Some(held) = doc.get_dict_mut(at) {
-                    held.set("DR", resources);
-                }
-            } else if let Some(catalog) = doc.catalog_mut() {
-                form.set("DR", resources);
-                catalog.set("AcroForm", form);
-            }
-        }
-    }
-    if name != wanted {
-        let written = (dict.get(b"DA").and_then(Object::as_bytes))
-            .and_then(|written| renamed(written, &name, budget));
-        match written {
-            Some(written) => dict.set("DA", Object::bytes(written)),
-            // What was read of it, written anew: for a name that can't be
-            // written alone (one with a NUL byte), as a string that gave a
-            // font's name has a `Tf` to rename.
+    let (page, _) = dict_at(doc, page_id).ok_or(Error::NoPageTree)?;
+    let catalog = match built.da_font {
+        None => None,
+        Some(_) => match catalog_at(doc) {
+            Some(catalog) => Some(catalog),
+            // A document with no catalog is refused where `/DA` names a font
+            // to register, as `register` refuses an object that holds none;
+            // else there's nothing to register.
+            None if names_a_font(&built, budget) => return Err(Error::NoCatalog),
             None => {
-                da.font_name = Some(name);
-                pdf_annots::AnnotMut::new(dict).set_default_appearance(&da);
+                built.da_font = None;
+                None
             }
-        }
-    }
-    Ok(())
-}
-
-/// The default appearance string `da` with the font it names made `name`:
-/// the name operand of its last `Tf` that has one, which is the font read
-/// from it, replaced, and every other byte as it was, the operators a
-/// reader of default appearances doesn't model and the numbers as written
-/// among them, read within `budget`. `None` where `da` doesn't read as
-/// content, within `budget` or at all, no `Tf` names a font, or `name` can't
-/// be written as a name.
-fn renamed(da: &[u8], name: &[u8], budget: &mut Budget) -> Option<Vec<u8>> {
-    use pdf_content_streams::{Operator, ResCx, operations};
-
-    let mut at = None;
-    // The reading holds the budget while it reads, and gives back what's
-    // left, however it ends.
-    let none = ResCx::none();
-    let mut steps = operations(da, &none, budget.take());
-    let read = steps.by_ref().try_for_each(|step| {
-        let step = step.ok()?;
-        if step.operator() == Operator::Font
-            && let Some(font) = step.arg(1).filter(|font| font.name().is_some())
-        {
-            at = Some(font.range());
-        }
-        Some(())
-    });
-    *budget = steps.into_budget();
-    read?;
-    let at = at?;
-    let mut out = Vec::with_capacity(da.len() + name.len());
-    out.extend_from_slice(da.get(..at.start)?);
-    pdf_objects::serialize::name(&mut out, name).ok()?;
-    out.extend_from_slice(da.get(at.end..)?);
-    Some(out)
-}
-
-/// The dictionary `value` is, a copy, and the object it's in where a chain
-/// of references from `value` names one; for anything but a dictionary, or
-/// for none, neither.
-fn held(doc: &Document, value: Option<&Object>) -> (Option<ObjectId>, Option<Dict>) {
-    match value.and_then(|value| doc.dereference(value)) {
-        Some((at, object)) => match object.as_dict() {
-            Some(dict) => (at, Some(dict.clone())),
-            None => (None, None),
         },
-        None => (None, None),
-    }
+    };
+    let mut store = Deflating::new(doc, deflate);
+    let registered = match catalog {
+        Some(catalog) => {
+            default_resources::register(&mut store, catalog, &mut built, written, budget)
+                .map_err(forms_error)
+        }
+        None => Ok(()),
+    };
+    let added = registered.and_then(|()| {
+        let added = built.apply(&mut store, page, written);
+        added.map_err(annots_error)
+    });
+    store.finish(written)?;
+    added
+}
+
+/// Whether the `/DA` of `built` names a font, read within `budget`, as
+/// pdf-forms' `register` reads it before anything else.
+fn names_a_font(built: &pdf_annots::BuiltAnnot, budget: &mut Budget) -> bool {
+    let da = built.dict.get(b"DA").and_then(Object::as_bytes);
+    let da = da.and_then(|da| DefaultAppearance::parse(da, budget));
+    da.is_some_and(|da| da.font_name.is_some())
 }
 
 /// Flattens eligible annotations on `page_id` in `doc` according to `opts`,
@@ -686,8 +563,20 @@ fn held(doc: &Document, value: Option<&Object>) -> (Option<ObjectId>, Option<Dic
 /// incremental updates remain intact), binding new `/Resources/XObject` entries,
 /// and updating `/Annots`. Its annotations and their appearances are read by
 /// the document's rules ([`Document::rules`]) within `budget`, and the
-/// resources it inherits through as many `/Parent`s as PDFium's page tree is
-/// deep (pdf-semantics' [`PAGE_DEPTH`]), which a `/Parent` that loops stops at.
+/// resources it inherits are what the page tree's walk by those rules gives
+/// the page up its `/Parent`s (pdf-semantics' [`pages::inherited`]): a
+/// `/Resources` that names nothing, or that's null by ISO's rules, is passed
+/// over for the next one up.
+///
+/// The plan pdf-annots makes of the page whose dictionary `page_id` is, or
+/// names through a chain of references ([`Document::get_dict`]), is written
+/// by pdf-annots' [`FlattenPlan::apply`](pdf_annots::FlattenPlan::apply) on
+/// that dictionary's object, each new stream deflated by `deflate`. What it
+/// reads of `doc` it reads by the read triage ([`Unreadable::triage`]): an
+/// object the file damaged is none, and a chain of references is followed 32
+/// deep (pdf-objects' [`HOPS`](pdf_objects::limits::HOPS)), a longer one
+/// none; `/Resources` is read only where the plan binds a form, and
+/// `/Contents` only where it draws an overlay.
 ///
 /// `/Redact` marks stay on the page, undrawn, unless `opts` sets
 /// [`include_redactions`](pdf_annots::FlattenOpts::include_redactions):
@@ -696,9 +585,17 @@ fn held(doc: &Document, value: Option<&Object>) -> (Option<ObjectId>, Option<Dic
 ///
 /// # Errors
 ///
-/// [`Error::NoPageTree`] if `page_id` is not a dictionary in `doc`,
-/// [`Error::Annots`] if `plan_flatten` fails, past `budget` among it, or
-/// [`Error::Write`] if deflating the overlay content stream fails.
+/// With nothing changed: [`Error::NoPageTree`] if `page_id` is not a
+/// dictionary in `doc`, [`Error::Semantics`] where its `/Parent`s fail the
+/// walk ([`pages::Error`]: a chain deeper than pdf-semantics'
+/// [`PAGE_DEPTH`](pdf_semantics::PAGE_DEPTH), one that loops by PDFium's
+/// rules, or an object on it that doesn't read for the caller's reason),
+/// and [`Error::Annots`] if `plan_flatten` fails, past `budget` among it, or
+/// where the page's `/Resources`, its `/XObject` or its `/Contents` is a
+/// reference whose chain reaches an object that doesn't read for the
+/// caller's reason (pdf-annots' `Unreadable`), which is never read as none.
+/// [`Error::Write`] if deflating the overlay content stream fails, what was
+/// put before it left in `doc`, named by nothing.
 pub fn flatten_page(
     doc: &mut Document,
     page_id: ObjectId,
@@ -706,98 +603,131 @@ pub fn flatten_page(
     deflate: Deflate,
     budget: &mut Budget,
 ) -> Result<pdf_annots::FlattenPlan, Error> {
-    let plan = {
-        let page_dict = doc.get_dict(page_id).ok_or(Error::NoPageTree)?;
-        let res = inherited_resources(doc, page_dict);
-        let rules = doc.rules();
-        pdf_annots::plan_flatten(&*doc, page_dict, Some(page_id), res, rules, opts, budget)?
+    let rules = doc.rules();
+    let (page, plan) = {
+        let (page, page_dict) = dict_at(doc, page_id).ok_or(Error::NoPageTree)?;
+        let res = pages::inherited(&*doc, page_dict, Inheritable::Resources, rules)?;
+        let res = res.map(|res| res.written);
+        let plan =
+            pdf_annots::plan_flatten(&*doc, page_dict, Some(page_id), res, rules, opts, budget)?;
+        (page, plan)
     };
     if !plan.changed() {
         return Ok(plan);
     }
-
-    let mut page_res = {
-        let page_dict = doc.get_dict(page_id).ok_or(Error::NoPageTree)?;
-        owned(doc, inherited_resources(doc, page_dict))
-    };
-    if !plan.xobject_bindings.is_empty() {
-        let mut xo = owned(doc, page_res.get(b"XObject"));
-        for (name, form_id) in &plan.xobject_bindings {
-            xo.set(name, *form_id);
-        }
-        page_res.set("XObject", xo);
-    }
-
-    // Collect existing `/Contents` stream references without decoding them.
-    let existing_refs: Vec<Object> = {
-        let page_dict = doc.get_dict(page_id).ok_or(Error::NoPageTree)?;
-        match page_dict.get(b"Contents") {
-            None => Vec::new(),
-            Some(raw) => match doc.dereference(raw) {
-                Some((_, obj)) => match obj.as_array() {
-                    Some(arr) => arr.to_vec(),
-                    None if obj.as_stream().is_some() => vec![raw.clone()],
-                    None => Vec::new(),
-                },
-                None => Vec::new(),
-            },
-        }
-    };
-
-    let new_contents: Option<Object> = if plan.overlay_content.is_empty() {
-        None
-    } else if existing_refs.is_empty() {
-        let mut s = Stream::new(Dict::new(), plan.overlay_content.clone());
-        deflated(&mut s, deflate)?;
-        Some(Object::from(doc.add(Object::from(s))))
-    } else {
-        let mut push_q = Stream::new(Dict::new(), b"q\n".to_vec());
-        deflated(&mut push_q, deflate)?;
-        let q_id = doc.add(Object::from(push_q));
-
-        let mut pop_and_overlay = Vec::with_capacity(plan.overlay_content.len() + 3);
-        pop_and_overlay.extend_from_slice(b"\nQ\n");
-        pop_and_overlay.extend_from_slice(&plan.overlay_content);
-        let mut overlay_s = Stream::new(Dict::new(), pop_and_overlay);
-        deflated(&mut overlay_s, deflate)?;
-        let ov_id = doc.add(Object::from(overlay_s));
-
-        let mut seq = Vec::with_capacity(existing_refs.len() + 2);
-        seq.push(Object::from(q_id));
-        seq.extend(existing_refs);
-        seq.push(Object::from(ov_id));
-        Some(Object::from(seq))
-    };
-
-    if let Some(page_mut) = doc.get_dict_mut(page_id) {
-        if !plan.xobject_bindings.is_empty() {
-            page_mut.set("Resources", page_res);
-        }
-        if let Some(c) = new_contents {
-            page_mut.set("Contents", c);
-        }
-        if plan.kept_annots.is_empty() {
-            page_mut.remove(b"Annots");
-        } else {
-            page_mut.set("Annots", plan.kept_annots.clone());
-        }
-    }
+    let mut store = Deflating::new(doc, deflate);
+    let applied = plan.clone().apply(&mut store, page, rules);
+    store.finish(&mut HashMap::new())?;
+    applied.map_err(annots_error)?;
     Ok(plan)
 }
 
-/// The `/Resources` `cur` holds, or the nearest of its `/Parent`s' within
-/// [`PAGE_DEPTH`] of it, as PDFium's page tree is read; none past that, a
-/// `/Parent` that loops among it.
-fn inherited_resources<'d>(doc: &'d Document, mut cur: &'d Dict) -> Option<&'d Object> {
-    for _ in 0..PAGE_DEPTH {
-        if let Some(res) = cur.get(b"Resources") {
-            return Some(res);
-        }
-        let parent = cur.get(b"Parent")?;
-        let (_, obj) = doc.dereference(parent)?;
-        cur = obj.as_dict()?;
+/// The number of the object whose dictionary object `id` is, or names
+/// through a chain of references, as [`Document::get_dict`] reads it and
+/// [`Document::get_dict_mut`] changes it, and the dictionary: the object an
+/// apply of pdf-annots' or pdf-forms' takes. None where
+/// [`Document::get_dict`] gives none.
+fn dict_at(doc: &Document, id: ObjectId) -> Option<(ObjectId, &Dict)> {
+    let object = doc.lookup(id).ok().flatten()?;
+    let (last, object) = doc.dereference(object)?;
+    Some((last.unwrap_or(id), object.as_dict()?))
+}
+
+/// The number of the object whose dictionary is `doc`'s catalog, the one
+/// its trailer's `/Root` names ([`Document::catalog`]).
+fn catalog_at(doc: &Document) -> Option<ObjectId> {
+    let root = doc.trailer().dict().get(b"Root")?.as_reference()?;
+    Some(dict_at(doc, root)?.0)
+}
+
+/// pdf-annots' error as this crate says it: a page that holds no
+/// dictionary is [`Error::NoPageTree`], anything else [`Error::Annots`].
+fn annots_error(error: pdf_annots::Error) -> Error {
+    match error {
+        pdf_annots::Error::NoPage(_) => Error::NoPageTree,
+        error => Error::Annots(error),
     }
-    None
+}
+
+/// pdf-forms' error as this crate says it: a catalog that holds no
+/// dictionary is [`Error::NoCatalog`], anything else [`Error::Forms`].
+fn forms_error(error: pdf_forms::Error) -> Error {
+    match error {
+        pdf_forms::Error::NoCatalog(_) => Error::NoCatalog,
+        error => Error::Forms(error),
+    }
+}
+
+/// A document as an object store whose new streams are deflated as they're
+/// put: a stream put at a number it reserved, without a `/Filter`, its data
+/// in memory, is deflated by `deflate` ([`deflated`]), as this crate's
+/// writers deflate what they write. An object put back at a number it
+/// didn't reserve, a page or a catalog a writer changed, is put as given,
+/// as an edit in place leaves it, a stream's data and all. A put can't
+/// fail, so the first deflate that does is held, that object and every one
+/// put after it aren't put, and [`Deflating::finish`] gives it when the call
+/// ends; what was put before it is left in.
+struct Deflating<'d> {
+    doc: &'d mut Document,
+    deflate: Deflate,
+    /// How a stream is deflated: [`deflated`], but in this module's tests.
+    deflated: fn(&mut Stream, Deflate) -> Result<(), write::Error>,
+    /// Every number reserved: those whose streams are deflated, and for
+    /// [`Deflating::finish`] to take out of a cache where a deflate fails.
+    reserved: Vec<ObjectId>,
+    /// The first deflate that failed.
+    failed: Option<write::Error>,
+}
+
+impl<'d> Deflating<'d> {
+    /// `doc`, its new streams deflated by `deflate` as they're put.
+    fn new(doc: &'d mut Document, deflate: Deflate) -> Deflating<'d> {
+        Deflating {
+            doc,
+            deflate,
+            deflated,
+            reserved: Vec::new(),
+            failed: None,
+        }
+    }
+
+    /// The first deflate that failed, if one did: then each resource
+    /// `written` names at a number reserved here is taken out of it, as it
+    /// may not all be in the document, so that it's written whole when it's
+    /// asked for again.
+    fn finish(self, written: &mut HashMap<Res, ObjectId>) -> Result<(), write::Error> {
+        let Some(failed) = self.failed else {
+            return Ok(());
+        };
+        written.retain(|_, id| !self.reserved.contains(id));
+        Err(failed)
+    }
+}
+
+impl ObjectStore for Deflating<'_> {
+    fn lookup(&self, id: ObjectId) -> Result<Option<&Object>, Unreadable> {
+        self.doc.lookup(id)
+    }
+
+    fn reserve(&mut self) -> ObjectId {
+        let id = self.doc.new_id();
+        self.reserved.push(id);
+        id
+    }
+
+    fn put(&mut self, id: ObjectId, mut object: Object) {
+        if self.failed.is_some() {
+            return;
+        }
+        if self.reserved.contains(&id)
+            && let Some(stream) = object.as_stream_mut()
+            && let Err(failed) = (self.deflated)(stream, self.deflate)
+        {
+            self.failed = Some(failed);
+            return;
+        }
+        self.doc.set(id, object);
+    }
 }
 
 /// `stream`'s data deflated by `deflate`, and `/Filter /FlateDecode`, where
@@ -840,4 +770,472 @@ pub(crate) fn rect(rect: PdfBox) -> Object {
         }
     };
     Object::from(rect.0.map(number).to_vec())
+}
+
+#[cfg(test)]
+mod tests {
+    use pdf_content_streams::Res;
+    use pdf_objects::store::ObjectStore;
+    use pdf_objects::version::Version;
+    use pdf_objects::{Data, Object, ObjectId, Span, Streams as _, dict};
+    use pdf_structure::Document;
+
+    use super::*;
+
+    fn stream(data: &[u8]) -> Object {
+        Object::from(Stream::new(Dict::new(), data.to_vec()))
+    }
+
+    /// A deflate that refuses data that says so, as one whose predictor's
+    /// parameters aren't ones it takes is refused.
+    fn refusing(stream: &mut Stream, deflate: Deflate) -> Result<(), write::Error> {
+        match &stream.data {
+            Data::Bytes(data) if data.as_slice() == b"refused" => Err(write::Error::Unencodable(
+                pdf_filters::Unencodable::Parameters,
+            )),
+            _ => deflated(stream, deflate),
+        }
+    }
+
+    /// The deflating store deflates a stream put at a number it reserved
+    /// without a `/Filter`, its data in memory, and puts every other object
+    /// as given: a stream that names a filter, one whose data is where a
+    /// reader found it, a dictionary, and a stream put back at a number it
+    /// didn't reserve, as an edit in place leaves it. It reads and numbers as
+    /// its document does.
+    #[test]
+    fn a_stream_put_is_deflated_where_it_names_no_filter_and_its_data_is_held() {
+        let mut doc = Document::new(Version::new(1, 7), dict! {});
+        doc.insert(3, 3);
+        doc.insert(2, stream(b"0 g"));
+        let filtered = Object::from(Stream::new(
+            dict! { "Filter" => Object::name("ASCIIHexDecode") },
+            b"41>".to_vec(),
+        ));
+        let mut placed = Stream::new(Dict::new(), Vec::new());
+        placed.data = Data::At(Span::new(None, 10, 20));
+        let placed = Object::from(placed);
+        let mut store = Deflating::new(&mut doc, Deflate::DEFAULT);
+        assert_eq!(
+            store.lookup(ObjectId::new(3, 0)),
+            Ok(Some(&Object::from(3)))
+        );
+        let plain = store.add(stream(b"q 1 0 0 1 0 0 cm Q"));
+        let ids = [
+            store.add(filtered.clone()),
+            store.add(placed.clone()),
+            store.add(Object::from(dict! { "A" => 1 })),
+        ];
+        let mut changed = Stream::new(dict! { "Type" => Object::name("Page") }, b"1 g".to_vec());
+        changed.dict.set("Changed", true);
+        let changed = Object::from(changed);
+        store.put(ObjectId::new(2, 0), changed.clone());
+        assert_eq!(plain, ObjectId::new(4, 0));
+        store.finish(&mut HashMap::new()).unwrap();
+        assert_eq!(doc.lookup(ObjectId::new(2, 0)), Ok(Some(&changed)));
+        let deflated = doc.get_dict(plain).unwrap().get(b"Filter");
+        assert_eq!(
+            deflated.and_then(Object::as_name),
+            Some(&b"FlateDecode"[..])
+        );
+        assert_eq!(
+            &*doc.decoded(plain, usize::MAX).unwrap(),
+            b"q 1 0 0 1 0 0 cm Q"
+        );
+        assert_eq!(doc.lookup(ids[0]), Ok(Some(&filtered)));
+        assert_eq!(doc.lookup(ids[1]), Ok(Some(&placed)));
+        assert_eq!(
+            doc.lookup(ids[2]),
+            Ok(Some(&Object::from(dict! { "A" => 1 })))
+        );
+    }
+
+    /// The first deflate that fails is held and given when the call ends:
+    /// what was put before it is left in, it and what's put after it
+    /// aren't, and the cache keeps no resource written at a number reserved
+    /// in the call, so that it's written whole when it's asked for again;
+    /// one written before the call stays.
+    #[test]
+    fn the_first_deflate_that_fails_is_given_and_what_was_put_before_it_left_in() {
+        let mut doc = Document::new(Version::new(1, 7), dict! {});
+        let mut written = HashMap::new();
+        let before = Res::dict(dict! { "Type" => Object::name("ExtGState") }).unwrap();
+        let earlier = resource(&mut doc, &mut written, &before, Deflate::DEFAULT).unwrap();
+        let res = Res::of(vec![
+            Object::from(dict! { "Next" => Object::reference(1) }),
+            stream(b"refused"),
+            stream(b"after"),
+        ])
+        .unwrap();
+        let mut store = Deflating {
+            deflated: refusing,
+            ..Deflating::new(&mut doc, Deflate::DEFAULT)
+        };
+        let first = res.object_in(&mut store, &mut written);
+        let after = store.add(stream(b"put after"));
+        assert_eq!(written.get(&res), Some(&first));
+        let failed = store.finish(&mut written).unwrap_err();
+        assert!(matches!(failed, write::Error::Unencodable(_)), "{failed:?}");
+        assert_eq!(written.len(), 1);
+        assert_eq!(written.get(&before), Some(&earlier));
+        let put: Vec<ObjectId> = doc.objects().map(|(id, _)| id).collect();
+        assert_eq!(put, [earlier, first]);
+        assert!(doc.lookup(after).unwrap().is_none());
+        // Asked again, it's written whole at new numbers.
+        let again = resource(&mut doc, &mut written, &res, Deflate::DEFAULT).unwrap();
+        assert!(again.number > after.number);
+        assert_eq!(doc.objects().count(), 5);
+    }
+
+    /// One page in a document as this crate makes one, its pages placed:
+    /// pdf-structure's document, and the number of the page's dictionary.
+    fn one_page() -> (Document, ObjectId) {
+        let mut doc = crate::Document::new();
+        doc.add_page(crate::Rect::LETTER);
+        let page = doc.page_ids().unwrap()[0].unwrap();
+        (doc.structure().clone(), page)
+    }
+
+    /// The object `doc`'s catalog is: the end of `/Root`'s chain of
+    /// references, as [`Document::catalog_mut`] changes it.
+    #[cfg(feature = "text-layout")]
+    fn catalog(doc: &Document) -> ObjectId {
+        let root = doc.trailer().dict().get(b"Root").unwrap();
+        doc.dereference(root).unwrap().0.unwrap()
+    }
+
+    /// That `ours` and `theirs` are the same document: each object, then the
+    /// whole, so a difference names the first object it's in.
+    fn same(ours: &Document, theirs: &Document, label: &str) {
+        let ids = |doc: &Document| doc.objects().map(|(id, _)| id).collect::<Vec<_>>();
+        assert_eq!(ids(ours), ids(theirs), "{label}");
+        for ((id, a), (_, b)) in ours.objects().zip(theirs.objects()) {
+            assert_eq!(a, b, "{label}: {id}");
+        }
+        assert!(ours == theirs, "{label}");
+    }
+
+    /// The numbers of the objects `doc` holds.
+    fn held(doc: &Document) -> Vec<ObjectId> {
+        doc.objects().map(|(id, _)| id).collect()
+    }
+
+    /// Each stream `doc` holds at a number `before` doesn't, deflated as the
+    /// deflating store deflates a stream it puts at a number it reserved.
+    fn deflate_new(doc: &mut Document, before: &[ObjectId]) {
+        for id in held(doc) {
+            if before.contains(&id) {
+                continue;
+            }
+            if let Some(stream) = doc.get_mut(id).and_then(Object::as_stream_mut) {
+                deflated(stream, Deflate::DEFAULT).unwrap();
+            }
+        }
+    }
+
+    /// `doc` with each of `built` added twice, once by [`annotate`] onto the
+    /// page `given` names, and once by pdf-forms' `register` and pdf-annots'
+    /// `BuiltAnnot::apply` into the document itself, onto `page`, the object
+    /// that holds the page's dictionary, each new stream then deflated: the
+    /// same objects at the same numbers, the same numbers given, and the same
+    /// cache.
+    #[cfg(feature = "text-layout")]
+    fn added_both_ways(
+        doc: &Document,
+        given: ObjectId,
+        page: ObjectId,
+        built: &[&dyn Fn() -> pdf_annots::BuiltAnnot],
+    ) {
+        let (mut ours, mut theirs) = (doc.clone(), doc.clone());
+        let (mut ours_written, mut theirs_written) = (HashMap::new(), HashMap::new());
+        for _ in 0..2 {
+            for built in built {
+                let budget = &mut Budget::default();
+                let a = annotate(
+                    &mut ours,
+                    &mut ours_written,
+                    given,
+                    built(),
+                    Deflate::DEFAULT,
+                    budget,
+                );
+                let before = held(&theirs);
+                let mut annot = built();
+                let budget = &mut Budget::default();
+                if annot.da_font.is_some() {
+                    let catalog = catalog(&theirs);
+                    let written = &mut theirs_written;
+                    default_resources::register(&mut theirs, catalog, &mut annot, written, budget)
+                        .unwrap();
+                }
+                let b = annot.apply(&mut theirs, page, &mut theirs_written).unwrap();
+                deflate_new(&mut theirs, &before);
+                assert_eq!(a.unwrap(), b);
+            }
+        }
+        assert_eq!(ours_written, theirs_written);
+        same(&ours, &theirs, &format!("added to {given}"));
+    }
+
+    /// [`add_annot`] writes what pdf-forms' `register` and pdf-annots'
+    /// `BuiltAnnot::apply` write, each new stream deflated, onto the object
+    /// that holds the page's dictionary, given by its own number or by one
+    /// that holds a reference to it: for a note, a free text in Helvetica,
+    /// one in a font of two objects, a redaction in Times, and a link, each
+    /// added twice, onto a page whose `/Annots` is none, an array, or an
+    /// array by reference, in a document with no form, or whose form, its
+    /// default resources and their fonts are held in their entries or by
+    /// reference.
+    #[cfg(feature = "text-layout")]
+    #[test]
+    fn add_annot_writes_what_the_applies_write_each_new_stream_deflated() {
+        use pdf_annots::{
+            AnnotColor, BuiltAnnot, PaintStyle, QuadPoints, Quadding, RedactMark, TextIcon,
+        };
+        use pdf_content_streams::Color;
+
+        use crate::Rect;
+
+        let rect = Rect::new(72.0, 500.0, 372.0, 560.0);
+        let style = PaintStyle::default();
+        let da = DefaultAppearance::new("Helv", 12.0, Some(Color::Gray(0.0)));
+        let of_objects = || {
+            Res::of(vec![
+                Object::from(dict! {
+                    "Type" => Object::name("Font"),
+                    "Subtype" => Object::name("Type1"),
+                    "BaseFont" => Object::name("Helvetica"),
+                    "Encoding" => Object::reference(1),
+                }),
+                Object::from(dict! { "Type" => Object::name("Encoding") }),
+            ])
+            .unwrap()
+        };
+        let regions = [QuadPoints::from_rect(Rect::new(72.0, 700.0, 272.0, 720.0))];
+        let mark = RedactMark::new()
+            .with_quads(&regions)
+            .with_interior_color(AnnotColor::Gray(0.0))
+            .with_overlay_text("Ag");
+        let times = Res::dict(Std14::TimesRoman.dict()).unwrap();
+        let note = || BuiltAnnot::text_note(rect, "note", TextIcon::Note, AnnotColor::Gray(0.0));
+        let free = || BuiltAnnot::free_text(rect, "text", &da, Quadding::Left, &style);
+        let helv = || {
+            let font = of_objects();
+            BuiltAnnot::free_text_with_font(
+                rect,
+                "Helv",
+                &da,
+                Quadding::Left,
+                &style,
+                font,
+                &Std14::Helvetica,
+            )
+            .unwrap()
+        };
+        let redaction = || {
+            BuiltAnnot::redact_with_font(
+                mark.bounds().unwrap(),
+                &mark,
+                times.clone(),
+                &Std14::TimesRoman,
+            )
+            .unwrap()
+        };
+        let link = || BuiltAnnot::link_uri(rect, "https://example.com/");
+        let built: [&dyn Fn() -> BuiltAnnot; 5] = [&note, &free, &helv, &redaction, &link];
+
+        for held in 0..5 {
+            let (mut doc, page) = one_page();
+            let helvetica = doc.add(Std14::Helvetica.dict());
+            let zapf = doc.add(Std14::ZapfDingbats.dict());
+            let mut form = dict! {
+                "Fields" => Vec::<Object>::new(),
+                "DA" => Object::text("/Helv 0 Tf 0 g"),
+            };
+            match held {
+                1 | 3 => form.set("DR", dict! { "Font" => dict! { "Helv" => helvetica } }),
+                2 => {
+                    let fonts = dict! { "Helv" => helvetica, "Helv1" => zapf };
+                    form.set("DR", doc.add(dict! { "Font" => fonts }));
+                }
+                _ => {
+                    let fonts = dict! {
+                        "Helv" => helvetica, "Helv1" => Object::null(), "Helv2" => zapf,
+                    };
+                    let fonts = doc.add(fonts);
+                    form.set("DR", doc.add(dict! { "Font" => fonts }));
+                }
+            }
+            if held > 0 {
+                let form = match held {
+                    3 | 4 => Object::from(doc.add(form)),
+                    _ => Object::from(form),
+                };
+                doc.catalog_mut().unwrap().set("AcroForm", form);
+            }
+            // The page's annotations: none, an array, or an array another
+            // page might share, by reference.
+            let annot = doc.add(dict! { "Subtype" => Object::name("Text") });
+            match held {
+                1 => doc
+                    .get_dict_mut(page)
+                    .unwrap()
+                    .set("Annots", vec![Object::from(annot)]),
+                2 => {
+                    let shared = doc.add(vec![Object::from(annot)]);
+                    doc.get_dict_mut(page).unwrap().set("Annots", shared);
+                }
+                _ => {}
+            }
+            let alias = doc.add(Object::from(page));
+            for given in [page, alias] {
+                added_both_ways(&doc, given, page, &built);
+            }
+        }
+    }
+
+    /// [`flatten_page`] writes what pdf-annots' `FlattenPlan::apply` writes
+    /// of the plan it gives, each new stream deflated, onto the object that
+    /// holds the page's dictionary, given by its own number or by one that
+    /// holds a reference to it: for a page whose content is none, a stream,
+    /// an array, or an array by reference, whose resources are its own, by
+    /// reference, or inherited, whose annotations are by reference, and one
+    /// whose dictionary is a stream's, its data kept as it was, under each of
+    /// the options the tests flatten by.
+    #[test]
+    fn flatten_page_writes_what_the_flattening_apply_writes_each_new_stream_deflated() {
+        use pdf_annots::{
+            AnnotColor, BuiltAnnot, FlattenOpts, FlattenTarget, PaintStyle, QuadPoints, Quadding,
+            RedactMark, ShapeKind,
+        };
+        use pdf_content_streams::Color;
+
+        use crate::Rect;
+
+        let rect = Rect::new(72.0, 500.0, 372.0, 560.0);
+        let style = PaintStyle::new(Some(AnnotColor::Gray(0.0)), None);
+        let da = DefaultAppearance::new("Helv", 12.0, Some(Color::Gray(0.0)));
+        let regions = [QuadPoints::from_rect(Rect::new(72.0, 700.0, 272.0, 720.0))];
+        let mark = RedactMark::new().with_quads(&regions);
+        let opts = [
+            FlattenOpts::default(),
+            FlattenOpts::default().with_redactions(true),
+            FlattenOpts::for_target(FlattenTarget::Print),
+        ];
+        for shape in 0..6 {
+            let (mut doc, page) = one_page();
+            let mut written = HashMap::new();
+            for built in [
+                BuiltAnnot::shape(ShapeKind::Square, rect, &style),
+                BuiltAnnot::free_text(rect, "text", &da, Quadding::Left, &style),
+                BuiltAnnot::redact_mark(mark.bounds().unwrap(), &mark),
+                BuiltAnnot::link_uri(rect, "https://example.com/"),
+            ] {
+                let budget = &mut Budget::default();
+                annotate(
+                    &mut doc,
+                    &mut written,
+                    page,
+                    built,
+                    Deflate::DEFAULT,
+                    budget,
+                )
+                .unwrap();
+            }
+            let content = doc.add(Stream::new(Dict::new(), b"0 g 0 0 10 10 re f".to_vec()));
+            let more = doc.add(Stream::new(Dict::new(), b"1 g".to_vec()));
+            let page_dict = doc.get_dict_mut(page).unwrap();
+            let resources = page_dict.remove(b"Resources");
+            let annots = page_dict.remove(b"Annots").unwrap();
+            match shape {
+                // No content; its resources its own; its annotations by
+                // reference.
+                0 => {
+                    page_dict.remove(b"Contents");
+                    page_dict.set(
+                        "Resources",
+                        dict! { "XObject" => dict! { "Fm0" => content } },
+                    );
+                    let annots = doc.add(annots);
+                    doc.get_dict_mut(page).unwrap().set("Annots", annots);
+                }
+                // A stream by reference; its resources by reference.
+                1 => {
+                    page_dict.set("Contents", content);
+                    page_dict.set("Annots", annots);
+                    let resources = doc.add(resources.unwrap_or_else(|| Object::from(Dict::new())));
+                    doc.get_dict_mut(page).unwrap().set("Resources", resources);
+                }
+                // An array; its resources inherited from its parent.
+                2 => {
+                    page_dict.set("Contents", vec![Object::from(content), Object::from(more)]);
+                    page_dict.set("Annots", annots);
+                    let parent = page_dict
+                        .get(b"Parent")
+                        .and_then(Object::as_reference)
+                        .unwrap();
+                    let resources = dict! { "XObject" => dict! { "Fm0" => content } };
+                    doc.get_dict_mut(parent)
+                        .unwrap()
+                        .set("Resources", resources);
+                }
+                // An array by reference, and a direct stream in it.
+                3 => {
+                    page_dict.set("Annots", annots);
+                    let direct = Object::from(Stream::new(Dict::new(), b"0 G".to_vec()));
+                    let array = doc.add(vec![Object::from(content), direct]);
+                    doc.get_dict_mut(page).unwrap().set("Contents", array);
+                }
+                // The page's own, as this crate made it; and the same, its
+                // dictionary a stream's, whose data no flattening deflates.
+                _ => {
+                    page_dict.set("Annots", annots);
+                    if let Some(resources) = resources {
+                        page_dict.set("Resources", resources);
+                    }
+                    if shape == 5 {
+                        let dict = page_dict.clone();
+                        doc.set(page, Stream::new(dict, b"% a page's own data".to_vec()));
+                    }
+                }
+            }
+            let alias = doc.add(Object::from(page));
+            for (opts, given) in opts
+                .into_iter()
+                .flat_map(|opts| [(opts, page), (opts, alias)])
+            {
+                let label = format!("{shape} {opts:?} {given}");
+                let (mut ours, mut theirs) = (doc.clone(), doc.clone());
+                let budget = &mut Budget::default();
+                let plan = flatten_page(&mut ours, given, opts, Deflate::DEFAULT, budget).unwrap();
+                let rules = theirs.rules();
+                let made = {
+                    let page_dict = theirs.get_dict(page).unwrap();
+                    let res = pages::inherited(&theirs, page_dict, Inheritable::Resources, rules);
+                    let res = res.unwrap().map(|res| res.written);
+                    let budget = &mut Budget::default();
+                    pdf_annots::plan_flatten(
+                        &theirs,
+                        page_dict,
+                        Some(given),
+                        res,
+                        rules,
+                        opts,
+                        budget,
+                    )
+                    .unwrap()
+                };
+                assert_eq!(made, plan, "{label}");
+                assert!(plan.changed(), "{label}");
+                let before = held(&theirs);
+                made.apply(&mut theirs, page, rules).unwrap();
+                deflate_new(&mut theirs, &before);
+                same(&ours, &theirs, &label);
+                if shape == 5 {
+                    let page = ours.lookup(page).unwrap().unwrap().as_stream().unwrap();
+                    assert_eq!(page.data, Data::Bytes(b"% a page's own data".to_vec()));
+                }
+            }
+        }
+    }
 }

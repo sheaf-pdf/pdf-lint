@@ -27,6 +27,9 @@
 //!   functions and converts colors across device, CIE (`CalGray`, `CalRGB`, `Lab`), `Indexed`,
 //!   `Separation`, `DeviceN`, and (with the optional `icc` Cargo feature) `ICCBased` /
 //!   `/OutputIntents` profiles to sRGB under both `Rules::Iso` and `Rules::Pdfium`.
+//! - **A document's output intent ([`output_intent`](fn@output_intent), [`OutputIntent`]):** Reads
+//!   the profile a catalog's `/OutputIntents` give to draw device colors through, the first of its
+//!   first [`OUTPUT_INTENTS`] entries whose profile decodes, with the profiles it passed over.
 //! - **Resource bounds (the call's [`Budget`](pdf_objects::limits::Budget), and constants):**
 //!   Each object looked up is a unit of the budget's work, and each lookup table, sample table
 //!   and function kept is charged its bytes to its memory; a profile's or a function's stream is
@@ -50,6 +53,7 @@ pub use fault::{Fault, FaultKind};
 pub use function::{Function, FunctionKind};
 pub use intent::RenderingIntent;
 pub use limits::{OUTPUT_INTENTS, POSTSCRIPT_OPS, POSTSCRIPT_STACK, SPACE_DEPTH};
+pub use output_intent::{OutputIntent, output_intent};
 pub use resources::{Components, Iter, Named, Spaces};
 pub use space::{
     Attributes, Cie, Colorant, ColorantSpace, Colorants, DeviceN, Family, Icc, Indexed, Lookup,
@@ -69,6 +73,7 @@ mod hygiene;
 mod intent;
 mod kinds;
 mod limits;
+mod output_intent;
 mod resources;
 mod space;
 mod walk;

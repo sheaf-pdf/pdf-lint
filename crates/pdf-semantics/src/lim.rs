@@ -118,6 +118,17 @@ pub(crate) fn pages<'o, R: Resolve<'o>, S: Sink<Fault> + ?Sized>(
     pages::pages_under(objects, catalog, rules, &lim.caps(), sink)
 }
 
+/// [`pages::inherited`] under `lim`.
+pub(crate) fn inherited<'o, R: Resolve<'o>>(
+    objects: R,
+    page: &'o Dict,
+    attribute: pages::Inheritable,
+    rules: Rules,
+    lim: &Lim,
+) -> Result<Option<pages::Attribute<'o>>, pages::Error> {
+    pages::inherited_under(objects, page, attribute, rules, &lim.caps())
+}
+
 /// [`pages::counted`] under `lim`.
 #[cfg(test)]
 pub(crate) fn counted<'o, R: Resolve<'o>>(

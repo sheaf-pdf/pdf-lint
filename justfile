@@ -687,9 +687,10 @@ forms-package: (_package "pdf-forms" "pdf-objects" "pdf-color" "pdf-content-stre
 raster-package: (_package "pdf-raster" "pdf-objects" "pdf-color" "pdf-images" "pdf-content-streams" "pdf-semantics" "pdf-fonts" "pdf-gfx" "pdf-annots" "pdf-forms" "pdf-filters")
 
 # Package pdf-linearize as a publish would, pdf-objects, pdf-crypt,
-# pdf-structure, pdf-semantics and pdf-filters beside it while the versions it
-# and they name aren't published; `_package` says what's checked.
-linearize-package: (_package "pdf-linearize" "pdf-objects" "pdf-crypt" "pdf-structure" "pdf-semantics" "pdf-filters")
+# pdf-structure, pdf-semantics, pdf-color, pdf-content-streams and pdf-filters
+# beside it while the versions it and they name aren't published; `_package`
+# says what's checked.
+linearize-package: (_package "pdf-linearize" "pdf-objects" "pdf-crypt" "pdf-structure" "pdf-semantics" "pdf-color" "pdf-content-streams" "pdf-filters")
 
 # Package pdfs as a publish would, pdf-objects, pdf-crypt, pdf-color,
 # pdf-images, pdf-filters, pdf-structure, pdf-content-streams,

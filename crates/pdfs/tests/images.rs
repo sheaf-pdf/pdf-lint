@@ -278,3 +278,110 @@ fn output_intents_are_looked_through_as_far_as_output_intents() {
     ));
     assert_eq!(decode(last).unwrap(), Some([128, 128, 128, 255]));
 }
+
+/// An output intent's profile is decoded within what the call's budget
+/// allows one stream as it stands, and charged to its memory while the image
+/// is decoded with it, given back when the call returns: the image's data is
+/// asked for within what the profile leaves. A profile past what the budget
+/// has left is gone without, unsaid, and the image decoded without it.
+#[test]
+fn an_output_intents_profile_is_charged_while_the_image_is_decoded() {
+    use std::cell::RefCell;
+    use std::collections::BTreeMap;
+
+    use pdfs::pdf_objects::limits::Bounds;
+    use pdfs::pdf_objects::{Unreadable, Why, WithStreams, dict};
+    use pdfs::pdf_semantics::pages::pages;
+
+    const PROFILE: usize = 1 << 12;
+    let (image, profile) = (ObjectId::new(4, 0), ObjectId::new(5, 0));
+    let catalog = dict! {
+        "Type" => Object::name("Catalog"),
+        "Pages" => Object::reference(2),
+        "OutputIntents" => vec![Object::from(dict! {
+            "S" => Object::name("GTS_PDFA1"),
+            "DestOutputProfile" => Object::reference(5),
+        })],
+    };
+    let objects = BTreeMap::from([
+        (
+            ObjectId::new(2, 0),
+            Object::from(dict! {
+                "Type" => Object::name("Pages"),
+                "Kids" => vec![Object::reference(3)],
+                "Count" => 1,
+            }),
+        ),
+        (
+            ObjectId::new(3, 0),
+            Object::from(
+                dict! { "Type" => Object::name("Page"), "Parent" => Object::reference(2) },
+            ),
+        ),
+        (
+            image,
+            Object::from(Stream::new(
+                dict! {
+                    "Type" => Object::name("XObject"),
+                    "Subtype" => Object::name("Image"),
+                    "Width" => 1,
+                    "Height" => 1,
+                    "ColorSpace" => Object::name("DeviceGray"),
+                    "BitsPerComponent" => 8,
+                },
+                vec![0x80],
+            )),
+        ),
+        (
+            profile,
+            Object::from(Stream::new(dict! { "N" => 1 }, vec![0; PROFILE])),
+        ),
+    ]);
+    // Each stream asked for, and the limit it was asked within.
+    let asked = RefCell::new(Vec::new());
+    let provider = WithStreams::new(&objects, |id, limit| {
+        asked.borrow_mut().push((id, limit));
+        match id == image {
+            true => Ok(vec![0x80]),
+            false if limit < PROFILE => Err(Unreadable::new(id, Why::Limit, "past the limit")),
+            false => Ok(vec![0; PROFILE]),
+        }
+    });
+    let table = pages(provider, &catalog, Rules::Iso, &mut ()).unwrap();
+    let page = table.get(0).unwrap();
+    let decode = |memory: usize| {
+        asked.borrow_mut().clear();
+        let mut budget = Bounds::DEFAULT.with_memory(memory).budget();
+        let decoded = pdfs::page::decode_image(
+            provider,
+            Some(&catalog),
+            page,
+            image,
+            Rules::Iso,
+            &mut budget,
+        );
+        let pixel = decoded.unwrap().pixel(0, 0);
+        let first = asked.borrow().first().copied();
+        let most = (asked.borrow().iter())
+            .filter(|(id, _)| *id == image)
+            .map(|(_, limit)| *limit)
+            .max();
+        (pixel, first, most, budget.memory_used())
+    };
+    let memory = 1 << 20;
+    let (pixel, first, most, with) = decode(memory);
+    assert_eq!(pixel, Some([128, 128, 128, 255]));
+    // The profile first, within the memory, which is less than `stream_bytes`.
+    assert_eq!(first, Some((profile, memory)));
+    assert!(
+        most.is_some_and(|most| most <= memory - PROFILE),
+        "{most:?}"
+    );
+    // Past what the budget has left, the profile is gone without.
+    let (pixel, first, most, without) = decode(PROFILE - 1);
+    assert_eq!(pixel, Some([128, 128, 128, 255]));
+    assert_eq!(first, Some((profile, PROFILE - 1)));
+    assert!(most.is_some_and(|most| most < PROFILE), "{most:?}");
+    // What's left charged is the image's alone, the profile's given back.
+    assert_eq!(with, without);
+}

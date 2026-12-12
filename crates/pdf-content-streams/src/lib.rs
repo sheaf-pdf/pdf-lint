@@ -17,15 +17,19 @@
 //!   `image-ends` feature ([`CodedEnds`]), and expands inline key/value abbreviations into
 //!   a standard dictionary ([`InlineImage::to_dict`], [`expand_inline_key`],
 //!   [`expand_inline_value`]).
-//! - **Multi-stream pages ([`Join`], [`Concat`]):** Joins a page's `/Contents` streams
-//!   ([`Join::push_from`], [`Join::push_contents`]) while mapping spans back to individual streams
-//!   ([`Pos`], [`SpanAcross`]) and recording undecodable streams ([`Concat::undecoded`]).
+//! - **Multi-stream pages ([`Join`], [`Concat`], [`contents`](fn@contents)):** Joins a page's
+//!   `/Contents` streams ([`Join::push_from`], [`Join::push_contents`]) while mapping spans back
+//!   to individual streams ([`Pos`], [`SpanAcross`]) and recording undecodable streams
+//!   ([`Concat::undecoded`]); [`contents`](fn@contents) lists the streams a `/Contents` names,
+//!   decoding none, for a reader that joins them itself or wants their numbers alone.
 //! - **Page analysis ([`balance`](fn@balance), [`marked`](fn@marked), [`names_used`], [`kept`]):**
 //!   Analyzes `q`/`Q` balance, marked-content sequences, and referenced resource names.
 //! - **Writing & splicing ([`ContentWriter`], [`splice`](fn@splice), [`splice_each`], [`without_keys`]):**
 //!   Writes content streams with collision-free deferred resource naming ([`Res`], [`Reserved`]),
-//!   and removes byte ranges from existing streams only when downstream graphics state is
-//!   unaffected.
+//!   writes each resource into a pdf-objects object store once a file ([`Res::object_in`]) and
+//!   binds what content draws with into its `/Resources` ([`ResourceNeeds::bound`],
+//!   [`ResourceNeeds::bind`]), and removes byte ranges from existing streams only when downstream
+//!   graphics state is unaffected.
 //!
 //! Every pass spends the call's [`Budget`](pdf_objects::limits::Budget), from pdf-objects'
 //! [`Bounds`](pdf_objects::limits::Bounds), and stops at the crate's constants ([`OPERANDS`],
@@ -129,6 +133,7 @@ mod res;
 mod scan;
 mod splice;
 mod state;
+mod store;
 mod tokens;
 mod unprinted;
 mod write;
@@ -151,10 +156,11 @@ pub use names::{Kept, NameSet, ResKind, kept, names_used};
 pub use operand::{Elements, Operand, name, object};
 pub use operations::{Operation, Operations, operations};
 pub use operator::{Category, FillRule, Operands, Operator, Operators, Paint, Type};
-pub use page::{Concat, Join, Pos, Pushed, SpanAcross, TooLarge};
+pub use page::{Concat, Contents, Join, Pos, Pushed, SpanAcross, TooLarge, contents};
 pub use res::{Res, ResBody, ResError, ResId, Unheld};
 pub use splice::{Rewrite, SpliceError, Spliced, splice, splice_each, without_keys};
 pub use state::State;
+pub use store::renumber_placeholders;
 pub use tokens::{Tok, Tokens, tokens};
 pub use write::{
     Blend, Color, ContentWriter, GState, LineCap, LineJoin, Need, Reserved, ResourceNeeds,

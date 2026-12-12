@@ -7,8 +7,9 @@
 //! actions, and what lexing its `/DA` keeps. Past what's left, the read is
 //! refused ([`Error::Budget`](crate::Error::Budget)). A reference is followed
 //! as far as pdf-objects' `HOPS`, an action chain as far as pdf-semantics'
-//! `ACTION_CHAIN`, a destination name tree as deep as its `TREE_DEPTH`, and a
-//! reply chain as far as [`REPLY_DEPTH`].
+//! `ACTION_CHAIN`, a destination name tree as deep as its `TREE_DEPTH`, a
+//! page's `/Parent` chain as far as its `PAGE_DEPTH`, and a reply chain as
+//! far as [`REPLY_DEPTH`].
 
 /// How many `/IRT` hops a reply's thread is followed to its root: 256 (kind 4,
 /// as `pdf_objects::limits` has the kinds). A chain that runs on past it, or
@@ -24,6 +25,9 @@ pub enum Cap {
     ActionChain,
     /// The `/Names/Dests` tree was past `pdf-semantics`' `TREE_DEPTH`.
     DestTree,
+    /// A page's `/Parent` chain had more nodes than `pdf-semantics`'
+    /// `PAGE_DEPTH`, climbed for the resources it inherits.
+    PageDepth,
 }
 
 impl std::fmt::Display for Cap {
@@ -31,6 +35,7 @@ impl std::fmt::Display for Cap {
         match self {
             Cap::ActionChain => f.write_str("chained actions"),
             Cap::DestTree => f.write_str("destination name-tree depth"),
+            Cap::PageDepth => f.write_str("page tree depth"),
         }
     }
 }

@@ -63,6 +63,12 @@
 //!   [`Budget`]) beside the family-wide constants ([`limits::HOPS`], [`limits::WORK_BYTES`]),
 //!   zero-cost-when-disabled fault sinks ([`fault::Sink`], [`fault::Place`],
 //!   [`fault::quote`]), and an error written with each of its sources ([`chain`]).
+//! - **Object stores ([`store`]):** where a writer puts the objects it makes and changes, value
+//!   by value ([`store::ObjectStore`]: read an object, put a whole object back, reserve a
+//!   number), with no I/O, no reading rules and no budget, so copy-on-write, transactional, and
+//!   undo-history object stores implement it alike; read as a resolver through
+//!   [`store::Stored`], and over any resolver, its puts never written into it, as
+//!   [`store::Overlay`].
 
 use std::collections::{BTreeMap, HashMap};
 use std::hash::BuildHasher;
@@ -80,6 +86,7 @@ pub mod limits;
 pub mod object;
 pub mod parse;
 pub mod serialize;
+pub mod store;
 pub mod streams;
 pub mod text;
 pub mod version;

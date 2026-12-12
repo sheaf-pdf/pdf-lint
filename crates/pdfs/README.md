@@ -153,6 +153,8 @@ let texts: Vec<String> = (pages.iter())
 assert_eq!(texts, ["First", "Second"]);
 ```
 
+A `Document` is also an object store of its objects ([pdf-objects](https://crates.io/crates/pdf-objects)' `ObjectStore`), so a plan of [pdf-annots](https://crates.io/crates/pdf-annots)' or [pdf-forms](https://crates.io/crates/pdf-forms)' is written into it by the crate that made it: `BuiltAnnot::apply`, `FlattenPlan::apply` and `default_resources::register` put what they write as given, where `Document::add_annot` and `Document::flatten_page`, which write through the same calls, deflate each new stream. A page added is in it once `Document::page_ids` or a save has placed it.
+
 `save_update(path)` verifies file identity before appending so it will never corrupt a file modified since it was opened. Full saves refuse to overwrite the same file handle a positional `pdfs::open` is actively reading; to overwrite a file in place, load it into memory first with `pdfs::from_bytes(std::fs::read(path)?)`.
 
 ## Rendering Pages and Extracting Images

@@ -14,10 +14,13 @@
 //! ([`Join::push_from`]), a page's `/Contents` whole as PDFium reads it
 //! ([`Join::push_contents`]). A stream whose data doesn't decode for the
 //! file's own reason may be joined as one of no data, and said
-//! ([`Join::push_or_empty`], [`Concat::undecoded`]).
+//! ([`Join::push_or_empty`], [`Concat::undecoded`]). Which streams a
+//! page's `/Contents` names, with nothing decoded, is [`contents`]'s to
+//! say: the list the join is made from.
 
 use std::borrow::Cow;
 use std::fmt;
+use std::iter::FusedIterator;
 use std::ops::Range;
 
 use pdf_objects::limits::{Bounds, Budget};
@@ -324,6 +327,34 @@ impl Join {
         }
     }
 
+    /// None yet, within what `budget` allows one stream as it stands
+    /// ([`Budget::stream_limit`]: its `stream_bytes`, or what's left of its
+    /// memory where that's less), and under 4 GiB, as [`Join::new`] is. The
+    /// join charges the budget nothing: what reads the joined bytes charges
+    /// what it keeps of them.
+    ///
+    /// ```
+    /// use pdf_content_streams::pdf_objects::limits::Bounds;
+    /// use pdf_content_streams::Join;
+    ///
+    /// let mut budget = Bounds::DEFAULT.with_stream_bytes(64).with_memory(16).budget();
+    /// assert_eq!(Join::for_budget(&budget).room(), 16);
+    /// budget.charge_memory(10).unwrap();
+    /// let mut join = Join::for_budget(&budget);
+    /// assert_eq!(join.room(), 6);
+    /// join.push(b"q Q").unwrap();
+    /// assert!(join.push(b"0 g").is_err());
+    /// ```
+    #[must_use]
+    pub fn for_budget(budget: &Budget) -> Join {
+        Join {
+            bytes: Vec::new(),
+            starts: Vec::new(),
+            cap: budget.stream_limit().min(PLACES),
+            undecoded: Vec::new(),
+        }
+    }
+
     fn uncapped() -> Join {
         Join {
             bytes: Vec::new(),
@@ -514,13 +545,49 @@ impl Join {
         id: ObjectId,
     ) -> Result<(), Pushed<Unreadable>> {
         match self.push_from(streams, id) {
-            Err(Pushed::Decode(e)) if e.goes_without() => {
-                self.push(&[]).map_err(Pushed::TooLarge)?;
-                self.undecoded.push(e);
-                Ok(())
-            }
+            Err(Pushed::Decode(e)) => self.push_without(e),
             pushed => pushed,
         }
+    }
+
+    /// A stream of no data in place of one that doesn't read for the file's
+    /// own reason, damaged or through filters the reader doesn't take
+    /// ([`Unreadable::goes_without`]), and why kept
+    /// ([`Concat::undecoded`]), as [`Join::push_or_empty`] keeps a stream
+    /// whose data doesn't decode so: for a reader of [`contents`] that goes
+    /// without an element whose own object doesn't read so, an object in an
+    /// object stream through a filter it doesn't take, as it goes without a
+    /// stream's data.
+    ///
+    /// ```
+    /// use pdf_content_streams::pdf_objects::limits::Bounds;
+    /// use pdf_content_streams::pdf_objects::{ObjectId, Unreadable, Why};
+    /// use pdf_content_streams::{Join, Pushed};
+    ///
+    /// let mut join = Join::new(&Bounds::DEFAULT);
+    /// join.push(b"0 0 m").unwrap();
+    /// let filtered = Unreadable::new(ObjectId::new(5, 0), Why::Filter, "its object stream isn't read");
+    /// join.push_without(filtered).unwrap();
+    /// // A reason that's the caller's is given back.
+    /// let locked = Unreadable::new(ObjectId::new(6, 0), Why::Locked, "no password");
+    /// assert!(matches!(join.push_without(locked), Err(Pushed::Decode(e)) if e.why == Why::Locked));
+    /// let page = join.finish();
+    /// assert_eq!((page.bytes(), page.stream_count()), (&b"0 0 m "[..], 2));
+    /// assert_eq!(page.undecoded()[0].id, ObjectId::new(5, 0));
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`Pushed::Decode`] with `unreadable` where it doesn't read for the
+    /// reader's own reason, nothing pushed; [`Pushed::TooLarge`] where the
+    /// space before the stream of no data is past the cap.
+    pub fn push_without(&mut self, unreadable: Unreadable) -> Result<(), Pushed<Unreadable>> {
+        if !unreadable.goes_without() {
+            return Err(Pushed::Decode(unreadable));
+        }
+        self.push(&[]).map_err(Pushed::TooLarge)?;
+        self.undecoded.push(unreadable);
+        Ok(())
     }
 
     /// A page's `/Contents` added, as PDFium reads it, as of chromium/8152:
@@ -533,11 +600,11 @@ impl Join {
     /// elements are added in order (ISO 32000-2, 7.7.3.3), each a stream of
     /// the joined bytes, so a [`Pos`]'s stream is the element's index.
     ///
-    /// What isn't a stream is read as PDFium reads it. A reference is
-    /// followed once, as it names an object, so one that names another
-    /// reference names no stream. A `/Contents` that's neither a stream nor
-    /// an array adds nothing, nor does an empty array: the page has no
-    /// content. An element that's no stream, an array among them, adds an
+    /// The streams are the ones [`contents`] lists, and what isn't a stream
+    /// is read as PDFium reads it. A reference is followed once, as it names
+    /// an object, so one that names another reference names no stream. A
+    /// `/Contents` that's neither a stream nor an array adds nothing, nor does
+    /// an empty array: the page has no content. An element that's no stream, an array among them, adds an
     /// empty stream, its place kept. A reference to nothing is null, and so
     /// is one to an object that doesn't read for the file's own damage
     /// ([`Why::Damaged`]). A stream written in place, which only a document
@@ -576,43 +643,26 @@ impl Join {
     /// # Errors
     ///
     /// [`Pushed::Decode`] with the [`Unreadable`] `objects` give where
-    /// `/Contents` or an element doesn't read for the reader's own reason,
-    /// past a cap it reads under, behind a password or not given
-    /// ([`Why::Bounds`], [`Why::Capped`], [`Why::Locked`], [`Why::Source`]):
-    /// never read as no stream. And for each stream, what
-    /// [`Join::push_or_empty`] refuses. The streams added before it stay
-    /// joined.
+    /// `/Contents` or an element doesn't read for any reason but the file's
+    /// damage ([`Why::Damaged`]), as [`contents`] gives it: never read as no
+    /// stream. And for each stream, what [`Join::push_or_empty`] refuses. The
+    /// streams added before it stay joined.
     ///
     /// [`Why::Damaged`]: pdf_objects::Why::Damaged
-    /// [`Why::Bounds`]: pdf_objects::Why::Bounds
-    /// [`Why::Capped`]: pdf_objects::Why::Capped
-    /// [`Why::Locked`]: pdf_objects::Why::Locked
-    /// [`Why::Source`]: pdf_objects::Why::Source
     pub fn push_contents<'o, O: Resolve<'o> + Streams>(
         &mut self,
         objects: O,
         contents: &'o Object,
     ) -> Result<(), Pushed<Unreadable>> {
-        let Some((contents, id)) = named(&objects, contents)? else {
-            return Ok(());
-        };
-        match (contents.value(), id) {
-            (Value::Stream(_), Some(id)) => self.push_or_empty(&objects, id),
-            (Value::Array(elements), _) => {
-                for element in elements {
-                    match named(&objects, element)? {
-                        Some((element, Some(id)))
-                            if matches!(element.value(), Value::Stream(_)) =>
-                        {
-                            self.push_or_empty(&objects, id)?;
-                        }
-                        _ => self.push(&[]).map_err(Pushed::TooLarge)?,
-                    }
-                }
-                Ok(())
+        // The list reads the objects alone, and the join their data.
+        let listed: &dyn Resolve<'o> = &objects;
+        for element in self::contents(listed, contents) {
+            match element.map_err(Pushed::Decode)? {
+                Some(id) => self.push_or_empty(&objects, id)?,
+                None => self.push(&[]).map_err(Pushed::TooLarge)?,
             }
-            _ => Ok(()),
         }
+        Ok(())
     }
 
     /// The streams joined.
@@ -648,11 +698,142 @@ impl Join {
 fn named<'o, O: Resolve<'o>>(
     objects: &O,
     value: &'o Object,
-) -> Result<Option<(&'o Object, Option<ObjectId>)>, Pushed<Unreadable>> {
+) -> Result<Option<(&'o Object, Option<ObjectId>)>, Unreadable> {
     let objects: &dyn Resolve<'o> = objects;
-    let reached = access::direct(objects, value).map_err(Pushed::Decode)?;
+    let reached = access::direct(objects, value)?;
     Ok(reached.map(|reached| (reached.object, reached.owner)))
 }
+
+/// The streams a page's `/Contents` names, in order, as PDFium reads it, as
+/// of chromium/8152: `contents` is its value as written in the page's
+/// dictionary, and `objects` give the file's objects. Nothing is decoded,
+/// and nothing kept: it's the list [`Join::push_contents`] joins, for a
+/// reader that joins the streams itself ([`Join::push_or_empty`]), or wants
+/// their numbers alone.
+///
+/// Each item is an element: the number of the stream it names, or none
+/// where it names no stream, which a join reads as an empty one, its place
+/// kept. A `/Contents` that's a stream is the one element; one that's
+/// neither a stream nor an array, or names nothing, has none, as an empty
+/// array has. A reference is followed once, a reference to nothing or to an
+/// object the file damaged ([`Why::Damaged`]) names no stream, and a stream
+/// written in place has no number, as [`Join::push_contents`] says of each.
+///
+/// An element that doesn't read for any reason but the file's damage, as the
+/// read triage has it ([`Unreadable::triage`]): past a limit, the reading's
+/// bounds or a cap, behind a password, through a filter the reader doesn't
+/// take, not given or detached ([`Why::Limit`], [`Why::Bounds`],
+/// [`Why::Capped`], [`Why::Locked`], [`Why::Filter`], [`Why::Source`],
+/// [`Why::Detached`]), is an `Err` item, never read as no stream, and the
+/// elements after it are still given: whether to stop there, or go without
+/// it ([`Join::push_without`]), is the caller's, as [`Join::push_contents`]
+/// stops. A `/Contents` that doesn't read so is one `Err` item, and the
+/// last.
+///
+/// The list is as long as the array is written, which the file's reading
+/// bounds: it has no cap of its own, tells no fault, and spends no budget.
+///
+/// ```
+/// use pdf_content_streams::pdf_objects::{Object, ObjectId, dict, resolve_fn};
+/// use pdf_content_streams::contents;
+///
+/// // Streams 4 and 5, and 6 a dictionary, which is no stream.
+/// let stream = Object::stream(dict! {});
+/// let other = Object::from(dict! { "A" => 1 });
+/// let objects = resolve_fn(|id: ObjectId| match id.number {
+///     4 | 5 => Some(&stream),
+///     6 => Some(&other),
+///     _ => None,
+/// });
+/// let written = Object::from(vec![Object::reference(4), Object::reference(6), Object::reference(5)]);
+/// let listed: Vec<_> = contents(&objects, &written).map(Result::unwrap).collect();
+/// assert_eq!(listed, [Some(ObjectId::new(4, 0)), None, Some(ObjectId::new(5, 0))]);
+/// ```
+///
+/// [`Why::Damaged`]: pdf_objects::Why::Damaged
+/// [`Why::Limit`]: pdf_objects::Why::Limit
+/// [`Why::Bounds`]: pdf_objects::Why::Bounds
+/// [`Why::Capped`]: pdf_objects::Why::Capped
+/// [`Why::Locked`]: pdf_objects::Why::Locked
+/// [`Why::Filter`]: pdf_objects::Why::Filter
+/// [`Why::Source`]: pdf_objects::Why::Source
+/// [`Why::Detached`]: pdf_objects::Why::Detached
+pub fn contents<'o, O: Resolve<'o>>(objects: O, contents: &'o Object) -> Contents<'o, O> {
+    let left = match named(&objects, contents) {
+        Err(unreadable) => Left::One(Some(Err(unreadable))),
+        Ok(Some((object, id))) => match (object.value(), id) {
+            (Value::Stream(_), Some(id)) => Left::One(Some(Ok(Some(id)))),
+            (Value::Array(elements), _) => Left::Elements(elements.iter()),
+            _ => Left::One(None),
+        },
+        Ok(None) => Left::One(None),
+    };
+    Contents { objects, left }
+}
+
+/// The elements of a page's `/Contents`, each the stream it names or none
+/// ([`contents`]).
+#[must_use = "an iterator reads nothing until it's asked"]
+pub struct Contents<'o, O> {
+    objects: O,
+    left: Left<'o>,
+}
+
+/// What's left of a page's `/Contents` to give.
+enum Left<'o> {
+    /// A `/Contents` that isn't an array: the stream it is, why it doesn't
+    /// read, or nothing.
+    One(Option<Result<Option<ObjectId>, Unreadable>>),
+    /// An array's elements, as written.
+    Elements(std::slice::Iter<'o, Object>),
+}
+
+impl Left<'_> {
+    /// How many elements are left to give.
+    fn len(&self) -> usize {
+        match self {
+            Left::One(one) => usize::from(one.is_some()),
+            Left::Elements(elements) => elements.len(),
+        }
+    }
+}
+
+impl<O> fmt::Debug for Contents<'_, O> {
+    /// How many elements are left to give; not the elements, an array as
+    /// long as the file wrote it, nor the resolver, which may be a whole
+    /// document.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Contents")
+            .field("left", &self.left.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl<'o, O: Resolve<'o>> Iterator for Contents<'o, O> {
+    type Item = Result<Option<ObjectId>, Unreadable>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        match &mut self.left {
+            Left::One(one) => one.take(),
+            Left::Elements(elements) => {
+                let (element, objects) = (elements.next()?, &self.objects);
+                // A stream written in place has no number.
+                Some(named(objects, element).map(|named| match named {
+                    Some((object, id)) if matches!(object.value(), Value::Stream(_)) => id,
+                    _ => None,
+                }))
+            }
+        }
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (self.left.len(), Some(self.left.len()))
+    }
+}
+
+impl<'o, O: Resolve<'o>> ExactSizeIterator for Contents<'o, O> {}
+
+impl<'o, O: Resolve<'o>> FusedIterator for Contents<'o, O> {}
 
 /// Streams joined past the call's [`stream_bytes`](Bounds::stream_bytes),
 /// or 4 GiB.

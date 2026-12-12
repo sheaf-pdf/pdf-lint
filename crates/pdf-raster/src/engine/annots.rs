@@ -211,7 +211,7 @@ where
     let Some(stream) = stream_obj.as_stream() else {
         return Ok(false);
     };
-    let data = match state.decoded_content(&objects, stream_id, 0) {
+    let data = match state.decoded_content(&objects, stream_id) {
         Ok(b) => b,
         Err(Decoded::Unreadable(e)) if e.goes_without() => {
             sink.fault(Place::new(Some(stream_id), None), Fault::SkippedStream);
