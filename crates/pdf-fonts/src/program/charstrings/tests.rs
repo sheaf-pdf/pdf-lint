@@ -7,7 +7,9 @@ use pdf_objects::limits::{Bounds, Budget};
 use skrifa::raw::ps::charstring::CommandSink;
 
 use super::super::keys::Keys;
-use super::super::{Drawn, Face, MAX_OUTLINE_COMMANDS, OutlineOutcome, PsRun};
+use super::super::{
+    Drawn, Face, MAX_OUTLINE_COMMANDS, OutlineOutcome, Points, PsRun, mul_fix, unit,
+};
 use super::*;
 use crate::fixture::{cff_program, cff_with, cid_cff_with, cs, heavy_cff_program};
 use crate::limits::Caps;
@@ -165,6 +167,70 @@ fn a_path_is_told_as_it_is_drawn_but_its_masks() {
 
 /// The adapter tells no more commands than it may: the first `left` are told, the
 /// rest aren't, and the drawing is over.
+/// A coordinate's whole units are FreeType's: the product of it and a 64th,
+/// as `mul_fix` rounds one, shifted down by 10. Held at every bit around
+/// each whole unit's edge and its rounding's, of every unit near zero and
+/// at the ends and of units spread between, and at the ends themselves.
+#[test]
+fn a_coordinate_s_whole_units_are_its_64th_rounded_and_cut_down() {
+    let units = (-600..=600_i64)
+        .chain((-0x8000..0x8000).step_by(61))
+        .chain([-0x8000, -0x7FFF, 0x7FFE, 0x7FFF]);
+    let mut held = 0;
+    for bits in units
+        .flat_map(|unit| (-70..=70).map(move |by| (unit << 16) + by))
+        .chain([i64::from(i32::MIN), i64::from(i32::MAX)])
+        .filter_map(|bits| i32::try_from(bits).ok())
+    {
+        let whole = (mul_fix(i64::from(bits), 0x400) >> 10) as i32;
+        assert_eq!(unit(Fixed::from_bits(bits)), whole, "{bits:#x}");
+        held += 1;
+    }
+    assert!(held > 300_000, "{held}");
+    assert_eq!(unit(Fixed::from_bits(31)), 0);
+    assert_eq!(unit(Fixed::from_bits(0xFFE0)), 1);
+    assert_eq!(unit(Fixed::from_bits(-0xFFDF)), -1);
+    assert_eq!(unit(Fixed::from_bits(-0xFFE0)), -1);
+    assert_eq!(unit(Fixed::from_bits(-0x1_0020)), -2);
+}
+
+/// A point of a font with neither a matrix nor a scale is placed where a
+/// scale of one places it: the box of the same points is the same.
+#[test]
+fn a_point_no_matrix_or_scale_places_is_where_a_scale_of_one_places_it() {
+    let ends = [
+        i32::MIN,
+        i32::MIN + 31,
+        -0x1_0020,
+        -33,
+        -1,
+        0,
+        31,
+        32,
+        0xFFE0,
+        i32::MAX,
+    ];
+    for (i, &x) in ends.iter().enumerate() {
+        let (mut plain, mut scaled) = (Points::default(), Points::default());
+        scaled.scale = Some(0x1_0000);
+        assert_eq!((plain.bbox(), scaled.bbox()), ([0; 4], [0; 4]));
+        for &y in &ends[i..] {
+            for points in [&mut plain, &mut scaled] {
+                points.line_to(Fixed::from_bits(x), Fixed::from_bits(y));
+                points.curve_to(
+                    Fixed::from_bits(y),
+                    Fixed::from_bits(x),
+                    Fixed::from_bits(x / 3),
+                    Fixed::from_bits(y / 7),
+                    Fixed::from_bits(y),
+                    Fixed::from_bits(y),
+                );
+            }
+            assert_eq!(plain.bbox(), scaled.bbox(), "{x:#x} {y:#x}");
+        }
+    }
+}
+
 #[test]
 fn a_path_is_told_to_its_most_commands() {
     for (left, over) in [(5, false), (4, false), (3, true), (0, true)] {

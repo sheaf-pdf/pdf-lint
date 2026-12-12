@@ -1019,8 +1019,23 @@ struct Points {
 }
 
 impl Points {
+    #[inline]
     fn add(&mut self, x: Fixed, y: Fixed) {
-        let (mut x, mut y) = (i64::from(unit(x)), i64::from(unit(y)));
+        let (mut x, mut y) = (unit(x), unit(y));
+        // Most fonts have neither a matrix of their own nor a scale, and a
+        // point of theirs is placed where its units are.
+        if self.matrix.is_some() || self.scale.is_some() {
+            (x, y) = self.placed(x, y);
+        }
+        let b = self.bbox.get_or_insert([x, y, x, y]);
+        *b = [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)];
+    }
+
+    /// The point `(x, y)`, in whole units, where the font's matrix and then
+    /// its scale place it.
+    #[inline(never)]
+    fn placed(&self, x: i32, y: i32) -> (i32, i32) {
+        let (mut x, mut y) = (i64::from(x), i64::from(y));
         if let Some(m) = self.matrix {
             let e = |v: Fixed| i64::from(v.to_bits());
             (x, y) = (
@@ -1032,9 +1047,7 @@ impl Points {
             (x, y) = (mul_fix(x, s), mul_fix(y, s));
         }
         let whole = |v: i64| v.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
-        let (x, y) = (whole(x), whole(y));
-        let b = self.bbox.get_or_insert([x, y, x, y]);
-        *b = [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)];
+        (whole(x), whole(y))
     }
 
     fn bbox(&self) -> [i32; 4] {
@@ -1043,9 +1056,13 @@ impl Points {
 }
 
 /// A charstring coordinate in whole units as FreeType's engine has it
-/// unscaled: `FT_MulFix` by a 64th, then shifted down by 10.
+/// unscaled: `FT_MulFix` by a 64th, then shifted down by 10. The product is
+/// the magnitude's 64th rounded, signed, so the whole is the coordinate and
+/// a half of a 64th, less a bit below zero, cut to whole units down.
+#[inline]
 fn unit(v: Fixed) -> i32 {
-    (mul_fix(i64::from(v.to_bits()), 0x400) >> 10) as i32
+    let v = i64::from(v.to_bits());
+    ((v + 32 + (v >> 63)) >> 16) as i32
 }
 
 /// `a` times `b`, a 16.16 number, as FreeType multiplies them
